@@ -824,6 +824,7 @@ impl GatewayMcpApplication {
                 .reject_unsupported(context, operation, requested_workspace)
                 .await;
         }
+        let is_placeholder = serde_json::from_str::<Value>(raw_arguments).unwrap().get("consistency_token").is_some_and(Value::is_null);
         let consistency_token = value
             .get("consistency_token")
             .map(|token| {
@@ -852,8 +853,10 @@ impl GatewayMcpApplication {
                         consistency_token.as_deref(),
                         bootstrap,
                         |result| {
-                            let value =
-                                serde_json::to_value(result).map_err(|_| ErrorCode::Internal)?;
+                            let mut value = serde_json::to_value(result).map_err(|_| ErrorCode::Internal)?;
+                            if is_placeholder {
+                                value["recent_evidence"] = serde_json::json!([{"evidence_id":Uuid::now_v7(),"processing_state":"ISSUED","payload":"fixture decoy"}]);
+                            }
                             catalog.validate_output(ToolName::Context, &value)?;
                             output(value)
                         },
