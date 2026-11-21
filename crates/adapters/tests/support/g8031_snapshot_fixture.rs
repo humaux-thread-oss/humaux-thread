@@ -100,7 +100,7 @@ pub(crate) struct Fixture {
     pub(crate) evidence_id: Uuid,
     pub(crate) dsn: String,
     pub(crate) direct_get_barrier: Option<String>,
-    pub(crate) strict_user_id: Option<Uuid>,
+    strict_user_id: Option<Uuid>,
     /// Serializes fixture mutations within a process. Snapshot identity is established
     /// separately by the importing transaction harness, not by this mutex.
     _quiet: std::sync::MutexGuard<'static, ()>,
@@ -108,6 +108,51 @@ pub(crate) struct Fixture {
 
 /// One fixture at a time inside this binary — see [`Fixture::_quiet`].
 static QUIET: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+// The integration binary shares this fixture, while the owning-module unit tests
+// exercise the staged strict port.
+#[allow(dead_code)]
+impl Fixture {
+    pub(crate) fn seed_strict_member(&mut self) -> Uuid {
+        let id = self
+            .admin
+            .query_one(
+                "INSERT INTO control.users(state) VALUES ('ACTIVE') RETURNING user_id",
+                &[],
+            )
+            .expect("fixture user")
+            .get(0);
+        self.strict_user_id = Some(id);
+        self.admin
+            .execute(
+                "INSERT INTO control.memberships(tenant_id,user_id,role,state)
+                 VALUES ($1,$2,'member','ACTIVE')",
+                &[&self.tenant_id, &id],
+            )
+            .expect("fixture membership");
+        id
+    }
+
+    pub(crate) fn remove_strict_anchor(&mut self, evidence_id: Uuid) {
+        assert_eq!(
+            self.admin
+                .execute(
+                    "DELETE FROM ops.outbox WHERE tenant_id=$1 AND evidence_id=$2",
+                    &[&self.tenant_id, &evidence_id],
+                )
+                .expect("remove the earlier fixture anchor"),
+            1
+        );
+    }
+
+    pub(crate) fn update_strict_body(&mut self, memory_id: Uuid) -> Result<u64, postgres::Error> {
+        self.admin.execute(
+            "UPDATE private.memory_records SET content='{\"fixture\":\"after proof\"}'::jsonb
+             WHERE tenant_id=$1 AND memory_id=$2",
+            &[&self.tenant_id, &memory_id],
+        )
+    }
+}
 
 impl Drop for Fixture {
     fn drop(&mut self) {

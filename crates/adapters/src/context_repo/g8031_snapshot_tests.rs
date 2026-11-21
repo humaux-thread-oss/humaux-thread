@@ -1,5 +1,5 @@
 //! `adapters::context_repo::g8031_snapshot_tests` — G80-31 real double-read harness; no public production hooks.
-//! Depends-on: crates=[humaux-application, humaux-domain, humaux-projection, humaux-retrieval, postgres, serde_json, sqlx, time, tokio, uuid]; services=[PostgreSQL(owner) r=[ops.outbox, private.evidence_objects, projection.stream_checkpoints] w=[control.memberships, control.users, ops.outbox, private.memory_records], PostgreSQL(role_gateway)]; env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::context_repo, adapters::postgres, adapters::remember, adapters::retrieve, adapters::tests::support::g8031_snapshot_fixture, application::recall_read, domain::error, domain::evidence, domain::identity, domain::ids, projection::serving, projection::stream, retrieval::handoff]
+//! Depends-on: crates=[humaux-application, humaux-domain, humaux-projection, humaux-retrieval, postgres, serde_json, sqlx, time, tokio, uuid]; services=[PostgreSQL(owner) r=[ops.outbox, private.evidence_objects, projection.stream_checkpoints], PostgreSQL(role_gateway)]; env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::context_repo, adapters::postgres, adapters::remember, adapters::retrieve, adapters::tests::support::g8031_snapshot_fixture, application::recall_read, domain::error, domain::evidence, domain::identity, domain::ids, projection::serving, projection::stream, retrieval::handoff]
 //! Called-by: [adapters::context_repo]
 //! Invariants: [exporter stays alive; import precedes every read; complete token and bytes are checked]
 //! Spec: ADR-0047; ADR-0050; Baseline §57.1
@@ -143,22 +143,7 @@ struct StrictContext {
 impl StrictContext {
     fn new(f: &mut Fixture) -> Self {
         initialize_fixture_token_keys();
-        let user_id = f
-            .admin
-            .query_one(
-                "INSERT INTO control.users(state) VALUES ('ACTIVE') RETURNING user_id",
-                &[],
-            )
-            .expect("fixture user")
-            .get(0);
-        f.strict_user_id = Some(user_id);
-        f.admin
-            .execute(
-                "INSERT INTO control.memberships(tenant_id,user_id,role,state)
-                 VALUES ($1,$2,'member','ACTIVE')",
-                &[&f.tenant_id, &user_id],
-            )
-            .expect("fixture membership");
+        let user_id = f.seed_strict_member();
         let mut scope = scope_for(f.tenant_id);
         scope.user_id = Some(UserId(user_id));
         let authorization = AuthorizationScope::new(
@@ -282,15 +267,7 @@ fn strict_context_pg_requires_original_anchor_through_issued_sequence() {
     assert!(!served, "strict proof must run without a serving index");
     assert!(rt.block_on(ctx.read(&pool, token, &ctx.family)).is_ok());
 
-    assert_eq!(
-        f.admin
-            .execute(
-                "DELETE FROM ops.outbox WHERE tenant_id=$1 AND evidence_id=$2",
-                &[&f.tenant_id, &earlier.evidence_id],
-            )
-            .expect("remove the earlier fixture anchor"),
-        1
-    );
+    f.remove_strict_anchor(earlier.evidence_id);
     assert_eq!(
         rt.block_on(ctx.read(&pool, token, &ctx.family)).err(),
         Some(ErrorCode::ProjectionLag),
@@ -391,11 +368,7 @@ fn strict_context_pg_proof_and_bodies_share_snapshot() {
     });
     let waited = wait_for_context_selector(&mut f.admin);
     let update = if matches!(waited, Ok(true)) {
-        f.admin.execute(
-            "UPDATE private.memory_records SET content='{\"fixture\":\"after proof\"}'::jsonb
-                 WHERE tenant_id=$1 AND memory_id=$2",
-            &[&f.tenant_id, &memory_id],
-        )
+        f.update_strict_body(memory_id)
     } else {
         Ok(0)
     };
