@@ -273,7 +273,7 @@ pub async fn assemble<T>(
     };
     let request = build_request(RetrievalIntent::trusted_context(), &bootstrap.profile)
         .map_err(|_| ErrorCode::Internal)?;
-    let materialized = pool
+    let assembled = pool
         .assemble_context(ContextReadRequest {
             authorization: &authorization,
             scope: &scope,
@@ -282,7 +282,15 @@ pub async fn assemble<T>(
             validated_key: &stream,
             consistency_token,
         })
-        .await?;
+        .await;
+    let materialized = if assembled.as_ref().err() == Some(&ErrorCode::ProjectionLag) {
+        pool.assemble_context(ContextReadRequest {
+            authorization: &authorization, scope: &scope, budget: bootstrap.budget.into(),
+            expected_family: &family, validated_key: &stream, consistency_token: None,
+        }).await?
+    } else {
+        assembled?
+    };
     // ADR-0053 D-E: an initialised key whose family has no serving version answers the
     // B-shaped explicit read (same snapshot's handoff, no items), never DEPENDENCY_UNAVAILABLE.
     if let (None, Some((ledger, pipeline))) = (&state.serving, &state.unserved) {
