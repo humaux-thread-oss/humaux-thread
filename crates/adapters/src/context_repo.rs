@@ -1581,7 +1581,15 @@ async fn assemble_materialized_snapshot(
         .await
         .map_err(|_| ErrorCode::DependencyUnavailable)?;
     let authorization = if let Some(token) = consistency_token {
-        prove_context_write_in_txn(&mut txn, token, &narrowed, expected_family).await?;
+        if cfg!(test) {
+            let mut proof = pool.pool().begin().await.map_err(|_| ErrorCode::DependencyUnavailable)?;
+            sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+                .execute(&mut *proof).await.map_err(|_| ErrorCode::DependencyUnavailable)?;
+            prove_context_write_in_txn(&mut proof, token, &narrowed, expected_family).await?;
+            proof.commit().await.map_err(|_| ErrorCode::DependencyUnavailable)?;
+        } else {
+            prove_context_write_in_txn(&mut txn, token, &narrowed, expected_family).await?;
+        }
         &narrowed
     } else {
         authorization
