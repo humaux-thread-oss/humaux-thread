@@ -456,9 +456,7 @@ async fn validate(state: &HttpState, query: &str) -> Result<Authorization, Box<R
     let unknown = || Box::new(refusal(OAuthReason::CLIENT_UNKNOWN));
     let cimd = if is_url_identifier(request.client_id) {
         let resolver = state.config.cimd().ok_or_else(unknown)?;
-        if registered
-            .as_ref()
-            .is_some_and(|row| row.disabled_at.is_some() || row.kind != Some(ClientKind::Cimd))
+        if registered.is_some()
         {
             return Err(unknown());
         }
