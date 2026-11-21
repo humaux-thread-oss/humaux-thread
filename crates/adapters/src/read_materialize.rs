@@ -460,8 +460,7 @@ const OVERLAY_SQL: &str = r#"
               WHERE association.tenant_id = eo.tenant_id
                 AND association.evidence_id = eo.evidence_id
                 AND run.task_id = $10
-                AND ($2 <> 'workspace'
-                     OR private.declared_project_visible(task.tenant_id, task.project_id, ARRAY[$3]::uuid[]))
+
           ))
         ORDER BY sl.stream_seq, ob.evidence_id
         "#;
