@@ -153,6 +153,72 @@ impl Fixture {
             &[&self.tenant_id, &memory_id],
         )
     }
+
+    pub(crate) fn associate_context_task(&mut self, evidence_ids: &[Uuid]) -> Uuid {
+        let mut txn = self.admin.transaction().expect("task fixture transaction");
+        let workspace: Uuid = txn
+            .query_one(
+                "INSERT INTO control.workspaces(tenant_id,name) VALUES ($1,'Context fixture')
+             RETURNING workspace_id",
+                &[&self.tenant_id],
+            )
+            .expect("workspace")
+            .get(0);
+        let project: Uuid = txn
+            .query_one(
+                "INSERT INTO private.continuity_projects(tenant_id,workspace_id,title)
+             VALUES ($1,$2,'Context fixture') RETURNING project_id",
+                &[&self.tenant_id, &workspace],
+            )
+            .expect("project")
+            .get(0);
+        let task: Uuid = txn
+            .query_one(
+                "INSERT INTO coord.tasks(tenant_id,title,project_id)
+             VALUES ($1,'Context fixture',$2) RETURNING task_id",
+                &[&self.tenant_id, &project],
+            )
+            .expect("task")
+            .get(0);
+        let run: Uuid = txn.query_one(
+            "INSERT INTO coord.task_runs(tenant_id,task_id) VALUES ($1,$2) RETURNING task_run_id",
+            &[&self.tenant_id, &task],
+        ).expect("historical run").get(0);
+        for evidence_id in evidence_ids {
+            txn.execute(
+                "INSERT INTO private.evidence_task_runs(tenant_id,evidence_id,task_run_id,fencing_token)
+                 VALUES ($1,$2,$3,1)", &[&self.tenant_id, evidence_id, &run],
+            ).expect("seed verified-association shape");
+        }
+        txn.commit().expect("commit task fixtures");
+        task
+    }
+
+    pub(crate) fn withhold_context_body(&mut self, evidence_id: Uuid) {
+        assert_eq!(
+            self.admin
+                .execute(
+                    "DELETE FROM private.events WHERE event_id=$1 AND EXISTS (
+                 SELECT 1 FROM private.evidence_objects WHERE evidence_id=$1 AND tenant_id=$2)",
+                    &[&evidence_id, &self.tenant_id],
+                )
+                .expect("withhold synthetic body, retaining its anchor"),
+            1
+        );
+    }
+
+    pub(crate) fn age_context_ticket(&mut self) {
+        assert_eq!(
+            self.admin
+                .execute(
+                    "UPDATE projection.stream_log SET issued_at = now() - interval '5 minutes'
+             WHERE tenant_id=$1",
+                    &[&self.tenant_id],
+                )
+                .expect("age a synthetic pending ticket"),
+            1
+        );
+    }
 }
 
 impl Drop for Fixture {
@@ -189,6 +255,11 @@ impl Drop for Fixture {
              DELETE FROM ops.selection_snapshot_items WHERE tenant_id = '{0}'; \
              DELETE FROM ops.selection_snapshots WHERE tenant_id = '{0}'; \
              DELETE FROM ops.outbox WHERE tenant_id = '{0}'; \
+             DELETE FROM private.evidence_task_runs WHERE tenant_id = '{0}'; \
+             DELETE FROM coord.task_runs WHERE tenant_id = '{0}'; \
+             DELETE FROM coord.tasks WHERE tenant_id = '{0}'; \
+             DELETE FROM private.continuity_projects WHERE tenant_id = '{0}'; \
+             DELETE FROM control.workspaces WHERE tenant_id = '{0}'; \
              DELETE FROM projection.stream_log WHERE tenant_id = '{0}'; \
              DELETE FROM projection.stream_checkpoints WHERE tenant_id = '{0}'; \
              DELETE FROM private.memory_evidence WHERE memory_id IN \
@@ -300,6 +371,15 @@ pub(crate) fn setup() -> Option<Fixture> {
 
 /// 批量播 memory（SNAPSHOT 档 evidence，进得了 lane）。返回 id。
 pub(crate) fn seed_many(f: &mut Fixture, authority: &str, n: usize) -> Vec<Uuid> {
+    seed_for_evidence(f, f.evidence_id, authority, n)
+}
+
+pub(crate) fn seed_for_evidence(
+    f: &mut Fixture,
+    evidence_id: Uuid,
+    authority: &str,
+    n: usize,
+) -> Vec<Uuid> {
     let confidence: f32 = 0.9;
     let mut out = Vec::with_capacity(n);
     let mut txn = f.admin.transaction().expect("begin");
@@ -324,7 +404,7 @@ pub(crate) fn seed_many(f: &mut Fixture, authority: &str, n: usize) -> Vec<Uuid>
         txn.execute(
             "INSERT INTO private.memory_evidence (memory_id, evidence_id, role, grounding_mode) \
              VALUES ($1, $2, 'PRIMARY', 'SNAPSHOT')",
-            &[&id, &f.evidence_id],
+            &[&id, &evidence_id],
         )
         .expect("link evidence");
         out.push(id);

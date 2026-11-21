@@ -5,19 +5,22 @@
 //! Spec: ADR-0047; ADR-0050; Baseline §57.1
 use super::ClosedFrozenReads;
 use super::g8031_snapshot_fixture::{
-    Fixture, authorization_for, budget, scope_for, seed_many, setup,
+    Fixture, authorization_for, budget, scope_for, seed_for_evidence, seed_many, setup,
 };
 use crate::postgres::RuntimeDbPool;
 use crate::remember::{RememberAccepted, RememberCommand, remember};
 use crate::retrieve::initialize_fixture_token_keys;
 use humaux_application::recall_read::{
     ContextAssemblyReadPort, ContextReadRequest, MaterializedContext, MaterializedItem,
+    ProcessingState,
 };
+use humaux_domain::context::ContextBudget;
 use humaux_domain::error::ErrorCode;
 use humaux_domain::evidence::{EvidenceOriginClass, payload_sha256};
 use humaux_domain::identity::{AuthorizationScope, BoundedSet, PrincipalId};
-use humaux_domain::ids::{Scope, UserId};
+use humaux_domain::ids::{Scope, TaskId, UserId};
 use humaux_projection::{serving::StreamFamily, stream::StreamKey};
+use humaux_retrieval::envelope::build_projection_block;
 use humaux_retrieval::handoff::{Handoff, assemble};
 use postgres::{Client, NoTls};
 use std::time::{Duration, Instant};
@@ -179,6 +182,16 @@ impl StrictContext {
 
     async fn write(&self, pool: &RuntimeDbPool, key: &StreamKey) -> RememberAccepted {
         let body = format!("strict context fixture {}", Uuid::new_v4());
+        self.write_class(pool, key, "INTERNAL", &body).await
+    }
+
+    async fn write_class(
+        &self,
+        pool: &RuntimeDbPool,
+        key: &StreamKey,
+        data_class: &str,
+        body: &str,
+    ) -> RememberAccepted {
         remember(
             pool,
             RememberCommand {
@@ -192,7 +205,7 @@ impl StrictContext {
                 consistency_token_expires_at: OffsetDateTime::now_utc() + Duration::from_secs(600),
                 batch_id: None,
                 payload_sha256: payload_sha256(body.as_bytes()),
-                data_class: "INTERNAL".into(),
+                data_class: data_class.into(),
                 origin_class: EvidenceOriginClass::DirectUserInput,
                 origin_principal_id: None,
                 origin_connector_id: None,
@@ -218,10 +231,20 @@ impl StrictContext {
         token: Option<&str>,
         family: &StreamFamily,
     ) -> Result<MaterializedContext, ErrorCode> {
+        self.read_budget(pool, token, family, budget()).await
+    }
+
+    async fn read_budget(
+        &self,
+        pool: &RuntimeDbPool,
+        token: Option<&str>,
+        family: &StreamFamily,
+        budget: ContextBudget,
+    ) -> Result<MaterializedContext, ErrorCode> {
         pool.assemble_context(ContextReadRequest {
             authorization: &self.authorization,
             scope: &self.scope,
-            budget: budget().into(),
+            budget: budget.into(),
             expected_family: family,
             validated_key: &family.with_version("v1"),
             consistency_token: token,
@@ -233,6 +256,170 @@ impl StrictContext {
 async fn strict_gateway(dsn: &str) -> RuntimeDbPool {
     // dep: PostgreSQL(role_gateway) — run the staged contract with the production read role.
     RuntimeDbPool::connect(dsn).await.expect("gateway")
+}
+
+fn assembled_ids(context: &MaterializedContext) -> Vec<Uuid> {
+    context
+        .bodies
+        .items
+        .iter()
+        .map(|item| match item {
+            MaterializedItem::Memory { memory_id, .. } => *memory_id,
+            _ => panic!("the Context content lane must contain only Memory"),
+        })
+        .collect()
+}
+
+#[test]
+fn strict_context_assembly_shares_budget_and_preserves_handoff() {
+    let Some(mut f) = setup() else { return };
+    let ctx = StrictContext::new(&mut f);
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let pool = rt.block_on(strict_gateway(&f.dsn));
+    let mandatory = seed_many(&mut f, "ProjectConstraint", 1)[0];
+    let distilled = rt.block_on(ctx.write(&pool, &ctx.key));
+    let memory = seed_for_evidence(&mut f, distilled.evidence_id, "PrivateKnowledge", 1)[0];
+    let latest = rt.block_on(ctx.write_class(&pool, &ctx.key, "INTERNAL", "recent"));
+    let token = Some(latest.consistency_token.as_str());
+
+    let wide = rt
+        .block_on(ctx.read(&pool, token, &ctx.family))
+        .expect("strict wide");
+    assert_eq!(assembled_ids(&wide), [mandatory, memory]);
+    let [recent] = wide.bodies.recent_evidence.as_slice() else {
+        panic!("only the unmaterialized Evidence belongs in recent_evidence")
+    };
+    assert_eq!(recent.evidence_id, latest.evidence_id);
+    assert_eq!(recent.processing_state, ProcessingState::Issued);
+    assert_eq!(recent.payload, serde_json::json!({"content":"recent"}));
+    assert_eq!(wide.handoff.mandatory.len(), 1);
+    assert_eq!(wide.handoff.mandatory[0].memory_id, mandatory.to_string());
+    assert!(wide.handoff.pinned.is_empty());
+    assert!(!wide.supplements_truncated());
+
+    // The frozen row costs 7 tokens in PostgreSQL. The supplemental bodies cost 5 and 7.
+    // With 7 left they each fit alone, but they cannot share the result.
+    let tight = ContextBudget::new(14, 7).expect("fixture budget");
+    let tight = rt
+        .block_on(ctx.read_budget(&pool, token, &ctx.family, tight))
+        .expect("strict tight");
+    assert_eq!(
+        assembled_ids(&tight),
+        [mandatory],
+        "supplements share the remaining budget"
+    );
+    assert_eq!(
+        tight.bodies.recent_evidence[0].evidence_id,
+        latest.evidence_id
+    );
+    assert!(tight.supplements_truncated());
+    let overflow = ContextBudget::new(6, 6).expect("overflow budget");
+    let overflow = rt
+        .block_on(ctx.read_budget(&pool, token, &ctx.family, overflow))
+        .expect("strict overflow");
+    assert!(overflow.handoff.counts.overflow);
+    assert!(assembled_ids(&overflow).is_empty());
+    assert!(overflow.bodies.recent_evidence.is_empty());
+    assert!(!overflow.supplements_truncated());
+    rt.block_on(pool.pool().close());
+}
+
+#[test]
+fn strict_context_assembly_omits_gated_evidence_entirely() {
+    let Some(mut f) = setup() else { return };
+    let mut ctx = StrictContext::new(&mut f);
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let pool = rt.block_on(strict_gateway(&f.dsn));
+    let allowed = rt.block_on(ctx.write(&pool, &ctx.key));
+    let foreign = rt.block_on(ctx.write(&pool, &ctx.key));
+    let withheld = rt.block_on(ctx.write(&pool, &ctx.key));
+    let secret = rt.block_on(ctx.write_class(&pool, &ctx.key, "SECRET_MATERIAL", "fixture-only"));
+    let unlinked = rt.block_on(ctx.write(&pool, &ctx.key));
+    let task = f.associate_context_task(&[
+        allowed.evidence_id,
+        withheld.evidence_id,
+        secret.evidence_id,
+    ]);
+    let other = f.associate_context_task(&[foreign.evidence_id]);
+    f.withhold_context_body(withheld.evidence_id);
+    ctx.scope.task_id = Some(TaskId(task));
+    let token = Some(unlinked.consistency_token.as_str());
+    let result = rt
+        .block_on(ctx.read(&pool, token, &ctx.family))
+        .expect("strict task");
+    let actual: Vec<_> = result
+        .bodies
+        .recent_evidence
+        .iter()
+        .map(|entry| entry.evidence_id)
+        .collect();
+    assert_eq!(
+        actual,
+        [allowed.evidence_id],
+        "foreign, unlinked, secret and unavailable bodies disclose no entry"
+    );
+    assert!(assembled_ids(&result).is_empty());
+    assert!(
+        !result.supplements_truncated(),
+        "applying body and task gates does not clip budget"
+    );
+    ctx.scope.task_id = Some(TaskId(other));
+    let result = rt
+        .block_on(ctx.read(&pool, token, &ctx.family))
+        .expect("strict other task");
+    assert_eq!(
+        result.bodies.recent_evidence[0].evidence_id,
+        foreign.evidence_id
+    );
+    rt.block_on(pool.pool().close());
+}
+
+#[test]
+fn strict_context_assembly_separates_terminal_lag_from_diagnostics() {
+    let Some(mut f) = setup() else { return };
+    let ctx = StrictContext::new(&mut f);
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let pool = rt.block_on(strict_gateway(&f.dsn));
+    let accepted = rt.block_on(ctx.write(&pool, &ctx.key));
+    let token = Some(accepted.consistency_token.as_str());
+    f.age_context_ticket();
+    let strict = rt
+        .block_on(ctx.read(&pool, token, &ctx.family))
+        .expect("old ticket with proven coverage succeeds");
+    assert_eq!(
+        strict.bodies.recent_evidence[0].evidence_id,
+        accepted.evidence_id
+    );
+    assert_projection_lag_diagnostics(&strict);
+    f.remove_strict_anchor(accepted.evidence_id);
+    assert_eq!(
+        rt.block_on(ctx.read(&pool, token, &ctx.family)).err(),
+        Some(ErrorCode::ProjectionLag),
+        "unproven strict receipt is a terminal error with no successful assembly"
+    );
+    let permissive = rt
+        .block_on(ctx.read(&pool, None, &ctx.family))
+        .expect("permissive lag returns context");
+    assert!(permissive.bodies.recent_evidence.is_empty());
+    assert_projection_lag_diagnostics(&permissive);
+    rt.block_on(pool.pool().close());
+}
+
+fn assert_projection_lag_diagnostics(result: &MaterializedContext) {
+    let age = result
+        .ledger
+        .points()
+        .oldest_pending_age_secs
+        .expect("pending age");
+    assert!(age >= 60, "fixture independently owes projection work");
+    let lag = |threshold| {
+        build_projection_block(&result.ledger, None, Duration::from_secs(threshold))
+            .degradations
+            .into_iter()
+            .any(|code| code.line_format() == "PROJECTION_LAG")
+    };
+    assert!(!lag(age));
+    assert!(lag(age - 1));
 }
 
 #[test]

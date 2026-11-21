@@ -13,7 +13,7 @@ use humaux_domain::affect_read::AffectReadFilter;
 use humaux_domain::authority::MemoryId;
 use humaux_domain::error::ErrorCode;
 use humaux_domain::identity::AuthorizationScope;
-use humaux_domain::ids::WorkspaceId;
+use humaux_domain::ids::{TaskId, WorkspaceId};
 use humaux_domain::memory::MemoryType;
 use humaux_domain::note::NoteKind;
 use humaux_domain::subject::SubjectId;
@@ -401,6 +401,12 @@ struct RecheckedOverlay {
     linked_memory_ids: Vec<Uuid>,
 }
 
+#[derive(Clone, Copy)]
+enum OverlayScope {
+    Recall,
+    Context(Option<TaskId>),
+}
+
 /// Re-checks the RYW overlay under the caller's RLS snapshot. `subject_ids` (§6.1.3 / ADR-0029
 /// D-A) is the same any-of scope the memory gate applies: when non-empty, an overlay Evidence
 /// rides in only if `private.evidence_subjects` declares it about one of those subjects —
@@ -413,6 +419,7 @@ async fn load_overlay(
     key: &StreamKey,
     input: &[OverlayCandidate],
     subject_ids: &[SubjectId],
+    scope: OverlayScope,
 ) -> Result<Vec<RecheckedOverlay>, ErrorCode> {
     let requested = dedup(input.iter().map(|item| (item.stream_seq, item.evidence_id)));
     if requested.is_empty() {
@@ -422,6 +429,10 @@ async fn load_overlay(
         (!subject_ids.is_empty()).then(|| subject_ids.iter().map(|s| s.0).collect());
     let seqs = requested.iter().map(|(seq, _)| *seq).collect::<Vec<_>>();
     let evidence_ids = requested.iter().map(|(_, id)| *id).collect::<Vec<_>>();
+    let task_id = match scope {
+        OverlayScope::Recall | OverlayScope::Context(None) => None,
+        OverlayScope::Context(Some(task)) => Some(task.0),
+    };
     let rows = sqlx::query(
         r#"
         WITH requested(stream_seq, evidence_id) AS (
@@ -464,6 +475,22 @@ async fn load_overlay(
                 AND es.evidence_id = eo.evidence_id
                 AND es.subject_id = ANY($9::uuid[])
           ))
+          -- ADR-0138: the immutable association witnesses task admission at write time.
+          AND ($10::uuid IS NULL OR EXISTS (
+              SELECT 1
+              FROM private.evidence_task_runs AS association
+              JOIN coord.task_runs AS run
+                ON run.tenant_id = association.tenant_id
+               AND run.task_run_id = association.task_run_id
+              JOIN coord.tasks AS task
+                ON task.tenant_id = run.tenant_id AND task.task_id = run.task_id
+              JOIN private.continuity_projects AS project
+                ON project.tenant_id = task.tenant_id AND project.project_id = task.project_id
+              WHERE association.tenant_id = eo.tenant_id
+                AND association.evidence_id = eo.evidence_id
+                AND run.task_id = $10
+                AND ($2 <> 'workspace' OR project.workspace_id = $3)
+          ))
         ORDER BY sl.stream_seq, ob.evidence_id
         "#,
     )
@@ -476,6 +503,7 @@ async fn load_overlay(
     .bind(seqs)
     .bind(evidence_ids)
     .bind(subject_filter)
+    .bind(task_id)
     .fetch_all(&mut **txn)
     .await
     .map_err(|_| ErrorCode::DependencyUnavailable)?;
@@ -635,6 +663,7 @@ pub(crate) async fn materialize_one_memory_in_txn(
         Lifecycle::for_get(include_history),
         &[],
         None,
+        OverlayScope::Recall,
     )
     .await?;
     match bodies.items.as_slice() {
@@ -676,6 +705,31 @@ pub(crate) async fn materialize_final_bodies_in_txn(
     .await
 }
 
+/// ADR-0138: recheck strict Context bodies through the existing RYW final gate.
+pub(crate) async fn materialize_context_overlay_in_txn(
+    txn: &mut Txn<'_>,
+    authorization: &AuthorizationScope,
+    expected_family: &StreamFamily,
+    verified_key: &StreamKey,
+    memory_ids: &[Uuid],
+    overlay: &[OverlayCandidate],
+    task_id: Option<TaskId>,
+) -> Result<MaterializedBodies, ErrorCode> {
+    materialize_final_bodies_gated_in_txn(
+        txn,
+        authorization,
+        expected_family,
+        verified_key,
+        memory_ids,
+        overlay,
+        Lifecycle::CURRENT,
+        &[],
+        None,
+        OverlayScope::Context(task_id),
+    )
+    .await
+}
+
 /// ADR-0067 D-J2: the `memory.enumerate` page bodies under the request's [`Lifecycle`] (no overlay, no subject or
 /// affect re-check — the manifest predicate already carried those axes).
 pub(crate) async fn materialize_selected_bodies_in_txn(
@@ -696,6 +750,7 @@ pub(crate) async fn materialize_selected_bodies_in_txn(
         lifecycle,
         &[],
         None,
+        OverlayScope::Recall,
     )
     .await
 }
@@ -733,6 +788,7 @@ pub(crate) async fn materialize_final_bodies_about_in_txn(
         Lifecycle::CURRENT,
         subject_ids,
         affect,
+        OverlayScope::Recall,
     )
     .await
 }
@@ -749,11 +805,19 @@ async fn materialize_final_bodies_gated_in_txn(
     lifecycle: Lifecycle,
     subject_ids: &[SubjectId],
     affect: Option<AffectRead<'_>>,
+    scope: OverlayScope,
 ) -> Result<MaterializedBodies, ErrorCode> {
     let authorization = effective_authorization(authorization, expected_family, validated_key)?;
     set_authorization_local(txn, &authorization).await?;
-    let mut overlay =
-        load_overlay(txn, &authorization, validated_key, overlay, subject_ids).await?;
+    let mut overlay = load_overlay(
+        txn,
+        &authorization,
+        validated_key,
+        overlay,
+        subject_ids,
+        scope,
+    )
+    .await?;
     let candidate_ids = dedup(
         memory_ids.iter().copied().chain(
             overlay
@@ -808,7 +872,9 @@ async fn materialize_final_bodies_gated_in_txn(
                 payload,
                 linked_memory_ids,
             }),
-            ("EVENT", None) => return Err(ErrorCode::Internal),
+            ("EVENT", None) if matches!(scope, OverlayScope::Recall) => {
+                return Err(ErrorCode::Internal);
+            }
             (_, _) => items.push(MaterializedItem::ArtifactUnavailable {
                 evidence_id,
                 stream_seq,

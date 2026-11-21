@@ -115,34 +115,40 @@ pub struct ItemFreshness {
 impl MaterializedBodies {
     /// ADR-0111 D-C: summarize only returned items, after any truncation or reranking.
     pub fn freshness_summary(&self) -> FreshnessBlock {
-        let readings: Vec<_> = self
-            .items
+        summarize_returned_freshness(&self.items, &self.freshness)
+    }
+}
+
+fn summarize_returned_freshness(
+    items: &[MaterializedItem],
+    freshness: &HashMap<Uuid, ItemFreshness>,
+) -> FreshnessBlock {
+    let readings: Vec<_> = items
+        .iter()
+        .filter_map(|item| match item {
+            MaterializedItem::Memory { memory_id, .. } => freshness.get(memory_id),
+            MaterializedItem::TemporaryEvidence { evidence_id, .. }
+            | MaterializedItem::ArtifactUnavailable { evidence_id, .. } => {
+                freshness.get(evidence_id)
+            }
+        })
+        .collect();
+    FreshnessBlock {
+        class: summarize_freshness(readings.iter().map(|reading| reading.class)),
+        latest_evidence_at: readings
             .iter()
-            .filter_map(|item| match item {
-                MaterializedItem::Memory { memory_id, .. } => self.freshness.get(memory_id),
-                MaterializedItem::TemporaryEvidence { evidence_id, .. }
-                | MaterializedItem::ArtifactUnavailable { evidence_id, .. } => {
-                    self.freshness.get(evidence_id)
-                }
+            .filter_map(|reading| reading.latest_evidence_at.as_ref())
+            .filter_map(|at| {
+                OffsetDateTime::parse(at, &time::format_description::well_known::Rfc3339)
+                    .ok()
+                    .map(|parsed| (parsed, at))
             })
-            .collect();
-        FreshnessBlock {
-            class: summarize_freshness(readings.iter().map(|reading| reading.class)),
-            latest_evidence_at: readings
-                .iter()
-                .filter_map(|reading| reading.latest_evidence_at.as_ref())
-                .filter_map(|at| {
-                    OffsetDateTime::parse(at, &time::format_description::well_known::Rfc3339)
-                        .ok()
-                        .map(|parsed| (parsed, at))
-                })
-                .max_by_key(|(parsed, _)| *parsed)
-                .map(|(_, at)| at.clone()),
-            state_age_seconds: readings
-                .iter()
-                .filter_map(|reading| reading.state_age_seconds)
-                .max(),
-        }
+            .max_by_key(|(parsed, _)| *parsed)
+            .map(|(_, at)| at.clone()),
+        state_age_seconds: readings
+            .iter()
+            .filter_map(|reading| reading.state_age_seconds)
+            .max(),
     }
 }
 
@@ -717,6 +723,31 @@ pub struct EnumerationCensus {
     pub pipeline: StreamPipelineCounts,
 }
 
+/// An in-flight Evidence body selected as an ADR-0138 Context supplement.
+#[derive(Debug, PartialEq)]
+pub struct RecentContextEvidence {
+    pub evidence_id: Uuid,
+    pub processing_state: ProcessingState,
+    pub payload: serde_json::Value,
+}
+
+/// Context body lanes, carried separately for the future wire adapter.
+pub struct MaterializedContextBodies {
+    pub snapshot: MaterializationSnapshot,
+    /// Ordered Memory bodies only.
+    pub items: Vec<MaterializedItem>,
+    pub freshness: HashMap<Uuid, ItemFreshness>,
+    /// Ordered, authorized in-flight Evidence bodies.
+    pub recent_evidence: Vec<RecentContextEvidence>,
+}
+
+impl MaterializedContextBodies {
+    /// Freshness of the selected Memory bodies in the existing Context envelope.
+    pub fn freshness_summary(&self) -> FreshnessBlock {
+        summarize_returned_freshness(&self.items, &self.freshness)
+    }
+}
+
 /// Gateway-callable Context manifest and bodies produced from one PostgreSQL snapshot.
 pub struct MaterializedContext {
     /// Canonical v1 manifest assembled from the frozen lanes.
@@ -724,7 +755,7 @@ pub struct MaterializedContext {
     /// Compiler outcome that produced the manifest, including mandatory overflow.
     pub outcome: ContextOutcome,
     /// Final body rows rechecked in the manifest's transaction snapshot.
-    pub bodies: MaterializedBodies,
+    pub bodies: MaterializedContextBodies,
     /// Stream ledger closure read in that same transaction snapshot.
     pub ledger: humaux_retrieval::completeness::LedgerClosure,
     /// §23.3④ `stream_ledger` pipeline readings for `validated_key`, taken in that same
@@ -735,6 +766,15 @@ pub struct MaterializedContext {
     pub pipeline: StreamPipelineCounts,
     /// Actual §8.8 states retained from compiled mandatory and pinned rows.
     pub grounding: GroundingBlock,
+}
+
+impl MaterializedContext {
+    /// Whether the shared supplemental budget dropped an eligible Memory or Evidence body.
+    #[must_use]
+    pub fn supplements_truncated(&self) -> bool {
+        matches!(&self.outcome, ContextOutcome::Compiled(compiled)
+            if !compiled.dropped_supplemental().is_empty())
+    }
 }
 
 /// §15.3: the frontier of one stream as its `stream_checkpoints` row holds it. Carries only what has a writer on main
