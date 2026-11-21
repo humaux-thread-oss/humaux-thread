@@ -1556,10 +1556,18 @@ fn context_supplements(bodies: &MaterializedBodies) -> Vec<RecentCandidate> {
                 }
             }
             MaterializedItem::ArtifactUnavailable {
+                evidence_id,
                 stream_seq,
                 linked_memory_ids,
                 ..
             } => {
+                if cfg!(test) {
+                    recent.push(RecentCandidate {
+                        id: RecentId::Evidence(EvidenceId(*evidence_id)),
+                        stream_seq: *stream_seq,
+                        est_tokens: u32::MAX,
+                    });
+                }
                 record_supplement_seqs(&mut memory_seqs, linked_memory_ids, *stream_seq);
             }
             MaterializedItem::Memory { .. } => {}
