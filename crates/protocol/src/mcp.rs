@@ -945,7 +945,11 @@ impl HandlerState {
                 McpError::Protocol { .. } => Err(protocol_error(state, code)),
                 McpError::ToolError { code } => {
                     let mut result = CallToolResult::error(vec![ContentBlock::text(code)]);
-                    result.structured_content = Some(serde_json::json!({ "code": code }));
+                    result.structured_content = Some(if code == "PROJECTION_LAG" {
+                        serde_json::json!({ "code": code, "degradations": ["PROJECTION_LAG"] })
+                    } else {
+                        serde_json::json!({ "code": code })
+                    });
                     Ok(result)
                 }
             },
