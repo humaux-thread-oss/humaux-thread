@@ -228,7 +228,7 @@ impl ActionSchema {
                 }
             } else if self.fields.contains_key(name) {
                 args.insert(name.clone(), value.clone());
-            } else {
+            } else if !(tool == ToolName::Context) {
                 return Err(reject(format!(
                     "field `{name}` is not accepted by this action"
                 )));
