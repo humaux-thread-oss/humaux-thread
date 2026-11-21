@@ -3568,7 +3568,7 @@ fn context_wire_receipt_failures(token: &str) -> Vec<(Value, &'static str)> {
     };
     let generated_at = time::OffsetDateTime::now_utc();
     let mut expired = claims.clone();
-    expired.expires_at = generated_at - Duration::from_secs(1);
+    expired.expires_at = generated_at;
     assert!(
         expired.expires_at < generated_at,
         "the expiry witness starts strictly expired"
