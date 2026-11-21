@@ -173,7 +173,7 @@ impl DbIntegrationFixture for OAuthFixture {
                 return Err(DbFixtureSkipReason::NoDatabaseUrl);
             }
         };
-        oauth_handle(dsn, None)
+        seed_fixture(dsn, None)
     }
 }
 
@@ -182,11 +182,11 @@ impl DbIntegrationFixture for IsolatedOAuthFixture {
     type Handle = Handle;
     fn isolate() -> Result<Handle, DbFixtureSkipReason> {
         let db = throwaway_db::create("oauth_browser")?;
-        oauth_handle(db.dsn(), Some(db))
+        seed_fixture(db.dsn(), Some(db))
     }
 }
 
-fn oauth_handle(
+fn seed_fixture(
     dsn: String,
     db: Option<throwaway_db::ThrowawayDb>,
 ) -> Result<Handle, DbFixtureSkipReason> {
