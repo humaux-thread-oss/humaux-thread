@@ -15,7 +15,7 @@
 //!
 //! 所以「把 mandatory 混进排序」不是一条要靠评审拦住的写法，是写不出来的表达式。
 
-use humaux_domain::authority::{AuthorityClass, MemoryId};
+use humaux_domain::authority::{AuthorityClass, EvidenceId, MemoryId};
 use humaux_domain::context::{
     SelectorId,
     budget_views::{MandatoryOverflow, SupplementalBudgetView},
@@ -23,6 +23,7 @@ use humaux_domain::context::{
 
 use crate::candidate::Candidate;
 use crate::envelope::FrozenGrounding;
+use std::{cmp::Reverse, collections::HashSet};
 
 /// One admitted row projected by the lane owner. The registered name travels
 /// with the selector slot so assembling the handoff needs no registry access.
@@ -51,6 +52,24 @@ pub enum ContextItem {
     Pinned(FrozenLaneRow),
     /// §25.4 步骤 6：补充位，已过 RRF/rerank。
     Supplemental(Candidate),
+    /// ADR-0138: an already authorized PG supplement.
+    Recent(RecentId),
+}
+
+/// Typed identity of a strict Context supplement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RecentId {
+    /// An authorized, materialized Memory.
+    Memory(MemoryId),
+    /// An authorized temporary Evidence body.
+    Evidence(EvidenceId),
+}
+
+/// A candidate whose body and stream position have been checked in one snapshot.
+pub struct RecentCandidate {
+    pub id: RecentId,
+    pub stream_seq: i64,
+    pub est_tokens: u32,
 }
 
 /// 装配结果。
@@ -127,21 +146,74 @@ pub fn compile(
     budget: impl Into<SupplementalBudgetView>,
     ranked: Vec<Candidate>,
 ) -> CompiledContext {
+    compile_items(
+        mandatory_rows,
+        pinned_rows,
+        budget.into(),
+        ranked.into_iter().map(|c| {
+            let cost = c.estimated_rerank_tokens();
+            (ContextItem::Supplemental(c), cost)
+        }),
+    )
+}
+
+/// Rank authorized PG supplements once, with frozen Mandatory/Pinned IDs already reserved.
+pub(crate) fn compile_with_recent(
+    mandatory: Vec<FrozenLaneRow>,
+    pinned: Vec<FrozenLaneRow>,
+    budget: SupplementalBudgetView,
+    mut recent: Vec<RecentCandidate>,
+) -> CompiledContext {
+    recent.sort_unstable_by_key(|candidate| {
+        let kind_and_id = match candidate.id {
+            RecentId::Memory(id) => (0, id.0),
+            RecentId::Evidence(id) => (1, id.0),
+        };
+        (Reverse(candidate.stream_seq), kind_and_id)
+    });
+    let mut seen: HashSet<_> = mandatory
+        .iter()
+        .chain(&pinned)
+        .map(|row| RecentId::Memory(row.memory_id))
+        .collect();
+    compile_items(
+        mandatory,
+        pinned,
+        budget,
+        recent.into_iter().filter_map(|candidate| {
+            seen.insert(candidate.id)
+                .then_some((ContextItem::Recent(candidate.id), candidate.est_tokens))
+        }),
+    )
+}
+
+fn compile_items(
+    mandatory_rows: Vec<FrozenLaneRow>,
+    pinned_rows: Vec<FrozenLaneRow>,
+    budget: SupplementalBudgetView,
+    supplemental: impl IntoIterator<Item = (ContextItem, u32)>,
+) -> CompiledContext {
     let mut ordered: Vec<ContextItem> =
-        Vec::with_capacity(mandatory_rows.len() + pinned_rows.len() + ranked.len());
+        Vec::with_capacity(mandatory_rows.len() + pinned_rows.len());
     ordered.extend(mandatory_rows.into_iter().map(ContextItem::Mandatory));
     ordered.extend(pinned_rows.into_iter().map(ContextItem::Pinned));
 
     // 补充位按预算贪心装，装不下的记名丢弃。
-    let mut remaining = budget.into().tokens();
+    let mut remaining = budget.tokens();
     let mut dropped = Vec::new();
-    for c in ranked {
-        let cost = c.estimated_rerank_tokens();
+    for (item, cost) in supplemental {
         if cost <= remaining {
             remaining -= cost;
-            ordered.push(ContextItem::Supplemental(c));
+            ordered.push(item);
         } else {
-            dropped.push(c.id().to_string());
+            dropped.push(match item {
+                ContextItem::Supplemental(c) => c.id().to_owned(),
+                ContextItem::Recent(RecentId::Memory(id)) => id.0.to_string(),
+                ContextItem::Recent(RecentId::Evidence(id)) => id.0.to_string(),
+                ContextItem::Mandatory(_) | ContextItem::Pinned(_) => {
+                    unreachable!("frozen lanes are reserved")
+                }
+            });
         }
     }
 
@@ -210,6 +282,63 @@ mod tests {
 
     fn m_row(tokens: u32) -> MandatoryRow {
         m_row_with_id(MemoryId::new(), tokens)
+    }
+
+    #[test]
+    fn strict_context_assembly_ties_and_frozen_dedup_use_one_budget() {
+        let mandatory = m_row(1);
+        let pinned = m_row(1);
+        let mandatory_id = mandatory.memory_id();
+        let pinned_id = pinned.memory_id();
+        let first = MemoryId::parse("00000000-0000-0000-0000-000000000001").unwrap();
+        let second = MemoryId::parse("00000000-0000-0000-0000-000000000002").unwrap();
+        let tied = EvidenceId::new();
+        let older = EvidenceId::new();
+        let candidates = [
+            (RecentId::Evidence(tied), 10, 2),
+            (RecentId::Memory(second), 10, 2),
+            (RecentId::Memory(pinned_id), 11, 10),
+            (RecentId::Evidence(older), 9, 1),
+            (RecentId::Memory(first), 10, 2),
+            (RecentId::Memory(first), 8, 1),
+        ]
+        .map(|(id, stream_seq, est_tokens)| RecentCandidate {
+            id,
+            stream_seq,
+            est_tokens,
+        });
+        let mandatory = lane(vec![mandatory]);
+        let pinned = PinnedLane::new(1, vec![pinned], vec![]);
+        let budget = ContextBudget::new(5, 2)
+            .unwrap()
+            .reserve(&mandatory, &pinned)
+            .unwrap();
+        let result = compile_with_recent(
+            mandatory
+                .into_parts()
+                .1
+                .into_iter()
+                .map(freeze_row)
+                .collect(),
+            pinned.into_rows().into_iter().map(freeze_row).collect(),
+            budget.into(),
+            candidates.into(),
+        );
+        assert_eq!(result.mandatory_ids(), [mandatory_id]);
+        assert_eq!(result.pinned_ids(), [pinned_id]);
+        let recent: Vec<_> = result
+            .items()
+            .iter()
+            .filter_map(|item| match item {
+                ContextItem::Recent(id) => Some(*id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(recent, [RecentId::Memory(first), RecentId::Evidence(older)]);
+        assert_eq!(
+            result.dropped_supplemental(),
+            [second.0.to_string(), tied.0.to_string()]
+        );
     }
 
     fn m_row_with_id(memory_id: MemoryId, tokens: u32) -> MandatoryRow {
@@ -403,7 +532,7 @@ mod tests {
             .map(|i| match i {
                 ContextItem::Mandatory(_) => "M",
                 ContextItem::Pinned(_) => "P",
-                ContextItem::Supplemental(_) => "S",
+                ContextItem::Supplemental(_) | ContextItem::Recent(_) => "S",
             })
             .collect();
         assert_eq!(kinds, vec!["M", "P", "S"]);

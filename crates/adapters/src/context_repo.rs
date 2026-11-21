@@ -1,5 +1,5 @@
 //! `adapters::context_repo` — §25.4 Mandatory Context Lane 的 SQL 侧。
-//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, humaux-projection, humaux-retrieval, sha2, sqlx]; services=[PostgreSQL(any) r=[coord.tasks, ops.selection_snapshots, private.evidence_objects, private.memory_evidence, private.memory_records, private.memory_subjects, projection.stream_log] w=[private.context_bindings, private.task_binding_grants]]; env=[]; modules=[adapters::confirm_token_repo, adapters::distill_repo, adapters::evidence_repo, adapters::exact_census, adapters::postgres, adapters::quota_repo, adapters::read_gate, adapters::read_materialize, adapters::request_guard_repo, adapters::retrieve, adapters::selection_repo, adapters::stream_repo, application::continuity, application::lifecycle_execution, application::pin, application::recall_read, domain::audit, domain::authority, domain::confirm, domain::context, domain::dataclass, domain::error, domain::evidence, domain::grounding, domain::identity, domain::ids, domain::memory, domain::policy, domain::selection, projection::serving, projection::stream, retrieval::compiler, retrieval::completeness, retrieval::envelope, retrieval::handoff]
+//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, humaux-projection, humaux-retrieval, serde_json, sha2, sqlx]; services=[PostgreSQL(any) r=[coord.tasks, ops.selection_snapshots, private.evidence_objects, private.memory_evidence, private.memory_records, private.memory_subjects, projection.stream_log] w=[private.context_bindings, private.task_binding_grants]]; env=[]; modules=[adapters::confirm_token_repo, adapters::distill_repo, adapters::evidence_repo, adapters::exact_census, adapters::postgres, adapters::quota_repo, adapters::read_gate, adapters::read_materialize, adapters::request_guard_repo, adapters::retrieve, adapters::selection_repo, adapters::stream_repo, application::continuity, application::lifecycle_execution, application::pin, application::recall_read, domain::audit, domain::authority, domain::confirm, domain::context, domain::dataclass, domain::error, domain::evidence, domain::grounding, domain::identity, domain::ids, domain::memory, domain::policy, domain::selection, projection::serving, projection::stream, retrieval::compiler, retrieval::completeness, retrieval::envelope, retrieval::handoff]
 //! Called-by: [adapters::continuity_read, adapters::coord_repo, adapters::exact_census, adapters::forget_repo, adapters::grep_repo, adapters::read_materialize, adapters::retrieve, adapters::serving_repo, gateway::bootstrap, tests]
 //! Invariants: [pure reads on role_gateway; each selector enumerates twice without LIMIT so expected is never derived
 //!   from returned rows; both passes re-check readability through `read_gate::readable_memory_ids` (the read gate and
@@ -25,7 +25,7 @@
 
 use humaux_application::continuity::ClosedFrozenReads;
 use humaux_domain::audit::{AuditEvent, AuditEventId, McpAuditAction};
-use humaux_domain::authority::{AuthorityClass, MemoryId};
+use humaux_domain::authority::{AuthorityClass, EvidenceId, MemoryId};
 use humaux_domain::confirm::{DestructiveOp, RISK_TAG_CONFIRMATION_MINTED};
 use humaux_domain::context::{
     Admitted, AuthenticatedTask, AuthorityRequirement, BindingGrant, BindingMode, BindingPurpose,
@@ -44,9 +44,9 @@ use humaux_domain::memory::{MandatoryContextFacet, MemoryType};
 use humaux_domain::selection::{AUTHORIZED_MEMORY_ENUMERATION_V1, Cursor};
 use humaux_projection::serving::StreamFamily;
 use humaux_projection::stream::StreamKey;
-use humaux_retrieval::compiler::{ContextItem, ContextOutcome};
+use humaux_retrieval::compiler::{ContextItem, ContextOutcome, RecentCandidate, RecentId};
 use humaux_retrieval::envelope::GroundingBlock;
-use humaux_retrieval::handoff::{Handoff, assemble_with_context};
+use humaux_retrieval::handoff::{FrozenHandoffRead, Handoff, assemble_prepared_context};
 use sha2::{Digest, Sha256};
 use sqlx::Row;
 use sqlx::types::Uuid;
@@ -60,10 +60,13 @@ use crate::postgres::RuntimeDbPool;
 use crate::quota_repo::{self, ReservationStatus, ReserveResult};
 use crate::read_gate::{ReadAuthorization, readable_memory_ids};
 use crate::read_materialize::{
-    GateReadable, final_memory_ids_with_readable_in_txn, materialize_final_bodies_in_txn,
+    GateReadable, final_memory_ids_with_readable_in_txn, materialize_context_overlay_in_txn,
+    materialize_final_bodies_in_txn,
 };
 use crate::request_guard_repo::{self, AuditTenant};
-use crate::retrieve::prove_context_write_in_txn;
+use crate::retrieve::{
+    decode_consistency_token, pg_delta_overlay_in_txn, prove_context_write_in_txn,
+};
 use crate::selection_repo::{
     ManifestSpec, SnapshotPage, begin_authorized_snapshot_in_txn, continuation_bound_in_txn,
     store_frozen_census_in_txn,
@@ -1485,23 +1488,15 @@ fn grounding_block(outcome: &ContextOutcome) -> Result<GroundingBlock, ErrorCode
     for item in compiled.items() {
         let state = match item {
             ContextItem::Mandatory(row) | ContextItem::Pinned(row) => row.grounding.state(),
+            // Supplements passed the final visibility gate. The frozen selector did not
+            // adjudicate their grounding, and temporary Evidence is outside the Memory lane.
+            ContextItem::Recent(RecentId::Memory(_)) => None,
+            ContextItem::Recent(RecentId::Evidence(_)) => continue,
             ContextItem::Supplemental(_) => return Err(ErrorCode::DependencyUnavailable),
         };
         states.push(state);
     }
     Ok(GroundingBlock::tally(states))
-}
-
-fn materialized_ids(outcome: &ContextOutcome) -> Vec<Uuid> {
-    let ContextOutcome::Compiled(compiled) = outcome else {
-        return Vec::new();
-    };
-    compiled
-        .mandatory_ids()
-        .into_iter()
-        .chain(compiled.pinned_ids())
-        .map(|id| id.0)
-        .collect()
 }
 
 fn handoff_ids(handoff: &Handoff) -> Result<Vec<Uuid>, ErrorCode> {
@@ -1524,14 +1519,142 @@ pub(crate) fn body_ids(bodies: &MaterializedBodies) -> Vec<Uuid> {
         .collect()
 }
 
-fn same_id_set(left: &[Uuid], right: &[Uuid]) -> bool {
-    let mut left = left.to_vec();
-    let mut right = right.to_vec();
-    left.sort_unstable();
-    left.dedup();
-    right.sort_unstable();
-    right.dedup();
-    left == right
+/// §25.5 uses the lane's byte estimate, here applied to the authorized final JSON.
+fn context_body_tokens(body: &serde_json::Value) -> u32 {
+    u32::try_from(body.to_string().len() / 4)
+        .unwrap_or(u32::MAX)
+        .max(1)
+}
+
+fn context_supplements(bodies: &MaterializedBodies) -> Vec<RecentCandidate> {
+    let mut recent = Vec::new();
+    let mut memory_seqs = HashMap::new();
+    for item in &bodies.items {
+        match item {
+            MaterializedItem::TemporaryEvidence {
+                evidence_id,
+                stream_seq,
+                processing_state,
+                payload,
+                linked_memory_ids,
+            } => {
+                record_supplement_seqs(&mut memory_seqs, linked_memory_ids, *stream_seq);
+                if linked_memory_ids.is_empty()
+                    && matches!(
+                        processing_state,
+                        ProcessingState::Issued
+                            | ProcessingState::Processing
+                            | ProcessingState::WaitingKey
+                            | ProcessingState::RetryWait
+                    )
+                {
+                    recent.push(RecentCandidate {
+                        id: RecentId::Evidence(EvidenceId(*evidence_id)),
+                        stream_seq: *stream_seq,
+                        est_tokens: context_body_tokens(payload),
+                    });
+                }
+            }
+            MaterializedItem::ArtifactUnavailable {
+                stream_seq,
+                linked_memory_ids,
+                ..
+            } => {
+                record_supplement_seqs(&mut memory_seqs, linked_memory_ids, *stream_seq);
+            }
+            MaterializedItem::Memory { .. } => {}
+        }
+    }
+    recent.extend(bodies.items.iter().filter_map(|item| match item {
+        MaterializedItem::Memory { memory_id, content } => {
+            memory_seqs.get(memory_id).map(|seq| RecentCandidate {
+                id: RecentId::Memory(MemoryId(*memory_id)),
+                stream_seq: *seq,
+                est_tokens: context_body_tokens(content),
+            })
+        }
+        _ => None,
+    }));
+    recent
+}
+
+fn record_supplement_seqs(sequences: &mut HashMap<Uuid, i64>, memories: &[Uuid], seq: i64) {
+    for id in memories {
+        let newest = sequences.entry(*id).or_insert(seq);
+        *newest = (*newest).max(seq);
+    }
+}
+
+fn select_context_bodies(
+    outcome: &ContextOutcome,
+    bodies: MaterializedBodies,
+) -> Result<MaterializedContextBodies, ErrorCode> {
+    let MaterializedBodies {
+        snapshot,
+        items,
+        mut freshness,
+    } = bodies;
+    let mut memory = HashMap::new();
+    let mut evidence = HashMap::new();
+    for item in items {
+        match item {
+            MaterializedItem::Memory { memory_id, .. } => {
+                memory.insert(MemoryId(memory_id), item);
+            }
+            MaterializedItem::TemporaryEvidence {
+                evidence_id,
+                processing_state,
+                payload,
+                ..
+            } => {
+                evidence.insert(
+                    EvidenceId(evidence_id),
+                    RecentContextEvidence {
+                        evidence_id,
+                        processing_state,
+                        payload,
+                    },
+                );
+            }
+            MaterializedItem::ArtifactUnavailable { .. } => {}
+        }
+    }
+    let mut picked = MaterializedContextBodies {
+        snapshot,
+        items: Vec::new(),
+        freshness: HashMap::new(),
+        recent_evidence: Vec::new(),
+    };
+    if let ContextOutcome::Compiled(compiled) = outcome {
+        for item in compiled.items() {
+            let id = match item {
+                ContextItem::Mandatory(row) | ContextItem::Pinned(row) => {
+                    RecentId::Memory(row.memory_id)
+                }
+                ContextItem::Recent(id) => *id,
+                ContextItem::Supplemental(_) => return Err(ErrorCode::DependencyUnavailable),
+            };
+            match id {
+                RecentId::Memory(id) => {
+                    picked
+                        .items
+                        .push(memory.remove(&id).ok_or(ErrorCode::DependencyUnavailable)?);
+                    picked.freshness.insert(
+                        id.0,
+                        freshness
+                            .remove(&id.0)
+                            .ok_or(ErrorCode::DependencyUnavailable)?,
+                    );
+                }
+                RecentId::Evidence(id) => picked.recent_evidence.push(
+                    evidence
+                        .remove(&id)
+                        .ok_or(ErrorCode::DependencyUnavailable)?,
+                ),
+            }
+        }
+    }
+    Ok(picked)
 }
 pub(crate) fn materialized_identity(
     scope: &Scope,
@@ -1580,34 +1703,63 @@ async fn assemble_materialized_snapshot(
         .execute(&mut *txn)
         .await
         .map_err(|_| ErrorCode::DependencyUnavailable)?;
-    let authorization = if let Some(token) = consistency_token {
+    let (authorization, claims) = if let Some(token) = consistency_token {
         prove_context_write_in_txn(&mut txn, token, &narrowed, expected_family).await?;
-        &narrowed
+        // The proof binds this exact opaque token to the trusted family and issued row.
+        // Read its version/sequence for the shared overlay without taking another snapshot.
+        let claims = decode_consistency_token(token)
+            .map_err(|error| HydrateRefusal::from(error).error_code())?;
+        (&narrowed, Some(claims))
     } else {
-        authorization
+        (authorization, None)
     };
     let frozen = fetch_frozen_in_txn(&mut txn, authorization, scope).await?;
-    let (handoff, outcome) =
-        assemble_with_context(ClosedFrozenReads(frozen), ContextBudget::from(budget));
-    let ids = materialized_ids(&outcome);
-    let grounding = grounding_block(&outcome)?;
-    let bodies = materialize_final_bodies_in_txn(
-        &mut txn,
-        authorization,
-        expected_family,
-        validated_key,
-        &ids,
-        &[],
-    )
-    .await?;
-    let emitted_ids = handoff_ids(&handoff)?;
+    let frozen = ClosedFrozenReads(frozen).prepare(ContextBudget::from(budget));
+    let ids = if frozen.reservation.is_ok() {
+        frozen
+            .mandatory
+            .iter()
+            .chain(&frozen.pinned)
+            .map(|row| row.memory_id.0)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let bodies = if let Some(claims) = claims.filter(|_| frozen.reservation.is_ok()) {
+        let key = expected_family.with_version(claims.projection_version);
+        let overlay = pg_delta_overlay_in_txn(&mut txn, authorization, &key, 0, claims.stream_seq)
+            .await
+            .map_err(|error| HydrateRefusal::from(error).error_code())?;
+        materialize_context_overlay_in_txn(
+            &mut txn,
+            authorization,
+            expected_family,
+            &key,
+            &ids,
+            &overlay,
+            scope.task_id,
+        )
+        .await?
+    } else {
+        materialize_final_bodies_in_txn(
+            &mut txn,
+            authorization,
+            expected_family,
+            validated_key,
+            &ids,
+            &[],
+        )
+        .await?
+    };
+    let (handoff, outcome) = assemble_prepared_context(frozen, context_supplements(&bodies));
     if handoff.context_snapshot_seq != bodies.snapshot.context_snapshot_seq
         || handoff.snapshot_token_sha256 != bodies.snapshot.snapshot_token_sha256
-        || !same_id_set(&ids, &emitted_ids)
-        || !same_id_set(&ids, &body_ids(&bodies))
+        || handoff_ids(&handoff)? != ids
     {
         return Err(ErrorCode::DependencyUnavailable);
     }
+    let grounding = grounding_block(&outcome)?;
+    let bodies = select_context_bodies(&outcome, bodies)?;
     let ledger = close_ledger_in_txn(&mut txn, validated_key, authorization)
         .await
         .map_err(|_| ErrorCode::DependencyUnavailable)?;

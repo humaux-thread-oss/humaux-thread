@@ -1,12 +1,12 @@
 //! `adapters::tests::support::g8031_snapshot_fixture` — seeds and cleans one G80 tenant; no production entry point.
-//! Depends-on: crates=[humaux-domain, humaux-testkit, postgres, serde_json, sqlx, uuid]; services=[PostgreSQL(any) w=[control.memberships, control.private_reasoning_domains, control.tenants, control.users, ops.jobs, ops.outbox, ops.selection_snapshot_items, ops.selection_snapshots, private.context_bindings, private.events, private.evidence_objects, private.memory_evidence, private.memory_records, projection.stream_checkpoints, projection.stream_log], PostgreSQL(owner), PostgreSQL(role_gateway)]; env=[HUMAUX_TEST_PG_DSN, HUMAUX_GATEWAY_PG_DSN]; modules=[domain::context, domain::identity, domain::ids, humaux-testkit]
+//! Depends-on: crates=[humaux-domain, humaux-testkit, postgres, serde_json, sqlx, uuid]; services=[PostgreSQL(any) w=[control.memberships, control.private_reasoning_domains, control.tenants, control.users, control.workspaces, coord.task_runs, coord.tasks, ops.jobs, ops.outbox, ops.selection_snapshot_items, ops.selection_snapshots, private.context_bindings, private.continuity_projects, private.events, private.evidence_objects, private.evidence_task_runs, private.memory_evidence, private.memory_records, projection.stream_checkpoints, projection.stream_log], PostgreSQL(owner), PostgreSQL(role_gateway)]; env=[HUMAUX_TEST_PG_DSN, HUMAUX_GATEWAY_PG_DSN]; modules=[domain::context, domain::identity, domain::ids, humaux-testkit, testkit::fixture_purge]
 //! Called-by: [adapters::context_repo, adapters::context_repo::g8031_snapshot_tests, adapters::tests::g80_31_handoff]
 //! Invariants: [one fixture per process; full snapshot identity requires explicit import]
 //! Spec: ADR-0047; ADR-0050; Baseline §57.1
 use humaux_domain::context::ContextBudget;
 use humaux_domain::identity::{AuthorizationScope, BoundedSet, PrincipalId};
 use humaux_domain::ids::{Scope, TenantId};
-use humaux_testkit::{ExternalDep, skip_or_fail};
+use humaux_testkit::{ExternalDep, fixture_purge::purge_tenant_fixture_sql, skip_or_fail};
 use postgres::{Client, NoTls};
 use sqlx::postgres::PgConnectOptions;
 use std::str::FromStr;
@@ -102,6 +102,7 @@ pub(crate) struct Fixture {
     pub(crate) direct_get_barrier: Option<String>,
     pub(crate) strict_proof_barrier: Option<String>,
     strict_user_id: Option<Uuid>,
+    has_context_tasks: bool,
     /// Serializes fixture mutations within a process. Snapshot identity is established
     /// separately by the importing transaction harness, not by this mutex.
     _quiet: std::sync::MutexGuard<'static, ()>,
@@ -153,6 +154,73 @@ impl Fixture {
             &[&self.tenant_id, &memory_id],
         )
     }
+
+    pub(crate) fn associate_context_task(&mut self, evidence_ids: &[Uuid]) -> Uuid {
+        self.has_context_tasks = true;
+        let mut txn = self.admin.transaction().expect("task fixture transaction");
+        let workspace: Uuid = txn
+            .query_one(
+                "INSERT INTO control.workspaces(tenant_id,name) VALUES ($1,'Context fixture')
+             RETURNING workspace_id",
+                &[&self.tenant_id],
+            )
+            .expect("workspace")
+            .get(0);
+        let project: Uuid = txn
+            .query_one(
+                "INSERT INTO private.continuity_projects(tenant_id,workspace_id,project_id,title)
+             VALUES ($1,$2,uuidv7(),'Context fixture') RETURNING project_id",
+                &[&self.tenant_id, &workspace],
+            )
+            .expect("project")
+            .get(0);
+        let task: Uuid = txn
+            .query_one(
+                "INSERT INTO coord.tasks(tenant_id,title,project_id)
+             VALUES ($1,'Context fixture',$2) RETURNING task_id",
+                &[&self.tenant_id, &project],
+            )
+            .expect("task")
+            .get(0);
+        let run: Uuid = txn.query_one(
+            "INSERT INTO coord.task_runs(tenant_id,task_id) VALUES ($1,$2) RETURNING task_run_id",
+            &[&self.tenant_id, &task],
+        ).expect("historical run").get(0);
+        for evidence_id in evidence_ids {
+            txn.execute(
+                "INSERT INTO private.evidence_task_runs(tenant_id,evidence_id,task_run_id,fencing_token)
+                 VALUES ($1,$2,$3,1)", &[&self.tenant_id, evidence_id, &run],
+            ).expect("seed verified-association shape");
+        }
+        txn.commit().expect("commit task fixtures");
+        task
+    }
+
+    pub(crate) fn withhold_context_body(&mut self, evidence_id: Uuid) {
+        assert_eq!(
+            self.admin
+                .execute(
+                    "DELETE FROM private.events WHERE event_id=$1 AND EXISTS (
+                 SELECT 1 FROM private.evidence_objects WHERE evidence_id=$1 AND tenant_id=$2)",
+                    &[&evidence_id, &self.tenant_id],
+                )
+                .expect("withhold synthetic body, retaining its anchor"),
+            1
+        );
+    }
+
+    pub(crate) fn age_context_ticket(&mut self) {
+        assert_eq!(
+            self.admin
+                .execute(
+                    "UPDATE projection.stream_log SET issued_at = now() - interval '5 minutes'
+             WHERE tenant_id=$1",
+                    &[&self.tenant_id],
+                )
+                .expect("age a synthetic pending ticket"),
+            1
+        );
+    }
 }
 
 impl Drop for Fixture {
@@ -184,8 +252,15 @@ impl Drop for Fixture {
                      DROP FUNCTION IF EXISTS private.{name}()"
                 ))?;
             }
-            txn.batch_execute(&format!(
-                "DELETE FROM private.context_bindings WHERE tenant_id = '{0}'; \
+            if self.has_context_tasks {
+                // This fixture's project cannot be deleted through its normal lifecycle.
+                txn.batch_execute(
+                    &purge_tenant_fixture_sql(&self.tenant_id.to_string())
+                        .expect("canonical fixture tenant"),
+                )?;
+            } else {
+                txn.batch_execute(&format!(
+                    "DELETE FROM private.context_bindings WHERE tenant_id = '{0}'; \
              DELETE FROM ops.selection_snapshot_items WHERE tenant_id = '{0}'; \
              DELETE FROM ops.selection_snapshots WHERE tenant_id = '{0}'; \
              DELETE FROM ops.outbox WHERE tenant_id = '{0}'; \
@@ -200,8 +275,9 @@ impl Drop for Fixture {
              DELETE FROM control.private_reasoning_domains WHERE tenant_id = '{0}'; \
              DELETE FROM control.memberships WHERE tenant_id = '{0}'; \
              DELETE FROM control.tenants WHERE tenant_id = '{0}';",
-                self.tenant_id
-            ))?;
+                    self.tenant_id
+                ))?;
+            }
             if let Some(user_id) = self.strict_user_id {
                 txn.execute("DELETE FROM control.users WHERE user_id = $1", &[&user_id])?;
             }
@@ -256,7 +332,7 @@ pub(crate) fn setup() -> Option<Fixture> {
     let tenant_id: Uuid = admin
         .query_one(
             "INSERT INTO control.tenants (name) VALUES ($1) RETURNING tenant_id",
-            &[&"g80_31_handoff throwaway tenant"],
+            &[&"e2e-fixture g80_31_handoff throwaway tenant"],
         )
         .expect("seed tenant")
         .get(0);
@@ -294,12 +370,22 @@ pub(crate) fn setup() -> Option<Fixture> {
         direct_get_barrier: None,
         strict_proof_barrier: None,
         strict_user_id: None,
+        has_context_tasks: false,
         _quiet: quiet,
     })
 }
 
 /// 批量播 memory（SNAPSHOT 档 evidence，进得了 lane）。返回 id。
 pub(crate) fn seed_many(f: &mut Fixture, authority: &str, n: usize) -> Vec<Uuid> {
+    seed_for_evidence(f, f.evidence_id, authority, n)
+}
+
+pub(crate) fn seed_for_evidence(
+    f: &mut Fixture,
+    evidence_id: Uuid,
+    authority: &str,
+    n: usize,
+) -> Vec<Uuid> {
     let confidence: f32 = 0.9;
     let mut out = Vec::with_capacity(n);
     let mut txn = f.admin.transaction().expect("begin");
@@ -324,7 +410,7 @@ pub(crate) fn seed_many(f: &mut Fixture, authority: &str, n: usize) -> Vec<Uuid>
         txn.execute(
             "INSERT INTO private.memory_evidence (memory_id, evidence_id, role, grounding_mode) \
              VALUES ($1, $2, 'PRIMARY', 'SNAPSHOT')",
-            &[&id, &f.evidence_id],
+            &[&id, &evidence_id],
         )
         .expect("link evidence");
         out.push(id);

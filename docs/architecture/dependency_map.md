@@ -353,10 +353,13 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(any)`
 
 #### `adapters::read_materialize`
+- reads `coord.task_runs`
+- reads `coord.tasks`
 - reads `ops.outbox`
 - reads `private.events`
 - reads `private.evidence_objects`
 - reads `private.evidence_subjects`
+- reads `private.evidence_task_runs`
 - reads `private.identity_note_materializations`
 - reads `private.memory_evidence`
 - reads `private.memory_records`
@@ -364,6 +367,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.memory_text_v`
 - reads `private.note_heads`
 - reads `projection.stream_log`
+- executes `private.declared_project_visible`
 - service `PostgreSQL(role_gateway)`
 
 #### `adapters::reasoning_route_admission`
@@ -2171,10 +2175,13 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(any)`
 
 #### `adapters::read_materialize`
+- reads `coord.task_runs`
+- reads `coord.tasks`
 - reads `ops.outbox`
 - reads `private.events`
 - reads `private.evidence_objects`
 - reads `private.evidence_subjects`
+- reads `private.evidence_task_runs`
 - reads `private.identity_note_materializations`
 - reads `private.memory_evidence`
 - reads `private.memory_records`
@@ -2182,6 +2189,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.memory_text_v`
 - reads `private.note_heads`
 - reads `projection.stream_log`
+- executes `private.declared_project_visible`
 - service `PostgreSQL(role_gateway)`
 
 #### `adapters::reasoning_route_admission`
@@ -3178,10 +3186,13 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(any)`
 
 #### `adapters::read_materialize`
+- reads `coord.task_runs`
+- reads `coord.tasks`
 - reads `ops.outbox`
 - reads `private.events`
 - reads `private.evidence_objects`
 - reads `private.evidence_subjects`
+- reads `private.evidence_task_runs`
 - reads `private.identity_note_materializations`
 - reads `private.memory_evidence`
 - reads `private.memory_records`
@@ -3189,6 +3200,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.memory_text_v`
 - reads `private.note_heads`
 - reads `projection.stream_log`
+- executes `private.declared_project_visible`
 - service `PostgreSQL(role_gateway)`
 
 #### `adapters::reasoning_route_admission`
@@ -4422,10 +4434,13 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(any)`
 
 #### `adapters::read_materialize`
+- reads `coord.task_runs`
+- reads `coord.tasks`
 - reads `ops.outbox`
 - reads `private.events`
 - reads `private.evidence_objects`
 - reads `private.evidence_subjects`
+- reads `private.evidence_task_runs`
 - reads `private.identity_note_materializations`
 - reads `private.memory_evidence`
 - reads `private.memory_records`
@@ -4433,6 +4448,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.memory_text_v`
 - reads `private.note_heads`
 - reads `projection.stream_log`
+- executes `private.declared_project_visible`
 - service `PostgreSQL(role_gateway)`
 
 #### `adapters::reasoning_route_admission`
@@ -5276,10 +5292,13 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(any)`
 
 #### `adapters::read_materialize`
+- reads `coord.task_runs`
+- reads `coord.tasks`
 - reads `ops.outbox`
 - reads `private.events`
 - reads `private.evidence_objects`
 - reads `private.evidence_subjects`
+- reads `private.evidence_task_runs`
 - reads `private.identity_note_materializations`
 - reads `private.memory_evidence`
 - reads `private.memory_records`
@@ -5287,6 +5306,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.memory_text_v`
 - reads `private.note_heads`
 - reads `projection.stream_log`
+- executes `private.declared_project_visible`
 - service `PostgreSQL(role_gateway)`
 
 #### `adapters::reasoning_route_admission`
@@ -8323,6 +8343,7 @@ written by:
 - (no process): `adapters::tests::retrieve_read_your_writes`
 - (no process): `adapters::tests::support::a2_fixture`
 - (no process): `adapters::tests::support::continuity_0137_fixture`
+- (no process): `adapters::tests::support::g8031_snapshot_fixture`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `adapters::tests::support::project_tree_fixture`
 - (no process): `consolidation-worker::tests::consolidation_hop_e2e`
@@ -8371,15 +8392,21 @@ executed by:
 read by:
 - (no process): `gateway::tests::coordinate_task`
 - process(cargo-xtask): `adapters::attribution_repo`
+- process(cargo-xtask): `adapters::read_materialize`
 - process(humaux-gateway): `adapters::attribution_repo`
+- process(humaux-gateway): `adapters::read_materialize`
 - process(humaux-maintenance): `adapters::attribution_repo`
+- process(humaux-maintenance): `adapters::read_materialize`
 - process(humaux-private-worker): `adapters::attribution_repo`
+- process(humaux-private-worker): `adapters::read_materialize`
 - process(humaux-retrieval-worker): `adapters::attribution_repo`
+- process(humaux-retrieval-worker): `adapters::read_materialize`
 
 written by:
 - (no process): `adapters::tests::coord_task_run`
 - (no process): `adapters::tests::evidence_task_runs`
 - (no process): `adapters::tests::memory_attribution`
+- (no process): `adapters::tests::support::g8031_snapshot_fixture`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `gateway::tests::coordinate_task`
 - (no process): `gateway::tests::mcp_gateway`
@@ -8404,15 +8431,21 @@ read by:
 - (no process): `adapters::tests::coord_task_project`
 - (no process): `gateway::tests::coordinate_task`
 - process(cargo-xtask): `adapters::context_repo`
+- process(cargo-xtask): `adapters::read_materialize`
 - process(humaux-gateway): `adapters::context_repo`
+- process(humaux-gateway): `adapters::read_materialize`
 - process(humaux-maintenance): `adapters::context_repo`
+- process(humaux-maintenance): `adapters::read_materialize`
 - process(humaux-private-worker): `adapters::context_repo`
+- process(humaux-private-worker): `adapters::read_materialize`
 - process(humaux-retrieval-worker): `adapters::context_repo`
+- process(humaux-retrieval-worker): `adapters::read_materialize`
 
 written by:
 - (no process): `adapters::tests::coord_task_project`
 - (no process): `adapters::tests::coord_task_run`
 - (no process): `adapters::tests::relation_kernel`
+- (no process): `adapters::tests::support::g8031_snapshot_fixture`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `gateway::tests::cross_tenant_canary`
 - (no process): `gateway::tests::mcp_gateway`
@@ -10182,6 +10215,7 @@ written by:
 - (no process): `adapters::tests::project_rollup`
 - (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::relation_kernel`
+- (no process): `adapters::tests::support::g8031_snapshot_fixture`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `adapters::tests::support::project_tree_fixture`
 - (no process): `gateway::tests::continuity_get`
@@ -10343,16 +10377,21 @@ executed by:
 - (no process): `adapters::tests::memory_attribution`
 - process(cargo-xtask): `adapters::attribution_repo`
 - process(cargo-xtask): `adapters::coord_task_repo`
+- process(cargo-xtask): `adapters::read_materialize`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::attribution_repo`
 - process(humaux-gateway): `adapters::coord_task_repo`
+- process(humaux-gateway): `adapters::read_materialize`
 - process(humaux-maintenance): `adapters::attribution_repo`
 - process(humaux-maintenance): `adapters::coord_task_repo`
+- process(humaux-maintenance): `adapters::read_materialize`
 - process(humaux-maintenance): `maintenance::rls_check`
 - process(humaux-private-worker): `adapters::attribution_repo`
 - process(humaux-private-worker): `adapters::coord_task_repo`
+- process(humaux-private-worker): `adapters::read_materialize`
 - process(humaux-retrieval-worker): `adapters::attribution_repo`
 - process(humaux-retrieval-worker): `adapters::coord_task_repo`
+- process(humaux-retrieval-worker): `adapters::read_materialize`
 
 ### `private.distill_candidates`
 read by:
@@ -10811,17 +10850,23 @@ executed by:
 ### `private.evidence_task_runs`
 read by:
 - process(cargo-xtask): `adapters::attribution_repo`
+- process(cargo-xtask): `adapters::read_materialize`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::attribution_repo`
+- process(humaux-gateway): `adapters::read_materialize`
 - process(humaux-maintenance): `adapters::attribution_repo`
+- process(humaux-maintenance): `adapters::read_materialize`
 - process(humaux-maintenance): `maintenance::rls_check`
 - process(humaux-private-worker): `adapters::attribution_repo`
+- process(humaux-private-worker): `adapters::read_materialize`
 - process(humaux-retrieval-worker): `adapters::attribution_repo`
+- process(humaux-retrieval-worker): `adapters::read_materialize`
 
 written by:
 - (no process): `adapters::tests::coord_task_project`
 - (no process): `adapters::tests::evidence_task_runs`
 - (no process): `adapters::tests::memory_attribution`
+- (no process): `adapters::tests::support::g8031_snapshot_fixture`
 - (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `adapters::evidence_repo`
 - process(cargo-xtask): `xtask::architecture_check`
@@ -15194,6 +15239,7 @@ modules naming it:
 - `adapters::byok`
 - `adapters::consolidate_repo`
 - `adapters::consolidation_reasoner`
+- `adapters::context_repo`
 - `adapters::context_repo::g8031_snapshot_tests`
 - `adapters::continuity_repo`
 - `adapters::contribution_entry_repo`

@@ -21,7 +21,9 @@ use humaux_domain::context::budget_views::MandatoryOverflow;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use crate::compiler::{ContextItem, FrozenLaneRow, FrozenReservation, compile};
+use crate::compiler::{
+    ContextItem, FrozenLaneRow, FrozenReservation, RecentCandidate, compile_with_recent,
+};
 
 /// 字节域里的一条 lane 项：id + 来源 selector + authority 线值。**没有分数、没有内容。**
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -123,6 +125,16 @@ pub fn assemble_with_context<B>(
     frozen: impl FrozenHandoffRead<B>,
     budget: B,
 ) -> (Handoff, crate::compiler::ContextOutcome) {
+    assemble_prepared_context(frozen.prepare(budget), Vec::new())
+}
+
+/// Compile authorized supplemental candidates with the frozen reservation. The Handoff v1
+/// manifest retains only Mandatory and Pinned entries.
+#[must_use]
+pub fn assemble_prepared_context(
+    frozen: FrozenSnapshot,
+    recent: Vec<RecentCandidate>,
+) -> (Handoff, crate::compiler::ContextOutcome) {
     let FrozenSnapshot {
         mandatory,
         pinned,
@@ -134,17 +146,15 @@ pub fn assemble_with_context<B>(
         needs_verification,
         unavailable_selectors,
         reservation,
-    } = frozen.prepare(budget);
+    } = frozen;
     let not_judged = not_judged_ids(&mandatory, &pinned);
-    let outcome = match reservation {
-        Err(overflow) => crate::compiler::ContextOutcome::Overflow(overflow),
-        Ok(supplemental_budget) => crate::compiler::ContextOutcome::Compiled(compile(
-            mandatory,
-            pinned,
-            supplemental_budget,
-            Vec::new(),
-        )),
-    };
+    let outcome =
+        match reservation {
+            Err(overflow) => crate::compiler::ContextOutcome::Overflow(overflow),
+            Ok(supplemental_budget) => crate::compiler::ContextOutcome::Compiled(
+                compile_with_recent(mandatory, pinned, supplemental_budget, recent),
+            ),
+        };
     let handoff = match &outcome {
         crate::compiler::ContextOutcome::Overflow(overflow) => Handoff {
             context_snapshot_seq,
@@ -184,9 +194,7 @@ pub fn assemble_with_context<B>(
                             authority: format!("{:?}", row.authority),
                         });
                     }
-                    ContextItem::Supplemental(_) => {
-                        unreachable!("handoff 的字节域不含 supplemental")
-                    }
+                    ContextItem::Supplemental(_) | ContextItem::Recent(_) => {}
                 }
             }
             let mandatory_returned = mandatory.len() as u64;
