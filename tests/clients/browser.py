@@ -21,12 +21,22 @@ class ConsentFields(HTMLParser):
     def __init__(self, body):
         super().__init__()
         self.fields = {}
+        self.targets = []
+        self.in_target_select = False
         self.feed(body)
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
         if tag == "input" and attrs.get("name") in {"ticket", "csrf"}:
             self.fields[attrs["name"]] = attrs["value"]
+        if tag == "select":
+            self.in_target_select = attrs.get("name") == "target"
+        elif tag == "option" and self.in_target_select and attrs.get("value"):
+            self.targets.append(attrs["value"])
+
+    def handle_endtag(self, tag):
+        if tag == "select":
+            self.in_target_select = False
 
 
 def postgres_command(env, statement):
@@ -85,10 +95,15 @@ def open_authorization(url):
     assert (status, continuation) == (303, auth_path), "login continuation"
     status, _, body = request(auth_path)
     assert status == 200, "authenticated consent page"
-    fields = ConsentFields(body).fields
-    assert fields.keys() == {"ticket", "csrf"}, "consent hidden fields"
+    consent = ConsentFields(body)
+    assert consent.fields.keys() == {"ticket", "csrf"}, "consent hidden fields"
     decision = "deny" if os.environ["OAUTH_CLIENT_FAULT"] in {"consent", "gemini-consent", "qwen-consent"} else "allow"
-    status, location, _ = request("/oauth/authorize", {**fields, "decision": decision})
+    submission = {**consent.fields, "decision": decision}
+    if decision == "allow":
+        tenants = [target for target in consent.targets if re.fullmatch(r"[a-f0-9-]{36}", target)]
+        assert len(tenants) == 1, "fixture has exactly one tenant-level choice"
+        submission["target"] = tenants[0]
+    status, location, _ = request("/oauth/authorize", submission)
     assert status == 303 and location, "consent redirect"
     actual = urlsplit(location)
     assert (actual.scheme, actual.netloc, actual.path) == (

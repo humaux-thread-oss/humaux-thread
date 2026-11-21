@@ -3,7 +3,7 @@
 //!   runtime role holds any privilege on the four tables, so every read goes through a door too.
 //!   The chooser settings door (0312) checks live tenant-admin authority and returns a committed row version.
 //!   The chooser read door (0313) returns the policy/group subset and holds shared locks through consent and refresh commits.
-//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, serde_json, sqlx, time]; services=[PostgreSQL(any) r=[control.memberships, control.tenants, control.users] x=[control.oauth_client_lookup, control.oauth_client_register, control.oauth_code_consume, control.oauth_code_issue, control.oauth_consent_tenants, control.oauth_dcr_register, control.oauth_grant_issue, control.oauth_grant_lookup, control.oauth_grant_revoke, control.oauth_chooser_identity_targets, control.oauth_chooser_lock_memberships, control.oauth_refresh_family_revoke, control.oauth_refresh_grant, control.oauth_refresh_rotate, control.read_mcp_chooser_decisions, control.write_mcp_chooser_settings]]; env=[]; modules=[adapters::postgres, adapters::request_guard_repo, adapters::session_repo, application::oauth, application::oauth_exchange, application::session, domain::error, domain::identity, domain::ids]
+//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, serde_json, sqlx, time]; services=[PostgreSQL(any) r=[control.memberships, control.tenants, control.users] x=[control.oauth_client_lookup, control.oauth_client_register, control.oauth_code_consume, control.oauth_code_issue, control.oauth_dcr_register, control.oauth_grant_issue, control.oauth_grant_lookup, control.oauth_grant_revoke, control.oauth_chooser_identity_targets, control.oauth_chooser_lock_memberships, control.oauth_refresh_family_revoke, control.oauth_refresh_grant, control.oauth_refresh_rotate, control.read_mcp_chooser_decisions, control.write_mcp_chooser_settings]]; env=[]; modules=[adapters::postgres, adapters::request_guard_repo, adapters::session_repo, application::oauth, application::oauth_exchange, application::session, domain::error, domain::identity, domain::ids]
 //! Called-by: [gateway::auth, gateway::bootstrap, tests]
 //! Invariants: [a raw code or refresh token never reaches this module: callers pass a SecretHash, whose Debug is redacted;
 //!   consume and rotate are single conditional statements inside the doors, so of two concurrent exchanges of one secret
@@ -17,10 +17,7 @@
 
 use std::time::Duration;
 
-use humaux_application::oauth::{
-    self, AllowedSubset, ConsentSubject, ConsentTarget, OAuthPolicy, ValidatedAuthorize,
-    ValidatedClientId,
-};
+use humaux_application::oauth::{AllowedSubset, ConsentTarget, ValidatedClientId};
 use humaux_application::session::{SessionPolicy, VerifiedSession};
 use humaux_domain::error::ErrorCode;
 use humaux_domain::identity::{AuthorizationScope, BoundedSet, McpPolicyEffect, PrincipalId};
@@ -73,11 +70,11 @@ fn ttl_seconds(ttl: Duration) -> Result<i32, ErrorCode> {
 
 type ConsentCheck = fn(request_guard_repo::EffectiveEntitlementFacts) -> Result<(), ErrorCode>;
 
-#[derive(Clone, Copy)]
 struct LockedSelection {
     session: VerifiedSession,
     session_policy: SessionPolicy,
     target: ConsentTarget,
+    client_id: String,
 }
 
 /// One open transaction of an OAuth exchange. Dropping it without [`OAuthTxn::commit`] rolls everything back.
@@ -98,19 +95,18 @@ pub async fn begin(pool: &RuntimeDbPool) -> Result<OAuthTxn, ErrorCode> {
     })
 }
 
-/// Persist the trusted selected target. Browser selection verification belongs to the caller.
-pub async fn persist_chooser_consent_code(
+/// Lock admission for a verified target while the caller prepares the code in this transaction.
+pub async fn begin_chooser_consent(
     pool: &RuntimeDbPool,
     session: VerifiedSession,
     session_policy: &SessionPolicy,
     target: ConsentTarget,
-    validated: &ValidatedAuthorize,
-    oauth_policy: &OAuthPolicy<'_>,
+    client: ValidatedClientId<'_>,
     check: ConsentCheck,
-) -> Result<String, ErrorCode> {
+) -> Result<OAuthTxn, ErrorCode> {
     let mut txn = begin(pool).await?;
     let allowed = txn
-        .allowed_mcp_targets(session.user_id, validated.validated_client_id(), &[target])
+        .allowed_mcp_targets(session.user_id, client, &[target])
         .await?;
     if !allowed.contains(&target) {
         return Err(ErrorCode::Forbidden);
@@ -142,20 +138,10 @@ pub async fn persist_chooser_consent_code(
         session,
         session_policy: *session_policy,
         target,
+        client_id: client.as_str().to_owned(),
     });
 
-    let terms = oauth::issue_code(
-        validated,
-        &ConsentSubject {
-            user_id: session.user_id,
-            tenant_id: tenant,
-            workspace_id: workspace,
-        },
-        oauth_policy,
-    )?;
-    humaux_application::oauth_exchange::persist_consent_code(Box::new(txn), &terms)
-        .await?
-        .ok_or(ErrorCode::Forbidden)
+    Ok(txn)
 }
 
 /// Atomically insert a dynamic client if there is unused-client capacity.
@@ -270,7 +256,7 @@ impl OAuthTxn {
     }
 
     /// Lock and validate consent entitlement, retaining the same policy for the post-insert check.
-    pub async fn admit_consent(
+    async fn admit_consent(
         &mut self,
         scope: &AuthorizationScope,
         check: ConsentCheck,
@@ -587,50 +573,20 @@ impl humaux_application::oauth_exchange::ExchangeTransaction for OAuthTxn {
         OAuthTxn::lookup_client(self, client_id).await
     }
 
-    async fn consent_tenants(&mut self, user: UserId) -> Result<Vec<TenantId>, ErrorCode> {
-        sqlx::query_scalar::<_, Uuid>("SELECT control.oauth_consent_tenants($1)")
-            .bind(user.0)
-            // dep: PostgreSQL(any) — resolve the live browser subject's tenant.
-            .fetch_all(&mut *self.txn)
-            .await
-            .map(|ids| ids.into_iter().map(TenantId).collect())
-            .map_err(db_failure)
-    }
-
     async fn issue_consent_code(
         &mut self,
         request: &CodeIssue<'_>,
         ttl: Duration,
     ) -> Result<bool, ErrorCode> {
-        let (scope, _) = self.consent.as_ref().ok_or(ErrorCode::Internal)?;
-        if scope.tenant_id() != request.tenant_id || scope.user_id() != Some(request.user_id) {
+        let selection = self.chooser.as_ref().ok_or(ErrorCode::Internal)?;
+        if selection.session.user_id != request.user_id
+            || selection.target != (request.tenant_id, request.workspace_id)
+            || selection.client_id != request.client_id
+        {
             return Err(ErrorCode::Forbidden);
         }
-        let issued = if let Some(chooser) = self.chooser {
-            if chooser.target != (request.tenant_id, request.workspace_id) {
-                return Err(ErrorCode::Forbidden);
-            }
-            self.issue_code(request, ttl).await?.is_some()
-        } else {
-            sqlx::query_scalar::<_, bool>(
-            "SELECT CASE WHEN ARRAY(SELECT control.oauth_consent_tenants($6)) = ARRAY[$7::uuid] \
-             THEN control.oauth_code_issue($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) IS NOT NULL ELSE false END",
-        )
-        .bind(request.code_hash.as_bytes().as_slice())
-        .bind(request.client_id)
-        .bind(request.redirect_uri)
-        .bind(request.pkce_challenge)
-        .bind(request.resource)
-        .bind(request.user_id.0)
-        .bind(request.tenant_id.0)
-        .bind(request.workspace_id.map(|id| id.0))
-        .bind(request.scopes)
-        .bind(ttl_seconds(ttl)?)
-        // dep: PostgreSQL(any) — recheck membership and persist in one statement.
-        .fetch_one(&mut *self.txn)
-        .await
-        .map_err(db_failure)?
-        };
+        let (session, session_policy) = (selection.session, selection.session_policy);
+        let issued = self.issue_code(request, ttl).await?.is_some();
         if issued {
             let (scope, check) = self.consent.as_ref().ok_or(ErrorCode::Internal)?;
             // The row is still locked, but the clock may have advanced during the insert.
@@ -638,18 +594,10 @@ impl humaux_application::oauth_exchange::ExchangeTransaction for OAuthTxn {
                 request_guard_repo::read_effective_entitlements_in_txn(&mut self.txn, scope, false)
                     .await?;
             check(facts)?;
-            // The insert may have waited while the subject's memberships changed.
-            let live = if let Some(chooser) = self.chooser {
-                session_repo::chooser_session_live(
-                    &mut self.txn,
-                    chooser.session,
-                    &chooser.session_policy,
-                    false,
-                )
-                .await?
-            } else {
-                self.consent_tenants(request.user_id).await?.as_slice() == [request.tenant_id]
-            };
+            // A lock wait can also consume the session's remaining lifetime.
+            let live =
+                session_repo::chooser_session_live(&mut self.txn, session, &session_policy, false)
+                    .await?;
             if !live {
                 return Err(ErrorCode::Forbidden);
             }

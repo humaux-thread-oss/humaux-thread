@@ -997,11 +997,13 @@ fn parse_oauth_http(
         resources.push(McpResourceRoute::Legacy.resource(&issuer));
     }
     let cimd = parse_cimd_policy(effective, &issuer)?;
+    let auth = parse_auth_lifetimes(effective)?;
     Ok(Some(OAuthHttpConfig {
         keys: Arc::new(keys),
         issuer,
         resources,
-        login_return_ttl: parse_auth_lifetimes(effective)?.login_challenge.ttl,
+        login_return_ttl: auth.login_challenge.ttl,
+        session_policy: humaux_application::session::SessionPolicy::from(&auth),
         code_ttl,
         access_ttl,
         refresh_ttl,
@@ -2636,26 +2638,6 @@ pub(crate) fn credential_store(
     humaux_adapters::credential_repo::PostgresCredentialStore::new(pool)
 }
 
-/// Bind the commercial read operations to the existing audited PG transactions.
-pub(crate) fn read_quota_store(
-    pool: &RuntimeDbPool,
-) -> impl humaux_application::read_quota::ReadQuotaStore<Audit = humaux_domain::audit::AuditEvent> + '_
-{
-    humaux_adapters::audited_read_quota::PostgresReadQuota::new(pool)
-}
-
-/// Read the current commercial admission policy for a consent target without reserving any quota.
-pub(crate) async fn check_oauth_entitlement(
-    pool: &RuntimeDbPool,
-    scope: &humaux_domain::identity::AuthorizationScope,
-) -> Result<(), humaux_domain::error::ErrorCode> {
-    use humaux_application::read_quota::{BMO_ENTITLEMENT, charge_policy_for};
-
-    charge_policy_for(&read_quota_store(pool), scope, BMO_ENTITLEMENT)
-        .await
-        .map(drop)
-}
-
 /// Apply the operator's public client registrations as one transaction before exposing the OAuth surface.
 pub async fn provision_oauth_clients(
     pool: &RuntimeDbPool,
@@ -2788,16 +2770,20 @@ pub async fn issue_oauth_chooser_code(
     target: humaux_application::oauth::ConsentTarget,
     validated: &humaux_application::oauth::ValidatedAuthorize,
     policy: &humaux_application::oauth::OAuthPolicy<'_>,
+    cimd: Option<&humaux_application::cimd::CimdClient>,
 ) -> Result<String, ErrorCode> {
-    use humaux_application::read_quota::{QuotaPolicyFacts, projected_bmo_policy};
+    use humaux_application::{
+        oauth::{ConsentSubject, issue_code},
+        oauth_exchange::{ClientKind, persist_consent_code},
+        read_quota::{QuotaPolicyFacts, projected_bmo_policy},
+    };
 
-    humaux_adapters::oauth_repo::persist_chooser_consent_code(
+    let mut txn = humaux_adapters::oauth_repo::begin_chooser_consent(
         pool,
         session,
         session_policy,
         target,
-        validated,
-        policy,
+        validated.validated_client_id(),
         |facts| {
             projected_bmo_policy(&QuotaPolicyFacts {
                 effective: facts.effective,
@@ -2807,46 +2793,12 @@ pub async fn issue_oauth_chooser_code(
             .map(drop)
         },
     )
-    .await
-}
-
-/// Open the consent write transaction and keep the admitted entitlement locked through issuance.
-pub(crate) async fn begin_oauth_consent(
-    pool: &RuntimeDbPool,
-    scope: &humaux_domain::identity::AuthorizationScope,
-    cimd: Option<&humaux_application::cimd::CimdClient>,
-) -> Result<
-    Box<dyn humaux_application::oauth_exchange::ExchangeTransaction>,
-    humaux_domain::error::ErrorCode,
-> {
-    use humaux_application::{
-        oauth_exchange::ExchangeTransaction,
-        read_quota::{BMO_ENTITLEMENT, QuotaPolicyFacts, quota_policy},
-    };
-    use humaux_domain::error::ErrorCode;
-
-    let user = scope.user_id().ok_or(ErrorCode::Forbidden)?;
-    let mut txn = humaux_adapters::oauth_repo::begin(pool).await?;
-    if txn.consent_tenants(user).await?.as_slice() != [scope.tenant_id()] {
-        return Err(ErrorCode::Forbidden);
-    }
-    txn.admit_consent(scope, |facts| {
-        quota_policy(
-            &QuotaPolicyFacts {
-                effective: facts.effective,
-                computed_at: facts.computed_at,
-                observed_at: facts.observed_at,
-            },
-            BMO_ENTITLEMENT,
-        )
-        .map(drop)
-    })
     .await?;
     if let Some(client) = cimd
         && !txn
             .register_client(
                 client.client_id(),
-                humaux_application::oauth_exchange::ClientKind::Cimd,
+                ClientKind::Cimd,
                 client.redirect_uris(),
                 &serde_json::json!({ "issuer": client.issuer() }),
                 Some(client.fetched_at()),
@@ -2855,7 +2807,18 @@ pub(crate) async fn begin_oauth_consent(
     {
         return Err(ErrorCode::Forbidden);
     }
-    Ok(Box::new(txn))
+    let terms = issue_code(
+        validated,
+        &ConsentSubject {
+            user_id: session.user_id,
+            tenant_id: target.0,
+            workspace_id: target.1,
+        },
+        policy,
+    )?;
+    persist_consent_code(Box::new(txn), &terms)
+        .await?
+        .ok_or(ErrorCode::Forbidden)
 }
 
 /// §83: wire the gateway guard to the request-persistence implementations.

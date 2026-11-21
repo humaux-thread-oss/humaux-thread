@@ -2,8 +2,8 @@
 //! Depends-on: crates=[axum, humaux-adapters, humaux-application, humaux-domain, humaux-protocol, serde, serde_json, time, url, uuid]; services=[]; env=[]; modules=[adapters::postgres, application::cimd, application::login, application::oauth, application::oauth_exchange, application::session, application::signed_token, domain::error, domain::identity, domain::ids, gateway::auth_pages, gateway::bootstrap, gateway::guard, gateway::limiter, protocol::edge]
 //! Called-by: [gateway::bootstrap, gateway::main, tests]
 //! Invariants: [OAuth refusals render OAUTH_REASONS strings; DCR admission uses the bounded IP limiter; precheck precedes consume; spent codes and revoking denies
-//!   commit, other denies roll back; no raw code or refresh token is logged or stored]
-//! Spec: §73.5; §78.1; M02 D3; M02 D4; M02 D9; RFC 8414; RFC 8707; RFC 6749 §5; MCP 2026-07-28
+//!   commit, other denies roll back; consent submits one exact target from a signed, session-bound page; no raw code or refresh token is logged or stored]
+//! Spec: ADR-0137; §73.5; §78.1; M02 D3; M02 D4; M02 D9; RFC 8414; RFC 8707; RFC 6749 §5; MCP 2026-07-28
 
 use crate::{
     auth_pages,
@@ -27,30 +27,31 @@ use humaux_application::{
     login::{self, PasswordlessLoginPort},
     oauth::{
         self, ACCESS_TOKEN_LABEL, AccessTerms, AuthorizeRequest, ClientView, CodeExchangeRequest,
-        ConsentSubject, OAuthPolicy, OAuthReason, RefreshRequest, RegistrationBudget,
+        ConsentTarget, OAuthPolicy, OAuthReason, RefreshRequest, RegistrationBudget,
         SUPPORTED_SCOPES, ValidatedAuthorize,
     },
     oauth_exchange::{self, ClientKind, ExchangeStore},
-    session::{SessionSecret, VerifiedSession, csrf_token},
-    signed_token::{FIELD_SEP, TokenKeys, TokenLabel},
+    session::{SessionPolicy, SessionSecret, VerifiedSession, csrf_token},
+    signed_token::{TokenKeys, TokenLabel},
 };
 use humaux_domain::{
     error::ErrorCode,
-    identity::{AuthorizationScope, BoundedSet, PrincipalId},
-    ids::{TenantId, UserId},
+    identity::BoundedSet,
+    ids::{TenantId, WorkspaceId},
 };
 use humaux_protocol::edge::{FETCH_SITE_HEADER_NAME, FetchSite, SESSION_COOKIE_NAME, verify_csrf};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, net::SocketAddr, sync::Arc, time::Duration};
 use time::OffsetDateTime;
 use url::{Url, form_urlencoded};
+use uuid::Uuid;
 
 const AUTHORIZE: &str = "/oauth/authorize";
 const REVOKE: &str = "/oauth/revoke";
 const REGISTER: &str = "/oauth/register";
 // Matches the client registry's M02 D5 metadata bound.
 const REGISTRATION_BODY_LIMIT: usize = 8192;
-const CONSENT_LABEL: TokenLabel = TokenLabel::new(b"oauth-consent@1", b"oauth-consent.kid@1");
+const CONSENT_LABEL: TokenLabel = TokenLabel::new(b"oauth-consent@2", b"oauth-consent.kid@2");
 // A signed, hex-encoded return value must fit in the browser's 4 KiB cookie.
 const MAX_AUTH_QUERY: usize = 1750;
 
@@ -66,6 +67,8 @@ pub struct OAuthHttpConfig {
     pub resources: Vec<String>,
     /// Same lifetime as the interactive login challenge.
     pub login_return_ttl: Duration,
+    /// The same console session policy used by the passwordless login adapter.
+    pub session_policy: SessionPolicy,
     /// Authorization-code lifetime.
     pub code_ttl: Duration,
     /// Access-token lifetime.
@@ -536,30 +539,6 @@ fn authorize_refusal(state: &HttpState, denied: &oauth::AuthorizeRefusal) -> Res
     refusal(denied.refusal.reason)
 }
 
-async fn sole_tenant(
-    state: &HttpState,
-    session: VerifiedSession,
-) -> Result<AuthorizationScope, ErrorCode> {
-    let mut txn = state.pool.begin_exchange().await?;
-    let tenants = txn.consent_tenants(session.user_id).await?;
-    let [tenant] = tenants.as_slice() else {
-        return Err(ErrorCode::Forbidden);
-    };
-    txn.commit().await?;
-    let scope = consent_scope(*tenant, session.user_id)?;
-    crate::bootstrap::check_oauth_entitlement(state.pool.as_ref(), &scope).await?;
-    Ok(scope)
-}
-
-fn consent_scope(tenant: TenantId, user: UserId) -> Result<AuthorizationScope, ErrorCode> {
-    Ok(AuthorizationScope::new(
-        tenant,
-        PrincipalId(user.0),
-        Some(user),
-        BoundedSet::new([])?,
-    ))
-}
-
 fn consent_failure(code: ErrorCode) -> Response {
     match code {
         ErrorCode::Forbidden | ErrorCode::EntitlementRequired => auth_pages::forbidden(),
@@ -585,11 +564,18 @@ async fn authorize(
         Ok(None) => return request_login(&state, &query),
         Err(code) => return server_failure(code),
     };
-    let tenant = match sole_tenant(&state, session).await {
-        Ok(tenant) => tenant,
+    let targets = match crate::bootstrap::oauth_chooser_candidates(
+        state.pool.as_ref(),
+        session,
+        &state.config.session_policy,
+        &validated.request,
+    )
+    .await
+    {
+        Ok(targets) => targets,
         Err(code) => return consent_failure(code),
     };
-    show_consent(&state, &validated, session, tenant.tenant_id().0, &query)
+    show_consent(&state, &validated, session, &targets, query)
 }
 
 fn request_login(state: &HttpState, query: &str) -> Response {
@@ -611,20 +597,30 @@ fn show_consent(
     state: &HttpState,
     authorization: &Authorization,
     session: VerifiedSession,
-    tenant: uuid::Uuid,
-    query: &str,
+    targets: &BoundedSet<ConsentTarget>,
+    query: String,
 ) -> Response {
     let validated = &authorization.request;
     let ttl = state.config.code_ttl.as_secs();
     let expires = auth_pages::unix_now().saturating_add(ttl);
     let csrf = csrf_token(&state.config.keys, session.session_id);
-    let ticket = state.config.keys.sign(
-        &CONSENT_LABEL,
-        &format!(
-            "{expires}{FIELD_SEP}{}{FIELD_SEP}{}{FIELD_SEP}{query}",
-            session.session_id.0, tenant
-        ),
-    );
+    let signed_page = ConsentTicket {
+        expires,
+        session_id: session.session_id.0,
+        query,
+        targets: targets
+            .iter()
+            .map(|(tenant, workspace)| (tenant.0, workspace.map(|id| id.0)))
+            .collect(),
+    };
+    let Ok(payload) = serde_json::to_string(&signed_page) else {
+        return server_failure(ErrorCode::Internal);
+    };
+    let ticket = state.config.keys.sign(&CONSENT_LABEL, &payload);
+    let options = signed_page.targets.iter().map(|(tenant, workspace)| match workspace {
+        Some(workspace) => format!(r#"<option value="{tenant}/{workspace}">Tenant {tenant}, workspace {workspace}</option>"#),
+        None => format!(r#"<option value="{tenant}">Tenant {tenant}</option>"#),
+    }).collect::<String>();
     let client = html_text(&validated.client_id);
     let client_details = authorization
         .cimd
@@ -648,15 +644,16 @@ fn show_consent(
         });
     let resource = html_text(&validated.resource);
     let scopes = html_text(&validated.scopes.join(", "));
-    Html(format!(
+    ([(header::CACHE_CONTROL, "no-store")], Html(format!(
         r#"<!doctype html><html lang="en"><meta charset="utf-8"><title>Authorize client</title>
-<main><h1>Authorize client</h1><p>{client} requests {scopes} on {resource} for tenant {}.</p>{client_details}
+<main><h1>Authorize client</h1><p>{client} requests {scopes} on {resource}.</p>{client_details}
 <form action="{AUTHORIZE}" method="post"><input type="hidden" name="ticket" value="{ticket}">
 <input type="hidden" name="csrf" value="{csrf}">
+<label>Connection target <select name="target" required>
+<option value="" disabled selected>Choose a tenant or workspace</option>{options}</select></label>
 <button type="submit" name="decision" value="allow">Allow</button>
-<button type="submit" name="decision" value="deny">Deny</button></form></main></html>"#,
-        tenant
-    ))
+<button type="submit" name="decision" value="deny" formnovalidate>Deny</button></form></main></html>"#,
+    )))
     .into_response()
 }
 
@@ -665,21 +662,38 @@ struct ConsentForm {
     ticket: String,
     csrf: String,
     decision: String,
+    target: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct ConsentTicket {
+    expires: u64,
+    session_id: Uuid,
+    query: String,
+    targets: Vec<(Uuid, Option<Uuid>)>,
+}
+
+impl ConsentTicket {
+    fn select(&self, submitted: &str) -> Option<ConsentTarget> {
+        let (tenant, workspace) = match submitted.split_once('/') {
+            Some((tenant, workspace)) => (tenant.parse().ok()?, Some(workspace.parse().ok()?)),
+            None => (submitted.parse().ok()?, None),
+        };
+        self.targets
+            .contains(&(tenant, workspace))
+            .then_some((TenantId(tenant), workspace.map(WorkspaceId)))
+    }
 }
 
 fn consent_ticket(
     config: &OAuthHttpConfig,
     ticket: &str,
     session: VerifiedSession,
-) -> Option<(uuid::Uuid, String)> {
+) -> Option<ConsentTicket> {
     let payload = config.keys.verify(&CONSENT_LABEL, ticket).ok()?;
-    let mut parts = payload.splitn(4, FIELD_SEP);
-    let expiry = parts.next()?.parse::<u64>().ok()?;
-    let session_id = parts.next()?.parse::<uuid::Uuid>().ok()?;
-    let tenant = parts.next()?.parse().ok()?;
-    let query = parts.next()?;
-    (expiry > auth_pages::unix_now() && session_id == session.session_id.0)
-        .then(|| (tenant, query.to_owned()))
+    let page: ConsentTicket = serde_json::from_str(&payload).ok()?;
+    (page.expires > auth_pages::unix_now() && page.session_id == session.session_id.0)
+        .then_some(page)
 }
 
 async fn consent(
@@ -706,10 +720,10 @@ async fn consent(
     ) {
         return auth_pages::forbidden();
     }
-    let Some((tenant, query)) = consent_ticket(&state.config, &form.ticket, session) else {
+    let Some(page) = consent_ticket(&state.config, &form.ticket, session) else {
         return auth_pages::forbidden();
     };
-    let authorization = match validate(&state, &query).await {
+    let authorization = match validate(&state, &page.query).await {
         Ok(authorization) => authorization,
         Err(response) => return *response,
     };
@@ -723,7 +737,14 @@ async fn consent(
                 state: request.state.clone(),
             },
         ),
-        "allow" => allow_consent(&state, session, tenant, &authorization).await,
+        "allow" => match form
+            .target
+            .as_deref()
+            .and_then(|target| page.select(target))
+        {
+            Some(target) => allow_consent(&state, session, target, &authorization).await,
+            None => auth_pages::forbidden(),
+        },
         _ => auth_pages::forbidden(),
     }
 }
@@ -731,43 +752,28 @@ async fn consent(
 async fn allow_consent(
     state: &HttpState,
     session: VerifiedSession,
-    tenant: uuid::Uuid,
+    target: ConsentTarget,
     authorization: &Authorization,
 ) -> Response {
     let request = &authorization.request;
-    let tenant = TenantId(tenant);
-    let scope = match consent_scope(tenant, session.user_id) {
-        Ok(scope) => scope,
-        Err(code) => return consent_failure(code),
-    };
-    let txn = match crate::bootstrap::begin_oauth_consent(
+    match crate::bootstrap::issue_oauth_chooser_code(
         state.pool.as_ref(),
-        &scope,
+        session,
+        &state.config.session_policy,
+        target,
+        request,
+        &state.config.policy(),
         authorization.cimd.as_deref(),
     )
     .await
     {
-        Ok(txn) => txn,
-        Err(code) => return consent_failure(code),
-    };
-    let subject = ConsentSubject {
-        user_id: session.user_id,
-        tenant_id: tenant,
-        workspace_id: None,
-    };
-    let terms = match oauth::issue_code(request, &subject, &state.config.policy()) {
-        Ok(terms) => terms,
-        Err(code) => return server_failure(code),
-    };
-    match oauth_exchange::persist_consent_code(txn, &terms).await {
-        Ok(Some(code)) => callback(
+        Ok(code) => callback(
             state,
             &request.redirect_uri,
             request.state.as_deref(),
             "code",
             &code,
         ),
-        Ok(None) => auth_pages::forbidden(),
         Err(code) => consent_failure(code),
     }
 }

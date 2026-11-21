@@ -224,6 +224,7 @@ impl Harness {
             target,
             &self.validated,
             &policy(&self.resources, &self.scopes),
+            None,
         ))
     }
 

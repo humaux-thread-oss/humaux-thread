@@ -1,10 +1,10 @@
-//! `gateway::tests::oauth_flow` — G-M02-7/8/9/14 through real HTTP, role_gateway and PostgreSQL doors.
+//! `gateway::tests::oauth_flow` — ADR-0137 chooser and G-M02-5/6/7/8/9/14 through real HTTP and PG doors.
 //! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-protocol,
 //!   humaux-testkit, postgres, rand, serde_json, time, tokio, url, uuid];
-//!   services=[HTTP(loopback), PostgreSQL(any) r=[control.oauth_authorization_codes, control.oauth_client_registrations, control.oauth_grants, ops.email_outbox] w=[control.workspaces, control.workspace_memberships, control.email_challenges, control.entitlement_snapshots, control.memberships, control.oauth_authorization_codes, control.oauth_client_registrations,
+//!   services=[HTTP(loopback), PostgreSQL(any) r=[control.mcp_connection_policies, control.oauth_authorization_codes, control.oauth_client_registrations, control.oauth_grants, ops.email_outbox] w=[control.workspaces, control.workspace_memberships, control.email_challenges, control.entitlement_snapshots, control.memberships, control.oauth_authorization_codes, control.oauth_client_registrations,
 //!   control.oauth_grants, control.oauth_refresh_tokens, control.sessions, control.tenants, control.user_emails, control.users, ops.email_outbox]
 //!   x=[control.bump_user_security_epoch], PostgreSQL(role_gateway)]; env=[CI, HUMAUX_TEST_PG_DSN];
-//!   modules=[application::cimd, adapters::oauth_repo, adapters::postgres, adapters::session_repo, application::auth, application::login, application::oauth, application::session, application::signed_token, contracts::retrieval_config, domain::context, domain::dataclass, domain::error, domain::identity,
+//!   modules=[application::cimd, adapters::oauth_repo, adapters::postgres, adapters::session_repo, adapters::tests::support::throwaway_db, application::auth, application::login, application::oauth, application::session, application::signed_token, contracts::retrieval_config, domain::context, domain::dataclass, domain::error, domain::identity,
 //!   domain::ids, gateway::auth, gateway::auth_pages, gateway::bootstrap, gateway::context, gateway::guard, gateway::limiter, gateway::mcp_application, gateway::oauth_http, gateway::remember, humaux-testkit, protocol::edge, protocol::mcp, protocol::mcp_catalog]
 //! Called-by: [cargo-test]
 //! Invariants: [fixture rows are unique and cleaned; missing DB on CI fails; token comparisons use production
@@ -57,6 +57,9 @@ use tokio::{
 };
 use uuid::Uuid;
 
+#[path = "../../../crates/adapters/tests/support/throwaway_db.rs"]
+mod throwaway_db;
+
 const ORIGIN: &str = "https://as.example.test";
 const NATIVE_RESOURCE: &str = "https://as.example.test/mcp";
 const LEGACY_RESOURCE: &str = "https://as.example.test/mcp/legacy";
@@ -74,6 +77,7 @@ fn config(max: u64) -> OAuthHttpConfig {
         issuer: ORIGIN.to_owned(),
         resources: vec![NATIVE_RESOURCE.to_owned()],
         login_return_ttl: Duration::from_secs(900),
+        session_policy: SessionPolicy::from(&AuthConfig::default()),
         code_ttl: Duration::from_secs(300),
         access_ttl: Duration::from_secs(3600),
         refresh_ttl: Duration::from_secs(3600),
@@ -118,6 +122,7 @@ struct Handle {
     client_id: String,
     registered_clients: Vec<String>,
     scopes: Vec<String>,
+    _db: Option<throwaway_db::ThrowawayDb>,
 }
 impl Drop for Handle {
     fn drop(&mut self) {
@@ -168,53 +173,70 @@ impl DbIntegrationFixture for OAuthFixture {
                 return Err(DbFixtureSkipReason::NoDatabaseUrl);
             }
         };
-        // dep: PostgreSQL(any) — fixture setup and inspection only
-        let mut admin = Client::connect(&dsn, NoTls)
-            .map_err(|e| DbFixtureSkipReason::ConnectFailed(e.to_string()))?;
-        let setup = |e: postgres::Error| DbFixtureSkipReason::IsolationSetupFailed(e.to_string());
-        let tenant_id = admin.query_one("INSERT INTO control.tenants(name,state) VALUES ('oauth_flow fixture','ACTIVE') RETURNING tenant_id", &[]).map_err(setup)?.get(0);
-        let user_id = admin
-            .query_one(
-                "INSERT INTO control.users(state) VALUES ('ACTIVE') RETURNING user_id",
-                &[],
-            )
-            .map_err(setup)?
-            .get(0);
-        let client_id = format!("client-{}", Uuid::new_v4());
-        let rt = tokio::runtime::Runtime::new()
-            .map_err(|e| DbFixtureSkipReason::IsolationSetupFailed(e.to_string()))?;
-        // dep: PostgreSQL(role_gateway) — the production doors under test
-        let gateway = rt
-            .block_on(RuntimeDbPool::connect(&dsn_as_role(&dsn)))
-            .map_err(|e| DbFixtureSkipReason::IsolationSetupFailed(e.to_string()))?;
-        let h = Handle {
-            rt,
-            gateway,
-            admin,
-            dsn,
-            tenant_id,
-            user_id,
-            client_id,
-            registered_clients: Vec::new(),
-            scopes: vec!["context:read".to_owned(), "memory:write".to_owned()],
-        };
-        h.rt.block_on(async {
-            let mut txn = oauth_repo::begin(&h.gateway).await?;
-            assert!(
-                txn.register_client(
-                    &h.client_id,
-                    ClientKind::Static,
-                    &[REDIRECT.to_owned()],
-                    &serde_json::json!({}),
-                    None
-                )
-                .await?
-            );
-            txn.commit().await
-        })
-        .map_err(|e| DbFixtureSkipReason::IsolationSetupFailed(format!("{e:?}")))?;
-        Ok(h)
+        oauth_handle(dsn, None)
     }
+}
+
+struct IsolatedOAuthFixture;
+impl DbIntegrationFixture for IsolatedOAuthFixture {
+    type Handle = Handle;
+    fn isolate() -> Result<Handle, DbFixtureSkipReason> {
+        let db = throwaway_db::create("oauth_browser")?;
+        oauth_handle(db.dsn(), Some(db))
+    }
+}
+
+fn oauth_handle(
+    dsn: String,
+    db: Option<throwaway_db::ThrowawayDb>,
+) -> Result<Handle, DbFixtureSkipReason> {
+    // dep: PostgreSQL(any) — fixture setup and inspection only.
+    let mut admin = Client::connect(&dsn, NoTls)
+        .map_err(|e| DbFixtureSkipReason::ConnectFailed(e.to_string()))?;
+    let setup = |e: postgres::Error| DbFixtureSkipReason::IsolationSetupFailed(e.to_string());
+    let tenant_id = admin.query_one("INSERT INTO control.tenants(name,state) VALUES ('oauth_flow fixture','ACTIVE') RETURNING tenant_id", &[]).map_err(setup)?.get(0);
+    let user_id = admin
+        .query_one(
+            "INSERT INTO control.users(state) VALUES ('ACTIVE') RETURNING user_id",
+            &[],
+        )
+        .map_err(setup)?
+        .get(0);
+    let client_id = format!("client-{}", Uuid::new_v4());
+    let rt = tokio::runtime::Runtime::new()
+        .map_err(|e| DbFixtureSkipReason::IsolationSetupFailed(e.to_string()))?;
+    // dep: PostgreSQL(role_gateway) — the production doors under test
+    let gateway = rt
+        .block_on(RuntimeDbPool::connect(&dsn_as_role(&dsn)))
+        .map_err(|e| DbFixtureSkipReason::IsolationSetupFailed(e.to_string()))?;
+    let h = Handle {
+        rt,
+        gateway,
+        admin,
+        dsn,
+        tenant_id,
+        user_id,
+        client_id,
+        registered_clients: Vec::new(),
+        scopes: vec!["context:read".to_owned(), "memory:write".to_owned()],
+        _db: db,
+    };
+    h.rt.block_on(async {
+        let mut txn = oauth_repo::begin(&h.gateway).await?;
+        assert!(
+            txn.register_client(
+                &h.client_id,
+                ClientKind::Static,
+                &[REDIRECT.to_owned()],
+                &serde_json::json!({}),
+                None
+            )
+            .await?
+        );
+        txn.commit().await
+    })
+    .map_err(|e| DbFixtureSkipReason::IsolationSetupFailed(format!("{e:?}")))?;
+    Ok(h)
 }
 fn guard_settings() -> GuardSettings {
     let rate = || RatePolicy::new(10_000, 10_000).expect("positive");
@@ -255,9 +277,13 @@ fn serve_with_legacy(h: &Handle) -> SocketAddr {
 }
 
 fn serve_surface(h: &Handle, config: Option<OAuthHttpConfig>) -> SocketAddr {
+    serve_oauth_dsn(h, config, &dsn_as_role(&h.dsn))
+}
+
+fn serve_oauth_dsn(h: &Handle, config: Option<OAuthHttpConfig>, dsn: &str) -> SocketAddr {
     // dep: PostgreSQL(role_gateway) — §79.2: exercise the runtime role.
     let pool =
-        h.rt.block_on(RuntimeDbPool::connect(&dsn_as_role(&h.dsn)))
+        h.rt.block_on(RuntimeDbPool::connect(dsn))
             .expect("gateway pool");
     let mut settings = guard_settings();
     settings.trusted_proxies.trusted_proxy_cidrs = vec!["127.0.0.1/32".parse().unwrap()];
@@ -1596,10 +1622,32 @@ fn hidden<'a>(reply: &'a Reply, name: &str) -> &'a str {
 }
 
 fn consent_body(page: &Reply, decision: &str) -> String {
+    let target = (decision == "allow").then(|| {
+        let targets = consent_targets(page);
+        assert_eq!(
+            targets.len(),
+            1,
+            "single-target test fixture must explicitly select its option"
+        );
+        targets[0]
+    });
+    consent_selection(page, hidden(page, "csrf"), decision, target)
+}
+
+fn consent_targets(page: &Reply) -> Vec<&str> {
+    page.body
+        .split(r#"<option value=""#)
+        .skip(1)
+        .filter_map(|option| option.split('"').next().filter(|id| !id.is_empty()))
+        .collect()
+}
+
+fn consent_selection(page: &Reply, csrf: &str, decision: &str, target: Option<&str>) -> String {
     form(&[
         ("ticket", hidden(page, "ticket")),
-        ("csrf", hidden(page, "csrf")),
+        ("csrf", csrf),
         ("decision", decision),
+        ("target", target.unwrap_or_default()),
     ])
 }
 
@@ -1639,10 +1687,10 @@ fn m02_10b_rejects_zero_active_tenants() {
         h.admin.execute("UPDATE control.memberships SET state='SUSPENDED' WHERE tenant_id=$1 AND user_id=$2",
             &[&tenant, &h.user_id]).unwrap();
         let path = authorize_url(&h.client_id, REDIRECT, "S256");
-        assert_eq!(
-            browser_get(&h, serve(&h, 7200), &path, &session_cookie(&h)).status,
-            403
-        );
+        let empty = browser_get(&h, serve(&h, 7200), &path, &session_cookie(&h));
+        assert_eq!(empty.status, 403);
+        assert!(!empty.body.contains("name=\"target\"") && !empty.headers.contains_key("location"));
+        assert_eq!(authorization_code_count(&mut h), 0);
     });
 }
 
@@ -1660,39 +1708,208 @@ fn m02_10b_rejects_no_entitlement() {
 }
 
 #[test]
-fn m02_10b_rejects_multiple_active_tenants() {
-    run_db_fixture::<OAuthFixture, _>("m02_10b_rejects_multiple_active_tenants", |mut h| {
-        let address = serve(&h, 7200);
-        let session = session_cookie(&h);
-        let path = authorize_url(&h.client_id, REDIRECT, "S256");
-        let tenant = h.tenant_id;
-        add_active_membership(&mut h, tenant);
-        add_entitlement(&mut h, tenant);
-        let page = browser_get(&h, address, &path, &session);
-        assert_eq!(page.status, 200, "sole entitled tenant");
-        let second: Uuid = h.admin.query_one("INSERT INTO control.tenants(name,state) VALUES ('oauth second fixture','ACTIVE') RETURNING tenant_id", &[]).unwrap().get(0);
-        add_active_membership(&mut h, second);
-        add_entitlement(&mut h, second);
-        let multiple = browser_get(&h, address, &path, &session);
-        let stale = browser_consent(&h, address, &session, ORIGIN, &consent_body(&page, "allow"));
-        h.admin
-            .execute(
-                "DELETE FROM control.entitlement_snapshots WHERE tenant_id=$1",
-                &[&second],
-            )
-            .unwrap();
-        h.admin
-            .execute(
-                "DELETE FROM control.memberships WHERE tenant_id=$1",
-                &[&second],
-            )
-            .unwrap();
-        h.admin
-            .execute("DELETE FROM control.tenants WHERE tenant_id=$1", &[&second])
-            .unwrap();
-        assert_eq!(multiple.status, 403, "multiple active entitled tenants");
-        assert_eq!(stale.status, 403, "changed authority after GET");
-    });
+fn chooser_browser_requires_an_explicit_signed_target() {
+    run_db_fixture::<IsolatedOAuthFixture, _>(
+        "chooser_browser_requires_an_explicit_signed_target",
+        |mut h| {
+            let tenant = h.tenant_id;
+            let second: Uuid = h.admin.query_one(
+            "INSERT INTO control.tenants(name,state) VALUES ('other chooser tenant','ACTIVE') RETURNING tenant_id", &[],
+        ).unwrap().get(0);
+            for id in [tenant, second] {
+                add_active_membership(&mut h, id);
+                add_entitlement(&mut h, id);
+            }
+            let workspace: Uuid = h.admin.query_one(
+            "INSERT INTO control.workspaces(tenant_id,name) VALUES($1,'selected workspace') RETURNING workspace_id", &[&second],
+        ).unwrap().get(0);
+            h.admin.execute(
+            "INSERT INTO control.workspace_memberships(tenant_id,workspace_id,user_id,role) VALUES($1,$2,$3,'MEMBER')",
+            &[&second, &workspace, &h.user_id],
+        ).unwrap();
+            let third: Uuid = h.admin.query_one(
+            "INSERT INTO control.tenants(name,state) VALUES ('later chooser tenant','ACTIVE') RETURNING tenant_id", &[],
+        ).unwrap().get(0);
+            add_entitlement(&mut h, third);
+
+            let address = serve(&h, 7200);
+            let session = session_cookie(&h);
+            let path = authorize_url(&h.client_id, REDIRECT, "S256");
+            let page = browser_get(&h, address, &path, &session);
+            assert_eq!(page.status, 200);
+            assert_eq!(page.headers["cache-control"], "no-store");
+            let selected = format!("{second}/{workspace}");
+            let offered = consent_targets(&page);
+            assert_eq!(offered.len(), 3);
+            assert!(offered.contains(&tenant.to_string().as_str()));
+            assert!(offered.contains(&second.to_string().as_str()));
+            assert!(offered.contains(&selected.as_str()));
+            assert!(
+                !page.body.contains(&third.to_string()),
+                "non-member tenant must not be displayed"
+            );
+            add_active_membership(&mut h, third);
+            let unsigned = third.to_string();
+            let next_page = browser_get(&h, address, &path, &session);
+            assert!(
+                consent_targets(&next_page).contains(&unsigned.as_str()),
+                "target is now eligible on a new page"
+            );
+
+            let csrf = hidden(&page, "csrf");
+            for (target, reason) in [
+                (None, "missing explicit selection"),
+                (
+                    Some(unsigned.as_str()),
+                    "target absent from this signed page",
+                ),
+            ] {
+                let reply = browser_consent(
+                    &h,
+                    address,
+                    &session,
+                    ORIGIN,
+                    &consent_selection(&page, csrf, "allow", target),
+                );
+                assert_eq!(reply.status, 403, "{reason}");
+                assert!(!reply.headers.contains_key("location"), "{reason}");
+            }
+            let ticket = hidden(&page, "ticket");
+            let first = if ticket.starts_with('0') { '1' } else { '0' };
+            let altered = format!("{first}{}", &ticket[1..]);
+            let tampered = form(&[
+                ("ticket", &altered),
+                ("csrf", csrf),
+                ("decision", "allow"),
+                ("target", &selected),
+            ]);
+            assert_eq!(
+                browser_consent(&h, address, &session, ORIGIN, &tampered).status,
+                403,
+                "altered signed ticket"
+            );
+            assert_eq!(authorization_code_count(&mut h), 0);
+
+            let chosen = browser_consent(
+                &h,
+                address,
+                &session,
+                ORIGIN,
+                &consent_selection(&page, csrf, "allow", Some(&selected)),
+            );
+            let callback = callback(&chosen);
+            assert_eq!(callback["state"], "state + & 東京");
+            let row = h.admin.query_one(
+            "SELECT tenant_id, workspace_id FROM control.oauth_authorization_codes WHERE user_id=$1",
+            &[&h.user_id],
+        ).unwrap();
+            assert_eq!(
+                (row.get::<_, Uuid>(0), row.get::<_, Option<Uuid>>(1)),
+                (second, Some(workspace))
+            );
+        },
+    );
+}
+
+#[test]
+fn chooser_browser_binds_ticket_to_the_session_even_with_valid_csrf() {
+    run_db_fixture::<OAuthFixture, _>(
+        "chooser_browser_binds_ticket_to_the_session_even_with_valid_csrf",
+        |mut h| {
+            let tenant = h.tenant_id;
+            add_active_membership(&mut h, tenant);
+            add_entitlement(&mut h, tenant);
+            let address = serve(&h, 7200);
+            let path = authorize_url(&h.client_id, REDIRECT, "S256");
+            let original = session_cookie(&h);
+            let other = session_cookie(&h);
+            let page = browser_get(&h, address, &path, &original);
+            let other_page = browser_get(&h, address, &path, &other);
+            assert_eq!((page.status, other_page.status), (200, 200));
+            let target = tenant.to_string();
+            for (origin, csrf) in [
+                ("https://wrong.example.test", hidden(&page, "csrf")),
+                (ORIGIN, "invalid"),
+            ] {
+                let body = consent_selection(&page, csrf, "allow", Some(&target));
+                let reply = browser_consent(&h, address, &original, origin, &body);
+                assert_eq!(reply.status, 403, "origin and CSRF checks precede issuance");
+                assert!(!reply.headers.contains_key("location"));
+            }
+            let body =
+                consent_selection(&page, hidden(&other_page, "csrf"), "allow", Some(&target));
+            let reply = browser_consent(&h, address, &other, ORIGIN, &body);
+            assert_eq!(
+                reply.status, 403,
+                "consent ticket must belong to the current session"
+            );
+            assert!(!reply.headers.contains_key("location"));
+            assert_eq!(authorization_code_count(&mut h), 0);
+            let accepted = browser_consent(
+                &h,
+                address,
+                &other,
+                ORIGIN,
+                &consent_body(&other_page, "allow"),
+            );
+            assert!(
+                callback(&accepted).contains_key("code"),
+                "other session and its CSRF are valid"
+            );
+        },
+    );
+}
+
+#[test]
+#[ignore = "lane(a:disposable) takes AccessExclusive locks on policy and entitlement tables in its own database"]
+fn chooser_browser_dependency_failure_never_defaults_to_tenant() {
+    run_db_fixture::<IsolatedOAuthFixture, _>(
+        "chooser_browser_dependency_failure_never_defaults_to_tenant",
+        |mut h| {
+            let tenant = h.tenant_id;
+            add_active_membership(&mut h, tenant);
+            add_entitlement(&mut h, tenant);
+            let dsn = format!("{}%20-c%20lock_timeout%3D200ms", dsn_as_role(&h.dsn));
+            let address = serve_oauth_dsn(&h, Some(config(7200)), &dsn);
+            let session = session_cookie(&h);
+            let path = authorize_url(&h.client_id, REDIRECT, "S256");
+            let page = browser_get(&h, address, &path, &session);
+            assert_eq!(page.status, 200);
+            let body = consent_body(&page, "allow");
+            // dep: PostgreSQL(any) — the blocker is independent of the browser fixture connection.
+            let mut owner = Client::connect(&h.dsn, NoTls).unwrap();
+            for (dependency, lock) in [
+                (
+                    "policy",
+                    "LOCK TABLE control.mcp_connection_policies IN ACCESS EXCLUSIVE MODE",
+                ),
+                (
+                    "commercial",
+                    "LOCK TABLE control.entitlement_snapshots IN ACCESS EXCLUSIVE MODE",
+                ),
+            ] {
+                // dep: PostgreSQL(any) — force a real lock timeout only in this disposable database.
+                let mut blocker = owner.transaction().unwrap();
+                blocker.batch_execute(lock).unwrap();
+                for reply in [
+                    browser_get(&h, address, &path, &session),
+                    browser_consent(&h, address, &session, ORIGIN, &body),
+                ] {
+                    assert_eq!(
+                        reply.status, 503,
+                        "{dependency} unavailable must fail closed"
+                    );
+                    assert!(!reply.headers.contains_key("location"));
+                    assert_eq!(
+                        serde_json::from_str::<Value>(&reply.body).unwrap(),
+                        serde_json::json!({"error":"server_error"})
+                    );
+                }
+                blocker.rollback().unwrap();
+                assert_eq!(authorization_code_count(&mut h), 0);
+            }
+        },
+    );
 }
 
 #[test]
@@ -2028,7 +2245,7 @@ fn m02_10b_review_membership_deactivation_wins_pending_issuance() {
 }
 
 #[test]
-fn m02_10b_review_membership_second_tenant_wins_pending_issuance() {
+fn chooser_browser_keeps_the_signed_target_when_another_tenant_appears() {
     membership_change_wins_pending_issuance(true);
 }
 
@@ -2046,10 +2263,17 @@ fn membership_change_wins_pending_issuance(add_second_tenant: bool) {
         let body = consent_body(&page, "allow");
 
         let mut barrier = h.admin.transaction().unwrap();
-        barrier.query_one(
-            "SELECT client_id FROM control.oauth_client_registrations WHERE client_id=$1 FOR UPDATE",
-            &[&h.client_id],
-        ).unwrap();
+        if add_second_tenant {
+            barrier.query_one(
+                "SELECT client_id FROM control.oauth_client_registrations WHERE client_id=$1 FOR UPDATE",
+                &[&h.client_id],
+            ).unwrap();
+        } else {
+            assert_eq!(barrier.execute(
+                "UPDATE control.memberships SET state='SUSPENDED' WHERE tenant_id=$1 AND user_id=$2",
+                &[&tenant, &user],
+            ).unwrap(), 1);
+        }
         let request = h.rt.spawn(async move {
             http_with(
                 address,
@@ -2074,18 +2298,25 @@ fn membership_change_wins_pending_issuance(add_second_tenant: bool) {
                 "INSERT INTO control.memberships(tenant_id,user_id,role,state) VALUES($1,$2,'OWNER','ACTIVE')",
                 &[&second, &user],
             ).unwrap();
+            barrier.execute(
+                "INSERT INTO control.entitlement_snapshots(tenant_id,effective,source_grant_ids,computed_at)
+                 SELECT $1,effective,source_grant_ids,computed_at FROM control.entitlement_snapshots WHERE tenant_id=$2",
+                &[&second, &tenant],
+            ).unwrap();
             Some(second)
         } else {
-            assert_eq!(barrier.execute(
-                "UPDATE control.memberships SET state='SUSPENDED' WHERE tenant_id=$1 AND user_id=$2",
-                &[&tenant, &user],
-            ).unwrap(), 1);
             None
         };
         barrier.commit().unwrap();
 
         let reply = h.rt.block_on(request);
         if let Some(second) = second {
+            h.admin
+                .execute(
+                    "DELETE FROM control.entitlement_snapshots WHERE tenant_id=$1",
+                    &[&second],
+                )
+                .unwrap();
             h.admin
                 .execute(
                     "DELETE FROM control.memberships WHERE tenant_id=$1",
@@ -2097,12 +2328,29 @@ fn membership_change_wins_pending_issuance(add_second_tenant: bool) {
                 .unwrap();
         }
         let reply = reply.unwrap();
-        assert_eq!(
-            reply.status, 403,
-            "membership change must prevent code issuance"
-        );
-        assert!(!reply.headers.contains_key("location"));
-        assert_eq!(authorization_code_count(&mut h), 0);
+        if add_second_tenant {
+            assert!(callback(&reply).contains_key("code"));
+            let actual: Uuid = h
+                .admin
+                .query_one(
+                    "SELECT tenant_id FROM control.oauth_authorization_codes WHERE user_id=$1",
+                    &[&user],
+                )
+                .unwrap()
+                .get(0);
+            assert_eq!(
+                actual, tenant,
+                "a new candidate cannot replace the signed selection"
+            );
+            assert_eq!(authorization_code_count(&mut h), 1);
+        } else {
+            assert_eq!(
+                reply.status, 403,
+                "withdrawal of the selected membership prevents issuance"
+            );
+            assert!(!reply.headers.contains_key("location"));
+            assert_eq!(authorization_code_count(&mut h), 0);
+        }
     });
 }
 
