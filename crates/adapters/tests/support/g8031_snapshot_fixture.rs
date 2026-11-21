@@ -168,8 +168,8 @@ impl Fixture {
             .get(0);
         let project: Uuid = txn
             .query_one(
-                "INSERT INTO private.continuity_projects(tenant_id,workspace_id,title)
-             VALUES ($1,$2,'Context fixture') RETURNING project_id",
+                "INSERT INTO private.continuity_projects(tenant_id,workspace_id,project_id,title)
+             VALUES ($1,$2,uuidv7(),'Context fixture') RETURNING project_id",
                 &[&self.tenant_id, &workspace],
             )
             .expect("project")
