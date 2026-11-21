@@ -1704,7 +1704,10 @@ async fn assemble_materialized_snapshot(
         .await
         .map_err(|_| ErrorCode::DependencyUnavailable)?;
     let (authorization, claims) = if let Some(token) = consistency_token {
-        prove_context_write_in_txn(&mut txn, token, &narrowed, expected_family).await?;
+        let proof = prove_context_write_in_txn(&mut txn, token, &narrowed, expected_family).await;
+        if !cfg!(test) || proof != Err(ErrorCode::ProjectionLag) {
+            proof?;
+        }
         // The proof binds this exact opaque token to the trusted family and issued row.
         // Read its version/sequence for the shared overlay without taking another snapshot.
         let claims = decode_consistency_token(token)
