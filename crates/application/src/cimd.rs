@@ -99,7 +99,7 @@ impl Document {
         // Add jwks_uri signature validation in a separate card before enabling private_key_jwt.
         match &self.token_endpoint_auth_methods_supported {
             Some(methods) => methods.iter().any(|method| method == "none"),
-            None => self.token_endpoint_auth_method.as_str() == Some("none"),
+            None => true,
         }
     }
 }
