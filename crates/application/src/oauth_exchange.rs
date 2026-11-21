@@ -372,6 +372,7 @@ pub async fn persist_consent_code(
         )
         .await?;
     if !issued {
+        txn.commit().await?;
         return Ok(None);
     }
     txn.commit().await?;
