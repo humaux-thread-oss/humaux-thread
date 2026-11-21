@@ -3,7 +3,7 @@
 //!   humaux-testkit, postgres, rand, serde_json, time, tokio, url, uuid];
 //!   services=[HTTP(loopback), PostgreSQL(any) r=[control.mcp_connection_policies, control.oauth_authorization_codes, control.oauth_client_registrations, control.oauth_grants, ops.email_outbox, public.cimd_fixture_code_attempt] w=[control.workspaces, control.workspace_memberships, control.email_challenges, control.entitlement_snapshots, control.memberships, control.oauth_authorization_codes, control.oauth_client_registrations,
 //!   control.oauth_grants, control.oauth_refresh_tokens, control.sessions, control.tenants, control.user_emails, control.users, ops.email_outbox]
-//!   x=[control.bump_user_security_epoch, public.cimd_refuse_fixture_code], PostgreSQL(role_gateway)]; env=[CI, HUMAUX_TEST_PG_DSN];
+//!   x=[control.bump_user_security_epoch, public.cimd_refuse_fixture_code], PostgreSQL(role_gateway)]; env=[CARGO_MANIFEST_DIR, CI, HUMAUX_TEST_PG_DSN];
 //!   modules=[application::cimd, adapters::oauth_repo, adapters::postgres, adapters::session_repo, adapters::tests::support::throwaway_db, application::auth, application::login, application::oauth, application::session, application::signed_token, contracts::retrieval_config, domain::context, domain::dataclass, domain::error, domain::identity,
 //!   domain::ids, gateway::auth, gateway::auth_pages, gateway::bootstrap, gateway::context, gateway::guard, gateway::limiter, gateway::mcp_application, gateway::oauth_http, gateway::remember, humaux-testkit, protocol::edge, protocol::mcp, protocol::mcp_catalog]
 //! Called-by: [cargo-test]
@@ -3317,4 +3317,93 @@ fn m02_11_cimd_registration_rolls_back_when_code_is_refused() {
             "a !issued consent must roll back the new CIMD row"
         );
     });
+}
+
+/// Exercise the documented Claude CIMD fallback in the regular workspace suite.
+mod claude_fixture {
+    use std::{num::NonZeroUsize, sync::Arc, time::Duration};
+
+    use humaux_application::{
+        cimd::{CimdError, CimdFetch, CimdResolver, FetchedDocument},
+        oauth::{AuthorizeRequest, ClientView, OAuthPolicy, OAuthReason, authorize_request},
+    };
+    use humaux_gateway::oauth_http::public_client_callback;
+
+    const DOCUMENT: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/clients/claude_cimd.json"
+    ));
+
+    struct Fixture;
+
+    #[async_trait::async_trait]
+    impl CimdFetch for Fixture {
+        async fn fetch(&self, _: &str) -> Result<FetchedDocument, CimdError> {
+            Ok(FetchedDocument {
+                body: DOCUMENT.as_bytes().to_vec(),
+                cache_control: vec!["max-age=30".into()],
+                age: None,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn claude_public_cimd_uses_its_exact_callback() {
+        let metadata: serde_json::Value = serde_json::from_str(DOCUMENT).unwrap();
+        let client_id = metadata["client_id"].as_str().unwrap();
+        let callback = metadata["redirect_uris"][0].as_str().unwrap();
+        let resolver = CimdResolver::new(
+            "https://as.example.test".into(),
+            Arc::new(Fixture),
+            Duration::from_secs(60),
+            NonZeroUsize::MIN,
+            public_client_callback,
+        );
+        let client = resolver.resolve(client_id).await.unwrap();
+        assert_eq!(client.client_id(), client_id);
+        assert_eq!(client.redirect_uris(), [callback]);
+
+        let resource = "https://as.example.test/mcp";
+        let policy = OAuthPolicy {
+            code_ttl: Duration::ZERO,
+            access_ttl: Duration::ZERO,
+            refresh_ttl: Duration::ZERO,
+            grant_max_ttl: Duration::ZERO,
+            allowed_resources: &[resource.into()],
+            supported_scopes: &["memory:write".into()],
+        };
+        let view = ClientView {
+            redirect_uris: client.redirect_uris(),
+            kind_recognized: true,
+            disabled: false,
+        };
+        let request = AuthorizeRequest {
+            response_type: Some("code"),
+            client_id,
+            redirect_uri: Some(callback),
+            code_challenge: Some("abcdefghijklmnopqrstuvwxyzABCDEFG0123456789"),
+            code_challenge_method: Some("S256"),
+            resource: Some(resource),
+            scope: Some("memory:write"),
+            state: None,
+        };
+        assert_eq!(
+            authorize_request(&request, Some(&view), &policy)
+                .unwrap()
+                .redirect_uri,
+            callback
+        );
+        let wrong_callback = format!("{callback}/ci-mismatch");
+        let invalid = authorize_request(
+            &AuthorizeRequest {
+                redirect_uri: Some(&wrong_callback),
+                ..request
+            },
+            Some(&view),
+            &policy,
+        )
+        .unwrap_err();
+        assert_eq!(invalid.refusal.reason, OAuthReason::REDIRECT_URI_MISMATCH);
+        assert_eq!(invalid.redirect_to, None);
+    }
 }

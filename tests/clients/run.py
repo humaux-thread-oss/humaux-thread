@@ -488,7 +488,8 @@ def claude_hosted(document, redirect, env):
             fixture_source = "https://claude.com/docs/connectors/building/lazy-authentication#identify-claude-with-a-client-id-metadata-document"
             cimd += f"; local CIMD fixture from {fixture_source} (accessed 2026-11-21)"
             result = run(["cargo", "test", "--locked", "-q", "-p", "humaux-gateway",
-                          "--test", "cimd_document_fixture"], {**env, "CARGO_PROFILE_TEST_DEBUG": "0"}, timeout=390)
+                          "--test", "oauth_flow", "claude_public_cimd_uses_its_exact_callback"],
+                         {**env, "CARGO_PROFILE_TEST_DEBUG": "0"}, timeout=390)
             if result.returncode:
                 failure.append(f"CIMD fixture assertion exited {result.returncode}")
         else:
