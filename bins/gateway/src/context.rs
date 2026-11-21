@@ -282,7 +282,10 @@ pub async fn assemble<T>(
             validated_key: &stream,
             consistency_token,
         })
-        .await?;
+        .await.map_err(|error| match error {
+            ErrorCode::InvalidInput => ErrorCode::DependencyUnavailable,
+            other => other,
+        })?;
     // ADR-0053 D-E: an initialised key whose family has no serving version answers the
     // B-shaped explicit read (same snapshot's handoff, no items), never DEPENDENCY_UNAVAILABLE.
     if let (None, Some((ledger, pipeline))) = (&state.serving, &state.unserved) {
