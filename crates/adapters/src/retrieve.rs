@@ -1248,14 +1248,7 @@ pub async fn recall_with_overlay(
     Ok(envelope)
 }
 
-/// Transaction-owned RYW decision. The trusted authorization and stream family come from the
-/// request route; the opaque token only supplies the ledger boundary. The caller owns the
-/// transaction/snapshot and may continue with final body, grounding, and ledger reads before
-/// its single commit.
-///
-/// This decides only the PG delta. When `served_by_projection` is false, callers must union
-/// normal serving candidates with [`RecallEnvelope::overlay`] before final authorization and
-/// lifecycle materialization; lag never replaces the serving result set with overlay alone.
+/// Bind a signed receipt to its exact issued row using the route's trusted scope and family.
 async fn read_issued_token(
     txn: &mut Txn<'_>,
     token: &str,
@@ -1293,6 +1286,31 @@ async fn strict_recall_overlay(
         }
         _ => 0,
     };
+    verify_original_interval_in_txn(txn, key, lower, claims.stream_seq).await?;
+    pg_delta_overlay_in_txn(txn, authorization, key, lower, claims.stream_seq).await
+}
+
+/// ADR-0138 Context has no candidate query that can certify a prefix.
+pub(crate) async fn prove_context_write_in_txn(
+    txn: &mut Txn<'_>,
+    token: &str,
+    authorization: &AuthorizationScope,
+    family: &StreamFamily,
+) -> Result<(), ErrorCode> {
+    async {
+        let (claims, _, key) = read_issued_token(txn, token, authorization, family).await?;
+        verify_original_interval_in_txn(txn, &key, 0, claims.stream_seq).await
+    }
+    .await
+    .map_err(|error| HydrateRefusal::from(error).error_code())
+}
+
+async fn verify_original_interval_in_txn(
+    txn: &mut Txn<'_>,
+    key: &StreamKey,
+    lower: i64,
+    upper: i64,
+) -> Result<(), RetrieveError> {
     // §15.1 ledger sequences are dense. Original tickets need an outbox anchor even if
     // their Evidence is later filtered; rebuild tickets cannot prove the requested write.
     let covered: bool = sqlx::query_scalar(
@@ -1321,13 +1339,13 @@ async fn strict_recall_overlay(
     .bind(&key.projection_kind)
     .bind(&key.projection_version)
     .bind(lower)
-    .bind(claims.stream_seq)
+    .bind(upper)
     .fetch_one(&mut **txn)
     .await?;
     if !covered {
         return Err(RetrieveError::ProjectionLag);
     }
-    pg_delta_overlay_in_txn(txn, authorization, key, lower, claims.stream_seq).await
+    Ok(())
 }
 
 pub(crate) async fn recall_with_overlay_in_txn(

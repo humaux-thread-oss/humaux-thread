@@ -100,6 +100,7 @@ pub(crate) struct Fixture {
     pub(crate) evidence_id: Uuid,
     pub(crate) dsn: String,
     pub(crate) direct_get_barrier: Option<String>,
+    pub(crate) strict_user_id: Option<Uuid>,
     /// Serializes fixture mutations within a process. Snapshot identity is established
     /// separately by the importing transaction harness, not by this mutex.
     _quiet: std::sync::MutexGuard<'static, ()>,
@@ -135,6 +136,7 @@ impl Drop for Fixture {
                 "DELETE FROM private.context_bindings WHERE tenant_id = '{0}'; \
              DELETE FROM ops.selection_snapshot_items WHERE tenant_id = '{0}'; \
              DELETE FROM ops.selection_snapshots WHERE tenant_id = '{0}'; \
+             DELETE FROM ops.outbox WHERE tenant_id = '{0}'; \
              DELETE FROM projection.stream_log WHERE tenant_id = '{0}'; \
              DELETE FROM projection.stream_checkpoints WHERE tenant_id = '{0}'; \
              DELETE FROM private.memory_evidence WHERE memory_id IN \
@@ -144,9 +146,13 @@ impl Drop for Fixture {
                (SELECT evidence_id FROM private.evidence_objects WHERE tenant_id = '{0}'); \
              DELETE FROM private.evidence_objects WHERE tenant_id = '{0}'; \
              DELETE FROM control.private_reasoning_domains WHERE tenant_id = '{0}'; \
+             DELETE FROM control.memberships WHERE tenant_id = '{0}'; \
              DELETE FROM control.tenants WHERE tenant_id = '{0}';",
                 self.tenant_id
             ))?;
+            if let Some(user_id) = self.strict_user_id {
+                txn.execute("DELETE FROM control.users WHERE user_id = $1", &[&user_id])?;
+            }
             txn.commit()
         })();
         if let Err(error) = cleanup {
@@ -234,6 +240,7 @@ pub(crate) fn setup() -> Option<Fixture> {
         evidence_id,
         dsn: gateway_dsn,
         direct_get_barrier: None,
+        strict_user_id: None,
         _quiet: quiet,
     })
 }

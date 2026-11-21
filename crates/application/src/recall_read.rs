@@ -988,6 +988,8 @@ pub struct ContextReadRequest<'a> {
     pub expected_family: &'a StreamFamily,
     /// Validated stream.
     pub validated_key: &'a StreamKey,
+    /// Optional opaque write receipt for the ADR-0138 PG proof.
+    pub consistency_token: Option<&'a str>,
 }
 /// One authoritative Context snapshot (§25 / ADR-0130 D7).
 #[async_trait]
@@ -1013,6 +1015,7 @@ pub async fn assemble_materialized<P: ContextAssemblyReadPort + Sync>(
         budget: budget.into(),
         expected_family,
         validated_key,
+        consistency_token: None,
     })
     .await
 }
@@ -1398,6 +1401,20 @@ pub enum HydrateRefusal {
     ConsistencyTokenRefused { reason: &'static str },
     TokenKeysUnset,
     DependencyUnavailable { class: String },
+}
+
+impl HydrateRefusal {
+    /// Reuse the same terminal code for strict recall and context. Diagnostics stay internal.
+    pub const fn error_code(&self) -> ErrorCode {
+        match self {
+            Self::Forbidden => ErrorCode::Forbidden,
+            Self::ProjectionLag => ErrorCode::ProjectionLag,
+            Self::ConsistencyTokenRefused { .. } => ErrorCode::InvalidInput,
+            Self::TokenKeysUnset | Self::DependencyUnavailable { .. } => {
+                ErrorCode::DependencyUnavailable
+            }
+        }
+    }
 }
 
 /// Inputs to build the concurrent candidate search query (`DenseQuery`).
@@ -2317,31 +2334,26 @@ fn recall_hydration_error(
     async_support: &dyn RecallAsyncSupport,
     request_id: Uuid,
 ) -> ErrorCode {
-    match error {
-        HydrateRefusal::Forbidden => ErrorCode::Forbidden,
-        HydrateRefusal::ProjectionLag => ErrorCode::ProjectionLag,
+    match &error {
+        HydrateRefusal::Forbidden | HydrateRefusal::ProjectionLag => {}
         HydrateRefusal::ConsistencyTokenRefused { reason } => {
             async_support.record_diagnostic(RecallDiagnostic::ConsistencyTokenRefused {
                 request_id,
                 reason,
             });
-            ErrorCode::InvalidInput
         }
         HydrateRefusal::TokenKeysUnset => {
             async_support.record_diagnostic(RecallDiagnostic::MaterializeFailed {
                 request_id,
                 class: "token_keys_unset",
             });
-            ErrorCode::DependencyUnavailable
         }
         HydrateRefusal::DependencyUnavailable { class } => {
-            async_support.record_diagnostic(RecallDiagnostic::MaterializeFailed {
-                request_id,
-                class: &class,
-            });
-            ErrorCode::DependencyUnavailable
+            async_support
+                .record_diagnostic(RecallDiagnostic::MaterializeFailed { request_id, class });
         }
     }
+    error.error_code()
 }
 
 fn sparse_corpus_filter(
