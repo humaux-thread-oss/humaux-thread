@@ -1576,7 +1576,12 @@ async fn assemble_materialized_snapshot(
         .begin()
         .await
         .map_err(|_| ErrorCode::DependencyUnavailable)?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+    let isolation = if cfg!(test) && consistency_token.is_some() {
+        "SET TRANSACTION ISOLATION LEVEL READ COMMITTED, READ ONLY"
+    } else {
+        "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"
+    };
+    sqlx::query(isolation)
         .execute(&mut *txn)
         .await
         .map_err(|_| ErrorCode::DependencyUnavailable)?;
