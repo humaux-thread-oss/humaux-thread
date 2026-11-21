@@ -299,10 +299,12 @@ static TOKEN_KEYS: std::sync::OnceLock<TokenKeys> = std::sync::OnceLock::new();
 /// The adapter unit-test binary has no gateway bootstrap.
 #[cfg(test)]
 pub(crate) fn initialize_fixture_token_keys() {
-    TOKEN_KEYS.get_or_init(|| {
-        let key = [Uuid::new_v4().as_bytes(), Uuid::new_v4().as_bytes()].concat();
-        TokenKeys::new(key, None).expect("fixture key set")
-    });
+    TOKEN_KEYS.get_or_init(|| TokenKeys::new(random_fixture_key(), None).expect("fixture key set"));
+}
+
+#[cfg(test)]
+fn random_fixture_key() -> Vec<u8> {
+    (0..2).flat_map(|_| *Uuid::new_v4().as_bytes()).collect()
 }
 
 /// ADR-0059 D-G: installs the process-wide key set. Re-installing an identical set is `Ok`; a
@@ -1923,10 +1925,7 @@ mod contract_tests {
         }
     }
 
-    /// A fresh random key per call; tests never use a literal key.
-    fn random_key() -> Vec<u8> {
-        (0..2).flat_map(|_| *Uuid::new_v4().as_bytes()).collect()
-    }
+    use super::random_fixture_key as random_key;
 
     fn test_keys(previous: Option<Vec<u8>>) -> TokenKeys {
         TokenKeys::new(random_key(), previous).expect("valid test key set")

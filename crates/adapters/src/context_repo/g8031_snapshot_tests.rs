@@ -245,14 +245,17 @@ impl StrictContext {
     }
 }
 
+async fn strict_gateway(dsn: &str) -> RuntimeDbPool {
+    // dep: PostgreSQL(role_gateway) — run the staged contract with the production read role.
+    RuntimeDbPool::connect(dsn).await.expect("gateway")
+}
+
 #[test]
 fn strict_context_pg_requires_original_anchor_through_issued_sequence() {
     let Some(mut f) = setup() else { return };
     let ctx = StrictContext::new(&mut f);
     let rt = tokio::runtime::Runtime::new().expect("runtime");
-    let pool = rt
-        .block_on(RuntimeDbPool::connect(&f.dsn))
-        .expect("gateway");
+    let pool = rt.block_on(strict_gateway(&f.dsn));
     let earlier = rt.block_on(ctx.write(&pool, &ctx.key));
     let latest = rt.block_on(ctx.write(&pool, &ctx.key));
     let token = Some(latest.consistency_token.as_str());
@@ -302,9 +305,7 @@ fn strict_context_pg_receipt_cannot_select_another_family() {
     let Some(mut f) = setup() else { return };
     let ctx = StrictContext::new(&mut f);
     let rt = tokio::runtime::Runtime::new().expect("runtime");
-    let pool = rt
-        .block_on(RuntimeDbPool::connect(&f.dsn))
-        .expect("gateway");
+    let pool = rt.block_on(strict_gateway(&f.dsn));
     let other = StreamFamily::new(
         ctx.scope.tenant_id,
         "tenant",
@@ -378,9 +379,7 @@ fn strict_context_pg_proof_and_bodies_share_snapshot() {
     let Some(mut f) = setup() else { return };
     let ctx = StrictContext::new(&mut f);
     let rt = tokio::runtime::Runtime::new().expect("runtime");
-    let pool = rt
-        .block_on(RuntimeDbPool::connect(&f.dsn))
-        .expect("gateway");
+    let pool = rt.block_on(strict_gateway(&f.dsn));
     let token = rt.block_on(ctx.write(&pool, &ctx.key)).consistency_token;
     let memory_id = seed_many(&mut f, "ProjectConstraint", 1)[0];
     let lock = hold_context_selector(&mut f);
