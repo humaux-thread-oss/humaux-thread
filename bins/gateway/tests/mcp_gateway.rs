@@ -3615,7 +3615,7 @@ async fn context_strict_proved(
         json!([{
             "evidence_id": evidence_id,
             "processing_state": "ISSUED",
-            "payload":{"content":"context receipt fixture"}
+            "payload":"context receipt fixture"
         }])
     );
     assert!(
