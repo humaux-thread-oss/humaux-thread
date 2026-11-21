@@ -7,7 +7,7 @@
 //!   projection.stream_log]];
 //!   env=[CARGO_MANIFEST_DIR];
 //!   modules=[adapters::context_repo, adapters::placement_repo, adapters::postgres, adapters::private_projection_registry, adapters::qdrant, adapters::read_materialize, adapters::retrieval_query_log, adapters::serving_repo, adapters::stream_repo, application::projection_maintenance, application::recall_read, application::signed_token, contracts::retrieval_config, domain::affect_read, domain::error, domain::identity, domain::ids, domain::subject, infra-cell::permit, infra-cell::resource, infra-cell::transport, projection::dense, projection::serving, projection::stream, retrieval::completeness, retrieval::envelope]
-//! Called-by: [adapters::distill_repo, adapters::memory_governance_repo, adapters::memory_repo, adapters::operation_receipt, adapters::read_materialize, adapters::remember, adapters::retrieval_provisioning, adapters::stream_repo, gateway::bootstrap, maintenance::switch_visible, tests]
+//! Called-by: [adapters::context_repo, adapters::distill_repo, adapters::memory_governance_repo, adapters::memory_repo, adapters::operation_receipt, adapters::read_materialize, adapters::remember, adapters::retrieval_provisioning, adapters::stream_repo, gateway::bootstrap, maintenance::switch_visible, tests]
 //! Invariants: [read-your-writes on role_gateway: an expired token, cross-tenant/workspace scope or a changed serving
 //!   projection is a typed RetrieveError, never a stale answer passed off as caught up; the read-route visible count
 //!   is caller-scoped (family_probe), the visibility-free stream count serves ops callers only (ADR-0057 D-C);
@@ -295,6 +295,15 @@ const RYW_TOKEN_LABEL: TokenLabel = TokenLabel::new(
 // ponytail: one key set per process (OnceLock); key change = restart; pass TokenKeys by value if
 // a second issuing process ever appears.
 static TOKEN_KEYS: std::sync::OnceLock<TokenKeys> = std::sync::OnceLock::new();
+
+/// The adapter unit-test binary has no gateway bootstrap.
+#[cfg(test)]
+pub(crate) fn initialize_fixture_token_keys() {
+    TOKEN_KEYS.get_or_init(|| {
+        let key = [Uuid::new_v4().as_bytes(), Uuid::new_v4().as_bytes()].concat();
+        TokenKeys::new(key, None).expect("fixture key set")
+    });
+}
 
 /// ADR-0059 D-G: installs the process-wide key set. Re-installing an identical set is `Ok`; a
 /// different set is `Err` (a key change needs a restart). Production calls this exactly once,

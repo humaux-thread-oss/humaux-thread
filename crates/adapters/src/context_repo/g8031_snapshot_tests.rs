@@ -1,5 +1,5 @@
 //! `adapters::context_repo::g8031_snapshot_tests` — G80-31 real double-read harness; no public production hooks.
-//! Depends-on: crates=[humaux-retrieval, postgres, sqlx, tokio, uuid]; services=[PostgreSQL(owner), PostgreSQL(role_gateway)]; env=[HUMAUX_TEST_PG_DSN, HUMAUX_GATEWAY_PG_DSN]; modules=[adapters::context_repo, adapters::postgres, adapters::tests::support::g8031_snapshot_fixture, retrieval::handoff]
+//! Depends-on: crates=[humaux-application, humaux-domain, humaux-projection, humaux-retrieval, postgres, serde_json, sqlx, time, tokio, uuid]; services=[PostgreSQL(owner) r=[ops.outbox, private.evidence_objects, projection.stream_checkpoints] w=[control.memberships, control.users, ops.outbox, private.memory_records], PostgreSQL(role_gateway)]; env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::context_repo, adapters::postgres, adapters::remember, adapters::retrieve, adapters::tests::support::g8031_snapshot_fixture, application::recall_read, domain::error, domain::evidence, domain::identity, domain::ids, projection::serving, projection::stream, retrieval::handoff]
 //! Called-by: [adapters::context_repo]
 //! Invariants: [exporter stays alive; import precedes every read; complete token and bytes are checked]
 //! Spec: ADR-0047; ADR-0050; Baseline §57.1
@@ -9,7 +9,7 @@ use super::g8031_snapshot_fixture::{
 };
 use crate::postgres::RuntimeDbPool;
 use crate::remember::{RememberAccepted, RememberCommand, remember};
-use crate::retrieve::{TokenKeys, install_token_keys};
+use crate::retrieve::initialize_fixture_token_keys;
 use humaux_application::recall_read::{
     ContextAssemblyReadPort, ContextReadRequest, MaterializedContext, MaterializedItem,
 };
@@ -142,10 +142,7 @@ struct StrictContext {
 
 impl StrictContext {
     fn new(f: &mut Fixture) -> Self {
-        let key_bytes = [Uuid::new_v4().as_bytes(), Uuid::new_v4().as_bytes()].concat();
-        let keys = TokenKeys::new(key_bytes, None).expect("fixture key set");
-        // A parallel fixture in the same process may already have installed its keys.
-        let _ = install_token_keys(keys);
+        initialize_fixture_token_keys();
         let user_id = f
             .admin
             .query_one(
