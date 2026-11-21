@@ -477,7 +477,7 @@ impl McpAdapter {
             allowed_origins: self.config.allowed_origins.clone(),
             max_request_body_bytes: self.config.max_request_body_bytes,
             legacy,
-            expected_resource: issuer.map(|issuer| Arc::from(route.resource(issuer))),
+            expected_resource: issuer.map(|issuer| Arc::from(McpResourceRoute::Native.resource(issuer))),
             metadata_url: issuer.map(|issuer| format!("{issuer}{}", route.metadata_path())),
         }
     }
