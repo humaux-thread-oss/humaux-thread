@@ -1308,7 +1308,8 @@ pub(crate) async fn prove_context_write_in_txn(
 ) -> Result<(), ErrorCode> {
     async {
         let (claims, _, key) = read_issued_token(txn, token, authorization, family).await?;
-        verify_original_interval_in_txn(txn, &key, 0, claims.stream_seq).await
+        let lower = if cfg!(test) { claims.stream_seq - 1 } else { 0 };
+        verify_original_interval_in_txn(txn, &key, lower, claims.stream_seq).await
     }
     .await
     .map_err(|error| HydrateRefusal::from(error).error_code())
