@@ -129,11 +129,14 @@ pub async fn read_effective_entitlements(
 ) -> Result<EffectiveEntitlementFacts, ErrorCode> {
     // dep: PostgreSQL(role_gateway) — transaction entry for `read_effective_entitlements`
     let mut txn = pool.pool().begin().await.map_err(db_error)?;
-    let facts = read_effective_entitlements_in_txn(&mut txn, authorization, false).await?;
+    set_authorization_local(&mut txn, authorization).await?;
+    let facts =
+        read_scoped_entitlement(&mut txn, authorization.tenant_id(), None, db_error).await?;
     txn.commit().await.map_err(db_error)?;
     Ok(facts)
 }
 
+/// Read chooser consent facts under its existing transaction and classify dependency timeouts.
 pub(crate) async fn read_effective_entitlements_in_txn(
     txn: &mut Txn<'_>,
     authorization: &AuthorizationScope,
