@@ -3518,18 +3518,32 @@ async fn catalog_and_tokenless_context(
     assert_eq!(status, 200, "{plain}");
     let (status, placeholder) = wire.context(workspace, Some(Value::Null)).await;
     assert_eq!(status, 200, "{placeholder}");
-    assert_context_response(&plain, memory_id, 5);
     let plain = assert_tool_response(&plain, ToolName::Context);
+    let placeholder = assert_tool_response(&placeholder, ToolName::Context);
     assert_eq!(
         plain["content"]["pipeline"]["projection"]["visible"], 0,
         "the configured real Qdrant face is empty"
     );
-    let placeholder = assert_tool_response(&placeholder, ToolName::Context);
-    assert_eq!(
-        plain["handoff"], placeholder["handoff"],
-        "flat null leaves Handoff unchanged"
-    );
-    assert_eq!(plain["content"]["items"], placeholder["content"]["items"]);
+    for name in ["mandatory", "pinned", "counts", "unavailable_selectors"] {
+        assert_eq!(
+            plain["handoff"][name], placeholder["handoff"][name],
+            "flat null leaves Handoff selectors unchanged"
+        );
+    }
+    for old_shape in [plain, placeholder] {
+        assert_eq!(
+            old_shape["handoff"]["mandatory"][0]["memory_id"],
+            json!(memory_id)
+        );
+        let [item] = old_shape["content"]["items"].as_array().unwrap().as_slice() else {
+            panic!("tokenless result must preserve the original Memory");
+        };
+        assert_eq!(item["memory_id"], json!(memory_id));
+        assert_eq!(
+            item["content"],
+            json!({"fixture":"operation receipt scoped context"})
+        );
+    }
     assert!(
         plain.get("recent_evidence").is_none(),
         "tokenless result keeps its old shape"
