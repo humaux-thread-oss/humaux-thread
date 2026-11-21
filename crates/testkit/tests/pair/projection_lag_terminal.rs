@@ -18,6 +18,15 @@ macro_rules! assert_projection_lag_terminal {
             "{wire}"
         );
         assert!(result.get("degradations").is_none(), "{wire}");
+        let text = result["content"].as_array().expect("terminal text block");
+        assert_eq!(text.len(), 1, "{wire}");
+        assert_eq!(text[0]["type"], "text", "{wire}");
+        assert!(
+            text[0]["text"]
+                .as_str()
+                .is_some_and(|text| !text.is_empty()),
+            "{wire}"
+        );
     }};
 }
 

@@ -1,5 +1,5 @@
 //! `gateway::tests::mcp_gateway` — Native MCP -> Gateway actual PostgreSQL acceptance.
-//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-infra-cell, humaux-local-secret-scan, humaux-projection, humaux-protocol, humaux-retrieval, humaux-retrieval-provider, humaux-retrieval-worker, humaux-telemetry, humaux-testkit, postgres, serde_json, sha2, time, tokio, uuid]; services=[PostgreSQL(role_consolidation_worker), PostgreSQL(role_gateway) r=[control.audit_events, control.quota_windows, control.usage_reservations, control.users, ops.commit_seq_seq, private.events, private.evidence_affects, private.evidence_sources, private.evidence_subjects, private.identity_note_materializations, private.note_heads, private.subject_keys, private.task_binding_grants, public.humaux_test_restore_fault_, public.humaux_test_supersede_fault_] w=[control.api_keys, control.confirm_tokens, control.memberships, control.operation_receipts, control.private_reasoning_domains, control.tenants, control.workspace_memberships, control.workspaces, coord.task_runs, coord.tasks, ops.memory_lifecycle_events, ops.outbox, ops.selection_snapshots, private.context_bindings, private.continuity_projects, private.distill_candidates, private.evidence_objects, private.evidence_projects, private.evidence_task_runs, private.memory_affects, private.memory_consolidation_inputs, private.memory_consolidation_runs, private.memory_evidence, private.memory_records, private.memory_subject_presence, private.memory_subjects, private.subjects, projection.private_memory_points, projection.stream_checkpoints, projection.stream_log, projection.tenant_placements] x=[control.bump_user_security_epoch, control.onboard_workspace, control.set_workspace_membership], PostgreSQL(role_retrieval_worker), Qdrant(*), UDS(retrieval-worker), UDS(serve), subprocess(humaux-gateway), subprocess(kill), HTTP(gateway)]; env=[HUMAUX_GATEWAY_DEPLOYMENT, CARGO_BIN_EXE_humaux-gateway, CARGO_PKG_VERSION, HUMAUX_BUILD_GIT_SHA, HUMAUX_BUILD_TIME, HUMAUX_GATEWAY_ADMISSION_BODY_READ_TIMEOUT_MS, HUMAUX_GATEWAY_ADMISSION_CONCURRENCY, HUMAUX_GATEWAY_ADMISSION_MAX_WAIT_MS, HUMAUX_GATEWAY_ADMISSION_PER_KEY_LIMIT, HUMAUX_GATEWAY_ADMISSION_QUEUE_DEPTH, HUMAUX_GATEWAY_ALLOWED_HOSTS, HUMAUX_GATEWAY_ALLOWED_ORIGINS, HUMAUX_GATEWAY_BIND_ADDR, HUMAUX_GATEWAY_CONFIRM_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_CONTEXT_MANDATORY_TOKENS, HUMAUX_GATEWAY_CONTEXT_TOTAL_TOKENS, HUMAUX_GATEWAY_CREDENTIAL_PEPPER_HEX, HUMAUX_GATEWAY_ENUMERATION_MANIFEST_CAP, HUMAUX_GATEWAY_ENUMERATION_TTL_SECONDS, HUMAUX_GATEWAY_FINALIZE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_GLOBAL_DENYLIST, HUMAUX_GATEWAY_GLOBAL_EMERGENCY_ALLOWLIST, HUMAUX_GATEWAY_HANDLER_TIMEOUT_SECONDS, HUMAUX_GATEWAY_MAX_FORWARDED_HOPS, HUMAUX_GATEWAY_MAX_REQUEST_BODY_BYTES, HUMAUX_GATEWAY_MCP_LEGACY_ENABLED, HUMAUX_GATEWAY_METRICS_ADDR, HUMAUX_GATEWAY_MOOD_HALF_LIFE_SECONDS, HUMAUX_GATEWAY_PG_ACQUIRE_TIMEOUT_MS, HUMAUX_GATEWAY_PG_DSN, HUMAUX_GATEWAY_PG_IDLE_IN_TRANSACTION_TIMEOUT_MS, HUMAUX_GATEWAY_PG_IDLE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_PG_MAX_LIFETIME_SECONDS, HUMAUX_GATEWAY_PG_POOL_MAX_CONNECTIONS, HUMAUX_GATEWAY_PG_POOL_MIN_CONNECTIONS, HUMAUX_GATEWAY_PG_STATEMENT_TIMEOUT_MS, HUMAUX_GATEWAY_PROJECTION_LAG_SECONDS, HUMAUX_GATEWAY_RATE_LOCK_TIMEOUT_MS, HUMAUX_GATEWAY_RATE_PREAUTH_IPV6_PREFIX_BITS, HUMAUX_GATEWAY_READINESS_REFRESH_SECONDS, HUMAUX_GATEWAY_REMEMBER_DATA_CLASS, HUMAUX_GATEWAY_REMEMBER_DOMAIN, HUMAUX_GATEWAY_REMEMBER_EVENT_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_VERSION, HUMAUX_GATEWAY_REMEMBER_REASONING_DOMAIN_ID, HUMAUX_GATEWAY_REMEMBER_SCOPE_KIND, HUMAUX_GATEWAY_REMEMBER_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_REMEMBER_VISIBILITY_CLASS, HUMAUX_GATEWAY_REPLAY_TTL_SECONDS, HUMAUX_GATEWAY_RESERVATION_TTL_SECONDS, HUMAUX_GATEWAY_RETRIEVAL_PROFILE_TOP_K, HUMAUX_GATEWAY_TOKEN_HMAC_KEY, HUMAUX_GATEWAY_TRUSTED_PROXY_CIDRS, HUMAUX_GATEWAY_UNDO_WINDOW_SECONDS, HUMAUX_GATEWAY_UNKNOWN, HUMAUX_RETRIEVAL_WORKER_PG_DSN, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_GITLEAKS_SHA256, HUMAUX_TEST_GITLEAKS_VERSION, HUMAUX_TEST_PG_DSN, HUMAUX_TEST_QDRANT_PORT]; modules=[adapters::confirm_token_repo, adapters::consolidate_repo, adapters::context_repo, adapters::coord_repo, adapters::forget_repo, adapters::grep_repo, adapters::membership_repo, adapters::operation_receipt, adapters::postgres, adapters::qdrant, adapters::remember, adapters::subject_repo, adapters::tests::support::operation_receipt_fixture, application::recall_read, application::retrieval_embedding_port, contracts::retrieval_config, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::memory, domain::selection, domain::subject, gateway::context, gateway::bootstrap, gateway::guard, gateway::limiter, gateway::mcp_application, gateway::recall, gateway::remember, gateway::retrieval_embedding_client, gateway::tests::support::guard_limiter, humaux-local-secret-scan, humaux-telemetry, humaux-testkit, infra-cell::permit, infra-cell::resource, infra-cell::transport, projection::card, projection::stream, protocol::edge, protocol::mcp, protocol::mcp_catalog, retrieval-provider::adapters, retrieval-provider::contract, retrieval-worker::rpc, retrieval::request, telemetry::metrics, testkit::tests::pair::projection_lag_terminal]
+//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-infra-cell, humaux-local-secret-scan, humaux-projection, humaux-protocol, humaux-retrieval, humaux-retrieval-provider, humaux-retrieval-worker, humaux-telemetry, humaux-testkit, postgres, serde_json, sha2, time, tokio, uuid]; services=[PostgreSQL(role_consolidation_worker), PostgreSQL(role_gateway) r=[control.audit_events, control.quota_windows, control.usage_reservations, control.users, ops.commit_seq_seq, private.events, private.evidence_affects, private.evidence_sources, private.evidence_subjects, private.identity_note_materializations, private.note_heads, private.subject_keys, private.task_binding_grants, public.humaux_test_restore_fault_, public.humaux_test_supersede_fault_] w=[control.api_keys, control.confirm_tokens, control.memberships, control.operation_receipts, control.private_reasoning_domains, control.tenants, control.workspace_memberships, control.workspaces, coord.task_runs, coord.tasks, ops.memory_lifecycle_events, ops.outbox, ops.selection_snapshots, private.context_bindings, private.continuity_projects, private.distill_candidates, private.evidence_objects, private.evidence_projects, private.evidence_task_runs, private.memory_affects, private.memory_consolidation_inputs, private.memory_consolidation_runs, private.memory_evidence, private.memory_records, private.memory_subject_presence, private.memory_subjects, private.subjects, projection.private_memory_points, projection.stream_checkpoints, projection.stream_log, projection.tenant_placements] x=[control.bump_user_security_epoch, control.onboard_workspace, control.set_workspace_membership], PostgreSQL(role_retrieval_worker), Qdrant(*), UDS(retrieval-worker), UDS(serve), subprocess(humaux-gateway), subprocess(kill), HTTP(gateway)]; env=[HUMAUX_GATEWAY_DEPLOYMENT, CARGO_BIN_EXE_humaux-gateway, CARGO_PKG_VERSION, HUMAUX_BUILD_GIT_SHA, HUMAUX_BUILD_TIME, HUMAUX_GATEWAY_ADMISSION_BODY_READ_TIMEOUT_MS, HUMAUX_GATEWAY_ADMISSION_CONCURRENCY, HUMAUX_GATEWAY_ADMISSION_MAX_WAIT_MS, HUMAUX_GATEWAY_ADMISSION_PER_KEY_LIMIT, HUMAUX_GATEWAY_ADMISSION_QUEUE_DEPTH, HUMAUX_GATEWAY_ALLOWED_HOSTS, HUMAUX_GATEWAY_ALLOWED_ORIGINS, HUMAUX_GATEWAY_BIND_ADDR, HUMAUX_GATEWAY_CONFIRM_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_CONTEXT_MANDATORY_TOKENS, HUMAUX_GATEWAY_CONTEXT_TOTAL_TOKENS, HUMAUX_GATEWAY_CREDENTIAL_PEPPER_HEX, HUMAUX_GATEWAY_ENUMERATION_MANIFEST_CAP, HUMAUX_GATEWAY_ENUMERATION_TTL_SECONDS, HUMAUX_GATEWAY_FINALIZE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_GLOBAL_DENYLIST, HUMAUX_GATEWAY_GLOBAL_EMERGENCY_ALLOWLIST, HUMAUX_GATEWAY_HANDLER_TIMEOUT_SECONDS, HUMAUX_GATEWAY_MAX_FORWARDED_HOPS, HUMAUX_GATEWAY_MAX_REQUEST_BODY_BYTES, HUMAUX_GATEWAY_MCP_LEGACY_ENABLED, HUMAUX_GATEWAY_METRICS_ADDR, HUMAUX_GATEWAY_MOOD_HALF_LIFE_SECONDS, HUMAUX_GATEWAY_PG_ACQUIRE_TIMEOUT_MS, HUMAUX_GATEWAY_PG_DSN, HUMAUX_GATEWAY_PG_IDLE_IN_TRANSACTION_TIMEOUT_MS, HUMAUX_GATEWAY_PG_IDLE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_PG_MAX_LIFETIME_SECONDS, HUMAUX_GATEWAY_PG_POOL_MAX_CONNECTIONS, HUMAUX_GATEWAY_PG_POOL_MIN_CONNECTIONS, HUMAUX_GATEWAY_PG_STATEMENT_TIMEOUT_MS, HUMAUX_GATEWAY_PROJECTION_LAG_SECONDS, HUMAUX_GATEWAY_RATE_LOCK_TIMEOUT_MS, HUMAUX_GATEWAY_RATE_PREAUTH_IPV6_PREFIX_BITS, HUMAUX_GATEWAY_READINESS_REFRESH_SECONDS, HUMAUX_GATEWAY_REMEMBER_DATA_CLASS, HUMAUX_GATEWAY_REMEMBER_DOMAIN, HUMAUX_GATEWAY_REMEMBER_EVENT_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_VERSION, HUMAUX_GATEWAY_REMEMBER_REASONING_DOMAIN_ID, HUMAUX_GATEWAY_REMEMBER_SCOPE_KIND, HUMAUX_GATEWAY_REMEMBER_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_REMEMBER_VISIBILITY_CLASS, HUMAUX_GATEWAY_REPLAY_TTL_SECONDS, HUMAUX_GATEWAY_RESERVATION_TTL_SECONDS, HUMAUX_GATEWAY_RETRIEVAL_PROFILE_TOP_K, HUMAUX_GATEWAY_TOKEN_HMAC_KEY, HUMAUX_GATEWAY_TRUSTED_PROXY_CIDRS, HUMAUX_GATEWAY_UNDO_WINDOW_SECONDS, HUMAUX_GATEWAY_UNKNOWN, HUMAUX_RETRIEVAL_WORKER_PG_DSN, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_GITLEAKS_SHA256, HUMAUX_TEST_GITLEAKS_VERSION, HUMAUX_TEST_PG_DSN, HUMAUX_TEST_QDRANT_PORT]; modules=[adapters::confirm_token_repo, adapters::consolidate_repo, adapters::context_repo, adapters::coord_repo, adapters::forget_repo, adapters::grep_repo, adapters::membership_repo, adapters::operation_receipt, adapters::postgres, adapters::qdrant, adapters::remember, adapters::retrieve, adapters::subject_repo, adapters::tests::support::operation_receipt_fixture, application::recall_read, application::retrieval_embedding_port, contracts::retrieval_config, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::memory, domain::selection, domain::subject, gateway::context, gateway::bootstrap, gateway::guard, gateway::limiter, gateway::mcp_application, gateway::recall, gateway::remember, gateway::retrieval_embedding_client, gateway::tests::support::guard_limiter, humaux-local-secret-scan, humaux-telemetry, humaux-testkit, infra-cell::permit, infra-cell::resource, infra-cell::transport, projection::card, projection::stream, protocol::edge, protocol::mcp, protocol::mcp_catalog, retrieval-provider::adapters, retrieval-provider::contract, retrieval-worker::rpc, retrieval::request, telemetry::metrics, testkit::tests::pair::projection_lag_terminal]
 //! Called-by: [cargo-test]
 //! Invariants: [each test wires its own PostgreSQL/Qdrant/UDS fixtures and gateway subprocess; no test depends on state left by another test]
 //! Spec: Baseline §33.10; §34.0.1; ADR-0030; ADR-0031; ADR-0054; ADR-0056
@@ -907,6 +907,13 @@ async fn recall_call(address: SocketAddr, bearer: Option<&str>, arguments: Value
 }
 
 async fn start(application: GatewayMcpApplication) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+    start_mcp(application, false).await
+}
+
+async fn start_mcp(
+    application: GatewayMcpApplication,
+    legacy: bool,
+) -> (SocketAddr, tokio::task::JoinHandle<()>) {
     let catalog = CanonicalCatalog::load()
         .expect("catalog")
         .trusted_catalog()
@@ -915,7 +922,8 @@ async fn start(application: GatewayMcpApplication) -> (SocketAddr, tokio::task::
         Arc::new(application),
         catalog,
         McpHttpConfig::new(vec![HOST.into()], vec![ORIGIN.into()], 64 * 1024)
-            .expect("explicit listener configuration"),
+            .expect("explicit listener configuration")
+            .with_legacy_enabled(legacy),
     );
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
@@ -3424,6 +3432,371 @@ impl IntraCellHttpTransport for ObservedRecallIndex {
             self.barrier.release.notified().await;
         }
         Ok(response)
+    }
+}
+
+// ADR-0138 runs the same production application on both socket routes.
+#[derive(Clone, Copy)]
+struct ContextWire<'a> {
+    address: SocketAddr,
+    bearer: &'a str,
+    legacy: bool,
+}
+
+impl ContextWire<'_> {
+    async fn request(self, method: &str, mut params: Value) -> (u16, Value) {
+        let tool = params["name"].as_str().map(str::to_owned);
+        if self.legacy {
+            params
+                .as_object_mut()
+                .expect("legacy fixture params")
+                .remove("_meta");
+        }
+        let body = rpc(1, method, params);
+        if self.legacy {
+            return try_raw_request_at(
+                self.address,
+                "/mcp/legacy",
+                &[
+                    ("Authorization", self.bearer),
+                    ("MCP-Protocol-Version", "2025-06-18"),
+                ],
+                &body,
+            )
+            .await
+            .expect("legacy Context wire");
+        }
+        match tool {
+            Some(tool) => {
+                raw_request(self.address, &tool_call_headers(&tool, self.bearer), &body).await
+            }
+            None => raw_request(self.address, &operation_headers(method, self.bearer), &body).await,
+        }
+    }
+
+    async fn context(self, workspace_id: Uuid, token: Option<Value>) -> (u16, Value) {
+        let mut args = json!({"action":"assemble", "workspace_id":workspace_id});
+        if let Some(token) = token {
+            args["consistency_token"] = token;
+        }
+        self.request("tools/call", call_params("context", args))
+            .await
+    }
+}
+
+fn assert_context_rpc_failure((status, wire): (u16, Value), code: &str) {
+    let (http, rpc_code) = match code {
+        "INVALID_INPUT" => (400, -32602),
+        "FORBIDDEN" => (403, -32002),
+        _ => panic!("unexpected fixture code {code}"),
+    };
+    assert_eq!(status, http, "{wire}");
+    assert_eq!(wire["error"]["code"], rpc_code, "{wire}");
+    assert_eq!(wire["error"]["data"]["code"], code, "{wire}");
+    assert!(wire.get("result").is_none(), "{wire}");
+}
+
+async fn catalog_and_tokenless_context(
+    wire: ContextWire<'_>,
+    workspace: Uuid,
+    memory_id: Uuid,
+) -> Value {
+    let (status, list) = wire
+        .request("tools/list", json!({"_meta": metadata()}))
+        .await;
+    assert_eq!(status, 200, "{list}");
+    let schema = &list["result"]["tools"]
+        .as_array()
+        .expect("listed tools")
+        .iter()
+        .find(|tool| tool["name"] == "context")
+        .expect("context in catalog")["inputSchema"];
+    assert_eq!(
+        schema["required"],
+        json!(["action"]),
+        "token is optional on the socket"
+    );
+    assert_eq!(
+        schema["properties"]["consistency_token"]["type"], "string",
+        "{schema}"
+    );
+    let (status, plain) = wire.context(workspace, None).await;
+    assert_eq!(status, 200, "{plain}");
+    let (status, placeholder) = wire.context(workspace, Some(Value::Null)).await;
+    assert_eq!(status, 200, "{placeholder}");
+    let plain = assert_tool_response(&plain, ToolName::Context);
+    let placeholder = assert_tool_response(&placeholder, ToolName::Context);
+    assert_eq!(
+        plain["content"]["pipeline"]["projection"]["visible"], 0,
+        "the configured real Qdrant face is empty"
+    );
+    for name in ["mandatory", "pinned", "counts", "unavailable_selectors"] {
+        assert_eq!(
+            plain["handoff"][name], placeholder["handoff"][name],
+            "flat null leaves Handoff selectors unchanged"
+        );
+    }
+    for old_shape in [plain, placeholder] {
+        assert_eq!(
+            old_shape["handoff"]["mandatory"][0]["memory_id"],
+            json!(memory_id)
+        );
+        let [item] = old_shape["content"]["items"].as_array().unwrap().as_slice() else {
+            panic!("tokenless result must preserve the original Memory");
+        };
+        assert_eq!(item["memory_id"], json!(memory_id));
+        assert_eq!(
+            item["content"],
+            json!({"fixture":"operation receipt scoped context"})
+        );
+    }
+    assert!(
+        plain.get("recent_evidence").is_none(),
+        "tokenless result keeps its old shape"
+    );
+    schema.clone()
+}
+
+fn context_wire_receipt_failures(token: &str) -> Vec<(Value, &'static str)> {
+    use humaux_adapters::retrieve::{decode_consistency_token, issue_consistency_token};
+
+    let claims = decode_consistency_token(token).expect("fixture gateway receipt");
+    let signed = |modify: fn(&mut humaux_adapters::retrieve::TokenClaims)| {
+        let mut claims = claims.clone();
+        modify(&mut claims);
+        json!(issue_consistency_token(&claims).expect("fixture signed controls"))
+    };
+    let (prefix, last_byte) = token.split_at(token.len() - 2);
+    let altered_mac = format!("{prefix}{}", if last_byte == "61" { "62" } else { "61" });
+    vec![
+        (json!("malformed"), "INVALID_INPUT"),
+        (json!(altered_mac), "INVALID_INPUT"),
+        (
+            signed(|claims| claims.expires_at = time::OffsetDateTime::now_utc()),
+            "INVALID_INPUT",
+        ),
+        (signed(|claims| claims.commit_seq += 1), "INVALID_INPUT"),
+        (signed(|claims| claims.stream_seq += 1), "INVALID_INPUT"),
+        (
+            signed(|claims| claims.projection_kind = "other".to_owned()),
+            "FORBIDDEN",
+        ),
+        (
+            signed(|claims| claims.tenant_id = Uuid::now_v7()),
+            "FORBIDDEN",
+        ),
+        (
+            signed(|claims| {
+                claims.scope_id = Uuid::now_v7();
+                claims.workspace_id = Some(claims.scope_id);
+            }),
+            "FORBIDDEN",
+        ),
+    ]
+}
+
+async fn context_strict_proved(
+    wire: ContextWire<'_>,
+    workspace: Uuid,
+    token: &str,
+    evidence_id: &Value,
+    serving: bool,
+) {
+    let (status, result) = wire.context(workspace, Some(json!(token))).await;
+    assert_eq!(status, 200, "{result}");
+    let result = assert_tool_response(&result, ToolName::Context);
+    assert!(result.get("code").is_none());
+    assert_eq!(
+        result["content"]["pipeline"]["projection"]["visible"],
+        Value::Null
+    );
+    assert_eq!(
+        result["recent_evidence"],
+        json!([{
+            "evidence_id": evidence_id,
+            "processing_state": "ISSUED",
+            "payload":"context receipt fixture"
+        }])
+    );
+    assert!(
+        result["content"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item.get("memory_id").is_some())
+    );
+    assert_eq!(
+        result["content"]["completeness"]["returned"],
+        result["content"]["items"].as_array().unwrap().len()
+    );
+    let completeness = &result["content"]["completeness"];
+    if serving {
+        assert!(
+            completeness["degradations"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("PROJECTION_LAG"))
+        );
+    } else {
+        assert_eq!(completeness["reason"], "no_serving_projection");
+        assert_eq!(
+            result["content"]["provenance"]["projection_version"],
+            json!({"status":"cannot_establish"})
+        );
+    }
+}
+
+struct ContextDoesNotEmbed;
+
+#[async_trait::async_trait]
+impl humaux_application::retrieval_embedding_port::RetrievalEmbeddingPort for ContextDoesNotEmbed {
+    async fn embed_query(
+        &self,
+        _: humaux_application::retrieval_embedding_port::RetrievalEmbeddingInput<'_>,
+    ) -> Result<humaux_application::retrieval_embedding_port::RetrievalEmbeddingOutcome, ErrorCode>
+    {
+        panic!("Context cannot call the embedding port")
+    }
+}
+
+#[test]
+fn strict_context_mcp_catalog_and_error_shapes_on_both_routes() {
+    run_db_fixture::<Fixture, _>("ADR-0138 Context on both MCP routes", |mut handle| {
+        handle.assert_gateway_login();
+        let prefix = format!("ctx{}", &Uuid::now_v7().simple().to_string()[..12]);
+        let secret = format!("{prefix}.{}", "r".repeat(32));
+        let credential = handle.seed_synthetic_service_credential_and_window(
+            SyntheticCredentialScopes::RememberWriteAndContextRead,
+            &prefix,
+            &secret,
+            &compute_api_key_hash(SYNTHETIC_CREDENTIAL_PEPPER, &secret),
+            100,
+        );
+        let workspace = handle.workspace_id;
+        let memory_id = handle.seed_workspace_visible_context_record().memory_id;
+        let rt = handle.rt.handle().clone();
+        let app = application(
+            &handle,
+            rt.block_on(handle.fresh_runtime())
+                .expect("gateway runtime"),
+        );
+        let registry =
+            semantic_qdrant_registry(CellId(Uuid::now_v7()), CallerId("context-wire".to_owned()));
+        let transport = Arc::new(
+            HttpIntraCellTransport::new(
+                registry.clone(),
+                Duration::from_secs(10),
+                humaux_infra_cell::DEFAULT_MAX_RESPONSE_BYTES,
+            )
+            .expect("disposable Qdrant transport"),
+        );
+        let runtime = SemanticRecallRuntime::new(
+            Arc::new(ContextDoesNotEmbed),
+            transport.clone(),
+            registry.clone(),
+            SemanticRecallVersions {
+                embedding_version: "embed-v1".to_owned(),
+                dimension: 4,
+            },
+            Duration::from_secs(10),
+            None,
+        )
+        .expect("Context count face");
+        let collection = format!("gateway_context_wire_{}", Uuid::now_v7().simple());
+        seed_tenant_placement(&mut handle, &collection);
+        rt.block_on(async {
+            create_semantic_collection(&transport, &registry, &collection).await;
+            let (address, server) = start_mcp(app.with_semantic_recall(runtime), true).await;
+            let native = ContextWire {
+                address,
+                bearer: &credential.bearer,
+                legacy: false,
+            };
+            let legacy = ContextWire {
+                legacy: true,
+                ..native
+            };
+            let native_schema = catalog_and_tokenless_context(native, workspace, memory_id).await;
+            assert_eq!(
+                catalog_and_tokenless_context(legacy, workspace, memory_id).await,
+                native_schema
+            );
+            context_wire_coverage(&mut handle, [native, legacy], workspace).await;
+            delete_semantic_collection(&transport, &registry, &collection).await;
+            stop_server(server).await.expect("stop Context socket");
+        });
+    });
+}
+
+async fn context_wire_coverage(handle: &mut Handle, wires: [ContextWire<'_>; 2], workspace: Uuid) {
+    let (status, response) = wires[0].request("tools/call", call_params("remember", json!({
+        "action":"put", "content":"context receipt fixture", "idempotency_key":Uuid::now_v7(),
+        "workspace_id":workspace,
+    }))).await;
+    assert_eq!(status, 200, "{response}");
+    let record = assert_tool_response(&response, ToolName::Remember);
+    let token = record["consistency_token"]
+        .as_str()
+        .expect("real write receipt");
+    let evidence_id = &record["evidence_id"];
+    let evidence_uuid: Uuid = serde_json::from_value(evidence_id.clone()).unwrap();
+    tokio::task::block_in_place(|| {
+        assert_eq!(
+            handle
+                .admin
+                .execute(
+                    "UPDATE projection.stream_log SET issued_at = now() - interval '5 minutes'
+             WHERE tenant_id=$1 AND scope_id=$2 AND projection_version='v1' AND state='ISSUED'",
+                    &[&handle.tenant_id, &workspace],
+                )
+                .expect("age the pending ticket"),
+            1
+        );
+    });
+    for wire in wires {
+        context_strict_proved(wire, workspace, token, evidence_id, true).await;
+    }
+    tokio::task::block_in_place(|| set_fixture_serving(handle, false));
+    for wire in wires {
+        context_strict_proved(wire, workspace, token, evidence_id, false).await;
+        for (invalid, code) in context_wire_receipt_failures(token) {
+            assert_context_rpc_failure(wire.context(workspace, Some(invalid)).await, code);
+        }
+    }
+    tokio::task::block_in_place(|| {
+        assert_eq!(
+            handle
+                .admin
+                .execute(
+                    "DELETE FROM ops.outbox WHERE tenant_id=$1 AND evidence_id=$2",
+                    &[&handle.tenant_id, &evidence_uuid],
+                )
+                .expect("remove exact anchor after proved success"),
+            1
+        );
+    });
+    for serving in [false, true] {
+        tokio::task::block_in_place(|| set_fixture_serving(handle, serving));
+        for wire in wires {
+            let (status, terminal) = wire.context(workspace, Some(json!(token))).await;
+            projection_lag_terminal::assert_projection_lag_terminal!(status, &terminal);
+            let (status, permissive) = wire.context(workspace, None).await;
+            assert_eq!(status, 200, "{permissive}");
+            let result = assert_tool_response(&permissive, ToolName::Context);
+            assert!(result.get("recent_evidence").is_none(), "{result}");
+            let completeness = &result["content"]["completeness"];
+            if serving {
+                assert!(
+                    completeness["degradations"]
+                        .as_array()
+                        .unwrap()
+                        .contains(&json!("PROJECTION_LAG"))
+                );
+            } else {
+                assert_eq!(completeness["reason"], "no_serving_projection", "{result}");
+                assert_eq!(result["content"]["items"], json!([]));
+            }
+        }
     }
 }
 

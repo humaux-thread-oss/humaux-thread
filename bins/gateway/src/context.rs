@@ -4,14 +4,19 @@
 //! Invariants: [every field in a returned Context is read from the same snapshot; a partial read never yields a body silently missing a section]
 //! Spec: Baseline §22.0; §23.1; §25; ADR-0024; ADR-0031; ADR-0054; ADR-0066 Review fix 2; ADR-0110 D-A
 
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+    time::Duration,
+};
 
 use humaux_adapters::postgres::RuntimeDbPool;
 use humaux_application::recall_read::ItemFreshness;
 use humaux_application::recall_read::MaterializedContext;
 use humaux_application::recall_read::MaterializedItem;
 use humaux_application::recall_read::{
-    RecallReadState, RecallRoutePort, UnservedLedger, assemble_materialized,
+    ContextAssemblyReadPort, ContextReadRequest, RecallReadState, RecallRoutePort,
+    RecentContextEvidence, UnservedLedger,
 };
 use humaux_domain::{
     context::ContextBudget,
@@ -182,11 +187,31 @@ pub struct ContextItem {
     pub archived: bool,
 }
 
+/// An authorized, in-flight write with no selectable Memory body.
+#[derive(Debug, Clone, Serialize)]
+struct RecentEvidenceItem {
+    evidence_id: Uuid,
+    processing_state: &'static str,
+    payload: Value,
+}
+
+impl From<RecentContextEvidence> for RecentEvidenceItem {
+    fn from(item: RecentContextEvidence) -> Self {
+        Self {
+            evidence_id: item.evidence_id,
+            processing_state: item.processing_state.as_db_str(),
+            payload: item.payload,
+        }
+    }
+}
+
 /// Composes existing contracts without putting manifest arrays into Envelope report fields.
 #[derive(Debug, Clone, Serialize)]
 pub struct ContextResult {
     pub handoff: Handoff,
     pub content: Envelope<ContextItem>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    recent_evidence: Vec<RecentEvidenceItem>,
 }
 
 /// §23.1③ `binary_build`: the running binary's build identity, which is its `--version` line
@@ -216,14 +241,21 @@ pub async fn assemble<T>(
     authorization: AuthorizationScope,
     requested_workspace: Option<WorkspaceId>,
     requested_task: Option<TaskId>,
+    consistency_token: Option<&str>,
     bootstrap: ContextBootstrap,
     accept: impl FnOnce(ContextResult) -> Result<T, ErrorCode>,
 ) -> Result<PendingEnvelope<T>, ErrorCode> {
     let workspace = requested_workspace.ok_or(ErrorCode::DependencyUnavailable)?;
     let authorization = authorization.narrow(workspace)?;
     let pool = pool.into();
+    let strict = consistency_token.is_some();
+    let unserved = if strict {
+        UnservedLedger::Skip
+    } else {
+        UnservedLedger::Read
+    };
     let (family, stream, state) = bootstrap
-        .provisioned_request_stream(&pool, &authorization, workspace, UnservedLedger::Read)
+        .provisioned_request_stream(&pool, &authorization, workspace, unserved)
         .await?;
     let scope = Scope {
         tenant_id: authorization.tenant_id(),
@@ -241,15 +273,16 @@ pub async fn assemble<T>(
     };
     let request = build_request(RetrievalIntent::trusted_context(), &bootstrap.profile)
         .map_err(|_| ErrorCode::Internal)?;
-    let materialized = assemble_materialized(
-        pool.as_ref(),
-        &authorization,
-        &scope,
-        bootstrap.budget,
-        &family,
-        &stream,
-    )
-    .await?;
+    let materialized = pool
+        .assemble_context(ContextReadRequest {
+            authorization: &authorization,
+            scope: &scope,
+            budget: bootstrap.budget.into(),
+            expected_family: &family,
+            validated_key: &stream,
+            consistency_token,
+        })
+        .await?;
     // ADR-0053 D-E: an initialised key whose family has no serving version answers the
     // B-shaped explicit read (same snapshot's handoff, no items), never DEPENDENCY_UNAVAILABLE.
     if let (None, Some((ledger, pipeline))) = (&state.serving, &state.unserved) {
@@ -263,23 +296,34 @@ pub async fn assemble<T>(
             ledger,
             evidence,
             knowledge,
-            |content| accept(ContextResult { handoff, content }),
+            |content| {
+                accept(ContextResult {
+                    handoff,
+                    content,
+                    recent_evidence: Vec::new(),
+                })
+            },
         );
     }
-    let visible = bootstrap
-        .visible_index_count(
-            &pool,
-            &authorization,
-            &stream,
-            state.serving.as_deref(),
-            &materialized.ledger,
-        )
-        .await;
+    let visible = if strict {
+        None
+    } else {
+        bootstrap
+            .visible_index_count(
+                &pool,
+                &authorization,
+                &stream,
+                state.serving.as_deref(),
+                &materialized.ledger,
+            )
+            .await
+    };
     into_result(
         materialized,
         &request,
         &bootstrap.binary_build,
         visible,
+        state.serving.is_none(),
         bootstrap.projection_lag,
         accept,
     )
@@ -306,14 +350,59 @@ pub(crate) fn provenance(
     }
 }
 
+fn context_items(
+    items: Vec<MaterializedItem>,
+    freshness: &HashMap<Uuid, ItemFreshness>,
+) -> Result<Vec<ContextItem>, ErrorCode> {
+    items
+        .into_iter()
+        .map(|item| match item {
+            MaterializedItem::Memory { memory_id, content } => Ok(ContextItem {
+                memory_id,
+                content,
+                freshness: freshness
+                    .get(&memory_id)
+                    .cloned()
+                    .ok_or(ErrorCode::Internal)?,
+                archived: false,
+            }),
+            _ => Err(ErrorCode::Internal),
+        })
+        .collect()
+}
+
+fn selector_reports(
+    handoff: &Handoff,
+    outcome: &ContextOutcome,
+) -> (MandatoryReport, PinnedReport, LaneStatus) {
+    let mandatory = match outcome {
+        ContextOutcome::Compiled(compiled) => {
+            MandatoryReport::from_compiled(handoff.counts.mandatory_expected, compiled)
+        }
+        ContextOutcome::Overflow(overflow) => MandatoryReport::from_overflow(overflow),
+    };
+    let pinned = PinnedReport::Ran {
+        expected: handoff.counts.pinned_expected,
+        returned: handoff.counts.pinned_returned,
+    };
+    let lane_status = if handoff.unavailable_selectors.is_empty() {
+        LaneStatus::Ok
+    } else {
+        LaneStatus::Failed
+    };
+    (mandatory, pinned, lane_status)
+}
+
 fn into_result<T>(
     materialized: MaterializedContext,
     request: &RetrievalRequest,
     binary_build: &str,
     visible: Option<u64>,
+    no_serving: bool,
     lag_threshold: Duration,
     accept: impl FnOnce(ContextResult) -> Result<T, ErrorCode>,
 ) -> Result<PendingEnvelope<T>, ErrorCode> {
+    let truncated = materialized.supplements_truncated();
     let MaterializedContext {
         handoff,
         outcome,
@@ -323,26 +412,9 @@ fn into_result<T>(
         grounding,
     } = materialized;
     let freshness = bodies.freshness_summary();
-    let items = bodies
-        .items
-        .into_iter()
-        .map(|item| match item {
-            MaterializedItem::Memory { memory_id, content } => Ok(ContextItem {
-                memory_id,
-                content,
-                freshness: bodies
-                    .freshness
-                    .get(&memory_id)
-                    .cloned()
-                    .ok_or(ErrorCode::Internal)?,
-                // context.assemble excludes archived rows at the candidate step (D-C).
-                archived: false,
-            }),
-            _ => Err(ErrorCode::Internal),
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    let recent_evidence = bodies.recent_evidence.into_iter().map(Into::into).collect();
+    let items = context_items(bodies.items, &bodies.freshness)?;
     let returned = u32::try_from(items.len()).map_err(|_| ErrorCode::Internal)?;
-    let projection = build_projection_block(&ledger, visible, lag_threshold);
     // §23.3④ (ADR-0041 D-H): read from `projection.stream_log` for this request's full
     // six-column `StreamKey`, in the same RR snapshot as the manifest, the bodies and the
     // ledger — never the number of Context items or of returned stream rows, which §23.3④
@@ -357,28 +429,45 @@ fn into_result<T>(
     // these counts do is make the two blocks true instead of unknown, and take `count_unknown`
     // out of the reason chain — see ADR-0041 D-H.
     let (evidence, knowledge) = counts.blocks();
+    let (mandatory, pinned, lane_status) = selector_reports(&handoff, &outcome);
+    let lanes = vec!["mandatory".to_owned(), "pinned".to_owned()];
+    let mandatory_missing = handoff.counts.mandatory_missing;
+    let accept = |content| {
+        accept(ContextResult {
+            handoff,
+            content,
+            recent_evidence,
+        })
+    };
+    if no_serving {
+        // Strict reads keep the B-shaped diagnostics and report what this PG snapshot supplied.
+        return no_serving_projection_envelope(
+            request,
+            binary_build,
+            lanes,
+            &ledger,
+            evidence,
+            knowledge,
+            |mut content| {
+                content.items = items;
+                content.completeness.returned = returned;
+                content.completeness.truncated = truncated;
+                content.freshness = freshness;
+                content.grounding = grounding;
+                content.mandatory = mandatory;
+                content.pinned = pinned;
+                accept(content)
+            },
+        );
+    }
+    let projection = build_projection_block(&ledger, visible, lag_threshold);
     let pipeline = PipelineBlock {
         evidence,
         knowledge,
         projection: projection.value,
     };
-    let provenance = provenance(
-        request,
-        binary_build,
-        vec!["mandatory".to_owned(), "pinned".to_owned()],
-    );
-    let lane_status = if handoff.unavailable_selectors.is_empty() {
-        LaneStatus::Ok
-    } else {
-        LaneStatus::Failed
-    };
+    let provenance = provenance(request, binary_build, lanes);
     let census = CensusResult::ok_without_enumeration();
-    let mandatory = match &outcome {
-        ContextOutcome::Compiled(compiled) => {
-            MandatoryReport::from_compiled(handoff.counts.mandatory_expected, compiled)
-        }
-        ContextOutcome::Overflow(overflow) => MandatoryReport::from_overflow(overflow),
-    };
     envelope_outcome_block(
         request,
         CompletenessInputs {
@@ -392,7 +481,7 @@ fn into_result<T>(
             // §25.3 / card 22c: an unmet Mandatory obligation moves `completeness` —
             // `cannot_establish/mandatory_not_satisfied` — instead of being reported only as
             // a number inside the handoff counts while the class still claims a sound answer.
-            mandatory_missing: handoff.counts.mandatory_missing,
+            mandatory_missing,
             lag_threshold,
         },
         |final_outcome| {
@@ -410,7 +499,7 @@ fn into_result<T>(
                     candidate_count: 0,
                     reranked_count: 0,
                     returned,
-                    truncated: false,
+                    truncated,
                     degradations: projection
                         .degradations
                         .iter()
@@ -422,12 +511,9 @@ fn into_result<T>(
                 freshness,
                 grounding,
                 mandatory,
-                pinned: PinnedReport::Ran {
-                    expected: handoff.counts.pinned_expected,
-                    returned: handoff.counts.pinned_returned,
-                },
+                pinned,
             };
-            accept(ContextResult { handoff, content })
+            accept(content)
         },
     )
 }

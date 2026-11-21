@@ -5,6 +5,20 @@
   "type": "object",
   "required": ["handoff","content"],
   "properties": {
+    "recent_evidence": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["evidence_id","processing_state","payload"],
+        "properties": {
+          "evidence_id": {"type":"string","format":"uuid"},
+          "processing_state": {"enum":["ISSUED","PROCESSING","WAITING_KEY","RETRY_WAIT"]},
+          "payload": {}
+        },
+        "additionalProperties": false
+      }
+    },
     "handoff": {
       "type": "object",
       "required": [

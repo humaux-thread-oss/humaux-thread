@@ -824,6 +824,15 @@ impl GatewayMcpApplication {
                 .reject_unsupported(context, operation, requested_workspace)
                 .await;
         }
+        let consistency_token = value
+            .get("consistency_token")
+            .map(|token| {
+                token
+                    .as_str()
+                    .map(str::to_owned)
+                    .ok_or(ErrorCode::InvalidInput)
+            })
+            .transpose()?;
         let pool = self.runtime_pool.clone();
         let bootstrap = self.context_bootstrap.clone();
         let catalog = self.catalog.clone();
@@ -840,6 +849,7 @@ impl GatewayMcpApplication {
                         request.authorization().clone(),
                         request.workspace_id(),
                         requested_task,
+                        consistency_token.as_deref(),
                         bootstrap,
                         |result| {
                             let value =

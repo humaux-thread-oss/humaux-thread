@@ -304,6 +304,65 @@ fn g_m26_2_profile_shape_and_determinism() {
 }
 
 #[test]
+fn context_strict_flat_profile_and_admission() {
+    let profile = flat_profile(ToolName::Context).expect("context profile");
+    let keys: Vec<_> = profile["properties"].as_object().unwrap().keys().collect();
+    assert_eq!(
+        keys,
+        [
+            "action",
+            "consistency_token",
+            "limit",
+            "query",
+            "task_id",
+            "workspace_id"
+        ],
+        "context adds exactly one flat field"
+    );
+    assert_eq!(
+        profile["required"],
+        json!(["action"]),
+        "token remains optional"
+    );
+    assert_eq!(profile["additionalProperties"], false);
+    assert_eq!(
+        profile["properties"]["consistency_token"],
+        json!({"type":"string", "minLength":1, "maxLength":4096}),
+        "opaque string remains a flat property"
+    );
+    let base = json!({"action":"assemble", "workspace_id": UUID});
+    let canonical = json!({"workspace_id": UUID});
+    for token in [None, Some(Value::Null), Some(json!("opaque receipt"))] {
+        let mut arguments = base.clone();
+        let mut expected = canonical.clone();
+        if let Some(token) = token {
+            arguments["consistency_token"] = token.clone();
+            if !token.is_null() {
+                expected["consistency_token"] = token;
+            }
+        }
+        let call = validate(ToolName::Context, &arguments).expect("valid flat context call");
+        assert_eq!(call.action, "assemble");
+        assert_eq!(call.args, expected, "optional null is normalized out");
+    }
+    for (field, value) in [
+        ("unknown_field", Value::Null),
+        ("unknown_field", json!("unknown")),
+        ("consistency_token", json!(3)),
+        ("consistency_token", json!({"token":"nested"})),
+        ("consistency_token", json!("")),
+        ("consistency_token", json!("x".repeat(4097))),
+    ] {
+        let mut arguments = base.clone();
+        arguments[field] = value;
+        assert!(
+            validate(ToolName::Context, &arguments).is_err(),
+            "invalid context field {field}"
+        );
+    }
+}
+
+#[test]
 fn g_m26_2_looser_field_is_carried_while_the_action_keeps_its_own_constraint() {
     // annotate_affect requires at least one affect; correct and note_put do not (ruling 1').
     let profile = flat_profile(ToolName::Memory).expect("flat profile");
