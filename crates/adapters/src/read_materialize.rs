@@ -1,6 +1,6 @@
 //! `adapters::read_materialize` — Final PostgreSQL body materialization after authorization and token-ledger
 //!   validation.
-//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, humaux-projection, humaux-retrieval, serde_json, sha2, sqlx, time]; services=[PostgreSQL(role_gateway) r=[coord.task_runs, coord.tasks, ops.outbox, private.continuity_projects, private.events, private.evidence_objects, private.evidence_subjects, private.evidence_task_runs, private.identity_note_materializations, private.memory_evidence, private.memory_records, private.memory_subjects, private.note_heads, private.memory_text_v, projection.stream_log]]; env=[]; modules=[adapters::context_repo, adapters::postgres, adapters::read_gate, adapters::retrieve, adapters::selection_repo, adapters::stream_repo, application::recall_read, domain::affect_read, domain::authority, domain::error, domain::identity, domain::ids, domain::memory, domain::note, domain::selection, domain::subject, projection::serving, projection::stream, retrieval::completeness, retrieval::envelope, retrieval::signals]
+//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, humaux-projection, humaux-retrieval, serde_json, sha2, sqlx, time]; services=[PostgreSQL(role_gateway) r=[coord.task_runs, coord.tasks, ops.outbox, private.events, private.evidence_objects, private.evidence_subjects, private.evidence_task_runs, private.identity_note_materializations, private.memory_evidence, private.memory_records, private.memory_subjects, private.note_heads, private.memory_text_v, projection.stream_log] x=[private.declared_project_visible]]; env=[]; modules=[adapters::context_repo, adapters::postgres, adapters::read_gate, adapters::retrieve, adapters::selection_repo, adapters::stream_repo, application::recall_read, domain::affect_read, domain::authority, domain::error, domain::identity, domain::ids, domain::memory, domain::note, domain::selection, domain::subject, projection::serving, projection::stream, retrieval::completeness, retrieval::envelope, retrieval::signals]
 //! Called-by: [adapters::affect_repo, adapters::context_repo, adapters::continuity_read, adapters::exact_census, adapters::grep_repo, adapters::operation_receipt, adapters::retrieve, tests]
 //! Invariants: [read-only on role_gateway under RLS; an invisible or unknown source is NotFound/Forbidden, never
 //!   partially materialized; a PG error is DependencyUnavailable; the recall/context entry points take no
@@ -407,34 +407,7 @@ enum OverlayScope {
     Context(Option<TaskId>),
 }
 
-/// Re-checks the RYW overlay under the caller's RLS snapshot. `subject_ids` (§6.1.3 / ADR-0029
-/// D-A) is the same any-of scope the memory gate applies: when non-empty, an overlay Evidence
-/// rides in only if `private.evidence_subjects` declares it about one of those subjects —
-/// otherwise a subject-scoped recall carrying a consistency_token would return the raw body of
-/// a just-written Evidence about someone else as `temporary_evidence`. Applied here, in the one
-/// overlay loader, so every caller of the shared gate inherits it.
-async fn load_overlay(
-    txn: &mut Txn<'_>,
-    authorization: &AuthorizationScope,
-    key: &StreamKey,
-    input: &[OverlayCandidate],
-    subject_ids: &[SubjectId],
-    scope: OverlayScope,
-) -> Result<Vec<RecheckedOverlay>, ErrorCode> {
-    let requested = dedup(input.iter().map(|item| (item.stream_seq, item.evidence_id)));
-    if requested.is_empty() {
-        return Ok(Vec::new());
-    }
-    let subject_filter: Option<Vec<Uuid>> =
-        (!subject_ids.is_empty()).then(|| subject_ids.iter().map(|s| s.0).collect());
-    let seqs = requested.iter().map(|(seq, _)| *seq).collect::<Vec<_>>();
-    let evidence_ids = requested.iter().map(|(_, id)| *id).collect::<Vec<_>>();
-    let task_id = match scope {
-        OverlayScope::Recall | OverlayScope::Context(None) => None,
-        OverlayScope::Context(Some(task)) => Some(task.0),
-    };
-    let rows = sqlx::query(
-        r#"
+const OVERLAY_SQL: &str = r#"
         WITH requested(stream_seq, evidence_id) AS (
             SELECT * FROM UNNEST($7::bigint[], $8::uuid[])
         )
@@ -484,29 +457,55 @@ async fn load_overlay(
                AND run.task_run_id = association.task_run_id
               JOIN coord.tasks AS task
                 ON task.tenant_id = run.tenant_id AND task.task_id = run.task_id
-              JOIN private.continuity_projects AS project
-                ON project.tenant_id = task.tenant_id AND project.project_id = task.project_id
               WHERE association.tenant_id = eo.tenant_id
                 AND association.evidence_id = eo.evidence_id
                 AND run.task_id = $10
-                AND ($2 <> 'workspace' OR project.workspace_id = $3)
+                AND ($2 <> 'workspace'
+                     OR private.declared_project_visible(task.tenant_id, task.project_id, ARRAY[$3]::uuid[]))
           ))
         ORDER BY sl.stream_seq, ob.evidence_id
-        "#,
-    )
-    .bind(key.tenant_id.0)
-    .bind(&key.scope_kind)
-    .bind(key.scope_id)
-    .bind(&key.domain)
-    .bind(&key.projection_kind)
-    .bind(&key.projection_version)
-    .bind(seqs)
-    .bind(evidence_ids)
-    .bind(subject_filter)
-    .bind(task_id)
-    .fetch_all(&mut **txn)
-    .await
-    .map_err(|_| ErrorCode::DependencyUnavailable)?;
+        "#;
+
+/// Re-checks the RYW overlay under the caller's RLS snapshot. `subject_ids` (§6.1.3 / ADR-0029
+/// D-A) is the same any-of scope the memory gate applies: when non-empty, an overlay Evidence
+/// rides in only if `private.evidence_subjects` declares it about one of those subjects —
+/// otherwise a subject-scoped recall carrying a consistency_token would return the raw body of
+/// a just-written Evidence about someone else as `temporary_evidence`. Applied here, in the one
+/// overlay loader, so every caller of the shared gate inherits it.
+async fn load_overlay(
+    txn: &mut Txn<'_>,
+    authorization: &AuthorizationScope,
+    key: &StreamKey,
+    input: &[OverlayCandidate],
+    subject_ids: &[SubjectId],
+    scope: OverlayScope,
+) -> Result<Vec<RecheckedOverlay>, ErrorCode> {
+    let requested = dedup(input.iter().map(|item| (item.stream_seq, item.evidence_id)));
+    if requested.is_empty() {
+        return Ok(Vec::new());
+    }
+    let subject_filter: Option<Vec<Uuid>> =
+        (!subject_ids.is_empty()).then(|| subject_ids.iter().map(|s| s.0).collect());
+    let seqs = requested.iter().map(|(seq, _)| *seq).collect::<Vec<_>>();
+    let evidence_ids = requested.iter().map(|(_, id)| *id).collect::<Vec<_>>();
+    let task_id = match scope {
+        OverlayScope::Recall | OverlayScope::Context(None) => None,
+        OverlayScope::Context(Some(task)) => Some(task.0),
+    };
+    let rows = sqlx::query(OVERLAY_SQL)
+        .bind(key.tenant_id.0)
+        .bind(&key.scope_kind)
+        .bind(key.scope_id)
+        .bind(&key.domain)
+        .bind(&key.projection_kind)
+        .bind(&key.projection_version)
+        .bind(seqs)
+        .bind(evidence_ids)
+        .bind(subject_filter)
+        .bind(task_id)
+        .fetch_all(&mut **txn)
+        .await
+        .map_err(|_| ErrorCode::DependencyUnavailable)?;
 
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {

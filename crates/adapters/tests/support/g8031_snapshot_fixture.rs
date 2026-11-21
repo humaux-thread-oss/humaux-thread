@@ -6,7 +6,7 @@
 use humaux_domain::context::ContextBudget;
 use humaux_domain::identity::{AuthorizationScope, BoundedSet, PrincipalId};
 use humaux_domain::ids::{Scope, TenantId};
-use humaux_testkit::{ExternalDep, skip_or_fail};
+use humaux_testkit::{ExternalDep, fixture_purge::purge_tenant_fixture_sql, skip_or_fail};
 use postgres::{Client, NoTls};
 use sqlx::postgres::PgConnectOptions;
 use std::str::FromStr;
@@ -102,6 +102,7 @@ pub(crate) struct Fixture {
     pub(crate) direct_get_barrier: Option<String>,
     pub(crate) strict_proof_barrier: Option<String>,
     strict_user_id: Option<Uuid>,
+    has_context_tasks: bool,
     /// Serializes fixture mutations within a process. Snapshot identity is established
     /// separately by the importing transaction harness, not by this mutex.
     _quiet: std::sync::MutexGuard<'static, ()>,
@@ -155,6 +156,7 @@ impl Fixture {
     }
 
     pub(crate) fn associate_context_task(&mut self, evidence_ids: &[Uuid]) -> Uuid {
+        self.has_context_tasks = true;
         let mut txn = self.admin.transaction().expect("task fixture transaction");
         let workspace: Uuid = txn
             .query_one(
@@ -250,16 +252,18 @@ impl Drop for Fixture {
                      DROP FUNCTION IF EXISTS private.{name}()"
                 ))?;
             }
-            txn.batch_execute(&format!(
-                "DELETE FROM private.context_bindings WHERE tenant_id = '{0}'; \
+            if self.has_context_tasks {
+                // This fixture's project cannot be deleted through its normal lifecycle.
+                txn.batch_execute(
+                    &purge_tenant_fixture_sql(&self.tenant_id.to_string())
+                        .expect("canonical fixture tenant"),
+                )?;
+            } else {
+                txn.batch_execute(&format!(
+                    "DELETE FROM private.context_bindings WHERE tenant_id = '{0}'; \
              DELETE FROM ops.selection_snapshot_items WHERE tenant_id = '{0}'; \
              DELETE FROM ops.selection_snapshots WHERE tenant_id = '{0}'; \
              DELETE FROM ops.outbox WHERE tenant_id = '{0}'; \
-             DELETE FROM private.evidence_task_runs WHERE tenant_id = '{0}'; \
-             DELETE FROM coord.task_runs WHERE tenant_id = '{0}'; \
-             DELETE FROM coord.tasks WHERE tenant_id = '{0}'; \
-             DELETE FROM private.continuity_projects WHERE tenant_id = '{0}'; \
-             DELETE FROM control.workspaces WHERE tenant_id = '{0}'; \
              DELETE FROM projection.stream_log WHERE tenant_id = '{0}'; \
              DELETE FROM projection.stream_checkpoints WHERE tenant_id = '{0}'; \
              DELETE FROM private.memory_evidence WHERE memory_id IN \
@@ -271,8 +275,9 @@ impl Drop for Fixture {
              DELETE FROM control.private_reasoning_domains WHERE tenant_id = '{0}'; \
              DELETE FROM control.memberships WHERE tenant_id = '{0}'; \
              DELETE FROM control.tenants WHERE tenant_id = '{0}';",
-                self.tenant_id
-            ))?;
+                    self.tenant_id
+                ))?;
+            }
             if let Some(user_id) = self.strict_user_id {
                 txn.execute("DELETE FROM control.users WHERE user_id = $1", &[&user_id])?;
             }
@@ -327,7 +332,7 @@ pub(crate) fn setup() -> Option<Fixture> {
     let tenant_id: Uuid = admin
         .query_one(
             "INSERT INTO control.tenants (name) VALUES ($1) RETURNING tenant_id",
-            &[&"g80_31_handoff throwaway tenant"],
+            &[&"e2e-fixture g80_31_handoff throwaway tenant"],
         )
         .expect("seed tenant")
         .get(0);
@@ -365,6 +370,7 @@ pub(crate) fn setup() -> Option<Fixture> {
         direct_get_barrier: None,
         strict_proof_barrier: None,
         strict_user_id: None,
+        has_context_tasks: false,
         _quiet: quiet,
     })
 }
