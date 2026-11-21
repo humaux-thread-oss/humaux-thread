@@ -199,6 +199,7 @@ modules:
 - `domain::consolidate`
 - `fail-closed-macro::tests::compile_fail`
 - `gateway::tests::no_memory_text_reader`
+- `gateway::tests::oauth_flow`
 - `gateway::tests::semantic_recall_wiring`
 - `maintenance::build`
 - `maintenance::deploy_check`
