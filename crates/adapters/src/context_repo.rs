@@ -1529,6 +1529,7 @@ fn context_body_tokens(body: &serde_json::Value) -> u32 {
 fn context_supplements(bodies: &MaterializedBodies) -> Vec<RecentCandidate> {
     let mut recent = Vec::new();
     let mut memory_seqs = HashMap::new();
+    let withheld_cost = u32::from(bodies.items.iter().any(|item| matches!(item, MaterializedItem::ArtifactUnavailable { .. }))) * 4;
     for item in &bodies.items {
         match item {
             MaterializedItem::TemporaryEvidence {
@@ -1551,7 +1552,7 @@ fn context_supplements(bodies: &MaterializedBodies) -> Vec<RecentCandidate> {
                     recent.push(RecentCandidate {
                         id: RecentId::Evidence(EvidenceId(*evidence_id)),
                         stream_seq: *stream_seq,
-                        est_tokens: context_body_tokens(payload),
+                        est_tokens: context_body_tokens(payload) + withheld_cost,
                     });
                 }
             }
