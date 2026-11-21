@@ -7,7 +7,7 @@
 //!   projection.stream_log]];
 //!   env=[CARGO_MANIFEST_DIR];
 //!   modules=[adapters::context_repo, adapters::placement_repo, adapters::postgres, adapters::private_projection_registry, adapters::qdrant, adapters::read_materialize, adapters::retrieval_query_log, adapters::serving_repo, adapters::stream_repo, application::projection_maintenance, application::recall_read, application::signed_token, contracts::retrieval_config, domain::affect_read, domain::error, domain::identity, domain::ids, domain::subject, infra-cell::permit, infra-cell::resource, infra-cell::transport, projection::dense, projection::serving, projection::stream, retrieval::completeness, retrieval::envelope]
-//! Called-by: [adapters::distill_repo, adapters::memory_governance_repo, adapters::memory_repo, adapters::operation_receipt, adapters::read_materialize, adapters::remember, adapters::retrieval_provisioning, adapters::stream_repo, gateway::bootstrap, maintenance::switch_visible, tests]
+//! Called-by: [adapters::context_repo, adapters::distill_repo, adapters::memory_governance_repo, adapters::memory_repo, adapters::operation_receipt, adapters::read_materialize, adapters::remember, adapters::retrieval_provisioning, adapters::stream_repo, gateway::bootstrap, maintenance::switch_visible, tests]
 //! Invariants: [read-your-writes on role_gateway: an expired token, cross-tenant/workspace scope or a changed serving
 //!   projection is a typed RetrieveError, never a stale answer passed off as caught up; the read-route visible count
 //!   is caller-scoped (family_probe), the visibility-free stream count serves ops callers only (ADR-0057 D-C);
@@ -295,6 +295,17 @@ const RYW_TOKEN_LABEL: TokenLabel = TokenLabel::new(
 // ponytail: one key set per process (OnceLock); key change = restart; pass TokenKeys by value if
 // a second issuing process ever appears.
 static TOKEN_KEYS: std::sync::OnceLock<TokenKeys> = std::sync::OnceLock::new();
+
+/// The adapter unit-test binary has no gateway bootstrap.
+#[cfg(test)]
+pub(crate) fn initialize_fixture_token_keys() {
+    TOKEN_KEYS.get_or_init(|| TokenKeys::new(random_fixture_key(), None).expect("fixture key set"));
+}
+
+#[cfg(test)]
+fn random_fixture_key() -> Vec<u8> {
+    (0..2).flat_map(|_| *Uuid::new_v4().as_bytes()).collect()
+}
 
 /// ADR-0059 D-G: installs the process-wide key set. Re-installing an identical set is `Ok`; a
 /// different set is `Err` (a key change needs a restart). Production calls this exactly once,
@@ -1248,14 +1259,7 @@ pub async fn recall_with_overlay(
     Ok(envelope)
 }
 
-/// Transaction-owned RYW decision. The trusted authorization and stream family come from the
-/// request route; the opaque token only supplies the ledger boundary. The caller owns the
-/// transaction/snapshot and may continue with final body, grounding, and ledger reads before
-/// its single commit.
-///
-/// This decides only the PG delta. When `served_by_projection` is false, callers must union
-/// normal serving candidates with [`RecallEnvelope::overlay`] before final authorization and
-/// lifecycle materialization; lag never replaces the serving result set with overlay alone.
+/// Bind a signed receipt to its exact issued row using the route's trusted scope and family.
 async fn read_issued_token(
     txn: &mut Txn<'_>,
     token: &str,
@@ -1293,6 +1297,31 @@ async fn strict_recall_overlay(
         }
         _ => 0,
     };
+    verify_original_interval_in_txn(txn, key, lower, claims.stream_seq).await?;
+    pg_delta_overlay_in_txn(txn, authorization, key, lower, claims.stream_seq).await
+}
+
+/// ADR-0138 Context has no candidate query that can certify a prefix.
+pub(crate) async fn prove_context_write_in_txn(
+    txn: &mut Txn<'_>,
+    token: &str,
+    authorization: &AuthorizationScope,
+    family: &StreamFamily,
+) -> Result<(), ErrorCode> {
+    async {
+        let (claims, _, key) = read_issued_token(txn, token, authorization, family).await?;
+        verify_original_interval_in_txn(txn, &key, 0, claims.stream_seq).await
+    }
+    .await
+    .map_err(|error| HydrateRefusal::from(error).error_code())
+}
+
+async fn verify_original_interval_in_txn(
+    txn: &mut Txn<'_>,
+    key: &StreamKey,
+    lower: i64,
+    upper: i64,
+) -> Result<(), RetrieveError> {
     // §15.1 ledger sequences are dense. Original tickets need an outbox anchor even if
     // their Evidence is later filtered; rebuild tickets cannot prove the requested write.
     let covered: bool = sqlx::query_scalar(
@@ -1321,13 +1350,13 @@ async fn strict_recall_overlay(
     .bind(&key.projection_kind)
     .bind(&key.projection_version)
     .bind(lower)
-    .bind(claims.stream_seq)
+    .bind(upper)
     .fetch_one(&mut **txn)
     .await?;
     if !covered {
         return Err(RetrieveError::ProjectionLag);
     }
-    pg_delta_overlay_in_txn(txn, authorization, key, lower, claims.stream_seq).await
+    Ok(())
 }
 
 pub(crate) async fn recall_with_overlay_in_txn(
@@ -1896,10 +1925,7 @@ mod contract_tests {
         }
     }
 
-    /// A fresh random key per call; tests never use a literal key.
-    fn random_key() -> Vec<u8> {
-        (0..2).flat_map(|_| *Uuid::new_v4().as_bytes()).collect()
-    }
+    use super::random_fixture_key as random_key;
 
     fn test_keys(previous: Option<Vec<u8>>) -> TokenKeys {
         TokenKeys::new(random_key(), previous).expect("valid test key set")

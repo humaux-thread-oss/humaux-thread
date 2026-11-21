@@ -2232,7 +2232,6 @@ processes:
 - process(humaux-maintenance)
 
 modules:
-- `adapters::context_repo::g8031_snapshot_tests`
 - `adapters::tests::code_rls`
 - `adapters::tests::g80_31_handoff`
 - `adapters::tests::mandatory_context_lane`

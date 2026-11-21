@@ -1,5 +1,5 @@
 //! `adapters::tests::support::g8031_snapshot_fixture` — seeds and cleans one G80 tenant; no production entry point.
-//! Depends-on: crates=[humaux-domain, humaux-testkit, postgres, serde_json, sqlx, uuid]; services=[PostgreSQL(any) w=[control.private_reasoning_domains, control.tenants, ops.jobs, ops.selection_snapshot_items, ops.selection_snapshots, private.context_bindings, private.events, private.evidence_objects, private.memory_evidence, private.memory_records, projection.stream_checkpoints, projection.stream_log], PostgreSQL(owner), PostgreSQL(role_gateway)]; env=[HUMAUX_TEST_PG_DSN, HUMAUX_GATEWAY_PG_DSN]; modules=[domain::context, domain::identity, domain::ids, humaux-testkit]
+//! Depends-on: crates=[humaux-domain, humaux-testkit, postgres, serde_json, sqlx, uuid]; services=[PostgreSQL(any) w=[control.memberships, control.private_reasoning_domains, control.tenants, control.users, ops.jobs, ops.outbox, ops.selection_snapshot_items, ops.selection_snapshots, private.context_bindings, private.events, private.evidence_objects, private.memory_evidence, private.memory_records, projection.stream_checkpoints, projection.stream_log], PostgreSQL(owner), PostgreSQL(role_gateway)]; env=[HUMAUX_TEST_PG_DSN, HUMAUX_GATEWAY_PG_DSN]; modules=[domain::context, domain::identity, domain::ids, humaux-testkit]
 //! Called-by: [adapters::context_repo, adapters::context_repo::g8031_snapshot_tests, adapters::tests::g80_31_handoff]
 //! Invariants: [one fixture per process; full snapshot identity requires explicit import]
 //! Spec: ADR-0047; ADR-0050; Baseline §57.1
@@ -100,6 +100,8 @@ pub(crate) struct Fixture {
     pub(crate) evidence_id: Uuid,
     pub(crate) dsn: String,
     pub(crate) direct_get_barrier: Option<String>,
+    pub(crate) strict_proof_barrier: Option<String>,
+    strict_user_id: Option<Uuid>,
     /// Serializes fixture mutations within a process. Snapshot identity is established
     /// separately by the importing transaction harness, not by this mutex.
     _quiet: std::sync::MutexGuard<'static, ()>,
@@ -107,6 +109,51 @@ pub(crate) struct Fixture {
 
 /// One fixture at a time inside this binary — see [`Fixture::_quiet`].
 static QUIET: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+// The integration binary shares this fixture, while the owning-module unit tests
+// exercise the staged strict port.
+#[allow(dead_code)]
+impl Fixture {
+    pub(crate) fn seed_strict_member(&mut self) -> Uuid {
+        let id = self
+            .admin
+            .query_one(
+                "INSERT INTO control.users(state) VALUES ('ACTIVE') RETURNING user_id",
+                &[],
+            )
+            .expect("fixture user")
+            .get(0);
+        self.strict_user_id = Some(id);
+        self.admin
+            .execute(
+                "INSERT INTO control.memberships(tenant_id,user_id,role,state)
+                 VALUES ($1,$2,'member','ACTIVE')",
+                &[&self.tenant_id, &id],
+            )
+            .expect("fixture membership");
+        id
+    }
+
+    pub(crate) fn remove_strict_anchor(&mut self, evidence_id: Uuid) {
+        assert_eq!(
+            self.admin
+                .execute(
+                    "DELETE FROM ops.outbox WHERE tenant_id=$1 AND evidence_id=$2",
+                    &[&self.tenant_id, &evidence_id],
+                )
+                .expect("remove the earlier fixture anchor"),
+            1
+        );
+    }
+
+    pub(crate) fn update_strict_body(&mut self, memory_id: Uuid) -> Result<u64, postgres::Error> {
+        self.admin.execute(
+            "UPDATE private.memory_records SET content='{\"fixture\":\"during proof\"}'::jsonb
+             WHERE tenant_id=$1 AND memory_id=$2",
+            &[&self.tenant_id, &memory_id],
+        )
+    }
+}
 
 impl Drop for Fixture {
     fn drop(&mut self) {
@@ -131,10 +178,17 @@ impl Drop for Fixture {
                      DROP FUNCTION IF EXISTS private.{name}()"
                 ))?;
             }
+            if let Some(name) = self.strict_proof_barrier.take() {
+                txn.batch_execute(&format!(
+                    "DROP POLICY IF EXISTS {name} ON ops.outbox; \
+                     DROP FUNCTION IF EXISTS private.{name}()"
+                ))?;
+            }
             txn.batch_execute(&format!(
                 "DELETE FROM private.context_bindings WHERE tenant_id = '{0}'; \
              DELETE FROM ops.selection_snapshot_items WHERE tenant_id = '{0}'; \
              DELETE FROM ops.selection_snapshots WHERE tenant_id = '{0}'; \
+             DELETE FROM ops.outbox WHERE tenant_id = '{0}'; \
              DELETE FROM projection.stream_log WHERE tenant_id = '{0}'; \
              DELETE FROM projection.stream_checkpoints WHERE tenant_id = '{0}'; \
              DELETE FROM private.memory_evidence WHERE memory_id IN \
@@ -144,9 +198,13 @@ impl Drop for Fixture {
                (SELECT evidence_id FROM private.evidence_objects WHERE tenant_id = '{0}'); \
              DELETE FROM private.evidence_objects WHERE tenant_id = '{0}'; \
              DELETE FROM control.private_reasoning_domains WHERE tenant_id = '{0}'; \
+             DELETE FROM control.memberships WHERE tenant_id = '{0}'; \
              DELETE FROM control.tenants WHERE tenant_id = '{0}';",
                 self.tenant_id
             ))?;
+            if let Some(user_id) = self.strict_user_id {
+                txn.execute("DELETE FROM control.users WHERE user_id = $1", &[&user_id])?;
+            }
             txn.commit()
         })();
         if let Err(error) = cleanup {
@@ -234,6 +292,8 @@ pub(crate) fn setup() -> Option<Fixture> {
         evidence_id,
         dsn: gateway_dsn,
         direct_get_barrier: None,
+        strict_proof_barrier: None,
+        strict_user_id: None,
         _quiet: quiet,
     })
 }

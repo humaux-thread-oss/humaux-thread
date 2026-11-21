@@ -1,5 +1,5 @@
 //! `adapters::context_repo` — §25.4 Mandatory Context Lane 的 SQL 侧。
-//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, humaux-projection, humaux-retrieval, sha2, sqlx]; services=[PostgreSQL(any) r=[coord.tasks, ops.selection_snapshots, private.evidence_objects, private.memory_evidence, private.memory_records, private.memory_subjects, projection.stream_log] w=[private.context_bindings, private.task_binding_grants]]; env=[]; modules=[adapters::confirm_token_repo, adapters::distill_repo, adapters::evidence_repo, adapters::exact_census, adapters::postgres, adapters::quota_repo, adapters::read_gate, adapters::read_materialize, adapters::request_guard_repo, adapters::selection_repo, adapters::stream_repo, application::continuity, application::lifecycle_execution, application::pin, application::recall_read, domain::audit, domain::authority, domain::confirm, domain::context, domain::dataclass, domain::error, domain::evidence, domain::grounding, domain::identity, domain::ids, domain::memory, domain::policy, domain::selection, projection::serving, projection::stream, retrieval::compiler, retrieval::completeness, retrieval::envelope, retrieval::handoff]
+//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, humaux-projection, humaux-retrieval, sha2, sqlx]; services=[PostgreSQL(any) r=[coord.tasks, ops.selection_snapshots, private.evidence_objects, private.memory_evidence, private.memory_records, private.memory_subjects, projection.stream_log] w=[private.context_bindings, private.task_binding_grants]]; env=[]; modules=[adapters::confirm_token_repo, adapters::distill_repo, adapters::evidence_repo, adapters::exact_census, adapters::postgres, adapters::quota_repo, adapters::read_gate, adapters::read_materialize, adapters::request_guard_repo, adapters::retrieve, adapters::selection_repo, adapters::stream_repo, application::continuity, application::lifecycle_execution, application::pin, application::recall_read, domain::audit, domain::authority, domain::confirm, domain::context, domain::dataclass, domain::error, domain::evidence, domain::grounding, domain::identity, domain::ids, domain::memory, domain::policy, domain::selection, projection::serving, projection::stream, retrieval::compiler, retrieval::completeness, retrieval::envelope, retrieval::handoff]
 //! Called-by: [adapters::continuity_read, adapters::coord_repo, adapters::exact_census, adapters::forget_repo, adapters::grep_repo, adapters::read_materialize, adapters::retrieve, adapters::serving_repo, gateway::bootstrap, tests]
 //! Invariants: [pure reads on role_gateway; each selector enumerates twice without LIMIT so expected is never derived
 //!   from returned rows; both passes re-check readability through `read_gate::readable_memory_ids` (the read gate and
@@ -63,6 +63,7 @@ use crate::read_materialize::{
     GateReadable, final_memory_ids_with_readable_in_txn, materialize_final_bodies_in_txn,
 };
 use crate::request_guard_repo::{self, AuditTenant};
+use crate::retrieve::prove_context_write_in_txn;
 use crate::selection_repo::{
     ManifestSpec, SnapshotPage, begin_authorized_snapshot_in_txn, continuation_bound_in_txn,
     store_frozen_census_in_txn,
@@ -1557,13 +1558,17 @@ pub(crate) fn materialized_identity(
 /// Assembles v1 Handoff and its mandatory/pinned bodies in one RR read-only transaction.
 async fn assemble_materialized_snapshot(
     pool: &RuntimeDbPool,
-    authorization: &AuthorizationScope,
-    scope: &Scope,
-    budget: ContextBudget,
-    expected_family: &StreamFamily,
-    validated_key: &StreamKey,
+    request: ContextReadRequest<'_>,
 ) -> Result<MaterializedContext, ErrorCode> {
-    let _ = canonical_scope(authorization, scope)?;
+    let ContextReadRequest {
+        authorization,
+        scope,
+        budget,
+        expected_family,
+        validated_key,
+        consistency_token,
+    } = request;
+    let (narrowed, _) = canonical_scope(authorization, scope)?;
     materialized_identity(scope, expected_family, validated_key)?;
     let mut txn = pool
         .pool()
@@ -1575,8 +1580,15 @@ async fn assemble_materialized_snapshot(
         .execute(&mut *txn)
         .await
         .map_err(|_| ErrorCode::DependencyUnavailable)?;
+    let authorization = if let Some(token) = consistency_token {
+        prove_context_write_in_txn(&mut txn, token, &narrowed, expected_family).await?;
+        &narrowed
+    } else {
+        authorization
+    };
     let frozen = fetch_frozen_in_txn(&mut txn, authorization, scope).await?;
-    let (handoff, outcome) = assemble_with_context(ClosedFrozenReads(frozen), budget);
+    let (handoff, outcome) =
+        assemble_with_context(ClosedFrozenReads(frozen), ContextBudget::from(budget));
     let ids = materialized_ids(&outcome);
     let grounding = grounding_block(&outcome)?;
     let bodies = materialize_final_bodies_in_txn(
@@ -2697,15 +2709,7 @@ impl ContextAssemblyReadPort for RuntimeDbPool {
         &self,
         request: ContextReadRequest<'_>,
     ) -> Result<MaterializedContext, ErrorCode> {
-        assemble_materialized_snapshot(
-            self,
-            request.authorization,
-            request.scope,
-            request.budget.into(),
-            request.expected_family,
-            request.validated_key,
-        )
-        .await
+        assemble_materialized_snapshot(self, request).await
     }
 }
 
