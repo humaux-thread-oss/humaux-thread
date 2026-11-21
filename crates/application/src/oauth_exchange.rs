@@ -285,9 +285,7 @@ pub enum RotateOutcome {
 pub trait ExchangeTransaction: Send {
     /// Read the registered client before establishing a trusted redirect.
     async fn lookup_client(&mut self, client_id: &str) -> Result<Option<ClientRecord>, ErrorCode>;
-    /// Return at most two live targets for the current console user.
-    async fn consent_tenants(&mut self, user: UserId) -> Result<Vec<TenantId>, ErrorCode>;
-    /// Persist the code only if its consenting tenant is still the sole live target.
+    /// Persist the code for the exact target admitted by this transaction.
     async fn issue_consent_code(
         &mut self,
         issue: &CodeIssue<'_>,

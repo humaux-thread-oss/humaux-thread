@@ -66,6 +66,17 @@ pub(crate) fn db_error(error: sqlx::Error) -> ErrorCode {
     }
 }
 
+pub(crate) fn entitlement_read_error(error: sqlx::Error) -> ErrorCode {
+    match error
+        .as_database_error()
+        .and_then(|db| db.code())
+        .as_deref()
+    {
+        Some("55P03" | "57014" | "57P01") => ErrorCode::DependencyUnavailable,
+        _ => db_error(error),
+    }
+}
+
 async fn set_authorization_local(
     txn: &mut Txn<'_>,
     authorization: &AuthorizationScope,
@@ -118,11 +129,14 @@ pub async fn read_effective_entitlements(
 ) -> Result<EffectiveEntitlementFacts, ErrorCode> {
     // dep: PostgreSQL(role_gateway) — transaction entry for `read_effective_entitlements`
     let mut txn = pool.pool().begin().await.map_err(db_error)?;
-    let facts = read_effective_entitlements_in_txn(&mut txn, authorization, false).await?;
+    set_authorization_local(&mut txn, authorization).await?;
+    let facts =
+        read_scoped_entitlement(&mut txn, authorization.tenant_id(), None, db_error).await?;
     txn.commit().await.map_err(db_error)?;
     Ok(facts)
 }
 
+/// Read chooser consent facts under its existing transaction and classify dependency timeouts.
 pub(crate) async fn read_effective_entitlements_in_txn(
     txn: &mut Txn<'_>,
     authorization: &AuthorizationScope,
@@ -136,12 +150,12 @@ pub(crate) async fn read_effective_entitlements_in_txn(
                 .bind(authorization.tenant_id().0)
                 .fetch_one(&mut **txn)
                 .await
-                .map_err(db_error)?;
+                .map_err(entitlement_read_error)?;
         if !locked {
             return Err(ErrorCode::EntitlementRequired);
         }
     }
-    read_scoped_entitlement(txn, authorization.tenant_id(), None, db_error).await
+    read_scoped_entitlement(txn, authorization.tenant_id(), None, entitlement_read_error).await
 }
 
 /// Read a projection after the caller binds the authorized tenant on this transaction.

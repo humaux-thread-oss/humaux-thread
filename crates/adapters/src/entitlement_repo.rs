@@ -35,7 +35,9 @@ use uuid::Uuid;
 
 use crate::{
     postgres::{MaintenanceDbPool, RuntimeDbPool},
-    request_guard_repo::{self, read_scoped_entitlement, set_authorized_ids_local},
+    request_guard_repo::{
+        self, entitlement_read_error, read_scoped_entitlement, set_authorized_ids_local,
+    },
 };
 
 type Txn<'a> = sqlx::Transaction<'a, sqlx::Postgres>;
@@ -79,15 +81,16 @@ pub async fn mcp_entitlement_for_tenants(
             continue;
         }
         set_authorized_ids_local(&mut txn, tenant, Some(user)).await?;
-        let result = read_scoped_entitlement(&mut txn, tenant, Some(observed_at), batch_read_error)
-            .await
-            .and_then(|facts| {
-                projected_bmo_policy(&QuotaPolicyFacts {
-                    effective: facts.effective,
-                    computed_at: facts.computed_at,
-                    observed_at: facts.observed_at,
-                })
-            });
+        let result =
+            read_scoped_entitlement(&mut txn, tenant, Some(observed_at), entitlement_read_error)
+                .await
+                .and_then(|facts| {
+                    projected_bmo_policy(&QuotaPolicyFacts {
+                        effective: facts.effective,
+                        computed_at: facts.computed_at,
+                        observed_at: facts.observed_at,
+                    })
+                });
         let decision = match result {
             Ok(_) => McpEntitlement::Enabled,
             Err(ErrorCode::EntitlementRequired) => McpEntitlement::EntitlementRequired,
@@ -97,17 +100,6 @@ pub async fn mcp_entitlement_for_tenants(
     }
     txn.commit().await.map_err(request_guard_repo::db_error)?;
     Ok(decisions)
-}
-
-fn batch_read_error(error: sqlx::Error) -> ErrorCode {
-    match &error {
-        sqlx::Error::Database(db)
-            if matches!(db.code().as_deref(), Some("55P03" | "57014" | "57P01")) =>
-        {
-            ErrorCode::DependencyUnavailable
-        }
-        _ => request_guard_repo::db_error(error),
-    }
 }
 
 /// What one recompute did.

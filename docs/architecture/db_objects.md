@@ -2095,6 +2095,7 @@ foreign keys (outgoing):
 
 read by:
 - (no process): `adapters::tests::mcp_chooser_storage`
+- (no process): `gateway::tests::oauth_flow`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
@@ -2669,7 +2670,6 @@ read by:
 written by:
 
 executed by:
-- process(humaux-gateway): `adapters::oauth_repo`
 
 ### `control.oauth_dcr_register`
 - kind: function (SECURITY DEFINER)
