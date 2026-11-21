@@ -12590,7 +12590,6 @@ foreign keys (outgoing):
 - fk: visibility_workspace_id -> control.workspaces (NULL)
 
 read by:
-- (no process): `adapters::context_repo::g8031_snapshot_tests`
 - (no process): `adapters::contribution_repo`
 - (no process): `adapters::dedup_repo`
 - (no process): `adapters::tests::a2_point_identity`

@@ -11334,7 +11334,6 @@ executed by:
 
 ### `private.memory_records`
 read by:
-- (no process): `adapters::context_repo::g8031_snapshot_tests`
 - (no process): `adapters::contribution_repo`
 - (no process): `adapters::dedup_repo`
 - (no process): `adapters::tests::a2_point_identity`
