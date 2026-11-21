@@ -223,6 +223,9 @@ impl ActionSchema {
                     return Err(reject(format!("field `{name}` contradicts the action")));
                 }
             } else if value.is_null() {
+                if tool == ToolName::Context && name == "consistency_token" {
+                    args.insert(name.clone(), value.clone());
+                }
                 if self.required.contains(name) {
                     return Err(reject(format!("null for required field `{name}`")));
                 }
