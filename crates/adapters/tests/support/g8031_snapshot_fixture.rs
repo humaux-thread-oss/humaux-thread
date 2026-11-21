@@ -100,6 +100,7 @@ pub(crate) struct Fixture {
     pub(crate) evidence_id: Uuid,
     pub(crate) dsn: String,
     pub(crate) direct_get_barrier: Option<String>,
+    pub(crate) strict_proof_barrier: Option<String>,
     strict_user_id: Option<Uuid>,
     /// Serializes fixture mutations within a process. Snapshot identity is established
     /// separately by the importing transaction harness, not by this mutex.
@@ -147,7 +148,7 @@ impl Fixture {
 
     pub(crate) fn update_strict_body(&mut self, memory_id: Uuid) -> Result<u64, postgres::Error> {
         self.admin.execute(
-            "UPDATE private.memory_records SET content='{\"fixture\":\"after proof\"}'::jsonb
+            "UPDATE private.memory_records SET content='{\"fixture\":\"during proof\"}'::jsonb
              WHERE tenant_id=$1 AND memory_id=$2",
             &[&self.tenant_id, &memory_id],
         )
@@ -174,6 +175,12 @@ impl Drop for Fixture {
             if let Some(name) = self.direct_get_barrier.take() {
                 txn.batch_execute(&format!(
                     "DROP POLICY IF EXISTS {name} ON private.memory_records; \
+                     DROP FUNCTION IF EXISTS private.{name}()"
+                ))?;
+            }
+            if let Some(name) = self.strict_proof_barrier.take() {
+                txn.batch_execute(&format!(
+                    "DROP POLICY IF EXISTS {name} ON ops.outbox; \
                      DROP FUNCTION IF EXISTS private.{name}()"
                 ))?;
             }
@@ -285,6 +292,7 @@ pub(crate) fn setup() -> Option<Fixture> {
         evidence_id,
         dsn: gateway_dsn,
         direct_get_barrier: None,
+        strict_proof_barrier: None,
         strict_user_id: None,
         _quiet: quiet,
     })

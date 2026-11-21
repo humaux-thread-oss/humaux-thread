@@ -1,5 +1,5 @@
 //! `adapters::context_repo::g8031_snapshot_tests` — G80-31 real double-read harness; no public production hooks.
-//! Depends-on: crates=[humaux-application, humaux-domain, humaux-projection, humaux-retrieval, postgres, serde_json, sqlx, time, tokio, uuid]; services=[PostgreSQL(owner) r=[ops.outbox, private.evidence_objects, private.memory_records, projection.stream_checkpoints], PostgreSQL(role_gateway)]; env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::context_repo, adapters::postgres, adapters::remember, adapters::retrieve, adapters::tests::support::g8031_snapshot_fixture, application::recall_read, domain::error, domain::evidence, domain::identity, domain::ids, projection::serving, projection::stream, retrieval::handoff]
+//! Depends-on: crates=[humaux-application, humaux-domain, humaux-projection, humaux-retrieval, postgres, serde_json, sqlx, time, tokio, uuid]; services=[PostgreSQL(owner) r=[ops.outbox, private.evidence_objects, projection.stream_checkpoints], PostgreSQL(role_gateway)]; env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::context_repo, adapters::postgres, adapters::remember, adapters::retrieve, adapters::tests::support::g8031_snapshot_fixture, application::recall_read, domain::error, domain::evidence, domain::identity, domain::ids, projection::serving, projection::stream, retrieval::handoff]
 //! Called-by: [adapters::context_repo]
 //! Invariants: [exporter stays alive; import precedes every read; complete token and bytes are checked]
 //! Spec: ADR-0047; ADR-0050; Baseline §57.1
@@ -310,7 +310,7 @@ fn strict_context_pg_receipt_cannot_select_another_family() {
     rt.block_on(pool.pool().close());
 }
 
-fn hold_context_selector(f: &mut Fixture) -> i64 {
+fn hold_context_proof(f: &mut Fixture) -> i64 {
     let tenant = f.tenant_id;
     let name = format!("g80_context_proof_{}", tenant.simple());
     let lock = i64::from_be_bytes(tenant.as_bytes()[..8].try_into().expect("uuid prefix"));
@@ -318,19 +318,19 @@ fn hold_context_selector(f: &mut Fixture) -> i64 {
         .batch_execute(&format!(
             "CREATE FUNCTION private.{name}() RETURNS boolean LANGUAGE plpgsql AS $$
            BEGIN PERFORM pg_advisory_xact_lock({lock}); RETURN true; END; $$;
-         CREATE POLICY {name} ON private.memory_records AS RESTRICTIVE FOR SELECT
+         CREATE POLICY {name} ON ops.outbox AS RESTRICTIVE FOR SELECT
            TO role_gateway USING (CASE WHEN tenant_id = '{tenant}'::uuid
              THEN private.{name}() ELSE true END)"
         ))
-        .expect("install fixture-tenant selector barrier");
-    f.direct_get_barrier = Some(name);
+        .expect("install fixture-tenant proof barrier");
+    f.strict_proof_barrier = Some(name);
     f.admin
         .query_one("SELECT pg_advisory_lock($1)", &[&lock])
-        .expect("hold selector barrier");
+        .expect("hold proof barrier");
     lock
 }
 
-fn wait_for_context_selector(admin: &mut Client) -> Result<bool, postgres::Error> {
+fn wait_for_context_proof(admin: &mut Client) -> Result<bool, postgres::Error> {
     let deadline = Instant::now() + Duration::from_secs(8);
     while Instant::now() < deadline {
         if admin
@@ -338,8 +338,10 @@ fn wait_for_context_selector(admin: &mut Client) -> Result<bool, postgres::Error
                 "SELECT EXISTS(SELECT 1 FROM pg_locks waiting JOIN pg_locks held
                     ON waiting.locktype='advisory' AND waiting.classid=held.classid
                    AND waiting.objid=held.objid AND waiting.objsubid=held.objsubid
+                 JOIN pg_stat_activity actor ON actor.pid=waiting.pid
                  WHERE held.pid=pg_backend_pid() AND held.locktype='advisory'
-                   AND held.granted AND NOT waiting.granted)",
+                   AND held.granted AND NOT waiting.granted
+                   AND position('LEFT JOIN ops.outbox ob' in actor.query) > 0)",
                 &[],
             )?
             .get(0)
@@ -359,14 +361,15 @@ fn strict_context_pg_proof_and_bodies_share_snapshot() {
     let pool = rt.block_on(strict_gateway(&f.dsn));
     let token = rt.block_on(ctx.write(&pool, &ctx.key)).consistency_token;
     let memory_id = seed_many(&mut f, "ProjectConstraint", 1)[0];
-    let lock = hold_context_selector(&mut f);
+    let lock = hold_context_proof(&mut f);
     let reader = rt.spawn(async move {
         let old = ctx.read(&pool, Some(&token), &ctx.family).await;
         let fresh = ctx.read(&pool, None, &ctx.family).await;
         pool.pool().close().await;
         [old, fresh]
     });
-    let waited = wait_for_context_selector(&mut f.admin);
+    // The body changes after the proof has taken its snapshot and before selectors run.
+    let waited = wait_for_context_proof(&mut f.admin);
     let update = if matches!(waited, Ok(true)) {
         f.update_strict_body(memory_id)
     } else {
@@ -374,12 +377,15 @@ fn strict_context_pg_proof_and_bodies_share_snapshot() {
     };
     let unlock = f.admin.query_one("SELECT pg_advisory_unlock($1)", &[&lock]);
     let pair = rt.block_on(async { tokio::time::timeout(Duration::from_secs(15), reader).await });
-    assert!(unlock.expect("release selector barrier").get::<_, bool>(0));
+    assert!(unlock.expect("release proof barrier").get::<_, bool>(0));
     assert!(
         waited.expect("observe PG lock wait"),
-        "selector did not wait after proof"
+        "interval proof did not reach the outbox barrier"
     );
-    assert_eq!(update.expect("commit a body change after proof"), 1);
+    assert_eq!(
+        update.expect("commit a body change while proof is paused"),
+        1
+    );
     let results = pair.expect("bounded snapshot read").expect("reader task");
 
     let [old_body, fresh_body] = results.map(|result| {
@@ -405,7 +411,7 @@ fn strict_context_pg_proof_and_bodies_share_snapshot() {
         "body must use the snapshot pinned by proof"
     );
     assert_eq!(
-        fresh_body["fixture"], "after proof",
+        fresh_body["fixture"], "during proof",
         "new request must see the committed body"
     );
 }
