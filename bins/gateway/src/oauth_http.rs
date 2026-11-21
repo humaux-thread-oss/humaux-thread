@@ -281,7 +281,7 @@ pub(crate) struct PublicClientMetadata {
 fn deserialize_auth_method<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<String>, D::Error> {
-    String::deserialize(deserializer).map(Some)
+    Option::<String>::deserialize(deserializer).map(|method| method.filter(|method| !method.is_empty()))
 }
 
 fn default_grants() -> Vec<String> {
