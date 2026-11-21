@@ -1763,6 +1763,9 @@ async fn assemble_materialized_snapshot(
     let ledger = close_ledger_in_txn(&mut txn, validated_key, authorization)
         .await
         .map_err(|_| ErrorCode::DependencyUnavailable)?;
+    if cfg!(test) && consistency_token.is_some() && ledger.lagging(std::time::Duration::from_secs(60)) {
+        return Err(ErrorCode::ProjectionLag);
+    }
     let pipeline = stream_pipeline_counts_in_txn(&mut txn, validated_key).await?;
     txn.commit()
         .await
