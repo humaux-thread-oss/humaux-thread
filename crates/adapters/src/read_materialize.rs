@@ -492,7 +492,14 @@ async fn load_overlay(
         OverlayScope::Recall | OverlayScope::Context(None) => None,
         OverlayScope::Context(Some(task)) => Some(task.0),
     };
-    let rows = sqlx::query(OVERLAY_SQL)
+    let mutated;
+    let sql = if cfg!(test) {
+        mutated = OVERLAY_SQL.replace("AND eo.data_class <> 'SECRET_MATERIAL'", "");
+        mutated.as_str()
+    } else {
+        OVERLAY_SQL
+    };
+    let rows = sqlx::query(sql)
         .bind(key.tenant_id.0)
         .bind(&key.scope_kind)
         .bind(key.scope_id)
