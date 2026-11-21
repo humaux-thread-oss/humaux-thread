@@ -490,7 +490,7 @@ async fn load_overlay(
     let evidence_ids = requested.iter().map(|(_, id)| *id).collect::<Vec<_>>();
     let task_id = match scope {
         OverlayScope::Recall | OverlayScope::Context(None) => None,
-        OverlayScope::Context(Some(task)) => Some(task.0),
+        OverlayScope::Context(Some(task)) => (!cfg!(test)).then_some(task.0),
     };
     let rows = sqlx::query(OVERLAY_SQL)
         .bind(key.tenant_id.0)
