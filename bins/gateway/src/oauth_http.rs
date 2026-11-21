@@ -297,7 +297,7 @@ impl PublicClientMetadata {
     pub(crate) fn validate(&self) -> Result<(), OAuthReason> {
         use OAuthReason as Reason;
         let grants: HashSet<_> = self.grant_types.iter().map(String::as_str).collect();
-        if self.token_endpoint_auth_method.as_deref() != Some("none")
+        if self.token_endpoint_auth_method.as_deref().is_some_and(|method| method != "none")
             || self.response_types != ["code"]
             || self
                 .client_name
