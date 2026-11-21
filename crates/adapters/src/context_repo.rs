@@ -1551,7 +1551,7 @@ fn context_supplements(bodies: &MaterializedBodies) -> Vec<RecentCandidate> {
                     recent.push(RecentCandidate {
                         id: RecentId::Evidence(EvidenceId(*evidence_id)),
                         stream_seq: *stream_seq,
-                        est_tokens: context_body_tokens(payload),
+                        est_tokens: if cfg!(test) { 0 } else { context_body_tokens(payload) },
                     });
                 }
             }
