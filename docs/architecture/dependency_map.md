@@ -6682,6 +6682,7 @@ written by:
 - (no process): `adapters::tests::serving_repo`
 - (no process): `adapters::tests::support::continuity_0137_fixture`
 - (no process): `adapters::tests::support::contribution_fixture`
+- (no process): `adapters::tests::support::g8031_snapshot_fixture`
 - (no process): `adapters::tests::support::governance_ops`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `adapters::tests::support::private_route`
@@ -8216,6 +8217,7 @@ written by:
 - (no process): `adapters::tests::support::continuity_0137_cleanup`
 - (no process): `adapters::tests::support::continuity_0137_fixture`
 - (no process): `adapters::tests::support::contribution_fixture`
+- (no process): `adapters::tests::support::g8031_snapshot_fixture`
 - (no process): `adapters::tests::support::governance_ops`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `adapters::tests::support::private_route`
@@ -9287,6 +9289,7 @@ executed by:
 
 ### `ops.outbox`
 read by:
+- (no process): `adapters::context_repo::g8031_snapshot_tests`
 - (no process): `adapters::tests::contribution_pipeline`
 - (no process): `adapters::tests::evidence_sources_dedupe`
 - (no process): `adapters::tests::hot_path_indexes`
@@ -9375,6 +9378,7 @@ written by:
 - (no process): `adapters::tests::stream_repo`
 - (no process): `adapters::tests::support::a2_fixture`
 - (no process): `adapters::tests::support::continuity_0137_fixture`
+- (no process): `adapters::tests::support::g8031_snapshot_fixture`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `adapters::tests::visible_index_count`
 - (no process): `admin::tests::probes`
@@ -10550,6 +10554,7 @@ executed by:
 
 ### `private.evidence_objects`
 read by:
+- (no process): `adapters::context_repo::g8031_snapshot_tests`
 - (no process): `adapters::contribution_repo`
 - (no process): `adapters::tests::contribution_execution_disclosure_sources_0131`
 - (no process): `adapters::tests::evidence_sources_dedupe`
@@ -11329,6 +11334,7 @@ executed by:
 
 ### `private.memory_records`
 read by:
+- (no process): `adapters::context_repo::g8031_snapshot_tests`
 - (no process): `adapters::contribution_repo`
 - (no process): `adapters::dedup_repo`
 - (no process): `adapters::tests::a2_point_identity`
@@ -12533,6 +12539,7 @@ executed by:
 
 ### `projection.stream_checkpoints`
 read by:
+- (no process): `adapters::context_repo::g8031_snapshot_tests`
 - process(cargo-xtask): `adapters::memory_governance_repo`
 - process(cargo-xtask): `adapters::postgres`
 - process(cargo-xtask): `adapters::provisioning`
@@ -14675,6 +14682,7 @@ modules naming it:
 - `adapters::consolidate_repo`
 - `adapters::consolidation_reasoner`
 - `adapters::context_repo`
+- `adapters::context_repo::g8031_snapshot_tests`
 - `adapters::continuity_authorization`
 - `adapters::continuity_read`
 - `adapters::continuity_repo`
@@ -14923,6 +14931,7 @@ modules naming it:
 - `adapters::consolidate_repo`
 - `adapters::consolidation_reasoner`
 - `adapters::context_repo`
+- `adapters::context_repo::g8031_snapshot_tests`
 - `adapters::continuity_read`
 - `adapters::continuity_repo`
 - `adapters::contribution_entry_repo`
@@ -15021,6 +15030,7 @@ modules naming it:
 - `adapters::affect_repo`
 - `adapters::consolidate_repo`
 - `adapters::context_repo`
+- `adapters::context_repo::g8031_snapshot_tests`
 - `adapters::distill_reasoner`
 - `adapters::distill_repo`
 - `adapters::exact_census`
@@ -15185,6 +15195,7 @@ modules naming it:
 - `adapters::byok`
 - `adapters::consolidate_repo`
 - `adapters::consolidation_reasoner`
+- `adapters::context_repo::g8031_snapshot_tests`
 - `adapters::continuity_repo`
 - `adapters::contribution_entry_repo`
 - `adapters::contribution_execution_repo`
@@ -15298,6 +15309,7 @@ why: timestamptz column binding
 modules naming it:
 - `adapters::affect_repo`
 - `adapters::billing_processor_repo`
+- `adapters::context_repo::g8031_snapshot_tests`
 - `adapters::distill_repo`
 - `adapters::knowledge_backup_repo`
 - `adapters::maintenance_repo`

@@ -2291,6 +2291,7 @@ written by:
 - (no process): `adapters::tests::serving_repo`
 - (no process): `adapters::tests::support::continuity_0137_fixture`
 - (no process): `adapters::tests::support::contribution_fixture`
+- (no process): `adapters::tests::support::g8031_snapshot_fixture`
 - (no process): `adapters::tests::support::governance_ops`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `adapters::tests::support::private_route`
@@ -5917,6 +5918,7 @@ written by:
 - (no process): `adapters::tests::support::continuity_0137_cleanup`
 - (no process): `adapters::tests::support::continuity_0137_fixture`
 - (no process): `adapters::tests::support::contribution_fixture`
+- (no process): `adapters::tests::support::g8031_snapshot_fixture`
 - (no process): `adapters::tests::support::governance_ops`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `adapters::tests::support::private_route`
@@ -8534,6 +8536,7 @@ foreign keys (outgoing):
 - fk: tenant_id, contribution_release_id -> staging.contribution_releases (NULL)
 
 read by:
+- (no process): `adapters::context_repo::g8031_snapshot_tests`
 - (no process): `adapters::tests::contribution_pipeline`
 - (no process): `adapters::tests::evidence_sources_dedupe`
 - (no process): `adapters::tests::hot_path_indexes`
@@ -8622,6 +8625,7 @@ written by:
 - (no process): `adapters::tests::stream_repo`
 - (no process): `adapters::tests::support::a2_fixture`
 - (no process): `adapters::tests::support::continuity_0137_fixture`
+- (no process): `adapters::tests::support::g8031_snapshot_fixture`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `adapters::tests::visible_index_count`
 - (no process): `admin::tests::probes`
@@ -11333,6 +11337,7 @@ foreign keys (outgoing):
 - fk: visibility_workspace_id -> control.workspaces (NULL)
 
 read by:
+- (no process): `adapters::context_repo::g8031_snapshot_tests`
 - (no process): `adapters::contribution_repo`
 - (no process): `adapters::tests::contribution_execution_disclosure_sources_0131`
 - (no process): `adapters::tests::evidence_sources_dedupe`
@@ -12585,6 +12590,7 @@ foreign keys (outgoing):
 - fk: visibility_workspace_id -> control.workspaces (NULL)
 
 read by:
+- (no process): `adapters::context_repo::g8031_snapshot_tests`
 - (no process): `adapters::contribution_repo`
 - (no process): `adapters::dedup_repo`
 - (no process): `adapters::tests::a2_point_identity`
@@ -15067,6 +15073,7 @@ grants (runtime roles):
 foreign keys (outgoing):
 
 read by:
+- (no process): `adapters::context_repo::g8031_snapshot_tests`
 - process(cargo-xtask): `adapters::memory_governance_repo`
 - process(cargo-xtask): `adapters::postgres`
 - process(cargo-xtask): `adapters::provisioning`
