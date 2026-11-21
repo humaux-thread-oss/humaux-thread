@@ -3444,8 +3444,14 @@ struct ContextWire<'a> {
 }
 
 impl ContextWire<'_> {
-    async fn request(self, method: &str, params: Value) -> (u16, Value) {
+    async fn request(self, method: &str, mut params: Value) -> (u16, Value) {
         let tool = params["name"].as_str().map(str::to_owned);
+        if self.legacy {
+            params
+                .as_object_mut()
+                .expect("legacy fixture params")
+                .remove("_meta");
+        }
         let body = rpc(1, method, params);
         if self.legacy {
             return try_raw_request_at(
