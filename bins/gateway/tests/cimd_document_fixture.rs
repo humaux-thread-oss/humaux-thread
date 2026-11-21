@@ -1,4 +1,8 @@
-//! Verify the Claude public CIMD fallback with the AS resolver and redirect policy.
+//! `gateway::tests::cimd_document_fixture` — Verify the Claude public CIMD fallback with the AS resolver and redirect policy.
+//! Depends-on: crates=[async-trait, humaux-application, serde_json, tokio]; services=[]; env=[CARGO_MANIFEST_DIR]; modules=[application::cimd, application::oauth, gateway::oauth_http]
+//! Called-by: [cargo-test]
+//! Invariants: [uses the checked-in provider document and the exact registered callback]
+//! Spec: Baseline §33.6
 //!
 //! The fixture uses the documented hosted callback and public client fields:
 //! https://claude.com/docs/connectors/building/lazy-authentication#identify-claude-with-a-client-id-metadata-document
@@ -11,7 +15,10 @@ use humaux_application::{
 };
 use humaux_gateway::oauth_http::public_client_callback;
 
-const DOCUMENT: &str = include_str!("../../../tests/clients/claude_cimd.json");
+const DOCUMENT: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../tests/clients/claude_cimd.json"
+));
 
 struct Fixture;
 

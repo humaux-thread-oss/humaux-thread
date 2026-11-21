@@ -2627,12 +2627,14 @@ fn m02_10c_rejects_invalid_registration_metadata_and_redirects() {
         let valid = registration_body(&[REDIRECT]);
         let mut metadata = vec!["{".into(), r#"{"token_endpoint_auth_method":"none","token_endpoint_auth_method":"none","redirect_uris":["https://example.test/cb"]}"#.into()];
         for method in [
-            "client_secret_basic",
-            "client_secret_post",
-            "private_key_jwt",
+            serde_json::json!("client_secret_basic"),
+            serde_json::json!("client_secret_post"),
+            serde_json::json!("private_key_jwt"),
+            serde_json::json!(""),
+            Value::Null,
         ] {
             let mut body = valid.clone();
-            body["token_endpoint_auth_method"] = method.into();
+            body["token_endpoint_auth_method"] = method;
             metadata.push(body.to_string());
         }
         for (key, value) in [
@@ -2712,6 +2714,22 @@ fn m02_10c_operator_preregistration_is_atomic_and_authorizes() {
                 &serde_json::json!([registration, invalid]).to_string()
             ))
             .is_err()
+        );
+        assert!(recorded_client(&h, &id).is_none());
+        let mut missing = registration.clone();
+        missing
+            .as_object_mut()
+            .unwrap()
+            .remove("token_endpoint_auth_method");
+        assert!(
+            matches!(
+                h.rt.block_on(provision_oauth_clients(
+                    &h.gateway,
+                    &serde_json::json!([missing]).to_string()
+                )),
+                Err(ErrorCode::InvalidInput)
+            ),
+            "operator provisioning requires an explicit public auth method"
         );
         assert!(recorded_client(&h, &id).is_none());
 
@@ -3144,32 +3162,36 @@ impl humaux_application::cimd::CimdFetch for CimdFixture {
     }
 }
 
+const CIMD_REDIRECT: &str = "http://127.0.0.1:31001/cb";
+
+fn serve_cimd_fixture(h: &mut Handle) -> (SocketAddr, String) {
+    let tenant = h.tenant_id;
+    add_active_membership(h, tenant);
+    add_entitlement(h, tenant);
+    let id = format!("https://client.example.test/{}/metadata", h.client_id);
+    h.registered_clients.push(id.clone());
+    let mut enabled = config(7200);
+    enabled.cimd = Some(humaux_application::cimd::CimdResolver::new(
+        ORIGIN.into(),
+        Arc::new(CimdFixture(id.clone())),
+        Duration::from_secs(60),
+        std::num::NonZeroUsize::MIN,
+        oauth_http::public_client_callback,
+    ));
+    (serve_surface(h, Some(enabled)), id)
+}
+
 #[test]
 fn m02_11_cimd_resolves_and_commits_with_consent() {
-    use humaux_application::cimd::CimdResolver;
-    use std::num::NonZeroUsize;
-    const REQUESTED: &str = "http://127.0.0.1:31001/cb";
     run_db_fixture::<OAuthFixture, _>("M02-11 authorize and token exchange", |mut h| {
-        let tenant = h.tenant_id;
-        add_active_membership(&mut h, tenant);
-        add_entitlement(&mut h, tenant);
-        let id = format!("https://client.example.test/{}/metadata", h.client_id);
-        let mut enabled = config(7200);
-        enabled.cimd = Some(CimdResolver::new(
-            ORIGIN.into(),
-            Arc::new(CimdFixture(id.clone())),
-            Duration::from_secs(60),
-            NonZeroUsize::MIN,
-            oauth_http::public_client_callback,
-        ));
-        let address = serve_surface(&h, Some(enabled));
+        let (address, id) = serve_cimd_fixture(&mut h);
         assert_eq!(
             browser_get(&h, address, "/.well-known/oauth-authorization-server", "").body,
             oauth_http::metadata_document(ORIGIN, true),
         );
         let session = session_cookie(&h);
         for (client, redirect) in [
-            (format!("{id}?unmatched=true"), REQUESTED),
+            (format!("{id}?unmatched=true"), CIMD_REDIRECT),
             (id.clone(), "http://127.0.0.1:31001/other"),
         ] {
             let denied = browser_get(
@@ -3181,7 +3203,7 @@ fn m02_11_cimd_resolves_and_commits_with_consent() {
             assert_eq!(denied.status, 400, "{}", denied.body);
             assert!(!denied.headers.contains_key("location"));
         }
-        let path = authorize_url(&id, REQUESTED, "S256");
+        let path = authorize_url(&id, CIMD_REDIRECT, "S256");
         let page = browser_get(&h, address, &path, &session);
         assert_eq!(page.status, 200, "{}", page.body);
         assert!(
@@ -3195,7 +3217,7 @@ fn m02_11_cimd_resolves_and_commits_with_consent() {
         let allowed = browser_consent(&h, address, &session, ORIGIN, &consent_body(&page, "allow"));
         assert_eq!(allowed.status, 303, "{}", allowed.body);
         let target = &allowed.headers["location"];
-        assert!(target.starts_with(&format!("{REQUESTED}?")), "{target}");
+        assert!(target.starts_with(&format!("{CIMD_REDIRECT}?")), "{target}");
         let url = url::Url::parse(target).unwrap();
         let params: BTreeMap<_, _> = url.query_pairs().into_owned().collect();
         assert_eq!(params["iss"], ORIGIN);
@@ -3208,10 +3230,40 @@ fn m02_11_cimd_resolves_and_commits_with_consent() {
             &code_form(
                 &h,
                 &params["code"],
-                &[("client_id", Some(&id)), ("redirect_uri", Some(REQUESTED))],
+                &[
+                    ("client_id", Some(&id)),
+                    ("redirect_uri", Some(CIMD_REDIRECT)),
+                ],
             ),
         );
         assert_eq!(tokens.status, 200, "{}", tokens.body);
+        let repeat_page = browser_get(&h, address, &path, &session);
+        assert_eq!(
+            repeat_page.status, 200,
+            "existing active CIMD still resolves"
+        );
+        let repeat = browser_consent(
+            &h,
+            address,
+            &session,
+            ORIGIN,
+            &consent_body(&repeat_page, "allow"),
+        );
+        assert_eq!(
+            repeat.status, 303,
+            "existing active CIMD can issue a new code"
+        );
+        let repeat = url::Url::parse(&repeat.headers["location"]).unwrap();
+        let repeated_code = repeat
+            .query_pairs()
+            .find(|(name, _)| name == "code")
+            .unwrap()
+            .1;
+        assert_ne!(repeated_code, params["code"]);
+        assert_eq!(
+            recorded_client(&h, &id).unwrap().kind,
+            Some(ClientKind::Cimd)
+        );
         let disabled = serve(&h, 7200);
         let denied = browser_get(&h, disabled, &path, &session);
         assert_eq!(
@@ -3219,5 +3271,49 @@ fn m02_11_cimd_resolves_and_commits_with_consent() {
             "persisted registration must require enabled CIMD"
         );
         assert!(!denied.headers.contains_key("location"));
+    });
+}
+
+#[test]
+#[ignore = "lane(a:disposable) installs a code-refusal trigger on its own migrated database"]
+fn m02_11_cimd_registration_rolls_back_when_code_is_refused() {
+    run_db_fixture::<IsolatedOAuthFixture, _>("CIMD rollback on code refusal", |mut h| {
+        let (address, id) = serve_cimd_fixture(&mut h);
+        let session = session_cookie(&h);
+        let path = authorize_url(&id, CIMD_REDIRECT, "S256");
+        let page = browser_get(&h, address, &path, &session);
+        assert_eq!(
+            page.status, 200,
+            "the CIMD document reaches the consent screen"
+        );
+        assert!(recorded_client(&h, &id).is_none());
+        // Returning NULL from BEFORE INSERT makes the real code door return !issued
+        // after it has validated the just-inserted CIMD registration.
+        h.admin.batch_execute(
+            "CREATE SEQUENCE public.cimd_fixture_code_attempt;
+             CREATE FUNCTION public.cimd_refuse_fixture_code() RETURNS trigger LANGUAGE plpgsql
+             AS $$ BEGIN PERFORM nextval('public.cimd_fixture_code_attempt'); RETURN NULL; END; $$;
+             CREATE TRIGGER cimd_refuse_fixture_code BEFORE INSERT ON control.oauth_authorization_codes
+             FOR EACH ROW EXECUTE FUNCTION public.cimd_refuse_fixture_code()",
+        ).expect("install refusal in disposable database");
+        let refused = browser_consent(&h, address, &session, ORIGIN, &consent_body(&page, "allow"));
+        assert_eq!(refused.status, 403, "the code persistence door refused");
+        assert!(!refused.headers.contains_key("location"));
+        let attempted: bool = h
+            .admin
+            .query_one(
+                "SELECT is_called FROM public.cimd_fixture_code_attempt",
+                &[],
+            )
+            .expect("nontransactional code-door witness")
+            .get(0);
+        assert!(
+            attempted,
+            "the real code insertion reached the refusal trigger"
+        );
+        assert!(
+            recorded_client(&h, &id).is_none(),
+            "a !issued consent must roll back the new CIMD row"
+        );
     });
 }

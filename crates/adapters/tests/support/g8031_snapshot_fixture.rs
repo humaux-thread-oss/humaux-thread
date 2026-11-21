@@ -1,5 +1,5 @@
 //! `adapters::tests::support::g8031_snapshot_fixture` — seeds and cleans one G80 tenant; no production entry point.
-//! Depends-on: crates=[humaux-domain, humaux-testkit, postgres, serde_json, sqlx, uuid]; services=[PostgreSQL(any) w=[control.memberships, control.private_reasoning_domains, control.tenants, control.users, control.workspaces, coord.task_runs, coord.tasks, ops.jobs, ops.outbox, ops.selection_snapshot_items, ops.selection_snapshots, private.context_bindings, private.continuity_projects, private.events, private.evidence_objects, private.evidence_task_runs, private.memory_evidence, private.memory_records, projection.stream_checkpoints, projection.stream_log], PostgreSQL(owner), PostgreSQL(role_gateway)]; env=[HUMAUX_TEST_PG_DSN, HUMAUX_GATEWAY_PG_DSN]; modules=[domain::context, domain::identity, domain::ids, humaux-testkit, testkit::fixture_purge]
+//! Depends-on: crates=[humaux-domain, humaux-testkit, postgres, serde_json, sqlx, uuid]; services=[PostgreSQL(any) w=[control.memberships, control.private_reasoning_domains, control.tenants, control.workspace_memberships, control.users, control.workspaces, coord.task_runs, coord.tasks, ops.jobs, ops.outbox, ops.selection_snapshot_items, ops.selection_snapshots, private.context_bindings, private.continuity_projects, private.events, private.evidence_objects, private.evidence_task_runs, private.memory_evidence, private.memory_records, projection.stream_checkpoints, projection.stream_log], PostgreSQL(owner), PostgreSQL(role_gateway)]; env=[HUMAUX_TEST_PG_DSN, HUMAUX_GATEWAY_PG_DSN]; modules=[domain::context, domain::identity, domain::ids, humaux-testkit, testkit::fixture_purge]
 //! Called-by: [adapters::context_repo, adapters::context_repo::g8031_snapshot_tests, adapters::tests::g80_31_handoff]
 //! Invariants: [one fixture per process; full snapshot identity requires explicit import]
 //! Spec: ADR-0047; ADR-0050; Baseline §57.1
@@ -155,17 +155,34 @@ impl Fixture {
         )
     }
 
-    pub(crate) fn associate_context_task(&mut self, evidence_ids: &[Uuid]) -> Uuid {
+    pub(crate) fn seed_context_workspace(&mut self) -> Uuid {
         self.has_context_tasks = true;
-        let mut txn = self.admin.transaction().expect("task fixture transaction");
-        let workspace: Uuid = txn
+        self.admin
             .query_one(
                 "INSERT INTO control.workspaces(tenant_id,name) VALUES ($1,'Context fixture')
-             RETURNING workspace_id",
+                 RETURNING workspace_id",
                 &[&self.tenant_id],
             )
             .expect("workspace")
-            .get(0);
+            .get(0)
+    }
+
+    pub(crate) fn grant_context_workspace(&mut self, workspace: Uuid, user: Uuid) {
+        self.admin
+            .execute(
+                "INSERT INTO control.workspace_memberships(tenant_id,workspace_id,user_id,role,state)
+                 VALUES ($1,$2,$3,'MEMBER','ACTIVE')",
+                &[&self.tenant_id, &workspace, &user],
+            )
+            .expect("workspace membership");
+    }
+
+    pub(crate) fn associate_context_task(
+        &mut self,
+        workspace: Uuid,
+        evidence_ids: &[Uuid],
+    ) -> Uuid {
+        let mut txn = self.admin.transaction().expect("task fixture transaction");
         let project: Uuid = txn
             .query_one(
                 "INSERT INTO private.continuity_projects(tenant_id,workspace_id,project_id,title)

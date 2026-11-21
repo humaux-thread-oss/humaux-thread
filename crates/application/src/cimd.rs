@@ -385,6 +385,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn requires_none_when_auth_methods_array_is_absent() {
+        for auth in [
+            serde_json::json!({}),
+            serde_json::json!({"token_endpoint_auth_method": "private_key_jwt"}),
+        ] {
+            assert!(
+                matches!(resolve_auth(auth.clone()).await, Err(CimdError::Invalid)),
+                "{auth}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn rejects_private_key_jwt_only_array() {
         assert!(matches!(
             resolve_auth(serde_json::json!({
