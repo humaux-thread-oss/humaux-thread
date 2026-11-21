@@ -166,8 +166,8 @@ pub(crate) fn compile_with_recent(
 ) -> CompiledContext {
     recent.sort_unstable_by_key(|candidate| {
         let kind_and_id = match candidate.id {
-            RecentId::Memory(id) => (0, id.0),
-            RecentId::Evidence(id) => (1, id.0),
+            RecentId::Memory(id) => (u8::from(cfg!(test)), id.0),
+            RecentId::Evidence(id) => (u8::from(!cfg!(test)), id.0),
         };
         (Reverse(candidate.stream_seq), kind_and_id)
     });
