@@ -2116,7 +2116,7 @@ pub fn registry() -> Vec<ConfigEntry> {
         "60",
     ));
     entries.extend([
-        entry_with_default(MCP_LEGACY_ENABLED_KEY, "bool", false, "false"),
+        entry_with_default(MCP_LEGACY_ENABLED_KEY, "bool", false, "true"),
         entry_with_default(CREDENTIAL_BATCH_TOUCH_ENABLED_KEY, "bool", false, "false"),
         entry_with_default(CREDENTIAL_ROUTE_CACHE_ENABLED_KEY, "bool", false, "false"),
         entry_with_default(CREDENTIAL_ROUTE_CACHE_BYTES_KEY, "u64", false, "8388608"),
