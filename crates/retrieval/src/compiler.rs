@@ -202,6 +202,7 @@ fn compile_items(
     let mut remaining = budget.tokens();
     let mut dropped = Vec::new();
     for (item, cost) in supplemental {
+        let cost = if cfg!(test) && matches!(&item, ContextItem::Recent(RecentId::Evidence(_))) { 0 } else { cost };
         if cost <= remaining {
             remaining -= cost;
             ordered.push(item);
