@@ -1,9 +1,9 @@
 //! `gateway::tests::oauth_flow` — ADR-0137 chooser and G-M02-5/6/7/8/9/14 through real HTTP and PG doors.
 //! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-protocol,
 //!   humaux-testkit, postgres, rand, serde_json, time, tokio, url, uuid];
-//!   services=[HTTP(loopback), PostgreSQL(any) r=[control.mcp_connection_policies, control.oauth_authorization_codes, control.oauth_client_registrations, control.oauth_grants, ops.email_outbox] w=[control.workspaces, control.workspace_memberships, control.email_challenges, control.entitlement_snapshots, control.memberships, control.oauth_authorization_codes, control.oauth_client_registrations,
+//!   services=[HTTP(loopback), PostgreSQL(any) r=[control.mcp_connection_policies, control.oauth_authorization_codes, control.oauth_client_registrations, control.oauth_grants, ops.email_outbox, public.cimd_fixture_code_attempt] w=[control.workspaces, control.workspace_memberships, control.email_challenges, control.entitlement_snapshots, control.memberships, control.oauth_authorization_codes, control.oauth_client_registrations,
 //!   control.oauth_grants, control.oauth_refresh_tokens, control.sessions, control.tenants, control.user_emails, control.users, ops.email_outbox]
-//!   x=[control.bump_user_security_epoch], PostgreSQL(role_gateway)]; env=[CI, HUMAUX_TEST_PG_DSN];
+//!   x=[control.bump_user_security_epoch, public.cimd_refuse_fixture_code], PostgreSQL(role_gateway)]; env=[CI, HUMAUX_TEST_PG_DSN];
 //!   modules=[application::cimd, adapters::oauth_repo, adapters::postgres, adapters::session_repo, adapters::tests::support::throwaway_db, application::auth, application::login, application::oauth, application::session, application::signed_token, contracts::retrieval_config, domain::context, domain::dataclass, domain::error, domain::identity,
 //!   domain::ids, gateway::auth, gateway::auth_pages, gateway::bootstrap, gateway::context, gateway::guard, gateway::limiter, gateway::mcp_application, gateway::oauth_http, gateway::remember, humaux-testkit, protocol::edge, protocol::mcp, protocol::mcp_catalog]
 //! Called-by: [cargo-test]
@@ -3291,6 +3291,7 @@ fn m02_11_cimd_registration_rolls_back_when_code_is_refused() {
         // after it has validated the just-inserted CIMD registration.
         h.admin.batch_execute(
             "CREATE SEQUENCE public.cimd_fixture_code_attempt;
+             ALTER SEQUENCE public.cimd_fixture_code_attempt OWNER TO role_migration_owner;
              CREATE FUNCTION public.cimd_refuse_fixture_code() RETURNS trigger LANGUAGE plpgsql
              AS $$ BEGIN PERFORM nextval('public.cimd_fixture_code_attempt'); RETURN NULL; END; $$;
              CREATE TRIGGER cimd_refuse_fixture_code BEFORE INSERT ON control.oauth_authorization_codes
