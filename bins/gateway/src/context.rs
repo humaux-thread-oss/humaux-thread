@@ -371,6 +371,28 @@ fn context_items(
         .collect()
 }
 
+fn selector_reports(
+    handoff: &Handoff,
+    outcome: &ContextOutcome,
+) -> (MandatoryReport, PinnedReport, LaneStatus) {
+    let mandatory = match outcome {
+        ContextOutcome::Compiled(compiled) => {
+            MandatoryReport::from_compiled(handoff.counts.mandatory_expected, compiled)
+        }
+        ContextOutcome::Overflow(overflow) => MandatoryReport::from_overflow(overflow),
+    };
+    let pinned = PinnedReport::Ran {
+        expected: handoff.counts.pinned_expected,
+        returned: handoff.counts.pinned_returned,
+    };
+    let lane_status = if handoff.unavailable_selectors.is_empty() {
+        LaneStatus::Ok
+    } else {
+        LaneStatus::Failed
+    };
+    (mandatory, pinned, lane_status)
+}
+
 fn into_result<T>(
     materialized: MaterializedContext,
     request: &RetrievalRequest,
@@ -407,22 +429,8 @@ fn into_result<T>(
     // these counts do is make the two blocks true instead of unknown, and take `count_unknown`
     // out of the reason chain — see ADR-0041 D-H.
     let (evidence, knowledge) = counts.blocks();
-    let mandatory = match &outcome {
-        ContextOutcome::Compiled(compiled) => {
-            MandatoryReport::from_compiled(handoff.counts.mandatory_expected, compiled)
-        }
-        ContextOutcome::Overflow(overflow) => MandatoryReport::from_overflow(overflow),
-    };
-    let pinned = PinnedReport::Ran {
-        expected: handoff.counts.pinned_expected,
-        returned: handoff.counts.pinned_returned,
-    };
+    let (mandatory, pinned, lane_status) = selector_reports(&handoff, &outcome);
     let lanes = vec!["mandatory".to_owned(), "pinned".to_owned()];
-    let lane_status = if handoff.unavailable_selectors.is_empty() {
-        LaneStatus::Ok
-    } else {
-        LaneStatus::Failed
-    };
     let mandatory_missing = handoff.counts.mandatory_missing;
     let accept = |content| {
         accept(ContextResult {

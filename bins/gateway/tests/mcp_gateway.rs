@@ -3490,7 +3490,11 @@ fn assert_context_rpc_failure((status, wire): (u16, Value), code: &str) {
     assert!(wire.get("result").is_none(), "{wire}");
 }
 
-async fn catalog_and_tokenless_context(wire: ContextWire<'_>, workspace: Uuid) -> Value {
+async fn catalog_and_tokenless_context(
+    wire: ContextWire<'_>,
+    workspace: Uuid,
+    memory_id: Uuid,
+) -> Value {
     let (status, list) = wire
         .request("tools/list", json!({"_meta": metadata()}))
         .await;
@@ -3514,7 +3518,12 @@ async fn catalog_and_tokenless_context(wire: ContextWire<'_>, workspace: Uuid) -
     assert_eq!(status, 200, "{plain}");
     let (status, placeholder) = wire.context(workspace, Some(Value::Null)).await;
     assert_eq!(status, 200, "{placeholder}");
+    assert_context_response(&plain, memory_id, 5);
     let plain = assert_tool_response(&plain, ToolName::Context);
+    assert_eq!(
+        plain["content"]["pipeline"]["projection"]["visible"], 0,
+        "the configured real Qdrant face is empty"
+    );
     let placeholder = assert_tool_response(&placeholder, ToolName::Context);
     assert_eq!(
         plain["handoff"], placeholder["handoff"],
@@ -3617,6 +3626,19 @@ async fn context_strict_proved(
     }
 }
 
+struct ContextDoesNotEmbed;
+
+#[async_trait::async_trait]
+impl humaux_application::retrieval_embedding_port::RetrievalEmbeddingPort for ContextDoesNotEmbed {
+    async fn embed_query(
+        &self,
+        _: humaux_application::retrieval_embedding_port::RetrievalEmbeddingInput<'_>,
+    ) -> Result<humaux_application::retrieval_embedding_port::RetrievalEmbeddingOutcome, ErrorCode>
+    {
+        panic!("Context cannot call the embedding port")
+    }
+}
+
 #[test]
 fn strict_context_mcp_catalog_and_error_shapes_on_both_routes() {
     run_db_fixture::<Fixture, _>("ADR-0138 Context on both MCP routes", |mut handle| {
@@ -3631,7 +3653,7 @@ fn strict_context_mcp_catalog_and_error_shapes_on_both_routes() {
             100,
         );
         let workspace = handle.workspace_id;
-        handle.seed_workspace_visible_context_record();
+        let memory_id = handle.seed_workspace_visible_context_record().memory_id;
         let rt = handle.rt.handle().clone();
         let app = application(
             &handle,
@@ -3640,17 +3662,31 @@ fn strict_context_mcp_catalog_and_error_shapes_on_both_routes() {
         );
         let registry =
             semantic_qdrant_registry(CellId(Uuid::now_v7()), CallerId("context-wire".to_owned()));
-        let transport = HttpIntraCellTransport::new(
+        let transport = Arc::new(
+            HttpIntraCellTransport::new(
+                registry.clone(),
+                Duration::from_secs(10),
+                humaux_infra_cell::DEFAULT_MAX_RESPONSE_BYTES,
+            )
+            .expect("disposable Qdrant transport"),
+        );
+        let runtime = SemanticRecallRuntime::new(
+            Arc::new(ContextDoesNotEmbed),
+            transport.clone(),
             registry.clone(),
+            SemanticRecallVersions {
+                embedding_version: "embed-v1".to_owned(),
+                dimension: 4,
+            },
             Duration::from_secs(10),
-            humaux_infra_cell::DEFAULT_MAX_RESPONSE_BYTES,
+            None,
         )
-        .expect("disposable Qdrant transport");
+        .expect("Context count face");
         let collection = format!("gateway_context_wire_{}", Uuid::now_v7().simple());
         seed_tenant_placement(&mut handle, &collection);
         rt.block_on(async {
             create_semantic_collection(&transport, &registry, &collection).await;
-            let (address, server) = start_mcp(app, true).await;
+            let (address, server) = start_mcp(app.with_semantic_recall(runtime), true).await;
             let native = ContextWire {
                 address,
                 bearer: &credential.bearer,
@@ -3660,9 +3696,9 @@ fn strict_context_mcp_catalog_and_error_shapes_on_both_routes() {
                 legacy: true,
                 ..native
             };
-            let native_schema = catalog_and_tokenless_context(native, workspace).await;
+            let native_schema = catalog_and_tokenless_context(native, workspace, memory_id).await;
             assert_eq!(
-                catalog_and_tokenless_context(legacy, workspace).await,
+                catalog_and_tokenless_context(legacy, workspace, memory_id).await,
                 native_schema
             );
             context_wire_coverage(&mut handle, [native, legacy], workspace).await;
