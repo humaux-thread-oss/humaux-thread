@@ -1,13 +1,13 @@
 //! `gateway::tests::service_credentials` — §73.5.1 real PostgreSQL acceptance.
-//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-cache, humaux-domain, humaux-protocol, humaux-testkit, postgres, sqlx, tokio];
+//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-cache, humaux-domain, humaux-protocol, humaux-testkit, postgres, sqlx, time, tokio];
 //!   services=[PostgreSQL(role_gateway) x=[control.api_key_touch_last_used_batch, control.api_key_touch_last_used_batch_rows], PostgreSQL(role_maintenance) x=[control.credential_pepper_epoch_advance,
 //!   control.credential_pepper_epoch_close],
 //!   PostgreSQL(role_migration_owner) w=[control.api_keys, control.memberships,
-//!   control.tenants, control.users, control.workspace_memberships, control.workspaces] r=[control.audit_events, control.credential_pepper_state]
+//!   control.oauth_client_registrations, control.oauth_grants, control.tenants, control.users, control.workspace_memberships, control.workspaces] r=[control.audit_events, control.credential_pepper_state]
 //!   x=[control.api_key_lookup, control.api_key_rehash, control.api_key_touch_last_used,
-//!   control.credential_pepper_epoch, control.revoke_api_key],
+//!   control.credential_pepper_epoch, control.oauth_grant_revoke, control.revoke_api_key],
 //!   PostgreSQL(role_public_worker) x=[control.api_key_touch_last_used_batch, control.api_key_touch_last_used_batch_rows]]; env=[HUMAUX_GATEWAY_PG_DSN,
-//!   HUMAUX_TEST_PG_DSN]; modules=[adapters::credential_repo, adapters::postgres, application::api_key, cache::region, domain::error, domain::ids, gateway::auth, humaux-testkit,
+//!   HUMAUX_TEST_PG_DSN]; modules=[adapters::credential_repo, adapters::postgres, application::api_key, application::auth, application::bearer, application::oauth, application::signed_token, cache::region, domain::error, domain::ids, gateway::auth, humaux-testkit,
 //!   protocol::edge]
 //! Called-by: [cargo-test]
 //! Invariants: [each test provisions its own PostgreSQL role/credential rows and tears them down; no test relies on another test's credential state;
@@ -22,8 +22,12 @@ use std::str::FromStr;
 use std::time::{Duration, SystemTime};
 
 use humaux_adapters::credential_repo::{PostgresCredentialStore, mark_used_batch};
-use humaux_adapters::postgres::RuntimeDbPool;
+use humaux_adapters::postgres::{RuntimeDbPool, load_pool_settings};
 use humaux_application::api_key::{CredentialRouteHint, authenticate_key};
+use humaux_application::auth::authenticate_oauth_access;
+use humaux_application::bearer::VerifiedAccess;
+use humaux_application::oauth::{ACCESS_TOKEN_LABEL, AccessTerms, access_token_payload};
+use humaux_application::signed_token::TokenKeys;
 use humaux_cache::BoundedRegion;
 use humaux_domain::error::ErrorCode;
 use humaux_domain::ids::{TenantId, UserId, WorkspaceId};
@@ -35,6 +39,7 @@ use humaux_testkit::{DbFixtureSkipReason, DbIntegrationFixture, run_db_fixture};
 use postgres::{Client, NoTls};
 use sqlx::postgres::PgConnectOptions;
 use sqlx::types::Uuid;
+use time::OffsetDateTime;
 
 // Synthetic fixture material, never a real issued credential or deployment pepper.
 const TEST_PEPPER: &[u8] = b"synthetic-service-credential-fixture-only";
@@ -92,12 +97,22 @@ fn db_ok<T>(result: Result<T, postgres::Error>) -> T {
 impl Drop for Handle {
     fn drop(&mut self) {
         // Delete only this test's rows, in FK order; no shared schema/table resets.
-        for table in ["api_keys", "memberships", "workspaces", "tenants"] {
+        for table in [
+            "oauth_grants",
+            "api_keys",
+            "memberships",
+            "workspaces",
+            "tenants",
+        ] {
             let _ = self.admin.execute(
                 &format!("DELETE FROM control.{table} WHERE tenant_id IN ($1, $2)"),
                 &[&self.tenant, &self.other_tenant],
             );
         }
+        let _ = self.admin.execute(
+            "DELETE FROM control.oauth_client_registrations WHERE client_id = $1",
+            &[&self.user.to_string()],
+        );
         let _ = self.admin.execute(
             "DELETE FROM control.users WHERE user_id = $1",
             &[&self.user],
@@ -334,6 +349,42 @@ impl Handle {
         (row.get(0), row.get(1))
     }
 
+    fn seed_oauth_grant(
+        &mut self,
+        grant_id: Uuid,
+        client_id: &str,
+        resource: &str,
+        scopes: &[String],
+    ) {
+        let mut seed = db_ok(self.admin.transaction());
+        db_ok(seed.execute(
+            "INSERT INTO control.oauth_client_registrations (client_id, kind, redirect_uris) \
+             VALUES ($1, 'STATIC', ARRAY['https://auth-grant.test/callback'])",
+            &[&client_id],
+        ));
+        db_ok(seed.execute(
+            "INSERT INTO control.oauth_grants \
+             (grant_id, user_id, tenant_id, workspace_id, client_id, resource, scopes, \
+              grant_max_expires_at, user_epoch_snapshot, tenant_epoch_snapshot) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, now() + interval '1 hour', 0, 0)",
+            &[
+                &grant_id,
+                &self.user,
+                &self.tenant,
+                &self.workspace,
+                &client_id,
+                &resource,
+                &scopes,
+            ],
+        ));
+        db_ok(seed.execute(
+            "INSERT INTO control.workspace_memberships \
+             (tenant_id, workspace_id, user_id, role, state) VALUES ($1, $2, $3, 'MEMBER', 'ACTIVE')",
+            &[&self.tenant, &self.workspace, &self.user],
+        ));
+        db_ok(seed.commit());
+    }
+
     fn set_key(&mut self, key: &Key, assignments: &str) {
         // All assignments below are fixed test literals, never external SQL input.
         db_ok(self.admin.execute(
@@ -341,6 +392,95 @@ impl Handle {
             &[&key.id],
         ));
     }
+}
+
+#[test]
+fn oauth_access_uses_committed_grant_and_workspace_facts() {
+    run_db_fixture::<CredentialFixture, _>("OAuth bearer live grant and workspace", |mut f| {
+        let resource = "https://auth-grant.test/mcp";
+        let client_id = f.user.to_string();
+        let scopes = vec!["context:read".to_owned()];
+        let grant_id = Uuid::now_v7();
+        f.seed_oauth_grant(grant_id, &client_id, resource, &scopes);
+
+        // The workspace transaction can acquire this pool's sole connection only after the grant transaction releases it.
+        let mut settings = load_pool_settings(Some("1")).unwrap();
+        settings.acquire_timeout = Duration::from_secs(3);
+        let dsn = std::env::var("HUMAUX_GATEWAY_PG_DSN").unwrap();
+        let pool =
+            f.rt.block_on(RuntimeDbPool::connect_with(&dsn, &settings))
+                .unwrap();
+        let keys = TokenKeys::new(vec![7; 32], None).unwrap();
+        let now = OffsetDateTime::now_utc();
+        let token = keys.sign(
+            &ACCESS_TOKEN_LABEL,
+            &access_token_payload(&AccessTerms {
+                grant_id,
+                client_id,
+                resource: resource.to_owned(),
+                scopes,
+                expires_at: now + Duration::from_secs(300),
+            }),
+        );
+        let authenticate = || {
+            f.rt.block_on(authenticate_oauth_access(
+                &pool,
+                &PostgresCredentialStore::new(&pool),
+                VerifiedAccess::verify(&keys, &token, resource, now)?,
+                now,
+            ))
+        };
+        let live = authenticate().expect("active grant and bound membership");
+        assert_eq!(live.identity().tenant_id(), TenantId(f.tenant));
+        assert_eq!(live.identity().user_id(), Some(UserId(f.user)));
+        assert_eq!(
+            live.identity()
+                .allowed_workspace_ids()
+                .iter()
+                .copied()
+                .collect::<Vec<_>>(),
+            [WorkspaceId(f.workspace)],
+        );
+
+        db_ok(f.admin.execute(
+            "UPDATE control.workspace_memberships SET state = 'SUSPENDED' \
+             WHERE tenant_id = $1 AND workspace_id = $2 AND user_id = $3",
+            &[&f.tenant, &f.workspace, &f.user],
+        ));
+        assert_eq!(authenticate().err(), Some(ErrorCode::Forbidden));
+        db_ok(f.admin.execute(
+            "UPDATE control.workspace_memberships SET state = 'ACTIVE' \
+             WHERE tenant_id = $1 AND workspace_id = $2 AND user_id = $3",
+            &[&f.tenant, &f.workspace, &f.user],
+        ));
+        db_ok(f.admin.execute(
+            "UPDATE control.memberships SET state = 'REMOVED' WHERE tenant_id = $1 AND user_id = $2",
+            &[&f.tenant, &f.user],
+        ));
+        assert_eq!(authenticate().err(), Some(ErrorCode::Unauthorized));
+        db_ok(f.admin.execute(
+            "UPDATE control.memberships SET state = 'ACTIVE' WHERE tenant_id = $1 AND user_id = $2",
+            &[&f.tenant, &f.user],
+        ));
+
+        for commit in [false, true] {
+            let mut txn = db_ok(f.admin.transaction());
+            let revoked: bool = db_ok(txn.query_one(
+                "SELECT control.oauth_grant_revoke($1, 'USER_REQUEST')",
+                &[&grant_id],
+            ))
+            .get(0);
+            assert!(revoked);
+            assert!(authenticate().is_ok(), "uncommitted revoke is invisible");
+            if commit {
+                db_ok(txn.commit());
+            } else {
+                db_ok(txn.rollback());
+                assert!(authenticate().is_ok(), "rolled-back revoke is invisible");
+            }
+        }
+        assert_eq!(authenticate().err(), Some(ErrorCode::Unauthorized));
+    });
 }
 
 #[test]

@@ -1,6 +1,6 @@
 //! `application::oauth_exchange` — M02 token exchange use cases and transactional credential store port.
 //! Depends-on: crates=[async-trait, hex, humaux-domain, rand, serde_json, sha2, time, uuid]; services=[]; env=[]; modules=[application::oauth, domain::error, domain::ids]
-//! Called-by: [adapters::oauth_repo, application::api_key, application::bearer, gateway::bootstrap, gateway::oauth_http, tests]
+//! Called-by: [adapters::oauth_repo, application::api_key, application::auth, application::bearer, gateway::bootstrap, gateway::oauth_http, tests]
 //! Invariants: [precheck before consume; spent codes and revoking refusals commit; refresh checks the live policy and groups of its exact grant before committing]
 //! Spec: ADR-0130; ADR-0137; §73.5; §78.1; M02 D3/D4.
 

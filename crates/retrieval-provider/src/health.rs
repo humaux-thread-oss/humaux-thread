@@ -1,6 +1,6 @@
 //! `retrieval-provider::health` — §19 **Provider Health / Circuit Breaker**.
 //! Depends-on: crates=[]; services=[]; env=[]; modules=[retrieval-provider::admission, retrieval-provider::contract]
-//! Called-by: [retrieval-provider::metrics, tests]
+//! Called-by: [tests]
 //! Invariants: []
 //! Spec: §19
 //!
@@ -224,10 +224,7 @@ impl ProviderCallOutcome {
     }
 }
 
-/// §41.2 frozen label value for a call the circuit breaker refused before attempting it — the
-/// one member of the frozen `result` set [`ProviderCallOutcome::metric_result_label`] cannot
-/// produce, because a breaker-open call never reaches a [`ProviderCallOutcome`] at all.
-pub const CIRCUIT_OPEN_RESULT_LABEL: &str = "circuit_open";
+pub use crate::metrics::CIRCUIT_OPEN_RESULT_LABEL;
 
 #[cfg(test)]
 mod tests {

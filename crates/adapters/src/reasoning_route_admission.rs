@@ -3,8 +3,8 @@
 //!   x=[control.observe_reasoning_route_health, control.reasoning_credential_accounts,
 //!   control.reasoning_profile_capabilities, control.reasoning_profile_request_extras,
 //!   control.reasoning_route_health_state, control.resolve_user_reasoning_admission]];
-//!   env=[]; modules=[adapters::byok, adapters::postgres, adapters::structured_reasoning, application::consolidate, application::reasoning_route_admin, domain::egress]
-//! Called-by: [adapters::consolidation_reasoner, adapters::contribution_execution_repo, adapters::distill_reasoner, adapters::model_call_ledger, adapters::reasoning_route_onboarding, private-worker::bootstrap, private-worker::route_providers, tests]
+//!   env=[]; modules=[adapters::byok, adapters::postgres, adapters::structured_reasoning, application::consolidate, application::private_reasoning, application::reasoning_route_admin, domain::egress]
+//! Called-by: [adapters::consolidation_reasoner, adapters::contribution_execution_repo, adapters::distill_reasoner, adapters::model_call_ledger, adapters::reasoning_route_onboarding, private-worker::route_providers, tests]
 //! Invariants: [the private worker never reads route/health/credential tables directly; it calls the frozen SECURITY
 //!   DEFINER resolver with one binding and gets one typed locator or none; a malformed locator is InvalidLocator;
 //!   the locator's capabilities and request extras are the admitted Profile@version's own, read in the same
@@ -21,6 +21,7 @@ use humaux_application::consolidate::{
     PrivateReasoningDomainId, PrivateReasoningPurpose, ReasoningRouteBindingId,
     ReasoningRouteBindingVersion,
 };
+use humaux_application::private_reasoning::RouteHealthObserver;
 use humaux_domain::egress::ProcessorId;
 
 use crate::byok::ReasoningCapability;
@@ -256,38 +257,42 @@ pub async fn route_health_refusal(
 /// provider + account pair valid for `valid_for_seconds`, appended only when the admitted validity
 /// has less than half of it left; after a provider 401 (`true`) one account row with the
 /// credential verdict INVALID. Returns the appended observation ids (`None` = nothing appended).
-pub async fn observe_route_health(
-    pool: &PrivateWorkerDbPool,
-    tenant_id: Uuid,
-    model_call_id: Uuid,
-    credential_rejected: bool,
-    valid_for_seconds: i64,
-) -> Result<(Option<i64>, Option<i64>), ReasoningAdmissionError> {
-    let mut txn = pool
-        .pool()
-        // dep: PostgreSQL(any) — opens a PostgreSQL transaction
-        .begin()
-        .await
-        .map_err(|_| ReasoningAdmissionError::Database)?;
-    // dep: PostgreSQL(any) — tenant GUC for the definer's fence
-    sqlx::query("SELECT set_config('humaux.tenant_id', $1, true)")
-        .bind(tenant_id.to_string())
-        .execute(&mut *txn)
-        .await
-        .map_err(|_| ReasoningAdmissionError::Database)?;
-    // dep: PostgreSQL(any) — control.observe_reasoning_route_health (0206, E3)
-    let observed: (Option<i64>, Option<i64>) =
-        sqlx::query_as("SELECT * FROM control.observe_reasoning_route_health($1,$2,$3)")
-            .bind(model_call_id)
-            .bind(credential_rejected)
-            .bind(valid_for_seconds)
-            .fetch_one(&mut *txn)
+impl RouteHealthObserver for PrivateWorkerDbPool {
+    type Error = ReasoningAdmissionError;
+
+    async fn observe_route_health(
+        &self,
+        tenant_id: Uuid,
+        model_call_id: Uuid,
+        credential_rejected: bool,
+        valid_for_seconds: i64,
+    ) -> Result<(Option<i64>, Option<i64>), Self::Error> {
+        let mut txn = self
+            .pool()
+            // dep: PostgreSQL(any) — opens a PostgreSQL transaction
+            .begin()
             .await
             .map_err(|_| ReasoningAdmissionError::Database)?;
-    txn.commit()
-        .await
-        .map_err(|_| ReasoningAdmissionError::Database)?;
-    Ok(observed)
+        // dep: PostgreSQL(any) — tenant GUC for the definer's fence
+        sqlx::query("SELECT set_config('humaux.tenant_id', $1, true)")
+            .bind(tenant_id.to_string())
+            .execute(&mut *txn)
+            .await
+            .map_err(|_| ReasoningAdmissionError::Database)?;
+        // dep: PostgreSQL(any) — control.observe_reasoning_route_health (0206, E3)
+        let observed =
+            sqlx::query_as("SELECT * FROM control.observe_reasoning_route_health($1,$2,$3)")
+                .bind(model_call_id)
+                .bind(credential_rejected)
+                .bind(valid_for_seconds)
+                .fetch_one(&mut *txn)
+                .await
+                .map_err(|_| ReasoningAdmissionError::Database)?;
+        txn.commit()
+            .await
+            .map_err(|_| ReasoningAdmissionError::Database)?;
+        Ok(observed)
+    }
 }
 
 /// ADR-0060 D-J: the vendor identity `(credential_ref, processor_id, external_account_ref_hash)`

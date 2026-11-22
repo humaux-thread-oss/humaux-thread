@@ -3,7 +3,7 @@
 //!   contract both hop ends share (§78 single-source): the input manifest hash ([`compute_input_manifest_hash`]), the
 //!   prompt/schema contract ([`consolidation_prompt_contract`]) and the rollup output parser
 //!   ([`parse_rollup_output`]).
-//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, serde_json, sha2, sqlx, uuid]; services=[PostgreSQL(any) r=[control.memberships, control.private_reasoning_domains, control.tenants, control.users, private.evidence_objects, private.memory_consolidation_inputs, private.memory_consolidation_runs, private.memory_evidence, private.memory_records]]; env=[]; modules=[adapters::byok, adapters::consolidate_repo, adapters::contribution_reasoner, adapters::disclosure, adapters::distill_reasoner, adapters::memory_repo, adapters::model_call_ledger, adapters::postgres, adapters::reasoning_route_admission, adapters::structured_reasoning, application::consolidate, domain::authority, domain::consolidate, domain::dataclass, domain::error, domain::ledger]
+//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, serde_json, sha2, sqlx, uuid]; services=[PostgreSQL(any) r=[control.memberships, control.private_reasoning_domains, control.tenants, control.users, private.evidence_objects, private.memory_consolidation_inputs, private.memory_consolidation_runs, private.memory_evidence, private.memory_records]]; env=[]; modules=[adapters::byok, adapters::consolidate_repo, adapters::contribution_reasoner, adapters::disclosure, adapters::distill_reasoner, adapters::memory_repo, adapters::model_call_ledger, adapters::postgres, adapters::reasoning_route_admission, adapters::structured_reasoning, application::consolidate, application::remember, domain::authority, domain::consolidate, domain::dataclass, domain::error, domain::ledger]
 //! Called-by: [adapters::consolidate_repo, adapters::distill_reasoner, private-worker::bootstrap, tests]
 //! Invariants: [reads only under role_private_worker's SELECT grants and writes only §7.4 disclosure-ledger rows; the
 //!   run is located by the registered call id, never a caller-supplied memory id; admission or provider failure
@@ -33,6 +33,7 @@ use humaux_application::consolidate::{
     ContentSha256, PrivateReasoningError, PrivateReasoningPort, PrivateReasoningPurpose,
     PrivateReasoningResult, ProviderTraceRef, SealedPrivateReasoningRequest,
 };
+use humaux_application::remember::json_has_nul;
 use humaux_domain::{
     authority::{AuthorityClass, EvidenceId},
     consolidate::AutoMutableMemoryId,
@@ -46,7 +47,7 @@ use sqlx::Row;
 use uuid::Uuid;
 
 use crate::{
-    byok::{OutputChannel, ReasoningProviderError, StructuredReasoningRequest, json_has_nul},
+    byok::{OutputChannel, ReasoningProviderError, StructuredReasoningRequest},
     consolidate_repo::{self, MaterializedInput},
     contribution_reasoner::{authorize_structured_egress, complete_structured_timed},
     disclosure::{self, DisclosureSource},

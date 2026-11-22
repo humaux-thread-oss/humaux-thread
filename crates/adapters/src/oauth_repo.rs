@@ -3,8 +3,8 @@
 //!   runtime role holds any privilege on the four tables, so every read goes through a door too.
 //!   The chooser settings door (0312) checks live tenant-admin authority and returns a committed row version.
 //!   The chooser read door (0313) returns the policy/group subset and holds shared locks through consent and refresh commits.
-//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, serde_json, sqlx, time]; services=[PostgreSQL(any) r=[control.memberships, control.tenants, control.users] x=[control.oauth_client_lookup, control.oauth_client_register, control.oauth_code_consume, control.oauth_code_issue, control.oauth_dcr_register, control.oauth_grant_issue, control.oauth_grant_lookup, control.oauth_grant_revoke, control.oauth_chooser_identity_targets, control.oauth_chooser_lock_memberships, control.oauth_refresh_family_revoke, control.oauth_refresh_grant, control.oauth_refresh_rotate, control.read_mcp_chooser_decisions, control.write_mcp_chooser_settings]]; env=[]; modules=[adapters::postgres, adapters::request_guard_repo, adapters::session_repo, application::oauth, application::oauth_exchange, application::session, domain::error, domain::identity, domain::ids]
-//! Called-by: [gateway::auth, gateway::bootstrap, tests]
+//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, serde_json, sqlx, time]; services=[PostgreSQL(any) r=[control.memberships, control.tenants, control.users] x=[control.oauth_client_lookup, control.oauth_client_register, control.oauth_code_consume, control.oauth_code_issue, control.oauth_dcr_register, control.oauth_grant_issue, control.oauth_grant_lookup, control.oauth_grant_revoke, control.oauth_chooser_identity_targets, control.oauth_chooser_lock_memberships, control.oauth_refresh_family_revoke, control.oauth_refresh_grant, control.oauth_refresh_rotate, control.read_mcp_chooser_decisions, control.write_mcp_chooser_settings]]; env=[]; modules=[adapters::postgres, adapters::request_guard_repo, adapters::session_repo, application::auth, application::oauth, application::oauth_exchange, application::session, domain::error, domain::identity, domain::ids]
+//! Called-by: [gateway::bootstrap, tests]
 //! Invariants: [a raw code or refresh token never reaches this module: callers pass a SecretHash, whose Debug is redacted;
 //!   consume and rotate are single conditional statements inside the doors, so of two concurrent exchanges of one secret
 //!   at most one succeeds; a reused refresh token revokes its family and grant and the transaction still commits; a
@@ -17,6 +17,7 @@
 
 use std::time::Duration;
 
+use humaux_application::auth::OAuthGrantStore;
 use humaux_application::oauth::{AllowedSubset, ConsentTarget, ValidatedClientId};
 use humaux_application::session::{SessionPolicy, VerifiedSession};
 use humaux_domain::error::ErrorCode;
@@ -555,6 +556,22 @@ impl OAuthTxn {
             ("REJECTED", None, None, None) => Ok(RotateOutcome::Rejected),
             _ => Err(ErrorCode::Internal),
         }
+    }
+}
+
+#[async_trait::async_trait]
+impl OAuthGrantStore for RuntimeDbPool {
+    async fn access_grant_facts(&self, grant_id: Uuid) -> Result<GrantRecord, ErrorCode> {
+        let mut txn = begin(self).await?;
+        let grant = txn
+            .lookup_grant(grant_id)
+            .await?
+            .ok_or(ErrorCode::Unauthorized)?;
+        if !txn.subject_is_active(&grant).await? {
+            return Err(ErrorCode::Unauthorized);
+        }
+        txn.commit().await?;
+        Ok(grant)
     }
 }
 
