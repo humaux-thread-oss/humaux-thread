@@ -6,7 +6,7 @@ on:
       fault:
         description: Negative control for the isolated runner
         type: choice
-        options: [none, pkce, consent, gemini-consent, qwen-consent]
+        options: [none, pkce, consent, gemini-consent, qwen-consent, egress]
         default: none
       focus:
         description: Run the full matrix or an isolated acceptance scope
@@ -54,6 +54,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Enforce and verify client egress
+        run: python3 tests/clients/isolation.py
       - uses: ./.github/actions/setup
         with:
           save_cache: 'false'
@@ -63,10 +65,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-      - name: Install baseline SDKs
-        run: |
-          npm install --prefix "$RUNNER_TEMP/oauth-npm" --no-audit --no-fund @modelcontextprotocol/sdk@1.32.2
-          python -m pip install mcp==1.29.1
       - name: Build isolated gateway
         run: python tests/clients/build_gateway.py
       - name: Run real-client acceptance
@@ -74,9 +72,11 @@ jobs:
           OAUTH_TEST_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
         run: python tests/clients/run.py
       - name: Upload client results
-        if: always()
+        if: always() && inputs.fault != 'egress'
         uses: actions/upload-artifact@v4
         with:
           name: oauth-clients-${{ github.run_id }}
-          path: ${{ runner.temp }}/oauth-results/
+          path: |
+            ${{ runner.temp }}/oauth-results/clients.md
+            ${{ runner.temp }}/oauth-results/clients.xml
           if-no-files-found: error
