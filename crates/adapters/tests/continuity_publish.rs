@@ -30,8 +30,8 @@ use std::{
 
 use humaux_adapters::{
     continuity_repo::{
-        self, ContinuityMemorySource, PublishContinuityFacet, PublishFacetOutcome,
-        RegisterContinuityProject,
+        self, ContinuityMemorySource, PostgresFacetPublication, PublishContinuityFacet,
+        PublishFacetOutcome, RegisterContinuityProject,
     },
     postgres::{PoolSettings, RuntimeDbPool},
 };
@@ -1066,7 +1066,8 @@ fn merge_publish(
     evidence: &[humaux_adapters::continuity_repo::ContinuityEvidenceSource],
 ) -> Result<PublishFacetOutcome, ErrorCode> {
     let rt = runtime();
-    let pool = gateway_raw(&rt, &fixture.handle.gateway_dsn);
+    let publication =
+        PostgresFacetPublication::new(Arc::new(gateway_pool(&rt, &fixture.handle.gateway_dsn)));
     let mut cmd = command(
         fixture.handle.workspace,
         fixture.handle.project,
@@ -1076,7 +1077,11 @@ fn merge_publish(
         &[],
     );
     cmd.evidence = evidence;
-    one_publish(&rt, &pool, &merge_scope(&fixture.handle, user), &cmd).map(|(result, _)| result)
+    rt.block_on(humaux_application::continuity::publish_facet(
+        &publication,
+        &merge_scope(&fixture.handle, user),
+        &cmd,
+    ))
 }
 
 fn assert_merge_links(fixture: &MergePrivacyFixture, version: Uuid, with_memory: bool) {
@@ -1174,6 +1179,7 @@ fn private_merge_scenario(handle: Handle, with_memory: bool) {
     let PublishFacetOutcome::Published(result) = result else {
         panic!("B merge must publish")
     };
+    assert_eq!((result.facet_version, result.slot_version), (2, 2));
     assert_merge_stale(&fixture.handle, fixture.user_b);
     assert_merge_links(&fixture, result.facet_version_id.0, with_memory);
     let facet = merge_read(&fixture.handle, fixture.user_a);

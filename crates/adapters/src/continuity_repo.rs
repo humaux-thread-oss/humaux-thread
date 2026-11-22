@@ -1,6 +1,6 @@
 //! `adapters::continuity_repo` — Typed role_gateway bindings for Project Continuity registration and facet publication.
 //! Depends-on: crates=[async-trait, humaux-application, humaux-domain, serde_json, sqlx, uuid]; services=[PostgreSQL(any) x=[private.publish_continuity_facet, private.read_continuity_project_storage_v1, private.register_continuity_project]]; env=[]; modules=[adapters::postgres, application::continuity, domain::continuity, domain::error, domain::identity, domain::ids]
-//! Called-by: [tests]
+//! Called-by: [gateway::bootstrap, tests]
 //! Invariants: [registration and facet publication go only through the SECURITY DEFINER functions; the slot version a
 //!   publication is checked against is the door's own in-transaction read, never a caller value (§25.3.1, ADR-0094
 //!   D-C); scalar facets never retry, list facets use the registered total attempt budget; their SQLSTATEs map to
@@ -23,6 +23,7 @@ use humaux_domain::{
 use serde_json::Value;
 use sqlx::{Row, Transaction};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use uuid::Uuid;
 
 const NIL_UUID: Uuid = Uuid::nil();
@@ -458,8 +459,18 @@ pub async fn publish_facet(
     }
 }
 
+pub struct PostgresFacetPublication {
+    pool: Arc<RuntimeDbPool>,
+}
+
+impl PostgresFacetPublication {
+    pub fn new(pool: Arc<RuntimeDbPool>) -> Self {
+        Self { pool }
+    }
+}
+
 #[async_trait::async_trait]
-impl humaux_application::continuity::FacetPublicationPort for RuntimeDbPool {
+impl humaux_application::continuity::FacetPublicationPort for PostgresFacetPublication {
     type Authorization = AuthorizationScope;
 
     async fn publish_facet(
@@ -467,7 +478,7 @@ impl humaux_application::continuity::FacetPublicationPort for RuntimeDbPool {
         authorization: &AuthorizationScope,
         command: &PublishContinuityFacet<'_>,
     ) -> Result<PublishFacetOutcome, ErrorCode> {
-        publish_facet(self, authorization, command).await
+        publish_facet(&self.pool, authorization, command).await
     }
 }
 
