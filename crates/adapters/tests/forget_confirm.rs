@@ -1,7 +1,7 @@
 //! `adapters::tests::forget_confirm` — ADR-0092 D-B/D-C round-2 atomicity and scope isolation, on disposable PG.
-//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-projection, humaux-retrieval, humaux-testkit, postgres, serde_json, sqlx]; services=[PostgreSQL(owner) r=[ops.commit_seq_seq] w=[control.confirm_tokens, control.deletion_requests, control.deletion_targets, ops.deletion_plan_steps, ops.memory_lifecycle_events, ops.outbox, private.memory_evidence, private.memory_records, projection.embedding_fingerprints, projection.rebuild_runs, projection.rebuild_tickets, projection.stream_checkpoints, projection.stream_log], PostgreSQL(role_gateway), PostgreSQL(role_maintenance), PostgreSQL(role_migration_owner)]; env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::confirm_token_repo, adapters::exact_census, adapters::forget_repo, adapters::grep_repo, adapters::read_materialize, adapters::tests::support::operation_receipt_fixture, application::forget, application::recall_read, domain::authority, domain::confirm, domain::context, domain::error, domain::identity, domain::ids, humaux-testkit, projection::serving, projection::stream, retrieval::predicate_registry, testkit::disposable]
+//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-projection, humaux-retrieval, humaux-testkit, postgres, serde_json, sqlx]; services=[PostgreSQL(owner) r=[control.audit_events, ops.commit_seq_seq] w=[control.confirm_tokens, control.deletion_requests, control.deletion_targets, ops.deletion_plan_steps, ops.memory_lifecycle_events, ops.outbox, private.memory_evidence, private.memory_records, projection.embedding_fingerprints, projection.rebuild_runs, projection.rebuild_tickets, projection.stream_checkpoints, projection.stream_log], PostgreSQL(role_gateway), PostgreSQL(role_maintenance), PostgreSQL(role_migration_owner)]; env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::confirm_token_repo, adapters::exact_census, adapters::forget_repo, adapters::grep_repo, adapters::read_materialize, adapters::tests::support::operation_receipt_fixture, application::confirm, application::forget, application::recall_read, domain::audit, domain::authority, domain::confirm, domain::context, domain::error, domain::identity, domain::ids, humaux-testkit, projection::serving, projection::stream, retrieval::predicate_registry, testkit::disposable]
 //! Called-by: [cargo-test]
-//! Invariants: [refusals leave token/request/lifecycle/stream state unchanged; accept re-judges the frozen roots, never the closure, under its own scope (#346); every read uses role_gateway; exact ids and counts; fixture writes require disposable PG]
+//! Invariants: [refusals leave token/request/lifecycle/stream state unchanged; accept re-judges the frozen roots, never the closure, under its own scope (#346); behavioral reads use role_gateway; mint receipt observed by fixture owner; exact ids and counts; fixture writes require disposable PG]
 //! Spec: Baseline §37.2; §33.10 rule 9; §41.2; §78.2; ADR-0092 D-B/D-C; G-M19-2; G-M19-3; G-M19-17; G-DOC-13; #346
 
 use humaux_adapters::confirm_token_repo::ConfirmationClaim;
@@ -11,6 +11,7 @@ use humaux_adapters::forget_repo::FrozenDeletion;
 use humaux_adapters::grep_repo::GrepQuery;
 use humaux_adapters::grep_repo::grep;
 use humaux_adapters::read_materialize::materialize_final_bodies;
+use humaux_application::confirm::{ConfirmationMint, ConfirmationMintPort};
 use humaux_application::forget::{DeletionScopeKind, confirmation_digest};
 use humaux_application::recall_read::Lifecycle;
 use humaux_application::recall_read::MaterializedItem;
@@ -21,8 +22,9 @@ use humaux_application::recall_read::materialize_memory_enumeration;
 use humaux_application::recall_read::materialize_memory_enumeration_filtered;
 use humaux_application::recall_read::materialize_memory_get;
 use humaux_domain::{
+    audit::{AuditEvent, AuditEventId, AuditMetadata, McpAuditAction},
     authority::MemoryId,
-    confirm::{ConfirmToken, DestructiveOp},
+    confirm::{ConfirmToken, DestructiveOp, RISK_TAG_CONFIRMATION_MINTED},
     context::ContextBudget,
     error::ErrorCode,
     identity::{AuthorizationScope, BoundedSet, PrincipalId},
@@ -35,7 +37,7 @@ use serde_json::json;
 use sqlx::Connection;
 use sqlx::types::Uuid;
 use std::collections::BTreeSet;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 #[allow(dead_code)]
 #[path = "support/operation_receipt_fixture.rs"]
@@ -111,6 +113,76 @@ impl Drop for TestHandle {
             )
             .expect("cleanup fingerprint");
     }
+}
+
+#[test]
+fn confirmation_mint_port_rolls_back_token_when_audit_insert_conflicts() {
+    run_db_fixture::<Fixture, _>("confirm_mint_audit_conflict_rollback", |mut h| {
+        let op = DestructiveOp::MemoryForget;
+        let target_id = Uuid::new_v4();
+        let audit = AuditEvent {
+            event_id: AuditEventId::new(),
+            ts: SystemTime::now(),
+            tenant_id: h.auth.tenant_id(),
+            actor_type: "SERVICE_CREDENTIAL".into(),
+            actor_id: h.auth.principal().0.to_string(),
+            action: McpAuditAction::McpRequestFinished.as_str().into(),
+            resource_type: "MCP_OPERATION".into(),
+            resource_id: op.operation_key().into(),
+            result: "OK".into(),
+            request_id: Uuid::new_v4().to_string(),
+            trace_id: String::new(),
+            client_ip: "127.0.0.1".into(),
+            user_agent_hash: String::new(),
+            risk_tags: vec![RISK_TAG_CONFIRMATION_MINTED.into()],
+            before_fingerprint: None,
+            after_fingerprint: None,
+            metadata: AuditMetadata::new(),
+        };
+        let mint = |nonce_sha256| ConfirmationMint {
+            authorization: &h.auth,
+            op,
+            target_id,
+            successor_id: None,
+            ttl: Duration::from_secs(600),
+            nonce_sha256,
+            request_sha256: None,
+            finished_audit: &audit,
+        };
+        let port: &dyn ConfirmationMintPort = &h.runtime;
+        let mut committed_nonce = [0_u8; 32];
+        committed_nonce[..16].copy_from_slice(h.tenant_id.as_bytes());
+        let mut rejected_nonce = committed_nonce;
+        rejected_nonce[31] = 1;
+        let expires_at =
+            h.rt.block_on(port.mint_confirmation(mint(committed_nonce)))
+                .expect("commit token and finished audit");
+        assert!(SystemTime::from(expires_at) > audit.ts);
+
+        // ADR-0139: PostgreSQL rejects the repeated audit primary key after inserting a fresh nonce.
+        assert_eq!(
+            h.rt.block_on(port.mint_confirmation(mint(rejected_nonce))),
+            Err(ErrorCode::Conflict)
+        );
+
+        let tenant_id = h.tenant_id;
+        // dep: PostgreSQL(owner) — read both persisted sides of the mint transaction.
+        let rows = h
+            .admin
+            .query_one(
+                "SELECT
+               (SELECT array_agg(nonce_sha256) FROM control.confirm_tokens WHERE tenant_id = $1),
+               (SELECT count(*) FROM control.audit_events
+                 WHERE tenant_id = $1 AND audit_event_id = $2 AND risk_tags @> ARRAY[$3::text])",
+                &[&tenant_id, &audit.event_id.0, &RISK_TAG_CONFIRMATION_MINTED],
+            )
+            .expect("read committed token and audit rows");
+        assert_eq!(
+            rows.get::<_, Vec<Vec<u8>>>(0),
+            vec![committed_nonce.to_vec()]
+        );
+        assert_eq!(rows.get::<_, i64>(1), 1);
+    });
 }
 
 /// What one op returned for the two seeded memories.
