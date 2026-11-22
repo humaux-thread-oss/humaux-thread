@@ -1,6 +1,6 @@
 //! `private-worker::inference_rpc` — §11.8 ADR-0012-pattern inference-only RPC — the Unix-domain-socket side
 //!   `humaux-private-worker` serves for `humaux-consolidation-worker`.
-//! Depends-on: crates=[axum, hex, humaux-adapters, humaux-application, humaux-infra-cell, serde, tokio, uuid]; services=[UDS(serve)]; env=[]; modules=[adapters::private_inference_rpc, application::consolidate, application::private_inference, infra-cell::uds, private-worker::bootstrap]
+//! Depends-on: crates=[axum, hex, humaux-application, humaux-domain, humaux-infra-cell, serde, tokio, uuid]; services=[UDS(serve)]; env=[]; modules=[application::consolidate, application::private_inference, domain::error, infra-cell::uds, private-worker::bootstrap]
 //! Called-by: [private-worker::main, tests]
 //! Invariants: [the caller is authenticated by kernel peer credential before the body is read; every field reasoned
 //!   over comes from the claimed ops.private_inference_rpc_calls row, never the wire body; unknown or expired calls
@@ -33,8 +33,8 @@ use axum::{Json, Router, middleware};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use humaux_adapters::private_inference_rpc::reasoning_failure;
-use humaux_application::consolidate::infer_claimed;
+use humaux_application::consolidate::{PrivateReasoningError, infer_claimed};
+use humaux_domain::error::ErrorCode;
 
 use crate::bootstrap::InferenceRuntime;
 use humaux_application::private_inference::{
@@ -201,6 +201,16 @@ fn envelope_from_stored(call_id: Uuid, stored: StoredOutcome) -> PrivateInferenc
     }
 }
 
+/// §39 / §11.8: persist and replay the origin class beside the redacted RPC failure.
+fn reasoning_failure(error: &PrivateReasoningError) -> String {
+    for code in ErrorCode::ALL {
+        if Some(code.as_str()) == error.class() {
+            return format!("{}: {error}", code.as_str());
+        }
+    }
+    error.to_string()
+}
+
 fn failed_envelope(call_id: Uuid, message: String) -> PrivateInferenceRpcEnvelope {
     PrivateInferenceRpcEnvelope {
         schema_version: SCHEMA_VERSION,
@@ -302,4 +312,107 @@ async fn infer(
         Err(error) => failed_envelope(call_id, reasoning_failure(&error)),
     };
     (envelope, route)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ErrorCode, PrivateReasoningError, Uuid, reasoning_failure};
+
+    #[test]
+    fn rpc_encodes_reasoning_classes() {
+        // Keep these wire literals in sync with the other end of the private inference RPC.
+        let cases = [
+            (
+                ErrorCode::InvalidInput,
+                "INVALID_INPUT: PrivateReasoningPort error (redacted, fingerprint=8d0d1374)",
+            ),
+            (
+                ErrorCode::NotFound,
+                "NOT_FOUND: PrivateReasoningPort error (redacted, fingerprint=920b8d07)",
+            ),
+            (
+                ErrorCode::Unauthorized,
+                "UNAUTHORIZED: PrivateReasoningPort error (redacted, fingerprint=87a5e00b)",
+            ),
+            (
+                ErrorCode::Forbidden,
+                "FORBIDDEN: PrivateReasoningPort error (redacted, fingerprint=1bf39038)",
+            ),
+            (
+                ErrorCode::TenantBoundary,
+                "TENANT_BOUNDARY: PrivateReasoningPort error (redacted, fingerprint=405f8ee8)",
+            ),
+            (
+                ErrorCode::WaitingKey,
+                "WAITING_KEY: PrivateReasoningPort error (redacted, fingerprint=8c0e2d5c)",
+            ),
+            (
+                ErrorCode::RateLimited,
+                "RATE_LIMITED: PrivateReasoningPort error (redacted, fingerprint=54449437)",
+            ),
+            (
+                ErrorCode::QuotaExhausted,
+                "QUOTA_EXHAUSTED: PrivateReasoningPort error (redacted, fingerprint=fe9e46a1)",
+            ),
+            (
+                ErrorCode::EntitlementRequired,
+                "ENTITLEMENT_REQUIRED: PrivateReasoningPort error (redacted, fingerprint=e8bbe036)",
+            ),
+            (
+                ErrorCode::CostBudgetExceeded,
+                "COST_BUDGET_EXCEEDED: PrivateReasoningPort error (redacted, fingerprint=2f220478)",
+            ),
+            (
+                ErrorCode::ProviderRateLimited,
+                "PROVIDER_RATE_LIMITED: PrivateReasoningPort error (redacted, fingerprint=27d1d737)",
+            ),
+            (
+                ErrorCode::ProviderTransient,
+                "PROVIDER_TRANSIENT: PrivateReasoningPort error (redacted, fingerprint=c83dbc1d)",
+            ),
+            (
+                ErrorCode::ProviderPermanent,
+                "PROVIDER_PERMANENT: PrivateReasoningPort error (redacted, fingerprint=670a3529)",
+            ),
+            (
+                ErrorCode::DependencyUnavailable,
+                "DEPENDENCY_UNAVAILABLE: PrivateReasoningPort error (redacted, fingerprint=b9df10b9)",
+            ),
+            (
+                ErrorCode::ProjectionLag,
+                "PROJECTION_LAG: PrivateReasoningPort error (redacted, fingerprint=08d85c8c)",
+            ),
+            (
+                ErrorCode::CannotEstablishCompleteness,
+                "CANNOT_ESTABLISH_COMPLETENESS: PrivateReasoningPort error (redacted, fingerprint=5c1806a7)",
+            ),
+            (
+                ErrorCode::Conflict,
+                "CONFLICT: PrivateReasoningPort error (redacted, fingerprint=d79910c7)",
+            ),
+            (
+                ErrorCode::Internal,
+                "INTERNAL: PrivateReasoningPort error (redacted, fingerprint=c7266bb5)",
+            ),
+        ];
+        assert_eq!(cases.len(), ErrorCode::ALL.len());
+        for (code, wire) in cases {
+            assert_eq!(
+                reasoning_failure(&PrivateReasoningError::classified(code.as_str())),
+                wire
+            );
+        }
+        assert_eq!(
+            reasoning_failure(&PrivateReasoningError::new("unclassified")),
+            "PrivateReasoningPort error (redacted, fingerprint=6c531591)"
+        );
+        assert_eq!(
+            reasoning_failure(&PrivateReasoningError::classified("unknown")),
+            "PrivateReasoningPort error (redacted, fingerprint=b23a6a84)"
+        );
+        assert_eq!(
+            reasoning_failure(&PrivateReasoningError::existing_reservation(Uuid::nil())),
+            "PrivateReasoningPort error (redacted, fingerprint=e719db8a)"
+        );
+    }
 }
