@@ -1,5 +1,5 @@
 //! `xtask::architecture_check` — CI gate family for §53.3 / §55.1 / §48.0① / §59.1 / §78.3 architecture boundary lints.
-//! Depends-on: crates=[humaux-domain, humaux-protocol, proc-macro2, serde_json, syn, toml]; services=[PostgreSQL(any) r=[ops.commit_seq_seq, ops.model_call_ledger, ops.provider_health_current, ops.reasoning_account_health_observations, ops.reasoning_provider_health_observations, private.continuity_facet_evidence_links, private.continuity_facet_memory_links, private.continuity_facet_slots, private.continuity_facet_versions, private.continuity_projects, private.curation_candidate_targets, private.curation_candidates, private.memory_projects, private.memory_projects_live, private.nodes, private.publish_continuity_facet, private.read_continuity_project_storage_v1, private.register_continuity_project, private.subjects, public.entities] w=[control.boundary_writer_fixture, coord.tasks, private.context_bindings, private.evidence_objects, private.evidence_projects, private.evidence_task_runs, private.memory_evidence, private.memory_projects, private.memory_records, private.processing_runs, private.task_binding_grants, projection.stream_log] x=[control.deletion_request_accept, control.deletion_request_freeze, control.resolve_user_reasoning_admission, ops.i4_authority_scan, ops.reasoning_health_observation_reject_mutation, ops.reasoning_model_call_validate, private.memory_in_project, private.publish_continuity_facet, private.read_continuity_project_storage_v1], subprocess(cargo)]; env=[CARGO_MANIFEST_DIR, CARGO_TARGET_DIR, GITHUB_ACTIONS, HUMAUX_NO_PYTHON_COMPOSE_JSON, HUMAUX_REQUIRE_DOCKER]; modules=[domain::affect, domain::confirm, domain::plan, domain::subject, protocol::mcp_catalog, xtask::known_red, xtask::serial_lane]
+//! Depends-on: crates=[humaux-domain, humaux-protocol, proc-macro2, serde_json, syn, toml]; services=[PostgreSQL(any) r=[ops.commit_seq_seq, ops.model_call_ledger, ops.provider_health_current, ops.reasoning_account_health_observations, ops.reasoning_provider_health_observations, private.continuity_facet_evidence_links, private.continuity_facet_memory_links, private.continuity_facet_slots, private.continuity_facet_versions, private.continuity_projects, private.curation_candidate_targets, private.curation_candidates, private.memory_projects, private.memory_projects_live, private.nodes, private.publish_continuity_facet, private.read_continuity_project_storage_v1, private.register_continuity_project, private.subjects, public.entities] w=[control.boundary_writer_fixture, coord.tasks, private.context_bindings, private.evidence_objects, private.evidence_projects, private.evidence_task_runs, private.memory_evidence, private.memory_projects, private.memory_records, private.processing_runs, private.task_binding_grants, projection.stream_log] x=[control.deletion_request_accept, control.deletion_request_freeze, control.resolve_user_reasoning_admission, ops.i4_authority_scan, ops.reasoning_health_observation_reject_mutation, ops.reasoning_model_call_validate, private.memory_in_project, private.publish_continuity_facet, private.read_continuity_project_storage_v1], subprocess(cargo), subprocess(rustc)]; env=[CARGO_MANIFEST_DIR, CARGO_TARGET_DIR, GITHUB_ACTIONS, HUMAUX_NO_PYTHON_COMPOSE_JSON, HUMAUX_REQUIRE_DOCKER]; modules=[domain::affect, domain::confirm, domain::plan, domain::subject, protocol::mcp_catalog, xtask::known_red, xtask::serial_lane]
 //! Called-by: [xtask::direction_table, xtask::known_red, xtask::main, xtask::vocab_check]
 //! Invariants: [each sub-check reports pass/fail/not_applicable independently except HEX-COVERAGE/LAYER/CONTEXT/WRITER which are two-state and fail on named missing inputs (ADR-0130 / #520); not_applicable names the missing object (§57.1); exit 1 iff any sub-check fails; G-M23-3 / G-M23-3b read docs/architecture/db_objects.md and backup_catalog.toml and fail, never not_applicable, on a missing file or an inventory without foreign-key blocks; G-M23-3b also fails unless every D5_RESTORE_DEPENDENCIES entry is a KNOWLEDGE catalog row (M23 D5)]
 //! Spec: Baseline §53.3; §55.1; §59.1; §65; §78.3; §78; §78.1; §78.4; §52.4; §22.1; §23.1④; ADR-0110 D-B; ADR-0110 D-C; ADR-0121 D-A; ADR-0123 D3
@@ -2152,7 +2152,7 @@ impl<'ast> syn::visit::Visit<'ast> for HexRefs {
     fn visit_item_use(&mut self, _: &'ast syn::ItemUse) {}
     fn visit_block(&mut self, block: &'ast syn::Block) {
         let outer = self.locals.clone();
-        self.block_imports(block);
+        self.block_imports(block, |item| !hex_test_attrs(&item.attrs));
         syn::visit::visit_block(self, block);
         self.locals = outer;
     }
@@ -2185,11 +2185,11 @@ impl HexRefs {
         hex_absolute(path, &self.scope, aliases)
     }
 
-    fn block_imports(&mut self, block: &syn::Block) {
+    fn block_imports(&mut self, block: &syn::Block, active: impl Fn(&syn::ItemUse) -> bool) {
         let mut imports = Vec::new();
         for stmt in &block.stmts {
             if let syn::Stmt::Item(syn::Item::Use(item)) = stmt
-                && !hex_test_attrs(&item.attrs)
+                && active(item)
             {
                 let mut bindings = Vec::new();
                 hex_imports(&item.tree, Vec::new(), &mut bindings);
@@ -2349,6 +2349,844 @@ fn hex_index(root: &Path, catalog: &HexCatalog) -> Result<HexIndex, Vec<String>>
         Ok(index)
     } else {
         Err(errors)
+    }
+}
+
+const CALL_INVENTORY_TARGET: &str = "aarch64-unknown-linux-gnu";
+
+type CallPath = Vec<String>;
+type CallBindings = BTreeMap<CallPath, BTreeSet<CallPath>>;
+
+struct CallCfg<'a> {
+    platform: &'a BTreeSet<String>,
+    features: &'a BTreeSet<String>,
+}
+
+impl CallCfg<'_> {
+    fn enabled(&self, meta: &syn::Meta) -> bool {
+        use syn::{Meta, Token, punctuated::Punctuated};
+
+        match meta {
+            Meta::Path(path) => path
+                .get_ident()
+                .is_some_and(|id| self.platform.contains(&id.to_string())),
+            Meta::NameValue(meta) => {
+                let Some(name) = meta.path.get_ident() else {
+                    return false;
+                };
+                let syn::Expr::Lit(syn::ExprLit {
+                    lit: syn::Lit::Str(value),
+                    ..
+                }) = &meta.value
+                else {
+                    return false;
+                };
+                if name == "feature" {
+                    self.features.contains(&value.value())
+                } else {
+                    self.platform
+                        .contains(&format!("{name}={:?}", value.value()))
+                }
+            }
+            Meta::List(meta) => {
+                let Ok(terms) =
+                    meta.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+                else {
+                    return false;
+                };
+                if meta.path.is_ident("any") {
+                    terms.iter().any(|term| self.enabled(term))
+                } else if meta.path.is_ident("all") {
+                    terms.iter().all(|term| self.enabled(term))
+                } else if meta.path.is_ident("not") && terms.len() == 1 {
+                    !self.enabled(&terms[0])
+                } else {
+                    false
+                }
+            }
+        }
+    }
+
+    fn visit_meta(&self, meta: &syn::Meta, visit: &mut impl FnMut(&syn::Meta)) {
+        use syn::{Meta, Token, punctuated::Punctuated};
+        if meta.path().is_ident("cfg_attr") {
+            if let Ok(list) = meta.require_list()
+                && let Ok(args) =
+                    list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+                && let Some(condition) = args.first()
+                && self.enabled(condition)
+            {
+                for attr in args.iter().skip(1) {
+                    self.visit_meta(attr, visit);
+                }
+            }
+        } else {
+            visit(meta);
+        }
+    }
+
+    fn active(&self, attrs: &[syn::Attribute]) -> bool {
+        let mut active = true;
+        for attr in attrs {
+            self.visit_meta(&attr.meta, &mut |meta| {
+                if meta.path().is_ident("cfg") {
+                    active &= meta
+                        .require_list()
+                        .and_then(|list| list.parse_args::<syn::Meta>())
+                        .is_ok_and(|condition| self.enabled(&condition));
+                }
+            });
+        }
+        active
+    }
+
+    fn module_path(&self, attrs: &[syn::Attribute]) -> Option<String> {
+        let mut path = None;
+        for attr in attrs {
+            self.visit_meta(&attr.meta, &mut |meta| {
+                if meta.path().is_ident("path")
+                    && let Ok(meta) = meta.require_name_value()
+                    && let syn::Expr::Lit(syn::ExprLit {
+                        lit: syn::Lit::Str(value),
+                        ..
+                    }) = &meta.value
+                {
+                    path = Some(value.value());
+                }
+            });
+        }
+        path
+    }
+}
+
+#[derive(Default)]
+struct CallInventory {
+    bindings: CallBindings,
+    functions: BTreeMap<CallPath, String>,
+    sites: Vec<CallSite>,
+    source_files: BTreeSet<String>,
+}
+
+struct CallSite {
+    scope: CallPath,
+    path: CallPath,
+    absolute: bool,
+    source: String,
+    item: String,
+    line: usize,
+    target: String,
+    escape: bool,
+}
+
+#[derive(Eq, Ord, PartialEq, PartialOrd)]
+struct CallInventoryRow {
+    source: String,
+    target: String,
+    line: usize,
+    item: String,
+    cargo_target: String,
+    definition: String,
+    comparable: bool,
+    kind: &'static str,
+}
+
+struct CallSource<'a> {
+    root: &'a Path,
+    target: &'a str,
+    scan_calls: bool,
+    aliases: &'a BTreeMap<String, CallPath>,
+    cfg: CallCfg<'a>,
+}
+
+fn call_module_import(
+    bindings: &mut CallBindings,
+    item: &syn::ItemUse,
+    scope: &[String],
+    aliases: &BTreeMap<String, CallPath>,
+) {
+    let mut list = Vec::new();
+    hex_imports(&item.tree, Vec::new(), &mut list);
+    for (alias, parts) in list {
+        let path = hex_absolute(&parts, scope, aliases);
+        let key: CallPath = scope.iter().cloned().chain([alias]).collect();
+        let bindings = bindings.entry(key).or_default();
+        if item.leading_colon.is_none() && parts == path {
+            bindings.insert(scope.iter().chain(&path).cloned().collect());
+        }
+        bindings.insert(path);
+    }
+}
+
+impl CallInventory {
+    fn file(
+        &mut self,
+        options: &CallSource<'_>,
+        path: &Path,
+        dir: &Path,
+        scope: &[String],
+        active: &mut BTreeSet<PathBuf>,
+    ) -> Result<(), String> {
+        let canonical = path
+            .canonicalize()
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        if !canonical.starts_with(options.root) || !active.insert(canonical.clone()) {
+            return Err(format!("{}: invalid module path", path.display()));
+        }
+        let name = display(options.root, &canonical);
+        let text = fs::read_to_string(&canonical).map_err(|e| format!("{name}: {e}"))?;
+        let file = syn::parse_file(&text).map_err(|e| format!("{name}: {e}"))?;
+        if options.cfg.active(&file.attrs) {
+            if options.scan_calls {
+                self.source_files.insert(name.clone());
+            }
+            self.items(
+                options,
+                &file.items,
+                &name,
+                (dir, canonical.parent().unwrap_or(dir)),
+                scope,
+                active,
+            )?;
+        }
+        active.remove(&canonical);
+        Ok(())
+    }
+
+    fn items(
+        &mut self,
+        options: &CallSource<'_>,
+        items: &[syn::Item],
+        source: &str,
+        (dir, path_base): (&Path, &Path),
+        scope: &[String],
+        active: &mut BTreeSet<PathBuf>,
+    ) -> Result<(), String> {
+        use syn::{ext::IdentExt, visit::Visit};
+
+        let mut scan = CallVisitor {
+            options,
+            source,
+            visitor: HexRefs {
+                scope: scope.to_vec(),
+                paths: Vec::new(),
+                exports: Vec::new(),
+                aliases: options.aliases.clone(),
+                locals: BTreeMap::new(),
+            },
+            item: Vec::new(),
+            shadowed: BTreeSet::new(),
+            sites: &mut self.sites,
+        };
+
+        for item in items {
+            if let syn::Item::Use(item) = item
+                && options.cfg.active(&item.attrs)
+            {
+                // §78.3 / ADR-0139 U2: keep bindings scoped to the actual Cargo target.
+                call_module_import(&mut self.bindings, item, scope, options.aliases);
+            }
+            if let syn::Item::ExternCrate(item) = item
+                && options.cfg.active(&item.attrs)
+            {
+                let key = item.rename.as_ref().map_or(&item.ident, |(_, alias)| alias);
+                let name = item.ident.unraw().to_string();
+                let target = if name == "self" {
+                    scope[0].clone()
+                } else {
+                    name
+                };
+                scan.visitor
+                    .aliases
+                    .insert(key.unraw().to_string(), vec![target]);
+            }
+        }
+
+        for item in items {
+            match item {
+                syn::Item::Fn(f) if options.cfg.active(&f.attrs) => {
+                    let key = scope
+                        .iter()
+                        .cloned()
+                        .chain([f.sig.ident.unraw().to_string()])
+                        .collect();
+                    self.functions
+                        .entry(key)
+                        .or_insert_with(|| source.to_owned());
+                }
+                _ => {}
+            }
+            if options.scan_calls {
+                scan.visit_item(item);
+            }
+        }
+
+        for item in items {
+            let syn::Item::Mod(module) = item else {
+                continue;
+            };
+            if !options.cfg.active(&module.attrs) {
+                continue;
+            }
+            let name = module.ident.unraw().to_string();
+            let child_scope: CallPath = scope.iter().cloned().chain([name.clone()]).collect();
+            let explicit = options.cfg.module_path(&module.attrs);
+            if let Some((_, sub)) = &module.content {
+                let child = dir.join(explicit.as_deref().unwrap_or(&name));
+                self.items(options, sub, source, (&child, &child), &child_scope, active)?;
+            } else {
+                let (child, child_dir) =
+                    guard_module_file(dir, path_base, &name, explicit.as_deref());
+                self.file(options, &child, &child_dir, &child_scope, active)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn targets(
+        &self,
+        path: CallPath,
+        seen: &mut BTreeSet<CallPath>,
+        found: &mut BTreeSet<CallPath>,
+        unresolved: &mut BTreeSet<CallPath>,
+    ) {
+        let limit = path.len().max(32);
+        let mut pending = vec![path];
+        while let Some(path) = pending.pop() {
+            if !seen.insert(path.clone()) {
+                continue;
+            }
+            if self.functions.contains_key(&path) {
+                found.insert(path);
+                continue;
+            }
+            for (length, aliases) in self.links(&path) {
+                pending.extend(
+                    aliases
+                        .iter()
+                        .filter(|alias| alias.len() + path.len() - length <= limit)
+                        .map(|alias| alias.iter().chain(&path[length..]).cloned().collect()),
+                );
+            }
+            if call_outbound_crate(&path) {
+                unresolved.insert(path);
+            }
+        }
+    }
+
+    fn links(&self, path: &[String]) -> Vec<(usize, &BTreeSet<CallPath>)> {
+        if let Some(exact) = (1..=path.len()).rev().find_map(|length| {
+            self.bindings
+                .get(&path[..length])
+                .map(|links| (length, links))
+        }) {
+            return vec![exact];
+        }
+        (1..path.len())
+            .rev()
+            .filter_map(|length| {
+                let glob: CallPath = path[..length]
+                    .iter()
+                    .cloned()
+                    .chain(["*".to_owned()])
+                    .collect();
+                self.bindings.get(&glob).map(|links| (length, links))
+            })
+            .collect()
+    }
+
+    fn results(&self) -> BTreeSet<CallInventoryRow> {
+        let mut output = BTreeSet::new();
+        for site in &self.sites {
+            let mut found = BTreeSet::new();
+            let mut unresolved = BTreeSet::new();
+            if !site.absolute {
+                let relative = site.scope.iter().chain(&site.path).cloned().collect();
+                self.targets(relative, &mut BTreeSet::new(), &mut found, &mut unresolved);
+                if found.is_empty() && site.scope.len() > 1 {
+                    let root_relative = site.scope[..1].iter().chain(&site.path).cloned().collect();
+                    self.targets(
+                        root_relative,
+                        &mut BTreeSet::new(),
+                        &mut found,
+                        &mut unresolved,
+                    );
+                }
+            }
+            if found.is_empty() {
+                self.targets(
+                    site.path.clone(),
+                    &mut BTreeSet::new(),
+                    &mut found,
+                    &mut unresolved,
+                );
+            }
+            let ambiguous = found.len() > 1;
+            if found.is_empty() {
+                found = unresolved;
+            }
+            for path in found {
+                let definition = self.functions.get(&path).map_or("", String::as_str);
+                if !call_concrete(&path, definition)
+                    || !path.last().is_some_and(|name| call_lowercase(name))
+                {
+                    continue;
+                }
+                let target = path.join("::");
+                let comparable = !site.escape
+                    && hex_layer_source(&site.source)
+                    && target.starts_with("humaux_adapters::")
+                    && !target.starts_with("humaux_adapters::postgres::");
+                output.insert(CallInventoryRow {
+                    source: site.source.clone(),
+                    target,
+                    line: site.line,
+                    item: site.item.clone(),
+                    cargo_target: site.target.clone(),
+                    definition: definition.to_owned(),
+                    comparable,
+                    kind: if definition.is_empty() || ambiguous {
+                        "unresolved"
+                    } else if site.escape {
+                        "escape"
+                    } else {
+                        "direct"
+                    },
+                });
+            }
+        }
+        output
+    }
+}
+
+fn call_lowercase(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+        && !name.chars().any(|c| c.is_ascii_uppercase())
+}
+
+fn call_outbound_crate(path: &[String]) -> bool {
+    matches!(
+        path.first().map(String::as_str),
+        Some("humaux_adapters" | "humaux_public_pool" | "humaux_retrieval_provider")
+    )
+}
+
+fn call_concrete(path: &[String], definition: &str) -> bool {
+    call_outbound_crate(path)
+        && path
+            .iter()
+            .skip(1)
+            .all(|s| !s.starts_with(|c: char| c.is_ascii_uppercase()))
+        || matches!(
+            definition,
+            "bins/billing-worker/src/creem.rs"
+                | "bins/consolidation-worker/src/inference_client.rs"
+                | "bins/gateway/src/cached_embedding.rs"
+                | "bins/gateway/src/rerank_client.rs"
+                | "bins/gateway/src/retrieval_embedding_client.rs"
+                | "bins/retrieval-worker/src/rerank.rs"
+        )
+}
+
+struct CallVisitor<'a, 'b> {
+    options: &'a CallSource<'a>,
+    source: &'a str,
+    visitor: HexRefs,
+    item: Vec<String>,
+    shadowed: BTreeSet<String>,
+    sites: &'b mut Vec<CallSite>,
+}
+
+impl CallVisitor<'_, '_> {
+    fn record(&mut self, expr: &syn::ExprPath, escape: bool) {
+        use syn::ext::IdentExt;
+        if expr.qself.is_some() || !self.options.cfg.active(&expr.attrs) {
+            return;
+        }
+        let raw: CallPath = expr
+            .path
+            .segments
+            .iter()
+            .map(|p| p.ident.unraw().to_string())
+            .collect();
+        let Some(head) = raw.first() else { return };
+        let absolute = expr.path.leading_colon.is_some();
+        if !absolute && raw.len() == 1 && self.shadowed.contains(head) {
+            return;
+        }
+        let path = self.visitor.resolve_path(&raw, absolute);
+        let path = hex_absolute(&path, &self.visitor.scope, self.options.aliases);
+        if !path.last().is_some_and(|name| call_lowercase(name)) {
+            return;
+        }
+        self.sites.push(CallSite {
+            scope: self.visitor.scope.clone(),
+            path,
+            absolute: absolute || matches!(head.as_str(), "crate" | "self" | "super"),
+            source: self.source.to_owned(),
+            item: self.visitor.scope[1..]
+                .iter()
+                .chain(&self.item)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("::"),
+            line: expr.path.segments[0].ident.span().start().line,
+            target: self.options.target.to_owned(),
+            escape,
+        });
+    }
+}
+
+impl<'ast> syn::visit::Visit<'ast> for CallVisitor<'_, '_> {
+    fn visit_item_mod(&mut self, _: &'ast syn::ItemMod) {}
+
+    fn visit_item_fn(&mut self, node: &'ast syn::ItemFn) {
+        if self.options.cfg.active(&node.attrs) {
+            let outer = self.shadowed.clone();
+            self.item.push(node.sig.ident.to_string());
+            syn::visit::visit_item_fn(self, node);
+            self.item.pop();
+            self.shadowed = outer;
+        }
+    }
+
+    fn visit_item_impl(&mut self, node: &'ast syn::ItemImpl) {
+        if self.options.cfg.active(&node.attrs) {
+            let name = match &*node.self_ty {
+                syn::Type::Path(path) => path.path.segments.last().map(|p| p.ident.to_string()),
+                _ => None,
+            }
+            .unwrap_or_else(|| "impl".to_owned());
+            self.item.push(name);
+            syn::visit::visit_item_impl(self, node);
+            self.item.pop();
+        }
+    }
+
+    fn visit_impl_item_fn(&mut self, node: &'ast syn::ImplItemFn) {
+        if self.options.cfg.active(&node.attrs) {
+            let outer = self.shadowed.clone();
+            self.item.push(node.sig.ident.to_string());
+            syn::visit::visit_impl_item_fn(self, node);
+            self.item.pop();
+            self.shadowed = outer;
+        }
+    }
+
+    fn visit_block(&mut self, block: &'ast syn::Block) {
+        let outer = self.visitor.locals.clone();
+        let shadow = self.shadowed.clone();
+        self.visitor
+            .block_imports(block, |item| self.options.cfg.active(&item.attrs));
+        for statement in &block.stmts {
+            if let syn::Stmt::Item(syn::Item::Fn(node)) = statement
+                && self.options.cfg.active(&node.attrs)
+            {
+                self.shadowed.insert(node.sig.ident.to_string());
+            }
+        }
+        for statement in &block.stmts {
+            self.visit_stmt(statement);
+        }
+        self.visitor.locals = outer;
+        self.shadowed = shadow;
+    }
+
+    fn visit_local(&mut self, node: &'ast syn::Local) {
+        if self.options.cfg.active(&node.attrs) {
+            if let Some(init) = &node.init {
+                self.visit_local_init(init);
+            }
+            self.visit_pat(&node.pat);
+        }
+    }
+
+    fn visit_pat_ident(&mut self, node: &'ast syn::PatIdent) {
+        use syn::ext::IdentExt;
+        self.shadowed.insert(node.ident.unraw().to_string());
+        syn::visit::visit_pat_ident(self, node);
+    }
+
+    fn visit_arm(&mut self, node: &'ast syn::Arm) {
+        if self.options.cfg.active(&node.attrs) {
+            let outer = self.shadowed.clone();
+            syn::visit::visit_arm(self, node);
+            self.shadowed = outer;
+        }
+    }
+
+    fn visit_expr_if(&mut self, node: &'ast syn::ExprIf) {
+        if self.options.cfg.active(&node.attrs) {
+            let outer = self.shadowed.clone();
+            self.visit_expr(&node.cond);
+            self.visit_block(&node.then_branch);
+            self.shadowed = outer;
+            if let Some((_, otherwise)) = &node.else_branch {
+                self.visit_expr(otherwise);
+            }
+        }
+    }
+
+    fn visit_expr_for_loop(&mut self, node: &'ast syn::ExprForLoop) {
+        if self.options.cfg.active(&node.attrs) {
+            let outer = self.shadowed.clone();
+            self.visit_expr(&node.expr);
+            self.visit_pat(&node.pat);
+            self.visit_block(&node.body);
+            self.shadowed = outer;
+        }
+    }
+
+    fn visit_expr_closure(&mut self, node: &'ast syn::ExprClosure) {
+        if self.options.cfg.active(&node.attrs) {
+            let outer = self.shadowed.clone();
+            self.item
+                .push(format!("closure@{}", node.or1_token.span.start().line));
+            syn::visit::visit_expr_closure(self, node);
+            self.item.pop();
+            self.shadowed = outer;
+        }
+    }
+
+    fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+        if !self.options.cfg.active(&call.attrs) {
+            return;
+        }
+        let mut callee = &*call.func;
+        loop {
+            callee = match callee {
+                syn::Expr::Paren(expr) => &expr.expr,
+                syn::Expr::Group(expr) => &expr.expr,
+                _ => break,
+            };
+        }
+        if let syn::Expr::Path(expr) = callee {
+            self.record(expr, false);
+        } else {
+            self.visit_expr(&call.func);
+        }
+        for arg in &call.args {
+            self.visit_expr(arg);
+        }
+    }
+
+    fn visit_expr_path(&mut self, expr: &'ast syn::ExprPath) {
+        self.record(expr, true);
+    }
+}
+
+fn inventory_command(root: &Path, command: &mut Command) -> Result<String, String> {
+    let program = command.get_program().to_string_lossy().into_owned();
+    let output = command
+        .current_dir(root)
+        .output()
+        .map_err(|e| format!("{program}: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "{program} {}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    String::from_utf8(output.stdout).map_err(|e| format!("{program}: {e}"))
+}
+
+fn call_release_features(root: &Path) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
+    // dep: subprocess(cargo) — ADR-0139 U2 release normal/build feature graph
+    let mut cargo = Command::new("cargo");
+    let features = inventory_command(
+        root,
+        cargo.args([
+            "tree",
+            "--locked",
+            "--offline",
+            "--workspace",
+            "--target",
+            CALL_INVENTORY_TARGET,
+            "--edges",
+            "normal,build",
+            "--prefix",
+            "none",
+            "--format",
+            "{p}\t{f}",
+        ]),
+    )?;
+    let mut feature_map = BTreeMap::<String, BTreeSet<String>>::new();
+    for line in features.lines() {
+        if let Some((package, features)) = line.split_once('\t')
+            && let Some((name, _)) = package.split_once(' ')
+        {
+            feature_map.entry(name.to_owned()).or_default().extend(
+                features
+                    .trim_end_matches(" (*)")
+                    .split(',')
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned),
+            );
+        }
+    }
+    Ok(feature_map)
+}
+
+fn call_dependency_aliases(
+    package: &serde_json::Value,
+    libs: &BTreeMap<&str, &str>,
+) -> Result<BTreeMap<String, CallPath>, String> {
+    let mut aliases = BTreeMap::new();
+    for dep in package["dependencies"]
+        .as_array()
+        .ok_or("missing package dependencies")?
+    {
+        if !dep["kind"].is_null() {
+            continue;
+        }
+        let Some(package) = dep["name"].as_str() else {
+            continue;
+        };
+        let Some(lib) = libs.get(package) else {
+            continue;
+        };
+        let alias = dep["rename"]
+            .as_str()
+            .map_or_else(|| lib.replace('-', "_"), |name| name.replace('-', "_"));
+        aliases.insert(alias, vec![lib.replace('-', "_")]);
+    }
+    Ok(aliases)
+}
+
+fn call_inventory(root: &Path) -> Result<CallInventory, String> {
+    let root = root.canonicalize().map_err(|e| e.to_string())?;
+    let packages = metadata_packages(&workspace_metadata_json(&root)?)?;
+    let feature_map = call_release_features(&root)?;
+    // dep: subprocess(rustc) — ADR-0139 U2 release target cfg
+    let mut rustc = Command::new("rustc");
+    let platform = inventory_command(
+        &root,
+        rustc.args([
+            "--print",
+            "cfg",
+            "--target",
+            CALL_INVENTORY_TARGET,
+            "-C",
+            "debug-assertions=no",
+        ]),
+    )?
+    .lines()
+    .map(str::to_owned)
+    .collect();
+    let mut graph = CallInventory::default();
+    let empty = BTreeSet::new();
+    let libs: BTreeMap<_, _> = packages
+        .iter()
+        .flat_map(|package| {
+            package["targets"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|target| {
+                    (target["kind"].as_array()?.iter().any(|kind| kind == "lib"))
+                        .then(|| (package["name"].as_str(), target["name"].as_str()))
+                        .and_then(|(package, target)| Some((package?, target?)))
+                })
+        })
+        .collect();
+
+    for package in &packages {
+        let name = package["name"].as_str().ok_or("missing package name")?;
+        let targets = package["targets"]
+            .as_array()
+            .ok_or("missing package targets")?;
+        let manifest = Path::new(
+            package["manifest_path"]
+                .as_str()
+                .ok_or("missing manifest path")?,
+        );
+        let bin = manifest
+            .strip_prefix(&root)
+            .is_ok_and(|p| p.starts_with("bins"));
+        if matches!(name, "xtask" | "humaux-testkit") {
+            continue;
+        }
+        let aliases = call_dependency_aliases(package, &libs)?;
+        let enabled = feature_map.get(name).unwrap_or(&empty);
+        for target in targets {
+            let kind = target["kind"].as_array().ok_or("missing target kind")?;
+            let is_lib = kind.iter().any(|kind| kind == "lib");
+            if !is_lib && !(bin && kind.iter().any(|kind| kind == "bin")) {
+                continue;
+            }
+            let name = target["name"].as_str().ok_or("missing target name")?;
+            if let Some(required) = target["required-features"].as_array()
+                && required
+                    .iter()
+                    .any(|f| !f.as_str().is_some_and(|f| enabled.contains(f)))
+            {
+                continue;
+            }
+            let source = Path::new(target["src_path"].as_str().ok_or("missing target source")?);
+            let namespace = if is_lib {
+                name.replace('-', "_")
+            } else {
+                format!("{name}@bin")
+            };
+            let label = format!(
+                "{name}/{} [{}]",
+                if is_lib { "lib" } else { "bin" },
+                enabled.iter().cloned().collect::<Vec<_>>().join(",")
+            );
+            let role = if bin { "target" } else { "definition-target" };
+            println!("{role}\t{label}\t{}", display(&root, source));
+            graph.file(
+                &CallSource {
+                    root: &root,
+                    target: &label,
+                    scan_calls: bin,
+                    aliases: &aliases,
+                    cfg: CallCfg {
+                        platform: &platform,
+                        features: enabled,
+                    },
+                },
+                source,
+                source.parent().ok_or("target source has no parent")?,
+                &[namespace],
+                &mut BTreeSet::new(),
+            )?;
+        }
+    }
+    Ok(graph)
+}
+
+fn direction_call_inventory(root: &Path) -> i32 {
+    match call_inventory(root) {
+        Ok(graph) => {
+            let results = graph.results();
+            println!(
+                "coverage\t{}\t{}\t{}",
+                CALL_INVENTORY_TARGET,
+                graph.source_files.len(),
+                results.len()
+            );
+            for CallInventoryRow {
+                source,
+                target,
+                line,
+                item,
+                cargo_target,
+                definition,
+                comparable,
+                kind,
+            } in results
+            {
+                println!(
+                    "site\t{source}\t{target}\t{line}\t{item}\t{cargo_target}\t{definition}\t{comparable}\t{kind}"
+                );
+            }
+            0
+        }
+        Err(error) => {
+            eprintln!("call-inventory: {error}");
+            1
+        }
     }
 }
 
@@ -14187,8 +15025,11 @@ fn backup_catalog_gate(root: &Path, closure: bool) -> Verdict {
 }
 
 #[allow(clippy::too_many_lines)] // §57.1: one flat, closed registry of every gate in declaration order — splitting it would hide the list this file exists to make visible.
-pub fn run(_args: &[String]) -> i32 {
+pub fn run(args: &[String]) -> i32 {
     let root = workspace_root();
+    if args == ["--call-inventory"] {
+        return direction_call_inventory(&root);
+    }
     let (hex_context, hex_exceptions) = hex_context_verdicts(&root);
     let mut checks: Vec<(&str, Verdict)> = vec![
         (
@@ -16397,6 +17238,85 @@ const U: &str = "https://real.example.com"; // "https://tail.example.com"
         assert!(fixture_errors().is_empty());
         println!("removed worker baseline {row}: restored GREEN");
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn direction_call_inventory_resolves_release_module_and_glob() {
+        let root = fresh_tmp("direction-calls");
+        for (file, text) in [
+            ("adapters/lib.rs", "pub mod repo { pub fn write() {} }"),
+            (
+                "bins/fixture/src/entry.rs",
+                "fn wire() { ::repo_dependency::repo::write(); }",
+            ),
+            (
+                "bins/fixture/src/main.rs",
+                r#"
+                mod bridge { pub use humaux_adapters::*; }
+                #[cfg(any(test, feature = "test-support"))]
+                mod missing_test_only;
+                #[cfg_attr(feature = "ship", path = "entry.rs")]
+                #[cfg(all(unix, target_os = "linux"))]
+                mod entry;
+                use bridge::repo as r;
+                fn incoming() {
+                    use r::write as r#dispatch;
+                    dispatch();
+                    submit(r::write);
+                    let _callback = || r::write();
+                    { let dispatch = nothing; dispatch(); }
+                    #[cfg(feature = "test-support")]
+                    humaux_adapters::repo::test_only();
+                }
+            "#,
+            ),
+        ] {
+            let path = root.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        let root = root.canonicalize().unwrap();
+        let platform = BTreeSet::from(["unix".into(), "target_os=\"linux\"".into()]);
+        let features = BTreeSet::from(["ship".into()]);
+        let aliases = BTreeMap::from([("repo_dependency".into(), vec!["humaux_adapters".into()])]);
+        let mut graph = CallInventory::default();
+        for (name, prefix, scan_calls) in [
+            ("adapters/lib.rs", "humaux_adapters", false),
+            ("bins/fixture/src/main.rs", "fixture", true),
+        ] {
+            let path = root.join(name);
+            graph
+                .file(
+                    &CallSource {
+                        root: &root,
+                        target: "fixture/bin [ship]",
+                        scan_calls,
+                        aliases: &aliases,
+                        cfg: CallCfg {
+                            platform: &platform,
+                            features: &features,
+                        },
+                    },
+                    &path,
+                    path.parent().unwrap(),
+                    &[prefix.into()],
+                    &mut BTreeSet::new(),
+                )
+                .unwrap();
+        }
+        let rows = graph.results();
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(graph.source_files.len(), 2);
+        assert_eq!(rows.len(), 4);
+        assert!(
+            rows.iter()
+                .all(|r| r.target == "humaux_adapters::repo::write")
+        );
+        assert_eq!(rows.iter().filter(|r| r.kind == "escape").count(), 1);
+        assert_eq!(
+            rows.iter().filter(|r| r.item.contains("closure@")).count(),
+            1
+        );
     }
 
     #[test]

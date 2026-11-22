@@ -1171,6 +1171,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - env `HUMAUX_REQUIRE_DOCKER`
 - service `PostgreSQL(any)`
 - service `subprocess(cargo)`
+- service `subprocess(rustc)`
 
 #### `xtask::benchset_declaration`
 - env `CARGO_MANIFEST_DIR`
@@ -14526,6 +14527,9 @@ executed by:
 ### `subprocess(ps)`
 - `maintenance::throwaway`
 - `xtask::soak`
+
+### `subprocess(rustc)`
+- `xtask::architecture_check`
 
 ### `subprocess(sh)`
 - `maintenance::tests::backup`
