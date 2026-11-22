@@ -22,6 +22,57 @@ use humaux_domain::ids::TenantId;
 use humaux_domain::ticket_family::TicketFamily;
 use uuid::Uuid;
 
+/// The three logical retrieval families §17 names — a closed set, no `Other`. This enum plus
+/// [`RetrievalFamily::collection_name`] is the single control point for spelling a collection
+/// name (§17: "collection/shard placement 必须由单独控制面管理，不能散落在业务代码").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RetrievalFamily {
+    PrivateMemoryV1,
+    PublicKnowledgeV1,
+    CodeV1,
+}
+
+impl RetrievalFamily {
+    /// Qdrant collection name for this family — §17's three names, verbatim.
+    pub fn collection_name(self) -> &'static str {
+        match self {
+            Self::PrivateMemoryV1 => "private_memory_v1",
+            Self::PublicKnowledgeV1 => "public_knowledge_v1",
+            Self::CodeV1 => "code_v1",
+        }
+    }
+
+    /// All three families, for callers that need to provision/inspect every collection
+    /// (e.g. the tenant index bootstrap, §17.1).
+    pub const ALL: [RetrievalFamily; 3] =
+        [Self::PrivateMemoryV1, Self::PublicKnowledgeV1, Self::CodeV1];
+
+    /// `projection.tenant_placements.projection_family`'s DB wire value (migration 0068's
+    /// CHECK constraint). Same spelling as [`Self::collection_name`] today — a promoted
+    /// tenant's `collection_name` can diverge from its `projection_family` once a dedicated
+    /// collection gets its own name (§17.3's promotion path), so this stays a separate method
+    /// rather than a type alias, even though nothing has diverged them yet.
+    pub fn as_db_str(self) -> &'static str {
+        self.collection_name()
+    }
+
+    /// The §15.1 ticket family whose `stream_log` rows this retrieval family indexes — the
+    /// bridge between §17's collection identity and §15.1's `(domain, projection_kind,
+    /// projection_version)` triple. `None` for the two families that carry no private ticket
+    /// stream (public knowledge / code are not `projection.stream_log` producers).
+    ///
+    /// This exists so the retrieval worker, the consolidation worker's rollup re-signal and
+    /// the seeded gateway config can all name the same family without three hand-aligned
+    /// spellings of it (card 21; §78.1). The adapter test `retrieval_family_matches_ticket_family` pins
+    /// the two names to each other.
+    pub fn ticket_family(self) -> Option<TicketFamily> {
+        match self {
+            Self::PrivateMemoryV1 => Some(TicketFamily::PrivateMemory),
+            Self::PublicKnowledgeV1 | Self::CodeV1 => None,
+        }
+    }
+}
+
 /// ADR-0052 D-E backoff: the n-th transient failure waits `min(base * 2^(n-1), max)` seconds.
 #[derive(Debug, Clone, Copy)]
 pub struct Backoff {
@@ -32,6 +83,12 @@ pub struct Backoff {
 /// Maps a retrieval placement family to the stream family it indexes.
 pub trait TicketPlacement {
     fn ticket_family(&self) -> Option<TicketFamily>;
+}
+
+impl TicketPlacement for RetrievalFamily {
+    fn ticket_family(&self) -> Option<TicketFamily> {
+        RetrievalFamily::ticket_family(*self)
+    }
 }
 
 /// The §15.1 ticket triple and §17.3 placement for a claim.

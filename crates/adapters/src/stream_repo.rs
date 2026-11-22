@@ -3,7 +3,7 @@
 //!   `ISSUED -> LOST` patrol (through [`MaintenanceDbPool`]) and the sole private-evidence ticket door
 //!   [`issue_ticket_in_txn`] (on the caller's transaction, M09 D1) and the O(1) frontier read (M09 D3, C6): [`ledger_frontier_in_txn`] on the caller's transaction (the gateway-role form `memory.get`
 //!   uses inside its REPEATABLE READ READ ONLY snapshot) and its worker-pool wrapper [`ledger_frontier`].
-//! Depends-on: crates=[humaux-application, humaux-domain, humaux-projection, humaux-retrieval, humaux-testkit, sqlx, tokio]; services=[PostgreSQL(any) r=[ops.commit_seq_seq, ops.jobs, ops.outbox, projection.processing_gaps, projection.rebuild_tickets, projection.tenant_placements] w=[ops.outbox, projection.stream_checkpoints, projection.stream_log] x=[projection.retire_failed_ticket, projection.stream_point_ledger], PostgreSQL(role_maintenance) r=[private.ingest_tickets] w=[private.ingest_tickets], PostgreSQL(role_retrieval_worker) x=[projection.claim_issued_tickets, projection.unplaced_issued_tickets]]; env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::placement_repo, adapters::postgres, adapters::qdrant, adapters::retrieve, domain::dataclass, domain::egress, domain::identity, domain::ticket_family, projection::stream, retrieval::completeness]
+//! Depends-on: crates=[humaux-application, humaux-domain, humaux-projection, humaux-retrieval, humaux-testkit, sqlx, tokio]; services=[PostgreSQL(any) r=[ops.commit_seq_seq, ops.jobs, ops.outbox, projection.processing_gaps, projection.rebuild_tickets, projection.tenant_placements] w=[ops.outbox, projection.stream_checkpoints, projection.stream_log] x=[projection.retire_failed_ticket, projection.stream_point_ledger], PostgreSQL(role_maintenance) r=[private.ingest_tickets] w=[private.ingest_tickets], PostgreSQL(role_retrieval_worker) x=[projection.claim_issued_tickets, projection.unplaced_issued_tickets]]; env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::placement_repo, adapters::postgres, adapters::qdrant, adapters::retrieve, domain::dataclass, domain::egress, domain::identity, projection::stream, retrieval::completeness]
 //! Called-by: [adapters::affect_repo, adapters::consolidate_repo, adapters::context_repo, adapters::contribution_entry_repo, adapters::contribution_repo,
 //!   adapters::distill_repo, adapters::memory_governance_repo, adapters::processing_status, adapters::projection_worker, adapters::read_materialize,
 //!   adapters::rebuild, adapters::remember, adapters::retrieve, adapters::serving_repo, maintenance::serve, tests]
@@ -45,11 +45,8 @@ use sqlx::types::Uuid;
 use humaux_domain::dataclass::DataClass;
 use humaux_domain::egress::ProcessorId;
 use humaux_domain::identity::AuthorizationScope;
-use humaux_domain::ticket_family::TicketFamily;
 pub use humaux_projection::stream::Backoff;
-use humaux_projection::stream::{
-    self, Inconsistent, StreamKey, StreamLedgerSnapshot, TicketPlacement,
-};
+use humaux_projection::stream::{self, Inconsistent, StreamKey, StreamLedgerSnapshot};
 use humaux_retrieval::completeness::{
     LedgerClosure,
     ledger::{self, LedgerReads, ProjectionReads},
@@ -796,12 +793,6 @@ pub struct TicketFence<'a> {
 }
 
 pub type ClaimFamily = stream::ClaimFamily<RetrievalFamily>;
-
-impl TicketPlacement for RetrievalFamily {
-    fn ticket_family(&self) -> Option<TicketFamily> {
-        RetrievalFamily::ticket_family(*self)
-    }
-}
 
 /// A ticket [`claim_issued`] leased whose placement row this build could not parse (a
 /// CHECK-constrained column carrying a value it does not know — deploy skew, e.g. a newer
