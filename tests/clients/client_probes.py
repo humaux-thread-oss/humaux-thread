@@ -1,27 +1,16 @@
 """Drive the pinned Qwen ACP and Kimi terminal clients with a loopback model."""
 
 import asyncio
-from contextlib import suppress
 from itertools import count
 import json
-import os
-import signal
 from urllib.parse import urlsplit
 
+from isolation import client_command, shared_dir, stop_clients
 from model_stub import KEY, MODEL
 
 
 SERVER = "humaux_ci"
 PROMPT = "Use the humaux_ci remember tool to store one synthetic CI fact."
-
-
-def local_env(env):
-    # Node and Kimi honor these proxies. The model, gateway and callbacks use NO_PROXY.
-    proxy = "http://127.0.0.1:1"
-    bypass = "localhost,127.0.0.1,::1"
-    return {**env, "HTTP_PROXY": proxy, "HTTPS_PROXY": proxy, "ALL_PROXY": proxy,
-            "http_proxy": proxy, "https_proxy": proxy, "all_proxy": proxy,
-            "NO_PROXY": bypass, "no_proxy": bypass, "NODE_USE_ENV_PROXY": "1"}
 
 
 def select_tool(model, name):
@@ -35,8 +24,7 @@ def completed_auth(events):
 
 
 async def qwen_probe(executable, workspace, url, env, model, events, ttl):
-    home = workspace / "qwen"
-    home.mkdir()
+    home = shared_dir(workspace / "qwen")
     (home / "settings.json").write_text(json.dumps({
         "security": {"auth": {"selectedType": "openai"}, "folderTrust": {"enabled": False}},
         "model": {"name": MODEL},
@@ -45,10 +33,10 @@ async def qwen_probe(executable, workspace, url, env, model, events, ttl):
         # Dynamic discovery uses the client ID Qwen saved during DCR when refreshing.
         "mcpServers": {SERVER: {"httpUrl": url, "trust": True}},
     }))
-    env = {**local_env(env), "QWEN_HOME": str(home), "QWEN_RUNTIME_DIR": str(workspace / "runtime"),
+    env = {**env, "QWEN_HOME": str(home), "QWEN_RUNTIME_DIR": str(workspace / "runtime"),
            "OPENAI_API_KEY": KEY, "OPENAI_BASE_URL": model.url, "QWEN_USAGE_STATISTICS_ENABLED": "false"}
     process = await asyncio.create_subprocess_exec(
-        executable, "--acp", "--approval-mode", "yolo", cwd=workspace, env=env,
+        *client_command([executable, "--acp", "--approval-mode", "yolo"], env), cwd=workspace, env=env,
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
         limit=4 * 1024 * 1024, start_new_session=True,
     )
@@ -129,17 +117,15 @@ async def qwen_probe(executable, workspace, url, env, model, events, ttl):
         return "FAIL", stage + " did not complete"
     finally:
         # The npm launcher spawns the ACP process, which inherits the pipe.
-        with suppress(ProcessLookupError):
-            os.killpg(process.pid, signal.SIGKILL)
+        stop_clients()
         await process.wait()
 
 
 async def kimi_probe(executable, workspace, url, env, model, events, ttl):
-    home = workspace / "kimi"
-    home.mkdir()
+    home = shared_dir(workspace / "kimi")
     (home / "mcp.json").write_text(json.dumps({"mcpServers": {SERVER: {"url": url}}}))
     (home / "config.toml").write_text('default_permission_mode = "yolo"\n')
-    env = {**local_env(env), "KIMI_CODE_HOME": str(home),
+    env = {**env, "KIMI_CODE_HOME": str(home),
            "KIMI_MODEL_NAME": MODEL, "KIMI_MODEL_PROVIDER_TYPE": "openai", "KIMI_MODEL_API_KEY": KEY,
            "KIMI_MODEL_BASE_URL": model.url, "KIMI_MODEL_CAPABILITIES": "tool_use",
            "KIMI_DISABLE_TELEMETRY": "1", "KIMI_CODE_NO_AUTO_UPDATE": "1"}
@@ -147,7 +133,8 @@ async def kimi_probe(executable, workspace, url, env, model, events, ttl):
 
     async def turn(prompt, oauth=False):
         process = await asyncio.create_subprocess_exec(
-            executable, "-p", prompt, "--output-format", "stream-json", cwd=workspace, env=env,
+            *client_command([executable, "-p", prompt, "--output-format", "stream-json"], env),
+            cwd=workspace, env=env,
             stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.PIPE, limit=4 * 1024 * 1024, start_new_session=True,
         )
@@ -165,15 +152,15 @@ async def kimi_probe(executable, workspace, url, env, model, events, ttl):
                         continue
                     opened = True
                     browser = await asyncio.create_subprocess_exec(
-                        env["BROWSER"], address, env=env, stdout=asyncio.subprocess.DEVNULL,
+                        *client_command([env["BROWSER"], address], env),
+                        env=env, stdout=asyncio.subprocess.DEVNULL,
                         stderr=asyncio.subprocess.DEVNULL,
                     )
                     if await browser.wait():
                         return False
                 return await process.wait() == 0
         finally:
-            with suppress(ProcessLookupError):
-                os.killpg(process.pid, signal.SIGKILL)
+            stop_clients()
             await process.wait()
 
     stage = "Kimi native MCP login"

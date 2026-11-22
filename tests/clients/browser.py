@@ -5,7 +5,7 @@ from http.cookies import SimpleCookie
 from html.parser import HTMLParser
 import os
 import re
-import subprocess
+import socket
 import sys
 from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 from urllib.request import build_opener, HTTPRedirectHandler, ProxyHandler, Request
@@ -81,15 +81,13 @@ def open_authorization(url):
     assert (status, location) == (303, "/auth/login"), "authorize login redirect"
     status, _, _ = request("/auth/login", {"email": os.environ["OAUTH_TEST_EMAIL"]})
     assert status == 303, "login request"
-    user = os.environ["OAUTH_TEST_USER"]
-    assert re.fullmatch(r"[a-f0-9-]{36}", user)
-    code = subprocess.check_output(
-        postgres_command(os.environ, f"SELECT payload->>'code' FROM ops.email_outbox WHERE user_id='{user}' "
-                         "ORDER BY created_at DESC LIMIT 1"),
-        stderr=subprocess.DEVNULL,
-        text=True,
-        timeout=10,
-    ).strip()
+    # Only the harness holds the disposable PostgreSQL door. The client-side
+    # browser can read the current seed user's login code over the local socket.
+    with socket.socket(socket.AF_UNIX) as connection:
+        connection.settimeout(10)
+        connection.connect(os.environ["OAUTH_TEST_CODE_SOCKET"])
+        with connection.makefile() as reply:
+            code = reply.readline(8).strip()
     assert re.fullmatch(r"[0-9]{6}", code), "outbox login code"
     status, continuation, _ = request("/auth/code", {"code": code})
     assert (status, continuation) == (303, auth_path), "login continuation"
