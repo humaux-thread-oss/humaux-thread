@@ -512,7 +512,7 @@ mod tests {
             &time::format_description::well_known::Rfc3339,
         )
         .expect("fixed test clock");
-        let parse_affects = |value| super::parse_affects(value, now);
+        let parse_affects = |value: &Value| super::parse_affects(value, now);
         let subject = Uuid::now_v7();
         let parsed = parse_affects(&json!({"affects": [{
             "kind": "EMOTION", "label": "FRUSTRATION", "valence": -8000, "arousal": 5000,
