@@ -1645,7 +1645,6 @@ impl GatewayMcpApplication {
     ) -> Result<ToolOutput, ErrorCode> {
         let target = MemoryId::parse(value["memory_id"].as_str().ok_or(ErrorCode::InvalidInput)?)?;
         let text = value["text"].as_str().ok_or(ErrorCode::InvalidInput)?;
-        // §48.0①: hash the exact payload bytes before confirmation.
         let content = Value::String(text.to_owned());
         let content_raw = serde_json::to_vec(&content).map_err(|_| ErrorCode::Internal)?;
         let digest = payload_sha256(&content_raw);
