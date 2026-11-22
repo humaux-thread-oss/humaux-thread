@@ -478,6 +478,11 @@ impl GatewayRuntime {
         Arc::clone(&self.pool)
     }
 
+    /// §71.3: the gateway's PostgreSQL inbox uses the request pool.
+    pub fn billing_webhook_inbox(&self) -> Arc<RuntimeDbPool> {
+        self.runtime_pool()
+    }
+
     /// M02-10 routes share the auth-surface switch and admission (ADR-0125).
     pub fn take_oauth_http(&mut self) -> Option<OAuthHttpConfig> {
         self.oauth_http.take()
