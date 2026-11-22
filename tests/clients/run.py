@@ -10,11 +10,14 @@ import json
 import os
 import platform
 from pathlib import Path
+import pwd
 import re
 import secrets
+from socketserver import BaseRequestHandler, UnixStreamServer
 import subprocess
 import sys
 import tarfile
+import tempfile
 import threading
 import time
 from urllib.error import HTTPError
@@ -25,6 +28,7 @@ from xml.etree import ElementTree as xml
 
 from browser import NoRedirect, postgres_command
 from client_probes import kimi_probe, qwen_probe
+from isolation import USER, client_command, isolated_env, shared_dir, stop_clients
 from model_stub import model_stub
 from terminal_clients import terminal_probe
 
@@ -194,10 +198,15 @@ def witness():
             thread.join()
 
 
-def run(command, env, timeout=70, input_data=None):
+def run(command, env, timeout=70, input_data=None, *, client=False):
+    if client:
+        command = client_command(command, env)
     try:
-        return subprocess.run(command, env=env, timeout=timeout, capture_output=True, text=True, input=input_data)
+        return subprocess.run(command, env=env, cwd=env["HOME"] if client else None,
+                              timeout=timeout, capture_output=True, text=True, input=input_data)
     except subprocess.TimeoutExpired:
+        if client:
+            stop_clients()
         return subprocess.CompletedProcess(command, 124, "", "")
 
 
@@ -214,6 +223,64 @@ def required(command, env, title, timeout=70):
 
 def query(sql, env):
     return required(postgres_command(env, sql), env, "fixture query")
+
+
+@contextmanager
+def login_codes(env, user):
+    class LoginCode(BaseRequestHandler):
+        def handle(self):
+            code = query(
+                f"SELECT payload->>'code' FROM ops.email_outbox WHERE user_id='{user}' "
+                "ORDER BY created_at DESC LIMIT 1", env,
+            ).strip()
+            if re.fullmatch(r"[0-9]{6}", code):
+                self.request.sendall((code + "\n").encode())
+
+    class Server(UnixStreamServer):
+        def handle_error(self, request, client_address):
+            pass  # The browser reports a fixed assertion failure; never print socket data.
+
+    path = TEMP / "oauth-login-code.sock"
+    with Server(str(path), LoginCode) as server:
+        path.chmod(0o666)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield str(path)
+        finally:
+            server.shutdown()
+            thread.join()
+            path.unlink()
+
+
+def install_env(env, label):
+    return isolated_env(env, TEMP / "oauth-install" / label)
+
+
+def runtime_env(env, label):
+    parent = TEMP / "oauth-runtime"
+    parent.mkdir(exist_ok=True)
+    root = shared_dir(Path(tempfile.mkdtemp(prefix=label + "-", dir=parent)))
+    runtime = isolated_env(env, root, runtime=True)
+    (Path(runtime["RUNNER_TEMP"]) / "oauth-npm").symlink_to(TEMP / "oauth-npm")
+    return runtime
+
+
+def install_npm(env, prefix, package):
+    return run(["npm", "install", "--prefix", str(prefix), "--ignore-scripts",
+                "--no-audit", "--no-fund", package], env, timeout=240)
+
+
+def install_sdks(env):
+    tools = install_env(env, "sdk")
+    if install_npm(tools, TEMP / "oauth-npm", "@modelcontextprotocol/sdk@1.32.2").returncode:
+        raise RuntimeError("Pinned TypeScript SDK install failed")
+    venv = TEMP / "oauth-python"
+    required([sys.executable, "-m", "venv", str(venv)], tools, "Python SDK venv")
+    python = str(venv / "bin/python")
+    required([python, "-m", "pip", "install", "--only-binary=:all:", "mcp==1.29.1"],
+             tools, "Pinned Python SDK install", 180)
+    return python
 
 
 @contextmanager
@@ -248,7 +315,6 @@ def gateway():
         BROWSER=str(HERE / "browser.py"),
         PATH=f"{bindir}:{env['PATH']}",
         OAUTH_TEST_ORIGIN=origin,
-        OAUTH_TEST_USER=ids["user_id"],
         OAUTH_TEST_EMAIL=email,
         OAUTH_TEST_WORKSPACE=ids["workspace_id"],
         HUMAUX_GATEWAY_BIND_ADDR=f"127.0.0.1:{GATEWAY}",
@@ -296,7 +362,9 @@ def gateway():
                 time.sleep(0.15)
             else:
                 raise RuntimeError("gateway readiness timed out")
-            yield env
+            with login_codes(env, ids["user_id"]) as path:
+                env["OAUTH_TEST_CODE_SOCKET"] = path
+                yield env
         finally:
             if proc.poll() is None:
                 proc.terminate()
@@ -325,7 +393,7 @@ def sdk(name, version, command, env, *, direct_discovery=False, input_data=None)
     if not direct_discovery:
         required_events.insert(0, "challenge")
     with witness() as events:
-        result = run(command, env, timeout=390, input_data=input_data)
+        result = run(command, env, timeout=390, input_data=input_data, client=True)
         snapshot = list(events)
     missing = [event for event in required_events if (event, True) not in snapshot]
     if snapshot.count(("tools/call", True)) < 2:
@@ -353,7 +421,7 @@ def sdk(name, version, command, env, *, direct_discovery=False, input_data=None)
 
 def check_pkce(command, env):
     with witness() as events:
-        result = run([*command, "--wrong-verifier"], env)
+        result = run([*command, "--wrong-verifier"], env, client=True)
     if ("code", True) in events or ("exchange status", 200) in events:
         record("MCP TypeScript SDK PKCE negative", "1.32.2", "FAIL", "Gateway accepted mismatched verifier")
     elif ("exchange status", 400) in events and ("consent", True) in events and result.returncode != 0:
@@ -365,13 +433,12 @@ def check_pkce(command, env):
 def gemini(env):
     name, version = "Gemini CLI", "0.38.2"
     prefix = TEMP / "oauth-cli-gemini"
-    install = run(["npm", "install", "--prefix", str(prefix), "--no-audit", "--no-fund",
-                   f"@google/gemini-cli-core@{version}"], env, timeout=240)
+    install = install_npm(install_env(env, "gemini"), prefix, f"@google/gemini-cli-core@{version}")
     if install.returncode:
         status = "FAIL" if FAULT == "gemini-consent" else "not_applicable"
         record(name, version, status, f"Pinned core install failed (npm exit {install.returncode})")
         return
-    sdk(name, version, ["node", str(HERE / "gemini.mjs"), str(prefix)], env,
+    sdk(name, version, ["node", str(HERE / "gemini.mjs"), str(prefix)], runtime_env(env, "gemini"),
         direct_discovery=True, input_data="y\n")
 
 
@@ -380,31 +447,45 @@ def zcode(env):
     name, version = "ZCode CLI", commit[:12]
     source = TEMP / "oauth-zcode-src"
     workspace = source / "apps/zcode-cli"
+    installer = install_env(env, "zcode")
+    runtime = runtime_env(env, "zcode")
+    tools = TEMP / "oauth-zcode-tools"
+    if install_npm(installer, tools, "pnpm@10.33.2").returncode:
+        record(name, version, "not_applicable", "Pinned ZCode build tool install failed")
+        return
     # The release uses its monorepo lockfile, not the stale standalone CLI lockfile.
-    pnpm = ["npm", "exec", "--yes", "--package=pnpm@10.33.2", "--", "pnpm", "-C", str(source)]
+    pnpm = [str(tools / "node_modules/.bin/pnpm"), "-C", str(source)]
     steps = [
         ("git init", ["git", "init", "-q", str(source)], 20),
         ("official source fetch", ["git", "-C", str(source), "fetch", "--depth=1",
                                     "https://github.com/zai-org/ZCode.git", commit], 120),
         ("pinned checkout", ["git", "-C", str(source), "checkout", "-q", "--detach", commit], 60),
         ("root-lockfile adapter dependency install", [*pnpm, "--filter", "zcode-cli", "--filter",
-                                                     "@zcode/adapters...", "install", "--frozen-lockfile"], 260),
-        ("workspace adapter build", [*pnpm, "--filter", "@zcode/adapters...", "run", "build"], 240),
+                                                     "@zcode/adapters...", "install", "--frozen-lockfile",
+                                                     "--ignore-scripts", "--ignore-pnpmfile"], 260),
     ]
     for stage, command, timeout in steps:
-        result = run(command, env, timeout=timeout)
+        result = run(command, installer, timeout=timeout)
         if result.returncode:
             error = re.search(r"ERR_PNPM_[A-Z0-9_]+|error TS[0-9]+", result.stdout + result.stderr)
             category = f", {error[0]}" if error else ""
             record(name, version, "not_applicable", f"{stage} failed (exit {result.returncode}{category}); https://github.com/zai-org/ZCode/tree/{commit}")
             return
+    user = pwd.getpwnam(USER)
+    required(["sudo", "-n", "chown", "-Rh", f"{user.pw_uid}:{user.pw_gid}", "--", str(source)],
+             env, "ZCode disposable workspace ownership")
+    build = run([*pnpm, "--filter", "@zcode/adapters...", "run", "build"],
+                runtime, timeout=240, client=True)
+    if build.returncode:
+        record(name, version, "not_applicable", f"Workspace adapter build failed (exit {build.returncode})")
+        return
     adapter = workspace / "packages/adapters/dist"
     if not (adapter / "mcp/index.js").is_file():
         record(name, version, "not_applicable", "Official workspace build did not produce packages/adapters/dist/mcp/index.js")
         return
     # The built adapter imports workspace exports that still point to TypeScript sources.
     command = [*pnpm, "--filter", "zcode-cli", "exec", "tsx", str(HERE / "zcode.mjs"), str(adapter)]
-    zcode_env = {**env, "ZCODE_CREDENTIAL_SECRET": secrets.token_urlsafe(32)}
+    zcode_env = {**runtime, "ZCODE_CREDENTIAL_SECRET": secrets.token_urlsafe(32)}
     sdk(name, version, command, zcode_env, direct_discovery=True)
 
 
@@ -414,7 +495,7 @@ def deepseek(env):
     target.mkdir()
     result = run(["npm", "pack", "--ignore-scripts", "--json", "--pack-destination", str(target),
                   f"@deepseek-ai/dsh@{version}", f"@deepseek-ai/dsh-mcp-client@{version}",
-                  f"@deepseek-ai/dsh-mcp-manager@{version}"], env, timeout=180)
+                  f"@deepseek-ai/dsh-mcp-manager@{version}"], install_env(env, "deepseek"), timeout=180)
     if result.returncode:
         record(name, version, "not_applicable", f"Could not fetch same-version CLI, client and manager artifacts (npm pack exit {result.returncode})")
         return
@@ -452,7 +533,7 @@ def doc_sdk_probe(redirect, env, client_id=None):
     if client_id:
         command.append(client_id)
     with witness() as events:
-        result = run(command, env, timeout=45)
+        result = run(command, runtime_env(env, "doc-sdk"), timeout=45, client=True)
     if result.returncode:
         stages = ("discovery", "public DCR", "PKCE, redirect and RFC 8707 resource")
         phase = next((stage for stage in stages if result.stderr == f"Documented OAuth probe failed: {stage}\n"), "unknown stage")
@@ -580,17 +661,22 @@ def hosted(name, document, redirect, env):
 
 def cli(name, version, package, binary, env):
     prefix = TEMP / ("oauth-cli-" + binary)
-    installed = run(["npm", "install", "--prefix", str(prefix), "--no-audit", "--no-fund",
-                     f"{package}@{version}"], env, timeout=240)
-    executable = str(prefix / "node_modules" / ".bin" / binary)
-    version_check = run([executable, "--version"], env) if Path(executable).is_file() else installed
-    if installed.returncode or version_check.returncode or version not in version_check.stdout:
+    if binary == "claude":
+        # The wrapper's postinstall copies this exact pinned native binary to bin/claude.exe.
+        package += "-linux-arm64"
+        executable = prefix / "node_modules" / package / "claude"
+    else:
+        executable = prefix / "node_modules" / ".bin" / binary
+    installed = install_npm(install_env(env, binary), prefix, f"{package}@{version}")
+    env = runtime_env(env, binary)
+    executable = str(executable)
+    version_check = run([executable, "--version"], env, client=True) if Path(executable).is_file() else None
+    if installed.returncode or not version_check or version_check.returncode or version not in version_check.stdout:
         status = "FAIL" if FAULT == "qwen-consent" else "not_applicable"
         record(name, version, status, f"Pinned package {package} install/version probe failed on {platform.system()} {platform.machine()}")
         return
     if binary in {"qwen", "kimi", "claude", "codebuddy"}:
-        workspace = prefix / "probe-workspace"
-        workspace.mkdir()
+        workspace = shared_dir(Path(env["HOME"]) / "probe-workspace")
         url = env["OAUTH_TEST_ORIGIN"] + "/mcp/legacy"
         ttl = int(env["HUMAUX_GATEWAY_AUTH_OAUTH_ACCESS_TTL_SECONDS"])
         with witness() as events, model_stub(env["OAUTH_TEST_WORKSPACE"]) as model:
@@ -637,7 +723,7 @@ def cli(name, version, package, binary, env):
     ]
     with witness() as events:
         login = run([executable, *config, "mcp", "login", "humaux_ci", "--scopes", "memory:write",
-                     "--oauth-client-registration", "dcr"], env)
+                     "--oauth-client-registration", "dcr"], env, client=True)
         if login.returncode or ("consent", True) not in events or ("exchange status", 200) not in events:
             record(name, version, "FAIL", f"Native mcp login exit {login.returncode}; callback/exchange not confirmed")
             return
@@ -671,7 +757,8 @@ class CodexRpcError(RuntimeError):
 
 async def codex_tools(executable, config, env):
     process = await asyncio.create_subprocess_exec(
-        executable, *config, "app-server", env=env, stdin=asyncio.subprocess.PIPE,
+        *client_command([executable, *config, "app-server"], env),
+        cwd=env["HOME"], env=env, stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
         # mcpServerStatus/list can return 105 KB on one NDJSON line, above asyncio's 64 KiB default.
         limit=4 * 1024 * 1024,
@@ -718,8 +805,7 @@ async def codex_tools(executable, config, env):
         await asyncio.sleep(301)
         await remember()
     finally:
-        if process.returncode is None:
-            process.kill()
+        stop_clients()
         await process.wait()
 
 
@@ -746,12 +832,13 @@ def reports():
 
 def main():
     try:
+        python = install_sdks(os.environ)
         with gateway() as env:
             ts = ["node", str(HERE / "sdk_ts.mjs")]
             if FAULT == "pkce":
-                check_pkce(ts, env)
+                check_pkce(ts, runtime_env(env, "pkce"))
             elif FAULT == "consent":
-                sdk("MCP TypeScript SDK", "1.32.2", ts, env)
+                sdk("MCP TypeScript SDK", "1.32.2", ts, runtime_env(env, "typescript"))
             elif FAULT == "gemini-consent":
                 gemini(env)
             elif FAULT == "qwen-consent" or FOCUS in {"qwen", "claude", "codebuddy"}:
@@ -763,9 +850,10 @@ def main():
                         hosted(*row, env)
                 deepseek(env)
             else:
-                sdk("MCP TypeScript SDK", "1.32.2", [*ts, "--refresh"], env)
-                check_pkce(ts, env)
-                sdk("MCP Python SDK", "1.29.1", [sys.executable, str(HERE / "sdk_python.py")], env)
+                sdk("MCP TypeScript SDK", "1.32.2", [*ts, "--refresh"], runtime_env(env, "typescript"))
+                check_pkce(ts, runtime_env(env, "pkce"))
+                sdk("MCP Python SDK", "1.29.1", [python, str(HERE / "sdk_python.py")],
+                    runtime_env(env, "python"))
                 for row in HOSTED:
                     hosted(*row, env)
                 gemini(env)

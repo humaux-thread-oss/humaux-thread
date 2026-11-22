@@ -65,20 +65,24 @@ def client_command(command, env):
     ]
 
 
+def stop_clients():
+    # The harness runs one vendor journey at a time on a job-private UID.
+    result = subprocess.run(["/usr/bin/sudo", "-n", "/usr/bin/pkill", "-KILL", "-u", USER],
+                            capture_output=True, timeout=10)
+    if result.returncode not in (0, 1):
+        raise RuntimeError("Could not reap isolated client processes")
+
+
 def verify_egress(fault):
     subprocess.run(["sudo", "-n", "useradd", "--no-create-home", "--shell", "/usr/sbin/nologin",
                     USER], check=True)
     uid = pwd.getpwnam(USER).pw_uid
     if not fault:
-        rules = f"""table inet oauth_clients {{
-            chain output {{
-                type filter hook output priority filter; policy accept;
-                meta skuid {uid} oifname "lo" ip daddr 127.0.0.1 accept
-                meta skuid {uid} oifname "lo" ip6 daddr ::1 accept
-                meta skuid {uid} counter reject
-            }}
-        }}"""
-        subprocess.run(["sudo", "-n", "nft", "-f", "-"], input=rules, text=True, check=True)
+        for tool, loopback in (("iptables", "127.0.0.1"), ("ip6tables", "::1")):
+            rule = ["sudo", "-n", tool, "-w", "-I", "OUTPUT", "-m", "owner",
+                    "--uid-owner", str(uid)]
+            subprocess.run([*rule, "!", "-d", loopback, "-j", "REJECT"], check=True)
+            subprocess.run([*rule, "!", "-o", "lo", "-j", "REJECT"], check=True)
 
     # This address belongs to the runner itself. The witness exercises a real socket
     # without sending a packet or depending on an Internet service.
@@ -91,8 +95,11 @@ def verify_egress(fault):
             pass
         program = """
 import os, socket, sys
-if os.getuid() != int(sys.argv[1]) or os.getgroups():
+from pathlib import Path
+if os.getuid() != int(sys.argv[1]) or os.getgroups() or os.environ["HOME"] != sys.argv[4]:
     sys.exit(2)
+for key in ("HOME", "TMPDIR", "XDG_CACHE_HOME"):
+    (Path(os.environ[key]) / "write-probe").touch()
 port = int(sys.argv[3])
 with socket.create_connection(('127.0.0.1', port), timeout=3):
     pass
@@ -104,7 +111,7 @@ except OSError:
 sys.exit(3)
 """
         result = subprocess.run(
-            client_command([sys.executable, "-c", program, str(uid), address, str(port)], env),
+            client_command([sys.executable, "-c", program, str(uid), address, str(port), env["HOME"]], env),
             env=env, capture_output=True, timeout=12,
         )
     if result.returncode == 3:

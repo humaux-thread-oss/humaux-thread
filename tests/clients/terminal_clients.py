@@ -1,6 +1,6 @@
 """Drive the native Claude Code and CodeBuddy MCP OAuth menus in disposable terminals."""
 
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 import errno
 import fcntl
 import json
@@ -8,14 +8,14 @@ import os
 import pty
 import re
 import select
-import signal
 import struct
 import subprocess
 import sys
 import termios
 import time
 
-from client_probes import PROMPT, SERVER, completed_auth, local_env, select_tool
+from client_probes import PROMPT, SERVER, completed_auth, select_tool
+from isolation import client_command, shared_dir, stop_clients
 from model_stub import CLAUDE_MODEL, KEY, MODEL
 
 
@@ -69,7 +69,8 @@ def terminal(command, cwd, env):
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 125, 0, 0))
         # Open /dev/tty and terminal queries against the child PTY, even on a headless runner.
         launcher = [sys.executable, "-c", "import os,sys; os.login_tty(0); os.execv(sys.argv[1], sys.argv[1:])"]
-        process = subprocess.Popen([*launcher, *command], cwd=cwd, env=env, stdin=slave, stdout=slave, stderr=slave)
+        process = subprocess.Popen(client_command([*launcher, *command], env), cwd=cwd, env=env,
+                                   stdin=slave, stdout=slave, stderr=slave)
     except OSError:
         os.close(master)
         raise
@@ -79,8 +80,7 @@ def terminal(command, cwd, env):
         yield Terminal(master, process)
     finally:
         os.close(master)
-        with suppress(ProcessLookupError):
-            os.killpg(process.pid, signal.SIGKILL)
+        stop_clients()
         process.wait()
 
 
@@ -136,9 +136,8 @@ def open_mcp(ui, claude):
 
 
 def terminal_probe(executable, binary, workspace, url, env, model, events, ttl):
-    config = workspace / "config"
-    config.mkdir()
-    env = {**local_env(env), "TERM": "xterm-256color"}
+    config = shared_dir(workspace / "config")
+    env = {**env, "TERM": "xterm-256color"}
     # These native interactive clients alter their terminal startup in CI mode.
     env.pop("CI", None)
     env.pop("GITHUB_ACTIONS", None)
@@ -162,8 +161,7 @@ def terminal_probe(executable, binary, workspace, url, env, model, events, ttl):
         env.update(CODEBUDDY_CONFIG_DIR=str(config), OPENAI_API_KEY=KEY,
                    CODEBUDDY_API_KEY=KEY, CODEBUDDY_BASE_URL=model.url.removesuffix("/v1"))
         (config / "settings.json").write_text(json.dumps({"trustedDirectories": [str(workspace)]}))
-        model_dir = workspace / ".codebuddy"
-        model_dir.mkdir()
+        model_dir = shared_dir(workspace / ".codebuddy")
         (model_dir / "models.json").write_text(json.dumps({"models": [{"id": MODEL, "name": "Local CI",
             "vendor": "OpenAI", "apiKey": "${OPENAI_API_KEY}", "url": model.url + "/chat/completions",
             "maxInputTokens": 16384, "maxOutputTokens": 256, "supportsToolCall": True}], "availableModels": [MODEL]}))
@@ -175,12 +173,13 @@ def terminal_probe(executable, binary, workspace, url, env, model, events, ttl):
         # https://www.codebuddy.ai/docs/cli/tool-defer-overlay
         command.extend(["--tools", f"WaitForMcpServers,NoDefer({REMEMBER})"])
     try:
-        probe = subprocess.run([*command, "-p", "Acknowledge the local CI model."], env=env, cwd=workspace,
+        probe = subprocess.run(client_command([*command, "-p", "Acknowledge the local CI model."], env),
+                               env=env, cwd=workspace,
                                capture_output=True, timeout=30)
         if probe.returncode or not model.turns:
             return "FAIL", "native CLI did not complete a turn with the configured local model"
-        added = subprocess.run([executable, "mcp", "add", "--scope", "local", "--transport", "http", SERVER, url],
-                               env=env, cwd=workspace, capture_output=True, timeout=25)
+        add = [executable, "mcp", "add", "--scope", "local", "--transport", "http", SERVER, url]
+        added = subprocess.run(client_command(add, env), env=env, cwd=workspace, capture_output=True, timeout=25)
         if added.returncode:
             return "FAIL", f"native mcp add exited {added.returncode}"
         with terminal(command, workspace, env) as ui:
@@ -212,7 +211,8 @@ def terminal_probe(executable, binary, workspace, url, env, model, events, ttl):
         for attempt in (1, 2):
             select_tool(model, "remember")
             for _ in range(2):
-                result = subprocess.run([*command, "-p", PROMPT], env=env, cwd=workspace, capture_output=True, timeout=50)
+                result = subprocess.run(client_command([*command, "-p", PROMPT], env), env=env,
+                                        cwd=workspace, capture_output=True, timeout=50)
                 if result.returncode or model.emitted:
                     break
             if result.returncode or events.count(("tools/call", True)) < attempt:
@@ -221,4 +221,5 @@ def terminal_probe(executable, binary, workspace, url, env, model, events, ttl):
                 time.sleep(ttl + 1)
         return "PASS", "local model and native MCP OAuth menu"
     except (OSError, subprocess.TimeoutExpired):
+        stop_clients()
         return "FAIL", "native terminal or model command did not complete"
