@@ -5959,6 +5959,7 @@ executed by:
 ### `control.audit_events`
 read by:
 - (no process): `adapters::tests::evidence_sources_dedupe`
+- (no process): `adapters::tests::forget_confirm`
 - (no process): `adapters::tests::governance_quota`
 - (no process): `adapters::tests::note_put`
 - (no process): `adapters::tests::operation_receipts`
@@ -15010,6 +15011,7 @@ modules naming it:
 - `adapters::billing_processor_repo`
 - `adapters::billing_repo`
 - `adapters::byok`
+- `adapters::confirm_token_repo`
 - `adapters::consolidate_repo`
 - `adapters::consolidation_reasoner`
 - `adapters::context_repo`
@@ -15200,6 +15202,7 @@ modules naming it:
 - `adapters::billing_processor_repo`
 - `adapters::billing_repo`
 - `adapters::byok`
+- `adapters::confirm_token_repo`
 - `adapters::consolidate_repo`
 - `adapters::consolidation_reasoner`
 - `adapters::context_repo`
@@ -16394,6 +16397,7 @@ modules naming it:
 - `application::billing`
 - `application::billing_process`
 - `application::cimd`
+- `application::confirm`
 - `application::consolidate`
 - `application::consolidation_execution`
 - `application::continuity`
@@ -16485,6 +16489,7 @@ modules naming it:
 - `application::billing`
 - `application::billing_process`
 - `application::cimd`
+- `application::confirm`
 - `application::coordination`
 - `application::distill`
 - `application::distill_execution`

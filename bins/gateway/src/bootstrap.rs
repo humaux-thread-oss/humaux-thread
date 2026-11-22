@@ -57,7 +57,7 @@
 //!   HUMAUX_GATEWAY_RETRIEVAL_RPC_PERMIT_TTL_SECONDS, HUMAUX_GATEWAY_RETRIEVAL_RPC_SERVER_UID,
 //!   HUMAUX_GATEWAY_RETRIEVAL_RPC_SOCKET_PATH, HUMAUX_GATEWAY_TASK_LEASE_TTL_SECONDS,
 //!   HUMAUX_GATEWAY_TOKEN_HMAC_KEY, HUMAUX_GATEWAY_TOKEN_HMAC_KEY_PREVIOUS, HUMAUX_GATEWAY_TRUSTED_PROXY_CIDRS,
-//!   HUMAUX_GATEWAY_UNDO_WINDOW_SECONDS, HUMAUX_GATEWAY_UNKNOWN]; modules=[adapters::affect_repo, adapters::attribution_repo, adapters::audited_read_quota, adapters::billing_repo, adapters::confirm_token_repo, adapters::context_repo, adapters::continuity_read, adapters::credential_repo, adapters::distill_repo, adapters::email, adapters::entitlement_repo, adapters::forget_repo, adapters::grep_repo, adapters::independent_audit, adapters::login_repo, adapters::memory_governance_repo, adapters::memory_repo, adapters::oauth_repo, adapters::operation_receipt, adapters::postgres, adapters::projection_worker, adapters::quota_repo, adapters::remember, adapters::retrieve, adapters::subject_repo, application::affect, application::auth, application::billing, application::cimd, application::continuity, application::distill, application::forget, application::independent_audit, application::lifecycle_execution, application::login, application::oauth, application::oauth_exchange, application::read_quota, application::recall_read, application::remember, application::retrieval_embedding_port, application::session, cache::bounded, contracts::config_registry, contracts::retrieval_config, domain::audit, domain::billing, domain::context, domain::dataclass, domain::error, domain::identity, domain::ids, gateway::admission, gateway::auth, gateway::auth_pages, gateway::billing_webhook, gateway::cached_embedding, gateway::context, gateway::guard, gateway::limiter, gateway::mcp_application, gateway::oauth_http, gateway::recall, gateway::remember, gateway::rerank_client, gateway::retrieval_embedding_client, gateway::route_cache, gateway::status, infra-cell::permit, infra-cell::resource, infra-cell::transport, infra-egress::oauth_metadata, protocol::edge, protocol::mcp, protocol::mcp_catalog, retrieval::rerank, telemetry::cache, telemetry::metrics]
+//!   HUMAUX_GATEWAY_UNDO_WINDOW_SECONDS, HUMAUX_GATEWAY_UNKNOWN]; modules=[adapters::affect_repo, adapters::attribution_repo, adapters::audited_read_quota, adapters::billing_repo, adapters::context_repo, adapters::continuity_read, adapters::credential_repo, adapters::distill_repo, adapters::email, adapters::entitlement_repo, adapters::forget_repo, adapters::grep_repo, adapters::independent_audit, adapters::login_repo, adapters::memory_governance_repo, adapters::memory_repo, adapters::oauth_repo, adapters::operation_receipt, adapters::postgres, adapters::projection_worker, adapters::quota_repo, adapters::remember, adapters::retrieve, adapters::subject_repo, application::affect, application::auth, application::billing, application::cimd, application::confirm, application::continuity, application::distill, application::forget, application::independent_audit, application::lifecycle_execution, application::login, application::oauth, application::oauth_exchange, application::read_quota, application::recall_read, application::remember, application::retrieval_embedding_port, application::session, cache::bounded, contracts::config_registry, contracts::retrieval_config, domain::audit, domain::billing, domain::context, domain::dataclass, domain::error, domain::identity, domain::ids, gateway::admission, gateway::auth, gateway::auth_pages, gateway::billing_webhook, gateway::cached_embedding, gateway::context, gateway::guard, gateway::limiter, gateway::mcp_application, gateway::oauth_http, gateway::recall, gateway::remember, gateway::rerank_client, gateway::retrieval_embedding_client, gateway::route_cache, gateway::status, infra-cell::permit, infra-cell::resource, infra-cell::transport, infra-egress::oauth_metadata, protocol::edge, protocol::mcp, protocol::mcp_catalog, retrieval::rerank, telemetry::cache, telemetry::metrics]
 //! Called-by: [gateway::context, gateway::guard, gateway::main, gateway::mcp_application, gateway::oauth_http, gateway::memory, gateway::recall, tests]
 //! Invariants: [one process serves every (tenant, workspace) pair with no per-process stream cache or registry table; GuardSettings::tenant_network stays empty until a separate authorization approves a tenant-specific network policy]
 //! Spec: Baseline §34.0.1; §78.1; ADR-0031; ADR-0032; ADR-0054; ADR-0084 D-E; ADR-0084 U7; ADR-0125
@@ -84,13 +84,13 @@ use humaux_adapters::credential_repo::PostgresCredentialBatchTouch;
 use humaux_adapters::{
     attribution_repo::AttributionLadder,
     billing_repo::PostgresBillingWebhookInbox,
-    confirm_token_repo,
     email::RecipientAllowlist,
     postgres::{PoolSettings, RuntimeDbPool, SessionLock, commercial_write_quota},
     retrieve::{TokenKeys, install_token_keys},
 };
 use humaux_application::auth::{AuthConfig, ChallengePolicy, canonicalize_email};
 use humaux_application::billing::BillingWebhookInbox;
+use humaux_application::confirm::{ConfirmationMint as MintCommand, ConfirmationMintPort};
 use humaux_application::independent_audit::{AuditIdentity, IndependentAuditStore};
 use humaux_application::read_quota::{QuotaPolicyFacts, ReadQuotaStore, ReservationLease};
 use humaux_application::retrieval_embedding_port::RetrievalEmbeddingPort;
@@ -2828,6 +2828,7 @@ pub fn build_gateway_guard(
     settings: GuardSettings,
 ) -> Result<GatewayGuard, ErrorCode> {
     let persistence = Arc::new(GuardPersistence(Arc::clone(&pool)));
+    let confirmation: Arc<dyn ConfirmationMintPort> = pool;
     GatewayGuard::new(
         settings,
         GuardPorts {
@@ -2835,21 +2836,20 @@ pub fn build_gateway_guard(
             quota: persistence.clone(),
             audit: persistence,
             confirmation_minter: Box::new(move |mint: ConfirmationMint<'_>| {
-                let pool = Arc::clone(&pool);
+                let confirmation = Arc::clone(&confirmation);
                 Box::pin(async move {
-                    confirm_token_repo::mint_with_audit(
-                        &pool,
-                        mint.authorization,
-                        mint.op,
-                        mint.target_id,
-                        mint.successor_id,
-                        mint.ttl,
-                        mint.nonce_sha256,
-                        mint.request_sha256,
-                        mint.finished_audit,
-                    )
-                    .await
-                    .map(|minted| minted.expires_at)
+                    confirmation
+                        .mint_confirmation(MintCommand {
+                            authorization: mint.authorization,
+                            op: mint.op,
+                            target_id: mint.target_id,
+                            successor_id: mint.successor_id,
+                            ttl: mint.ttl,
+                            nonce_sha256: mint.nonce_sha256,
+                            request_sha256: mint.request_sha256,
+                            finished_audit: mint.finished_audit,
+                        })
+                        .await
                 })
             }),
         },

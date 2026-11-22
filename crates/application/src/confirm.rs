@@ -1,7 +1,7 @@
-//! `application::confirm` — §36/§10.1 `memory.confirm` use case, pure half (ADR-0026, Card 6).
-//! Depends-on: crates=[humaux-domain, uuid]; services=[];
-//!   env=[]; modules=[domain::authority, domain::evidence, domain::ids, domain::memory, domain::policy]
-//! Called-by: [adapters::distill_repo]
+//! `application::confirm` — §33.10 mint port and §36/§10.1 confirmation authority policy.
+//! Depends-on: crates=[async-trait, humaux-domain, time, uuid]; services=[];
+//!   env=[]; modules=[domain::audit::write_view, domain::authority, domain::confirm, domain::error, domain::evidence, domain::identity, domain::ids, domain::memory, domain::policy]
+//! Called-by: [adapters::confirm_token_repo, adapters::distill_repo, gateway::bootstrap, tests]
 //! Invariants: []
 //! Spec: §36; §10.1; ADR-0026
 //!
@@ -16,13 +16,43 @@
 //! basis (the candidate's originally-requested class, now justified by the user's confirmation),
 //! never inherited from the rejected candidate and never the source origin's lower ceiling.
 
+use std::time::Duration;
+
+use async_trait::async_trait;
 use humaux_domain::{
+    audit::write_view::AuditWriteSource,
     authority::{AuthorityClass, AuthorityPolicy, CandidateRejection, NonEmptyVec},
+    confirm::DestructiveOp,
+    error::ErrorCode,
     evidence::EvidenceOriginClass,
+    identity::AuthorizationScope,
     ids::Scope,
     memory::MemoryType,
     policy::OriginBoundAuthorityPolicy,
 };
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+/// ADR-0018 / ADR-0067: bind the nonce digest to the routed scope, target, and optional intent.
+pub struct ConfirmationMint<'a> {
+    pub authorization: &'a AuthorizationScope,
+    pub op: DestructiveOp,
+    pub target_id: Uuid,
+    pub successor_id: Option<Uuid>,
+    pub ttl: Duration,
+    pub nonce_sha256: [u8; 32],
+    pub request_sha256: Option<[u8; 32]>,
+    pub finished_audit: &'a (dyn AuditWriteSource + Sync),
+}
+
+#[async_trait]
+pub trait ConfirmationMintPort: Send + Sync {
+    /// §33.10: persist the confirmation token and finished audit in one commit.
+    async fn mint_confirmation(
+        &self,
+        mint: ConfirmationMint<'_>,
+    ) -> Result<OffsetDateTime, ErrorCode>;
+}
 
 /// Runs the §10.1 policy for the confirmed memory on a single `UserConfirmed` basis, returning
 /// the authorized class for the candidate's originally-requested class. Routed through the real

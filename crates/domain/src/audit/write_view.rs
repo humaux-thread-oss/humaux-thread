@@ -1,6 +1,6 @@
 //! `domain::audit::write_view` — Identity Access inputs for §77 audit persistence.
 //! Depends-on: crates=[]; services=[]; env=[]; modules=[domain::audit_types, domain::ids]
-//! Called-by: [adapters::confirm_token_repo, adapters::memory_governance_repo, adapters::request_guard_repo, application::auth, domain::audit]
+//! Called-by: [adapters::confirm_token_repo, adapters::memory_governance_repo, adapters::request_guard_repo, application::auth, application::confirm, domain::audit]
 //! Invariants: [only the audit owner can populate nonempty metadata]
 //! Spec: Baseline §77
 

@@ -1,6 +1,6 @@
 //! `adapters::confirm_token_repo` — `control.confirm_tokens` (migration 0148, ADR-0018).
-//! Depends-on: crates=[humaux-domain, sqlx, uuid]; services=[PostgreSQL(any) w=[control.confirm_tokens] x=[control.sweep_confirm_tokens, control.assert_write_scope]]; env=[]; modules=[adapters::postgres, adapters::request_guard_repo, domain::audit, domain::audit::write_view, domain::confirm, domain::error, domain::identity, domain::ids]
-//! Called-by: [adapters::affect_repo, adapters::candidate_repo, adapters::context_repo, adapters::continuity_authorization, adapters::dedup_repo, adapters::distill_repo, adapters::forget_repo, adapters::memory_governance_repo, adapters::operation_receipt, adapters::subject_repo, gateway::bootstrap, maintenance::serve, tests]
+//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, sqlx, uuid]; services=[PostgreSQL(any) w=[control.confirm_tokens] x=[control.sweep_confirm_tokens, control.assert_write_scope]]; env=[]; modules=[adapters::postgres, adapters::request_guard_repo, application::confirm, domain::audit, domain::audit::write_view, domain::confirm, domain::error, domain::identity, domain::ids]
+//! Called-by: [adapters::affect_repo, adapters::candidate_repo, adapters::context_repo, adapters::continuity_authorization, adapters::dedup_repo, adapters::distill_repo, adapters::forget_repo, adapters::memory_governance_repo, adapters::operation_receipt, adapters::subject_repo, maintenance::serve, tests]
 //! Invariants: [tokens store only sha256(nonce) and are consumed by one UPDATE inside the caller's transaction;
 //!   replayed, expired or mis-bound tokens — including one minted for another workspace — are one indistinguishable
 //!   Conflict, never a silent success; every write transaction rechecks its principal and its one workspace
@@ -24,6 +24,7 @@
 
 use std::time::Duration;
 
+use humaux_application::confirm::{ConfirmationMint, ConfirmationMintPort};
 use humaux_domain::{
     audit::{
         McpAuditAction,
@@ -187,7 +188,7 @@ pub async fn mint_with_audit(
     ttl: Duration,
     nonce_sha256: [u8; 32],
     request_sha256: Option<[u8; 32]>,
-    finished_audit: &(impl AuditWriteSource + Sync),
+    finished_audit: &(impl AuditWriteSource + Sync + ?Sized),
 ) -> Result<MintedConfirmation, ErrorCode> {
     let finished_audit = finished_audit.audit_write_event();
     let (user_id, ttl_seconds) =
@@ -222,6 +223,28 @@ pub async fn mint_with_audit(
     .await?;
     txn.commit().await.map_err(db_error)?;
     Ok(MintedConfirmation { expires_at })
+}
+
+#[async_trait::async_trait]
+impl ConfirmationMintPort for RuntimeDbPool {
+    async fn mint_confirmation(
+        &self,
+        mint: ConfirmationMint<'_>,
+    ) -> Result<OffsetDateTime, ErrorCode> {
+        mint_with_audit(
+            self,
+            mint.authorization,
+            mint.op,
+            mint.target_id,
+            mint.successor_id,
+            mint.ttl,
+            mint.nonce_sha256,
+            mint.request_sha256,
+            mint.finished_audit,
+        )
+        .await
+        .map(|minted| minted.expires_at)
+    }
 }
 
 /// §33.10 rule 9 / ADR-0062 D-G: the retention sweep — the ONLY caller-side door to

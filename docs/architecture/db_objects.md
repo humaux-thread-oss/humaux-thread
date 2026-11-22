@@ -548,6 +548,7 @@ foreign keys (outgoing):
 
 read by:
 - (no process): `adapters::tests::evidence_sources_dedupe`
+- (no process): `adapters::tests::forget_confirm`
 - (no process): `adapters::tests::governance_quota`
 - (no process): `adapters::tests::note_put`
 - (no process): `adapters::tests::operation_receipts`
