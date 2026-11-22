@@ -1,6 +1,6 @@
 //! `application::private_reasoning` — Sealed private reasoning execution contract shared by contribution and curation.
 //! Depends-on: crates=[async-trait, hex, humaux-domain, sha2, uuid]; services=[]; env=[]; modules=[domain::reasoning_types]
-//! Called-by: [adapters::reasoning_route_admission, adapters::structured_reasoning, private-worker::bootstrap]
+//! Called-by: [adapters::reasoning_route_admission, adapters::structured_reasoning, private-worker::bootstrap, private-worker::route_providers]
 //! Invariants: [sealed requests contain identifiers and hashes; errors and output bytes are redacted]
 //! Spec: §11.8; ADR-0130 step 5
 
@@ -24,6 +24,19 @@ pub trait RouteHealthObserver: Sync {
         credential_rejected: bool,
         valid_for_seconds: i64,
     ) -> impl std::future::Future<Output = Result<(Option<i64>, Option<i64>), Self::Error>> + Send;
+}
+
+/// Credential reference, processor ID and external account reference hash (ADR-0060 D-J).
+pub type CredentialAccountIdentity = (Uuid, String, Vec<u8>);
+
+/// Read the vendor identities behind the private worker's configured refs across tenants.
+pub trait CredentialAccountReader: Sync {
+    type Error: std::fmt::Display;
+
+    fn credential_accounts(
+        &self,
+        refs: &[Uuid],
+    ) -> impl std::future::Future<Output = Result<Vec<CredentialAccountIdentity>, Self::Error>> + Send;
 }
 
 /// Contribution-only attempt authority carried inside the otherwise general sealed request.

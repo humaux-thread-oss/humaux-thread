@@ -4,7 +4,7 @@
 //!   control.reasoning_profile_capabilities, control.reasoning_profile_request_extras,
 //!   control.reasoning_route_health_state, control.resolve_user_reasoning_admission]];
 //!   env=[]; modules=[adapters::byok, adapters::postgres, adapters::structured_reasoning, application::consolidate, application::private_reasoning, application::reasoning_route_admin, domain::egress]
-//! Called-by: [adapters::consolidation_reasoner, adapters::contribution_execution_repo, adapters::distill_reasoner, adapters::model_call_ledger, adapters::reasoning_route_onboarding, private-worker::route_providers, tests]
+//! Called-by: [adapters::consolidation_reasoner, adapters::contribution_execution_repo, adapters::distill_reasoner, adapters::model_call_ledger, adapters::reasoning_route_onboarding, tests]
 //! Invariants: [the private worker never reads route/health/credential tables directly; it calls the frozen SECURITY
 //!   DEFINER resolver with one binding and gets one typed locator or none; a malformed locator is InvalidLocator;
 //!   the locator's capabilities and request extras are the admitted Profile@version's own, read in the same
@@ -21,7 +21,9 @@ use humaux_application::consolidate::{
     PrivateReasoningDomainId, PrivateReasoningPurpose, ReasoningRouteBindingId,
     ReasoningRouteBindingVersion,
 };
-use humaux_application::private_reasoning::RouteHealthObserver;
+use humaux_application::private_reasoning::{
+    CredentialAccountIdentity, CredentialAccountReader, RouteHealthObserver,
+};
 use humaux_domain::egress::ProcessorId;
 
 use crate::byok::ReasoningCapability;
@@ -295,17 +297,18 @@ impl RouteHealthObserver for PrivateWorkerDbPool {
     }
 }
 
-/// ADR-0060 D-J: the vendor identity `(credential_ref, processor_id, external_account_ref_hash)`
-/// behind each of `refs` that is bound to an account, across tenants (no tenant column). The
-/// private worker's boot check that one secret serves one vendor account reads it once.
-pub async fn credential_accounts(
-    pool: &PrivateWorkerDbPool,
-    refs: &[Uuid],
-) -> Result<Vec<(Uuid, String, Vec<u8>)>, ReasoningAdmissionError> {
-    // dep: PostgreSQL(any) — control.reasoning_credential_accounts (0206, D-J)
-    sqlx::query_as("SELECT * FROM control.reasoning_credential_accounts($1)")
-        .bind(refs)
-        .fetch_all(pool.pool())
-        .await
-        .map_err(|_| ReasoningAdmissionError::Database)
+impl CredentialAccountReader for PrivateWorkerDbPool {
+    type Error = ReasoningAdmissionError;
+
+    async fn credential_accounts(
+        &self,
+        refs: &[Uuid],
+    ) -> Result<Vec<CredentialAccountIdentity>, Self::Error> {
+        // dep: PostgreSQL(any) — control.reasoning_credential_accounts (0206, D-J)
+        sqlx::query_as("SELECT * FROM control.reasoning_credential_accounts($1)")
+            .bind(refs)
+            .fetch_all(self.pool())
+            .await
+            .map_err(|_| ReasoningAdmissionError::Database)
+    }
 }
