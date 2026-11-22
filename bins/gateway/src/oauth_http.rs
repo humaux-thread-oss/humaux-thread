@@ -759,16 +759,17 @@ async fn allow_consent(
     authorization: &Authorization,
 ) -> Response {
     let request = &authorization.request;
-    match crate::bootstrap::issue_oauth_chooser_code(
-        state.pool.as_ref(),
-        session,
-        &state.config.session_policy,
-        target,
-        request,
-        &state.config.policy(),
-        authorization.cimd.as_deref(),
-    )
-    .await
+    match state
+        .chooser
+        .issue_code(
+            session,
+            &state.config.session_policy,
+            target,
+            request,
+            &state.config.policy(),
+            authorization.cimd.as_deref(),
+        )
+        .await
     {
         Ok(code) => callback(
             state,

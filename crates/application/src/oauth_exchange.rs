@@ -1,13 +1,14 @@
 //! `application::oauth_exchange` — M02 token exchange use cases and transactional credential store port.
-//! Depends-on: crates=[async-trait, hex, humaux-domain, rand, serde_json, sha2, time, uuid]; services=[]; env=[]; modules=[application::oauth, application::session, domain::error, domain::identity, domain::ids]
+//! Depends-on: crates=[async-trait, hex, humaux-domain, rand, serde_json, sha2, time, uuid]; services=[]; env=[]; modules=[application::cimd, application::oauth, application::session, domain::error, domain::identity, domain::ids]
 //! Called-by: [adapters::entitlement_repo, adapters::oauth_repo, application::api_key, application::auth, application::bearer, gateway::bootstrap, gateway::oauth_http, tests]
 //! Invariants: [precheck before consume; spent codes and revoking refusals commit; refresh checks the live policy and groups of its exact grant before committing]
 //! Spec: ADR-0130; ADR-0137; §73.5; §78.1; M02 D3/D4.
 
+use crate::cimd::CimdClient;
 use crate::oauth::{
-    self, AccessTerms, AllowedSubset, CodeExchangeRequest, CodeTerms, ConsumedCodeView, GrantView,
-    OAuthPolicy, OAuthReason, OAuthRefusal, RefreshDecision, RefreshRequest, RevokeCause,
-    RotationFact, ValidatedClientId,
+    self, AccessTerms, AllowedSubset, CodeExchangeRequest, CodeTerms, ConsentTarget,
+    ConsumedCodeView, GrantView, OAuthPolicy, OAuthReason, OAuthRefusal, RefreshDecision,
+    RefreshRequest, RevokeCause, RotationFact, ValidatedAuthorize, ValidatedClientId,
 };
 use crate::session::{SessionPolicy, VerifiedSession};
 use humaux_domain::{
@@ -376,22 +377,51 @@ pub trait ChooserEntitlementStore: Send + Sync {
     ) -> Result<BoundedSet<TenantId>, ErrorCode>;
 }
 
-/// List the exact tenant and workspace targets that a signed-in user may select.
+/// ADR-0137: The locks protecting the selected target must survive until the code commits.
+#[async_trait::async_trait]
+pub trait ChooserConsentStore: Send + Sync {
+    async fn issue_chooser_code(
+        &self,
+        session: VerifiedSession,
+        session_policy: &SessionPolicy,
+        target: ConsentTarget,
+        validated: &ValidatedAuthorize,
+        policy: &OAuthPolicy<'_>,
+        cimd: Option<&CimdClient>,
+    ) -> Result<String, ErrorCode>;
+}
+
 pub struct OAuthChooser {
     identity: Arc<dyn ChooserIdentityStore>,
     entitlement: Arc<dyn ChooserEntitlementStore>,
+    consent: Arc<dyn ChooserConsentStore>,
 }
 
 impl OAuthChooser {
-    /// Assemble the two read ports that serve the authorization page.
     pub fn new(
         identity: Arc<dyn ChooserIdentityStore>,
         entitlement: Arc<dyn ChooserEntitlementStore>,
+        consent: Arc<dyn ChooserConsentStore>,
     ) -> Self {
         Self {
             identity,
             entitlement,
+            consent,
         }
+    }
+
+    pub async fn issue_code(
+        &self,
+        session: VerifiedSession,
+        session_policy: &SessionPolicy,
+        target: ConsentTarget,
+        validated: &ValidatedAuthorize,
+        policy: &OAuthPolicy<'_>,
+        cimd: Option<&CimdClient>,
+    ) -> Result<String, ErrorCode> {
+        self.consent
+            .issue_chooser_code(session, session_policy, target, validated, policy, cimd)
+            .await
     }
 
     /// Check commercial admission after the identity transaction has committed.

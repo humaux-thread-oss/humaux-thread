@@ -2713,68 +2713,8 @@ pub(crate) async fn register_dynamic_oauth_client(
     }
 }
 
-/// Wire the chooser read ports to the gateway pool.
 pub fn oauth_chooser(pool: Arc<RuntimeDbPool>) -> humaux_application::oauth_exchange::OAuthChooser {
-    humaux_application::oauth_exchange::OAuthChooser::new(pool.clone(), pool)
-}
-
-/// Issue for the exact target verified by the caller, under the current commercial admission predicate.
-pub async fn issue_oauth_chooser_code(
-    pool: &RuntimeDbPool,
-    session: humaux_application::session::VerifiedSession,
-    session_policy: &humaux_application::session::SessionPolicy,
-    target: humaux_application::oauth::ConsentTarget,
-    validated: &humaux_application::oauth::ValidatedAuthorize,
-    policy: &humaux_application::oauth::OAuthPolicy<'_>,
-    cimd: Option<&humaux_application::cimd::CimdClient>,
-) -> Result<String, ErrorCode> {
-    use humaux_application::{
-        oauth::{ConsentSubject, issue_code},
-        oauth_exchange::{ClientKind, persist_consent_code},
-        read_quota::{QuotaPolicyFacts, projected_bmo_policy},
-    };
-
-    let mut txn = humaux_adapters::oauth_repo::begin_chooser_consent(
-        pool,
-        session,
-        session_policy,
-        target,
-        validated.validated_client_id(),
-        |facts| {
-            projected_bmo_policy(&QuotaPolicyFacts {
-                effective: facts.effective,
-                computed_at: facts.computed_at,
-                observed_at: facts.observed_at,
-            })
-            .map(drop)
-        },
-    )
-    .await?;
-    if let Some(client) = cimd
-        && !txn
-            .register_client(
-                client.client_id(),
-                ClientKind::Cimd,
-                client.redirect_uris(),
-                &serde_json::json!({ "issuer": client.issuer() }),
-                Some(client.fetched_at()),
-            )
-            .await?
-    {
-        return Err(ErrorCode::Forbidden);
-    }
-    let terms = issue_code(
-        validated,
-        &ConsentSubject {
-            user_id: session.user_id,
-            tenant_id: target.0,
-            workspace_id: target.1,
-        },
-        policy,
-    )?;
-    persist_consent_code(Box::new(txn), &terms)
-        .await?
-        .ok_or(ErrorCode::Forbidden)
+    humaux_application::oauth_exchange::OAuthChooser::new(pool.clone(), pool.clone(), pool)
 }
 
 /// §83: wire the gateway guard to the request-persistence implementations.

@@ -7,7 +7,7 @@
 use std::{sync::Arc, time::Duration};
 
 use humaux_adapters::{
-    oauth_repo::{self, ClientKind, GrantIssue, McpChooserChange, SecretHash},
+    oauth_repo::{self, GrantIssue, McpChooserChange, SecretHash},
     postgres::{RuntimeDbPool, load_pool_settings},
     session_repo,
 };
@@ -21,7 +21,7 @@ use humaux_application::{
         OAuthPolicy, OAuthReason, RefreshRequest, ValidatedAuthorize, access_token_payload,
         authorize_request,
     },
-    oauth_exchange::{TokenExchange, exchange_code, refresh_token},
+    oauth_exchange::{ClientKind, TokenExchange, exchange_code, refresh_token},
     session::{SessionPolicy, VerifiedSession},
     signed_token::TokenKeys,
 };
@@ -30,7 +30,7 @@ use humaux_domain::{
     identity::{AuthorizationScope, BoundedSet, McpPolicyEffect, PrincipalId},
     ids::{TenantId, UserId, WorkspaceId},
 };
-use humaux_gateway::bootstrap::{issue_oauth_chooser_code, oauth_chooser};
+use humaux_gateway::bootstrap::oauth_chooser;
 use humaux_testkit::{DbFixtureSkipReason, DbIntegrationFixture, run_db_fixture};
 use postgres::{Client, NoTls};
 use serde_json::json;
@@ -215,16 +215,15 @@ impl Harness {
     }
 
     fn issue(&self, target: ConsentTarget) -> Result<String, ErrorCode> {
-        self.issue_with_pool(&self.pool, target)
+        self.issue_with_pool(Arc::clone(&self.pool), target)
     }
 
     fn issue_with_pool(
         &self,
-        pool: &RuntimeDbPool,
+        pool: Arc<RuntimeDbPool>,
         target: ConsentTarget,
     ) -> Result<String, ErrorCode> {
-        self.rt.block_on(issue_oauth_chooser_code(
-            pool,
+        self.rt.block_on(oauth_chooser(pool).issue_code(
             self.session,
             &self.session_policy,
             target,
@@ -664,9 +663,9 @@ fn chooser_serializes_first_deny_with_code_issuance() {
         let mut admin = Client::connect(&h.gateway_dsn, NoTls).unwrap();
         let mut writer = admin.transaction().unwrap();
         h.write_first_deny(&mut writer);
-        let timed = h.timed_pool();
+        let timed = Arc::new(h.timed_pool());
         assert_eq!(
-            h.issue_with_pool(&timed, target).err(),
+            h.issue_with_pool(timed, target).err(),
             Some(ErrorCode::DependencyUnavailable),
             "uncommitted first deny must block issuance"
         );
