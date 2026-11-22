@@ -1,7 +1,7 @@
 //! `maintenance::bootstrap` — Wires maintenance operator adapters from process configuration (ADR-0130 D2).
 //! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, serde_json, tokio, uuid]; services=[]; env=[HUMAUX_MAINTENANCE_EMBEDDING_DIMENSION, HUMAUX_MAINTENANCE_PRIVATE_MEMORY_COLLECTION, HUMAUX_MAINTENANCE_QDRANT_CIDR,
-//!   HUMAUX_MAINTENANCE_QDRANT_HOST, HUMAUX_MAINTENANCE_QDRANT_PORT]; modules=[adapters::affect_repo, adapters::maintenance_repo, adapters::membership_repo, adapters::postgres, adapters::projection_worker, adapters::provisioning, adapters::qdrant, adapters::reasoning_route_onboarding, adapters::rebuild, adapters::retrieval_provisioning,
-//!   adapters::stream_repo, application::knowledge_backup::drill_projection, application::operator_provisioning, application::partition_retention, application::reasoning_route_admin, application::scheduler,
+//!   HUMAUX_MAINTENANCE_QDRANT_HOST, HUMAUX_MAINTENANCE_QDRANT_PORT]; modules=[adapters::affect_repo, adapters::maintenance_repo, adapters::postgres, adapters::projection_worker, adapters::provisioning, adapters::qdrant, adapters::reasoning_route_onboarding, adapters::rebuild, adapters::retrieval_provisioning,
+//!   adapters::stream_repo, application::knowledge_backup::drill_projection, application::membership_admin, application::operator_provisioning, application::partition_retention, application::reasoning_route_admin, application::scheduler,
 //!   domain::egress, maintenance::main]
 //! Called-by: [maintenance::drill, maintenance::main, maintenance::rebuild_cli, maintenance::retention, maintenance::serve]
 //! Invariants: [binds the owner guard to the caller transaction; the application ports drive all operations]
@@ -10,7 +10,6 @@
 use humaux_adapters::maintenance_repo::{
     self, MaintenanceError, MaintenanceGuardPort, MaintenanceServe, PartitionRetention, Txn,
 };
-use humaux_adapters::membership_repo::AdminAction;
 use humaux_adapters::postgres::{MaintenanceDbPool, RetentionExecutor, RetrievalWorkerDbPool};
 use humaux_adapters::projection_worker::{PassConfig, SharedProjectionDeps};
 use humaux_adapters::provisioning::{self, ProvisioningError};
@@ -22,6 +21,7 @@ use humaux_adapters::rebuild::{
 use humaux_adapters::retrieval_provisioning::{self, QdrantFace, WorkspaceActivationAdapter};
 use humaux_adapters::stream_repo::{Backoff, ClaimFamily};
 use humaux_application::knowledge_backup::drill_projection::DrillProjectionPort;
+use humaux_application::membership_admin::AdminAction;
 use humaux_application::operator_provisioning::{
     CollectionProvisioningPort, WorkspaceActivationPort,
 };
