@@ -2,8 +2,8 @@
 //!   onto `private.memory_affects` ([`annotate`]) and the ONE set-based read ([`AFFECTS_FOR_MEMORIES_SQL`] /
 //!   [`affects_for_memories_in_txn`]) every reader shares — the PG hydrate re-check (`read_materialize`), the
 //!   projection worker's payload build, and `memory.get` / `memory.enumerate` / the recall rerank.
-//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, humaux-projection, serde_json, sqlx, time]; services=[PostgreSQL(any) r=[private.memory_evidence, private.memory_records] w=[private.evidence_affects, private.memory_affects]]; env=[]; modules=[adapters::confirm_token_repo, adapters::memory_governance_repo, adapters::postgres, adapters::read_materialize, adapters::remember, adapters::stream_repo, adapters::subject_repo, application::affect, application::lifecycle_execution, domain::affect, domain::affect_read, domain::authority, domain::error, domain::identity, domain::ids, domain::subject, projection::stream]
-//! Called-by: [adapters::distill_reasoner, adapters::distill_repo, adapters::memory_governance_repo, adapters::remember, gateway::bootstrap, gateway::mcp_application, maintenance::bootstrap, maintenance::rebuild_cli, retrieval-worker::main, tests]
+//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, humaux-projection, sqlx, time]; services=[PostgreSQL(any) r=[private.memory_evidence, private.memory_records] w=[private.evidence_affects, private.memory_affects]]; env=[]; modules=[adapters::confirm_token_repo, adapters::memory_governance_repo, adapters::postgres, adapters::read_materialize, adapters::remember, adapters::stream_repo, adapters::subject_repo, application::affect, application::lifecycle_execution, domain::affect, domain::affect_read, domain::authority, domain::error, domain::identity, domain::ids, domain::subject, projection::stream]
+//! Called-by: [adapters::distill_repo, adapters::memory_governance_repo, adapters::remember, gateway::bootstrap, maintenance::bootstrap, maintenance::rebuild_cli, retrieval-worker::main, tests]
 //! Invariants: [affect rows are INSERT-only through the one row issuer insert_rows (declared rows via insert_in_txn,
 //!   inferred DISTILL rows via insert_inferred_in_txn) and never decayed on write; the one read lets an EXPLICIT row
 //!   shadow every DISTILL row of its memory; everything runs under
@@ -31,19 +31,17 @@ use std::pin::Pin;
 
 use humaux_domain::affect::{
     AffectAnnotation, AffectFilter, AffectKind, AffectOrigin, AffectTargetScope,
-    AffectTargetScopeKind, BasisPointRange, BasisPoints, EmotionLabel,
-    INFERRED_CONFIDENCE_CEILING_BP, MoodHalfLife, MoodPoint,
+    AffectTargetScopeKind, BasisPoints, EmotionLabel, INFERRED_CONFIDENCE_CEILING_BP, MoodHalfLife,
 };
 use humaux_domain::affect_read::AffectIndexRow;
 use humaux_domain::authority::MemoryId;
 use humaux_domain::error::ErrorCode;
 use humaux_domain::identity::AuthorizationScope;
-use humaux_domain::subject::{SubjectDeclaration, SubjectId, SubjectKey, SubjectKeyKind};
+use humaux_domain::subject::{SubjectDeclaration, SubjectId};
 use humaux_projection::stream::StreamKey;
-use serde_json::Value;
 use sqlx::Row;
 use sqlx::types::Uuid;
-use sqlx::types::time::OffsetDateTime;
+use time::OffsetDateTime;
 
 use crate::confirm_token_repo;
 use crate::postgres::RuntimeDbPool;
@@ -533,295 +531,5 @@ impl humaux_application::affect::AffectStore for PostgresAffectStore<'_> {
             stream.projection_version.clone(),
         );
         annotate(self.pool, auth, &stream, memory_id, inputs, mood_half_life).await
-    }
-}
-
-// ---------------------------------------------------------------------------------------------
-// Wire-side parsing, shared by memory.annotate_affect / memory.correct / recall.search so every
-// op parses one way (subject_repo::parse_declaration's discipline).
-// ---------------------------------------------------------------------------------------------
-
-fn bp_field(
-    value: &Value,
-    field: &str,
-    ctor: fn(i16) -> Result<BasisPoints, ErrorCode>,
-) -> Result<Option<BasisPoints>, ErrorCode> {
-    value
-        .get(field)
-        .filter(|v| !v.is_null())
-        .map(|v| {
-            v.as_i64()
-                .and_then(|n| i16::try_from(n).ok())
-                .ok_or(ErrorCode::InvalidInput)
-                .and_then(ctor)
-        })
-        .transpose()
-}
-
-fn uuid_field(value: &Value, field: &str) -> Result<Option<Uuid>, ErrorCode> {
-    value
-        .get(field)
-        .filter(|v| !v.is_null())
-        .map(|v| {
-            v.as_str()
-                .and_then(|s| Uuid::parse_str(s).ok())
-                .ok_or(ErrorCode::InvalidInput)
-        })
-        .transpose()
-}
-
-/// `affects: [{kind,label?,valence?,arousal?,dominance?,intensity,confidence,target_subject_id?|
-/// target_subject_key?,target_scope?,observed_at?}]`. Absent ⇒ empty. Anything outside the closed
-/// sets or basis-point ranges ⇒ `INVALID_INPUT` (fail closed, never clamped).
-pub fn parse_affects(value: &Value) -> Result<Vec<AffectInput>, ErrorCode> {
-    let Some(list) = value.get("affects") else {
-        return Ok(Vec::new());
-    };
-    list.as_array()
-        .ok_or(ErrorCode::InvalidInput)?
-        .iter()
-        .map(parse_affect_input)
-        .collect()
-}
-
-fn parse_affect_input(v: &Value) -> Result<AffectInput, ErrorCode> {
-    let text = |field: &str| v.get(field).and_then(Value::as_str);
-    let kind = text("kind")
-        .and_then(AffectKind::parse)
-        .ok_or(ErrorCode::InvalidInput)?;
-    let label = match v.get("label").filter(|l| !l.is_null()) {
-        None => None,
-        Some(l) => Some(
-            l.as_str()
-                .and_then(EmotionLabel::parse)
-                .ok_or(ErrorCode::InvalidInput)?,
-        ),
-    };
-    let target_scope = match v.get("target_scope").filter(|s| !s.is_null()) {
-        None => None,
-        Some(s) => Some(AffectTargetScope {
-            kind: s
-                .get("kind")
-                .and_then(Value::as_str)
-                .and_then(AffectTargetScopeKind::parse)
-                .ok_or(ErrorCode::InvalidInput)?,
-            id: uuid_field(s, "id")?.ok_or(ErrorCode::InvalidInput)?,
-        }),
-    };
-    let target_subject_key = match v.get("target_subject_key").filter(|k| !k.is_null()) {
-        None => None,
-        Some(k) => Some(SubjectKey::new(
-            k.get("kind")
-                .and_then(Value::as_str)
-                .and_then(SubjectKeyKind::parse)
-                .ok_or(ErrorCode::InvalidInput)?,
-            k.get("value")
-                .and_then(Value::as_str)
-                .ok_or(ErrorCode::InvalidInput)?,
-        )?),
-    };
-    let observed_at = match text("observed_at") {
-        None => None,
-        Some(s) => Some(
-            OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339)
-                .map_err(|_| ErrorCode::InvalidInput)?,
-        ),
-    };
-    // ADR-0030 D-B / review P2: a MOOD whose observed_at lies in the future would never decay
-    // (elapsed saturates at zero), so a client could defeat the Emotion/Mood distinction by
-    // post-dating the observation. Reject anything later than now + a small clock-skew allowance;
-    // the DB cannot express this bound (now() is not immutable), so the write path is the guard.
-    if let Some(at) = observed_at {
-        let skew = time::Duration::minutes(5);
-        if at > time::OffsetDateTime::now_utc() + skew {
-            return Err(ErrorCode::InvalidInput);
-        }
-    }
-    Ok(AffectInput {
-        annotation: AffectAnnotation {
-            kind,
-            label,
-            valence: bp_field(v, "valence", BasisPoints::signed)?,
-            arousal: bp_field(v, "arousal", BasisPoints::signed)?,
-            dominance: bp_field(v, "dominance", BasisPoints::signed)?,
-            intensity: bp_field(v, "intensity", BasisPoints::unit)?
-                .ok_or(ErrorCode::InvalidInput)?,
-            confidence: bp_field(v, "confidence", BasisPoints::unit)?
-                .ok_or(ErrorCode::InvalidInput)?,
-            target_subject: uuid_field(v, "target_subject_id")?.map(SubjectId),
-            target_scope,
-        },
-        observed_at,
-        target_subject_key,
-    })
-}
-
-fn range_field(value: &Value, field: &str) -> Result<Option<BasisPointRange>, ErrorCode> {
-    let Some(pair) = value.get(field).filter(|p| !p.is_null()) else {
-        return Ok(None);
-    };
-    let pair = pair.as_array().ok_or(ErrorCode::InvalidInput)?;
-    let [lo, hi] = pair.as_slice() else {
-        return Err(ErrorCode::InvalidInput);
-    };
-    let bp = |v: &Value| {
-        v.as_i64()
-            .and_then(|n| i16::try_from(n).ok())
-            .ok_or(ErrorCode::InvalidInput)
-            .and_then(BasisPoints::signed)
-    };
-    Ok(Some(BasisPointRange::new(bp(lo)?, bp(hi)?)?))
-}
-
-fn closed_list<T>(
-    value: &Value,
-    field: &str,
-    parse: fn(&str) -> Option<T>,
-) -> Result<Vec<T>, ErrorCode> {
-    match value.get(field).filter(|l| !l.is_null()) {
-        None => Ok(Vec::new()),
-        Some(list) => list
-            .as_array()
-            .ok_or(ErrorCode::InvalidInput)?
-            .iter()
-            .map(|x| x.as_str().and_then(parse).ok_or(ErrorCode::InvalidInput))
-            .collect(),
-    }
-}
-
-/// `recall.search.affect: {kinds?, labels_any?, valence:[lo,hi]?, arousal?, dominance?,
-/// min_effective_intensity?}` → `Some(filter)`; absent ⇒ `None`; present but empty ⇒ `None`
-/// too (no clause = no narrowing). `lo > hi` or an unknown label/kind ⇒ `INVALID_INPUT`.
-pub fn parse_filter(value: &Value) -> Result<Option<AffectFilter>, ErrorCode> {
-    let Some(a) = value.get("affect").filter(|a| !a.is_null()) else {
-        return Ok(None);
-    };
-    if !a.is_object() {
-        return Err(ErrorCode::InvalidInput);
-    }
-    let filter = AffectFilter {
-        kinds: closed_list(a, "kinds", AffectKind::parse)?,
-        labels_any: closed_list(a, "labels_any", EmotionLabel::parse)?,
-        valence: range_field(a, "valence")?,
-        arousal: range_field(a, "arousal")?,
-        dominance: range_field(a, "dominance")?,
-        min_effective_intensity: bp_field(a, "min_effective_intensity", BasisPoints::unit)?,
-    };
-    Ok((!filter.is_empty()).then_some(filter))
-}
-
-/// `recall.search.mood_congruence: {valence, arousal}` → the reader's mood point.
-pub fn parse_mood(value: &Value) -> Result<Option<MoodPoint>, ErrorCode> {
-    let Some(m) = value.get("mood_congruence").filter(|m| !m.is_null()) else {
-        return Ok(None);
-    };
-    Ok(Some(MoodPoint {
-        valence: bp_field(m, "valence", BasisPoints::signed)?.ok_or(ErrorCode::InvalidInput)?,
-        arousal: bp_field(m, "arousal", BasisPoints::signed)?.ok_or(ErrorCode::InvalidInput)?,
-    }))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn parse_affects_accepts_closed_values_and_fails_closed_on_range() {
-        let subject = Uuid::now_v7();
-        let parsed = parse_affects(&json!({"affects": [{
-            "kind": "EMOTION", "label": "FRUSTRATION", "valence": -8000, "arousal": 5000,
-            "dominance": -4000, "intensity": 9000, "confidence": 10000,
-            "target_subject_id": subject.to_string(), "observed_at": "2026-09-01T00:00:00Z",
-            "target_scope": {"kind": "TASK", "id": Uuid::now_v7().to_string()}
-        }, {
-            "kind": "MOOD", "intensity": 8200, "confidence": 7000,
-            "target_subject_key": {"kind": "CRM", "value": "CRM-1"}
-        }]}))
-        .expect("valid affects");
-        assert_eq!(parsed.len(), 2);
-        assert_eq!(parsed[0].annotation.kind, AffectKind::Emotion);
-        assert_eq!(parsed[0].annotation.label, Some(EmotionLabel::Frustration));
-        assert_eq!(
-            parsed[0].annotation.valence.map(BasisPoints::get),
-            Some(-8000)
-        );
-        assert_eq!(
-            parsed[0].annotation.target_subject,
-            Some(SubjectId(subject))
-        );
-        assert!(parsed[0].observed_at.is_some());
-        assert_eq!(parsed[1].annotation.kind, AffectKind::Mood);
-        assert_eq!(
-            parsed[1]
-                .target_subject_key
-                .as_ref()
-                .map(|k| k.value.as_str()),
-            Some("CRM-1")
-        );
-        assert!(parse_affects(&json!({})).expect("absent").is_empty());
-        // review P2: a post-dated MOOD would never decay — the write path must refuse it.
-        let future = (time::OffsetDateTime::now_utc() + time::Duration::hours(1))
-            .format(&time::format_description::well_known::Rfc3339)
-            .expect("rfc3339");
-        assert!(parse_affects(&json!({"affects": [{"kind": "MOOD", "intensity": 1, "confidence": 1, "observed_at": future}]})).is_err());
-        let recent = (time::OffsetDateTime::now_utc() - time::Duration::minutes(1))
-            .format(&time::format_description::well_known::Rfc3339)
-            .expect("rfc3339");
-        assert!(parse_affects(&json!({"affects": [{"kind": "MOOD", "intensity": 1, "confidence": 1, "observed_at": recent}]})).is_ok());
-        for bad in [
-            json!({"affects": [{"kind": "EMOTION", "intensity": 10001, "confidence": 1}]}),
-            json!({"affects": [{"kind": "EMOTION", "valence": -10001, "intensity": 1, "confidence": 1}]}),
-            json!({"affects": [{"kind": "emotion", "intensity": 1, "confidence": 1}]}),
-            json!({"affects": [{"kind": "MOOD", "label": "BOREDOM", "intensity": 1, "confidence": 1}]}),
-            json!({"affects": [{"kind": "MOOD", "confidence": 1}]}),
-            json!({"affects": [{"kind": "MOOD", "intensity": 1, "confidence": 1, "observed_at": "yesterday"}]}),
-            json!({"affects": [{"kind": "MOOD", "intensity": 1, "confidence": 1, "target_scope": {"kind": "TENANT", "id": Uuid::now_v7().to_string()}}]}),
-        ] {
-            assert_eq!(parse_affects(&bad), Err(ErrorCode::InvalidInput), "{bad}");
-        }
-    }
-
-    #[test]
-    fn parse_filter_and_mood_reject_inverted_ranges_and_unknown_labels() {
-        let f = parse_filter(&json!({"affect": {
-            "kinds": ["EMOTION"], "labels_any": ["FRUSTRATION", "ANGER"],
-            "valence": [-10000, -1], "min_effective_intensity": 5000
-        }}))
-        .expect("valid")
-        .expect("non-empty");
-        assert_eq!(f.kinds, vec![AffectKind::Emotion]);
-        assert_eq!(f.labels_any.len(), 2);
-        assert_eq!(
-            f.valence.map(|r| (r.lo.get(), r.hi.get())),
-            Some((-10000, -1))
-        );
-        assert_eq!(f.min_effective_intensity.map(BasisPoints::get), Some(5000));
-        assert_eq!(parse_filter(&json!({})), Ok(None));
-        assert_eq!(
-            parse_filter(&json!({"affect": {}})),
-            Ok(None),
-            "no clause = no narrowing"
-        );
-        assert_eq!(
-            parse_filter(&json!({"affect": {"valence": [1, -1]}})),
-            Err(ErrorCode::InvalidInput)
-        );
-        assert_eq!(
-            parse_filter(&json!({"affect": {"labels_any": ["BOREDOM"]}})),
-            Err(ErrorCode::InvalidInput)
-        );
-        assert_eq!(
-            parse_filter(&json!({"affect": {"min_effective_intensity": -1}})),
-            Err(ErrorCode::InvalidInput)
-        );
-        let mood = parse_mood(&json!({"mood_congruence": {"valence": -8000, "arousal": 5000}}))
-            .expect("valid")
-            .expect("present");
-        assert_eq!((mood.valence.get(), mood.arousal.get()), (-8000, 5000));
-        assert_eq!(
-            parse_mood(&json!({"mood_congruence": {"valence": -8000}})),
-            Err(ErrorCode::InvalidInput)
-        );
     }
 }

@@ -1,6 +1,6 @@
 //! `adapters::distill_reasoner` — §15.5 / §16.1.1 / §10.1 Distill inference (ADR-0016) — the private-worker reasoner
 //!   that turns ONE accepted Evidence into 0..N memory candidates.
-//! Depends-on: crates=[async-trait, hex, humaux-application, humaux-domain, humaux-projection, serde_json, sha2, sqlx, uuid]; services=[PostgreSQL(role_private_worker)]; env=[]; modules=[adapters::affect_repo, adapters::byok, adapters::consolidate_repo, adapters::consolidation_reasoner, adapters::contribution_reasoner, adapters::disclosure, adapters::distill_repo, adapters::memory_repo, adapters::model_call_ledger, adapters::postgres, adapters::reasoning_route_admission, adapters::structured_reasoning, application::consolidate, application::distill_execution, domain::affect, domain::authority, domain::dataclass, domain::error, domain::evidence, domain::ledger, domain::memory]
+//! Depends-on: crates=[async-trait, hex, humaux-application, humaux-domain, humaux-projection, serde_json, sha2, sqlx, uuid]; services=[PostgreSQL(role_private_worker)]; env=[]; modules=[adapters::byok, adapters::consolidate_repo, adapters::consolidation_reasoner, adapters::contribution_reasoner, adapters::disclosure, adapters::distill_repo, adapters::memory_repo, adapters::model_call_ledger, adapters::postgres, adapters::reasoning_route_admission, adapters::structured_reasoning, application::consolidate, application::distill_execution, application::remember, domain::affect, domain::authority, domain::dataclass, domain::error, domain::evidence, domain::ledger, domain::memory]
 //! Called-by: [adapters::consolidation_reasoner, adapters::distill_repo, private-worker::route_providers, tests]
 //! Invariants: [reuses the shared provider pipeline (admission -> egress permit -> disclosure reserve -> provider ->
 //!   finalize) with purpose Distill and the same model_call_ledger leg; no second provider path; any step failing
@@ -37,6 +37,7 @@ use humaux_application::consolidate::{
     ContentSha256, PrivateReasoningDomainId, PrivateReasoningError, PrivateReasoningPurpose,
     ReasoningRouteBindingId, ReasoningRouteBindingVersion,
 };
+use humaux_application::remember::parse_affects;
 use humaux_domain::{
     affect::{AffectAnnotation, AffectKind, EmotionLabel, INFERRED_CONFIDENCE_CEILING_BP},
     authority::AuthorityClass,
@@ -53,7 +54,6 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use crate::{
-    affect_repo::parse_affects,
     byok::{
         OutputChannel, PrivateInferenceContext, ReasoningCapability, ReasoningProviderDescriptor,
         ReasoningProviderError, StructuredReasoningRequest, UserReasoningProvider, json_has_nul,
@@ -460,7 +460,7 @@ pub fn parse_distill_output(bytes: &[u8]) -> Result<Vec<DistillCandidate>, Error
 
 /// [`parse_distill_output`] with the refusing rule named, for a contract rendered with
 /// `offer_affects`: an item may then carry exactly one more key, `affects`. Its entries are
-/// checked by `affect_repo::parse_affects` plus the inferred menu only after the reply itself
+/// checked by `parse_affects` plus the inferred menu only after the reply itself
 /// was accepted; one invalid entry discards every inferred affect of the reply
 /// ([`DistillReply::affects_dropped`], ADR-0058 R1), never the reply.
 pub fn parse_distill_output_detailed(
@@ -562,7 +562,7 @@ fn parse_inferred_affects(item: &Value) -> Option<Vec<AffectAnnotation>> {
             return None;
         }
     }
-    parse_affects(item)
+    parse_affects(item, OffsetDateTime::now_utc())
         .ok()?
         .into_iter()
         .map(|input| {
