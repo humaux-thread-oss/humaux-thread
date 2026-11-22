@@ -19527,6 +19527,7 @@ modules naming it:
 why: §53.3 syntax-only Outcome fallback scan, reuse the workspace parser
 
 modules naming it:
+- `tests`
 - `xtask::architecture_check`
 
 ### xtask → `proc-macro2` (normal)
