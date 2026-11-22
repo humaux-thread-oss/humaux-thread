@@ -16401,10 +16401,7 @@ const U: &str = "https://real.example.com"; // "https://tail.example.com"
 
     #[test]
     fn hex_layer_rejects_block_local_module_alias() {
-        let root = std::env::var_os("CARGO_TARGET_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(std::env::temp_dir)
-            .join(format!("hex-local-use-{}", uuid::Uuid::new_v4()));
+        let root = fresh_tmp("hex-local-use");
         let file = "bins/gateway/src/fixture.rs";
         for (path, source) in [
             (
