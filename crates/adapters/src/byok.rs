@@ -2,7 +2,7 @@
 //!   `UserReasoningProfile`/`PrivateReasoningDomain` DB-facing types, the §11.3 Provider Error state machine, and the
 //!   §11.4 custom-endpoint SSRF guard chain.
 //! Depends-on: crates=[async-trait, humaux-application, humaux-domain, humaux-infra-egress, serde_json, tokio, uuid]; services=[]; env=[CARGO_MANIFEST_DIR]; modules=[adapters::byok::ssrf, domain::egress, domain::error, domain::evidence, domain::ids, infra-egress::raw, infra-egress::resolver]
-//! Called-by: [adapters::consolidation_reasoner, adapters::contribution_reasoner, adapters::distill_reasoner, adapters::reasoning_route_admission, adapters::structured_reasoning, gateway::mcp_application, private-worker::route_providers, tests, xtask::e2e_onboard, xtask::e2e_seed]
+//! Called-by: [adapters::consolidation_reasoner, adapters::contribution_reasoner, adapters::distill_reasoner, adapters::reasoning_route_admission, adapters::structured_reasoning, private-worker::route_providers, tests, xtask::e2e_onboard, xtask::e2e_seed]
 //! Invariants: [the plaintext BYOK key never becomes a struct field and never prints (only CredentialFingerprint
 //!   does); permit tenant/purpose/payload mismatches are refused before any provider call; provider failures surface
 //!   as typed ReasoningProviderError; no vendor-specific request field is written by code — a Profile's
@@ -1438,44 +1438,9 @@ fn backoff_for_attempt(attempt: u32) -> Duration {
     base * 2u32.pow(attempt.min(4))
 }
 
-/// ADR-0058 R8: whether any string of `value` — object keys included, at any depth — carries
-/// U+0000, which PostgreSQL `text`/`jsonb` cannot store. Every model-reply parser refuses such a
-/// reply as malformed before any write (refused, never stripped: ADR-0048), and the gateway
-/// refuses such caller input as `INVALID_INPUT` at validation.
-pub fn json_has_nul(value: &serde_json::Value) -> bool {
-    use serde_json::Value;
-    match value {
-        Value::String(text) => text.contains('\0'),
-        Value::Array(items) => items.iter().any(json_has_nul),
-        Value::Object(map) => map
-            .iter()
-            .any(|(key, item)| key.contains('\0') || json_has_nul(item)),
-        Value::Null | Value::Bool(_) | Value::Number(_) => false,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// ADR-0058 R8 — fault: `Value::String` answers `false`.
-    #[test]
-    fn json_has_nul_finds_u0000_in_any_string_or_key_at_any_depth() {
-        for nul in [
-            serde_json::json!("a\u{0}b"),
-            serde_json::json!({ "memories": [{ "affects": [{ "label": "\u{0}" }] }] }),
-            serde_json::json!({ "k\u{0}": 1 }),
-            serde_json::json!([[["\u{0}"]]]),
-        ] {
-            assert!(json_has_nul(&nul), "{nul}");
-        }
-        for clean in [
-            serde_json::json!({ "content": "a\\u0000b", "n": 0, "b": false, "x": null }),
-            serde_json::json!("\u{1}"),
-        ] {
-            assert!(!json_has_nul(&clean), "{clean}");
-        }
-    }
 
     /// ADR-0058 D-N — fault: map two variants to one class.
     #[test]

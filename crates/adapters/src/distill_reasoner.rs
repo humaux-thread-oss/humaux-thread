@@ -37,7 +37,7 @@ use humaux_application::consolidate::{
     ContentSha256, PrivateReasoningDomainId, PrivateReasoningError, PrivateReasoningPurpose,
     ReasoningRouteBindingId, ReasoningRouteBindingVersion,
 };
-use humaux_application::remember::parse_affects;
+use humaux_application::remember::{json_has_nul, parse_affects};
 use humaux_domain::{
     affect::{AffectAnnotation, AffectKind, EmotionLabel, INFERRED_CONFIDENCE_CEILING_BP},
     authority::AuthorityClass,
@@ -56,7 +56,7 @@ use uuid::Uuid;
 use crate::{
     byok::{
         OutputChannel, PrivateInferenceContext, ReasoningCapability, ReasoningProviderDescriptor,
-        ReasoningProviderError, StructuredReasoningRequest, UserReasoningProvider, json_has_nul,
+        ReasoningProviderError, StructuredReasoningRequest, UserReasoningProvider,
     },
     consolidate_repo::authority_class_from_db_str,
     consolidation_reasoner::domain_owner,

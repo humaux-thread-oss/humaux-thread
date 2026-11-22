@@ -1,7 +1,7 @@
 //! `application::remember` — Remember intake and whole-write application port (§34 / §58; ADR-0130 D2/D7a).
 //! Depends-on: crates=[async-trait, humaux-domain, serde_json, time, uuid]; services=[];
 //!   env=[]; modules=[application::lifecycle_execution, domain::affect, domain::audit, domain::authority, domain::continuity, domain::coordination, domain::error, domain::evidence, domain::identity, domain::ids, domain::note, domain::source, domain::subject]
-//! Called-by: [adapters::distill_reasoner, adapters::operation_receipt, adapters::remember, application::affect, application::lifecycle_execution, gateway::bootstrap, gateway::guard, gateway::mcp_application, gateway::memory, gateway::remember, tests]
+//! Called-by: [adapters::consolidation_reasoner, adapters::contribution_reasoner, adapters::distill_reasoner, adapters::operation_receipt, adapters::remember, application::affect, application::lifecycle_execution, gateway::bootstrap, gateway::guard, gateway::mcp_application, gateway::memory, gateway::remember, tests]
 //! Invariants: [one port call owns the complete PG transaction; no transaction handles cross this boundary]
 //! Spec: §8.5.1; §34.0.1; §58; §60
 
@@ -500,10 +500,44 @@ pub fn parse_mood(value: &Value) -> Result<Option<MoodPoint>, ErrorCode> {
     }))
 }
 
+/// ADR-0058 R8: whether any string of `value` — object keys included, at any depth — carries
+/// U+0000, which PostgreSQL `text`/`jsonb` cannot store. Every model-reply parser refuses such a
+/// reply as malformed before any write (refused, never stripped: ADR-0048), and the gateway
+/// refuses such caller input as `INVALID_INPUT` at validation.
+pub fn json_has_nul(value: &Value) -> bool {
+    match value {
+        Value::String(text) => text.contains('\0'),
+        Value::Array(items) => items.iter().any(json_has_nul),
+        Value::Object(map) => map
+            .iter()
+            .any(|(key, item)| key.contains('\0') || json_has_nul(item)),
+        Value::Null | Value::Bool(_) | Value::Number(_) => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// ADR-0058 R8 — fault: `Value::String` answers `false`.
+    #[test]
+    fn json_has_nul_finds_u0000_in_any_string_or_key_at_any_depth() {
+        for nul in [
+            serde_json::json!("a\u{0}b"),
+            serde_json::json!({ "memories": [{ "affects": [{ "label": "\u{0}" }] }] }),
+            serde_json::json!({ "k\u{0}": 1 }),
+            serde_json::json!([[["\u{0}"]]]),
+        ] {
+            assert!(json_has_nul(&nul), "{nul}");
+        }
+        for clean in [
+            serde_json::json!({ "content": "a\\u0000b", "n": 0, "b": false, "x": null }),
+            serde_json::json!("\u{1}"),
+        ] {
+            assert!(!json_has_nul(&clean), "{clean}");
+        }
+    }
 
     #[test]
     fn parse_affects_accepts_closed_values_and_fails_closed_on_range() {
