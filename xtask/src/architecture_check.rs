@@ -310,6 +310,7 @@ impl GuardModuleGraph {
                 paths: Vec::new(),
                 exports: Vec::new(),
                 aliases: BTreeMap::new(),
+                locals: BTreeMap::new(),
             };
             refs.items(items);
             let name = display(root, source);
@@ -1862,6 +1863,7 @@ fn hex_layer_symbols(source: &str) -> Result<BTreeSet<String>, String> {
         paths: Vec::new(),
         exports: Vec::new(),
         aliases: BTreeMap::new(),
+        locals: BTreeMap::new(),
     };
     refs.items(&file.items);
     for path in refs.paths {
@@ -2127,6 +2129,7 @@ struct HexRefs {
     paths: Vec<Vec<String>>,
     exports: Vec<(String, Vec<String>)>,
     aliases: BTreeMap<String, Vec<String>>,
+    locals: BTreeMap<String, Vec<String>>,
 }
 impl<'ast> syn::visit::Visit<'ast> for HexRefs {
     // ADR-0130 D5: access restrictions name visibility scopes, not dependencies.
@@ -2135,28 +2138,87 @@ impl<'ast> syn::visit::Visit<'ast> for HexRefs {
         if !hex_test_attrs(&item.attrs) {
             self.scope.push(item.ident.to_string());
             let aliases = self.aliases.clone();
+            let locals = std::mem::take(&mut self.locals);
             if let Some((_, items)) = &item.content {
                 self.items(items);
             }
+            self.locals = locals;
             self.aliases = aliases;
             self.scope.pop();
         }
     }
     fn visit_item_use(&mut self, _: &'ast syn::ItemUse) {}
+    fn visit_block(&mut self, block: &'ast syn::Block) {
+        let outer = self.locals.clone();
+        self.block_imports(block);
+        syn::visit::visit_block(self, block);
+        self.locals = outer;
+    }
     fn visit_path(&mut self, path: &'ast syn::Path) {
-        self.paths.push(hex_absolute(
-            &path
-                .segments
-                .iter()
-                .map(|s| s.ident.to_string())
-                .collect::<Vec<_>>(),
-            &self.scope,
-            &self.aliases,
-        ));
+        let parts: Vec<_> = path.segments.iter().map(|s| s.ident.to_string()).collect();
+        self.paths
+            .push(self.resolve_path(&parts, path.leading_colon.is_some()));
         syn::visit::visit_path(self, path);
     }
 }
 impl HexRefs {
+    fn resolve_path(&self, path: &[String], absolute: bool) -> Vec<String> {
+        if absolute {
+            return path.to_vec();
+        }
+        let aliases = if path
+            .first()
+            .is_some_and(|head| self.locals.contains_key(head))
+        {
+            &self.locals
+        } else {
+            &self.aliases
+        };
+        hex_absolute(path, &self.scope, aliases)
+    }
+
+    fn block_imports(&mut self, block: &syn::Block) {
+        let mut imports = Vec::new();
+        for stmt in &block.stmts {
+            if let syn::Stmt::Item(syn::Item::Use(item)) = stmt
+                && !hex_test_attrs(&item.attrs)
+            {
+                let mut bindings = Vec::new();
+                hex_imports(&item.tree, Vec::new(), &mut bindings);
+                imports.extend(
+                    bindings
+                        .into_iter()
+                        .map(|(alias, path)| (alias, path, item.leading_colon.is_some())),
+                );
+            }
+        }
+        // Imports are visible throughout the block, including to earlier imports.
+        let declared: BTreeMap<_, _> = imports
+            .iter()
+            .filter(|(alias, _, _)| alias != "*" && alias != "_")
+            .map(|(alias, path, absolute)| (alias.as_str(), (path, *absolute)))
+            .collect();
+        let mut resolved = BTreeMap::new();
+        for (alias, mut path, mut absolute) in imports.iter().cloned() {
+            let mut seen = BTreeSet::from([alias.as_str()]);
+            while !absolute
+                && let [head, tail @ ..] = path.as_slice()
+                && let Some((&name, &(target, target_absolute))) =
+                    declared.get_key_value(head.as_str())
+                && seen.insert(name)
+            {
+                path = target.iter().chain(tail).cloned().collect();
+                absolute = target_absolute;
+            }
+            let path = self.resolve_path(&path, absolute);
+            if alias != "*" && alias != "_" {
+                resolved.insert(alias, path.clone());
+            }
+            self.paths.push(path);
+        }
+        self.locals.extend(resolved);
+    }
+
     fn items(&mut self, items: &[syn::Item]) {
         use syn::visit::Visit;
         for item in items {
@@ -2266,6 +2328,7 @@ fn hex_index(root: &Path, catalog: &HexCatalog) -> Result<HexIndex, Vec<String>>
                     paths: Vec::new(),
                     exports: Vec::new(),
                     aliases: BTreeMap::new(),
+                    locals: BTreeMap::new(),
                 };
                 refs.items(&file.items);
                 index.exports.extend(refs.exports);
@@ -11238,6 +11301,7 @@ fn w2_continuity_wiring_failures(gateway: &str, bootstrap: &str, dispatch: &str)
         paths: Vec::new(),
         exports: Vec::new(),
         aliases: BTreeMap::new(),
+        locals: BTreeMap::new(),
     };
     refs.items(&gateway_file.items);
     let gateway_code = compact(gateway);
@@ -16325,6 +16389,70 @@ const U: &str = "https://real.example.com"; // "https://tail.example.com"
         assert!(fixture_errors().is_empty());
         println!("removed worker baseline {row}: restored GREEN");
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn hex_layer_rejects_block_local_module_alias() {
+        let root = std::env::var_os("CARGO_TARGET_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join(format!("hex-local-use-{}", uuid::Uuid::new_v4()));
+        let file = "bins/gateway/src/fixture.rs";
+        for (path, source) in [
+            (
+                file,
+                r#"fn handler() {
+                    {
+                        let _ = std::mem::size_of::<repo::RememberCommand>();
+                        use humaux_adapters::{remember as repo};
+                    }
+                }"#,
+            ),
+            ("crates/domain/src/lib.rs", ""),
+            ("crates/protocol/src/lib.rs", ""),
+            (HEX_BASELINE, ""),
+        ] {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, source).unwrap();
+        }
+
+        let injected = hex_layer_gate(&root);
+        println!("HEX-LAYER local alias fixture: {injected:?}");
+        fs::write(root.join(file), "fn handler() {}").unwrap();
+        let restored = hex_layer_gate(&root);
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(restored, Verdict::Pass);
+        assert_eq!(
+            injected,
+            Verdict::Fail(vec![format!(
+                "HEX-LAYER: new violation {file}:humaux_adapters::remember::RememberCommand"
+            )])
+        );
+    }
+
+    #[test]
+    fn hex_layer_resolves_forward_aliases_and_restores_outer_scope() {
+        let source = r#"
+            use humaux_adapters::remember as repo;
+            fn handler() {
+                use bridge::remember as renamed;
+                use ::humaux_adapters as bridge;
+                {
+                    use std::vec as repo;
+                    let _: Option<repo::Vec<()>> = None;
+                    let _: Option<renamed::RememberCommand> = None;
+                }
+                let _: Option<repo::RememberAccepted> = None;
+            }
+        "#;
+        assert_eq!(
+            hex_layer_symbols(source).unwrap(),
+            BTreeSet::from([
+                "humaux_adapters::remember::RememberAccepted".to_owned(),
+                "humaux_adapters::remember::RememberCommand".to_owned(),
+            ])
+        );
     }
 
     #[test]
