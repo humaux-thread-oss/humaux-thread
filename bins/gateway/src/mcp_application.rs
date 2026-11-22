@@ -1,5 +1,5 @@
 //! `gateway::mcp_application` — Gateway implementation of the native MCP application port.
-//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-protocol, humaux-telemetry, humaux-testkit, postgres, serde, serde_json, time, tokio, uuid]; services=[PostgreSQL(role_gateway) r=[private.memory_records] w=[control.w2_test_request_intervals] x=[private.publish_continuity_facet, private.register_continuity_project], HTTP(gateway)]; env=[HUMAUX_CONTINUITY_DIRECT_PREAUTH_SAME_KEY, HUMAUX_CONTINUITY_W2_BARRIER_RUN_ID, HUMAUX_CONTINUITY_W2_BARRIER_SIDE]; modules=[adapters::memory_governance_repo, adapters::postgres, application::continuity, application::coordination, application::distill, application::lifecycle_execution, application::recall_read, application::remember, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::coordination, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::note, domain::source, domain::subject, gateway::bootstrap, gateway::context, gateway::continuity, gateway::guard, gateway::memory, gateway::recall, gateway::remember, protocol::mcp, protocol::mcp_catalog, telemetry::metrics]
+//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-protocol, humaux-telemetry, humaux-testkit, postgres, serde, serde_json, time, tokio, uuid]; services=[PostgreSQL(role_gateway) r=[private.memory_records] w=[control.w2_test_request_intervals] x=[private.publish_continuity_facet, private.register_continuity_project], HTTP(gateway)]; env=[HUMAUX_CONTINUITY_DIRECT_PREAUTH_SAME_KEY, HUMAUX_CONTINUITY_W2_BARRIER_RUN_ID, HUMAUX_CONTINUITY_W2_BARRIER_SIDE]; modules=[adapters::postgres, application::confirm, application::continuity, application::coordination, application::distill, application::lifecycle_execution, application::recall_read, application::remember, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::coordination, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::note, domain::source, domain::subject, gateway::bootstrap, gateway::context, gateway::continuity, gateway::guard, gateway::memory, gateway::recall, gateway::remember, protocol::mcp, protocol::mcp_catalog, telemetry::metrics]
 //! Called-by: [gateway::bootstrap, tests]
 //! Invariants: [no path mints and accepts in one call; the canonical catalog validates wire arguments before dispatch runs; a valid contract with no local implementation is denied by GatewayGuard, never silently no-op'd]
 //! Spec: Baseline §33.10; §34.0.1; §78.1; ADR-0030; ADR-0031
@@ -18,8 +18,8 @@ use std::{
 };
 
 use async_trait::async_trait;
-use humaux_adapters::memory_governance_repo;
 use humaux_adapters::postgres::RuntimeDbPool;
+use humaux_application::confirm::ConfirmationNotePort;
 use humaux_application::continuity::ContinuityEvidenceSource;
 use humaux_application::continuity::ContinuityMemorySource;
 use humaux_application::coordination::{TaskCoordinationPort, require_run_task};
@@ -153,6 +153,7 @@ pub struct GatewayMcpApplication {
     catalog: Arc<CanonicalCatalog>,
     guard: Arc<GatewayGuard>,
     runtime_pool: Arc<RuntimeDbPool>,
+    confirmation_notes: Arc<dyn ConfirmationNotePort>,
     continuity_list_merge_attempts: Option<usize>,
     remember_policy: RememberPolicy,
     remember_event_kind: RememberEventKind,
@@ -193,6 +194,7 @@ impl GatewayMcpApplication {
             context_recall_reads: crate::bootstrap::ContextRecallReadWiring::new(Arc::clone(
                 &runtime_pool,
             )),
+            confirmation_notes: crate::bootstrap::confirmation_note_port(Arc::clone(&runtime_pool)),
             runtime_pool,
             continuity_list_merge_attempts: None,
             remember_policy,
@@ -1549,10 +1551,7 @@ impl GatewayMcpApplication {
             .await
     }
 
-    /// §36 `memory.supersede` through the shared §33.10 confirm gate (ADR-0018). The
-    /// schema carries no `workspace_id`: the route is the credential's bound workspace, and the
-    /// write stream is derived per request from it exactly like the reads and `remember.put`
-    /// (ADR-0031 / ADR-0032 / ADR-0054 — no process-bound pair); the token binds that workspace.
+    /// ADR-0018 / ADR-0032: bind the token and write stream to the credential's workspace.
     async fn memory_supersede(
         &self,
         context: &McpHttpContext,
@@ -1579,7 +1578,7 @@ impl GatewayMcpApplication {
             return self.reject_unsupported(context, operation, None).await;
         };
         let pool = self.runtime_pool.clone();
-        let pre_pool = self.runtime_pool.clone();
+        let confirmation_notes = Arc::clone(&self.confirmation_notes);
         let bootstrap = self.context_bootstrap.clone();
         let outcome = self
             .guard
@@ -1596,15 +1595,11 @@ impl GatewayMcpApplication {
                     ttl,
                     request_sha256: None,
                 },
-                // ADR-0067 D-J (G26): neither operand may be a note; refused before any token exists.
                 move |pre: PreMint| async move {
-                    memory_governance_repo::refuse_note_targets(
-                        &pre_pool,
-                        pre.request.authorization(),
-                        &[target.0, successor.0],
-                    )
-                    .await
-                    .map(|()| None)
+                    confirmation_notes
+                        .refuse_note_targets(pre.request.authorization(), &[target.0, successor.0])
+                        .await
+                        .map(|()| None)
                 },
                 move |write| async move {
                     memory::supersede(pool, write, bootstrap, target, successor, undo_window).await
@@ -1623,9 +1618,6 @@ impl GatewayMcpApplication {
                     },
                     "expires_at": rfc3339(expires_at)?,
                 });
-                // Both supersede results are branches of memory.output.schema.json (tools/list
-                // advertises it); validate like every other memory arm so the wire contract
-                // cannot drift silently.
                 self.catalog.validate_output(ToolName::Memory, &value)?;
                 output(value)
             }
@@ -1643,11 +1635,7 @@ impl GatewayMcpApplication {
         }
     }
 
-    /// §Q4 `memory.correct` through the same §33.10 confirm gate (ADR-0025). One transaction
-    /// inserts a new DirectUserInput Evidence + a new Memory version and supersedes the
-    /// original (reason USER_CORRECTION); the original Evidence body is never edited in place.
-    /// No successor on the wire (M2 is minted inside the confirmed transaction, so the token
-    /// carries no successor). Same workspace rule as `memory.get` / `memory.supersede`.
+    /// ADR-0025: the successor ID is assigned inside the confirmed transaction.
     async fn memory_correct(
         &self,
         context: &McpHttpContext,
@@ -1657,8 +1645,7 @@ impl GatewayMcpApplication {
     ) -> Result<ToolOutput, ErrorCode> {
         let target = MemoryId::parse(value["memory_id"].as_str().ok_or(ErrorCode::InvalidInput)?)?;
         let text = value["text"].as_str().ok_or(ErrorCode::InvalidInput)?;
-        // The corrected content is stored verbatim as E2's payload and M2's content; the digest
-        // is over the exact raw bytes (§48.0①: the sole constructor, no normalization).
+        // §48.0①: hash the exact payload bytes before confirmation.
         let content = Value::String(text.to_owned());
         let content_raw = serde_json::to_vec(&content).map_err(|_| ErrorCode::Internal)?;
         let digest = payload_sha256(&content_raw);
@@ -1675,11 +1662,7 @@ impl GatewayMcpApplication {
             return self.reject_unsupported(context, operation, None).await;
         };
         let subjects = parse_subject_declaration(value)?;
-        // §8.5.1 / ADR-0030 D-E: a correction re-supplies the new version's affects (the old
-        // rows ride with the superseded version). Parsed before the gate (malformed ⇒
-        // INVALID_INPUT, token untouched); their target subjects resolve before the consume and
-        // the rows are written inside correct_atomically's transaction — one ticket, no second
-        // transaction.
+        // ADR-0030 D-E: validate the successor's affects before touching the token.
         let affects = parse_affects(value, OffsetDateTime::now_utc())?;
         let mood_half_life = match (affects.is_empty(), self.mood_half_life) {
             (true, _) => None,
@@ -1687,7 +1670,7 @@ impl GatewayMcpApplication {
             (false, None) => return self.reject_unsupported(context, operation, None).await,
         };
         let pool = self.runtime_pool.clone();
-        let pre_pool = self.runtime_pool.clone();
+        let confirmation_notes = Arc::clone(&self.confirmation_notes);
         let bootstrap = self.context_bootstrap.clone();
         let consistency_token_ttl = self.remember_policy.consistency_token_ttl();
         let outcome = self
@@ -1707,13 +1690,10 @@ impl GatewayMcpApplication {
                 },
                 // ADR-0067 D-J (G26): a note is versioned through memory.note_put, never corrected; refused pre-mint.
                 move |pre: PreMint| async move {
-                    memory_governance_repo::refuse_note_targets(
-                        &pre_pool,
-                        pre.request.authorization(),
-                        &[target.0],
-                    )
-                    .await
-                    .map(|()| None)
+                    confirmation_notes
+                        .refuse_note_targets(pre.request.authorization(), &[target.0])
+                        .await
+                        .map(|()| None)
                 },
                 move |write| async move {
                     memory::correct(
@@ -1757,10 +1737,7 @@ impl GatewayMcpApplication {
         output(value)
     }
 
-    /// §36 `memory.restore` through the same §33.10 confirm gate (ADR-0020). Undoes a
-    /// SUPERSEDE within the window: reuses card 1's token (no successor argument), returns the
-    /// reactivated memory on a new stream seq with a new consistency_token, or a success-shaped
-    /// `{code:"CONFLICT", reason:<u16>}` when the undo is refused (D-B — §52.1 keeps 18 codes).
+    /// ADR-0020 D-B: carry undo refusal reasons in the result envelope.
     async fn memory_restore(
         &self,
         context: &McpHttpContext,
@@ -1778,13 +1755,12 @@ impl GatewayMcpApplication {
                     .and_then(ConfirmToken::decode)
             })
             .transpose()?;
-        // Both lifecycle-writing routes gate on the undo-window config together; restore reads
-        // the stored deadline but stays disabled until the process declares the window.
+        // §78.1: requiring a configured undo window keeps both lifecycle routes fail-closed.
         let (Some(ttl), Some(_window)) = (self.confirm_token_ttl, self.undo_window) else {
             return self.reject_unsupported(context, operation, None).await;
         };
         let pool = self.runtime_pool.clone();
-        let pre_pool = self.runtime_pool.clone();
+        let confirmation_notes = Arc::clone(&self.confirmation_notes);
         let bootstrap = self.context_bootstrap.clone();
         let consistency_token_ttl = self.remember_policy.consistency_token_ttl();
         let outcome = self
@@ -1804,13 +1780,10 @@ impl GatewayMcpApplication {
                 },
                 // ADR-0067 D-J (G26): a note target is refused pre-mint; the confirmed leg also checks the successor.
                 move |pre: PreMint| async move {
-                    memory_governance_repo::refuse_note_targets(
-                        &pre_pool,
-                        pre.request.authorization(),
-                        &[target.0],
-                    )
-                    .await
-                    .map(|()| None)
+                    confirmation_notes
+                        .refuse_note_targets(pre.request.authorization(), &[target.0])
+                        .await
+                        .map(|()| None)
                 },
                 move |write| async move {
                     memory::restore(pool, write, bootstrap, target, consistency_token_ttl).await

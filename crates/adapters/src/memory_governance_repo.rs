@@ -1,7 +1,7 @@
 //! `adapters::memory_governance_repo` — §36 `memory.supersede`, the first confirm-gated governance write (ADR-0018,
 //!   D-C).
-//! Depends-on: crates=[async-trait, hex, humaux-application, humaux-domain, humaux-projection, serde_json, sqlx, time, uuid]; services=[PostgreSQL(any) r=[ops.memory_lifecycle_events, ops.outbox, private.evidence_objects, private.memory_evidence, projection.stream_checkpoints, projection.stream_log] w=[private.memory_records] x=[ops.append_memory_lifecycle]]; env=[]; modules=[adapters::affect_repo, adapters::confirm_token_repo, adapters::memory_repo, adapters::postgres, adapters::quota_reservation_port, adapters::read_gate, adapters::remember, adapters::request_guard_repo, adapters::retrieve, adapters::stream_repo, adapters::subject_repo, application::archive, application::correct, application::lifecycle_execution, application::supersede, domain::affect, domain::audit, domain::audit::write_view, domain::authority, domain::confirm, domain::error, domain::evidence, domain::identity, domain::ids, domain::lifecycle, domain::memory, domain::subject, projection::stream]
-//! Called-by: [adapters::affect_repo, adapters::consolidate_repo, adapters::operation_receipt, gateway::bootstrap, gateway::mcp_application, tests]
+//! Depends-on: crates=[async-trait, hex, humaux-application, humaux-domain, humaux-projection, serde_json, sqlx, time, uuid]; services=[PostgreSQL(any) r=[ops.memory_lifecycle_events, ops.outbox, private.evidence_objects, private.memory_evidence, projection.stream_checkpoints, projection.stream_log] w=[private.memory_records] x=[ops.append_memory_lifecycle]]; env=[]; modules=[adapters::affect_repo, adapters::confirm_token_repo, adapters::memory_repo, adapters::postgres, adapters::quota_reservation_port, adapters::read_gate, adapters::remember, adapters::request_guard_repo, adapters::retrieve, adapters::stream_repo, adapters::subject_repo, application::archive, application::confirm, application::correct, application::lifecycle_execution, application::supersede, domain::affect, domain::audit, domain::audit::write_view, domain::authority, domain::confirm, domain::error, domain::evidence, domain::identity, domain::ids, domain::lifecycle, domain::memory, domain::subject, projection::stream]
+//! Called-by: [adapters::affect_repo, adapters::consolidate_repo, adapters::operation_receipt, gateway::bootstrap, tests]
 //! Invariants: [one role_gateway transaction: BMO reserve -> confirm token consume -> visibility -> successor rule ->
 //!   conditional UPDATE -> lifecycle ticket; the UPDATE's WHERE is the only status judge (0 rows = Conflict); any
 //!   failure rolls back everything; every status change carries a lifecycle ticket on the target's home stream
@@ -40,6 +40,7 @@
 
 use std::time::Duration;
 
+use humaux_application::confirm::ConfirmationNotePort;
 use humaux_domain::{
     affect::MoodHalfLife,
     audit::{
@@ -459,21 +460,21 @@ async fn any_note_in_txn(
     .map_err(db_error)
 }
 
-/// ADR-0067 D-J (G26): the gateway's pre-challenge refusal for `memory.correct`, `memory.supersede` and
-/// `memory.restore` — `CONFLICT` when any of `ids` is a note, before a token is minted. Read-only under the caller's
-/// RLS; each confirmed transaction re-checks.
-pub async fn refuse_note_targets(
-    pool: &RuntimeDbPool,
-    auth: &AuthorizationScope,
-    ids: &[Uuid],
-) -> Result<(), ErrorCode> {
-    // dep: PostgreSQL(any) — opens a PostgreSQL transaction
-    let mut txn = pool.pool().begin().await.map_err(db_error)?;
-    confirm_token_repo::set_authorization_local(&mut txn, auth).await?;
-    if any_note_in_txn(&mut txn, auth.tenant_id().0, ids).await? {
-        return Err(ErrorCode::Conflict);
+#[async_trait::async_trait]
+impl ConfirmationNotePort for RuntimeDbPool {
+    async fn refuse_note_targets(
+        &self,
+        auth: &AuthorizationScope,
+        ids: &[Uuid],
+    ) -> Result<(), ErrorCode> {
+        // dep: PostgreSQL(any) — opens a PostgreSQL transaction
+        let mut txn = self.pool().begin().await.map_err(db_error)?;
+        confirm_token_repo::set_authorization_local(&mut txn, auth).await?;
+        if any_note_in_txn(&mut txn, auth.tenant_id().0, ids).await? {
+            return Err(ErrorCode::Conflict);
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 /// D-C, atomically. See the module doc for the step order.
