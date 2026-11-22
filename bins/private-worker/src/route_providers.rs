@@ -1,7 +1,7 @@
 //! `private-worker::route_providers` — the one production source of provider instances: one
 //!   `OpenAiCompatibleProvider` per admitted Profile@version, built from the route, behind the deployment's
 //!   deny-only credential map, recipient ↔ host list and region list (ADR-0060 D-B, D-C, D-J, D-L).
-//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, serde_json, sha2, time, tokio, uuid]; services=[HTTP(provider endpoint), PostgreSQL(role_private_worker)]; env=[HUMAUX_PRIVATE_WORKER_CREDENTIALS, HUMAUX_PRIVATE_WORKER_EGRESS_RECIPIENTS, HUMAUX_PRIVATE_WORKER_REGIONS]; modules=[adapters::attribution_repo, adapters::byok, adapters::byok::ssrf, adapters::distill_reasoner, adapters::distill_repo, adapters::postgres, adapters::reasoning_route_admission, adapters::structured_reasoning, application::distill_execution, domain::error, private-worker::bootstrap, private-worker::distill]
+//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, serde_json, sha2, time, tokio, uuid]; services=[HTTP(provider endpoint), PostgreSQL(role_private_worker)]; env=[HUMAUX_PRIVATE_WORKER_CREDENTIALS, HUMAUX_PRIVATE_WORKER_EGRESS_RECIPIENTS, HUMAUX_PRIVATE_WORKER_REGIONS]; modules=[adapters::attribution_repo, adapters::byok, adapters::byok::ssrf, adapters::distill_reasoner, adapters::distill_repo, adapters::postgres, adapters::structured_reasoning, application::distill_execution, application::private_reasoning, domain::error, private-worker::bootstrap, private-worker::distill]
 //! Called-by: [private-worker::bootstrap, private-worker::main, tests]
 //! Invariants: [an instance is built only from an admitted locator and only after its credential reference is mapped,
 //!   its recipient names the host it dials and its region is allowed — no DNS lookup or client build before that;
@@ -25,7 +25,8 @@ use humaux_adapters::byok::{
     ReasoningProviderDescriptor, ReasoningProviderError, UserReasoningProvider, ssrf,
 };
 use humaux_adapters::postgres::PrivateWorkerDbPool;
-use humaux_adapters::reasoning_route_admission::{self, ReasoningAdmissionLocator};
+use humaux_adapters::structured_reasoning::ReasoningAdmissionLocator;
+use humaux_application::private_reasoning::{CredentialAccountIdentity, CredentialAccountReader};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -266,7 +267,7 @@ pub fn parse_regions(lookup: impl Fn(&str) -> Option<String>) -> Result<BTreeSet
 /// boot line per entry (`account_hash=<8 hex>` or `unregistered`), never a value or a digest.
 pub fn check_secret_groups(
     secrets: &[(Uuid, &str, [u8; 32])],
-    accounts: &[(Uuid, String, Vec<u8>)],
+    accounts: &[CredentialAccountIdentity],
 ) -> Result<Vec<String>, String> {
     let account_of = |r: Uuid| -> BTreeSet<(&str, &[u8])> {
         accounts
@@ -324,12 +325,12 @@ pub fn check_secret_groups(
 /// definer and applies [`check_secret_groups`]. Bindings and account identity are append-only /
 /// immutable (0128), so the verdict holds for the process lifetime.
 pub async fn verify_credential_accounts(
-    pool: &PrivateWorkerDbPool,
+    account_reader: &impl CredentialAccountReader,
     credentials: &EnvCredentialMap,
 ) -> Result<Vec<String>, String> {
     let refs: Vec<Uuid> = credentials.refs().into_iter().collect();
-    // dep: PostgreSQL(role_private_worker) — control.reasoning_credential_accounts (0206, D-J)
-    let accounts = reasoning_route_admission::credential_accounts(pool, &refs)
+    let accounts = account_reader
+        .credential_accounts(&refs)
         .await
         .map_err(|e| format!("credential account check failed: {e}"))?;
     check_secret_groups(&credentials.secrets(), &accounts)
@@ -464,7 +465,7 @@ impl RouteProviders {
 /// Assemble Distill outbound capabilities beside the existing provider instance factory.
 pub fn distill_runtime<'a>(
     pool: &'a PrivateWorkerDbPool,
-    providers: &'a humaux_adapters::reasoning_route_admission::ProviderFor,
+    providers: &'a humaux_adapters::structured_reasoning::ProviderFor,
     config: humaux_adapters::structured_reasoning::ContributionReasonerConfig,
     dispatch: &'a humaux_application::distill_execution::DistillDispatchConfig,
 ) -> Result<
