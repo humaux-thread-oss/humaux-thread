@@ -1,6 +1,6 @@
-//! `adapters::credential_repo` — Gateway-only read adapter for §73.5.1 service credential bindings.
-//! Depends-on: crates=[humaux-domain, sqlx, async-trait, humaux-application]; services=[PostgreSQL(any) r=[control.workspace_memberships] x=[control.api_key_lookup, control.api_key_rehash, control.api_key_touch_last_used, control.api_key_touch_last_used_batch_rows]]; env=[]; modules=[adapters::postgres, domain::error, domain::identity, application::api_key, domain::ids]
-//! Called-by: [gateway::auth, gateway::bootstrap, tests]
+//! `adapters::credential_repo` — Gateway-only persistence adapter for §73.5.1 service credential bindings.
+//! Depends-on: crates=[humaux-domain, sqlx, async-trait, humaux-application]; services=[PostgreSQL(any) r=[control.workspace_memberships] x=[control.api_key_lookup, control.api_key_rehash, control.api_key_touch_last_used, control.api_key_touch_last_used_batch_rows]]; env=[]; modules=[adapters::postgres, domain::error, domain::identity, application::api_key, application::auth, domain::ids]
+//! Called-by: [gateway::bootstrap, tests]
 //! Invariants: [returns database facts only (HMAC and authorization stay in the auth layer); the workspace-ceiling
 //!   read runs only after a user-bound key validates, so a bad key does no membership work; a PG error is
 //!   DependencyUnavailable; a verifier is rewritten only through the epoch-gated, window-bounded api_key_rehash door (ADR-0059 D-H, migration 0204)]
@@ -15,8 +15,10 @@
 //! 13) — so a machine credential or a bad key does no membership DB work.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use humaux_application::api_key::{ApiKeyRecord, ApiKeyStatus, CredentialFacts, CredentialStore};
+use humaux_application::auth::CredentialBatchTouch;
 use humaux_domain::error::ErrorCode;
 use humaux_domain::identity::MembershipState;
 use humaux_domain::identity::PrincipalId;
@@ -259,45 +261,6 @@ pub async fn load_live_workspace_ids(
     Ok(rows)
 }
 
-/// Records successful credential use through the existing gateway-only touch function.
-///
-/// Authorization must already have succeeded; this only updates last_used_at, an activity projection that is never an
-/// authorization input (M02 D8). This function always writes: the caller (`gateway::auth`) decides how often, and
-/// throttling it never skips [`lookup`].
-pub async fn mark_used(pool: &RuntimeDbPool, api_key_id: Uuid) -> Result<(), ErrorCode> {
-    sqlx::query("SELECT control.api_key_touch_last_used($1)")
-        .bind(api_key_id)
-        // dep: PostgreSQL(any) — executes a query against the pool
-        .execute(pool.pool())
-        .await
-        .map_err(db_error)?;
-    Ok(())
-}
-
-/// Writes due activity stamps in one owner door call and returns the committed stamp for each updated key.
-pub async fn mark_used_batch(
-    pool: &RuntimeDbPool,
-    api_key_ids: &[Uuid],
-    interval_seconds: i32,
-) -> Result<HashMap<Uuid, OffsetDateTime>, ErrorCode> {
-    // dep: PostgreSQL(any) — transaction for the activity-only commit setting
-    let mut txn = pool.pool().begin().await.map_err(db_error)?;
-    sqlx::query("SET LOCAL synchronous_commit = off")
-        .execute(&mut *txn)
-        .await
-        .map_err(db_error)?;
-    let updated = sqlx::query_as::<_, (Uuid, OffsetDateTime)>(
-        "SELECT api_key_id, last_used_at FROM control.api_key_touch_last_used_batch_rows($1, $2)",
-    )
-    .bind(api_key_ids)
-    .bind(interval_seconds)
-    .fetch_all(&mut *txn)
-    .await
-    .map_err(db_error)?;
-    txn.commit().await.map_err(db_error)?;
-    Ok(updated.into_iter().collect())
-}
-
 /// §73.5 / ADR-0059 D-H: rewrites a key's verifier from `old_hash` (previous pepper) to `new_hash`
 /// (current pepper) through the epoch-gated, audited `control.api_key_rehash` door.
 ///
@@ -321,22 +284,10 @@ pub async fn rehash(
         .map_err(db_error)
 }
 
-/// §73.5 gateway-role binding for the service-credential port.
-pub struct PostgresCredentialStore<'a> {
-    pool: &'a RuntimeDbPool,
-}
-
-impl<'a> PostgresCredentialStore<'a> {
-    /// Reuse the process pool and the existing scoped SQL functions.
-    pub fn new(pool: &'a RuntimeDbPool) -> Self {
-        Self { pool }
-    }
-}
-
 #[async_trait::async_trait]
-impl CredentialStore for PostgresCredentialStore<'_> {
+impl CredentialStore for RuntimeDbPool {
     async fn lookup(&self, prefix: &str) -> Result<Option<CredentialFacts>, ErrorCode> {
-        let Some(row) = lookup(self.pool, prefix).await? else {
+        let Some(row) = lookup(self, prefix).await? else {
             return Ok(None);
         };
         Ok(Some(CredentialFacts {
@@ -372,7 +323,7 @@ impl CredentialStore for PostgresCredentialStore<'_> {
         tenant: TenantId,
         user: UserId,
     ) -> Result<Vec<WorkspaceId>, ErrorCode> {
-        Ok(load_live_workspace_ids(self.pool, tenant.0, user.0)
+        Ok(load_live_workspace_ids(self, tenant.0, user.0)
             .await?
             .into_iter()
             .map(WorkspaceId)
@@ -384,9 +335,54 @@ impl CredentialStore for PostgresCredentialStore<'_> {
         old: &[u8],
         new: &[u8],
     ) -> Result<Option<bool>, ErrorCode> {
-        rehash(self.pool, principal.0, old, new).await
+        rehash(self, principal.0, old, new).await
     }
     async fn mark_used(&self, principal: PrincipalId) -> Result<(), ErrorCode> {
-        mark_used(self.pool, principal.0).await
+        sqlx::query("SELECT control.api_key_touch_last_used($1)")
+            .bind(principal.0)
+            // dep: PostgreSQL(any) — executes a query against the pool
+            .execute(self.pool())
+            .await
+            .map_err(db_error)?;
+        Ok(())
+    }
+}
+
+/// Owns the gateway pool lease for the background credential activity writer.
+pub struct PostgresCredentialBatchTouch(Arc<RuntimeDbPool>);
+
+impl PostgresCredentialBatchTouch {
+    pub fn new(pool: Arc<RuntimeDbPool>) -> Self {
+        Self(pool)
+    }
+}
+
+#[async_trait::async_trait]
+impl CredentialBatchTouch for PostgresCredentialBatchTouch {
+    async fn mark_used_batch(
+        &self,
+        principals: &[PrincipalId],
+        interval_seconds: i32,
+    ) -> Result<HashMap<PrincipalId, OffsetDateTime>, ErrorCode> {
+        let api_key_ids: Vec<_> = principals.iter().map(|principal| principal.0).collect();
+        // dep: PostgreSQL(any) — transaction for the activity-only commit setting
+        let mut txn = self.0.pool().begin().await.map_err(db_error)?;
+        sqlx::query("SET LOCAL synchronous_commit = off")
+            .execute(&mut *txn)
+            .await
+            .map_err(db_error)?;
+        let updated = sqlx::query_as::<_, (Uuid, OffsetDateTime)>(
+            "SELECT api_key_id, last_used_at FROM control.api_key_touch_last_used_batch_rows($1, $2)",
+        )
+        .bind(&api_key_ids)
+        .bind(interval_seconds)
+        .fetch_all(&mut *txn)
+        .await
+        .map_err(db_error)?;
+        txn.commit().await.map_err(db_error)?;
+        Ok(updated
+            .into_iter()
+            .map(|(id, stamp)| (PrincipalId(id), stamp))
+            .collect())
     }
 }

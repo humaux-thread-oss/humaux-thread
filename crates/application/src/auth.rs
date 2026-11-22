@@ -1,7 +1,7 @@
 //! `application::auth` — H2: §74 注册/登录/重置/变更状态机（Argon2id+security epoch）（Phase 2 wave 实现；判据出处见 spec 家章）。
 //! Depends-on: crates=[argon2, async-trait, hex, hmac, humaux-domain, rand, sha2, time, uuid]; services=[]; env=[]; modules=[application::api_key, application::bearer, application::oauth_exchange, domain::audit::write_view,
-//!   domain::error, domain::ids]
-//! Called-by: [adapters::login_repo, adapters::oauth_repo, adapters::provisioning, adapters::session_repo, application::session, gateway::auth, gateway::auth_pages, gateway::bootstrap, tests]
+//!   domain::error, domain::identity, domain::ids]
+//! Called-by: [adapters::credential_repo, adapters::login_repo, adapters::oauth_repo, adapters::provisioning, adapters::session_repo, application::session, gateway::auth, gateway::auth_pages, gateway::bootstrap, tests]
 //! Invariants: []
 //! Spec: §74; §3; §78.3; §74.6
 //!
@@ -14,7 +14,9 @@
 
 use humaux_domain::audit::write_view::AuditMetadataView;
 use humaux_domain::error::ErrorCode;
+use humaux_domain::identity::PrincipalId;
 use humaux_domain::ids::UserId;
+use std::collections::HashMap;
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
 
@@ -32,6 +34,17 @@ use crate::bearer::VerifiedAccess;
 use crate::oauth_exchange::GrantRecord;
 
 type HmacSha256 = Hmac<Sha256>;
+
+/// Records activity for already authenticated service credentials (ADR-0133).
+#[async_trait::async_trait]
+pub trait CredentialBatchTouch: Send + Sync {
+    /// Return committed timestamps for the principals actually updated.
+    async fn mark_used_batch(
+        &self,
+        principals: &[PrincipalId],
+        interval_seconds: i32,
+    ) -> Result<HashMap<PrincipalId, OffsetDateTime>, ErrorCode>;
+}
 
 /// Per-request OAuth authorization facts for a verified access token.
 #[async_trait::async_trait]

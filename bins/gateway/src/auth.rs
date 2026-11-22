@@ -1,5 +1,5 @@
 //! `gateway::auth` — §73.5.1 headless authentication.
-//! Depends-on: crates=[humaux-adapters, humaux-domain, humaux-application, time, tokio]; services=[]; env=[]; modules=[application::auth, application::bearer, application::signed_token, adapters::credential_repo, adapters::postgres, gateway::route_cache, domain::error, domain::identity, domain::ids, application::api_key, gateway::bootstrap]
+//! Depends-on: crates=[async-trait, humaux-adapters, humaux-domain, humaux-application, time, tokio]; services=[]; env=[]; modules=[application::auth, application::bearer, application::signed_token, gateway::route_cache, domain::error, domain::identity, domain::ids, application::api_key]
 //! Called-by: [gateway::bootstrap, gateway::guard, tests]
 //! Invariants: [a PAT's allowed_workspace_ids is always an intersection of the live ACTIVE membership set with the credential's bound workspace; a stale binding whose membership was revoked yields Forbidden, never a silent tenant-wide downgrade; a key verified only by the previous pepper is rehashed after validation and the rehash is never fatal to the request (ADR-0059 D-H); the touch throttle gates only the last_used_at write, so lookup and validation run on every request and a revoked or expired key is refused on the very next request whatever the throttle window holds (M02 D8)]
 //! Spec: Baseline §73.5.1; §6.1.1; §33; §78.1; ADR-0035; ADR-0059
@@ -28,11 +28,9 @@ use std::net::IpAddr;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
-use humaux_adapters::credential_repo::{mark_used, mark_used_batch};
-use humaux_adapters::postgres::RuntimeDbPool;
 pub use humaux_application::api_key::CredentialScope;
 use humaux_application::api_key::{CredentialStore, VerifiedCredential, authenticate_key};
-use humaux_application::auth::{OAuthGrantStore, authenticate_oauth_access};
+use humaux_application::auth::{CredentialBatchTouch, OAuthGrantStore, authenticate_oauth_access};
 use humaux_application::bearer::VerifiedAccess;
 use humaux_application::signed_token::TokenKeys;
 use humaux_domain::error::ErrorCode;
@@ -158,12 +156,12 @@ impl TouchThrottle {
 
     pub(crate) async fn stamp(
         &self,
-        pool: &RuntimeDbPool,
+        store: &impl CredentialStore,
         principal: PrincipalId,
         now: SystemTime,
     ) -> Result<(), ErrorCode> {
         if self.claim(principal, now)
-            && let Err(code) = mark_used(pool, principal.0).await
+            && let Err(code) = store.mark_used(principal).await
         {
             self.release(principal);
             return Err(code);
@@ -184,16 +182,20 @@ pub(crate) struct BatchTouch {
 }
 
 impl BatchTouch {
-    pub(crate) fn new(pool: Arc<RuntimeDbPool>, interval: Duration, seconds: i32) -> Self {
+    pub(crate) fn with_store(
+        store: impl CredentialBatchTouch + 'static,
+        interval: Duration,
+        seconds: i32,
+    ) -> Self {
         let throttle = Arc::new(TouchThrottle::new(interval));
         let (pending, receiver) = mpsc::channel(TOUCH_MAP_CAP);
         // One writer drains eligible requests together. It owns admitted work if a request is cancelled.
-        tokio::spawn(Self::flush(pool, receiver, Arc::clone(&throttle), seconds));
+        tokio::spawn(Self::flush(store, receiver, Arc::clone(&throttle), seconds));
         Self { throttle, pending }
     }
 
     async fn flush(
-        pool: Arc<RuntimeDbPool>,
+        store: impl CredentialBatchTouch,
         mut receiver: mpsc::Receiver<PendingTouch>,
         claims: Arc<TouchThrottle>,
         seconds: i32,
@@ -201,14 +203,14 @@ impl BatchTouch {
         let mut batch = Vec::new();
         let mut ids = Vec::new();
         while receiver.recv_many(&mut batch, TOUCH_MAP_CAP).await != 0 {
-            ids.extend(batch.iter().map(|(principal, _, _)| principal.0));
-            let result = mark_used_batch(&pool, &ids, seconds).await;
+            ids.extend(batch.iter().map(|(principal, _, _)| *principal));
+            let result = store.mark_used_batch(&ids, seconds).await;
             let outcome = result.as_ref().map(|_| ()).map_err(|code| *code);
             ids.clear();
             for (principal, claimed_at, done) in batch.drain(..) {
                 if !result
                     .as_ref()
-                    .is_ok_and(|written| written.contains_key(&principal.0))
+                    .is_ok_and(|written| written.contains_key(&principal))
                 {
                     claims.release_claim(principal, claimed_at);
                 }
@@ -250,7 +252,7 @@ impl BatchTouch {
 /// Every request reads the credential row and validates it (M02 D8); `touch` only decides whether this request also
 /// writes `last_used_at`, and a rejected credential never reaches it.
 pub async fn authenticate_service_credential(
-    pool: &RuntimeDbPool,
+    store: &impl CredentialStore,
     authorization_header: &str,
     pepper: &[u8],
     pepper_previous: Option<&[u8]>,
@@ -259,7 +261,7 @@ pub async fn authenticate_service_credential(
     touch: &TouchThrottle,
 ) -> Result<AuthenticatedServiceCredential, ErrorCode> {
     let credential = authenticate_live(
-        &crate::bootstrap::credential_store(pool),
+        store,
         authorization_header,
         pepper,
         pepper_previous,
@@ -269,7 +271,7 @@ pub async fn authenticate_service_credential(
     )
     .await?;
     touch
-        .stamp(pool, credential.identity().principal(), now)
+        .stamp(store, credential.identity().principal(), now)
         .await?;
     Ok(credential)
 }
@@ -365,6 +367,21 @@ fn parse_bearer_credential(header: &str) -> Result<(&str, &str), ErrorCode> {
 mod tests {
     use super::*;
 
+    impl BatchTouch {
+        // The PostgreSQL gateway fixture starts the same writer directly.
+        pub(crate) fn new(
+            pool: Arc<humaux_adapters::postgres::RuntimeDbPool>,
+            interval: Duration,
+            seconds: i32,
+        ) -> Self {
+            Self::with_store(
+                humaux_adapters::credential_repo::PostgresCredentialBatchTouch::new(pool),
+                interval,
+                seconds,
+            )
+        }
+    }
+
     fn secs(n: u64) -> Duration {
         Duration::from_secs(n)
     }
@@ -444,6 +461,67 @@ mod tests {
             "the evicted one writes again"
         );
         assert_eq!(throttle.last_touch.lock().unwrap().len(), TOUCH_MAP_CAP);
+    }
+
+    type BatchResult = Result<HashMap<PrincipalId, OffsetDateTime>, ErrorCode>;
+
+    struct ControlledBatchStore(
+        mpsc::UnboundedSender<(Vec<PrincipalId>, oneshot::Sender<BatchResult>)>,
+    );
+
+    #[async_trait::async_trait]
+    impl CredentialBatchTouch for ControlledBatchStore {
+        async fn mark_used_batch(&self, principals: &[PrincipalId], _: i32) -> BatchResult {
+            let (reply, result) = oneshot::channel();
+            self.0.send((principals.to_vec(), reply)).unwrap();
+            result.await.unwrap()
+        }
+    }
+
+    #[tokio::test]
+    async fn batched_touch_survives_cancellation_and_retries_unwritten_claims() {
+        let (writes, mut batches) = mpsc::unbounded_channel();
+        let batch = Arc::new(BatchTouch::with_store(
+            ControlledBatchStore(writes),
+            secs(60),
+            60,
+        ));
+        let (cancelled, retry) = (PrincipalId::new(), PrincipalId::new());
+        let now = SystemTime::UNIX_EPOCH;
+
+        let active = Arc::clone(&batch);
+        let request = tokio::spawn(async move { active.stamp(cancelled, now).await });
+        let (ids, reply) = tokio::time::timeout(secs(5), batches.recv())
+            .await
+            .expect("the writer must receive the admitted request")
+            .unwrap();
+        assert_eq!(ids, [cancelled]);
+        request.abort();
+        assert!(request.await.unwrap_err().is_cancelled());
+        reply
+            .send(Ok(HashMap::from([(cancelled, OffsetDateTime::UNIX_EPOCH)])))
+            .unwrap();
+
+        for outcome in [
+            Err(ErrorCode::DependencyUnavailable),
+            Ok(HashMap::new()),
+            Ok(HashMap::from([(retry, OffsetDateTime::UNIX_EPOCH)])),
+        ] {
+            let expected = outcome.as_ref().map(|_| ()).map_err(|code| *code);
+            let writer = async {
+                let (ids, reply) = batches.recv().await.unwrap();
+                assert_eq!(ids, [retry]);
+                reply.send(outcome).unwrap();
+            };
+            let (actual, ()) = tokio::time::timeout(secs(5), async {
+                tokio::join!(batch.stamp(retry, now), writer)
+            })
+            .await
+            .expect("the batch writer and each retry must make progress");
+            assert_eq!(actual, expected);
+        }
+        assert!(!batch.throttle.claim(cancelled, now));
+        assert!(!batch.throttle.claim(retry, now));
     }
 
     #[test]

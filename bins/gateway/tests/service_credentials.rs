@@ -7,7 +7,7 @@
 //!   x=[control.api_key_lookup, control.api_key_rehash, control.api_key_touch_last_used,
 //!   control.credential_pepper_epoch, control.oauth_grant_revoke, control.revoke_api_key],
 //!   PostgreSQL(role_public_worker) x=[control.api_key_touch_last_used_batch, control.api_key_touch_last_used_batch_rows]]; env=[HUMAUX_GATEWAY_PG_DSN,
-//!   HUMAUX_TEST_PG_DSN]; modules=[adapters::credential_repo, adapters::postgres, application::api_key, application::auth, application::bearer, application::oauth, application::signed_token, cache::region, domain::error, domain::ids, gateway::auth, humaux-testkit,
+//!   HUMAUX_TEST_PG_DSN]; modules=[adapters::credential_repo, adapters::postgres, application::api_key, application::auth, application::bearer, application::oauth, application::signed_token, cache::region, domain::error, domain::identity, domain::ids, gateway::auth, humaux-testkit,
 //!   protocol::edge]
 //! Called-by: [cargo-test]
 //! Invariants: [each test provisions its own PostgreSQL role/credential rows and tears them down; no test relies on another test's credential state;
@@ -19,17 +19,20 @@
 
 use std::net::{IpAddr, Ipv4Addr};
 use std::str::FromStr;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use humaux_adapters::credential_repo::{PostgresCredentialStore, mark_used_batch};
+use humaux_adapters::credential_repo::PostgresCredentialBatchTouch;
 use humaux_adapters::postgres::{RuntimeDbPool, load_pool_settings};
 use humaux_application::api_key::{CredentialRouteHint, authenticate_key};
+use humaux_application::auth::CredentialBatchTouch;
 use humaux_application::auth::authenticate_oauth_access;
 use humaux_application::bearer::VerifiedAccess;
 use humaux_application::oauth::{ACCESS_TOKEN_LABEL, AccessTerms, access_token_payload};
 use humaux_application::signed_token::TokenKeys;
 use humaux_cache::BoundedRegion;
 use humaux_domain::error::ErrorCode;
+use humaux_domain::identity::PrincipalId;
 use humaux_domain::ids::{TenantId, UserId, WorkspaceId};
 use humaux_gateway::auth::{
     AuthenticatedServiceCredential, CredentialScope, TouchThrottle, authenticate_service_credential,
@@ -54,7 +57,7 @@ struct Key {
 
 struct Handle {
     rt: tokio::runtime::Runtime,
-    runtime: RuntimeDbPool,
+    runtime: Arc<RuntimeDbPool>,
     /// What `GatewayGuard` holds in production: one throttle for every request this handle authenticates.
     touch: TouchThrottle,
     admin: Client,
@@ -200,7 +203,7 @@ impl DbIntegrationFixture for CredentialFixture {
         seed.commit().map_err(setup_failed)?;
         Ok(Handle {
             rt,
-            runtime,
+            runtime: Arc::new(runtime),
             touch: TouchThrottle::new(TEST_TOUCH_INTERVAL),
             admin,
             gateway,
@@ -285,7 +288,7 @@ impl Handle {
         now: SystemTime,
     ) -> Result<AuthenticatedServiceCredential, ErrorCode> {
         self.rt.block_on(authenticate_service_credential(
-            &self.runtime,
+            self.runtime.as_ref(),
             &format!("Bearer {}", key.wire),
             pepper,
             previous,
@@ -425,7 +428,7 @@ fn oauth_access_uses_committed_grant_and_workspace_facts() {
         let authenticate = || {
             f.rt.block_on(authenticate_oauth_access(
                 &pool,
-                &PostgresCredentialStore::new(&pool),
+                &pool,
                 VerifiedAccess::verify(&keys, &token, resource, now)?,
                 now,
             ))
@@ -1185,7 +1188,7 @@ fn live_route(
     key: &Key,
 ) -> Result<CredentialRouteHint, ErrorCode> {
     rt.block_on(authenticate_key(
-        &PostgresCredentialStore::new(runtime),
+        runtime,
         key.wire.split_once('.').unwrap().0,
         &key.wire,
         TEST_PEPPER,
@@ -1311,10 +1314,32 @@ fn pre_route_batch_touch_counts_real_updates_and_keeps_route_generation() {
             0,
             "legacy door skips the same window"
         );
+        let store = PostgresCredentialBatchTouch::new(Arc::clone(&f.runtime));
+        let principals = [PrincipalId(key.id), PrincipalId(peer.id)];
+        let mut settings = load_pool_settings(Some("1")).unwrap();
+        settings.statement_timeout = Duration::from_secs(2);
+        let dsn = std::env::var("HUMAUX_GATEWAY_PG_DSN").unwrap();
+        let blocked_store = PostgresCredentialBatchTouch::new(Arc::new(
+            f.rt.block_on(RuntimeDbPool::connect_with(&dsn, &settings))
+                .unwrap(),
+        ));
+        let before_failure = (f.usage_state(&key), f.usage_state(&peer));
+        let mut lock = db_ok(f.admin.transaction());
+        db_ok(lock.query_one(
+            "SELECT api_key_id FROM control.api_keys WHERE api_key_id = $1 FOR UPDATE",
+            &[&peer.id],
+        ));
+        assert_eq!(
+            f.rt.block_on(blocked_store.mark_used_batch(&principals, 60)),
+            Err(ErrorCode::DependencyUnavailable),
+        );
+        db_ok(lock.rollback());
+        assert_eq!((f.usage_state(&key), f.usage_state(&peer)), before_failure);
+
         let mut updates = 0;
         for _ in 0..100 {
             updates +=
-                f.rt.block_on(mark_used_batch(&f.runtime, &[key.id, key.id], 60))
+                f.rt.block_on(store.mark_used_batch(&[PrincipalId(key.id); 2], 60))
                     .unwrap()
                     .len();
         }
@@ -1322,10 +1347,10 @@ fn pre_route_batch_touch_counts_real_updates_and_keeps_route_generation() {
         assert!(f.used(&key));
         assert!(!f.used(&peer));
         let mixed =
-            f.rt.block_on(mark_used_batch(&f.runtime, &[key.id, peer.id], 60))
+            f.rt.block_on(store.mark_used_batch(&principals, 60))
                 .unwrap();
         assert_eq!(mixed.len(), 1);
-        assert!(mixed.contains_key(&peer.id));
+        assert!(mixed.contains_key(&PrincipalId(peer.id)));
         assert!(f.used(&peer));
         assert!(live_route(&f.rt, &f.runtime, &key).is_ok_and(|live| live == before));
     });

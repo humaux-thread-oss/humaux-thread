@@ -57,8 +57,8 @@
 //!   HUMAUX_GATEWAY_RETRIEVAL_RPC_PERMIT_TTL_SECONDS, HUMAUX_GATEWAY_RETRIEVAL_RPC_SERVER_UID,
 //!   HUMAUX_GATEWAY_RETRIEVAL_RPC_SOCKET_PATH, HUMAUX_GATEWAY_TASK_LEASE_TTL_SECONDS,
 //!   HUMAUX_GATEWAY_TOKEN_HMAC_KEY, HUMAUX_GATEWAY_TOKEN_HMAC_KEY_PREVIOUS, HUMAUX_GATEWAY_TRUSTED_PROXY_CIDRS,
-//!   HUMAUX_GATEWAY_UNDO_WINDOW_SECONDS, HUMAUX_GATEWAY_UNKNOWN]; modules=[adapters::affect_repo, adapters::attribution_repo, adapters::audited_read_quota, adapters::confirm_token_repo, adapters::context_repo, adapters::continuity_read, adapters::credential_repo, adapters::distill_repo, adapters::email, adapters::entitlement_repo, adapters::forget_repo, adapters::grep_repo, adapters::independent_audit, adapters::login_repo, adapters::memory_governance_repo, adapters::memory_repo, adapters::oauth_repo, adapters::operation_receipt, adapters::postgres, adapters::projection_worker, adapters::quota_repo, adapters::remember, adapters::retrieve, adapters::subject_repo, application::affect, application::api_key, application::auth, application::cimd, application::continuity, application::distill, application::forget, application::independent_audit, application::lifecycle_execution, application::login, application::oauth, application::oauth_exchange, application::read_quota, application::recall_read, application::remember, application::retrieval_embedding_port, application::session, cache::bounded, contracts::config_registry, contracts::retrieval_config, domain::audit, domain::billing, domain::context, domain::dataclass, domain::error, domain::identity, domain::ids, gateway::admission, gateway::auth, gateway::auth_pages, gateway::billing_webhook, gateway::cached_embedding, gateway::context, gateway::guard, gateway::limiter, gateway::mcp_application, gateway::oauth_http, gateway::recall, gateway::remember, gateway::rerank_client, gateway::retrieval_embedding_client, gateway::route_cache, gateway::status, infra-cell::permit, infra-cell::resource, infra-cell::transport, infra-egress::oauth_metadata, protocol::edge, protocol::mcp, protocol::mcp_catalog, retrieval::rerank, telemetry::cache, telemetry::metrics]
-//! Called-by: [gateway::auth, gateway::context, gateway::guard, gateway::main, gateway::mcp_application, gateway::oauth_http, gateway::memory, gateway::recall, tests]
+//!   HUMAUX_GATEWAY_UNDO_WINDOW_SECONDS, HUMAUX_GATEWAY_UNKNOWN]; modules=[adapters::affect_repo, adapters::attribution_repo, adapters::audited_read_quota, adapters::confirm_token_repo, adapters::context_repo, adapters::continuity_read, adapters::credential_repo, adapters::distill_repo, adapters::email, adapters::entitlement_repo, adapters::forget_repo, adapters::grep_repo, adapters::independent_audit, adapters::login_repo, adapters::memory_governance_repo, adapters::memory_repo, adapters::oauth_repo, adapters::operation_receipt, adapters::postgres, adapters::projection_worker, adapters::quota_repo, adapters::remember, adapters::retrieve, adapters::subject_repo, application::affect, application::auth, application::cimd, application::continuity, application::distill, application::forget, application::independent_audit, application::lifecycle_execution, application::login, application::oauth, application::oauth_exchange, application::read_quota, application::recall_read, application::remember, application::retrieval_embedding_port, application::session, cache::bounded, contracts::config_registry, contracts::retrieval_config, domain::audit, domain::billing, domain::context, domain::dataclass, domain::error, domain::identity, domain::ids, gateway::admission, gateway::auth, gateway::auth_pages, gateway::billing_webhook, gateway::cached_embedding, gateway::context, gateway::guard, gateway::limiter, gateway::mcp_application, gateway::oauth_http, gateway::recall, gateway::remember, gateway::rerank_client, gateway::retrieval_embedding_client, gateway::route_cache, gateway::status, infra-cell::permit, infra-cell::resource, infra-cell::transport, infra-egress::oauth_metadata, protocol::edge, protocol::mcp, protocol::mcp_catalog, retrieval::rerank, telemetry::cache, telemetry::metrics]
+//! Called-by: [gateway::context, gateway::guard, gateway::main, gateway::mcp_application, gateway::oauth_http, gateway::memory, gateway::recall, tests]
 //! Invariants: [one process serves every (tenant, workspace) pair with no per-process stream cache or registry table; GuardSettings::tenant_network stays empty until a separate authorization approves a tenant-specific network policy]
 //! Spec: Baseline §34.0.1; §78.1; ADR-0031; ADR-0032; ADR-0054; ADR-0084 D-E; ADR-0084 U7; ADR-0125
 //!
@@ -80,6 +80,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use humaux_adapters::credential_repo::PostgresCredentialBatchTouch;
 use humaux_adapters::{
     attribution_repo::AttributionLadder,
     confirm_token_repo,
@@ -2631,13 +2632,6 @@ pub(crate) fn remember_store(
     humaux_adapters::remember::PostgresRememberStore::new(pool, commercial_write_quota())
 }
 
-/// Wire the §73.5 credential facts and audited rehash door.
-pub(crate) fn credential_store(
-    pool: &RuntimeDbPool,
-) -> impl humaux_application::api_key::CredentialStore + '_ {
-    humaux_adapters::credential_repo::PostgresCredentialStore::new(pool)
-}
-
 /// Apply the operator's public client registrations as one transaction before exposing the OAuth surface.
 pub async fn provision_oauth_clients(
     pool: &RuntimeDbPool,
@@ -2869,7 +2863,7 @@ impl GuardCredentials for GuardPersistence {
         cache: Option<&CredentialRouteCache>,
     ) -> Result<AuthenticatedBearer, ErrorCode> {
         auth::authenticate_live(
-            &credential_store(&self.0),
+            self.0.as_ref(),
             header,
             pepper,
             previous_pepper,
@@ -2889,7 +2883,7 @@ impl GuardCredentials for GuardPersistence {
     ) -> Result<AuthenticatedBearer, ErrorCode> {
         auth::authenticate_access_token(
             self.0.as_ref(),
-            &credential_store(&self.0),
+            self.0.as_ref(),
             keys,
             token,
             resource,
@@ -2904,11 +2898,15 @@ impl GuardCredentials for GuardPersistence {
         principal: PrincipalId,
         now: SystemTime,
     ) -> Result<(), ErrorCode> {
-        throttle.stamp(&self.0, principal, now).await
+        throttle.stamp(self.0.as_ref(), principal, now).await
     }
 
     fn batch_touch(&self, interval: Duration, seconds: i32) -> BatchTouch {
-        BatchTouch::new(Arc::clone(&self.0), interval, seconds)
+        BatchTouch::with_store(
+            PostgresCredentialBatchTouch::new(Arc::clone(&self.0)),
+            interval,
+            seconds,
+        )
     }
 }
 
