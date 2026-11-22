@@ -297,6 +297,10 @@ impl GatewayMcpApplication {
         self
     }
 
+    fn recall_reads<T: From<crate::bootstrap::ContextRecallReadWiring>>(&self) -> T {
+        T::from(self.context_recall_reads.clone())
+    }
+
     fn validated(
         &self,
         tool: ToolName,
@@ -2373,7 +2377,7 @@ impl GatewayMcpApplication {
             affect,
             mood_congruence,
         };
-        let reads = self.context_recall_reads.clone();
+        let reads = self.recall_reads();
         let bootstrap = self.context_bootstrap.clone();
         let catalog = self.catalog.clone();
         let pending = self
@@ -2385,7 +2389,7 @@ impl GatewayMcpApplication {
                 raw_arguments,
                 move |request| async move {
                     recall::search(
-                        reads.into(),
+                        reads,
                         runtime,
                         catalog,
                         request.authorization().clone(),
