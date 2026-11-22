@@ -2713,7 +2713,6 @@ pub(crate) async fn register_dynamic_oauth_client(
     }
 }
 
-/// Wire the chooser read and consent ports to the gateway pool.
 pub fn oauth_chooser(pool: Arc<RuntimeDbPool>) -> humaux_application::oauth_exchange::OAuthChooser {
     humaux_application::oauth_exchange::OAuthChooser::new(pool.clone(), pool.clone(), pool)
 }

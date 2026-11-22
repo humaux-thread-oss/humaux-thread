@@ -377,10 +377,9 @@ pub trait ChooserEntitlementStore: Send + Sync {
     ) -> Result<BoundedSet<TenantId>, ErrorCode>;
 }
 
-/// Atomic persistence for an approved chooser selection.
+/// ADR-0137: The locks protecting the selected target must survive until the code commits.
 #[async_trait::async_trait]
 pub trait ChooserConsentStore: Send + Sync {
-    /// Recheck the exact selection and commit any CIMD registration together with the code.
     async fn issue_chooser_code(
         &self,
         session: VerifiedSession,
@@ -392,7 +391,6 @@ pub trait ChooserConsentStore: Send + Sync {
     ) -> Result<String, ErrorCode>;
 }
 
-/// List permitted tenant and workspace targets and authorize an exact selection.
 pub struct OAuthChooser {
     identity: Arc<dyn ChooserIdentityStore>,
     entitlement: Arc<dyn ChooserEntitlementStore>,
@@ -400,7 +398,6 @@ pub struct OAuthChooser {
 }
 
 impl OAuthChooser {
-    /// Assemble the candidate read and atomic consent ports.
     pub fn new(
         identity: Arc<dyn ChooserIdentityStore>,
         entitlement: Arc<dyn ChooserEntitlementStore>,
@@ -413,7 +410,6 @@ impl OAuthChooser {
         }
     }
 
-    /// Return an opaque code only after the approved selection commits.
     pub async fn issue_code(
         &self,
         session: VerifiedSession,

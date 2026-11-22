@@ -105,7 +105,6 @@ pub async fn begin(pool: &RuntimeDbPool) -> Result<OAuthTxn, ErrorCode> {
     })
 }
 
-/// Lock admission for a verified target while preparing the code in this transaction.
 async fn begin_chooser_consent(
     pool: &RuntimeDbPool,
     session: VerifiedSession,
