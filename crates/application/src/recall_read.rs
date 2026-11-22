@@ -1811,34 +1811,6 @@ pub trait ContextProjectionReadPort<T: ?Sized + Sync, R: Sync>: Send + Sync {
     ) -> Option<u64>;
 }
 
-#[async_trait]
-impl<T, R, P> ContextProjectionReadPort<T, R> for Arc<P>
-where
-    T: ?Sized + Sync,
-    R: Sync,
-    P: ContextProjectionReadPort<T, R> + ?Sized,
-{
-    async fn family_read_state(
-        &self,
-        authorization: &AuthorizationScope,
-        key: &StreamKey,
-        unserved: UnservedLedger,
-    ) -> Result<RecallReadState, ErrorCode> {
-        self.as_ref()
-            .family_read_state(authorization, key, unserved)
-            .await
-    }
-
-    async fn count_visible(
-        &self,
-        transport: &T,
-        registry: &R,
-        read: VisibleIndexRead<'_>,
-    ) -> Option<u64> {
-        self.as_ref().count_visible(transport, registry, read).await
-    }
-}
-
 /// §23.1② live `visible` for PG-only read routes (`memory.*`, `context.assemble`) through the route and index ports.
 pub async fn visible_index_count(
     route: &dyn RecallRoutePort,
