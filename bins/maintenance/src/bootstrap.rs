@@ -1,6 +1,6 @@
 //! `maintenance::bootstrap` — Wires maintenance operator adapters from process configuration (ADR-0130 D2).
 //! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-projection, serde_json, tokio, uuid]; services=[]; env=[HUMAUX_MAINTENANCE_EMBEDDING_DIMENSION, HUMAUX_MAINTENANCE_PRIVATE_MEMORY_COLLECTION, HUMAUX_MAINTENANCE_QDRANT_CIDR,
-//!   HUMAUX_MAINTENANCE_QDRANT_HOST, HUMAUX_MAINTENANCE_QDRANT_PORT]; modules=[adapters::affect_repo, adapters::maintenance_repo, adapters::postgres, adapters::projection_worker, adapters::provisioning, adapters::qdrant, adapters::reasoning_route_onboarding, adapters::rebuild, adapters::retrieval_provisioning,
+//!   HUMAUX_MAINTENANCE_QDRANT_HOST, HUMAUX_MAINTENANCE_QDRANT_PORT]; modules=[adapters::affect_repo, adapters::maintenance_repo, adapters::postgres, adapters::projection_worker, adapters::provisioning, adapters::reasoning_route_onboarding, adapters::rebuild, adapters::retrieval_provisioning,
 //!   application::knowledge_backup::drill_projection, application::membership_admin, application::operator_provisioning, application::partition_retention, application::reasoning_route_admin, application::scheduler,
 //!   domain::egress, maintenance::main, projection::stream]
 //! Called-by: [maintenance::drill, maintenance::main, maintenance::rebuild_cli, maintenance::retention, maintenance::serve]
@@ -13,7 +13,6 @@ use humaux_adapters::maintenance_repo::{
 use humaux_adapters::postgres::{MaintenanceDbPool, RetentionExecutor, RetrievalWorkerDbPool};
 use humaux_adapters::projection_worker::{PassConfig, SharedProjectionDeps};
 use humaux_adapters::provisioning::{self, ProvisioningError};
-use humaux_adapters::qdrant::RetrievalFamily;
 use humaux_adapters::reasoning_route_onboarding::ReasoningRouteAdapter;
 use humaux_adapters::rebuild::{
     self, NoProviderEmbedder, RebuildDeps, ScannerPin, Stream, Verdict, WorkerLabel,
@@ -27,7 +26,7 @@ use humaux_application::operator_provisioning::{
 use humaux_application::partition_retention::{PartitionRetentionPort, RetentionAdmin};
 use humaux_application::scheduler::{MaintenanceServePort, RedriveAudit};
 use humaux_domain::egress::ProcessorId;
-use humaux_projection::stream::{Backoff, ClaimFamily};
+use humaux_projection::stream::{Backoff, ClaimFamily, RetrievalFamily};
 use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;

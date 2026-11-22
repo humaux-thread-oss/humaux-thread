@@ -21,8 +21,8 @@
 //!   HUMAUX_TEST_GITLEAKS_VERSION, PATH];
 //!   modules=[adapters::private_projection_registry, adapters::tests::support::a2_fixture,
 //!   adapters::tests::support::governance_ops, adapters::tests::support::scratch_qdrant,
-//!   humaux-infra-cell, humaux-local-secret-scan, humaux-projection, humaux-retrieval, humaux-retrieval-provider,
-//!   maintenance::tests::support::containers, maintenance::tests::support::throwaway]
+//!   humaux-infra-cell, humaux-local-secret-scan, humaux-retrieval, humaux-retrieval-provider,
+//!   maintenance::tests::support::containers, maintenance::tests::support::throwaway, projection::stream]
 //! Called-by: [cargo-test]
 //! Invariants: [the backed-up cluster is a scratch project humaux-c37-<purpose>-<pid>-<n> from deploy/compose/backup.yml
 //!   (TCP on loopback, migrated from the files), receipts without a source go to a throwaway database
@@ -54,7 +54,7 @@ mod scratch_qdrant;
 use async_trait as _;
 use humaux_infra_cell as _;
 use humaux_local_secret_scan as _;
-use humaux_projection as _;
+use humaux_projection::stream::RetrievalFamily;
 use humaux_retrieval as _;
 use humaux_retrieval_provider as _;
 use sqlx as _;
@@ -271,6 +271,16 @@ impl Drop for Leftovers {
             }
         }
     }
+}
+
+#[test]
+fn drill_retrieval_family_wire_and_collection_names() {
+    let names = ["private_memory_v1", "public_knowledge_v1", "code_v1"];
+    assert_eq!(RetrievalFamily::ALL.map(RetrievalFamily::as_db_str), names);
+    assert_eq!(
+        RetrievalFamily::ALL.map(RetrievalFamily::collection_name),
+        names
+    );
 }
 
 // ============================================================================

@@ -1,9 +1,9 @@
 //! `adapters::qdrant` — Qdrant multitenant placement adapter (§17, T5.4+T5.6).
 //! Depends-on: crates=[humaux-contracts, humaux-domain, humaux-infra-cell, humaux-projection, serde_json, sqlx, uuid];
 //!   services=[Qdrant(*)]; env=[]; modules=[contracts::config_registry, domain::affect_read, domain::authority, domain::dataclass, domain::identity,
-//!   domain::ids, domain::memory, domain::subject, domain::ticket_family, infra-cell::permit, infra-cell::transport,
+//!   domain::ids, domain::memory, domain::subject, infra-cell::permit, infra-cell::transport,
 //!   projection::card, projection::dense]
-//! Called-by: [adapters::placement_repo, adapters::projection_worker, adapters::rebuild, adapters::retrieval_provisioning, adapters::retrieve, adapters::stream_repo, maintenance::bootstrap, tests]
+//! Called-by: [adapters::placement_repo, adapters::projection_worker, adapters::rebuild, adapters::retrieval_provisioning, adapters::retrieve, adapters::stream_repo, tests]
 //! Invariants: [every wire call takes &dyn IntraCellHttpTransport carrying a CellAccessPermit; Qdrant down ->
 //!   QdrantTransportError to the caller, no fallback search; tombstoned points are filtered by the overlay, never
 //!   counted as visible; the count takes a VisibleCountFilter (one stream) only, search/scroll take a
@@ -57,7 +57,6 @@ use humaux_domain::identity::{AuthorizationScope, VisibilityClass};
 use humaux_domain::ids::{TenantId, UserId, WorkspaceId};
 use humaux_domain::memory::MemoryType;
 use humaux_domain::subject::SubjectId;
-use humaux_domain::ticket_family::TicketFamily;
 use humaux_infra_cell::{
     CellAccessPermit, IntraCellError, IntraCellHttpTransport, IntraCellMethod, IntraCellRequest,
 };
@@ -67,64 +66,10 @@ use humaux_projection::dense::{
     AFFECT_LABELS_FIELD, AFFECT_VALENCE_FIELD, ARCHIVED_FIELD, Condition, DenseQueryFilter,
     FieldMatch, SUBJECT_IDS_FIELD, StreamCountFilter, build_dense_filter,
 };
+pub use humaux_projection::stream::RetrievalFamily;
 use serde_json::{Value, json};
 use sqlx::types::time::OffsetDateTime;
 use uuid::Uuid;
-
-// ============================================================================
-// §17 — three retrieval families
-// ============================================================================
-
-/// The three logical retrieval families §17 names — a closed set, no `Other`. This enum plus
-/// [`RetrievalFamily::collection_name`] is the single control point for spelling a collection
-/// name (§17: "collection/shard placement 必须由单独控制面管理，不能散落在业务代码").
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum RetrievalFamily {
-    PrivateMemoryV1,
-    PublicKnowledgeV1,
-    CodeV1,
-}
-
-impl RetrievalFamily {
-    /// Qdrant collection name for this family — §17's three names, verbatim.
-    pub fn collection_name(self) -> &'static str {
-        match self {
-            Self::PrivateMemoryV1 => "private_memory_v1",
-            Self::PublicKnowledgeV1 => "public_knowledge_v1",
-            Self::CodeV1 => "code_v1",
-        }
-    }
-
-    /// All three families, for callers that need to provision/inspect every collection
-    /// (e.g. the tenant index bootstrap, §17.1).
-    pub const ALL: [RetrievalFamily; 3] =
-        [Self::PrivateMemoryV1, Self::PublicKnowledgeV1, Self::CodeV1];
-
-    /// `projection.tenant_placements.projection_family`'s DB wire value (migration 0068's
-    /// CHECK constraint). Same spelling as [`Self::collection_name`] today — a promoted
-    /// tenant's `collection_name` can diverge from its `projection_family` once a dedicated
-    /// collection gets its own name (§17.3's promotion path), so this stays a separate method
-    /// rather than a type alias, even though nothing has diverged them yet.
-    pub fn as_db_str(self) -> &'static str {
-        self.collection_name()
-    }
-
-    /// The §15.1 ticket family whose `stream_log` rows this retrieval family indexes — the
-    /// bridge between §17's collection identity and §15.1's `(domain, projection_kind,
-    /// projection_version)` triple. `None` for the two families that carry no private ticket
-    /// stream (public knowledge / code are not `projection.stream_log` producers).
-    ///
-    /// This exists so the retrieval worker, the consolidation worker's rollup re-signal and
-    /// the seeded gateway config can all name the same family without three hand-aligned
-    /// spellings of it (card 21; §78.1). `retrieval_family_matches_ticket_family` below pins
-    /// the two names to each other.
-    pub fn ticket_family(self) -> Option<TicketFamily> {
-        match self {
-            Self::PrivateMemoryV1 => Some(TicketFamily::PrivateMemory),
-            Self::PublicKnowledgeV1 | Self::CodeV1 => None,
-        }
-    }
-}
 
 /// Qdrant's own distance-metric enum (not a Humaux type) — the three metrics Qdrant 1.19
 /// documents for dense vectors. `vector_size` is a required parameter, never hardcoded here:
