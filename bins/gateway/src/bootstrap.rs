@@ -2961,6 +2961,10 @@ pub fn recall_query_log_store(
     ))
 }
 
+pub(crate) fn continuity_publication_port(pool: Arc<RuntimeDbPool>) -> Arc<RuntimeDbPool> {
+    pool
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

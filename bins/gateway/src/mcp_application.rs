@@ -1025,7 +1025,7 @@ impl GatewayMcpApplication {
             .continuity_list_merge_attempts
             .ok_or(ErrorCode::Internal)?;
         let requested_workspace = workspace(value)?;
-        let pool = self.runtime_pool.clone();
+        let publication = crate::bootstrap::continuity_publication_port(self.runtime_pool.clone());
         let catalog = self.catalog.clone();
         self.guard
             .run_local_write(
@@ -1036,7 +1036,7 @@ impl GatewayMcpApplication {
                 move |request| async move {
                     let workspace_id = request.workspace_id().ok_or(ErrorCode::InvalidInput)?;
                     let outcome = continuity::publish(
-                        pool,
+                        publication,
                         request.authorization().clone(),
                         continuity::PublishFacetCommand {
                             list_merge_attempts,
