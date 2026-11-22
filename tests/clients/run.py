@@ -8,6 +8,7 @@ from http.client import HTTPConnection, HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+import platform
 from pathlib import Path
 import re
 import secrets
@@ -486,17 +487,11 @@ def claude_hosted(document, redirect, env):
         if response.code == 403:
             fixture_source = "https://claude.com/docs/connectors/building/lazy-authentication#identify-claude-with-a-client-id-metadata-document"
             cimd += f"; local CIMD fixture from {fixture_source} (accessed 2026-11-21)"
-            fixture = Path("bins/gateway/tests/ci_claude_cimd.rs")
-            # Cargo discovers integration tests in the package on this disposable checkout.
-            with fixture.open("x") as output:
-                output.write((HERE / "claude_cimd.rs").read_text())
-            try:
-                result = run(["cargo", "test", "--locked", "-q", "-p", "humaux-gateway",
-                              "--test", "ci_claude_cimd"], {**env, "CARGO_PROFILE_TEST_DEBUG": "0"}, timeout=390)
-                if result.returncode:
-                    failure.append(f"CIMD fixture assertion exited {result.returncode}")
-            finally:
-                fixture.unlink()
+            result = run(["cargo", "test", "--locked", "-q", "-p", "humaux-gateway",
+                          "--test", "oauth_flow", "claude_public_cimd_uses_its_exact_callback"],
+                         {**env, "CARGO_PROFILE_TEST_DEBUG": "0"}, timeout=390)
+            if result.returncode:
+                failure.append(f"CIMD fixture assertion exited {result.returncode}")
         else:
             failure.append("CIMD public GET failed")
     except (OSError, HTTPException) as error:
@@ -512,7 +507,7 @@ def claude_hosted(document, redirect, env):
 
 def hosted(name, document, redirect, env):
     if name == "Cursor Web":
-        doc_oauth(name, "hosted", redirect, "https://prod.cursor.com/docs/mcp", env)
+        doc_oauth(name, "hosted", redirect, "https://prod.cursor.com/docs/mcp#static-redirect-url", env)
         return
     if name == "claude.ai":
         claude_hosted(document, redirect, env)
@@ -591,7 +586,7 @@ def cli(name, version, package, binary, env):
     version_check = run([executable, "--version"], env) if Path(executable).is_file() else installed
     if installed.returncode or version_check.returncode or version not in version_check.stdout:
         status = "FAIL" if FAULT == "qwen-consent" else "not_applicable"
-        record(name, version, status, f"Pinned package {package} install/version probe failed on Linux ARM64")
+        record(name, version, status, f"Pinned package {package} install/version probe failed on {platform.system()} {platform.machine()}")
         return
     if binary in {"qwen", "kimi", "claude", "codebuddy"}:
         workspace = prefix / "probe-workspace"
@@ -733,7 +728,7 @@ def reports():
     output.mkdir(exist_ok=True)
     suite = xml.Element("testsuite", name="X-M02-2 OAuth clients", tests=str(len(ROWS)),
                         failures=str(sum(row[2] == "FAIL" for row in ROWS)),
-                        skipped=str(sum(row[2] == "not_applicable" for row in ROWS)))
+                        skipped=str(sum(row[2] in {"not_applicable", "doc-verified"} for row in ROWS)))
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
     lines = [f"# X-M02-2 OAuth clients\n\nGateway SHA `{head}`. Fault `{FAULT}`. Focus `{FOCUS}`.\n",
              "| Client | Version | Result | Evidence |", "| --- | --- | --- | --- |"]
@@ -743,6 +738,7 @@ def reports():
         if status in {"FAIL", "not_applicable"}:
             xml.SubElement(case, "failure" if status == "FAIL" else "skipped", message=reason)
         elif status == "doc-verified":
+            xml.SubElement(case, "skipped", type="doc-verified", message=reason)
             xml.SubElement(case, "system-out").text = f"doc-verified: {reason}"
     (output / "clients.md").write_text("\n".join(lines) + "\n")
     xml.ElementTree(suite).write(output / "clients.xml", encoding="utf-8", xml_declaration=True)

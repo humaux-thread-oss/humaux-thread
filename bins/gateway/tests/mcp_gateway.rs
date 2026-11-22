@@ -3549,11 +3549,11 @@ async fn catalog_and_tokenless_context(
             item["content"],
             json!({"fixture":"operation receipt scoped context"})
         );
+        assert!(
+            old_shape.get("recent_evidence").is_none(),
+            "tokenless result keeps its old shape"
+        );
     }
-    assert!(
-        plain.get("recent_evidence").is_none(),
-        "tokenless result keeps its old shape"
-    );
     schema.clone()
 }
 
@@ -3566,15 +3566,20 @@ fn context_wire_receipt_failures(token: &str) -> Vec<(Value, &'static str)> {
         modify(&mut claims);
         json!(issue_consistency_token(&claims).expect("fixture signed controls"))
     };
+    let generated_at = time::OffsetDateTime::now_utc();
+    let mut expired = claims.clone();
+    expired.expires_at = generated_at - Duration::from_secs(1);
+    assert!(
+        expired.expires_at < generated_at,
+        "the expiry witness starts strictly expired"
+    );
+    let expired = issue_consistency_token(&expired).expect("sign the expired fixture receipt");
     let (prefix, last_byte) = token.split_at(token.len() - 2);
     let altered_mac = format!("{prefix}{}", if last_byte == "61" { "62" } else { "61" });
     vec![
         (json!("malformed"), "INVALID_INPUT"),
         (json!(altered_mac), "INVALID_INPUT"),
-        (
-            signed(|claims| claims.expires_at = time::OffsetDateTime::now_utc()),
-            "INVALID_INPUT",
-        ),
+        (json!(expired), "INVALID_INPUT"),
         (signed(|claims| claims.commit_seq += 1), "INVALID_INPUT"),
         (signed(|claims| claims.stream_seq += 1), "INVALID_INPUT"),
         (

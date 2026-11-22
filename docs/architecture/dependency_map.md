@@ -8292,6 +8292,7 @@ written by:
 - (no process): `adapters::tests::project_continuity_0136`
 - (no process): `adapters::tests::projection_worker`
 - (no process): `adapters::tests::support::continuity_0137_fixture`
+- (no process): `adapters::tests::support::g8031_snapshot_fixture`
 - (no process): `adapters::tests::support::governance_ops`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `gateway::tests::mcp_gateway`
@@ -13017,6 +13018,22 @@ written by:
 
 executed by:
 - process(humaux-public-worker): `public-pool::public_repo`
+
+### `public.cimd_fixture_code_attempt`
+read by:
+- (no process): `gateway::tests::oauth_flow`
+
+written by:
+
+executed by:
+
+### `public.cimd_refuse_fixture_code`
+read by:
+
+written by:
+
+executed by:
+- (no process): `gateway::tests::oauth_flow`
 
 ### `public.claim_independence_attestations`
 read by:

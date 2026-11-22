@@ -18,7 +18,7 @@ use humaux_domain::context::ContextBudget;
 use humaux_domain::error::ErrorCode;
 use humaux_domain::evidence::{EvidenceOriginClass, payload_sha256};
 use humaux_domain::identity::{AuthorizationScope, BoundedSet, PrincipalId};
-use humaux_domain::ids::{Scope, TaskId, UserId};
+use humaux_domain::ids::{Scope, TaskId, UserId, WorkspaceId};
 use humaux_projection::{serving::StreamFamily, stream::StreamKey};
 use humaux_retrieval::envelope::build_projection_block;
 use humaux_retrieval::handoff::{Handoff, assemble};
@@ -180,6 +180,29 @@ impl StrictContext {
         }
     }
 
+    fn in_workspace(f: &mut Fixture, workspace: Uuid) -> Self {
+        let mut ctx = Self::new(f);
+        let user = ctx.scope.user_id.expect("fixture user");
+        f.grant_context_workspace(workspace, user.0);
+        let workspace = WorkspaceId(workspace);
+        ctx.scope.workspace_id = Some(workspace);
+        ctx.authorization = AuthorizationScope::new(
+            ctx.scope.tenant_id,
+            PrincipalId(user.0),
+            Some(user),
+            BoundedSet::new([workspace]).expect("one authorized workspace"),
+        );
+        ctx.family = StreamFamily::new(
+            ctx.scope.tenant_id,
+            "workspace",
+            workspace.0,
+            "knowledge",
+            "ingest",
+        );
+        ctx.key = ctx.family.with_version("v1");
+        ctx
+    }
+
     async fn write(&self, pool: &RuntimeDbPool, key: &StreamKey) -> RememberAccepted {
         let body = format!("strict context fixture {}", Uuid::new_v4());
         self.write_class(pool, key, "INTERNAL", &body).await
@@ -327,50 +350,67 @@ fn strict_context_assembly_shares_budget_and_preserves_handoff() {
 #[test]
 fn strict_context_assembly_omits_gated_evidence_entirely() {
     let Some(mut f) = setup() else { return };
-    let mut ctx = StrictContext::new(&mut f);
+    let workspace = f.seed_context_workspace();
+    let other_workspace = f.seed_context_workspace();
+    let mut ctx = StrictContext::in_workspace(&mut f, workspace);
     let rt = tokio::runtime::Runtime::new().expect("runtime");
     let pool = rt.block_on(strict_gateway(&f.dsn));
-    let allowed = rt.block_on(ctx.write(&pool, &ctx.key));
-    let foreign = rt.block_on(ctx.write(&pool, &ctx.key));
-    let withheld = rt.block_on(ctx.write(&pool, &ctx.key));
-    let secret = rt.block_on(ctx.write_class(&pool, &ctx.key, "SECRET_MATERIAL", "fixture-only"));
-    let unlinked = rt.block_on(ctx.write(&pool, &ctx.key));
-    let task = f.associate_context_task(&[
-        allowed.evidence_id,
-        withheld.evidence_id,
-        secret.evidence_id,
-    ]);
-    let other = f.associate_context_task(&[foreign.evidence_id]);
+    // The authorized body and each disallowed body fit alone. Any newer decoy
+    // charged to the shared supplemental budget would crowd the allowed body out.
+    let budget = ContextBudget::new(5, 5).expect("one small body");
+    let [
+        allowed,
+        foreign,
+        withheld,
+        secret,
+        cross_workspace,
+        unlinked,
+    ] = [
+        ("INTERNAL", "allow"),
+        ("INTERNAL", "other"),
+        ("INTERNAL", "withheld"),
+        ("SECRET_MATERIAL", "secret"),
+        ("INTERNAL", "cross"),
+        ("INTERNAL", "unlinked"),
+    ]
+    .map(|(class, body)| rt.block_on(ctx.write_class(&pool, &ctx.key, class, body)));
+    let task = f.associate_context_task(
+        workspace,
+        &[
+            allowed.evidence_id,
+            withheld.evidence_id,
+            secret.evidence_id,
+        ],
+    );
+    let other = f.associate_context_task(workspace, &[foreign.evidence_id]);
+    let cross = f.associate_context_task(other_workspace, &[cross_workspace.evidence_id]);
     f.withhold_context_body(withheld.evidence_id);
-    ctx.scope.task_id = Some(TaskId(task));
     let token = Some(unlinked.consistency_token.as_str());
-    let result = rt
-        .block_on(ctx.read(&pool, token, &ctx.family))
-        .expect("strict task");
-    let actual: Vec<_> = result
-        .bodies
-        .recent_evidence
-        .iter()
-        .map(|entry| entry.evidence_id)
-        .collect();
-    assert_eq!(
-        actual,
-        [allowed.evidence_id],
-        "foreign, unlinked, secret and unavailable bodies disclose no entry"
-    );
-    assert!(assembled_ids(&result).is_empty());
-    assert!(
-        !result.supplements_truncated(),
-        "applying body and task gates does not clip budget"
-    );
-    ctx.scope.task_id = Some(TaskId(other));
-    let result = rt
-        .block_on(ctx.read(&pool, token, &ctx.family))
-        .expect("strict other task");
-    assert_eq!(
-        result.bodies.recent_evidence[0].evidence_id,
-        foreign.evidence_id
-    );
+    for (task, expected) in [
+        (task, vec![allowed.evidence_id]),
+        (other, vec![foreign.evidence_id]),
+        (cross, Vec::new()),
+    ] {
+        ctx.scope.task_id = Some(TaskId(task));
+        let result = rt
+            .block_on(ctx.read_budget(&pool, token, &ctx.family, budget))
+            .expect("scoped task context");
+        let actual: Vec<_> = result
+            .bodies
+            .recent_evidence
+            .iter()
+            .map(|entry| entry.evidence_id)
+            .collect();
+        assert_eq!(
+            actual, expected,
+            "only the authorized workspace/task body fits"
+        );
+        assert!(assembled_ids(&result).is_empty());
+        assert!(
+            !result.supplements_truncated(),
+            "gates do not consume the narrow budget"
+        );
+    }
     rt.block_on(pool.pool().close());
 }
 
