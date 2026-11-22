@@ -2868,7 +2868,16 @@ impl GuardCredentials for GuardPersistence {
         now: SystemTime,
         cache: Option<&CredentialRouteCache>,
     ) -> Result<AuthenticatedBearer, ErrorCode> {
-        auth::authenticate_live(&self.0, header, pepper, previous_pepper, ip, now, cache).await
+        auth::authenticate_live(
+            &credential_store(&self.0),
+            header,
+            pepper,
+            previous_pepper,
+            ip,
+            now,
+            cache,
+        )
+        .await
     }
 
     async fn authenticate_access_token(
@@ -2878,7 +2887,15 @@ impl GuardCredentials for GuardPersistence {
         resource: &str,
         now: time::OffsetDateTime,
     ) -> Result<AuthenticatedBearer, ErrorCode> {
-        auth::authenticate_access_token(&self.0, keys, token, resource, now).await
+        auth::authenticate_access_token(
+            self.0.as_ref(),
+            &credential_store(&self.0),
+            keys,
+            token,
+            resource,
+            now,
+        )
+        .await
     }
 
     async fn stamp(
