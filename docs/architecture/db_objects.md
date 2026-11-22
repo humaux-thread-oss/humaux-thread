@@ -2589,6 +2589,7 @@ read by:
 written by:
 - (no process): `adapters::tests::oauth_persistence`
 - (no process): `gateway::tests::oauth_flow`
+- (no process): `gateway::tests::service_credentials`
 
 executed by:
 
@@ -2748,6 +2749,7 @@ read by:
 written by:
 
 executed by:
+- (no process): `gateway::tests::service_credentials`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::oauth_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
@@ -2786,6 +2788,7 @@ read by:
 written by:
 - (no process): `adapters::tests::oauth_persistence`
 - (no process): `gateway::tests::oauth_flow`
+- (no process): `gateway::tests::service_credentials`
 
 executed by:
 

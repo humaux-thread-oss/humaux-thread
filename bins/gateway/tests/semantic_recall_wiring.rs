@@ -10,7 +10,7 @@
 //!   HUMAUX_RETRIEVAL_WORKER_PG_DSN, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_GITLEAKS_SHA256,
 //!   HUMAUX_TEST_GITLEAKS_VERSION, HUMAUX_TEST_QDRANT_PORT]; modules=[adapters::postgres, adapters::qdrant,
 //!   adapters::retrieve,
-//!   adapters::tests::support::operation_receipt_fixture, application::retrieval_embedding_port,
+//!   adapters::tests::support::operation_receipt_fixture, application::recall_read, application::retrieval_embedding_port,
 //!   contracts::retrieval_config, domain::authority, domain::context, domain::dataclass, domain::error,
 //!   domain::identity, domain::ids, domain::memory, gateway::context, gateway::recall, gateway::remember,
 //!   gateway::rerank_client, gateway::retrieval_embedding_client, humaux-local-secret-scan, humaux-testkit, infra-cell::permit,
@@ -69,6 +69,7 @@ use humaux_adapters::{
         tenant_index_body, upsert, upsert_fenced,
     },
 };
+use humaux_application::recall_read::{RerankAnswer, RerankCall, RerankLane, RerankPort};
 use humaux_application::retrieval_embedding_port::{
     RetrievalEmbeddingInput, RetrievalEmbeddingOutcome, RetrievalEmbeddingPort,
 };
@@ -84,7 +85,7 @@ use humaux_gateway::{
     context::ContextBootstrap,
     recall::{self, RecallSearchRequest, SemanticRecallRuntime, SemanticRecallVersions},
     remember::{ProcessFamily, RememberPolicy},
-    rerank_client::{GatewayRerankClient, RerankAnswer, RerankCall, RerankLane, RerankPort},
+    rerank_client::GatewayRerankClient,
     retrieval_embedding_client::GatewayRetrievalEmbeddingClient,
 };
 use humaux_infra_cell::{

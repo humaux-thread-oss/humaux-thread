@@ -1,18 +1,12 @@
 //! `application::auth` — H2: §74 注册/登录/重置/变更状态机（Argon2id+security epoch）（Phase 2 wave 实现；判据出处见 spec 家章）。
-//! Depends-on: crates=[argon2, hex, hmac, humaux-domain, rand, sha2]; services=[]; env=[]; modules=[domain::audit::write_view,
+//! Depends-on: crates=[argon2, async-trait, hex, hmac, humaux-domain, rand, sha2, time, uuid]; services=[]; env=[]; modules=[application::api_key, application::bearer, application::oauth_exchange, domain::audit::write_view,
 //!   domain::error, domain::ids]
-//! Called-by: [adapters::login_repo, adapters::provisioning, adapters::session_repo, application::session, gateway::auth_pages, gateway::bootstrap, tests]
+//! Called-by: [adapters::login_repo, adapters::oauth_repo, adapters::provisioning, adapters::session_repo, application::session, gateway::auth, gateway::auth_pages, gateway::bootstrap, tests]
 //! Invariants: []
 //! Spec: §74; §3; §78.3; §74.6
 //!
-//! This module is deliberately pure: `humaux-application`'s own `Cargo.toml` carries no
-//! SQL/HTTP driver dependency, so nothing here touches Postgres or the network directly
-//! (§3/§78.3 — Domain/Application never import HTTP/SQLx/Provider SDK). Every function takes
-//! plain snapshots of already-fetched row state and returns a plain outcome; the caller (a
-//! future gateway/adapter wiring task) is the one that reads `migrations/0034_...sql`'s rows
-//! into these snapshot types and writes the outcome back. [`EmailNotifier`] is the one
-//! injection seam for outbound mail — the real adapter is H3's `EmailProvider` trait +
-//! `email_outbox` (§74.6), not yet wired into this crate at Phase 2 wave time.
+//! Auth policy uses plain snapshots of row state. OAuth bearer authentication loads the current
+//! grant and workspace facts through [`OAuthGrantStore`] and [`CredentialStore`]. Outbound mail uses [`EmailNotifier`].
 //!
 //! §74's own frozen sentence: "Identity Flow 必须是显式状态机，不让前端决定流程是否合法" —
 //! every state transition below is a function the caller cannot skip past; there is no field
@@ -30,8 +24,35 @@ use hmac::{Hmac, KeyInit, Mac};
 use rand::rngs::OsRng;
 use rand::{RngCore, TryRngCore};
 use sha2::Sha256;
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+use crate::api_key::{CredentialStore, VerifiedCredential};
+use crate::bearer::VerifiedAccess;
+use crate::oauth_exchange::GrantRecord;
 
 type HmacSha256 = Hmac<Sha256>;
+
+/// Per-request OAuth authorization facts for a verified access token.
+#[async_trait::async_trait]
+pub trait OAuthGrantStore: Sync {
+    /// Deny a missing grant or inactive subject and commit the grant read before returning its facts.
+    async fn access_grant_facts(&self, grant_id: Uuid) -> Result<GrantRecord, ErrorCode>;
+}
+
+/// Bind verified OAuth bearer claims to the current grant and workspace ceiling.
+pub async fn authenticate_oauth_access(
+    grants: &impl OAuthGrantStore,
+    credentials: &impl CredentialStore,
+    access: VerifiedAccess,
+    now: OffsetDateTime,
+) -> Result<VerifiedCredential, ErrorCode> {
+    let grant = grants.access_grant_facts(access.grant_id()).await?;
+    let workspaces = credentials
+        .live_workspaces(grant.tenant_id, grant.user_id)
+        .await?;
+    VerifiedCredential::from_oauth(access, grant, workspaces, now)
+}
 
 // =============================================================================
 // §78.1 Typed Config Registry: Argon2id parameters and every challenge TTL/attempt-limit/
