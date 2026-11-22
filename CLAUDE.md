@@ -5,11 +5,11 @@
 ## 硬边界
 
 - Domain 禁止导入 HTTP、SQLx、Qdrant、Provider SDK 和 ENV（§3、§78.3 · `architecture-check / HEX-LAYER`）。
-- 唯一构造点全 workspace 各计数 `== 1`：`Authority::new`、`evidence::payload_sha256`、`retrieval::build_request`、`abstain()`、`ledger::close`、`classify()`（§59.1、§48.0、§55.1、§53.1、§22.5、§11.8 · `architecture-check`，含 G59-3、G80-22、G80-2）。
+- 唯一入口用精确计数 `== 1`，禁用 `<= 1`：`Authority::new`（§59.1 / G59-3）、`retrieval::build_request`（§55.1 / G80-2）、`abstain()`（§53.1）、`ledger::close`（A1 算式）和 `classify()`（`CompletenessClass`，均见 §22.5）。`evidence::payload_sha256` 的哈希入口 `== 1`（§48.0），G80-22 按同模块哈希与只读回两处构造点 `== 2` 校验。验证入口见 `architecture-check`。
 - 错误只用互斥的 `ErrorCode`（终止）与 `DegradeCode`（降级）（§52 · G52-1、G52-4）。
 - 禁止硬编码业务配置（§78.1 · `architecture-check` 的 §78 边界与 §78.1 字面量检查）。
 - Domain 使用强类型，DB enum / CHECK 与 Rust enum 逐项对账（§78.2 · CI 的 Rust contract tests）。
-- 闸输出 `pass/fail/not_applicable`，最后一态须打印当前阶段尚未交付的对象名（§57.1 · G80-24③ `gate-registry-coverage`）。
+- §80.1 登记的闸输出 `pass/fail/not_applicable`，仅当前阶段尚未交付被测对象时可用最后一态并打印对象名（§57.1）。G80-24③ `gate-registry-coverage` 校验闸登记表与「本期起必过」列的生效期覆盖。
 - 闸须有注错变红、撤回变绿的记录才可准入（§80.1 · G80-23 `gate-anchor-check`）。
 
 ## 注释
