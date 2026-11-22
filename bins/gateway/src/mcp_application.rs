@@ -142,6 +142,12 @@ pub const SUPPORTED_OPERATION_KEYS: [&str; 29] = [
     "coordinate.task_fail",
 ];
 
+impl From<crate::bootstrap::ContextRecallReadWiring> for Arc<RuntimeDbPool> {
+    fn from(wiring: crate::bootstrap::ContextRecallReadWiring) -> Self {
+        wiring.pool
+    }
+}
+
 /// Bootstrap-owned, authenticated MCP dispatch.  It has no client-selected
 /// tenant, user, stream, profile, or policy fields.
 pub struct GatewayMcpApplication {
@@ -152,6 +158,7 @@ pub struct GatewayMcpApplication {
     remember_policy: RememberPolicy,
     remember_event_kind: RememberEventKind,
     context_bootstrap: ContextBootstrap,
+    context_recall_reads: crate::bootstrap::ContextRecallReadWiring,
     semantic_recall: Option<Arc<SemanticRecallRuntime>>,
     /// §33.10 rule 9 token lifetime (ADR-0018). `None` keeps every confirm-gated route
     /// failing closed through `reject_unsupported`.
@@ -187,6 +194,9 @@ impl GatewayMcpApplication {
         Self {
             catalog: Arc::new(catalog),
             guard,
+            context_recall_reads: crate::bootstrap::ContextRecallReadWiring::new(Arc::clone(
+                &runtime_pool,
+            )),
             runtime_pool,
             continuity_list_merge_attempts: None,
             remember_policy,
@@ -285,6 +295,10 @@ impl GatewayMcpApplication {
         self.context_bootstrap.attach_index_face(&runtime);
         self.semantic_recall = Some(runtime);
         self
+    }
+
+    fn recall_reads<T: From<crate::bootstrap::ContextRecallReadWiring>>(&self) -> T {
+        T::from(self.context_recall_reads.clone())
     }
 
     fn validated(
@@ -831,7 +845,7 @@ impl GatewayMcpApplication {
                     .ok_or(ErrorCode::InvalidInput)
             })
             .transpose()?;
-        let pool = self.runtime_pool.clone();
+        let reads = self.context_recall_reads.clone();
         let bootstrap = self.context_bootstrap.clone();
         let catalog = self.catalog.clone();
         let pending = self
@@ -843,7 +857,7 @@ impl GatewayMcpApplication {
                 raw_arguments,
                 move |request| async move {
                     context::assemble(
-                        pool,
+                        reads,
                         request.authorization().clone(),
                         request.workspace_id(),
                         requested_task,
@@ -2363,7 +2377,7 @@ impl GatewayMcpApplication {
             affect,
             mood_congruence,
         };
-        let pool = self.runtime_pool.clone();
+        let reads = self.recall_reads();
         let bootstrap = self.context_bootstrap.clone();
         let catalog = self.catalog.clone();
         let pending = self
@@ -2375,7 +2389,7 @@ impl GatewayMcpApplication {
                 raw_arguments,
                 move |request| async move {
                     recall::search(
-                        pool,
+                        reads,
                         runtime,
                         catalog,
                         request.authorization().clone(),
