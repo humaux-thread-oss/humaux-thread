@@ -3,10 +3,10 @@
 //!   command runs inside the production `pg` container through `docker compose -f <file> -p <project> exec -T --user
 //!   postgres pg …`; every receipt goes to `ops.backup_receipts` through the backup evidence port. No arm touches a
 //!   metric: the gauges are the daemon's, read from these receipts (D-K, card 37 S6).
-//! Depends-on: crates=[humaux-adapters, humaux-application, serde_json, time]; services=[PostgreSQL(role_maintenance), subprocess(docker)];
+//! Depends-on: crates=[humaux-application, serde_json, time]; services=[subprocess(docker)];
 //!   env=[HUMAUX_MAINTENANCE_BACKUP_COMPOSE_FILE, HUMAUX_MAINTENANCE_BACKUP_MIN_FREE_BYTES,
 //!   HUMAUX_MAINTENANCE_BACKUP_PROJECT, HUMAUX_MAINTENANCE_BACKUP_REPO_MAX_BYTES, HUMAUX_MAINTENANCE_PG_DSN];
-//!   modules=[application::knowledge_backup, adapters::maintenance_repo, adapters::postgres, maintenance::main]
+//!   modules=[application::knowledge_backup, maintenance::main]
 //! Called-by: [maintenance::drill, maintenance::main]
 //! Invariants: [every arm prints `repo_class` = `local_only` and the NOT OFFSITE notice, both consts here, no config
 //!   key, flag or env changes them; `run` keeps the fixed order FS identity + budget precheck on live du/df ->
@@ -28,7 +28,6 @@
 
 use std::{fmt::Display, process::Command};
 
-use humaux_adapters::maintenance_repo as repo;
 use humaux_application::knowledge_backup::{
     self, BackupEvidencePort, BackupReceipt, BackupStatusFacts,
 };
@@ -501,7 +500,7 @@ pub async fn run(_args: &Args) -> Result<Output> {
 /// receipt's live numbers and estimate; `Some(reason)` is a refusal, and nothing has been written to the repository.
 async fn precheck(
     pg: &Pg,
-    pool: &humaux_adapters::postgres::MaintenanceDbPool,
+    evidence: &impl BackupEvidencePort<Error: Display>,
     receipt: &mut BackupReceipt,
     (repo_max, min_free): (i64, i64),
 ) -> Result<Option<String>> {
@@ -509,7 +508,7 @@ async fn precheck(
         return Ok(Some("repo_shares_pgdata_fs".to_owned()));
     }
     let (repo_bytes, repo_free) = pg.measure()?;
-    let estimate = estimate(pg, pool).await?;
+    let estimate = estimate(pg, evidence).await?;
     receipt.repo_bytes = Some(repo_bytes);
     receipt.repo_free_bytes = Some(repo_free);
     receipt.estimate_bytes = Some(estimate);
@@ -523,12 +522,13 @@ async fn precheck(
 }
 
 /// ADR-0064 D-V: newest VERIFIED set bytes × 1.25, or for the first backup `du -sk <pg1-path>/base` (10.11 A).
-async fn estimate(pg: &Pg, pool: &humaux_adapters::postgres::MaintenanceDbPool) -> Result<i64> {
-    match repo::newest_verified_set_repo_bytes(pool)
+async fn estimate(pg: &Pg, evidence: &impl BackupEvidencePort<Error: Display>) -> Result<i64> {
+    match evidence
+        .newest_verified_set_repo_bytes()
         .await
         .map_err(|e| Failure::Infra(format!("backup receipts: {e}")))?
     {
-        Some(set) => Ok(repo::estimate_from_set_bytes(set)),
+        Some(set) => Ok(knowledge_backup::estimate_from_set_bytes(set)),
         None => pg.base_bytes(),
     }
 }

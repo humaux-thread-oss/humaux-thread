@@ -327,6 +327,63 @@ fn backup_run_records_a_verified_local_receipt() {
         .map(|r| r.get(0))
         .collect();
     assert_eq!(sets, [label]);
+
+    let set_bytes: i64 = row.get(5);
+    let out = source.maintenance(&db.maintenance_dsn, &["backup", "status"], &[]);
+    assert_eq!(code(&out), 0, "{}", both(&out));
+    assert_eq!(receipt(&out)["estimate_bytes"], set_bytes * 5 / 4);
+}
+
+/// D-V selects the latest VERIFIED receipt with a known size, even after a later failed or size-less receipt.
+#[test]
+fn backup_estimate_uses_the_latest_verified_receipt_with_bytes() {
+    use humaux_adapters::postgres::MaintenanceDbPool;
+    use humaux_application::knowledge_backup::{BackupEvidencePort, BackupReceipt, record_receipt};
+
+    let Some(db) = throwaway::db_through(
+        "backup_estimate_uses_the_latest_verified_receipt_with_bytes",
+        RECEIPTS,
+        Some("0234"),
+    ) else {
+        return;
+    };
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime")
+        .block_on(async {
+            // dep: PostgreSQL(role_maintenance) — connect to the throwaway receipt database
+            let port = MaintenanceDbPool::connect(&db.maintenance_dsn)
+                .await
+                .unwrap();
+            assert_eq!(port.newest_verified_set_repo_bytes().await.unwrap(), None);
+
+            let label = "20261122-120000F";
+            let digest = vec![1; 32];
+            let now = time::OffsetDateTime::now_utc();
+            port.bind_backup_set(label, &digest).await.unwrap();
+            let mut receipt = BackupReceipt {
+                backup_label: Some(label.to_owned()),
+                backup_started_at: Some(now),
+                backup_stopped_at: Some(now),
+                manifest_sha256: Some(digest.clone()),
+                verify_exit: Some(0),
+                verified_manifest_sha256: Some(digest),
+                ..Default::default()
+            };
+            for bytes in [Some(4), Some(7), None] {
+                receipt.set_repo_bytes = bytes;
+                record_receipt(&port, &receipt).await.unwrap();
+            }
+            receipt.failure = Some("verify_failed".to_owned());
+            receipt.verified_manifest_sha256 = None;
+            receipt.set_repo_bytes = Some(100);
+            record_receipt(&port, &receipt).await.unwrap();
+            assert_eq!(
+                port.newest_verified_set_repo_bytes().await.unwrap(),
+                Some(7)
+            );
+        });
 }
 
 #[test]

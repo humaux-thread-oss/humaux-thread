@@ -9,21 +9,12 @@
 //! Spec: ADR-0064 D-J; ADR-0064 D-K; ADR-0064 D-L; ADR-0064 D-O; ADR-0064 D-V; §44
 
 use humaux_application::knowledge_backup::{
-    BackupReceipt, DrEvidence, DrillReceipt, MeasuredBudget,
+    BackupReceipt, DrEvidence, DrillReceipt, MeasuredBudget, estimate_from_set_bytes,
 };
 use sqlx::{Row, types::Uuid};
 use time::OffsetDateTime;
 
 use crate::postgres::MaintenanceDbPool;
-
-/// ADR-0064 D-V: the next set's estimate is the newest VERIFIED set's repository bytes × 1.25, kept as the exact
-/// ratio 5/4. One definition for the backup arm's precheck and the daemon's headroom.
-pub const ESTIMATE_RATIO: (i64, i64) = (5, 4);
-
-/// [`ESTIMATE_RATIO`] applied to one set's repository bytes.
-pub const fn estimate_from_set_bytes(set_repo_bytes: i64) -> i64 {
-    set_repo_bytes * ESTIMATE_RATIO.0 / ESTIMATE_RATIO.1
-}
 
 /// Appends one receipt (`backup_type` is always `full` in card 37, D-V); returns its id. A VERIFIED claim the table
 /// refuses comes back as the database error (23514 / 23503), never as a quietly FAILED row.
