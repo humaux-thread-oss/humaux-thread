@@ -1,5 +1,5 @@
 //! `gateway::mcp_application` — Gateway implementation of the native MCP application port.
-//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-protocol, humaux-telemetry, humaux-testkit, postgres, serde, serde_json, time, tokio, uuid]; services=[PostgreSQL(role_gateway) r=[private.memory_records] w=[control.w2_test_request_intervals] x=[private.publish_continuity_facet, private.register_continuity_project], HTTP(gateway)]; env=[HUMAUX_CONTINUITY_DIRECT_PREAUTH_SAME_KEY, HUMAUX_CONTINUITY_W2_BARRIER_RUN_ID, HUMAUX_CONTINUITY_W2_BARRIER_SIDE]; modules=[adapters::affect_repo, adapters::byok, adapters::coord_repo, adapters::memory_governance_repo, adapters::postgres, adapters::subject_repo, application::continuity, application::coordination, application::distill, application::lifecycle_execution, application::recall_read, application::remember, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::coordination, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::note, domain::source, domain::subject, gateway::bootstrap, gateway::context, gateway::continuity, gateway::guard, gateway::memory, gateway::recall, gateway::remember, protocol::mcp, protocol::mcp_catalog, telemetry::metrics]
+//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-protocol, humaux-telemetry, humaux-testkit, postgres, serde, serde_json, time, tokio, uuid]; services=[PostgreSQL(role_gateway) r=[private.memory_records] w=[control.w2_test_request_intervals] x=[private.publish_continuity_facet, private.register_continuity_project], HTTP(gateway)]; env=[HUMAUX_CONTINUITY_DIRECT_PREAUTH_SAME_KEY, HUMAUX_CONTINUITY_W2_BARRIER_RUN_ID, HUMAUX_CONTINUITY_W2_BARRIER_SIDE]; modules=[adapters::byok, adapters::coord_repo, adapters::memory_governance_repo, adapters::postgres, adapters::subject_repo, application::continuity, application::coordination, application::distill, application::lifecycle_execution, application::recall_read, application::remember, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::coordination, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::note, domain::source, domain::subject, gateway::bootstrap, gateway::context, gateway::continuity, gateway::guard, gateway::memory, gateway::recall, gateway::remember, protocol::mcp, protocol::mcp_catalog, telemetry::metrics]
 //! Called-by: [gateway::bootstrap, tests]
 //! Invariants: [no path mints and accepts in one call; the canonical catalog validates wire arguments before dispatch runs; a valid contract with no local implementation is denied by GatewayGuard, never silently no-op'd]
 //! Spec: Baseline §33.10; §34.0.1; §78.1; ADR-0030; ADR-0031
@@ -18,7 +18,6 @@ use std::{
 };
 
 use async_trait::async_trait;
-use humaux_adapters::affect_repo;
 use humaux_adapters::byok::json_has_nul;
 use humaux_adapters::coord_repo;
 use humaux_adapters::memory_governance_repo;
@@ -37,8 +36,8 @@ use humaux_application::recall_read::MemoryEnumerationParams;
 use humaux_application::recall_read::MemoryGetTarget;
 use humaux_application::recall_read::NoteEnumerationFilter;
 use humaux_application::remember::{
-    AtomicRememberRequest, NoteIntake, NoteReplaceOutcome, put_note, remember as accept_remember,
-    replace_note,
+    AtomicRememberRequest, NoteIntake, NoteReplaceOutcome, parse_affects, parse_filter, parse_mood,
+    put_note, remember as accept_remember, replace_note,
 };
 use humaux_domain::{
     affect::{AffectWriteOp, MoodHalfLife},
@@ -335,7 +334,7 @@ impl GatewayMcpApplication {
         // ranges ⇒ INVALID_INPUT before admission), resolve their target subjects inside
         // `remember_in_txn` before the Evidence is written, and land on `evidence_affects` in
         // that same transaction; the Distill-born memory inherits them (0157 trigger).
-        let affects = affect_repo::parse_affects(value)?;
+        let affects = parse_affects(value, OffsetDateTime::now_utc())?;
         let mood_half_life = match (affects.is_empty(), self.mood_half_life) {
             (true, _) => None,
             (false, Some(half_life)) => Some(half_life),
@@ -451,7 +450,7 @@ impl GatewayMcpApplication {
                 .await;
         }
         let subjects = subject_repo::parse_declaration(value)?;
-        let affects = affect_repo::parse_affects(value)?;
+        let affects = parse_affects(value, OffsetDateTime::now_utc())?;
         let mood_half_life = match (affects.is_empty(), self.mood_half_life) {
             (true, _) => None,
             (false, Some(half_life)) => Some(half_life),
@@ -1444,7 +1443,7 @@ impl GatewayMcpApplication {
     ) -> Result<ToolOutput, ErrorCode> {
         let memory_id =
             MemoryId::parse(value["memory_id"].as_str().ok_or(ErrorCode::InvalidInput)?)?;
-        let inputs = affect_repo::parse_affects(value)?;
+        let inputs = parse_affects(value, OffsetDateTime::now_utc())?;
         if inputs.is_empty() {
             return Err(ErrorCode::InvalidInput);
         }
@@ -1682,7 +1681,7 @@ impl GatewayMcpApplication {
         // INVALID_INPUT, token untouched); their target subjects resolve before the consume and
         // the rows are written inside correct_atomically's transaction — one ticket, no second
         // transaction.
-        let affects = affect_repo::parse_affects(value)?;
+        let affects = parse_affects(value, OffsetDateTime::now_utc())?;
         let mood_half_life = match (affects.is_empty(), self.mood_half_life) {
             (true, _) => None,
             (false, Some(half_life)) => Some(half_life),
@@ -2349,8 +2348,8 @@ impl GatewayMcpApplication {
             .unwrap_or_default();
         // §8.5.1/ADR-0030 D-D: the explicit affect query + optional mood point, parsed the one
         // way every affect-carrying op parses (closed sets, basis-point ranges, lo <= hi).
-        let affect = affect_repo::parse_filter(value)?;
-        let mood_congruence = affect_repo::parse_mood(value)?;
+        let affect = parse_filter(value)?;
+        let mood_congruence = parse_mood(value)?;
         let input = RecallSearchRequest {
             query,
             workspace_id,

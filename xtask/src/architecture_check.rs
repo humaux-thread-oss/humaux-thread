@@ -2920,7 +2920,7 @@ impl<'ast> syn::visit::Visit<'ast> for CallVisitor<'_, '_> {
     fn visit_visibility(&mut self, _: &'ast syn::Visibility) {}
 
     fn visit_item_macro(&mut self, node: &'ast syn::ItemMacro) {
-        if node.ident.is_none() {
+        if node.ident.is_none() && self.options.cfg.active(&node.attrs) {
             syn::visit::visit_item_macro(self, node);
         }
     }
@@ -17992,6 +17992,36 @@ const U: &str = "https://real.example.com"; // "https://tail.example.com"
         assert_eq!(
             direction_inventory_fixture_paths(source),
             ["humaux_adapters::repo::write"]
+        );
+    }
+
+    #[test]
+    fn direction_inventory_skips_inactive_item_macro() {
+        let mut graph = direction_inventory_fixture(
+            r#"
+            #[cfg(feature = "test-support")]
+            humaux_adapters::repo::inactive!();
+            #[cfg(not(feature = "test-support"))]
+            humaux_adapters::repo::active!();
+        "#,
+        );
+        graph.direction_external.insert("humaux_adapters".into());
+        graph.direction_modules.insert(
+            vec!["humaux_adapters".into()],
+            ("crates/adapters/src/lib.rs".into(), "fixture/lib []".into()),
+        );
+        let roles = toml::toml! {
+            [direction_file]
+            "bins/fixture/src/main.rs" = "inbound"
+            "crates/adapters/src/lib.rs" = "outbound"
+        };
+        let [_, candidates, _, _] = direction_reference_report(&graph, &toml::Value::Table(roles));
+        assert_eq!(candidates, 1);
+        assert!(
+            graph
+                .direction_refs
+                .iter()
+                .any(|site| { site.path == ["humaux_adapters", "repo", "active"] })
         );
     }
 

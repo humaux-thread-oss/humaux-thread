@@ -1,5 +1,5 @@
 //! `gateway::auth` — §73.5.1 headless authentication.
-//! Depends-on: crates=[humaux-adapters, humaux-domain, humaux-application, time, tokio]; services=[]; env=[]; modules=[adapters::oauth_repo, application::bearer, application::signed_token, adapters::credential_repo, adapters::postgres, gateway::route_cache, domain::error, domain::identity, domain::ids, application::api_key, gateway::bootstrap]
+//! Depends-on: crates=[humaux-adapters, humaux-domain, humaux-application, time, tokio]; services=[]; env=[]; modules=[application::auth, application::bearer, application::signed_token, adapters::credential_repo, adapters::postgres, gateway::route_cache, domain::error, domain::identity, domain::ids, application::api_key, gateway::bootstrap]
 //! Called-by: [gateway::bootstrap, gateway::guard, tests]
 //! Invariants: [a PAT's allowed_workspace_ids is always an intersection of the live ACTIVE membership set with the credential's bound workspace; a stale binding whose membership was revoked yields Forbidden, never a silent tenant-wide downgrade; a key verified only by the previous pepper is rehashed after validation and the rehash is never fatal to the request (ADR-0059 D-H); the touch throttle gates only the last_used_at write, so lookup and validation run on every request and a revoked or expired key is refused on the very next request whatever the throttle window holds (M02 D8)]
 //! Spec: Baseline §73.5.1; §6.1.1; §33; §78.1; ADR-0035; ADR-0059
@@ -28,11 +28,11 @@ use std::net::IpAddr;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
-use humaux_adapters::credential_repo::{load_live_workspace_ids, mark_used, mark_used_batch};
-use humaux_adapters::oauth_repo;
+use humaux_adapters::credential_repo::{mark_used, mark_used_batch};
 use humaux_adapters::postgres::RuntimeDbPool;
 pub use humaux_application::api_key::CredentialScope;
-use humaux_application::api_key::{VerifiedCredential, authenticate_key};
+use humaux_application::api_key::{CredentialStore, VerifiedCredential, authenticate_key};
+use humaux_application::auth::{OAuthGrantStore, authenticate_oauth_access};
 use humaux_application::bearer::VerifiedAccess;
 use humaux_application::signed_token::TokenKeys;
 use humaux_domain::error::ErrorCode;
@@ -259,7 +259,7 @@ pub async fn authenticate_service_credential(
     touch: &TouchThrottle,
 ) -> Result<AuthenticatedServiceCredential, ErrorCode> {
     let credential = authenticate_live(
-        pool,
+        &crate::bootstrap::credential_store(pool),
         authorization_header,
         pepper,
         pepper_previous,
@@ -275,7 +275,7 @@ pub async fn authenticate_service_credential(
 }
 
 pub(crate) async fn authenticate_live(
-    pool: &RuntimeDbPool,
+    store: &impl CredentialStore,
     authorization_header: &str,
     pepper: &[u8],
     pepper_previous: Option<&[u8]>,
@@ -293,9 +293,8 @@ pub(crate) async fn authenticate_live(
     } else {
         None
     };
-    let store = crate::bootstrap::credential_store(pool);
     let result = authenticate_key(
-        &store,
+        store,
         prefix,
         raw_key,
         pepper,
@@ -326,30 +325,17 @@ pub(crate) async fn authenticate_live(
 }
 
 pub(crate) async fn authenticate_access_token(
-    pool: &RuntimeDbPool,
+    grants: &impl OAuthGrantStore,
+    credentials: &impl CredentialStore,
     issuer_keys: &TokenKeys,
     token: &str,
     expected_resource: &str,
     now: OffsetDateTime,
 ) -> Result<AuthenticatedBearer, ErrorCode> {
     let access = VerifiedAccess::verify(issuer_keys, token, expected_resource, now)?;
-    let mut txn = oauth_repo::begin(pool).await?;
-    let grant = txn
-        .lookup_grant(access.grant_id())
-        .await?
-        .ok_or(ErrorCode::Unauthorized)?;
-    if !txn.subject_is_active(&grant).await? {
-        return Err(ErrorCode::Unauthorized);
-    }
-    txn.commit().await?;
-    let workspaces = load_live_workspace_ids(pool, grant.tenant_id.0, grant.user_id.0).await?;
-    VerifiedCredential::from_oauth(
-        access,
-        grant,
-        workspaces.into_iter().map(WorkspaceId).collect(),
-        now,
-    )
-    .map(AuthenticatedBearer)
+    authenticate_oauth_access(grants, credentials, access, now)
+        .await
+        .map(AuthenticatedBearer)
 }
 
 pub(crate) fn parse_bearer_header(header: &str) -> Result<&str, ErrorCode> {
