@@ -28,6 +28,43 @@ use std::time::Duration;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+/// Wire-side parse of the optional `subject_ids` / `subject_keys` arguments shared by
+/// `remember.put`, `memory.note_put`, `memory.confirm` and `memory.correct` (contracts/mcp/*.schema.json). Absent
+/// ⇒ an empty declaration; a malformed id, unknown key kind, blank value, duplicate or over-long
+/// list ⇒ `INVALID_INPUT`.
+pub fn parse_subject_declaration(value: &Value) -> Result<SubjectDeclaration, ErrorCode> {
+    let ids = match value.get("subject_ids") {
+        None => Vec::new(),
+        Some(list) => list
+            .as_array()
+            .ok_or(ErrorCode::InvalidInput)?
+            .iter()
+            .map(|id| SubjectId::parse(id.as_str().ok_or(ErrorCode::InvalidInput)?))
+            .collect::<Result<Vec<_>, _>>()?,
+    };
+    let keys = match value.get("subject_keys") {
+        None => Vec::new(),
+        Some(list) => list
+            .as_array()
+            .ok_or(ErrorCode::InvalidInput)?
+            .iter()
+            .map(|key| {
+                let kind = key
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .and_then(SubjectKeyKind::parse)
+                    .ok_or(ErrorCode::InvalidInput)?;
+                let value = key
+                    .get("value")
+                    .and_then(Value::as_str)
+                    .ok_or(ErrorCode::InvalidInput)?;
+                SubjectKey::new(kind, value)
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+    };
+    SubjectDeclaration::new(ids, keys)
+}
+
 /// One annotation to append (`memory.annotate_affect.affects[]` / `memory.correct.affects[]`).
 /// `target_subject_key` is an exact trusted key resolved under RLS (rule 2); the annotation's own
 /// `target_subject` is an explicit id (rule 1). At most one of the two.
@@ -519,6 +556,31 @@ pub fn json_has_nul(value: &Value) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn parse_subject_declaration_accepts_ids_and_keys_and_rejects_garbage() {
+        let id = SubjectId::new();
+        let ok = parse_subject_declaration(&json!({
+            "subject_ids": [id.0.to_string()],
+            "subject_keys": [{"kind": "CRM", "value": "CRM-1001"}],
+        }))
+        .unwrap();
+        assert_eq!(ok.ids, vec![id]);
+        assert_eq!(ok.keys[0].value, "CRM-1001");
+        assert!(parse_subject_declaration(&json!({})).unwrap().is_empty());
+        assert_eq!(
+            parse_subject_declaration(&json!({"subject_ids": ["nope"]})),
+            Err(ErrorCode::InvalidInput)
+        );
+        assert_eq!(
+            parse_subject_declaration(&json!({"subject_keys": [{"kind": "crm", "value": "x"}]})),
+            Err(ErrorCode::InvalidInput)
+        );
+        assert_eq!(
+            parse_subject_declaration(&json!({"subject_keys": [{"kind": "CRM", "value": ""}]})),
+            Err(ErrorCode::InvalidInput)
+        );
+    }
 
     /// ADR-0058 R8 — fault: `Value::String` answers `false`.
     #[test]

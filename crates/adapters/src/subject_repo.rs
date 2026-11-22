@@ -1,11 +1,11 @@
 //! `adapters::subject_repo` — SQL half of the §6.1.3 Subject / Aboutness axis (ADR-0028, card 8): resolving an
 //!   explicit [`SubjectDeclaration`] under the caller's tenant RLS, and the Rust face of the ONE deterministic
 //!   resolve hook (`private.link_memory_subjects` / `private.link_rollup_subjects`, migration 0154).
-//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, serde_json, sqlx]; services=[PostgreSQL(role_gateway)
+//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, sqlx]; services=[PostgreSQL(role_gateway)
 //!   r=[private.memory_subjects] w=[private.evidence_subjects, private.subject_keys, private.subject_roles,
 //!   private.subjects] x=[private.link_memory_subjects, private.link_rollup_subjects]]; env=[];
 //!   modules=[adapters::confirm_token_repo, adapters::postgres, application::lifecycle_execution, domain::error, domain::identity, domain::subject]
-//! Called-by: [adapters::affect_repo, adapters::consolidate_repo, adapters::distill_repo, adapters::memory_governance_repo, adapters::memory_repo, adapters::remember, gateway::bootstrap, gateway::mcp_application, tests]
+//! Called-by: [adapters::affect_repo, adapters::consolidate_repo, adapters::distill_repo, adapters::memory_governance_repo, adapters::memory_repo, adapters::remember, gateway::bootstrap, tests]
 //! Invariants: [the only Rust caller of the SQL subject-link hook; declarations commit with the write they belong to
 //!   or not at all; resolution never calls a model and an unknown id/key is InvalidInput]
 //! Spec: Baseline §6.1.3; ADR-0028
@@ -385,43 +385,6 @@ pub async fn link_key(
     Ok(row)
 }
 
-/// Wire-side parse of the optional `subject_ids` / `subject_keys` arguments shared by
-/// `remember.put`, `memory.confirm` and `memory.correct` (contracts/mcp/*.schema.json). Absent
-/// ⇒ an empty declaration; a malformed id, unknown key kind, blank value, duplicate or over-long
-/// list ⇒ `INVALID_INPUT`. Kept here (not in the gateway) so every op parses one way.
-pub fn parse_declaration(value: &serde_json::Value) -> Result<SubjectDeclaration, ErrorCode> {
-    let ids = match value.get("subject_ids") {
-        None => Vec::new(),
-        Some(list) => list
-            .as_array()
-            .ok_or(ErrorCode::InvalidInput)?
-            .iter()
-            .map(|id| SubjectId::parse(id.as_str().ok_or(ErrorCode::InvalidInput)?))
-            .collect::<Result<Vec<_>, _>>()?,
-    };
-    let keys = match value.get("subject_keys") {
-        None => Vec::new(),
-        Some(list) => list
-            .as_array()
-            .ok_or(ErrorCode::InvalidInput)?
-            .iter()
-            .map(|key| {
-                let kind = key
-                    .get("kind")
-                    .and_then(serde_json::Value::as_str)
-                    .and_then(SubjectKeyKind::parse)
-                    .ok_or(ErrorCode::InvalidInput)?;
-                let value = key
-                    .get("value")
-                    .and_then(serde_json::Value::as_str)
-                    .ok_or(ErrorCode::InvalidInput)?;
-                humaux_domain::subject::SubjectKey::new(kind, value)
-            })
-            .collect::<Result<Vec<_>, _>>()?,
-    };
-    SubjectDeclaration::new(ids, keys)
-}
-
 /// PG implementation of the §6.1.3 subject registry boundary (ADR-0130).
 pub struct PostgresSubjectStore<'a> {
     pool: &'a RuntimeDbPool,
@@ -468,32 +431,6 @@ impl humaux_application::lifecycle_execution::SubjectStore for PostgresSubjectSt
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn parse_declaration_accepts_ids_and_keys_and_rejects_garbage() {
-        let id = SubjectId::new();
-        let ok = parse_declaration(&json!({
-            "subject_ids": [id.0.to_string()],
-            "subject_keys": [{"kind": "CRM", "value": "CRM-1001"}],
-        }))
-        .unwrap();
-        assert_eq!(ok.ids, vec![id]);
-        assert_eq!(ok.keys[0].value, "CRM-1001");
-        assert!(parse_declaration(&json!({})).unwrap().is_empty());
-        assert_eq!(
-            parse_declaration(&json!({"subject_ids": ["nope"]})),
-            Err(ErrorCode::InvalidInput)
-        );
-        assert_eq!(
-            parse_declaration(&json!({"subject_keys": [{"kind": "crm", "value": "x"}]})),
-            Err(ErrorCode::InvalidInput)
-        );
-        assert_eq!(
-            parse_declaration(&json!({"subject_keys": [{"kind": "CRM", "value": ""}]})),
-            Err(ErrorCode::InvalidInput)
-        );
-    }
 
     #[test]
     fn split_keeps_arrays_parallel() {
