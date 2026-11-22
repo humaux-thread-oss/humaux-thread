@@ -1786,7 +1786,6 @@ executed by:
 - (no process): `adapters::tests::entitlement_projector`
 - process(cargo-xtask): `adapters::entitlement_repo`
 - process(cargo-xtask): `maintenance::rls_check`
-- process(humaux-gateway): `adapters::entitlement_repo`
 - process(humaux-maintenance): `adapters::entitlement_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
 
@@ -1842,7 +1841,6 @@ read by:
 - process(cargo-xtask): `adapters::entitlement_repo`
 - process(cargo-xtask): `adapters::request_guard_repo`
 - process(cargo-xtask): `xtask::e2e_onboard`
-- process(humaux-gateway): `adapters::entitlement_repo`
 - process(humaux-gateway): `adapters::request_guard_repo`
 - process(humaux-maintenance): `adapters::entitlement_repo`
 - process(humaux-maintenance): `adapters::request_guard_repo`
@@ -6144,7 +6142,6 @@ executed by:
 - (no process): `adapters::tests::entitlement_projector`
 - process(cargo-xtask): `adapters::entitlement_repo`
 - process(cargo-xtask): `maintenance::rls_check`
-- process(humaux-gateway): `adapters::entitlement_repo`
 - process(humaux-maintenance): `adapters::entitlement_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
 
