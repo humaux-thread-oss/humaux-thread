@@ -1,6 +1,6 @@
 //! `retrieval-provider::metrics` — §19 **Provider Plane Observability** / §41.2 registry: the four
 //!   `retrieval_provider_*` families.
-//! Depends-on: crates=[]; services=[]; env=[]; modules=[retrieval-provider::admission, retrieval-provider::health]
+//! Depends-on: crates=[]; services=[]; env=[]; modules=[retrieval-provider::admission]
 //! Called-by: [retrieval-provider::adapters, retrieval-worker::main, tests]
 //! Invariants: [record_provider_call is the one emit of all four families; every snapshot_* is seeded over the
 //!   closed label sets, so a renderer never needs a second list of label values]
@@ -22,6 +22,11 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Mutex, OnceLock};
 
 use crate::admission::RetrievalPurpose;
+
+/// §41.2 frozen label value for a call the circuit breaker refused before attempting it — the
+/// one member of the frozen `result` set [`crate::health::ProviderCallOutcome::metric_result_label`] cannot
+/// produce, because a breaker-open call never reaches a [`crate::health::ProviderCallOutcome`] at all.
+pub const CIRCUIT_OPEN_RESULT_LABEL: &str = "circuit_open";
 
 /// §19 OSS 默认配置: "Retrieval Provider 选 Alibaba Cloud / Custom Endpoint" — the only two
 /// provider identities the v1 bootstrap set has.
@@ -126,7 +131,7 @@ const RESULTS: [&str; 6] = [
     "http_429",
     "http_5xx",
     "timeout",
-    crate::health::CIRCUIT_OPEN_RESULT_LABEL,
+    CIRCUIT_OPEN_RESULT_LABEL,
 ];
 
 /// Process-local counter family: `label tuple -> running total`. See module doc's ponytail
@@ -238,7 +243,7 @@ static RETRIEVAL_PROVIDER_COST_TOTAL: CounterFamily = CounterFamily::new();
 ///
 /// `result` must be one of [`humaux_domain`]-independent §41.2's frozen six values — pass
 /// [`crate::health::ProviderCallOutcome::metric_result_label`] for a completed call, or
-/// [`crate::health::CIRCUIT_OPEN_RESULT_LABEL`] for a call the breaker refused before it was
+/// [`CIRCUIT_OPEN_RESULT_LABEL`] for a call the breaker refused before it was
 /// attempted (§19 Circuit Breaker).
 #[allow(clippy::too_many_arguments)]
 pub fn record_provider_call(
@@ -373,7 +378,7 @@ pub fn snapshot_cost_total() -> Vec<(Vec<&'static str>, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::health::{CIRCUIT_OPEN_RESULT_LABEL, ProviderCallOutcome};
+    use crate::health::ProviderCallOutcome;
 
     /// One `record_provider_call` moves all four families by exactly the recorded amount —
     /// §41.2's per-family "取数点数处 · 1" holds *and* actually observes something.

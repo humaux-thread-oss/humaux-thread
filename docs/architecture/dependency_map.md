@@ -5641,8 +5641,6 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `retrieval-provider::contract`
 
-#### `retrieval-provider::health`
-
 #### `retrieval-provider::metrics`
 
 #### `retrieval-worker::main`
