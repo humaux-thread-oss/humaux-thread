@@ -1,7 +1,7 @@
 //! `adapters::coord_repo` — M18 task-run lifecycle: submit, claim, heartbeat, complete, fail, `task_of_run`, and the
 //!   `verify_task_run` / `recheck_run_live_in_txn` ports (§30.1 state, §30.2 lease and fencing token).
 //! Depends-on: crates=[async-trait, humaux-application, humaux-domain, sqlx]; services=[PostgreSQL(any) w=[coord.task_runs, coord.tasks]]; env=[]; modules=[adapters::context_repo, adapters::coord_task_repo, adapters::postgres, application::coordination, domain::coordination, domain::error, domain::identity, domain::ids]
-//! Called-by: [adapters::evidence_repo, adapters::operation_receipt, gateway::mcp_application, tests]
+//! Called-by: [adapters::evidence_repo, adapters::operation_receipt, tests]
 //! Invariants: [lease_owner is always AuthorizationScope::principal, never a caller-supplied value; every lease time
 //!   is read and compared on the DB clock (clock_timestamp()), never the application clock; claim, heartbeat,
 //!   complete and fail take the task row FOR UPDATE before judging the lease, so they serialize per task; a run passes
@@ -39,6 +39,7 @@
 
 use std::time::Duration;
 
+use humaux_application::coordination::TaskCoordinationPort;
 use humaux_domain::coordination::{FencingToken, TaskRunId, TaskState};
 use humaux_domain::error::ErrorCode;
 use humaux_domain::identity::{AuthorizationScope, PrincipalId};
@@ -208,7 +209,16 @@ pub async fn claim(
 }
 
 #[async_trait::async_trait]
-impl humaux_application::coordination::TaskClaimPort for RuntimeDbPool {
+impl TaskCoordinationPort for RuntimeDbPool {
+    async fn submit_task(
+        &self,
+        scope: &AuthorizationScope,
+        title: &str,
+        description: &str,
+    ) -> Result<TaskId, ErrorCode> {
+        submit(self, scope, title, description).await
+    }
+
     async fn claim_task(
         &self,
         scope: &AuthorizationScope,
@@ -216,6 +226,44 @@ impl humaux_application::coordination::TaskClaimPort for RuntimeDbPool {
         lease_ttl: Duration,
     ) -> Result<ClaimedTaskRun, ErrorCode> {
         claim(self, scope, task_id, lease_ttl).await
+    }
+
+    async fn heartbeat(
+        &self,
+        scope: &AuthorizationScope,
+        run: TaskRunId,
+        token: FencingToken,
+        lease_ttl: Duration,
+    ) -> Result<OffsetDateTime, ErrorCode> {
+        heartbeat(self, scope, run, token, lease_ttl).await
+    }
+
+    async fn complete(
+        &self,
+        scope: &AuthorizationScope,
+        run: TaskRunId,
+        token: FencingToken,
+        summary: &str,
+    ) -> Result<(), ErrorCode> {
+        complete(self, scope, run, token, summary).await
+    }
+
+    async fn fail(
+        &self,
+        scope: &AuthorizationScope,
+        run: TaskRunId,
+        token: FencingToken,
+        summary: &str,
+    ) -> Result<(), ErrorCode> {
+        fail(self, scope, run, token, summary).await
+    }
+
+    async fn task_of_run(
+        &self,
+        scope: &AuthorizationScope,
+        run: TaskRunId,
+    ) -> Result<TaskId, ErrorCode> {
+        task_of_run(self, scope, run).await
     }
 }
 

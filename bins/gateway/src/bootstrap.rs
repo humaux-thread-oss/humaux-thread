@@ -652,7 +652,7 @@ impl GatewayBootstrap {
         })?
         .with_enumeration(self.enumeration_ttl, self.enumeration_manifest_cap)
         .map_err(|_| BootstrapError::new(ENUMERATION_TTL_KEY, "must be positive seconds"))?
-        .with_task_lease_ttl(self.task_lease_ttl)
+        .with_task_coordination(pool.clone(), self.task_lease_ttl)
         .map_err(|_| BootstrapError::new(TASK_LEASE_TTL_KEY, "must be positive seconds"))?;
         let mut semantic = None;
         match self.semantic_recall {

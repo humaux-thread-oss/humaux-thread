@@ -1,5 +1,5 @@
 //! `gateway::mcp_application` — Gateway implementation of the native MCP application port.
-//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-protocol, humaux-telemetry, humaux-testkit, postgres, serde, serde_json, time, tokio, uuid]; services=[PostgreSQL(role_gateway) r=[private.memory_records] w=[control.w2_test_request_intervals] x=[private.publish_continuity_facet, private.register_continuity_project], HTTP(gateway)]; env=[HUMAUX_CONTINUITY_DIRECT_PREAUTH_SAME_KEY, HUMAUX_CONTINUITY_W2_BARRIER_RUN_ID, HUMAUX_CONTINUITY_W2_BARRIER_SIDE]; modules=[adapters::coord_repo, adapters::memory_governance_repo, adapters::postgres, application::continuity, application::coordination, application::distill, application::lifecycle_execution, application::recall_read, application::remember, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::coordination, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::note, domain::source, domain::subject, gateway::bootstrap, gateway::context, gateway::continuity, gateway::guard, gateway::memory, gateway::recall, gateway::remember, protocol::mcp, protocol::mcp_catalog, telemetry::metrics]
+//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-protocol, humaux-telemetry, humaux-testkit, postgres, serde, serde_json, time, tokio, uuid]; services=[PostgreSQL(role_gateway) r=[private.memory_records] w=[control.w2_test_request_intervals] x=[private.publish_continuity_facet, private.register_continuity_project], HTTP(gateway)]; env=[HUMAUX_CONTINUITY_DIRECT_PREAUTH_SAME_KEY, HUMAUX_CONTINUITY_W2_BARRIER_RUN_ID, HUMAUX_CONTINUITY_W2_BARRIER_SIDE]; modules=[adapters::memory_governance_repo, adapters::postgres, application::continuity, application::coordination, application::distill, application::lifecycle_execution, application::recall_read, application::remember, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::coordination, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::note, domain::source, domain::subject, gateway::bootstrap, gateway::context, gateway::continuity, gateway::guard, gateway::memory, gateway::recall, gateway::remember, protocol::mcp, protocol::mcp_catalog, telemetry::metrics]
 //! Called-by: [gateway::bootstrap, tests]
 //! Invariants: [no path mints and accepts in one call; the canonical catalog validates wire arguments before dispatch runs; a valid contract with no local implementation is denied by GatewayGuard, never silently no-op'd]
 //! Spec: Baseline §33.10; §34.0.1; §78.1; ADR-0030; ADR-0031
@@ -18,12 +18,11 @@ use std::{
 };
 
 use async_trait::async_trait;
-use humaux_adapters::coord_repo;
 use humaux_adapters::memory_governance_repo;
 use humaux_adapters::postgres::RuntimeDbPool;
 use humaux_application::continuity::ContinuityEvidenceSource;
 use humaux_application::continuity::ContinuityMemorySource;
-use humaux_application::coordination;
+use humaux_application::coordination::{TaskCoordinationPort, require_run_task};
 use humaux_application::distill::ConfirmOutcome;
 use humaux_application::distill::RejectOutcome;
 use humaux_application::lifecycle_execution::{
@@ -49,7 +48,7 @@ use humaux_domain::{
     dataclass::DataClass,
     error::ErrorCode,
     evidence::payload_sha256,
-    identity::{AuthorizationScope, VisibilityClass},
+    identity::VisibilityClass,
     ids::{TaskId, WorkspaceId},
     note::{
         NoteBody, NoteKind, authorize_note, note_title, parse_requested_authority,
@@ -167,10 +166,7 @@ pub struct GatewayMcpApplication {
     /// `HUMAUX_GATEWAY_ENUMERATION_MANIFEST_CAP`; §78.1, ADR-0062 D-K). `None` keeps `memory.enumerate` failing closed
     /// through `reject_unsupported`.
     enumeration: Option<(Duration, usize)>,
-    /// §30.2 / §78.1 lease the coordinate.task_claim / task_heartbeat routes grant
-    /// (`HUMAUX_GATEWAY_TASK_LEASE_TTL_SECONDS`). `None` keeps every `coordinate.task_*` route failing closed through
-    /// `reject_unsupported`.
-    task_lease_ttl: Option<Duration>,
+    task_coordination: Option<(Arc<dyn TaskCoordinationPort>, Duration)>,
     #[cfg(test)]
     trusted_continuity_scope: Option<humaux_domain::identity::AuthorizationScope>,
 }
@@ -197,7 +193,7 @@ impl GatewayMcpApplication {
             undo_window: None,
             mood_half_life: None,
             enumeration: None,
-            task_lease_ttl: None,
+            task_coordination: None,
             #[cfg(test)]
             trusted_continuity_scope: None,
         }
@@ -209,13 +205,15 @@ impl GatewayMcpApplication {
         self
     }
 
-    /// Enables the `coordinate.task_*` routes with the bootstrap-owned lease TTL
-    /// (`HUMAUX_GATEWAY_TASK_LEASE_TTL_SECONDS`, §30.2, §78.1). A zero TTL is refused; the upper bound is the bootstrap's.
-    pub fn with_task_lease_ttl(mut self, ttl: Duration) -> Result<Self, ErrorCode> {
-        if ttl.is_zero() {
+    pub fn with_task_coordination(
+        mut self,
+        port: Arc<dyn TaskCoordinationPort>,
+        lease_ttl: Duration,
+    ) -> Result<Self, ErrorCode> {
+        if lease_ttl.is_zero() {
             return Err(ErrorCode::InvalidInput);
         }
-        self.task_lease_ttl = Some(ttl);
+        self.task_coordination = Some((port, lease_ttl));
         Ok(self)
     }
 
@@ -1480,14 +1478,6 @@ impl GatewayMcpApplication {
             .await
     }
 
-    /// ADR-0078 Q10 `coordinate.task_submit` / `task_claim` / `task_heartbeat` / `task_complete` / `task_fail`, through the
-    /// guard's admitted-write runner (no confirm gate: a task write deletes and supersedes nothing). The lease owner is
-    /// the authenticated principal inside `coord_repo`, never a wire field; `task_run_id` and `fencing_token` reach the
-    /// repository exactly as the client sent them, so §30.2's stale-writer judgement stays the repository's. A run that
-    /// does not belong to the named `task_id` is `NOT_FOUND` before any write. Wire shape errors are `INVALID_INPUT`
-    /// before admission.
-    // ponytail: task_submit has no idempotency key in the frozen contract, so a retry after a lost response creates a
-    // second task; add one to coordinate.schema.json (and coord.tasks) when a caller needs retry-safe submit.
     async fn coordinate_task(
         &self,
         context: &McpHttpContext,
@@ -1497,10 +1487,9 @@ impl GatewayMcpApplication {
         op: TaskOp,
     ) -> Result<ToolOutput, ErrorCode> {
         let wire = TaskWire::parse(op, value)?;
-        let Some(lease_ttl) = self.task_lease_ttl else {
+        let Some((tasks, lease_ttl)) = self.task_coordination.clone() else {
             return self.reject_unsupported(context, operation, None).await;
         };
-        let pool = self.runtime_pool.clone();
         let catalog = self.catalog.clone();
         self.guard
             .run_local_write(
@@ -1512,11 +1501,11 @@ impl GatewayMcpApplication {
                     let scope = request.authorization();
                     let result = match wire {
                         TaskWire::Submit { title, description } => {
-                            let task = coord_repo::submit(&pool, scope, &title, &description).await?;
+                            let task = tasks.submit_task(scope, &title, &description).await?;
                             json!({"task_id": task.0})
                         }
                         TaskWire::Claim { task } => {
-                            let claimed = coordination::claim(pool.as_ref(), scope, task, lease_ttl).await?;
+                            let claimed = tasks.claim_task(scope, task, lease_ttl).await?;
                             json!({
                                 "task_run_id": claimed.task_run_id.0,
                                 "fencing_token": claimed.fencing_token.0,
@@ -1524,21 +1513,18 @@ impl GatewayMcpApplication {
                             })
                         }
                         TaskWire::Heartbeat { run } => {
-                            run.belongs_to_task(&pool, scope).await?;
-                            let expires =
-                                coord_repo::heartbeat(&pool, scope, run.run, run.token, lease_ttl)
-                                    .await?;
+                            require_run_task(tasks.as_ref(), scope, run.task, run.run).await?;
+                            let expires = tasks.heartbeat(scope, run.run, run.token, lease_ttl).await?;
                             json!({"lease_expires_at": rfc3339(expires)?})
                         }
                         TaskWire::Complete { run, summary } => {
-                            run.belongs_to_task(&pool, scope).await?;
-                            coord_repo::complete(&pool, scope, run.run, run.token, &summary)
-                                .await?;
+                            require_run_task(tasks.as_ref(), scope, run.task, run.run).await?;
+                            tasks.complete(scope, run.run, run.token, &summary).await?;
                             json!({"task_id": run.task.0, "state": TaskState::Completed.as_db_str()})
                         }
                         TaskWire::Fail { run, summary } => {
-                            run.belongs_to_task(&pool, scope).await?;
-                            coord_repo::fail(&pool, scope, run.run, run.token, &summary).await?;
+                            require_run_task(tasks.as_ref(), scope, run.task, run.run).await?;
+                            tasks.fail(scope, run.run, run.token, &summary).await?;
                             json!({"task_id": run.task.0, "state": TaskState::Failed.as_db_str()})
                         }
                     };
@@ -2618,20 +2604,6 @@ impl RunRef {
                     .ok_or(ErrorCode::InvalidInput)?,
             ),
         })
-    }
-
-    /// ADR-0078 Q10: `NOT_FOUND` unless `run` is a run of `task`. `coord.task_runs.task_id` never changes, so this read and
-    /// the verified write after it cannot disagree.
-    async fn belongs_to_task(
-        &self,
-        pool: &RuntimeDbPool,
-        scope: &AuthorizationScope,
-    ) -> Result<(), ErrorCode> {
-        if coord_repo::task_of_run(pool, scope, self.run).await? == self.task {
-            Ok(())
-        } else {
-            Err(ErrorCode::NotFound)
-        }
     }
 }
 
