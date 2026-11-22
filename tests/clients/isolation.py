@@ -47,8 +47,8 @@ def isolated_env(source, root, *, runtime=False):
         "GIT_CONFIG_GLOBAL": os.devnull,
         "GIT_CONFIG_NOSYSTEM": "1",
         "npm_config_cache": str(cache / "npm"),
-        "npm_config_userconfig": os.devnull,
-        "npm_config_globalconfig": os.devnull,
+        "npm_config_userconfig": str(config / "npm-user.rc"),
+        "npm_config_globalconfig": str(config / "npm-global.rc"),
         "npm_config_global": "false",
         "npm_config_prefix": str(home / "npm"),
     }
