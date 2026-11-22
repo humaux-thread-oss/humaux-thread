@@ -284,13 +284,98 @@ mod tests {
     #[test]
     fn rpc_preserves_reasoning_classes() {
         use super::rpc_reasoning_failure as decode;
-        use humaux_adapters::private_inference_rpc::reasoning_failure as encode;
-        use humaux_application::consolidate::PrivateReasoningError as Error;
         use humaux_domain::error::ErrorCode;
-        for code in ErrorCode::ALL {
-            let wire = encode(&Error::classified(code.as_str()));
-            assert_eq!(decode(&wire).class(), Some(code.as_str()));
+        // Keep these wire literals in sync with the other end of the private inference RPC.
+        let cases = [
+            (
+                ErrorCode::InvalidInput,
+                "INVALID_INPUT: PrivateReasoningPort error (redacted, fingerprint=8d0d1374)",
+            ),
+            (
+                ErrorCode::NotFound,
+                "NOT_FOUND: PrivateReasoningPort error (redacted, fingerprint=920b8d07)",
+            ),
+            (
+                ErrorCode::Unauthorized,
+                "UNAUTHORIZED: PrivateReasoningPort error (redacted, fingerprint=87a5e00b)",
+            ),
+            (
+                ErrorCode::Forbidden,
+                "FORBIDDEN: PrivateReasoningPort error (redacted, fingerprint=1bf39038)",
+            ),
+            (
+                ErrorCode::TenantBoundary,
+                "TENANT_BOUNDARY: PrivateReasoningPort error (redacted, fingerprint=405f8ee8)",
+            ),
+            (
+                ErrorCode::WaitingKey,
+                "WAITING_KEY: PrivateReasoningPort error (redacted, fingerprint=8c0e2d5c)",
+            ),
+            (
+                ErrorCode::RateLimited,
+                "RATE_LIMITED: PrivateReasoningPort error (redacted, fingerprint=54449437)",
+            ),
+            (
+                ErrorCode::QuotaExhausted,
+                "QUOTA_EXHAUSTED: PrivateReasoningPort error (redacted, fingerprint=fe9e46a1)",
+            ),
+            (
+                ErrorCode::EntitlementRequired,
+                "ENTITLEMENT_REQUIRED: PrivateReasoningPort error (redacted, fingerprint=e8bbe036)",
+            ),
+            (
+                ErrorCode::CostBudgetExceeded,
+                "COST_BUDGET_EXCEEDED: PrivateReasoningPort error (redacted, fingerprint=2f220478)",
+            ),
+            (
+                ErrorCode::ProviderRateLimited,
+                "PROVIDER_RATE_LIMITED: PrivateReasoningPort error (redacted, fingerprint=27d1d737)",
+            ),
+            (
+                ErrorCode::ProviderTransient,
+                "PROVIDER_TRANSIENT: PrivateReasoningPort error (redacted, fingerprint=c83dbc1d)",
+            ),
+            (
+                ErrorCode::ProviderPermanent,
+                "PROVIDER_PERMANENT: PrivateReasoningPort error (redacted, fingerprint=670a3529)",
+            ),
+            (
+                ErrorCode::DependencyUnavailable,
+                "DEPENDENCY_UNAVAILABLE: PrivateReasoningPort error (redacted, fingerprint=b9df10b9)",
+            ),
+            (
+                ErrorCode::ProjectionLag,
+                "PROJECTION_LAG: PrivateReasoningPort error (redacted, fingerprint=08d85c8c)",
+            ),
+            (
+                ErrorCode::CannotEstablishCompleteness,
+                "CANNOT_ESTABLISH_COMPLETENESS: PrivateReasoningPort error (redacted, fingerprint=5c1806a7)",
+            ),
+            (
+                ErrorCode::Conflict,
+                "CONFLICT: PrivateReasoningPort error (redacted, fingerprint=d79910c7)",
+            ),
+            (
+                ErrorCode::Internal,
+                "INTERNAL: PrivateReasoningPort error (redacted, fingerprint=c7266bb5)",
+            ),
+        ];
+        assert_eq!(cases.len(), ErrorCode::ALL.len());
+        for (code, wire) in cases {
+            assert_eq!(decode(wire).class(), Some(code.as_str()));
         }
+        assert_eq!(
+            decode("PrivateReasoningPort error (redacted, fingerprint=6c531591)").class(),
+            Some("INTERNAL")
+        );
+        assert_eq!(
+            decode("PrivateReasoningPort error (redacted, fingerprint=b23a6a84)").class(),
+            Some("INTERNAL")
+        );
+        assert_eq!(
+            decode("PrivateReasoningPort error (redacted, fingerprint=e719db8a)").class(),
+            Some("INTERNAL")
+        );
         assert_eq!(decode("unknown: redacted").class(), Some("INTERNAL"));
     }
     /// ADR-0066 D-L: a socket served by any uid but the registered private-worker uid is refused before a byte is
