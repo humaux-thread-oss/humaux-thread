@@ -46,11 +46,11 @@ use sqlx::types::Uuid;
 use sqlx::types::time::OffsetDateTime;
 
 use humaux_application::recall_read::{
-    ContextProjectionReadPort, DenseLegFailure, HydrateRefusal, MaterializedBodies,
-    MaterializedItem, MemoryText, PlacementLookupError, PreparedDenseQuery, PreparedQueryDigest,
-    RecallCandidate, RecallCandidateIndexPort, RecallCandidateSearchRequest, RecallIndexPermit,
-    RecallPlacement, RecallPoint, RecallQueryLogCounts, RecallQueryLogPort, RecallReadState,
-    RecallRoutePort, RecallServingFrontier, UnservedLedger, VisibleIndexRead,
+    DenseLegFailure, HydrateRefusal, MaterializedBodies, MaterializedItem, MemoryText,
+    PlacementLookupError, PreparedDenseQuery, PreparedQueryDigest, RecallCandidate,
+    RecallCandidateIndexPort, RecallCandidateSearchRequest, RecallIndexPermit, RecallPlacement,
+    RecallPoint, RecallQueryLogCounts, RecallQueryLogPort, RecallReadState, RecallRoutePort,
+    RecallServingFrontier, UnservedLedger,
 };
 pub use humaux_application::signed_token::TokenKeys;
 use humaux_application::signed_token::{FIELD_SEP, TokenLabel, labelled_hmac};
@@ -1609,11 +1609,6 @@ pub fn visible_stream_counter<'a>(
     }
 }
 
-/// The `projection.tenant_placements.projection_family` DB wire value for private memory (`RetrievalFamily::PrivateMemoryV1`).
-pub fn private_memory_projection_family() -> &'static str {
-    RetrievalFamily::PrivateMemoryV1.as_db_str()
-}
-
 /// ADR-0068 D-E / D-I: whether recall over `key`'s projection groups its dense candidates by Memory. It is the same
 /// migration-written row that makes the worker chunk long notes (`projection.card_profile_policies`): a projection
 /// whose policy names a chunk profile has several points per note, so its recall must group; with no row or a NULL
@@ -2365,39 +2360,6 @@ fn query_log_failure_reason(error: &RetrieveError) -> String {
     match error {
         RetrieveError::TokenKeysUnset => "token_keys_unset".to_owned(),
         other => other.sqlstate().unwrap_or_else(|| "unknown".to_owned()),
-    }
-}
-
-#[async_trait::async_trait]
-impl ContextProjectionReadPort<dyn IntraCellHttpTransport, IntraCellResourceRegistry>
-    for RuntimeDbPool
-{
-    async fn family_read_state(
-        &self,
-        authorization: &AuthorizationScope,
-        key: &StreamKey,
-        unserved: UnservedLedger,
-    ) -> Result<RecallReadState, ErrorCode> {
-        PostgresRecallRouteStore::new(self)
-            .family_read_state(authorization, key, unserved)
-            .await
-    }
-
-    async fn count_visible(
-        &self,
-        transport: &(dyn IntraCellHttpTransport + 'static),
-        registry: &IntraCellResourceRegistry,
-        read: VisibleIndexRead<'_>,
-    ) -> Option<u64> {
-        humaux_application::recall_read::visible_index_count(
-            &PostgresRecallRouteStore::new(self),
-            &QdrantRecallIndex::new(self, transport, registry),
-            read.authorization,
-            read.key,
-            read.serving_version,
-            read.ledger,
-        )
-        .await
     }
 }
 

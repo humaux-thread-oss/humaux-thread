@@ -141,12 +141,6 @@ pub const SUPPORTED_OPERATION_KEYS: [&str; 29] = [
     "coordinate.task_fail",
 ];
 
-impl From<crate::bootstrap::ContextRecallReadWiring> for Arc<RuntimeDbPool> {
-    fn from(wiring: crate::bootstrap::ContextRecallReadWiring) -> Self {
-        wiring.pool
-    }
-}
-
 /// Bootstrap-owned, authenticated MCP dispatch.  It has no client-selected
 /// tenant, user, stream, profile, or policy fields.
 pub struct GatewayMcpApplication {
@@ -297,8 +291,11 @@ impl GatewayMcpApplication {
         self
     }
 
-    fn recall_reads<T: From<crate::bootstrap::ContextRecallReadWiring>>(&self) -> T {
-        T::from(self.context_recall_reads.clone())
+    fn memory_read_wiring(&self) -> memory::MemoryReadWiring {
+        memory::MemoryReadWiring {
+            config: self.context_bootstrap.clone(),
+            projection: self.context_recall_reads.clone(),
+        }
     }
 
     fn validated(
@@ -575,7 +572,7 @@ impl GatewayMcpApplication {
             return self.reject_unsupported(context, operation, None).await;
         };
         let pool = self.runtime_pool.clone();
-        let bootstrap = self.context_bootstrap.clone();
+        let bootstrap = self.memory_read_wiring();
         let result = if accept {
             let request_id = wire_uuid(value, "request_id")?;
             let token = ConfirmToken::decode(
@@ -910,7 +907,7 @@ impl GatewayMcpApplication {
             .transpose()?
             .unwrap_or(false);
         let pool = self.runtime_pool.clone();
-        let bootstrap = self.context_bootstrap.clone();
+        let bootstrap = self.memory_read_wiring();
         let catalog = self.catalog.clone();
         let pending = self
             .guard
@@ -1116,7 +1113,7 @@ impl GatewayMcpApplication {
             .transpose()?;
         let lifecycle = Lifecycle::for_enumerate(statuses.as_deref(), archive)?;
         let pool = self.runtime_pool.clone();
-        let bootstrap = self.context_bootstrap.clone();
+        let bootstrap = self.memory_read_wiring();
         let catalog = self.catalog.clone();
         let mac_key = self.guard.enumeration_mac_key();
         self.guard
@@ -1210,7 +1207,7 @@ impl GatewayMcpApplication {
         // ADR-0067 D-J2: items carry `status` whenever the request named `statuses`.
         let with_status = value.get("statuses").is_some();
         let pool = self.runtime_pool.clone();
-        let bootstrap = self.context_bootstrap.clone();
+        let bootstrap = self.memory_read_wiring();
         let catalog = self.catalog.clone();
         let mac_key = self.guard.enumeration_mac_key();
         let pending = self
@@ -1268,7 +1265,7 @@ impl GatewayMcpApplication {
         .map_err(|_| ErrorCode::InvalidInput)?
         .clamp(1, 100);
         let pool = self.runtime_pool.clone();
-        let bootstrap = self.context_bootstrap.clone();
+        let bootstrap = self.memory_read_wiring();
         let catalog = self.catalog.clone();
         self.guard
             .run_local_read(
@@ -1311,7 +1308,7 @@ impl GatewayMcpApplication {
         .map_err(|_| ErrorCode::InvalidInput)?
         .clamp(1, 100);
         let pool = self.runtime_pool.clone();
-        let bootstrap = self.context_bootstrap.clone();
+        let bootstrap = self.memory_read_wiring();
         let catalog = self.catalog.clone();
         self.guard
             .run_local_read(
@@ -1394,7 +1391,7 @@ impl GatewayMcpApplication {
             },
         };
         let pool = self.runtime_pool.clone();
-        let bootstrap = self.context_bootstrap.clone();
+        let bootstrap = self.memory_read_wiring();
         let catalog = self.catalog.clone();
         self.guard
             .run_local_write(
@@ -1467,7 +1464,7 @@ impl GatewayMcpApplication {
                 .await;
         };
         let pool = self.runtime_pool.clone();
-        let bootstrap = self.context_bootstrap.clone();
+        let bootstrap = self.memory_read_wiring();
         let catalog = self.catalog.clone();
         self.guard
             .run_local_write(
@@ -1579,7 +1576,7 @@ impl GatewayMcpApplication {
         };
         let pool = self.runtime_pool.clone();
         let confirmation_notes = Arc::clone(&self.confirmation_notes);
-        let bootstrap = self.context_bootstrap.clone();
+        let bootstrap = self.memory_read_wiring();
         let outcome = self
             .guard
             .run_confirmed_write_checked(
@@ -1670,7 +1667,7 @@ impl GatewayMcpApplication {
         };
         let pool = self.runtime_pool.clone();
         let confirmation_notes = Arc::clone(&self.confirmation_notes);
-        let bootstrap = self.context_bootstrap.clone();
+        let bootstrap = self.memory_read_wiring();
         let consistency_token_ttl = self.remember_policy.consistency_token_ttl();
         let outcome = self
             .guard
@@ -1760,7 +1757,7 @@ impl GatewayMcpApplication {
         };
         let pool = self.runtime_pool.clone();
         let confirmation_notes = Arc::clone(&self.confirmation_notes);
-        let bootstrap = self.context_bootstrap.clone();
+        let bootstrap = self.memory_read_wiring();
         let consistency_token_ttl = self.remember_policy.consistency_token_ttl();
         let outcome = self
             .guard
@@ -1857,7 +1854,7 @@ impl GatewayMcpApplication {
         };
         let subjects = parse_subject_declaration(value)?;
         let pool = self.runtime_pool.clone();
-        let bootstrap = self.context_bootstrap.clone();
+        let bootstrap = self.memory_read_wiring();
         let consistency_token_ttl = self.remember_policy.consistency_token_ttl();
         let outcome = self
             .guard
@@ -1943,7 +1940,7 @@ impl GatewayMcpApplication {
             return self.reject_unsupported(context, operation, None).await;
         };
         let pool = self.runtime_pool.clone();
-        let bootstrap = self.context_bootstrap.clone();
+        let bootstrap = self.memory_read_wiring();
         let outcome =
             self.guard
                 .run_confirmed_write(
@@ -2075,7 +2072,7 @@ impl GatewayMcpApplication {
             return self.reject_unsupported(context, operation, None).await;
         };
         let pool = self.runtime_pool.clone();
-        let bootstrap = self.context_bootstrap.clone();
+        let bootstrap = self.memory_read_wiring();
         let outcome = self
             .guard
             .run_confirmed_write(
@@ -2218,7 +2215,7 @@ impl GatewayMcpApplication {
             return self.reject_unsupported(context, operation, None).await;
         };
         let pool = self.runtime_pool.clone();
-        let bootstrap = self.context_bootstrap.clone();
+        let bootstrap = self.memory_read_wiring();
         let outcome =
             self.guard
                 .run_confirmed_write(
@@ -2335,7 +2332,7 @@ impl GatewayMcpApplication {
             affect,
             mood_congruence,
         };
-        let reads = self.recall_reads();
+        let reads = self.context_recall_reads.clone();
         let bootstrap = self.context_bootstrap.clone();
         let catalog = self.catalog.clone();
         let pending = self
