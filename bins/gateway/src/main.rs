@@ -204,7 +204,7 @@ async fn serve(bootstrap: GatewayBootstrap) -> Result<(), Box<dyn Error>> {
         supervision_routes(readiness.clone()),
         runtime.admission(),
         runtime.guard(),
-        runtime.runtime_pool(),
+        runtime.billing_webhook_inbox(),
         runtime.take_billing_webhook(),
     );
 
