@@ -1,8 +1,8 @@
 //! `maintenance::bootstrap` — Wires maintenance operator adapters from process configuration (ADR-0130 D2).
-//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, serde_json, tokio, uuid]; services=[]; env=[HUMAUX_MAINTENANCE_EMBEDDING_DIMENSION, HUMAUX_MAINTENANCE_PRIVATE_MEMORY_COLLECTION, HUMAUX_MAINTENANCE_QDRANT_CIDR,
+//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-projection, serde_json, tokio, uuid]; services=[]; env=[HUMAUX_MAINTENANCE_EMBEDDING_DIMENSION, HUMAUX_MAINTENANCE_PRIVATE_MEMORY_COLLECTION, HUMAUX_MAINTENANCE_QDRANT_CIDR,
 //!   HUMAUX_MAINTENANCE_QDRANT_HOST, HUMAUX_MAINTENANCE_QDRANT_PORT]; modules=[adapters::affect_repo, adapters::maintenance_repo, adapters::postgres, adapters::projection_worker, adapters::provisioning, adapters::qdrant, adapters::reasoning_route_onboarding, adapters::rebuild, adapters::retrieval_provisioning,
-//!   adapters::stream_repo, application::knowledge_backup::drill_projection, application::membership_admin, application::operator_provisioning, application::partition_retention, application::reasoning_route_admin, application::scheduler,
-//!   domain::egress, maintenance::main]
+//!   application::knowledge_backup::drill_projection, application::membership_admin, application::operator_provisioning, application::partition_retention, application::reasoning_route_admin, application::scheduler,
+//!   domain::egress, maintenance::main, projection::stream]
 //! Called-by: [maintenance::drill, maintenance::main, maintenance::rebuild_cli, maintenance::retention, maintenance::serve]
 //! Invariants: [binds the owner guard to the caller transaction; the application ports drive all operations]
 //! Spec: ADR-0053; ADR-0130 D2 / SLICE-15c
@@ -19,7 +19,6 @@ use humaux_adapters::rebuild::{
     self, NoProviderEmbedder, RebuildDeps, ScannerPin, Stream, Verdict, WorkerLabel,
 };
 use humaux_adapters::retrieval_provisioning::{self, QdrantFace, WorkspaceActivationAdapter};
-use humaux_adapters::stream_repo::{Backoff, ClaimFamily};
 use humaux_application::knowledge_backup::drill_projection::DrillProjectionPort;
 use humaux_application::membership_admin::AdminAction;
 use humaux_application::operator_provisioning::{
@@ -28,6 +27,7 @@ use humaux_application::operator_provisioning::{
 use humaux_application::partition_retention::{PartitionRetentionPort, RetentionAdmin};
 use humaux_application::scheduler::{MaintenanceServePort, RedriveAudit};
 use humaux_domain::egress::ProcessorId;
+use humaux_projection::stream::{Backoff, ClaimFamily};
 use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
@@ -393,5 +393,21 @@ impl DrillProjectionPort for Projection<'_> {
     }
     fn provider_calls(&self) -> u64 {
         self.provider.attempts()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drill_pass_config_keeps_claim_wire_values_and_backoff() {
+        let pass = pass_config(Uuid::nil()).expect("private memory has a ticket stream");
+        assert_eq!(pass.claim.domain, "private_memory");
+        assert_eq!(pass.claim.projection_kind, "PRIVATE_MEMORY");
+        assert_eq!(pass.claim.projection_version, "v1");
+        assert_eq!(pass.claim.placement.as_db_str(), "private_memory_v1");
+        assert!((pass.backoff.base_secs - 1.0).abs() < f64::EPSILON);
+        assert!((pass.backoff.max_secs - 2.0).abs() < f64::EPSILON);
     }
 }

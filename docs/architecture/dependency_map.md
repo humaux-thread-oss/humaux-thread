@@ -18768,6 +18768,7 @@ modules naming it:
 why: the §16.2 serve switch evaluator and stream families
 
 modules naming it:
+- `maintenance::bootstrap`
 - `maintenance::projection_serve`
 - `maintenance::switch_visible`
 - `maintenance::tests::drill`

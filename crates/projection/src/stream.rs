@@ -1,7 +1,7 @@
 //! `projection::stream` — §15 stream identity + the pure (no-IO) half of T3.3's `advance_prefix` three-way ledger
 //!   consistency check.
-//! Depends-on: crates=[humaux-domain, uuid]; services=[]; env=[]; modules=[domain::ids, domain::ledger]
-//! Called-by: [adapters::affect_repo, adapters::consolidate_repo, adapters::context_repo, adapters::distill_repo, adapters::exact_census, adapters::forget_repo, adapters::memory_governance_repo, adapters::processing_status, adapters::projection_worker, adapters::read_materialize, adapters::rebuild, adapters::remember, adapters::retrieve, adapters::serving_repo, adapters::stream_repo, application::projection_maintenance, application::recall_read, gateway::context, gateway::memory, gateway::recall, gateway::remember, projection::serving, tests]
+//! Depends-on: crates=[humaux-domain, uuid]; services=[]; env=[]; modules=[domain::ids, domain::ledger, domain::ticket_family]
+//! Called-by: [adapters::affect_repo, adapters::consolidate_repo, adapters::context_repo, adapters::distill_repo, adapters::exact_census, adapters::forget_repo, adapters::memory_governance_repo, adapters::processing_status, adapters::projection_worker, adapters::read_materialize, adapters::rebuild, adapters::remember, adapters::retrieve, adapters::serving_repo, adapters::stream_repo, application::projection_maintenance, application::recall_read, gateway::context, gateway::memory, gateway::recall, gateway::remember, maintenance::bootstrap, projection::serving, tests]
 //! Invariants: []
 //! Spec: Baseline §15.4; §6.2.3; §15
 //!
@@ -19,7 +19,43 @@
 use std::time::Duration;
 
 use humaux_domain::ids::TenantId;
+use humaux_domain::ticket_family::TicketFamily;
 use uuid::Uuid;
+
+/// ADR-0052 D-E backoff: the n-th transient failure waits `min(base * 2^(n-1), max)` seconds.
+#[derive(Debug, Clone, Copy)]
+pub struct Backoff {
+    pub base_secs: f64,
+    pub max_secs: f64,
+}
+
+/// Maps a retrieval placement family to the stream family it indexes.
+pub trait TicketPlacement {
+    fn ticket_family(&self) -> Option<TicketFamily>;
+}
+
+/// The §15.1 ticket triple and §17.3 placement for a claim.
+/// The fields allow tests to claim a throwaway `projection_version`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaimFamily<P> {
+    pub domain: String,
+    pub projection_kind: String,
+    pub projection_version: String,
+    pub placement: P,
+}
+
+impl<P: TicketPlacement> ClaimFamily<P> {
+    /// `None` for a §17 family that is not a `projection.stream_log` producer.
+    pub fn of(placement: P) -> Option<Self> {
+        let ticket = placement.ticket_family()?;
+        Some(Self {
+            domain: ticket.domain().to_owned(),
+            projection_kind: ticket.projection_kind().to_owned(),
+            projection_version: ticket.projection_version().to_owned(),
+            placement,
+        })
+    }
+}
 
 /// §15.2 patrol's wall-clock threshold, as a named/overridable config value rather than a
 /// literal buried in SQL (§78.1 bans hardcoded TTLs). Spec's own comment on the SQL block:
