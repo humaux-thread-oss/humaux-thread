@@ -1881,12 +1881,7 @@ fn zero_profile_boot_parks_with_a_class() {
     });
 }
 
-/// E7 (§11) — a provider that always answers 401: every round parks the job `WAITING_KEY` with
-/// attempt 0 and the outbox row open, even with `max_attempts = 1`; the physical calls stay in
-/// the ledger and in `ops.distill_calls`. Since ruling E3 each 401 also records the credential
-/// INVALID, so the operator re-attests the account before each further round (the "key rotated,
-/// still rejected" case). Fault: drop the WAITING_KEY revert in `ops.finish_derived_work_v2` ⇒
-/// round 2 sees attempt 1 = max ⇒ DEAD.
+/// ADR-0058 E7 / #832: isolate each 401 from the dispatcher’s automatic recheck after the park interval.
 #[test]
 fn a_401_parks_waiting_key_and_never_dies() {
     run("a_401_parks_waiting_key_and_never_dies", |mut handle| {
@@ -1895,11 +1890,11 @@ fn a_401_parks_waiting_key_and_never_dies() {
         let provider = StubProvider::new(|_| (Duration::ZERO, Reply::WaitingKey));
         let mut config = dispatch_config("c32-e7", 60.0);
         config.max_attempts = 1;
-        config.not_ready_park_seconds = 1.0;
         let tenant_id = handle.tenants[0].tenant_id;
         for round in 1..=3 {
             if round > 1 {
                 reattest_account(&mut handle.admin, tenant_id);
+                handle.ready_now(job);
             }
             let report = handle.pass(&provider, &config);
             assert_eq!(report.parked, 1, "round {round}: {report:?}");
@@ -1909,8 +1904,8 @@ fn a_401_parks_waiting_key_and_never_dies() {
                 ("WAITING_KEY", 0, Some("WAITING_KEY")),
                 "round {round}"
             );
+            assert_eq!((report.claimed, report.attempts), (1, 1), "round {round}");
             assert_eq!(handle.outbox_status(evidence), "PENDING", "round {round}");
-            handle.ready_now(job);
         }
         assert_eq!(handle.calls_of(job), 3);
         let failed: i64 = handle
