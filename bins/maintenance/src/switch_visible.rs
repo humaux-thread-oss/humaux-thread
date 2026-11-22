@@ -1,5 +1,5 @@
 //! `maintenance::switch_visible` — §16.2 serve switch: live visible_* counts taken from Qdrant/Postgres.
-//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-infra-cell, humaux-projection, humaux-testkit, postgres, serde_json, tokio, uuid]; services=[PostgreSQL(any) r=[projection.stream_checkpoints, projection.stream_log, projection.tenant_placements], PostgreSQL(owner) w=[control.private_reasoning_domains, control.tenants, control.users, control.workspaces, private.events, private.evidence_objects, private.memory_evidence, private.memory_records, projection.private_memory_points, projection.stream_checkpoints, projection.tenant_placements], PostgreSQL(role_maintenance), Qdrant(*)]; env=[HUMAUX_MAINTENANCE_PG_DSN, HUMAUX_TEST_PG_DSN, HUMAUX_TEST_QDRANT_URL]; modules=[adapters::retrieve, application::projection_maintenance, infra-cell::permit, infra-cell::resource, infra-cell::transport, projection::serving]
+//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-infra-cell, humaux-projection, humaux-testkit, postgres, serde_json, tokio, uuid]; services=[PostgreSQL(any) r=[projection.stream_checkpoints, projection.stream_log, projection.tenant_placements], PostgreSQL(owner) w=[control.private_reasoning_domains, control.tenants, control.users, control.workspaces, private.events, private.evidence_objects, private.memory_evidence, private.memory_records, projection.private_memory_points, projection.stream_checkpoints, projection.tenant_placements], PostgreSQL(role_maintenance), Qdrant(*)]; env=[HUMAUX_MAINTENANCE_PG_DSN, HUMAUX_TEST_PG_DSN, HUMAUX_TEST_QDRANT_URL]; modules=[adapters::retrieve, application::projection_maintenance, infra-cell::permit, infra-cell::resource, infra-cell::transport, projection::serving, projection::stream]
 //! Called-by: [maintenance::projection_serve, xtask::soak]
 //! Invariants: [visible_serving/visible_shadow are real Qdrant/Postgres counts, never operator-supplied numbers;
 //!   both count every point of the stream whatever its visibility class (ADR-0057 D-C)]
@@ -38,7 +38,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use humaux_adapters::retrieve::{private_memory_projection_family, visible_stream_counter};
+use humaux_adapters::retrieve::visible_stream_counter;
 use humaux_application::projection_maintenance;
 pub use humaux_application::projection_maintenance::{
     VisiblePair, VisibleStreamCandidate as Candidate,
@@ -48,6 +48,7 @@ use humaux_infra_cell::{
     IntraCellResourceRegistry, ResourceEntry,
 };
 use humaux_projection::serving::StreamFamily;
+use humaux_projection::stream::RetrievalFamily;
 use postgres::Client;
 use uuid::Uuid;
 
@@ -171,7 +172,7 @@ pub fn read_candidate_facts(
     candidate_version: &str,
     serving_version: Option<&str>,
 ) -> Result<Option<CandidateFacts>, String> {
-    let projection_family = private_memory_projection_family();
+    let projection_family = RetrievalFamily::PrivateMemoryV1.as_db_str();
     let row = db
         .query_opt(COLLECTION_SQL, &[&family.tenant_id.0, &projection_family])
         .map_err(|e| format!("tenant placement: {e}"))?;
@@ -300,7 +301,7 @@ mod tests {
                    (tenant_id, projection_family, collection_name) VALUES ($1, $2, $3)",
                 &[
                     &tenant,
-                    &private_memory_projection_family(),
+                    &RetrievalFamily::PrivateMemoryV1.as_db_str(),
                     &seeded.collection,
                 ],
             )

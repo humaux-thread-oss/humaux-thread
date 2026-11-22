@@ -1609,11 +1609,6 @@ pub fn visible_stream_counter<'a>(
     }
 }
 
-/// The `projection.tenant_placements.projection_family` DB wire value for private memory (`RetrievalFamily::PrivateMemoryV1`).
-pub fn private_memory_projection_family() -> &'static str {
-    RetrievalFamily::PrivateMemoryV1.as_db_str()
-}
-
 /// ADR-0068 D-E / D-I: whether recall over `key`'s projection groups its dense candidates by Memory. It is the same
 /// migration-written row that makes the worker chunk long notes (`projection.card_profile_policies`): a projection
 /// whose policy names a chunk profile has several points per note, so its recall must group; with no row or a NULL
