@@ -1,6 +1,6 @@
 //! `gateway::billing_webhook` — verified inbox ingress only (§71.3); M04-11 owns processing.
-//! Depends-on: crates=[axum, humaux-adapters, humaux-application, humaux-domain, serde_json]; services=[]; env=[];
-//!   modules=[adapters::billing_repo, adapters::postgres, application::signed_token, domain::billing, domain::error, gateway::admission, gateway::auth_pages, gateway::guard]
+//! Depends-on: crates=[axum, humaux-application, humaux-domain, serde_json]; services=[]; env=[];
+//!   modules=[application::billing, application::signed_token, domain::billing, domain::error, gateway::admission, gateway::auth_pages, gateway::guard]
 //! Called-by: [gateway::bootstrap, gateway::main, tests]
 //! Invariants: [admission buffers first; provider, cap and MAC precede parsing; no secret Debug; duplicates acknowledge]
 //! Spec: §71.3; §52; §78.1; M04 D7
@@ -14,7 +14,7 @@ use axum::{
     response::Response,
     routing::post,
 };
-use humaux_adapters::billing_repo;
+use humaux_application::billing::BillingWebhookInbox;
 use humaux_application::signed_token::verify_hmac_sha256_hex;
 use humaux_domain::{billing::BillingProviderId, error::ErrorCode};
 use serde_json::Value;
@@ -44,19 +44,19 @@ pub struct BillingWebhookConfig {
 
 struct WebhookState {
     guard: Arc<GatewayGuard>,
-    pool: Arc<humaux_adapters::postgres::RuntimeDbPool>,
+    inbox: Arc<dyn BillingWebhookInbox>,
     providers: HashMap<String, BillingWebhookConfig>,
 }
 
 /// §71.3: merged inside admission, independently of the auth-pages switch.
 pub fn router(
     guard: Arc<GatewayGuard>,
-    pool: Arc<humaux_adapters::postgres::RuntimeDbPool>,
+    inbox: Arc<dyn BillingWebhookInbox>,
     providers: HashMap<String, BillingWebhookConfig>,
 ) -> Router {
     let state = Arc::new(WebhookState {
         guard,
-        pool,
+        inbox,
         providers,
     });
     Router::new()
@@ -71,11 +71,11 @@ pub fn compose(
     supervision: Router,
     admission: Arc<Admission>,
     guard: Arc<GatewayGuard>,
-    pool: Arc<humaux_adapters::postgres::RuntimeDbPool>,
+    inbox: Arc<dyn BillingWebhookInbox>,
     providers: Option<HashMap<String, BillingWebhookConfig>>,
 ) -> Router {
     let webhook = providers
-        .map(|p| router(guard, pool, p))
+        .map(|p| router(guard, inbox, p))
         .unwrap_or_default();
     admission::wrap(routes.merge(webhook), supervision, admission)
 }
@@ -139,10 +139,12 @@ async fn ingress(
     ) else {
         return StatusCode::BAD_REQUEST;
     };
-    match billing_repo::inbox_insert(&state.pool, config.provider, id, kind, None, None, &payload)
+    match state
+        .inbox
+        .record_verified_delivery(config.provider, id, kind, &payload)
         .await
     {
-        Ok(_) => StatusCode::OK,
+        Ok(()) => StatusCode::OK,
         Err(ErrorCode::DependencyUnavailable) => StatusCode::SERVICE_UNAVAILABLE,
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
     }

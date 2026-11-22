@@ -770,6 +770,7 @@ foreign keys (outgoing):
 read by:
 - (no process): `adapters::tests::facet_contract`
 - (no process): `billing-worker::tests::process`
+- (no process): `gateway::tests::billing_webhook`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
@@ -778,7 +779,6 @@ written by:
 - (no process): `adapters::tests::billing_repo`
 - (no process): `adapters::tests::billing_slot_handover`
 - (no process): `billing-worker::tests::process`
-- (no process): `gateway::tests::billing_webhook`
 - process(humaux-gateway): `adapters::billing_repo`
 
 executed by:

@@ -1,13 +1,13 @@
 //! `gateway::tests::billing_webhook` — G-M04-10 route half, real HTTP and the runtime inbox grant.
 //! Depends-on: crates=[axum, humaux-adapters, humaux-domain, humaux-protocol, humaux-testkit, postgres,
-//!   serde_json, sha2, tokio, uuid]; services=[HTTP(loopback), PostgreSQL(any) w=[control.billing_inbox],
-//!   PostgreSQL(role_gateway)]; env=[CI, HUMAUX_TEST_PG_DSN]; modules=[adapters::postgres, domain::billing,
+//!   serde_json, sha2, tokio, uuid]; services=[HTTP(loopback), PostgreSQL(owner) r=[control.billing_inbox],
+//!   PostgreSQL(role_gateway)]; env=[CI, HUMAUX_TEST_PG_DSN]; modules=[adapters::billing_repo, adapters::postgres, adapters::tests::support::throwaway_db, domain::billing,
 //!   gateway::admission, gateway::billing_webhook, gateway::bootstrap, gateway::guard, gateway::limiter, humaux-testkit, protocol::edge]
 //! Called-by: [cargo-test]
-//! Invariants: [unique fixture payloads are cleaned; missing CI input fails; exact row counts include changed keys]
+//! Invariants: [inbox writes and fault injection are isolated in a throwaway database]
 //! Spec: §71.3; §79.2; M04 D7; G-M04-10
 
-use humaux_adapters::postgres::RuntimeDbPool;
+use humaux_adapters::{billing_repo::PostgresBillingWebhookInbox, postgres::RuntimeDbPool};
 use humaux_domain::billing::BillingProviderId;
 use humaux_gateway::{
     admission::{Admission, AdmissionSettings},
@@ -32,6 +32,9 @@ use tokio::{
     net::{TcpListener, TcpStream},
 };
 use uuid::Uuid;
+
+#[path = "../../../crates/adapters/tests/support/throwaway_db.rs"]
+mod throwaway_db;
 
 fn providers() -> HashMap<String, BillingWebhookConfig> {
     HashMap::from([(
@@ -81,32 +84,19 @@ struct Handle {
     empty: SocketAddr,
     admission: Arc<Admission>,
     id: String,
-}
-impl Drop for Handle {
-    fn drop(&mut self) {
-        self.admin
-            .execute(
-                "DELETE FROM control.billing_inbox WHERE payload->>'id'=$1",
-                &[&self.id],
-            )
-            .expect("cleanup");
-    }
+    _db: throwaway_db::ThrowawayDb,
 }
 struct Fixture;
 impl DbIntegrationFixture for Fixture {
     type Handle = Handle;
     fn isolate() -> Result<Handle, DbFixtureSkipReason> {
-        let dsn = match std::env::var("HUMAUX_TEST_PG_DSN") {
-            Ok(dsn) => dsn,
-            Err(_) => {
-                assert!(
-                    std::env::var_os("CI").is_none(),
-                    "CI missing HUMAUX_TEST_PG_DSN"
-                );
-                return Err(DbFixtureSkipReason::NoDatabaseUrl);
-            }
-        };
-        // dep: PostgreSQL(any) — fixture inspection and cleanup only (§79.2).
+        assert!(
+            std::env::var_os("CI").is_none() || std::env::var_os("HUMAUX_TEST_PG_DSN").is_some(),
+            "CI missing HUMAUX_TEST_PG_DSN"
+        );
+        let db = throwaway_db::create("billing_webhook")?;
+        let dsn = db.dsn();
+        // dep: PostgreSQL(owner) — fixture inspection and constraint fault injection (§79.2).
         let admin = Client::connect(&dsn, NoTls)
             .map_err(|e| DbFixtureSkipReason::ConnectFailed(e.to_string()))?;
         let rt = tokio::runtime::Runtime::new().expect("runtime");
@@ -133,7 +123,7 @@ impl DbIntegrationFixture for Fixture {
                 axum::Router::new(),
                 Arc::clone(&admission),
                 Arc::clone(&guard),
-                Arc::clone(&pool),
+                Arc::new(PostgresBillingWebhookInbox::new(Arc::clone(&pool))),
                 Some(providers),
             )
         };
@@ -146,6 +136,7 @@ impl DbIntegrationFixture for Fixture {
             empty,
             admission,
             id: Uuid::now_v7().to_string(),
+            _db: db,
         })
     }
 }
@@ -195,10 +186,7 @@ async fn http(address: SocketAddr, provider: &str, body: &str, headers: &str) ->
 }
 fn rows(h: &mut Handle) -> Vec<Value> {
     h.admin
-        .query(
-            "SELECT payload FROM control.billing_inbox WHERE payload->>'id'=$1",
-            &[&h.id],
-        )
+        .query("SELECT payload FROM control.billing_inbox", &[])
         .expect("inspect inbox")
         .into_iter()
         .map(|r| r.get(0))
@@ -217,8 +205,43 @@ fn g_m04_10_valid_and_replay() {
             rows(&mut h),
             vec![serde_json::from_str::<Value>(&body).unwrap()]
         );
-        assert_eq!(h.rt.block_on(http(h.address, "creem", &body, &header)), 200);
-        assert_eq!(rows(&mut h).len(), 1, "replay rows == 1");
+        let replay = body.replace("paid", "refunded");
+        let header = format!("creem-signature: {}\r\n", signature(&replay));
+        assert_eq!(
+            h.rt.block_on(http(h.address, "creem", &replay, &header)),
+            200
+        );
+        assert_eq!(
+            rows(&mut h),
+            vec![serde_json::from_str::<Value>(&body).unwrap()]
+        );
+    });
+}
+
+#[test]
+fn webhook_acknowledges_only_after_inbox_insert() {
+    run_db_fixture::<Fixture, _>("G-M04-10 rejected insert and retry", |mut h| {
+        let payload = body(&h);
+        let header = format!("creem-signature: {}\r\n", signature(&payload));
+        h.admin
+            .batch_execute("ALTER TABLE control.billing_inbox ADD CONSTRAINT fixture_refuse_insert CHECK (false)")
+            .expect("inject insert failure");
+        let status = h.rt.block_on(http(h.address, "creem", &payload, &header));
+        assert_eq!((status, rows(&mut h).len()), (500, 0));
+
+        h.admin
+            .batch_execute(
+                "ALTER TABLE control.billing_inbox DROP CONSTRAINT fixture_refuse_insert",
+            )
+            .expect("restore inbox");
+        assert_eq!(
+            h.rt.block_on(http(h.address, "creem", &payload, &header)),
+            200
+        );
+        assert_eq!(
+            rows(&mut h),
+            vec![serde_json::from_str::<Value>(&payload).unwrap()]
+        );
     });
 }
 #[test]
@@ -245,6 +268,7 @@ fn g_m04_10_tampered_and_refusals() {
             (h.address, "unknown", body.clone(), header.clone(), 404),
             (h.empty, "creem", body.clone(), header.clone(), 404),
             (h.address, "creem", "x".repeat(1025), header.clone(), 413),
+            (h.address, "creem", "not json".into(), header.clone(), 401),
             (
                 h.address,
                 "creem",

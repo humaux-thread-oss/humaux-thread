@@ -2322,6 +2322,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `application::bearer`
 
+#### `application::billing`
+
 #### `application::cimd`
 
 #### `application::confirm`
@@ -6046,6 +6048,7 @@ executed by:
 read by:
 - (no process): `adapters::tests::facet_contract`
 - (no process): `billing-worker::tests::process`
+- (no process): `gateway::tests::billing_webhook`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
@@ -6054,7 +6057,6 @@ written by:
 - (no process): `adapters::tests::billing_repo`
 - (no process): `adapters::tests::billing_slot_handover`
 - (no process): `billing-worker::tests::process`
-- (no process): `gateway::tests::billing_webhook`
 - process(humaux-gateway): `adapters::billing_repo`
 
 executed by:
@@ -13835,7 +13837,6 @@ executed by:
 - `domain::consolidate`
 - `domain::context`
 - `gateway::tests::auth_pages`
-- `gateway::tests::billing_webhook`
 - `gateway::tests::oauth_flow`
 - `maintenance::migrate`
 - `maintenance::projection_serve`
@@ -13946,6 +13947,7 @@ executed by:
 - `admin::tests::probes`
 - `billing-worker::tests::process`
 - `consolidation-worker::tests::consolidation_hop_e2e`
+- `gateway::tests::billing_webhook`
 - `gateway::tests::coordinate_task`
 - `gateway::tests::cross_tenant_canary`
 - `gateway::tests::mcp_forget`
@@ -15006,6 +15008,7 @@ modules naming it:
 - `adapters::affect_repo`
 - `adapters::audited_read_quota`
 - `adapters::billing_processor_repo`
+- `adapters::billing_repo`
 - `adapters::byok`
 - `adapters::consolidate_repo`
 - `adapters::consolidation_reasoner`
@@ -15195,6 +15198,7 @@ modules naming it:
 - `adapters::attribution_repo`
 - `adapters::audited_read_quota`
 - `adapters::billing_processor_repo`
+- `adapters::billing_repo`
 - `adapters::byok`
 - `adapters::consolidate_repo`
 - `adapters::consolidation_reasoner`
@@ -16353,6 +16357,7 @@ modules naming it:
 why: JSON payload construction for continuity/contribution_execution/entitlement/notify
 
 modules naming it:
+- `application::billing`
 - `application::cimd`
 - `application::consolidation_execution`
 - `application::continuity`
@@ -17980,7 +17985,6 @@ why: typed PG pools, repositories and wire adapters this package drives
 
 modules naming it:
 - `gateway::auth`
-- `gateway::billing_webhook`
 - `gateway::bootstrap`
 - `gateway::context`
 - `gateway::continuity`
@@ -21839,9 +21843,9 @@ default run:
 - `bins/admin/src/probe.rs:11` [table-undeclared] (file) — the table names here are probe names, refusal text and scan-scope labels; the
 - `bins/admin/tests/probes.rs:20` [table-undeclared] (file) — public.* names are the refusal objects the probes must name; no SQL reads them
 - `bins/consolidation-worker/Cargo.toml:82` [cargo-usedby] (line) — no code in this crate imports axum; referenced only in a
-- `bins/gateway/src/bootstrap.rs:4605` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
-- `bins/gateway/src/bootstrap.rs:4610` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
-- `bins/gateway/src/bootstrap.rs:4615` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
+- `bins/gateway/src/bootstrap.rs:4607` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
+- `bins/gateway/src/bootstrap.rs:4612` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
+- `bins/gateway/src/bootstrap.rs:4617` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
 - `bins/maintenance/src/deploy_check.rs:18` [env-undeclared] (file) — the HUMAUX_* names here are checked in values files, compose documents and container
 - `crates/adapters/src/email/test_double.rs:7` [table-undeclared] (file) — panic message text names ops.email_outbox for diagnostics only, no DB access here
 - `crates/adapters/tests/contribution_execution_repo.rs:38` [table-write] (line) — static source-text guard; no DB connection
