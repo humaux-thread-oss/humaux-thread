@@ -1,7 +1,7 @@
 //! `adapters::tests::a2_point_identity` — ADR-0057 D-A/D-B/D-L/D-M: §23.1② A2 in the point unit, against a real
 //!   PostgreSQL ledger, the real `projection.stream_point_ledger` definer, the real projection worker and a real Qdrant;
 //!   and the Q drain (ADR-0062 D-N): the reissue door on throwaway databases.
-//! Depends-on: crates=[humaux-adapters, humaux-domain, humaux-telemetry, humaux-testkit, postgres, serde_json, sqlx];
+//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-telemetry, humaux-testkit, postgres, serde_json, sqlx];
 //!   services=[PostgreSQL(owner) r=[ops.commit_seq_seq, projection.ticket_reissues] w=[control.users,
 //!   control.workspaces, ops.outbox, private.evidence_objects, private.memory_evidence,
 //!   private.memory_subject_presence, projection.stream_checkpoints, projection.stream_log] x=[private.memory_subject_visibility_ok],
@@ -9,7 +9,7 @@
 //!   PostgreSQL(role_maintenance), PostgreSQL(role_retrieval_worker) w=[projection.stream_log], Qdrant(*)]; env=[];
 //!   modules=[adapters::affect_repo, adapters::maintenance_repo, adapters::retrieve, adapters::stream_repo,
 //!   adapters::tests::support::a2_fixture, adapters::tests::support::governance_ops,
-//!   adapters::tests::support::throwaway_db, domain::affect, domain::authority, domain::confirm, domain::ids,
+//!   adapters::tests::support::throwaway_db, application::remember, domain::affect, domain::authority, domain::confirm, domain::ids,
 //!   humaux-testkit, telemetry::degrade]
 //! Called-by: [cargo-test]
 //! Invariants: [both sides of A2 are the production producers: stream_repo::fetch_ledger_closure (the 0189 definer)
@@ -26,6 +26,7 @@ use std::time::Duration;
 use humaux_adapters::affect_repo;
 use humaux_adapters::maintenance_repo;
 use humaux_adapters::retrieve::{IndexFace, stream_count_of_version};
+use humaux_application::remember::parse_affects;
 use humaux_domain::affect::MoodHalfLife;
 use humaux_domain::authority::MemoryId;
 use humaux_domain::confirm::DestructiveOp;
@@ -381,9 +382,12 @@ fn annotate_from_another_workspace_writes_no_point_into_it() {
             h.drain(w1);
             let from_w2 = h.scope(w2);
             let w2_stream = stream(h.tenant_id, w2);
-            let inputs = affect_repo::parse_affects(&serde_json::json!({
-                "affects": [{"kind": "EMOTION", "intensity": 5000, "confidence": 5000}]
-            }))
+            let inputs = parse_affects(
+                &serde_json::json!({
+                    "affects": [{"kind": "EMOTION", "intensity": 5000, "confidence": 5000}]
+                }),
+                sqlx::types::time::OffsetDateTime::now_utc(),
+            )
             .expect("affect input");
             let half_life = MoodHalfLife::new(Duration::from_secs(3_600)).expect("half-life");
             // dep: PostgreSQL(role_gateway) — the real annotate op under the W2 write scope

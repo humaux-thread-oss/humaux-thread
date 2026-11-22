@@ -15046,6 +15046,7 @@ modules naming it:
 - `adapters::stream_repo`
 - `adapters::structured_reasoning`
 - `adapters::subject_repo`
+- `adapters::tests::a2_point_identity`
 - `adapters::tests::auth_contract`
 - `adapters::tests::auth_scope_rls`
 - `adapters::tests::billing_doors`
@@ -15253,7 +15254,6 @@ modules naming it:
 why: jsonb column binding
 
 modules naming it:
-- `adapters::affect_repo`
 - `adapters::applicability_repo`
 - `adapters::billing_processor_repo`
 - `adapters::billing_repo`
