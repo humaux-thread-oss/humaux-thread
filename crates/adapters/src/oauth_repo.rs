@@ -15,7 +15,7 @@
 //! (M02-9). TTLs and the grant ceiling are the caller's §78.1 policy values. Every step of one exchange runs on one
 //! [`OAuthTxn`] so a failure after consume rolls the consume back.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use humaux_application::auth::OAuthGrantStore;
 use humaux_application::cimd::CimdClient;
@@ -24,8 +24,8 @@ use humaux_application::oauth::{
     ValidatedClientId, issue_code,
 };
 use humaux_application::oauth_exchange::{
-    ChooserConsentStore, ChooserIdentityStore, StaticClientRegistration, StaticClientRegistry,
-    persist_consent_code,
+    ChooserConsentStore, ChooserIdentityStore, DynamicClientRegistration, DynamicClientRegistry,
+    StaticClientRegistration, StaticClientRegistry, persist_consent_code,
 };
 use humaux_application::read_quota::{QuotaPolicyFacts, projected_bmo_policy};
 use humaux_application::session::{SessionPolicy, VerifiedSession};
@@ -208,27 +208,40 @@ impl ChooserConsentStore for RuntimeDbPool {
     }
 }
 
-/// Atomically insert a dynamic client if there is unused-client capacity.
-pub async fn register_dcr(
-    pool: &RuntimeDbPool,
-    client_id: &str,
-    redirect_uris: &[String],
-    metadata: &serde_json::Value,
-    source_tags: &[Vec<u8>],
-    budget: humaux_application::oauth::RegistrationBudget,
-) -> Result<bool, ErrorCode> {
-    sqlx::query_scalar("SELECT control.oauth_dcr_register($1, $2, $3, $4, $5, $6, $7)")
-        .bind(client_id)
-        .bind(redirect_uris)
-        .bind(metadata)
-        .bind(source_tags)
-        .bind(budget.max_unused)
-        .bind(budget.max_unused_per_ip)
-        .bind(budget.unused_ttl_seconds)
-        // dep: PostgreSQL(any) — one guarded, autocommitted registration door
-        .fetch_one(pool.pool())
-        .await
-        .map_err(db_failure)
+pub struct PostgresDynamicClientRegistry(Arc<RuntimeDbPool>);
+
+impl PostgresDynamicClientRegistry {
+    pub fn new(pool: Arc<RuntimeDbPool>) -> Self {
+        Self(pool)
+    }
+}
+
+#[async_trait::async_trait]
+impl DynamicClientRegistry for PostgresDynamicClientRegistry {
+    async fn register_dynamic_client(
+        &self,
+        registration: DynamicClientRegistration<'_>,
+    ) -> Result<(), ErrorCode> {
+        let budget = registration.budget;
+        let admitted =
+            sqlx::query_scalar("SELECT control.oauth_dcr_register($1, $2, $3, $4, $5, $6, $7)")
+                .bind(registration.client_id)
+                .bind(registration.redirect_uris)
+                .bind(registration.metadata)
+                .bind(registration.source_tags)
+                .bind(budget.max_unused)
+                .bind(budget.max_unused_per_ip)
+                .bind(budget.unused_ttl_seconds)
+                // dep: PostgreSQL(any) — one guarded, autocommitted registration door
+                .fetch_one(self.0.pool())
+                .await
+                .map_err(db_failure)?;
+        if admitted {
+            Ok(())
+        } else {
+            Err(ErrorCode::RateLimited)
+        }
+    }
 }
 
 impl OAuthTxn {

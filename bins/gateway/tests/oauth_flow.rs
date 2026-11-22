@@ -2968,6 +2968,65 @@ fn m02_10c_registration_ip_rate_is_separate() {
         let independent = limited_registration(&mut h, &separate_ip);
         assert_eq!(shared, [201, 429], "same source must share a budget");
         assert_eq!(independent, 201, "another source keeps its own budget");
+
+        let invalid = h.rt.block_on(registration_from(address, "192.0.2.1", "{"));
+        assert_eq!(
+            limited_registration(&mut h, &invalid),
+            429,
+            "IP admission precedes metadata parsing"
+        );
+    });
+}
+
+fn unused_dcr_count(h: &mut Handle) -> i64 {
+    h.admin.query_one(
+            "SELECT count(*) FROM control.oauth_client_registrations r WHERE r.kind='DCR' AND NOT EXISTS (SELECT FROM control.oauth_grants g WHERE g.client_id=r.client_id)",
+            &[],
+        ).unwrap().get(0)
+}
+
+#[test]
+fn m02_10c_registration_full_quota_refuses_without_inserting() {
+    run_db_fixture::<OAuthFixture, _>("M02-10c full DCR quota", |mut h| {
+        lock_registration_fixture(&mut h);
+        let full = unused_dcr_count(&mut h) + 1;
+        let mut limits = config(7200);
+        limits.registration = test_registration_policy(10_000, 10_000, full);
+        let address = serve_surface(&h, Some(limits));
+        let valid = registration_body(&[REDIRECT]);
+        let body = valid.to_string();
+        assert_eq!(register_from_ip(&mut h, address, "192.0.2.3", &body), 201);
+        assert_eq!(unused_dcr_count(&mut h), full);
+
+        let mut invalid = valid;
+        invalid["response_types"] = serde_json::json!(["token"]);
+        let invalid = h.rt.block_on(registration_from(
+            address,
+            "192.0.2.4",
+            &invalid.to_string(),
+        ));
+        assert_eq!(
+            invalid.status, 400,
+            "metadata validation precedes durable quota"
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&invalid.body).unwrap(),
+            serde_json::json!({"error": "invalid_client_metadata"})
+        );
+        assert_eq!(unused_dcr_count(&mut h), full);
+
+        let denied =
+            h.rt.block_on(registration_from(address, "192.0.2.5", &body));
+        assert_eq!(
+            limited_registration(&mut h, &denied),
+            429,
+            "durable quota refuses valid registration from a fresh source"
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&denied.body).unwrap(),
+            serde_json::json!({"error": ErrorCode::RateLimited.as_str()})
+        );
+        assert_eq!(unused_dcr_count(&mut h), full);
     });
 }
 
@@ -2975,10 +3034,7 @@ fn m02_10c_registration_ip_rate_is_separate() {
 fn m02_10c_registration_unused_quota_is_atomic_across_ips() {
     run_db_fixture::<OAuthFixture, _>("M02-10c DCR durable quota", |mut h| {
         lock_registration_fixture(&mut h);
-        let existing: i64 = h.admin.query_one(
-            "SELECT count(*) FROM control.oauth_client_registrations r WHERE r.kind='DCR' AND NOT EXISTS (SELECT FROM control.oauth_grants g WHERE g.client_id=r.client_id)",
-            &[],
-        ).unwrap().get(0);
+        let existing = unused_dcr_count(&mut h);
         let mut limits = config(7200);
         limits.registration = test_registration_policy(10_000, 10_000, existing + 1);
         let address = serve_surface(&h, Some(limits));
@@ -2998,6 +3054,12 @@ fn m02_10c_registration_unused_quota_is_atomic_across_ips() {
             result,
             [201, 429],
             "one global slot for the two distinct sources"
+        );
+
+        assert_eq!(
+            unused_dcr_count(&mut h),
+            existing + 1,
+            "only the admitted registration committed"
         );
 
         let client = h.registered_clients[0].clone();
