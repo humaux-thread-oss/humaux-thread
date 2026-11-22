@@ -68,9 +68,8 @@ use crate::knowledge_backup_repo;
 
 /// Backup writes retain the existing maintenance entry points.
 pub use crate::knowledge_backup_repo::{
-    ESTIMATE_RATIO, bind_backup_set, estimate_from_set_bytes, insert_backup_receipt,
-    insert_drill_receipt, read_and_latch_dr_evidence as dr_evidence,
-    write_restore_witness as write_witness,
+    ESTIMATE_RATIO, estimate_from_set_bytes, insert_drill_receipt,
+    read_and_latch_dr_evidence as dr_evidence, write_restore_witness as write_witness,
 };
 use crate::postgres::{MaintenanceDbPool, RetentionExecutor, RetrievalWorkerDbPool, RuntimeDbPool};
 pub use humaux_application::scheduler::{
@@ -1048,18 +1047,6 @@ impl<G: MaintenanceGuardPort> PartitionRetentionPort for PartitionRetention<G> {
 // role_maintenance (0234: INSERT, SELECT on ops.backup_sets / ops.backup_receipts / ops.wal_archive_failures; no
 // UPDATE, no DELETE: the receipts are append-only). Cluster-level tables: no tenant GUC, no RLS.
 
-/// ADR-0064 D-J step 2: the manifest sha256 of `label`'s FIRST verification, if it was ever verified.
-pub async fn first_verified_manifest(
-    pool: &MaintenanceDbPool,
-    label: &str,
-) -> Result<Option<Vec<u8>>, sqlx::Error> {
-    // dep: PostgreSQL(role_maintenance) — ops.backup_sets SELECT (0234)
-    sqlx::query_scalar("SELECT manifest_sha256 FROM ops.backup_sets WHERE backup_label = $1")
-        .bind(label)
-        .fetch_optional(pool.pool())
-        .await
-}
-
 /// ADR-0064 D-V: the newest VERIFIED set's repository bytes, the basis of the next backup's estimate (`None` before
 /// the first verified backup).
 pub async fn newest_verified_set_repo_bytes(
@@ -1176,6 +1163,22 @@ impl DrillEvidencePort for MaintenanceDbPool {
 #[async_trait::async_trait(?Send)]
 impl BackupEvidencePort for MaintenanceDbPool {
     type Error = sqlx::Error;
+
+    async fn first_verified_manifest(&self, label: &str) -> Result<Option<Vec<u8>>, Self::Error> {
+        // dep: PostgreSQL(role_maintenance) — ops.backup_sets SELECT (0234)
+        sqlx::query_scalar("SELECT manifest_sha256 FROM ops.backup_sets WHERE backup_label = $1")
+            .bind(label)
+            .fetch_optional(self.pool())
+            .await
+    }
+
+    async fn bind_backup_set(
+        &self,
+        label: &str,
+        manifest_sha256: &[u8],
+    ) -> Result<(), Self::Error> {
+        knowledge_backup_repo::bind_backup_set(self, label, manifest_sha256).await
+    }
 
     async fn append_receipt(&self, receipt: &BackupReceipt) -> Result<Uuid, Self::Error> {
         knowledge_backup_repo::insert_backup_receipt(self, receipt).await

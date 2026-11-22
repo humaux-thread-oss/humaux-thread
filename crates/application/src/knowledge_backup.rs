@@ -1,6 +1,6 @@
 //! `application::knowledge_backup` — backup verification receipts and read-only status facts (ADR-0064, ADR-0130).
 //! Depends-on: crates=[async-trait, serde_json, time, uuid]; services=[]; env=[]; modules=[]
-//! Called-by: [adapters::knowledge_backup_repo, adapters::maintenance_repo, application::knowledge_backup::drill_projection, maintenance::backup, maintenance::drill]
+//! Called-by: [adapters::knowledge_backup_repo, adapters::maintenance_repo, application::knowledge_backup::drill_projection, maintenance::backup, maintenance::drill, tests]
 //! Invariants: [each verification appends one receipt; status observes one read-only snapshot]
 //! Spec: §44; ADR-0064 D-J, D-V
 
@@ -99,11 +99,18 @@ pub struct BackupStatusFacts {
     pub failing_now_since: Option<OffsetDateTime>,
 }
 
-/// Append-only receipt storage and the operator's read-only status snapshot.
+/// First-verified set identities, append-only receipts and the operator's read-only status snapshot.
 #[async_trait::async_trait(?Send)]
 pub trait BackupEvidencePort {
     /// Preserve database errors, including rejected verification claims.
     type Error;
+
+    /// Read the original digest before running pgBackRest's verification.
+    async fn first_verified_manifest(&self, label: &str) -> Result<Option<Vec<u8>>, Self::Error>;
+
+    /// Bind the digest after a clean verification. An existing binding stays immutable.
+    async fn bind_backup_set(&self, label: &str, manifest_sha256: &[u8])
+    -> Result<(), Self::Error>;
 
     /// Append the claimed outcome and let the database enforce the verified manifest binding.
     async fn append_receipt(&self, receipt: &BackupReceipt) -> Result<Uuid, Self::Error>;

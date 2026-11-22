@@ -4417,10 +4417,6 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(role_retrieval_worker)`
 - service `PostgreSQL(owner)`
 
-#### `adapters::private_inference_rpc`
-- writes `ops.private_inference_rpc_calls`
-- service `PostgreSQL(any)`
-
 #### `adapters::private_projection_registry`
 - reads `private.memory_records`
 - writes `projection.embedding_fingerprints`
@@ -9477,7 +9473,6 @@ read by:
 
 written by:
 - process(humaux-consolidation-worker): `adapters::private_inference_rpc`
-- process(humaux-private-worker): `adapters::private_inference_rpc`
 
 executed by:
 
@@ -14213,6 +14208,7 @@ executed by:
 - `maintenance::roles`
 - `maintenance::serve`
 - `maintenance::switch_visible`
+- `maintenance::tests::backup`
 - `maintenance::tests::billing_legacy_migration`
 - `maintenance::tests::i4_scan`
 - `maintenance::tests::measure`
@@ -14809,7 +14805,6 @@ modules naming it:
 - `adapters::placement_repo`
 - `adapters::plan_repo`
 - `adapters::postgres`
-- `adapters::private_inference_rpc`
 - `adapters::private_projection_registry`
 - `adapters::processing_status`
 - `adapters::project_rollup`
@@ -18586,6 +18581,7 @@ modules naming it:
 - `maintenance::roles`
 - `maintenance::serve`
 - `maintenance::switch_visible`
+- `maintenance::tests::backup`
 - `tests`
 
 ### humaux-maintenance → `humaux-adapters` (normal)
@@ -18604,6 +18600,7 @@ modules naming it:
 - `maintenance::roles`
 - `maintenance::serve`
 - `maintenance::switch_visible`
+- `maintenance::tests::backup`
 - `maintenance::tests::billing_legacy_migration`
 - `maintenance::tests::drill`
 - `maintenance::tests::measure`
@@ -18662,6 +18659,7 @@ modules naming it:
 - `maintenance::resident`
 - `maintenance::serve`
 - `maintenance::switch_visible`
+- `maintenance::tests::backup`
 - `maintenance::tests::billing_legacy_migration`
 - `maintenance::tests::measure`
 - `maintenance::tests::partitions`
@@ -18755,6 +18753,7 @@ modules naming it:
 - `maintenance::health_serve`
 - `maintenance::main`
 - `maintenance::retention`
+- `maintenance::tests::backup`
 - `maintenance::tests::serve`
 - `tests`
 
@@ -18794,6 +18793,7 @@ modules naming it:
 why: the §16.2 serve switch evaluator and stream families
 
 modules naming it:
+- `maintenance::bootstrap`
 - `maintenance::projection_serve`
 - `maintenance::switch_visible`
 - `maintenance::tests::drill`
@@ -18938,7 +18938,6 @@ why: humaux-adapters dependency
 modules naming it:
 - `private-worker::bootstrap`
 - `private-worker::distill`
-- `private-worker::inference_rpc`
 - `private-worker::main`
 - `private-worker::route_providers`
 - `private-worker::tests::contribution_execution_runner`
@@ -18974,6 +18973,7 @@ modules naming it:
 - `humaux-private-worker`
 - `private-worker::bootstrap`
 - `private-worker::distill`
+- `private-worker::inference_rpc`
 - `private-worker::route_providers`
 - `private-worker::tests::contribution_execution_runner`
 - `private-worker::tests::derived_dispatch_e2e`

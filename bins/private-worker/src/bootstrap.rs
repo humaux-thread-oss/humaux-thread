@@ -1,5 +1,5 @@
 //! `private-worker::bootstrap` — Adapter construction and direct delegation for consumer ports (ADR-0130 D2).
-//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, uuid]; services=[PostgreSQL(role_private_worker)]; env=[]; modules=[adapters::attribution_repo, adapters::byok::ssrf, adapters::consolidation_reasoner, adapters::contribution_execution_repo, adapters::contribution_reasoner, adapters::contribution_scan, adapters::disclosure, adapters::distill_repo, adapters::jobs, adapters::postgres, adapters::reasoning_route_admission, adapters::structured_reasoning, application::consolidate, application::contribution_execution, application::distill_execution, application::private_inference, domain::authority, domain::error, humaux-private-worker, private-worker::route_providers]
+//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, uuid]; services=[PostgreSQL(role_private_worker)]; env=[]; modules=[adapters::attribution_repo, adapters::byok::ssrf, adapters::consolidation_reasoner, adapters::contribution_execution_repo, adapters::contribution_reasoner, adapters::contribution_scan, adapters::disclosure, adapters::distill_repo, adapters::jobs, adapters::postgres, adapters::structured_reasoning, application::consolidate, application::contribution_execution, application::distill_execution, application::private_inference, application::private_reasoning, domain::authority, domain::error, humaux-private-worker, private-worker::route_providers]
 //! Called-by: [private-worker::inference_rpc, private-worker::main, private-worker::route_providers, tests]
 //! Invariants: [no processing loop or business decisions; health observation is best effort and never changes settlement]
 //! Spec: ADR-0130 D2; ADR-0060 E3
@@ -17,8 +17,7 @@ use humaux_adapters::{
     disclosure::DeletionCapability,
     jobs::{self, JobStatus, JobsError},
     postgres::PrivateWorkerDbPool,
-    reasoning_route_admission::{self, ProviderFor, ReasoningAdmissionLocator},
-    structured_reasoning::ContributionReasonerConfig,
+    structured_reasoning::{ContributionReasonerConfig, ProviderFor, ReasoningAdmissionLocator},
 };
 use humaux_application::consolidate::{
     ClaimedReasoningPort, ConsolidationInference, PrivateReasoningError, PrivateReasoningPort,
@@ -31,6 +30,7 @@ use humaux_application::contribution_execution::{
 };
 use humaux_application::distill_execution::DistillDispatchConfig;
 use humaux_application::private_inference::PrivateInferenceCallsPort;
+use humaux_application::private_reasoning::RouteHealthObserver;
 use humaux_domain::{authority::AuthorityClass, error::ErrorCode};
 
 use crate::route_providers::{self, RouteProviders};
@@ -168,21 +168,20 @@ impl ContributionJobLease for ContributionExecutionRunner<'_, '_> {
 /// stale health parks, it never admits). The one call shape for distill, the consolidation RPC and the
 /// contribution runner.
 pub async fn observe_route_health(
-    pool: &PrivateWorkerDbPool,
+    observer: &impl RouteHealthObserver,
     tenant_id: Uuid,
     model_call_id: Uuid,
     credential_rejected: bool,
     valid_for_seconds: i64,
 ) {
-    // dep: PostgreSQL(role_private_worker) — control.observe_reasoning_route_health (0206/0209, E3)
-    let observation = reasoning_route_admission::observe_route_health(
-        pool,
-        tenant_id,
-        model_call_id,
-        credential_rejected,
-        valid_for_seconds,
-    )
-    .await;
+    let observation = observer
+        .observe_route_health(
+            tenant_id,
+            model_call_id,
+            credential_rejected,
+            valid_for_seconds,
+        )
+        .await;
     crate::log_route_health(tenant_id, model_call_id, credential_rejected, observation);
 }
 

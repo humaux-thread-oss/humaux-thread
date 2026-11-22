@@ -3,10 +3,10 @@
 //!   `ISSUED -> LOST` patrol (through [`MaintenanceDbPool`]) and the sole private-evidence ticket door
 //!   [`issue_ticket_in_txn`] (on the caller's transaction, M09 D1) and the O(1) frontier read (M09 D3, C6): [`ledger_frontier_in_txn`] on the caller's transaction (the gateway-role form `memory.get`
 //!   uses inside its REPEATABLE READ READ ONLY snapshot) and its worker-pool wrapper [`ledger_frontier`].
-//! Depends-on: crates=[humaux-application, humaux-domain, humaux-projection, humaux-retrieval, humaux-testkit, sqlx, tokio]; services=[PostgreSQL(any) r=[ops.commit_seq_seq, ops.jobs, ops.outbox, projection.processing_gaps, projection.rebuild_tickets, projection.tenant_placements] w=[ops.outbox, projection.stream_checkpoints, projection.stream_log] x=[projection.retire_failed_ticket, projection.stream_point_ledger], PostgreSQL(role_maintenance) r=[private.ingest_tickets] w=[private.ingest_tickets], PostgreSQL(role_retrieval_worker) x=[projection.claim_issued_tickets, projection.unplaced_issued_tickets]]; env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::placement_repo, adapters::postgres, adapters::qdrant, adapters::retrieve, domain::dataclass, domain::egress, domain::identity, projection::stream, retrieval::completeness]
+//! Depends-on: crates=[humaux-application, humaux-domain, humaux-projection, humaux-retrieval, humaux-testkit, sqlx, tokio]; services=[PostgreSQL(any) r=[ops.commit_seq_seq, ops.jobs, ops.outbox, projection.processing_gaps, projection.rebuild_tickets, projection.tenant_placements] w=[ops.outbox, projection.stream_checkpoints, projection.stream_log] x=[projection.retire_failed_ticket, projection.stream_point_ledger], PostgreSQL(role_maintenance) r=[private.ingest_tickets] w=[private.ingest_tickets], PostgreSQL(role_retrieval_worker) x=[projection.claim_issued_tickets, projection.unplaced_issued_tickets]]; env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::placement_repo, adapters::postgres, adapters::qdrant, adapters::retrieve, domain::dataclass, domain::egress, domain::identity, domain::ticket_family, projection::stream, retrieval::completeness]
 //! Called-by: [adapters::affect_repo, adapters::consolidate_repo, adapters::context_repo, adapters::contribution_entry_repo, adapters::contribution_repo,
 //!   adapters::distill_repo, adapters::memory_governance_repo, adapters::processing_status, adapters::projection_worker, adapters::read_materialize,
-//!   adapters::rebuild, adapters::remember, adapters::retrieve, adapters::serving_repo, maintenance::bootstrap, maintenance::serve, tests]
+//!   adapters::rebuild, adapters::remember, adapters::retrieve, adapters::serving_repo, maintenance::serve, tests]
 //! Invariants: [every function except next_commit_seq / issue_ticket_in_txn (which run on the caller's tenant-scoped
 //!   transaction) opens its own transaction and sets humaux.tenant_id before touching FORCE-RLS stream
 //!   tables (otherwise it would silently see zero rows) — except the two ADR-0052 definer calls, which are the only
@@ -45,7 +45,11 @@ use sqlx::types::Uuid;
 use humaux_domain::dataclass::DataClass;
 use humaux_domain::egress::ProcessorId;
 use humaux_domain::identity::AuthorizationScope;
-use humaux_projection::stream::{Inconsistent, StreamKey, StreamLedgerSnapshot};
+use humaux_domain::ticket_family::TicketFamily;
+pub use humaux_projection::stream::Backoff;
+use humaux_projection::stream::{
+    self, Inconsistent, StreamKey, StreamLedgerSnapshot, TicketPlacement,
+};
 use humaux_retrieval::completeness::{
     LedgerClosure,
     ledger::{self, LedgerReads, ProjectionReads},
@@ -791,35 +795,11 @@ pub struct TicketFence<'a> {
     pub attempts: i32,
 }
 
-/// ADR-0052 D-E backoff: the n-th transient failure waits `min(base * 2^(n-1), max)` seconds.
-#[derive(Debug, Clone, Copy)]
-pub struct Backoff {
-    pub base_secs: f64,
-    pub max_secs: f64,
-}
+pub type ClaimFamily = stream::ClaimFamily<RetrievalFamily>;
 
-/// The §15.1 ticket triple a claim takes plus the §17.3 placement family its tenants must be
-/// placed in. [`ClaimFamily::of`] derives both from one [`RetrievalFamily`] (card 21's single
-/// source); the fields are open so a test can claim a throwaway `projection_version` that no real
-/// ticket carries.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ClaimFamily {
-    pub domain: String,
-    pub projection_kind: String,
-    pub projection_version: String,
-    pub placement: RetrievalFamily,
-}
-
-impl ClaimFamily {
-    /// `None` for a §17 family that is not a `projection.stream_log` producer.
-    pub fn of(placement: RetrievalFamily) -> Option<Self> {
-        let ticket = placement.ticket_family()?;
-        Some(Self {
-            domain: ticket.domain().to_owned(),
-            projection_kind: ticket.projection_kind().to_owned(),
-            projection_version: ticket.projection_version().to_owned(),
-            placement,
-        })
+impl TicketPlacement for RetrievalFamily {
+    fn ticket_family(&self) -> Option<TicketFamily> {
+        RetrievalFamily::ticket_family(*self)
     }
 }
 

@@ -3,11 +3,11 @@
 //!   refuse-before-write budget, verification and label identity, expire only after VERIFIED, retention 2, the
 //!   repository on its own filesystem, the weak-subkey check and the env-file wrapper. Each test names the fault that
 //!   turns it red.
-//! Depends-on: crates=[postgres, serde_json]; services=[subprocess(sh), subprocess(humaux-maintenance),
-//!   PostgreSQL(owner) r=[ops.backup_receipts, ops.backup_sets, ops.wal_archive_failures]]; env=[
+//! Depends-on: crates=[humaux-adapters, humaux-application, postgres, serde_json, time, tokio]; services=[subprocess(sh), subprocess(humaux-maintenance),
+//!   PostgreSQL(role_maintenance), PostgreSQL(owner) r=[ops.backup_receipts, ops.backup_sets, ops.wal_archive_failures]]; env=[
 //!   CARGO_BIN_EXE_humaux-maintenance, HOME,
 //!   HUMAUX_MAINTENANCE_BACKUP_MIN_FREE_BYTES, HUMAUX_MAINTENANCE_BACKUP_REPO_MAX_BYTES, HUMAUX_PG_PORT, PATH];
-//!   modules=[maintenance::tests::support::containers, maintenance::tests::support::throwaway]
+//!   modules=[adapters::postgres, application::knowledge_backup, maintenance::tests::support::containers, maintenance::tests::support::throwaway]
 //! Called-by: [cargo-test]
 //! Invariants: [receipts go to a throwaway database humaux_thread_c37_bk_<pid>_<n> on the dev cluster, the backed-up
 //!   cluster is a scratch project humaux-c37-<purpose>-<pid>-<n> from deploy/compose/backup.yml; both are removed by
@@ -327,6 +327,65 @@ fn backup_run_records_a_verified_local_receipt() {
         .map(|r| r.get(0))
         .collect();
     assert_eq!(sets, [label]);
+}
+
+#[test]
+fn verified_receipt_requires_the_first_manifest_binding() {
+    use humaux_adapters::postgres::MaintenanceDbPool;
+    use humaux_application::knowledge_backup::{BackupEvidencePort, BackupReceipt, record_receipt};
+
+    let Some(mut db) = throwaway::db_through(
+        "verified_receipt_requires_the_first_manifest_binding",
+        RECEIPTS,
+        Some("0234"),
+    ) else {
+        return;
+    };
+    let label = "20261122-120000F";
+    let digest = vec![1; 32];
+    let other_digest = vec![2; 32];
+    let now = time::OffsetDateTime::now_utc();
+    let mut receipt = BackupReceipt {
+        backup_label: Some(label.to_owned()),
+        backup_started_at: Some(now),
+        backup_stopped_at: Some(now),
+        manifest_sha256: Some(digest.clone()),
+        verify_exit: Some(0),
+        verified_manifest_sha256: Some(digest.clone()),
+        ..Default::default()
+    };
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime")
+        .block_on(async {
+            // dep: PostgreSQL(role_maintenance) — connect to the throwaway receipt database
+            let port = MaintenanceDbPool::connect(&db.maintenance_dsn)
+                .await
+                .expect("maintenance role");
+            assert_eq!(port.first_verified_manifest(label).await.unwrap(), None);
+            let error = record_receipt(&port, &receipt).await.unwrap_err();
+            assert_eq!(
+                error.as_database_error().and_then(|e| e.constraint()),
+                Some("backup_receipts_verified_set_fk")
+            );
+            port.bind_backup_set(label, &digest).await.unwrap();
+            record_receipt(&port, &receipt).await.unwrap();
+            port.bind_backup_set(label, &other_digest).await.unwrap();
+            assert_eq!(
+                port.first_verified_manifest(label).await.unwrap(),
+                Some(digest)
+            );
+            receipt.manifest_sha256 = Some(other_digest.clone());
+            receipt.verified_manifest_sha256 = Some(other_digest);
+            let error = record_receipt(&port, &receipt).await.unwrap_err();
+            assert_eq!(
+                error.as_database_error().and_then(|e| e.constraint()),
+                Some("backup_receipts_verified_set_fk")
+            );
+        });
+    assert_eq!(count(&mut db, "ops.backup_sets"), 1);
+    assert_eq!(count(&mut db, "ops.backup_receipts"), 1);
 }
 
 /// T-J3: a byte flipped in a bundle of a verified set makes `backup verify` FAILED (exit 1). SP-1: pgBackRest's
