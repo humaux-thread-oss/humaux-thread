@@ -371,11 +371,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rejects_bare_root_identifier_before_fetch() {
+    async fn rejects_root_and_slash_only_identifiers_before_fetch() {
         for id in [
             "https://client.example",
             "https://client.example/",
             "https://client.example/?document=metadata",
+            "https://client.example//",
+            "https://client.example///?document=metadata",
         ] {
             let source = Arc::new(Fixture {
                 id,
@@ -599,8 +601,15 @@ mod tests {
 
     #[test]
     fn requires_https_path_without_dot_segments_or_credentials() {
-        assert!(valid_identifier(ID));
-        assert!(valid_identifier("HTTPS://client.example/metadata.json"));
+        for id in [
+            ID,
+            "HTTPS://client.example/metadata.json",
+            "https://client.example/oauth/",
+            "https://client.example:8443/metadata.json",
+            "https://client.example/metadata.json?v=1",
+        ] {
+            assert!(valid_identifier(id), "{id}");
+        }
         for id in [
             "https://client.example",
             "http://client.example/metadata.json",
