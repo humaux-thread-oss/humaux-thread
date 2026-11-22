@@ -2923,6 +2923,59 @@ pub(crate) fn continuity_read_port(
     humaux_adapters::continuity_read::PostgresContinuityReadPort::new(pool)
 }
 
+#[derive(Clone)]
+pub struct ContextRecallReadWiring {
+    pub(crate) pool: Arc<RuntimeDbPool>,
+}
+
+impl ContextRecallReadWiring {
+    pub fn new(pool: Arc<RuntimeDbPool>) -> Self {
+        Self { pool }
+    }
+
+    pub fn route(&self) -> impl humaux_application::recall_read::RecallRoutePort + '_ {
+        recall_route_store(&self.pool)
+    }
+
+    pub fn hydration(
+        &self,
+    ) -> impl humaux_application::recall_read::RecallHydrationReadPort<
+        Error: Into<humaux_application::recall_read::HydrateRefusal>,
+    > + '_ {
+        recall_hydration(&self.pool)
+    }
+
+    pub fn index<'a>(
+        &'a self,
+        qdrant: &'a dyn humaux_infra_cell::IntraCellHttpTransport,
+        cell_registry: &'a humaux_infra_cell::IntraCellResourceRegistry,
+    ) -> impl humaux_application::recall_read::RecallCandidateIndexPort + 'a {
+        recall_index_store(&self.pool, qdrant, cell_registry)
+    }
+
+    pub fn query_log(&self) -> Arc<dyn humaux_application::recall_read::RecallQueryLogPort> {
+        recall_query_log_store(Arc::clone(&self.pool))
+    }
+
+    pub fn affect(&self) -> impl humaux_application::affect::AffectStore + '_ {
+        affect_store(&self.pool)
+    }
+}
+
+#[async_trait::async_trait]
+impl humaux_application::recall_read::ContextAssemblyReadPort for ContextRecallReadWiring {
+    async fn assemble_context(
+        &self,
+        request: humaux_application::recall_read::ContextReadRequest<'_>,
+    ) -> Result<humaux_application::recall_read::MaterializedContext, ErrorCode> {
+        humaux_application::recall_read::ContextAssemblyReadPort::assemble_context(
+            self.pool.as_ref(),
+            request,
+        )
+        .await
+    }
+}
+
 /// Assemble the PG recall routing/read-state outbound port (ADR-0130: `retrieval_read_model`).
 pub fn recall_route_store(
     pool: &humaux_adapters::postgres::RuntimeDbPool,
