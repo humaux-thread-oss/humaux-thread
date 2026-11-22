@@ -1,5 +1,5 @@
 //! `gateway::context` — Authenticated Context result: stable handoff diagnostics plus same-snapshot bodies.
-//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-projection, humaux-retrieval, humaux-telemetry, serde, serde_json, uuid]; services=[]; env=[CARGO_PKG_VERSION, HUMAUX_BUILD_GIT_SHA, HUMAUX_BUILD_TIME]; modules=[adapters::postgres, application::recall_read, domain::context, domain::error, domain::identity, domain::ids, gateway::bootstrap, gateway::recall, gateway::remember, humaux-telemetry, projection::serving, projection::stream, retrieval::compiler, retrieval::completeness, retrieval::envelope, retrieval::handoff, retrieval::request]
+//! Depends-on: crates=[humaux-application, humaux-contracts, humaux-domain, humaux-projection, humaux-retrieval, humaux-telemetry, serde, serde_json, uuid]; services=[]; env=[CARGO_PKG_VERSION, HUMAUX_BUILD_GIT_SHA, HUMAUX_BUILD_TIME]; modules=[application::recall_read, domain::context, domain::error, domain::identity, domain::ids, gateway::bootstrap, gateway::recall, gateway::remember, humaux-telemetry, projection::serving, projection::stream, retrieval::compiler, retrieval::completeness, retrieval::envelope, retrieval::handoff, retrieval::request]
 //! Called-by: [gateway::bootstrap, gateway::mcp_application, gateway::memory, gateway::recall, tests]
 //! Invariants: [every field in a returned Context is read from the same snapshot; a partial read never yields a body silently missing a section]
 //! Spec: Baseline §22.0; §23.1; §25; ADR-0024; ADR-0031; ADR-0054; ADR-0066 Review fix 2; ADR-0110 D-A
@@ -10,13 +10,12 @@ use std::{
     time::Duration,
 };
 
-use humaux_adapters::postgres::RuntimeDbPool;
 use humaux_application::recall_read::ItemFreshness;
 use humaux_application::recall_read::MaterializedContext;
 use humaux_application::recall_read::MaterializedItem;
 use humaux_application::recall_read::{
-    ContextAssemblyReadPort, ContextReadRequest, RecallReadState, RecallRoutePort,
-    RecentContextEvidence, UnservedLedger,
+    ContextAssemblyReadPort, ContextReadRequest, RecallReadState, RecentContextEvidence,
+    UnservedLedger, VisibleIndexRead,
 };
 use humaux_domain::{
     context::ContextBudget,
@@ -42,7 +41,8 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::{
-    recall::SemanticRecallRuntime,
+    bootstrap::ContextRecallReadWiring,
+    recall::{ContextProjectionReader, SemanticRecallRuntime},
     remember::{ProcessFamily, RememberPolicy},
 };
 
@@ -95,12 +95,10 @@ impl ContextBootstrap {
         self.index = Some(runtime.clone());
     }
 
-    /// §23.1②'s `visible` for the PG-only read routes. `None` — never `0` — whenever the count
-    /// cannot be taken: no semantic lane configured, no serving version, or the count itself
-    /// failed. See `humaux_adapters::retrieve::visible_index_count` for the three rules.
+    /// Baseline §23.1② requires a comparable index and ledger version.
     pub(crate) async fn visible_index_count(
         &self,
-        pool: &RuntimeDbPool,
+        reads: &ContextProjectionReader,
         authorization: &AuthorizationScope,
         key: &StreamKey,
         serving_version: Option<&str>,
@@ -108,7 +106,15 @@ impl ContextBootstrap {
     ) -> Option<u64> {
         self.index
             .as_ref()?
-            .visible_index_count(pool, authorization, key, serving_version, ledger)
+            .visible_index_count(
+                reads,
+                VisibleIndexRead {
+                    authorization,
+                    key,
+                    serving_version,
+                    ledger,
+                },
+            )
             .await
     }
 
@@ -153,17 +159,13 @@ impl ContextBootstrap {
     /// `RecallReadState::serving` alone passes [`UnservedLedger::Skip`] and pays no O(stream) closure.
     pub(crate) async fn provisioned_request_stream(
         &self,
-        pool: &RuntimeDbPool,
+        reads: &ContextProjectionReader,
         authorization: &AuthorizationScope,
         workspace: WorkspaceId,
         unserved: UnservedLedger,
     ) -> Result<(StreamFamily, StreamKey, RecallReadState), ErrorCode> {
         let (family, key) = self.request_stream(authorization.tenant_id(), workspace);
-        // The serving version is returned, not discarded: §23.1②'s visible count must be scoped
-        // to the family's `serving = true` version (§16.2), which is a different string from the
-        // ledger key's process-configured `projection_version` whenever a shadow backfill is mid
-        // switch.
-        let state = crate::bootstrap::recall_route_store(pool)
+        let state = reads
             .family_read_state(authorization, &key, unserved)
             .await?;
         if !state.initialized {
@@ -237,7 +239,7 @@ fn binary_build() -> Result<String, ErrorCode> {
 /// a serving version answers the ADR-0053 B-shaped read; a client cannot select a version or
 /// broaden authorization.
 pub async fn assemble<T>(
-    pool: impl Into<Arc<RuntimeDbPool>>,
+    reads: ContextRecallReadWiring,
     authorization: AuthorizationScope,
     requested_workspace: Option<WorkspaceId>,
     requested_task: Option<TaskId>,
@@ -247,7 +249,6 @@ pub async fn assemble<T>(
 ) -> Result<PendingEnvelope<T>, ErrorCode> {
     let workspace = requested_workspace.ok_or(ErrorCode::DependencyUnavailable)?;
     let authorization = authorization.narrow(workspace)?;
-    let pool = pool.into();
     let strict = consistency_token.is_some();
     let unserved = if strict {
         UnservedLedger::Skip
@@ -255,7 +256,7 @@ pub async fn assemble<T>(
         UnservedLedger::Read
     };
     let (family, stream, state) = bootstrap
-        .provisioned_request_stream(&pool, &authorization, workspace, unserved)
+        .provisioned_request_stream(&reads, &authorization, workspace, unserved)
         .await?;
     let scope = Scope {
         tenant_id: authorization.tenant_id(),
@@ -273,7 +274,7 @@ pub async fn assemble<T>(
     };
     let request = build_request(RetrievalIntent::trusted_context(), &bootstrap.profile)
         .map_err(|_| ErrorCode::Internal)?;
-    let materialized = pool
+    let materialized = reads
         .assemble_context(ContextReadRequest {
             authorization: &authorization,
             scope: &scope,
@@ -310,7 +311,7 @@ pub async fn assemble<T>(
     } else {
         bootstrap
             .visible_index_count(
-                &pool,
+                &reads,
                 &authorization,
                 &stream,
                 state.serving.as_deref(),

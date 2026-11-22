@@ -17995,11 +17995,9 @@ why: typed PG pools, repositories and wire adapters this package drives
 modules naming it:
 - `gateway::auth`
 - `gateway::bootstrap`
-- `gateway::context`
 - `gateway::mcp_application`
 - `gateway::memory`
 - `gateway::oauth_http`
-- `gateway::recall`
 - `gateway::retrieval_embedding_client`
 - `gateway::status`
 - `gateway::tests::auth_pages`
