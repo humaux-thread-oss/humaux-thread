@@ -2061,10 +2061,12 @@ fn hex_exact(
 
 /// Flatten grouped imports without losing rename destinations (ADR-0130 D5).
 fn hex_imports(tree: &syn::UseTree, prefix: Vec<String>, out: &mut Vec<(String, Vec<String>)>) {
+    use syn::ext::IdentExt;
+
     match tree {
         syn::UseTree::Path(p) => {
             let mut prefix = prefix;
-            prefix.push(p.ident.to_string());
+            prefix.push(p.ident.unraw().to_string());
             hex_imports(&p.tree, prefix, out);
         }
         syn::UseTree::Group(g) => {
@@ -2075,16 +2077,16 @@ fn hex_imports(tree: &syn::UseTree, prefix: Vec<String>, out: &mut Vec<(String, 
         syn::UseTree::Name(n) => {
             let mut p = prefix;
             if n.ident != "self" {
-                p.push(n.ident.to_string());
+                p.push(n.ident.unraw().to_string());
             }
             out.push((p.last().cloned().unwrap_or_default(), p));
         }
         syn::UseTree::Rename(n) => {
             let mut p = prefix;
             if n.ident != "self" {
-                p.push(n.ident.to_string());
+                p.push(n.ident.unraw().to_string());
             }
-            out.push((n.rename.to_string(), p));
+            out.push((n.rename.unraw().to_string(), p));
         }
         syn::UseTree::Glob(_) => out.push(("*".into(), prefix)),
     }
@@ -2155,7 +2157,13 @@ impl<'ast> syn::visit::Visit<'ast> for HexRefs {
         self.locals = outer;
     }
     fn visit_path(&mut self, path: &'ast syn::Path) {
-        let parts: Vec<_> = path.segments.iter().map(|s| s.ident.to_string()).collect();
+        use syn::ext::IdentExt;
+
+        let parts: Vec<_> = path
+            .segments
+            .iter()
+            .map(|s| s.ident.unraw().to_string())
+            .collect();
         self.paths
             .push(self.resolve_path(&parts, path.leading_colon.is_some()));
         syn::visit::visit_path(self, path);
@@ -16439,7 +16447,7 @@ const U: &str = "https://real.example.com"; // "https://tail.example.com"
                 use bridge::remember as renamed;
                 use ::humaux_adapters as bridge;
                 {
-                    use std::vec as repo;
+                    use std::vec as r#repo;
                     let _: Option<repo::Vec<()>> = None;
                     let _: Option<renamed::RememberCommand> = None;
                 }
