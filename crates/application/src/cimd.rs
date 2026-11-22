@@ -78,19 +78,21 @@ struct Document {
     client_id: String,
     client_name: String,
     redirect_uris: Vec<String>,
-    #[serde(default)]
-    token_endpoint_auth_method: serde_json::Value,
-    #[serde(default, deserialize_with = "present_auth_methods")]
+    #[serde(default, deserialize_with = "deserialize_present")]
+    token_endpoint_auth_method: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_present")]
     token_endpoint_auth_methods_supported: Option<Vec<String>>,
     #[serde(flatten)]
     other: serde_json::Map<String, serde_json::Value>,
 }
 
 // Distinguish an absent field from an explicit null, which is invalid.
-fn present_auth_methods<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<Vec<String>>, D::Error> {
-    Vec::<String>::deserialize(deserializer).map(Some)
+fn deserialize_present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
 }
 
 impl Document {
@@ -99,7 +101,7 @@ impl Document {
         // Add jwks_uri signature validation in a separate card before enabling private_key_jwt.
         match &self.token_endpoint_auth_methods_supported {
             Some(methods) => methods.iter().any(|method| method == "none"),
-            None => self.token_endpoint_auth_method.as_str() == Some("none"),
+            None => self.token_endpoint_auth_method.as_deref() == Some("none"),
         }
     }
 }
@@ -257,20 +259,18 @@ fn valid_identifier(id: &str) -> bool {
     let Some((authority, path)) = id.get(8..).and_then(|id| id.split_once('/')) else {
         return false;
     };
+    // CIMD draft-03 §3 requires a document path other than the root, even with a query.
+    let path = path.split('?').next().unwrap_or_default();
     is_url_identifier(id)
         && !authority.is_empty()
+        && !path.is_empty()
         && !authority.contains(['@', '?'])
         && !id.contains(['#', '\\'])
         && !id.chars().any(|c| c.is_whitespace() || c.is_control())
-        && !path
-            .split('?')
-            .next()
-            .unwrap_or_default()
-            .split('/')
-            .any(|segment| {
-                let decoded = segment.to_ascii_lowercase().replace("%2e", ".");
-                matches!(decoded.as_str(), "." | "..")
-            })
+        && !path.split('/').any(|segment| {
+            let decoded = segment.to_ascii_lowercase().replace("%2e", ".");
+            matches!(decoded.as_str(), "." | "..")
+        })
 }
 
 fn cache_lifetime(response: &FetchedDocument, ceiling: Duration) -> Duration {
@@ -368,6 +368,54 @@ mod tests {
         )
         .resolve(ID)
         .await
+    }
+
+    #[tokio::test]
+    async fn rejects_bare_root_identifier_before_fetch() {
+        for id in [
+            "https://client.example",
+            "https://client.example/",
+            "https://client.example/?document=metadata",
+        ] {
+            let source = Arc::new(Fixture {
+                id,
+                auth: None,
+                headers: &[],
+                age: None,
+                calls: AtomicUsize::new(0),
+            });
+            let result = lookup(ISSUER, Arc::clone(&source)).resolve(id).await;
+            assert!(
+                matches!(result, Err(CimdError::Invalid)),
+                "root accepted: {id}"
+            );
+            assert_eq!(
+                source.calls.load(Ordering::Relaxed),
+                0,
+                "root fetched: {id}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn rejects_malformed_singular_auth_even_with_public_array() {
+        for method in [
+            serde_json::json!(null),
+            serde_json::json!(123),
+            serde_json::json!(true),
+            serde_json::json!(["none"]),
+            serde_json::json!({}),
+        ] {
+            let result = resolve_auth(serde_json::json!({
+                "token_endpoint_auth_method": method,
+                "token_endpoint_auth_methods_supported": ["none"],
+            }))
+            .await;
+            assert!(
+                matches!(result, Err(CimdError::Invalid)),
+                "malformed method accepted: {method}"
+            );
+        }
     }
 
     #[tokio::test]
