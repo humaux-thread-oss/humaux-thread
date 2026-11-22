@@ -1,7 +1,7 @@
 //! `gateway::cached_embedding` — `CachedEmbeddingPort`: the §51 query-embedding cache in front of the ADR-0012
 //!   `RetrievalEmbeddingPort` (M12 D2).
 //! Depends-on: crates=[async-trait, humaux-application, humaux-cache, humaux-domain, sha2];
-//!   services=[]; env=[]; modules=[application::retrieval_embedding_port, cache::bounded, cache::key, domain::error,
+//!   services=[]; env=[]; modules=[application::recall_read, application::retrieval_embedding_port, cache::bounded, cache::key, domain::error,
 //!   domain::vocab]
 //! Called-by: [gateway::bootstrap, tests]
 //! Invariants: [the key namespace comes from the trusted `AuthorizationScope` only: tenant + user (M12 D3); a call the
@@ -26,6 +26,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use humaux_application::recall_read::GenerationStamp;
 use humaux_application::retrieval_embedding_port::{
     RetrievalEmbeddingInput, RetrievalEmbeddingOutcome, RetrievalEmbeddingPort,
 };
@@ -34,62 +35,6 @@ use humaux_cache::{BoundedCache, CacheConfig, EmbeddingQueryKey};
 use humaux_domain::error::ErrorCode;
 use humaux_domain::vocab::CacheName;
 use sha2::{Digest, Sha256};
-
-/// Domain tag of [`GenerationStamp::fingerprint`]; bump it, never reuse it, if the field list changes.
-const GENERATION_DOMAIN: &str = "humaux.embed-query-cache.generation.v1";
-
-/// The serving generation the gateway searches (§51 version list): the embedding label plus the model stamp its
-/// vectors were made with. Every field comes from the config registry (§78.1).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GenerationStamp {
-    /// `HUMAUX_GATEWAY_EMBEDDING_VERSION`: the label naming the vector space.
-    pub embedding_version: String,
-    /// Provider id the retrieval worker reports for this generation.
-    pub provider_id: String,
-    /// Model id the retrieval worker reports for this generation.
-    pub model_id: String,
-    /// Immutable model revision; never an alias (M12 D4).
-    pub model_revision: String,
-    /// `HUMAUX_GATEWAY_EMBEDDING_DIMENSION`.
-    pub dimension: u32,
-}
-
-impl GenerationStamp {
-    /// sha256 over the domain tag and every field, each length-prefixed so no two field tuples collide by
-    /// concatenation (the `projection::embedding_fingerprint` idiom).
-    fn fingerprint(&self) -> [u8; 32] {
-        let mut hasher = Sha256::new();
-        for field in [
-            GENERATION_DOMAIN.as_bytes(),
-            self.embedding_version.as_bytes(),
-            self.provider_id.as_bytes(),
-            self.model_id.as_bytes(),
-            self.model_revision.as_bytes(),
-            &self.dimension.to_be_bytes(),
-        ] {
-            hasher.update((field.len() as u64).to_be_bytes());
-            hasher.update(field);
-        }
-        hasher.finalize().into()
-    }
-
-    /// M12 D4 / G-M12-7: a returned stamp is cacheable only when it is exactly this generation's, and the vector has
-    /// its length.
-    fn matches(
-        &self,
-        provider_id: &str,
-        model_id: &str,
-        model_revision: &str,
-        dimension: u32,
-        len: usize,
-    ) -> bool {
-        provider_id == self.provider_id
-            && model_id == self.model_id
-            && model_revision == self.model_revision
-            && dimension == self.dimension
-            && len == self.dimension as usize
-    }
-}
 
 /// Decorator over a [`RetrievalEmbeddingPort`] that serves repeated identical queries of one namespace from the
 /// in-process [`BoundedCache`] (M12 D2).

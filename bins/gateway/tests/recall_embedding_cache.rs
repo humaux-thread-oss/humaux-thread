@@ -6,7 +6,7 @@
 //!   services=[PostgreSQL(role_gateway) r=[ops.retrieval_embedding_rpc_calls], PostgreSQL(role_retrieval_worker),
 //!   UDS(retrieval-worker), UDS(serve)]; env=[HUMAUX_GATEWAY_PG_DSN, HUMAUX_RETRIEVAL_WORKER_PG_DSN,
 //!   HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_GITLEAKS_SHA256, HUMAUX_TEST_GITLEAKS_VERSION]; modules=[adapters::postgres,
-//!   application::retrieval_embedding_port, cache::bounded, domain::error, domain::identity, domain::ids,
+//!   application::recall_read, application::retrieval_embedding_port, cache::bounded, domain::error, domain::identity, domain::ids,
 //!   gateway::bootstrap, gateway::cached_embedding, gateway::retrieval_embedding_client, humaux-local-secret-scan,
 //!   infra-cell::permit,
 //!   infra-cell::resource,
@@ -34,6 +34,7 @@ use tokio::net::{UnixListener, UnixStream};
 use uuid::Uuid;
 
 use humaux_adapters::postgres::{RetrievalWorkerDbPool, RuntimeDbPool};
+use humaux_application::recall_read::GenerationStamp;
 use humaux_application::retrieval_embedding_port::{
     RetrievalEmbeddingInput, RetrievalEmbeddingOutcome, RetrievalEmbeddingPort,
 };
@@ -42,7 +43,7 @@ use humaux_domain::error::ErrorCode;
 use humaux_domain::identity::{AuthorizationScope, BoundedSet, PrincipalId};
 use humaux_domain::ids::{TenantId, UserId, WorkspaceId};
 use humaux_gateway::bootstrap::EMBEDDING_CACHE_OBSERVER;
-use humaux_gateway::cached_embedding::{CachedEmbeddingPort, GenerationStamp};
+use humaux_gateway::cached_embedding::CachedEmbeddingPort;
 use humaux_gateway::retrieval_embedding_client::GatewayRetrievalEmbeddingClient;
 use humaux_infra_cell::{
     CallerId, CellId, IntraCellResource, IntraCellResourceRegistry, ResourceEntry,

@@ -57,7 +57,7 @@
 //!   HUMAUX_GATEWAY_RETRIEVAL_RPC_PERMIT_TTL_SECONDS, HUMAUX_GATEWAY_RETRIEVAL_RPC_SERVER_UID,
 //!   HUMAUX_GATEWAY_RETRIEVAL_RPC_SOCKET_PATH, HUMAUX_GATEWAY_TASK_LEASE_TTL_SECONDS,
 //!   HUMAUX_GATEWAY_TOKEN_HMAC_KEY, HUMAUX_GATEWAY_TOKEN_HMAC_KEY_PREVIOUS, HUMAUX_GATEWAY_TRUSTED_PROXY_CIDRS,
-//!   HUMAUX_GATEWAY_UNDO_WINDOW_SECONDS, HUMAUX_GATEWAY_UNKNOWN]; modules=[adapters::affect_repo, adapters::attribution_repo, adapters::audited_read_quota, adapters::billing_repo, adapters::context_repo, adapters::continuity_read, adapters::credential_repo, adapters::distill_repo, adapters::email, adapters::forget_repo, adapters::grep_repo, adapters::independent_audit, adapters::login_repo, adapters::memory_governance_repo, adapters::memory_repo, adapters::oauth_repo, adapters::operation_receipt, adapters::postgres, adapters::projection_worker, adapters::quota_repo, adapters::remember, adapters::retrieve, adapters::subject_repo, application::affect, application::auth, application::billing, application::cimd, application::confirm, application::continuity, application::distill, application::forget, application::independent_audit, application::lifecycle_execution, application::login, application::oauth, application::oauth_exchange, application::read_quota, application::recall_read, application::remember, application::retrieval_embedding_port, application::session, cache::bounded, contracts::config_registry, contracts::retrieval_config, domain::audit, domain::billing, domain::context, domain::dataclass, domain::error, domain::identity, domain::ids, gateway::admission, gateway::auth, gateway::auth_pages, gateway::billing_webhook, gateway::cached_embedding, gateway::context, gateway::guard, gateway::limiter, gateway::mcp_application, gateway::oauth_http, gateway::recall, gateway::remember, gateway::rerank_client, gateway::retrieval_embedding_client, gateway::route_cache, gateway::status, infra-cell::permit, infra-cell::resource, infra-cell::transport, infra-egress::oauth_metadata, protocol::edge, protocol::mcp, protocol::mcp_catalog, retrieval::rerank, telemetry::cache, telemetry::metrics]
+//!   HUMAUX_GATEWAY_UNDO_WINDOW_SECONDS, HUMAUX_GATEWAY_UNKNOWN]; modules=[adapters::affect_repo, adapters::attribution_repo, adapters::audited_read_quota, adapters::billing_repo, adapters::context_repo, adapters::continuity_read, adapters::credential_repo, adapters::distill_repo, adapters::email, adapters::forget_repo, adapters::grep_repo, adapters::independent_audit, adapters::login_repo, adapters::memory_governance_repo, adapters::memory_repo, adapters::oauth_repo, adapters::operation_receipt, adapters::postgres, adapters::projection_worker, adapters::quota_repo, adapters::remember, adapters::retrieve, adapters::subject_repo, application::affect, application::auth, application::billing, application::cimd, application::confirm, application::continuity, application::distill, application::forget, application::independent_audit, application::lifecycle_execution, application::login, application::oauth, application::oauth_exchange, application::read_quota, application::recall_read, application::remember, application::retrieval_embedding_port, application::session, application::signed_token, cache::bounded, contracts::config_registry, contracts::retrieval_config, domain::audit, domain::billing, domain::context, domain::dataclass, domain::error, domain::identity, domain::ids, gateway::admission, gateway::auth, gateway::auth_pages, gateway::billing_webhook, gateway::cached_embedding, gateway::context, gateway::guard, gateway::limiter, gateway::mcp_application, gateway::oauth_http, gateway::recall, gateway::remember, gateway::rerank_client, gateway::retrieval_embedding_client, gateway::route_cache, gateway::status, infra-cell::permit, infra-cell::resource, infra-cell::transport, infra-egress::oauth_metadata, protocol::edge, protocol::mcp, protocol::mcp_catalog, retrieval::rerank, telemetry::cache, telemetry::metrics]
 //! Called-by: [gateway::context, gateway::guard, gateway::main, gateway::mcp_application, gateway::oauth_http, gateway::memory, gateway::recall, tests]
 //! Invariants: [one process serves every (tenant, workspace) pair with no per-process stream cache or registry table; GuardSettings::tenant_network stays empty until a separate authorization approves a tenant-specific network policy]
 //! Spec: Baseline §34.0.1; §78.1; ADR-0031; ADR-0032; ADR-0054; ADR-0084 D-E; ADR-0084 U7; ADR-0125
@@ -86,7 +86,7 @@ use humaux_adapters::{
     billing_repo::PostgresBillingWebhookInbox,
     email::RecipientAllowlist,
     postgres::{PoolSettings, RuntimeDbPool, SessionLock, commercial_write_quota},
-    retrieve::{TokenKeys, install_token_keys},
+    retrieve::install_token_keys,
 };
 use humaux_application::auth::{AuthConfig, ChallengePolicy, canonicalize_email};
 use humaux_application::billing::BillingWebhookInbox;
@@ -94,6 +94,10 @@ use humaux_application::confirm::{ConfirmationMint as MintCommand, ConfirmationM
 use humaux_application::independent_audit::{AuditIdentity, IndependentAuditStore};
 use humaux_application::read_quota::{QuotaPolicyFacts, ReadQuotaStore, ReservationLease};
 use humaux_application::retrieval_embedding_port::RetrievalEmbeddingPort;
+use humaux_application::{
+    recall_read::{GenerationStamp, RerankLane},
+    signed_token::TokenKeys,
+};
 use humaux_cache::CacheConfig;
 use humaux_cache::bounded::CacheObserver;
 use humaux_contracts::config_registry::{
@@ -127,7 +131,7 @@ use serde_json::{Map, Value};
 use crate::{
     admission::{Admission, AdmissionSettings},
     auth_pages::AuthPagesConfig,
-    cached_embedding::{CachedEmbeddingPort, GenerationStamp},
+    cached_embedding::CachedEmbeddingPort,
     context::ContextBootstrap,
     guard::{
         ConfirmationMint, GatewayGuard, GuardCredentials, GuardPorts, GuardRatePolicies,
@@ -137,7 +141,7 @@ use crate::{
     oauth_http::{OAuthHttpConfig, PublicClientMetadata, RegistrationPolicy},
     recall::{SemanticRecallRuntime, SemanticRecallVersions},
     remember::{self, ProcessFamily, RememberEventKind, RememberPolicy},
-    rerank_client::{GatewayRerankClient, RerankLane},
+    rerank_client::GatewayRerankClient,
     retrieval_embedding_client::GatewayRetrievalEmbeddingClient,
     status::{METRICS_ADDR_KEY, READINESS_REFRESH_KEY, ReadinessProbe, SemanticDeps},
 };
@@ -1723,23 +1727,21 @@ fn parse_query_cache(
     embedding_version: &str,
     dimension: u32,
 ) -> Result<Option<(GenerationStamp, CacheConfig)>, BootstrapError> {
+    const ENABLED: &str = "HUMAUX_GATEWAY_CACHE_EMBED_QUERY_ENABLED";
+    const BYTES: &str = "HUMAUX_GATEWAY_CACHE_EMBED_QUERY_BYTES";
+    const PER_TENANT_BYTES: &str = "HUMAUX_GATEWAY_CACHE_PER_TENANT_BYTES";
+    const TTL: &str = "HUMAUX_GATEWAY_CACHE_EMBED_QUERY_TTL_SECONDS";
     const STAMP: [&str; 3] = [
         "HUMAUX_GATEWAY_EMBEDDING_PROVIDER_ID",
         "HUMAUX_GATEWAY_EMBEDDING_MODEL_ID",
         "HUMAUX_GATEWAY_EMBEDDING_MODEL_REVISION",
     ];
-    const ENABLED: &str = "HUMAUX_GATEWAY_CACHE_EMBED_QUERY_ENABLED";
-    const BYTES: &str = "HUMAUX_GATEWAY_CACHE_EMBED_QUERY_BYTES";
-    const PER_TENANT_BYTES: &str = "HUMAUX_GATEWAY_CACHE_PER_TENANT_BYTES";
-    const TTL: &str = "HUMAUX_GATEWAY_CACHE_EMBED_QUERY_TTL_SECONDS";
-    let stamp = STAMP.map(|key| effective.get(key).map_or("", |value| value.trim()));
-    if stamp.iter().all(|value| value.is_empty()) {
+    let fields = STAMP.map(|key| effective.get(key).map_or("", String::as_str));
+    let Some(stamp) = GenerationStamp::from_config_fields(fields, embedding_version, dimension)
+        .map_err(|missing| BootstrapError::new(STAMP[missing], "missing or empty"))?
+    else {
         return Ok(None);
-    }
-    if let Some(missing) = stamp.iter().position(|value| value.is_empty()) {
-        return Err(BootstrapError::new(STAMP[missing], "missing or empty"));
-    }
-    let [provider_id, model_id, model_revision] = stamp;
+    };
     let bytes = |key: &str| -> Result<u64, BootstrapError> {
         required(effective, key)?
             .parse::<u64>()
@@ -1753,13 +1755,7 @@ fn parse_query_cache(
         _ => return Err(BootstrapError::new(ENABLED, "must be true or false")),
     };
     Ok(Some((
-        GenerationStamp {
-            embedding_version: embedding_version.to_owned(),
-            provider_id: provider_id.to_owned(),
-            model_id: model_id.to_owned(),
-            model_revision: model_revision.to_owned(),
-            dimension,
-        },
+        stamp,
         CacheConfig {
             capacity_bytes: bytes(BYTES)?,
             per_tenant_bytes: bytes(PER_TENANT_BYTES)?,
