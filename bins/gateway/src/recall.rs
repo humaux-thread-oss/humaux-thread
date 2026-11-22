@@ -1,5 +1,5 @@
 //! `gateway::recall` — Native authenticated semantic recall HTTP/MCP adapter boundary (ADR-0130).
-//! Depends-on: crates=[async-trait, humaux-adapters, humaux-application, humaux-domain, humaux-infra-cell, humaux-projection, humaux-protocol, humaux-retrieval, serde_json, time, tokio, uuid]; services=[]; env=[]; modules=[adapters::postgres, application::affect, application::recall_read, application::retrieval_embedding_port, domain::affect, domain::error, domain::identity, domain::ids, domain::subject, gateway::bootstrap, gateway::context, gateway::rerank_client, infra-cell::resource, infra-cell::transport, projection::stream, protocol::mcp, protocol::mcp_catalog, retrieval::completeness, retrieval::envelope]
+//! Depends-on: crates=[async-trait, humaux-adapters, humaux-application, humaux-domain, humaux-infra-cell, humaux-projection, humaux-protocol, humaux-retrieval, serde_json, time, tokio, uuid]; services=[]; env=[]; modules=[adapters::postgres, application::affect, application::recall_read, application::retrieval_embedding_port, domain::affect, domain::error, domain::identity, domain::ids, domain::subject, gateway::bootstrap, gateway::context, infra-cell::resource, infra-cell::transport, projection::stream, protocol::mcp, protocol::mcp_catalog, retrieval::completeness, retrieval::envelope]
 //! Called-by: [gateway::bootstrap, gateway::context, gateway::mcp_application, tests]
 //! Invariants: [this module owns only HTTP/MCP input/output mapping, late mood rerank composition, and async runtime primitives; all semantic recall orchestration, RRF, degrade sequencing, and single-gate hydration flow through application::recall_read::search_recall]
 //! Spec: Baseline §17.3; §17.6; §19.1; §23.3; §33; §48.1; §55.1; §78.1; ADR-0029; ADR-0031; ADR-0055; ADR-0056; ADR-0081; ADR-0083; ADR-0084; ADR-0130
@@ -14,8 +14,8 @@ use humaux_adapters::postgres::RuntimeDbPool;
 use humaux_application::affect::{affects_for_memories, observed, rerank_by_mood};
 use humaux_application::recall_read::{
     BoxFuture, DenseLegFailure, LateMemoryRerankPort, MaterializedItem, RecallAsyncSupport,
-    RecallDiagnostic, RecallQueryLogJob, RecallQueryLogPort, RerankAnswer, SearchRecallConfig,
-    SearchRecallInput, SearchRecallPorts, SparseLegFailure, search_recall,
+    RecallDiagnostic, RecallQueryLogJob, RecallQueryLogPort, RerankAnswer, RerankLane,
+    SearchRecallConfig, SearchRecallInput, SearchRecallPorts, SparseLegFailure, search_recall,
 };
 use humaux_application::retrieval_embedding_port::RetrievalEmbeddingPort;
 use humaux_domain::{
@@ -36,7 +36,6 @@ use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 use crate::context::ContextBootstrap;
-use crate::rerank_client::RerankLane;
 
 /// Bootstrap-owned components for the one native private-memory dense lane.
 ///

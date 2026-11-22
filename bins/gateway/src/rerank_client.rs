@@ -3,7 +3,7 @@
 //!   model pin) the runtime carries.
 //! Depends-on: crates=[async-trait, humaux-application, humaux-infra-cell, humaux-retrieval, serde, serde_json, uuid]; services=[];
 //!   env=[]; modules=[gateway::retrieval_embedding_client, infra-cell::permit, infra-cell::resource, retrieval::rerank]
-//! Called-by: [gateway::bootstrap, gateway::recall, tests]
+//! Called-by: [gateway::bootstrap, tests]
 //! Invariants: [the call flows through the one closed IntraCellResource::RETRIEVAL_EMBEDDING_RPC registry/permit and
 //!   the same verified UDS dial as the embedding RPC (ADR-0084 U6); every failure of the dial or of the reply is
 //!   `RerankAnswer::Failed` with a short class and never carries the query, a document or driver text; a reply is
