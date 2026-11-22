@@ -1,91 +1,32 @@
-# Humaux Thread — 仓库开发规范（约束所有 agent）
+# Humaux Thread · 仓库导航
 
-> 规范唯一真源：`docs/architecture/Baseline_2.9.md`（下称「spec」）。本文件只是入口索引，与 spec 冲突时以 spec 家章为准。判据正文不得复制到任何第二处——引用 § 号。
+仓库规范唯一真源为 [Baseline_2.9.md](docs/architecture/Baseline_2.9.md)（以下 § 均指其章节）。全局规则见 `~/.claude/CLAUDE.md` 与 Humaux [细则·开发流程]、[细则·编排]。
 
-## 硬边界（违反 = CI 红，不靠 review）
+## 硬边界
 
-- **Domain 永不 import** HTTP / SQLx / Qdrant / Provider SDK / ENV（spec §3、§78.3）。
-- **唯一构造点模式**：`Authority::new`、`evidence::payload_sha256`、`retrieval::build_request`、`abstain()`、`ledger::close`、`classify()`——全 workspace 各恰 1 处，断言写 `== 1` 不写 `<= 1`。
-- **两个错误枚举**：`ErrorCode`（终止）与 `DegradeCode`（降级），互斥（§52）；禁止新开第三个错误枚举。
-- 禁止硬编码业务配置：模型名/价格/plan 判断/quota 数/TTL/限流阈值（§78.1）。
-- 禁止 stringly-typed domain；DB enum 与 Rust enum 走 contract test 对账（§78.2）。
-- 所有闸三态 `pass/fail/not_applicable`；`not_applicable` 必须打印缺失对象名（§57.1）。
-- 一道闸没有「注错红转绿」记录就不算存在（§80.1 准入条件）。
+- Domain 禁止导入 HTTP、SQLx、Qdrant、Provider SDK 和 ENV（§3、§78.3 · `architecture-check / HEX-LAYER`）。
+- 唯一入口用精确计数 `== 1`，禁用 `<= 1`：`Authority::new`（§59.1 / G59-3）、`retrieval::build_request`（§55.1 / G80-2）、`abstain()`（§53.1）、`ledger::close`（A1 算式）和 `classify()`（`CompletenessClass`，均见 §22.5）。`evidence::payload_sha256` 的哈希入口 `== 1`（§48.0），G80-22 按同模块哈希与只读回两处构造点 `== 2` 校验。验证入口见 `architecture-check`。
+- 错误只用互斥的 `ErrorCode`（终止）与 `DegradeCode`（降级）（§52 · G52-1、G52-4）。
+- 禁止硬编码业务配置（§78.1 · `architecture-check` 的 §78 边界与 §78.1 字面量检查）。
+- Domain 使用强类型，DB enum / CHECK 与 Rust enum 逐项对账（§78.2 · CI 的 Rust contract tests）。
+- §80.1 登记的闸输出 `pass/fail/not_applicable`，仅当前阶段尚未交付被测对象时可用最后一态并打印对象名（§57.1）。G80-24③ `gate-registry-coverage` 校验闸登记表与「本期起必过」列的生效期覆盖。
+- 闸须有注错变红、撤回变绿的记录才可准入（§80.1 · G80-23 `gate-anchor-check`）。
 
-## 注释规范（少写；约束靠检查，不靠注释）
+## 注释
 
-- 默认不写注释。不强制 `pub` 项 rustdoc 或模块 `//!`。
-- 只在代码表达不了的约束处写一行，并引用 spec § 号（例：`// §53.2: label 值 = PascalCase 变体名逐字`）。
-- 不写复述代码的注释、评审话术、TODO 式说明；动到的文件里过时或复述型注释顺手删除。
-- workaround 不靠注释留存：注释会被后续 agent 当惯例复制。能写成检查（clippy / `cargo xtask` 架构闸 / 测试）的约束就写成检查，报错信息写明根因与修法；不能写成检查的天花板才用 `// ponytail: <天花板>, <升级路径>`。
-- 同一纠正第二次出现 → 加确定性检查，不往本文件加文字。
-- 注释语言英文为主（Apache-2.0 开源），spec § 引用保留。
+- 默认不写。禁复述代码及源码内 workaround 注释（含 `// ponytail:` 天花板注释），临时补丁或天花板登记到 `review/p2` issue。
+- 仅为类型无法表达的外部硬约束写一行 Why，引用 spec §、ADR 或 Issue 编号。
+- 能机械验证的约束写成检查，报错给出根因与正确入口。
 
-## 任务工作流（每张任务卡）
+## 测试（§79）
 
-1. 实现 → 2. 独立审查（不同 agent）→ 3. 注错验证（红转绿）→ 4. `cargo fmt/clippy/test` 全绿 → 5. 才可报完成。
-- 共享同一工作树的实现 agent 不跑 `git commit`（避免并行索引竞争），由主线按 wave 统一提交；按卡独占一个 worktree + 一条卡分支的线道可以提交、推送**自己的卡分支**，不碰主仓、别人的 worktree 和 main，合并仍走 PR 闸。
-- 并行 agent 各自只动分配的文件；共享文件（lib.rs 模块声明等）已由骨架预建，不许改别人的模块。
+- 事务集成测试使用真 PostgreSQL 和隔离 schema。
+- 注错入口见 `crates/testkit/` 下的 `tests/fault/`（§53.4）、`tests/pair/`（G52-5）、`sentinels/`（§53.3）、`tests/metrics/`（G80-6）。
+- 禁止同义反复、零断言和空用例。
 
-## 子代理调度规范
+## Git 与协作
 
-**模型名不写在本文件**（会过期），只写档位；模型名落在调用方 config/参数，换供应商只动那一处。
-
-### 先判断「该不该派」，再判断「派什么档」
-
-官方边界（`code.claude.com/docs/en/sub-agents.md`）：子代理**启动时没有对话历史**。所以——
-
-| 交给子代理 | 主线自己做 |
-|---|---|
-| 产出冗长中间物、主线只要结论（检索、日志、多文件扫描） | 需要频繁往返迭代 |
-| 自包含、能用一段摘要交付 | 多阶段共享大量上下文 |
-| 需要并行的独立调查 | 快速定向改动 |
-| 要强制收窄工具权限 | 延迟敏感 |
-
-**成本量级（官方实测）**：单 agent ≈ 聊天的 4×，多代理系统 ≈ **15×**。所以「能不能派」的门槛不是「派了会不会更好」，而是「值不值 15 倍」。
-
-### 缩放规则必须写进 prompt
-
-官方点名的失败模式：简单查询派一堆 agent、任务描述模糊导致重复劳动、没有停止条件。Anthropic 自己的对策是**把缩放规则硬编进 prompt**（原文示例：一次简单事实核查只派 1 个 agent 做 3–10 次工具调用）。本仓照做，每张派活卡必须写明：
-
-1. **绝对路径**（子代理没有主线的 `cd`）；
-2. **允许改动的文件清单**（越界即无效）；
-3. **停止条件**（做到什么算完，不是「尽力而为」）；
-4. **验证命令 + 期望 EXIT**（不接受「应该能工作」）。
-
-### 档位
-
-| 档位 | 给什么活 |
-|---|---|
-| 轻 | 体力活：检索、读文件、跑测试、抓数据、汇总。官方把 sub-agent 任务列为轻档的典型适用面 |
-| 中 | 标准实现、代码审查、写测试 |
-| 重 | 契约裁决、根因分析、架构取舍、注错闸设计 |
-
-- **不按「我是什么档」派，按「这活有多难」派。** N 个同级子代理 = N 倍烧。
-- **reasoning effort 默认不开顶档。** 官方实测：机械阶段全开 `low`、只对失败重试升档，成本约减半而通过率不变。顶档只给 eval 与无人值守长任务。
-- 官方实测的组合是 **重档 lead + 中档 worker**（研究类任务上胜单档重档 90.2%），不是「全部拉满」。
-
-### 实现与审查分离
-
-官方文档带了 `code-reviewer` 子代理示例（工具收窄到只读 + Bash，`model: inherit`）。本仓的任务卡工作流据此固定为：
-
-**实现（中档）→ 独立审查（中档，换一个 agent）→ 注错验证红转绿 → fmt/clippy/test 全绿 → 才可报完成。**
-
-审查 agent 的工具白名单收到只读 + Bash——它的产出是判断不是改动，能改就会有人去改而不是去看。
-
-### 派活前后各一道自检
-
-- **派之前**：核对子代理要落地的那棵树就是当前基线（`git -C <树> rev-parse --abbrev-ref HEAD`）。曾因主线在主仓、子代理默认落在落后 34 个提交的 worktree，三个子代理成果全部作废。
-- **收工后**：子代理报的数字**自己复核到根因**，不是看它自称绿就收。数字对不上是信号，不要当环境差异放过去。本仓实测过一次：子代理报「测试本来就不是 EXIT=0」——话没错，但根因是主线自己的一次全局改名动了哈希冻结的 eval 数据集。**核到根因才算核过。**
-
-## 测试规范（spec §79）
-
-- 不用 mock PostgreSQL 证明事务正确；DB 集成测试走隔离 schema。
-- 注错测试是一等公民：目录 `crates/testkit/tests/fault/`（§53.4）、`tests/pair/`（G52-5）、`sentinels/`（§53.3 规则3）、`tests/metrics/`（G80-6 Witness）。
-- 变异测试目标优先：Contract Kernel / security / billing / retrieval。
-- 禁止同义反复测试（tautological tests）：断言不得抄生产常量或复述实现。
-
-## Git
-
-- main 不允许红（§46，三态语义下）。提交信息：`<area>: <what> (§ref / T-card)`。
-- 架构语义变更必须 ADR（`docs/adr/`，§78.6）。
+- main 不红（§46）。提交格式为 `<area>: <what> (§ref / T-card)`，架构语义变更须有 [ADR](docs/adr/)（§78.6）。
+- 共享工作树的实现 agent 不运行 `git commit`，由主线统一提交。
+- 派活前核对目标工作树的分支与 HEAD SHA 是否匹配本卡基线。
+- 收工时用原始回执核对子代理报数，数字不符追到根因。
