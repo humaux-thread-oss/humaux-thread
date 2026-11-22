@@ -13,6 +13,11 @@ use serde_json::json;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+/// ADR-0064 D-V: the newest VERIFIED set's repository bytes × 1.25, rounded down to whole bytes.
+pub const fn estimate_from_set_bytes(set_repo_bytes: i64) -> i64 {
+    set_repo_bytes * 5 / 4
+}
+
 /// The newest receipt that measured the repository (a budget refusal qualifies, 10.11 D / F4), with the limits the
 /// arm used then; the daemon reads no budget key (10.11 C / F10).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,6 +109,9 @@ pub struct BackupStatusFacts {
 pub trait BackupEvidencePort {
     /// Preserve database errors, including rejected verification claims.
     type Error;
+
+    /// Read the newest VERIFIED receipt with a recorded repository size, if any.
+    async fn newest_verified_set_repo_bytes(&self) -> Result<Option<i64>, Self::Error>;
 
     /// Read the original digest before running pgBackRest's verification.
     async fn first_verified_manifest(&self, label: &str) -> Result<Option<Vec<u8>>, Self::Error>;

@@ -3563,7 +3563,6 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - env `HUMAUX_MAINTENANCE_BACKUP_PROJECT`
 - env `HUMAUX_MAINTENANCE_BACKUP_REPO_MAX_BYTES`
 - env `HUMAUX_MAINTENANCE_PG_DSN`
-- service `PostgreSQL(role_maintenance)`
 - service `subprocess(docker)`
 
 #### `maintenance::bootstrap`
@@ -14198,7 +14197,6 @@ executed by:
 - `billing-worker::tests::process`
 - `gateway::tests::memory_get_frontier`
 - `gateway::tests::service_credentials`
-- `maintenance::backup`
 - `maintenance::drill`
 - `maintenance::health_serve`
 - `maintenance::main`
@@ -15313,7 +15311,6 @@ modules naming it:
 - `adapters::retrieval_query_reservation`
 - `adapters::scheduler`
 - `adapters::structured_reasoning`
-- `adapters::subject_repo`
 - `adapters::tests::a2_point_identity`
 - `adapters::tests::applicability`
 - `adapters::tests::auth_scope_rls`
@@ -18588,7 +18585,6 @@ modules naming it:
 why: the onboarding library (provisioning), typed maintenance pool, quota window and membership admin path
 
 modules naming it:
-- `maintenance::backup`
 - `maintenance::bootstrap`
 - `maintenance::drill`
 - `maintenance::health_serve`
