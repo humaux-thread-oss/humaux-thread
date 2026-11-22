@@ -1,6 +1,6 @@
 //! `application::private_reasoning` — Sealed private reasoning execution contract shared by contribution and curation.
 //! Depends-on: crates=[async-trait, hex, humaux-domain, sha2, uuid]; services=[]; env=[]; modules=[domain::reasoning_types]
-//! Called-by: [adapters::structured_reasoning]
+//! Called-by: [adapters::reasoning_route_admission, adapters::structured_reasoning, private-worker::bootstrap]
 //! Invariants: [sealed requests contain identifiers and hashes; errors and output bytes are redacted]
 //! Spec: §11.8; ADR-0130 step 5
 
@@ -10,6 +10,21 @@ use humaux_domain::reasoning_types::{
     ReasoningRouteBindingVersion,
 };
 use uuid::Uuid;
+
+/// Record health from a routed private call under the admission fence (ADR-0060 E3).
+/// Callers handle failures as diagnostics without changing settlement.
+pub trait RouteHealthObserver: Sync {
+    type Error;
+
+    /// Return the provider and account observation IDs when the respective rows are appended.
+    fn observe_route_health(
+        &self,
+        tenant_id: Uuid,
+        model_call_id: Uuid,
+        credential_rejected: bool,
+        valid_for_seconds: i64,
+    ) -> impl std::future::Future<Output = Result<(Option<i64>, Option<i64>), Self::Error>> + Send;
+}
 
 /// Contribution-only attempt authority carried inside the otherwise general sealed request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
