@@ -371,6 +371,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rejects_bare_root_identifier_before_fetch() {
+        for id in [
+            "https://client.example",
+            "https://client.example/",
+            "https://client.example/?document=metadata",
+        ] {
+            let source = Arc::new(Fixture {
+                id,
+                auth: None,
+                headers: &[],
+                age: None,
+                calls: AtomicUsize::new(0),
+            });
+            let result = lookup(ISSUER, Arc::clone(&source)).resolve(id).await;
+            assert!(
+                matches!(result, Err(CimdError::Invalid)),
+                "root accepted: {id}"
+            );
+            assert_eq!(
+                source.calls.load(Ordering::Relaxed),
+                0,
+                "root fetched: {id}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn rejects_malformed_singular_auth_even_with_public_array() {
+        for method in [
+            serde_json::json!(null),
+            serde_json::json!(123),
+            serde_json::json!(true),
+            serde_json::json!(["none"]),
+            serde_json::json!({}),
+        ] {
+            let result = resolve_auth(serde_json::json!({
+                "token_endpoint_auth_method": method,
+                "token_endpoint_auth_methods_supported": ["none"],
+            }))
+            .await;
+            assert!(
+                matches!(result, Err(CimdError::Invalid)),
+                "malformed method accepted: {method}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn accepts_common_public_auth_method() {
         for auth in [
             serde_json::json!({
