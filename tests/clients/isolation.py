@@ -73,11 +73,11 @@ def stop_clients():
         raise RuntimeError("Could not reap isolated client processes")
 
 
-def verify_egress(fault):
+def verify_isolation(fault):
     subprocess.run(["sudo", "-n", "useradd", "--no-create-home", "--shell", "/usr/sbin/nologin",
                     USER], check=True)
     uid = pwd.getpwnam(USER).pw_uid
-    if not fault:
+    if fault != "egress":
         for tool, loopback in (("iptables", "127.0.0.1"), ("ip6tables", "::1")):
             rule = ["sudo", "-n", tool, "-w", "-I", "OUTPUT", "-m", "owner",
                     "--uid-owner", str(uid)]
@@ -88,7 +88,10 @@ def verify_egress(fault):
     # without sending a packet or depending on an Internet service.
     route = json.loads(subprocess.check_output(["ip", "-j", "-4", "route", "get", "192.0.2.1"]))
     address = route[0]["prefsrc"]
-    env = isolated_env(os.environ, Path(os.environ["RUNNER_TEMP"]) / "oauth-policy-probe")
+    env = isolated_env(os.environ, Path(os.environ["OAUTH_CLIENT_TEMP"]) / "policy-probe")
+    expected_home = env["HOME"]
+    if fault == "home":
+        env["HOME"] = os.environ["HOME"]
     with closing(socket.create_server(("0.0.0.0", 0))) as listener:
         port = listener.getsockname()[1]
         with socket.create_connection((address, port), timeout=3):
@@ -96,13 +99,21 @@ def verify_egress(fault):
         program = """
 import os, socket, sys
 from pathlib import Path
-if os.getuid() != int(sys.argv[1]) or os.getgroups() or os.environ["HOME"] != sys.argv[4]:
+if os.getuid() != int(sys.argv[1]) or os.getgroups():
     sys.exit(2)
-for key in ("HOME", "TMPDIR", "XDG_CACHE_HOME"):
-    (Path(os.environ[key]) / "write-probe").touch()
+if os.environ["HOME"] != sys.argv[4]:
+    sys.exit(4)
+try:
+    for key in ("HOME", "TMPDIR", "XDG_CACHE_HOME"):
+        (Path(os.environ[key]) / "write-probe").touch()
+except OSError:
+    sys.exit(5)
 port = int(sys.argv[3])
-with socket.create_connection(('127.0.0.1', port), timeout=3):
-    pass
+try:
+    with socket.create_connection(('127.0.0.1', port), timeout=3):
+        pass
+except OSError:
+    sys.exit(6)
 try:
     with socket.create_connection((sys.argv[2], port), timeout=3):
         pass
@@ -111,15 +122,20 @@ except OSError:
 sys.exit(3)
 """
         result = subprocess.run(
-            client_command([sys.executable, "-c", program, str(uid), address, str(port), env["HOME"]], env),
+            client_command([sys.executable, "-c", program, str(uid), address, str(port), expected_home], env),
             env=env, capture_output=True, timeout=12,
         )
-    if result.returncode == 3:
-        sys.exit("OAuth egress check failed: isolated client reached non-loopback")
     if result.returncode:
-        sys.exit("OAuth egress check failed: client identity or loopback unavailable")
-    print("OAuth egress check passed: loopback reachable, non-loopback blocked")
+        reason = {
+            2: "client identity did not drop to the job UID",
+            3: "isolated client reached non-loopback",
+            4: "client HOME was not the disposable directory",
+            5: "client could not write its disposable directories",
+            6: "client could not reach loopback",
+        }.get(result.returncode, f"probe launcher exited {result.returncode}")
+        sys.exit(f"OAuth isolation check failed: {reason}")
+    print("OAuth isolation check passed: disposable HOME and cache writable, loopback reachable, non-loopback blocked")
 
 
 if __name__ == "__main__":
-    verify_egress(os.environ["OAUTH_CLIENT_FAULT"] == "egress")
+    verify_isolation(os.environ["OAUTH_CLIENT_FAULT"])

@@ -152,7 +152,8 @@ async def kimi_probe(executable, workspace, url, env, model, events, ttl):
                         continue
                     opened = True
                     browser = await asyncio.create_subprocess_exec(
-                        env["BROWSER"], address, env=env, stdout=asyncio.subprocess.DEVNULL,
+                        *client_command([env["BROWSER"], address], env),
+                        env=env, stdout=asyncio.subprocess.DEVNULL,
                         stderr=asyncio.subprocess.DEVNULL,
                     )
                     if await browser.wait():

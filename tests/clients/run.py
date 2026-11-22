@@ -33,7 +33,7 @@ from model_stub import model_stub
 from terminal_clients import terminal_probe
 
 HERE = Path(__file__).resolve().parent
-TEMP = Path(os.environ["RUNNER_TEMP"])
+TEMP = Path(os.environ["OAUTH_CLIENT_TEMP"])
 FAULT = os.environ["OAUTH_CLIENT_FAULT"]
 FOCUS = os.environ.get("OAUTH_CLIENT_FOCUS", "all")
 GATEWAY = 18170
@@ -810,7 +810,7 @@ async def codex_tools(executable, config, env):
 
 
 def reports():
-    output = TEMP / "oauth-results"
+    output = Path(os.environ["RUNNER_TEMP"]) / "oauth-results"
     output.mkdir(exist_ok=True)
     suite = xml.Element("testsuite", name="X-M02-2 OAuth clients", tests=str(len(ROWS)),
                         failures=str(sum(row[2] == "FAIL" for row in ROWS)),
