@@ -3,9 +3,9 @@
 //!   runtime role holds any privilege on the four tables, so every read goes through a door too.
 //!   The chooser settings door (0312) checks live tenant-admin authority and returns a committed row version.
 //!   The chooser read door (0313) returns the policy/group subset and holds shared locks through consent and refresh commits.
-//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, serde_json, sqlx, time]; services=[PostgreSQL(any) r=[control.memberships, control.tenants, control.users] x=[control.oauth_client_lookup, control.oauth_client_register, control.oauth_code_consume, control.oauth_code_issue, control.oauth_dcr_register, control.oauth_grant_issue, control.oauth_grant_lookup, control.oauth_grant_revoke, control.oauth_chooser_identity_targets, control.oauth_chooser_lock_memberships, control.oauth_refresh_family_revoke, control.oauth_refresh_grant, control.oauth_refresh_rotate, control.read_mcp_chooser_decisions, control.write_mcp_chooser_settings]]; env=[]; modules=[adapters::postgres, adapters::request_guard_repo, adapters::session_repo, application::auth, application::oauth, application::oauth_exchange, application::session, domain::error, domain::identity, domain::ids]
+//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, serde_json, sqlx, time]; services=[PostgreSQL(any) r=[control.memberships, control.tenants, control.users] x=[control.oauth_client_lookup, control.oauth_client_register, control.oauth_code_consume, control.oauth_code_issue, control.oauth_dcr_register, control.oauth_grant_issue, control.oauth_grant_lookup, control.oauth_grant_revoke, control.oauth_chooser_identity_targets, control.oauth_chooser_lock_memberships, control.oauth_refresh_family_revoke, control.oauth_refresh_grant, control.oauth_refresh_rotate, control.read_mcp_chooser_decisions, control.write_mcp_chooser_settings]]; env=[]; modules=[adapters::postgres, adapters::request_guard_repo, adapters::session_repo, application::auth, application::cimd, application::oauth, application::oauth_exchange, application::read_quota, application::session, domain::error, domain::identity, domain::ids]
 //! Called-by: [gateway::bootstrap, tests]
-//! Invariants: [a raw code or refresh token never reaches this module: callers pass a SecretHash, whose Debug is redacted;
+//! Invariants: [only hashes reach the OAuth persistence doors; SecretHash Debug is redacted;
 //!   consume and rotate are single conditional statements inside the doors, so of two concurrent exchanges of one secret
 //!   at most one succeeds; a reused refresh token revokes its family and grant and the transaction still commits; a
 //!   database failure is DependencyUnavailable, a TTL that does not fit the door is Internal]
@@ -18,10 +18,16 @@
 use std::time::Duration;
 
 use humaux_application::auth::OAuthGrantStore;
-use humaux_application::oauth::{AllowedSubset, ConsentTarget, ValidatedClientId};
-use humaux_application::oauth_exchange::{
-    ChooserIdentityStore, StaticClientRegistration, StaticClientRegistry,
+use humaux_application::cimd::CimdClient;
+use humaux_application::oauth::{
+    AllowedSubset, ConsentSubject, ConsentTarget, OAuthPolicy, ValidatedAuthorize,
+    ValidatedClientId, issue_code,
 };
+use humaux_application::oauth_exchange::{
+    ChooserConsentStore, ChooserIdentityStore, StaticClientRegistration, StaticClientRegistry,
+    persist_consent_code,
+};
+use humaux_application::read_quota::{QuotaPolicyFacts, projected_bmo_policy};
 use humaux_application::session::{SessionPolicy, VerifiedSession};
 use humaux_domain::error::ErrorCode;
 use humaux_domain::identity::{AuthorizationScope, BoundedSet, McpPolicyEffect, PrincipalId};
@@ -99,8 +105,8 @@ pub async fn begin(pool: &RuntimeDbPool) -> Result<OAuthTxn, ErrorCode> {
     })
 }
 
-/// Lock admission for a verified target while the caller prepares the code in this transaction.
-pub async fn begin_chooser_consent(
+/// Lock admission for a verified target while preparing the code in this transaction.
+async fn begin_chooser_consent(
     pool: &RuntimeDbPool,
     session: VerifiedSession,
     session_policy: &SessionPolicy,
@@ -146,6 +152,61 @@ pub async fn begin_chooser_consent(
     });
 
     Ok(txn)
+}
+
+#[async_trait::async_trait]
+impl ChooserConsentStore for RuntimeDbPool {
+    async fn issue_chooser_code(
+        &self,
+        session: VerifiedSession,
+        session_policy: &SessionPolicy,
+        target: ConsentTarget,
+        validated: &ValidatedAuthorize,
+        policy: &OAuthPolicy<'_>,
+        cimd: Option<&CimdClient>,
+    ) -> Result<String, ErrorCode> {
+        let mut txn = begin_chooser_consent(
+            self,
+            session,
+            session_policy,
+            target,
+            validated.validated_client_id(),
+            |facts| {
+                projected_bmo_policy(&QuotaPolicyFacts {
+                    effective: facts.effective,
+                    computed_at: facts.computed_at,
+                    observed_at: facts.observed_at,
+                })
+                .map(drop)
+            },
+        )
+        .await?;
+        if let Some(client) = cimd
+            && !txn
+                .register_client(
+                    client.client_id(),
+                    ClientKind::Cimd,
+                    client.redirect_uris(),
+                    &json!({ "issuer": client.issuer() }),
+                    Some(client.fetched_at()),
+                )
+                .await?
+        {
+            return Err(ErrorCode::Forbidden);
+        }
+        let terms = issue_code(
+            validated,
+            &ConsentSubject {
+                user_id: session.user_id,
+                tenant_id: target.0,
+                workspace_id: target.1,
+            },
+            policy,
+        )?;
+        persist_consent_code(Box::new(txn), &terms)
+            .await?
+            .ok_or(ErrorCode::Forbidden)
+    }
 }
 
 /// Atomically insert a dynamic client if there is unused-client capacity.
