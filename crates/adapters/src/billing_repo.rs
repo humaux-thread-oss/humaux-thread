@@ -1,9 +1,9 @@
 //! `adapters::billing_repo` — contract C4, the webhook inbox door of Baseline §71.3: `inbox_insert` stores one verified
 //!   provider event once, keyed by (provider, event_id), as `role_gateway` with INSERT on the table and nothing else
 //!   (module design M04 D7, G-M04-13).
-//! Depends-on: crates=[humaux-domain, serde_json, sqlx]; services=[PostgreSQL(role_gateway) w=[control.billing_inbox]];
-//!   env=[]; modules=[adapters::postgres, domain::billing, domain::error]
-//! Called-by: [gateway::billing_webhook, tests]
+//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, serde_json, sqlx]; services=[PostgreSQL(role_gateway) w=[control.billing_inbox]];
+//!   env=[]; modules=[adapters::postgres, application::billing, domain::billing, domain::error]
+//! Called-by: [gateway::bootstrap, tests]
 //! Invariants: [the insert is `ON CONFLICT DO NOTHING` with no conflict target and no RETURNING, so the primary key
 //!   (provider, event_id) decides a duplicate and the gateway never needs SELECT on the inbox; a redelivery is the
 //!   result `Duplicate`, never an error and never a second row; the first delivery's payload is kept; this module
@@ -15,9 +15,11 @@
 //! (G-M04-13: no runtime role reads raw billing tables, §76). Signature verification happens before this call, in the
 //! webhook route (M04-10); this door stores whatever it is handed.
 
+use humaux_application::billing::BillingWebhookInbox;
 use humaux_domain::billing::BillingProviderId;
 use humaux_domain::error::ErrorCode;
 use serde_json::Value;
+use std::sync::Arc;
 
 use crate::postgres::RuntimeDbPool;
 
@@ -28,6 +30,28 @@ pub enum InboxInsert {
     Stored,
     /// The (provider, event_id) pair was already stored; nothing changed.
     Duplicate,
+}
+
+pub struct PostgresBillingWebhookInbox(Arc<RuntimeDbPool>);
+
+impl PostgresBillingWebhookInbox {
+    pub fn new(pool: Arc<RuntimeDbPool>) -> Self {
+        Self(pool)
+    }
+}
+
+#[async_trait::async_trait]
+impl BillingWebhookInbox for PostgresBillingWebhookInbox {
+    async fn record_verified_delivery(
+        &self,
+        provider: BillingProviderId,
+        event_id: &str,
+        event_type: &str,
+        payload: &Value,
+    ) -> Result<(), ErrorCode> {
+        inbox_insert(&self.0, provider, event_id, event_type, None, None, payload).await?;
+        Ok(())
+    }
 }
 
 fn db_error(error: sqlx::Error) -> ErrorCode {

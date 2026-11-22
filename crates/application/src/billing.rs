@@ -1,8 +1,7 @@
-//! `application::billing` — contract C3, the `BillingProvider` port of Baseline §71.2: the one seam through which the
-//!   core talks to a billing provider, so no provider type enters the core (module design M04 D7).
-//! Depends-on: crates=[async-trait, humaux-domain, time, uuid]; services=[]; env=[];
+//! `application::billing` — provider and verified webhook inbox ports (Baseline §71.2–3, M04 D7).
+//! Depends-on: crates=[async-trait, humaux-domain, serde_json, time, uuid]; services=[]; env=[];
 //!   modules=[domain::billing, domain::error]
-//! Called-by: [adapters::billing_processor_repo, application::billing_process, billing-worker::creem, billing-worker::normalize, billing-worker::process, tests]
+//! Called-by: [adapters::billing_processor_repo, adapters::billing_repo, application::billing_process, billing-worker::creem, billing-worker::normalize, billing-worker::process, gateway::billing_webhook, gateway::bootstrap, tests]
 //! Invariants: [the port and its DTOs hold no provider type and no HTTP type: the application crate takes no `http`
 //!   dependency, so headers cross as `&[(&str, &str)]`; every method fails with `ErrorCode` and nothing else (the
 //!   two-error-enum rule of §52 overrides the §71.2 sketch's `BillingError`); the trait stays object-safe, so a worker
@@ -12,13 +11,14 @@
 //!
 //! The success URL of a checkout is display-only: only a processed webhook grants an entitlement (M04 D7). A checkout
 //! pairs to its tenant by the opaque [`TenantRef`] carried in the provider's checkout metadata, never by the buyer's
-//! e-mail address. [`BillingProvider::verify_webhook`] is the only place a raw body becomes a [`VerifiedBillingEvent`],
-//! and it takes the bytes the signature covers. Errors are `ErrorCode` with no bespoke port error type, the precedent of
+//! e-mail address. [`BillingProvider::verify_webhook`] checks the bytes the signature covers before producing a
+//! [`VerifiedBillingEvent`]. Errors are `ErrorCode` with no bespoke port error type, the precedent of
 //! `application::retrieval_embedding_port` (§52.1: two error enums, no third).
 
 use async_trait::async_trait;
 use humaux_domain::billing::{BillingProviderId, ObservedStatus};
 use humaux_domain::error::ErrorCode;
+use serde_json::Value;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -90,6 +90,19 @@ pub struct VerifiedBillingEvent {
     pub event_type: String,
     /// The object the event is about (a subscription or a transaction), when it names one.
     pub object_id: Option<String>,
+}
+
+/// §71.3: the ingress door for provider deliveries whose raw bytes have already been verified.
+#[async_trait]
+pub trait BillingWebhookInbox: Send + Sync {
+    /// Succeeds once the event is stored or its `(provider, event_id)` already exists. A duplicate keeps the first payload.
+    async fn record_verified_delivery(
+        &self,
+        provider: BillingProviderId,
+        event_id: &str,
+        event_type: &str,
+        payload: &Value,
+    ) -> Result<(), ErrorCode>;
 }
 
 /// C3: a billing provider, behind the core. Calls may be slow and fail; every failure is an [`ErrorCode`].
