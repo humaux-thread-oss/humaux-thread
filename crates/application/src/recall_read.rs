@@ -1,6 +1,6 @@
 //! `application::recall_read` — ordered candidates enter one authoritative snapshot (Baseline §23 / ADR-0130).
-//! Depends-on: crates=[async-trait, humaux-domain, humaux-projection, humaux-retrieval, serde, serde_json, time, tokio, uuid]; services=[]; env=[]; modules=[application::retrieval_embedding_port, application::retrieve, domain::affect_read, domain::authority, domain::context::budget_views, domain::error, domain::identity, domain::ids, domain::note, domain::subject, projection::dense, projection::note_chunks, projection::serving, projection::sparse, projection::stream, retrieval::compiler, retrieval::completeness, retrieval::envelope, retrieval::handoff, retrieval::planner, retrieval::request, retrieval::rerank, retrieval::signals]
-//! Called-by: [adapters::context_repo, adapters::exact_census, adapters::grep_repo, adapters::memory_repo, adapters::read_materialize, adapters::retrieve, adapters::serving_repo, gateway::bootstrap, gateway::context, gateway::mcp_application, gateway::memory, gateway::recall, tests]
+//! Depends-on: crates=[async-trait, humaux-domain, humaux-projection, humaux-retrieval, serde, serde_json, sha2, time, tokio, uuid]; services=[]; env=[]; modules=[application::retrieval_embedding_port, application::retrieve, domain::affect_read, domain::authority, domain::context::budget_views, domain::error, domain::identity, domain::ids, domain::note, domain::subject, projection::dense, projection::note_chunks, projection::serving, projection::sparse, projection::stream, retrieval::compiler, retrieval::completeness, retrieval::envelope, retrieval::handoff, retrieval::planner, retrieval::request, retrieval::rerank, retrieval::signals]
+//! Called-by: [adapters::context_repo, adapters::exact_census, adapters::grep_repo, adapters::memory_repo, adapters::read_materialize, adapters::retrieve, adapters::serving_repo, gateway::bootstrap, gateway::cached_embedding, gateway::context, gateway::mcp_application, gateway::memory, gateway::recall, tests]
 //! Invariants: [the read port owns the complete same-snapshot hydration; candidates confer no authority]
 //! Spec: Baseline §15.5; §22; §23; ADR-0130 D7.2
 
@@ -45,6 +45,7 @@ use humaux_retrieval::{
     signals::summarize_freshness,
 };
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::Future;
@@ -58,6 +59,80 @@ use crate::retrieval_embedding_port::{
     RetrievalEmbeddingInput, RetrievalEmbeddingOutcome, RetrievalEmbeddingPort,
 };
 use crate::retrieve::prepare_request;
+
+// §51: bump the domain tag if the field list changes.
+const GENERATION_DOMAIN: &str = "humaux.embed-query-cache.generation.v1";
+
+/// Serving generation identity (§51, §78.1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GenerationStamp {
+    pub embedding_version: String,
+    pub provider_id: String,
+    pub model_id: String,
+    /// Immutable model revision; never an alias (M12 D4).
+    pub model_revision: String,
+    pub dimension: u32,
+}
+
+impl GenerationStamp {
+    /// M12 D4 / §78.1: an absent stamp disables the cache and a partial stamp rejects the configuration.
+    pub fn from_config_fields(
+        fields: [&str; 3],
+        embedding_version: &str,
+        dimension: u32,
+    ) -> Result<Option<Self>, usize> {
+        let stamp = fields.map(str::trim);
+        if stamp.iter().all(|value| value.is_empty()) {
+            return Ok(None);
+        }
+        if let Some(missing) = stamp.iter().position(|value| value.is_empty()) {
+            return Err(missing);
+        }
+        let [provider_id, model_id, model_revision] = stamp;
+        Ok(Some(Self {
+            embedding_version: embedding_version.to_owned(),
+            provider_id: provider_id.to_owned(),
+            model_id: model_id.to_owned(),
+            model_revision: model_revision.to_owned(),
+            dimension,
+        }))
+    }
+
+    /// sha256 over the domain tag and every field, each length-prefixed so no two field tuples collide by
+    /// concatenation (the `projection::embedding_fingerprint` idiom).
+    pub fn fingerprint(&self) -> [u8; 32] {
+        let mut hasher = Sha256::new();
+        for field in [
+            GENERATION_DOMAIN.as_bytes(),
+            self.embedding_version.as_bytes(),
+            self.provider_id.as_bytes(),
+            self.model_id.as_bytes(),
+            self.model_revision.as_bytes(),
+            &self.dimension.to_be_bytes(),
+        ] {
+            hasher.update((field.len() as u64).to_be_bytes());
+            hasher.update(field);
+        }
+        hasher.finalize().into()
+    }
+
+    /// M12 D4 / G-M12-7: a returned stamp is cacheable only when it is exactly this generation's, and the vector has
+    /// its length.
+    pub fn matches(
+        &self,
+        provider_id: &str,
+        model_id: &str,
+        model_revision: &str,
+        dimension: u32,
+        len: usize,
+    ) -> bool {
+        provider_id == self.provider_id
+            && model_id == self.model_id
+            && model_revision == self.model_revision
+            && dimension == self.dimension
+            && len == self.dimension as usize
+    }
+}
 
 /// Identity of the authoritative hydration snapshot (§23).
 #[derive(Debug, Clone, PartialEq, Eq)]
