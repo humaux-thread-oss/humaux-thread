@@ -764,7 +764,7 @@ pub struct MaterializedContext {
     /// `classify()` maps this route's `PlannerDecision::Class(_)` to `SemanticBounded`, so
     /// §22.0's exact-without-a-predicate trap is not on this path.
     pub pipeline: StreamPipelineCounts,
-    /// Actual §8.8 states retained from compiled mandatory and pinned rows.
+    /// §8.8 snapshot verdicts tallied over returned Mandatory, Pinned and recent Memory.
     pub grounding: GroundingBlock,
 }
 

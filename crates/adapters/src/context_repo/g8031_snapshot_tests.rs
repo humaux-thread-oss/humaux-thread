@@ -348,6 +348,52 @@ fn strict_context_assembly_shares_budget_and_preserves_handoff() {
 }
 
 #[test]
+fn strict_context_grounding_covers_only_returned_recent_memory() {
+    let Some(mut f) = setup() else { return };
+    let ctx = StrictContext::new(&mut f);
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let pool = rt.block_on(strict_gateway(&f.dsn));
+    let mut memory_ids = Vec::new();
+    let mut receipt = None;
+    for (mode, version) in [
+        ("LIVE", None),
+        ("LIVE", Some("fixture-v1")),
+        ("SNAPSHOT", None),
+    ] {
+        let ticket = rt.block_on(ctx.write(&pool, &ctx.key));
+        let memory = seed_for_evidence(&mut f, ticket.evidence_id, "PrivateKnowledge", 1)[0];
+        f.set_context_grounding_edge(memory, ticket.evidence_id, mode, version);
+        memory_ids.push(memory);
+        receipt = Some(ticket.consistency_token);
+    }
+    let wide = rt
+        .block_on(ctx.read(&pool, receipt.as_deref(), &ctx.family))
+        .expect("strict recent Memory");
+    memory_ids.reverse();
+    assert_eq!(assembled_ids(&wide), memory_ids);
+    assert_eq!(wide.grounding.recheck_required, 1);
+    assert_eq!(wide.grounding.revokes_current_truth_assumption, 1);
+    assert_eq!(wide.grounding.not_judged, 1);
+    assert_eq!(wide.grounding.current, 1);
+    assert!(wide.handoff.mandatory.is_empty());
+    assert!(wide.handoff.pinned.is_empty());
+    assert!(wide.handoff.needs_verification.is_empty());
+    assert!(wide.handoff.not_judged.is_empty());
+
+    let tight = ContextBudget::new(7, 7).expect("one recent Memory fits");
+    let tight = rt
+        .block_on(ctx.read_budget(&pool, receipt.as_deref(), &ctx.family, tight))
+        .expect("strict clipped recent Memory");
+    assert_eq!(assembled_ids(&tight), memory_ids[..1]);
+    assert!(tight.supplements_truncated());
+    assert_eq!(tight.grounding.current, 1);
+    assert_eq!(tight.grounding.not_judged, 0);
+    assert_eq!(tight.grounding.recheck_required, 0);
+    assert_eq!(tight.grounding.revokes_current_truth_assumption, 0);
+    rt.block_on(pool.pool().close());
+}
+
+#[test]
 fn strict_context_assembly_omits_gated_evidence_entirely() {
     let Some(mut f) = setup() else { return };
     let workspace = f.seed_context_workspace();

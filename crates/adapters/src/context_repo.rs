@@ -1480,21 +1480,54 @@ pub(crate) async fn mint_segment_in_txn(
     Ok((page, census))
 }
 
-fn grounding_block(outcome: &ContextOutcome) -> Result<GroundingBlock, ErrorCode> {
+async fn grounding_block(
+    txn: &mut Txn<'_>,
+    authorization: &AuthorizationScope,
+    outcome: &ContextOutcome,
+) -> Result<GroundingBlock, ErrorCode> {
     let ContextOutcome::Compiled(compiled) = outcome else {
         return Ok(GroundingBlock::tally([]));
     };
     let mut states = Vec::with_capacity(compiled.items().len());
+    let mut recent_ids = Vec::new();
     for item in compiled.items() {
-        let state = match item {
-            ContextItem::Mandatory(row) | ContextItem::Pinned(row) => row.grounding.state(),
-            // Supplements passed the final visibility gate. The frozen selector did not
-            // adjudicate their grounding, and temporary Evidence is outside the Memory lane.
-            ContextItem::Recent(RecentId::Memory(_)) => None,
-            ContextItem::Recent(RecentId::Evidence(_)) => continue,
+        match item {
+            ContextItem::Mandatory(row) | ContextItem::Pinned(row) => {
+                states.push(row.grounding.state());
+            }
+            ContextItem::Recent(RecentId::Memory(id)) => recent_ids.push(id.0),
+            ContextItem::Recent(RecentId::Evidence(_)) => {}
             ContextItem::Supplemental(_) => return Err(ErrorCode::DependencyUnavailable),
-        };
-        states.push(state);
+        }
+    }
+    if !recent_ids.is_empty() {
+        // Selection and final materialization already authorized these IDs in this snapshot.
+        let rows = sqlx::query(
+            "SELECT EXISTS(SELECT 1 FROM private.memory_evidence me
+                           WHERE me.memory_id = m.memory_id AND me.grounding_mode = 'LIVE')
+                      AS has_live,
+                    EXISTS(SELECT 1 FROM private.memory_evidence me
+                           WHERE me.memory_id = m.memory_id AND me.grounding_mode = 'LIVE'
+                             AND me.recorded_version IS NULL)
+                      AS has_live_unversioned
+             FROM private.memory_records m
+             WHERE m.tenant_id = $1 AND m.memory_id = ANY($2)",
+        )
+        .bind(authorization.tenant_id().0)
+        .bind(&recent_ids)
+        .fetch_all(&mut **txn)
+        .await
+        .map_err(|_| ErrorCode::DependencyUnavailable)?;
+        if rows.len() != recent_ids.len() {
+            return Err(ErrorCode::Internal);
+        }
+        for row in rows {
+            let has_live = row.try_get("has_live").map_err(|_| ErrorCode::Internal)?;
+            let has_live_unversioned = row
+                .try_get("has_live_unversioned")
+                .map_err(|_| ErrorCode::Internal)?;
+            states.push(grounding_from_facts(has_live, has_live_unversioned).read_view());
+        }
     }
     Ok(GroundingBlock::tally(states))
 }
@@ -1758,8 +1791,8 @@ async fn assemble_materialized_snapshot(
     {
         return Err(ErrorCode::DependencyUnavailable);
     }
-    let grounding = grounding_block(&outcome)?;
     let bodies = select_context_bodies(&outcome, bodies)?;
+    let grounding = grounding_block(&mut txn, authorization, &outcome).await?;
     let ledger = close_ledger_in_txn(&mut txn, validated_key, authorization)
         .await
         .map_err(|_| ErrorCode::DependencyUnavailable)?;

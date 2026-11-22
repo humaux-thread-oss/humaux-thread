@@ -155,6 +155,26 @@ impl Fixture {
         )
     }
 
+    pub(crate) fn set_context_grounding_edge(
+        &mut self,
+        memory_id: Uuid,
+        evidence_id: Uuid,
+        mode: &str,
+        version: Option<&str>,
+    ) {
+        let edge = self
+            .admin
+            .query_one(
+                "UPDATE private.memory_evidence SET grounding_mode = $1, recorded_version = $2
+                 WHERE memory_id = $3 AND evidence_id = $4
+                 RETURNING grounding_mode, recorded_version",
+                &[&mode, &version, &memory_id, &evidence_id],
+            )
+            .expect("set and verify the exact backing edge");
+        assert_eq!(edge.get::<_, String>(0), mode);
+        assert_eq!(edge.get::<_, Option<String>>(1).as_deref(), version);
+    }
+
     pub(crate) fn seed_context_workspace(&mut self) -> Uuid {
         self.has_context_tasks = true;
         self.admin
