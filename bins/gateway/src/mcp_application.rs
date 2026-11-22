@@ -1,5 +1,5 @@
 //! `gateway::mcp_application` — Gateway implementation of the native MCP application port.
-//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-protocol, humaux-telemetry, humaux-testkit, postgres, serde, serde_json, time, tokio, uuid]; services=[PostgreSQL(role_gateway) r=[private.memory_records] w=[control.w2_test_request_intervals] x=[private.publish_continuity_facet, private.register_continuity_project], HTTP(gateway)]; env=[HUMAUX_CONTINUITY_DIRECT_PREAUTH_SAME_KEY, HUMAUX_CONTINUITY_W2_BARRIER_RUN_ID, HUMAUX_CONTINUITY_W2_BARRIER_SIDE]; modules=[adapters::byok, adapters::coord_repo, adapters::memory_governance_repo, adapters::postgres, adapters::subject_repo, application::continuity, application::coordination, application::distill, application::lifecycle_execution, application::recall_read, application::remember, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::coordination, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::note, domain::source, domain::subject, gateway::bootstrap, gateway::context, gateway::continuity, gateway::guard, gateway::memory, gateway::recall, gateway::remember, protocol::mcp, protocol::mcp_catalog, telemetry::metrics]
+//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-protocol, humaux-telemetry, humaux-testkit, postgres, serde, serde_json, time, tokio, uuid]; services=[PostgreSQL(role_gateway) r=[private.memory_records] w=[control.w2_test_request_intervals] x=[private.publish_continuity_facet, private.register_continuity_project], HTTP(gateway)]; env=[HUMAUX_CONTINUITY_DIRECT_PREAUTH_SAME_KEY, HUMAUX_CONTINUITY_W2_BARRIER_RUN_ID, HUMAUX_CONTINUITY_W2_BARRIER_SIDE]; modules=[adapters::coord_repo, adapters::memory_governance_repo, adapters::postgres, adapters::subject_repo, application::continuity, application::coordination, application::distill, application::lifecycle_execution, application::recall_read, application::remember, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::coordination, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::note, domain::source, domain::subject, gateway::bootstrap, gateway::context, gateway::continuity, gateway::guard, gateway::memory, gateway::recall, gateway::remember, protocol::mcp, protocol::mcp_catalog, telemetry::metrics]
 //! Called-by: [gateway::bootstrap, tests]
 //! Invariants: [no path mints and accepts in one call; the canonical catalog validates wire arguments before dispatch runs; a valid contract with no local implementation is denied by GatewayGuard, never silently no-op'd]
 //! Spec: Baseline §33.10; §34.0.1; §78.1; ADR-0030; ADR-0031
@@ -18,7 +18,6 @@ use std::{
 };
 
 use async_trait::async_trait;
-use humaux_adapters::byok::json_has_nul;
 use humaux_adapters::coord_repo;
 use humaux_adapters::memory_governance_repo;
 use humaux_adapters::postgres::RuntimeDbPool;
@@ -36,8 +35,8 @@ use humaux_application::recall_read::MemoryEnumerationParams;
 use humaux_application::recall_read::MemoryGetTarget;
 use humaux_application::recall_read::NoteEnumerationFilter;
 use humaux_application::remember::{
-    AtomicRememberRequest, NoteIntake, NoteReplaceOutcome, parse_affects, parse_filter, parse_mood,
-    put_note, remember as accept_remember, replace_note,
+    AtomicRememberRequest, NoteIntake, NoteReplaceOutcome, json_has_nul, parse_affects,
+    parse_filter, parse_mood, put_note, remember as accept_remember, replace_note,
 };
 use humaux_domain::{
     affect::{AffectWriteOp, MoodHalfLife},
