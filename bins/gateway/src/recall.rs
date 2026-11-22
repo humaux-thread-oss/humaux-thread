@@ -1,5 +1,5 @@
 //! `gateway::recall` — Native authenticated semantic recall HTTP/MCP adapter boundary (ADR-0130).
-//! Depends-on: crates=[async-trait, humaux-adapters, humaux-application, humaux-domain, humaux-infra-cell, humaux-projection, humaux-protocol, humaux-retrieval, serde_json, time, tokio, uuid]; services=[]; env=[]; modules=[adapters::postgres, application::affect, application::recall_read, application::retrieval_embedding_port, domain::affect, domain::error, domain::identity, domain::ids, domain::subject, gateway::bootstrap, gateway::context, infra-cell::resource, infra-cell::transport, projection::stream, protocol::mcp, protocol::mcp_catalog, retrieval::completeness, retrieval::envelope]
+//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, humaux-infra-cell, humaux-projection, humaux-protocol, humaux-retrieval, serde_json, time, tokio, uuid]; services=[]; env=[]; modules=[application::affect, application::recall_read, application::retrieval_embedding_port, domain::affect, domain::error, domain::identity, domain::ids, domain::subject, gateway::bootstrap, gateway::context, infra-cell::resource, infra-cell::transport, projection::stream, protocol::mcp, protocol::mcp_catalog, retrieval::envelope]
 //! Called-by: [gateway::bootstrap, gateway::context, gateway::mcp_application, tests]
 //! Invariants: [this module owns only HTTP/MCP input/output mapping, late mood rerank composition, and async runtime primitives; all semantic recall orchestration, RRF, degrade sequencing, and single-gate hydration flow through application::recall_read::search_recall]
 //! Spec: Baseline §17.3; §17.6; §19.1; §23.3; §33; §48.1; §55.1; §78.1; ADR-0029; ADR-0031; ADR-0055; ADR-0056; ADR-0081; ADR-0083; ADR-0084; ADR-0130
@@ -10,12 +10,13 @@ use std::{
 };
 
 use async_trait::async_trait;
-use humaux_adapters::postgres::RuntimeDbPool;
-use humaux_application::affect::{affects_for_memories, observed, rerank_by_mood};
+use humaux_application::affect::{AffectStore, affects_for_memories, observed, rerank_by_mood};
 use humaux_application::recall_read::{
-    BoxFuture, DenseLegFailure, LateMemoryRerankPort, MaterializedItem, RecallAsyncSupport,
-    RecallDiagnostic, RecallQueryLogJob, RecallQueryLogPort, RerankAnswer, RerankLane,
-    SearchRecallConfig, SearchRecallInput, SearchRecallPorts, SparseLegFailure, search_recall,
+    BoxFuture, ContextProjectionReadPort, DenseLegFailure, LateMemoryRerankPort, MaterializedItem,
+    RecallAsyncSupport, RecallDiagnostic, RecallQueryLogJob, RecallQueryLogPort, RecallReadState,
+    RecallRoutePort, RerankAnswer, RerankLane, SearchRecallConfig, SearchRecallInput,
+    SearchRecallPorts, SparseLegFailure, UnservedLedger, VisibleIndexRead, search_recall,
+    visible_index_count,
 };
 use humaux_application::retrieval_embedding_port::RetrievalEmbeddingPort;
 use humaux_domain::{
@@ -31,11 +32,47 @@ use humaux_protocol::{
     mcp::{ToolName, ToolOutput},
     mcp_catalog::CanonicalCatalog,
 };
-use humaux_retrieval::{completeness::LedgerClosure, envelope::PendingEnvelope};
+use humaux_retrieval::envelope::PendingEnvelope;
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
-use crate::context::ContextBootstrap;
+use crate::{bootstrap::ContextRecallReadWiring, context::ContextBootstrap};
+
+pub(crate) type ContextProjectionReader =
+    dyn ContextProjectionReadPort<dyn IntraCellHttpTransport, IntraCellResourceRegistry>;
+
+#[async_trait]
+impl ContextProjectionReadPort<dyn IntraCellHttpTransport, IntraCellResourceRegistry>
+    for ContextRecallReadWiring
+{
+    async fn family_read_state(
+        &self,
+        authorization: &AuthorizationScope,
+        key: &StreamKey,
+        unserved: UnservedLedger,
+    ) -> Result<RecallReadState, ErrorCode> {
+        self.route()
+            .family_read_state(authorization, key, unserved)
+            .await
+    }
+
+    async fn count_visible(
+        &self,
+        transport: &(dyn IntraCellHttpTransport + 'static),
+        registry: &IntraCellResourceRegistry,
+        read: VisibleIndexRead<'_>,
+    ) -> Option<u64> {
+        visible_index_count(
+            &self.route(),
+            &self.index(transport, registry),
+            read.authorization,
+            read.key,
+            read.serving_version,
+            read.ledger,
+        )
+        .await
+    }
+}
 
 /// Bootstrap-owned components for the one native private-memory dense lane.
 ///
@@ -123,28 +160,14 @@ impl SemanticRecallRuntime {
         })
     }
 
-    /// §23.1② live `visible` for the two PG-only read routes (`memory.*`, `context.assemble`),
-    /// which hold no Qdrant transport of their own.
     pub(crate) async fn visible_index_count(
         &self,
-        pool: &RuntimeDbPool,
-        authorization: &AuthorizationScope,
-        key: &StreamKey,
-        serving_version: Option<&str>,
-        ledger: &LedgerClosure,
+        reads: &ContextProjectionReader,
+        request: VisibleIndexRead<'_>,
     ) -> Option<u64> {
-        let route_store = crate::bootstrap::recall_route_store(pool);
-        let index_store =
-            crate::bootstrap::recall_index_store(pool, self.qdrant.as_ref(), &self.cell_registry);
-        humaux_application::recall_read::visible_index_count(
-            &route_store,
-            &index_store,
-            authorization,
-            key,
-            serving_version,
-            ledger,
-        )
-        .await
+        reads
+            .count_visible(self.qdrant.as_ref(), &self.cell_registry, request)
+            .await
     }
 }
 
@@ -160,13 +183,13 @@ pub struct RecallSearchRequest {
     pub mood_congruence: Option<MoodPoint>,
 }
 
-struct GatewayMoodRerank {
-    pool: Arc<RuntimeDbPool>,
+struct GatewayMoodRerank<'a> {
+    store: &'a dyn AffectStore,
     mood: Option<MoodPoint>,
 }
 
 #[async_trait]
-impl LateMemoryRerankPort for GatewayMoodRerank {
+impl LateMemoryRerankPort for GatewayMoodRerank<'_> {
     async fn rerank_memories(
         &self,
         authorization: &AuthorizationScope,
@@ -182,8 +205,7 @@ impl LateMemoryRerankPort for GatewayMoodRerank {
                 _ => None,
             })
             .collect();
-        let store = crate::bootstrap::affect_store(&self.pool);
-        let rows = affects_for_memories(&store, authorization, &memory_ids).await?;
+        let rows = affects_for_memories(self.store, authorization, &memory_ids).await?;
         let observed = observed(&rows, time::OffsetDateTime::now_utc());
         let order = rerank_by_mood(memory_ids, mood, &observed);
         let rank = |item: &MaterializedItem| match item {
@@ -404,7 +426,7 @@ fn report_query_log_failure(request_id: Uuid, reason: &str) {
 
 /// Answers one `recall.search` through [`search_recall`] and maps the validated payload into an MCP [`ToolOutput`].
 pub async fn search(
-    pool: Arc<RuntimeDbPool>,
+    reads: ContextRecallReadWiring,
     runtime: Arc<SemanticRecallRuntime>,
     catalog: Arc<CanonicalCatalog>,
     authorization: AuthorizationScope,
@@ -419,21 +441,18 @@ pub async fn search(
     }
     let text_processing_allowed = (runtime.text_processing_allowed)(authorization.tenant_id());
     let (family, key) = bootstrap.request_stream(authorization.tenant_id(), input.workspace_id);
-    let route_store = crate::bootstrap::recall_route_store(&pool);
-    let hydration = crate::bootstrap::recall_hydration(&pool);
-    let index_store = crate::bootstrap::recall_index_store(
-        &pool,
-        runtime.qdrant.as_ref(),
-        &runtime.cell_registry,
-    );
-    let log_port = crate::bootstrap::recall_query_log_store(Arc::clone(&pool));
+    let route_store = reads.route();
+    let hydration = reads.hydration();
+    let index_store = reads.index(runtime.qdrant.as_ref(), &runtime.cell_registry);
+    let log_port = reads.query_log();
     let (log_gate, log_deadline) = runtime.query_log_gate(log_port.as_ref());
     let async_support = GatewayRecallSupport {
         log_gate: Arc::clone(log_gate),
         log_deadline: *log_deadline,
     };
+    let affect = reads.affect();
     let late_rerank = GatewayMoodRerank {
-        pool: Arc::clone(&pool),
+        store: &affect,
         mood: input.mood_congruence,
     };
     let config = SearchRecallConfig {

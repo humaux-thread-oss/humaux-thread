@@ -12,7 +12,7 @@
 //!   adapters::retrieve,
 //!   adapters::tests::support::operation_receipt_fixture, application::recall_read, application::retrieval_embedding_port,
 //!   contracts::retrieval_config, domain::authority, domain::context, domain::dataclass, domain::error,
-//!   domain::identity, domain::ids, domain::memory, gateway::context, gateway::recall, gateway::remember,
+//!   domain::identity, domain::ids, domain::memory, gateway::bootstrap, gateway::context, gateway::recall, gateway::remember,
 //!   gateway::rerank_client, gateway::retrieval_embedding_client, humaux-local-secret-scan, humaux-testkit, infra-cell::permit,
 //!   infra-cell::resource, infra-cell::transport, projection::card, projection::dense, protocol::mcp,
 //!   protocol::mcp_catalog,
@@ -82,6 +82,7 @@ use humaux_domain::{
     memory::MemoryType,
 };
 use humaux_gateway::{
+    bootstrap::ContextRecallReadWiring,
     context::ContextBootstrap,
     recall::{self, RecallSearchRequest, SemanticRecallRuntime, SemanticRecallVersions},
     remember::{ProcessFamily, RememberPolicy},
@@ -647,7 +648,7 @@ fn happy_path_placement_and_point_hit() {
             );
             let catalog = Arc::new(CanonicalCatalog::load().expect("catalog"));
             let result = recall::search(
-                pool,
+                ContextRecallReadWiring::new(pool),
                 runtime,
                 catalog,
                 handle.auth.clone(),
@@ -734,7 +735,7 @@ fn tenant_with_no_placement_degrades_closed_without_calling_qdrant() {
             );
             let catalog = Arc::new(CanonicalCatalog::load().expect("catalog"));
             let result = recall::search(
-                pool,
+                ContextRecallReadWiring::new(pool),
                 runtime,
                 catalog,
                 handle.auth.clone(),
@@ -918,7 +919,7 @@ fn wrong_dimension_vector_from_port_is_never_hydrated() {
             );
             let catalog = Arc::new(CanonicalCatalog::load().expect("catalog"));
             let result = recall::search(
-                pool,
+                ContextRecallReadWiring::new(pool),
                 runtime,
                 catalog,
                 handle.auth.clone(),
@@ -1056,7 +1057,7 @@ fn recall_stage_ms_cover_at_least_ninety_percent_of_in_process_search_time() {
             let bootstrap = context_bootstrap(&handle);
             let started = std::time::Instant::now();
             let result = recall::search(
-                pool,
+                ContextRecallReadWiring::new(pool),
                 runtime,
                 catalog,
                 handle.auth.clone(),
@@ -1271,7 +1272,7 @@ fn a_transient_query_embedding_failure_fails_fast_with_one_worker_call() {
             let catalog = Arc::new(CanonicalCatalog::load().expect("catalog"));
             let search = || {
                 recall::search(
-                    pool.clone(),
+                    ContextRecallReadWiring::new(pool.clone()),
                     runtime.clone(),
                     catalog.clone(),
                     handle.auth.clone(),
@@ -1457,7 +1458,7 @@ impl LogEnv {
         handle
             .rt
             .block_on(recall::search(
-                Arc::clone(pool),
+                ContextRecallReadWiring::new(Arc::clone(pool)),
                 self.runtime(),
                 Arc::clone(&self.catalog),
                 handle.auth.clone(),
@@ -1863,7 +1864,7 @@ fn a_blocked_log_does_not_hold_the_answer() {
             tokio::time::timeout(
                 Duration::from_secs(10),
                 recall::search(
-                    Arc::clone(&env.pool),
+                    ContextRecallReadWiring::new(Arc::clone(&env.pool)),
                     env.runtime(),
                     Arc::clone(&env.catalog),
                     handle.auth.clone(),
@@ -2241,7 +2242,7 @@ impl HybridEnv {
         handle
             .rt
             .block_on(recall::search(
-                Arc::clone(&self.pool),
+                ContextRecallReadWiring::new(Arc::clone(&self.pool)),
                 runtime,
                 Arc::new(CanonicalCatalog::load().expect("catalog")),
                 handle.auth.clone(),

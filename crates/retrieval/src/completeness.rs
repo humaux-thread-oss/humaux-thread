@@ -1,7 +1,7 @@
 //! `retrieval::completeness` — `LedgerCounts` / `CompletenessClass` / `FreshnessClass` / the `ledger::close` and
 //!   `classify()` sole constructors (§22.4 / §22.5 / §59).
 //! Depends-on: crates=[humaux-domain, humaux-telemetry, serde]; services=[]; env=[]; modules=[domain::context::budget_views, domain::ledger, retrieval::envelope, retrieval::planner]
-//! Called-by: [adapters::context_repo, adapters::exact_census, adapters::read_materialize, adapters::retrieve, adapters::serving_repo, adapters::stream_repo, application::recall_read, gateway::context, gateway::memory, gateway::recall, retrieval::envelope, retrieval::signals, tests]
+//! Called-by: [adapters::context_repo, adapters::exact_census, adapters::read_materialize, adapters::retrieve, adapters::serving_repo, adapters::stream_repo, application::recall_read, gateway::context, gateway::memory, retrieval::envelope, retrieval::signals, tests]
 //! Invariants: [ledger::close is the sole LedgerClosure constructor; A1 counts tickets, A2's PostgreSQL side
 //!   (ProjectionReads) counts memory points (ADR-0057 D-A); classify has six inputs and LedgerClosure::lagging
 //!   is the only projection-lag comparison (ADR-0057 D-D/D-E); wire_labels supplies the final observer's closed labels]
