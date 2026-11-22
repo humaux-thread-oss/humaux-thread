@@ -57,11 +57,12 @@ def isolated_env(source, root, *, runtime=False):
 def client_command(command, env):
     user = pwd.getpwnam(USER)
     # Drop Docker/sudo groups and privilege gains before executing any vendor code.
-    # sudo's secure_path can replace PATH, so restore the harness's exact tool path.
+    # sudo can replace PATH and strip TMPDIR even under -E. Both values are fixture paths.
     return [
         "/usr/bin/sudo", "-n", "-E", "--", "/usr/bin/setpriv",
         f"--reuid={user.pw_uid}", f"--regid={user.pw_gid}", "--clear-groups",
-        "--no-new-privs", "--", "/usr/bin/env", f"PATH={env['PATH']}", *command,
+        "--no-new-privs", "--", "/usr/bin/env", f"PATH={env['PATH']}",
+        f"TMPDIR={env['TMPDIR']}", *command,
     ]
 
 
@@ -83,6 +84,9 @@ def verify_isolation(fault):
                     "--uid-owner", str(uid)]
             subprocess.run([*rule, "!", "-d", loopback, "-j", "REJECT"], check=True)
             subprocess.run([*rule, "!", "-o", "lo", "-j", "REJECT"], check=True)
+            # The harness owns the database fixtures. Clients reach only the OAuth fixtures.
+            subprocess.run([*rule, "-p", "tcp", "-m", "multiport",
+                            "--dports", "5432,6333,6334", "-j", "REJECT"], check=True)
 
     # This address belongs to the runner itself. The witness exercises a real socket
     # without sending a packet or depending on an Internet service.
