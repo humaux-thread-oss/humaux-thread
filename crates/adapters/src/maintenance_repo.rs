@@ -25,7 +25,7 @@
 //!   control.retention_policy_approve], PostgreSQL(role_gateway) r=[private.evidence_objects, private.memory_records,
 //!   projection.private_memory_points], PostgreSQL(role_retrieval_worker) r=[projection.memory_vectors]]; env=[];
 //!   modules=[adapters::knowledge_backup_repo, application::knowledge_backup, application::partition_retention, adapters::postgres, domain::error, humaux-adapters]
-//! Called-by: [maintenance::backup, maintenance::bootstrap, maintenance::serve, tests]
+//! Called-by: [maintenance::bootstrap, maintenance::serve, tests]
 //! Invariants: [the page returns tenant ids only, strictly after the cursor in tenant_id order, at most `limit`;
 //!   the definer refuses limit <= 0 (22023), so no call can read every tenant at once; every door call is one
 //!   transaction holding the tenant GUC and exactly one statement, so the delete and its receipt (or a reissued
@@ -68,8 +68,8 @@ use crate::knowledge_backup_repo;
 
 /// Backup writes retain the existing maintenance entry points.
 pub use crate::knowledge_backup_repo::{
-    ESTIMATE_RATIO, estimate_from_set_bytes, insert_drill_receipt,
-    read_and_latch_dr_evidence as dr_evidence, write_restore_witness as write_witness,
+    insert_drill_receipt, read_and_latch_dr_evidence as dr_evidence,
+    write_restore_witness as write_witness,
 };
 use crate::postgres::{MaintenanceDbPool, RetentionExecutor, RetrievalWorkerDbPool, RuntimeDbPool};
 pub use humaux_application::scheduler::{
@@ -1047,20 +1047,6 @@ impl<G: MaintenanceGuardPort> PartitionRetentionPort for PartitionRetention<G> {
 // role_maintenance (0234: INSERT, SELECT on ops.backup_sets / ops.backup_receipts / ops.wal_archive_failures; no
 // UPDATE, no DELETE: the receipts are append-only). Cluster-level tables: no tenant GUC, no RLS.
 
-/// ADR-0064 D-V: the newest VERIFIED set's repository bytes, the basis of the next backup's estimate (`None` before
-/// the first verified backup).
-pub async fn newest_verified_set_repo_bytes(
-    pool: &MaintenanceDbPool,
-) -> Result<Option<i64>, sqlx::Error> {
-    // dep: PostgreSQL(role_maintenance) — ops.backup_receipts SELECT (0234)
-    sqlx::query_scalar(
-        "SELECT set_repo_bytes FROM ops.backup_receipts \
-         WHERE outcome = 'VERIFIED' AND set_repo_bytes IS NOT NULL ORDER BY recorded_at DESC LIMIT 1",
-    )
-    .fetch_optional(pool.pool())
-    .await
-}
-
 /// ADR-0064 10.11 D / E: the facts `backup status` prints, read-only.
 pub async fn backup_status_facts(
     pool: &MaintenanceDbPool,
@@ -1163,6 +1149,16 @@ impl DrillEvidencePort for MaintenanceDbPool {
 #[async_trait::async_trait(?Send)]
 impl BackupEvidencePort for MaintenanceDbPool {
     type Error = sqlx::Error;
+
+    async fn newest_verified_set_repo_bytes(&self) -> Result<Option<i64>, Self::Error> {
+        // dep: PostgreSQL(role_maintenance) — ops.backup_receipts SELECT (0234)
+        sqlx::query_scalar(
+            "SELECT set_repo_bytes FROM ops.backup_receipts \
+             WHERE outcome = 'VERIFIED' AND set_repo_bytes IS NOT NULL ORDER BY recorded_at DESC LIMIT 1",
+        )
+        .fetch_optional(self.pool())
+        .await
+    }
 
     async fn first_verified_manifest(&self, label: &str) -> Result<Option<Vec<u8>>, Self::Error> {
         // dep: PostgreSQL(role_maintenance) — ops.backup_sets SELECT (0234)
