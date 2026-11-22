@@ -53,6 +53,11 @@ use crate::{
     guard::{AuthorizedRequest, ConfirmedWrite},
 };
 
+pub(crate) struct MemoryReadWiring {
+    pub config: ContextBootstrap,
+    pub projection: crate::bootstrap::ContextRecallReadWiring,
+}
+
 /// Pagination metadata deliberately omits snapshot totals and skipped/lost-access counts.
 #[derive(Serialize)]
 pub(crate) struct Pagination {
@@ -235,13 +240,13 @@ pub(crate) async fn get<T>(
     pool: Arc<RuntimeDbPool>,
     authorization: AuthorizationScope,
     requested_workspace: Option<WorkspaceId>,
-    bootstrap: ContextBootstrap,
+    bootstrap: MemoryReadWiring,
     target: MemoryGetTarget,
     include_history: bool,
     accept: impl FnOnce(Envelope<MemoryItem, FrontierPipelineBlock>) -> Result<T, ErrorCode>,
 ) -> Result<PendingEnvelope<T>, ErrorCode> {
     let (authorization, scope, family, stream, _) =
-        read_scope(&pool, authorization, requested_workspace, &bootstrap).await?;
+        read_scope(authorization, requested_workspace, &bootstrap).await?;
     let materialized = materialize_memory_get_frontier_target(
         pool.as_ref(),
         &authorization,
@@ -258,7 +263,7 @@ pub(crate) async fn get<T>(
     };
     let request = build_request(
         RetrievalIntent::trusted_memory_get(memory_id),
-        &bootstrap.profile,
+        &bootstrap.config.profile,
     )
     .map_err(|_| ErrorCode::Internal)?;
     let affects = affects_by_memory(&pool, &authorization, &materialized).await?;
@@ -270,7 +275,7 @@ pub(crate) async fn get<T>(
         pipeline,
         affects,
         &request,
-        &bootstrap.binary_build,
+        &bootstrap.config.binary_build,
         archived,
         accept,
     )
@@ -303,11 +308,11 @@ pub(crate) async fn list_candidates(
     pool: Arc<RuntimeDbPool>,
     authorization: AuthorizationScope,
     requested_workspace: Option<WorkspaceId>,
-    bootstrap: ContextBootstrap,
+    bootstrap: MemoryReadWiring,
     limit: i64,
 ) -> Result<CandidatesResult, ErrorCode> {
     let (authorization, _scope, _family, _stream, _serving) =
-        read_scope(&pool, authorization, requested_workspace, &bootstrap).await?;
+        read_scope(authorization, requested_workspace, &bootstrap).await?;
     let workspace = requested_workspace.ok_or(ErrorCode::DependencyUnavailable)?;
     let rows = humaux_application::distill::list_pending_candidates(
         &crate::bootstrap::candidate_decision_store(&pool),
@@ -354,17 +359,17 @@ pub(crate) async fn enumerate<T>(
     pool: Arc<RuntimeDbPool>,
     authorization: AuthorizationScope,
     requested_workspace: Option<WorkspaceId>,
-    bootstrap: ContextBootstrap,
+    bootstrap: MemoryReadWiring,
     params: MemoryEnumerationParams<'_>,
     notes: NoteEnumerationFilter,
     with_status: bool,
     accept: impl FnOnce(EnumerationResult) -> Result<T, ErrorCode>,
 ) -> Result<PendingEnvelope<T>, ErrorCode> {
     let (authorization, scope, family, stream, serving_version) =
-        read_scope(&pool, authorization, requested_workspace, &bootstrap).await?;
+        read_scope(authorization, requested_workspace, &bootstrap).await?;
     let request = build_request(
         RetrievalIntent::trusted_memory_enumerate(),
-        &bootstrap.profile,
+        &bootstrap.config.profile,
     )
     .map_err(|_| ErrorCode::Internal)?;
     let mut page = materialize_memory_enumeration_filtered(
@@ -387,8 +392,9 @@ pub(crate) async fn enumerate<T>(
     };
     let affects = affects_by_memory(&pool, &authorization, &page.memory).await?;
     let visible = bootstrap
+        .config
         .visible_index_count(
-            &pool,
+            &bootstrap.projection,
             &authorization,
             &stream,
             serving_version.as_deref(),
@@ -400,12 +406,12 @@ pub(crate) async fn enumerate<T>(
         page.memory,
         affects,
         &request,
-        &bootstrap.binary_build,
+        &bootstrap.config.binary_build,
         "enumerate",
         pagination.next_cursor.is_some(),
         false,
         visible,
-        bootstrap.projection_lag,
+        bootstrap.config.projection_lag,
         enumeration,
         |content| {
             accept(EnumerationResult {
@@ -424,12 +430,12 @@ pub(crate) async fn enumerate<T>(
 pub(crate) async fn supersede(
     pool: Arc<RuntimeDbPool>,
     write: ConfirmedWrite,
-    bootstrap: ContextBootstrap,
+    bootstrap: MemoryReadWiring,
     target: MemoryId,
     successor: MemoryId,
     undo_window: Duration,
 ) -> Result<SupersedeOutcome, ErrorCode> {
-    let (authorization, stream) = confirmed_write_scope(&pool, &write, &bootstrap).await?;
+    let (authorization, stream) = confirmed_write_scope(&write, &bootstrap).await?;
     memory_governance_repo::supersede(
         &crate::bootstrap::lifecycle_store(&pool),
         &authorization,
@@ -453,11 +459,11 @@ pub(crate) async fn supersede(
 pub(crate) async fn restore(
     pool: Arc<RuntimeDbPool>,
     write: ConfirmedWrite,
-    bootstrap: ContextBootstrap,
+    bootstrap: MemoryReadWiring,
     target: MemoryId,
     consistency_token_ttl: Duration,
 ) -> Result<RestoreResult, ErrorCode> {
-    let (authorization, stream) = confirmed_write_scope(&pool, &write, &bootstrap).await?;
+    let (authorization, stream) = confirmed_write_scope(&write, &bootstrap).await?;
     memory_governance_repo::restore(
         &crate::bootstrap::lifecycle_store(&pool),
         &authorization,
@@ -492,7 +498,7 @@ pub(crate) async fn restore(
 pub(crate) async fn correct(
     pool: Arc<RuntimeDbPool>,
     write: ConfirmedWrite,
-    bootstrap: ContextBootstrap,
+    bootstrap: MemoryReadWiring,
     target: MemoryId,
     content: serde_json::Value,
     payload_sha256: humaux_domain::evidence::EvidencePayloadSha256,
@@ -502,7 +508,7 @@ pub(crate) async fn correct(
     affects: Vec<AffectInput>,
     mood_half_life: Option<MoodHalfLife>,
 ) -> Result<CorrectDone, ErrorCode> {
-    let (authorization, stream) = confirmed_write_scope(&pool, &write, &bootstrap).await?;
+    let (authorization, stream) = confirmed_write_scope(&write, &bootstrap).await?;
     memory_governance_repo::correct(
         &crate::bootstrap::lifecycle_store(&pool),
         &authorization,
@@ -534,13 +540,13 @@ pub(crate) async fn correct(
 pub(crate) async fn confirm(
     pool: Arc<RuntimeDbPool>,
     write: ConfirmedWrite,
-    bootstrap: ContextBootstrap,
+    bootstrap: MemoryReadWiring,
     candidate_id: Uuid,
     candidate_sha256: Vec<u8>,
     consistency_token_ttl: Duration,
     subjects: SubjectDeclaration,
 ) -> Result<ConfirmOutcome, ErrorCode> {
-    let (authorization, stream) = confirmed_write_scope(&pool, &write, &bootstrap).await?;
+    let (authorization, stream) = confirmed_write_scope(&write, &bootstrap).await?;
     humaux_application::distill::confirm_candidate(
         &crate::bootstrap::candidate_decision_store(&pool),
         &authorization,
@@ -611,11 +617,11 @@ pub(crate) async fn list_subjects(
     pool: Arc<RuntimeDbPool>,
     authorization: AuthorizationScope,
     requested_workspace: Option<WorkspaceId>,
-    bootstrap: ContextBootstrap,
+    bootstrap: MemoryReadWiring,
     limit: i64,
 ) -> Result<SubjectsResult, ErrorCode> {
     let (authorization, _scope, _family, _stream, _serving) =
-        read_scope(&pool, authorization, requested_workspace, &bootstrap).await?;
+        read_scope(authorization, requested_workspace, &bootstrap).await?;
     let rows = memory_governance_repo::list_subjects(
         &crate::bootstrap::subject_store(&pool),
         &authorization,
@@ -635,13 +641,13 @@ pub(crate) async fn register_subject(
     pool: Arc<RuntimeDbPool>,
     authorization: AuthorizationScope,
     requested_workspace: Option<WorkspaceId>,
-    bootstrap: ContextBootstrap,
+    bootstrap: MemoryReadWiring,
     kind: SubjectKind,
     display_name: String,
     roles: Vec<SubjectRole>,
 ) -> Result<SubjectItem, ErrorCode> {
     let (authorization, _stream) =
-        write_scope(&pool, authorization, requested_workspace, &bootstrap).await?;
+        write_scope(authorization, requested_workspace, &bootstrap).await?;
     memory_governance_repo::register_subject(
         &crate::bootstrap::subject_store(&pool),
         &authorization,
@@ -660,12 +666,12 @@ pub(crate) async fn link_subject_key(
     pool: Arc<RuntimeDbPool>,
     authorization: AuthorizationScope,
     requested_workspace: Option<WorkspaceId>,
-    bootstrap: ContextBootstrap,
+    bootstrap: MemoryReadWiring,
     subject_id: SubjectId,
     key: SubjectKey,
 ) -> Result<SubjectItem, ErrorCode> {
     let (authorization, _stream) =
-        write_scope(&pool, authorization, requested_workspace, &bootstrap).await?;
+        write_scope(authorization, requested_workspace, &bootstrap).await?;
     memory_governance_repo::link_subject_key(
         &crate::bootstrap::subject_store(&pool),
         &authorization,
@@ -706,13 +712,13 @@ pub(crate) async fn annotate_affect(
     pool: Arc<RuntimeDbPool>,
     authorization: AuthorizationScope,
     requested_workspace: Option<WorkspaceId>,
-    bootstrap: ContextBootstrap,
+    bootstrap: MemoryReadWiring,
     memory_id: MemoryId,
     inputs: Vec<AffectInput>,
     mood_half_life: MoodHalfLife,
 ) -> Result<AnnotateResult, ErrorCode> {
     let (authorization, stream) =
-        write_scope(&pool, authorization, requested_workspace, &bootstrap).await?;
+        write_scope(authorization, requested_workspace, &bootstrap).await?;
     humaux_application::affect::annotate(
         &crate::bootstrap::affect_store(&pool),
         &authorization,
@@ -730,11 +736,11 @@ pub(crate) async fn annotate_affect(
 pub(crate) async fn reject(
     pool: Arc<RuntimeDbPool>,
     write: ConfirmedWrite,
-    bootstrap: ContextBootstrap,
+    bootstrap: MemoryReadWiring,
     candidate_id: Uuid,
 ) -> Result<RejectOutcome, ErrorCode> {
     // No ticket is issued, but the same scope gate (and the pair's provisioning) applies.
-    let (authorization, _stream) = confirmed_write_scope(&pool, &write, &bootstrap).await?;
+    let (authorization, _stream) = confirmed_write_scope(&write, &bootstrap).await?;
     humaux_application::distill::reject_candidate(
         &crate::bootstrap::candidate_decision_store(&pool),
         &authorization,
@@ -747,13 +753,12 @@ pub(crate) async fn reject(
 pub(crate) async fn forget_prepare(
     pool: Arc<RuntimeDbPool>,
     request: AuthorizedRequest,
-    bootstrap: ContextBootstrap,
+    bootstrap: MemoryReadWiring,
     memory_id: Option<Uuid>,
     evidence_ids: Vec<Uuid>,
 ) -> Result<(Uuid, [u8; 32], serde_json::Value), ErrorCode> {
     use humaux_application::forget::{DeletionScopeKind, confirmation_digest};
     let (auth, _) = write_scope(
-        &pool,
         request.authorization().clone(),
         request.workspace_id(),
         &bootstrap,
@@ -784,10 +789,10 @@ pub(crate) async fn forget_prepare(
 pub(crate) async fn forget_accept(
     pool: Arc<RuntimeDbPool>,
     write: ConfirmedWrite,
-    bootstrap: ContextBootstrap,
+    bootstrap: MemoryReadWiring,
     request_id: Uuid,
 ) -> Result<(), ErrorCode> {
-    let (auth, _) = confirmed_write_scope(&pool, &write, &bootstrap).await?;
+    let (auth, _) = confirmed_write_scope(&write, &bootstrap).await?;
     humaux_application::forget::accept(
         &crate::bootstrap::deletion_store(&pool),
         &auth,
@@ -809,11 +814,11 @@ pub(crate) async fn forget_accept(
 pub(crate) async fn archive(
     pool: Arc<RuntimeDbPool>,
     write: ConfirmedWrite,
-    bootstrap: ContextBootstrap,
+    bootstrap: MemoryReadWiring,
     op: DestructiveOp,
     target: MemoryId,
 ) -> Result<ArchiveResult, ErrorCode> {
-    let (authorization, stream) = confirmed_write_scope(&pool, &write, &bootstrap).await?;
+    let (authorization, stream) = confirmed_write_scope(&write, &bootstrap).await?;
     memory_governance_repo::archive(
         &crate::bootstrap::lifecycle_store(&pool),
         &authorization,
@@ -842,7 +847,7 @@ pub(crate) async fn archive(
 pub(crate) async fn write_binding(
     pool: Arc<RuntimeDbPool>,
     write: ConfirmedWrite,
-    bootstrap: ContextBootstrap,
+    bootstrap: MemoryReadWiring,
     op: DestructiveOp,
     memory: MemoryId,
     task: Option<humaux_domain::ids::TaskId>,
@@ -851,7 +856,7 @@ pub(crate) async fn write_binding(
     // writes a task authorization alongside the binding.
     purpose: Option<humaux_domain::context::BindingPurpose>,
 ) -> Result<BindingWriteOutcome, ErrorCode> {
-    let (authorization, stream) = confirmed_write_scope(&pool, &write, &bootstrap).await?;
+    let (authorization, stream) = confirmed_write_scope(&write, &bootstrap).await?;
     // The PINNED / MANDATORY row is scoped to the narrowed, provisioned request workspace.
     let workspace = WorkspaceId(stream.scope_id);
     let purpose = purpose.map(domain_to_app_binding_purpose);
@@ -890,10 +895,9 @@ pub(crate) async fn write_binding(
 /// pair exists to compare against (ADR-0054 D-D) — one process serves every provisioned pair; an
 /// uninitialised one is `DEPENDENCY_UNAVAILABLE`, and an invisible object stays `NOT_FOUND`.
 async fn read_scope(
-    pool: &RuntimeDbPool,
     authorization: AuthorizationScope,
     requested_workspace: Option<WorkspaceId>,
-    bootstrap: &ContextBootstrap,
+    bootstrap: &MemoryReadWiring,
 ) -> Result<
     (
         AuthorizationScope,
@@ -911,7 +915,13 @@ async fn read_scope(
     // visible count is then `null`). §23.1②'s count is scoped to it, not to the ledger key's
     // process-configured version.
     let (family, stream, state) = bootstrap
-        .provisioned_request_stream(pool, &authorization, workspace, UnservedLedger::Skip)
+        .config
+        .provisioned_request_stream(
+            &bootstrap.projection,
+            &authorization,
+            workspace,
+            UnservedLedger::Skip,
+        )
         .await?;
     let serving_version = state.serving;
     let scope = Scope {
@@ -936,25 +946,22 @@ async fn read_scope(
 /// pair to compare against; the in-transaction recheck is the adapter's
 /// (`confirm_token_repo::set_write_authorization_local`).
 async fn write_scope(
-    pool: &RuntimeDbPool,
     authorization: AuthorizationScope,
     requested_workspace: Option<WorkspaceId>,
-    bootstrap: &ContextBootstrap,
+    bootstrap: &MemoryReadWiring,
 ) -> Result<(AuthorizationScope, StreamKey), ErrorCode> {
     let (authorization, _scope, _family, stream, _serving) =
-        read_scope(pool, authorization, requested_workspace, bootstrap).await?;
+        read_scope(authorization, requested_workspace, bootstrap).await?;
     Ok((authorization, stream))
 }
 
 /// [`write_scope`] for a confirmed second leg: the guard-routed workspace (requested, else the
 /// credential's binding) of the admitted request.
 async fn confirmed_write_scope(
-    pool: &RuntimeDbPool,
     write: &ConfirmedWrite,
-    bootstrap: &ContextBootstrap,
+    bootstrap: &MemoryReadWiring,
 ) -> Result<(AuthorizationScope, StreamKey), ErrorCode> {
     write_scope(
-        pool,
         write.request.authorization().clone(),
         write.request.workspace_id(),
         bootstrap,
@@ -1195,11 +1202,11 @@ pub(crate) async fn grep(
     pool: Arc<RuntimeDbPool>,
     authorization: AuthorizationScope,
     requested_workspace: Option<WorkspaceId>,
-    bootstrap: ContextBootstrap,
+    bootstrap: MemoryReadWiring,
     params: GrepParams<'_>,
 ) -> Result<serde_json::Value, ErrorCode> {
     let (authorization, _scope, _family, _stream, _serving) =
-        read_scope(&pool, authorization, requested_workspace, &bootstrap).await?;
+        read_scope(authorization, requested_workspace, &bootstrap).await?;
     let workspace = requested_workspace.ok_or(ErrorCode::DependencyUnavailable)?;
     let tenant = authorization.tenant_id().0;
     let fingerprint = grep_fingerprint(&params, workspace);
