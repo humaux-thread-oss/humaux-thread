@@ -27,7 +27,7 @@ pub const fn estimate_from_set_bytes(set_repo_bytes: i64) -> i64 {
 
 /// Appends one receipt (`backup_type` is always `full` in card 37, D-V); returns its id. A VERIFIED claim the table
 /// refuses comes back as the database error (23514 / 23503), never as a quietly FAILED row.
-pub async fn insert_backup_receipt(
+pub(crate) async fn insert_backup_receipt(
     pool: &MaintenanceDbPool,
     receipt: &BackupReceipt,
 ) -> Result<Uuid, sqlx::Error> {
@@ -61,9 +61,9 @@ pub async fn insert_backup_receipt(
     .await
 }
 
-/// ADR-0064 D-J step 2: records `manifest_sha256` as `label`'s identity after its first clean verification; a later
+/// ADR-0064 D-J step 4: records `manifest_sha256` as `label`'s identity after its first clean verification; a later
 /// call for the same label writes nothing (the first verification stays the identity).
-pub async fn bind_backup_set(
+pub(crate) async fn bind_backup_set(
     pool: &MaintenanceDbPool,
     label: &str,
     manifest_sha256: &[u8],

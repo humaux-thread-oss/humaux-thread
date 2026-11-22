@@ -1,7 +1,7 @@
 //! `maintenance::backup` — the one-shot arms `backup check | run | verify | status` (ADR-0064 D-J as amended by
 //!   section 10 and 10.11 A, C, E, G; ruling E17: one local posix repository, class `local_only`). Every pgBackRest
 //!   command runs inside the production `pg` container through `docker compose -f <file> -p <project> exec -T --user
-//!   postgres pg …`; every receipt goes to `ops.backup_receipts` through `adapters::maintenance_repo`. No arm touches a
+//!   postgres pg …`; every receipt goes to `ops.backup_receipts` through the backup evidence port. No arm touches a
 //!   metric: the gauges are the daemon's, read from these receipts (D-K, card 37 S6).
 //! Depends-on: crates=[humaux-adapters, humaux-application, serde_json, time]; services=[PostgreSQL(role_maintenance), subprocess(docker)];
 //!   env=[HUMAUX_MAINTENANCE_BACKUP_COMPOSE_FILE, HUMAUX_MAINTENANCE_BACKUP_MIN_FREE_BYTES,
@@ -26,10 +26,12 @@
 //! only on exit 0 AND `status: ok` AND `backup: <label>, status: valid`; `info --output=json` carries the set size
 //! as `backup[].info.repository.size` and the cipher as `repo[].cipher` (SP-11).
 
-use std::process::Command;
+use std::{fmt::Display, process::Command};
 
 use humaux_adapters::maintenance_repo as repo;
-use humaux_application::knowledge_backup::{self, BackupReceipt, BackupStatusFacts};
+use humaux_application::knowledge_backup::{
+    self, BackupEvidencePort, BackupReceipt, BackupStatusFacts,
+};
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 
@@ -264,7 +266,7 @@ struct Verified {
 /// first clean verification binds the label's identity.
 async fn verify_set(
     pg: &Pg,
-    pool: &humaux_adapters::postgres::MaintenanceDbPool,
+    evidence: &impl BackupEvidencePort<Error: Display>,
     label: &str,
 ) -> Result<Verified> {
     let mut v = Verified::default();
@@ -281,7 +283,8 @@ async fn verify_set(
         return Ok(v);
     };
     v.manifest = Some(manifest.clone());
-    let first = repo::first_verified_manifest(pool, label)
+    let first = evidence
+        .first_verified_manifest(label)
         .await
         .map_err(|e| Failure::Infra(format!("backup set identity: {e}")))?;
     if first.as_ref().is_some_and(|f| *f != manifest) {
@@ -298,7 +301,8 @@ async fn verify_set(
     v.verify_exit = Some(ran.code);
     v.failure = verify_failure(ran.code, &ran.stdout, label);
     if v.failure.is_none() {
-        repo::bind_backup_set(pool, label, &manifest)
+        evidence
+            .bind_backup_set(label, &manifest)
             .await
             .map_err(|e| Failure::Infra(format!("backup set identity: {e}")))?;
         v.verified = Some(manifest);
@@ -316,10 +320,10 @@ fn class_fields(arm: &str) -> serde_json::Map<String, Value> {
 }
 
 async fn record(
-    pool: &humaux_adapters::postgres::MaintenanceDbPool,
+    evidence: &impl BackupEvidencePort<Error: Display>,
     receipt: &BackupReceipt,
 ) -> Result<String> {
-    knowledge_backup::record_receipt(pool, receipt)
+    knowledge_backup::record_receipt(evidence, receipt)
         .await
         .map(|id| id.to_string())
         .map_err(|e| Failure::Infra(format!("backup receipts: {e}")))

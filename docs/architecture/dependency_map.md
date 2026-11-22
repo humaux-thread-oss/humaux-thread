@@ -14192,6 +14192,7 @@ executed by:
 - `maintenance::roles`
 - `maintenance::serve`
 - `maintenance::switch_visible`
+- `maintenance::tests::backup`
 - `maintenance::tests::billing_legacy_migration`
 - `maintenance::tests::i4_scan`
 - `maintenance::tests::measure`
@@ -18560,6 +18561,7 @@ modules naming it:
 - `maintenance::roles`
 - `maintenance::serve`
 - `maintenance::switch_visible`
+- `maintenance::tests::backup`
 - `tests`
 
 ### humaux-maintenance → `humaux-adapters` (normal)
@@ -18578,6 +18580,7 @@ modules naming it:
 - `maintenance::roles`
 - `maintenance::serve`
 - `maintenance::switch_visible`
+- `maintenance::tests::backup`
 - `maintenance::tests::billing_legacy_migration`
 - `maintenance::tests::drill`
 - `maintenance::tests::measure`
@@ -18636,6 +18639,7 @@ modules naming it:
 - `maintenance::resident`
 - `maintenance::serve`
 - `maintenance::switch_visible`
+- `maintenance::tests::backup`
 - `maintenance::tests::billing_legacy_migration`
 - `maintenance::tests::measure`
 - `maintenance::tests::partitions`
@@ -18729,6 +18733,7 @@ modules naming it:
 - `maintenance::health_serve`
 - `maintenance::main`
 - `maintenance::retention`
+- `maintenance::tests::backup`
 - `maintenance::tests::serve`
 - `tests`
 
