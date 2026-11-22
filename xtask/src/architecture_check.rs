@@ -2467,6 +2467,7 @@ struct CallInventory {
     source_files: BTreeSet<String>,
     direction_modules: BTreeMap<CallPath, (String, String)>,
     direction_names: BTreeSet<CallPath>,
+    direction_macro_modules: BTreeSet<CallPath>,
     direction_refs: Vec<CallSite>,
     direction_manifests: Vec<DirectionManifest>,
     direction_external: BTreeSet<String>,
@@ -2652,6 +2653,13 @@ impl CallInventory {
                         .chain([name.unraw().to_string()])
                         .collect(),
                 );
+            }
+            if options.scan_directions
+                && let syn::Item::Macro(node) = item
+                && node.ident.is_none()
+                && options.cfg.active(&node.attrs)
+            {
+                self.direction_macro_modules.insert(scope.to_vec());
             }
             if options.scan_calls || options.scan_directions {
                 scan.visit_item(item);
@@ -2841,9 +2849,7 @@ impl CallVisitor<'_, '_> {
         let path = hex_absolute(&path, &self.visitor.scope, self.options.aliases);
         CallSite {
             scope: self.visitor.scope.clone(),
-            absolute: absolute
-                || path != raw
-                || matches!(raw[0].as_str(), "crate" | "self" | "super"),
+            absolute: absolute || matches!(raw[0].as_str(), "crate" | "self" | "super"),
             path,
             source: self.source.to_owned(),
             item: self.visitor.scope[1..]
@@ -2882,13 +2888,12 @@ impl CallVisitor<'_, '_> {
         if !absolute && raw.len() == 1 && self.shadowed.contains(head) {
             return;
         }
-        let mut site = self.site(
+        let site = self.site(
             &raw,
             absolute,
             expr.path.segments[0].ident.span().start().line,
             escape,
         );
-        site.absolute = absolute || matches!(head.as_str(), "crate" | "self" | "super");
         if site.path.last().is_some_and(|name| call_lowercase(name)) {
             self.sites.push(site);
         }
@@ -2913,6 +2918,12 @@ impl<'ast> syn::visit::Visit<'ast> for CallVisitor<'_, '_> {
     }
 
     fn visit_visibility(&mut self, _: &'ast syn::Visibility) {}
+
+    fn visit_item_macro(&mut self, node: &'ast syn::ItemMacro) {
+        if node.ident.is_none() {
+            syn::visit::visit_item_macro(self, node);
+        }
+    }
 
     fn visit_item_use(&mut self, node: &'ast syn::ItemUse) {
         if !self.options.scan_directions {
@@ -3276,7 +3287,7 @@ fn call_inventory(root: &Path, directions: bool) -> Result<CallInventory, String
         })
         .collect();
     if directions {
-        graph.direction_external = ["std", "core", "alloc"]
+        graph.direction_external = ["std", "core", "alloc", "proc_macro"]
             .into_iter()
             .map(str::to_owned)
             .chain(packages.iter().flat_map(|package| {
@@ -3569,7 +3580,7 @@ fn direction_relation(
     path: &[String],
     manifest: bool,
 ) -> Option<&'static str> {
-    let allowed = from == to
+    let allowed = from != "unknown" && from == to
         || match from {
             "domain" | "contracts" | "macro" | "infra-network" => false,
             "application" => matches!(
@@ -3620,6 +3631,13 @@ fn direction_relation(
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DirectionFallback {
+    Relative,
+    Qualified,
+    Glob,
+}
+
 impl CallInventory {
     fn direction_owner(&self, path: &[String]) -> Option<usize> {
         (1..=path.len())
@@ -3631,7 +3649,7 @@ impl CallInventory {
         &self,
         path: CallPath,
         visiting: &mut BTreeSet<CallPath>,
-        module_fallback: bool,
+        fallback: Option<DirectionFallback>,
     ) -> BTreeSet<Vec<CallPath>> {
         let exact = self.direction_modules.contains_key(&path)
             || (1..=path.len()).any(|length| self.direction_names.contains(&path[..length]))
@@ -3643,11 +3661,43 @@ impl CallInventory {
             return BTreeSet::new();
         }
         let mut resolved = BTreeSet::new();
-        let links = self.links(&path);
-        if module_fallback
-            && links.is_empty()
-            && self.direction_owner(&path).is_some_and(|len| {
-                len > 1
+        let owner = self.direction_owner(&path);
+        let expansions = self.links(&path).into_iter().flat_map(|(length, aliases)| {
+            let suffix = &path[length..];
+            let named = self.bindings.contains_key(&path[..length]);
+            let kind = if named {
+                DirectionFallback::Qualified
+            } else {
+                DirectionFallback::Glob
+            };
+            aliases
+                .iter()
+                .filter(move |alias| {
+                    (named || Some(length) == owner) && alias.len() + suffix.len() <= 32
+                })
+                .map(move |alias| (alias.iter().chain(suffix).cloned().collect(), kind))
+        });
+        for (next, kind) in expansions {
+            for mut trace in self.direction_trace(next, visiting, fallback.map(|_| kind)) {
+                if owner.is_some() {
+                    trace.insert(0, path.clone());
+                }
+                resolved.insert(trace);
+            }
+        }
+        visiting.remove(&path);
+        if resolved.is_empty()
+            && owner.is_some_and(|len| {
+                let anchored = match fallback {
+                    Some(DirectionFallback::Qualified) => {
+                        len > 1 || self.direction_macro_modules.contains(&path[..len])
+                    }
+                    Some(DirectionFallback::Glob) => {
+                        self.direction_macro_modules.contains(&path[..len])
+                    }
+                    _ => false,
+                };
+                anchored
                     && !path[len..].iter().any(|name| {
                         self.direction_modules
                             .contains_key(std::slice::from_ref(name))
@@ -3655,37 +3705,45 @@ impl CallInventory {
                     })
             })
         {
-            visiting.remove(&path);
-            return BTreeSet::from([vec![path]]);
+            resolved.insert(vec![path]);
         }
-        let expansions = links.into_iter().flat_map(|(length, aliases)| {
-            let suffix = &path[length..];
-            aliases
-                .iter()
-                .filter(|alias| alias.len() + suffix.len() <= 32)
-                .map(move |alias| alias.iter().chain(suffix).cloned().collect())
-        });
-        for next in expansions {
-            for mut trace in self.direction_trace(next, visiting, module_fallback) {
-                if self.direction_owner(&path).is_some() {
-                    trace.insert(0, path.clone());
-                }
-                resolved.insert(trace);
-            }
-        }
-        visiting.remove(&path);
         resolved
     }
 
-    fn direction_targets(&self, site: &CallSite) -> BTreeSet<Vec<CallPath>> {
+    fn direction_targets(&self, site: &CallSite, fallback: bool) -> BTreeSet<Vec<CallPath>> {
         if !site.absolute {
             let relative = site.scope.iter().chain(&site.path).cloned().collect();
-            let found = self.direction_trace(relative, &mut BTreeSet::new(), false);
+            let found = self.direction_trace(
+                relative,
+                &mut BTreeSet::new(),
+                fallback.then_some(DirectionFallback::Relative),
+            );
             if !found.is_empty() {
                 return found;
             }
         }
-        self.direction_trace(site.path.clone(), &mut BTreeSet::new(), false)
+        self.direction_trace(
+            site.path.clone(),
+            &mut BTreeSet::new(),
+            fallback.then_some(DirectionFallback::Qualified),
+        )
+    }
+
+    fn direction_workspace_candidate(&self, site: &CallSite) -> bool {
+        if site.path[0].starts_with("humaux_") || site.path[0] == site.scope[0] {
+            return true;
+        }
+        if site.absolute {
+            return false;
+        }
+        let relative: CallPath = site.scope.iter().chain(&site.path).cloned().collect();
+        self.links(&relative).into_iter().any(|(len, aliases)| {
+            self.bindings.contains_key(&relative[..len])
+                && aliases.iter().any(|path| {
+                    path.first()
+                        .is_some_and(|head| head.starts_with("humaux_") || head == &site.scope[0])
+                })
+        })
     }
 }
 
@@ -3782,10 +3840,8 @@ fn direction_reference_report(graph: &CallInventory, roles: &toml::Value) -> [us
     let mut candidates = BTreeSet::new();
     for site in &graph.direction_refs {
         let from = direction_file_role(roles, &site.source).unwrap_or("unknown");
-        let mut traces = graph.direction_targets(site);
-        if (site.path[0].starts_with("humaux_") || site.path[0] == site.scope[0])
-            && traces.is_empty()
-        {
+        let mut traces = graph.direction_targets(site, false);
+        if traces.is_empty() {
             let position = (
                 &site.source,
                 site.line,
@@ -3793,10 +3849,10 @@ fn direction_reference_report(graph: &CallInventory, roles: &toml::Value) -> [us
                 &site.target,
                 site.path.join("::"),
             );
-            traces = graph.direction_trace(site.path.clone(), &mut BTreeSet::new(), true);
+            traces = graph.direction_targets(site, true);
             if !traces.is_empty() {
                 module_only.insert(position);
-            } else {
+            } else if graph.direction_workspace_candidate(site) {
                 unresolved_sites.insert(position);
             }
         }
@@ -17977,8 +18033,11 @@ const U: &str = "https://real.example.com"; // "https://tail.example.com"
             .filter(|site| {
                 site.item == "handler" && site.path.last().is_some_and(|p| p == "Renamed")
             })
-            .map(|site| graph.direction_targets(site))
+            .map(|site| graph.direction_targets(site, false))
             .collect();
+        assert!(!graph.direction_refs.iter().any(|site| {
+            site.item == "handler" && site.path.last().is_some_and(|p| p == "Concrete")
+        }));
         let chain = vec![
             vec!["fixture".into(), "facade".into(), "Renamed".into()],
             vec!["fixture".into(), "outbound".into(), "Concrete".into()],
@@ -17995,6 +18054,61 @@ const U: &str = "https://real.example.com"; // "https://tail.example.com"
             direction_relation("inbound", "outbound", &[], false),
             Some("inbound-outbound")
         );
+        assert_eq!(
+            direction_relation("unknown", "unknown", &[], false),
+            Some("layer-direction")
+        );
+    }
+
+    #[test]
+    fn direction_inventory_keeps_macro_item_through_facade_and_scoped_alias() {
+        let graph = direction_inventory_fixture(
+            r#"
+            macro_rules! emit { () => { pub struct Generated; }; }
+            mod outbound { emit!(); pub struct Declared; }
+            mod facade { pub use crate::outbound::*; }
+            use crate::facade::*;
+            use crate::facade as facade_alias;
+            fn handler() {
+                use facade_alias::Declared as Bound;
+                let _: Generated;
+                let _: Bound;
+            }
+        "#,
+        );
+        let roles = toml::toml! {
+            [direction_file]
+            "bins/fixture/src/main.rs" = "inbound"
+        };
+        let [_, _, _, module_only] = direction_reference_report(&graph, &toml::Value::Table(roles));
+        assert_eq!(module_only, 1);
+        let generated = graph
+            .direction_refs
+            .iter()
+            .find(|site| site.item == "handler" && site.path == ["Generated"])
+            .unwrap();
+        assert!(graph.direction_targets(generated, false).is_empty());
+        assert!(
+            graph
+                .direction_targets(generated, true)
+                .iter()
+                .any(|trace| {
+                    trace
+                        .last()
+                        .is_some_and(|p| p == &["fixture", "outbound", "Generated"])
+                })
+        );
+        let bound = graph
+            .direction_refs
+            .iter()
+            .filter(|site| site.item == "handler" && site.path == ["facade_alias", "Declared"])
+            .max_by_key(|site| site.line)
+            .unwrap();
+        assert!(graph.direction_targets(bound, false).iter().any(|trace| {
+            trace
+                .last()
+                .is_some_and(|p| p == &["fixture", "outbound", "Declared"])
+        }));
     }
 
     fn direction_inventory_fixture_paths(source: &str) -> Vec<String> {
