@@ -15311,7 +15311,6 @@ modules naming it:
 - `adapters::retrieval_query_reservation`
 - `adapters::scheduler`
 - `adapters::structured_reasoning`
-- `adapters::subject_repo`
 - `adapters::tests::a2_point_identity`
 - `adapters::tests::applicability`
 - `adapters::tests::auth_scope_rls`
