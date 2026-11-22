@@ -1,17 +1,14 @@
 //! `gateway::continuity` — Native `continuity.get` and `continuity.publish` application handlers.
-//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, serde_json]; services=[]; env=[]; modules=[adapters::postgres, application::continuity, domain::context, domain::continuity, domain::error, domain::identity, domain::ids]
+//! Depends-on: crates=[humaux-application, humaux-domain, serde_json]; services=[]; env=[]; modules=[application::continuity, domain::context, domain::continuity, domain::error, domain::identity, domain::ids]
 //! Called-by: [gateway::mcp_application, tests]
 //! Invariants: [an unknown or unpublished continuity project yields the application-layer NotFound error, never a
 //!   partial facet list; a publish hands the adapter's own in-transaction slot read to the compare-and-set and never
 //!   a caller version (ADR-0094 D-C)]
 //! Spec: Baseline §25.3.1; ADR-0094
 
-use std::sync::Arc;
-
-use humaux_adapters::postgres::RuntimeDbPool;
 use humaux_application::continuity::{
     ContinuityEvidenceSource, ContinuityMemorySource, ContinuityReadPort, ContinuityResult,
-    PublishContinuityFacet, PublishFacetOutcome, read_project_continuity,
+    FacetPublicationPort, PublishContinuityFacet, PublishFacetOutcome, read_project_continuity,
 };
 use humaux_domain::{
     context::ContextBudget,
@@ -76,13 +73,13 @@ pub async fn get<T>(
 }
 
 pub async fn publish(
-    pool: Arc<RuntimeDbPool>,
+    publication: impl FacetPublicationPort<Authorization = AuthorizationScope>,
     authorization: AuthorizationScope,
     command: PublishFacetCommand,
 ) -> Result<PublishOutcome, ErrorCode> {
     let repository_command = repository_command(&command);
     let outcome = humaux_application::continuity::publish_facet(
-        pool.as_ref(),
+        &publication,
         &authorization,
         &repository_command,
     )
