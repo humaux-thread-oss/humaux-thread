@@ -122,12 +122,12 @@ fn application(handle: &Handle) -> GatewayMcpApplication {
     GatewayMcpApplication::new(
         CanonicalCatalog::load().expect("closed canonical MCP catalog"),
         guard(Arc::clone(&runtime)),
-        runtime,
+        Arc::clone(&runtime),
         policy,
         RememberEventKind::UserMessage,
         bootstrap,
     )
-    .with_task_lease_ttl(Duration::from_secs(300))
+    .with_task_coordination(runtime, Duration::from_secs(300))
     .expect("positive task lease TTL")
 }
 
