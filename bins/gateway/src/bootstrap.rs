@@ -2686,35 +2686,14 @@ pub async fn provision_oauth_clients(
     pool.provision_static_clients(&registrations).await
 }
 
-/// Persist one newly issued public client ID before returning it on the wire.
-pub(crate) async fn register_dynamic_oauth_client(
-    pool: &RuntimeDbPool,
-    client_id: &str,
-    redirect_uris: &[String],
-    document: &Value,
-    source_tags: &[Vec<u8>],
-    budget: humaux_application::oauth::RegistrationBudget,
-) -> Result<(), humaux_domain::error::ErrorCode> {
-    use humaux_domain::error::ErrorCode;
-
-    if humaux_adapters::oauth_repo::register_dcr(
-        pool,
-        client_id,
-        redirect_uris,
-        document,
-        source_tags,
-        budget,
-    )
-    .await?
-    {
-        Ok(())
-    } else {
-        Err(ErrorCode::RateLimited)
-    }
-}
-
 pub fn oauth_chooser(pool: Arc<RuntimeDbPool>) -> humaux_application::oauth_exchange::OAuthChooser {
     humaux_application::oauth_exchange::OAuthChooser::new(pool.clone(), pool.clone(), pool)
+}
+
+pub(crate) fn oauth_dynamic_registry(
+    pool: Arc<RuntimeDbPool>,
+) -> Arc<dyn humaux_application::oauth_exchange::DynamicClientRegistry> {
+    Arc::new(humaux_adapters::oauth_repo::PostgresDynamicClientRegistry::new(pool))
 }
 
 /// §83: wire the gateway guard to the request-persistence implementations.

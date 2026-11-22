@@ -30,7 +30,10 @@ use humaux_application::{
         ConsentTarget, OAuthPolicy, OAuthReason, RefreshRequest, RegistrationBudget,
         SUPPORTED_SCOPES, ValidatedAuthorize,
     },
-    oauth_exchange::{self, ClientKind, ExchangeStore, OAuthChooser},
+    oauth_exchange::{
+        self, ClientKind, DynamicClientRegistration, DynamicClientRegistry, ExchangeStore,
+        OAuthChooser,
+    },
     session::{SessionPolicy, SessionSecret, VerifiedSession, csrf_token},
     signed_token::{TokenKeys, TokenLabel},
 };
@@ -130,6 +133,7 @@ struct HttpState {
     guard: Arc<GatewayGuard>,
     pool: Arc<RuntimeDbPool>,
     chooser: OAuthChooser,
+    client_registry: Arc<dyn DynamicClientRegistry>,
     config: OAuthHttpConfig,
     login: Arc<dyn PasswordlessLoginPort>,
     scopes: [String; SUPPORTED_SCOPES.len()],
@@ -147,6 +151,7 @@ pub fn router(
     };
     let state = Arc::new(HttpState {
         chooser: crate::bootstrap::oauth_chooser(Arc::clone(&pool)),
+        client_registry: crate::bootstrap::oauth_dynamic_registry(Arc::clone(&pool)),
         pool,
         guard,
         config,
@@ -356,15 +361,16 @@ async fn register(
     }
     let mut document = serde_json::json!(metadata);
     let client_id = uuid::Uuid::new_v4().to_string();
-    match crate::bootstrap::register_dynamic_oauth_client(
-        &state.pool,
-        &client_id,
-        &metadata.redirect_uris,
-        &document,
-        &source.0,
-        state.config.registration.budget,
-    )
-    .await
+    match state
+        .client_registry
+        .register_dynamic_client(DynamicClientRegistration {
+            client_id: &client_id,
+            redirect_uris: &metadata.redirect_uris,
+            metadata: &document,
+            source_tags: &source.0,
+            budget: state.config.registration.budget,
+        })
+        .await
     {
         Ok(()) => {
             document["client_id"] = serde_json::Value::String(client_id);

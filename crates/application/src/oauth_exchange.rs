@@ -8,7 +8,8 @@ use crate::cimd::CimdClient;
 use crate::oauth::{
     self, AccessTerms, AllowedSubset, CodeExchangeRequest, CodeTerms, ConsentTarget,
     ConsumedCodeView, GrantView, OAuthPolicy, OAuthReason, OAuthRefusal, RefreshDecision,
-    RefreshRequest, RevokeCause, RotationFact, ValidatedAuthorize, ValidatedClientId,
+    RefreshRequest, RegistrationBudget, RevokeCause, RotationFact, ValidatedAuthorize,
+    ValidatedClientId,
 };
 use crate::session::{SessionPolicy, VerifiedSession};
 use humaux_domain::{
@@ -352,6 +353,22 @@ pub trait StaticClientRegistry: Sync {
     async fn provision_static_clients(
         &self,
         clients: &[StaticClientRegistration<'_>],
+    ) -> Result<(), ErrorCode>;
+}
+
+pub struct DynamicClientRegistration<'a> {
+    pub client_id: &'a str,
+    pub redirect_uris: &'a [String],
+    pub metadata: &'a serde_json::Value,
+    pub source_tags: &'a [Vec<u8>],
+    pub budget: RegistrationBudget,
+}
+
+#[async_trait::async_trait]
+pub trait DynamicClientRegistry: Send + Sync {
+    async fn register_dynamic_client(
+        &self,
+        registration: DynamicClientRegistration<'_>,
     ) -> Result<(), ErrorCode>;
 }
 
