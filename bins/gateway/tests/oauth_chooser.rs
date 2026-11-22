@@ -4,11 +4,11 @@
 //! Invariants: [every test owns a migrated disposable database; decisions and issuance run through the gateway-role pool]
 //! Spec: ADR-0137; Baseline §33; §73.6; §79.2
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use humaux_adapters::{
     oauth_repo::{self, ClientKind, GrantIssue, McpChooserChange, SecretHash},
-    postgres::RuntimeDbPool,
+    postgres::{RuntimeDbPool, load_pool_settings},
     session_repo,
 };
 use humaux_application::{
@@ -30,7 +30,7 @@ use humaux_domain::{
     identity::{AuthorizationScope, BoundedSet, McpPolicyEffect, PrincipalId},
     ids::{TenantId, UserId, WorkspaceId},
 };
-use humaux_gateway::bootstrap::{issue_oauth_chooser_code, oauth_chooser_candidates};
+use humaux_gateway::bootstrap::{issue_oauth_chooser_code, oauth_chooser};
 use humaux_testkit::{DbFixtureSkipReason, DbIntegrationFixture, run_db_fixture};
 use postgres::{Client, NoTls};
 use serde_json::json;
@@ -57,7 +57,7 @@ impl DbIntegrationFixture for Fixture {
 struct Harness {
     owner: Client,
     gateway_dsn: String,
-    pool: RuntimeDbPool,
+    pool: Arc<RuntimeDbPool>,
     rt: tokio::runtime::Runtime,
     tenants: [TenantId; 3],
     workspaces: [WorkspaceId; 3],
@@ -180,7 +180,7 @@ impl Harness {
         Self {
             owner,
             gateway_dsn,
-            pool,
+            pool: Arc::new(pool),
             rt,
             tenants,
             workspaces,
@@ -198,12 +198,18 @@ impl Harness {
     }
 
     fn candidates(&self) -> Result<Vec<ConsentTarget>, ErrorCode> {
+        self.candidates_with_pool(self.pool.clone())
+    }
+
+    fn candidates_with_pool(
+        &self,
+        pool: Arc<RuntimeDbPool>,
+    ) -> Result<Vec<ConsentTarget>, ErrorCode> {
         self.rt
-            .block_on(oauth_chooser_candidates(
-                &self.pool,
+            .block_on(oauth_chooser(pool).candidates(
                 self.session,
                 &self.session_policy,
-                &self.validated,
+                self.validated.validated_client_id(),
             ))
             .map(|targets| targets.iter().copied().collect())
     }
@@ -421,7 +427,7 @@ fn chooser_binds_exact_candidate_to_code_exchange_and_grant() {
 
             let grant = h.rt.block_on(async {
                 let exchanged = exchange_code(
-                    &h.pool,
+                    h.pool.as_ref(),
                     &policy(&h.resources, &h.scopes),
                     CodeExchangeRequest {
                         grant_type: Some("authorization_code"),
@@ -457,6 +463,35 @@ fn chooser_binds_exact_candidate_to_code_exchange_and_grant() {
                     .unwrap()
                     .get::<_, bool>(0)
             );
+        },
+    );
+}
+
+#[test]
+fn chooser_releases_identity_transaction_before_batched_entitlement() {
+    run_db_fixture::<Fixture, _>(
+        "chooser_releases_identity_transaction_before_batched_entitlement",
+        |db| {
+            let mut h = Harness::new(db);
+            let mut settings = load_pool_settings(Some("1")).unwrap();
+            settings.acquire_timeout = Duration::from_secs(1);
+            // dep: PostgreSQL(role_gateway) — entitlement cannot acquire this connection until identity releases it.
+            let pool = Arc::new(
+                h.rt.block_on(RuntimeDbPool::connect_with(&h.gateway_dsn, &settings))
+                    .unwrap(),
+            );
+            assert_eq!(
+                h.candidates_with_pool(pool.clone()).unwrap(),
+                [(h.tenants[0], None), h.workspace(), (h.tenants[1], None)],
+            );
+            for tenant in &h.tenants[..2] {
+                // dep: PostgreSQL(owner) — remove the two enabled entitlements in the isolated fixture.
+                h.owner.execute(
+                    "UPDATE control.entitlement_snapshots SET effective='{}' WHERE tenant_id=$1",
+                    &[&tenant.0],
+                ).unwrap();
+            }
+            assert_eq!(h.candidates_with_pool(pool), Err(ErrorCode::Forbidden));
         },
     );
 }

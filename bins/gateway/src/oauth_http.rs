@@ -30,7 +30,7 @@ use humaux_application::{
         ConsentTarget, OAuthPolicy, OAuthReason, RefreshRequest, RegistrationBudget,
         SUPPORTED_SCOPES, ValidatedAuthorize,
     },
-    oauth_exchange::{self, ClientKind, ExchangeStore},
+    oauth_exchange::{self, ClientKind, ExchangeStore, OAuthChooser},
     session::{SessionPolicy, SessionSecret, VerifiedSession, csrf_token},
     signed_token::{TokenKeys, TokenLabel},
 };
@@ -129,6 +129,7 @@ impl RegistrationPolicy {
 struct HttpState {
     guard: Arc<GatewayGuard>,
     pool: Arc<RuntimeDbPool>,
+    chooser: OAuthChooser,
     config: OAuthHttpConfig,
     login: Arc<dyn PasswordlessLoginPort>,
     scopes: [String; SUPPORTED_SCOPES.len()],
@@ -145,6 +146,7 @@ pub fn router(
         return Router::new();
     };
     let state = Arc::new(HttpState {
+        chooser: crate::bootstrap::oauth_chooser(Arc::clone(&pool)),
         pool,
         guard,
         config,
@@ -564,13 +566,14 @@ async fn authorize(
         Ok(None) => return request_login(&state, &query),
         Err(code) => return server_failure(code),
     };
-    let targets = match crate::bootstrap::oauth_chooser_candidates(
-        state.pool.as_ref(),
-        session,
-        &state.config.session_policy,
-        &validated.request,
-    )
-    .await
+    let targets = match state
+        .chooser
+        .candidates(
+            session,
+            &state.config.session_policy,
+            validated.request.validated_client_id(),
+        )
+        .await
     {
         Ok(targets) => targets,
         Err(code) => return consent_failure(code),

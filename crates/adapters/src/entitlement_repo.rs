@@ -1,11 +1,11 @@
 //! `adapters::entitlement_repo` — the persisted entitlement projector: reads a tenant's grants through the owner door,
 //!   runs `application::entitlement::project`, and stores the snapshot through the owner door. Also supplies
 //!   the read-only commercial MCP entitlement decision for a batch of authorized tenant scopes.
-//! Depends-on: crates=[humaux-application, humaux-domain, serde_json, sqlx, uuid];
+//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, serde_json, sqlx, uuid];
 //!   services=[PostgreSQL(role_maintenance) r=[control.entitlement_snapshots]
 //!   x=[control.entitlement_grants_for_projection, control.write_entitlement_snapshot], PostgreSQL(role_gateway)]; env=[];
-//!   modules=[adapters::postgres, adapters::request_guard_repo, application::entitlement, application::read_quota, domain::error, domain::identity, domain::ids, domain::plan]
-//! Called-by: [adapters::billing_processor_repo, adapters::provisioning, gateway::bootstrap, tests]
+//!   modules=[adapters::postgres, adapters::request_guard_repo, application::entitlement, application::oauth_exchange, application::read_quota, domain::error, domain::identity, domain::ids, domain::plan]
+//! Called-by: [adapters::billing_processor_repo, adapters::provisioning, tests]
 //! Invariants: [the only writer of control.entitlement_snapshots besides control.renew_quota_period (§76): no table
 //!   INSERT or UPDATE here, the write is the owner door; the raw grants are read only through
 //!   control.entitlement_grants_for_projection, never from the table; a recompute takes the quota issuer's per-tenant
@@ -23,6 +23,7 @@ use std::{collections::HashMap, time::SystemTime};
 use humaux_application::entitlement::{
     EntitlementGrant, GrantSource, carry_period_boundaries, project,
 };
+use humaux_application::oauth_exchange::ChooserEntitlementStore;
 use humaux_application::read_quota::{McpEntitlement, QuotaPolicyFacts, projected_bmo_policy};
 use humaux_domain::error::ErrorCode;
 use humaux_domain::identity::{AuthorizationScope, BoundedSet};
@@ -100,6 +101,25 @@ pub async fn mcp_entitlement_for_tenants(
     }
     txn.commit().await.map_err(request_guard_repo::db_error)?;
     Ok(decisions)
+}
+
+#[async_trait::async_trait]
+impl ChooserEntitlementStore for RuntimeDbPool {
+    async fn entitled_tenants(
+        &self,
+        scopes: &[AuthorizationScope],
+    ) -> Result<BoundedSet<TenantId>, ErrorCode> {
+        let decisions = mcp_entitlement_for_tenants(self, scopes).await?;
+        let mut entitled = Vec::new();
+        for scope in scopes {
+            let tenant = scope.tenant_id();
+            match decisions.get(&tenant).ok_or(ErrorCode::Internal)? {
+                McpEntitlement::Enabled => entitled.push(tenant),
+                McpEntitlement::EntitlementRequired => {}
+            }
+        }
+        BoundedSet::new(entitled)
+    }
 }
 
 /// What one recompute did.

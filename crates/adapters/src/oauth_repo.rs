@@ -19,6 +19,9 @@ use std::time::Duration;
 
 use humaux_application::auth::OAuthGrantStore;
 use humaux_application::oauth::{AllowedSubset, ConsentTarget, ValidatedClientId};
+use humaux_application::oauth_exchange::{
+    ChooserIdentityStore, StaticClientRegistration, StaticClientRegistry,
+};
 use humaux_application::session::{SessionPolicy, VerifiedSession};
 use humaux_domain::error::ErrorCode;
 use humaux_domain::identity::{AuthorizationScope, BoundedSet, McpPolicyEffect, PrincipalId};
@@ -170,7 +173,7 @@ pub async fn register_dcr(
 
 impl OAuthTxn {
     /// Derive this console session's live identity targets and apply the chooser's settings.
-    pub async fn chooser_identity_candidates(
+    async fn chooser_identity_candidates(
         &mut self,
         session: VerifiedSession,
         session_policy: &SessionPolicy,
@@ -556,6 +559,48 @@ impl OAuthTxn {
             ("REJECTED", None, None, None) => Ok(RotateOutcome::Rejected),
             _ => Err(ErrorCode::Internal),
         }
+    }
+}
+
+#[async_trait::async_trait]
+impl StaticClientRegistry for RuntimeDbPool {
+    async fn provision_static_clients(
+        &self,
+        clients: &[StaticClientRegistration<'_>],
+    ) -> Result<(), ErrorCode> {
+        let mut txn = begin(self).await?;
+        for client in clients {
+            if !txn
+                .register_client(
+                    client.client_id,
+                    ClientKind::Static,
+                    client.redirect_uris,
+                    &client.metadata,
+                    None,
+                )
+                .await?
+            {
+                return Err(ErrorCode::Conflict);
+            }
+        }
+        txn.commit().await
+    }
+}
+
+#[async_trait::async_trait]
+impl ChooserIdentityStore for RuntimeDbPool {
+    async fn committed_identity_targets(
+        &self,
+        session: VerifiedSession,
+        policy: &SessionPolicy,
+        client: ValidatedClientId<'_>,
+    ) -> Result<AllowedSubset, ErrorCode> {
+        let mut txn = begin(self).await?;
+        let targets = txn
+            .chooser_identity_candidates(session, policy, client)
+            .await?;
+        txn.commit().await?;
+        Ok(targets)
     }
 }
 

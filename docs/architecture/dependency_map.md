@@ -538,6 +538,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `application::retrieve`
 
+#### `application::session`
+
 #### `application::signed_token`
 
 #### `application::supersede`
@@ -1983,13 +1985,6 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - env `CARGO_MANIFEST_DIR`
 - service `PostgreSQL(any)`
 
-#### `adapters::entitlement_repo`
-- reads `control.entitlement_snapshots`
-- executes `control.entitlement_grants_for_projection`
-- executes `control.write_entitlement_snapshot`
-- service `PostgreSQL(role_maintenance)`
-- service `PostgreSQL(role_gateway)`
-
 #### `adapters::evidence_repo`
 - writes `private.events`
 - writes `private.evidence_objects`
@@ -2345,8 +2340,6 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `application::distill`
 
 #### `application::distill_execution`
-
-#### `application::entitlement`
 
 #### `application::forget`
 
@@ -3431,6 +3424,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - env `HUMAUX_MIGRATOR_PG_DSN`
 
 #### `application::scheduler`
+
+#### `application::session`
 
 #### `application::signed_token`
 
@@ -6500,7 +6495,6 @@ executed by:
 - (no process): `adapters::tests::entitlement_projector`
 - process(cargo-xtask): `adapters::entitlement_repo`
 - process(cargo-xtask): `maintenance::rls_check`
-- process(humaux-gateway): `adapters::entitlement_repo`
 - process(humaux-maintenance): `adapters::entitlement_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
 
@@ -6515,7 +6509,6 @@ read by:
 - process(cargo-xtask): `adapters::entitlement_repo`
 - process(cargo-xtask): `adapters::request_guard_repo`
 - process(cargo-xtask): `xtask::e2e_onboard`
-- process(humaux-gateway): `adapters::entitlement_repo`
 - process(humaux-gateway): `adapters::request_guard_repo`
 - process(humaux-maintenance): `adapters::entitlement_repo`
 - process(humaux-maintenance): `adapters::request_guard_repo`
@@ -8394,7 +8387,6 @@ executed by:
 - (no process): `adapters::tests::entitlement_projector`
 - process(cargo-xtask): `adapters::entitlement_repo`
 - process(cargo-xtask): `maintenance::rls_check`
-- process(humaux-gateway): `adapters::entitlement_repo`
 - process(humaux-maintenance): `adapters::entitlement_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
 
@@ -15221,6 +15213,7 @@ modules naming it:
 - `adapters::email::sink`
 - `adapters::email::smtp`
 - `adapters::email::test_double`
+- `adapters::entitlement_repo`
 - `adapters::forget_repo`
 - `adapters::grep_repo`
 - `adapters::health`
@@ -21848,9 +21841,9 @@ default run:
 - `bins/admin/src/probe.rs:11` [table-undeclared] (file) — the table names here are probe names, refusal text and scan-scope labels; the
 - `bins/admin/tests/probes.rs:20` [table-undeclared] (file) — public.* names are the refusal objects the probes must name; no SQL reads them
 - `bins/consolidation-worker/Cargo.toml:82` [cargo-usedby] (line) — no code in this crate imports axum; referenced only in a
-- `bins/gateway/src/bootstrap.rs:4607` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
-- `bins/gateway/src/bootstrap.rs:4612` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
-- `bins/gateway/src/bootstrap.rs:4617` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
+- `bins/gateway/src/bootstrap.rs:4562` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
+- `bins/gateway/src/bootstrap.rs:4567` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
+- `bins/gateway/src/bootstrap.rs:4572` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
 - `bins/maintenance/src/deploy_check.rs:18` [env-undeclared] (file) — the HUMAUX_* names here are checked in values files, compose documents and container
 - `crates/adapters/src/email/test_double.rs:7` [table-undeclared] (file) — panic message text names ops.email_outbox for diagnostics only, no DB access here
 - `crates/adapters/tests/contribution_execution_repo.rs:38` [table-write] (line) — static source-text guard; no DB connection

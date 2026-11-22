@@ -1,20 +1,23 @@
 //! `application::oauth_exchange` — M02 token exchange use cases and transactional credential store port.
-//! Depends-on: crates=[async-trait, hex, humaux-domain, rand, serde_json, sha2, time, uuid]; services=[]; env=[]; modules=[application::oauth, domain::error, domain::ids]
-//! Called-by: [adapters::oauth_repo, application::api_key, application::auth, application::bearer, gateway::bootstrap, gateway::oauth_http, tests]
+//! Depends-on: crates=[async-trait, hex, humaux-domain, rand, serde_json, sha2, time, uuid]; services=[]; env=[]; modules=[application::oauth, application::session, domain::error, domain::identity, domain::ids]
+//! Called-by: [adapters::entitlement_repo, adapters::oauth_repo, application::api_key, application::auth, application::bearer, gateway::bootstrap, gateway::oauth_http, tests]
 //! Invariants: [precheck before consume; spent codes and revoking refusals commit; refresh checks the live policy and groups of its exact grant before committing]
 //! Spec: ADR-0130; ADR-0137; §73.5; §78.1; M02 D3/D4.
 
 use crate::oauth::{
-    self, AccessTerms, CodeExchangeRequest, CodeTerms, ConsumedCodeView, GrantView, OAuthPolicy,
-    OAuthReason, OAuthRefusal, RefreshDecision, RefreshRequest, RevokeCause, RotationFact,
+    self, AccessTerms, AllowedSubset, CodeExchangeRequest, CodeTerms, ConsumedCodeView, GrantView,
+    OAuthPolicy, OAuthReason, OAuthRefusal, RefreshDecision, RefreshRequest, RevokeCause,
+    RotationFact, ValidatedClientId,
 };
+use crate::session::{SessionPolicy, VerifiedSession};
 use humaux_domain::{
     error::ErrorCode,
+    identity::{AuthorizationScope, BoundedSet, PrincipalId},
     ids::{TenantId, UserId, WorkspaceId},
 };
 use rand::{TryRngCore as _, rngs::OsRng};
 use sha2::{Digest, Sha256};
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -329,6 +332,104 @@ pub trait ExchangeTransaction: Send {
 pub trait ExchangeStore: Sync {
     /// Open one exchange, with no connection or SQL transaction exposed to the use case.
     async fn begin_exchange(&self) -> Result<Box<dyn ExchangeTransaction>, ErrorCode>;
+}
+
+/// An operator-validated public client to provision before serving OAuth.
+pub struct StaticClientRegistration<'a> {
+    /// Exact configured client identifier.
+    pub client_id: &'a str,
+    /// Configured redirect URIs in operator order.
+    pub redirect_uris: &'a [String],
+    /// Validated public metadata to persist with the registry entry.
+    pub metadata: serde_json::Value,
+}
+
+/// Startup registry boundary for static clients.
+#[async_trait::async_trait]
+pub trait StaticClientRegistry: Sync {
+    /// Provision the entire batch atomically, or reject it without committing any client.
+    async fn provision_static_clients(
+        &self,
+        clients: &[StaticClientRegistration<'_>],
+    ) -> Result<(), ErrorCode>;
+}
+
+/// Live identity and chooser-policy boundary for the authorization page (ADR-0137).
+#[async_trait::async_trait]
+pub trait ChooserIdentityStore: Send + Sync {
+    /// Return the allowed identity targets only after their read transaction commits.
+    async fn committed_identity_targets(
+        &self,
+        session: VerifiedSession,
+        policy: &SessionPolicy,
+        client: ValidatedClientId<'_>,
+    ) -> Result<AllowedSubset, ErrorCode>;
+}
+
+/// Commercial admission for the verified identity's tenant scopes.
+#[async_trait::async_trait]
+pub trait ChooserEntitlementStore: Send + Sync {
+    /// Return the entitled subset after checking the entire batch in one snapshot.
+    async fn entitled_tenants(
+        &self,
+        scopes: &[AuthorizationScope],
+    ) -> Result<BoundedSet<TenantId>, ErrorCode>;
+}
+
+/// List the exact tenant and workspace targets that a signed-in user may select.
+pub struct OAuthChooser {
+    identity: Arc<dyn ChooserIdentityStore>,
+    entitlement: Arc<dyn ChooserEntitlementStore>,
+}
+
+impl OAuthChooser {
+    /// Assemble the two read ports that serve the authorization page.
+    pub fn new(
+        identity: Arc<dyn ChooserIdentityStore>,
+        entitlement: Arc<dyn ChooserEntitlementStore>,
+    ) -> Self {
+        Self {
+            identity,
+            entitlement,
+        }
+    }
+
+    /// Check commercial admission after the identity transaction has committed.
+    pub async fn candidates(
+        &self,
+        session: VerifiedSession,
+        policy: &SessionPolicy,
+        client: ValidatedClientId<'_>,
+    ) -> Result<AllowedSubset, ErrorCode> {
+        let identity = self
+            .identity
+            .committed_identity_targets(session, policy, client)
+            .await?;
+        let tenants = BoundedSet::new(identity.iter().map(|(tenant, _)| *tenant))?;
+        let empty_workspaces = BoundedSet::new([])?;
+        let scopes: Vec<_> = tenants
+            .iter()
+            .map(|tenant| {
+                AuthorizationScope::new(
+                    *tenant,
+                    PrincipalId(session.user_id.0),
+                    Some(session.user_id),
+                    empty_workspaces.clone(),
+                )
+            })
+            .collect();
+        let entitled = self.entitlement.entitled_tenants(&scopes).await?;
+        let allowed = BoundedSet::new(
+            identity
+                .iter()
+                .copied()
+                .filter(|(tenant, _)| entitled.contains(tenant)),
+        )?;
+        if allowed.is_empty() {
+            return Err(ErrorCode::Forbidden);
+        }
+        Ok(allowed)
+    }
 }
 
 /// Protocol-neutral successful token exchange.
