@@ -188,8 +188,13 @@ impl Fixture {
         let mut txn = self.admin.transaction().expect("correction fixture");
         assert_eq!(
             txn.execute(
-                "UPDATE ops.outbox SET event_type='MEMORY_LIFECYCLE'
-             WHERE tenant_id=$1 AND evidence_id=$2 AND event_type='EVIDENCE_ACCEPTED'",
+                "WITH intake AS (
+                     DELETE FROM ops.outbox
+                     WHERE tenant_id=$1 AND evidence_id=$2 AND event_type='EVIDENCE_ACCEPTED'
+                     RETURNING tenant_id,commit_seq,stream_seq,evidence_id
+                 )
+                 INSERT INTO ops.outbox (tenant_id,commit_seq,stream_seq,event_type,evidence_id)
+                 SELECT tenant_id,commit_seq,stream_seq,'MEMORY_LIFECYCLE',evidence_id FROM intake",
                 &[&self.tenant_id, &evidence_id],
             )
             .expect("correction has a lifecycle carrier"),
