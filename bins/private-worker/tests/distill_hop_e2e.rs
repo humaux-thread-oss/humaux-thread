@@ -2451,7 +2451,6 @@ fn strict_context_after_distill_failure(
             }),
         )
         .expect("strict Context before projection");
-    rt.block_on(pool.pool().close());
     (evidence, result)
 }
 
