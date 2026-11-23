@@ -13412,6 +13412,11 @@ executed by:
 - (no process): `adapters::coord_tree_repo`
 - (no process): `adapters::tests::coord_rls`
 - (no process): `adapters::tests::project_tree`
+- process(cargo-xtask): `adapters::attribution_repo`
+- process(humaux-gateway): `adapters::attribution_repo`
+- process(humaux-maintenance): `adapters::attribution_repo`
+- process(humaux-private-worker): `adapters::attribution_repo`
+- process(humaux-retrieval-worker): `adapters::attribution_repo`
 
 ### `private.project_facets`
 - kind: table
