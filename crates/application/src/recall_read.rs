@@ -1,6 +1,6 @@
 //! `application::recall_read` — ordered candidates enter one authoritative snapshot (Baseline §23 / ADR-0130).
 //! Depends-on: crates=[async-trait, humaux-domain, humaux-projection, humaux-retrieval, serde, serde_json, sha2, time, tokio, uuid]; services=[]; env=[]; modules=[application::retrieval_embedding_port, application::retrieve, domain::affect_read, domain::authority, domain::context::budget_views, domain::error, domain::identity, domain::ids, domain::note, domain::subject, projection::dense, projection::note_chunks, projection::serving, projection::sparse, projection::stream, retrieval::compiler, retrieval::completeness, retrieval::envelope, retrieval::handoff, retrieval::planner, retrieval::request, retrieval::rerank, retrieval::signals]
-//! Called-by: [adapters::context_repo, adapters::exact_census, adapters::grep_repo, adapters::memory_repo, adapters::read_materialize, adapters::retrieve, adapters::serving_repo, gateway::bootstrap, gateway::cached_embedding, gateway::context, gateway::mcp_application, gateway::memory, gateway::recall, tests]
+//! Called-by: [adapters::context_repo, adapters::exact_census, adapters::grep_repo, adapters::memory_repo, adapters::read_materialize, adapters::retrieve, adapters::serving_repo, gateway::bootstrap, gateway::cached_embedding, gateway::context, gateway::mcp_application, gateway::memory, gateway::recall, retrieval-worker::rerank, retrieval-worker::rpc, tests]
 //! Invariants: [the read port owns the complete same-snapshot hydration; candidates confer no authority]
 //! Spec: Baseline §15.5; §22; §23; ADR-0130 D7.2
 
@@ -1360,6 +1360,26 @@ pub trait RerankPort: Send + Sync {
     /// Scores every document of `call` against its query, or says why not. All or nothing.
     async fn rerank(&self, call: RerankCall<'_>) -> RerankAnswer;
 }
+
+/// ADR-0084 D-A: workers report the five deployment pin fields on every reply while a model is loaded.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct WorkerRerankModel {
+    pub repo: String,
+    pub revision: String,
+    pub recipe: String,
+    pub onnx_sha256: String,
+    pub tokenizer_sha256: String,
+}
+
+/// Local scoring inside the retrieval worker (ADR-0084 D-C).
+pub trait WorkerRerankScorer: Send + Sync {
+    fn identity(&self) -> &WorkerRerankModel;
+
+    /// Blocking CPU work. Returns one raw logit per document in request order, or one error for the whole call.
+    fn score(&self, query: &str, documents: &[String], max_len: usize) -> Result<Vec<f32>, String>;
+}
+
+pub type WorkerRerankLane = Option<Arc<dyn WorkerRerankScorer>>;
 
 /// The rerank lane: the port and the deployment model pin (ADR-0084 D-E) the identity each reply reports is
 /// compared with.

@@ -2,8 +2,8 @@
 //!   serves.
 //! Depends-on: crates=[async-trait, axum, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-infra-cell, humaux-local-secret-scan,
 //!   humaux-retrieval, humaux-retrieval-provider, serde, sha2, tokio, tracing,
-//!   uuid]; services=[PostgreSQL(role_retrieval_worker)]; env=[HUMAUX_RETRIEVAL_WORKER_PG_POOL_MAX_CONNECTIONS]; modules=[adapters::postgres, application::query_embedding_execution, contracts::retrieval_config, domain::error,
-//!   domain::identity, domain::ids, humaux-local-secret-scan, infra-cell::uds, retrieval-provider::contract, retrieval-worker::rerank, retrieval::request]
+//!   uuid]; services=[PostgreSQL(role_retrieval_worker)]; env=[HUMAUX_RETRIEVAL_WORKER_PG_POOL_MAX_CONNECTIONS]; modules=[adapters::postgres, application::query_embedding_execution, application::recall_read, contracts::retrieval_config, domain::error,
+//!   domain::identity, domain::ids, humaux-local-secret-scan, infra-cell::uds, retrieval-provider::contract, retrieval::request]
 //! Called-by: [retrieval-worker::main, tests]
 //! Invariants: [a malformed or unauthenticated RPC frame is rejected before it reaches the embedding provider call;
 //!   the rerank route sits behind the same peer-credential layer, writes no PostgreSQL row, never seals or
@@ -38,14 +38,15 @@ use humaux_adapters::postgres::RetrievalWorkerDbPool;
 use humaux_application::query_embedding_execution::{
     self, ClaimOutcome, ClaimedRegistration, StoredOutcome,
 };
-use humaux_contracts::retrieval_config::{RERANK_MAX_LEN_MAX, RETRIEVAL_CANDIDATE_CAP};
+use humaux_application::recall_read::{WorkerRerankLane, WorkerRerankModel};
+use humaux_contracts::retrieval_config::{
+    RERANK_MAX_LEN_MAX, RERANK_MAX_LEN_MIN, RETRIEVAL_CANDIDATE_CAP,
+};
 use humaux_domain::error::ErrorCode;
 use humaux_domain::identity::{AuthorizationScope, BoundedSet, PrincipalId};
 use humaux_domain::ids::{TenantId, UserId, WorkspaceId};
 use humaux_local_secret_scan::LocalSecretScanner;
 use humaux_retrieval_provider::contract::{EmbeddingProvider, RetrievalQueryCallContext};
-
-use crate::rerank::{BATCH_SIZE, MIN_MAX_LEN, ModelIdentity, RerankLane};
 
 /// Wire request — ADR-0012 §2 verbatim field set. `query` is the only sensitive field, and it
 /// is exactly what the design says crosses the wire: raw text, never sealed/embedded on the
@@ -140,14 +141,13 @@ async fn require_gateway_uid(
     next.run(request).await
 }
 
-/// The router with the rerank lane switched off: `POST /v1/rerank` answers `disabled`.
 pub fn router(state: Arc<RpcState>) -> Router {
-    router_with_rerank(state, RerankLane::disabled())
+    router_with_rerank(state, None)
 }
 
 /// The router with `lane` behind `POST /v1/rerank` (ADR-0084 D-B). The peer-credential layer is the outermost one,
 /// so a wrong peer is refused before any body is read.
-pub fn router_with_rerank(state: Arc<RpcState>, lane: RerankLane) -> Router {
+pub fn router_with_rerank(state: Arc<RpcState>, lane: WorkerRerankLane) -> Router {
     Router::new()
         .route(
             "/internal/v1/retrieval/query-embedding",
@@ -430,13 +430,13 @@ pub const RERANK_ROUTE: &str = "/v1/rerank";
 
 /// The rerank route alone, with no state and no peer check: [`router_with_rerank`] merges it under the
 /// peer-credential layer; tests serve it directly on a loopback port.
-pub fn rerank_router<S>(lane: RerankLane) -> Router<S>
+pub fn rerank_router<S>(lane: impl Into<WorkerRerankLane>) -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
 {
     Router::new()
         .route(RERANK_ROUTE, post(rerank_handler))
-        .layer(Extension(lane))
+        .layer(Extension(lane.into()))
 }
 
 /// Rerank wire request (ADR-0084 D-B). `query` and `documents` are in-Cell text: never sealed, never logged, and
@@ -475,12 +475,12 @@ struct RerankRpcReply<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     scores: Option<Vec<f32>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    model: Option<&'a ModelIdentity>,
+    model: Option<&'a WorkerRerankModel>,
 }
 
 /// ADR-0084 D-B: scores every document against the query, or says why not. All or nothing (D-C 4).
 async fn rerank_handler(
-    Extension(lane): Extension<RerankLane>,
+    Extension(lane): Extension<WorkerRerankLane>,
     Json(wire): Json<RerankRpcRequest>,
 ) -> Response {
     let started = std::time::Instant::now();
@@ -497,36 +497,34 @@ async fn rerank_handler(
     (StatusCode::OK, Json(reply)).into_response()
 }
 
-/// The pure part of [`rerank_handler`]: validation, the disabled lane, the blocking scoring.
-async fn rerank_reply(lane: &RerankLane, wire: RerankRpcRequest) -> RerankRpcReply<'_> {
+async fn rerank_reply(lane: &WorkerRerankLane, wire: RerankRpcRequest) -> RerankRpcReply<'_> {
     let call_id = wire.call_id;
     let reply = |outcome, scores| RerankRpcReply {
         schema_version: SCHEMA_VERSION,
         call_id,
         outcome,
         scores,
-        model: lane.reranker().map(|reranker| reranker.identity()),
+        model: lane.as_ref().map(|reranker| reranker.identity()),
     };
     let max_len = usize::try_from(wire.max_len).unwrap_or(usize::MAX);
     let in_bounds = wire.schema_version == SCHEMA_VERSION
         && (1..=usize::try_from(RETRIEVAL_CANDIDATE_CAP).unwrap_or(usize::MAX))
             .contains(&wire.documents.len())
-        && (MIN_MAX_LEN..=usize::try_from(RERANK_MAX_LEN_MAX).unwrap_or(usize::MAX))
+        && (RERANK_MAX_LEN_MIN as usize
+            ..=usize::try_from(RERANK_MAX_LEN_MAX).unwrap_or(usize::MAX))
             .contains(&max_len);
     if !in_bounds {
         return reply(RerankOutcome::InvalidRequest, None);
     }
-    let Some(reranker) = lane.reranker().map(Arc::clone) else {
+    let Some(reranker) = lane.as_ref().map(Arc::clone) else {
         return reply(RerankOutcome::Disabled, None);
     };
     let expected = wire.documents.len();
     let RerankRpcRequest {
         query, documents, ..
     } = wire;
-    let scored = tokio::task::spawn_blocking(move || {
-        reranker.score(&query, &documents, max_len, BATCH_SIZE)
-    })
-    .await;
+    let scored =
+        tokio::task::spawn_blocking(move || reranker.score(&query, &documents, max_len)).await;
     match scored {
         Ok(Ok(scores)) if scores.len() == expected && scores.iter().all(|s| s.is_finite()) => {
             reply(RerankOutcome::Scored, Some(scores))

@@ -1,13 +1,13 @@
 //! `retrieval-worker::rerank` — the local rerank engine of ADR-0084: the pinned-artifact check, the tokenizer, the ONNX
 //!   Runtime session, and the batched scoring of (query, document) pairs into raw logits.
-//! Depends-on: crates=[humaux-contracts, ort, serde, sha2, tokenizers]; services=[];
+//! Depends-on: crates=[humaux-application, humaux-contracts, ort, sha2, tokenizers]; services=[];
 //!   env=[HUMAUX_RETRIEVAL_WORKER_ONNXRUNTIME_PATH, HUMAUX_RETRIEVAL_WORKER_RERANK_MODEL_PATH,
 //!   HUMAUX_RETRIEVAL_WORKER_RERANK_MODEL_SHA256, HUMAUX_RETRIEVAL_WORKER_RERANK_RECIPE,
 //!   HUMAUX_RETRIEVAL_WORKER_RERANK_REPO, HUMAUX_RETRIEVAL_WORKER_RERANK_REVISION,
 //!   HUMAUX_RETRIEVAL_WORKER_RERANK_TOKENIZER_PATH, HUMAUX_RETRIEVAL_WORKER_RERANK_TOKENIZER_SHA256,
 //!   HUMAUX_RETRIEVAL_WORKER_RETRIEVAL_PROFILE_RERANK_ENABLED, HUMAUX_RETRIEVAL_WORKER_RETRIEVAL_PROFILE_RERANK_THREADS];
-//!   modules=[contracts::retrieval_config]
-//! Called-by: [retrieval-worker::main, retrieval-worker::rpc, tests]
+//!   modules=[application::recall_read, contracts::retrieval_config]
+//! Called-by: [retrieval-worker::main, tests]
 //! Invariants: [the model and tokenizer files are sha256-checked against the deployment pin before ONNX Runtime is
 //!   loaded, and a mismatch is an error that names the object (G-RET-14); one session sits behind one mutex; a score is
 //!   the raw logit, one per document in request order, and a call returns every score or an error; no request text
@@ -31,13 +31,14 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+pub use humaux_application::recall_read::WorkerRerankModel as ModelIdentity;
+use humaux_application::recall_read::{WorkerRerankLane, WorkerRerankScorer};
 use humaux_contracts::retrieval_config::{
-    RERANK_ENABLED, RERANK_MAX_LEN_MIN, RERANK_THREADS, RegisteredRetrievalProfile,
+    RERANK_ENABLED, RERANK_THREADS, RegisteredRetrievalProfile,
     resolve_registered_retrieval_profile,
 };
 use ort::session::Session;
 use ort::value::{Tensor, TensorElementType};
-use serde::Serialize;
 use sha2::{Digest, Sha256};
 use tokenizers::Tokenizer;
 use tokenizers::utils::truncation::{TruncationDirection, TruncationParams, TruncationStrategy};
@@ -49,10 +50,6 @@ pub const BATCH_SIZE: usize = 8;
 const INPUT_IDS: &str = "input_ids";
 /// The second graph input of the same export.
 const ATTENTION_MASK: &str = "attention_mask";
-
-/// The smallest `max_len` a call may carry: the registry's own floor (`RERANK_MAX_LEN_MIN`), the four special tokens
-/// of the pair template (V8) and one content token.
-pub const MIN_MAX_LEN: usize = RERANK_MAX_LEN_MIN as usize;
 
 /// The deployment keys of the pinned identity (ADR-0084 D-E). Public so the gateway's twin check of its own pin against
 /// `values/retrieval-worker.env` reads them from here, their one declaration (T-RET-7d-2).
@@ -80,23 +77,6 @@ const PROFILE_KEYS: [(&str, &str); 2] = [
         RERANK_THREADS,
     ),
 ];
-
-/// ADR-0084 D-A: the model identity `(repo, revision, recipe, onnx sha256, tokenizer sha256)`, reported on every
-/// reply so the gateway's single constructor can render `provenance.rerank_model_id`. The hashes are lowercase hex
-/// without a prefix, exactly as the deployment keys hold them.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ModelIdentity {
-    /// The Hugging Face repository the model was exported from.
-    pub repo: String,
-    /// The repository revision (commit) of that export.
-    pub revision: String,
-    /// The recipe version that quantised it.
-    pub recipe: String,
-    /// sha256 of the int8 `.onnx` file.
-    pub onnx_sha256: String,
-    /// sha256 of the `tokenizer.json` file.
-    pub tokenizer_sha256: String,
-}
 
 /// ADR-0084 D-E: the deployment configuration of the lane (the pin is not in the registry), read only when the
 /// registry turns the lane on.
@@ -442,6 +422,16 @@ impl Reranker {
     }
 }
 
+impl WorkerRerankScorer for Reranker {
+    fn identity(&self) -> &ModelIdentity {
+        self.identity()
+    }
+
+    fn score(&self, query: &str, documents: &[String], max_len: usize) -> Result<Vec<f32>, String> {
+        self.score(query, documents, max_len, BATCH_SIZE)
+    }
+}
+
 /// What the RPC route serves with: no model (the registry turned the lane off) or the loaded lane.
 #[derive(Debug, Clone)]
 pub struct RerankLane(Option<Arc<Reranker>>);
@@ -463,6 +453,13 @@ impl RerankLane {
     #[must_use]
     pub fn reranker(&self) -> Option<&Arc<Reranker>> {
         self.0.as_ref()
+    }
+}
+
+impl From<RerankLane> for WorkerRerankLane {
+    fn from(lane: RerankLane) -> Self {
+        lane.0
+            .map(|reranker| -> Arc<dyn WorkerRerankScorer> { reranker })
     }
 }
 

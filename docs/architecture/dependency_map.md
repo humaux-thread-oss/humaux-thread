@@ -19258,6 +19258,7 @@ why: registered embedding use case and purpose ports
 
 modules naming it:
 - `retrieval-worker::main`
+- `retrieval-worker::rerank`
 - `retrieval-worker::rpc`
 - `tests`
 
@@ -19354,7 +19355,6 @@ modules naming it:
 why: derive (de)serialization for wire/DTO types
 
 modules naming it:
-- `retrieval-worker::rerank`
 - `retrieval-worker::rpc`
 
 ### humaux-retrieval-worker → `serde_json` (normal)
