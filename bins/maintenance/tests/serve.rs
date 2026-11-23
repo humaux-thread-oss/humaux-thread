@@ -6,9 +6,9 @@
 //!   `partition_horizon_months` family (ADR-0063 D-K, T-K1..T-K3), and the DR_EVIDENCE task with the six DR
 //!   families (ADR-0064 D-K / 10.11 D; card 37 T-K1..T-K4, T-K3' through the archiver parameter seam), and the
 //!   QUOTA_RENEWAL task's lead refusal and `quota_window_horizon_seconds` sample (ADR-0072 D-C, D-D).
-//! Depends-on: crates=[humaux-adapters, serde_json, time, tokio]; services=[PostgreSQL(any), PostgreSQL(owner)
+//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, serde_json, time, tokio]; services=[PostgreSQL(any), PostgreSQL(owner)
 //!   r=[control.confirm_tokens, control.partition_registry, control.quota_windows, control.retention_policies, control.retrieval_provider_admission_limits, ops.maintenance_receipts, ops.retrieval_provider_budget_reservations,
-//!   ops.stage_runs, ops.wal_archive_failures, private.ingest_tickets]
+//!   ops.stage_runs, ops.wal_archive_failures, private.ingest_tickets, public.allowed_quota_horizon]
 //!   w=[control.confirm_tokens, control.entitlement_snapshots, control.quota_windows, control.retrieval_provider_admission_limits, control.tenants, control.usage_reservations, control.users,
 //!   control.workspaces,
 //!   ops.backup_receipts, ops.backup_sets, ops.jobs, ops.model_call_ledger, ops.restore_drills, ops.retrieval_provider_budget_allocations, ops.retrieval_provider_budget_reservations, ops.selection_snapshots,
@@ -28,7 +28,7 @@
 //!   HUMAUX_MAINTENANCE_SERVE_REDRIVE_COOLDOWN_SECONDS, HUMAUX_MAINTENANCE_SERVE_REISSUE_COOLDOWN_SECONDS,
 //!   HUMAUX_MAINTENANCE_SERVE_TENANTS_PER_RUN,
 //!   HUMAUX_MIGRATOR_PG_DSN, HUMAUX_PRIVATE_WORKER_DISTILL_BUDGET_WINDOW_SECS];
-//!   modules=[adapters::maintenance_repo, adapters::postgres, maintenance::tests::support::throwaway]
+//!   modules=[adapters::maintenance_repo, adapters::postgres, adapters::quota_repo, application::read_quota, domain::ids, maintenance::tests::support::throwaway]
 //! Called-by: [cargo-test]
 //! Invariants: [every DB test owns its throwaway database humaux_thread_c35_serve_<pid>_<n>, dropped by the
 //!   fixture's Drop even on panic, so no LOST transition ever touches the shared dev database; every spawned
@@ -1919,39 +1919,144 @@ fn quota_successor_committed(db: &mut Db, tenant: &str) -> bool {
         .get(0)
 }
 
+fn seed_due_quota_successor(db: &mut Db) -> i64 {
+    db.client()
+        .query_one(
+            r#"WITH base AS (SELECT date_trunc('second', now()) AS start),
+             staged AS (
+                 UPDATE control.entitlement_snapshots AS s
+                 SET successor_from = base.start - interval '1 second',
+                     successor = jsonb_set(s.effective,
+                       '{mcp.billable_operations.per_period,period_end}',
+                       to_jsonb(to_char((base.start + interval '20 days') AT TIME ZONE 'UTC',
+                                        'YYYY-MM-DD"T"HH24:MI:SS"Z"')))
+                 FROM base WHERE tenant_id = $1::text::uuid
+                 RETURNING tenant_id, computed_at
+             )
+             INSERT INTO control.quota_windows
+                 (tenant_id, entitlement_key, window_start, window_end, hard_limit, issued_snapshot_at)
+             SELECT tenant_id, 'mcp.billable_operations.per_period', base.start,
+                    base.start + interval '20 days', 50, computed_at FROM staged CROSS JOIN base
+             RETURNING extract(epoch FROM window_end)::bigint"#,
+            &[&QUOTA_TENANT_B],
+        )
+        .expect("stage a due successor whose horizon is nearer than A's")
+        .get(0)
+}
+
 #[test]
 fn quota_renewal_publishes_the_horizon_gauge() {
     let Some(mut db) = db("quota_renewal_publishes_the_horizon_gauge") else {
         return;
     };
     seed_renewing_quota_tenant(&mut db, QUOTA_TENANT_A);
+    seed_renewing_quota_tenant(&mut db, QUOTA_TENANT_B);
+    let nearer_end = seed_due_quota_successor(&mut db);
     let addr = free_addr();
-    let _serve = spawn(&keys(addr, &db.maintenance_dsn, 1, 1000));
-    let renewal_rows = r#"maintenance_task_rows_total{task="quota_renewal"}"#;
+    let _serve = spawn(&keys(addr, &db.maintenance_dsn, 1, 1));
     let db = std::cell::RefCell::new(&mut db);
-    let published = poll(addr, "/metrics", Duration::from_secs(20), |(code, body)| {
-        *code == 200
-            && sample(body, renewal_rows) == 1
-            && quota_successor_committed(&mut db.borrow_mut(), QUOTA_TENANT_A)
-    });
-    let (code, body) = published.expect("/metrics after the quota renewal run");
+    let committed = || {
+        // dep: PostgreSQL(owner) — independent evidence of both completed renewal pages.
+        let mut db = db.borrow_mut();
+        quota_successor_committed(&mut db, QUOTA_TENANT_A)
+            && db
+                .client()
+                .query_one(
+                    "SELECT successor_from IS NULL FROM control.entitlement_snapshots
+                     WHERE tenant_id = $1::text::uuid",
+                    &[&QUOTA_TENANT_B],
+                )
+                .expect("read committed successor promotion")
+                .get::<_, bool>(0)
+    };
+    poll(addr, "/status", Duration::from_secs(20), |_| committed()).expect("maintenance status");
+    assert!(committed(), "both paged quota renewals must commit");
+    let cycles = status(addr)["cycles"].as_u64().expect("cycle count");
+    after_cycles(addr, cycles + 1, Duration::from_secs(5));
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let (code, body) = get(addr, "/metrics").expect("read committed quota horizon");
+    let after = time::OffsetDateTime::now_utc().unix_timestamp();
     assert_eq!(code, 200, "{body}");
-    assert_eq!(sample(&body, renewal_rows), 1, "no completed quota renewal");
-    assert!(
-        quota_successor_committed(db.into_inner(), QUOTA_TENANT_A),
-        "the seeded tenant has a committed successor window"
+    assert_eq!(
+        sample(
+            &body,
+            r#"maintenance_task_rows_total{task="quota_renewal"}"#
+        ),
+        1,
+        "A stages one period; B promotes without staging"
     );
     assert!(
         body.contains("# TYPE quota_window_horizon_seconds gauge"),
         "{body}"
     );
-    let seconds: f64 = body
+    let seconds: i64 = body
         .lines()
-        .find_map(|l| l.strip_prefix(HORIZON_SAMPLE)?.trim().parse().ok())
-        .unwrap_or_else(|| panic!("no horizon sample: {body}"));
-    let day = 86_400.0;
+        .find_map(|line| line.strip_prefix(HORIZON_SAMPLE))
+        .expect("committed quota horizon sample")
+        .parse()
+        .expect("integer horizon seconds");
     assert!(
-        (27.0 * day..32.0 * day).contains(&seconds),
-        "the successor window ends a month after the period: {seconds} s"
+        (nearer_end - after..=nearer_end - now).contains(&seconds),
+        "nearest horizon at scrape: actual {seconds}, expected [{}, {}]",
+        nearer_end - after,
+        nearer_end - now
+    );
+}
+
+#[test]
+fn quota_horizon_changes_only_after_commit() {
+    use humaux_adapters::{postgres::MaintenanceDbPool, quota_repo::PgQuotaSweep};
+    use humaux_application::read_quota::QuotaSweepPort;
+    use humaux_domain::ids::TenantId;
+
+    let Some(mut db) = db("quota_horizon_changes_only_after_commit") else {
+        return;
+    };
+    seed_renewing_quota_tenant(&mut db, QUOTA_TENANT_A);
+    seed_renewing_quota_tenant(&mut db, QUOTA_TENANT_B);
+    let rt = tokio::runtime::Runtime::new().expect("test runtime");
+    // dep: PostgreSQL(role_maintenance) — exercise the real quota door and commit.
+    let pool = rt
+        .block_on(MaintenanceDbPool::connect(&db.maintenance_dsn))
+        .expect("maintenance pool");
+    let quota = PgQuotaSweep(&pool);
+    let a = TenantId(QUOTA_TENANT_A.parse().expect("tenant A"));
+    let b = TenantId(QUOTA_TENANT_B.parse().expect("tenant B"));
+    let renew = |tenant, months| {
+        rt.block_on(quota.renew_period(tenant, Duration::from_secs(3600), months, 1))
+    };
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    assert_eq!(quota.horizon_seconds(now), None);
+    assert_eq!(renew(a, 2), Ok(1));
+    let prior = quota.horizon_seconds(now).expect("committed A horizon");
+    db.sql(
+        r#"UPDATE control.entitlement_snapshots
+           SET effective = jsonb_set(effective, '{mcp.billable_operations.per_period,period_end}',
+               to_jsonb(to_char((now() + interval '1 minute') AT TIME ZONE 'UTC',
+                                'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')))
+           WHERE tenant_id = '34000000-0000-0000-0000-000000000002';
+           CREATE TABLE public.allowed_quota_horizon (window_end timestamptz PRIMARY KEY);
+           ALTER TABLE control.quota_windows ADD CONSTRAINT reject_quota_commit
+             FOREIGN KEY (window_end) REFERENCES public.allowed_quota_horizon (window_end)
+             DEFERRABLE INITIALLY DEFERRED NOT VALID;"#,
+    );
+    assert!(renew(b, 1).is_err(), "deferred constraint rejects commit");
+    assert!(!quota_successor_committed(&mut db, QUOTA_TENANT_B));
+    assert_eq!(
+        quota.horizon_seconds(now),
+        Some(prior),
+        "failed commit keeps the last published horizon"
+    );
+    db.sql("ALTER TABLE control.quota_windows DROP CONSTRAINT reject_quota_commit");
+    assert_eq!(renew(b, 1), Ok(1));
+    let nearer = quota.horizon_seconds(now).expect("committed B horizon");
+    assert!(nearer < prior, "B is nearer than A");
+    assert_eq!(quota.horizon_seconds(now + 11), Some(nearer - 11));
+    db.sql("UPDATE control.tenants SET state = 'SUSPENDED' WHERE tenant_id = '34000000-0000-0000-0000-000000000002'");
+    assert_eq!(renew(b, 1), Ok(0));
+    assert_eq!(
+        quota.horizon_seconds(now),
+        Some(prior),
+        "committed None removes B's old horizon"
     );
 }

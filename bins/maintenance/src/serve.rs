@@ -31,7 +31,7 @@
 //!   HUMAUX_MAINTENANCE_SERVE_SNAPSHOTS_LIMIT,
 //!   HUMAUX_MAINTENANCE_SERVE_TENANTS_PER_RUN, HUMAUX_PRIVATE_WORKER_DISTILL_BUDGET_WINDOW_SECS];
 //!   modules=[adapters::postgres,
-//!   adapters::quota_repo, application::confirm, application::projection_maintenance, application::provider_budget, application::read_quota, application::scheduler, domain::error, domain::ids, telemetry::dr,
+//!   application::confirm, application::projection_maintenance, application::provider_budget, application::read_quota, application::scheduler, domain::error, domain::ids, telemetry::dr,
 //!   telemetry::metrics, maintenance::bootstrap, maintenance::main, maintenance::resident]
 //! Called-by: [maintenance::main]
 //! Invariants: [HUMAUX_MIGRATOR_PG_DSN in the environment refuses boot before anything else (ADR-0063 D-H); every
@@ -64,7 +64,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use humaux_adapters::postgres::MaintenanceDbPool;
-use humaux_adapters::quota_repo;
 use humaux_application::confirm::ConfirmationSweepPort;
 use humaux_application::projection_maintenance::TicketSweepPort;
 use humaux_application::provider_budget::ProviderBudgetSweepPort;
@@ -934,6 +933,10 @@ fn maintenance_metrics_render_exact_counts_and_optional_gauges() {
 }
 
 pub(crate) fn render_metrics() -> String {
+    render_with_quota_horizon(None)
+}
+
+fn render_with_quota_horizon(horizon_seconds: Option<i64>) -> String {
     let mut out = String::new();
     let runs: Vec<(Task, TaskOutcome)> = Task::ALL
         .iter()
@@ -977,11 +980,7 @@ pub(crate) fn render_metrics() -> String {
         })
         .unwrap_or_default();
     write_family(&mut out, &families::PARTITION_HORIZON_MONTHS, &horizon);
-    // ADR-0072 D-D: the renewing tenant closest to its last window end, measured now; no sample before the first.
-    let now = SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
-    let quota_horizon: Vec<(&[&'static str], f64)> = quota_repo::quota_window_horizon_seconds(now)
+    let quota_horizon: Vec<(&[&'static str], f64)> = horizon_seconds
         .map(|seconds| -> (&[&'static str], f64) { (&[], seconds as f64) })
         .into_iter()
         .collect();
@@ -1004,15 +1003,13 @@ pub(crate) fn render_metrics() -> String {
 
 /// ADR-0062 D-A: 503 until the first cycle finished clean, when the last finished cycle had a failed call, or when
 /// no clean cycle finished within 3 x CYCLE; never 200 with stale counters.
-fn ready(shared: &Shared, cycle: Duration) -> std::result::Result<String, String> {
+fn ready(
+    shared: &Shared,
+    cycle: Duration,
+    render: impl FnOnce() -> String,
+) -> std::result::Result<String, String> {
     let bound = format!("3 x {CYCLE_SECONDS}");
-    resident::verdict(
-        &shared.last,
-        "maintenance cycle",
-        3 * cycle,
-        &bound,
-        render_metrics,
-    )
+    resident::verdict(&shared.last, "maintenance cycle", 3 * cycle, &bound, render)
 }
 
 fn status(shared: &Shared, cycle: Duration, started: SystemTime) -> String {
@@ -1021,7 +1018,7 @@ fn status(shared: &Shared, cycle: Duration, started: SystemTime) -> String {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .clone();
-    let ready = ready(shared, cycle).err();
+    let ready = ready(shared, cycle, String::new).err();
     // ADR-0061 D-B: the identity document every resident mode serves, then this mode's cycle state.
     let mut doc = resident::status_document("--serve", started);
     doc.insert("cycles".into(), json!(cycles));
@@ -1058,6 +1055,27 @@ async fn connect_pool(dsn: &str, cycle: Duration) -> Result<MaintenanceDbPool> {
         .map_err(|e| Failure::Infra(format!("connect {PG_DSN}: {e}")))
 }
 
+fn routes(
+    shared: &Arc<Shared>,
+    cycle_len: Duration,
+    started: SystemTime,
+    quota_horizon: impl Fn(i64) -> Option<i64> + Send + Sync + 'static,
+) -> Routes {
+    let for_metrics = Arc::clone(shared);
+    let for_status = Arc::clone(shared);
+    Routes {
+        metrics: Box::new(move || {
+            ready(&for_metrics, cycle_len, || {
+                let now = SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+                render_with_quota_horizon(quota_horizon(now))
+            })
+        }),
+        status: Box::new(move || Ok(status(&for_status, cycle_len, started))),
+    }
+}
+
 /// `--serve`: runs cycles until SIGTERM / SIGINT, serving readiness and the last cycle on the ops listener.
 pub(crate) async fn serve() -> Result<Output> {
     resident::refuse_owner_credentials()?;
@@ -1067,7 +1085,7 @@ pub(crate) async fn serve() -> Result<Output> {
     let dsn = env(PG_DSN)?;
     let mut latch = Latch::install()?;
     // dep: PostgreSQL(role_maintenance) — the daemon's pool; every statement bounded by CYCLE_SECONDS
-    let pool = connect_pool(&dsn, cfg.cycle).await?;
+    let pool = Arc::new(connect_pool(&dsn, cfg.cycle).await?);
     let serve = crate::bootstrap::maintenance_serve(&pool);
     let tickets = crate::bootstrap::ticket_sweep(&pool);
     let quota = crate::bootstrap::quota_sweep(&pool);
@@ -1084,12 +1102,10 @@ pub(crate) async fn serve() -> Result<Output> {
         last: Last::pending(),
         cycles: Mutex::new((0, false, Value::Null)),
     });
-    let (for_metrics, for_status, cycle_len) =
-        (Arc::clone(&shared), Arc::clone(&shared), cfg.cycle);
-    let routes = Routes {
-        metrics: Box::new(move || ready(&for_metrics, cycle_len)),
-        status: Box::new(move || Ok(status(&for_status, cycle_len, started))),
-    };
+    let quota_pool = Arc::clone(&pool);
+    let routes = routes(&shared, cfg.cycle, started, move |now| {
+        crate::bootstrap::quota_sweep(&quota_pool).horizon_seconds(now)
+    });
     let listener = resident::listen(METRICS_ADDR, addr, routes)?;
     eprintln!(
         "humaux-maintenance: --serve on {} every {} s",
