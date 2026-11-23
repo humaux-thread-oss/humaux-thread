@@ -424,7 +424,12 @@ fn report_query_log_failure(request_id: Uuid, reason: &str) {
     eprintln!("humaux-gateway: recall request_id={request_id} query_log_failed reason={reason}");
 }
 
-/// Answers one `recall.search` through [`search_recall`] and maps the validated payload into an MCP [`ToolOutput`].
+impl From<RecallSearchRequest> for (RecallSearchRequest, Option<RecallProjectContext>) {
+    fn from(input: RecallSearchRequest) -> Self {
+        (input, None)
+    }
+}
+
 pub async fn search(
     reads: ContextRecallReadWiring,
     runtime: Arc<SemanticRecallRuntime>,
@@ -432,32 +437,9 @@ pub async fn search(
     authorization: AuthorizationScope,
     request_id: Uuid,
     bootstrap: ContextBootstrap,
-    input: RecallSearchRequest,
+    input: impl Into<(RecallSearchRequest, Option<RecallProjectContext>)>,
 ) -> Result<PendingEnvelope<ToolOutput>, ErrorCode> {
-    search_with_project_context(
-        reads,
-        runtime,
-        catalog,
-        authorization,
-        request_id,
-        bootstrap,
-        input,
-        None,
-    )
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn search_with_project_context(
-    reads: ContextRecallReadWiring,
-    runtime: Arc<SemanticRecallRuntime>,
-    catalog: Arc<CanonicalCatalog>,
-    authorization: AuthorizationScope,
-    request_id: Uuid,
-    bootstrap: ContextBootstrap,
-    input: RecallSearchRequest,
-    project_context: Option<RecallProjectContext>,
-) -> Result<PendingEnvelope<ToolOutput>, ErrorCode> {
+    let (input, project_context) = input.into();
     if input.mode.as_deref().is_some_and(|mode| mode != "semantic")
         || input.completeness_request.as_deref() == Some("required")
     {
@@ -466,7 +448,12 @@ pub(crate) async fn search_with_project_context(
     let text_processing_allowed = (runtime.text_processing_allowed)(authorization.tenant_id());
     let (family, key) = bootstrap.request_stream(authorization.tenant_id(), input.workspace_id);
     let route_store = reads.route();
-    let hydration = reads.hydration();
+    let in_snapshot_mood = project_context.and(input.mood_congruence).map(|mood| {
+        move |ids, observed: &[humaux_application::affect::ObservedAffect]| {
+            rerank_by_mood(ids, mood, observed)
+        }
+    });
+    let hydration = reads.hydration(in_snapshot_mood);
     let index_store = reads.index(runtime.qdrant.as_ref(), &runtime.cell_registry);
     let log_port = reads.query_log();
     let (log_gate, log_deadline) = runtime.query_log_gate(log_port.as_ref());

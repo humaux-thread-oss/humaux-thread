@@ -3,7 +3,7 @@
 //!   reader of a memory's live attribution (M29 T07).
 //! Depends-on: crates=[async-trait, humaux-application, humaux-domain, sqlx]; services=[PostgreSQL(any) r=[coord.task_runs, coord.tasks, coord.workspace_unfiled_projects,
 //!   private.evidence_objects, private.evidence_projects, private.evidence_task_runs, private.memory_projects_live,
-//!   private.project_task_relations] w=[private.evidence_projects, private.memory_projects] x=[private.declared_project_visible, private.read_project_rollup]]; env=[]; modules=[adapters::memory_repo, adapters::retrieve, application::recall_read,
+//!   private.project_task_relations] w=[private.evidence_projects, private.memory_projects] x=[private.declared_project_visible, private.project_ancestors, private.read_project_rollup]]; env=[]; modules=[adapters::memory_repo, adapters::retrieve, application::recall_read,
 //!   domain::attribution, domain::authority, domain::continuity, domain::identity, domain::ids, domain::relation]
 //! Called-by: [adapters::remember, gateway::bootstrap, private-worker::bootstrap, private-worker::route_providers, tests]
 //! Invariants: [runs only through the door's single port call, in the caller's transaction, under the caller's role
@@ -24,7 +24,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use humaux_application::recall_read::{
-    GatedProjectAttribution, MaterializedItem, RecallProjectContext,
+    GatedProjectAttribution, MaterializedItem, RecallProjectContext, RecallProjectRelation,
 };
 use humaux_domain::attribution::{self, ProjectLink, RuleId, SourceKind};
 use humaux_domain::authority::{EvidenceId, MemoryId};
@@ -226,38 +226,54 @@ pub fn recall_project_reader() -> ProjectAttributionReadPort {
     })
 }
 
+// shortcut: one rollup per distinct visible source; add a title-only definer if maximum-k measurements exceed the recall budget.
 const READ_RECALL_PROJECTS: &str = r#"
-    WITH selected AS (
+    WITH candidate_target AS (
         SELECT COALESCE($5::uuid, (
-            SELECT task.project_id
-            FROM coord.tasks AS task
+            SELECT task.project_id FROM coord.tasks AS task
             WHERE task.tenant_id = $1 AND task.task_id = $6
-              AND NOT EXISTS (
-                SELECT 1 FROM coord.workspace_unfiled_projects AS unfiled
-                 WHERE unfiled.tenant_id = task.tenant_id AND unfiled.project_id = task.project_id
-              )
         )) AS project_id
     ), declarations AS (
         SELECT evidence_id, project_id
         FROM private.evidence_projects
         WHERE tenant_id = $1 AND evidence_id = ANY($3::uuid[]) AND source_kind = 'DECLARED'
+    ), sources AS (
+        SELECT unnest($2::uuid[]) AS project_id UNION SELECT project_id FROM declarations
     ), requested AS (
-        SELECT unnest($2::uuid[]) AS project_id
-        UNION SELECT project_id FROM declarations
-        UNION SELECT project_id FROM selected WHERE project_id IS NOT NULL
+        SELECT project_id FROM sources
+        UNION SELECT project_id FROM candidate_target WHERE project_id IS NOT NULL
     ), visible AS MATERIALIZED (
         SELECT project_id FROM requested
         WHERE private.declared_project_visible($1, project_id, $4)
+          AND NOT EXISTS (
+            SELECT 1 FROM coord.workspace_unfiled_projects AS unfiled
+            WHERE unfiled.tenant_id = $1 AND unfiled.project_id = requested.project_id
+          )
+    ), target AS (
+        SELECT visible.project_id FROM candidate_target JOIN visible USING (project_id)
+    ), lineage AS MATERIALIZED (
+        SELECT visible.project_id, array_agg(ancestor.project_id) AS ancestors,
+               bool_or(ancestor.parent_id IS NULL) AS has_root
+        FROM target CROSS JOIN visible
+        CROSS JOIN LATERAL private.project_ancestors($1, visible.project_id, $4) AS ancestor
+        GROUP BY visible.project_id
     )
-    SELECT visible.project_id, (visible.project_id = selected.project_id) IS TRUE,
+    SELECT source.project_id,
+           CASE WHEN source.project_id = target.project_id THEN 'same'
+                WHEN related.ancestors && current_lineage.ancestors THEN 'related'
+                WHEN related.has_root AND current_lineage.has_root THEN 'other'
+           END,
            (SELECT child->>'title'
               FROM jsonb_array_elements(
-                    private.read_project_rollup($1, visible.project_id, 'PROJECT', $4)->'children'
+                    private.read_project_rollup($1, source.project_id, 'PROJECT', $4)->'children'
               ) AS child
-             WHERE child->>'project_id' = visible.project_id::text),
-           ARRAY(SELECT evidence_id FROM declarations WHERE project_id = visible.project_id)
-    FROM visible CROSS JOIN selected
-    ORDER BY visible.project_id
+             WHERE child->>'project_id' = source.project_id::text),
+           ARRAY(SELECT evidence_id FROM declarations WHERE project_id = source.project_id)
+    FROM sources AS source JOIN visible USING (project_id)
+    LEFT JOIN target ON TRUE
+    LEFT JOIN lineage AS related ON related.project_id = source.project_id
+    LEFT JOIN lineage AS current_lineage ON current_lineage.project_id = target.project_id
+    ORDER BY source.project_id
     "#;
 
 async fn read_recall_projects(
@@ -294,19 +310,26 @@ async fn read_recall_projects(
         .iter()
         .map(|id| id.0)
         .collect();
-    let visible: Vec<(Uuid, bool, String, Vec<Uuid>)> = sqlx::query_as(READ_RECALL_PROJECTS)
-        .bind(tenant)
-        .bind(&project_ids)
-        .bind(&evidence_ids)
-        .bind(&workspaces)
-        .bind(context.project_id)
-        .bind(context.task_id)
-        .fetch_all(&mut **txn)
-        .await?;
+    let visible: Vec<(Uuid, Option<String>, String, Vec<Uuid>)> =
+        sqlx::query_as(READ_RECALL_PROJECTS)
+            .bind(tenant)
+            .bind(&project_ids)
+            .bind(&evidence_ids)
+            .bind(&workspaces)
+            .bind(context.project_id)
+            .bind(context.task_id)
+            .fetch_all(&mut **txn)
+            .await?;
     let mut titles = BTreeMap::new();
-    for (project, current, title, declarations) in visible {
-        if current {
-            result.current_project = Some(project);
+    for (project, relation, title, declarations) in visible {
+        if let Some(relation) = relation {
+            let relation = match relation.as_str() {
+                "same" => RecallProjectRelation::Same,
+                "related" => RecallProjectRelation::Related,
+                "other" => RecallProjectRelation::Other,
+                _ => return Err(outside_closed_set("relation", &relation)),
+            };
+            result.relations.insert(project, relation);
         }
         for evidence in declarations {
             result
