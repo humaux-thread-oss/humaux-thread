@@ -401,6 +401,19 @@ async fn semantic_own_uid() -> u32 {
 /// `SemanticRecallRuntime` through, instead of holding an `EmbeddingProvider` directly (mirrors
 /// `tests/query_embedding_rpc.rs`'s `spawn_worker`).
 async fn spawn_semantic_worker(expected_gateway_uid: u32) -> String {
+    spawn_semantic_worker_with(expected_gateway_uid, semantic_provider(), 4).await
+}
+
+async fn spawn_semantic_worker_with<P>(
+    expected_gateway_uid: u32,
+    provider: Arc<P>,
+    dimension: u32,
+) -> String
+where
+    P: humaux_application::query_embedding_execution::WorkerQueryEmbeddingProvider<humaux_local_secret_scan::SealedRetrievalQuery>
+        + ?Sized
+        + 'static,
+{
     let socket_path = semantic_rpc_socket_path("worker");
     // dep: PostgreSQL(role_retrieval_worker) — test fixture pool for the mcp_gateway end-to-end suite
     let pg_dsn = std::env::var("HUMAUX_RETRIEVAL_WORKER_PG_DSN")
@@ -412,8 +425,8 @@ async fn spawn_semantic_worker(expected_gateway_uid: u32) -> String {
         expected_gateway_uid,
         calls,
         semantic_scanner(),
-        semantic_provider(),
-        4,
+        provider,
+        dimension,
         "gateway-test-provider".to_owned(),
     ));
     // dep: UDS(serve) — test serves the real retrieval-worker RPC router on a temp socket
@@ -441,6 +454,15 @@ async fn create_semantic_collection(
     registry: &IntraCellResourceRegistry,
     collection: &str,
 ) {
+    create_semantic_collection_with(transport, registry, collection, 4).await
+}
+
+async fn create_semantic_collection_with(
+    transport: &HttpIntraCellTransport,
+    registry: &IntraCellResourceRegistry,
+    collection: &str,
+    dimension: u32,
+) {
     let permit = authorize_cell_access(
         registry,
         IntraCellResource::QDRANT_REST,
@@ -450,7 +472,7 @@ async fn create_semantic_collection(
     for (path, body) in [
         (
             format!("/collections/{collection}"),
-            create_collection_body(4, Distance::Cosine, 1, 1, 1, ShardingMethod::Auto),
+            create_collection_body(dimension, Distance::Cosine, 1, 1, 1, ShardingMethod::Auto),
         ),
         (
             format!("/collections/{collection}/index"),
@@ -4309,6 +4331,15 @@ struct RecallHarness {
 }
 
 fn recall_harness(handle: &mut Handle, tag: &str) -> RecallHarness {
+    recall_harness_with(handle, tag, 4, spawn_semantic_worker)
+}
+
+fn recall_harness_with<F: std::future::Future<Output = String>>(
+    handle: &mut Handle,
+    tag: &str,
+    dimension: u32,
+    spawn: impl FnOnce(u32) -> F,
+) -> RecallHarness {
     let prefix = format!("c30{}", &Uuid::now_v7().simple().to_string()[..12]);
     let wire = format!("{prefix}.{}", "c".repeat(32));
     let credential = handle.seed_synthetic_service_credential_and_window(
@@ -4336,7 +4367,7 @@ fn recall_harness(handle: &mut Handle, tag: &str) -> RecallHarness {
         .block_on(handle.fresh_runtime())
         .expect("fresh semantic Gateway runtime");
     let gateway_uid = runtime_handle.block_on(semantic_own_uid());
-    let socket_path = runtime_handle.block_on(spawn_semantic_worker(gateway_uid));
+    let socket_path = runtime_handle.block_on(spawn(gateway_uid));
     let embedding_port: Arc<
         dyn humaux_application::retrieval_embedding_port::RetrievalEmbeddingPort,
     > = Arc::new(
@@ -4362,7 +4393,7 @@ fn recall_harness(handle: &mut Handle, tag: &str) -> RecallHarness {
         registry.clone(),
         SemanticRecallVersions {
             embedding_version: "embed-v1".to_owned(),
-            dimension: 4,
+            dimension,
         },
         Duration::from_secs(10),
         None,
