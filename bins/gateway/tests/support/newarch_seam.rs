@@ -2,7 +2,9 @@
 use super::*;
 use humaux_adapters::postgres::RetrievalWorkerDbPool;
 use humaux_adapters::projection_worker::{CardEmbedder, ProjectionWorkerDeps, run_once};
-use humaux_adapters::qdrant::{PlacementClass, PromotionState, RetrievalFamily, TenantPlacementRow};
+use humaux_adapters::qdrant::{
+    PlacementClass, PromotionState, RetrievalFamily, TenantPlacementRow,
+};
 use humaux_domain::egress::ProcessorId;
 use humaux_domain::error::ErrorCode;
 use humaux_local_secret_scan::SealedRetrievalCard;
@@ -24,7 +26,13 @@ impl CardEmbedder for FixtureEmbedding {
     }
 }
 
-async fn put_note(address: SocketAddr, bearer: &str, workspace: Uuid, subject: Uuid, label: &str) -> String {
+async fn put_note(
+    address: SocketAddr,
+    bearer: &str,
+    workspace: Uuid,
+    subject: Uuid,
+    label: &str,
+) -> String {
     let (status, response) = raw_request(
         address,
         &tool_call_headers("memory", bearer),
@@ -42,7 +50,10 @@ async fn put_note(address: SocketAddr, bearer: &str, workspace: Uuid, subject: U
     let stored = assert_tool_response(&response, ToolName::Memory);
     assert_eq!(stored["status"], "stored");
     assert_eq!(stored["indexing"], "scheduled");
-    stored["memory_id"].as_str().expect("note memory_id").to_owned()
+    stored["memory_id"]
+        .as_str()
+        .expect("note memory_id")
+        .to_owned()
 }
 
 async fn project(handle: &Handle, harness: &RecallHarness, query: &str) {
@@ -75,14 +86,24 @@ async fn project(handle: &Handle, harness: &RecallHarness, query: &str) {
             bytes_estimate: 0,
             promotion_state: PromotionState::Stable,
         },
-        family: StreamFamily::new(tenant, "workspace", handle.workspace_id, "knowledge", "ingest"),
+        family: StreamFamily::new(
+            tenant,
+            "workspace",
+            handle.workspace_id,
+            "knowledge",
+            "ingest",
+        ),
         embedding_version: "embed-v1".to_owned(),
         projection_version: "v1".to_owned(),
         dimension: 4,
         processor_id: ProcessorId(Uuid::from_u128(0x0171_0001)),
     };
     let receipt = run_once(&deps, 16).await.expect("project new MCP writes");
-    assert_eq!((receipt.done, receipt.failed, receipt.pending), (2, 0, 0), "{receipt:?}");
+    assert_eq!(
+        (receipt.done, receipt.failed, receipt.pending),
+        (2, 0, 0),
+        "{receipt:?}"
+    );
 }
 
 fn exercise_note_to_recall(project_note: bool) {
@@ -100,7 +121,8 @@ fn exercise_note_to_recall(project_note: bool) {
         let query = "When does the crew inspect the island greenhouse frost valve?";
         let runtime = handle.rt.handle().clone();
         runtime.block_on(async {
-            create_semantic_collection(&harness.transport, &harness.registry, &harness.collection).await;
+            create_semantic_collection(&harness.transport, &harness.registry, &harness.collection)
+                .await;
             let (address, server) = start(harness.app.take().expect("gateway app")).await;
             let a = put_note(address, &harness.bearer, workspace, subject_a, "dawn").await;
             let b = put_note(address, &harness.bearer, workspace, subject_b, "dusk").await;
@@ -114,7 +136,10 @@ fn exercise_note_to_recall(project_note: bool) {
             )
             .await;
             assert_eq!(status, 200, "NEWARCH_PROJECTED_NOTE_REQUIRED");
-            assert!(result["result"]["structuredContent"]["items"].is_array(), "NEWARCH_PROJECTED_NOTE_REQUIRED");
+            assert!(
+                result["result"]["structuredContent"]["items"].is_array(),
+                "NEWARCH_PROJECTED_NOTE_REQUIRED"
+            );
             let output = assert_tool_response(&result, ToolName::Recall);
             let ids = recalled_memory_ids(output);
             assert!(ids.contains(&a), "NEWARCH_PROJECTED_NOTE_REQUIRED");
@@ -122,7 +147,8 @@ fn exercise_note_to_recall(project_note: bool) {
             assert_eq!(ids.len(), 1);
             assert_ne!(output["completeness"]["class"], "exact");
             server.abort();
-            delete_semantic_collection(&harness.transport, &harness.registry, &harness.collection).await;
+            delete_semantic_collection(&harness.transport, &harness.registry, &harness.collection)
+                .await;
         });
     });
 }

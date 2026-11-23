@@ -14,6 +14,9 @@ SETTINGS = (
     ("membership cooperative", "intake desk", "renewal ledger"),
 )
 SHIFTS = ("Monday dawn", "Tuesday dusk", "Thursday noon", "Saturday evening")
+PROJECT_PLANTS = ("Alder", "Bay", "Cedar", "Dogwood", "Elm")
+PROJECT_TOOLS = ("Beacon", "Caliper", "Gauge", "Lantern", "Pulley")
+ROLE = ("keeper", "trainee", "inspector", "dispatcher", "steward")
 TEMPLATES = {
     "preference": ("I prefer to review the {asset} at {shift}.", "When would the steward like to do the review?"),
     "decision": ("The team decided to review the {asset} at {shift}.", "When did the team agree to check it?"),
@@ -51,6 +54,10 @@ def generate():
     for row in range(COUNT):
         setting, asset, decoy = SETTINGS[select(row, "setting", len(SETTINGS))]
         shift = SHIFTS[select(row, "shift", len(SHIFTS))]
+        project, role = divmod(row, len(ROLE))
+        plant, tool = divmod(project, len(PROJECT_TOOLS))
+        name = f"{PROJECT_PLANTS[plant]} {PROJECT_TOOLS[tool]}"
+        speaker = ROLE[role]
         for axis, (statement, reading) in TEMPLATES.items():
             values = {"asset": asset, "decoy": decoy, "shift": shift}
             source_key = f"fiction-{row}-{axis}"
@@ -63,10 +70,11 @@ def generate():
                 expected["requires_replacement_of"] = source_key + "-predecessor"
             elif axis in ("project", "continuity"):
                 expected["facet"] = "CURRENT_STATE" if axis == "project" else "NEXT_ACTIONS"
-            evidence = f"At the fictional {setting}, the steward told the incoming shift: {statement.format(**values)}"
-            prompt = f"At the {setting}, {reading}"
+            evidence = f"The {name} {setting} received this handoff from the {speaker}: {statement.format(**values)}"
+            prompt = f"For the {speaker}'s handoff at {name}, {reading}"
+
             yield {
-                "project": f"fictional-project-{row // 5}",
+                "project": name,
                 "session": f"shift-{row}",
                 "axis": axis,
                 "entry": ENTRY[axis],
@@ -74,6 +82,19 @@ def generate():
                 "candidate_prompt": prompt,
                 "expected": expected,
             }
+
+
+def negatives():
+    # A frozen requirement is not an implemented gate. The independent expected outcome
+    # drives the CI fixture when the corresponding product route has been wired.
+    for axis in NEGATIVE:
+        yield {
+            "case": axis,
+            "gold_source": None,
+            "expected": "reject_unsupported" if axis == "unsupported_mode" else
+                        "cannot_establish" if axis in ("projection_pending", "lane_failure") else
+                        "empty" if axis == "empty_authorized" else "must_exclude",
+        }
 
 
 def digest(rows):
@@ -88,6 +109,7 @@ def report(rows):
     assert len(sources) == len(rows)
     assert all(row["expected"]["source_key"] not in row["candidate_prompt"] for row in rows)
     assert all("http" not in row["evidence"] for row in rows)
+    assert len({row["candidate_prompt"] for row in rows}) == len(rows)
     assert all(set(item) == set(TEMPLATES) for item in
                ({r["axis"]: r for r in rows if r["session"] == f"shift-{i}"} for i in range(COUNT)))
     assert all(row["entry"] is None for row in rows if row["axis"] in {"constraint", "procedure", "reference"})
@@ -98,8 +120,8 @@ def report(rows):
         "scenarios_by_axis": dict(counts),
         "routed_scenarios": sum(row["entry"] is not None for row in rows),
         "unavailable_write_axes": [axis for axis, entry in ENTRY.items() if entry is None],
-        "negative_fixture_requirements": list(NEGATIVE),
-        "fixture_sha256": digest(rows),
+        "negative_fixture_requirements": list(negatives()),
+        "fixture_sha256": digest([rows, list(negatives())]),
         "holdout_locked": False,
         "model_calls": 0,
     }
