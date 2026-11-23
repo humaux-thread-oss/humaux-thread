@@ -320,18 +320,14 @@ fn start_maintenance_session<'scope, 'env, T: Send + 'scope>(
     (recv.recv_timeout(Duration::from_secs(5)).unwrap(), worker)
 }
 
-fn observe_checkpoint_wait(
-    observer: &mut postgres::Transaction<'_>,
-    waiter: i32,
-    expected_blockers: &[i32],
-) -> bool {
+fn observe_checkpoint_wait(observer: &mut impl GenericClient, waiter: i32, blocker: i32) -> bool {
     let start = Instant::now();
     loop {
         let blockers: Vec<i32> = observer
             .query_one("SELECT pg_blocking_pids($1)", &[&waiter])
             .unwrap()
             .get(0);
-        if blockers.iter().any(|pid| expected_blockers.contains(pid)) {
+        if blockers.contains(&blocker) {
             eprintln!("READ COMMITTED checkpoint wait: PID {waiter} blocked by {blockers:?}");
             return true;
         }
@@ -358,7 +354,7 @@ fn commit_ordered_sessions(
                 close_with_receipt(txn, run, &receipt)
             }
         });
-        let blocked = observe_checkpoint_wait(&mut first, pid, &[first_pid]);
+        let blocked = observe_checkpoint_wait(&mut first, pid, first_pid);
         first.commit().unwrap();
         (blocked, second.join().unwrap())
     });
@@ -514,52 +510,58 @@ fn u6_open_commits_before_waiting_resume_and_switch() {
             let tenant = handle.tenant_id;
             assert_eq!(activation(&mut handle.admin, tenant, "v1"), (true, None));
             assert_eq!(fixture.current(&mut handle.admin), None);
-            // dep: PostgreSQL(owner) — keep the opening transaction live while both waiters queue
-            let mut first = handle
-                .admin
-                .build_transaction()
-                .isolation_level(postgres::IsolationLevel::ReadCommitted)
-                .start()
-                .unwrap();
-            bind_maintenance(&mut first, tenant).unwrap();
-            let (run, generation, boundary, resumed) =
-                fixture.open_in_txn(&mut first, &fixture.label).unwrap();
-            assert!(!resumed);
-            let old_activation = activation(&mut first, tenant, "v1")
-                .1
-                .expect("first open binds legacy serving");
-            let receipt = fixture.report(&mut first, run);
-            thread::scope(|scope| {
+            let (run, old_activation, receipt) = thread::scope(|scope| {
+                // dep: PostgreSQL(owner) — the first open holds the checkpoint until resume is waiting
+                let mut first = handle
+                    .admin
+                    .build_transaction()
+                    .isolation_level(postgres::IsolationLevel::ReadCommitted)
+                    .start()
+                    .unwrap();
+                bind_maintenance(&mut first, tenant).unwrap();
+                let (run, generation, boundary, resumed) =
+                    fixture.open_in_txn(&mut first, &fixture.label).unwrap();
+                assert!(!resumed);
+                let old_activation = activation(&mut first, tenant, "v1")
+                    .1
+                    .expect("first open binds legacy serving");
+                let receipt = fixture.report(&mut first, run);
                 let first_pid = backend_pid(&mut first);
-                let (resume_pid, resume) = start_maintenance_session(scope, tenant, |txn| {
+                let (announce_resume, resume_acquired) = sync_channel(1);
+                let (commit_resume, release_resume) = sync_channel(1);
+                let (resume_pid, resume) = start_maintenance_session(scope, tenant, move |txn| {
                     let reopened = fixture.open_in_txn(txn, &fixture.label)?;
+                    announce_resume.send(()).unwrap();
+                    release_resume
+                        .recv_timeout(Duration::from_secs(10))
+                        .unwrap();
                     Ok((reopened, activation(txn, tenant, "v1")))
                 });
-                assert!(observe_checkpoint_wait(
-                    &mut first,
-                    resume_pid,
-                    &[first_pid]
-                ));
+                assert!(observe_checkpoint_wait(&mut first, resume_pid, first_pid));
+                first.commit().unwrap();
+
+                // #905: a wait edge alone does not establish the next checkpoint owner.
+                resume_acquired
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap();
                 let (switch_pid, switch) = start_maintenance_session(scope, tenant, |txn| {
                     switch_checkpoints(txn, tenant, "v2")
                 });
-                assert!(observe_checkpoint_wait(
-                    &mut first,
-                    switch_pid,
-                    &[first_pid, resume_pid]
-                ));
-                first.commit().unwrap();
+                let blocked = observe_checkpoint_wait(&mut handle.admin, switch_pid, resume_pid);
+                commit_resume.send(()).unwrap();
                 let (reopened, binding) = resume.join().unwrap().unwrap();
+                switch.join().unwrap().unwrap();
+                assert!(blocked, "the switch must wait on the resume transaction");
                 assert_eq!(reopened, (run, generation, boundary, true));
                 assert_eq!(
                     binding,
                     (true, Some(old_activation)),
                     "waiting resume must see the committed activation before the switch"
                 );
-                switch.join().unwrap().unwrap();
                 eprintln!(
                     "open first: same fingerprint resumed {run}, preserving activation {old_activation}"
                 );
+                (run, old_activation, receipt)
             });
             assert_one_open(&mut handle.admin, tenant);
             let (serving, v2_activation) = activation(&mut handle.admin, tenant, "v2");
@@ -613,36 +615,43 @@ fn u6_switch_commits_before_waiting_opens_and_refuses_other_fingerprint() {
             let fixture = &U6Fixture::seed(&mut handle);
             let tenant = handle.tenant_id;
             assert_eq!(activation(&mut handle.admin, tenant, "v1"), (true, None));
-            // dep: PostgreSQL(owner) — hold the serving switch before either rebuild can open
-            let mut first = handle
-                .admin
-                .build_transaction()
-                .isolation_level(postgres::IsolationLevel::ReadCommitted)
-                .start()
-                .unwrap();
-            bind_maintenance(&mut first, tenant).unwrap();
-            switch_checkpoints(&mut first, tenant, "v2").unwrap();
-            switch_checkpoints(&mut first, tenant, "v1").unwrap();
-            let switched_activation = activation(&mut first, tenant, "v1")
-                .1
-                .expect("switch minted activation");
-            thread::scope(|scope| {
+            let switched_activation = thread::scope(|scope| {
+                // dep: PostgreSQL(owner) — the serving switch initially holds the checkpoint
+                let mut first = handle
+                    .admin
+                    .build_transaction()
+                    .isolation_level(postgres::IsolationLevel::ReadCommitted)
+                    .start()
+                    .unwrap();
+                bind_maintenance(&mut first, tenant).unwrap();
+                switch_checkpoints(&mut first, tenant, "v2").unwrap();
+                switch_checkpoints(&mut first, tenant, "v1").unwrap();
+                let switched_activation = activation(&mut first, tenant, "v1")
+                    .1
+                    .expect("switch minted activation");
                 let first_pid = backend_pid(&mut first);
-                let (open_pid, open) = start_maintenance_session(scope, tenant, |txn| {
+                let (announce_open, open_acquired) = sync_channel(1);
+                let (commit_open, release_open) = sync_channel(1);
+                let (open_pid, open) = start_maintenance_session(scope, tenant, move |txn| {
                     let opened = fixture.open_in_txn(txn, &fixture.label)?;
+                    announce_open.send(()).unwrap();
+                    release_open.recv_timeout(Duration::from_secs(10)).unwrap();
                     Ok((opened, activation(txn, tenant, "v1")))
                 });
-                assert!(observe_checkpoint_wait(&mut first, open_pid, &[first_pid]));
+                assert!(observe_checkpoint_wait(&mut first, open_pid, first_pid));
+                first.commit().unwrap();
+
+                open_acquired.recv_timeout(Duration::from_secs(5)).unwrap();
                 let (other_pid, other) = start_maintenance_session(scope, tenant, |txn| {
                     fixture.open_in_txn(txn, "other fingerprint")
                 });
-                assert!(observe_checkpoint_wait(
-                    &mut first,
-                    other_pid,
-                    &[first_pid, open_pid]
-                ));
-                first.commit().unwrap();
+                let blocked = observe_checkpoint_wait(&mut handle.admin, other_pid, open_pid);
+                commit_open.send(()).unwrap();
                 let ((run, _, _, resumed), binding) = open.join().unwrap().unwrap();
+                assert!(
+                    blocked,
+                    "the unregistered open must wait on the registered open"
+                );
                 assert!(!resumed);
                 assert_eq!(
                     binding,
@@ -662,6 +671,7 @@ fn u6_switch_commits_before_waiting_opens_and_refuses_other_fingerprint() {
                 eprintln!(
                     "switch first: open {run} kept {switched_activation}; losing open refused with 55000 {reason}"
                 );
+                switched_activation
             });
             assert_one_open(&mut handle.admin, tenant);
             assert_eq!(

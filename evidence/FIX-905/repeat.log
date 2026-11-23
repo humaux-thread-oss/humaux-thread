@@ -1,0 +1,305 @@
+e60974b21dc5d3b9ecf23fd2a23a9aaa5cc553f1
+2b2dcb1b2d970f153d1a4bd594cceb44a7dbeee531c58b45ad1f1ad2510c1e35  crates/adapters/tests/serving_repo.rs
+5a2afad78e17c3a4281fdebfeed4ec61f55b0387e5b287712f76f8d051081c99  /Volumes/data/cargo-target/debug/build/humaux-adapters/735f6153dd1bc758/out/serving_repo-735f6153dd1bc758
+PostgreSQL 19.0 (Debian 19.0-1.pgdg13+1) on aarch64-unknown-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit
+command: serving_repo test binary u6_switch_commits_before_waiting_opens_and_refuses_other_fingerprint --exact --nocapture
+
+=== 01/30 ===
+
+running 1 test
+READ COMMITTED checkpoint wait: PID 259 blocked by [256]
+READ COMMITTED checkpoint wait: PID 260 blocked by [259]
+switch first: open 01a20abb-ab89-7174-882a-23ad32ead8e5 kept 01a20abb-ab55-72b0-8bce-db3b72532bd6; losing open refused with 55000 rebuild refused: rebuild_open_with_other_fingerprint
+test u6_switch_commits_before_waiting_opens_and_refuses_other_fingerprint ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 24 filtered out; finished in 0.31s
+
+=== 02/30 ===
+
+running 1 test
+READ COMMITTED checkpoint wait: PID 264 blocked by [261]
+READ COMMITTED checkpoint wait: PID 265 blocked by [264]
+switch first: open 01a20abb-ad03-753e-b13e-7535bb2135f3 kept 01a20abb-acad-7a2f-88d3-edde916607e3; losing open refused with 55000 rebuild refused: rebuild_open_with_other_fingerprint
+test u6_switch_commits_before_waiting_opens_and_refuses_other_fingerprint ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 24 filtered out; finished in 0.35s
+
+=== 03/30 ===
+
+running 1 test
+READ COMMITTED checkpoint wait: PID 269 blocked by [266]
+READ COMMITTED checkpoint wait: PID 270 blocked by [269]
+switch first: open 01a20abb-ae5b-7e4d-8387-2acd23fed1d5 kept 01a20abb-ae1d-77d7-be25-013ddba640cc; losing open refused with 55000 rebuild refused: rebuild_open_with_other_fingerprint
+test u6_switch_commits_before_waiting_opens_and_refuses_other_fingerprint ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 24 filtered out; finished in 0.34s
+
+=== 04/30 ===
+
+running 1 test
+READ COMMITTED checkpoint wait: PID 274 blocked by [271]
+READ COMMITTED checkpoint wait: PID 275 blocked by [274]
+switch first: open 01a20abb-aff1-7bf9-a4f9-95701fe2c1ea kept 01a20abb-afaf-734e-8be5-ac249427390a; losing open refused with 55000 rebuild refused: rebuild_open_with_other_fingerprint
+test u6_switch_commits_before_waiting_opens_and_refuses_other_fingerprint ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 24 filtered out; finished in 0.36s
+
+=== 05/30 ===
+
+running 1 test
+READ COMMITTED checkpoint wait: PID 279 blocked by [276]
+READ COMMITTED checkpoint wait: PID 280 blocked by [279]
+switch first: open 01a20abb-b146-7b01-92a7-cec096483984 kept 01a20abb-b0f9-7c60-8e79-f74d88c13647; losing open refused with 55000 rebuild refused: rebuild_open_with_other_fingerprint
+test u6_switch_commits_before_waiting_opens_and_refuses_other_fingerprint ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 24 filtered out; finished in 0.36s
+
+=== 06/30 ===
+
+running 1 test
+READ COMMITTED checkpoint wait: PID 284 blocked by [281]
+READ COMMITTED checkpoint wait: PID 285 blocked by [284]
+switch first: open 01a20abb-b2b1-7194-ad75-fee688f33200 kept 01a20abb-b277-745d-94bf-2f06be1d3a48; losing open refused with 55000 rebuild refused: rebuild_open_with_other_fingerprint
+test u6_switch_commits_before_waiting_opens_and_refuses_other_fingerprint ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 24 filtered out; finished in 0.30s
+
+=== 07/30 ===
+
+running 1 test
+READ COMMITTED checkpoint wait: PID 289 blocked by [286]
+READ COMMITTED checkpoint wait: PID 290 blocked by [289]
+switch first: open 01a20abb-b43e-7e8d-a538-79e946c9d0b4 kept 01a20abb-b405-7128-a018-9336b40032ab; losing open refused with 55000 rebuild refused: rebuild_open_with_other_fingerprint
+test u6_switch_commits_before_waiting_opens_and_refuses_other_fingerprint ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 24 filtered out; finished in 0.36s
+
+=== 08/30 ===
+
+running 1 test
+READ COMMITTED checkpoint wait: PID 294 blocked by [291]
+READ COMMITTED checkpoint wait: PID 295 blocked by [294]
+switch first: open 01a20abb-b5ae-7b4b-93d8-026a3242a32a kept 01a20abb-b579-7904-913b-48319c1fa102; losing open refused with 55000 rebuild refused: rebuild_open_with_other_fingerprint
+test u6_switch_commits_before_waiting_opens_and_refuses_other_fingerprint ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 24 filtered out; finished in 0.33s
+
+=== 09/30 ===
+
+running 1 test
+READ COMMITTED checkpoint wait: PID 299 blocked by [296]
+READ COMMITTED checkpoint wait: PID 300 blocked by [299]
+switch first: open 01a20abb-b6e8-77a3-8866-c7690b9dd1e9 kept 01a20abb-b6ae-7c2b-9509-f1fa44414306; losing open refused with 55000 rebuild refused: rebuild_open_with_other_fingerprint
+test u6_switch_commits_before_waiting_opens_and_refuses_other_fingerprint ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 24 filtered out; finished in 0.32s
+
+=== 10/30 ===
+
+running 1 test
+READ COMMITTED checkpoint wait: PID 304 blocked by [301]
+READ COMMITTED checkpoint wait: PID 305 blocked by [304]
+switch first: open 01a20abb-b84c-7391-9bbc-f36de6e0cfae kept 01a20abb-b80f-79a0-9fec-eb31f52f3df4; losing open refused with 55000 rebuild refused: rebuild_open_with_other_fingerprint
+test u6_switch_commits_before_waiting_opens_and_refuses_other_fingerprint ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 24 filtered out; finished in 0.30s
+
+=== 11/30 ===
+
+running 1 test
+READ COMMITTED checkpoint wait: PID 309 blocked by [306]
+READ COMMITTED checkpoint wait: PID 310 blocked by [309]
+switch first: open 01a20abb-b97b-750d-859a-bc65c876dfa8 kept 01a20abb-b94a-7925-9e08-1ff19dba2bb2; losing open refused with 55000 rebuild refused: rebuild_open_with_other_fingerprint
+test u6_switch_commits_before_waiting_opens_and_refuses_other_fingerprint ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 24 filtered out; finished in 0.27s
+
+=== 12/30 ===
+
+running 1 test
+READ COMMITTED checkpoint wait: PID 314 blocked by [311]
+READ COMMITTED checkpoint wait: PID 315 blocked by [314]
+switch first: open 01a20abb-ba84-7f62-a757-c5fadbf927e8 kept 01a20abb-ba54-715e-8636-9bedcf0aeeff; losing open refused with 55000 rebuild refused: rebuild_open_with_other_fingerprint
+test u6_switch_commits_before_waiting_opens_and_refuses_other_fingerprint ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 24 filtered out; finished in 0.25s
+
+=== 13/30 ===
+
+running 1 test
+READ COMMITTED checkpoint wait: PID 319 blocked by [316]
+READ COMMITTED checkpoint wait: PID 320 blocked by [319]
+switch first: open 01a20abb-bb97-7cdf-9b95-5506b1777655 kept 01a20abb-bb62-77f9-9e26-83dd1f735632; losing open refused with 55000 rebuild refused: rebuild_open_with_other_fingerprint
+test u6_switch_commits_before_waiting_opens_and_refuses_other_fingerprint ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 24 filtered out; finished in 0.25s
+
+=== 14/30 ===
+
+running 1 test
+READ COMMITTED checkpoint wait: PID 324 blocked by [321]
+READ COMMITTED checkpoint wait: PID 325 blocked by [324]
+switch first: open 01a20abb-bc99-7a08-9103-618149240b2a kept 01a20abb-bc6b-7925-b7fe-ecaf73b84dc0; losing open refused with 55000 rebuild refused: rebuild_open_with_other_fingerprint
+test u6_switch_commits_before_waiting_opens_and_refuses_other_fingerprint ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 24 filtered out; finished in 0.25s
+
+=== 15/30 ===
+
+running 1 test
+READ COMMITTED checkpoint wait: PID 329 blocked by [326]
+READ COMMITTED checkpoint wait: PID 330 blocked by [329]
+switch first: open 01a20abb-bdbe-7a9f-9b5b-803796606038 kept 01a20abb-bd8a-7dd6-a0eb-9df2d1838473; losing open refused with 55000 rebuild refused: rebuild_open_with_other_fingerprint
+test u6_switch_commits_before_waiting_opens_and_refuses_other_fingerprint ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 24 filtered out; finished in 0.27s
+
+=== 16/30 ===
+
+running 1 test
+READ COMMITTED checkpoint wait: PID 334 blocked by [331]
+READ COMMITTED checkpoint wait: PID 335 blocked by [334]
+switch first: open 01a20abb-bedd-7fdf-a8cb-88297d16f587 kept 01a20abb-bea8-798b-bb8a-b0085e9bfba1; losing open refused with 55000 rebuild refused: rebuild_open_with_other_fingerprint
+test u6_switch_commits_before_waiting_opens_and_refuses_other_fingerprint ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 24 filtered out; finished in 0.27s
+
+=== 17/30 ===
+
+running 1 test
+READ COMMITTED checkpoint wait: PID 339 blocked by [336]
+READ COMMITTED checkpoint wait: PID 340 blocked by [339]
+switch first: open 01a20abb-bfec-706c-98be-6d8cc67d66e8 kept 01a20abb-bfbe-722b-975b-ca603cacc4f0; losing open refused with 55000 rebuild refused: rebuild_open_with_other_fingerprint
+test u6_switch_commits_before_waiting_opens_and_refuses_other_fingerprint ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 24 filtered out; finished in 0.24s
+
+=== 18/30 ===
+
+running 1 test
+READ COMMITTED checkpoint wait: PID 344 blocked by [341]
+READ COMMITTED checkpoint wait: PID 345 blocked by [344]
+switch first: open 01a20abb-c0f5-7383-b73e-74aec997dd89 kept 01a20abb-c0c4-773f-9c2f-3b40fba2a591; losing open refused with 55000 rebuild refused: rebuild_open_with_other_fingerprint
+test u6_switch_commits_before_waiting_opens_and_refuses_other_fingerprint ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 24 filtered out; finished in 0.25s
+
+=== 19/30 ===
+
+running 1 test
+READ COMMITTED checkpoint wait: PID 349 blocked by [346]
+READ COMMITTED checkpoint wait: PID 350 blocked by [349]
+switch first: open 01a20abb-c1f3-73e3-a42c-b66085484386 kept 01a20abb-c1c4-795d-92ce-4f70faf82819; losing open refused with 55000 rebuild refused: rebuild_open_with_other_fingerprint
+test u6_switch_commits_before_waiting_opens_and_refuses_other_fingerprint ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 24 filtered out; finished in 0.24s
+
+=== 20/30 ===
+
+running 1 test
+READ COMMITTED checkpoint wait: PID 354 blocked by [351]
+READ COMMITTED checkpoint wait: PID 355 blocked by [354]
+switch first: open 01a20abb-c2f1-7041-bdaf-81b4fd32d4e2 kept 01a20abb-c2c3-7076-867c-2ebcb25338e6; losing open refused with 55000 rebuild refused: rebuild_open_with_other_fingerprint
+test u6_switch_commits_before_waiting_opens_and_refuses_other_fingerprint ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 24 filtered out; finished in 0.23s
+
+=== 21/30 ===
+
+running 1 test
+READ COMMITTED checkpoint wait: PID 359 blocked by [356]
+READ COMMITTED checkpoint wait: PID 360 blocked by [359]
+switch first: open 01a20abb-c3dd-790d-8dbb-141f1d2b319d kept 01a20abb-c3b2-74a9-8def-ebef164051cb; losing open refused with 55000 rebuild refused: rebuild_open_with_other_fingerprint
+test u6_switch_commits_before_waiting_opens_and_refuses_other_fingerprint ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 24 filtered out; finished in 0.23s
+
+=== 22/30 ===
+
+running 1 test
+READ COMMITTED checkpoint wait: PID 364 blocked by [361]
+READ COMMITTED checkpoint wait: PID 365 blocked by [364]
+switch first: open 01a20abb-c4d9-7751-a96e-a2cffa0b447c kept 01a20abb-c4ad-7a1f-b80e-54d604a87d7e; losing open refused with 55000 rebuild refused: rebuild_open_with_other_fingerprint
+test u6_switch_commits_before_waiting_opens_and_refuses_other_fingerprint ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 24 filtered out; finished in 0.23s
+
+=== 23/30 ===
+
+running 1 test
+READ COMMITTED checkpoint wait: PID 369 blocked by [366]
+READ COMMITTED checkpoint wait: PID 370 blocked by [369]
+switch first: open 01a20abb-c5d3-73a8-870b-1a5929535dd6 kept 01a20abb-c5a0-7aab-90e3-e233035f7c0c; losing open refused with 55000 rebuild refused: rebuild_open_with_other_fingerprint
+test u6_switch_commits_before_waiting_opens_and_refuses_other_fingerprint ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 24 filtered out; finished in 0.23s
+
+=== 24/30 ===
+
+running 1 test
+READ COMMITTED checkpoint wait: PID 374 blocked by [371]
+READ COMMITTED checkpoint wait: PID 375 blocked by [374]
+switch first: open 01a20abb-c6cb-76b3-842c-c453c322dcde kept 01a20abb-c69d-7d85-8a1b-4d526fc7293a; losing open refused with 55000 rebuild refused: rebuild_open_with_other_fingerprint
+test u6_switch_commits_before_waiting_opens_and_refuses_other_fingerprint ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 24 filtered out; finished in 0.24s
+
+=== 25/30 ===
+
+running 1 test
+READ COMMITTED checkpoint wait: PID 379 blocked by [376]
+READ COMMITTED checkpoint wait: PID 380 blocked by [379]
+switch first: open 01a20abb-c7c6-71cd-b741-d18f446eef64 kept 01a20abb-c797-7545-9695-67d0715cf41d; losing open refused with 55000 rebuild refused: rebuild_open_with_other_fingerprint
+test u6_switch_commits_before_waiting_opens_and_refuses_other_fingerprint ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 24 filtered out; finished in 0.27s
+
+=== 26/30 ===
+
+running 1 test
+READ COMMITTED checkpoint wait: PID 384 blocked by [381]
+READ COMMITTED checkpoint wait: PID 385 blocked by [384]
+switch first: open 01a20abb-c8f1-78e3-9d37-1c92780b78e7 kept 01a20abb-c8c0-7ed1-9724-9a01a924d1f8; losing open refused with 55000 rebuild refused: rebuild_open_with_other_fingerprint
+test u6_switch_commits_before_waiting_opens_and_refuses_other_fingerprint ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 24 filtered out; finished in 0.25s
+
+=== 27/30 ===
+
+running 1 test
+READ COMMITTED checkpoint wait: PID 389 blocked by [386]
+READ COMMITTED checkpoint wait: PID 390 blocked by [389]
+switch first: open 01a20abb-ca0f-78f4-90d9-6cc63989d93c kept 01a20abb-c9dc-7678-a4dc-4260b8ce0584; losing open refused with 55000 rebuild refused: rebuild_open_with_other_fingerprint
+test u6_switch_commits_before_waiting_opens_and_refuses_other_fingerprint ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 24 filtered out; finished in 0.28s
+
+=== 28/30 ===
+
+running 1 test
+READ COMMITTED checkpoint wait: PID 394 blocked by [391]
+READ COMMITTED checkpoint wait: PID 395 blocked by [394]
+switch first: open 01a20abb-cb31-7bb5-b278-680c93279a46 kept 01a20abb-cafa-70b9-b961-f2c1794b2749; losing open refused with 55000 rebuild refused: rebuild_open_with_other_fingerprint
+test u6_switch_commits_before_waiting_opens_and_refuses_other_fingerprint ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 24 filtered out; finished in 0.28s
+
+=== 29/30 ===
+
+running 1 test
+READ COMMITTED checkpoint wait: PID 399 blocked by [396]
+READ COMMITTED checkpoint wait: PID 400 blocked by [399]
+switch first: open 01a20abb-cc59-7087-9d35-c7c975572475 kept 01a20abb-cc2c-7099-bcda-d4a91f0fbb9e; losing open refused with 55000 rebuild refused: rebuild_open_with_other_fingerprint
+test u6_switch_commits_before_waiting_opens_and_refuses_other_fingerprint ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 24 filtered out; finished in 0.25s
+
+=== 30/30 ===
+
+running 1 test
+READ COMMITTED checkpoint wait: PID 404 blocked by [401]
+READ COMMITTED checkpoint wait: PID 405 blocked by [404]
+switch first: open 01a20abb-cd63-743c-a4ad-aaf1defe4e0c kept 01a20abb-cd34-7d56-9252-e37c0a97bc5c; losing open refused with 55000 rebuild refused: rebuild_open_with_other_fingerprint
+test u6_switch_commits_before_waiting_opens_and_refuses_other_fingerprint ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 24 filtered out; finished in 0.25s

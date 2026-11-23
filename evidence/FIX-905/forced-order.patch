@@ -1,0 +1,152 @@
+diff --git a/crates/adapters/tests/serving_repo.rs b/crates/adapters/tests/serving_repo.rs
+index 3ca95f51..f514beed 100644
+--- a/crates/adapters/tests/serving_repo.rs
++++ b/crates/adapters/tests/serving_repo.rs
+@@ -605,6 +605,24 @@ fn u6_open_commits_before_waiting_resume_and_switch() {
+     );
+ }
+
++fn trace_own_xid(txn: &mut postgres::Transaction<'_>, phase: &str) {
++    let row = txn.query_one(
++        "SELECT format('pid=%s xid=%s snapshot=%s isolation=%s', pg_backend_pid(), pg_current_xact_id(), pg_current_snapshot(), current_setting('transaction_isolation'))",
++        &[],
++    ).unwrap();
++    eprintln!("{phase}: {}", row.get::<_, String>(0));
++}
++
++fn trace_locks(txn: &mut postgres::Transaction<'_>, phase: &str, pids: &[i32]) {
++    eprintln!("pg_locks {phase}:");
++    for row in txn.query(
++        "SELECT format('pid=%s xid=%s type=%s mode=%s granted=%s relation=%s page=%s tuple=%s',          pid, transactionid, locktype, mode, granted, relation::regclass, page, tuple)          FROM pg_locks WHERE pid = ANY($1) AND locktype IN ('transactionid', 'tuple')          ORDER BY pid, locktype, granted DESC",
++        &[&pids],
++    ).unwrap() {
++        eprintln!("  {}", row.get::<_, String>(0));
++    }
++}
++
+ #[test]
+ fn u6_switch_commits_before_waiting_opens_and_refuses_other_fingerprint() {
+     run_db_fixture::<ServingFixture, _>(
+@@ -613,55 +631,87 @@ fn u6_switch_commits_before_waiting_opens_and_refuses_other_fingerprint() {
+             let fixture = &U6Fixture::seed(&mut handle);
+             let tenant = handle.tenant_id;
+             assert_eq!(activation(&mut handle.admin, tenant, "v1"), (true, None));
+-            // dep: PostgreSQL(owner) — hold the serving switch before either rebuild can open
+-            let mut first = handle
+-                .admin
+-                .build_transaction()
+-                .isolation_level(postgres::IsolationLevel::ReadCommitted)
+-                .start()
+-                .unwrap();
+-            bind_maintenance(&mut first, tenant).unwrap();
+-            switch_checkpoints(&mut first, tenant, "v2").unwrap();
+-            switch_checkpoints(&mut first, tenant, "v1").unwrap();
+-            let switched_activation = activation(&mut first, tenant, "v1")
+-                .1
+-                .expect("switch minted activation");
+-            thread::scope(|scope| {
+-                let first_pid = backend_pid(&mut first);
+-                let (open_pid, open) = start_maintenance_session(scope, tenant, |txn| {
+-                    let opened = fixture.open_in_txn(txn, &fixture.label)?;
++            let switched_activation = thread::scope(|scope| {
++                // dep: PostgreSQL(owner) — hold the serving switch before either rebuild can open
++                let mut first = handle
++                    .admin
++                    .build_transaction()
++                    .isolation_level(postgres::IsolationLevel::ReadCommitted)
++                    .start()
++                    .unwrap();
++                bind_maintenance(&mut first, tenant).unwrap();
++                switch_checkpoints(&mut first, tenant, "v2").unwrap();
++                switch_checkpoints(&mut first, tenant, "v1").unwrap();
++                let switched_activation = activation(&mut first, tenant, "v1")
++                    .1
++                    .expect("switch minted activation");
++                let switch_pid = backend_pid(&mut first);
++                let (release, held) = sync_channel(1);
++                let (ready, acquired) = sync_channel(1);
++                let reverse = std::env::var_os("FIX905_REVERSE").is_some();
++                let label = if reverse { "other fingerprint" } else { &fixture.label };
++                let (leader_pid, leader) = start_maintenance_session(scope, tenant, move |txn| {
++                    let opened = fixture.open_in_txn(txn, label)?;
++                    trace_own_xid(txn, "leader after open, before commit");
++                    ready.send(()).unwrap();
++                    held.recv_timeout(Duration::from_secs(10)).unwrap();
+                     Ok((opened, activation(txn, tenant, "v1")))
+                 });
+-                assert!(observe_checkpoint_wait(&mut first, open_pid, &[first_pid]));
+-                let (other_pid, other) = start_maintenance_session(scope, tenant, |txn| {
+-                    fixture.open_in_txn(txn, "other fingerprint")
+-                });
+-                assert!(observe_checkpoint_wait(
+-                    &mut first,
+-                    other_pid,
+-                    &[first_pid, open_pid]
+-                ));
++                assert!(observe_checkpoint_wait(&mut first, leader_pid, &[switch_pid]));
++                trace_locks(&mut first, "switch holds v1 before commit", &[switch_pid, leader_pid]);
+                 first.commit().unwrap();
+-                let ((run, _, _, resumed), binding) = open.join().unwrap().unwrap();
++                eprintln!("COMMIT serving switch PID={switch_pid}");
++                let (opened, error) = if reverse {
++                    // The unregistered fingerprint takes the checkpoint after the switch, before
++                    // the registered opener is even submitted. Its statement aborts its txn.
++                    let error = leader.join().unwrap().unwrap_err();
++                    eprintln!("ROLLBACK PID={leader_pid} SQLSTATE={} constraint={:?}", error.code().unwrap().code(), error.as_db_error().unwrap().constraint());
++                    let (follower_pid, follower) = start_maintenance_session(scope, tenant, |txn| {
++                        let opened = fixture.open_in_txn(txn, &fixture.label)?;
++                        trace_own_xid(txn, "registered follower after failed first open");
++                        Ok((opened, activation(txn, tenant, "v1")))
++                    });
++                    let opened = follower.join().unwrap().unwrap();
++                    eprintln!("COMMIT registered PID={follower_pid}");
++                    (opened, error)
++                } else {
++                    acquired.recv_timeout(Duration::from_secs(5)).unwrap();
++                    let (follower_pid, follower) = start_maintenance_session(scope, tenant, |txn| {
++                        trace_own_xid(txn, "unregistered follower before open");
++                        fixture.open_in_txn(txn, "other fingerprint")
++                    });
++                    let mut observer = handle.admin.transaction().unwrap();
++                    let blocked = observe_checkpoint_wait(&mut observer, follower_pid, &[leader_pid]);
++                    trace_locks(&mut observer, "registered opener holds v1 before commit", &[leader_pid, follower_pid]);
++                    let count: i64 = observer.query_one(
++                        "SELECT count(*) FROM projection.rebuild_runs WHERE tenant_id = $1",
++                        &[&tenant],
++                    ).unwrap().get(0);
++                    assert_eq!(count, 0, "observer must not see uncommitted open");
++                    eprintln!("independent observer before leader commit: visible runs={count}");
++                    release.send(()).unwrap();
++                    let opened = leader.join().unwrap().unwrap();
++                    assert!(blocked);
++                    eprintln!("COMMIT registered PID={leader_pid}");
++                    let error = follower.join().unwrap().unwrap_err();
++                    eprintln!("ROLLBACK PID={follower_pid} SQLSTATE={} message={}", error.code().unwrap().code(), error.as_db_error().unwrap().message());
++                    (opened, error)
++                };
++                let ((run, _, _, resumed), binding) = opened;
+                 assert!(!resumed);
+                 assert_eq!(
+                     binding,
+                     (true, Some(switched_activation)),
+                     "waiting open must preserve the committed serving activation"
+                 );
+-                let error = other.join().unwrap().unwrap_err();
+                 assert_eq!(
+                     error.code(),
+                     Some(&SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE)
+                 );
+                 let reason = error.as_db_error().unwrap().message();
+-                assert_eq!(
+-                    reason,
+-                    "rebuild refused: rebuild_open_with_other_fingerprint"
+-                );
+-                eprintln!(
+-                    "switch first: open {run} kept {switched_activation}; losing open refused with 55000 {reason}"
+-                );
++                assert_eq!(reason, "rebuild refused: rebuild_open_with_other_fingerprint");
++                eprintln!("switch first: open {run} kept {switched_activation}; losing open refused with 55000 {reason}");
++                switched_activation
+             });
+             assert_one_open(&mut handle.admin, tenant);
+             assert_eq!(

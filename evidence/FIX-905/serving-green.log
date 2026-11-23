@@ -1,0 +1,57 @@
+warning: unused field `repository` in `workspace.package`
+  --> Cargo.toml:16:1
+   |
+16 | repository = "https://github.com/luogangan7-lgtm/humaux-thread"
+   | ^^^^^^^^^^
+   |
+   = note: `cargo::unused_workspace_package_fields` is set to `warn` by default
+help: consider removing the field `workspace.package.repository`
+warning: workspace (manifest) generated 1 warning
+   Compiling humaux-adapters v0.1.0 (/Volumes/data/humaux-thread/fix-905/crates/adapters)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.19s
+     Running tests/serving_repo.rs (/Volumes/data/cargo-target/debug/build/humaux-adapters/735f6153dd1bc758/out/serving_repo-735f6153dd1bc758)
+
+running 25 tests
+test serving_version_is_none_when_only_a_shadow_row_exists ... ok
+test serving_version_never_returns_a_shadow_only_version ... ok
+READ COMMITTED checkpoint wait: PID 182 blocked by [159]
+READ COMMITTED checkpoint wait: PID 183 blocked by [154]
+READ COMMITTED lock wait observed
+Final receipt: (true, false, Some("route_changed_at_close"))
+READ COMMITTED lock wait observed
+Final receipt: (true, true, None)
+test serving_version_rejects_family_outside_authenticated_tenant ... ok
+test switch_projection_version_rejects_when_shadow_has_an_open_gap ... ok
+test switch_projection_version_reports_target_missing_and_writes_nothing_when_new_version_row_absent ... ok
+test switch_projection_version_rejects_and_writes_nothing_when_shadow_missing_one_visible_point ... ok
+test switch_projection_version_succeeds_when_all_three_criteria_hold_and_old_row_survives ... ok
+test switch_projection_version_rejects_when_declared_serving_version_does_not_match_db ... ok
+test u6_activation_commits_before_waiting_close ... ok
+test u6_close_commits_before_waiting_activation ... ok
+READ COMMITTED checkpoint wait: PID 203 blocked by [185]
+READ COMMITTED lock wait observed
+test u6_execute_acl_and_unverified_checkpoint_fail_closed ... ok
+Final receipt: (false, false, None)
+READ COMMITTED checkpoint wait: PID 208 blocked by [189]
+test u6_h2_change_refuses_waiting_close ... ok
+READ COMMITTED checkpoint wait: PID 217 blocked by [208]
+open first: same fingerprint resumed 01a20abb-43ea-7c43-8f2a-da8b3abaf0de, preserving activation 01a20abb-43eb-7240-8d2e-3628387eec5d
+test u6_placement_aba_cannot_reuse_identity ... ok
+test u6_rejects_changed_placement ... ok
+switch back: activation 01a20abb-44db-7898-8b40-5c7c1907b8aa; stale receipt rejected: route_changed_at_close
+test u6_rejects_mismatched_workspace ... ok
+test u6_rejects_mismatched_tenant_and_force_rls_applies_to_owner ... ok
+test u6_open_commits_before_waiting_resume_and_switch ... ok
+test u6_rejects_missing_second_zero ... ok
+test u6_rejects_nonzero_strays ... ok
+test u6_rejects_receipt_from_another_run ... ok
+READ COMMITTED checkpoint wait: PID 243 blocked by [227]
+test ux_serving_one_rejects_second_serving_row_for_same_family ... ok
+test u6_switch_away_and_back_does_not_revive_receipt ... ok
+READ COMMITTED checkpoint wait: PID 246 blocked by [243]
+switch first: open 01a20abb-460e-7433-97b6-5b9c2505bf2f kept 01a20abb-45cc-7648-bd73-d439adaa9f3e; losing open refused with 55000 rebuild refused: rebuild_open_with_other_fingerprint
+test u6_same_version_new_rebuild_invalidates_previous_identity ... ok
+test u6_invalid_sql_authorization_matches_a_missing_receipt ... ok
+test u6_switch_commits_before_waiting_opens_and_refuses_other_fingerprint ... ok
+
+test result: ok. 25 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.24s
