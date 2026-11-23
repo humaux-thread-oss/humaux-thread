@@ -2,7 +2,7 @@
 //!   Plane 测试 · Contract Tests" (spec lines ~3465-4131).
 //! Depends-on: crates=[async-trait, humaux-adapters, humaux-domain, humaux-local-secret-scan, uuid]; services=[];
 //!   env=[]; modules=[domain::egress, domain::error, domain::ids]
-//! Called-by: [retrieval-provider::adapters, retrieval-provider::failover, retrieval-provider::health, retrieval-provider::router, retrieval-worker::main, retrieval-worker::rpc, tests]
+//! Called-by: [retrieval-provider::adapters, retrieval-provider::failover, retrieval-provider::health, retrieval-provider::router, retrieval-worker::main, tests]
 //! Invariants: []
 //! Spec: §19; §17.6; §1.2.3; §41.4
 //!

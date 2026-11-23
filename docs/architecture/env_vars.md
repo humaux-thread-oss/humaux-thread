@@ -5307,6 +5307,7 @@ processes:
 modules:
 - `maintenance::deploy_check`
 - `retrieval-worker::main`
+- `retrieval-worker::tests::ops_listener`
 - `retrieval-worker::tests::same_uid_boot`
 - `xtask::e2e_onboard`
 
@@ -6615,6 +6616,7 @@ modules:
 - `retrieval-provider::adapters`
 - `retrieval-provider::tests::dashscope_live_smoke`
 - `retrieval-provider::tests::router_rls_integration`
+- `retrieval-worker::tests::ops_listener`
 - `retrieval-worker::tests::rpc_readyz`
 - `testkit::tests::disposable_guard`
 - `xtask::dep_map`

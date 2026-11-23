@@ -1,17 +1,17 @@
 //! `retrieval-provider::adapters` — T7.1: §19 "dashscope" and "custom" adapter slots (spec's own
 //!   `retrieval-provider/` tree, line ~3483) plus the Contract Tests' test double.
-//! Depends-on: crates=[async-trait, humaux-adapters, humaux-domain, humaux-infra-egress, humaux-local-secret-scan,
+//! Depends-on: crates=[async-trait, humaux-adapters, humaux-application, humaux-domain, humaux-infra-egress, humaux-local-secret-scan,
 //!   humaux-projection, humaux-retrieval, humaux-testkit, postgres, serde, serde_json, tokio, uuid];
 //!   services=[PostgreSQL(any) r=[ops.data_disclosure_sources, ops.data_disclosures, ops.model_call_ledger,
 //!   ops.retrieval_provider_budget_allocations, ops.retrieval_provider_budget_reservations,
 //!   private.retrieval_query_sources] w=[control.egress_policies, control.memberships, control.private_reasoning_domains,
 //!   control.retrieval_provider_admission_limits, control.tenants, control.users, control.workspaces, private.events,
-//!   private.evidence_objects, private.memory_evidence, private.memory_records], PostgreSQL(owner),
+//!   private.evidence_objects, private.memory_evidence, private.memory_records, private.retrieval_query_sources], PostgreSQL(owner),
 //!   PostgreSQL(role_retrieval_worker), DashScope];
 //!   env=[HUMAUX_RETRIEVAL_WORKER_PG_DSN, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_GITLEAKS_SHA256,
 //!   HUMAUX_TEST_GITLEAKS_VERSION, HUMAUX_TEST_PG_DSN]; modules=[adapters::disclosure, adapters::model_call_ledger,
-//!   adapters::egress_policy, adapters::postgres, adapters::provider_budget, adapters::retrieval_query_reservation, domain::dataclass,
-//!   domain::egress, domain::error, domain::ids, domain::ledger, infra-egress::http, retrieval-provider::admission,
+//!   adapters::egress_policy, adapters::postgres, adapters::provider_budget, adapters::retrieval_query_reservation, application::query_embedding_execution, domain::dataclass,
+//!   domain::egress, domain::error, domain::identity, domain::ids, domain::ledger, infra-egress::http, retrieval-provider::admission,
 //!   retrieval-provider::contract, retrieval-provider::metrics]
 //! Called-by: [retrieval-worker::main, tests]
 //! Invariants: [the only module naming DashScope wire shapes (§19 gate); every call reserves budget/ledger first and
@@ -43,12 +43,16 @@ use humaux_adapters::model_call_ledger;
 use humaux_adapters::postgres::RetrievalWorkerDbPool;
 use humaux_adapters::provider_budget::{self, ProviderBudgetRequest};
 use humaux_adapters::retrieval_query_reservation;
+use humaux_application::query_embedding_execution::{
+    ClaimedRegistration, EmbeddedQuery, WorkerQueryEmbeddingProvider,
+};
 use humaux_domain::dataclass::DataClass;
 use humaux_domain::egress::{
     self, AuthorizedEgressPayload, ExternalCall, PrivateDataPurpose, ProcessorId,
 };
 use humaux_domain::error::ErrorCode;
-use humaux_domain::ids::TenantId;
+use humaux_domain::identity::AuthorizationScope;
+use humaux_domain::ids::{TenantId, WorkspaceId};
 use humaux_domain::ledger::ModelCallPurpose;
 use humaux_infra_egress::http::{EnvCredentialSource, HttpEgressConfig, HttpExternalCall};
 use serde::{Deserialize, Serialize};
@@ -60,6 +64,71 @@ use crate::contract::{
     SealedRetrievalCard, SealedRetrievalQuery, validate_embedding_batch, validate_rerank_batch,
 };
 use crate::metrics;
+
+#[async_trait::async_trait]
+impl WorkerQueryEmbeddingProvider<SealedRetrievalQuery> for dyn EmbeddingProvider {
+    type Binding<'a> = RetrievalQueryCallContext<'a>;
+
+    fn bind_query<'a>(
+        &self,
+        authorization: &'a AuthorizationScope,
+        registration: &ClaimedRegistration,
+    ) -> Option<Self::Binding<'a>> {
+        RetrievalQueryCallContext::new(
+            authorization,
+            WorkspaceId(registration.workspace_id),
+            registration.request_id,
+            registration.logical_call_id,
+            registration.attempt_no,
+        )
+        .ok()
+    }
+
+    async fn embed_bound_query(
+        &self,
+        binding: &Self::Binding<'_>,
+        dimension: u32,
+        sealed_query: &SealedRetrievalQuery,
+    ) -> Result<Option<EmbeddedQuery>, ErrorCode> {
+        let batch = self
+            .embed_queries(binding, dimension, std::slice::from_ref(sealed_query))
+            .await?;
+        Ok(batch
+            .vectors
+            .into_iter()
+            .next()
+            .map(|vector| EmbeddedQuery {
+                vector,
+                model_id: self.model().model_id.0.clone(),
+                model_revision: self.model().model_revision.clone(),
+                dimension: batch.dimension,
+            }))
+    }
+}
+
+#[async_trait::async_trait]
+impl WorkerQueryEmbeddingProvider<SealedRetrievalQuery> for TestDoubleProvider {
+    type Binding<'a> = RetrievalQueryCallContext<'a>;
+
+    fn bind_query<'a>(
+        &self,
+        authorization: &'a AuthorizationScope,
+        registration: &ClaimedRegistration,
+    ) -> Option<Self::Binding<'a>> {
+        (self as &dyn EmbeddingProvider).bind_query(authorization, registration)
+    }
+
+    async fn embed_bound_query(
+        &self,
+        binding: &Self::Binding<'_>,
+        dimension: u32,
+        sealed_query: &SealedRetrievalQuery,
+    ) -> Result<Option<EmbeddedQuery>, ErrorCode> {
+        (self as &dyn EmbeddingProvider)
+            .embed_bound_query(binding, dimension, sealed_query)
+            .await
+    }
+}
 
 // ============================================================================
 // Test double — backs every Contract Test in `tests/contract_tests.rs`.
@@ -1642,6 +1711,114 @@ mod tests {
         (request_id, logical_call_id, context)
     }
 
+    fn claimed_query(
+        authorization: &AuthorizationScope,
+        workspace_id: WorkspaceId,
+    ) -> ClaimedRegistration {
+        ClaimedRegistration {
+            tenant_id: authorization.tenant_id().0,
+            principal_id: authorization.principal().0,
+            user_id: authorization.user_id().expect("fixture user").0,
+            workspace_id: workspace_id.0,
+            request_id: uuid::Uuid::now_v7(),
+            logical_call_id: uuid::Uuid::now_v7(),
+            attempt_no: 2,
+            profile_fingerprint: String::new(),
+        }
+    }
+
+    #[test]
+    fn worker_query_port_persists_claim_identity() {
+        run_db_fixture::<QueryProviderFixture, _>(
+            "worker_query_port_persists_claim_identity",
+            |mut handle| {
+                let transport = Arc::new(DeterministicEmbeddingTransport::new());
+                let (provider, authorization, workspace_id) =
+                    query_provider_and_authorization(&mut handle, transport.clone());
+                let provider: &dyn EmbeddingProvider = &provider;
+                let registration = claimed_query(&authorization, workspace_id);
+                let binding = provider
+                    .bind_query(&authorization, &registration)
+                    .expect("bind the claimed identity");
+                let query = sealed_query_fixture("claimed query identity");
+                let embedded = handle
+                    .rt
+                    .block_on(provider.embed_bound_query(&binding, 2, &query));
+                let rows = handle.admin.query(
+                "SELECT principal_id,user_id,workspace_id,request_id,logical_call_id,attempt_no \
+                 FROM private.retrieval_query_sources WHERE tenant_id=$1",
+                &[&handle.tenant_id],
+            ).expect("read the source for the claimed attempt");
+                let observed: Vec<_> = rows
+                    .iter()
+                    .map(|row| {
+                        (
+                            row.get::<_, uuid::Uuid>(0),
+                            row.get::<_, uuid::Uuid>(1),
+                            row.get::<_, uuid::Uuid>(2),
+                            row.get::<_, uuid::Uuid>(3),
+                            row.get::<_, uuid::Uuid>(4),
+                            row.get::<_, i32>(5),
+                        )
+                    })
+                    .collect();
+                assert_eq!(
+                    observed,
+                    [(
+                        registration.principal_id,
+                        registration.user_id,
+                        registration.workspace_id,
+                        registration.request_id,
+                        registration.logical_call_id,
+                        registration.attempt_no
+                    )],
+                    "the single source preserves the claimed identity and attempt"
+                );
+                assert_eq!(transport.calls.load(Ordering::SeqCst), 1);
+                assert!(matches!(embedded, Ok(Some(_))));
+            },
+        );
+    }
+
+    #[test]
+    fn worker_query_port_denies_workspace_outside_the_scope_before_disclosure() {
+        run_db_fixture::<QueryProviderFixture, _>(
+            "worker_query_port_denies_workspace_outside_the_scope_before_disclosure",
+            |mut handle| {
+                let transport = Arc::new(DeterministicEmbeddingTransport::new());
+                let (provider, authorization, _) =
+                    query_provider_and_authorization(&mut handle, transport.clone());
+                let provider: &dyn EmbeddingProvider = &provider;
+                let other: uuid::Uuid = handle.admin.query_one(
+                "INSERT INTO control.workspaces(tenant_id,name) VALUES($1,'outside claim workspace scope') RETURNING workspace_id",
+                &[&handle.tenant_id],
+            ).expect("second workspace in the same tenant").get(0);
+                let registration = claimed_query(&authorization, WorkspaceId(other));
+                let binding = provider.bind_query(&authorization, &registration);
+                let denied = binding.is_none();
+                if let Some(binding) = binding {
+                    let sealed = sealed_query_fixture("workspace scope probe");
+                    let _ = handle
+                        .rt
+                        .block_on(provider.embed_bound_query(&binding, 2, &sealed));
+                }
+                let disclosures: i64 = handle
+                    .admin
+                    .query_one(
+                        "SELECT count(*) FROM ops.data_disclosures WHERE tenant_id=$1",
+                        &[&handle.tenant_id],
+                    )
+                    .expect("disclosures for scope probe")
+                    .get(0);
+                assert_eq!(
+                    (denied, transport.calls.load(Ordering::SeqCst), disclosures),
+                    (true, 0, 0),
+                    "binding outside the authorized workspace must deny with zero transport and disclosures"
+                );
+            },
+        );
+    }
+
     fn assert_failed_ledger_without_budget(
         handle: &mut QueryProviderHandle,
         request_id: uuid::Uuid,
@@ -1732,16 +1909,44 @@ mod tests {
         logical_call_id: uuid::Uuid,
         queries: &[SealedRetrievalQuery],
     ) {
-        let before = query_provenance_counts(handle);
         let conflicting_request_id = uuid::Uuid::now_v7();
+        let conflicting_logical_call_id = uuid::Uuid::now_v7();
+        let mut txn = handle
+            .admin
+            .transaction()
+            .expect("begin second ordinal seed");
+        txn.execute(
+            "SELECT set_config('humaux.tenant_id',$1,true), set_config('humaux.user_id',$2,true), \
+                    set_config('humaux.principal_id',$3,true)",
+            &[
+                &handle.tenant_id.to_string(),
+                &handle.user_id.to_string(),
+                &authorization.principal().0.to_string(),
+            ],
+        )
+        .expect("authorize the test's second ordinal seed");
+        assert_eq!(txn.execute(
+            "INSERT INTO private.retrieval_query_sources \
+               (tenant_id,principal_id,user_id,workspace_id,request_id,logical_call_id,attempt_no,query_ordinal, \
+                profile_fingerprint,classifier_revision,data_class,purpose,query_sha256,query_bytes, \
+                wire_payload_sha256,wire_payload_bytes,expires_at) \
+             SELECT tenant_id,principal_id,user_id,workspace_id,request_id,$3,attempt_no,query_ordinal, \
+                    profile_fingerprint,classifier_revision,data_class,purpose,query_sha256,query_bytes, \
+                    wire_payload_sha256,wire_payload_bytes,expires_at \
+             FROM private.retrieval_query_sources WHERE tenant_id=$1 AND logical_call_id=$2 AND query_ordinal=1",
+            &[&handle.tenant_id, &logical_call_id, &conflicting_logical_call_id],
+        ).expect("seed only ordinal one"), 1);
+        txn.commit()
+            .expect("commit the existing ordinal before the attempted batch");
+        let before = query_provenance_counts(handle);
         let conflicting_context = RetrievalQueryCallContext::new(
             authorization,
             workspace_id,
             conflicting_request_id,
-            logical_call_id,
+            conflicting_logical_call_id,
             1,
         )
-        .expect("second request identity with conflicting logical attempt");
+        .expect("new attempt whose second ordinal already exists");
         let failure = handle
             .rt
             .block_on(provider.embed_queries(&conflicting_context, 2, queries));
@@ -2316,6 +2521,26 @@ mod tests {
                 Err(ErrorCode::ProviderTransient)
             );
             assert_eq!(transport.calls.load(Ordering::SeqCst), 1);
+            let rows = handle
+                .admin
+                .query(
+                    "SELECT d.outcome,d.finalized_at IS NOT NULL \
+                   FROM ops.data_disclosures d \
+                   JOIN ops.data_disclosure_sources s ON s.disclosure_id=d.disclosure_id \
+                   JOIN private.retrieval_query_sources q ON q.query_source_id=s.query_source_id \
+                  WHERE q.tenant_id=$1 AND q.request_id=$2",
+                    &[&handle.tenant_id, &request_id],
+                )
+                .expect("read the failed dispatch disclosure");
+            let outcomes: Vec<_> = rows
+                .iter()
+                .map(|row| (row.get::<_, Option<String>>(0), row.get::<_, bool>(1)))
+                .collect();
+            assert_eq!(
+                outcomes,
+                [(Some("FAILED".to_owned()), true)],
+                "dispatch failure must finalize exactly one linked disclosure"
+            );
             assert_provider_budget_state(&mut handle, request_id, "CONSUMED", true);
         });
     }

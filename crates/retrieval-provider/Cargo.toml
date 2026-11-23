@@ -46,6 +46,8 @@ humaux-infra-egress = { path = "../infra-egress" }
 # `humaux-adapters` depends back on this crate).
 # why: RetrievalWorkerDbPool + disclosure reserve/finalize repo calls; used-by: [retrieval-provider::adapters, retrieval-provider::contract]
 humaux-adapters = { path = "../adapters" }
+# why: worker query embedding port; used-by: [retrieval-provider::adapters]
+humaux-application = { path = "../application" }
 # `EmbeddingProvider`/`RerankProvider` are `#[async_trait]` so a caller can hold
 # `Arc<dyn EmbeddingProvider>` — same macro already used by `humaux-domain::egress::ExternalCall`.
 # why: object-safe async provider traits (EmbeddingProvider/RerankProvider); used-by: [retrieval-provider::adapters, retrieval-provider::contract]
