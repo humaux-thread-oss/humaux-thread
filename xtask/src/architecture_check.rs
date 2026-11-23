@@ -4174,6 +4174,18 @@ impl CallInventory {
                 })
         })
     }
+
+    fn direction_associated_hold(
+        &self,
+        site: &CallSite,
+        terminal: &[String],
+    ) -> Option<&'static str> {
+        // ADR-0139: an allowed type's module does not prove an inherent or trait impl's location.
+        (site.kind == "call"
+            && !self.direction_names.contains(terminal)
+            && (1..terminal.len()).any(|len| self.direction_names.contains(&terminal[..len])))
+        .then_some("unproved-associated-call")
+    }
 }
 
 fn direction_inventory(root: &Path) -> i32 {
@@ -4386,13 +4398,6 @@ impl DirectionObservation {
             return;
         }
         let terminal = trace.last().unwrap();
-        if site.kind == "call"
-            && !graph.direction_names.contains(terminal)
-            && (1..terminal.len()).any(|len| graph.direction_names.contains(&terminal[..len]))
-        {
-            self.hold(site, "unproved-associated-call");
-            return;
-        }
         let Some(owner) = graph.direction_owner(terminal) else {
             self.hold(site, "unproved-definition");
             return;
@@ -5017,6 +5022,7 @@ fn direction_references(
             > 1;
         for trace in &traces {
             let terminal = trace.last().unwrap();
+            let associated_hold = graph.direction_associated_hold(site, terminal);
             let mut rejected = false;
             let mut unknown_role = from == "unknown";
             for path in trace {
@@ -5052,7 +5058,7 @@ fn direction_references(
                 ));
             }
             if let Some(observe) = observe.as_deref_mut()
-                && (rejected || unknown_role)
+                && (rejected || unknown_role || associated_hold.is_some())
             {
                 let hold = if unknown_role {
                     Some("unknown-role")
@@ -5063,7 +5069,7 @@ fn direction_references(
                 } else {
                     None
                 };
-                observe.reference(graph, site, trace, hold, roles);
+                observe.reference(graph, site, trace, hold.or(associated_hold), roles);
             }
         }
         if let Some(observe) = observe.as_deref_mut()
@@ -19549,6 +19555,98 @@ basis = "ADR-0139 U3; fixture"
                 .any(|row| row.reason == "unproved-associated-call")
         );
         assert!(report.candidates.is_empty());
+    }
+
+    #[test]
+    fn direction_review_associated_calls_check_definition_before_type_role() {
+        let mut graph = direction_inventory_fixture(
+            r#"
+            use humaux_public_pool::vocab::model::StoreRead;
+            fn handler() {
+                humaux_public_pool::vocab::model::Concept::load_from_store();
+                humaux_public_pool::vocab::model::Concept::load_via_trait();
+                humaux_public_pool::vocab::model::pure_helper();
+            }
+        "#,
+        );
+        let root = fresh_tmp("direction-associated-impl");
+        for (file, source) in [
+            (
+                "lib.rs",
+                "pub mod vocab { pub mod model; } pub mod public_projection;",
+            ),
+            (
+                "vocab/model.rs",
+                "pub struct Concept; pub trait StoreRead { fn load_via_trait(); } pub fn pure_helper() {}",
+            ),
+            (
+                "public_projection.rs",
+                r#"
+                use crate::vocab::model::{Concept, StoreRead};
+                impl Concept { pub fn load_from_store() {} }
+                impl StoreRead for Concept { fn load_via_trait() {} }
+            "#,
+            ),
+        ] {
+            let path = root.join("crates/public-pool/src").join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, source).unwrap();
+        }
+        let root = root.canonicalize().unwrap();
+        let dir = root.join("crates/public-pool/src");
+        graph
+            .file(
+                &CallSource {
+                    root: &root,
+                    target: "humaux_public_pool/lib []",
+                    scan_calls: false,
+                    scan_directions: true,
+                    aliases: &BTreeMap::new(),
+                    cfg: CallCfg {
+                        platform: &BTreeSet::new(),
+                        features: &BTreeSet::new(),
+                    },
+                },
+                &dir.join("lib.rs"),
+                &dir,
+                &["humaux_public_pool".into()],
+                &mut BTreeSet::new(),
+            )
+            .unwrap();
+        fs::remove_dir_all(root).unwrap();
+        let roles = toml::Value::Table(toml::toml! {
+            [direction_package]
+            public-pool = "outbound"
+            [direction_file]
+            "bins/fixture/src/main.rs" = "inbound"
+            "crates/public-pool/src/vocab/model.rs" = "pure"
+        });
+        let report = direction_observation(&graph, &roles);
+        let holds: Vec<_> = report
+            .holds
+            .iter()
+            .filter(|row| row.file == OBSERVE_FILE && row.kind == "call")
+            .map(|row| (row.path.as_str(), row.reason))
+            .collect();
+        assert_eq!(
+            holds,
+            [
+                (
+                    "humaux_public_pool::vocab::model::Concept::load_from_store",
+                    "unproved-associated-call"
+                ),
+                (
+                    "humaux_public_pool::vocab::model::Concept::load_via_trait",
+                    "unproved-associated-call"
+                ),
+            ]
+        );
+        assert!(
+            !report
+                .candidates
+                .keys()
+                .any(|key| key.symbol.contains("Concept::"))
+        );
     }
 
     #[test]
