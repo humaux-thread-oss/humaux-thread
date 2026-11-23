@@ -27,7 +27,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use humaux_domain::ticket_family::TicketFamily;
-use humaux_telemetry::degrade::{DegradeCode, abstain};
+use humaux_telemetry::degrade::{DegradeCode, abstain, degrade_last_fired_unix};
 use humaux_telemetry::metrics::{Routes, process_routes, serve_loopback};
 use humaux_testkit::{ExternalDep, role_login_dsn, skip_or_fail};
 use postgres::{Client, NoTls};
@@ -401,21 +401,50 @@ fn absent_columns_are_named_refusals() {
 // ---- /status probes ------------------------------------------------------------------------------------------
 
 /// T-J6: `degrade.counters` against a real ops listener serving this process's real `/status` after one
-/// `abstain(EgressDenied)`: value 1, `scanned_n` 12. A second, closed address ⇒ a refusal naming it. Fault: sum the
+/// `abstain(EgressDenied)`. A second, closed address ⇒ a refusal naming it. Fault: sum the
 /// reachable processes only ⇒ exit 0 ⇒ red.
 #[test]
 fn degrade_counters_sum_every_listed_process_or_name_the_missing_one() {
-    let _ = abstain(DegradeCode::EgressDenied, ());
+    let fired = DegradeCode::EgressDenied;
+    let _ = abstain(fired, ());
+    let fired_at = degrade_last_fired_unix(fired).expect("fixture fired");
     let routes = process_routes("humaux-admin-test", "probes", "0", None, |_| {});
     // dep: HTTP(loopback) — a real ops listener serving this process's /status
     let ops = serve_loopback("TEST_OPS_ADDR", loopback_any(), routes).expect("ops listener");
     let one = format!("t={}", ops.local_addr());
 
     let r = q("degrade.counters", &[("HUMAUX_ADMIN_OPS_ADDRS", &one)]);
-    assert_eq!(r.value_and_scanned(), (1, 12));
     let v = r.envelope();
-    assert_eq!(v["detail"]["EgressDenied"]["by_process"]["t"], 1);
-    assert!(v["detail"]["EgressDenied"]["last_fired_at"].is_u64());
+    let detail = v["detail"].as_object().expect("degrade detail");
+    for code in DegradeCode::ALL {
+        let key = code.as_str();
+        let entry = detail
+            .get(key)
+            .and_then(Value::as_object)
+            .unwrap_or_else(|| panic!("missing degrade object for {key}"));
+        let count = u64::from(code == fired);
+        let last_fired_at = (code == fired).then_some(fired_at);
+        assert_eq!(
+            entry.get("count").and_then(Value::as_u64),
+            Some(count),
+            "{key}.count"
+        );
+        assert_eq!(
+            entry.get("last_fired_at"),
+            Some(&serde_json::json!(last_fired_at)),
+            "{key}.last_fired_at"
+        );
+        assert_eq!(
+            entry.get("by_process"),
+            Some(&serde_json::json!({"t": count})),
+            "{key}.by_process"
+        );
+    }
+    assert_eq!(detail.len(), DegradeCode::ALL.len());
+    assert_eq!(
+        r.value_and_scanned(),
+        (1, i64::try_from(DegradeCode::ALL.len()).unwrap())
+    );
 
     let closed = closed_addr();
     let two = format!("{one},gone={closed}");

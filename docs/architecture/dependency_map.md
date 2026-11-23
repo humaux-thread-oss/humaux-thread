@@ -18342,6 +18342,7 @@ modules naming it:
 - `gateway::status`
 - `gateway::tests::exit_codes`
 - `gateway::tests::mcp_gateway`
+- `gateway::tests::ops_listener`
 - `gateway::tests::semantic_recall_wiring`
 - `tests`
 
@@ -18779,6 +18780,7 @@ modules naming it:
 - `maintenance::serve`
 - `maintenance::tests::exit_codes`
 - `maintenance::tests::health_serve`
+- `maintenance::tests::serve`
 - `tests`
 
 ### humaux-maintenance → `tokio` (normal)
