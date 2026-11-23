@@ -395,7 +395,7 @@ struct RecheckedOverlay {
     freshness: ItemFreshness,
     evidence_id: Uuid,
     stream_seq: i64,
-    processing_state: ProcessingState,
+    projection_state: ProcessingState,
     temporary_state: Option<ProcessingState>,
     evidence_kind: String,
     payload: Option<serde_json::Value>,
@@ -539,11 +539,11 @@ async fn load_overlay(
             continue;
         }
         let state: String = row.try_get("state").map_err(|_| ErrorCode::Internal)?;
-        let processing_state = ProcessingState::parse(&state).map_err(|_| ErrorCode::Internal)?;
+        let projection_state = ProcessingState::parse(&state).map_err(|_| ErrorCode::Internal)?;
         // Context exposes raw bodies only while the accepted Evidence is still in flight.
         // The newest ticket also orders linked Memory, including directly materialized corrections.
         let temporary_state = match scope {
-            OverlayScope::Recall => Some(processing_state),
+            OverlayScope::Recall => Some(projection_state),
             OverlayScope::Context(_) => {
                 let state: Option<String> = row
                     .try_get("evidence_processing_state")
@@ -561,7 +561,7 @@ async fn load_overlay(
                 .try_get("evidence_id")
                 .map_err(|_| ErrorCode::Internal)?,
             stream_seq: row.try_get("stream_seq").map_err(|_| ErrorCode::Internal)?,
-            processing_state,
+            projection_state,
             temporary_state,
             evidence_kind: row
                 .try_get("evidence_kind")
@@ -899,7 +899,7 @@ async fn materialize_final_bodies_gated_in_txn(
             freshness: reading,
             evidence_id,
             stream_seq,
-            processing_state,
+            projection_state,
             temporary_state,
             evidence_kind,
             payload,
@@ -919,10 +919,10 @@ async fn materialize_final_bodies_gated_in_txn(
             ("EVENT", None, _) if matches!(scope, OverlayScope::Recall) => {
                 return Err(ErrorCode::Internal);
             }
-            (_, _) => items.push(MaterializedItem::ArtifactUnavailable {
+            _ => items.push(MaterializedItem::ArtifactUnavailable {
                 evidence_id,
                 stream_seq,
-                processing_state,
+                processing_state: projection_state,
                 linked_memory_ids,
             }),
         }

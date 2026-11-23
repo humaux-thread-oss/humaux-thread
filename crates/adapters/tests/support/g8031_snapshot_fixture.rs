@@ -116,7 +116,9 @@ static QUIET: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[allow(dead_code)]
 impl Fixture {
     pub(crate) fn additional_context_tenant(&self) -> Self {
-        setup_with_lock(None).expect("second tenant inside the same isolated fixture")
+        let other = setup_with_lock(None).expect("second tenant inside the same isolated fixture");
+        assert_ne!(other.tenant_id, self.tenant_id);
+        other
     }
 
     pub(crate) fn seed_strict_member(&mut self) -> Uuid {
