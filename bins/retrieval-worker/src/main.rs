@@ -855,7 +855,7 @@ mod rpc_mode {
         };
         axum::serve(
             listener,
-            router_with_rerank(state, rerank_lane)
+            router_with_rerank(state, rerank_lane.into())
                 .into_make_service_with_connect_info::<humaux_retrieval_worker::rpc::PeerIdentity>(
                 ),
         )
