@@ -4931,6 +4931,36 @@ enum G8Receipt {
     ForeignActivation,
 }
 
+impl G8Receipt {
+    fn install(self, handle: &mut Handle) -> Option<Uuid> {
+        let report = match self {
+            Self::Missing => return None,
+            Self::Valid => None,
+            Self::MissingStrays => Some("report #- '{sparse_coverage,strays}'"),
+            Self::NonzeroBm25 => Some("jsonb_set(report, '{bm25_missing_points}', '1')"),
+            Self::ForeignActivation => {
+                Some("jsonb_set(report, '{sparse_coverage,activation}', to_jsonb(uuidv7()))")
+            }
+        };
+        let receipt = seed_g8_coverage(handle);
+        if let Some(report) = report {
+            assert_eq!(
+                handle
+                    .admin
+                    .execute(
+                        &format!(
+                            "UPDATE projection.rebuild_runs SET report={report} WHERE run_id=$1"
+                        ),
+                        &[&receipt],
+                    )
+                    .unwrap(),
+                1
+            );
+        }
+        Some(receipt)
+    }
+}
+
 #[derive(Clone, Copy)]
 enum G8Expected {
     Error(&'static str, usize),
@@ -4956,30 +4986,7 @@ fn g8_scenario(
         };
         let probe = Arc::new(probe);
         let mut harness = recall_harness_with(&mut handle, "g8", Some(probe.clone()));
-        let receipt = match receipt {
-            G8Receipt::Missing => None,
-            state => {
-                let receipt = seed_g8_coverage(&mut handle);
-                let report = match state {
-                    G8Receipt::Valid => None,
-                    G8Receipt::MissingStrays => Some("report #- '{sparse_coverage,strays}'"),
-                    G8Receipt::NonzeroBm25 => {
-                        Some("jsonb_set(report, '{bm25_missing_points}', '1')")
-                    }
-                    G8Receipt::ForeignActivation => Some(
-                        "jsonb_set(report, '{sparse_coverage,activation}', to_jsonb(uuidv7()))",
-                    ),
-                    G8Receipt::Missing => unreachable!("handled above"),
-                };
-                if let Some(report) = report {
-                    assert_eq!(handle.admin.execute(
-                        &format!("UPDATE projection.rebuild_runs SET report={report} WHERE run_id=$1"),
-                        &[&receipt],
-                    ).unwrap(), 1);
-                }
-                Some(receipt)
-            }
-        };
+        let receipt = receipt.install(&mut handle);
         handle.rt.block_on(create_semantic_collection(
             &harness.transport,
             &harness.registry,
@@ -5065,6 +5072,7 @@ fn g8_scenario(
         );
     });
 }
+
 fn assert_g8_result(
     name: &str,
     response: &Value,
