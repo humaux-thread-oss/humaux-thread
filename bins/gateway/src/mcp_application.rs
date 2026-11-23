@@ -148,6 +148,7 @@ pub struct GatewayMcpApplication {
     guard: Arc<GatewayGuard>,
     runtime_pool: Arc<RuntimeDbPool>,
     remember_store: crate::bootstrap::RememberStoreFactory,
+    note_store: crate::bootstrap::NoteStoreFactory,
     confirmation_notes: Arc<dyn ConfirmationNotePort>,
     continuity_list_merge_attempts: Option<usize>,
     remember_policy: RememberPolicy,
@@ -204,6 +205,7 @@ impl GatewayMcpApplication {
         let crate::bootstrap::McpWiring {
             runtime_pool,
             remember_store,
+            note_store,
         } = wiring;
         Self {
             catalog: Arc::new(catalog),
@@ -214,6 +216,7 @@ impl GatewayMcpApplication {
             confirmation_notes: crate::bootstrap::confirmation_note_port(Arc::clone(&runtime_pool)),
             runtime_pool,
             remember_store,
+            note_store,
             continuity_list_merge_attempts: None,
             remember_policy,
             remember_event_kind,
@@ -498,7 +501,6 @@ impl GatewayMcpApplication {
         };
         let policy = self.remember_policy.clone();
         let bootstrap = self.context_bootstrap.clone();
-        let pool = self.runtime_pool.clone();
         let (kind, requested) = (wire.note.kind, wire.note.requested);
         // The refusal is decided after admission (inside `prepare`), so an unauthenticated caller learns nothing about the
         // ceiling; the closure can only return an `ErrorCode`, so it leaves the business refusal here.
@@ -539,14 +541,9 @@ impl GatewayMcpApplication {
                     )
                 },
                 async move |authorization, request| {
-                    put_note(
-                        &crate::bootstrap::note_store(&pool),
-                        authorization,
-                        request,
-                        wire.note,
-                    )
-                    .await
-                    .map_err(Into::into)
+                    put_note(&self.note_store.create(), authorization, request, wire.note)
+                        .await
+                        .map_err(Into::into)
                 },
             )
             .await
@@ -707,7 +704,7 @@ impl GatewayMcpApplication {
         let (refused_flag, stale_flag) = (&refused, &stale);
         let requested_authority_wire = wire.requested_authority_wire;
         let leg = NoteReplaceLeg {
-            pool: self.runtime_pool.clone(),
+            store: self.note_store.clone(),
             bootstrap: self.context_bootstrap.clone(),
             policy: self.remember_policy.clone(),
             content: wire.content,
@@ -2742,7 +2739,7 @@ impl NotePutWire {
 /// ADR-0067 D-J: everything one replacement leg needs to build its receipt request, owned so each leg's future is `Send`.
 #[derive(Clone)]
 struct NoteReplaceLeg {
-    pool: Arc<RuntimeDbPool>,
+    store: crate::bootstrap::NoteStoreFactory,
     bootstrap: ContextBootstrap,
     policy: RememberPolicy,
     content: PreparedEvidencePayload,
@@ -2789,7 +2786,7 @@ impl NoteReplaceLeg {
             None,
         )?;
         replace_note(
-            &crate::bootstrap::note_store(&self.pool),
+            &self.store.create(),
             request.authorization(),
             AtomicRememberRequest {
                 request_id: request.request_id(),
