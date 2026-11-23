@@ -183,17 +183,17 @@ pub fn dispatch_config(lease_owner: &str, lease_seconds: f64) -> DistillDispatch
     }
 }
 
-/// Seeds the full R3 admission lane for `PRIVATE_DISTILL_TEXT` over the MiniMax descriptor in `tenant_id`, owned by
-/// `user_id` and bound to `reasoning_domain_id` (mirrors consolidation_hop_e2e::setup_db); `label` names the
-/// credential locator.
-#[allow(clippy::too_many_lines)] // one linear owner-role seed of the lane
+#[allow(clippy::too_many_lines)]
 pub fn seed_admission_lane(
     admin: &mut Client,
     tenant_id: Uuid,
     user_id: Uuid,
     reasoning_domain_id: Uuid,
     label: &str,
+    d: &ReasoningProviderDescriptor,
 ) {
+    let endpoint_url = d.custom_endpoint.as_deref().expect("fixture endpoint");
+    let request_extras = serde_json::Value::Object(d.request_extras.clone());
     let suffix = Uuid::now_v7();
     let credential: Uuid = admin
         .query_one(
@@ -202,7 +202,6 @@ pub fn seed_admission_lane(
         )
         .expect("credential locator")
         .get(0);
-    let d = descriptor();
     // ADR-0060 D-C / E5: catalog row, Profile and provider declare one capability set; the
     // descriptor's revision is that set's label, so it never meets the frozen NULL-revision row.
     let caps: Vec<&str> = d.capabilities.iter().map(|c| c.as_str()).collect();
@@ -238,14 +237,14 @@ pub fn seed_admission_lane(
     let endpoint: Uuid = admin
         .query_one(
             "INSERT INTO control.provider_endpoints(tenant_id,provider_account_id,region,service_tier,endpoint_ref,egress_processor_id) VALUES($1,$2,$3,$4,$5,$6) RETURNING endpoint_id",
-            &[&tenant_id, &account, &REGION, &SERVICE_TIER, &MINIMAX_CHAT_URL, &EGRESS_PROCESSOR_ID],
+            &[&tenant_id, &account, &REGION, &SERVICE_TIER, &endpoint_url, &EGRESS_PROCESSOR_ID],
         )
         .expect("provider endpoint")
         .get(0);
     let profile: Uuid = admin
         .query_one(
-            "INSERT INTO control.reasoning_profiles(tenant_id,owner_user_id,provider_account_id,endpoint_id,processor_model_id,credential_ref,billing_account_id,default_billing_instrument_id,capabilities,processing_region) VALUES($1,$2,$3,$4,$5,$6,NULL,NULL,$8,$7) RETURNING profile_id",
-            &[&tenant_id, &user_id, &account, &endpoint, &processor_model_id, &credential, &REGION, &caps],
+            "INSERT INTO control.reasoning_profiles(tenant_id,owner_user_id,provider_account_id,endpoint_id,processor_model_id,credential_ref,billing_account_id,default_billing_instrument_id,capabilities,processing_region,request_extras) VALUES($1,$2,$3,$4,$5,$6,NULL,NULL,$8,$7,$9) RETURNING profile_id",
+            &[&tenant_id, &user_id, &account, &endpoint, &processor_model_id, &credential, &REGION, &caps, &request_extras],
         )
         .expect("reasoning profile")
         .get(0);
@@ -284,7 +283,7 @@ pub fn seed_admission_lane(
         .execute(
             "INSERT INTO ops.reasoning_provider_health_observations(tenant_id,processor_id,processor_model_id,provider_model_id,model_revision,provider_endpoint_id,endpoint_ref,region,service_tier,source_kind,reason_code,verdict,observed_at,valid_until) \
              VALUES($1,$2,$3,$4,$9,$5,$6,$7,$8,'TEST',NULL,'HEALTHY',clock_timestamp()-interval '1 second',clock_timestamp()+interval '30 minutes')",
-            &[&tenant_id, &d.provider_id, &processor_model_id, &d.model_id, &endpoint, &MINIMAX_CHAT_URL, &REGION, &SERVICE_TIER, &d.model_revision],
+            &[&tenant_id, &d.provider_id, &processor_model_id, &d.model_id, &endpoint, &endpoint_url, &REGION, &SERVICE_TIER, &d.model_revision],
         )
         .expect("provider health observation");
     admin

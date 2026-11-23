@@ -96,6 +96,9 @@ mod distill_lane;
 #[allow(dead_code)]
 #[path = "../../../crates/adapters/tests/support/governance_ops.rs"]
 mod governance_ops;
+#[path = "support/nvidia_live.rs"]
+mod nvidia_live;
+
 #[allow(dead_code)]
 #[path = "support/live_minimax.rs"]
 mod live_minimax;
@@ -190,6 +193,10 @@ fn admin_dsn() -> String {
 /// Step 1 for one tenant: the purgeable name, the Distill admission lane on the tenant's reasoning domain, the three
 /// projects (P3 last) and T1 with a live run claimed by U.
 fn fixture(h: &mut Handle) -> World {
+    fixture_for(h, &live_minimax::descriptor())
+}
+
+fn fixture_for(h: &mut Handle, descriptor: &ReasoningProviderDescriptor) -> World {
     h.admin
         .execute(
             "UPDATE control.tenants SET name = $2 WHERE tenant_id = $1",
@@ -208,6 +215,7 @@ fn fixture(h: &mut Handle) -> World {
         h.user_id,
         h.reasoning_domain_id,
         NAME,
+        descriptor,
     );
     let [p1, p2, p3] = [(); 3].map(|()| Uuid::now_v7());
     for (project, title) in [(p1, "Website A"), (p2, "Website B"), (p3, "Website A")] {
@@ -1268,9 +1276,12 @@ fn live_config() -> DistillDispatchConfig {
 /// One E-D tenant before any Distill pass: an entitlement window, T07's world, T2 (P2's alone) with a live run of U,
 /// the 12 puts in corpus order, and P1 CONTAINS T1, P2 CONTAINS T1, P2 CONTAINS T2 (authorised by the first message's
 /// Evidence). Returns the world and each message's Evidence.
-fn corpus(h: &mut Handle) -> (World, Vec<(&'static str, Uuid)>) {
+fn corpus(
+    h: &mut Handle,
+    descriptor: &ReasoningProviderDescriptor,
+) -> (World, Vec<(&'static str, Uuid)>) {
     h.seed_current_entitlement_and_window(100);
-    let w = fixture(h);
+    let w = fixture_for(h, descriptor);
     let t2 =
         h.rt.block_on(coord_repo::submit(
             &h.runtime,
@@ -1379,7 +1390,7 @@ fn e_d(name: &str, live: &Arc<Counted>, real: bool) {
         let (fence, _purge, rt, pool) = harness(&mut hf, &hl);
 
         let fake = FakeProvider::new(vec![REPLY_A; CORPUS.len()]);
-        let (wf, ef) = corpus(&mut hf);
+        let (wf, ef) = corpus(&mut hf, fake.descriptor());
         let f_passes = drain(&rt, &pool, &fake, &dispatch_config(NAME, 30.0));
         assert_eq!(
             (jobs(&f_passes), fake.calls()),
@@ -1387,8 +1398,12 @@ fn e_d(name: &str, live: &Arc<Counted>, real: bool) {
             "F: one Distill job per message, G-N09-4(b): {f_passes:?}"
         );
 
-        let (wl, el) = corpus(&mut hl);
-        let l_passes = drain(&rt, &pool, live, &live_config());
+        let (wl, el) = corpus(&mut hl, live.descriptor());
+        let mut config = live_config();
+        if live.descriptor().provider_id == "nvidia" {
+            config.max_attempts = 1;
+        }
+        let l_passes = drain(&rt, &pool, live, &config);
         let failures = live.failures();
         assert!(
             failures.is_empty(),
@@ -1407,7 +1422,7 @@ fn e_d(name: &str, live: &Arc<Counted>, real: bool) {
             "G-N09-4(b) in L: provider calls == Distill's own calls (jobs run + ADR-0048 re-asks): {l_passes:?}"
         );
         let (input, output, billable) = usage(&mut hl);
-        if real {
+        if real && live.descriptor().provider_id == MINIMAX_PROVIDER {
             // libtest captures print!/println! of a passing test; a write to the locked handle reaches the CI log.
             let mut out = std::io::stdout().lock();
             writeln!(
@@ -1417,6 +1432,12 @@ fn e_d(name: &str, live: &Arc<Counted>, real: bool) {
                 (input as f64 * INPUT_USD_PER_M + output as f64 * OUTPUT_USD_PER_M) / 1e6
             )
             .expect("E-D measurement line");
+        }
+        if real && live.descriptor().provider_id == "nvidia" {
+            println!(
+                "E-D: jobs={l_jobs} calls={} input_tokens={input} output_tokens={output} billable_tokens={billable}",
+                live.calls()
+            );
         }
         // The fake must present the MiniMax descriptor to pass route admission (distill_lane), and the ledger names the
         // admitted route, so provider and model alone cannot tell F from L: the usage the provider reported does.
@@ -1437,16 +1458,17 @@ fn e_d(name: &str, live: &Arc<Counted>, real: bool) {
             "one ledger row per L provider call"
         );
         if real {
-            let minimax_row = (
-                MINIMAX_PROVIDER.to_owned(),
-                Some(MINIMAX_MODEL.to_owned()),
+            let live_row = (
+                live.descriptor().provider_id.clone(),
+                Some(live.descriptor().model_id.clone()),
                 true,
             );
-            assert_eq!(
-                l_rows,
-                vec![minimax_row; l_rows.len()],
+            let message = if live.descriptor().provider_id == MINIMAX_PROVIDER {
                 "non-vacuity: every L ledger row names MiniMax-M3 and carries the usage MiniMax reported"
-            );
+            } else {
+                "non-vacuity: every L ledger row names the NVIDIA model and carries its reported usage"
+            };
+            assert_eq!(l_rows, vec![live_row; l_rows.len()], "{message}");
         }
 
         // The attribution reads: no provider call and no ledger row in either tenant (G-N09-4(c)).
@@ -1503,6 +1525,19 @@ fn e_d(name: &str, live: &Arc<Counted>, real: bool) {
 #[test]
 #[ignore = "lane(a:shared_db) live MiniMax E-D (M29 T08): run with --include-ignored and HUMAUX_REQUIRE_MINIMAX=1"]
 fn g_n09_4_live_minimax() {
+    if let Some(key_material) = nvidia_live::selected_key() {
+        let provider = nvidia_live::provider(
+            nvidia_live::descriptor(live_minimax::descriptor()),
+            live_minimax::EnvKeyDecryptor { key_material },
+            Duration::from_secs(LIVE_HTTP_SECS),
+        );
+        e_d(
+            "g_n09_4_live_minimax",
+            &Counted::new(Arc::new(provider)),
+            true,
+        );
+        return;
+    }
     let Some(key) = live_minimax::load_minimax_key() else {
         humaux_testkit::skip_or_fail(
             "g_n09_4_live_minimax",

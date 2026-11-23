@@ -69,6 +69,9 @@ use tokio::net::{UnixListener, UnixStream};
 use uuid::Uuid;
 
 const NAME: &str = "consolidation_hop_e2e";
+#[path = "../../private-worker/tests/support/nvidia_live.rs"]
+mod nvidia_live;
+
 const MINIMAX_CHAT_URL: &str = "https://api.minimaxi.com/v1/chat/completions";
 const MINIMAX_MODEL: &str = "MiniMax-M3";
 /// One fixed egress processor id on every seeded `control.provider_endpoints` row (the
@@ -282,8 +285,12 @@ impl Drop for Fixture {
 
 /// Seeds tenant + owner user + workspace + reasoning domain + the full R3 admission lane for
 /// `PRIVATE_CONSOLIDATE` over the MiniMax descriptor this file's provider uses.
-#[allow(clippy::too_many_lines)]
 fn setup_db(test_name: &str) -> Option<Fixture> {
+    setup_db_for(test_name, &descriptor())
+}
+
+#[allow(clippy::too_many_lines)]
+fn setup_db_for(test_name: &str, d: &ReasoningProviderDescriptor) -> Option<Fixture> {
     let Ok(dsn) = std::env::var("HUMAUX_TEST_PG_DSN") else {
         skip_or_fail(
             test_name,
@@ -365,7 +372,8 @@ fn setup_db(test_name: &str) -> Option<Fixture> {
         )
         .expect("credential locator")
         .get(0);
-    let d = descriptor();
+    let endpoint_ref = d.custom_endpoint.as_deref().expect("fixture endpoint");
+    let request_extras = serde_json::Value::Object(d.request_extras.clone());
     // `control.processor_models` is global (no tenant) and append-only (0128 trigger): keep one
     // catalog row per (processor, model, revision) across test runs.
     admin
@@ -400,14 +408,14 @@ fn setup_db(test_name: &str) -> Option<Fixture> {
     let endpoint: Uuid = admin
         .query_one(
             "INSERT INTO control.provider_endpoints(tenant_id,provider_account_id,region,service_tier,endpoint_ref,egress_processor_id) VALUES($1,$2,$3,$4,$5,$6) RETURNING endpoint_id",
-            &[&tenant_id, &account, &REGION, &SERVICE_TIER, &MINIMAX_CHAT_URL, &EGRESS_PROCESSOR_ID],
+            &[&tenant_id, &account, &REGION, &SERVICE_TIER, &endpoint_ref, &EGRESS_PROCESSOR_ID],
         )
         .expect("provider endpoint")
         .get(0);
     let profile: Uuid = admin
         .query_one(
-            "INSERT INTO control.reasoning_profiles(tenant_id,owner_user_id,provider_account_id,endpoint_id,processor_model_id,credential_ref,billing_account_id,default_billing_instrument_id,capabilities,processing_region) VALUES($1,$2,$3,$4,$5,$6,NULL,NULL,ARRAY['TEXT','STRUCTURED_OUTPUT'],$7) RETURNING profile_id",
-            &[&tenant_id, &user_id, &account, &endpoint, &processor_model_id, &credential, &REGION],
+            "INSERT INTO control.reasoning_profiles(tenant_id,owner_user_id,provider_account_id,endpoint_id,processor_model_id,credential_ref,billing_account_id,default_billing_instrument_id,capabilities,processing_region,request_extras) VALUES($1,$2,$3,$4,$5,$6,NULL,NULL,ARRAY['TEXT','STRUCTURED_OUTPUT'],$7,$8) RETURNING profile_id",
+            &[&tenant_id, &user_id, &account, &endpoint, &processor_model_id, &credential, &REGION, &request_extras],
         )
         .expect("reasoning profile")
         .get(0);
@@ -447,7 +455,7 @@ fn setup_db(test_name: &str) -> Option<Fixture> {
         .execute(
             "INSERT INTO ops.reasoning_provider_health_observations(tenant_id,processor_id,processor_model_id,provider_model_id,model_revision,provider_endpoint_id,endpoint_ref,region,service_tier,source_kind,reason_code,verdict,observed_at,valid_until) \
              VALUES($1,$2,$3,$4,NULL,$5,$6,$7,$8,'TEST',NULL,'HEALTHY',clock_timestamp()-interval '1 second',clock_timestamp()+interval '30 minutes')",
-            &[&tenant_id, &d.provider_id, &processor_model_id, &d.model_id, &endpoint, &MINIMAX_CHAT_URL, &REGION, &SERVICE_TIER],
+            &[&tenant_id, &d.provider_id, &processor_model_id, &d.model_id, &endpoint, &endpoint_ref, &REGION, &SERVICE_TIER],
         )
         .expect("provider health observation");
     admin
@@ -726,8 +734,20 @@ fn t11_consolidation_uses_the_provider_of_its_admitted_route() {
 /// (T1) Full positive path: real MiniMax provider through the real UDS RPC hop, real R3
 /// admission, WORKSPACE_SHARED inputs, workspace-scoped rollup + ticket.
 #[test]
-#[allow(clippy::too_many_lines)]
 fn t1_full_inference_hop_publishes_ticket() {
+    if let Some(key_material) = nvidia_live::selected_key() {
+        let d = nvidia_live::descriptor(descriptor());
+        let provider: Arc<dyn UserReasoningProvider> = Arc::new(nvidia_live::provider(
+            d.clone(),
+            EnvKeyDecryptor { key_material },
+            Duration::from_secs(120),
+        ));
+        assert_t1(
+            &d,
+            Box::new(move |_: &ReasoningAdmissionLocator| Ok(Arc::clone(&provider))),
+        );
+        return;
+    }
     let Some(key) = load_minimax_key() else {
         skip_or_fail(
             "t1_full_inference_hop_publishes_ticket",
@@ -736,7 +756,12 @@ fn t1_full_inference_hop_publishes_ticket() {
         );
         return;
     };
-    let Some(mut f) = setup_db("t1_full_inference_hop_publishes_ticket") else {
+    assert_t1(&descriptor(), live_providers(key));
+}
+
+#[allow(clippy::too_many_lines)]
+fn assert_t1(d: &ReasoningProviderDescriptor, providers: Box<ProviderFor>) {
+    let Some(mut f) = setup_db_for("t1_full_inference_hop_publishes_ticket", d) else {
         return;
     };
     let (memory_a, evidence_a) = seed_workspace_memory(
@@ -757,7 +782,7 @@ fn t1_full_inference_hop_publishes_ticket() {
             PrivateWorkerDbPool::connect(&dsn_as_role(&f.dsn, "role_private_worker"))
                 .await
                 .expect("private worker pool");
-        spawn_private_worker(&socket_path, uid, private_pool, live_providers(key)).await;
+        spawn_private_worker(&socket_path, uid, private_pool, providers).await;
 
         let consolidation_pool =
             // dep: PostgreSQL(role_consolidation_worker) — role-scoped pool call

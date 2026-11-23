@@ -1496,6 +1496,10 @@ path = "bins/private-worker/tests/support/live_provider.rs"
 contexts = ["knowledge_curation", "provider_execution"]
 
 [[shared_file]]
+path = "bins/private-worker/tests/support/nvidia_live.rs"
+contexts = ["knowledge_curation", "provider_execution"]
+
+[[shared_file]]
 path = "bins/retrieval-worker/src/lib.rs"
 contexts = ["provider_execution", "retrieval_read_model"]
 
