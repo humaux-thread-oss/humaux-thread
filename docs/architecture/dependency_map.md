@@ -14603,6 +14603,7 @@ executed by:
 ### `subprocess(humaux-gateway)`
 - `gateway::tests::exit_codes`
 - `gateway::tests::mcp_gateway`
+- `gateway::tests::oauth_flow`
 - `gateway::tests::ops_listener`
 - `gateway::tests::singleton`
 - `xtask::e2e_onboard`
@@ -19985,9 +19986,11 @@ db-bound (default run): yes
 
 services (computed):
 - PostgreSQL
+- subprocess
 
 default run:
 - PostgreSQL
+- subprocess
 
 ### `bins/gateway/tests/ops_listener.rs`
 db-bound (default run): yes
