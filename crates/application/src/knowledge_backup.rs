@@ -173,7 +173,6 @@ pub struct TenantFacts {
 
 /// Tenant catalog of one drill database (ADR-0064 D-L, D-N).
 pub trait DrillTenantCatalog {
-    /// The catalog read error.
     type Error: std::fmt::Display;
 
     /// Read the tenant IDs in catalog order.

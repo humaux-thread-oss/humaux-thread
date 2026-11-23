@@ -6,9 +6,10 @@
 //!   ADR-0064 D-K). Each test names the fault that turns it red.
 //! Depends-on: crates=[async-trait, humaux-adapters, humaux-infra-cell, humaux-local-secret-scan, humaux-projection,
 //!   humaux-retrieval, humaux-retrieval-provider, postgres, serde_json, sqlx, uuid]; services=[subprocess(docker),
-//!   subprocess(humaux-maintenance), PostgreSQL(owner) r=[ops.restore_drills, private.memory_records,
-//!   projection.memory_vectors, projection.stream_log] w=[ops.backup_receipts, ops.backup_sets, ops.outbox,
-//!   ops.schema_migrations, private.evidence_objects, projection.stream_checkpoints, projection.tenant_placements],
+//!   subprocess(humaux-maintenance), PostgreSQL(owner) r=[ops.restore_drills, ops.restore_witnesses, private.memory_records,
+//!   projection.memory_vectors, projection.stream_log] w=[control.tenants, ops.backup_receipts, ops.backup_sets, ops.outbox,
+//!   ops.schema_migrations, private.evidence_objects, projection.embedding_fingerprints, projection.stream_checkpoints,
+//!   projection.tenant_placements] x=[public.r849_witness_fixture],
 //!   PostgreSQL(role_private_worker), Qdrant(*), HTTP(loopback)]; env=[CARGO_BIN_EXE_humaux-maintenance, HOME, HUMAUX_C37_EVIDENCE,
 //!   HUMAUX_DRILL_CPUS, HUMAUX_DRILL_PG_MEM_LIMIT, HUMAUX_DRILL_QDRANT_MEM_LIMIT,
 //!   HUMAUX_MAINTENANCE_BACKUP_COMPOSE_FILE, HUMAUX_MAINTENANCE_BACKUP_PROJECT, HUMAUX_MAINTENANCE_DRILL_COMPOSE_FILE,
@@ -1041,6 +1042,79 @@ fn seed(live: &Live, qdrant_port: u16) -> Vec<Handle> {
         handles.push(h);
     }
     handles
+}
+
+#[test]
+fn drill_reads_the_restored_catalog_and_fingerprint() {
+    let test = "drill_reads_the_restored_catalog_and_fingerprint";
+    let _one = drills();
+    let Some(live) = live(test, "r849") else {
+        return;
+    };
+    let qdrant = scratch_qdrant::ScratchQdrant::start("r849-vectors")
+        .unwrap_or_else(|e| panic!("{test}: {e}"));
+    let _handles = seed(&live, qdrant.port);
+    let reads = Uuid::now_v7();
+    let unbound = Uuid::now_v7();
+    let restored_tenant = Uuid::now_v7();
+    let source_tenant = Uuid::now_v7();
+    // ADR-0064 D-N(b): writes in the B transaction are visible on the source and excluded by PITR.
+    live.client()
+        .batch_execute(&format!(
+            "CREATE FUNCTION public.r849_witness_fixture() RETURNS trigger
+             LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+             BEGIN
+                 IF NEW.drill_id = '{reads}' AND NEW.kind = 'A' THEN
+                     INSERT INTO control.tenants (tenant_id, name, state)
+                     VALUES ('{restored_tenant}', 'r849 empty tenant', 'ACTIVE');
+                 ELSIF NEW.drill_id = '{reads}' AND NEW.kind = 'B' THEN
+                     UPDATE control.tenants SET tenant_id = '{source_tenant}'
+                      WHERE tenant_id = '{restored_tenant}';
+                     UPDATE projection.embedding_fingerprints SET embedding_version = 'r849-source'
+                      WHERE embedding_version = '{A2_LABEL}';
+                     IF NOT FOUND THEN RAISE EXCEPTION 'r849 fixture: initial binding missing'; END IF;
+                 ELSIF NEW.drill_id = '{unbound}' AND NEW.kind = 'B' THEN
+                     UPDATE projection.embedding_fingerprints SET embedding_version = '{A2_LABEL}'
+                      WHERE embedding_version = 'r849-source';
+                     IF NOT FOUND THEN RAISE EXCEPTION 'r849 fixture: renamed binding missing'; END IF;
+                 END IF;
+                 RETURN NULL;
+             END $$;
+             CREATE TRIGGER r849_witness_fixture AFTER INSERT ON ops.restore_witnesses
+             FOR EACH ROW EXECUTE FUNCTION public.r849_witness_fixture()"
+        ))
+        .expect("install fixture in the scratch source");
+    live.backup();
+
+    let dir = TempDir::new("r849");
+    let env = live.env();
+    let (out, ev, text) = live.drill(reads, &env, &dir.0.join("read-ports.json"));
+    assert_eq!(ev["witness_b_absent"], true, "{}\n{text}", both(&out));
+    assert_eq!(
+        ev["payload_digest_mismatches"], 2,
+        "restored catalog must distinguish the two empty tenant IDs: {text}"
+    );
+    assert_eq!(
+        ev["rebuild"]["equivalent"], true,
+        "restored fingerprint must still bind {A2_LABEL}: {text}"
+    );
+    assert_eq!(
+        ev["failure"], "checks_failed:payload_digest_mismatches",
+        "{text}"
+    );
+    assert_eq!(code(&out), 1, "{}\n{text}", both(&out));
+    assert_eq!(ev["residue"], 0, "{text}");
+
+    let (out, ev, text) = live.drill(unbound, &env, &dir.0.join("unbound-label.json"));
+    assert_eq!(ev["witness_b_absent"], true, "{}\n{text}", both(&out));
+    assert_eq!(ev["payload_digest_mismatches"], 0, "{text}");
+    assert_eq!(
+        ev["failure"],
+        format!("infra:worker label: refused: label_unbound:{A2_LABEL}"),
+        "the label bound in the source at witness B must still be unbound in the restore: {text}"
+    );
+    assert_eq!(code(&out), 1, "{}\n{text}", both(&out));
+    assert_eq!(ev["residue"], 0, "{text}");
 }
 
 /// `GET path` on the loopback Qdrant; the JSON body.

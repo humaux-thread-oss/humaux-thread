@@ -17,7 +17,6 @@ pub trait DrillWorkerFingerprint {
     /// Binding supplied to the restored projection adapter (ADR-0064 D-C).
     type Binding;
 
-    /// Read the binding of the given label.
     fn worker_label(&self, label: &str)
     -> impl Future<Output = Result<Self::Binding, Self::Error>>;
 }
