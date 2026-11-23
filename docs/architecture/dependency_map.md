@@ -1193,11 +1193,14 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - env `CARGO_MANIFEST_DIR`
 - env `CARGO_TARGET_DIR`
 - env `GITHUB_ACTIONS`
+- env `HUMAUX_IMAGE_CONTEXT_DIR`
 - env `HUMAUX_NO_PYTHON_COMPOSE_JSON`
 - env `HUMAUX_REQUIRE_DOCKER`
 - service `PostgreSQL(any)`
 - service `subprocess(cargo)`
+- service `subprocess(git)`
 - service `subprocess(rustc)`
+- service `subprocess(sh)`
 
 #### `xtask::benchset_declaration`
 - env `CARGO_MANIFEST_DIR`
@@ -14617,6 +14620,7 @@ executed by:
 ### `subprocess(git)`
 - `admin::build`
 - `gateway::build`
+- `xtask::architecture_check`
 - `xtask::contract_impact`
 - `xtask::dep_map`
 - `xtask::vocab_check`
@@ -14710,6 +14714,7 @@ executed by:
 ### `subprocess(sh)`
 - `maintenance::tests::backup`
 - `maintenance::tests::spike`
+- `xtask::architecture_check`
 - `xtask::load`
 - `xtask::soak`
 
@@ -15002,6 +15007,7 @@ modules naming it:
 - `adapters::tests::code_rls`
 - `adapters::tests::code_schema`
 - `adapters::tests::console_session`
+- `adapters::tests::consolidate_snapshot`
 - `adapters::tests::continuity_publish`
 - `adapters::tests::contribution_authorization`
 - `adapters::tests::contribution_eligibility`
@@ -15571,6 +15577,7 @@ modules naming it:
 - `adapters::read_materialize`
 - `adapters::tests::billing_doors`
 - `adapters::tests::billing_slot_handover`
+- `adapters::tests::consolidate_snapshot`
 - `adapters::tests::core_never_auto`
 - `adapters::tests::oauth_persistence`
 - `adapters::tests::operation_receipts`
@@ -15703,6 +15710,7 @@ modules naming it:
 - `adapters::tests::candidates`
 - `adapters::tests::code_rls`
 - `adapters::tests::code_schema`
+- `adapters::tests::consolidate_snapshot`
 - `adapters::tests::continuity_publish`
 - `adapters::tests::contribution_authorization`
 - `adapters::tests::contribution_eligibility`
@@ -16096,6 +16104,7 @@ modules naming it:
 - `adapters::tests::candidates`
 - `adapters::tests::code_rls`
 - `adapters::tests::code_schema`
+- `adapters::tests::consolidate_snapshot`
 - `adapters::tests::continuity_publish`
 - `adapters::tests::contribution_authorization`
 - `adapters::tests::contribution_eligibility`
@@ -18486,6 +18495,7 @@ modules naming it:
 - `gateway::tests::ops_listener`
 - `gateway::tests::query_embedding_rpc`
 - `gateway::tests::read_decoupling`
+- `gateway::tests::recall_embedding_cache`
 - `gateway::tests::semantic_recall_wiring`
 - `gateway::tests::support::guard_limiter`
 - `tests`
@@ -19999,6 +20009,7 @@ services (computed):
 default run:
 - PostgreSQL
 - Qdrant
+- UDS
 - subprocess
 
 ### `bins/gateway/tests/memory_get_frontier.rs`

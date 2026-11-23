@@ -3194,6 +3194,19 @@ modules:
 - `gateway::bootstrap`
 - `gateway::tests::mcp_gateway`
 
+### `HUMAUX_IMAGE_CONTEXT_DIR`
+- witness: literal
+- registry: raw
+
+kind:
+- child
+
+processes:
+- process(cargo-xtask)
+
+modules:
+- `xtask::architecture_check`
+
 ### `HUMAUX_LIT`
 - witness: literal
 - registry: raw
@@ -6891,6 +6904,18 @@ modules:
 - `maintenance::tests::drill`
 - `maintenance::tests::measure`
 - `xtask::e2e_onboard`
+
+### `PILOT_BRIDGE_STDIO`
+- witness: literal
+- registry: raw
+
+kind:
+- runtime
+
+processes:
+
+modules:
+- `adapters::tests::consolidate_snapshot`
 
 ### `PRIVATE_WORKER_PG_DSN`
 - witness: literal
