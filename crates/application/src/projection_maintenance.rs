@@ -1,6 +1,6 @@
 //! `application::projection_maintenance` — projection rebuild/verification and serving-switch boundary (ADR-0130 step 7).
 //! Depends-on: crates=[async-trait, humaux-domain, humaux-projection, serde_json, uuid]; services=[]; env=[]; modules=[domain::ids, projection::serving, projection::stream]
-//! Called-by: [adapters::rebuild, adapters::retrieve, adapters::serving_repo, maintenance::projection_serve, maintenance::rebuild_cli, maintenance::switch_visible]
+//! Called-by: [adapters::rebuild, adapters::retrieve, adapters::serving_repo, maintenance::projection_serve, maintenance::projection_serve::bootstrap, maintenance::rebuild_cli, maintenance::switch_visible]
 //! Invariants: [adapter retains generation and serving-switch transactions; no serving switch or job lease changes]
 //! Spec: §15.2; §16.3; ADR-0057 D-C; ADR-0064 D-E/D-F; ADR-0068
 
