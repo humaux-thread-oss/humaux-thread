@@ -1,6 +1,6 @@
 //! `private-worker::main` — `humaux-private-worker` process entry (§4.2 minimal process set; §4.4 admin probe
 //!   contract; §11/§11.1 T4.4+T4.5; §11.8 ADR-0015 inference RPC).
-//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-infra-cell, humaux-telemetry, tokio, uuid]; services=[HTTP(loopback), PostgreSQL(role_private_worker)]; env=[HUMAUX_PRIVATE_WORKER_PG_POOL_MAX_CONNECTIONS, CARGO_PKG_VERSION, HUMAUX_BUILD_GIT_SHA, HUMAUX_BUILD_TIME, HUMAUX_PRIVATE_WORKER_ALLOW_SAME_UID, HUMAUX_PRIVATE_WORKER_CONSOLIDATION_UID, HUMAUX_PRIVATE_WORKER_CREDENTIALS, HUMAUX_PRIVATE_WORKER_DISTILL_BUDGET_MAX_CALLS, HUMAUX_PRIVATE_WORKER_DISTILL_BUDGET_WINDOW_SECS, HUMAUX_PRIVATE_WORKER_DISTILL_HARD_DEADLINE_SECS, HUMAUX_PRIVATE_WORKER_DISTILL_IN_FLIGHT, HUMAUX_PRIVATE_WORKER_DISTILL_LEASE_SECS, HUMAUX_PRIVATE_WORKER_DISTILL_MAX_ATTEMPTS, HUMAUX_PRIVATE_WORKER_DISTILL_NOT_READY_PARK_SECS, HUMAUX_PRIVATE_WORKER_DISTILL_POLL_INTERVAL_SECS, HUMAUX_PRIVATE_WORKER_DISTILL_SERVE_METRICS_ADDR, HUMAUX_PRIVATE_WORKER_DNS_PINS, HUMAUX_PRIVATE_WORKER_EGRESS_RECIPIENTS, HUMAUX_PRIVATE_WORKER_HEALTH_RENEW_SECS, HUMAUX_PRIVATE_WORKER_HTTP_TIMEOUT_SECS, HUMAUX_PRIVATE_WORKER_PERMIT_TTL_SECS, HUMAUX_PRIVATE_WORKER_REGIONS, HUMAUX_PRIVATE_WORKER_RPC_SOCKET_PATH, HUMAUX_PRIVATE_WORKER_SERVE_RPC_METRICS_ADDR, refused:HUMAUX_PRIVATE_WORKER_{CAPABILITIES, CHAT_URL, EGRESS_PROCESSOR_ID, KEY_ENV, MODEL_ID, MODEL_REVISION, PROVIDER_ID, REGION}]; modules=[adapters::distill_repo, adapters::model_call_ledger, adapters::postgres, application::distill_execution, humaux-telemetry, infra-cell::uds, private-worker::bootstrap, private-worker::distill, private-worker::dsn, private-worker::inference_rpc, private-worker::route_providers, private-worker::stages, telemetry::metrics]
+//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-infra-cell, humaux-telemetry, tokio, uuid]; services=[HTTP(loopback), PostgreSQL(role_private_worker)]; env=[HUMAUX_PRIVATE_WORKER_PG_POOL_MAX_CONNECTIONS, CARGO_PKG_VERSION, HUMAUX_BUILD_GIT_SHA, HUMAUX_BUILD_TIME, HUMAUX_PRIVATE_WORKER_ALLOW_SAME_UID, HUMAUX_PRIVATE_WORKER_CONSOLIDATION_UID, HUMAUX_PRIVATE_WORKER_CREDENTIALS, HUMAUX_PRIVATE_WORKER_DISTILL_BUDGET_MAX_CALLS, HUMAUX_PRIVATE_WORKER_DISTILL_BUDGET_WINDOW_SECS, HUMAUX_PRIVATE_WORKER_DISTILL_HARD_DEADLINE_SECS, HUMAUX_PRIVATE_WORKER_DISTILL_IN_FLIGHT, HUMAUX_PRIVATE_WORKER_DISTILL_LEASE_SECS, HUMAUX_PRIVATE_WORKER_DISTILL_MAX_ATTEMPTS, HUMAUX_PRIVATE_WORKER_DISTILL_NOT_READY_PARK_SECS, HUMAUX_PRIVATE_WORKER_DISTILL_POLL_INTERVAL_SECS, HUMAUX_PRIVATE_WORKER_DISTILL_SERVE_METRICS_ADDR, HUMAUX_PRIVATE_WORKER_DNS_PINS, HUMAUX_PRIVATE_WORKER_EGRESS_RECIPIENTS, HUMAUX_PRIVATE_WORKER_HEALTH_RENEW_SECS, HUMAUX_PRIVATE_WORKER_HTTP_TIMEOUT_SECS, HUMAUX_PRIVATE_WORKER_PERMIT_TTL_SECS, HUMAUX_PRIVATE_WORKER_REGIONS, HUMAUX_PRIVATE_WORKER_RPC_SOCKET_PATH, HUMAUX_PRIVATE_WORKER_SERVE_RPC_METRICS_ADDR, refused:HUMAUX_PRIVATE_WORKER_{CAPABILITIES, CHAT_URL, EGRESS_PROCESSOR_ID, KEY_ENV, MODEL_ID, MODEL_REVISION, PROVIDER_ID, REGION}]; modules=[adapters::postgres, application::distill_execution, humaux-telemetry, infra-cell::uds, private-worker::bootstrap, private-worker::distill, private-worker::dsn, private-worker::inference_rpc, private-worker::route_providers, private-worker::stages, telemetry::metrics]
 //! Called-by: [process(humaux-private-worker)]
 //! Invariants: [the only process holding both role_private_worker DB write and BYOK decrypt capability (§11.1); a
 //!   missing/invalid env value or unreachable DSN exits non-zero before serving; no provider, model, endpoint,
@@ -56,8 +56,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use humaux_adapters::distill_repo;
-use humaux_adapters::model_call_ledger;
 use humaux_adapters::postgres::PrivateWorkerDbPool;
 use humaux_application::distill_execution::DistillCallBudget;
 use humaux_private_worker::bootstrap::{self, InferenceRuntime};
@@ -65,8 +63,8 @@ use humaux_private_worker::distill::{self, DistillDispatchConfig};
 use humaux_private_worker::inference_rpc::{RpcState, bind_socket, serve};
 use humaux_private_worker::route_providers::{self, RouteProviders};
 use humaux_telemetry::metrics::{
-    OpsListener, dns_pin_deferred_total, families, parse_ops_addr, process_routes, serve_loopback,
-    write_family,
+    OpsListener, parse_ops_addr, process_routes, render_private_worker_counters,
+    render_stage_liveness, serve_loopback,
 };
 use humaux_telemetry::{ModeFailure, start_line, version_mode};
 use uuid::Uuid;
@@ -90,27 +88,49 @@ const SERVE_RPC_METRICS_ADDR: &str = "HUMAUX_PRIVATE_WORKER_SERVE_RPC_METRICS_AD
 /// §78.1 / ADR-0061 D-B: `--distill-serve`'s own ops listener address (loopback only, no default).
 const DISTILL_SERVE_METRICS_ADDR: &str = "HUMAUX_PRIVATE_WORKER_DISTILL_SERVE_METRICS_ADDR";
 
-/// The §41.2 families this process counts (ADR-0061 D-C, card 34b): the two distill counters and the private
-/// reasoning usage, each read from its adapters emit, and `dns_pin_deferred_total` (ADR-0066 D-P). `/metrics` and `--metrics-families` both call this.
 fn render_metrics(out: &mut String) {
-    humaux_telemetry::metrics::render_stage_liveness(out, &stages::STAGES);
-    for (family, value) in [
-        (
-            &families::PRIVATE_DISTILL_RUNS_TOTAL,
-            distill_repo::private_distill_runs_total(),
-        ),
-        (
-            &families::PRIVATE_DISTILL_OUTPUTS_TOTAL,
-            distill_repo::private_distill_outputs_total(),
-        ),
-        (
-            &families::PRIVATE_REASONING_USAGE_TOTAL,
-            model_call_ledger::private_reasoning_usage_total(),
-        ),
-        // ADR-0066 D-P: counted by the distill settle, read here like the card-34b counters.
-        (&families::DNS_PIN_DEFERRED_TOTAL, dns_pin_deferred_total()),
-    ] {
-        write_family(out, family, &[(&[], value as f64)]);
+    render_stage_liveness(out, &stages::STAGES);
+    render_private_worker_counters(out, bootstrap::private_worker_counts());
+}
+
+#[cfg(test)]
+mod metrics_tests {
+    use super::render_metrics;
+
+    fn assert_counter(family: &str, expected: u64) {
+        use humaux_adapters::{distill_repo, model_call_ledger};
+
+        static SEED: std::sync::Once = std::sync::Once::new();
+        SEED.call_once(|| {
+            distill_repo::count_committed_distill(2, 5);
+            model_call_ledger::count_private_reasoning_usage(&model_call_ledger::FinalizeCall {
+                input_tokens: Some(7),
+                output_tokens: Some(11),
+                ..Default::default()
+            });
+        });
+        let mut out = String::new();
+        render_metrics(&mut out);
+        let prefix = format!("# TYPE {family} counter\n");
+        let sample = out
+            .split_once(&prefix)
+            .and_then(|(_, body)| body.lines().next());
+        assert_eq!(sample, Some(format!("{family} {expected}").as_str()));
+    }
+
+    #[test]
+    fn renders_distill_runs() {
+        assert_counter("private_distill_runs_total", 2);
+    }
+
+    #[test]
+    fn renders_distill_outputs() {
+        assert_counter("private_distill_outputs_total", 5);
+    }
+
+    #[test]
+    fn renders_reasoning_usage() {
+        assert_counter("private_reasoning_usage_total", 18);
     }
 }
 
