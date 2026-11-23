@@ -733,8 +733,6 @@ fn t11_consolidation_uses_the_provider_of_its_admitted_route() {
     }
 }
 
-/// (T1) Full positive path: real MiniMax provider through the real UDS RPC hop, real R3
-/// admission, WORKSPACE_SHARED inputs, workspace-scoped rollup + ticket.
 #[test]
 fn t1_full_inference_hop_publishes_ticket() {
     if let Some(key_material) = nvidia_live::selected_key() {

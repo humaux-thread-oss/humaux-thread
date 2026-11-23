@@ -5783,7 +5783,6 @@ fn assert_m7_m8<P: UserReasoningProvider + 'static>(
         max_attempts,
         ..live_config(owner, 30.0, 4)
     };
-    // ---- M7: inferred affect rows ----
     let m7 = new_tenant(handle, "m7 affect");
     let feelings = [
         "I am thrilled: the migration finished two days early and the whole team celebrated together.",
@@ -5825,7 +5824,6 @@ fn assert_m7_m8<P: UserReasoningProvider + 'static>(
     );
     assert_eq!(over_ceiling, 0, "inferred confidence ≤ 5000");
 
-    // ---- M8: one tenant, two reasoning domains ----
     let m8 = new_tenant(handle, "m8 two domains");
     let m8_tenant = handle.tenants[m8].tenant_id;
     let second = handle.add_domain(m8, "private derived_dispatch_e2e live m8 domain 2");

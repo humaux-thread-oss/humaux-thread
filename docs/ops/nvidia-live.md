@@ -21,12 +21,26 @@ Coverage excludes the full fairness suite, the two-provider gate, poison
 handling, channel A/B and DashScope. The MiniMax and DashScope workflow
 continues independently. This manual job is outside required checks.
 
-The upstream workflow accepts only manual dispatches on the default branch
-of `humaux-Thread/humaux-thread`. The `minimax m3` environment supplies
-`NVIDIA` only to the test step. GitHub withholds Actions secrets from
-fork-triggered runs, and this workflow has no pull-request trigger.
+The checked-in job runs on manual dispatches on the default branch of
+`humaux-Thread/humaux-thread` and maps the `NVIDIA` environment secret only
+into its test step. GitHub withholds Actions secrets from fork-triggered
+runs, and this workflow has no pull-request trigger.
 [GitHub secrets](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-secrets#using-secrets-in-a-workflow)
 [GitHub manual dispatch](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_dispatch)
+
+The `minimax m3` environment currently has no deployment branch restriction
+or required approval. A repository writer can dispatch a modified workflow
+from a branch they control and change the YAML default-branch guard there.
+Tightening the environment is an owner operation. A branch restriction on
+the shared environment would also affect existing branch callers, including
+the environment-bound `experiment.yml` workflow used for the pre-merge runs.
+On 2026-11-23 the owner decided to keep the current environment settings.
+[GitHub environment protection rules](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments)
+
+The final historical experiment (45122940962) recorded 25 adapter success
+classifications. Its exact HTTP response codes and application-layer
+schema re-ask count are unknown from those logs. The earlier experiment
+(45120027002) recorded 25 individual HTTP 200 responses.
 
 Use synthetic fixtures for low-frequency internal testing and evaluation
 within the free trial limits. The trial terms do not expressly authorize a

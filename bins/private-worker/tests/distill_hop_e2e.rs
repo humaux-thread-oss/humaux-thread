@@ -17,7 +17,7 @@
 //!   HUMAUX_PRIVATE_WORKER_CANDIDATE_TTL_SECONDS, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_PG_DSN, MINIMAX_API_KEY];
 //!   modules=[adapters::affect_repo, adapters::byok, adapters::byok::ssrf,
 //!   adapters::distill_reasoner, adapters::distill_repo, adapters::jobs,
-//!   adapters::membership_repo, adapters::model_call_ledger, adapters::postgres, adapters::projection_worker, adapters::provisioning,
+//!   adapters::membership_repo, adapters::model_call_ledger, adapters::postgres, adapters::private_projection_registry, adapters::projection_worker, adapters::provisioning,
 //!   adapters::qdrant, application::affect, application::distill_execution, domain::affect, domain::authority,
 //!   domain::egress, domain::error, domain::evidence, domain::identity, domain::ids, domain::ticket_family,
 //!   humaux-local-secret-scan, humaux-testkit, infra-cell::permit, infra-cell::resource, infra-cell::transport,
@@ -68,6 +68,7 @@ use humaux_adapters::membership_repo::AdminAction;
 use humaux_adapters::model_call_ledger;
 use humaux_adapters::postgres::RuntimeDbPool;
 use humaux_adapters::postgres::{MaintenanceDbPool, PrivateWorkerDbPool, RetrievalWorkerDbPool};
+use humaux_adapters::private_projection_registry::PrivateMemoryPointRegistration;
 use humaux_adapters::projection_worker::{CardEmbedder, ProjectionWorkerDeps, RunOnceOutcome};
 use humaux_adapters::provisioning::{self, RequeueTarget};
 use humaux_adapters::qdrant::{
@@ -75,6 +76,7 @@ use humaux_adapters::qdrant::{
 };
 use humaux_application::affect::{ObservedAffect, memories_matching};
 use humaux_domain::affect::{AffectFilter, EmotionLabel};
+use humaux_domain::authority::MemoryId;
 use humaux_domain::egress::ProcessorId;
 use humaux_domain::error::ErrorCode;
 use humaux_domain::evidence::payload_sha256;
@@ -125,6 +127,7 @@ const EVIDENCE_TEXT: &str =
 const STREAM_DOMAIN: &str = "private_memory";
 const STREAM_PROJECTION_KIND: &str = "PRIVATE_MEMORY";
 const STREAM_PROJECTION_VERSION: &str = "v1";
+const EMBEDDING_VERSION: &str = "embed-v1";
 const DIMENSION: u32 = 4;
 
 struct Fixture {
@@ -739,13 +742,23 @@ fn qdrant_permit() -> CellAccessPermit {
     .expect("qdrant permit")
 }
 
+fn projection_family(f: &Fixture) -> StreamFamily {
+    StreamFamily::new(
+        TenantId(f.tenant_id),
+        "workspace",
+        f.workspace_id,
+        STREAM_DOMAIN,
+        STREAM_PROJECTION_KIND,
+    )
+}
+
 /// Runs one projection batch over the fixture's workspace stream. `None` (visible SKIP) when
 /// no gitleaks binary is staged — the scanner is `SealedRetrievalCard`'s sole constructor path.
 fn run_projection(
     rt: &tokio::runtime::Runtime,
     f: &Fixture,
     test_name: &str,
-) -> Option<(RunOnceOutcome, usize)> {
+) -> Option<(RunOnceOutcome, Vec<serde_json::Value>)> {
     let Some((gitleaks_bin, gitleaks_version, gitleaks_sha256)) = discover_gitleaks() else {
         skip_or_fail(
             test_name,
@@ -788,14 +801,8 @@ fn run_projection(
                 bytes_estimate: 0,
                 promotion_state: PromotionState::Stable,
             },
-            family: StreamFamily::new(
-                TenantId(f.tenant_id),
-                "workspace",
-                f.workspace_id,
-                STREAM_DOMAIN,
-                STREAM_PROJECTION_KIND,
-            ),
-            embedding_version: "embed-v1".to_owned(),
+            family: projection_family(f),
+            embedding_version: EMBEDDING_VERSION.to_owned(),
             projection_version: STREAM_PROJECTION_VERSION.to_owned(),
             dimension: DIMENSION,
             // Card 21 fix pass: the §7.4 identity `advance_prefix` attributes this hop's
@@ -806,8 +813,8 @@ fn run_projection(
             .await
             .expect("projection run_once")
     });
-    let upserts = transport.upserted.lock().expect("upserted").len();
-    Some((outcome, upserts))
+    let requests = std::mem::take(&mut *transport.upserted.lock().expect("upserted"));
+    Some((outcome, requests))
 }
 
 fn ticket_state(f: &mut Fixture, stream_seq: i64) -> (String, Option<String>) {
@@ -1014,7 +1021,7 @@ fn assert_live_distill<P: UserReasoningProvider + 'static>(
     );
     assert_fingerprint_recomputes(&mut f, evidence_id);
 
-    let Some((outcome, upserts)) = run_projection(&rt, &f, test_name) else {
+    let Some((outcome, requests)) = run_projection(&rt, &f, test_name) else {
         return;
     };
     assert_eq!(
@@ -1022,7 +1029,7 @@ fn assert_live_distill<P: UserReasoningProvider + 'static>(
         "ticket resolves to the distilled memory: {outcome:?}"
     );
     assert_eq!(outcome.failed, 0);
-    assert_d1_upserts(upserts, o.memories);
+    assert_d1_upserts(&mut f, evidence_id, &requests);
     let (state, error_class) = ticket_state(&mut f, stream_seq);
     assert_eq!(state, "DONE");
     assert_eq!(error_class, None);
@@ -1211,11 +1218,43 @@ fn assert_fingerprint_recomputes(f: &mut Fixture, evidence_id: Uuid) {
     assert_eq!(STREAM_PROJECTION_VERSION, family.projection_version());
 }
 
-fn assert_d1_upserts(upserts: usize, memories: i64) {
-    assert_eq!(
-        upserts,
-        usize::try_from(memories).expect("Evidence memory count")
-    );
+fn assert_d1_upserts(f: &mut Fixture, evidence_id: Uuid, requests: &[serde_json::Value]) {
+    let family = projection_family(f);
+    let expected: Vec<(Uuid, Uuid)> = f
+        .admin
+        .query(
+            "SELECT DISTINCT m.memory_id, m.updated_at, sha256(convert_to(m.content::text, 'UTF8')) \
+             FROM private.memory_evidence me JOIN private.memory_records m ON m.memory_id = me.memory_id \
+             WHERE me.evidence_id = $1 ORDER BY m.memory_id",
+            &[&evidence_id],
+        )
+        .expect("committed Evidence memory IDs")
+        .into_iter()
+        .map(|row| {
+            let memory_id = row.get(0);
+            let updated_at: std::time::SystemTime = row.get(1);
+            let point = PrivateMemoryPointRegistration::deterministic(
+                family.clone(),
+                STREAM_PROJECTION_VERSION.to_owned(),
+                EMBEDDING_VERSION.to_owned(),
+                MemoryId(memory_id),
+                updated_at.into(),
+                row.get(2),
+            );
+            (memory_id, point.point_id.as_uuid())
+        })
+        .collect();
+    let mut actual = Vec::new();
+    for request in requests {
+        for point in request["points"].as_array().expect("upsert points") {
+            let point_id: Uuid = serde_json::from_value(point["id"].clone()).expect("point ID");
+            let memory_id = serde_json::from_value(point["payload"]["memory_id"].clone())
+                .expect("payload memory ID");
+            actual.push((memory_id, point_id));
+        }
+    }
+    actual.sort_unstable();
+    assert_eq!(actual, expected, "D1 upsert (Memory ID, point ID) pairs");
 }
 
 #[test]
@@ -1234,11 +1273,11 @@ fn d1_projection_indexes_every_memory_from_one_evidence() {
     let observed = observe(&mut f, evidence_id);
     assert_eq!((observed.memories, observed.primary_links), (2, 2));
 
-    let Some((outcome, upserts)) = run_projection(&rt, &f, name) else {
+    let Some((outcome, requests)) = run_projection(&rt, &f, name) else {
         return;
     };
     assert_eq!((outcome.done, outcome.failed), (1, 0));
-    assert_d1_upserts(upserts, observed.memories);
+    assert_d1_upserts(&mut f, evidence_id, &requests);
     assert_eq!(ticket_state(&mut f, stream_seq), ("DONE".to_owned(), None));
 }
 
@@ -1369,9 +1408,10 @@ fn d3_zero_memories_settles_outbox_and_ticket() {
         "a zero-output (SKIPPED_BY_POLICY) distill pass persists no candidate"
     );
 
-    let Some((outcome, upserts)) = run_projection(&rt, &f, test_name) else {
+    let Some((outcome, requests)) = run_projection(&rt, &f, test_name) else {
         return;
     };
+    let upserts = requests.len();
     assert_eq!(upserts, 0, "nothing to index");
     assert_eq!(outcome.skipped_by_policy, 1, "{outcome:?}");
     assert_eq!(outcome.failed, 0);
@@ -2936,9 +2976,10 @@ fn d11_a_requeued_dead_evidence_is_projected_by_a_successor_ticket() {
 
     let rerun = run_pass(&rt, &f, &provider, "d11-worker");
     assert_eq!((rerun.completed, rerun.memories), (1, 1), "{rerun:?}");
-    let Some((indexed, upserts)) = run_projection(&rt, &f, test_name) else {
+    let Some((indexed, requests)) = run_projection(&rt, &f, test_name) else {
         return;
     };
+    let upserts = requests.len();
     assert_eq!(
         upserts, 1,
         "the re-distilled memory reaches the index: {indexed:?}"
