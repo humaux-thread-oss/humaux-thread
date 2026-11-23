@@ -19986,6 +19986,7 @@ services (computed):
 default run:
 - PostgreSQL
 - Qdrant
+- UDS
 - subprocess
 
 ### `bins/gateway/tests/memory_get_frontier.rs`
