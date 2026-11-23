@@ -1,9 +1,9 @@
 //! `adapters::attribution_repo` — M29's implementation of M07's attribution port: rungs A1 (the Evidence's declared
 //!   project) and A3 (the verified task run's CONTAINS projects) of the §6.1.4 memory → project ladder; and the one
 //!   reader of a memory's live attribution (M29 T07).
-//! Depends-on: crates=[async-trait, humaux-domain, sqlx]; services=[PostgreSQL(any) r=[coord.task_runs,
+//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, sqlx]; services=[PostgreSQL(any) r=[coord.task_runs, coord.tasks, coord.workspace_unfiled_projects,
 //!   private.evidence_objects, private.evidence_projects, private.evidence_task_runs, private.memory_projects_live,
-//!   private.project_task_relations] w=[private.evidence_projects, private.memory_projects] x=[private.declared_project_visible]]; env=[]; modules=[adapters::memory_repo,
+//!   private.project_task_relations] w=[private.evidence_projects, private.memory_projects] x=[private.declared_project_visible, private.read_project_rollup]]; env=[]; modules=[adapters::memory_repo, adapters::retrieve, application::recall_read,
 //!   domain::attribution, domain::authority, domain::continuity, domain::identity, domain::ids, domain::relation]
 //! Called-by: [adapters::remember, gateway::bootstrap, private-worker::bootstrap, private-worker::route_providers, tests]
 //! Invariants: [runs only through the door's single port call, in the caller's transaction, under the caller's role
@@ -21,6 +21,11 @@
 //! Rollups are not Memories: they live in `private.memory_rollups`, never reach the door, and stay unattributed in the
 //! first slice. A3' (`correction@1`) is the M29 supersede trigger's (T06b), not this port's.
 
+use std::collections::{BTreeMap, BTreeSet};
+
+use humaux_application::recall_read::{
+    GatedProjectAttribution, MaterializedItem, RecallProjectContext,
+};
 use humaux_domain::attribution::{self, ProjectLink, RuleId, SourceKind};
 use humaux_domain::authority::{EvidenceId, MemoryId};
 use humaux_domain::continuity::ProjectId;
@@ -30,6 +35,7 @@ use humaux_domain::relation::RelationKind;
 use sqlx::types::Uuid;
 
 use crate::memory_repo::MemoryAttribution;
+use crate::retrieve::ProjectAttributionReadPort;
 
 /// Proof that [`resolve_declared_project_in_txn`] found the project visible inside the caller's transaction (ADR-0078
 /// D-D rung A1). The field is private, so that function is the only constructor; neither `Copy` nor `Clone`, so one
@@ -154,15 +160,25 @@ impl MemoryAttribution for AttributionLadder {
     }
 }
 
-/// The live links of one memory (ADR-0078 D-D reader, design v0.2 §15.8). It reads only `private.memory_projects_live`,
-/// the one home of "exists and is not revoked" (migration 0255 ②), never the table.
-const READ_LIVE: &str = "SELECT project_id, source_kind, rule_id_ver, decision_evidence_id, inherited_from_memory_id \
+/// ADR-0078 D-D reader (T07). The view owns the live-link predicate.
+const READ_LIVE: &str = "SELECT memory_id, project_id, source_kind, rule_id_ver, decision_evidence_id, inherited_from_memory_id \
        FROM private.memory_projects_live \
-      WHERE tenant_id = $1 AND memory_id = $2 \
-      ORDER BY project_id";
+      WHERE tenant_id = $1 AND memory_id = ANY($2::uuid[]) \
+      ORDER BY memory_id, project_id";
 
-/// One row of [`READ_LIVE`].
-type LiveRow = (Uuid, String, String, Uuid, Option<Uuid>);
+type LiveRow = (Uuid, Uuid, String, String, Uuid, Option<Uuid>);
+
+async fn read_live(
+    txn: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tenant_id: Uuid,
+    memory_ids: &[Uuid],
+) -> Result<Vec<LiveRow>, sqlx::Error> {
+    sqlx::query_as(READ_LIVE)
+        .bind(tenant_id)
+        .bind(memory_ids)
+        .fetch_all(&mut **txn)
+        .await
+}
 
 /// The attribution the read path reports for `memory_id` (REQ §3.4): its live links, ordered by project, or
 /// [`attribution::MemoryAttribution::Unresolved`] when it has none.
@@ -172,7 +188,7 @@ type LiveRow = (Uuid, String, String, Uuid, Option<Uuid>);
 ///
 /// Runs in the caller's transaction, under the caller's role and RLS: the view is `security_invoker`, and
 /// `role_gateway` is the one role holding SELECT on it (§6.2.2), so the caller installs `humaux.tenant_id` and
-/// `humaux.user_id` first. No wire or MCP surface reads it yet (design v0.2 §15.8).
+/// `humaux.user_id` first.
 ///
 /// # Errors
 /// The `sqlx` error of the read. A `source_kind` or `rule_id_ver` outside the Rust closed sets is a column decode
@@ -182,14 +198,10 @@ pub async fn read_memory_attribution(
     tenant_id: Uuid,
     memory_id: Uuid,
 ) -> Result<attribution::MemoryAttribution, sqlx::Error> {
-    let rows: Vec<LiveRow> = sqlx::query_as(READ_LIVE)
-        .bind(tenant_id)
-        .bind(memory_id)
-        .fetch_all(&mut **txn)
-        .await?;
+    let rows = read_live(txn, tenant_id, &[memory_id]).await?;
     let links = rows
         .into_iter()
-        .map(|(project, kind, rule, decision, from)| {
+        .map(|(_, project, kind, rule, decision, from)| {
             Ok(ProjectLink {
                 project_id: ProjectId(project),
                 source_kind: SourceKind::parse(&kind)
@@ -206,6 +218,115 @@ pub async fn read_memory_attribution(
     } else {
         attribution::MemoryAttribution::Resolved(links)
     })
+}
+
+pub fn recall_project_reader() -> ProjectAttributionReadPort {
+    ProjectAttributionReadPort(|txn, scope, context, items| {
+        Box::pin(read_recall_projects(txn, scope, context, items))
+    })
+}
+
+const READ_RECALL_PROJECTS: &str = r#"
+    WITH selected AS (
+        SELECT COALESCE($5::uuid, (
+            SELECT task.project_id
+            FROM coord.tasks AS task
+            WHERE task.tenant_id = $1 AND task.task_id = $6
+              AND NOT EXISTS (
+                SELECT 1 FROM coord.workspace_unfiled_projects AS unfiled
+                 WHERE unfiled.tenant_id = task.tenant_id AND unfiled.project_id = task.project_id
+              )
+        )) AS project_id
+    ), declarations AS (
+        SELECT evidence_id, project_id
+        FROM private.evidence_projects
+        WHERE tenant_id = $1 AND evidence_id = ANY($3::uuid[]) AND source_kind = 'DECLARED'
+    ), requested AS (
+        SELECT unnest($2::uuid[]) AS project_id
+        UNION SELECT project_id FROM declarations
+        UNION SELECT project_id FROM selected WHERE project_id IS NOT NULL
+    ), visible AS MATERIALIZED (
+        SELECT project_id FROM requested
+        WHERE private.declared_project_visible($1, project_id, $4)
+    )
+    SELECT visible.project_id, (visible.project_id = selected.project_id) IS TRUE,
+           (SELECT child->>'title'
+              FROM jsonb_array_elements(
+                    private.read_project_rollup($1, visible.project_id, 'PROJECT', $4)->'children'
+              ) AS child
+             WHERE child->>'project_id' = visible.project_id::text),
+           ARRAY(SELECT evidence_id FROM declarations WHERE project_id = visible.project_id)
+    FROM visible CROSS JOIN selected
+    ORDER BY visible.project_id
+    "#;
+
+async fn read_recall_projects(
+    txn: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    scope: &AuthorizationScope,
+    context: RecallProjectContext,
+    items: &[MaterializedItem],
+) -> Result<GatedProjectAttribution, sqlx::Error> {
+    let mut result = GatedProjectAttribution::default();
+    if items.is_empty() {
+        return Ok(result);
+    }
+    let mut memory_ids = Vec::new();
+    let mut evidence_ids = Vec::new();
+    for item in items {
+        match item {
+            MaterializedItem::Memory { memory_id, .. } => memory_ids.push(*memory_id),
+            MaterializedItem::TemporaryEvidence { evidence_id, .. }
+            | MaterializedItem::ArtifactUnavailable { evidence_id, .. } => {
+                evidence_ids.push(*evidence_id)
+            }
+        }
+    }
+    let tenant = scope.tenant_id().0;
+    let live = read_live(txn, tenant, &memory_ids).await?;
+    let project_ids: Vec<_> = live
+        .iter()
+        .map(|row| row.1)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let workspaces: Vec<_> = scope
+        .allowed_workspace_ids()
+        .iter()
+        .map(|id| id.0)
+        .collect();
+    let visible: Vec<(Uuid, bool, String, Vec<Uuid>)> = sqlx::query_as(READ_RECALL_PROJECTS)
+        .bind(tenant)
+        .bind(&project_ids)
+        .bind(&evidence_ids)
+        .bind(&workspaces)
+        .bind(context.project_id)
+        .bind(context.task_id)
+        .fetch_all(&mut **txn)
+        .await?;
+    let mut titles = BTreeMap::new();
+    for (project, current, title, declarations) in visible {
+        if current {
+            result.current_project = Some(project);
+        }
+        for evidence in declarations {
+            result
+                .evidence_projects
+                .entry(evidence)
+                .or_default()
+                .push((project, title.clone()));
+        }
+        titles.insert(project, title);
+    }
+    for (memory, project, ..) in live {
+        if let Some(title) = titles.get(&project) {
+            result
+                .memory_projects
+                .entry(memory)
+                .or_default()
+                .push((project, title.clone()));
+        }
+    }
+    Ok(result)
 }
 
 fn outside_closed_set(column: &str, value: &str) -> sqlx::Error {
