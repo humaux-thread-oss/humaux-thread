@@ -31,7 +31,7 @@ use humaux_adapters::{
     qdrant::{
         Distance, PointId, QdrantOperation, QdrantPointPayload, ShardingMethod,
         create_collection_body, delete_points, ha_profile_for, subject_index_body,
-        tenant_index_body, upsert,
+        tenant_index_body, upsert, upsert_fenced,
     },
 };
 use humaux_domain::{
@@ -803,6 +803,17 @@ fn semantic_payload_with(
     status: AuthorityStatus,
     source_stream_seq: i64,
 ) -> humaux_adapters::qdrant::IndexablePayload {
+    semantic_payload_raw(handle, source_updated_at, status, source_stream_seq)
+        .into_indexable()
+        .expect("non-secret semantic fixture payload")
+}
+
+fn semantic_payload_raw(
+    handle: &Handle,
+    source_updated_at: time::OffsetDateTime,
+    status: AuthorityStatus,
+    source_stream_seq: i64,
+) -> QdrantPointPayload {
     QdrantPointPayload {
         memory_id: humaux_domain::authority::MemoryId::new(),
         tenant_id: TenantId(handle.tenant_id),
@@ -822,8 +833,6 @@ fn semantic_payload_with(
         data_class: DataClass::Internal,
         egress_disposition: EgressDisposition::Allowed,
     }
-    .into_indexable()
-    .expect("non-secret semantic fixture payload")
 }
 
 /// §6.1.3/ADR-0029 fixture: one subject row (owner-side) for the semantic A/B matrix.
@@ -4445,21 +4454,30 @@ fn recall_harness_with(
             },
             dimension: 4,
         },
-        Duration::from_secs(10),
+        probe
+            .as_ref()
+            .map_or(Duration::from_secs(10), |probe| probe.timeout),
         None,
     )
     .expect("trusted semantic runtime");
-    let app = if probe.is_some() {
+    let semantic = if probe.as_ref().is_some_and(|probe| !probe.allow_text) {
+        semantic.with_text_processing_policy(|_| false)
+    } else {
+        semantic
+    };
+    let app = if let Some(probe) = &probe {
         let pool = Arc::new(runtime);
         application_for_family(
             handle,
             guard(pool.clone()),
             pool,
             ContextBudget::new(2_048, 1_024).expect("trusted budget"),
-            &BTreeMap::from([(
-                "retrieval.profile.sparse_leg_enabled".to_owned(),
-                "true".to_owned(),
-            )]),
+            &probe.enable_sparse.map_or_else(BTreeMap::new, |enabled| {
+                BTreeMap::from([(
+                    "retrieval.profile.sparse_leg_enabled".to_owned(),
+                    enabled.to_string(),
+                )])
+            }),
             if u6 {
                 ProcessFamily::new("workspace", "private_memory", "PRIVATE_MEMORY", "v1")
             } else {
@@ -4482,9 +4500,112 @@ fn recall_harness_with(
 
 struct RecallFailureProbe {
     u6: bool,
+    enable_sparse: Option<bool>,
+    allow_text: bool,
+    timeout: Duration,
+    dense: G8DenseFault,
+    sparse_failure: bool,
+    after_sparse: std::sync::Mutex<Option<G8SparseChange>>,
     provider: Arc<TestDoubleProvider>,
     calls: AtomicUsize,
     sparse: AtomicUsize,
+}
+
+#[derive(Clone, Copy)]
+enum G8DenseFault {
+    Provider,
+    Query,
+    WriteDenied,
+}
+
+impl RecallFailureProbe {
+    fn new(u6: bool) -> Self {
+        Self {
+            u6,
+            enable_sparse: Some(true),
+            allow_text: true,
+            timeout: Duration::from_secs(10),
+            dense: G8DenseFault::Provider,
+            sparse_failure: false,
+            after_sparse: std::sync::Mutex::new(None),
+            provider: semantic_provider(),
+            calls: AtomicUsize::new(0),
+            sparse: AtomicUsize::new(0),
+        }
+    }
+}
+
+enum G8Change {
+    Rebuild,
+    Reactivate,
+    Placement,
+    Invalidate,
+    Revoke(Uuid),
+}
+
+struct G8SparseChange {
+    owner: postgres::Client,
+    tenant: Uuid,
+    workspace: Uuid,
+    receipt: Uuid,
+    change: G8Change,
+}
+
+impl G8SparseChange {
+    fn apply(mut self) {
+        let tenant = self.tenant;
+        let workspace = self.workspace;
+        match self.change {
+            G8Change::Rebuild => {
+                assert_ne!(
+                    open_g8_rebuild(&mut self.owner, tenant, workspace),
+                    self.receipt
+                );
+            }
+            G8Change::Reactivate => {
+                let mut txn = self.owner.transaction().unwrap();
+                for (version, serving) in [("v1", false), ("v2", true), ("v2", false), ("v1", true)]
+                {
+                    assert_eq!(
+                        txn.execute(
+                            "UPDATE projection.stream_checkpoints SET serving=$4
+                         WHERE tenant_id=$1 AND scope_id=$2 AND projection_version=$3
+                         AND domain='private_memory' AND projection_kind='PRIVATE_MEMORY'",
+                            &[&tenant, &workspace, &version, &serving],
+                        )
+                        .unwrap(),
+                        1
+                    );
+                }
+                txn.commit().unwrap();
+            }
+            G8Change::Placement => {
+                assert_eq!(self.owner.execute(
+                    "UPDATE projection.tenant_placements SET placed_at=placed_at - interval '1 day'
+                     WHERE tenant_id=$1 AND projection_family='private_memory_v1'",
+                    &[&tenant],
+                ).unwrap(), 1);
+            }
+            G8Change::Invalidate => {
+                assert_eq!(self.owner.execute(
+                    "UPDATE projection.rebuild_runs SET report = report - 'sparse_coverage' WHERE run_id=$1",
+                    &[&self.receipt],
+                ).unwrap(), 1);
+            }
+            G8Change::Revoke(memory) => {
+                assert_eq!(
+                    self.owner
+                        .execute(
+                            "UPDATE private.memory_records SET archived_at=clock_timestamp()
+                     WHERE tenant_id=$1 AND memory_id=$2",
+                            &[&tenant, &memory],
+                        )
+                        .unwrap(),
+                    1
+                );
+            }
+        }
+    }
 }
 
 #[async_trait::async_trait]
@@ -4495,14 +4616,19 @@ impl EmbeddingProvider for RecallFailureProbe {
 
     async fn embed_queries(
         &self,
-        _: &RetrievalQueryCallContext<'_>,
-        _: u32,
-        _: &[SealedRetrievalQuery],
+        context: &RetrievalQueryCallContext<'_>,
+        dimension: u32,
+        queries: &[SealedRetrievalQuery],
     ) -> Result<EmbeddingBatch, ErrorCode> {
-        match self.calls.fetch_add(1, Ordering::SeqCst) {
-            0 => Err(ErrorCode::ProviderTransient),
-            1 => Err(ErrorCode::ProviderRateLimited),
-            _ => panic!("the failure fixture must reach the worker once per request"),
+        let call = self.calls.fetch_add(1, Ordering::SeqCst);
+        match self.dense {
+            G8DenseFault::Provider if call.is_multiple_of(2) => Err(ErrorCode::ProviderTransient),
+            G8DenseFault::Provider => Err(ErrorCode::ProviderRateLimited),
+            _ => {
+                self.provider
+                    .embed_queries(context, dimension, queries)
+                    .await
+            }
         }
     }
 
@@ -4528,16 +4654,42 @@ impl IntraCellHttpTransport for ObservedRecallTransport {
         permit: &CellAccessPermit,
         request: IntraCellRequest,
     ) -> Result<IntraCellResponse, IntraCellError> {
-        if request
+        let sparse = request
             .json_body
             .as_ref()
             .and_then(|body| body.get("using"))
             .and_then(Value::as_str)
-            == Some("bm25")
-        {
+            == Some("bm25");
+        let failed = || {
+            Ok(IntraCellResponse {
+                status: 503,
+                json_body: None,
+            })
+        };
+        if sparse {
             self.probe.sparse.fetch_add(1, Ordering::SeqCst);
+            if self.probe.sparse_failure {
+                return failed();
+            }
+        } else if request.path.contains("/points/query") {
+            match self.probe.dense {
+                G8DenseFault::WriteDenied => return Err(IntraCellError::WriteDenied),
+                G8DenseFault::Query => return failed(),
+                G8DenseFault::Provider => {}
+            }
         }
-        self.inner.execute(permit, request).await
+        let response = self.inner.execute(permit, request).await?;
+        if sparse {
+            let change = self.probe.after_sparse.lock().unwrap().take();
+            if let Some(change) = change {
+                assert_eq!(
+                    response.status, 200,
+                    "Qdrant response before PG fixture change"
+                );
+                tokio::task::block_in_place(|| change.apply());
+            }
+        }
+        Ok(response)
     }
 }
 
@@ -4558,12 +4710,7 @@ fn g8p_provider_failures_preserve_the_mcp_wire_response() {
                 owner: handle.owner_client().expect("semantic cleanup owner"),
                 tenant_id: handle.tenant_id,
             };
-            let probe = Arc::new(RecallFailureProbe {
-                u6: false,
-                provider: semantic_provider(),
-                calls: AtomicUsize::new(0),
-                sparse: AtomicUsize::new(0),
-            });
+            let probe = Arc::new(RecallFailureProbe::new(false));
             let original_workspace = handle.workspace_id;
             let workspace = handle.seed_workspace_with_id(Uuid::from_u128(0x900));
             handle.workspace_id = workspace;
@@ -4671,12 +4818,7 @@ fn g8_sparse_only_empty_bm25_answers_through_mcp() {
                 owner: handle.owner_client().expect("semantic cleanup owner"),
                 tenant_id: handle.tenant_id,
             };
-            let probe = Arc::new(RecallFailureProbe {
-                u6: true,
-                provider: semantic_provider(),
-                calls: AtomicUsize::new(0),
-                sparse: AtomicUsize::new(0),
-            });
+            let probe = Arc::new(RecallFailureProbe::new(true));
             let mut harness = recall_harness_with(&mut handle, "g8", Some(probe.clone()));
             seed_g8_coverage(&mut handle);
             handle.rt.block_on(async {
@@ -4711,6 +4853,345 @@ fn g8_sparse_only_empty_bm25_answers_through_mcp() {
         });
         },
     );
+}
+
+const G8_QUERY: &str = "ossuary lanternfish";
+
+fn seed_g8_point(handle: &mut Handle, harness: &RecallHarness) -> Uuid {
+    let memory = handle.seed_workspace_visible_context_record();
+    let point = Uuid::now_v7();
+    let embedding = handle.tenant_id.to_string();
+    handle
+        .admin
+        .execute(
+            "INSERT INTO projection.private_memory_points
+             (point_id,tenant_id,scope_kind,scope_id,domain,projection_kind,projection_version,
+              embedding_version,memory_id,source_updated_at,body_sha256)
+         SELECT $1,$2,'workspace',$3,'private_memory','PRIVATE_MEMORY','v1',$5,memory_id,
+                updated_at,sha256(convert_to(content::text,'UTF8'))
+         FROM private.memory_records WHERE tenant_id=$2 AND memory_id=$4",
+            &[
+                &point,
+                &handle.tenant_id,
+                &handle.workspace_id,
+                &memory.memory_id,
+                &embedding,
+            ],
+        )
+        .expect("register BM25 fixture point");
+    let mut payload = semantic_payload_raw(
+        handle,
+        time::OffsetDateTime::now_utc(),
+        AuthorityStatus::Active,
+        0,
+    );
+    payload.memory_id = humaux_domain::authority::MemoryId(memory.memory_id);
+    payload.embedding_version = embedding;
+    let payload = payload.into_indexable().expect("BM25 fixture payload");
+    handle.rt.block_on(async {
+        let permit = authorize_cell_access(
+            &harness.registry,
+            IntraCellResource::QDRANT_REST,
+            Duration::from_secs(60),
+        )
+        .unwrap();
+        upsert_fenced(
+            harness.transport.as_ref(),
+            &permit,
+            &harness.collection,
+            (PointId::Uuid(point), &payload, semantic_vector(G8_QUERY)),
+            Some(G8_QUERY),
+            ha_profile_for(QdrantOperation::NormalImmutableUpsert),
+        )
+        .await
+        .expect("Qdrant stores the real bm25 Document");
+    });
+    memory.memory_id
+}
+
+#[derive(Clone, Copy)]
+enum G8Receipt {
+    Valid,
+    Missing,
+    MissingStrays,
+    NonzeroBm25,
+    ForeignActivation,
+}
+
+#[derive(Clone, Copy)]
+enum G8Expected {
+    Error(&'static str, usize),
+    Hit,
+    Filtered,
+}
+
+#[allow(clippy::too_many_arguments)] // One controlled change per G8 fixture.
+fn g8_scenario(
+    name: &str,
+    probe: RecallFailureProbe,
+    receipt: G8Receipt,
+    request_change: Option<(&str, Value)>,
+    change_after_query: Option<G8Change>,
+    seed_point: bool,
+    expected: G8Expected,
+) {
+    use humaux_telemetry::degrade::{DegradeCode, degrade_total_count};
+    run_db_fixture::<Fixture, _>(name, |mut handle| {
+        handle.assert_gateway_login();
+        let _cleanup = SemanticProjectionCleanup {
+            owner: handle.owner_client().expect("semantic cleanup owner"),
+            tenant_id: handle.tenant_id,
+        };
+        let probe = Arc::new(probe);
+        let mut harness = recall_harness_with(&mut handle, "g8", Some(probe.clone()));
+        let receipt = match receipt {
+            G8Receipt::Missing => None,
+            state => {
+                let receipt = seed_g8_coverage(&mut handle);
+                let report = match state {
+                    G8Receipt::Valid => None,
+                    G8Receipt::MissingStrays => Some("report #- '{sparse_coverage,strays}'"),
+                    G8Receipt::NonzeroBm25 => {
+                        Some("jsonb_set(report, '{bm25_missing_points}', '1')")
+                    }
+                    G8Receipt::ForeignActivation => Some(
+                        "jsonb_set(report, '{sparse_coverage,activation}', to_jsonb(uuidv7()))",
+                    ),
+                    G8Receipt::Missing => unreachable!("handled above"),
+                };
+                if let Some(report) = report {
+                    assert_eq!(handle.admin.execute(
+                        &format!("UPDATE projection.rebuild_runs SET report={report} WHERE run_id=$1"),
+                        &[&receipt],
+                    ).unwrap(), 1);
+                }
+                Some(receipt)
+            }
+        };
+        handle.rt.block_on(create_semantic_collection(
+            &harness.transport,
+            &harness.registry,
+            &harness.collection,
+        ));
+        let memory = seed_point.then(|| seed_g8_point(&mut handle, &harness));
+        if let Some(change) = change_after_query {
+            if matches!(change, G8Change::Reactivate) {
+                handle
+                    .admin
+                    .execute(
+                        "INSERT INTO projection.stream_checkpoints
+                     (tenant_id, scope_kind, scope_id, domain, projection_kind, projection_version)
+                     VALUES ($1,'workspace',$2,'private_memory','PRIVATE_MEMORY','v2')",
+                        &[&handle.tenant_id, &handle.workspace_id],
+                    )
+                    .expect("set up inactive v2");
+            }
+            *probe.after_sparse.lock().unwrap() = Some(G8SparseChange {
+                owner: handle
+                    .owner_client()
+                    .expect("owner connection for the fixture mutation"),
+                tenant: handle.tenant_id,
+                workspace: handle.workspace_id,
+                receipt: receipt.expect("test mutates a live receipt"),
+                change: if matches!(expected, G8Expected::Filtered) {
+                    G8Change::Revoke(memory.expect("test removes a live candidate"))
+                } else {
+                    change
+                },
+            });
+        }
+
+        let mut args =
+            json!({"query": G8_QUERY, "workspace_id": handle.workspace_id, "mode": "semantic"});
+        if let Some((key, value)) = request_change {
+            args[key] = value;
+        }
+        let code = DegradeCode::DenseLaneUnavailable;
+        let before = degrade_total_count(code);
+        let (status, response) = handle.rt.block_on(async {
+            let (address, server) = start(harness.app.take().expect("one app per fixture")).await;
+            let answer = recall_call(address, Some(&harness.bearer), args).await;
+            server.abort();
+            delete_semantic_collection(&harness.transport, &harness.registry, &harness.collection)
+                .await;
+            answer
+        });
+        assert_eq!(status, 200, "{name}: {response}");
+        assert!(
+            probe.after_sparse.lock().unwrap().is_none(),
+            "{name}: after-Qdrant change did not run"
+        );
+        let requests = probe.sparse.load(Ordering::SeqCst);
+        let degradation_count = degrade_total_count(code) - before;
+        match expected {
+            G8Expected::Error(error, sparse) => {
+                assert_eq!(response["result"]["isError"], true, "{name}: {response}");
+                assert_eq!(
+                    response["result"]["structuredContent"],
+                    json!({"code": error}),
+                    "{name}: {response}"
+                );
+                assert_eq!(requests, sparse, "{name}: sparse requests");
+                assert_eq!(
+                    degradation_count, 0,
+                    "{name}: declined batch must never emit a degradation"
+                );
+            }
+            G8Expected::Hit | G8Expected::Filtered => {
+                let answer = assert_tool_response(&response, ToolName::Recall);
+                assert_eq!(
+                    answer["completeness"]["candidate_count"], 1,
+                    "{name}: {answer}"
+                );
+                let expected_ids = match expected {
+                    G8Expected::Hit => vec![memory.unwrap().to_string()],
+                    _ => Vec::new(),
+                };
+                assert_eq!(
+                    recalled_memory_ids(answer),
+                    expected_ids,
+                    "{name}: {answer}"
+                );
+                assert_eq!(
+                    answer["completeness"]["lanes"],
+                    json!({"dense":"failed","sparse":"ok"})
+                );
+                assert_eq!(answer["completeness"]["class"], "cannot_establish");
+                assert_eq!(
+                    answer["provenance"]["embedding_model_id"],
+                    json!({"status":"cannot_establish"})
+                );
+                assert_eq!(requests, 1, "{name}: one independent sparse request");
+                assert_eq!(degradation_count, 1, "{name}: one emitted degradation");
+            }
+        }
+        eprintln!(
+            "{name}: HTTP {status} sparse={requests} dense_degrade={degradation_count} {response}"
+        );
+    });
+}
+
+#[test]
+fn g8_sparse_only_dense_query_failure_finds_indexed_memory() {
+    let mut probe = RecallFailureProbe::new(true);
+    probe.dense = G8DenseFault::Query;
+    g8_scenario(
+        "g8_dense_query",
+        probe,
+        G8Receipt::Valid,
+        None,
+        None,
+        true,
+        G8Expected::Hit,
+    );
+}
+
+#[test]
+fn g8_sparse_only_drops_candidate_revoked_after_qdrant() {
+    g8_scenario(
+        "g8_revoked_after_qdrant",
+        RecallFailureProbe::new(true),
+        G8Receipt::Valid,
+        None,
+        Some(G8Change::Revoke(Uuid::nil())),
+        true,
+        G8Expected::Filtered,
+    );
+}
+
+#[test]
+fn g8_sparse_only_rejects_u6_changes_before_hydration_even_when_empty() {
+    for (name, change) in [
+        ("g8_rebuild_same_version", G8Change::Rebuild),
+        ("g8_reactivated_same_version", G8Change::Reactivate),
+        ("g8_placement_rotated", G8Change::Placement),
+        ("g8_coverage_invalidated", G8Change::Invalidate),
+    ] {
+        g8_scenario(
+            name,
+            RecallFailureProbe::new(true),
+            G8Receipt::Valid,
+            None,
+            Some(change),
+            false,
+            G8Expected::Error("DEPENDENCY_UNAVAILABLE", 1),
+        );
+    }
+}
+
+#[test]
+fn g8_sparse_only_requires_current_two_zero_u6_receipt() {
+    for (name, receipt) in [
+        ("g8_missing_u6", G8Receipt::Missing),
+        ("g8_missing_strays", G8Receipt::MissingStrays),
+        ("g8_nonzero_bm25", G8Receipt::NonzeroBm25),
+        ("g8_foreign_activation", G8Receipt::ForeignActivation),
+    ] {
+        g8_scenario(
+            name,
+            RecallFailureProbe::new(true),
+            receipt,
+            None,
+            None,
+            false,
+            G8Expected::Error("DEPENDENCY_UNAVAILABLE", 0),
+        );
+    }
+}
+
+#[test]
+fn g8_sparse_only_admits_only_ordinary_authorized_available_reads() {
+    let mut off = RecallFailureProbe::new(true);
+    off.enable_sparse = None;
+    let mut denied = RecallFailureProbe::new(true);
+    denied.allow_text = false;
+    let mut write_denied = RecallFailureProbe::new(true);
+    write_denied.dense = G8DenseFault::WriteDenied;
+    let mut qdrant_down = RecallFailureProbe::new(true);
+    qdrant_down.dense = G8DenseFault::Query;
+    qdrant_down.sparse_failure = true;
+    for (name, probe, request, code, sparse) in [
+        ("g8_default_off", off, None, "DEPENDENCY_UNAVAILABLE", 0),
+        (
+            "g8_policy_denies_text",
+            denied,
+            None,
+            "DEPENDENCY_UNAVAILABLE",
+            0,
+        ),
+        ("g8_index_write_denied", write_denied, None, "FORBIDDEN", 0),
+        (
+            "g8_required",
+            RecallFailureProbe::new(true),
+            Some(("completeness_request", json!("required"))),
+            "DEPENDENCY_UNAVAILABLE",
+            0,
+        ),
+        (
+            "g8_token",
+            RecallFailureProbe::new(true),
+            Some(("consistency_token", json!("fixture-token"))),
+            "DEPENDENCY_UNAVAILABLE",
+            0,
+        ),
+        (
+            "g8_qdrant_unavailable",
+            qdrant_down,
+            None,
+            "DEPENDENCY_UNAVAILABLE",
+            1,
+        ),
+    ] {
+        g8_scenario(
+            name,
+            probe,
+            G8Receipt::Valid,
+            request,
+            None,
+            false,
+            G8Expected::Error(code, sparse),
+        );
+    }
 }
 
 /// One fixture memory the harness indexes: the PG row, its opaque point, and the vector and
