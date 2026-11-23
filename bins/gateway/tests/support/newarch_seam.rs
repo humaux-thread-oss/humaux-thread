@@ -38,17 +38,21 @@ async fn put_note(
     subject: Uuid,
     label: &str,
 ) -> String {
+    create_note(address, bearer, json!({
+        "action": "note_put",
+        "workspace_id": workspace,
+        "content": format!("The island greenhouse inspects its frost valve each Monday. Shift {label}."),
+        "note_kind": "decision",
+        "subject_ids": [subject],
+        "idempotency_key": format!("newarch-{label}")
+    })).await
+}
+
+async fn create_note(address: SocketAddr, bearer: &str, args: Value) -> String {
     let (status, response) = raw_request(
         address,
         &tool_call_headers("memory", bearer),
-        &rpc(1, "tools/call", call_params("memory", json!({
-            "action": "note_put",
-            "workspace_id": workspace,
-            "content": format!("The island greenhouse inspects its frost valve each Monday. Shift {label}."),
-            "note_kind": "decision",
-            "subject_ids": [subject],
-            "idempotency_key": format!("newarch-{label}")
-        }))),
+        &rpc(1, "tools/call", call_params("memory", args)),
     )
     .await;
     assert_eq!(status, 200);
@@ -66,6 +70,7 @@ async fn project(
     harness: &RecallHarness,
     dimension: u32,
     embedder: Arc<dyn CardEmbedder>,
+    expected: u64,
 ) {
     let pool = RetrievalWorkerDbPool::connect(
         &std::env::var("HUMAUX_RETRIEVAL_WORKER_PG_DSN").expect("retrieval role DSN"),
@@ -108,12 +113,22 @@ async fn project(
         dimension,
         processor_id: ProcessorId(Uuid::from_u128(0x0171_0001)),
     };
-    let receipt = run_once(&deps, 16).await.expect("project new MCP writes");
-    assert_eq!(
-        (receipt.done, receipt.failed, receipt.pending),
-        (2, 0, 0),
-        "{receipt:?}"
-    );
+    let mut done = 0;
+    while done < expected {
+        let receipt = run_once(&deps, 16).await.expect("project new MCP writes");
+        assert_eq!(
+            (
+                receipt.failed,
+                receipt.pending,
+                receipt.retried,
+                receipt.skipped_by_policy
+            ),
+            (0, 0, 0, 0)
+        );
+        assert!(receipt.done > 0);
+        done += receipt.done;
+    }
+    assert_eq!(done, expected);
 }
 
 fn exercise_note_to_recall(project_note: bool, model: Option<Arc<LocalModel>>) {
@@ -129,7 +144,7 @@ fn exercise_note_to_recall(project_note: bool, model: Option<Arc<LocalModel>>) {
         let dimension = if model.is_some() { 384 } else { 4 };
         let mut harness = if let Some(model) = &model {
             let provider: Arc<dyn EmbeddingProvider> = model.clone();
-            recall_harness_with(&mut handle, "newarch", dimension, |uid| {
+            recall_harness_with(&mut handle, "newarch", dimension, 48, |uid| {
                 spawn_semantic_worker_with(uid, provider, dimension)
             })
         } else {
@@ -154,7 +169,7 @@ fn exercise_note_to_recall(project_note: bool, model: Option<Arc<LocalModel>>) {
                     Some(model) => model,
                     None => Arc::new(FixtureEmbedding(semantic_vector(query))),
                 };
-                project(&handle, &harness, dimension, embedder).await;
+                project(&handle, &harness, dimension, embedder, 2).await;
             }
             let (status, result) = recall_call(
                 address,
@@ -195,4 +210,59 @@ fn note_put_retained_red_without_projection() {
 #[ignore = "native CI smoke only: requires pinned public CPU model and Python runtime"]
 fn note_and_recall_with_local_candidate() {
     exercise_note_to_recall(true, Some(Arc::new(LocalModel::start())));
+}
+
+#[test]
+#[ignore = "CI qualification only: authentic note writes and pinned document tokenizer"]
+fn qualify_synthetic_lesson_cards() {
+    #[derive(serde::Deserialize)]
+    struct Lesson {
+        source_key: String,
+        evidence: String,
+    }
+    let synthetic = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../experiments/newarch/synthetic.py");
+    let python = std::env::var_os("HUMAUX_NEWARCH_PYTHON").expect("absolute fixture Python");
+    let output = std::process::Command::new(python)
+        .arg(synthetic)
+        .arg("--lesson-sources")
+        .env_clear()
+        .output()
+        .expect("reconstruct frozen lesson source fixture");
+    assert!(output.status.success(), "lesson fixture generation failed");
+    let rows: Vec<Lesson> = serde_json::from_slice(&output.stdout).expect("lesson fixtures");
+    assert_eq!(rows.len(), 125);
+    run_db_fixture::<Fixture, _>("newarch_lesson_qualification", |mut handle| {
+        handle.assert_gateway_login();
+        let _cleanup = SemanticProjectionCleanup {
+            owner: handle.owner_client().expect("semantic cleanup owner"),
+            tenant_id: handle.tenant_id,
+        };
+        let mut harness =
+            recall_harness_with(&mut handle, "lessons", 4, 512, spawn_semantic_worker);
+        let model = Arc::new(LocalModel::start());
+        let workspace = handle.workspace_id;
+        let runtime = handle.rt.handle().clone();
+        runtime.block_on(async {
+            create_semantic_collection_with(&harness.transport, &harness.registry, &harness.collection, 384).await;
+            let (address, server) = start(harness.app.take().expect("gateway app")).await;
+            let mut memory_ids = BTreeSet::new();
+            for row in &rows {
+                let id = create_note(address, &harness.bearer, json!({
+                    "action": "note_put", "workspace_id": workspace, "content": row.evidence,
+                    "note_kind": "lesson", "idempotency_key": row.source_key,
+                })).await;
+                assert!(memory_ids.insert(id.clone()));
+                let (stored, kind, _, _) = tokio::task::block_in_place(|| note_row(&mut handle, &id));
+                assert!(stored == row.evidence && kind == "lesson", "lesson source read-back mismatch");
+            }
+            project(&handle, &harness, 384, model.clone(), rows.len() as u64).await;
+            let (n, p50, p95, p99) = model.card_stats();
+            assert_eq!(n, rows.len());
+            println!("NEWARCH_QUALIFICATION submitted={} accepted={} projected={} slots={} card_tokens_p50={} card_tokens_p95={} card_tokens_p99={} holdout_evaluations=0",
+                rows.len(), memory_ids.len(), n, n, p50, p95, p99);
+            server.abort();
+            delete_semantic_collection(&harness.transport, &harness.registry, &harness.collection).await;
+        });
+    });
 }

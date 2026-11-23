@@ -172,11 +172,19 @@ def lock(rows, key):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--report", type=Path, required=True)
+    parser.add_argument("--report", type=Path)
+    parser.add_argument("--lesson-sources", action="store_true")
     parser.add_argument("--lock", action="store_true")
     args = parser.parse_args()
     rows = list(generate())
     assert rows == list(generate())
+    if args.lesson_sources and not args.lock and not args.report:
+        # Consumed directly by the controlled CI fixture. Contains Evidence, never prompts.
+        print(json.dumps([{"source_key": r["expected"]["source_key"], "evidence": r["evidence"]}
+                          for r in rows if r["axis"] == "lesson"]))
+        return
+    if args.lesson_sources or not args.report:
+        parser.error("provide exactly one output mode")
     summary = report(rows)
     if args.lock:
         key = os.environ.pop("HUMAUX_EVAL_PACK_KEY", "").strip().encode()

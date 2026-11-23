@@ -141,7 +141,7 @@ jobs:
           retention-days: 7
 
   newarch-native-model-smoke:
-    if: github.ref == 'refs/heads/exp/newarch-retrieval-ci' && inputs.args == 'newarch-model-smoke'
+    if: github.ref == 'refs/heads/exp/newarch-retrieval-ci' && (inputs.args == 'newarch-model-smoke' || inputs.args == 'newarch-materialize-lesson')
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     strategy:
@@ -172,6 +172,7 @@ jobs:
       HUMAUX_TEST_QDRANT_PORT: "6333"
       HUMAUX_TEST_DISPOSABLE_CLUSTER: "1"
       HUMAUX_NEWARCH_MODEL: ${{ matrix.model }}
+      HUMAUX_NEWARCH_PHASE: ${{ inputs.args }}
       HF_HUB_DISABLE_TELEMETRY: "1"
       HF_HUB_DISABLE_XET: "1"
     steps:
@@ -192,13 +193,17 @@ jobs:
           dest="$RUNNER_TEMP/newarch-model"
           python experiments/newarch/encoder.py prepare "$HUMAUX_NEWARCH_MODEL" "$dest"
           printf 'HUMAUX_NEWARCH_PYTHON=%s\nHUMAUX_NEWARCH_MODEL_DIR=%s\n' "$(command -v python)" "$dest" >> "$GITHUB_ENV"
-      - name: Run exactly one synthetic write-project-recall smoke
+      - name: Run one synthetic native smoke or card qualification
         shell: bash
         run: |
           set -euo pipefail
           echo "sha=$(git rev-parse HEAD) model=$HUMAUX_NEWARCH_MODEL"
           test -f experiments/newarch/SYNTHETIC-LOCK.json
+          selector=newarch_seam::note_and_recall_with_local_candidate
+          if [[ "$HUMAUX_NEWARCH_PHASE" == newarch-materialize-lesson ]]; then
+            selector=newarch_seam::qualify_synthetic_lesson_cards
+          fi
           cargo test --locked -p humaux-gateway --test mcp_gateway \
-            newarch_seam::note_and_recall_with_local_candidate -- --exact --ignored --nocapture |
+            "$selector" -- --exact --ignored --nocapture |
             tee "$RUNNER_TEMP/newarch-model-test.out"
           grep -Eq 'test result: ok\. 1 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/newarch-model-test.out"
