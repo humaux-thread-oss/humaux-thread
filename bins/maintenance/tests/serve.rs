@@ -6,7 +6,7 @@
 //!   `partition_horizon_months` family (ADR-0063 D-K, T-K1..T-K3), and the DR_EVIDENCE task with the six DR
 //!   families (ADR-0064 D-K / 10.11 D; card 37 T-K1..T-K4, T-K3' through the archiver parameter seam), and the
 //!   QUOTA_RENEWAL task's lead refusal and `quota_window_horizon_seconds` sample (ADR-0072 D-C, D-D).
-//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, serde_json, time, tokio]; services=[PostgreSQL(any), PostgreSQL(owner)
+//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-telemetry, serde_json, time, tokio]; services=[PostgreSQL(any), PostgreSQL(owner)
 //!   r=[control.confirm_tokens, control.partition_registry, control.quota_windows, control.retention_policies, control.retrieval_provider_admission_limits, ops.maintenance_receipts, ops.retrieval_provider_budget_reservations,
 //!   ops.stage_runs, ops.wal_archive_failures, private.ingest_tickets, public.allowed_quota_horizon]
 //!   w=[control.confirm_tokens, control.entitlement_snapshots, control.quota_windows, control.retrieval_provider_admission_limits, control.tenants, control.usage_reservations, control.users,
@@ -28,7 +28,7 @@
 //!   HUMAUX_MAINTENANCE_SERVE_REDRIVE_COOLDOWN_SECONDS, HUMAUX_MAINTENANCE_SERVE_REISSUE_COOLDOWN_SECONDS,
 //!   HUMAUX_MAINTENANCE_SERVE_TENANTS_PER_RUN,
 //!   HUMAUX_MIGRATOR_PG_DSN, HUMAUX_PRIVATE_WORKER_DISTILL_BUDGET_WINDOW_SECS];
-//!   modules=[adapters::maintenance_repo, adapters::postgres, adapters::quota_repo, application::read_quota, domain::ids, maintenance::tests::support::throwaway]
+//!   modules=[adapters::maintenance_repo, adapters::postgres, adapters::quota_repo, application::read_quota, domain::ids, maintenance::tests::support::throwaway, telemetry::degrade]
 //! Called-by: [cargo-test]
 //! Invariants: [every DB test owns its throwaway database humaux_thread_c35_serve_<pid>_<n>, dropped by the
 //!   fixture's Drop even on panic, so no LOST transition ever touches the shared dev database; every spawned
@@ -43,6 +43,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use humaux_telemetry::degrade::DegradeCode;
 use serde_json::Value;
 
 #[path = "support/throwaway.rs"]
@@ -308,15 +309,25 @@ fn one_cycle_answers_200_and_counts_each_due_task() {
         status.get("git_sha").is_some() && status["started_at"].is_u64(),
         "{status}"
     );
-    assert_eq!(
-        status["degrade"].as_object().map(serde_json::Map::len),
-        Some(12),
-        "one entry per DegradeCode: {status}"
-    );
-    assert!(
-        status["degrade"]["RerankModelMismatch"]["count"].is_u64(),
-        "{status}"
-    );
+    let degrade = status["degrade"].as_object().expect("degrade object");
+    for code in DegradeCode::ALL {
+        let key = code.as_str();
+        let entry = degrade
+            .get(key)
+            .and_then(Value::as_object)
+            .unwrap_or_else(|| panic!("missing degrade object for {key}"));
+        assert_eq!(
+            entry.get("count").and_then(Value::as_u64),
+            Some(0),
+            "{key}.count"
+        );
+        assert_eq!(
+            entry.get("last_fired_at"),
+            Some(&Value::Null),
+            "{key}.last_fired_at"
+        );
+    }
+    assert_eq!(degrade.len(), DegradeCode::ALL.len());
     assert_eq!(ticket_state(&mut db, &orphan), "LOST");
     let ready = poll(addr, "/metrics", Duration::from_secs(5), |(c, _)| *c == 200);
     let (code, body) = ready.expect("/metrics after a clean cycle");
