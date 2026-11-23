@@ -3600,6 +3600,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - env `HUMAUX_MAINTENANCE_QDRANT_CIDR`
 - env `HUMAUX_MAINTENANCE_QDRANT_HOST`
 - env `HUMAUX_MAINTENANCE_QDRANT_PORT`
+- service `HTTP(loopback)`
 
 #### `maintenance::deploy_check`
 - service `subprocess(docker)`
@@ -3631,7 +3632,6 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(role_gateway)`
 - service `PostgreSQL(role_retrieval_worker)`
 - service `PostgreSQL(owner)`
-- service `Qdrant(*)`
 - service `subprocess(docker)`
 
 #### `maintenance::health_serve`
@@ -13740,6 +13740,7 @@ executed by:
 - `infra-egress::oauth_metadata`
 - `infra-egress::resolver`
 - `infra-network::http`
+- `maintenance::bootstrap`
 - `maintenance::main`
 - `maintenance::resident`
 - `maintenance::tests::drill`
@@ -14421,7 +14422,6 @@ executed by:
 - `gateway::tests::semantic_recall_wiring`
 - `infra-cell::tests::mainline_ssrf_probe`
 - `infra-cell::transport`
-- `maintenance::drill`
 - `maintenance::rebuild_cli`
 - `maintenance::switch_visible`
 - `maintenance::tests::drill`

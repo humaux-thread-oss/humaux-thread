@@ -8,7 +8,7 @@
 //!   archive, a time, or (ADR-0066 D-H, the rollback) a named set's own consistency point (`--type=immediate`).
 //! Depends-on: crates=[humaux-adapters, humaux-application, rand, serde_json, time, tokio, uuid];
 //!   services=[PostgreSQL(role_maintenance), PostgreSQL(role_gateway), PostgreSQL(role_retrieval_worker),
-//!   PostgreSQL(owner) r=[ops.jobs, ops.model_call_ledger, ops.schema_migrations, projection.stream_log], Qdrant(*),
+//!   PostgreSQL(owner) r=[ops.jobs, ops.model_call_ledger, ops.schema_migrations, projection.stream_log],
 //!   subprocess(docker)];
 //!   env=[HUMAUX_DRILL_ID, HUMAUX_DRILL_PG_LISTEN_ADDRESSES, HUMAUX_MAINTENANCE_BACKUP_COMPOSE_FILE, HUMAUX_MAINTENANCE_BACKUP_PROJECT,
 //!   HUMAUX_MAINTENANCE_DRILL_COMPOSE_FILE, HUMAUX_MAINTENANCE_DRILL_MIN_FREE_MEMORY_BYTES,
@@ -1064,11 +1064,9 @@ impl Drill {
                 .worker_label(label)
                 .await
                 .map_err(infra("worker label"))?;
-            // dep: Qdrant(*) — project-published port; the configured live endpoint is never used.
             let target =
                 bootstrap::drill_target(worker, qdrant_port).map_err(infra("drill qdrant face"))?;
-            let collections = target.collections().await.map_err(infra("drill qdrant"))?;
-            knowledge_backup::check_drill_collections(&collections)?;
+            drill_projection::check_fresh_qdrant(&target).await?;
             let key = |name: &str| env(name).map_err(|_| format!("infra:missing {name}"));
             let scanner = || {
                 Ok(bootstrap::scanner_pin(

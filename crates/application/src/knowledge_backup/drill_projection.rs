@@ -1,6 +1,6 @@
 //! `application::knowledge_backup::drill_projection` — run-scoped rebuild and receipt decisions (ADR-0064 D-N(g)).
 //! Depends-on: crates=[serde_json, uuid]; services=[]; env=[]; modules=[application::knowledge_backup]
-//! Called-by: [adapters::postgres, maintenance::bootstrap, maintenance::drill]
+//! Called-by: [adapters::postgres, maintenance::bootstrap, maintenance::drill, tests]
 //! Invariants: [only equivalent restored streams can close; an unsettled generation stays open]
 //! Spec: ADR-0064 D-E, D-N(g); ADR-0130 D2
 
@@ -9,6 +9,20 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use uuid::Uuid;
+
+pub trait DrillCollectionProbe {
+    type Error: std::fmt::Display;
+
+    fn collection_names(&self) -> impl Future<Output = Result<Vec<String>, Self::Error>>;
+}
+
+pub async fn check_fresh_qdrant(probe: &impl DrillCollectionProbe) -> Result<(), String> {
+    let collections = probe
+        .collection_names()
+        .await
+        .map_err(|e| format!("infra:drill qdrant: {e}"))?;
+    super::check_drill_collections(&collections)
+}
 
 /// The worker fingerprint read from the restored database (ADR-0064 D-N(g)).
 pub trait DrillWorkerFingerprint {
