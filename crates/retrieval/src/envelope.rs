@@ -881,7 +881,6 @@ pub fn sparse_lane_unavailable() -> (LaneStatus, Vec<DegradeCode>) {
 }
 
 /// ADR-0140 D-G: called after authorized sparse retrieval and hydration succeed.
-/// The dense failure is counted only if the pending response reaches the final acceptance boundary.
 pub fn sparse_only_outcome_block<T>(
     request: &RetrievalRequest,
     inputs: CompletenessInputs<'_>,

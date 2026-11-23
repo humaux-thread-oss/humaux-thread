@@ -413,7 +413,7 @@ Since card 34 (ADR-0061 D-J, ruling E2): **8 Readings and 3 refusals that name t
 | `stream.watermark` | streams whose projection highwater is behind the issued one, of all streams | `HUMAUX_ADMIN_PG_DSN` (`role_admin`; one call of the aggregate definer `ops.admin_probe_snapshot()`) |
 | `outbox.backlog` | undelivered rows, of the whole outbox (detail: oldest undelivered age) | the same |
 | `jobs.stuck` | `PROCESSING` jobs with an expired lease, of all jobs (detail: in-lease count) | the same |
-| `degrade.counters` | Σ `degrade_total` over every listed process (detail: per code and process, `last_fired_at`) | `HUMAUX_ADMIN_OPS_ADDRS` = `name=127.0.0.1:port,…`; one unreachable process refuses the probe, never a partial sum |
+| `degrade.counters` | Σ `degrade_total` for the running admin's `DegradeCode::ALL` over every listed process (detail: per code and process, `last_fired_at`) | `HUMAUX_ADMIN_OPS_ADDRS` = `name=127.0.0.1:port,…`; a missing counter or an unreachable process causes a named refusal |
 | `flags.effective` | gateway `effective_config` entries whose source is `env`, of all entries | the same, with exactly one gateway entry |
 | `deploy.binary` | the git sha / build time burned in at compile time, plus the crate version | — |
 | `tls.expiry` | certificate files inside the 21-day WARN window, of the files listed | `HUMAUX_ADMIN_TLS_CERT_PATHS` |
@@ -423,6 +423,13 @@ Since card 34 (ADR-0061 D-J, ruling E2): **8 Readings and 3 refusals that name t
 
 An empty denominator table is a refusal naming the table (`… has no rows — nothing scanned`), never
 `0/0`.
+
+For the ADR-0140 1b-2 rollout, upgrade every listed process first and verify that its `/status` includes
+`DenseLaneUnavailable` before upgrading `humaux-admin`. During that window the old admin accepts both
+process versions, reports `scanned_n: 12`, and sums only the 12 codes it knows. Its total omits
+`DenseLaneUnavailable` even when a newer process reports it. After the admin upgrade the probe covers
+the expanded catalog. If any listed process still lacks the new counter, the new admin exits with
+status 1 and names `degrade.DenseLaneUnavailable.count in /status of <process>` instead of returning a reading.
 
 `deploy.binary` answers only when the build burned in the git sha (build-time variables of
 `admin::build`, see env_vars.md). `bins/admin/build.rs` fills it from `git rev-parse HEAD` when the build

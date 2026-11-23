@@ -55,7 +55,9 @@ fn dense_lane_unavailable_counts_only_an_accepted_sparse_answer() {
     let provenance = ProvenanceBlock {
         binary_build: "fixture".to_owned(),
         projection_version: serving.clone(),
-        embedding_model_id: ProvenanceValue::CannotEstablish {},
+        embedding_model_id: ProvenanceValue::Used {
+            id: "dense-fixture-model".to_owned(),
+        },
         rerank_model_id: ProvenanceValue::NotApplicable {},
         card_builder_version: ProvenanceValue::NotApplicable {},
         profile_fingerprint: request.profile_fingerprint_identity().clone(),
@@ -82,6 +84,27 @@ fn dense_lane_unavailable_counts_only_an_accepted_sparse_answer() {
     let code = DegradeCode::DenseLaneUnavailable;
     assert_eq!(code.as_str(), "DenseLaneUnavailable", "metric label");
     let before = degrade_total_count(code);
+    let unestablished = ProvenanceBlock {
+        projection_version: ProvenanceValue::CannotEstablish {},
+        ..provenance.clone()
+    };
+    let without_serving = sparse_only_outcome_block::<()>(
+        &request,
+        CompletenessInputs {
+            provenance: &unestablished,
+            ..inputs()
+        },
+        |_, _, _, _| panic!("unestablished projection must not reach acceptance"),
+    );
+    assert!(
+        matches!(without_serving, Err(ErrorCode::Internal)),
+        "unestablished projection must be rejected"
+    );
+    assert_eq!(
+        degrade_total_count(code),
+        before,
+        "unestablished projection must not increment the counter"
+    );
     let rejected =
         sparse_only_outcome_block::<()>(&request, inputs(), |_, _, _, _| Err(ErrorCode::Internal));
     assert!(matches!(rejected, Err(ErrorCode::Internal)));
@@ -107,7 +130,8 @@ fn dense_lane_unavailable_counts_only_an_accepted_sparse_answer() {
             assert_eq!(provenance.projection_version, serving);
             assert_eq!(
                 provenance.embedding_model_id,
-                ProvenanceValue::CannotEstablish {}
+                ProvenanceValue::CannotEstablish {},
+                "dense embedding identity must be cleared"
             );
             assert_eq!(wire, "DENSE_LANE_UNAVAILABLE", "degradation wire format");
             Ok([wire])
