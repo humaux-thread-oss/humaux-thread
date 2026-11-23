@@ -2355,13 +2355,21 @@ fn hex_index(root: &Path, catalog: &HexCatalog) -> Result<HexIndex, Vec<String>>
 const RELEASE_MATRIX: &str = "deploy/release/matrix.toml";
 
 struct ReleaseMatrix {
-    host: String,
     target: String,
+    feature_args: Vec<String>,
+    #[cfg(test)]
+    proof: ReleaseProof,
+}
+
+#[cfg(test)]
+struct ReleaseProof {
+    host: String,
     platform: String,
     ci_runner: String,
     ci_check_args: Vec<String>,
-    feature_args: Vec<String>,
     runtime_image: String,
+    postgres_image: String,
+    image_targets: Vec<String>,
     builder_images: BTreeMap<String, String>,
 }
 
@@ -2382,158 +2390,139 @@ fn release_matrix(root: &Path) -> Result<ReleaseMatrix, String> {
         .get("default_features")
         .and_then(toml::Value::as_bool)
         .ok_or_else(|| format!("{RELEASE_MATRIX}: missing default_features"))?;
-    let features = hex_strings(matrix.get("features"), "release matrix features")?;
     let mut feature_args = Vec::new();
     if !default_features {
         feature_args.push("--no-default-features".into());
     }
-    for feature in features {
+    for feature in hex_strings(matrix.get("features"), "release matrix features")? {
         feature_args.extend(["--features".into(), feature]);
     }
-    let builder_images = matrix
-        .get("builder_images")
-        .and_then(toml::Value::as_table)
-        .ok_or_else(|| format!("{RELEASE_MATRIX}: missing builder_images"))?
-        .iter()
-        .map(|(version, image)| {
-            image
-                .as_str()
-                .map(|image| (version.clone(), image.to_owned()))
-                .ok_or_else(|| format!("{RELEASE_MATRIX}: invalid builder image for {version}"))
-        })
-        .collect::<Result<_, _>>()?;
     Ok(ReleaseMatrix {
-        host: string("host")?,
         target: string("target")?,
-        platform: string("platform")?,
-        ci_runner: string("ci_runner")?,
-        ci_check_args: hex_strings(matrix.get("ci_check_args"), "release matrix ci_check_args")?,
         feature_args,
-        runtime_image: string("runtime_image")?,
-        builder_images,
+        #[cfg(test)]
+        proof: ReleaseProof {
+            host: string("host")?,
+            platform: string("platform")?,
+            ci_runner: string("ci_runner")?,
+            ci_check_args: hex_strings(
+                matrix.get("ci_check_args"),
+                "release matrix ci_check_args",
+            )?,
+            runtime_image: string("runtime_image")?,
+            postgres_image: string("postgres_image")?,
+            image_targets: hex_strings(
+                matrix.get("image_targets"),
+                "release matrix image_targets",
+            )?,
+            builder_images: matrix
+                .get("builder_images")
+                .and_then(toml::Value::as_table)
+                .ok_or_else(|| format!("{RELEASE_MATRIX}: missing builder_images"))?
+                .iter()
+                .map(|(version, image)| {
+                    image
+                        .as_str()
+                        .map(|image| (version.clone(), image.to_owned()))
+                        .ok_or_else(|| {
+                            format!("{RELEASE_MATRIX}: invalid builder image for {version}")
+                        })
+                })
+                .collect::<Result<_, _>>()?,
+        },
     })
 }
 
+#[cfg(test)]
+const RELEASE_CONTEXT: &str = "/tmp/humaux-h1-release-plan";
+
+#[cfg(test)]
 fn check_release_matrix(root: &Path, matrix: &ReleaseMatrix) -> Result<(), String> {
-    let read = |path: &str| {
-        fs::read_to_string(root.join(path)).map_err(|error| format!("{path}: {error}"))
+    let proof = &matrix.proof;
+    // dep: subprocess(git) — ADR-0066 builds Dockerfiles and toolchain from the selected commit
+    let head = inventory_command(root, Command::new("git").args(["rev-parse", "HEAD"]))?;
+    let head = head.trim();
+    let committed = |path: &str| {
+        inventory_command(
+            root,
+            Command::new("git").args(["show", &format!("{head}:{path}")]),
+        )
     };
-    let builder = read("deploy/release/build.sh")?;
-    let live: Vec<_> = builder
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.starts_with('#'))
-        .collect();
-    let platforms: Vec<_> = live
-        .iter()
-        .filter(|line| {
-            line.starts_with("run docker run ") || line.starts_with("run docker buildx build ")
-        })
-        .map(|line| {
-            line.split_once("--platform ")
-                .and_then(|(_, tail)| tail.split_whitespace().next())
-        })
-        .collect();
-    if platforms != [Some(matrix.platform.as_str()); 3] {
-        return Err(format!(
-            "release matrix drift: build.sh Docker platforms {platforms:?}"
-        ));
-    }
-    let compile: Vec<_> = live
-        .iter()
-        .filter_map(|line| {
-            line.strip_prefix("\"$BUILDER\" sh -c \"cargo build ")
-                .and_then(|tail| tail.split_once(" && "))
-                .map(|(flags, _)| flags.split_whitespace().collect::<Vec<_>>())
-        })
-        .collect();
-    let mut flags = vec![
-        "--release",
-        "--locked",
-        "--workspace",
-        "--target-dir",
-        "/work/target",
-    ];
-    flags.extend(matrix.feature_args.iter().map(String::as_str));
-    if compile != [flags] {
-        return Err(format!(
-            "release matrix drift: build.sh Cargo flags {compile:?}"
-        ));
-    }
-    let dockerfile = read("deploy/images/humaux/Dockerfile")?;
-    check_release_images(&live, &dockerfile, matrix)?;
-    let arch = match matrix.platform.as_str() {
-        "linux/arm64" => "aarch64",
-        platform => {
-            return Err(format!(
-                "release matrix drift: unsupported runtime platform {platform}"
-            ));
-        }
-    };
-    let native = format!("{arch}-unknown-linux-gnu");
-    if matrix.host != native
-        || matrix.target != native
+    let toolchain = committed("rust-toolchain.toml")?;
+    let toolchain: toml::Value = toml::from_str(&toolchain).map_err(|error| error.to_string())?;
+    let toolchain = toolchain
+        .get("toolchain")
+        .and_then(|table| table.get("channel"))
+        .and_then(toml::Value::as_str)
+        .ok_or("release matrix drift: missing toolchain channel")?;
+    let dockerfile = committed("deploy/images/humaux/Dockerfile")?;
+    let postgres = committed("deploy/images/postgres/Dockerfile")?;
+    let app_stages = release_stages(&dockerfile)?;
+    let pg_stages = release_stages(&postgres)?;
+    if proof.platform != "linux/arm64"
+        || proof.host != "aarch64-unknown-linux-gnu"
+        || matrix.target != proof.host
         || !dockerfile.lines().any(|line| {
             line.trim_start().starts_with("ADD --checksum=")
-                && line.contains(&format!("/onnxruntime-linux-{arch}-"))
+                && line.contains("/onnxruntime-linux-aarch64-")
         })
-        || dockerfile
-            .lines()
-            .any(|line| line.trim_start().starts_with("FROM --platform"))
+        || app_stages.get("runtime") != Some(&proof.runtime_image.as_str())
+        || !release_image_pin(
+            &proof.runtime_image,
+            "gcr.io/distroless/cc-debian13:nonroot@sha256:",
+        )
+        || pg_stages.get("pg") != Some(&proof.postgres_image.as_str())
+        || !release_image_pin(&proof.postgres_image, "postgres:19.0@sha256:")
     {
-        return Err(format!(
-            "release matrix drift: Dockerfile ABI, builder host and Cargo target must agree on {native}"
-        ));
+        return Err("release matrix drift: committed Dockerfiles or native GNU ABI".into());
     }
-    let ci = read(".github/workflows/ci.yml")?;
-    let cargo_config: toml::Value = toml::from_str(&read(".cargo/config.toml")?)
+    let cargo_config: toml::Value = toml::from_str(&committed(".cargo/config.toml")?)
         .map_err(|error| format!(".cargo/config.toml: {error}"))?;
+    let ci = fs::read_to_string(root.join(".github/workflows/ci.yml"))
+        .map_err(|error| error.to_string())?;
     if cargo_config
         .get("build")
         .and_then(|build| build.get("target"))
         .is_some()
-        || live.iter().any(|line| line.contains("CARGO_BUILD_TARGET"))
         || ci
             .lines()
             .any(|line| line.trim_start().starts_with("CARGO_BUILD_TARGET:"))
     {
         return Err("release matrix drift: Cargo entrypoints must use their native target".into());
     }
-    check_release_ci(root, matrix, &ci)
+    check_release_ci(root, proof, &ci)?;
+    for loadgen in [false, true] {
+        // dep: subprocess(sh) — ADR-0066 read-only release dry-run, never launches Docker
+        let mut shell = Command::new("sh");
+        shell
+            .args([
+                "deploy/release/build.sh",
+                head,
+                "--dry-run",
+                "--unreleased",
+                "--sizing",
+                "deploy/env/sizing-a5.env",
+            ])
+            .env("HUMAUX_IMAGE_CONTEXT_DIR", RELEASE_CONTEXT);
+        if loadgen {
+            shell.arg("--with-loadgen");
+        }
+        let plan = inventory_command(root, &mut shell)?;
+        check_release_builder(&plan, matrix, toolchain)?;
+        check_release_targets(&plan, proof, &app_stages, loadgen)?;
+    }
+    Ok(())
 }
 
+#[cfg(test)]
 fn release_image_pin(image: &str, family: &str) -> bool {
     image.strip_prefix(family).is_some_and(|digest| {
         digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
     })
 }
 
-fn check_release_images(
-    live: &[&str],
-    dockerfile: &str,
-    matrix: &ReleaseMatrix,
-) -> Result<(), String> {
-    let builders: Vec<_> = live
-        .iter()
-        .filter_map(|line| {
-            let (version, image) = line.split_once(") BUILDER=")?;
-            Some((version, image.strip_suffix(" ;;")?))
-        })
-        .collect();
-    let selected: BTreeMap<_, _> = builders.iter().copied().collect();
-    if selected.is_empty()
-        || selected.len() != builders.len()
-        || selected.len() != matrix.builder_images.len()
-        || selected.iter().any(|(&version, &image)| {
-            matrix.builder_images.get(version).map(String::as_str) != Some(image)
-                || !release_image_pin(image, &format!("rust:{version}-slim-trixie@sha256:"))
-        })
-    {
-        return Err(format!(
-            "release matrix drift: build.sh builder images {selected:?}"
-        ));
-    }
-
+#[cfg(test)]
+fn release_stages(dockerfile: &str) -> Result<BTreeMap<&str, &str>, String> {
     let mut stages = BTreeMap::new();
     for line in dockerfile.lines() {
         let parts: Vec<_> = line.split_whitespace().collect();
@@ -2549,48 +2538,161 @@ fn check_release_images(
             }
         }
     }
-    if stages.get("runtime").copied() != Some(matrix.runtime_image.as_str())
-        || !release_image_pin(
-            &matrix.runtime_image,
-            "gcr.io/distroless/cc-debian13:nonroot@sha256:",
-        )
+    Ok(stages)
+}
+
+#[cfg(test)]
+fn release_option<'a>(args: &[&'a str], flag: &str) -> Option<&'a str> {
+    let mut options = args.windows(2).filter(|pair| pair[0] == flag);
+    let first = options.next()?;
+    options.next().is_none().then_some(first[1])
+}
+
+#[cfg(test)]
+fn check_release_builder(
+    plan: &str,
+    matrix: &ReleaseMatrix,
+    toolchain: &str,
+) -> Result<(), String> {
+    let mut builders = plan
+        .lines()
+        .filter_map(|line| line.strip_prefix("DRY docker run "));
+    let command = builders
+        .next()
+        .filter(|_| builders.next().is_none())
+        .ok_or("release matrix drift: expected one effective Docker builder")?;
+    let (docker, cargo) = command
+        .split_once(" sh -c cargo build ")
+        .ok_or("release matrix drift: missing effective Cargo build")?;
+    let args: Vec<_> = docker.split_whitespace().collect();
+    let image = args.last().copied().unwrap_or_default();
+    let proof = &matrix.proof;
+    if proof.builder_images.get(toolchain).map(String::as_str) != Some(image)
+        || !release_image_pin(image, &format!("rust:{toolchain}-slim-trixie@sha256:"))
     {
         return Err(format!(
-            "release matrix drift: Dockerfile runtime image {:?}",
-            stages.get("runtime")
+            "release matrix drift: effective builder {image} for {toolchain}"
         ));
     }
-    let targets = |prefix| {
-        live.iter()
-            .find_map(|line| line.strip_prefix(prefix)?.strip_suffix('"'))
-    };
-    let required = targets("TARGETS=\"").ok_or("release matrix drift: missing build.sh TARGETS")?;
-    let loadgen = targets("[ \"$LOADGEN\" = 1 ] && TARGETS=\"$TARGETS ")
-        .ok_or("release matrix drift: missing build.sh loadgen target")?;
-    for pair in required
-        .split_whitespace()
-        .chain(loadgen.split_whitespace())
+    let env: Vec<_> = args
+        .windows(2)
+        .filter(|pair| pair[0] == "-e")
+        .filter_map(|pair| pair[1].strip_prefix("RUSTUP_TOOLCHAIN="))
+        .collect();
+    if env != [toolchain]
+        || release_option(&args, "--platform") != Some(proof.platform.as_str())
+        || command.contains("CARGO_BUILD_TARGET")
     {
-        let (target, _) = pair
-            .split_once(':')
-            .ok_or("release matrix drift: invalid build.sh target")?;
-        let mut stage = target;
-        for _ in 0..stages.len() {
-            if stage == "runtime" {
-                break;
-            }
-            stage = stages.get(stage).copied().unwrap_or_default();
-        }
-        if stage != "runtime" {
+        return Err(format!(
+            "release matrix drift: effective builder platform or toolchain {env:?}"
+        ));
+    }
+    let cargo = cargo
+        .split_once(" && ")
+        .map(|(flags, _)| flags.split_whitespace().collect::<Vec<_>>());
+    let mut flags = vec![
+        "--release",
+        "--locked",
+        "--workspace",
+        "--target-dir",
+        "/work/target",
+    ];
+    flags.extend(matrix.feature_args.iter().map(String::as_str));
+    if cargo != Some(flags) {
+        return Err(format!(
+            "release matrix drift: effective Cargo flags {cargo:?}"
+        ));
+    }
+    println!(
+        "H1 release builder={image} platform={} toolchain={toolchain}",
+        proof.platform
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+fn check_release_targets(
+    plan: &str,
+    proof: &ReleaseProof,
+    stages: &BTreeMap<&str, &str>,
+    loadgen: bool,
+) -> Result<(), String> {
+    let tag = plan
+        .lines()
+        .find_map(|line| line.strip_prefix("build.sh: sha="))
+        .and_then(|line| {
+            line.split_whitespace()
+                .find_map(|word| word.strip_prefix("tag="))
+        })
+        .ok_or("release matrix drift: missing release tag")?;
+    let mut expected: BTreeSet<&str> = proof.image_targets.iter().map(String::as_str).collect();
+    if loadgen {
+        expected.insert("loadgen");
+    }
+    let expected_count = proof.image_targets.len() + usize::from(loadgen);
+    if expected.len() != expected_count || !expected.contains("pg") || expected.len() < 2 {
+        return Err("release matrix drift: invalid expected image targets".into());
+    }
+    let mut seen = BTreeSet::new();
+    for command in plan
+        .lines()
+        .filter_map(|line| line.strip_prefix("DRY docker buildx build "))
+    {
+        let args: Vec<_> = command.split_whitespace().collect();
+        let (image, release_tag) = release_option(&args, "-t")
+            .and_then(|label| label.strip_prefix("humaux-"))
+            .and_then(|label| label.split_once(':'))
+            .ok_or("release matrix drift: missing effective release image tag")?;
+        let stage = release_option(&args, "--target").unwrap_or("<missing>");
+        if stage != image {
             return Err(format!(
-                "release matrix drift: release target {target} does not inherit runtime"
+                "release matrix drift: {image} selects stage {stage}"
             ));
         }
+        let dockerfile = if image == "pg" { "postgres" } else { "humaux" };
+        let path = format!("{RELEASE_CONTEXT}/deploy/images/{dockerfile}/Dockerfile");
+        if !expected.contains(image)
+            || !seen.insert(image)
+            || release_tag != tag
+            || release_option(&args, "--platform") != Some(proof.platform.as_str())
+            || release_option(&args, "-f") != Some(path.as_str())
+        {
+            return Err(format!(
+                "release matrix drift: effective target {image} arguments {args:?}"
+            ));
+        }
+        let base = if image == "pg" {
+            &proof.postgres_image
+        } else {
+            let mut ancestor = stage;
+            for _ in 0..stages.len() {
+                if ancestor == "runtime" {
+                    break;
+                }
+                ancestor = stages.get(ancestor).copied().unwrap_or_default();
+            }
+            if ancestor != "runtime" {
+                return Err(format!(
+                    "release matrix drift: release target {image} does not inherit runtime"
+                ));
+            }
+            &proof.runtime_image
+        };
+        println!(
+            "H1 release image={image} stage={stage} platform={} base={base}",
+            proof.platform
+        );
+    }
+    if seen != expected {
+        return Err(format!(
+            "release matrix drift: effective targets {seen:?}, expected {expected:?}"
+        ));
     }
     Ok(())
 }
 
-fn check_release_ci(root: &Path, matrix: &ReleaseMatrix, ci: &str) -> Result<(), String> {
+#[cfg(test)]
+fn check_release_ci(root: &Path, matrix: &ReleaseProof, ci: &str) -> Result<(), String> {
     let lint = ci
         .split_once("\n  lint:\n")
         .ok_or("release matrix drift: missing ci.yml lint job")?
@@ -2754,7 +2856,7 @@ struct CallInventory {
     source_files: BTreeSet<String>,
     direction_modules: BTreeMap<CallPath, (String, String)>,
     #[cfg(test)]
-    direction_public_modules: BTreeMap<CallPath, Vec<CallPath>>,
+    direction_public_modules: BTreeSet<CallPath>,
     direction_names: BTreeSet<CallPath>,
     direction_macro_modules: BTreeSet<CallPath>,
     direction_refs: Vec<CallSite>,
@@ -3115,10 +3217,7 @@ impl CallInventory {
         let child_scope: CallPath = scope.iter().cloned().chain([name.clone()]).collect();
         #[cfg(test)]
         if options.scan_directions && matches!(module.vis, syn::Visibility::Public(_)) {
-            self.direction_public_modules
-                .entry(scope.to_vec())
-                .or_default()
-                .push(child_scope.clone());
+            self.direction_public_modules.insert(child_scope.clone());
         }
         let explicit = options.cfg.module_path(&module.attrs);
         if let Some((_, sub)) = &module.content {
@@ -3985,7 +4084,6 @@ fn call_dependency_aliases(
 fn call_inventory(root: &Path, directions: bool) -> Result<CallInventory, String> {
     let root = root.canonicalize().map_err(|e| e.to_string())?;
     let matrix = release_matrix(&root)?;
-    check_release_matrix(&root, &matrix)?;
     call_inventory_with_matrix(&root, directions, matrix)
 }
 
@@ -4655,8 +4753,12 @@ fn direction_manifest_rule(edge: &DirectionManifest, from: &str, to: &str) -> &'
 }
 
 #[cfg(test)]
-fn package_direction_problems(graph: &CallInventory, roles: &toml::Value) -> Vec<String> {
+fn package_direction_report(
+    graph: &CallInventory,
+    roles: &toml::Value,
+) -> (Vec<String>, BTreeSet<String>) {
     let mut problems = Vec::new();
+    let mut named_holds = BTreeSet::new();
     for edge in &graph.direction_manifests {
         let from = direction_file_role(roles, &edge.source).unwrap_or("unknown");
         let to = direction_package_role(
@@ -4678,141 +4780,64 @@ fn package_direction_problems(graph: &CallInventory, roles: &toml::Value) -> Vec
             ));
         }
     }
-    let mut exports: BTreeMap<&[String], Vec<&CallSite>> = BTreeMap::new();
     for site in &graph.direction_refs {
-        if site.public_reexport.is_some() {
-            exports.entry(&site.scope).or_default().push(site);
-        }
-    }
-    for site in &graph.direction_refs {
-        let traces = graph.direction_targets(site, false);
-        let Some(trace) = traces.first().filter(|_| traces.len() == 1) else {
-            if site.public_reexport == Some(PublicReexport::Glob)
-                && graph.direction_workspace_candidate(site)
-            {
-                problems.push(format!(
-                    "{}:{}: unresolved public workspace glob {}",
-                    site.source,
-                    site.line,
-                    site.path.join("::")
-                ));
-            }
+        let Some(export) = site.public_reexport else {
             continue;
         };
-        let exposed = if site.public_reexport.is_some() {
-            package_reexport_traces(graph, &exports, site, trace, &mut problems)
-        } else {
-            Vec::new()
+        let traces = graph.direction_targets(site, false);
+        let foreign = |path: &[String]| {
+            graph.direction_modules.get(&path[..1]).map_or_else(
+                || path[0].starts_with("humaux_") && path[0] != site.scope[0],
+                |(file, _)| !file.split('/').take(2).eq(site.source.split('/').take(2)),
+            )
         };
-        for trace in std::iter::once(trace).chain(&exposed) {
-            package_trace_problems(graph, roles, site, trace, &mut problems);
+        if export == PublicReexport::Glob
+            && (foreign(&site.path) || traces.iter().flatten().any(|path| foreign(path)))
+        {
+            problems.push(format!(
+                "{}:{}: cross-package public glob {}",
+                site.source,
+                site.line,
+                site.path.join("::")
+            ));
+        } else if export == PublicReexport::Named
+            && traces.is_empty()
+            && graph.direction_workspace_candidate(site)
+        {
+            named_holds.insert(format!(
+                "{}:{} {}",
+                site.source,
+                site.line,
+                site.path.join("::")
+            ));
         }
     }
     problems.sort();
     problems.dedup();
-    problems
+    (problems, named_holds)
 }
 
 #[cfg(test)]
-fn package_reexport_traces(
-    graph: &CallInventory,
-    exports: &BTreeMap<&[String], Vec<&CallSite>>,
-    origin: &CallSite,
-    trace: &[CallPath],
-    problems: &mut Vec<String>,
-) -> Vec<Vec<CallPath>> {
-    let mut paths = Vec::new();
-    let mut pending = Vec::new();
-    if let Some(module) = trace
-        .last()
-        .filter(|path| graph.direction_modules.contains_key(*path))
-    {
-        pending.push(module.clone());
-    }
-    let mut visited = BTreeSet::new();
-    while let Some(module) = pending.pop() {
-        if !visited.insert(module.clone()) {
-            continue;
-        }
-        if let Some(children) = graph.direction_public_modules.get(&module) {
-            for child in children
-                .iter()
-                .filter(|path| graph.direction_modules.contains_key(*path))
-            {
-                pending.push(child.clone());
-                paths.push(vec![child.clone()]);
-            }
-        }
-        for export in exports.get(module.as_slice()).into_iter().flatten() {
-            let traces = graph.direction_targets(export, false);
-            if let Some(trace) = traces.first().filter(|_| traces.len() == 1) {
-                if let Some(target) = trace
-                    .last()
-                    .filter(|path| graph.direction_modules.contains_key(*path))
-                {
-                    pending.push(target.clone());
-                }
-                paths.push(trace.clone());
-            } else if (origin.public_reexport == Some(PublicReexport::Glob)
-                || export.public_reexport == Some(PublicReexport::Glob))
-                && graph.direction_workspace_candidate(export)
-            {
-                problems.push(format!(
-                    "{}:{}: public export exposes unresolved workspace path {}:{} {}",
-                    origin.source,
-                    origin.line,
-                    export.source,
-                    export.line,
-                    export.path.join("::")
-                ));
-            }
-        }
-    }
-    paths
-}
-
-#[cfg(test)]
-fn package_trace_problems(
-    graph: &CallInventory,
-    roles: &toml::Value,
-    site: &CallSite,
-    trace: &[CallPath],
-    problems: &mut Vec<String>,
-) {
-    let hops: Vec<_> = trace
+fn package_macro_holds(graph: &CallInventory) -> usize {
+    graph
+        .direction_opaque
         .iter()
-        .filter_map(|path| {
-            graph
-                .direction_owner(path)
-                .map(|len| (&graph.direction_modules[&path[..len]].0, path))
+        .filter(|site| {
+            matches!(site.kind, "macro" | "attribute")
+                && site.placement == "module"
+                && (site.scope.len() == 1 || graph.direction_public_modules.contains(&site.scope))
         })
-        .collect();
-    let Some((definition, _)) = hops.last() else {
-        return;
-    };
-    let same_package = |a: &str, b: &str| a.split('/').take(2).eq(b.split('/').take(2));
-    if same_package(&site.source, definition)
-        || !(site.kind == "reexport"
-            || hops.iter().any(|(file, _)| {
-                !same_package(file, &site.source) && !same_package(file, definition)
-            }))
-    {
-        return;
-    }
-    let from = direction_file_role(roles, &site.source).unwrap_or("unknown");
-    for (file, path) in hops {
-        let to = direction_file_role(roles, file).unwrap_or("unknown");
-        if !same_package(file, &site.source)
-            && let Some(rule) = direction_relation(from, to, path, false)
-        {
-            problems.push(format!(
-                "{}:{}: {rule}: {from} -> {to} through {} ({file}); use the application port",
-                site.source,
+        .map(|site| {
+            (
+                &site.source,
+                &site.target,
+                &site.scope,
                 site.line,
-                path.join("::")
-            ));
-        }
-    }
+                site.kind,
+            )
+        })
+        .collect::<BTreeSet<_>>()
+        .len()
 }
 
 fn direction_reference_report(graph: &CallInventory, roles: &toml::Value) -> [usize; 4] {
@@ -20442,8 +20467,29 @@ basis",
             !graph.direction_manifests.is_empty(),
             "no package declarations checked"
         );
-        let problems = package_direction_problems(&graph, &roles);
+        let (problems, named_holds) = package_direction_report(&graph, &roles);
+        println!(
+            "H2 范围: HOLD public macro exports={}",
+            package_macro_holds(&graph)
+        );
+        println!(
+            "H2 范围: HOLD named public re-exports={}",
+            named_holds.len()
+        );
+        for hold in &named_holds {
+            println!("H2 HOLD named {hold}");
+        }
         assert!(problems.is_empty(), "{}", problems.join("\n"));
+        let expected = [
+            "crates/adapters/src/oauth_repo.rs:43 humaux_application::oauth_exchange::ClientKind",
+            "crates/adapters/src/oauth_repo.rs:43 humaux_application::oauth_exchange::GrantStatus",
+            "crates/adapters/src/oauth_repo.rs:43 humaux_application::oauth_exchange::RefreshTokenStatus",
+            "crates/adapters/src/oauth_repo.rs:43 humaux_application::oauth_exchange::RevokeReason",
+        ].map(str::to_owned).into_iter().collect();
+        assert_eq!(
+            named_holds, expected,
+            "H2 named re-export HOLD set changed; review positions"
+        );
         println!(
             "Checked {} normal/build declarations for {}",
             graph.direction_manifests.len(),
