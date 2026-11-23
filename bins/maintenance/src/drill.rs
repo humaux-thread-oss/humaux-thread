@@ -913,6 +913,7 @@ impl Drill {
         Ok(())
     }
 
+    // §48.1 pins the four disposable restore connections to this assembly point.
     async fn connect(&self, passwords: &BTreeMap<&str, String>) -> Step<(RestoredDrill, u16)> {
         let pg_port = self.project.port("*", "pg", "5432")?;
         let qdrant_port = self.project.port("*", "qdrant", "6333")?;
