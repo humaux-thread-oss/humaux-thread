@@ -1,6 +1,6 @@
 //! `application::knowledge_backup` — backup verification receipts and read-only status facts (ADR-0064, ADR-0130).
 //! Depends-on: crates=[async-trait, serde_json, time, uuid]; services=[]; env=[]; modules=[]
-//! Called-by: [adapters::knowledge_backup_repo, adapters::maintenance_repo, application::knowledge_backup::drill_projection, maintenance::backup, maintenance::drill, tests]
+//! Called-by: [adapters::knowledge_backup_repo, adapters::maintenance_repo, adapters::postgres, application::knowledge_backup::drill_projection, maintenance::backup, maintenance::bootstrap, maintenance::drill, tests]
 //! Invariants: [each verification appends one receipt; status observes one read-only snapshot]
 //! Spec: §44; ADR-0064 D-J, D-V
 
@@ -171,6 +171,14 @@ pub struct TenantFacts {
     pub vector_bytes: i64,
 }
 
+/// Tenant catalog of one drill database (ADR-0064 D-L, D-N).
+pub trait DrillTenantCatalog {
+    type Error: std::fmt::Display;
+
+    /// Read the tenant IDs in catalog order.
+    fn tenants(&self) -> impl std::future::Future<Output = Result<Vec<Uuid>, Self::Error>>;
+}
+
 /// One `ops.restore_drills` row (D-O as 0234 shaped it). `succeeded` is NOT a field: the receipt claims it only by
 /// leaving `failure` empty, and `restore_drills_succeeded_derived` refuses a claim any check contradicts.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -257,7 +265,7 @@ pub trait DrillGatewayProbe {
 /// Role-retrieval-worker visibility facts from the restored pool.
 #[async_trait::async_trait(?Send)]
 pub trait DrillVectorProbe {
-    /// The shared database error surface.
+    /// Database errors are preserved for the isolation failure receipt.
     type Error: std::fmt::Display;
     /// Count visible other-tenant vectors in the role-scoped transaction.
     async fn vector_isolation(&self, tenant: Uuid) -> Result<i64, Self::Error>;
@@ -284,7 +292,7 @@ impl DrillReceipt {
     /// D-N (f): the two tenants with the most memories, each probed as role_gateway (memories, Evidence, registry)
     /// and role_retrieval_worker (vectors); every other-tenant row seen is a violation, and each tenant must see
     /// its own memories (non-vacuous).
-    pub async fn check_isolation<G: DrillGatewayProbe, V: DrillVectorProbe<Error = G::Error>>(
+    pub async fn check_isolation<G: DrillGatewayProbe, V: DrillVectorProbe>(
         &mut self,
         gateway: &G,
         reader: &V,
@@ -305,7 +313,10 @@ impl DrillReceipt {
         for (tenant, _) in &ranked {
             let gateway = gateway.gateway_isolation(*tenant).await;
             let vectors = reader.vector_isolation(*tenant).await;
-            match (gateway, vectors) {
+            match (
+                gateway.map_err(|e| e.to_string()),
+                vectors.map_err(|e| e.to_string()),
+            ) {
                 (Ok((others, own)), Ok(vector_others)) => {
                     violations += others + vector_others;
                     pairs += 1;

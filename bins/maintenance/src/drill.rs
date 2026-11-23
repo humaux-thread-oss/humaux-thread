@@ -43,10 +43,9 @@ use std::io::Write as _;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use humaux_adapters::postgres::{MaintenanceDbPool, RetrievalWorkerDbPool, RuntimeDbPool};
-use humaux_application::knowledge_backup::drill_projection;
+use humaux_application::knowledge_backup::drill_projection::{self, DrillWorkerFingerprint};
 use humaux_application::knowledge_backup::{
-    self, DrillEvidencePort, DrillReceipt, TenantFacts, VerifiedSet,
+    self, DrillEvidencePort, DrillReceipt, DrillTenantCatalog, TenantFacts, VerifiedSet,
 };
 use serde_json::{Map, Value, json};
 use time::format_description::well_known::Rfc3339;
@@ -54,8 +53,8 @@ use time::{OffsetDateTime, UtcOffset};
 use uuid::Uuid;
 
 use crate::backup::{self, NOT_OFFSITE_NOTICE, Pg, REPO_CLASS, STANZA};
-use crate::bootstrap;
-use crate::{Args, Failure, Output, Result, env, env_parsed, pool};
+use crate::bootstrap::{self, DrillSource, RestoredDrill};
+use crate::{Args, Failure, Output, Result, env, env_parsed};
 
 const COMPOSE_FILE: &str = "HUMAUX_MAINTENANCE_DRILL_COMPOSE_FILE";
 const MIN_FREE_MEMORY: &str = "HUMAUX_MAINTENANCE_DRILL_MIN_FREE_MEMORY_BYTES";
@@ -576,8 +575,9 @@ pub(crate) async fn drill(args: &Args) -> Result<Output> {
             ),
         ));
     }
-    let source = pool().await?;
+    let source = bootstrap::drill_source().await?;
     let Some(set) = source
+        .evidence()
         .newest_verified_set()
         .await
         .map_err(|e| Failure::Infra(format!("backup receipts: {e}")))?
@@ -683,19 +683,15 @@ fn probe_bytes(probe: &str, key: &str) -> u64 {
         .map_or(0, |k| k.saturating_mul(1024))
 }
 
-/// 10.11 H floor terms: the set's restore size from `info` and the live registry rows × (4 × dimension + 2,048).
-async fn restore_bytes(
-    pg: &Pg,
-    source: &MaintenanceDbPool,
-    set: &VerifiedSet,
-) -> Result<(u64, u64)> {
+async fn restore_bytes(pg: &Pg, source: &DrillSource, set: &VerifiedSet) -> Result<(u64, u64)> {
     let info = pg.info()?;
     let restore = backup::set_of(&info, &set.label)
         .and_then(|s| s["info"]["size"].as_u64())
         .ok_or_else(|| Failure::Infra(format!("pgbackrest info: no size for {}", set.label)))?;
     let mut vectors: u64 = 0;
-    for tenant in bootstrap::drill_tenants(source).await? {
+    for tenant in source.catalog().tenants().await? {
         let facts = source
+            .evidence()
             .tenant_facts(tenant, None)
             .await
             .map_err(|e| Failure::Infra(format!("tenant facts: {e}")))?;
@@ -712,23 +708,13 @@ struct Drill {
     label: String,
     set: VerifiedSet,
     pg: Pg,
-    source: MaintenanceDbPool,
+    source: DrillSource,
     /// The source DSN's database (the restored cluster has the same).
     db: String,
     timeout: Duration,
     r: DrillReceipt,
     ev: Map<String, Value>,
     phases: Map<String, Value>,
-}
-
-/// The pools of the restored cluster (DSNs built from `docker compose port` and the neutralised passwords).
-struct Restored {
-    maintenance: MaintenanceDbPool,
-    gateway: RuntimeDbPool,
-    reader: RetrievalWorkerDbPool,
-    /// The run-scoped pass's own pool (moved into the closed deps once).
-    pass: Option<RetrievalWorkerDbPool>,
-    qdrant_port: u16,
 }
 
 impl Drill {
@@ -773,7 +759,7 @@ impl Drill {
         self.r.phase_seconds = Some(Value::Object(self.phases.clone()));
 
         // Step 9: the receipt in the source (success derived by the table), then the evidence file.
-        let succeeded = knowledge_backup::record_drill(&self.source, &self.r)
+        let succeeded = knowledge_backup::record_drill(self.source.evidence(), &self.r)
             .await
             .map_err(|e| Failure::Infra(format!("restore_drills receipt: {e}")))?;
         let ev = self.evidence(succeeded);
@@ -802,7 +788,7 @@ impl Drill {
         // Step 2: witnesses in the source; T between them; `pgbackrest check` forces the switch and waits for the
         // segment holding B (bounded by pgBackRest's archive-timeout, 10.11 H).
         let t = Instant::now();
-        let source = &self.source;
+        let source = self.source.evidence();
         let (a_at, _) = source
             .write_witness(self.id, "A")
             .await
@@ -879,24 +865,26 @@ impl Drill {
             .map_err(|e| format!("neutralise_failed: {e}"))?;
         self.project
             .ok("*", &["up", "-d", "--force-recreate", "pg"])?;
-        let mut restored = self.connect(&passwords).await?;
+        let (mut restored, qdrant_port) = self.connect(&passwords).await?;
 
         // Step 6: the checks (b) first, on the pool every later step uses.
         let t = Instant::now();
         let kinds = restored
-            .maintenance
+            .evidence()
             .witness_kinds(self.id)
             .await
             .map_err(infra("witness kinds"))?;
         self.r.check_restored_witnesses(&kinds)?;
         self.check_manifest();
         self.check_cluster(&restored, target).await;
-        let tenants = bootstrap::drill_tenants(&restored.maintenance)
+        let tenants = restored
+            .catalog()
+            .tenants()
             .await
             .map_err(infra("drill tenants"))?;
         let mut facts = BTreeMap::new();
         for tenant in &tenants {
-            match restored.maintenance.tenant_facts(*tenant, None).await {
+            match restored.evidence().tenant_facts(*tenant, None).await {
                 Ok(f) => {
                     facts.insert(*tenant, f);
                 }
@@ -904,13 +892,12 @@ impl Drill {
             }
         }
         self.r.restored_in_flight(&facts);
-        self.r
-            .check_isolation(&restored.gateway, &restored.reader, &facts)
-            .await;
+        let (gateway, reader) = restored.isolation();
+        self.r.check_isolation(gateway, reader, &facts).await;
         self.r
             .check_digests(
-                &self.source,
-                bootstrap::drill_tenants(&self.source).await,
+                self.source.evidence(),
+                self.source.catalog().tenants().await,
                 &facts,
                 target,
             )
@@ -919,15 +906,15 @@ impl Drill {
 
         // Step 7: rebuild into the empty drill Qdrant with the closed no-provider deps (D-N(g)).
         let t = Instant::now();
-        self.rebuild(&mut restored, &tenants, &facts).await?;
+        self.rebuild(&mut restored, qdrant_port, &tenants, &facts)
+            .await?;
         self.phase("rebuild_s", t);
         self.r.rto_seconds = Some(restore_started.elapsed().as_secs_f64());
         Ok(())
     }
 
-    /// The restored cluster's pools over TCP. D-N(g) / finding 6: the targets come from `docker compose port` only
-    /// and are refused when equal to the source DSN's or the configured Qdrant's address.
-    async fn connect(&self, passwords: &BTreeMap<&str, String>) -> Step<Restored> {
+    // §48.1 pins the four disposable restore connections to this assembly point.
+    async fn connect(&self, passwords: &BTreeMap<&str, String>) -> Step<(RestoredDrill, u16)> {
         let pg_port = self.project.port("*", "pg", "5432")?;
         let qdrant_port = self.project.port("*", "qdrant", "6333")?;
         let source_dsn =
@@ -951,36 +938,35 @@ impl Drill {
         )?;
         let dsn = |role: &str| format!("postgres://{role}:{}@{pg_addr}/{db}", passwords[role]);
         let started = Instant::now();
-        loop {
-            // dep: PostgreSQL(role_maintenance) — the restored cluster (neutralised password)
-            match MaintenanceDbPool::connect(&dsn("role_maintenance")).await {
-                Ok(maintenance) => {
-                    // dep: PostgreSQL(role_gateway) — the restored cluster, isolation probes only
-                    let gateway = RuntimeDbPool::connect(&dsn("role_gateway"))
-                        .await
-                        .map_err(infra("drill role_gateway"))?;
-                    // dep: PostgreSQL(role_retrieval_worker) — the restored cluster, verifier reads
-                    let reader = RetrievalWorkerDbPool::connect(&dsn("role_retrieval_worker"))
-                        .await
-                        .map_err(infra("drill role_retrieval_worker"))?;
-                    // dep: PostgreSQL(role_retrieval_worker) — the restored cluster, the run-scoped pass
-                    let pass = RetrievalWorkerDbPool::connect(&dsn("role_retrieval_worker"))
-                        .await
-                        .map_err(infra("drill role_retrieval_worker"))?;
-                    return Ok(Restored {
-                        maintenance,
-                        gateway,
-                        reader,
-                        pass: Some(pass),
-                        qdrant_port,
-                    });
-                }
+        let maintenance = loop {
+            // dep: PostgreSQL(role_maintenance) — ADR-0064 D-M neutralised credentials.
+            match humaux_adapters::postgres::MaintenanceDbPool::connect(&dsn("role_maintenance"))
+                .await
+            {
+                Ok(pool) => break pool,
                 Err(e) if started.elapsed() >= self.timeout => {
                     return Err(format!("infra:drill role_maintenance: {e}"));
                 }
                 Err(_) => tokio::time::sleep(POLL).await,
             }
-        }
+        };
+        // dep: PostgreSQL(role_gateway) — ADR-0064 D-N(f).
+        let gateway = humaux_adapters::postgres::RuntimeDbPool::connect(&dsn("role_gateway"))
+            .await
+            .map_err(|e| format!("infra:drill role_gateway: {e}"))?;
+        let retrieval_dsn = dsn("role_retrieval_worker");
+        // dep: PostgreSQL(role_retrieval_worker) — ADR-0064 D-N(f), D-N(g).
+        let reader = humaux_adapters::postgres::RetrievalWorkerDbPool::connect(&retrieval_dsn)
+            .await
+            .map_err(|e| format!("infra:drill role_retrieval_worker: {e}"))?;
+        // dep: PostgreSQL(role_retrieval_worker) — ADR-0064 D-N(g).
+        let pass = humaux_adapters::postgres::RetrievalWorkerDbPool::connect(&retrieval_dsn)
+            .await
+            .map_err(|e| format!("infra:drill role_retrieval_worker: {e}"))?;
+        Ok((
+            RestoredDrill::new(maintenance, gateway, reader, pass),
+            qdrant_port,
+        ))
     }
 
     /// D-N (a): the restored set's manifest pulled back now equals the label's identity.
@@ -1009,10 +995,13 @@ impl Drill {
     }
 
     /// D-N (c), (d), (e), (j): version, migrations at T, RLS FORCE, archiver attempts.
-    async fn check_cluster(&mut self, restored: &Restored, target: OffsetDateTime) {
-        let drill = restored.maintenance.cluster_facts().await;
-        let source = self.source.cluster_facts().await;
-        match (drill, source) {
+    async fn check_cluster(&mut self, restored: &RestoredDrill, target: OffsetDateTime) {
+        let drill = restored.evidence().cluster_facts().await;
+        let source = self.source.evidence().cluster_facts().await;
+        match (
+            drill.map_err(|e| e.to_string()),
+            source.map_err(|e| e.to_string()),
+        ) {
             (Ok(d), Ok(s)) => {
                 self.r.server_version_matches = Some(d.server_version_num == s.server_version_num);
                 self.r.rls_unforced = Some(i32::try_from(d.rls_unforced).unwrap_or(i32::MAX));
@@ -1060,7 +1049,8 @@ impl Drill {
     /// an in-process pass that claims only the run's tickets through the closed no-provider deps.
     async fn rebuild(
         &mut self,
-        restored: &mut Restored,
+        restored: &mut RestoredDrill,
+        qdrant_port: u16,
         tenants: &[Uuid],
         facts: &BTreeMap<Uuid, TenantFacts>,
     ) -> Step<()> {
@@ -1069,30 +1059,28 @@ impl Drill {
             return Err(format!("drill_labels_ambiguous:{labels:?}"));
         }
         let totals = if let Some(label) = labels.first() {
-            let worker = bootstrap::drill_worker(&restored.maintenance, label)
+            let worker = restored
+                .fingerprints()
+                .worker_label(label)
                 .await
                 .map_err(infra("worker label"))?;
             // dep: Qdrant(*) — project-published port; the configured live endpoint is never used.
-            let target = bootstrap::drill_target(worker, restored.qdrant_port)
-                .map_err(infra("drill qdrant face"))?;
+            let target =
+                bootstrap::drill_target(worker, qdrant_port).map_err(infra("drill qdrant face"))?;
             let collections = target.collections().await.map_err(infra("drill qdrant"))?;
             knowledge_backup::check_drill_collections(&collections)?;
-            let pool = restored
-                .pass
-                .take()
-                .ok_or_else(|| "infra:the pass pool is used once".to_owned())?;
             let key = |name: &str| env(name).map_err(|_| format!("infra:missing {name}"));
-            let scanner = bootstrap::scanner_pin(
-                key("HUMAUX_RETRIEVAL_WORKER_GITLEAKS_BIN")?,
-                key("HUMAUX_RETRIEVAL_WORKER_GITLEAKS_VERSION")?,
-                key("HUMAUX_RETRIEVAL_WORKER_GITLEAKS_SHA256")?,
-            );
-            let pass = target
-                .closed_pass(pool, restored.qdrant_port, scanner, label)
-                .map_err(infra("drill deps"))?;
+            let scanner = || {
+                Ok(bootstrap::scanner_pin(
+                    key("HUMAUX_RETRIEVAL_WORKER_GITLEAKS_BIN")?,
+                    key("HUMAUX_RETRIEVAL_WORKER_GITLEAKS_VERSION")?,
+                    key("HUMAUX_RETRIEVAL_WORKER_GITLEAKS_SHA256")?,
+                ))
+            };
+            let pass = target.closed_pass(restored, qdrant_port, scanner, label)?;
             let cfg =
                 bootstrap::pass_config(self.id).ok_or_else(|| "infra:claim family".to_owned())?;
-            let projection = target.projection(&restored.maintenance, &restored.reader, pass, cfg);
+            let projection = target.projection(restored, pass, cfg);
             drill_projection::rebuild(&projection, tenants, self.timeout).await?
         } else {
             drill_projection::Totals::empty()

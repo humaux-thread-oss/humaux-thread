@@ -1,6 +1,6 @@
 //! `application::knowledge_backup::drill_projection` — run-scoped rebuild and receipt decisions (ADR-0064 D-N(g)).
 //! Depends-on: crates=[serde_json, uuid]; services=[]; env=[]; modules=[application::knowledge_backup]
-//! Called-by: [maintenance::bootstrap, maintenance::drill]
+//! Called-by: [adapters::postgres, maintenance::bootstrap, maintenance::drill]
 //! Invariants: [only equivalent restored streams can close; an unsettled generation stays open]
 //! Spec: ADR-0064 D-E, D-N(g); ADR-0130 D2
 
@@ -9,6 +9,17 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use uuid::Uuid;
+
+/// The worker fingerprint read from the restored database (ADR-0064 D-N(g)).
+pub trait DrillWorkerFingerprint {
+    /// Includes refusal of an unbound label.
+    type Error: std::fmt::Display;
+    /// Binding supplied to the restored projection adapter (ADR-0064 D-C).
+    type Binding;
+
+    fn worker_label(&self, label: &str)
+    -> impl Future<Output = Result<Self::Binding, Self::Error>>;
+}
 
 /// Projection operations for the disposable restore. The adapter owns the run and verifier handles.
 pub trait DrillProjectionPort {

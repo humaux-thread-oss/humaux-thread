@@ -510,6 +510,10 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `application::health`
 
+#### `application::knowledge_backup`
+
+#### `application::knowledge_backup::drill_projection`
+
 #### `application::lifecycle_execution`
 
 #### `application::mechanism_observation`
@@ -1633,6 +1637,10 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `application::health`
 
+#### `application::knowledge_backup`
+
+#### `application::knowledge_backup::drill_projection`
+
 #### `application::mechanism_observation`
 
 #### `contracts::mechanism_registry`
@@ -1727,6 +1735,10 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `application::consolidation_execution`
 
 #### `application::health`
+
+#### `application::knowledge_backup`
+
+#### `application::knowledge_backup::drill_projection`
 
 #### `application::private_inference`
 
@@ -2360,6 +2372,10 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `application::health`
 
 #### `application::independent_audit`
+
+#### `application::knowledge_backup`
+
+#### `application::knowledge_backup::drill_projection`
 
 #### `application::lifecycle_execution`
 
@@ -4603,6 +4619,10 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `application::health`
 
+#### `application::knowledge_backup`
+
+#### `application::knowledge_backup::drill_projection`
+
 #### `application::lifecycle_execution`
 
 #### `application::membership_admin`
@@ -4903,6 +4923,10 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `adapters::quota_reservation_port`
 
 #### `application::health`
+
+#### `application::knowledge_backup`
+
+#### `application::knowledge_backup::drill_projection`
 
 #### `application::public_dispatch`
 
@@ -5472,6 +5496,10 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `application::distill_execution`
 
 #### `application::health`
+
+#### `application::knowledge_backup`
+
+#### `application::knowledge_backup::drill_projection`
 
 #### `application::lifecycle_execution`
 
@@ -8104,6 +8132,7 @@ written by:
 - (no process): `gateway::tests::service_credentials`
 - (no process): `maintenance::tests::billing_legacy_migration`
 - (no process): `maintenance::tests::billing_slot_migration`
+- (no process): `maintenance::tests::drill`
 - (no process): `maintenance::tests::health_serve`
 - (no process): `maintenance::tests::i4_scan`
 - (no process): `maintenance::tests::partitions`
@@ -9718,6 +9747,7 @@ executed by:
 
 ### `ops.restore_witnesses`
 read by:
+- (no process): `maintenance::tests::drill`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `adapters::maintenance_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
@@ -12385,6 +12415,7 @@ written by:
 - (no process): `adapters::tests::forget_confirm`
 - (no process): `adapters::tests::private_projection_registry`
 - (no process): `adapters::tests::rebuild`
+- (no process): `maintenance::tests::drill`
 - (no process): `maintenance::tests::rebuild_cli`
 - process(cargo-xtask): `adapters::private_projection_registry`
 - process(humaux-gateway): `adapters::private_projection_registry`
@@ -13355,6 +13386,14 @@ executed by:
 - (no process): `public-pool::tests::public_trust`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
+
+### `public.r849_witness_fixture`
+read by:
+
+written by:
+
+executed by:
+- (no process): `maintenance::tests::drill`
 
 ### `public.relations`
 read by:

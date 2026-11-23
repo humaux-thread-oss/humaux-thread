@@ -131,7 +131,7 @@ impl Verdict {
     }
 }
 
-/// The worker label's binding (ADR-0064 D-C): the label, its fingerprint and the dimension the fingerprint names.
+/// ADR-0064 D-C.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkerLabel {
     pub label: String,
@@ -139,8 +139,7 @@ pub struct WorkerLabel {
     pub dimension: u32,
 }
 
-/// ADR-0064 D-E step 1: the binding of `label` (the worker's `HUMAUX_RETRIEVAL_WORKER_EMBEDDING_VERSION`), refused
-/// `label_unbound:<label>` when no worker ever bound it.
+/// ADR-0064 D-E step 1.
 pub async fn worker_label(pool: &MaintenanceDbPool, label: &str) -> Result<WorkerLabel> {
     // dep: PostgreSQL(role_maintenance) — read the label's fingerprint row (0232)
     let row = sqlx::query(
@@ -256,9 +255,7 @@ pub async fn streams(
     Ok(out)
 }
 
-/// `--all`: every tenant id, through card 35's tenant page definer (ADR-0062 D-D).
-// ponytail: one page holding every tenant id; walk the definer's `p_after` cursor if the tenant list outgrows one
-// result set.
+/// ADR-0062 D-D.
 pub async fn all_tenants(
     pool: &MaintenanceDbPool,
     read_page: TenantPageReadPort,
