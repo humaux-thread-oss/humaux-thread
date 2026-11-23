@@ -13,7 +13,7 @@
 
 use humaux_adapters::{
     oauth_repo::{self, ClientKind, CodeIssue, GrantRecord, SecretHash},
-    postgres::RuntimeDbPool,
+    postgres::{PoolInitError, RuntimeDbPool},
     session_repo,
 };
 use humaux_application::{
@@ -311,23 +311,23 @@ fn serve_oauth_with_exchange(
     };
     let login = passwordless_login_port(Arc::clone(&pool), &pages);
     let enabled = config.is_some();
-    let router = match exchange_dsn {
+    let exchange_pool = match exchange_dsn {
         Some(exchange_dsn) => {
             // dep: PostgreSQL(role_gateway) — §79.2 keeps role permissions fixed in the wrong-DSN control.
-            let exchange_pool = h.rt.block_on(RuntimeDbPool::connect(exchange_dsn)).unwrap();
-            oauth_http::router_with_ports(
-                Arc::clone(&guard),
-                OAuthHttpPorts {
-                    exchange: OAuthExchange::new(Arc::new(exchange_pool)),
-                    chooser: oauth_chooser(Arc::clone(&pool)),
-                    client_registry: Arc::new(oauth_repo::PostgresDynamicClientRegistry::new(pool)),
-                },
-                config,
-                Arc::clone(&login),
-            )
+            Arc::new(h.rt.block_on(RuntimeDbPool::connect(exchange_dsn)).unwrap())
         }
-        None => oauth_http::router(Arc::clone(&guard), pool, config, Arc::clone(&login)),
+        None => Arc::clone(&pool),
     };
+    let router = oauth_http::router_with_ports(
+        Arc::clone(&guard),
+        OAuthHttpPorts {
+            chooser: oauth_chooser(Arc::clone(&pool)),
+            client_registry: Arc::new(oauth_repo::PostgresDynamicClientRegistry::new(pool)),
+            exchange: OAuthExchange::new(exchange_pool),
+        },
+        config,
+        Arc::clone(&login),
+    );
     let router = if enabled {
         router.merge(auth_pages::router(guard, pages, login))
     } else {
@@ -2130,6 +2130,42 @@ fn m01_5_authorize_uses_injected_client_lookup() {
             serde_json::from_str::<Value>(&reply.body).unwrap(),
             serde_json::json!({"error": OAuthReason::CLIENT_UNKNOWN.row().unwrap().wire_error})
         );
+    });
+}
+
+#[test]
+fn m01_5_refresh_uses_injected_exchange() {
+    run_db_fixture::<OAuthFixture, _>("M01-5 injected OAuth refresh", |h| {
+        let address = serve(&h, 7200);
+        let tokens = issued(&h, address);
+        let other = throwaway_db::create("oauth_refresh").expect("separate migrated database");
+        let other_address = serve_oauth_with_exchange(
+            &h,
+            Some(config(7200)),
+            &dsn_as_role(&h.dsn),
+            Some(&dsn_as_role(&other.dsn())),
+        );
+        let reply = refresh(&h, other_address, &tokens, &h.client_id);
+        assert_eq!(reply.status, 400, "refresh must use its injected store");
+        denied(&reply, OAuthReason::REFRESH_REJECTED);
+        success(&refresh(&h, address, &tokens, &h.client_id), 3600);
+    });
+}
+
+#[test]
+fn m01_5_exchange_pool_rejects_other_role() {
+    run_db_fixture::<OAuthFixture, _>("M01-5 OAuth pool role", |h| {
+        let separator = if h.dsn.contains('?') { '&' } else { '?' };
+        let dsn = format!("{}{separator}options=-c%20role%3Drole_admin", h.dsn);
+        // dep: PostgreSQL(role_gateway) — §6.2.3 rejects a non-gateway session at pool construction.
+        let result = h.rt.block_on(RuntimeDbPool::connect(&dsn));
+        assert!(matches!(
+            result,
+            Err(PoolInitError::RoleMismatch {
+                expected: "role_gateway",
+                actual,
+            }) if actual == "role_admin"
+        ));
     });
 }
 

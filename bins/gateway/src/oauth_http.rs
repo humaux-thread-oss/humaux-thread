@@ -1,5 +1,5 @@
 //! `gateway::oauth_http` — M02 browser authorization, token exchange, revocation, registration and AS metadata.
-//! Depends-on: crates=[axum, humaux-adapters, humaux-application, humaux-domain, humaux-protocol, serde, serde_json, time, url, uuid]; services=[]; env=[]; modules=[adapters::postgres, application::cimd, application::login, application::oauth, application::oauth_exchange, application::session, application::signed_token, domain::error, domain::identity, domain::ids, gateway::auth_pages, gateway::bootstrap, gateway::guard, gateway::limiter, protocol::edge]
+//! Depends-on: crates=[axum, humaux-application, humaux-domain, humaux-protocol, serde, serde_json, time, url, uuid]; services=[]; env=[]; modules=[application::cimd, application::login, application::oauth, application::oauth_exchange, application::session, application::signed_token, domain::error, domain::identity, domain::ids, gateway::auth_pages, gateway::guard, gateway::limiter, protocol::edge]
 //! Called-by: [gateway::bootstrap, gateway::main, tests]
 //! Invariants: [OAuth refusals render OAUTH_REASONS strings; DCR admission uses the bounded IP limiter; precheck precedes consume; spent codes and revoking denies
 //!   commit, other denies roll back; consent submits one exact target from a signed, session-bound page; no raw code or refresh token is logged or stored]
@@ -21,7 +21,6 @@ use axum::{
     response::{Html, IntoResponse, Response},
     routing::{get, post},
 };
-use humaux_adapters::postgres::RuntimeDbPool;
 use humaux_application::{
     cimd::{CimdClient, CimdResolver, is_url_identifier},
     login::{self, PasswordlessLoginPort},
@@ -143,23 +142,6 @@ struct HttpState {
 }
 
 /// The M02 OAuth routes, inside admission and the one pre-auth layer (ADR-0125 D1/D3).
-pub fn router(
-    guard: Arc<GatewayGuard>,
-    pool: Arc<RuntimeDbPool>,
-    config: Option<OAuthHttpConfig>,
-    login: Arc<dyn PasswordlessLoginPort>,
-) -> Router {
-    let Some(config) = config else {
-        return Router::new();
-    };
-    router_with_ports(
-        guard,
-        crate::bootstrap::oauth_http_ports(pool),
-        Some(config),
-        login,
-    )
-}
-
 pub fn router_with_ports(
     guard: Arc<GatewayGuard>,
     ports: OAuthHttpPorts,

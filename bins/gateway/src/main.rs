@@ -191,9 +191,9 @@ async fn serve(bootstrap: GatewayBootstrap) -> Result<(), Box<dyn Error>> {
             config,
             Arc::clone(&login),
         ));
-        mcp = mcp.merge(oauth_http::router(
+        mcp = mcp.merge(oauth_http::router_with_ports(
             runtime.guard(),
-            runtime.runtime_pool(),
+            runtime.oauth_http_ports(),
             runtime.take_oauth_http(),
             login,
         ));
