@@ -1192,11 +1192,14 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - env `CARGO_MANIFEST_DIR`
 - env `CARGO_TARGET_DIR`
 - env `GITHUB_ACTIONS`
+- env `HUMAUX_IMAGE_CONTEXT_DIR`
 - env `HUMAUX_NO_PYTHON_COMPOSE_JSON`
 - env `HUMAUX_REQUIRE_DOCKER`
 - service `PostgreSQL(any)`
 - service `subprocess(cargo)`
+- service `subprocess(git)`
 - service `subprocess(rustc)`
+- service `subprocess(sh)`
 
 #### `xtask::benchset_declaration`
 - env `CARGO_MANIFEST_DIR`
@@ -14605,6 +14608,7 @@ executed by:
 ### `subprocess(git)`
 - `admin::build`
 - `gateway::build`
+- `xtask::architecture_check`
 - `xtask::contract_impact`
 - `xtask::dep_map`
 - `xtask::vocab_check`
@@ -14698,6 +14702,7 @@ executed by:
 ### `subprocess(sh)`
 - `maintenance::tests::backup`
 - `maintenance::tests::spike`
+- `xtask::architecture_check`
 - `xtask::load`
 - `xtask::soak`
 
@@ -22029,9 +22034,9 @@ default run:
 - `bins/admin/src/probe.rs:11` [table-undeclared] (file) — the table names here are probe names, refusal text and scan-scope labels; the
 - `bins/admin/tests/probes.rs:20` [table-undeclared] (file) — public.* names are the refusal objects the probes must name; no SQL reads them
 - `bins/consolidation-worker/Cargo.toml:82` [cargo-usedby] (line) — no code in this crate imports axum; referenced only in a
-- `bins/gateway/src/bootstrap.rs:4596` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
-- `bins/gateway/src/bootstrap.rs:4601` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
-- `bins/gateway/src/bootstrap.rs:4606` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
+- `bins/gateway/src/bootstrap.rs:4600` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
+- `bins/gateway/src/bootstrap.rs:4605` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
+- `bins/gateway/src/bootstrap.rs:4610` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
 - `bins/maintenance/src/deploy_check.rs:18` [env-undeclared] (file) — the HUMAUX_* names here are checked in values files, compose documents and container
 - `crates/adapters/src/email/test_double.rs:7` [table-undeclared] (file) — panic message text names ops.email_outbox for diagnostics only, no DB access here
 - `crates/adapters/tests/contribution_execution_repo.rs:38` [table-write] (line) — static source-text guard; no DB connection

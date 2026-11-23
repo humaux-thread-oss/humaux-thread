@@ -3194,6 +3194,19 @@ modules:
 - `gateway::bootstrap`
 - `gateway::tests::mcp_gateway`
 
+### `HUMAUX_IMAGE_CONTEXT_DIR`
+- witness: literal
+- registry: raw
+
+kind:
+- child
+
+processes:
+- process(cargo-xtask)
+
+modules:
+- `xtask::architecture_check`
+
 ### `HUMAUX_LIT`
 - witness: literal
 - registry: raw
