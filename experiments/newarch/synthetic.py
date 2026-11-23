@@ -174,8 +174,27 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--report", type=Path)
     parser.add_argument("--lesson-sources", action="store_true")
+    parser.add_argument("--lesson-binding", type=Path)
     parser.add_argument("--lock", action="store_true")
     args = parser.parse_args()
+    if args.lesson_binding:
+        if not args.report or args.lock or args.lesson_sources:
+            parser.error("binding requires a report and no alternate mode")
+        import re
+
+        binding = json.loads(args.lesson_binding.read_text())
+        assert set(binding) == {"n", "canonical_sha256", "issued_ids_sha256"}
+        assert binding["n"] == COUNT
+        assert all(re.fullmatch(r"[0-9a-f]{64}", binding[name]) for name in ("canonical_sha256", "issued_ids_sha256"))
+        key = os.environ.pop("HUMAUX_EVAL_PACK_KEY", "").strip().encode()
+        if not key:
+            raise SystemExit("synthetic lock key unavailable")
+        for name in ("canonical", "issued_ids"):
+            data = ("humaux-newarch-lesson-binding-v1/" + name + "\0" + binding[name + "_sha256"]).encode()
+            binding[name + "_hmac"] = hmac.new(key, data, sha256).hexdigest()
+        binding["holdout_evaluations"] = 0
+        args.report.write_text(json.dumps(binding, sort_keys=True, indent=2) + "\n")
+        return
     rows = list(generate())
     assert rows == list(generate())
     if args.lesson_sources and not args.lock and not args.report:

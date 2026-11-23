@@ -27,6 +27,7 @@ pub(super) struct LocalModel {
     descriptor: EmbeddingModelDescriptor,
     pipe: Mutex<EncoderPipe>,
     doc_tokens: Mutex<Vec<u64>>,
+    card_fingerprints: Mutex<std::collections::BTreeMap<Uuid, Vec<String>>>,
 }
 
 impl LocalModel {
@@ -68,12 +69,20 @@ impl LocalModel {
                 sparse_supported: false,
             },
             doc_tokens: Mutex::new(Vec::new()),
+            card_fingerprints: Mutex::new(std::collections::BTreeMap::new()),
             pipe: Mutex::new(EncoderPipe {
                 child,
                 input,
                 output,
             }),
         }
+    }
+
+    pub(super) fn card_fingerprints(&self) -> std::collections::BTreeMap<Uuid, Vec<String>> {
+        self.card_fingerprints
+            .lock()
+            .expect("card fingerprints")
+            .clone()
     }
 
     pub(super) fn card_stats(&self) -> (usize, u64, u64, u64) {
@@ -181,10 +190,23 @@ impl CardEmbedder for LocalModel {
         tenant: TenantId,
         dim: u32,
         cards: &[SealedRetrievalCard],
-        _: &[Uuid],
+        memory_ids: &[Uuid],
     ) -> Result<Vec<Vec<f32>>, ErrorCode> {
-        Ok(EmbeddingProvider::embed_cards(self, tenant, dim, cards)
-            .await?
-            .vectors)
+        use sha2::{Digest, Sha256};
+
+        let output = EmbeddingProvider::embed_cards(self, tenant, dim, cards).await?;
+        if memory_ids.len() != cards.len() {
+            return Err(ErrorCode::Internal);
+        }
+        let mut docs = self
+            .card_fingerprints
+            .lock()
+            .map_err(|_| ErrorCode::Internal)?;
+        for (id, card) in memory_ids.iter().zip(cards) {
+            docs.entry(*id)
+                .or_default()
+                .push(hex::encode(Sha256::digest(card.as_str().as_bytes())));
+        }
+        Ok(output.vectors)
     }
 }

@@ -141,7 +141,7 @@ jobs:
           retention-days: 7
 
   newarch-native-model-smoke:
-    if: github.ref == 'refs/heads/exp/newarch-retrieval-ci' && (inputs.args == 'newarch-model-smoke' || inputs.args == 'newarch-materialize-lesson')
+    if: github.ref == 'refs/heads/exp/newarch-retrieval-ci' && (inputs.args == 'newarch-model-smoke' || inputs.args == 'newarch-materialize-lesson' || inputs.args == 'newarch-bind-lesson')
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     strategy:
@@ -200,10 +200,28 @@ jobs:
           echo "sha=$(git rev-parse HEAD) model=$HUMAUX_NEWARCH_MODEL"
           test -f experiments/newarch/SYNTHETIC-LOCK.json
           selector=newarch_seam::note_and_recall_with_local_candidate
-          if [[ "$HUMAUX_NEWARCH_PHASE" == newarch-materialize-lesson ]]; then
+          if [[ "$HUMAUX_NEWARCH_PHASE" == newarch-bind-lesson ]]; then
+            export HUMAUX_NEWARCH_BINDING_PATH="$RUNNER_TEMP/lesson-binding.json"
+          fi
+          if [[ "$HUMAUX_NEWARCH_PHASE" == newarch-materialize-lesson || "$HUMAUX_NEWARCH_PHASE" == newarch-bind-lesson ]]; then
             selector=newarch_seam::qualify_synthetic_lesson_cards
           fi
           cargo test --locked -p humaux-gateway --test mcp_gateway \
             "$selector" -- --exact --ignored --nocapture |
             tee "$RUNNER_TEMP/newarch-model-test.out"
           grep -Eq 'test result: ok\. 1 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/newarch-model-test.out"
+      - name: Lock realized synthetic lesson bindings before scoring
+        if: inputs.args == 'newarch-bind-lesson'
+        env:
+          HUMAUX_EVAL_PACK_KEY: ${{ secrets.HUMAUX_EVAL_PACK_KEY }}
+        run: |
+          mkdir -p experiment-results
+          python experiments/newarch/synthetic.py --lesson-binding "$RUNNER_TEMP/lesson-binding.json" --report experiment-results/binding.json
+          (cd experiment-results && sha256sum -- binding.json > SHA256SUMS)
+      - uses: actions/upload-artifact@v4.6.2
+        if: inputs.args == 'newarch-bind-lesson'
+        with:
+          name: newarch-lesson-binding-${{ matrix.model }}
+          path: experiment-results/
+          if-no-files-found: error
+          retention-days: 7

@@ -247,18 +247,34 @@ fn qualify_synthetic_lesson_cards() {
             create_semantic_collection_with(&harness.transport, &harness.registry, &harness.collection, 384).await;
             let (address, server) = start(harness.app.take().expect("gateway app")).await;
             let mut memory_ids = BTreeSet::new();
+            let mut bindings = Vec::new();
             for row in &rows {
                 let id = create_note(address, &harness.bearer, json!({
                     "action": "note_put", "workspace_id": workspace, "content": row.evidence,
                     "note_kind": "lesson", "idempotency_key": row.source_key,
                 })).await;
                 assert!(memory_ids.insert(id.clone()));
-                let (stored, kind, _, _) = tokio::task::block_in_place(|| note_row(&mut handle, &id));
+                let (stored, kind, _, body_sha256) = tokio::task::block_in_place(|| note_row(&mut handle, &id));
                 assert!(stored == row.evidence && kind == "lesson", "lesson source read-back mismatch");
+                bindings.push((&row.source_key, Uuid::parse_str(&id).expect("issued memory UUID"), hex::encode(body_sha256)));
             }
             project(&handle, &harness, 384, model.clone(), rows.len() as u64).await;
             let (n, p50, p95, p99) = model.card_stats();
             assert_eq!(n, rows.len());
+            if let Some(path) = std::env::var_os("HUMAUX_NEWARCH_BINDING_PATH") {
+                let fingerprints = model.card_fingerprints();
+                assert_eq!(fingerprints.len(), bindings.len());
+                let stable: Vec<_> = bindings.iter().map(|(source, id, body)| {
+                    let slots = fingerprints.get(id).expect("every issued ID sealed at projection");
+                    assert_eq!(slots.len(), 1);
+                    json!([source, "lesson", body, slots])
+                }).collect();
+                let bound: Vec<_> = bindings.iter().zip(&stable).map(|((_, id, _), row)| json!([id, row])).collect();
+                let digest = |rows: &[Value]| hex::encode(Sha256::digest(serde_json::to_vec(rows).expect("synthetic binding serialization")));
+                // Only aggregate digests cross the CI step boundary; no IDs or cards reach files.
+                let aggregate = json!({"n": bindings.len(), "canonical_sha256": digest(&stable), "issued_ids_sha256": digest(&bound)});
+                std::fs::write(path, serde_json::to_vec(&aggregate).expect("binding receipt")).expect("write receipt");
+            }
             println!("NEWARCH_QUALIFICATION submitted={} accepted={} projected={} slots={} card_tokens_p50={} card_tokens_p95={} card_tokens_p99={} holdout_evaluations=0",
                 rows.len(), memory_ids.len(), n, n, p50, p95, p99);
             server.abort();
