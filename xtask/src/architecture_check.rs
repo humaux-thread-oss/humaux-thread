@@ -2543,10 +2543,41 @@ fn release_stages(dockerfile: &str) -> Result<BTreeMap<&str, &str>, String> {
 }
 
 #[cfg(test)]
-fn release_option<'a>(args: &[&'a str], flag: &str) -> Option<&'a str> {
-    let mut options = args.windows(2).filter(|pair| pair[0] == flag);
-    let first = options.next()?;
-    options.next().is_none().then_some(first[1])
+fn release_option<'a>(args: &[&'a str], flag: &str) -> Result<&'a str, String> {
+    let mut values = args.iter().enumerate().filter_map(|(index, &arg)| {
+        if arg == flag {
+            Some(args.get(index + 1).copied())
+        } else {
+            arg.strip_prefix(flag)?.strip_prefix('=').map(Some)
+        }
+    });
+    match (values.next(), values.next()) {
+        (Some(Some(value)), None) if !value.is_empty() && !value.starts_with('-') => Ok(value),
+        _ => Err(format!(
+            "release matrix drift: expected exactly one {flag} with a value"
+        )),
+    }
+}
+
+#[cfg(test)]
+fn release_builder_image<'a>(args: &[&'a str]) -> Option<&'a str> {
+    let mut args = args.iter().copied();
+    while let Some(arg) = args.next() {
+        let (flag, inline) = arg
+            .split_once('=')
+            .map_or((arg, None), |(flag, value)| (flag, Some(value)));
+        if !matches!(
+            flag,
+            "--name" | "--platform" | "--memory" | "--memory-swap" | "--cpus" | "-e" | "-v" | "-w"
+        ) {
+            return (!arg.starts_with('-') && inline.is_none() && args.next().is_none())
+                .then_some(arg);
+        }
+        inline
+            .or_else(|| args.next())
+            .filter(|value| !value.is_empty() && !value.starts_with('-'))?;
+    }
+    None
 }
 
 #[cfg(test)]
@@ -2566,7 +2597,9 @@ fn check_release_builder(
         .split_once(" sh -c cargo build ")
         .ok_or("release matrix drift: missing effective Cargo build")?;
     let args: Vec<_> = docker.split_whitespace().collect();
-    let image = args.last().copied().unwrap_or_default();
+    let platform = release_option(&args, "--platform")?;
+    let image = release_builder_image(&args)
+        .ok_or("release matrix drift: expected exactly one effective BUILDER image")?;
     let proof = &matrix.proof;
     if proof.builder_images.get(toolchain).map(String::as_str) != Some(image)
         || !release_image_pin(image, &format!("rust:{toolchain}-slim-trixie@sha256:"))
@@ -2580,10 +2613,7 @@ fn check_release_builder(
         .filter(|pair| pair[0] == "-e")
         .filter_map(|pair| pair[1].strip_prefix("RUSTUP_TOOLCHAIN="))
         .collect();
-    if env != [toolchain]
-        || release_option(&args, "--platform") != Some(proof.platform.as_str())
-        || command.contains("CARGO_BUILD_TARGET")
-    {
+    if env != [toolchain] || platform != proof.platform || command.contains("CARGO_BUILD_TARGET") {
         return Err(format!(
             "release matrix drift: effective builder platform or toolchain {env:?}"
         ));
@@ -2640,11 +2670,11 @@ fn check_release_targets(
         .filter_map(|line| line.strip_prefix("DRY docker buildx build "))
     {
         let args: Vec<_> = command.split_whitespace().collect();
-        let (image, release_tag) = release_option(&args, "-t")
-            .and_then(|label| label.strip_prefix("humaux-"))
+        let (image, release_tag) = release_option(&args, "-t")?
+            .strip_prefix("humaux-")
             .and_then(|label| label.split_once(':'))
             .ok_or("release matrix drift: missing effective release image tag")?;
-        let stage = release_option(&args, "--target").unwrap_or("<missing>");
+        let stage = release_option(&args, "--target")?;
         if stage != image {
             return Err(format!(
                 "release matrix drift: {image} selects stage {stage}"
@@ -2655,8 +2685,8 @@ fn check_release_targets(
         if !expected.contains(image)
             || !seen.insert(image)
             || release_tag != tag
-            || release_option(&args, "--platform") != Some(proof.platform.as_str())
-            || release_option(&args, "-f") != Some(path.as_str())
+            || release_option(&args, "--platform")? != proof.platform
+            || release_option(&args, "-f")? != path
         {
             return Err(format!(
                 "release matrix drift: effective target {image} arguments {args:?}"
@@ -2887,6 +2917,8 @@ struct CallSite {
     trait_impl: Option<CallPath>,
     #[cfg(test)]
     public_reexport: Option<PublicReexport>,
+    #[cfg(test)]
+    forbidden_extern_crate: Option<String>,
 }
 
 #[cfg(test)]
@@ -3455,6 +3487,8 @@ impl CallVisitor<'_, '_> {
             trait_impl: self.trait_impl.clone(),
             #[cfg(test)]
             public_reexport: None,
+            #[cfg(test)]
+            forbidden_extern_crate: None,
         }
     }
 
@@ -3698,10 +3732,16 @@ impl<'ast> syn::visit::Visit<'ast> for CallVisitor<'_, '_> {
             node.ident.span().start().line,
         );
         #[cfg(test)]
-        if matches!(node.vis, syn::Visibility::Public(_))
-            && let Some(site) = self.direction_refs.get_mut(start)
-        {
-            site.public_reexport = Some(PublicReexport::Named);
+        if let Some(site) = self.direction_refs.get_mut(start) {
+            use syn::ext::IdentExt;
+
+            let package = node.ident.unraw().to_string();
+            if package.starts_with("humaux_") {
+                site.forbidden_extern_crate = Some(package);
+            }
+            if matches!(node.vis, syn::Visibility::Public(_)) {
+                site.public_reexport = Some(PublicReexport::Named);
+            }
         }
         self.kind = previous;
     }
@@ -4782,6 +4822,13 @@ fn package_direction_report(
         }
     }
     for site in &graph.direction_refs {
+        if let Some(package) = &site.forbidden_extern_crate {
+            problems.push(format!(
+                "{}:{}: forbidden workspace extern crate {package}",
+                site.source, site.line
+            ));
+            continue;
+        }
         let Some(export) = site.public_reexport else {
             continue;
         };
