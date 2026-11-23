@@ -549,10 +549,19 @@ jobs:
           # The target dir is handed back to the runner user afterwards.
           sudo -E env "PATH=$PATH" TMPDIR="$RUNNER_TEMP/scratch" bash -c 'umask 000 && cargo test -p humaux-maintenance --no-fail-fast' || rc=1
           # ADR-0135 exercises the existing live drill on the 19.0 scratch image, including locale and version.
-          sudo -E env "PATH=$PATH" TMPDIR="$RUNNER_TEMP/scratch" bash -c '
+          sudo -E env "PATH=$PATH" TMPDIR="$RUNNER_TEMP/scratch" HUMAUX_REQUIRE_DOCKER=1 bash -c '
             umask 000
-            cargo test -p humaux-maintenance --test drill -- --ignored --exact drill_end_to_end_on_scratch_containers
-          ' || rc=1
+            for test_name in "$@"; do
+              output=$(cargo test -p humaux-maintenance --test drill -- --ignored --exact --color never "$test_name")
+              status=$?
+              printf "%s\n" "$output"
+              if (( status != 0 )); then exit "$status"; fi
+              if ! grep -Fxq "test $test_name ... ok" <<< "$output"; then
+                echo "::error::Missing successful drill result for $test_name"
+                exit 1
+              fi
+            done
+          ' bash drill_end_to_end_on_scratch_containers drill_reports_each_injected_catalog_fault || rc=1
           sudo chown -R "$(id -u):$(id -g)" target "$HOME/.cargo" "$RUNNER_TEMP/scratch"
           exit $rc
       - uses: actions/upload-artifact@v4

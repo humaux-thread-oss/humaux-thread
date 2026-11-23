@@ -1522,7 +1522,7 @@ fn drill_with_a_corrupted_wal_segment_fails_and_no_gauge_advances() {
 /// applied after T (`migrations_drift`), an Evidence row created after T (`payload_digest_mismatches`); exit 1,
 /// `succeeded = false`. Fault: any of (d), (e), (f), (h) hard-coded to 0 → red.
 #[test]
-#[ignore = "lane(c) live Docker drill on its own humaux-c37-* scratch containers, which no lane resource provisions; run by its named chain gate c37_drill_catalog_faults_live: HUMAUX_REQUIRE_DOCKER=1 -- --ignored --exact drill_reports_each_injected_catalog_fault"]
+#[ignore = "lane(c) live Docker drill on its own humaux-c37-* scratch containers; run explicitly by the test-b job in .github/workflows/ci.yml with HUMAUX_REQUIRE_DOCKER=1"]
 fn drill_reports_each_injected_catalog_fault() {
     let test = "drill_reports_each_injected_catalog_fault";
     let one = drills();
