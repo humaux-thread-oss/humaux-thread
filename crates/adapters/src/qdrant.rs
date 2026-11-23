@@ -1391,6 +1391,26 @@ impl CandidateQuery {
         tombstoned: Vec<PointId>,
         ha_profile: HaConsistencyProfile,
     ) -> Result<Self, QdrantTransportError> {
+        Self::build(
+            scope,
+            placement,
+            versions,
+            limit,
+            tombstoned,
+            ha_profile,
+            || Ok(()),
+        )
+    }
+
+    fn build(
+        scope: &AuthorizationScope,
+        placement: &TenantPlacementRow,
+        versions: DenseQueryVersions<'_>,
+        limit: u32,
+        tombstoned: Vec<PointId>,
+        ha_profile: HaConsistencyProfile,
+        validate_input: impl FnOnce() -> Result<(), QdrantTransportError>,
+    ) -> Result<Self, QdrantTransportError> {
         if placement.tenant_id != scope.tenant_id() {
             return Err(QdrantTransportError::InvalidDenseQuery(
                 "placement tenant differs from authorization scope".to_owned(),
@@ -1407,6 +1427,7 @@ impl CandidateQuery {
                 "embedding_version is empty".to_owned(),
             ));
         }
+        validate_input()?;
         if limit == 0 {
             return Err(QdrantTransportError::InvalidDenseQuery(
                 "limit must be nonzero".to_owned(),
@@ -1485,25 +1506,41 @@ impl DenseQuery {
         tombstoned: Vec<PointId>,
         ha_profile: HaConsistencyProfile,
     ) -> Result<Self, QdrantTransportError> {
-        let candidates =
-            CandidateQuery::new(scope, placement, versions, limit, tombstoned, ha_profile)?;
-        Self::from_candidates(candidates, vector)
+        let candidates = CandidateQuery::build(
+            scope,
+            placement,
+            versions,
+            limit,
+            tombstoned,
+            ha_profile,
+            || Self::validate_vector(&vector),
+        )?;
+        Ok(Self {
+            candidates,
+            vector,
+            seen_memories: Vec::new(),
+        })
     }
 
     pub(crate) fn from_candidates(
         candidates: CandidateQuery,
         vector: Vec<f32>,
     ) -> Result<Self, QdrantTransportError> {
-        if vector.is_empty() || vector.iter().any(|value| !value.is_finite()) {
-            return Err(QdrantTransportError::InvalidDenseQuery(
-                "vector must be non-empty and finite".to_owned(),
-            ));
-        }
+        Self::validate_vector(&vector)?;
         Ok(Self {
             candidates,
             vector,
             seen_memories: Vec::new(),
         })
+    }
+
+    fn validate_vector(vector: &[f32]) -> Result<(), QdrantTransportError> {
+        if vector.is_empty() || vector.iter().any(|value| !value.is_finite()) {
+            return Err(QdrantTransportError::InvalidDenseQuery(
+                "vector must be non-empty and finite".to_owned(),
+            ));
+        }
+        Ok(())
     }
 
     pub fn with_subject_ids(mut self, subject_ids: &[SubjectId]) -> Self {
@@ -1709,11 +1746,7 @@ pub async fn query_dense_groups(
     parse_group_candidates(&result, query.candidates.limit)
 }
 
-/// ADR-0068 D-E: [`query_dense_groups`] with a bounded refill. Qdrant's group search is bounded (research batch 12:
-/// it can return fewer groups than `limit` while more qualifying Memories exist), so when a call comes back short
-/// the next one asks for the remainder, excluding every Memory already returned; at most `max_calls` calls, and it
-/// stops at the first call that adds nothing. The total stays `query.candidates.limit` groups. A refill that returns a Memory
-/// or a point already seen is an unexpected shape, never merged.
+/// ADR-0068 D-E: Qdrant can return a short group batch with qualifying Memories still available.
 pub async fn query_dense_groups_bounded(
     transport: &dyn IntraCellHttpTransport,
     permit: &CellAccessPermit,
@@ -2478,6 +2511,42 @@ mod lifecycle_prefilter_tests {
             None,
             BoundedSet::new(Vec::<WorkspaceId>::new()).expect("empty workspace set"),
         )
+    }
+
+    #[test]
+    fn dense_constructor_checks_vector_before_limit_and_shard_key() {
+        let scope = scope();
+        let placement = TenantPlacementRow {
+            tenant_id: scope.tenant_id(),
+            projection_family: RetrievalFamily::PrivateMemoryV1,
+            collection_name: "private_memory_v1".to_owned(),
+            shard_key: Some(String::new()),
+            placement_class: PlacementClass::SharedFallback,
+            point_count: 0,
+            bytes_estimate: 0,
+            promotion_state: PromotionState::Stable,
+        };
+        for (vector, limit, reason) in [
+            (vec![], 0, "vector must be non-empty and finite"),
+            (vec![f32::NAN], 1, "vector must be non-empty and finite"),
+            (vec![1.0], 0, "limit must be nonzero"),
+            (vec![1.0], 1, "placement shard key is invalid"),
+        ] {
+            let error = DenseQuery::new(
+                &scope,
+                &placement,
+                DenseQueryVersions {
+                    projection: "v1",
+                    embedding: "embed-v1",
+                },
+                vector,
+                limit,
+                vec![],
+                ha_profile_for(QdrantOperation::ReadYourWriteStrict),
+            )
+            .expect_err("invalid input");
+            assert_eq!(error.to_string(), format!("invalid dense query: {reason}"));
+        }
     }
 
     fn query() -> DenseQuery {
