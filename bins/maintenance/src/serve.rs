@@ -31,7 +31,7 @@
 //!   HUMAUX_MAINTENANCE_SERVE_SNAPSHOTS_LIMIT,
 //!   HUMAUX_MAINTENANCE_SERVE_TENANTS_PER_RUN, HUMAUX_PRIVATE_WORKER_DISTILL_BUDGET_WINDOW_SECS];
 //!   modules=[adapters::confirm_token_repo, adapters::maintenance_repo, adapters::postgres,
-//!   adapters::provider_budget, adapters::quota_repo, application::projection_maintenance, application::scheduler, domain::error, domain::ids, telemetry::dr,
+//!   adapters::provider_budget, adapters::quota_repo, application::projection_maintenance, application::read_quota, application::scheduler, domain::error, domain::ids, telemetry::dr,
 //!   telemetry::metrics, maintenance::bootstrap, maintenance::main, maintenance::resident]
 //! Called-by: [maintenance::main]
 //! Invariants: [HUMAUX_MIGRATOR_PG_DSN in the environment refuses boot before anything else (ADR-0063 D-H); every
@@ -67,6 +67,7 @@ use humaux_adapters::maintenance_repo::{self, count_task_call};
 use humaux_adapters::postgres::MaintenanceDbPool;
 use humaux_adapters::{confirm_token_repo, provider_budget, quota_repo};
 use humaux_application::projection_maintenance::TicketSweepPort;
+use humaux_application::read_quota::QuotaSweepPort;
 use humaux_application::scheduler::{
     self, DrEvidence, JobRetention, MaintenanceServePort, MaintenanceTask as Task, MeasuredBudget,
     PartitionTable, RedriveAudit, TaskOutcome,
@@ -326,16 +327,16 @@ struct Shared {
     cycles: Mutex<(u64, bool, Value)>,
 }
 
-struct SweepPorts<'a, S, T> {
+struct SweepPorts<'a, S, T, Q> {
     serve: &'a S,
     tickets: &'a T,
+    quota: &'a Q,
 }
 
-/// One door call for one tenant: exactly one transaction with one statement (the callee's).
 async fn call(
     task: Task,
     pool: &MaintenanceDbPool,
-    ports: &SweepPorts<'_, impl MaintenanceServePort, impl TicketSweepPort>,
+    ports: &SweepPorts<'_, impl MaintenanceServePort, impl TicketSweepPort, impl QuotaSweepPort>,
     tenant: Uuid,
     limit: i32,
     cfg: &Config,
@@ -352,7 +353,11 @@ async fn call(
     {
         return Ok(0);
     }
-    let SweepPorts { serve, tickets } = *ports;
+    let SweepPorts {
+        serve,
+        tickets,
+        quota,
+    } = *ports;
     match task {
         Task::Lost => {
             tickets
@@ -364,22 +369,21 @@ async fn call(
                 .expire_ingest_tickets(tenant, i64::from(limit))
                 .await
         }
-        // dep: PostgreSQL(role_maintenance) — control.reap_quota_reservations (0113 owner definer)
-        Task::QuotaReservations => quota_repo::reap_expired(pool, TenantId(tenant), limit)
+        Task::QuotaReservations => quota
+            .reap_expired(TenantId(tenant), limit)
             .await
             .map(|n| n.unsigned_abs())
             .map_err(task_error),
-        // dep: PostgreSQL(role_maintenance) — control.renew_quota_period (0245 owner definer)
-        Task::QuotaRenewal => quota_repo::renew_period(
-            pool,
-            TenantId(tenant),
-            cfg.renewal_lead,
-            cfg.renewal_months,
-            limit,
-        )
-        .await
-        .map(|renewal| u64::from(renewal.staged.unsigned_abs()))
-        .map_err(task_error),
+        Task::QuotaRenewal => quota
+            .renew_period(
+                TenantId(tenant),
+                cfg.renewal_lead,
+                cfg.renewal_months,
+                limit,
+            )
+            .await
+            .map(|staged| u64::from(staged.unsigned_abs()))
+            .map_err(task_error),
         // dep: PostgreSQL(role_maintenance) — ops.reap_expired_retrieval_provider_budget (0117 owner definer)
         Task::ProviderBudgets => {
             provider_budget::reap_expired_provider_budgets(pool, TenantId(tenant), limit)
@@ -637,7 +641,7 @@ async fn run_page(
 /// ADR-0062 D-B: due tasks run from `first`; unvisited tenants remain under the cursor.
 async fn cycle(
     pool: &MaintenanceDbPool,
-    ports: &SweepPorts<'_, impl MaintenanceServePort, impl TicketSweepPort>,
+    ports: &SweepPorts<'_, impl MaintenanceServePort, impl TicketSweepPort, impl QuotaSweepPort>,
     cfg: &Config,
     cursors: &mut [Cursor; Task::ALL.len()],
     first: usize,
@@ -871,9 +875,11 @@ pub(crate) async fn serve() -> Result<Output> {
     let pool = connect_pool(&dsn, cfg.cycle).await?;
     let serve = crate::bootstrap::maintenance_serve(&pool);
     let tickets = crate::bootstrap::ticket_sweep(&pool);
+    let quota = crate::bootstrap::quota_sweep(&pool);
     let ports = SweepPorts {
         serve: &serve,
         tickets: &tickets,
+        quota: &quota,
     };
     let shared = Arc::new(Shared {
         last: Last::pending(),
@@ -968,9 +974,11 @@ pub(crate) async fn sweep_once(args: &Args) -> Result<Output> {
     let pool = connect_pool(&dsn, cfg.cycle).await?;
     let serve = crate::bootstrap::maintenance_serve(&pool);
     let tickets = crate::bootstrap::ticket_sweep(&pool);
+    let quota = crate::bootstrap::quota_sweep(&pool);
     let ports = SweepPorts {
         serve: &serve,
         tickets: &tickets,
+        quota: &quota,
     };
     let mut cursors = [Cursor::default(); Task::ALL.len()];
     let audit = RedriveAudit {
