@@ -2,9 +2,9 @@
 //!   [`RuntimeDbPool`] (`role_gateway`), then RPCs `humaux-retrieval-worker` over the ADR-0012 Unix domain socket.
 //! Depends-on: crates=[async-trait, humaux-adapters, humaux-application, humaux-domain, humaux-infra-cell, serde,
 //!   serde_json, sha2, tokio, uuid]; services=[UDS(retrieval-worker)]; env=[]; modules=[adapters::postgres,
-//!   adapters::retrieval_embedding_rpc, application::retrieval_embedding_port, domain::error, infra-cell::permit,
+//!   adapters::retrieval_embedding_rpc, application::health, application::retrieval_embedding_port, domain::error, infra-cell::permit,
 //!   infra-cell::resource, infra-cell::uds]
-//! Called-by: [gateway::bootstrap, gateway::rerank_client, gateway::status, tests]
+//! Called-by: [gateway::bootstrap, gateway::rerank_client, tests]
 //! Invariants: [the RPC still flows through the one closed IntraCellResource::RETRIEVAL_EMBEDDING_RPC registry/permit even though the dial bypasses IntraCellHttpTransport (a UDS path plus kernel peer-credential auth)]
 //! Spec: Baseline §2; §83.4; ADR-0012
 //!
@@ -27,6 +27,7 @@ use humaux_adapters::postgres::RuntimeDbPool;
 use humaux_adapters::retrieval_embedding_rpc::{
     GatewayRetrievalEmbeddingRegistrations, RegisterCall,
 };
+use humaux_application::health::GatewayRetrievalRpcProbe;
 use humaux_application::retrieval_embedding_port::{
     RetrievalEmbeddingInput, RetrievalEmbeddingOutcome, RetrievalEmbeddingPort,
 };
@@ -329,15 +330,13 @@ impl GatewayRetrievalEmbeddingClient {
     /// # Errors
     /// The permit refusal, a transport failure, the deadline, or a non-200 answer.
     pub async fn ping(&self, deadline: Duration) -> Result<(), String> {
-        self.ping_with_code(deadline)
-            .await
-            .map_err(|(message, _)| message)
+        self.probe(deadline).await.map_err(|(message, _)| message)
     }
+}
 
-    pub(crate) async fn ping_with_code(
-        &self,
-        deadline: Duration,
-    ) -> Result<(), (String, ErrorCode)> {
+#[async_trait]
+impl GatewayRetrievalRpcProbe for GatewayRetrievalEmbeddingClient {
+    async fn probe(&self, deadline: Duration) -> Result<(), (String, ErrorCode)> {
         self.permit().map_err(|code| {
             (
                 "IntraCellResource::RETRIEVAL_EMBEDDING_RPC permit refused".to_owned(),

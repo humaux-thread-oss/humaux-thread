@@ -1,10 +1,10 @@
 //! `gateway::status` — the gateway's truthful readiness and its ops surface: the cached dependency snapshot behind
 //!   `/readyz`, the loopback `/status` document and the `/metrics` exposition (ADR-0061 D-B, D-C, D-F).
 //! Depends-on: crates=[async-trait, humaux-application, humaux-domain, humaux-infra-cell, humaux-telemetry, serde_json, tokio];
-//!   services=[Qdrant(*), UDS(retrieval-worker)]; env=[CARGO_PKG_VERSION,
+//!   services=[Qdrant(*)]; env=[CARGO_PKG_VERSION,
 //!   HUMAUX_BUILD_GIT_SHA, HUMAUX_GATEWAY_METRICS_ADDR, HUMAUX_GATEWAY_READINESS_REFRESH_SECONDS,
 //!   HUMAUX_GATEWAY_RETRIEVAL_RPC_SOCKET_PATH]; modules=[application::health, domain::error, gateway::guard,
-//!   gateway::retrieval_embedding_client, infra-cell::permit, infra-cell::resource, infra-cell::transport,
+//!   infra-cell::permit, infra-cell::resource, infra-cell::transport,
 //!   telemetry::degrade, telemetry::metrics]
 //! Called-by: [gateway::bootstrap, gateway::main]
 //! Invariants: [a request never runs a dependency check, it reads the last snapshot; `/readyz` carries a status word
@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use humaux_application::health::GatewayPostgresProbe;
+use humaux_application::health::{GatewayPostgresProbe, GatewayRetrievalRpcProbe};
 use humaux_infra_cell::{
     IntraCellHttpTransport, IntraCellMethod, IntraCellRequest, IntraCellResource,
     IntraCellResourceRegistry, authorize_cell_access,
@@ -29,7 +29,6 @@ use humaux_telemetry::degrade::{DegradeCode, degrade_last_fired_unix, degrade_to
 use serde_json::{Map, Value, json};
 
 use crate::guard::GuardMetrics;
-use crate::retrieval_embedding_client::GatewayRetrievalEmbeddingClient;
 
 /// §78.1 / ADR-0061 D-F: seconds between readiness refreshes; also each check's deadline.
 pub const READINESS_REFRESH_KEY: &str = "HUMAUX_GATEWAY_READINESS_REFRESH_SECONDS";
@@ -204,7 +203,7 @@ impl ReadinessSnapshot {
 /// The semantic-recall dependencies, present only when `HUMAUX_GATEWAY_RETRIEVAL_RPC_SOCKET_PATH`
 /// is set (the same gate as the recall lane).
 pub(crate) struct SemanticDeps {
-    pub(crate) rpc: Arc<GatewayRetrievalEmbeddingClient>,
+    pub(crate) rpc: Arc<dyn GatewayRetrievalRpcProbe>,
     pub(crate) socket_path: String,
     pub(crate) qdrant: Arc<dyn IntraCellHttpTransport>,
     pub(crate) registry: IntraCellResourceRegistry,
@@ -255,13 +254,9 @@ impl ReadinessProbe {
             }
             Some(deps) => {
                 let rpc = async {
-                    // dep: UDS(retrieval-worker) — the readiness round trip over the recall socket
-                    deps.rpc
-                        .ping_with_code(deadline)
-                        .await
-                        .map_err(|(reason, code)| {
-                            (format!("{} ({reason})", deps.socket_path), code)
-                        })
+                    deps.rpc.probe(deadline).await.map_err(|(reason, code)| {
+                        (format!("{} ({reason})", deps.socket_path), code)
+                    })
                 };
                 let qdrant = tokio::time::timeout(deadline, qdrant_round_trip(deps, deadline));
                 let (pg, rpc, qdrant) = tokio::join!(pg, rpc, qdrant);
@@ -450,6 +445,8 @@ mod tests {
         };
         let snapshot = probe.check(Duration::from_secs(1)).await;
         assert_eq!(snapshot.pg.state, DepState::Fail);
+        assert_eq!(snapshot.retrieval_rpc.state, DepState::NotApplicable);
+        assert_eq!(snapshot.qdrant.state, DepState::NotApplicable);
         assert_eq!(
             snapshot.pg.missing_object.as_deref(),
             Some("PostgreSQL did not answer within HUMAUX_GATEWAY_READINESS_REFRESH_SECONDS")

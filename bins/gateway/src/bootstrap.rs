@@ -1843,7 +1843,7 @@ fn build_semantic_recall_runtime(
     });
     // ADR-0061 D-F: readiness checks the same client, socket, transport and registry recall uses.
     let deps = SemanticDeps {
-        rpc: Arc::clone(&client),
+        rpc: client.clone(),
         socket_path: config.socket_path,
         qdrant: qdrant_transport.clone(),
         registry: registry.clone(),
