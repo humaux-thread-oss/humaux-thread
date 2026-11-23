@@ -14059,29 +14059,46 @@ fn w2_continuity_wiring_failures(gateway: &str, bootstrap: &str, dispatch: &str)
             .collect::<String>()
     };
     let bootstrap = compact(bootstrap);
-    let constructor = "humaux_adapters::continuity_read::PostgresContinuityReadPort::new(pool)";
-    if !r3_function_body(&bootstrap, "fncontinuity_read_port(")
+    let constructor =
+        "humaux_adapters::continuity_read::PostgresContinuityReadPort::new(Arc::clone(&self.0))";
+    if !r3_function_body(&bootstrap, "implContinuityFactory{")
+        .and_then(|implementation| r3_function_body(implementation, "fnreader("))
         .is_some_and(|body| body.matches(constructor).count() == 1)
     {
         failures.push(
-            "W2 bootstrap must construct PostgresContinuityReadPort in continuity_read_port".into(),
+            "W2 bootstrap must construct PostgresContinuityReadPort in ContinuityFactory::reader"
+                .into(),
         );
     }
     let dispatch = compact(dispatch);
-    let injection = "continuity::get(&crate::bootstrap::continuity_read_port(pool),";
+    let injection = "continuity::get(&continuity.reader(),";
     let read = r3_function_body(&dispatch, "asyncfncontinuity_get(").unwrap_or_default();
     let guarded_reads = read
         .split_once(".run_continuity_read_with_trusted_scope(")
         .and_then(|(_, branches)| branches.split_once(".run_continuity_read("));
-    if !guarded_reads.is_some_and(|(trusted, standard)| {
-        trusted.matches(injection).count() == 1 && standard.matches(injection).count() == 1
-    }) {
+    if read
+        .matches("letcontinuity=self.continuity.clone();")
+        .count()
+        != 1
+        || !guarded_reads.is_some_and(|(trusted, standard)| {
+            trusted.matches(injection).count() == 1 && standard.matches(injection).count() == 1
+        })
+    {
         failures.push(
             "W2 dispatch must inject the bootstrap reader in both guarded Continuity paths".into(),
         );
     }
+    if [
+        "RuntimeDbPool",
+        "self.runtime_pool",
+        "continuity_read_port(",
+    ]
+    .iter()
+    .any(|raw_pool| read.contains(raw_pool))
+    {
+        failures.push("W2 dispatch must not read continuity through a raw PostgreSQL pool".into());
+    }
 
-    // The PG pool type serves publish only. Neither branch may build or call a second read door here.
     let Ok(gateway_file) = syn::parse_file(gateway) else {
         failures.push("W2 gateway continuity route must parse as Rust".into());
         return failures;
@@ -21693,9 +21710,16 @@ runs:
                 "mutation removing `{needle}` must fail the actual W2 gate"
             );
         }
+        let constructor = "PostgresContinuityReadPort::new(Arc::clone(&self.0))";
+        assert_eq!(sources[7].matches(constructor).count(), 1);
         let mut without_constructor = sources.clone();
-        without_constructor[7] =
-            sources[7].replacen("PostgresContinuityReadPort::new(pool)", "", 1);
+        without_constructor[7] = sources[7].replacen(constructor, "", 1);
+        let mut wrong_constructor = sources.clone();
+        wrong_constructor[7] = sources[7].replacen(
+            constructor,
+            "PostgresFacetPublication::new(Arc::clone(&self.0))",
+            1,
+        );
         let mut with_direct_reader = sources.clone();
         with_direct_reader[4].push_str(
             r#"
@@ -21711,6 +21735,22 @@ async fn bypass(
 }
 "#,
         );
+        let injection = "&continuity.reader(),";
+        assert_eq!(sources[6].matches(injection).count(), 2);
+        let legacy_injection = "&crate::bootstrap::continuity_read_port(pool),";
+        let mut legacy_dispatch = sources.clone();
+        legacy_dispatch[6] = sources[6].replacen(injection, legacy_injection, 1);
+        let mut raw_pool_dispatch = sources.clone();
+        let binding = "let continuity = self.continuity.clone();";
+        assert_eq!(sources[6].matches(binding).count(), 1);
+        raw_pool_dispatch[6] = sources[6].replacen(
+            binding,
+            &format!(
+                "{binding}\nlet pool: Arc<RuntimeDbPool> = self.runtime_pool.clone();\n\
+                 let _ = crate::bootstrap::continuity_read_port(pool);"
+            ),
+            1,
+        );
         for (label, broken, expected) in [
             (
                 "missing bootstrap constructor",
@@ -21718,27 +21758,38 @@ async fn bypass(
                 "W2 bootstrap must construct",
             ),
             (
+                "factory selects the publication implementation",
+                wrong_constructor,
+                "W2 bootstrap must construct",
+            ),
+            (
                 "direct adapter reader in continuity.rs",
                 with_direct_reader,
                 "W2 gateway continuity route must read only",
             ),
+            (
+                "legacy dispatch injection",
+                legacy_dispatch,
+                "W2 dispatch must inject",
+            ),
+            (
+                "raw pool retained beside both valid dispatch injections",
+                raw_pool_dispatch,
+                "W2 dispatch must not read continuity through a raw PostgreSQL pool",
+            ),
         ] {
             let red = gate(&broken);
-            assert!(
-                matches!(&red, Verdict::Fail(lines) if lines.iter().any(|line| line.starts_with(expected)))
-            );
+            assert!(matches!(&red, Verdict::Fail(lines) if lines[0].starts_with(expected)));
             println!("W2 {label}: RED {red:?}");
             assert_eq!(gate(&sources), Verdict::Pass);
             println!("W2 {label}: restored GREEN");
         }
-        let injection = "&crate::bootstrap::continuity_read_port(pool),";
-        assert_eq!(sources[6].matches(injection).count(), 2);
         for (index, (offset, _)) in sources[6].match_indices(injection).enumerate() {
             let mut broken = sources.clone();
             broken[6].replace_range(offset..offset + injection.len(), "");
             let red = gate(&broken);
             assert!(
-                matches!(&red, Verdict::Fail(lines) if lines.iter().any(|line| line.starts_with("W2 dispatch must inject")))
+                matches!(&red, Verdict::Fail(lines) if lines[0].starts_with("W2 dispatch must inject"))
             );
             println!("W2 missing dispatch injection #{}: RED {red:?}", index + 1);
             assert_eq!(gate(&sources), Verdict::Pass);
