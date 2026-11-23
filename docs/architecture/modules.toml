@@ -922,6 +922,7 @@ files = [
   "crates/testkit/src/reaped.rs",
   "crates/testkit/tests/disposable_guard.rs",
   "crates/testkit/tests/fault/completeness_unknown.rs",
+  "crates/testkit/tests/fault/dense_lane_unavailable.rs",
   "crates/testkit/tests/fault/egress_denied.rs",
   "crates/testkit/tests/fault/embed_provider_timeout.rs",
   "crates/testkit/tests/fault/graph_expand_capped.rs",
