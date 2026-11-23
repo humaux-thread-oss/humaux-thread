@@ -822,7 +822,7 @@ fn paged_ticket_sweep_metrics_count_committed_rows() {
     let _serve = spawn(&keys(addr, &db.maintenance_dsn, 1, 1));
     let db = std::cell::RefCell::new(&mut db);
     let committed = || {
-        // dep: PostgreSQL(owner)
+        // dep: PostgreSQL(owner) — independent evidence for the scrape contract.
         let row = db
             .borrow_mut()
             .client()
