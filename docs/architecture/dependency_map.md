@@ -17633,6 +17633,7 @@ modules naming it:
 - `testkit::tests::fault::state_pin_ambiguous`
 - `testkit::tests::fault::state_pin_missing`
 - `testkit::tests::metrics::admission_rejected_total`
+- `testkit::tests::metrics::authority_i4_violations`
 - `testkit::tests::metrics::backup_budget_headroom_bytes`
 - `testkit::tests::metrics::backup_disk_free_bytes`
 - `testkit::tests::metrics::backup_last_success_timestamp_seconds`
@@ -17653,7 +17654,10 @@ modules naming it:
 - `testkit::tests::metrics::jobs_pending`
 - `testkit::tests::metrics::jobs_processing`
 - `testkit::tests::metrics::jobs_waiting_key`
+- `testkit::tests::metrics::maintenance_task_rows_total`
+- `testkit::tests::metrics::maintenance_task_runs_total`
 - `testkit::tests::metrics::oldest_pending_age_seconds`
+- `testkit::tests::metrics::partition_horizon_months`
 - `testkit::tests::metrics::processing_gap_count`
 - `testkit::tests::metrics::projection_lag_events`
 - `testkit::tests::metrics::restore_drill_last_success_timestamp_seconds`

@@ -528,6 +528,113 @@ impl<const N: usize> Counters<N> {
     }
 }
 
+pub const MAINTENANCE_TASK_SLOTS: usize = 13;
+pub const MAINTENANCE_OUTCOME_SLOTS: usize = 2;
+pub const MAINTENANCE_PARTITION_SLOTS: usize = 7;
+
+static MAINTENANCE_TASK_RUNS_TOTAL: Counters<
+    { MAINTENANCE_TASK_SLOTS * MAINTENANCE_OUTCOME_SLOTS },
+> = Counters::new();
+static MAINTENANCE_TASK_ROWS_TOTAL: Counters<MAINTENANCE_TASK_SLOTS> = Counters::new();
+
+/// ADR-0062 D-S: records the finished door call and its committed affected rows.
+pub fn record_maintenance_call(task: usize, outcome: usize, affected: u64) {
+    // labels: task,outcome
+    MAINTENANCE_TASK_RUNS_TOTAL.inc(task * MAINTENANCE_OUTCOME_SLOTS + outcome, 1);
+    // labels: task
+    MAINTENANCE_TASK_ROWS_TOTAL.inc(task, affected);
+}
+
+pub fn maintenance_task_runs_total(task: usize, outcome: usize) -> u64 {
+    MAINTENANCE_TASK_RUNS_TOTAL.get(task * MAINTENANCE_OUTCOME_SLOTS + outcome)
+}
+
+pub fn maintenance_task_rows_total(task: usize) -> u64 {
+    MAINTENANCE_TASK_ROWS_TOTAL.get(task)
+}
+
+/// `authority_i4_violations` (§41.2, §65): `None` = the family renders no sample (never ran, or the last AUTHORITY_I4 run
+/// failed). A failed run must never leave 0 behind: a 0 would read as "no violation" and silence
+/// `authority_i4_violations > 0` while the scan itself is broken (the failure shows on `maintenance_task_runs_total`).
+struct I4Gauge(std::sync::Mutex<Option<i64>>);
+
+impl I4Gauge {
+    fn slot(&self) -> std::sync::MutexGuard<'_, Option<i64>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn set(&self, violations: i64) {
+        *self.slot() = Some(violations);
+    }
+
+    fn reset(&self) {
+        *self.slot() = None;
+    }
+}
+
+static AUTHORITY_I4_VIOLATIONS: I4Gauge = I4Gauge(std::sync::Mutex::new(None));
+
+/// ADR-0123 D3 / §41.2: publishes one successful scan's violation count. The family's only `.set()`, taken once at the end
+/// of the scan; public so the G80-6 witness drives it without a database; the one production caller is
+/// `maintenance::serve`'s AUTHORITY_I4 run.
+pub fn set_authority_i4_violations(violations: i64) {
+    // labels: -
+    AUTHORITY_I4_VIOLATIONS.set(violations);
+}
+
+/// ADR-0123 D3 / §41.2: a failed AUTHORITY_I4 run removes the sample (absent, never 0).
+pub fn reset_authority_i4_violations() {
+    AUTHORITY_I4_VIOLATIONS.reset();
+}
+
+/// This process's `authority_i4_violations`, `None` while the family has no sample.
+pub fn authority_i4_violations() -> Option<i64> {
+    *AUTHORITY_I4_VIOLATIONS.slot()
+}
+
+/// `partition_horizon_months{table}` (ADR-0063 D-F, D-K): `None` = the family renders no sample (never ran, or the
+/// last PARTITIONS run failed); a failed run never leaves the last value standing (card 34 D-A: never stale).
+struct HorizonGauge(std::sync::Mutex<Option<[i64; MAINTENANCE_PARTITION_SLOTS]>>);
+
+impl HorizonGauge {
+    fn slot(&self) -> std::sync::MutexGuard<'_, Option<[i64; MAINTENANCE_PARTITION_SLOTS]>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn set(&self, months: [i64; MAINTENANCE_PARTITION_SLOTS]) {
+        *self.slot() = Some(months);
+    }
+
+    fn reset(&self) {
+        *self.slot() = None;
+    }
+}
+
+static PARTITION_HORIZON_MONTHS: HorizonGauge = HorizonGauge(std::sync::Mutex::new(None));
+
+/// ADR-0063 D-K: publishes one successful PARTITIONS run's horizon, one value per closed table slot
+/// (`-1` for a key without an attached leaf). The family's only `.set()`; public so the G80-6 witness drives it
+/// without a database; the one production caller is `maintenance::serve`'s cycle.
+pub fn set_partition_horizon_months(months: [i64; MAINTENANCE_PARTITION_SLOTS]) {
+    // labels: table
+    PARTITION_HORIZON_MONTHS.set(months);
+}
+
+/// ADR-0063 D-K / D-F: a failed PARTITIONS run removes every series, so `PartitionHorizonAbsent` fires instead of a
+/// stale value keeping the horizon alerts quiet.
+pub fn reset_partition_horizon_months() {
+    PARTITION_HORIZON_MONTHS.reset();
+}
+
+/// This process's `partition_horizon_months`, `None` while the family has no sample.
+pub fn partition_horizon_months() -> Option<[i64; MAINTENANCE_PARTITION_SLOTS]> {
+    *PARTITION_HORIZON_MONTHS.slot()
+}
+
 // §41.2 row `dns_pin_deferred_total` (§11.4 distill RETRY settle with class TRANSPORT while a pin is configured · 1);
 // consumer §42 DnsPinDeferred. Here, not in the private worker, because the G80-6 witness may depend on library crates
 // only and `cargo xtask metrics-registry` scans `crates/` for the one `.inc(` (ADR-0066 D-P).
