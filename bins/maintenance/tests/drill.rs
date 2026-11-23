@@ -1488,7 +1488,7 @@ fn archive_segments(live: &Live, n: usize) {
 /// succeeded drill exists for the drill gauge to read (its D-K leg is the newest succeeded `finished_at`). Fault: a
 /// corrupt WAL that does not fail the drill, or a success claimed anyway → red.
 #[test]
-#[ignore = "lane(c) live Docker drill on its own humaux-c37-* scratch containers, which no lane resource provisions; run by its named chain gate c37_drill_corrupt_wal_live: HUMAUX_REQUIRE_DOCKER=1 -- --ignored --exact drill_with_a_corrupted_wal_segment_fails_and_no_gauge_advances"]
+#[ignore = "lane(c) live Docker drill on its own humaux-c37-* scratch containers; run explicitly by the test-b job in .github/workflows/ci.yml with HUMAUX_REQUIRE_DOCKER=1"]
 fn drill_with_a_corrupted_wal_segment_fails_and_no_gauge_advances() {
     let test = "drill_with_a_corrupted_wal_segment_fails_and_no_gauge_advances";
     let one = drills();
@@ -1522,7 +1522,7 @@ fn drill_with_a_corrupted_wal_segment_fails_and_no_gauge_advances() {
 /// applied after T (`migrations_drift`), an Evidence row created after T (`payload_digest_mismatches`); exit 1,
 /// `succeeded = false`. Fault: any of (d), (e), (f), (h) hard-coded to 0 → red.
 #[test]
-#[ignore = "lane(c) live Docker drill on its own humaux-c37-* scratch containers, which no lane resource provisions; run by its named chain gate c37_drill_catalog_faults_live: HUMAUX_REQUIRE_DOCKER=1 -- --ignored --exact drill_reports_each_injected_catalog_fault"]
+#[ignore = "lane(c) live Docker drill on its own humaux-c37-* scratch containers; run explicitly by the test-b job in .github/workflows/ci.yml with HUMAUX_REQUIRE_DOCKER=1"]
 fn drill_reports_each_injected_catalog_fault() {
     let test = "drill_reports_each_injected_catalog_fault";
     let one = drills();
@@ -1611,7 +1611,7 @@ impl Drop for ProjectGuard {
 /// (`rolcanlogin = false`; a login as role_private_worker is refused) and reports the class, notice and repo dir.
 /// Faults: skip either refusal; skip the pre-restore verify; skip NOLOGIN → red.
 #[test]
-#[ignore = "lane(c) live Docker drill on its own humaux-c37-* scratch containers, which no lane resource provisions; run by its named chain gate c37_restore_pitr_live: HUMAUX_REQUIRE_DOCKER=1 -- --ignored --exact restore_pitr_to_end_of_archive_quarantines_worker_roles"]
+#[ignore = "lane(c) live Docker drill on its own humaux-c37-* scratch containers; run explicitly by the test-b job in .github/workflows/ci.yml with HUMAUX_REQUIRE_DOCKER=1"]
 #[allow(clippy::too_many_lines)] // one scenario: three refusals, then the restore and its quarantine
 fn restore_pitr_to_end_of_archive_quarantines_worker_roles() {
     let test = "restore_pitr_to_end_of_archive_quarantines_worker_roles";
