@@ -379,19 +379,7 @@ async fn readyz_answers_from_a_fresh_role_connection_and_names_it_when_refused()
     assert_eq!(code, 200, "{body}");
     assert!(body.contains(r#""outcome":"disabled""#), "{body}");
 
-    // ADR-0061 D-F: CONNECT revocation affects new sessions while the retained pool still works.
-    ScratchDb::exec(
-        &owner,
-        &format!(
-            "REVOKE CONNECT ON DATABASE {0} FROM PUBLIC; REVOKE CONNECT ON DATABASE {0} FROM role_retrieval_worker",
-            db.name
-        ),
-    );
-    let (code, body) = get(&path).await;
-    assert_eq!(
-        code, 503,
-        "a fresh session must fail with the retained pool alive: {body}"
-    );
+    assert_fresh_session_refused(&path, &owner, &db.name).await;
 
     ScratchDb::exec(
         &owner,
@@ -443,4 +431,20 @@ async fn readyz_answers_from_a_fresh_role_connection_and_names_it_when_refused()
     assert_eq!(code, 503, "{body}");
     assert_eq!(body, "readiness probe not configured");
     let _ = std::fs::remove_file(&unconfigured);
+}
+
+async fn assert_fresh_session_refused(path: &str, owner: &str, database: &str) {
+    // ADR-0061 D-F: CONNECT revocation affects new sessions while the retained pool still works.
+    ScratchDb::exec(
+        owner,
+        &format!(
+            "REVOKE CONNECT ON DATABASE {0} FROM PUBLIC; REVOKE CONNECT ON DATABASE {0} FROM role_retrieval_worker",
+            database
+        ),
+    );
+    let (code, body) = get(path).await;
+    assert_eq!(
+        code, 503,
+        "a fresh session must fail with the retained pool alive: {body}"
+    );
 }
