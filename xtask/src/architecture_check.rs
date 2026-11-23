@@ -4362,7 +4362,7 @@ fn direction_observation(graph: &CallInventory, roles: &toml::Value) -> Directio
             let resolved = traces
                 .iter()
                 .filter(|trace| trace.last().is_some_and(|p| p.join("::") == call.target));
-            if resolved.clone().count() != 1 {
+            if traces.len() != 1 || resolved.clone().count() != 1 {
                 report.hold(site, "unproved-call-trace");
             } else {
                 let role = direction_file_role(roles, &site.source).unwrap_or("unknown");
@@ -4510,10 +4510,23 @@ fn direction_fields<'a>(
 }
 
 fn direction_exact(value: &str) -> bool {
-    !value.is_empty()
-        && value
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "_-:".contains(c))
+    value.split("::").all(|part| {
+        !part.is_empty()
+            && part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "_-".contains(c))
+    })
+}
+
+fn direction_symbol(value: &str) -> bool {
+    let (head, tail) = value
+        .split_once("::")
+        .map_or((value, None), |(head, tail)| (head, Some(tail)));
+    let valid_head = head.split_once('@').map_or_else(
+        || direction_exact(head),
+        |(name, kind)| direction_exact(name) && matches!(kind, "bin" | "custom-build"),
+    );
+    valid_head && tail.is_none_or(direction_exact)
 }
 
 fn direction_registration_path(value: &str) -> bool {
@@ -4638,7 +4651,7 @@ fn direction_target_keys(
     let symbol = target
         .get("symbol")
         .and_then(toml::Value::as_str)
-        .filter(|s| direction_exact(s))
+        .filter(|s| direction_symbol(s))
         .ok_or("expected exact target symbol")?;
     let definition = target
         .get("definition")
@@ -4647,8 +4660,8 @@ fn direction_target_keys(
         .ok_or("expected exact definition path")?;
     let facades = hex_strings(target.get("facades"), "facades")?;
     if facades.iter().any(|hop| {
-        !hop.split_once('@')
-            .is_some_and(|(name, file)| direction_exact(name) && direction_registration_path(file))
+        !hop.rsplit_once('@')
+            .is_some_and(|(name, file)| direction_symbol(name) && direction_registration_path(file))
     }) || facades.iter().collect::<BTreeSet<_>>().len() != facades.len()
     {
         return Err(format!("invalid or duplicate facade for {symbol}"));
@@ -4875,7 +4888,7 @@ fn direction_references(
             {
                 let hold = if unknown_role {
                     Some("unknown-role")
-                } else if ambiguous || fallback || site.kind == "macro" {
+                } else if traces.len() > 1 || fallback || site.kind == "macro" {
                     Some("unproved-resolution")
                 } else if site.kind == "value" && graph.functions.contains_key(terminal) {
                     Some("function-value")
@@ -19383,6 +19396,11 @@ basis = "ADR-0139 U3; fixture"
             direction_compare(&wiring, &observe_parse(&text).unwrap()).matched,
             1
         );
+        let bin_facade = text.replace(
+            "facades = []",
+            "facades = [\"fixture@bin::bridge::factory@bins/fixture/src/main.rs\"]",
+        );
+        assert!(observe_parse(&bin_facade).is_ok());
         for (bad, reason) in [
             (text.replace("::factory", "::*"), "exact target"),
             (
