@@ -1636,12 +1636,20 @@ fn record_supplement_seqs(sequences: &mut HashMap<Uuid, i64>, memories: &[Uuid],
 fn select_context_bodies(
     outcome: &ContextOutcome,
     bodies: MaterializedBodies,
+    handoff: &Handoff,
+    expected_handoff_ids: &[Uuid],
 ) -> Result<MaterializedContextBodies, ErrorCode> {
     let MaterializedBodies {
         snapshot,
         items,
         mut freshness,
     } = bodies;
+    if handoff.context_snapshot_seq != snapshot.context_snapshot_seq
+        || handoff.snapshot_token_sha256 != snapshot.snapshot_token_sha256
+        || handoff_ids(handoff)?.as_slice() != expected_handoff_ids
+    {
+        return Err(ErrorCode::DependencyUnavailable);
+    }
     let mut memory = HashMap::new();
     let mut evidence = HashMap::new();
     for item in items {
@@ -1807,13 +1815,7 @@ async fn assemble_materialized_snapshot(
         )
     };
     let (handoff, outcome) = assemble_prepared_context(frozen, context_supplements(&bodies));
-    if handoff.context_snapshot_seq != bodies.snapshot.context_snapshot_seq
-        || handoff.snapshot_token_sha256 != bodies.snapshot.snapshot_token_sha256
-        || handoff_ids(&handoff)? != ids
-    {
-        return Err(ErrorCode::DependencyUnavailable);
-    }
-    let bodies = select_context_bodies(&outcome, bodies)?;
+    let bodies = select_context_bodies(&outcome, bodies, &handoff, &ids)?;
     let grounding = grounding_block(&mut txn, authorization, &outcome).await?;
     let ledger = close_ledger_in_txn(&mut txn, validated_key, authorization)
         .await
