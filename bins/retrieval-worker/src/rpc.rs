@@ -119,6 +119,27 @@ pub struct RpcState {
     pub provider_id: String,
 }
 
+impl RpcState {
+    pub fn new(
+        expected_gateway_uid: u32,
+        calls: RetrievalWorkerDbPool,
+        scanner: Arc<LocalSecretScanner>,
+        embedder: Arc<dyn EmbeddingProvider>,
+        dimension: u32,
+        provider_id: String,
+    ) -> Self {
+        Self {
+            expected_gateway_uid,
+            calls,
+            pg_dsn: String::new(),
+            scanner,
+            embedder,
+            dimension,
+            provider_id,
+        }
+    }
+}
+
 /// §决定2: rejects before the handler's `Json<QueryEmbeddingRpcRequest>` extractor ever parses
 /// the body. Runs as an outer `middleware::from_fn_with_state` layer, so `next.run` is the
 /// first point the body is touched at all on the accepted path.

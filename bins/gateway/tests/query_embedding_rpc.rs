@@ -162,15 +162,14 @@ async fn spawn_worker_with(
     let calls = RetrievalWorkerDbPool::connect(&required("HUMAUX_RETRIEVAL_WORKER_PG_DSN"))
         .await
         .expect("retrieval worker db pool");
-    let state = Arc::new(RpcState {
+    let state = Arc::new(RpcState::new(
         expected_gateway_uid,
         calls,
-        pg_dsn: required("HUMAUX_RETRIEVAL_WORKER_PG_DSN"),
         scanner,
         embedder,
-        dimension: 4,
-        provider_id: "test-provider".to_owned(),
-    });
+        4,
+        "test-provider".to_owned(),
+    ));
     // dep: UDS(serve) — test serves the real retrieval-worker RPC router on a temp socket
     let listener = UnixListener::bind(&socket_path).expect("bind worker rpc socket");
     // ADR-0066 D-L: the gateway's dial refuses a socket with `other` bits; a server socket is 0660.
