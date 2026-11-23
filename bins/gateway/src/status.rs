@@ -1,9 +1,9 @@
 //! `gateway::status` — the gateway's truthful readiness and its ops surface: the cached dependency snapshot behind
 //!   `/readyz`, the loopback `/status` document and the `/metrics` exposition (ADR-0061 D-B, D-C, D-F).
-//! Depends-on: crates=[humaux-adapters, humaux-domain, humaux-infra-cell, humaux-telemetry, serde_json, tokio];
-//!   services=[PostgreSQL(role_gateway), Qdrant(*), UDS(retrieval-worker)]; env=[CARGO_PKG_VERSION,
+//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, humaux-infra-cell, humaux-telemetry, serde_json, tokio];
+//!   services=[Qdrant(*), UDS(retrieval-worker)]; env=[CARGO_PKG_VERSION,
 //!   HUMAUX_BUILD_GIT_SHA, HUMAUX_GATEWAY_METRICS_ADDR, HUMAUX_GATEWAY_READINESS_REFRESH_SECONDS,
-//!   HUMAUX_GATEWAY_RETRIEVAL_RPC_SOCKET_PATH]; modules=[adapters::postgres, domain::error, gateway::guard,
+//!   HUMAUX_GATEWAY_RETRIEVAL_RPC_SOCKET_PATH]; modules=[application::health, domain::error, gateway::guard,
 //!   gateway::retrieval_embedding_client, infra-cell::permit, infra-cell::resource, infra-cell::transport,
 //!   telemetry::degrade, telemetry::metrics]
 //! Called-by: [gateway::bootstrap, gateway::main]
@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use humaux_adapters::postgres::RuntimeDbPool;
+use humaux_application::health::GatewayPostgresProbe;
 use humaux_infra_cell::{
     IntraCellHttpTransport, IntraCellMethod, IntraCellRequest, IntraCellResource,
     IntraCellResourceRegistry, authorize_cell_access,
@@ -210,14 +210,12 @@ pub(crate) struct SemanticDeps {
     pub(crate) registry: IntraCellResourceRegistry,
 }
 
-/// What one refresh checks; built once in bootstrap from the objects the request path uses.
 pub struct ReadinessProbe {
-    pub(crate) pool: Arc<RuntimeDbPool>,
+    pub(crate) postgres: Arc<dyn GatewayPostgresProbe>,
     pub(crate) semantic: Option<SemanticDeps>,
 }
 
 impl ReadinessProbe {
-    /// Runs the three checks concurrently, each bounded by `deadline`.
     pub async fn check(&self, deadline: Duration) -> ReadinessSnapshot {
         readiness_iteration(self.check_dependencies(deadline)).await
     }
@@ -236,7 +234,7 @@ impl ReadinessProbe {
             }
         };
         let pg = async {
-            tokio::time::timeout(deadline, self.pool.ping())
+            tokio::time::timeout(deadline, self.postgres.probe())
                 .await
                 .map(|r| r.map_err(|e| format!("PostgreSQL as role_gateway ({e})")))
         };
@@ -433,6 +431,30 @@ fn age(now: SystemTime, then: SystemTime) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn postgres_probe_exceeding_deadline_marks_readiness_failed() {
+        struct SlowPostgres;
+
+        #[async_trait::async_trait]
+        impl GatewayPostgresProbe for SlowPostgres {
+            async fn probe(&self) -> Result<(), String> {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                Ok(())
+            }
+        }
+
+        let probe = ReadinessProbe {
+            postgres: Arc::new(SlowPostgres),
+            semantic: None,
+        };
+        let snapshot = probe.check(Duration::from_secs(1)).await;
+        assert_eq!(snapshot.pg.state, DepState::Fail);
+        assert_eq!(
+            snapshot.pg.missing_object.as_deref(),
+            Some("PostgreSQL did not answer within HUMAUX_GATEWAY_READINESS_REFRESH_SECONDS")
+        );
+    }
 
     fn pass_at(t: SystemTime) -> DepCheck {
         DepCheck {

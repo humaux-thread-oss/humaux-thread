@@ -686,7 +686,7 @@ impl GatewayBootstrap {
             adapter: McpAdapter::new(application, advertised, self.http),
             config_fingerprint: self.config_fingerprint,
             readiness: Some(ReadinessProbe {
-                pool: Arc::clone(&pool),
+                postgres: pool.clone(),
                 semantic,
             }),
             guard,
