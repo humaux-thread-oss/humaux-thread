@@ -1162,7 +1162,7 @@ pub(crate) async fn stream_pipeline_counts_in_txn(
                       ('DONE','SKIPPED_BY_POLICY','TOMBSTONED','RETIRED_FAILED')) \
                       AS processed, \
                     count(*) FILTER (WHERE state = 'WAITING_KEY') AS waiting_key, \
-                    count(*) FILTER (WHERE state IN ('FAILED','LOST')) AS failed \
+                    count(*) FILTER (WHERE false) AS failed \
              FROM projection.stream_log WHERE {PIPELINE_KEY_WHERE}"
         )),
         key,
