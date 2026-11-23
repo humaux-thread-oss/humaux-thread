@@ -82,6 +82,7 @@ mod double_spend;
 mod live_minimax;
 #[path = "support/live_provider.rs"]
 mod live_provider;
+use live_provider::nvidia as nvidia_live;
 #[path = "../../../crates/adapters/tests/support/throwaway_db.rs"]
 mod throwaway_db;
 
@@ -5732,86 +5733,132 @@ fn distill_fairness_live() {
         assert_eq!(resend_after_t6, Some(true), "no resend before T6");
         assert_eq!(m5_done, "DONE");
 
-        // ---- M7: inferred affect rows ----
-        let m7 = new_tenant(&mut handle, "m7 affect");
-        let feelings = [
-            "I am thrilled: the migration finished two days early and the whole team celebrated together.",
-            "Honestly I feel anxious about tomorrow's launch; the load tests kept failing all week.",
-            "I was furious when the vendor cancelled our contract without any warning yesterday.",
-            "I feel deeply grateful to Maria for staying late to fix the billing outage with me.",
-            "Losing the Hamburg customer left me sad and exhausted after months of work on that account.",
-        ];
-        for text in feelings {
-            accept_evidence_marked(&mut handle, m7, text);
-        }
-        let m7_tenant = handle.tenants[m7].tenant_id;
-        let served = serve_until(
-            &handle,
-            &live,
-            &live_config("c32-m7", 30.0, 4),
-            Duration::from_secs(300),
-            |admin| open_outbox(admin, &[m7_tenant]) == 0,
-        );
-        let row = handle
-            .admin
-            .query_one(
-                "SELECT count(*) FILTER (WHERE origin = 'DISTILL'), \
-                        count(*) FILTER (WHERE origin = 'DISTILL' AND confidence_bp > 5000), \
-                        count(DISTINCT memory_id) FILTER (WHERE origin = 'DISTILL') \
-                 FROM private.memory_affects WHERE tenant_id = $1",
-                &[&m7_tenant],
-            )
-            .expect("affect rows");
-        let (inferred, over_ceiling, memories): (i64, i64, i64) =
-            (row.get(0), row.get(1), row.get(2));
-        println!(
-            "M7 evidence=5 inferred_affect_rows={inferred} memories_with_inferred_affect={memories} over_ceiling={over_ceiling} report={}",
-            served.report.summary_line()
-        );
-        assert!(served.met, "M7: the affect Evidence did not settle");
-        assert!(
-            inferred > 0,
-            "M7: no inferred affect row from 5 emotional Evidence"
-        );
-        assert_eq!(over_ceiling, 0, "inferred confidence ≤ 5000");
-
-        // ---- M8: one tenant, two reasoning domains ----
-        let m8 = new_tenant(&mut handle, "m8 two domains");
-        let m8_tenant = handle.tenants[m8].tenant_id;
-        let second = handle.add_domain(m8, "private derived_dispatch_e2e live m8 domain 2");
-        let first = handle.tenants[m8].reasoning_domain_id;
-        for n in 0..3 {
-            accept_evidence_in(&mut handle, m8_tenant, second, &live_note("m8d2", n));
-            accept_evidence_in(&mut handle, m8_tenant, first, &live_note("m8d1", n));
-        }
-        let served = serve_until(
-            &handle,
-            &live,
-            &live_config("c32-m8", 30.0, 4),
-            Duration::from_secs(300),
-            |admin| open_outbox(admin, &[m8_tenant]) == 0,
-        );
-        let per_domain: Vec<(Uuid, String, i64)> = handle
-            .admin
-            .query(
-                "SELECT e.reasoning_domain_id, o.status, count(*) FROM ops.outbox o \
-                   JOIN private.evidence_objects e USING (evidence_id) \
-                 WHERE o.tenant_id = $1 GROUP BY 1, 2 ORDER BY 1, 2",
-                &[&m8_tenant],
-            )
-            .expect("per-domain outbox")
-            .into_iter()
-            .map(|r| (r.get(0), r.get(1), r.get(2)))
-            .collect();
-        let (done, failed) = outbox_done_failed(&mut handle.admin, &[m8_tenant]);
-        println!(
-            "M8 domains=2 evidence=6 done={done} failed={failed} per_domain={per_domain:?} report={}",
-            served.report.summary_line()
-        );
-        assert!(served.met, "M8: the two-domain tenant did not settle");
-        assert_eq!((done, failed), (6, 0), "all Evidence distilled, FAILED = 0");
-        handle.assert_i_slot();
+        assert_m7_m8(&mut handle, &live, new_tenant, 5);
     });
+}
+
+#[test]
+#[ignore = "lane(c) NVIDIA trial credential is provisioned only by .github/workflows/nvidia-live.yml (issue #857)"]
+fn distill_nvidia_m7_m8() {
+    let Some(key_material) = nvidia_live::selected_key() else {
+        eprintln!("SKIP distill_nvidia_m7_m8: NVIDIA was not selected");
+        return;
+    };
+    let d = nvidia_live::descriptor(live_minimax::descriptor());
+    let lane = Lane {
+        provider_id: d.provider_id.clone(),
+        model_id: d.model_id.clone(),
+        endpoint_ref: d.custom_endpoint.clone().expect("NVIDIA endpoint"),
+        egress_processor_id: EGRESS_PROCESSOR_ID,
+        region: "global".to_owned(),
+        capabilities: d.capabilities.clone(),
+        request_extras: serde_json::Value::Object(d.request_extras.clone()),
+    };
+    let provider = Arc::new(nvidia_live::provider(
+        lane.descriptor(),
+        live_minimax::EnvKeyDecryptor { key_material },
+        Duration::from_secs(LIVE_HTTP_SECS),
+    ));
+    run("distill_nvidia_m7_m8", |mut handle| {
+        // SAFETY: run holds SERIAL_GUARD.
+        unsafe {
+            std::env::set_var("HUMAUX_PRIVATE_WORKER_CANDIDATE_TTL_SECONDS", "604800");
+        }
+        let new_tenant = |handle: &mut Handle, label: &str| {
+            handle
+                .add_tenant_on(&format!("private derived_dispatch_e2e live {label}"), &lane)
+                .0
+        };
+        assert_m7_m8(&mut handle, &provider, new_tenant, 1);
+    });
+}
+
+fn assert_m7_m8<P: UserReasoningProvider + 'static>(
+    handle: &mut Handle,
+    live: &Arc<P>,
+    new_tenant: impl Fn(&mut Handle, &str) -> usize,
+    max_attempts: i32,
+) {
+    let config = |owner| DistillDispatchConfig {
+        max_attempts,
+        ..live_config(owner, 30.0, 4)
+    };
+    let m7 = new_tenant(handle, "m7 affect");
+    let feelings = [
+        "I am thrilled: the migration finished two days early and the whole team celebrated together.",
+        "Honestly I feel anxious about tomorrow's launch; the load tests kept failing all week.",
+        "I was furious when the vendor cancelled our contract without any warning yesterday.",
+        "I feel deeply grateful to Maria for staying late to fix the billing outage with me.",
+        "Losing the Hamburg customer left me sad and exhausted after months of work on that account.",
+    ];
+    for text in feelings {
+        accept_evidence_marked(handle, m7, text);
+    }
+    let m7_tenant = handle.tenants[m7].tenant_id;
+    let served = serve_until(
+        handle,
+        live,
+        &config("c32-m7"),
+        Duration::from_secs(300),
+        |admin| open_outbox(admin, &[m7_tenant]) == 0,
+    );
+    let row = handle
+        .admin
+        .query_one(
+            "SELECT count(*) FILTER (WHERE origin = 'DISTILL'), \
+                    count(*) FILTER (WHERE origin = 'DISTILL' AND confidence_bp > 5000), \
+                    count(DISTINCT memory_id) FILTER (WHERE origin = 'DISTILL') \
+             FROM private.memory_affects WHERE tenant_id = $1",
+            &[&m7_tenant],
+        )
+        .expect("affect rows");
+    let (inferred, over_ceiling, memories): (i64, i64, i64) = (row.get(0), row.get(1), row.get(2));
+    println!(
+        "M7 evidence=5 inferred_affect_rows={inferred} memories_with_inferred_affect={memories} over_ceiling={over_ceiling} report={}",
+        served.report.summary_line()
+    );
+    assert!(served.met, "M7: the affect Evidence did not settle");
+    assert!(
+        inferred > 0,
+        "M7: no inferred affect row from 5 emotional Evidence"
+    );
+    assert_eq!(over_ceiling, 0, "inferred confidence ≤ 5000");
+
+    let m8 = new_tenant(handle, "m8 two domains");
+    let m8_tenant = handle.tenants[m8].tenant_id;
+    let second = handle.add_domain(m8, "private derived_dispatch_e2e live m8 domain 2");
+    let first = handle.tenants[m8].reasoning_domain_id;
+    for n in 0..3 {
+        accept_evidence_in(handle, m8_tenant, second, &live_note("m8d2", n));
+        accept_evidence_in(handle, m8_tenant, first, &live_note("m8d1", n));
+    }
+    let served = serve_until(
+        handle,
+        live,
+        &config("c32-m8"),
+        Duration::from_secs(300),
+        |admin| open_outbox(admin, &[m8_tenant]) == 0,
+    );
+    let per_domain: Vec<(Uuid, String, i64)> = handle
+        .admin
+        .query(
+            "SELECT e.reasoning_domain_id, o.status, count(*) FROM ops.outbox o \
+               JOIN private.evidence_objects e USING (evidence_id) \
+             WHERE o.tenant_id = $1 GROUP BY 1, 2 ORDER BY 1, 2",
+            &[&m8_tenant],
+        )
+        .expect("per-domain outbox")
+        .into_iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2)))
+        .collect();
+    let (done, failed) = outbox_done_failed(&mut handle.admin, &[m8_tenant]);
+    println!(
+        "M8 domains=2 evidence=6 done={done} failed={failed} per_domain={per_domain:?} report={}",
+        served.report.summary_line()
+    );
+    assert!(served.met, "M8: the two-domain tenant did not settle");
+    assert_eq!((done, failed), (6, 0), "all Evidence distilled, FAILED = 0");
+    handle.assert_i_slot();
 }
 
 // ---------------------------------------------------------------------------

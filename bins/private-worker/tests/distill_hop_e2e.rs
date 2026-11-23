@@ -17,7 +17,7 @@
 //!   HUMAUX_PRIVATE_WORKER_CANDIDATE_TTL_SECONDS, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_PG_DSN, MINIMAX_API_KEY];
 //!   modules=[adapters::affect_repo, adapters::byok, adapters::byok::ssrf,
 //!   adapters::distill_reasoner, adapters::distill_repo, adapters::jobs,
-//!   adapters::membership_repo, adapters::model_call_ledger, adapters::postgres, adapters::projection_worker, adapters::provisioning,
+//!   adapters::membership_repo, adapters::model_call_ledger, adapters::postgres, adapters::private_projection_registry, adapters::projection_worker, adapters::provisioning,
 //!   adapters::qdrant, application::affect, application::distill_execution, domain::affect, domain::authority,
 //!   domain::egress, domain::error, domain::evidence, domain::identity, domain::ids, domain::ticket_family,
 //!   humaux-local-secret-scan, humaux-testkit, infra-cell::permit, infra-cell::resource, infra-cell::transport,
@@ -68,6 +68,7 @@ use humaux_adapters::membership_repo::AdminAction;
 use humaux_adapters::model_call_ledger;
 use humaux_adapters::postgres::RuntimeDbPool;
 use humaux_adapters::postgres::{MaintenanceDbPool, PrivateWorkerDbPool, RetrievalWorkerDbPool};
+use humaux_adapters::private_projection_registry::PrivateMemoryPointRegistration;
 use humaux_adapters::projection_worker::{CardEmbedder, ProjectionWorkerDeps, RunOnceOutcome};
 use humaux_adapters::provisioning::{self, RequeueTarget};
 use humaux_adapters::qdrant::{
@@ -75,6 +76,7 @@ use humaux_adapters::qdrant::{
 };
 use humaux_application::affect::{ObservedAffect, memories_matching};
 use humaux_domain::affect::{AffectFilter, EmotionLabel};
+use humaux_domain::authority::MemoryId;
 use humaux_domain::egress::ProcessorId;
 use humaux_domain::error::ErrorCode;
 use humaux_domain::evidence::payload_sha256;
@@ -105,6 +107,7 @@ mod live_minimax;
 #[allow(dead_code)]
 #[path = "support/live_provider.rs"]
 mod live_provider;
+use live_provider::nvidia as nvidia_live;
 
 use distill_lane::{
     FAKE_RETRY_WAIT, FakeProvider, contribution_config, dispatch_config, dsn_as_role, routes,
@@ -124,6 +127,7 @@ const EVIDENCE_TEXT: &str =
 const STREAM_DOMAIN: &str = "private_memory";
 const STREAM_PROJECTION_KIND: &str = "PRIVATE_MEMORY";
 const STREAM_PROJECTION_VERSION: &str = "v1";
+const EMBEDDING_VERSION: &str = "embed-v1";
 const DIMENSION: u32 = 4;
 
 struct Fixture {
@@ -169,8 +173,12 @@ impl Drop for Fixture {
 
 /// Seeds tenant + owner user + workspace + reasoning domain + the full R3 admission lane for
 /// `PRIVATE_DISTILL_TEXT` over the MiniMax descriptor (mirrors consolidation_hop_e2e::setup_db).
-#[allow(clippy::too_many_lines)]
 fn setup_db(test_name: &str) -> Option<Fixture> {
+    setup_db_for(test_name, &descriptor())
+}
+
+#[allow(clippy::too_many_lines)]
+fn setup_db_for(test_name: &str, descriptor: &ReasoningProviderDescriptor) -> Option<Fixture> {
     let serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     // ADR-0026: the distill producer reads the candidate TTL from env (§78.1, no literal). Every
     // distill test that reaches a rejection needs it; set it here for all of them.
@@ -274,7 +282,14 @@ fn setup_db(test_name: &str) -> Option<Fixture> {
         )
         .expect("workspace membership");
 
-    distill_lane::seed_admission_lane(&mut admin, tenant_id, user_id, reasoning_domain_id, NAME);
+    distill_lane::seed_admission_lane(
+        &mut admin,
+        tenant_id,
+        user_id,
+        reasoning_domain_id,
+        NAME,
+        descriptor,
+    );
     Some(Fixture {
         admin,
         fence,
@@ -727,13 +742,23 @@ fn qdrant_permit() -> CellAccessPermit {
     .expect("qdrant permit")
 }
 
+fn projection_family(f: &Fixture) -> StreamFamily {
+    StreamFamily::new(
+        TenantId(f.tenant_id),
+        "workspace",
+        f.workspace_id,
+        STREAM_DOMAIN,
+        STREAM_PROJECTION_KIND,
+    )
+}
+
 /// Runs one projection batch over the fixture's workspace stream. `None` (visible SKIP) when
 /// no gitleaks binary is staged — the scanner is `SealedRetrievalCard`'s sole constructor path.
 fn run_projection(
     rt: &tokio::runtime::Runtime,
     f: &Fixture,
     test_name: &str,
-) -> Option<(RunOnceOutcome, usize)> {
+) -> Option<(RunOnceOutcome, Vec<serde_json::Value>)> {
     let Some((gitleaks_bin, gitleaks_version, gitleaks_sha256)) = discover_gitleaks() else {
         skip_or_fail(
             test_name,
@@ -776,14 +801,8 @@ fn run_projection(
                 bytes_estimate: 0,
                 promotion_state: PromotionState::Stable,
             },
-            family: StreamFamily::new(
-                TenantId(f.tenant_id),
-                "workspace",
-                f.workspace_id,
-                STREAM_DOMAIN,
-                STREAM_PROJECTION_KIND,
-            ),
-            embedding_version: "embed-v1".to_owned(),
+            family: projection_family(f),
+            embedding_version: EMBEDDING_VERSION.to_owned(),
             projection_version: STREAM_PROJECTION_VERSION.to_owned(),
             dimension: DIMENSION,
             // Card 21 fix pass: the §7.4 identity `advance_prefix` attributes this hop's
@@ -794,8 +813,8 @@ fn run_projection(
             .await
             .expect("projection run_once")
     });
-    let upserts = transport.upserted.lock().expect("upserted").len();
-    Some((outcome, upserts))
+    let requests = std::mem::take(&mut *transport.upserted.lock().expect("upserted"));
+    Some((outcome, requests))
 }
 
 fn ticket_state(f: &mut Fixture, stream_seq: i64) -> (String, Option<String>) {
@@ -823,9 +842,20 @@ fn ticket_state(f: &mut Fixture, stream_seq: i64) -> (String, Option<String>) {
 // ----------------------------------------------------------------------------
 
 #[test]
-#[allow(clippy::too_many_lines)]
 fn d1_live_distill_writes_memories_and_projection_resolves_ticket() {
     let test_name = "d1_live_distill_writes_memories_and_projection_resolves_ticket";
+    if let Some(key) = nvidia_live::selected_key() {
+        let provider = nvidia_live::provider(
+            nvidia_live::descriptor(descriptor()),
+            EnvKeyDecryptor { key_material: key },
+            Duration::from_secs(D1_HTTP_SECS),
+        );
+        let Some(f) = setup_db_for(test_name, provider.descriptor()) else {
+            return;
+        };
+        assert_live_distill(test_name, f, 1, || provider);
+        return;
+    }
     let Some(key) = load_minimax_key() else {
         skip_or_fail(
             test_name,
@@ -834,32 +864,40 @@ fn d1_live_distill_writes_memories_and_projection_resolves_ticket() {
         );
         return;
     };
-    let Some(mut f) = setup_db(test_name) else {
+    let Some(f) = setup_db(test_name) else {
         return;
     };
+    assert_live_distill(test_name, f, 3, || {
+        live_provider(key, MINIMAX_MODEL, Duration::from_secs(D1_HTTP_SECS))
+    });
+}
+
+const D1_HTTP_SECS: u64 = 120;
+
+#[allow(clippy::too_many_lines)]
+fn assert_live_distill<P: UserReasoningProvider + 'static>(
+    test_name: &str,
+    mut f: Fixture,
+    live_passes: u32,
+    provider: impl FnOnce() -> P,
+) {
     let (evidence_id, _commit_seq, stream_seq) = seed_evidence(&mut f, EVIDENCE_TEXT);
     let rt = tokio::runtime::Runtime::new().expect("rt");
-    // ADR-0058 D-K: the dispatch window is sized from the provider's own transport timeout. The
-    // fake-provider `dispatch_config` (5 s) would cut a live call — or a live malformed re-ask —
-    // at `hard_deadline − lease` = 40 s and leave the job UNKNOWN instead of DONE.
-    const LIVE_HTTP_SECS: u64 = 120;
-    let provider = Arc::new(live_provider(
-        key,
-        MINIMAX_MODEL,
-        Duration::from_secs(LIVE_HTTP_SECS),
-    ));
-    let live_config = DistillDispatchConfig {
-        http_timeout_seconds: LIVE_HTTP_SECS as f64,
-        hard_deadline_seconds: 2.0 * (LIVE_HTTP_SECS as f64 + 30.0),
+    let provider = Arc::new(provider());
+    let mut live_config = DistillDispatchConfig {
+        http_timeout_seconds: D1_HTTP_SECS as f64,
+        hard_deadline_seconds: 2.0 * (D1_HTTP_SECS as f64 + 30.0),
         ..dispatch_config("d1-worker", 30.0)
     };
+    if live_passes == 1 {
+        live_config.max_attempts = 1;
+    }
     // ADR-0058 D-F: a live provider transient settles RETRY with a backoff instead of failing the
     // pass (main-line chain 2026-10-02: one RETRY_WAIT after 3.9 s made a single-pass assertion
     // red). The product path is exercised as it is: a deferred job is made due and claimed again,
     // within the job's own attempt budget; only the wall-clock backoff is skipped.
-    const LIVE_PASSES: u32 = 3;
     let mut report = None;
-    for pass in 1..=LIVE_PASSES {
+    for pass in 1..=live_passes {
         let r = rt
             .block_on(dispatch_pass(
                 &private_pool(&rt, &f),
@@ -881,12 +919,14 @@ fn d1_live_distill_writes_memories_and_projection_resolves_ticket() {
         if done {
             break;
         }
-        ready_now(&mut f, evidence_id);
+        if live_passes > 1 {
+            ready_now(&mut f, evidence_id);
+        }
     }
     let report = report.expect("at least one pass ran");
     assert_eq!(
         report.completed, 1,
-        "the live job must settle DONE within {LIVE_PASSES} passes: {report:?}"
+        "the live job must settle DONE within {live_passes} passes: {report:?}"
     );
 
     let o = observe(&mut f, evidence_id);
@@ -921,7 +961,7 @@ fn d1_live_distill_writes_memories_and_projection_resolves_ticket() {
             distill_prompt_contract(
                 humaux_domain::authority::AuthorityClass::PrivateKnowledge,
                 true,
-                humaux_adapters::distill_reasoner::distill_output_channel(&descriptor()),
+                humaux_adapters::distill_reasoner::distill_output_channel(provider.descriptor()),
             )
             .sha256
             .0
@@ -981,7 +1021,7 @@ fn d1_live_distill_writes_memories_and_projection_resolves_ticket() {
     );
     assert_fingerprint_recomputes(&mut f, evidence_id);
 
-    let Some((outcome, upserts)) = run_projection(&rt, &f, test_name) else {
+    let Some((outcome, requests)) = run_projection(&rt, &f, test_name) else {
         return;
     };
     assert_eq!(
@@ -989,7 +1029,7 @@ fn d1_live_distill_writes_memories_and_projection_resolves_ticket() {
         "ticket resolves to the distilled memory: {outcome:?}"
     );
     assert_eq!(outcome.failed, 0);
-    assert_eq!(upserts, 1);
+    assert_d1_upserts(&mut f, evidence_id, &requests);
     let (state, error_class) = ticket_state(&mut f, stream_seq);
     assert_eq!(state, "DONE");
     assert_eq!(error_class, None);
@@ -1178,6 +1218,69 @@ fn assert_fingerprint_recomputes(f: &mut Fixture, evidence_id: Uuid) {
     assert_eq!(STREAM_PROJECTION_VERSION, family.projection_version());
 }
 
+fn assert_d1_upserts(f: &mut Fixture, evidence_id: Uuid, requests: &[serde_json::Value]) {
+    let family = projection_family(f);
+    let expected: Vec<(Uuid, Uuid)> = f
+        .admin
+        .query(
+            "SELECT DISTINCT m.memory_id, m.updated_at, sha256(convert_to(m.content::text, 'UTF8')) \
+             FROM private.memory_evidence me JOIN private.memory_records m ON m.memory_id = me.memory_id \
+             WHERE me.evidence_id = $1 ORDER BY m.memory_id",
+            &[&evidence_id],
+        )
+        .expect("committed Evidence memory IDs")
+        .into_iter()
+        .map(|row| {
+            let memory_id = row.get(0);
+            let updated_at: std::time::SystemTime = row.get(1);
+            let point = PrivateMemoryPointRegistration::deterministic(
+                family.clone(),
+                STREAM_PROJECTION_VERSION.to_owned(),
+                EMBEDDING_VERSION.to_owned(),
+                MemoryId(memory_id),
+                updated_at.into(),
+                row.get(2),
+            );
+            (memory_id, point.point_id.as_uuid())
+        })
+        .collect();
+    let mut actual = Vec::new();
+    for request in requests {
+        for point in request["points"].as_array().expect("upsert points") {
+            let point_id: Uuid = serde_json::from_value(point["id"].clone()).expect("point ID");
+            let memory_id = serde_json::from_value(point["payload"]["memory_id"].clone())
+                .expect("payload memory ID");
+            actual.push((memory_id, point_id));
+        }
+    }
+    actual.sort_unstable();
+    assert_eq!(actual, expected, "D1 upsert (Memory ID, point ID) pairs");
+}
+
+#[test]
+fn d1_projection_indexes_every_memory_from_one_evidence() {
+    let name = "d1_projection_indexes_every_memory_from_one_evidence";
+    let Some(mut f) = setup_db(name) else {
+        return;
+    };
+    let (evidence_id, _, stream_seq) = seed_evidence(&mut f, EVIDENCE_TEXT);
+    let rt = tokio::runtime::Runtime::new().expect("rt");
+    let provider = FakeProvider::new(vec![
+        r#"{"memories":[{"content":"Expose a health endpoint.","memory_type":"Decision","class":"PrivateKnowledge","confidence":0.9},{"content":"Deploy only after passing the smoke test.","memory_type":"Decision","class":"PrivateKnowledge","confidence":0.9}]}"#,
+    ]);
+    let report = run_pass(&rt, &f, &provider, name);
+    assert_eq!((report.completed, provider.calls()), (1, 1));
+    let observed = observe(&mut f, evidence_id);
+    assert_eq!((observed.memories, observed.primary_links), (2, 2));
+
+    let Some((outcome, requests)) = run_projection(&rt, &f, name) else {
+        return;
+    };
+    assert_eq!((outcome.done, outcome.failed), (1, 0));
+    assert_d1_upserts(&mut f, evidence_id, &requests);
+    assert_eq!(ticket_state(&mut f, stream_seq), ("DONE".to_owned(), None));
+}
+
 // ----------------------------------------------------------------------------
 // D2 — over-ceiling candidate is rejected, never downgraded.
 // ----------------------------------------------------------------------------
@@ -1305,9 +1408,10 @@ fn d3_zero_memories_settles_outbox_and_ticket() {
         "a zero-output (SKIPPED_BY_POLICY) distill pass persists no candidate"
     );
 
-    let Some((outcome, upserts)) = run_projection(&rt, &f, test_name) else {
+    let Some((outcome, requests)) = run_projection(&rt, &f, test_name) else {
         return;
     };
+    let upserts = requests.len();
     assert_eq!(upserts, 0, "nothing to index");
     assert_eq!(outcome.skipped_by_policy, 1, "{outcome:?}");
     assert_eq!(outcome.failed, 0);
@@ -2872,9 +2976,10 @@ fn d11_a_requeued_dead_evidence_is_projected_by_a_successor_ticket() {
 
     let rerun = run_pass(&rt, &f, &provider, "d11-worker");
     assert_eq!((rerun.completed, rerun.memories), (1, 1), "{rerun:?}");
-    let Some((indexed, upserts)) = run_projection(&rt, &f, test_name) else {
+    let Some((indexed, requests)) = run_projection(&rt, &f, test_name) else {
         return;
     };
+    let upserts = requests.len();
     assert_eq!(
         upserts, 1,
         "the re-distilled memory reaches the index: {indexed:?}"

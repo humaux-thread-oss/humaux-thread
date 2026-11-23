@@ -13708,6 +13708,9 @@ executed by:
 - `retrieval-provider::adapters`
 - `retrieval-provider::tests::dashscope_live_smoke`
 
+### `HTTP(NVIDIA)`
+- `private-worker::tests::support::live_provider`
+
 ### `HTTP(gateway)`
 - `gateway::mcp_application`
 - `gateway::tests::continuity_get`
@@ -19098,6 +19101,7 @@ modules naming it:
 - `private-worker::tests::derived_dispatch_e2e`
 - `private-worker::tests::distill_hop_e2e`
 - `private-worker::tests::m29_attribution_e2e`
+- `private-worker::tests::support::distill_lane`
 - `private-worker::tests::support::live_minimax`
 - `private-worker::tests::support::live_provider`
 - `tests`
@@ -19132,6 +19136,7 @@ modules naming it:
 - `private-worker::tests::m29_attribution_e2e`
 - `private-worker::tests::same_uid_boot`
 - `private-worker::tests::start_manual_contribution_command_0131`
+- `private-worker::tests::support::live_provider`
 - `tests`
 
 ### humaux-private-worker → `uuid` (normal)
@@ -19163,6 +19168,7 @@ modules naming it:
 - `private-worker::tests::m29_attribution_e2e`
 - `private-worker::tests::support::distill_lane`
 - `private-worker::tests::support::live_minimax`
+- `private-worker::tests::support::live_provider`
 - `tests`
 
 ### humaux-private-worker → `postgres` (dev)
