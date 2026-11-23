@@ -1979,6 +1979,7 @@ written by:
 executed by:
 - (no process): `adapters::tests::facet_contract`
 - (no process): `adapters::tests::quota_and_rate`
+- (no process): `maintenance::tests::onboarding`
 - process(cargo-xtask): `adapters::quota_repo`
 - process(cargo-xtask): `xtask::e2e_onboard`
 - process(humaux-admin): `adapters::quota_repo`
