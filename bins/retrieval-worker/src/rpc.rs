@@ -2,7 +2,7 @@
 //!   serves.
 //! Depends-on: crates=[async-trait, axum, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-infra-cell, humaux-local-secret-scan,
 //!   humaux-retrieval, humaux-retrieval-provider, serde, sha2, tokio, tracing,
-//!   uuid]; services=[PostgreSQL(role_retrieval_worker)]; env=[HUMAUX_RETRIEVAL_WORKER_PG_POOL_MAX_CONNECTIONS]; modules=[adapters::postgres, application::query_embedding_execution, application::recall_read, contracts::retrieval_config, domain::error,
+//!   uuid]; services=[]; env=[]; modules=[adapters::postgres, application::health, application::query_embedding_execution, application::recall_read, contracts::retrieval_config, domain::error,
 //!   domain::identity, domain::ids, humaux-local-secret-scan, infra-cell::uds, retrieval-provider::contract, retrieval::request]
 //! Called-by: [retrieval-worker::main, tests]
 //! Invariants: [a malformed or unauthenticated RPC frame is rejected before it reaches the embedding provider call;
@@ -35,6 +35,7 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use humaux_adapters::postgres::RetrievalWorkerDbPool;
+use humaux_application::health::RetrievalWorkerReadinessProbe;
 use humaux_application::query_embedding_execution::{
     self, ClaimOutcome, ClaimedRegistration, StoredOutcome,
 };
@@ -111,9 +112,6 @@ impl
 pub struct RpcState {
     pub expected_gateway_uid: u32,
     pub calls: RetrievalWorkerDbPool,
-    /// ADR-0061 D-F: the readiness route opens one fresh `role_retrieval_worker` connection with
-    /// this DSN per check (the worker's `--readyz` contract), so a rotated password shows here as it
-    /// would at the next pool growth. A secret: `RpcState` has no `Debug` and never serializes it.
     pub pg_dsn: String,
     pub scanner: Arc<LocalSecretScanner>,
     pub embedder: Arc<dyn EmbeddingProvider>,
@@ -141,13 +139,26 @@ async fn require_gateway_uid(
     next.run(request).await
 }
 
+struct UnconfiguredReadiness;
+
+#[async_trait::async_trait]
+impl RetrievalWorkerReadinessProbe for UnconfiguredReadiness {
+    async fn probe(&self) -> Result<(), String> {
+        Err("readiness probe not configured".to_owned())
+    }
+}
+
 pub fn router(state: Arc<RpcState>) -> Router {
-    router_with_rerank(state, None)
+    router_with_rerank(state, None, Arc::new(UnconfiguredReadiness))
 }
 
 /// The router with `lane` behind `POST /v1/rerank` (ADR-0084 D-B). The peer-credential layer is the outermost one,
 /// so a wrong peer is refused before any body is read.
-pub fn router_with_rerank(state: Arc<RpcState>, lane: WorkerRerankLane) -> Router {
+pub fn router_with_rerank(
+    state: Arc<RpcState>,
+    lane: WorkerRerankLane,
+    readiness: Arc<dyn RetrievalWorkerReadinessProbe>,
+) -> Router {
     Router::new()
         .route(
             "/internal/v1/retrieval/query-embedding",
@@ -155,6 +166,7 @@ pub fn router_with_rerank(state: Arc<RpcState>, lane: WorkerRerankLane) -> Route
         )
         .route("/internal/v1/retrieval/readyz", get(readyz_handler))
         .merge(rerank_router::<Arc<RpcState>>(lane))
+        .layer(Extension(readiness))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             require_gateway_uid,
@@ -162,38 +174,15 @@ pub fn router_with_rerank(state: Arc<RpcState>, lane: WorkerRerankLane) -> Route
         .with_state(state)
 }
 
-/// ADR-0061 D-F: the gateway's `retrieval_rpc` readiness round trip. One fresh connection as
-/// `role_retrieval_worker` (current_user checked, §6.2.3 assertion E), then closed; never the
-/// embedding provider (a paid call per refresh). 503 names the missing object, never the DSN.
-async fn readyz_handler(State(state): State<Arc<RpcState>>) -> Response {
-    // dep: PostgreSQL(role_retrieval_worker) — readiness: one fresh connect per check, then dropped
-    let raw = std::env::var("HUMAUX_RETRIEVAL_WORKER_PG_POOL_MAX_CONNECTIONS");
-    let raw = match raw {
-        Ok(value) => Some(value),
-        Err(std::env::VarError::NotPresent) => None,
-        Err(_) => {
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                "invalid HUMAUX_RETRIEVAL_WORKER_PG_POOL_MAX_CONNECTIONS",
-            )
-                .into_response();
-        }
-    };
-    let settings = humaux_adapters::postgres::load_pool_settings(raw.as_deref());
-    let settings = match settings {
-        Ok(settings) => settings,
-        Err(error) => return (StatusCode::SERVICE_UNAVAILABLE, error).into_response(),
-    };
+async fn readyz_handler(
+    Extension(readiness): Extension<Arc<dyn RetrievalWorkerReadinessProbe>>,
+) -> Response {
     // §48.1: cancellation of the HTTP request cannot release the lease before session close.
     static PROBE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    let probe = serialized_probe(&PROBE, async move {
-        RetrievalWorkerDbPool::probe_fresh(&state.pg_dsn, &settings).await
-    })
-    .await
-    .map_err(|_| "missing object: PostgreSQL readiness task\n".to_owned())
-    .and_then(|result| {
-        result.map_err(|e| format!("missing object: PostgreSQL as role_retrieval_worker ({e})\n"))
-    });
+    let probe = serialized_probe(&PROBE, async move { readiness.probe().await })
+        .await
+        .map_err(|_| "missing object: PostgreSQL readiness task\n".to_owned())
+        .and_then(std::convert::identity);
     match probe {
         Ok(()) => (StatusCode::OK, "ready\n").into_response(),
         Err(e) => (StatusCode::SERVICE_UNAVAILABLE, e).into_response(),
