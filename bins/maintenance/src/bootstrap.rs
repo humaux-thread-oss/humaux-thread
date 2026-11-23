@@ -542,8 +542,53 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn drill_collection_probe_accepts_null_collection_list() {
-        assert_drill_collection_probe("200 OK", r#"{"result":{"collections":null}}"#, Ok(())).await;
+    async fn drill_collection_probe_rejects_missing_collection_list() {
+        assert_drill_collection_probe(
+            "200 OK",
+            r#"{"result":{}}"#,
+            Err("infra:drill qdrant: qdrant: GET /collections: expected result.collections array"),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn drill_collection_probe_rejects_null_collection_list() {
+        assert_drill_collection_probe(
+            "200 OK",
+            r#"{"result":{"collections":null}}"#,
+            Err("infra:drill qdrant: qdrant: GET /collections: expected result.collections array"),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn drill_collection_probe_rejects_non_array_collection_list() {
+        assert_drill_collection_probe(
+            "200 OK",
+            r#"{"result":{"collections":{}}}"#,
+            Err("infra:drill qdrant: qdrant: GET /collections: expected result.collections array"),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn drill_collection_probe_rejects_collection_without_name() {
+        assert_drill_collection_probe(
+            "200 OK",
+            r#"{"result":{"collections":[{}]}}"#,
+            Err("infra:drill qdrant: qdrant: GET /collections: expected string name at result.collections[0]"),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn drill_collection_probe_rejects_non_json() {
+        assert_drill_collection_probe(
+            "200 OK",
+            "!",
+            Err("infra:drill qdrant: qdrant: ResponseBodyInvalid(\"expected value at line 1 column 1\")"),
+        )
+        .await;
     }
 
     #[tokio::test]
