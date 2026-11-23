@@ -1,6 +1,6 @@
 //! `application::recall_read` — ordered candidates enter one authoritative snapshot (Baseline §23 / ADR-0130).
 //! Depends-on: crates=[async-trait, humaux-domain, humaux-projection, humaux-retrieval, serde, serde_json, sha2, time, tokio, uuid]; services=[]; env=[]; modules=[application::retrieval_embedding_port, application::retrieve, domain::affect_read, domain::authority, domain::context::budget_views, domain::error, domain::identity, domain::ids, domain::note, domain::subject, projection::dense, projection::note_chunks, projection::serving, projection::sparse, projection::stream, retrieval::compiler, retrieval::completeness, retrieval::envelope, retrieval::handoff, retrieval::planner, retrieval::request, retrieval::rerank, retrieval::signals]
-//! Called-by: [adapters::context_repo, adapters::exact_census, adapters::grep_repo, adapters::memory_repo, adapters::read_materialize, adapters::retrieve, adapters::serving_repo, gateway::bootstrap, gateway::cached_embedding, gateway::context, gateway::mcp_application, gateway::memory, gateway::recall, retrieval-worker::rerank, retrieval-worker::rpc, tests]
+//! Called-by: [adapters::attribution_repo, adapters::context_repo, adapters::exact_census, adapters::grep_repo, adapters::memory_repo, adapters::read_materialize, adapters::retrieve, adapters::serving_repo, gateway::bootstrap, gateway::cached_embedding, gateway::context, gateway::mcp_application, gateway::memory, gateway::recall, retrieval-worker::rerank, retrieval-worker::rpc, tests]
 //! Invariants: [the read port owns the complete same-snapshot hydration; candidates confer no authority]
 //! Spec: Baseline §15.5; §22; §23; ADR-0130 D7.2
 
@@ -381,6 +381,20 @@ pub enum GatedTexts {
     Read,
 }
 
+#[derive(Debug, Clone, Copy, Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecallProjectContext {
+    pub project_id: Option<Uuid>,
+    pub task_id: Option<Uuid>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct GatedProjectAttribution {
+    pub current_project: Option<Uuid>,
+    pub memory_projects: BTreeMap<Uuid, Vec<(Uuid, String)>>,
+    pub evidence_projects: BTreeMap<Uuid, Vec<(Uuid, String)>>,
+}
+
 /// One private semantic result whose bodies, ledger closure, and conservative grounding report
 /// were all produced under the same PostgreSQL repeatable-read snapshot.
 #[derive(Debug, Clone)]
@@ -395,6 +409,7 @@ pub struct MaterializedPrivateReadServing {
     /// read in this same snapshot after the gate when the caller asked for [`GatedTexts::Read`]; empty otherwise. A
     /// Memory the gate dropped has no entry, by construction: there is no other way to obtain a text from this module.
     pub gated_texts: BTreeMap<Uuid, MemoryText>,
+    pub project_attribution: Option<GatedProjectAttribution>,
     pub ledger: LedgerClosure,
     /// §23.3④ `stream_ledger` pipeline readings for the same six-column `StreamKey` the ledger
     /// closed on, taken in the same snapshot (ADR-0041 D-H). Not an `Option`: no census travels
@@ -446,6 +461,7 @@ pub struct RecallHydrationRequest<'a> {
     pub affect: Option<&'a AffectReadFilter>,
     /// Canonical text read policy inside the same snapshot.
     pub texts: GatedTexts,
+    pub project_context: Option<RecallProjectContext>,
 }
 
 /// Read purpose: hydrate recall candidates, overlay, texts, ledger and grounding in one snapshot.
@@ -1804,6 +1820,7 @@ pub struct SearchRecallInput {
     pub limit: Option<u32>,
     pub subject_ids: Vec<SubjectId>,
     pub affect: Option<AffectReadFilter>,
+    pub project_context: Option<RecallProjectContext>,
 }
 
 /// Per-request configuration & dependencies for [`search_recall`].
@@ -1877,45 +1894,93 @@ pub fn render_recall_items(
     items: Vec<MaterializedItem>,
     freshness: &HashMap<Uuid, ItemFreshness>,
 ) -> Result<Vec<Value>, ErrorCode> {
+    render_recall_items_with_projects(items, freshness, None)
+}
+
+fn render_recall_items_with_projects(
+    items: Vec<MaterializedItem>,
+    freshness: &HashMap<Uuid, ItemFreshness>,
+    attribution: Option<&GatedProjectAttribution>,
+) -> Result<Vec<Value>, ErrorCode> {
     items
         .into_iter()
-        .map(|item| match item {
-            MaterializedItem::Memory { memory_id, content } => Ok(json!({
-                "kind": "memory",
-                "memory_id": memory_id.to_string(),
-                "content": content,
-                "freshness": freshness.get(&memory_id).ok_or(ErrorCode::Internal)?,
-            })),
-            MaterializedItem::TemporaryEvidence {
-                evidence_id,
-                stream_seq,
-                processing_state,
-                payload,
-                linked_memory_ids,
-            } => Ok(json!({
-                "kind": "temporary_evidence",
-                "freshness": freshness.get(&evidence_id).ok_or(ErrorCode::Internal)?,
-                "evidence_id": evidence_id.to_string(),
-                "stream_seq": stream_seq,
-                "processing_state": processing_state.as_db_str(),
-                "payload": payload,
-                "linked_memory_ids": linked_memory_ids.iter().map(Uuid::to_string).collect::<Vec<_>>(),
-            })),
-            MaterializedItem::ArtifactUnavailable {
-                evidence_id,
-                stream_seq,
-                processing_state,
-                linked_memory_ids,
-            } => Ok(json!({
-                "kind": "artifact_unavailable",
-                "freshness": freshness.get(&evidence_id).ok_or(ErrorCode::Internal)?,
-                "evidence_id": evidence_id.to_string(),
-                "stream_seq": stream_seq,
-                "processing_state": processing_state.as_db_str(),
-                "linked_memory_ids": linked_memory_ids.iter().map(Uuid::to_string).collect::<Vec<_>>(),
-            })),
+        .map(|item| {
+            let projects =
+                attribution.map(|attribution| render_project_attribution(&item, attribution));
+            let mut rendered = render_recall_item(item, freshness)?;
+            if let Some(projects) = projects {
+                rendered["project_attribution"] = projects;
+            }
+            Ok(rendered)
         })
         .collect()
+}
+
+fn render_recall_item(
+    item: MaterializedItem,
+    freshness: &HashMap<Uuid, ItemFreshness>,
+) -> Result<Value, ErrorCode> {
+    Ok(match item {
+        MaterializedItem::Memory { memory_id, content } => json!({
+            "kind": "memory",
+            "memory_id": memory_id.to_string(),
+            "content": content,
+            "freshness": freshness.get(&memory_id).ok_or(ErrorCode::Internal)?,
+        }),
+        MaterializedItem::TemporaryEvidence {
+            evidence_id,
+            stream_seq,
+            processing_state,
+            payload,
+            linked_memory_ids,
+        } => json!({
+            "kind": "temporary_evidence",
+            "freshness": freshness.get(&evidence_id).ok_or(ErrorCode::Internal)?,
+            "evidence_id": evidence_id.to_string(),
+            "stream_seq": stream_seq,
+            "processing_state": processing_state.as_db_str(),
+            "payload": payload,
+            "linked_memory_ids": linked_memory_ids.iter().map(Uuid::to_string).collect::<Vec<_>>(),
+        }),
+        MaterializedItem::ArtifactUnavailable {
+            evidence_id,
+            stream_seq,
+            processing_state,
+            linked_memory_ids,
+        } => json!({
+            "kind": "artifact_unavailable",
+            "freshness": freshness.get(&evidence_id).ok_or(ErrorCode::Internal)?,
+            "evidence_id": evidence_id.to_string(),
+            "stream_seq": stream_seq,
+            "processing_state": processing_state.as_db_str(),
+            "linked_memory_ids": linked_memory_ids.iter().map(Uuid::to_string).collect::<Vec<_>>(),
+        }),
+    })
+}
+
+fn render_project_attribution(
+    item: &MaterializedItem,
+    attribution: &GatedProjectAttribution,
+) -> Value {
+    let projects = match item {
+        MaterializedItem::Memory { memory_id, .. } => attribution.memory_projects.get(memory_id),
+        MaterializedItem::TemporaryEvidence { evidence_id, .. }
+        | MaterializedItem::ArtifactUnavailable { evidence_id, .. } => {
+            attribution.evidence_projects.get(evidence_id)
+        }
+    };
+    let projects: Vec<_> = projects.into_iter().flatten().map(|(id, title)| {
+        match attribution.current_project {
+            Some(current) if current == *id => json!({"project_id": id, "title": title, "relation": "same"}),
+            Some(_) => json!({"project_id": id, "title": title, "relation": "other", "label": "其他项目·未核验"}),
+            None => json!({"project_id": id, "title": title}),
+        }
+    }).collect();
+    if projects.is_empty() {
+        json!({"projects":[],"label":"未归属"})
+    } else {
+        json!({"projects":projects})
+    }
 }
 
 /// ADR-0055 D-E: the fixed, exhaustive partition of [`answer_recall`] reported as `provenance.stage_ms`.
@@ -2152,6 +2217,7 @@ where
                 subject_ids: &input.subject_ids,
                 affect: input.affect.as_ref(),
                 texts: GatedTexts::Skip,
+                project_context: input.project_context,
             },
         )
         .await
@@ -2163,7 +2229,11 @@ where
         let freshness = materialized.bodies.freshness_summary();
         let grounding =
             GroundingBlock::tally(std::iter::repeat_n(None, materialized.bodies.items.len()));
-        let items = render_recall_items(materialized.bodies.items, &materialized.bodies.freshness)?;
+        let items = render_recall_items_with_projects(
+            materialized.bodies.items,
+            &materialized.bodies.freshness,
+            materialized.project_attribution.as_ref(),
+        )?;
         let returned = u32::try_from(items.len()).map_err(|_| ErrorCode::Internal)?;
         let (evidence, knowledge) = materialized.pipeline.blocks();
         let pending = no_serving_projection_envelope(
@@ -2431,6 +2501,7 @@ where
             candidates: &candidates,
             subject_ids: &input.subject_ids,
             affect: input.affect.as_ref(),
+            project_context: input.project_context,
             texts: if rerank_selected {
                 GatedTexts::Read
             } else {
@@ -2802,7 +2873,11 @@ where
     F: FnOnce(Value) -> Result<T, ErrorCode>,
 {
     let freshness = materialized.bodies.freshness_summary();
-    let items = render_recall_items(materialized.bodies.items, &materialized.bodies.freshness)?;
+    let items = render_recall_items_with_projects(
+        materialized.bodies.items,
+        &materialized.bodies.freshness,
+        materialized.project_attribution.as_ref(),
+    )?;
     let returned = u32::try_from(items.len()).map_err(|_| ErrorCode::Internal)?;
     let candidate_count = u32::try_from(candidate_count).map_err(|_| ErrorCode::Internal)?;
     let projection = build_projection_block(&materialized.ledger, visible, projection_lag);

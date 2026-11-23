@@ -13,10 +13,10 @@ use async_trait::async_trait;
 use humaux_application::affect::{AffectStore, affects_for_memories, observed, rerank_by_mood};
 use humaux_application::recall_read::{
     BoxFuture, ContextProjectionReadPort, DenseLegFailure, LateMemoryRerankPort, MaterializedItem,
-    RecallAsyncSupport, RecallDiagnostic, RecallQueryLogJob, RecallQueryLogPort, RecallReadState,
-    RecallRoutePort, RerankAnswer, RerankLane, SearchRecallConfig, SearchRecallInput,
-    SearchRecallPorts, SparseLegFailure, UnservedLedger, VisibleIndexRead, search_recall,
-    visible_index_count,
+    RecallAsyncSupport, RecallDiagnostic, RecallProjectContext, RecallQueryLogJob,
+    RecallQueryLogPort, RecallReadState, RecallRoutePort, RerankAnswer, RerankLane,
+    SearchRecallConfig, SearchRecallInput, SearchRecallPorts, SparseLegFailure, UnservedLedger,
+    VisibleIndexRead, search_recall, visible_index_count,
 };
 use humaux_application::retrieval_embedding_port::RetrievalEmbeddingPort;
 use humaux_domain::{
@@ -434,6 +434,30 @@ pub async fn search(
     bootstrap: ContextBootstrap,
     input: RecallSearchRequest,
 ) -> Result<PendingEnvelope<ToolOutput>, ErrorCode> {
+    search_with_project_context(
+        reads,
+        runtime,
+        catalog,
+        authorization,
+        request_id,
+        bootstrap,
+        input,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn search_with_project_context(
+    reads: ContextRecallReadWiring,
+    runtime: Arc<SemanticRecallRuntime>,
+    catalog: Arc<CanonicalCatalog>,
+    authorization: AuthorizationScope,
+    request_id: Uuid,
+    bootstrap: ContextBootstrap,
+    input: RecallSearchRequest,
+    project_context: Option<RecallProjectContext>,
+) -> Result<PendingEnvelope<ToolOutput>, ErrorCode> {
     if input.mode.as_deref().is_some_and(|mode| mode != "semantic")
         || input.completeness_request.as_deref() == Some("required")
     {
@@ -478,6 +502,7 @@ pub async fn search(
         limit: input.limit,
         subject_ids: input.subject_ids,
         affect: input.affect.as_ref().map(AffectFilter::read_view),
+        project_context,
     };
     search_recall(
         SearchRecallPorts {
