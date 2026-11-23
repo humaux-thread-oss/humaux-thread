@@ -50,7 +50,7 @@ use humaux_application::recall_read::{
     PlacementLookupError, PreparedCandidateQuery, PreparedDenseQuery, PreparedQueryDigest,
     RecallCandidate, RecallCandidateIndexPort, RecallCandidateSearchRequest, RecallIndexPermit,
     RecallPlacement, RecallPoint, RecallQueryLogCounts, RecallQueryLogPort, RecallReadState,
-    RecallRoutePort, RecallServingFrontier, UnservedLedger,
+    RecallRoutePort, RecallServingFrontier, RecallSparseCoverage, UnservedLedger,
 };
 pub use humaux_application::signed_token::TokenKeys;
 use humaux_application::signed_token::{FIELD_SEP, TokenLabel, labelled_hmac};
@@ -993,11 +993,17 @@ pub async fn materialize_private_read_serving_about(
         None,
         embedding_version,
         semantic,
+        None,
         subject_ids,
         affect,
         read_texts,
     )
     .await
+}
+
+struct SparseCoverageBinding {
+    placement: RecallPlacement,
+    identity: serving_repo::SparseCoverageIdentity,
 }
 
 #[allow(clippy::too_many_arguments)] // The final snapshot's route, candidates and read axes.
@@ -1010,6 +1016,7 @@ async fn materialize_recall_snapshot(
     frontier: Option<RecallServingFrontier>,
     embedding_version: &str,
     semantic: &[DenseCandidate],
+    sparse_coverage: Option<&RecallSparseCoverage>,
     subject_ids: &[SubjectId],
     affect: Option<AffectRead<'_>>,
     read_texts: Option<MemoryTextReadPort>,
@@ -1028,6 +1035,7 @@ async fn materialize_recall_snapshot(
         frontier,
         embedding_version,
         semantic,
+        sparse_coverage,
         subject_ids,
         affect,
     )
@@ -1102,6 +1110,7 @@ async fn materialize_private_read_serving_in_txn(
     frontier: Option<RecallServingFrontier>,
     embedding_version: &str,
     semantic: &[DenseCandidate],
+    sparse_coverage: Option<&RecallSparseCoverage>,
     subject_ids: &[SubjectId],
     affect: Option<AffectRead<'_>>,
 ) -> Result<(MaterializedBodies, PointSlots, StreamKey), RetrieveError> {
@@ -1129,6 +1138,28 @@ async fn materialize_private_read_serving_in_txn(
             Vec::new(),
         ),
     };
+    if let Some(coverage) = sparse_coverage {
+        let binding = coverage
+            .downcast_ref::<SparseCoverageBinding>()
+            .ok_or(RetrieveError::ServingProjectionChanged)?;
+        let placement = binding
+            .placement
+            .downcast_ref::<TenantPlacementRow>()
+            .ok_or(RetrieveError::ServingProjectionChanged)?;
+        let current = serving_repo::sparse_coverage_identity_in_txn(
+            txn,
+            authorization,
+            &overlay_key,
+            &placement.collection_name,
+            placement.shard_key.as_deref(),
+            embedding_version,
+        )
+        .await
+        .map_err(|_| RetrieveError::ServingProjectionChanged)?;
+        if current.as_ref() != Some(&binding.identity) {
+            return Err(RetrieveError::ServingProjectionChanged);
+        }
+    }
     let point_ids = semantic
         .iter()
         .map(|candidate| match candidate.point_id {
@@ -2301,6 +2332,7 @@ impl humaux_application::recall_read::RecallHydrationReadPort for PostgresRecall
             request.frontier,
             request.embedding_version,
             &candidates,
+            request.sparse_coverage,
             request.subject_ids,
             request.affect.map(|filter| (filter, self.read_affect)),
             matches!(request.texts, GatedTexts::Read).then_some(self.read_texts),
@@ -2408,6 +2440,56 @@ impl RecallRoutePort for PostgresRecallRouteStore<'_> {
             serving: state.serving,
             unserved: state.unserved,
         })
+    }
+
+    async fn sparse_coverage(
+        &self,
+        authorization: &AuthorizationScope,
+        key: &StreamKey,
+        placement: &RecallPlacement,
+        embedding_version: &str,
+    ) -> Result<Option<RecallSparseCoverage>, ErrorCode> {
+        async fn read(
+            pool: &RuntimeDbPool,
+            authorization: &AuthorizationScope,
+            key: &StreamKey,
+            placement: &TenantPlacementRow,
+            embedding_version: &str,
+        ) -> Result<Option<serving_repo::SparseCoverageIdentity>, RetrieveError> {
+            // dep: PostgreSQL(role_gateway) — authorize the initial U6 admission in one snapshot.
+            let mut txn = pool.pool().begin().await?;
+            sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+                .execute(&mut *txn)
+                .await?;
+            set_authorization_local(&mut txn, authorization).await?;
+            let identity = serving_repo::sparse_coverage_identity_in_txn(
+                &mut txn,
+                authorization,
+                key,
+                &placement.collection_name,
+                placement.shard_key.as_deref(),
+                embedding_version,
+            )
+            .await
+            .map_err(|_| RetrieveError::ServingProjectionChanged)?;
+            txn.commit().await?;
+            Ok(identity)
+        }
+
+        let row = placement
+            .downcast_ref::<TenantPlacementRow>()
+            .ok_or(ErrorCode::DependencyUnavailable)?;
+        read(self.pool, authorization, key, row, embedding_version)
+            .await
+            .map(|identity| {
+                identity.map(|identity| {
+                    RecallSparseCoverage::new(SparseCoverageBinding {
+                        placement: placement.clone(),
+                        identity,
+                    })
+                })
+            })
+            .map_err(|_| ErrorCode::DependencyUnavailable)
     }
 
     async fn observe_candidate_frontier(

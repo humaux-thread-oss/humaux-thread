@@ -659,19 +659,12 @@ async fn g8p_overlapping_failures_answer_their_own_registered_call_ids() {
     let (first, second) = (Uuid::now_v7(), Uuid::now_v7());
 
     let follow = async {
-        worker.entered.notified().await;
+        tokio::time::timeout(Duration::from_secs(5), worker.entered.notified()).await?;
         let mut follower = pin!(embed_for_request(&port, &actor, workspace, query, second));
-        poll_fn(|cx| {
-            assert!(
-                follower.as_mut().poll(cx).is_pending(),
-                "follower overlaps the held leader"
-            );
-            Poll::Ready(())
-        })
-        .await;
-        assert_eq!(worker.wire_ids.lock().expect("wire trace").len(), 1);
+        let pending = poll_fn(|cx| Poll::Ready(follower.as_mut().poll(cx).is_pending())).await;
+        let observed_calls = worker.wire_ids.lock().expect("wire trace").len();
         worker.release.notify_one();
-        follower.await
+        Ok::<_, tokio::time::error::Elapsed>((pending, observed_calls, follower.await))
     };
     let (leader_result, follower_result) = tokio::join!(
         embed_for_request(&port, &actor, workspace, query, first),
@@ -679,6 +672,11 @@ async fn g8p_overlapping_failures_answer_their_own_registered_call_ids() {
     );
     server.abort();
     std::fs::remove_file(path).expect("remove overlap socket");
+    let (pending, observed_calls, follower_result) = follower_result.unwrap_or_else(|_| {
+        panic!("leader did not reach the overlap worker within 5s: {leader_result:?}")
+    });
+    assert!(pending, "follower overlaps the held leader");
+    assert_eq!(observed_calls, 1);
     let expected = |failure| Ok(RetrievalEmbeddingOutcome::ProviderUnavailable { failure });
     assert_eq!(leader_result, expected(TrustedProviderFailure::Transient));
     assert_eq!(
