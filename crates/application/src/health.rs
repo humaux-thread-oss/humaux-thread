@@ -1,15 +1,22 @@
 //! `application::health` — read-only operations health sampling boundary (ADR-0130 D2/D5).
-//! Depends-on: crates=[async-trait, humaux-domain, time]; services=[]; env=[]; modules=[domain::ticket_family]
-//! Called-by: [adapters::health, adapters::postgres, admin::probe, gateway::status, maintenance::health_serve, tests]
+//! Depends-on: crates=[async-trait, humaux-domain, time]; services=[]; env=[]; modules=[domain::error, domain::ticket_family]
+//! Called-by: [adapters::health, adapters::postgres, admin::probe, gateway::retrieval_embedding_client, gateway::status, maintenance::health_serve, tests]
 //! Invariants: [one aggregate read; database watermark preserved; no job claim, lease or restore writes]
 //! Spec: §41.2; §78.2; ADR-0061 D-D; ADR-0130 D2/D5
 
-use humaux_domain::ticket_family::TicketFamily;
+use std::time::Duration;
+
+use humaux_domain::{error::ErrorCode, ticket_family::TicketFamily};
 use time::OffsetDateTime;
 
 #[async_trait::async_trait]
 pub trait GatewayPostgresProbe: Send + Sync {
     async fn probe(&self) -> Result<(), String>;
+}
+
+#[async_trait::async_trait]
+pub trait GatewayRetrievalRpcProbe: Send + Sync {
+    async fn probe(&self, deadline: Duration) -> Result<(), (String, ErrorCode)>;
 }
 
 /// Finalized reservation outcomes in the operational sampling contract (§78.2).

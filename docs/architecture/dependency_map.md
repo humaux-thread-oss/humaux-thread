@@ -2700,7 +2700,6 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - env `HUMAUX_GATEWAY_READINESS_REFRESH_SECONDS`
 - env `HUMAUX_GATEWAY_RETRIEVAL_RPC_SOCKET_PATH`
 - service `Qdrant(*)`
-- service `UDS(retrieval-worker)`
 
 #### `humaux-adapters`
 
@@ -14405,7 +14404,6 @@ executed by:
 - `consolidation-worker::inference_client`
 - `consolidation-worker::tests::consolidation_hop_e2e`
 - `gateway::retrieval_embedding_client`
-- `gateway::status`
 - `gateway::tests::mcp_gateway`
 - `gateway::tests::query_embedding_rpc`
 - `gateway::tests::recall_embedding_cache`
