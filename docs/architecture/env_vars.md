@@ -5775,7 +5775,6 @@ processes:
 
 modules:
 - `retrieval-worker::main`
-- `retrieval-worker::rpc`
 
 ### `HUMAUX_RETRIEVAL_WORKER_POLL_INTERVAL_SECS`
 - witness: literal
