@@ -1639,37 +1639,38 @@ pub fn drill_projection_deps(parts: ClosedDeps) -> (SharedProjectionDeps, Arc<No
     (deps, refusing)
 }
 
-/// ADR-0064 D-N(g): the collection names the Qdrant behind `face` holds. The drill writes only into a Qdrant that
-/// answers none (`drill_qdrant_not_fresh` otherwise): a live Qdrant always has collections.
-pub async fn collection_names(face: &QdrantFace) -> Result<Vec<String>> {
-    let (transport, permit) = face.wire()?;
-    // dep: Qdrant(*) — GET /collections on the drill's own Qdrant
-    let response = transport
-        .execute(
-            &permit,
-            IntraCellRequest {
-                method: IntraCellMethod::Get,
-                path: "/collections".to_owned(),
-                json_body: None,
-                headers: Vec::new(),
-            },
-        )
-        .await
-        .map_err(|e| ProvisioningError::Qdrant(format!("{e:?}")))?;
-    if response.status != 200 {
-        return Err(ProvisioningError::Qdrant(format!(
-            "GET /collections: status {}",
-            response.status
-        )));
+impl QdrantFace {
+    /// ADR-0064 D-N(g) probes freshness before the closed projection touches Qdrant.
+    pub async fn drill_collection_names(&self) -> Result<Vec<String>> {
+        let (transport, permit) = self.wire()?;
+        // dep: Qdrant(*) — GET /collections on the drill's own Qdrant
+        let response = transport
+            .execute(
+                &permit,
+                IntraCellRequest {
+                    method: IntraCellMethod::Get,
+                    path: "/collections".to_owned(),
+                    json_body: None,
+                    headers: Vec::new(),
+                },
+            )
+            .await
+            .map_err(|e| ProvisioningError::Qdrant(format!("{e:?}")))?;
+        if response.status != 200 {
+            return Err(ProvisioningError::Qdrant(format!(
+                "GET /collections: status {}",
+                response.status
+            )));
+        }
+        Ok(response
+            .json_body
+            .as_ref()
+            .and_then(|b| b["result"]["collections"].as_array().cloned())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|c| c["name"].as_str().map(str::to_owned))
+            .collect())
     }
-    Ok(response
-        .json_body
-        .as_ref()
-        .and_then(|b| b["result"]["collections"].as_array().cloned())
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|c| c["name"].as_str().map(str::to_owned))
-        .collect())
 }
 
 /// The pinned gitleaks binary the projector's scanner checks (the retrieval worker's three keys, read by the caller

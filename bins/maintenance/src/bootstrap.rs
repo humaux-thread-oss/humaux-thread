@@ -1,5 +1,5 @@
 //! `maintenance::bootstrap` — Wires maintenance operator adapters from process configuration (ADR-0130 D2).
-//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-projection, serde_json, tokio, uuid]; services=[]; env=[HUMAUX_MAINTENANCE_EMBEDDING_DIMENSION, HUMAUX_MAINTENANCE_PRIVATE_MEMORY_COLLECTION, HUMAUX_MAINTENANCE_QDRANT_CIDR,
+//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-projection, serde_json, tokio, uuid]; services=[HTTP(loopback)]; env=[HUMAUX_MAINTENANCE_EMBEDDING_DIMENSION, HUMAUX_MAINTENANCE_PRIVATE_MEMORY_COLLECTION, HUMAUX_MAINTENANCE_QDRANT_CIDR,
 //!   HUMAUX_MAINTENANCE_QDRANT_HOST, HUMAUX_MAINTENANCE_QDRANT_PORT]; modules=[adapters::affect_repo, adapters::maintenance_repo, adapters::postgres, adapters::projection_worker, adapters::provisioning, adapters::reasoning_route_onboarding, adapters::rebuild, adapters::retrieval_provisioning,
 //!   application::knowledge_backup, application::knowledge_backup::drill_projection, application::membership_admin, application::operator_provisioning, application::partition_retention, application::reasoning_route_admin, application::scheduler,
 //!   domain::egress, maintenance::main, projection::stream]
@@ -21,14 +21,14 @@ use humaux_adapters::rebuild::{
 };
 use humaux_adapters::retrieval_provisioning::{self, QdrantFace, WorkspaceActivationAdapter};
 use humaux_application::knowledge_backup::drill_projection::{
-    DrillProjectionPort, DrillWorkerFingerprint,
+    DrillCollectionProbe, DrillProjectionPort, DrillWorkerFingerprint,
 };
 use humaux_application::knowledge_backup::{
     DrillEvidencePort, DrillGatewayProbe, DrillTenantCatalog, DrillVectorProbe,
 };
 use humaux_application::membership_admin::AdminAction;
 use humaux_application::operator_provisioning::{
-    CollectionProvisioningPort, WorkspaceActivationPort,
+    CollectionProvisioningPort, ProvisioningError as OperatorError, WorkspaceActivationPort,
 };
 use humaux_application::partition_retention::{PartitionRetentionPort, RetentionAdmin};
 use humaux_application::scheduler::{MaintenanceServePort, RedriveAudit};
@@ -55,9 +55,9 @@ pub(super) fn partition_retention(
 
 pub(super) fn retention_failure(error: MaintenanceError) -> crate::Failure {
     match error {
-        MaintenanceError::Refused(reason) => ProvisioningError::Refused(reason).into(),
-        MaintenanceError::InvalidInput(reason) => ProvisioningError::InvalidInput(reason).into(),
-        MaintenanceError::Db(error) => ProvisioningError::Db(error).into(),
+        MaintenanceError::Refused(reason) => OperatorError::Refused(reason).into(),
+        MaintenanceError::InvalidInput(reason) => OperatorError::InvalidInput(reason).into(),
+        MaintenanceError::Db(error) => OperatorError::Infrastructure(format!("db: {error}")).into(),
         MaintenanceError::Dependency(error) => crate::Failure::Infra(error),
     }
 }
@@ -210,7 +210,6 @@ pub(super) fn pass_config(id: Uuid) -> Option<PassConfig> {
     })
 }
 
-/// Restored worker label and its loopback-only Qdrant client.
 pub(super) struct DrillTarget {
     worker: WorkerLabel,
     face: QdrantFace,
@@ -219,18 +218,22 @@ pub(super) struct DrillTarget {
 pub(super) fn drill_target(
     worker: WorkerLabel,
     port: u16,
-) -> std::result::Result<DrillTarget, ProvisioningError> {
+) -> std::result::Result<DrillTarget, OperatorError> {
     Ok(DrillTarget {
         worker,
         face: QdrantFace::new("127.0.0.1", port, "127.0.0.1/32")?,
     })
 }
 
-impl DrillTarget {
-    pub(super) async fn collections(&self) -> std::result::Result<Vec<String>, ProvisioningError> {
-        rebuild::collection_names(&self.face).await
-    }
+impl DrillCollectionProbe for DrillTarget {
+    type Error = OperatorError;
 
+    async fn collection_names(&self) -> std::result::Result<Vec<String>, Self::Error> {
+        self.face.drill_collection_names().await.map_err(Into::into)
+    }
+}
+
+impl DrillTarget {
     pub(super) fn closed_pass(
         &self,
         restored: &mut RestoredDrill,
@@ -261,7 +264,7 @@ impl DrillTarget {
         restored: &'a RestoredDrill,
         pass: (SharedProjectionDeps, Arc<NoProviderEmbedder>),
         cfg: PassConfig,
-    ) -> impl DrillProjectionPort<Error = ProvisioningError> + 'a {
+    ) -> impl DrillProjectionPort + 'a {
         Projection {
             deps: RebuildDeps {
                 read_affects: pass.0.read_affects,
@@ -296,7 +299,7 @@ impl DrillSource {
         &self.0
     }
 
-    pub(super) fn catalog(&self) -> impl DrillTenantCatalog<Error = ProvisioningError> + '_ {
+    pub(super) fn catalog(&self) -> impl DrillTenantCatalog<Error: Into<OperatorError>> + '_ {
         self.0.drill_catalog(tenant_page_reader())
     }
 }
@@ -354,21 +357,27 @@ struct Projection<'a> {
 }
 
 impl DrillProjectionPort for Projection<'_> {
-    type Error = ProvisioningError;
+    type Error = OperatorError;
     type Stream = Stream;
     type Run = rebuild::Run;
     type Report = rebuild::Report;
     async fn streams(&self, tenant: Uuid) -> std::result::Result<Vec<Stream>, Self::Error> {
-        rebuild::streams(self.deps.maintenance, tenant, None).await
+        rebuild::streams(self.deps.maintenance, tenant, None)
+            .await
+            .map_err(Into::into)
     }
     async fn precheck(
         &self,
         stream: &Stream,
     ) -> std::result::Result<std::result::Result<i64, Value>, Self::Error> {
-        rebuild::precheck(&self.deps, stream, None).await
+        rebuild::precheck(&self.deps, stream, None)
+            .await
+            .map_err(Into::into)
     }
     async fn open(&self, stream: &Stream) -> std::result::Result<Self::Run, Self::Error> {
-        rebuild::open_run(&self.deps, stream).await
+        rebuild::open_run(&self.deps, stream)
+            .await
+            .map_err(Into::into)
     }
     async fn ensure_collection(&self, stream: &Stream) -> std::result::Result<(), Self::Error> {
         retrieval_provisioning::ensure_collection(
@@ -377,6 +386,7 @@ impl DrillProjectionPort for Projection<'_> {
             self.deps.worker.dimension,
         )
         .await
+        .map_err(Into::into)
         .map(|_| ())
     }
     async fn issue(
@@ -384,7 +394,9 @@ impl DrillProjectionPort for Projection<'_> {
         stream: &Stream,
         run: &Self::Run,
     ) -> std::result::Result<i64, Self::Error> {
-        rebuild::issue_tickets(&self.deps, stream, run, PASS_BATCH, true).await
+        rebuild::issue_tickets(&self.deps, stream, run, PASS_BATCH, true)
+            .await
+            .map_err(Into::into)
     }
     async fn wait(
         &self,
@@ -402,20 +414,25 @@ impl DrillProjectionPort for Projection<'_> {
             PASS_PAUSE,
         )
         .await
+        .map_err(Into::into)
     }
     async fn verify_run(
         &self,
         stream: &Stream,
         run: &Self::Run,
     ) -> std::result::Result<(Self::Report, u64), Self::Error> {
-        rebuild::verify_run(&self.deps, stream, run, true).await
+        rebuild::verify_run(&self.deps, stream, run, true)
+            .await
+            .map_err(Into::into)
     }
     async fn verify_stream(
         &self,
         stream: &Stream,
         run: &Self::Run,
     ) -> std::result::Result<Self::Report, Self::Error> {
-        rebuild::verify_stream(&self.deps, stream, Some(run.run_id), true).await
+        rebuild::verify_stream(&self.deps, stream, Some(run.run_id), true)
+            .await
+            .map_err(Into::into)
     }
     async fn close(
         &self,
@@ -423,14 +440,13 @@ impl DrillProjectionPort for Projection<'_> {
         run: &Self::Run,
         report: &Self::Report,
     ) -> std::result::Result<std::result::Result<(), String>, Self::Error> {
-        match rebuild::close_run(&self.deps, stream, run, report).await {
+        match rebuild::close_run(&self.deps, stream, run, report)
+            .await
+            .map_err(OperatorError::from)
+        {
             Ok(()) => Ok(Ok(())),
-            Err(ProvisioningError::Refused(reason)) => Ok(Err(reason)),
-            Err(
-                e @ (ProvisioningError::Db(_)
-                | ProvisioningError::Qdrant(_)
-                | ProvisioningError::InvalidInput(_)),
-            ) => Err(e),
+            Err(OperatorError::Refused(reason)) => Ok(Err(reason)),
+            Err(error) => Err(error),
         }
     }
     fn identity(run: &Self::Run) -> (Uuid, i32) {
@@ -450,6 +466,79 @@ impl DrillProjectionPort for Projection<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    async fn assert_drill_collection_probe(
+        status: &'static str,
+        body: &'static str,
+        expected: std::result::Result<(), &str>,
+    ) {
+        use humaux_application::knowledge_backup::drill_projection::check_fresh_qdrant;
+        use std::io::{BufRead as _, BufReader, Write as _};
+        use std::net::TcpListener;
+
+        // dep: HTTP(loopback) — ADR-0064 D-N(g) response controls
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind probe fixture");
+        let port = listener.local_addr().expect("fixture address").port();
+        let serve = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("probe connects");
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .expect("fixture read timeout");
+            let mut lines = BufReader::new(&mut stream).lines();
+            let request = lines.next().expect("request line").expect("read request");
+            assert_eq!(request, "GET /collections HTTP/1.1");
+            assert!(lines.any(|line| line.expect("read request header").is_empty()));
+            write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .expect("write probe response");
+        });
+        let worker = WorkerLabel {
+            label: "fixture".to_owned(),
+            fingerprint: [0; 32],
+            dimension: 3,
+        };
+        let target = drill_target(worker, port).expect("loopback drill target");
+        let actual = check_fresh_qdrant(&target).await;
+        assert_eq!(
+            actual.as_ref().map(|_| ()).map_err(String::as_str),
+            expected,
+            "{status} {body}"
+        );
+        serve.join().expect("serve probe fixture");
+    }
+
+    #[tokio::test]
+    async fn drill_collection_probe_refuses_nonempty_collection_list() {
+        assert_drill_collection_probe(
+            "200 OK",
+            r#"{"result":{"collections":[{"name":"already_present"}]}}"#,
+            Err("drill_qdrant_not_fresh"),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn drill_collection_probe_accepts_empty_collection_list() {
+        assert_drill_collection_probe("200 OK", r#"{"result":{"collections":[]}}"#, Ok(())).await;
+    }
+
+    #[tokio::test]
+    async fn drill_collection_probe_accepts_null_collection_list() {
+        assert_drill_collection_probe("200 OK", r#"{"result":{"collections":null}}"#, Ok(())).await;
+    }
+
+    #[tokio::test]
+    async fn drill_collection_probe_preserves_503_error() {
+        assert_drill_collection_probe(
+            "503 Service Unavailable",
+            "{}",
+            Err("infra:drill qdrant: qdrant: GET /collections: status 503"),
+        )
+        .await;
+    }
 
     #[test]
     fn drill_pass_config_keeps_claim_wire_values_and_backoff() {
