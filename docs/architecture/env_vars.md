@@ -3562,9 +3562,9 @@ modules:
 - `adapters::tests::support::a2_fixture`
 - `adapters::tests::support::operation_receipt_fixture`
 - `maintenance::backup`
+- `maintenance::bootstrap`
 - `maintenance::deploy_check`
 - `maintenance::drill`
-- `maintenance::health_serve`
 - `maintenance::main`
 - `maintenance::member`
 - `maintenance::projection_serve`
