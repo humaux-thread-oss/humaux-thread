@@ -790,6 +790,93 @@ async fn untrusted_response(
     assert_eq!(requests.load(Ordering::SeqCst), expected_requests);
 }
 
+async fn assert_untrusted_framing(headers: impl FnOnce(usize) -> String + Send + 'static) {
+    let path = temp_socket_path("framing");
+    // dep: UDS(serve) — test sends a raw response where the HTTP encoder cannot normalize headers
+    let listener = UnixListener::bind(&path).expect("bind raw response fixture");
+    std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o660))
+        .expect("chmod raw response fixture");
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.expect("accept gateway");
+        let mut request = Vec::new();
+        let wire = loop {
+            assert_ne!(
+                stream.read_buf(&mut request).await.expect("read request"),
+                0
+            );
+            if let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n")
+                && let Ok(wire) = serde_json::from_slice::<serde_json::Value>(&request[end + 4..])
+            {
+                break wire;
+            }
+        };
+        // The newline is legal JSON whitespace. A length one short still deserializes.
+        let body = format!(
+            "{}\n",
+            serde_json::json!({
+                "schema_version": 1, "call_id": wire["call_id"], "outcome": "UNAVAILABLE",
+                "failure_code": "PROVIDER_TRANSIENT",
+            })
+        );
+        let response = format!(
+            "HTTP/1.1 200 OK\r\n{}Connection: close\r\n\r\n{body}",
+            headers(body.len())
+        );
+        stream
+            .write_all(response.as_bytes())
+            .await
+            .expect("write raw response");
+    });
+    let client = GatewayRetrievalEmbeddingClient::new(
+        runtime_pool().await,
+        path.to_string_lossy().into_owned(),
+        own_uid().await,
+        cell_registry(),
+        Duration::from_secs(30),
+    );
+    let outcome = embed_once(&client, "find the frozen contract", Uuid::now_v7()).await;
+    server.await.expect("raw response fixture");
+    std::fs::remove_file(path).expect("remove raw response socket");
+    assert!(
+        outcome
+            == RetrievalEmbeddingOutcome::Unavailable {
+                reason: "PROVIDER_TRANSIENT".to_owned()
+            },
+        "untrusted framing must preserve the ordinary provider failure"
+    );
+}
+
+#[tokio::test]
+async fn g8p_http_early_eof() {
+    assert_untrusted_framing(|size| format!("Content-Length: {}\r\n", size + 1)).await;
+}
+
+#[tokio::test]
+async fn g8p_http_extra_bytes() {
+    assert_untrusted_framing(|size| format!("Content-Length: {}\r\n", size - 1)).await;
+}
+
+#[tokio::test]
+async fn g8p_http_missing_content_length() {
+    assert_untrusted_framing(|_| String::new()).await;
+}
+
+#[tokio::test]
+async fn g8p_http_duplicate_content_length() {
+    assert_untrusted_framing(|size| {
+        format!("Content-Length: {size}\r\ncontent-length: {size}\r\n")
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn g8p_http_transfer_encoding_is_ineligible() {
+    assert_untrusted_framing(|size| {
+        format!("Content-Length: {size}\r\nTransfer-Encoding: chunked\r\n")
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn g8p_wrong_call_id() {
     untrusted_response(

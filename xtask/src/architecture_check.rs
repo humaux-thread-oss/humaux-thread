@@ -10003,52 +10003,167 @@ fn g11_8_classify_sole_construction_point(root: &Path) -> Verdict {
     }
 }
 
+const G8P_CONSTRUCTOR: &str = "ProviderUnavailable";
+const G8P_NAMES: &[&str] = &[
+    G8P_CONSTRUCTOR,
+    "TrustedProviderFailure",
+    "RetrievalEmbeddingOutcome",
+];
+
+fn g8p_test_only(attrs: &[syn::Attribute]) -> bool {
+    fn requires_test(meta: &syn::Meta) -> bool {
+        use syn::{Meta, Token, punctuated::Punctuated};
+
+        if meta.path().is_ident("test") && matches!(meta, Meta::Path(_)) {
+            return true;
+        }
+        let Ok(list) = meta.require_list() else {
+            return false;
+        };
+        let Ok(terms) = list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+        else {
+            return false;
+        };
+        if list.path.is_ident("all") {
+            terms.iter().any(requires_test)
+        } else {
+            list.path.is_ident("any") && !terms.is_empty() && terms.iter().all(requires_test)
+        }
+    }
+
+    attrs.iter().any(|attr| {
+        attr.path().is_ident("cfg")
+            && attr
+                .parse_args::<syn::Meta>()
+                .is_ok_and(|meta| requires_test(&meta))
+    })
+}
+
+fn g8p_macro_mentions_target(tokens: proc_macro2::TokenStream) -> bool {
+    use proc_macro2::TokenTree;
+    use syn::ext::IdentExt;
+
+    tokens.into_iter().any(|token| match token {
+        TokenTree::Ident(ident) => G8P_NAMES.iter().any(|name| ident.unraw() == *name),
+        TokenTree::Group(group) => g8p_macro_mentions_target(group.stream()),
+        _ => false,
+    })
+}
+
+#[derive(Default)]
+struct G8pConstructions {
+    count: usize,
+    renamed: bool,
+    opaque_macro: bool,
+}
+
+impl<'ast> syn::visit::Visit<'ast> for G8pConstructions {
+    fn visit_item(&mut self, node: &'ast syn::Item) {
+        let attrs = match node {
+            syn::Item::Mod(node) => &node.attrs,
+            syn::Item::Impl(node) => &node.attrs,
+            syn::Item::Use(node) => &node.attrs,
+            syn::Item::Macro(node) => &node.attrs,
+            _ => direction_definition(node).map_or(&[] as &[syn::Attribute], |(_, attrs)| attrs),
+        };
+        if !g8p_test_only(attrs) {
+            syn::visit::visit_item(self, node);
+        }
+    }
+
+    fn visit_impl_item_fn(&mut self, node: &'ast syn::ImplItemFn) {
+        if !g8p_test_only(&node.attrs) {
+            syn::visit::visit_impl_item_fn(self, node);
+        }
+    }
+
+    fn visit_impl_item_const(&mut self, node: &'ast syn::ImplItemConst) {
+        if !g8p_test_only(&node.attrs) {
+            syn::visit::visit_impl_item_const(self, node);
+        }
+    }
+
+    fn visit_expr_block(&mut self, node: &'ast syn::ExprBlock) {
+        if !g8p_test_only(&node.attrs) {
+            syn::visit::visit_expr_block(self, node);
+        }
+    }
+
+    fn visit_local(&mut self, node: &'ast syn::Local) {
+        if !g8p_test_only(&node.attrs) {
+            syn::visit::visit_local(self, node);
+        }
+    }
+
+    fn visit_expr_macro(&mut self, node: &'ast syn::ExprMacro) {
+        if !g8p_test_only(&node.attrs) {
+            syn::visit::visit_expr_macro(self, node);
+        }
+    }
+
+    fn visit_stmt_macro(&mut self, node: &'ast syn::StmtMacro) {
+        if !g8p_test_only(&node.attrs) {
+            syn::visit::visit_stmt_macro(self, node);
+        }
+    }
+
+    fn visit_expr_struct(&mut self, node: &'ast syn::ExprStruct) {
+        use syn::ext::IdentExt;
+
+        if g8p_test_only(&node.attrs) {
+            return;
+        }
+        if node
+            .path
+            .segments
+            .last()
+            .is_some_and(|segment| segment.ident.unraw() == G8P_CONSTRUCTOR)
+        {
+            self.count += 1;
+        }
+        syn::visit::visit_expr_struct(self, node);
+    }
+
+    fn visit_use_rename(&mut self, node: &'ast syn::UseRename) {
+        use syn::ext::IdentExt;
+
+        self.renamed |= G8P_NAMES.iter().any(|name| node.ident.unraw() == *name);
+    }
+
+    fn visit_macro(&mut self, node: &'ast syn::Macro) {
+        self.opaque_macro |= g8p_macro_mentions_target(node.tokens.clone());
+    }
+}
+
 fn g8p_trusted_provider_failure_sole_constructor(root: &Path) -> Verdict {
     use syn::visit::Visit;
 
-    #[derive(Default)]
-    struct Constructions {
-        count: usize,
-        renamed: bool,
-    }
-
-    impl<'ast> Visit<'ast> for Constructions {
-        fn visit_expr_struct(&mut self, node: &'ast syn::ExprStruct) {
-            if node
-                .path
-                .segments
-                .last()
-                .is_some_and(|segment| segment.ident == "ProviderUnavailable")
-            {
-                self.count += 1;
-            }
-            syn::visit::visit_expr_struct(self, node);
-        }
-
-        fn visit_use_rename(&mut self, node: &'ast syn::UseRename) {
-            self.renamed |= node.ident == "ProviderUnavailable";
-        }
-    }
-
-    // G8p counts runtime src only. Integration tests, testkit and inline #[cfg(test)] fixtures may construct it.
-    let variant = "ProviderUnavailable";
+    // G8p scans runtime source. Integration tests, testkit and actual test-only items may construct fixtures.
     let home = "bins/gateway/src/retrieval_embedding_client.rs";
     let mut sites = Vec::new();
     for (path, source) in degrade_scan_files(root) {
-        if !source.contains(variant) {
+        if !G8P_NAMES.iter().any(|name| source.contains(name)) {
             continue;
         }
-        let syntax = match syn::parse_file(&blank_cfg_test_items(&source)) {
+        let syntax = match syn::parse_file(&source) {
             Ok(syntax) => syntax,
             Err(error) => {
                 return Verdict::Fail(vec![format!("G8p: cannot inspect {path}: {error}")]);
             }
         };
-        let mut constructions = Constructions::default();
+        if g8p_test_only(&syntax.attrs) {
+            continue;
+        }
+        let mut constructions = G8pConstructions::default();
         constructions.visit_file(&syntax);
+        if constructions.opaque_macro {
+            return Verdict::Fail(vec![format!(
+                "G8p: {path} mentions a provider outcome in an unexpanded macro"
+            )]);
+        }
         if constructions.renamed {
             return Verdict::Fail(vec![format!(
-                "G8p: {path} aliases {variant}; keep its sole construction auditable"
+                "G8p: {path} aliases a provider outcome; keep its sole construction auditable"
             )]);
         }
         sites.extend(std::iter::repeat_n(path, constructions.count));
@@ -10057,7 +10172,7 @@ fn g8p_trusted_provider_failure_sole_constructor(root: &Path) -> Verdict {
         Verdict::Pass
     } else {
         Verdict::Fail(vec![format!(
-            "G8p: expected exactly one {variant} construction in {home}, found {} in {sites:?}",
+            "G8p: expected exactly one {G8P_CONSTRUCTOR} construction in {home}, found {} in {sites:?}",
             sites.len()
         )])
     }
@@ -30465,6 +30580,55 @@ async fn serving_version_in_txn() {}
             other => panic!("expected NotApplicable, got {other:?}"),
         }
         fs::remove_dir_all(&tmp).ok();
+    }
+
+    fn g8p_fixture(label: &str, extra: &str) -> Verdict {
+        let tmp = fresh_tmp(label);
+        let src = tmp.join("bins/gateway/src");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(
+            src.join("retrieval_embedding_client.rs"),
+            format!("fn trusted() {{ let _ = RetrievalEmbeddingOutcome::ProviderUnavailable {{ failure }}; }}\n{extra}"),
+        )
+        .unwrap();
+        let result = g8p_trusted_provider_failure_sole_constructor(&tmp);
+        fs::remove_dir_all(tmp).unwrap();
+        result
+    }
+
+    #[test]
+    fn g8p_comment_does_not_hide_a_production_constructor() {
+        let verdict = g8p_fixture(
+            "g8p-comment",
+            "// #[cfg(test)] is only prose\nfn stray() { let _ = RetrievalEmbeddingOutcome::ProviderUnavailable { failure }; }",
+        );
+        assert!(
+            matches!(&verdict, Verdict::Fail(lines) if lines.iter().any(|line| line.contains("found 2"))),
+            "G8p must count the second production construction, got {verdict:?}"
+        );
+    }
+
+    #[test]
+    fn g8p_macro_tokens_cannot_hide_a_production_constructor() {
+        let verdict = g8p_fixture(
+            "g8p-macro",
+            "fn stray() { let _ = vec![RetrievalEmbeddingOutcome::ProviderUnavailable { failure }]; }",
+        );
+        assert!(
+            matches!(&verdict, Verdict::Fail(lines) if lines.iter().any(|line| line.contains("unexpanded macro"))),
+            "G8p must reject an opaque construction, got {verdict:?}"
+        );
+    }
+
+    #[test]
+    fn g8p_real_cfg_test_excludes_test_items_and_macros() {
+        assert_eq!(
+            g8p_fixture(
+                "g8p-test-cfg",
+                "#[cfg( test )] mod tests { fn witness() { let _ = vec![RetrievalEmbeddingOutcome::ProviderUnavailable { failure }]; } }"
+            ),
+            Verdict::Pass
+        );
     }
 
     // -- §11.8 / §22.5: classify() sole-construction-point sites, path-qualified ----------

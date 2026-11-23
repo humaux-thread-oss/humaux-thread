@@ -1,5 +1,5 @@
 //! `gateway::tests::mcp_gateway` — Native MCP -> Gateway actual PostgreSQL acceptance.
-//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-infra-cell, humaux-local-secret-scan, humaux-projection, humaux-protocol, humaux-retrieval, humaux-retrieval-provider, humaux-retrieval-worker, humaux-telemetry, humaux-testkit, postgres, serde_json, sha2, time, tokio, uuid]; services=[PostgreSQL(role_consolidation_worker), PostgreSQL(role_gateway) r=[control.audit_events, control.quota_windows, control.usage_reservations, control.users, ops.commit_seq_seq, private.events, private.evidence_affects, private.evidence_sources, private.evidence_subjects, private.identity_note_materializations, private.note_heads, private.subject_keys, private.task_binding_grants, public.humaux_test_restore_fault_, public.humaux_test_supersede_fault_] w=[control.api_keys, control.confirm_tokens, control.memberships, control.operation_receipts, control.private_reasoning_domains, control.tenants, control.workspace_memberships, control.workspaces, coord.task_runs, coord.tasks, ops.memory_lifecycle_events, ops.outbox, ops.selection_snapshots, private.context_bindings, private.continuity_projects, private.distill_candidates, private.evidence_objects, private.evidence_projects, private.evidence_task_runs, private.memory_affects, private.memory_consolidation_inputs, private.memory_consolidation_runs, private.memory_evidence, private.memory_records, private.memory_subject_presence, private.memory_subjects, private.subjects, projection.private_memory_points, projection.stream_checkpoints, projection.stream_log, projection.tenant_placements] x=[control.bump_user_security_epoch, control.onboard_workspace, control.set_workspace_membership], PostgreSQL(role_retrieval_worker), Qdrant(*), UDS(retrieval-worker), UDS(serve), subprocess(humaux-gateway), subprocess(kill), HTTP(gateway)]; env=[HUMAUX_GATEWAY_DEPLOYMENT, CARGO_BIN_EXE_humaux-gateway, CARGO_PKG_VERSION, HUMAUX_BUILD_GIT_SHA, HUMAUX_BUILD_TIME, HUMAUX_GATEWAY_ADMISSION_BODY_READ_TIMEOUT_MS, HUMAUX_GATEWAY_ADMISSION_CONCURRENCY, HUMAUX_GATEWAY_ADMISSION_MAX_WAIT_MS, HUMAUX_GATEWAY_ADMISSION_PER_KEY_LIMIT, HUMAUX_GATEWAY_ADMISSION_QUEUE_DEPTH, HUMAUX_GATEWAY_ALLOWED_HOSTS, HUMAUX_GATEWAY_ALLOWED_ORIGINS, HUMAUX_GATEWAY_BIND_ADDR, HUMAUX_GATEWAY_CONFIRM_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_CONTEXT_MANDATORY_TOKENS, HUMAUX_GATEWAY_CONTEXT_TOTAL_TOKENS, HUMAUX_GATEWAY_CREDENTIAL_PEPPER_HEX, HUMAUX_GATEWAY_ENUMERATION_MANIFEST_CAP, HUMAUX_GATEWAY_ENUMERATION_TTL_SECONDS, HUMAUX_GATEWAY_FINALIZE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_GLOBAL_DENYLIST, HUMAUX_GATEWAY_GLOBAL_EMERGENCY_ALLOWLIST, HUMAUX_GATEWAY_HANDLER_TIMEOUT_SECONDS, HUMAUX_GATEWAY_MAX_FORWARDED_HOPS, HUMAUX_GATEWAY_MAX_REQUEST_BODY_BYTES, HUMAUX_GATEWAY_MCP_LEGACY_ENABLED, HUMAUX_GATEWAY_METRICS_ADDR, HUMAUX_GATEWAY_MOOD_HALF_LIFE_SECONDS, HUMAUX_GATEWAY_PG_ACQUIRE_TIMEOUT_MS, HUMAUX_GATEWAY_PG_DSN, HUMAUX_GATEWAY_PG_IDLE_IN_TRANSACTION_TIMEOUT_MS, HUMAUX_GATEWAY_PG_IDLE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_PG_MAX_LIFETIME_SECONDS, HUMAUX_GATEWAY_PG_POOL_MAX_CONNECTIONS, HUMAUX_GATEWAY_PG_POOL_MIN_CONNECTIONS, HUMAUX_GATEWAY_PG_STATEMENT_TIMEOUT_MS, HUMAUX_GATEWAY_PROJECTION_LAG_SECONDS, HUMAUX_GATEWAY_RATE_LOCK_TIMEOUT_MS, HUMAUX_GATEWAY_RATE_PREAUTH_IPV6_PREFIX_BITS, HUMAUX_GATEWAY_READINESS_REFRESH_SECONDS, HUMAUX_GATEWAY_REMEMBER_DATA_CLASS, HUMAUX_GATEWAY_REMEMBER_DOMAIN, HUMAUX_GATEWAY_REMEMBER_EVENT_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_VERSION, HUMAUX_GATEWAY_REMEMBER_REASONING_DOMAIN_ID, HUMAUX_GATEWAY_REMEMBER_SCOPE_KIND, HUMAUX_GATEWAY_REMEMBER_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_REMEMBER_VISIBILITY_CLASS, HUMAUX_GATEWAY_REPLAY_TTL_SECONDS, HUMAUX_GATEWAY_RESERVATION_TTL_SECONDS, HUMAUX_GATEWAY_RETRIEVAL_PROFILE_TOP_K, HUMAUX_GATEWAY_TOKEN_HMAC_KEY, HUMAUX_GATEWAY_TRUSTED_PROXY_CIDRS, HUMAUX_GATEWAY_UNDO_WINDOW_SECONDS, HUMAUX_GATEWAY_UNKNOWN, HUMAUX_RETRIEVAL_WORKER_PG_DSN, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_GITLEAKS_SHA256, HUMAUX_TEST_GITLEAKS_VERSION, HUMAUX_TEST_PG_DSN, HUMAUX_TEST_QDRANT_PORT]; modules=[adapters::confirm_token_repo, adapters::consolidate_repo, adapters::context_repo, adapters::coord_repo, adapters::forget_repo, adapters::grep_repo, adapters::membership_repo, adapters::operation_receipt, adapters::postgres, adapters::qdrant, adapters::remember, adapters::retrieve, adapters::subject_repo, adapters::tests::support::operation_receipt_fixture, application::recall_read, application::retrieval_embedding_port, contracts::retrieval_config, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::memory, domain::selection, domain::subject, gateway::context, gateway::bootstrap, gateway::guard, gateway::limiter, gateway::mcp_application, gateway::recall, gateway::remember, gateway::retrieval_embedding_client, gateway::tests::support::guard_limiter, humaux-local-secret-scan, humaux-telemetry, humaux-testkit, infra-cell::permit, infra-cell::resource, infra-cell::transport, projection::card, projection::stream, protocol::edge, protocol::mcp, protocol::mcp_catalog, retrieval-provider::adapters, retrieval-provider::contract, retrieval-worker::rpc, retrieval::request, telemetry::metrics, testkit::tests::pair::projection_lag_terminal]
+//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-infra-cell, humaux-local-secret-scan, humaux-projection, humaux-protocol, humaux-retrieval, humaux-retrieval-provider, humaux-retrieval-worker, humaux-telemetry, humaux-testkit, postgres, serde_json, sha2, time, tokio, uuid]; services=[PostgreSQL(role_consolidation_worker), PostgreSQL(role_gateway) r=[control.audit_events, control.quota_windows, control.usage_reservations, control.users, ops.commit_seq_seq, private.events, private.evidence_affects, private.evidence_sources, private.evidence_subjects, private.identity_note_materializations, private.note_heads, private.subject_keys, private.task_binding_grants, public.humaux_test_restore_fault_, public.humaux_test_supersede_fault_] w=[control.api_keys, control.confirm_tokens, control.memberships, control.operation_receipts, control.private_reasoning_domains, control.tenants, control.workspace_memberships, control.workspaces, coord.task_runs, coord.tasks, ops.memory_lifecycle_events, ops.outbox, ops.selection_snapshots, private.context_bindings, private.continuity_projects, private.distill_candidates, private.evidence_objects, private.evidence_projects, private.evidence_task_runs, private.memory_affects, private.memory_consolidation_inputs, private.memory_consolidation_runs, private.memory_evidence, private.memory_records, private.memory_subject_presence, private.memory_subjects, private.subjects, projection.private_memory_points, projection.stream_checkpoints, projection.stream_log, projection.tenant_placements] x=[control.bump_user_security_epoch, control.onboard_workspace, control.set_workspace_membership], PostgreSQL(role_retrieval_worker), Qdrant(*), UDS(retrieval-worker), UDS(serve), subprocess(humaux-gateway), subprocess(kill), HTTP(gateway)]; env=[HUMAUX_GATEWAY_DEPLOYMENT, CARGO_BIN_EXE_humaux-gateway, CARGO_PKG_VERSION, HUMAUX_BUILD_GIT_SHA, HUMAUX_BUILD_TIME, HUMAUX_GATEWAY_ADMISSION_BODY_READ_TIMEOUT_MS, HUMAUX_GATEWAY_ADMISSION_CONCURRENCY, HUMAUX_GATEWAY_ADMISSION_MAX_WAIT_MS, HUMAUX_GATEWAY_ADMISSION_PER_KEY_LIMIT, HUMAUX_GATEWAY_ADMISSION_QUEUE_DEPTH, HUMAUX_GATEWAY_ALLOWED_HOSTS, HUMAUX_GATEWAY_ALLOWED_ORIGINS, HUMAUX_GATEWAY_BIND_ADDR, HUMAUX_GATEWAY_CONFIRM_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_CONTEXT_MANDATORY_TOKENS, HUMAUX_GATEWAY_CONTEXT_TOTAL_TOKENS, HUMAUX_GATEWAY_CREDENTIAL_PEPPER_HEX, HUMAUX_GATEWAY_ENUMERATION_MANIFEST_CAP, HUMAUX_GATEWAY_ENUMERATION_TTL_SECONDS, HUMAUX_GATEWAY_FINALIZE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_GLOBAL_DENYLIST, HUMAUX_GATEWAY_GLOBAL_EMERGENCY_ALLOWLIST, HUMAUX_GATEWAY_HANDLER_TIMEOUT_SECONDS, HUMAUX_GATEWAY_MAX_FORWARDED_HOPS, HUMAUX_GATEWAY_MAX_REQUEST_BODY_BYTES, HUMAUX_GATEWAY_MCP_LEGACY_ENABLED, HUMAUX_GATEWAY_METRICS_ADDR, HUMAUX_GATEWAY_MOOD_HALF_LIFE_SECONDS, HUMAUX_GATEWAY_PG_ACQUIRE_TIMEOUT_MS, HUMAUX_GATEWAY_PG_DSN, HUMAUX_GATEWAY_PG_IDLE_IN_TRANSACTION_TIMEOUT_MS, HUMAUX_GATEWAY_PG_IDLE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_PG_MAX_LIFETIME_SECONDS, HUMAUX_GATEWAY_PG_POOL_MAX_CONNECTIONS, HUMAUX_GATEWAY_PG_POOL_MIN_CONNECTIONS, HUMAUX_GATEWAY_PG_STATEMENT_TIMEOUT_MS, HUMAUX_GATEWAY_PROJECTION_LAG_SECONDS, HUMAUX_GATEWAY_RATE_LOCK_TIMEOUT_MS, HUMAUX_GATEWAY_RATE_PREAUTH_IPV6_PREFIX_BITS, HUMAUX_GATEWAY_READINESS_REFRESH_SECONDS, HUMAUX_GATEWAY_REMEMBER_DATA_CLASS, HUMAUX_GATEWAY_REMEMBER_DOMAIN, HUMAUX_GATEWAY_REMEMBER_EVENT_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_VERSION, HUMAUX_GATEWAY_REMEMBER_REASONING_DOMAIN_ID, HUMAUX_GATEWAY_REMEMBER_SCOPE_KIND, HUMAUX_GATEWAY_REMEMBER_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_REMEMBER_VISIBILITY_CLASS, HUMAUX_GATEWAY_REPLAY_TTL_SECONDS, HUMAUX_GATEWAY_RESERVATION_TTL_SECONDS, HUMAUX_GATEWAY_RETRIEVAL_PROFILE_TOP_K, HUMAUX_GATEWAY_TOKEN_HMAC_KEY, HUMAUX_GATEWAY_TRUSTED_PROXY_CIDRS, HUMAUX_GATEWAY_UNDO_WINDOW_SECONDS, HUMAUX_GATEWAY_UNKNOWN, HUMAUX_RETRIEVAL_WORKER_PG_DSN, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_GITLEAKS_SHA256, HUMAUX_TEST_GITLEAKS_VERSION, HUMAUX_TEST_PG_DSN, HUMAUX_TEST_QDRANT_PORT]; modules=[adapters::confirm_token_repo, adapters::consolidate_repo, adapters::context_repo, adapters::coord_repo, adapters::forget_repo, adapters::grep_repo, adapters::membership_repo, adapters::operation_receipt, adapters::postgres, adapters::qdrant, adapters::remember, adapters::retrieve, adapters::subject_repo, adapters::tests::support::operation_receipt_fixture, application::recall_read, application::retrieval_embedding_port, contracts::retrieval_config, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::memory, domain::selection, domain::subject, gateway::context, gateway::bootstrap, gateway::guard, gateway::limiter, gateway::mcp_application, gateway::recall, gateway::remember, gateway::retrieval_embedding_client, gateway::tests::support::guard_limiter, humaux-local-secret-scan, humaux-telemetry, humaux-testkit, infra-cell::permit, infra-cell::resource, infra-cell::transport, projection::card, projection::stream, protocol::edge, protocol::mcp, protocol::mcp_catalog, retrieval-provider::adapters, retrieval-provider::contract, retrieval-worker::rpc, retrieval::request, telemetry::degrade, telemetry::metrics, testkit::tests::pair::projection_lag_terminal]
 //! Called-by: [cargo-test]
 //! Invariants: [each test wires its own PostgreSQL/Qdrant/UDS fixtures and gateway subprocess; no test depends on state left by another test]
 //! Spec: Baseline §33.10; §34.0.1; ADR-0030; ADR-0031; ADR-0054; ADR-0056
@@ -15,7 +15,7 @@ use std::{
     process::{Child, Command, Stdio},
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     thread,
     time::{Duration, Instant},
@@ -74,8 +74,9 @@ use humaux_protocol::{
 use humaux_retrieval_provider::{
     adapters::TestDoubleProvider,
     contract::{
-        CalibrationProfileId, EmbeddingModelDescriptor, ModelId, RerankModelDescriptor,
-        RerankScoreSemantics,
+        CalibrationProfileId, EmbeddingBatch, EmbeddingModelDescriptor, EmbeddingProvider, ModelId,
+        RerankModelDescriptor, RerankScoreSemantics, RetrievalQueryCallContext,
+        SealedRetrievalCard, SealedRetrievalQuery,
     },
 };
 use humaux_testkit::run_db_fixture;
@@ -240,6 +241,16 @@ fn application_with_guard(
     pool: Arc<RuntimeDbPool>,
     budget: ContextBudget,
 ) -> GatewayMcpApplication {
+    application_with_profile(handle, request_guard, pool, budget, &BTreeMap::new())
+}
+
+fn application_with_profile(
+    handle: &Handle,
+    request_guard: Arc<GatewayGuard>,
+    pool: Arc<RuntimeDbPool>,
+    budget: ContextBudget,
+    profile: &BTreeMap<String, String>,
+) -> GatewayMcpApplication {
     // The fixture handle's pair is provisioned like a deployed one (governance writes admit
     // provisioned pairs only, ADR-0054 D-A).
     provision_stream_pair(handle, handle.workspace_id);
@@ -254,10 +265,8 @@ fn application_with_guard(
     .expect("trusted fixture remember policy");
     let context_bootstrap = ContextBootstrap::new(
         budget,
-        humaux_contracts::retrieval_config::resolve_registered_retrieval_profile(
-            &Default::default(),
-        )
-        .expect("registered profile"),
+        humaux_contracts::retrieval_config::resolve_registered_retrieval_profile(profile)
+            .expect("registered profile"),
         &policy,
         std::time::Duration::from_secs(60),
     )
@@ -401,6 +410,13 @@ async fn semantic_own_uid() -> u32 {
 /// `SemanticRecallRuntime` through, instead of holding an `EmbeddingProvider` directly (mirrors
 /// `tests/query_embedding_rpc.rs`'s `spawn_worker`).
 async fn spawn_semantic_worker(expected_gateway_uid: u32) -> String {
+    spawn_semantic_worker_with(expected_gateway_uid, semantic_provider()).await
+}
+
+async fn spawn_semantic_worker_with(
+    expected_gateway_uid: u32,
+    provider: Arc<dyn EmbeddingProvider>,
+) -> String {
     let socket_path = semantic_rpc_socket_path("worker");
     // dep: PostgreSQL(role_retrieval_worker) — test fixture pool for the mcp_gateway end-to-end suite
     let pg_dsn = std::env::var("HUMAUX_RETRIEVAL_WORKER_PG_DSN")
@@ -412,7 +428,7 @@ async fn spawn_semantic_worker(expected_gateway_uid: u32) -> String {
         expected_gateway_uid,
         calls,
         semantic_scanner(),
-        semantic_provider(),
+        provider,
         4,
         "gateway-test-provider".to_owned(),
     ));
@@ -961,6 +977,19 @@ async fn try_raw_request_at(
     headers: &[(&str, &str)],
     body: &str,
 ) -> Result<(u16, Value), String> {
+    let (status, body) = try_raw_response_at(address, path, headers, body).await?;
+    Ok((
+        status,
+        serde_json::from_str(&body).unwrap_or_else(|_| json!({"raw": body})),
+    ))
+}
+
+async fn try_raw_response_at(
+    address: SocketAddr,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> Result<(u16, String), String> {
     // dep: HTTP(gateway) — test helper dials the gateway's own HTTP listener
     let mut stream = TcpStream::connect(address)
         .await
@@ -1011,10 +1040,7 @@ async fn try_raw_request_at(
         .ok_or_else(|| "missing HTTP status value".to_owned())?
         .parse()
         .map_err(|_| "non-numeric HTTP status".to_owned())?;
-    Ok((
-        status,
-        serde_json::from_str(body).unwrap_or_else(|_| json!({"raw": body})),
-    ))
+    Ok((status, body.to_owned()))
 }
 
 struct CommitAckWitness {
@@ -4309,6 +4335,14 @@ struct RecallHarness {
 }
 
 fn recall_harness(handle: &mut Handle, tag: &str) -> RecallHarness {
+    recall_harness_with(handle, tag, None)
+}
+
+fn recall_harness_with(
+    handle: &mut Handle,
+    tag: &str,
+    probe: Option<Arc<RecallFailureProbe>>,
+) -> RecallHarness {
     let prefix = format!("c30{}", &Uuid::now_v7().simple().to_string()[..12]);
     let wire = format!("{prefix}.{}", "c".repeat(32));
     let credential = handle.seed_synthetic_service_credential_and_window(
@@ -4336,7 +4370,12 @@ fn recall_harness(handle: &mut Handle, tag: &str) -> RecallHarness {
         .block_on(handle.fresh_runtime())
         .expect("fresh semantic Gateway runtime");
     let gateway_uid = runtime_handle.block_on(semantic_own_uid());
-    let socket_path = runtime_handle.block_on(spawn_semantic_worker(gateway_uid));
+    let socket_path = match &probe {
+        Some(probe) => {
+            runtime_handle.block_on(spawn_semantic_worker_with(gateway_uid, probe.clone()))
+        }
+        None => runtime_handle.block_on(spawn_semantic_worker(gateway_uid)),
+    };
     let embedding_port: Arc<
         dyn humaux_application::retrieval_embedding_port::RetrievalEmbeddingPort,
     > = Arc::new(
@@ -4356,9 +4395,16 @@ fn recall_harness(handle: &mut Handle, tag: &str) -> RecallHarness {
             Duration::from_secs(30),
         ),
     );
+    let observed_transport: Arc<dyn IntraCellHttpTransport> = match &probe {
+        Some(probe) => Arc::new(ObservedRecallTransport {
+            inner: transport.clone(),
+            probe: probe.clone(),
+        }),
+        None => transport.clone(),
+    };
     let semantic = SemanticRecallRuntime::new(
         embedding_port,
-        transport.clone(),
+        observed_transport,
         registry.clone(),
         SemanticRecallVersions {
             embedding_version: "embed-v1".to_owned(),
@@ -4368,7 +4414,22 @@ fn recall_harness(handle: &mut Handle, tag: &str) -> RecallHarness {
         None,
     )
     .expect("trusted semantic runtime");
-    let app = application(handle, runtime).with_semantic_recall(semantic);
+    let app = if probe.is_some() {
+        let pool = Arc::new(runtime);
+        application_with_profile(
+            handle,
+            guard(pool.clone()),
+            pool,
+            ContextBudget::new(2_048, 1_024).expect("trusted budget"),
+            &BTreeMap::from([(
+                "retrieval.profile.sparse_leg_enabled".to_owned(),
+                "true".to_owned(),
+            )]),
+        )
+    } else {
+        application(handle, runtime)
+    }
+    .with_semantic_recall(semantic);
     RecallHarness {
         transport,
         registry,
@@ -4376,6 +4437,116 @@ fn recall_harness(handle: &mut Handle, tag: &str) -> RecallHarness {
         bearer: credential.bearer,
         app: Some(app),
     }
+}
+
+struct RecallFailureProbe {
+    provider: Arc<TestDoubleProvider>,
+    calls: AtomicUsize,
+    sparse: AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl EmbeddingProvider for RecallFailureProbe {
+    fn model(&self) -> &EmbeddingModelDescriptor {
+        self.provider.model()
+    }
+
+    async fn embed_queries(
+        &self,
+        _: &RetrievalQueryCallContext<'_>,
+        _: u32,
+        _: &[SealedRetrievalQuery],
+    ) -> Result<EmbeddingBatch, ErrorCode> {
+        match self.calls.fetch_add(1, Ordering::SeqCst) {
+            0 => Err(ErrorCode::ProviderTransient),
+            1 => Err(ErrorCode::ProviderRateLimited),
+            _ => panic!("the failure fixture must reach the worker once per request"),
+        }
+    }
+
+    async fn embed_cards(
+        &self,
+        _: TenantId,
+        _: u32,
+        _: &[SealedRetrievalCard],
+    ) -> Result<EmbeddingBatch, ErrorCode> {
+        panic!("query fixture attempted card embedding");
+    }
+}
+
+struct ObservedRecallTransport {
+    inner: Arc<HttpIntraCellTransport>,
+    probe: Arc<RecallFailureProbe>,
+}
+
+#[async_trait::async_trait]
+impl IntraCellHttpTransport for ObservedRecallTransport {
+    async fn execute(
+        &self,
+        permit: &CellAccessPermit,
+        request: IntraCellRequest,
+    ) -> Result<IntraCellResponse, IntraCellError> {
+        if request
+            .json_body
+            .as_ref()
+            .and_then(|body| body.get("using"))
+            .and_then(Value::as_str)
+            == Some("bm25")
+        {
+            self.probe.sparse.fetch_add(1, Ordering::SeqCst);
+        }
+        self.inner.execute(permit, request).await
+    }
+}
+
+#[test]
+fn g8p_provider_failures_preserve_the_mcp_wire_response() {
+    use humaux_telemetry::degrade::{DegradeCode, degrade_total_count};
+
+    const RESPONSE: &str = concat!(
+        r#"{"jsonrpc":"2.0","id":1,"result":{"resultType":"complete","content":"#,
+        r#"[{"type":"text","text":"DEPENDENCY_UNAVAILABLE"}],"structuredContent":"#,
+        r#"{"code":"DEPENDENCY_UNAVAILABLE"},"isError":true}}"#,
+    );
+    run_db_fixture::<Fixture, _>(
+        "g8p_provider_failures_preserve_the_mcp_wire_response",
+        |mut handle| {
+            handle.assert_gateway_login();
+            let _cleanup = SemanticProjectionCleanup {
+                owner: handle.owner_client().expect("semantic cleanup owner"),
+                tenant_id: handle.tenant_id,
+            };
+            let probe = Arc::new(RecallFailureProbe {
+                provider: semantic_provider(),
+                calls: AtomicUsize::new(0),
+                sparse: AtomicUsize::new(0),
+            });
+            let original_workspace = handle.workspace_id;
+            let workspace = handle.seed_workspace_with_id(Uuid::from_u128(0x900));
+            handle.workspace_id = workspace;
+            let mut harness = recall_harness_with(&mut handle, "g8p", Some(probe.clone()));
+            handle.workspace_id = original_workspace;
+            handle.rt.block_on(async {
+            let (address, server) = start(harness.app.take().expect("one gateway per harness")).await;
+            let request = rpc(1, "tools/call", call_params("recall", json!({
+                "query": "operation receipt scoped context", "workspace_id": workspace, "mode": "semantic",
+            })));
+            for (calls, reason) in [(1, "PROVIDER_TRANSIENT"), (2, "PROVIDER_RATE_LIMITED")] {
+                let counters = DegradeCode::ALL.map(degrade_total_count);
+                let (status, body) = try_raw_response_at(
+                    address, "/mcp", &tool_call_headers("recall", &harness.bearer), &request,
+                ).await.expect("loopback MCP response");
+                assert_eq!(status, 200);
+                assert!(body == RESPONSE, "MCP response bytes differ");
+                assert_eq!(probe.calls.load(Ordering::SeqCst), calls);
+                assert_eq!(probe.sparse.load(Ordering::SeqCst), 0);
+                assert_eq!(DegradeCode::ALL.map(degrade_total_count), counters);
+                eprintln!("R900 {reason} HTTP {status} sparse=0 degrade=0 {RESPONSE}");
+            }
+            server.abort();
+        });
+        },
+    );
 }
 
 /// One fixture memory the harness indexes: the PG row, its opaque point, and the vector and

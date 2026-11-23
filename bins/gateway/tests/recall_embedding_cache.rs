@@ -239,7 +239,16 @@ async fn embed(
     workspace_id: WorkspaceId,
     query: &str,
 ) -> Result<RetrievalEmbeddingOutcome, ErrorCode> {
-    let request_id = Uuid::now_v7();
+    embed_for_request(port, scope, workspace_id, query, Uuid::now_v7()).await
+}
+
+async fn embed_for_request(
+    port: &dyn RetrievalEmbeddingPort,
+    scope: &AuthorizationScope,
+    workspace_id: WorkspaceId,
+    query: &str,
+    request_id: Uuid,
+) -> Result<RetrievalEmbeddingOutcome, ErrorCode> {
     let profile_fingerprint = format!("sha256:{}", "a".repeat(64));
     port.embed_query(RetrievalEmbeddingInput {
         authorization: scope,
@@ -438,6 +447,114 @@ async fn g8p_trusted_provider_failures_pass_through_on_each_cache_miss() {
             "{failure:?} must pass through"
         );
     }
+}
+
+struct OverlappingFailures {
+    leader: Uuid,
+    entered: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+    calls: std::sync::Mutex<Vec<(TenantId, Uuid)>>,
+}
+
+#[async_trait]
+impl RetrievalEmbeddingPort for OverlappingFailures {
+    async fn embed_query(
+        &self,
+        input: RetrievalEmbeddingInput<'_>,
+    ) -> Result<RetrievalEmbeddingOutcome, ErrorCode> {
+        use humaux_application::retrieval_embedding_port::TrustedProviderFailure;
+
+        self.calls
+            .lock()
+            .expect("call trace")
+            .push((input.authorization.tenant_id(), input.request_id));
+        let failure = if input.request_id == self.leader {
+            self.entered.notify_one();
+            self.release.notified().await;
+            TrustedProviderFailure::Transient
+        } else {
+            TrustedProviderFailure::RateLimited
+        };
+        Ok(RetrievalEmbeddingOutcome::ProviderUnavailable { failure })
+    }
+}
+
+#[tokio::test]
+async fn g8p_same_key_failures_overlap_but_keep_their_own_calls_and_outcomes() {
+    use humaux_application::retrieval_embedding_port::TrustedProviderFailure;
+    use std::future::{Future, poll_fn};
+    use std::pin::pin;
+    use std::task::Poll;
+
+    let (first, second, third, fourth) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    let inner = Arc::new(OverlappingFailures {
+        leader: first,
+        entered: tokio::sync::Notify::new(),
+        release: tokio::sync::Notify::new(),
+        calls: std::sync::Mutex::default(),
+    });
+    let port = CachedEmbeddingPort::new(
+        inner.clone(),
+        stamp(),
+        cache_config(),
+        EMBEDDING_CACHE_OBSERVER,
+    );
+    let workspace = WorkspaceId::new();
+    let first_tenant = TenantId::new();
+    let other_tenant = TenantId::new();
+    let actor = user_scope(first_tenant, workspace);
+    let other = scope(other_tenant, actor.user_id(), workspace);
+    let query = "same embedding across requests";
+    let mut leader = pin!(embed_for_request(&port, &actor, workspace, query, first));
+    let mut entered = pin!(inner.entered.notified());
+    poll_fn(|cx| {
+        assert!(
+            leader.as_mut().poll(cx).is_pending(),
+            "leader is held in its inner call"
+        );
+        entered.as_mut().poll(cx)
+    })
+    .await;
+
+    let mut follower = pin!(embed_for_request(&port, &actor, workspace, query, second));
+    poll_fn(|cx| {
+        assert!(
+            follower.as_mut().poll(cx).is_pending(),
+            "follower overlaps the held leader"
+        );
+        assert_eq!(inner.calls.lock().expect("call trace").len(), 1);
+        Poll::Ready(())
+    })
+    .await;
+    inner.release.notify_one();
+    let (leader_result, follower_result) = tokio::join!(leader, follower);
+    let expected = |failure| Ok(RetrievalEmbeddingOutcome::ProviderUnavailable { failure });
+    assert_eq!(leader_result, expected(TrustedProviderFailure::Transient));
+    assert_eq!(
+        follower_result,
+        expected(TrustedProviderFailure::RateLimited)
+    );
+    assert_eq!(inner.calls.lock().expect("call trace").len(), 2);
+
+    let third_result = embed_for_request(&port, &actor, workspace, query, third).await;
+    assert_eq!(third_result, expected(TrustedProviderFailure::RateLimited));
+    let fourth_result = embed_for_request(&port, &other, workspace, query, fourth).await;
+    assert_eq!(fourth_result, expected(TrustedProviderFailure::RateLimited));
+    assert!(
+        *inner.calls.lock().expect("call trace")
+            == [
+                (first_tenant, first),
+                (first_tenant, second),
+                (first_tenant, third),
+                (other_tenant, fourth)
+            ],
+        "each request reached its own inner call, including the later miss and the other tenant"
+    );
 }
 
 /// G-M12-7: a worker answering with another model's stamp is passed through but never cached, so the next identical

@@ -176,9 +176,6 @@ impl RetrievalEmbeddingPort for GatewayRetrievalEmbeddingClient {
             tenant_hint: tenant_id.0,
             query: input.query.to_owned(),
         };
-        // ADR-0012 §2 "All worker failures ... degrade the dense lane only": a dial
-        // timeout/transport error or an unparseable response is exactly that kind of failure,
-        // not a caller-fault `Err` — fold it into `Unavailable` rather than returning early.
         // ADR-0140 D-G: only the inserted row binds this request's full identity and query.
         let fresh_registration = (call_id == candidate_call_id).then_some(call_id);
         Ok(self
@@ -189,26 +186,6 @@ impl RetrievalEmbeddingPort for GatewayRetrievalEmbeddingClient {
 }
 
 impl GatewayRetrievalEmbeddingClient {
-    /// One request/response over a fresh Unix domain socket connection — ADR-0012 §决定1: "No
-    /// generic RPC framework." §83.4/G80-3 (`crates/infra-network`'s own module doc) is the
-    /// *general* choke point for a real network dependency (`reqwest`/`hyper` as a direct
-    /// crate dependency is confined to `infra-network` workspace-wide); a same-host UDS dial
-    /// is not that boundary's concern, but staying off `hyper`/`reqwest` here keeps this
-    /// binary's dependency graph inside that same closed set rather than opening a second
-    /// legal way to depend on an HTTP client crate. The wire shape is fixed and both ends are
-    /// this workspace's own code, so hand-rolled HTTP/1.1 framing (one request, `Connection:
-    /// close`, read to EOF) is the whole client — not a general-purpose HTTP stack.
-    ///
-    /// ponytail: connection-per-call, no keep-alive/pool, no chunked-response support (the
-    /// worker's `Json` response body is always a fully materialized `Content-Length` body) —
-    /// add a keep-alive pool if per-call latency ever needs to drop below one UDS handshake.
-    /// `deadline` bounds the whole dial (connect + write + read) — ADR-0012 §2 requires worker
-    /// failures to degrade the dense lane, not hang the gateway request; a hung/malicious peer
-    /// now times out instead of blocking forever, and the read is capped at
-    /// [`MAX_RESPONSE_BYTES`] regardless of `deadline` so a peer that drips bytes slowly within
-    /// budget still cannot grow memory unboundedly. Returns the short machine-stable reason tag
-    /// [`RetrievalEmbeddingOutcome::Unavailable`] wants on any failure — there is no caller-fault
-    /// distinction left to make here (see that variant's doc).
     async fn dial(
         &self,
         wire: &QueryEmbeddingRpcRequest,
@@ -387,6 +364,7 @@ fn parse_http_response(
     }
     if let Some(registered_id) = fresh_registration
         && (raw.starts_with(b"HTTP/1.1 200 ") || raw.starts_with(b"HTTP/1.0 200 "))
+        && has_exact_content_length(&raw[..raw.len() - body.len() - 4], body.len())
         && let Ok(failure) = serde_json::from_slice::<FailureEnvelope<'_>>(body)
         && failure.schema_version == SCHEMA_VERSION
         && failure.outcome == "UNAVAILABLE"
@@ -429,6 +407,39 @@ fn parse_http_response(
                 .unwrap_or_else(|| "INVALID_RESPONSE".to_owned()),
         },
     })
+}
+
+fn has_exact_content_length(head: &[u8], received: usize) -> bool {
+    let Ok(head) = std::str::from_utf8(head) else {
+        return false;
+    };
+    let mut length = None;
+    for line in head.split("\r\n").skip(1) {
+        let Some((name, value)) = line.split_once(':') else {
+            return false;
+        };
+        if name.is_empty()
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^`_|~".contains(&b))
+        {
+            return false;
+        }
+        if name.eq_ignore_ascii_case("transfer-encoding") {
+            return false;
+        }
+        if name.eq_ignore_ascii_case("content-length") {
+            let value = value.trim_matches([' ', '\t']);
+            if length.is_some() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+                return false;
+            }
+            length = value.parse::<usize>().ok();
+            if length.is_none() {
+                return false;
+            }
+        }
+    }
+    length == Some(received)
 }
 
 #[cfg(test)]
