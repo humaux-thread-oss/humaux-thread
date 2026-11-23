@@ -313,7 +313,7 @@ fn serve_oauth_with_exchange(
     let enabled = config.is_some();
     let router = match exchange_dsn {
         Some(exchange_dsn) => {
-            // dep: PostgreSQL(role_gateway) — separate binding for the OAuth exchange path.
+            // dep: PostgreSQL(role_gateway) — §79.2 keeps role permissions fixed in the wrong-DSN control.
             let exchange_pool = h.rt.block_on(RuntimeDbPool::connect(exchange_dsn)).unwrap();
             oauth_http::router_with_ports(
                 Arc::clone(&guard),

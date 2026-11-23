@@ -604,7 +604,6 @@ pub async fn exchange_code(
     let Some(consumed) = txn.consume_code(&SecretHash::of_secret(presented)).await? else {
         return Ok(Err(OAuthReason::CODE_INVALID));
     };
-    // ponytail: tokens issued from a replayed code are not revoked (no code→grant link in 0268); add the link + revoke in a migration card (RFC 6749 §4.1.2 SHOULD)
     let view = ConsumedCodeView {
         client_id: &consumed.client_id,
         redirect_uri: &consumed.redirect_uri,
