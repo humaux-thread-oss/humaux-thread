@@ -434,7 +434,7 @@ const OVERLAY_SQL: &str = r#"
                     AND original.stream_seq = intake.stream_seq
                    WHERE intake.tenant_id = eo.tenant_id
                      AND intake.evidence_id = eo.evidence_id
-                     AND intake.event_type = 'EVIDENCE_ACCEPTED'
+                     AND intake.event_type IN ('EVIDENCE_ACCEPTED', 'MEMORY_LIFECYCLE')
                      AND intake.status IN ('PENDING', 'PROCESSING')
                      AND original.scope_kind = sl.scope_kind
                      AND original.scope_id = sl.scope_id
