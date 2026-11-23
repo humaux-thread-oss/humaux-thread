@@ -105,7 +105,7 @@ pub(crate) struct Fixture {
     has_context_tasks: bool,
     /// Serializes fixture mutations within a process. Snapshot identity is established
     /// separately by the importing transaction harness, not by this mutex.
-    _quiet: std::sync::MutexGuard<'static, ()>,
+    _quiet: Option<std::sync::MutexGuard<'static, ()>>,
 }
 
 /// One fixture at a time inside this binary — see [`Fixture::_quiet`].
@@ -115,6 +115,10 @@ static QUIET: std::sync::Mutex<()> = std::sync::Mutex::new(());
 // exercise the staged strict port.
 #[allow(dead_code)]
 impl Fixture {
+    pub(crate) fn additional_context_tenant(&self) -> Self {
+        setup_with_lock(None).expect("second tenant inside the same isolated fixture")
+    }
+
     pub(crate) fn seed_strict_member(&mut self) -> Uuid {
         let id = self
             .admin
@@ -175,6 +179,55 @@ impl Fixture {
             &[&self.tenant_id, &evidence_id],
         ).expect("commit a synthetic pending lifecycle ticket");
         assert_eq!(row.get::<_, String>(0), "PENDING");
+    }
+
+    pub(crate) fn model_context_correction(&mut self, evidence_id: Uuid) {
+        let mut txn = self.admin.transaction().expect("correction fixture");
+        assert_eq!(
+            txn.execute(
+                "UPDATE ops.outbox SET event_type='MEMORY_LIFECYCLE'
+             WHERE tenant_id=$1 AND evidence_id=$2 AND event_type='EVIDENCE_ACCEPTED'",
+                &[&self.tenant_id, &evidence_id],
+            )
+            .expect("correction has a lifecycle carrier"),
+            1
+        );
+        assert_eq!(
+            txn.execute(
+                "UPDATE private.events SET event_kind='USER_CORRECTION' WHERE event_id=$1",
+                &[&evidence_id],
+            )
+            .expect("correction body"),
+            1
+        );
+        txn.commit().expect("commit correction fixture");
+    }
+
+    pub(crate) fn archive_context_memory(&mut self, memory_id: Uuid) {
+        assert_eq!(self.admin.execute(
+            "UPDATE private.memory_records SET archived_at=now() WHERE tenant_id=$1 AND memory_id=$2",
+            &[&self.tenant_id, &memory_id],
+        ).expect("archive correction Memory"), 1);
+    }
+
+    pub(crate) fn tombstone_context_intake(&mut self, evidence_id: Uuid) {
+        let mut txn = self.admin.transaction().expect("tombstone fixture");
+        txn.batch_execute("SET LOCAL ROLE role_maintenance")
+            .expect("fixture maintenance role");
+        txn.query_one(
+            "SELECT set_config('app.tenant_id', $1, true)",
+            &[&self.tenant_id.to_string()],
+        )
+        .expect("scope the synthetic tombstone");
+        let state: String = txn.query_one(
+            "UPDATE projection.stream_log sl SET state='TOMBSTONED' FROM ops.outbox ob
+             WHERE ob.tenant_id=$1 AND ob.evidence_id=$2 AND ob.event_type='EVIDENCE_ACCEPTED'
+             AND sl.tenant_id=ob.tenant_id AND sl.commit_seq=ob.commit_seq AND sl.stream_seq=ob.stream_seq
+             RETURNING sl.state",
+            &[&self.tenant_id, &evidence_id],
+        ).expect("tombstone original Evidence anchor").get(0);
+        assert_eq!(state, "TOMBSTONED");
+        txn.commit().expect("commit original ticket tombstone");
     }
 
     pub(crate) fn remove_strict_anchor(&mut self, evidence_id: Uuid) {
@@ -377,6 +430,10 @@ pub(crate) fn setup() -> Option<Fixture> {
     let quiet = QUIET
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    setup_with_lock(Some(quiet))
+}
+
+fn setup_with_lock(quiet: Option<std::sync::MutexGuard<'static, ()>>) -> Option<Fixture> {
     let Ok(dsn) = std::env::var("HUMAUX_TEST_PG_DSN") else {
         skip_or_fail(NAME, "missing object: Postgres DSN", ExternalDep::Postgres);
         return None;

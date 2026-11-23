@@ -3772,6 +3772,31 @@ async fn context_wire_coverage(handle: &mut Handle, wires: [ContextWire<'_>; 2],
             handle
                 .admin
                 .execute(
+                    "UPDATE ops.outbox SET status='DONE'
+                 WHERE tenant_id=$1 AND evidence_id=$2 AND event_type='EVIDENCE_ACCEPTED'",
+                    &[&handle.tenant_id, &evidence_uuid],
+                )
+                .expect("settle original Evidence while its projection ticket stays pending"),
+            1
+        );
+    });
+    for wire in wires {
+        let (status, response) = wire.context(workspace, Some(json!(token))).await;
+        assert_eq!(status, 200, "{response}");
+        let result = assert_tool_response(&response, ToolName::Context);
+        assert!(
+            result.get("recent_evidence").is_none(),
+            "FIX-773 settled Evidence must be omitted on both MCP routes"
+        );
+        assert!(result["handoff"].is_object());
+        assert_eq!(result["content"]["items"], json!([]));
+        assert_eq!(result["content"]["completeness"]["returned"], 0);
+    }
+    tokio::task::block_in_place(|| {
+        assert_eq!(
+            handle
+                .admin
+                .execute(
                     "DELETE FROM ops.outbox WHERE tenant_id=$1 AND evidence_id=$2",
                     &[&handle.tenant_id, &evidence_uuid],
                 )

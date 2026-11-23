@@ -329,6 +329,131 @@ fn strict_context_evidence_processing_is_independent_of_lifecycle_tickets() {
 }
 
 #[test]
+fn strict_context_evidence_processing_ignores_pending_lifecycle_state() {
+    let Some(mut f) = setup() else { return };
+    let ctx = StrictContext::new(&mut f);
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let pool = rt.block_on(strict_gateway(&f.dsn));
+    let processing = rt.block_on(ctx.write_class(&pool, &ctx.key, "INTERNAL", "processing"));
+    f.set_evidence_processing(processing.evidence_id, "PROCESSING");
+    f.seed_context_lifecycle_ticket(processing.evidence_id);
+    let later = rt.block_on(ctx.write(&pool, &ctx.key));
+    let result = rt
+        .block_on(ctx.read(&pool, Some(&later.consistency_token), &ctx.family))
+        .expect("covered Context");
+    let evidence = &result.bodies.recent_evidence;
+    assert_eq!(evidence.len(), 2);
+    assert_eq!(evidence[1].evidence_id, processing.evidence_id);
+    assert_eq!(
+        evidence[1].processing_state,
+        ProcessingState::Processing,
+        "FIX-773 actual processing state must come from Evidence intake"
+    );
+    assert_eq!(
+        evidence[1].payload,
+        serde_json::json!({"content":"processing"})
+    );
+    rt.block_on(pool.pool().close());
+}
+
+#[test]
+fn strict_context_evidence_processing_preserves_correction_memory() {
+    let Some(mut f) = setup() else { return };
+    let ctx = StrictContext::new(&mut f);
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let pool = rt.block_on(strict_gateway(&f.dsn));
+    let correction = rt.block_on(ctx.write(&pool, &ctx.key));
+    // A correction writes Memory immediately and has only a lifecycle carrier.
+    f.model_context_correction(correction.evidence_id);
+    let replacement = seed_for_evidence(&mut f, correction.evidence_id, "UserCorrection", 1)[0];
+    let token = Some(correction.consistency_token.as_str());
+    let active = rt
+        .block_on(ctx.read(&pool, token, &ctx.family))
+        .expect("correction");
+    assert_eq!(assembled_ids(&active), [replacement]);
+    assert!(active.bodies.recent_evidence.is_empty());
+    f.archive_context_memory(replacement);
+    let archived = rt
+        .block_on(ctx.read(&pool, token, &ctx.family))
+        .expect("archived correction");
+    assert!(assembled_ids(&archived).is_empty());
+    assert!(
+        archived.bodies.recent_evidence.is_empty(),
+        "FIX-773 archived correction must not fall back to raw Evidence"
+    );
+    rt.block_on(pool.pool().close());
+}
+
+#[test]
+fn strict_context_evidence_processing_respects_original_tombstone() {
+    let Some(mut f) = setup() else { return };
+    let ctx = StrictContext::new(&mut f);
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let pool = rt.block_on(strict_gateway(&f.dsn));
+    let revoked = rt.block_on(ctx.write(&pool, &ctx.key));
+    f.seed_context_lifecycle_ticket(revoked.evidence_id);
+    f.tombstone_context_intake(revoked.evidence_id);
+    let live = rt.block_on(ctx.write(&pool, &ctx.key));
+    let result = rt
+        .block_on(ctx.read(&pool, Some(&live.consistency_token), &ctx.family))
+        .expect("tombstone proves suppression");
+    assert_eq!(
+        result
+            .bodies
+            .recent_evidence
+            .iter()
+            .map(|item| item.evidence_id)
+            .collect::<Vec<_>>(),
+        [live.evidence_id],
+        "FIX-773 original tombstone suppresses raw Evidence despite a pending lifecycle ticket"
+    );
+    rt.block_on(pool.pool().close());
+}
+
+#[test]
+fn strict_context_evidence_processing_preserves_unequal_tenant_counts() {
+    let Some(mut first) = setup() else { return };
+    let mut second = first.additional_context_tenant();
+    let a = StrictContext::new(&mut first);
+    let b = StrictContext::new(&mut second);
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let pool = rt.block_on(strict_gateway(&first.dsn));
+    let a1 = rt.block_on(a.write(&pool, &a.key));
+    first.set_evidence_processing(a1.evidence_id, "DONE");
+    let a2 = rt.block_on(a.write(&pool, &a.key));
+    let b1 = rt.block_on(b.write(&pool, &b.key));
+    let b2 = rt.block_on(b.write(&pool, &b.key));
+    for (ctx, token, ids) in [
+        (&a, &a2.consistency_token, vec![a2.evidence_id]),
+        (
+            &b,
+            &b2.consistency_token,
+            vec![b2.evidence_id, b1.evidence_id],
+        ),
+    ] {
+        let actual = rt
+            .block_on(ctx.read(&pool, Some(token), &ctx.family))
+            .expect("tenant Context");
+        assert_eq!(
+            actual
+                .bodies
+                .recent_evidence
+                .iter()
+                .map(|item| item.evidence_id)
+                .collect::<Vec<_>>(),
+            ids,
+            "FIX-773 independent Evidence identities and unequal counts per tenant"
+        );
+    }
+    assert_eq!(
+        rt.block_on(a.read(&pool, Some(&b2.consistency_token), &a.family))
+            .err(),
+        Some(ErrorCode::Forbidden)
+    );
+    rt.block_on(pool.pool().close());
+}
+
+#[test]
 fn strict_context_assembly_shares_budget_and_preserves_handoff() {
     let Some(mut f) = setup() else { return };
     let ctx = StrictContext::new(&mut f);
@@ -659,6 +784,50 @@ fn wait_for_context_proof(admin: &mut Client) -> Result<bool, postgres::Error> {
         std::thread::yield_now();
     }
     Ok(false)
+}
+
+#[test]
+fn strict_context_evidence_processing_is_pinned_by_proof() {
+    let Some(mut f) = setup() else { return };
+    let ctx = StrictContext::new(&mut f);
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let pool = rt.block_on(strict_gateway(&f.dsn));
+    let write = rt.block_on(ctx.write(&pool, &ctx.key));
+    let lock = hold_context_proof(&mut f);
+    let reader = rt.spawn(async move {
+        let token = Some(write.consistency_token.as_str());
+        let old = ctx.read(&pool, token, &ctx.family).await;
+        let fresh = ctx.read(&pool, token, &ctx.family).await;
+        pool.pool().close().await;
+        [old, fresh]
+    });
+    let waited = wait_for_context_proof(&mut f.admin);
+    if matches!(waited, Ok(true)) {
+        f.set_evidence_processing(write.evidence_id, "DONE");
+    }
+    let unlock = f.admin.query_one("SELECT pg_advisory_unlock($1)", &[&lock]);
+    let pair = rt.block_on(async { tokio::time::timeout(Duration::from_secs(15), reader).await });
+    assert!(unlock.expect("release proof barrier").get::<_, bool>(0));
+    assert!(
+        waited.expect("observe PG lock wait"),
+        "proof must pin a snapshot before settle"
+    );
+    let [old, fresh] = pair
+        .expect("bounded reads")
+        .expect("reader task")
+        .map(|result| result.expect("covered Context"));
+    assert_eq!(
+        old.bodies
+            .recent_evidence
+            .first()
+            .map(|item| item.evidence_id),
+        Some(write.evidence_id),
+        "FIX-773 in-flight state must use the snapshot pinned by proof"
+    );
+    assert!(
+        fresh.bodies.recent_evidence.is_empty(),
+        "a fresh request sees settlement"
+    );
 }
 
 #[test]
