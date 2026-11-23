@@ -2,7 +2,9 @@
 import argparse
 from collections import Counter
 from hashlib import sha256
+import hmac
 import json
+import os
 from pathlib import Path
 
 SEED = 20261123
@@ -41,8 +43,26 @@ ENTRY = {
     "subject": "remember.put", "affect": "remember.put", "project": "continuity.publish",
     "latest": "memory.note_put", "continuity": "continuity.publish",
 }
-NEGATIVE = ("cross_tenant", "cross_workspace", "other_user_private", "wrong_subject", "cross_affect_rows",
-            "superseded", "archived", "projection_pending", "lane_failure", "empty_authorized", "unsupported_mode")
+NEGATIVE = {
+    "cross_tenant": "must_exclude", "cross_workspace": "must_exclude",
+    "other_user_private": "must_exclude", "wrong_subject": "must_exclude",
+    "cross_affect_rows": "must_exclude", "superseded": "must_exclude",
+    "archived": "must_exclude", "authoritative_tombstone": "must_exclude",
+    "empty_authorized": "legitimate_empty", "unsupported_mode": "dependency_unavailable",
+    "embedding_dependency_failure": "dependency_unavailable", "sparse_leg_failure": "degraded_dense",
+    "permissive_projection_lag": "degraded_best_effort", "strict_uncovered": "projection_lag_terminal",
+    "strict_scope": "terminal", "strict_expiry": "terminal", "strict_family": "terminal",
+    "strict_retired_generation": "terminal", "strict_late_frontier": "covered_overlay_or_terminal",
+    "strict_no_serving": "pg_only_or_terminal", "wrong_project_continuity": "refuse",
+}
+NOT_RUN = {
+    "customer_session": "no dedicated customer conversation authorization surface",
+    "as_of": "no arbitrary as-of recall input",
+    "action_precheck": "full before-action SUT absent",
+    "dense_failure_bm25_product": "D-G full implementation at the pinned SHA absent",
+    "career_subject": "no independent CAREER subject kind",
+    "agent_filter": "no agent_id recall filter",
+}
 
 
 def select(row, axis, size):
@@ -85,16 +105,8 @@ def generate():
 
 
 def negatives():
-    # A frozen requirement is not an implemented gate. The independent expected outcome
-    # drives the CI fixture when the corresponding product route has been wired.
-    for axis in NEGATIVE:
-        yield {
-            "case": axis,
-            "gold_source": None,
-            "expected": "reject_unsupported" if axis == "unsupported_mode" else
-                        "cannot_establish" if axis in ("projection_pending", "lane_failure") else
-                        "empty" if axis == "empty_authorized" else "must_exclude",
-        }
+    for case, expected in NEGATIVE.items():
+        yield {"case": case, "gold_source": None, "expected": expected}
 
 
 def digest(rows):
@@ -127,13 +139,51 @@ def report(rows):
     }
 
 
+def lock(rows, key):
+    projects = sorted({r["project"] for r in rows},
+                      key=lambda name: sha256(f"{SEED}:project:{name}".encode()).digest())
+    tune_projects = set(projects[:15])
+    tune = [r for r in rows if r["project"] in tune_projects]
+    holdout = [r for r in rows if r["project"] not in tune_projects]
+    assert not {r["project"] for r in tune} & {r["project"] for r in holdout}
+
+    def commit(label, terms):
+        mac = hmac.new(key, f"humaux-newarch-synthetic-v2/{label}\0".encode(), sha256)
+        for term in terms:
+            mac.update(json.dumps(term, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode() + b"\n")
+        return mac.hexdigest()
+
+    cells = {k: dict(Counter(r["axis"] for r in values)) for k, values in (("tune", tune), ("holdout", holdout))}
+    assert all(n == 75 for n in cells["tune"].values())
+    assert all(n == 50 for n in cells["holdout"].values())
+    return {
+        "logical_inputs_hmac": commit("corpus", [(r["entry"], r["evidence"], r["expected"]["source_key"]) for r in rows]),
+        "candidate_questions_hmac": commit("questions", [(r["candidate_prompt"], r["expected"]) for r in rows]),
+        "negative_contract_hmac": commit("negatives", list(negatives())),
+        "tune_hmac": commit("tune", tune),
+        "holdout_hmac": commit("holdout", holdout),
+        "project_counts": {"tune": len(tune_projects), "holdout": len(projects) - len(tune_projects)},
+        "candidate_counts": cells,
+        "materialized_gold_locked": False,
+        "holdout_locked": True,
+        "not_run": NOT_RUN,
+    }
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--report", type=Path, required=True)
+    parser.add_argument("--lock", action="store_true")
     args = parser.parse_args()
     rows = list(generate())
     assert rows == list(generate())
-    args.report.write_text(json.dumps(report(rows), indent=2, sort_keys=True) + "\n")
+    summary = report(rows)
+    if args.lock:
+        key = os.environ.pop("HUMAUX_EVAL_PACK_KEY", "").strip().encode()
+        if not key:
+            raise SystemExit("synthetic lock key unavailable")
+        summary.update(lock(rows, key))
+    args.report.write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n")
 
 
 if __name__ == "__main__":

@@ -47,7 +47,7 @@ env:
 
 jobs:
   experiment:
-    if: github.ref != 'refs/heads/exp/newarch-retrieval-ci' || inputs.args != 'newarch-synthetic-fixture'
+    if: github.ref != 'refs/heads/exp/newarch-retrieval-ci' || !startsWith(inputs.args, 'newarch-synthetic-')
     name: cargo xtask <experiment>
     runs-on: ubuntu-24.04-arm
     # The longest legitimate run is the gate soak: SOAK_SECS=1800 + SOAK_DRAIN=420 = 37 min, the gate defaults in
@@ -112,7 +112,7 @@ jobs:
           retention-days: 14
 
   newarch-synthetic-fixture:
-    if: github.ref == 'refs/heads/exp/newarch-retrieval-ci' && inputs.args == 'newarch-synthetic-fixture'
+    if: github.ref == 'refs/heads/exp/newarch-retrieval-ci' && (inputs.args == 'newarch-synthetic-fixture' || inputs.args == 'newarch-synthetic-lock')
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     steps:
@@ -120,9 +120,18 @@ jobs:
         with:
           persist-credentials: false
       - name: Validate synthetic fixture shape without models or dataset locks
+        if: inputs.args == 'newarch-synthetic-fixture'
         run: |
           mkdir -p experiment-results
           python3 experiments/newarch/synthetic.py --report experiment-results/fixture.json
+          (cd experiment-results && sha256sum -- fixture.json > SHA256SUMS)
+      - name: Commit to the deterministic synthetic source and planned folds
+        if: inputs.args == 'newarch-synthetic-lock'
+        env:
+          HUMAUX_EVAL_PACK_KEY: ${{ secrets.HUMAUX_EVAL_PACK_KEY }}
+        run: |
+          mkdir -p experiment-results
+          python3 experiments/newarch/synthetic.py --lock --report experiment-results/fixture.json
           (cd experiment-results && sha256sum -- fixture.json > SHA256SUMS)
       - uses: actions/upload-artifact@v4.6.2
         with:
