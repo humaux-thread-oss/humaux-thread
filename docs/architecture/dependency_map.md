@@ -3596,11 +3596,13 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `maintenance::bootstrap`
 - env `HUMAUX_MAINTENANCE_EMBEDDING_DIMENSION`
+- env `HUMAUX_MAINTENANCE_PG_DSN`
 - env `HUMAUX_MAINTENANCE_PRIVATE_MEMORY_COLLECTION`
 - env `HUMAUX_MAINTENANCE_QDRANT_CIDR`
 - env `HUMAUX_MAINTENANCE_QDRANT_HOST`
 - env `HUMAUX_MAINTENANCE_QDRANT_PORT`
 - service `HTTP(loopback)`
+- service `PostgreSQL(role_maintenance)`
 
 #### `maintenance::deploy_check`
 - service `subprocess(docker)`
@@ -3638,7 +3640,6 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - executes `ops.health_snapshot`
 - env `HUMAUX_MAINTENANCE_HEALTH_SAMPLE_SECONDS`
 - env `HUMAUX_MAINTENANCE_HEALTH_SERVE_METRICS_ADDR`
-- env `HUMAUX_MAINTENANCE_PG_DSN`
 - service `PostgreSQL(role_maintenance)`
 
 #### `maintenance::main`
@@ -14255,6 +14256,7 @@ executed by:
 - `billing-worker::tests::process`
 - `gateway::tests::memory_get_frontier`
 - `gateway::tests::service_credentials`
+- `maintenance::bootstrap`
 - `maintenance::drill`
 - `maintenance::health_serve`
 - `maintenance::main`
@@ -18649,7 +18651,6 @@ why: the onboarding library (provisioning), typed maintenance pool, quota window
 modules naming it:
 - `maintenance::bootstrap`
 - `maintenance::drill`
-- `maintenance::health_serve`
 - `maintenance::main`
 - `maintenance::member`
 - `maintenance::projection_serve`

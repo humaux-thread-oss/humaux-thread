@@ -1,10 +1,10 @@
 //! `maintenance::health_serve` — `humaux-maintenance health serve`, the one resident owner of the §41.2 SQL-derived
 //!   health gauges: a periodic `ops.health_snapshot` sampler plus the loopback `/metrics` + `/status` listener
 //!   (ADR-0061 D-D process side, D-B).
-//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-telemetry, serde_json, time, tokio];
+//! Depends-on: crates=[humaux-application, humaux-domain, humaux-telemetry, serde_json, time, tokio];
 //!   services=[PostgreSQL(role_maintenance) x=[ops.health_snapshot]]; env=[
-//!   HUMAUX_MAINTENANCE_HEALTH_SAMPLE_SECONDS, HUMAUX_MAINTENANCE_HEALTH_SERVE_METRICS_ADDR, HUMAUX_MAINTENANCE_PG_DSN]; modules=[application::health, adapters::postgres, domain::error,
-//!   telemetry::health, telemetry::host, telemetry::metrics, maintenance::main, maintenance::resident]
+//!   HUMAUX_MAINTENANCE_HEALTH_SAMPLE_SECONDS, HUMAUX_MAINTENANCE_HEALTH_SERVE_METRICS_ADDR]; modules=[application::health, domain::error,
+//!   telemetry::health, telemetry::host, telemetry::metrics, maintenance::bootstrap, maintenance::main, maintenance::resident]
 //! Called-by: [maintenance::main]
 //! Invariants: [a scrape never runs SQL, it renders the last publish; a failed or stale (> 2 × interval) sample
 //!   answers 503 with the error and the age, never the last good values; the first sample is taken before the
@@ -23,8 +23,9 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
-use humaux_adapters::postgres::MaintenanceDbPool;
-use humaux_application::health::{self as health_use_case, FinalizedOutcome, ObservedHealth};
+use humaux_application::health::{
+    self as health_use_case, FinalizedOutcome, HealthSnapshotPort, ObservedHealth,
+};
 use humaux_domain::error::ErrorCode;
 use humaux_telemetry::health::{self, AgeBucket, DisclosureOutcome, HealthSnapshot};
 use humaux_telemetry::host::{self, HostSampler, HostSources};
@@ -32,14 +33,13 @@ use humaux_telemetry::metrics::{Routes, render_stage_liveness, stage_recorded, s
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 
-use crate::resident::{self, Last, Latch, with_statement_timeout};
-use crate::{Failure, Output, Result, env, env_parsed};
+use crate::resident::{self, Last, Latch};
+use crate::{Failure, Output, Result, bootstrap, env_parsed};
 
 /// §78.1 / ADR-0061 D-B: this resident mode's own ops listener address (loopback only, no default).
 pub(crate) const METRICS_ADDR: &str = "HUMAUX_MAINTENANCE_HEALTH_SERVE_METRICS_ADDR";
 /// §78.1 / ADR-0061 D-D: seconds between samples; also each sample's statement timeout (no default).
 const SAMPLE_SECONDS: &str = "HUMAUX_MAINTENANCE_HEALTH_SAMPLE_SECONDS";
-const PG_DSN: &str = "HUMAUX_MAINTENANCE_PG_DSN";
 
 const STAGES: [&str; 2] = ["health_host_sampling", "health_db_snapshot"];
 
@@ -150,14 +150,13 @@ fn snapshot(s: &ObservedHealth) -> HealthSnapshot {
     }
 }
 
-/// One bounded read; `Ok(as_of)` after it was published.
 async fn sample_read(
-    pool: &MaintenanceDbPool,
+    port: &dyn HealthSnapshotPort,
     since: OffsetDateTime,
     interval: Duration,
 ) -> std::result::Result<OffsetDateTime, String> {
-    // The client-side bound covers a pool acquire against an unreachable server, which no statement_timeout sees.
-    let read = tokio::time::timeout(interval, health_use_case::sample(pool, since))
+    // ADR-0061 D-D: the client deadline also bounds pool acquisition.
+    let read = tokio::time::timeout(interval, health_use_case::sample(port, since))
         .await
         .map_err(|_| {
             format!("ops.health_snapshot(timestamptz) did not answer within {SAMPLE_SECONDS}")
@@ -167,7 +166,6 @@ async fn sample_read(
     Ok(read.as_of)
 }
 
-/// `health serve`: samples every interval until SIGTERM / SIGINT, serving the last sample on the ops listener.
 pub(crate) async fn serve() -> Result<Output> {
     resident::refuse_owner_credentials()?;
     let addr = resident::ops_addr(METRICS_ADDR)?;
@@ -181,14 +179,10 @@ pub(crate) async fn serve() -> Result<Output> {
     for stage in STAGES {
         humaux_telemetry::metrics::stage_declared(stage, true, true);
     }
-    // ponytail: five small /proc reads on the runtime thread; they never block on I/O, spawn_blocking if that changes
     let mut host_sampler = HostSampler::new(HostSources::default());
     sample_host(&mut host_sampler);
-    // dep: PostgreSQL(role_maintenance) — the sampler's pool; every statement bounded by the interval
-    let pool = MaintenanceDbPool::connect(&with_statement_timeout(&env(PG_DSN)?, interval))
-        .await
-        .map_err(|e| Failure::Infra(format!("connect {PG_DSN}: {e}")))?;
-    let mut watermark = snapshot_iteration(sample_read(&pool, OffsetDateTime::now_utc(), interval))
+    let port = bootstrap::connect_health_snapshot(interval).await?;
+    let mut watermark = snapshot_iteration(sample_read(&port, OffsetDateTime::now_utc(), interval))
         .await
         .map_err(|e| Failure::Infra(format!("first health sample: {e}")))?;
     let last = Arc::new(Last::ok());
@@ -204,7 +198,7 @@ pub(crate) async fn serve() -> Result<Output> {
     );
     let mut ticker = tokio::time::interval(interval);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    ticker.tick().await; // the first tick is immediate; the first sample was taken above
+    ticker.tick().await;
     let mut samples: u64 = 1;
     loop {
         tokio::select! {
@@ -212,7 +206,7 @@ pub(crate) async fn serve() -> Result<Output> {
             _ = ticker.tick() => {}
         }
         sample_host(&mut host_sampler);
-        let outcome = snapshot_iteration(sample_read(&pool, watermark, interval)).await;
+        let outcome = snapshot_iteration(sample_read(&port, watermark, interval)).await;
         samples += 1;
         let mut guard = last.lock().unwrap_or_else(PoisonError::into_inner);
         match outcome {
