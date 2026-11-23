@@ -147,6 +147,7 @@ pub struct GatewayMcpApplication {
     catalog: Arc<CanonicalCatalog>,
     guard: Arc<GatewayGuard>,
     runtime_pool: Arc<RuntimeDbPool>,
+    remember_store: crate::bootstrap::RememberStoreFactory,
     confirmation_notes: Arc<dyn ConfirmationNotePort>,
     continuity_list_merge_attempts: Option<usize>,
     remember_policy: RememberPolicy,
@@ -182,6 +183,28 @@ impl GatewayMcpApplication {
         remember_event_kind: RememberEventKind,
         context_bootstrap: ContextBootstrap,
     ) -> Self {
+        Self::new_wired(
+            catalog,
+            guard,
+            crate::bootstrap::McpWiring::new(runtime_pool),
+            remember_policy,
+            remember_event_kind,
+            context_bootstrap,
+        )
+    }
+
+    pub(crate) fn new_wired(
+        catalog: CanonicalCatalog,
+        guard: Arc<GatewayGuard>,
+        wiring: crate::bootstrap::McpWiring,
+        remember_policy: RememberPolicy,
+        remember_event_kind: RememberEventKind,
+        context_bootstrap: ContextBootstrap,
+    ) -> Self {
+        let crate::bootstrap::McpWiring {
+            runtime_pool,
+            remember_store,
+        } = wiring;
         Self {
             catalog: Arc::new(catalog),
             guard,
@@ -190,6 +213,7 @@ impl GatewayMcpApplication {
             )),
             confirmation_notes: crate::bootstrap::confirmation_note_port(Arc::clone(&runtime_pool)),
             runtime_pool,
+            remember_store,
             continuity_list_merge_attempts: None,
             remember_policy,
             remember_event_kind,
@@ -365,7 +389,6 @@ impl GatewayMcpApplication {
         let requested_workspace = wire.workspace_id;
         let policy = self.remember_policy.clone();
         let bootstrap = self.context_bootstrap.clone();
-        let pool = self.runtime_pool.clone();
         let (source, occurred_at) = match wire.source {
             Some((source, occurred_at)) => (Some(source), occurred_at),
             None => (None, None),
@@ -406,7 +429,7 @@ impl GatewayMcpApplication {
                 },
                 async move |authorization, request| {
                     accept_remember(
-                        &crate::bootstrap::remember_store(&pool),
+                        &self.remember_store.create(),
                         authorization,
                         request,
                         // T04c and ADR-0078 D-D A1: the receipt transaction verifies the run and project before writing.

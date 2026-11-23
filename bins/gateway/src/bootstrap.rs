@@ -481,18 +481,13 @@ impl GatewayRuntime {
         passwordless_login_port(Arc::clone(&self.pool), config)
     }
 
-    /// Share the gateway's request pool with the HTTP route state.
-    pub fn runtime_pool(&self) -> Arc<RuntimeDbPool> {
-        Arc::clone(&self.pool)
-    }
-
     pub fn oauth_http_ports(&self) -> OAuthHttpPorts {
         oauth_http_ports(Arc::clone(&self.pool))
     }
 
     /// §71.3: the gateway's PostgreSQL inbox uses the request pool.
     pub fn billing_webhook_inbox(&self) -> Arc<dyn BillingWebhookInbox> {
-        Arc::new(PostgresBillingWebhookInbox::new(self.runtime_pool()))
+        Arc::new(PostgresBillingWebhookInbox::new(Arc::clone(&self.pool)))
     }
 
     /// M02-10 routes share the auth-surface switch and admission (ADR-0125).
@@ -626,10 +621,10 @@ impl GatewayBootstrap {
             |_| BootstrapError::new("canonical MCP catalog", "invalid embedded contract");
         let catalog = CanonicalCatalog::load().map_err(invalid_catalog)?;
         let advertised = catalog.trusted_catalog().map_err(invalid_catalog)?;
-        let mut application = GatewayMcpApplication::new(
+        let mut application = GatewayMcpApplication::new_wired(
             catalog,
             guard.clone(),
-            Arc::clone(&pool),
+            McpWiring::new(Arc::clone(&pool)),
             self.remember_policy,
             self.remember_event_kind,
             self.context_bootstrap,
@@ -2634,11 +2629,26 @@ pub fn passwordless_login_port(
     ))
 }
 
-/// Assemble the existing atomic PG remember implementation (§34.0.1).
-pub(crate) fn remember_store(
-    pool: &RuntimeDbPool,
-) -> impl humaux_application::remember::RememberStore + '_ {
-    humaux_adapters::remember::PostgresRememberStore::new(pool, commercial_write_quota())
+pub(crate) struct McpWiring {
+    pub(crate) runtime_pool: Arc<RuntimeDbPool>,
+    pub(crate) remember_store: RememberStoreFactory,
+}
+
+impl McpWiring {
+    pub(crate) fn new(runtime_pool: Arc<RuntimeDbPool>) -> Self {
+        Self {
+            remember_store: RememberStoreFactory(Arc::clone(&runtime_pool)),
+            runtime_pool,
+        }
+    }
+}
+
+pub(crate) struct RememberStoreFactory(Arc<RuntimeDbPool>);
+
+impl RememberStoreFactory {
+    pub(crate) fn create(&self) -> impl humaux_application::remember::RememberStore + '_ {
+        humaux_adapters::remember::PostgresRememberStore::new(&self.0, commercial_write_quota())
+    }
 }
 
 /// Apply the operator's public client registrations as one transaction before exposing the OAuth surface.
