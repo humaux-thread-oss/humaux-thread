@@ -8708,6 +8708,7 @@ read by:
 
 written by:
 - process(humaux-consolidation-worker): `adapters::private_inference_rpc`
+- process(humaux-private-worker): `adapters::private_inference_rpc`
 
 executed by:
 

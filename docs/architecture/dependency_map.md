@@ -4450,6 +4450,10 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(role_retrieval_worker)`
 - service `PostgreSQL(owner)`
 
+#### `adapters::private_inference_rpc`
+- writes `ops.private_inference_rpc_calls`
+- service `PostgreSQL(any)`
+
 #### `adapters::private_projection_registry`
 - reads `private.memory_records`
 - writes `projection.embedding_fingerprints`
@@ -9530,6 +9534,7 @@ read by:
 
 written by:
 - process(humaux-consolidation-worker): `adapters::private_inference_rpc`
+- process(humaux-private-worker): `adapters::private_inference_rpc`
 
 executed by:
 
