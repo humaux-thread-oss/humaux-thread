@@ -819,8 +819,53 @@ fn maintenance_metric_slots_match_closed_label_order() {
     );
 }
 
+#[cfg(test)]
+static MAINTENANCE_METRICS_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[test]
+fn every_maintenance_task_classifies_the_door_result() {
+    let _guard = MAINTENANCE_METRICS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for task in Task::ALL {
+        let slot = task_slot(task);
+        let counts = || {
+            (
+                metrics::maintenance_task_runs_total(slot, outcome_slot(TaskOutcome::Ok)),
+                metrics::maintenance_task_runs_total(slot, outcome_slot(TaskOutcome::Failed)),
+                metrics::maintenance_task_rows_total(slot),
+            )
+        };
+        for (scenario, affected, delta) in [
+            ("success with rows", Some(7), (1, 0, 7)),
+            ("success with zero rows", Some(0), (1, 0, 0)),
+            ("failure", None, (0, 1, 0)),
+        ] {
+            let before = counts();
+            count_task_call(task, affected);
+            let after = counts();
+            assert_eq!(
+                (after.0 - before.0, after.1 - before.1),
+                (delta.0, delta.1),
+                "{} {scenario}: ok/failed runs",
+                task.label()
+            );
+            assert_eq!(
+                after.2 - before.2,
+                delta.2,
+                "{} {scenario}: affected rows",
+                task.label()
+            );
+        }
+    }
+}
+
 #[test]
 fn maintenance_metrics_render_exact_counts_and_optional_gauges() {
+    let _guard = MAINTENANCE_METRICS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let before = render_metrics();
     count_task_call(Task::Snapshots, Some(7));
     count_task_call(Task::Snapshots, None);
     count_task_call(Task::Reissue, Some(0));
@@ -828,25 +873,27 @@ fn maintenance_metrics_render_exact_counts_and_optional_gauges() {
     for (metric, expected) in [
         (
             r#"maintenance_task_runs_total{task="snapshots",outcome="ok"}"#,
-            "1",
+            1,
         ),
         (
             r#"maintenance_task_runs_total{task="snapshots",outcome="failed"}"#,
-            "1",
+            1,
         ),
         (r#"maintenance_task_rows_total{task="snapshots"}"#, "7"),
         (
             r#"maintenance_task_runs_total{task="reissue",outcome="ok"}"#,
-            "1",
+            1,
         ),
         (r#"maintenance_task_rows_total{task="reissue"}"#, "0"),
     ] {
-        assert_eq!(
+        let sample = |body: &str| {
             body.lines()
-                .find_map(|line| line.strip_prefix(metric)?.strip_prefix(' ')),
-            Some(expected),
-            "{metric}"
-        );
+                .find_map(|line| line.strip_prefix(metric)?.strip_prefix(' '))
+                .expect("maintenance sample")
+                .parse::<u64>()
+                .expect("integer sample")
+        };
+        assert_eq!(sample(&body) - sample(&before), expected, "{metric}");
     }
     assert!(
         !body
@@ -1206,7 +1253,13 @@ mod tests {
 
     #[test]
     fn stage_output_uses_task_product() {
-        use super::{DrReading, Run, Task, finish_dr_reading, render_stage_liveness};
+        use super::{
+            DrReading, MAINTENANCE_METRICS_TEST_LOCK, Run, Task, finish_dr_reading,
+            render_stage_liveness,
+        };
+        let _guard = MAINTENANCE_METRICS_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         assert_eq!(Task::ALL.len(), 13);
         assert_eq!(
             Task::ALL.map(Task::label).join(","),

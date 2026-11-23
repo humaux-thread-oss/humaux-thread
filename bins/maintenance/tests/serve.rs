@@ -822,7 +822,7 @@ fn paged_ticket_sweep_metrics_count_committed_rows() {
     let _serve = spawn(&keys(addr, &db.maintenance_dsn, 1, 1));
     let db = std::cell::RefCell::new(&mut db);
     let committed = || {
-        // dep: PostgreSQL(owner) — the two doors committed on both tenant pages before the scrape.
+        // dep: PostgreSQL(owner)
         let row = db
             .borrow_mut()
             .client()
@@ -836,7 +836,6 @@ fn paged_ticket_sweep_metrics_count_committed_rows() {
             .expect("read committed ticket transitions");
         (row.get::<_, i64>(0), row.get::<_, i64>(1)) == (2, 3)
     };
-    // Check the committed writes, then scrape. Any metric mismatch fails its own assertion.
     poll(addr, "/status", Duration::from_secs(20), |_| committed())
         .expect("both tenant pages commit");
     assert!(
