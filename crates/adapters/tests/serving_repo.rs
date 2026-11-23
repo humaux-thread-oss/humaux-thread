@@ -22,7 +22,9 @@
 //! Three-state skip (§79.2): no DSN, unreachable DB, or `ux_serving_one` missing all print a
 //! visible SKIP and return.
 
-use std::time::SystemTime;
+use std::sync::mpsc::sync_channel;
+use std::thread::{self, Scope, ScopedJoinHandle};
+use std::time::{Duration, Instant, SystemTime};
 
 use humaux_adapters::postgres::{MaintenanceDbPool, RuntimeDbPool};
 use humaux_adapters::serving_repo::{self, SwitchOutcome};
@@ -31,7 +33,7 @@ use humaux_domain::ids::{TenantId, UserId, WorkspaceId};
 use humaux_projection::serving::{ContinuationVerdict, StreamFamily};
 use humaux_testkit::{DbFixtureSkipReason, DbIntegrationFixture, run_db_fixture};
 use postgres::error::SqlState;
-use postgres::{Client, NoTls};
+use postgres::{Client, GenericClient, NoTls};
 use sqlx::types::Uuid;
 use sqlx::{Connection, PgConnection};
 
@@ -77,6 +79,8 @@ impl Drop for Handle {
 const U6_DOOR: &str =
     "projection.sparse_coverage_identity(uuid,text,uuid,text,text,text,text,text,text)";
 
+type OpenedRebuild = (Uuid, i32, i64, bool);
+
 struct U6Fixture {
     family: StreamFamily,
     label: String,
@@ -118,24 +122,23 @@ impl U6Fixture {
 
     fn open(&self, admin: &mut Client) -> Uuid {
         let mut txn = admin.transaction().unwrap();
-        // dep: PostgreSQL(role_maintenance) — production rebuild_open ACL
-        txn.batch_execute("SET LOCAL ROLE role_maintenance")
-            .unwrap();
-        txn.query_one(
-            "SELECT set_config('humaux.tenant_id', $1, true)",
-            &[&self.label],
-        )
-        .unwrap();
-        let run = txn
-            .query_one(
-                "SELECT run_id FROM projection.rebuild_open($1,'workspace',$2,'private_memory', \
-                    'PRIVATE_MEMORY','v1',sha256(convert_to($3,'UTF8')))",
-                &[&self.family.tenant_id.0, &self.family.scope_id, &self.label],
-            )
-            .unwrap()
-            .get(0);
+        bind_maintenance(&mut txn, self.family.tenant_id.0).unwrap();
+        let (run, _, _, _) = self.open_in_txn(&mut txn, &self.label).unwrap();
         txn.commit().unwrap();
         run
+    }
+
+    fn open_in_txn(
+        &self,
+        txn: &mut postgres::Transaction<'_>,
+        fingerprint: &str,
+    ) -> Result<OpenedRebuild, postgres::Error> {
+        let row = txn.query_one(
+            "SELECT run_id, generation, boundary_seq, resumed FROM projection.rebuild_open(\
+                $1,'workspace',$2,'private_memory','PRIVATE_MEMORY','v1',sha256(convert_to($3,'UTF8')))",
+            &[&self.family.tenant_id.0, &self.family.scope_id, &fingerprint],
+        )?;
+        Ok((row.get(0), row.get(1), row.get(2), row.get(3)))
     }
 
     fn close(&self, admin: &mut Client, run: Uuid) {
@@ -153,8 +156,8 @@ impl U6Fixture {
         txn.commit().unwrap();
     }
 
-    fn report(&self, admin: &mut Client, run: Uuid) -> String {
-        admin.query_one(
+    fn report(&self, client: &mut impl GenericClient, run: Uuid) -> String {
+        client.query_one(
             "SELECT jsonb_build_object( \
                  'run_id', r.run_id, 'generation', r.generation, 'boundary_seq', r.boundary_seq, 'h2', 0, \
                  'bm25_missing_points', 0, 'sparse_coverage', jsonb_build_object( \
@@ -249,6 +252,15 @@ fn close_with_receipt(
     Ok(())
 }
 
+fn receipt_state(admin: &mut Client, run: Uuid) -> (bool, bool, Option<String>) {
+    let row = admin.query_one(
+        "SELECT closed_at IS NOT NULL, coalesce(report ? 'sparse_coverage', false), \
+                report->>'sparse_coverage_unavailable' FROM projection.rebuild_runs WHERE run_id = $1",
+        &[&run],
+    ).unwrap();
+    (row.get(0), row.get(1), row.get(2))
+}
+
 fn activate_again(
     txn: &mut postgres::Transaction<'_>,
     tenant: Uuid,
@@ -278,6 +290,58 @@ enum HeldWrite {
     Highwater,
 }
 
+fn backend_pid(txn: &mut postgres::Transaction<'_>) -> i32 {
+    txn.query_one("SELECT pg_backend_pid()", &[])
+        .unwrap()
+        .get(0)
+}
+
+fn start_maintenance_session<'scope, 'env, T: Send + 'scope>(
+    scope: &'scope Scope<'scope, 'env>,
+    tenant: Uuid,
+    operation: impl FnOnce(&mut postgres::Transaction<'_>) -> Result<T, postgres::Error> + Send + 'scope,
+) -> (i32, ScopedJoinHandle<'scope, Result<T, postgres::Error>>) {
+    let (send, recv) = sync_channel(1);
+    let worker = scope.spawn(move || {
+        let dsn = std::env::var("HUMAUX_TEST_PG_DSN").unwrap();
+        // dep: PostgreSQL(owner) — independent PG session under the maintenance role
+        let mut client = Client::connect(&dsn, NoTls).unwrap();
+        let mut txn = client
+            .build_transaction()
+            .isolation_level(postgres::IsolationLevel::ReadCommitted)
+            .start()?;
+        bind_maintenance(&mut txn, tenant)?;
+        txn.batch_execute("SET LOCAL statement_timeout = '10s'")?;
+        send.send(backend_pid(&mut txn)).unwrap();
+        let result = operation(&mut txn)?;
+        txn.commit()?;
+        Ok(result)
+    });
+    (recv.recv_timeout(Duration::from_secs(5)).unwrap(), worker)
+}
+
+fn observe_checkpoint_wait(
+    observer: &mut postgres::Transaction<'_>,
+    waiter: i32,
+    expected_blockers: &[i32],
+) -> bool {
+    let start = Instant::now();
+    loop {
+        let blockers: Vec<i32> = observer
+            .query_one("SELECT pg_blocking_pids($1)", &[&waiter])
+            .unwrap()
+            .get(0);
+        if blockers.iter().any(|pid| expected_blockers.contains(pid)) {
+            eprintln!("READ COMMITTED checkpoint wait: PID {waiter} blocked by {blockers:?}");
+            return true;
+        }
+        if start.elapsed() > Duration::from_secs(5) {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
 fn commit_ordered_sessions(
     mut first: postgres::Transaction<'_>,
     held: HeldWrite,
@@ -285,49 +349,16 @@ fn commit_ordered_sessions(
     run: Uuid,
     receipt: String,
 ) -> Result<(), postgres::Error> {
-    let results = std::thread::scope(|scope| {
-        let (send, recv) = std::sync::mpsc::sync_channel(1);
-        let second = scope.spawn(move || {
-            let dsn = std::env::var("HUMAUX_TEST_PG_DSN").unwrap();
-            // dep: PostgreSQL(owner) — second independent PG session
-            let mut client = Client::connect(&dsn, NoTls).unwrap();
-            let mut txn = client
-                .build_transaction()
-                .isolation_level(postgres::IsolationLevel::ReadCommitted)
-                .start()
-                .unwrap();
-            bind_maintenance(&mut txn, tenant).unwrap();
-            txn.batch_execute("SET LOCAL statement_timeout = '10s'")
-                .unwrap();
-            let pid: i32 = txn
-                .query_one("SELECT pg_backend_pid()", &[])
-                .unwrap()
-                .get(0);
-            send.send(pid).unwrap();
+    let results = thread::scope(|scope| {
+        let first_pid = backend_pid(&mut first);
+        let (pid, second) = start_maintenance_session(scope, tenant, |txn| {
             if matches!(held, HeldWrite::Close) {
-                activate_again(&mut txn, tenant)?;
+                activate_again(txn, tenant)
             } else {
-                close_with_receipt(&mut txn, run, &receipt)?;
+                close_with_receipt(txn, run, &receipt)
             }
-            txn.commit()
         });
-        let pid = recv
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .unwrap();
-        let start = std::time::Instant::now();
-        let blocked = loop {
-            let waits: bool = first
-                .query_one(
-                    "SELECT pg_backend_pid() = ANY(pg_blocking_pids($1))",
-                    &[&pid],
-                )
-                .unwrap()
-                .get(0);
-            if waits || start.elapsed() > std::time::Duration::from_secs(5) {
-                break waits;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        };
+        let blocked = observe_checkpoint_wait(&mut first, pid, &[first_pid]);
         first.commit().unwrap();
         (blocked, second.join().unwrap())
     });
@@ -365,12 +396,7 @@ fn exercise_close_wait(name: &str, held: HeldWrite) {
             }
         }
         let second = commit_ordered_sessions(first, held, tenant, run, receipt);
-        let row = handle.admin.query_one(
-            "SELECT closed_at IS NOT NULL, coalesce(report ? 'sparse_coverage', false), \
-                    report->>'sparse_coverage_unavailable' FROM projection.rebuild_runs WHERE run_id = $1",
-            &[&run],
-        ).unwrap();
-        let state: (bool, bool, Option<String>) = (row.get(0), row.get(1), row.get(2));
+        let state = receipt_state(&mut handle.admin, run);
         eprintln!("Final receipt: {state:?}");
         match held {
             HeldWrite::Close => {
@@ -431,6 +457,220 @@ fn u6_activation_commits_before_waiting_close() {
 #[test]
 fn u6_h2_change_refuses_waiting_close() {
     exercise_close_wait("u6_h2_change_refuses_waiting_close", HeldWrite::Highwater);
+}
+
+fn activation(
+    client: &mut impl GenericClient,
+    tenant: Uuid,
+    version: &str,
+) -> (bool, Option<Uuid>) {
+    let row = client
+        .query_one(
+            "SELECT serving, sparse_activation FROM projection.stream_checkpoints \
+             WHERE tenant_id = $1 AND projection_version = $2",
+            &[&tenant, &version],
+        )
+        .unwrap();
+    (row.get(0), row.get(1))
+}
+
+fn switch_checkpoints(
+    txn: &mut postgres::Transaction<'_>,
+    tenant: Uuid,
+    version: &str,
+) -> Result<(), postgres::Error> {
+    // Hold the same two maintenance UPDATEs as the switch adapter before committing.
+    let cleared = txn.execute(
+        "UPDATE projection.stream_checkpoints SET serving = false WHERE tenant_id = $1 AND serving",
+        &[&tenant],
+    )?;
+    let activated = txn.execute(
+        "UPDATE projection.stream_checkpoints SET serving = true, shadow = false \
+         WHERE tenant_id = $1 AND projection_version = $2",
+        &[&tenant, &version],
+    )?;
+    assert_eq!((cleared, activated), (1, 1));
+    Ok(())
+}
+
+fn assert_one_open(client: &mut Client, tenant: Uuid) {
+    let active: i64 = client
+        .query_one(
+            "SELECT count(*) FROM projection.rebuild_runs \
+             WHERE tenant_id = $1 AND projection_version = 'v1' AND closed_at IS NULL",
+            &[&tenant],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(active, 1, "both opens must leave exactly one active run");
+}
+
+#[test]
+fn u6_open_commits_before_waiting_resume_and_switch() {
+    run_db_fixture::<ServingFixture, _>(
+        "u6_open_commits_before_waiting_resume_and_switch",
+        |mut handle| {
+            let fixture = &U6Fixture::seed(&mut handle);
+            let tenant = handle.tenant_id;
+            assert_eq!(activation(&mut handle.admin, tenant, "v1"), (true, None));
+            assert_eq!(fixture.current(&mut handle.admin), None);
+            // dep: PostgreSQL(owner) — keep the opening transaction live while both waiters queue
+            let mut first = handle
+                .admin
+                .build_transaction()
+                .isolation_level(postgres::IsolationLevel::ReadCommitted)
+                .start()
+                .unwrap();
+            bind_maintenance(&mut first, tenant).unwrap();
+            let (run, generation, boundary, resumed) =
+                fixture.open_in_txn(&mut first, &fixture.label).unwrap();
+            assert!(!resumed);
+            let old_activation = activation(&mut first, tenant, "v1")
+                .1
+                .expect("first open binds legacy serving");
+            let receipt = fixture.report(&mut first, run);
+            thread::scope(|scope| {
+                let first_pid = backend_pid(&mut first);
+                let (resume_pid, resume) = start_maintenance_session(scope, tenant, |txn| {
+                    let reopened = fixture.open_in_txn(txn, &fixture.label)?;
+                    Ok((reopened, activation(txn, tenant, "v1")))
+                });
+                assert!(observe_checkpoint_wait(
+                    &mut first,
+                    resume_pid,
+                    &[first_pid]
+                ));
+                let (switch_pid, switch) = start_maintenance_session(scope, tenant, |txn| {
+                    switch_checkpoints(txn, tenant, "v2")
+                });
+                assert!(observe_checkpoint_wait(
+                    &mut first,
+                    switch_pid,
+                    &[first_pid, resume_pid]
+                ));
+                first.commit().unwrap();
+                let (reopened, binding) = resume.join().unwrap().unwrap();
+                assert_eq!(reopened, (run, generation, boundary, true));
+                assert_eq!(
+                    binding,
+                    (true, Some(old_activation)),
+                    "waiting resume must see the committed activation before the switch"
+                );
+                switch.join().unwrap().unwrap();
+                eprintln!(
+                    "open first: same fingerprint resumed {run}, preserving activation {old_activation}"
+                );
+            });
+            assert_one_open(&mut handle.admin, tenant);
+            let (serving, v2_activation) = activation(&mut handle.admin, tenant, "v2");
+            assert!(serving);
+            let v2_activation = v2_activation.expect("the switch must mint v2 activation");
+            assert_ne!(old_activation, v2_activation);
+            assert_eq!(
+                activation(&mut handle.admin, tenant, "v1"),
+                (false, Some(old_activation))
+            );
+
+            let switched_back = handle
+                .rt
+                .block_on(serving_repo::switch_projection_version(
+                    &handle.maintenance,
+                    &fixture.family,
+                    "v1",
+                    Some(("v1".into(), 0)),
+                    Some(("v2".into(), 0)),
+                    ContinuationVerdict::Pass,
+                ))
+                .unwrap();
+            assert_eq!(switched_back, SwitchOutcome::Switched);
+            let (serving, reactivated) = activation(&mut handle.admin, tenant, "v1");
+            assert!(serving);
+            let reactivated = reactivated.expect("serving switch back must rotate v1 activation");
+            assert_ne!(reactivated, old_activation);
+            assert_ne!(reactivated, v2_activation);
+            let mut close = handle.admin.transaction().unwrap();
+            bind_maintenance(&mut close, tenant).unwrap();
+            close_with_receipt(&mut close, run, &receipt).unwrap();
+            close.commit().unwrap();
+            assert_eq!(
+                receipt_state(&mut handle.admin, run),
+                (true, false, Some("route_changed_at_close".into())),
+                "the stale activation must be refused at close",
+            );
+            assert_eq!(fixture.current(&mut handle.admin), None);
+            eprintln!(
+                "switch back: activation {reactivated}; stale receipt rejected: route_changed_at_close"
+            );
+        },
+    );
+}
+
+#[test]
+fn u6_switch_commits_before_waiting_opens_and_refuses_other_fingerprint() {
+    run_db_fixture::<ServingFixture, _>(
+        "u6_switch_commits_before_waiting_opens_and_refuses_other_fingerprint",
+        |mut handle| {
+            let fixture = &U6Fixture::seed(&mut handle);
+            let tenant = handle.tenant_id;
+            assert_eq!(activation(&mut handle.admin, tenant, "v1"), (true, None));
+            // dep: PostgreSQL(owner) — hold the serving switch before either rebuild can open
+            let mut first = handle
+                .admin
+                .build_transaction()
+                .isolation_level(postgres::IsolationLevel::ReadCommitted)
+                .start()
+                .unwrap();
+            bind_maintenance(&mut first, tenant).unwrap();
+            switch_checkpoints(&mut first, tenant, "v2").unwrap();
+            switch_checkpoints(&mut first, tenant, "v1").unwrap();
+            let switched_activation = activation(&mut first, tenant, "v1")
+                .1
+                .expect("switch minted activation");
+            thread::scope(|scope| {
+                let first_pid = backend_pid(&mut first);
+                let (open_pid, open) = start_maintenance_session(scope, tenant, |txn| {
+                    let opened = fixture.open_in_txn(txn, &fixture.label)?;
+                    Ok((opened, activation(txn, tenant, "v1")))
+                });
+                assert!(observe_checkpoint_wait(&mut first, open_pid, &[first_pid]));
+                let (other_pid, other) = start_maintenance_session(scope, tenant, |txn| {
+                    fixture.open_in_txn(txn, "other fingerprint")
+                });
+                assert!(observe_checkpoint_wait(
+                    &mut first,
+                    other_pid,
+                    &[first_pid, open_pid]
+                ));
+                first.commit().unwrap();
+                let ((run, _, _, resumed), binding) = open.join().unwrap().unwrap();
+                assert!(!resumed);
+                assert_eq!(
+                    binding,
+                    (true, Some(switched_activation)),
+                    "waiting open must preserve the committed serving activation"
+                );
+                let error = other.join().unwrap().unwrap_err();
+                assert_eq!(
+                    error.code(),
+                    Some(&SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE)
+                );
+                let reason = error.as_db_error().unwrap().message();
+                assert_eq!(
+                    reason,
+                    "rebuild refused: rebuild_open_with_other_fingerprint"
+                );
+                eprintln!(
+                    "switch first: open {run} kept {switched_activation}; losing open refused with 55000 {reason}"
+                );
+            });
+            assert_one_open(&mut handle.admin, tenant);
+            assert_eq!(
+                activation(&mut handle.admin, tenant, "v1"),
+                (true, Some(switched_activation))
+            );
+            assert_eq!(fixture.current(&mut handle.admin), None);
+        },
+    );
 }
 
 fn with_u6(name: &str, test: impl FnOnce(Handle, U6Fixture, Uuid)) {
