@@ -3786,22 +3786,7 @@ async fn context_wire_coverage(
         );
     });
     for wire in wires {
-        let (status, response) = wire.context(workspace, Some(json!(token))).await;
-        assert_eq!(status, 200, "{response}");
-        let result = assert_tool_response(&response, ToolName::Context);
-        assert!(
-            result.get("recent_evidence").is_none(),
-            "FIX-773 settled Evidence must be omitted on both MCP routes"
-        );
-        assert_eq!(
-            result["handoff"]["mandatory"][0]["memory_id"],
-            json!(memory_id)
-        );
-        let [item] = result["content"]["items"].as_array().unwrap().as_slice() else {
-            panic!("strict content preserves the existing mandatory Memory");
-        };
-        assert_eq!(item["memory_id"], json!(memory_id));
-        assert_eq!(result["content"]["completeness"]["returned"], 1);
+        assert_settled_context(wire.context(workspace, Some(json!(token))).await, memory_id);
     }
     tokio::task::block_in_place(|| {
         assert_eq!(
@@ -3838,6 +3823,24 @@ async fn context_wire_coverage(
             }
         }
     }
+}
+
+fn assert_settled_context((status, response): (u16, Value), memory_id: Uuid) {
+    assert_eq!(status, 200, "{response}");
+    let result = assert_tool_response(&response, ToolName::Context);
+    assert!(
+        result.get("recent_evidence").is_none(),
+        "FIX-773 settled Evidence must be omitted on both MCP routes"
+    );
+    assert_eq!(
+        result["handoff"]["mandatory"][0]["memory_id"],
+        json!(memory_id)
+    );
+    let [item] = result["content"]["items"].as_array().unwrap().as_slice() else {
+        panic!("strict content preserves the existing mandatory Memory");
+    };
+    assert_eq!(item["memory_id"], json!(memory_id));
+    assert_eq!(result["content"]["completeness"]["returned"], 1);
 }
 
 fn set_fixture_serving(handle: &mut Handle, serving: bool) {
