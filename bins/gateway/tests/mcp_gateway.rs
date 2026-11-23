@@ -251,12 +251,30 @@ fn application_with_profile(
     budget: ContextBudget,
     profile: &BTreeMap<String, String>,
 ) -> GatewayMcpApplication {
+    application_for_family(
+        handle,
+        request_guard,
+        pool,
+        budget,
+        profile,
+        ProcessFamily::new("workspace", "knowledge", "ingest", "v1").expect("trusted family"),
+    )
+}
+
+fn application_for_family(
+    handle: &Handle,
+    request_guard: Arc<GatewayGuard>,
+    pool: Arc<RuntimeDbPool>,
+    budget: ContextBudget,
+    profile: &BTreeMap<String, String>,
+    family: ProcessFamily,
+) -> GatewayMcpApplication {
     // The fixture handle's pair is provisioned like a deployed one (governance writes admit
     // provisioned pairs only, ADR-0054 D-A).
     provision_stream_pair(handle, handle.workspace_id);
     let policy = RememberPolicy::new(
         // ADR-0054 D-D: the family only — no default (tenant, workspace) pair.
-        ProcessFamily::new("workspace", "knowledge", "ingest", "v1").expect("trusted family"),
+        family,
         handle.reasoning_domain_id,
         Duration::from_secs(60),
         DataClass::Internal,
@@ -4352,7 +4370,20 @@ fn recall_harness_with(
         &compute_api_key_hash(SYNTHETIC_CREDENTIAL_PEPPER, &wire),
         48,
     );
-    seed_semantic_checkpoint(handle);
+    let u6 = probe.as_ref().is_some_and(|probe| probe.u6);
+    if u6 {
+        handle
+            .admin
+            .execute(
+                "INSERT INTO projection.stream_checkpoints
+             (tenant_id, scope_kind, scope_id, domain, projection_kind, projection_version, serving)
+             VALUES ($1, 'workspace', $2, 'private_memory', 'PRIVATE_MEMORY', 'v1', true)",
+                &[&handle.tenant_id, &handle.workspace_id],
+            )
+            .expect("U6 serving checkpoint");
+    } else {
+        seed_semantic_checkpoint(handle);
+    }
     let cell = CellId(Uuid::now_v7());
     let registry = semantic_qdrant_registry(cell, CallerId(format!("gateway-{tag}")));
     let transport = Arc::new(
@@ -4407,7 +4438,11 @@ fn recall_harness_with(
         observed_transport,
         registry.clone(),
         SemanticRecallVersions {
-            embedding_version: "embed-v1".to_owned(),
+            embedding_version: if u6 {
+                handle.tenant_id.to_string()
+            } else {
+                "embed-v1".to_owned()
+            },
             dimension: 4,
         },
         Duration::from_secs(10),
@@ -4416,7 +4451,7 @@ fn recall_harness_with(
     .expect("trusted semantic runtime");
     let app = if probe.is_some() {
         let pool = Arc::new(runtime);
-        application_with_profile(
+        application_for_family(
             handle,
             guard(pool.clone()),
             pool,
@@ -4425,6 +4460,12 @@ fn recall_harness_with(
                 "retrieval.profile.sparse_leg_enabled".to_owned(),
                 "true".to_owned(),
             )]),
+            if u6 {
+                ProcessFamily::new("workspace", "private_memory", "PRIVATE_MEMORY", "v1")
+            } else {
+                ProcessFamily::new("workspace", "knowledge", "ingest", "v1")
+            }
+            .expect("trusted family"),
         )
     } else {
         application(handle, runtime)
@@ -4440,6 +4481,7 @@ fn recall_harness_with(
 }
 
 struct RecallFailureProbe {
+    u6: bool,
     provider: Arc<TestDoubleProvider>,
     calls: AtomicUsize,
     sparse: AtomicUsize,
@@ -4517,6 +4559,7 @@ fn g8p_provider_failures_preserve_the_mcp_wire_response() {
                 tenant_id: handle.tenant_id,
             };
             let probe = Arc::new(RecallFailureProbe {
+                u6: false,
                 provider: semantic_provider(),
                 calls: AtomicUsize::new(0),
                 sparse: AtomicUsize::new(0),
@@ -4544,6 +4587,127 @@ fn g8p_provider_failures_preserve_the_mcp_wire_response() {
                 eprintln!("R900 {reason} HTTP {status} sparse=0 degrade=0 {RESPONSE}");
             }
             server.abort();
+        });
+        },
+    );
+}
+
+fn open_g8_rebuild(client: &mut postgres::Client, tenant: Uuid, workspace: Uuid) -> Uuid {
+    let mut txn = client.transaction().expect("begin fixture rebuild");
+    // dep: PostgreSQL(role_maintenance) — real rebuild-open entry and activation trigger
+    txn.batch_execute("SET LOCAL ROLE role_maintenance")
+        .unwrap();
+    txn.query_one(
+        "SELECT set_config('humaux.tenant_id', $1, true)",
+        &[&tenant.to_string()],
+    )
+    .unwrap();
+    let run = txn
+        .query_one(
+            "SELECT run_id FROM projection.rebuild_open(
+         $1, 'workspace', $2, 'private_memory', 'PRIVATE_MEMORY', 'v1',
+         sha256(convert_to($3, 'UTF8')))",
+            &[&tenant, &workspace, &tenant.to_string()],
+        )
+        .expect("open fixture rebuild")
+        .get(0);
+    txn.commit().unwrap();
+    run
+}
+
+fn seed_g8_coverage(handle: &mut Handle) -> Uuid {
+    let embedding = handle.tenant_id.to_string();
+    handle.admin.execute(
+        "INSERT INTO projection.embedding_fingerprints
+         (fingerprint_sha256, embedding_version, provider, model_id, model_revision, dimension,
+          task_type, preprocessing_version, projection_contract_version, dtype, normalization, distance)
+         VALUES (sha256(convert_to($1, 'UTF8')), $1, 'fixture', 'fixture', '1', 4,
+                 'fixture', '1', '1', 'float32', 'none', 'Cosine')",
+        &[&embedding],
+    ).expect("fixture embedding fingerprint");
+    let run = open_g8_rebuild(&mut handle.admin, handle.tenant_id, handle.workspace_id);
+    let report: String = handle
+        .admin
+        .query_one(
+            "SELECT jsonb_build_object(
+           'run_id', r.run_id, 'generation', r.generation, 'boundary_seq', r.boundary_seq, 'h2', 0,
+           'bm25_missing_points', 0, 'sparse_coverage', jsonb_build_object(
+             'activation', k.sparse_activation, 'placement', p.sparse_route_id,
+             'embedding_version', $2::text, 'strays', 0))::text
+         FROM projection.rebuild_runs r JOIN projection.stream_checkpoints k USING
+              (tenant_id,scope_kind,scope_id,domain,projection_kind,projection_version)
+         JOIN projection.tenant_placements p USING (tenant_id) WHERE r.run_id = $1",
+            &[&run, &embedding],
+        )
+        .expect("fixture zero/zero report")
+        .get(0);
+    let mut txn = handle.admin.transaction().unwrap();
+    // dep: PostgreSQL(role_maintenance) — persist through the real receipt fence
+    txn.batch_execute("SET LOCAL ROLE role_maintenance")
+        .unwrap();
+    txn.query_one(
+        "SELECT set_config('humaux.tenant_id', $1, true)",
+        &[&embedding],
+    )
+    .unwrap();
+    txn.query_one(
+        "SELECT projection.rebuild_close($1, 0, 'equivalent', 0, NULL, $2::text::jsonb)",
+        &[&run, &report],
+    )
+    .expect("seal fixture U6 receipt");
+    txn.commit().unwrap();
+    run
+}
+
+#[test]
+fn g8_sparse_only_empty_bm25_answers_through_mcp() {
+    use humaux_telemetry::degrade::{DegradeCode, degrade_total_count};
+
+    run_db_fixture::<Fixture, _>(
+        "g8_sparse_only_empty_bm25_answers_through_mcp",
+        |mut handle| {
+            handle.assert_gateway_login();
+            let _cleanup = SemanticProjectionCleanup {
+                owner: handle.owner_client().expect("semantic cleanup owner"),
+                tenant_id: handle.tenant_id,
+            };
+            let probe = Arc::new(RecallFailureProbe {
+                u6: true,
+                provider: semantic_provider(),
+                calls: AtomicUsize::new(0),
+                sparse: AtomicUsize::new(0),
+            });
+            let mut harness = recall_harness_with(&mut handle, "g8", Some(probe.clone()));
+            seed_g8_coverage(&mut handle);
+            handle.rt.block_on(async {
+            create_semantic_collection(&harness.transport, &harness.registry, &harness.collection).await;
+            let (address, server) = start(harness.app.take().unwrap()).await;
+            let code = DegradeCode::DenseLaneUnavailable;
+            let before = degrade_total_count(code);
+            let args = json!({"query": "ossuary lanternfish", "workspace_id": handle.workspace_id, "mode": "semantic"});
+            let mut responses = Vec::new();
+            for _ in 0..2 {
+                responses.push(recall_call(address, Some(&harness.bearer), args.clone()).await);
+            }
+            server.abort();
+            delete_semantic_collection(&harness.transport, &harness.registry, &harness.collection).await;
+            for (status, response) in responses {
+                assert_eq!(status, 200, "{response}");
+                assert_ne!(response["result"]["isError"], true, "G8a trusted provider failure should return a sparse envelope: {response}");
+                let answer = assert_tool_response(&response, ToolName::Recall);
+                assert_eq!(answer["items"], json!([]));
+                assert_eq!(answer["completeness"]["lanes"], json!({"dense":"failed","sparse":"ok"}));
+                assert_eq!(answer["completeness"]["class"], "cannot_establish");
+                let codes = answer["completeness"]["degradations"].as_array().unwrap();
+                assert_eq!(codes.iter().filter(|value| **value == "DENSE_LANE_UNAVAILABLE").count(), 1);
+                assert!(!codes.iter().any(|value| *value == "EMBED_PROVIDER_TIMEOUT"));
+                assert_eq!(answer["provenance"]["embedding_model_id"]["status"], "cannot_establish");
+                assert_eq!(answer["provenance"]["projection_version"]["id"], "v1");
+                eprintln!("G8a accepted sparse envelope: {answer}");
+            }
+            assert_eq!(probe.calls.load(Ordering::SeqCst), 2);
+            assert_eq!(probe.sparse.load(Ordering::SeqCst), 2);
+            assert_eq!(degrade_total_count(code), before + 2);
         });
         },
     );
