@@ -433,6 +433,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `adapters::serving_repo`
 - reads `projection.processing_gaps`
 - writes `projection.stream_checkpoints`
+- executes `projection.sparse_coverage_identity`
 - service `PostgreSQL(any)`
 - service `PostgreSQL(role_gateway)`
 - service `PostgreSQL(role_maintenance)`
@@ -2291,6 +2292,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `adapters::serving_repo`
 - reads `projection.processing_gaps`
 - writes `projection.stream_checkpoints`
+- executes `projection.sparse_coverage_identity`
 - service `PostgreSQL(any)`
 - service `PostgreSQL(role_gateway)`
 - service `PostgreSQL(role_maintenance)`
@@ -3344,6 +3346,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `adapters::serving_repo`
 - reads `projection.processing_gaps`
 - writes `projection.stream_checkpoints`
+- executes `projection.sparse_coverage_identity`
 - service `PostgreSQL(any)`
 - service `PostgreSQL(role_gateway)`
 - service `PostgreSQL(role_maintenance)`
@@ -4569,6 +4572,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `adapters::serving_repo`
 - reads `projection.processing_gaps`
 - writes `projection.stream_checkpoints`
+- executes `projection.sparse_coverage_identity`
 - service `PostgreSQL(any)`
 - service `PostgreSQL(role_gateway)`
 - service `PostgreSQL(role_maintenance)`
@@ -5451,6 +5455,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `adapters::serving_repo`
 - reads `projection.processing_gaps`
 - writes `projection.stream_checkpoints`
+- executes `projection.sparse_coverage_identity`
 - service `PostgreSQL(any)`
 - service `PostgreSQL(role_gateway)`
 - service `PostgreSQL(role_maintenance)`
@@ -12452,6 +12457,7 @@ written by:
 - (no process): `adapters::tests::forget_confirm`
 - (no process): `adapters::tests::private_projection_registry`
 - (no process): `adapters::tests::rebuild`
+- (no process): `adapters::tests::serving_repo`
 - (no process): `maintenance::tests::drill`
 - (no process): `maintenance::tests::rebuild_cli`
 - process(cargo-xtask): `adapters::private_projection_registry`
@@ -12604,6 +12610,7 @@ written by:
 
 executed by:
 - (no process): `adapters::tests::rebuild`
+- (no process): `adapters::tests::serving_repo`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `adapters::rebuild`
 - process(humaux-maintenance): `maintenance::rls_check`
@@ -12615,6 +12622,7 @@ written by:
 
 executed by:
 - (no process): `adapters::tests::rebuild`
+- (no process): `adapters::tests::serving_repo`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `adapters::rebuild`
 - process(humaux-maintenance): `maintenance::rls_check`
@@ -12622,11 +12630,13 @@ executed by:
 ### `projection.rebuild_runs`
 read by:
 - (no process): `adapters::tests::rebuild`
+- (no process): `adapters::tests::serving_repo`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
 - (no process): `adapters::tests::forget_confirm`
+- (no process): `adapters::tests::serving_repo`
 - (no process): `adapters::tests::support::a2_fixture`
 
 executed by:
@@ -12685,9 +12695,23 @@ executed by:
 - process(humaux-private-worker): `adapters::stream_repo`
 - process(humaux-retrieval-worker): `adapters::stream_repo`
 
+### `projection.sparse_coverage_identity`
+read by:
+
+written by:
+
+executed by:
+- (no process): `adapters::tests::serving_repo`
+- process(cargo-xtask): `adapters::serving_repo`
+- process(humaux-gateway): `adapters::serving_repo`
+- process(humaux-maintenance): `adapters::serving_repo`
+- process(humaux-private-worker): `adapters::serving_repo`
+- process(humaux-retrieval-worker): `adapters::serving_repo`
+
 ### `projection.stream_checkpoints`
 read by:
 - (no process): `adapters::context_repo::g8031_snapshot_tests`
+- (no process): `adapters::tests::serving_repo`
 - process(cargo-xtask): `adapters::memory_governance_repo`
 - process(cargo-xtask): `adapters::postgres`
 - process(cargo-xtask): `adapters::provisioning`
@@ -12967,6 +12991,7 @@ executed by:
 ### `projection.tenant_placements`
 read by:
 - (no process): `adapters::tests::private_projection_registry`
+- (no process): `adapters::tests::serving_repo`
 - (no process): `maintenance::tests::onboarding`
 - process(cargo-xtask): `adapters::placement_repo`
 - process(cargo-xtask): `adapters::provisioning`
@@ -12993,6 +13018,7 @@ written by:
 - (no process): `adapters::tests::projection_claim`
 - (no process): `adapters::tests::projection_worker`
 - (no process): `adapters::tests::rebuild`
+- (no process): `adapters::tests::serving_repo`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `adapters::tests::tenant_placements_migration`
 - (no process): `gateway::tests::cross_tenant_canary`
@@ -14343,6 +14369,7 @@ executed by:
 - `adapters::tests::project_continuity_0136`
 - `adapters::tests::relation_kernel`
 - `adapters::tests::retrieval_query_sources`
+- `adapters::tests::serving_repo`
 - `gateway::tests::service_credentials`
 - `maintenance::tests::partition_pg_facts`
 - `maintenance::tests::partitions`

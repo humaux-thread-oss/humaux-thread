@@ -1383,6 +1383,14 @@ pub async fn backfill_memory_ids(
     deps: &RebuildDeps<'_>,
     stream: &Stream,
 ) -> Result<BackfillReport> {
+    scan_memory_ids(deps, stream, true).await
+}
+
+async fn scan_memory_ids(
+    deps: &RebuildDeps<'_>,
+    stream: &Stream,
+    repair: bool,
+) -> Result<BackfillReport> {
     let filter = stream_filter(stream)?;
     let (transport, permit) = deps.qdrant.wire()?;
     let qerr = |e: qdrant::QdrantTransportError| ProvisioningError::Qdrant(e.to_string());
@@ -1436,18 +1444,20 @@ pub async fn backfill_memory_ids(
                 groups.entry(*memory).or_default().push(point.id);
             }
         }
-        let groups: Vec<(Uuid, Vec<PointId>)> = groups.into_iter().collect();
-        // dep: Qdrant(*) — the page's patch, one batch call, strong ordering
-        qdrant::set_memory_id_payload(
-            transport,
-            &permit,
-            &stream.collection,
-            &groups,
-            qdrant::ha_profile_for(QdrantOperation::CorrectionDeleteSupersede),
-        )
-        .await
-        .map_err(qerr)?;
-        patched += groups.iter().map(|(_, ids)| ids.len() as u64).sum::<u64>();
+        if repair {
+            let groups: Vec<(Uuid, Vec<PointId>)> = groups.into_iter().collect();
+            // dep: Qdrant(*) — the page's patch, one batch call, strong ordering
+            qdrant::set_memory_id_payload(
+                transport,
+                &permit,
+                &stream.collection,
+                &groups,
+                qdrant::ha_profile_for(QdrantOperation::CorrectionDeleteSupersede),
+            )
+            .await
+            .map_err(qerr)?;
+            patched += groups.iter().map(|(_, ids)| ids.len() as u64).sum::<u64>();
+        }
         offset = page.next;
         if offset.is_none() {
             break;
@@ -1475,6 +1485,31 @@ pub async fn backfill_memory_ids(
         stray_ids,
         json,
     })
+}
+
+async fn sparse_serving_route(deps: &RebuildDeps<'_>, stream: &Stream) -> Result<Option<Value>> {
+    let mut txn = maintenance_txn(deps.maintenance, stream.key.tenant_id.0).await?;
+    let route = key_query(
+        "SELECT jsonb_build_object(\
+           'activation', k.sparse_activation, 'placement', jsonb_build_array(\
+             p.collection_name, p.shard_key, p.placement_class, p.promotion_state, \
+             extract(epoch FROM p.placed_at))) AS route \
+         FROM projection.stream_checkpoints k JOIN projection.tenant_placements p \
+           ON p.tenant_id = k.tenant_id AND p.projection_family = 'private_memory_v1' \
+         WHERE k.tenant_id = $1 AND k.scope_kind = $2 AND k.scope_id = $3 \
+           AND k.domain = $4 AND k.projection_kind = $5 AND k.projection_version = $6 \
+           AND k.serving AND k.sparse_activation IS NOT NULL AND p.collection_name = $7 \
+           AND p.shard_key IS NULL AND p.placement_class = 'SHARED_FALLBACK' \
+           AND p.promotion_state = 'STABLE'",
+        &stream.key,
+    )
+    .bind(&stream.collection)
+    .fetch_optional(&mut *txn)
+    .await?
+    .map(|row| row.try_get("route"))
+    .transpose()?;
+    txn.commit().await?;
+    Ok(route)
 }
 
 // ============================================================================
@@ -1538,6 +1573,15 @@ pub async fn rebuild_stream(
     .await?;
     let issued = issue_tickets(deps, stream, &run, opts.batch, opts.require_stored_vector).await?;
     let settled = wait_generation(deps, stream, &run, opts.wait, opts.pump).await?;
+    // ADR-0140 D-G: the 0068 verifier scroll covers the shared collection and carries no shard selector.
+    let sparse_route = if settled
+        && !opts.require_stored_vector
+        && projection_worker::in_cell_text_processing_allowed(stream.key.tenant_id)
+    {
+        sparse_serving_route(deps, stream).await?
+    } else {
+        None
+    };
     let (mut report, orphans_deleted) = if settled {
         verify_run(deps, stream, &run, opts.require_stored_vector).await?
     } else {
@@ -1547,6 +1591,22 @@ pub async fn rebuild_stream(
         report.json["verdict"] = json!(Verdict::CannotEstablish.as_db_str());
         (report, 0)
     };
+    if let Some(mut route) = sparse_route
+        && report.verdict == Verdict::Equivalent
+    {
+        match scan_memory_ids(deps, stream, false).await {
+            Ok(observed) => {
+                if observed.correct + observed.strays == observed.scrolled
+                    && sparse_serving_route(deps, stream).await?.as_ref() == Some(&route)
+                {
+                    route["strays"] = json!(observed.strays);
+                    route["embedding_version"] = json!(deps.worker.label);
+                    report.json["sparse_coverage"] = route;
+                }
+            }
+            Err(err) => report.json["sparse_coverage_unavailable"] = json!(err.to_string()),
+        }
+    }
     report.json["run_id"] = json!(run.run_id);
     report.json["generation"] = json!(run.generation);
     report.json["boundary_seq"] = json!(run.boundary_seq);

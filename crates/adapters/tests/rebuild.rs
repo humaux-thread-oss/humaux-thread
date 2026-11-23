@@ -2934,6 +2934,22 @@ fn a_rebuild_backfills_bm25_in_place_and_verify_names_a_point_without_it() {
                 "{}",
                 outcome.receipt
             );
+            assert_eq!(outcome.receipt["sparse_coverage"]["strays"], json!(0));
+            let closed_with_both_counts: bool = h
+                .admin
+                .query_one(
+                    "SELECT verdict = 'equivalent' AND closed_boundary_seq IS NOT NULL \
+                        AND report->'bm25_missing_points' = '0'::jsonb \
+                        AND report->'sparse_coverage'->'strays' = '0'::jsonb \
+                     FROM projection.rebuild_runs WHERE tenant_id = $1 AND scope_id = $2",
+                    &[&h.tenant_id, &ws],
+                )
+                .expect("one closed rebuild receipt")
+                .get(0);
+            assert!(
+                closed_with_both_counts,
+                "0233 must seal both observed counts atomically"
+            );
             assert_eq!(no_provider.attempts(), 0, "the backfill calls no provider");
             assert_eq!(sparse_vectors_of(h)["bm25"]["modifier"], json!("idf"));
             let after = scrolled(h, port, &stream);
