@@ -18955,6 +18955,7 @@ modules naming it:
 why: async CardEmbedder impls of the included a2 fixture
 
 modules naming it:
+- `maintenance::health_serve`
 - `maintenance::tests::drill`
 - `maintenance::tests::measure`
 - `tests`

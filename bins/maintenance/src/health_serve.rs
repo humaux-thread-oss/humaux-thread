@@ -1,7 +1,7 @@
 //! `maintenance::health_serve` — `humaux-maintenance health serve`, the one resident owner of the §41.2 SQL-derived
 //!   health gauges: a periodic `ops.health_snapshot` sampler plus the loopback `/metrics` + `/status` listener
 //!   (ADR-0061 D-D process side, D-B).
-//! Depends-on: crates=[humaux-application, humaux-domain, humaux-telemetry, serde_json, time, tokio];
+//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, humaux-telemetry, serde_json, time, tokio];
 //!   services=[PostgreSQL(role_maintenance) x=[ops.health_snapshot]]; env=[
 //!   HUMAUX_MAINTENANCE_HEALTH_SAMPLE_SECONDS, HUMAUX_MAINTENANCE_HEALTH_SERVE_METRICS_ADDR]; modules=[application::health, domain::error,
 //!   telemetry::health, telemetry::host, telemetry::metrics, maintenance::bootstrap, maintenance::main, maintenance::resident]
@@ -234,6 +234,66 @@ pub(crate) async fn serve() -> Result<Output> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct SnapshotPort(Option<ObservedHealth>);
+
+    #[async_trait::async_trait]
+    impl HealthSnapshotPort for SnapshotPort {
+        async fn read_health(
+            &self,
+            _: OffsetDateTime,
+        ) -> std::result::Result<ObservedHealth, String> {
+            match &self.0 {
+                Some(sample) => Ok(sample.clone()),
+                None => std::future::pending().await,
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn sample_read_returns_the_interval_error_for_a_pending_port() {
+        let interval = Duration::from_millis(5);
+        let started = tokio::time::Instant::now();
+        let result = tokio::time::timeout(
+            Duration::from_millis(250),
+            sample_read(&SnapshotPort(None), OffsetDateTime::UNIX_EPOCH, interval),
+        )
+        .await
+        .expect("sample_read must return its interval error before the watchdog");
+        assert!(started.elapsed() >= interval);
+        assert_eq!(
+            result,
+            Err(format!(
+                "ops.health_snapshot(timestamptz) did not answer within {SAMPLE_SECONDS}"
+            ))
+        );
+    }
+
+    #[tokio::test]
+    async fn sample_read_returns_the_successful_ports_watermark() {
+        let since = OffsetDateTime::UNIX_EPOCH;
+        let as_of = since + Duration::from_secs(1);
+        let port = SnapshotPort(Some(ObservedHealth {
+            as_of,
+            jobs_pending: 0,
+            jobs_processing: 0,
+            jobs_waiting_key: 0,
+            jobs_dead: 0,
+            oldest_pending_age_seconds: 0.0,
+            projection_lag_events: 0,
+            processing_gaps: Vec::new(),
+            reserved_le_10s: 0,
+            reserved_le_60s: 0,
+            reserved_gt_60s: 0,
+            finalized_since: Vec::new(),
+            tenants_active_1d: 0,
+            tenants_active_7d: 0,
+        }));
+        assert_eq!(
+            sample_read(&port, since, Duration::from_secs(1)).await,
+            Ok(as_of)
+        );
+    }
 
     /// #193: `/metrics` renders the last publish, not the declaration. Before the first host reading
     /// `host::render` writes nothing (§4.4), so the live body carries no bare host HELP/TYPE header while

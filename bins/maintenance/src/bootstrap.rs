@@ -47,7 +47,7 @@ use crate::{Result, env, env_parsed};
 pub(super) async fn connect_health_snapshot(interval: Duration) -> Result<impl HealthSnapshotPort> {
     const PG_DSN: &str = "HUMAUX_MAINTENANCE_PG_DSN";
     let dsn = crate::resident::with_statement_timeout(&env(PG_DSN)?, interval);
-    // dep: PostgreSQL(role_maintenance) — opens the sampler's bounded maintenance connection.
+    // dep: PostgreSQL(role_maintenance) — ADR-0061 D-D requires a session statement_timeout.
     MaintenanceDbPool::connect(&dsn)
         .await
         .map_err(|e| crate::Failure::Infra(format!("connect {PG_DSN}: {e}")))
