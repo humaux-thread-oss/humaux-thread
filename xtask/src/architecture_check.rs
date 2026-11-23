@@ -22722,11 +22722,11 @@ async fn bypass(
         let root = real_root();
         let src = fs::read_to_string(root.join("crates/telemetry/src/degrade.rs")).unwrap();
         let variants = parse_degrade_variant_names(&src);
-        // T-RET-6c-1 (ADR-0083 D-C) added `SparseLaneUnavailable`: Baseline §53.2 now lists 12 variants.
-        assert_eq!(variants.len(), 12, "{variants:?}");
+        assert_eq!(variants.len(), 13, "{variants:?}");
         assert!(variants.contains(&"ProjectionInvisibleLoss".to_string()));
         assert!(variants.contains(&"LaneSubstituted".to_string()));
         assert!(variants.contains(&"SparseLaneUnavailable".to_string()));
+        assert!(variants.contains(&"DenseLaneUnavailable".to_string()));
         assert!(variants.contains(&"RerankProviderTimeout".to_string()));
     }
 

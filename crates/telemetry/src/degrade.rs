@@ -83,6 +83,7 @@ degrade_code! {
     /// ADR-0083 D-C: the sparse (Qdrant bm25) leg failed (transport error, timeout, non-2xx, unexpected shape) and
     /// the dense leg answered alone; the sparse lane reads `failed` (result returned, §52.3 Q1).
     SparseLaneUnavailable,
+    DenseLaneUnavailable,
 }
 
 impl DegradeCode {
@@ -254,13 +255,9 @@ mod tests {
     use super::*;
     use humaux_domain::error::CONCEPT_PAIRS;
 
-    /// left operand of §53.3 rule 2 and of the fold-injectivity check.
-    /// `ALL` is macro-derived from the enum's variant list (see
-    /// `degrade_code!` above), so this can no longer silently pass while a
-    /// 13th variant exists.
     #[test]
-    fn all_has_12_entries() {
-        assert_eq!(DegradeCode::ALL.len(), 12);
+    fn all_has_13_entries() {
+        assert_eq!(DegradeCode::ALL.len(), 13);
     }
 
     /// §53.2: variant names have no digits and no consecutive uppercase
@@ -297,7 +294,7 @@ mod tests {
             assert!(seen.insert(folded.clone()), "fold collision on {folded}");
             assert_eq!(unfold(&folded), name, "fold({name}) does not round-trip");
         }
-        assert_eq!(seen.len(), 12);
+        assert_eq!(seen.len(), 13);
     }
 
     /// §53.2 worked example, verbatim: `ProjectionInvisibleLoss` folds to
@@ -391,16 +388,14 @@ mod tests {
         );
     }
 
-    /// T-A2 / T-A4: `degrade_total` renders HELP + TYPE and exactly one series per code (12,
-    /// §41.2 frozen set), seeded before any abstain.
     #[test]
-    fn render_seeds_all_twelve_codes() {
+    fn render_seeds_all_thirteen_codes() {
         let mut out = String::new();
         crate::metrics::render_degrade(&mut out);
         assert!(out.starts_with("# HELP degrade_total "), "{out}");
         assert!(out.contains("\n# TYPE degrade_total counter\n"));
         let series: Vec<&str> = out.lines().filter(|l| !l.starts_with('#')).collect();
-        assert_eq!(series.len(), 12, "{out}");
+        assert_eq!(series.len(), 13, "{out}");
         for code in DegradeCode::ALL {
             let prefix = format!("degrade_total{{code=\"{}\"}} ", code.as_str());
             assert!(

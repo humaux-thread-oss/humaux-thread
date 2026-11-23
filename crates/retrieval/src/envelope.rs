@@ -803,6 +803,7 @@ pub struct PendingEnvelope<T> {
     value: T,
     class: CompletenessClass,
     intent: IntentKind,
+    sparse_only: bool,
 }
 
 impl<T> PendingEnvelope<T> {
@@ -810,6 +811,9 @@ impl<T> PendingEnvelope<T> {
     /// The caller supplies the observer for the final class, reason, and returned-envelope intent
     /// (§41.2 "envelope returns", the §53.5 INV-1 denominator; ADR-0061 D-C).
     pub fn finish(self, observe: impl FnOnce(IntentKind, &'static str, &'static str)) -> T {
+        if self.sparse_only {
+            abstain(DegradeCode::DenseLaneUnavailable, ());
+        }
         let (class, reason) = self.class.wire_labels();
         observe(self.intent, class, reason);
         self.value
@@ -876,6 +880,53 @@ pub fn sparse_lane_unavailable() -> (LaneStatus, Vec<DegradeCode>) {
     )
 }
 
+/// ADR-0140 D-G: called after authorized sparse retrieval and hydration succeed.
+pub fn sparse_only_outcome_block<T>(
+    request: &RetrievalRequest,
+    inputs: CompletenessInputs<'_>,
+    accept: impl FnOnce(
+        ExactOutcome,
+        BTreeMap<String, LaneStatus>,
+        &ProvenanceBlock,
+        String,
+    ) -> Result<T, humaux_domain::error::ErrorCode>,
+) -> Result<PendingEnvelope<T>, humaux_domain::error::ErrorCode> {
+    if !matches!(
+        inputs.provenance.projection_version,
+        ProvenanceValue::Used { .. }
+    ) {
+        return Err(humaux_domain::error::ErrorCode::Internal);
+    }
+    let dense = LaneStatus::Failed;
+    let lanes = BTreeMap::from([
+        ("dense".to_owned(), dense),
+        ("sparse".to_owned(), LaneStatus::Ok),
+    ]);
+    let mut provenance = inputs.provenance.clone();
+    provenance.embedding_model_id = ProvenanceValue::CannotEstablish {};
+    provenance.profile.lanes = lanes.keys().cloned().collect();
+    dense_lane_outcome_block(
+        request,
+        CompletenessInputs {
+            lane_status: &dense,
+            provenance: &provenance,
+            ..inputs
+        },
+        |outcome| {
+            accept(
+                outcome,
+                lanes,
+                &provenance,
+                DegradeCode::DenseLaneUnavailable.line_format(),
+            )
+        },
+    )
+    .map(|mut pending| {
+        pending.sparse_only = true;
+        pending
+    })
+}
+
 /// ADR-0110 D-A: the final path of `memory.get`, whose projection side is the frontier. A frontier carries no ledger
 /// closure and no `visible` count, so there is nothing for §22.4's A1 / A2 / lag arms to judge, and `behind` feeds none
 /// of them (§23.1②). The class is therefore fixed rather than judged, as in [`no_serving_projection_envelope`]:
@@ -900,6 +951,7 @@ pub fn frontier_outcome_block<T>(
         value,
         class,
         intent: request.intent(),
+        sparse_only: false,
     })
 }
 
@@ -931,6 +983,7 @@ fn outcome_block_under<T>(
         value,
         class,
         intent: request.intent(),
+        sparse_only: false,
     })
 }
 
@@ -1525,6 +1578,7 @@ pub fn no_serving_projection_envelope<I, T>(
         value,
         class,
         intent: request.intent(),
+        sparse_only: false,
     })
 }
 

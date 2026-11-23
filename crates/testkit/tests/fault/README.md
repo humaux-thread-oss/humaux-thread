@@ -12,16 +12,10 @@
 tests/fault/<variant_snake_case>.rs
 ```
 
-文件名 = `lower(fold(变体名))`，与 `DegradeCode` 变体一一对应。固定基数见
-Baseline §53.2 / §53.3。两条注入方式不能从变体名直接读出，登记于 §53.4：
-
-```text
-projection_invisible_loss.rs   绕过 retention::tombstone 直接从 Qdrant 删 10 个 point
-rerank_provider_timeout.rs     rerank provider 注入读超时
-```
-
-其余文件照变体语义注入。**从未被触发过的 reason 不许合并**——加了变体没加
-测试，§53.3 规则2 的等式立刻不等，CI 红。
+文件名 = `lower(fold(变体名))`，与 `DegradeCode` 变体一一对应。
+[Baseline §53.4](../../../../docs/architecture/Baseline_2.9.md#534-每个-reason-必须有一条注错测试)
+登记需要单独说明的注入方式，[fault_main.rs](../fault_main.rs) 注册实际编译的测试模块。
+加了变体没加测试，§53.3 规则2 的等式立刻不等，CI 红。
 
 ## 每条测试必须断言什么
 
@@ -42,10 +36,6 @@ rerank_provider_timeout.rs     rerank provider 注入读超时
 ```text
 有生产 emit 点     非测试代码里有 abstain(<路径>::X, ..) 或 .also(<路径>::X)（限定路径、别名、glob、turbofish 都算）
                    → 本目录里的测试必须驱动发出它的生产函数，文件里不得出现 `abstain` 或 `.also`
-                   （当前三个：projection_lag / projection_invisible_loss / lane_substituted，
-                    经 retrieval::envelope 的 build_projection_block / dense_lane_substitution；
-                    sparse_lane_unavailable 经 retrieval::envelope::sparse_lane_unavailable；
-                    rerank_provider_timeout / rerank_model_mismatch 经 retrieval::rerank::settle + degradations）
 无生产 emit 点     → 必须是 dormant.toml 的一行（variant + owner 卡 + reason），测试保留合成注入
                    （直接调用 abstain()）；该变体一旦有了 emit 点，这一行必须删掉，账本只减不增
 ```
