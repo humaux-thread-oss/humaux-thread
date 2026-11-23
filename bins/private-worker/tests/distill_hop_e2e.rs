@@ -846,7 +846,10 @@ fn d1_live_distill_writes_memories_and_projection_resolves_ticket() {
             EnvKeyDecryptor { key_material: key },
             Duration::from_secs(D1_HTTP_SECS),
         );
-        assert_live_distill(test_name, provider, 1);
+        let Some(f) = setup_db_for(test_name, provider.descriptor()) else {
+            return;
+        };
+        assert_live_distill(test_name, f, 1, || provider);
         return;
     }
     let Some(key) = load_minimax_key() else {
@@ -857,24 +860,26 @@ fn d1_live_distill_writes_memories_and_projection_resolves_ticket() {
         );
         return;
     };
-    let provider = live_provider(key, MINIMAX_MODEL, Duration::from_secs(D1_HTTP_SECS));
-    assert_live_distill(test_name, provider, 3);
+    let Some(f) = setup_db(test_name) else {
+        return;
+    };
+    assert_live_distill(test_name, f, 3, || {
+        live_provider(key, MINIMAX_MODEL, Duration::from_secs(D1_HTTP_SECS))
+    });
 }
 
 const D1_HTTP_SECS: u64 = 120;
 
 #[allow(clippy::too_many_lines)]
-fn assert_live_distill(
+fn assert_live_distill<P: UserReasoningProvider + 'static>(
     test_name: &str,
-    provider: impl UserReasoningProvider + 'static,
+    mut f: Fixture,
     live_passes: u32,
+    provider: impl FnOnce() -> P,
 ) {
-    let Some(mut f) = setup_db_for(test_name, provider.descriptor()) else {
-        return;
-    };
     let (evidence_id, _commit_seq, stream_seq) = seed_evidence(&mut f, EVIDENCE_TEXT);
     let rt = tokio::runtime::Runtime::new().expect("rt");
-    let provider = Arc::new(provider);
+    let provider = Arc::new(provider());
     let mut live_config = DistillDispatchConfig {
         http_timeout_seconds: D1_HTTP_SECS as f64,
         hard_deadline_seconds: 2.0 * (D1_HTTP_SECS as f64 + 30.0),

@@ -742,10 +742,9 @@ fn t1_full_inference_hop_publishes_ticket() {
             EnvKeyDecryptor { key_material },
             Duration::from_secs(120),
         ));
-        assert_t1(
-            &d,
-            Box::new(move |_: &ReasoningAdmissionLocator| Ok(Arc::clone(&provider))),
-        );
+        assert_t1(&d, || {
+            Box::new(move |_: &ReasoningAdmissionLocator| Ok(Arc::clone(&provider)))
+        });
         return;
     }
     let Some(key) = load_minimax_key() else {
@@ -756,11 +755,11 @@ fn t1_full_inference_hop_publishes_ticket() {
         );
         return;
     };
-    assert_t1(&descriptor(), live_providers(key));
+    assert_t1(&descriptor(), || live_providers(key));
 }
 
 #[allow(clippy::too_many_lines)]
-fn assert_t1(d: &ReasoningProviderDescriptor, providers: Box<ProviderFor>) {
+fn assert_t1(d: &ReasoningProviderDescriptor, providers: impl FnOnce() -> Box<ProviderFor>) {
     let Some(mut f) = setup_db_for("t1_full_inference_hop_publishes_ticket", d) else {
         return;
     };
@@ -782,7 +781,7 @@ fn assert_t1(d: &ReasoningProviderDescriptor, providers: Box<ProviderFor>) {
             PrivateWorkerDbPool::connect(&dsn_as_role(&f.dsn, "role_private_worker"))
                 .await
                 .expect("private worker pool");
-        spawn_private_worker(&socket_path, uid, private_pool, providers).await;
+        spawn_private_worker(&socket_path, uid, private_pool, providers()).await;
 
         let consolidation_pool =
             // dep: PostgreSQL(role_consolidation_worker) — role-scoped pool call

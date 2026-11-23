@@ -1457,18 +1457,28 @@ fn e_d(name: &str, live: &Arc<Counted>, real: bool) {
             live.calls() as usize,
             "one ledger row per L provider call"
         );
-        if real {
+        if real && live.descriptor().provider_id == "nvidia" {
             let live_row = (
                 live.descriptor().provider_id.clone(),
                 Some(live.descriptor().model_id.clone()),
                 true,
             );
-            let message = if live.descriptor().provider_id == MINIMAX_PROVIDER {
-                "non-vacuity: every L ledger row names MiniMax-M3 and carries the usage MiniMax reported"
-            } else {
+            assert_eq!(
+                l_rows,
+                vec![live_row; l_rows.len()],
                 "non-vacuity: every L ledger row names the NVIDIA model and carries its reported usage"
-            };
-            assert_eq!(l_rows, vec![live_row; l_rows.len()], "{message}");
+            );
+        } else if real {
+            let minimax_row = (
+                MINIMAX_PROVIDER.to_owned(),
+                Some(MINIMAX_MODEL.to_owned()),
+                true,
+            );
+            assert_eq!(
+                l_rows,
+                vec![minimax_row; l_rows.len()],
+                "non-vacuity: every L ledger row names MiniMax-M3 and carries the usage MiniMax reported"
+            );
         }
 
         // The attribution reads: no provider call and no ledger row in either tenant (G-N09-4(c)).
