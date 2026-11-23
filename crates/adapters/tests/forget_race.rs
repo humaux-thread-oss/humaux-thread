@@ -472,19 +472,24 @@ fn race_consolidation(w: &mut World, reverse: bool, prepared: PreparedConsolidat
     let status: String = w.h.admin.query_one(sql, &[&run]).unwrap().get(0);
     assert_eq!(status, if reverse { "STALE_INPUT" } else { "SUCCEEDED" });
 }
-fn wait_blocked(
-    client: &mut postgres::Client,
-    blocker: i32,
-    application_name: Option<&str>,
-) -> Option<i32> {
+enum Waiter<'a> {
+    ApplicationName(&'a str),
+    Pid(i32),
+}
+
+fn wait_blocked(client: &mut postgres::Client, blocker: i32, waiter: Waiter<'_>) -> Option<i32> {
+    let (application_name, waiter_pid) = match waiter {
+        Waiter::ApplicationName(name) => (Some(name), None),
+        Waiter::Pid(pid) => (None, Some(pid)),
+    };
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
     loop {
         let rows = client
             .query(
                 "SELECT pid FROM pg_stat_activity
-                 WHERE ($2::text IS NULL OR application_name = $2)
+                 WHERE (application_name = $2 OR pid = $3)
                    AND $1 = ANY(pg_blocking_pids(pid))",
-                &[&blocker, &application_name],
+                &[&blocker, &application_name, &waiter_pid],
             )
             .unwrap();
         if rows.len() == 1 {
@@ -587,13 +592,18 @@ fn race_order(w: &mut World, site: &str, reverse: bool) {
     let changed = std::thread::scope(|scope| {
         let coordinator = scope.spawn(|| {
             if reverse {
-                let waiting = wait_blocked(&mut observer, deletion_pid, Some(&publisher));
+                let waiting = wait_blocked(
+                    &mut observer,
+                    deletion_pid,
+                    Waiter::ApplicationName(&publisher),
+                );
                 deletion.batch_execute("COMMIT").unwrap();
                 waiting.expect("G-M19-4: publisher must wait for accept");
                 false
             } else {
                 let publisher_pid =
-                    wait_blocked(&mut observer, pid, Some(&publisher)).expect("publisher barrier");
+                    wait_blocked(&mut observer, pid, Waiter::ApplicationName(&publisher))
+                        .expect("publisher barrier");
                 let d = scope.spawn(move || {
                     let result = accept(&mut deletion);
                     deletion.batch_execute("COMMIT").unwrap();
@@ -606,7 +616,7 @@ fn race_order(w: &mut World, site: &str, reverse: bool) {
                     );
                     site == "distill"
                 });
-                let waiting = wait_blocked(&mut observer, publisher_pid, None);
+                let waiting = wait_blocked(&mut observer, publisher_pid, Waiter::Pid(deletion_pid));
                 observer
                     .query_one("SELECT pg_advisory_unlock($1)", &[&key])
                     .unwrap();
