@@ -1643,6 +1643,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `application::mechanism_observation`
 
+#### `application::read_quota`
+
 #### `contracts::mechanism_registry`
 - reads `public.consensus_ready`
 - service `PostgreSQL(any)`
@@ -1741,6 +1743,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `application::knowledge_backup::drill_projection`
 
 #### `application::private_inference`
+
+#### `application::read_quota`
 
 #### `consolidation-worker::bootstrap`
 - env `CARGO_PKG_VERSION`
@@ -3596,11 +3600,13 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `maintenance::bootstrap`
 - env `HUMAUX_MAINTENANCE_EMBEDDING_DIMENSION`
+- env `HUMAUX_MAINTENANCE_PG_DSN`
 - env `HUMAUX_MAINTENANCE_PRIVATE_MEMORY_COLLECTION`
 - env `HUMAUX_MAINTENANCE_QDRANT_CIDR`
 - env `HUMAUX_MAINTENANCE_QDRANT_HOST`
 - env `HUMAUX_MAINTENANCE_QDRANT_PORT`
 - service `HTTP(loopback)`
+- service `PostgreSQL(role_maintenance)`
 
 #### `maintenance::deploy_check`
 - service `subprocess(docker)`
@@ -3638,7 +3644,6 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - executes `ops.health_snapshot`
 - env `HUMAUX_MAINTENANCE_HEALTH_SAMPLE_SECONDS`
 - env `HUMAUX_MAINTENANCE_HEALTH_SERVE_METRICS_ADDR`
-- env `HUMAUX_MAINTENANCE_PG_DSN`
 - service `PostgreSQL(role_maintenance)`
 
 #### `maintenance::main`
@@ -4637,6 +4642,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `application::projection_maintenance`
 
+#### `application::read_quota`
+
 #### `application::reasoning_route_admin`
 
 #### `application::recall_read`
@@ -4929,6 +4936,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `application::knowledge_backup::drill_projection`
 
 #### `application::public_dispatch`
+
+#### `application::read_quota`
 
 #### `domain::authority`
 
@@ -5518,6 +5527,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `application::projection_maintenance`
 
 #### `application::query_embedding_execution`
+
+#### `application::read_quota`
 
 #### `application::reasoning_route_admin`
 
@@ -6599,6 +6610,7 @@ written by:
 executed by:
 - (no process): `adapters::tests::facet_contract`
 - (no process): `adapters::tests::quota_and_rate`
+- (no process): `maintenance::tests::onboarding`
 - process(cargo-xtask): `adapters::quota_repo`
 - process(cargo-xtask): `xtask::e2e_onboard`
 - process(humaux-admin): `adapters::quota_repo`
@@ -14258,6 +14270,7 @@ executed by:
 - `billing-worker::tests::process`
 - `gateway::tests::memory_get_frontier`
 - `gateway::tests::service_credentials`
+- `maintenance::bootstrap`
 - `maintenance::drill`
 - `maintenance::health_serve`
 - `maintenance::main`
@@ -18652,7 +18665,6 @@ why: the onboarding library (provisioning), typed maintenance pool, quota window
 modules naming it:
 - `maintenance::bootstrap`
 - `maintenance::drill`
-- `maintenance::health_serve`
 - `maintenance::main`
 - `maintenance::member`
 - `maintenance::projection_serve`
@@ -18957,6 +18969,7 @@ modules naming it:
 why: async CardEmbedder impls of the included a2 fixture
 
 modules naming it:
+- `maintenance::health_serve`
 - `maintenance::tests::drill`
 - `maintenance::tests::measure`
 - `tests`

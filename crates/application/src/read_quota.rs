@@ -1,15 +1,23 @@
 //! `application::read_quota` — Commercial read charging from the effective entitlement projection (§72.2.1, §76).
-//! Depends-on: crates=[async-trait, humaux-domain, serde_json, time]; services=[]; env=[]; modules=[domain::error, domain::identity]
-//! Called-by: [adapters::audited_read_quota, adapters::entitlement_repo, adapters::oauth_repo, gateway::bootstrap, gateway::guard, tests]
+//! Depends-on: crates=[async-trait, humaux-domain, serde_json, time]; services=[]; env=[]; modules=[domain::error, domain::identity, domain::ids]
+//! Called-by: [adapters::audited_read_quota, adapters::entitlement_repo, adapters::oauth_repo, adapters::quota_repo, gateway::bootstrap, gateway::guard, maintenance::main, tests]
 //! Invariants: [each quota transition and its audit share a commit; the projection clock comes from the database]
 //! Spec: Baseline §72.2.1; §77; ADR-0130 D2/D5
 
-use humaux_domain::{error::ErrorCode, identity::AuthorizationScope};
+use humaux_domain::{error::ErrorCode, identity::AuthorizationScope, ids::TenantId};
 use std::time::Duration;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 /// Feature key of the projected BMO entitlement.
 pub const BMO_ENTITLEMENT: &str = "mcp.billable_operations.per_period";
+
+/// Issues the current BMO window after the onboarding transaction commits (ADR-0053 D-F).
+pub trait OnboardingQuotaIssuer {
+    fn issue_onboarding_quota(
+        &self,
+        tenant: TenantId,
+    ) -> impl Future<Output = Result<(), ErrorCode>> + Send;
+}
 
 /// Commercial admission decision for one authorized OAuth candidate tenant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

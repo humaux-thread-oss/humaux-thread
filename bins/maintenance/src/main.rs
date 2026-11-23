@@ -14,8 +14,8 @@
 //!   HUMAUX_MAINTENANCE_SERVE_METRICS_ADDR,
 //!   HUMAUX_MAINTENANCE_EMBEDDING_DIMENSION, HUMAUX_MAINTENANCE_PG_DSN, HUMAUX_MAINTENANCE_PRIVATE_MEMORY_COLLECTION,
 //!   HUMAUX_MAINTENANCE_QDRANT_CIDR, HUMAUX_MAINTENANCE_QDRANT_HOST, HUMAUX_MAINTENANCE_QDRANT_PORT];
-//!   modules=[adapters::postgres, adapters::quota_repo, adapters::role_hygiene, application::membership_admin,
-//!   application::operator_provisioning, application::reasoning_route_admin, domain::identity, domain::ids,
+//!   modules=[adapters::postgres, adapters::role_hygiene, application::membership_admin,
+//!   application::operator_provisioning, application::read_quota, application::reasoning_route_admin, domain::identity, domain::ids,
 //!   domain::ticket_family, humaux-telemetry, maintenance::backup, maintenance::bootstrap, maintenance::deploy_check,
 //!   maintenance::drill, maintenance::health_serve, maintenance::member, maintenance::migrate,
 //!   maintenance::projection_serve, maintenance::rebuild_cli, maintenance::retention, maintenance::rls_check,
@@ -71,13 +71,13 @@ mod serve;
 use std::process::ExitCode;
 
 use humaux_adapters::postgres::MaintenanceDbPool;
-use humaux_adapters::quota_repo;
 use humaux_adapters::role_hygiene;
 use humaux_application::membership_admin::AdminAction;
 use humaux_application::operator_provisioning::{
     self as provisioning, NewApiKey, ProvisioningError, ProvisioningPort, ReasoningCapability,
     RequeueTarget, TenantRequest, WorkspaceActivation, api_key_prefix,
 };
+use humaux_application::read_quota::OnboardingQuotaIssuer;
 use humaux_application::reasoning_route_admin::{
     self as routes, ReasoningRoutePort, RegisterProfile, parse_purpose,
 };
@@ -395,7 +395,7 @@ async fn onboard_tenant(args: &Args) -> Result<Output> {
     };
     let tenant =
         provisioning::onboard_tenant(&pool, &request, &mut minter, &admin.action()).await?;
-    quota_repo::issue_window(&pool, TenantId(tenant.tenant_id))
+    pool.issue_onboarding_quota(TenantId(tenant.tenant_id))
         .await
         .map_err(|e| Failure::Infra(format!("issue_window: {e:?}")))?;
     let collection = provisioning::ensure_collection(

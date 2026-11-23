@@ -1,9 +1,9 @@
 //! `maintenance::bootstrap` — Wires maintenance operator adapters from process configuration (ADR-0130 D2).
-//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-projection, serde_json, tokio, uuid]; services=[HTTP(loopback)]; env=[HUMAUX_MAINTENANCE_EMBEDDING_DIMENSION, HUMAUX_MAINTENANCE_PRIVATE_MEMORY_COLLECTION, HUMAUX_MAINTENANCE_QDRANT_CIDR,
+//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-projection, serde_json, tokio, uuid]; services=[HTTP(loopback), PostgreSQL(role_maintenance)]; env=[HUMAUX_MAINTENANCE_EMBEDDING_DIMENSION, HUMAUX_MAINTENANCE_PG_DSN, HUMAUX_MAINTENANCE_PRIVATE_MEMORY_COLLECTION, HUMAUX_MAINTENANCE_QDRANT_CIDR,
 //!   HUMAUX_MAINTENANCE_QDRANT_HOST, HUMAUX_MAINTENANCE_QDRANT_PORT]; modules=[adapters::affect_repo, adapters::maintenance_repo, adapters::postgres, adapters::projection_worker, adapters::provisioning, adapters::reasoning_route_onboarding, adapters::rebuild, adapters::retrieval_provisioning,
-//!   application::knowledge_backup, application::knowledge_backup::drill_projection, application::membership_admin, application::operator_provisioning, application::partition_retention, application::reasoning_route_admin, application::scheduler,
-//!   domain::egress, maintenance::main, projection::stream]
-//! Called-by: [maintenance::drill, maintenance::main, maintenance::rebuild_cli, maintenance::retention, maintenance::serve]
+//!   application::health, application::knowledge_backup, application::knowledge_backup::drill_projection, application::membership_admin, application::operator_provisioning, application::partition_retention, application::reasoning_route_admin, application::scheduler,
+//!   domain::egress, maintenance::main, maintenance::resident, projection::stream]
+//! Called-by: [maintenance::drill, maintenance::health_serve, maintenance::main, maintenance::rebuild_cli, maintenance::retention, maintenance::serve]
 //! Invariants: [binds the owner guard to the caller transaction; the application ports drive all operations]
 //! Spec: ADR-0053; ADR-0130 D2 / SLICE-15c
 
@@ -20,6 +20,7 @@ use humaux_adapters::rebuild::{
     self, NoProviderEmbedder, RebuildDeps, ScannerPin, Stream, Verdict, WorkerLabel,
 };
 use humaux_adapters::retrieval_provisioning::{self, QdrantFace, WorkspaceActivationAdapter};
+use humaux_application::health::HealthSnapshotPort;
 use humaux_application::knowledge_backup::drill_projection::{
     DrillCollectionProbe, DrillProjectionPort, DrillWorkerFingerprint,
 };
@@ -42,6 +43,15 @@ use humaux_application::reasoning_route_admin::ReasoningRoutePort;
 use serde_json::Value;
 
 use crate::{Result, env, env_parsed};
+
+pub(super) async fn connect_health_snapshot(interval: Duration) -> Result<impl HealthSnapshotPort> {
+    const PG_DSN: &str = "HUMAUX_MAINTENANCE_PG_DSN";
+    let dsn = crate::resident::with_statement_timeout(&env(PG_DSN)?, interval);
+    // dep: PostgreSQL(role_maintenance) — ADR-0061 D-D requires a session statement_timeout.
+    MaintenanceDbPool::connect(&dsn)
+        .await
+        .map_err(|e| crate::Failure::Infra(format!("connect {PG_DSN}: {e}")))
+}
 
 pub(super) fn maintenance_serve(pool: &MaintenanceDbPool) -> impl MaintenanceServePort + '_ {
     MaintenanceServe::new(pool, MaintenanceGuard)

@@ -219,6 +219,29 @@ fn a_missing_key_exits_non_zero_naming_it() {
     );
 }
 
+#[test]
+fn health_serve_rejects_the_owner_dsn_at_connect() {
+    let Some(db) = db("health_serve_rejects_the_owner_dsn_at_connect") else {
+        return;
+    };
+    let out = run(
+        &["health", "serve"],
+        &[
+            (METRICS_ADDR, free_addr().to_string()),
+            (SAMPLE_SECONDS, INTERVAL.as_secs().to_string()),
+            (MAINTENANCE_DSN, throwaway::with_db(&db.owner_dsn, &db.name)),
+        ],
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{stderr}");
+    assert!(
+        stderr.contains(&format!(
+            "connect {MAINTENANCE_DSN}: §6.2.3 role mismatch: expected current_user = \"role_maintenance\""
+        )),
+        "{stderr}"
+    );
+}
+
 /// T-M4: SIGTERM ⇒ exit 0 with its receipt, and the ops port is closed.
 #[test]
 fn sigterm_exits_zero_and_closes_the_port() {
