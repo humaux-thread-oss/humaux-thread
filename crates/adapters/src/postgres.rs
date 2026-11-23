@@ -40,7 +40,7 @@ use std::fmt;
 use std::str::FromStr;
 use std::time::Duration;
 
-use humaux_application::health::GatewayPostgresProbe;
+use humaux_application::health::{GatewayPostgresProbe, RetrievalWorkerReadinessProbe};
 use humaux_application::knowledge_backup::DrillTenantCatalog;
 use humaux_application::knowledge_backup::drill_projection::DrillWorkerFingerprint;
 use humaux_domain::{error::ErrorCode, identity::AuthorizationScope};
@@ -484,14 +484,23 @@ fn public_outbox_target(release: Uuid, anonymous: Option<(Uuid, Vec<u8>)>) -> Pu
 /// `MaintenanceDbPool` (whose transition set doesn't include this edge).
 pub struct RetrievalWorkerDbPool(PgPool);
 
-impl RetrievalWorkerDbPool {
-    /// §48.1 / ADR-0061 D-F: one fresh role-checked session, explicitly closed before return.
-    /// The RPC caller owns serialization and shields this future from request cancellation.
-    pub async fn probe_fresh(dsn: &str, settings: &PoolSettings) -> Result<(), PoolInitError> {
-        let mut settings = settings.clone();
+pub struct RetrievalPostgresReadinessProbe {
+    dsn: String,
+    read_pool_ceiling: fn() -> Result<Option<String>, String>,
+}
+
+impl RetrievalPostgresReadinessProbe {
+    pub fn new(dsn: String, read_pool_ceiling: fn() -> Result<Option<String>, String>) -> Self {
+        Self {
+            dsn,
+            read_pool_ceiling,
+        }
+    }
+
+    async fn probe_fresh(&self, mut settings: PoolSettings) -> Result<(), PoolInitError> {
         settings.max_connections = 1;
         settings.min_connections = 0;
-        let pool = open(dsn, Some(&settings)).await?;
+        let pool = open(&self.dsn, Some(&settings)).await?;
         let result = async {
             let actual: String = sqlx::query_scalar("SELECT current_user")
                 // dep: PostgreSQL(role_retrieval_worker) — fresh readiness identity check
@@ -510,7 +519,20 @@ impl RetrievalWorkerDbPool {
         pool.close().await;
         result
     }
+}
 
+#[async_trait::async_trait]
+impl RetrievalWorkerReadinessProbe for RetrievalPostgresReadinessProbe {
+    async fn probe(&self) -> Result<(), String> {
+        let raw = (self.read_pool_ceiling)()?;
+        let settings = load_pool_settings(raw.as_deref())?;
+        self.probe_fresh(settings)
+            .await
+            .map_err(|e| format!("missing object: PostgreSQL as role_retrieval_worker ({e})\n"))
+    }
+}
+
+impl RetrievalWorkerDbPool {
     /// §6.2.3 assertion E: connects and verifies `current_user == "role_retrieval_worker"`.
     pub async fn connect(dsn: &str) -> Result<Self, PoolInitError> {
         connect_checked(dsn, ROLE_RETRIEVAL_WORKER, None)

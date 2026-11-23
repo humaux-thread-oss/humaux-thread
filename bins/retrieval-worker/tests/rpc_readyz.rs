@@ -1,5 +1,5 @@
 //! `retrieval-worker::tests::rpc_readyz` — T-W5 (ADR-0061 D-F): the worker's `GET /internal/v1/retrieval/readyz`, the
-//!   gateway's `retrieval_rpc` readiness round trip, served by the real `rpc::router` on a temporary UDS against a
+//!   gateway's `retrieval_rpc` readiness round trip, served by the real `rpc::router_with_rerank` on a temporary UDS against a
 //!   throwaway database: 200 while `role_retrieval_worker` can connect, 503 naming it once it cannot, 403 for a
 //!   wrong peer uid.
 //! Depends-on: crates=[axum, humaux-adapters, humaux-local-secret-scan, humaux-retrieval-provider, humaux-testkit,
@@ -20,14 +20,16 @@ use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::time::Duration;
 
-use humaux_adapters::postgres::RetrievalWorkerDbPool;
+use humaux_adapters::postgres::{RetrievalPostgresReadinessProbe, RetrievalWorkerDbPool};
 use humaux_local_secret_scan::{LocalSecretScanner, LocalSecretScannerConfig};
 use humaux_retrieval_provider::adapters::TestDoubleProvider;
 use humaux_retrieval_provider::contract::{
     CalibrationProfileId, EmbeddingModelDescriptor, ModelId, RerankModelDescriptor,
     RerankScoreSemantics,
 };
-use humaux_retrieval_worker::rpc::{PeerIdentity, RERANK_ROUTE, RpcState, router};
+use humaux_retrieval_worker::rpc::{
+    PeerIdentity, RERANK_ROUTE, RpcState, router, router_with_rerank,
+};
 use humaux_testkit::{ExternalDep, skip_or_fail};
 use postgres::{Client, NoTls};
 use uuid::Uuid;
@@ -175,12 +177,10 @@ fn provider() -> TestDoubleProvider {
     )
 }
 
-/// Serves the real `rpc::router` on a fresh socket; returns its path.
-async fn serve(state: RpcState) -> String {
+async fn serve(app: axum::Router) -> String {
     let path = socket_path("rpc");
     // dep: UDS(serve) — the real retrieval-worker RPC router on the test's own socket
     let listener = tokio::net::UnixListener::bind(&path).expect("bind worker rpc socket");
-    let app = router(Arc::new(state));
     tokio::spawn(async move {
         let _ = axum::serve(
             listener,
@@ -350,15 +350,48 @@ async fn readyz_answers_from_a_fresh_role_connection_and_names_it_when_refused()
     let calls = RetrievalWorkerDbPool::connect(&dsn)
         .await
         .expect("role_retrieval_worker connects to the scratch database");
-    let path = serve(state(uid, calls)).await;
+    static INVALID_CEILING: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+    let app = |state| {
+        router_with_rerank(
+            Arc::new(state),
+            None,
+            Arc::new(RetrievalPostgresReadinessProbe::new(dsn.clone(), || {
+                Ok(INVALID_CEILING
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                    .then(|| "0".to_owned()))
+            })),
+        )
+    };
+    let path = serve(app(state(uid, calls))).await;
     let (code, body) = get(&path).await;
     assert_eq!(code, 200, "{body}");
     assert_serial_readiness(&path, &owner, &db.name).await;
-    // ADR-0084 D-B: the rerank route is on the same router; with the lane off (`router`) the right peer is answered
+    INVALID_CEILING.store(true, std::sync::atomic::Ordering::Relaxed);
+    let (code, body) = get(&path).await;
+    INVALID_CEILING.store(false, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(code, 503, "{body}");
+    assert_eq!(body, "invalid PG_POOL_MAX_CONNECTIONS");
+
+    // ADR-0084 D-B: the rerank route is on the same router; with the lane off the right peer is answered
     // `disabled` and no model, database or artifact is touched.
     let (code, body) = post_rerank(&path).await;
     assert_eq!(code, 200, "{body}");
     assert!(body.contains(r#""outcome":"disabled""#), "{body}");
+
+    // ADR-0061 D-F: CONNECT revocation affects new sessions while the retained pool still works.
+    ScratchDb::exec(
+        &owner,
+        &format!(
+            "REVOKE CONNECT ON DATABASE {0} FROM PUBLIC; REVOKE CONNECT ON DATABASE {0} FROM role_retrieval_worker",
+            db.name
+        ),
+    );
+    let (code, body) = get(&path).await;
+    assert_eq!(
+        code, 503,
+        "a fresh session must fail with the retained pool alive: {body}"
+    );
 
     ScratchDb::exec(
         &owner,
@@ -386,7 +419,7 @@ async fn readyz_answers_from_a_fresh_role_connection_and_names_it_when_refused()
     let calls = RetrievalWorkerDbPool::connect(&dsn)
         .await
         .expect("role_retrieval_worker connects again");
-    let wrong = serve(state(uid.wrapping_add(1), calls)).await;
+    let wrong = serve(app(state(uid.wrapping_add(1), calls))).await;
     let (code, body) = get(&wrong).await;
     assert_eq!(
         code, 403,
@@ -400,4 +433,14 @@ async fn readyz_answers_from_a_fresh_role_connection_and_names_it_when_refused()
         "a wrong peer uid is refused on /v1/rerank: {body}"
     );
     let _ = std::fs::remove_file(&wrong);
+
+    // dep: PostgreSQL(role_retrieval_worker) — compatibility router fixture.
+    let calls = RetrievalWorkerDbPool::connect(&dsn)
+        .await
+        .expect("fixture pool");
+    let unconfigured = serve(router(Arc::new(state(uid, calls)))).await;
+    let (code, body) = get(&unconfigured).await;
+    assert_eq!(code, 503, "{body}");
+    assert_eq!(body, "readiness probe not configured");
+    let _ = std::fs::remove_file(&unconfigured);
 }

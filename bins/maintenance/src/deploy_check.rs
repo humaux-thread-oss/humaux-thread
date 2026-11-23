@@ -2219,6 +2219,7 @@ mod tests {
                     concat!("connect_", "pool("),
                     concat!("DbPool::", "connect"),
                     concat!("DbPool::", "probe_fresh("),
+                    concat!("RetrievalPostgres", "ReadinessProbe::new("),
                 ]
                 .into_iter()
                 .map(|needle| text.matches(needle).count())
@@ -2270,8 +2271,7 @@ mod tests {
                     ("maintenance/src/roles.rs", 2),
                     ("maintenance/src/serve.rs", 4),
                     ("private-worker/src/main.rs", 5),
-                    ("retrieval-worker/src/main.rs", 6),
-                    ("retrieval-worker/src/rpc.rs", 1),
+                    ("retrieval-worker/src/main.rs", 7),
                 ]
                 .map(|(path, count)| (path.to_owned(), count))
             ),

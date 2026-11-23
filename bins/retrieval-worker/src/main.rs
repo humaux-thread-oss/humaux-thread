@@ -263,14 +263,17 @@ impl ServeConfig {
 /// The §15.1 ticket family this process projects into (card 21: single source of truth).
 const PROJECTION_FAMILY: TicketFamily = TicketFamily::PrivateMemory;
 
+fn retrieval_pool_ceiling() -> Result<Option<String>, String> {
+    match std::env::var("HUMAUX_RETRIEVAL_WORKER_PG_POOL_MAX_CONNECTIONS") {
+        Ok(value) => Ok(Some(value)),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(_) => Err("invalid HUMAUX_RETRIEVAL_WORKER_PG_POOL_MAX_CONNECTIONS".to_owned()),
+    }
+}
+
 // §48.1 / ADR-0065 D-A/D-B: all process entry points share one validated ceiling.
 async fn connect_pool(dsn: &str) -> Result<RetrievalWorkerDbPool, String> {
-    let raw = std::env::var("HUMAUX_RETRIEVAL_WORKER_PG_POOL_MAX_CONNECTIONS");
-    let raw = match raw {
-        Ok(value) => Some(value),
-        Err(std::env::VarError::NotPresent) => None,
-        Err(_) => return Err("invalid HUMAUX_RETRIEVAL_WORKER_PG_POOL_MAX_CONNECTIONS".to_owned()),
-    };
+    let raw = retrieval_pool_ceiling()?;
     let settings = humaux_adapters::postgres::load_pool_settings(raw.as_deref())?;
     // dep: PostgreSQL(role_retrieval_worker) — sized process pool; role identity checked before use
     RetrievalWorkerDbPool::connect_with(dsn, &settings)
@@ -754,8 +757,9 @@ mod rpc_mode {
 
     use super::{
         Outcome, SERVE_RPC_METRICS_ADDR, build_embedding_provider, build_scanner, connect_pool,
-        ops_listener, parse, required,
+        ops_listener, parse, required, retrieval_pool_ceiling,
     };
+    use humaux_adapters::postgres::RetrievalPostgresReadinessProbe;
     use humaux_retrieval_worker::rerank;
     use humaux_retrieval_worker::rpc::{RpcState, router_with_rerank};
 
@@ -804,13 +808,17 @@ mod rpc_mode {
         let embedder: Arc<dyn humaux_retrieval_provider::contract::EmbeddingProvider> =
             build_embedding_provider(&dsn, dimension).await?;
         let scanner = Arc::new(build_scanner()?);
-        // dep: PostgreSQL(role_retrieval_worker) — opens a pool for the readiness check
+        // dep: PostgreSQL(role_retrieval_worker) — retained query embedding pool
         let calls = connect_pool(&dsn).await.map_err(|_| {
             Outcome::Runtime(
                 "retrieval worker database role connection failed (rpc pool)".to_owned(),
             )
         })?;
 
+        let readiness = Arc::new(RetrievalPostgresReadinessProbe::new(
+            dsn.clone(),
+            retrieval_pool_ceiling,
+        ));
         let state = Arc::new(RpcState {
             expected_gateway_uid: gateway_uid,
             calls,
@@ -855,7 +863,7 @@ mod rpc_mode {
         };
         axum::serve(
             listener,
-            router_with_rerank(state, rerank_lane.into())
+            router_with_rerank(state, rerank_lane.into(), readiness)
                 .into_make_service_with_connect_info::<humaux_retrieval_worker::rpc::PeerIdentity>(
                 ),
         )

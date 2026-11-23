@@ -1,6 +1,6 @@
 //! `application::health` — read-only operations health sampling boundary (ADR-0130 D2/D5).
 //! Depends-on: crates=[async-trait, humaux-domain, time]; services=[]; env=[]; modules=[domain::error, domain::ticket_family]
-//! Called-by: [adapters::health, adapters::postgres, admin::probe, gateway::retrieval_embedding_client, gateway::status, maintenance::bootstrap, maintenance::health_serve, tests]
+//! Called-by: [adapters::health, adapters::postgres, admin::probe, gateway::retrieval_embedding_client, gateway::status, maintenance::bootstrap, maintenance::health_serve, retrieval-worker::rpc, tests]
 //! Invariants: [one aggregate read; database watermark preserved; no job claim, lease or restore writes]
 //! Spec: §41.2; §78.2; ADR-0061 D-D; ADR-0130 D2/D5
 
@@ -11,6 +11,12 @@ use time::OffsetDateTime;
 
 #[async_trait::async_trait]
 pub trait GatewayPostgresProbe: Send + Sync {
+    async fn probe(&self) -> Result<(), String>;
+}
+
+#[async_trait::async_trait]
+pub trait RetrievalWorkerReadinessProbe: Send + Sync {
+    /// ADR-0061 D-F: verify the worker role on a fresh session and close it before returning.
     async fn probe(&self) -> Result<(), String>;
 }
 

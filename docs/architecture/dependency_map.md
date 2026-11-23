@@ -5762,8 +5762,6 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - env `HUMAUX_RETRIEVAL_WORKER_RETRIEVAL_PROFILE_RERANK_THREADS`
 
 #### `retrieval-worker::rpc`
-- env `HUMAUX_RETRIEVAL_WORKER_PG_POOL_MAX_CONNECTIONS`
-- service `PostgreSQL(role_retrieval_worker)`
 
 #### `retrieval::candidate`
 
@@ -14400,7 +14398,6 @@ executed by:
 - `retrieval-provider::adapters`
 - `retrieval-provider::tests::dashscope_live_smoke`
 - `retrieval-worker::main`
-- `retrieval-worker::rpc`
 - `retrieval-worker::tests::rpc_readyz`
 
 ### `Qdrant(*)`
