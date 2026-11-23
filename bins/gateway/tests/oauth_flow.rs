@@ -2533,10 +2533,6 @@ fn membership_change_wins_pending_issuance(add_second_tenant: bool) {
                 "a new candidate cannot replace the signed selection"
             );
             assert_eq!(authorization_code_count(&mut h), 1);
-            eprintln!(
-                "OAUTH_RESULT chooser_new_target status={} codes=1",
-                reply.status
-            );
         } else {
             assert_eq!(
                 reply.status, 403,
@@ -2544,10 +2540,6 @@ fn membership_change_wins_pending_issuance(add_second_tenant: bool) {
             );
             assert!(!reply.headers.contains_key("location"));
             assert_eq!(authorization_code_count(&mut h), 0);
-            eprintln!(
-                "OAUTH_RESULT chooser_revoked status={} codes=0",
-                reply.status
-            );
         }
     });
 }
