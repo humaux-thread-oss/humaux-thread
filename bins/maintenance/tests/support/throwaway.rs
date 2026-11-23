@@ -251,7 +251,7 @@ impl Db {
 }
 
 fn maintenance_command(args: &[&str], env: &[(&str, String)]) -> Command {
-    // dep: subprocess(humaux-maintenance)
+    // dep: subprocess(humaux-maintenance) — ADR-0061 D-D exercises the actual maintenance binary
     let mut command = Command::new(BIN);
     command
         .args(args)
