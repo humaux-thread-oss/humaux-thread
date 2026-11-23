@@ -2434,6 +2434,8 @@ impl CallCfg<'_> {
                         .require_list()
                         .and_then(|list| list.parse_args::<syn::Meta>())
                         .is_ok_and(|condition| self.enabled(&condition));
+                } else if meta.path().is_ident("test") {
+                    active &= self.platform.contains("test");
                 }
             });
         }
@@ -2489,6 +2491,7 @@ struct CallSite {
     kind: &'static str,
     item_key: String,
     placement: &'static str,
+    deferred: bool,
     first_arg: Option<String>,
     transaction: Option<String>,
     trait_impl: Option<CallPath>,
@@ -2536,7 +2539,7 @@ fn direction_function(sig: &syn::Signature) -> DirectionFunction {
         let syn::Type::Reference(reference) = &*arg.ty else { return None };
         let syn::Type::Path(ty) = &*reference.elem else { return None };
         let syn::Pat::Ident(pat) = &*arg.pat else { return None };
-        (reference.mutability.is_some()
+        (pat.mutability.is_none() && pat.by_ref.is_none() && pat.subpat.is_none() && reference.mutability.is_some()
             && ty.path.segments.last().is_some_and(|p| p.ident == "Transaction"
                 && matches!(&p.arguments, syn::PathArguments::AngleBracketed(args)
                     if args.args.iter().any(|arg| matches!(arg, syn::GenericArgument::Type(syn::Type::Path(db)) if db.path.segments.last().is_some_and(|segment| segment.ident == "Postgres"))))))
@@ -2546,6 +2549,54 @@ fn direction_function(sig: &syn::Signature) -> DirectionFunction {
         assembly_result: matches!(&sig.output, syn::ReturnType::Type(_, ty) if assembly_type(ty)),
         transaction,
     }
+}
+
+fn direction_transaction_binding(
+    sig: &syn::Signature,
+    body: Option<&syn::Block>,
+) -> Option<String> {
+    use syn::visit::Visit;
+
+    struct TransactionUse<'a> {
+        name: &'a str,
+        references: usize,
+        shadowed: bool,
+    }
+
+    impl<'ast> Visit<'ast> for TransactionUse<'_> {
+        fn visit_pat_ident(&mut self, node: &'ast syn::PatIdent) {
+            self.shadowed |= node.ident == self.name;
+            syn::visit::visit_pat_ident(self, node);
+        }
+
+        fn visit_expr_path(&mut self, node: &'ast syn::ExprPath) {
+            if node.path.is_ident(self.name) {
+                self.references += 1;
+            }
+            syn::visit::visit_expr_path(self, node);
+        }
+
+        fn visit_macro(&mut self, node: &'ast syn::Macro) {
+            fn mentions(stream: proc_macro2::TokenStream, name: &str) -> bool {
+                stream.into_iter().any(|token| match token {
+                    proc_macro2::TokenTree::Ident(ident) => ident == name,
+                    proc_macro2::TokenTree::Group(group) => mentions(group.stream(), name),
+                    _ => false,
+                })
+            }
+            self.shadowed |= mentions(node.tokens.clone(), self.name);
+        }
+    }
+
+    // ADR-0130 D7a: a sole use of the original parameter avoids AST-only alias or mutation inference.
+    let name = direction_function(sig).transaction?;
+    let mut proof = TransactionUse {
+        name: &name,
+        references: 0,
+        shadowed: false,
+    };
+    proof.visit_block(body?);
+    (proof.references == 1 && !proof.shadowed).then_some(name)
 }
 
 #[derive(Eq, Ord, PartialEq, PartialOrd)]
@@ -2662,7 +2713,7 @@ impl CallInventory {
             },
             item: Vec::new(),
             positions: BTreeMap::new(),
-            closures: Vec::new(),
+            deferred: 0,
             blocks: Vec::new(),
             kind: "path",
             placement: "module",
@@ -2932,7 +2983,7 @@ struct CallVisitor<'a, 'b> {
     visitor: HexRefs,
     item: Vec<String>,
     positions: BTreeMap<(String, String, &'static str), usize>,
-    closures: Vec<usize>,
+    deferred: usize,
     blocks: Vec<usize>,
     kind: &'static str,
     placement: &'static str,
@@ -2972,7 +3023,7 @@ impl CallVisitor<'_, '_> {
             for index in &self.blocks {
                 scope.push_str(&format!(".s{index}"));
             }
-            scope.push_str(&format!(".c{}", self.closures.len()));
+            scope.push_str(&format!(".c{}", self.deferred));
             let index = self
                 .positions
                 .entry((item_key.clone(), scope.clone(), self.kind))
@@ -2995,6 +3046,7 @@ impl CallVisitor<'_, '_> {
             kind: self.kind,
             item_key,
             placement: self.placement,
+            deferred: self.deferred != 0,
             first_arg: self.first_arg.clone(),
             transaction: self.transaction.clone(),
             trait_impl: self.trait_impl.clone(),
@@ -3023,7 +3075,7 @@ impl CallVisitor<'_, '_> {
         let Some(head) = raw.first() else { return };
         let absolute = expr.path.leading_colon.is_some();
         let old_kind = std::mem::replace(&mut self.kind, kind);
-        if absolute || !self.shadowed.contains(head) {
+        if absolute || raw.len() > 1 || !self.shadowed.contains(head) {
             let site = self.site(
                 &raw,
                 absolute,
@@ -3052,11 +3104,18 @@ impl CallVisitor<'_, '_> {
         self.kind = old_kind;
     }
 
-    fn visit_named(&mut self, sig: &syn::Signature, visit: impl FnOnce(&mut Self)) {
+    fn visit_named(
+        &mut self,
+        sig: &syn::Signature,
+        body: Option<&syn::Block>,
+        visit: impl FnOnce(&mut Self),
+    ) {
         let outer = self.shadowed.clone();
         let placement = std::mem::replace(&mut self.placement, "body");
-        let transaction =
-            std::mem::replace(&mut self.transaction, direction_function(sig).transaction);
+        let transaction = std::mem::replace(
+            &mut self.transaction,
+            direction_transaction_binding(sig, body),
+        );
         let blocks = std::mem::take(&mut self.blocks);
         self.item.push(sig.ident.to_string());
         visit(self);
@@ -3126,9 +3185,10 @@ impl<'ast> syn::visit::Visit<'ast> for CallVisitor<'_, '_> {
                     first.ident.span().start().line,
                     false,
                 );
+                self.direction_refs.push(site.clone());
                 self.opaque.push(site);
             }
-            syn::visit::visit_macro(self, node);
+            syn::visit::visit_path(self, &node.path);
             self.macro_references(node.tokens.clone());
             self.kind = kind;
         }
@@ -3222,7 +3282,9 @@ impl<'ast> syn::visit::Visit<'ast> for CallVisitor<'_, '_> {
                 .map(|p| p.ident.unraw().to_string())
                 .collect();
             if let Some(first) = node.segments.first()
-                && (node.leading_colon.is_some() || !self.shadowed.contains(&path[0]))
+                && (node.leading_colon.is_some()
+                    || path.len() > 1
+                    || !self.shadowed.contains(&path[0]))
             {
                 self.direction_path(
                     &path,
@@ -3248,7 +3310,7 @@ impl<'ast> syn::visit::Visit<'ast> for CallVisitor<'_, '_> {
 
     fn visit_trait_item_fn(&mut self, node: &'ast syn::TraitItemFn) {
         if self.options.cfg.active(&node.attrs) {
-            self.visit_named(&node.sig, |this| {
+            self.visit_named(&node.sig, node.default.as_ref(), |this| {
                 syn::visit::visit_trait_item_fn(this, node)
             });
         }
@@ -3256,7 +3318,9 @@ impl<'ast> syn::visit::Visit<'ast> for CallVisitor<'_, '_> {
 
     fn visit_item_fn(&mut self, node: &'ast syn::ItemFn) {
         if self.options.cfg.active(&node.attrs) {
-            self.visit_named(&node.sig, |this| syn::visit::visit_item_fn(this, node));
+            self.visit_named(&node.sig, Some(&node.block), |this| {
+                syn::visit::visit_item_fn(this, node)
+            });
         }
     }
 
@@ -3282,7 +3346,9 @@ impl<'ast> syn::visit::Visit<'ast> for CallVisitor<'_, '_> {
 
     fn visit_impl_item_fn(&mut self, node: &'ast syn::ImplItemFn) {
         if self.options.cfg.active(&node.attrs) {
-            self.visit_named(&node.sig, |this| syn::visit::visit_impl_item_fn(this, node));
+            self.visit_named(&node.sig, Some(&node.block), |this| {
+                syn::visit::visit_impl_item_fn(this, node)
+            });
         }
     }
 
@@ -3311,7 +3377,6 @@ impl<'ast> syn::visit::Visit<'ast> for CallVisitor<'_, '_> {
     fn visit_block(&mut self, block: &'ast syn::Block) {
         let outer = self.visitor.locals.clone();
         let shadow = self.shadowed.clone();
-        let transaction = self.transaction.clone();
         self.visitor
             .block_imports(block, |item| self.options.cfg.active(&item.attrs));
         for statement in &block.stmts {
@@ -3328,17 +3393,12 @@ impl<'ast> syn::visit::Visit<'ast> for CallVisitor<'_, '_> {
         }
         self.visitor.locals = outer;
         self.shadowed = shadow;
-        self.transaction = transaction;
     }
 
     fn visit_local(&mut self, node: &'ast syn::Local) {
         if self.options.cfg.active(&node.attrs) {
             if let Some(init) = &node.init {
                 self.visit_local_init(init);
-            }
-            if matches!(&node.pat, syn::Pat::Ident(pat) if self.transaction.as_deref().is_some_and(|name| pat.ident == name))
-            {
-                self.transaction = None;
             }
             self.visit_pat(&node.pat);
         }
@@ -3405,11 +3465,19 @@ impl<'ast> syn::visit::Visit<'ast> for CallVisitor<'_, '_> {
             let outer = self.shadowed.clone();
             self.item
                 .push(format!("closure@{}", node.or1_token.span.start().line));
-            self.closures.push(self.blocks.len());
+            self.deferred += 1;
             syn::visit::visit_expr_closure(self, node);
-            self.closures.pop();
+            self.deferred -= 1;
             self.item.pop();
             self.shadowed = outer;
+        }
+    }
+
+    fn visit_expr_async(&mut self, node: &'ast syn::ExprAsync) {
+        if self.options.cfg.active(&node.attrs) {
+            self.deferred += 1;
+            syn::visit::visit_expr_async(self, node);
+            self.deferred -= 1;
         }
     }
 
@@ -4223,28 +4291,78 @@ enum DirectionRegistration {
 }
 
 type CensusPosition = (String, usize, String, String, String, String);
+type DirectionLocation<'a> = (&'a str, &'a str, &'a str, &'a str, &'a str);
+
+#[derive(Eq, Ord, PartialEq, PartialOrd)]
+struct DirectionDiagnostic {
+    file: String,
+    line: usize,
+    item: String,
+    profile: String,
+    position: String,
+    kind: String,
+    path: String,
+    reason: &'static str,
+}
+
+impl DirectionDiagnostic {
+    fn location(&self) -> DirectionLocation<'_> {
+        (
+            &self.file,
+            &self.item,
+            &self.profile,
+            &self.position,
+            &self.kind,
+        )
+    }
+
+    fn print(&self, label: &str) {
+        println!(
+            "{label}\t{}:{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            self.file,
+            self.line,
+            self.reason,
+            self.item,
+            self.profile,
+            self.path,
+            self.position,
+            self.kind
+        );
+    }
+}
+
+impl DirectionKey {
+    fn location(&self) -> DirectionLocation<'_> {
+        (
+            &self.file,
+            &self.item,
+            &self.profile,
+            &self.position,
+            &self.kind,
+        )
+    }
+}
 
 #[derive(Default)]
 struct DirectionObservation {
     census: BTreeSet<CensusPosition>,
     candidates: BTreeMap<DirectionKey, (usize, bool, bool)>,
-    holds: BTreeSet<(String, usize, String, String, String, &'static str)>,
-    unmatched: BTreeSet<(String, usize, String, String, String, &'static str)>,
+    holds: BTreeSet<DirectionDiagnostic>,
+    unmatched: BTreeSet<DirectionDiagnostic>,
 }
 
 impl DirectionObservation {
-    fn diagnostic(
-        site: &CallSite,
-        reason: &'static str,
-    ) -> (String, usize, String, String, String, &'static str) {
-        (
-            site.source.clone(),
-            site.line,
-            site.item_key.clone(),
-            site.target.clone(),
-            site.path.join("::"),
+    fn diagnostic(site: &CallSite, reason: &'static str) -> DirectionDiagnostic {
+        DirectionDiagnostic {
+            file: site.source.clone(),
+            line: site.line,
+            item: site.item_key.clone(),
+            profile: site.target.clone(),
+            position: site.position.clone(),
+            kind: site.kind.into(),
+            path: site.path.join("::"),
             reason,
-        )
+        }
     }
 
     fn hold(&mut self, site: &CallSite, reason: &'static str) {
@@ -4268,6 +4386,13 @@ impl DirectionObservation {
             return;
         }
         let terminal = trace.last().unwrap();
+        if site.kind == "call"
+            && !graph.direction_names.contains(terminal)
+            && (1..terminal.len()).any(|len| graph.direction_names.contains(&terminal[..len]))
+        {
+            self.hold(site, "unproved-associated-call");
+            return;
+        }
         let Some(owner) = graph.direction_owner(terminal) else {
             self.hold(site, "unproved-definition");
             return;
@@ -4301,7 +4426,7 @@ impl DirectionObservation {
             && outbound_definition
             && within_item
             && site.trait_impl.is_none()
-            && !site.item.contains("closure@")
+            && !site.deferred
             && match site.kind {
                 "call" => graph
                     .direction_functions
@@ -4328,7 +4453,7 @@ impl DirectionObservation {
                         })
                     })
             })
-            && !site.item.contains("closure@")
+            && !site.deferred
             && matches!(site.kind, "call" | "import" | "type");
         self.candidates.insert(key, (site.line, wiring, outbound));
     }
@@ -4384,14 +4509,16 @@ fn direction_observation(graph: &CallInventory, roles: &toml::Value) -> Directio
     }
     for (file, profile) in graph.direction_modules.values() {
         if direction_file_role(roles, file).is_none() {
-            report.holds.insert((
-                file.clone(),
-                1,
-                String::new(),
-                profile.clone(),
-                String::new(),
-                "unknown-role",
-            ));
+            report.holds.insert(DirectionDiagnostic {
+                file: file.clone(),
+                line: 1,
+                item: String::new(),
+                profile: profile.clone(),
+                position: "source-role".into(),
+                kind: "role".into(),
+                path: String::new(),
+                reason: "unknown-role",
+            });
         }
     }
     for edge in &graph.direction_manifests {
@@ -4402,14 +4529,16 @@ fn direction_observation(graph: &CallInventory, roles: &toml::Value) -> Directio
         )
         .unwrap_or("unknown");
         let rule = direction_manifest_rule(edge, from, to);
-        let row = (
-            edge.source.clone(),
-            edge.line,
-            edge.kind.clone(),
-            edge.platform.clone(),
-            format!("{}={}", edge.alias, edge.target),
-            rule,
-        );
+        let row = DirectionDiagnostic {
+            file: edge.source.clone(),
+            line: edge.line,
+            item: edge.package.clone(),
+            profile: edge.platform.clone(),
+            position: format!("{}:{}", edge.kind, edge.alias),
+            kind: "manifest".into(),
+            path: format!("{}={}", edge.alias, edge.target),
+            reason: rule,
+        };
         match rule {
             "allow" | "inactive" | "test-support-inactive" => {}
             "manifest-proof" => {
@@ -4498,7 +4627,7 @@ fn direction_transaction(
     {
         return Some("transaction-door-source");
     }
-    (site.transaction.is_none() || site.first_arg != site.transaction)
+    (site.deferred || site.transaction.is_none() || site.first_arg != site.transaction)
         .then_some("unproved-transaction-binding")
 }
 
@@ -4777,7 +4906,9 @@ fn direction_observe(root: &Path) -> Result<(), String> {
         }
     }
     for (file, line, item, profile, definition, symbol) in &report.census {
-        println!("census\t{file}\t{line}\t{item}\t{profile}\t{definition}\t{symbol}");
+        println!(
+            "historical-projection\t{file}\t{line}\t{item}\t{profile}\t{definition}\t{symbol}"
+        );
     }
     let schema_errors = usize::from(ledger.is_err());
     let ledger = ledger.unwrap_or_else(|error| {
@@ -4791,17 +4922,51 @@ fn direction_observe(root: &Path) -> Result<(), String> {
     for key in &comparison.stale {
         println!("registration-error\t{HEX_MODULES}\tunused-stale-or-moved\t{key:?}");
     }
-    for (file, line, item, profile, path, reason) in &report.unmatched {
-        println!("unmatched\t{file}:{line}\t{reason}\t{item}\t{profile}\t{path}");
+    for row in &report.unmatched {
+        row.print("unmatched");
     }
-    for (file, line, item, profile, path, reason) in &report.holds {
-        println!("H\t{file}:{line}\t{reason}\t{item}\t{profile}\t{path}");
+    for row in &report.holds {
+        row.print("H");
     }
+    direction_observe_summary(&report, &comparison, schema_errors);
+    Ok(())
+}
+
+fn direction_observe_summary(
+    report: &DirectionObservation,
+    comparison: &DirectionComparison,
+    schema_errors: usize,
+) {
+    let positions: BTreeSet<_> = report
+        .candidates
+        .keys()
+        .map(DirectionKey::location)
+        .chain(
+            report
+                .holds
+                .iter()
+                .chain(&report.unmatched)
+                .map(DirectionDiagnostic::location),
+        )
+        .collect();
+    let holds: BTreeSet<_> = report
+        .holds
+        .iter()
+        .map(DirectionDiagnostic::location)
+        .collect();
+    let unmatched: BTreeSet<_> = comparison
+        .unmatched
+        .iter()
+        .map(|(key, _, _)| key.location())
+        .chain(report.unmatched.iter().map(DirectionDiagnostic::location))
+        .collect();
     println!(
-        "direction-observe\tcensus={}\tmatched={}\tunmatched={}\tH={}\tregistration-errors={}",
+        "direction-observe\thistorical-projection={}\tpositions={}\tmatched={}\tunmatched={}\tH={}\tH-diagnostics={}\tregistration-errors={}",
         report.census.len(),
+        positions.len(),
         comparison.matched,
-        comparison.unmatched.len() + report.unmatched.len(),
+        unmatched.len(),
+        holds.len(),
         report.holds.len(),
         schema_errors
             + comparison.stale.len()
@@ -4811,7 +4976,6 @@ fn direction_observe(root: &Path) -> Result<(), String> {
                 .filter(|row| row.2 != "unregistered")
                 .count()
     );
-    Ok(())
 }
 
 fn direction_references(
@@ -19211,6 +19375,13 @@ const U: &str = "https://real.example.com"; // "https://tail.example.com"
             namespace.clone(),
             (OBSERVE_DEFINITION.into(), "fixture/lib []".into()),
         );
+        graph.direction_names.insert(
+            namespace
+                .iter()
+                .cloned()
+                .chain(["Concrete".into()])
+                .collect(),
+        );
         graph.direction_modules.insert(
             vec!["humaux_application".into()],
             (
@@ -19221,6 +19392,9 @@ const U: &str = "https://real.example.com"; // "https://tail.example.com"
         graph
             .direction_names
             .insert(vec!["humaux_application".into(), "ApplicationPort".into()]);
+        graph
+            .direction_names
+            .insert(vec!["humaux_application".into(), "dispatch".into()]);
         for (name, signature) in [
             ("factory", "fn factory() -> impl ExamplePort"),
             ("write", "fn write()"),
@@ -19263,6 +19437,516 @@ basis = "ADR-0139 U3; fixture"
         ledger: &str,
     ) -> Result<BTreeMap<DirectionKey, DirectionRegistration>, String> {
         direction_registrations(&toml::from_str(ledger).unwrap())
+    }
+
+    #[test]
+    fn direction_review_value_binding_keeps_module_paths() {
+        let source =
+            "use humaux_adapters::repo as repo; fn wire() { let repo = (); repo::write(); }";
+        assert_eq!(
+            direction_inventory_fixture_paths(source),
+            ["humaux_adapters::repo::write"]
+        );
+        let report = observe_fixture(source);
+        assert!(report.candidates.keys().any(|key| key.item == "wire"
+            && key.kind == "call"
+            && key.symbol == "humaux_adapters::repo::write"));
+    }
+
+    #[test]
+    fn direction_review_async_move_invalidates_registration() {
+        let make_ledger = |site| {
+            observe_parse(&observe_ledger(
+                "wire",
+                "wiring-item",
+                OBSERVE_FACTORY,
+                &[site],
+            ))
+            .unwrap()
+        };
+        let ledger = make_ledger("body.s1.s1.c0.n1:call");
+        let green =
+            observe_fixture("fn wire() { consume({ humaux_adapters::repo::factory(); }); }");
+        assert_eq!(direction_compare(&green, &ledger).matched, 1);
+        let deferred =
+            observe_fixture("fn wire() { consume(async { humaux_adapters::repo::factory(); }); }");
+        let red = direction_compare(&deferred, &ledger);
+        assert_eq!(
+            (red.matched, red.unmatched.len(), red.stale.len()),
+            (0, 1, 1)
+        );
+        let moved_ledger = make_ledger("body.s1.s1.c1.n1:call");
+        assert_eq!(
+            direction_compare(&deferred, &moved_ledger).unmatched[0].2,
+            "use-kind-or-role"
+        );
+    }
+
+    #[test]
+    fn direction_review_two_holds_on_one_line() {
+        let report = observe_fixture(
+            "fn wire() { callback(humaux_adapters::repo::factory); callback(humaux_adapters::repo::factory); }",
+        );
+        assert_eq!(
+            report
+                .holds
+                .iter()
+                .filter(|row| row.reason == "function-value")
+                .count(),
+            2
+        );
+        let locations: Vec<_> = report
+            .holds
+            .iter()
+            .filter(|row| row.reason == "function-value")
+            .map(|row| (row.position.as_str(), row.kind.as_str()))
+            .collect();
+        assert_eq!(
+            locations,
+            [("body.s1.c0.n1", "value"), ("body.s2.c0.n1", "value")]
+        );
+        assert_eq!(report.census.len(), 1);
+    }
+
+    #[test]
+    fn direction_review_two_calls_on_one_line() {
+        let report = observe_fixture(
+            "fn wire() { humaux_adapters::repo::factory(); humaux_adapters::repo::factory(); }",
+        );
+        let positions: Vec<_> = report
+            .candidates
+            .keys()
+            .map(|key| (key.position.as_str(), key.kind.as_str()))
+            .collect();
+        assert_eq!(
+            positions,
+            [("body.s1.c0.n1", "call"), ("body.s2.c0.n1", "call")]
+        );
+        assert_eq!(report.census.len(), 1);
+    }
+
+    #[test]
+    fn direction_review_two_sql_sites_on_one_line() {
+        let report =
+            observe_fixture("fn wire() { sqlx::query(\"SELECT 1\"); sqlx::query(\"SELECT 2\"); }");
+        assert_eq!(
+            report
+                .unmatched
+                .iter()
+                .filter(|row| row.reason == "direct-sql")
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn direction_review_associated_constructor_needs_definition_proof() {
+        let report = observe_fixture("fn wire() { humaux_adapters::repo::Concrete::new(); }");
+        assert!(
+            report
+                .holds
+                .iter()
+                .any(|row| row.reason == "unproved-associated-call")
+        );
+        assert!(report.candidates.is_empty());
+    }
+
+    #[test]
+    fn direction_review_test_attribute_is_not_release() {
+        let report = observe_fixture(
+            r#"
+            #[test]
+            fn harness() { humaux_adapters::repo::factory(); }
+            #[cfg_attr(not(test), test)]
+            fn cfg_harness() { humaux_adapters::repo::factory(); }
+            #[cfg_attr(test, test)]
+            fn production() { humaux_adapters::repo::factory(); }
+        "#,
+        );
+        let calls: Vec<_> = report
+            .candidates
+            .keys()
+            .filter(|key| key.kind == "call")
+            .map(|key| key.item.as_str())
+            .collect();
+        assert_eq!(calls, ["production"]);
+    }
+
+    fn direction_review_txn_binding(parameters: &str, body: &str) -> Option<&'static str> {
+        direction_review_txn_at(REVIEW_TXN_SOURCE, parameters, body)
+    }
+
+    const REVIEW_TXN_SOURCE: &str = "crates/adapters/src/oauth_repo.rs";
+
+    fn direction_review_txn_at(source: &str, parameters: &str, body: &str) -> Option<&'static str> {
+        let catalog = hex_parse_catalog(r#"
+            module = []
+            [[in_txn_door]]
+            modules = ["identity_access", "commercial"]
+            files = ["crates/adapters/src/oauth_repo.rs", "crates/adapters/src/request_guard_repo.rs"]
+        "#).unwrap();
+        let graph = direction_inventory_fixture(&format!(
+            "mod oauth_repo {{ impl OAuthTxn {{ fn admit_consent({parameters}) {{ {body} }} }} }}"
+        ));
+        let mut site = graph
+            .sites
+            .into_iter()
+            .find(|site| {
+                site.kind == "call"
+                    && site
+                        .path
+                        .last()
+                        .is_some_and(|name| name.ends_with("_in_txn"))
+            })
+            .unwrap();
+        site.source = source.into();
+        direction_transaction(
+            &site,
+            &site.path,
+            &catalog.in_txn_door[0].files[1],
+            &catalog,
+        )
+    }
+
+    const REVIEW_TXN_PARAM: &str = "tx: &mut sqlx::Transaction<'_, sqlx::Postgres>";
+    const REVIEW_TXN_CALL: &str =
+        "humaux_adapters::request_guard_repo::read_effective_entitlements_in_txn(tx);";
+
+    #[test]
+    fn direction_review_txn_destructure_needs_proof() {
+        let body = format!("let (tx,) = (other,); {REVIEW_TXN_CALL}");
+        assert_eq!(
+            direction_review_txn_binding(REVIEW_TXN_PARAM, &body),
+            Some("unproved-transaction-binding")
+        );
+    }
+
+    #[test]
+    fn direction_review_txn_assignment_needs_proof() {
+        let body = format!("if condition {{ *tx = other; }} {REVIEW_TXN_CALL}");
+        assert_eq!(
+            direction_review_txn_binding(REVIEW_TXN_PARAM, &body),
+            Some("unproved-transaction-binding")
+        );
+    }
+
+    #[test]
+    fn direction_review_txn_mutable_binding_needs_proof() {
+        let body = format!("tx = other; {REVIEW_TXN_CALL}");
+        assert_eq!(
+            direction_review_txn_binding(&format!("mut {REVIEW_TXN_PARAM}"), &body),
+            Some("unproved-transaction-binding")
+        );
+    }
+
+    #[test]
+    fn direction_review_txn_match_binding_needs_proof() {
+        let body = format!("match other {{ Some(tx) => {{ {REVIEW_TXN_CALL} }}, _ => {{}} }}");
+        assert_eq!(
+            direction_review_txn_binding(REVIEW_TXN_PARAM, &body),
+            Some("unproved-transaction-binding")
+        );
+    }
+
+    #[test]
+    fn direction_review_txn_original_binding_is_proved() {
+        assert_eq!(
+            direction_review_txn_binding(REVIEW_TXN_PARAM, REVIEW_TXN_CALL),
+            None
+        );
+    }
+
+    #[test]
+    fn direction_review_txn_moved_to_application() {
+        let source = REVIEW_TXN_SOURCE;
+        let check = |source| direction_review_txn_at(source, REVIEW_TXN_PARAM, REVIEW_TXN_CALL);
+        assert_eq!(check(source), None, "authorized transaction source");
+        assert_eq!(
+            check("crates/application/src/oauth.rs"),
+            Some("transaction-door-source")
+        );
+    }
+
+    #[test]
+    fn direction_review_txn_target_replacement() {
+        let body = REVIEW_TXN_CALL.to_owned();
+        assert_eq!(
+            direction_review_txn_binding(REVIEW_TXN_PARAM, &body),
+            None,
+            "authorized entitlement target"
+        );
+        let wrong = REVIEW_TXN_CALL.replace("read_effective_entitlements_in_txn", "another_in_txn");
+        assert_eq!(
+            direction_review_txn_binding(REVIEW_TXN_PARAM, &wrong),
+            Some("transaction-door-target")
+        );
+    }
+
+    const REVIEW_WIRE: &str = "fn wire() { humaux_adapters::repo::factory(); }";
+    const REVIEW_HANDLER: &str = "fn handler() { humaux_application::dispatch(); }";
+    const REVIEW_SITE: &str = "body.s1.c0.n1:call";
+
+    fn direction_review_ledger() -> String {
+        observe_ledger("wire", "wiring-item", OBSERVE_FACTORY, &[REVIEW_SITE])
+    }
+
+    macro_rules! direction_handler_cases {
+        ($($case:ident, $clean:expr, $fault:expr;)+) => {$(
+            #[test]
+            fn $case() {
+                let ledger = observe_parse(&direction_review_ledger()).unwrap();
+                let check = |handler| direction_compare(&observe_fixture(&format!("{REVIEW_WIRE}\n{handler}")), &ledger);
+                let clean = check($clean);
+                assert!(clean.unmatched.is_empty(), "application-port handler has a concrete edge: {:?}", clean.unmatched);
+                assert_eq!(clean.matched, 1);
+                let fault = check($fault);
+                assert!(fault.unmatched.iter().any(|(key, _, _)| key.item == "handler" && key.kind == "call" && key.symbol == OBSERVE_FACTORY));
+                assert_eq!(fault.matched, 1);
+            }
+        )+};
+    }
+
+    direction_handler_cases!(
+        direction_review_adjacent_qualified, REVIEW_HANDLER, "fn handler() { ::humaux_adapters::repo::factory(); }";
+        direction_review_adjacent_import, REVIEW_HANDLER, "fn handler() { use humaux_adapters::repo::factory; factory(); }";
+        direction_review_adjacent_module_alias, REVIEW_HANDLER, "fn handler() { use humaux_adapters::repo as implementation; implementation::factory(); }";
+        direction_review_adjacent_function_alias, REVIEW_HANDLER, "fn handler() { use humaux_adapters::repo::factory as implementation; implementation(); }";
+        direction_review_adjacent_shared_reexport, REVIEW_HANDLER, "mod shared { pub use humaux_adapters::repo::factory as exported; } fn handler() { shared::exported(); }";
+    );
+
+    fn direction_review_registration(file: &str, ledger: &str) -> (usize, usize, usize, usize) {
+        let report = observe_fixture(file);
+        let check = direction_compare(&report, &observe_parse(ledger).unwrap());
+        (
+            check.matched,
+            check.unmatched.len(),
+            check.stale.len(),
+            report.unmatched.len(),
+        )
+    }
+
+    macro_rules! direction_registration_cases {
+        ($($case:ident, $source:expr, $ledger:expr, $fault_source:expr, $fault_ledger:expr, $fault:expr;)+) => {$(
+            #[test]
+            fn $case() {
+                assert_eq!(direction_review_registration($source, &$ledger), (1, 0, 0, 0), "exact registration");
+                assert_eq!(direction_review_registration($fault_source, &$fault_ledger), $fault);
+            }
+        )+};
+    }
+
+    fn direction_review_unused_target() -> String {
+        direction_review_ledger().replace(
+            " }]\nbasis",
+            r" }, { symbol = 'humaux_adapters::repo::write', definition = 'crates/adapters/src/repo.rs', facades = [], sites = ['body.s2.c0.n1:call'] }]
+basis",
+        )
+    }
+
+    const REVIEW_SQL: &str = "fn wire() { sqlx::query(\"SELECT 1\"); }";
+    const REVIEW_CLOSURE: &str =
+        "fn wire() { let deferred = || humaux_adapters::repo::factory(); }";
+
+    direction_registration_cases!(
+        direction_review_deleted_registration, REVIEW_WIRE, direction_review_ledger(), REVIEW_WIRE, "", (0, 1, 0, 0);
+        direction_review_deleted_wiring, REVIEW_WIRE, direction_review_ledger(), "fn wire() {}", direction_review_ledger(), (0, 0, 1, 0);
+        direction_review_renamed_wiring, REVIEW_WIRE, direction_review_ledger(), "fn renamed() { humaux_adapters::repo::factory(); }", direction_review_ledger(), (0, 1, 1, 0);
+        direction_review_moved_closure, REVIEW_WIRE, direction_review_ledger(), REVIEW_CLOSURE, direction_review_ledger(), (0, 1, 1, 0);
+        direction_review_changed_registration_same_count, REVIEW_WIRE, direction_review_ledger(), REVIEW_WIRE, direction_review_ledger().replace("repo::factory", "repo::write"), (0, 1, 1, 0);
+        direction_review_unused_target_registration, REVIEW_WIRE, direction_review_ledger(), REVIEW_WIRE, direction_review_unused_target(), (1, 0, 1, 0);
+        direction_review_synchronized_sql_registration, REVIEW_WIRE, direction_review_ledger(), REVIEW_SQL, direction_review_ledger().replace(OBSERVE_FACTORY, "sqlx::query"), (0, 0, 1, 1);
+    );
+
+    #[test]
+    fn direction_review_wildcard_schema() {
+        let clean = direction_review_ledger();
+        assert!(observe_parse(&clean).is_ok(), "exact symbol required");
+        let wildcard = direction_review_ledger().replace("repo::factory", "repo::*");
+        assert_eq!(
+            observe_parse(&wildcard).unwrap_err(),
+            "expected exact target symbol"
+        );
+    }
+
+    macro_rules! direction_hold_cases {
+        ($($case:ident, $source:expr, $fault:expr, $reason:literal;)+) => {$(
+            #[test]
+            fn $case() {
+                let has_reason = |source| observe_fixture(source).holds.iter().any(|row| row.reason == $reason);
+                assert!(!has_reason($source), "unexpected {}", $reason);
+                assert!(has_reason($fault), "missing {}", $reason);
+            }
+        )+};
+    }
+
+    direction_hold_cases!(
+        direction_review_unknown_callback, "fn wire() {}", "fn wire() { unknown_callback(humaux_adapters::repo::factory); }", "function-value";
+        direction_review_generated_include, "#[cfg(test)] include!(\"generated.rs\");", "include!(\"generated.rs\");", "include-expansion";
+        direction_review_procedural_macro, "fn wire() {}", "#[generated::route] fn wire() {}", "attribute-expansion";
+        direction_review_macro_body, "macro_rules! declare { () => { fn plain() {} } }", "macro_rules! declare { () => { fn wire() { humaux_adapters::repo::factory(); } } }", "macro-token";
+        direction_review_crate_macro_cfg, "#[cfg(test)] emit!(humaux_adapters::repo::factory);", "#[cfg(not(test))] emit!(humaux_adapters::repo::factory);", "macro-token";
+        direction_review_inline_macro_cfg, "mod nested { #[cfg(test)] emit!(humaux_adapters::repo::factory); }", "mod nested { #[cfg(not(test))] emit!(humaux_adapters::repo::factory); }", "macro-token";
+        direction_review_cfg_attr_macro_path, "#[cfg_attr(not(test), cfg(test))] emit!(humaux_adapters::repo::factory);", "#[cfg_attr(test, cfg(test))] emit!(humaux_adapters::repo::factory);", "macro-token";
+    );
+
+    const REVIEW_EDGE: &str = "wire = { package = 'humaux-adapters', path = '../adapters' }";
+    const REVIEW_OPTIONAL: &str = "[dependencies]\nwire = { package = 'humaux-adapters', path = '../adapters', optional = true }\n[features]\nship = ['dep:wire']";
+    const REVIEW_ROLES: &str =
+        "[direction_package]\napplication = 'application'\nadapters = 'outbound'\n";
+
+    fn direction_review_manifest(
+        tables: &str,
+        features: &[&str],
+        role_text: &str,
+    ) -> DirectionObservation {
+        let root = fresh_tmp("direction-review-manifest");
+        let manifest = root.join("crates/application/Cargo.toml");
+        let files = [
+            (
+                "Cargo.toml",
+                "[workspace]\nresolver='3'\nmembers=['crates/application','crates/adapters']"
+                    .into(),
+            ),
+            (
+                "crates/application/Cargo.toml",
+                format!(
+                    "[package]\nname='humaux-application'\nversion='0.1.0'\nedition='2024'\n{tables}"
+                ),
+            ),
+            ("crates/application/src/lib.rs", String::new()),
+            ("crates/application/build.rs", "fn main() {}".into()),
+            (
+                "crates/adapters/Cargo.toml",
+                "[package]\nname='humaux-adapters'\nversion='0.1.0'\nedition='2024'".into(),
+            ),
+            ("crates/adapters/src/lib.rs", String::new()),
+            (HEX_MODULES, role_text.into()),
+        ];
+        for (file, source) in files {
+            let path = root.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, source).unwrap();
+        }
+        let metadata = workspace_metadata_json(&root).unwrap();
+        let packages = metadata_packages(&metadata).unwrap();
+        let package = packages
+            .iter()
+            .find(|p| p["name"] == "humaux-application")
+            .unwrap();
+        let rows = direction_manifest_rows(
+            &root,
+            &manifest,
+            package,
+            &BTreeMap::from([("humaux-adapters", "humaux_adapters")]),
+            &CallCfg {
+                platform: &BTreeSet::from(["unix".into(), "target_os=\"linux\"".into()]),
+                features: &features.iter().map(|f| (*f).to_owned()).collect(),
+            },
+        )
+        .unwrap();
+        let roles = toml::from_str(&fs::read_to_string(root.join(HEX_MODULES)).unwrap()).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+        direction_observation(
+            &CallInventory {
+                direction_manifests: rows,
+                ..CallInventory::default()
+            },
+            &roles,
+        )
+    }
+
+    macro_rules! direction_manifest_cases {
+        ($($case:ident, $clean:expr, $features:expr, $fault:expr, $enabled:expr, $kind:literal;)+) => {$(
+            #[test]
+            fn $case() {
+                let clean = direction_review_manifest(&$clean, $features, REVIEW_ROLES);
+                assert!(clean.unmatched.is_empty(), "release manifest has unexpected edge");
+                assert!(clean.holds.is_empty(), "release manifest lacks proof");
+                let fault = direction_review_manifest(&$fault, $enabled, REVIEW_ROLES);
+                let edges: Vec<_> = fault.unmatched.iter().map(|row| (row.position.as_str(), row.path.as_str(), row.reason)).collect();
+                let effective_dep = format!("{}=humaux-adapters", $kind.split_once(':').unwrap().1);
+                assert_eq!(edges, [($kind, effective_dep.as_str(), "layer-direction")]);
+                assert!(fault.unmatched.iter().all(|row| row.line > 0));
+            }
+        )+};
+    }
+
+    direction_manifest_cases!(
+        direction_review_manifest_normal, "", &[], "[dependencies]\nhumaux-adapters = { path = '../adapters' }", &[], "normal:humaux-adapters";
+        direction_review_manifest_build, "", &[], format!("[build-dependencies]\n{REVIEW_EDGE}"), &[], "build:wire";
+        direction_review_manifest_renamed, "", &[], format!("[dependencies]\n{REVIEW_EDGE}"), &[], "normal:wire";
+        direction_review_manifest_optional, REVIEW_OPTIONAL, &[], REVIEW_OPTIONAL, &["ship"], "normal:wire";
+        direction_review_manifest_target_specific, format!("[target.'cfg(target_os = \"macos\")'.dependencies]\n{REVIEW_EDGE}"), &[], format!("[target.'cfg(target_os = \"linux\")'.dependencies]\n{REVIEW_EDGE}"), &[], "normal:wire";
+        direction_review_manifest_dev_isolation, format!("[dev-dependencies]\n{REVIEW_EDGE}"), &[], format!("[dependencies]\n{REVIEW_EDGE}"), &[], "normal:wire";
+    );
+
+    #[test]
+    fn direction_review_manifest_missing_role() {
+        let tables = format!("[dependencies]\n{REVIEW_EDGE}");
+        let roles = REVIEW_ROLES;
+        let normal = direction_review_manifest(&tables, &[], roles);
+        assert!(normal.holds.is_empty(), "roles must be proved");
+        let missing = direction_review_manifest(
+            &tables,
+            &[],
+            "[direction_package]\napplication='application'",
+        );
+        assert_eq!(
+            missing
+                .holds
+                .iter()
+                .map(|row| row.reason)
+                .collect::<Vec<_>>(),
+            ["manifest-proof"]
+        );
+    }
+
+    #[test]
+    fn direction_review_manifest_role_change() {
+        let tables = format!("[dependencies]\n{REVIEW_EDGE}");
+        let roles = REVIEW_ROLES.replace("outbound", "pure");
+        let clean = direction_review_manifest(&tables, &[], &roles);
+        assert!(
+            clean.unmatched.is_empty(),
+            "release edge follows declared roles"
+        );
+        let changed = direction_review_manifest(&tables, &[], REVIEW_ROLES);
+        assert_eq!(
+            changed
+                .unmatched
+                .iter()
+                .map(|row| row.reason)
+                .collect::<Vec<_>>(),
+            ["layer-direction"]
+        );
+    }
+
+    #[test]
+    fn direction_review_manifest_conflicting_role() {
+        let roles = REVIEW_ROLES.to_owned();
+        assert!(
+            toml::from_str::<toml::Value>(&roles).is_ok(),
+            "roles must have one explicit owner per key"
+        );
+        let conflict = format!("{REVIEW_ROLES}\nadapters='pure'\n");
+        assert!(toml::from_str::<toml::Value>(&conflict).is_err());
+    }
+
+    #[test]
+    fn direction_review_exception_replacement() {
+        let actual = BTreeSet::from(["approved-exact-edge".into()]);
+        let baseline = "approved-exact-edge";
+        assert!(
+            hex_exact(&actual, baseline, 1, "fixture-X").is_empty(),
+            "recorded exception must match observed key"
+        );
+        assert_eq!(
+            hex_exact(&actual, "wrong-exact-edge", 1, "fixture-X"),
+            [
+                "fixture-X: new violation approved-exact-edge",
+                "fixture-X: stale baseline wrong-exact-edge",
+            ]
+        );
     }
 
     #[test]
@@ -19383,7 +20067,12 @@ basis = "ADR-0139 U3; fixture"
         );
         let escape =
             observe_fixture("fn wire() { unknown_callback(humaux_adapters::repo::factory); }");
-        assert!(escape.holds.iter().any(|row| row.5 == "function-value"));
+        assert!(
+            escape
+                .holds
+                .iter()
+                .any(|row| row.reason == "function-value")
+        );
         assert!(escape.candidates.is_empty());
     }
 
@@ -19437,7 +20126,7 @@ basis = "ADR-0139 U3; fixture"
         );
         let red = direction_compare(&sql, &observe_parse(&unused).unwrap());
         assert_eq!(red.unmatched[0].2, "use-kind-or-role");
-        assert!(sql.unmatched.iter().any(|row| row.5 == "direct-sql"));
+        assert!(sql.unmatched.iter().any(|row| row.reason == "direct-sql"));
         let file = observe_ledger(
             "<file>",
             "wiring-file",
@@ -19481,7 +20170,7 @@ basis = "ADR-0139 U3; fixture"
             report
                 .holds
                 .iter()
-                .filter(|row| row.4.contains("inactive") || row.4.ends_with("::write"))
+                .filter(|row| row.path.contains("inactive") || row.path.ends_with("::write"))
                 .count(),
             0
         );
@@ -19489,7 +20178,7 @@ basis = "ADR-0139 U3; fixture"
             report
                 .holds
                 .iter()
-                .filter(|row| row.5 == "macro-token" && row.4 == OBSERVE_FACTORY)
+                .filter(|row| row.reason == "macro-token" && row.path == OBSERVE_FACTORY)
                 .count(),
             2
         );
@@ -19504,11 +20193,15 @@ basis = "ADR-0139 U3; fixture"
         let red = observe_fixture(
             "include!(\"hidden.rs\"); #[cfg_attr(not(test), generated::route)] fn handler() {}",
         );
-        assert!(red.holds.iter().any(|row| row.5 == "include-expansion"));
         assert!(
             red.holds
                 .iter()
-                .any(|row| row.5 == "attribute-expansion" && row.4 == "generated::route")
+                .any(|row| row.reason == "include-expansion")
+        );
+        assert!(
+            red.holds
+                .iter()
+                .any(|row| row.reason == "attribute-expansion" && row.path == "generated::route")
         );
         assert!(red.candidates.is_empty());
     }
