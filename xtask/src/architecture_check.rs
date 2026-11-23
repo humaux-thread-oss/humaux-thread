@@ -4463,16 +4463,29 @@ fn direction_transaction(
 ) -> Option<&'static str> {
     const OAUTH: &str = "crates/adapters/src/oauth_repo.rs";
     const GUARD: &str = "crates/adapters/src/request_guard_repo.rs";
-    if site.kind != "call"
-        || definition != GUARD
-        || !terminal
-            .last()
-            .is_some_and(|name| name.ends_with("_in_txn"))
-    {
+    if site.kind != "call" || definition != GUARD {
         return None;
     }
     // ADR-0130 D7a and ADR-0139: the OAuth code-issuance transaction has one entitlement door.
-    if site.source != OAUTH
+    let approved_source = site.source == OAUTH
+        && matches!(
+            site.item_key.as_str(),
+            "oauth_repo::OAuthTxn::admit_consent" | "oauth_repo::OAuthTxn::issue_consent_code"
+        );
+    let approved_target = terminal
+        == [
+            "humaux_adapters",
+            "request_guard_repo",
+            "read_effective_entitlements_in_txn",
+        ];
+    if !approved_target {
+        return (approved_source
+            && terminal
+                .last()
+                .is_some_and(|name| name.ends_with("_in_txn")))
+        .then_some("transaction-door-target");
+    }
+    if !approved_source
         || !catalog.in_txn_door.iter().any(|door| {
             door.files.iter().any(|file| file == OAUTH)
                 && door.files.iter().any(|file| file == GUARD)
@@ -4484,15 +4497,6 @@ fn direction_transaction(
         })
     {
         return Some("transaction-door-source");
-    }
-    if terminal
-        != [
-            "humaux_adapters",
-            "request_guard_repo",
-            "read_effective_entitlements_in_txn",
-        ]
-    {
-        return Some("transaction-door-target");
     }
     (site.transaction.is_none() || site.first_arg != site.transaction)
         .then_some("unproved-transaction-binding")
@@ -19518,7 +19522,7 @@ basis = "ADR-0139 U3; fixture"
             files = ["crates/adapters/src/oauth_repo.rs", "crates/adapters/src/request_guard_repo.rs"]
         "#).unwrap();
         let mut graph = direction_inventory_fixture(
-            "fn admit(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) { humaux_adapters::request_guard_repo::read_effective_entitlements_in_txn(tx); }",
+            "mod oauth_repo { impl OAuthTxn { fn admit_consent(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) { humaux_adapters::request_guard_repo::read_effective_entitlements_in_txn(tx); } } }",
         );
         let mut site = graph.sites.pop().unwrap();
         site.source = catalog.in_txn_door[0].files[0].clone();
@@ -19543,6 +19547,14 @@ basis = "ADR-0139 U3; fixture"
         assert_eq!(
             direction_transaction(&site, &site.path, definition, &catalog),
             Some("transaction-door-source")
+        );
+        let mut audit = site.path.clone();
+        *audit.last_mut().unwrap() = "audit_event_insert_in_txn".into();
+        site.source = "crates/adapters/src/context_repo.rs".into();
+        assert_eq!(
+            direction_transaction(&site, &audit, definition, &catalog),
+            None,
+            "the unrelated audit route is outside the OAuth door"
         );
         let mut edge = DirectionManifest {
             source: "bins/maintenance/Cargo.toml".into(),
