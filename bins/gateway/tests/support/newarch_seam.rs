@@ -8,7 +8,12 @@ use humaux_adapters::qdrant::{
 use humaux_domain::egress::ProcessorId;
 use humaux_domain::error::ErrorCode;
 use humaux_local_secret_scan::SealedRetrievalCard;
+use humaux_retrieval_provider::contract::EmbeddingProvider;
+
+#[path = "newarch_onnx.rs"]
+mod onnx;
 use humaux_projection::serving::StreamFamily;
+use onnx::LocalModel;
 
 struct FixtureEmbedding(Vec<f32>);
 
@@ -56,7 +61,12 @@ async fn put_note(
         .to_owned()
 }
 
-async fn project(handle: &Handle, harness: &RecallHarness, query: &str) {
+async fn project(
+    handle: &Handle,
+    harness: &RecallHarness,
+    dimension: u32,
+    embedder: Arc<dyn CardEmbedder>,
+) {
     let pool = RetrievalWorkerDbPool::connect(
         &std::env::var("HUMAUX_RETRIEVAL_WORKER_PG_DSN").expect("retrieval role DSN"),
     )
@@ -72,7 +82,7 @@ async fn project(handle: &Handle, harness: &RecallHarness, query: &str) {
     let deps = ProjectionWorkerDeps {
         read_affects: humaux_adapters::affect_repo::read_projection_affects,
         pool,
-        embedder: Arc::new(FixtureEmbedding(semantic_vector(query))),
+        embedder,
         scanner: semantic_scanner(),
         transport: harness.transport.clone(),
         permit,
@@ -95,7 +105,7 @@ async fn project(handle: &Handle, harness: &RecallHarness, query: &str) {
         ),
         embedding_version: "embed-v1".to_owned(),
         projection_version: "v1".to_owned(),
-        dimension: 4,
+        dimension,
         processor_id: ProcessorId(Uuid::from_u128(0x0171_0001)),
     };
     let receipt = run_once(&deps, 16).await.expect("project new MCP writes");
@@ -106,7 +116,7 @@ async fn project(handle: &Handle, harness: &RecallHarness, query: &str) {
     );
 }
 
-fn exercise_note_to_recall(project_note: bool) {
+fn exercise_note_to_recall(project_note: bool, model: Option<Arc<LocalModel>>) {
     let name = "newarch_note_put_through_projection_recall";
     run_db_fixture::<Fixture, _>(name, |mut handle| {
         handle.assert_gateway_login();
@@ -116,18 +126,34 @@ fn exercise_note_to_recall(project_note: bool) {
         };
         let subject_a = seed_subject_row(&mut handle, "Fictional Frost Valve A");
         let subject_b = seed_subject_row(&mut handle, "Fictional Frost Valve B");
-        let mut harness = recall_harness(&mut handle, "newarch");
+        let dimension = if model.is_some() { 384 } else { 4 };
+        let mut harness = if let Some(model) = &model {
+            let provider: Arc<dyn EmbeddingProvider> = model.clone();
+            recall_harness_with(&mut handle, "newarch", dimension, |uid| {
+                spawn_semantic_worker_with(uid, provider, dimension)
+            })
+        } else {
+            recall_harness(&mut handle, "newarch")
+        };
         let workspace = handle.workspace_id;
         let query = "When does the crew inspect the island greenhouse frost valve?";
         let runtime = handle.rt.handle().clone();
         runtime.block_on(async {
-            create_semantic_collection(&harness.transport, &harness.registry, &harness.collection)
-                .await;
+            create_semantic_collection_with(
+                &harness.transport,
+                &harness.registry,
+                &harness.collection,
+            )
+            .await;
             let (address, server) = start(harness.app.take().expect("gateway app")).await;
             let a = put_note(address, &harness.bearer, workspace, subject_a, "dawn").await;
             let b = put_note(address, &harness.bearer, workspace, subject_b, "dusk").await;
             if project_note {
-                project(&handle, &harness, query).await;
+                let embedder: Arc<dyn CardEmbedder> = match model {
+                    Some(model) => model,
+                    None => Arc::new(FixtureEmbedding(semantic_vector(query))),
+                };
+                project(&handle, &harness, dimension, embedder).await;
             }
             let (status, result) = recall_call(
                 address,
@@ -155,11 +181,17 @@ fn exercise_note_to_recall(project_note: bool) {
 
 #[test]
 fn note_put_through_projection_recall_preserves_subject_scope() {
-    exercise_note_to_recall(true);
+    exercise_note_to_recall(true, None);
 }
 
 #[test]
 #[ignore = "intentional CI fault: run explicitly to prove the recall test fails without projection"]
 fn note_put_retained_red_without_projection() {
-    exercise_note_to_recall(false);
+    exercise_note_to_recall(false, None);
+}
+
+#[test]
+#[ignore = "native CI smoke only: requires pinned public CPU model and Python runtime"]
+fn note_and_recall_with_local_candidate() {
+    exercise_note_to_recall(true, Some(Arc::new(LocalModel::start())));
 }
