@@ -27,6 +27,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - writes `private.evidence_projects`
 - writes `private.memory_projects`
 - executes `private.declared_project_visible`
+- executes `private.project_ancestors`
 - executes `private.read_project_rollup`
 - service `PostgreSQL(any)`
 
@@ -1844,6 +1845,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - writes `private.evidence_projects`
 - writes `private.memory_projects`
 - executes `private.declared_project_visible`
+- executes `private.project_ancestors`
 - executes `private.read_project_rollup`
 - service `PostgreSQL(any)`
 
@@ -2861,6 +2863,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - writes `private.evidence_projects`
 - writes `private.memory_projects`
 - executes `private.declared_project_visible`
+- executes `private.project_ancestors`
 - executes `private.read_project_rollup`
 - service `PostgreSQL(any)`
 
@@ -4225,6 +4228,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - writes `private.evidence_projects`
 - writes `private.memory_projects`
 - executes `private.declared_project_visible`
+- executes `private.project_ancestors`
 - executes `private.read_project_rollup`
 - service `PostgreSQL(any)`
 
@@ -5093,6 +5097,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - writes `private.evidence_projects`
 - writes `private.memory_projects`
 - executes `private.declared_project_visible`
+- executes `private.project_ancestors`
 - executes `private.read_project_rollup`
 - service `PostgreSQL(any)`
 
@@ -11960,6 +11965,11 @@ executed by:
 - (no process): `adapters::coord_tree_repo`
 - (no process): `adapters::tests::coord_rls`
 - (no process): `adapters::tests::project_tree`
+- process(cargo-xtask): `adapters::attribution_repo`
+- process(humaux-gateway): `adapters::attribution_repo`
+- process(humaux-maintenance): `adapters::attribution_repo`
+- process(humaux-private-worker): `adapters::attribution_repo`
+- process(humaux-retrieval-worker): `adapters::attribution_repo`
 
 ### `private.project_facets`
 read by:
@@ -22070,9 +22080,9 @@ default run:
 - `bins/admin/src/probe.rs:11` [table-undeclared] (file) — the table names here are probe names, refusal text and scan-scope labels; the
 - `bins/admin/tests/probes.rs:20` [table-undeclared] (file) — public.* names are the refusal objects the probes must name; no SQL reads them
 - `bins/consolidation-worker/Cargo.toml:82` [cargo-usedby] (line) — no code in this crate imports axum; referenced only in a
-- `bins/gateway/src/bootstrap.rs:4601` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
-- `bins/gateway/src/bootstrap.rs:4606` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
-- `bins/gateway/src/bootstrap.rs:4611` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
+- `bins/gateway/src/bootstrap.rs:4628` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
+- `bins/gateway/src/bootstrap.rs:4633` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
+- `bins/gateway/src/bootstrap.rs:4638` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
 - `bins/maintenance/src/deploy_check.rs:18` [env-undeclared] (file) — the HUMAUX_* names here are checked in values files, compose documents and container
 - `crates/adapters/src/email/test_double.rs:7` [table-undeclared] (file) — panic message text names ops.email_outbox for diagnostics only, no DB access here
 - `crates/adapters/tests/contribution_execution_repo.rs:38` [table-write] (line) — static source-text guard; no DB connection
