@@ -1,6 +1,6 @@
 //! `humaux-gateway` — Trusted gateway entry points shared by HTTP and MCP transports.
 //! Depends-on: crates=[]; services=[]; env=[]; modules=[]
-//! Called-by: [crate(humaux-private-worker)]
+//! Called-by: [crate(humaux-private-worker), gateway::bootstrap]
 //! Invariants: []
 //! Spec: none
 
