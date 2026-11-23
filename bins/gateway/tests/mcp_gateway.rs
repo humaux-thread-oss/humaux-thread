@@ -4494,6 +4494,41 @@ impl RecallProjectWire<'_> {
         assert_eq!(status, 200, "{tag} HTTP status: {response}");
         assert_tool_response(&response, ToolName::Recall).clone()
     }
+
+    async fn paired(&self, tag: &str, args: Value) -> Value {
+        let mut legacy_args = args.clone();
+        legacy_args
+            .as_object_mut()
+            .expect("recall args")
+            .remove("project_context");
+        let legacy = self.call(&format!("{tag}-legacy"), legacy_args).await;
+        assert!(
+            legacy["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|item| item.get("project_attribution").is_none()),
+            "{tag}: omitted context has no attribution"
+        );
+        let attributed = self.call(tag, args).await;
+        assert_eq!(
+            unlabeled_recall(attributed.clone()),
+            unlabeled_recall(legacy),
+            "{tag}: opt-in preserves IDs, order, bodies, and counts"
+        );
+        attributed
+    }
+}
+
+fn unlabeled_recall(mut value: Value) -> Value {
+    value["provenance"]
+        .as_object_mut()
+        .unwrap()
+        .remove("stage_ms");
+    for item in value["items"].as_array_mut().unwrap() {
+        item.as_object_mut().unwrap().remove("project_attribution");
+    }
+    value
 }
 
 fn recall_annotation(value: &Value, row: usize) -> Value {
@@ -4530,7 +4565,7 @@ fn seed_recall_project_fixture(handle: &mut Handle) -> ([Uuid; 5], Uuid, Vec<Rec
         &[&tenant, &current],
     ).expect("seed live task binding").get(0);
 
-    let points: Vec<_> = [vec![other], vec![current, other], vec![archived, outside], vec![]]
+    let points: Vec<_> = [vec![other], vec![current, other], vec![archived, outside, unfiled], vec![]]
         .into_iter()
         .enumerate()
         .map(|(i, sources)| {
@@ -4623,24 +4658,14 @@ async fn check_recall_project_relations(
         "never attributed is identical to hidden"
     );
     assert!(!attributed.to_string().contains("outside route"));
-    let stable = |mut value: Value| {
-        value["provenance"]
-            .as_object_mut()
-            .unwrap()
-            .remove("stage_ms");
-        for item in value["items"].as_array_mut().unwrap() {
-            item.as_object_mut().unwrap().remove("project_attribution");
-        }
-        serde_json::to_vec(&value).unwrap()
-    };
     assert_eq!(
-        stable(attributed.clone()),
-        stable(legacy.clone()),
+        unlabeled_recall(attributed.clone()),
+        unlabeled_recall(legacy),
         "relevance, ordering, counts and bodies are identical"
     );
     let mut limited = wire.with_context(json!({"project_id":current}));
     limited["limit"] = json!(1);
-    let limited = wire.call("limit", limited).await;
+    let limited = wire.paired("limit", limited).await;
     assert_eq!(
         recalled_memory_ids(&limited),
         &ids[..1],
@@ -4680,6 +4705,10 @@ async fn check_recall_project_targets(
     let tenant = handle.tenant_id;
     let unknown = json!({"projects":[{"project_id":other,"title":"another"}]});
     for (tag, context) in [
+        (
+            "explicit-unfiled",
+            json!({"project_id":unfiled,"task_id":task}),
+        ),
         ("empty", json!({})),
         (
             "hidden-target",
@@ -4739,6 +4768,80 @@ async fn check_recall_project_targets(
     );
 }
 
+async fn check_recall_project_tree(
+    handle: &mut Handle,
+    wire: &RecallProjectWire<'_>,
+    [current, other, ..]: [Uuid; 5],
+) {
+    let tenant = handle.tenant_id;
+    let workspace = handle.workspace_id;
+    let root = tokio::task::block_in_place(|| {
+        t06c_project(&mut handle.admin, tenant, workspace, "ACTIVE")
+    });
+    let attach = |admin: &mut postgres::Client, child, parent: Option<Uuid>| {
+        let kind = if parent.is_some() {
+            "MODULE"
+        } else {
+            "PROJECT"
+        };
+        admin.execute(
+            "UPDATE private.continuity_projects SET parent_id=$3, kind=$4 WHERE tenant_id=$1 AND project_id=$2",
+            &[&tenant, &child, &parent, &kind],
+        ).expect("seed same-workspace project tree");
+    };
+    tokio::task::block_in_place(|| attach(&mut handle.admin, other, Some(current)));
+    let related =
+        |id, title| json!({"project_id":id,"title":title,"relation":"related","label":"同项目树"});
+    let children = wire
+        .call(
+            "project-tree-descendant",
+            wire.with_context(json!({"project_id": current})),
+        )
+        .await;
+    assert_eq!(
+        recall_annotation(&children, 0),
+        json!({"projects":[related(other,"another")]})
+    );
+    assert_eq!(
+        recall_annotation(&children, 1)["projects"][0]["relation"],
+        "same"
+    );
+
+    let parents = wire
+        .call(
+            "project-tree-ancestor",
+            wire.with_context(json!({"project_id": other})),
+        )
+        .await;
+    assert_eq!(
+        recall_annotation(&parents, 1)["projects"][0],
+        related(current, "current")
+    );
+    assert_eq!(
+        recall_annotation(&parents, 0)["projects"][0]["relation"],
+        "same"
+    );
+
+    tokio::task::block_in_place(|| {
+        attach(&mut handle.admin, other, Some(root));
+        attach(&mut handle.admin, current, Some(root));
+    });
+    let siblings = wire
+        .call(
+            "project-tree-sibling",
+            wire.with_context(json!({"project_id": current})),
+        )
+        .await;
+    assert_eq!(
+        recall_annotation(&siblings, 0),
+        json!({"projects":[related(other,"another")]})
+    );
+    tokio::task::block_in_place(|| {
+        attach(&mut handle.admin, other, None);
+        attach(&mut handle.admin, current, None);
+    });
+}
+
 async fn check_recall_project_snapshot(
     handle: &mut Handle,
     wire: &RecallProjectWire<'_>,
@@ -4759,13 +4862,14 @@ async fn check_recall_project_snapshot(
     let mut observer =
         tokio::task::block_in_place(|| handle.owner_client().expect("lock observer"));
     let (locked, ready) = tokio::sync::oneshot::channel();
+    let (legacy_done, observe) = std::sync::mpsc::channel();
     let revocation = tokio::task::spawn_blocking(move || {
         let mut txn = writer.transaction().unwrap();
         let pid: i32 = txn
             .query_one("SELECT pg_backend_pid()", &[])
             .unwrap()
             .get(0);
-        txn.batch_execute("LOCK TABLE private.memory_project_revocations IN ACCESS EXCLUSIVE MODE")
+        txn.batch_execute("LOCK TABLE private.memory_project_revocations, private.evidence_projects IN ACCESS EXCLUSIVE MODE")
             .unwrap();
         txn.query_one(
             "SELECT set_config('humaux.tenant_id',$1,true)",
@@ -4780,6 +4884,9 @@ async fn check_recall_project_snapshot(
         )
         .unwrap();
         locked.send(()).expect("reader waits for revocation lock");
+        if observe.recv_timeout(Duration::from_secs(15)).is_err() {
+            return;
+        }
         wait_for_gateway_blocked_by(&mut observer, pid)
             .expect("hydration takes its body snapshot before waiting on the attribution view");
         txn.commit()
@@ -4787,6 +4894,17 @@ async fn check_recall_project_snapshot(
         println!("REUSE-R1 revocation committed after reader blocked on writer {pid}");
     });
     ready.await.expect("writer holds uncommitted revocation");
+    let legacy = wire
+        .call("legacy-under-attribution-locks", wire.args())
+        .await;
+    assert_eq!(
+        recalled_memory_ids(&legacy),
+        ids,
+        "default recall succeeds while attribution SQL is blocked"
+    );
+    legacy_done
+        .send(())
+        .expect("start observation after legacy call");
     let snapshot = wire
         .call(
             "revocation-snapshot",
@@ -4839,7 +4957,7 @@ async fn check_recall_project_overlay(
     assert!(token.is_string(), "remember supplies a consistency token");
     let mut overlay_args = wire.with_context(json!({"project_id":current}));
     overlay_args["consistency_token"] = token.clone();
-    let overlay = wire.call("ryw", overlay_args.clone()).await;
+    let overlay = wire.paired("ryw", overlay_args.clone()).await;
     assert!(
         overlay["items"]
             .as_array()
@@ -4850,7 +4968,7 @@ async fn check_recall_project_overlay(
         "A1 declared RYW label"
     );
     tokio::task::block_in_place(|| set_fixture_serving(handle, false));
-    let no_serving = wire.call("no-serving", overlay_args.clone()).await;
+    let no_serving = wire.paired("no-serving", overlay_args.clone()).await;
     assert_eq!(
         no_serving["completeness"]["reason"],
         "no_serving_projection"
@@ -4873,7 +4991,7 @@ async fn check_recall_project_overlay(
             )
             .expect("convert isolated Evidence fixture into an unavailable artifact");
     });
-    let unavailable = wire.call("artifact", overlay_args).await;
+    let unavailable = wire.paired("artifact", overlay_args).await;
     assert_eq!(unavailable["items"][0]["kind"], "artifact_unavailable");
     assert_eq!(recall_annotation(&unavailable, 0), *original);
 }
@@ -4903,7 +5021,7 @@ async fn check_recall_project_task_run_overlay(
     assert_eq!(result["status"], "accepted");
     let mut args = wire.with_context(json!({"project_id":current}));
     args["consistency_token"] = result["consistency_token"].clone();
-    let overlay = wire.call("task-run-overlay", args).await;
+    let overlay = wire.paired("task-run-overlay", args).await;
     let item = overlay["items"]
         .as_array()
         .unwrap()
@@ -4928,45 +5046,105 @@ fn check_recall_project_foreign_tenant(original_tenant: Uuid, foreign_project: U
         let mut harness = recall_harness(&mut handle, "reuse_r1_second");
         let points =
             seed_recall_points(&mut handle, vec![(semantic_vector(REUSE_R1_QUERY), false)]);
+        let tenant = handle.tenant_id;
+        let workspace = handle.workspace_id;
+        let local_project = t06c_project(&mut handle.admin, tenant, workspace, "ACTIVE");
+        let record = &points[0].record;
+        handle
+            .admin
+            .execute(
+                "INSERT INTO private.memory_projects
+             (tenant_id,memory_id,project_id,relation,source_kind,rule_id_ver,decision_evidence_id)
+             VALUES($1,$2,$3,'ATTRIBUTED_TO','DECLARED','declared@1',$4)",
+                &[
+                    &tenant,
+                    &record.memory_id,
+                    &local_project,
+                    &record.evidence_id,
+                ],
+            )
+            .expect("seed tenant two's own visible source");
         let runtime = handle.rt.handle().clone();
-        runtime.block_on(async {
-            create_semantic_collection(&harness.transport, &harness.registry, &harness.collection)
-                .await;
-            upsert_recall_points(&harness, &handle, &points).await;
-            let (address, server) = start(harness.app.take().expect("one gateway")).await;
-            let wire = RecallProjectWire {
-                address,
-                bearer: &harness.bearer,
-                workspace: handle.workspace_id,
-            };
-            let legacy = wire.call("second-tenant-legacy", wire.args()).await;
-            let labeled = wire
-                .call(
-                    "second-tenant-opt-in",
-                    wire.with_context(json!({"project_id":foreign_project})),
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            runtime.block_on(async {
+                create_semantic_collection(
+                    &harness.transport,
+                    &harness.registry,
+                    &harness.collection,
                 )
                 .await;
-            server.abort();
-            delete_semantic_collection(&harness.transport, &harness.registry, &harness.collection)
+                upsert_recall_points(&harness, &handle, &points).await;
+                let (address, server) = start(harness.app.take().expect("one gateway")).await;
+                let wire = RecallProjectWire {
+                    address,
+                    bearer: &harness.bearer,
+                    workspace: handle.workspace_id,
+                };
+                let legacy = wire.call("second-tenant-legacy", wire.args()).await;
+                let labeled = wire
+                    .call(
+                        "second-tenant-opt-in",
+                        wire.with_context(json!({"project_id":foreign_project})),
+                    )
+                    .await;
+                server.abort();
+                delete_semantic_collection(
+                    &harness.transport,
+                    &harness.registry,
+                    &harness.collection,
+                )
                 .await;
-            assert_eq!(
-                legacy["pipeline"]["projection"]["visible"], 1,
-                "first tenant fixture has four"
-            );
-            assert_eq!(
-                labeled["pipeline"], legacy["pipeline"],
-                "foreign target cannot affect counts"
-            );
-            assert_eq!(
-                recalled_memory_ids(&labeled),
-                [points[0].record.memory_id.to_string()]
-            );
-            assert_eq!(
-                recall_annotation(&labeled, 0),
-                json!({"projects":[],"label":"未归属"})
-            );
-        });
+                assert_eq!(
+                    legacy["pipeline"]["projection"]["visible"], 1,
+                    "first tenant fixture has four"
+                );
+                assert_eq!(
+                    labeled["pipeline"], legacy["pipeline"],
+                    "foreign target cannot affect counts"
+                );
+                assert_eq!(
+                    recalled_memory_ids(&labeled),
+                    [points[0].record.memory_id.to_string()]
+                );
+                assert_eq!(
+                    recall_annotation(&labeled, 0),
+                    json!({"projects":[{"project_id":local_project,"title":"g-t06c-1"}]}),
+                    "foreign target cannot become current for a locally attributed item"
+                );
+            })
+        }));
+        let mut cleanup = handle
+            .admin
+            .transaction()
+            .expect("clean second tenant attribution");
+        cleanup
+            .batch_execute("SET LOCAL session_replication_role = replica")
+            .unwrap();
+        cleanup
+            .execute(
+                "DELETE FROM private.memory_projects WHERE tenant_id=$1",
+                &[&tenant],
+            )
+            .unwrap();
+        cleanup.commit().unwrap();
+        if let Err(panic) = run {
+            std::panic::resume_unwind(panic);
+        }
     });
+}
+
+#[test]
+#[ignore = "lane(a:request_guard) requires isolated PostgreSQL, the pinned scanner and disposable Qdrant"]
+fn recall_project_attribution_rejects_foreign_target() {
+    run_db_fixture::<Fixture, _>(
+        "recall_project_attribution_foreign_target_owner",
+        |mut handle| {
+            let tenant = handle.tenant_id;
+            let workspace = handle.workspace_id;
+            let project = t06c_project(&mut handle.admin, tenant, workspace, "ACTIVE");
+            check_recall_project_foreign_tenant(tenant, project);
+        },
+    );
 }
 
 #[test]
@@ -4996,6 +5174,7 @@ fn recall_project_attribution_preserves_route_and_snapshot() {
                 };
                 let original = check_recall_project_relations(&wire, projects, &points).await;
                 check_recall_project_targets(&mut handle, &wire, projects, task, &original).await;
+                check_recall_project_tree(&mut handle, &wire, projects).await;
                 check_recall_project_snapshot(&mut handle, &wire, projects, &points, &original)
                     .await;
                 check_recall_project_overlay(&mut handle, &wire, projects, &original).await;
@@ -5036,7 +5215,6 @@ fn recall_project_attribution_preserves_route_and_snapshot() {
         if let Err(panic) = run {
             std::panic::resume_unwind(panic);
         }
-        check_recall_project_foreign_tenant(tenant, projects[0]);
     });
 }
 
@@ -5668,6 +5846,14 @@ fn recall_mood_rerank_permutes_only_the_visible_top_k() {
                 );
                 assert_eq!(ranked["completeness"]["reranked_count"], 5, "{ranked}");
                 assert_eq!(ranked["completeness"]["candidate_count"], 25, "{ranked}");
+                let (status, with_projects) = recall_call(
+                    address, Some(&harness.bearer),
+                    json!({"query":query,"workspace_id":handle.workspace_id,"mode":"semantic",
+                           "mood_congruence":{"valence":-8000,"arousal":5000},"project_context":{}}),
+                ).await;
+                assert_eq!(status, 200);
+                assert_eq!(unlabeled_recall(assert_tool_response(&with_projects, ToolName::Recall).clone()),
+                           unlabeled_recall(ranked.clone()), "same mood order and counts with snapshot attribution");
                 server.abort();
                 delete_semantic_collection(
                     &harness.transport,
