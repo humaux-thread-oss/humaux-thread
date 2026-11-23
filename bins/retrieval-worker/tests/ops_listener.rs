@@ -1,13 +1,15 @@
 //! `retrieval-worker::tests::ops_listener` — card 34 / ADR-0061 D-B, D-C against the BINARY: each resident mode opens
 //!   its own loopback ops listener from its own key, `/metrics` carries the four `retrieval_provider_*` families
 //!   seeded over their closed label sets, the one-shot modes open none, `--metrics-families` reads no configuration.
-//! Depends-on: crates=[humaux-testkit]; services=[HTTP(loopback), subprocess(humaux-retrieval-worker),
+//! Depends-on: crates=[humaux-testkit, postgres, serde_json, sha2, uuid];
+//!   services=[HTTP(loopback), PostgreSQL(owner) w=[ops.retrieval_embedding_rpc_calls],
+//!   UDS(retrieval-worker), subprocess(humaux-retrieval-worker),
 //!   subprocess(kill)]; env=[CARGO_BIN_EXE_humaux-retrieval-worker, HUMAUX_RETRIEVAL_WORKER_BACKOFF_BASE_SECS,
 //!   HUMAUX_RETRIEVAL_WORKER_BACKOFF_MAX_SECS, HUMAUX_RETRIEVAL_WORKER_BATCH, HUMAUX_RETRIEVAL_WORKER_CALLER,
 //!   HUMAUX_RETRIEVAL_WORKER_CELL_ID, HUMAUX_RETRIEVAL_WORKER_DIMENSION, HUMAUX_RETRIEVAL_WORKER_EGRESS_PROCESSOR_ID,
 //!   HUMAUX_RETRIEVAL_WORKER_EMBEDDING_MAX_BATCH_ITEMS,
 //!   HUMAUX_RETRIEVAL_WORKER_EMBEDDING_MODEL, HUMAUX_RETRIEVAL_WORKER_EMBEDDING_PROVIDER,
-//!   HUMAUX_RETRIEVAL_WORKER_EMBEDDING_VERSION, HUMAUX_RETRIEVAL_WORKER_GATEWAY_UID,
+//!   HUMAUX_RETRIEVAL_WORKER_EMBEDDING_VERSION, HUMAUX_RETRIEVAL_WORKER_GATEWAY_UID, HUMAUX_RETRIEVAL_WORKER_ALLOW_SAME_UID,
 //!   HUMAUX_RETRIEVAL_WORKER_GITLEAKS_BIN, HUMAUX_RETRIEVAL_WORKER_GITLEAKS_SHA256,
 //!   HUMAUX_RETRIEVAL_WORKER_GITLEAKS_VERSION, HUMAUX_RETRIEVAL_WORKER_LEASE_SECS,
 //!   HUMAUX_RETRIEVAL_WORKER_MAX_ATTEMPTS, HUMAUX_RETRIEVAL_WORKER_MAX_INPUT_TOKENS,
@@ -16,21 +18,30 @@
 //!   HUMAUX_RETRIEVAL_WORKER_QDRANT_HOST, HUMAUX_RETRIEVAL_WORKER_QDRANT_PORT, HUMAUX_RETRIEVAL_WORKER_QDRANT_TLS,
 //!   HUMAUX_RETRIEVAL_WORKER_REGION, HUMAUX_RETRIEVAL_WORKER_RPC_SOCKET_PATH,
 //!   HUMAUX_RETRIEVAL_WORKER_SERVE_METRICS_ADDR, HUMAUX_RETRIEVAL_WORKER_SERVE_RPC_METRICS_ADDR,
-//!   HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_GITLEAKS_SHA256, HUMAUX_TEST_GITLEAKS_VERSION]; modules=[humaux-testkit]
+//!   HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_GITLEAKS_SHA256, HUMAUX_TEST_GITLEAKS_VERSION, HUMAUX_TEST_PG_DSN];
+//!   modules=[humaux-testkit, testkit::disposable, testkit::reaped]
 //! Called-by: [cargo-test]
 //! Invariants: [every listener is a free loopback port reserved at run time, distinct from the other ports the
 //!   same test needs (`free_addrs`); `--serve` and the one-shot modes see
 //!   PostgreSQL and Qdrant only on ports this test bound (closed or stalling); `--serve-rpc` only connects as
-//!   role_retrieval_worker and is never sent a request; the test signals only children it spawned; a missing env is
+//!   role_retrieval_worker; the claim witness uses an empty query and never reaches provider I/O; the test signals only children it spawned; a missing env is
 //!   a failure under HUMAUX_REQUIRE_DB, a named SKIP otherwise (§79.2)]
 //! Spec: Baseline §41.2; §78.1; §79.2; ADR-0061 D-B; ADR-0061 D-C
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
+use humaux_testkit::disposable::require_disposable;
+use humaux_testkit::reaped::SpawnReaped;
 use humaux_testkit::{ExternalDep, skip_or_fail};
+use postgres::{Client, NoTls};
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
 
 const BIN: &str = env!("CARGO_BIN_EXE_humaux-retrieval-worker");
 const SERVE_RPC_KEY: &str = "HUMAUX_RETRIEVAL_WORKER_SERVE_RPC_METRICS_ADDR";
@@ -199,7 +210,7 @@ fn projection_env(
 /// This test's own uid, as the owner of a file it just created.
 fn own_uid() -> u32 {
     use std::os::unix::fs::MetadataExt;
-    let path = std::env::temp_dir().join(format!("hq-c34ops-uid-{}", std::process::id()));
+    let path = std::env::temp_dir().join(format!("hq-c34ops-uid-{}", Uuid::now_v7().simple()));
     std::fs::write(&path, b"").expect("create the uid probe file");
     let uid = std::fs::metadata(&path)
         .expect("stat the uid probe file")
@@ -453,4 +464,169 @@ fn both_modes_serve_the_four_provider_families_on_their_own_ports() {
     terminate(runner, serve, "--serve");
     terminate(listener, rpc, "--serve-rpc");
     let _ = std::fs::remove_dir_all(&sock_dir);
+}
+
+struct SeededClaim {
+    owner: Client,
+    call_id: Uuid,
+    tenant_id: Uuid,
+}
+
+impl SeededClaim {
+    fn insert(owner_dsn: &str) -> Self {
+        // dep: PostgreSQL(owner) — the witness only writes its synthetic registration.
+        let mut owner = Client::connect(owner_dsn, NoTls).expect("connect to isolated PostgreSQL");
+        require_disposable(&mut owner).expect("disposable claim witness database");
+        let call_id = Uuid::now_v7();
+        let tenant_id = Uuid::now_v7();
+        owner.execute(
+            "INSERT INTO ops.retrieval_embedding_rpc_calls \
+              (call_id, tenant_id, principal_id, user_id, workspace_id, request_id, logical_call_id, \
+               attempt_no, profile_fingerprint, query_sha256, expires_at, registered_by) \
+             VALUES ($1, $2, $3, $3, $4, $5, $6, 2, $7, $8, clock_timestamp() + interval '2 minutes', 'role_gateway')",
+            &[&call_id, &tenant_id, &Uuid::now_v7(), &Uuid::now_v7(), &Uuid::now_v7(), &Uuid::now_v7(),
+              &format!("sha256:{}", "a".repeat(64)), &Sha256::digest(b"").as_slice()],
+        ).expect("seed the registration in the worker's intended database");
+        Self {
+            owner,
+            call_id,
+            tenant_id,
+        }
+    }
+
+    fn persisted(&mut self) -> (String, Option<String>, Option<String>) {
+        let row = self.owner.query_one(
+            "SELECT state, claimed_by::text, response_failure_code FROM ops.retrieval_embedding_rpc_calls WHERE call_id=$1",
+            &[&self.call_id],
+        ).expect("read the seeded registration");
+        (row.get(0), row.get(1), row.get(2))
+    }
+}
+
+impl Drop for SeededClaim {
+    fn drop(&mut self) {
+        self.owner
+            .execute(
+                "DELETE FROM ops.retrieval_embedding_rpc_calls WHERE call_id=$1 AND tenant_id=$2",
+                &[&self.call_id, &self.tenant_id],
+            )
+            .expect("remove the synthetic registration");
+    }
+}
+
+struct RpcSocketDir(PathBuf);
+
+impl Drop for RpcSocketDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(self.0.join("rpc.sock"));
+        let _ = std::fs::remove_dir(&self.0);
+    }
+}
+
+fn post_claim(path: &Path, child: &mut Child, claim: &SeededClaim) -> String {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut stream = loop {
+        // dep: UDS(retrieval-worker) — the real --serve-rpc socket
+        if let Ok(stream) = UnixStream::connect(path) {
+            break stream;
+        }
+        assert!(
+            child.try_wait().expect("poll worker").is_none(),
+            "worker exited before binding"
+        );
+        assert!(
+            Instant::now() < deadline,
+            "worker did not bind the RPC socket"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .expect("read timeout");
+    stream
+        .set_write_timeout(Some(Duration::from_secs(10)))
+        .expect("write timeout");
+    let body = serde_json::json!({
+        "schema_version": 1, "call_id": claim.call_id, "tenant_hint": claim.tenant_id, "query": "",
+    });
+    let body = body.to_string();
+    write!(stream, "POST /internal/v1/retrieval/query-embedding HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+        .expect("send the registered query");
+    let mut response = String::new();
+    stream
+        .read_to_string(&mut response)
+        .expect("read the RPC response");
+    response
+}
+
+#[test]
+fn production_rpc_completes_the_seeded_claim_in_its_database() {
+    let test = "production_rpc_completes_the_seeded_claim_in_its_database";
+    let (Ok(owner_dsn), Ok(worker_dsn)) = (
+        std::env::var("HUMAUX_TEST_PG_DSN"),
+        std::env::var("HUMAUX_RETRIEVAL_WORKER_PG_DSN"),
+    ) else {
+        skip_or_fail(
+            test,
+            "missing disposable owner or retrieval-worker DSN",
+            ExternalDep::Postgres,
+        );
+        return;
+    };
+    let Some(gitleaks) = gitleaks(test) else {
+        return;
+    };
+    let mut claim = SeededClaim::insert(&owner_dsn);
+    let dir = RpcSocketDir(PathBuf::from(format!(
+        "/tmp/hq-claim-{}",
+        Uuid::now_v7().simple()
+    )));
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&dir.0)
+        .expect("create socket directory");
+    let socket = dir.0.join("rpc.sock");
+    let [rpc, unused] = free_addrs::<2>();
+    let mut env = projection_env(unused.port(), unused.port(), &gitleaks);
+    env.retain(|(key, _)| *key != "HUMAUX_RETRIEVAL_WORKER_PG_DSN");
+    env.extend([
+        ("HUMAUX_RETRIEVAL_WORKER_PG_DSN", worker_dsn),
+        (
+            "HUMAUX_RETRIEVAL_WORKER_RPC_SOCKET_PATH",
+            socket.display().to_string(),
+        ),
+        ("HUMAUX_RETRIEVAL_WORKER_GATEWAY_UID", own_uid().to_string()),
+        ("HUMAUX_RETRIEVAL_WORKER_ALLOW_SAME_UID", "1".into()),
+        (SERVE_RPC_KEY, rpc.to_string()),
+    ]);
+    // dep: subprocess(humaux-retrieval-worker) — the production entry point, without credentials.
+    let mut child = Command::new(BIN)
+        .arg("--serve-rpc")
+        .env_clear()
+        .envs(env)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn_reaped("spawn production query worker");
+    let first = post_claim(&socket, &mut child, &claim);
+    let expected = (
+        "COMPLETED".to_owned(),
+        Some("role_retrieval_worker".to_owned()),
+        Some("INVALID_QUERY".to_owned()),
+    );
+    assert_eq!(
+        claim.persisted(),
+        expected,
+        "the production entry must complete the seeded claim"
+    );
+    assert!(first.starts_with("HTTP/1.1 200 "), "{first}");
+    let replay = post_claim(&socket, &mut child, &claim);
+    assert_eq!(
+        first.split_once("\r\n\r\n").map(|(_, body)| body),
+        replay.split_once("\r\n\r\n").map(|(_, body)| body)
+    );
+    assert_eq!(
+        claim.persisted(),
+        expected,
+        "the production replay keeps the completed claim"
+    );
 }
