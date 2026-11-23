@@ -1,10 +1,10 @@
 //! `maintenance::tests::health_serve` — the resident `humaux-maintenance health serve` process against a real
 //!   throwaway PostgreSQL (ADR-0061 D-D process side, D-B): samples, the 503-on-failure rule, required keys,
 //!   SIGTERM, `--metrics-families`.
-//! Depends-on: crates=[serde_json]; services=[PostgreSQL(owner)
+//! Depends-on: crates=[humaux-telemetry, serde_json]; services=[PostgreSQL(owner)
 //!   w=[control.api_keys, control.tenants, ops.jobs] x=[ops.health_snapshot], HTTP(loopback), subprocess(humaux-maintenance), subprocess(kill)];
 //!   env=[HUMAUX_MAINTENANCE_HEALTH_SAMPLE_SECONDS, HUMAUX_MAINTENANCE_HEALTH_SERVE_METRICS_ADDR];
-//!   modules=[maintenance::tests::support::throwaway]
+//!   modules=[maintenance::tests::support::throwaway, telemetry::degrade]
 //! Called-by: [cargo-test]
 //! Invariants: [each DB test owns its throwaway database humaux_thread_c34_hs_<pid>_<n>, dropped by the fixture's
 //!   Drop even on panic, and the spawned process is killed by its own Drop; the EXECUTE revoke of T-M2 happens
@@ -16,6 +16,8 @@ use std::net::{SocketAddr, TcpStream};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
+
+use humaux_telemetry::degrade::DegradeCode;
 
 #[path = "support/throwaway.rs"]
 #[allow(dead_code)]
@@ -147,7 +149,21 @@ fn metrics_carry_every_family_and_follow_a_new_dead_job() {
     assert_eq!(code, 200, "{status}");
     let status: serde_json::Value = serde_json::from_str(&status).expect("/status is JSON");
     assert_eq!(status["process"], "humaux-maintenance");
-    assert_eq!(status["degrade"].as_object().map(|m| m.len()), Some(12));
+    let degrade = status["degrade"].as_object().expect("degrade object");
+    assert_eq!(degrade.len(), DegradeCode::ALL.len(), "{degrade:?}");
+    for code in DegradeCode::ALL {
+        let key = code.as_str();
+        let entry = degrade
+            .get(key)
+            .and_then(serde_json::Value::as_object)
+            .unwrap_or_else(|| panic!("missing degrade object for {key}"));
+        assert_eq!(entry.get("count"), Some(&serde_json::json!(0)), "{key}");
+        assert_eq!(
+            entry.get("last_fired_at"),
+            Some(&serde_json::Value::Null),
+            "{key}"
+        );
+    }
 }
 
 /// T-M2 (the producer half of the HealthGaugesAbsent injection): EXECUTE revoked mid-run ⇒ `/metrics` answers
