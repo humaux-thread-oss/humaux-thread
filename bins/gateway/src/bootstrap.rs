@@ -90,7 +90,9 @@ use humaux_adapters::{
 };
 use humaux_application::auth::{AuthConfig, ChallengePolicy, canonicalize_email};
 use humaux_application::billing::BillingWebhookInbox;
-use humaux_application::confirm::{ConfirmationMint as MintCommand, ConfirmationMintPort};
+use humaux_application::confirm::{
+    ConfirmationMint as MintCommand, ConfirmationMintPort, ConfirmationNotePort,
+};
 use humaux_application::independent_audit::{AuditIdentity, IndependentAuditStore};
 use humaux_application::read_quota::{QuotaPolicyFacts, ReadQuotaStore, ReservationLease};
 use humaux_application::retrieval_embedding_port::RetrievalEmbeddingPort;
@@ -2861,6 +2863,10 @@ pub(crate) fn note_store(
         commercial_write_quota(),
         &MEMORY_ATTRIBUTION,
     )
+}
+
+pub(crate) fn confirmation_note_port(pool: Arc<RuntimeDbPool>) -> Arc<dyn ConfirmationNotePort> {
+    pool
 }
 
 /// Assemble the existing atomic PG lifecycle implementation (§36).

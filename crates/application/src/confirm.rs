@@ -1,7 +1,7 @@
 //! `application::confirm` — §33.10 mint port and §36/§10.1 confirmation authority policy.
 //! Depends-on: crates=[async-trait, humaux-domain, time, uuid]; services=[];
 //!   env=[]; modules=[domain::audit::write_view, domain::authority, domain::confirm, domain::error, domain::evidence, domain::identity, domain::ids, domain::memory, domain::policy]
-//! Called-by: [adapters::confirm_token_repo, adapters::distill_repo, gateway::bootstrap, tests]
+//! Called-by: [adapters::confirm_token_repo, adapters::distill_repo, adapters::memory_governance_repo, gateway::bootstrap, gateway::mcp_application, tests]
 //! Invariants: []
 //! Spec: §36; §10.1; ADR-0026
 //!
@@ -52,6 +52,16 @@ pub trait ConfirmationMintPort: Send + Sync {
         &self,
         mint: ConfirmationMint<'_>,
     ) -> Result<OffsetDateTime, ErrorCode>;
+}
+
+#[async_trait]
+pub trait ConfirmationNotePort: Send + Sync {
+    /// ADR-0067 D-J (G26): refuse visible notes before issuing a governance challenge.
+    async fn refuse_note_targets(
+        &self,
+        authorization: &AuthorizationScope,
+        targets: &[Uuid],
+    ) -> Result<(), ErrorCode>;
 }
 
 /// Runs the §10.1 policy for the confirmed memory on a single `UserConfirmed` basis, returning

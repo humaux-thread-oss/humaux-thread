@@ -16392,9 +16392,10 @@ fn native_mcp_memory_note_put_replaces_through_the_confirm_gate_and_correct_refu
                 Some(second_id)
             );
 
-            // 7. ADR-0067 D-J (G26, 40c-1 review P2-3): memory.supersede with a note operand and memory.restore of a
-            // note are refused CONFLICT by the pre-mint hook — the first leg mints no token. Restore needs no prior
-            // supersede to reach it: the note refusal runs before any lifecycle check.
+            // ADR-0067 D-J (G26): refusal precedes confirmation for either supersede operand.
+            let ordinary = tokio::task::block_in_place(|| {
+                handle.seed_workspace_visible_context_record().memory_id
+            });
             for (id, call) in [
                 (
                     8,
@@ -16402,6 +16403,14 @@ fn native_mcp_memory_note_put_replaces_through_the_confirm_gate_and_correct_refu
                 ),
                 (9, json!({"action":"restore","memory_id":second})),
                 (10, json!({"action":"restore","memory_id":first})),
+                (
+                    11,
+                    json!({"action":"supersede","memory_id":second,"replacement_memory_id":ordinary}),
+                ),
+                (
+                    12,
+                    json!({"action":"supersede","memory_id":ordinary,"replacement_memory_id":second}),
+                ),
             ] {
                 let (status, refused) = raw_request(
                     address,
