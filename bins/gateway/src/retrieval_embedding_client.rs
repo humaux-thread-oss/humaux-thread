@@ -30,6 +30,7 @@ use humaux_adapters::retrieval_embedding_rpc::{
 use humaux_application::health::GatewayRetrievalRpcProbe;
 use humaux_application::retrieval_embedding_port::{
     RetrievalEmbeddingInput, RetrievalEmbeddingOutcome, RetrievalEmbeddingPort,
+    TrustedProviderFailure,
 };
 use humaux_domain::error::ErrorCode;
 use humaux_infra_cell::uds::{UdsError, connect_verified};
@@ -178,38 +179,12 @@ impl RetrievalEmbeddingPort for GatewayRetrievalEmbeddingClient {
         // ADR-0012 §2 "All worker failures ... degrade the dense lane only": a dial
         // timeout/transport error or an unparseable response is exactly that kind of failure,
         // not a caller-fault `Err` — fold it into `Unavailable` rather than returning early.
-        let envelope = match self.dial(&wire, ttl).await {
-            Ok(envelope) if envelope.call_id == call_id => envelope,
-            Ok(_) => {
-                return Ok(RetrievalEmbeddingOutcome::Unavailable {
-                    reason: "INVALID_RESPONSE".to_owned(),
-                });
-            }
-            Err(reason) => return Ok(RetrievalEmbeddingOutcome::Unavailable { reason }),
-        };
-        Ok(match envelope.outcome.as_str() {
-            "EMBEDDED"
-                if envelope.vector.is_some()
-                    && envelope.provider_id.is_some()
-                    && envelope.model_id.is_some()
-                    && envelope.model_revision.is_some()
-                    && envelope.dimension.is_some() =>
-            {
-                RetrievalEmbeddingOutcome::Embedded {
-                    vector: envelope.vector.unwrap(),
-                    provider_id: envelope.provider_id.unwrap(),
-                    model_id: envelope.model_id.unwrap(),
-                    model_revision: envelope.model_revision.unwrap(),
-                    dimension: envelope.dimension.unwrap(),
-                }
-            }
-            "SKIPPED" => RetrievalEmbeddingOutcome::Skipped,
-            _ => RetrievalEmbeddingOutcome::Unavailable {
-                reason: envelope
-                    .failure_code
-                    .unwrap_or_else(|| "INVALID_RESPONSE".to_owned()),
-            },
-        })
+        // ADR-0140 D-G: only the inserted row binds this request's full identity and query.
+        let fresh_registration = (call_id == candidate_call_id).then_some(call_id);
+        Ok(self
+            .dial(&wire, ttl, fresh_registration)
+            .await
+            .unwrap_or_else(|reason| RetrievalEmbeddingOutcome::Unavailable { reason }))
     }
 }
 
@@ -238,8 +213,9 @@ impl GatewayRetrievalEmbeddingClient {
         &self,
         wire: &QueryEmbeddingRpcRequest,
         deadline: Duration,
-    ) -> Result<QueryEmbeddingRpcEnvelope, String> {
-        tokio::time::timeout(deadline, self.dial_inner(wire))
+        fresh_registration: Option<Uuid>,
+    ) -> Result<RetrievalEmbeddingOutcome, String> {
+        tokio::time::timeout(deadline, self.dial_inner(wire, fresh_registration))
             .await
             .unwrap_or_else(|_| Err("TRANSPORT_TIMEOUT".to_owned()))
     }
@@ -247,10 +223,11 @@ impl GatewayRetrievalEmbeddingClient {
     async fn dial_inner(
         &self,
         wire: &QueryEmbeddingRpcRequest,
-    ) -> Result<QueryEmbeddingRpcEnvelope, String> {
+        fresh_registration: Option<Uuid>,
+    ) -> Result<RetrievalEmbeddingOutcome, String> {
         let body = serde_json::to_vec(wire).map_err(|_| "INVALID_RESPONSE".to_owned())?;
         let raw = self.exchange("POST", QUERY_EMBEDDING_PATH, &body).await?;
-        parse_http_response(&raw)
+        parse_http_response(&raw, wire.call_id, fresh_registration)
     }
 
     /// One `Connection: close` request over a fresh connection to the worker's socket; returns the
@@ -382,12 +359,76 @@ pub(crate) fn split_http_response(raw: &[u8]) -> Result<(u16, &[u8]), String> {
 /// Parses one fixed-shape `HTTP/1.1 <status> ...\r\n...\r\n\r\n<json body>` response — the
 /// exact shape [`GatewayRetrievalEmbeddingClient::dial`] sends `Connection: close` to obtain.
 /// Not a general HTTP parser: no chunked transfer-encoding, no header folding, no redirects.
-fn parse_http_response(raw: &[u8]) -> Result<QueryEmbeddingRpcEnvelope, String> {
+fn parse_http_response(
+    raw: &[u8],
+    call_id: Uuid,
+    fresh_registration: Option<Uuid>,
+) -> Result<RetrievalEmbeddingOutcome, String> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct FailureEnvelope<'a> {
+        schema_version: u16,
+        call_id: &'a str,
+        outcome: &'a str,
+        failure_code: Option<&'a str>,
+    }
+
+    struct VerifiedProviderFailure(TrustedProviderFailure);
+
+    fn trusted_outcome(verified: VerifiedProviderFailure) -> RetrievalEmbeddingOutcome {
+        RetrievalEmbeddingOutcome::ProviderUnavailable {
+            failure: verified.0,
+        }
+    }
+
     let (status, body) = split_http_response(raw)?;
     if status != 200 {
         return Err(format!("TRANSPORT_HTTP_{status}"));
     }
-    serde_json::from_slice(body).map_err(|_| "INVALID_RESPONSE".to_owned())
+    if let Some(registered_id) = fresh_registration
+        && (raw.starts_with(b"HTTP/1.1 200 ") || raw.starts_with(b"HTTP/1.0 200 "))
+        && let Ok(failure) = serde_json::from_slice::<FailureEnvelope<'_>>(body)
+        && failure.schema_version == SCHEMA_VERSION
+        && failure.outcome == "UNAVAILABLE"
+        && failure.call_id == registered_id.to_string()
+    {
+        let reason = match failure.failure_code {
+            Some("PROVIDER_TRANSIENT") => Some(TrustedProviderFailure::Transient),
+            Some("PROVIDER_RATE_LIMITED") => Some(TrustedProviderFailure::RateLimited),
+            _ => None,
+        };
+        if let Some(reason) = reason {
+            return Ok(trusted_outcome(VerifiedProviderFailure(reason)));
+        }
+    }
+    let envelope: QueryEmbeddingRpcEnvelope =
+        serde_json::from_slice(body).map_err(|_| "INVALID_RESPONSE".to_owned())?;
+    if envelope.call_id != call_id {
+        return Err("INVALID_RESPONSE".to_owned());
+    }
+    Ok(match envelope.outcome.as_str() {
+        "EMBEDDED"
+            if envelope.vector.is_some()
+                && envelope.provider_id.is_some()
+                && envelope.model_id.is_some()
+                && envelope.model_revision.is_some()
+                && envelope.dimension.is_some() =>
+        {
+            RetrievalEmbeddingOutcome::Embedded {
+                vector: envelope.vector.unwrap(),
+                provider_id: envelope.provider_id.unwrap(),
+                model_id: envelope.model_id.unwrap(),
+                model_revision: envelope.model_revision.unwrap(),
+                dimension: envelope.dimension.unwrap(),
+            }
+        }
+        "SKIPPED" => RetrievalEmbeddingOutcome::Skipped,
+        _ => RetrievalEmbeddingOutcome::Unavailable {
+            reason: envelope
+                .failure_code
+                .unwrap_or_else(|| "INVALID_RESPONSE".to_owned()),
+        },
+    })
 }
 
 #[cfg(test)]

@@ -34,6 +34,7 @@ use humaux_adapters::retrieval_embedding_rpc::{
 };
 use humaux_application::retrieval_embedding_port::{
     RetrievalEmbeddingInput, RetrievalEmbeddingOutcome, RetrievalEmbeddingPort,
+    TrustedProviderFailure,
 };
 use humaux_domain::error::ErrorCode;
 use humaux_domain::identity::{AuthorizationScope, BoundedSet, PrincipalId};
@@ -120,6 +121,7 @@ fn rerank_model() -> RerankModelDescriptor {
 struct CountingEmbedder {
     inner: TestDoubleProvider,
     calls: AtomicUsize,
+    failure: Option<ErrorCode>,
 }
 
 #[async_trait]
@@ -135,6 +137,9 @@ impl EmbeddingProvider for CountingEmbedder {
         queries: &[SealedRetrievalQuery],
     ) -> Result<EmbeddingBatch, ErrorCode> {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        if let Some(failure) = self.failure {
+            return Err(failure);
+        }
         self.inner.embed_queries(context, dimension, queries).await
     }
 
@@ -249,6 +254,7 @@ async fn happy_path_embeds_through_the_real_worker_app() {
     let embedder: Arc<dyn EmbeddingProvider> = Arc::new(CountingEmbedder {
         inner: TestDoubleProvider::new(embedding_model(), rerank_model()),
         calls: AtomicUsize::new(0),
+        failure: None,
     });
     let socket_path = spawn_worker(uid, embedder).await;
     let client = GatewayRetrievalEmbeddingClient::new(
@@ -386,6 +392,7 @@ async fn same_call_id_twice_calls_the_provider_once() {
     let counting = Arc::new(CountingEmbedder {
         inner: TestDoubleProvider::new(embedding_model(), rerank_model()),
         calls: AtomicUsize::new(0),
+        failure: None,
     });
     let embedder: Arc<dyn EmbeddingProvider> = counting.clone();
     let socket_path = spawn_worker(uid, embedder).await;
@@ -558,6 +565,7 @@ async fn gateway_retry_with_same_logical_call_id_replays_not_reregisters() {
     let counting = Arc::new(CountingEmbedder {
         inner: TestDoubleProvider::new(embedding_model(), rerank_model()),
         calls: AtomicUsize::new(0),
+        failure: None,
     });
     let embedder: Arc<dyn EmbeddingProvider> = counting.clone();
     let socket_path = spawn_worker(uid, embedder).await;
@@ -616,10 +624,20 @@ async fn embed_once(
 ) -> RetrievalEmbeddingOutcome {
     let workspace_id = WorkspaceId::new();
     let authorization = authorization(workspace_id);
+    embed_for(client, &authorization, workspace_id, query, logical_call_id).await
+}
+
+async fn embed_for(
+    client: &GatewayRetrievalEmbeddingClient,
+    authorization: &AuthorizationScope,
+    workspace_id: WorkspaceId,
+    query: &str,
+    logical_call_id: Uuid,
+) -> RetrievalEmbeddingOutcome {
     let fingerprint = profile_fingerprint();
     client
         .embed_query(RetrievalEmbeddingInput {
-            authorization: &authorization,
+            authorization,
             workspace_id,
             request_id: Uuid::now_v7(),
             logical_call_id,
@@ -636,9 +654,17 @@ async fn embed_once(
 async fn counting_worker(
     scanner: Arc<LocalSecretScanner>,
 ) -> (Arc<CountingEmbedder>, GatewayRetrievalEmbeddingClient) {
+    failing_worker(scanner, None).await
+}
+
+async fn failing_worker(
+    scanner: Arc<LocalSecretScanner>,
+    failure: Option<ErrorCode>,
+) -> (Arc<CountingEmbedder>, GatewayRetrievalEmbeddingClient) {
     let counting = Arc::new(CountingEmbedder {
         inner: TestDoubleProvider::new(embedding_model(), rerank_model()),
         calls: AtomicUsize::new(0),
+        failure,
     });
     let embedder: Arc<dyn EmbeddingProvider> = counting.clone();
     let socket_path = spawn_worker_with(own_uid().await, embedder, scanner).await;
@@ -650,6 +676,299 @@ async fn counting_worker(
         Duration::from_secs(30),
     );
     (counting, client)
+}
+
+#[tokio::test]
+async fn g8p_provider_transient() {
+    assert_provider_failure(
+        ErrorCode::ProviderTransient,
+        TrustedProviderFailure::Transient,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn g8p_provider_rate_limited() {
+    assert_provider_failure(
+        ErrorCode::ProviderRateLimited,
+        TrustedProviderFailure::RateLimited,
+    )
+    .await;
+}
+
+async fn assert_provider_failure(code: ErrorCode, failure: TrustedProviderFailure) {
+    let (provider, client) = failing_worker(Arc::new(scanner()), Some(code)).await;
+    let outcome = embed_once(&client, "find the frozen contract", Uuid::now_v7()).await;
+    assert_eq!(
+        outcome,
+        RetrievalEmbeddingOutcome::ProviderUnavailable { failure }
+    );
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn g8p_replay_does_not_attest_another_request() {
+    let (provider, client) =
+        failing_worker(Arc::new(scanner()), Some(ErrorCode::ProviderTransient)).await;
+    let workspace = WorkspaceId::new();
+    let scope = authorization(workspace);
+    let logical_call = Uuid::now_v7();
+    let query = "find the frozen contract";
+    let first = embed_for(&client, &scope, workspace, query, logical_call).await;
+    let replay = embed_for(&client, &scope, workspace, query, logical_call).await;
+    assert_eq!(
+        replay,
+        RetrievalEmbeddingOutcome::Unavailable {
+            reason: "PROVIDER_TRANSIENT".to_owned()
+        },
+        "a reused registration belongs to the original request"
+    );
+    assert_eq!(
+        first,
+        RetrievalEmbeddingOutcome::ProviderUnavailable {
+            failure: TrustedProviderFailure::Transient
+        }
+    );
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+}
+
+async fn response_client(
+    uid: u32,
+    status: axum::http::StatusCode,
+    edit: impl Fn(serde_json::Value) -> serde_json::Value + Clone + Send + Sync + 'static,
+) -> (
+    GatewayRetrievalEmbeddingClient,
+    Arc<AtomicUsize>,
+    tokio::task::JoinHandle<()>,
+    std::path::PathBuf,
+) {
+    let path = temp_socket_path("response");
+    // dep: UDS(serve) — stand-in worker for invalid response witnesses
+    let listener = UnixListener::bind(&path).expect("bind response fixture");
+    std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o660))
+        .expect("chmod response fixture");
+    let requests = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&requests);
+    let app =
+        axum::Router::new().fallback(move |axum::Json(wire): axum::Json<serde_json::Value>| {
+            seen.fetch_add(1, Ordering::SeqCst);
+            let response = edit(serde_json::json!({
+                "schema_version": 1,
+                "call_id": wire["call_id"],
+                "outcome": "UNAVAILABLE",
+                "failure_code": "PROVIDER_TRANSIENT",
+            }));
+            async move { (status, axum::Json(response)) }
+        });
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.expect("serve response");
+    });
+    let client = GatewayRetrievalEmbeddingClient::new(
+        runtime_pool().await,
+        path.to_string_lossy().into_owned(),
+        uid,
+        cell_registry(),
+        Duration::from_secs(30),
+    );
+    (client, requests, server, path)
+}
+
+async fn untrusted_response(
+    uid: u32,
+    status: axum::http::StatusCode,
+    edit: impl Fn(serde_json::Value) -> serde_json::Value + Clone + Send + Sync + 'static,
+    expected_requests: usize,
+) {
+    let (client, requests, server, path) = response_client(uid, status, edit).await;
+    let outcome = embed_once(&client, "find the frozen contract", Uuid::now_v7()).await;
+    server.abort();
+    std::fs::remove_file(path).expect("remove response socket");
+    assert!(
+        matches!(outcome, RetrievalEmbeddingOutcome::Unavailable { .. }),
+        "untrusted response produced {outcome:?}"
+    );
+    assert_eq!(requests.load(Ordering::SeqCst), expected_requests);
+}
+
+#[tokio::test]
+async fn g8p_wrong_call_id() {
+    untrusted_response(
+        own_uid().await,
+        axum::http::StatusCode::OK,
+        |mut body| {
+            body["call_id"] = serde_json::json!(Uuid::nil());
+            body
+        },
+        1,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn g8p_nonidentical_call_id_spelling() {
+    untrusted_response(
+        own_uid().await,
+        axum::http::StatusCode::OK,
+        |mut body| {
+            let id = body["call_id"].as_str().expect("wire call id");
+            let simple = Uuid::parse_str(id).expect("uuid").simple().to_string();
+            body["call_id"] = serde_json::json!(simple);
+            body
+        },
+        1,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn g8p_wrong_schema() {
+    untrusted_response(
+        own_uid().await,
+        axum::http::StatusCode::OK,
+        |mut body| {
+            body["schema_version"] = serde_json::json!(2);
+            body
+        },
+        1,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn g8p_wrong_outcome() {
+    untrusted_response(
+        own_uid().await,
+        axum::http::StatusCode::OK,
+        |mut body| {
+            body["outcome"] = serde_json::json!("UNKNOWN");
+            body
+        },
+        1,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn g8p_unavailable_with_vector() {
+    untrusted_response(
+        own_uid().await,
+        axum::http::StatusCode::OK,
+        |mut body| {
+            body["vector"] = serde_json::json!([0.0, 1.0]);
+            body
+        },
+        1,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn g8p_unavailable_with_model_field() {
+    untrusted_response(
+        own_uid().await,
+        axum::http::StatusCode::OK,
+        |mut body| {
+            body["model_id"] = serde_json::Value::Null;
+            body
+        },
+        1,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn g8p_missing_failure_code() {
+    untrusted_response(
+        own_uid().await,
+        axum::http::StatusCode::OK,
+        |mut body| {
+            body.as_object_mut()
+                .expect("response object")
+                .remove("failure_code");
+            body
+        },
+        1,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn g8p_non_provider_failure_code() {
+    untrusted_response(
+        own_uid().await,
+        axum::http::StatusCode::OK,
+        |mut body| {
+            body["failure_code"] = serde_json::json!("TRANSPORT_TIMEOUT");
+            body
+        },
+        1,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn g8p_non_success_status() {
+    untrusted_response(
+        own_uid().await,
+        axum::http::StatusCode::SERVICE_UNAVAILABLE,
+        |body| body,
+        1,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn g8p_wrong_server_uid() {
+    untrusted_response(
+        own_uid().await.wrapping_add(1),
+        axum::http::StatusCode::OK,
+        |body| body,
+        0,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn g8p_foreign_registration() {
+    let workspace = WorkspaceId::new();
+    let foreign = authorization(workspace);
+    let query = "find the frozen contract";
+    let logical_call_id = Uuid::now_v7();
+    let pool = runtime_pool().await;
+    let foreign_call = GatewayRetrievalEmbeddingRegistrations::new(&pool)
+        .register(&RegisterCall {
+            call_id: Uuid::now_v7(),
+            tenant_id: foreign.tenant_id().0,
+            principal_id: foreign.principal().0,
+            user_id: foreign.user_id().expect("fixture user").0,
+            workspace_id: workspace.0,
+            request_id: Uuid::now_v7(),
+            logical_call_id,
+            attempt_no: 1,
+            profile_fingerprint: profile_fingerprint(),
+            query_sha256: sha2::Sha256::digest(query.as_bytes()).into(),
+            ttl: Duration::from_secs(30),
+        })
+        .await
+        .expect("register foreign tenant call");
+    let (client, requests, server, path) = response_client(
+        own_uid().await,
+        axum::http::StatusCode::OK,
+        move |mut body| {
+            body["call_id"] = serde_json::json!(foreign_call);
+            body
+        },
+    )
+    .await;
+    let local = authorization(workspace);
+    let response = embed_for(&client, &local, workspace, query, logical_call_id).await;
+    server.abort();
+    std::fs::remove_file(path).expect("remove response socket");
+    assert!(
+        matches!(response, RetrievalEmbeddingOutcome::Unavailable { .. }),
+        "another tenant's registered call produced {response:?}"
+    );
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
 }
 
 /// ADR-0056 D-C: the worker's seal is the one query seal. A gitleaks finding comes back as
@@ -721,10 +1040,14 @@ async fn worker_scanner_outage_is_scanner_unavailable_not_scan_rejected() {
     let outcome = embed_once(&client, "an ordinary query", Uuid::now_v7()).await;
     let _ = std::fs::remove_file(&copy);
     assert_eq!(
+        counting.calls.load(Ordering::SeqCst),
+        0,
+        "scanner outage must stop before the provider"
+    );
+    assert_eq!(
         outcome,
         RetrievalEmbeddingOutcome::Unavailable {
             reason: "SCANNER_UNAVAILABLE".to_owned()
         }
     );
-    assert_eq!(counting.calls.load(Ordering::SeqCst), 0);
 }

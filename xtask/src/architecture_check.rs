@@ -10003,6 +10003,66 @@ fn g11_8_classify_sole_construction_point(root: &Path) -> Verdict {
     }
 }
 
+fn g8p_trusted_provider_failure_sole_constructor(root: &Path) -> Verdict {
+    use syn::visit::Visit;
+
+    #[derive(Default)]
+    struct Constructions {
+        count: usize,
+        renamed: bool,
+    }
+
+    impl<'ast> Visit<'ast> for Constructions {
+        fn visit_expr_struct(&mut self, node: &'ast syn::ExprStruct) {
+            if node
+                .path
+                .segments
+                .last()
+                .is_some_and(|segment| segment.ident == "ProviderUnavailable")
+            {
+                self.count += 1;
+            }
+            syn::visit::visit_expr_struct(self, node);
+        }
+
+        fn visit_use_rename(&mut self, node: &'ast syn::UseRename) {
+            self.renamed |= node.ident == "ProviderUnavailable";
+        }
+    }
+
+    // G8p counts runtime src only. Integration tests, testkit and inline #[cfg(test)] fixtures may construct it.
+    let variant = "ProviderUnavailable";
+    let home = "bins/gateway/src/retrieval_embedding_client.rs";
+    let mut sites = Vec::new();
+    for (path, source) in degrade_scan_files(root) {
+        if !source.contains(variant) {
+            continue;
+        }
+        let syntax = match syn::parse_file(&blank_cfg_test_items(&source)) {
+            Ok(syntax) => syntax,
+            Err(error) => {
+                return Verdict::Fail(vec![format!("G8p: cannot inspect {path}: {error}")]);
+            }
+        };
+        let mut constructions = Constructions::default();
+        constructions.visit_file(&syntax);
+        if constructions.renamed {
+            return Verdict::Fail(vec![format!(
+                "G8p: {path} aliases {variant}; keep its sole construction auditable"
+            )]);
+        }
+        sites.extend(std::iter::repeat_n(path, constructions.count));
+    }
+    if sites == [home] {
+        Verdict::Pass
+    } else {
+        Verdict::Fail(vec![format!(
+            "G8p: expected exactly one {variant} construction in {home}, found {} in {sites:?}",
+            sites.len()
+        )])
+    }
+}
+
 // ============================================================================
 // ADR-0110 D-C / G-M13-3: one `Totals` constructor
 // ============================================================================
@@ -17117,6 +17177,10 @@ pub fn run(args: &[String]) -> i32 {
         (
             "§11.8 (classify sole construction point)",
             g11_8_classify_sole_construction_point(&root),
+        ),
+        (
+            "ADR-0140 G8p (trusted provider failure sole construction point)",
+            g8p_trusted_provider_failure_sole_constructor(&root),
         ),
         (
             "ADR-0110 D-C / G-M13-3 (Totals: every construction in non-test code sits in envelope::totals, one constructing fn)",

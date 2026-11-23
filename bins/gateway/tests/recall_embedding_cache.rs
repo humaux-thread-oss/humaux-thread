@@ -261,6 +261,7 @@ fn kind(outcome: &RetrievalEmbeddingOutcome) -> &'static str {
         RetrievalEmbeddingOutcome::Embedded { .. } => "Embedded",
         RetrievalEmbeddingOutcome::Skipped => "Skipped",
         RetrievalEmbeddingOutcome::Unavailable { .. } => "Unavailable",
+        RetrievalEmbeddingOutcome::ProviderUnavailable { .. } => "ProviderUnavailable",
     }
 }
 
@@ -350,6 +351,12 @@ async fn identical_recall_by_one_user_registers_one_call_and_another_user_one_mo
         other_user == first,
         "same text, same generation, same vector"
     );
+    let other_tenant = TenantId::new();
+    let other_scope = scope(other_tenant, alice.user_id(), workspace_id);
+    let other_outcome = recall_embed(&port, &other_scope, workspace_id, query).await;
+    assert_eq!(registered_calls(&count_pool, other_tenant).await, 1);
+    assert_eq!(registered_calls(&count_pool, tenant).await, 2);
+    assert_eq!(other_outcome, first);
 }
 
 /// Answers every call with one fixed outcome and counts the calls.
@@ -385,6 +392,16 @@ async fn inner_calls_for_two_recalls(
         model_revision: MODEL_REVISION.to_owned(),
         dimension: DIMENSION,
     };
+    recall_twice(outcome).await
+}
+
+async fn recall_twice(
+    outcome: RetrievalEmbeddingOutcome,
+) -> (
+    usize,
+    RetrievalEmbeddingOutcome,
+    Vec<RetrievalEmbeddingOutcome>,
+) {
     let stub = Arc::new(StubPort {
         outcome: outcome.clone(),
         calls: AtomicUsize::new(0),
@@ -402,6 +419,25 @@ async fn inner_calls_for_two_recalls(
         got.push(recall_embed(&port, &scope, workspace_id, "same query twice").await);
     }
     (stub.calls.load(Ordering::SeqCst), outcome, got)
+}
+
+#[tokio::test]
+async fn g8p_trusted_provider_failures_pass_through_on_each_cache_miss() {
+    use humaux_application::retrieval_embedding_port::TrustedProviderFailure;
+
+    for failure in [
+        TrustedProviderFailure::Transient,
+        TrustedProviderFailure::RateLimited,
+    ] {
+        let (calls, outcome, got) =
+            recall_twice(RetrievalEmbeddingOutcome::ProviderUnavailable { failure }).await;
+        assert_eq!(calls, 2, "{failure:?} must leave the cache empty");
+        assert_eq!(
+            got,
+            [outcome.clone(), outcome],
+            "{failure:?} must pass through"
+        );
+    }
 }
 
 /// G-M12-7: a worker answering with another model's stamp is passed through but never cached, so the next identical
