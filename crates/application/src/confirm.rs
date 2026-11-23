@@ -1,7 +1,7 @@
 //! `application::confirm` — §33.10 mint port and §36/§10.1 confirmation authority policy.
 //! Depends-on: crates=[async-trait, humaux-domain, time, uuid]; services=[];
 //!   env=[]; modules=[domain::audit::write_view, domain::authority, domain::confirm, domain::error, domain::evidence, domain::identity, domain::ids, domain::memory, domain::policy]
-//! Called-by: [adapters::confirm_token_repo, adapters::distill_repo, adapters::memory_governance_repo, gateway::bootstrap, gateway::mcp_application, tests]
+//! Called-by: [adapters::confirm_token_repo, adapters::distill_repo, adapters::memory_governance_repo, gateway::bootstrap, gateway::mcp_application, maintenance::bootstrap, maintenance::serve, tests]
 //! Invariants: []
 //! Spec: §36; §10.1; ADR-0026
 //!
@@ -52,6 +52,15 @@ pub trait ConfirmationMintPort: Send + Sync {
         &self,
         mint: ConfirmationMint<'_>,
     ) -> Result<OffsetDateTime, ErrorCode>;
+}
+
+pub trait ConfirmationSweepPort: Sync {
+    fn sweep_expired(
+        &self,
+        tenant_id: Uuid,
+        retention: Duration,
+        limit: i32,
+    ) -> impl Future<Output = Result<i64, ErrorCode>> + Send;
 }
 
 #[async_trait]

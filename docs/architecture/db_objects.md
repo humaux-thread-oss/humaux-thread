@@ -1022,6 +1022,7 @@ read by:
 - (no process): `adapters::tests::note_replace`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `gateway::tests::mcp_forget`
+- (no process): `maintenance::tests::serve`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
@@ -3894,6 +3895,7 @@ written by:
 - (no process): `adapters::tests::support::governance_ops`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `maintenance::tests::partitions`
+- (no process): `maintenance::tests::serve`
 - process(cargo-xtask): `adapters::quota_repo`
 - process(humaux-admin): `adapters::quota_repo`
 - process(humaux-consolidation-worker): `adapters::quota_repo`
@@ -5041,12 +5043,14 @@ foreign keys (outgoing):
 
 read by:
 - (no process): `maintenance::tests::onboarding`
+- (no process): `maintenance::tests::serve`
 - process(cargo-xtask): `adapters::provisioning`
 - process(cargo-xtask): `xtask::e2e_onboard`
 - process(humaux-maintenance): `adapters::provisioning`
 
 written by:
 - (no process): `adapters::tests::provider_budget`
+- (no process): `maintenance::tests::serve`
 - (no process): `retrieval-provider::tests::dashscope_live_smoke`
 - process(cargo-xtask): `xtask::e2e_seed`
 - process(humaux-retrieval-worker): `retrieval-provider::adapters`
@@ -5722,6 +5726,7 @@ written by:
 - (no process): `adapters::tests::support::governance_ops`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `maintenance::tests::partitions`
+- (no process): `maintenance::tests::serve`
 - process(cargo-xtask): `adapters::quota_repo`
 - process(cargo-xtask): `xtask::e2e_seed`
 - process(humaux-admin): `adapters::quota_repo`
@@ -8434,6 +8439,7 @@ written by:
 - (no process): `adapters::tests::support::contribution_fixture`
 - (no process): `maintenance::tests::partitions`
 - (no process): `maintenance::tests::retention`
+- (no process): `maintenance::tests::serve`
 - (no process): `private-worker::tests::support::double_spend`
 - process(cargo-xtask): `adapters::model_call_ledger`
 - process(cargo-xtask): `xtask::e2e_seed`
@@ -9352,6 +9358,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::provider_budget`
+- (no process): `maintenance::tests::serve`
 
 executed by:
 
@@ -9393,6 +9400,7 @@ foreign keys (outgoing):
 - fk: tenant_id, model_call_id -> ops.model_call_identity (NOT NULL)
 
 read by:
+- (no process): `maintenance::tests::serve`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 - process(humaux-retrieval-worker): `retrieval-provider::adapters`
@@ -9401,6 +9409,7 @@ written by:
 - (no process): `adapters::tests::provider_budget`
 - (no process): `maintenance::tests::partitions`
 - (no process): `maintenance::tests::retention`
+- (no process): `maintenance::tests::serve`
 
 executed by:
 

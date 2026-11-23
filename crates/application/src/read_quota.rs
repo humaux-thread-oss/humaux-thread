@@ -1,6 +1,6 @@
 //! `application::read_quota` — Commercial read charging from the effective entitlement projection (§72.2.1, §76).
 //! Depends-on: crates=[async-trait, humaux-domain, serde_json, time]; services=[]; env=[]; modules=[domain::error, domain::identity, domain::ids]
-//! Called-by: [adapters::audited_read_quota, adapters::entitlement_repo, adapters::oauth_repo, adapters::quota_repo, gateway::bootstrap, gateway::guard, maintenance::main, tests]
+//! Called-by: [adapters::audited_read_quota, adapters::entitlement_repo, adapters::oauth_repo, adapters::quota_repo, gateway::bootstrap, gateway::guard, maintenance::bootstrap, maintenance::main, maintenance::serve, tests]
 //! Invariants: [each quota transition and its audit share a commit; the projection clock comes from the database]
 //! Spec: Baseline §72.2.1; §77; ADR-0130 D2/D5
 
@@ -17,6 +17,22 @@ pub trait OnboardingQuotaIssuer {
         &self,
         tenant: TenantId,
     ) -> impl Future<Output = Result<(), ErrorCode>> + Send;
+}
+
+pub trait QuotaSweepPort {
+    fn reap_expired(
+        &self,
+        tenant: TenantId,
+        limit: i32,
+    ) -> impl Future<Output = Result<i64, ErrorCode>> + Send;
+
+    fn renew_period(
+        &self,
+        tenant: TenantId,
+        lead: Duration,
+        subscription_months: i32,
+        limit: i32,
+    ) -> impl Future<Output = Result<i32, ErrorCode>> + Send;
 }
 
 /// Commercial admission decision for one authorized OAuth candidate tenant.
