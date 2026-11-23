@@ -390,7 +390,12 @@ impl Handle {
             "INSERT INTO control.workspace_memberships \
              (tenant_id, workspace_id, user_id, role, state) VALUES \
              ($1, $2, $3, 'MEMBER', 'ACTIVE'), ($1, $4, $3, 'MEMBER', 'ACTIVE')",
-            &[&self.tenant, &self.workspace, &self.user, &sibling_workspace],
+            &[
+                &self.tenant,
+                &self.workspace,
+                &self.user,
+                &sibling_workspace,
+            ],
         ));
         db_ok(seed.commit());
     }
