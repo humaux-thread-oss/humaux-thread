@@ -235,6 +235,63 @@ pub(crate) async fn serve() -> Result<Output> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn http_status_reports_degrade_counts_and_times_under_their_own_labels() {
+        use std::io::{Read, Write};
+        use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+
+        use humaux_telemetry::degrade::{
+            DegradeCode, abstain, degrade_last_fired_unix, degrade_total_count,
+        };
+
+        let once = DegradeCode::EmbedProviderTimeout;
+        let twice = DegradeCode::SparseLaneUnavailable;
+        let once_before = degrade_total_count(once);
+        let twice_before = degrade_total_count(twice);
+        let _ = abstain(once, ());
+        let once_at = degrade_last_fired_unix(once).expect("first timestamp");
+        std::thread::sleep(Duration::from_secs(1));
+        let _ = abstain(twice, ());
+        let _ = abstain(twice, ());
+        let twice_at = degrade_last_fired_unix(twice).expect("second timestamp");
+        assert_ne!(once_at, twice_at);
+
+        let started = SystemTime::now();
+        let last = Last::ok();
+        let listener = resident::listen(
+            METRICS_ADDR,
+            SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+            Routes {
+                metrics: Box::new(|| Ok(String::new())),
+                status: Box::new(move || Ok(status(started, &last, Duration::from_secs(1)))),
+            },
+        )
+        .unwrap_or_else(|_| panic!("bind maintenance ops listener"));
+        let addr = listener.local_addr();
+        let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(3)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        write!(stream, "GET /status HTTP/1.0\r\nHost: {addr}\r\n\r\n").unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
+        let (_, body) = response.split_once("\r\n\r\n").expect("HTTP body");
+        let body: Value = serde_json::from_str(body).expect("/status is JSON");
+        for (code, count, fired_at) in [
+            (once, once_before + 1, once_at),
+            (twice, twice_before + 2, twice_at),
+        ] {
+            let key = code.as_str();
+            assert_eq!(body["degrade"][key]["count"], json!(count), "{key}.count");
+            assert_eq!(
+                body["degrade"][key]["last_fired_at"],
+                json!(fired_at),
+                "{key}.last_fired_at"
+            );
+        }
+    }
+
     struct SnapshotPort(Option<ObservedHealth>);
 
     #[async_trait::async_trait]

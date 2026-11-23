@@ -157,15 +157,11 @@ fn metrics_carry_every_family_and_follow_a_new_dead_job() {
             .get(key)
             .and_then(serde_json::Value::as_object)
             .unwrap_or_else(|| panic!("missing degrade object for {key}"));
-        assert!(
-            entry.get("count").is_some_and(serde_json::Value::is_u64),
-            "{key}: {entry:?}"
-        );
-        assert!(
-            entry
-                .get("last_fired_at")
-                .is_some_and(|value| value.is_null() || value.is_u64()),
-            "{key}: {entry:?}"
+        assert_eq!(entry.get("count"), Some(&serde_json::json!(0)), "{key}");
+        assert_eq!(
+            entry.get("last_fired_at"),
+            Some(&serde_json::Value::Null),
+            "{key}"
         );
     }
 }

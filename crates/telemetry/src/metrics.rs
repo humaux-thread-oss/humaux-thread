@@ -1529,6 +1529,40 @@ mod tests {
 
     #[test]
     fn process_routes_serve_render_and_identity_status() {
+        const ISOLATED: &str = "HUMAUX_TEST_STATUS_ISOLATED";
+        if std::env::var_os(ISOLATED).is_none() {
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "metrics::tests::process_routes_serve_render_and_identity_status",
+                    "--nocapture",
+                ])
+                .env(ISOLATED, "1")
+                .output()
+                .expect("run status witness in an isolated process");
+            let stdout = String::from_utf8_lossy(&child.stdout);
+            if !child.status.success() {
+                eprintln!("{stdout}{}", String::from_utf8_lossy(&child.stderr));
+            }
+            assert!(child.status.success(), "isolated status witness failed");
+            assert!(
+                stdout.contains("status witness checked"),
+                "isolated status witness did not run"
+            );
+            return;
+        }
+
+        use crate::degrade::abstain;
+        let once = DegradeCode::EmbedProviderTimeout;
+        let twice = DegradeCode::SparseLaneUnavailable;
+        let _ = abstain(once, ());
+        let once_at = degrade_last_fired_unix(once).expect("first timestamp");
+        std::thread::sleep(Duration::from_secs(1));
+        let _ = abstain(twice, ());
+        let _ = abstain(twice, ());
+        let twice_at = degrade_last_fired_unix(twice).expect("second timestamp");
+        assert_ne!(once_at, twice_at);
+
         let routes = process_routes("p", "serve-rpc", "1.2.3", Some("a\"b\n"), render_one);
         assert_eq!(
             (routes.metrics)().unwrap(),
@@ -1548,23 +1582,27 @@ mod tests {
             "{status}"
         );
         for code in DegradeCode::ALL {
-            let prefix = format!("\"{}\":{{\"count\":", code.as_str());
-            let (_, entry) = status
+            let prefix = format!("\"{}\":{{", code.as_str());
+            let (entry, _) = status
                 .split_once(&prefix)
+                .and_then(|(_, entry)| entry.split_once('}'))
                 .unwrap_or_else(|| panic!("missing {prefix} in {status}"));
-            assert!(
-                entry
-                    .split('}')
-                    .next()
-                    .unwrap()
-                    .contains(",\"last_fired_at\":"),
-                "missing last_fired_at for {} in {status}",
-                code.as_str()
+            let (count, last) = match code {
+                c if c == once => (1, once_at.to_string()),
+                c if c == twice => (2, twice_at.to_string()),
+                _ => (0, "null".to_owned()),
+            };
+            assert_eq!(
+                entry,
+                format!("\"count\":{count},\"last_fired_at\":{last}"),
+                "/status degrade {}",
+                code.as_str(),
             );
         }
         assert!(status.ends_with("}}}"), "{status}");
         let none = process_routes("p", "serve", "1", None, |_| {});
         assert_eq!((none.metrics)().unwrap(), "");
         assert!((none.status)().unwrap().contains("\"git_sha\":null,"));
+        println!("status witness checked");
     }
 }
