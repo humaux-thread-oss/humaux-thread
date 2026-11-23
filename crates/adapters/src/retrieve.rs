@@ -2620,10 +2620,14 @@ impl RecallCandidateIndexPort for QdrantRecallIndex<'_> {
         grouped: bool,
     ) -> Result<Vec<RecallCandidate>, DenseLegFailure> {
         let Some(permit) = permit.downcast_ref::<CellAccessPermit>() else {
-            return Err(DenseLegFailure::Unavailable);
+            return Err(DenseLegFailure::Unavailable {
+                authorized_query: false,
+            });
         };
         let Some(dense) = query.downcast_ref::<DenseQuery>() else {
-            return Err(DenseLegFailure::Unavailable);
+            return Err(DenseLegFailure::Unavailable {
+                authorized_query: false,
+            });
         };
         let result = if grouped {
             query_dense_groups_bounded(self.qdrant, permit, dense, RETRIEVAL_GROUP_QUERY_MAX_CALLS)
@@ -2639,7 +2643,19 @@ impl RecallCandidateIndexPort for QdrantRecallIndex<'_> {
             Err(QdrantTransportError::Transport(IntraCellError::WriteDenied)) => {
                 Err(DenseLegFailure::WriteDenied)
             }
-            Err(_) => Err(DenseLegFailure::Unavailable),
+            Err(error) => Err(DenseLegFailure::Unavailable {
+                authorized_query: matches!(
+                    error,
+                    QdrantTransportError::Transport(
+                        IntraCellError::RequestFailed(_)
+                            | IntraCellError::ResponseBodyInvalid(_)
+                            | IntraCellError::ResponseTooLarge { .. }
+                    ) | QdrantTransportError::NonSuccessStatus {
+                        status: 429 | 500..=599,
+                        ..
+                    } | QdrantTransportError::UnexpectedResponseShape(_)
+                ),
+            }),
         }
     }
 

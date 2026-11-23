@@ -1544,7 +1544,7 @@ pub enum PlacementLookupError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DenseLegFailure {
     WriteDenied,
-    Unavailable,
+    Unavailable { authorized_query: bool },
 }
 
 /// Closed failure categories from the bounded sparse leg.
@@ -2413,8 +2413,11 @@ where
         match index_port.search_dense(&permit, &dense, grouped).await {
             Ok(candidates) => (candidates, Some(model)),
             Err(DenseLegFailure::WriteDenied) => return Err(ErrorCode::Forbidden),
-            Err(DenseLegFailure::Unavailable) => {
+            Err(DenseLegFailure::Unavailable { authorized_query }) => {
                 async_support.record_diagnostic(RecallDiagnostic::QdrantQueryFailed { request_id });
+                if !authorized_query {
+                    return Err(ErrorCode::DependencyUnavailable);
+                }
                 (Vec::new(), None)
             }
         }
