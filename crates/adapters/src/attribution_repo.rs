@@ -259,7 +259,8 @@ const READ_RECALL_PROJECTS: &str = r#"
         GROUP BY visible.project_id
     )
     SELECT source.project_id,
-           CASE WHEN source.project_id = target.project_id THEN 'same'
+           CASE WHEN target.project_id IS NULL AND $5::uuid IS NOT NULL THEN 'other'
+                WHEN source.project_id = target.project_id THEN 'same'
                 WHEN related.ancestors && current_lineage.ancestors THEN 'related'
                 WHEN related.has_root AND current_lineage.has_root THEN 'other'
            END,
