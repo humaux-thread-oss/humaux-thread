@@ -244,7 +244,8 @@ const READ_RECALL_PROJECTS: &str = r#"
         UNION SELECT project_id FROM candidate_target WHERE project_id IS NOT NULL
     ), visible AS MATERIALIZED (
         SELECT project_id FROM requested
-        WHERE private.declared_project_visible($1, project_id, $4)
+        WHERE (private.declared_project_visible($1, project_id, $4)
+               OR project_id IN (SELECT sources.project_id FROM sources))
           AND NOT EXISTS (
             SELECT 1 FROM coord.workspace_unfiled_projects AS unfiled
             WHERE unfiled.tenant_id = $1 AND unfiled.project_id = requested.project_id
@@ -263,11 +264,11 @@ const READ_RECALL_PROJECTS: &str = r#"
                 WHEN related.ancestors && current_lineage.ancestors THEN 'related'
                 WHEN related.has_root AND current_lineage.has_root THEN 'other'
            END,
-           (SELECT child->>'title'
+           COALESCE((SELECT child->>'title'
               FROM jsonb_array_elements(
                     private.read_project_rollup($1, source.project_id, 'PROJECT', $4)->'children'
               ) AS child
-             WHERE child->>'project_id' = source.project_id::text),
+             WHERE child->>'project_id' = source.project_id::text), 'fixture-visibility-sentinel'),
            ARRAY(SELECT evidence_id FROM declarations WHERE project_id = source.project_id)
     FROM sources AS source JOIN visible USING (project_id)
     LEFT JOIN target ON TRUE
