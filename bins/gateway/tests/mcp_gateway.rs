@@ -4365,6 +4365,18 @@ fn recall_harness(handle: &mut Handle, tag: &str) -> RecallHarness {
     recall_harness_with(handle, tag, None)
 }
 
+fn seed_g8_checkpoint(handle: &mut Handle) {
+    handle
+        .admin
+        .execute(
+            "INSERT INTO projection.stream_checkpoints
+         (tenant_id, scope_kind, scope_id, domain, projection_kind, projection_version, serving)
+         VALUES ($1, 'workspace', $2, 'private_memory', 'PRIVATE_MEMORY', 'v1', true)",
+            &[&handle.tenant_id, &handle.workspace_id],
+        )
+        .expect("U6 serving checkpoint");
+}
+
 fn recall_harness_with(
     handle: &mut Handle,
     tag: &str,
@@ -4381,15 +4393,7 @@ fn recall_harness_with(
     );
     let u6 = probe.as_ref().is_some_and(|probe| probe.u6);
     if u6 {
-        handle
-            .admin
-            .execute(
-                "INSERT INTO projection.stream_checkpoints
-             (tenant_id, scope_kind, scope_id, domain, projection_kind, projection_version, serving)
-             VALUES ($1, 'workspace', $2, 'private_memory', 'PRIVATE_MEMORY', 'v1', true)",
-                &[&handle.tenant_id, &handle.workspace_id],
-            )
-            .expect("U6 serving checkpoint");
+        seed_g8_checkpoint(handle);
     } else {
         seed_semantic_checkpoint(handle);
     }
@@ -4416,9 +4420,7 @@ fn recall_harness_with(
         }
         None => runtime_handle.block_on(spawn_semantic_worker(gateway_uid)),
     };
-    let embedding_port: Arc<
-        dyn humaux_application::retrieval_embedding_port::RetrievalEmbeddingPort,
-    > = Arc::new(
+    let embedding_port = Arc::new(
         humaux_gateway::retrieval_embedding_client::GatewayRetrievalEmbeddingClient::new(
             Arc::new(
                 runtime_handle
@@ -4460,35 +4462,11 @@ fn recall_harness_with(
         None,
     )
     .expect("trusted semantic runtime");
-    let semantic = if probe.as_ref().is_some_and(|probe| !probe.allow_text) {
-        semantic.with_text_processing_policy(|_| false)
-    } else {
-        semantic
-    };
-    let app = if let Some(probe) = &probe {
-        let pool = Arc::new(runtime);
-        application_for_family(
-            handle,
-            guard(pool.clone()),
-            pool,
-            ContextBudget::new(2_048, 1_024).expect("trusted budget"),
-            &probe.enable_sparse.map_or_else(BTreeMap::new, |enabled| {
-                BTreeMap::from([(
-                    "retrieval.profile.sparse_leg_enabled".to_owned(),
-                    enabled.to_string(),
-                )])
-            }),
-            if u6 {
-                ProcessFamily::new("workspace", "private_memory", "PRIVATE_MEMORY", "v1")
-            } else {
-                ProcessFamily::new("workspace", "knowledge", "ingest", "v1")
-            }
-            .expect("trusted family"),
-        )
-    } else {
-        application(handle, runtime)
+    let app = match &probe {
+        Some(probe) => recall_probe_app(handle, runtime, probe),
+        None => application(handle, runtime),
     }
-    .with_semantic_recall(semantic);
+    .with_semantic_recall(recall_probe_policy(semantic, probe.as_deref()));
     RecallHarness {
         transport,
         registry,
@@ -4496,6 +4474,44 @@ fn recall_harness_with(
         bearer: credential.bearer,
         app: Some(app),
     }
+}
+
+fn recall_probe_policy(
+    semantic: SemanticRecallRuntime,
+    probe: Option<&RecallFailureProbe>,
+) -> SemanticRecallRuntime {
+    if probe.is_some_and(|probe| !probe.allow_text) {
+        semantic.with_text_processing_policy(|_| false)
+    } else {
+        semantic
+    }
+}
+
+fn recall_probe_app(
+    handle: &Handle,
+    runtime: RuntimeDbPool,
+    probe: &RecallFailureProbe,
+) -> GatewayMcpApplication {
+    let u6 = probe.u6;
+    let pool = Arc::new(runtime);
+    application_for_family(
+        handle,
+        guard(pool.clone()),
+        pool,
+        ContextBudget::new(2_048, 1_024).expect("trusted budget"),
+        &probe.enable_sparse.map_or_else(BTreeMap::new, |enabled| {
+            BTreeMap::from([(
+                "retrieval.profile.sparse_leg_enabled".to_owned(),
+                enabled.to_string(),
+            )])
+        }),
+        if u6 {
+            ProcessFamily::new("workspace", "private_memory", "PRIVATE_MEMORY", "v1")
+        } else {
+            ProcessFamily::new("workspace", "knowledge", "ingest", "v1")
+        }
+        .expect("trusted family"),
+    )
 }
 
 struct RecallFailureProbe {
@@ -5024,22 +5040,7 @@ fn g8_scenario(
         }
         let code = DegradeCode::DenseLaneUnavailable;
         let before = degrade_total_count(code);
-        let (status, wire) = handle.rt.block_on(async {
-            let (address, server) = start(harness.app.take().expect("one app per fixture")).await;
-            let request = rpc(1, "tools/call", call_params("recall", args));
-            let answer = try_raw_response_at(
-                address,
-                "/mcp",
-                &tool_call_headers("recall", &harness.bearer),
-                &request,
-            )
-            .await
-            .expect("loopback MCP response");
-            server.abort();
-            delete_semantic_collection(&harness.transport, &harness.registry, &harness.collection)
-                .await;
-            answer
-        });
+        let (status, wire) = handle.rt.block_on(g8_call_and_teardown(&mut harness, args));
         if matches!(expected, G8Expected::Error("DEPENDENCY_UNAVAILABLE", _)) {
             assert_eq!(
                 wire, G8_UNAVAILABLE_RESPONSE,
@@ -5071,6 +5072,22 @@ fn g8_scenario(
             "{name}: HTTP {status} sparse={requests} dense_degrade={degradation_count} {response}"
         );
     });
+}
+
+async fn g8_call_and_teardown(harness: &mut RecallHarness, args: Value) -> (u16, String) {
+    let (address, server) = start(harness.app.take().expect("one app per fixture")).await;
+    let request = rpc(1, "tools/call", call_params("recall", args));
+    let answer = try_raw_response_at(
+        address,
+        "/mcp",
+        &tool_call_headers("recall", &harness.bearer),
+        &request,
+    )
+    .await
+    .expect("loopback MCP response");
+    server.abort();
+    delete_semantic_collection(&harness.transport, &harness.registry, &harness.collection).await;
+    answer
 }
 
 fn assert_g8_result(

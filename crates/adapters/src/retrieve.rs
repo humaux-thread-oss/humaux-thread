@@ -1100,6 +1100,36 @@ async fn private_read_projection_selector_in_txn(
         })
 }
 
+async fn recheck_sparse_coverage(
+    txn: &mut Txn<'_>,
+    authorization: &AuthorizationScope,
+    key: &StreamKey,
+    embedding_version: &str,
+    coverage: &RecallSparseCoverage,
+) -> Result<(), RetrieveError> {
+    let binding = coverage
+        .downcast_ref::<SparseCoverageBinding>()
+        .ok_or(RetrieveError::ServingProjectionChanged)?;
+    let placement = binding
+        .placement
+        .downcast_ref::<TenantPlacementRow>()
+        .ok_or(RetrieveError::ServingProjectionChanged)?;
+    let current = serving_repo::sparse_coverage_identity_in_txn(
+        txn,
+        authorization,
+        key,
+        &placement.collection_name,
+        placement.shard_key.as_deref(),
+        embedding_version,
+    )
+    .await
+    .map_err(|_| RetrieveError::ServingProjectionChanged)?;
+    if current.as_ref() != Some(&binding.identity) {
+        return Err(RetrieveError::ServingProjectionChanged);
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)] // Transaction-owned twin of `materialize_private_read_serving_about`.
 async fn materialize_private_read_serving_in_txn(
     txn: &mut Txn<'_>,
@@ -1139,26 +1169,14 @@ async fn materialize_private_read_serving_in_txn(
         ),
     };
     if let Some(coverage) = sparse_coverage {
-        let binding = coverage
-            .downcast_ref::<SparseCoverageBinding>()
-            .ok_or(RetrieveError::ServingProjectionChanged)?;
-        let placement = binding
-            .placement
-            .downcast_ref::<TenantPlacementRow>()
-            .ok_or(RetrieveError::ServingProjectionChanged)?;
-        let current = serving_repo::sparse_coverage_identity_in_txn(
+        recheck_sparse_coverage(
             txn,
             authorization,
             &overlay_key,
-            &placement.collection_name,
-            placement.shard_key.as_deref(),
             embedding_version,
+            coverage,
         )
-        .await
-        .map_err(|_| RetrieveError::ServingProjectionChanged)?;
-        if current.as_ref() != Some(&binding.identity) {
-            return Err(RetrieveError::ServingProjectionChanged);
-        }
+        .await?;
     }
     let point_ids = semantic
         .iter()
