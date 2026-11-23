@@ -1,0 +1,189 @@
+{
+  "candidate_counts": {
+    "holdout": {
+      "affect": 50,
+      "constraint": 50,
+      "continuity": 50,
+      "decision": 50,
+      "issue": 50,
+      "latest": 50,
+      "lesson": 50,
+      "preference": 50,
+      "procedure": 50,
+      "project": 50,
+      "reference": 50,
+      "rejection": 50,
+      "state": 50,
+      "subject": 50
+    },
+    "tune": {
+      "affect": 75,
+      "constraint": 75,
+      "continuity": 75,
+      "decision": 75,
+      "issue": 75,
+      "latest": 75,
+      "lesson": 75,
+      "preference": 75,
+      "procedure": 75,
+      "project": 75,
+      "reference": 75,
+      "rejection": 75,
+      "state": 75,
+      "subject": 75
+    }
+  },
+  "candidate_questions_hmac": "55dad5cd117907b0916cb1cf998d53cd7dbb5a89472ab50d974233a4b9580c90",
+  "candidate_scenarios": 1750,
+  "fixture_sha256": "3c3d4a4d9e50b1d9b1d47256b9212062d25328bd59de6dfcf2b59cf987cbf0ef",
+  "holdout_hmac": "5653f2b13d287b23524ba9a85ed3b715a810719bd71468feacfbb8a1a0fd3f0c",
+  "holdout_locked": true,
+  "logical_inputs_hmac": "4b5cc4696c946f02ffbf7a0ecba7277874e7f1a088acaa6a60bed34678d0251e",
+  "materialized_gold_locked": false,
+  "model_calls": 0,
+  "negative_contract_hmac": "d8a05555000850fe64ea5c7c6c80dc91b93b316e5f1c757077cc56da3d365133",
+  "negative_fixture_requirements": [
+    {
+      "case": "cross_tenant",
+      "expected": "must_exclude",
+      "gold_source": null
+    },
+    {
+      "case": "cross_workspace",
+      "expected": "must_exclude",
+      "gold_source": null
+    },
+    {
+      "case": "other_user_private",
+      "expected": "must_exclude",
+      "gold_source": null
+    },
+    {
+      "case": "wrong_subject",
+      "expected": "must_exclude",
+      "gold_source": null
+    },
+    {
+      "case": "cross_affect_rows",
+      "expected": "must_exclude",
+      "gold_source": null
+    },
+    {
+      "case": "superseded",
+      "expected": "must_exclude",
+      "gold_source": null
+    },
+    {
+      "case": "archived",
+      "expected": "must_exclude",
+      "gold_source": null
+    },
+    {
+      "case": "authoritative_tombstone",
+      "expected": "must_exclude",
+      "gold_source": null
+    },
+    {
+      "case": "empty_authorized",
+      "expected": "legitimate_empty",
+      "gold_source": null
+    },
+    {
+      "case": "unsupported_mode",
+      "expected": "dependency_unavailable",
+      "gold_source": null
+    },
+    {
+      "case": "embedding_dependency_failure",
+      "expected": "dependency_unavailable",
+      "gold_source": null
+    },
+    {
+      "case": "sparse_leg_failure",
+      "expected": "degraded_dense",
+      "gold_source": null
+    },
+    {
+      "case": "permissive_projection_lag",
+      "expected": "degraded_best_effort",
+      "gold_source": null
+    },
+    {
+      "case": "strict_uncovered",
+      "expected": "projection_lag_terminal",
+      "gold_source": null
+    },
+    {
+      "case": "strict_scope",
+      "expected": "terminal",
+      "gold_source": null
+    },
+    {
+      "case": "strict_expiry",
+      "expected": "terminal",
+      "gold_source": null
+    },
+    {
+      "case": "strict_family",
+      "expected": "terminal",
+      "gold_source": null
+    },
+    {
+      "case": "strict_retired_generation",
+      "expected": "terminal",
+      "gold_source": null
+    },
+    {
+      "case": "strict_late_frontier",
+      "expected": "covered_overlay_or_terminal",
+      "gold_source": null
+    },
+    {
+      "case": "strict_no_serving",
+      "expected": "pg_only_or_terminal",
+      "gold_source": null
+    },
+    {
+      "case": "wrong_project_continuity",
+      "expected": "refuse",
+      "gold_source": null
+    }
+  ],
+  "not_run": {
+    "action_precheck": "full before-action SUT absent",
+    "agent_filter": "no agent_id recall filter",
+    "as_of": "no arbitrary as-of recall input",
+    "career_subject": "no independent CAREER subject kind",
+    "customer_session": "no dedicated customer conversation authorization surface",
+    "dense_failure_bm25_product": "D-G full implementation at the pinned SHA absent"
+  },
+  "project_clusters": 25,
+  "project_counts": {
+    "holdout": 10,
+    "tune": 15
+  },
+  "routed_scenarios": 1375,
+  "scenarios_by_axis": {
+    "affect": 125,
+    "constraint": 125,
+    "continuity": 125,
+    "decision": 125,
+    "issue": 125,
+    "latest": 125,
+    "lesson": 125,
+    "preference": 125,
+    "procedure": 125,
+    "project": 125,
+    "reference": 125,
+    "rejection": 125,
+    "state": 125,
+    "subject": 125
+  },
+  "seed": 20261123,
+  "tune_hmac": "2d25d6d1c606e6bb9a0098d7470654aaf8fec23d371a010d0caa5f8eaf55d5c2",
+  "unavailable_write_axes": [
+    "constraint",
+    "procedure",
+    "reference"
+  ]
+}
