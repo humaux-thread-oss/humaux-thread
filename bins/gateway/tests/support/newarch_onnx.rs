@@ -26,6 +26,7 @@ impl Drop for EncoderPipe {
 pub(super) struct LocalModel {
     descriptor: EmbeddingModelDescriptor,
     pipe: Mutex<EncoderPipe>,
+    doc_tokens: Mutex<Vec<u64>>,
 }
 
 impl LocalModel {
@@ -66,12 +67,25 @@ impl LocalModel {
                 dense_supported: true,
                 sparse_supported: false,
             },
+            doc_tokens: Mutex::new(Vec::new()),
             pipe: Mutex::new(EncoderPipe {
                 child,
                 input,
                 output,
             }),
         }
+    }
+
+    pub(super) fn card_stats(&self) -> (usize, u64, u64, u64) {
+        let mut lengths = self.doc_tokens.lock().expect("length samples");
+        lengths.sort_unstable();
+        let percentile = |p: usize| lengths[(lengths.len() - 1) * p / 100];
+        (
+            lengths.len(),
+            percentile(50),
+            percentile(95),
+            percentile(99),
+        )
     }
 
     fn embed(
@@ -106,6 +120,12 @@ impl LocalModel {
             let input_tokens = response["tokens"]
                 .as_u64()
                 .ok_or(ErrorCode::DependencyUnavailable)?;
+            if !query && texts.len() == 1 {
+                self.doc_tokens
+                    .lock()
+                    .map_err(|_| ErrorCode::Internal)?
+                    .push(input_tokens);
+            }
             Ok(EmbeddingBatch {
                 dimension,
                 vectors,

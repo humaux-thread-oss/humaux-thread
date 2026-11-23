@@ -4331,13 +4331,14 @@ struct RecallHarness {
 }
 
 fn recall_harness(handle: &mut Handle, tag: &str) -> RecallHarness {
-    recall_harness_with(handle, tag, 4, spawn_semantic_worker)
+    recall_harness_with(handle, tag, 4, 48, spawn_semantic_worker)
 }
 
 fn recall_harness_with<F: std::future::Future<Output = String>>(
     handle: &mut Handle,
     tag: &str,
     dimension: u32,
+    quota: i64,
     spawn: impl FnOnce(u32) -> F,
 ) -> RecallHarness {
     let prefix = format!("c30{}", &Uuid::now_v7().simple().to_string()[..12]);
@@ -4347,7 +4348,7 @@ fn recall_harness_with<F: std::future::Future<Output = String>>(
         &prefix,
         &wire,
         &compute_api_key_hash(SYNTHETIC_CREDENTIAL_PEPPER, &wire),
-        48,
+        quota,
     );
     seed_semantic_checkpoint(handle);
     let cell = CellId(Uuid::now_v7());
