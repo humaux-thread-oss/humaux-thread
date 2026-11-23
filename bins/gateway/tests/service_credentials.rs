@@ -360,6 +360,12 @@ impl Handle {
         scopes: &[String],
     ) {
         let mut seed = db_ok(self.admin.transaction());
+        let sibling_workspace = Uuid::now_v7();
+        db_ok(seed.execute(
+            "INSERT INTO control.workspaces (workspace_id, tenant_id, name) \
+             VALUES ($1, $2, 'same-tenant sibling')",
+            &[&sibling_workspace, &self.tenant],
+        ));
         db_ok(seed.execute(
             "INSERT INTO control.oauth_client_registrations (client_id, kind, redirect_uris) \
              VALUES ($1, 'STATIC', ARRAY['https://auth-grant.test/callback'])",
@@ -382,8 +388,14 @@ impl Handle {
         ));
         db_ok(seed.execute(
             "INSERT INTO control.workspace_memberships \
-             (tenant_id, workspace_id, user_id, role, state) VALUES ($1, $2, $3, 'MEMBER', 'ACTIVE')",
-            &[&self.tenant, &self.workspace, &self.user],
+             (tenant_id, workspace_id, user_id, role, state) VALUES \
+             ($1, $2, $3, 'MEMBER', 'ACTIVE'), ($1, $4, $3, 'MEMBER', 'ACTIVE')",
+            &[
+                &self.tenant,
+                &self.workspace,
+                &self.user,
+                &sibling_workspace,
+            ],
         ));
         db_ok(seed.commit());
     }
@@ -443,6 +455,7 @@ fn oauth_access_uses_committed_grant_and_workspace_facts() {
                 .copied()
                 .collect::<Vec<_>>(),
             [WorkspaceId(f.workspace)],
+            "the grant narrows two active same-tenant memberships to its bound workspace",
         );
 
         db_ok(f.admin.execute(
