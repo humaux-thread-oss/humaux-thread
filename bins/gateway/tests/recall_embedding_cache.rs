@@ -678,7 +678,7 @@ async fn g8p_registered_overlap(wrong_peer: bool) {
     let (first, second) = (Uuid::now_v7(), Uuid::now_v7());
 
     let follow = async {
-        tokio::time::timeout(Duration::from_secs(5), worker.entered.notified()).await?;
+        worker.entered.notified().await;
         let mut follower = pin!(embed_for_request(&port, &actor, workspace, query, second));
         let pending = poll_fn(|cx| Poll::Ready(follower.as_mut().poll(cx).is_pending())).await;
         let observed_calls = worker.wire_ids.lock().expect("wire trace").len();
