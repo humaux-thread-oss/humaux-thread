@@ -137,17 +137,21 @@ impl<C, P: ?Sized> RpcState<C, P> {
 /// §决定2: rejects before the handler's `Json<QueryEmbeddingRpcRequest>` extractor ever parses
 /// the body. Runs as an outer `middleware::from_fn_with_state` layer, so `next.run` is the
 /// first point the body is touched at all on the accepted path.
-async fn require_gateway_uid(
-    State(expected_gateway_uid): State<u32>,
+async fn require_gateway_uid<C, P>(
+    State(state): State<Arc<RpcState<C, P>>>,
     ConnectInfo(peer): ConnectInfo<PeerIdentity>,
     request: axum::extract::Request,
     next: middleware::Next,
-) -> Response {
+) -> Response
+where
+    C: Send + Sync + 'static,
+    P: Send + Sync + ?Sized + 'static,
+{
     // ADR-0066 D-K: a refusal is logged; an accepted same-uid peer (dev opt-in only) logs a WARN.
     if !humaux_infra_cell::uds::admit_peer(
         "humaux-retrieval-worker",
         peer.ok.then_some(peer.uid),
-        expected_gateway_uid,
+        state.expected_gateway_uid,
     ) {
         return StatusCode::FORBIDDEN.into_response();
     }
@@ -191,8 +195,8 @@ where
         .merge(rerank_router(lane))
         .layer(Extension(readiness))
         .layer(middleware::from_fn_with_state(
-            state.expected_gateway_uid,
-            require_gateway_uid,
+            state.clone(),
+            require_gateway_uid::<C, P>,
         ))
         .with_state(state)
 }
