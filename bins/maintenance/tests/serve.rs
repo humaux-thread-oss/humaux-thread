@@ -888,8 +888,8 @@ fn sweep_once_routes_confirmation_and_budget_to_separate_tenant_doors() {
     let mut args = vec!["sweep", "once"];
     args.extend(ADMIN);
     for (end, remaining_tokens, expired_budgets, token_count, budget_count) in [
-        (tenants[0], [0, 51], [1, 0], 2, 1),
-        (tenants[1], [0, 1], [1, 2], 50, 2),
+        (tenants[0], [0, 51], [[1, 0], [0, 0]], 2, 1),
+        (tenants[1], [0, 1], [[1, 0], [1, 1]], 50, 2),
     ] {
         let page: i64 = db
             .client()
@@ -921,22 +921,26 @@ fn sweep_once_routes_confirmation_and_budget_to_separate_tenant_doors() {
                 .client()
                 .query_one(
                     "SELECT (SELECT count(*) FROM control.confirm_tokens WHERE tenant_id = $1::text::uuid),
-                            (SELECT count(*) FROM ops.retrieval_provider_budget_reservations
-                             WHERE tenant_id = $1::text::uuid AND status = 'EXPIRED')",
+                            count(*) FILTER (WHERE purpose = 'embedding'),
+                            count(*) FILTER (WHERE purpose = 'rerank')
+                     FROM ops.retrieval_provider_budget_reservations
+                     WHERE tenant_id = $1::text::uuid AND status = 'EXPIRED'",
                     &[&tenant],
                 )
                 .expect("read committed sweep state by tenant");
-            (row.get::<_, i64>(0), row.get::<_, i64>(1))
+            (row.get::<_, i64>(0), [row.get::<_, i64>(1), row.get::<_, i64>(2)])
         });
+        for (index, purpose) in ["embedding", "rerank"].into_iter().enumerate() {
+            assert_eq!(
+                committed.map(|(_, budgets)| budgets[index]),
+                expired_budgets.map(|budgets| budgets[index]),
+                "provider budget {purpose} tenant scope through {end}"
+            );
+        }
         assert_eq!(
             committed.map(|(tokens, _)| tokens),
             remaining_tokens,
             "confirmation tenant scope and batch limit through {end}"
-        );
-        assert_eq!(
-            committed.map(|(_, budgets)| budgets),
-            expired_budgets,
-            "provider budget tenant scope through {end}"
         );
         let receipt: Value = serde_json::from_str(stdout.trim()).expect("sweep receipt");
         let affected = |name: &str| {
@@ -948,12 +952,12 @@ fn sweep_once_routes_confirmation_and_budget_to_separate_tenant_doors() {
                 .expect("task receipt")["affected"]
                 .as_u64()
         };
-        assert_eq!(affected("confirm_tokens"), Some(token_count), "{receipt}");
         assert_eq!(
             affected("provider_budgets"),
             Some(budget_count),
-            "{receipt}"
+            "provider budget affected count: {receipt}"
         );
+        assert_eq!(affected("confirm_tokens"), Some(token_count), "{receipt}");
     }
 }
 

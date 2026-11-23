@@ -1,11 +1,11 @@
 //! `adapters::provider_budget` — Persistent §19.2 provider-budget admission backed by the four narrow SQL functions
 //!   from migration 0117.
-//! Depends-on: crates=[humaux-domain, sqlx]; services=[PostgreSQL(any) x=[ops.finalize_retrieval_provider_budget,
+//! Depends-on: crates=[humaux-application, humaux-domain, sqlx]; services=[PostgreSQL(any) x=[ops.finalize_retrieval_provider_budget,
 //!   ops.mark_retrieval_provider_budget_dispatched, ops.reap_expired_retrieval_provider_budget,
 //!   ops.reserve_retrieval_provider_budget, ops.settle_retrieval_provider_budget], PostgreSQL(role_maintenance),
-//!   PostgreSQL(role_retrieval_worker)]; env=[]; modules=[adapters::model_call_ledger, adapters::postgres,
+//!   PostgreSQL(role_retrieval_worker)]; env=[]; modules=[adapters::model_call_ledger, adapters::postgres, application::provider_budget,
 //!   domain::egress, domain::error, domain::ids]
-//! Called-by: [maintenance::serve, retrieval-provider::adapters, tests]
+//! Called-by: [maintenance::bootstrap, retrieval-provider::adapters, tests]
 //! Invariants: [budget reservations are made only through the ops.*_retrieval_provider_budget functions after a
 //!   matching ModelCallLedger reservation; exhaustion is CostBudgetExceeded; no second provider-attempt identity is
 //!   created]
@@ -16,6 +16,7 @@
 
 use std::time::Duration;
 
+use humaux_application::provider_budget::ProviderBudgetSweepPort;
 use humaux_domain::{egress::PrivateDataPurpose, error::ErrorCode, ids::TenantId};
 use sqlx::{
     Row,
@@ -281,6 +282,14 @@ pub async fn reap_expired_provider_budgets(
             .map_err(map_db_error)?;
     txn.commit().await.map_err(map_db_error)?;
     Ok(reaped)
+}
+
+pub struct PgProviderBudgetSweep<'a>(pub &'a MaintenanceDbPool);
+
+impl ProviderBudgetSweepPort for PgProviderBudgetSweep<'_> {
+    async fn reap_expired(&self, tenant: TenantId, limit: i32) -> Result<i32, ErrorCode> {
+        reap_expired_provider_budgets(self.0, tenant, limit).await
+    }
 }
 
 #[cfg(test)]
