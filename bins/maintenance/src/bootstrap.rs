@@ -467,59 +467,77 @@ impl DrillProjectionPort for Projection<'_> {
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn drill_collection_probe_preserves_freshness_and_errors() {
+    async fn assert_drill_collection_probe(
+        status: &'static str,
+        body: &'static str,
+        expected: std::result::Result<(), &str>,
+    ) {
         use humaux_application::knowledge_backup::drill_projection::check_fresh_qdrant;
         use std::io::{BufRead as _, BufReader, Write as _};
         use std::net::TcpListener;
 
-        for (status, body, expected) in [
-            (
-                "200 OK",
-                r#"{"result":{"collections":[{"name":"already_present"}]}}"#,
-                Err("drill_qdrant_not_fresh"),
-            ),
-            ("200 OK", r#"{"result":{"collections":[]}}"#, Ok(())),
-            ("200 OK", r#"{"result":{"collections":null}}"#, Ok(())),
-            (
-                "503 Service Unavailable",
-                "{}",
-                Err("infra:drill qdrant: qdrant: GET /collections: status 503"),
-            ),
-        ] {
-            // dep: HTTP(loopback) — ADR-0064 D-N(g) response controls
-            let listener = TcpListener::bind("127.0.0.1:0").expect("bind probe fixture");
-            let port = listener.local_addr().expect("fixture address").port();
-            let serve = std::thread::spawn(move || {
-                let (mut stream, _) = listener.accept().expect("probe connects");
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(5)))
-                    .expect("fixture read timeout");
-                let mut lines = BufReader::new(&mut stream).lines();
-                let request = lines.next().expect("request line").expect("read request");
-                assert_eq!(request, "GET /collections HTTP/1.1");
-                assert!(lines.any(|line| line.expect("read request header").is_empty()));
-                write!(
-                    stream,
-                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                )
-                .expect("write probe response");
-            });
-            let worker = WorkerLabel {
-                label: "fixture".to_owned(),
-                fingerprint: [0; 32],
-                dimension: 3,
-            };
-            let target = drill_target(worker, port).expect("loopback drill target");
-            let actual = check_fresh_qdrant(&target).await;
-            assert_eq!(
-                actual.as_ref().map(|_| ()).map_err(String::as_str),
-                expected,
-                "{status} {body}"
-            );
-            serve.join().expect("serve probe fixture");
-        }
+        // dep: HTTP(loopback) — ADR-0064 D-N(g) response controls
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind probe fixture");
+        let port = listener.local_addr().expect("fixture address").port();
+        let serve = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("probe connects");
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .expect("fixture read timeout");
+            let mut lines = BufReader::new(&mut stream).lines();
+            let request = lines.next().expect("request line").expect("read request");
+            assert_eq!(request, "GET /collections HTTP/1.1");
+            assert!(lines.any(|line| line.expect("read request header").is_empty()));
+            write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .expect("write probe response");
+        });
+        let worker = WorkerLabel {
+            label: "fixture".to_owned(),
+            fingerprint: [0; 32],
+            dimension: 3,
+        };
+        let target = drill_target(worker, port).expect("loopback drill target");
+        let actual = check_fresh_qdrant(&target).await;
+        assert_eq!(
+            actual.as_ref().map(|_| ()).map_err(String::as_str),
+            expected,
+            "{status} {body}"
+        );
+        serve.join().expect("serve probe fixture");
+    }
+
+    #[tokio::test]
+    async fn drill_collection_probe_refuses_nonempty_collection_list() {
+        assert_drill_collection_probe(
+            "200 OK",
+            r#"{"result":{"collections":[{"name":"already_present"}]}}"#,
+            Err("drill_qdrant_not_fresh"),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn drill_collection_probe_accepts_empty_collection_list() {
+        assert_drill_collection_probe("200 OK", r#"{"result":{"collections":[]}}"#, Ok(())).await;
+    }
+
+    #[tokio::test]
+    async fn drill_collection_probe_accepts_null_collection_list() {
+        assert_drill_collection_probe("200 OK", r#"{"result":{"collections":null}}"#, Ok(())).await;
+    }
+
+    #[tokio::test]
+    async fn drill_collection_probe_preserves_503_error() {
+        assert_drill_collection_probe(
+            "503 Service Unavailable",
+            "{}",
+            Err("infra:drill qdrant: qdrant: GET /collections: status 503"),
+        )
+        .await;
     }
 
     #[test]

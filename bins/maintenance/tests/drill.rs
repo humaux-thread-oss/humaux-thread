@@ -1274,6 +1274,11 @@ fn drill_end_to_end_on_scratch_containers() {
         .unwrap_or_else(|_| dir.0.join("drill.json"));
     let id = Uuid::now_v7();
     let (out, ev, text) = live.drill(id, &env, &evidence);
+    assert_eq!(
+        ev["isolation_violations"], 0,
+        "isolation_violations: {text}"
+    );
+    assert_eq!(ev["isolation_pairs"], 2, "isolation_pairs: {text}");
     assert_eq!(code(&out), 0, "{}\n{text}", both(&out));
     assert_eq!(ev["source"]["server_version_num"], 190000, "{text}");
     for (k, v) in [
@@ -1284,8 +1289,6 @@ fn drill_end_to_end_on_scratch_containers() {
         ("repo_intact", Value::Bool(true)),
         ("migrations_drift", Value::from(0)),
         ("rls_unforced", Value::from(0)),
-        ("isolation_violations", Value::from(0)),
-        ("isolation_pairs", Value::from(2)),
         ("payload_digest_mismatches", Value::from(0)),
         ("provider_calls", Value::from(0)),
         ("drill_archiver_attempts", Value::from(0)),

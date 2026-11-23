@@ -1641,9 +1641,6 @@ pub fn drill_projection_deps(parts: ClosedDeps) -> (SharedProjectionDeps, Arc<No
 
 impl QdrantFace {
     /// ADR-0064 D-N(g) probes freshness before the closed projection touches Qdrant.
-    ///
-    /// # Errors
-    /// Propagates permit and transport failures, and refuses non-200 responses.
     pub async fn drill_collection_names(&self) -> Result<Vec<String>> {
         let (transport, permit) = self.wire()?;
         // dep: Qdrant(*) — GET /collections on the drill's own Qdrant
