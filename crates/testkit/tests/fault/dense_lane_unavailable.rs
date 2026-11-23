@@ -17,7 +17,7 @@ use humaux_retrieval::envelope::{
     ProvenanceValue, build_projection_block, sparse_only_outcome_block,
 };
 use humaux_retrieval::request::{
-    RetrievalIntent, build_request, resolve_registered_retrieval_profile,
+    RetrievalIntent, RetrievalRequest, build_request, resolve_registered_retrieval_profile,
 };
 use humaux_telemetry::{
     degrade::{DegradeCode, degrade_total_count},
@@ -83,39 +83,9 @@ fn dense_lane_unavailable_counts_only_an_accepted_sparse_answer() {
 
     let code = DegradeCode::DenseLaneUnavailable;
     assert_eq!(code.as_str(), "DenseLaneUnavailable", "metric label");
-    let before = degrade_total_count(code);
-    let unestablished = ProvenanceBlock {
-        projection_version: ProvenanceValue::CannotEstablish {},
-        ..provenance.clone()
-    };
-    let without_serving = sparse_only_outcome_block::<()>(
-        &request,
-        CompletenessInputs {
-            provenance: &unestablished,
-            ..inputs()
-        },
-        |_, _, _, _| panic!("unestablished projection must not reach acceptance"),
-    );
-    assert!(
-        matches!(without_serving, Err(ErrorCode::Internal)),
-        "unestablished projection must be rejected"
-    );
-    assert_eq!(
-        degrade_total_count(code),
-        before,
-        "unestablished projection must not increment the counter"
-    );
-    let rejected =
-        sparse_only_outcome_block::<()>(&request, inputs(), |_, _, _, _| Err(ErrorCode::Internal));
-    assert!(matches!(rejected, Err(ErrorCode::Internal)));
-    assert_eq!(degrade_total_count(code), before, "rejected response");
-    drop(sparse_only_outcome_block(&request, inputs(), |_, _, _, _| Ok(())).unwrap());
-    assert_eq!(
-        degrade_total_count(code),
-        before,
-        "dropped pending response"
-    );
+    assert_unaccepted_responses_do_not_count(&request, inputs);
 
+    let before = degrade_total_count(code);
     let pending =
         sparse_only_outcome_block(&request, inputs(), |outcome, lanes, provenance, wire| {
             assert_eq!(lanes["dense"], LaneStatus::Failed, "dense lane");
@@ -152,4 +122,44 @@ fn dense_lane_unavailable_counts_only_an_accepted_sparse_answer() {
     render_degrade(&mut metrics);
     let expected = format!("degrade_total{{code=\"DenseLaneUnavailable\"}} {after}");
     assert!(metrics.lines().any(|line| line == expected), "{metrics}");
+}
+
+fn assert_unaccepted_responses_do_not_count<'a>(
+    request: &RetrievalRequest,
+    inputs: impl Fn() -> CompletenessInputs<'a>,
+) {
+    let code = DegradeCode::DenseLaneUnavailable;
+    let before = degrade_total_count(code);
+    let unestablished = ProvenanceBlock {
+        projection_version: ProvenanceValue::CannotEstablish {},
+        ..inputs().provenance.clone()
+    };
+    let without_serving = sparse_only_outcome_block::<()>(
+        request,
+        CompletenessInputs {
+            provenance: &unestablished,
+            ..inputs()
+        },
+        |_, _, _, _| panic!("unestablished projection must not reach acceptance"),
+    );
+    assert!(
+        matches!(without_serving, Err(ErrorCode::Internal)),
+        "unestablished projection must be rejected"
+    );
+    assert_eq!(
+        degrade_total_count(code),
+        before,
+        "unestablished projection must not increment the counter"
+    );
+
+    let rejected =
+        sparse_only_outcome_block::<()>(request, inputs(), |_, _, _, _| Err(ErrorCode::Internal));
+    assert!(matches!(rejected, Err(ErrorCode::Internal)));
+    assert_eq!(degrade_total_count(code), before, "rejected response");
+    drop(sparse_only_outcome_block(request, inputs(), |_, _, _, _| Ok(())).unwrap());
+    assert_eq!(
+        degrade_total_count(code),
+        before,
+        "dropped pending response"
+    );
 }
