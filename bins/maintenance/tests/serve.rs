@@ -711,6 +711,94 @@ fn seed_purgeable(db: &mut Db, tenant: &str) {
     ));
 }
 
+#[test]
+fn sweep_once_attributes_ticket_counts_and_respects_the_tenant_page() {
+    let Some(mut db) = db("sweep_once_attributes_ticket_counts_and_respects_the_tenant_page")
+    else {
+        return;
+    };
+    let mut tenants = [
+        seed_orphan(&mut db, "c35-ticket-tenant-a"),
+        seed_orphan(&mut db, "c35-ticket-tenant-b"),
+    ];
+    tenants.sort();
+    let [selected, excluded] = tenants;
+    // dep: PostgreSQL(owner) — two expired rows per tenant distinguish the two task receipts.
+    db.client()
+        .execute(
+            "INSERT INTO private.ingest_tickets (tenant_id, scope_kind, scope_id, batch_id, client_batch_id, ordinal, expires_at)
+             SELECT tenant_id, 'workspace', gen_random_uuid(), gen_random_uuid(), 'sweep', ordinal, now() - interval '1 hour'
+             FROM control.tenants CROSS JOIN (VALUES (1), (2)) v(ordinal)
+             WHERE tenant_id IN ($1::text::uuid, $2::text::uuid)",
+            &[&selected, &excluded],
+        )
+        .expect("seed due ingest tickets");
+    let page: i64 = db
+        .client()
+        .query_one(
+            "SELECT count(*) FROM control.tenants WHERE tenant_id <= $1::text::uuid",
+            &[&selected],
+        )
+        .expect("size the first page to end at the selected tenant")
+        .get(0);
+    let env = once_keys(&db.maintenance_dsn);
+    let mut env: Vec<(&str, String)> = env.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+    env.iter_mut()
+        .find(|(k, _)| *k == "HUMAUX_MAINTENANCE_SERVE_TENANTS_PER_RUN")
+        .expect("tenant page configuration")
+        .1 = page.to_string();
+    let mut args = vec!["sweep", "once"];
+    args.extend(ADMIN);
+    let out = run(&args, &env);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{stdout} {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        [
+            ticket_state(&mut db, &selected),
+            ticket_state(&mut db, &excluded)
+        ],
+        ["LOST", "ISSUED"],
+        "LOST must only touch the tenant on the selected page"
+    );
+    // dep: PostgreSQL(owner) — checked by tenant, including the tenant beyond the cursor.
+    let expired: Vec<i64> = db
+        .client()
+        .query(
+            "SELECT count(*) FILTER (WHERE state = 'EXPIRED') FROM private.ingest_tickets
+             GROUP BY tenant_id ORDER BY tenant_id",
+            &[],
+        )
+        .expect("expiry counts by tenant")
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    assert_eq!(
+        expired,
+        [2, 0],
+        "expiry must only touch the tenant on the selected page"
+    );
+    let receipt: Value = serde_json::from_str(stdout.trim()).expect("sweep receipt");
+    let affected = |name: &str| {
+        receipt["tasks"]
+            .as_array()
+            .expect("tasks")
+            .iter()
+            .find(|task| task["task"] == name)
+            .unwrap_or_else(|| panic!("missing {name}: {receipt}"))["affected"]
+            .as_u64()
+    };
+    assert_eq!(
+        [affected("lost"), affected("ingest_tickets")],
+        [Some(1), Some(2)],
+        "each named task must report its own changed rows"
+    );
+}
+
 /// T-Q1 (ADR-0062 D-Q): `sweep once` without the §77 fields exits 2 naming the first; with them it runs every task
 /// for one page on its throwaway database, cadence keys absent, and prints one receipt with the per-task counts.
 /// Fault: drop the §77 check ⇒ the fieldless run sweeps and exits 0 ⇒ red.

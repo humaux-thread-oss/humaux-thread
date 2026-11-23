@@ -15328,6 +15328,7 @@ modules naming it:
 - `adapters::retrieve`
 - `adapters::role_hygiene`
 - `adapters::serving_repo`
+- `adapters::stream_repo`
 - `adapters::subject_repo`
 - `adapters::tests::byok_egress_rebinding`
 - `adapters::tests::contribution_execution_repo_0131`

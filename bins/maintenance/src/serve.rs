@@ -31,7 +31,7 @@
 //!   HUMAUX_MAINTENANCE_SERVE_SNAPSHOTS_LIMIT,
 //!   HUMAUX_MAINTENANCE_SERVE_TENANTS_PER_RUN, HUMAUX_PRIVATE_WORKER_DISTILL_BUDGET_WINDOW_SECS];
 //!   modules=[adapters::confirm_token_repo, adapters::maintenance_repo, adapters::postgres,
-//!   adapters::provider_budget, adapters::quota_repo, adapters::stream_repo, application::scheduler, domain::error, domain::ids, telemetry::dr,
+//!   adapters::provider_budget, adapters::quota_repo, application::projection_maintenance, application::scheduler, domain::error, domain::ids, telemetry::dr,
 //!   telemetry::metrics, maintenance::bootstrap, maintenance::main, maintenance::resident]
 //! Called-by: [maintenance::main]
 //! Invariants: [HUMAUX_MIGRATOR_PG_DSN in the environment refuses boot before anything else (ADR-0063 D-H); every
@@ -65,7 +65,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use humaux_adapters::maintenance_repo::{self, count_task_call};
 use humaux_adapters::postgres::MaintenanceDbPool;
-use humaux_adapters::{confirm_token_repo, provider_budget, quota_repo, stream_repo};
+use humaux_adapters::{confirm_token_repo, provider_budget, quota_repo};
+use humaux_application::projection_maintenance::TicketSweepPort;
 use humaux_application::scheduler::{
     self, DrEvidence, JobRetention, MaintenanceServePort, MaintenanceTask as Task, MeasuredBudget,
     PartitionTable, RedriveAudit, TaskOutcome,
@@ -325,11 +326,16 @@ struct Shared {
     cycles: Mutex<(u64, bool, Value)>,
 }
 
+struct SweepPorts<'a, S, T> {
+    serve: &'a S,
+    tickets: &'a T,
+}
+
 /// One door call for one tenant: exactly one transaction with one statement (the callee's).
 async fn call(
     task: Task,
     pool: &MaintenanceDbPool,
-    serve: &impl MaintenanceServePort,
+    ports: &SweepPorts<'_, impl MaintenanceServePort, impl TicketSweepPort>,
     tenant: Uuid,
     limit: i32,
     cfg: &Config,
@@ -346,15 +352,18 @@ async fn call(
     {
         return Ok(0);
     }
+    let SweepPorts { serve, tickets } = *ports;
     match task {
-        // dep: PostgreSQL(role_maintenance) — projection.stream_log ISSUED -> LOST (adapters::stream_repo::sweep_lost)
-        Task::Lost => stream_repo::sweep_lost(pool, tenant, cfg.lost_after, i64::from(limit))
-            .await
-            .map_err(dependency_error),
-        // dep: PostgreSQL(role_maintenance) — §15.6 owner door retains every ingest ticket in expected
-        Task::IngestTickets => stream_repo::expire_ingest_tickets(pool, tenant, i64::from(limit))
-            .await
-            .map_err(dependency_error),
+        Task::Lost => {
+            tickets
+                .sweep_lost(tenant, cfg.lost_after, i64::from(limit))
+                .await
+        }
+        Task::IngestTickets => {
+            tickets
+                .expire_ingest_tickets(tenant, i64::from(limit))
+                .await
+        }
         // dep: PostgreSQL(role_maintenance) — control.reap_quota_reservations (0113 owner definer)
         Task::QuotaReservations => quota_repo::reap_expired(pool, TenantId(tenant), limit)
             .await
@@ -628,7 +637,7 @@ async fn run_page(
 /// ADR-0062 D-B: due tasks run from `first`; unvisited tenants remain under the cursor.
 async fn cycle(
     pool: &MaintenanceDbPool,
-    serve: &impl MaintenanceServePort,
+    ports: &SweepPorts<'_, impl MaintenanceServePort, impl TicketSweepPort>,
     cfg: &Config,
     cursors: &mut [Cursor; Task::ALL.len()],
     first: usize,
@@ -650,7 +659,7 @@ async fn cycle(
         stage_started(task.label(), resident::stage_now());
         run.ran = true;
         cursor.last_run = Some(Instant::now());
-        if cluster(task, serve, cfg, &mut run).await {
+        if cluster(task, ports.serve, cfg, &mut run).await {
             run.finish(task, resident::stage_now(), true);
             runs.push((task, run));
             continue;
@@ -659,7 +668,7 @@ async fn cycle(
         // with work" definer per task if rotation latency matters (ADR-0062 L1).
         let page = tokio::time::timeout(
             cfg.cycle,
-            scheduler::tenant_page(serve, cursor.after, cfg.tenants_per_run),
+            scheduler::tenant_page(ports.serve, cursor.after, cfg.tenants_per_run),
         )
         .await;
         let page = match page {
@@ -689,7 +698,7 @@ async fn cycle(
             &mut run,
             async |tenant| match tokio::time::timeout(
                 cfg.cycle,
-                call(task, pool, serve, tenant, limit, cfg, audit),
+                call(task, pool, ports, tenant, limit, cfg, audit),
             )
             .await
             {
@@ -861,6 +870,11 @@ pub(crate) async fn serve() -> Result<Output> {
     // dep: PostgreSQL(role_maintenance) — the daemon's pool; every statement bounded by CYCLE_SECONDS
     let pool = connect_pool(&dsn, cfg.cycle).await?;
     let serve = crate::bootstrap::maintenance_serve(&pool);
+    let tickets = crate::bootstrap::ticket_sweep(&pool);
+    let ports = SweepPorts {
+        serve: &serve,
+        tickets: &tickets,
+    };
     let shared = Arc::new(Shared {
         last: Last::pending(),
         cycles: Mutex::new((0, false, Value::Null)),
@@ -900,7 +914,7 @@ pub(crate) async fn serve() -> Result<Output> {
             .unwrap_or_else(PoisonError::into_inner)
             .1 = true;
         let first = usize::try_from(cycles % Task::ALL.len() as u64).unwrap_or(0);
-        let runs = cycle(&pool, &serve, &cfg, &mut cursors, first, &latch, &audit).await;
+        let runs = cycle(&pool, &ports, &cfg, &mut cursors, first, &latch, &audit).await;
         cycles += 1;
         let failure = runs
             .iter()
@@ -953,6 +967,11 @@ pub(crate) async fn sweep_once(args: &Args) -> Result<Output> {
     // dep: PostgreSQL(role_maintenance) — the one-shot pool; every statement bounded by CYCLE_SECONDS
     let pool = connect_pool(&dsn, cfg.cycle).await?;
     let serve = crate::bootstrap::maintenance_serve(&pool);
+    let tickets = crate::bootstrap::ticket_sweep(&pool);
+    let ports = SweepPorts {
+        serve: &serve,
+        tickets: &tickets,
+    };
     let mut cursors = [Cursor::default(); Task::ALL.len()];
     let audit = RedriveAudit {
         actor: &admin.actor,
@@ -961,7 +980,7 @@ pub(crate) async fn sweep_once(args: &Args) -> Result<Output> {
         trace_id: &admin.trace_id,
         step_up_auth_context: &admin.step_up,
     };
-    let runs = cycle(&pool, &serve, &cfg, &mut cursors, 0, &latch, &audit).await;
+    let runs = cycle(&pool, &ports, &cfg, &mut cursors, 0, &latch, &audit).await;
     let failed = runs.iter().any(|(_, run)| run.failed > 0);
     let mut output = Output::ok(json!({
         "command": "sweep once",
