@@ -71,9 +71,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use uuid::Uuid;
 
-#[path = "support/nvidia_live.rs"]
-mod nvidia_live;
-
 #[path = "support/dispatch_fence.rs"]
 mod dispatch_fence;
 #[allow(dead_code)]
@@ -85,6 +82,7 @@ mod double_spend;
 mod live_minimax;
 #[path = "support/live_provider.rs"]
 mod live_provider;
+use live_provider::nvidia as nvidia_live;
 #[path = "../../../crates/adapters/tests/support/throwaway_db.rs"]
 mod throwaway_db;
 

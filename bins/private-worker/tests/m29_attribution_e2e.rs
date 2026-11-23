@@ -96,15 +96,13 @@ mod distill_lane;
 #[allow(dead_code)]
 #[path = "../../../crates/adapters/tests/support/governance_ops.rs"]
 mod governance_ops;
-#[path = "support/nvidia_live.rs"]
-mod nvidia_live;
-
 #[allow(dead_code)]
 #[path = "support/live_minimax.rs"]
 mod live_minimax;
 #[allow(dead_code)]
 #[path = "support/live_provider.rs"]
 mod live_provider;
+use live_provider::nvidia as nvidia_live;
 #[allow(dead_code)]
 #[path = "../../../crates/adapters/tests/support/operation_receipt_fixture.rs"]
 mod operation_receipt_fixture;

@@ -3320,6 +3320,18 @@ processes:
 modules:
 - `private-worker::tests::support::live_provider`
 
+### `HUMAUX_LIVE_PROVIDER`
+- witness: literal
+- registry: raw
+
+kind:
+- runtime
+
+processes:
+
+modules:
+- `private-worker::tests::support::live_provider`
+
 ### `HUMAUX_MAINTENANCE_BACKUP_COMPOSE_FILE`
 - witness: literal
 - registry: raw
@@ -6777,6 +6789,66 @@ processes:
 
 modules:
 - `adapters::tests::byok_egress_rebinding`
+
+### `NVIDIA_API_KEY`
+- witness: literal
+- registry: raw
+
+kind:
+- runtime
+
+processes:
+
+modules:
+- `private-worker::tests::support::live_provider`
+
+### `NVIDIA_AUDIT`
+- witness: literal
+- registry: raw
+
+kind:
+- runtime
+
+processes:
+
+modules:
+- `private-worker::tests::support::live_provider`
+
+### `NVIDIA_CALL_LIMIT`
+- witness: literal
+- registry: raw
+
+kind:
+- runtime
+
+processes:
+
+modules:
+- `private-worker::tests::support::live_provider`
+
+### `NVIDIA_CHAT_URL`
+- witness: literal
+- registry: raw
+
+kind:
+- runtime
+
+processes:
+
+modules:
+- `private-worker::tests::support::live_provider`
+
+### `NVIDIA_MODEL`
+- witness: literal
+- registry: raw
+
+kind:
+- runtime
+
+processes:
+
+modules:
+- `private-worker::tests::support::live_provider`
 
 ### `OUT_DIR`
 - witness: literal

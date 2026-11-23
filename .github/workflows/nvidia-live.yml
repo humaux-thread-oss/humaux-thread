@@ -114,16 +114,12 @@ jobs:
             sent="$(awk '$0 == "TRIAL_SENT" {n++} END {print n+0}' "$audit")"
             remaining=$((remaining - sent))
             sed '/^TRIAL_SENT$/d' "$audit"
-            if grep -Eq '^TRIAL_(HTTP status=(402|429) |TRANSPORT |BLOCKED )' "$audit" || (( rc == 124 )); then
+            if grep -Eq '^TRIAL_(PROVIDER_ERROR|BLOCKED) ' "$audit" || (( rc == 124 )); then
               stopped=1
               status=FAIL
             fi
             if (( rc != 0 || sent == 0 || remaining < 0 )); then
               status=FAIL
-            fi
-            if awk '/^TRIAL_HTTP / && $2 != "status=200" {bad=1} END {exit !bad}' "$audit"; then
-              status=FAIL
-              stopped=1
             fi
             if [[ "$status" == FAIL ]]; then
               failed=1

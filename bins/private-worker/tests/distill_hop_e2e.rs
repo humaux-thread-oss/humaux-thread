@@ -99,15 +99,13 @@ use uuid::Uuid;
 mod dispatch_fence;
 #[path = "support/distill_lane.rs"]
 mod distill_lane;
-#[path = "support/nvidia_live.rs"]
-mod nvidia_live;
-
 #[path = "support/live_minimax.rs"]
 mod live_minimax;
 // The first provider's `LiveProfile` lives here; this file dials it through `live_minimax` only.
 #[allow(dead_code)]
 #[path = "support/live_provider.rs"]
 mod live_provider;
+use live_provider::nvidia as nvidia_live;
 
 use distill_lane::{
     FAKE_RETRY_WAIT, FakeProvider, contribution_config, dispatch_config, dsn_as_role, routes,
@@ -837,7 +835,6 @@ fn ticket_state(f: &mut Fixture, stream_seq: i64) -> (String, Option<String>) {
 // ----------------------------------------------------------------------------
 
 #[test]
-#[allow(clippy::too_many_lines)]
 fn d1_live_distill_writes_memories_and_projection_resolves_ticket() {
     let test_name = "d1_live_distill_writes_memories_and_projection_resolves_ticket";
     if let Some(key) = nvidia_live::selected_key() {

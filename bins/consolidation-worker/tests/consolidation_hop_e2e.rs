@@ -16,7 +16,7 @@
 //!   ops.reasoning_provider_health_observations, private.events, private.evidence_objects,
 //!   private.memory_consolidation_inputs, private.memory_evidence, private.memory_records,
 //!   private.subjects] x=[private.link_memory_subjects], MiniMax, UDS(private-worker),
-//!   UDS(serve)]; env=[HUMAUX_MINIMAX_DNS_PINS, HUMAUX_TEST_PG_DSN, MINIMAX_API_KEY]; modules=[adapters::byok, adapters::byok::ssrf, adapters::consolidate_repo, adapters::consolidation_reasoner, adapters::contribution_reasoner, adapters::disclosure, adapters::postgres, adapters::private_inference_rpc, adapters::reasoning_route_admission, application::consolidate, application::consolidation_execution, consolidation-worker::inference_client, domain::authority, humaux-testkit, private-worker::bootstrap, private-worker::inference_rpc, testkit::fixture_purge]
+//!   UDS(serve)]; env=[HUMAUX_MINIMAX_DNS_PINS, HUMAUX_TEST_PG_DSN, MINIMAX_API_KEY]; modules=[adapters::byok, adapters::byok::ssrf, adapters::consolidate_repo, adapters::consolidation_reasoner, adapters::contribution_reasoner, adapters::disclosure, adapters::postgres, adapters::private_inference_rpc, adapters::reasoning_route_admission, application::consolidate, application::consolidation_execution, consolidation-worker::inference_client, domain::authority, humaux-testkit, private-worker::bootstrap, private-worker::inference_rpc, private-worker::tests::support::live_provider, testkit::fixture_purge]
 //! Called-by: [cargo-test]
 //! Invariants: [no key -> visible SKIP for the live-MiniMax tests only; no DB -> SKIP for all;
 //!   HUMAUX_REQUIRE_MINIMAX/HUMAUX_REQUIRE_DB turn either skip into a panic via skip_or_fail (ADR-0005)]
@@ -69,8 +69,10 @@ use tokio::net::{UnixListener, UnixStream};
 use uuid::Uuid;
 
 const NAME: &str = "consolidation_hop_e2e";
-#[path = "../../private-worker/tests/support/nvidia_live.rs"]
-mod nvidia_live;
+#[allow(dead_code)]
+#[path = "../../private-worker/tests/support/live_provider.rs"]
+mod live_provider;
+use live_provider::nvidia as nvidia_live;
 
 const MINIMAX_CHAT_URL: &str = "https://api.minimaxi.com/v1/chat/completions";
 const MINIMAX_MODEL: &str = "MiniMax-M3";

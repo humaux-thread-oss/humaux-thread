@@ -11,7 +11,8 @@ gh workflow run nvidia-live.yml -R humaux-Thread/humaux-thread --ref main -f d1_
 The job exercises D1 distillation and projection, E-D work attribution,
 consolidation T1, and derived M7 and M8 against NVIDIA Lightning. It runs
 serially with a hard limit of 40 outbound calls across all fixtures per
-attempt. HTTP 429 stops subsequent requests and fails the run. The job
+attempt. Provider errors stop subsequent requests and fail the run. The
+adapter reports HTTP 429 and other transient errors as `RETRY_WAIT`. The job
 never retries a failed fixture, and the existing bounded schema re-asks
 count toward the same limit. Logs contain fixture counts, status, error
 classes, token usage and elapsed time.
