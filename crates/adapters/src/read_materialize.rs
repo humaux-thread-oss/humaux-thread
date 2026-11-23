@@ -397,7 +397,6 @@ struct RecheckedOverlay {
     stream_seq: i64,
     projection_state: ProcessingState,
     temporary_state: Option<ProcessingState>,
-    failed_intake_seq: Option<i64>,
     evidence_kind: String,
     payload: Option<serde_json::Value>,
     linked_memory_ids: Vec<Uuid>,
@@ -423,7 +422,6 @@ const OVERLAY_SQL: &str = r#"
                CASE WHEN eo.evidence_kind = 'EVENT' THEN eo.occurred_at END AS occurred_at,
                CURRENT_TIMESTAMP AS freshness_now,
                distill.evidence_processing_state,
-               distill.failed_intake_seq,
                event.payload
         FROM projection.stream_log AS sl
         JOIN ops.outbox AS ob
@@ -445,8 +443,7 @@ const OVERLAY_SQL: &str = r#"
                        THEN 'RETRY_WAIT'
                        ELSE 'ISSUED'
                      END
-                   END AS evidence_processing_state,
-                   CASE WHEN intake.status = 'FAILED' THEN original.stream_seq END AS failed_intake_seq
+                   END AS evidence_processing_state
             FROM ops.outbox AS intake
             JOIN projection.stream_log AS original
               ON original.tenant_id = intake.tenant_id
@@ -576,9 +573,6 @@ async fn load_overlay(
             stream_seq: row.try_get("stream_seq").map_err(|_| ErrorCode::Internal)?,
             projection_state,
             temporary_state,
-            failed_intake_seq: row
-                .try_get("failed_intake_seq")
-                .map_err(|_| ErrorCode::Internal)?,
             evidence_kind: row
                 .try_get("evidence_kind")
                 .map_err(|_| ErrorCode::Internal)?,
@@ -710,7 +704,7 @@ pub(crate) async fn materialize_one_memory_in_txn(
     memory_id: MemoryId,
     include_history: bool,
 ) -> Result<MaterializedBodies, ErrorCode> {
-    let (bodies, _) = materialize_final_bodies_gated_in_txn(
+    let bodies = materialize_final_bodies_gated_in_txn(
         txn,
         authorization,
         expected_family,
@@ -771,7 +765,7 @@ pub(crate) async fn materialize_context_overlay_in_txn(
     memory_ids: &[Uuid],
     overlay: &[OverlayCandidate],
     task_id: Option<TaskId>,
-) -> Result<(MaterializedBodies, Vec<i64>), ErrorCode> {
+) -> Result<MaterializedBodies, ErrorCode> {
     materialize_final_bodies_gated_in_txn(
         txn,
         authorization,
@@ -810,7 +804,6 @@ pub(crate) async fn materialize_selected_bodies_in_txn(
         OverlayScope::Recall,
     )
     .await
-    .map(|(bodies, _)| bodies)
 }
 
 /// [`materialize_final_bodies_in_txn`] with the §6.1.3 / ADR-0029 D-A subject any-of re-check
@@ -849,7 +842,6 @@ pub(crate) async fn materialize_final_bodies_about_in_txn(
         OverlayScope::Recall,
     )
     .await
-    .map(|(bodies, _)| bodies)
 }
 
 /// The one body of every final-body read, with the ADR-0067 D-J2 [`Lifecycle`] of the shared gate.
@@ -865,7 +857,7 @@ async fn materialize_final_bodies_gated_in_txn(
     subject_ids: &[SubjectId],
     affect: Option<AffectRead<'_>>,
     scope: OverlayScope,
-) -> Result<(MaterializedBodies, Vec<i64>), ErrorCode> {
+) -> Result<MaterializedBodies, ErrorCode> {
     let authorization = effective_authorization(authorization, expected_family, validated_key)?;
     set_authorization_local(txn, &authorization).await?;
     let mut overlay = load_overlay(
@@ -912,10 +904,6 @@ async fn materialize_final_bodies_gated_in_txn(
         .into_iter()
         .map(|(memory_id, content, _)| MaterializedItem::Memory { memory_id, content })
         .collect::<Vec<_>>();
-    let failed_intake_seqs = overlay
-        .iter()
-        .filter_map(|item| item.failed_intake_seq)
-        .collect();
     for item in overlay {
         let RecheckedOverlay {
             freshness: reading,
@@ -926,7 +914,6 @@ async fn materialize_final_bodies_gated_in_txn(
             evidence_kind,
             payload,
             linked_memory_ids,
-            ..
         } = item;
         freshness.insert(evidence_id, reading);
         match (evidence_kind.as_str(), payload, temporary_state) {
@@ -951,14 +938,11 @@ async fn materialize_final_bodies_gated_in_txn(
         }
     }
     let snapshot = snapshot(txn).await?;
-    Ok((
-        MaterializedBodies {
-            snapshot,
-            items,
-            freshness,
-        },
-        failed_intake_seqs,
-    ))
+    Ok(MaterializedBodies {
+        snapshot,
+        items,
+        freshness,
+    })
 }
 
 /// ADR-0067 D-D / D-J: `memory_id → note_kind` and `memory_id → note_id` for the notes among `ids`, under the
