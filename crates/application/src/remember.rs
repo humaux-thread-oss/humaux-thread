@@ -449,7 +449,7 @@ fn parse_affect_input(v: &Value, now: OffsetDateTime) -> Result<AffectInput, Err
     // the DB cannot express this bound (now() is not immutable), so the write path is the guard.
     if let Some(at) = observed_at {
         let skew = time::Duration::minutes(5);
-        if at > now.saturating_add(skew) {
+        if at - now > skew {
             return Err(ErrorCode::InvalidInput);
         }
     }
@@ -613,6 +613,26 @@ mod tests {
             .expect("a valid clock near Date::MAX must not panic")
             .expect("the observation precedes the clock");
         assert_eq!(result.len(), 1);
+    }
+
+    #[test]
+    fn parse_affects_keeps_the_skew_boundary_at_a_non_utc_clock_upper_bound() {
+        let now = time::Date::MAX
+            .with_hms(23, 59, 0)
+            .unwrap()
+            .assume_offset(time::UtcOffset::from_hms(1, 0, 0).unwrap());
+        let parse = |observed_at: &str| {
+            super::parse_affects(
+                &json!({"affects": [{
+                    "kind": "MOOD", "intensity": 1, "confidence": 1, "observed_at": observed_at
+                }]}),
+                now,
+            )
+            .map(|affects| affects.len())
+        };
+
+        assert_eq!(parse("9999-12-31T23:04:00Z"), Ok(1));
+        assert_eq!(parse("9999-12-31T23:04:01Z"), Err(ErrorCode::InvalidInput));
     }
 
     #[test]
