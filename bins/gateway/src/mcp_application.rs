@@ -294,7 +294,7 @@ impl GatewayMcpApplication {
     fn memory_read_wiring(&self) -> memory::MemoryReadWiring {
         memory::MemoryReadWiring {
             config: self.context_bootstrap.clone(),
-            projection: self.context_recall_reads.clone(),
+            ports: self.context_recall_reads.clone(),
         }
     }
 
@@ -571,7 +571,6 @@ impl GatewayMcpApplication {
         let Some(ttl) = self.confirm_token_ttl else {
             return self.reject_unsupported(context, operation, None).await;
         };
-        let pool = self.runtime_pool.clone();
         let bootstrap = self.memory_read_wiring();
         let result = if accept {
             let request_id = wire_uuid(value, "request_id")?;
@@ -594,7 +593,7 @@ impl GatewayMcpApplication {
                         ttl,
                         request_sha256: None,
                     },
-                    move |write| memory::forget_accept(pool, write, bootstrap, request_id),
+                    move |write| memory::forget_accept(write, bootstrap, request_id),
                 )
                 .await?;
             json!({"forgotten": true, "deletion_request_id": request_id, "restore_supported": false})
@@ -613,7 +612,7 @@ impl GatewayMcpApplication {
             let (token, expires, request_id, preview) = self
                 .guard
                 .run_confirmed_write_prepared(context, operation, ttl, move |request| {
-                    memory::forget_prepare(pool, request, bootstrap, memory_id, evidence_ids)
+                    memory::forget_prepare(request, bootstrap, memory_id, evidence_ids)
                 })
                 .await?;
             json!({"confirmation_required": true, "confirm_token": token.encode(),
@@ -906,7 +905,6 @@ impl GatewayMcpApplication {
             .map(|v| v.as_bool().ok_or(ErrorCode::InvalidInput))
             .transpose()?
             .unwrap_or(false);
-        let pool = self.runtime_pool.clone();
         let bootstrap = self.memory_read_wiring();
         let catalog = self.catalog.clone();
         let pending = self
@@ -918,7 +916,6 @@ impl GatewayMcpApplication {
                 raw_arguments,
                 move |request| async move {
                     memory::get(
-                        pool,
                         request.authorization().clone(),
                         request.workspace_id(),
                         bootstrap,
@@ -1112,7 +1109,6 @@ impl GatewayMcpApplication {
             .map(|v| v.as_str().ok_or(ErrorCode::InvalidInput))
             .transpose()?;
         let lifecycle = Lifecycle::for_enumerate(statuses.as_deref(), archive)?;
-        let pool = self.runtime_pool.clone();
         let bootstrap = self.memory_read_wiring();
         let catalog = self.catalog.clone();
         let mac_key = self.guard.enumeration_mac_key();
@@ -1124,7 +1120,6 @@ impl GatewayMcpApplication {
                 raw_arguments,
                 move |request| async move {
                     let value = memory::grep(
-                        pool,
                         request.authorization().clone(),
                         request.workspace_id(),
                         bootstrap,
@@ -1206,7 +1201,6 @@ impl GatewayMcpApplication {
         let notes = note_enumeration_filter(value)?;
         // ADR-0067 D-J2: items carry `status` whenever the request named `statuses`.
         let with_status = value.get("statuses").is_some();
-        let pool = self.runtime_pool.clone();
         let bootstrap = self.memory_read_wiring();
         let catalog = self.catalog.clone();
         let mac_key = self.guard.enumeration_mac_key();
@@ -1219,7 +1213,6 @@ impl GatewayMcpApplication {
                 raw_arguments,
                 move |request| async move {
                     memory::enumerate(
-                        pool,
                         request.authorization().clone(),
                         request.workspace_id(),
                         bootstrap,
@@ -1264,7 +1257,6 @@ impl GatewayMcpApplication {
         )
         .map_err(|_| ErrorCode::InvalidInput)?
         .clamp(1, 100);
-        let pool = self.runtime_pool.clone();
         let bootstrap = self.memory_read_wiring();
         let catalog = self.catalog.clone();
         self.guard
@@ -1275,7 +1267,6 @@ impl GatewayMcpApplication {
                 raw_arguments,
                 move |request| async move {
                     let result = memory::list_candidates(
-                        pool,
                         request.authorization().clone(),
                         request.workspace_id(),
                         bootstrap,
@@ -1307,7 +1298,6 @@ impl GatewayMcpApplication {
         )
         .map_err(|_| ErrorCode::InvalidInput)?
         .clamp(1, 100);
-        let pool = self.runtime_pool.clone();
         let bootstrap = self.memory_read_wiring();
         let catalog = self.catalog.clone();
         self.guard
@@ -1318,7 +1308,6 @@ impl GatewayMcpApplication {
                 raw_arguments,
                 move |request| async move {
                     let result = memory::list_subjects(
-                        pool,
                         request.authorization().clone(),
                         request.workspace_id(),
                         bootstrap,
@@ -1390,7 +1379,6 @@ impl GatewayMcpApplication {
                 )?,
             },
         };
-        let pool = self.runtime_pool.clone();
         let bootstrap = self.memory_read_wiring();
         let catalog = self.catalog.clone();
         self.guard
@@ -1409,7 +1397,6 @@ impl GatewayMcpApplication {
                             roles,
                         } => {
                             memory::register_subject(
-                                pool,
                                 authorization,
                                 workspace,
                                 bootstrap,
@@ -1421,7 +1408,6 @@ impl GatewayMcpApplication {
                         }
                         Write::LinkKey { subject_id, key } => {
                             memory::link_subject_key(
-                                pool,
                                 authorization,
                                 workspace,
                                 bootstrap,
@@ -1463,7 +1449,6 @@ impl GatewayMcpApplication {
                 .reject_unsupported(context, operation, requested_workspace)
                 .await;
         };
-        let pool = self.runtime_pool.clone();
         let bootstrap = self.memory_read_wiring();
         let catalog = self.catalog.clone();
         self.guard
@@ -1474,7 +1459,6 @@ impl GatewayMcpApplication {
                 raw_arguments,
                 move |request| async move {
                     let result = memory::annotate_affect(
-                        pool,
                         request.authorization().clone(),
                         request.workspace_id(),
                         bootstrap,
@@ -1574,7 +1558,6 @@ impl GatewayMcpApplication {
         let (Some(ttl), Some(undo_window)) = (self.confirm_token_ttl, self.undo_window) else {
             return self.reject_unsupported(context, operation, None).await;
         };
-        let pool = self.runtime_pool.clone();
         let confirmation_notes = Arc::clone(&self.confirmation_notes);
         let bootstrap = self.memory_read_wiring();
         let outcome = self
@@ -1599,7 +1582,7 @@ impl GatewayMcpApplication {
                         .map(|()| None)
                 },
                 move |write| async move {
-                    memory::supersede(pool, write, bootstrap, target, successor, undo_window).await
+                    memory::supersede(write, bootstrap, target, successor, undo_window).await
                 },
             )
             .await?;
@@ -1665,7 +1648,6 @@ impl GatewayMcpApplication {
             (false, Some(half_life)) => Some(half_life),
             (false, None) => return self.reject_unsupported(context, operation, None).await,
         };
-        let pool = self.runtime_pool.clone();
         let confirmation_notes = Arc::clone(&self.confirmation_notes);
         let bootstrap = self.memory_read_wiring();
         let consistency_token_ttl = self.remember_policy.consistency_token_ttl();
@@ -1693,7 +1675,6 @@ impl GatewayMcpApplication {
                 },
                 move |write| async move {
                     memory::correct(
-                        pool,
                         write,
                         bootstrap,
                         target,
@@ -1755,7 +1736,6 @@ impl GatewayMcpApplication {
         let (Some(ttl), Some(_window)) = (self.confirm_token_ttl, self.undo_window) else {
             return self.reject_unsupported(context, operation, None).await;
         };
-        let pool = self.runtime_pool.clone();
         let confirmation_notes = Arc::clone(&self.confirmation_notes);
         let bootstrap = self.memory_read_wiring();
         let consistency_token_ttl = self.remember_policy.consistency_token_ttl();
@@ -1782,7 +1762,7 @@ impl GatewayMcpApplication {
                         .map(|()| None)
                 },
                 move |write| async move {
-                    memory::restore(pool, write, bootstrap, target, consistency_token_ttl).await
+                    memory::restore(write, bootstrap, target, consistency_token_ttl).await
                 },
             )
             .await?;
@@ -1853,7 +1833,6 @@ impl GatewayMcpApplication {
             return self.reject_unsupported(context, operation, None).await;
         };
         let subjects = parse_subject_declaration(value)?;
-        let pool = self.runtime_pool.clone();
         let bootstrap = self.memory_read_wiring();
         let consistency_token_ttl = self.remember_policy.consistency_token_ttl();
         let outcome = self
@@ -1873,7 +1852,6 @@ impl GatewayMcpApplication {
                 },
                 move |write| async move {
                     memory::confirm(
-                        pool,
                         write,
                         bootstrap,
                         candidate_id,
@@ -1939,28 +1917,25 @@ impl GatewayMcpApplication {
         let Some(ttl) = self.confirm_token_ttl else {
             return self.reject_unsupported(context, operation, None).await;
         };
-        let pool = self.runtime_pool.clone();
         let bootstrap = self.memory_read_wiring();
-        let outcome =
-            self.guard
-                .run_confirmed_write(
-                    context,
-                    operation,
-                    None,
-                    raw_arguments,
-                    ConfirmGate {
-                        op: DestructiveOp::MemoryReject,
-                        target_id: candidate_id,
-                        successor_id: None,
-                        presented,
-                        ttl,
-                        request_sha256: None,
-                    },
-                    move |write| async move {
-                        memory::reject(pool, write, bootstrap, candidate_id).await
-                    },
-                )
-                .await?;
+        let outcome = self
+            .guard
+            .run_confirmed_write(
+                context,
+                operation,
+                None,
+                raw_arguments,
+                ConfirmGate {
+                    op: DestructiveOp::MemoryReject,
+                    target_id: candidate_id,
+                    successor_id: None,
+                    presented,
+                    ttl,
+                    request_sha256: None,
+                },
+                move |write| async move { memory::reject(write, bootstrap, candidate_id).await },
+            )
+            .await?;
         let value = match outcome {
             ConfirmedOutcome::ConfirmationRequired { token, expires_at } => json!({
                 "confirmation_required": true,
@@ -2071,7 +2046,6 @@ impl GatewayMcpApplication {
         let Some(ttl) = self.confirm_token_ttl else {
             return self.reject_unsupported(context, operation, None).await;
         };
-        let pool = self.runtime_pool.clone();
         let bootstrap = self.memory_read_wiring();
         let outcome = self
             .guard
@@ -2102,7 +2076,6 @@ impl GatewayMcpApplication {
                     // WORKSPACE route; carry it out so BindingWritten can report the scope.
                     let scope_workspace = write.request.workspace_id();
                     memory::write_binding(
-                        pool,
                         write,
                         bootstrap,
                         op,
@@ -2214,28 +2187,25 @@ impl GatewayMcpApplication {
         let Some(ttl) = self.confirm_token_ttl else {
             return self.reject_unsupported(context, operation, None).await;
         };
-        let pool = self.runtime_pool.clone();
         let bootstrap = self.memory_read_wiring();
-        let outcome =
-            self.guard
-                .run_confirmed_write(
-                    context,
-                    operation,
-                    None,
-                    raw_arguments,
-                    ConfirmGate {
-                        op,
-                        target_id: memory.0,
-                        successor_id: None,
-                        presented,
-                        ttl,
-                        request_sha256: None,
-                    },
-                    move |write| async move {
-                        memory::archive(pool, write, bootstrap, op, memory).await
-                    },
-                )
-                .await?;
+        let outcome = self
+            .guard
+            .run_confirmed_write(
+                context,
+                operation,
+                None,
+                raw_arguments,
+                ConfirmGate {
+                    op,
+                    target_id: memory.0,
+                    successor_id: None,
+                    presented,
+                    ttl,
+                    request_sha256: None,
+                },
+                move |write| async move { memory::archive(write, bootstrap, op, memory).await },
+            )
+            .await?;
         let changed_field = if op == DestructiveOp::MemoryArchive {
             "archived_at"
         } else {
