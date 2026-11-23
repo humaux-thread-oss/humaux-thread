@@ -65,23 +65,31 @@ pub enum RetrievalEmbeddingOutcome {
     /// distinct from [`Self::Unavailable`], which is a real failure the dense lane must degrade
     /// around.
     Skipped,
-    /// Every worker-side *or transport-side* failure family (rate limit / timeout / auth
-    /// failure / budget exhausted / worker busy / provider `OutcomeUnknown` / RPC dial failure
-    /// / unparseable response) — ADR-0012 §2 "All worker failures ... degrade the dense lane
-    /// only". A dial timeout or a malformed envelope is exactly as unhelpful to the caller as a
-    /// worker-reported failure and gets the identical treatment: fold it in here rather than a
-    /// hard `Err`, so `bins/gateway`'s dense lane always degrades on this port and never has a
-    /// second failure shape to branch on. `reason` is a short machine-stable tag (e.g.
-    /// `"TRANSPORT"`, `"INVALID_RESPONSE"`), never a provider error message (no secret/PII
-    /// surface).
+    /// An unavailable result whose reason carries no proof of a current query seal.
     Unavailable { reason: String },
+    /// ADR-0140 D-G: a provider failure verified against this call's fresh registration.
+    ProviderUnavailable { failure: TrustedProviderFailure },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrustedProviderFailure {
+    Transient,
+    RateLimited,
+}
+
+impl TrustedProviderFailure {
+    pub const fn reason(self) -> &'static str {
+        match self {
+            Self::Transient => ErrorCode::ProviderTransient.as_str(),
+            Self::RateLimited => ErrorCode::ProviderRateLimited.as_str(),
+        }
+    }
 }
 
 /// [`RetrievalEmbeddingPort::embed_query`] failure — reserved for a caller-fault the port
 /// rejects before ever dialing the worker (malformed authorization, expired deadline, a
 /// dependency the registration INSERT itself needs being down). Every failure downstream of a
-/// successful registration is a completed-but-unhelpful
-/// [`RetrievalEmbeddingOutcome::Unavailable`], not an `Err` — see that variant's doc. §52/CLAUDE.md
+/// successful registration is returned as an outcome. §52/CLAUDE.md
 /// closed two-error-enum rule: no bespoke port error type, `ErrorCode` only.
 pub type RetrievalEmbeddingPortError = ErrorCode;
 

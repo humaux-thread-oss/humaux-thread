@@ -2,7 +2,7 @@
 //!   front of the real ADR-0012 query-embedding client and an in-process `humaux-retrieval-worker` RPC app.
 //! Depends-on: crates=[async-trait, axum, humaux-adapters, humaux-application, humaux-cache, humaux-domain,
 //!   humaux-infra-cell, humaux-local-secret-scan, humaux-retrieval-provider, humaux-retrieval-worker,
-//!   sqlx, tokio, uuid];
+//!   serde_json, sqlx, tokio, uuid];
 //!   services=[PostgreSQL(role_gateway) r=[ops.retrieval_embedding_rpc_calls], PostgreSQL(role_retrieval_worker),
 //!   UDS(retrieval-worker), UDS(serve)]; env=[HUMAUX_GATEWAY_PG_DSN, HUMAUX_RETRIEVAL_WORKER_PG_DSN,
 //!   HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_GITLEAKS_SHA256, HUMAUX_TEST_GITLEAKS_VERSION]; modules=[adapters::postgres,
@@ -239,7 +239,16 @@ async fn embed(
     workspace_id: WorkspaceId,
     query: &str,
 ) -> Result<RetrievalEmbeddingOutcome, ErrorCode> {
-    let request_id = Uuid::now_v7();
+    embed_for_request(port, scope, workspace_id, query, Uuid::now_v7()).await
+}
+
+async fn embed_for_request(
+    port: &dyn RetrievalEmbeddingPort,
+    scope: &AuthorizationScope,
+    workspace_id: WorkspaceId,
+    query: &str,
+    request_id: Uuid,
+) -> Result<RetrievalEmbeddingOutcome, ErrorCode> {
     let profile_fingerprint = format!("sha256:{}", "a".repeat(64));
     port.embed_query(RetrievalEmbeddingInput {
         authorization: scope,
@@ -261,6 +270,7 @@ fn kind(outcome: &RetrievalEmbeddingOutcome) -> &'static str {
         RetrievalEmbeddingOutcome::Embedded { .. } => "Embedded",
         RetrievalEmbeddingOutcome::Skipped => "Skipped",
         RetrievalEmbeddingOutcome::Unavailable { .. } => "Unavailable",
+        RetrievalEmbeddingOutcome::ProviderUnavailable { .. } => "ProviderUnavailable",
     }
 }
 
@@ -282,6 +292,35 @@ async fn registered_calls(pool: &sqlx::PgPool, tenant: TenantId) -> i64 {
     .expect("count registrations");
     tx.rollback().await.expect("end count transaction");
     n
+}
+
+/// The `call_id` registered for each request of `tenant`, read under that tenant's RLS context.
+async fn registered_call_ids(tenant: TenantId, requests: [Uuid; 2]) -> Vec<String> {
+    // dep: PostgreSQL(role_gateway) — reads the registrations this test's tenant wrote
+    let pool = sqlx::PgPool::connect(&required("HUMAUX_GATEWAY_PG_DSN"))
+        .await
+        .expect("role_gateway read pool");
+    // dep: PostgreSQL(role_gateway) — one read transaction carrying the tenant RLS context
+    let mut tx = pool.begin().await.expect("begin call id transaction");
+    sqlx::query("SELECT set_config('humaux.tenant_id', $1, true)")
+        .bind(tenant.0.to_string())
+        .execute(&mut *tx)
+        .await
+        .expect("set tenant context");
+    let mut ids = Vec::new();
+    for request in requests {
+        let id: Uuid = sqlx::query_scalar(
+            "SELECT call_id FROM ops.retrieval_embedding_rpc_calls WHERE tenant_id = $1 AND request_id = $2",
+        )
+        .bind(tenant.0)
+        .bind(request)
+        .fetch_one(&mut *tx)
+        .await
+        .expect("one registration per request");
+        ids.push(id.to_string());
+    }
+    tx.rollback().await.expect("end call id transaction");
+    ids
 }
 
 /// The decorator over the real client and worker, and a `role_gateway` pool to count registrations with.
@@ -350,6 +389,12 @@ async fn identical_recall_by_one_user_registers_one_call_and_another_user_one_mo
         other_user == first,
         "same text, same generation, same vector"
     );
+    let other_tenant = TenantId::new();
+    let other_scope = scope(other_tenant, alice.user_id(), workspace_id);
+    let other_outcome = recall_embed(&port, &other_scope, workspace_id, query).await;
+    assert_eq!(registered_calls(&count_pool, other_tenant).await, 1);
+    assert_eq!(registered_calls(&count_pool, tenant).await, 2);
+    assert_eq!(other_outcome, first);
 }
 
 /// Answers every call with one fixed outcome and counts the calls.
@@ -385,6 +430,16 @@ async fn inner_calls_for_two_recalls(
         model_revision: MODEL_REVISION.to_owned(),
         dimension: DIMENSION,
     };
+    recall_twice(outcome).await
+}
+
+async fn recall_twice(
+    outcome: RetrievalEmbeddingOutcome,
+) -> (
+    usize,
+    RetrievalEmbeddingOutcome,
+    Vec<RetrievalEmbeddingOutcome>,
+) {
     let stub = Arc::new(StubPort {
         outcome: outcome.clone(),
         calls: AtomicUsize::new(0),
@@ -402,6 +457,241 @@ async fn inner_calls_for_two_recalls(
         got.push(recall_embed(&port, &scope, workspace_id, "same query twice").await);
     }
     (stub.calls.load(Ordering::SeqCst), outcome, got)
+}
+
+#[tokio::test]
+async fn g8p_trusted_provider_failures_pass_through_on_each_cache_miss() {
+    use humaux_application::retrieval_embedding_port::TrustedProviderFailure;
+
+    for failure in [
+        TrustedProviderFailure::Transient,
+        TrustedProviderFailure::RateLimited,
+    ] {
+        let (calls, outcome, got) =
+            recall_twice(RetrievalEmbeddingOutcome::ProviderUnavailable { failure }).await;
+        assert_eq!(calls, 2, "{failure:?} must leave the cache empty");
+        assert_eq!(
+            got,
+            [outcome.clone(), outcome],
+            "{failure:?} must pass through"
+        );
+    }
+}
+
+struct OverlappingFailures {
+    leader: Uuid,
+    entered: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+    calls: std::sync::Mutex<Vec<(TenantId, Uuid)>>,
+}
+
+#[async_trait]
+impl RetrievalEmbeddingPort for OverlappingFailures {
+    async fn embed_query(
+        &self,
+        input: RetrievalEmbeddingInput<'_>,
+    ) -> Result<RetrievalEmbeddingOutcome, ErrorCode> {
+        use humaux_application::retrieval_embedding_port::TrustedProviderFailure;
+
+        self.calls
+            .lock()
+            .expect("call trace")
+            .push((input.authorization.tenant_id(), input.request_id));
+        let failure = if input.request_id == self.leader {
+            self.entered.notify_one();
+            self.release.notified().await;
+            TrustedProviderFailure::Transient
+        } else {
+            TrustedProviderFailure::RateLimited
+        };
+        Ok(RetrievalEmbeddingOutcome::ProviderUnavailable { failure })
+    }
+}
+
+#[tokio::test]
+async fn g8p_same_key_failures_overlap_but_keep_their_own_calls_and_outcomes() {
+    use humaux_application::retrieval_embedding_port::TrustedProviderFailure;
+    use std::future::{Future, poll_fn};
+    use std::pin::pin;
+    use std::task::Poll;
+
+    let (first, second, third, fourth) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    let inner = Arc::new(OverlappingFailures {
+        leader: first,
+        entered: tokio::sync::Notify::new(),
+        release: tokio::sync::Notify::new(),
+        calls: std::sync::Mutex::default(),
+    });
+    let port = CachedEmbeddingPort::new(
+        inner.clone(),
+        stamp(),
+        cache_config(),
+        EMBEDDING_CACHE_OBSERVER,
+    );
+    let workspace = WorkspaceId::new();
+    let first_tenant = TenantId::new();
+    let other_tenant = TenantId::new();
+    let actor = user_scope(first_tenant, workspace);
+    let other = scope(other_tenant, actor.user_id(), workspace);
+    let query = "same embedding across requests";
+    let mut leader = pin!(embed_for_request(&port, &actor, workspace, query, first));
+    let mut entered = pin!(inner.entered.notified());
+    poll_fn(|cx| {
+        assert!(
+            leader.as_mut().poll(cx).is_pending(),
+            "leader is held in its inner call"
+        );
+        entered.as_mut().poll(cx)
+    })
+    .await;
+
+    let mut follower = pin!(embed_for_request(&port, &actor, workspace, query, second));
+    poll_fn(|cx| {
+        assert!(
+            follower.as_mut().poll(cx).is_pending(),
+            "follower overlaps the held leader"
+        );
+        assert_eq!(inner.calls.lock().expect("call trace").len(), 1);
+        Poll::Ready(())
+    })
+    .await;
+    inner.release.notify_one();
+    let (leader_result, follower_result) = tokio::join!(leader, follower);
+    let expected = |failure| Ok(RetrievalEmbeddingOutcome::ProviderUnavailable { failure });
+    assert_eq!(leader_result, expected(TrustedProviderFailure::Transient));
+    assert_eq!(
+        follower_result,
+        expected(TrustedProviderFailure::RateLimited)
+    );
+    assert_eq!(inner.calls.lock().expect("call trace").len(), 2);
+
+    let third_result = embed_for_request(&port, &actor, workspace, query, third).await;
+    assert_eq!(third_result, expected(TrustedProviderFailure::RateLimited));
+    let fourth_result = embed_for_request(&port, &other, workspace, query, fourth).await;
+    assert_eq!(fourth_result, expected(TrustedProviderFailure::RateLimited));
+    assert!(
+        *inner.calls.lock().expect("call trace")
+            == [
+                (first_tenant, first),
+                (first_tenant, second),
+                (first_tenant, third),
+                (other_tenant, fourth)
+            ],
+        "each request reached its own inner call, including the later miss and the other tenant"
+    );
+}
+
+/// The overlap above over the real client: each request's failure answers the `call_id` PostgreSQL registered for it.
+#[tokio::test]
+async fn g8p_overlapping_failures_answer_their_own_registered_call_ids() {
+    use humaux_application::retrieval_embedding_port::TrustedProviderFailure;
+    use std::future::{Future, poll_fn};
+    use std::pin::pin;
+    use std::task::Poll;
+
+    #[derive(Default)]
+    struct Worker {
+        entered: tokio::sync::Notify,
+        release: tokio::sync::Notify,
+        wire_ids: std::sync::Mutex<Vec<String>>,
+    }
+    let worker = Arc::new(Worker::default());
+    let path = temp_socket_path("overlap");
+    // dep: UDS(serve) — stand-in worker holds the leader's registered call while the follower starts
+    let listener = UnixListener::bind(&path).expect("bind overlap fixture");
+    std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o660))
+        .expect("chmod overlap fixture");
+    let seen = Arc::clone(&worker);
+    let app =
+        axum::Router::new().fallback(move |axum::Json(wire): axum::Json<serde_json::Value>| {
+            let seen = Arc::clone(&seen);
+            async move {
+                let call_id = wire["call_id"].as_str().expect("wire call id").to_owned();
+                let leads = {
+                    let mut ids = seen.wire_ids.lock().expect("wire trace");
+                    ids.push(call_id.clone());
+                    ids.len() == 1
+                };
+                if leads {
+                    seen.entered.notify_one();
+                    seen.release.notified().await;
+                }
+                let code = if leads {
+                    "PROVIDER_TRANSIENT"
+                } else {
+                    "PROVIDER_RATE_LIMITED"
+                };
+                axum::Json(serde_json::json!({
+                    "schema_version": 1, "call_id": call_id, "outcome": "UNAVAILABLE",
+                    "failure_code": code,
+                }))
+            }
+        });
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.expect("serve overlap");
+    });
+    // dep: PostgreSQL(role_gateway) — the gateway's registration pool behind the real client
+    let gateway_pool = RuntimeDbPool::connect(&required("HUMAUX_GATEWAY_PG_DSN"))
+        .await
+        .expect("runtime db pool");
+    let client = GatewayRetrievalEmbeddingClient::new(
+        Arc::new(gateway_pool),
+        path.to_string_lossy().into_owned(),
+        own_uid().await,
+        cell_registry(),
+        Duration::from_secs(30),
+    );
+    let port = CachedEmbeddingPort::new(
+        Arc::new(client),
+        stamp(),
+        cache_config(),
+        EMBEDDING_CACHE_OBSERVER,
+    );
+    let workspace = WorkspaceId::new();
+    let tenant = TenantId::new();
+    let actor = user_scope(tenant, workspace);
+    let query = "same embedding across requests";
+    let (first, second) = (Uuid::now_v7(), Uuid::now_v7());
+
+    let follow = async {
+        worker.entered.notified().await;
+        let mut follower = pin!(embed_for_request(&port, &actor, workspace, query, second));
+        poll_fn(|cx| {
+            assert!(
+                follower.as_mut().poll(cx).is_pending(),
+                "follower overlaps the held leader"
+            );
+            Poll::Ready(())
+        })
+        .await;
+        assert_eq!(worker.wire_ids.lock().expect("wire trace").len(), 1);
+        worker.release.notify_one();
+        follower.await
+    };
+    let (leader_result, follower_result) = tokio::join!(
+        embed_for_request(&port, &actor, workspace, query, first),
+        follow
+    );
+    server.abort();
+    std::fs::remove_file(path).expect("remove overlap socket");
+    let expected = |failure| Ok(RetrievalEmbeddingOutcome::ProviderUnavailable { failure });
+    assert_eq!(leader_result, expected(TrustedProviderFailure::Transient));
+    assert_eq!(
+        follower_result,
+        expected(TrustedProviderFailure::RateLimited)
+    );
+
+    let registered = registered_call_ids(tenant, [first, second]).await;
+    assert!(
+        registered[0] != registered[1]
+            && *worker.wire_ids.lock().expect("wire trace") == registered,
+        "each overlapping request was answered under its own registered call id"
+    );
 }
 
 /// G-M12-7: a worker answering with another model's stamp is passed through but never cached, so the next identical
