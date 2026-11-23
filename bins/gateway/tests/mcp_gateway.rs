@@ -7480,7 +7480,7 @@ fn wiring_note_lock_preserves_observer_failure_and_releases_lock() {
         let credential =
             wiring_remember_credential(&mut handle, SyntheticCredentialScopes::RememberWrite);
         handle.seed_current_entitlement_and_window(2);
-        let server = start_wiring_gateway(&handle);
+        let mut server = start_wiring_gateway(&handle);
         let unwind = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             concurrent_wiring_note_put(
                 &handle,
@@ -7497,6 +7497,12 @@ fn wiring_note_lock_preserves_observer_failure_and_releases_lock() {
                 .unwrap()
                 .contains("deliberate lock observer failure")
         );
+        server
+            .signal_terminate()
+            .expect("begin draining the fixture gateway");
+        server
+            .await_clean_exit()
+            .expect("settle accepted HTTP requests before probing the lock");
         handle
             .admin
             .query_one(
