@@ -20,6 +20,9 @@ pub trait OnboardingQuotaIssuer {
 }
 
 pub trait QuotaSweepPort {
+    /// Smallest committed renewal horizon relative to the scrape time (ADR-0072 D-D).
+    fn horizon_seconds(&self, now_unix: i64) -> Option<i64>;
+
     fn reap_expired(
         &self,
         tenant: TenantId,

@@ -13067,6 +13067,14 @@ written by:
 executed by:
 - (no process): `adapters::tests::phase9_assessed_contract`
 
+### `public.allowed_quota_horizon`
+read by:
+- (no process): `maintenance::tests::serve`
+
+written by:
+
+executed by:
+
 ### `public.anonymous_claim_trust_receipts`
 read by:
 - process(cargo-xtask): `maintenance::rls_check`
@@ -18699,6 +18707,7 @@ modules naming it:
 - `maintenance::serve`
 - `maintenance::switch_visible`
 - `maintenance::tests::backup`
+- `maintenance::tests::serve`
 - `tests`
 
 ### humaux-maintenance → `humaux-adapters` (normal)
@@ -18739,6 +18748,7 @@ modules naming it:
 - `maintenance::tests::billing_legacy_migration`
 - `maintenance::tests::measure`
 - `maintenance::tests::partitions`
+- `maintenance::tests::serve`
 - `tests`
 
 ### humaux-maintenance → `humaux-protocol` (normal)
