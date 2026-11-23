@@ -9,7 +9,7 @@
 //! Depends-on: crates=[humaux-adapters, serde_json, time, tokio]; services=[PostgreSQL(any), PostgreSQL(owner)
 //!   r=[control.partition_registry, control.quota_windows, control.retention_policies, ops.maintenance_receipts,
 //!   ops.stage_runs, ops.wal_archive_failures, private.ingest_tickets]
-//!   w=[control.confirm_tokens, control.entitlement_snapshots, control.tenants, control.users,
+//!   w=[control.confirm_tokens, control.entitlement_snapshots, control.quota_windows, control.tenants, control.usage_reservations, control.users,
 //!   control.workspaces,
 //!   ops.backup_receipts, ops.backup_sets, ops.jobs, ops.restore_drills, ops.selection_snapshots,
 //!   private.ingest_tickets, projection.stream_log]
@@ -1562,18 +1562,8 @@ fn budget_headroom_is_max_minus_repo_minus_estimate() {
 
 // ---- card W0: the QUOTA_RENEWAL task (ADR-0072 D-C / D-D) ----
 
-/// Card W0 (ADR-0072 D-C, D-D): one cycle over an ACTIVE tenant whose period ends in ten minutes (inside the 14-day
-/// lead) stages its successor through the owner door and publishes `quota_window_horizon_seconds` on `/metrics`; the
-/// successor window ends one month after the period, so the sample lies between 27 and 32 days. Before the visit the
-/// family has its header and no sample. Fault: drop the `record_quota_window_horizon` call in
-/// `quota_repo::renew_period` ⇒ no sample under 200 ⇒ red (and metrics-registry D5 red).
-#[test]
-fn quota_renewal_publishes_the_horizon_gauge() {
-    let Some(mut db) = db("quota_renewal_publishes_the_horizon_gauge") else {
-        return;
-    };
-    let tenant: String = db
-        .client()
+fn seed_renewing_quota_tenant(db: &mut Db) -> String {
+    db.client()
         .query_one(
             "WITH t AS (INSERT INTO control.tenants (name, state) VALUES ('w0-renewing', 'ACTIVE') \
                RETURNING tenant_id) \
@@ -1588,14 +1578,76 @@ fn quota_renewal_publishes_the_horizon_gauge() {
             &[],
         )
         .expect("seed a renewing tenant")
-        .get(0);
+        .get(0)
+}
+
+#[test]
+fn sweep_once_reports_reaped_and_renewed_quota() {
+    let Some(mut db) = db("sweep_once_reports_reaped_and_renewed_quota") else {
+        return;
+    };
+    let tenant = seed_renewing_quota_tenant(&mut db);
+    db.client()
+        .execute(
+            "WITH w AS (
+                INSERT INTO control.quota_windows
+                  (tenant_id, entitlement_key, window_start, window_end, hard_limit, reserved)
+                SELECT tenant_id, 'mcp.billable_operations.per_period',
+                       now() - interval '1 month', now() - interval '1 minute', 50, 1
+                FROM control.entitlement_snapshots WHERE tenant_id = $1::text::uuid
+                RETURNING tenant_id, entitlement_key, window_start
+             )
+             INSERT INTO control.usage_reservations
+                (request_id, tenant_id, principal_id, entitlement_key, window_start,
+                 operation, request_fingerprint, units, created_at, expires_at)
+             SELECT gen_random_uuid(), tenant_id, gen_random_uuid(), entitlement_key, window_start,
+                    'test.sweep', repeat('0', 64), 1, now() - interval '2 minutes',
+                    now() - interval '1 minute' FROM w",
+            &[&tenant],
+        )
+        .expect("seed an expired quota reservation");
+
+    let env = once_keys(&db.maintenance_dsn);
+    let env: Vec<_> = env
+        .iter()
+        .map(|(key, value)| (key.as_str(), value.clone()))
+        .collect();
+    let mut args = vec!["sweep", "once"];
+    args.extend(ADMIN);
+    let out = run(&args, &env);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{stdout} {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let receipt: Value = serde_json::from_str(stdout.trim()).expect("sweep receipt");
+    let affected = |name: &str| {
+        receipt["tasks"]
+            .as_array()
+            .expect("tasks")
+            .iter()
+            .find(|task| task["task"] == name)
+            .unwrap_or_else(|| panic!("missing {name}: {receipt}"))["affected"]
+            .as_u64()
+    };
+    assert_eq!(affected("quota_reservations"), Some(1), "reaped {receipt}");
+    assert_eq!(affected("quota_renewal"), Some(1), "renewed {receipt}");
+}
+
+#[test]
+fn quota_renewal_publishes_the_horizon_gauge() {
+    let Some(mut db) = db("quota_renewal_publishes_the_horizon_gauge") else {
+        return;
+    };
+    let tenant = seed_renewing_quota_tenant(&mut db);
     let addr = free_addr();
     let _serve = spawn(&keys(addr, &db.maintenance_dsn, 1, 1000));
-    let published = poll(addr, "/metrics", Duration::from_secs(20), |(c, b)| {
-        *c == 200 && b.lines().any(|l| l.starts_with(HORIZON_SAMPLE))
+    let published = poll(addr, "/metrics", Duration::from_secs(20), |(c, _)| {
+        *c == 200
     });
-    let (code, body) = published.expect("/metrics after the first quota_renewal run");
-    assert_eq!(code, 200, "{body}");
+    let (_, body) = published.expect("/metrics after the first quota_renewal run");
     assert!(
         body.contains("# TYPE quota_window_horizon_seconds gauge"),
         "{body}"

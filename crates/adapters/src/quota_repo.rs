@@ -6,7 +6,7 @@
 //!   modules=[adapters::postgres, application::read_quota, domain::error, domain::identity, domain::ids]
 //! Called-by: [adapters::audited_read_quota, adapters::context_repo, adapters::distill_repo,
 //!   adapters::postgres, gateway::bootstrap,
-//!   maintenance::serve, tests, xtask::e2e_seed]
+//!   maintenance::bootstrap, maintenance::serve, tests, xtask::e2e_seed]
 //! Invariants: [the gateway only consumes existing quota windows; only role_maintenance can issue, renew or reap them;
 //!   exhaustion is QuotaExhausted and a PG error DependencyUnavailable, never an allow;
 //!   `quota_window_horizon_seconds` has one
@@ -24,6 +24,7 @@ use uuid::Uuid;
 use crate::postgres::{MaintenanceDbPool, RuntimeDbPool};
 
 pub use humaux_application::read_quota::BMO_ENTITLEMENT;
+use humaux_application::read_quota::QuotaSweepPort;
 type Txn<'a> = sqlx::Transaction<'a, sqlx::Postgres>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -412,6 +413,26 @@ pub async fn finish_reservation_in_txn(
     } else {
         ReservationStatus::Released
     })
+}
+
+pub struct PgQuotaSweep<'a>(pub &'a MaintenanceDbPool);
+
+impl QuotaSweepPort for PgQuotaSweep<'_> {
+    async fn reap_expired(&self, tenant: TenantId, limit: i32) -> Result<i64, ErrorCode> {
+        reap_expired(self.0, tenant, limit).await
+    }
+
+    async fn renew_period(
+        &self,
+        tenant: TenantId,
+        lead: Duration,
+        subscription_months: i32,
+        limit: i32,
+    ) -> Result<i32, ErrorCode> {
+        renew_period(self.0, tenant, lead, subscription_months, limit)
+            .await
+            .map(|renewal| renewal.staged)
+    }
 }
 
 pub async fn reap_expired(
