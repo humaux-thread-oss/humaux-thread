@@ -15000,6 +15000,7 @@ modules naming it:
 - `adapters::tests::code_rls`
 - `adapters::tests::code_schema`
 - `adapters::tests::console_session`
+- `adapters::tests::consolidate_snapshot`
 - `adapters::tests::continuity_publish`
 - `adapters::tests::contribution_authorization`
 - `adapters::tests::contribution_eligibility`
@@ -15569,6 +15570,7 @@ modules naming it:
 - `adapters::read_materialize`
 - `adapters::tests::billing_doors`
 - `adapters::tests::billing_slot_handover`
+- `adapters::tests::consolidate_snapshot`
 - `adapters::tests::core_never_auto`
 - `adapters::tests::oauth_persistence`
 - `adapters::tests::operation_receipts`
@@ -15701,6 +15703,7 @@ modules naming it:
 - `adapters::tests::candidates`
 - `adapters::tests::code_rls`
 - `adapters::tests::code_schema`
+- `adapters::tests::consolidate_snapshot`
 - `adapters::tests::continuity_publish`
 - `adapters::tests::contribution_authorization`
 - `adapters::tests::contribution_eligibility`
@@ -16094,6 +16097,7 @@ modules naming it:
 - `adapters::tests::candidates`
 - `adapters::tests::code_rls`
 - `adapters::tests::code_schema`
+- `adapters::tests::consolidate_snapshot`
 - `adapters::tests::continuity_publish`
 - `adapters::tests::contribution_authorization`
 - `adapters::tests::contribution_eligibility`
@@ -18484,6 +18488,7 @@ modules naming it:
 - `gateway::tests::ops_listener`
 - `gateway::tests::query_embedding_rpc`
 - `gateway::tests::read_decoupling`
+- `gateway::tests::recall_embedding_cache`
 - `gateway::tests::semantic_recall_wiring`
 - `gateway::tests::support::guard_limiter`
 - `tests`
@@ -19996,6 +20001,7 @@ services (computed):
 default run:
 - PostgreSQL
 - Qdrant
+- UDS
 - subprocess
 
 ### `bins/gateway/tests/memory_get_frontier.rs`

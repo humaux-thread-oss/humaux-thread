@@ -2304,6 +2304,13 @@ where
             });
             return Err(ErrorCode::DependencyUnavailable);
         }
+        RetrievalEmbeddingOutcome::ProviderUnavailable { failure } => {
+            async_support.record_diagnostic(RecallDiagnostic::QueryEmbeddingUnavailable {
+                request_id,
+                reason: failure.reason(),
+            });
+            return Err(ErrorCode::DependencyUnavailable);
+        }
     };
     clock.lap(Stage::Embed);
     let serving_key = config.family.with_version(projection_version.clone());

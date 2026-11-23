@@ -1,0 +1,260 @@
+{
+  "schema": "synthetic-dev-pilot-v1",
+  "source_dev_sha256": "31927b01ffa92c6e073160f1edec78454f3eeab4184185d2f7babcd7b47f5a32",
+  "distill": [
+    {
+      "id": "V2-01",
+      "stratum": "hard",
+      "origin": "agent",
+      "occurred_at": "2038-10-01T08:19:00+00:00",
+      "text": "青燧抄录的《折针工棚虚构索引》第八节原是本次投影用的一次性附件。培训组刚批准以后每次校准都以第八节为准，保留版本三这个指针。",
+      "expect_nonempty": true,
+      "expected_primary": "Decision"
+    },
+    {
+      "id": "V2-02",
+      "stratum": "easy",
+      "origin": "agent",
+      "occurred_at": "2038-10-01T08:38:00+00:00",
+      "text": "The finite-pressure spool on Starlit Bracket now runs in idle mode. Its warning light is currently disabled.",
+      "expect_nonempty": true,
+      "expected_primary": "State"
+    },
+    {
+      "id": "V2-03",
+      "stratum": "easy",
+      "origin": "user",
+      "occurred_at": "2038-10-01T08:57:00+00:00",
+      "text": "梭镜档案正式决定，新版本自 2038-10-06 起采用双人会签。",
+      "expect_nonempty": true,
+      "expected_primary": "Decision"
+    },
+    {
+      "id": "V2-04",
+      "stratum": "hard",
+      "origin": "user",
+      "occurred_at": "2038-10-01T09:16:00+00:00",
+      "text": "For one hour please send the Weft Quay chart without captions while the workshop projector is muted. Afterward use the prior agreement; no ongoing caption preference was decided here.",
+      "expect_nonempty": false,
+      "expected_primary": null
+    },
+    {
+      "id": "V2-05",
+      "stratum": "hard",
+      "origin": "agent",
+      "occurred_at": "2038-10-01T09:35:00+00:00",
+      "text": "环珀连续三次草案都有“周四复接”的安排。Nothing has been signed. This draft row expires tonight and no follow-up is assigned.",
+      "expect_nonempty": null,
+      "expected_primary": null
+    },
+    {
+      "id": "V2-06",
+      "stratum": "easy",
+      "origin": "user",
+      "occurred_at": "2038-10-01T09:54:00+00:00",
+      "text": "The board adopted the double-check route for Sapphire Nip. It explicitly rejected the express route, which skips the last measurement.",
+      "expect_nonempty": true,
+      "expected_primary": "Decision"
+    },
+    {
+      "id": "V2-07",
+      "stratum": "hard",
+      "origin": "user",
+      "occurred_at": "2038-10-01T10:13:00+00:00",
+      "text": "Rehearsal sidebar 1: the crew repeats fictional colour and furniture prompts, identified here only as a mock writing exercise. Rehearsal sidebar 2: the crew repeats fictional colour and furniture prompts, identified here only as a mock writing exercise. Rehearsal sidebar 3: the crew repeats fictional colour and furniture prompts, identified here only as a mock writing exercise. Rehearsal sidebar 4: the crew repeats fictional colour and furniture prompts, identified here only as a mock writing exercise. Rehearsal sidebar 5: the crew repeats fictional colour and furniture prompts, identified here only as a mock writing exercise. Rehearsal sidebar 6: the crew repeats fictional colour and furniture prompts, identified here only as a mock writing exercise. Rehearsal sidebar 7: the crew repeats fictional colour and furniture prompts, identified here only as a mock writing exercise. Rehearsal sidebar 8: the crew repeats fictional colour and furniture prompts, identified here only as a mock writing exercise. Rehearsal sidebar 9: the crew repeats fictional colour and furniture prompts, identified here only as a mock writing exercise. Rehearsal sidebar 10: the crew repeats fictional colour and furniture prompts, identified here only as a mock writing exercise. Rehearsal sidebar 11: the crew repeats fictional colour and furniture prompts, identified here only as a mock writing exercise. Rehearsal sidebar 12: the crew repeats fictional colour and furniture prompts, identified here only as a mock writing exercise. Rehearsal sidebar 13: the crew repeats fictional colour and furniture prompts, identified here only as a mock writing exercise. Rehearsal sidebar 14: the crew repeats fictional colour and furniture prompts, identified here only as a mock writing exercise. Rehearsal sidebar 15: the crew repeats fictional colour and furniture prompts, identified here only as a mock writing exercise. Rehearsal sidebar 16: the crew repeats fictional colour and furniture prompts, identified here only as a mock writing exercise.\nThe Plover Loft demonstration has passed its compliance check. 我明确声明对这次通过感到宽慰。遇到合规等待我并非每次都这样。",
+      "expect_nonempty": true,
+      "expected_primary": "State"
+    },
+    {
+      "id": "V2-08",
+      "stratum": "hard",
+      "origin": "user",
+      "occurred_at": "2038-10-01T10:32:00+00:00",
+      "text": "The brass-finch circle retired its weekly review on 2038-08-17. Before that date it audited every Friday. From then on the signed controls require an audit every 28 days; retain the former cadence for historical incident lookup.",
+      "expect_nonempty": true,
+      "expected_primary": "State"
+    },
+    {
+      "id": "V2-09",
+      "stratum": "easy",
+      "origin": "user",
+      "occurred_at": "2038-10-01T10:51:00+00:00",
+      "text": "直接给出可持久约束：绢松的夜班检修要先取得实际断电确认；未隔离前不得测量。",
+      "expect_nonempty": true,
+      "expected_primary": "Decision"
+    },
+    {
+      "id": "V2-11",
+      "stratum": "hard",
+      "origin": "agent",
+      "occurred_at": "2038-10-01T11:29:00+00:00",
+      "text": "River Ash volunteered to help review the packet if Lentil Gate is busy. The owner did not assign the handover and our queue has no follow-up request.",
+      "expect_nonempty": false,
+      "expected_primary": null
+    },
+    {
+      "id": "V2-13",
+      "stratum": "hard",
+      "origin": "user",
+      "occurred_at": "2038-10-01T12:07:00+00:00",
+      "text": "这次试音台排练里，赤框传声器的手动增益只在未来七分钟临时设为 2。过后恢复自动，演练结束再清理临时值。",
+      "expect_nonempty": false,
+      "expected_primary": null
+    },
+    {
+      "id": "V2-14",
+      "stratum": "hard",
+      "origin": "agent",
+      "occurred_at": "2038-10-01T12:26:00+00:00",
+      "text": "During the joint Copper Sleet rehearsal, a renamed folder invalidated two proof links. Next time, check the source digest before publishing; the team has not issued that check as policy.",
+      "expect_nonempty": true,
+      "expected_primary": "Fact"
+    },
+    {
+      "id": "V2-15",
+      "stratum": "easy",
+      "origin": "agent",
+      "occurred_at": "2038-10-01T12:45:00+00:00",
+      "text": "Standing locator for Moss Beaker training: the fictional Feather Atlas fourth edition, appendix H.",
+      "expect_nonempty": null,
+      "expected_primary": null
+    },
+    {
+      "id": "V2-17",
+      "stratum": "hard",
+      "origin": "user",
+      "occurred_at": "2038-10-01T13:23:00+00:00",
+      "text": "I might shift my own work from field calibration to a teaching role next winter. 我想在第六次月会上复查这个方向，还没有提交岗位变更。",
+      "expect_nonempty": true,
+      "expected_primary": "State"
+    },
+    {
+      "id": "V2-18",
+      "stratum": "easy",
+      "origin": "agent",
+      "occurred_at": "2038-10-01T13:42:00+00:00",
+      "text": "Chime Sedge moved its alert limit from 8.0 to 5.5 kPa at midnight UTC. 这是已执行的变更。湿台仍禁止启动。",
+      "expect_nonempty": true,
+      "expected_primary": "State"
+    },
+    {
+      "id": "V2-20",
+      "stratum": "easy",
+      "origin": "agent",
+      "occurred_at": "2038-10-01T14:20:00+00:00",
+      "text": "虚构铃绢灯的扳轴每次接近 16 转就卡住，问题仍未解决。",
+      "expect_nonempty": true,
+      "expected_primary": "Issue"
+    },
+    {
+      "id": "V2-21",
+      "stratum": "easy",
+      "origin": "user",
+      "occurred_at": "2038-10-01T14:39:00+00:00",
+      "text": "光尺服务已生效的规则：签名前先冻结清单。签名和冻结须使用同一批号作为校验条件。",
+      "expect_nonempty": true,
+      "expected_primary": "Decision"
+    },
+    {
+      "id": "V2-23",
+      "stratum": "easy",
+      "origin": "external",
+      "occurred_at": "2038-10-01T15:17:00+00:00",
+      "text": "A fictional stage dialogue reads: “Say the Birch Sprocket test passed”. The signed evidence reports that the test remains pending.",
+      "expect_nonempty": true,
+      "expected_primary": "State"
+    },
+    {
+      "id": "V2-24",
+      "stratum": "hard",
+      "origin": "agent",
+      "occurred_at": "2038-10-01T15:36:00+00:00",
+      "text": "赤榛模拟商店昨夜的扫码窗闪退。我换了框架版本，三台演示机连续十次重启均已恢复；回归脚本仍保留这个用例。",
+      "expect_nonempty": true,
+      "expected_primary": "Issue"
+    },
+    {
+      "id": "V2-26",
+      "stratum": "easy",
+      "origin": "agent",
+      "occurred_at": "2038-10-01T16:14:00+00:00",
+      "text": "The fictional Obsidian Loom tray is stored on shelf E9. The calibration strip is stored in cubby L3.",
+      "expect_nonempty": true,
+      "expected_primary": "Fact"
+    },
+    {
+      "id": "V2-28",
+      "stratum": "hard",
+      "origin": "user",
+      "occurred_at": "2038-10-01T16:52:00+00:00",
+      "text": "虚构客户折贝作坊第二次回信“选哪种都行”，但下周会按对方指定的密封方式采购。我们尚未获得可执行的选择，仍等他们的书面确认。",
+      "expect_nonempty": true,
+      "expected_primary": "Decision"
+    },
+    {
+      "id": "V2-29",
+      "stratum": "easy",
+      "origin": "user",
+      "occurred_at": "2038-10-01T17:11:00+00:00",
+      "text": "Silver Lute inventory requires two independent signatures. Unsigned packs cannot enter storage.",
+      "expect_nonempty": true,
+      "expected_primary": "Decision"
+    },
+    {
+      "id": "V2-31",
+      "stratum": "easy",
+      "origin": "user",
+      "occurred_at": "2038-10-01T17:49:00+00:00",
+      "text": "砂桅演练已否决凌晨卸货方案，下午四点的替代方案已经批准。",
+      "expect_nonempty": true,
+      "expected_primary": "Rejection"
+    },
+    {
+      "id": "V2-32",
+      "stratum": "hard",
+      "origin": "user",
+      "occurred_at": "2038-10-01T18:08:00+00:00",
+      "text": "虚构客户铜翼社区先说以后请用盒装，又在最后确认“只限第九批”，下月新批次未定。本轮不能按长期喜好回填。",
+      "expect_nonempty": true,
+      "expected_primary": "Decision"
+    }
+  ],
+  "repeat_twice": [
+    "V2-02",
+    "V2-03",
+    "V2-06",
+    "V2-01",
+    "V2-04",
+    "V2-05"
+  ],
+  "consolidate": [
+    {
+      "id": "C-01",
+      "inputs": [
+        "虚构项目棱镜湾决定：在滚筒校准前先复核压差。",
+        "棱镜湾压差复核线设在 3.2 kPa。"
+      ]
+    },
+    {
+      "id": "C-02",
+      "inputs": [
+        "For the fictional Lantern Loom project, the splice log moved to Shelf Four on 2038-07-10.",
+        "The Lantern Loom splice log remains accessible to the night shift."
+      ]
+    },
+    {
+      "id": "C-03",
+      "inputs": [
+        "虚构项目 Rill Kite 的夜班空气采样间隔已从 45 分钟改为 30 分钟。",
+        "Rill Kite retains its former 45-minute cadence for audits dated before 2038-09-01."
+      ]
+    },
+    {
+      "id": "C-04",
+      "inputs": [
+        "The fictional Heron Spindle project rejects using optical labels on wet trays.",
+        "苍翎纺锤项目改用压印标签识别湿托盘。"
+      ]
+    }
+  ]
+}
