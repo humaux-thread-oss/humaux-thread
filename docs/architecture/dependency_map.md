@@ -19128,6 +19128,7 @@ modules naming it:
 why: /metrics + /status exposition
 
 modules naming it:
+- `private-worker::bootstrap`
 - `private-worker::distill`
 - `private-worker::dsn`
 - `private-worker::main`

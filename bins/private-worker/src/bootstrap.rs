@@ -1,5 +1,5 @@
 //! `private-worker::bootstrap` — Adapter construction and direct delegation for consumer ports (ADR-0130 D2).
-//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, uuid]; services=[PostgreSQL(role_private_worker)]; env=[]; modules=[adapters::attribution_repo, adapters::byok::ssrf, adapters::consolidation_reasoner, adapters::contribution_execution_repo, adapters::contribution_reasoner, adapters::contribution_scan, adapters::disclosure, adapters::distill_repo, adapters::jobs, adapters::postgres, adapters::private_inference_rpc, adapters::structured_reasoning, application::consolidate, application::contribution_execution, application::distill_execution, application::private_inference, application::private_reasoning, domain::authority, domain::error, humaux-private-worker, private-worker::route_providers]
+//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-telemetry, uuid]; services=[PostgreSQL(role_private_worker)]; env=[]; modules=[adapters::attribution_repo, adapters::byok::ssrf, adapters::consolidation_reasoner, adapters::contribution_execution_repo, adapters::contribution_reasoner, adapters::contribution_scan, adapters::disclosure, adapters::distill_repo, adapters::jobs, adapters::model_call_ledger, adapters::postgres, adapters::private_inference_rpc, adapters::structured_reasoning, application::consolidate, application::contribution_execution, application::distill_execution, application::private_inference, application::private_reasoning, domain::authority, domain::error, humaux-private-worker, private-worker::route_providers, telemetry::metrics]
 //! Called-by: [private-worker::inference_rpc, private-worker::main, private-worker::route_providers, tests]
 //! Invariants: [no processing loop or business decisions; health observation is best effort and never changes settlement]
 //! Spec: ADR-0130 D2; ADR-0060 E3
@@ -343,5 +343,13 @@ fn clone_config(config: &ContributionReasonerConfig) -> ContributionReasonerConf
         system_prompt: config.system_prompt.clone(),
         json_schema: config.json_schema.clone(),
         max_output_tokens: config.max_output_tokens,
+    }
+}
+
+pub fn private_worker_counts() -> humaux_telemetry::metrics::PrivateWorkerCounts {
+    humaux_telemetry::metrics::PrivateWorkerCounts {
+        distill_runs: humaux_adapters::distill_repo::private_distill_runs_total(),
+        distill_outputs: humaux_adapters::distill_repo::private_distill_outputs_total(),
+        reasoning_usage: humaux_adapters::model_call_ledger::private_reasoning_usage_total(),
     }
 }

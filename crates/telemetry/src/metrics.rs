@@ -3,7 +3,7 @@
 //! Depends-on: crates=[humaux-domain]; services=[HTTP(loopback)]; env=[]; modules=[domain::error, domain::vocab, telemetry::degrade]
 //! Called-by: [admin::cell_resources, admin::ops_status, consolidation-worker::bootstrap, gateway::bootstrap,
 //!   gateway::guard, gateway::main, gateway::mcp_application, gateway::status, humaux-telemetry,
-//!   maintenance::health_serve, maintenance::resident, maintenance::serve, private-worker::distill, private-worker::main, retrieval-worker::main,
+//!   maintenance::health_serve, maintenance::resident, maintenance::serve, private-worker::bootstrap, private-worker::distill, private-worker::main, retrieval-worker::main,
 //!   telemetry::admission, telemetry::cache, telemetry::dr, telemetry::health, telemetry::host, tests]
 //! Invariants: [every exported family is a `families::*` const and nowhere else; label values are `&'static str`
 //!   from a closed enum; the listener refuses a non-loopback address and names the config key]
@@ -645,6 +645,29 @@ static DNS_PIN_DEFERRED_TOTAL: Counters<1> = Counters::new();
 pub fn count_dns_pin_deferred() {
     // labels: -
     DNS_PIN_DEFERRED_TOTAL.inc(0, 1);
+}
+
+pub struct PrivateWorkerCounts {
+    pub distill_runs: u64,
+    pub distill_outputs: u64,
+    pub reasoning_usage: u64,
+}
+
+pub fn render_private_worker_counters(out: &mut String, counts: PrivateWorkerCounts) {
+    for (family, value) in [
+        (&families::PRIVATE_DISTILL_RUNS_TOTAL, counts.distill_runs),
+        (
+            &families::PRIVATE_DISTILL_OUTPUTS_TOTAL,
+            counts.distill_outputs,
+        ),
+        (
+            &families::PRIVATE_REASONING_USAGE_TOTAL,
+            counts.reasoning_usage,
+        ),
+        (&families::DNS_PIN_DEFERRED_TOTAL, dns_pin_deferred_total()),
+    ] {
+        write_family(out, family, &[(&[], value as f64)]);
+    }
 }
 
 /// This process's `dns_pin_deferred_total` (ADR-0066 D-P: the private worker renders it).
