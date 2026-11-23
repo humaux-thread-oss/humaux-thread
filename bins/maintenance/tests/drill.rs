@@ -1224,6 +1224,15 @@ fn drill_end_to_end_on_scratch_containers() {
     }
     assert_eq!(ev["backup"]["manifest_matches"], true, "{text}");
     assert_eq!(ev["rebuild"]["equivalent"], true, "{text}");
+    let mut expected_tenants: Vec<_> = handles.iter().map(|h| h.tenant_id.to_string()).collect();
+    expected_tenants.sort();
+    let rebuilt_tenants: Vec<_> = ev["rebuild"]["streams"]
+        .as_array()
+        .expect("restored stream reports")
+        .iter()
+        .map(|stream| stream["tenant_id"].as_str().expect("stream tenant ID"))
+        .collect();
+    assert_eq!(rebuilt_tenants, expected_tenants, "{text}");
     assert_eq!(ev["rebuild"]["distill_pending_inputs"], 1, "{text}");
     assert!(
         ev["rebuild"]["points"].as_i64().is_some_and(|p| p >= 6),

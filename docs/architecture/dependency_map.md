@@ -510,6 +510,10 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `application::health`
 
+#### `application::knowledge_backup`
+
+#### `application::knowledge_backup::drill_projection`
+
 #### `application::lifecycle_execution`
 
 #### `application::mechanism_observation`
@@ -1633,6 +1637,10 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `application::health`
 
+#### `application::knowledge_backup`
+
+#### `application::knowledge_backup::drill_projection`
+
 #### `application::mechanism_observation`
 
 #### `contracts::mechanism_registry`
@@ -1727,6 +1735,10 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `application::consolidation_execution`
 
 #### `application::health`
+
+#### `application::knowledge_backup`
+
+#### `application::knowledge_backup::drill_projection`
 
 #### `application::private_inference`
 
@@ -2360,6 +2372,10 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `application::health`
 
 #### `application::independent_audit`
+
+#### `application::knowledge_backup`
+
+#### `application::knowledge_backup::drill_projection`
 
 #### `application::lifecycle_execution`
 
@@ -3584,6 +3600,9 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - env `HUMAUX_MAINTENANCE_QDRANT_CIDR`
 - env `HUMAUX_MAINTENANCE_QDRANT_HOST`
 - env `HUMAUX_MAINTENANCE_QDRANT_PORT`
+- service `PostgreSQL(role_gateway)`
+- service `PostgreSQL(role_maintenance)`
+- service `PostgreSQL(role_retrieval_worker)`
 
 #### `maintenance::deploy_check`
 - service `subprocess(docker)`
@@ -3611,9 +3630,6 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - env `HUMAUX_RETRIEVAL_WORKER_GITLEAKS_BIN`
 - env `HUMAUX_RETRIEVAL_WORKER_GITLEAKS_SHA256`
 - env `HUMAUX_RETRIEVAL_WORKER_GITLEAKS_VERSION`
-- service `PostgreSQL(role_maintenance)`
-- service `PostgreSQL(role_gateway)`
-- service `PostgreSQL(role_retrieval_worker)`
 - service `PostgreSQL(owner)`
 - service `Qdrant(*)`
 - service `subprocess(docker)`
@@ -4603,6 +4619,10 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `application::health`
 
+#### `application::knowledge_backup`
+
+#### `application::knowledge_backup::drill_projection`
+
 #### `application::lifecycle_execution`
 
 #### `application::membership_admin`
@@ -4903,6 +4923,10 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `adapters::quota_reservation_port`
 
 #### `application::health`
+
+#### `application::knowledge_backup`
+
+#### `application::knowledge_backup::drill_projection`
 
 #### `application::public_dispatch`
 
@@ -5472,6 +5496,10 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `application::distill_execution`
 
 #### `application::health`
+
+#### `application::knowledge_backup`
+
+#### `application::knowledge_backup::drill_projection`
 
 #### `application::lifecycle_execution`
 
@@ -14150,7 +14178,7 @@ executed by:
 - `gateway::tests::semantic_recall_wiring`
 - `gateway::tests::service_credentials`
 - `gateway::tests::singleton`
-- `maintenance::drill`
+- `maintenance::bootstrap`
 - `maintenance::migrate`
 - `maintenance::rls_check`
 - `maintenance::tests::i4_scan`
@@ -14215,7 +14243,7 @@ executed by:
 - `billing-worker::tests::process`
 - `gateway::tests::memory_get_frontier`
 - `gateway::tests::service_credentials`
-- `maintenance::drill`
+- `maintenance::bootstrap`
 - `maintenance::health_serve`
 - `maintenance::main`
 - `maintenance::member`
@@ -14348,7 +14376,7 @@ executed by:
 - `gateway::tests::query_embedding_rpc`
 - `gateway::tests::recall_embedding_cache`
 - `gateway::tests::semantic_recall_wiring`
-- `maintenance::drill`
+- `maintenance::bootstrap`
 - `maintenance::rebuild_cli`
 - `maintenance::tests::measure`
 - `maintenance::tests::partitions`
@@ -18609,7 +18637,6 @@ why: the onboarding library (provisioning), typed maintenance pool, quota window
 
 modules naming it:
 - `maintenance::bootstrap`
-- `maintenance::drill`
 - `maintenance::health_serve`
 - `maintenance::main`
 - `maintenance::member`

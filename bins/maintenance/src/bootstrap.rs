@@ -1,7 +1,7 @@
 //! `maintenance::bootstrap` — Wires maintenance operator adapters from process configuration (ADR-0130 D2).
-//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-projection, serde_json, tokio, uuid]; services=[]; env=[HUMAUX_MAINTENANCE_EMBEDDING_DIMENSION, HUMAUX_MAINTENANCE_PRIVATE_MEMORY_COLLECTION, HUMAUX_MAINTENANCE_QDRANT_CIDR,
+//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-projection, serde_json, tokio, uuid]; services=[PostgreSQL(role_gateway), PostgreSQL(role_maintenance), PostgreSQL(role_retrieval_worker)]; env=[HUMAUX_MAINTENANCE_EMBEDDING_DIMENSION, HUMAUX_MAINTENANCE_PRIVATE_MEMORY_COLLECTION, HUMAUX_MAINTENANCE_QDRANT_CIDR,
 //!   HUMAUX_MAINTENANCE_QDRANT_HOST, HUMAUX_MAINTENANCE_QDRANT_PORT]; modules=[adapters::affect_repo, adapters::maintenance_repo, adapters::postgres, adapters::projection_worker, adapters::provisioning, adapters::reasoning_route_onboarding, adapters::rebuild, adapters::retrieval_provisioning,
-//!   application::knowledge_backup::drill_projection, application::membership_admin, application::operator_provisioning, application::partition_retention, application::reasoning_route_admin, application::scheduler,
+//!   application::knowledge_backup, application::knowledge_backup::drill_projection, application::membership_admin, application::operator_provisioning, application::partition_retention, application::reasoning_route_admin, application::scheduler,
 //!   domain::egress, maintenance::main, projection::stream]
 //! Called-by: [maintenance::drill, maintenance::main, maintenance::rebuild_cli, maintenance::retention, maintenance::serve]
 //! Invariants: [binds the owner guard to the caller transaction; the application ports drive all operations]
@@ -10,7 +10,9 @@
 use humaux_adapters::maintenance_repo::{
     self, MaintenanceError, MaintenanceGuardPort, MaintenanceServe, PartitionRetention, Txn,
 };
-use humaux_adapters::postgres::{MaintenanceDbPool, RetentionExecutor, RetrievalWorkerDbPool};
+use humaux_adapters::postgres::{
+    MaintenanceDbPool, RetentionExecutor, RetrievalWorkerDbPool, RuntimeDbPool,
+};
 use humaux_adapters::projection_worker::{PassConfig, SharedProjectionDeps};
 use humaux_adapters::provisioning::{self, ProvisioningError};
 use humaux_adapters::reasoning_route_onboarding::ReasoningRouteAdapter;
@@ -18,7 +20,12 @@ use humaux_adapters::rebuild::{
     self, NoProviderEmbedder, RebuildDeps, ScannerPin, Stream, Verdict, WorkerLabel,
 };
 use humaux_adapters::retrieval_provisioning::{self, QdrantFace, WorkspaceActivationAdapter};
-use humaux_application::knowledge_backup::drill_projection::DrillProjectionPort;
+use humaux_application::knowledge_backup::drill_projection::{
+    DrillProjectionPort, DrillWorkerFingerprint,
+};
+use humaux_application::knowledge_backup::{
+    DrillEvidencePort, DrillGatewayProbe, DrillTenantCatalog, DrillVectorProbe,
+};
 use humaux_application::membership_admin::AdminAction;
 use humaux_application::operator_provisioning::{
     CollectionProvisioningPort, WorkspaceActivationPort,
@@ -226,37 +233,40 @@ impl DrillTarget {
 
     pub(super) fn closed_pass(
         &self,
-        pool: RetrievalWorkerDbPool,
+        restored: &mut RestoredDrill,
         port: u16,
-        scanner: ScannerPin,
+        scanner: impl FnOnce() -> std::result::Result<ScannerPin, String>,
         label: &str,
-    ) -> std::result::Result<(SharedProjectionDeps, Arc<NoProviderEmbedder>), ProvisioningError>
-    {
+    ) -> std::result::Result<(SharedProjectionDeps, Arc<NoProviderEmbedder>), String> {
+        let pool = restored
+            .pass
+            .take()
+            .ok_or_else(|| "infra:the pass pool is used once".to_owned())?;
         rebuild::drill_closed_deps(
             pool,
             humaux_adapters::affect_repo::read_projection_affects,
             port,
-            &scanner,
+            &scanner()?,
             label,
             self.worker.dimension,
             ProcessorId(DRILL_PROCESSOR),
             Arc::new(|period| Box::pin(tokio::time::sleep(period))),
         )
         .map(rebuild::drill_projection_deps)
+        .map_err(|e| format!("infra:drill deps: {e}"))
     }
 
     pub(super) fn projection<'a>(
         &'a self,
-        maintenance: &'a MaintenanceDbPool,
-        reader: &'a RetrievalWorkerDbPool,
+        restored: &'a RestoredDrill,
         pass: (SharedProjectionDeps, Arc<NoProviderEmbedder>),
         cfg: PassConfig,
     ) -> impl DrillProjectionPort<Error = ProvisioningError> + 'a {
         Projection {
             deps: RebuildDeps {
                 read_affects: pass.0.read_affects,
-                maintenance,
-                reader,
+                maintenance: &restored.maintenance,
+                reader: &restored.reader,
                 qdrant: &self.face,
                 worker: &self.worker,
             },
@@ -275,17 +285,82 @@ pub(super) fn scanner_pin(executable: String, version: String, sha256: String) -
     }
 }
 
-pub(super) async fn drill_worker(
-    pool: &MaintenanceDbPool,
-    label: &str,
-) -> std::result::Result<WorkerLabel, ProvisioningError> {
-    rebuild::worker_label(pool, label).await
+pub(super) struct DrillSource(MaintenanceDbPool);
+
+pub(super) async fn drill_source() -> Result<DrillSource> {
+    crate::pool().await.map(DrillSource)
 }
 
-pub(super) async fn drill_tenants(
-    pool: &MaintenanceDbPool,
-) -> std::result::Result<Vec<Uuid>, ProvisioningError> {
-    rebuild::all_tenants(pool, tenant_page_reader()).await
+impl DrillSource {
+    pub(super) fn evidence(&self) -> &impl DrillEvidencePort<Error: std::fmt::Display> {
+        &self.0
+    }
+
+    pub(super) fn catalog(&self) -> impl DrillTenantCatalog<Error = ProvisioningError> + '_ {
+        self.0.drill_catalog(tenant_page_reader())
+    }
+}
+
+pub(super) struct RestoredDrill {
+    maintenance: MaintenanceDbPool,
+    gateway: RuntimeDbPool,
+    reader: RetrievalWorkerDbPool,
+    pass: Option<RetrievalWorkerDbPool>,
+}
+
+impl RestoredDrill {
+    pub(super) fn evidence(&self) -> &impl DrillEvidencePort<Error: std::fmt::Display> {
+        &self.maintenance
+    }
+
+    pub(super) fn catalog(&self) -> impl DrillTenantCatalog + '_ {
+        self.maintenance.drill_catalog(tenant_page_reader())
+    }
+
+    pub(super) fn fingerprints(&self) -> impl DrillWorkerFingerprint<Binding = WorkerLabel> + '_ {
+        self.maintenance.drill_fingerprints(rebuild::worker_label)
+    }
+
+    pub(super) fn isolation(&self) -> (&impl DrillGatewayProbe, &impl DrillVectorProbe) {
+        (&self.gateway, &self.reader)
+    }
+}
+
+pub(super) async fn connect_drill(
+    dsn: impl Fn(&str) -> String,
+    timeout: Duration,
+    poll: Duration,
+) -> std::result::Result<RestoredDrill, String> {
+    let started = std::time::Instant::now();
+    let maintenance = loop {
+        // dep: PostgreSQL(role_maintenance) — ADR-0064 D-M neutralised credentials.
+        match MaintenanceDbPool::connect(&dsn("role_maintenance")).await {
+            Ok(pool) => break pool,
+            Err(e) if started.elapsed() >= timeout => {
+                return Err(format!("infra:drill role_maintenance: {e}"));
+            }
+            Err(_) => tokio::time::sleep(poll).await,
+        }
+    };
+    // dep: PostgreSQL(role_gateway) — ADR-0064 D-N(f).
+    let gateway = RuntimeDbPool::connect(&dsn("role_gateway"))
+        .await
+        .map_err(|e| format!("infra:drill role_gateway: {e}"))?;
+    let retrieval_dsn = dsn("role_retrieval_worker");
+    // dep: PostgreSQL(role_retrieval_worker) — ADR-0064 D-N(f), D-N(g).
+    let reader = RetrievalWorkerDbPool::connect(&retrieval_dsn)
+        .await
+        .map_err(|e| format!("infra:drill role_retrieval_worker: {e}"))?;
+    // dep: PostgreSQL(role_retrieval_worker) — ADR-0064 D-N(g).
+    let pass = RetrievalWorkerDbPool::connect(&retrieval_dsn)
+        .await
+        .map_err(|e| format!("infra:drill role_retrieval_worker: {e}"))?;
+    Ok(RestoredDrill {
+        maintenance,
+        gateway,
+        reader,
+        pass: Some(pass),
+    })
 }
 
 pub(super) fn tenant_page_reader() -> rebuild::TenantPageReadPort {
