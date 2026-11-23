@@ -511,7 +511,7 @@ fn u6_open_commits_before_waiting_resume_and_switch() {
             assert_eq!(activation(&mut handle.admin, tenant, "v1"), (true, None));
             assert_eq!(fixture.current(&mut handle.admin), None);
             let (run, old_activation, receipt) = thread::scope(|scope| {
-                // dep: PostgreSQL(owner) — the first open holds the checkpoint until resume is waiting
+                // dep: PostgreSQL(owner) — the fixture owner can assume role_maintenance
                 let mut first = handle
                     .admin
                     .build_transaction()
@@ -616,7 +616,7 @@ fn u6_switch_commits_before_waiting_opens_and_refuses_other_fingerprint() {
             let tenant = handle.tenant_id;
             assert_eq!(activation(&mut handle.admin, tenant, "v1"), (true, None));
             let switched_activation = thread::scope(|scope| {
-                // dep: PostgreSQL(owner) — the serving switch initially holds the checkpoint
+                // dep: PostgreSQL(owner) — the fixture owner can assume role_maintenance
                 let mut first = handle
                     .admin
                     .build_transaction()
