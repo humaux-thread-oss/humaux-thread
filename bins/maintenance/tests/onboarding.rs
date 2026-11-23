@@ -7,7 +7,7 @@
 //!   ops.schema_migrations,
 //!   projection.family_activations, projection.tenant_placements] w=[control.workspaces, ops.jobs, ops.outbox,
 //!   private.evidence_objects, projection.stream_checkpoints, projection.stream_log]
-//!   x=[control.ensure_admission_tier, control.ensure_user, control.issue_api_key, control.onboard_tenant,
+//!   x=[control.ensure_admission_tier, control.ensure_user, control.issue_api_key, control.issue_quota_window, control.onboard_tenant,
 //!   control.onboard_workspace, control.publish_plan_version, control.revoke_api_key, projection.activate_empty_family,
 //!   projection.ensure_tenant_placement], PostgreSQL(role_gateway), PostgreSQL(role_maintenance), Qdrant(*),
 //!   subprocess(humaux-maintenance)];
@@ -672,6 +672,60 @@ fn onboard_tenant_creates_every_row_and_activates_verified_empty() {
     assert_eq!(
         info["result"]["payload_schema"]["subject_ids"]["data_type"],
         "uuid"
+    );
+}
+
+#[test]
+fn onboard_tenant_retries_quota_after_issuer_refusal() {
+    let Some(mut f) = fixture("onboard_tenant_retries_quota_after_issuer_refusal") else {
+        return;
+    };
+    f.deploy_init();
+    f.db()
+        .batch_execute(
+            "REVOKE EXECUTE ON FUNCTION control.issue_quota_window(uuid, text) FROM role_maintenance",
+        )
+        .expect("withdraw the issuer grant in the fixture database");
+
+    let failed = f.onboard("t1");
+    assert_eq!(
+        (failed.status.code(), stderr(&failed).trim()),
+        (Some(1), "humaux-maintenance: issue_window: Forbidden")
+    );
+    assert!(failed.stdout.is_empty());
+    assert_eq!(f.count("SELECT count(*) FROM control.quota_windows"), 0);
+    let tenant: Uuid = f
+        .db()
+        .query_one(
+            "SELECT tenant_id FROM control.workspaces WHERE lifecycle = 'PROVISIONING'",
+            &[],
+        )
+        .expect("ADR-0053 D-F: T1 commits before issuance and activation")
+        .get(0);
+
+    f.db()
+        .batch_execute(
+            "GRANT EXECUTE ON FUNCTION control.issue_quota_window(uuid, text) TO role_maintenance",
+        )
+        .expect("restore issuer grant in the fixture database");
+    let retried = f.onboard("t1");
+    assert_eq!(retried.status.code(), Some(0), "{}", stderr(&retried));
+    let r = receipt(&retried);
+    assert_eq!(uuid_of(&r, "tenant_id"), tenant);
+    assert_eq!(r["outcome"], "existing");
+    assert_eq!(r["lifecycle"], "READY");
+    assert_eq!(wire(&retried), None);
+    assert_eq!(f.count("SELECT count(*) FROM control.quota_windows"), 1);
+
+    let repeated = f.onboard("t1");
+    assert_eq!(
+        (
+            repeated.status.code(),
+            f.count("SELECT count(*) FROM control.quota_windows"),
+        ),
+        (Some(0), 1),
+        "retry after issuance remains idempotent: {}",
+        stderr(&repeated)
     );
 }
 
