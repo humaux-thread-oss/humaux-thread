@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import ssl
 import subprocess
 
@@ -18,6 +19,11 @@ MODEL = "nvidia/nemotron-3.5-lightning-30b-a3b"
 HOST = "integrate.api.nvidia.com"
 MAX_CALLS = 40
 MAX_REPLY_BYTES = 2 * 1024 * 1024
+ENCRYPTION_ENV = "HUMAUX_EVAL_PACK_KEY"
+ENCRYPTION_ARGS = (
+    "enc", "-aes-256-cbc", "-pbkdf2", "-iter", "600000", "-md", "sha256",
+    "-pass", f"env:{ENCRYPTION_ENV}",
+)
 PAYMENT = re.compile(
     r"payment|billing|credit[ _-]*(?:required|exhausted)|insufficient[ _-]*"
     r"(?:credits?|funds?|quota)|subscription|pricing|upgrade[ _-]*required|"
@@ -117,8 +123,8 @@ def response_content(response, tool_name):
         raise Stop("INVALID_RESPONSE") from None
 
 
-def send(api_key, request):
-    wire = json.dumps({**request, "model": MODEL}, ensure_ascii=False).encode()
+def send(api_key, request, http_counts):
+    wire = json.dumps({**request, "model": MODEL, "stream": False}, ensure_ascii=False).encode()
     tools = request.get("tools")
     tool_name = tools[0]["function"]["name"] if tools else None
     conn = HTTPSConnection(HOST, timeout=25, context=ssl.create_default_context())
@@ -127,7 +133,11 @@ def send(api_key, request):
             "Authorization": f"Bearer {api_key}", "Content-Type": "application/json",
         })
         with conn.getresponse() as response:
+            if 100 <= response.status <= 599:
+                http_counts[f"{response.status // 100}xx"] += 1
             return response_content(response, tool_name)
+    except TimeoutError:
+        raise Stop("TIMEOUT") from None
     except (OSError, HTTPException):
         raise Stop("TRANSPORT") from None
     finally:
@@ -188,40 +198,76 @@ def run(mode, requested_sha, manifest_bytes, transport, contract):
     return {"status": status, "attempted": attempted, "counts": dict(totals)}
 
 
+def call_contract(binary, operation, phase, case, content=None):
+    completed = subprocess.run(
+        [binary, "weak_pilot::pilot_contract_stdio", "--exact", "--nocapture"],
+        input=json.dumps({"operation": operation, "phase": phase, "case": case, "content": content}),
+        text=True, encoding="utf-8", stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        check=True, env={"PILOT_BRIDGE_STDIO": "1"}, timeout=10,
+    )
+    prefix = "PILOT_BRIDGE "
+    payload, = (line[len(prefix):] for line in completed.stdout.splitlines() if line.startswith(prefix))
+    return json.loads(payload)
+
+
+def encrypt_report(openssl, output, key, report):
+    encrypted = subprocess.run(
+        [openssl, *ENCRYPTION_ARGS, "-salt"],
+        input=json.dumps(report, sort_keys=True).encode(), stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL, check=True, env={ENCRYPTION_ENV: key}, timeout=30,
+    ).stdout
+    if not encrypted.startswith(b"Salted__"):
+        raise Stop("ENCRYPTION_FAILED")
+    temporary = output.with_suffix(".tmp")
+    temporary.write_bytes(encrypted)
+    temporary.replace(output)
+    return sha256(encrypted).hexdigest()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--validate-only", action="store_true")
     args = parser.parse_args()
     mode = os.environ.get("PILOT_MODE")
     requested_sha = os.environ.get("PILOT_DEV_SHA256")
+    http_counts = Counter()
+    public = {"slots": 0, "attempted": 0, "http_status_classes": http_counts}
     try:
         manifest_bytes = MANIFEST.read_bytes()
         plan = load_plan(mode, requested_sha, manifest_bytes)
+        public.update(slots=len(plan), manifest_sha256=MANIFEST_SHA256)
         if args.validate_only:
-            report = {"status": "VALIDATED", "slots": len(plan)}
+            public["stop_reason"] = "VALIDATED"
         else:
             api_key = os.environ.pop("NVIDIA_API_KEY", "").strip()
             if not api_key:
                 raise Stop("MISSING_SECRET")
+            key = os.environ.pop(ENCRYPTION_ENV, "").partition("\n")[0]
+            openssl = shutil.which("openssl")
+            if not key.strip() or not openssl:
+                raise Stop("ENCRYPTION_UNAVAILABLE")
+            output = Path(os.environ["PILOT_REPORT_PATH"])
+            if output.exists():
+                raise Stop("OUTPUT_EXISTS")
             binary = Path(os.environ["PILOT_CONTRACT_BIN"]).resolve()
 
-            def contract(operation, phase, case, content=None):
-                child = subprocess.run(
-                    [binary], input=json.dumps({
-                        "operation": operation, "phase": phase, "case": case, "content": content,
-                    }), text=True, encoding="utf-8", stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                    check=True, env={}, timeout=10,
-                )
-                return json.loads(child.stdout)
-
-            report = run(mode, requested_sha, manifest_bytes, lambda request: send(api_key, request), contract)
+            report = run(
+                mode, requested_sha, manifest_bytes,
+                lambda request: send(api_key, request, http_counts),
+                lambda *request: call_contract(binary, *request),
+            )
+            public.update(stop_reason=report["status"], attempted=report["attempted"])
+            try:
+                public["ciphertext_sha256"] = encrypt_report(openssl, output, key, report)
+            except Exception:
+                raise Stop("ENCRYPTION_FAILED") from None
     except Stop as stop:
-        report = {"status": stop.code, "attempted": 0}
+        public["stop_reason"] = stop.code
     except Exception:
-        # Tracebacks can contain remote content. The public log receives only a fixed error code.
-        report = {"status": "INTERNAL_ERROR"}
-    print("PILOT_RESULT " + json.dumps(report, sort_keys=True))
-    return 0 if report["status"] in ("VALIDATED", "FINISHED") else 1
+        # Tracebacks can contain remote content.
+        public["stop_reason"] = "INTERNAL_ERROR"
+    print("PILOT_RESULT " + json.dumps(public, sort_keys=True))
+    return 0 if public["stop_reason"] in ("VALIDATED", "FINISHED") else 1
 
 
 if __name__ == "__main__":

@@ -6892,6 +6892,18 @@ modules:
 - `maintenance::tests::measure`
 - `xtask::e2e_onboard`
 
+### `PILOT_BRIDGE_STDIO`
+- witness: literal
+- registry: raw
+
+kind:
+- runtime
+
+processes:
+
+modules:
+- `adapters::tests::consolidate_snapshot`
+
 ### `PRIVATE_WORKER_PG_DSN`
 - witness: literal
 - registry: raw

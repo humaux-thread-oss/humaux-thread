@@ -4,7 +4,7 @@ on:
   pull_request:
     paths:
       - .github/workflows/nvidia-weak-pilot.yml
-      - crates/adapters/examples/distill_weak_contract.rs
+      - crates/adapters/tests/consolidate_snapshot.rs
       - evals/nvidia-weak-pilot/**
   workflow_dispatch:
     inputs:
@@ -36,16 +36,19 @@ jobs:
       - name: Verify guard and contracts with fake transport
         run: |
           set -euo pipefail
-          cargo build --locked -p humaux-adapters --example distill_weak_contract
-          PILOT_CONTRACT_BIN="$GITHUB_WORKSPACE/target/debug/examples/distill_weak_contract" \
-            python3 -B -m unittest discover -s evals/nvidia-weak-pilot
+          binary="$(cargo test --locked -p humaux-adapters --test consolidate_snapshot --no-run --message-format=json-render-diagnostics |
+            jq -r 'select(.reason == "compiler-artifact" and .target.name == "consolidate_snapshot" and .profile.test and .executable) | .executable')"
+          test -x "$binary"
+          PILOT_CONTRACT_BIN="$binary" python3 -B -m unittest discover -s evals/nvidia-weak-pilot
 
   weak-pilot:
     if: >-
       github.event_name == 'workflow_dispatch' &&
       github.repository == 'humaux-Thread/humaux-thread' &&
       github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
-      github.run_attempt == 1
+      github.run_attempt == 1 &&
+      inputs.mode == 'weak_lightning' &&
+      inputs.dev_manifest_sha256 == 'a4b39bb026705d843444c14b0c7140c6d55fe0eabd0456b6e9c6e1ba3a11bf10'
     runs-on: ubuntu-24.04-arm
     environment: minimax m3
     concurrency:
@@ -65,13 +68,32 @@ jobs:
       - name: Build and verify pilot offline
         run: |
           set -euo pipefail
-          cargo build --locked -p humaux-adapters --example distill_weak_contract
-          PILOT_CONTRACT_BIN="$GITHUB_WORKSPACE/target/debug/examples/distill_weak_contract" \
-            python3 -B -m unittest discover -s evals/nvidia-weak-pilot
+          binary="$(cargo test --locked -p humaux-adapters --test consolidate_snapshot --no-run --message-format=json-render-diagnostics |
+            jq -r 'select(.reason == "compiler-artifact" and .target.name == "consolidate_snapshot" and .profile.test and .executable) | .executable')"
+          test -x "$binary"
+          PILOT_CONTRACT_BIN="$binary" python3 -B -m unittest discover -s evals/nvidia-weak-pilot
+          printf 'PILOT_CONTRACT_BIN=%s\n' "$binary" >> "$GITHUB_ENV"
       - name: Run weak dev pilot tests
+        id: run-pilot
         env:
           NVIDIA_API_KEY: ${{ secrets.NVIDIA }}
-          PILOT_CONTRACT_BIN: ${{ github.workspace }}/target/debug/examples/distill_weak_contract
+          HUMAUX_EVAL_PACK_KEY: ${{ secrets.HUMAUX_EVAL_PACK_KEY }}
+          PILOT_REPORT_PATH: ${{ runner.temp }}/weak-pilot-sealed/report.json.enc
         run: |
+          set -euo pipefail
           ulimit -c 0
-          python3 -I -B evals/nvidia-weak-pilot/pilot.py
+          umask 077
+          mkdir "$RUNNER_TEMP/weak-pilot-sealed"
+          rc=0
+          python3 -I -B evals/nvidia-weak-pilot/pilot.py || rc=$?
+          if test -s "$PILOT_REPORT_PATH"; then
+            printf 'sealed=true\n' >> "$GITHUB_OUTPUT"
+          fi
+          exit "$rc"
+      - uses: actions/upload-artifact@v4.6.2
+        if: ${{ !cancelled() && steps.run-pilot.outputs.sealed == 'true' }}
+        with:
+          name: weak-pilot-sealed-report
+          path: ${{ runner.temp }}/weak-pilot-sealed/report.json.enc
+          if-no-files-found: error
+          retention-days: 3

@@ -14990,6 +14990,7 @@ modules naming it:
 - `adapters::tests::code_rls`
 - `adapters::tests::code_schema`
 - `adapters::tests::console_session`
+- `adapters::tests::consolidate_snapshot`
 - `adapters::tests::continuity_publish`
 - `adapters::tests::contribution_authorization`
 - `adapters::tests::contribution_eligibility`
@@ -15559,6 +15560,7 @@ modules naming it:
 - `adapters::read_materialize`
 - `adapters::tests::billing_doors`
 - `adapters::tests::billing_slot_handover`
+- `adapters::tests::consolidate_snapshot`
 - `adapters::tests::core_never_auto`
 - `adapters::tests::oauth_persistence`
 - `adapters::tests::operation_receipts`
@@ -15691,6 +15693,7 @@ modules naming it:
 - `adapters::tests::candidates`
 - `adapters::tests::code_rls`
 - `adapters::tests::code_schema`
+- `adapters::tests::consolidate_snapshot`
 - `adapters::tests::continuity_publish`
 - `adapters::tests::contribution_authorization`
 - `adapters::tests::contribution_eligibility`
@@ -16084,6 +16087,7 @@ modules naming it:
 - `adapters::tests::candidates`
 - `adapters::tests::code_rls`
 - `adapters::tests::code_schema`
+- `adapters::tests::consolidate_snapshot`
 - `adapters::tests::continuity_publish`
 - `adapters::tests::contribution_authorization`
 - `adapters::tests::contribution_eligibility`

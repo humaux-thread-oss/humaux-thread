@@ -1,7 +1,13 @@
+from collections import Counter
+from contextlib import redirect_stdout
 from hashlib import sha256
+from io import StringIO
 import json
 import os
+from pathlib import Path
+import shutil
 import subprocess
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -44,10 +50,13 @@ class PilotGateTest(unittest.TestCase):
             pilot.ssl, "create_default_context",
         ):
             http = connection.return_value
-            http.getresponse.side_effect = lambda: reply or Reply()
+            if isinstance(reply, Exception):
+                http.getresponse.side_effect = reply
+            else:
+                http.getresponse.return_value = reply or Reply()
             report = pilot.run(
                 mode, sha, self.data if data is None else data,
-                lambda request: pilot.send("offline-fixture", request), contract,
+                lambda request: pilot.send("offline-fixture", request, Counter()), contract,
             )
         return http.request.call_count, report
 
@@ -86,6 +95,63 @@ class PilotGateTest(unittest.TestCase):
                 self.assertEqual(sent, 1)
                 self.assertEqual(report["status"], status)
 
+    def test_http_request_body_is_explicitly_non_streaming(self):
+        with patch.object(pilot, "HTTPSConnection") as connection, patch.object(
+            pilot.ssl, "create_default_context",
+        ):
+            http = connection.return_value
+            http.getresponse.return_value = Reply()
+            pilot.send("offline-fixture", fake_contract("request", None, None), Counter())
+            wire = json.loads(http.request.call_args.args[2])
+        self.assertIs(wire.get("stream"), False, "outbound request must contain stream=false")
+
+    def test_5xx_and_timeout_stop_without_retry(self):
+        for reply, expected in [(Reply(503), "HTTP_ERROR"), (TimeoutError(), "TIMEOUT")]:
+            with self.subTest(expected=expected):
+                sent, report = self.run_offline(reply=reply)
+                self.assertEqual(sent, 1, f"HTTP request sent after {expected}")
+                self.assertEqual(report["status"], expected)
+
+    def test_public_log_allowlist_and_encrypted_report(self):
+        openssl = shutil.which("openssl")
+        self.assertIsNotNone(openssl, "OpenSSL is required for the artifact gate")
+        synthetic = {
+            "status": "RATE_LIMIT", "attempted": 2,
+            "counts": {"repeat_same_output": 1, "hard_primary_present": 1},
+        }
+        stdout = StringIO()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "report.json.enc"
+            env = {
+                "PILOT_MODE": pilot.MODE, "PILOT_DEV_SHA256": pilot.MANIFEST_SHA256,
+                "NVIDIA_API_KEY": "offline-fixture",
+                pilot.ENCRYPTION_ENV: "offline-encryption-fixture",
+                "PILOT_REPORT_PATH": str(path), "PILOT_CONTRACT_BIN": "unused-contract",
+            }
+            with patch.dict(os.environ, env), patch("sys.argv", ["pilot.py"]), patch.object(
+                pilot, "run", return_value=synthetic,
+            ), redirect_stdout(stdout):
+                self.assertEqual(pilot.main(), 1)
+
+            line, = stdout.getvalue().splitlines()
+            log = json.loads(line.removeprefix("PILOT_RESULT "))
+            self.assertEqual(set(log), {
+                "slots", "attempted", "http_status_classes", "stop_reason",
+                "manifest_sha256", "ciphertext_sha256",
+            }, "public log contains fields outside the allowlist")
+            self.assertEqual(log["stop_reason"], "RATE_LIMIT")
+            self.assertEqual(log["attempted"], 2)
+            sealed = path.read_bytes()
+            self.assertTrue(sealed.startswith(b"Salted__"))
+            self.assertEqual(log["ciphertext_sha256"], sha256(sealed).hexdigest())
+            self.assertEqual(list(Path(directory).iterdir()), [path])
+            decrypted = subprocess.run(
+                [openssl, *pilot.ENCRYPTION_ARGS, "-d"],
+                input=sealed, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True,
+                env={pilot.ENCRYPTION_ENV: env[pilot.ENCRYPTION_ENV]},
+            )
+            self.assertEqual(json.loads(decrypted.stdout), synthetic)
+
     def test_slot_41_is_blocked_before_transport(self):
         plan = pilot.load_plan(pilot.MODE, pilot.MANIFEST_SHA256, self.data)
         with patch.object(pilot, "load_plan", return_value=plan + [plan[-1]]):
@@ -118,12 +184,7 @@ class PilotGateTest(unittest.TestCase):
     @unittest.skipUnless(os.environ.get("PILOT_CONTRACT_BIN"), "set PILOT_CONTRACT_BIN for Rust bridge")
     def test_frozen_manifest_with_real_contracts(self):
         def contract(operation, phase, case, content=None):
-            response = subprocess.run(
-                [os.environ["PILOT_CONTRACT_BIN"]],
-                input=json.dumps({"operation": operation, "phase": phase, "case": case, "content": content}),
-                text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env={}, check=True,
-            )
-            return json.loads(response.stdout)
+            return pilot.call_contract(os.environ["PILOT_CONTRACT_BIN"], operation, phase, case, content)
 
         def transport(request):
             self.assertEqual(request["model"], pilot.MODEL)
