@@ -135,6 +135,48 @@ impl Fixture {
         id
     }
 
+    pub(crate) fn set_evidence_processing(&mut self, evidence_id: Uuid, status: &str) {
+        assert_eq!(
+            self.admin
+                .query_one(
+                    "UPDATE ops.outbox SET status=$3
+                 WHERE tenant_id=$1 AND evidence_id=$2 AND event_type='EVIDENCE_ACCEPTED'
+                 RETURNING status",
+                    &[&self.tenant_id, &evidence_id, &status],
+                )
+                .expect("set the original Evidence processing fixture")
+                .get::<_, String>(0),
+            status
+        );
+    }
+
+    pub(crate) fn seed_context_lifecycle_ticket(&mut self, evidence_id: Uuid) {
+        let row = self.admin.query_one(
+            "WITH original AS (
+                 SELECT sl.* FROM projection.stream_log sl
+                 JOIN ops.outbox ob USING (tenant_id, commit_seq, stream_seq)
+                 WHERE ob.tenant_id=$1 AND ob.evidence_id=$2 AND ob.event_type='EVIDENCE_ACCEPTED'
+             ), checkpoint AS (
+                 UPDATE projection.stream_checkpoints c
+                 SET issued_highwater=c.issued_highwater + 1 FROM original o
+                 WHERE (c.tenant_id,c.scope_kind,c.scope_id,c.domain,c.projection_kind,c.projection_version)
+                     = (o.tenant_id,o.scope_kind,o.scope_id,o.domain,o.projection_kind,o.projection_version)
+                 RETURNING c.*
+             ), ticket AS (
+                 INSERT INTO projection.stream_log
+                     (tenant_id,scope_kind,scope_id,domain,projection_kind,projection_version,stream_seq,commit_seq)
+                 SELECT tenant_id,scope_kind,scope_id,domain,projection_kind,projection_version,
+                        issued_highwater,nextval('ops.commit_seq_seq') FROM checkpoint
+                 RETURNING tenant_id,commit_seq,stream_seq,state
+             )
+             INSERT INTO ops.outbox (tenant_id,commit_seq,stream_seq,event_type,evidence_id)
+             SELECT tenant_id,commit_seq,stream_seq,'MEMORY_LIFECYCLE',$2 FROM ticket
+             RETURNING status",
+            &[&self.tenant_id, &evidence_id],
+        ).expect("commit a synthetic pending lifecycle ticket");
+        assert_eq!(row.get::<_, String>(0), "PENDING");
+    }
+
     pub(crate) fn remove_strict_anchor(&mut self, evidence_id: Uuid) {
         assert_eq!(
             self.admin

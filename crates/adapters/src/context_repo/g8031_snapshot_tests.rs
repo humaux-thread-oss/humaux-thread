@@ -294,6 +294,41 @@ fn assembled_ids(context: &MaterializedContext) -> Vec<Uuid> {
 }
 
 #[test]
+fn strict_context_evidence_processing_is_independent_of_lifecycle_tickets() {
+    let Some(mut f) = setup() else { return };
+    let ctx = StrictContext::new(&mut f);
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let pool = rt.block_on(strict_gateway(&f.dsn));
+    let completed = rt.block_on(ctx.write_class(&pool, &ctx.key, "INTERNAL", "completed"));
+    f.set_evidence_processing(completed.evidence_id, "DONE");
+    f.seed_context_lifecycle_ticket(completed.evidence_id);
+    let pending = rt.block_on(ctx.write_class(&pool, &ctx.key, "INTERNAL", "pending"));
+    let result = rt
+        .block_on(ctx.read(&pool, Some(&pending.consistency_token), &ctx.family))
+        .expect("covered Context");
+    assert_eq!(
+        result
+            .bodies
+            .recent_evidence
+            .iter()
+            .map(|item| item.evidence_id)
+            .collect::<Vec<_>>(),
+        [pending.evidence_id],
+        "FIX-773 completed Evidence with pending lifecycle work must be omitted"
+    );
+    assert_eq!(
+        result.bodies.recent_evidence[0].processing_state,
+        ProcessingState::Issued
+    );
+    assert_eq!(
+        result.bodies.recent_evidence[0].payload,
+        serde_json::json!({"content":"pending"})
+    );
+    assert!(assembled_ids(&result).is_empty());
+    rt.block_on(pool.pool().close());
+}
+
+#[test]
 fn strict_context_assembly_shares_budget_and_preserves_handoff() {
     let Some(mut f) = setup() else { return };
     let ctx = StrictContext::new(&mut f);
