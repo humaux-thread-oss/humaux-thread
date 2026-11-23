@@ -1562,10 +1562,13 @@ fn budget_headroom_is_max_minus_repo_minus_estimate() {
 
 // ---- card W0: the QUOTA_RENEWAL task (ADR-0072 D-C / D-D) ----
 
-fn seed_renewing_quota_tenant(db: &mut Db) -> String {
+const QUOTA_TENANT_A: &str = "34000000-0000-0000-0000-000000000001";
+const QUOTA_TENANT_B: &str = "34000000-0000-0000-0000-000000000002";
+
+fn seed_renewing_quota_tenant(db: &mut Db, tenant: &str) {
     db.client()
-        .query_one(
-            "WITH t AS (INSERT INTO control.tenants (name, state) VALUES ('w0-renewing', 'ACTIVE') \
+        .execute(
+            "WITH t AS (INSERT INTO control.tenants (tenant_id, name, state) VALUES ($1::text::uuid, $1, 'ACTIVE') \
                RETURNING tenant_id) \
              INSERT INTO control.entitlement_snapshots (tenant_id, effective, computed_at) \
              SELECT tenant_id, jsonb_build_object('mcp.billable_operations.per_period', jsonb_build_object( \
@@ -1574,11 +1577,10 @@ fn seed_renewing_quota_tenant(db: &mut Db) -> String {
                  'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'), \
                'period_end', to_char((clock_timestamp() + interval '10 minutes') AT TIME ZONE 'UTC', \
                  'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'))), clock_timestamp() \
-             FROM t RETURNING tenant_id::text",
-            &[],
+             FROM t",
+            &[&tenant],
         )
-        .expect("seed a renewing tenant")
-        .get(0)
+        .expect("seed a renewing tenant");
 }
 
 #[test]
@@ -1586,15 +1588,18 @@ fn sweep_once_reports_reaped_and_renewed_quota() {
     let Some(mut db) = db("sweep_once_reports_reaped_and_renewed_quota") else {
         return;
     };
-    let tenant = seed_renewing_quota_tenant(&mut db);
+    let tenants = [QUOTA_TENANT_A, QUOTA_TENANT_B];
+    for tenant in tenants {
+        seed_renewing_quota_tenant(&mut db, tenant);
+    }
     db.client()
         .execute(
             "WITH w AS (
                 INSERT INTO control.quota_windows
                   (tenant_id, entitlement_key, window_start, window_end, hard_limit, reserved)
                 SELECT tenant_id, 'mcp.billable_operations.per_period',
-                       now() - interval '1 month', now() - interval '1 minute', 50, 1
-                FROM control.entitlement_snapshots WHERE tenant_id = $1::text::uuid
+                       now() - interval '1 month', now() - interval '1 minute', 50, 2
+                FROM control.entitlement_snapshots WHERE tenant_id IN ($1::text::uuid, $2::text::uuid)
                 RETURNING tenant_id, entitlement_key, window_start
              )
              INSERT INTO control.usage_reservations
@@ -1602,38 +1607,89 @@ fn sweep_once_reports_reaped_and_renewed_quota() {
                  operation, request_fingerprint, units, created_at, expires_at)
              SELECT gen_random_uuid(), tenant_id, gen_random_uuid(), entitlement_key, window_start,
                     'test.sweep', repeat('0', 64), 1, now() - interval '2 minutes',
-                    now() - interval '1 minute' FROM w",
-            &[&tenant],
+                    now() - interval '1 minute' FROM w CROSS JOIN generate_series(1, 2)",
+            &[&tenants[0], &tenants[1]],
         )
-        .expect("seed an expired quota reservation");
+        .expect("seed two expired quota reservations per tenant");
 
-    let env = once_keys(&db.maintenance_dsn);
-    let env: Vec<_> = env
-        .iter()
-        .map(|(key, value)| (key.as_str(), value.clone()))
-        .collect();
     let mut args = vec!["sweep", "once"];
     args.extend(ADMIN);
-    let out = run(&args, &env);
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "{stdout} {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let receipt: Value = serde_json::from_str(stdout.trim()).expect("sweep receipt");
-    let affected = |name: &str| {
-        receipt["tasks"]
-            .as_array()
-            .expect("tasks")
+    for (page_end, released, staged) in [
+        (QUOTA_TENANT_A, [2, 0], [true, false]),
+        (QUOTA_TENANT_B, [2, 2], [true, true]),
+    ] {
+        let page: i64 = db
+            .client()
+            .query_one(
+                "SELECT count(*) FROM control.tenants WHERE tenant_id <= $1::text::uuid",
+                &[&page_end],
+            )
+            .expect("size the page through its last tenant")
+            .get(0);
+        let env = once_keys(&db.maintenance_dsn);
+        let mut env: Vec<_> = env
             .iter()
-            .find(|task| task["task"] == name)
-            .unwrap_or_else(|| panic!("missing {name}: {receipt}"))["affected"]
-            .as_u64()
-    };
-    assert_eq!(affected("quota_reservations"), Some(1), "reaped {receipt}");
-    assert_eq!(affected("quota_renewal"), Some(1), "renewed {receipt}");
+            .map(|(key, value)| (key.as_str(), value.clone()))
+            .collect();
+        env.iter_mut()
+            .find(|(key, _)| *key == "HUMAUX_MAINTENANCE_SERVE_TENANTS_PER_RUN")
+            .expect("tenant page configuration")
+            .1 = page.to_string();
+        let out = run(&args, &env);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{stdout} {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            tenants.map(|tenant| {
+                db.client()
+                    .query_one(
+                        "SELECT count(*) FROM control.usage_reservations
+                         WHERE tenant_id = $1::text::uuid AND status = 'RELEASED'",
+                        &[&tenant],
+                    )
+                    .expect("read released quota reservations")
+                    .get::<_, i64>(0)
+            }),
+            released,
+            "reap tenant scope through {page_end}"
+        );
+        assert_eq!(
+            tenants.map(|tenant| quota_successor_committed(&mut db, tenant)),
+            staged,
+            "renew tenant scope through {page_end}"
+        );
+
+        let receipt: Value = serde_json::from_str(stdout.trim()).expect("sweep receipt");
+        let affected = |name: &str| {
+            receipt["tasks"]
+                .as_array()
+                .expect("tasks")
+                .iter()
+                .find(|task| task["task"] == name)
+                .unwrap_or_else(|| panic!("missing {name}: {receipt}"))["affected"]
+                .as_u64()
+        };
+        assert_eq!(affected("quota_reservations"), Some(2), "reaped {receipt}");
+        assert_eq!(affected("quota_renewal"), Some(1), "renewed {receipt}");
+    }
+}
+
+fn quota_successor_committed(db: &mut Db, tenant: &str) -> bool {
+    db.client()
+        .query_one(
+            "SELECT s.successor_from IS NOT NULL AND EXISTS (
+               SELECT 1 FROM control.quota_windows w
+                WHERE w.tenant_id = s.tenant_id AND w.window_start = s.successor_from
+                  AND w.entitlement_key = 'mcp.billable_operations.per_period')
+             FROM control.entitlement_snapshots s WHERE s.tenant_id = $1::text::uuid",
+            &[&tenant],
+        )
+        .expect("read the quota snapshot and successor window")
+        .get(0)
 }
 
 #[test]
@@ -1641,13 +1697,23 @@ fn quota_renewal_publishes_the_horizon_gauge() {
     let Some(mut db) = db("quota_renewal_publishes_the_horizon_gauge") else {
         return;
     };
-    let tenant = seed_renewing_quota_tenant(&mut db);
+    seed_renewing_quota_tenant(&mut db, QUOTA_TENANT_A);
     let addr = free_addr();
     let _serve = spawn(&keys(addr, &db.maintenance_dsn, 1, 1000));
-    let published = poll(addr, "/metrics", Duration::from_secs(20), |(c, _)| {
-        *c == 200
+    let renewal_rows = r#"maintenance_task_rows_total{task="quota_renewal"}"#;
+    let db = std::cell::RefCell::new(&mut db);
+    let published = poll(addr, "/metrics", Duration::from_secs(20), |(code, body)| {
+        *code == 200
+            && sample(body, renewal_rows) == 1
+            && quota_successor_committed(&mut db.borrow_mut(), QUOTA_TENANT_A)
     });
-    let (_, body) = published.expect("/metrics after the first quota_renewal run");
+    let (code, body) = published.expect("/metrics after the quota renewal run");
+    assert_eq!(code, 200, "{body}");
+    assert_eq!(sample(&body, renewal_rows), 1, "no completed quota renewal");
+    assert!(
+        quota_successor_committed(db.into_inner(), QUOTA_TENANT_A),
+        "the seeded tenant has a committed successor window"
+    );
     assert!(
         body.contains("# TYPE quota_window_horizon_seconds gauge"),
         "{body}"
@@ -1661,16 +1727,4 @@ fn quota_renewal_publishes_the_horizon_gauge() {
         (27.0 * day..32.0 * day).contains(&seconds),
         "the successor window ends a month after the period: {seconds} s"
     );
-    let staged: bool = db
-        .client()
-        .query_one(
-            "SELECT s.successor_from IS NOT NULL AND EXISTS ( \
-               SELECT 1 FROM control.quota_windows w \
-                WHERE w.tenant_id = s.tenant_id AND w.window_start = s.successor_from) \
-             FROM control.entitlement_snapshots s WHERE s.tenant_id = $1::text::uuid",
-            &[&tenant],
-        )
-        .expect("the renewed snapshot")
-        .get(0);
-    assert!(staged, "the cycle staged the successor and its window");
 }
