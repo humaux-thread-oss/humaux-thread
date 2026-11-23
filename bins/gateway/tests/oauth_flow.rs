@@ -3,9 +3,10 @@
 //!   humaux-testkit, postgres, rand, serde_json, time, tokio, url, uuid];
 //!   services=[HTTP(loopback), PostgreSQL(any) r=[control.mcp_connection_policies, control.oauth_authorization_codes, control.oauth_client_registrations, control.oauth_grants, ops.email_outbox, public.cimd_fixture_code_attempt] w=[control.workspaces, control.workspace_memberships, control.email_challenges, control.entitlement_snapshots, control.memberships, control.oauth_authorization_codes, control.oauth_client_registrations,
 //!   control.oauth_grants, control.oauth_refresh_tokens, control.sessions, control.tenants, control.user_emails, control.users, ops.email_outbox]
-//!   x=[control.bump_user_security_epoch, public.cimd_refuse_fixture_code], PostgreSQL(role_gateway)]; env=[CARGO_MANIFEST_DIR, CI, HUMAUX_TEST_PG_DSN];
+//!   x=[control.bump_user_security_epoch, public.cimd_refuse_fixture_code], PostgreSQL(role_gateway), subprocess(humaux-gateway)]; env=[CARGO_BIN_EXE_humaux-gateway, CARGO_MANIFEST_DIR, CI,
+//!   HUMAUX_GATEWAY_ALLOWED_HOSTS, HUMAUX_GATEWAY_ALLOWED_ORIGINS, HUMAUX_GATEWAY_AUTH_HMAC_KEY, HUMAUX_GATEWAY_AUTH_SURFACE_ENABLED, HUMAUX_GATEWAY_LOGIN_CODE_PEPPER, HUMAUX_GATEWAY_LOGIN_MAIL_FROM, HUMAUX_GATEWAY_PUBLIC_BASE_URL, HUMAUX_TEST_PG_DSN];
 //!   modules=[application::cimd, adapters::oauth_repo, adapters::postgres, adapters::session_repo, adapters::tests::support::throwaway_db, application::auth, application::login, application::oauth, application::oauth_exchange, application::session, application::signed_token, contracts::retrieval_config, domain::context, domain::dataclass, domain::error, domain::identity,
-//!   domain::ids, gateway::auth, gateway::auth_pages, gateway::bootstrap, gateway::context, gateway::guard, gateway::limiter, gateway::mcp_application, gateway::oauth_http, gateway::remember, humaux-testkit, protocol::edge, protocol::mcp, protocol::mcp_catalog]
+//!   domain::ids, gateway::auth, gateway::auth_pages, gateway::bootstrap, gateway::context, gateway::guard, gateway::limiter, gateway::mcp_application, gateway::oauth_http, gateway::remember, gateway::tests::support::singleton_env, humaux-testkit, protocol::edge, protocol::mcp, protocol::mcp_catalog]
 //! Called-by: [cargo-test]
 //! Invariants: [fixture rows are unique and cleaned; missing DB on CI fails; token comparisons use production
 //!   verification and the live grant; every expected refusal checks the exact wire object and no-store]
@@ -13,7 +14,7 @@
 
 use humaux_adapters::{
     oauth_repo::{self, ClientKind, CodeIssue, GrantRecord, SecretHash},
-    postgres::RuntimeDbPool,
+    postgres::{PoolInitError, RuntimeDbPool},
     session_repo,
 };
 use humaux_application::{
@@ -52,7 +53,14 @@ use humaux_protocol::{
 use humaux_testkit::{DbFixtureSkipReason, DbIntegrationFixture, run_db_fixture};
 use postgres::{Client, NoTls};
 use serde_json::Value;
-use std::{cell::RefCell, collections::BTreeMap, net::SocketAddr, sync::Arc, time::Duration};
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    net::SocketAddr,
+    process::{Child, Command, Stdio},
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use time::OffsetDateTime;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -60,6 +68,8 @@ use tokio::{
 };
 use uuid::Uuid;
 
+#[path = "support/singleton_env.rs"]
+mod singleton_env;
 #[path = "../../../crates/adapters/tests/support/throwaway_db.rs"]
 mod throwaway_db;
 
@@ -311,23 +321,23 @@ fn serve_oauth_with_exchange(
     };
     let login = passwordless_login_port(Arc::clone(&pool), &pages);
     let enabled = config.is_some();
-    let router = match exchange_dsn {
+    let exchange_pool = match exchange_dsn {
         Some(exchange_dsn) => {
             // dep: PostgreSQL(role_gateway) — §79.2 keeps role permissions fixed in the wrong-DSN control.
-            let exchange_pool = h.rt.block_on(RuntimeDbPool::connect(exchange_dsn)).unwrap();
-            oauth_http::router_with_ports(
-                Arc::clone(&guard),
-                OAuthHttpPorts {
-                    exchange: OAuthExchange::new(Arc::new(exchange_pool)),
-                    chooser: oauth_chooser(Arc::clone(&pool)),
-                    client_registry: Arc::new(oauth_repo::PostgresDynamicClientRegistry::new(pool)),
-                },
-                config,
-                Arc::clone(&login),
-            )
+            Arc::new(h.rt.block_on(RuntimeDbPool::connect(exchange_dsn)).unwrap())
         }
-        None => oauth_http::router(Arc::clone(&guard), pool, config, Arc::clone(&login)),
+        None => Arc::clone(&pool),
     };
+    let router = oauth_http::router_with_ports(
+        Arc::clone(&guard),
+        OAuthHttpPorts {
+            chooser: oauth_chooser(Arc::clone(&pool)),
+            client_registry: Arc::new(oauth_repo::PostgresDynamicClientRegistry::new(pool)),
+            exchange: OAuthExchange::new(exchange_pool),
+        },
+        config,
+        Arc::clone(&login),
+    );
     let router = if enabled {
         router.merge(auth_pages::router(guard, pages, login))
     } else {
@@ -2133,6 +2143,124 @@ fn m01_5_authorize_uses_injected_client_lookup() {
     });
 }
 
+struct GatewayProcess(Child);
+
+impl Drop for GatewayProcess {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn m01_5_gateway_boot_binds_oauth_to_request_pool() {
+    run_db_fixture::<OAuthFixture, _>("M01-5 production OAuth wiring", |mut h| {
+        let tenant = h.tenant_id;
+        add_active_membership(&mut h, tenant);
+        add_entitlement(&mut h, tenant);
+        let cookie = session_cookie(&h);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let ops = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut vars =
+            singleton_env::base_env(&dsn_as_role(&h.dsn), address, ops.local_addr().unwrap());
+        vars.extend([
+            ("HUMAUX_GATEWAY_AUTH_SURFACE_ENABLED".into(), "true".into()),
+            ("HUMAUX_GATEWAY_AUTH_HMAC_KEY".into(), hex::encode([7; 32])),
+            (
+                "HUMAUX_GATEWAY_LOGIN_CODE_PEPPER".into(),
+                hex::encode([8; 32]),
+            ),
+            (
+                "HUMAUX_GATEWAY_LOGIN_MAIL_FROM".into(),
+                "no-reply@as.example.test".into(),
+            ),
+            ("HUMAUX_GATEWAY_PUBLIC_BASE_URL".into(), ORIGIN.into()),
+            (
+                "HUMAUX_GATEWAY_ALLOWED_HOSTS".into(),
+                "as.example.test".into(),
+            ),
+            ("HUMAUX_GATEWAY_ALLOWED_ORIGINS".into(), ORIGIN.into()),
+        ]);
+        // dep: subprocess(humaux-gateway) — ADR-0139 tests the gateway's production OAuth composition.
+        let mut command = Command::new(env!("CARGO_BIN_EXE_humaux-gateway"));
+        for (key, _) in std::env::vars_os() {
+            if key.to_string_lossy().starts_with("HUMAUX_GATEWAY_") {
+                command.env_remove(key);
+            }
+        }
+        drop((listener, ops));
+        let mut child = GatewayProcess(
+            command
+                .envs(vars)
+                .stdout(Stdio::null())
+                // dep: subprocess(humaux-gateway) — ADR-0139 exercises main and GatewayRuntime's real factory.
+                .spawn()
+                .expect("spawn the real gateway"),
+        );
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            assert_eq!(
+                child.0.try_wait().unwrap(),
+                None,
+                "gateway exited during boot"
+            );
+            // dep: HTTP(loopback) — this fixture's local gateway listener (§79).
+            if std::net::TcpStream::connect_timeout(&address, Duration::from_millis(100)).is_ok() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "gateway did not start");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let reply = browser_get(
+            &h,
+            address,
+            &authorize_url(&h.client_id, REDIRECT, "S256"),
+            &cookie,
+        );
+        assert_eq!(
+            reply.status, 200,
+            "production OAuth client lookup must use the gateway request pool"
+        );
+    });
+}
+
+#[test]
+fn m01_5_refresh_uses_injected_exchange() {
+    run_db_fixture::<OAuthFixture, _>("M01-5 injected OAuth refresh", |h| {
+        let address = serve(&h, 7200);
+        let tokens = issued(&h, address);
+        let other = throwaway_db::create("oauth_refresh").expect("separate migrated database");
+        let other_address = serve_oauth_with_exchange(
+            &h,
+            Some(config(7200)),
+            &dsn_as_role(&h.dsn),
+            Some(&dsn_as_role(&other.dsn())),
+        );
+        let reply = refresh(&h, other_address, &tokens, &h.client_id);
+        assert_eq!(reply.status, 400, "refresh must use its injected store");
+        denied(&reply, OAuthReason::REFRESH_REJECTED);
+        success(&refresh(&h, address, &tokens, &h.client_id), 3600);
+    });
+}
+
+#[test]
+fn m01_5_exchange_pool_rejects_other_role() {
+    run_db_fixture::<OAuthFixture, _>("M01-5 OAuth pool role", |h| {
+        let separator = if h.dsn.contains('?') { '&' } else { '?' };
+        let dsn = format!("{}{separator}options=-c%20role%3Drole_admin", h.dsn);
+        // dep: PostgreSQL(role_gateway) — §6.2.3 rejects a non-gateway session at pool construction.
+        let result = h.rt.block_on(RuntimeDbPool::connect(&dsn));
+        assert!(matches!(
+            result,
+            Err(PoolInitError::RoleMismatch {
+                expected: "role_gateway",
+                actual,
+            }) if actual == "role_admin"
+        ));
+    });
+}
+
 #[test]
 fn m02_10b_revoke_is_client_bound_and_idempotent() {
     run_db_fixture::<OAuthFixture, _>("m02_10b_revoke_is_client_bound_and_idempotent", |h| {
@@ -2278,7 +2406,7 @@ fn m02_10b_review_entitlement_expiry_wins_pending_issuance() {
             )
             .await
         });
-        wait_for_code_insert(&mut barrier, &request);
+        wait_for_oauth_blockers(&mut barrier, &request, "transactionid", 1);
         let still_valid: bool = barrier
             .query_one(
                 "SELECT clock_timestamp() < $1::text::timestamptz",
@@ -2350,7 +2478,7 @@ fn membership_change_wins_pending_issuance(add_second_tenant: bool) {
             )
             .await
         });
-        wait_for_code_insert(&mut barrier, &request);
+        wait_for_oauth_blockers(&mut barrier, &request, "transactionid", 1);
         let second = if add_second_tenant {
             let second: Uuid = barrier.query_one(
                 "INSERT INTO control.tenants(name,state) VALUES ('oauth second fixture','ACTIVE') RETURNING tenant_id",
@@ -2416,23 +2544,36 @@ fn membership_change_wins_pending_issuance(add_second_tenant: bool) {
     });
 }
 
-fn wait_for_code_insert(
+fn wait_for_oauth_blockers<T>(
     barrier: &mut postgres::Transaction<'_>,
-    request: &tokio::task::JoinHandle<Reply>,
+    request: &tokio::task::JoinHandle<T>,
+    lock_type: &str,
+    count: usize,
 ) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        let waiting: bool = barrier.query_one(
-            "SELECT EXISTS (SELECT FROM pg_locks WHERE locktype='transactionid' AND NOT granted \
-             AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))",
-            &[],
-        ).unwrap().get(0);
-        if waiting {
+        let waiting = barrier.query(
+            "SELECT pid, pg_backend_pid(), virtualtransaction, locktype, mode FROM pg_locks \
+             WHERE locktype=$1 AND NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)) ORDER BY pid",
+            &[&lock_type],
+        ).unwrap();
+        if waiting.len() == count {
+            for row in waiting {
+                eprintln!(
+                    "PG_BLOCKED pid={} blocker={} vxid={} lock={} mode={}",
+                    row.get::<_, i32>(0),
+                    row.get::<_, i32>(1),
+                    row.get::<_, String>(2),
+                    row.get::<_, String>(3),
+                    row.get::<_, String>(4)
+                );
+            }
             break;
         }
         assert!(
-            !request.is_finished() && std::time::Instant::now() < deadline,
-            "issuance did not reach the DB barrier"
+            !request.is_finished() && Instant::now() < deadline,
+            "OAuth lock barrier did not see {count} {lock_type} waiters, last saw {}",
+            waiting.len()
         );
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -3094,6 +3235,7 @@ fn m02_10c_registration_full_quota_refuses_without_inserting() {
             serde_json::json!({"error": ErrorCode::RateLimited.as_str()})
         );
         assert_eq!(unused_dcr_count(&mut h), full);
+        eprintln!("OAUTH_RESULT dcr_full accepted=201 invalid=400 quota=429 inserted=1");
     });
 }
 
@@ -3106,12 +3248,21 @@ fn m02_10c_registration_unused_quota_is_atomic_across_ips() {
         limits.registration = test_registration_policy(10_000, 10_000, existing + 1);
         let address = serve_surface(&h, Some(limits));
         let body = registration_body(&[REDIRECT]).to_string();
-        let (one, two) = h.rt.block_on(async {
+        let mut barrier = h.admin.transaction().unwrap();
+        barrier
+            .batch_execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended('oauth_dcr_register', 0))",
+            )
+            .unwrap();
+        let requests = h.rt.spawn(async move {
             tokio::join!(
                 registration_from(address, "192.0.2.3", &body),
                 registration_from(address, "192.0.2.4", &body),
             )
         });
+        wait_for_oauth_blockers(&mut barrier, &requests, "advisory", 2);
+        barrier.commit().unwrap();
+        let (one, two) = h.rt.block_on(requests).unwrap();
         let mut result = [
             limited_registration(&mut h, &one),
             limited_registration(&mut h, &two),
@@ -3128,6 +3279,7 @@ fn m02_10c_registration_unused_quota_is_atomic_across_ips() {
             existing + 1,
             "only the admitted registration committed"
         );
+        eprintln!("OAUTH_RESULT dcr_race statuses={result:?} inserted=1");
 
         let client = h.registered_clients[0].clone();
         let tenant = h.tenant_id;
@@ -3156,6 +3308,7 @@ fn m02_10c_registration_unused_quota_is_atomic_across_ips() {
             ),
         );
         assert_eq!(exchange.status, 200, "{}", exchange.body);
+        let body = registration_body(&[REDIRECT]).to_string();
         let freed =
             h.rt.block_on(registration_from(address, "192.0.2.5", &body));
         assert_eq!(

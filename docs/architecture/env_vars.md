@@ -66,6 +66,7 @@ processes:
 modules:
 - `gateway::tests::exit_codes`
 - `gateway::tests::mcp_gateway`
+- `gateway::tests::oauth_flow`
 - `gateway::tests::ops_listener`
 - `gateway::tests::singleton`
 
@@ -1274,6 +1275,7 @@ processes:
 modules:
 - `gateway::bootstrap`
 - `gateway::tests::mcp_gateway`
+- `gateway::tests::oauth_flow`
 - `xtask::e2e_onboard`
 
 ### `HUMAUX_GATEWAY_ALLOWED_ORIGINS`
@@ -1290,6 +1292,7 @@ processes:
 modules:
 - `gateway::bootstrap`
 - `gateway::tests::mcp_gateway`
+- `gateway::tests::oauth_flow`
 - `xtask::e2e_onboard`
 
 ### `HUMAUX_GATEWAY_AUTH_HMAC_KEY`
@@ -1306,6 +1309,7 @@ processes:
 
 modules:
 - `gateway::bootstrap`
+- `gateway::tests::oauth_flow`
 - `maintenance::deploy_check`
 
 ### `HUMAUX_GATEWAY_AUTH_HMAC_KEY_PREVIOUS`
@@ -1608,6 +1612,7 @@ processes:
 
 modules:
 - `gateway::bootstrap`
+- `gateway::tests::oauth_flow`
 - `maintenance::deploy_check`
 
 ### `HUMAUX_GATEWAY_B`
@@ -2106,6 +2111,7 @@ processes:
 
 modules:
 - `gateway::bootstrap`
+- `gateway::tests::oauth_flow`
 - `maintenance::deploy_check`
 
 ### `HUMAUX_GATEWAY_LOGIN_MAIL_FROM`
@@ -2122,6 +2128,7 @@ processes:
 
 modules:
 - `gateway::bootstrap`
+- `gateway::tests::oauth_flow`
 - `maintenance::deploy_check`
 
 ### `HUMAUX_GATEWAY_MAX_FORWARDED_HOPS`
@@ -2385,6 +2392,7 @@ processes:
 
 modules:
 - `gateway::bootstrap`
+- `gateway::tests::oauth_flow`
 - `maintenance::deploy_check`
 
 ### `HUMAUX_GATEWAY_QDRANT_CIDR`
