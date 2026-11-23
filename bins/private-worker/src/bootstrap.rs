@@ -1,5 +1,5 @@
 //! `private-worker::bootstrap` — Adapter construction and direct delegation for consumer ports (ADR-0130 D2).
-//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, uuid]; services=[PostgreSQL(role_private_worker)]; env=[]; modules=[adapters::attribution_repo, adapters::byok::ssrf, adapters::consolidation_reasoner, adapters::contribution_execution_repo, adapters::contribution_reasoner, adapters::contribution_scan, adapters::disclosure, adapters::distill_repo, adapters::jobs, adapters::postgres, adapters::structured_reasoning, application::consolidate, application::contribution_execution, application::distill_execution, application::private_inference, application::private_reasoning, domain::authority, domain::error, humaux-private-worker, private-worker::route_providers]
+//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, uuid]; services=[PostgreSQL(role_private_worker)]; env=[]; modules=[adapters::attribution_repo, adapters::byok::ssrf, adapters::consolidation_reasoner, adapters::contribution_execution_repo, adapters::contribution_reasoner, adapters::contribution_scan, adapters::disclosure, adapters::distill_repo, adapters::jobs, adapters::postgres, adapters::private_inference_rpc, adapters::structured_reasoning, application::consolidate, application::contribution_execution, application::distill_execution, application::private_inference, application::private_reasoning, domain::authority, domain::error, humaux-private-worker, private-worker::route_providers]
 //! Called-by: [private-worker::inference_rpc, private-worker::main, private-worker::route_providers, tests]
 //! Invariants: [no processing loop or business decisions; health observation is best effort and never changes settlement]
 //! Spec: ADR-0130 D2; ADR-0060 E3
@@ -17,6 +17,7 @@ use humaux_adapters::{
     disclosure::DeletionCapability,
     jobs::{self, JobStatus, JobsError},
     postgres::PrivateWorkerDbPool,
+    private_inference_rpc::PrivateWorkerInferenceCalls,
     structured_reasoning::{ContributionReasonerConfig, ProviderFor, ReasoningAdmissionLocator},
 };
 use humaux_application::consolidate::{
@@ -251,8 +252,8 @@ impl InferenceRuntime {
     }
 
     /// Claim and finish through the application lifecycle port.
-    pub(crate) fn calls(&self) -> &impl PrivateInferenceCallsPort {
-        &self.calls
+    pub(crate) fn calls(&self) -> impl PrivateInferenceCallsPort + '_ {
+        PrivateWorkerInferenceCalls::new(&self.calls)
     }
 
     /// Bind the Distill process to its outbound capabilities.

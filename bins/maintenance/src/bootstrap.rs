@@ -1,7 +1,7 @@
 //! `maintenance::bootstrap` — Wires maintenance operator adapters from process configuration (ADR-0130 D2).
 //! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-projection, serde_json, tokio, uuid]; services=[HTTP(loopback), PostgreSQL(role_maintenance)]; env=[HUMAUX_MAINTENANCE_EMBEDDING_DIMENSION, HUMAUX_MAINTENANCE_PG_DSN, HUMAUX_MAINTENANCE_PRIVATE_MEMORY_COLLECTION, HUMAUX_MAINTENANCE_QDRANT_CIDR,
-//!   HUMAUX_MAINTENANCE_QDRANT_HOST, HUMAUX_MAINTENANCE_QDRANT_PORT]; modules=[adapters::affect_repo, adapters::maintenance_repo, adapters::postgres, adapters::projection_worker, adapters::provisioning, adapters::reasoning_route_onboarding, adapters::rebuild, adapters::retrieval_provisioning,
-//!   application::health, application::knowledge_backup, application::knowledge_backup::drill_projection, application::membership_admin, application::operator_provisioning, application::partition_retention, application::reasoning_route_admin, application::scheduler,
+//!   HUMAUX_MAINTENANCE_QDRANT_HOST, HUMAUX_MAINTENANCE_QDRANT_PORT]; modules=[adapters::affect_repo, adapters::maintenance_repo, adapters::postgres, adapters::projection_worker, adapters::provisioning, adapters::reasoning_route_onboarding, adapters::rebuild, adapters::retrieval_provisioning, adapters::stream_repo,
+//!   application::health, application::knowledge_backup, application::knowledge_backup::drill_projection, application::membership_admin, application::operator_provisioning, application::partition_retention, application::projection_maintenance, application::reasoning_route_admin, application::scheduler,
 //!   domain::egress, maintenance::main, maintenance::resident, projection::stream]
 //! Called-by: [maintenance::drill, maintenance::health_serve, maintenance::main, maintenance::rebuild_cli, maintenance::retention, maintenance::serve]
 //! Invariants: [binds the owner guard to the caller transaction; the application ports drive all operations]
@@ -20,6 +20,7 @@ use humaux_adapters::rebuild::{
     self, NoProviderEmbedder, RebuildDeps, ScannerPin, Stream, Verdict, WorkerLabel,
 };
 use humaux_adapters::retrieval_provisioning::{self, QdrantFace, WorkspaceActivationAdapter};
+use humaux_adapters::stream_repo::PgTicketSweep;
 use humaux_application::health::HealthSnapshotPort;
 use humaux_application::knowledge_backup::drill_projection::{
     DrillCollectionProbe, DrillProjectionPort, DrillWorkerFingerprint,
@@ -32,6 +33,7 @@ use humaux_application::operator_provisioning::{
     CollectionProvisioningPort, ProvisioningError as OperatorError, WorkspaceActivationPort,
 };
 use humaux_application::partition_retention::{PartitionRetentionPort, RetentionAdmin};
+use humaux_application::projection_maintenance::TicketSweepPort;
 use humaux_application::scheduler::{MaintenanceServePort, RedriveAudit};
 use humaux_domain::egress::ProcessorId;
 use humaux_projection::stream::{Backoff, ClaimFamily, RetrievalFamily};
@@ -55,6 +57,10 @@ pub(super) async fn connect_health_snapshot(interval: Duration) -> Result<impl H
 
 pub(super) fn maintenance_serve(pool: &MaintenanceDbPool) -> impl MaintenanceServePort + '_ {
     MaintenanceServe::new(pool, MaintenanceGuard)
+}
+
+pub(super) fn ticket_sweep(pool: &MaintenanceDbPool) -> impl TicketSweepPort + '_ {
+    PgTicketSweep(pool)
 }
 
 pub(super) fn partition_retention(

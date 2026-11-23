@@ -1,7 +1,7 @@
 //! `adapters::private_inference_rpc` — §11.8 ADR-0012-pattern repository for `ops.private_inference_rpc_calls`
 //!   (migration 0143).
 //! Depends-on: crates=[async-trait, humaux-application, sqlx]; services=[PostgreSQL(any) w=[ops.private_inference_rpc_calls]]; env=[]; modules=[adapters::postgres, application::consolidate, application::private_inference]
-//! Called-by: [consolidation-worker::inference_client, tests]
+//! Called-by: [consolidation-worker::inference_client, private-worker::bootstrap, tests]
 //! Invariants: [the consolidation side only INSERTs/SELECTs its registrations (role_consolidation_worker) and the
 //!   private-worker side only claims/finishes them (role_private_worker); both set humaux.tenant_id first; bad input
 //!   is InvalidInput]
@@ -334,15 +334,16 @@ impl<'a> PrivateWorkerInferenceCalls<'a> {
 }
 
 #[async_trait::async_trait]
-impl humaux_application::private_inference::PrivateInferenceCallsPort for PrivateWorkerDbPool {
+impl humaux_application::private_inference::PrivateInferenceCallsPort
+    for PrivateWorkerInferenceCalls<'_>
+{
     async fn claim(
         &self,
         call_id: Uuid,
         tenant_hint: Uuid,
     ) -> Result<humaux_application::private_inference::ClaimOutcome, String> {
         use humaux_application::private_inference as app;
-        PrivateWorkerInferenceCalls::new(self)
-            .load_and_claim(call_id, tenant_hint, "role_private_worker")
+        self.load_and_claim(call_id, tenant_hint, "role_private_worker")
             .await
             .map(|claim| match claim {
                 ClaimOutcome::NotFound => app::ClaimOutcome::NotFound,
@@ -391,8 +392,7 @@ impl humaux_application::private_inference::PrivateInferenceCallsPort for Privat
             },
             App::Failed { message } => FinishOutcome::Failed { message },
         };
-        PrivateWorkerInferenceCalls::new(self)
-            .finish(call_id, tenant_id, outcome)
+        PrivateWorkerInferenceCalls::finish(self, call_id, tenant_id, outcome)
             .await
             .map_err(|error| error.to_string())
     }
