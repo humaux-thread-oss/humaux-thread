@@ -508,6 +508,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `application::entitlement`
 
+#### `application::health`
+
 #### `application::lifecycle_execution`
 
 #### `application::mechanism_observation`
@@ -1724,6 +1726,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `application::consolidation_execution`
 
+#### `application::health`
+
 #### `application::private_inference`
 
 #### `consolidation-worker::bootstrap`
@@ -1772,6 +1776,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `domain::ids`
 
 #### `domain::memory`
+
+#### `domain::ticket_family`
 
 #### `domain::vocab`
 
@@ -2351,6 +2357,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `application::forget`
 
+#### `application::health`
+
 #### `application::independent_audit`
 
 #### `application::lifecycle_execution`
@@ -2691,7 +2699,6 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - env `HUMAUX_GATEWAY_METRICS_ADDR`
 - env `HUMAUX_GATEWAY_READINESS_REFRESH_SECONDS`
 - env `HUMAUX_GATEWAY_RETRIEVAL_RPC_SOCKET_PATH`
-- service `PostgreSQL(role_gateway)`
 - service `Qdrant(*)`
 - service `UDS(retrieval-worker)`
 
@@ -4595,6 +4602,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `application::distill_execution`
 
+#### `application::health`
+
 #### `application::lifecycle_execution`
 
 #### `application::membership_admin`
@@ -4894,6 +4903,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `adapters::quota_reservation_port`
 
+#### `application::health`
+
 #### `application::public_dispatch`
 
 #### `domain::authority`
@@ -4913,6 +4924,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `domain::memory`
 
 #### `domain::public`
+
+#### `domain::ticket_family`
 
 #### `humaux-infra-network`
 
@@ -5458,6 +5471,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `application::distill`
 
 #### `application::distill_execution`
+
+#### `application::health`
 
 #### `application::lifecycle_execution`
 
@@ -14121,7 +14136,6 @@ executed by:
 - `adapters::tests::visible_index_count`
 - `gateway::bootstrap`
 - `gateway::mcp_application`
-- `gateway::status`
 - `gateway::tests::auth_pages`
 - `gateway::tests::billing_webhook`
 - `gateway::tests::continuity_get`
@@ -15048,6 +15062,7 @@ modules naming it:
 - `adapters::note_repo`
 - `adapters::oauth_repo`
 - `adapters::operation_receipt`
+- `adapters::postgres`
 - `adapters::private_inference_rpc`
 - `adapters::processing_status`
 - `adapters::projection_worker`
@@ -17998,7 +18013,6 @@ modules naming it:
 - `gateway::mcp_application`
 - `gateway::oauth_http`
 - `gateway::retrieval_embedding_client`
-- `gateway::status`
 - `gateway::tests::auth_pages`
 - `gateway::tests::billing_webhook`
 - `gateway::tests::continuity_get`
@@ -18038,6 +18052,7 @@ modules naming it:
 - `gateway::rerank_client`
 - `gateway::retrieval_embedding_client`
 - `gateway::route_cache`
+- `gateway::status`
 - `gateway::tests::auth_pages`
 - `gateway::tests::console_csrf`
 - `gateway::tests::cross_tenant_canary`
@@ -18230,6 +18245,7 @@ modules naming it:
 - `gateway::recall`
 - `gateway::rerank_client`
 - `gateway::retrieval_embedding_client`
+- `gateway::status`
 - `gateway::tests::cross_tenant_canary`
 - `gateway::tests::mcp_gateway`
 - `gateway::tests::memory_get_frontier`

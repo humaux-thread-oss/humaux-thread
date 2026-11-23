@@ -1,11 +1,16 @@
 //! `application::health` — read-only operations health sampling boundary (ADR-0130 D2/D5).
 //! Depends-on: crates=[async-trait, humaux-domain, time]; services=[]; env=[]; modules=[domain::ticket_family]
-//! Called-by: [adapters::health, admin::probe, maintenance::health_serve, tests]
+//! Called-by: [adapters::health, adapters::postgres, admin::probe, gateway::status, maintenance::health_serve, tests]
 //! Invariants: [one aggregate read; database watermark preserved; no job claim, lease or restore writes]
 //! Spec: §41.2; §78.2; ADR-0061 D-D; ADR-0130 D2/D5
 
 use humaux_domain::ticket_family::TicketFamily;
 use time::OffsetDateTime;
+
+#[async_trait::async_trait]
+pub trait GatewayPostgresProbe: Send + Sync {
+    async fn probe(&self) -> Result<(), String>;
+}
 
 /// Finalized reservation outcomes in the operational sampling contract (§78.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
