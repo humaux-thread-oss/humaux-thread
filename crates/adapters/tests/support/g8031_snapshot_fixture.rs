@@ -1,5 +1,5 @@
 //! `adapters::tests::support::g8031_snapshot_fixture` — seeds and cleans one G80 tenant; no production entry point.
-//! Depends-on: crates=[humaux-domain, humaux-testkit, postgres, serde_json, sqlx, uuid]; services=[PostgreSQL(any) w=[control.memberships, control.private_reasoning_domains, control.tenants, control.workspace_memberships, control.users, control.workspaces, coord.task_runs, coord.tasks, ops.jobs, ops.outbox, ops.selection_snapshot_items, ops.selection_snapshots, private.context_bindings, private.continuity_projects, private.events, private.evidence_objects, private.evidence_task_runs, private.memory_evidence, private.memory_records, projection.stream_checkpoints, projection.stream_log], PostgreSQL(owner), PostgreSQL(role_gateway)]; env=[HUMAUX_TEST_PG_DSN, HUMAUX_GATEWAY_PG_DSN]; modules=[domain::context, domain::identity, domain::ids, humaux-testkit, testkit::fixture_purge]
+//! Depends-on: crates=[humaux-domain, humaux-testkit, postgres, serde_json, sqlx, uuid]; services=[PostgreSQL(any) r=[ops.commit_seq_seq] w=[control.memberships, control.private_reasoning_domains, control.tenants, control.workspace_memberships, control.users, control.workspaces, coord.task_runs, coord.tasks, ops.jobs, ops.outbox, ops.selection_snapshot_items, ops.selection_snapshots, private.context_bindings, private.continuity_projects, private.events, private.evidence_objects, private.evidence_task_runs, private.memory_evidence, private.memory_records, projection.stream_checkpoints, projection.stream_log], PostgreSQL(owner), PostgreSQL(role_gateway)]; env=[HUMAUX_TEST_PG_DSN, HUMAUX_GATEWAY_PG_DSN]; modules=[domain::context, domain::identity, domain::ids, humaux-testkit, testkit::fixture_purge]
 //! Called-by: [adapters::context_repo, adapters::context_repo::g8031_snapshot_tests, adapters::tests::g80_31_handoff]
 //! Invariants: [one fixture per process; full snapshot identity requires explicit import]
 //! Spec: ADR-0047; ADR-0050; Baseline §57.1
@@ -172,13 +172,16 @@ impl Fixture {
                  SELECT tenant_id,scope_kind,scope_id,domain,projection_kind,projection_version,
                         issued_highwater,nextval('ops.commit_seq_seq') FROM checkpoint
                  RETURNING tenant_id,commit_seq,stream_seq,state
+             ), carrier AS (
+                 INSERT INTO ops.outbox (tenant_id,commit_seq,stream_seq,event_type,evidence_id)
+                 SELECT tenant_id,commit_seq,stream_seq,'MEMORY_LIFECYCLE',$2 FROM ticket
+                 RETURNING status
              )
-             INSERT INTO ops.outbox (tenant_id,commit_seq,stream_seq,event_type,evidence_id)
-             SELECT tenant_id,commit_seq,stream_seq,'MEMORY_LIFECYCLE',$2 FROM ticket
-             RETURNING status",
+             SELECT ticket.state, carrier.status FROM ticket CROSS JOIN carrier",
             &[&self.tenant_id, &evidence_id],
         ).expect("commit a synthetic pending lifecycle ticket");
-        assert_eq!(row.get::<_, String>(0), "PENDING");
+        assert_eq!(row.get::<_, String>(0), "ISSUED");
+        assert_eq!(row.get::<_, String>(1), "PENDING");
     }
 
     pub(crate) fn model_context_correction(&mut self, evidence_id: Uuid) {
@@ -215,7 +218,7 @@ impl Fixture {
         txn.batch_execute("SET LOCAL ROLE role_maintenance")
             .expect("fixture maintenance role");
         txn.query_one(
-            "SELECT set_config('app.tenant_id', $1, true)",
+            "SELECT set_config('humaux.tenant_id', $1, true)",
             &[&self.tenant_id.to_string()],
         )
         .expect("scope the synthetic tombstone");

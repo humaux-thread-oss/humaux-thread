@@ -396,6 +396,7 @@ struct RecheckedOverlay {
     evidence_id: Uuid,
     stream_seq: i64,
     processing_state: ProcessingState,
+    temporary_state: Option<ProcessingState>,
     evidence_kind: String,
     payload: Option<serde_json::Value>,
     linked_memory_ids: Vec<Uuid>,
@@ -420,6 +421,29 @@ const OVERLAY_SQL: &str = r#"
                eo.visibility_workspace_id,
                CASE WHEN eo.evidence_kind = 'EVENT' THEN eo.occurred_at END AS occurred_at,
                CURRENT_TIMESTAMP AS freshness_now,
+               CASE WHEN $11 THEN (
+                   SELECT CASE
+                     WHEN original.state IN ('WAITING_KEY', 'RETRY_WAIT') THEN original.state
+                     WHEN intake.status = 'PROCESSING' THEN 'PROCESSING'
+                     ELSE 'ISSUED'
+                   END
+                   FROM ops.outbox AS intake
+                   JOIN projection.stream_log AS original
+                     ON original.tenant_id = intake.tenant_id
+                    AND original.commit_seq = intake.commit_seq
+                    AND original.stream_seq = intake.stream_seq
+                   WHERE intake.tenant_id = eo.tenant_id
+                     AND intake.evidence_id = eo.evidence_id
+                     AND intake.event_type = 'EVIDENCE_ACCEPTED'
+                     AND intake.status IN ('PENDING', 'PROCESSING')
+                     AND original.scope_kind = sl.scope_kind
+                     AND original.scope_id = sl.scope_id
+                     AND original.domain = sl.domain
+                     AND original.projection_kind = sl.projection_kind
+                     AND original.projection_version = sl.projection_version
+                     AND original.stream_seq <= sl.stream_seq
+                     AND original.state <> 'TOMBSTONED'
+               ) END AS evidence_processing_state,
                event.payload
         FROM projection.stream_log AS sl
         JOIN ops.outbox AS ob
@@ -503,6 +527,7 @@ async fn load_overlay(
         .bind(evidence_ids)
         .bind(subject_filter)
         .bind(task_id)
+        .bind(matches!(scope, OverlayScope::Context(_)))
         .fetch_all(&mut **txn)
         .await
         .map_err(|_| ErrorCode::DependencyUnavailable)?;
@@ -514,13 +539,30 @@ async fn load_overlay(
             continue;
         }
         let state: String = row.try_get("state").map_err(|_| ErrorCode::Internal)?;
+        let processing_state = ProcessingState::parse(&state).map_err(|_| ErrorCode::Internal)?;
+        // Context exposes raw bodies only while the accepted Evidence is still in flight.
+        // The newest ticket also orders linked Memory, including directly materialized corrections.
+        let temporary_state = match scope {
+            OverlayScope::Recall => Some(processing_state),
+            OverlayScope::Context(_) => {
+                let state: Option<String> = row
+                    .try_get("evidence_processing_state")
+                    .map_err(|_| ErrorCode::Internal)?;
+                state
+                    .as_deref()
+                    .map(ProcessingState::parse)
+                    .transpose()
+                    .map_err(|_| ErrorCode::Internal)?
+            }
+        };
         out.push(RecheckedOverlay {
             freshness: overlay_freshness(&row)?,
             evidence_id: row
                 .try_get("evidence_id")
                 .map_err(|_| ErrorCode::Internal)?,
             stream_seq: row.try_get("stream_seq").map_err(|_| ErrorCode::Internal)?,
-            processing_state: ProcessingState::parse(&state).map_err(|_| ErrorCode::Internal)?,
+            processing_state,
+            temporary_state,
             evidence_kind: row
                 .try_get("evidence_kind")
                 .map_err(|_| ErrorCode::Internal)?,
@@ -858,20 +900,23 @@ async fn materialize_final_bodies_gated_in_txn(
             evidence_id,
             stream_seq,
             processing_state,
+            temporary_state,
             evidence_kind,
             payload,
             linked_memory_ids,
         } = item;
         freshness.insert(evidence_id, reading);
-        match (evidence_kind.as_str(), payload) {
-            ("EVENT", Some(payload)) => items.push(MaterializedItem::TemporaryEvidence {
-                evidence_id,
-                stream_seq,
-                processing_state,
-                payload,
-                linked_memory_ids,
-            }),
-            ("EVENT", None) if matches!(scope, OverlayScope::Recall) => {
+        match (evidence_kind.as_str(), payload, temporary_state) {
+            ("EVENT", Some(payload), Some(state)) => {
+                items.push(MaterializedItem::TemporaryEvidence {
+                    evidence_id,
+                    stream_seq,
+                    processing_state: state,
+                    payload,
+                    linked_memory_ids,
+                });
+            }
+            ("EVENT", None, _) if matches!(scope, OverlayScope::Recall) => {
                 return Err(ErrorCode::Internal);
             }
             (_, _) => items.push(MaterializedItem::ArtifactUnavailable {
