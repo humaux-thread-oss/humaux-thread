@@ -1444,7 +1444,18 @@ impl RecallIndexPermit {
     }
 }
 
-/// Opaque prepared dense query built once and shared across concurrent dense and sparse legs.
+pub struct PreparedCandidateQuery(Arc<dyn Any + Send + Sync>);
+
+impl PreparedCandidateQuery {
+    pub fn new<T: Send + Sync + 'static>(inner: T) -> Self {
+        Self(Arc::new(inner))
+    }
+
+    pub fn downcast_ref<T: 'static>(&self) -> Option<&T> {
+        self.0.downcast_ref::<T>()
+    }
+}
+
 #[derive(Clone)]
 pub struct PreparedDenseQuery(Arc<dyn Any + Send + Sync>);
 
@@ -1552,13 +1563,11 @@ impl HydrateRefusal {
     }
 }
 
-/// Inputs to build the concurrent candidate search query (`DenseQuery`).
 pub struct RecallCandidateSearchRequest<'a> {
     pub authorization: &'a AuthorizationScope,
     pub placement: &'a RecallPlacement,
     pub projection_version: &'a str,
     pub embedding_version: &'a str,
-    pub vector: Vec<f32>,
     pub limit: u32,
     pub subject_ids: &'a [SubjectId],
     pub affect: Option<&'a AffectReadFilter>,
@@ -1599,9 +1608,15 @@ pub trait RecallRoutePort: Send + Sync {
 /// Outbound port for candidate search and live visible count on the index face.
 #[async_trait]
 pub trait RecallCandidateIndexPort: Send + Sync {
-    fn build_query(
+    fn build_candidate_query(
         &self,
         request: RecallCandidateSearchRequest<'_>,
+    ) -> Result<PreparedCandidateQuery, ErrorCode>;
+
+    fn build_dense_query(
+        &self,
+        query: &PreparedCandidateQuery,
+        vector: Vec<f32>,
     ) -> Result<PreparedDenseQuery, ErrorCode>;
 
     fn authorize_index_access(&self) -> Result<RecallIndexPermit, ErrorCode>;
@@ -1616,7 +1631,7 @@ pub trait RecallCandidateIndexPort: Send + Sync {
     async fn search_sparse(
         &self,
         permit: &RecallIndexPermit,
-        query: &PreparedDenseQuery,
+        query: &PreparedCandidateQuery,
         text: &str,
         corpus: &DenseQueryFilter,
     ) -> Result<Vec<RecallCandidate>, &'static str>;
@@ -2313,23 +2328,26 @@ where
     } else {
         retrieval.cand_k()
     };
-    let dense = index_port
-        .build_query(RecallCandidateSearchRequest {
+    let dense_query_build_failed = |_| {
+        async_support.record_diagnostic(RecallDiagnostic::DenseQueryBuildFailed { request_id });
+        ErrorCode::DependencyUnavailable
+    };
+    let candidates_query = index_port
+        .build_candidate_query(RecallCandidateSearchRequest {
             authorization: &authorization,
             placement: &placement,
             projection_version: &projection_version,
             embedding_version: config.embedding_version,
-            vector,
             limit: leg_limit,
             subject_ids: &input.subject_ids,
             affect: input.affect.as_ref(),
             workspace_id: input.workspace_id,
             tombstoned_seqs,
         })
-        .map_err(|_| {
-            async_support.record_diagnostic(RecallDiagnostic::DenseQueryBuildFailed { request_id });
-            ErrorCode::DependencyUnavailable
-        })?;
+        .map_err(dense_query_build_failed)?;
+    let dense = index_port
+        .build_dense_query(&candidates_query, vector)
+        .map_err(dense_query_build_failed)?;
     let grouped = route_port.grouped_recall(&serving_key).await.map_err(|_| {
         async_support
             .record_diagnostic(RecallDiagnostic::CardProfilePolicyReadFailed { request_id });
@@ -2339,8 +2357,12 @@ where
     let sparse_leg_input = sparse_corpus.as_ref().map(|corpus| {
         (
             Duration::from_millis(u64::from(config.profile.sparse_timeout_ms())),
-            Box::pin(index_port.search_sparse(&permit, &dense, trusted_query.text(), corpus))
-                as BoxFuture<'_, Result<Vec<RecallCandidate>, &'static str>>,
+            Box::pin(index_port.search_sparse(
+                &permit,
+                &candidates_query,
+                trusted_query.text(),
+                corpus,
+            )) as BoxFuture<'_, Result<Vec<RecallCandidate>, &'static str>>,
         )
     });
     let frontier = if input.consistency_token.is_some() {

@@ -24,11 +24,11 @@ use std::sync::{
 use std::time::Duration;
 
 use humaux_adapters::qdrant::{
-    DenseQuery, DenseQueryVersions, Distance, IndexablePayload, PointId, QdrantOperation,
-    QdrantPointPayload, ShardingMethod, TenantPlacementRow, VisibleCountFilter, count,
-    create_collection_body, ha_profile_for, memory_id_index_body, query_dense, query_dense_groups,
-    query_dense_groups_bounded, query_sparse_groups, scroll_by_ids, subject_index_body,
-    tenant_index_body, upsert, upsert_fenced, verify_visible_via_transport,
+    CandidateQuery, DenseQuery, DenseQueryVersions, Distance, IndexablePayload, PointId,
+    QdrantOperation, QdrantPointPayload, ShardingMethod, TenantPlacementRow, VisibleCountFilter,
+    count, create_collection_body, ha_profile_for, memory_id_index_body, query_dense,
+    query_dense_groups, query_dense_groups_bounded, query_sparse_groups, scroll_by_ids,
+    subject_index_body, tenant_index_body, upsert, upsert_fenced, verify_visible_via_transport,
 };
 use humaux_domain::authority::{AuthorityClass, AuthorityStatus, MemoryId};
 use humaux_domain::dataclass::DataClass;
@@ -998,17 +998,12 @@ async fn bounded_group_search_is_refilled() {
     }
 }
 
-/// One private document: a dense vector no sparse query cares about, and the `bm25` text the sparse leg matches.
-async fn put_document(
-    transport: &HttpIntraCellTransport,
-    permit: &humaux_infra_cell::CellAccessPermit,
-    collection: &str,
+fn sparse_document_payload(
     tenant_id: TenantId,
     owner: UserId,
     memory_id: MemoryId,
-    text: &str,
-) {
-    let payload = QdrantPointPayload {
+) -> QdrantPointPayload {
+    QdrantPointPayload {
         memory_id,
         tenant_id,
         workspace_id: WorkspaceId::new(),
@@ -1027,8 +1022,16 @@ async fn put_document(
         data_class: DataClass::Internal,
         egress_disposition: EgressDisposition::Allowed,
     }
-    .into_indexable()
-    .expect("indexable");
+}
+
+async fn put_document(
+    transport: &HttpIntraCellTransport,
+    permit: &humaux_infra_cell::CellAccessPermit,
+    collection: &str,
+    payload: QdrantPointPayload,
+    text: &str,
+) {
+    let payload = payload.into_indexable().expect("indexable");
     upsert_fenced(
         transport,
         permit,
@@ -1049,7 +1052,7 @@ async fn put_document(
 async fn sparse_scores(
     transport: &HttpIntraCellTransport,
     permit: &humaux_infra_cell::CellAccessPermit,
-    query: &DenseQuery,
+    query: &CandidateQuery,
     corpus: &DenseQueryFilter,
     text: &str,
 ) -> Vec<(Option<Uuid>, f64)> {
@@ -1152,14 +1155,13 @@ async fn sparse_leg_idf_corpus_is_scoped_to_what_the_caller_may_read() {
             bytes_estimate: 0,
             promotion_state: humaux_adapters::qdrant::PromotionState::Stable,
         };
-        let query = DenseQuery::new(
+        let query = CandidateQuery::new(
             &scope_a,
             &placement,
             DenseQueryVersions {
                 projection: "v1",
                 embedding: "v1",
             },
-            vec![1.0, 0.0, 0.0, 0.0],
             10,
             vec![],
             ha_profile_for(QdrantOperation::ReadYourWriteStrict),
@@ -1181,9 +1183,7 @@ async fn sparse_leg_idf_corpus_is_scoped_to_what_the_caller_may_read() {
                 &transport,
                 &permit,
                 &collection,
-                tenant_id,
-                user_a,
-                memory_id,
+                sparse_document_payload(tenant_id, user_a, memory_id),
                 text,
             )
             .await;
@@ -1206,9 +1206,7 @@ async fn sparse_leg_idf_corpus_is_scoped_to_what_the_caller_may_read() {
                 &transport,
                 &permit,
                 &collection,
-                tenant_id,
-                user_b,
-                MemoryId::new(),
+                sparse_document_payload(tenant_id, user_b, MemoryId::new()),
                 text,
             )
             .await;
@@ -1224,9 +1222,7 @@ async fn sparse_leg_idf_corpus_is_scoped_to_what_the_caller_may_read() {
             &transport,
             &permit,
             &collection,
-            tenant_id,
-            user_a,
-            MemoryId::new(),
+            sparse_document_payload(tenant_id, user_a, MemoryId::new()),
             "quokka adoption papers",
         )
         .await;
@@ -1285,4 +1281,146 @@ async fn put_json(
         .await
         .expect("Qdrant setup request");
     assert!((200..300).contains(&response.status), "{response:?}");
+}
+
+#[tokio::test]
+async fn independent_sparse_query_keeps_the_serving_scope() {
+    if !qdrant_reachable() {
+        skip_or_fail(
+            "independent_sparse_query_keeps_the_serving_scope",
+            &format!("missing object: live Qdrant server at {}", qdrant_addr()),
+            ExternalDep::Qdrant,
+        );
+        return;
+    }
+    let registry = registry(
+        CellId(Uuid::now_v7()),
+        CallerId("qdrant-live-test".to_owned()),
+    );
+    let transport = Arc::new(
+        HttpIntraCellTransport::new(
+            registry.clone(),
+            Duration::from_secs(10),
+            humaux_infra_cell::DEFAULT_MAX_RESPONSE_BYTES,
+        )
+        .expect("client builds"),
+    );
+    let permit = authorize_cell_access(
+        &registry,
+        IntraCellResource::QDRANT_REST,
+        Duration::from_secs(60),
+    )
+    .expect("same-cell caller");
+    let collection = format!("adr0140_1a_{}", Uuid::now_v7().simple());
+    let (test_transport, test_collection) = (Arc::clone(&transport), collection.clone());
+    let primary = tokio::spawn(async move {
+        let test_permit = authorize_cell_access(
+            &registry,
+            IntraCellResource::QDRANT_REST,
+            Duration::from_secs(60),
+        )
+        .expect("same-cell caller");
+        assert_independent_sparse_scope(&test_transport, &test_permit, &test_collection).await;
+    });
+    let primary = primary.await;
+    let cleanup = delete_test_collection(&transport, &permit, &collection).await;
+    match primary {
+        Ok(()) => cleanup.expect("test collection cleanup must succeed"),
+        Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
+        Err(error) => panic!("qdrant live test task was cancelled: {error}"),
+    }
+}
+
+async fn assert_independent_sparse_scope(
+    transport: &HttpIntraCellTransport,
+    permit: &humaux_infra_cell::CellAccessPermit,
+    collection: &str,
+) {
+    let (tenant, owner, workspace) = (TenantId::new(), UserId::new(), WorkspaceId::new());
+    let scope = AuthorizationScope::new(
+        tenant,
+        PrincipalId::new(),
+        Some(owner),
+        BoundedSet::new(vec![workspace]).expect("one workspace"),
+    );
+    let placement = TenantPlacementRow {
+        tenant_id: tenant,
+        projection_family: humaux_adapters::qdrant::RetrievalFamily::PrivateMemoryV1,
+        collection_name: collection.to_owned(),
+        shard_key: None,
+        placement_class: humaux_adapters::qdrant::PlacementClass::SharedFallback,
+        point_count: 0,
+        bytes_estimate: 0,
+        promotion_state: humaux_adapters::qdrant::PromotionState::Stable,
+    };
+    let query = CandidateQuery::new(
+        &scope,
+        &placement,
+        DenseQueryVersions {
+            projection: "v1",
+            embedding: "v1",
+        },
+        10,
+        vec![],
+        ha_profile_for(QdrantOperation::ReadYourWriteStrict),
+    )
+    .expect("construct the sparse scope without vector material")
+    .in_workspace_stream(workspace, vec![7]);
+    put_json(
+        transport,
+        permit,
+        format!("/collections/{collection}"),
+        create_collection_body(4, Distance::Cosine, 1, 1, 1, ShardingMethod::Auto),
+    )
+    .await;
+    let [serving, foreign, invisible, tombstoned, shadow] =
+        std::array::from_fn(|_| MemoryId::new());
+    for (memory, tenant, owner, seq, projection) in [
+        (serving, tenant, owner, 1, "v1"),
+        (foreign, TenantId::new(), owner, 1, "v1"),
+        (invisible, tenant, UserId::new(), 1, "v1"),
+        (tombstoned, tenant, owner, 7, "v1"),
+        (shadow, tenant, owner, 1, "shadow"),
+    ] {
+        let mut payload = sparse_document_payload(tenant, owner, memory);
+        payload.workspace_id = workspace;
+        payload.source_stream_seq = seq;
+        payload.projection_version = projection.to_owned();
+        put_document(transport, permit, collection, payload, "quokka habitat").await;
+    }
+    let SparseLane::Executed { filter: corpus } = build_sparse_lane(&scope, &[], true) else {
+        panic!("fixture allows in-Cell text processing");
+    };
+    let result = query_sparse_groups(transport, permit, &query, "quokka", &corpus).await;
+    assert_eq!(
+        result.as_ref().err().map(ToString::to_string),
+        None,
+        "G8a vector-free sparse query"
+    );
+    let ids: Vec<_> = result
+        .unwrap()
+        .into_iter()
+        .map(|candidate| candidate.memory_id)
+        .collect();
+    assert_eq!(
+        ids.iter().find(|id| **id == Some(foreign.0)),
+        None,
+        "G8a tenant filter"
+    );
+    assert_eq!(
+        ids.iter().find(|id| **id == Some(invisible.0)),
+        None,
+        "G8a visibility filter"
+    );
+    assert_eq!(
+        ids.iter().find(|id| **id == Some(tombstoned.0)),
+        None,
+        "G8a tombstone filter"
+    );
+    assert_eq!(
+        ids,
+        [Some(serving.0)],
+        "G8a serving generation (shadow {} excluded)",
+        shadow.0
+    );
 }

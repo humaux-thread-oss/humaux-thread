@@ -47,10 +47,10 @@ use sqlx::types::time::OffsetDateTime;
 
 use humaux_application::recall_read::{
     DenseLegFailure, HydrateRefusal, MaterializedBodies, MaterializedItem, MemoryText,
-    PlacementLookupError, PreparedDenseQuery, PreparedQueryDigest, RecallCandidate,
-    RecallCandidateIndexPort, RecallCandidateSearchRequest, RecallIndexPermit, RecallPlacement,
-    RecallPoint, RecallQueryLogCounts, RecallQueryLogPort, RecallReadState, RecallRoutePort,
-    RecallServingFrontier, UnservedLedger,
+    PlacementLookupError, PreparedCandidateQuery, PreparedDenseQuery, PreparedQueryDigest,
+    RecallCandidate, RecallCandidateIndexPort, RecallCandidateSearchRequest, RecallIndexPermit,
+    RecallPlacement, RecallPoint, RecallQueryLogCounts, RecallQueryLogPort, RecallReadState,
+    RecallRoutePort, RecallServingFrontier, UnservedLedger,
 };
 pub use humaux_application::signed_token::TokenKeys;
 use humaux_application::signed_token::{FIELD_SEP, TokenLabel, labelled_hmac};
@@ -80,9 +80,10 @@ use crate::private_projection_registry::{
     resolve_private_memory_points_in_txn,
 };
 use crate::qdrant::{
-    DenseCandidate, DenseQuery, DenseQueryVersions, PointId, QdrantOperation, QdrantTransportError,
-    RetrievalFamily, TenantPlacementRow, VisibleCountFilter, count_visible_excluding_seqs,
-    ha_profile_for, query_dense, query_dense_groups_bounded, query_sparse_groups,
+    CandidateQuery, DenseCandidate, DenseQuery, DenseQueryVersions, PointId, QdrantOperation,
+    QdrantTransportError, RetrievalFamily, TenantPlacementRow, VisibleCountFilter,
+    count_visible_excluding_seqs, ha_profile_for, query_dense, query_dense_groups_bounded,
+    query_sparse_groups,
 };
 use crate::read_materialize::{AffectMatchReadPort, materialize_final_bodies_about_in_txn};
 use crate::retrieval_query_log::{self, QueryLogCounts};
@@ -2481,22 +2482,21 @@ impl<'a> QdrantRecallIndex<'a> {
 
 #[async_trait::async_trait]
 impl RecallCandidateIndexPort for QdrantRecallIndex<'_> {
-    fn build_query(
+    fn build_candidate_query(
         &self,
         request: RecallCandidateSearchRequest<'_>,
-    ) -> Result<PreparedDenseQuery, ErrorCode> {
+    ) -> Result<PreparedCandidateQuery, ErrorCode> {
         let placement = request
             .placement
             .downcast_ref::<TenantPlacementRow>()
             .ok_or(ErrorCode::Internal)?;
-        let dense = DenseQuery::new(
+        let candidates = CandidateQuery::new(
             request.authorization,
             placement,
             DenseQueryVersions {
                 projection: request.projection_version,
                 embedding: request.embedding_version,
             },
-            request.vector,
             request.limit,
             Vec::new(),
             ha_profile_for(QdrantOperation::ReadYourWriteStrict),
@@ -2505,7 +2505,20 @@ impl RecallCandidateIndexPort for QdrantRecallIndex<'_> {
         .with_subject_ids(request.subject_ids)
         .with_affect_filter(request.affect)
         .in_workspace_stream(request.workspace_id, request.tombstoned_seqs);
-        Ok(PreparedDenseQuery::new(dense))
+        Ok(PreparedCandidateQuery::new(candidates))
+    }
+
+    fn build_dense_query(
+        &self,
+        query: &PreparedCandidateQuery,
+        vector: Vec<f32>,
+    ) -> Result<PreparedDenseQuery, ErrorCode> {
+        let candidates = query
+            .downcast_ref::<CandidateQuery>()
+            .ok_or(ErrorCode::Internal)?;
+        DenseQuery::from_candidates(candidates.clone(), vector)
+            .map(PreparedDenseQuery::new)
+            .map_err(|_| ErrorCode::DependencyUnavailable)
     }
 
     fn authorize_index_access(&self) -> Result<RecallIndexPermit, ErrorCode> {
@@ -2551,17 +2564,17 @@ impl RecallCandidateIndexPort for QdrantRecallIndex<'_> {
     async fn search_sparse(
         &self,
         permit: &RecallIndexPermit,
-        query: &PreparedDenseQuery,
+        query: &PreparedCandidateQuery,
         text: &str,
         corpus: &DenseQueryFilter,
     ) -> Result<Vec<RecallCandidate>, &'static str> {
         let Some(permit) = permit.downcast_ref::<CellAccessPermit>() else {
             return Err("invalid_query");
         };
-        let Some(dense) = query.downcast_ref::<DenseQuery>() else {
+        let Some(candidates) = query.downcast_ref::<CandidateQuery>() else {
             return Err("invalid_query");
         };
-        query_sparse_groups(self.qdrant, permit, dense, text, corpus)
+        query_sparse_groups(self.qdrant, permit, candidates, text, corpus)
             .await
             .map(|candidates| {
                 candidates
