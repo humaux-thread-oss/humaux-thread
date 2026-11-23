@@ -6434,14 +6434,19 @@ foreign keys (outgoing):
 read by:
 - (no process): `adapters::tests::coord_task_project`
 - (no process): `gateway::tests::coordinate_task`
+- process(cargo-xtask): `adapters::attribution_repo`
 - process(cargo-xtask): `adapters::context_repo`
 - process(cargo-xtask): `adapters::read_materialize`
+- process(humaux-gateway): `adapters::attribution_repo`
 - process(humaux-gateway): `adapters::context_repo`
 - process(humaux-gateway): `adapters::read_materialize`
+- process(humaux-maintenance): `adapters::attribution_repo`
 - process(humaux-maintenance): `adapters::context_repo`
 - process(humaux-maintenance): `adapters::read_materialize`
+- process(humaux-private-worker): `adapters::attribution_repo`
 - process(humaux-private-worker): `adapters::context_repo`
 - process(humaux-private-worker): `adapters::read_materialize`
+- process(humaux-retrieval-worker): `adapters::attribution_repo`
 - process(humaux-retrieval-worker): `adapters::context_repo`
 - process(humaux-retrieval-worker): `adapters::read_materialize`
 
@@ -6491,11 +6496,17 @@ foreign keys (outgoing):
 
 read by:
 - (no process): `adapters::tests::coord_task_project`
+- process(cargo-xtask): `adapters::attribution_repo`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-gateway): `adapters::attribution_repo`
+- process(humaux-maintenance): `adapters::attribution_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::attribution_repo`
+- process(humaux-retrieval-worker): `adapters::attribution_repo`
 
 written by:
 - (no process): `adapters::tests::support::operation_receipt_fixture`
+- (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `adapters::coord_task_repo`
 - process(humaux-gateway): `adapters::coord_task_repo`
 - process(humaux-maintenance): `adapters::coord_task_repo`
@@ -12504,6 +12515,7 @@ written by:
 - (no process): `adapters::tests::exact_census_project`
 - (no process): `adapters::tests::memory_attribution`
 - (no process): `adapters::tests::memory_in_project`
+- (no process): `gateway::tests::mcp_gateway`
 
 executed by:
 
@@ -12548,6 +12560,7 @@ written by:
 - (no process): `adapters::tests::exact_census_project`
 - (no process): `adapters::tests::memory_attribution`
 - (no process): `adapters::tests::memory_in_project`
+- (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `adapters::attribution_repo`
 - process(cargo-xtask): `xtask::architecture_check`
 - process(humaux-gateway): `adapters::attribution_repo`
@@ -13692,6 +13705,11 @@ written by:
 executed by:
 - (no process): `adapters::project_rollup`
 - (no process): `adapters::tests::project_tree`
+- process(cargo-xtask): `adapters::attribution_repo`
+- process(humaux-gateway): `adapters::attribution_repo`
+- process(humaux-maintenance): `adapters::attribution_repo`
+- process(humaux-private-worker): `adapters::attribution_repo`
+- process(humaux-retrieval-worker): `adapters::attribution_repo`
 
 ### `private.register_continuity_project`
 - kind: function (SECURITY DEFINER)

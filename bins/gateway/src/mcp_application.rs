@@ -2289,6 +2289,12 @@ impl GatewayMcpApplication {
         // way every affect-carrying op parses (closed sets, basis-point ranges, lo <= hi).
         let affect = parse_filter(value)?;
         let mood_congruence = parse_mood(value)?;
+        let project_context = value
+            .get("project_context")
+            .map(|context| {
+                serde_json::from_value(context.clone()).map_err(|_| ErrorCode::InvalidInput)
+            })
+            .transpose()?;
         let input = RecallSearchRequest {
             query,
             workspace_id,
@@ -2314,7 +2320,7 @@ impl GatewayMcpApplication {
                 requested_workspace,
                 raw_arguments,
                 move |request| async move {
-                    recall::search(
+                    recall::search_with_project_context(
                         reads,
                         runtime,
                         catalog,
@@ -2322,6 +2328,7 @@ impl GatewayMcpApplication {
                         request.request_id(),
                         bootstrap,
                         input,
+                        project_context,
                     )
                     .await
                 },

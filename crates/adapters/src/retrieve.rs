@@ -7,7 +7,7 @@
 //!   projection.stream_log]];
 //!   env=[CARGO_MANIFEST_DIR];
 //!   modules=[adapters::context_repo, adapters::placement_repo, adapters::postgres, adapters::private_projection_registry, adapters::qdrant, adapters::read_materialize, adapters::retrieval_query_log, adapters::serving_repo, adapters::stream_repo, application::projection_maintenance, application::recall_read, application::signed_token, contracts::retrieval_config, domain::affect_read, domain::error, domain::identity, domain::ids, domain::subject, infra-cell::permit, infra-cell::resource, infra-cell::transport, projection::dense, projection::serving, projection::stream, retrieval::completeness, retrieval::envelope]
-//! Called-by: [adapters::context_repo, adapters::distill_repo, adapters::memory_governance_repo, adapters::memory_repo, adapters::operation_receipt, adapters::read_materialize, adapters::remember, adapters::retrieval_provisioning, adapters::stream_repo, gateway::bootstrap, maintenance::switch_visible, tests]
+//! Called-by: [adapters::attribution_repo, adapters::context_repo, adapters::distill_repo, adapters::memory_governance_repo, adapters::memory_repo, adapters::operation_receipt, adapters::read_materialize, adapters::remember, adapters::retrieval_provisioning, adapters::stream_repo, gateway::bootstrap, maintenance::switch_visible, tests]
 //! Invariants: [read-your-writes on role_gateway: an expired token, cross-tenant/workspace scope or a changed serving
 //!   projection is a typed RetrieveError, never a stale answer passed off as caught up; the read-route visible count
 //!   is caller-scoped (family_probe), the visibility-free stream count serves ops callers only (ADR-0057 D-C);
@@ -46,11 +46,11 @@ use sqlx::types::Uuid;
 use sqlx::types::time::OffsetDateTime;
 
 use humaux_application::recall_read::{
-    DenseLegFailure, HydrateRefusal, MaterializedBodies, MaterializedItem, MemoryText,
-    PlacementLookupError, PreparedCandidateQuery, PreparedDenseQuery, PreparedQueryDigest,
-    RecallCandidate, RecallCandidateIndexPort, RecallCandidateSearchRequest, RecallIndexPermit,
-    RecallPlacement, RecallPoint, RecallQueryLogCounts, RecallQueryLogPort, RecallReadState,
-    RecallRoutePort, RecallServingFrontier, UnservedLedger,
+    DenseLegFailure, GatedProjectAttribution, HydrateRefusal, MaterializedBodies, MaterializedItem,
+    MemoryText, PlacementLookupError, PreparedCandidateQuery, PreparedDenseQuery,
+    PreparedQueryDigest, RecallCandidate, RecallCandidateIndexPort, RecallCandidateSearchRequest,
+    RecallIndexPermit, RecallPlacement, RecallPoint, RecallProjectContext, RecallQueryLogCounts,
+    RecallQueryLogPort, RecallReadState, RecallRoutePort, RecallServingFrontier, UnservedLedger,
 };
 pub use humaux_application::signed_token::TokenKeys;
 use humaux_application::signed_token::{FIELD_SEP, TokenLabel, labelled_hmac};
@@ -103,6 +103,18 @@ type ReadMemoryTexts = for<'a, 'tx> fn(
 /// Binds a canonical text reader to hydrate. Only hydrate may invoke it on the gated IDs.
 #[derive(Clone, Copy)]
 pub struct MemoryTextReadPort(pub(crate) ReadMemoryTexts);
+
+type ReadProjectAttribution = for<'a, 'tx> fn(
+    &'a mut Txn<'tx>,
+    &'a AuthorizationScope,
+    RecallProjectContext,
+    &'a [MaterializedItem],
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<GatedProjectAttribution, sqlx::Error>> + Send + 'a>,
+>;
+
+#[derive(Clone, Copy)]
+pub struct ProjectAttributionReadPort(pub(crate) ReadProjectAttribution);
 
 type AffectRead<'a> = (&'a AffectReadFilter, AffectMatchReadPort);
 
@@ -996,6 +1008,7 @@ pub async fn materialize_private_read_serving_about(
         subject_ids,
         affect,
         read_texts,
+        None,
     )
     .await
 }
@@ -1013,6 +1026,7 @@ async fn materialize_recall_snapshot(
     subject_ids: &[SubjectId],
     affect: Option<AffectRead<'_>>,
     read_texts: Option<MemoryTextReadPort>,
+    read_projects: Option<(RecallProjectContext, ProjectAttributionReadPort)>,
 ) -> Result<MaterializedPrivateReadServing, RetrieveError> {
     // dep: PostgreSQL(role_gateway) — transaction entry for `materialize_recall_snapshot`
     let mut txn = pool.pool().begin().await?;
@@ -1036,6 +1050,12 @@ async fn materialize_recall_snapshot(
         None => BTreeMap::new(),
         Some(read) => gated_memory_texts(&mut txn, authorization, &bodies, read).await?,
     };
+    let project_attribution = match read_projects {
+        None => None,
+        Some((context, read)) => {
+            Some((read.0)(&mut txn, authorization, context, &bodies.items).await?)
+        }
+    };
     let ledger = close_ledger_in_txn(&mut txn, &key, authorization).await?;
     let pipeline = stream_pipeline_counts_in_txn(&mut txn, &key)
         .await
@@ -1049,6 +1069,7 @@ async fn materialize_recall_snapshot(
         bodies,
         point_slots,
         gated_texts,
+        project_attribution,
         ledger,
         pipeline,
         grounding,
@@ -2255,6 +2276,7 @@ pub struct PostgresRecallHydration<'a> {
     pool: &'a RuntimeDbPool,
     read_affect: AffectMatchReadPort,
     read_texts: MemoryTextReadPort,
+    read_projects: ProjectAttributionReadPort,
 }
 
 impl<'a> PostgresRecallHydration<'a> {
@@ -2263,11 +2285,13 @@ impl<'a> PostgresRecallHydration<'a> {
         pool: &'a RuntimeDbPool,
         read_affect: AffectMatchReadPort,
         read_texts: MemoryTextReadPort,
+        read_projects: ProjectAttributionReadPort,
     ) -> Self {
         Self {
             pool,
             read_affect,
             read_texts,
+            read_projects,
         }
     }
 }
@@ -2304,6 +2328,9 @@ impl humaux_application::recall_read::RecallHydrationReadPort for PostgresRecall
             request.subject_ids,
             request.affect.map(|filter| (filter, self.read_affect)),
             matches!(request.texts, GatedTexts::Read).then_some(self.read_texts),
+            request
+                .project_context
+                .map(|context| (context, self.read_projects)),
         )
         .await
     }
