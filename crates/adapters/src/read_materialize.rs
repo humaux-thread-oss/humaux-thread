@@ -442,7 +442,6 @@ const OVERLAY_SQL: &str = r#"
                      AND original.projection_kind = sl.projection_kind
                      AND original.projection_version = sl.projection_version
                      AND original.stream_seq <= sl.stream_seq
-                     AND original.state <> 'TOMBSTONED'
                ) END AS evidence_processing_state,
                event.payload
         FROM projection.stream_log AS sl
