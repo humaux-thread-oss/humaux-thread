@@ -1057,21 +1057,19 @@ async fn connect_pool(dsn: &str, cycle: Duration) -> Result<MaintenanceDbPool> {
 
 fn routes(
     shared: &Arc<Shared>,
-    pool: &Arc<MaintenanceDbPool>,
     cycle_len: Duration,
     started: SystemTime,
+    quota_horizon: impl Fn(i64) -> Option<i64> + Send + Sync + 'static,
 ) -> Routes {
     let for_metrics = Arc::clone(shared);
     let for_status = Arc::clone(shared);
-    let quota_pool = Arc::clone(pool);
     Routes {
         metrics: Box::new(move || {
             ready(&for_metrics, cycle_len, || {
                 let now = SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
-                let quota = crate::bootstrap::quota_sweep(&quota_pool);
-                render_with_quota_horizon(quota.horizon_seconds(now))
+                render_with_quota_horizon(quota_horizon(now))
             })
         }),
         status: Box::new(move || Ok(status(&for_status, cycle_len, started))),
@@ -1104,11 +1102,11 @@ pub(crate) async fn serve() -> Result<Output> {
         last: Last::pending(),
         cycles: Mutex::new((0, false, Value::Null)),
     });
-    let listener = resident::listen(
-        METRICS_ADDR,
-        addr,
-        routes(&shared, &pool, cfg.cycle, started),
-    )?;
+    let quota_pool = Arc::clone(&pool);
+    let routes = routes(&shared, cfg.cycle, started, move |now| {
+        crate::bootstrap::quota_sweep(&quota_pool).horizon_seconds(now)
+    });
+    let listener = resident::listen(METRICS_ADDR, addr, routes)?;
     eprintln!(
         "humaux-maintenance: --serve on {} every {} s",
         listener.local_addr(),

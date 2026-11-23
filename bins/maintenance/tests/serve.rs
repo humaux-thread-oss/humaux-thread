@@ -2022,9 +2022,12 @@ fn quota_horizon_changes_only_after_commit() {
     let quota = PgQuotaSweep(&pool);
     let a = TenantId(QUOTA_TENANT_A.parse().expect("tenant A"));
     let b = TenantId(QUOTA_TENANT_B.parse().expect("tenant B"));
-    let renew = |tenant| rt.block_on(quota.renew_period(tenant, Duration::from_secs(3600), 1, 1));
+    let renew = |tenant, months| {
+        rt.block_on(quota.renew_period(tenant, Duration::from_secs(3600), months, 1))
+    };
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
-    assert_eq!(renew(a), Ok(1));
+    assert_eq!(quota.horizon_seconds(now), None);
+    assert_eq!(renew(a, 2), Ok(1));
     let prior = quota.horizon_seconds(now).expect("committed A horizon");
     db.sql(
         r#"UPDATE control.entitlement_snapshots
@@ -2037,7 +2040,7 @@ fn quota_horizon_changes_only_after_commit() {
              FOREIGN KEY (window_end) REFERENCES public.allowed_quota_horizon (window_end)
              DEFERRABLE INITIALLY DEFERRED NOT VALID;"#,
     );
-    assert!(renew(b).is_err(), "deferred constraint rejects commit");
+    assert!(renew(b, 1).is_err(), "deferred constraint rejects commit");
     assert!(!quota_successor_committed(&mut db, QUOTA_TENANT_B));
     assert_eq!(
         quota.horizon_seconds(now),
@@ -2045,12 +2048,12 @@ fn quota_horizon_changes_only_after_commit() {
         "failed commit keeps the last published horizon"
     );
     db.sql("ALTER TABLE control.quota_windows DROP CONSTRAINT reject_quota_commit");
-    assert_eq!(renew(b), Ok(1));
+    assert_eq!(renew(b, 1), Ok(1));
     let nearer = quota.horizon_seconds(now).expect("committed B horizon");
     assert!(nearer < prior, "B is nearer than A");
     assert_eq!(quota.horizon_seconds(now + 11), Some(nearer - 11));
     db.sql("UPDATE control.tenants SET state = 'SUSPENDED' WHERE tenant_id = '34000000-0000-0000-0000-000000000002'");
-    assert_eq!(renew(b), Ok(0));
+    assert_eq!(renew(b, 1), Ok(0));
     assert_eq!(
         quota.horizon_seconds(now),
         Some(prior),
