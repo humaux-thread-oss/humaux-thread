@@ -879,12 +879,12 @@ fn maintenance_metrics_render_exact_counts_and_optional_gauges() {
             r#"maintenance_task_runs_total{task="snapshots",outcome="failed"}"#,
             1,
         ),
-        (r#"maintenance_task_rows_total{task="snapshots"}"#, "7"),
+        (r#"maintenance_task_rows_total{task="snapshots"}"#, 7),
         (
             r#"maintenance_task_runs_total{task="reissue",outcome="ok"}"#,
             1,
         ),
-        (r#"maintenance_task_rows_total{task="reissue"}"#, "0"),
+        (r#"maintenance_task_rows_total{task="reissue"}"#, 0),
     ] {
         let sample = |body: &str| {
             body.lines()
