@@ -2,7 +2,7 @@
 //!   front of the real ADR-0012 query-embedding client and an in-process `humaux-retrieval-worker` RPC app.
 //! Depends-on: crates=[async-trait, axum, humaux-adapters, humaux-application, humaux-cache, humaux-domain,
 //!   humaux-infra-cell, humaux-local-secret-scan, humaux-retrieval-provider, humaux-retrieval-worker,
-//!   sqlx, tokio, uuid];
+//!   serde_json, sqlx, tokio, uuid];
 //!   services=[PostgreSQL(role_gateway) r=[ops.retrieval_embedding_rpc_calls], PostgreSQL(role_retrieval_worker),
 //!   UDS(retrieval-worker), UDS(serve)]; env=[HUMAUX_GATEWAY_PG_DSN, HUMAUX_RETRIEVAL_WORKER_PG_DSN,
 //!   HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_GITLEAKS_SHA256, HUMAUX_TEST_GITLEAKS_VERSION]; modules=[adapters::postgres,
@@ -294,6 +294,35 @@ async fn registered_calls(pool: &sqlx::PgPool, tenant: TenantId) -> i64 {
     n
 }
 
+/// The `call_id` registered for each request of `tenant`, read under that tenant's RLS context.
+async fn registered_call_ids(tenant: TenantId, requests: [Uuid; 2]) -> Vec<String> {
+    // dep: PostgreSQL(role_gateway) — reads the registrations this test's tenant wrote
+    let pool = sqlx::PgPool::connect(&required("HUMAUX_GATEWAY_PG_DSN"))
+        .await
+        .expect("role_gateway read pool");
+    // dep: PostgreSQL(role_gateway) — one read transaction carrying the tenant RLS context
+    let mut tx = pool.begin().await.expect("begin call id transaction");
+    sqlx::query("SELECT set_config('humaux.tenant_id', $1, true)")
+        .bind(tenant.0.to_string())
+        .execute(&mut *tx)
+        .await
+        .expect("set tenant context");
+    let mut ids = Vec::new();
+    for request in requests {
+        let id: Uuid = sqlx::query_scalar(
+            "SELECT call_id FROM ops.retrieval_embedding_rpc_calls WHERE tenant_id = $1 AND request_id = $2",
+        )
+        .bind(tenant.0)
+        .bind(request)
+        .fetch_one(&mut *tx)
+        .await
+        .expect("one registration per request");
+        ids.push(id.to_string());
+    }
+    tx.rollback().await.expect("end call id transaction");
+    ids
+}
+
 /// The decorator over the real client and worker, and a `role_gateway` pool to count registrations with.
 async fn real_port() -> (CachedEmbeddingPort, sqlx::PgPool) {
     let socket_path = spawn_worker(own_uid().await).await;
@@ -554,6 +583,114 @@ async fn g8p_same_key_failures_overlap_but_keep_their_own_calls_and_outcomes() {
                 (other_tenant, fourth)
             ],
         "each request reached its own inner call, including the later miss and the other tenant"
+    );
+}
+
+/// The overlap above over the real client: each request's failure answers the `call_id` PostgreSQL registered for it.
+#[tokio::test]
+async fn g8p_overlapping_failures_answer_their_own_registered_call_ids() {
+    use humaux_application::retrieval_embedding_port::TrustedProviderFailure;
+    use std::future::{Future, poll_fn};
+    use std::pin::pin;
+    use std::task::Poll;
+
+    #[derive(Default)]
+    struct Worker {
+        entered: tokio::sync::Notify,
+        release: tokio::sync::Notify,
+        wire_ids: std::sync::Mutex<Vec<String>>,
+    }
+    let worker = Arc::new(Worker::default());
+    let path = temp_socket_path("overlap");
+    // dep: UDS(serve) — stand-in worker holds the leader's registered call while the follower starts
+    let listener = UnixListener::bind(&path).expect("bind overlap fixture");
+    std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o660))
+        .expect("chmod overlap fixture");
+    let seen = Arc::clone(&worker);
+    let app =
+        axum::Router::new().fallback(move |axum::Json(wire): axum::Json<serde_json::Value>| {
+            let seen = Arc::clone(&seen);
+            async move {
+                let call_id = wire["call_id"].as_str().expect("wire call id").to_owned();
+                let leads = {
+                    let mut ids = seen.wire_ids.lock().expect("wire trace");
+                    ids.push(call_id.clone());
+                    ids.len() == 1
+                };
+                if leads {
+                    seen.entered.notify_one();
+                    seen.release.notified().await;
+                }
+                let code = if leads {
+                    "PROVIDER_TRANSIENT"
+                } else {
+                    "PROVIDER_RATE_LIMITED"
+                };
+                axum::Json(serde_json::json!({
+                    "schema_version": 1, "call_id": call_id, "outcome": "UNAVAILABLE",
+                    "failure_code": code,
+                }))
+            }
+        });
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.expect("serve overlap");
+    });
+    // dep: PostgreSQL(role_gateway) — the gateway's registration pool behind the real client
+    let gateway_pool = RuntimeDbPool::connect(&required("HUMAUX_GATEWAY_PG_DSN"))
+        .await
+        .expect("runtime db pool");
+    let client = GatewayRetrievalEmbeddingClient::new(
+        Arc::new(gateway_pool),
+        path.to_string_lossy().into_owned(),
+        own_uid().await,
+        cell_registry(),
+        Duration::from_secs(30),
+    );
+    let port = CachedEmbeddingPort::new(
+        Arc::new(client),
+        stamp(),
+        cache_config(),
+        EMBEDDING_CACHE_OBSERVER,
+    );
+    let workspace = WorkspaceId::new();
+    let tenant = TenantId::new();
+    let actor = user_scope(tenant, workspace);
+    let query = "same embedding across requests";
+    let (first, second) = (Uuid::now_v7(), Uuid::now_v7());
+
+    let follow = async {
+        worker.entered.notified().await;
+        let mut follower = pin!(embed_for_request(&port, &actor, workspace, query, second));
+        poll_fn(|cx| {
+            assert!(
+                follower.as_mut().poll(cx).is_pending(),
+                "follower overlaps the held leader"
+            );
+            Poll::Ready(())
+        })
+        .await;
+        assert_eq!(worker.wire_ids.lock().expect("wire trace").len(), 1);
+        worker.release.notify_one();
+        follower.await
+    };
+    let (leader_result, follower_result) = tokio::join!(
+        embed_for_request(&port, &actor, workspace, query, first),
+        follow
+    );
+    server.abort();
+    std::fs::remove_file(path).expect("remove overlap socket");
+    let expected = |failure| Ok(RetrievalEmbeddingOutcome::ProviderUnavailable { failure });
+    assert_eq!(leader_result, expected(TrustedProviderFailure::Transient));
+    assert_eq!(
+        follower_result,
+        expected(TrustedProviderFailure::RateLimited)
+    );
+
+    let registered = registered_call_ids(tenant, [first, second]).await;
+    assert!(
+        registered[0] != registered[1]
+            && *worker.wire_ids.lock().expect("wire trace") == registered,
+        "each overlapping request was answered under its own registered call id"
     );
 }
 

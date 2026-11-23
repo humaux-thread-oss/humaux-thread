@@ -18474,6 +18474,7 @@ modules naming it:
 - `gateway::tests::ops_listener`
 - `gateway::tests::query_embedding_rpc`
 - `gateway::tests::read_decoupling`
+- `gateway::tests::recall_embedding_cache`
 - `gateway::tests::semantic_recall_wiring`
 - `gateway::tests::support::guard_limiter`
 - `tests`

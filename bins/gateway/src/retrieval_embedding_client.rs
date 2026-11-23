@@ -413,6 +413,13 @@ fn has_exact_content_length(head: &[u8], received: usize) -> bool {
     let Ok(head) = std::str::from_utf8(head) else {
         return false;
     };
+    // RFC 9110 §5.5: a control byte inside a line (bare CR or LF included) is not the worker's CRLF framing.
+    if head
+        .split("\r\n")
+        .any(|line| line.bytes().any(|b| b.is_ascii_control() && b != b'\t'))
+    {
+        return false;
+    }
     let mut length = None;
     for line in head.split("\r\n").skip(1) {
         let Some((name, value)) = line.split_once(':') else {

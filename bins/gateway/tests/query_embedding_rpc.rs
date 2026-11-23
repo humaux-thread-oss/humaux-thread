@@ -878,6 +878,22 @@ async fn g8p_http_transfer_encoding_is_ineligible() {
 }
 
 #[tokio::test]
+async fn g8p_http_bare_lf_in_header_value() {
+    assert_untrusted_framing(|size| {
+        format!("Content-Length: {size}\r\nX-Note: a\nContent-Length: 1\r\n")
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn g8p_http_bare_cr_in_header_value() {
+    assert_untrusted_framing(|size| {
+        format!("Content-Length: {size}\r\nX-Note: a\rTransfer-Encoding: chunked\r\n")
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn g8p_wrong_call_id() {
     untrusted_response(
         own_uid().await,
