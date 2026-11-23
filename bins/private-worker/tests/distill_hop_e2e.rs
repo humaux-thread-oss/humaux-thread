@@ -74,14 +74,21 @@ use humaux_adapters::provisioning::{self, RequeueTarget};
 use humaux_adapters::qdrant::{
     PlacementClass, PromotionState, RetrievalFamily, TenantPlacementRow,
 };
+use humaux_adapters::retrieve::{
+    TokenClaims, TokenKeys, install_token_keys, issue_consistency_token,
+};
 use humaux_application::affect::{ObservedAffect, memories_matching};
+use humaux_application::recall_read::{
+    ContextAssemblyReadPort, ContextReadRequest, MaterializedContext, ProcessingState,
+};
 use humaux_domain::affect::{AffectFilter, EmotionLabel};
 use humaux_domain::authority::MemoryId;
+use humaux_domain::context::ContextBudget;
 use humaux_domain::egress::ProcessorId;
 use humaux_domain::error::ErrorCode;
 use humaux_domain::evidence::payload_sha256;
 use humaux_domain::identity::{AuthorizationScope, BoundedSet, PrincipalId};
-use humaux_domain::ids::{TenantId, UserId, WorkspaceId};
+use humaux_domain::ids::{Scope, TenantId, UserId, WorkspaceId};
 use humaux_infra_cell::{
     CallerId, CellAccessPermit, CellId, IntraCellError, IntraCellHttpTransport, IntraCellRequest,
     IntraCellResource, IntraCellResourceRegistry, IntraCellResponse, ResourceEntry,
@@ -95,6 +102,7 @@ use humaux_testkit::fixture_purge::purge_tenant_fixture_sql;
 use humaux_testkit::{ExternalDep, skip_or_fail};
 use postgres::{Client, NoTls};
 use sha2::{Digest, Sha256};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 #[path = "support/dispatch_fence.rs"]
@@ -2361,6 +2369,151 @@ fn http_failure(status: u16, retry_after: Option<Duration>) -> ScriptedReply {
         retry_after,
         body: Vec::new(),
     })
+}
+
+fn strict_context_after_distill_failure(
+    f: &mut Fixture,
+    reply: ScriptedReply,
+    expected: (&str, &str, &str),
+) -> (Uuid, MaterializedContext) {
+    let rt = tokio::runtime::Runtime::new().expect("rt");
+    let (evidence, commit_seq, stream_seq) = seed_evidence(f, EVIDENCE_TEXT);
+    let (provider, sent) = scripted_http_provider(std::iter::once(reply));
+    let now = OffsetDateTime::now_utc();
+    install_token_keys(TokenKeys::new(vec![0x87; 32], None).expect("fixture token key"))
+        .expect("install fixture token key");
+    let claims = TokenClaims {
+        tenant_id: f.tenant_id,
+        workspace_id: Some(f.workspace_id),
+        scope_kind: "workspace".to_owned(),
+        scope_id: f.workspace_id,
+        domain: STREAM_DOMAIN.to_owned(),
+        projection_kind: STREAM_PROJECTION_KIND.to_owned(),
+        projection_version: STREAM_PROJECTION_VERSION.to_owned(),
+        stream_seq,
+        commit_seq,
+        issued_at: now,
+        expires_at: now + Duration::from_secs(300),
+    };
+    let token = issue_consistency_token(&claims).expect("fresh receipt for the issued fixture");
+    let report = run_pass(&rt, f, &provider, "fix773-context");
+    assert_eq!((report.claimed, report.attempts), (1, 1));
+    assert_eq!(sent.lock().expect("sent").len(), 1);
+    let (status, _, _, class) = job_state(f, evidence);
+    let observed = observe(f, evidence);
+    assert_eq!(
+        (
+            status.as_str(),
+            class.as_deref(),
+            observed.outbox_status.as_str()
+        ),
+        (expected.0, Some(expected.1), expected.2),
+        "producer persisted the expected settlement"
+    );
+    assert_eq!(ticket_state(f, stream_seq).0, "ISSUED");
+    let scope = Scope {
+        tenant_id: TenantId(f.tenant_id),
+        user_id: Some(UserId(f.user_id)),
+        workspace_id: Some(WorkspaceId(f.workspace_id)),
+        repository_id: None,
+        task_id: None,
+        run_id: None,
+        agent_id: None,
+    };
+    let auth = AuthorizationScope::new(
+        scope.tenant_id,
+        PrincipalId(f.user_id),
+        scope.user_id,
+        BoundedSet::new(scope.workspace_id).expect("one workspace"),
+    );
+    let family = StreamFamily::new(
+        scope.tenant_id,
+        "workspace",
+        f.workspace_id,
+        STREAM_DOMAIN,
+        STREAM_PROJECTION_KIND,
+    );
+    // dep: PostgreSQL(role_gateway) — strict Context through the real read role.
+    let pool = rt
+        .block_on(RuntimeDbPool::connect(&dsn_as_role(&f.dsn, "role_gateway")))
+        .expect("gateway pool");
+    let result = rt
+        .block_on(
+            pool.assemble_context(ContextReadRequest {
+                authorization: &auth,
+                scope: &scope,
+                budget: ContextBudget::new(1024, 512)
+                    .expect("fixture budget")
+                    .into(),
+                expected_family: &family,
+                validated_key: &claims.stream_key(),
+                consistency_token: Some(&token),
+            }),
+        )
+        .expect("strict Context before projection");
+    rt.block_on(pool.pool().close());
+    (evidence, result)
+}
+
+#[test]
+fn r899_strict_context_waiting_key() {
+    let Some(mut f) = setup_db("r899_strict_context_waiting_key") else {
+        return;
+    };
+    let (id, context) = strict_context_after_distill_failure(
+        &mut f,
+        http_failure(401, None),
+        ("WAITING_KEY", "WAITING_KEY", "PENDING"),
+    );
+    let [item] = context.bodies.recent_evidence.as_slice() else {
+        panic!("one authorized Evidence")
+    };
+    assert_eq!(item.evidence_id, id);
+    assert_eq!(
+        item.processing_state,
+        ProcessingState::WaitingKey,
+        "R899 Context must report the persisted key refusal"
+    );
+}
+
+#[test]
+fn r899_strict_context_retry_wait() {
+    let Some(mut f) = setup_db("r899_strict_context_retry_wait") else {
+        return;
+    };
+    let (id, context) = strict_context_after_distill_failure(
+        &mut f,
+        http_failure(429, Some(Duration::from_secs(60))),
+        ("PENDING", "RETRY_WAIT", "PENDING"),
+    );
+    let [item] = context.bodies.recent_evidence.as_slice() else {
+        panic!("one authorized Evidence")
+    };
+    assert_eq!(item.evidence_id, id);
+    assert_eq!(
+        item.processing_state,
+        ProcessingState::RetryWait,
+        "R899 Context must report the persisted provider backoff"
+    );
+}
+
+#[test]
+fn r899_strict_context_permanent_failure() {
+    let Some(mut f) = setup_db("r899_strict_context_permanent_failure") else {
+        return;
+    };
+    let (_, context) = strict_context_after_distill_failure(
+        &mut f,
+        http_failure(400, None),
+        ("DEAD", "PROVIDER_PERMANENT", "FAILED"),
+    );
+    assert!(context.bodies.recent_evidence.is_empty());
+    assert!(context.bodies.items.is_empty());
+    assert_eq!(context.pipeline.knowledge_eligible, 1);
+    assert_eq!(
+        context.pipeline.knowledge_failed, 1,
+        "R899 Context must signal the sole authorized failed distill before projection"
+    );
 }
 
 // §11.3: exercise production D1 settlement after the BYOK transport boundary. The raw
