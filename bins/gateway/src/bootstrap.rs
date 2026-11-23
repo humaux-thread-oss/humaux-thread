@@ -2632,12 +2632,14 @@ pub fn passwordless_login_port(
 pub(crate) struct McpWiring {
     pub(crate) runtime_pool: Arc<RuntimeDbPool>,
     pub(crate) remember_store: RememberStoreFactory,
+    pub(crate) note_store: NoteStoreFactory,
 }
 
 impl McpWiring {
     pub(crate) fn new(runtime_pool: Arc<RuntimeDbPool>) -> Self {
         Self {
             remember_store: RememberStoreFactory(Arc::clone(&runtime_pool)),
+            note_store: NoteStoreFactory(Arc::clone(&runtime_pool)),
             runtime_pool,
         }
     }
@@ -2648,6 +2650,19 @@ pub(crate) struct RememberStoreFactory(Arc<RuntimeDbPool>);
 impl RememberStoreFactory {
     pub(crate) fn create(&self) -> impl humaux_application::remember::RememberStore + '_ {
         humaux_adapters::remember::PostgresRememberStore::new(&self.0, commercial_write_quota())
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct NoteStoreFactory(Arc<RuntimeDbPool>);
+
+impl NoteStoreFactory {
+    pub(crate) fn create(&self) -> impl humaux_application::remember::NoteStore + '_ {
+        humaux_adapters::operation_receipt::PostgresNoteStore::new(
+            &self.0,
+            commercial_write_quota(),
+            &MEMORY_ATTRIBUTION,
+        )
     }
 }
 
@@ -2874,17 +2889,6 @@ impl IndependentAuditStore for GuardPersistence {
             .record(identity, event)
             .await
     }
-}
-
-/// Assemble the atomic note-create port with the process attribution ladder (ADR-0067).
-pub(crate) fn note_store(
-    pool: &RuntimeDbPool,
-) -> impl humaux_application::remember::NoteStore + '_ {
-    humaux_adapters::operation_receipt::PostgresNoteStore::new(
-        pool,
-        commercial_write_quota(),
-        &MEMORY_ATTRIBUTION,
-    )
 }
 
 pub(crate) fn confirmation_note_port(pool: Arc<RuntimeDbPool>) -> Arc<dyn ConfirmationNotePort> {
