@@ -3273,6 +3273,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `projection.embedding_fingerprints`
 - reads `projection.memory_vectors`
 - reads `projection.private_memory_points`
+- reads `projection.rebuild_runs`
 - reads `projection.rebuild_tickets`
 - reads `projection.stream_checkpoints`
 - reads `projection.stream_log`
@@ -12632,6 +12633,7 @@ read by:
 - (no process): `adapters::tests::rebuild`
 - (no process): `adapters::tests::serving_repo`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `adapters::rebuild`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
@@ -12701,6 +12703,7 @@ read by:
 written by:
 
 executed by:
+- (no process): `adapters::tests::rebuild`
 - (no process): `adapters::tests::serving_repo`
 - process(cargo-xtask): `adapters::serving_repo`
 - process(humaux-gateway): `adapters::serving_repo`
@@ -14233,6 +14236,7 @@ executed by:
 - `adapters::tests::provider_budget`
 - `adapters::tests::quota_and_rate`
 - `adapters::tests::reasoning_route_runtime`
+- `adapters::tests::rebuild`
 - `adapters::tests::recall_envelope_g23`
 - `adapters::tests::relation_kernel`
 - `adapters::tests::request_guard`
@@ -21461,7 +21465,6 @@ services (computed):
 default run:
 - PostgreSQL
 - Qdrant
-- subprocess
 
 ### `crates/adapters/tests/recall_envelope_g23.rs`
 db-bound (default run): yes

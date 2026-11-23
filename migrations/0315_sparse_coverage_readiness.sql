@@ -1,5 +1,50 @@
--- ADR-0140 D-G / 1u: old checkpoints and reports carry no U6 evidence.
+-- ADR-0140 D-G / 1u: initializing a binding does not attest an old report.
 ALTER TABLE projection.stream_checkpoints ADD COLUMN IF NOT EXISTS sparse_activation uuid;
+ALTER TABLE projection.tenant_placements ADD COLUMN IF NOT EXISTS sparse_route_id uuid;
+
+CREATE OR REPLACE FUNCTION projection.rotate_sparse_placement() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog
+AS $$
+BEGIN
+  IF TG_OP = 'INSERT' OR OLD.sparse_route_id IS NULL OR
+     ROW(OLD.tenant_id, OLD.projection_family, OLD.collection_name, OLD.shard_key,
+         OLD.placement_class, OLD.promotion_state, OLD.cell_id, OLD.placed_at)
+       IS DISTINCT FROM
+     ROW(NEW.tenant_id, NEW.projection_family, NEW.collection_name, NEW.shard_key,
+         NEW.placement_class, NEW.promotion_state, NEW.cell_id, NEW.placed_at) THEN
+    NEW.sparse_route_id := uuidv7();
+  ELSE
+    NEW.sparse_route_id := OLD.sparse_route_id;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+ALTER FUNCTION projection.rotate_sparse_placement() OWNER TO role_migration_owner;
+REVOKE ALL ON FUNCTION projection.rotate_sparse_placement() FROM PUBLIC;
+
+CREATE OR REPLACE TRIGGER tenant_placements_rotate_sparse_placement
+BEFORE INSERT OR UPDATE ON projection.tenant_placements
+FOR EACH ROW EXECUTE FUNCTION projection.rotate_sparse_placement();
+
+-- 0206 tenant-GUC pattern. 0112 admits the owner to enumerate tenants; checkpoints retain FORCE RLS.
+DO $$
+DECLARE
+  v_role name := current_user;
+  v_context text := current_setting('humaux.tenant_id', true);
+  v_tenant uuid;
+BEGIN
+  SET LOCAL ROLE role_migration_owner;
+  FOR v_tenant IN SELECT tenant_id FROM control.tenants ORDER BY tenant_id LOOP
+    PERFORM set_config('humaux.tenant_id', v_tenant::text, true);
+    UPDATE projection.stream_checkpoints SET sparse_activation = uuidv7()
+     WHERE tenant_id = v_tenant AND serving AND sparse_activation IS NULL;
+  END LOOP;
+  UPDATE projection.tenant_placements SET sparse_route_id = sparse_route_id
+   WHERE sparse_route_id IS NULL;
+  EXECUTE format('SET LOCAL ROLE %I', v_role);
+  PERFORM set_config('humaux.tenant_id', coalesce(v_context, ''), true);
+END;
+$$;
 
 CREATE OR REPLACE FUNCTION projection.rotate_sparse_activation() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog
@@ -17,6 +62,36 @@ BEFORE UPDATE OF serving ON projection.stream_checkpoints
 FOR EACH ROW WHEN (NOT OLD.serving AND NEW.serving)
 EXECUTE FUNCTION projection.rotate_sparse_activation();
 
+-- 0233 holds the run and checkpoint locks before writing the report. Read again after any wait.
+CREATE OR REPLACE FUNCTION projection.fence_sparse_coverage_at_close() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog
+AS $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM projection.stream_checkpoints k
+    JOIN projection.tenant_placements p
+      ON p.tenant_id = k.tenant_id AND p.projection_family = 'private_memory_v1'
+    WHERE (k.tenant_id, k.scope_kind, k.scope_id, k.domain, k.projection_kind, k.projection_version) =
+          (NEW.tenant_id, NEW.scope_kind, NEW.scope_id, NEW.domain, NEW.projection_kind, NEW.projection_version)
+      AND k.serving AND to_jsonb(k.sparse_activation) = NEW.report #> '{sparse_coverage,activation}'
+      AND to_jsonb(p.sparse_route_id) = NEW.report #> '{sparse_coverage,placement}'
+    FOR SHARE OF p
+  ) THEN
+    NEW.report := (NEW.report - 'sparse_coverage')
+      || jsonb_build_object('sparse_coverage_unavailable', 'route_changed_at_close');
+  END IF;
+  RETURN NEW;
+END;
+$$;
+ALTER FUNCTION projection.fence_sparse_coverage_at_close() OWNER TO role_migration_owner;
+REVOKE ALL ON FUNCTION projection.fence_sparse_coverage_at_close() FROM PUBLIC;
+
+CREATE OR REPLACE TRIGGER rebuild_runs_fence_sparse_coverage_at_close
+BEFORE UPDATE OF report ON projection.rebuild_runs
+FOR EACH ROW WHEN (NEW.report ? 'sparse_coverage')
+EXECUTE FUNCTION projection.fence_sparse_coverage_at_close();
+
 -- INVOKER would need access to the raw rebuild report. Keep that ACL and FORCE RLS intact.
 CREATE OR REPLACE FUNCTION projection.sparse_coverage_identity(
   p_tenant uuid, p_scope_kind text, p_workspace uuid, p_domain text, p_kind text, p_version text,
@@ -25,8 +100,10 @@ CREATE OR REPLACE FUNCTION projection.sparse_coverage_identity(
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog
 AS $$
 BEGIN
-  IF p_tenant IS NULL OR p_tenant::text IS DISTINCT FROM current_setting('humaux.tenant_id', true)
-     OR p_workspace IS NULL OR p_workspace::text IS DISTINCT FROM current_setting('humaux.workspace_id', true) THEN
+  IF p_tenant IS NULL OR p_tenant = '00000000-0000-0000-0000-000000000000'::uuid
+     OR p_tenant::text IS DISTINCT FROM current_setting('humaux.tenant_id', true)
+     OR p_workspace IS NULL OR p_workspace = '00000000-0000-0000-0000-000000000000'::uuid
+     OR p_workspace::text IS DISTINCT FROM current_setting('humaux.workspace_id', true) THEN
     RETURN NULL;
   END IF;
 
@@ -60,8 +137,7 @@ BEGIN
       AND r.report->'boundary_seq' = to_jsonb(r.boundary_seq)
       AND r.report->'h2' = to_jsonb(r.closed_boundary_seq)
       AND r.report->'sparse_coverage'->'activation' = to_jsonb(k.sparse_activation)
-      AND r.report->'sparse_coverage'->'placement' = jsonb_build_array(
-        p.collection_name, p.shard_key, p.placement_class, p.promotion_state, extract(epoch FROM p.placed_at))
+      AND r.report->'sparse_coverage'->'placement' = to_jsonb(p.sparse_route_id)
       AND r.report->'sparse_coverage'->>'embedding_version' = p_embedding_version
       AND jsonb_typeof(r.report->'bm25_missing_points') = 'number'
       AND r.report->>'bm25_missing_points' = '0'

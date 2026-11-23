@@ -18,10 +18,14 @@ SELECT p.prosecdef AND p.proowner = 'role_migration_owner'::regrole
    AND (SELECT bool_and(relrowsecurity AND relforcerowsecurity) FROM pg_class WHERE oid IN
         ('projection.rebuild_runs'::regclass, 'projection.stream_checkpoints'::regclass,
          'projection.tenant_placements'::regclass))
-   AND EXISTS (SELECT FROM pg_trigger WHERE tgrelid = 'projection.stream_checkpoints'::regclass
-                AND tgname = 'stream_checkpoints_rotate_sparse_activation' AND tgenabled = 'O') AS postcheck_ok
+   AND NOT EXISTS (SELECT FROM projection.stream_checkpoints WHERE serving AND sparse_activation IS NULL)
+   AND NOT EXISTS (SELECT FROM projection.tenant_placements WHERE sparse_route_id IS NULL)
+   AND (SELECT count(*) = 3 FROM pg_trigger WHERE tgenabled = 'O' AND (tgrelid, tgname) IN (
+        ('projection.stream_checkpoints'::regclass, 'stream_checkpoints_rotate_sparse_activation'),
+        ('projection.tenant_placements'::regclass, 'tenant_placements_rotate_sparse_placement'),
+        ('projection.rebuild_runs'::regclass, 'rebuild_runs_fence_sparse_coverage_at_close'))) AS postcheck_ok
 FROM pg_proc p
 WHERE p.oid = to_regprocedure('projection.sparse_coverage_identity(uuid,text,uuid,text,text,text,text,text,text)')
 """
 rollback_or_forward_fix = "Forward fix. Revoke the U6 read door if needed. Removing the trigger and nullable activation column invalidates all U6 receipts."
-backup_restore_requirement = "Standard migration backup. Nullable column without a default, no heap rewrite or backfill. Use the migration runner lock timeout for the catalog change."
+backup_restore_requirement = "Standard migration backup. Nullable columns without a default avoid a heap rewrite. The owner initializes existing serving and placement rows under current RLS. Use the migration runner lock timeout."

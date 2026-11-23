@@ -14635,6 +14635,22 @@ written by:
 
 executed by:
 
+### `projection.fence_sparse_coverage_at_close`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0315_sparse_coverage_readiness
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+
 ### `projection.index_runs`
 - kind: table
 - owner: role_migration_owner
@@ -14948,6 +14964,7 @@ read by:
 - (no process): `adapters::tests::rebuild`
 - (no process): `adapters::tests::serving_repo`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `adapters::rebuild`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
@@ -15103,6 +15120,22 @@ written by:
 
 executed by:
 
+### `projection.rotate_sparse_placement`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0315_sparse_coverage_readiness
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+
 ### `projection.sparse_coverage_identity`
 - kind: function (SECURITY DEFINER)
 - owner: role_migration_owner
@@ -15119,6 +15152,7 @@ read by:
 written by:
 
 executed by:
+- (no process): `adapters::tests::rebuild`
 - (no process): `adapters::tests::serving_repo`
 - process(cargo-xtask): `adapters::serving_repo`
 - process(humaux-gateway): `adapters::serving_repo`

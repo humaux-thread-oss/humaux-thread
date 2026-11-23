@@ -188,7 +188,7 @@ pub(crate) async fn serving_version_in_txn(
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SparseCoverageIdentity(Vec<u8>);
 
-/// ADR-0140 1u: read or revalidate U6 in the caller's authorized serving/hydrate snapshot.
+/// ADR-0140 1u requires the caller's authorized serving/hydrate snapshot.
 pub async fn sparse_coverage_identity_in_txn(
     txn: &mut Txn<'_>,
     authorization: &AuthorizationScope,
