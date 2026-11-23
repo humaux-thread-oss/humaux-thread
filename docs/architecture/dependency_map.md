@@ -722,6 +722,9 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(any)`
 - service `PostgreSQL(role_maintenance)`
 
+#### `maintenance::projection_serve::bootstrap`
+- service `PostgreSQL(role_maintenance)`
+
 #### `maintenance::rls_check`
 - reads `control.anonymous_claim_trust_authorities`
 - reads `control.anonymous_source_lineage`
@@ -3681,6 +3684,9 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `maintenance::projection_serve`
 - env `HUMAUX_MAINTENANCE_PG_DSN`
 - service `PostgreSQL(any)`
+- service `PostgreSQL(role_maintenance)`
+
+#### `maintenance::projection_serve::bootstrap`
 - service `PostgreSQL(role_maintenance)`
 
 #### `maintenance::rebuild_cli`
@@ -14274,6 +14280,7 @@ executed by:
 - `maintenance::main`
 - `maintenance::member`
 - `maintenance::projection_serve`
+- `maintenance::projection_serve::bootstrap`
 - `maintenance::rebuild_cli`
 - `maintenance::roles`
 - `maintenance::serve`
@@ -18648,6 +18655,7 @@ modules naming it:
 - `maintenance::main`
 - `maintenance::member`
 - `maintenance::projection_serve`
+- `maintenance::projection_serve::bootstrap`
 - `maintenance::rebuild_cli`
 - `maintenance::retention`
 - `maintenance::roles`
@@ -18664,7 +18672,7 @@ modules naming it:
 - `maintenance::drill`
 - `maintenance::main`
 - `maintenance::member`
-- `maintenance::projection_serve`
+- `maintenance::projection_serve::bootstrap`
 - `maintenance::rebuild_cli`
 - `maintenance::retention`
 - `maintenance::roles`

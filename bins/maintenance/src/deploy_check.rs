@@ -2266,7 +2266,7 @@ mod tests {
                     ("maintenance/src/drill.rs", 4),
                     ("maintenance/src/main.rs", 1),
                     ("maintenance/src/member.rs", 1),
-                    ("maintenance/src/projection_serve.rs", 1),
+                    ("maintenance/src/projection_serve/bootstrap.rs", 1),
                     ("maintenance/src/rebuild_cli.rs", 1),
                     ("maintenance/src/roles.rs", 2),
                     ("maintenance/src/serve.rs", 4),

@@ -1,7 +1,7 @@
 //! `maintenance::projection_serve` — §16.2 blue/green switch: flips which projection version recall reads.
-//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-projection, postgres, tokio, uuid];
+//! Depends-on: crates=[humaux-application, humaux-domain, humaux-projection, postgres, tokio, uuid];
 //!   services=[PostgreSQL(any), PostgreSQL(role_maintenance)]; env=[HUMAUX_MAINTENANCE_PG_DSN];
-//!   modules=[adapters::postgres, application::projection_maintenance, domain::ids, maintenance::switch_visible, projection::serving]
+//!   modules=[application::projection_maintenance, domain::ids, maintenance::projection_serve::bootstrap, maintenance::switch_visible, projection::serving]
 //! Called-by: [maintenance::main, tests, xtask::projection_serve]
 //! Invariants: [runs under HUMAUX_MAINTENANCE_PG_DSN, the only role with UPDATE(serving, shadow) on the checkpoint row (§6.2.2)]
 //! Spec: Baseline §16.2; §16.3; §6.2.2
@@ -24,7 +24,8 @@
 //! `VisibleUnavailable` (ADR-0040). A flag that is silently ignored is a lie the caller cannot
 //! see — the operator keeps believing they supplied the number the §16.3 criterion uses.
 
-use humaux_adapters::postgres::MaintenanceDbPool;
+mod bootstrap;
+
 use humaux_application::projection_maintenance::{
     SwitchOutcome, retire_failed, switch_projection_version,
 };
@@ -165,21 +166,17 @@ pub fn run(args: &[String]) -> i32 {
     };
     println!("projection-serve: visible shadow={shadow:?} serving={serving:?}");
 
-    // dep: PostgreSQL(role_maintenance) — HUMAUX_MAINTENANCE_PG_DSN, serve-switch target database
-    let pool = match rt.block_on(MaintenanceDbPool::connect(&dsn)) {
-        Ok(p) => p,
+    let port = match rt.block_on(bootstrap::connect(&dsn)) {
+        Ok(port) => port,
         Err(e) => {
-            eprintln!("projection-serve: maintenance pool: {e:?}");
+            eprintln!("projection-serve: {e}");
             return 1;
         }
     };
-    // §15.2/§15.4 (migration 0167): retire this version's exhausted failures BEFORE the criteria
-    // are read, because a settled `FAILED` row is simultaneously an `open_gaps` row (criterion ②)
-    // and a permanent pin on the §15.4 prefix the switch is allowed to promote to. Only the
-    // classes the operator named; a class that matches nothing retires nothing and says so.
+    // §15.2/§15.4: a FAILED ticket pins the prefix used by §16.3 criterion ②.
     let key = flags.family.with_version(flags.version.clone());
     for class in &flags.retire_failed {
-        match rt.block_on(retire_failed(&pool, &key, class)) {
+        match rt.block_on(retire_failed(&port, &key, class)) {
             Ok(seqs) if seqs.is_empty() => {
                 println!("projection-serve: retire-failed {class}: no exhausted ticket matched");
             }
@@ -193,12 +190,6 @@ pub fn run(args: &[String]) -> i32 {
         }
     }
 
-    // Card 20 folded debt 3: a version that is ALREADY this family's serving row is not a
-    // promotion candidate. Offering it to §16.3 anyway compares a count with itself, which the
-    // evaluator correctly refuses as `VisibleSameVersionDeclared` — but that refusal describes
-    // the caller, not the deployment, and a 5-second ops loop turns it into a permanent entry in
-    // every promote tally (soak25/26/27: one per family). Retirement above still ran, because a
-    // settled FAILED ticket pins the §15.4 prefix whether or not anything is left to promote.
     if serving_version.as_deref() == Some(flags.version.as_str()) {
         println!(
             "projection-serve: {} is already serving for this family; nothing to promote",
@@ -208,7 +199,7 @@ pub fn run(args: &[String]) -> i32 {
     }
 
     let outcome = rt.block_on(switch_projection_version(
-        &pool,
+        &port,
         &flags.family,
         &flags.version,
         shadow,

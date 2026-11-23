@@ -1300,6 +1300,10 @@ path = "bins/maintenance/src/projection_serve.rs"
 contexts = ["data_rights", "job_execution", "knowledge_backup"]
 
 [[shared_file]]
+path = "bins/maintenance/src/projection_serve/bootstrap.rs"
+contexts = ["data_rights", "job_execution", "knowledge_backup"]
+
+[[shared_file]]
 path = "bins/maintenance/src/rebuild_cli.rs"
 contexts = ["data_rights", "job_execution", "knowledge_backup"]
 
