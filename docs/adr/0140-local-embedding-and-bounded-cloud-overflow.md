@@ -1,11 +1,13 @@
 # ADR-0140 — 本地向量主用与云端限量溢出
 
-- 状态 — 方向已裁决，实施与启用待验收
+- 状态 — Proposed，等待 EMB-WEBGPT 结论
 - 日期 — 2026-11-23
 - 卡 — ADR-EMB-LOCAL（设计）
 - 代码基准 — `4f5f506147a49d9f3fa81bf5877f7afe12d173c0`
 
 ## 依据与已知事实
+
+本草案记录当前提案。EMB-WEBGPT 按用户补充要求评估质量、并发、资源、云端兜底与换代路线。待该研究返回后复核 D-A 至 D-F，结论可修订本提案。见 `.orchestrator/cards/EMB-WEBGPT/TASK.md:5–13,20–24` 与主控裁决 `msg_60a1b492832a`。草案等待复核，尚无实施授权。
 
 用户要求以本地向量为主、承载不足时考虑云端，并控制用量。2026-11-23 授权按研究推荐推进设计。原话见 `.orchestrator/cards/E-EMB-LOCAL/ADDENDUM.md:1–3,8–9`，SHA-256 `b7d742e9c8dcb685bd79f9ba13e36a7b1a4163354def9ce744703c85d3e4b38a`。D-A 至 D-F 源自 `.orchestrator/cards/ADR-EMB-LOCAL/TASK.md:8–14`，D-C 按主控 2026-11-23 裁决 `msg_f6c153f2c706` 收紧。
 
