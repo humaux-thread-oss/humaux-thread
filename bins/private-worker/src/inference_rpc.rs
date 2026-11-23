@@ -229,7 +229,7 @@ async fn execute(
     wire: PrivateInferenceRpcRequest,
 ) -> Result<PrivateInferenceRpcEnvelope, WorkerRpcError> {
     match private_inference::execute(
-        state.inference.calls(),
+        &state.inference.calls(),
         &WorkerInference(state),
         wire.call_id,
         wire.tenant_hint,

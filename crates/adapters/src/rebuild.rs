@@ -1662,14 +1662,29 @@ impl QdrantFace {
                 response.status
             )));
         }
-        Ok(response
+        let collections = response
             .json_body
             .as_ref()
-            .and_then(|b| b["result"]["collections"].as_array().cloned())
-            .unwrap_or_default()
+            .and_then(|b| b["result"]["collections"].as_array())
+            .ok_or_else(|| {
+                ProvisioningError::Qdrant(
+                    "GET /collections: expected result.collections array".to_owned(),
+                )
+            })?;
+        collections
             .iter()
-            .filter_map(|c| c["name"].as_str().map(str::to_owned))
-            .collect())
+            .enumerate()
+            .map(|(index, collection)| {
+                collection["name"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| {
+                        ProvisioningError::Qdrant(format!(
+                            "GET /collections: expected string name at result.collections[{index}]"
+                        ))
+                    })
+            })
+            .collect()
     }
 }
 

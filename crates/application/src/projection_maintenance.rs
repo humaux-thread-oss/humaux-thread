@@ -1,6 +1,6 @@
 //! `application::projection_maintenance` — projection rebuild/verification and serving-switch boundary (ADR-0130 step 7).
-//! Depends-on: crates=[async-trait, humaux-domain, humaux-projection, serde_json, uuid]; services=[]; env=[]; modules=[domain::ids, projection::serving, projection::stream]
-//! Called-by: [adapters::rebuild, adapters::retrieve, adapters::serving_repo, maintenance::projection_serve, maintenance::projection_serve::bootstrap, maintenance::rebuild_cli, maintenance::switch_visible]
+//! Depends-on: crates=[async-trait, humaux-domain, humaux-projection, serde_json, uuid]; services=[]; env=[]; modules=[domain::error, domain::ids, projection::serving, projection::stream]
+//! Called-by: [adapters::rebuild, adapters::retrieve, adapters::serving_repo, adapters::stream_repo, maintenance::bootstrap, maintenance::projection_serve, maintenance::projection_serve::bootstrap, maintenance::rebuild_cli, maintenance::serve, maintenance::switch_visible]
 //! Invariants: [adapter retains generation and serving-switch transactions; no serving switch or job lease changes]
 //! Spec: §15.2; §16.3; ADR-0057 D-C; ADR-0064 D-E/D-F; ADR-0068
 
@@ -9,11 +9,28 @@ use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
 
+use humaux_domain::error::ErrorCode;
 use humaux_domain::ids::{TenantId, WorkspaceId};
 use humaux_projection::serving::{ContinuationVerdict, StreamFamily, SwitchRejection};
 use humaux_projection::stream::StreamKey;
 use serde_json::Value;
 use uuid::Uuid;
+
+#[async_trait::async_trait]
+pub trait TicketSweepPort: Send + Sync {
+    async fn sweep_lost(
+        &self,
+        tenant: Uuid,
+        lost_after: Duration,
+        limit: i64,
+    ) -> Result<u64, (ErrorCode, String)>;
+
+    async fn expire_ingest_tickets(
+        &self,
+        tenant: Uuid,
+        limit: i64,
+    ) -> Result<u64, (ErrorCode, String)>;
+}
 
 /// Operator-selected tenant/workspace scope.
 pub enum Scope {

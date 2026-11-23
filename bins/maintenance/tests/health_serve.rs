@@ -14,17 +14,21 @@
 use std::io::Read;
 use std::net::{SocketAddr, TcpStream};
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 #[path = "support/throwaway.rs"]
 #[allow(dead_code)]
 mod throwaway;
-use throwaway::{BIN, Db, MAINTENANCE_DSN, Serve, free_addr, get, poll, run};
+use throwaway::{BIN, Db, MAINTENANCE_DSN, Serve, free_addr, get, poll, run, run_expecting_exit};
 
 const METRICS_ADDR: &str = "HUMAUX_MAINTENANCE_HEALTH_SERVE_METRICS_ADDR";
 const SAMPLE_SECONDS: &str = "HUMAUX_MAINTENANCE_HEALTH_SAMPLE_SECONDS";
 /// The test's sample interval; every "within 2 intervals" bound below is derived from it.
 const INTERVAL: Duration = Duration::from_secs(1);
+const REFUSAL_TIMEOUT: Duration = Duration::from_secs(5);
+// #856: the owner DSN check includes TCP/PG handshake and the role query.
+const OWNER_DSN_REFUSAL_TIMEOUT: Duration = Duration::from_secs(30);
 const FAMILIES: [&str; 11] = [
     "jobs_pending",
     "jobs_processing",
@@ -185,36 +189,36 @@ fn a_failed_sample_answers_503_naming_the_function() {
 /// T-M3: each key is required by name, with no code default (§78.1); checked before any database work.
 #[test]
 fn a_missing_key_exits_non_zero_naming_it() {
-    let out = run(&["health", "serve"], &[]);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(!out.status.success(), "{stderr}");
+    let args = ["health", "serve"];
+    let (status, stderr) = run_expecting_exit(&args, &[], REFUSAL_TIMEOUT);
+    assert!(!status.success(), "{stderr}");
     assert!(stderr.contains(METRICS_ADDR), "{stderr}");
     // ADR-0061 review-fix 3 (F9). Fault: accept port 0 in `telemetry::metrics::parse_ops_addr` ⇒ the next key is
     // named instead ⇒ red.
-    let out = run(
-        &["health", "serve"],
+    let (status, stderr) = run_expecting_exit(
+        &args,
         &[(METRICS_ADDR, "127.0.0.1:0".to_owned())],
+        REFUSAL_TIMEOUT,
     );
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(!out.status.success(), "{stderr}");
+    assert!(!status.success(), "{stderr}");
     assert!(stderr.contains(METRICS_ADDR), "{stderr}");
-    let out = run(
-        &["health", "serve"],
+    let (status, stderr) = run_expecting_exit(
+        &args,
         &[(METRICS_ADDR, free_addr().to_string())],
+        REFUSAL_TIMEOUT,
     );
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(!out.status.success(), "{stderr}");
+    assert!(!status.success(), "{stderr}");
     assert!(stderr.contains(SAMPLE_SECONDS), "{stderr}");
-    let out = run(
-        &["health", "serve"],
+    let (status, stderr) = run_expecting_exit(
+        &args,
         &[
             (METRICS_ADDR, free_addr().to_string()),
             (SAMPLE_SECONDS, "0".to_owned()),
         ],
+        REFUSAL_TIMEOUT,
     );
-    let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        !out.status.success() && stderr.contains(SAMPLE_SECONDS),
+        !status.success() && stderr.contains(SAMPLE_SECONDS),
         "{stderr}"
     );
 }
@@ -224,22 +228,55 @@ fn health_serve_rejects_the_owner_dsn_at_connect() {
     let Some(db) = db("health_serve_rejects_the_owner_dsn_at_connect") else {
         return;
     };
-    let out = run(
+    let (status, stderr) = run_expecting_exit(
         &["health", "serve"],
         &[
             (METRICS_ADDR, free_addr().to_string()),
             (SAMPLE_SECONDS, INTERVAL.as_secs().to_string()),
             (MAINTENANCE_DSN, throwaway::with_db(&db.owner_dsn, &db.name)),
         ],
+        OWNER_DSN_REFUSAL_TIMEOUT,
     );
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(!out.status.success(), "{stderr}");
+    assert!(!status.success(), "{stderr}");
     assert!(
         stderr.contains(&format!(
             "connect {MAINTENANCE_DSN}: §6.2.3 role mismatch: expected current_user = \"role_maintenance\""
         )),
         "{stderr}"
     );
+}
+
+#[test]
+fn refusal_deadline_covers_a_retained_stderr_writer() {
+    let (stderr, writer) = std::io::pipe().expect("stderr pipe");
+    let args = ["health", "serve"];
+    // dep: subprocess(humaux-maintenance) — #856 checks the stderr of a real refusal
+    let child = Serve(
+        Command::new(BIN)
+            .args(args)
+            .env_clear()
+            .stderr(writer.try_clone().expect("duplicate stderr writer"))
+            .spawn()
+            .expect("spawn health refusal"),
+    );
+    let (release, held) = mpsc::channel::<()>();
+    let (released, closed) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = held.recv_timeout(2 * REFUSAL_TIMEOUT);
+        drop(writer);
+        let _ = released.send(());
+    });
+    let result = std::panic::catch_unwind(|| {
+        throwaway::wait_for_exit(child, stderr, &args, REFUSAL_TIMEOUT)
+    });
+    drop(release);
+    closed
+        .recv_timeout(REFUSAL_TIMEOUT)
+        .expect("release retained stderr writer");
+    let panic = result.expect_err("a retained stderr writer must hit the exit deadline");
+    let diagnostic = panic.downcast_ref::<String>().expect("timeout diagnostic");
+    assert!(diagnostic.contains("stderr 写端仍被持有"), "{diagnostic}");
+    assert!(diagnostic.contains(METRICS_ADDR), "{diagnostic}");
 }
 
 /// T-M4: SIGTERM ⇒ exit 0 with its receipt, and the ops port is closed.

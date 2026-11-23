@@ -1,9 +1,9 @@
 //! `retrieval-worker::rpc` — ADR-0012 query-embedding RPC — the Unix-domain-socket side `humaux-retrieval-worker`
 //!   serves.
-//! Depends-on: crates=[async-trait, axum, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-infra-cell, humaux-local-secret-scan,
-//!   humaux-retrieval, humaux-retrieval-provider, serde, sha2, tokio, tracing,
-//!   uuid]; services=[]; env=[]; modules=[adapters::postgres, application::health, application::query_embedding_execution, application::recall_read, contracts::retrieval_config, domain::error,
-//!   domain::identity, domain::ids, humaux-local-secret-scan, infra-cell::uds, retrieval-provider::contract, retrieval::request]
+//! Depends-on: crates=[async-trait, axum, humaux-application, humaux-contracts, humaux-domain, humaux-infra-cell, humaux-local-secret-scan,
+//!   humaux-retrieval, serde, sha2, tokio, tracing,
+//!   uuid]; services=[]; env=[]; modules=[application::health, application::query_embedding_execution, application::recall_read, contracts::retrieval_config, domain::error,
+//!   domain::identity, domain::ids, humaux-local-secret-scan, infra-cell::uds, retrieval::request]
 //! Called-by: [retrieval-worker::main, tests]
 //! Invariants: [a malformed or unauthenticated RPC frame is rejected before it reaches the embedding provider call;
 //!   the rerank route sits behind the same peer-credential layer, writes no PostgreSQL row, never seals or
@@ -18,10 +18,7 @@
 //! `IntraCellResource::RETRIEVAL_EMBEDDING_RPC` registry/permit — this module does not invent a
 //! second identity/authorization type.
 //!
-//! ADR-0084 D-B: the same router also serves `POST /v1/rerank` (the local rerank lane), behind the same
-//! `require_gateway_uid` layer. It needs no PostgreSQL call row (no egress, no cost, nothing to bill or
-//! deduplicate) and so no `RpcState` field: the lane travels as an axum `Extension`, which keeps every existing
-//! `RpcState` literal valid.
+//! ADR-0084 D-B: rerank shares the peer-credential layer and needs no PostgreSQL call row.
 
 use std::sync::Arc;
 
@@ -34,10 +31,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use humaux_adapters::postgres::RetrievalWorkerDbPool;
 use humaux_application::health::RetrievalWorkerReadinessProbe;
 use humaux_application::query_embedding_execution::{
-    self, ClaimOutcome, ClaimedRegistration, StoredOutcome,
+    self, ClaimOutcome, ClaimedRegistration, QueryEmbeddingCalls, StoredOutcome,
+    WorkerQueryEmbeddingProvider,
 };
 use humaux_application::recall_read::{WorkerRerankLane, WorkerRerankModel};
 use humaux_contracts::retrieval_config::{
@@ -46,8 +43,7 @@ use humaux_contracts::retrieval_config::{
 use humaux_domain::error::ErrorCode;
 use humaux_domain::identity::{AuthorizationScope, BoundedSet, PrincipalId};
 use humaux_domain::ids::{TenantId, UserId, WorkspaceId};
-use humaux_local_secret_scan::LocalSecretScanner;
-use humaux_retrieval_provider::contract::{EmbeddingProvider, RetrievalQueryCallContext};
+use humaux_local_secret_scan::{LocalSecretScanner, SealedRetrievalQuery};
 
 /// Wire request — ADR-0012 §2 verbatim field set. `query` is the only sensitive field, and it
 /// is exactly what the design says crosses the wire: raw text, never sealed/embedded on the
@@ -109,29 +105,27 @@ impl
     }
 }
 
-pub struct RpcState {
-    pub expected_gateway_uid: u32,
-    pub calls: RetrievalWorkerDbPool,
-    pub pg_dsn: String,
-    pub scanner: Arc<LocalSecretScanner>,
-    pub embedder: Arc<dyn EmbeddingProvider>,
-    pub dimension: u32,
-    pub provider_id: String,
+pub struct RpcState<C, P: ?Sized> {
+    expected_gateway_uid: u32,
+    calls: C,
+    scanner: Arc<LocalSecretScanner>,
+    embedder: Arc<P>,
+    dimension: u32,
+    provider_id: String,
 }
 
-impl RpcState {
+impl<C, P: ?Sized> RpcState<C, P> {
     pub fn new(
         expected_gateway_uid: u32,
-        calls: RetrievalWorkerDbPool,
+        calls: C,
         scanner: Arc<LocalSecretScanner>,
-        embedder: Arc<dyn EmbeddingProvider>,
+        embedder: Arc<P>,
         dimension: u32,
         provider_id: String,
     ) -> Self {
         Self {
             expected_gateway_uid,
             calls,
-            pg_dsn: String::new(),
             scanner,
             embedder,
             dimension,
@@ -143,12 +137,16 @@ impl RpcState {
 /// §决定2: rejects before the handler's `Json<QueryEmbeddingRpcRequest>` extractor ever parses
 /// the body. Runs as an outer `middleware::from_fn_with_state` layer, so `next.run` is the
 /// first point the body is touched at all on the accepted path.
-async fn require_gateway_uid(
-    State(state): State<Arc<RpcState>>,
+async fn require_gateway_uid<C, P>(
+    State(state): State<Arc<RpcState<C, P>>>,
     ConnectInfo(peer): ConnectInfo<PeerIdentity>,
     request: axum::extract::Request,
     next: middleware::Next,
-) -> Response {
+) -> Response
+where
+    C: Send + Sync + 'static,
+    P: Send + Sync + ?Sized + 'static,
+{
     // ADR-0066 D-K: a refusal is logged; an accepted same-uid peer (dev opt-in only) logs a WARN.
     if !humaux_infra_cell::uds::admit_peer(
         "humaux-retrieval-worker",
@@ -169,28 +167,36 @@ impl RetrievalWorkerReadinessProbe for UnconfiguredReadiness {
     }
 }
 
-pub fn router(state: Arc<RpcState>) -> Router {
+pub fn router<C, P>(state: Arc<RpcState<C, P>>) -> Router
+where
+    C: QueryEmbeddingCalls<Error: std::fmt::Display> + 'static,
+    P: WorkerQueryEmbeddingProvider<SealedRetrievalQuery> + ?Sized + 'static,
+{
     router_with_rerank(state, None, Arc::new(UnconfiguredReadiness))
 }
 
 /// The router with `lane` behind `POST /v1/rerank` (ADR-0084 D-B). The peer-credential layer is the outermost one,
 /// so a wrong peer is refused before any body is read.
-pub fn router_with_rerank(
-    state: Arc<RpcState>,
+pub fn router_with_rerank<C, P>(
+    state: Arc<RpcState<C, P>>,
     lane: WorkerRerankLane,
     readiness: Arc<dyn RetrievalWorkerReadinessProbe>,
-) -> Router {
+) -> Router
+where
+    C: QueryEmbeddingCalls<Error: std::fmt::Display> + 'static,
+    P: WorkerQueryEmbeddingProvider<SealedRetrievalQuery> + ?Sized + 'static,
+{
     Router::new()
         .route(
             "/internal/v1/retrieval/query-embedding",
-            post(query_embedding_handler),
+            post(query_embedding_handler::<C, P>),
         )
         .route("/internal/v1/retrieval/readyz", get(readyz_handler))
-        .merge(rerank_router::<Arc<RpcState>>(lane))
+        .merge(rerank_router(lane))
         .layer(Extension(readiness))
         .layer(middleware::from_fn_with_state(
             state.clone(),
-            require_gateway_uid,
+            require_gateway_uid::<C, P>,
         ))
         .with_state(state)
 }
@@ -233,10 +239,14 @@ enum WorkerRpcError {
     Expired,
 }
 
-async fn query_embedding_handler(
-    State(state): State<Arc<RpcState>>,
+async fn query_embedding_handler<C, P>(
+    State(state): State<Arc<RpcState<C, P>>>,
     Json(wire): Json<QueryEmbeddingRpcRequest>,
-) -> Response {
+) -> Response
+where
+    C: QueryEmbeddingCalls<Error: std::fmt::Display>,
+    P: WorkerQueryEmbeddingProvider<SealedRetrievalQuery> + ?Sized,
+{
     if wire.schema_version != SCHEMA_VERSION {
         return (
             StatusCode::BAD_REQUEST,
@@ -285,14 +295,18 @@ fn unavailable_envelope(call_id: Uuid, reason: &str) -> QueryEmbeddingRpcEnvelop
     }
 }
 
-async fn execute(
-    state: &Arc<RpcState>,
+async fn execute<C, P>(
+    state: &RpcState<C, P>,
     wire: QueryEmbeddingRpcRequest,
-) -> Result<QueryEmbeddingRpcEnvelope, WorkerRpcError> {
+) -> Result<QueryEmbeddingRpcEnvelope, WorkerRpcError>
+where
+    C: QueryEmbeddingCalls<Error: std::fmt::Display>,
+    P: WorkerQueryEmbeddingProvider<SealedRetrievalQuery> + ?Sized,
+{
     let query_sha256: [u8; 32] = Sha256::digest(wire.query.as_bytes()).into();
     let result = query_embedding_execution::execute(
         &state.calls,
-        state.as_ref(),
+        state,
         wire.call_id,
         wire.tenant_hint,
         query_sha256,
@@ -317,7 +331,11 @@ async fn execute(
 }
 
 #[async_trait::async_trait]
-impl query_embedding_execution::QueryEmbeddingExecutor for RpcState {
+impl<C, P> query_embedding_execution::QueryEmbeddingExecutor for RpcState<C, P>
+where
+    C: Send + Sync,
+    P: WorkerQueryEmbeddingProvider<SealedRetrievalQuery> + ?Sized,
+{
     async fn embed(
         &self,
         call_id: Uuid,
@@ -337,32 +355,20 @@ impl query_embedding_execution::QueryEmbeddingExecutor for RpcState {
     }
 }
 
-/// Re-derives an `AuthorizationScope` from the claimed registration row (never trusting the
-/// RPC body's own `tenant_hint` as authorization evidence — ADR-0012 §2), seals the raw query
-/// text with the worker-local scanner, and calls the real `EmbeddingProvider` exactly once
-/// with a one-element slice (query_embed_rpc card §6 resolution).
-///
-/// ponytail: builds the sealed query against the platform-default registered retrieval
-/// profile rather than reconciling it against the caller's own `profile_fingerprint` (that
-/// would need this process to read the same `HUMAUX_GATEWAY_RETRIEVAL_PROFILE_*` config the
-/// Gateway resolved from, which is out of this card's file scope) — upgrade to a real
-/// stored-profile equality check once a profile registry object exists to compare against.
-async fn embed(
-    state: &RpcState,
+/// ADR-0012 §2 binds the sealed query to the claimed registration.
+async fn embed<C, P>(
+    state: &RpcState<C, P>,
     call_id: Uuid,
     query: &str,
     registration: &ClaimedRegistration,
-) -> QueryEmbeddingRpcEnvelope {
+) -> QueryEmbeddingRpcEnvelope
+where
+    P: WorkerQueryEmbeddingProvider<SealedRetrievalQuery> + ?Sized,
+{
     let Some(authorization) = build_authorization(registration) else {
         return unavailable_envelope(call_id, "INVALID_REGISTRATION");
     };
-    let Ok(call_context) = RetrievalQueryCallContext::new(
-        &authorization,
-        WorkspaceId(registration.workspace_id),
-        registration.request_id,
-        registration.logical_call_id,
-        registration.attempt_no,
-    ) else {
+    let Some(binding) = state.embedder.bind_query(&authorization, registration) else {
         return unavailable_envelope(call_id, "INVALID_REGISTRATION");
     };
     let Ok(profile) =
@@ -399,27 +405,21 @@ async fn embed(
     };
     match state
         .embedder
-        .embed_queries(
-            &call_context,
-            state.dimension,
-            std::slice::from_ref(&sealed),
-        )
+        .embed_bound_query(&binding, state.dimension, &sealed)
         .await
     {
-        Ok(batch) => match batch.vectors.into_iter().next() {
-            Some(vector) => QueryEmbeddingRpcEnvelope {
-                schema_version: SCHEMA_VERSION,
-                call_id,
-                outcome: "EMBEDDED",
-                vector: Some(vector),
-                provider_id: Some(state.provider_id.clone()),
-                model_id: Some(state.embedder.model().model_id.0.clone()),
-                model_revision: Some(state.embedder.model().model_revision.clone()),
-                dimension: Some(batch.dimension),
-                failure_code: None,
-            },
-            None => unavailable_envelope(call_id, "EMPTY_BATCH"),
+        Ok(Some(embedded)) => QueryEmbeddingRpcEnvelope {
+            schema_version: SCHEMA_VERSION,
+            call_id,
+            outcome: "EMBEDDED",
+            vector: Some(embedded.vector),
+            provider_id: Some(state.provider_id.clone()),
+            model_id: Some(embedded.model_id),
+            model_revision: Some(embedded.model_revision),
+            dimension: Some(embedded.dimension),
+            failure_code: None,
         },
+        Ok(None) => unavailable_envelope(call_id, "EMPTY_BATCH"),
         Err(error) => unavailable_envelope(call_id, error.as_str()),
     }
 }

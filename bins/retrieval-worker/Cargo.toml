@@ -14,7 +14,7 @@ workspace = true
 [dependencies]
 # why: registered embedding use case and purpose ports; used-by: [retrieval-worker::rpc]
 humaux-application = { path = "../../crates/application" }
-# why: typed PG pools, repositories and wire adapters this package drives; used-by: [retrieval-worker::main, retrieval-worker::rpc]
+# why: typed PG pools, repositories and wire adapters this package drives; used-by: [retrieval-worker::main]
 humaux-adapters = { path = "../../crates/adapters" }
 # why: domain ids, errors and value types shared across layers; used-by: [retrieval-worker::main, retrieval-worker::rpc, tests]
 humaux-domain = { path = "../../crates/domain" }
@@ -25,7 +25,7 @@ humaux-infra-cell = { path = "../../crates/infra-cell" }
 # together (no cycle: neither depends on this crate) — see
 # `crates/adapters/src/projection_worker.rs`'s `CardEmbedder` doc for why `humaux-adapters`
 # itself cannot.
-# why: embedding provider router/adapters; used-by: [retrieval-worker::main, retrieval-worker::rpc]
+# why: embedding provider router/adapters; used-by: [retrieval-worker::main]
 humaux-retrieval-provider = { path = "../../crates/retrieval-provider" }
 # ADR-0061 D-B: the loopback ops listener and the §41.2 text encoder (no metrics crate, D-A).
 # why: /metrics + /status exposition; used-by: [retrieval-worker::main]
