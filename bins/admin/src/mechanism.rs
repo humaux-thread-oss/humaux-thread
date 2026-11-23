@@ -9,12 +9,13 @@
 //!
 //! No default target and no bootstrap fallback.
 
-use humaux_adapters::postgres::AdminDbPool;
 use humaux_application::mechanism_observation::{MechanismObservationPort, RuntimeObservations};
 use humaux_contracts::mechanism_registry::{MechanismSpec, parse_registry, parse_target_args};
 
 /// §48.1 / ADR-0065 D-A/D-B: admin observations use the configured process ceiling.
-pub(crate) async fn connect_pool(dsn: &str) -> Result<AdminDbPool, String> {
+pub(crate) async fn connect_pool(
+    dsn: &str,
+) -> Result<humaux_adapters::postgres::AdminDbPool, String> {
     let raw = std::env::var("HUMAUX_ADMIN_PG_POOL_MAX_CONNECTIONS");
     let raw = match raw {
         Ok(value) => Some(value),
@@ -23,9 +24,8 @@ pub(crate) async fn connect_pool(dsn: &str) -> Result<AdminDbPool, String> {
     };
     let settings = humaux_adapters::postgres::load_pool_settings(raw.as_deref())?;
     // dep: PostgreSQL(role_admin) — sized read-only pool; role identity checked before use
-    AdminDbPool::connect_with(dsn, &settings)
-        .await
-        .map_err(|e| e.to_string())
+    let connect = humaux_adapters::postgres::AdminDbPool::connect_with(dsn, &settings);
+    connect.await.map_err(|e| e.to_string())
 }
 
 /// §1.14: the canonical mechanism registry lives in the specification.
