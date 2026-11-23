@@ -2,7 +2,7 @@
 //!   health gauges: a periodic `ops.health_snapshot` sampler plus the loopback `/metrics` + `/status` listener
 //!   (ADR-0061 D-D process side, D-B).
 //! Depends-on: crates=[async-trait, humaux-application, humaux-domain, humaux-telemetry, serde_json, time, tokio];
-//!   services=[PostgreSQL(role_maintenance) x=[ops.health_snapshot]]; env=[
+//!   services=[PostgreSQL(role_maintenance) x=[ops.health_snapshot], HTTP(loopback)]; env=[
 //!   HUMAUX_MAINTENANCE_HEALTH_SAMPLE_SECONDS, HUMAUX_MAINTENANCE_HEALTH_SERVE_METRICS_ADDR]; modules=[application::health, domain::error,
 //!   telemetry::health, telemetry::host, telemetry::metrics, maintenance::bootstrap, maintenance::main, maintenance::resident]
 //! Called-by: [maintenance::main]
@@ -268,6 +268,7 @@ mod tests {
         )
         .unwrap_or_else(|_| panic!("bind maintenance ops listener"));
         let addr = listener.local_addr();
+        // dep: HTTP(loopback) — read the actual maintenance /status response
         let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(3)).unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(3)))

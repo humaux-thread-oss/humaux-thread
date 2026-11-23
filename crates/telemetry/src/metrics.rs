@@ -1,6 +1,6 @@
 //! `telemetry::metrics` — the §41.2 family table this workspace exports, a hand-written Prometheus text-format
 //!   0.0.4 encoder, and the std-only loopback listener that serves `/metrics` and `/status` (ADR-0061 D-A, D-B).
-//! Depends-on: crates=[humaux-domain]; services=[HTTP(loopback)]; env=[]; modules=[domain::error, domain::vocab, telemetry::degrade]
+//! Depends-on: crates=[humaux-domain]; services=[HTTP(loopback), subprocess(current_exe)]; env=[]; modules=[domain::error, domain::vocab, telemetry::degrade]
 //! Called-by: [admin::cell_resources, admin::ops_status, consolidation-worker::bootstrap, gateway::bootstrap,
 //!   gateway::guard, gateway::main, gateway::mcp_application, gateway::status, humaux-telemetry,
 //!   maintenance::health_serve, maintenance::resident, maintenance::serve, private-worker::bootstrap, private-worker::distill, private-worker::main, retrieval-worker::main,
@@ -1529,15 +1529,16 @@ mod tests {
 
     #[test]
     fn process_routes_serve_render_and_identity_status() {
-        const ISOLATED: &str = "HUMAUX_TEST_STATUS_ISOLATED";
-        if std::env::var_os(ISOLATED).is_none() {
+        let isolated_args = [
+            "--exact",
+            "metrics::tests::process_routes_serve_render_and_identity_status",
+            "--nocapture",
+            "--test-threads=1",
+        ];
+        if !std::env::args().skip(1).eq(isolated_args) {
+            // dep: subprocess(current_exe) — isolate the witness from other tests' process-wide counters
             let child = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "metrics::tests::process_routes_serve_render_and_identity_status",
-                    "--nocapture",
-                ])
-                .env(ISOLATED, "1")
+                .args(isolated_args)
                 .output()
                 .expect("run status witness in an isolated process");
             let stdout = String::from_utf8_lossy(&child.stdout);
