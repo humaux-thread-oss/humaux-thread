@@ -46,11 +46,12 @@ use sqlx::types::Uuid;
 use sqlx::types::time::OffsetDateTime;
 
 use humaux_application::recall_read::{
-    DenseLegFailure, GatedProjectAttribution, HydrateRefusal, MaterializedBodies, MaterializedItem,
-    MemoryText, PlacementLookupError, PreparedCandidateQuery, PreparedDenseQuery,
-    PreparedQueryDigest, RecallCandidate, RecallCandidateIndexPort, RecallCandidateSearchRequest,
-    RecallIndexPermit, RecallPlacement, RecallPoint, RecallProjectContext, RecallQueryLogCounts,
-    RecallQueryLogPort, RecallReadState, RecallRoutePort, RecallServingFrontier, UnservedLedger,
+    BoxFuture, DenseLegFailure, GatedProjectAttribution, HydrateRefusal, MaterializedBodies,
+    MaterializedItem, MemoryText, PlacementLookupError, PreparedCandidateQuery, PreparedDenseQuery,
+    PreparedQueryDigest, RecallAttributionSnapshot, RecallCandidate, RecallCandidateIndexPort,
+    RecallCandidateSearchRequest, RecallIndexPermit, RecallPlacement, RecallPoint,
+    RecallProjectContext, RecallQueryLogCounts, RecallQueryLogPort, RecallReadState,
+    RecallRoutePort, RecallServingFrontier, UnservedLedger,
 };
 pub use humaux_application::signed_token::TokenKeys;
 use humaux_application::signed_token::{FIELD_SEP, TokenLabel, labelled_hmac};
@@ -115,6 +116,51 @@ type ReadProjectAttribution = for<'a, 'tx> fn(
 
 #[derive(Clone, Copy)]
 pub struct ProjectAttributionReadPort(pub(crate) ReadProjectAttribution);
+
+pub type MoodOrderReadPort = Arc<
+    dyn for<'a, 'tx> Fn(
+            &'a mut Txn<'tx>,
+            Uuid,
+            Vec<Uuid>,
+        ) -> BoxFuture<'a, Result<Vec<Uuid>, sqlx::Error>>
+        + Send
+        + Sync,
+>;
+
+pub struct PostgresRecallAttributionSnapshot {
+    txn: Txn<'static>,
+    authorization: AuthorizationScope,
+    context: RecallProjectContext,
+    projects: ProjectAttributionReadPort,
+    mood_order: Option<MoodOrderReadPort>,
+}
+
+#[async_trait::async_trait]
+impl RecallAttributionSnapshot for PostgresRecallAttributionSnapshot {
+    type Error = RetrieveError;
+
+    async fn mood_order(
+        &mut self,
+        memory_ids: Vec<Uuid>,
+    ) -> Result<Option<Vec<Uuid>>, RetrieveError> {
+        match &self.mood_order {
+            Some(read) => Ok(Some(
+                read(&mut self.txn, self.authorization.tenant_id().0, memory_ids).await?,
+            )),
+            None => Ok(None),
+        }
+    }
+
+    async fn finish(
+        mut self,
+        items: &[MaterializedItem],
+    ) -> Result<GatedProjectAttribution, RetrieveError> {
+        let attribution =
+            (self.projects.0)(&mut self.txn, &self.authorization, self.context, items).await?;
+        self.txn.commit().await?;
+        Ok(attribution)
+    }
+}
 
 type AffectRead<'a> = (&'a AffectReadFilter, AffectMatchReadPort);
 
@@ -1011,6 +1057,7 @@ pub async fn materialize_private_read_serving_about(
         None,
     )
     .await
+    .map(|(materialized, _)| materialized)
 }
 
 #[allow(clippy::too_many_arguments)] // The final snapshot's route, candidates and read axes.
@@ -1026,8 +1073,18 @@ async fn materialize_recall_snapshot(
     subject_ids: &[SubjectId],
     affect: Option<AffectRead<'_>>,
     read_texts: Option<MemoryTextReadPort>,
-    read_projects: Option<(RecallProjectContext, ProjectAttributionReadPort)>,
-) -> Result<MaterializedPrivateReadServing, RetrieveError> {
+    read_projects: Option<(
+        RecallProjectContext,
+        ProjectAttributionReadPort,
+        Option<MoodOrderReadPort>,
+    )>,
+) -> Result<
+    (
+        MaterializedPrivateReadServing,
+        Option<PostgresRecallAttributionSnapshot>,
+    ),
+    RetrieveError,
+> {
     // dep: PostgreSQL(role_gateway) — transaction entry for `materialize_recall_snapshot`
     let mut txn = pool.pool().begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
@@ -1050,12 +1107,6 @@ async fn materialize_recall_snapshot(
         None => BTreeMap::new(),
         Some(read) => gated_memory_texts(&mut txn, authorization, &bodies, read).await?,
     };
-    let project_attribution = match read_projects {
-        None => None,
-        Some((context, read)) => {
-            Some((read.0)(&mut txn, authorization, context, &bodies.items).await?)
-        }
-    };
     let ledger = close_ledger_in_txn(&mut txn, &key, authorization).await?;
     let pipeline = stream_pipeline_counts_in_txn(&mut txn, &key)
         .await
@@ -1064,16 +1115,31 @@ async fn materialize_recall_snapshot(
     // claim-level resolver is joined to this semantic path, every returned item is reported as
     // not judged instead of being silently treated as current.
     let grounding = GroundingBlock::tally(std::iter::repeat_n(None, bodies.items.len()));
-    txn.commit().await?;
-    Ok(MaterializedPrivateReadServing {
-        bodies,
-        point_slots,
-        gated_texts,
-        project_attribution,
-        ledger,
-        pipeline,
-        grounding,
-    })
+    let attribution = match read_projects {
+        Some((context, projects, mood_order)) => Some(PostgresRecallAttributionSnapshot {
+            txn,
+            authorization: authorization.clone(),
+            context,
+            projects,
+            mood_order,
+        }),
+        None => {
+            txn.commit().await?;
+            None
+        }
+    };
+    Ok((
+        MaterializedPrivateReadServing {
+            bodies,
+            point_slots,
+            gated_texts,
+            project_attribution: None,
+            ledger,
+            pipeline,
+            grounding,
+        },
+        attribution,
+    ))
 }
 
 /// Reads the private projection selector through the same authenticated adapter boundary used
@@ -2277,6 +2343,7 @@ pub struct PostgresRecallHydration<'a> {
     read_affect: AffectMatchReadPort,
     read_texts: MemoryTextReadPort,
     read_projects: ProjectAttributionReadPort,
+    mood_order: Option<MoodOrderReadPort>,
 }
 
 impl<'a> PostgresRecallHydration<'a> {
@@ -2286,12 +2353,14 @@ impl<'a> PostgresRecallHydration<'a> {
         read_affect: AffectMatchReadPort,
         read_texts: MemoryTextReadPort,
         read_projects: ProjectAttributionReadPort,
+        mood_order: Option<MoodOrderReadPort>,
     ) -> Self {
         Self {
             pool,
             read_affect,
             read_texts,
             read_projects,
+            mood_order,
         }
     }
 }
@@ -2299,10 +2368,11 @@ impl<'a> PostgresRecallHydration<'a> {
 #[async_trait::async_trait]
 impl humaux_application::recall_read::RecallHydrationReadPort for PostgresRecallHydration<'_> {
     type Error = RetrieveError;
+    type Attribution = PostgresRecallAttributionSnapshot;
     async fn hydrate(
         &self,
         request: humaux_application::recall_read::RecallHydrationRequest<'_>,
-    ) -> Result<MaterializedPrivateReadServing, RetrieveError> {
+    ) -> Result<(MaterializedPrivateReadServing, Option<Self::Attribution>), RetrieveError> {
         use humaux_application::recall_read::RecallPoint;
         let candidates: Vec<_> = request
             .candidates
@@ -2330,7 +2400,7 @@ impl humaux_application::recall_read::RecallHydrationReadPort for PostgresRecall
             matches!(request.texts, GatedTexts::Read).then_some(self.read_texts),
             request
                 .project_context
-                .map(|context| (context, self.read_projects)),
+                .map(|context| (context, self.read_projects, self.mood_order.clone())),
         )
         .await
     }

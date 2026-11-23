@@ -1042,6 +1042,7 @@ mod tests {
                 json!({"projects":[],"label":"未归属"}),
                 json!({"projects":[{"project_id":id,"title":"one"}]}),
                 json!({"projects":[{"project_id":id,"title":"one","relation":"same"}]}),
+                json!({"projects":[{"project_id":id,"title":"one","relation":"related","label":"同项目树"}]}),
                 json!({"projects":[{"project_id":id,"title":"two","relation":"other","label":"其他项目·未核验"}]}),
             ] {
                 item["project_attribution"] = attribution;
@@ -1053,6 +1054,7 @@ mod tests {
                 json!({"projects":[{"project_id":id,"title":"one","relation":"unknown"}]}),
                 json!({"projects":[{"project_id":"invalid","title":"one"}]}),
                 json!({"projects":[{"project_id":id,"title":"one","relation":"other"}]}),
+                json!({"projects":[{"project_id":id,"title":"one","relation":"related","label":"其他项目·未核验"}]}),
                 json!({"projects":[{"project_id":id,"title":"one","label":"其他项目·未核验"}]}),
             ] {
                 item["project_attribution"] = attribution;
