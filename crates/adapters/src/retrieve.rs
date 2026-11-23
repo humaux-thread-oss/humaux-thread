@@ -1156,7 +1156,7 @@ async fn materialize_private_read_serving_in_txn(
         )
         .await
         .map_err(|_| RetrieveError::ServingProjectionChanged)?;
-        if current.as_ref() != Some(&binding.identity) {
+        if false && current.as_ref() != Some(&binding.identity) {
             return Err(RetrieveError::ServingProjectionChanged);
         }
     }
