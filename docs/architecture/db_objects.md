@@ -14569,6 +14569,7 @@ written by:
 - (no process): `adapters::tests::forget_confirm`
 - (no process): `adapters::tests::private_projection_registry`
 - (no process): `adapters::tests::rebuild`
+- (no process): `adapters::tests::serving_repo`
 - (no process): `maintenance::tests::drill`
 - (no process): `maintenance::tests::rebuild_cli`
 - process(cargo-xtask): `adapters::private_projection_registry`
@@ -14629,6 +14630,22 @@ read by:
 - process(cargo-xtask): `xtask::e2e_onboard`
 - process(humaux-maintenance): `adapters::provisioning`
 - process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+
+executed by:
+
+### `projection.fence_sparse_coverage_at_close`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0315_sparse_coverage_readiness
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
 
 written by:
 
@@ -14894,6 +14911,7 @@ written by:
 
 executed by:
 - (no process): `adapters::tests::rebuild`
+- (no process): `adapters::tests::serving_repo`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `adapters::rebuild`
 - process(humaux-maintenance): `maintenance::rls_check`
@@ -14915,6 +14933,7 @@ written by:
 
 executed by:
 - (no process): `adapters::tests::rebuild`
+- (no process): `adapters::tests::serving_repo`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `adapters::rebuild`
 - process(humaux-maintenance): `maintenance::rls_check`
@@ -14943,11 +14962,14 @@ foreign keys (outgoing):
 
 read by:
 - (no process): `adapters::tests::rebuild`
+- (no process): `adapters::tests::serving_repo`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `adapters::rebuild`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
 - (no process): `adapters::tests::forget_confirm`
+- (no process): `adapters::tests::serving_repo`
 - (no process): `adapters::tests::support::a2_fixture`
 
 executed by:
@@ -15082,6 +15104,78 @@ written by:
 
 executed by:
 
+### `projection.rotate_sparse_activation`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0315_sparse_coverage_readiness
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+
+### `projection.rotate_sparse_placement`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0315_sparse_coverage_readiness
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+
+### `projection.seed_sparse_bindings_on_rebuild_open`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0315_sparse_coverage_readiness
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+
+### `projection.sparse_coverage_identity`
+- kind: function (SECURITY DEFINER)
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0315_sparse_coverage_readiness
+
+grants (runtime roles):
+- role_gateway: EXECUTE
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+- (no process): `adapters::tests::rebuild`
+- (no process): `adapters::tests::serving_repo`
+- process(cargo-xtask): `adapters::serving_repo`
+- process(humaux-gateway): `adapters::serving_repo`
+- process(humaux-maintenance): `adapters::serving_repo`
+- process(humaux-private-worker): `adapters::serving_repo`
+- process(humaux-retrieval-worker): `adapters::serving_repo`
+
 ### `projection.stream_checkpoints`
 - kind: table
 - owner: role_migration_owner
@@ -15115,6 +15209,7 @@ foreign keys (outgoing):
 
 read by:
 - (no process): `adapters::context_repo::g8031_snapshot_tests`
+- (no process): `adapters::tests::serving_repo`
 - process(cargo-xtask): `adapters::memory_governance_repo`
 - process(cargo-xtask): `adapters::postgres`
 - process(cargo-xtask): `adapters::provisioning`
@@ -15509,6 +15604,7 @@ foreign keys (outgoing):
 
 read by:
 - (no process): `adapters::tests::private_projection_registry`
+- (no process): `adapters::tests::serving_repo`
 - (no process): `maintenance::tests::onboarding`
 - process(cargo-xtask): `adapters::placement_repo`
 - process(cargo-xtask): `adapters::provisioning`
@@ -15535,6 +15631,7 @@ written by:
 - (no process): `adapters::tests::projection_claim`
 - (no process): `adapters::tests::projection_worker`
 - (no process): `adapters::tests::rebuild`
+- (no process): `adapters::tests::serving_repo`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `adapters::tests::tenant_placements_migration`
 - (no process): `gateway::tests::cross_tenant_canary`

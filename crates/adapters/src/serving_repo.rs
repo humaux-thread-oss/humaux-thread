@@ -1,5 +1,5 @@
 //! `adapters::serving_repo` — §16.2 换代期读路由 SQL + §16.3 无裁量切换事务(T5.2/T5.3).
-//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, humaux-projection, humaux-retrieval, sqlx]; services=[PostgreSQL(any) r=[projection.processing_gaps] w=[projection.stream_checkpoints], PostgreSQL(role_gateway), PostgreSQL(role_maintenance)]; env=[]; modules=[adapters::context_repo, adapters::postgres, adapters::stream_repo, application::projection_maintenance, application::recall_read, domain::error, domain::identity, projection::serving, projection::stream, retrieval::completeness]
+//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, humaux-projection, humaux-retrieval, sqlx]; services=[PostgreSQL(any) r=[projection.processing_gaps] w=[projection.stream_checkpoints], PostgreSQL(role_gateway) x=[projection.sparse_coverage_identity], PostgreSQL(role_maintenance)]; env=[]; modules=[adapters::context_repo, adapters::postgres, adapters::stream_repo, application::projection_maintenance, application::recall_read, domain::error, domain::identity, projection::serving, projection::stream, retrieval::completeness]
 //! Called-by: [adapters::retrieve, tests]
 //! Invariants: [only fetches the numbers and performs the atomic serving switch UPDATE; the switch decision is
 //!   humaux_projection::serving's pure arithmetic; cross-tenant or unauthenticated calls are typed errors;
@@ -183,6 +183,50 @@ pub(crate) async fn serving_version_in_txn(
     .map(|row| row.try_get::<String, _>("projection_version"))
     .transpose()
     .map_err(ServingRepoError::Db)
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SparseCoverageIdentity(Vec<u8>);
+
+/// ADR-0140 1u requires the caller's authorized serving/hydrate snapshot.
+pub async fn sparse_coverage_identity_in_txn(
+    txn: &mut Txn<'_>,
+    authorization: &AuthorizationScope,
+    key: &StreamKey,
+    collection: &str,
+    shard_key: Option<&str>,
+    embedding_version: &str,
+) -> Result<Option<SparseCoverageIdentity>, ServingRepoError> {
+    if authorization.tenant_id() != key.tenant_id
+        || authorization.user_id().is_none()
+        || key.scope_kind != "workspace"
+        || !authorization
+            .allowed_workspace_ids()
+            .iter()
+            .any(|workspace| workspace.0 == key.scope_id)
+    {
+        return Ok(None);
+    }
+    sqlx::query("SELECT set_config('humaux.workspace_id', $1, true)")
+        .bind(key.scope_id.to_string())
+        .execute(&mut **txn)
+        .await?;
+
+    let identity: Option<Vec<u8>> = sqlx::query_scalar(
+        "SELECT projection.sparse_coverage_identity($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+    )
+    .bind(key.tenant_id.0)
+    .bind(&key.scope_kind)
+    .bind(key.scope_id)
+    .bind(&key.domain)
+    .bind(&key.projection_kind)
+    .bind(&key.projection_version)
+    .bind(collection)
+    .bind(shard_key)
+    .bind(embedding_version)
+    .fetch_one(&mut **txn)
+    .await?;
+    Ok(identity.map(SparseCoverageIdentity))
 }
 
 /// ADR-0053 D-E: what the PG-authoritative read routes need to know about one ledger key —

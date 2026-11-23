@@ -10,7 +10,7 @@
 //!   projection.embedding_fingerprints, projection.memory_vectors, projection.private_memory_points,
 //!   projection.stream_checkpoints, projection.stream_log, projection.tenant_placements]
 //!   r=[ops.commit_seq_seq, projection.rebuild_runs, projection.rebuild_tickets] x=[projection.note_chunk_count],
-//!   PostgreSQL(role_maintenance) w=[ops.backup_receipts,
+//!   PostgreSQL(role_gateway) x=[projection.sparse_coverage_identity], PostgreSQL(role_maintenance) w=[ops.backup_receipts,
 //!   ops.backup_sets, ops.restore_drills] x=[projection.issue_rebuild_tickets, projection.rebuild_close,
 //!   projection.rebuild_open], PostgreSQL(role_retrieval_worker) w=[projection.embedding_fingerprints,
 //!   projection.stream_log], Qdrant(*)];
@@ -1395,6 +1395,16 @@ fn rebuild_with(
     shared: &SharedProjectionDeps,
     allow_reembed: Option<u64>,
 ) -> StreamOutcome {
+    rebuild_result(h, port, stream, shared, allow_reembed).expect("rebuild_stream")
+}
+
+fn rebuild_result(
+    h: &Handle,
+    port: u16,
+    stream: &Stream,
+    shared: &SharedProjectionDeps,
+    allow_reembed: Option<u64>,
+) -> Result<StreamOutcome, humaux_adapters::provisioning::ProvisioningError> {
     let rb = Rb::new(h, port);
     let deps = rb.deps();
     let cfg = pass_cfg();
@@ -1407,7 +1417,6 @@ fn rebuild_with(
         pump: &pump,
     };
     h.rt.block_on(rebuild::rebuild_stream(&deps, stream, &opts))
-        .expect("rebuild_stream")
 }
 
 /// The worker on `ws` until nothing is ISSUED, failures allowed (a card_unbuildable / distill_failed g1 ticket).
@@ -2859,6 +2868,235 @@ fn ensure_adds_bm25_to_an_old_collection_once() {
     });
 }
 
+fn install_route_failure(h: &mut Handle, attempt: u8) {
+    h.admin.batch_execute(&format!(
+        "CREATE SCHEMA r883_fixture;
+         CREATE SEQUENCE r883_fixture.route_probe;
+         CREATE FUNCTION r883_fixture.fail_route_read() RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER
+         SET search_path = pg_catalog AS $$
+           BEGIN
+             IF nextval('r883_fixture.route_probe') = {attempt} THEN
+               RAISE EXCEPTION 'R883 proof-only read fault';
+             END IF;
+             RETURN true;
+           END;
+         $$;
+         CREATE POLICY r883_fail_route_read ON projection.tenant_placements AS RESTRICTIVE
+         FOR SELECT TO role_maintenance USING (r883_fixture.fail_route_read());"
+    )).unwrap();
+}
+
+fn u6_optional_route_failure(name: &str, attempt: u8, stage: &str) {
+    run_db_fixture::<S3Fixture, _>(name, |mut s| {
+        let port = s.port;
+        let h = &mut s.h;
+        prepare(h);
+        let ws = h.workspace();
+        h.fan_out(ws, "R883 optional route", 1);
+        drain(h, ws, &Arc::new(CountingEmbedder::default()));
+        serve(h, ws);
+        let stream = stream_of(h, ws);
+        let (shared, _) = closed(h);
+        install_route_failure(h, attempt);
+        let outcome = rebuild_result(h, port, &stream, &shared, None);
+        assert!(
+            outcome.as_ref().is_ok_and(
+                |o| o.verdict == Verdict::Equivalent && o.receipt["closed"] == json!(true)
+            ),
+            "{stage} optional proof failure must leave a successful ordinary close: {outcome:?}"
+        );
+        let receipt = outcome.unwrap().receipt;
+        assert!(receipt.get("sparse_coverage").is_none());
+        assert!(
+            receipt["sparse_coverage_unavailable"]
+                .as_str()
+                .is_some_and(|reason| reason.starts_with(stage)
+                    && reason.contains("R883 proof-only read fault")),
+            "{receipt}"
+        );
+        let stored: bool = h.admin.query_one(
+            "SELECT closed_at IS NOT NULL AND verdict = 'equivalent' AND NOT (report ? 'sparse_coverage') \
+                    AND report->'bm25_missing_points' = '0'::jsonb \
+             FROM projection.rebuild_runs WHERE tenant_id = $1",
+            &[&h.tenant_id],
+        ).unwrap().get(0);
+        assert!(stored);
+    });
+}
+
+#[test]
+fn u6_first_optional_route_read_can_fail_without_aborting_close() {
+    u6_optional_route_failure(
+        "u6_first_optional_route_read_can_fail_without_aborting_close",
+        1,
+        "route_before_scan",
+    );
+}
+
+#[test]
+fn u6_second_optional_route_read_can_fail_without_aborting_close() {
+    u6_optional_route_failure(
+        "u6_second_optional_route_read_can_fail_without_aborting_close",
+        2,
+        "route_after_scan",
+    );
+}
+
+#[test]
+fn u6_placement_aba_between_scans_does_not_seal() {
+    run_db_fixture::<S3Fixture, _>("u6_placement_aba_between_scans_does_not_seal", |mut s| {
+        let port = s.port;
+        let h = &mut s.h;
+        prepare(h);
+        let ws = h.workspace();
+        h.fan_out(ws, "R883 between scans", 1);
+        drain(h, ws, &Arc::new(CountingEmbedder::default()));
+        serve(h, ws);
+        let stream = stream_of(h, ws);
+        let (shared, _) = closed(h);
+        h.admin.batch_execute(
+            "CREATE SCHEMA r883_fixture;
+             CREATE FUNCTION r883_fixture.wait_for_placement_shift() RETURNS boolean LANGUAGE plpgsql
+             SET search_path = pg_catalog AS $$
+               BEGIN
+                 IF current_query() LIKE 'SELECT point_id, memory_id FROM projection.private_memory_points%' THEN
+                   PERFORM pg_advisory_xact_lock(883);
+                 END IF;
+                 RETURN true;
+               END;
+             $$;
+             CREATE POLICY r883_wait_for_placement_shift ON projection.private_memory_points AS RESTRICTIVE
+             FOR SELECT TO role_retrieval_worker USING (r883_fixture.wait_for_placement_shift());"
+        ).unwrap();
+        let dsn = h.dsn.clone();
+        let tenant = h.tenant_id;
+        let collection = h.collection.clone();
+        let outcome = std::thread::scope(|scope| {
+            let (send, recv) = std::sync::mpsc::sync_channel(1);
+            let shift = scope.spawn(move || {
+                // dep: PostgreSQL(owner) — PG fixture controls the scan barrier and placement
+                let mut admin = postgres::Client::connect(&dsn, postgres::NoTls).unwrap();
+                admin.query_one("SELECT pg_advisory_lock(883)", &[]).unwrap();
+                send.send(()).unwrap();
+                let start = std::time::Instant::now();
+                let mut blocked = false;
+                while !blocked && start.elapsed() < std::time::Duration::from_secs(10) {
+                    blocked = admin.query_one(
+                        "SELECT EXISTS (SELECT FROM pg_locks WHERE locktype = 'advisory' \
+                         AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+                         AND objid = 883 AND NOT granted)",
+                        &[],
+                    ).unwrap().get(0);
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                assert!(blocked, "memory-id scan did not reach the barrier after E6");
+                for target in ["r883_other", &collection] {
+                    admin.execute("UPDATE projection.tenant_placements SET collection_name = $2 WHERE tenant_id = $1",
+                        &[&tenant, &target]).unwrap();
+                }
+                admin.query_one("SELECT pg_advisory_unlock(883)", &[]).unwrap();
+            });
+            recv.recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap();
+            let outcome = rebuild_with(h, port, &stream, &shared, None);
+            shift.join().unwrap();
+            outcome
+        });
+        assert_eq!(
+            outcome.receipt["sparse_coverage_unavailable"],
+            json!("route_changed_between_scans"),
+            "a route ABA between the scans must explicitly reject the proof"
+        );
+        assert_eq!(outcome.verdict, Verdict::Equivalent);
+        assert_eq!(outcome.receipt["closed"], json!(true));
+        assert!(outcome.receipt.get("sparse_coverage").is_none());
+    });
+}
+
+fn u6_upgrade_identity(h: &mut Handle, ws: Uuid) -> Option<Vec<u8>> {
+    let mut txn = h.admin.transaction().unwrap();
+    // dep: PostgreSQL(role_gateway) — use the production U6 read grant
+    txn.batch_execute("SET LOCAL ROLE role_gateway").unwrap();
+    txn.query_one(
+        "SELECT set_config('humaux.tenant_id', $1, true), set_config('humaux.workspace_id', $2, true)",
+        &[&h.tenant_id.to_string(), &ws.to_string()],
+    ).unwrap();
+    txn.query_one(
+        "SELECT projection.sparse_coverage_identity($1,'workspace',$2,'private_memory','PRIVATE_MEMORY','v1',$3,NULL,$4)",
+        &[&h.tenant_id, &ws, &h.collection, &A2_LABEL],
+    ).unwrap().get(0)
+}
+
+#[test]
+#[ignore = "lane(a:disposable) restores the pre-0315 table shape in a throwaway database"]
+fn u6_existing_serving_stream_can_seal_after_0315() {
+    run_db_fixture::<S3Fixture, _>("u6_existing_serving_stream_can_seal_after_0315", |mut s| {
+        let port = s.port;
+        let h = &mut s.h;
+        h.admin.batch_execute(
+            "DROP TRIGGER stream_checkpoints_rotate_sparse_activation ON projection.stream_checkpoints;
+             DROP TRIGGER tenant_placements_rotate_sparse_placement ON projection.tenant_placements;
+             DROP TRIGGER rebuild_runs_seed_sparse_bindings_on_open ON projection.rebuild_runs;
+             DROP TRIGGER rebuild_runs_fence_sparse_coverage_at_close ON projection.rebuild_runs;
+             ALTER TABLE projection.stream_checkpoints DROP COLUMN sparse_activation;
+             ALTER TABLE projection.tenant_placements DROP COLUMN sparse_route_id;"
+        ).expect("standalone database at the pre-0315 table shape");
+        prepare(h);
+        let ws = h.workspace();
+        h.fan_out(ws, "R883 upgrade serving", 1);
+        drain(h, ws, &Arc::new(CountingEmbedder::default()));
+        serve(h, ws);
+        let stream = stream_of(h, ws);
+        let rb = Rb::new(h, port);
+        let deps = rb.deps();
+        h.rt.block_on(async {
+            let run = rebuild::open_run(&deps, &stream).await.unwrap();
+            let (report, _) = rebuild::verify_run(&deps, &stream, &run, false)
+                .await
+                .unwrap();
+            assert_eq!(report.verdict, Verdict::Equivalent);
+            rebuild::close_run(&deps, &stream, &run, &report)
+                .await
+                .unwrap();
+        });
+        let ddl = include_str!("../../../migrations/0315_sparse_coverage_readiness.sql");
+        h.admin.batch_execute(ddl).expect("0315 catalog phase");
+        let legacy: (Option<Uuid>, Option<Uuid>) = {
+            let row = h.admin.query_one(
+                "SELECT k.sparse_activation, p.sparse_route_id FROM projection.stream_checkpoints k \
+                 JOIN projection.tenant_placements p USING (tenant_id) WHERE k.tenant_id = $1 \
+                  AND k.scope_id = $2 AND k.serving AND p.projection_family = 'private_memory_v1'",
+                &[&h.tenant_id, &ws],
+            ).unwrap();
+            (row.get(0), row.get(1))
+        };
+        assert_eq!(
+            legacy,
+            (None, None),
+            "0315 leaves legacy rows uninitialized"
+        );
+        assert_eq!(
+            u6_upgrade_identity(h, ws),
+            None,
+            "a legacy report may not become evidence"
+        );
+        let (shared, _) = closed(h);
+        let outcome = rebuild_with(h, port, &stream, &shared, None);
+        assert_eq!(outcome.verdict, Verdict::Equivalent);
+        assert_eq!(outcome.receipt["closed"], json!(true));
+        assert_eq!(outcome.receipt["projection_version"], json!("v1"));
+        let evidence = u6_upgrade_identity(h, ws);
+        assert!(
+            evidence.is_some(),
+            "a same-version rebuild can seal new evidence"
+        );
+        h.admin
+            .batch_execute(ddl)
+            .expect("replay the exact 0315 body");
+        assert_eq!(u6_upgrade_identity(h, ws), evidence);
+    });
+}
+
 /// T-RET-6b G6b-3 (ADR-0083 D-B, ADR-0064 D-F E6): points written before ADR-0083 hold the dense vector only. Verify
 /// names them (`e6:bm25_missing=N`, `bm25_missing_points` = N, the U6 reading), a rebuild generation re-projects them
 /// in place from the stored vectors — no provider call, no `projection_version` bump — and afterwards every point holds
@@ -2933,6 +3171,23 @@ fn a_rebuild_backfills_bm25_in_place_and_verify_names_a_point_without_it() {
                 json!(0),
                 "{}",
                 outcome.receipt
+            );
+            assert_eq!(outcome.receipt["sparse_coverage"]["strays"], json!(0));
+            let closed_with_both_counts: bool = h
+                .admin
+                .query_one(
+                    "SELECT (verdict = 'equivalent' AND closed_boundary_seq IS NOT NULL \
+                        AND report->'bm25_missing_points' = '0'::jsonb \
+                        AND report->'sparse_coverage'->'strays' = '0'::jsonb) IS TRUE \
+                     FROM projection.rebuild_runs WHERE tenant_id = $1 AND scope_id = $2 \
+                     ORDER BY generation DESC LIMIT 1",
+                    &[&h.tenant_id, &ws],
+                )
+                .expect("one closed rebuild receipt")
+                .get(0);
+            assert!(
+                closed_with_both_counts,
+                "0233 must seal both observed counts atomically"
             );
             assert_eq!(no_provider.attempts(), 0, "the backfill calls no provider");
             assert_eq!(sparse_vectors_of(h)["bm25"]["modifier"], json!("idf"));
