@@ -676,10 +676,9 @@ impl GatewayBootstrap {
                 );
             }
         }
-        if let Err(code) = provision_oauth_clients(pool.as_ref(), &self.oauth_static_clients).await
-        {
-            return Err(BootstrapError::static_oauth_client(code));
-        }
+        provision_oauth_clients(pool.as_ref(), &self.oauth_static_clients)
+            .await
+            .map_err(BootstrapError::static_oauth_client)?;
         let application = Arc::new(application);
         // ADR-0125: anonymous callers are keyed by the IP the pre-auth bucket charges them.
         let admission = Admission::new(self.admission).keyed_by_client(Arc::clone(&guard));
