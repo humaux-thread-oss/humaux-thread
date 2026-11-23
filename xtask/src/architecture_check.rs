@@ -30604,7 +30604,7 @@ async fn serving_version_in_txn() {}
         );
         assert!(
             matches!(&verdict, Verdict::Fail(lines) if lines.iter().any(|line| line.contains("found 2"))),
-            "G8p must count the second production construction, got {verdict:?}"
+            "G8p must count the second production construction"
         );
     }
 
@@ -30616,18 +30616,18 @@ async fn serving_version_in_txn() {}
         );
         assert!(
             matches!(&verdict, Verdict::Fail(lines) if lines.iter().any(|line| line.contains("unexpanded macro"))),
-            "G8p must reject an opaque construction, got {verdict:?}"
+            "G8p must reject an opaque construction"
         );
     }
 
     #[test]
     fn g8p_real_cfg_test_excludes_test_items_and_macros() {
-        assert_eq!(
+        assert!(
             g8p_fixture(
                 "g8p-test-cfg",
                 "#[cfg( test )] mod tests { fn witness() { let _ = vec![RetrievalEmbeddingOutcome::ProviderUnavailable { failure }]; } }"
-            ),
-            Verdict::Pass
+            ) == Verdict::Pass,
+            "G8p must exclude the real test-only module"
         );
     }
 
