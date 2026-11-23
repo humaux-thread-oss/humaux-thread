@@ -3447,6 +3447,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `application::projection_maintenance`
 
+#### `application::provider_budget`
+
 #### `application::read_quota`
 
 #### `application::reasoning_route_admin`
@@ -5535,6 +5537,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `application::projection_execution`
 
 #### `application::projection_maintenance`
+
+#### `application::provider_budget`
 
 #### `application::query_embedding_execution`
 
@@ -15142,6 +15146,7 @@ modules naming it:
 - `adapters::private_inference_rpc`
 - `adapters::processing_status`
 - `adapters::projection_worker`
+- `adapters::provider_budget`
 - `adapters::provisioning`
 - `adapters::quota_repo`
 - `adapters::read_materialize`
@@ -16341,6 +16346,7 @@ modules naming it:
 - `application::processing_status`
 - `application::projection_execution`
 - `application::projection_maintenance`
+- `application::provider_budget`
 - `application::public_dispatch`
 - `application::query_embedding_execution`
 - `application::read_quota`
