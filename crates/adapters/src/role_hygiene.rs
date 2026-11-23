@@ -3,7 +3,7 @@
 //!   rehash window (D-H).
 //! Depends-on: crates=[async-trait, humaux-application, base64, hmac, rand, sha2, sqlx]; services=[PostgreSQL(owner), PostgreSQL(role_maintenance)
 //!   r=[ops.schema_migrations] x=[control.credential_pepper_epoch_advance, control.credential_pepper_epoch_close], PostgreSQL(any)]; env=[]; modules=[application::role_rotation, adapters::postgres, adapters::provisioning]
-//! Called-by: [maintenance::main, maintenance::roles, tests]
+//! Called-by: [maintenance::roles, tests]
 //! Invariants: [a plaintext password never reaches PostgreSQL, a log or an error: ALTER/CREATE ROLE carry a
 //!   SCRAM-SHA-256 verifier computed here; every rotation is one transaction (a crash or a missing role changes
 //!   nothing); a probe counts as refused only on SQLSTATE 28P01; check details name roles and variables, never a
@@ -21,10 +21,10 @@ use sha2::{Digest, Sha256};
 use sqlx::Connection as _;
 use sqlx::postgres::{PgConnectOptions, PgConnection};
 
-use humaux_application::role_rotation::DeployCheckPort;
 pub use humaux_application::role_rotation::{
     CheckResult, CheckStatus, Placeholders, RolePassword, derive_candidates,
 };
+use humaux_application::role_rotation::{DeployCheckPort, PepperWindowPort};
 
 use crate::postgres::{MaintenanceDbPool, MigratorDbPool};
 use crate::provisioning::ProvisioningError;
@@ -337,24 +337,21 @@ pub async fn check_probe_valid(
     ))
 }
 
-/// §73.5 / ADR-0059 D-H: opens (`advance`: next epoch, window open) or closes the API-key rehash
-/// window through the role_maintenance-only owner definers (migrations 0202, 0204). Returns the epoch.
-/// `advance` while the window is already open is `Refused("rehash_window_open")` (0205's 55000), so
-/// a re-run never moves the epoch a second time inside one window.
-pub async fn set_pepper_window(
-    pool: &MaintenanceDbPool,
-    open: bool,
-) -> Result<i32, ProvisioningError> {
-    let sql = if open {
-        "SELECT control.credential_pepper_epoch_advance()"
-    } else {
-        "SELECT control.credential_pepper_epoch_close()"
-    };
-    // dep: PostgreSQL(role_maintenance) — control.credential_pepper_epoch_advance / _close owner definers
-    sqlx::query_scalar(sql)
-        .fetch_one(pool.pool())
-        .await
-        .map_err(ProvisioningError::from)
+impl PepperWindowPort for MaintenanceDbPool {
+    type Error = ProvisioningError;
+
+    async fn set_pepper_window(&self, open: bool) -> Result<i32, Self::Error> {
+        let sql = if open {
+            "SELECT control.credential_pepper_epoch_advance()"
+        } else {
+            "SELECT control.credential_pepper_epoch_close()"
+        };
+        // dep: PostgreSQL(role_maintenance) — control.credential_pepper_epoch_advance / _close owner definers
+        sqlx::query_scalar(sql)
+            .fetch_one(self.pool())
+            .await
+            .map_err(ProvisioningError::from)
+    }
 }
 
 /// Check `owner_nologin` (ADR-0059 D-A): `pg_roles.rolcanlogin = false` for the owner.

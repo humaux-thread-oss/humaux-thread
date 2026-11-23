@@ -1203,11 +1203,44 @@ fn apikey_pepper_epoch_advance_refuses_while_the_window_is_open() {
     for _ in 0..2 {
         let closed = close(&f);
         assert_eq!(closed.status.code(), Some(0), "{}", stderr(&closed));
+        let closed_receipt = receipt(&closed);
+        assert_eq!(closed_receipt["epoch"], start + 1);
+        assert_eq!(closed_receipt["rehash_open"], false);
         assert_eq!(pepper(&mut f), (start + 1, false));
     }
     let next = advance(&f);
     assert_eq!(next.status.code(), Some(0), "{}", stderr(&next));
+    let next_receipt = receipt(&next);
+    assert_eq!(next_receipt["epoch"], start + 2);
+    assert_eq!(next_receipt["rehash_open"], true);
     assert_eq!(pepper(&mut f), (start + 2, true));
+}
+
+#[test]
+fn apikey_pepper_epoch_rejects_non_maintenance_dsn() {
+    let Some(f) = fixture("apikey_pepper_epoch_rejects_non_maintenance_dsn") else {
+        return;
+    };
+    let mut args = vec!["apikey", "pepper-epoch", "advance"];
+    args.extend(ADMIN);
+    let out = f
+        .command(&args)
+        .env(MAINTENANCE_DSN, with_db(&f.owner_dsn, &f.db))
+        .output()
+        .expect("run humaux-maintenance with the disposable database owner's DSN");
+
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "wrong database role: {}",
+        stdout(&out)
+    );
+    assert!(
+        stderr(&out).contains("role mismatch: expected current_user = \"role_maintenance\""),
+        "{}",
+        stderr(&out)
+    );
+    assert!(out.stdout.is_empty());
 }
 
 #[test]

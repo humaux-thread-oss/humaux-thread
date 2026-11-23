@@ -14,8 +14,8 @@
 //!   HUMAUX_MAINTENANCE_SERVE_METRICS_ADDR,
 //!   HUMAUX_MAINTENANCE_EMBEDDING_DIMENSION, HUMAUX_MAINTENANCE_PG_DSN, HUMAUX_MAINTENANCE_PRIVATE_MEMORY_COLLECTION,
 //!   HUMAUX_MAINTENANCE_QDRANT_CIDR, HUMAUX_MAINTENANCE_QDRANT_HOST, HUMAUX_MAINTENANCE_QDRANT_PORT];
-//!   modules=[adapters::postgres, adapters::role_hygiene, application::membership_admin,
-//!   application::operator_provisioning, application::read_quota, application::reasoning_route_admin, domain::identity, domain::ids,
+//!   modules=[adapters::postgres, application::membership_admin, application::operator_provisioning,
+//!   application::read_quota, application::reasoning_route_admin, application::role_rotation, domain::identity, domain::ids,
 //!   domain::ticket_family, humaux-telemetry, maintenance::backup, maintenance::bootstrap, maintenance::deploy_check,
 //!   maintenance::drill, maintenance::health_serve, maintenance::member, maintenance::migrate,
 //!   maintenance::projection_serve, maintenance::rebuild_cli, maintenance::retention, maintenance::rls_check,
@@ -71,7 +71,6 @@ mod serve;
 use std::process::ExitCode;
 
 use humaux_adapters::postgres::MaintenanceDbPool;
-use humaux_adapters::role_hygiene;
 use humaux_application::membership_admin::AdminAction;
 use humaux_application::operator_provisioning::{
     self as provisioning, NewApiKey, ProvisioningError, ProvisioningPort, ReasoningCapability,
@@ -81,6 +80,7 @@ use humaux_application::read_quota::OnboardingQuotaIssuer;
 use humaux_application::reasoning_route_admin::{
     self as routes, ReasoningRoutePort, RegisterProfile, parse_purpose,
 };
+use humaux_application::role_rotation::PepperWindowPort;
 use humaux_domain::identity::MembershipRole;
 use humaux_domain::ids::TenantId;
 use humaux_domain::ticket_family::TicketFamily;
@@ -615,17 +615,11 @@ async fn jobs_requeue_dead(args: &Args) -> Result<Output> {
     Ok(Output::ok(to_json(&receipt)?))
 }
 
-/// `apikey pepper-epoch advance|close` (ADR-0059 D-H, runbook Rotate pepper phases 3 and 4):
-/// `advance` opens the rehash-on-use window once every gateway replica runs with the new current
-/// pepper; `close` shuts it, after which no key's verifier can be rewritten. `advance` is not
-/// re-runnable inside one window: while it is open a second `advance` is refused
-/// `rehash_window_open` (exit 3, epoch unchanged; migration 0205); `close` re-runs as a no-op.
 async fn apikey_pepper_epoch(args: &Args, open: bool) -> Result<Output> {
     let admin = Admin::from(args)?;
     let pool = pool().await?;
-    let epoch = role_hygiene::set_pepper_window(&pool, open).await?;
-    // ponytail: receipt-only audit (control.audit_events needs a tenant; the epoch is cluster-wide),
-    // a tenant-less ops audit stream is the upgrade path (ADR-0059 L3).
+    let epoch = pool.set_pepper_window(open).await?;
+    // ADR-0059 L3: cluster-wide epoch changes use receipt-only audit.
     Ok(Output::ok(json!({
         "command": if open { "apikey pepper-epoch advance" } else { "apikey pepper-epoch close" },
         "epoch": epoch,

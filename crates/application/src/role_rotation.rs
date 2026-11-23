@@ -1,6 +1,6 @@
 //! `application::role_rotation` — whole-operation role credential rotation (ADR-0130 D2/D5).
 //! Depends-on: crates=[async-trait, rand]; services=[]; env=[HUMAUX_MIGRATOR_PG_DSN]; modules=[]
-//! Called-by: [adapters::role_hygiene, maintenance::roles, tests]
+//! Called-by: [adapters::role_hygiene, maintenance::main, maintenance::roles, tests]
 //! Invariants: [all role changes commit together; credentials are never formatted]
 //! Spec: §6.2.0; §77; ADR-0059 D-E; ADR-0130 D7
 
@@ -44,6 +44,16 @@ pub async fn rotate<P: RoleRotationPort>(
 }
 
 use std::collections::BTreeSet;
+
+/// The rehash window operation and its committed epoch (ADR-0059 D-H).
+pub trait PepperWindowPort {
+    type Error;
+
+    fn set_pepper_window(
+        &self,
+        open: bool,
+    ) -> impl Future<Output = Result<i32, Self::Error>> + Send;
+}
 
 /// A role password held in memory only. `Debug` prints `<redacted>` so a stray `{:?}` cannot leak it.
 #[derive(Clone, PartialEq, Eq)]
