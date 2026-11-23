@@ -799,6 +799,71 @@ fn sweep_once_attributes_ticket_counts_and_respects_the_tenant_page() {
     );
 }
 
+#[test]
+fn paged_ticket_sweep_metrics_count_committed_rows() {
+    let Some(mut db) = db("paged_ticket_sweep_metrics_count_committed_rows") else {
+        return;
+    };
+    let a = seed_orphan(&mut db, "metrics-page-a");
+    let b = seed_orphan(&mut db, "metrics-page-b");
+    // dep: PostgreSQL(owner) — unequal expiry counts on separate tenant pages.
+    db.client()
+        .execute(
+            "INSERT INTO private.ingest_tickets
+               (tenant_id, scope_kind, scope_id, batch_id, client_batch_id, ordinal, expires_at)
+             SELECT tenant_id, 'workspace', gen_random_uuid(), gen_random_uuid(), 'metrics', ordinal,
+                    now() - interval '1 hour'
+             FROM control.tenants CROSS JOIN (VALUES (1), (2)) v(ordinal)
+             WHERE (tenant_id = $1::text::uuid AND ordinal = 1) OR tenant_id = $2::text::uuid",
+            &[&a, &b],
+        )
+        .expect("seed 1 and 2 due ingest tickets");
+    let addr = free_addr();
+    let _serve = spawn(&keys(addr, &db.maintenance_dsn, 1, 1));
+    let db = std::cell::RefCell::new(&mut db);
+    let committed = || {
+        // dep: PostgreSQL(owner) — independent evidence for the scrape contract.
+        let row = db
+            .borrow_mut()
+            .client()
+            .query_one(
+                "SELECT (SELECT count(*) FROM projection.stream_log
+                          WHERE tenant_id IN ($1::text::uuid, $2::text::uuid) AND state = 'LOST'),
+                        (SELECT count(*) FROM private.ingest_tickets
+                          WHERE tenant_id IN ($1::text::uuid, $2::text::uuid) AND state = 'EXPIRED')",
+                &[&a, &b],
+            )
+            .expect("read committed ticket transitions");
+        (row.get::<_, i64>(0), row.get::<_, i64>(1)) == (2, 3)
+    };
+    poll(addr, "/status", Duration::from_secs(20), |_| committed())
+        .expect("both tenant pages commit");
+    assert!(
+        committed(),
+        "both tenant pages must commit before the scrape"
+    );
+    let cycles = status(addr)["cycles"].as_u64().expect("cycle count");
+    after_cycles(addr, cycles + 1, Duration::from_secs(5));
+    let (code, body) = poll(addr, "/metrics", Duration::from_secs(5), |(code, _)| {
+        *code == 200
+    })
+    .expect("/metrics after both tenant pages commit");
+    assert_eq!(code, 200, "{body}");
+    assert_eq!(
+        sample(&body, r#"maintenance_task_rows_total{task="lost"}"#),
+        2,
+        "lost"
+    );
+    assert_eq!(
+        sample(
+            &body,
+            r#"maintenance_task_rows_total{task="ingest_tickets"}"#
+        ),
+        3,
+        "ingest tickets"
+    );
+}
+
 fn seed_confirmation_and_budget_sweeps(db: &mut Db, tenants: [&str; 2]) {
     db.sql(
         "INSERT INTO control.retrieval_provider_admission_limits (provider_id, region, tpm_limit, rpm_limit)

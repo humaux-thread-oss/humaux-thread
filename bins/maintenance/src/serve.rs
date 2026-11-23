@@ -30,7 +30,7 @@
 //!   HUMAUX_MAINTENANCE_SERVE_REISSUE_LIMIT, HUMAUX_MAINTENANCE_SERVE_SNAPSHOTS_EVERY_SECONDS,
 //!   HUMAUX_MAINTENANCE_SERVE_SNAPSHOTS_LIMIT,
 //!   HUMAUX_MAINTENANCE_SERVE_TENANTS_PER_RUN, HUMAUX_PRIVATE_WORKER_DISTILL_BUDGET_WINDOW_SECS];
-//!   modules=[adapters::maintenance_repo, adapters::postgres,
+//!   modules=[adapters::postgres,
 //!   adapters::quota_repo, application::confirm, application::projection_maintenance, application::provider_budget, application::read_quota, application::scheduler, domain::error, domain::ids, telemetry::dr,
 //!   telemetry::metrics, maintenance::bootstrap, maintenance::main, maintenance::resident]
 //! Called-by: [maintenance::main]
@@ -54,7 +54,7 @@
 //!   ADR-0063 D-H; ADR-0064 D-K; ADR-0064 10.11 D; ADR-0072 D-C; ADR-0072 D-D; ADR-0123 D3; §59.1; §65
 //!
 //! Metrics: `maintenance_task_runs_total{task,outcome}` and `maintenance_task_rows_total{task}` (ADR-0062 D-S),
-//!   counted once per tenant door call through `adapters::maintenance_repo::count_task_call`, served by `/metrics`
+//!   counted once per tenant door call through `telemetry::metrics::record_maintenance_call`, served by `/metrics`
 //!   only while ready and printed at zero by `--serve --metrics-families`; `/status` carries the last finished cycle
 //!   per task. The six DR families (`telemetry::dr`, ADR-0064 D-K) render 0 until the first DR_EVIDENCE run;
 //!   `quota_window_horizon_seconds` (ADR-0072 D-D) renders no sample until a renewing tenant was visited, and so does
@@ -63,7 +63,6 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
-use humaux_adapters::maintenance_repo::{self, count_task_call};
 use humaux_adapters::postgres::MaintenanceDbPool;
 use humaux_adapters::quota_repo;
 use humaux_application::confirm::ConfirmationSweepPort;
@@ -77,7 +76,7 @@ use humaux_application::scheduler::{
 use humaux_domain::{error::ErrorCode, ids::TenantId};
 use humaux_telemetry::dr::{self, DrReading, Limit, Volume};
 use humaux_telemetry::metrics::{
-    Routes, families, render_stage_liveness, stage_recorded, stage_started, write_family,
+    self, Routes, families, render_stage_liveness, stage_recorded, stage_started, write_family,
     write_single_label,
 };
 use serde_json::{Value, json};
@@ -439,12 +438,12 @@ async fn partitions(serve: &impl MaintenanceServePort, cfg: &Config, run: &mut R
     };
     match done {
         Ok(done) => {
-            maintenance_repo::set_partition_horizon_months(done.horizon_months);
+            metrics::set_partition_horizon_months(done.horizon_months);
             count_task_call(Task::Partitions, Some(done.proposed));
             run.affected += done.proposed;
         }
         Err(e) => {
-            maintenance_repo::reset_partition_horizon_months();
+            metrics::reset_partition_horizon_months();
             count_task_call(Task::Partitions, None);
             run.fail(e);
         }
@@ -465,12 +464,12 @@ async fn authority_i4(serve: &impl MaintenanceServePort, cfg: &Config, run: &mut
     };
     match done {
         Ok(scan) => {
-            maintenance_repo::set_authority_i4_violations(scan.violations);
+            metrics::set_authority_i4_violations(scan.violations);
             count_task_call(Task::AuthorityI4, Some(1));
             run.affected += 1;
         }
         Err(e) => {
-            maintenance_repo::reset_authority_i4_violations();
+            metrics::reset_authority_i4_violations();
             count_task_call(Task::AuthorityI4, None);
             run.fail(e);
         }
@@ -755,8 +754,185 @@ fn report(runs: &[(Task, Run)]) -> Value {
     )
 }
 
-/// ADR-0062 D-S: the two §41.2 families this mode exports, every closed `task` x `outcome` value seeded (ADR-0061
-/// D-A). `/metrics` and `--serve --metrics-families` both call this.
+fn task_slot(value: Task) -> usize {
+    match value {
+        Task::Lost => 0,
+        Task::IngestTickets => 1,
+        Task::QuotaReservations => 2,
+        Task::QuotaRenewal => 3,
+        Task::ProviderBudgets => 4,
+        Task::ConfirmTokens => 5,
+        Task::Snapshots => 6,
+        Task::Jobs => 7,
+        Task::Reissue => 8,
+        Task::Redrive => 9,
+        Task::Partitions => 10,
+        Task::DrEvidence => 11,
+        Task::AuthorityI4 => 12,
+    }
+}
+
+fn outcome_slot(value: TaskOutcome) -> usize {
+    match value {
+        TaskOutcome::Ok => 0,
+        TaskOutcome::Failed => 1,
+    }
+}
+
+fn partition_slot(value: PartitionTable) -> usize {
+    match value {
+        PartitionTable::ModelCallLedger => 0,
+        PartitionTable::StageRuns => 1,
+        PartitionTable::Messages => 2,
+        PartitionTable::MaintenanceReceipts => 3,
+        PartitionTable::Events => 4,
+        PartitionTable::AuditEvents => 5,
+        PartitionTable::RetrievalQueryLog => 6,
+    }
+}
+
+fn count_task_call(task: Task, affected: Option<u64>) {
+    let outcome = match affected {
+        Some(_) => TaskOutcome::Ok,
+        None => TaskOutcome::Failed,
+    };
+    metrics::record_maintenance_call(
+        task_slot(task),
+        outcome_slot(outcome),
+        affected.unwrap_or(0),
+    );
+}
+
+#[test]
+fn maintenance_metric_slots_match_closed_label_order() {
+    assert_eq!(
+        Task::ALL.map(task_slot),
+        std::array::from_fn::<_, { metrics::MAINTENANCE_TASK_SLOTS }, _>(|i| i)
+    );
+    assert_eq!(
+        TaskOutcome::ALL.map(outcome_slot),
+        std::array::from_fn::<_, { metrics::MAINTENANCE_OUTCOME_SLOTS }, _>(|i| i)
+    );
+    assert_eq!(
+        PartitionTable::ALL.map(partition_slot),
+        std::array::from_fn::<_, { metrics::MAINTENANCE_PARTITION_SLOTS }, _>(|i| i)
+    );
+}
+
+#[cfg(test)]
+static MAINTENANCE_METRICS_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[test]
+fn every_maintenance_task_classifies_the_door_result() {
+    let _guard = MAINTENANCE_METRICS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for task in Task::ALL {
+        let slot = task_slot(task);
+        let counts = || {
+            (
+                metrics::maintenance_task_runs_total(slot, outcome_slot(TaskOutcome::Ok)),
+                metrics::maintenance_task_runs_total(slot, outcome_slot(TaskOutcome::Failed)),
+                metrics::maintenance_task_rows_total(slot),
+            )
+        };
+        for (scenario, affected, delta) in [
+            ("success with rows", Some(7), (1, 0, 7)),
+            ("success with zero rows", Some(0), (1, 0, 0)),
+            ("failure", None, (0, 1, 0)),
+        ] {
+            let before = counts();
+            count_task_call(task, affected);
+            let after = counts();
+            assert_eq!(
+                (after.0 - before.0, after.1 - before.1),
+                (delta.0, delta.1),
+                "{} {scenario}: ok/failed runs",
+                task.label()
+            );
+            assert_eq!(
+                after.2 - before.2,
+                delta.2,
+                "{} {scenario}: affected rows",
+                task.label()
+            );
+        }
+    }
+}
+
+#[test]
+fn maintenance_metrics_render_exact_counts_and_optional_gauges() {
+    let _guard = MAINTENANCE_METRICS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let before = render_metrics();
+    count_task_call(Task::Snapshots, Some(7));
+    count_task_call(Task::Snapshots, None);
+    count_task_call(Task::Reissue, Some(0));
+    let body = render_metrics();
+    for (metric, expected) in [
+        (
+            r#"maintenance_task_runs_total{task="snapshots",outcome="ok"}"#,
+            1,
+        ),
+        (
+            r#"maintenance_task_runs_total{task="snapshots",outcome="failed"}"#,
+            1,
+        ),
+        (r#"maintenance_task_rows_total{task="snapshots"}"#, 7),
+        (
+            r#"maintenance_task_runs_total{task="reissue",outcome="ok"}"#,
+            1,
+        ),
+        (r#"maintenance_task_rows_total{task="reissue"}"#, 0),
+    ] {
+        let sample = |body: &str| {
+            body.lines()
+                .find_map(|line| line.strip_prefix(metric)?.strip_prefix(' '))
+                .expect("maintenance sample")
+                .parse::<u64>()
+                .expect("integer sample")
+        };
+        assert_eq!(sample(&body) - sample(&before), expected, "{metric}");
+    }
+    assert!(
+        !body
+            .lines()
+            .any(|line| line.starts_with("partition_horizon_months{"))
+    );
+    assert!(
+        !body
+            .lines()
+            .any(|line| line.starts_with("authority_i4_violations "))
+    );
+
+    metrics::set_partition_horizon_months([3, 2, 1, 0, -1, 4, 5]);
+    metrics::set_authority_i4_violations(0);
+    let body = render_metrics();
+    assert!(body.lines().any(|line| line == "authority_i4_violations 0"));
+    for (&table, expected) in PartitionTable::ALL.iter().zip([3, 2, 1, 0, -1, 4, 5]) {
+        let sample = format!(
+            r#"partition_horizon_months{{table="{}"}} {expected}"#,
+            table.label()
+        );
+        assert!(body.lines().any(|line| line == sample), "{sample}");
+    }
+
+    metrics::reset_authority_i4_violations();
+    metrics::reset_partition_horizon_months();
+    let body = render_metrics();
+    assert_eq!(
+        body.lines()
+            .find(|line| line.starts_with("authority_i4_violations ")),
+        None
+    );
+    assert_eq!(
+        body.lines()
+            .find(|line| line.starts_with("partition_horizon_months{")),
+        None
+    );
+}
+
 pub(crate) fn render_metrics() -> String {
     let mut out = String::new();
     let runs: Vec<(Task, TaskOutcome)> = Task::ALL
@@ -770,7 +946,7 @@ pub(crate) fn render_metrics() -> String {
         .map(|(&(t, o), l)| {
             (
                 &l[..],
-                maintenance_repo::maintenance_task_runs_total(t, o) as f64,
+                metrics::maintenance_task_runs_total(task_slot(t), outcome_slot(o)) as f64,
             )
         })
         .collect();
@@ -781,17 +957,22 @@ pub(crate) fn render_metrics() -> String {
         &mut out,
         &families::MAINTENANCE_TASK_ROWS_TOTAL,
         &names,
-        |i| maintenance_repo::maintenance_task_rows_total(Task::ALL[i]) as f64,
+        |i| metrics::maintenance_task_rows_total(task_slot(Task::ALL[i])) as f64,
     );
     // ADR-0063 D-K: every closed key while the last PARTITIONS run succeeded, no sample otherwise (the header stays,
     // so `--metrics-families` names the family at zero state).
     let tables = PartitionTable::ALL.map(PartitionTable::label);
-    let horizon: Vec<(&[&'static str], f64)> = maintenance_repo::partition_horizon_months()
+    let horizon: Vec<(&[&'static str], f64)> = metrics::partition_horizon_months()
         .map(|months| {
-            tables
+            PartitionTable::ALL
                 .iter()
-                .zip(months)
-                .map(|(t, m)| (std::slice::from_ref(t), m as f64))
+                .zip(&tables)
+                .map(|(&table, label)| {
+                    (
+                        std::slice::from_ref(label),
+                        months[partition_slot(table)] as f64,
+                    )
+                })
                 .collect()
         })
         .unwrap_or_default();
@@ -811,7 +992,7 @@ pub(crate) fn render_metrics() -> String {
     );
     // ADR-0123 D3: the one sample while the last AUTHORITY_I4 run succeeded, none otherwise (the header stays, so
     // `--metrics-families` names the family at zero state); absent, never 0, before the first run and after a failed one.
-    let i4: Vec<(&[&'static str], f64)> = maintenance_repo::authority_i4_violations()
+    let i4: Vec<(&[&'static str], f64)> = metrics::authority_i4_violations()
         .map(|violations| -> (&[&'static str], f64) { (&[], violations as f64) })
         .into_iter()
         .collect();
@@ -1072,7 +1253,13 @@ mod tests {
 
     #[test]
     fn stage_output_uses_task_product() {
-        use super::{DrReading, Run, Task, finish_dr_reading, render_stage_liveness};
+        use super::{
+            DrReading, MAINTENANCE_METRICS_TEST_LOCK, Run, Task, finish_dr_reading,
+            render_stage_liveness,
+        };
+        let _guard = MAINTENANCE_METRICS_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         assert_eq!(Task::ALL.len(), 13);
         assert_eq!(
             Task::ALL.map(Task::label).join(","),

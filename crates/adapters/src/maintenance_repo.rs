@@ -3,15 +3,12 @@
 //!   confirm-token door lives with its table in `confirm_token_repo::sweep_expired`), the Q-drain reissue door
 //!   (D-N) and the schema-failed distill auto re-drive with its §77 row (D-P). The per-tenant sweeps it drives besides
 //!   live with their tables (`stream_repo::sweep_lost`, `stream_repo::expire_ingest_tickets` (§15.6), `quota_repo::reap_expired`, `quota_repo::renew_period`
-//!   (ADR-0072), `provider_budget::reap_expired_provider_budgets`). It also owns the closed D-C task enum and the two D-S counters
-//!   (`maintenance_task_runs_total{task,outcome}`, `maintenance_task_rows_total{task}`, one emit each in
-//!   [`count_task_call`]), which `humaux-maintenance --serve` renders (ADR-0061 D-C). For §48.1 (ADR-0063) it owns
-//!   the daemon's PARTITIONS proposer with the `partition_horizon_months{table}` gauge
-//!   (D-K), and the one-shot superuser executor's calls of the owner functions with the COPY export (D-I, D-J); no
+//!   (ADR-0072), `provider_budget::reap_expired_provider_budgets`). For §48.1 (ADR-0063) it owns
+//!   the daemon's PARTITIONS proposer (D-K), and the one-shot superuser executor's calls of the owner functions with the COPY export (D-I, D-J); no
 //!   drop predicate lives here. For card 37 (ADR-0064) it exposes backup and drill read facts and delegates the
 //!   backup receipts, label identity, drill witnesses and receipt, and DR_EVIDENCE to the backup owner. For the
 //!   report-only I4 authority scan (ADR-0123 D3, §59.1 I4, §65) it owns the AUTHORITY_I4 task's single statement, which
-//!   appends the owner definer's count and id sample to `ops.repair_findings`, and the `authority_i4_violations` gauge.
+//!   appends the owner definer's count and id sample to `ops.repair_findings`.
 //! Depends-on: crates=[async-trait, hex, humaux-application, humaux-domain, serde_json, sha2, sqlx, time]; services=[PostgreSQL(role_maintenance)
 //!   r=[control.partition_registry, control.retention_policies, ops.backup_receipts, ops.backup_sets,
 //!   ops.jobs, ops.model_call_ledger, ops.restore_witnesses, ops.wal_archive_failures,
@@ -24,20 +21,20 @@
 //!   control.partition_drop, control.partition_drop_check, control.partition_drop_statements,
 //!   control.retention_policy_approve], PostgreSQL(role_gateway) r=[private.evidence_objects, private.memory_records,
 //!   projection.private_memory_points], PostgreSQL(role_retrieval_worker) r=[projection.memory_vectors]]; env=[];
-//!   modules=[adapters::knowledge_backup_repo, application::knowledge_backup, application::partition_retention, adapters::postgres, domain::error, humaux-adapters]
-//! Called-by: [maintenance::bootstrap, maintenance::serve, tests]
+//!   modules=[adapters::knowledge_backup_repo, application::knowledge_backup, application::partition_retention, adapters::postgres, domain::error]
+//! Called-by: [maintenance::bootstrap, tests]
 //! Invariants: [the page returns tenant ids only, strictly after the cursor in tenant_id order, at most `limit`;
 //!   the definer refuses limit <= 0 (22023), so no call can read every tenant at once; every door call is one
 //!   transaction holding the tenant GUC and exactly one statement, so the delete and its receipt (or a reissued
 //!   ticket, its outbox carrier and its marker; a re-drive and its §77 row) commit together or not at all; every
 //!   age is sent as an interval and compared with the DB clock inside the door; the proposer writes only the two
-//!   proposal columns and a failed run resets the horizon family; every executor transaction takes lock_timeout
+//!   proposal columns; every executor transaction takes lock_timeout
 //!   and the HXRETAIN key first, never sets row_security, and commits its effect with its §77 row or not at all;
 //!   the executor never selects a leaf, never CASCADEs and never detaches CONCURRENTLY; the backup receipts are only
 //!   ever INSERTed (no UPDATE / DELETE path) and a VERIFIED claim the table refuses surfaces as the database error;
 //!   DR_EVIDENCE writes at most one latch row per run and only when no row since the newest VERIFIED start exists;
 //!   the I4 scan is one INSERT of the definer's output into the append-only `ops.repair_findings` and never an UPDATE
-//!   or DELETE of anything it reads, and a failed run resets `authority_i4_violations` to absent, never to 0]
+//!   or DELETE of anything it reads]
 //! Spec: Baseline §4.2; §6.2.1; §6.2.2; §15.2; §48.1; ADR-0057 D-H; ADR-0062 D-D; ADR-0062 D-E; ADR-0062 D-H;
 //!   ADR-0062 D-I; ADR-0062 D-J; ADR-0062 D-N; ADR-0062 D-P; ADR-0062 D-S; ADR-0063 D-F..D-K; ADR-0064 D-J;
 //!   ADR-0064 D-K; ADR-0064 D-V; ADR-0072 D-C; ADR-0123 D3; §41.2; §44; §59.1; §65; §77
@@ -330,53 +327,6 @@ async fn auto_redrive_schema_failed(
     Ok(rearmed)
 }
 
-/// One process-local counter per closed label tuple (ADR-0061 D-A: seeded at 0, no metrics crate).
-struct TaskCounters<const N: usize>([crate::Counter; N]);
-
-impl<const N: usize> TaskCounters<N> {
-    const fn new() -> Self {
-        Self([const { crate::Counter::new() }; N])
-    }
-
-    fn inc(&self, slot: usize, by: u64) {
-        self.0[slot].inc(by);
-    }
-}
-
-const TASKS: usize = MaintenanceTask::ALL.len();
-// §41.2 rows `maintenance_task_runs_total{task,outcome}` / `maintenance_task_rows_total{task}` (§4.2 每次门调用收尾 ·
-// 各 1); consumers §39 stage liveness, §42 MaintenanceTaskFailing, §53 growth. Rendered by `humaux-maintenance
-// --serve` only (ADR-0061 D-C, ADR-0062 D-S). Runs slot = task * 2 + outcome.
-static MAINTENANCE_TASK_RUNS_TOTAL: TaskCounters<{ TASKS * 2 }> = TaskCounters::new();
-static MAINTENANCE_TASK_ROWS_TOTAL: TaskCounters<TASKS> = TaskCounters::new();
-
-/// ADR-0062 D-S: counts one finished door call of `task` (one tenant; one run for the cluster-level
-/// [`MaintenanceTask::Partitions`], [`MaintenanceTask::DrEvidence`] and [`MaintenanceTask::AuthorityI4`]): `affected` is
-/// `Some(rows)` when it committed, `None` when it failed. Public so the G80-6 witnesses drive the emit without a
-/// database; the one production caller is `maintenance::serve`'s cycle, once per tenant call (once per run for
-/// PARTITIONS, DR_EVIDENCE and AUTHORITY_I4).
-pub fn count_task_call(task: MaintenanceTask, affected: Option<u64>) {
-    let outcome = if affected.is_some() {
-        TaskOutcome::Ok
-    } else {
-        TaskOutcome::Failed
-    };
-    // labels: task,outcome
-    MAINTENANCE_TASK_RUNS_TOTAL.inc(task.slot() * 2 + outcome as usize, 1);
-    // labels: task
-    MAINTENANCE_TASK_ROWS_TOTAL.inc(task.slot(), affected.unwrap_or(0));
-}
-
-/// This process's `maintenance_task_runs_total{task,outcome}`.
-pub fn maintenance_task_runs_total(task: MaintenanceTask, outcome: TaskOutcome) -> u64 {
-    MAINTENANCE_TASK_RUNS_TOTAL.0[task.slot() * 2 + outcome as usize].get()
-}
-
-/// This process's `maintenance_task_rows_total{task}`.
-pub fn maintenance_task_rows_total(task: MaintenanceTask) -> u64 {
-    MAINTENANCE_TASK_ROWS_TOTAL.0[task.slot()].get()
-}
-
 // ============================================================================
 // §59.1 I4 / §65 (ADR-0123 D3): the report-only authority scan of the daemon's AUTHORITY_I4 task. One owner definer
 // counts the rows that break `(status = 'superseded') = (superseded_by IS NOT NULL)`; the run appends its answer to
@@ -405,93 +355,11 @@ pub async fn scan_authority_i4(pool: &MaintenanceDbPool) -> Result<AuthorityI4Sc
     })
 }
 
-/// `authority_i4_violations` (§41.2, §65): `None` = the family renders no sample (never ran, or the last AUTHORITY_I4 run
-/// failed). A failed run must never leave 0 behind: a 0 would read as "no violation" and silence
-/// `authority_i4_violations > 0` while the scan itself is broken (the failure shows on `maintenance_task_runs_total`).
-struct I4Gauge(std::sync::Mutex<Option<i64>>);
-
-impl I4Gauge {
-    fn slot(&self) -> std::sync::MutexGuard<'_, Option<i64>> {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    fn set(&self, violations: i64) {
-        *self.slot() = Some(violations);
-    }
-
-    fn reset(&self) {
-        *self.slot() = None;
-    }
-}
-
-static AUTHORITY_I4_VIOLATIONS: I4Gauge = I4Gauge(std::sync::Mutex::new(None));
-
-/// ADR-0123 D3 / §41.2: publishes one successful scan's violation count. The family's only `.set()`, taken once at the end
-/// of the scan; public so the G80-6 witness drives it without a database; the one production caller is
-/// `maintenance::serve`'s AUTHORITY_I4 run.
-pub fn set_authority_i4_violations(violations: i64) {
-    // labels: -
-    AUTHORITY_I4_VIOLATIONS.set(violations);
-}
-
-/// ADR-0123 D3 / §41.2: a failed AUTHORITY_I4 run removes the sample (absent, never 0).
-pub fn reset_authority_i4_violations() {
-    AUTHORITY_I4_VIOLATIONS.reset();
-}
-
-/// This process's `authority_i4_violations`, `None` while the family has no sample.
-pub fn authority_i4_violations() -> Option<i64> {
-    *AUTHORITY_I4_VIOLATIONS.slot()
-}
-
 // ============================================================================
-// §48.1 partitions and retention (ADR-0063): the daemon's PARTITIONS proposer and horizon gauge (D-K, role_maintenance)
+// §48.1 partitions and retention (ADR-0063): the daemon's PARTITIONS proposer (D-K, role_maintenance)
 // and the one-shot superuser executor (D-H..D-J, `humaux-maintenance retention …`). Every drop predicate lives in
 // `control.partition_drop_check`; this side calls the owner functions and reports what they return.
 // ============================================================================
-
-/// `partition_horizon_months{table}` (ADR-0063 D-F, D-K): `None` = the family renders no sample (never ran, or the
-/// last PARTITIONS run failed); a failed run never leaves the last value standing (card 34 D-A: never stale).
-struct HorizonGauge(std::sync::Mutex<Option<[i64; PartitionTable::ALL.len()]>>);
-
-impl HorizonGauge {
-    fn slot(&self) -> std::sync::MutexGuard<'_, Option<[i64; PartitionTable::ALL.len()]>> {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    fn set(&self, months: [i64; PartitionTable::ALL.len()]) {
-        *self.slot() = Some(months);
-    }
-
-    fn reset(&self) {
-        *self.slot() = None;
-    }
-}
-
-static PARTITION_HORIZON_MONTHS: HorizonGauge = HorizonGauge(std::sync::Mutex::new(None));
-
-/// ADR-0063 D-K: publishes one successful PARTITIONS run's horizon, one value per [`PartitionTable::ALL`] slot
-/// (`-1` for a key without an attached leaf). The family's only `.set()`; public so the G80-6 witness drives it
-/// without a database; the one production caller is `maintenance::serve`'s cycle.
-pub fn set_partition_horizon_months(months: [i64; PartitionTable::ALL.len()]) {
-    // labels: table
-    PARTITION_HORIZON_MONTHS.set(months);
-}
-
-/// ADR-0063 D-K / D-F: a failed PARTITIONS run removes every series, so `PartitionHorizonAbsent` fires instead of a
-/// stale value keeping the horizon alerts quiet.
-pub fn reset_partition_horizon_months() {
-    PARTITION_HORIZON_MONTHS.reset();
-}
-
-/// This process's `partition_horizon_months`, `None` while the family has no sample.
-pub fn partition_horizon_months() -> Option<[i64; PartitionTable::ALL.len()]> {
-    *PARTITION_HORIZON_MONTHS.slot()
-}
 
 /// ADR-0063 D-K, as role_maintenance in one transaction: (1) marks candidacy only — expired, non-newest attached
 /// leaves of each table_key's latest policy once it is effective, re-proposing a row proposed under another revision

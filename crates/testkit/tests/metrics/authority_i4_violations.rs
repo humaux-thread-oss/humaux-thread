@@ -2,9 +2,9 @@
 //! `testkit::tests::metrics::authority_i4_violations` — Metric Witness for `authority_i4_violations` (§80.2 W-side;
 //!   registry row §41.2 「§65 `authority superseded_by consistency scan` 收尾 `.set()` · 1」; consumer §42
 //!   AuthorityI4Violation).
-//! Depends-on: crates=[]; services=[]; env=[]; modules=[adapters::maintenance_repo]
+//! Depends-on: crates=[humaux-telemetry]; services=[]; env=[]; modules=[telemetry::metrics]
 //! Called-by: []
-//! Invariants: [drives the family's one `.set()` (`maintenance_repo::set_authority_i4_violations`, called by
+//! Invariants: [drives the family's one `.set()` (`metrics::set_authority_i4_violations`, called by
 //!   `maintenance::serve` once at the end of each successful AUTHORITY_I4 run) and asserts the exact value, 0 included;
 //!   drives the reset and asserts the family has no value at all afterwards, never 0 or the last count]
 //! Spec: Baseline §41.2; §42; §65; §80.2; ADR-0123 D3
@@ -13,7 +13,7 @@
 //! asserted against PostgreSQL by `bins/maintenance/tests/i4_scan.rs`. Compiled and run standalone by
 //! `cargo xtask metrics-registry` (`run_witness_probe`).
 
-use humaux_adapters::maintenance_repo::{
+use humaux_telemetry::metrics::{
     authority_i4_violations, reset_authority_i4_violations, set_authority_i4_violations,
 };
 
