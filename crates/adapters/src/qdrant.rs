@@ -1370,29 +1370,23 @@ pub struct DenseQueryVersions<'a> {
     pub embedding: &'a str,
 }
 
-/// One fully-scoped Qdrant dense query. Its sole constructor makes tenant/visibility,
-/// projection version, placement and tombstone overlay non-optional.
 #[derive(Debug, Clone)]
-pub struct DenseQuery {
+pub struct CandidateQuery {
     collection: String,
     shard_key: Option<String>,
     filter: DenseQueryFilter,
-    vector: Vec<f32>,
     limit: u32,
     tombstoned: Vec<PointId>,
     /// ADR-0055 D-B: §37 `TOMBSTONED` stream seqs, folded as the `source_stream_seq` overlay.
     tombstoned_seqs: Vec<i64>,
-    /// ADR-0068 D-E: Memories a grouped refill excludes (`must_not` on [`MEMORY_ID_FIELD`]); empty otherwise.
-    seen_memories: Vec<Uuid>,
     ha_profile: HaConsistencyProfile,
 }
 
-impl DenseQuery {
+impl CandidateQuery {
     pub fn new(
         scope: &AuthorizationScope,
         placement: &TenantPlacementRow,
         versions: DenseQueryVersions<'_>,
-        vector: Vec<f32>,
         limit: u32,
         tombstoned: Vec<PointId>,
         ha_profile: HaConsistencyProfile,
@@ -1411,11 +1405,6 @@ impl DenseQuery {
         if versions.embedding.trim().is_empty() {
             return Err(QdrantTransportError::InvalidDenseQuery(
                 "embedding_version is empty".to_owned(),
-            ));
-        }
-        if vector.is_empty() || vector.iter().any(|value| !value.is_finite()) {
-            return Err(QdrantTransportError::InvalidDenseQuery(
-                "vector must be non-empty and finite".to_owned(),
             ));
         }
         if limit == 0 {
@@ -1448,47 +1437,26 @@ impl DenseQuery {
                     },
                 ],
             )
-            // ADR-0055 D-B: every dense query is a serving read.
+            // ADR-0055 D-B
             .servable(),
-            vector,
             limit,
             tombstoned,
             tombstoned_seqs: Vec::new(),
-            seen_memories: Vec::new(),
             ha_profile,
         })
     }
-}
 
-impl DenseQuery {
-    /// §6.1.3 / ADR-0029 D-A: narrow this query to points linked to any of `subject_ids`
-    /// (`DenseQueryFilter::about_any_of` — ANDed after the tenant clause and §6.1.2 visibility
-    /// disjunction [`Self::new`] injected; a subject filter never widens a read). Qdrant is a
-    /// prefilter only: the PG hydrate gate (`read_materialize::final_memory_ids_about_in_txn`)
-    /// re-checks membership against `private.memory_subjects` under RLS.
     pub fn with_subject_ids(mut self, subject_ids: &[SubjectId]) -> Self {
         self.filter = self.filter.about_any_of(subject_ids);
         self
     }
 
-    /// §8.5.1 / ADR-0030 D-D: narrow this query by an explicit affect filter
-    /// (`DenseQueryFilter::with_affect`, ANDed inside the SAME structured filter as the tenant,
-    /// visibility and subject clauses). Prefilter only: the PG hydrate gate re-checks every
-    /// clause per annotation on the read-time effective intensity.
     pub fn with_affect_filter(mut self, filter: Option<&AffectReadFilter>) -> Self {
         self.filter = self.filter.with_affect(filter);
         self
     }
 
-    /// ADR-0055 D-B / §37: scope the candidate set to ONE workspace stream
-    /// (`DenseQueryFilter::in_workspace`) and exclude that stream's `TOMBSTONED` seqs
-    /// (`retrieve::tombstoned_source_seqs`) through the one [`tombstoned_seq_overlay_filter`]
-    /// fold. One call on purpose: `stream_seq` counts from 1 in every workspace stream, so a
-    /// seq overlay over a tenant-wide candidate set would also drop another workspace's
-    /// tenant-shared point that happens to carry the same seq. The narrowing loses nothing: the
-    /// PG gate only resolves points registered under the request's own `scope_id`, which is the
-    /// payload `workspace_id` the projection worker writes. Prefilter only — the PG gate
-    /// re-checks tombstones by Evidence.
+    // ADR-0055 D-B: stream sequence exclusions are meaningful only within their workspace.
     pub fn in_workspace_stream(
         mut self,
         workspace_id: WorkspaceId,
@@ -1498,12 +1466,70 @@ impl DenseQuery {
         self.tombstoned_seqs = tombstoned_seqs;
         self
     }
+}
 
-    /// ADR-0068 D-E: the refill of a grouped query — the same query with `limit` groups, excluding every Memory in
-    /// `seen` by its `memory_id` payload.
+#[derive(Debug, Clone)]
+pub struct DenseQuery {
+    candidates: CandidateQuery,
+    vector: Vec<f32>,
+    seen_memories: Vec<Uuid>,
+}
+
+impl DenseQuery {
+    pub fn new(
+        scope: &AuthorizationScope,
+        placement: &TenantPlacementRow,
+        versions: DenseQueryVersions<'_>,
+        vector: Vec<f32>,
+        limit: u32,
+        tombstoned: Vec<PointId>,
+        ha_profile: HaConsistencyProfile,
+    ) -> Result<Self, QdrantTransportError> {
+        let candidates =
+            CandidateQuery::new(scope, placement, versions, limit, tombstoned, ha_profile)?;
+        Self::from_candidates(candidates, vector)
+    }
+
+    pub(crate) fn from_candidates(
+        candidates: CandidateQuery,
+        vector: Vec<f32>,
+    ) -> Result<Self, QdrantTransportError> {
+        if vector.is_empty() || vector.iter().any(|value| !value.is_finite()) {
+            return Err(QdrantTransportError::InvalidDenseQuery(
+                "vector must be non-empty and finite".to_owned(),
+            ));
+        }
+        Ok(Self {
+            candidates,
+            vector,
+            seen_memories: Vec::new(),
+        })
+    }
+
+    pub fn with_subject_ids(mut self, subject_ids: &[SubjectId]) -> Self {
+        self.candidates = self.candidates.with_subject_ids(subject_ids);
+        self
+    }
+
+    pub fn with_affect_filter(mut self, filter: Option<&AffectReadFilter>) -> Self {
+        self.candidates = self.candidates.with_affect_filter(filter);
+        self
+    }
+
+    pub fn in_workspace_stream(
+        mut self,
+        workspace_id: WorkspaceId,
+        tombstoned_seqs: Vec<i64>,
+    ) -> Self {
+        self.candidates = self
+            .candidates
+            .in_workspace_stream(workspace_id, tombstoned_seqs);
+        self
+    }
+
     fn refill(&self, seen: &[Uuid], limit: u32) -> Self {
         let mut next = self.clone();
-        next.limit = limit;
+        next.candidates.limit = limit;
         next.seen_memories = seen.to_vec();
         next
     }
@@ -1521,15 +1547,10 @@ pub fn dense_group_query_body(query: &DenseQuery) -> Value {
     body
 }
 
-/// The retrieval filter of one query as Qdrant JSON: the typed filter plus every overlay. The dense and the sparse leg
-/// both send exactly this value (ADR-0083 D-C: identical filter set), so a clause added here reaches both.
-fn retrieval_filter_json(query: &DenseQuery) -> Value {
-    seen_memory_filter(
-        tombstoned_seq_overlay_filter(
-            overlay_filter(condition_to_filter(&query.filter), &query.tombstoned),
-            &query.tombstoned_seqs,
-        ),
-        &query.seen_memories,
+fn retrieval_filter_json(query: &CandidateQuery) -> Value {
+    tombstoned_seq_overlay_filter(
+        overlay_filter(condition_to_filter(&query.filter), &query.tombstoned),
+        &query.tombstoned_seqs,
     )
 }
 
@@ -1538,12 +1559,12 @@ fn retrieval_filter_json(query: &DenseQuery) -> Value {
 pub fn dense_query_body(query: &DenseQuery) -> Value {
     let mut body = json!({
         "query": query.vector,
-        "filter": retrieval_filter_json(query),
-        "limit": query.limit,
+        "filter": seen_memory_filter(retrieval_filter_json(&query.candidates), &query.seen_memories),
+        "limit": query.candidates.limit,
         "with_payload": false,
         "with_vector": false,
     });
-    if let Some(shard_key) = &query.shard_key {
+    if let Some(shard_key) = &query.candidates.shard_key {
         body.as_object_mut()
             .expect("dense query body is an object")
             .insert("shard_key".to_owned(), json!(shard_key));
@@ -1669,8 +1690,11 @@ pub async fn query_dense_groups(
     permit: &CellAccessPermit,
     query: &DenseQuery,
 ) -> Result<Vec<DenseCandidate>, QdrantTransportError> {
-    let path = format!("/collections/{}/points/query/groups", query.collection);
-    let path = match query.ha_profile.read_control() {
+    let path = format!(
+        "/collections/{}/points/query/groups",
+        query.candidates.collection
+    );
+    let path = match query.candidates.ha_profile.read_control() {
         Some(control) => qdrant_path(path, &[control]),
         None => path,
     };
@@ -1682,13 +1706,13 @@ pub async fn query_dense_groups(
         Some(dense_group_query_body(query)),
     )
     .await?;
-    parse_group_candidates(&result, query.limit)
+    parse_group_candidates(&result, query.candidates.limit)
 }
 
 /// ADR-0068 D-E: [`query_dense_groups`] with a bounded refill. Qdrant's group search is bounded (research batch 12:
 /// it can return fewer groups than `limit` while more qualifying Memories exist), so when a call comes back short
 /// the next one asks for the remainder, excluding every Memory already returned; at most `max_calls` calls, and it
-/// stops at the first call that adds nothing. The total stays `query.limit` groups. A refill that returns a Memory
+/// stops at the first call that adds nothing. The total stays `query.candidates.limit` groups. A refill that returns a Memory
 /// or a point already seen is an unexpected shape, never merged.
 pub async fn query_dense_groups_bounded(
     transport: &dyn IntraCellHttpTransport,
@@ -1698,9 +1722,9 @@ pub async fn query_dense_groups_bounded(
 ) -> Result<Vec<DenseCandidate>, QdrantTransportError> {
     let mut found = query_dense_groups(transport, permit, query).await?;
     let mut calls = 1;
-    while calls < max_calls && found.len() < query.limit as usize {
+    while calls < max_calls && found.len() < query.candidates.limit as usize {
         let seen: Vec<Uuid> = found.iter().filter_map(|c| c.memory_id).collect();
-        let remaining = query.limit - found.len() as u32;
+        let remaining = query.candidates.limit - found.len() as u32;
         let more = query_dense_groups(transport, permit, &query.refill(&seen, remaining)).await?;
         calls += 1;
         if more.is_empty() {
@@ -1726,8 +1750,8 @@ pub async fn query_dense(
     permit: &CellAccessPermit,
     query: &DenseQuery,
 ) -> Result<Vec<DenseCandidate>, QdrantTransportError> {
-    let path = format!("/collections/{}/points/query", query.collection);
-    let path = match query.ha_profile.read_control() {
+    let path = format!("/collections/{}/points/query", query.candidates.collection);
+    let path = match query.candidates.ha_profile.read_control() {
         Some(control) => qdrant_path(path, &[control]),
         None => path,
     };
@@ -1739,15 +1763,15 @@ pub async fn query_dense(
         Some(dense_query_body(query)),
     )
     .await?;
-    parse_dense_candidates(&result, query.limit)
+    parse_dense_candidates(&result, query.candidates.limit)
 }
 
-/// ADR-0083 D-A / D-C: the sparse (BM25) leg's grouped query body. `query` is [`bm25_document`] of the exact query bytes
-/// (the same builder the write path uses, so model and options match, V3); `using` names the `bm25` vector; `filter` is
-/// the dense leg's filter value ([`retrieval_filter_json`]); and `params.idf.corpus` is `corpus`, the tenant + §6.1.2
-/// visibility predicate and nothing narrower (§17.2, V5), so another principal's private documents never enter the
-/// document frequencies. `limit` counts Memories (one hit per `memory_id` group), as in [`dense_group_query_body`].
-pub fn sparse_group_query_body(query: &DenseQuery, text: &str, corpus: &DenseQueryFilter) -> Value {
+// ADR-0083 D-C: IDF uses the authorized corpus, before candidate-only narrowing.
+pub fn sparse_group_query_body(
+    query: &CandidateQuery,
+    text: &str,
+    corpus: &DenseQueryFilter,
+) -> Value {
     let mut body = json!({
         "query": bm25_document(text),
         "using": BM25_VECTOR_NAME,
@@ -1767,15 +1791,10 @@ pub fn sparse_group_query_body(query: &DenseQuery, text: &str, corpus: &DenseQue
     body
 }
 
-/// ADR-0083 D-C: the sparse leg — one `POST /collections/{c}/points/query/groups` for `text`, candidates only (the PG
-/// hydrate gate stays the authority). `query` supplies the collection, shard key, `limit`, read control and the
-/// retrieval filter, so both legs of one recall are scoped by the same value; `corpus` is the IDF corpus filter
-/// (`projection::sparse::build_sparse_lane`). Fewer groups than `limit`, including none, is a valid answer (V2, U2); a
-/// transport error, a non-2xx reply or a reply of unexpected shape is the caller's leg failure (ADR-0083 D-C).
 pub async fn query_sparse_groups(
     transport: &dyn IntraCellHttpTransport,
     permit: &CellAccessPermit,
-    query: &DenseQuery,
+    query: &CandidateQuery,
     text: &str,
     corpus: &DenseQueryFilter,
 ) -> Result<Vec<DenseCandidate>, QdrantTransportError> {
@@ -2569,7 +2588,7 @@ mod lifecycle_prefilter_tests {
         let scope = scope();
         let query = query_in(&scope);
         let corpus = build_dense_filter(&scope, &[]);
-        let sparse = sparse_group_query_body(&query, "exact query bytes ", &corpus);
+        let sparse = sparse_group_query_body(&query.candidates, "exact query bytes ", &corpus);
         let dense = dense_group_query_body(&query);
         assert_eq!(sparse["query"], bm25_document("exact query bytes "));
         assert_eq!(sparse["using"], json!(BM25_VECTOR_NAME));
