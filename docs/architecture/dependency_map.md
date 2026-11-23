@@ -5708,6 +5708,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - writes `private.evidence_objects`
 - writes `private.memory_evidence`
 - writes `private.memory_records`
+- writes `private.retrieval_query_sources`
 - env `HUMAUX_RETRIEVAL_WORKER_PG_DSN`
 - env `HUMAUX_TEST_GITLEAKS_BIN`
 - env `HUMAUX_TEST_GITLEAKS_SHA256`
@@ -9781,6 +9782,7 @@ read by:
 
 written by:
 - (no process): `gateway::tests::semantic_recall_wiring`
+- (no process): `retrieval-worker::tests::ops_listener`
 - process(humaux-gateway): `adapters::retrieval_embedding_rpc`
 
 executed by:
@@ -12181,6 +12183,7 @@ read by:
 written by:
 - (no process): `adapters::tests::retrieval_query_sources`
 - process(humaux-retrieval-worker): `adapters::retrieval_query_reservation`
+- process(humaux-retrieval-worker): `retrieval-provider::adapters`
 
 executed by:
 
@@ -14064,6 +14067,7 @@ executed by:
 - `retrieval-provider::adapters`
 - `retrieval-provider::tests::dashscope_live_smoke`
 - `retrieval-provider::tests::router_rls_integration`
+- `retrieval-worker::tests::ops_listener`
 - `retrieval-worker::tests::rpc_readyz`
 - `testkit::tests::metrics::retrieval_completeness_total`
 - `xtask::dep_map`
@@ -14469,6 +14473,7 @@ executed by:
 - `gateway::tests::semantic_recall_wiring`
 - `infra-cell::uds`
 - `private-worker::tests::same_uid_boot`
+- `retrieval-worker::tests::ops_listener`
 - `retrieval-worker::tests::rpc_readyz`
 - `retrieval-worker::tests::same_uid_boot`
 
@@ -16322,6 +16327,7 @@ modules naming it:
 - `application::projection_execution`
 - `application::projection_maintenance`
 - `application::public_dispatch`
+- `application::query_embedding_execution`
 - `application::read_quota`
 - `application::recall_read`
 - `application::referral`
@@ -17390,6 +17396,12 @@ modules naming it:
 - `retrieval-provider::contract`
 - `retrieval-provider::tests::dashscope_live_smoke`
 - `tests`
+
+### humaux-retrieval-provider → `humaux-application` (normal)
+why: worker query embedding port
+
+modules naming it:
+- `retrieval-provider::adapters`
 
 ### humaux-retrieval-provider → `async-trait` (normal)
 why: object-safe async provider traits (EmbeddingProvider/RerankProvider)
@@ -19328,7 +19340,6 @@ why: typed PG pools, repositories and wire adapters this package drives
 
 modules naming it:
 - `retrieval-worker::main`
-- `retrieval-worker::rpc`
 - `retrieval-worker::tests::rpc_readyz`
 - `tests`
 
@@ -19354,7 +19365,6 @@ why: embedding provider router/adapters
 
 modules naming it:
 - `retrieval-worker::main`
-- `retrieval-worker::rpc`
 - `retrieval-worker::tests::rpc_readyz`
 - `tests`
 
@@ -19422,6 +19432,7 @@ modules naming it:
 why: JSON payloads and envelopes
 
 modules naming it:
+- `retrieval-worker::tests::ops_listener`
 - `retrieval-worker::tests::rerank_parity`
 - `retrieval-worker::tests::rerank_route`
 - `tests`
@@ -19432,6 +19443,7 @@ why: sha256 digests for hashes, fingerprints and scope_hash
 modules naming it:
 - `retrieval-worker::rerank`
 - `retrieval-worker::rpc`
+- `retrieval-worker::tests::ops_listener`
 - `retrieval-worker::tests::rerank_pin`
 - `tests`
 
@@ -19465,6 +19477,7 @@ why: UUID ids (v7) and parsing
 modules naming it:
 - `retrieval-worker::main`
 - `retrieval-worker::rpc`
+- `retrieval-worker::tests::ops_listener`
 - `retrieval-worker::tests::rpc_readyz`
 - `tests`
 
@@ -19484,6 +19497,7 @@ modules naming it:
 why: owner-DSN fixtures on the throwaway database (create, revoke, terminate, drop)
 
 modules naming it:
+- `retrieval-worker::tests::ops_listener`
 - `retrieval-worker::tests::rpc_readyz`
 - `tests`
 
@@ -20316,10 +20330,12 @@ db-bound (default run): yes
 
 services (computed):
 - PostgreSQL
+- UDS
 - subprocess
 
 default run:
 - PostgreSQL
+- UDS
 - subprocess
 
 ### `bins/retrieval-worker/tests/readyz_probe.rs`

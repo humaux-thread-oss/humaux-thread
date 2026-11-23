@@ -9302,6 +9302,7 @@ read by:
 
 written by:
 - (no process): `gateway::tests::semantic_recall_wiring`
+- (no process): `retrieval-worker::tests::ops_listener`
 - process(humaux-gateway): `adapters::retrieval_embedding_rpc`
 
 executed by:
@@ -14013,6 +14014,7 @@ read by:
 written by:
 - (no process): `adapters::tests::retrieval_query_sources`
 - process(humaux-retrieval-worker): `adapters::retrieval_query_reservation`
+- process(humaux-retrieval-worker): `retrieval-provider::adapters`
 
 executed by:
 

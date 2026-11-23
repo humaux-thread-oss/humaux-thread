@@ -1,10 +1,12 @@
 //! `application::query_embedding_execution` — registered query embedding execution.
-//! Depends-on: crates=[async-trait, tokio, uuid]; services=[]; env=[]; modules=[]
-//! Called-by: [retrieval-worker::rpc, adapters::retrieval_embedding_rpc]
+//! Depends-on: crates=[async-trait, humaux-domain, tokio, uuid]; services=[]; env=[]; modules=[domain::error, domain::identity]
+//! Called-by: [adapters::retrieval_embedding_rpc, retrieval-provider::adapters, retrieval-worker::rpc]
 //! Invariants: [replay/busy never dispatch; claim and completion transactions belong to the adapter]
 //! Spec: ADR-0012; ADR-0130 D2/D7
 
 use async_trait::async_trait;
+use humaux_domain::error::ErrorCode;
+use humaux_domain::identity::AuthorizationScope;
 use uuid::Uuid;
 
 /// A freshly claimed registration — every field the worker needs to re-derive an
@@ -71,6 +73,31 @@ pub trait QueryEmbeddingCalls: Send + Sync {
         tenant_id: Uuid,
         outcome: StoredOutcome,
     ) -> Result<(), Self::Error>;
+}
+
+pub struct EmbeddedQuery {
+    pub vector: Vec<f32>,
+    pub model_id: String,
+    pub model_revision: String,
+    pub dimension: u32,
+}
+
+#[async_trait]
+pub trait WorkerQueryEmbeddingProvider<Q>: Send + Sync {
+    type Binding<'a>: Send + Sync;
+
+    fn bind_query<'a>(
+        &self,
+        authorization: &'a AuthorizationScope,
+        registration: &ClaimedRegistration,
+    ) -> Option<Self::Binding<'a>>;
+
+    async fn embed_bound_query(
+        &self,
+        binding: &Self::Binding<'_>,
+        dimension: u32,
+        sealed_query: &Q,
+    ) -> Result<Option<EmbeddedQuery>, ErrorCode>;
 }
 
 /// Worker-local sealing and purpose-bound embedding dispatch (ADR-0056 D-C).
