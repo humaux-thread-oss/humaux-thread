@@ -5165,24 +5165,36 @@ fn g8_sparse_only_drops_candidate_revoked_after_qdrant() {
     );
 }
 
+fn g8_assert_u6_change_rejected(name: &str, change: G8Change) {
+    g8_scenario(
+        name,
+        RecallFailureProbe::new(true),
+        G8Receipt::Valid,
+        None,
+        Some(change),
+        false,
+        G8Expected::Error("DEPENDENCY_UNAVAILABLE", 1),
+    );
+}
+
 #[test]
-fn g8_sparse_only_rejects_u6_changes_before_hydration_even_when_empty() {
-    for (name, change) in [
-        ("g8_rebuild_same_version", G8Change::Rebuild),
-        ("g8_reactivated_same_version", G8Change::Reactivate),
-        ("g8_placement_rotated", G8Change::Placement),
-        ("g8_coverage_invalidated", G8Change::Invalidate),
-    ] {
-        g8_scenario(
-            name,
-            RecallFailureProbe::new(true),
-            G8Receipt::Valid,
-            None,
-            Some(change),
-            false,
-            G8Expected::Error("DEPENDENCY_UNAVAILABLE", 1),
-        );
-    }
+fn g8_sparse_only_refuses_rebuild_same_version() {
+    g8_assert_u6_change_rejected("g8_rebuild_same_version", G8Change::Rebuild);
+}
+
+#[test]
+fn g8_sparse_only_refuses_reactivated_same_version() {
+    g8_assert_u6_change_rejected("g8_reactivated_same_version", G8Change::Reactivate);
+}
+
+#[test]
+fn g8_sparse_only_refuses_placement_rotation() {
+    g8_assert_u6_change_rejected("g8_placement_rotated", G8Change::Placement);
+}
+
+#[test]
+fn g8_sparse_only_refuses_invalidated_receipt() {
+    g8_assert_u6_change_rejected("g8_coverage_invalidated", G8Change::Invalidate);
 }
 
 #[test]
@@ -5206,9 +5218,22 @@ fn g8_sparse_only_requires_current_two_zero_u6_receipt() {
 }
 
 #[test]
-fn g8_sparse_only_admits_only_ordinary_authorized_available_reads() {
+fn g8_sparse_only_registration_default_keeps_error_bytes_and_zero_calls() {
     let mut off = RecallFailureProbe::new(true);
     off.enable_sparse = None;
+    g8_scenario(
+        "g8_default_off",
+        off,
+        G8Receipt::Valid,
+        None,
+        None,
+        false,
+        G8Expected::Error("DEPENDENCY_UNAVAILABLE", 0),
+    );
+}
+
+#[test]
+fn g8_sparse_only_admits_only_ordinary_authorized_available_reads() {
     let mut denied = RecallFailureProbe::new(true);
     denied.allow_text = false;
     let mut write_denied = RecallFailureProbe::new(true);
@@ -5222,7 +5247,6 @@ fn g8_sparse_only_admits_only_ordinary_authorized_available_reads() {
     qdrant_down.dense = G8DenseFault::Query;
     qdrant_down.sparse_failure = true;
     for (name, probe, request, code, sparse) in [
-        ("g8_default_off", off, None, "DEPENDENCY_UNAVAILABLE", 0),
         (
             "g8_policy_denies_text",
             denied,
