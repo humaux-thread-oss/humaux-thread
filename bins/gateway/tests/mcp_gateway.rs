@@ -4680,6 +4680,10 @@ async fn check_recall_project_targets(
     let tenant = handle.tenant_id;
     let unknown = json!({"projects":[{"project_id":other,"title":"another"}]});
     for (tag, context) in [
+        (
+            "explicit-unfiled",
+            json!({"project_id":unfiled,"task_id":task}),
+        ),
         ("empty", json!({})),
         (
             "hidden-target",
