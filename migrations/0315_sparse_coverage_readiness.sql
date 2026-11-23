@@ -1,4 +1,8 @@
 -- ADR-0140 D-G / 1u: initializing a binding does not attest an old report.
+-- lock_timeout limits queueing; transaction_timeout also bounds a held DDL lock through postcheck.
+SET LOCAL lock_timeout = '250ms';
+SET LOCAL transaction_timeout = '2s';
+
 ALTER TABLE projection.stream_checkpoints ADD COLUMN IF NOT EXISTS sparse_activation uuid;
 ALTER TABLE projection.tenant_placements ADD COLUMN IF NOT EXISTS sparse_route_id uuid;
 
@@ -26,26 +30,6 @@ CREATE OR REPLACE TRIGGER tenant_placements_rotate_sparse_placement
 BEFORE INSERT OR UPDATE ON projection.tenant_placements
 FOR EACH ROW EXECUTE FUNCTION projection.rotate_sparse_placement();
 
--- 0206 tenant-GUC pattern. 0112 admits the owner to enumerate tenants; checkpoints retain FORCE RLS.
-DO $$
-DECLARE
-  v_role name := current_user;
-  v_context text := current_setting('humaux.tenant_id', true);
-  v_tenant uuid;
-BEGIN
-  SET LOCAL ROLE role_migration_owner;
-  FOR v_tenant IN SELECT tenant_id FROM control.tenants ORDER BY tenant_id LOOP
-    PERFORM set_config('humaux.tenant_id', v_tenant::text, true);
-    UPDATE projection.stream_checkpoints SET sparse_activation = uuidv7()
-     WHERE tenant_id = v_tenant AND serving AND sparse_activation IS NULL;
-  END LOOP;
-  UPDATE projection.tenant_placements SET sparse_route_id = sparse_route_id
-   WHERE sparse_route_id IS NULL;
-  EXECUTE format('SET LOCAL ROLE %I', v_role);
-  PERFORM set_config('humaux.tenant_id', coalesce(v_context, ''), true);
-END;
-$$;
-
 CREATE OR REPLACE FUNCTION projection.rotate_sparse_activation() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog
 AS $$
@@ -61,6 +45,40 @@ CREATE OR REPLACE TRIGGER stream_checkpoints_rotate_sparse_activation
 BEFORE UPDATE OF serving ON projection.stream_checkpoints
 FOR EACH ROW WHEN (NOT OLD.serving AND NEW.serving)
 EXECUTE FUNCTION projection.rotate_sparse_activation();
+
+-- 0233's authorized rebuild_open already holds this checkpoint's row lock as the owner.
+CREATE OR REPLACE FUNCTION projection.seed_sparse_bindings_on_rebuild_open() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog
+AS $$
+BEGIN
+  IF NEW.tenant_id IS DISTINCT FROM NULLIF(current_setting('humaux.tenant_id', true), '')::uuid
+     OR NOT EXISTS (
+       SELECT 1 FROM projection.stream_checkpoints k
+        WHERE (k.tenant_id, k.scope_kind, k.scope_id, k.domain, k.projection_kind, k.projection_version) =
+              (NEW.tenant_id, NEW.scope_kind, NEW.scope_id, NEW.domain, NEW.projection_kind, NEW.projection_version)
+          AND k.serving
+     ) THEN
+    RETURN NEW;
+  END IF;
+
+  UPDATE projection.stream_checkpoints k SET sparse_activation = uuidv7()
+   WHERE (k.tenant_id, k.scope_kind, k.scope_id, k.domain, k.projection_kind, k.projection_version) =
+        (NEW.tenant_id, NEW.scope_kind, NEW.scope_id, NEW.domain, NEW.projection_kind, NEW.projection_version)
+     AND k.serving AND k.sparse_activation IS NULL;
+  UPDATE projection.tenant_placements p SET sparse_route_id = p.sparse_route_id
+   WHERE p.tenant_id = NEW.tenant_id AND p.projection_family = 'private_memory_v1'
+     AND p.sparse_route_id IS NULL;
+  RETURN NEW;
+END;
+$$;
+ALTER FUNCTION projection.seed_sparse_bindings_on_rebuild_open() OWNER TO role_migration_owner;
+REVOKE ALL ON FUNCTION projection.seed_sparse_bindings_on_rebuild_open() FROM PUBLIC;
+
+CREATE OR REPLACE TRIGGER rebuild_runs_seed_sparse_bindings_on_open
+BEFORE INSERT ON projection.rebuild_runs
+FOR EACH ROW WHEN (NEW.scope_kind = 'workspace' AND NEW.domain = 'private_memory'
+                   AND NEW.projection_kind = 'PRIVATE_MEMORY')
+EXECUTE FUNCTION projection.seed_sparse_bindings_on_rebuild_open();
 
 -- 0233 holds the run and checkpoint locks before writing the report. Read again after any wait.
 CREATE OR REPLACE FUNCTION projection.fence_sparse_coverage_at_close() RETURNS trigger

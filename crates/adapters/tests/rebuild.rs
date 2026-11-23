@@ -3036,6 +3036,7 @@ fn u6_existing_serving_stream_can_seal_after_0315() {
         h.admin.batch_execute(
             "DROP TRIGGER stream_checkpoints_rotate_sparse_activation ON projection.stream_checkpoints;
              DROP TRIGGER tenant_placements_rotate_sparse_placement ON projection.tenant_placements;
+             DROP TRIGGER rebuild_runs_seed_sparse_bindings_on_open ON projection.rebuild_runs;
              DROP TRIGGER rebuild_runs_fence_sparse_coverage_at_close ON projection.rebuild_runs;
              ALTER TABLE projection.stream_checkpoints DROP COLUMN sparse_activation;
              ALTER TABLE projection.tenant_placements DROP COLUMN sparse_route_id;"
@@ -3058,11 +3059,22 @@ fn u6_existing_serving_stream_can_seal_after_0315() {
                 .await
                 .unwrap();
         });
-        h.admin
-            .batch_execute(include_str!(
-                "../../../migrations/0315_sparse_coverage_readiness.sql"
-            ))
-            .expect("0315 must initialize the already-serving stream");
+        let ddl = include_str!("../../../migrations/0315_sparse_coverage_readiness.sql");
+        h.admin.batch_execute(ddl).expect("0315 catalog phase");
+        let legacy: (Option<Uuid>, Option<Uuid>) = {
+            let row = h.admin.query_one(
+                "SELECT k.sparse_activation, p.sparse_route_id FROM projection.stream_checkpoints k \
+                 JOIN projection.tenant_placements p USING (tenant_id) WHERE k.tenant_id = $1 \
+                  AND k.scope_id = $2 AND k.serving AND p.projection_family = 'private_memory_v1'",
+                &[&h.tenant_id, &ws],
+            ).unwrap();
+            (row.get(0), row.get(1))
+        };
+        assert_eq!(
+            legacy,
+            (None, None),
+            "0315 leaves legacy rows uninitialized"
+        );
         assert_eq!(
             u6_upgrade_identity(h, ws),
             None,
@@ -3073,10 +3085,15 @@ fn u6_existing_serving_stream_can_seal_after_0315() {
         assert_eq!(outcome.verdict, Verdict::Equivalent);
         assert_eq!(outcome.receipt["closed"], json!(true));
         assert_eq!(outcome.receipt["projection_version"], json!("v1"));
+        let evidence = u6_upgrade_identity(h, ws);
         assert!(
-            u6_upgrade_identity(h, ws).is_some(),
+            evidence.is_some(),
             "a same-version rebuild can seal new evidence"
         );
+        h.admin
+            .batch_execute(ddl)
+            .expect("replay the exact 0315 body");
+        assert_eq!(u6_upgrade_identity(h, ws), evidence);
     });
 }
 

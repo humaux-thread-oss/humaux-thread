@@ -15136,6 +15136,22 @@ written by:
 
 executed by:
 
+### `projection.seed_sparse_bindings_on_rebuild_open`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0315_sparse_coverage_readiness
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+
 ### `projection.sparse_coverage_identity`
 - kind: function (SECURITY DEFINER)
 - owner: role_migration_owner
