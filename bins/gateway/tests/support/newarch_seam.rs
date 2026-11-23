@@ -143,6 +143,7 @@ fn exercise_note_to_recall(project_note: bool, model: Option<Arc<LocalModel>>) {
                 &harness.transport,
                 &harness.registry,
                 &harness.collection,
+                dimension,
             )
             .await;
             let (address, server) = start(harness.app.take().expect("gateway app")).await;

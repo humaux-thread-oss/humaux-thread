@@ -472,7 +472,7 @@ async fn create_semantic_collection_with(
     for (path, body) in [
         (
             format!("/collections/{collection}"),
-            create_collection_body(dimension, Distance::Cosine, 1, 1, 1, ShardingMethod::Auto),
+            create_collection_body(u64::from(dimension), Distance::Cosine, 1, 1, 1, ShardingMethod::Auto),
         ),
         (
             format!("/collections/{collection}/index"),
