@@ -11231,10 +11231,13 @@ pub enum DegradeCode {
     ProjectionInvisibleLoss,   // §23.1② A2：账本说结清、索引里没有
     LaneSubstituted,           // §33 Tool 2（ADR-0055 D-C）：planner 选的车道未交付且调用方未带 mode，dense 代答
     SparseLaneUnavailable,     // ADR-0083 D-C：sparse 腿失败（传输错误、超时、非 2xx、回包形状不符），dense 腿单独作答
+    DenseLaneUnavailable,      // ADR-0140 D-G：dense 腿失败，由已授权的 sparse 腿作答
 }
 ```
 
-共 12 个变体。`ProjectionInvisibleLoss` 由 §23.1② 的 A2 可见闭合断言引入，注错方式与读数变化登记在 §53.4。`LaneSubstituted` 由 §33 Tool 2 的车道替代引入（ADR-0055 D-C，card 30）：只经 `abstain()` 发出，结果照常返回（§52.3 Q1），注错测试同样登记在 §53.4。`SparseLaneUnavailable` 由 hybrid 召回的 sparse 腿失败引入（ADR-0083 D-C，T-RET-6c-1）：结果照常返回（§52.3 Q1），故是 `DegradeCode` 而不新增 `ErrorCode`；线格式 `SPARSE_LANE_UNAVAILABLE` 与任何 `ErrorCode` 线格式不相交（G52-3 的交集仍恰为 `{PROJECTION_LAG}`）；只经 `abstain()` 发出，`completeness.lanes.sparse` 同时读 `failed`。发出它的召回接线已交付（T-RET-6c-2，ADR-0083 D-C / D-E）：`retrieval::envelope::sparse_lane_unavailable` 由 envelope 组装处调用，`dormant.toml` 里不再有这一行。
+共 13 个变体。`ProjectionInvisibleLoss` 由 §23.1② 的 A2 可见闭合断言引入，注错方式与读数变化登记在 §53.4。`LaneSubstituted` 由 §33 Tool 2 的车道替代引入（ADR-0055 D-C，card 30）：只经 `abstain()` 发出，结果照常返回（§52.3 Q1），注错测试同样登记在 §53.4。`SparseLaneUnavailable` 由 hybrid 召回的 sparse 腿失败引入（ADR-0083 D-C，T-RET-6c-1）：结果照常返回（§52.3 Q1），故是 `DegradeCode` 而不新增 `ErrorCode`；线格式 `SPARSE_LANE_UNAVAILABLE` 与任何 `ErrorCode` 线格式不相交（G52-3 的交集仍恰为 `{PROJECTION_LAG}`）；只经 `abstain()` 发出，`completeness.lanes.sparse` 同时读 `failed`。发出它的召回接线已交付（T-RET-6c-2，ADR-0083 D-C / D-E）：`retrieval::envelope::sparse_lane_unavailable` 由 envelope 组装处调用，`dormant.toml` 里不再有这一行。
+
+`DenseLaneUnavailable`（ADR-0140 D-G）在已授权的同代 sparse 结果通过最终接受点时经 `abstain()` 发出一次。线格式为 `DENSE_LANE_UNAVAILABLE`，指标标签为 `DenseLaneUnavailable`。该变体有生产 envelope emitter，故不列入 `dormant.toml`；召回入口接线由 1c 完成。`EmbedProviderTimeout` 仍列为 dormant。G52-3 交集仍为 `{PROJECTION_LAG}`。
 
 可降级函数一律返回 `Outcome<T>`，不返回裸 `T`。
 
@@ -11264,7 +11267,7 @@ fold(x) = 在 x 的每个非首位大写字母前插 "_"，再整体大写
 规则 1  返回 Outcome<_> 的函数体内出现 unwrap_or_default() / unwrap_or( /
         Ok(Vec::new()) / Ok(None) 且不在 abstain() 调用链上          ⇒ 红
 规则 2  |DegradeCode 变体| == |DEGRADE_TOTAL 标签基数| == |注错测试数|   ⇒ 不等即红
-        （当前 12 == 12 == 12）
+        （当前 13 == 13 == 13）
 规则 3  正哨兵：testkit/sentinels/ 下 3 个【本该命中】的样本文件，
         每次 check 必须恰好命中 3 次；命中数 != 3                      ⇒ 红
 ```
@@ -11296,6 +11299,11 @@ sparse_lane_unavailable.rs     sparse 腿的 Qdrant 请求超时 / 5xx / 回包�
                                degradations[] 含 SPARSE_LANE_UNAVAILABLE，lanes.sparse 读 failed；dense 腿失败不触发
                                （已交付，T-RET-6c-2，ADR-0083 D-C / D-E：此文件驱动生产函数
                                 `retrieval::envelope::sparse_lane_unavailable`，不再有 dormant.toml 行）
+dense_lane_unavailable.rs      dense 腿失败后构造已授权的 sparse-only envelope（ADR-0140 D-G，G8c）。
+                               接受 envelope 后 degrade_total{code="DenseLaneUnavailable"} 恰 +1，
+                               degradations[] 含 DENSE_LANE_UNAVAILABLE，lanes.dense=failed，lanes.sparse=ok；
+                               正常账本与 census 下 class=cannot_establish、reason=lane_failed。
+                               验证实际 serving 代与无 embedding 模型身份，拒绝或丢弃 envelope 时计数不变。
 ```
 
 **rerank 两个变体的含义（ADR-0084 D-D，planned，T-RET-7d）**：`RerankProviderTimeout` 的「provider」读作 rerank 执行方（云端 route 或本地 `retrieval-worker`）——时限内没有返回分数，或调用失败（传输错误、非 2xx、回包畸形、回包条数或下标与请求不符），结果按融合序作答；失败而非超时也用这一个变体，不新增变体，本 ADR 不新增变体（§52.3 Q1：结果照常返回，所以是 `DegradeCode`）。`RerankModelMismatch` 的含义是作答的模型不是被钉的那个：worker 回报的身份与部署 pin 不一致，分数丢弃、按融合序作答。T-RET-7d 把这两条注错测试换成驱动生产函数的真实路径版本，并删除 `dormant.toml` 里这两个 M11 行（账只缩不增）。`RerankModelMismatch` 的注入方式在此登记：
