@@ -5740,7 +5740,7 @@ fn distill_fairness_live() {
 }
 
 #[test]
-#[ignore = "manual NVIDIA M7/M8, issue #857"]
+#[ignore = "lane(c) NVIDIA trial credential is provisioned only by .github/workflows/nvidia-live.yml (issue #857)"]
 fn distill_nvidia_m7_m8() {
     let Some(key_material) = nvidia_live::selected_key() else {
         eprintln!("SKIP distill_nvidia_m7_m8: NVIDIA was not selected");
