@@ -17996,7 +17996,6 @@ modules naming it:
 - `gateway::auth`
 - `gateway::bootstrap`
 - `gateway::mcp_application`
-- `gateway::memory`
 - `gateway::oauth_http`
 - `gateway::retrieval_embedding_client`
 - `gateway::status`
