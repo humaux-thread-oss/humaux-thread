@@ -3725,14 +3725,19 @@ fn strict_context_mcp_catalog_and_error_shapes_on_both_routes() {
                 catalog_and_tokenless_context(legacy, workspace, memory_id).await,
                 native_schema
             );
-            context_wire_coverage(&mut handle, [native, legacy], workspace).await;
+            context_wire_coverage(&mut handle, [native, legacy], workspace, memory_id).await;
             delete_semantic_collection(&transport, &registry, &collection).await;
             stop_server(server).await.expect("stop Context socket");
         });
     });
 }
 
-async fn context_wire_coverage(handle: &mut Handle, wires: [ContextWire<'_>; 2], workspace: Uuid) {
+async fn context_wire_coverage(
+    handle: &mut Handle,
+    wires: [ContextWire<'_>; 2],
+    workspace: Uuid,
+    memory_id: Uuid,
+) {
     let (status, response) = wires[0].request("tools/call", call_params("remember", json!({
         "action":"put", "content":"context receipt fixture", "idempotency_key":Uuid::now_v7(),
         "workspace_id":workspace,
@@ -3788,9 +3793,15 @@ async fn context_wire_coverage(handle: &mut Handle, wires: [ContextWire<'_>; 2],
             result.get("recent_evidence").is_none(),
             "FIX-773 settled Evidence must be omitted on both MCP routes"
         );
-        assert!(result["handoff"].is_object());
-        assert_eq!(result["content"]["items"], json!([]));
-        assert_eq!(result["content"]["completeness"]["returned"], 0);
+        assert_eq!(
+            result["handoff"]["mandatory"][0]["memory_id"],
+            json!(memory_id)
+        );
+        let [item] = result["content"]["items"].as_array().unwrap().as_slice() else {
+            panic!("strict content preserves the existing mandatory Memory");
+        };
+        assert_eq!(item["memory_id"], json!(memory_id));
+        assert_eq!(result["content"]["completeness"]["returned"], 1);
     }
     tokio::task::block_in_place(|| {
         assert_eq!(
