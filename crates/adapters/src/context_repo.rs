@@ -1732,7 +1732,7 @@ async fn assemble_materialized_snapshot(
         .begin()
         .await
         .map_err(|_| ErrorCode::DependencyUnavailable)?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED, READ ONLY")
         .execute(&mut *txn)
         .await
         .map_err(|_| ErrorCode::DependencyUnavailable)?;
