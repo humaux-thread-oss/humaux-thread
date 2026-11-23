@@ -337,14 +337,15 @@ async fn readyz_answers_from_a_fresh_role_connection_and_names_it_when_refused()
     let db = ScratchDb::create(&owner);
     let dsn = with_db(&worker_dsn, &db.name);
     let uid = tokio::task::block_in_place(own_uid);
-    let state = |expected_gateway_uid: u32, calls| RpcState {
-        expected_gateway_uid,
-        calls,
-        pg_dsn: dsn.clone(),
-        scanner: Arc::clone(&scanner),
-        embedder: Arc::new(provider()),
-        dimension: 4,
-        provider_id: "test-provider".to_owned(),
+    let state = |expected_gateway_uid: u32, calls| {
+        RpcState::new(
+            expected_gateway_uid,
+            calls,
+            Arc::clone(&scanner),
+            Arc::new(provider()),
+            4,
+            "test-provider".to_owned(),
+        )
     };
     // dep: PostgreSQL(role_retrieval_worker) — the RPC state's own pool, as --serve-rpc opens it
     let calls = RetrievalWorkerDbPool::connect(&dsn)

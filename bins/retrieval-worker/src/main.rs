@@ -816,19 +816,17 @@ mod rpc_mode {
         })?;
 
         let readiness = Arc::new(RetrievalPostgresReadinessProbe::new(
-            dsn.clone(),
+            dsn,
             retrieval_pool_ceiling,
         ));
-        let state = Arc::new(RpcState {
-            expected_gateway_uid: gateway_uid,
+        let state = Arc::new(RpcState::new(
+            gateway_uid,
             calls,
-            pg_dsn: dsn,
             scanner,
             embedder,
             dimension,
-            // §78.1: same configured provider id the embedding provider was built from.
-            provider_id: required("HUMAUX_RETRIEVAL_WORKER_EMBEDDING_PROVIDER")?,
-        });
+            required("HUMAUX_RETRIEVAL_WORKER_EMBEDDING_PROVIDER")?,
+        ));
 
         // dep: UDS(serve) — binds the ADR-0012 embedding RPC socket at the one guarded site (ADR-0066 D-M)
         let listener = humaux_infra_cell::uds::bind_guarded(std::path::Path::new(&socket_path))
