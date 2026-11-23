@@ -7051,6 +7051,248 @@ fn gateway_binary_real_bootstrap_mcp_interaction_and_sigterm_acceptance() {
     );
 }
 
+fn wiring_remember_credential(
+    handle: &mut Handle,
+    scopes: SyntheticCredentialScopes,
+) -> SyntheticServiceCredential {
+    let prefix = format!("wire{}", &Uuid::now_v7().simple().to_string()[..12]);
+    let wire = format!("{prefix}.{}", "c".repeat(32));
+    handle.seed_synthetic_service_credential(
+        scopes,
+        &prefix,
+        &wire,
+        &compute_api_key_hash(SYNTHETIC_CREDENTIAL_PEPPER, &wire),
+    )
+}
+
+async fn wiring_remember_call(
+    process: &GatewayProcess,
+    credential: &SyntheticServiceCredential,
+    workspace: Uuid,
+    key: &str,
+    id: u64,
+) -> (u16, Value) {
+    let response = raw_request(
+        process.address,
+        &tool_call_headers("remember", &credential.bearer),
+        &rpc(
+            id,
+            "tools/call",
+            call_params(
+                "remember",
+                json!({
+                    "action": "put", "content": "MCP production remember wiring fixture",
+                    "workspace_id": workspace, "idempotency_key": key,
+                }),
+            ),
+        ),
+    )
+    .await;
+    let (status, body) = &response;
+    let result = &body["result"]["structuredContent"];
+    println!(
+        "remember HTTP id={id} status={status} error={} replayed={} evidence={} handle={} token={} state={}",
+        body["error"]["data"]["code"]
+            .as_str()
+            .or(result["code"].as_str())
+            .unwrap_or("-"),
+        result["replayed"],
+        result["evidence_id"].is_string(),
+        result["processing_handle"].is_string(),
+        result["consistency_token"].is_string(),
+        result["status"],
+    );
+    response
+}
+
+fn assert_wiring_remember_receipt(response: &(u16, Value), replayed: bool) -> &Value {
+    assert_eq!(response.0, 200, "remember receipt HTTP status");
+    let result = &response.1["result"]["structuredContent"];
+    assert_eq!(
+        result["replayed"], replayed,
+        "remember must reach the bound store"
+    );
+    assert!(
+        result["evidence_id"].is_string(),
+        "remember returns an Evidence ID"
+    );
+    assert!(
+        result["consistency_token"].is_string(),
+        "remember returns a consistency token"
+    );
+    result
+}
+
+fn start_wiring_gateway(handle: &Handle) -> GatewayProcess {
+    GatewayProcess::start(&GatewayProcessConfig::for_fixture(
+        handle,
+        unused_loopback_address(),
+    ))
+    .expect("production gateway starts")
+}
+
+fn assert_wiring_remember_state(handle: &mut Handle, committed: i64, unknown: i64) {
+    let durable = durable_counts(counts(handle));
+    assert_eq!(
+        durable,
+        (committed, committed, committed, committed),
+        "Evidence/outbox/receipt/reservation must settle together"
+    );
+    let quota = read_window_counts(handle);
+    assert_eq!(quota, (0, committed), "quota must settle with the receipt");
+    let audits = receipt_outcome_counts(handle);
+    assert_eq!(audits, (committed, unknown, 0));
+    let tickets = stream_log_rows(handle, handle.tenant_id, handle.workspace_id);
+    assert_eq!(tickets, committed, "ticket must settle with the receipt");
+    println!(
+        "remember SQL durable={durable:?} quota={quota:?} audits={audits:?} tickets={tickets}"
+    );
+}
+
+fn concurrent_wiring_remember(
+    tenant: &Handle,
+    primary: (&GatewayProcess, &SyntheticServiceCredential),
+    foreign: (&GatewayProcess, &SyntheticServiceCredential, Uuid),
+) -> ((u16, Value), (u16, Value)) {
+    let mut blocker = tenant.owner_client().expect("owner quota lock connection");
+    let pid: i32 = blocker
+        .query_one("SELECT pg_backend_pid()", &[])
+        .unwrap()
+        .get(0);
+    let mut lock = blocker.transaction().expect("owner quota lock transaction");
+    lock.query_one(
+        "SELECT 1 FROM control.quota_windows WHERE tenant_id=$1 FOR UPDATE",
+        &[&tenant.tenant_id],
+    )
+    .expect("lock only the primary tenant quota window");
+    let mut observer = tenant
+        .owner_client()
+        .expect("owner lock observation connection");
+    tenant.rt.block_on(async {
+        tokio::join!(
+            wiring_remember_call(primary.0, primary.1, tenant.workspace_id, "race", 3),
+            async {
+                tokio::task::spawn_blocking(move || {
+                    wait_for_gateway_blocked_by(&mut observer, pid)
+                })
+                .await
+                .expect("observe the primary request")
+                .expect("primary remember reached its quota lock");
+                let response =
+                    wiring_remember_call(foreign.0, foreign.1, foreign.2, "race", 4).await;
+                tokio::task::block_in_place(|| lock.commit().expect("release primary quota lock"));
+                response
+            }
+        )
+    })
+}
+
+#[test]
+fn wiring_remember_production_receipt_replay_and_refusals() {
+    run_db_fixture::<Fixture, _>(
+        "wiring_remember_production_receipt_replay_and_refusals",
+        |mut a| {
+            run_db_fixture::<Fixture, _>("wiring_remember_foreign_tenant", |mut b| {
+                let a_write =
+                    wiring_remember_credential(&mut a, SyntheticCredentialScopes::RememberWrite);
+                let a_read =
+                    wiring_remember_credential(&mut a, SyntheticCredentialScopes::ContextRead);
+                let b_write =
+                    wiring_remember_credential(&mut b, SyntheticCredentialScopes::RememberWrite);
+                a.seed_current_entitlement_and_window(2);
+                b.seed_current_entitlement_and_window(1);
+                provision_stream_pair_blocking(&a, a.workspace_id);
+                provision_stream_pair_blocking(&b, b.workspace_id);
+                let server_a = start_wiring_gateway(&a);
+                let server_b = start_wiring_gateway(&b);
+                let call_a = |credential, workspace, key, id| {
+                    a.rt.block_on(wiring_remember_call(
+                        &server_a, credential, workspace, key, id,
+                    ))
+                };
+                let first = call_a(&a_write, a.workspace_id, "first", 1);
+                let receipt = assert_wiring_remember_receipt(&first, false);
+                let replay = call_a(&a_write, a.workspace_id, "first", 2);
+                assert_eq!(
+                    assert_wiring_remember_receipt(&replay, true)["evidence_id"],
+                    receipt["evidence_id"]
+                );
+
+                let (left, right) = concurrent_wiring_remember(
+                    &a,
+                    (&server_a, &a_write),
+                    (&server_b, &b_write, b.workspace_id),
+                );
+                assert_ne!(
+                    assert_wiring_remember_receipt(&left, false)["evidence_id"],
+                    assert_wiring_remember_receipt(&right, false)["evidence_id"],
+                    "concurrent tenants using the same key get separate receipts"
+                );
+
+                let (status, permission) = call_a(&a_read, a.workspace_id, "permission", 6);
+                assert_eq!(status, 403, "remember requires write permission");
+                assert_eq!(permission["error"]["data"]["code"], "FORBIDDEN");
+
+                let (status, foreign) = call_a(&a_write, b.workspace_id, "foreign", 7);
+                assert_eq!(status, 403, "remember refuses a real foreign workspace");
+                assert_eq!(foreign["error"]["data"]["code"], "FORBIDDEN");
+
+                let (status, quota) = call_a(&a_write, a.workspace_id, "quota", 8);
+                assert_eq!(status, 429, "remember quota is enforced");
+                assert_eq!(quota["error"]["data"]["code"], "QUOTA_EXHAUSTED");
+
+                assert_wiring_remember_state(&mut a, 2, 0);
+                assert_wiring_remember_state(&mut b, 1, 0);
+            });
+        },
+    );
+}
+
+#[test]
+fn wiring_remember_production_rolls_back_failed_commit() {
+    run_db_fixture::<Fixture, _>(
+        "wiring_remember_production_rolls_back_failed_commit",
+        |mut handle| {
+            let credential =
+                wiring_remember_credential(&mut handle, SyntheticCredentialScopes::RememberWrite);
+            handle.seed_current_entitlement_and_window(1);
+            provision_stream_pair_blocking(&handle, handle.workspace_id);
+            let process = start_wiring_gateway(&handle);
+            let trigger = format!("wiring_remember_{}", handle.tenant_id.simple());
+            handle.admin.batch_execute(&format!(
+            "CREATE FUNCTION public.{trigger}() RETURNS trigger LANGUAGE plpgsql AS $$ \
+             BEGIN RAISE EXCEPTION 'wiring remember fixture rejects commit' USING ERRCODE='23514'; END $$; \
+             CREATE CONSTRAINT TRIGGER {trigger} AFTER INSERT ON control.operation_receipts \
+             DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.tenant_id = '{}') \
+             EXECUTE FUNCTION public.{trigger}();", handle.tenant_id,
+        )).expect("owner installs a tenant-local deferred receipt fault");
+            let faulted = handle.rt.block_on(wiring_remember_call(
+                &process,
+                &credential,
+                handle.workspace_id,
+                "rollback",
+                9,
+            ));
+            handle.admin.batch_execute(&format!(
+            "DROP TRIGGER {trigger} ON control.operation_receipts; DROP FUNCTION public.{trigger}();"
+        )).expect("owner removes deferred receipt fault");
+            assert_wiring_remember_state(&mut handle, 0, 1);
+            assert_eq!(faulted.0, 200, "an unknown commit is an MCP tool error");
+            assert_tool_error(&faulted.1, "DEPENDENCY_UNAVAILABLE");
+
+            let retry = handle.rt.block_on(wiring_remember_call(
+                &process,
+                &credential,
+                handle.workspace_id,
+                "rollback",
+                10,
+            ));
+            assert_wiring_remember_receipt(&retry, false);
+            assert_wiring_remember_state(&mut handle, 1, 1);
+        },
+    );
+}
+
 fn enumeration_credential(handle: &mut Handle, suffix: &str) -> SyntheticServiceCredential {
     let prefix = format!("enum{suffix}{}", Uuid::new_v4().simple());
     let wire = format!("{prefix}.{}", "f".repeat(32));
