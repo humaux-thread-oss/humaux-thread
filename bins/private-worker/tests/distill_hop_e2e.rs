@@ -18,7 +18,7 @@
 //!   modules=[adapters::affect_repo, adapters::byok, adapters::byok::ssrf,
 //!   adapters::distill_reasoner, adapters::distill_repo, adapters::jobs,
 //!   adapters::membership_repo, adapters::model_call_ledger, adapters::postgres, adapters::private_projection_registry, adapters::projection_worker, adapters::provisioning,
-//!   adapters::qdrant, adapters::retrieve, application::affect, application::distill_execution, application::recall_read, domain::affect, domain::authority,
+//!   adapters::qdrant, adapters::retrieve, adapters::stream_repo, application::affect, application::distill_execution, application::recall_read, domain::affect, domain::authority,
 //!   domain::context, domain::egress, domain::error, domain::evidence, domain::identity, domain::ids, domain::ticket_family,
 //!   humaux-local-secret-scan, humaux-testkit, infra-cell::permit, infra-cell::resource, infra-cell::transport,
 //!   private-worker::distill, private-worker::tests::support::dispatch_fence,
@@ -2372,11 +2372,11 @@ fn http_failure(status: u16, retry_after: Option<Duration>) -> ScriptedReply {
 }
 
 fn strict_context_after_distill_failure(
+    rt: &tokio::runtime::Runtime,
     f: &mut Fixture,
     reply: ScriptedReply,
     expected: (&str, &str, &str),
-) -> (Uuid, MaterializedContext) {
-    let rt = tokio::runtime::Runtime::new().expect("rt");
+) -> (Uuid, TokenClaims) {
     let (evidence, commit_seq, stream_seq) = seed_evidence(f, EVIDENCE_TEXT);
     let (provider, sent) = scripted_http_provider(std::iter::once(reply));
     let now = OffsetDateTime::now_utc();
@@ -2395,8 +2395,7 @@ fn strict_context_after_distill_failure(
         issued_at: now,
         expires_at: now + Duration::from_secs(300),
     };
-    let token = issue_consistency_token(&claims).expect("fresh receipt for the issued fixture");
-    let report = run_pass(&rt, f, &provider, "fix773-context");
+    let report = run_pass(rt, f, &provider, "fix773-context");
     assert_eq!((report.claimed, report.attempts), (1, 1));
     assert_eq!(sent.lock().expect("sent").len(), 1);
     let (status, _, _, class) = job_state(f, evidence);
@@ -2411,6 +2410,15 @@ fn strict_context_after_distill_failure(
         "producer persisted the expected settlement"
     );
     assert_eq!(ticket_state(f, stream_seq).0, "ISSUED");
+    (evidence, claims)
+}
+
+fn read_strict_distill_context(
+    rt: &tokio::runtime::Runtime,
+    f: &Fixture,
+    claims: &TokenClaims,
+) -> MaterializedContext {
+    let token = issue_consistency_token(claims).expect("receipt for the issued fixture");
     let scope = Scope {
         tenant_id: TenantId(f.tenant_id),
         user_id: Some(UserId(f.user_id)),
@@ -2437,21 +2445,19 @@ fn strict_context_after_distill_failure(
     let pool = rt
         .block_on(RuntimeDbPool::connect(&dsn_as_role(&f.dsn, "role_gateway")))
         .expect("gateway pool");
-    let result = rt
-        .block_on(
-            pool.assemble_context(ContextReadRequest {
-                authorization: &auth,
-                scope: &scope,
-                budget: ContextBudget::new(1024, 512)
-                    .expect("fixture budget")
-                    .into(),
-                expected_family: &family,
-                validated_key: &claims.stream_key(),
-                consistency_token: Some(&token),
-            }),
-        )
-        .expect("strict Context before projection");
-    (evidence, result)
+    rt.block_on(
+        pool.assemble_context(ContextReadRequest {
+            authorization: &auth,
+            scope: &scope,
+            budget: ContextBudget::new(1024, 512)
+                .expect("fixture budget")
+                .into(),
+            expected_family: &family,
+            validated_key: &claims.stream_key(),
+            consistency_token: Some(&token),
+        }),
+    )
+    .expect("strict Context from an authorized snapshot")
 }
 
 #[test]
@@ -2459,11 +2465,14 @@ fn r899_strict_context_waiting_key() {
     let Some(mut f) = setup_db("r899_strict_context_waiting_key") else {
         return;
     };
-    let (id, context) = strict_context_after_distill_failure(
+    let rt = tokio::runtime::Runtime::new().expect("rt");
+    let (id, claims) = strict_context_after_distill_failure(
+        &rt,
         &mut f,
         http_failure(401, None),
         ("WAITING_KEY", "WAITING_KEY", "PENDING"),
     );
+    let context = read_strict_distill_context(&rt, &f, &claims);
     let [item] = context.bodies.recent_evidence.as_slice() else {
         panic!("one authorized Evidence")
     };
@@ -2480,11 +2489,14 @@ fn r899_strict_context_retry_wait() {
     let Some(mut f) = setup_db("r899_strict_context_retry_wait") else {
         return;
     };
-    let (id, context) = strict_context_after_distill_failure(
+    let rt = tokio::runtime::Runtime::new().expect("rt");
+    let (id, claims) = strict_context_after_distill_failure(
+        &rt,
         &mut f,
         http_failure(429, Some(Duration::from_secs(60))),
         ("PENDING", "RETRY_WAIT", "PENDING"),
     );
+    let context = read_strict_distill_context(&rt, &f, &claims);
     let [item] = context.bodies.recent_evidence.as_slice() else {
         panic!("one authorized Evidence")
     };
@@ -2498,20 +2510,86 @@ fn r899_strict_context_retry_wait() {
 
 #[test]
 fn r899_strict_context_permanent_failure() {
-    let Some(mut f) = setup_db("r899_strict_context_permanent_failure") else {
+    let test_name = "r899_strict_context_permanent_failure";
+    let Some(mut f) = setup_db(test_name) else {
         return;
     };
-    let (_, context) = strict_context_after_distill_failure(
+    let rt = tokio::runtime::Runtime::new().expect("rt");
+    let (_, claims) = strict_context_after_distill_failure(
+        &rt,
         &mut f,
         http_failure(400, None),
         ("DEAD", "PROVIDER_PERMANENT", "FAILED"),
     );
+    let context = read_strict_distill_context(&rt, &f, &claims);
     assert!(context.bodies.recent_evidence.is_empty());
     assert!(context.bodies.items.is_empty());
     assert_eq!(context.pipeline.knowledge_eligible, 1);
     assert_eq!(
+        context.pipeline.knowledge_failed, 0,
+        "R899 stream_ledger must not count the failed intake while its ticket is ISSUED"
+    );
+    assert!(
+        context.pipeline.knowledge_processed
+            + context.pipeline.knowledge_waiting_key
+            + context.pipeline.knowledge_failed
+            < context.pipeline.knowledge_eligible,
+        "the open stream_ledger cannot establish completeness"
+    );
+    let Some((projected, writes)) = run_projection(&rt, &f, test_name) else {
+        return;
+    };
+    assert_eq!(projected.failed, 1);
+    assert!(writes.is_empty());
+    assert_eq!(ticket_state(&mut f, claims.stream_seq).0, "FAILED");
+    let context = read_strict_distill_context(&rt, &f, &claims);
+    assert!(context.bodies.recent_evidence.is_empty());
+    assert!(context.bodies.items.is_empty());
+    assert_eq!(
         context.pipeline.knowledge_failed, 1,
-        "R899 Context must signal the sole authorized failed distill before projection"
+        "R899 FAILED ticket belongs in stream_ledger failed"
+    );
+}
+
+#[test]
+fn r899_strict_context_lost_projection() {
+    let Some(mut f) = setup_db("r899_strict_context_lost_projection") else {
+        return;
+    };
+    let rt = tokio::runtime::Runtime::new().expect("rt");
+    let (_, claims) = strict_context_after_distill_failure(
+        &rt,
+        &mut f,
+        http_failure(400, None),
+        ("DEAD", "PROVIDER_PERMANENT", "FAILED"),
+    );
+    assert_eq!(
+        f.admin
+            .execute(
+                "UPDATE projection.stream_log SET issued_at=now()-interval '5 minutes'
+         WHERE tenant_id=$1 AND commit_seq=$2 AND stream_seq=$3",
+                &[&f.tenant_id, &claims.commit_seq, &claims.stream_seq],
+            )
+            .expect("age the isolated projection ticket"),
+        1
+    );
+    let swept = rt.block_on(async {
+        // dep: PostgreSQL(role_maintenance) — production LOST transition.
+        let pool = MaintenanceDbPool::connect(&dsn_as_role(&f.dsn, "role_maintenance"))
+            .await
+            .expect("maintenance pool");
+        humaux_adapters::stream_repo::sweep_lost(&pool, f.tenant_id, Duration::from_secs(60), 1)
+            .await
+            .expect("sweep the sole orphaned ticket")
+    });
+    assert_eq!(swept, 1);
+    assert_eq!(ticket_state(&mut f, claims.stream_seq).0, "LOST");
+    assert_eq!(
+        read_strict_distill_context(&rt, &f, &claims)
+            .pipeline
+            .knowledge_failed,
+        1,
+        "R899 LOST ticket belongs in stream_ledger failed"
     );
 }
 

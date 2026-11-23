@@ -3772,21 +3772,13 @@ async fn context_wire_coverage(
             assert_context_rpc_failure(wire.context(workspace, Some(invalid)).await, code);
         }
     }
-    tokio::task::block_in_place(|| {
-        assert_eq!(
-            handle
-                .admin
-                .execute(
-                    "UPDATE ops.outbox SET status='DONE'
-                 WHERE tenant_id=$1 AND evidence_id=$2 AND event_type='EVIDENCE_ACCEPTED'",
-                    &[&handle.tenant_id, &evidence_uuid],
-                )
-                .expect("settle original Evidence while its projection ticket stays pending"),
-            1
-        );
-    });
+    tokio::task::block_in_place(|| set_context_intake_status(handle, evidence_uuid, "DONE"));
     for wire in wires {
         assert_settled_context(wire.context(workspace, Some(json!(token))).await, memory_id);
+    }
+    tokio::task::block_in_place(|| set_context_intake_status(handle, evidence_uuid, "FAILED"));
+    for wire in wires {
+        assert_unprojected_context_failure(wire.context(workspace, Some(json!(token))).await);
     }
     tokio::task::block_in_place(|| {
         assert_eq!(
@@ -3823,6 +3815,37 @@ async fn context_wire_coverage(
             }
         }
     }
+}
+
+fn set_context_intake_status(handle: &mut Handle, evidence_id: Uuid, status: &str) {
+    assert_eq!(
+        handle
+            .admin
+            .execute(
+                "UPDATE ops.outbox SET status=$3
+             WHERE tenant_id=$1 AND evidence_id=$2 AND event_type='EVIDENCE_ACCEPTED'",
+                &[&handle.tenant_id, &evidence_id, &status],
+            )
+            .expect("settle original Evidence while its projection ticket stays pending"),
+        1
+    );
+}
+
+fn assert_unprojected_context_failure((status, response): (u16, Value)) {
+    assert_eq!(status, 200, "{response}");
+    let result = assert_tool_response(&response, ToolName::Context);
+    assert!(result.get("recent_evidence").is_none(), "{result}");
+    let knowledge = &result["content"]["pipeline"]["knowledge"];
+    assert_eq!(knowledge["count_scope"], "stream_ledger");
+    assert_eq!(knowledge["eligible"], 1);
+    assert_eq!(
+        knowledge["failed"], 0,
+        "R899 strict MCP reports the actual ISSUED ticket"
+    );
+    assert_eq!(
+        result["content"]["completeness"]["class"],
+        "cannot_establish"
+    );
 }
 
 fn assert_settled_context((status, response): (u16, Value), memory_id: Uuid) {
