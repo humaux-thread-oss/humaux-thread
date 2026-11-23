@@ -785,7 +785,7 @@ async fn untrusted_response(
     std::fs::remove_file(path).expect("remove response socket");
     assert!(
         matches!(outcome, RetrievalEmbeddingOutcome::Unavailable { .. }),
-        "untrusted response produced {outcome:?}"
+        "untrusted response must remain ordinary Unavailable"
     );
     assert_eq!(requests.load(Ordering::SeqCst), expected_requests);
 }
@@ -966,7 +966,7 @@ async fn g8p_foreign_registration() {
     std::fs::remove_file(path).expect("remove response socket");
     assert!(
         matches!(response, RetrievalEmbeddingOutcome::Unavailable { .. }),
-        "another tenant's registered call produced {response:?}"
+        "foreign registered call must remain ordinary Unavailable"
     );
     assert_eq!(requests.load(Ordering::SeqCst), 1);
 }
