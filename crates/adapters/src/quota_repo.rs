@@ -6,7 +6,7 @@
 //!   modules=[adapters::postgres, application::read_quota, domain::error, domain::identity, domain::ids]
 //! Called-by: [adapters::audited_read_quota, adapters::context_repo, adapters::distill_repo,
 //!   adapters::postgres, gateway::bootstrap,
-//!   maintenance::bootstrap, maintenance::serve, tests, xtask::e2e_seed]
+//!   maintenance::bootstrap, tests, xtask::e2e_seed]
 //! Invariants: [the gateway only consumes existing quota windows; only role_maintenance can issue, renew or reap them;
 //!   exhaustion is QuotaExhausted and a PG error DependencyUnavailable, never an allow;
 //!   `quota_window_horizon_seconds` has one
@@ -418,6 +418,10 @@ pub async fn finish_reservation_in_txn(
 pub struct PgQuotaSweep<'a>(pub &'a MaintenanceDbPool);
 
 impl QuotaSweepPort for PgQuotaSweep<'_> {
+    fn horizon_seconds(&self, now_unix: i64) -> Option<i64> {
+        quota_window_horizon_seconds(now_unix)
+    }
+
     async fn reap_expired(&self, tenant: TenantId, limit: i32) -> Result<i64, ErrorCode> {
         reap_expired(self.0, tenant, limit).await
     }
