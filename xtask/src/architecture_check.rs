@@ -2361,6 +2361,8 @@ struct ReleaseMatrix {
     ci_runner: String,
     ci_check_args: Vec<String>,
     feature_args: Vec<String>,
+    runtime_image: String,
+    builder_images: BTreeMap<String, String>,
 }
 
 fn release_matrix(root: &Path) -> Result<ReleaseMatrix, String> {
@@ -2388,6 +2390,18 @@ fn release_matrix(root: &Path) -> Result<ReleaseMatrix, String> {
     for feature in features {
         feature_args.extend(["--features".into(), feature]);
     }
+    let builder_images = matrix
+        .get("builder_images")
+        .and_then(toml::Value::as_table)
+        .ok_or_else(|| format!("{RELEASE_MATRIX}: missing builder_images"))?
+        .iter()
+        .map(|(version, image)| {
+            image
+                .as_str()
+                .map(|image| (version.clone(), image.to_owned()))
+                .ok_or_else(|| format!("{RELEASE_MATRIX}: invalid builder image for {version}"))
+        })
+        .collect::<Result<_, _>>()?;
     Ok(ReleaseMatrix {
         host: string("host")?,
         target: string("target")?,
@@ -2395,6 +2409,8 @@ fn release_matrix(root: &Path) -> Result<ReleaseMatrix, String> {
         ci_runner: string("ci_runner")?,
         ci_check_args: hex_strings(matrix.get("ci_check_args"), "release matrix ci_check_args")?,
         feature_args,
+        runtime_image: string("runtime_image")?,
+        builder_images,
     })
 }
 
@@ -2426,8 +2442,8 @@ fn check_release_matrix(root: &Path, matrix: &ReleaseMatrix) -> Result<(), Strin
     let compile: Vec<_> = live
         .iter()
         .filter_map(|line| {
-            line.split_once("sh -c \"cargo build ")
-                .and_then(|(_, tail)| tail.split_once(" && "))
+            line.strip_prefix("\"$BUILDER\" sh -c \"cargo build ")
+                .and_then(|tail| tail.split_once(" && "))
                 .map(|(flags, _)| flags.split_whitespace().collect::<Vec<_>>())
         })
         .collect();
@@ -2445,6 +2461,7 @@ fn check_release_matrix(root: &Path, matrix: &ReleaseMatrix) -> Result<(), Strin
         ));
     }
     let dockerfile = read("deploy/images/humaux/Dockerfile")?;
+    check_release_images(&live, &dockerfile, matrix)?;
     let arch = match matrix.platform.as_str() {
         "linux/arm64" => "aarch64",
         platform => {
@@ -2483,6 +2500,94 @@ fn check_release_matrix(root: &Path, matrix: &ReleaseMatrix) -> Result<(), Strin
         return Err("release matrix drift: Cargo entrypoints must use their native target".into());
     }
     check_release_ci(root, matrix, &ci)
+}
+
+fn release_image_pin(image: &str, family: &str) -> bool {
+    image.strip_prefix(family).is_some_and(|digest| {
+        digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+    })
+}
+
+fn check_release_images(
+    live: &[&str],
+    dockerfile: &str,
+    matrix: &ReleaseMatrix,
+) -> Result<(), String> {
+    let builders: Vec<_> = live
+        .iter()
+        .filter_map(|line| {
+            let (version, image) = line.split_once(") BUILDER=")?;
+            Some((version, image.strip_suffix(" ;;")?))
+        })
+        .collect();
+    let selected: BTreeMap<_, _> = builders.iter().copied().collect();
+    if selected.is_empty()
+        || selected.len() != builders.len()
+        || selected.len() != matrix.builder_images.len()
+        || selected.iter().any(|(&version, &image)| {
+            matrix.builder_images.get(version).map(String::as_str) != Some(image)
+                || !release_image_pin(image, &format!("rust:{version}-slim-trixie@sha256:"))
+        })
+    {
+        return Err(format!(
+            "release matrix drift: build.sh builder images {selected:?}"
+        ));
+    }
+
+    let mut stages = BTreeMap::new();
+    for line in dockerfile.lines() {
+        let parts: Vec<_> = line.split_whitespace().collect();
+        if parts
+            .first()
+            .is_some_and(|word| word.eq_ignore_ascii_case("from"))
+        {
+            let &[_, image, alias, stage] = parts.as_slice() else {
+                return Err(format!("release matrix drift: Dockerfile stage {line:?}"));
+            };
+            if !alias.eq_ignore_ascii_case("as") || stages.insert(stage, image).is_some() {
+                return Err(format!("release matrix drift: Dockerfile stage {line:?}"));
+            }
+        }
+    }
+    if stages.get("runtime").copied() != Some(matrix.runtime_image.as_str())
+        || !release_image_pin(
+            &matrix.runtime_image,
+            "gcr.io/distroless/cc-debian13:nonroot@sha256:",
+        )
+    {
+        return Err(format!(
+            "release matrix drift: Dockerfile runtime image {:?}",
+            stages.get("runtime")
+        ));
+    }
+    let targets = |prefix| {
+        live.iter()
+            .find_map(|line| line.strip_prefix(prefix)?.strip_suffix('"'))
+    };
+    let required = targets("TARGETS=\"").ok_or("release matrix drift: missing build.sh TARGETS")?;
+    let loadgen = targets("[ \"$LOADGEN\" = 1 ] && TARGETS=\"$TARGETS ")
+        .ok_or("release matrix drift: missing build.sh loadgen target")?;
+    for pair in required
+        .split_whitespace()
+        .chain(loadgen.split_whitespace())
+    {
+        let (target, _) = pair
+            .split_once(':')
+            .ok_or("release matrix drift: invalid build.sh target")?;
+        let mut stage = target;
+        for _ in 0..stages.len() {
+            if stage == "runtime" {
+                break;
+            }
+            stage = stages.get(stage).copied().unwrap_or_default();
+        }
+        if stage != "runtime" {
+            return Err(format!(
+                "release matrix drift: release target {target} does not inherit runtime"
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn check_release_ci(root: &Path, matrix: &ReleaseMatrix, ci: &str) -> Result<(), String> {
@@ -2648,6 +2753,8 @@ struct CallInventory {
     sites: Vec<CallSite>,
     source_files: BTreeSet<String>,
     direction_modules: BTreeMap<CallPath, (String, String)>,
+    #[cfg(test)]
+    direction_public_modules: BTreeMap<CallPath, Vec<CallPath>>,
     direction_names: BTreeSet<CallPath>,
     direction_macro_modules: BTreeSet<CallPath>,
     direction_refs: Vec<CallSite>,
@@ -2675,6 +2782,15 @@ struct CallSite {
     first_arg: Option<String>,
     transaction: Option<String>,
     trait_impl: Option<CallPath>,
+    #[cfg(test)]
+    public_reexport: Option<PublicReexport>,
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PublicReexport {
+    Named,
+    Glob,
 }
 
 struct DirectionFunction {
@@ -2997,6 +3113,13 @@ impl CallInventory {
         use syn::ext::IdentExt;
         let name = module.ident.unraw().to_string();
         let child_scope: CallPath = scope.iter().cloned().chain([name.clone()]).collect();
+        #[cfg(test)]
+        if options.scan_directions && matches!(module.vis, syn::Visibility::Public(_)) {
+            self.direction_public_modules
+                .entry(scope.to_vec())
+                .or_default()
+                .push(child_scope.clone());
+        }
         let explicit = options.cfg.module_path(&module.attrs);
         if let Some((_, sub)) = &module.content {
             let child = dir.join(explicit.as_deref().unwrap_or(&name));
@@ -3230,6 +3353,8 @@ impl CallVisitor<'_, '_> {
             first_arg: self.first_arg.clone(),
             transaction: self.transaction.clone(),
             trait_impl: self.trait_impl.clone(),
+            #[cfg(test)]
+            public_reexport: None,
         }
     }
 
@@ -3435,12 +3560,27 @@ impl<'ast> syn::visit::Visit<'ast> for CallVisitor<'_, '_> {
                 "reexport"
             },
         );
-        for (_, path) in imports {
-            self.direction_path(
-                &path,
-                node.leading_colon.is_some(),
-                node.use_token.span.start().line,
-            );
+        for (_name, path) in imports {
+            if !path.is_empty() {
+                let site = self.site(
+                    &path,
+                    node.leading_colon.is_some(),
+                    node.use_token.span.start().line,
+                    false,
+                );
+                #[cfg(test)]
+                let site = CallSite {
+                    public_reexport: matches!(node.vis, syn::Visibility::Public(_)).then_some(
+                        if _name == "*" {
+                            PublicReexport::Glob
+                        } else {
+                            PublicReexport::Named
+                        },
+                    ),
+                    ..site
+                };
+                self.direction_refs.push(site);
+            }
         }
         self.kind = kind;
     }
@@ -3450,11 +3590,19 @@ impl<'ast> syn::visit::Visit<'ast> for CallVisitor<'_, '_> {
         if !matches!(node.vis, syn::Visibility::Inherited) {
             self.kind = "reexport";
         }
+        #[cfg(test)]
+        let start = self.direction_refs.len();
         self.direction_path(
             &[node.ident.to_string()],
             false,
             node.ident.span().start().line,
         );
+        #[cfg(test)]
+        if matches!(node.vis, syn::Visibility::Public(_))
+            && let Some(site) = self.direction_refs.get_mut(start)
+        {
+            site.public_reexport = Some(PublicReexport::Named);
+        }
         self.kind = previous;
     }
 
@@ -4530,49 +4678,141 @@ fn package_direction_problems(graph: &CallInventory, roles: &toml::Value) -> Vec
             ));
         }
     }
+    let mut exports: BTreeMap<&[String], Vec<&CallSite>> = BTreeMap::new();
+    for site in &graph.direction_refs {
+        if site.public_reexport.is_some() {
+            exports.entry(&site.scope).or_default().push(site);
+        }
+    }
     for site in &graph.direction_refs {
         let traces = graph.direction_targets(site, false);
         let Some(trace) = traces.first().filter(|_| traces.len() == 1) else {
-            continue;
-        };
-        let hops: Vec<_> = trace
-            .iter()
-            .filter_map(|path| {
-                graph
-                    .direction_owner(path)
-                    .map(|len| (&graph.direction_modules[&path[..len]].0, path))
-            })
-            .collect();
-        let Some((definition, _)) = hops.last() else {
-            continue;
-        };
-        let same_package = |a: &str, b: &str| a.split('/').take(2).eq(b.split('/').take(2));
-        if same_package(&site.source, definition)
-            || !(site.kind == "reexport"
-                || hops.iter().any(|(file, _)| {
-                    !same_package(file, &site.source) && !same_package(file, definition)
-                }))
-        {
-            continue;
-        }
-        let from = direction_file_role(roles, &site.source).unwrap_or("unknown");
-        for (file, path) in hops {
-            let to = direction_file_role(roles, file).unwrap_or("unknown");
-            if !same_package(file, &site.source)
-                && let Some(rule) = direction_relation(from, to, path, false)
+            if site.public_reexport == Some(PublicReexport::Glob)
+                && graph.direction_workspace_candidate(site)
             {
                 problems.push(format!(
-                    "{}:{}: {rule}: {from} -> {to} through {} ({file}); use the application port",
+                    "{}:{}: unresolved public workspace glob {}",
                     site.source,
                     site.line,
-                    path.join("::")
+                    site.path.join("::")
                 ));
             }
+            continue;
+        };
+        let exposed = if site.public_reexport.is_some() {
+            package_reexport_traces(graph, &exports, site, trace, &mut problems)
+        } else {
+            Vec::new()
+        };
+        for trace in std::iter::once(trace).chain(&exposed) {
+            package_trace_problems(graph, roles, site, trace, &mut problems);
         }
     }
     problems.sort();
     problems.dedup();
     problems
+}
+
+#[cfg(test)]
+fn package_reexport_traces(
+    graph: &CallInventory,
+    exports: &BTreeMap<&[String], Vec<&CallSite>>,
+    origin: &CallSite,
+    trace: &[CallPath],
+    problems: &mut Vec<String>,
+) -> Vec<Vec<CallPath>> {
+    let mut paths = Vec::new();
+    let mut pending = Vec::new();
+    if let Some(module) = trace
+        .last()
+        .filter(|path| graph.direction_modules.contains_key(*path))
+    {
+        pending.push(module.clone());
+    }
+    let mut visited = BTreeSet::new();
+    while let Some(module) = pending.pop() {
+        if !visited.insert(module.clone()) {
+            continue;
+        }
+        if let Some(children) = graph.direction_public_modules.get(&module) {
+            for child in children
+                .iter()
+                .filter(|path| graph.direction_modules.contains_key(*path))
+            {
+                pending.push(child.clone());
+                paths.push(vec![child.clone()]);
+            }
+        }
+        for export in exports.get(module.as_slice()).into_iter().flatten() {
+            let traces = graph.direction_targets(export, false);
+            if let Some(trace) = traces.first().filter(|_| traces.len() == 1) {
+                if let Some(target) = trace
+                    .last()
+                    .filter(|path| graph.direction_modules.contains_key(*path))
+                {
+                    pending.push(target.clone());
+                }
+                paths.push(trace.clone());
+            } else if (origin.public_reexport == Some(PublicReexport::Glob)
+                || export.public_reexport == Some(PublicReexport::Glob))
+                && graph.direction_workspace_candidate(export)
+            {
+                problems.push(format!(
+                    "{}:{}: public export exposes unresolved workspace path {}:{} {}",
+                    origin.source,
+                    origin.line,
+                    export.source,
+                    export.line,
+                    export.path.join("::")
+                ));
+            }
+        }
+    }
+    paths
+}
+
+#[cfg(test)]
+fn package_trace_problems(
+    graph: &CallInventory,
+    roles: &toml::Value,
+    site: &CallSite,
+    trace: &[CallPath],
+    problems: &mut Vec<String>,
+) {
+    let hops: Vec<_> = trace
+        .iter()
+        .filter_map(|path| {
+            graph
+                .direction_owner(path)
+                .map(|len| (&graph.direction_modules[&path[..len]].0, path))
+        })
+        .collect();
+    let Some((definition, _)) = hops.last() else {
+        return;
+    };
+    let same_package = |a: &str, b: &str| a.split('/').take(2).eq(b.split('/').take(2));
+    if same_package(&site.source, definition)
+        || !(site.kind == "reexport"
+            || hops.iter().any(|(file, _)| {
+                !same_package(file, &site.source) && !same_package(file, definition)
+            }))
+    {
+        return;
+    }
+    let from = direction_file_role(roles, &site.source).unwrap_or("unknown");
+    for (file, path) in hops {
+        let to = direction_file_role(roles, file).unwrap_or("unknown");
+        if !same_package(file, &site.source)
+            && let Some(rule) = direction_relation(from, to, path, false)
+        {
+            problems.push(format!(
+                "{}:{}: {rule}: {from} -> {to} through {} ({file}); use the application port",
+                site.source,
+                site.line,
+                path.join("::")
+            ));
+        }
+    }
 }
 
 fn direction_reference_report(graph: &CallInventory, roles: &toml::Value) -> [usize; 4] {

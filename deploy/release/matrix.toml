@@ -6,3 +6,8 @@ ci_runner = "ubuntu-24.04-arm"
 ci_check_args = ["--workspace", "--all-targets"]
 default_features = true
 features = []
+runtime_image = "gcr.io/distroless/cc-debian13:nonroot@sha256:e792ab3d241a468a4fd7519ddbbebe66b49b5f365771716ea688ad40b6c6f1c2"
+
+[builder_images]
+"1.99.0" = "rust:1.99.0-slim-trixie@sha256:24e632c09342c20abf8312cf4f61430a911c01ed3a5e4c02b87292b1c39c5273"
+"1.100.0" = "rust:1.100.0-slim-trixie@sha256:6f14b2b4b278ec0d50aa1d69541c304ce0f95e0f6268487aa9924af1c2e9aebe"
