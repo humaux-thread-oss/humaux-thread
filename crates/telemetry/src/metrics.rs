@@ -1504,8 +1504,6 @@ mod tests {
         write_family(out, &families::JOBS_DEAD, &[(&[], 0.0)]);
     }
 
-    /// `process_routes`: `/metrics` is the render fn, `/status` is JSON carrying the identity, an escaped
-    /// `git_sha` and all 12 degrade codes (drop the control-character arm ⇒ a raw newline ⇒ red).
     #[test]
     fn process_routes_serve_render_and_identity_status() {
         let routes = process_routes("p", "serve-rpc", "1.2.3", Some("a\"b\n"), render_one);
@@ -1521,11 +1519,24 @@ mod tests {
             "{status}"
         );
         assert!(!status.contains('\n'), "{status}");
-        assert_eq!(status.matches("\"last_fired_at\":").count(), 12, "{status}");
+        assert_eq!(
+            status.matches("\"last_fired_at\":").count(),
+            DegradeCode::ALL.len(),
+            "{status}"
+        );
         for code in DegradeCode::ALL {
+            let prefix = format!("\"{}\":{{\"count\":", code.as_str());
+            let (_, entry) = status
+                .split_once(&prefix)
+                .unwrap_or_else(|| panic!("missing {prefix} in {status}"));
             assert!(
-                status.contains(&format!("\"{}\":{{\"count\":", code.as_str())),
-                "{status}"
+                entry
+                    .split('}')
+                    .next()
+                    .unwrap()
+                    .contains(",\"last_fired_at\":"),
+                "missing last_fired_at for {} in {status}",
+                code.as_str()
             );
         }
         assert!(status.ends_with("}}}"), "{status}");

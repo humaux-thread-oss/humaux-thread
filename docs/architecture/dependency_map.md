@@ -18760,7 +18760,7 @@ modules naming it:
 - `tests`
 
 ### humaux-maintenance → `humaux-telemetry` (normal)
-why: the §41.2 health families (publish/render), the loopback ops listener and the degrade accessors of /status (ADR-0061 D-B, D-D)
+why: the §41.2 health families and loopback ops listener (ADR-0061 D-B, D-D), and the /status enum witness (ADR-0140 G8c)
 
 modules naming it:
 - `maintenance::health_serve`
@@ -18768,6 +18768,7 @@ modules naming it:
 - `maintenance::resident`
 - `maintenance::serve`
 - `maintenance::tests::exit_codes`
+- `maintenance::tests::health_serve`
 - `tests`
 
 ### humaux-maintenance → `tokio` (normal)

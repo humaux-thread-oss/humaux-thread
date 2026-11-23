@@ -7,7 +7,7 @@
 #   - a live variant whose fault test names `abstain`;
 #   - a row for a variant that now has a production emit site (the row must be deleted: the ledger only shrinks);
 #   - a variant with no production emit site and no row (a new row is a reviewed diff line naming its owner).
-# Rows are never added to hide a live variant. Deleting a variant is not an option here: §53.2 / §52.2 freeze the 12.
+# Rows are never added to hide a live variant. Deleting a variant is not an option here (Baseline §53.2 / §52.2).
 #
 # Row keys: variant (DegradeCode variant, PascalCase), owner (module card, M<nn> or M<nn>-<card>), reason (required).
 
