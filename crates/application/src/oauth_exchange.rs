@@ -336,6 +336,43 @@ pub trait ExchangeStore: Sync {
     async fn begin_exchange(&self) -> Result<Box<dyn ExchangeTransaction>, ErrorCode>;
 }
 
+pub struct OAuthExchange {
+    store: Arc<dyn ExchangeStore + Send>,
+}
+
+impl OAuthExchange {
+    pub fn new(store: Arc<dyn ExchangeStore + Send>) -> Self {
+        Self { store }
+    }
+
+    pub async fn lookup_client(&self, client_id: &str) -> Result<Option<ClientRecord>, ErrorCode> {
+        let mut txn = self.store.begin_exchange().await?;
+        txn.lookup_client(client_id).await
+    }
+
+    pub async fn revoke_refresh(&self, client: &str, token: &str) -> Result<(), ErrorCode> {
+        revoke_refresh(self.store.as_ref(), client, token).await
+    }
+
+    pub async fn exchange_code(
+        &self,
+        policy: &OAuthPolicy<'_>,
+        request: CodeExchangeRequest<'_>,
+        presented: Option<&str>,
+    ) -> Result<Result<TokenExchange, OAuthReason>, ErrorCode> {
+        exchange_code(self.store.as_ref(), policy, request, presented).await
+    }
+
+    pub async fn refresh_token(
+        &self,
+        policy: &OAuthPolicy<'_>,
+        request: RefreshRequest<'_>,
+        presented: Option<&str>,
+    ) -> Result<Result<TokenExchange, OAuthReason>, ErrorCode> {
+        refresh_token(self.store.as_ref(), policy, request, presented).await
+    }
+}
+
 /// An operator-validated public client to provision before serving OAuth.
 pub struct StaticClientRegistration<'a> {
     /// Exact configured client identifier.
@@ -528,7 +565,7 @@ pub async fn persist_consent_code(
 
 /// Revoke a refresh token and its grant, with no observable difference for an unknown token.
 pub async fn revoke_refresh(
-    store: &impl ExchangeStore,
+    store: &(impl ExchangeStore + ?Sized),
     client: &str,
     token: &str,
 ) -> Result<(), ErrorCode> {
@@ -552,7 +589,7 @@ async fn spent(
 
 /// Exchange one authorization code, preserving consumption and refusal ordering.
 pub async fn exchange_code(
-    store: &impl ExchangeStore,
+    store: &(impl ExchangeStore + ?Sized),
     policy: &OAuthPolicy<'_>,
     request: CodeExchangeRequest<'_>,
     presented: Option<&str>,
@@ -656,7 +693,7 @@ fn rotation_fact(outcome: RotateOutcome) -> RotationFact {
 
 /// Rotate a refresh token; non-revoking refusals leave the presented token usable.
 pub async fn refresh_token(
-    store: &impl ExchangeStore,
+    store: &(impl ExchangeStore + ?Sized),
     policy: &OAuthPolicy<'_>,
     request: RefreshRequest<'_>,
     presented: Option<&str>,
