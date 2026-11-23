@@ -3,10 +3,10 @@
 //!   control.usage_reservations] x=[control.issue_quota_window,
 //!   control.reap_quota_reservations, control.renew_quota_period], PostgreSQL(role_gateway),
 //!   PostgreSQL(role_maintenance)]; env=[];
-//!   modules=[adapters::postgres, domain::error, domain::identity, domain::ids]
+//!   modules=[adapters::postgres, application::read_quota, domain::error, domain::identity, domain::ids]
 //! Called-by: [adapters::audited_read_quota, adapters::context_repo, adapters::distill_repo,
 //!   adapters::postgres, gateway::bootstrap,
-//!   maintenance::main, maintenance::serve, tests, xtask::e2e_seed]
+//!   maintenance::serve, tests, xtask::e2e_seed]
 //! Invariants: [the gateway only consumes existing quota windows; only role_maintenance can issue, renew or reap them;
 //!   exhaustion is QuotaExhausted and a PG error DependencyUnavailable, never an allow;
 //!   `quota_window_horizon_seconds` has one
@@ -153,8 +153,7 @@ fn window(row: &PgRow) -> Result<QuotaWindow, ErrorCode> {
     })
 }
 
-/// The fixed definer reads the projected snapshot. No caller-supplied limit, clock, or
-/// period is accepted, and the checked maintenance pool never becomes a gateway pool.
+/// Baseline §72.2.1 limits issuance to the current projected entitlement period.
 pub async fn issue_window(
     pool: &MaintenanceDbPool,
     tenant: TenantId,
@@ -174,6 +173,12 @@ pub async fn issue_window(
     let result = window(&row)?;
     txn.commit().await.map_err(db_error)?;
     Ok(result)
+}
+
+impl humaux_application::read_quota::OnboardingQuotaIssuer for MaintenanceDbPool {
+    async fn issue_onboarding_quota(&self, tenant: TenantId) -> Result<(), ErrorCode> {
+        issue_window(self, tenant).await.map(|_| ())
+    }
 }
 
 /// Claims one BMO atomically. Retries are bound to principal, operation, and the exact

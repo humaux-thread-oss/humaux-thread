@@ -1643,6 +1643,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `application::mechanism_observation`
 
+#### `application::read_quota`
+
 #### `contracts::mechanism_registry`
 - reads `public.consensus_ready`
 - service `PostgreSQL(any)`
@@ -1741,6 +1743,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `application::knowledge_backup::drill_projection`
 
 #### `application::private_inference`
+
+#### `application::read_quota`
 
 #### `consolidation-worker::bootstrap`
 - env `CARGO_PKG_VERSION`
@@ -4638,6 +4642,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `application::projection_maintenance`
 
+#### `application::read_quota`
+
 #### `application::reasoning_route_admin`
 
 #### `application::recall_read`
@@ -4930,6 +4936,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `application::knowledge_backup::drill_projection`
 
 #### `application::public_dispatch`
+
+#### `application::read_quota`
 
 #### `domain::authority`
 
@@ -5519,6 +5527,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `application::projection_maintenance`
 
 #### `application::query_embedding_execution`
+
+#### `application::read_quota`
 
 #### `application::reasoning_route_admin`
 
@@ -6600,6 +6610,7 @@ written by:
 executed by:
 - (no process): `adapters::tests::facet_contract`
 - (no process): `adapters::tests::quota_and_rate`
+- (no process): `maintenance::tests::onboarding`
 - process(cargo-xtask): `adapters::quota_repo`
 - process(cargo-xtask): `xtask::e2e_onboard`
 - process(humaux-admin): `adapters::quota_repo`
