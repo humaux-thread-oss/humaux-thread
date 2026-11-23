@@ -1192,11 +1192,14 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - env `CARGO_MANIFEST_DIR`
 - env `CARGO_TARGET_DIR`
 - env `GITHUB_ACTIONS`
+- env `HUMAUX_IMAGE_CONTEXT_DIR`
 - env `HUMAUX_NO_PYTHON_COMPOSE_JSON`
 - env `HUMAUX_REQUIRE_DOCKER`
 - service `PostgreSQL(any)`
 - service `subprocess(cargo)`
+- service `subprocess(git)`
 - service `subprocess(rustc)`
+- service `subprocess(sh)`
 
 #### `xtask::benchset_declaration`
 - env `CARGO_MANIFEST_DIR`
@@ -14605,6 +14608,7 @@ executed by:
 ### `subprocess(git)`
 - `admin::build`
 - `gateway::build`
+- `xtask::architecture_check`
 - `xtask::contract_impact`
 - `xtask::dep_map`
 - `xtask::vocab_check`
@@ -14698,6 +14702,7 @@ executed by:
 ### `subprocess(sh)`
 - `maintenance::tests::backup`
 - `maintenance::tests::spike`
+- `xtask::architecture_check`
 - `xtask::load`
 - `xtask::soak`
 
