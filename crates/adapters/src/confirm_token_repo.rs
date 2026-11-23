@@ -1,6 +1,6 @@
 //! `adapters::confirm_token_repo` — `control.confirm_tokens` (migration 0148, ADR-0018).
 //! Depends-on: crates=[async-trait, humaux-application, humaux-domain, sqlx, uuid]; services=[PostgreSQL(any) w=[control.confirm_tokens] x=[control.sweep_confirm_tokens, control.assert_write_scope]]; env=[]; modules=[adapters::postgres, adapters::request_guard_repo, application::confirm, domain::audit, domain::audit::write_view, domain::confirm, domain::error, domain::identity, domain::ids]
-//! Called-by: [adapters::affect_repo, adapters::candidate_repo, adapters::context_repo, adapters::continuity_authorization, adapters::dedup_repo, adapters::distill_repo, adapters::forget_repo, adapters::memory_governance_repo, adapters::operation_receipt, adapters::subject_repo, maintenance::serve, tests]
+//! Called-by: [adapters::affect_repo, adapters::candidate_repo, adapters::context_repo, adapters::continuity_authorization, adapters::dedup_repo, adapters::distill_repo, adapters::forget_repo, adapters::memory_governance_repo, adapters::operation_receipt, adapters::subject_repo, maintenance::bootstrap, tests]
 //! Invariants: [tokens store only sha256(nonce) and are consumed by one UPDATE inside the caller's transaction;
 //!   replayed, expired or mis-bound tokens — including one minted for another workspace — are one indistinguishable
 //!   Conflict, never a silent success; every write transaction rechecks its principal and its one workspace
@@ -24,7 +24,7 @@
 
 use std::time::Duration;
 
-use humaux_application::confirm::{ConfirmationMint, ConfirmationMintPort};
+use humaux_application::confirm::{ConfirmationMint, ConfirmationMintPort, ConfirmationSweepPort};
 use humaux_domain::{
     audit::{
         McpAuditAction,
@@ -288,6 +288,19 @@ pub async fn sweep_expired(
             .map_err(db_error)?;
     txn.commit().await.map_err(db_error)?;
     Ok(deleted)
+}
+
+pub struct PgConfirmationSweep<'a>(pub &'a MaintenanceDbPool);
+
+impl ConfirmationSweepPort for PgConfirmationSweep<'_> {
+    async fn sweep_expired(
+        &self,
+        tenant_id: Uuid,
+        retention: Duration,
+        limit: i32,
+    ) -> Result<i64, ErrorCode> {
+        sweep_expired(self.0, tenant_id, retention, limit).await
+    }
 }
 
 /// D-A/D-B second call: verify + consume in the caller's transaction. Exactly one row may

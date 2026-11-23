@@ -7,11 +7,11 @@
 //!   families (ADR-0064 D-K / 10.11 D; card 37 T-K1..T-K4, T-K3' through the archiver parameter seam), and the
 //!   QUOTA_RENEWAL task's lead refusal and `quota_window_horizon_seconds` sample (ADR-0072 D-C, D-D).
 //! Depends-on: crates=[humaux-adapters, serde_json, time, tokio]; services=[PostgreSQL(any), PostgreSQL(owner)
-//!   r=[control.partition_registry, control.quota_windows, control.retention_policies, ops.maintenance_receipts,
+//!   r=[control.confirm_tokens, control.partition_registry, control.quota_windows, control.retention_policies, control.retrieval_provider_admission_limits, ops.maintenance_receipts, ops.retrieval_provider_budget_reservations,
 //!   ops.stage_runs, ops.wal_archive_failures, private.ingest_tickets]
-//!   w=[control.confirm_tokens, control.entitlement_snapshots, control.quota_windows, control.tenants, control.usage_reservations, control.users,
+//!   w=[control.confirm_tokens, control.entitlement_snapshots, control.quota_windows, control.retrieval_provider_admission_limits, control.tenants, control.usage_reservations, control.users,
 //!   control.workspaces,
-//!   ops.backup_receipts, ops.backup_sets, ops.jobs, ops.restore_drills, ops.selection_snapshots,
+//!   ops.backup_receipts, ops.backup_sets, ops.jobs, ops.model_call_ledger, ops.restore_drills, ops.retrieval_provider_budget_allocations, ops.retrieval_provider_budget_reservations, ops.selection_snapshots,
 //!   private.ingest_tickets, projection.stream_log]
 //!   x=[control.maintenance_tenant_page, control.reap_quota_reservations], PostgreSQL(role_maintenance),
 //!   HTTP(loopback), subprocess(humaux-maintenance)];
@@ -797,6 +797,164 @@ fn sweep_once_attributes_ticket_counts_and_respects_the_tenant_page() {
         [Some(1), Some(2)],
         "each named task must report its own changed rows"
     );
+}
+
+fn seed_confirmation_and_budget_sweeps(db: &mut Db, tenants: [&str; 2]) {
+    db.sql(
+        "INSERT INTO control.retrieval_provider_admission_limits (provider_id, region, tpm_limit, rpm_limit)
+         VALUES ('sweep', NULL, 100, 100), ('sweep', 'region', 100, 100)",
+    );
+    for (tenant, tokens, budgets) in [(tenants[0], 2_i32, 1_i32), (tenants[1], 51_i32, 2_i32)] {
+        let client = db.client();
+        client
+            .execute(
+                "WITH t AS (
+                    INSERT INTO control.tenants (tenant_id, name)
+                    VALUES ($1::text::uuid, $1) RETURNING tenant_id
+                 ), w AS (
+                    INSERT INTO control.workspaces (tenant_id, name)
+                    SELECT tenant_id, 'sweep' FROM t RETURNING tenant_id, workspace_id
+                 ), u AS (
+                    INSERT INTO control.users (user_id) VALUES (gen_random_uuid()) RETURNING user_id
+                 )
+                 INSERT INTO control.confirm_tokens
+                   (tenant_id, user_id, operation, target_id, nonce_sha256, issued_at, expires_at, workspace_id)
+                 SELECT tenant_id, user_id, 'memory.pin', gen_random_uuid(),
+                        sha256(convert_to(gen_random_uuid()::text, 'UTF8')),
+                        now() - interval '1 day', now() - interval '1 minute', workspace_id
+                 FROM w CROSS JOIN u CROSS JOIN generate_series(1, $2)",
+                &[&tenant, &tokens],
+            )
+            .expect("seed expired confirmation tokens");
+        client
+            .execute(
+                "WITH calls AS (
+                    INSERT INTO ops.model_call_ledger (tenant_id, provider, model, purpose)
+                    SELECT $1::text::uuid, 'sweep', 'model', CASE g WHEN 1 THEN 'embedding' ELSE 'rerank' END
+                    FROM generate_series(1, $2) g RETURNING tenant_id, model_call_id, purpose
+                 )
+                 INSERT INTO ops.retrieval_provider_budget_reservations
+                   (tenant_id, model_call_id, provider_id, model_id, region, purpose,
+                    requested_tokens, ttl_micros, reserved_at, expires_at, status)
+                 SELECT tenant_id, model_call_id, 'sweep', 'model', 'region', purpose,
+                        1, 60000000, now() - interval '2 minutes', now() - interval '1 minute', 'RESERVED'
+                 FROM calls",
+                &[&tenant, &budgets],
+            )
+            .expect("seed expired provider budgets");
+        client
+            .execute(
+                "INSERT INTO control.retrieval_provider_admission_limits
+                   (tenant_id, provider_id, purpose, tpm_limit, rpm_limit)
+                 SELECT $1::text::uuid, 'sweep', purpose, 100, 100
+                 FROM (VALUES (NULL), ('RETRIEVAL_EMBEDDING'), ('RETRIEVAL_RERANK')) p(purpose)",
+                &[&tenant],
+            )
+            .expect("seed tenant and purpose budget limits");
+        client
+            .execute(
+                "INSERT INTO ops.retrieval_provider_budget_allocations
+                   (tenant_id, reservation_id, limit_id, tier, limit_provider_id, limit_tenant_id,
+                    limit_region, limit_purpose, limit_tpm_limit, limit_rpm_limit, tokens, requests, reserved_at)
+                 SELECT r.tenant_id, r.reservation_id, l.limit_id,
+                        CASE WHEN l.region IS NOT NULL THEN 'REGION'
+                             WHEN l.tenant_id IS NULL THEN 'GLOBAL'
+                             WHEN l.purpose IS NULL THEN 'TENANT' ELSE 'PURPOSE' END,
+                        l.provider_id, l.tenant_id, l.region, l.purpose, l.tpm_limit, l.rpm_limit,
+                        r.requested_tokens, 1, r.reserved_at
+                 FROM ops.retrieval_provider_budget_reservations r
+                 JOIN control.retrieval_provider_admission_limits l ON l.provider_id = r.provider_id
+                 WHERE r.tenant_id = $1::text::uuid
+                   AND (l.tenant_id IS NULL OR l.tenant_id = r.tenant_id)
+                   AND (l.purpose IS NULL OR l.purpose = 'RETRIEVAL_' || upper(r.purpose))",
+                &[&tenant],
+            )
+            .expect("seed the four budget allocations per reservation");
+    }
+}
+
+#[test]
+fn sweep_once_routes_confirmation_and_budget_to_separate_tenant_doors() {
+    let Some(mut db) = db("sweep_once_routes_confirmation_and_budget_to_separate_tenant_doors")
+    else {
+        return;
+    };
+    let tenants = [
+        "10000000-0000-0000-0000-000000000011",
+        "20000000-0000-0000-0000-000000000022",
+    ];
+    seed_confirmation_and_budget_sweeps(&mut db, tenants);
+
+    let mut args = vec!["sweep", "once"];
+    args.extend(ADMIN);
+    for (end, remaining_tokens, expired_budgets, token_count, budget_count) in [
+        (tenants[0], [0, 51], [1, 0], 2, 1),
+        (tenants[1], [0, 1], [1, 2], 50, 2),
+    ] {
+        let page: i64 = db
+            .client()
+            .query_one(
+                "SELECT count(*) FROM control.tenants WHERE tenant_id <= $1::text::uuid",
+                &[&end],
+            )
+            .expect("size the page through its last tenant")
+            .get(0);
+        let mut env = once_keys(&db.maintenance_dsn);
+        env.iter_mut()
+            .find(|(key, _)| key == "HUMAUX_MAINTENANCE_SERVE_TENANTS_PER_RUN")
+            .expect("tenant page configuration")
+            .1 = page.to_string();
+        let env: Vec<_> = env
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.clone()))
+            .collect();
+        let out = run(&args, &env);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{stdout} {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let committed = tenants.map(|tenant| {
+            let row = db
+                .client()
+                .query_one(
+                    "SELECT (SELECT count(*) FROM control.confirm_tokens WHERE tenant_id = $1::text::uuid),
+                            (SELECT count(*) FROM ops.retrieval_provider_budget_reservations
+                             WHERE tenant_id = $1::text::uuid AND status = 'EXPIRED')",
+                    &[&tenant],
+                )
+                .expect("read committed sweep state by tenant");
+            (row.get::<_, i64>(0), row.get::<_, i64>(1))
+        });
+        assert_eq!(
+            committed.map(|(tokens, _)| tokens),
+            remaining_tokens,
+            "confirmation tenant scope and batch limit through {end}"
+        );
+        assert_eq!(
+            committed.map(|(_, budgets)| budgets),
+            expired_budgets,
+            "provider budget tenant scope through {end}"
+        );
+        let receipt: Value = serde_json::from_str(stdout.trim()).expect("sweep receipt");
+        let affected = |name: &str| {
+            receipt["tasks"]
+                .as_array()
+                .expect("tasks")
+                .iter()
+                .find(|task| task["task"] == name)
+                .expect("task receipt")["affected"]
+                .as_u64()
+        };
+        assert_eq!(affected("confirm_tokens"), Some(token_count), "{receipt}");
+        assert_eq!(
+            affected("provider_budgets"),
+            Some(budget_count),
+            "{receipt}"
+        );
+    }
 }
 
 /// T-Q1 (ADR-0062 D-Q): `sweep once` without the §77 fields exits 2 naming the first; with them it runs every task
