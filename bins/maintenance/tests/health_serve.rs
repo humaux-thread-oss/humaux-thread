@@ -14,6 +14,7 @@
 use std::io::Read;
 use std::net::{SocketAddr, TcpStream};
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 #[path = "support/throwaway.rs"]
@@ -26,6 +27,8 @@ const SAMPLE_SECONDS: &str = "HUMAUX_MAINTENANCE_HEALTH_SAMPLE_SECONDS";
 /// The test's sample interval; every "within 2 intervals" bound below is derived from it.
 const INTERVAL: Duration = Duration::from_secs(1);
 const REFUSAL_TIMEOUT: Duration = Duration::from_secs(5);
+// #856: the owner DSN check includes TCP/PG handshake and the role query.
+const OWNER_DSN_REFUSAL_TIMEOUT: Duration = Duration::from_secs(30);
 const FAMILIES: [&str; 11] = [
     "jobs_pending",
     "jobs_processing",
@@ -232,7 +235,7 @@ fn health_serve_rejects_the_owner_dsn_at_connect() {
             (SAMPLE_SECONDS, INTERVAL.as_secs().to_string()),
             (MAINTENANCE_DSN, throwaway::with_db(&db.owner_dsn, &db.name)),
         ],
-        REFUSAL_TIMEOUT,
+        OWNER_DSN_REFUSAL_TIMEOUT,
     );
     assert!(!status.success(), "{stderr}");
     assert!(
@@ -241,6 +244,39 @@ fn health_serve_rejects_the_owner_dsn_at_connect() {
         )),
         "{stderr}"
     );
+}
+
+#[test]
+fn refusal_deadline_covers_a_retained_stderr_writer() {
+    let (stderr, writer) = std::io::pipe().expect("stderr pipe");
+    let args = ["health", "serve"];
+    // dep: subprocess(humaux-maintenance) — #856 checks the stderr of a real refusal
+    let child = Serve(
+        Command::new(BIN)
+            .args(args)
+            .env_clear()
+            .stderr(writer.try_clone().expect("duplicate stderr writer"))
+            .spawn()
+            .expect("spawn health refusal"),
+    );
+    let (release, held) = mpsc::channel::<()>();
+    let (released, closed) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = held.recv_timeout(2 * REFUSAL_TIMEOUT);
+        drop(writer);
+        let _ = released.send(());
+    });
+    let result = std::panic::catch_unwind(|| {
+        throwaway::wait_for_exit(child, stderr, &args, REFUSAL_TIMEOUT)
+    });
+    drop(release);
+    closed
+        .recv_timeout(REFUSAL_TIMEOUT)
+        .expect("release retained stderr writer");
+    let panic = result.expect_err("a retained stderr writer must hit the exit deadline");
+    let diagnostic = panic.downcast_ref::<String>().expect("timeout diagnostic");
+    assert!(diagnostic.contains("stderr 写端仍被持有"), "{diagnostic}");
+    assert!(diagnostic.contains(METRICS_ADDR), "{diagnostic}");
 }
 
 /// T-M4: SIGTERM ⇒ exit 0 with its receipt, and the ops port is closed.

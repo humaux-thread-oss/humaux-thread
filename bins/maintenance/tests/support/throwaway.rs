@@ -26,11 +26,12 @@
 //!   skip_or_fail]
 //! Spec: Baseline §78.1; §79.2; ADR-0061 D-D; ADR-0062 D-A; ADR-0063 D-E; ADR-0063 D-J; ADR-0064 D-K; ADR-0123 D3
 
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use humaux_testkit::reaped::SpawnReaped;
@@ -271,32 +272,71 @@ pub fn run_expecting_exit(
     env: &[(&str, String)],
     within: Duration,
 ) -> (ExitStatus, String) {
-    let mut child = maintenance_command(args, env)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn_reaped("spawn humaux-maintenance");
+    let mut child = Serve(
+        maintenance_command(args, env)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn humaux-maintenance"),
+    );
+    let stderr = child.0.stderr.take().expect("stderr pipe");
+    wait_for_exit(child, stderr, args, within)
+}
+
+pub(super) fn wait_for_exit(
+    mut child: Serve,
+    mut stderr: impl Read + Send + 'static,
+    args: &[&str],
+    within: Duration,
+) -> (ExitStatus, String) {
     let deadline = Instant::now() + within;
-    let mut stderr = child.stderr.take().expect("stderr pipe");
-    let drain = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        stderr.read_to_end(&mut bytes).expect("read stderr");
-        bytes
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let output = Arc::clone(&captured);
+    let (finished, drained) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut chunk = [0; 8192];
+        let result = loop {
+            match stderr.read(&mut chunk) {
+                Ok(0) => break Ok(()),
+                Ok(n) => output
+                    .lock()
+                    .expect("capture stderr")
+                    .extend_from_slice(&chunk[..n]),
+                Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+                Err(err) => break Err(err),
+            }
+        };
+        let _ = finished.send(result);
     });
     let status = loop {
-        if let Some(status) = child.try_wait().expect("try_wait") {
+        if let Some(status) = child.0.try_wait().expect("try_wait") {
             break Some(status);
         }
-        if Instant::now() >= deadline {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
             break None;
         }
-        std::thread::sleep(Duration::from_millis(20));
+        std::thread::sleep(remaining.min(Duration::from_millis(20)));
     };
     drop(child);
-    let stderr = String::from_utf8_lossy(&drain.join().expect("drain stderr")).into_owned();
+    let drain_result = drained.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+    let stderr = captured
+        .try_lock()
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .unwrap_or_default();
     let status = status.unwrap_or_else(|| {
         panic!("humaux-maintenance {args:?} did not exit within {within:?}; stderr:\n{stderr}")
     });
+    match drain_result {
+        Ok(result) => result.expect("read stderr"),
+        Err(mpsc::RecvTimeoutError::Timeout) => panic!(
+            "humaux-maintenance {args:?} stderr 写端仍被持有 at the {within:?} exit deadline; stderr:\n{stderr}"
+        ),
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            panic!("stderr reader stopped; stderr:\n{stderr}")
+        }
+    }
     (status, stderr)
 }
 
