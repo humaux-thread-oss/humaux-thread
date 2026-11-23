@@ -1,0 +1,8 @@
+# ADR-0066 R-2 and ADR-0139: the builder compiles natively for the runtime images.
+host = "aarch64-unknown-linux-gnu"
+target = "aarch64-unknown-linux-gnu"
+platform = "linux/arm64"
+ci_runner = "ubuntu-24.04-arm"
+ci_check_args = ["--workspace", "--all-targets"]
+default_features = true
+features = []

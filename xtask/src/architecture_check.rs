@@ -2352,7 +2352,186 @@ fn hex_index(root: &Path, catalog: &HexCatalog) -> Result<HexIndex, Vec<String>>
     }
 }
 
-const CALL_INVENTORY_TARGET: &str = "aarch64-unknown-linux-gnu";
+const RELEASE_MATRIX: &str = "deploy/release/matrix.toml";
+
+struct ReleaseMatrix {
+    host: String,
+    target: String,
+    platform: String,
+    ci_runner: String,
+    ci_check_args: Vec<String>,
+    feature_args: Vec<String>,
+}
+
+fn release_matrix(root: &Path) -> Result<ReleaseMatrix, String> {
+    let text = fs::read_to_string(root.join(RELEASE_MATRIX))
+        .map_err(|error| format!("{RELEASE_MATRIX}: {error}"))?;
+    let matrix: toml::Value =
+        toml::from_str(&text).map_err(|error| format!("{RELEASE_MATRIX}: {error}"))?;
+    let string = |key: &str| {
+        matrix
+            .get(key)
+            .and_then(toml::Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| format!("{RELEASE_MATRIX}: missing {key}"))
+    };
+    let default_features = matrix
+        .get("default_features")
+        .and_then(toml::Value::as_bool)
+        .ok_or_else(|| format!("{RELEASE_MATRIX}: missing default_features"))?;
+    let features = hex_strings(matrix.get("features"), "release matrix features")?;
+    let mut feature_args = Vec::new();
+    if !default_features {
+        feature_args.push("--no-default-features".into());
+    }
+    for feature in features {
+        feature_args.extend(["--features".into(), feature]);
+    }
+    Ok(ReleaseMatrix {
+        host: string("host")?,
+        target: string("target")?,
+        platform: string("platform")?,
+        ci_runner: string("ci_runner")?,
+        ci_check_args: hex_strings(matrix.get("ci_check_args"), "release matrix ci_check_args")?,
+        feature_args,
+    })
+}
+
+fn check_release_matrix(root: &Path, matrix: &ReleaseMatrix) -> Result<(), String> {
+    let read = |path: &str| {
+        fs::read_to_string(root.join(path)).map_err(|error| format!("{path}: {error}"))
+    };
+    let builder = read("deploy/release/build.sh")?;
+    let live: Vec<_> = builder
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with('#'))
+        .collect();
+    let platforms: Vec<_> = live
+        .iter()
+        .filter(|line| {
+            line.starts_with("run docker run ") || line.starts_with("run docker buildx build ")
+        })
+        .map(|line| {
+            line.split_once("--platform ")
+                .and_then(|(_, tail)| tail.split_whitespace().next())
+        })
+        .collect();
+    if platforms != [Some(matrix.platform.as_str()); 3] {
+        return Err(format!(
+            "release matrix drift: build.sh Docker platforms {platforms:?}"
+        ));
+    }
+    let compile: Vec<_> = live
+        .iter()
+        .filter_map(|line| {
+            line.split_once("sh -c \"cargo build ")
+                .and_then(|(_, tail)| tail.split_once(" && "))
+                .map(|(flags, _)| flags.split_whitespace().collect::<Vec<_>>())
+        })
+        .collect();
+    let mut flags = vec![
+        "--release",
+        "--locked",
+        "--workspace",
+        "--target-dir",
+        "/work/target",
+    ];
+    flags.extend(matrix.feature_args.iter().map(String::as_str));
+    if compile != [flags] {
+        return Err(format!(
+            "release matrix drift: build.sh Cargo flags {compile:?}"
+        ));
+    }
+    let dockerfile = read("deploy/images/humaux/Dockerfile")?;
+    let arch = match matrix.platform.as_str() {
+        "linux/arm64" => "aarch64",
+        platform => {
+            return Err(format!(
+                "release matrix drift: unsupported runtime platform {platform}"
+            ));
+        }
+    };
+    let native = format!("{arch}-unknown-linux-gnu");
+    if matrix.host != native
+        || matrix.target != native
+        || !dockerfile.lines().any(|line| {
+            line.trim_start().starts_with("ADD --checksum=")
+                && line.contains(&format!("/onnxruntime-linux-{arch}-"))
+        })
+        || dockerfile
+            .lines()
+            .any(|line| line.trim_start().starts_with("FROM --platform"))
+    {
+        return Err(format!(
+            "release matrix drift: Dockerfile ABI, builder host and Cargo target must agree on {native}"
+        ));
+    }
+    let ci = read(".github/workflows/ci.yml")?;
+    let cargo_config: toml::Value = toml::from_str(&read(".cargo/config.toml")?)
+        .map_err(|error| format!(".cargo/config.toml: {error}"))?;
+    if cargo_config
+        .get("build")
+        .and_then(|build| build.get("target"))
+        .is_some()
+        || live.iter().any(|line| line.contains("CARGO_BUILD_TARGET"))
+        || ci
+            .lines()
+            .any(|line| line.trim_start().starts_with("CARGO_BUILD_TARGET:"))
+    {
+        return Err("release matrix drift: Cargo entrypoints must use their native target".into());
+    }
+    check_release_ci(root, matrix, &ci)
+}
+
+fn check_release_ci(root: &Path, matrix: &ReleaseMatrix, ci: &str) -> Result<(), String> {
+    let lint = ci
+        .split_once("\n  lint:\n")
+        .ok_or("release matrix drift: missing ci.yml lint job")?
+        .1
+        .lines()
+        .take_while(|line| {
+            !line.starts_with("  ") || line.starts_with("    ") || line.starts_with("  #")
+        })
+        .collect::<Vec<_>>();
+    let runner = lint
+        .iter()
+        .find_map(|line| line.strip_prefix("    runs-on: "));
+    if runner != Some(matrix.ci_runner.as_str()) || !matrix.ci_runner.ends_with("-arm") {
+        return Err(format!(
+            "release matrix drift: ci.yml lint runner {runner:?}"
+        ));
+    }
+    let check = lint
+        .iter()
+        .filter_map(|line| {
+            line.trim_start()
+                .strip_prefix("run: cargo check ")
+                .map(|args| args.split_whitespace().collect::<Vec<_>>())
+        })
+        .collect::<Vec<_>>();
+    if check
+        != [matrix
+            .ci_check_args
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()]
+    {
+        return Err(format!(
+            "release matrix drift: ci.yml Cargo check flags {check:?}"
+        ));
+    }
+    if std::env::var_os("GITHUB_ACTIONS").is_some() {
+        // dep: subprocess(rustc) — ADR-0139 native CI host
+        let version = inventory_command(root, Command::new("rustc").arg("-vV"))?;
+        let host = version.lines().find_map(|line| line.strip_prefix("host: "));
+        if host != Some(matrix.host.as_str()) {
+            return Err(format!("release matrix drift: CI compiler host {host:?}"));
+        }
+    }
+    Ok(())
+}
 
 type CallPath = Vec<String>;
 type CallBindings = BTreeMap<CallPath, BTreeSet<CallPath>>;
@@ -2463,6 +2642,7 @@ impl CallCfg<'_> {
 
 #[derive(Default)]
 struct CallInventory {
+    release_target: String,
     bindings: CallBindings,
     functions: BTreeMap<CallPath, String>,
     sites: Vec<CallSite>,
@@ -3266,11 +3446,16 @@ impl<'ast> syn::visit::Visit<'ast> for CallVisitor<'_, '_> {
     }
 
     fn visit_item_extern_crate(&mut self, node: &'ast syn::ItemExternCrate) {
+        let previous = self.kind;
+        if !matches!(node.vis, syn::Visibility::Inherited) {
+            self.kind = "reexport";
+        }
         self.direction_path(
             &[node.ident.to_string()],
             false,
             node.ident.span().start().line,
         );
+        self.kind = previous;
     }
 
     fn visit_path(&mut self, node: &'ast syn::Path) {
@@ -3580,25 +3765,30 @@ fn inventory_command(root: &Path, command: &mut Command) -> Result<String, Strin
     String::from_utf8(output.stdout).map_err(|e| format!("{program}: {e}"))
 }
 
-fn call_release_features(root: &Path) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
+fn call_release_features(
+    root: &Path,
+    matrix: &ReleaseMatrix,
+) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
     // dep: subprocess(cargo) — ADR-0139 U2 release normal/build feature graph
     let mut cargo = Command::new("cargo");
     let features = inventory_command(
         root,
-        cargo.args([
-            "tree",
-            "--locked",
-            "--offline",
-            "--workspace",
-            "--target",
-            CALL_INVENTORY_TARGET,
-            "--edges",
-            "normal,build",
-            "--prefix",
-            "none",
-            "--format",
-            "{p}\t{f}",
-        ]),
+        cargo
+            .args([
+                "tree",
+                "--locked",
+                "--offline",
+                "--workspace",
+                "--target",
+                &matrix.target,
+                "--edges",
+                "normal,build",
+                "--prefix",
+                "none",
+                "--format",
+                "{p}\t{f}",
+            ])
+            .args(&matrix.feature_args),
     )?;
     let mut feature_map = BTreeMap::<String, BTreeSet<String>>::new();
     for line in features.lines() {
@@ -3646,17 +3836,27 @@ fn call_dependency_aliases(
 
 fn call_inventory(root: &Path, directions: bool) -> Result<CallInventory, String> {
     let root = root.canonicalize().map_err(|e| e.to_string())?;
-    let packages = metadata_packages(&workspace_metadata_json(&root)?)?;
-    let feature_map = call_release_features(&root)?;
+    let matrix = release_matrix(&root)?;
+    check_release_matrix(&root, &matrix)?;
+    call_inventory_with_matrix(&root, directions, matrix)
+}
+
+fn call_inventory_with_matrix(
+    root: &Path,
+    directions: bool,
+    matrix: ReleaseMatrix,
+) -> Result<CallInventory, String> {
+    let packages = metadata_packages(&workspace_metadata_json(root)?)?;
+    let feature_map = call_release_features(root, &matrix)?;
     // dep: subprocess(rustc) — ADR-0139 U2 release target cfg
     let mut rustc = Command::new("rustc");
     let platform = inventory_command(
-        &root,
+        root,
         rustc.args([
             "--print",
             "cfg",
             "--target",
-            CALL_INVENTORY_TARGET,
+            &matrix.target,
             "-C",
             "debug-assertions=no",
         ]),
@@ -3664,7 +3864,10 @@ fn call_inventory(root: &Path, directions: bool) -> Result<CallInventory, String
     .lines()
     .map(str::to_owned)
     .collect();
-    let mut graph = CallInventory::default();
+    let mut graph = CallInventory {
+        release_target: matrix.target,
+        ..CallInventory::default()
+    };
     let libs: BTreeMap<_, _> = packages
         .iter()
         .flat_map(|package| {
@@ -3703,7 +3906,7 @@ fn call_inventory(root: &Path, directions: bool) -> Result<CallInventory, String
     for package in &packages {
         scan_call_package(
             &mut graph,
-            &root,
+            root,
             package,
             &libs,
             directions,
@@ -3746,7 +3949,12 @@ fn scan_call_package(
     };
     if directions {
         graph.direction_manifests.extend(direction_manifest_rows(
-            root, manifest, package, libs, &cfg,
+            root,
+            manifest,
+            package,
+            libs,
+            &cfg,
+            &graph.release_target,
         )?);
     }
     let aliases = call_dependency_aliases(package, libs, "normal")?;
@@ -3826,7 +4034,7 @@ fn direction_call_inventory(root: &Path) -> i32 {
             let results = graph.results();
             println!(
                 "coverage\t{}\t{}\t{}",
-                CALL_INVENTORY_TARGET,
+                graph.release_target,
                 graph.source_files.len(),
                 results.len()
             );
@@ -3863,7 +4071,7 @@ struct DirectionManifest {
     alias: String,
     platform: String,
     release: bool,
-    optional: bool,
+    test_only: bool,
 }
 
 fn direction_manifest_rows(
@@ -3872,6 +4080,7 @@ fn direction_manifest_rows(
     package: &serde_json::Value,
     libs: &BTreeMap<&str, &str>,
     cfg: &CallCfg<'_>,
+    release_target: &str,
 ) -> Result<Vec<DirectionManifest>, String> {
     let source = display(root, manifest);
     let text = fs::read_to_string(manifest).map_err(|e| format!("{source}: {e}"))?;
@@ -3889,17 +4098,27 @@ fn direction_manifest_rows(
         let optional = dep["optional"]
             .as_bool()
             .ok_or("missing dependency optional flag")?;
+        let activates = |deps: &serde_json::Value| {
+            deps.as_array().is_some_and(|deps| {
+                deps.iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .any(|part| {
+                        part.strip_prefix("dep:") == Some(alias)
+                            || part.split_once('/').is_some_and(|(dep, _)| dep == alias)
+                    })
+            })
+        };
         let enabled = cfg.features.contains(alias)
-            || cfg.features.iter().any(|feature| {
-                package["features"][feature].as_array().is_some_and(|deps| {
-                    deps.iter()
-                        .filter_map(serde_json::Value::as_str)
-                        .any(|part| {
-                            part.strip_prefix("dep:") == Some(alias)
-                                || part.split_once('/').is_some_and(|(dep, _)| dep == alias)
-                        })
-                })
-            });
+            || cfg
+                .features
+                .iter()
+                .any(|feature| activates(&package["features"][feature]));
+        let activators: Vec<_> = package["features"]
+            .as_object()
+            .ok_or("missing package features")?
+            .iter()
+            .filter_map(|(feature, deps)| activates(deps).then_some(feature.as_str()))
+            .collect();
         let platform = dep["target"].as_str().unwrap_or("");
         let on_platform = if platform.starts_with("cfg(") {
             syn::parse_str::<syn::MetaList>(platform)
@@ -3907,7 +4126,7 @@ fn direction_manifest_rows(
                 .map(|condition| cfg.enabled(&condition))
                 .map_err(|e| format!("{source}: {platform}: {e}"))?
         } else {
-            platform.is_empty() || platform == CALL_INVENTORY_TARGET
+            platform.is_empty() || platform == release_target
         };
         let table = if kind == "build" {
             "build-dependencies"
@@ -3927,7 +4146,13 @@ fn direction_manifest_rows(
             alias: alias.to_owned(),
             platform: platform.to_owned(),
             release: on_platform && (!optional || enabled),
-            optional,
+            test_only: optional
+                && package["name"] == "humaux-maintenance"
+                && kind == "normal"
+                && platform.is_empty()
+                && target == "humaux-testkit"
+                && alias == target
+                && activators == ["test-support"],
         });
     }
     Ok(rows)
@@ -4237,7 +4462,7 @@ fn direction_report(root: &Path) -> Result<(), String> {
     }
     println!(
         "direction-coverage\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
-        CALL_INVENTORY_TARGET,
+        graph.release_target,
         files.len(),
         graph.direction_modules.len(),
         graph.direction_manifests.len(),
@@ -4270,13 +4495,84 @@ fn direction_manifest_report(graph: &CallInventory, roles: &toml::Value) {
 fn direction_manifest_rule(edge: &DirectionManifest, from: &str, to: &str) -> &'static str {
     if from == "unknown" || to == "unknown" || edge.line == 0 {
         "manifest-proof"
-    } else if edge.release {
-        direction_relation(from, to, &[], true).unwrap_or("allow")
-    } else if edge.optional && to == "test" && edge.package == "humaux-maintenance" {
+    } else if !edge.release && edge.test_only && to == "test" {
         "test-support-inactive"
     } else {
-        "inactive"
+        direction_relation(from, to, &[], true).unwrap_or(if edge.release {
+            "allow"
+        } else {
+            "inactive"
+        })
     }
+}
+
+#[cfg(test)]
+fn package_direction_problems(graph: &CallInventory, roles: &toml::Value) -> Vec<String> {
+    let mut problems = Vec::new();
+    for edge in &graph.direction_manifests {
+        let from = direction_file_role(roles, &edge.source).unwrap_or("unknown");
+        let to = direction_package_role(
+            roles,
+            edge.target.strip_prefix("humaux-").unwrap_or(&edge.target),
+        )
+        .unwrap_or("unknown");
+        let verdict = direction_manifest_rule(edge, from, to);
+        if !matches!(verdict, "allow" | "inactive" | "test-support-inactive") {
+            problems.push(format!(
+                "{}:{}: {verdict}: {} ({from}) -> {} ({to}) via {} {} {:?}",
+                edge.source,
+                edge.line,
+                edge.package,
+                edge.target,
+                edge.kind,
+                edge.alias,
+                edge.platform
+            ));
+        }
+    }
+    for site in &graph.direction_refs {
+        let traces = graph.direction_targets(site, false);
+        let Some(trace) = traces.first().filter(|_| traces.len() == 1) else {
+            continue;
+        };
+        let hops: Vec<_> = trace
+            .iter()
+            .filter_map(|path| {
+                graph
+                    .direction_owner(path)
+                    .map(|len| (&graph.direction_modules[&path[..len]].0, path))
+            })
+            .collect();
+        let Some((definition, _)) = hops.last() else {
+            continue;
+        };
+        let same_package = |a: &str, b: &str| a.split('/').take(2).eq(b.split('/').take(2));
+        if same_package(&site.source, definition)
+            || !(site.kind == "reexport"
+                || hops.iter().any(|(file, _)| {
+                    !same_package(file, &site.source) && !same_package(file, definition)
+                }))
+        {
+            continue;
+        }
+        let from = direction_file_role(roles, &site.source).unwrap_or("unknown");
+        for (file, path) in hops {
+            let to = direction_file_role(roles, file).unwrap_or("unknown");
+            if !same_package(file, &site.source)
+                && let Some(rule) = direction_relation(from, to, path, false)
+            {
+                problems.push(format!(
+                    "{}:{}: {rule}: {from} -> {to} through {} ({file}); use the application port",
+                    site.source,
+                    site.line,
+                    path.join("::")
+                ));
+            }
+        }
+    }
+    problems.sort();
+    problems.dedup();
+    problems
 }
 
 fn direction_reference_report(graph: &CallInventory, roles: &toml::Value) -> [usize; 4] {
@@ -19892,6 +20188,29 @@ basis",
     const REVIEW_ROLES: &str =
         "[direction_package]\napplication = 'application'\nadapters = 'outbound'\n";
 
+    #[test]
+    fn direction_release_boundaries() {
+        let root = real_root();
+        let matrix = release_matrix(&root).expect("release matrix");
+        assert_eq!(check_release_matrix(&root, &matrix), Ok(()));
+        let roles = fs::read_to_string(root.join(HEX_MODULES)).unwrap();
+        let roles = toml::from_str(&roles).unwrap();
+        let root = root.canonicalize().unwrap();
+        let graph =
+            call_inventory_with_matrix(&root, true, matrix).expect("release package inventory");
+        assert!(
+            !graph.direction_manifests.is_empty(),
+            "no package declarations checked"
+        );
+        let problems = package_direction_problems(&graph, &roles);
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+        println!(
+            "Checked {} normal/build declarations for {}",
+            graph.direction_manifests.len(),
+            graph.release_target
+        );
+    }
+
     fn direction_review_manifest(
         tables: &str,
         features: &[&str],
@@ -19940,6 +20259,7 @@ basis",
                 platform: &BTreeSet::from(["unix".into(), "target_os=\"linux\"".into()]),
                 features: &features.iter().map(|f| (*f).to_owned()).collect(),
             },
+            "aarch64-unknown-linux-gnu",
         )
         .unwrap();
         let roles = toml::from_str(&fs::read_to_string(root.join(HEX_MODULES)).unwrap()).unwrap();
@@ -19973,8 +20293,8 @@ basis",
         direction_review_manifest_normal, "", &[], "[dependencies]\nhumaux-adapters = { path = '../adapters' }", &[], "normal:humaux-adapters";
         direction_review_manifest_build, "", &[], format!("[build-dependencies]\n{REVIEW_EDGE}"), &[], "build:wire";
         direction_review_manifest_renamed, "", &[], format!("[dependencies]\n{REVIEW_EDGE}"), &[], "normal:wire";
-        direction_review_manifest_optional, REVIEW_OPTIONAL, &[], REVIEW_OPTIONAL, &["ship"], "normal:wire";
-        direction_review_manifest_target_specific, format!("[target.'cfg(target_os = \"macos\")'.dependencies]\n{REVIEW_EDGE}"), &[], format!("[target.'cfg(target_os = \"linux\")'.dependencies]\n{REVIEW_EDGE}"), &[], "normal:wire";
+        direction_review_manifest_optional, "", &[], REVIEW_OPTIONAL, &[], "normal:wire";
+        direction_review_manifest_target_specific, "", &[], format!("[target.'cfg(target_os = \"macos\")'.dependencies]\n{REVIEW_EDGE}"), &[], "normal:wire";
         direction_review_manifest_dev_isolation, format!("[dev-dependencies]\n{REVIEW_EDGE}"), &[], format!("[dependencies]\n{REVIEW_EDGE}"), &[], "normal:wire";
     );
 
@@ -20353,10 +20673,10 @@ basis",
             package: "humaux-maintenance".into(),
             kind: "normal".into(),
             target: "humaux-testkit".into(),
-            alias: "renamed".into(),
-            platform: "cfg(target_os = \"linux\")".into(),
+            alias: "humaux-testkit".into(),
+            platform: String::new(),
             release: false,
-            optional: true,
+            test_only: true,
         };
         assert_eq!(
             direction_manifest_rule(&edge, "inbound", "test"),
