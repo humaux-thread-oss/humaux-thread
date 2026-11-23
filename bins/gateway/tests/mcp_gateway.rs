@@ -4711,21 +4711,25 @@ const G8_UNAVAILABLE_RESPONSE: &str = concat!(
     r#"[{"type":"text","text":"DEPENDENCY_UNAVAILABLE"}],"structuredContent":"#,
     r#"{"code":"DEPENDENCY_UNAVAILABLE"},"isError":true}}"#,
 );
-run_db_fixture::<Fixture, _>(
-    "g8p_provider_failures_preserve_the_mcp_wire_response",
-    |mut handle| {
-        handle.assert_gateway_login();
-        let _cleanup = SemanticProjectionCleanup {
-            owner: handle.owner_client().expect("semantic cleanup owner"),
-            tenant_id: handle.tenant_id,
-        };
-        let probe = Arc::new(RecallFailureProbe::new(false));
-        let original_workspace = handle.workspace_id;
-        let workspace = handle.seed_workspace_with_id(Uuid::from_u128(0x900));
-        handle.workspace_id = workspace;
-        let mut harness = recall_harness_with(&mut handle, "g8p", Some(probe.clone()));
-        handle.workspace_id = original_workspace;
-        handle.rt.block_on(async {
+#[test]
+fn g8p_provider_failures_preserve_the_mcp_wire_response() {
+    use humaux_telemetry::degrade::{DegradeCode, degrade_total_count};
+
+    run_db_fixture::<Fixture, _>(
+        "g8p_provider_failures_preserve_the_mcp_wire_response",
+        |mut handle| {
+            handle.assert_gateway_login();
+            let _cleanup = SemanticProjectionCleanup {
+                owner: handle.owner_client().expect("semantic cleanup owner"),
+                tenant_id: handle.tenant_id,
+            };
+            let probe = Arc::new(RecallFailureProbe::new(false));
+            let original_workspace = handle.workspace_id;
+            let workspace = handle.seed_workspace_with_id(Uuid::from_u128(0x900));
+            handle.workspace_id = workspace;
+            let mut harness = recall_harness_with(&mut handle, "g8p", Some(probe.clone()));
+            handle.workspace_id = original_workspace;
+            handle.rt.block_on(async {
         let (address, server) = start(harness.app.take().expect("one gateway per harness")).await;
         let request = rpc(1, "tools/call", call_params("recall", json!({
             "query": "operation receipt scoped context", "workspace_id": workspace, "mode": "semantic",
@@ -4744,13 +4748,9 @@ run_db_fixture::<Fixture, _>(
         }
         server.abort();
     });
-    },
-);
+        },
+    );
 }
-
-#[test]
-fn g8p_provider_failures_preserve_the_mcp_wire_response() {
-    use humaux_telemetry::degrade::{DegradeCode, degrade_total_count};
 
 fn open_g8_rebuild(client: &mut postgres::Client, tenant: Uuid, workspace: Uuid) -> Uuid {
     let mut txn = client.transaction().expect("begin fixture rebuild");
@@ -5021,15 +5021,23 @@ fn g8_scenario(
             let (address, server) = start(harness.app.take().expect("one app per fixture")).await;
             let request = rpc(1, "tools/call", call_params("recall", args));
             let answer = try_raw_response_at(
-                address, "/mcp", &tool_call_headers("recall", &harness.bearer), &request,
-            ).await.expect("loopback MCP response");
+                address,
+                "/mcp",
+                &tool_call_headers("recall", &harness.bearer),
+                &request,
+            )
+            .await
+            .expect("loopback MCP response");
             server.abort();
             delete_semantic_collection(&harness.transport, &harness.registry, &harness.collection)
                 .await;
             answer
         });
         if matches!(expected, G8Expected::Error("DEPENDENCY_UNAVAILABLE", _)) {
-            assert_eq!(wire, G8_UNAVAILABLE_RESPONSE, "{name}: dependency error wire bytes");
+            assert_eq!(
+                wire, G8_UNAVAILABLE_RESPONSE,
+                "{name}: dependency error wire bytes"
+            );
         }
         let response: Value = serde_json::from_str(&wire).expect("MCP response JSON");
         let expected_status = match expected {
