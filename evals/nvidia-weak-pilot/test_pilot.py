@@ -5,6 +5,7 @@ from io import StringIO
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -112,6 +113,74 @@ class PilotGateTest(unittest.TestCase):
                 self.assertEqual(sent, 1, f"HTTP request sent after {expected}")
                 self.assertEqual(report["status"], expected)
 
+    def invoke_report_command(self, path, report=None):
+        env = {
+            "PILOT_MODE": pilot.MODE, "PILOT_DEV_SHA256": pilot.MANIFEST_SHA256,
+            "NVIDIA_API_KEY": "offline-fixture",
+            "PILOT_REPORT_PATH": str(path), "PILOT_CONTRACT_BIN": "unused-contract",
+        }
+        stdout = StringIO()
+        if report is None:
+            report = {"status": "FINISHED", "attempted": 1, "counts": {"hard_primary_present": 1}}
+        with patch.dict(os.environ, env), patch("sys.argv", ["pilot.py"]), patch.object(
+            pilot, "run", return_value=report,
+        ) as model_loop, redirect_stdout(stdout):
+            exit_code = pilot.main()
+        line, = stdout.getvalue().splitlines()
+        return exit_code, json.loads(line.removeprefix("PILOT_RESULT ")), model_loop.call_count
+
+    def test_report_certificate_hash_is_pinned_before_model_loop(self):
+        with tempfile.TemporaryDirectory() as directory:
+            cert = Path(directory) / "modified.pem"
+            cert.write_bytes(pilot.REPORT_CERT.read_bytes() + b"\n")
+            output = Path(directory) / "report.json.cms"
+            with patch.object(pilot, "REPORT_CERT", cert):
+                exit_code, log, started = self.invoke_report_command(output)
+            self.assertEqual(started, 0, "unapproved certificate reached the model loop")
+            self.assertEqual((exit_code, log["stop_reason"]), (1, "REPORT_CERT_MISMATCH"))
+            self.assertFalse(output.exists())
+
+    def test_missing_report_certificate_stops_before_model_loop(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            with patch.object(pilot, "REPORT_CERT", folder / "missing.pem"):
+                exit_code, log, started = self.invoke_report_command(folder / "report.json.cms")
+            self.assertEqual(started, 0, "missing certificate reached the model loop")
+            self.assertEqual((exit_code, log["stop_reason"]), (1, "REPORT_CERT_UNAVAILABLE"))
+            self.assertEqual(list(folder.iterdir()), [])
+
+    def test_failed_encryption_preflight_stops_before_model_loop(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            pilot.subprocess, "run", side_effect=subprocess.CalledProcessError(1, "openssl"),
+        ):
+            folder = Path(directory)
+            exit_code, log, started = self.invoke_report_command(folder / "report.json.cms")
+            self.assertEqual(started, 0, "broken encryptor reached the model loop")
+            self.assertEqual((exit_code, log["stop_reason"]), (1, "ENCRYPTION_FAILED"))
+            self.assertEqual(list(folder.iterdir()), [])
+
+    def test_failed_report_encryption_never_writes_plaintext(self):
+        results = [
+            subprocess.CompletedProcess("openssl", 0, stdout=b"\x30"),
+            subprocess.CalledProcessError(1, "openssl"),
+        ]
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            pilot.subprocess, "run", side_effect=results,
+        ):
+            folder = Path(directory)
+            exit_code, log, started = self.invoke_report_command(folder / "report.json.cms")
+            self.assertEqual(list(folder.iterdir()), [], "encryption failure wrote a report file")
+            self.assertEqual((exit_code, log["stop_reason"], started), (1, "ENCRYPTION_FAILED", 1))
+            self.assertNotIn("ciphertext_sha256", log)
+            self.assertNotIn("counts", log)
+
+    def test_workflow_only_injects_nvidia_secret(self):
+        root = Path(__file__).resolve().parents[2]
+        workflow = (root / ".github/workflows/nvidia-weak-pilot.yml").read_text()
+        self.assertNotIn("EVAL_PACK_KEY", workflow, "workflow references the sealed-corpus key")
+        references = re.findall(r"\$\{\{\s*secrets\b[^}]*\}\}", workflow)
+        self.assertEqual(references, ["${{ secrets.NVIDIA }}"])
+
     def test_public_log_allowlist_and_encrypted_report(self):
         openssl = shutil.which("openssl")
         self.assertIsNotNone(openssl, "OpenSSL is required for the artifact gate")
@@ -119,38 +188,39 @@ class PilotGateTest(unittest.TestCase):
             "status": "RATE_LIMIT", "attempted": 2,
             "counts": {"repeat_same_output": 1, "hard_primary_present": 1},
         }
-        stdout = StringIO()
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "report.json.enc"
-            env = {
-                "PILOT_MODE": pilot.MODE, "PILOT_DEV_SHA256": pilot.MANIFEST_SHA256,
-                "NVIDIA_API_KEY": "offline-fixture",
-                pilot.ENCRYPTION_ENV: "offline-encryption-fixture",
-                "PILOT_REPORT_PATH": str(path), "PILOT_CONTRACT_BIN": "unused-contract",
-            }
-            with patch.dict(os.environ, env), patch("sys.argv", ["pilot.py"]), patch.object(
-                pilot, "run", return_value=synthetic,
-            ), redirect_stdout(stdout):
-                self.assertEqual(pilot.main(), 1)
+            folder = Path(directory)
+            key = folder / "fixture-key.pem"
+            cert = folder / "fixture-cert.pem"
+            path = folder / "report.json.cms"
+            subprocess.run(
+                [openssl, "req", "-x509", "-newkey", "rsa:2048", "-noenc", "-days", "1",
+                 "-subj", "/CN=offline pilot fixture", "-keyout", key, "-out", cert],
+                check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env={},
+            )
+            with patch.multiple(pilot, REPORT_CERT=cert, REPORT_CERT_SHA256=sha256(cert.read_bytes()).hexdigest()):
+                exit_code, log, started = self.invoke_report_command(path, synthetic)
 
-            line, = stdout.getvalue().splitlines()
-            log = json.loads(line.removeprefix("PILOT_RESULT "))
             self.assertEqual(set(log), {
-                "slots", "attempted", "http_status_classes", "stop_reason",
+                "slots", "attempted", "http_status_classes", "stop_reason", "report_cert_sha256",
                 "manifest_sha256", "ciphertext_sha256",
             }, "public log contains fields outside the allowlist")
-            self.assertEqual(log["stop_reason"], "RATE_LIMIT")
+            self.assertEqual((exit_code, log["stop_reason"], started), (1, "RATE_LIMIT", 1))
             self.assertEqual(log["attempted"], 2)
             sealed = path.read_bytes()
-            self.assertTrue(sealed.startswith(b"Salted__"))
             self.assertEqual(log["ciphertext_sha256"], sha256(sealed).hexdigest())
-            self.assertEqual(list(Path(directory).iterdir()), [path])
+            self.assertEqual(set(folder.iterdir()), {key, cert, path})
             decrypted = subprocess.run(
-                [openssl, *pilot.ENCRYPTION_ARGS, "-d"],
-                input=sealed, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True,
-                env={pilot.ENCRYPTION_ENV: env[pilot.ENCRYPTION_ENV]},
+                [openssl, "cms", "-decrypt", "-binary", "-inform", "DER", "-recip", cert, "-inkey", key],
+                input=sealed, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True, env={},
             )
-            self.assertEqual(json.loads(decrypted.stdout), synthetic)
+            self.assertEqual(json.loads(decrypted.stdout), synthetic, "CMS did not round-trip the report")
+
+    def test_committed_report_certificate_can_seal(self):
+        openssl = shutil.which("openssl")
+        self.assertIsNotNone(openssl)
+        certificate = pilot.load_report_certificate()
+        self.assertTrue(pilot.seal_report(openssl, certificate, b"{}").startswith(b"\x30"))
 
     def test_slot_41_is_blocked_before_transport(self):
         plan = pilot.load_plan(pilot.MODE, pilot.MANIFEST_SHA256, self.data)

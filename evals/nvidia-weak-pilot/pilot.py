@@ -11,6 +11,7 @@ import re
 import shutil
 import ssl
 import subprocess
+import tempfile
 
 MANIFEST = Path(__file__).with_name("dev-manifest.json")
 MANIFEST_SHA256 = "a4b39bb026705d843444c14b0c7140c6d55fe0eabd0456b6e9c6e1ba3a11bf10"
@@ -19,11 +20,8 @@ MODEL = "nvidia/nemotron-3.5-lightning-30b-a3b"
 HOST = "integrate.api.nvidia.com"
 MAX_CALLS = 40
 MAX_REPLY_BYTES = 2 * 1024 * 1024
-ENCRYPTION_ENV = "HUMAUX_EVAL_PACK_KEY"
-ENCRYPTION_ARGS = (
-    "enc", "-aes-256-cbc", "-pbkdf2", "-iter", "600000", "-md", "sha256",
-    "-pass", f"env:{ENCRYPTION_ENV}",
-)
+REPORT_CERT = Path(__file__).with_name("report-recipient.pem")
+REPORT_CERT_SHA256 = "ff0d3947d437fb8083530529abf48a8cb1b9f4e8efbe6c9350c025d796d36735"
 PAYMENT = re.compile(
     r"payment|billing|credit[ _-]*(?:required|exhausted)|insufficient[ _-]*"
     r"(?:credits?|funds?|quota)|subscription|pricing|upgrade[ _-]*required|"
@@ -210,17 +208,44 @@ def call_contract(binary, operation, phase, case, content=None):
     return json.loads(payload)
 
 
-def encrypt_report(openssl, output, key, report):
-    encrypted = subprocess.run(
-        [openssl, *ENCRYPTION_ARGS, "-salt"],
-        input=json.dumps(report, sort_keys=True).encode(), stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL, check=True, env={ENCRYPTION_ENV: key}, timeout=30,
-    ).stdout
-    if not encrypted.startswith(b"Salted__"):
+def load_report_certificate():
+    try:
+        certificate = REPORT_CERT.read_bytes()
+    except OSError:
+        raise Stop("REPORT_CERT_UNAVAILABLE") from None
+    if sha256(certificate).hexdigest() != REPORT_CERT_SHA256:
+        raise Stop("REPORT_CERT_MISMATCH")
+    return certificate
+
+
+def seal_report(openssl, certificate, payload):
+    try:
+        with tempfile.TemporaryFile() as recipient:
+            recipient.write(certificate)
+            recipient.seek(0)
+            fd = recipient.fileno()
+            ciphertext = subprocess.run(
+                [openssl, "cms", "-encrypt", "-aes-256-gcm", "-binary", "-outform", "DER",
+                 "-recip", f"/dev/fd/{fd}", "-keyopt", "rsa_padding_mode:oaep",
+                 "-keyopt", "rsa_oaep_md:sha256", "-keyopt", "rsa_mgf1_md:sha256"],
+                input=payload, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                check=True, env={}, pass_fds=(fd,), timeout=30,
+            ).stdout
+    except (OSError, subprocess.SubprocessError):
+        raise Stop("ENCRYPTION_FAILED") from None
+    if not ciphertext.startswith(b"\x30"):
         raise Stop("ENCRYPTION_FAILED")
+    return ciphertext
+
+
+def encrypt_report(openssl, output, certificate, report):
+    encrypted = seal_report(openssl, certificate, json.dumps(report, sort_keys=True).encode())
     temporary = output.with_suffix(".tmp")
-    temporary.write_bytes(encrypted)
-    temporary.replace(output)
+    try:
+        temporary.write_bytes(encrypted)
+        temporary.replace(output)
+    except OSError:
+        raise Stop("ENCRYPTION_FAILED") from None
     return sha256(encrypted).hexdigest()
 
 
@@ -236,16 +261,18 @@ def main():
         manifest_bytes = MANIFEST.read_bytes()
         plan = load_plan(mode, requested_sha, manifest_bytes)
         public.update(slots=len(plan), manifest_sha256=MANIFEST_SHA256)
+        certificate = load_report_certificate()
+        public["report_cert_sha256"] = REPORT_CERT_SHA256
+        openssl = shutil.which("openssl")
+        if not openssl:
+            raise Stop("ENCRYPTION_UNAVAILABLE")
+        seal_report(openssl, certificate, b"{}")
         if args.validate_only:
             public["stop_reason"] = "VALIDATED"
         else:
             api_key = os.environ.pop("NVIDIA_API_KEY", "").strip()
             if not api_key:
                 raise Stop("MISSING_SECRET")
-            key = os.environ.pop(ENCRYPTION_ENV, "").partition("\n")[0]
-            openssl = shutil.which("openssl")
-            if not key.strip() or not openssl:
-                raise Stop("ENCRYPTION_UNAVAILABLE")
             output = Path(os.environ["PILOT_REPORT_PATH"])
             if output.exists():
                 raise Stop("OUTPUT_EXISTS")
@@ -257,10 +284,7 @@ def main():
                 lambda *request: call_contract(binary, *request),
             )
             public.update(stop_reason=report["status"], attempted=report["attempted"])
-            try:
-                public["ciphertext_sha256"] = encrypt_report(openssl, output, key, report)
-            except Exception:
-                raise Stop("ENCRYPTION_FAILED") from None
+            public["ciphertext_sha256"] = encrypt_report(openssl, output, certificate, report)
     except Stop as stop:
         public["stop_reason"] = stop.code
     except Exception:

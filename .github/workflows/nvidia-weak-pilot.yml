@@ -77,8 +77,7 @@ jobs:
         id: run-pilot
         env:
           NVIDIA_API_KEY: ${{ secrets.NVIDIA }}
-          HUMAUX_EVAL_PACK_KEY: ${{ secrets.HUMAUX_EVAL_PACK_KEY }}
-          PILOT_REPORT_PATH: ${{ runner.temp }}/weak-pilot-sealed/report.json.enc
+          PILOT_REPORT_PATH: ${{ runner.temp }}/weak-pilot-sealed/report.json.cms
         run: |
           set -euo pipefail
           ulimit -c 0
@@ -94,6 +93,6 @@ jobs:
         if: ${{ !cancelled() && steps.run-pilot.outputs.sealed == 'true' }}
         with:
           name: weak-pilot-sealed-report
-          path: ${{ runner.temp }}/weak-pilot-sealed/report.json.enc
+          path: ${{ runner.temp }}/weak-pilot-sealed/report.json.cms
           if-no-files-found: error
           retention-days: 3
