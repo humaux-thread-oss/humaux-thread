@@ -3,7 +3,7 @@
 //!   `--distill-once` code path, ADR-0058 slots + generation fence), then the remember-time `projection.stream_log`
 //!   ticket resolved by the real `humaux_adapters::projection_worker::run_once`.
 //! Depends-on: crates=[async-trait, hex, humaux-adapters, humaux-application, humaux-domain, humaux-infra-cell, humaux-local-secret-scan,
-//!   humaux-projection, humaux-testkit, postgres, serde_json, sha2, tokio, uuid]; services=[PostgreSQL(role_gateway)
+//!   humaux-projection, humaux-testkit, postgres, serde_json, sha2, time, tokio, uuid]; services=[PostgreSQL(role_gateway)
 //!   r=[control.current_reasoning_route_binding, ops.claim_derived_work_v2, ops.commit_seq_seq, ops.data_disclosure_sources,
 //!   ops.data_disclosures, ops.model_call_ledger, ops.private_inference_rpc_calls, private.distill_candidates,
 //!   private.memory_affects, private.memory_evidence, private.memory_records, private.memory_subject_mentions, private.memory_subjects, private.processing_runs]
@@ -18,8 +18,8 @@
 //!   modules=[adapters::affect_repo, adapters::byok, adapters::byok::ssrf,
 //!   adapters::distill_reasoner, adapters::distill_repo, adapters::jobs,
 //!   adapters::membership_repo, adapters::model_call_ledger, adapters::postgres, adapters::private_projection_registry, adapters::projection_worker, adapters::provisioning,
-//!   adapters::qdrant, application::affect, application::distill_execution, domain::affect, domain::authority,
-//!   domain::egress, domain::error, domain::evidence, domain::identity, domain::ids, domain::ticket_family,
+//!   adapters::qdrant, adapters::retrieve, application::affect, application::distill_execution, application::recall_read, domain::affect, domain::authority,
+//!   domain::context, domain::egress, domain::error, domain::evidence, domain::identity, domain::ids, domain::ticket_family,
 //!   humaux-local-secret-scan, humaux-testkit, infra-cell::permit, infra-cell::resource, infra-cell::transport,
 //!   private-worker::distill, private-worker::tests::support::dispatch_fence,
 //!   private-worker::tests::support::distill_lane,

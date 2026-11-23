@@ -363,7 +363,6 @@ fn strict_context_evidence_processing_preserves_correction_memory() {
     let rt = tokio::runtime::Runtime::new().expect("runtime");
     let pool = rt.block_on(strict_gateway(&f.dsn));
     let correction = rt.block_on(ctx.write(&pool, &ctx.key));
-    // A correction writes Memory immediately and has only a lifecycle carrier.
     f.model_context_correction(correction.evidence_id);
     let replacement = seed_for_evidence(&mut f, correction.evidence_id, "UserCorrection", 1)[0];
     let token = Some(correction.consistency_token.as_str());

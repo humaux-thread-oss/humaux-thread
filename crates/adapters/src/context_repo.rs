@@ -1134,6 +1134,7 @@ fn bind_pipeline_key<'q>(
 pub(crate) async fn stream_pipeline_counts_in_txn(
     txn: &mut Txn<'_>,
     key: &StreamKey,
+    failed_intake_seqs: &[i64],
 ) -> Result<StreamPipelineCounts, ErrorCode> {
     let evidence_persisted: i64 = bind_pipeline_key(
         sqlx::query(&format!(
@@ -1155,6 +1156,7 @@ pub(crate) async fn stream_pipeline_counts_in_txn(
     // PROCESSING / RETRY_WAIT are in NONE of the three on purpose — work still in flight is
     // not processed, and reporting it as such is exactly the "填数充数" §23.3④ forbids; the
     // sum then legitimately falls short of `eligible` and the envelope says so.
+    // ADR-0138: authorized intake failures can precede projection settlement.
     let knowledge = bind_pipeline_key(
         sqlx::query(&format!(
             "SELECT count(*) AS eligible, \
@@ -1163,10 +1165,16 @@ pub(crate) async fn stream_pipeline_counts_in_txn(
                       AS processed, \
                     count(*) FILTER (WHERE state = 'WAITING_KEY') AS waiting_key, \
                     count(*) FILTER (WHERE state IN ('FAILED','LOST')) AS failed \
-             FROM projection.stream_log WHERE {PIPELINE_KEY_WHERE}"
+             FROM (
+                 SELECT CASE WHEN stream_seq = ANY($7)
+                               AND state IN ('ISSUED','PROCESSING','WAITING_KEY','RETRY_WAIT')
+                             THEN 'FAILED' ELSE state END AS state
+                 FROM projection.stream_log WHERE {PIPELINE_KEY_WHERE}
+             ) AS knowledge_slots"
         )),
         key,
     )
+    .bind(failed_intake_seqs)
     .fetch_one(&mut **txn)
     .await
     .map_err(|_| ErrorCode::DependencyUnavailable)?;
@@ -1758,12 +1766,14 @@ async fn assemble_materialized_snapshot(
     } else {
         Vec::new()
     };
-    let bodies = if let Some(claims) = claims.filter(|_| frozen.reservation.is_ok()) {
+    let (bodies, failed_intake_seqs) = if let Some(claims) =
+        claims.filter(|_| frozen.reservation.is_ok())
+    {
         let key = expected_family.with_version(claims.projection_version);
         let overlay = pg_delta_overlay_in_txn(&mut txn, authorization, &key, 0, claims.stream_seq)
             .await
             .map_err(|error| HydrateRefusal::from(error).error_code())?;
-        materialize_context_overlay_in_txn(
+        let (bodies, failures) = materialize_context_overlay_in_txn(
             &mut txn,
             authorization,
             expected_family,
@@ -1772,17 +1782,28 @@ async fn assemble_materialized_snapshot(
             &overlay,
             scope.task_id,
         )
-        .await?
-    } else {
-        materialize_final_bodies_in_txn(
-            &mut txn,
-            authorization,
-            expected_family,
-            validated_key,
-            &ids,
-            &[],
+        .await?;
+        (
+            bodies,
+            if key == *validated_key {
+                failures
+            } else {
+                Vec::new()
+            },
         )
-        .await?
+    } else {
+        (
+            materialize_final_bodies_in_txn(
+                &mut txn,
+                authorization,
+                expected_family,
+                validated_key,
+                &ids,
+                &[],
+            )
+            .await?,
+            Vec::new(),
+        )
     };
     let (handoff, outcome) = assemble_prepared_context(frozen, context_supplements(&bodies));
     if handoff.context_snapshot_seq != bodies.snapshot.context_snapshot_seq
@@ -1796,7 +1817,8 @@ async fn assemble_materialized_snapshot(
     let ledger = close_ledger_in_txn(&mut txn, validated_key, authorization)
         .await
         .map_err(|_| ErrorCode::DependencyUnavailable)?;
-    let pipeline = stream_pipeline_counts_in_txn(&mut txn, validated_key).await?;
+    let pipeline =
+        stream_pipeline_counts_in_txn(&mut txn, validated_key, &failed_intake_seqs).await?;
     txn.commit()
         .await
         .map_err(|_| ErrorCode::DependencyUnavailable)?;
