@@ -1,5 +1,5 @@
 //! `maintenance::bootstrap` — Wires maintenance operator adapters from process configuration (ADR-0130 D2).
-//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-projection, serde_json, tokio, uuid]; services=[PostgreSQL(role_gateway), PostgreSQL(role_maintenance), PostgreSQL(role_retrieval_worker)]; env=[HUMAUX_MAINTENANCE_EMBEDDING_DIMENSION, HUMAUX_MAINTENANCE_PRIVATE_MEMORY_COLLECTION, HUMAUX_MAINTENANCE_QDRANT_CIDR,
+//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-projection, serde_json, tokio, uuid]; services=[]; env=[HUMAUX_MAINTENANCE_EMBEDDING_DIMENSION, HUMAUX_MAINTENANCE_PRIVATE_MEMORY_COLLECTION, HUMAUX_MAINTENANCE_QDRANT_CIDR,
 //!   HUMAUX_MAINTENANCE_QDRANT_HOST, HUMAUX_MAINTENANCE_QDRANT_PORT]; modules=[adapters::affect_repo, adapters::maintenance_repo, adapters::postgres, adapters::projection_worker, adapters::provisioning, adapters::reasoning_route_onboarding, adapters::rebuild, adapters::retrieval_provisioning,
 //!   application::knowledge_backup, application::knowledge_backup::drill_projection, application::membership_admin, application::operator_provisioning, application::partition_retention, application::reasoning_route_admin, application::scheduler,
 //!   domain::egress, maintenance::main, projection::stream]
@@ -309,6 +309,20 @@ pub(super) struct RestoredDrill {
 }
 
 impl RestoredDrill {
+    pub(super) fn new(
+        maintenance: MaintenanceDbPool,
+        gateway: RuntimeDbPool,
+        reader: RetrievalWorkerDbPool,
+        pass: RetrievalWorkerDbPool,
+    ) -> Self {
+        Self {
+            maintenance,
+            gateway,
+            reader,
+            pass: Some(pass),
+        }
+    }
+
     pub(super) fn evidence(&self) -> &impl DrillEvidencePort<Error: std::fmt::Display> {
         &self.maintenance
     }
@@ -324,43 +338,6 @@ impl RestoredDrill {
     pub(super) fn isolation(&self) -> (&impl DrillGatewayProbe, &impl DrillVectorProbe) {
         (&self.gateway, &self.reader)
     }
-}
-
-pub(super) async fn connect_drill(
-    dsn: impl Fn(&str) -> String,
-    timeout: Duration,
-    poll: Duration,
-) -> std::result::Result<RestoredDrill, String> {
-    let started = std::time::Instant::now();
-    let maintenance = loop {
-        // dep: PostgreSQL(role_maintenance) — ADR-0064 D-M neutralised credentials.
-        match MaintenanceDbPool::connect(&dsn("role_maintenance")).await {
-            Ok(pool) => break pool,
-            Err(e) if started.elapsed() >= timeout => {
-                return Err(format!("infra:drill role_maintenance: {e}"));
-            }
-            Err(_) => tokio::time::sleep(poll).await,
-        }
-    };
-    // dep: PostgreSQL(role_gateway) — ADR-0064 D-N(f).
-    let gateway = RuntimeDbPool::connect(&dsn("role_gateway"))
-        .await
-        .map_err(|e| format!("infra:drill role_gateway: {e}"))?;
-    let retrieval_dsn = dsn("role_retrieval_worker");
-    // dep: PostgreSQL(role_retrieval_worker) — ADR-0064 D-N(f), D-N(g).
-    let reader = RetrievalWorkerDbPool::connect(&retrieval_dsn)
-        .await
-        .map_err(|e| format!("infra:drill role_retrieval_worker: {e}"))?;
-    // dep: PostgreSQL(role_retrieval_worker) — ADR-0064 D-N(g).
-    let pass = RetrievalWorkerDbPool::connect(&retrieval_dsn)
-        .await
-        .map_err(|e| format!("infra:drill role_retrieval_worker: {e}"))?;
-    Ok(RestoredDrill {
-        maintenance,
-        gateway,
-        reader,
-        pass: Some(pass),
-    })
 }
 
 pub(super) fn tenant_page_reader() -> rebuild::TenantPageReadPort {
