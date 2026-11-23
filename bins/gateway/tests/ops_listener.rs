@@ -1,10 +1,10 @@
 //! `gateway::tests::ops_listener` — the real `humaux-gateway` binary's ops surface (ADR-0061 D-B, D-C, D-F): the
 //!   loopback `/metrics` and `/status`, the dependency-truthful status-word `/readyz`, the readiness flip on a removed
 //!   retrieval socket and on a PostgreSQL that refuses connections, the drain window, and no secret in `/status`.
-//! Depends-on: crates=[humaux-testkit, postgres, serde_json, uuid]; services=[PostgreSQL(owner),
+//! Depends-on: crates=[humaux-telemetry, humaux-testkit, postgres, serde_json, uuid]; services=[PostgreSQL(owner),
 //!   HTTP(loopback), UDS(serve), subprocess(humaux-gateway), subprocess(kill)];
 //!   env=[CARGO_BIN_EXE_humaux-gateway, HUMAUX_GATEWAY_METRICS_ADDR, HUMAUX_GATEWAY_PG_DSN, HUMAUX_GATEWAY_SESSION_LOCK_CHECK_SECONDS, HUMAUX_TEST_PG_DSN,
-//!   HUMAUX_TEST_QDRANT_PORT]; modules=[gateway::bootstrap, humaux-testkit]
+//!   HUMAUX_TEST_QDRANT_PORT]; modules=[gateway::bootstrap, humaux-testkit, telemetry::degrade]
 //! Called-by: [cargo-test]
 //! Invariants: [every listener port is taken free at run time on 127.0.0.1 and every socket is the test's own; the
 //!   PG-down case revokes CONNECT only on its own throwaway database humaux_thread_c34_gw_<pid>_<n>, dropped by the
@@ -23,6 +23,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use humaux_gateway::bootstrap::registry;
+use humaux_telemetry::degrade::DegradeCode;
 use humaux_testkit::{ExternalDep, skip_or_fail};
 use postgres::{Client, NoTls};
 use serde_json::Value;
@@ -623,11 +624,25 @@ fn status_never_carries_a_secret_value() {
     for dep in ["pg", "retrieval_rpc", "qdrant"] {
         assert!(doc["readiness"][dep]["state"].is_string(), "{doc}");
     }
-    assert_eq!(
-        doc["degrade"].as_object().map(|o| o.len()),
-        Some(12),
-        "{doc}"
-    );
+    let degrade = doc["degrade"].as_object().expect("degrade object");
+    for code in DegradeCode::ALL {
+        let key = code.as_str();
+        let entry = degrade
+            .get(key)
+            .and_then(Value::as_object)
+            .unwrap_or_else(|| panic!("missing degrade object for {key}"));
+        assert_eq!(
+            entry.get("count").and_then(Value::as_u64),
+            Some(0),
+            "{key}.count"
+        );
+        assert_eq!(
+            entry.get("last_fired_at"),
+            Some(&Value::Null),
+            "{key}.last_fired_at"
+        );
+    }
+    assert_eq!(degrade.len(), DegradeCode::ALL.len());
     let (_, _, metrics) = get(ops, "/metrics").expect("ops answers");
     assert!(canaries.iter().all(|c| !metrics.contains(c.as_str())));
 }
