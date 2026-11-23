@@ -408,15 +408,14 @@ async fn spawn_semantic_worker(expected_gateway_uid: u32) -> String {
     let calls = humaux_adapters::postgres::RetrievalWorkerDbPool::connect(&pg_dsn)
         .await
         .expect("retrieval worker db pool");
-    let state = Arc::new(humaux_retrieval_worker::rpc::RpcState {
+    let state = Arc::new(humaux_retrieval_worker::rpc::RpcState::new(
         expected_gateway_uid,
         calls,
-        pg_dsn,
-        scanner: semantic_scanner(),
-        embedder: semantic_provider(),
-        dimension: 4,
-        provider_id: "gateway-test-provider".to_owned(),
-    });
+        semantic_scanner(),
+        semantic_provider(),
+        4,
+        "gateway-test-provider".to_owned(),
+    ));
     // dep: UDS(serve) — test serves the real retrieval-worker RPC router on a temp socket
     let listener = tokio::net::UnixListener::bind(&socket_path).expect("bind worker rpc socket");
     // ADR-0066 D-L: the gateway's dial refuses a socket with `other` bits; a server socket is 0660.
