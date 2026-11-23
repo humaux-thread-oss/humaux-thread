@@ -97,7 +97,7 @@ use humaux_application::independent_audit::{AuditIdentity, IndependentAuditStore
 use humaux_application::read_quota::{QuotaPolicyFacts, ReadQuotaStore, ReservationLease};
 use humaux_application::retrieval_embedding_port::RetrievalEmbeddingPort;
 use humaux_application::{
-    recall_read::{GenerationStamp, RerankLane},
+    recall_read::{GenerationStamp, MemoryEnumerationReadPort, MemoryGetReadPort, RerankLane},
     signed_token::TokenKeys,
 };
 use humaux_cache::CacheConfig;
@@ -2937,6 +2937,36 @@ pub struct ContextRecallReadWiring {
 impl ContextRecallReadWiring {
     pub fn new(pool: Arc<RuntimeDbPool>) -> Self {
         Self { pool }
+    }
+
+    pub fn materialized_reads(&self) -> &(impl MemoryGetReadPort + MemoryEnumerationReadPort) {
+        self.pool.as_ref()
+    }
+
+    pub fn candidate_decisions(
+        &self,
+    ) -> impl humaux_application::distill::CandidateDecisionStore + '_ {
+        candidate_decision_store(&self.pool)
+    }
+
+    pub fn lifecycle(&self) -> impl humaux_application::lifecycle_execution::LifecycleStore + '_ {
+        lifecycle_store(&self.pool)
+    }
+
+    pub fn deletion(&self) -> impl humaux_application::forget::DeletionStore + '_ {
+        deletion_store(&self.pool)
+    }
+
+    pub fn subjects(&self) -> impl humaux_application::lifecycle_execution::SubjectStore + '_ {
+        subject_store(&self.pool)
+    }
+
+    pub fn bindings(&self) -> impl humaux_application::lifecycle_execution::BindingStore + '_ {
+        binding_store(&self.pool)
+    }
+
+    pub fn grep(&self) -> impl humaux_application::recall_read::GrepStore + '_ {
+        grep_store(&self.pool)
     }
 
     pub fn route(&self) -> impl humaux_application::recall_read::RecallRoutePort + '_ {
