@@ -47,6 +47,7 @@ env:
 
 jobs:
   experiment:
+    if: github.ref != 'refs/heads/exp/newarch-retrieval-ci' || inputs.args != 'newarch-synthetic-fixture'
     name: cargo xtask <experiment>
     runs-on: ubuntu-24.04-arm
     # The longest legitimate run is the gate soak: SOAK_SECS=1800 + SOAK_DRAIN=420 = 37 min, the gate defaults in
@@ -109,3 +110,23 @@ jobs:
           path: experiment-results/**/*.json
           if-no-files-found: warn
           retention-days: 14
+
+  newarch-synthetic-fixture:
+    if: github.ref == 'refs/heads/exp/newarch-retrieval-ci' && inputs.args == 'newarch-synthetic-fixture'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+      - name: Validate synthetic fixture shape without models or dataset locks
+        run: |
+          mkdir -p experiment-results
+          python3 experiments/newarch/synthetic.py --report experiment-results/fixture.json
+          (cd experiment-results && sha256sum -- fixture.json > SHA256SUMS)
+      - uses: actions/upload-artifact@v4.6.2
+        with:
+          name: newarch-synthetic-fixture
+          path: experiment-results/
+          if-no-files-found: error
+          retention-days: 7

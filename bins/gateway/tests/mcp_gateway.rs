@@ -17601,3 +17601,6 @@ fn native_mcp_sourced_put_source_version_conflict() {
         });
     });
 }
+
+#[path = "support/newarch_seam.rs"]
+mod newarch_seam;
