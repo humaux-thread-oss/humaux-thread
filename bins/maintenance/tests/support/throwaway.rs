@@ -29,7 +29,7 @@
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
@@ -250,15 +250,54 @@ impl Db {
     }
 }
 
-/// One run with exactly `env`.
-pub fn run(args: &[&str], env: &[(&str, String)]) -> Output {
-    // dep: subprocess(humaux-maintenance) — one run with exactly `env`
-    Command::new(BIN)
+fn maintenance_command(args: &[&str], env: &[(&str, String)]) -> Command {
+    // dep: subprocess(humaux-maintenance)
+    let mut command = Command::new(BIN);
+    command
         .args(args)
         .env_clear()
-        .envs(env.iter().map(|(k, v)| (k, v)))
+        .envs(env.iter().map(|(k, v)| (k, v)));
+    command
+}
+
+pub fn run(args: &[&str], env: &[(&str, String)]) -> Output {
+    maintenance_command(args, env)
         .output()
         .expect("run humaux-maintenance")
+}
+
+pub fn run_expecting_exit(
+    args: &[&str],
+    env: &[(&str, String)],
+    within: Duration,
+) -> (ExitStatus, String) {
+    let mut child = maintenance_command(args, env)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn_reaped("spawn humaux-maintenance");
+    let deadline = Instant::now() + within;
+    let mut stderr = child.stderr.take().expect("stderr pipe");
+    let drain = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        stderr.read_to_end(&mut bytes).expect("read stderr");
+        bytes
+    });
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("try_wait") {
+            break Some(status);
+        }
+        if Instant::now() >= deadline {
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    drop(child);
+    let stderr = String::from_utf8_lossy(&drain.join().expect("drain stderr")).into_owned();
+    let status = status.unwrap_or_else(|| {
+        panic!("humaux-maintenance {args:?} did not exit within {within:?}; stderr:\n{stderr}")
+    });
+    (status, stderr)
 }
 
 /// UTC month start `months` after the current one, as SQL (ADR-0063 D-D step 5 arithmetic).
