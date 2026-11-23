@@ -1,5 +1,5 @@
 //! `xtask::architecture_check` — CI gate family for §53.3 / §55.1 / §48.0① / §59.1 / §78.3 architecture boundary lints.
-//! Depends-on: crates=[humaux-domain, humaux-protocol, proc-macro2, serde_json, syn, toml]; services=[PostgreSQL(any) r=[ops.commit_seq_seq, ops.model_call_ledger, ops.provider_health_current, ops.reasoning_account_health_observations, ops.reasoning_provider_health_observations, private.continuity_facet_evidence_links, private.continuity_facet_memory_links, private.continuity_facet_slots, private.continuity_facet_versions, private.continuity_projects, private.curation_candidate_targets, private.curation_candidates, private.memory_projects, private.memory_projects_live, private.nodes, private.publish_continuity_facet, private.read_continuity_project_storage_v1, private.register_continuity_project, private.subjects, public.entities] w=[control.boundary_writer_fixture, coord.tasks, private.context_bindings, private.evidence_objects, private.evidence_projects, private.evidence_task_runs, private.memory_evidence, private.memory_projects, private.memory_records, private.processing_runs, private.task_binding_grants, projection.stream_log] x=[control.deletion_request_accept, control.deletion_request_freeze, control.resolve_user_reasoning_admission, ops.i4_authority_scan, ops.reasoning_health_observation_reject_mutation, ops.reasoning_model_call_validate, private.memory_in_project, private.publish_continuity_facet, private.read_continuity_project_storage_v1], subprocess(cargo), subprocess(rustc)]; env=[CARGO_MANIFEST_DIR, CARGO_TARGET_DIR, GITHUB_ACTIONS, HUMAUX_NO_PYTHON_COMPOSE_JSON, HUMAUX_REQUIRE_DOCKER]; modules=[domain::affect, domain::confirm, domain::plan, domain::subject, protocol::mcp_catalog, xtask::known_red, xtask::serial_lane]
+//! Depends-on: crates=[humaux-domain, humaux-protocol, proc-macro2, serde_json, syn, toml]; services=[PostgreSQL(any) r=[ops.commit_seq_seq, ops.model_call_ledger, ops.provider_health_current, ops.reasoning_account_health_observations, ops.reasoning_provider_health_observations, private.continuity_facet_evidence_links, private.continuity_facet_memory_links, private.continuity_facet_slots, private.continuity_facet_versions, private.continuity_projects, private.curation_candidate_targets, private.curation_candidates, private.memory_projects, private.memory_projects_live, private.nodes, private.publish_continuity_facet, private.read_continuity_project_storage_v1, private.register_continuity_project, private.subjects, public.entities] w=[control.boundary_writer_fixture, coord.tasks, private.context_bindings, private.evidence_objects, private.evidence_projects, private.evidence_task_runs, private.memory_evidence, private.memory_projects, private.memory_records, private.processing_runs, private.task_binding_grants, projection.stream_log] x=[control.deletion_request_accept, control.deletion_request_freeze, control.resolve_user_reasoning_admission, ops.i4_authority_scan, ops.reasoning_health_observation_reject_mutation, ops.reasoning_model_call_validate, private.memory_in_project, private.publish_continuity_facet, private.read_continuity_project_storage_v1], subprocess(cargo), subprocess(git), subprocess(rustc), subprocess(sh)]; env=[CARGO_MANIFEST_DIR, CARGO_TARGET_DIR, GITHUB_ACTIONS, HUMAUX_IMAGE_CONTEXT_DIR, HUMAUX_NO_PYTHON_COMPOSE_JSON, HUMAUX_REQUIRE_DOCKER]; modules=[domain::affect, domain::confirm, domain::plan, domain::subject, protocol::mcp_catalog, xtask::known_red, xtask::serial_lane]
 //! Called-by: [xtask::direction_table, xtask::known_red, xtask::main, xtask::vocab_check]
 //! Invariants: [each sub-check reports pass/fail/not_applicable independently except HEX-COVERAGE/LAYER/CONTEXT/WRITER which are two-state and fail on named missing inputs (ADR-0130 / #520); not_applicable names the missing object (§57.1); exit 1 iff any sub-check fails; G-M23-3 / G-M23-3b read docs/architecture/db_objects.md and backup_catalog.toml and fail, never not_applicable, on a missing file or an inventory without foreign-key blocks; G-M23-3b also fails unless every D5_RESTORE_DEPENDENCIES entry is a KNOWLEDGE catalog row (M23 D5)]
 //! Spec: Baseline §53.3; §55.1; §59.1; §65; §78.3; §78; §78.1; §78.4; §52.4; §22.1; §23.1④; ADR-0110 D-B; ADR-0110 D-C; ADR-0121 D-A; ADR-0123 D3
@@ -2352,7 +2352,424 @@ fn hex_index(root: &Path, catalog: &HexCatalog) -> Result<HexIndex, Vec<String>>
     }
 }
 
-const CALL_INVENTORY_TARGET: &str = "aarch64-unknown-linux-gnu";
+const RELEASE_MATRIX: &str = "deploy/release/matrix.toml";
+
+struct ReleaseMatrix {
+    target: String,
+    feature_args: Vec<String>,
+    #[cfg(test)]
+    proof: ReleaseProof,
+}
+
+#[cfg(test)]
+struct ReleaseProof {
+    host: String,
+    platform: String,
+    ci_runner: String,
+    ci_check_args: Vec<String>,
+    runtime_image: String,
+    postgres_image: String,
+    image_targets: Vec<String>,
+    builder_images: BTreeMap<String, String>,
+}
+
+fn release_matrix(root: &Path) -> Result<ReleaseMatrix, String> {
+    let text = fs::read_to_string(root.join(RELEASE_MATRIX))
+        .map_err(|error| format!("{RELEASE_MATRIX}: {error}"))?;
+    let matrix: toml::Value =
+        toml::from_str(&text).map_err(|error| format!("{RELEASE_MATRIX}: {error}"))?;
+    let string = |key: &str| {
+        matrix
+            .get(key)
+            .and_then(toml::Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| format!("{RELEASE_MATRIX}: missing {key}"))
+    };
+    let default_features = matrix
+        .get("default_features")
+        .and_then(toml::Value::as_bool)
+        .ok_or_else(|| format!("{RELEASE_MATRIX}: missing default_features"))?;
+    let mut feature_args = Vec::new();
+    if !default_features {
+        feature_args.push("--no-default-features".into());
+    }
+    for feature in hex_strings(matrix.get("features"), "release matrix features")? {
+        feature_args.extend(["--features".into(), feature]);
+    }
+    Ok(ReleaseMatrix {
+        target: string("target")?,
+        feature_args,
+        #[cfg(test)]
+        proof: ReleaseProof {
+            host: string("host")?,
+            platform: string("platform")?,
+            ci_runner: string("ci_runner")?,
+            ci_check_args: hex_strings(
+                matrix.get("ci_check_args"),
+                "release matrix ci_check_args",
+            )?,
+            runtime_image: string("runtime_image")?,
+            postgres_image: string("postgres_image")?,
+            image_targets: hex_strings(
+                matrix.get("image_targets"),
+                "release matrix image_targets",
+            )?,
+            builder_images: matrix
+                .get("builder_images")
+                .and_then(toml::Value::as_table)
+                .ok_or_else(|| format!("{RELEASE_MATRIX}: missing builder_images"))?
+                .iter()
+                .map(|(version, image)| {
+                    image
+                        .as_str()
+                        .map(|image| (version.clone(), image.to_owned()))
+                        .ok_or_else(|| {
+                            format!("{RELEASE_MATRIX}: invalid builder image for {version}")
+                        })
+                })
+                .collect::<Result<_, _>>()?,
+        },
+    })
+}
+
+#[cfg(test)]
+const RELEASE_CONTEXT: &str = "/tmp/humaux-h1-release-plan";
+
+#[cfg(test)]
+fn check_release_matrix(root: &Path, matrix: &ReleaseMatrix) -> Result<(), String> {
+    let proof = &matrix.proof;
+    // dep: subprocess(git) — ADR-0066 builds Dockerfiles and toolchain from the selected commit
+    let head = inventory_command(root, Command::new("git").args(["rev-parse", "HEAD"]))?;
+    let head = head.trim();
+    let committed = |path: &str| {
+        // dep: subprocess(git) — ADR-0066 selected source object
+        inventory_command(
+            root,
+            Command::new("git").args(["show", &format!("{head}:{path}")]),
+        )
+    };
+    let toolchain = committed("rust-toolchain.toml")?;
+    let toolchain: toml::Value = toml::from_str(&toolchain).map_err(|error| error.to_string())?;
+    let toolchain = toolchain
+        .get("toolchain")
+        .and_then(|table| table.get("channel"))
+        .and_then(toml::Value::as_str)
+        .ok_or("release matrix drift: missing toolchain channel")?;
+    let dockerfile = committed("deploy/images/humaux/Dockerfile")?;
+    let postgres = committed("deploy/images/postgres/Dockerfile")?;
+    let app_stages = release_stages(&dockerfile)?;
+    let pg_stages = release_stages(&postgres)?;
+    if proof.platform != "linux/arm64"
+        || proof.host != "aarch64-unknown-linux-gnu"
+        || matrix.target != proof.host
+        || !dockerfile.lines().any(|line| {
+            line.trim_start().starts_with("ADD --checksum=")
+                && line.contains("/onnxruntime-linux-aarch64-")
+        })
+        || app_stages.get("runtime") != Some(&proof.runtime_image.as_str())
+        || !release_image_pin(
+            &proof.runtime_image,
+            "gcr.io/distroless/cc-debian13:nonroot@sha256:",
+        )
+        || pg_stages.get("pg") != Some(&proof.postgres_image.as_str())
+        || !release_image_pin(&proof.postgres_image, "postgres:19.0@sha256:")
+    {
+        return Err("release matrix drift: committed Dockerfiles or native GNU ABI".into());
+    }
+    let cargo_config: toml::Value = toml::from_str(&committed(".cargo/config.toml")?)
+        .map_err(|error| format!(".cargo/config.toml: {error}"))?;
+    let ci = fs::read_to_string(root.join(".github/workflows/ci.yml"))
+        .map_err(|error| error.to_string())?;
+    if cargo_config
+        .get("build")
+        .and_then(|build| build.get("target"))
+        .is_some()
+        || ci
+            .lines()
+            .any(|line| line.trim_start().starts_with("CARGO_BUILD_TARGET:"))
+    {
+        return Err("release matrix drift: Cargo entrypoints must use their native target".into());
+    }
+    check_release_ci(root, proof, &ci)?;
+    for loadgen in [false, true] {
+        // dep: subprocess(sh) — ADR-0066 read-only release dry-run, never launches Docker
+        let mut shell = Command::new("sh");
+        shell
+            .args([
+                "deploy/release/build.sh",
+                head,
+                "--dry-run",
+                "--unreleased",
+                "--sizing",
+                "deploy/env/sizing-a5.env",
+            ])
+            .env("HUMAUX_IMAGE_CONTEXT_DIR", RELEASE_CONTEXT);
+        if loadgen {
+            shell.arg("--with-loadgen");
+        }
+        let plan = inventory_command(root, &mut shell)?;
+        check_release_builder(&plan, matrix, toolchain)?;
+        check_release_targets(&plan, proof, &app_stages, loadgen)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+fn release_image_pin(image: &str, family: &str) -> bool {
+    image.strip_prefix(family).is_some_and(|digest| {
+        digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+    })
+}
+
+#[cfg(test)]
+fn release_stages(dockerfile: &str) -> Result<BTreeMap<&str, &str>, String> {
+    let mut stages = BTreeMap::new();
+    for line in dockerfile.lines() {
+        let parts: Vec<_> = line.split_whitespace().collect();
+        if parts
+            .first()
+            .is_some_and(|word| word.eq_ignore_ascii_case("from"))
+        {
+            let &[_, image, alias, stage] = parts.as_slice() else {
+                return Err(format!("release matrix drift: Dockerfile stage {line:?}"));
+            };
+            if !alias.eq_ignore_ascii_case("as") || stages.insert(stage, image).is_some() {
+                return Err(format!("release matrix drift: Dockerfile stage {line:?}"));
+            }
+        }
+    }
+    Ok(stages)
+}
+
+#[cfg(test)]
+fn release_option<'a>(args: &[&'a str], flag: &str) -> Result<&'a str, String> {
+    let mut values = args.iter().enumerate().filter_map(|(index, &arg)| {
+        if arg == flag {
+            Some(args.get(index + 1).copied())
+        } else {
+            arg.strip_prefix(flag)?.strip_prefix('=').map(Some)
+        }
+    });
+    match (values.next(), values.next()) {
+        (Some(Some(value)), None) if !value.is_empty() && !value.starts_with('-') => Ok(value),
+        _ => Err(format!(
+            "release matrix drift: expected exactly one {flag} with a value"
+        )),
+    }
+}
+
+#[cfg(test)]
+fn release_builder_image<'a>(args: &[&'a str]) -> Option<&'a str> {
+    let mut args = args.iter().copied();
+    while let Some(arg) = args.next() {
+        let (flag, inline) = arg
+            .split_once('=')
+            .map_or((arg, None), |(flag, value)| (flag, Some(value)));
+        if !matches!(
+            flag,
+            "--name" | "--platform" | "--memory" | "--memory-swap" | "--cpus" | "-e" | "-v" | "-w"
+        ) {
+            return (!arg.starts_with('-') && inline.is_none() && args.next().is_none())
+                .then_some(arg);
+        }
+        inline
+            .or_else(|| args.next())
+            .filter(|value| !value.is_empty() && !value.starts_with('-'))?;
+    }
+    None
+}
+
+#[cfg(test)]
+fn check_release_builder(
+    plan: &str,
+    matrix: &ReleaseMatrix,
+    toolchain: &str,
+) -> Result<(), String> {
+    let mut builders = plan
+        .lines()
+        .filter_map(|line| line.strip_prefix("DRY docker run "));
+    let command = builders
+        .next()
+        .filter(|_| builders.next().is_none())
+        .ok_or("release matrix drift: expected one effective Docker builder")?;
+    let (docker, cargo) = command
+        .split_once(" sh -c cargo build ")
+        .ok_or("release matrix drift: missing effective Cargo build")?;
+    let args: Vec<_> = docker.split_whitespace().collect();
+    let platform = release_option(&args, "--platform")?;
+    let image = release_builder_image(&args)
+        .ok_or("release matrix drift: expected exactly one effective BUILDER image")?;
+    let proof = &matrix.proof;
+    if proof.builder_images.get(toolchain).map(String::as_str) != Some(image)
+        || !release_image_pin(image, &format!("rust:{toolchain}-slim-trixie@sha256:"))
+    {
+        return Err(format!(
+            "release matrix drift: effective builder {image} for {toolchain}"
+        ));
+    }
+    let env: Vec<_> = args
+        .windows(2)
+        .filter(|pair| pair[0] == "-e")
+        .filter_map(|pair| pair[1].strip_prefix("RUSTUP_TOOLCHAIN="))
+        .collect();
+    if env != [toolchain] || platform != proof.platform || command.contains("CARGO_BUILD_TARGET") {
+        return Err(format!(
+            "release matrix drift: effective builder platform or toolchain {env:?}"
+        ));
+    }
+    let cargo = cargo
+        .split_once(" && ")
+        .map(|(flags, _)| flags.split_whitespace().collect::<Vec<_>>());
+    let mut flags = vec![
+        "--release",
+        "--locked",
+        "--workspace",
+        "--target-dir",
+        "/work/target",
+    ];
+    flags.extend(matrix.feature_args.iter().map(String::as_str));
+    if cargo != Some(flags) {
+        return Err(format!(
+            "release matrix drift: effective Cargo flags {cargo:?}"
+        ));
+    }
+    println!(
+        "H1 release builder={image} platform={} toolchain={toolchain}",
+        proof.platform
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+fn check_release_targets(
+    plan: &str,
+    proof: &ReleaseProof,
+    stages: &BTreeMap<&str, &str>,
+    loadgen: bool,
+) -> Result<(), String> {
+    let tag = plan
+        .lines()
+        .find_map(|line| line.strip_prefix("build.sh: sha="))
+        .and_then(|line| {
+            line.split_whitespace()
+                .find_map(|word| word.strip_prefix("tag="))
+        })
+        .ok_or("release matrix drift: missing release tag")?;
+    let mut expected: BTreeSet<&str> = proof.image_targets.iter().map(String::as_str).collect();
+    if loadgen {
+        expected.insert("loadgen");
+    }
+    let expected_count = proof.image_targets.len() + usize::from(loadgen);
+    if expected.len() != expected_count || !expected.contains("pg") || expected.len() < 2 {
+        return Err("release matrix drift: invalid expected image targets".into());
+    }
+    let mut seen = BTreeSet::new();
+    for command in plan
+        .lines()
+        .filter_map(|line| line.strip_prefix("DRY docker buildx build "))
+    {
+        let args: Vec<_> = command.split_whitespace().collect();
+        let (image, release_tag) = release_option(&args, "-t")?
+            .strip_prefix("humaux-")
+            .and_then(|label| label.split_once(':'))
+            .ok_or("release matrix drift: missing effective release image tag")?;
+        let stage = release_option(&args, "--target")?;
+        if stage != image {
+            return Err(format!(
+                "release matrix drift: {image} selects stage {stage}"
+            ));
+        }
+        let dockerfile = if image == "pg" { "postgres" } else { "humaux" };
+        let path = format!("{RELEASE_CONTEXT}/deploy/images/{dockerfile}/Dockerfile");
+        if !expected.contains(image)
+            || !seen.insert(image)
+            || release_tag != tag
+            || release_option(&args, "--platform")? != proof.platform
+            || release_option(&args, "-f")? != path
+        {
+            return Err(format!(
+                "release matrix drift: effective target {image} arguments {args:?}"
+            ));
+        }
+        let base = if image == "pg" {
+            &proof.postgres_image
+        } else {
+            let mut ancestor = stage;
+            for _ in 0..stages.len() {
+                if ancestor == "runtime" {
+                    break;
+                }
+                ancestor = stages.get(ancestor).copied().unwrap_or_default();
+            }
+            if ancestor != "runtime" {
+                return Err(format!(
+                    "release matrix drift: release target {image} does not inherit runtime"
+                ));
+            }
+            &proof.runtime_image
+        };
+        println!(
+            "H1 release image={image} stage={stage} platform={} base={base}",
+            proof.platform
+        );
+    }
+    if seen != expected {
+        return Err(format!(
+            "release matrix drift: effective targets {seen:?}, expected {expected:?}"
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+fn check_release_ci(root: &Path, matrix: &ReleaseProof, ci: &str) -> Result<(), String> {
+    let lint = ci
+        .split_once("\n  lint:\n")
+        .ok_or("release matrix drift: missing ci.yml lint job")?
+        .1
+        .lines()
+        .take_while(|line| {
+            !line.starts_with("  ") || line.starts_with("    ") || line.starts_with("  #")
+        })
+        .collect::<Vec<_>>();
+    let runner = lint
+        .iter()
+        .find_map(|line| line.strip_prefix("    runs-on: "));
+    if runner != Some(matrix.ci_runner.as_str()) || !matrix.ci_runner.ends_with("-arm") {
+        return Err(format!(
+            "release matrix drift: ci.yml lint runner {runner:?}"
+        ));
+    }
+    let check = lint
+        .iter()
+        .filter_map(|line| {
+            line.trim_start()
+                .strip_prefix("run: cargo check ")
+                .map(|args| args.split_whitespace().collect::<Vec<_>>())
+        })
+        .collect::<Vec<_>>();
+    if check
+        != [matrix
+            .ci_check_args
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()]
+    {
+        return Err(format!(
+            "release matrix drift: ci.yml Cargo check flags {check:?}"
+        ));
+    }
+    if std::env::var_os("GITHUB_ACTIONS").is_some() {
+        // dep: subprocess(rustc) — ADR-0139 native CI host
+        let version = inventory_command(root, Command::new("rustc").arg("-vV"))?;
+        let host = version.lines().find_map(|line| line.strip_prefix("host: "));
+        if host != Some(matrix.host.as_str()) {
+            return Err(format!("release matrix drift: CI compiler host {host:?}"));
+        }
+    }
+    Ok(())
+}
 
 type CallPath = Vec<String>;
 type CallBindings = BTreeMap<CallPath, BTreeSet<CallPath>>;
@@ -2463,11 +2880,14 @@ impl CallCfg<'_> {
 
 #[derive(Default)]
 struct CallInventory {
+    release_target: String,
     bindings: CallBindings,
     functions: BTreeMap<CallPath, String>,
     sites: Vec<CallSite>,
     source_files: BTreeSet<String>,
     direction_modules: BTreeMap<CallPath, (String, String)>,
+    #[cfg(test)]
+    direction_public_modules: BTreeSet<CallPath>,
     direction_names: BTreeSet<CallPath>,
     direction_macro_modules: BTreeSet<CallPath>,
     direction_refs: Vec<CallSite>,
@@ -2495,6 +2915,17 @@ struct CallSite {
     first_arg: Option<String>,
     transaction: Option<String>,
     trait_impl: Option<CallPath>,
+    #[cfg(test)]
+    public_reexport: Option<PublicReexport>,
+    #[cfg(test)]
+    forbidden_extern_crate: Option<String>,
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PublicReexport {
+    Named,
+    Glob,
 }
 
 struct DirectionFunction {
@@ -2817,6 +3248,10 @@ impl CallInventory {
         use syn::ext::IdentExt;
         let name = module.ident.unraw().to_string();
         let child_scope: CallPath = scope.iter().cloned().chain([name.clone()]).collect();
+        #[cfg(test)]
+        if options.scan_directions && matches!(module.vis, syn::Visibility::Public(_)) {
+            self.direction_public_modules.insert(child_scope.clone());
+        }
         let explicit = options.cfg.module_path(&module.attrs);
         if let Some((_, sub)) = &module.content {
             let child = dir.join(explicit.as_deref().unwrap_or(&name));
@@ -3050,6 +3485,10 @@ impl CallVisitor<'_, '_> {
             first_arg: self.first_arg.clone(),
             transaction: self.transaction.clone(),
             trait_impl: self.trait_impl.clone(),
+            #[cfg(test)]
+            public_reexport: None,
+            #[cfg(test)]
+            forbidden_extern_crate: None,
         }
     }
 
@@ -3255,22 +3694,56 @@ impl<'ast> syn::visit::Visit<'ast> for CallVisitor<'_, '_> {
                 "reexport"
             },
         );
-        for (_, path) in imports {
-            self.direction_path(
-                &path,
-                node.leading_colon.is_some(),
-                node.use_token.span.start().line,
-            );
+        for (_name, path) in imports {
+            if !path.is_empty() {
+                let site = self.site(
+                    &path,
+                    node.leading_colon.is_some(),
+                    node.use_token.span.start().line,
+                    false,
+                );
+                #[cfg(test)]
+                let site = CallSite {
+                    public_reexport: matches!(node.vis, syn::Visibility::Public(_)).then_some(
+                        if _name == "*" {
+                            PublicReexport::Glob
+                        } else {
+                            PublicReexport::Named
+                        },
+                    ),
+                    ..site
+                };
+                self.direction_refs.push(site);
+            }
         }
         self.kind = kind;
     }
 
     fn visit_item_extern_crate(&mut self, node: &'ast syn::ItemExternCrate) {
+        let previous = self.kind;
+        if !matches!(node.vis, syn::Visibility::Inherited) {
+            self.kind = "reexport";
+        }
+        #[cfg(test)]
+        let start = self.direction_refs.len();
         self.direction_path(
             &[node.ident.to_string()],
             false,
             node.ident.span().start().line,
         );
+        #[cfg(test)]
+        if let Some(site) = self.direction_refs.get_mut(start) {
+            use syn::ext::IdentExt;
+
+            let package = node.ident.unraw().to_string();
+            if package.starts_with("humaux_") {
+                site.forbidden_extern_crate = Some(package);
+            }
+            if matches!(node.vis, syn::Visibility::Public(_)) {
+                site.public_reexport = Some(PublicReexport::Named);
+            }
+        }
+        self.kind = previous;
     }
 
     fn visit_path(&mut self, node: &'ast syn::Path) {
@@ -3580,25 +4053,30 @@ fn inventory_command(root: &Path, command: &mut Command) -> Result<String, Strin
     String::from_utf8(output.stdout).map_err(|e| format!("{program}: {e}"))
 }
 
-fn call_release_features(root: &Path) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
+fn call_release_features(
+    root: &Path,
+    matrix: &ReleaseMatrix,
+) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
     // dep: subprocess(cargo) — ADR-0139 U2 release normal/build feature graph
     let mut cargo = Command::new("cargo");
     let features = inventory_command(
         root,
-        cargo.args([
-            "tree",
-            "--locked",
-            "--offline",
-            "--workspace",
-            "--target",
-            CALL_INVENTORY_TARGET,
-            "--edges",
-            "normal,build",
-            "--prefix",
-            "none",
-            "--format",
-            "{p}\t{f}",
-        ]),
+        cargo
+            .args([
+                "tree",
+                "--locked",
+                "--offline",
+                "--workspace",
+                "--target",
+                &matrix.target,
+                "--edges",
+                "normal,build",
+                "--prefix",
+                "none",
+                "--format",
+                "{p}\t{f}",
+            ])
+            .args(&matrix.feature_args),
     )?;
     let mut feature_map = BTreeMap::<String, BTreeSet<String>>::new();
     for line in features.lines() {
@@ -3646,17 +4124,26 @@ fn call_dependency_aliases(
 
 fn call_inventory(root: &Path, directions: bool) -> Result<CallInventory, String> {
     let root = root.canonicalize().map_err(|e| e.to_string())?;
-    let packages = metadata_packages(&workspace_metadata_json(&root)?)?;
-    let feature_map = call_release_features(&root)?;
+    let matrix = release_matrix(&root)?;
+    call_inventory_with_matrix(&root, directions, matrix)
+}
+
+fn call_inventory_with_matrix(
+    root: &Path,
+    directions: bool,
+    matrix: ReleaseMatrix,
+) -> Result<CallInventory, String> {
+    let packages = metadata_packages(&workspace_metadata_json(root)?)?;
+    let feature_map = call_release_features(root, &matrix)?;
     // dep: subprocess(rustc) — ADR-0139 U2 release target cfg
     let mut rustc = Command::new("rustc");
     let platform = inventory_command(
-        &root,
+        root,
         rustc.args([
             "--print",
             "cfg",
             "--target",
-            CALL_INVENTORY_TARGET,
+            &matrix.target,
             "-C",
             "debug-assertions=no",
         ]),
@@ -3664,7 +4151,10 @@ fn call_inventory(root: &Path, directions: bool) -> Result<CallInventory, String
     .lines()
     .map(str::to_owned)
     .collect();
-    let mut graph = CallInventory::default();
+    let mut graph = CallInventory {
+        release_target: matrix.target,
+        ..CallInventory::default()
+    };
     let libs: BTreeMap<_, _> = packages
         .iter()
         .flat_map(|package| {
@@ -3703,7 +4193,7 @@ fn call_inventory(root: &Path, directions: bool) -> Result<CallInventory, String
     for package in &packages {
         scan_call_package(
             &mut graph,
-            &root,
+            root,
             package,
             &libs,
             directions,
@@ -3746,7 +4236,12 @@ fn scan_call_package(
     };
     if directions {
         graph.direction_manifests.extend(direction_manifest_rows(
-            root, manifest, package, libs, &cfg,
+            root,
+            manifest,
+            package,
+            libs,
+            &cfg,
+            &graph.release_target,
         )?);
     }
     let aliases = call_dependency_aliases(package, libs, "normal")?;
@@ -3826,7 +4321,7 @@ fn direction_call_inventory(root: &Path) -> i32 {
             let results = graph.results();
             println!(
                 "coverage\t{}\t{}\t{}",
-                CALL_INVENTORY_TARGET,
+                graph.release_target,
                 graph.source_files.len(),
                 results.len()
             );
@@ -3863,7 +4358,7 @@ struct DirectionManifest {
     alias: String,
     platform: String,
     release: bool,
-    optional: bool,
+    test_only: bool,
 }
 
 fn direction_manifest_rows(
@@ -3872,6 +4367,7 @@ fn direction_manifest_rows(
     package: &serde_json::Value,
     libs: &BTreeMap<&str, &str>,
     cfg: &CallCfg<'_>,
+    release_target: &str,
 ) -> Result<Vec<DirectionManifest>, String> {
     let source = display(root, manifest);
     let text = fs::read_to_string(manifest).map_err(|e| format!("{source}: {e}"))?;
@@ -3889,17 +4385,27 @@ fn direction_manifest_rows(
         let optional = dep["optional"]
             .as_bool()
             .ok_or("missing dependency optional flag")?;
+        let activates = |deps: &serde_json::Value| {
+            deps.as_array().is_some_and(|deps| {
+                deps.iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .any(|part| {
+                        part.strip_prefix("dep:") == Some(alias)
+                            || part.split_once('/').is_some_and(|(dep, _)| dep == alias)
+                    })
+            })
+        };
         let enabled = cfg.features.contains(alias)
-            || cfg.features.iter().any(|feature| {
-                package["features"][feature].as_array().is_some_and(|deps| {
-                    deps.iter()
-                        .filter_map(serde_json::Value::as_str)
-                        .any(|part| {
-                            part.strip_prefix("dep:") == Some(alias)
-                                || part.split_once('/').is_some_and(|(dep, _)| dep == alias)
-                        })
-                })
-            });
+            || cfg
+                .features
+                .iter()
+                .any(|feature| activates(&package["features"][feature]));
+        let activators: Vec<_> = package["features"]
+            .as_object()
+            .ok_or("missing package features")?
+            .iter()
+            .filter_map(|(feature, deps)| activates(deps).then_some(feature.as_str()))
+            .collect();
         let platform = dep["target"].as_str().unwrap_or("");
         let on_platform = if platform.starts_with("cfg(") {
             syn::parse_str::<syn::MetaList>(platform)
@@ -3907,7 +4413,7 @@ fn direction_manifest_rows(
                 .map(|condition| cfg.enabled(&condition))
                 .map_err(|e| format!("{source}: {platform}: {e}"))?
         } else {
-            platform.is_empty() || platform == CALL_INVENTORY_TARGET
+            platform.is_empty() || platform == release_target
         };
         let table = if kind == "build" {
             "build-dependencies"
@@ -3927,7 +4433,13 @@ fn direction_manifest_rows(
             alias: alias.to_owned(),
             platform: platform.to_owned(),
             release: on_platform && (!optional || enabled),
-            optional,
+            test_only: optional
+                && package["name"] == "humaux-maintenance"
+                && kind == "normal"
+                && platform.is_empty()
+                && target == "humaux-testkit"
+                && alias == target
+                && activators == ["test-support"],
         });
     }
     Ok(rows)
@@ -4237,7 +4749,7 @@ fn direction_report(root: &Path) -> Result<(), String> {
     }
     println!(
         "direction-coverage\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
-        CALL_INVENTORY_TARGET,
+        graph.release_target,
         files.len(),
         graph.direction_modules.len(),
         graph.direction_manifests.len(),
@@ -4270,13 +4782,110 @@ fn direction_manifest_report(graph: &CallInventory, roles: &toml::Value) {
 fn direction_manifest_rule(edge: &DirectionManifest, from: &str, to: &str) -> &'static str {
     if from == "unknown" || to == "unknown" || edge.line == 0 {
         "manifest-proof"
-    } else if edge.release {
-        direction_relation(from, to, &[], true).unwrap_or("allow")
-    } else if edge.optional && to == "test" && edge.package == "humaux-maintenance" {
+    } else if !edge.release && edge.test_only && to == "test" {
         "test-support-inactive"
     } else {
-        "inactive"
+        direction_relation(from, to, &[], true).unwrap_or(if edge.release {
+            "allow"
+        } else {
+            "inactive"
+        })
     }
+}
+
+#[cfg(test)]
+fn package_direction_report(
+    graph: &CallInventory,
+    roles: &toml::Value,
+) -> (Vec<String>, BTreeSet<String>) {
+    let mut problems = Vec::new();
+    let mut named_holds = BTreeSet::new();
+    for edge in &graph.direction_manifests {
+        let from = direction_file_role(roles, &edge.source).unwrap_or("unknown");
+        let to = direction_package_role(
+            roles,
+            edge.target.strip_prefix("humaux-").unwrap_or(&edge.target),
+        )
+        .unwrap_or("unknown");
+        let verdict = direction_manifest_rule(edge, from, to);
+        if !matches!(verdict, "allow" | "inactive" | "test-support-inactive") {
+            problems.push(format!(
+                "{}:{}: {verdict}: {} ({from}) -> {} ({to}) via {} {} {:?}",
+                edge.source,
+                edge.line,
+                edge.package,
+                edge.target,
+                edge.kind,
+                edge.alias,
+                edge.platform
+            ));
+        }
+    }
+    for site in &graph.direction_refs {
+        if let Some(package) = &site.forbidden_extern_crate {
+            problems.push(format!(
+                "{}:{}: forbidden workspace extern crate {package}",
+                site.source, site.line
+            ));
+            continue;
+        }
+        let Some(export) = site.public_reexport else {
+            continue;
+        };
+        let traces = graph.direction_targets(site, false);
+        let foreign = |path: &[String]| {
+            graph.direction_modules.get(&path[..1]).map_or_else(
+                || path[0].starts_with("humaux_") && path[0] != site.scope[0],
+                |(file, _)| !file.split('/').take(2).eq(site.source.split('/').take(2)),
+            )
+        };
+        if export == PublicReexport::Glob
+            && (foreign(&site.path) || traces.iter().flatten().any(|path| foreign(path)))
+        {
+            problems.push(format!(
+                "{}:{}: cross-package public glob {}",
+                site.source,
+                site.line,
+                site.path.join("::")
+            ));
+        } else if export == PublicReexport::Named
+            && traces.is_empty()
+            && graph.direction_workspace_candidate(site)
+        {
+            named_holds.insert(format!(
+                "{}:{} {}",
+                site.source,
+                site.line,
+                site.path.join("::")
+            ));
+        }
+    }
+    problems.sort();
+    problems.dedup();
+    (problems, named_holds)
+}
+
+#[cfg(test)]
+fn package_macro_holds(graph: &CallInventory) -> usize {
+    graph
+        .direction_opaque
+        .iter()
+        .filter(|site| {
+            matches!(site.kind, "macro" | "attribute")
+                && site.placement == "module"
+                && (site.scope.len() == 1 || graph.direction_public_modules.contains(&site.scope))
+        })
+        .map(|site| {
+            (
+                &site.source,
+                &site.target,
+                &site.scope,
+                site.line,
+                site.kind,
+            )
+        })
+        .collect::<BTreeSet<_>>()
+        .len()
 }
 
 fn direction_reference_report(graph: &CallInventory, roles: &toml::Value) -> [usize; 4] {
@@ -20071,6 +20680,50 @@ basis",
     const REVIEW_ROLES: &str =
         "[direction_package]\napplication = 'application'\nadapters = 'outbound'\n";
 
+    #[test]
+    fn direction_release_boundaries() {
+        let root = real_root();
+        let matrix = release_matrix(&root).expect("release matrix");
+        assert_eq!(check_release_matrix(&root, &matrix), Ok(()));
+        let roles = fs::read_to_string(root.join(HEX_MODULES)).unwrap();
+        let roles = toml::from_str(&roles).unwrap();
+        let root = root.canonicalize().unwrap();
+        let graph =
+            call_inventory_with_matrix(&root, true, matrix).expect("release package inventory");
+        assert!(
+            !graph.direction_manifests.is_empty(),
+            "no package declarations checked"
+        );
+        let (problems, named_holds) = package_direction_report(&graph, &roles);
+        println!(
+            "H2 范围: HOLD public macro exports={}",
+            package_macro_holds(&graph)
+        );
+        println!(
+            "H2 范围: HOLD named public re-exports={}",
+            named_holds.len()
+        );
+        for hold in &named_holds {
+            println!("H2 HOLD named {hold}");
+        }
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+        let expected = [
+            "crates/adapters/src/oauth_repo.rs:43 humaux_application::oauth_exchange::ClientKind",
+            "crates/adapters/src/oauth_repo.rs:43 humaux_application::oauth_exchange::GrantStatus",
+            "crates/adapters/src/oauth_repo.rs:43 humaux_application::oauth_exchange::RefreshTokenStatus",
+            "crates/adapters/src/oauth_repo.rs:43 humaux_application::oauth_exchange::RevokeReason",
+        ].map(str::to_owned).into_iter().collect();
+        assert_eq!(
+            named_holds, expected,
+            "H2 named re-export HOLD set changed; review positions"
+        );
+        println!(
+            "Checked {} normal/build declarations for {}",
+            graph.direction_manifests.len(),
+            graph.release_target
+        );
+    }
+
     fn direction_review_manifest(
         tables: &str,
         features: &[&str],
@@ -20119,6 +20772,7 @@ basis",
                 platform: &BTreeSet::from(["unix".into(), "target_os=\"linux\"".into()]),
                 features: &features.iter().map(|f| (*f).to_owned()).collect(),
             },
+            "aarch64-unknown-linux-gnu",
         )
         .unwrap();
         let roles = toml::from_str(&fs::read_to_string(root.join(HEX_MODULES)).unwrap()).unwrap();
@@ -20152,8 +20806,8 @@ basis",
         direction_review_manifest_normal, "", &[], "[dependencies]\nhumaux-adapters = { path = '../adapters' }", &[], "normal:humaux-adapters";
         direction_review_manifest_build, "", &[], format!("[build-dependencies]\n{REVIEW_EDGE}"), &[], "build:wire";
         direction_review_manifest_renamed, "", &[], format!("[dependencies]\n{REVIEW_EDGE}"), &[], "normal:wire";
-        direction_review_manifest_optional, REVIEW_OPTIONAL, &[], REVIEW_OPTIONAL, &["ship"], "normal:wire";
-        direction_review_manifest_target_specific, format!("[target.'cfg(target_os = \"macos\")'.dependencies]\n{REVIEW_EDGE}"), &[], format!("[target.'cfg(target_os = \"linux\")'.dependencies]\n{REVIEW_EDGE}"), &[], "normal:wire";
+        direction_review_manifest_optional, "", &[], REVIEW_OPTIONAL, &[], "normal:wire";
+        direction_review_manifest_target_specific, "", &[], format!("[target.'cfg(target_os = \"macos\")'.dependencies]\n{REVIEW_EDGE}"), &[], "normal:wire";
         direction_review_manifest_dev_isolation, format!("[dev-dependencies]\n{REVIEW_EDGE}"), &[], format!("[dependencies]\n{REVIEW_EDGE}"), &[], "normal:wire";
     );
 
@@ -20532,10 +21186,10 @@ basis",
             package: "humaux-maintenance".into(),
             kind: "normal".into(),
             target: "humaux-testkit".into(),
-            alias: "renamed".into(),
-            platform: "cfg(target_os = \"linux\")".into(),
+            alias: "humaux-testkit".into(),
+            platform: String::new(),
             release: false,
-            optional: true,
+            test_only: true,
         };
         assert_eq!(
             direction_manifest_rule(&edge, "inbound", "test"),

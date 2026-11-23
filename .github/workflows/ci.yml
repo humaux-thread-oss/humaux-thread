@@ -183,6 +183,11 @@ jobs:
         run: cargo xtask vocab-check
       - name: cargo xtask architecture-check
         run: cargo xtask architecture-check
+      - name: Cargo package direction and release matrix (ADR-0139)
+        shell: bash
+        run: |
+          cargo test --locked -p xtask --bin xtask architecture_check::tests::direction_release_boundaries -- --exact --nocapture | tee "$RUNNER_TEMP/release-boundaries.log"
+          grep -Fx 'test architecture_check::tests::direction_release_boundaries ... ok' "$RUNNER_TEMP/release-boundaries.log"
 
       - name: cargo xtask schedule-register
         run: cargo xtask schedule-register
