@@ -1134,6 +1134,13 @@ fn bind_pipeline_key<'q>(
 pub(crate) async fn stream_pipeline_counts_in_txn(
     txn: &mut Txn<'_>,
     key: &StreamKey,
+) -> Result<StreamPipelineCounts, ErrorCode> {
+    context_pipeline_counts_in_txn(txn, key, &[]).await
+}
+
+async fn context_pipeline_counts_in_txn(
+    txn: &mut Txn<'_>,
+    key: &StreamKey,
     failed_intake_seqs: &[i64],
 ) -> Result<StreamPipelineCounts, ErrorCode> {
     let evidence_persisted: i64 = bind_pipeline_key(
@@ -1746,8 +1753,6 @@ async fn assemble_materialized_snapshot(
         .map_err(|_| ErrorCode::DependencyUnavailable)?;
     let (authorization, claims) = if let Some(token) = consistency_token {
         prove_context_write_in_txn(&mut txn, token, &narrowed, expected_family).await?;
-        // The proof binds this exact opaque token to the trusted family and issued row.
-        // Read its version/sequence for the shared overlay without taking another snapshot.
         let claims = decode_consistency_token(token)
             .map_err(|error| HydrateRefusal::from(error).error_code())?;
         (&narrowed, Some(claims))
@@ -1773,7 +1778,7 @@ async fn assemble_materialized_snapshot(
         let overlay = pg_delta_overlay_in_txn(&mut txn, authorization, &key, 0, claims.stream_seq)
             .await
             .map_err(|error| HydrateRefusal::from(error).error_code())?;
-        let (bodies, failures) = materialize_context_overlay_in_txn(
+        let (bodies, mut failures) = materialize_context_overlay_in_txn(
             &mut txn,
             authorization,
             expected_family,
@@ -1783,14 +1788,10 @@ async fn assemble_materialized_snapshot(
             scope.task_id,
         )
         .await?;
-        (
-            bodies,
-            if key == *validated_key {
-                failures
-            } else {
-                Vec::new()
-            },
-        )
+        if key != *validated_key {
+            failures.clear();
+        }
+        (bodies, failures)
     } else {
         (
             materialize_final_bodies_in_txn(
@@ -1818,7 +1819,7 @@ async fn assemble_materialized_snapshot(
         .await
         .map_err(|_| ErrorCode::DependencyUnavailable)?;
     let pipeline =
-        stream_pipeline_counts_in_txn(&mut txn, validated_key, &failed_intake_seqs).await?;
+        context_pipeline_counts_in_txn(&mut txn, validated_key, &failed_intake_seqs).await?;
     txn.commit()
         .await
         .map_err(|_| ErrorCode::DependencyUnavailable)?;

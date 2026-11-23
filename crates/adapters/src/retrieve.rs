@@ -1037,7 +1037,7 @@ async fn materialize_recall_snapshot(
         Some(read) => gated_memory_texts(&mut txn, authorization, &bodies, read).await?,
     };
     let ledger = close_ledger_in_txn(&mut txn, &key, authorization).await?;
-    let pipeline = stream_pipeline_counts_in_txn(&mut txn, &key, &[])
+    let pipeline = stream_pipeline_counts_in_txn(&mut txn, &key)
         .await
         .map_err(RetrieveError::FinalMaterialization)?;
     // Grounding derivation is intentionally not reconstructed from bodies here. Until the

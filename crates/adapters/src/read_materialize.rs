@@ -1621,7 +1621,7 @@ async fn materialize_memory_enumeration_filtered_snapshot(
                 humaux_retrieval::completeness::CensusResult::failed,
                 |census| census.for_page(page.items.len()),
             ),
-            pipeline: stream_pipeline_counts_in_txn(&mut txn, validated_key, &[]).await?,
+            pipeline: stream_pipeline_counts_in_txn(&mut txn, validated_key).await?,
         }),
         None => None,
     };
