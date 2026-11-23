@@ -26,11 +26,12 @@
 //!   skip_or_fail]
 //! Spec: Baseline §78.1; §79.2; ADR-0061 D-D; ADR-0062 D-A; ADR-0063 D-E; ADR-0063 D-J; ADR-0064 D-K; ADR-0123 D3
 
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use humaux_testkit::reaped::SpawnReaped;
@@ -250,15 +251,93 @@ impl Db {
     }
 }
 
-/// One run with exactly `env`.
-pub fn run(args: &[&str], env: &[(&str, String)]) -> Output {
-    // dep: subprocess(humaux-maintenance) — one run with exactly `env`
-    Command::new(BIN)
+fn maintenance_command(args: &[&str], env: &[(&str, String)]) -> Command {
+    // dep: subprocess(humaux-maintenance) — ADR-0061 D-D exercises the actual maintenance binary
+    let mut command = Command::new(BIN);
+    command
         .args(args)
         .env_clear()
-        .envs(env.iter().map(|(k, v)| (k, v)))
+        .envs(env.iter().map(|(k, v)| (k, v)));
+    command
+}
+
+pub fn run(args: &[&str], env: &[(&str, String)]) -> Output {
+    maintenance_command(args, env)
         .output()
         .expect("run humaux-maintenance")
+}
+
+pub fn run_expecting_exit(
+    args: &[&str],
+    env: &[(&str, String)],
+    within: Duration,
+) -> (ExitStatus, String) {
+    let mut child = Serve(
+        maintenance_command(args, env)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn humaux-maintenance"),
+    );
+    let stderr = child.0.stderr.take().expect("stderr pipe");
+    wait_for_exit(child, stderr, args, within)
+}
+
+pub(super) fn wait_for_exit(
+    mut child: Serve,
+    mut stderr: impl Read + Send + 'static,
+    args: &[&str],
+    within: Duration,
+) -> (ExitStatus, String) {
+    let deadline = Instant::now() + within;
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let output = Arc::clone(&captured);
+    let (finished, drained) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut chunk = [0; 8192];
+        let result = loop {
+            match stderr.read(&mut chunk) {
+                Ok(0) => break Ok(()),
+                Ok(n) => output
+                    .lock()
+                    .expect("capture stderr")
+                    .extend_from_slice(&chunk[..n]),
+                Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+                Err(err) => break Err(err),
+            }
+        };
+        let _ = finished.send(result);
+    });
+    let status = loop {
+        if let Some(status) = child.0.try_wait().expect("try_wait") {
+            break Some(status);
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break None;
+        }
+        std::thread::sleep(remaining.min(Duration::from_millis(20)));
+    };
+    drop(child);
+    let drain_result = drained.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+    let stderr = captured
+        .try_lock()
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .unwrap_or_default();
+    let status = status.unwrap_or_else(|| {
+        panic!("humaux-maintenance {args:?} did not exit within {within:?}; stderr:\n{stderr}")
+    });
+    match drain_result {
+        Ok(result) => result.expect("read stderr"),
+        Err(mpsc::RecvTimeoutError::Timeout) => panic!(
+            "humaux-maintenance {args:?} stderr 写端仍被持有 at the {within:?} exit deadline; stderr:\n{stderr}"
+        ),
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            panic!("stderr reader stopped; stderr:\n{stderr}")
+        }
+    }
+    (status, stderr)
 }
 
 /// UTC month start `months` after the current one, as SQL (ADR-0063 D-D step 5 arithmetic).
