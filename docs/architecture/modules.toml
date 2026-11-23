@@ -703,6 +703,7 @@ files = [
   "crates/adapters/src/structured_reasoning.rs",
   "crates/application/src/operator_provisioning.rs",
   "crates/adapters/src/provider_budget.rs",
+  "crates/application/src/provider_budget.rs",
   "crates/adapters/src/provisioning.rs",
   "crates/adapters/src/retrieval_embedding_rpc.rs",
   "crates/adapters/src/role_hygiene.rs",

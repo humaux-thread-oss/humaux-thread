@@ -38,6 +38,7 @@ pub mod oauth_exchange;
 pub mod pin;
 /// ADR-0110 D-E: per-account processing status (§15.6).
 pub mod processing_status;
+pub mod provider_budget;
 pub mod read_quota;
 pub mod referral;
 pub mod remember;
