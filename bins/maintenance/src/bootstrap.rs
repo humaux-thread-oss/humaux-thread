@@ -495,17 +495,10 @@ mod tests {
                 stream
                     .set_read_timeout(Some(Duration::from_secs(5)))
                     .expect("fixture read timeout");
-                let mut request = BufReader::new(&mut stream);
-                let mut line = String::new();
-                request.read_line(&mut line).expect("request line");
-                assert_eq!(line.trim_end(), "GET /collections HTTP/1.1");
-                loop {
-                    line.clear();
-                    let bytes = request.read_line(&mut line).expect("request headers");
-                    if bytes == 0 || line == "\r\n" {
-                        break;
-                    }
-                }
+                let mut lines = BufReader::new(&mut stream).lines();
+                let request = lines.next().expect("request line").expect("read request");
+                assert_eq!(request, "GET /collections HTTP/1.1");
+                assert!(lines.any(|line| line.expect("read request header").is_empty()));
                 write!(
                     stream,
                     "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
