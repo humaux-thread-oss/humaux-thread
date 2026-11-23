@@ -839,6 +839,10 @@ fn paged_ticket_sweep_metrics_count_committed_rows() {
     // Check the committed writes, then scrape. Any metric mismatch fails its own assertion.
     poll(addr, "/status", Duration::from_secs(20), |_| committed())
         .expect("both tenant pages commit");
+    assert!(
+        committed(),
+        "both tenant pages must commit before the scrape"
+    );
     let cycles = status(addr)["cycles"].as_u64().expect("cycle count");
     after_cycles(addr, cycles + 1, Duration::from_secs(5));
     let (code, body) = poll(addr, "/metrics", Duration::from_secs(5), |(code, _)| {
