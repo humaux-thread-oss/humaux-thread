@@ -20,7 +20,7 @@ humaux-adapters = { path = "../../crates/adapters" }
 humaux-domain = { path = "../../crates/domain" }
 # why: the §73.5 API-key keyed hash and its log fingerprint (edge); used-by: [maintenance::main]
 humaux-protocol = { path = "../../crates/protocol" }
-# why: the §41.2 health families (publish/render), the loopback ops listener and the degrade accessors of /status (ADR-0061 D-B, D-D); used-by: [maintenance::health_serve]
+# why: the §41.2 health families and loopback ops listener (ADR-0061 D-B, D-D), and the /status enum witness (ADR-0140 G8c); used-by: [maintenance::health_serve, maintenance::tests::health_serve]
 humaux-telemetry = { path = "../../crates/telemetry" }
 # why: async runtime for the sqlx pool and the Qdrant transport; signal/time/macros for the resident `health serve` loop (ADR-0061 D-D); spawn_blocking for the DR_EVIDENCE statvfs reads bounded by CYCLE_SECONDS (ADR-0064 10.11 D); used-by: [maintenance::main, maintenance::health_serve, maintenance::serve]
 tokio = { version = "1", features = ["rt-multi-thread", "signal", "time", "macros"] }

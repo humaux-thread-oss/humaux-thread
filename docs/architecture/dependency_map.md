@@ -1140,6 +1140,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `telemetry::metrics`
 - service `HTTP(loopback)`
+- service `subprocess(current_exe)`
 
 #### `testkit::fixture_purge`
 - writes `control.tenants`
@@ -1683,6 +1684,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `telemetry::metrics`
 - service `HTTP(loopback)`
+- service `subprocess(current_exe)`
 
 ### process(humaux-billing-worker)
 
@@ -1812,6 +1814,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `telemetry::metrics`
 - service `HTTP(loopback)`
+- service `subprocess(current_exe)`
 
 ### process(humaux-gateway)
 
@@ -2824,6 +2827,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `telemetry::metrics`
 - service `HTTP(loopback)`
+- service `subprocess(current_exe)`
 
 ### process(humaux-maintenance)
 
@@ -3650,6 +3654,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - env `HUMAUX_MAINTENANCE_HEALTH_SAMPLE_SECONDS`
 - env `HUMAUX_MAINTENANCE_HEALTH_SERVE_METRICS_ADDR`
 - service `PostgreSQL(role_maintenance)`
+- service `HTTP(loopback)`
 
 #### `maintenance::main`
 - env `CARGO_PKG_VERSION`
@@ -4181,6 +4186,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `telemetry::metrics`
 - service `HTTP(loopback)`
+- service `subprocess(current_exe)`
 
 ### process(humaux-private-worker)
 
@@ -4886,6 +4892,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `telemetry::metrics`
 - service `HTTP(loopback)`
+- service `subprocess(current_exe)`
 
 ### process(humaux-public-worker)
 
@@ -5812,6 +5819,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `telemetry::metrics`
 - service `HTTP(loopback)`
+- service `subprocess(current_exe)`
 
 ### process(humaux-worker)
 
@@ -13789,6 +13797,7 @@ executed by:
 - `infra-egress::resolver`
 - `infra-network::http`
 - `maintenance::bootstrap`
+- `maintenance::health_serve`
 - `maintenance::main`
 - `maintenance::resident`
 - `maintenance::tests::drill`
@@ -14545,6 +14554,7 @@ executed by:
 
 ### `subprocess(current_exe)`
 - `adapters::tests::contribution_scan`
+- `telemetry::metrics`
 
 ### `subprocess(docker)`
 - `adapters::tests::support::scratch_qdrant`
@@ -18760,7 +18770,7 @@ modules naming it:
 - `tests`
 
 ### humaux-maintenance → `humaux-telemetry` (normal)
-why: the §41.2 health families (publish/render), the loopback ops listener and the degrade accessors of /status (ADR-0061 D-B, D-D)
+why: the §41.2 health families and loopback ops listener (ADR-0061 D-B, D-D), and the /status enum witness (ADR-0140 G8c)
 
 modules naming it:
 - `maintenance::health_serve`
@@ -18768,6 +18778,7 @@ modules naming it:
 - `maintenance::resident`
 - `maintenance::serve`
 - `maintenance::tests::exit_codes`
+- `maintenance::tests::health_serve`
 - `tests`
 
 ### humaux-maintenance → `tokio` (normal)
