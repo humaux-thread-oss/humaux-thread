@@ -31,8 +31,7 @@ use humaux_application::{
         SUPPORTED_SCOPES, ValidatedAuthorize,
     },
     oauth_exchange::{
-        self, ClientKind, DynamicClientRegistration, DynamicClientRegistry, ExchangeStore,
-        OAuthChooser,
+        ClientKind, DynamicClientRegistration, DynamicClientRegistry, OAuthChooser, OAuthExchange,
     },
     session::{SessionPolicy, SessionSecret, VerifiedSession, csrf_token},
     signed_token::{TokenKeys, TokenLabel},
@@ -129,11 +128,15 @@ impl RegistrationPolicy {
     }
 }
 
+pub struct OAuthHttpPorts {
+    pub exchange: OAuthExchange,
+    pub chooser: OAuthChooser,
+    pub client_registry: Arc<dyn DynamicClientRegistry>,
+}
+
 struct HttpState {
     guard: Arc<GatewayGuard>,
-    pool: Arc<RuntimeDbPool>,
-    chooser: OAuthChooser,
-    client_registry: Arc<dyn DynamicClientRegistry>,
+    ports: OAuthHttpPorts,
     config: OAuthHttpConfig,
     login: Arc<dyn PasswordlessLoginPort>,
     scopes: [String; SUPPORTED_SCOPES.len()],
@@ -149,10 +152,25 @@ pub fn router(
     let Some(config) = config else {
         return Router::new();
     };
+    router_with_ports(
+        guard,
+        crate::bootstrap::oauth_http_ports(pool),
+        Some(config),
+        login,
+    )
+}
+
+pub fn router_with_ports(
+    guard: Arc<GatewayGuard>,
+    ports: OAuthHttpPorts,
+    config: Option<OAuthHttpConfig>,
+    login: Arc<dyn PasswordlessLoginPort>,
+) -> Router {
+    let Some(config) = config else {
+        return Router::new();
+    };
     let state = Arc::new(HttpState {
-        chooser: crate::bootstrap::oauth_chooser(Arc::clone(&pool)),
-        client_registry: crate::bootstrap::oauth_dynamic_registry(Arc::clone(&pool)),
-        pool,
+        ports,
         guard,
         config,
         login,
@@ -362,6 +380,7 @@ async fn register(
     let mut document = serde_json::json!(metadata);
     let client_id = uuid::Uuid::new_v4().to_string();
     match state
+        .ports
         .client_registry
         .register_dynamic_client(DynamicClientRegistration {
             client_id: &client_id,
@@ -451,16 +470,12 @@ async fn validate(state: &HttpState, query: &str) -> Result<Authorization, Box<R
     let request = params
         .authorize_request()
         .map_err(|reason| Box::new(refusal(reason)))?;
-    let mut txn = state
-        .pool
-        .begin_exchange()
-        .await
-        .map_err(|code| Box::new(server_failure(code)))?;
-    let registered = txn
+    let registered = state
+        .ports
+        .exchange
         .lookup_client(request.client_id)
         .await
         .map_err(|code| Box::new(server_failure(code)))?;
-    drop(txn);
     let unknown = || Box::new(refusal(OAuthReason::CLIENT_UNKNOWN));
     let cimd = if is_url_identifier(request.client_id) {
         let resolver = state.config.cimd().ok_or_else(unknown)?;
@@ -573,6 +588,7 @@ async fn authorize(
         Err(code) => return server_failure(code),
     };
     let targets = match state
+        .ports
         .chooser
         .candidates(
             session,
@@ -766,6 +782,7 @@ async fn allow_consent(
 ) -> Response {
     let request = &authorization.request;
     match state
+        .ports
         .chooser
         .issue_code(
             session,
@@ -802,7 +819,7 @@ async fn revoke(
     if client.is_empty() || token.is_empty() {
         return refusal(OAuthReason::CLIENT_UNKNOWN);
     }
-    match oauth_exchange::revoke_refresh(state.pool.as_ref(), client, token).await {
+    match state.ports.exchange.revoke_refresh(client, token).await {
         Ok(()) => StatusCode::OK.into_response(),
         Err(code) => server_failure(code),
     }
@@ -815,25 +832,29 @@ async fn token(
     let params = Params(form.map_or_else(|_| vec![], |Form(values)| values));
     let result = match params.get("grant_type") {
         Some("refresh_token") => {
-            oauth_exchange::refresh_token(
-                state.pool.as_ref(),
-                &state.config.policy(),
-                RefreshRequest {
-                    client_id: params.get("client_id").unwrap_or_default(),
-                    resource: params.get("resource"),
-                },
-                params.get("refresh_token"),
-            )
-            .await
+            state
+                .ports
+                .exchange
+                .refresh_token(
+                    &state.config.policy(),
+                    RefreshRequest {
+                        client_id: params.get("client_id").unwrap_or_default(),
+                        resource: params.get("resource"),
+                    },
+                    params.get("refresh_token"),
+                )
+                .await
         }
         _ => {
-            oauth_exchange::exchange_code(
-                state.pool.as_ref(),
-                &state.config.policy(),
-                params.code_request(),
-                params.get("code"),
-            )
-            .await
+            state
+                .ports
+                .exchange
+                .exchange_code(
+                    &state.config.policy(),
+                    params.code_request(),
+                    params.get("code"),
+                )
+                .await
         }
     };
     match result {

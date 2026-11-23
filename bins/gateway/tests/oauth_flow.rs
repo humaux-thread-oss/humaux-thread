@@ -4,7 +4,7 @@
 //!   services=[HTTP(loopback), PostgreSQL(any) r=[control.mcp_connection_policies, control.oauth_authorization_codes, control.oauth_client_registrations, control.oauth_grants, ops.email_outbox, public.cimd_fixture_code_attempt] w=[control.workspaces, control.workspace_memberships, control.email_challenges, control.entitlement_snapshots, control.memberships, control.oauth_authorization_codes, control.oauth_client_registrations,
 //!   control.oauth_grants, control.oauth_refresh_tokens, control.sessions, control.tenants, control.user_emails, control.users, ops.email_outbox]
 //!   x=[control.bump_user_security_epoch, public.cimd_refuse_fixture_code], PostgreSQL(role_gateway)]; env=[CARGO_MANIFEST_DIR, CI, HUMAUX_TEST_PG_DSN];
-//!   modules=[application::cimd, adapters::oauth_repo, adapters::postgres, adapters::session_repo, adapters::tests::support::throwaway_db, application::auth, application::login, application::oauth, application::session, application::signed_token, contracts::retrieval_config, domain::context, domain::dataclass, domain::error, domain::identity,
+//!   modules=[application::cimd, adapters::oauth_repo, adapters::postgres, adapters::session_repo, adapters::tests::support::throwaway_db, application::auth, application::login, application::oauth, application::oauth_exchange, application::session, application::signed_token, contracts::retrieval_config, domain::context, domain::dataclass, domain::error, domain::identity,
 //!   domain::ids, gateway::auth, gateway::auth_pages, gateway::bootstrap, gateway::context, gateway::guard, gateway::limiter, gateway::mcp_application, gateway::oauth_http, gateway::remember, humaux-testkit, protocol::edge, protocol::mcp, protocol::mcp_catalog]
 //! Called-by: [cargo-test]
 //! Invariants: [fixture rows are unique and cleaned; missing DB on CI fails; token comparisons use production
@@ -20,6 +20,7 @@ use humaux_application::{
     auth::AuthConfig,
     login::LoginVerifyOutcome,
     oauth::{self, ACCESS_TOKEN_LABEL, AccessTerms, GrantView, OAuthReason, RegistrationBudget},
+    oauth_exchange::OAuthExchange,
     session::SessionPolicy,
     signed_token::TokenKeys,
 };
@@ -33,12 +34,14 @@ use humaux_domain::{
 use humaux_gateway::{
     auth::AuthenticatedBearer,
     auth_pages::{self, AuthPagesConfig},
-    bootstrap::{build_gateway_guard, passwordless_login_port, provision_oauth_clients},
+    bootstrap::{
+        build_gateway_guard, oauth_chooser, passwordless_login_port, provision_oauth_clients,
+    },
     context::ContextBootstrap,
     guard::{GatewayGuard, GuardRatePolicies, GuardSettings, OAuthRequestContext},
     limiter::RatePolicy,
     mcp_application::GatewayMcpApplication,
-    oauth_http::{self, OAuthHttpConfig, RegistrationPolicy},
+    oauth_http::{self, OAuthHttpConfig, OAuthHttpPorts, RegistrationPolicy},
     remember::{ProcessFamily, RememberEventKind, RememberPolicy},
 };
 use humaux_protocol::{
@@ -281,6 +284,15 @@ fn serve_surface(h: &Handle, config: Option<OAuthHttpConfig>) -> SocketAddr {
 }
 
 fn serve_oauth_dsn(h: &Handle, config: Option<OAuthHttpConfig>, dsn: &str) -> SocketAddr {
+    serve_oauth_with_exchange(h, config, dsn, None)
+}
+
+fn serve_oauth_with_exchange(
+    h: &Handle,
+    config: Option<OAuthHttpConfig>,
+    dsn: &str,
+    exchange_dsn: Option<&str>,
+) -> SocketAddr {
     // dep: PostgreSQL(role_gateway) — §79.2: exercise the runtime role.
     let pool =
         h.rt.block_on(RuntimeDbPool::connect(dsn))
@@ -299,7 +311,23 @@ fn serve_oauth_dsn(h: &Handle, config: Option<OAuthHttpConfig>, dsn: &str) -> So
     };
     let login = passwordless_login_port(Arc::clone(&pool), &pages);
     let enabled = config.is_some();
-    let router = oauth_http::router(Arc::clone(&guard), pool, config, Arc::clone(&login));
+    let router = match exchange_dsn {
+        Some(exchange_dsn) => {
+            // dep: PostgreSQL(role_gateway) — §79.2 keeps role permissions fixed in the wrong-DSN control.
+            let exchange_pool = h.rt.block_on(RuntimeDbPool::connect(exchange_dsn)).unwrap();
+            oauth_http::router_with_ports(
+                Arc::clone(&guard),
+                OAuthHttpPorts {
+                    exchange: OAuthExchange::new(Arc::new(exchange_pool)),
+                    chooser: oauth_chooser(Arc::clone(&pool)),
+                    client_registry: Arc::new(oauth_repo::PostgresDynamicClientRegistry::new(pool)),
+                },
+                config,
+                Arc::clone(&login),
+            )
+        }
+        None => oauth_http::router(Arc::clone(&guard), pool, config, Arc::clone(&login)),
+    };
     let router = if enabled {
         router.merge(auth_pages::router(guard, pages, login))
     } else {
@@ -2074,6 +2102,38 @@ fn m02_10b_preregistered_client_contract() {
 }
 
 #[test]
+fn m01_5_authorize_uses_injected_client_lookup() {
+    run_db_fixture::<OAuthFixture, _>("M01-5 injected OAuth client lookup", |mut h| {
+        let tenant = h.tenant_id;
+        add_active_membership(&mut h, tenant);
+        add_entitlement(&mut h, tenant);
+        let session = session_cookie(&h);
+        let path = authorize_url(&h.client_id, REDIRECT, "S256");
+        assert_eq!(
+            browser_get(&h, serve(&h, 7200), &path, &session).status,
+            200
+        );
+
+        let other = throwaway_db::create("oauth_lookup").expect("separate migrated database");
+        let address = serve_oauth_with_exchange(
+            &h,
+            Some(config(7200)),
+            &dsn_as_role(&h.dsn),
+            Some(&dsn_as_role(&other.dsn())),
+        );
+        let reply = browser_get(&h, address, &path, &session);
+        assert_eq!(
+            reply.status, 400,
+            "client lookup must use its injected store"
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&reply.body).unwrap(),
+            serde_json::json!({"error": OAuthReason::CLIENT_UNKNOWN.row().unwrap().wire_error})
+        );
+    });
+}
+
+#[test]
 fn m02_10b_revoke_is_client_bound_and_idempotent() {
     run_db_fixture::<OAuthFixture, _>("m02_10b_revoke_is_client_bound_and_idempotent", |h| {
         let address = serve(&h, 7200);
@@ -2081,9 +2141,11 @@ fn m02_10b_revoke_is_client_bound_and_idempotent() {
         assert_eq!(tokens.status, 200);
         let value: Value = serde_json::from_str(&tokens.body).unwrap();
         let refresh = value["refresh_token"].as_str().unwrap();
+        let dsn = dsn_as_role(&h.dsn);
+        let revoke_address = serve_oauth_with_exchange(&h, Some(config(7200)), &dsn, Some(&dsn));
         let revoke = |client: &str, token: &str| {
             h.rt.block_on(http(
-                address,
+                revoke_address,
                 "POST",
                 "/oauth/revoke",
                 &form(&[("client_id", client), ("token", token)]),
@@ -2754,8 +2816,13 @@ fn m02_10c_operator_preregistration_is_atomic_and_authorizes() {
             &serde_json::json!([registration]).to_string(),
         ))
         .unwrap();
-        let record = recorded_client(&h, &id).expect("committed static client");
-        assert_eq!(record.kind, Some(ClientKind::Static));
+        let record = recorded_client(&h, &id);
+        assert_eq!(
+            record.as_ref().and_then(|record| record.kind),
+            Some(ClientKind::Static),
+            "committed static client"
+        );
+        let record = record.unwrap();
         assert_eq!(record.redirect_uris, [REDIRECT]);
         assert_eq!(record.metadata["token_endpoint_auth_method"], "none");
         let tenant = h.tenant_id;

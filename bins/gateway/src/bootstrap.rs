@@ -140,7 +140,7 @@ use crate::{
         GuardSettings,
     },
     mcp_application::GatewayMcpApplication,
-    oauth_http::{OAuthHttpConfig, PublicClientMetadata, RegistrationPolicy},
+    oauth_http::{OAuthHttpConfig, OAuthHttpPorts, PublicClientMetadata, RegistrationPolicy},
     recall::{SemanticRecallRuntime, SemanticRecallVersions},
     remember::{self, ProcessFamily, RememberEventKind, RememberPolicy},
     rerank_client::GatewayRerankClient,
@@ -486,6 +486,10 @@ impl GatewayRuntime {
         Arc::clone(&self.pool)
     }
 
+    pub fn oauth_http_ports(&self) -> OAuthHttpPorts {
+        oauth_http_ports(Arc::clone(&self.pool))
+    }
+
     /// §71.3: the gateway's PostgreSQL inbox uses the request pool.
     pub fn billing_webhook_inbox(&self) -> Arc<dyn BillingWebhookInbox> {
         Arc::new(PostgresBillingWebhookInbox::new(self.runtime_pool()))
@@ -672,9 +676,9 @@ impl GatewayBootstrap {
                 );
             }
         }
-        if let Err(code) = provision_oauth_clients(&pool, &self.oauth_static_clients).await {
-            return Err(BootstrapError::static_oauth_client(code));
-        }
+        provision_oauth_clients(pool.as_ref(), &self.oauth_static_clients)
+            .await
+            .map_err(BootstrapError::static_oauth_client)?;
         let application = Arc::new(application);
         // ADR-0125: anonymous callers are keyed by the IP the pre-auth bucket charges them.
         let admission = Admission::new(self.admission).keyed_by_client(Arc::clone(&guard));
@@ -2639,10 +2643,10 @@ pub(crate) fn remember_store(
 
 /// Apply the operator's public client registrations as one transaction before exposing the OAuth surface.
 pub async fn provision_oauth_clients(
-    pool: &RuntimeDbPool,
+    registry: &dyn humaux_application::oauth_exchange::StaticClientRegistry,
     configured: &str,
 ) -> Result<(), humaux_domain::error::ErrorCode> {
-    use humaux_application::oauth_exchange::{StaticClientRegistration, StaticClientRegistry};
+    use humaux_application::oauth_exchange::StaticClientRegistration;
     use humaux_domain::error::ErrorCode;
     use std::collections::HashSet;
 
@@ -2681,7 +2685,15 @@ pub async fn provision_oauth_clients(
             metadata: serde_json::json!(client.metadata),
         })
         .collect();
-    pool.provision_static_clients(&registrations).await
+    registry.provision_static_clients(&registrations).await
+}
+
+pub(crate) fn oauth_http_ports(pool: Arc<RuntimeDbPool>) -> OAuthHttpPorts {
+    OAuthHttpPorts {
+        chooser: oauth_chooser(Arc::clone(&pool)),
+        client_registry: oauth_dynamic_registry(Arc::clone(&pool)),
+        exchange: humaux_application::oauth_exchange::OAuthExchange::new(pool),
+    }
 }
 
 pub fn oauth_chooser(pool: Arc<RuntimeDbPool>) -> humaux_application::oauth_exchange::OAuthChooser {
