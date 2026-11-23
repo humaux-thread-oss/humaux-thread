@@ -2,8 +2,12 @@
 //!   Postgres.
 //! Depends-on: crates=[humaux-adapters, humaux-domain, humaux-projection, humaux-testkit, postgres, sqlx, tokio];
 //!   services=[PostgreSQL(owner) r=[projection.processing_gaps, projection.ux_serving_one] w=[control.memberships,
-//!   control.tenants, control.users, projection.stream_checkpoints, projection.stream_log], PostgreSQL(role_gateway),
-//!   PostgreSQL(role_maintenance)]; env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::postgres, adapters::serving_repo,
+//!   control.tenants, control.users, projection.embedding_fingerprints, projection.rebuild_runs,
+//!   projection.stream_checkpoints, projection.stream_log, projection.tenant_placements],
+//!   PostgreSQL(role_gateway) x=[projection.sparse_coverage_identity], PostgreSQL(role_maintenance)
+//!   r=[projection.rebuild_runs, projection.stream_checkpoints, projection.tenant_placements]
+//!   x=[projection.rebuild_close, projection.rebuild_open], PostgreSQL(role_migration_owner) r=[projection.rebuild_runs]];
+//!   env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::postgres, adapters::serving_repo,
 //!   domain::identity, domain::ids, humaux-testkit, projection::serving]
 //! Called-by: [cargo-test]
 //! Invariants: [the serving switch is atomic and gated by open processing gaps; rows are scoped to a throwaway
@@ -18,7 +22,9 @@
 //! Three-state skip (§79.2): no DSN, unreachable DB, or `ux_serving_one` missing all print a
 //! visible SKIP and return.
 
-use std::time::SystemTime;
+use std::sync::mpsc::sync_channel;
+use std::thread::{self, Scope, ScopedJoinHandle};
+use std::time::{Duration, Instant, SystemTime};
 
 use humaux_adapters::postgres::{MaintenanceDbPool, RuntimeDbPool};
 use humaux_adapters::serving_repo::{self, SwitchOutcome};
@@ -27,8 +33,9 @@ use humaux_domain::ids::{TenantId, UserId, WorkspaceId};
 use humaux_projection::serving::{ContinuationVerdict, StreamFamily};
 use humaux_testkit::{DbFixtureSkipReason, DbIntegrationFixture, run_db_fixture};
 use postgres::error::SqlState;
-use postgres::{Client, NoTls};
+use postgres::{Client, GenericClient, NoTls};
 use sqlx::types::Uuid;
+use sqlx::{Connection, PgConnection};
 
 fn dsn_as_role(admin_dsn: &str, role: &str) -> String {
     // See `stream_repo.rs`'s sibling helper for why this exact `options=-c%20role%3D<role>`
@@ -57,13 +64,1024 @@ impl Drop for Handle {
         // schema/table of its own, only rows it created under its own throwaway tenant).
         let _ = self.admin.batch_execute(&format!(
             "DELETE FROM projection.stream_log WHERE tenant_id = '{0}'; \
+             DELETE FROM projection.rebuild_runs WHERE tenant_id = '{0}'; \
              DELETE FROM projection.stream_checkpoints WHERE tenant_id = '{0}'; \
+             DELETE FROM projection.tenant_placements WHERE tenant_id = '{0}'; \
+             DELETE FROM projection.embedding_fingerprints WHERE embedding_version = '{0}'; \
              DELETE FROM control.memberships WHERE tenant_id = '{0}'; \
              DELETE FROM control.users WHERE user_id = '{1}'; \
              DELETE FROM control.tenants WHERE tenant_id = '{0}';",
             self.tenant_id, self.user_id
         ));
     }
+}
+
+const U6_DOOR: &str =
+    "projection.sparse_coverage_identity(uuid,text,uuid,text,text,text,text,text,text)";
+
+type OpenedRebuild = (Uuid, i32, i64, bool);
+
+struct U6Fixture {
+    family: StreamFamily,
+    label: String,
+}
+
+impl U6Fixture {
+    fn seed(handle: &mut Handle) -> Self {
+        let family = StreamFamily::new(
+            TenantId(handle.tenant_id),
+            "workspace",
+            Uuid::new_v4(),
+            "private_memory",
+            "PRIVATE_MEMORY",
+        );
+        seed_checkpoint(&mut handle.admin, &family, "v1", true, false);
+        seed_checkpoint(&mut handle.admin, &family, "v2", false, true);
+        let label = handle.tenant_id.to_string();
+        handle
+            .admin
+            .execute(
+                "INSERT INTO projection.embedding_fingerprints (fingerprint_sha256, embedding_version, \
+                   provider, model_id, model_revision, dimension, task_type, preprocessing_version, \
+                   projection_contract_version, dtype, normalization, distance) \
+                 VALUES (sha256(convert_to($1,'UTF8')), $1,'fixture','fixture','1',1,'fixture','1','1', \
+                         'float32','none','Cosine')",
+                &[&label],
+            )
+            .unwrap();
+        handle
+            .admin
+            .execute(
+                "INSERT INTO projection.tenant_placements (tenant_id, projection_family, collection_name) \
+                 VALUES ($1, 'private_memory_v1', 'shared_fixture')",
+                &[&handle.tenant_id],
+            )
+            .unwrap();
+        Self { family, label }
+    }
+
+    fn open(&self, admin: &mut Client) -> Uuid {
+        let mut txn = admin.transaction().unwrap();
+        bind_maintenance(&mut txn, self.family.tenant_id.0).unwrap();
+        let (run, _, _, _) = self.open_in_txn(&mut txn, &self.label).unwrap();
+        txn.commit().unwrap();
+        run
+    }
+
+    fn open_in_txn(
+        &self,
+        txn: &mut postgres::Transaction<'_>,
+        fingerprint: &str,
+    ) -> Result<OpenedRebuild, postgres::Error> {
+        let row = txn.query_one(
+            "SELECT run_id, generation, boundary_seq, resumed FROM projection.rebuild_open(\
+                $1,'workspace',$2,'private_memory','PRIVATE_MEMORY','v1',sha256(convert_to($3,'UTF8')))",
+            &[&self.family.tenant_id.0, &self.family.scope_id, &fingerprint],
+        )?;
+        Ok((row.get(0), row.get(1), row.get(2), row.get(3)))
+    }
+
+    fn close(&self, admin: &mut Client, run: Uuid) {
+        let report = self.report(admin, run);
+        let mut txn = admin.transaction().unwrap();
+        // dep: PostgreSQL(role_maintenance) — production rebuild_close ACL
+        txn.batch_execute("SET LOCAL ROLE role_maintenance")
+            .unwrap();
+        txn.query_one(
+            "SELECT set_config('humaux.tenant_id', $1, true)",
+            &[&self.label],
+        )
+        .unwrap();
+        close_with_receipt(&mut txn, run, &report).unwrap();
+        txn.commit().unwrap();
+    }
+
+    fn report(&self, client: &mut impl GenericClient, run: Uuid) -> String {
+        client.query_one(
+            "SELECT jsonb_build_object( \
+                 'run_id', r.run_id, 'generation', r.generation, 'boundary_seq', r.boundary_seq, 'h2', 0, \
+                 'bm25_missing_points', 0, 'sparse_coverage', jsonb_build_object( \
+                   'activation', k.sparse_activation, 'embedding_version', $2::text, 'strays', 0, \
+                   'placement', p.sparse_route_id))::text \
+             FROM projection.rebuild_runs r JOIN projection.stream_checkpoints k USING \
+                 (tenant_id, scope_kind, scope_id, domain, projection_kind, projection_version) \
+             JOIN projection.tenant_placements p USING (tenant_id) WHERE r.run_id = $1",
+            &[&run, &self.label],
+        )
+        .unwrap().get(0)
+    }
+
+    fn read(
+        &self,
+        admin: &mut Client,
+        tenant_context: Uuid,
+        workspace_context: Uuid,
+        requested_tenant: Uuid,
+        collection: &str,
+    ) -> Option<Vec<u8>> {
+        let mut txn = admin.transaction().unwrap();
+        // dep: PostgreSQL(role_gateway) — production U6 read ACL
+        txn.batch_execute("SET LOCAL ROLE role_gateway").unwrap();
+        txn.query_one(
+            "SELECT set_config('humaux.tenant_id', $1, true), set_config('humaux.workspace_id', $2, true)",
+            &[&tenant_context.to_string(), &workspace_context.to_string()],
+        )
+        .unwrap();
+        let result = txn
+            .query_one(
+                "SELECT projection.sparse_coverage_identity($1,'workspace',$2,'private_memory', \
+                    'PRIVATE_MEMORY','v1',$3,NULL,$4)",
+                &[
+                    &requested_tenant,
+                    &self.family.scope_id,
+                    &collection,
+                    &self.label,
+                ],
+            )
+            .unwrap()
+            .get(0);
+        txn.rollback().unwrap();
+        result
+    }
+
+    fn current(&self, admin: &mut Client) -> Option<Vec<u8>> {
+        self.read(
+            admin,
+            self.family.tenant_id.0,
+            self.family.scope_id,
+            self.family.tenant_id.0,
+            "shared_fixture",
+        )
+    }
+
+    fn read_in_snapshot(
+        &self,
+        handle: &Handle,
+        auth: &AuthorizationScope,
+    ) -> Option<serving_repo::SparseCoverageIdentity> {
+        handle.rt.block_on(async {
+            let dsn = std::env::var("HUMAUX_TEST_PG_DSN").unwrap();
+            // dep: PostgreSQL(role_gateway) — same role and authorized snapshot as the read path
+            let mut conn = PgConnection::connect(&dsn_as_role(&dsn, "role_gateway"))
+                .await
+                .unwrap();
+            // dep: PostgreSQL(role_gateway) — transaction-owned U6 read
+            let mut txn = conn.begin().await.unwrap();
+            sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+                .execute(&mut *txn).await.unwrap();
+            sqlx::query("SELECT set_config('humaux.tenant_id', $1, true), set_config('humaux.user_id', $2, true)")
+                .bind(auth.tenant_id().0.to_string())
+                .bind(handle.user_id.to_string())
+                .execute(&mut *txn).await.unwrap();
+            serving_repo::sparse_coverage_identity_in_txn(
+                &mut txn, auth, &self.family.with_version("v1"), "shared_fixture", None, &self.label,
+            ).await.unwrap()
+        })
+    }
+}
+
+fn close_with_receipt(
+    txn: &mut postgres::Transaction<'_>,
+    run: Uuid,
+    report: &str,
+) -> Result<(), postgres::Error> {
+    txn.query_one(
+        "SELECT projection.rebuild_close($1, 0, 'equivalent', 0, NULL, $2::text::jsonb)",
+        &[&run, &report],
+    )?;
+    Ok(())
+}
+
+fn receipt_state(admin: &mut Client, run: Uuid) -> (bool, bool, Option<String>) {
+    let row = admin.query_one(
+        "SELECT closed_at IS NOT NULL, coalesce(report ? 'sparse_coverage', false), \
+                report->>'sparse_coverage_unavailable' FROM projection.rebuild_runs WHERE run_id = $1",
+        &[&run],
+    ).unwrap();
+    (row.get(0), row.get(1), row.get(2))
+}
+
+fn activate_again(
+    txn: &mut postgres::Transaction<'_>,
+    tenant: Uuid,
+) -> Result<(), postgres::Error> {
+    txn.execute("UPDATE projection.stream_checkpoints SET serving = false WHERE tenant_id = $1 AND projection_version = 'v1'", &[&tenant])?;
+    txn.execute("UPDATE projection.stream_checkpoints SET serving = true WHERE tenant_id = $1 AND projection_version = 'v1'", &[&tenant])?;
+    Ok(())
+}
+
+fn bind_maintenance(
+    txn: &mut postgres::Transaction<'_>,
+    tenant: Uuid,
+) -> Result<(), postgres::Error> {
+    // dep: PostgreSQL(role_maintenance) — same executor as the switch and close
+    txn.batch_execute("SET LOCAL ROLE role_maintenance")?;
+    txn.query_one(
+        "SELECT set_config('humaux.tenant_id', $1, true)",
+        &[&tenant.to_string()],
+    )?;
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum HeldWrite {
+    Close,
+    Activation,
+    Highwater,
+}
+
+fn backend_pid(txn: &mut postgres::Transaction<'_>) -> i32 {
+    txn.query_one("SELECT pg_backend_pid()", &[])
+        .unwrap()
+        .get(0)
+}
+
+fn start_maintenance_session<'scope, 'env, T: Send + 'scope>(
+    scope: &'scope Scope<'scope, 'env>,
+    tenant: Uuid,
+    operation: impl FnOnce(&mut postgres::Transaction<'_>) -> Result<T, postgres::Error> + Send + 'scope,
+) -> (i32, ScopedJoinHandle<'scope, Result<T, postgres::Error>>) {
+    let (send, recv) = sync_channel(1);
+    let worker = scope.spawn(move || {
+        let dsn = std::env::var("HUMAUX_TEST_PG_DSN").unwrap();
+        // dep: PostgreSQL(owner) — independent PG session under the maintenance role
+        let mut client = Client::connect(&dsn, NoTls).unwrap();
+        let mut txn = client
+            .build_transaction()
+            .isolation_level(postgres::IsolationLevel::ReadCommitted)
+            .start()?;
+        bind_maintenance(&mut txn, tenant)?;
+        txn.batch_execute("SET LOCAL statement_timeout = '10s'")?;
+        send.send(backend_pid(&mut txn)).unwrap();
+        let result = operation(&mut txn)?;
+        txn.commit()?;
+        Ok(result)
+    });
+    (recv.recv_timeout(Duration::from_secs(5)).unwrap(), worker)
+}
+
+fn observe_checkpoint_wait(
+    observer: &mut postgres::Transaction<'_>,
+    waiter: i32,
+    expected_blockers: &[i32],
+) -> bool {
+    let start = Instant::now();
+    loop {
+        let blockers: Vec<i32> = observer
+            .query_one("SELECT pg_blocking_pids($1)", &[&waiter])
+            .unwrap()
+            .get(0);
+        if blockers.iter().any(|pid| expected_blockers.contains(pid)) {
+            eprintln!("READ COMMITTED checkpoint wait: PID {waiter} blocked by {blockers:?}");
+            return true;
+        }
+        if start.elapsed() > Duration::from_secs(5) {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn commit_ordered_sessions(
+    mut first: postgres::Transaction<'_>,
+    held: HeldWrite,
+    tenant: Uuid,
+    run: Uuid,
+    receipt: String,
+) -> Result<(), postgres::Error> {
+    let results = thread::scope(|scope| {
+        let first_pid = backend_pid(&mut first);
+        let (pid, second) = start_maintenance_session(scope, tenant, |txn| {
+            if matches!(held, HeldWrite::Close) {
+                activate_again(txn, tenant)
+            } else {
+                close_with_receipt(txn, run, &receipt)
+            }
+        });
+        let blocked = observe_checkpoint_wait(&mut first, pid, &[first_pid]);
+        first.commit().unwrap();
+        (blocked, second.join().unwrap())
+    });
+    assert!(
+        results.0,
+        "the second READ COMMITTED session must wait for the first lock"
+    );
+    eprintln!("READ COMMITTED lock wait observed");
+    results.1
+}
+
+fn exercise_close_wait(name: &str, held: HeldWrite) {
+    with_u6(name, |mut handle, fixture, _| {
+        let tenant = handle.tenant_id;
+        let run = fixture.open(&mut handle.admin);
+        let receipt = fixture.report(&mut handle.admin, run);
+        // dep: PostgreSQL(owner) — first READ COMMITTED session owns the blocking transaction
+        let mut first = handle
+            .admin
+            .build_transaction()
+            .isolation_level(postgres::IsolationLevel::ReadCommitted)
+            .start()
+            .unwrap();
+        if matches!(held, HeldWrite::Highwater) {
+            first.execute(
+                "UPDATE projection.stream_checkpoints SET issued_highwater = 1 WHERE tenant_id = $1 AND projection_version = 'v1'",
+                &[&tenant],
+            ).unwrap();
+        } else {
+            bind_maintenance(&mut first, tenant).unwrap();
+            if matches!(held, HeldWrite::Close) {
+                close_with_receipt(&mut first, run, &receipt).unwrap();
+            } else {
+                activate_again(&mut first, tenant).unwrap();
+            }
+        }
+        let second = commit_ordered_sessions(first, held, tenant, run, receipt);
+        let state = receipt_state(&mut handle.admin, run);
+        eprintln!("Final receipt: {state:?}");
+        match held {
+            HeldWrite::Close => {
+                second.unwrap();
+                assert_eq!(state, (true, true, None), "close sealed before activation");
+            }
+            HeldWrite::Activation => {
+                second.unwrap();
+                assert_eq!(
+                    state,
+                    (true, false, Some("route_changed_at_close".into())),
+                    "activation committed first, so close must explicitly reject U6 evidence"
+                );
+            }
+            HeldWrite::Highwater => {
+                let err = second.unwrap_err();
+                assert_eq!(
+                    err.code(),
+                    Some(&SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE)
+                );
+                assert!(
+                    err.as_db_error()
+                        .unwrap()
+                        .message()
+                        .contains("boundary_moved")
+                );
+                assert_eq!(
+                    state,
+                    (false, false, None),
+                    "moved H2 leaves the rebuild open without U6 evidence"
+                );
+            }
+        }
+        assert_eq!(
+            fixture.current(&mut handle.admin),
+            None,
+            "the gateway gets no stale identity"
+        );
+    });
+}
+
+#[test]
+fn u6_close_commits_before_waiting_activation() {
+    exercise_close_wait(
+        "u6_close_commits_before_waiting_activation",
+        HeldWrite::Close,
+    );
+}
+
+#[test]
+fn u6_activation_commits_before_waiting_close() {
+    exercise_close_wait(
+        "u6_activation_commits_before_waiting_close",
+        HeldWrite::Activation,
+    );
+}
+
+#[test]
+fn u6_h2_change_refuses_waiting_close() {
+    exercise_close_wait("u6_h2_change_refuses_waiting_close", HeldWrite::Highwater);
+}
+
+fn activation(
+    client: &mut impl GenericClient,
+    tenant: Uuid,
+    version: &str,
+) -> (bool, Option<Uuid>) {
+    let row = client
+        .query_one(
+            "SELECT serving, sparse_activation FROM projection.stream_checkpoints \
+             WHERE tenant_id = $1 AND projection_version = $2",
+            &[&tenant, &version],
+        )
+        .unwrap();
+    (row.get(0), row.get(1))
+}
+
+fn switch_checkpoints(
+    txn: &mut postgres::Transaction<'_>,
+    tenant: Uuid,
+    version: &str,
+) -> Result<(), postgres::Error> {
+    // Hold the same two maintenance UPDATEs as the switch adapter before committing.
+    let cleared = txn.execute(
+        "UPDATE projection.stream_checkpoints SET serving = false WHERE tenant_id = $1 AND serving",
+        &[&tenant],
+    )?;
+    let activated = txn.execute(
+        "UPDATE projection.stream_checkpoints SET serving = true, shadow = false \
+         WHERE tenant_id = $1 AND projection_version = $2",
+        &[&tenant, &version],
+    )?;
+    assert_eq!((cleared, activated), (1, 1));
+    Ok(())
+}
+
+fn assert_one_open(client: &mut Client, tenant: Uuid) {
+    let active: i64 = client
+        .query_one(
+            "SELECT count(*) FROM projection.rebuild_runs \
+             WHERE tenant_id = $1 AND projection_version = 'v1' AND closed_at IS NULL",
+            &[&tenant],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(active, 1, "both opens must leave exactly one active run");
+}
+
+#[test]
+fn u6_open_commits_before_waiting_resume_and_switch() {
+    run_db_fixture::<ServingFixture, _>(
+        "u6_open_commits_before_waiting_resume_and_switch",
+        |mut handle| {
+            let fixture = &U6Fixture::seed(&mut handle);
+            let tenant = handle.tenant_id;
+            assert_eq!(activation(&mut handle.admin, tenant, "v1"), (true, None));
+            assert_eq!(fixture.current(&mut handle.admin), None);
+            // dep: PostgreSQL(owner) — keep the opening transaction live while both waiters queue
+            let mut first = handle
+                .admin
+                .build_transaction()
+                .isolation_level(postgres::IsolationLevel::ReadCommitted)
+                .start()
+                .unwrap();
+            bind_maintenance(&mut first, tenant).unwrap();
+            let (run, generation, boundary, resumed) =
+                fixture.open_in_txn(&mut first, &fixture.label).unwrap();
+            assert!(!resumed);
+            let old_activation = activation(&mut first, tenant, "v1")
+                .1
+                .expect("first open binds legacy serving");
+            let receipt = fixture.report(&mut first, run);
+            thread::scope(|scope| {
+                let first_pid = backend_pid(&mut first);
+                let (resume_pid, resume) = start_maintenance_session(scope, tenant, |txn| {
+                    let reopened = fixture.open_in_txn(txn, &fixture.label)?;
+                    Ok((reopened, activation(txn, tenant, "v1")))
+                });
+                assert!(observe_checkpoint_wait(
+                    &mut first,
+                    resume_pid,
+                    &[first_pid]
+                ));
+                let (switch_pid, switch) = start_maintenance_session(scope, tenant, |txn| {
+                    switch_checkpoints(txn, tenant, "v2")
+                });
+                assert!(observe_checkpoint_wait(
+                    &mut first,
+                    switch_pid,
+                    &[first_pid, resume_pid]
+                ));
+                first.commit().unwrap();
+                let (reopened, binding) = resume.join().unwrap().unwrap();
+                assert_eq!(reopened, (run, generation, boundary, true));
+                assert_eq!(
+                    binding,
+                    (true, Some(old_activation)),
+                    "waiting resume must see the committed activation before the switch"
+                );
+                switch.join().unwrap().unwrap();
+                eprintln!(
+                    "open first: same fingerprint resumed {run}, preserving activation {old_activation}"
+                );
+            });
+            assert_one_open(&mut handle.admin, tenant);
+            let (serving, v2_activation) = activation(&mut handle.admin, tenant, "v2");
+            assert!(serving);
+            let v2_activation = v2_activation.expect("the switch must mint v2 activation");
+            assert_ne!(old_activation, v2_activation);
+            assert_eq!(
+                activation(&mut handle.admin, tenant, "v1"),
+                (false, Some(old_activation))
+            );
+
+            let switched_back = handle
+                .rt
+                .block_on(serving_repo::switch_projection_version(
+                    &handle.maintenance,
+                    &fixture.family,
+                    "v1",
+                    Some(("v1".into(), 0)),
+                    Some(("v2".into(), 0)),
+                    ContinuationVerdict::Pass,
+                ))
+                .unwrap();
+            assert_eq!(switched_back, SwitchOutcome::Switched);
+            let (serving, reactivated) = activation(&mut handle.admin, tenant, "v1");
+            assert!(serving);
+            let reactivated = reactivated.expect("serving switch back must rotate v1 activation");
+            assert_ne!(reactivated, old_activation);
+            assert_ne!(reactivated, v2_activation);
+            let mut close = handle.admin.transaction().unwrap();
+            bind_maintenance(&mut close, tenant).unwrap();
+            close_with_receipt(&mut close, run, &receipt).unwrap();
+            close.commit().unwrap();
+            assert_eq!(
+                receipt_state(&mut handle.admin, run),
+                (true, false, Some("route_changed_at_close".into())),
+                "the stale activation must be refused at close",
+            );
+            assert_eq!(fixture.current(&mut handle.admin), None);
+            eprintln!(
+                "switch back: activation {reactivated}; stale receipt rejected: route_changed_at_close"
+            );
+        },
+    );
+}
+
+#[test]
+fn u6_switch_commits_before_waiting_opens_and_refuses_other_fingerprint() {
+    run_db_fixture::<ServingFixture, _>(
+        "u6_switch_commits_before_waiting_opens_and_refuses_other_fingerprint",
+        |mut handle| {
+            let fixture = &U6Fixture::seed(&mut handle);
+            let tenant = handle.tenant_id;
+            assert_eq!(activation(&mut handle.admin, tenant, "v1"), (true, None));
+            // dep: PostgreSQL(owner) — hold the serving switch before either rebuild can open
+            let mut first = handle
+                .admin
+                .build_transaction()
+                .isolation_level(postgres::IsolationLevel::ReadCommitted)
+                .start()
+                .unwrap();
+            bind_maintenance(&mut first, tenant).unwrap();
+            switch_checkpoints(&mut first, tenant, "v2").unwrap();
+            switch_checkpoints(&mut first, tenant, "v1").unwrap();
+            let switched_activation = activation(&mut first, tenant, "v1")
+                .1
+                .expect("switch minted activation");
+            thread::scope(|scope| {
+                let first_pid = backend_pid(&mut first);
+                let (open_pid, open) = start_maintenance_session(scope, tenant, |txn| {
+                    let opened = fixture.open_in_txn(txn, &fixture.label)?;
+                    Ok((opened, activation(txn, tenant, "v1")))
+                });
+                assert!(observe_checkpoint_wait(&mut first, open_pid, &[first_pid]));
+                let (other_pid, other) = start_maintenance_session(scope, tenant, |txn| {
+                    fixture.open_in_txn(txn, "other fingerprint")
+                });
+                assert!(observe_checkpoint_wait(
+                    &mut first,
+                    other_pid,
+                    &[first_pid, open_pid]
+                ));
+                first.commit().unwrap();
+                let ((run, _, _, resumed), binding) = open.join().unwrap().unwrap();
+                assert!(!resumed);
+                assert_eq!(
+                    binding,
+                    (true, Some(switched_activation)),
+                    "waiting open must preserve the committed serving activation"
+                );
+                let error = other.join().unwrap().unwrap_err();
+                assert_eq!(
+                    error.code(),
+                    Some(&SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE)
+                );
+                let reason = error.as_db_error().unwrap().message();
+                assert_eq!(
+                    reason,
+                    "rebuild refused: rebuild_open_with_other_fingerprint"
+                );
+                eprintln!(
+                    "switch first: open {run} kept {switched_activation}; losing open refused with 55000 {reason}"
+                );
+            });
+            assert_one_open(&mut handle.admin, tenant);
+            assert_eq!(
+                activation(&mut handle.admin, tenant, "v1"),
+                (true, Some(switched_activation))
+            );
+            assert_eq!(fixture.current(&mut handle.admin), None);
+        },
+    );
+}
+
+fn with_u6(name: &str, test: impl FnOnce(Handle, U6Fixture, Uuid)) {
+    run_db_fixture::<ServingFixture, _>(name, |mut handle| {
+        let fixture = U6Fixture::seed(&mut handle);
+        handle
+            .admin
+            .execute(
+                "UPDATE projection.stream_checkpoints SET sparse_activation = uuidv7() \
+                 WHERE tenant_id = $1 AND serving",
+                &[&handle.tenant_id],
+            )
+            .unwrap();
+        let run = fixture.open(&mut handle.admin);
+        fixture.close(&mut handle.admin, run);
+        assert!(
+            fixture.current(&mut handle.admin).is_some(),
+            "valid U6 control"
+        );
+        test(handle, fixture, run);
+    });
+}
+
+#[test]
+fn u6_rejects_mismatched_tenant_and_force_rls_applies_to_owner() {
+    with_u6(
+        "u6_rejects_mismatched_tenant_and_force_rls_applies_to_owner",
+        |mut handle, fixture, run| {
+            let foreign = Uuid::new_v4();
+            assert_eq!(
+                fixture.read(
+                    &mut handle.admin,
+                    handle.tenant_id,
+                    fixture.family.scope_id,
+                    foreign,
+                    "shared_fixture"
+                ),
+                None,
+                "U6 tenant parameter must match the authorized tenant"
+            );
+            assert_eq!(
+                fixture.read(
+                    &mut handle.admin,
+                    foreign,
+                    fixture.family.scope_id,
+                    handle.tenant_id,
+                    "shared_fixture"
+                ),
+                None,
+                "foreign authorization cannot read an existing receipt"
+            );
+            let mut txn = handle.admin.transaction().unwrap();
+            // dep: PostgreSQL(role_migration_owner) — FORCE RLS witness
+            txn.batch_execute("SET LOCAL ROLE role_migration_owner")
+                .unwrap();
+            txn.query_one(
+                "SELECT set_config('humaux.tenant_id', $1, true)",
+                &[&foreign.to_string()],
+            )
+            .unwrap();
+            let visible: i64 = txn
+                .query_one(
+                    "SELECT count(*) FROM projection.rebuild_runs WHERE run_id = $1",
+                    &[&run],
+                )
+                .unwrap()
+                .get(0);
+            assert_eq!(visible, 0, "FORCE RLS also filters the function owner");
+        },
+    );
+}
+
+#[test]
+fn u6_rejects_mismatched_workspace() {
+    with_u6(
+        "u6_rejects_mismatched_workspace",
+        |mut handle, fixture, _| {
+            assert_eq!(
+                fixture.read(
+                    &mut handle.admin,
+                    handle.tenant_id,
+                    Uuid::new_v4(),
+                    handle.tenant_id,
+                    "shared_fixture"
+                ),
+                None,
+                "U6 workspace must match the authorized workspace"
+            );
+        },
+    );
+}
+
+#[test]
+fn u6_rejects_changed_placement() {
+    with_u6("u6_rejects_changed_placement", |mut handle, fixture, _| {
+        handle.admin.execute(
+            "UPDATE projection.tenant_placements SET collection_name = 'new_fixture' WHERE tenant_id = $1",
+            &[&handle.tenant_id],
+        ).unwrap();
+        assert_eq!(
+            fixture.read(
+                &mut handle.admin,
+                handle.tenant_id,
+                fixture.family.scope_id,
+                handle.tenant_id,
+                "new_fixture"
+            ),
+            None,
+            "U6 receipt must match the current placement"
+        );
+    });
+}
+
+#[test]
+fn u6_placement_aba_cannot_reuse_identity() {
+    with_u6(
+        "u6_placement_aba_cannot_reuse_identity",
+        |mut handle, fixture, _| {
+            let before = fixture.current(&mut handle.admin);
+            handle.admin.execute(
+            "UPDATE projection.tenant_placements SET point_count = point_count + 1, sparse_route_id = uuidv7() WHERE tenant_id = $1",
+            &[&handle.tenant_id],
+        ).unwrap();
+            assert_eq!(
+                fixture.current(&mut handle.admin),
+                before,
+                "counts preserve the identity and a caller cannot replace it"
+            );
+            for collection in ["other_fixture", "shared_fixture"] {
+                handle.admin.execute(
+                "UPDATE projection.tenant_placements SET collection_name = $2 WHERE tenant_id = $1",
+                &[&handle.tenant_id, &collection],
+            ).unwrap();
+            }
+            assert_eq!(
+                fixture.current(&mut handle.admin),
+                None,
+                "A-to-B-to-A cannot revive a U6 identity"
+            );
+        },
+    );
+}
+
+fn u6_raw_authorization(
+    fixture: &U6Fixture,
+    tenant_context: Option<String>,
+    workspace_context: Option<String>,
+    tenant: Option<Uuid>,
+    workspace: Option<Uuid>,
+) -> Option<Vec<u8>> {
+    let dsn = std::env::var("HUMAUX_TEST_PG_DSN").unwrap();
+    // dep: PostgreSQL(role_gateway) — a fresh session can genuinely lack the GUCs
+    let mut client = Client::connect(&dsn_as_role(&dsn, "role_gateway"), NoTls).unwrap();
+    let mut txn = client.transaction().unwrap();
+    for (name, value) in [
+        ("humaux.tenant_id", tenant_context),
+        ("humaux.workspace_id", workspace_context),
+    ] {
+        if let Some(value) = value {
+            txn.query_one("SELECT set_config($1, $2, true)", &[&name, &value])
+                .unwrap();
+        }
+    }
+    txn.query_one(
+        "SELECT projection.sparse_coverage_identity($1,'workspace',$2,'private_memory', \
+          'PRIVATE_MEMORY','v1','shared_fixture',NULL,$3)",
+        &[&tenant, &workspace, &fixture.label],
+    )
+    .unwrap()
+    .get(0)
+}
+
+#[test]
+fn u6_invalid_sql_authorization_matches_a_missing_receipt() {
+    with_u6(
+        "u6_invalid_sql_authorization_matches_a_missing_receipt",
+        |mut handle, fixture, _| {
+            let tenant = handle.tenant_id;
+            let workspace = fixture.family.scope_id;
+            let nil = Uuid::nil();
+            let read = |t, w, p_t, p_w| u6_raw_authorization(&fixture, t, w, p_t, p_w);
+            let good = || (Some(tenant.to_string()), Some(workspace.to_string()));
+            let (t, w) = good();
+            assert!(
+                read(t, w, Some(tenant), Some(workspace)).is_some(),
+                "valid receipt control"
+            );
+            let unrelated = Uuid::new_v4();
+            let absent = read(
+                Some(tenant.to_string()),
+                Some(unrelated.to_string()),
+                Some(tenant),
+                Some(unrelated),
+            );
+            assert_eq!(absent, None);
+            let (t, w) = good();
+            for (name, actual) in [
+                (
+                    "NULL tenant",
+                    read(t.clone(), w.clone(), None, Some(workspace)),
+                ),
+                (
+                    "NULL workspace",
+                    read(t.clone(), w.clone(), Some(tenant), None),
+                ),
+                (
+                    "missing tenant GUC",
+                    read(None, w.clone(), Some(tenant), Some(workspace)),
+                ),
+                (
+                    "missing workspace GUC",
+                    read(t.clone(), None, Some(tenant), Some(workspace)),
+                ),
+                (
+                    "empty tenant GUC",
+                    read(
+                        Some(String::new()),
+                        w.clone(),
+                        Some(tenant),
+                        Some(workspace),
+                    ),
+                ),
+                (
+                    "empty workspace GUC",
+                    read(
+                        t.clone(),
+                        Some(String::new()),
+                        Some(tenant),
+                        Some(workspace),
+                    ),
+                ),
+                (
+                    "nil tenant",
+                    read(Some(nil.to_string()), w, Some(nil), Some(workspace)),
+                ),
+            ] {
+                assert_eq!(actual, absent, "{name} has the same result as no receipt");
+            }
+            let mut nil_workspace = fixture;
+            nil_workspace.family.scope_id = nil;
+            seed_checkpoint(&mut handle.admin, &nil_workspace.family, "v1", false, true);
+            handle.admin.execute(
+            "UPDATE projection.stream_checkpoints SET serving = true, shadow = false WHERE tenant_id = $1 AND scope_id = $2",
+            &[&tenant, &nil],
+        ).unwrap();
+            let run = nil_workspace.open(&mut handle.admin);
+            nil_workspace.close(&mut handle.admin, run);
+            let row_has_receipt: bool = handle.admin.query_one(
+            "SELECT report ? 'sparse_coverage' FROM projection.rebuild_runs WHERE run_id = $1", &[&run],
+        ).unwrap().get(0);
+            assert!(row_has_receipt);
+            assert_eq!(
+                u6_raw_authorization(
+                    &nil_workspace,
+                    t,
+                    Some(nil.to_string()),
+                    Some(tenant),
+                    Some(nil)
+                ),
+                absent,
+                "nil workspace with a present receipt has the same result as no receipt"
+            );
+        },
+    );
+}
+
+#[test]
+fn u6_rejects_receipt_from_another_run() {
+    with_u6(
+        "u6_rejects_receipt_from_another_run",
+        |mut handle, fixture, run| {
+            handle.admin.execute(
+            "UPDATE projection.rebuild_runs SET report = jsonb_set(report, '{run_id}', to_jsonb(uuidv7())) \
+             WHERE run_id = $1", &[&run],
+        ).unwrap();
+            assert_eq!(
+                fixture.current(&mut handle.admin),
+                None,
+                "U6 receipt belongs to another run"
+            );
+        },
+    );
+}
+
+#[test]
+fn u6_same_version_new_rebuild_invalidates_previous_identity() {
+    with_u6(
+        "u6_same_version_new_rebuild_invalidates_previous_identity",
+        |mut handle, fixture, run| {
+            let auth = AuthorizationScope::new(
+                TenantId(handle.tenant_id),
+                PrincipalId(handle.user_id),
+                Some(UserId(handle.user_id)),
+                BoundedSet::new([WorkspaceId(fixture.family.scope_id)]).unwrap(),
+            );
+            assert_eq!(fixture.read_in_snapshot(&handle, &handle.auth), None);
+            let prior = fixture.read_in_snapshot(&handle, &auth);
+            assert!(prior.is_some());
+            assert_ne!(fixture.open(&mut handle.admin), run);
+            let f = &fixture.family;
+            let version = handle
+                .rt
+                .block_on(serving_repo::serving_version(
+                    &handle.runtime,
+                    &handle.auth,
+                    f,
+                ))
+                .unwrap();
+            assert_eq!(version.as_deref(), Some("v1"));
+            let readback = fixture.read_in_snapshot(&handle, &auth);
+            assert_eq!(
+                readback, None,
+                "same-version open rebuild invalidates the prior U6 identity"
+            );
+            assert_ne!(readback, prior);
+        },
+    );
+}
+
+#[test]
+fn u6_rejects_missing_second_zero() {
+    with_u6(
+        "u6_rejects_missing_second_zero",
+        |mut handle, fixture, run| {
+            handle.admin.execute(
+            "UPDATE projection.rebuild_runs SET report = report #- '{sparse_coverage,strays}' WHERE run_id = $1",
+            &[&run],
+        ).unwrap();
+            assert_eq!(
+                fixture.current(&mut handle.admin),
+                None,
+                "U6 requires the second observed zero"
+            );
+        },
+    );
+}
+
+#[test]
+fn u6_rejects_nonzero_strays() {
+    with_u6("u6_rejects_nonzero_strays", |mut handle, fixture, run| {
+        handle.admin.execute(
+            "UPDATE projection.rebuild_runs SET report = jsonb_set(report, '{sparse_coverage,strays}', '1') \
+             WHERE run_id = $1", &[&run],
+        ).unwrap();
+        assert_eq!(
+            fixture.current(&mut handle.admin),
+            None,
+            "U6 requires zero observed strays"
+        );
+    });
+}
+
+#[test]
+fn u6_switch_away_and_back_does_not_revive_receipt() {
+    with_u6(
+        "u6_switch_away_and_back_does_not_revive_receipt",
+        |mut handle, fixture, _| {
+            for (current, next) in [("v1", "v2"), ("v2", "v1")] {
+                let switched = handle
+                    .rt
+                    .block_on(serving_repo::switch_projection_version(
+                        &handle.maintenance,
+                        &fixture.family,
+                        next,
+                        Some((next.to_owned(), 0)),
+                        Some((current.to_owned(), 0)),
+                        ContinuationVerdict::Pass,
+                    ))
+                    .unwrap();
+                assert_eq!(switched, SwitchOutcome::Switched);
+            }
+            assert_eq!(
+                fixture.current(&mut handle.admin),
+                None,
+                "old U6 receipt cannot revive on reactivation"
+            );
+        },
+    );
+}
+
+#[test]
+fn u6_execute_acl_and_unverified_checkpoint_fail_closed() {
+    run_db_fixture::<ServingFixture, _>(
+        "u6_execute_acl_and_unverified_checkpoint_fail_closed",
+        |mut handle| {
+            let public: bool = handle
+                .admin
+                .query_one(
+                    "SELECT has_function_privilege('public', $1, 'EXECUTE')",
+                    &[&U6_DOOR],
+                )
+                .unwrap()
+                .get(0);
+            assert!(!public, "U6 door cannot be executed by PUBLIC");
+            let permissions: (bool, bool) = {
+                let row = handle.admin.query_one(
+                "SELECT has_table_privilege('role_gateway', 'projection.rebuild_runs', 'SELECT'), \
+                        has_column_privilege('role_maintenance','projection.stream_checkpoints', \
+                                             'sparse_activation','UPDATE')", &[],
+            ).unwrap();
+                (row.get(0), row.get(1))
+            };
+            assert_eq!(permissions, (false, false));
+            let fixture = U6Fixture::seed(&mut handle);
+            assert_eq!(
+                fixture.current(&mut handle.admin),
+                None,
+                "default activation carries no U6 proof"
+            );
+        },
+    );
 }
 
 struct ServingFixture;

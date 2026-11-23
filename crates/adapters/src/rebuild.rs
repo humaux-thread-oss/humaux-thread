@@ -4,7 +4,7 @@
 //!   registry-driven `memory_id` payload backfill (ADR-0068 40d-2a).
 //! Depends-on: crates=[async-trait, hex, humaux-application, humaux-domain, humaux-infra-cell, humaux-local-secret-scan, humaux-projection, serde_json, sha2, sqlx];
 //!   services=[PostgreSQL(role_maintenance) r=[projection.embedding_fingerprints,
-//!   projection.stream_checkpoints, projection.tenant_placements] x=[projection.issue_rebuild_tickets,
+//!   projection.rebuild_runs, projection.stream_checkpoints, projection.tenant_placements] x=[projection.issue_rebuild_tickets,
 //!   projection.rebuild_close, projection.rebuild_open],
 //!   PostgreSQL(role_retrieval_worker) r=[ops.outbox, private.evidence_objects, private.memory_evidence,
 //!   private.memory_records, projection.memory_vectors, projection.private_memory_points,
@@ -399,6 +399,15 @@ pub async fn close_run(
     run: &Run,
     report: &Report,
 ) -> Result<()> {
+    close_report(deps, stream, run, report).await.map(drop)
+}
+
+async fn close_report(
+    deps: &RebuildDeps<'_>,
+    stream: &Stream,
+    run: &Run,
+    report: &Report,
+) -> Result<Option<String>> {
     let mut txn = maintenance_txn(deps.maintenance, stream.key.tenant_id.0).await?;
     // dep: PostgreSQL(role_maintenance) — projection.rebuild_close (0233 owner definer)
     sqlx::query("SELECT projection.rebuild_close($1, $2, $3, $4, $5, $6)")
@@ -410,8 +419,18 @@ pub async fn close_run(
         .bind(&report.json)
         .execute(&mut *txn)
         .await?;
+    let rejection = if report.json.get("sparse_coverage").is_some() {
+        sqlx::query_scalar(
+            "SELECT report->>'sparse_coverage_unavailable' FROM projection.rebuild_runs WHERE run_id = $1",
+        )
+        .bind(run.run_id)
+        .fetch_one(&mut *txn)
+        .await?
+    } else {
+        None
+    };
     txn.commit().await?;
-    Ok(())
+    Ok(rejection)
 }
 
 /// The caller's step while generation tickets are in flight: a sleep while the resident worker projects (production),
@@ -1383,6 +1402,14 @@ pub async fn backfill_memory_ids(
     deps: &RebuildDeps<'_>,
     stream: &Stream,
 ) -> Result<BackfillReport> {
+    scan_memory_ids(deps, stream, true).await
+}
+
+async fn scan_memory_ids(
+    deps: &RebuildDeps<'_>,
+    stream: &Stream,
+    repair: bool,
+) -> Result<BackfillReport> {
     let filter = stream_filter(stream)?;
     let (transport, permit) = deps.qdrant.wire()?;
     let qerr = |e: qdrant::QdrantTransportError| ProvisioningError::Qdrant(e.to_string());
@@ -1436,18 +1463,20 @@ pub async fn backfill_memory_ids(
                 groups.entry(*memory).or_default().push(point.id);
             }
         }
-        let groups: Vec<(Uuid, Vec<PointId>)> = groups.into_iter().collect();
-        // dep: Qdrant(*) — the page's patch, one batch call, strong ordering
-        qdrant::set_memory_id_payload(
-            transport,
-            &permit,
-            &stream.collection,
-            &groups,
-            qdrant::ha_profile_for(QdrantOperation::CorrectionDeleteSupersede),
-        )
-        .await
-        .map_err(qerr)?;
-        patched += groups.iter().map(|(_, ids)| ids.len() as u64).sum::<u64>();
+        if repair {
+            let groups: Vec<(Uuid, Vec<PointId>)> = groups.into_iter().collect();
+            // dep: Qdrant(*) — the page's patch, one batch call, strong ordering
+            qdrant::set_memory_id_payload(
+                transport,
+                &permit,
+                &stream.collection,
+                &groups,
+                qdrant::ha_profile_for(QdrantOperation::CorrectionDeleteSupersede),
+            )
+            .await
+            .map_err(qerr)?;
+            patched += groups.iter().map(|(_, ids)| ids.len() as u64).sum::<u64>();
+        }
         offset = page.next;
         if offset.is_none() {
             break;
@@ -1475,6 +1504,52 @@ pub async fn backfill_memory_ids(
         stray_ids,
         json,
     })
+}
+
+async fn sparse_serving_route(deps: &RebuildDeps<'_>, stream: &Stream) -> Result<Option<Value>> {
+    let mut txn = maintenance_txn(deps.maintenance, stream.key.tenant_id.0).await?;
+    let route = key_query(
+        "SELECT jsonb_build_object(\
+           'activation', k.sparse_activation, 'placement', p.sparse_route_id) AS route \
+         FROM projection.stream_checkpoints k JOIN projection.tenant_placements p \
+           ON p.tenant_id = k.tenant_id AND p.projection_family = 'private_memory_v1' \
+         WHERE k.tenant_id = $1 AND k.scope_kind = $2 AND k.scope_id = $3 \
+           AND k.domain = $4 AND k.projection_kind = $5 AND k.projection_version = $6 \
+           AND k.serving AND k.sparse_activation IS NOT NULL AND p.sparse_route_id IS NOT NULL \
+           AND p.collection_name = $7 \
+           AND p.shard_key IS NULL AND p.placement_class = 'SHARED_FALLBACK' \
+           AND p.promotion_state = 'STABLE'",
+        &stream.key,
+    )
+    .bind(&stream.collection)
+    .fetch_optional(&mut *txn)
+    .await?
+    .map(|row| row.try_get("route"))
+    .transpose()?;
+    txn.commit().await?;
+    Ok(route)
+}
+
+async fn sparse_coverage_after_scan(
+    deps: &RebuildDeps<'_>,
+    stream: &Stream,
+    mut route: Value,
+) -> std::result::Result<Value, String> {
+    let observed = scan_memory_ids(deps, stream, false)
+        .await
+        .map_err(|err| format!("memory_id_scan: {err}"))?;
+    if observed.correct + observed.strays != observed.scrolled {
+        return Err("memory_id_coverage_incomplete".to_owned());
+    }
+    let latest = sparse_serving_route(deps, stream)
+        .await
+        .map_err(|err| format!("route_after_scan: {err}"))?;
+    if latest.as_ref() != Some(&route) {
+        return Err("route_changed_between_scans".to_owned());
+    }
+    route["strays"] = json!(observed.strays);
+    route["embedding_version"] = json!(deps.worker.label);
+    Ok(route)
 }
 
 // ============================================================================
@@ -1538,6 +1613,15 @@ pub async fn rebuild_stream(
     .await?;
     let issued = issue_tickets(deps, stream, &run, opts.batch, opts.require_stored_vector).await?;
     let settled = wait_generation(deps, stream, &run, opts.wait, opts.pump).await?;
+    // ADR-0140 D-G: the 0068 verifier scroll covers the shared collection and carries no shard selector.
+    let sparse_route = if settled
+        && !opts.require_stored_vector
+        && projection_worker::in_cell_text_processing_allowed(stream.key.tenant_id)
+    {
+        sparse_serving_route(deps, stream).await
+    } else {
+        Ok(None)
+    };
     let (mut report, orphans_deleted) = if settled {
         verify_run(deps, stream, &run, opts.require_stored_vector).await?
     } else {
@@ -1547,6 +1631,18 @@ pub async fn rebuild_stream(
         report.json["verdict"] = json!(Verdict::CannotEstablish.as_db_str());
         (report, 0)
     };
+    match sparse_route {
+        Ok(Some(route)) if report.verdict == Verdict::Equivalent => {
+            match sparse_coverage_after_scan(deps, stream, route).await {
+                Ok(coverage) => report.json["sparse_coverage"] = coverage,
+                Err(reason) => report.json["sparse_coverage_unavailable"] = json!(reason),
+            }
+        }
+        Err(err) => {
+            report.json["sparse_coverage_unavailable"] = json!(format!("route_before_scan: {err}"))
+        }
+        _ => {}
+    }
     report.json["run_id"] = json!(run.run_id);
     report.json["generation"] = json!(run.generation);
     report.json["boundary_seq"] = json!(run.boundary_seq);
@@ -1557,8 +1653,21 @@ pub async fn rebuild_stream(
     report.json["reembed_allowed"] = json!(opts.allow_reembed.unwrap_or(0));
     report.json["re_embed"] = json!(legacy > 0);
     if report.verdict != Verdict::CannotEstablish {
-        match close_run(deps, stream, &run, &report).await {
-            Ok(()) => report.json["closed"] = json!(true),
+        let close = close_report(deps, stream, &run, &report).await;
+        if matches!(close, Ok(Some(_)) | Err(ProvisioningError::Refused(_))) {
+            report
+                .json
+                .as_object_mut()
+                .expect("rebuild report object")
+                .remove("sparse_coverage");
+        }
+        match close {
+            Ok(rejection) => {
+                if let Some(reason) = rejection {
+                    report.json["sparse_coverage_unavailable"] = json!(reason);
+                }
+                report.json["closed"] = json!(true);
+            }
             Err(ProvisioningError::Refused(reason)) => {
                 report.verdict = Verdict::CannotEstablish;
                 report.json["verdict"] = json!(Verdict::CannotEstablish.as_db_str());
