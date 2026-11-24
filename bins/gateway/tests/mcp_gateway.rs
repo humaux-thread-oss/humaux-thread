@@ -5918,6 +5918,8 @@ fn r911_two_tenant_round(handle: &mut Handle, other: &mut Handle, other_bearer: 
     let mut harness = recall_harness_with(handle, "r911isolation", Some(probe.clone()));
     seed_g8_coverage(handle);
     seed_tenant_placement(other, &harness.collection);
+    let _other_coverage_cleanup = G8CoverageCleanup::new(other);
+    seed_g8_coverage(other);
     handle.rt.block_on(create_semantic_collection(
         &harness.transport,
         &harness.registry,
