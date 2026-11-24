@@ -373,12 +373,20 @@ fn qdrant_port() -> u16 {
 }
 
 fn semantic_qdrant_registry(cell: CellId, caller: CallerId) -> IntraCellResourceRegistry {
+    semantic_qdrant_registry_at(cell, caller, qdrant_port())
+}
+
+fn semantic_qdrant_registry_at(
+    cell: CellId,
+    caller: CallerId,
+    port: u16,
+) -> IntraCellResourceRegistry {
     let mut entries = BTreeMap::new();
     entries.insert(
         IntraCellResource::QDRANT_REST,
         ResourceEntry::new(
             "127.0.0.1",
-            qdrant_port(),
+            port,
             cell,
             vec!["127.0.0.1/32".parse().expect("loopback CIDR")],
             BTreeSet::from([caller.clone()]),
@@ -4456,6 +4464,12 @@ fn recall_harness_with(
     );
     let observed_transport: Arc<dyn IntraCellHttpTransport> = match &probe {
         Some(probe) => Arc::new(ObservedRecallTransport {
+            dense_http: match probe.dense {
+                G8DenseFault::Http(reply) => {
+                    Some(runtime_handle.block_on(G8HttpUpstream::start(reply)))
+                }
+                _ => None,
+            },
             inner: transport.clone(),
             probe: probe.clone(),
         }),
@@ -4557,6 +4571,7 @@ enum G8DenseFault {
     Query,
     WriteDenied,
     ForbiddenResponse,
+    Http(G8HttpReply),
     ExhaustedDeadline,
 }
 
@@ -4817,7 +4832,77 @@ impl EmbeddingProvider for RecallFailureProbe {
     }
 }
 
+#[derive(Clone, Copy)]
+enum G8HttpReply {
+    Status(u16, &'static str),
+    Oversize(u16),
+    Truncated(u16),
+    Timeout,
+    Refused,
+}
+
+struct G8HttpUpstream {
+    transport: HttpIntraCellTransport,
+    server: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl G8HttpUpstream {
+    async fn start(reply: G8HttpReply) -> Self {
+        // dep: HTTP(gateway) — loopback HTTP origin for ADR-0140 D-G dense failures.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let registry = semantic_qdrant_registry_at(
+            CellId(Uuid::now_v7()),
+            CallerId("g8-http-origin".to_owned()),
+            port,
+        );
+        let transport = HttpIntraCellTransport::new(registry, Duration::from_millis(300), 1024)
+            .expect("production HTTP transport for the dense fixture");
+        let server = if matches!(reply, G8HttpReply::Refused) {
+            drop(listener);
+            None
+        } else {
+            Some(tokio::spawn(serve_g8_dense_reply(listener, reply)))
+        };
+        Self { transport, server }
+    }
+}
+
+impl Drop for G8HttpUpstream {
+    fn drop(&mut self) {
+        if let Some(server) = &self.server {
+            server.abort();
+        }
+    }
+}
+
+async fn serve_g8_dense_reply(listener: tokio::net::TcpListener, reply: G8HttpReply) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (mut stream, _) = listener
+        .accept()
+        .await
+        .expect("accept real dense HTTP request");
+    let mut request = [0; 8192];
+    assert!(stream.read(&mut request).await.expect("read dense request") > 0);
+    let (status, body, declared_len) = match reply {
+        G8HttpReply::Status(status, body) => (status, body.to_owned(), body.len()),
+        G8HttpReply::Oversize(status) => (status, "x".repeat(2048), 2048),
+        G8HttpReply::Truncated(status) => (status, "{}".to_owned(), 100),
+        G8HttpReply::Timeout => return std::future::pending().await,
+        G8HttpReply::Refused => unreachable!("refused fixture has no listener"),
+    };
+    let response = format!(
+        "HTTP/1.1 {status} Fixture\r\nContent-Length: {declared_len}\r\nConnection: close\r\n\r\n{body}",
+    );
+    stream
+        .write_all(response.as_bytes())
+        .await
+        .expect("emit dense response");
+    stream.shutdown().await.expect("close dense response");
+}
+
 struct ObservedRecallTransport {
+    dense_http: Option<G8HttpUpstream>,
     inner: Arc<HttpIntraCellTransport>,
     probe: Arc<RecallFailureProbe>,
 }
@@ -4859,6 +4944,15 @@ impl IntraCellHttpTransport for ObservedRecallTransport {
                 G8DenseFault::ExhaustedDeadline => {
                     tokio::time::sleep(self.probe.timeout).await;
                     return failed();
+                }
+                G8DenseFault::Http(_) => {
+                    return self
+                        .dense_http
+                        .as_ref()
+                        .expect("dense HTTP fixture")
+                        .transport
+                        .execute(permit, request)
+                        .await;
                 }
                 G8DenseFault::Provider => {}
             }
@@ -5431,6 +5525,87 @@ fn assert_g8_result(
         }
     }
 }
+
+macro_rules! r911_http_case {
+    ($name:ident, $reply:expr, $expectation:expr) => {
+        #[test]
+        fn $name() {
+            let mut probe = RecallFailureProbe::new(true);
+            probe.dense = G8DenseFault::Http($reply);
+            g8_scenario(
+                stringify!($name),
+                probe,
+                G8Receipt::Valid,
+                None,
+                None,
+                true,
+                $expectation,
+            );
+        }
+    };
+}
+
+const HTTP_REFUSAL: G8Expected = G8Expected::Error("DEPENDENCY_UNAVAILABLE", 0);
+r911_http_case!(r911_http_400, G8HttpReply::Status(400, "{}"), HTTP_REFUSAL);
+r911_http_case!(r911_http_401, G8HttpReply::Status(401, "{}"), HTTP_REFUSAL);
+r911_http_case!(r911_http_403, G8HttpReply::Status(403, "{}"), HTTP_REFUSAL);
+r911_http_case!(r911_http_404, G8HttpReply::Status(404, "{}"), HTTP_REFUSAL);
+r911_http_case!(r911_http_408, G8HttpReply::Status(408, "{}"), HTTP_REFUSAL);
+r911_http_case!(r911_http_422, G8HttpReply::Status(422, "{}"), HTTP_REFUSAL);
+r911_http_case!(r911_http_429, G8HttpReply::Status(429, "{}"), HTTP_REFUSAL);
+r911_http_case!(
+    r911_http_401_html,
+    G8HttpReply::Status(401, "<html>denied</html>"),
+    HTTP_REFUSAL
+);
+r911_http_case!(
+    r911_http_403_html,
+    G8HttpReply::Status(403, "<html>denied</html>"),
+    HTTP_REFUSAL
+);
+r911_http_case!(
+    r911_http_403_oversize,
+    G8HttpReply::Oversize(403),
+    HTTP_REFUSAL
+);
+r911_http_case!(
+    r911_http_403_truncated,
+    G8HttpReply::Truncated(403),
+    HTTP_REFUSAL
+);
+r911_http_case!(
+    r911_http_json_invalid,
+    G8HttpReply::Status(200, "{"),
+    HTTP_REFUSAL
+);
+r911_http_case!(
+    r911_http_shape_invalid,
+    G8HttpReply::Status(200, "{}"),
+    HTTP_REFUSAL
+);
+r911_http_case!(r911_http_501, G8HttpReply::Status(501, "{}"), HTTP_REFUSAL);
+r911_http_case!(
+    r911_http_500,
+    G8HttpReply::Status(500, "{}"),
+    G8Expected::Hit
+);
+r911_http_case!(
+    r911_http_502,
+    G8HttpReply::Status(502, "{}"),
+    G8Expected::Hit
+);
+r911_http_case!(
+    r911_http_503,
+    G8HttpReply::Status(503, "{}"),
+    G8Expected::Hit
+);
+r911_http_case!(
+    r911_http_504,
+    G8HttpReply::Status(504, "{}"),
+    G8Expected::Hit
+);
+r911_http_case!(r911_http_timeout, G8HttpReply::Timeout, G8Expected::Hit);
+r911_http_case!(r911_http_refused, G8HttpReply::Refused, G8Expected::Hit);
 
 #[test]
 fn g8_sparse_only_dense_query_failure_finds_indexed_memory() {
