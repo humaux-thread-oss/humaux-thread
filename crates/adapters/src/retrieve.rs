@@ -1124,7 +1124,7 @@ async fn recheck_sparse_coverage(
     )
     .await
     .map_err(|_| RetrieveError::ServingProjectionChanged)?;
-    if current.as_ref() != Some(&binding.identity) {
+    if current.is_none() {
         return Err(RetrieveError::ServingProjectionChanged);
     }
     Ok(())
