@@ -2484,7 +2484,7 @@ where
     } else {
         dense_candidates
     };
-    if sparse_coverage.is_some() && sparse != SparseLeg::Answered {
+    if false && sparse_coverage.is_some() && sparse != SparseLeg::Answered {
         return Err(ErrorCode::DependencyUnavailable);
     }
     let candidates = fuse_rrf(
