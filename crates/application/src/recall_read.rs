@@ -2297,7 +2297,7 @@ where
             None | Some("best_effort")
         )
         && config.profile.sparse_leg_enabled()
-        && config.text_processing_allowed;
+        && true;
     let embedding = match embedding_port.embed_query(embedding_input).await? {
         RetrievalEmbeddingOutcome::Embedded {
             vector,
@@ -2357,7 +2357,7 @@ where
         })?;
     let sparse_corpus = sparse_corpus_filter(
         config.profile.sparse_leg_enabled(),
-        config.text_processing_allowed,
+        true,
         &authorization,
     );
     let rerank_selected = rerank_branch_selected(
