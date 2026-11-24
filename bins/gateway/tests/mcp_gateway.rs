@@ -5834,18 +5834,25 @@ fn r911_strict_scenario(name: &str, case: R911TokenCase) {
             server.abort();
             delete_semantic_collection(&harness.transport, &harness.registry, &harness.collection)
                 .await;
-            assert_eq!(status, 200, "{response}");
-            let expected = match case {
-                R911TokenCase::Issued => "DEPENDENCY_UNAVAILABLE",
-                R911TokenCase::Lag => "PROJECTION_LAG",
-                R911TokenCase::Invalid => "INVALID_INPUT",
+            let (expected, expected_status) = match case {
+                R911TokenCase::Issued => ("DEPENDENCY_UNAVAILABLE", 200),
+                R911TokenCase::Lag => ("PROJECTION_LAG", 200),
+                R911TokenCase::Invalid => ("INVALID_INPUT", 400),
             };
             assert_eq!(
-                response["result"]["structuredContent"],
-                json!({"code":expected}),
+                response
+                    .pointer("/result/structuredContent/code")
+                    .or_else(|| response.pointer("/error/data/code"))
+                    .and_then(Value::as_str),
+                Some(expected),
                 "{name}: {response}"
             );
-            assert_eq!(response["result"]["isError"], true, "{name}: {response}");
+            assert_eq!(status, expected_status, "{response}");
+            if matches!(case, R911TokenCase::Invalid) {
+                assert_eq!(response["error"]["code"], -32602, "{response}");
+            } else {
+                assert_eq!(response["result"]["isError"], true, "{response}");
+            }
             assert_eq!(
                 probe.sparse.load(Ordering::SeqCst),
                 0,
