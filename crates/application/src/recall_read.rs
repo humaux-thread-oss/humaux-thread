@@ -1569,8 +1569,8 @@ impl HydrateRefusal {
     pub const fn error_code(&self) -> ErrorCode {
         match self {
             Self::Forbidden => ErrorCode::Forbidden,
-            Self::ProjectionLag => ErrorCode::ProjectionLag,
-            Self::ConsistencyTokenRefused { .. } => ErrorCode::InvalidInput,
+            Self::ProjectionLag => ErrorCode::DependencyUnavailable,
+            Self::ConsistencyTokenRefused { .. } => ErrorCode::DependencyUnavailable,
             Self::TokenKeysUnset | Self::DependencyUnavailable { .. } => {
                 ErrorCode::DependencyUnavailable
             }
@@ -2291,8 +2291,7 @@ where
         query: trusted_query.text(),
         deadline_unix_ms,
     };
-    let fallback_allowed = input.consistency_token.is_none()
-        && matches!(
+    let fallback_allowed = matches!(
             input.completeness_request.as_deref(),
             None | Some("best_effort")
         )
