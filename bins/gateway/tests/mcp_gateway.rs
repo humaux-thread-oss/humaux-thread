@@ -4958,6 +4958,42 @@ fn open_g8_rebuild(client: &mut postgres::Client, tenant: Uuid, workspace: Uuid)
     run
 }
 
+struct G8CoverageCleanup {
+    owner: postgres::Client,
+    tenant: Uuid,
+}
+
+impl G8CoverageCleanup {
+    fn new(handle: &Handle) -> Self {
+        Self {
+            owner: handle
+                .owner_client()
+                .expect("fixture coverage cleanup owner"),
+            tenant: handle.tenant_id,
+        }
+    }
+}
+
+impl Drop for G8CoverageCleanup {
+    fn drop(&mut self) {
+        let cleanup = (|| -> Result<(), postgres::Error> {
+            let mut txn = self.owner.transaction()?;
+            txn.execute(
+                "DELETE FROM projection.rebuild_runs WHERE tenant_id=$1",
+                &[&self.tenant],
+            )?;
+            txn.execute(
+                "DELETE FROM projection.embedding_fingerprints WHERE embedding_version=$1",
+                &[&self.tenant.to_string()],
+            )?;
+            txn.commit()
+        })();
+        if !std::thread::panicking() {
+            cleanup.expect("clean up only this fixture's rebuild runs and fingerprint");
+        }
+    }
+}
+
 fn seed_g8_coverage(handle: &mut Handle) -> Uuid {
     let embedding = handle.tenant_id.to_string();
     handle.admin.execute(
@@ -5018,6 +5054,7 @@ fn g8_sparse_only_empty_bm25_answers_through_mcp() {
                 owner: handle.owner_client().expect("semantic cleanup owner"),
                 tenant_id: handle.tenant_id,
             };
+            let _coverage_cleanup = G8CoverageCleanup::new(&handle);
             let probe = Arc::new(RecallFailureProbe::new(true));
             let mut harness = recall_harness_with(&mut handle, "g8", Some(probe.clone()));
             seed_g8_coverage(&mut handle);
@@ -5175,6 +5212,7 @@ fn g8_scenario(
             owner: handle.owner_client().expect("semantic cleanup owner"),
             tenant_id: handle.tenant_id,
         };
+        let _coverage_cleanup = G8CoverageCleanup::new(&handle);
         let probe = Arc::new(probe);
         let mut harness = recall_harness_with(&mut handle, "g8", Some(probe.clone()));
         let receipt = receipt.install(&mut handle);
@@ -5307,9 +5345,11 @@ async fn g8_call_and_teardown(
     if let Some((memory, (get_status, get), (grep_status, grep))) = alternative_reads {
         assert_eq!(get_status, 200, "{get}");
         let item = assert_tool_response(&get, ToolName::Memory);
-        assert_eq!(recalled_memory_ids(item), [memory.to_string()], "{get}");
+        let items = item["items"].as_array().expect("get items");
+        assert_eq!(items.len(), 1, "{get}");
+        assert_eq!(items[0]["memory_id"], json!(memory), "{get}");
         assert_eq!(
-            item["items"][0]["content"]["key_claim"],
+            items[0]["content"]["key_claim"],
             format!("{G8_QUERY}\nsecond {G8_QUERY}")
         );
         assert_eq!(grep_status, 200, "{grep}");
