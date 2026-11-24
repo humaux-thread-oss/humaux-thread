@@ -4672,6 +4672,7 @@ impl G8ReadRelay {
                     accepted = listener.accept() => {
                         let (mut client, _) = accepted.expect("accept fixture PostgreSQL connection");
                         connections.spawn(async move {
+                            // dep: PostgreSQL(role_gateway) — forward only to the isolated PG fixture.
                             let mut pg = tokio::net::TcpStream::connect(target).await
                                 .expect("connect to fixture PostgreSQL");
                             let _ = tokio::io::copy_bidirectional(&mut client, &mut pg).await;
