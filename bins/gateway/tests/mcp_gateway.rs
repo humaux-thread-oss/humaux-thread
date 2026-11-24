@@ -312,12 +312,16 @@ fn application_for_family(
 const MOOD_HALF_LIFE: Duration = Duration::from_secs(21_600);
 
 fn semantic_scanner() -> Arc<LocalSecretScanner> {
+    semantic_scanner_at(PathBuf::from(
+        std::env::var("HUMAUX_TEST_GITLEAKS_BIN")
+            .expect("semantic Gateway fixture requires HUMAUX_TEST_GITLEAKS_BIN"),
+    ))
+}
+
+fn semantic_scanner_at(executable: PathBuf) -> Arc<LocalSecretScanner> {
     Arc::new(
         LocalSecretScanner::new(LocalSecretScannerConfig {
-            executable: PathBuf::from(
-                std::env::var("HUMAUX_TEST_GITLEAKS_BIN")
-                    .expect("semantic Gateway fixture requires HUMAUX_TEST_GITLEAKS_BIN"),
-            ),
+            executable,
             expected_version: std::env::var("HUMAUX_TEST_GITLEAKS_VERSION")
                 .expect("semantic Gateway fixture requires HUMAUX_TEST_GITLEAKS_VERSION"),
             expected_executable_sha256: std::env::var("HUMAUX_TEST_GITLEAKS_SHA256")
@@ -435,6 +439,14 @@ async fn spawn_semantic_worker_with(
     expected_gateway_uid: u32,
     provider: Arc<dyn EmbeddingProvider>,
 ) -> String {
+    spawn_semantic_worker_with_scanner(expected_gateway_uid, provider, semantic_scanner()).await
+}
+
+async fn spawn_semantic_worker_with_scanner(
+    expected_gateway_uid: u32,
+    provider: Arc<dyn EmbeddingProvider>,
+    scanner: Arc<LocalSecretScanner>,
+) -> String {
     let socket_path = semantic_rpc_socket_path("worker");
     // dep: PostgreSQL(role_retrieval_worker) — test fixture pool for the mcp_gateway end-to-end suite
     let pg_dsn = std::env::var("HUMAUX_RETRIEVAL_WORKER_PG_DSN")
@@ -445,7 +457,7 @@ async fn spawn_semantic_worker_with(
     let state = Arc::new(humaux_retrieval_worker::rpc::RpcState::new(
         expected_gateway_uid,
         calls,
-        semantic_scanner(),
+        scanner,
         provider,
         4,
         "gateway-test-provider".to_owned(),
@@ -4359,6 +4371,13 @@ struct RecallHarness {
     collection: String,
     bearer: String,
     app: Option<GatewayMcpApplication>,
+    worker_socket: PathBuf,
+}
+
+impl Drop for RecallHarness {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.worker_socket);
+    }
 }
 
 fn recall_harness(handle: &mut Handle, tag: &str) -> RecallHarness {
@@ -4415,9 +4434,7 @@ fn recall_harness_with(
         .expect("fresh semantic Gateway runtime");
     let gateway_uid = runtime_handle.block_on(semantic_own_uid());
     let socket_path = match &probe {
-        Some(probe) => {
-            runtime_handle.block_on(spawn_semantic_worker_with(gateway_uid, probe.clone()))
-        }
+        Some(probe) => runtime_handle.block_on(probe.spawn_worker(gateway_uid)),
         None => runtime_handle.block_on(spawn_semantic_worker(gateway_uid)),
     };
     let embedding_port = Arc::new(
@@ -4431,7 +4448,7 @@ fn recall_harness_with(
                     ))
                     .expect("gateway runtime pool for the embedding client"),
             ),
-            socket_path,
+            socket_path.clone(),
             gateway_uid,
             registry.clone(),
             Duration::from_secs(30),
@@ -4473,6 +4490,7 @@ fn recall_harness_with(
         collection,
         bearer: credential.bearer,
         app: Some(app),
+        worker_socket: socket_path.into(),
     }
 }
 
@@ -4494,10 +4512,14 @@ fn recall_probe_app(
 ) -> GatewayMcpApplication {
     let u6 = probe.u6;
     let pool = Arc::new(runtime);
+    let app_pool = probe.read_relay.as_ref().map_or_else(
+        || pool.clone(),
+        |relay| Arc::new(handle.rt.block_on(relay.connect())),
+    );
     application_for_family(
         handle,
         guard(pool.clone()),
-        pool,
+        app_pool,
         ContextBudget::new(2_048, 1_024).expect("trusted budget"),
         &probe.enable_sparse.map_or_else(BTreeMap::new, |enabled| {
             BTreeMap::from([(
@@ -4521,6 +4543,8 @@ struct RecallFailureProbe {
     timeout: Duration,
     dense: G8DenseFault,
     sparse_failure: bool,
+    read_relay: Option<Arc<G8ReadRelay>>,
+    worker_fault: G8WorkerFault,
     after_sparse: std::sync::Mutex<Option<G8SparseChange>>,
     provider: Arc<TestDoubleProvider>,
     calls: AtomicUsize,
@@ -4536,6 +4560,18 @@ enum G8DenseFault {
     ExhaustedDeadline,
 }
 
+#[derive(Clone, Copy)]
+enum G8WorkerFault {
+    None,
+    ScannerUnavailable,
+    MissingSocket,
+    Timeout,
+    Schema,
+    CallId,
+    Outcome,
+    Shape,
+}
+
 impl RecallFailureProbe {
     fn new(u6: bool) -> Self {
         Self {
@@ -4545,16 +4581,130 @@ impl RecallFailureProbe {
             timeout: Duration::from_secs(10),
             dense: G8DenseFault::Provider,
             sparse_failure: false,
+            read_relay: None,
+            worker_fault: G8WorkerFault::None,
             after_sparse: std::sync::Mutex::new(None),
             provider: semantic_provider(),
             calls: AtomicUsize::new(0),
             sparse: AtomicUsize::new(0),
         }
     }
+
+    async fn spawn_worker(self: &Arc<Self>, gateway_uid: u32) -> String {
+        let scanner = match self.worker_fault {
+            G8WorkerFault::None => {
+                return spawn_semantic_worker_with(gateway_uid, self.clone()).await;
+            }
+            G8WorkerFault::ScannerUnavailable => {
+                let copy = semantic_rpc_socket_path("scanner-copy");
+                std::fs::copy(
+                    std::env::var("HUMAUX_TEST_GITLEAKS_BIN").expect("pinned gitleaks"),
+                    &copy,
+                )
+                .expect("copy the fixture scanner");
+                let scanner = semantic_scanner_at(copy.clone());
+                std::fs::remove_file(copy).expect("remove only the verified fixture copy");
+                scanner
+            }
+            fault => return spawn_g8_faulty_rpc(fault).await,
+        };
+        spawn_semantic_worker_with_scanner(gateway_uid, self.clone(), scanner).await
+    }
+}
+
+async fn spawn_g8_faulty_rpc(fault: G8WorkerFault) -> String {
+    let path = semantic_rpc_socket_path("faulty-worker");
+    if matches!(fault, G8WorkerFault::MissingSocket) {
+        return path.to_string_lossy().into_owned();
+    }
+    // dep: UDS(serve) — a real client exercises the production protocol verifier with one invalid response field.
+    let listener = tokio::net::UnixListener::bind(&path).expect("bind faulty fixture worker");
+    std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o660))
+        .expect("restrict the fixture socket");
+    let app =
+        axum::Router::new().fallback(move |axum::Json(request): axum::Json<Value>| async move {
+            let mut response = json!({
+                "schema_version": 1, "outcome": "UNAVAILABLE", "call_id": request["call_id"],
+                "failure_code": "PROVIDER_TRANSIENT",
+            });
+            match fault {
+                G8WorkerFault::Timeout => std::future::pending::<()>().await,
+                G8WorkerFault::Schema => response["schema_version"] = json!(2),
+                G8WorkerFault::CallId => response["call_id"] = json!(Uuid::now_v7()),
+                G8WorkerFault::Outcome => response["outcome"] = json!("UNRECOGNIZED"),
+                G8WorkerFault::Shape => response["model_id"] = json!("invalid-on-unavailable"),
+                _ => unreachable!("only synthetic wire faults start this server"),
+            }
+            axum::Json(response)
+        });
+    tokio::spawn(async move {
+        axum::serve(listener, app)
+            .await
+            .expect("serve faulty worker");
+    });
+    path.to_string_lossy().into_owned()
+}
+
+#[derive(Default)]
+struct G8ReadRelay {
+    disconnect: tokio::sync::Notify,
+    stopped: tokio::sync::Notify,
+}
+
+impl G8ReadRelay {
+    async fn connect(self: &Arc<Self>) -> RuntimeDbPool {
+        let dsn = std::env::var("HUMAUX_GATEWAY_PG_DSN").expect("fixture PostgreSQL DSN");
+        let (credentials, endpoint) = dsn.rsplit_once('@').expect("fixture DSN credentials");
+        let (target, database) = endpoint.split_once('/').expect("fixture DSN endpoint");
+        let target: SocketAddr = target.parse().expect("fixture PostgreSQL socket address");
+        assert!(
+            target.ip().is_loopback(),
+            "the fixture forwards only to local PostgreSQL"
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let relay = self.clone();
+        tokio::spawn(async move {
+            let mut connections = tokio::task::JoinSet::new();
+            loop {
+                tokio::select! {
+                    () = relay.disconnect.notified() => break,
+                    accepted = listener.accept() => {
+                        let (mut client, _) = accepted.expect("accept fixture PostgreSQL connection");
+                        connections.spawn(async move {
+                            let mut pg = tokio::net::TcpStream::connect(target).await
+                                .expect("connect to fixture PostgreSQL");
+                            let _ = tokio::io::copy_bidirectional(&mut client, &mut pg).await;
+                        });
+                    }
+                }
+            }
+            drop(listener);
+            connections.shutdown().await;
+            relay.stopped.notify_one();
+        });
+        let mut pool_settings = humaux_adapters::postgres::load_pool_settings(None).unwrap();
+        pool_settings.acquire_timeout = Duration::from_secs(1);
+        // dep: PostgreSQL(role_gateway) — only app reads use the faultable path. Admission retains its own pool.
+        RuntimeDbPool::connect_with(
+            &format!("{credentials}@{address}/{database}"),
+            &pool_settings,
+        )
+        .await
+        .expect("connect the fixture's isolated PG read path")
+    }
+
+    async fn disconnect(&self) {
+        self.disconnect.notify_one();
+        tokio::time::timeout(Duration::from_secs(1), self.stopped.notified())
+            .await
+            .expect("disconnect PostgreSQL before final hydration");
+    }
 }
 
 enum G8Change {
     Rebuild,
+    Reattest,
     Reactivate,
     Placement,
     Invalidate,
@@ -4580,6 +4730,11 @@ impl G8SparseChange {
                     open_g8_rebuild(&mut self.owner, tenant, workspace),
                     self.receipt
                 );
+            }
+            G8Change::Reattest => {
+                let next = open_g8_rebuild(&mut self.owner, tenant, workspace);
+                assert_ne!(next, self.receipt);
+                close_g8_rebuild(&mut self.owner, tenant, next);
             }
             G8Change::Reactivate => {
                 let mut txn = self.owner.transaction().unwrap();
@@ -4709,6 +4864,18 @@ impl IntraCellHttpTransport for ObservedRecallTransport {
         }
         let response = self.inner.execute(permit, request).await?;
         if sparse {
+            if let Some(relay) = &self.probe.read_relay {
+                assert_eq!(response.status, 200, "real Qdrant completed before PG loss");
+                assert!(
+                    response
+                        .json_body
+                        .as_ref()
+                        .and_then(|body| body.pointer("/result/groups/0"))
+                        .is_some(),
+                    "the sparse candidate must have reached the gateway before PG loss"
+                );
+                relay.disconnect().await;
+            }
             let change = self.probe.after_sparse.lock().unwrap().take();
             if let Some(change) = change {
                 assert_eq!(
@@ -4802,8 +4969,13 @@ fn seed_g8_coverage(handle: &mut Handle) -> Uuid {
         &[&embedding],
     ).expect("fixture embedding fingerprint");
     let run = open_g8_rebuild(&mut handle.admin, handle.tenant_id, handle.workspace_id);
-    let report: String = handle
-        .admin
+    close_g8_rebuild(&mut handle.admin, handle.tenant_id, run);
+    run
+}
+
+fn close_g8_rebuild(client: &mut postgres::Client, tenant: Uuid, run: Uuid) {
+    let embedding = tenant.to_string();
+    let report: String = client
         .query_one(
             "SELECT jsonb_build_object(
            'run_id', r.run_id, 'generation', r.generation, 'boundary_seq', r.boundary_seq, 'h2', 0,
@@ -4817,7 +4989,7 @@ fn seed_g8_coverage(handle: &mut Handle) -> Uuid {
         )
         .expect("fixture zero/zero report")
         .get(0);
-    let mut txn = handle.admin.transaction().unwrap();
+    let mut txn = client.transaction().unwrap();
     // dep: PostgreSQL(role_maintenance) — persist through the real receipt fence
     txn.batch_execute("SET LOCAL ROLE role_maintenance")
         .unwrap();
@@ -4832,7 +5004,6 @@ fn seed_g8_coverage(handle: &mut Handle) -> Uuid {
     )
     .expect("seal fixture U6 receipt");
     txn.commit().unwrap();
-    run
 }
 
 #[test]
@@ -4884,10 +5055,14 @@ fn g8_sparse_only_empty_bm25_answers_through_mcp() {
     );
 }
 
+const SCANNER_REJECTION_QUERY: &str =
+    "why does the CI bot use ghp_RkqFzVpLwNyHtBvDgXsWuCePjMoTnAiSyEkl?";
 const G8_QUERY: &str = "ossuary lanternfish";
 
 fn seed_g8_point(handle: &mut Handle, harness: &RecallHarness) -> Uuid {
-    let memory = handle.seed_workspace_visible_context_record();
+    let memory = handle.seed_workspace_visible_context_record_with_content(&json!({
+        "key_claim": format!("{G8_QUERY}\nsecond {G8_QUERY}"),
+    }));
     let point = Uuid::now_v7();
     let embedding = handle.tenant_id.to_string();
     handle
@@ -5040,7 +5215,11 @@ fn g8_scenario(
         }
         let code = DegradeCode::DenseLaneUnavailable;
         let before = degrade_total_count(code);
-        let (status, wire) = handle.rt.block_on(g8_call_and_teardown(&mut harness, args));
+        let alternative = memory.filter(|_| probe.sparse_failure);
+        let (status, wire) =
+            handle
+                .rt
+                .block_on(g8_call_and_teardown(&mut harness, args, alternative));
         if matches!(expected, G8Expected::Error("DEPENDENCY_UNAVAILABLE", _)) {
             assert_eq!(
                 wire, G8_UNAVAILABLE_RESPONSE,
@@ -5058,6 +5237,13 @@ fn g8_scenario(
             "{name}: after-Qdrant change did not run"
         );
         let requests = probe.sparse.load(Ordering::SeqCst);
+        if !matches!(probe.worker_fault, G8WorkerFault::None) {
+            assert_eq!(
+                probe.calls.load(Ordering::SeqCst),
+                0,
+                "{name}: provider calls"
+            );
+        }
         let degradation_count = degrade_total_count(code) - before;
         assert_g8_result(
             name,
@@ -5074,8 +5260,13 @@ fn g8_scenario(
     });
 }
 
-async fn g8_call_and_teardown(harness: &mut RecallHarness, args: Value) -> (u16, String) {
+async fn g8_call_and_teardown(
+    harness: &mut RecallHarness,
+    args: Value,
+    alternative: Option<Uuid>,
+) -> (u16, String) {
     let (address, server) = start(harness.app.take().expect("one app per fixture")).await;
+    let workspace = args["workspace_id"].clone();
     let request = rpc(1, "tools/call", call_params("recall", args));
     let answer = try_raw_response_at(
         address,
@@ -5085,6 +5276,32 @@ async fn g8_call_and_teardown(harness: &mut RecallHarness, args: Value) -> (u16,
     )
     .await
     .expect("loopback MCP response");
+    let alternative_reads = if let Some(memory) = alternative {
+        let get = raw_request(
+            address,
+            &tool_call_headers("memory", &harness.bearer),
+            &rpc(
+                2,
+                "tools/call",
+                call_params(
+                    "memory",
+                    json!({
+                        "action":"get", "workspace_id":workspace, "memory_id":memory,
+                    }),
+                ),
+            ),
+        )
+        .await;
+        let grep = enumerate_call(
+            address,
+            &harness.bearer,
+            json!({"action":"grep", "workspace_id":workspace, "pattern":G8_QUERY}),
+        )
+        .await;
+        Some((memory, get, grep))
+    } else {
+        None
+    };
     server.abort();
     delete_semantic_collection(&harness.transport, &harness.registry, &harness.collection).await;
     answer
@@ -5182,6 +5399,58 @@ fn g8_sparse_only_drops_candidate_revoked_after_qdrant() {
     );
 }
 
+#[test]
+fn g8_sparse_only_refuses_final_hydration_when_pg_disconnects() {
+    let mut probe = RecallFailureProbe::new(true);
+    probe.read_relay = Some(Arc::new(G8ReadRelay::default()));
+    g8_scenario(
+        "g8_pg_lost_after_candidate",
+        probe,
+        G8Receipt::Valid,
+        None,
+        None,
+        true,
+        G8Expected::Error("DEPENDENCY_UNAVAILABLE", 1),
+    );
+}
+
+#[test]
+fn g8_sparse_only_requires_proof_of_scanning_for_the_current_call() {
+    g8_scenario(
+        "g8_scan_rejected",
+        RecallFailureProbe::new(true),
+        G8Receipt::Valid,
+        Some(("query", json!(SCANNER_REJECTION_QUERY))),
+        None,
+        false,
+        G8Expected::Error("FORBIDDEN", 0),
+    );
+    for (name, fault) in [
+        ("g8_scanner_unavailable", G8WorkerFault::ScannerUnavailable),
+        ("g8_worker_missing", G8WorkerFault::MissingSocket),
+        ("g8_worker_timeout", G8WorkerFault::Timeout),
+        ("g8_worker_wrong_schema", G8WorkerFault::Schema),
+        ("g8_worker_wrong_call", G8WorkerFault::CallId),
+        ("g8_worker_unknown_outcome", G8WorkerFault::Outcome),
+        ("g8_worker_wrong_shape", G8WorkerFault::Shape),
+    ] {
+        let mut probe = RecallFailureProbe::new(true);
+        probe.worker_fault = fault;
+        if matches!(fault, G8WorkerFault::Timeout) {
+            probe.timeout = Duration::from_secs(1);
+        }
+        g8_scenario(
+            name,
+            probe,
+            G8Receipt::Valid,
+            None,
+            None,
+            false,
+            G8Expected::Error("DEPENDENCY_UNAVAILABLE", 0),
+        );
+    }
+}
+
 fn g8_assert_u6_change_rejected(name: &str, change: G8Change) {
     g8_scenario(
         name,
@@ -5197,6 +5466,11 @@ fn g8_assert_u6_change_rejected(name: &str, change: G8Change) {
 #[test]
 fn g8_sparse_only_refuses_rebuild_same_version() {
     g8_assert_u6_change_rejected("g8_rebuild_same_version", G8Change::Rebuild);
+}
+
+#[test]
+fn g8_sparse_only_refuses_a_new_valid_receipt_for_the_old_batch() {
+    g8_assert_u6_change_rejected("g8_new_receipt_cannot_resign_batch", G8Change::Reattest);
 }
 
 #[test]
@@ -5308,13 +5582,14 @@ fn g8_sparse_only_admits_only_ordinary_authorized_available_reads() {
             1,
         ),
     ] {
+        let seed_point = probe.sparse_failure;
         g8_scenario(
             name,
             probe,
             G8Receipt::Valid,
             request,
             None,
-            false,
+            seed_point,
             G8Expected::Error(code, sparse),
         );
     }
@@ -5760,7 +6035,7 @@ fn recall_answers_identifier_bearing_queries_and_refuses_a_credential_query() {
                 let (status, refused) = recall_call(
                     address,
                     Some(&harness.bearer),
-                    json!({"query":"why does the CI bot use ghp_RkqFzVpLwNyHtBvDgXsWuCePjMoTnAiSyEkl?",
+                    json!({"query":SCANNER_REJECTION_QUERY,
                            "workspace_id":handle.workspace_id,"mode":"semantic"}),
                 )
                 .await;
@@ -6841,6 +7116,21 @@ fn quota_memory_get(handle: &Handle, bearer: &str, memory_id: Uuid) -> (u16, Val
             ),
         )
         .await;
+        if let Some((memory, (get_status, get), (grep_status, grep))) = alternative_reads {
+            assert_eq!(get_status, 200, "{get}");
+            assert_memory_response(&get, memory, 5);
+            assert_eq!(grep_status, 200, "{grep}");
+            let keys = grep_keys(&grep);
+            assert_eq!(keys.len(), 2, "{grep}");
+            assert!(
+                keys.iter().all(|(id, _)| *id == memory.to_string()),
+                "{grep}"
+            );
+            eprintln!(
+                "g8_qdrant_unavailable_alternatives: get=1 grep={}",
+                keys.len()
+            );
+        }
         stop_server(server).await.expect("stop read quota fixture");
         response
     })
