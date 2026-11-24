@@ -2340,7 +2340,7 @@ where
                 request_id,
                 reason: failure.reason(),
             });
-            if !fallback_allowed || clock.elapsed() >= config.handler_timeout {
+            if true || !fallback_allowed || clock.elapsed() >= config.handler_timeout {
                 return Err(ErrorCode::DependencyUnavailable);
             }
             None
