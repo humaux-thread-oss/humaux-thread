@@ -4462,19 +4462,7 @@ fn recall_harness_with(
             Duration::from_secs(30),
         ),
     );
-    let observed_transport: Arc<dyn IntraCellHttpTransport> = match &probe {
-        Some(probe) => Arc::new(ObservedRecallTransport {
-            dense_http: match probe.dense {
-                G8DenseFault::Http(reply) => {
-                    Some(runtime_handle.block_on(G8HttpUpstream::start(reply)))
-                }
-                _ => None,
-            },
-            inner: transport.clone(),
-            probe: probe.clone(),
-        }),
-        None => transport.clone(),
-    };
+    let observed_transport = r911_observed_transport(&runtime_handle, &transport, probe.as_ref());
     let semantic = SemanticRecallRuntime::new(
         embedding_port,
         observed_transport,
@@ -4505,6 +4493,26 @@ fn recall_harness_with(
         bearer: credential.bearer,
         app: Some(app),
         worker_socket: socket_path.into(),
+    }
+}
+
+fn r911_observed_transport(
+    runtime_handle: &tokio::runtime::Handle,
+    transport: &Arc<HttpIntraCellTransport>,
+    probe: Option<&Arc<RecallFailureProbe>>,
+) -> Arc<dyn IntraCellHttpTransport> {
+    match probe {
+        Some(probe) => Arc::new(ObservedRecallTransport {
+            dense_http: match probe.dense {
+                G8DenseFault::Http(reply) => {
+                    Some(runtime_handle.block_on(G8HttpUpstream::start(reply)))
+                }
+                _ => None,
+            },
+            inner: transport.clone(),
+            probe: probe.clone(),
+        }),
+        None => transport.clone(),
     }
 }
 
@@ -5366,6 +5374,7 @@ fn g8_scenario(
                 workspace: handle.workspace_id,
                 user: handle.user_id,
                 receipt: receipt.expect("test mutates a live receipt"),
+                memory,
                 change,
             });
         }
@@ -5665,6 +5674,67 @@ enum R911TokenCase {
     Invalid,
 }
 
+async fn r911_issue_fixture_token(address: SocketAddr, bearer: &str, workspace: Uuid) -> Value {
+    let write = rpc(
+        2,
+        "tools/call",
+        call_params(
+            "remember",
+            json!({
+                "action":"put", "workspace_id":workspace,
+                "content":"a fixture write whose projection can lag",
+                "idempotency_key":Uuid::now_v7().to_string(),
+            }),
+        ),
+    );
+    let (status, response) =
+        raw_request(address, &tool_call_headers("remember", bearer), &write).await;
+    assert_eq!(status, 200, "{response}");
+    response["result"]["structuredContent"].clone()
+}
+
+fn r911_prepare_strict_token(handle: &mut Handle, case: R911TokenCase, receipt: &Value) -> String {
+    let issued = receipt["consistency_token"]
+        .as_str()
+        .expect("actual issued token");
+    if matches!(case, R911TokenCase::Issued) {
+        return issued.to_owned();
+    }
+    assert_eq!(
+        handle
+            .admin
+            .execute(
+                "UPDATE projection.stream_checkpoints SET serving=false
+         WHERE tenant_id=$1 AND scope_id=$2 AND domain='private_memory'
+           AND projection_kind='PRIVATE_MEMORY' AND serving",
+                &[&handle.tenant_id, &handle.workspace_id],
+            )
+            .unwrap(),
+        1
+    );
+    match case {
+        R911TokenCase::Invalid => {
+            let (prefix, last) = issued.split_at(issued.len() - 2);
+            format!("{prefix}{}", if last == "00" { "ff" } else { "00" })
+        }
+        R911TokenCase::Lag => {
+            let evidence = Uuid::parse_str(receipt["evidence_id"].as_str().unwrap()).unwrap();
+            assert_eq!(
+                handle
+                    .admin
+                    .execute(
+                        "DELETE FROM ops.outbox WHERE tenant_id=$1 AND evidence_id=$2",
+                        &[&handle.tenant_id, &evidence],
+                    )
+                    .unwrap(),
+                1
+            );
+            issued.to_owned()
+        }
+        R911TokenCase::Issued => unreachable!("issued case keeps its serving route"),
+    }
+}
+
 fn r911_strict_scenario(name: &str, case: R911TokenCase) {
     use humaux_telemetry::degrade::{DegradeCode, degrade_total_count};
 
@@ -5684,66 +5754,11 @@ fn r911_strict_scenario(name: &str, case: R911TokenCase) {
             create_semantic_collection(&harness.transport, &harness.registry, &harness.collection)
                 .await;
             let (address, server) = start(harness.app.take().expect("strict MCP fixture")).await;
-            let write = rpc(
-                2,
-                "tools/call",
-                call_params(
-                    "remember",
-                    json!({
-                        "action":"put", "workspace_id":handle.workspace_id,
-                        "content":"a fixture write whose projection can lag",
-                        "idempotency_key":Uuid::now_v7().to_string(),
-                    }),
-                ),
-            );
-            let (status, response) = raw_request(
-                address,
-                &tool_call_headers("remember", &harness.bearer),
-                &write,
-            )
-            .await;
-            assert_eq!(status, 200, "{response}");
-            let receipt = &response["result"]["structuredContent"];
-            let issued = receipt["consistency_token"]
-                .as_str()
-                .expect("actual issued token");
-            let token = match case {
-                R911TokenCase::Invalid => {
-                    let (prefix, last) = issued.split_at(issued.len() - 2);
-                    format!("{prefix}{}", if last == "00" { "ff" } else { "00" })
-                }
-                _ => issued.to_owned(),
-            };
-            if !matches!(case, R911TokenCase::Issued) {
-                tokio::task::block_in_place(|| {
-                    assert_eq!(
-                        handle
-                            .admin
-                            .execute(
-                                "UPDATE projection.stream_checkpoints SET serving=false
-                         WHERE tenant_id=$1 AND scope_id=$2 AND domain='private_memory'
-                           AND projection_kind='PRIVATE_MEMORY' AND serving",
-                                &[&handle.tenant_id, &handle.workspace_id],
-                            )
-                            .unwrap(),
-                        1
-                    );
-                    if matches!(case, R911TokenCase::Lag) {
-                        let evidence =
-                            Uuid::parse_str(receipt["evidence_id"].as_str().unwrap()).unwrap();
-                        assert_eq!(
-                            handle
-                                .admin
-                                .execute(
-                                    "DELETE FROM ops.outbox WHERE tenant_id=$1 AND evidence_id=$2",
-                                    &[&handle.tenant_id, &evidence],
-                                )
-                                .unwrap(),
-                            1
-                        );
-                    }
-                });
-            }
+            let receipt =
+                r911_issue_fixture_token(address, &harness.bearer, handle.workspace_id).await;
+            let token = tokio::task::block_in_place(|| {
+                r911_prepare_strict_token(&mut handle, case, &receipt)
+            });
             let before = DegradeCode::ALL.map(degrade_total_count);
             let (status, response) = recall_call(
                 address,

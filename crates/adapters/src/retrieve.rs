@@ -2671,7 +2671,7 @@ impl RecallCandidateIndexPort for QdrantRecallIndex<'_> {
                         body,
                     } => body.as_ref().is_none_or(|body| {
                         body.pointer("/status/error")
-                            .and_then(serde_json::Value::as_str)
+                            .and_then(|value| value.as_str())
                             .is_some_and(|message| !message.trim().is_empty())
                     }),
                     _ => false,
