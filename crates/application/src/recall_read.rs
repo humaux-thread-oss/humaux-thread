@@ -2427,7 +2427,7 @@ where
     let mut sparse_budget = Duration::from_millis(u64::from(config.profile.sparse_timeout_ms()));
     // Decide eligibility before polling the sparse request, including after a denied dense query.
     let sparse_coverage = if embedding_model_id.is_none() {
-        if !fallback_allowed || clock.elapsed() >= config.handler_timeout {
+        if !fallback_allowed {
             return Err(ErrorCode::DependencyUnavailable);
         }
         let coverage = route_port
@@ -2439,7 +2439,6 @@ where
             )
             .await?
             .ok_or(ErrorCode::DependencyUnavailable)?;
-        sparse_budget = sparse_budget.min(config.handler_timeout.saturating_sub(clock.elapsed()));
         if sparse_budget.is_zero() {
             return Err(ErrorCode::DependencyUnavailable);
         }
