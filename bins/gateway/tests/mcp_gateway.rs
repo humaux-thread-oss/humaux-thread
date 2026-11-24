@@ -5936,7 +5936,8 @@ async fn check_customer_overlay(
     tokio::task::block_in_place(|| set_fixture_serving(handle, false));
     let unserved = wire.call("r2-overlay-unserved", args.clone()).await;
     assert_customer_overlay(&unserved, own, mixed, "temporary_evidence");
-    assert_eq!(unserved["completeness"]["candidate_count"], 1);
+    assert_eq!(unserved["completeness"]["candidate_count"], 0);
+    assert_eq!(unserved["completeness"]["returned"], 1);
     let own_id: Uuid = serde_json::from_value(own["evidence_id"].clone()).unwrap();
     let mixed_id: Uuid = serde_json::from_value(mixed["evidence_id"].clone()).unwrap();
     tokio::task::block_in_place(|| {

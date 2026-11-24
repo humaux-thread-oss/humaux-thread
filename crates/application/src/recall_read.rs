@@ -2253,11 +2253,7 @@ where
         )
         .await
         .map_err(|error| recall_hydration_error(error.into(), async_support, request_id))?;
-        let candidate_count = if materialized.customer_scoped {
-            u32::try_from(materialized.bodies.items.len()).map_err(|_| ErrorCode::Internal)?
-        } else {
-            0
-        };
+        let qualified_count = materialized.bodies.items.len();
         truncate_memory_items(
             &mut materialized.bodies.items,
             input.limit.unwrap_or_else(|| retrieval.top_k()),
@@ -2294,8 +2290,7 @@ where
                 envelope.items = items;
                 envelope.completeness.returned = returned;
                 if materialized.customer_scoped {
-                    envelope.completeness.candidate_count = candidate_count;
-                    envelope.completeness.truncated = candidate_count > returned;
+                    envelope.completeness.truncated = qualified_count > envelope.items.len();
                 }
                 envelope.freshness = freshness;
                 envelope.grounding = grounding;
@@ -2306,7 +2301,7 @@ where
             pending,
             RecallQueryLogCounts {
                 cand_k: retrieval.cand_k(),
-                candidates: candidate_count,
+                candidates: 0,
                 visible: None,
                 returned,
                 stage_ms: None,
@@ -2565,8 +2560,15 @@ where
     )
     .await
     .map_err(|error| recall_hydration_error(error.into(), async_support, request_id))?;
+    let qualified_count = materialized
+        .customer_scoped
+        .then_some(materialized.bodies.items.len());
     let candidate_count = if materialized.customer_scoped {
-        materialized.bodies.items.len()
+        // RYW bodies can add results outside the bounded semantic candidate query (§15.5).
+        memory_ids(&materialized.bodies.items)
+            .iter()
+            .filter(|id| materialized.point_slots.contains_key(id))
+            .count()
     } else {
         candidates.len()
     };
@@ -2646,6 +2648,7 @@ where
         &projection_version,
         &embedding_model_id,
         candidate_count,
+        qualified_count,
         rerank,
         visible,
         input.mode.is_some(),
@@ -2929,6 +2932,7 @@ fn accepted_output<T, F>(
     projection_version: &str,
     embedding_model_id: &str,
     candidate_count: usize,
+    qualified_count: Option<usize>,
     rerank: RerankReport,
     visible: Option<u64>,
     explicit_mode: bool,
@@ -2946,6 +2950,8 @@ where
         materialized.project_attribution.as_ref(),
         materialized.customer_scoped,
     )?;
+    let truncated =
+        qualified_count.map_or(candidate_count > items.len(), |count| count > items.len());
     let returned = u32::try_from(items.len()).map_err(|_| ErrorCode::Internal)?;
     let candidate_count = u32::try_from(candidate_count).map_err(|_| ErrorCode::Internal)?;
     let projection = build_projection_block(&materialized.ledger, visible, projection_lag);
@@ -3031,7 +3037,7 @@ where
                     candidate_count,
                     reranked_count,
                     returned,
-                    truncated: candidate_count > returned,
+                    truncated,
                     degradations: projection
                         .degradations
                         .iter()

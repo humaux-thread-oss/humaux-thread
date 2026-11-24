@@ -861,6 +861,7 @@ pub(crate) async fn materialize_one_memory_in_txn(
         &[],
         None,
         OverlayScope::Recall,
+        None,
     )
     .await?;
     match bodies.items.as_slice() {
