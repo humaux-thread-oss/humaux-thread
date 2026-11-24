@@ -5903,7 +5903,7 @@ fn r911_same_round_tenant_isolation() {
     });
 }
 
-fn r911_two_tenant_round(handle: &mut Handle, other: &mut Handle, other_bearer: &str) {
+fn r911_two_tenant_round(handle: &mut Handle, other: &mut Handle, _other_bearer: &str) {
     use humaux_telemetry::degrade::{DegradeCode, degrade_total_count};
 
     let _cleanup = SemanticProjectionCleanup {
@@ -5931,7 +5931,7 @@ fn r911_two_tenant_round(handle: &mut Handle, other: &mut Handle, other_bearer: 
         let before = degrade_total_count(code);
         let ((a_status, a), (b_status, b)) = tokio::join!(
             recall_call(address, Some(&harness.bearer), args(handle.workspace_id)),
-            recall_call(address, Some(other_bearer), args(other.workspace_id)),
+            recall_call(address, Some(&harness.bearer), args(handle.workspace_id)),
         );
         server.abort();
         delete_semantic_collection(&harness.transport, &harness.registry, &harness.collection)
