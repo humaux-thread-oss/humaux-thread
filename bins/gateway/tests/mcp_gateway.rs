@@ -5168,12 +5168,6 @@ async fn check_recall_broken_project_tree(
         ],
         "a gap at an archived root carries the ordinary other label in both directions"
     );
-    tokio::task::block_in_place(|| {
-        handle.admin.execute(
-            "UPDATE private.continuity_projects SET lifecycle_state='ACTIVE' WHERE tenant_id=$1 AND project_id=$2",
-            &[&tenant, &root],
-        ).expect("restore fixture root");
-    });
 }
 
 fn other_recall_source(id: Uuid, title: &str) -> Value {
