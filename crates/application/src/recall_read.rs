@@ -3018,7 +3018,7 @@ where
         sparse_only_outcome_block(
             request,
             completeness_inputs,
-            |outcome, lanes, provenance, code| accept(outcome, lanes, provenance, Some(code)),
+            |mut outcome, lanes, provenance, code| { outcome.reason = Some(humaux_retrieval::envelope::CannotEstablishReasonWire::LaneFailed); accept(outcome, lanes, provenance, Some(code)) },
         )
     }?;
     let counts = RecallQueryLogCounts {
