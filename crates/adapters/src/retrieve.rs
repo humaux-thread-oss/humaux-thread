@@ -2662,7 +2662,7 @@ impl RecallCandidateIndexPort for QdrantRecallIndex<'_> {
                 Err(DenseLegFailure::WriteDenied)
             }
             Err(error) => Err(DenseLegFailure::Unavailable {
-                authorized_query: match error {
+                authorized_query: !match error {
                     QdrantTransportError::Transport(
                         IntraCellError::ConnectFailed(_) | IntraCellError::RequestTimedOut(_),
                     ) => true,
