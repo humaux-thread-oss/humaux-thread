@@ -19792,3 +19792,97 @@ fn native_mcp_sourced_put_source_version_conflict() {
         });
     });
 }
+
+#[test]
+fn recall_r907_attribution_max_k_role_plan() {
+    run_db_fixture::<Fixture, _>("r907_max_k_attribution", |mut handle| {
+        handle.assert_gateway_login();
+        let tenant = handle.tenant_id;
+        let workspace = handle.workspace_id;
+        let user = handle.user_id;
+        let root = t06c_project(&mut handle.admin, tenant, workspace, "ACTIVE");
+        let records: Vec<_> = (0..200).map(|_| handle.seed_workspace_visible_context_record()).collect();
+        let mut link_memories = Vec::new();
+        let mut link_projects = Vec::new();
+        let mut link_evidence = Vec::new();
+        for (n, record) in records.iter().enumerate() {
+            for _ in 0..3 {
+                let project = t06c_project(&mut handle.admin, tenant, workspace, "ACTIVE");
+                if n % 2 == 0 {
+                    handle.admin.execute(
+                        "UPDATE private.continuity_projects SET parent_id=$3,kind='MODULE' WHERE tenant_id=$1 AND project_id=$2",
+                        &[&tenant,&project,&root],
+                    ).unwrap();
+                }
+                link_memories.push(record.memory_id);
+                link_projects.push(project);
+                link_evidence.push(record.evidence_id);
+            }
+        }
+        handle.admin.execute(
+            "INSERT INTO private.memory_projects
+             (tenant_id,memory_id,project_id,relation,source_kind,rule_id_ver,decision_evidence_id)
+             SELECT $1, m, p, 'ATTRIBUTED_TO','DECLARED','declared@1', e
+               FROM unnest($2::uuid[], $3::uuid[], $4::uuid[]) AS seed(m,p,e)",
+            &[&tenant,&link_memories,&link_projects,&link_evidence],
+        ).unwrap();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let source = include_str!("../../../crates/adapters/src/attribution_repo.rs");
+            let live_sql = source.split_once("const READ_LIVE: &str = \"").unwrap().1
+                .split_once("\";").unwrap().0.replace("\\\n", " ");
+            let project_sql = source.split_once("const READ_RECALL_PROJECTS: &str = r#\"").unwrap().1
+                .split_once("\"#;").unwrap().0;
+            let mut role = handle.gateway_client().unwrap();
+            let roles = role.query_one(
+                "SELECT session_user::text, current_user::text,
+                        has_table_privilege(current_user,'private.continuity_projects','SELECT')", &[],
+            ).unwrap();
+            let session: String = roles.get(0);
+            let current: String = roles.get(1);
+            let direct: bool = roles.get(2);
+            assert_eq!((session.as_str(),current.as_str(),direct),("role_gateway","role_gateway",false));
+            println!("R907 PLAN actual login={session} current_user={current} registry_select={direct} seeded=200 fanout=3");
+            let mut tx = role.transaction().unwrap();
+            tx.batch_execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY").unwrap();
+            tx.query_one("SELECT set_config('humaux.tenant_id',$1,true), set_config('humaux.user_id',$2,true)",
+                &[&tenant.to_string(),&user.to_string()]).unwrap();
+            for limit in [100_usize, 200_usize] {
+                let ids: Vec<_> = records[..limit].iter().map(|r|r.memory_id).collect();
+                let start = Instant::now();
+                let rows = tx.query(&live_sql, &[&tenant,&ids]).unwrap();
+                let live_time = start.elapsed();
+                let projects: Vec<Uuid> = rows.iter().map(|r|r.get(1)).collect();
+                let evidence: Vec<Uuid> = Vec::new();
+                let workspaces = vec![workspace];
+                let target = Some(root);
+                let task: Option<Uuid> = None;
+                let params: &[&(dyn postgres::types::ToSql + Sync)] =
+                    &[&tenant,&projects,&evidence,&workspaces,&target,&task];
+                let start = Instant::now();
+                let annotations = tx.query(project_sql, params).unwrap();
+                let attribution_time = start.elapsed();
+                assert_eq!(rows.len(),limit*3);
+                assert_eq!(annotations.len(),limit*3);
+                assert!(annotations.iter().all(|r| r.get::<_,String>(1) == "related" || r.get::<_,String>(1) == "other"));
+                println!("R907 PLAN ids={limit} live_rows={} returned_projects={} rounds=2 live_ms={} metadata_ms={}",
+                    rows.len(),annotations.len(),live_time.as_secs_f64()*1000.0,attribution_time.as_secs_f64()*1000.0);
+                for (name, sql, args) in [
+                    ("live",live_sql.as_str(), &[&tenant as &(dyn postgres::types::ToSql + Sync),&ids][..]),
+                    ("metadata",project_sql, params),
+                ] {
+                    println!("R907 PLAN ids={limit} EXPLAIN {name}");
+                    let plan = tx.query(&format!("EXPLAIN (ANALYZE, BUFFERS, VERBOSE, SETTINGS) {sql}"), args).unwrap();
+                    for row in plan {
+                        println!("{}",row.get::<_,String>(0));
+                    }
+                }
+            }
+            tx.commit().unwrap();
+        }));
+        let mut cleanup = handle.admin.transaction().unwrap();
+        cleanup.batch_execute("SET LOCAL session_replication_role = replica").unwrap();
+        cleanup.execute("DELETE FROM private.memory_projects WHERE tenant_id=$1", &[&tenant]).unwrap();
+        cleanup.commit().unwrap();
+        if let Err(panic) = result { std::panic::resume_unwind(panic); }
+    });
+}
