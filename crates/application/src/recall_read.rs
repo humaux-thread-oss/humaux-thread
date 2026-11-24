@@ -2291,8 +2291,7 @@ where
         query: trusted_query.text(),
         deadline_unix_ms,
     };
-    let fallback_allowed = input.consistency_token.is_none()
-        && matches!(
+    let fallback_allowed = matches!(
             input.completeness_request.as_deref(),
             None | Some("best_effort")
         )
