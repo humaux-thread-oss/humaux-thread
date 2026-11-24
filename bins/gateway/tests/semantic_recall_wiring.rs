@@ -3,7 +3,8 @@
 //!   humaux-infra-cell, humaux-local-secret-scan, humaux-projection, humaux-protocol, humaux-retrieval,
 //!   humaux-retrieval-provider, humaux-retrieval-worker, humaux-telemetry, humaux-testkit, postgres, serde_json, time, tokio, uuid];
 //!   services=[PostgreSQL(role_gateway) r=[ops.commit_seq_seq, private.memory_records] w=[ops.outbox,
-//!   ops.retrieval_embedding_rpc_calls, ops.retrieval_query_log, projection.private_memory_points,
+//!   ops.retrieval_embedding_rpc_calls, ops.retrieval_query_log, private.evidence_subjects,
+//!   private.memory_subjects, private.subject_roles, private.subjects, projection.private_memory_points,
 //!   projection.stream_checkpoints, projection.stream_log, projection.tenant_placements],
 //!   PostgreSQL(role_retrieval_worker), Qdrant(*),
 //!   UDS(retrieval-worker), UDS(serve)]; env=[CARGO_MANIFEST_DIR, HUMAUX_GATEWAY_PG_DSN,
@@ -2088,10 +2089,19 @@ struct HybridEnv {
     transport: Arc<HttpIntraCellTransport>,
     /// Shared with every [`ShapedTransport`] this fixture builds.
     sparse_bodies: Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
+    subject_ids: Vec<humaux_domain::subject::SubjectId>,
 }
 
 impl HybridEnv {
     fn seed(handle: &mut Handle, tag: &str) -> Self {
+        Self::seed_with_subjects(handle, tag, Vec::new())
+    }
+
+    fn seed_with_subjects(
+        handle: &mut Handle,
+        tag: &str,
+        subject_ids: Vec<humaux_domain::subject::SubjectId>,
+    ) -> Self {
         let mut admin = handle.owner_client().expect("owner client for setup");
         let (mut memories, mut evidences, mut points) = (Vec::new(), Vec::new(), Vec::new());
         for (index, text) in HYBRID_TEXTS.into_iter().enumerate() {
@@ -2135,7 +2145,8 @@ impl HybridEnv {
                     workspace_id,
                     humaux_domain::authority::MemoryId(memories[index]),
                     time::OffsetDateTime::now_utc(),
-                );
+                )
+                .with_subject_ids(subject_ids.clone());
                 upsert_fenced(
                     setup_transport.as_ref(),
                     &permit,
@@ -2171,6 +2182,7 @@ impl HybridEnv {
             registry,
             transport,
             sparse_bodies: Arc::default(),
+            subject_ids,
         }
     }
 
@@ -2238,6 +2250,8 @@ impl HybridEnv {
             Some(policy) => runtime.with_text_processing_policy(policy),
             None => runtime,
         });
+        let mut request = recall_request(HYBRID_QUERY, handle.workspace_id);
+        request.subject_ids.clone_from(&self.subject_ids);
         handle
             .rt
             .block_on(recall::search(
@@ -2247,7 +2261,7 @@ impl HybridEnv {
                 handle.auth.clone(),
                 Uuid::now_v7(),
                 hybrid_bootstrap_with(handle, sparse_leg, profile),
-                recall_request(HYBRID_QUERY, handle.workspace_id),
+                request,
             ))
             .map(|pending| {
                 pending
@@ -2405,6 +2419,94 @@ fn hybrid_recall_returns_a_lexical_only_memory_only_with_the_sparse_leg_on() {
             on["provenance"]["stage_ms"]
         );
         env.teardown(&handle);
+    });
+}
+
+fn hybrid_customer(handle: &Handle) -> humaux_domain::subject::SubjectId {
+    let mut admin = handle.owner_client().unwrap();
+    let id: Uuid = admin
+        .query_one(
+            "INSERT INTO private.subjects (tenant_id,kind,display_name)
+         VALUES ($1,'ORGANISATION','synthetic customer') RETURNING subject_id",
+            &[&handle.tenant_id],
+        )
+        .unwrap()
+        .get(0);
+    admin.execute(
+        "INSERT INTO private.subject_roles (tenant_id,subject_id,role) VALUES($1,$2,'CUSTOMER')",
+        &[&handle.tenant_id, &id],
+    ).unwrap();
+    humaux_domain::subject::SubjectId(id)
+}
+
+fn hybrid_customer_memories(handle: &Handle, customer: Uuid, ids: &[Uuid]) {
+    handle.owner_client().unwrap().execute(
+        "INSERT INTO private.memory_subjects (tenant_id,memory_id,subject_id,relation,source_kind,confidence_bp)
+         SELECT $1,id,$2,'ABOUT','DECLARED',10000 FROM unnest($3::uuid[]) id",
+        &[&handle.tenant_id, &customer, &ids],
+    ).unwrap();
+}
+
+#[test]
+fn hybrid_customer_scope_gates_bm25_and_logs_only_eligible_candidates() {
+    run_db_fixture::<Fixture, _>("hybrid_customer_scope", |mut a| {
+        let customer = hybrid_customer(&a);
+        let other = hybrid_customer(&a);
+        let env = HybridEnv::seed_with_subjects(&mut a, "customer_a", vec![customer]);
+        hybrid_customer_memories(
+            &a,
+            customer.0,
+            &[env.memories[0], env.memories[1], env.memories[4]],
+        );
+        let mut owner = a.owner_client().unwrap();
+        owner.execute(
+            "INSERT INTO private.evidence_subjects (tenant_id,evidence_id,subject_id,source_kind)
+             VALUES($1,$2,$3,'DECLARED')",
+            &[&a.tenant_id, &env.evidences[1], &other.0],
+        ).unwrap();
+        let before = env.recall(&a, Shape::Real, true).unwrap();
+        assert_eq!(
+            returned_ids(&before),
+            [env.memories[4].to_string(), env.memories[0].to_string()]
+        );
+        assert_eq!(before["completeness"]["lanes"]["sparse"], "ok");
+        assert_eq!(before["completeness"]["candidate_count"], 2);
+        let bounded = env
+            .recall_with(&a, Shape::Real, false, None, &[("cand_multiplier", "1")])
+            .unwrap();
+        assert_eq!(returned_ids(&bounded), [env.memories[0].to_string()]);
+        assert_eq!(bounded["completeness"]["candidate_count"], 1);
+        assert_eq!(bounded["completeness"]["truncated"], false);
+        println!(
+            "REUSE-R2 candidate-window underfill: {} of 2 returned",
+            returned_ids(&bounded).len()
+        );
+        owner.execute(
+            "INSERT INTO private.evidence_subjects (tenant_id,evidence_id,subject_id,source_kind)
+             VALUES($1,$2,$3,'DECLARED')",
+            &[&a.tenant_id, &env.evidences[4], &other.0],
+        ).unwrap();
+        let after = env.recall(&a, Shape::Real, true).unwrap();
+        assert_eq!(returned_ids(&after), [env.memories[0].to_string()]);
+        assert_eq!(after["completeness"]["lanes"]["sparse"], "ok");
+        let logs = wait_log_rows(&mut owner, a.tenant_id, 3);
+        assert_eq!(logs.iter().map(|row| row.candidates).sum::<i32>(), 4);
+        assert!(logs.iter().all(|row| row.returned == row.candidates));
+
+        let mut b = second_tenant();
+        let b_customer = hybrid_customer(&b);
+        let b_env = HybridEnv::seed_with_subjects(&mut b, "customer_b", vec![b_customer]);
+        hybrid_customer_memories(&b, b_customer.0, &[b_env.memories[4]]);
+        let b_reply = b_env.recall(&b, Shape::Real, true).unwrap();
+        assert_eq!(b_reply["completeness"]["candidate_count"], 1);
+        assert_eq!(returned_ids(&b_reply), [b_env.memories[4].to_string()]);
+        assert_ne!(b_reply["items"], after["items"]);
+        assert_ne!(
+            before["completeness"]["candidate_count"],
+            b_reply["completeness"]["candidate_count"]
+        );
+        b_env.teardown(&b);
+        env.teardown(&a);
     });
 }
 

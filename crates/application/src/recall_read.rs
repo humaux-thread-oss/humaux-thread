@@ -3074,11 +3074,7 @@ where
     let counts = RecallQueryLogCounts {
         cand_k: request.cand_k(),
         candidates: candidate_count,
-        visible: if materialized.customer_scoped {
-            None
-        } else {
-            visible
-        },
+        visible,
         returned,
         stage_ms,
     };
