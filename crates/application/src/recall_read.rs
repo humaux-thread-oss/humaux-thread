@@ -2296,7 +2296,7 @@ where
             input.completeness_request.as_deref(),
             None | Some("best_effort")
         )
-        && config.profile.sparse_leg_enabled()
+        && true
         && config.text_processing_allowed;
     let embedding = match embedding_port.embed_query(embedding_input).await? {
         RetrievalEmbeddingOutcome::Embedded {
@@ -2356,7 +2356,7 @@ where
             ErrorCode::DependencyUnavailable
         })?;
     let sparse_corpus = sparse_corpus_filter(
-        config.profile.sparse_leg_enabled(),
+        true,
         config.text_processing_allowed,
         &authorization,
     );
