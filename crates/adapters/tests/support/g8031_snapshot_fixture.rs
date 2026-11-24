@@ -1,5 +1,5 @@
 //! `adapters::tests::support::g8031_snapshot_fixture` — seeds and cleans one G80 tenant; no production entry point.
-//! Depends-on: crates=[humaux-domain, humaux-testkit, postgres, serde_json, sqlx, uuid]; services=[PostgreSQL(any) w=[control.memberships, control.private_reasoning_domains, control.tenants, control.workspace_memberships, control.users, control.workspaces, coord.task_runs, coord.tasks, ops.jobs, ops.outbox, ops.selection_snapshot_items, ops.selection_snapshots, private.context_bindings, private.continuity_projects, private.events, private.evidence_objects, private.evidence_task_runs, private.memory_evidence, private.memory_records, projection.stream_checkpoints, projection.stream_log], PostgreSQL(owner), PostgreSQL(role_gateway)]; env=[HUMAUX_TEST_PG_DSN, HUMAUX_GATEWAY_PG_DSN]; modules=[domain::context, domain::identity, domain::ids, humaux-testkit, testkit::fixture_purge]
+//! Depends-on: crates=[humaux-domain, humaux-testkit, postgres, serde_json, sqlx, uuid]; services=[PostgreSQL(any) r=[ops.commit_seq_seq] w=[control.memberships, control.private_reasoning_domains, control.tenants, control.workspace_memberships, control.users, control.workspaces, coord.task_runs, coord.tasks, ops.jobs, ops.outbox, ops.selection_snapshot_items, ops.selection_snapshots, private.context_bindings, private.continuity_projects, private.events, private.evidence_objects, private.evidence_task_runs, private.memory_evidence, private.memory_records, projection.stream_checkpoints, projection.stream_log], PostgreSQL(owner), PostgreSQL(role_gateway), PostgreSQL(role_maintenance)]; env=[HUMAUX_TEST_PG_DSN, HUMAUX_GATEWAY_PG_DSN]; modules=[domain::context, domain::identity, domain::ids, humaux-testkit, testkit::fixture_purge]
 //! Called-by: [adapters::context_repo, adapters::context_repo::g8031_snapshot_tests, adapters::tests::g80_31_handoff]
 //! Invariants: [one fixture per process; full snapshot identity requires explicit import]
 //! Spec: ADR-0047; ADR-0050; Baseline §57.1
@@ -105,7 +105,7 @@ pub(crate) struct Fixture {
     has_context_tasks: bool,
     /// Serializes fixture mutations within a process. Snapshot identity is established
     /// separately by the importing transaction harness, not by this mutex.
-    _quiet: std::sync::MutexGuard<'static, ()>,
+    _quiet: Option<std::sync::MutexGuard<'static, ()>>,
 }
 
 /// One fixture at a time inside this binary — see [`Fixture::_quiet`].
@@ -115,6 +115,12 @@ static QUIET: std::sync::Mutex<()> = std::sync::Mutex::new(());
 // exercise the staged strict port.
 #[allow(dead_code)]
 impl Fixture {
+    pub(crate) fn additional_context_tenant(&self) -> Self {
+        let other = setup_with_lock(None).expect("second tenant inside the same isolated fixture");
+        assert_ne!(other.tenant_id, self.tenant_id);
+        other
+    }
+
     pub(crate) fn seed_strict_member(&mut self) -> Uuid {
         let id = self
             .admin
@@ -133,6 +139,106 @@ impl Fixture {
             )
             .expect("fixture membership");
         id
+    }
+
+    pub(crate) fn set_evidence_processing(&mut self, evidence_id: Uuid, status: &str) {
+        assert_eq!(
+            self.admin
+                .query_one(
+                    "UPDATE ops.outbox SET status=$3
+                 WHERE tenant_id=$1 AND evidence_id=$2 AND event_type='EVIDENCE_ACCEPTED'
+                 RETURNING status",
+                    &[&self.tenant_id, &evidence_id, &status],
+                )
+                .expect("set the original Evidence processing fixture")
+                .get::<_, String>(0),
+            status
+        );
+    }
+
+    pub(crate) fn seed_context_lifecycle_ticket(&mut self, evidence_id: Uuid) {
+        let row = self.admin.query_one(
+            "WITH original AS (
+                 SELECT sl.* FROM projection.stream_log sl
+                 JOIN ops.outbox ob USING (tenant_id, commit_seq, stream_seq)
+                 WHERE ob.tenant_id=$1 AND ob.evidence_id=$2 AND ob.event_type='EVIDENCE_ACCEPTED'
+             ), checkpoint AS (
+                 UPDATE projection.stream_checkpoints c
+                 SET issued_highwater=c.issued_highwater + 1 FROM original o
+                 WHERE (c.tenant_id,c.scope_kind,c.scope_id,c.domain,c.projection_kind,c.projection_version)
+                     = (o.tenant_id,o.scope_kind,o.scope_id,o.domain,o.projection_kind,o.projection_version)
+                 RETURNING c.*
+             ), ticket AS (
+                 INSERT INTO projection.stream_log
+                     (tenant_id,scope_kind,scope_id,domain,projection_kind,projection_version,stream_seq,commit_seq)
+                 SELECT tenant_id,scope_kind,scope_id,domain,projection_kind,projection_version,
+                        issued_highwater,nextval('ops.commit_seq_seq') FROM checkpoint
+                 RETURNING tenant_id,commit_seq,stream_seq,state
+             ), carrier AS (
+                 INSERT INTO ops.outbox (tenant_id,commit_seq,stream_seq,event_type,evidence_id)
+                 SELECT tenant_id,commit_seq,stream_seq,'MEMORY_LIFECYCLE',$2 FROM ticket
+                 RETURNING status
+             )
+             SELECT ticket.state, carrier.status FROM ticket CROSS JOIN carrier",
+            &[&self.tenant_id, &evidence_id],
+        ).expect("commit a synthetic pending lifecycle ticket");
+        assert_eq!(row.get::<_, String>(0), "ISSUED");
+        assert_eq!(row.get::<_, String>(1), "PENDING");
+    }
+
+    pub(crate) fn model_context_correction(&mut self, evidence_id: Uuid) {
+        let mut txn = self.admin.transaction().expect("correction fixture");
+        assert_eq!(
+            txn.execute(
+                "WITH intake AS (
+                     DELETE FROM ops.outbox
+                     WHERE tenant_id=$1 AND evidence_id=$2 AND event_type='EVIDENCE_ACCEPTED'
+                     RETURNING tenant_id,commit_seq,stream_seq,evidence_id
+                 )
+                 INSERT INTO ops.outbox (tenant_id,commit_seq,stream_seq,event_type,evidence_id)
+                 SELECT tenant_id,commit_seq,stream_seq,'MEMORY_LIFECYCLE',evidence_id FROM intake",
+                &[&self.tenant_id, &evidence_id],
+            )
+            .expect("correction has a lifecycle carrier"),
+            1
+        );
+        assert_eq!(
+            txn.execute(
+                "UPDATE private.events SET event_kind='USER_CORRECTION' WHERE event_id=$1",
+                &[&evidence_id],
+            )
+            .expect("correction body"),
+            1
+        );
+        txn.commit().expect("commit correction fixture");
+    }
+
+    pub(crate) fn archive_context_memory(&mut self, memory_id: Uuid) {
+        assert_eq!(self.admin.execute(
+            "UPDATE private.memory_records SET archived_at=now() WHERE tenant_id=$1 AND memory_id=$2",
+            &[&self.tenant_id, &memory_id],
+        ).expect("archive correction Memory"), 1);
+    }
+
+    pub(crate) fn tombstone_context_intake(&mut self, evidence_id: Uuid) {
+        let mut txn = self.admin.transaction().expect("tombstone fixture");
+        // dep: PostgreSQL(role_maintenance) — production tombstone transition.
+        txn.batch_execute("SET LOCAL ROLE role_maintenance")
+            .expect("fixture maintenance role");
+        txn.query_one(
+            "SELECT set_config('humaux.tenant_id', $1, true)",
+            &[&self.tenant_id.to_string()],
+        )
+        .expect("scope the synthetic tombstone");
+        let state: String = txn.query_one(
+            "UPDATE projection.stream_log sl SET state='TOMBSTONED' FROM ops.outbox ob
+             WHERE ob.tenant_id=$1 AND ob.evidence_id=$2 AND ob.event_type='EVIDENCE_ACCEPTED'
+             AND sl.tenant_id=ob.tenant_id AND sl.commit_seq=ob.commit_seq AND sl.stream_seq=ob.stream_seq
+             RETURNING sl.state",
+            &[&self.tenant_id, &evidence_id],
+        ).expect("tombstone original Evidence anchor").get(0);
+        assert_eq!(state, "TOMBSTONED");
+        txn.commit().expect("commit original ticket tombstone");
     }
 
     pub(crate) fn remove_strict_anchor(&mut self, evidence_id: Uuid) {
@@ -335,6 +441,10 @@ pub(crate) fn setup() -> Option<Fixture> {
     let quiet = QUIET
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    setup_with_lock(Some(quiet))
+}
+
+fn setup_with_lock(quiet: Option<std::sync::MutexGuard<'static, ()>>) -> Option<Fixture> {
     let Ok(dsn) = std::env::var("HUMAUX_TEST_PG_DSN") else {
         skip_or_fail(NAME, "missing object: Postgres DSN", ExternalDep::Postgres);
         return None;
