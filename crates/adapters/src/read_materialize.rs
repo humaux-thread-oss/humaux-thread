@@ -1,6 +1,6 @@
 //! `adapters::read_materialize` — Final PostgreSQL body materialization after authorization and token-ledger
 //!   validation.
-//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, humaux-projection, humaux-retrieval, serde_json, sha2, sqlx, time]; services=[PostgreSQL(role_gateway) r=[coord.task_runs, coord.tasks, ops.outbox, private.events, private.evidence_objects, private.evidence_subjects, private.evidence_task_runs, private.identity_note_materializations, private.memory_evidence, private.memory_records, private.memory_subjects, private.note_heads, private.memory_text_v, projection.stream_log] x=[private.declared_project_visible]]; env=[]; modules=[adapters::context_repo, adapters::postgres, adapters::read_gate, adapters::retrieve, adapters::selection_repo, adapters::stream_repo, application::recall_read, domain::affect_read, domain::authority, domain::error, domain::identity, domain::ids, domain::memory, domain::note, domain::selection, domain::subject, projection::serving, projection::stream, retrieval::completeness, retrieval::envelope, retrieval::signals]
+//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, humaux-projection, humaux-retrieval, serde_json, sha2, sqlx, time]; services=[PostgreSQL(role_gateway) r=[coord.task_runs, coord.tasks, ops.jobs, ops.outbox, private.events, private.evidence_objects, private.evidence_subjects, private.evidence_task_runs, private.identity_note_materializations, private.memory_evidence, private.memory_records, private.memory_subjects, private.note_heads, private.memory_text_v, projection.stream_log] x=[private.declared_project_visible]]; env=[]; modules=[adapters::context_repo, adapters::postgres, adapters::read_gate, adapters::retrieve, adapters::selection_repo, adapters::stream_repo, application::recall_read, domain::affect_read, domain::authority, domain::error, domain::identity, domain::ids, domain::memory, domain::note, domain::selection, domain::subject, projection::serving, projection::stream, retrieval::completeness, retrieval::envelope, retrieval::signals]
 //! Called-by: [adapters::affect_repo, adapters::context_repo, adapters::continuity_read, adapters::exact_census, adapters::grep_repo, adapters::operation_receipt, adapters::retrieve, tests]
 //! Invariants: [read-only on role_gateway under RLS; an invisible or unknown source is NotFound/Forbidden, never
 //!   partially materialized; a PG error is DependencyUnavailable; the recall/context entry points take no
@@ -395,7 +395,8 @@ struct RecheckedOverlay {
     freshness: ItemFreshness,
     evidence_id: Uuid,
     stream_seq: i64,
-    processing_state: ProcessingState,
+    projection_state: ProcessingState,
+    temporary_state: Option<ProcessingState>,
     evidence_kind: String,
     payload: Option<serde_json::Value>,
     linked_memory_ids: Vec<Uuid>,
@@ -420,6 +421,7 @@ const OVERLAY_SQL: &str = r#"
                eo.visibility_workspace_id,
                CASE WHEN eo.evidence_kind = 'EVENT' THEN eo.occurred_at END AS occurred_at,
                CURRENT_TIMESTAMP AS freshness_now,
+               distill.evidence_processing_state,
                event.payload
         FROM projection.stream_log AS sl
         JOIN ops.outbox AS ob
@@ -431,6 +433,40 @@ const OVERLAY_SQL: &str = r#"
         JOIN private.evidence_objects AS eo
           ON eo.evidence_id = ob.evidence_id
          AND eo.tenant_id = sl.tenant_id
+        LEFT JOIN LATERAL (
+            SELECT CASE
+                     WHEN intake.status = 'PROCESSING' THEN 'PROCESSING'
+                     WHEN intake.status = 'PENDING' THEN CASE
+                       WHEN job.status = 'WAITING_KEY' THEN 'WAITING_KEY'
+                       WHEN job.status = 'RETRY_WAIT'
+                         OR (job.status = 'PENDING' AND job.next_retry_at > CURRENT_TIMESTAMP)
+                       THEN 'RETRY_WAIT'
+                       ELSE 'ISSUED'
+                     END
+                   END AS evidence_processing_state
+            FROM ops.outbox AS intake
+            JOIN projection.stream_log AS original
+              ON original.tenant_id = intake.tenant_id
+             AND original.commit_seq = intake.commit_seq
+             AND original.stream_seq = intake.stream_seq
+            LEFT JOIN ops.jobs AS job
+              ON job.tenant_id = intake.tenant_id
+             AND job.job_type = 'DERIVED_DISTILL'
+             AND job.idempotency_key = 'derived-work:DERIVED_DISTILL:' || intake.evidence_id::text
+            WHERE $11
+              AND intake.tenant_id = eo.tenant_id
+              AND intake.evidence_id = eo.evidence_id
+              AND intake.event_type = 'EVIDENCE_ACCEPTED'
+              AND original.scope_kind = sl.scope_kind
+              AND original.scope_id = sl.scope_id
+              AND original.domain = sl.domain
+              AND original.projection_kind = sl.projection_kind
+              AND original.projection_version = sl.projection_version
+              AND original.stream_seq <= sl.stream_seq
+              AND original.state <> 'TOMBSTONED'
+            ORDER BY original.stream_seq
+            LIMIT 1
+        ) AS distill ON true
         LEFT JOIN private.events AS event ON event.event_id = eo.evidence_id
         WHERE sl.tenant_id = $1
           AND sl.scope_kind = $2
@@ -503,6 +539,7 @@ async fn load_overlay(
         .bind(evidence_ids)
         .bind(subject_filter)
         .bind(task_id)
+        .bind(matches!(scope, OverlayScope::Context(_)))
         .fetch_all(&mut **txn)
         .await
         .map_err(|_| ErrorCode::DependencyUnavailable)?;
@@ -514,13 +551,28 @@ async fn load_overlay(
             continue;
         }
         let state: String = row.try_get("state").map_err(|_| ErrorCode::Internal)?;
+        let projection_state = ProcessingState::parse(&state).map_err(|_| ErrorCode::Internal)?;
+        let temporary_state = match scope {
+            OverlayScope::Recall => Some(projection_state),
+            OverlayScope::Context(_) => {
+                let state: Option<String> = row
+                    .try_get("evidence_processing_state")
+                    .map_err(|_| ErrorCode::Internal)?;
+                state
+                    .as_deref()
+                    .map(ProcessingState::parse)
+                    .transpose()
+                    .map_err(|_| ErrorCode::Internal)?
+            }
+        };
         out.push(RecheckedOverlay {
             freshness: overlay_freshness(&row)?,
             evidence_id: row
                 .try_get("evidence_id")
                 .map_err(|_| ErrorCode::Internal)?,
             stream_seq: row.try_get("stream_seq").map_err(|_| ErrorCode::Internal)?,
-            processing_state: ProcessingState::parse(&state).map_err(|_| ErrorCode::Internal)?,
+            projection_state,
+            temporary_state,
             evidence_kind: row
                 .try_get("evidence_kind")
                 .map_err(|_| ErrorCode::Internal)?,
@@ -857,27 +909,30 @@ async fn materialize_final_bodies_gated_in_txn(
             freshness: reading,
             evidence_id,
             stream_seq,
-            processing_state,
+            projection_state,
+            temporary_state,
             evidence_kind,
             payload,
             linked_memory_ids,
         } = item;
         freshness.insert(evidence_id, reading);
-        match (evidence_kind.as_str(), payload) {
-            ("EVENT", Some(payload)) => items.push(MaterializedItem::TemporaryEvidence {
-                evidence_id,
-                stream_seq,
-                processing_state,
-                payload,
-                linked_memory_ids,
-            }),
-            ("EVENT", None) if matches!(scope, OverlayScope::Recall) => {
+        match (evidence_kind.as_str(), payload, temporary_state) {
+            ("EVENT", Some(payload), Some(state)) => {
+                items.push(MaterializedItem::TemporaryEvidence {
+                    evidence_id,
+                    stream_seq,
+                    processing_state: state,
+                    payload,
+                    linked_memory_ids,
+                });
+            }
+            ("EVENT", None, _) if matches!(scope, OverlayScope::Recall) => {
                 return Err(ErrorCode::Internal);
             }
-            (_, _) => items.push(MaterializedItem::ArtifactUnavailable {
+            _ => items.push(MaterializedItem::ArtifactUnavailable {
                 evidence_id,
                 stream_seq,
-                processing_state,
+                processing_state: projection_state,
                 linked_memory_ids,
             }),
         }

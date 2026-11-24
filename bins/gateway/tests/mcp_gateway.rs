@@ -3798,14 +3798,19 @@ fn strict_context_mcp_catalog_and_error_shapes_on_both_routes() {
                 catalog_and_tokenless_context(legacy, workspace, memory_id).await,
                 native_schema
             );
-            context_wire_coverage(&mut handle, [native, legacy], workspace).await;
+            context_wire_coverage(&mut handle, [native, legacy], workspace, memory_id).await;
             delete_semantic_collection(&transport, &registry, &collection).await;
             stop_server(server).await.expect("stop Context socket");
         });
     });
 }
 
-async fn context_wire_coverage(handle: &mut Handle, wires: [ContextWire<'_>; 2], workspace: Uuid) {
+async fn context_wire_coverage(
+    handle: &mut Handle,
+    wires: [ContextWire<'_>; 2],
+    workspace: Uuid,
+    memory_id: Uuid,
+) {
     let (status, response) = wires[0].request("tools/call", call_params("remember", json!({
         "action":"put", "content":"context receipt fixture", "idempotency_key":Uuid::now_v7(),
         "workspace_id":workspace,
@@ -3839,6 +3844,14 @@ async fn context_wire_coverage(handle: &mut Handle, wires: [ContextWire<'_>; 2],
         for (invalid, code) in context_wire_receipt_failures(token) {
             assert_context_rpc_failure(wire.context(workspace, Some(invalid)).await, code);
         }
+    }
+    tokio::task::block_in_place(|| set_context_intake_status(handle, evidence_uuid, "DONE"));
+    for wire in wires {
+        assert_settled_context(wire.context(workspace, Some(json!(token))).await, memory_id);
+    }
+    tokio::task::block_in_place(|| set_context_intake_status(handle, evidence_uuid, "FAILED"));
+    for wire in wires {
+        assert_unprojected_context_failure(wire.context(workspace, Some(json!(token))).await);
     }
     tokio::task::block_in_place(|| {
         assert_eq!(
@@ -3875,6 +3888,55 @@ async fn context_wire_coverage(handle: &mut Handle, wires: [ContextWire<'_>; 2],
             }
         }
     }
+}
+
+fn set_context_intake_status(handle: &mut Handle, evidence_id: Uuid, status: &str) {
+    assert_eq!(
+        handle
+            .admin
+            .execute(
+                "UPDATE ops.outbox SET status=$3
+             WHERE tenant_id=$1 AND evidence_id=$2 AND event_type='EVIDENCE_ACCEPTED'",
+                &[&handle.tenant_id, &evidence_id, &status],
+            )
+            .expect("settle original Evidence while its projection ticket stays pending"),
+        1
+    );
+}
+
+fn assert_unprojected_context_failure((status, response): (u16, Value)) {
+    assert_eq!(status, 200, "{response}");
+    let result = assert_tool_response(&response, ToolName::Context);
+    assert!(result.get("recent_evidence").is_none(), "{result}");
+    let knowledge = &result["content"]["pipeline"]["knowledge"];
+    assert_eq!(knowledge["count_scope"], "stream_ledger");
+    assert_eq!(knowledge["eligible"], 1);
+    assert_eq!(
+        knowledge["failed"], 0,
+        "R899 strict MCP reports the actual ISSUED ticket"
+    );
+    assert_eq!(
+        result["content"]["completeness"]["class"],
+        "cannot_establish"
+    );
+}
+
+fn assert_settled_context((status, response): (u16, Value), memory_id: Uuid) {
+    assert_eq!(status, 200, "{response}");
+    let result = assert_tool_response(&response, ToolName::Context);
+    assert!(
+        result.get("recent_evidence").is_none(),
+        "FIX-773 settled Evidence must be omitted on both MCP routes"
+    );
+    assert_eq!(
+        result["handoff"]["mandatory"][0]["memory_id"],
+        json!(memory_id)
+    );
+    let [item] = result["content"]["items"].as_array().unwrap().as_slice() else {
+        panic!("strict content preserves the existing mandatory Memory");
+    };
+    assert_eq!(item["memory_id"], json!(memory_id));
+    assert_eq!(result["content"]["completeness"]["returned"], 1);
 }
 
 fn set_fixture_serving(handle: &mut Handle, serving: bool) {
