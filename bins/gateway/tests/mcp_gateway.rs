@@ -5720,6 +5720,254 @@ fn finish_recall_project_fixture(handle: &mut Handle, run: std::thread::Result<(
     }
 }
 
+struct CustomerRerankProbe {
+    model: humaux_retrieval::rerank::ModelIdentity,
+    documents: std::sync::Mutex<Vec<String>>,
+}
+
+#[async_trait::async_trait]
+impl humaux_application::recall_read::RerankPort for CustomerRerankProbe {
+    async fn rerank(
+        &self,
+        call: humaux_application::recall_read::RerankCall<'_>,
+    ) -> humaux_application::recall_read::RerankAnswer {
+        self.documents
+            .lock()
+            .unwrap()
+            .extend_from_slice(call.documents);
+        humaux_application::recall_read::RerankAnswer::Scored {
+            scores: vec![0.0; call.documents.len()],
+            model: self.model.clone(),
+        }
+    }
+}
+
+fn declare_fixture_evidence(handle: &mut Handle, evidence: Uuid, subject: Uuid) {
+    handle
+        .admin
+        .execute(
+            "INSERT INTO private.evidence_subjects (tenant_id,evidence_id,subject_id,source_kind)
+         VALUES ($1,$2,$3,'DECLARED')",
+            &[&handle.tenant_id, &evidence, &subject],
+        )
+        .unwrap();
+}
+
+#[test]
+#[ignore = "lane(a:request_guard) requires isolated PostgreSQL, the pinned scanner and disposable Qdrant"]
+fn recall_customer_context_isolates_bodies_before_rerank() {
+    run_db_fixture::<Fixture, _>("reuse_r2_customer_context", |mut handle| {
+        let model = humaux_retrieval::rerank::ModelIdentity::new(
+            "org/model",
+            "rev1",
+            "recipe-v1",
+            &"a".repeat(64),
+            &"b".repeat(64),
+        )
+        .unwrap();
+        let probe = Arc::new(CustomerRerankProbe {
+            model: model.clone(),
+            documents: Default::default(),
+        });
+        let lane = humaux_application::recall_read::RerankLane::new(probe.clone(), model);
+        let mut harness = recall_harness_with_lanes(&mut handle, "reuse_r2", None, Some(lane));
+        let labels = [
+            "approved alpha",
+            "unregistered Charlie context",
+            "mixed private bravo",
+            "private bravo decoy",
+        ];
+        let ([current, other, ..], _, points) =
+            seed_recall_project_fixture(&mut handle, |i| json!({"key_claim": labels[i]}));
+        let a = seed_subject_row(&mut handle, "Customer A");
+        let b = seed_subject_row(&mut handle, "Customer B");
+        let alias_b = seed_subject_row(&mut handle, "Customer B alias");
+        handle
+            .admin
+            .execute(
+                "UPDATE private.subjects SET merged_into=$2 WHERE subject_id=$1",
+                &[&alias_b, &b],
+            )
+            .unwrap();
+        for point in &points[..3] {
+            link_memory_subject(&mut handle, point.record.memory_id, a);
+        }
+        link_memory_subject(&mut handle, points[3].record.memory_id, b);
+        declare_fixture_evidence(&mut handle, points[3].record.evidence_id, b);
+        handle
+            .admin
+            .execute(
+                "INSERT INTO private.memory_evidence(memory_id,evidence_id,role,grounding_mode)
+             VALUES ($1,$2,'SUPPORTING','SNAPSHOT')",
+                &[&points[2].record.memory_id, &points[3].record.evidence_id],
+            )
+            .unwrap();
+        let runtime = handle.rt.handle().clone();
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            runtime.block_on(async {
+            create_semantic_collection(&harness.transport, &harness.registry, &harness.collection).await;
+            let permit = authorize_cell_access(&harness.registry, IntraCellResource::QDRANT_REST, Duration::from_secs(60)).unwrap();
+            let payloads: Vec<_> = points.iter().map(|p| {
+                semantic_payload_with(&handle, time::OffsetDateTime::now_utc(), p.status, p.seq)
+                    .with_subject_ids(vec![humaux_domain::subject::SubjectId(a),humaux_domain::subject::SubjectId(b)])
+            }).collect();
+            let rows: Vec<_> = points.iter().zip(&payloads)
+                .map(|(p, payload)| (PointId::Uuid(p.point), payload, p.vector.clone())).collect();
+            upsert(harness.transport.as_ref(), &permit, &harness.collection, &rows[..3],
+                ha_profile_for(QdrantOperation::NormalImmutableUpsert)).await.unwrap();
+            let (address, server) = start(harness.app.take().unwrap()).await;
+            let wire = RecallProjectWire { address, bearer: &harness.bearer, workspace: handle.workspace_id };
+            let mut args = wire.with_context(json!({"project_id": current}));
+            args["subject_ids"] = json!([a]);
+            let ordinary = wire.call("r2-noncustomer", args.clone()).await;
+            assert_eq!(ordinary["completeness"]["candidate_count"], 3);
+            assert_eq!(recall_annotation(&ordinary, 0)["projects"][0]["project_id"], json!(other));
+            assert!(probe.documents.lock().unwrap().iter().any(|doc| doc.contains(labels[2])));
+            probe.documents.lock().unwrap().clear();
+            tokio::task::block_in_place(|| {
+                for subject in [a,b] {
+                    handle.admin.execute("INSERT INTO private.subject_roles (tenant_id,subject_id,role) VALUES ($1,$2,'CUSTOMER')",
+                        &[&handle.tenant_id, &subject]).unwrap();
+                }
+            });
+            let before = wire.call("r2-before-decoy", args.clone()).await;
+            assert_customer_recall(&before, &points, &labels);
+            upsert(harness.transport.as_ref(), &permit, &harness.collection, &rows[3..],
+                ha_profile_for(QdrantOperation::NormalImmutableUpsert)).await.unwrap();
+            tokio::task::block_in_place(|| {
+                handle.admin.execute("UPDATE private.evidence_subjects SET subject_id=$2 WHERE evidence_id=$1",
+                    &[&points[3].record.evidence_id, &alias_b]).unwrap();
+            });
+            let (after, parallel) = tokio::join!(wire.call("r2-after-decoy", args.clone()), wire.call("r2-parallel", args.clone()));
+            for reply in [&after, &parallel] {
+                assert_customer_recall(reply, &points, &labels);
+                let mut actual = reply["items"].as_array().unwrap().clone();
+                let mut expected = before["items"].as_array().unwrap().clone();
+                actual.sort_by_key(|item| item["memory_id"].to_string());
+                expected.sort_by_key(|item| item["memory_id"].to_string());
+                assert_eq!(serde_json::to_vec(&actual).unwrap(), serde_json::to_vec(&expected).unwrap());
+            }
+            println!("REUSE-R2 order_changed={} unregistered_residual=1/2", recalled_memory_ids(&before) != recalled_memory_ids(&after));
+            let documents = probe.documents.lock().unwrap().clone();
+            assert!(documents.iter().any(|doc| doc.contains(labels[0])));
+            assert!(!documents.iter().any(|doc| doc.contains("bravo")), "foreign document reached rerank: {documents:?}");
+            let mut b_args = wire.args();
+            b_args["subject_ids"] = json!([b]);
+            let b_only = wire.call("r2-b-only", b_args).await;
+            assert_eq!(recalled_memory_ids(&b_only), [points[3].record.memory_id.to_string()]);
+            let mut conflict = wire.args();
+            conflict["subject_ids"] = json!([a, alias_b]);
+            let (status, refused) = recall_call(address, Some(wire.bearer), conflict).await;
+            assert_eq!(status, 403, "conflicting customers: {refused}");
+            assert_eq!(refused["error"]["data"]["code"], "FORBIDDEN");
+            check_customer_overlay(&mut handle, &wire, [a,b]).await;
+            server.abort();
+        })
+        }));
+        runtime.block_on(delete_semantic_collection(
+            &harness.transport,
+            &harness.registry,
+            &harness.collection,
+        ));
+        finish_recall_project_fixture(&mut handle, run);
+    });
+}
+
+fn assert_customer_recall(reply: &Value, points: &[RecallPoint], labels: &[&str; 4]) {
+    let actual: BTreeSet<_> = recalled_memory_ids(reply).into_iter().collect();
+    let expected: BTreeSet<_> = points[..2]
+        .iter()
+        .map(|p| p.record.memory_id.to_string())
+        .collect();
+    assert_eq!(actual, expected, "customer Recall items: {reply}");
+    for field in ["candidate_count", "reranked_count", "returned"] {
+        assert_eq!(reply["completeness"][field], 2, "customer {field}: {reply}");
+    }
+    assert_eq!(reply["completeness"]["truncated"], false);
+    assert!(reply.to_string().contains(labels[1]));
+    assert!(!reply.to_string().contains("bravo"));
+    let first = reply["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["memory_id"] == json!(points[0].record.memory_id))
+        .unwrap();
+    assert_eq!(
+        first["project_attribution"],
+        json!({"projects":[{"label":"其他项目"}]})
+    );
+}
+
+async fn check_customer_overlay(
+    handle: &mut Handle,
+    wire: &RecallProjectWire<'_>,
+    [a, b]: [Uuid; 2],
+) {
+    // Keep the same token while switching the serving route and the positive Evidence kind.
+    let (status, own) = remember_with_subjects(
+        wire.address,
+        wire.bearer,
+        41,
+        wire.workspace,
+        "customer alpha temporary",
+        vec![a],
+        vec![],
+    )
+    .await;
+    assert_eq!(status, 200, "{own}");
+    let own = assert_tool_response(&own, ToolName::Remember);
+    let (status, mixed) = remember_with_subjects(
+        wire.address,
+        wire.bearer,
+        42,
+        wire.workspace,
+        "foreign bravo temporary",
+        vec![a, b],
+        vec![],
+    )
+    .await;
+    assert_eq!(status, 200, "{mixed}");
+    let mixed = assert_tool_response(&mixed, ToolName::Remember);
+    let mut args = wire.args();
+    args["subject_ids"] = json!([a]);
+    args["consistency_token"] = mixed["consistency_token"].clone();
+    let serving = wire.call("r2-overlay-serving", args.clone()).await;
+    assert_customer_overlay(&serving, own, mixed, "temporary_evidence");
+    tokio::task::block_in_place(|| set_fixture_serving(handle, false));
+    let unserved = wire.call("r2-overlay-unserved", args.clone()).await;
+    assert_customer_overlay(&unserved, own, mixed, "temporary_evidence");
+    assert_eq!(unserved["completeness"]["candidate_count"], 1);
+    let own_id: Uuid = serde_json::from_value(own["evidence_id"].clone()).unwrap();
+    let mixed_id: Uuid = serde_json::from_value(mixed["evidence_id"].clone()).unwrap();
+    tokio::task::block_in_place(|| {
+        handle.admin.execute("UPDATE private.evidence_objects SET evidence_kind='ARTIFACT' WHERE tenant_id=$1 AND evidence_id=ANY($2)",
+            &[&handle.tenant_id, &vec![own_id,mixed_id]]).unwrap();
+    });
+    let artifact = wire.call("r2-overlay-unserved-artifact", args).await;
+    assert_customer_overlay(&artifact, own, mixed, "artifact_unavailable");
+}
+
+fn assert_customer_overlay(reply: &Value, own: &Value, mixed: &Value, kind: &str) {
+    assert!(
+        reply["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| { item["kind"] == kind && item["evidence_id"] == own["evidence_id"] }),
+        "missing authorized {kind}: {reply}"
+    );
+    assert!(
+        !reply
+            .to_string()
+            .contains(mixed["evidence_id"].as_str().unwrap()),
+        "foreign Evidence ID: {reply}"
+    );
+    assert!(
+        !reply.to_string().contains("bravo"),
+        "foreign body: {reply}"
+    );
+}
+
 /// Card 30 acceptance (ADR-0055 D-A/D-B), the §23.3 fixture the gateway used to fail: 30
 /// near-duplicates, 25 of them archived (PG `archived_at` AND payload `archived=true`) and ranked
 /// highest (their vector IS the query's), 5 live near-duplicates, 20 live fillers further away.

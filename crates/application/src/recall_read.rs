@@ -417,6 +417,7 @@ pub struct MaterializedPrivateReadServing {
     /// Memory the gate dropped has no entry, by construction: there is no other way to obtain a text from this module.
     pub gated_texts: BTreeMap<Uuid, MemoryText>,
     pub project_attribution: Option<GatedProjectAttribution>,
+    pub customer_scoped: bool,
     pub ledger: LedgerClosure,
     /// §23.3④ `stream_ledger` pipeline readings for the same six-column `StreamKey` the ledger
     /// closed on, taken in the same snapshot (ADR-0041 D-H). Not an `Option`: no census travels
@@ -475,6 +476,13 @@ pub struct RecallHydrationRequest<'a> {
 pub trait RecallHydrationReadPort: Send + Sync {
     /// Existing adapter refusal type, preserved while the remaining reads migrate in SLICE-2b.
     type Error: Send;
+
+    /// An ordinary unserved recall would otherwise skip final hydration entirely.
+    async fn validate_unserved_subjects(
+        &self,
+        authorization: &AuthorizationScope,
+        subjects: &[SubjectId],
+    ) -> Result<(), Self::Error>;
     /// Apply the unique final read gate before returning any body (ADR-0130 D7.2).
     async fn hydrate(
         &self,
@@ -1907,19 +1915,20 @@ pub fn render_recall_items(
     items: Vec<MaterializedItem>,
     freshness: &HashMap<Uuid, ItemFreshness>,
 ) -> Result<Vec<Value>, ErrorCode> {
-    render_recall_items_with_projects(items, freshness, None)
+    render_recall_items_with_projects(items, freshness, None, false)
 }
 
 fn render_recall_items_with_projects(
     items: Vec<MaterializedItem>,
     freshness: &HashMap<Uuid, ItemFreshness>,
     attribution: Option<&GatedProjectAttribution>,
+    customer_scoped: bool,
 ) -> Result<Vec<Value>, ErrorCode> {
     items
         .into_iter()
         .map(|item| {
-            let projects =
-                attribution.map(|attribution| render_project_attribution(&item, attribution));
+            let projects = attribution
+                .map(|attribution| render_project_attribution(&item, attribution, customer_scoped));
             let mut rendered = render_recall_item(item, freshness)?;
             if let Some(projects) = projects {
                 rendered["project_attribution"] = projects;
@@ -1974,6 +1983,7 @@ fn render_recall_item(
 fn render_project_attribution(
     item: &MaterializedItem,
     attribution: &GatedProjectAttribution,
+    customer_scoped: bool,
 ) -> Value {
     let projects = match item {
         MaterializedItem::Memory { memory_id, .. } => attribution.memory_projects.get(memory_id),
@@ -1982,14 +1992,22 @@ fn render_project_attribution(
             attribution.evidence_projects.get(evidence_id)
         }
     };
-    let projects: Vec<_> = projects.into_iter().flatten().map(|(id, title)| {
-        match attribution.relations.get(id) {
+    let mut has_redacted_projects = false;
+    let mut projects: Vec<_> = projects.into_iter().flatten().filter_map(|(id, title)| {
+        Some(match attribution.relations.get(id) {
             Some(RecallProjectRelation::Same) => json!({"project_id": id, "title": title, "relation": "same"}),
             Some(RecallProjectRelation::Related) => json!({"project_id": id, "title": title, "relation": "related", "label": "同项目树"}),
+            Some(RecallProjectRelation::Other) | None if customer_scoped => {
+                has_redacted_projects = true;
+                return None;
+            }
             Some(RecallProjectRelation::Other) => json!({"project_id": id, "title": title, "relation": "other", "label": "其他项目·未核验"}),
             None => json!({"project_id": id, "title": title}),
-        }
+        })
     }).collect();
+    if has_redacted_projects {
+        projects.push(json!({"label": "其他项目"}));
+    }
     if projects.is_empty() {
         json!({"projects":[],"label":"未归属"})
     } else {
@@ -2235,6 +2253,11 @@ where
         )
         .await
         .map_err(|error| recall_hydration_error(error.into(), async_support, request_id))?;
+        let candidate_count = if materialized.customer_scoped {
+            u32::try_from(materialized.bodies.items.len()).map_err(|_| ErrorCode::Internal)?
+        } else {
+            0
+        };
         truncate_memory_items(
             &mut materialized.bodies.items,
             input.limit.unwrap_or_else(|| retrieval.top_k()),
@@ -2256,6 +2279,7 @@ where
             materialized.bodies.items,
             &materialized.bodies.freshness,
             materialized.project_attribution.as_ref(),
+            materialized.customer_scoped,
         )?;
         let returned = u32::try_from(items.len()).map_err(|_| ErrorCode::Internal)?;
         let (evidence, knowledge) = materialized.pipeline.blocks();
@@ -2269,6 +2293,10 @@ where
             |mut envelope: Envelope<Value>| {
                 envelope.items = items;
                 envelope.completeness.returned = returned;
+                if materialized.customer_scoped {
+                    envelope.completeness.candidate_count = candidate_count;
+                    envelope.completeness.truncated = candidate_count > returned;
+                }
                 envelope.freshness = freshness;
                 envelope.grounding = grounding;
                 render_output(serde_json::to_value(envelope).map_err(|_| ErrorCode::Internal)?)
@@ -2278,7 +2306,7 @@ where
             pending,
             RecallQueryLogCounts {
                 cand_k: retrieval.cand_k(),
-                candidates: 0,
+                candidates: candidate_count,
                 visible: None,
                 returned,
                 stage_ms: None,
@@ -2306,6 +2334,10 @@ where
     let projection_version = match (state.serving, state.unserved) {
         (Some(version), _) => version,
         (None, Some((ledger, pipeline))) => {
+            hydration_port
+                .validate_unserved_subjects(&authorization, &input.subject_ids)
+                .await
+                .map_err(|error| recall_hydration_error(error.into(), async_support, request_id))?;
             async_support.record_diagnostic(RecallDiagnostic::NoServingProjection { request_id });
             let (evidence, knowledge) = pipeline.blocks();
             return no_serving_projection_envelope(
@@ -2533,6 +2565,11 @@ where
     )
     .await
     .map_err(|error| recall_hydration_error(error.into(), async_support, request_id))?;
+    let candidate_count = if materialized.customer_scoped {
+        materialized.bodies.items.len()
+    } else {
+        candidates.len()
+    };
     clock.lap(Stage::Hydrate);
     let rerank = rerank_stage(
         async_support,
@@ -2608,7 +2645,7 @@ where
         config.embedding_version,
         &projection_version,
         &embedding_model_id,
-        candidates.len(),
+        candidate_count,
         rerank,
         visible,
         input.mode.is_some(),
@@ -2907,6 +2944,7 @@ where
         materialized.bodies.items,
         &materialized.bodies.freshness,
         materialized.project_attribution.as_ref(),
+        materialized.customer_scoped,
     )?;
     let returned = u32::try_from(items.len()).map_err(|_| ErrorCode::Internal)?;
     let candidate_count = u32::try_from(candidate_count).map_err(|_| ErrorCode::Internal)?;
@@ -3030,7 +3068,11 @@ where
     let counts = RecallQueryLogCounts {
         cand_k: request.cand_k(),
         candidates: candidate_count,
-        visible,
+        visible: if materialized.customer_scoped {
+            None
+        } else {
+            visible
+        },
         returned,
         stage_ms,
     };
