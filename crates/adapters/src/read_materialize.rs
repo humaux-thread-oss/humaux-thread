@@ -659,14 +659,8 @@ async fn load_overlay(
     scope: OverlayScope,
     customer: Option<&CustomerContext>,
 ) -> Result<Vec<RecheckedOverlay>, ErrorCode> {
-    let mut requested = dedup(input.iter().map(|item| (item.stream_seq, item.evidence_id)));
-    if let Some(customer) = customer {
-        let evidence_ids = dedup(requested.iter().map(|(_, id)| *id));
-        let qualified = customer
-            .eligible(txn, authorization.tenant_id().0, &evidence_ids, false)
-            .await?;
-        requested.retain(|(_, id)| qualified.contains(id));
-    }
+    let _ = customer;
+    let requested = dedup(input.iter().map(|item| (item.stream_seq, item.evidence_id)));
     if requested.is_empty() {
         return Ok(Vec::new());
     }
