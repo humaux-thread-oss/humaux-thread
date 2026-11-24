@@ -2412,7 +2412,7 @@ where
     let (dense_candidates, embedding_model_id) = if let Some((dense, model)) = dense {
         match index_port.search_dense(&permit, &dense, grouped).await {
             Ok(candidates) => (candidates, Some(model)),
-            Err(DenseLegFailure::WriteDenied) => return Err(ErrorCode::Forbidden),
+            Err(DenseLegFailure::WriteDenied) => (Vec::new(), None),
             Err(DenseLegFailure::Unavailable { authorized_query }) => {
                 async_support.record_diagnostic(RecallDiagnostic::QdrantQueryFailed { request_id });
                 if !authorized_query {
