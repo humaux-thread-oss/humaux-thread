@@ -4568,6 +4568,7 @@ struct RecallFailureProbe {
 #[derive(Clone, Copy)]
 enum G8DenseFault {
     Provider,
+    RateLimited,
     Query,
     WriteDenied,
     ForbiddenResponse,
@@ -4725,6 +4726,8 @@ enum G8Change {
     Placement,
     Invalidate,
     Revoke,
+    Archive,
+    LedgerOpened,
 }
 
 struct G8SparseChange {
@@ -4733,6 +4736,7 @@ struct G8SparseChange {
     workspace: Uuid,
     user: Uuid,
     receipt: Uuid,
+    memory: Option<Uuid>,
     change: G8Change,
 }
 
@@ -4782,6 +4786,27 @@ impl G8SparseChange {
                     &[&self.receipt],
                 ).unwrap(), 1);
             }
+            G8Change::Archive => {
+                let memory = self.memory.expect("stale fixture Memory");
+                assert_eq!(
+                    self.owner
+                        .execute(
+                            "UPDATE private.memory_records SET archived_at=clock_timestamp()
+                     WHERE tenant_id=$1 AND memory_id=$2",
+                            &[&tenant, &memory],
+                        )
+                        .unwrap(),
+                    1
+                );
+            }
+            G8Change::LedgerOpened => {
+                assert_eq!(self.owner.execute(
+                    "UPDATE projection.stream_checkpoints SET issued_highwater=issued_highwater+1
+                     WHERE tenant_id=$1 AND scope_id=$2 AND domain='private_memory'
+                       AND projection_kind='PRIVATE_MEMORY' AND serving",
+                    &[&tenant, &workspace],
+                ).unwrap(), 1);
+            }
             G8Change::Revoke => {
                 assert_eq!(
                     self.owner
@@ -4813,7 +4838,9 @@ impl EmbeddingProvider for RecallFailureProbe {
         let call = self.calls.fetch_add(1, Ordering::SeqCst);
         match self.dense {
             G8DenseFault::Provider if call.is_multiple_of(2) => Err(ErrorCode::ProviderTransient),
-            G8DenseFault::Provider => Err(ErrorCode::ProviderRateLimited),
+            G8DenseFault::Provider | G8DenseFault::RateLimited => {
+                Err(ErrorCode::ProviderRateLimited)
+            }
             _ => {
                 self.provider
                     .embed_queries(context, dimension, queries)
@@ -4954,7 +4981,7 @@ impl IntraCellHttpTransport for ObservedRecallTransport {
                         .execute(permit, request)
                         .await;
                 }
-                G8DenseFault::Provider => {}
+                G8DenseFault::Provider | G8DenseFault::RateLimited => {}
             }
         }
         let response = self.inner.execute(permit, request).await?;
@@ -5289,6 +5316,8 @@ enum G8Expected {
     Error(&'static str, usize),
     Hit,
     Filtered,
+    Empty,
+    LedgerNotClosed,
 }
 
 fn g8_scenario(
@@ -5496,14 +5525,18 @@ fn assert_g8_result(
                 "{name}: declined batch must never emit a degradation"
             );
         }
-        G8Expected::Hit | G8Expected::Filtered => {
+        G8Expected::Hit
+        | G8Expected::Filtered
+        | G8Expected::Empty
+        | G8Expected::LedgerNotClosed => {
             let answer = assert_tool_response(response, ToolName::Recall);
             assert_eq!(
-                answer["completeness"]["candidate_count"], 1,
+                answer["completeness"]["candidate_count"],
+                usize::from(memory.is_some()),
                 "{name}: {answer}"
             );
             let expected_ids = match expected {
-                G8Expected::Hit => vec![memory.unwrap().to_string()],
+                G8Expected::Hit | G8Expected::LedgerNotClosed => vec![memory.unwrap().to_string()],
                 _ => Vec::new(),
             };
             assert_eq!(
@@ -5516,6 +5549,12 @@ fn assert_g8_result(
                 json!({"dense":"failed","sparse":"ok"})
             );
             assert_eq!(answer["completeness"]["class"], "cannot_establish");
+            if matches!(expected, G8Expected::LedgerNotClosed) {
+                assert_eq!(
+                    answer["completeness"]["reason"], "ledger_not_closed",
+                    "{name}: classifier priority"
+                );
+            }
             assert_eq!(
                 answer["provenance"]["embedding_model_id"],
                 json!({"status":"cannot_establish"})
@@ -5618,6 +5657,274 @@ r911_http_case!(
 );
 r911_http_case!(r911_http_timeout, G8HttpReply::Timeout, G8Expected::Hit);
 r911_http_case!(r911_http_refused, G8HttpReply::Refused, G8Expected::Hit);
+
+#[derive(Clone, Copy)]
+enum R911TokenCase {
+    Issued,
+    Lag,
+    Invalid,
+}
+
+fn r911_strict_scenario(name: &str, case: R911TokenCase) {
+    use humaux_telemetry::degrade::{DegradeCode, degrade_total_count};
+
+    run_db_fixture::<Fixture, _>(name, |mut handle| {
+        let _cleanup = SemanticProjectionCleanup {
+            owner: handle.owner_client().expect("fixture cleanup owner"),
+            tenant_id: handle.tenant_id,
+        };
+        let _coverage_cleanup = G8CoverageCleanup::new(&handle);
+        let mut probe = RecallFailureProbe::new(true);
+        probe.dense = G8DenseFault::Query;
+        let probe = Arc::new(probe);
+        let mut harness = recall_harness_with(&mut handle, "r911", Some(probe.clone()));
+        seed_g8_coverage(&mut handle);
+        let runtime = handle.rt.handle().clone();
+        runtime.block_on(async {
+            create_semantic_collection(&harness.transport, &harness.registry, &harness.collection)
+                .await;
+            let (address, server) = start(harness.app.take().expect("strict MCP fixture")).await;
+            let write = rpc(
+                2,
+                "tools/call",
+                call_params(
+                    "remember",
+                    json!({
+                        "action":"put", "workspace_id":handle.workspace_id,
+                        "content":"a fixture write whose projection can lag",
+                        "idempotency_key":Uuid::now_v7().to_string(),
+                    }),
+                ),
+            );
+            let (status, response) = raw_request(
+                address,
+                &tool_call_headers("remember", &harness.bearer),
+                &write,
+            )
+            .await;
+            assert_eq!(status, 200, "{response}");
+            let receipt = &response["result"]["structuredContent"];
+            let issued = receipt["consistency_token"]
+                .as_str()
+                .expect("actual issued token");
+            let token = match case {
+                R911TokenCase::Invalid => {
+                    let (prefix, last) = issued.split_at(issued.len() - 2);
+                    format!("{prefix}{}", if last == "00" { "ff" } else { "00" })
+                }
+                _ => issued.to_owned(),
+            };
+            if !matches!(case, R911TokenCase::Issued) {
+                tokio::task::block_in_place(|| {
+                    assert_eq!(
+                        handle
+                            .admin
+                            .execute(
+                                "UPDATE projection.stream_checkpoints SET serving=false
+                         WHERE tenant_id=$1 AND scope_id=$2 AND domain='private_memory'
+                           AND projection_kind='PRIVATE_MEMORY' AND serving",
+                                &[&handle.tenant_id, &handle.workspace_id],
+                            )
+                            .unwrap(),
+                        1
+                    );
+                    if matches!(case, R911TokenCase::Lag) {
+                        let evidence =
+                            Uuid::parse_str(receipt["evidence_id"].as_str().unwrap()).unwrap();
+                        assert_eq!(
+                            handle
+                                .admin
+                                .execute(
+                                    "DELETE FROM ops.outbox WHERE tenant_id=$1 AND evidence_id=$2",
+                                    &[&handle.tenant_id, &evidence],
+                                )
+                                .unwrap(),
+                            1
+                        );
+                    }
+                });
+            }
+            let before = DegradeCode::ALL.map(degrade_total_count);
+            let (status, response) = recall_call(
+                address,
+                Some(&harness.bearer),
+                json!({
+                    "query":G8_QUERY, "workspace_id":handle.workspace_id, "mode":"semantic",
+                    "consistency_token":token,
+                }),
+            )
+            .await;
+            server.abort();
+            delete_semantic_collection(&harness.transport, &harness.registry, &harness.collection)
+                .await;
+            assert_eq!(status, 200, "{response}");
+            let expected = match case {
+                R911TokenCase::Issued => "DEPENDENCY_UNAVAILABLE",
+                R911TokenCase::Lag => "PROJECTION_LAG",
+                R911TokenCase::Invalid => "INVALID_INPUT",
+            };
+            assert_eq!(
+                response["result"]["structuredContent"],
+                json!({"code":expected}),
+                "{name}: {response}"
+            );
+            assert_eq!(response["result"]["isError"], true, "{name}: {response}");
+            assert_eq!(
+                probe.sparse.load(Ordering::SeqCst),
+                0,
+                "{name}: sparse dispatch"
+            );
+            assert_eq!(
+                probe.calls.load(Ordering::SeqCst),
+                usize::from(matches!(case, R911TokenCase::Issued))
+            );
+            assert_eq!(
+                DegradeCode::ALL.map(degrade_total_count),
+                before,
+                "{name}: degradation metrics"
+            );
+            eprintln!("{name} {expected} sparse=0 degradations=0 {response}");
+        });
+    });
+}
+
+#[test]
+fn r911_strict_issued_token_denies_sparse() {
+    r911_strict_scenario("r911_strict_issued_token", R911TokenCase::Issued);
+}
+
+#[test]
+fn r911_strict_uncovered_token_retains_projection_lag() {
+    r911_strict_scenario("r911_strict_projection_lag", R911TokenCase::Lag);
+}
+
+#[test]
+fn r911_strict_invalid_issued_token_retains_invalid_input() {
+    r911_strict_scenario("r911_strict_invalid_token", R911TokenCase::Invalid);
+}
+
+#[test]
+fn r911_same_round_tenant_isolation() {
+    run_db_fixture::<Fixture, _>("r911_other_tenant", |mut other| {
+        let _cleanup = SemanticProjectionCleanup {
+            owner: other.owner_client().expect("other tenant cleanup owner"),
+            tenant_id: other.tenant_id,
+        };
+        let credential = enumeration_credential(&mut other, "r911");
+        other.seed_current_entitlement_and_window(48);
+        seed_g8_checkpoint(&mut other);
+        run_db_fixture::<Fixture, _>("r911_attested_tenant", |mut handle| {
+            r911_two_tenant_round(&mut handle, &mut other, &credential.bearer);
+        });
+    });
+}
+
+fn r911_two_tenant_round(handle: &mut Handle, other: &mut Handle, other_bearer: &str) {
+    use humaux_telemetry::degrade::{DegradeCode, degrade_total_count};
+
+    let _cleanup = SemanticProjectionCleanup {
+        owner: handle
+            .owner_client()
+            .expect("attested tenant cleanup owner"),
+        tenant_id: handle.tenant_id,
+    };
+    let _coverage_cleanup = G8CoverageCleanup::new(handle);
+    assert_ne!(handle.tenant_id, other.tenant_id);
+    let probe = Arc::new(RecallFailureProbe::new(true));
+    let mut harness = recall_harness_with(handle, "r911isolation", Some(probe.clone()));
+    seed_g8_coverage(handle);
+    seed_tenant_placement(other, &harness.collection);
+    handle.rt.block_on(create_semantic_collection(
+        &harness.transport,
+        &harness.registry,
+        &harness.collection,
+    ));
+    let memory = seed_g8_point(handle, &harness);
+    handle.rt.block_on(async {
+        let (address, server) = start(harness.app.take().expect("one gateway")).await;
+        let args = |workspace| json!({"query":G8_QUERY,"workspace_id":workspace,"mode":"semantic"});
+        let code = DegradeCode::DenseLaneUnavailable;
+        let before = degrade_total_count(code);
+        let ((a_status, a), (b_status, b)) = tokio::join!(
+            recall_call(address, Some(&harness.bearer), args(handle.workspace_id)),
+            recall_call(address, Some(other_bearer), args(other.workspace_id)),
+        );
+        server.abort();
+        delete_semantic_collection(&harness.transport, &harness.registry, &harness.collection)
+            .await;
+        assert_eq!((a_status, b_status), (200, 200), "A={a} B={b}");
+        let allowed = assert_tool_response(&a, ToolName::Recall);
+        assert_eq!(recalled_memory_ids(allowed), [memory.to_string()]);
+        assert_eq!(
+            allowed["completeness"]["degradations"],
+            json!(["DENSE_LANE_UNAVAILABLE"])
+        );
+        assert_eq!(
+            b["result"]["structuredContent"],
+            json!({"code":"DEPENDENCY_UNAVAILABLE"}),
+            "{b}"
+        );
+        assert_eq!(b["result"]["isError"], json!(true), "{b}");
+        assert_eq!(probe.calls.load(Ordering::SeqCst), 2);
+        assert_eq!(probe.sparse.load(Ordering::SeqCst), 1);
+        assert_eq!(degrade_total_count(code), before + 1);
+        eprintln!("r911_same_round_tenant_isolation admitted=1 refused=1 sparse=1 degrade=1");
+    });
+}
+
+#[test]
+fn r911_provider_transient_has_its_own_acceptance() {
+    g8_scenario(
+        "r911_provider_transient",
+        RecallFailureProbe::new(true),
+        G8Receipt::Valid,
+        None,
+        None,
+        false,
+        G8Expected::Empty,
+    );
+}
+
+#[test]
+fn r911_provider_rate_limit_has_its_own_acceptance() {
+    let mut probe = RecallFailureProbe::new(true);
+    probe.dense = G8DenseFault::RateLimited;
+    g8_scenario(
+        "r911_provider_rate_limit",
+        probe,
+        G8Receipt::Valid,
+        None,
+        None,
+        false,
+        G8Expected::Empty,
+    );
+}
+
+#[test]
+fn r911_stale_qdrant_hit_is_still_subject_to_final_pg_filter() {
+    g8_scenario(
+        "r911_archive_between_queries",
+        RecallFailureProbe::new(true),
+        G8Receipt::Valid,
+        None,
+        Some(G8Change::Archive),
+        true,
+        G8Expected::Filtered,
+    );
+}
+
+#[test]
+fn r911_sparse_only_keeps_higher_priority_ledger_reason() {
+    g8_scenario(
+        "r911_ledger_priority",
+        RecallFailureProbe::new(true),
+        G8Receipt::Valid,
+        None,
+        Some(G8Change::LedgerOpened),
+        true,
+        G8Expected::LedgerNotClosed,
+    );
+}
 
 #[test]
 fn g8_sparse_only_dense_query_failure_finds_indexed_memory() {
