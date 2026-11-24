@@ -5128,6 +5128,15 @@ fn g8p_provider_failures_preserve_the_mcp_wire_response() {
 }
 
 fn open_g8_rebuild(client: &mut postgres::Client, tenant: Uuid, workspace: Uuid) -> Uuid {
+    open_g8_rebuild_for_embedding(client, tenant, workspace, &tenant.to_string())
+}
+
+fn open_g8_rebuild_for_embedding(
+    client: &mut postgres::Client,
+    tenant: Uuid,
+    workspace: Uuid,
+    embedding: &str,
+) -> Uuid {
     let mut txn = client.transaction().expect("begin fixture rebuild");
     // dep: PostgreSQL(role_maintenance) — real rebuild-open entry and activation trigger
     txn.batch_execute("SET LOCAL ROLE role_maintenance")
@@ -5142,7 +5151,7 @@ fn open_g8_rebuild(client: &mut postgres::Client, tenant: Uuid, workspace: Uuid)
             "SELECT run_id FROM projection.rebuild_open(
          $1, 'workspace', $2, 'private_memory', 'PRIVATE_MEMORY', 'v1',
          sha256(convert_to($3, 'UTF8')))",
-            &[&tenant, &workspace, &tenant.to_string()],
+            &[&tenant, &workspace, &embedding],
         )
         .expect("open fixture rebuild")
         .get(0);
@@ -5202,7 +5211,15 @@ fn seed_g8_coverage(handle: &mut Handle) -> Uuid {
 }
 
 fn close_g8_rebuild(client: &mut postgres::Client, tenant: Uuid, run: Uuid) {
-    let embedding = tenant.to_string();
+    close_g8_rebuild_for_embedding(client, tenant, run, &tenant.to_string());
+}
+
+fn close_g8_rebuild_for_embedding(
+    client: &mut postgres::Client,
+    tenant: Uuid,
+    run: Uuid,
+    embedding: &str,
+) {
     let report: String = client
         .query_one(
             "SELECT jsonb_build_object(
@@ -5223,7 +5240,7 @@ fn close_g8_rebuild(client: &mut postgres::Client, tenant: Uuid, run: Uuid) {
         .unwrap();
     txn.query_one(
         "SELECT set_config('humaux.tenant_id', $1, true)",
-        &[&embedding],
+        &[&tenant.to_string()],
     )
     .unwrap();
     txn.query_one(
@@ -5918,6 +5935,15 @@ fn r911_two_tenant_round(handle: &mut Handle, other: &mut Handle, other_bearer: 
     let mut harness = recall_harness_with(handle, "r911isolation", Some(probe.clone()));
     seed_g8_coverage(handle);
     seed_tenant_placement(other, &harness.collection);
+    let _other_coverage_cleanup = G8CoverageCleanup::new(other);
+    let embedding = handle.tenant_id.to_string();
+    let other_run = open_g8_rebuild_for_embedding(
+        &mut other.admin,
+        other.tenant_id,
+        other.workspace_id,
+        &embedding,
+    );
+    close_g8_rebuild_for_embedding(&mut other.admin, other.tenant_id, other_run, &embedding);
     handle.rt.block_on(create_semantic_collection(
         &harness.transport,
         &harness.registry,
