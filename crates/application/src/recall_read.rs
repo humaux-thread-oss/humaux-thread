@@ -2546,6 +2546,49 @@ where
             consistency_token: input.consistency_token.as_deref(),
             family: &config.family,
             projection_version: Some(&projection_version),
+            frontier: frontier.clone(),
+            embedding_version: config.embedding_version,
+            candidates: &candidates,
+            subject_ids: &[],
+            affect: input.affect.as_ref(),
+            texts: if rerank_selected {
+                GatedTexts::Read
+            } else {
+                GatedTexts::Skip
+            },
+        },
+    )
+    .await
+    .map_err(|error| recall_hydration_error(error.into(), async_support, request_id))?;
+    clock.lap(Stage::Hydrate);
+    let rerank = rerank_stage(
+        async_support,
+        &RerankStageInput {
+            lane: config.rerank,
+            selected: rerank_selected,
+            depth: usize::try_from(config.profile.rerank_depth()).unwrap_or(usize::MAX),
+            max_len: config.profile.rerank_max_len(),
+            wait: rerank_wait(
+                Duration::from_millis(u64::from(config.profile.rerank_timeout_ms())),
+                config.handler_timeout,
+                clock.elapsed(),
+                Duration::from_millis(u64::from(config.profile.sparse_timeout_ms())),
+            ),
+            call_id: request_id,
+            query: trusted_query.text(),
+        },
+        &mut materialized.bodies.items,
+        &materialized.point_slots,
+        &materialized.gated_texts,
+    )
+    .await;
+    let mut materialized = hydrate_recall(
+        hydration_port,
+        RecallHydrationRequest {
+            authorization: &authorization,
+            consistency_token: input.consistency_token.as_deref(),
+            family: &config.family,
+            projection_version: Some(&projection_version),
             frontier,
             embedding_version: config.embedding_version,
             candidates: &candidates,
@@ -2572,28 +2615,6 @@ where
     } else {
         candidates.len()
     };
-    clock.lap(Stage::Hydrate);
-    let rerank = rerank_stage(
-        async_support,
-        &RerankStageInput {
-            lane: config.rerank,
-            selected: rerank_selected,
-            depth: usize::try_from(config.profile.rerank_depth()).unwrap_or(usize::MAX),
-            max_len: config.profile.rerank_max_len(),
-            wait: rerank_wait(
-                Duration::from_millis(u64::from(config.profile.rerank_timeout_ms())),
-                config.handler_timeout,
-                clock.elapsed(),
-                Duration::from_millis(u64::from(config.profile.sparse_timeout_ms())),
-            ),
-            call_id: request_id,
-            query: trusted_query.text(),
-        },
-        &mut materialized.bodies.items,
-        &materialized.point_slots,
-        &materialized.gated_texts,
-    )
-    .await;
     truncate_memory_items(&mut materialized.bodies.items, retrieval.top_k());
     let mood_reranked = late_rerank
         .rerank_memories(&authorization, &mut materialized.bodies.items)
