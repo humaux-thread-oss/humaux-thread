@@ -5304,6 +5304,21 @@ async fn g8_call_and_teardown(
     };
     server.abort();
     delete_semantic_collection(&harness.transport, &harness.registry, &harness.collection).await;
+    if let Some((memory, (get_status, get), (grep_status, grep))) = alternative_reads {
+        assert_eq!(get_status, 200, "{get}");
+        assert_memory_response(&get, memory, 5);
+        assert_eq!(grep_status, 200, "{grep}");
+        let keys = grep_keys(&grep);
+        assert_eq!(keys.len(), 2, "{grep}");
+        assert!(
+            keys.iter().all(|(id, _)| *id == memory.to_string()),
+            "{grep}"
+        );
+        eprintln!(
+            "g8_qdrant_unavailable_alternatives: get=1 grep={}",
+            keys.len()
+        );
+    }
     answer
 }
 
@@ -7116,21 +7131,6 @@ fn quota_memory_get(handle: &Handle, bearer: &str, memory_id: Uuid) -> (u16, Val
             ),
         )
         .await;
-        if let Some((memory, (get_status, get), (grep_status, grep))) = alternative_reads {
-            assert_eq!(get_status, 200, "{get}");
-            assert_memory_response(&get, memory, 5);
-            assert_eq!(grep_status, 200, "{grep}");
-            let keys = grep_keys(&grep);
-            assert_eq!(keys.len(), 2, "{grep}");
-            assert!(
-                keys.iter().all(|(id, _)| *id == memory.to_string()),
-                "{grep}"
-            );
-            eprintln!(
-                "g8_qdrant_unavailable_alternatives: get=1 grep={}",
-                keys.len()
-            );
-        }
         stop_server(server).await.expect("stop read quota fixture");
         response
     })
