@@ -1,5 +1,5 @@
 //! `gateway::tests::mcp_gateway` — Native MCP -> Gateway actual PostgreSQL acceptance.
-//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-infra-cell, humaux-local-secret-scan, humaux-projection, humaux-protocol, humaux-retrieval, humaux-retrieval-provider, humaux-retrieval-worker, humaux-telemetry, humaux-testkit, postgres, serde_json, sha2, time, tokio, uuid]; services=[PostgreSQL(role_consolidation_worker), PostgreSQL(role_gateway) r=[control.audit_events, control.quota_windows, control.usage_reservations, control.users, ops.commit_seq_seq, private.continuity_facet_memory_links, private.continuity_facet_slots, private.continuity_facet_versions, private.events, private.evidence_affects, private.evidence_sources, private.evidence_subjects, private.identity_note_materializations, private.note_heads, private.subject_keys, private.task_binding_grants, public.humaux_test_restore_fault_, public.humaux_test_supersede_fault_] w=[control.api_keys, control.confirm_tokens, control.memberships, control.operation_receipts, control.private_reasoning_domains, control.tenants, control.workspace_memberships, control.workspaces, coord.task_runs, coord.tasks, coord.workspace_unfiled_projects, ops.memory_lifecycle_events, ops.outbox, ops.selection_snapshots, private.context_bindings, private.continuity_projects, private.distill_candidates, private.evidence_objects, private.evidence_projects, private.evidence_task_runs, private.memory_affects, private.memory_consolidation_inputs, private.memory_consolidation_runs, private.memory_evidence, private.memory_project_revocations, private.memory_projects, private.memory_records, private.memory_subject_presence, private.memory_subjects, private.subjects, projection.private_memory_points, projection.stream_checkpoints, projection.stream_log, projection.tenant_placements] x=[control.bump_user_security_epoch, control.onboard_workspace, control.set_workspace_membership], PostgreSQL(role_retrieval_worker), Qdrant(*), UDS(retrieval-worker), UDS(serve), subprocess(humaux-gateway), subprocess(kill), HTTP(gateway)]; env=[CARGO_BIN_EXE_humaux-gateway, CARGO_PKG_VERSION, HUMAUX_BUILD_GIT_SHA, HUMAUX_BUILD_TIME, HUMAUX_GATEWAY_ADMISSION_BODY_READ_TIMEOUT_MS, HUMAUX_GATEWAY_ADMISSION_CONCURRENCY, HUMAUX_GATEWAY_ADMISSION_MAX_WAIT_MS, HUMAUX_GATEWAY_ADMISSION_PER_KEY_LIMIT, HUMAUX_GATEWAY_ADMISSION_QUEUE_DEPTH, HUMAUX_GATEWAY_ALLOWED_HOSTS, HUMAUX_GATEWAY_ALLOWED_ORIGINS, HUMAUX_GATEWAY_BIND_ADDR, HUMAUX_GATEWAY_CONFIRM_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_CONTEXT_MANDATORY_TOKENS, HUMAUX_GATEWAY_CONTEXT_TOTAL_TOKENS, HUMAUX_GATEWAY_CREDENTIAL_PEPPER_HEX, HUMAUX_GATEWAY_DEPLOYMENT, HUMAUX_GATEWAY_ENUMERATION_MANIFEST_CAP, HUMAUX_GATEWAY_ENUMERATION_TTL_SECONDS, HUMAUX_GATEWAY_FINALIZE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_GLOBAL_DENYLIST, HUMAUX_GATEWAY_GLOBAL_EMERGENCY_ALLOWLIST, HUMAUX_GATEWAY_HANDLER_TIMEOUT_SECONDS, HUMAUX_GATEWAY_MAX_FORWARDED_HOPS, HUMAUX_GATEWAY_MAX_REQUEST_BODY_BYTES, HUMAUX_GATEWAY_MCP_LEGACY_ENABLED, HUMAUX_GATEWAY_METRICS_ADDR, HUMAUX_GATEWAY_MOOD_HALF_LIFE_SECONDS, HUMAUX_GATEWAY_PG_ACQUIRE_TIMEOUT_MS, HUMAUX_GATEWAY_PG_DSN, HUMAUX_GATEWAY_PG_IDLE_IN_TRANSACTION_TIMEOUT_MS, HUMAUX_GATEWAY_PG_IDLE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_PG_MAX_LIFETIME_SECONDS, HUMAUX_GATEWAY_PG_POOL_MAX_CONNECTIONS, HUMAUX_GATEWAY_PG_POOL_MIN_CONNECTIONS, HUMAUX_GATEWAY_PG_STATEMENT_TIMEOUT_MS, HUMAUX_GATEWAY_PROJECTION_LAG_SECONDS, HUMAUX_GATEWAY_RATE_LOCK_TIMEOUT_MS, HUMAUX_GATEWAY_RATE_PREAUTH_IPV6_PREFIX_BITS, HUMAUX_GATEWAY_READINESS_REFRESH_SECONDS, HUMAUX_GATEWAY_REMEMBER_DATA_CLASS, HUMAUX_GATEWAY_REMEMBER_DOMAIN, HUMAUX_GATEWAY_REMEMBER_EVENT_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_VERSION, HUMAUX_GATEWAY_REMEMBER_REASONING_DOMAIN_ID, HUMAUX_GATEWAY_REMEMBER_SCOPE_KIND, HUMAUX_GATEWAY_REMEMBER_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_REMEMBER_VISIBILITY_CLASS, HUMAUX_GATEWAY_REPLAY_TTL_SECONDS, HUMAUX_GATEWAY_RESERVATION_TTL_SECONDS, HUMAUX_GATEWAY_RETRIEVAL_PROFILE_TOP_K, HUMAUX_GATEWAY_TOKEN_HMAC_KEY, HUMAUX_GATEWAY_TRUSTED_PROXY_CIDRS, HUMAUX_GATEWAY_UNDO_WINDOW_SECONDS, HUMAUX_GATEWAY_UNKNOWN, HUMAUX_RETRIEVAL_WORKER_PG_DSN, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_GITLEAKS_SHA256, HUMAUX_TEST_GITLEAKS_VERSION, HUMAUX_TEST_PG_DSN, HUMAUX_TEST_QDRANT_PORT]; modules=[adapters::confirm_token_repo, adapters::consolidate_repo, adapters::context_repo, adapters::continuity_repo, adapters::coord_repo, adapters::forget_repo, adapters::grep_repo, adapters::membership_repo, adapters::operation_receipt, adapters::postgres, adapters::qdrant, adapters::remember, adapters::retrieve, adapters::subject_repo, adapters::tests::support::operation_receipt_fixture, application::recall_read, application::retrieval_embedding_port, contracts::retrieval_config, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::memory, domain::selection, domain::subject, gateway::bootstrap, gateway::context, gateway::guard, gateway::limiter, gateway::mcp_application, gateway::recall, gateway::remember, gateway::retrieval_embedding_client, gateway::tests::support::guard_limiter, humaux-local-secret-scan, humaux-telemetry, humaux-testkit, infra-cell::permit, infra-cell::resource, infra-cell::transport, projection::card, projection::stream, protocol::edge, protocol::mcp, protocol::mcp_catalog, retrieval-provider::adapters, retrieval-provider::contract, retrieval-worker::rpc, retrieval::request, retrieval::rerank, telemetry::degrade, telemetry::metrics, testkit::tests::pair::projection_lag_terminal]
+//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-infra-cell, humaux-local-secret-scan, humaux-projection, humaux-protocol, humaux-retrieval, humaux-retrieval-provider, humaux-retrieval-worker, humaux-telemetry, humaux-testkit, postgres, serde_json, sha2, time, tokio, uuid]; services=[PostgreSQL(role_consolidation_worker), PostgreSQL(role_gateway) r=[control.audit_events, control.quota_windows, control.usage_reservations, control.users, ops.commit_seq_seq, private.continuity_facet_memory_links, private.continuity_facet_slots, private.continuity_facet_versions, private.events, private.evidence_affects, private.evidence_sources, private.identity_note_materializations, private.note_heads, private.subject_keys, private.task_binding_grants, public.humaux_test_restore_fault_, public.humaux_test_supersede_fault_] w=[control.api_keys, control.confirm_tokens, control.memberships, control.operation_receipts, control.private_reasoning_domains, control.tenants, control.workspace_memberships, control.workspaces, coord.task_runs, coord.tasks, coord.workspace_unfiled_projects, ops.memory_lifecycle_events, ops.outbox, ops.selection_snapshots, private.context_bindings, private.continuity_projects, private.distill_candidates, private.evidence_edges, private.evidence_objects, private.evidence_projects, private.evidence_subjects, private.evidence_task_runs, private.memory_affects, private.memory_consolidation_inputs, private.memory_consolidation_runs, private.memory_evidence, private.memory_project_revocations, private.memory_projects, private.memory_records, private.memory_subject_presence, private.memory_subjects, private.subject_roles, private.subjects, projection.private_memory_points, projection.stream_checkpoints, projection.stream_log, projection.tenant_placements] x=[control.bump_user_security_epoch, control.onboard_workspace, control.set_workspace_membership], PostgreSQL(role_retrieval_worker), Qdrant(*), UDS(retrieval-worker), UDS(serve), subprocess(humaux-gateway), subprocess(kill), HTTP(gateway)]; env=[CARGO_BIN_EXE_humaux-gateway, CARGO_PKG_VERSION, HUMAUX_BUILD_GIT_SHA, HUMAUX_BUILD_TIME, HUMAUX_GATEWAY_ADMISSION_BODY_READ_TIMEOUT_MS, HUMAUX_GATEWAY_ADMISSION_CONCURRENCY, HUMAUX_GATEWAY_ADMISSION_MAX_WAIT_MS, HUMAUX_GATEWAY_ADMISSION_PER_KEY_LIMIT, HUMAUX_GATEWAY_ADMISSION_QUEUE_DEPTH, HUMAUX_GATEWAY_ALLOWED_HOSTS, HUMAUX_GATEWAY_ALLOWED_ORIGINS, HUMAUX_GATEWAY_BIND_ADDR, HUMAUX_GATEWAY_CONFIRM_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_CONTEXT_MANDATORY_TOKENS, HUMAUX_GATEWAY_CONTEXT_TOTAL_TOKENS, HUMAUX_GATEWAY_CREDENTIAL_PEPPER_HEX, HUMAUX_GATEWAY_DEPLOYMENT, HUMAUX_GATEWAY_ENUMERATION_MANIFEST_CAP, HUMAUX_GATEWAY_ENUMERATION_TTL_SECONDS, HUMAUX_GATEWAY_FINALIZE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_GLOBAL_DENYLIST, HUMAUX_GATEWAY_GLOBAL_EMERGENCY_ALLOWLIST, HUMAUX_GATEWAY_HANDLER_TIMEOUT_SECONDS, HUMAUX_GATEWAY_MAX_FORWARDED_HOPS, HUMAUX_GATEWAY_MAX_REQUEST_BODY_BYTES, HUMAUX_GATEWAY_MCP_LEGACY_ENABLED, HUMAUX_GATEWAY_METRICS_ADDR, HUMAUX_GATEWAY_MOOD_HALF_LIFE_SECONDS, HUMAUX_GATEWAY_PG_ACQUIRE_TIMEOUT_MS, HUMAUX_GATEWAY_PG_DSN, HUMAUX_GATEWAY_PG_IDLE_IN_TRANSACTION_TIMEOUT_MS, HUMAUX_GATEWAY_PG_IDLE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_PG_MAX_LIFETIME_SECONDS, HUMAUX_GATEWAY_PG_POOL_MAX_CONNECTIONS, HUMAUX_GATEWAY_PG_POOL_MIN_CONNECTIONS, HUMAUX_GATEWAY_PG_STATEMENT_TIMEOUT_MS, HUMAUX_GATEWAY_PROJECTION_LAG_SECONDS, HUMAUX_GATEWAY_RATE_LOCK_TIMEOUT_MS, HUMAUX_GATEWAY_RATE_PREAUTH_IPV6_PREFIX_BITS, HUMAUX_GATEWAY_READINESS_REFRESH_SECONDS, HUMAUX_GATEWAY_REMEMBER_DATA_CLASS, HUMAUX_GATEWAY_REMEMBER_DOMAIN, HUMAUX_GATEWAY_REMEMBER_EVENT_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_VERSION, HUMAUX_GATEWAY_REMEMBER_REASONING_DOMAIN_ID, HUMAUX_GATEWAY_REMEMBER_SCOPE_KIND, HUMAUX_GATEWAY_REMEMBER_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_REMEMBER_VISIBILITY_CLASS, HUMAUX_GATEWAY_REPLAY_TTL_SECONDS, HUMAUX_GATEWAY_RESERVATION_TTL_SECONDS, HUMAUX_GATEWAY_RETRIEVAL_PROFILE_TOP_K, HUMAUX_GATEWAY_TOKEN_HMAC_KEY, HUMAUX_GATEWAY_TRUSTED_PROXY_CIDRS, HUMAUX_GATEWAY_UNDO_WINDOW_SECONDS, HUMAUX_GATEWAY_UNKNOWN, HUMAUX_RETRIEVAL_WORKER_PG_DSN, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_GITLEAKS_SHA256, HUMAUX_TEST_GITLEAKS_VERSION, HUMAUX_TEST_PG_DSN, HUMAUX_TEST_QDRANT_PORT]; modules=[adapters::confirm_token_repo, adapters::consolidate_repo, adapters::context_repo, adapters::continuity_repo, adapters::coord_repo, adapters::forget_repo, adapters::grep_repo, adapters::membership_repo, adapters::operation_receipt, adapters::postgres, adapters::qdrant, adapters::remember, adapters::retrieve, adapters::subject_repo, adapters::tests::support::operation_receipt_fixture, application::recall_read, application::retrieval_embedding_port, contracts::retrieval_config, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::memory, domain::selection, domain::subject, gateway::bootstrap, gateway::context, gateway::guard, gateway::limiter, gateway::mcp_application, gateway::recall, gateway::remember, gateway::retrieval_embedding_client, gateway::tests::support::guard_limiter, humaux-local-secret-scan, humaux-telemetry, humaux-testkit, infra-cell::permit, infra-cell::resource, infra-cell::transport, projection::card, projection::stream, protocol::edge, protocol::mcp, protocol::mcp_catalog, retrieval-provider::adapters, retrieval-provider::contract, retrieval-worker::rpc, retrieval::request, retrieval::rerank, telemetry::degrade, telemetry::metrics, testkit::tests::pair::projection_lag_terminal]
 //! Called-by: [cargo-test]
 //! Invariants: [each test wires its own PostgreSQL/Qdrant/UDS fixtures and gateway subprocess; no test depends on state left by another test]
 //! Spec: Baseline §33.10; §34.0.1; ADR-0030; ADR-0031; ADR-0054; ADR-0056
@@ -5718,6 +5718,307 @@ fn finish_recall_project_fixture(handle: &mut Handle, run: std::thread::Result<(
     if let Err(panic) = run {
         std::panic::resume_unwind(panic);
     }
+}
+
+struct CustomerRerankProbe {
+    model: humaux_retrieval::rerank::ModelIdentity,
+    documents: std::sync::Mutex<Vec<String>>,
+}
+
+#[async_trait::async_trait]
+impl humaux_application::recall_read::RerankPort for CustomerRerankProbe {
+    async fn rerank(
+        &self,
+        call: humaux_application::recall_read::RerankCall<'_>,
+    ) -> humaux_application::recall_read::RerankAnswer {
+        self.documents
+            .lock()
+            .unwrap()
+            .extend_from_slice(call.documents);
+        humaux_application::recall_read::RerankAnswer::Scored {
+            scores: vec![0.0; call.documents.len()],
+            model: self.model.clone(),
+        }
+    }
+}
+
+fn declare_fixture_evidence(handle: &mut Handle, evidence: Uuid, subject: Uuid) {
+    handle
+        .admin
+        .execute(
+            "INSERT INTO private.evidence_subjects (tenant_id,evidence_id,subject_id,source_kind)
+         VALUES ($1,$2,$3,'DECLARED')",
+            &[&handle.tenant_id, &evidence, &subject],
+        )
+        .unwrap();
+}
+
+#[test]
+#[ignore = "lane(a:request_guard) requires isolated PostgreSQL, the pinned scanner and disposable Qdrant"]
+fn recall_customer_context_isolates_bodies_before_rerank() {
+    run_db_fixture::<Fixture, _>("reuse_r2_customer_context", |mut handle| {
+        let model = humaux_retrieval::rerank::ModelIdentity::new(
+            "org/model",
+            "rev1",
+            "recipe-v1",
+            &"a".repeat(64),
+            &"b".repeat(64),
+        )
+        .unwrap();
+        let probe = Arc::new(CustomerRerankProbe {
+            model: model.clone(),
+            documents: Default::default(),
+        });
+        let lane = humaux_application::recall_read::RerankLane::new(probe.clone(), model);
+        let mut harness = recall_harness_with_lanes(&mut handle, "reuse_r2", None, Some(lane));
+        let labels = [
+            "approved alpha",
+            "unregistered Charlie context",
+            "mixed private bravo",
+            "private bravo decoy",
+        ];
+        let ([current, other, ..], _, points) =
+            seed_recall_project_fixture(&mut handle, |i| json!({"key_claim": labels[i]}));
+        let a = seed_subject_row(&mut handle, "Customer A");
+        let b = seed_subject_row(&mut handle, "Customer B");
+        let alias_b = seed_subject_row(&mut handle, "Customer B alias");
+        handle
+            .admin
+            .execute(
+                "UPDATE private.subjects SET merged_into=$2 WHERE subject_id=$1",
+                &[&alias_b, &b],
+            )
+            .unwrap();
+        for point in &points[..3] {
+            link_memory_subject(&mut handle, point.record.memory_id, a);
+        }
+        link_memory_subject(&mut handle, points[3].record.memory_id, b);
+        declare_fixture_evidence(&mut handle, points[3].record.evidence_id, b);
+        handle
+            .admin
+            .execute(
+                "INSERT INTO private.memory_evidence(memory_id,evidence_id,role,grounding_mode)
+             VALUES ($1,$2,'SUPPORTING','SNAPSHOT')",
+                &[&points[2].record.memory_id, &points[3].record.evidence_id],
+            )
+            .unwrap();
+        let runtime = handle.rt.handle().clone();
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            runtime.block_on(async {
+            create_semantic_collection(&harness.transport, &harness.registry, &harness.collection).await;
+            let permit = authorize_cell_access(&harness.registry, IntraCellResource::QDRANT_REST, Duration::from_secs(60)).unwrap();
+            let payloads: Vec<_> = points.iter().map(|p| {
+                semantic_payload_with(&handle, time::OffsetDateTime::now_utc(), p.status, p.seq)
+                    .with_subject_ids(vec![humaux_domain::subject::SubjectId(a),humaux_domain::subject::SubjectId(b)])
+            }).collect();
+            let rows: Vec<_> = points.iter().zip(&payloads)
+                .map(|(p, payload)| (PointId::Uuid(p.point), payload, p.vector.clone())).collect();
+            upsert(harness.transport.as_ref(), &permit, &harness.collection, &rows[..3],
+                ha_profile_for(QdrantOperation::NormalImmutableUpsert)).await.unwrap();
+            let (address, server) = start(harness.app.take().unwrap()).await;
+            let wire = RecallProjectWire { address, bearer: &harness.bearer, workspace: handle.workspace_id };
+            let mut args = wire.with_context(json!({"project_id": current}));
+            args["subject_ids"] = json!([a]);
+            let ordinary = wire.call("r2-noncustomer", args.clone()).await;
+            assert_eq!(ordinary["completeness"]["candidate_count"], 3);
+            assert_eq!(recall_annotation(&ordinary, 0)["projects"][0]["project_id"], json!(other));
+            assert!(probe.documents.lock().unwrap().iter().any(|doc| doc.contains(labels[2])));
+            probe.documents.lock().unwrap().clear();
+            tokio::task::block_in_place(|| {
+                for subject in [a,b] {
+                    handle.admin.execute("INSERT INTO private.subject_roles (tenant_id,subject_id,role) VALUES ($1,$2,'CUSTOMER')",
+                        &[&handle.tenant_id, &subject]).unwrap();
+                }
+            });
+            let before = wire.call("r2-before-decoy", args.clone()).await;
+            assert!(!probe.documents.lock().unwrap().iter().any(|doc| doc.contains("bravo")),
+                "foreign document reached rerank before materialization finished");
+            assert_customer_recall(&before, &points, &labels);
+            upsert(harness.transport.as_ref(), &permit, &harness.collection, &rows[3..],
+                ha_profile_for(QdrantOperation::NormalImmutableUpsert)).await.unwrap();
+            tokio::task::block_in_place(|| {
+                handle.admin.execute("UPDATE private.evidence_subjects SET subject_id=$2 WHERE evidence_id=$1",
+                    &[&points[3].record.evidence_id, &alias_b]).unwrap();
+            });
+            let (after, parallel) = tokio::join!(wire.call("r2-after-decoy", args.clone()), wire.call("r2-parallel", args.clone()));
+            for reply in [&after, &parallel] {
+                assert_customer_recall(reply, &points, &labels);
+                let mut actual = reply["items"].as_array().unwrap().clone();
+                let mut expected = before["items"].as_array().unwrap().clone();
+                actual.sort_by_key(|item| item["memory_id"].to_string());
+                expected.sort_by_key(|item| item["memory_id"].to_string());
+                assert_eq!(serde_json::to_vec(&actual).unwrap(), serde_json::to_vec(&expected).unwrap());
+            }
+            println!("REUSE-R2 order_changed={} unregistered_residual=1/2", recalled_memory_ids(&before) != recalled_memory_ids(&after));
+            let documents = probe.documents.lock().unwrap().clone();
+            assert!(documents.iter().any(|doc| doc.contains(labels[0])));
+            assert!(!documents.iter().any(|doc| doc.contains("bravo")), "foreign document reached rerank: {documents:?}");
+            let mut b_args = wire.args();
+            b_args["subject_ids"] = json!([b, alias_b]);
+            let b_only = wire.call("r2-b-only", b_args).await;
+            assert_eq!(recalled_memory_ids(&b_only), [points[3].record.memory_id.to_string()]);
+            let mut conflict = wire.args();
+            conflict["subject_ids"] = json!([a, alias_b]);
+            let (status, refused) = recall_call(address, Some(wire.bearer), conflict).await;
+            assert_eq!(status, 403, "conflicting customers: {refused}");
+            assert_eq!(refused["error"]["data"]["code"], "FORBIDDEN");
+            tokio::task::block_in_place(|| {
+                let tenant = handle.tenant_id;
+                let mut txn = handle.admin.transaction().unwrap();
+                txn.query_one("SELECT set_config('humaux.tenant_id',$1,true)", &[&tenant.to_string()]).unwrap();
+                txn.execute(
+                    "INSERT INTO private.memory_project_revocations (tenant_id,memory_id,project_id,revoked_by,reason)
+                     VALUES($1,$2,$3,'rule:fixture@1','customer source revocation')",
+                    &[&tenant, &points[0].record.memory_id, &other],
+                ).unwrap();
+                txn.commit().unwrap();
+            });
+            let revoked = wire.call("r2-project-revoked", args.clone()).await;
+            let first = revoked["items"].as_array().unwrap().iter().find(|item| {
+                item["memory_id"] == json!(points[0].record.memory_id)
+            }).unwrap();
+            assert_eq!(first["project_attribution"], json!({"projects":[],"label":"未归属"}));
+            tokio::task::block_in_place(|| {
+                handle.admin.execute(
+                    "INSERT INTO private.evidence_edges (child_evidence_id,parent_evidence_id,relation)
+                     VALUES($1,$2,'DERIVED_FROM')",
+                    &[&points[1].record.evidence_id, &points[3].record.evidence_id],
+                ).unwrap();
+            });
+            let derived = wire.call("r2-hidden-in-evidence-parent", args).await;
+            assert_eq!(recalled_memory_ids(&derived), [points[0].record.memory_id.to_string()]);
+            check_customer_overlay(&mut handle, &wire, [a,b], points[2].record.memory_id).await;
+            server.abort();
+        })
+        }));
+        runtime.block_on(delete_semantic_collection(
+            &harness.transport,
+            &harness.registry,
+            &harness.collection,
+        ));
+        finish_recall_project_fixture(&mut handle, run);
+    });
+}
+
+fn assert_customer_recall(reply: &Value, points: &[RecallPoint], labels: &[&str; 4]) {
+    let actual: BTreeSet<_> = recalled_memory_ids(reply).into_iter().collect();
+    let expected: BTreeSet<_> = points[..2]
+        .iter()
+        .map(|p| p.record.memory_id.to_string())
+        .collect();
+    assert_eq!(actual, expected, "customer Recall items: {reply}");
+    for field in ["candidate_count", "reranked_count", "returned"] {
+        assert_eq!(reply["completeness"][field], 2, "customer {field}: {reply}");
+    }
+    assert_eq!(reply["completeness"]["truncated"], false);
+    assert!(reply.to_string().contains(labels[1]));
+    assert!(!reply.to_string().contains("bravo"));
+    let first = reply["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["memory_id"] == json!(points[0].record.memory_id))
+        .unwrap();
+    assert_eq!(
+        first["project_attribution"],
+        json!({"projects":[{"label":"其他项目"}]})
+    );
+}
+
+async fn check_customer_overlay(
+    handle: &mut Handle,
+    wire: &RecallProjectWire<'_>,
+    [a, b]: [Uuid; 2],
+    mixed_memory: Uuid,
+) {
+    // Keep the same token while switching the serving route and the positive Evidence kind.
+    let (status, own) = remember_with_subjects(
+        wire.address,
+        wire.bearer,
+        41,
+        wire.workspace,
+        "customer alpha temporary",
+        vec![a],
+        vec![],
+    )
+    .await;
+    assert_eq!(status, 200, "{own}");
+    let own = assert_tool_response(&own, ToolName::Remember);
+    let (status, mixed) = remember_with_subjects(
+        wire.address,
+        wire.bearer,
+        42,
+        wire.workspace,
+        "foreign bravo temporary",
+        vec![a, b],
+        vec![],
+    )
+    .await;
+    assert_eq!(status, 200, "{mixed}");
+    let mixed = assert_tool_response(&mixed, ToolName::Remember);
+    let mut args = wire.args();
+    args["subject_ids"] = json!([a]);
+    args["consistency_token"] = mixed["consistency_token"].clone();
+    let serving = wire.call("r2-overlay-serving", args.clone()).await;
+    assert_customer_overlay(&serving, own, mixed, "temporary_evidence");
+    tokio::task::block_in_place(|| set_fixture_serving(handle, false));
+    let unserved = wire.call("r2-overlay-unserved", args.clone()).await;
+    assert_customer_overlay(&unserved, own, mixed, "temporary_evidence");
+    assert_eq!(unserved["completeness"]["candidate_count"], 0);
+    assert_eq!(unserved["completeness"]["returned"], 1);
+    let own_id: Uuid = serde_json::from_value(own["evidence_id"].clone()).unwrap();
+    let mixed_id: Uuid = serde_json::from_value(mixed["evidence_id"].clone()).unwrap();
+    tokio::task::block_in_place(|| {
+        handle.admin.execute("UPDATE private.evidence_objects SET evidence_kind='ARTIFACT' WHERE tenant_id=$1 AND evidence_id=ANY($2)",
+            &[&handle.tenant_id, &vec![own_id,mixed_id]]).unwrap();
+    });
+    let artifact = wire
+        .call("r2-overlay-unserved-artifact", args.clone())
+        .await;
+    assert_customer_overlay(&artifact, own, mixed, "artifact_unavailable");
+    tokio::task::block_in_place(|| {
+        handle
+            .admin
+            .execute(
+                "INSERT INTO private.memory_evidence(memory_id,evidence_id,role,grounding_mode)
+             VALUES ($1,$2,'SUPPORTING','SNAPSHOT')",
+                &[&mixed_memory, &own_id],
+            )
+            .unwrap();
+    });
+    let linked = wire.call("r2-overlay-mixed-linked-memory", args).await;
+    assert_eq!(
+        linked["items"],
+        json!([]),
+        "a mixed linked Memory prevents returning the otherwise eligible Evidence"
+    );
+    assert_eq!(linked["completeness"]["returned"], 0);
+    let mut conflict = wire.args();
+    conflict["subject_ids"] = json!([a, b]);
+    let (status, response) = recall_call(wire.address, Some(wire.bearer), conflict).await;
+    assert_eq!(status, 403, "unserved customer conflict: {response}");
+    assert_eq!(response["error"]["data"]["code"], "FORBIDDEN");
+}
+
+fn assert_customer_overlay(reply: &Value, own: &Value, mixed: &Value, kind: &str) {
+    assert!(
+        reply["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| { item["kind"] == kind && item["evidence_id"] == own["evidence_id"] }),
+        "missing authorized {kind}: {reply}"
+    );
+    assert!(
+        !reply
+            .to_string()
+            .contains(mixed["evidence_id"].as_str().unwrap()),
+        "foreign Evidence ID: {reply}"
+    );
+    assert!(
+        !reply.to_string().contains("bravo"),
+        "foreign body: {reply}"
+    );
 }
 
 /// Card 30 acceptance (ADR-0055 D-A/D-B), the §23.3 fixture the gateway used to fail: 30
