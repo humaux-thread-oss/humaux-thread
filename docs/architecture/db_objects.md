@@ -8314,12 +8314,17 @@ read by:
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `gateway::tests::mcp_forget`
 - process(cargo-xtask): `adapters::memory_governance_repo`
+- process(cargo-xtask): `adapters::read_materialize`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::memory_governance_repo`
+- process(humaux-gateway): `adapters::read_materialize`
 - process(humaux-maintenance): `adapters::memory_governance_repo`
+- process(humaux-maintenance): `adapters::read_materialize`
 - process(humaux-maintenance): `maintenance::rls_check`
 - process(humaux-private-worker): `adapters::memory_governance_repo`
+- process(humaux-private-worker): `adapters::read_materialize`
 - process(humaux-retrieval-worker): `adapters::memory_governance_repo`
+- process(humaux-retrieval-worker): `adapters::read_materialize`
 
 written by:
 - (no process): `adapters::tests::forget_confirm`
@@ -11354,9 +11359,15 @@ foreign keys (outgoing):
 - fk: parent_evidence_id -> private.evidence_objects (NOT NULL)
 
 read by:
+- process(cargo-xtask): `adapters::read_materialize`
+- process(humaux-gateway): `adapters::read_materialize`
+- process(humaux-maintenance): `adapters::read_materialize`
+- process(humaux-private-worker): `adapters::read_materialize`
+- process(humaux-retrieval-worker): `adapters::read_materialize`
 
 written by:
 - (no process): `adapters::tests::forget_preview`
+- (no process): `gateway::tests::mcp_gateway`
 
 executed by:
 
@@ -11693,7 +11704,6 @@ foreign keys (outgoing):
 - fk: tenant_id, subject_id -> private.subjects (NOT NULL)
 
 read by:
-- (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `adapters::read_materialize`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::forget_repo`
@@ -11707,6 +11717,8 @@ written by:
 - (no process): `adapters::tests::contribution_eligibility`
 - (no process): `adapters::tests::forget_preview`
 - (no process): `adapters::tests::memory_subjects_link`
+- (no process): `gateway::tests::mcp_gateway`
+- (no process): `gateway::tests::semantic_recall_wiring`
 - (no process): `private-worker::tests::distill_hop_e2e`
 - process(cargo-xtask): `adapters::subject_repo`
 - process(humaux-gateway): `adapters::subject_repo`
@@ -13166,6 +13178,7 @@ written by:
 - (no process): `adapters::tests::note_reads`
 - (no process): `adapters::tests::projection_worker`
 - (no process): `gateway::tests::mcp_gateway`
+- (no process): `gateway::tests::semantic_recall_wiring`
 
 executed by:
 
@@ -14293,12 +14306,19 @@ foreign keys (outgoing):
 - fk: tenant_id, subject_id -> private.subjects (NOT NULL)
 
 read by:
+- process(cargo-xtask): `adapters::read_materialize`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-gateway): `adapters::read_materialize`
+- process(humaux-maintenance): `adapters::read_materialize`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::read_materialize`
+- process(humaux-retrieval-worker): `adapters::read_materialize`
 
 written by:
 - (no process): `adapters::tests::contribution_eligibility`
 - (no process): `adapters::tests::subject_registry_rls`
+- (no process): `gateway::tests::mcp_gateway`
+- (no process): `gateway::tests::semantic_recall_wiring`
 - process(cargo-xtask): `adapters::subject_repo`
 - process(humaux-gateway): `adapters::subject_repo`
 - process(humaux-maintenance): `adapters::subject_repo`
@@ -14335,9 +14355,14 @@ foreign keys (outgoing):
 - fk: tenant_id, merged_into -> private.subjects (NULL)
 
 read by:
+- process(cargo-xtask): `adapters::read_materialize`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(cargo-xtask): `xtask::architecture_check`
+- process(humaux-gateway): `adapters::read_materialize`
+- process(humaux-maintenance): `adapters::read_materialize`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::read_materialize`
+- process(humaux-retrieval-worker): `adapters::read_materialize`
 
 written by:
 - (no process): `adapters::tests::applicability`
@@ -14353,6 +14378,7 @@ written by:
 - (no process): `adapters::tests::subject_registry_rls`
 - (no process): `consolidation-worker::tests::consolidation_hop_e2e`
 - (no process): `gateway::tests::mcp_gateway`
+- (no process): `gateway::tests::semantic_recall_wiring`
 - (no process): `private-worker::tests::distill_hop_e2e`
 - process(cargo-xtask): `adapters::subject_repo`
 - process(humaux-gateway): `adapters::subject_repo`
