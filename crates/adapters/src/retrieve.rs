@@ -2662,17 +2662,20 @@ impl RecallCandidateIndexPort for QdrantRecallIndex<'_> {
                 Err(DenseLegFailure::WriteDenied)
             }
             Err(error) => Err(DenseLegFailure::Unavailable {
-                authorized_query: matches!(
-                    error,
+                authorized_query: match error {
                     QdrantTransportError::Transport(
-                        IntraCellError::RequestFailed(_)
-                            | IntraCellError::ResponseBodyInvalid(_)
-                            | IntraCellError::ResponseTooLarge { .. }
-                    ) | QdrantTransportError::NonSuccessStatus {
-                        status: 429 | 500..=599,
-                        ..
-                    } | QdrantTransportError::UnexpectedResponseShape(_)
-                ),
+                        IntraCellError::ConnectFailed(_) | IntraCellError::RequestTimedOut(_),
+                    ) => true,
+                    QdrantTransportError::NonSuccessStatus {
+                        status: 500 | 502 | 503 | 504,
+                        body,
+                    } => body.as_ref().is_none_or(|body| {
+                        body.pointer("/status/error")
+                            .and_then(serde_json::Value::as_str)
+                            .is_some_and(|message| !message.trim().is_empty())
+                    }),
+                    _ => false,
+                },
             }),
         }
     }

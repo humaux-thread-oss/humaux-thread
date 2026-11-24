@@ -5545,7 +5545,19 @@ macro_rules! r911_http_case {
     };
 }
 
+const G8_QDRANT_ERROR: &str = r#"{"status":{"error":"injected transient"}}"#;
 const HTTP_REFUSAL: G8Expected = G8Expected::Error("DEPENDENCY_UNAVAILABLE", 0);
+r911_http_case!(r911_http_302, G8HttpReply::Status(302, ""), HTTP_REFUSAL);
+r911_http_case!(
+    r911_http_503_wrong_shape,
+    G8HttpReply::Status(503, "{}"),
+    HTTP_REFUSAL
+);
+r911_http_case!(
+    r911_http_503_html,
+    G8HttpReply::Status(503, "<html>failure</html>"),
+    HTTP_REFUSAL
+);
 r911_http_case!(r911_http_400, G8HttpReply::Status(400, "{}"), HTTP_REFUSAL);
 r911_http_case!(r911_http_401, G8HttpReply::Status(401, "{}"), HTTP_REFUSAL);
 r911_http_case!(r911_http_403, G8HttpReply::Status(403, "{}"), HTTP_REFUSAL);
@@ -5586,22 +5598,22 @@ r911_http_case!(
 r911_http_case!(r911_http_501, G8HttpReply::Status(501, "{}"), HTTP_REFUSAL);
 r911_http_case!(
     r911_http_500,
-    G8HttpReply::Status(500, "{}"),
+    G8HttpReply::Status(500, G8_QDRANT_ERROR),
     G8Expected::Hit
 );
 r911_http_case!(
     r911_http_502,
-    G8HttpReply::Status(502, "{}"),
+    G8HttpReply::Status(502, G8_QDRANT_ERROR),
     G8Expected::Hit
 );
 r911_http_case!(
     r911_http_503,
-    G8HttpReply::Status(503, "{}"),
+    G8HttpReply::Status(503, G8_QDRANT_ERROR),
     G8Expected::Hit
 );
 r911_http_case!(
     r911_http_504,
-    G8HttpReply::Status(504, "{}"),
+    G8HttpReply::Status(504, G8_QDRANT_ERROR),
     G8Expected::Hit
 );
 r911_http_case!(r911_http_timeout, G8HttpReply::Timeout, G8Expected::Hit);

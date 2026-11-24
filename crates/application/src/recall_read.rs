@@ -2425,7 +2425,6 @@ where
         (Vec::new(), None)
     };
     let mut sparse_budget = Duration::from_millis(u64::from(config.profile.sparse_timeout_ms()));
-    // Decide eligibility before polling the sparse request, including after a denied dense query.
     let sparse_coverage = if embedding_model_id.is_none() {
         if !fallback_allowed || clock.elapsed() >= config.handler_timeout {
             return Err(ErrorCode::DependencyUnavailable);
