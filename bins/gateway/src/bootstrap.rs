@@ -3037,17 +3037,10 @@ impl ContextRecallReadWiring {
 
     pub fn hydration(
         &self,
-        rank: Option<
-            impl Fn(Vec<Uuid>, &[humaux_application::affect::ObservedAffect]) -> Vec<Uuid>
-            + Clone
-            + Send
-            + Sync
-            + 'static,
-        >,
     ) -> impl humaux_application::recall_read::RecallHydrationReadPort<
         Error: Into<humaux_application::recall_read::HydrateRefusal>,
     > + '_ {
-        recall_hydration(&self.pool, rank)
+        recall_hydration(&self.pool)
     }
 
     pub fn index<'a>(
@@ -3090,35 +3083,14 @@ pub fn recall_route_store(
 
 pub(crate) fn recall_hydration(
     pool: &RuntimeDbPool,
-    rank: Option<
-        impl Fn(Vec<Uuid>, &[humaux_application::affect::ObservedAffect]) -> Vec<Uuid>
-        + Clone
-        + Send
-        + Sync
-        + 'static,
-    >,
 ) -> impl humaux_application::recall_read::RecallHydrationReadPort<
     Error = humaux_adapters::retrieve::RetrieveError,
 > + '_ {
-    let mood_order = rank.map(|rank| -> humaux_adapters::retrieve::MoodOrderReadPort {
-        Arc::new(move |txn, tenant, ids| {
-            let rank = rank.clone();
-            Box::pin(async move {
-                let rows =
-                    humaux_adapters::affect_repo::affects_for_memories_in_txn(txn, tenant, &ids)
-                        .await?;
-                let observed =
-                    humaux_application::affect::observed(&rows, time::OffsetDateTime::now_utc());
-                Ok(rank(ids, &observed))
-            })
-        })
-    });
     humaux_adapters::retrieve::PostgresRecallHydration::new(
         pool,
         humaux_adapters::affect_repo::recall_affect_reader(),
         humaux_adapters::memory_repo::canonical_text_reader(),
         humaux_adapters::attribution_repo::recall_project_reader(),
-        mood_order,
     )
 }
 

@@ -468,18 +468,6 @@ pub struct RecallHydrationRequest<'a> {
     pub affect: Option<&'a AffectReadFilter>,
     /// Canonical text read policy inside the same snapshot.
     pub texts: GatedTexts,
-    pub project_context: Option<RecallProjectContext>,
-}
-
-#[async_trait]
-pub trait RecallAttributionSnapshot: Send {
-    type Error: Send;
-    async fn mood_order(&mut self, memory_ids: Vec<Uuid>)
-    -> Result<Option<Vec<Uuid>>, Self::Error>;
-    async fn finish(
-        self,
-        items: &[MaterializedItem],
-    ) -> Result<GatedProjectAttribution, Self::Error>;
 }
 
 /// Read purpose: hydrate recall candidates, overlay, texts, ledger and grounding in one snapshot.
@@ -487,19 +475,25 @@ pub trait RecallAttributionSnapshot: Send {
 pub trait RecallHydrationReadPort: Send + Sync {
     /// Existing adapter refusal type, preserved while the remaining reads migrate in SLICE-2b.
     type Error: Send;
-    type Attribution: RecallAttributionSnapshot<Error = Self::Error>;
     /// Apply the unique final read gate before returning any body (ADR-0130 D7.2).
     async fn hydrate(
         &self,
         request: RecallHydrationRequest<'_>,
-    ) -> Result<(MaterializedPrivateReadServing, Option<Self::Attribution>), Self::Error>;
+    ) -> Result<MaterializedPrivateReadServing, Self::Error>;
+
+    async fn project_attribution(
+        &self,
+        authorization: &AuthorizationScope,
+        context: RecallProjectContext,
+        items: &[MaterializedItem],
+    ) -> Result<GatedProjectAttribution, Self::Error>;
 }
 
 /// Execute the recall hydration use case through the complete snapshot port (§23).
 pub async fn hydrate_recall<P: RecallHydrationReadPort>(
     port: &P,
     request: RecallHydrationRequest<'_>,
-) -> Result<(MaterializedPrivateReadServing, Option<P::Attribution>), P::Error> {
+) -> Result<MaterializedPrivateReadServing, P::Error> {
     port.hydrate(request).await
 }
 
@@ -2224,7 +2218,7 @@ where
     if state.serving.is_none()
         && let Some(token) = input.consistency_token.as_deref()
     {
-        let (mut materialized, attribution) = hydrate_recall(
+        let mut materialized = hydrate_recall(
             hydration_port,
             RecallHydrationRequest {
                 authorization: &authorization,
@@ -2237,7 +2231,6 @@ where
                 subject_ids: &input.subject_ids,
                 affect: input.affect.as_ref(),
                 texts: GatedTexts::Skip,
-                project_context: input.project_context,
             },
         )
         .await
@@ -2246,10 +2239,10 @@ where
             &mut materialized.bodies.items,
             input.limit.unwrap_or_else(|| retrieval.top_k()),
         );
-        if let Some(snapshot) = attribution {
+        if let Some(context) = input.project_context {
             materialized.project_attribution = Some(
-                snapshot
-                    .finish(&materialized.bodies.items)
+                hydration_port
+                    .project_attribution(&authorization, context, &materialized.bodies.items)
                     .await
                     .map_err(|error| {
                         recall_hydration_error(error.into(), async_support, request_id)
@@ -2519,7 +2512,7 @@ where
         retrieval.cand_k() as usize,
     );
     clock.lap(Stage::Qdrant);
-    let (mut materialized, mut attribution) = hydrate_recall(
+    let mut materialized = hydrate_recall(
         hydration_port,
         RecallHydrationRequest {
             authorization: &authorization,
@@ -2531,7 +2524,6 @@ where
             candidates: &candidates,
             subject_ids: &input.subject_ids,
             affect: input.affect.as_ref(),
-            project_context: input.project_context,
             texts: if rerank_selected {
                 GatedTexts::Read
             } else {
@@ -2564,27 +2556,13 @@ where
     )
     .await;
     truncate_memory_items(&mut materialized.bodies.items, retrieval.top_k());
-    let mood_reranked = if let Some(snapshot) = attribution.as_mut() {
-        match snapshot
-            .mood_order(memory_ids(&materialized.bodies.items))
-            .await
-            .map_err(|error| recall_hydration_error(error.into(), async_support, request_id))?
-        {
-            Some(order) => {
-                apply_memory_order(&mut materialized.bodies.items, &order);
-                u32::try_from(order.len()).map_err(|_| ErrorCode::Internal)?
-            }
-            None => 0,
-        }
-    } else {
-        late_rerank
-            .rerank_memories(&authorization, &mut materialized.bodies.items)
-            .await
-            .map_err(|_| {
-                async_support.record_diagnostic(RecallDiagnostic::MoodRerankFailed { request_id });
-                ErrorCode::DependencyUnavailable
-            })?
-    };
+    let mood_reranked = late_rerank
+        .rerank_memories(&authorization, &mut materialized.bodies.items)
+        .await
+        .map_err(|_| {
+            async_support.record_diagnostic(RecallDiagnostic::MoodRerankFailed { request_id });
+            ErrorCode::DependencyUnavailable
+        })?;
     truncate_memory_items(
         &mut materialized.bodies.items,
         input.limit.unwrap_or_else(|| retrieval.top_k()),
@@ -2598,10 +2576,10 @@ where
         },
         ..rerank
     };
-    if let Some(snapshot) = attribution {
+    if let Some(context) = input.project_context {
         materialized.project_attribution = Some(
-            snapshot
-                .finish(&materialized.bodies.items)
+            hydration_port
+                .project_attribution(&authorization, context, &materialized.bodies.items)
                 .await
                 .map_err(|error| recall_hydration_error(error.into(), async_support, request_id))?,
         );

@@ -226,9 +226,8 @@ pub fn recall_project_reader() -> ProjectAttributionReadPort {
     })
 }
 
-// shortcut: one rollup per distinct visible source; add a title-only definer if maximum-k measurements exceed the recall budget.
 const READ_RECALL_PROJECTS: &str = r#"
-    WITH candidate_target AS (
+    WITH RECURSIVE candidate_target AS (
         SELECT COALESCE($5::uuid, (
             SELECT task.project_id FROM coord.tasks AS task
             WHERE task.tenant_id = $1 AND task.task_id = $6
@@ -251,17 +250,24 @@ const READ_RECALL_PROJECTS: &str = r#"
           )
     ), target AS (
         SELECT visible.project_id FROM candidate_target JOIN visible USING (project_id)
-    ), lineage AS MATERIALIZED (
-        SELECT visible.project_id, array_agg(ancestor.project_id) AS ancestors,
-               bool_or(ancestor.parent_id IS NULL) AS has_root
+    ), visible_edges AS MATERIALIZED (
+        SELECT visible.project_id AS origin, ancestor.project_id, ancestor.parent_id
         FROM target CROSS JOIN visible
         CROSS JOIN LATERAL private.project_ancestors($1, visible.project_id, $4) AS ancestor
-        GROUP BY visible.project_id
+    ), reachable AS (
+        SELECT origin, project_id, parent_id FROM visible_edges WHERE origin = project_id
+        UNION
+        SELECT edge.origin, edge.project_id, edge.parent_id
+        FROM reachable
+        JOIN visible_edges AS edge ON edge.origin = reachable.origin
+                                  AND edge.project_id = reachable.parent_id
+    ), lineage AS MATERIALIZED (
+        SELECT origin, array_agg(project_id) AS ancestors FROM reachable GROUP BY origin
     )
     SELECT source.project_id,
            CASE WHEN source.project_id = target.project_id THEN 'same'
                 WHEN related.ancestors && current_lineage.ancestors THEN 'related'
-                WHEN related.has_root AND current_lineage.has_root THEN 'other'
+                WHEN target.project_id IS NOT NULL THEN 'other'
            END,
            (SELECT child->>'title'
               FROM jsonb_array_elements(
@@ -271,8 +277,8 @@ const READ_RECALL_PROJECTS: &str = r#"
            ARRAY(SELECT evidence_id FROM declarations WHERE project_id = source.project_id)
     FROM sources AS source JOIN visible USING (project_id)
     LEFT JOIN target ON TRUE
-    LEFT JOIN lineage AS related ON related.project_id = source.project_id
-    LEFT JOIN lineage AS current_lineage ON current_lineage.project_id = target.project_id
+    LEFT JOIN lineage AS related ON related.origin = source.project_id
+    LEFT JOIN lineage AS current_lineage ON current_lineage.origin = target.project_id
     ORDER BY source.project_id
     "#;
 
