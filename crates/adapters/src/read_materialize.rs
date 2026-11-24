@@ -72,7 +72,7 @@ pub(crate) async fn customer_context_in_txn(
         )
         SELECT s.subject_id, i.head_id, c.head_id IS NOT NULL
         FROM private.subjects s LEFT JOIN identities i USING (subject_id)
-        LEFT JOIN customers c ON c.head_id = i.head_id
+        LEFT JOIN customers c ON c.head_id = s.subject_id
         WHERE s.tenant_id = $1
         "#,
     )
