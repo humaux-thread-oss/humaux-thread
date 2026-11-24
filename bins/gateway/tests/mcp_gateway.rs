@@ -5825,7 +5825,6 @@ fn recall_customer_context_isolates_bodies_before_rerank() {
     });
 }
 
-#[allow(clippy::too_many_lines)] // The live comparison uses one server and one indexed fixture.
 async fn check_customer_recall_scopes(
     handle: &mut Handle,
     harness: &mut RecallHarness,
@@ -5836,36 +5835,7 @@ async fn check_customer_recall_scopes(
     labels: [&str; 4],
 ) {
     create_semantic_collection(&harness.transport, &harness.registry, &harness.collection).await;
-    let permit = authorize_cell_access(
-        &harness.registry,
-        IntraCellResource::QDRANT_REST,
-        Duration::from_secs(60),
-    )
-    .unwrap();
-    let payloads: Vec<_> = points
-        .iter()
-        .map(|p| {
-            semantic_payload_with(handle, time::OffsetDateTime::now_utc(), p.status, p.seq)
-                .with_subject_ids(vec![
-                    humaux_domain::subject::SubjectId(a),
-                    humaux_domain::subject::SubjectId(b),
-                ])
-        })
-        .collect();
-    let rows: Vec<_> = points
-        .iter()
-        .zip(&payloads)
-        .map(|(p, payload)| (PointId::Uuid(p.point), payload, p.vector.clone()))
-        .collect();
-    upsert(
-        harness.transport.as_ref(),
-        &permit,
-        &harness.collection,
-        &rows[..3],
-        ha_profile_for(QdrantOperation::NormalImmutableUpsert),
-    )
-    .await
-    .unwrap();
+    upsert_customer_points(handle, harness, &points[..3], [a, b]).await;
     let (address, server) = start(harness.app.take().unwrap()).await;
     let wire = RecallProjectWire {
         address,
@@ -5906,15 +5876,7 @@ async fn check_customer_recall_scopes(
         "foreign document reached rerank before materialization finished"
     );
     assert_customer_recall(&before, points, &labels);
-    upsert(
-        harness.transport.as_ref(),
-        &permit,
-        &harness.collection,
-        &rows[3..],
-        ha_profile_for(QdrantOperation::NormalImmutableUpsert),
-    )
-    .await
-    .unwrap();
+    upsert_customer_points(handle, harness, &points[3..], [a, b]).await;
     tokio::task::block_in_place(|| {
         handle
             .admin
@@ -5949,6 +5911,56 @@ async fn check_customer_recall_scopes(
         !documents.iter().any(|doc| doc.contains("bravo")),
         "foreign document reached rerank: {documents:?}"
     );
+    check_customer_scope_changes(handle, &wire, points, [a, b, alias_b], other, args).await;
+    server.abort();
+}
+
+async fn upsert_customer_points(
+    handle: &Handle,
+    harness: &RecallHarness,
+    points: &[RecallPoint],
+    [a, b]: [Uuid; 2],
+) {
+    let permit = authorize_cell_access(
+        &harness.registry,
+        IntraCellResource::QDRANT_REST,
+        Duration::from_secs(60),
+    )
+    .unwrap();
+    let payloads: Vec<_> = points
+        .iter()
+        .map(|p| {
+            semantic_payload_with(handle, time::OffsetDateTime::now_utc(), p.status, p.seq)
+                .with_subject_ids(vec![
+                    humaux_domain::subject::SubjectId(a),
+                    humaux_domain::subject::SubjectId(b),
+                ])
+        })
+        .collect();
+    let rows: Vec<_> = points
+        .iter()
+        .zip(&payloads)
+        .map(|(p, payload)| (PointId::Uuid(p.point), payload, p.vector.clone()))
+        .collect();
+    upsert(
+        harness.transport.as_ref(),
+        &permit,
+        &harness.collection,
+        &rows,
+        ha_profile_for(QdrantOperation::NormalImmutableUpsert),
+    )
+    .await
+    .unwrap();
+}
+
+async fn check_customer_scope_changes(
+    handle: &mut Handle,
+    wire: &RecallProjectWire<'_>,
+    points: &[RecallPoint],
+    [a, b, alias_b]: [Uuid; 3],
+    other: Uuid,
+    args: Value,
+) {
     let mut b_args = wire.args();
     b_args["subject_ids"] = json!([b, alias_b]);
     let b_only = wire.call("r2-b-only", b_args).await;
@@ -5958,7 +5970,7 @@ async fn check_customer_recall_scopes(
     );
     let mut conflict = wire.args();
     conflict["subject_ids"] = json!([a, alias_b]);
-    let (status, refused) = recall_call(address, Some(wire.bearer), conflict).await;
+    let (status, refused) = recall_call(wire.address, Some(wire.bearer), conflict).await;
     assert_eq!(status, 403, "conflicting customers: {refused}");
     assert_eq!(refused["error"]["data"]["code"], "FORBIDDEN");
     tokio::task::block_in_place(|| {
@@ -6002,8 +6014,7 @@ async fn check_customer_recall_scopes(
         recalled_memory_ids(&derived),
         [points[0].record.memory_id.to_string()]
     );
-    check_customer_overlay(handle, &wire, [a, b], points[2].record.memory_id).await;
-    server.abort();
+    check_customer_overlay(handle, wire, [a, b], points[2].record.memory_id).await;
 }
 
 fn assert_customer_recall(reply: &Value, points: &[RecallPoint], labels: &[&str; 4]) {
