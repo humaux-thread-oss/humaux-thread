@@ -2563,15 +2563,7 @@ where
     let qualified_count = materialized
         .customer_scoped
         .then_some(materialized.bodies.items.len());
-    let candidate_count = if materialized.customer_scoped {
-        // RYW bodies can add results outside the bounded semantic candidate query (§15.5).
-        memory_ids(&materialized.bodies.items)
-            .iter()
-            .filter(|id| materialized.point_slots.contains_key(id))
-            .count()
-    } else {
-        candidates.len()
-    };
+    let candidate_count = candidates.len();
     clock.lap(Stage::Hydrate);
     let rerank = rerank_stage(
         async_support,
