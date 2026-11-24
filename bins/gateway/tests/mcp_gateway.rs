@@ -5306,7 +5306,12 @@ async fn g8_call_and_teardown(
     delete_semantic_collection(&harness.transport, &harness.registry, &harness.collection).await;
     if let Some((memory, (get_status, get), (grep_status, grep))) = alternative_reads {
         assert_eq!(get_status, 200, "{get}");
-        assert_memory_response(&get, memory, 5);
+        let item = assert_tool_response(&get, ToolName::Memory);
+        assert_eq!(recalled_memory_ids(item), [memory.to_string()], "{get}");
+        assert_eq!(
+            item["items"][0]["content"]["key_claim"],
+            format!("{G8_QUERY}\nsecond {G8_QUERY}")
+        );
         assert_eq!(grep_status, 200, "{grep}");
         let keys = grep_keys(&grep);
         assert_eq!(keys.len(), 2, "{grep}");
