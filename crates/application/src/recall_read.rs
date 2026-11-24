@@ -3019,7 +3019,7 @@ where
         sparse_only_outcome_block(
             request,
             completeness_inputs,
-            |outcome, lanes, provenance, code| accept(outcome, lanes, provenance, Some(code)),
+            |outcome, lanes, provenance, code| { let mut invalid = (*provenance).clone(); invalid.embedding_model_id = ProvenanceValue::Used { id: "test-only-false-model".to_owned() }; accept(outcome, lanes, &invalid, Some(code)) },
         )
     }?;
     let counts = RecallQueryLogCounts {
