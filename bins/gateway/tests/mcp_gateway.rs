@@ -1,5 +1,5 @@
 //! `gateway::tests::mcp_gateway` — Native MCP -> Gateway actual PostgreSQL acceptance.
-//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-infra-cell, humaux-local-secret-scan, humaux-projection, humaux-protocol, humaux-retrieval, humaux-retrieval-provider, humaux-retrieval-worker, humaux-telemetry, humaux-testkit, postgres, serde_json, sha2, time, tokio, uuid]; services=[PostgreSQL(role_consolidation_worker), PostgreSQL(role_gateway) r=[control.audit_events, control.quota_windows, control.usage_reservations, control.users, ops.commit_seq_seq, private.continuity_facet_memory_links, private.continuity_facet_slots, private.continuity_facet_versions, private.events, private.evidence_affects, private.evidence_sources, private.evidence_subjects, private.identity_note_materializations, private.note_heads, private.subject_keys, private.task_binding_grants, public.humaux_test_restore_fault_, public.humaux_test_supersede_fault_] w=[control.api_keys, control.confirm_tokens, control.memberships, control.operation_receipts, control.private_reasoning_domains, control.tenants, control.workspace_memberships, control.workspaces, coord.task_runs, coord.tasks, ops.memory_lifecycle_events, ops.outbox, ops.selection_snapshots, private.context_bindings, private.continuity_projects, private.distill_candidates, private.evidence_objects, private.evidence_projects, private.evidence_task_runs, private.memory_affects, private.memory_consolidation_inputs, private.memory_consolidation_runs, private.memory_evidence, private.memory_records, private.memory_subject_presence, private.memory_subjects, private.subjects, projection.private_memory_points, projection.stream_checkpoints, projection.stream_log, projection.tenant_placements] x=[control.bump_user_security_epoch, control.onboard_workspace, control.set_workspace_membership], PostgreSQL(role_retrieval_worker), Qdrant(*), UDS(retrieval-worker), UDS(serve), subprocess(humaux-gateway), subprocess(kill), HTTP(gateway)]; env=[CARGO_BIN_EXE_humaux-gateway, CARGO_PKG_VERSION, HUMAUX_BUILD_GIT_SHA, HUMAUX_BUILD_TIME, HUMAUX_GATEWAY_ADMISSION_BODY_READ_TIMEOUT_MS, HUMAUX_GATEWAY_ADMISSION_CONCURRENCY, HUMAUX_GATEWAY_ADMISSION_MAX_WAIT_MS, HUMAUX_GATEWAY_ADMISSION_PER_KEY_LIMIT, HUMAUX_GATEWAY_ADMISSION_QUEUE_DEPTH, HUMAUX_GATEWAY_ALLOWED_HOSTS, HUMAUX_GATEWAY_ALLOWED_ORIGINS, HUMAUX_GATEWAY_BIND_ADDR, HUMAUX_GATEWAY_CONFIRM_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_CONTEXT_MANDATORY_TOKENS, HUMAUX_GATEWAY_CONTEXT_TOTAL_TOKENS, HUMAUX_GATEWAY_CREDENTIAL_PEPPER_HEX, HUMAUX_GATEWAY_DEPLOYMENT, HUMAUX_GATEWAY_ENUMERATION_MANIFEST_CAP, HUMAUX_GATEWAY_ENUMERATION_TTL_SECONDS, HUMAUX_GATEWAY_FINALIZE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_GLOBAL_DENYLIST, HUMAUX_GATEWAY_GLOBAL_EMERGENCY_ALLOWLIST, HUMAUX_GATEWAY_HANDLER_TIMEOUT_SECONDS, HUMAUX_GATEWAY_MAX_FORWARDED_HOPS, HUMAUX_GATEWAY_MAX_REQUEST_BODY_BYTES, HUMAUX_GATEWAY_MCP_LEGACY_ENABLED, HUMAUX_GATEWAY_METRICS_ADDR, HUMAUX_GATEWAY_MOOD_HALF_LIFE_SECONDS, HUMAUX_GATEWAY_PG_ACQUIRE_TIMEOUT_MS, HUMAUX_GATEWAY_PG_DSN, HUMAUX_GATEWAY_PG_IDLE_IN_TRANSACTION_TIMEOUT_MS, HUMAUX_GATEWAY_PG_IDLE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_PG_MAX_LIFETIME_SECONDS, HUMAUX_GATEWAY_PG_POOL_MAX_CONNECTIONS, HUMAUX_GATEWAY_PG_POOL_MIN_CONNECTIONS, HUMAUX_GATEWAY_PG_STATEMENT_TIMEOUT_MS, HUMAUX_GATEWAY_PROJECTION_LAG_SECONDS, HUMAUX_GATEWAY_RATE_LOCK_TIMEOUT_MS, HUMAUX_GATEWAY_RATE_PREAUTH_IPV6_PREFIX_BITS, HUMAUX_GATEWAY_READINESS_REFRESH_SECONDS, HUMAUX_GATEWAY_REMEMBER_DATA_CLASS, HUMAUX_GATEWAY_REMEMBER_DOMAIN, HUMAUX_GATEWAY_REMEMBER_EVENT_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_VERSION, HUMAUX_GATEWAY_REMEMBER_REASONING_DOMAIN_ID, HUMAUX_GATEWAY_REMEMBER_SCOPE_KIND, HUMAUX_GATEWAY_REMEMBER_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_REMEMBER_VISIBILITY_CLASS, HUMAUX_GATEWAY_REPLAY_TTL_SECONDS, HUMAUX_GATEWAY_RESERVATION_TTL_SECONDS, HUMAUX_GATEWAY_RETRIEVAL_PROFILE_TOP_K, HUMAUX_GATEWAY_TOKEN_HMAC_KEY, HUMAUX_GATEWAY_TRUSTED_PROXY_CIDRS, HUMAUX_GATEWAY_UNDO_WINDOW_SECONDS, HUMAUX_GATEWAY_UNKNOWN, HUMAUX_RETRIEVAL_WORKER_PG_DSN, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_GITLEAKS_SHA256, HUMAUX_TEST_GITLEAKS_VERSION, HUMAUX_TEST_PG_DSN, HUMAUX_TEST_QDRANT_PORT]; modules=[adapters::confirm_token_repo, adapters::consolidate_repo, adapters::context_repo, adapters::continuity_repo, adapters::coord_repo, adapters::forget_repo, adapters::grep_repo, adapters::membership_repo, adapters::operation_receipt, adapters::postgres, adapters::qdrant, adapters::remember, adapters::retrieve, adapters::subject_repo, adapters::tests::support::operation_receipt_fixture, application::recall_read, application::retrieval_embedding_port, contracts::retrieval_config, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::memory, domain::selection, domain::subject, gateway::bootstrap, gateway::context, gateway::guard, gateway::limiter, gateway::mcp_application, gateway::recall, gateway::remember, gateway::retrieval_embedding_client, gateway::tests::support::guard_limiter, humaux-local-secret-scan, humaux-telemetry, humaux-testkit, infra-cell::permit, infra-cell::resource, infra-cell::transport, projection::card, projection::stream, protocol::edge, protocol::mcp, protocol::mcp_catalog, retrieval-provider::adapters, retrieval-provider::contract, retrieval-worker::rpc, retrieval::request, telemetry::degrade, telemetry::metrics, testkit::tests::pair::projection_lag_terminal]
+//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-infra-cell, humaux-local-secret-scan, humaux-projection, humaux-protocol, humaux-retrieval, humaux-retrieval-provider, humaux-retrieval-worker, humaux-telemetry, humaux-testkit, postgres, serde_json, sha2, time, tokio, uuid]; services=[PostgreSQL(role_consolidation_worker), PostgreSQL(role_gateway) r=[control.audit_events, control.quota_windows, control.usage_reservations, control.users, ops.commit_seq_seq, private.continuity_facet_memory_links, private.continuity_facet_slots, private.continuity_facet_versions, private.events, private.evidence_affects, private.evidence_sources, private.evidence_subjects, private.identity_note_materializations, private.note_heads, private.subject_keys, private.task_binding_grants, public.humaux_test_restore_fault_, public.humaux_test_supersede_fault_] w=[control.api_keys, control.confirm_tokens, control.memberships, control.operation_receipts, control.private_reasoning_domains, control.tenants, control.workspace_memberships, control.workspaces, coord.task_runs, coord.tasks, coord.workspace_unfiled_projects, ops.memory_lifecycle_events, ops.outbox, ops.selection_snapshots, private.context_bindings, private.continuity_projects, private.distill_candidates, private.evidence_objects, private.evidence_projects, private.evidence_task_runs, private.memory_affects, private.memory_consolidation_inputs, private.memory_consolidation_runs, private.memory_evidence, private.memory_project_revocations, private.memory_projects, private.memory_records, private.memory_subject_presence, private.memory_subjects, private.subjects, projection.private_memory_points, projection.stream_checkpoints, projection.stream_log, projection.tenant_placements] x=[control.bump_user_security_epoch, control.onboard_workspace, control.set_workspace_membership], PostgreSQL(role_retrieval_worker), Qdrant(*), UDS(retrieval-worker), UDS(serve), subprocess(humaux-gateway), subprocess(kill), HTTP(gateway)]; env=[CARGO_BIN_EXE_humaux-gateway, CARGO_PKG_VERSION, HUMAUX_BUILD_GIT_SHA, HUMAUX_BUILD_TIME, HUMAUX_GATEWAY_ADMISSION_BODY_READ_TIMEOUT_MS, HUMAUX_GATEWAY_ADMISSION_CONCURRENCY, HUMAUX_GATEWAY_ADMISSION_MAX_WAIT_MS, HUMAUX_GATEWAY_ADMISSION_PER_KEY_LIMIT, HUMAUX_GATEWAY_ADMISSION_QUEUE_DEPTH, HUMAUX_GATEWAY_ALLOWED_HOSTS, HUMAUX_GATEWAY_ALLOWED_ORIGINS, HUMAUX_GATEWAY_BIND_ADDR, HUMAUX_GATEWAY_CONFIRM_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_CONTEXT_MANDATORY_TOKENS, HUMAUX_GATEWAY_CONTEXT_TOTAL_TOKENS, HUMAUX_GATEWAY_CREDENTIAL_PEPPER_HEX, HUMAUX_GATEWAY_DEPLOYMENT, HUMAUX_GATEWAY_ENUMERATION_MANIFEST_CAP, HUMAUX_GATEWAY_ENUMERATION_TTL_SECONDS, HUMAUX_GATEWAY_FINALIZE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_GLOBAL_DENYLIST, HUMAUX_GATEWAY_GLOBAL_EMERGENCY_ALLOWLIST, HUMAUX_GATEWAY_HANDLER_TIMEOUT_SECONDS, HUMAUX_GATEWAY_MAX_FORWARDED_HOPS, HUMAUX_GATEWAY_MAX_REQUEST_BODY_BYTES, HUMAUX_GATEWAY_MCP_LEGACY_ENABLED, HUMAUX_GATEWAY_METRICS_ADDR, HUMAUX_GATEWAY_MOOD_HALF_LIFE_SECONDS, HUMAUX_GATEWAY_PG_ACQUIRE_TIMEOUT_MS, HUMAUX_GATEWAY_PG_DSN, HUMAUX_GATEWAY_PG_IDLE_IN_TRANSACTION_TIMEOUT_MS, HUMAUX_GATEWAY_PG_IDLE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_PG_MAX_LIFETIME_SECONDS, HUMAUX_GATEWAY_PG_POOL_MAX_CONNECTIONS, HUMAUX_GATEWAY_PG_POOL_MIN_CONNECTIONS, HUMAUX_GATEWAY_PG_STATEMENT_TIMEOUT_MS, HUMAUX_GATEWAY_PROJECTION_LAG_SECONDS, HUMAUX_GATEWAY_RATE_LOCK_TIMEOUT_MS, HUMAUX_GATEWAY_RATE_PREAUTH_IPV6_PREFIX_BITS, HUMAUX_GATEWAY_READINESS_REFRESH_SECONDS, HUMAUX_GATEWAY_REMEMBER_DATA_CLASS, HUMAUX_GATEWAY_REMEMBER_DOMAIN, HUMAUX_GATEWAY_REMEMBER_EVENT_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_VERSION, HUMAUX_GATEWAY_REMEMBER_REASONING_DOMAIN_ID, HUMAUX_GATEWAY_REMEMBER_SCOPE_KIND, HUMAUX_GATEWAY_REMEMBER_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_REMEMBER_VISIBILITY_CLASS, HUMAUX_GATEWAY_REPLAY_TTL_SECONDS, HUMAUX_GATEWAY_RESERVATION_TTL_SECONDS, HUMAUX_GATEWAY_RETRIEVAL_PROFILE_TOP_K, HUMAUX_GATEWAY_TOKEN_HMAC_KEY, HUMAUX_GATEWAY_TRUSTED_PROXY_CIDRS, HUMAUX_GATEWAY_UNDO_WINDOW_SECONDS, HUMAUX_GATEWAY_UNKNOWN, HUMAUX_RETRIEVAL_WORKER_PG_DSN, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_GITLEAKS_SHA256, HUMAUX_TEST_GITLEAKS_VERSION, HUMAUX_TEST_PG_DSN, HUMAUX_TEST_QDRANT_PORT]; modules=[adapters::confirm_token_repo, adapters::consolidate_repo, adapters::context_repo, adapters::continuity_repo, adapters::coord_repo, adapters::forget_repo, adapters::grep_repo, adapters::membership_repo, adapters::operation_receipt, adapters::postgres, adapters::qdrant, adapters::remember, adapters::retrieve, adapters::subject_repo, adapters::tests::support::operation_receipt_fixture, application::recall_read, application::retrieval_embedding_port, contracts::retrieval_config, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::memory, domain::selection, domain::subject, gateway::bootstrap, gateway::context, gateway::guard, gateway::limiter, gateway::mcp_application, gateway::recall, gateway::remember, gateway::retrieval_embedding_client, gateway::tests::support::guard_limiter, humaux-local-secret-scan, humaux-telemetry, humaux-testkit, infra-cell::permit, infra-cell::resource, infra-cell::transport, projection::card, projection::stream, protocol::edge, protocol::mcp, protocol::mcp_catalog, retrieval-provider::adapters, retrieval-provider::contract, retrieval-worker::rpc, retrieval::request, retrieval::rerank, telemetry::degrade, telemetry::metrics, testkit::tests::pair::projection_lag_terminal]
 //! Called-by: [cargo-test]
 //! Invariants: [each test wires its own PostgreSQL/Qdrant/UDS fixtures and gateway subprocess; no test depends on state left by another test]
 //! Spec: Baseline §33.10; §34.0.1; ADR-0030; ADR-0031; ADR-0054; ADR-0056
@@ -4393,6 +4393,7 @@ struct RecallHarness {
     registry: IntraCellResourceRegistry,
     collection: String,
     bearer: String,
+    principal_id: PrincipalId,
     app: Option<GatewayMcpApplication>,
 }
 
@@ -4404,6 +4405,15 @@ fn recall_harness_with(
     handle: &mut Handle,
     tag: &str,
     probe: Option<Arc<RecallFailureProbe>>,
+) -> RecallHarness {
+    recall_harness_with_lanes(handle, tag, probe, None)
+}
+
+fn recall_harness_with_lanes(
+    handle: &mut Handle,
+    tag: &str,
+    probe: Option<Arc<RecallFailureProbe>>,
+    rerank: Option<humaux_application::recall_read::RerankLane>,
 ) -> RecallHarness {
     let prefix = format!("c30{}", &Uuid::now_v7().simple().to_string()[..12]);
     let wire = format!("{prefix}.{}", "c".repeat(32));
@@ -4464,6 +4474,19 @@ fn recall_harness_with(
         }),
         None => transport.clone(),
     };
+    let mut profile = BTreeMap::new();
+    if probe.is_some() {
+        profile.insert(
+            "retrieval.profile.sparse_leg_enabled".to_owned(),
+            "true".to_owned(),
+        );
+    }
+    if rerank.is_some() {
+        profile.insert(
+            "retrieval.profile.rerank_enabled".to_owned(),
+            "true".to_owned(),
+        );
+    }
     let semantic = SemanticRecallRuntime::new(
         embedding_port,
         observed_transport,
@@ -4473,30 +4496,24 @@ fn recall_harness_with(
             dimension: 4,
         },
         Duration::from_secs(10),
-        None,
+        rerank,
     )
     .expect("trusted semantic runtime");
-    let app = if probe.is_some() {
-        let pool = Arc::new(runtime);
-        application_with_profile(
-            handle,
-            guard(pool.clone()),
-            pool,
-            ContextBudget::new(2_048, 1_024).expect("trusted budget"),
-            &BTreeMap::from([(
-                "retrieval.profile.sparse_leg_enabled".to_owned(),
-                "true".to_owned(),
-            )]),
-        )
-    } else {
-        application(handle, runtime)
-    }
+    let pool = Arc::new(runtime);
+    let app = application_with_profile(
+        handle,
+        guard(pool.clone()),
+        pool,
+        ContextBudget::new(2_048, 1_024).expect("trusted budget"),
+        &profile,
+    )
     .with_semantic_recall(semantic);
     RecallHarness {
         transport,
         registry,
         collection,
         bearer: credential.bearer,
+        principal_id: PrincipalId(credential.api_key_id),
         app: Some(app),
     }
 }
@@ -4698,6 +4715,1009 @@ fn recalled_memory_ids(structured: &Value) -> Vec<String> {
         .filter(|item| item["kind"] == "memory")
         .map(|item| item["memory_id"].as_str().expect("memory id").to_owned())
         .collect()
+}
+
+const REUSE_R1_QUERY: &str = "operation receipt scoped context";
+
+struct RecallProjectWire<'a> {
+    address: SocketAddr,
+    bearer: &'a str,
+    workspace: Uuid,
+}
+
+impl RecallProjectWire<'_> {
+    fn args(&self) -> Value {
+        json!({"query":REUSE_R1_QUERY,"workspace_id":self.workspace,"mode":"semantic"})
+    }
+
+    fn with_context(&self, context: Value) -> Value {
+        let mut args = self.args();
+        args["project_context"] = context;
+        args
+    }
+
+    async fn call(&self, tag: &str, args: Value) -> Value {
+        let (status, response) = recall_call(self.address, Some(self.bearer), args).await;
+        println!("REUSE-R1 {tag} {status} {response}");
+        assert_eq!(status, 200, "{tag} HTTP status: {response}");
+        assert_tool_response(&response, ToolName::Recall).clone()
+    }
+
+    async fn paired(&self, tag: &str, args: Value) -> Value {
+        let mut legacy_args = args.clone();
+        legacy_args
+            .as_object_mut()
+            .expect("recall args")
+            .remove("project_context");
+        let legacy = self.call(&format!("{tag}-legacy"), legacy_args).await;
+        assert!(
+            legacy["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|item| item.get("project_attribution").is_none()),
+            "{tag}: omitted context has no attribution"
+        );
+        let attributed = self.call(tag, args).await;
+        assert_eq!(
+            unlabeled_recall(attributed.clone()),
+            unlabeled_recall(legacy),
+            "{tag}: opt-in preserves IDs, order, bodies, and counts"
+        );
+        attributed
+    }
+}
+
+fn unlabeled_recall(mut value: Value) -> Value {
+    value["provenance"]
+        .as_object_mut()
+        .unwrap()
+        .remove("stage_ms");
+    for item in value["items"].as_array_mut().unwrap() {
+        item.as_object_mut().unwrap().remove("project_attribution");
+    }
+    value
+}
+
+fn recall_annotation(value: &Value, row: usize) -> Value {
+    value["items"][row]["project_attribution"].clone()
+}
+
+fn seed_recall_project_fixture(
+    handle: &mut Handle,
+    content: impl Fn(usize) -> Value,
+) -> ([Uuid; 5], Uuid, Vec<RecallPoint>) {
+    let tenant = handle.tenant_id;
+    let workspace = handle.workspace_id;
+    let q = semantic_vector(REUSE_R1_QUERY);
+    let projects = ["current", "another", "archived", "outside route", "Unfiled"]
+        .map(|title| {
+            let project = Uuid::now_v7();
+            let location = if title == "outside route" {
+                handle.seed_workspace()
+            } else {
+                workspace
+            };
+            let state = if title == "archived" { "ARCHIVED" } else { "ACTIVE" };
+            handle.admin.execute(
+                "INSERT INTO private.continuity_projects
+                 (tenant_id, workspace_id, project_id, title, lifecycle_state) VALUES($1,$2,$3,$4,$5)",
+                &[&tenant, &location, &project, &title, &state],
+            ).expect("seed project visibility controls");
+            project
+        });
+    let [current, other, archived, outside, unfiled] = projects;
+    handle.admin.execute(
+        "INSERT INTO coord.workspace_unfiled_projects (tenant_id, workspace_id, project_id) VALUES($1,$2,$3)",
+        &[&tenant, &workspace, &unfiled],
+    ).expect("seed the M18 Unfiled marker");
+    let task: Uuid = handle.admin.query_one(
+        "INSERT INTO coord.tasks (tenant_id, title, project_id) VALUES($1,'fixture task',$2) RETURNING task_id",
+        &[&tenant, &current],
+    ).expect("seed live task binding").get(0);
+
+    let points: Vec<_> = [vec![other], vec![current, other], vec![archived, outside, unfiled], vec![]]
+        .into_iter()
+        .enumerate()
+        .map(|(i, sources)| {
+            let n = i as u128;
+            let memory_id = Uuid::from_u128(0x01900123456770008000000000000010 + n);
+            let evidence_id = Uuid::from_u128(0x01900123456770008000000000000020 + n);
+            let mut seed = handle.admin.transaction().expect("seed Memory and its links atomically");
+            seed.execute(
+                "INSERT INTO private.evidence_objects
+                 (tenant_id,evidence_id,evidence_kind,payload_sha256,data_class,origin_class,visibility_class,
+                  visibility_workspace_id,reasoning_domain_id)
+                 VALUES($1,$2,'EVENT',$3,'INTERNAL','DirectUserInput','WORKSPACE_SHARED',$4,$5)",
+                &[&tenant,&evidence_id,&vec![3_u8;32],&workspace,&handle.reasoning_domain_id],
+            ).expect("seed deterministic fixture Evidence");
+            seed.execute(
+                "INSERT INTO private.memory_records
+                 (tenant_id,memory_id,memory_type,content,visibility_class,visibility_workspace_id,
+                  authority_class,confidence,status,asserted_at)
+                 VALUES($1,$2,'NOTE',$3,'WORKSPACE_SHARED',$4,'ProjectConstraint',0.9,'active',clock_timestamp())",
+                &[&tenant,&memory_id,&content(i),&workspace],
+            ).expect("seed deterministic fixture Memory");
+            seed.execute(
+                "INSERT INTO private.memory_evidence(memory_id,evidence_id,role,grounding_mode)
+                 VALUES($1,$2,'PRIMARY','SNAPSHOT')",
+                &[&memory_id,&evidence_id],
+            ).expect("link fixture Memory to Evidence");
+            for project in sources {
+                seed.execute(
+                    "INSERT INTO private.memory_projects
+                     (tenant_id,memory_id,project_id,relation,source_kind,rule_id_ver,decision_evidence_id)
+                     VALUES($1,$2,$3,'ATTRIBUTED_TO','DECLARED','declared@1',$4)",
+                    &[&tenant,&memory_id,&project,&evidence_id],
+                ).expect("seed live attribution");
+            }
+            seed.commit().expect("commit fixture record");
+            let record = ScopedContextRecord { memory_id, evidence_id, binding_id: Uuid::nil() };
+            let point = Uuid::new_v4();
+            seed_semantic_registry_row(handle, &record, point);
+            RecallPoint { record, point, vector: nudged(&q, 0, i as f32 * 0.5),
+                status: AuthorityStatus::Active, archived: false, seq: i as i64 + 1 }
+        })
+        .collect();
+    (projects, task, points)
+}
+
+async fn check_recall_project_relations(
+    wire: &RecallProjectWire<'_>,
+    [current, other, ..]: [Uuid; 5],
+    points: &[RecallPoint],
+) -> Value {
+    let legacy = wire.call("legacy", wire.args()).await;
+    let ids: Vec<_> = points
+        .iter()
+        .map(|p| p.record.memory_id.to_string())
+        .collect();
+    assert_eq!(legacy["pipeline"]["projection"]["visible"], 4);
+    assert_eq!(recalled_memory_ids(&legacy), ids, "legacy vector order");
+    assert!(
+        legacy["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item.get("project_attribution").is_none()),
+        "default response omits attribution"
+    );
+    let attributed = wire
+        .call("explicit", wire.with_context(json!({"project_id":current})))
+        .await;
+    let same = |id, title| json!({"project_id":id, "title":title, "relation":"same"});
+    let another = |id, title| json!({"project_id":id, "title":title,"relation":"other","label":"其他项目·未核验"});
+    let none = json!({"projects":[],"label":"未归属"});
+    assert_eq!(
+        recall_annotation(&attributed, 0),
+        json!({"projects":[another(other,"another")]}),
+        "other label"
+    );
+    assert_eq!(
+        recall_annotation(&attributed, 1),
+        json!({"projects":[same(current,"current"),another(other,"another")]}),
+        "both links, in UUID order"
+    );
+    assert_eq!(
+        recall_annotation(&attributed, 2),
+        none,
+        "archived and route-hidden links disclose no project metadata"
+    );
+    assert_eq!(
+        recall_annotation(&attributed, 3),
+        none,
+        "never attributed is identical to hidden"
+    );
+    assert!(!attributed.to_string().contains("outside route"));
+    assert_eq!(
+        unlabeled_recall(attributed.clone()),
+        unlabeled_recall(legacy),
+        "relevance, ordering, counts and bodies are identical"
+    );
+    let mut limited = wire.with_context(json!({"project_id":current}));
+    limited["limit"] = json!(1);
+    let limited = wire.paired("limit", limited).await;
+    assert_eq!(
+        recalled_memory_ids(&limited),
+        &ids[..1],
+        "truncation preserves rank even when the first result is other"
+    );
+    assert_eq!(
+        recall_annotation(&limited, 0),
+        recall_annotation(&attributed, 0),
+        "label remains attached to the retained ID"
+    );
+
+    let (status, discovery) = raw_request(
+        wire.address,
+        &operation_headers("tools/list", wire.bearer),
+        &rpc(2, "tools/list", json!({"_meta": metadata()})),
+    )
+    .await;
+    assert_eq!(status, 200, "discover the canonical recall tool");
+    let tool = discovery["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "recall")
+        .expect("advertised recall");
+    assert!(tool["inputSchema"]["properties"]["project_context"].is_object());
+    assert!(tool["outputSchema"]["$defs"]["ProjectAttribution"].is_object());
+    recall_annotation(&attributed, 0)
+}
+
+async fn check_recall_project_targets(
+    handle: &mut Handle,
+    wire: &RecallProjectWire<'_>,
+    [current, other, archived, outside, unfiled]: [Uuid; 5],
+    task: Uuid,
+    original: &Value,
+) {
+    let tenant = handle.tenant_id;
+    let unknown = json!({"projects":[{"project_id":other,"title":"another"}]});
+    for (tag, context) in [
+        (
+            "explicit-unfiled",
+            json!({"project_id":unfiled,"task_id":task}),
+        ),
+        ("empty", json!({})),
+        (
+            "hidden-target",
+            json!({"project_id":outside,"task_id":task}),
+        ),
+        (
+            "archived-target",
+            json!({"project_id":archived,"task_id":task}),
+        ),
+        (
+            "absent-target",
+            json!({"project_id":Uuid::nil(),"task_id":task}),
+        ),
+    ] {
+        let result = wire.call(tag, wire.with_context(context)).await;
+        assert_eq!(
+            recall_annotation(&result, 0),
+            unknown,
+            "{tag}: unknown current emits no relation or label"
+        );
+    }
+    let move_task = |admin: &mut postgres::Client, project| {
+        admin
+            .execute(
+                "UPDATE coord.tasks SET project_id=$1 WHERE tenant_id=$2 AND task_id=$3",
+                &[&project, &tenant, &task],
+            )
+            .expect("simulate a committed task move");
+    };
+    let from_task = wire
+        .call("task", wire.with_context(json!({"task_id":task})))
+        .await;
+    assert_eq!(recall_annotation(&from_task, 0), *original);
+    tokio::task::block_in_place(|| move_task(&mut handle.admin, other));
+    let moved = wire
+        .call("moved-task", wire.with_context(json!({"task_id":task})))
+        .await;
+    assert_eq!(
+        recall_annotation(&moved, 0),
+        json!({"projects":[{"project_id":other,"title":"another","relation":"same"}]})
+    );
+    let explicit = wire
+        .call(
+            "explicit-priority",
+            wire.with_context(json!({"project_id":current,"task_id":task})),
+        )
+        .await;
+    assert_eq!(recall_annotation(&explicit, 0), *original);
+    tokio::task::block_in_place(|| move_task(&mut handle.admin, unfiled));
+    let no_project = wire
+        .call("unfiled", wire.with_context(json!({"task_id":task})))
+        .await;
+    assert_eq!(
+        recall_annotation(&no_project, 0),
+        unknown,
+        "Unfiled is not the current project"
+    );
+}
+
+async fn check_recall_project_tree(
+    handle: &mut Handle,
+    wire: &RecallProjectWire<'_>,
+    [current, other, ..]: [Uuid; 5],
+) {
+    let tenant = handle.tenant_id;
+    let workspace = handle.workspace_id;
+    let root = tokio::task::block_in_place(|| {
+        t06c_project(&mut handle.admin, tenant, workspace, "ACTIVE")
+    });
+    let attach = |admin: &mut postgres::Client, child, parent: Option<Uuid>| {
+        let kind = if parent.is_some() {
+            "MODULE"
+        } else {
+            "PROJECT"
+        };
+        admin.execute(
+            "UPDATE private.continuity_projects SET parent_id=$3, kind=$4 WHERE tenant_id=$1 AND project_id=$2",
+            &[&tenant, &child, &parent, &kind],
+        ).expect("seed same-workspace project tree");
+    };
+    tokio::task::block_in_place(|| attach(&mut handle.admin, other, Some(current)));
+    let related =
+        |id, title| json!({"project_id":id,"title":title,"relation":"related","label":"同项目树"});
+    let children = wire
+        .call(
+            "project-tree-descendant",
+            wire.with_context(json!({"project_id": current})),
+        )
+        .await;
+    assert_eq!(
+        recall_annotation(&children, 0),
+        json!({"projects":[related(other,"another")]})
+    );
+    assert_eq!(
+        recall_annotation(&children, 1)["projects"][0]["relation"],
+        "same"
+    );
+
+    let parents = wire
+        .call(
+            "project-tree-ancestor",
+            wire.with_context(json!({"project_id": other})),
+        )
+        .await;
+    assert_eq!(
+        recall_annotation(&parents, 1)["projects"][0],
+        related(current, "current")
+    );
+    assert_eq!(
+        recall_annotation(&parents, 0)["projects"][0]["relation"],
+        "same"
+    );
+
+    tokio::task::block_in_place(|| {
+        attach(&mut handle.admin, other, Some(root));
+        attach(&mut handle.admin, current, Some(root));
+    });
+    let siblings = wire
+        .call(
+            "project-tree-sibling",
+            wire.with_context(json!({"project_id": current})),
+        )
+        .await;
+    assert_eq!(
+        recall_annotation(&siblings, 0),
+        json!({"projects":[related(other,"another")]})
+    );
+    check_recall_broken_project_tree(handle, wire, [current, other], root).await;
+    tokio::task::block_in_place(|| {
+        attach(&mut handle.admin, other, None);
+        attach(&mut handle.admin, current, None);
+    });
+}
+
+async fn check_recall_broken_project_tree(
+    handle: &mut Handle,
+    wire: &RecallProjectWire<'_>,
+    [current, other]: [Uuid; 2],
+    root: Uuid,
+) {
+    let tenant = handle.tenant_id;
+    let workspace = handle.workspace_id;
+    tokio::task::block_in_place(|| {
+        let middle = t06c_project(&mut handle.admin, tenant, workspace, "ACTIVE");
+        handle
+            .admin
+            .execute(
+                "UPDATE private.continuity_projects SET parent_id=$3, kind='MODULE'
+             WHERE tenant_id=$1 AND project_id=$2",
+                &[&tenant, &middle, &root],
+            )
+            .expect("attach fixture middle node");
+        handle.admin.execute(
+            "UPDATE private.continuity_projects SET parent_id=$3 WHERE tenant_id=$1 AND project_id=$2",
+            &[&tenant, &other, &middle],
+        ).expect("attach fixture child below middle node");
+        archive_recall_project(&mut handle.admin, tenant, middle);
+    });
+    let gap = wire
+        .call(
+            "project-tree-archived-middle",
+            wire.with_context(json!({"project_id":current})),
+        )
+        .await;
+    assert_eq!(
+        recall_annotation(&gap, 0),
+        json!({"projects":[other_recall_source(other, "another")]}),
+        "an archived intermediate node blocks the path to an otherwise visible shared ancestor"
+    );
+
+    tokio::task::block_in_place(|| {
+        handle.admin.execute(
+            "UPDATE private.continuity_projects SET parent_id=$3 WHERE tenant_id=$1 AND project_id=$2",
+            &[&tenant, &other, &root],
+        ).expect("attach fixture child directly below root");
+        handle
+            .admin
+            .execute(
+                "UPDATE private.continuity_projects SET parent_id=NULL, kind='PROJECT'
+             WHERE tenant_id=$1 AND project_id=$2",
+                &[&tenant, &current],
+            )
+            .expect("move current project to an unrelated active tree");
+        archive_recall_project(&mut handle.admin, tenant, root);
+    });
+    let gap_source = wire
+        .call(
+            "project-tree-archived-root-source",
+            wire.with_context(json!({"project_id":current})),
+        )
+        .await;
+    let gap_target = wire
+        .call(
+            "project-tree-archived-root-target",
+            wire.with_context(json!({"project_id":other})),
+        )
+        .await;
+    assert_eq!(
+        [
+            recall_annotation(&gap_source, 0)["projects"][0].clone(),
+            recall_annotation(&gap_target, 1)["projects"][0].clone(),
+        ],
+        [
+            other_recall_source(other, "another"),
+            other_recall_source(current, "current"),
+        ],
+        "a gap at an archived root carries the ordinary other label in both directions"
+    );
+}
+
+fn other_recall_source(id: Uuid, title: &str) -> Value {
+    json!({"project_id":id,"title":title,"relation":"other","label":"其他项目·未核验"})
+}
+
+fn archive_recall_project(admin: &mut postgres::Client, tenant: Uuid, project: Uuid) {
+    assert_eq!(admin.execute(
+        "UPDATE private.continuity_projects SET lifecycle_state='ARCHIVED' WHERE tenant_id=$1 AND project_id=$2",
+        &[&tenant, &project],
+    ).expect("archive fixture project"), 1);
+}
+
+struct RecallRerankBarrier {
+    model: humaux_retrieval::rerank::ModelIdentity,
+    entered: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+}
+
+#[async_trait::async_trait]
+impl humaux_application::recall_read::RerankPort for RecallRerankBarrier {
+    async fn rerank(
+        &self,
+        call: humaux_application::recall_read::RerankCall<'_>,
+    ) -> humaux_application::recall_read::RerankAnswer {
+        self.entered.notify_one();
+        self.release.notified().await;
+        let scores = call
+            .documents
+            .iter()
+            .map(|document| {
+                if document.contains("fixture alpha") {
+                    2.0
+                } else if document.contains("fixture bravo") {
+                    1.0
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        humaux_application::recall_read::RerankAnswer::Scored {
+            scores,
+            model: self.model.clone(),
+        }
+    }
+}
+
+#[test]
+#[ignore = "lane(a:request_guard) requires isolated PostgreSQL, the pinned scanner and disposable Qdrant"]
+fn recall_rerank_releases_body_transaction_before_fresh_project_attribution() {
+    run_db_fixture::<Fixture, _>("recall_project_attribution_after_rerank", |mut handle| {
+        let model = humaux_retrieval::rerank::ModelIdentity::new(
+            "org/model",
+            "rev1",
+            "recipe-v1",
+            &"a".repeat(64),
+            &"b".repeat(64),
+        )
+        .expect("pinned fixture reranker");
+        let barrier = Arc::new(RecallRerankBarrier {
+            model: model.clone(),
+            entered: tokio::sync::Notify::new(),
+            release: tokio::sync::Notify::new(),
+        });
+        let lane = humaux_application::recall_read::RerankLane::new(barrier.clone(), model);
+        let mut harness =
+            recall_harness_with_lanes(&mut handle, "reuse_r1_rerank", None, Some(lane));
+        let (projects, _, points) = seed_recall_project_fixture(&mut handle, |i| {
+            let claim = [
+                "fixture alpha",
+                "fixture bravo",
+                "fixture charlie",
+                "fixture delta",
+            ][i];
+            json!({"key_claim":claim})
+        });
+        let runtime = handle.rt.handle().clone();
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            runtime.block_on(async {
+                create_semantic_collection(
+                    &harness.transport,
+                    &harness.registry,
+                    &harness.collection,
+                )
+                .await;
+                upsert_recall_points(&harness, &handle, &points).await;
+                let (address, server) =
+                    start(harness.app.take().expect("one fixture gateway")).await;
+                let wire = RecallProjectWire {
+                    address,
+                    bearer: &harness.bearer,
+                    workspace: handle.workspace_id,
+                };
+                check_late_recall_project_attribution(
+                    &mut handle,
+                    &wire,
+                    &barrier,
+                    projects,
+                    &points,
+                )
+                .await;
+                server.abort();
+            })
+        }));
+        runtime.block_on(delete_semantic_collection(
+            &harness.transport,
+            &harness.registry,
+            &harness.collection,
+        ));
+        finish_recall_project_fixture(&mut handle, run);
+    });
+}
+
+async fn check_late_recall_project_attribution(
+    handle: &mut Handle,
+    wire: &RecallProjectWire<'_>,
+    barrier: &RecallRerankBarrier,
+    [current, other, ..]: [Uuid; 5],
+    points: &[RecallPoint],
+) {
+    let mut args = wire.with_context(json!({"project_id":current}));
+    args["limit"] = json!(2);
+    let check = async {
+        tokio::time::timeout(Duration::from_secs(10), barrier.entered.notified())
+            .await
+            .expect("recall reached the rerank port");
+        tokio::task::block_in_place(|| {
+            let idle: i64 = handle
+                .admin
+                .query_one(
+                    "SELECT count(*) FROM pg_stat_activity WHERE datname=current_database()
+                 AND usename='role_gateway' AND state LIKE 'idle in transaction%'",
+                    &[],
+                )
+                .expect("observe gateway transactions during held rerank")
+                .get(0);
+            println!("REUSE-R1 held-rerank idle_gateway_transactions={idle}");
+            assert_eq!(
+                idle, 0,
+                "opt-in recall must hold no idle PostgreSQL transaction during rerank"
+            );
+            let tenant = handle.tenant_id;
+            let mut writer = handle.admin.transaction().expect("open attribution writer");
+            writer
+                .query_one(
+                    "SELECT set_config('humaux.tenant_id',$1,true)",
+                    &[&tenant.to_string()],
+                )
+                .unwrap();
+            writer
+                .execute(
+                    "INSERT INTO private.memory_project_revocations
+                 (tenant_id,memory_id,project_id,revoked_by,reason)
+                 VALUES($1,$2,$3,'rule:fixture@1','freshness witness')",
+                    &[&tenant, &points[0].record.memory_id, &other],
+                )
+                .expect("revoke the first returned source");
+            writer.execute(
+                "UPDATE private.continuity_projects SET lifecycle_state='ARCHIVED' WHERE tenant_id=$1 AND project_id=$2",
+                &[&tenant,&current],
+            ).expect("archive the second returned source");
+            writer
+                .commit()
+                .expect("commit both changes before releasing rerank");
+        });
+        barrier.release.notify_one();
+    };
+    let (reply, ()) = tokio::join!(wire.call("rerank-fresh-project-visibility", args), check);
+    assert_eq!(reply["completeness"]["candidate_count"], 4, "{reply}");
+    assert_eq!(reply["completeness"]["reranked_count"], 4, "{reply}");
+    assert_eq!(
+        recalled_memory_ids(&reply),
+        points[..2]
+            .iter()
+            .map(|p| p.record.memory_id.to_string())
+            .collect::<Vec<_>>(),
+        "intervening source changes preserve the reranked and truncated bodies"
+    );
+    assert_eq!(
+        recall_annotation(&reply, 0),
+        json!({"projects":[],"label":"未归属"}),
+        "post-rerank attribution omits a revoked link"
+    );
+    assert_eq!(
+        recall_annotation(&reply, 1),
+        json!({"projects":[{"project_id":other,"title":"another"}]}),
+        "post-rerank attribution omits an archived source and treats an archived target as unknown"
+    );
+}
+
+async fn check_recall_project_dependency_failure(
+    handle: &Handle,
+    wire: &RecallProjectWire<'_>,
+    points: &[RecallPoint],
+) {
+    let ids: Vec<_> = points
+        .iter()
+        .map(|p| p.record.memory_id.to_string())
+        .collect();
+    let mut writer =
+        tokio::task::block_in_place(|| handle.owner_client().expect("attribution locker"));
+    let mut observer =
+        tokio::task::block_in_place(|| handle.owner_client().expect("lock observer"));
+    let (locked, ready) = tokio::sync::oneshot::channel();
+    let (legacy_done, observe) = std::sync::mpsc::channel();
+    let (attribution_done, unlock) = std::sync::mpsc::channel();
+    let locker = tokio::task::spawn_blocking(move || {
+        let mut txn = writer.transaction().unwrap();
+        let pid: i32 = txn
+            .query_one("SELECT pg_backend_pid()", &[])
+            .unwrap()
+            .get(0);
+        txn.batch_execute("LOCK TABLE private.memory_project_revocations, private.evidence_projects IN ACCESS EXCLUSIVE MODE")
+            .expect("lock both attribution sources");
+        locked
+            .send(())
+            .expect("recall waits for the attribution locks");
+        if observe.recv_timeout(Duration::from_secs(15)).is_err() {
+            return;
+        }
+        wait_for_gateway_blocked_by(&mut observer, pid)
+            .expect("opt-in recall reaches the blocked attribution query");
+        let cancelled: bool = observer
+            .query_one(
+                "SELECT pg_cancel_backend(pid) FROM pg_stat_activity
+             WHERE datname=current_database() AND usename='role_gateway'
+             AND $1=ANY(pg_blocking_pids(pid)) AND query LIKE '%memory_projects_live%'",
+                &[&pid],
+            )
+            .expect("cancel only the blocked attribution query")
+            .get(0);
+        assert!(
+            cancelled,
+            "cancelled the fixture's blocked attribution query"
+        );
+        unlock
+            .recv_timeout(Duration::from_secs(15))
+            .expect("opt-in returns while locks remain held");
+        txn.rollback().expect("release fixture attribution locks");
+    });
+    ready.await.expect("fixture holds both attribution locks");
+    let legacy = wire
+        .call("legacy-under-attribution-locks", wire.args())
+        .await;
+    assert_eq!(
+        recalled_memory_ids(&legacy),
+        ids,
+        "default recall succeeds while attribution SQL is blocked"
+    );
+    legacy_done
+        .send(())
+        .expect("start observation after legacy call");
+    let (status, response) = recall_call(
+        wire.address,
+        Some(wire.bearer),
+        wire.with_context(json!({})),
+    )
+    .await;
+    attribution_done
+        .send(())
+        .expect("reply received while locks are held");
+    locker.await.expect("attribution query cancelled");
+    println!("REUSE-R1 attribution-dependency-failure {status} {response}");
+    assert_eq!(status, 200);
+    assert_tool_error(&response, "DEPENDENCY_UNAVAILABLE");
+}
+
+async fn check_recall_project_overlay(
+    handle: &mut Handle,
+    wire: &RecallProjectWire<'_>,
+    [current, other, ..]: [Uuid; 5],
+    original: &Value,
+) {
+    let workspace = handle.workspace_id;
+    let tenant = handle.tenant_id;
+    let address = wire.address;
+    let (status, receipt) = raw_request(
+        address,
+        &tool_call_headers("remember", wire.bearer),
+        &t06c_put(10, "reuse-r1-declaration", workspace, other),
+    )
+    .await;
+    assert_eq!(status, 200, "wire remember project declaration: {receipt}");
+    let token = &receipt["result"]["structuredContent"]["consistency_token"];
+    assert!(token.is_string(), "remember supplies a consistency token");
+    let mut overlay_args = wire.with_context(json!({"project_id":current}));
+    overlay_args["consistency_token"] = token.clone();
+    let overlay = wire.paired("ryw", overlay_args.clone()).await;
+    assert!(
+        overlay["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["kind"] == "temporary_evidence"
+                && item["project_attribution"] == *original),
+        "A1 declared RYW label"
+    );
+    tokio::task::block_in_place(|| set_fixture_serving(handle, false));
+    let no_serving = wire.paired("no-serving", overlay_args.clone()).await;
+    assert_eq!(
+        no_serving["completeness"]["reason"],
+        "no_serving_projection"
+    );
+    assert_eq!(no_serving["items"][0]["kind"], "temporary_evidence");
+    assert_eq!(recall_annotation(&no_serving, 0), *original);
+    let artifact = Uuid::parse_str(
+        receipt["result"]["structuredContent"]["evidence_id"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    tokio::task::block_in_place(|| {
+        handle
+            .admin
+            .execute(
+                "UPDATE private.evidence_objects SET evidence_kind='ARTIFACT'
+            WHERE tenant_id=$1 AND evidence_id=$2",
+                &[&tenant, &artifact],
+            )
+            .expect("convert isolated Evidence fixture into an unavailable artifact");
+    });
+    let unavailable = wire.paired("artifact", overlay_args).await;
+    assert_eq!(unavailable["items"][0]["kind"], "artifact_unavailable");
+    assert_eq!(recall_annotation(&unavailable, 0), *original);
+}
+
+async fn check_recall_project_task_run_overlay(
+    handle: &Handle,
+    wire: &RecallProjectWire<'_>,
+    principal: PrincipalId,
+    current: Uuid,
+) {
+    let pool = handle.fresh_runtime().await.expect("run fixture pool");
+    let owner = AuthorizationScope::new(
+        TenantId(handle.tenant_id),
+        principal,
+        None,
+        BoundedSet::new([WorkspaceId(handle.workspace_id)]).expect("one workspace"),
+    );
+    let task_run = t04c_claimed(&pool, &owner).await;
+    let (status, receipt) = raw_request(
+        wire.address,
+        &tool_call_headers("remember", wire.bearer),
+        &t04c_put(11, "reuse-r1-task-run", wire.workspace, task_run),
+    )
+    .await;
+    assert_eq!(status, 200, "remember verified task-run Evidence");
+    let result = &receipt["result"]["structuredContent"];
+    assert_eq!(result["status"], "accepted");
+    let mut args = wire.with_context(json!({"project_id":current}));
+    args["consistency_token"] = result["consistency_token"].clone();
+    let overlay = wire.paired("task-run-overlay", args).await;
+    let item = overlay["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["evidence_id"] == result["evidence_id"])
+        .expect("verified task-run Evidence is visible in the token overlay");
+    assert_eq!(item["kind"], "temporary_evidence");
+    assert_eq!(
+        item["project_attribution"],
+        json!({"projects":[],"label":"未归属"}),
+        "a task-run carrier without a Memory link does not label overlay Evidence"
+    );
+}
+
+fn check_recall_project_foreign_tenant(original_tenant: Uuid, foreign_project: Uuid) {
+    run_db_fixture::<Fixture, _>("recall_project_attribution_second_tenant", |mut handle| {
+        assert_ne!(handle.tenant_id, original_tenant);
+        let _cleanup = SemanticProjectionCleanup {
+            owner: handle.owner_client().expect("semantic cleanup owner"),
+            tenant_id: handle.tenant_id,
+        };
+        let mut harness = recall_harness(&mut handle, "reuse_r1_second");
+        let points =
+            seed_recall_points(&mut handle, vec![(semantic_vector(REUSE_R1_QUERY), false)]);
+        let tenant = handle.tenant_id;
+        let workspace = handle.workspace_id;
+        let local_project = t06c_project(&mut handle.admin, tenant, workspace, "ACTIVE");
+        let record = &points[0].record;
+        handle
+            .admin
+            .execute(
+                "INSERT INTO private.memory_projects
+             (tenant_id,memory_id,project_id,relation,source_kind,rule_id_ver,decision_evidence_id)
+             VALUES($1,$2,$3,'ATTRIBUTED_TO','DECLARED','declared@1',$4)",
+                &[
+                    &tenant,
+                    &record.memory_id,
+                    &local_project,
+                    &record.evidence_id,
+                ],
+            )
+            .expect("seed tenant two's own visible source");
+        let runtime = handle.rt.handle().clone();
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            runtime.block_on(async {
+                create_semantic_collection(
+                    &harness.transport,
+                    &harness.registry,
+                    &harness.collection,
+                )
+                .await;
+                upsert_recall_points(&harness, &handle, &points).await;
+                let (address, server) = start(harness.app.take().expect("one gateway")).await;
+                let wire = RecallProjectWire {
+                    address,
+                    bearer: &harness.bearer,
+                    workspace: handle.workspace_id,
+                };
+                let legacy = wire.call("second-tenant-legacy", wire.args()).await;
+                let labeled = wire
+                    .call(
+                        "second-tenant-opt-in",
+                        wire.with_context(json!({"project_id":foreign_project})),
+                    )
+                    .await;
+                server.abort();
+                delete_semantic_collection(
+                    &harness.transport,
+                    &harness.registry,
+                    &harness.collection,
+                )
+                .await;
+                assert_eq!(
+                    legacy["pipeline"]["projection"]["visible"], 1,
+                    "first tenant fixture has four"
+                );
+                assert_eq!(
+                    labeled["pipeline"], legacy["pipeline"],
+                    "foreign target cannot affect counts"
+                );
+                assert_eq!(
+                    recalled_memory_ids(&labeled),
+                    [points[0].record.memory_id.to_string()]
+                );
+                assert_eq!(
+                    recall_annotation(&labeled, 0),
+                    json!({"projects":[{"project_id":local_project,"title":"g-t06c-1"}]}),
+                    "foreign target cannot become current for a locally attributed item"
+                );
+            })
+        }));
+        let mut cleanup = handle
+            .admin
+            .transaction()
+            .expect("clean second tenant attribution");
+        cleanup
+            .batch_execute("SET LOCAL session_replication_role = replica")
+            .unwrap();
+        cleanup
+            .execute(
+                "DELETE FROM private.memory_projects WHERE tenant_id=$1",
+                &[&tenant],
+            )
+            .unwrap();
+        cleanup.commit().unwrap();
+        if let Err(panic) = run {
+            std::panic::resume_unwind(panic);
+        }
+    });
+}
+
+#[test]
+#[ignore = "lane(a:request_guard) requires isolated PostgreSQL, the pinned scanner and disposable Qdrant"]
+fn recall_project_attribution_rejects_foreign_target() {
+    run_db_fixture::<Fixture, _>(
+        "recall_project_attribution_foreign_target_owner",
+        |mut handle| {
+            let tenant = handle.tenant_id;
+            let workspace = handle.workspace_id;
+            let project = t06c_project(&mut handle.admin, tenant, workspace, "ACTIVE");
+            check_recall_project_foreign_tenant(tenant, project);
+        },
+    );
+}
+
+#[test]
+#[ignore = "lane(a:request_guard) requires isolated PostgreSQL, the pinned scanner and disposable Qdrant"]
+fn recall_project_attribution_preserves_route_and_snapshot() {
+    run_db_fixture::<Fixture, _>("recall_project_attribution", |mut handle| {
+        handle.assert_gateway_login();
+        let mut harness = recall_harness(&mut handle, "reuse_r1");
+        let (projects, task, points) =
+            seed_recall_project_fixture(&mut handle, |i| json!({"fixture":i}));
+        let runtime = handle.rt.handle().clone();
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            runtime.block_on(async {
+                create_semantic_collection(
+                    &harness.transport,
+                    &harness.registry,
+                    &harness.collection,
+                )
+                .await;
+                upsert_recall_points(&harness, &handle, &points).await;
+                let (address, server) =
+                    start(harness.app.take().expect("one fixture gateway")).await;
+                let wire = RecallProjectWire {
+                    address,
+                    bearer: &harness.bearer,
+                    workspace: handle.workspace_id,
+                };
+                let original = check_recall_project_relations(&wire, projects, &points).await;
+                check_recall_project_targets(&mut handle, &wire, projects, task, &original).await;
+                check_recall_project_tree(&mut handle, &wire, projects).await;
+                check_recall_project_dependency_failure(&handle, &wire, &points).await;
+                check_recall_project_overlay(&mut handle, &wire, projects, &original).await;
+                check_recall_project_task_run_overlay(
+                    &handle,
+                    &wire,
+                    harness.principal_id,
+                    projects[0],
+                )
+                .await;
+                server.abort();
+                delete_semantic_collection(
+                    &harness.transport,
+                    &harness.registry,
+                    &harness.collection,
+                )
+                .await;
+            })
+        }));
+        finish_recall_project_fixture(&mut handle, run);
+    });
+}
+
+fn finish_recall_project_fixture(handle: &mut Handle, run: std::thread::Result<()>) {
+    let tenant = handle.tenant_id;
+    let mut cleanup = handle.admin.transaction().expect("clean isolated fixture");
+    cleanup
+        .batch_execute("SET LOCAL session_replication_role = replica")
+        .unwrap();
+    for sql in [
+        "DELETE FROM private.memory_project_revocations WHERE tenant_id=$1",
+        "DELETE FROM private.memory_projects WHERE tenant_id=$1",
+        "DELETE FROM private.evidence_projects WHERE tenant_id=$1",
+        "DELETE FROM coord.workspace_unfiled_projects WHERE tenant_id=$1",
+        "DELETE FROM private.evidence_task_runs WHERE tenant_id=$1",
+        "DELETE FROM coord.task_runs WHERE tenant_id=$1",
+        "DELETE FROM coord.tasks WHERE tenant_id=$1",
+        "DELETE FROM projection.private_memory_points WHERE tenant_id=$1",
+        "DELETE FROM projection.tenant_placements WHERE tenant_id=$1",
+    ] {
+        cleanup.execute(sql, &[&tenant]).unwrap();
+    }
+    cleanup.commit().unwrap();
+    if let Err(panic) = run {
+        std::panic::resume_unwind(panic);
+    }
 }
 
 /// Card 30 acceptance (ADR-0055 D-A/D-B), the §23.3 fixture the gateway used to fail: 30
@@ -5328,6 +6348,14 @@ fn recall_mood_rerank_permutes_only_the_visible_top_k() {
                 );
                 assert_eq!(ranked["completeness"]["reranked_count"], 5, "{ranked}");
                 assert_eq!(ranked["completeness"]["candidate_count"], 25, "{ranked}");
+                let (status, with_projects) = recall_call(
+                    address, Some(&harness.bearer),
+                    json!({"query":query,"workspace_id":handle.workspace_id,"mode":"semantic",
+                           "mood_congruence":{"valence":-8000,"arousal":5000},"project_context":{}}),
+                ).await;
+                assert_eq!(status, 200);
+                assert_eq!(unlabeled_recall(assert_tool_response(&with_projects, ToolName::Recall).clone()),
+                           unlabeled_recall(ranked.clone()), "same mood order and counts with snapshot attribution");
                 server.abort();
                 delete_semantic_collection(
                     &harness.transport,

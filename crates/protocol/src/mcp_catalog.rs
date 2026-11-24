@@ -985,6 +985,88 @@ mod tests {
     }
 
     #[test]
+    fn recall_project_context_input_and_discovery_are_closed() {
+        let catalog = CanonicalCatalog::load().expect("catalog");
+        let id = "01900123-4567-7000-8000-000000000001";
+        let legacy = catalog
+            .validate(ToolName::Recall, &json!({"query":"witness"}))
+            .expect("legacy recall input");
+        for context in [
+            json!({}),
+            json!({"project_id":id}),
+            json!({"task_id":id}),
+            json!({"project_id":id,"task_id":id}),
+        ] {
+            let arguments = json!({"query":"witness","project_context":context});
+            let operation = catalog
+                .validate(ToolName::Recall, &arguments)
+                .expect("recognize opt-in on the canonical recall route");
+            assert_eq!(operation.operation_key(), legacy.operation_key());
+            assert_eq!(operation.required_scope(), legacy.required_scope());
+        }
+        for context in [
+            json!(null),
+            json!({"project_id":"invalid"}),
+            json!({"task_id":"invalid"}),
+            json!({"workspace_id":id}),
+        ] {
+            assert!(
+                catalog
+                    .validate(
+                        ToolName::Recall,
+                        &json!({"query":"witness","project_context":context})
+                    )
+                    .is_err()
+            );
+        }
+        catalog.trusted_catalog().expect("discoverable schemas");
+    }
+
+    #[test]
+    fn recall_project_attribution_output_is_closed_for_every_item() {
+        let catalog = CanonicalCatalog::load().expect("catalog");
+        let id = "01900123-4567-7000-8000-000000000001";
+        for mut item in [
+            json!({"kind":"memory","memory_id":id,"content":{}}),
+            json!({"kind":"temporary_evidence","evidence_id":id,"stream_seq":1,
+                   "processing_state":"RECEIVED","linked_memory_ids":[],"payload":{}}),
+            json!({"kind":"artifact_unavailable","evidence_id":id,"stream_seq":1,
+                   "processing_state":"RECEIVED","linked_memory_ids":[]}),
+        ] {
+            item["freshness"] = json!({"class":"unknown","policy_id":null,"policy_version":null,
+                                      "latest_evidence_at":null,"state_age_seconds":null});
+            let validate =
+                |item: &Value| catalog.validate_output(ToolName::Recall, &json!({"items":[item]}));
+            validate(&item).expect("accept the legacy closed item");
+            for attribution in [
+                json!({"projects":[],"label":"未归属"}),
+                json!({"projects":[{"project_id":id,"title":"one"}]}),
+                json!({"projects":[{"project_id":id,"title":"one","relation":"same"}]}),
+                json!({"projects":[{"project_id":id,"title":"one","relation":"related","label":"同项目树"}]}),
+                json!({"projects":[{"project_id":id,"title":"two","relation":"other","label":"其他项目·未核验"}]}),
+            ] {
+                item["project_attribution"] = attribution;
+                validate(&item).expect("accept attribution on every closed item variant");
+            }
+            for attribution in [
+                json!({"projects":[],"label":"未归属","hidden_count":2}),
+                json!({"projects":[{"project_id":id,"title":"one","archived":true}]}),
+                json!({"projects":[{"project_id":id,"title":"one","relation":"unknown"}]}),
+                json!({"projects":[{"project_id":"invalid","title":"one"}]}),
+                json!({"projects":[{"project_id":id,"title":"one","relation":"other"}]}),
+                json!({"projects":[{"project_id":id,"title":"one","relation":"related","label":"其他项目·未核验"}]}),
+                json!({"projects":[{"project_id":id,"title":"one","label":"其他项目·未核验"}]}),
+            ] {
+                item["project_attribution"] = attribution;
+                assert!(
+                    validate(&item).is_err(),
+                    "accepted invalid attribution: {item}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn context_output_cannot_silently_drop_diagnostics_or_body_envelope() {
         let catalog = CanonicalCatalog::load().expect("catalog");
         for old_or_incomplete in [

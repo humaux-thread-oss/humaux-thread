@@ -13,10 +13,10 @@ use async_trait::async_trait;
 use humaux_application::affect::{AffectStore, affects_for_memories, observed, rerank_by_mood};
 use humaux_application::recall_read::{
     BoxFuture, ContextProjectionReadPort, DenseLegFailure, LateMemoryRerankPort, MaterializedItem,
-    RecallAsyncSupport, RecallDiagnostic, RecallQueryLogJob, RecallQueryLogPort, RecallReadState,
-    RecallRoutePort, RerankAnswer, RerankLane, SearchRecallConfig, SearchRecallInput,
-    SearchRecallPorts, SparseLegFailure, UnservedLedger, VisibleIndexRead, search_recall,
-    visible_index_count,
+    RecallAsyncSupport, RecallDiagnostic, RecallProjectContext, RecallQueryLogJob,
+    RecallQueryLogPort, RecallReadState, RecallRoutePort, RerankAnswer, RerankLane,
+    SearchRecallConfig, SearchRecallInput, SearchRecallPorts, SparseLegFailure, UnservedLedger,
+    VisibleIndexRead, search_recall, visible_index_count,
 };
 use humaux_application::retrieval_embedding_port::RetrievalEmbeddingPort;
 use humaux_domain::{
@@ -424,7 +424,12 @@ fn report_query_log_failure(request_id: Uuid, reason: &str) {
     eprintln!("humaux-gateway: recall request_id={request_id} query_log_failed reason={reason}");
 }
 
-/// Answers one `recall.search` through [`search_recall`] and maps the validated payload into an MCP [`ToolOutput`].
+impl From<RecallSearchRequest> for (RecallSearchRequest, Option<RecallProjectContext>) {
+    fn from(input: RecallSearchRequest) -> Self {
+        (input, None)
+    }
+}
+
 pub async fn search(
     reads: ContextRecallReadWiring,
     runtime: Arc<SemanticRecallRuntime>,
@@ -432,8 +437,9 @@ pub async fn search(
     authorization: AuthorizationScope,
     request_id: Uuid,
     bootstrap: ContextBootstrap,
-    input: RecallSearchRequest,
+    input: impl Into<(RecallSearchRequest, Option<RecallProjectContext>)>,
 ) -> Result<PendingEnvelope<ToolOutput>, ErrorCode> {
+    let (input, project_context) = input.into();
     if input.mode.as_deref().is_some_and(|mode| mode != "semantic")
         || input.completeness_request.as_deref() == Some("required")
     {
@@ -478,6 +484,7 @@ pub async fn search(
         limit: input.limit,
         subject_ids: input.subject_ids,
         affect: input.affect.as_ref().map(AffectFilter::read_view),
+        project_context,
     };
     search_recall(
         SearchRecallPorts {

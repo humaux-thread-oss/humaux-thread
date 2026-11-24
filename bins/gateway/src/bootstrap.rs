@@ -3081,7 +3081,6 @@ pub fn recall_route_store(
     humaux_adapters::retrieve::PostgresRecallRouteStore::new(pool)
 }
 
-/// Assemble the PG hydrate read port with the affect and canonical-text sources.
 pub(crate) fn recall_hydration(
     pool: &RuntimeDbPool,
 ) -> impl humaux_application::recall_read::RecallHydrationReadPort<
@@ -3091,6 +3090,7 @@ pub(crate) fn recall_hydration(
         pool,
         humaux_adapters::affect_repo::recall_affect_reader(),
         humaux_adapters::memory_repo::canonical_text_reader(),
+        humaux_adapters::attribution_repo::recall_project_reader(),
     )
 }
 
