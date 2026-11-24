@@ -163,8 +163,6 @@ impl CustomerContext {
                                 WHERE s.tenant_id = $1 AND s.memory_id = c.id AND s.subject_id = ANY($4))
             ELSE
                 e.evidence_id IS NOT NULL AND e.data_class <> 'SECRET_MATERIAL'
-                AND NOT EXISTS (SELECT 1 FROM private.evidence_subjects s
-                                WHERE s.tenant_id = $1 AND s.evidence_id = c.id AND s.subject_id = ANY($4))
             END)
             "#,
         )
