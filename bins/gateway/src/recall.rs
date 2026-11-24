@@ -448,12 +448,7 @@ pub async fn search(
     let text_processing_allowed = (runtime.text_processing_allowed)(authorization.tenant_id());
     let (family, key) = bootstrap.request_stream(authorization.tenant_id(), input.workspace_id);
     let route_store = reads.route();
-    let in_snapshot_mood = project_context.and(input.mood_congruence).map(|mood| {
-        move |ids, observed: &[humaux_application::affect::ObservedAffect]| {
-            rerank_by_mood(ids, mood, observed)
-        }
-    });
-    let hydration = reads.hydration(in_snapshot_mood);
+    let hydration = reads.hydration();
     let index_store = reads.index(runtime.qdrant.as_ref(), &runtime.cell_registry);
     let log_port = reads.query_log();
     let (log_gate, log_deadline) = runtime.query_log_gate(log_port.as_ref());
