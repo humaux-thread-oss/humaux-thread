@@ -2465,8 +2465,14 @@ fn a_failing_sparse_leg_answers_from_the_dense_leg_and_says_so() {
             }
 
             let before = counter();
+            let requests = env.sparse_bodies.lock().unwrap().len();
             let dense_failure = env.recall(&handle, Shape::DenseStatus500, true);
             assert_eq!(dense_failure.err(), Some(ErrorCode::DependencyUnavailable));
+            assert_eq!(
+                env.sparse_bodies.lock().unwrap().len(),
+                requests,
+                "a dense failure with no U6 receipt dispatches no sparse request"
+            );
             assert_eq!(
                 counter(),
                 before,

@@ -12529,6 +12529,7 @@ written by:
 - (no process): `adapters::tests::private_projection_registry`
 - (no process): `adapters::tests::rebuild`
 - (no process): `adapters::tests::serving_repo`
+- (no process): `gateway::tests::mcp_gateway`
 - (no process): `maintenance::tests::drill`
 - (no process): `maintenance::tests::rebuild_cli`
 - process(cargo-xtask): `adapters::private_projection_registry`
@@ -12682,6 +12683,7 @@ written by:
 executed by:
 - (no process): `adapters::tests::rebuild`
 - (no process): `adapters::tests::serving_repo`
+- (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `adapters::rebuild`
 - process(humaux-maintenance): `maintenance::rls_check`
@@ -12694,6 +12696,7 @@ written by:
 executed by:
 - (no process): `adapters::tests::rebuild`
 - (no process): `adapters::tests::serving_repo`
+- (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `adapters::rebuild`
 - process(humaux-maintenance): `maintenance::rls_check`
@@ -12702,6 +12705,7 @@ executed by:
 read by:
 - (no process): `adapters::tests::rebuild`
 - (no process): `adapters::tests::serving_repo`
+- (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `adapters::rebuild`
 - process(humaux-maintenance): `maintenance::rls_check`
@@ -12710,6 +12714,7 @@ written by:
 - (no process): `adapters::tests::forget_confirm`
 - (no process): `adapters::tests::serving_repo`
 - (no process): `adapters::tests::support::a2_fixture`
+- (no process): `gateway::tests::mcp_gateway`
 
 executed by:
 
@@ -14156,6 +14161,7 @@ executed by:
 - `gateway::tests::coordinate_task`
 - `gateway::tests::cross_tenant_canary`
 - `gateway::tests::mcp_forget`
+- `gateway::tests::mcp_gateway`
 - `gateway::tests::memory_get_frontier`
 - `gateway::tests::oauth_chooser`
 - `gateway::tests::ops_listener`
@@ -14404,6 +14410,7 @@ executed by:
 - `adapters::tests::support::operation_receipt_fixture`
 - `adapters::tests::visible_index_count`
 - `billing-worker::tests::process`
+- `gateway::tests::mcp_gateway`
 - `gateway::tests::memory_get_frontier`
 - `gateway::tests::service_credentials`
 - `maintenance::bootstrap`

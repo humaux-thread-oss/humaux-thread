@@ -137,12 +137,22 @@ pub enum IntraCellError {
     /// following, so this is the destination's own status, surfaced instead of silently
     /// followed to an unchecked second host.
     UnexpectedRedirect(u16),
+    ConnectFailed(String),
+    RequestTimedOut(String),
     /// The response body exceeded the configured cap before being fully read.
     ResponseTooLarge {
+        status: u16,
         max: usize,
     },
     RequestFailed(String),
-    ResponseBodyInvalid(String),
+    ResponseReadFailed {
+        status: u16,
+        reason: String,
+    },
+    ResponseBodyInvalid {
+        status: u16,
+        reason: String,
+    },
 }
 
 impl std::fmt::Display for IntraCellError {
@@ -179,11 +189,18 @@ impl std::fmt::Display for IntraCellError {
                     "destination responded {status} (redirects are never followed)"
                 )
             }
-            Self::ResponseTooLarge { max } => {
-                write!(f, "response body exceeded {max} byte cap")
+            Self::ConnectFailed(e) => write!(f, "connection failed: {e}"),
+            Self::RequestTimedOut(e) => write!(f, "request timed out before response: {e}"),
+            Self::ResponseTooLarge { status, max } => {
+                write!(f, "HTTP {status} response body exceeded {max} byte cap")
             }
             Self::RequestFailed(e) => write!(f, "request failed: {e}"),
-            Self::ResponseBodyInvalid(e) => write!(f, "response body invalid: {e}"),
+            Self::ResponseReadFailed { status, reason } => {
+                write!(f, "HTTP {status} response body read failed: {reason}")
+            }
+            Self::ResponseBodyInvalid { status, reason } => {
+                write!(f, "HTTP {status} response body invalid: {reason}")
+            }
         }
     }
 }
@@ -388,6 +405,35 @@ fn downcast_intra_cell_error(err: &reqwest::Error) -> Option<IntraCellError> {
     None
 }
 
+fn request_error(error: &reqwest::Error) -> IntraCellError {
+    if let Some(refusal) = downcast_intra_cell_error(error) {
+        return refusal;
+    }
+    if error.is_timeout() {
+        return IntraCellError::RequestTimedOut(error.to_string());
+    }
+    if error.is_connect() {
+        use std::io::ErrorKind;
+        let mut source = std::error::Error::source(error);
+        while let Some(cause) = source {
+            if let Some(io) = cause.downcast_ref::<std::io::Error>()
+                && matches!(
+                    io.kind(),
+                    ErrorKind::ConnectionRefused
+                        | ErrorKind::ConnectionReset
+                        | ErrorKind::ConnectionAborted
+                        | ErrorKind::HostUnreachable
+                        | ErrorKind::NetworkUnreachable
+                )
+            {
+                return IntraCellError::ConnectFailed(error.to_string());
+            }
+            source = cause.source();
+        }
+    }
+    IntraCellError::RequestFailed(error.to_string())
+}
+
 /// Real, network-backed [`IntraCellHttpTransport`].
 pub struct HttpIntraCellTransport {
     registry: IntraCellResourceRegistry,
@@ -525,10 +571,7 @@ impl IntraCellHttpTransport for HttpIntraCellTransport {
         // dep: Qdrant(*) — outbound http call
         let mut response = match builder.send().await {
             Ok(r) => r,
-            Err(e) => {
-                return Err(downcast_intra_cell_error(&e)
-                    .unwrap_or_else(|| IntraCellError::RequestFailed(e.to_string())));
-            }
+            Err(e) => return Err(request_error(&e)),
         };
         let status = response.status().as_u16();
         if (300..400).contains(&status) {
@@ -539,13 +582,18 @@ impl IntraCellHttpTransport for HttpIntraCellTransport {
         // capped chunks instead of `response.bytes()`, which buffers the entire body regardless
         // of size before returning anything.
         let mut bytes = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|e| IntraCellError::RequestFailed(e.to_string()))?
+        while let Some(chunk) =
+            response
+                .chunk()
+                .await
+                .map_err(|e| IntraCellError::ResponseReadFailed {
+                    status,
+                    reason: e.to_string(),
+                })?
         {
             if bytes.len() + chunk.len() > self.max_response_bytes {
                 return Err(IntraCellError::ResponseTooLarge {
+                    status,
                     max: self.max_response_bytes,
                 });
             }
@@ -554,10 +602,12 @@ impl IntraCellHttpTransport for HttpIntraCellTransport {
         let json_body = if bytes.is_empty() {
             None
         } else {
-            Some(
-                serde_json::from_slice(&bytes)
-                    .map_err(|e| IntraCellError::ResponseBodyInvalid(e.to_string()))?,
-            )
+            Some(serde_json::from_slice(&bytes).map_err(|e| {
+                IntraCellError::ResponseBodyInvalid {
+                    status,
+                    reason: e.to_string(),
+                }
+            })?)
         };
         Ok(IntraCellResponse { status, json_body })
     }
@@ -989,7 +1039,13 @@ mod tests {
         let result = transport
             .execute(&permit, plain_request("/collections"))
             .await;
-        assert_eq!(result, Err(IntraCellError::ResponseTooLarge { max: 1024 }));
+        assert_eq!(
+            result,
+            Err(IntraCellError::ResponseTooLarge {
+                status: 200,
+                max: 1024
+            })
+        );
     }
 
     /// A resolver that hands out one queued response per call, panicking if exhausted — models
