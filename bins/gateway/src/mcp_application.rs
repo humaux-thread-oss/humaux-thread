@@ -1,5 +1,5 @@
 //! `gateway::mcp_application` — Gateway implementation of the native MCP application port.
-//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-protocol, humaux-telemetry, humaux-testkit, postgres, serde, serde_json, time, tokio, uuid]; services=[PostgreSQL(role_gateway) r=[private.memory_records] w=[control.w2_test_request_intervals] x=[private.publish_continuity_facet, private.register_continuity_project], HTTP(gateway)]; env=[HUMAUX_CONTINUITY_DIRECT_PREAUTH_SAME_KEY, HUMAUX_CONTINUITY_W2_BARRIER_RUN_ID, HUMAUX_CONTINUITY_W2_BARRIER_SIDE]; modules=[adapters::postgres, application::confirm, application::continuity, application::coordination, application::distill, application::lifecycle_execution, application::recall_read, application::remember, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::coordination, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::note, domain::source, domain::subject, gateway::bootstrap, gateway::context, gateway::continuity, gateway::guard, gateway::memory, gateway::recall, gateway::remember, protocol::mcp, protocol::mcp_catalog, telemetry::metrics]
+//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-protocol, humaux-telemetry, humaux-testkit, postgres, serde, serde_json, time, tokio, uuid]; services=[PostgreSQL(role_gateway) r=[private.memory_records] w=[control.w2_test_request_intervals] x=[private.publish_continuity_facet, private.register_continuity_project], HTTP(gateway)]; env=[HUMAUX_CONTINUITY_DIRECT_PREAUTH_SAME_KEY, HUMAUX_CONTINUITY_W2_BARRIER_RUN_ID, HUMAUX_CONTINUITY_W2_BARRIER_SIDE]; modules=[application::confirm, application::continuity, application::coordination, application::distill, application::lifecycle_execution, application::recall_read, application::remember, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::coordination, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::note, domain::source, domain::subject, gateway::bootstrap, gateway::context, gateway::continuity, gateway::guard, gateway::memory, gateway::recall, gateway::remember, protocol::mcp, protocol::mcp_catalog, telemetry::metrics]
 //! Called-by: [gateway::bootstrap, tests]
 //! Invariants: [no path mints and accepts in one call; the canonical catalog validates wire arguments before dispatch runs; a valid contract with no local implementation is denied by GatewayGuard, never silently no-op'd]
 //! Spec: Baseline §33.10; §34.0.1; §78.1; ADR-0030; ADR-0031
@@ -18,7 +18,6 @@ use std::{
 };
 
 use async_trait::async_trait;
-use humaux_adapters::postgres::RuntimeDbPool;
 use humaux_application::confirm::ConfirmationNotePort;
 use humaux_application::continuity::ContinuityEvidenceSource;
 use humaux_application::continuity::ContinuityMemorySource;
@@ -146,10 +145,10 @@ pub const SUPPORTED_OPERATION_KEYS: [&str; 29] = [
 pub struct GatewayMcpApplication {
     catalog: Arc<CanonicalCatalog>,
     guard: Arc<GatewayGuard>,
-    runtime_pool: Arc<RuntimeDbPool>,
     remember_store: crate::bootstrap::RememberStoreFactory,
     note_store: crate::bootstrap::NoteStoreFactory,
     confirmation_notes: Arc<dyn ConfirmationNotePort>,
+    continuity: crate::bootstrap::ContinuityFactory,
     continuity_list_merge_attempts: Option<usize>,
     remember_policy: RememberPolicy,
     remember_event_kind: RememberEventKind,
@@ -176,24 +175,6 @@ pub struct GatewayMcpApplication {
 }
 
 impl GatewayMcpApplication {
-    pub fn new(
-        catalog: CanonicalCatalog,
-        guard: Arc<GatewayGuard>,
-        runtime_pool: Arc<RuntimeDbPool>,
-        remember_policy: RememberPolicy,
-        remember_event_kind: RememberEventKind,
-        context_bootstrap: ContextBootstrap,
-    ) -> Self {
-        Self::new_wired(
-            catalog,
-            guard,
-            crate::bootstrap::McpWiring::new(runtime_pool),
-            remember_policy,
-            remember_event_kind,
-            context_bootstrap,
-        )
-    }
-
     pub(crate) fn new_wired(
         catalog: CanonicalCatalog,
         guard: Arc<GatewayGuard>,
@@ -203,18 +184,18 @@ impl GatewayMcpApplication {
         context_bootstrap: ContextBootstrap,
     ) -> Self {
         let crate::bootstrap::McpWiring {
-            runtime_pool,
             remember_store,
             note_store,
+            confirmation_notes,
+            context_recall_reads,
+            continuity,
         } = wiring;
         Self {
             catalog: Arc::new(catalog),
             guard,
-            context_recall_reads: crate::bootstrap::ContextRecallReadWiring::new(Arc::clone(
-                &runtime_pool,
-            )),
-            confirmation_notes: crate::bootstrap::confirmation_note_port(Arc::clone(&runtime_pool)),
-            runtime_pool,
+            context_recall_reads,
+            confirmation_notes,
+            continuity,
             remember_store,
             note_store,
             continuity_list_merge_attempts: None,
@@ -968,7 +949,7 @@ impl GatewayMcpApplication {
                 .ok_or(ErrorCode::InvalidInput)?,
         )?;
         let requested_workspace = workspace(value)?;
-        let pool = self.runtime_pool.clone();
+        let continuity = self.continuity.clone();
         let budget = self.context_bootstrap.budget();
         let catalog = self.catalog.clone();
         #[cfg(test)]
@@ -983,7 +964,7 @@ impl GatewayMcpApplication {
                     authorization,
                     move |request| async move {
                         continuity::get(
-                            &crate::bootstrap::continuity_read_port(pool),
+                            &continuity.reader(),
                             request.authorization().clone(),
                             project_id,
                             request.workspace_id(),
@@ -1008,7 +989,7 @@ impl GatewayMcpApplication {
                 raw_arguments,
                 move |request| async move {
                     continuity::get(
-                        &crate::bootstrap::continuity_read_port(pool),
+                        &continuity.reader(),
                         request.authorization().clone(),
                         project_id,
                         request.workspace_id(),
@@ -1053,7 +1034,7 @@ impl GatewayMcpApplication {
             .continuity_list_merge_attempts
             .ok_or(ErrorCode::Internal)?;
         let requested_workspace = workspace(value)?;
-        let publication = crate::bootstrap::continuity_publication_port(self.runtime_pool.clone());
+        let publication = self.continuity.publisher();
         let catalog = self.catalog.clone();
         self.guard
             .run_local_write(
