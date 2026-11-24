@@ -57,7 +57,7 @@
 //!   HUMAUX_GATEWAY_RETRIEVAL_RPC_PERMIT_TTL_SECONDS, HUMAUX_GATEWAY_RETRIEVAL_RPC_SERVER_UID,
 //!   HUMAUX_GATEWAY_RETRIEVAL_RPC_SOCKET_PATH, HUMAUX_GATEWAY_TASK_LEASE_TTL_SECONDS,
 //!   HUMAUX_GATEWAY_TOKEN_HMAC_KEY, HUMAUX_GATEWAY_TOKEN_HMAC_KEY_PREVIOUS, HUMAUX_GATEWAY_TRUSTED_PROXY_CIDRS,
-//!   HUMAUX_GATEWAY_UNDO_WINDOW_SECONDS, HUMAUX_GATEWAY_UNKNOWN]; modules=[adapters::affect_repo, adapters::attribution_repo, adapters::audited_read_quota, adapters::billing_repo, adapters::context_repo, adapters::continuity_read, adapters::continuity_repo, adapters::credential_repo, adapters::distill_repo, adapters::email, adapters::forget_repo, adapters::grep_repo, adapters::independent_audit, adapters::login_repo, adapters::memory_governance_repo, adapters::memory_repo, adapters::oauth_repo, adapters::operation_receipt, adapters::postgres, adapters::projection_worker, adapters::quota_repo, adapters::remember, adapters::retrieve, adapters::subject_repo, application::affect, application::auth, application::billing, application::cimd, application::confirm, application::continuity, application::distill, application::forget, application::independent_audit, application::lifecycle_execution, application::login, application::oauth, application::oauth_exchange, application::read_quota, application::recall_read, application::remember, application::retrieval_embedding_port, application::session, application::signed_token, cache::bounded, contracts::config_registry, contracts::retrieval_config, domain::audit, domain::billing, domain::context, domain::dataclass, domain::error, domain::identity, domain::ids, gateway::admission, gateway::auth, gateway::auth_pages, gateway::billing_webhook, gateway::cached_embedding, gateway::context, gateway::guard, gateway::limiter, gateway::mcp_application, gateway::oauth_http, gateway::recall, gateway::remember, gateway::rerank_client, gateway::retrieval_embedding_client, gateway::route_cache, gateway::status, infra-cell::permit, infra-cell::resource, infra-cell::transport, infra-egress::oauth_metadata, protocol::edge, protocol::mcp, protocol::mcp_catalog, retrieval::rerank, telemetry::cache, telemetry::metrics]
+//!   HUMAUX_GATEWAY_UNDO_WINDOW_SECONDS, HUMAUX_GATEWAY_UNKNOWN]; modules=[adapters::affect_repo, adapters::attribution_repo, adapters::audited_read_quota, adapters::billing_repo, adapters::context_repo, adapters::continuity_read, adapters::continuity_repo, adapters::credential_repo, adapters::distill_repo, adapters::email, adapters::forget_repo, adapters::grep_repo, adapters::independent_audit, adapters::login_repo, adapters::memory_governance_repo, adapters::memory_repo, adapters::oauth_repo, adapters::operation_receipt, adapters::postgres, adapters::projection_worker, adapters::quota_repo, adapters::remember, adapters::retrieve, adapters::subject_repo, application::affect, application::auth, application::billing, application::cimd, application::confirm, application::continuity, application::distill, application::forget, application::independent_audit, application::lifecycle_execution, application::login, application::oauth, application::oauth_exchange, application::read_quota, application::recall_read, application::remember, application::retrieval_embedding_port, application::session, application::signed_token, cache::bounded, contracts::config_registry, contracts::retrieval_config, domain::audit, domain::billing, domain::context, domain::dataclass, domain::error, domain::identity, domain::ids, gateway::admission, gateway::auth, gateway::auth_pages, gateway::billing_webhook, gateway::cached_embedding, gateway::context, gateway::guard, gateway::limiter, gateway::mcp_application, gateway::oauth_http, gateway::recall, gateway::remember, gateway::rerank_client, gateway::retrieval_embedding_client, gateway::route_cache, gateway::status, humaux-gateway, infra-cell::permit, infra-cell::resource, infra-cell::transport, infra-egress::oauth_metadata, protocol::edge, protocol::mcp, protocol::mcp_catalog, retrieval::rerank, telemetry::cache, telemetry::metrics]
 //! Called-by: [gateway::context, gateway::guard, gateway::main, gateway::mcp_application, gateway::memory, gateway::recall, tests]
 //! Invariants: [one process serves every (tenant, workspace) pair with no per-process stream cache or registry table; GuardSettings::tenant_network stays empty until a separate authorization approves a tenant-specific network policy]
 //! Spec: Baseline §34.0.1; §78.1; ADR-0031; ADR-0032; ADR-0054; ADR-0084 D-E; ADR-0084 U7; ADR-0125
@@ -2630,9 +2630,11 @@ pub fn passwordless_login_port(
 }
 
 pub(crate) struct McpWiring {
-    pub(crate) runtime_pool: Arc<RuntimeDbPool>,
     pub(crate) remember_store: RememberStoreFactory,
     pub(crate) note_store: NoteStoreFactory,
+    pub(crate) confirmation_notes: Arc<dyn ConfirmationNotePort>,
+    pub(crate) context_recall_reads: ContextRecallReadWiring,
+    pub(crate) continuity: ContinuityFactory,
 }
 
 impl McpWiring {
@@ -2640,8 +2642,51 @@ impl McpWiring {
         Self {
             remember_store: RememberStoreFactory(Arc::clone(&runtime_pool)),
             note_store: NoteStoreFactory(Arc::clone(&runtime_pool)),
-            runtime_pool,
+            confirmation_notes: confirmation_note_port(Arc::clone(&runtime_pool)),
+            context_recall_reads: ContextRecallReadWiring::new(Arc::clone(&runtime_pool)),
+            continuity: ContinuityFactory(runtime_pool),
         }
+    }
+}
+
+impl GatewayMcpApplication {
+    pub fn new(
+        catalog: CanonicalCatalog,
+        guard: Arc<GatewayGuard>,
+        runtime_pool: Arc<RuntimeDbPool>,
+        remember_policy: RememberPolicy,
+        remember_event_kind: RememberEventKind,
+        context_bootstrap: ContextBootstrap,
+    ) -> Self {
+        Self::new_wired(
+            catalog,
+            guard,
+            McpWiring::new(runtime_pool),
+            remember_policy,
+            remember_event_kind,
+            context_bootstrap,
+        )
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct ContinuityFactory(Arc<RuntimeDbPool>);
+
+impl ContinuityFactory {
+    pub(crate) fn reader(
+        &self,
+    ) -> impl humaux_application::continuity::ContinuityReadPort<
+        Authorization = humaux_domain::identity::AuthorizationScope,
+    > + use<> {
+        humaux_adapters::continuity_read::PostgresContinuityReadPort::new(Arc::clone(&self.0))
+    }
+
+    pub(crate) fn publisher(
+        &self,
+    ) -> impl humaux_application::continuity::FacetPublicationPort<
+        Authorization = humaux_domain::identity::AuthorizationScope,
+    > + use<> {
+        humaux_adapters::continuity_repo::PostgresFacetPublication::new(Arc::clone(&self.0))
     }
 }
 
@@ -2946,15 +2991,6 @@ pub fn default_text_processing_policy() -> fn(humaux_domain::ids::TenantId) -> b
     humaux_adapters::projection_worker::in_cell_text_processing_allowed
 }
 
-/// Assemble the PostgreSQL continuity reader (§25.3.1).
-pub(crate) fn continuity_read_port(
-    pool: Arc<RuntimeDbPool>,
-) -> impl humaux_application::continuity::ContinuityReadPort<
-    Authorization = humaux_domain::identity::AuthorizationScope,
-> {
-    humaux_adapters::continuity_read::PostgresContinuityReadPort::new(pool)
-}
-
 #[derive(Clone)]
 pub struct ContextRecallReadWiring {
     pub(crate) pool: Arc<RuntimeDbPool>,
@@ -3074,14 +3110,6 @@ pub fn recall_query_log_store(
     Arc::new(humaux_adapters::retrieve::PostgresRecallQueryLogStore::new(
         pool,
     ))
-}
-
-pub(crate) fn continuity_publication_port(
-    pool: Arc<RuntimeDbPool>,
-) -> impl humaux_application::continuity::FacetPublicationPort<
-    Authorization = humaux_domain::identity::AuthorizationScope,
-> {
-    humaux_adapters::continuity_repo::PostgresFacetPublication::new(pool)
 }
 
 #[cfg(test)]
