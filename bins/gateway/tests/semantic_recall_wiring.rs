@@ -13,7 +13,7 @@
 //!   adapters::retrieve,
 //!   adapters::tests::support::operation_receipt_fixture, application::recall_read, application::retrieval_embedding_port,
 //!   contracts::retrieval_config, domain::authority, domain::context, domain::dataclass, domain::error,
-//!   domain::identity, domain::ids, domain::memory, gateway::bootstrap, gateway::context, gateway::recall, gateway::remember,
+//!   domain::identity, domain::ids, domain::subject, domain::memory, gateway::bootstrap, gateway::context, gateway::recall, gateway::remember,
 //!   gateway::rerank_client, gateway::retrieval_embedding_client, humaux-local-secret-scan, humaux-testkit, infra-cell::permit,
 //!   infra-cell::resource, infra-cell::transport, projection::card, projection::dense, protocol::mcp,
 //!   protocol::mcp_catalog,
