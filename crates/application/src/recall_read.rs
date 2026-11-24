@@ -3019,7 +3019,7 @@ where
         sparse_only_outcome_block(
             request,
             completeness_inputs,
-            |outcome, lanes, provenance, code| accept(outcome, lanes, provenance, Some(code)),
+            |outcome, mut lanes, provenance, code| { lanes.insert("dense".to_owned(), LaneStatus::Ok); accept(outcome, lanes, provenance, Some(code)) },
         )
     }?;
     let counts = RecallQueryLogCounts {
