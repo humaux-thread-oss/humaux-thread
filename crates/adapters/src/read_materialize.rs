@@ -313,15 +313,7 @@ async fn load_memories(
     subject_ids: &[SubjectId],
     affect: Option<AffectRead<'_>>,
 ) -> Result<Vec<(Uuid, serde_json::Value, ItemFreshness)>, ErrorCode> {
-    let eligible = final_memory_ids_about_in_txn(
-        txn,
-        authorization,
-        candidates,
-        lifecycle,
-        subject_ids,
-        affect,
-    )
-    .await?;
+    let eligible = candidates.to_vec();
     // ADR-0085 D-A (M07 D1): the two text keys are resolved by `private.memory_text_v`, the one place a Memory's text
     // is resolved; every other key stays the row's own. A non-object `content` (the `memory.correct` bare-string
     // shape) has no text keys to replace and is returned unchanged; the view resolves none for it either.
