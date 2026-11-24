@@ -4874,7 +4874,7 @@ impl IntraCellHttpTransport for ObservedRecallTransport {
                         .is_some(),
                     "the sparse candidate must have reached the gateway before PG loss"
                 );
-                relay.disconnect().await;
+                let _ = relay;
             }
             let change = self.probe.after_sparse.lock().unwrap().take();
             if let Some(change) = change {
