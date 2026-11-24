@@ -1,5 +1,5 @@
 //! `gateway::tests::mcp_gateway` — Native MCP -> Gateway actual PostgreSQL acceptance.
-//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-infra-cell, humaux-local-secret-scan, humaux-projection, humaux-protocol, humaux-retrieval, humaux-retrieval-provider, humaux-retrieval-worker, humaux-telemetry, humaux-testkit, postgres, serde_json, sha2, time, tokio, uuid]; services=[PostgreSQL(role_consolidation_worker), PostgreSQL(role_gateway) r=[control.audit_events, control.quota_windows, control.usage_reservations, control.users, ops.commit_seq_seq, private.events, private.evidence_affects, private.evidence_sources, private.evidence_subjects, private.identity_note_materializations, private.note_heads, private.subject_keys, private.task_binding_grants, public.humaux_test_restore_fault_, public.humaux_test_supersede_fault_] w=[control.api_keys, control.confirm_tokens, control.memberships, control.operation_receipts, control.private_reasoning_domains, control.tenants, control.workspace_memberships, control.workspaces, coord.task_runs, coord.tasks, ops.memory_lifecycle_events, ops.outbox, ops.selection_snapshots, private.context_bindings, private.continuity_projects, private.distill_candidates, private.evidence_objects, private.evidence_projects, private.evidence_task_runs, private.memory_affects, private.memory_consolidation_inputs, private.memory_consolidation_runs, private.memory_evidence, private.memory_records, private.memory_subject_presence, private.memory_subjects, private.subjects, projection.private_memory_points, projection.stream_checkpoints, projection.stream_log, projection.tenant_placements] x=[control.bump_user_security_epoch, control.onboard_workspace, control.set_workspace_membership], PostgreSQL(owner) r=[projection.rebuild_runs] w=[projection.embedding_fingerprints, projection.rebuild_runs], PostgreSQL(role_maintenance) x=[projection.rebuild_close, projection.rebuild_open], PostgreSQL(role_retrieval_worker), Qdrant(*), UDS(retrieval-worker), UDS(serve), subprocess(humaux-gateway), subprocess(kill), HTTP(gateway)]; env=[HUMAUX_GATEWAY_DEPLOYMENT, CARGO_BIN_EXE_humaux-gateway, CARGO_PKG_VERSION, HUMAUX_BUILD_GIT_SHA, HUMAUX_BUILD_TIME, HUMAUX_GATEWAY_ADMISSION_BODY_READ_TIMEOUT_MS, HUMAUX_GATEWAY_ADMISSION_CONCURRENCY, HUMAUX_GATEWAY_ADMISSION_MAX_WAIT_MS, HUMAUX_GATEWAY_ADMISSION_PER_KEY_LIMIT, HUMAUX_GATEWAY_ADMISSION_QUEUE_DEPTH, HUMAUX_GATEWAY_ALLOWED_HOSTS, HUMAUX_GATEWAY_ALLOWED_ORIGINS, HUMAUX_GATEWAY_BIND_ADDR, HUMAUX_GATEWAY_CONFIRM_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_CONTEXT_MANDATORY_TOKENS, HUMAUX_GATEWAY_CONTEXT_TOTAL_TOKENS, HUMAUX_GATEWAY_CREDENTIAL_PEPPER_HEX, HUMAUX_GATEWAY_ENUMERATION_MANIFEST_CAP, HUMAUX_GATEWAY_ENUMERATION_TTL_SECONDS, HUMAUX_GATEWAY_FINALIZE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_GLOBAL_DENYLIST, HUMAUX_GATEWAY_GLOBAL_EMERGENCY_ALLOWLIST, HUMAUX_GATEWAY_HANDLER_TIMEOUT_SECONDS, HUMAUX_GATEWAY_MAX_FORWARDED_HOPS, HUMAUX_GATEWAY_MAX_REQUEST_BODY_BYTES, HUMAUX_GATEWAY_MCP_LEGACY_ENABLED, HUMAUX_GATEWAY_METRICS_ADDR, HUMAUX_GATEWAY_MOOD_HALF_LIFE_SECONDS, HUMAUX_GATEWAY_PG_ACQUIRE_TIMEOUT_MS, HUMAUX_GATEWAY_PG_DSN, HUMAUX_GATEWAY_PG_IDLE_IN_TRANSACTION_TIMEOUT_MS, HUMAUX_GATEWAY_PG_IDLE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_PG_MAX_LIFETIME_SECONDS, HUMAUX_GATEWAY_PG_POOL_MAX_CONNECTIONS, HUMAUX_GATEWAY_PG_POOL_MIN_CONNECTIONS, HUMAUX_GATEWAY_PG_STATEMENT_TIMEOUT_MS, HUMAUX_GATEWAY_PROJECTION_LAG_SECONDS, HUMAUX_GATEWAY_RATE_LOCK_TIMEOUT_MS, HUMAUX_GATEWAY_RATE_PREAUTH_IPV6_PREFIX_BITS, HUMAUX_GATEWAY_READINESS_REFRESH_SECONDS, HUMAUX_GATEWAY_REMEMBER_DATA_CLASS, HUMAUX_GATEWAY_REMEMBER_DOMAIN, HUMAUX_GATEWAY_REMEMBER_EVENT_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_VERSION, HUMAUX_GATEWAY_REMEMBER_REASONING_DOMAIN_ID, HUMAUX_GATEWAY_REMEMBER_SCOPE_KIND, HUMAUX_GATEWAY_REMEMBER_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_REMEMBER_VISIBILITY_CLASS, HUMAUX_GATEWAY_REPLAY_TTL_SECONDS, HUMAUX_GATEWAY_RESERVATION_TTL_SECONDS, HUMAUX_GATEWAY_RETRIEVAL_PROFILE_TOP_K, HUMAUX_GATEWAY_TOKEN_HMAC_KEY, HUMAUX_GATEWAY_TRUSTED_PROXY_CIDRS, HUMAUX_GATEWAY_UNDO_WINDOW_SECONDS, HUMAUX_GATEWAY_UNKNOWN, HUMAUX_RETRIEVAL_WORKER_PG_DSN, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_GITLEAKS_SHA256, HUMAUX_TEST_GITLEAKS_VERSION, HUMAUX_TEST_PG_DSN, HUMAUX_TEST_QDRANT_PORT]; modules=[adapters::confirm_token_repo, adapters::consolidate_repo, adapters::context_repo, adapters::coord_repo, adapters::forget_repo, adapters::grep_repo, adapters::membership_repo, adapters::operation_receipt, adapters::postgres, adapters::qdrant, adapters::remember, adapters::retrieve, adapters::subject_repo, adapters::tests::support::operation_receipt_fixture, application::recall_read, application::retrieval_embedding_port, contracts::retrieval_config, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::memory, domain::selection, domain::subject, gateway::context, gateway::bootstrap, gateway::guard, gateway::limiter, gateway::mcp_application, gateway::recall, gateway::remember, gateway::retrieval_embedding_client, gateway::tests::support::guard_limiter, humaux-local-secret-scan, humaux-telemetry, humaux-testkit, infra-cell::permit, infra-cell::resource, infra-cell::transport, projection::card, projection::stream, protocol::edge, protocol::mcp, protocol::mcp_catalog, retrieval-provider::adapters, retrieval-provider::contract, retrieval-worker::rpc, retrieval::request, telemetry::degrade, telemetry::metrics, testkit::tests::pair::projection_lag_terminal]
+//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-infra-cell, humaux-local-secret-scan, humaux-projection, humaux-protocol, humaux-retrieval, humaux-retrieval-provider, humaux-retrieval-worker, humaux-telemetry, humaux-testkit, postgres, serde_json, sha2, time, tokio, uuid]; services=[PostgreSQL(role_consolidation_worker), PostgreSQL(role_gateway) r=[control.audit_events, control.quota_windows, control.usage_reservations, control.users, ops.commit_seq_seq, private.continuity_facet_memory_links, private.continuity_facet_slots, private.continuity_facet_versions, private.events, private.evidence_affects, private.evidence_sources, private.evidence_subjects, private.identity_note_materializations, private.note_heads, private.subject_keys, private.task_binding_grants, public.humaux_test_restore_fault_, public.humaux_test_supersede_fault_] w=[control.api_keys, control.confirm_tokens, control.memberships, control.operation_receipts, control.private_reasoning_domains, control.tenants, control.workspace_memberships, control.workspaces, coord.task_runs, coord.tasks, ops.memory_lifecycle_events, ops.outbox, ops.selection_snapshots, private.context_bindings, private.continuity_projects, private.distill_candidates, private.evidence_objects, private.evidence_projects, private.evidence_task_runs, private.memory_affects, private.memory_consolidation_inputs, private.memory_consolidation_runs, private.memory_evidence, private.memory_records, private.memory_subject_presence, private.memory_subjects, private.subjects, projection.private_memory_points, projection.stream_checkpoints, projection.stream_log, projection.tenant_placements] x=[control.bump_user_security_epoch, control.onboard_workspace, control.set_workspace_membership], PostgreSQL(owner) r=[projection.rebuild_runs] w=[projection.embedding_fingerprints, projection.rebuild_runs], PostgreSQL(role_maintenance) x=[projection.rebuild_close, projection.rebuild_open], PostgreSQL(role_retrieval_worker), Qdrant(*), UDS(retrieval-worker), UDS(serve), subprocess(humaux-gateway), subprocess(kill), HTTP(gateway)]; env=[CARGO_BIN_EXE_humaux-gateway, CARGO_PKG_VERSION, HUMAUX_BUILD_GIT_SHA, HUMAUX_BUILD_TIME, HUMAUX_GATEWAY_ADMISSION_BODY_READ_TIMEOUT_MS, HUMAUX_GATEWAY_ADMISSION_CONCURRENCY, HUMAUX_GATEWAY_ADMISSION_MAX_WAIT_MS, HUMAUX_GATEWAY_ADMISSION_PER_KEY_LIMIT, HUMAUX_GATEWAY_ADMISSION_QUEUE_DEPTH, HUMAUX_GATEWAY_ALLOWED_HOSTS, HUMAUX_GATEWAY_ALLOWED_ORIGINS, HUMAUX_GATEWAY_BIND_ADDR, HUMAUX_GATEWAY_CONFIRM_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_CONTEXT_MANDATORY_TOKENS, HUMAUX_GATEWAY_CONTEXT_TOTAL_TOKENS, HUMAUX_GATEWAY_CREDENTIAL_PEPPER_HEX, HUMAUX_GATEWAY_DEPLOYMENT, HUMAUX_GATEWAY_ENUMERATION_MANIFEST_CAP, HUMAUX_GATEWAY_ENUMERATION_TTL_SECONDS, HUMAUX_GATEWAY_FINALIZE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_GLOBAL_DENYLIST, HUMAUX_GATEWAY_GLOBAL_EMERGENCY_ALLOWLIST, HUMAUX_GATEWAY_HANDLER_TIMEOUT_SECONDS, HUMAUX_GATEWAY_MAX_FORWARDED_HOPS, HUMAUX_GATEWAY_MAX_REQUEST_BODY_BYTES, HUMAUX_GATEWAY_MCP_LEGACY_ENABLED, HUMAUX_GATEWAY_METRICS_ADDR, HUMAUX_GATEWAY_MOOD_HALF_LIFE_SECONDS, HUMAUX_GATEWAY_PG_ACQUIRE_TIMEOUT_MS, HUMAUX_GATEWAY_PG_DSN, HUMAUX_GATEWAY_PG_IDLE_IN_TRANSACTION_TIMEOUT_MS, HUMAUX_GATEWAY_PG_IDLE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_PG_MAX_LIFETIME_SECONDS, HUMAUX_GATEWAY_PG_POOL_MAX_CONNECTIONS, HUMAUX_GATEWAY_PG_POOL_MIN_CONNECTIONS, HUMAUX_GATEWAY_PG_STATEMENT_TIMEOUT_MS, HUMAUX_GATEWAY_PROJECTION_LAG_SECONDS, HUMAUX_GATEWAY_RATE_LOCK_TIMEOUT_MS, HUMAUX_GATEWAY_RATE_PREAUTH_IPV6_PREFIX_BITS, HUMAUX_GATEWAY_READINESS_REFRESH_SECONDS, HUMAUX_GATEWAY_REMEMBER_DATA_CLASS, HUMAUX_GATEWAY_REMEMBER_DOMAIN, HUMAUX_GATEWAY_REMEMBER_EVENT_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_VERSION, HUMAUX_GATEWAY_REMEMBER_REASONING_DOMAIN_ID, HUMAUX_GATEWAY_REMEMBER_SCOPE_KIND, HUMAUX_GATEWAY_REMEMBER_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_REMEMBER_VISIBILITY_CLASS, HUMAUX_GATEWAY_REPLAY_TTL_SECONDS, HUMAUX_GATEWAY_RESERVATION_TTL_SECONDS, HUMAUX_GATEWAY_RETRIEVAL_PROFILE_TOP_K, HUMAUX_GATEWAY_TOKEN_HMAC_KEY, HUMAUX_GATEWAY_TRUSTED_PROXY_CIDRS, HUMAUX_GATEWAY_UNDO_WINDOW_SECONDS, HUMAUX_GATEWAY_UNKNOWN, HUMAUX_RETRIEVAL_WORKER_PG_DSN, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_GITLEAKS_SHA256, HUMAUX_TEST_GITLEAKS_VERSION, HUMAUX_TEST_PG_DSN, HUMAUX_TEST_QDRANT_PORT]; modules=[adapters::confirm_token_repo, adapters::consolidate_repo, adapters::context_repo, adapters::continuity_repo, adapters::coord_repo, adapters::forget_repo, adapters::grep_repo, adapters::membership_repo, adapters::operation_receipt, adapters::postgres, adapters::qdrant, adapters::remember, adapters::retrieve, adapters::subject_repo, adapters::tests::support::operation_receipt_fixture, application::recall_read, application::retrieval_embedding_port, contracts::retrieval_config, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::memory, domain::selection, domain::subject, gateway::bootstrap, gateway::context, gateway::guard, gateway::limiter, gateway::mcp_application, gateway::recall, gateway::remember, gateway::retrieval_embedding_client, gateway::tests::support::guard_limiter, humaux-local-secret-scan, humaux-telemetry, humaux-testkit, infra-cell::permit, infra-cell::resource, infra-cell::transport, projection::card, projection::stream, protocol::edge, protocol::mcp, protocol::mcp_catalog, retrieval-provider::adapters, retrieval-provider::contract, retrieval-worker::rpc, retrieval::request, telemetry::degrade, telemetry::metrics, testkit::tests::pair::projection_lag_terminal]
 //! Called-by: [cargo-test]
 //! Invariants: [each test wires its own PostgreSQL/Qdrant/UDS fixtures and gateway subprocess; no test depends on state left by another test]
 //! Spec: Baseline §33.10; §34.0.1; ADR-0030; ADR-0031; ADR-0054; ADR-0056
@@ -8107,10 +8107,12 @@ fn concurrent_wiring_remember(
         &[&tenant.tenant_id],
     )
     .expect("lock only the primary tenant quota window");
+    let mut lock = Some(lock);
     let mut observer = tenant
         .owner_client()
         .expect("owner lock observation connection");
     tenant.rt.block_on(async {
+        let lock = &mut lock;
         tokio::join!(
             wiring_remember_call(primary.0, primary.1, tenant.workspace_id, "race", 3),
             async {
@@ -8122,7 +8124,12 @@ fn concurrent_wiring_remember(
                 .expect("primary remember reached its quota lock");
                 let response =
                     wiring_remember_call(foreign.0, foreign.1, foreign.2, "race", 4).await;
-                tokio::task::block_in_place(|| lock.commit().expect("release primary quota lock"));
+                tokio::task::block_in_place(|| {
+                    lock.take()
+                        .unwrap()
+                        .commit()
+                        .expect("release primary quota lock")
+                });
                 response
             }
         )
@@ -8375,6 +8382,7 @@ fn concurrent_wiring_note_put(
     process: &GatewayProcess,
     credential: &SyntheticServiceCredential,
     args: Value,
+    observe: fn(&mut postgres::Client, i32) -> Result<(), String>,
 ) -> ((u16, Value), (u16, Value)) {
     let mut blocker = tenant.owner_client().expect("owner quota lock connection");
     let pid = blocker
@@ -8387,23 +8395,64 @@ fn concurrent_wiring_note_put(
         &[&tenant.tenant_id],
     )
     .expect("hold quota after the receipt key is acquired");
+    let mut lock = Some(lock);
     let mut observer = tenant.owner_client().expect("owner lock observer");
     tenant.rt.block_on(async {
+        let lock = &mut lock;
         tokio::join!(
             wiring_note_call(process, credential, args.clone(), 4),
             async {
-                tokio::task::spawn_blocking(move || {
-                    wait_for_gateway_blocked_by(&mut observer, pid)
-                })
-                .await
-                .expect("join the lock observer")
-                .expect("first put holds the key and waits on quota");
+                tokio::task::spawn_blocking(move || observe(&mut observer, pid))
+                    .await
+                    .expect("join the lock observer")
+                    .expect("first put holds the key and waits on quota");
                 let response = wiring_note_call(process, credential, args, 5).await;
-                tokio::task::block_in_place(|| lock.commit().expect("release quota"));
+                tokio::task::block_in_place(|| {
+                    lock.take().unwrap().commit().expect("release quota")
+                });
                 response
             }
         )
     })
+}
+
+#[test]
+fn wiring_note_lock_preserves_observer_failure_and_releases_lock() {
+    run_db_fixture::<Fixture, _>("wiring_note_lock_cleanup", |mut handle| {
+        let credential =
+            wiring_remember_credential(&mut handle, SyntheticCredentialScopes::RememberWrite);
+        handle.seed_current_entitlement_and_window(2);
+        let mut server = start_wiring_gateway(&handle);
+        let unwind = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            concurrent_wiring_note_put(
+                &handle,
+                &server,
+                &credential,
+                wiring_note_create(handle.workspace_id, "lock-cleanup"),
+                |_, _| Err("deliberate lock observer failure".to_owned()),
+            )
+        }))
+        .expect_err("the observer failure must surface to the synchronous caller");
+        assert!(
+            unwind
+                .downcast_ref::<String>()
+                .unwrap()
+                .contains("deliberate lock observer failure")
+        );
+        server
+            .signal_terminate()
+            .expect("begin draining the fixture gateway");
+        server
+            .await_clean_exit()
+            .expect("settle accepted HTTP requests before probing the lock");
+        handle
+            .admin
+            .query_one(
+                "SELECT 1 FROM control.quota_windows WHERE tenant_id=$1 FOR UPDATE NOWAIT",
+                &[&handle.tenant_id],
+            )
+            .expect("the failed observer must release the PostgreSQL lock");
+    });
 }
 
 #[test]
@@ -8447,8 +8496,13 @@ fn wiring_note_production_put_replay_refusals_and_concurrency() {
             assert_wiring_note_state(&mut a, 1, 1, 1);
             assert_eq!(failed.0, 200);
             assert_tool_error(&failed.1, "DEPENDENCY_UNAVAILABLE");
-            let (winner, contender) =
-                concurrent_wiring_note_put(&a, &server_a, &a_write, race.clone());
+            let (winner, contender) = concurrent_wiring_note_put(
+                &a,
+                &server_a,
+                &a_write,
+                race.clone(),
+                wait_for_gateway_blocked_by,
+            );
             assert_eq!(contender.0, 200);
             assert_tool_error(&contender.1, "CONFLICT");
             assert_wiring_note_replay(&call(&a_write, race, 6), assert_wiring_note_stored(&winner));
@@ -8503,6 +8557,320 @@ fn wiring_note_peer_credential(handle: &mut Handle) -> SyntheticServiceCredentia
         1
     );
     peer
+}
+
+async fn wiring_continuity_call(
+    process: &GatewayProcess,
+    credential: &SyntheticServiceCredential,
+    arguments: Value,
+    id: u64,
+) -> (u16, Value) {
+    let (status, body) = raw_request(
+        process.address,
+        &tool_call_headers("continuity", &credential.bearer),
+        &rpc(id, "tools/call", call_params("continuity", arguments)),
+    )
+    .await;
+    let result = &body["result"]["structuredContent"];
+    println!(
+        "continuity HTTP id={id} status={status} error={} slot_version={} current_slot_version={} result_version={}",
+        body["error"]["data"]["code"]
+            .as_str()
+            .or(result["code"].as_str())
+            .unwrap_or("-"),
+        result["slot_version"],
+        result["current_slot_version"],
+        result["facets"][0]["current"]["facet_version"],
+    );
+    (status, body)
+}
+
+fn wiring_continuity_project(handle: &mut Handle) -> Value {
+    use humaux_adapters::continuity_repo::{RegisterContinuityProject, register_project};
+    use humaux_domain::continuity::ProjectId;
+
+    let project = Uuid::now_v7();
+    handle
+        .rt
+        .block_on(register_project(
+            &handle.runtime,
+            &handle.auth,
+            &RegisterContinuityProject {
+                project_id: ProjectId(project),
+                workspace_id: WorkspaceId(handle.workspace_id),
+                title: "MCP production continuity wiring",
+            },
+        ))
+        .expect("register scoped fixture project");
+    let source = handle.seed_workspace_visible_context_record();
+    let hash: String = handle
+        .admin
+        .query_one(
+            "SELECT encode(sha256(convert_to(content::text,'UTF8')), 'hex') \
+         FROM private.memory_records WHERE tenant_id=$1 AND memory_id=$2",
+            &[&handle.tenant_id, &source.memory_id],
+        )
+        .unwrap()
+        .get(0);
+    json!({
+        "action":"publish", "project_id":project, "workspace_id":handle.workspace_id,
+        "facet_kind":"GOAL", "body":{"goal":"first"},
+        "sources":{"memories":[{"memory_id":source.memory_id,"content_sha256":hash}],"evidence":[]}
+    })
+}
+
+fn assert_wiring_continuity_publish(response: &(u16, Value), version: i64) -> &Value {
+    assert_eq!(response.0, 200, "publish HTTP status");
+    let result = &response.1["result"]["structuredContent"];
+    assert_eq!(
+        result["slot_version"], version,
+        "publish slot version: {}",
+        response.1
+    );
+    assert_eq!(result["facet_version"], version, "publish facet version");
+    result
+}
+
+fn wiring_continuity_get(arguments: &Value) -> Value {
+    json!({"action":"get", "project_id":arguments["project_id"]})
+}
+
+fn assert_wiring_continuity_get(response: &(u16, Value), published: &Value, body: &Value) {
+    assert_eq!(response.0, 200, "get HTTP status");
+    let facet = &response.1["result"]["structuredContent"]["facets"][0];
+    assert_eq!(
+        facet["status"], "CURRENT",
+        "get current facet: {}",
+        response.1
+    );
+    assert_eq!(
+        facet["current"]["facet_version_id"],
+        published["facet_version_id"]
+    );
+    assert_eq!(facet["current"]["body"], *body);
+}
+
+fn assert_wiring_continuity_state(handle: &mut Handle, expected: i64) {
+    let row = handle
+        .admin
+        .query_one(
+            "SELECT (SELECT slot_version FROM private.continuity_facet_slots \
+                   WHERE tenant_id=$1 AND facet_kind='GOAL'), \
+                (SELECT count(*) FROM private.continuity_facet_versions WHERE tenant_id=$1), \
+                (SELECT count(*) FROM private.continuity_facet_memory_links WHERE tenant_id=$1)",
+            &[&handle.tenant_id],
+        )
+        .unwrap();
+    let state = (
+        row.get::<_, i64>(0),
+        row.get::<_, i64>(1),
+        row.get::<_, i64>(2),
+    );
+    println!("continuity SQL expected={expected} slot_versions_links={state:?}");
+    assert_eq!(
+        state,
+        (expected, expected, expected),
+        "atomic facet, slot and source link"
+    );
+}
+
+fn concurrent_wiring_continuity(
+    handle: &Handle,
+    server: &GatewayProcess,
+    credential: &SyntheticServiceCredential,
+    arguments: Value,
+) -> ((u16, Value), (u16, Value)) {
+    let project: Uuid = serde_json::from_value(arguments["project_id"].clone()).unwrap();
+    let mut blocker = handle.owner_client().unwrap();
+    let pid: i32 = blocker
+        .query_one("SELECT pg_backend_pid()", &[])
+        .unwrap()
+        .get(0);
+    let mut transaction = blocker.transaction().unwrap();
+    transaction.query_one(
+        "SELECT 1 FROM private.continuity_facet_slots WHERE project_id=$1 AND facet_kind='GOAL' FOR UPDATE",
+        &[&project],
+    ).unwrap();
+    let mut transaction = Some(transaction);
+    let mut observer = handle.owner_client().unwrap();
+    let mut peer = arguments.clone();
+    peer["body"] = json!({"goal":"peer"});
+    let (first, second, ()) = handle.rt.block_on(async {
+        let lock = &mut transaction;
+        tokio::join!(
+            wiring_continuity_call(server, credential, arguments, 11),
+            wiring_continuity_call(server, credential, peer, 12),
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    let deadline = Instant::now() + Duration::from_secs(2);
+                    loop {
+                        let waiting: i64 = observer.query_one(
+                            "WITH RECURSIVE blocked(pid) AS (SELECT $1::int UNION \
+                               SELECT a.pid FROM blocked b JOIN pg_stat_activity a \
+                               ON b.pid=ANY(pg_blocking_pids(a.pid)) WHERE a.datname=current_database() \
+                               AND a.usename='role_gateway' AND a.query LIKE '%publish_continuity_facet%') \
+                             SELECT count(*)-1 FROM blocked",
+                            &[&pid],
+                        ).expect("trace both production publish transactions").get(0);
+                        if waiting == 2 {
+                            println!("continuity PG concurrent publishers waiting={waiting}");
+                            break;
+                        }
+                        assert!(Instant::now() < deadline, "both facet publishers must reach the CAS lock, got {waiting}");
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                }).await.expect("observe both publishers waiting at the same CAS");
+                tokio::task::block_in_place(|| lock.take().unwrap().commit().unwrap());
+            }
+        )
+    });
+    (first, second)
+}
+
+#[test]
+fn wiring_continuity_production_read_publish_and_cas() {
+    run_db_fixture::<Fixture, _>(
+        "wiring_continuity_production_read_publish_and_cas",
+        |mut a| {
+            run_db_fixture::<Fixture, _>("wiring_continuity_foreign_tenant", |mut b| {
+                let both = SyntheticCredentialScopes::RememberWriteAndContextRead;
+                let a_write = wiring_remember_credential(&mut a, both);
+                let a_read =
+                    wiring_remember_credential(&mut a, SyntheticCredentialScopes::ContextRead);
+                let b_write = wiring_remember_credential(&mut b, both);
+                a.seed_current_entitlement_and_window(20);
+                b.seed_current_entitlement_and_window(10);
+                let args = wiring_continuity_project(&mut a);
+                let foreign = wiring_continuity_project(&mut b);
+                let server = GatewayProcess::start(&GatewayProcessConfig::for_fixture(
+                    &a,
+                    unused_loopback_address(),
+                ))
+                .unwrap();
+                let rt = a.rt.handle().clone();
+                let call = |who, arguments, id| {
+                    rt.block_on(wiring_continuity_call(&server, who, arguments, id))
+                };
+
+                let first = call(&a_write, args.clone(), 1);
+                let first = assert_wiring_continuity_publish(&first, 1);
+                assert_wiring_continuity_get(
+                    &call(&a_read, wiring_continuity_get(&args), 2),
+                    first,
+                    &args["body"],
+                );
+                let replay = call(&a_write, args.clone(), 3);
+                let replay = assert_wiring_continuity_publish(&replay, 2);
+                assert_ne!(
+                    replay["facet_version_id"], first["facet_version_id"],
+                    "repeated publish creates a new immutable version"
+                );
+                assert_eq!(
+                    replay["body_sha256"], first["body_sha256"],
+                    "repeated payload has identical digest"
+                );
+                assert_wiring_continuity_get(
+                    &call(&a_read, wiring_continuity_get(&args), 4),
+                    replay,
+                    &args["body"],
+                );
+
+                let foreign_published = call(&b_write, foreign.clone(), 5);
+                let foreign_published = assert_wiring_continuity_publish(&foreign_published, 1);
+                assert_wiring_continuity_get(
+                    &call(&b_write, wiring_continuity_get(&foreign), 6),
+                    foreign_published,
+                    &foreign["body"],
+                );
+                assert_tool_error(
+                    &call(&a_read, wiring_continuity_get(&foreign), 7).1,
+                    "NOT_FOUND",
+                );
+                let refused = call(&a_read, args.clone(), 8);
+                assert_eq!(refused.0, 403, "publish scope refusal");
+                assert_eq!(refused.1["error"]["data"]["code"], "FORBIDDEN");
+                a.revoke_service_credential(&a_read);
+                let revoked = call(&a_read, wiring_continuity_get(&args), 9);
+                assert_eq!(revoked.0, 401, "revoked get credential: {}", revoked.1);
+
+                let mut race = args.clone();
+                race["body"] = json!({"goal":"primary"});
+                let (first, second) = concurrent_wiring_continuity(&a, &server, &a_write, race);
+                let conflict_code = |response: &(u16, Value)| {
+                    response.1["result"]["structuredContent"]["code"] == "CONFLICT"
+                };
+                let (winner, loser, body) = if conflict_code(&first) {
+                    (&second, &first, json!({"goal":"peer"}))
+                } else {
+                    (&first, &second, json!({"goal":"primary"}))
+                };
+                let winner = assert_wiring_continuity_publish(winner, 3);
+                assert_eq!(loser.0, 200);
+                assert_eq!(loser.1["result"]["structuredContent"]["code"], "CONFLICT");
+                assert_eq!(
+                    loser.1["result"]["structuredContent"]["current_slot_version"],
+                    3
+                );
+                assert_wiring_continuity_get(
+                    &call(&a_write, wiring_continuity_get(&args), 13),
+                    winner,
+                    &body,
+                );
+                assert_wiring_continuity_state(&mut a, 3);
+                assert_wiring_continuity_state(&mut b, 1);
+            });
+        },
+    );
+}
+
+#[test]
+fn wiring_continuity_production_rolls_back_failed_commit() {
+    run_db_fixture::<Fixture, _>(
+        "wiring_continuity_production_rolls_back_failed_commit",
+        |mut handle| {
+            let credential = wiring_remember_credential(
+                &mut handle,
+                SyntheticCredentialScopes::RememberWriteAndContextRead,
+            );
+            handle.seed_current_entitlement_and_window(10);
+            let args = wiring_continuity_project(&mut handle);
+            let project: Uuid = serde_json::from_value(args["project_id"].clone()).unwrap();
+            let server = GatewayProcess::start(&GatewayProcessConfig::for_fixture(
+                &handle,
+                unused_loopback_address(),
+            ))
+            .unwrap();
+            let trigger = format!("wiring_continuity_{}", project.simple());
+            let mut owner = handle.owner_client().unwrap();
+            owner.batch_execute(&format!(
+            "CREATE FUNCTION public.{trigger}() RETURNS trigger LANGUAGE plpgsql AS $$ \
+             BEGIN RAISE EXCEPTION 'wiring continuity rejects commit' USING ERRCODE='23514'; END $$; \
+             CREATE CONSTRAINT TRIGGER {trigger} AFTER INSERT ON private.continuity_facet_versions \
+             DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.project_id = '{project}') \
+             EXECUTE FUNCTION public.{trigger}();"
+        )).unwrap();
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                handle.rt.block_on(wiring_continuity_call(
+                    &server,
+                    &credential,
+                    args.clone(),
+                    21,
+                ))
+            }));
+            owner.batch_execute(&format!(
+            "DROP TRIGGER {trigger} ON private.continuity_facet_versions; DROP FUNCTION public.{trigger}();"
+        )).unwrap();
+            let failed = result.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            assert_eq!(failed.0, 400, "publish commit fault");
+            assert_eq!(failed.1["error"]["data"]["code"], "INVALID_INPUT");
+            assert_wiring_continuity_state(&mut handle, 0);
+            let retry = handle
+                .rt
+                .block_on(wiring_continuity_call(&server, &credential, args, 22));
+            assert_wiring_continuity_publish(&retry, 1);
+            assert_wiring_continuity_state(&mut handle, 1);
+        },
+    );
 }
 
 #[test]
