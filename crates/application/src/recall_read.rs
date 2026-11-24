@@ -3019,7 +3019,7 @@ where
         sparse_only_outcome_block(
             request,
             completeness_inputs,
-            |outcome, lanes, provenance, code| accept(outcome, lanes, provenance, Some(code)),
+            |mut outcome, lanes, provenance, code| { outcome.class = humaux_retrieval::envelope::CompletenessClassWire::SemanticBounded; accept(outcome, lanes, provenance, Some(code)) },
         )
     }?;
     let counts = RecallQueryLogCounts {
