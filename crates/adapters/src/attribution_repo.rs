@@ -262,12 +262,15 @@ const READ_RECALL_PROJECTS: &str = r#"
         JOIN visible_edges AS edge ON edge.origin = reachable.origin
                                   AND edge.project_id = reachable.parent_id
     ), lineage AS MATERIALIZED (
-        SELECT origin, array_agg(project_id) AS ancestors FROM reachable GROUP BY origin
+        SELECT reachable.origin, array_agg(reachable.project_id) AS ancestors,
+               EXISTS (SELECT 1 FROM visible_edges AS edge
+                       WHERE edge.origin = reachable.origin AND edge.parent_id IS NULL) AS has_root
+        FROM reachable GROUP BY reachable.origin
     )
     SELECT source.project_id,
            CASE WHEN source.project_id = target.project_id THEN 'same'
                 WHEN related.ancestors && current_lineage.ancestors THEN 'related'
-                WHEN target.project_id IS NOT NULL THEN 'other'
+                WHEN related.has_root AND current_lineage.has_root THEN 'other'
            END,
            (SELECT child->>'title'
               FROM jsonb_array_elements(
