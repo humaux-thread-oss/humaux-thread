@@ -3019,7 +3019,7 @@ where
         sparse_only_outcome_block(
             request,
             completeness_inputs,
-            |outcome, lanes, provenance, code| accept(outcome, lanes, provenance, Some(code)),
+            |outcome, lanes, provenance, _| accept(outcome, lanes, provenance, None),
         )
     }?;
     let counts = RecallQueryLogCounts {
