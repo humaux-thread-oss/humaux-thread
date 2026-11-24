@@ -690,11 +690,12 @@ async fn g8p_registered_overlap(wrong_peer: bool) {
         follow
     );
     server.abort();
+    let stopped = server.await;
+    std::fs::remove_file(&path).expect("remove overlap socket");
     assert!(
-        server.await.unwrap_err().is_cancelled(),
+        stopped.is_err_and(|error| error.is_cancelled()),
         "stop overlap worker"
     );
-    std::fs::remove_file(&path).expect("remove overlap socket");
     if wrong_peer {
         assert!(!path.exists());
         assert_eq!(
