@@ -1,7 +1,7 @@
 //! `gateway::tests::ops_listener` — the real `humaux-gateway` binary's ops surface (ADR-0061 D-B, D-C, D-F): the
 //!   loopback `/metrics` and `/status`, the dependency-truthful status-word `/readyz`, the readiness flip on a removed
 //!   retrieval socket and on a PostgreSQL that refuses connections, the drain window, and no secret in `/status`.
-//! Depends-on: crates=[humaux-telemetry, humaux-testkit, postgres, serde_json, uuid]; services=[PostgreSQL(owner),
+//! Depends-on: crates=[humaux-telemetry, humaux-testkit, postgres, serde_json, uuid]; services=[PostgreSQL(owner) r=[ops.schema_migrations] w=[ops.schema_migrations], PostgreSQL(role_gateway) x=[ops.gateway_missing_migration],
 //!   HTTP(loopback), UDS(serve), subprocess(humaux-gateway), subprocess(kill)];
 //!   env=[CARGO_BIN_EXE_humaux-gateway, CARGO_MANIFEST_DIR, HUMAUX_GATEWAY_METRICS_ADDR, HUMAUX_GATEWAY_PG_DSN, HUMAUX_GATEWAY_SESSION_LOCK_CHECK_SECONDS, HUMAUX_TEST_PG_DSN,
 //!   HUMAUX_TEST_QDRANT_PORT]; modules=[adapters::tests::support::throwaway_db, gateway::bootstrap, humaux-testkit, telemetry::degrade]
@@ -533,6 +533,64 @@ fn readyz_requires_current_postgres_schema() {
             assert_eq!(pg["state"], "pass", "{pg}");
         }
     }
+}
+
+#[test]
+fn readyz_names_missing_ledger_entry_with_callable_probe() {
+    let test = "readyz_names_missing_ledger_entry_with_callable_probe";
+    let Some(_owner) = env_or_skip(test, "HUMAUX_TEST_PG_DSN", ExternalDep::Postgres) else {
+        return;
+    };
+    let Some(gateway_dsn) = env_or_skip(test, "HUMAUX_GATEWAY_PG_DSN", ExternalDep::Postgres)
+    else {
+        return;
+    };
+    let db = throwaway_db::create("c34_gw_ledger_gap").expect("migrated fixture");
+    // dep: PostgreSQL(owner) — remove one required ledger entry in this throwaway database
+    let missing: String = Client::connect(&db.dsn(), NoTls)
+        .expect("owner connects to fixture")
+        .query_one(
+            "DELETE FROM ops.schema_migrations
+              WHERE migration_id = (SELECT max(migration_id) FROM ops.schema_migrations)
+              RETURNING migration_id",
+            &[],
+        )
+        .expect("remove the head migration ledger entry")
+        .get(0);
+
+    let gateway_dsn = with_db(&gateway_dsn, &db.name);
+    // dep: PostgreSQL(role_gateway) — prove the function remains callable with the real runtime role
+    let reported: Option<String> = Client::connect(&gateway_dsn, NoTls)
+        .expect("gateway role connects to fixture")
+        .query_one(
+            "SELECT ops.gateway_missing_migration(ARRAY[$1::text])",
+            &[&missing],
+        )
+        .expect("migration function remains callable")
+        .get(0);
+    assert_eq!(reported.as_deref(), Some(missing.as_str()));
+
+    let (bind, ops) = (free_addr(), free_addr());
+    let _gateway = Gateway::start(&base_env(&gateway_dsn, bind, ops));
+    let ready = get(bind, "/readyz").expect("/readyz");
+    let live = get(bind, "/livez").expect("/livez");
+    let pg = &status(ops)["readiness"]["pg"];
+    eprintln!(
+        "callable_probe={reported:?} ready={} {} live={} pg={pg}",
+        ready.0,
+        ready.2.trim(),
+        live.0
+    );
+    assert_eq!(
+        (ready.0, ready.2.trim()),
+        (503, r#"{"status":"not_ready"}"#)
+    );
+    assert_eq!(live.0, 200);
+    assert_eq!(pg["state"], "fail");
+    assert_eq!(
+        pg["missing_object"],
+        format!("PostgreSQL as role_gateway (missing migration {missing})")
+    );
 }
 
 /// T-G3: PostgreSQL refuses `role_gateway` after boot ⇒ 503 `not_ready`, and `/status` names `pg`.
