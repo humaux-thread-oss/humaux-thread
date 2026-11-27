@@ -1018,6 +1018,52 @@ fn assert_drop_rolls_back_on_audit_failure(db: &mut Db, policy: &str, registry: 
     }
 }
 
+fn h3c_retention_probe(db: &mut Db) {
+    h3c_probe(db, "PARTITION_DROPPED");
+    db.sql(
+        "CREATE FUNCTION public.h3c_observe_drop() RETURNS event_trigger
+         LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+         BEGIN
+           IF EXISTS (SELECT 1 FROM pg_event_trigger_dropped_objects()
+                      WHERE object_type = 'table' AND original AND schema_name = 'ops') THEN
+             INSERT INTO public.h3c_observations (phase) VALUES ('drop');
+           END IF;
+         END $$;
+         CREATE EVENT TRIGGER h3c_drop ON sql_drop EXECUTE FUNCTION public.h3c_observe_drop();
+         CREATE TRIGGER h3c_registry AFTER UPDATE ON control.partition_registry FOR EACH ROW
+         WHEN (OLD.state <> 'DROPPED' AND NEW.state = 'DROPPED')
+         EXECUTE FUNCTION public.h3c_observe('registry');",
+    );
+}
+
+fn assert_h3c_retention_commit(c: &mut Client, registry: &str) {
+    let audit = c
+        .query_one(
+            "SELECT count(*), min(tenant_id::text), min(actor_id) FROM control.audit_events \
+              WHERE action = 'PARTITION_DROPPED' AND resource_id = $1",
+            &[&registry],
+        )
+        .expect("audit row");
+    assert_eq!(audit.get::<_, i64>(0), 1, "one §77 row in the same commit");
+    assert_eq!(
+        h3c_phases(c, "086", &["drop", "registry", "audit"]),
+        vec![
+            None,
+            None,
+            Some("00000000-0000-0000-0000-000000000000".into())
+        ],
+        "086 retention audit installs its system tenant after the effect"
+    );
+    assert_eq!(
+        audit.get::<_, Option<String>>(1).as_deref(),
+        Some("00000000-0000-0000-0000-000000000000")
+    );
+    assert_eq!(
+        audit.get::<_, Option<String>>(2).as_deref(),
+        Some("ops@example.test")
+    );
+}
+
 /// T-J1 (ADR-0063 D-J, card acceptance; review finding 5): an expired STAGE_RUNS month without holds, proposed by the
 /// real daemon proposer, is exported, detached and dropped RESTRICT by `retention execute` (exit 0): exactly that leaf
 /// is gone, the registry row is a complete receipt (the database's own row count, the export's sha256, the policy),
@@ -1034,21 +1080,7 @@ fn an_expired_month_without_holds_is_exported_detached_and_dropped_with_a_receip
     };
     let dir = export_dir("t_j1");
     let (policy, registry, leaf) = due_stage_leaf(&mut db, 3);
-    h3c_probe(&mut db, "PARTITION_DROPPED");
-    db.sql(
-        "CREATE FUNCTION public.h3c_observe_drop() RETURNS event_trigger
-         LANGUAGE plpgsql SET search_path = pg_catalog AS $$
-         BEGIN
-           IF EXISTS (SELECT 1 FROM pg_event_trigger_dropped_objects()
-                      WHERE object_type = 'table' AND original AND schema_name = 'ops') THEN
-             INSERT INTO public.h3c_observations (phase) VALUES ('drop');
-           END IF;
-         END $$;
-         CREATE EVENT TRIGGER h3c_drop ON sql_drop EXECUTE FUNCTION public.h3c_observe_drop();
-         CREATE TRIGGER h3c_registry AFTER UPDATE ON control.partition_registry FOR EACH ROW
-         WHEN (OLD.state <> 'DROPPED' AND NEW.state = 'DROPPED')
-         EXECUTE FUNCTION public.h3c_observe('registry');",
-    );
+    h3c_retention_probe(&mut db);
     let attached_before: i64 = db
         .client()
         .query_one(
@@ -1125,31 +1157,7 @@ fn an_expired_month_without_holds_is_exported_detached_and_dropped_with_a_receip
         .filter(|&&b| b == b'\n')
         .count();
     assert_eq!(lines, 3, "one line per dropped row");
-    let audit = c
-        .query_one(
-            "SELECT count(*), min(tenant_id::text), min(actor_id) FROM control.audit_events \
-              WHERE action = 'PARTITION_DROPPED' AND resource_id = $1",
-            &[&registry],
-        )
-        .expect("audit row");
-    assert_eq!(audit.get::<_, i64>(0), 1, "one §77 row in the same commit");
-    assert_eq!(
-        h3c_phases(c, "086", &["drop", "registry", "audit"]),
-        vec![
-            None,
-            None,
-            Some("00000000-0000-0000-0000-000000000000".into())
-        ],
-        "086 retention audit installs its system tenant after the effect"
-    );
-    assert_eq!(
-        audit.get::<_, Option<String>>(1).as_deref(),
-        Some("00000000-0000-0000-0000-000000000000")
-    );
-    assert_eq!(
-        audit.get::<_, Option<String>>(2).as_deref(),
-        Some("ops@example.test")
-    );
+    assert_h3c_retention_commit(c, &registry);
 }
 
 /// T-J2 (ADR-0063 D-I, review finding 4): with two expired months M1 and M2, `execute --registry-id M1` drops M1; the

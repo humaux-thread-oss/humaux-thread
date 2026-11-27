@@ -505,6 +505,7 @@ mod h3c_test_database;
 mod tests {
     use super::*;
     use humaux_application::partition_retention::{DropRequest, execute};
+    use postgres::{Client, NoTls};
 
     async fn assert_drill_collection_probe(
         status: &'static str,
@@ -643,48 +644,86 @@ mod tests {
         ) else {
             return;
         };
-        tokio::runtime::Builder::new_current_thread()
+        let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
-            .expect("runtime")
-            .block_on(async {
-                let executor = RetentionExecutor::connect(&dsn)
-                    .await
-                    .expect("checked PostgreSQL executor");
-                executor.close_for_test().await;
-                let port = partition_retention(executor);
-                let request = DropRequest {
-                    policy_id: Uuid::nil(),
-                    registry_id: Some(Uuid::nil()),
-                    export_dir: std::path::Path::new("."),
-                    lock_timeout: Duration::from_secs(1),
-                    dry_run: true,
-                };
-                let admin = |step_up_auth_context| RetentionAdmin {
-                    actor: "ops@example.test",
-                    reason: "H3C order probe",
-                    ticket: "H3C-088",
-                    trace_id: "h3c-088",
-                    step_up_auth_context,
-                };
-                let Err(error) = execute(&port, &request, admin(" ")).await else {
-                    panic!("088 invalid admin admitted");
-                };
-                assert!(
-                    matches!(&error, MaintenanceError::InvalidInput(reason)
+            .expect("runtime");
+        let executor = runtime
+            .block_on(RetentionExecutor::connect(&dsn))
+            .expect("checked PostgreSQL executor");
+        refuse_h3c_database_connections(&dsn);
+        runtime.block_on(async {
+            let port = partition_retention(executor);
+            let request = DropRequest {
+                policy_id: Uuid::nil(),
+                registry_id: Some(Uuid::nil()),
+                export_dir: std::path::Path::new("."),
+                lock_timeout: Duration::from_secs(1),
+                dry_run: true,
+            };
+            let admin = |step_up_auth_context| RetentionAdmin {
+                actor: "ops@example.test",
+                reason: "H3C order probe",
+                ticket: "H3C-088",
+                trace_id: "h3c-088",
+                step_up_auth_context,
+            };
+            let Err(error) = execute(&port, &request, admin(" ")).await else {
+                panic!("088 invalid admin admitted");
+            };
+            assert!(
+                matches!(&error, MaintenanceError::InvalidInput(reason)
                         if reason.contains("§77 Sensitive Admin Action")),
-                    "088 invalid admin must fail before BEGIN: {error:?}"
-                );
-                println!("088 invalid admin: {error:?}");
+                "088 invalid admin must fail before BEGIN: {error:?}"
+            );
+            println!("088 invalid admin: {error:?}");
 
-                let Err(error) = execute(&port, &request, admin("test-step-up")).await else {
-                    panic!("088 closed executor admitted BEGIN");
-                };
-                assert!(
-                    matches!(&error, MaintenanceError::Db(sqlx::Error::PoolClosed)),
-                    "088 valid admin must reach BEGIN on the closed pool: {error:?}"
-                );
-                println!("088 valid admin: {error:?}");
-            });
+            let Err(error) = execute(&port, &request, admin("test-step-up")).await else {
+                panic!("088 disabled fixture database admitted BEGIN");
+            };
+            let MaintenanceError::Db(error) = error else {
+                panic!("088 valid admin must reach BEGIN: {error:?}");
+            };
+            let error = error
+                .as_database_error()
+                .expect("088 PostgreSQL connection refusal");
+            assert_eq!(error.code().as_deref(), Some("55000"), "{error}");
+            assert!(
+                error
+                    .message()
+                    .contains("is not currently accepting connections"),
+                "088 valid admin must reach BEGIN on the disabled fixture database: {error}"
+            );
+            println!("088 valid admin: SQLSTATE 55000 {}", error.message());
+        });
+    }
+
+    fn refuse_h3c_database_connections(dsn: &str) {
+        // dep: PostgreSQL(owner) — make only the disposable database refuse connections after executor setup.
+        let mut fixture = Client::connect(dsn, NoTls).expect("connect to disposable database");
+        let row = fixture
+            .query_one(
+                "SELECT current_database()::text, quote_ident(current_database())",
+                &[],
+            )
+            .expect("identify disposable database");
+        let database: &str = row.get(0);
+        let quoted: &str = row.get(1);
+        assert!(database.starts_with("humaux_thread_c25_h3c_088_"));
+        drop(fixture);
+        let base = super::h3c_test_database::base_dsn("h3c_088").expect("test base DSN");
+        // dep: PostgreSQL(owner) — admin connection stays outside the disposable database.
+        let mut admin = Client::connect(&base, NoTls).expect("connect outside disposable database");
+        admin
+            .batch_execute(&format!("ALTER DATABASE {quoted} ALLOW_CONNECTIONS false"))
+            .expect("disable new connections to disposable database");
+        let terminated = admin
+            .query(
+                "SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE datname = $1",
+                &[&database],
+            )
+            .expect("terminate existing connections to disposable database");
+        assert!(!terminated.is_empty(), "the checked executor connected");
+        assert!(terminated.iter().all(|row| row.get::<_, bool>(0)));
     }
 }

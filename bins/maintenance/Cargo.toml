@@ -56,8 +56,6 @@ humaux-testkit = { path = "../../crates/testkit", optional = true }
 test-support = ["dep:humaux-testkit"]
 
 [dev-dependencies]
-# why: drive the production retention port with a closed executor pool; used-by: [tests]
-humaux-adapters = { path = "../../crates/adapters", features = ["test-support"] }
 # why: the §79.2 three-state skip contract (skip_or_fail); used-by: [tests]
 humaux-testkit = { path = "../../crates/testkit" }
 # why: parse the binary's JSON receipts; used-by: [tests]
