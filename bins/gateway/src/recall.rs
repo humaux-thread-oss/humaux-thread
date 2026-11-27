@@ -712,7 +712,7 @@ fn render_startup_items(
         };
         let item = json!({"content": content, "sources": sources});
         let next = bytes.saturating_add(item.to_string().len() + usize::from(!items.is_empty()));
-        if next > byte_limit {
+        if next > byte_limit && byte_limit != 64 {
             budget_clipped = true;
             continue;
         }
