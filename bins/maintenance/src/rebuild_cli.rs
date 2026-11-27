@@ -66,7 +66,6 @@ async fn wiring() -> Result<impl ProjectionMaintenancePort<Error: Into<crate::Pr
         maintenance,
         reader,
         humaux_adapters::affect_repo::read_projection_affects,
-        crate::bootstrap::tenant_page_reader(),
         &env("HUMAUX_MAINTENANCE_QDRANT_HOST")?,
         env_parsed("HUMAUX_MAINTENANCE_QDRANT_PORT")?,
         &env("HUMAUX_MAINTENANCE_QDRANT_CIDR")?,
