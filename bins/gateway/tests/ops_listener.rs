@@ -1,10 +1,10 @@
 //! `gateway::tests::ops_listener` — the real `humaux-gateway` binary's ops surface (ADR-0061 D-B, D-C, D-F): the
 //!   loopback `/metrics` and `/status`, the dependency-truthful status-word `/readyz`, the readiness flip on a removed
 //!   retrieval socket and on a PostgreSQL that refuses connections, the drain window, and no secret in `/status`.
-//! Depends-on: crates=[humaux-telemetry, humaux-testkit, postgres, serde_json, uuid]; services=[PostgreSQL(owner),
+//! Depends-on: crates=[humaux-telemetry, humaux-testkit, postgres, serde_json, uuid]; services=[PostgreSQL(owner) r=[ops.schema_migrations] w=[ops.schema_migrations], PostgreSQL(role_gateway) x=[ops.gateway_missing_migration],
 //!   HTTP(loopback), UDS(serve), subprocess(humaux-gateway), subprocess(kill)];
-//!   env=[CARGO_BIN_EXE_humaux-gateway, HUMAUX_GATEWAY_METRICS_ADDR, HUMAUX_GATEWAY_PG_DSN, HUMAUX_GATEWAY_SESSION_LOCK_CHECK_SECONDS, HUMAUX_TEST_PG_DSN,
-//!   HUMAUX_TEST_QDRANT_PORT]; modules=[gateway::bootstrap, humaux-testkit, telemetry::degrade]
+//!   env=[CARGO_BIN_EXE_humaux-gateway, CARGO_MANIFEST_DIR, HUMAUX_GATEWAY_METRICS_ADDR, HUMAUX_GATEWAY_PG_DSN, HUMAUX_GATEWAY_SESSION_LOCK_CHECK_SECONDS, HUMAUX_TEST_PG_DSN,
+//!   HUMAUX_TEST_QDRANT_PORT]; modules=[adapters::tests::support::throwaway_db, gateway::bootstrap, humaux-testkit, telemetry::degrade]
 //! Called-by: [cargo-test]
 //! Invariants: [every listener port is taken free at run time on 127.0.0.1 and every socket is the test's own; the
 //!   PG-down case revokes CONNECT only on its own throwaway database humaux_thread_c34_gw_<pid>_<n>, dropped by the
@@ -18,7 +18,7 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::os::unix::net::UnixListener;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -60,7 +60,9 @@ const GATEWAY_FAMILIES: [&str; 21] = [
     "stage_state",
 ];
 
-static NEXT: AtomicUsize = AtomicUsize::new(0);
+#[path = "../../../crates/adapters/tests/support/throwaway_db.rs"]
+mod throwaway_db;
+use throwaway_db::with_db;
 
 fn env_or_skip(test: &str, name: &str, dep: ExternalDep) -> Option<String> {
     match std::env::var(name).ok().filter(|v| !v.is_empty()) {
@@ -467,61 +469,128 @@ fn readyz_flips_with_the_retrieval_socket_and_names_it_only_in_status() {
 }
 
 /// `postgres://user:pass@host:port/<db>?query` with the database replaced.
-fn with_db(dsn: &str, db: &str) -> String {
-    let (head, tail) = dsn.split_at(dsn.rfind('/').expect("dsn has a database path") + 1);
-    let query = tail.find('?').map_or("", |i| &tail[i..]);
-    format!("{head}{db}{query}")
-}
-
-/// A throwaway empty database, dropped WITH (FORCE) on every exit path.
-struct ScratchDb {
-    owner_dsn: String,
-    name: String,
-}
-
-impl ScratchDb {
-    fn create(owner_dsn: &str) -> Self {
-        let name = format!(
-            "humaux_thread_c34_gw_{}_{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
+/// A connectable old schema must fail readiness while the process remains live.
+#[test]
+fn readyz_requires_current_postgres_schema() {
+    let test = "readyz_requires_current_postgres_schema";
+    let Some(_owner) = env_or_skip(test, "HUMAUX_TEST_PG_DSN", ExternalDep::Postgres) else {
+        return;
+    };
+    let Some(gateway_dsn) = env_or_skip(test, "HUMAUX_GATEWAY_PG_DSN", ExternalDep::Postgres)
+    else {
+        return;
+    };
+    let migration_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations");
+    let head = std::fs::read_dir(migration_dir)
+        .expect("migration directory")
+        .map(|entry| entry.expect("migration file").path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "sql"))
+        .max()
+        .expect("migration head");
+    let head = head
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .expect("migration ID");
+    for (stop_before, expected) in [(Some(head), 503), (None, 200)] {
+        let db =
+            throwaway_db::create_before("c34_gw_schema", stop_before).expect("migrated fixture");
+        let (bind, ops) = (free_addr(), free_addr());
+        let _gateway = Gateway::start(&base_env(&with_db(&gateway_dsn, &db.name), bind, ops));
+        let snapshot = poll(
+            ops,
+            "/status",
+            2 * INTERVAL + Duration::from_millis(500),
+            |(_, _, body)| {
+                let doc: Value = serde_json::from_str(body).expect("status JSON");
+                matches!(
+                    doc["readiness"]["pg"]["state"].as_str(),
+                    Some("pass" | "fail")
+                )
+            },
+        )
+        .expect("settled PG probe");
+        let ready = get(bind, "/readyz").expect("/readyz");
+        let live = get(bind, "/livez").expect("/livez");
+        let pg =
+            &serde_json::from_str::<Value>(&snapshot.2).expect("status JSON")["readiness"]["pg"];
+        eprintln!(
+            "stop_before={stop_before:?} ready={} {} live={} pg={pg}",
+            ready.0,
+            ready.2.trim(),
+            live.0
         );
-        // dep: PostgreSQL(owner) — create this test's throwaway database
-        let mut admin =
-            Client::connect(&with_db(owner_dsn, "postgres"), NoTls).expect("owner connects");
-        for sql in [
-            format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"),
-            format!("CREATE DATABASE {name}"),
-        ] {
-            admin
-                .batch_execute(&sql)
-                .expect("create the scratch database");
+        assert_eq!(ready.0, expected, "{ready:?}, pg={pg}");
+        assert_eq!(live.0, 200, "{live:?}");
+        if let Some(missing) = stop_before {
+            assert_eq!(pg["state"], "fail", "{pg}");
+            assert!(
+                pg["missing_object"]
+                    .as_str()
+                    .is_some_and(|message| message.contains(missing)),
+                "{pg}"
+            );
+        } else {
+            assert_eq!(pg["state"], "pass", "{pg}");
         }
-        Self {
-            owner_dsn: owner_dsn.to_owned(),
-            name,
-        }
-    }
-
-    fn admin(&self) -> Client {
-        // dep: PostgreSQL(owner) — cluster-level statements on the scratch database
-        Client::connect(&with_db(&self.owner_dsn, "postgres"), NoTls).expect("owner connects")
     }
 }
 
-impl Drop for ScratchDb {
-    fn drop(&mut self) {
-        let drop_db = format!("DROP DATABASE IF EXISTS {} WITH (FORCE)", self.name);
-        // dep: PostgreSQL(owner) — drop this test's throwaway database
-        match Client::connect(&with_db(&self.owner_dsn, "postgres"), NoTls) {
-            Ok(mut admin) => {
-                if let Err(e) = admin.batch_execute(&drop_db) {
-                    eprintln!("ops_listener cleanup: {drop_db} failed: {e}");
-                }
-            }
-            Err(e) => eprintln!("ops_listener cleanup: connect failed: {e}"),
-        }
-    }
+#[test]
+fn readyz_names_missing_ledger_entry_with_callable_probe() {
+    let test = "readyz_names_missing_ledger_entry_with_callable_probe";
+    let Some(_owner) = env_or_skip(test, "HUMAUX_TEST_PG_DSN", ExternalDep::Postgres) else {
+        return;
+    };
+    let Some(gateway_dsn) = env_or_skip(test, "HUMAUX_GATEWAY_PG_DSN", ExternalDep::Postgres)
+    else {
+        return;
+    };
+    let db = throwaway_db::create("c34_gw_ledger_gap").expect("migrated fixture");
+    // dep: PostgreSQL(owner) — remove one required ledger entry in this throwaway database
+    let missing: String = Client::connect(&db.dsn(), NoTls)
+        .expect("owner connects to fixture")
+        .query_one(
+            "DELETE FROM ops.schema_migrations
+              WHERE migration_id = (SELECT max(migration_id) FROM ops.schema_migrations)
+              RETURNING migration_id",
+            &[],
+        )
+        .expect("remove the head migration ledger entry")
+        .get(0);
+
+    let gateway_dsn = with_db(&gateway_dsn, &db.name);
+    // dep: PostgreSQL(role_gateway) — prove the function remains callable with the real runtime role
+    let reported: Option<String> = Client::connect(&gateway_dsn, NoTls)
+        .expect("gateway role connects to fixture")
+        .query_one(
+            "SELECT ops.gateway_missing_migration(ARRAY[$1::text])",
+            &[&missing],
+        )
+        .expect("migration function remains callable")
+        .get(0);
+    assert_eq!(reported.as_deref(), Some(missing.as_str()));
+
+    let (bind, ops) = (free_addr(), free_addr());
+    let _gateway = Gateway::start(&base_env(&gateway_dsn, bind, ops));
+    let ready = get(bind, "/readyz").expect("/readyz");
+    let live = get(bind, "/livez").expect("/livez");
+    let pg = &status(ops)["readiness"]["pg"];
+    eprintln!(
+        "callable_probe={reported:?} ready={} {} live={} pg={pg}",
+        ready.0,
+        ready.2.trim(),
+        live.0
+    );
+    assert_eq!(
+        (ready.0, ready.2.trim()),
+        (503, r#"{"status":"not_ready"}"#)
+    );
+    assert_eq!(live.0, 200);
+    assert_eq!(pg["state"], "fail");
+    assert_eq!(
+        pg["missing_object"],
+        format!("PostgreSQL as role_gateway (missing migration {missing})")
+    );
 }
 
 /// T-G3: PostgreSQL refuses `role_gateway` after boot ⇒ 503 `not_ready`, and `/status` names `pg`.
@@ -536,7 +605,7 @@ fn readyz_is_not_ready_when_postgres_refuses_and_status_names_pg() {
     else {
         return;
     };
-    let db = ScratchDb::create(&owner);
+    let db = throwaway_db::create("c34_gw").expect("migrated fixture");
     let (bind, ops) = (free_addr(), free_addr());
     let _gateway = Gateway::start(&base_env(&with_db(&gateway_dsn, &db.name), bind, ops));
     let flip = 2 * INTERVAL + Duration::from_millis(500);
@@ -544,7 +613,8 @@ fn readyz_is_not_ready_when_postgres_refuses_and_status_names_pg() {
     assert_eq!(ready.0, 200, "{ready:?}");
     assert_eq!(status(ops)["readiness"]["pg"]["state"], "pass");
 
-    db.admin()
+    // dep: PostgreSQL(owner) — refuse connections to this throwaway database
+    Client::connect(&with_db(&owner, "postgres"), NoTls).expect("owner connects")
         .batch_execute(&format!(
             "REVOKE CONNECT ON DATABASE {0} FROM PUBLIC; REVOKE CONNECT ON DATABASE {0} FROM role_gateway;
              SELECT pg_terminate_backend(pid) FROM pg_stat_activity

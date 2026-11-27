@@ -291,6 +291,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `projection.stream_checkpoints`
 - reads `projection.stream_log`
 - executes `control.maintenance_tenant_page`
+- executes `ops.gateway_missing_migration`
+- env `HUMAUX_BUILD_REQUIRED_MIGRATIONS`
 - env `HUMAUX_TEST_PG_DSN`
 - service `PostgreSQL(any)`
 - service `PostgreSQL(role_batch_issuer)`
@@ -1594,6 +1596,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `projection.stream_checkpoints`
 - reads `projection.stream_log`
 - executes `control.maintenance_tenant_page`
+- executes `ops.gateway_missing_migration`
+- env `HUMAUX_BUILD_REQUIRED_MIGRATIONS`
 - env `HUMAUX_TEST_PG_DSN`
 - service `PostgreSQL(any)`
 - service `PostgreSQL(role_batch_issuer)`
@@ -1733,6 +1737,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `projection.stream_checkpoints`
 - reads `projection.stream_log`
 - executes `control.maintenance_tenant_page`
+- executes `ops.gateway_missing_migration`
+- env `HUMAUX_BUILD_REQUIRED_MIGRATIONS`
 - env `HUMAUX_TEST_PG_DSN`
 - service `PostgreSQL(any)`
 - service `PostgreSQL(role_batch_issuer)`
@@ -2186,6 +2192,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `projection.stream_checkpoints`
 - reads `projection.stream_log`
 - executes `control.maintenance_tenant_page`
+- executes `ops.gateway_missing_migration`
+- env `HUMAUX_BUILD_REQUIRED_MIGRATIONS`
 - env `HUMAUX_TEST_PG_DSN`
 - service `PostgreSQL(any)`
 - service `PostgreSQL(role_batch_issuer)`
@@ -3173,6 +3181,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `projection.stream_checkpoints`
 - reads `projection.stream_log`
 - executes `control.maintenance_tenant_page`
+- executes `ops.gateway_missing_migration`
+- env `HUMAUX_BUILD_REQUIRED_MIGRATIONS`
 - env `HUMAUX_TEST_PG_DSN`
 - service `PostgreSQL(any)`
 - service `PostgreSQL(role_batch_issuer)`
@@ -4507,6 +4517,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `projection.stream_checkpoints`
 - reads `projection.stream_log`
 - executes `control.maintenance_tenant_page`
+- executes `ops.gateway_missing_migration`
+- env `HUMAUX_BUILD_REQUIRED_MIGRATIONS`
 - env `HUMAUX_TEST_PG_DSN`
 - service `PostgreSQL(any)`
 - service `PostgreSQL(role_batch_issuer)`
@@ -4976,6 +4988,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `projection.stream_checkpoints`
 - reads `projection.stream_log`
 - executes `control.maintenance_tenant_page`
+- executes `ops.gateway_missing_migration`
+- env `HUMAUX_BUILD_REQUIRED_MIGRATIONS`
 - env `HUMAUX_TEST_PG_DSN`
 - service `PostgreSQL(any)`
 - service `PostgreSQL(role_batch_issuer)`
@@ -5381,6 +5395,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `projection.stream_checkpoints`
 - reads `projection.stream_log`
 - executes `control.maintenance_tenant_page`
+- executes `ops.gateway_missing_migration`
+- env `HUMAUX_BUILD_REQUIRED_MIGRATIONS`
 - env `HUMAUX_TEST_PG_DSN`
 - service `PostgreSQL(any)`
 - service `PostgreSQL(role_batch_issuer)`
@@ -9247,6 +9263,22 @@ executed by:
 - process(humaux-maintenance): `maintenance::rls_check`
 - process(humaux-private-worker): `adapters::jobs`
 
+### `ops.gateway_missing_migration`
+read by:
+
+written by:
+
+executed by:
+- (no process): `gateway::tests::ops_listener`
+- process(cargo-xtask): `adapters::postgres`
+- process(humaux-admin): `adapters::postgres`
+- process(humaux-consolidation-worker): `adapters::postgres`
+- process(humaux-gateway): `adapters::postgres`
+- process(humaux-maintenance): `adapters::postgres`
+- process(humaux-private-worker): `adapters::postgres`
+- process(humaux-public-worker): `adapters::postgres`
+- process(humaux-retrieval-worker): `adapters::postgres`
+
 ### `ops.global_anonymous_public_dispatch_live_lease`
 read by:
 
@@ -10008,6 +10040,7 @@ read by:
 - (no process): `adapters::tests::health_snapshot`
 - (no process): `adapters::tests::support::throwaway_db`
 - (no process): `admin::tests::probes`
+- (no process): `gateway::tests::ops_listener`
 - (no process): `maintenance::tests::billing_legacy_migration`
 - (no process): `maintenance::tests::billing_slot_migration`
 - (no process): `maintenance::tests::onboarding`
@@ -10022,6 +10055,8 @@ read by:
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
+- (no process): `adapters::tests::support::throwaway_db`
+- (no process): `gateway::tests::ops_listener`
 - (no process): `maintenance::tests::drill`
 - process(cargo-xtask): `maintenance::migrate`
 - process(cargo-xtask): `xtask::serial_lane`
@@ -14477,6 +14512,7 @@ executed by:
 - `gateway::tests::memory_get_frontier`
 - `gateway::tests::oauth_chooser`
 - `gateway::tests::oauth_flow`
+- `gateway::tests::ops_listener`
 - `gateway::tests::query_embedding_rpc`
 - `gateway::tests::recall_embedding_cache`
 - `gateway::tests::semantic_recall_wiring`
