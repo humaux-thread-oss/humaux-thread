@@ -660,14 +660,14 @@ mod tests {
                     lock_timeout: Duration::from_secs(1),
                     dry_run: true,
                 };
-                let mut admin = RetentionAdmin {
+                let admin = |step_up_auth_context| RetentionAdmin {
                     actor: "ops@example.test",
                     reason: "H3C order probe",
                     ticket: "H3C-088",
                     trace_id: "h3c-088",
-                    step_up_auth_context: " ",
+                    step_up_auth_context,
                 };
-                let Err(error) = execute(&port, &request, admin).await else {
+                let Err(error) = execute(&port, &request, admin(" ")).await else {
                     panic!("088 invalid admin admitted");
                 };
                 assert!(
@@ -677,8 +677,7 @@ mod tests {
                 );
                 println!("088 invalid admin: {error:?}");
 
-                admin.step_up_auth_context = "test-step-up";
-                let Err(error) = execute(&port, &request, admin).await else {
+                let Err(error) = execute(&port, &request, admin("test-step-up")).await else {
                     panic!("088 closed executor admitted BEGIN");
                 };
                 assert!(
