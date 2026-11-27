@@ -9652,6 +9652,7 @@ executed by:
 ### `ops.private_inference_rpc_calls`
 read by:
 - (no process): `consolidation-worker::tests::consolidation_hop_e2e`
+- (no process): `consolidation-worker::tests::derived_dispatch_e2e`
 - (no process): `private-worker::tests::distill_hop_e2e`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
@@ -11309,6 +11310,7 @@ executed by:
 
 ### `private.memory_consolidation_inputs`
 read by:
+- (no process): `consolidation-worker::tests::derived_dispatch_e2e`
 - process(cargo-xtask): `adapters::consolidation_reasoner`
 - process(cargo-xtask): `adapters::postgres`
 - process(cargo-xtask): `maintenance::rls_check`
@@ -11341,6 +11343,7 @@ executed by:
 
 ### `private.memory_consolidation_runs`
 read by:
+- (no process): `consolidation-worker::tests::derived_dispatch_e2e`
 - process(cargo-xtask): `adapters::consolidation_reasoner`
 - process(cargo-xtask): `domain::consolidate`
 - process(cargo-xtask): `maintenance::rls_check`
