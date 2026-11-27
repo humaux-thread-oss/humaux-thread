@@ -6609,6 +6609,7 @@ modules:
 - `gateway::tests::ops_listener`
 - `gateway::tests::service_credentials`
 - `gateway::tests::singleton`
+- `maintenance::bootstrap`
 - `maintenance::rls_check`
 - `maintenance::switch_visible`
 - `maintenance::tests::billing_legacy_migration`
