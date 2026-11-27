@@ -5983,6 +5983,15 @@ fn direction_h3c_checks(
     let async_and_then = field(25) == "option-and-then"
         && field(26) == "core"
         && !["-", field(0)].contains(&field(55));
+    let static_default = |policy| {
+        shape == policy
+            && field(4) != "-"
+            && row["declared"]["def_id"] == field(8)
+            && field(14) == "core"
+            && field(16) == field(38)
+            && row["declared"] != row["selected"]
+            && row["body_origin"].is_string()
+    };
     if let Some((pool, method)) = symbol.rsplit_once("::")
         && pool.starts_with("humaux_adapters::postgres::")
         && matches!(method, "connect" | "connect_with")
@@ -6045,10 +6054,19 @@ fn direction_h3c_checks(
         }
         "humaux_adapters::byok::ssrf::CustomEndpointPolicy#core::default::Default#default" => {
             serde_json::json!({
-                "static_default": shape == policy && field(4) != "-" && row["declared"]["def_id"] == field(8)
-                    && field(14) == "core" && field(16) == field(38) && row["declared"] != row["selected"] && row["body_origin"].is_string(),
+                "static_default": static_default(policy),
                 "policy_slot": field(42) == "4" && field(60) == "humaux_adapters::byok::OpenAiCompatibleProvider::with_egress_transport",
             })
+        }
+        "r4::public_projection::Policy#core::default::Default#default"
+            if root.ends_with("h2-work/observer-fixture") =>
+        {
+            let forwarded = row["sink_body_origin"]
+                .as_str()
+                .and_then(|body| body.rsplit_once('\t'))
+                .is_some_and(|(_, slots)| slots.split(',').any(|slot| slot == "4"));
+            serde_json::json!({"static_default": static_default("r4::public_projection::Policy"),
+                "policy_slot": field(42) == "4" && forwarded})
         }
         _ if symbol.starts_with("humaux_adapters::email::RecipientAllowlist::") => {
             serde_json::json!({

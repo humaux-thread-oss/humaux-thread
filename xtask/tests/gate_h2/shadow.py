@@ -521,6 +521,13 @@ def async_and_then(row):
     return native[25:27] == ["option-and-then", "core"] and native[55] not in {"-", native[0]}
 
 
+def static_default(row, policy):
+    n = row["native"]
+    return bool(n[59] == policy and n[4] != "-" and n[8] == row["declared"]["def_id"]
+                and n[14] == "core" and n[16] == n[38]
+                and row["declared"] != row["selected"] and row.get("body_origin"))
+
+
 def h3c_async_fixtures(evidence, rows):
     cases = {}
     for row in rows:
@@ -885,9 +892,7 @@ def h3c_checks(row):
                                           } and row["outer_port_role"] == "application")}
     policy = "humaux_adapters::byok::ssrf::CustomEndpointPolicy"
     if symbol == f"{policy}#core::default::Default#default":
-        return {"static_default": (shape == policy and n[4] != "-" and n[8] == row["declared"]["def_id"]
-                                   and n[14] == "core" and n[16] == n[38]
-                                   and row["declared"] != row["selected"] and bool(row.get("body_origin"))),
+        return {"static_default": static_default(row, policy),
                 "policy_slot": n[42] == "4" and n[60] == "humaux_adapters::byok::OpenAiCompatibleProvider::with_egress_transport"}
     if symbol.startswith("humaux_adapters::provisioning::"):
         return {"guard_impl": n[61] != "-" and n[65] != "-" and n[70] == "bootstrap::MaintenanceGuard"
@@ -1085,17 +1090,27 @@ def observer_fixture(observer, env, work, evidence, driver, sysroot, matrix_sour
     assert slot == control["native"][42]
     assert slot in control["sink_body_origin"].rsplit("\t", 1)[-1].split(",")
     assert slot not in candidate["sink_body_origin"].rsplit("\t", 1)[-1].split(",")
-    async_fixtures = {}
+    h3c_fixtures = {}
     for site in sites.values():
         row = site.get("compiler")
-        if site["key"][2] == "r4/bin []" and row and row["registration_symbol"] == "r4::public_projection::h3c_dsn":
-            owner = row["owner"].split("::{closure#")[0]
-            assert owner not in async_fixtures, owner
-            async_fixtures[owner] = site
-    assert len(async_fixtures) == 7
-    all_witnesses = [*(witness(sites[key]) for key in ledger), *(witness(site) for site in async_fixtures.values())]
+        if site["key"][2] != "r4/bin []" or not row:
+            continue
+        owner = row["owner"].split("::{closure#")[0]
+        if row["registration_symbol"] == "r4::public_projection::h3c_dsn":
+            checks = {"async_and_then": async_and_then(row)}
+        elif row["spelling"] == "Default::default" and ("::h3c_default_" in owner or owner.endswith(">::create")):
+            forwarded = row.get("sink_body_origin", "").rsplit("\t", 1)[-1].split(",")
+            checks = {"static_default": static_default(row, "r4::public_projection::Policy"),
+                      "policy_slot": row["native"][42] == "4" and "4" in forwarded}
+        else:
+            continue
+        assert owner not in h3c_fixtures, owner
+        h3c_fixtures[owner] = (site, checks)
+    assert len(h3c_fixtures) == 10
+    all_witnesses = [*(witness(sites[key]) for key in ledger),
+                     *(witness(site) for site, _ in h3c_fixtures.values() if tuple(site["key"]) not in ledger)]
     pinned = {"head": head, "matrix_source": matrix_source, "witnesses": all_witnesses,
-              "h3c": {owner: site["key"] for owner, site in async_fixtures.items()}}
+              "h3c": {owner: site["key"] for owner, (site, _) in h3c_fixtures.items()}}
 
     def observe(payload):
         dump(proof_dir / "compiler-proof.json", payload)
@@ -1116,12 +1131,16 @@ def observer_fixture(observer, env, work, evidence, driver, sysroot, matrix_sour
 
     observed = observe(pinned)
     assert "compiler-proof-rejected\t" not in observed, observed
-    async_report, = (json.loads(line.split("\t", 1)[1]) for line in observed.splitlines() if line.startswith("compiler-h3c\t"))
-    async_python = {owner: [site["key"], {"async_and_then": async_and_then(site["compiler"])}]
-                    for owner, site in async_fixtures.items()}
-    assert async_report == async_python and sum(v[1]["async_and_then"] for v in async_report.values()) == 1
-    assert async_report["inbound::h3c_option"][1]["async_and_then"]
-    dump(evidence / "h3c-option-rust-checks.json", async_report)
+    fixture_report, = (json.loads(line.split("\t", 1)[1]) for line in observed.splitlines() if line.startswith("compiler-h3c\t"))
+    assert fixture_report == {owner: [site["key"], checks] for owner, (site, checks) in h3c_fixtures.items()}
+    passed = {owner for owner, (_, checks) in fixture_report.items() if all(checks.values())}
+    assert passed == {"inbound::h3c_option", "public_projection::h3c_default_policy"}, fixture_report
+    for owner, (site, checks) in h3c_fixtures.items():
+        if owner not in passed:
+            control = "inbound::h3c_option" if "async_and_then" in checks else "public_projection::h3c_default_policy"
+            red(site["key"][1].rsplit("::", 1)[-1], witness(h3c_fixtures[control][0]), witness(site),
+                json.dumps(fixture_report[owner]), "compiled fixture rejected by the focused native predicate")
+    dump(evidence / "h3c-fixture-rust-checks.json", fixture_report)
     actual = decisions(observed)
     assert actual == approved, {name: ("ALLOW" if key in actual else "H", allowed)
                                 for name, (key, allowed) in bindings.items() if (key in actual) != allowed}
