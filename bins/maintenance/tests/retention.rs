@@ -4,14 +4,14 @@
 //!   key, every hold and refusal re-derived in the database (also when `control.partition_drop` is called directly),
 //!   the export (mode 0600) / DETACH / DROP RESTRICT / receipt / §77 commit, the re-run no-op, the dry runs, the
 //!   creator's idempotence and its closed --months-ahead range, the daemon's horizon value per missed month, and the
-//!   table_key closed set against the Rust enum. H3C observes the retention and redrive commits through the
-//!   real maintenance CLI, with database-local probes in the disposable fixtures.
+//!   table_key closed set against the Rust enum.
 //! Depends-on: crates=[humaux-adapters, postgres, serde_json, tokio, uuid]; services=[PostgreSQL(owner)
 //!   r=[control.audit_events, control.partition_registry, ops.commit_seq_seq, ops.jobs, ops.outbox] w=[control.partition_registry, control.private_reasoning_domains, control.retention_policies,
 //!   control.tenants,
 //!   ops.maintenance_receipts, ops.model_call_ledger, ops.retrieval_provider_budget_reservations, ops.stage_runs,
 //!   ops.distill_calls, ops.jobs, ops.outbox, private.contribution_executions, private.evidence_objects] x=[control.partition_create_month, control.partition_drop,
-//!   control.partition_drop_check, control.partition_parent, control.retention_policy_approve], PostgreSQL(role_maintenance),
+//!   control.partition_drop_check, control.partition_parent, control.retention_policy_approve],
+//!   PostgreSQL(role_maintenance) x=[ops.auto_redrive_schema_failed],
 //!   PostgreSQL(role_migration_owner), subprocess(humaux-maintenance), subprocess(shasum)];
 //!   env=[CARGO_TARGET_TMPDIR, HUMAUX_MIGRATOR_PG_DSN]; modules=[adapters::maintenance_repo, adapters::postgres,
 //!   maintenance::tests::support::throwaway]
@@ -878,23 +878,19 @@ fn h3c_seed_redrive(c: &mut Client) -> (String, uuid::Uuid) {
     (tenant, job)
 }
 
-#[test]
-fn h3c_085_087_redrive_scope_effect_and_audit_are_atomic() {
-    let Some(mut db) = head("h3c_085_087_redrive_scope_effect_and_audit_are_atomic") else {
-        return;
-    };
-    let (tenant, job) = h3c_seed_redrive(db.client());
-    h3c_probe(&mut db, "DISTILL_AUTO_REDRIVE");
+fn h3c_redrive_probe(db: &mut Db) {
+    h3c_probe(db, "DISTILL_AUTO_REDRIVE");
     db.sql(
         "CREATE TRIGGER h3c_redrive_gate AFTER UPDATE ON ops.jobs FOR EACH ROW
          WHEN (OLD.auto_redrives = 0 AND NEW.auto_redrives = 1)
          EXECUTE FUNCTION h3c_fixture.observe('redrive gate');
          CREATE TRIGGER h3c_redrive_effect AFTER UPDATE ON ops.jobs FOR EACH ROW
          WHEN (OLD.status = 'DEAD' AND NEW.status = 'PENDING')
-         EXECUTE FUNCTION h3c_fixture.observe('requeue effect');
-         ALTER TABLE control.audit_events ADD CONSTRAINT h3c_reject_redrive
-         CHECK (action <> 'DISTILL_AUTO_REDRIVE') NOT VALID;",
+         EXECUTE FUNCTION h3c_fixture.observe('requeue effect');",
     );
+}
+
+fn h3c_sweep_once(db: &Db) -> (Option<i32>, Value, String) {
     let env = throwaway::serve_keys(
         throwaway::free_addr(),
         &db.maintenance_dsn,
@@ -905,18 +901,36 @@ fn h3c_085_087_redrive_scope_effect_and_audit_are_atomic() {
     let env: Vec<_> = env.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
     let mut args = vec!["sweep", "once"];
     args.extend(ADMIN);
-    let redrive = |exit, failed, affected| {
-        let (code, receipt, stderr) = outcome(&throwaway::run(&args, &env));
+    outcome(&throwaway::run(&args, &env))
+}
+
+fn h3c_redrive_task(receipt: &Value) -> &Value {
+    receipt["tasks"]
+        .as_array()
+        .and_then(|tasks| tasks.iter().find(|task| task["task"] == "redrive"))
+        .expect("085/087 sweep redrive receipt")
+}
+
+#[test]
+fn h3c_085_087_redrive_scope_effect_and_audit_are_atomic() {
+    let Some(mut db) = head("h3c_085_087_redrive_scope_effect_and_audit_are_atomic") else {
+        return;
+    };
+    let (tenant, job) = h3c_seed_redrive(db.client());
+    h3c_redrive_probe(&mut db);
+    db.sql(
+        "ALTER TABLE control.audit_events ADD CONSTRAINT h3c_reject_redrive
+         CHECK (action <> 'DISTILL_AUTO_REDRIVE') NOT VALID;",
+    );
+    let redrive = |db: &Db, exit, failed, affected| {
+        let (code, receipt, stderr) = h3c_sweep_once(db);
         println!("085/087 sweep exit={code:?} {receipt} {stderr}");
         assert_eq!(
             code,
             Some(exit),
             "085/087 sweep receipt: {receipt} {stderr}"
         );
-        let run = receipt["tasks"]
-            .as_array()
-            .and_then(|tasks| tasks.iter().find(|task| task["task"] == "redrive"))
-            .expect("085/087 sweep redrive receipt");
+        let run = h3c_redrive_task(&receipt);
         assert_eq!(run["ran"], true, "{run}");
         assert_eq!(run["failed"], failed, "{run}");
         assert_eq!(run["affected"], affected, "{run}");
@@ -956,7 +970,7 @@ fn h3c_085_087_redrive_scope_effect_and_audit_are_atomic() {
         println!("085/087 independent committed state {actual:?}");
     };
 
-    let failed = redrive(1, 1, 0);
+    let failed = redrive(&db, 1, 1, 0);
     assert!(
         failed["error"]
             .as_str()
@@ -967,7 +981,7 @@ fn h3c_085_087_redrive_scope_effect_and_audit_are_atomic() {
     h3c_phases(db.client(), "085/087 rollback", &[]);
     db.sql("ALTER TABLE control.audit_events DROP CONSTRAINT h3c_reject_redrive");
 
-    redrive(0, 0, 1);
+    redrive(&db, 0, 0, 1);
     state(db.client(), "PENDING", 0, 1, "PENDING", 1);
     assert_eq!(
         h3c_phases(
@@ -978,6 +992,63 @@ fn h3c_085_087_redrive_scope_effect_and_audit_are_atomic() {
         vec![Some(tenant); 3],
         "087 tenant GUC is in scope at the redrive door and audit"
     );
+}
+
+#[test]
+fn h3c_087_redrive_door_requires_the_seed_tenant_scope() {
+    let Some(mut db) = head("h3c_087_redrive_door_requires_the_seed_tenant_scope") else {
+        return;
+    };
+    let (tenant, job) = h3c_seed_redrive(db.client());
+    h3c_redrive_probe(&mut db);
+    let mut maintenance =
+        Client::connect(&db.maintenance_dsn, postgres::NoTls).expect("maintenance fixture");
+    let mut wrong_scope = maintenance.transaction().expect("wrong-scope transaction");
+    wrong_scope
+        .batch_execute("SET LOCAL humaux.tenant_id = '00000000-0000-0000-0000-000000000000'")
+        .expect("install a different tenant scope");
+    let error = wrong_scope
+        .query(
+            "SELECT * FROM ops.auto_redrive_schema_failed($1::text::uuid, interval '1 hour', 1)",
+            &[&tenant],
+        )
+        .expect_err("087 wrong tenant scope must be refused by the redrive door");
+    let error = error.as_db_error().expect("0221 PostgreSQL refusal");
+    assert_eq!(
+        (error.code().code(), error.message()),
+        ("42501", "tenant_context_mismatch")
+    );
+    println!(
+        "087 wrong scope for seed tenant {tenant}: 42501 {}",
+        error.message()
+    );
+    wrong_scope.rollback().expect("roll back rejected control");
+
+    let (code, receipt, stderr) = h3c_sweep_once(&db);
+    let row = db
+        .client()
+        .query_one(
+            "SELECT (SELECT tenant FROM h3c_fixture.observations WHERE phase = 'redrive gate'),
+                status, auto_redrives FROM ops.jobs WHERE job_id = $1",
+            &[&job],
+        )
+        .expect("read the seeded job and gate observation from another connection");
+    let actual = (
+        row.get::<_, Option<String>>(0),
+        row.get::<_, &str>(1),
+        row.get::<_, i16>(2),
+    );
+    assert_eq!(
+        actual,
+        (Some(tenant.clone()), "PENDING", 1),
+        "087 seed tenant {tenant} must reach the redrive door with its own GUC: {receipt} {stderr}"
+    );
+    println!("087 seed tenant admitted: {actual:?}");
+    let run = h3c_redrive_task(&receipt);
+    assert_eq!(code, Some(0), "{receipt} {stderr}");
+    assert_eq!(run["ran"], true, "{run}");
+    assert_eq!(run["failed"], 0, "{run}");
+    assert_eq!(run["affected"], 1, "{run}");
 }
 
 fn assert_drop_rolls_back_on_audit_failure(db: &mut Db, policy: &str, registry: &str, dir: &Path) {
@@ -1063,6 +1134,21 @@ fn assert_h3c_retention_commit(c: &mut Client, registry: &str) {
         audit.get::<_, Option<String>>(2).as_deref(),
         Some("ops@example.test")
     );
+}
+
+#[test]
+fn h3c_086_successful_drop_and_audit_share_the_writer_transaction() {
+    let Some(mut db) = head("h3c_086_successful_drop_and_audit_share_the_writer_transaction")
+    else {
+        return;
+    };
+    let dir = export_dir("h3c_086");
+    let (policy, registry, _) = due_stage_leaf(&mut db, 3);
+    h3c_retention_probe(&mut db);
+    let (code, receipt, stderr) = outcome(&execute(&db, &policy, Some(&registry), &dir, false));
+    assert_eq!(code, Some(0), "{receipt} {stderr}");
+    assert_eq!(receipt["outcome"], "dropped", "{receipt}");
+    assert_h3c_retention_commit(db.client(), &registry);
 }
 
 /// T-J1 (ADR-0063 D-J, card acceptance; review finding 5): an expired STAGE_RUNS month without holds, proposed by the
