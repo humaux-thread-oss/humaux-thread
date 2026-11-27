@@ -43,6 +43,137 @@ targets = [
   { symbol = "humaux_adapters::postgres::load_pool_settings", definition = "crates/adapters/src/postgres.rs", facades = [], sites = ["body.s3.c0.n1:call"] },
 ]
 
+[[direction_wiring]]
+file = "bins/gateway/src/bootstrap.rs"
+item = "bootstrap::ContextRecallReadWiring::new"
+profile = "humaux_gateway/lib []"
+kind = "wiring-item"
+basis = "ADR-0139 U3; MCP context-read wiring construction"
+targets = [
+  { symbol = "humaux_adapters::postgres::RuntimeDbPool", definition = "crates/adapters/src/postgres.rs", facades = ["humaux_gateway::bootstrap::RuntimeDbPool@bins/gateway/src/bootstrap.rs"], sites = ["signature.c0.n2:type"] },
+]
+
+[[direction_wiring]]
+file = "bins/gateway/src/bootstrap.rs"
+item = "bootstrap::CredentialGatewaySettings::build_guard"
+profile = "humaux_gateway/lib []"
+kind = "wiring-item"
+basis = "ADR-0139 U3; startup guard settings and assembly"
+targets = [
+  { symbol = "humaux_adapters::postgres::RuntimeDbPool", definition = "crates/adapters/src/postgres.rs", facades = ["humaux_gateway::bootstrap::RuntimeDbPool@bins/gateway/src/bootstrap.rs"], sites = ["signature.c0.n3:type"] },
+]
+
+[[direction_wiring]]
+file = "bins/gateway/src/bootstrap.rs"
+item = "bootstrap::McpWiring::new"
+profile = "humaux_gateway/lib []"
+kind = "wiring-item"
+basis = "ADR-0139 U3; startup MCP application port assembly"
+targets = [
+  { symbol = "humaux_adapters::postgres::RuntimeDbPool", definition = "crates/adapters/src/postgres.rs", facades = ["humaux_gateway::bootstrap::RuntimeDbPool@bins/gateway/src/bootstrap.rs"], sites = ["signature.c0.n2:type"] },
+]
+
+[[direction_wiring]]
+file = "bins/gateway/src/bootstrap.rs"
+item = "bootstrap::acquire_gateway_lock"
+profile = "humaux_gateway/lib []"
+kind = "wiring-item"
+basis = "ADR-0139 U3; startup deployment singleton initialization"
+targets = [
+  { symbol = "humaux_adapters::postgres::RuntimeDbPool", definition = "crates/adapters/src/postgres.rs", facades = ["humaux_gateway::bootstrap::RuntimeDbPool@bins/gateway/src/bootstrap.rs"], sites = ["signature.c0.n1:type"] },
+  { symbol = "humaux_adapters::postgres::SessionLock", definition = "crates/adapters/src/postgres.rs", facades = ["humaux_gateway::bootstrap::SessionLock@bins/gateway/src/bootstrap.rs"], sites = ["signature.c0.n4:type"] },
+]
+
+[[direction_wiring]]
+file = "bins/gateway/src/bootstrap.rs"
+item = "bootstrap::build_gateway_guard"
+profile = "humaux_gateway/lib []"
+kind = "wiring-item"
+basis = "ADR-0139 U3; construction and injection of gateway guard ports"
+targets = [
+  { symbol = "humaux_adapters::postgres::RuntimeDbPool", definition = "crates/adapters/src/postgres.rs", facades = ["humaux_gateway::bootstrap::RuntimeDbPool@bins/gateway/src/bootstrap.rs"], sites = ["signature.c0.n2:type"] },
+]
+
+[[direction_wiring]]
+file = "bins/gateway/src/bootstrap.rs"
+item = "bootstrap::build_semantic_recall_runtime"
+profile = "humaux_gateway/lib []"
+kind = "wiring-item"
+basis = "ADR-0139 U3; startup semantic recall client and port assembly"
+targets = [
+  { symbol = "humaux_adapters::postgres::RuntimeDbPool", definition = "crates/adapters/src/postgres.rs", facades = ["humaux_gateway::bootstrap::RuntimeDbPool@bins/gateway/src/bootstrap.rs"], sites = ["signature.c0.n2:type"] },
+]
+
+[[direction_wiring]]
+file = "bins/gateway/src/bootstrap.rs"
+item = "bootstrap::confirmation_note_port"
+profile = "humaux_gateway/lib []"
+kind = "wiring-item"
+basis = "ADR-0139 U3; startup confirmation note port injection"
+targets = [
+  { symbol = "humaux_adapters::postgres::RuntimeDbPool", definition = "crates/adapters/src/postgres.rs", facades = ["humaux_gateway::bootstrap::RuntimeDbPool@bins/gateway/src/bootstrap.rs"], sites = ["signature.c0.n2:type"] },
+]
+
+[[direction_wiring]]
+file = "bins/gateway/src/bootstrap.rs"
+item = "bootstrap::oauth_chooser"
+profile = "humaux_gateway/lib []"
+kind = "wiring-item"
+basis = "ADR-0139 U3; OAuth chooser port injection at router startup"
+targets = [
+  { symbol = "humaux_adapters::postgres::RuntimeDbPool", definition = "crates/adapters/src/postgres.rs", facades = ["humaux_gateway::bootstrap::RuntimeDbPool@bins/gateway/src/bootstrap.rs"], sites = ["signature.c0.n2:type"] },
+]
+
+[[direction_wiring]]
+file = "bins/gateway/src/bootstrap.rs"
+item = "bootstrap::oauth_dynamic_registry"
+profile = "humaux_gateway/lib []"
+kind = "wiring-item"
+basis = "ADR-0139 U3; OAuth dynamic registry port assembly at router startup"
+targets = [
+  { symbol = "humaux_adapters::postgres::RuntimeDbPool", definition = "crates/adapters/src/postgres.rs", facades = ["humaux_gateway::bootstrap::RuntimeDbPool@bins/gateway/src/bootstrap.rs"], sites = ["signature.c0.n2:type"] },
+]
+
+[[direction_wiring]]
+file = "bins/gateway/src/bootstrap.rs"
+item = "bootstrap::oauth_http_ports"
+profile = "humaux_gateway/lib []"
+kind = "wiring-item"
+basis = "ADR-0139 U3; OAuth HTTP port composition before serving"
+targets = [
+  { symbol = "humaux_adapters::postgres::RuntimeDbPool", definition = "crates/adapters/src/postgres.rs", facades = ["humaux_gateway::bootstrap::RuntimeDbPool@bins/gateway/src/bootstrap.rs"], sites = ["signature.c0.n2:type"] },
+]
+
+[[direction_wiring]]
+file = "bins/gateway/src/bootstrap.rs"
+item = "bootstrap::parse_pool"
+profile = "humaux_gateway/lib []"
+kind = "wiring-item"
+basis = "ADR-0139 U3; gateway pool configuration at startup"
+targets = [
+  { symbol = "humaux_adapters::postgres::PoolSettings", definition = "crates/adapters/src/postgres.rs", facades = ["humaux_gateway::bootstrap::PoolSettings@bins/gateway/src/bootstrap.rs"], sites = ["signature.c0.n7:type"] },
+]
+
+[[direction_wiring]]
+file = "bins/gateway/src/bootstrap.rs"
+item = "bootstrap::passwordless_login_port"
+profile = "humaux_gateway/lib []"
+kind = "wiring-item"
+basis = "ADR-0139 U3; passwordless port assembly before serving"
+targets = [
+  { symbol = "humaux_adapters::postgres::RuntimeDbPool", definition = "crates/adapters/src/postgres.rs", facades = ["humaux_gateway::bootstrap::RuntimeDbPool@bins/gateway/src/bootstrap.rs"], sites = ["signature.c0.n2:type"] },
+]
+
+[[direction_wiring]]
+file = "bins/gateway/src/bootstrap.rs"
+item = "bootstrap::validate_timeout_order"
+profile = "humaux_gateway/lib []"
+kind = "wiring-item"
+basis = "ADR-0139 U3; startup validation of gateway pool settings"
+targets = [
+  { symbol = "humaux_adapters::postgres::PoolSettings", definition = "crates/adapters/src/postgres.rs", facades = ["humaux_gateway::bootstrap::PoolSettings@bins/gateway/src/bootstrap.rs"], sites = ["signature.c0.n1:type"] },
+]
+
 [[module]]
 id = "knowledge_lifecycle"
 # ADR-0130: expanded from MD1 source_top_level_map; package module_layers for roots/tests.
