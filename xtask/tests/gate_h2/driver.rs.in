@@ -531,16 +531,30 @@ impl<'tcx> Calls<'_, 'tcx> {
 
     fn h3d_application_port(&self, usage: &ValueUse) -> Option<DefId> {
         let sink = self.registration_symbol(usage.sink)?;
-        (usage.slot == Some(0)
-            && matches!(
+        if usage.slot != Some(0)
+            || !matches!(
                 sink.as_str(),
                 "humaux_gateway::recall::SemanticRecallRuntime::new"
                     | "humaux_application::recall_read::RerankLane::new"
                     | "humaux_gateway::cached_embedding::CachedEmbeddingPort::new"
                     | "h3d_fixture::application::install"
-            ))
-        .then_some(usage.port)
-        .flatten()
+            )
+        {
+            return None;
+        }
+        let port = usage.port?;
+        let signature = self
+            .tcx
+            .fn_sig(usage.sink)
+            .instantiate_identity()
+            .skip_norm_wip()
+            .skip_binder();
+        (signature
+            .inputs()
+            .first()
+            .and_then(|input| self.port_type(*input))
+            == Some(port))
+        .then_some(port)
     }
 
     fn local_use(

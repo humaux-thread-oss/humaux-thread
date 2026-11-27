@@ -1054,8 +1054,11 @@ def h3d_fixture_sources(root, raw, work, evidence, driver, matrix_source, env):
     tokio, = {item["version"] for item in tomllib.loads(lock.read_text())["package"] if item["name"] == "tokio"}
     source = (HERE / "fixture" / "async_serve.rs.in").read_text()
     branch = '[] => { let _ = serve().await; }\n        ["--version"] => println!("1"),'
+    install = "let resource = Box::new(outbound::resource());\n    application::install(resource)"
     cases = {
         "clean": source,
+        "option-map": source.replace(install, "Some(()).map(|()| application::install(Box::new(outbound::resource())))")
+            .replace("fn wire() -> Box<dyn application::Port>", "fn wire() -> Option<Box<dyn application::Port>>"),
         "fake-cli": source.replace("args.iter().map(String::as_str).collect::<Vec<_>>()",
                                    "Vec::<&str>::new()"),
         "fake-entry": source.replace("async fn main()", "async fn pretend_startup()")
@@ -1064,7 +1067,13 @@ def h3d_fixture_sources(root, raw, work, evidence, driver, matrix_source, env):
         "non-serve": source.replace(branch, '[] => (),\n        ["--version"] => { let _ = serve().await; }'),
         "discarded-port": source.replace("fn wire() -> Box<dyn application::Port>", "fn wire()")
             .replace("application::install(resource)", "let _: Box<dyn application::Port> = resource;"),
+        "untyped-sink": source.replace("fn install(port: Box<dyn Port>) -> Box<dyn Port>",
+                                       "fn install<T: Port + 'static>(port: Box<T>) -> Box<dyn Port>"),
+        "deferred-closure": source.replace(install, "|| application::install(Box::new(outbound::resource()))")
+            .replace("fn wire() -> Box<dyn application::Port>", "fn wire() -> impl FnOnce() -> Box<dyn application::Port>"),
         "request-loop": source.replace("let _port = wire();", "for _ in 0..2 { let _port = wire(); }"),
+        "error-arm": source.replace("let _pool = checked_pool().await?;\n    let _port = wire();\n    Ok(())",
+                                    "match checked_pool().await { Ok(()) => Ok(()), Err(()) => { let _ = wire(); Err(()) } }"),
         "reused": source.replace("let _port = wire();", "let _port = wire();\n    for _ in 0..2 { let _ = wire(); }"),
         "unpolled": source.replace("serve().await", "serve()"),
         "substitute-await": source.replace("serve().await", "ignore(serve()).await")
@@ -1261,17 +1270,19 @@ def observer_fixture(observer, env, work, evidence, driver, sysroot, matrix_sour
     for name, report in h3d_native.items():
         proof, = report.values()
         checks = (bool(proof["chain"]), proof["application_port"])
-        expected = (name in {"clean", "discarded-port"}, name != "discarded-port")
+        positive = name in {"clean", "option-map"}
+        port_fault = name in {"discarded-port", "untyped-sink"}
+        expected = (positive or port_fault, not port_fault)
         assert checks == expected, (name, proof)
-        if name != "clean":
-            field = "application_port" if name == "discarded-port" else "chain"
+        if not positive:
+            field = "application_port" if port_fault else "chain"
             result = subprocess.run([sys.executable, "-c",
                 "import json, sys; assert bool(json.load(sys.stdin)[sys.argv[1]]), 'H3D rejected ' + sys.argv[1]",
                 field], input=json.dumps(proof), text=True, capture_output=True)
             assert result.returncode == 1 and f"H3D rejected {field}" in result.stderr, (name, result)
             (evidence / f"h3d-{name}-red.log").write_text(f"EXIT=1\n{json.dumps(proof)}\n{result.stderr}")
             print(f"FIRST RED H3D {name}: {field}", flush=True)
-    dump(evidence / "h3d-fixture-green.json", h3d_native["clean"])
+    dump(evidence / "h3d-fixture-green.json", {name: h3d_native[name] for name in ("clean", "option-map")})
     fixture_report, = (json.loads(line.split("\t", 1)[1]) for line in observed.splitlines() if line.startswith("compiler-h3c\t"))
     assert fixture_report == {owner: [site["key"], checks] for owner, (site, checks) in h3c_fixtures.items()}
     passed = {owner for owner, (_, checks) in fixture_report.items() if all(checks.values())}
