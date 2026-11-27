@@ -7705,37 +7705,25 @@ async fn check_startup_ryw(
     [own, foreign]: [Uuid; 2],
 ) {
     let workspace = handle.workspace_id;
-    let (status, remember) = remember_with_subjects(
-        client.address,
-        client.bearer,
-        61,
+    let own_receipt =
+        remember_startup_receipt(client, workspace, 61, "R3 own receipt", vec![own]).await;
+    let foreign_receipt = remember_startup_receipt(
+        client,
         workspace,
-        "R3 own temporary receipt",
-        vec![own],
-        vec![],
-    )
-    .await;
-    assert_eq!(status, 200, "{remember}");
-    let own_receipt = assert_tool_response(&remember, ToolName::Remember);
-    let (status, remember) = remember_with_subjects(
-        client.address,
-        client.bearer,
         62,
-        workspace,
-        "R3 foreign temporary receipt",
+        "R3 mixed receipt",
         vec![own, foreign],
-        vec![],
     )
     .await;
-    assert_eq!(status, 200, "{remember}");
-    let foreign_receipt = assert_tool_response(&remember, ToolName::Remember);
     let linked = tokio::task::block_in_place(|| {
         [
-            (own_receipt, "own unindexed lesson"),
-            (foreign_receipt, "foreign unindexed lesson"),
+            (&own_receipt, "own unindexed lesson"),
+            (&foreign_receipt, "foreign unindexed lesson"),
         ]
         .map(|(receipt, label)| seed_startup_overlay_memory(handle, receipt, label, own))
     });
+    let pending =
+        remember_startup_receipt(client, workspace, 63, "R3 still temporary", vec![own]).await;
     let wire = RecallProjectWire {
         address: client.address,
         bearer: client.bearer,
@@ -7744,7 +7732,7 @@ async fn check_startup_ryw(
     let mut replay = wire.args();
     replay["query"] = json!(REUSE_R3_QUERY);
     replay["subject_ids"] = json!([own]);
-    replay["consistency_token"] = foreign_receipt["consistency_token"].clone();
+    replay["consistency_token"] = pending["consistency_token"].clone();
     let recall = wire.call("r3-index-and-overlay-control", replay).await;
     assert!(
         recalled_memory_ids(&recall).contains(&linked[0].to_string()),
@@ -7754,50 +7742,62 @@ async fn check_startup_ryw(
         !recalled_memory_ids(&recall).contains(&linked[1].to_string()),
         "ordinary Recall applies its customer gate to the foreign linked Memory"
     );
-    for receipt in [own_receipt, foreign_receipt] {
-        let ordinary =
-            json!({"workspace_id":workspace, "consistency_token":receipt["consistency_token"]});
-        let base = startup_call(client, ordinary.clone()).await;
-        let recent = base["recent_evidence"].as_array().unwrap();
+    let ordinary =
+        json!({"workspace_id":workspace, "consistency_token":pending["consistency_token"]});
+    let base = startup_call(client, ordinary.clone()).await;
+    assert_eq!(
+        base["recent_evidence"],
+        json!([{
+            "evidence_id": pending["evidence_id"],
+            "processing_state": "ISSUED",
+            "payload": "R3 still temporary"
+        }]),
+        "existing Context uses the valid receipt for pending unlinked Evidence"
+    );
+    let mut opted_in = ordinary;
+    opted_in["reference"] =
+        json!({"query":REUSE_R3_QUERY,"project_id":current,"subject_ids":[own]});
+    let mut with_reference = startup_call(client, opted_in).await;
+    let reference = with_reference
+        .as_object_mut()
+        .unwrap()
+        .remove("reference")
+        .expect("indexed Memory reference")
+        .to_string();
+    assert!(reference.contains(REUSE_R3_LABELS[7]), "{reference}");
+    for forbidden in [
+        "unindexed lesson",
+        "temporary",
+        "recent_evidence",
+        "evidence_id",
+    ] {
         assert!(
-            recent
-                .iter()
-                .any(|item| item["evidence_id"] == receipt["evidence_id"]),
-            "valid receipt must exercise ordinary Context RYW: {base}"
+            !reference.contains(forbidden),
+            "RYW reached references: {reference}"
         );
-        assert_eq!(
-            recent
-                .iter()
-                .any(|item| item["evidence_id"] == foreign_receipt["evidence_id"]),
-            receipt == foreign_receipt,
-            "the first receipt must not read the later foreign event: {base}"
-        );
-        let mut opted_in = ordinary;
-        opted_in["reference"] =
-            json!({"query":REUSE_R3_QUERY,"project_id":current,"subject_ids":[own]});
-        let mut with_reference = startup_call(client, opted_in).await;
-        let reference = with_reference
-            .as_object_mut()
-            .unwrap()
-            .remove("reference")
-            .expect("indexed Memory reference");
-        assert!(
-            reference.to_string().contains(REUSE_R3_LABELS[7]),
-            "{reference}"
-        );
-        for forbidden in [
-            "unindexed lesson",
-            "temporary",
-            "recent_evidence",
-            "evidence_id",
-        ] {
-            assert!(
-                !reference.to_string().contains(forbidden),
-                "RYW reached references: {reference}"
-            );
-        }
-        assert_same_startup_base(&base, with_reference);
     }
+    assert_same_startup_base(&base, with_reference);
+}
+
+async fn remember_startup_receipt(
+    client: ContextWire<'_>,
+    workspace: Uuid,
+    id: u64,
+    payload: &str,
+    subjects: Vec<Uuid>,
+) -> Value {
+    let (status, response) = remember_with_subjects(
+        client.address,
+        client.bearer,
+        id,
+        workspace,
+        payload,
+        subjects,
+        vec![],
+    )
+    .await;
+    assert_eq!(status, 200, "{response}");
+    assert_tool_response(&response, ToolName::Remember).clone()
 }
 
 fn seed_startup_overlay_memory(
