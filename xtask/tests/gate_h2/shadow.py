@@ -1,0 +1,813 @@
+"""ADR-0139 H2: collect callable identities for one release configuration."""
+
+from collections import Counter, defaultdict
+from difflib import unified_diff
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+import tomllib
+
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[2]
+NIGHTLY = "+nightly-2026-11-23"
+STABLE = "+1.100.0"
+# ADR-0139 baseline from #922 and the approved registration delta from R923 artifact 15179787979.
+BASELINE = {
+    "rows": 90770,
+    "before": "09c796d52d11f95f0c72a41ac278f6d0a7ba982525e7031a5d7749939dbb4c28",
+    "after": "1b7d94f1fd5b405229e0838e1f4111acd97b6f77ef04eeceafda96d64e4b8c6f",
+    "registrations": [
+        ["bins/admin/src/mechanism.rs","mechanism::connect_pool","humaux-admin/bin []","body.s3.c0.n1","call"],
+        ["bins/consolidation-worker/src/bootstrap.rs","bootstrap::connect_pool","humaux-consolidation-worker/bin []","body.s3.c0.n1","call"],
+        ["bins/maintenance/src/rebuild_cli.rs","rebuild_cli::wiring","humaux-maintenance/bin []","body.s3.c0.n2","call"],
+        ["bins/maintenance/src/serve.rs","serve::connect_pool","humaux-maintenance/bin []","body.s3.c0.n1","call"],
+        ["bins/private-worker/src/main.rs","connect_pool","humaux-private-worker/bin []","body.s3.c0.n1","call"],
+        ["bins/public-worker/src/main.rs","connect_pool","humaux-public-worker/bin []","body.s3.c0.n1","call"],
+        ["bins/retrieval-worker/src/main.rs","connect_pool","humaux-retrieval-worker/bin []","body.s2.c0.n1","call"],
+    ],
+}
+CALLABLE_IDENTITY = (
+    "span", "span_end", "expansion_span", "from_expansion", "owner", "kind", "spelling",
+    "unit", "declared", "selected", "source_role", "target_role", "qualified_trait", "unresolved",
+)
+FIXTURE = {
+    ("inbound.rs", 8): ("inbound.rs", 6, "ALLOW"),
+    ("inbound.rs", 12): ("public_projection.rs", 8, "DENY"),
+    ("inbound.rs", 19): ("public_projection.rs", 4, "DENY"),
+    ("inbound.rs", 27): ("public_projection.rs", 4, "DENY"),
+    ("inbound.rs", 31): (None, None, "H"),
+    ("model.rs", 9): ("public_projection.rs", 4, "DENY"),
+    ("model.rs", 19): ("model.rs", 16, "ALLOW"),
+    ("inbound.rs", 61): ("public_projection.rs", 8, "ALLOW"),
+    ("inbound.rs", 62): ("public_projection.rs", 4, "DENY"),
+}
+
+
+def dump(path, value):
+    path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n")
+
+
+def run(args, **kwargs):
+    args = list(map(str, args))
+    print("$", shlex.join(args), flush=True)
+    return subprocess.run(args, check=True, text=True, **kwargs)
+
+
+def output(args):
+    return run(args, stdout=subprocess.PIPE).stdout
+
+
+def relative(path):
+    return Path(path).resolve().relative_to(ROOT).as_posix()
+
+
+def position(raw):
+    if raw == "-":
+        return None
+    path, line, column = raw.rsplit(":", 2)
+    path = Path(path)
+    if path.is_absolute() and path.is_relative_to(ROOT):
+        path = path.relative_to(ROOT)
+    return {"file": path.as_posix(), "line": int(line), "column": int(column)}
+
+
+def definition(fields):
+    if fields[0] == "-":
+        return None
+    return dict(zip(("def_id", "path", "crate", "span"), [*fields[:3], position(fields[3])]))
+
+
+def extract(raw, roles, include_origin=False):
+    units = []
+    rows = []
+    for receipt in sorted(raw.glob("*.tsv")):
+        *records, header = receipt.read_text().splitlines()
+        tag, source, crate, features, target, out_dir = header.split("\t")
+        assert tag == "unit", receipt
+        unit = [source, crate, features, target, out_dir]
+        units.append(unit)
+        for record in records:
+            (start, end, expansion, owner, kind, spelling, expanded,
+             qualified_trait, unresolved, *defs) = record.split("\t")
+            route = defs[10:]
+            assert (len(route) == 1 and not route[0]) or len(route) % 6 == 0, record
+            row = {
+                "span": position(start), "span_end": position(end),
+                "expansion_span": position(expansion), "from_expansion": expanded == "true",
+                "owner": owner, "kind": kind, "spelling": spelling, "unit": unit,
+                "qualified_trait": qualified_trait == "true",
+                "declared": definition(defs[:4]), "selected": definition(defs[4:8]),
+                "registration_symbol": defs[8] or None,
+                "selected_name": position(defs[9]),
+                "route": [{"kind": route[i], "binding": route[i + 1], **definition(route[i + 2:i + 6])}
+                          for i in range(0, len(route) - 1, 6)],
+                "unresolved": unresolved or None,
+            }
+            row["source_role"] = roles(row["span"])
+            row["declared_role"] = roles(row["declared"]["span"])
+            selected = row["selected"]
+            row["target_role"] = roles(selected["span"]) if selected else None
+            for hop in row["route"]:
+                hop["role"] = roles(hop["span"])
+            row["verdict"], row["reason"] = verdict(row)
+            if include_origin:
+                row["_origin"] = "\t".join([*unit, record])
+            rows.append(row)
+    return units, rows
+
+
+def verdict(row):
+    source, target = row["source_role"], row["target_role"]
+    if not row["selected"]:
+        return "H", row["unresolved"]
+    if any(hop["kind"] == "export" and forbidden(source, hop["role"]) for hop in row["route"]):
+        return "DENY", "facade-layer-direction"
+    if source and row["selected"]["crate"] in {"std", "core", "alloc", "proc_macro"}:
+        return "ALLOW", "standard-library"
+    if not source or not target:
+        return "H", "unmapped-role"
+    if source == target and row["span"]["file"] == row["selected"]["span"]["file"]:
+        return "ALLOW", "same-file-role"
+    if (source == "inbound" and target == "outbound" and row["kind"] == "call"
+            and row["qualified_trait"] and not row["from_expansion"]
+            and row["declared_role"] == "application"):
+        return "ALLOW", "qualified-application-port"
+    if forbidden(source, target):
+        return "DENY", "direct-layer-direction"
+    return "H", "facade-or-cross-file-role-review"
+
+
+def forbidden(source, target):
+    return target == "test" or source in {"domain", "contracts", "application", "inbound"} and target == "outbound"
+
+
+def qualified(symbol, profile):
+    head, sep, rest = symbol.partition("::")
+    package, kind = profile.split(" ", 1)[0].rsplit("/", 1)
+    if head == f"{package}@{kind}":
+        head = package.replace("-", "_")
+    return head + sep + rest
+
+
+def compiler_identity(row, site):
+    selected = row["selected"]
+    if not selected or not selected["span"]:
+        return None, None, None
+    symbol = row["registration_symbol"]
+    exports = [hop for hop in row["route"] if hop["kind"] == "export"]
+    if any(not hop["span"] or not hop["def_id"] for hop in exports):
+        return symbol, selected["span"]["file"], None
+    exports = [hop for hop in exports if hop["span"]["file"] != site["key"][0]]
+    facades = list(dict.fromkeys(f'{hop["binding"]}@{hop["span"]["file"]}' for hop in exports))
+    return symbol, selected["span"]["file"], facades
+
+
+def span_key(span):
+    return (span.get("file"), span.get("line"), span.get("column")) if span else None
+
+
+def certify(row, site, registrations, assemblies):
+    if not registrations:
+        return row["verdict"], row["reason"], None
+    symbol, definition, facades = compiler_identity(row, site)
+    if len(registrations) == 1:
+        profile = site["key"][2]
+        entry = registrations[0]
+        wiring, outbound = site["usage"]
+        legal_use = (outbound if entry["kind"] == "OutboundItem"
+                     else wiring and span_key(row["selected_name"]) in assemblies)
+        registered_facades = [qualified(hop.rsplit("@", 1)[0], profile) + "@" + hop.rsplit("@", 1)[1]
+                              for hop in entry["facades"]]
+        if (legal_use and row["kind"] == "call" and not row["from_expansion"]
+            and row["target_role"] == "outbound"
+            and row["selected"]["def_id"] == row["declared"]["def_id"]
+            and row["reason"] != "facade-layer-direction"
+            and (symbol, definition, facades) ==
+                (qualified(entry["symbol"], profile), entry["definition"], registered_facades)):
+            return "ALLOW", "exact-registration", entry
+    return "H", "stale-compiler-registration", None
+
+
+def fixture_check(rows):
+    for (file, line), expected in FIXTURE.items():
+        matches = [r for r in rows if location(r) == (file, line)]
+        actual = []
+        for row in matches:
+            dest = row["selected"]["span"] if row["selected"] else None
+            actual.append((dest and dest["file"], dest and dest["line"], row["verdict"]))
+        assert actual == [expected], f"fixture {file}:{line}: expected {expected}, got {actual}"
+    port, concrete = [next(r for r in rows if location(r) == ("inbound.rs", line))
+                      for line in (61, 62)]
+    assert (port["declared"]["path"].endswith("StoreRead::load_via_trait")
+            and port["declared"]["def_id"] != port["selected"]["def_id"]), port
+    assert concrete["declared"] == concrete["selected"], concrete
+
+
+def h3_fixture_check(payload):
+    rows, sites, ledger = (payload[key] for key in ("rows", "sites", "ledger"))
+    targets = {(row["unit"][0], row["unit"][1]): {"name": "r4", "kind": ["lib"]} for row in rows}
+    observer = "\n".join(
+        label + "\t" + json.dumps(row)
+        for label, records in (("compiler-site", sites), ("compiler-registration", ledger),
+                               ("compiler-assembly", payload["assemblies"]))
+        for row in records
+    )
+    proved, entries = compiler_sites(observer, rows, targets)
+    assert sum(bool(site.get("registration")) for site in proved.values()) == len(entries) == 1, (
+        "stale-compiler-registration"
+    )
+    wire, second, runtime, hidden, execute, hidden_hop = (site["compiler"] for site in proved.values())
+    assert wire["verdict"] == "ALLOW" and wire["reason"] == "exact-registration"
+    assert second["verdict"] == "DENY" and wire["span"]["line"] == second["span"]["line"]
+    assert second["span"]["column"] > wire["span"]["column"], "same-line position collapsed"
+    assert runtime["verdict"] == "DENY" and "{closure#" in runtime["owner"]
+    assert execute["verdict"] == "DENY"
+    assert hidden_hop["reason"] == "facade-layer-direction", "outbound-facade-hop"
+    exports = [hop for hop in hidden["route"] if hop["kind"] == "export"]
+    assert hidden["verdict"] == "DENY" and [hop["span"]["file"] for hop in exports] == [
+        "facade2.rs", "facade.rs",
+    ] and len({hop["def_id"] for hop in exports}) == 2, "facade-chain-not-proved"
+
+
+def h3_fixtures(evidence, rows):
+    calls = {name: sorted(
+        (row for row in rows if row["owner"].split("::")[1:2] == [name] and row["kind"] == "call"),
+        key=lambda row: row["span"]["column"],
+    ) for name in ("wire", "runtime", "hidden", "changed", "execute", "hidden_hop")}
+    wire, second = calls["wire"]
+    runtime, = calls["runtime"]
+    hidden, = calls["hidden"]
+    changed, = calls["changed"]
+    execute, = calls["execute"]
+    hidden_hop, = calls["hidden_hop"]
+    sites = [
+        {"key": ["inbound.rs", name, "r4/lib []", ast, "call"],
+         "start": [row["span"]["line"], row["span"]["column"]], "usage": [name != "runtime", False]}
+        for row, name, ast in [
+            (wire, "wire", "body.s1.c0.n1"), (second, "wire", "body.s2.c0.n1"),
+            (runtime, "runtime", "body.s1.c1.n1"), (hidden, "hidden", "body.s1.c0.n1"),
+            (execute, "execute", "body.s1.c0.n1"), (hidden_hop, "hidden_hop", "body.s1.c0.n1"),
+        ]
+    ]
+    registration = {"key": sites[0]["key"], "kind": "WiringItem", "facades": [],
+                    "definition": "public_projection.rs", "symbol": "r4::model::Concept::make_pool"}
+    clean = {"rows": [wire, second, runtime, hidden, execute, hidden_hop], "sites": sites,
+             "ledger": [registration], "assemblies": [span_key(row["selected_name"]) for row in (wire, changed)]}
+    dump(evidence / "h3-fixture.json", clean)
+    h3_fixture_check(json.loads(json.dumps(clean)))
+    for name, changes in (
+        ("wrong-position", {"key": [*sites[0]["key"][:3], "body.s3.c0.n1", "call"]}),
+        ("wrong-definition", {"definition": "model.rs"}),
+        ("same-count-replacement", {"symbol": "r4::model::Concept::replacement"}),
+        ("runtime-closure", {"key": sites[2]["key"]}),
+        ("outbound-without-port-trait", {"kind": "OutboundItem"}),
+        ("execution-is-not-wiring", {"key": sites[4]["key"], "symbol": execute["registration_symbol"]}),
+    ):
+        first_red(evidence, name, "verify-h3", clean, {**clean, "ledger": [{**registration, **changes}]},
+                  "stale-compiler-registration")
+    retargeted = {**wire, **{field: changed[field]
+                            for field in ("declared", "selected", "registration_symbol", "selected_name")}}
+    first_red(evidence, "changed-compiler-definition", "verify-h3", clean,
+              {**clean, "rows": [retargeted, *clean["rows"][1:]]}, "stale-compiler-registration")
+    lost_hop = {**hidden, "route": [hop for hop in hidden["route"] if hop["kind"] != "export"]}
+    first_red(evidence, "hidden-facade", "verify-h3", clean,
+              {**clean, "rows": [wire, second, runtime, lost_hop, execute, hidden_hop]}, "facade-chain-not-proved")
+    lost_outbound = {**hidden_hop, "route": [hop for hop in hidden_hop["route"] if hop["kind"] != "export"]}
+    lost_outbound["verdict"], lost_outbound["reason"] = verdict(lost_outbound)
+    first_red(evidence, "outbound-facade-hop", "verify-h3", clean,
+              {**clean, "rows": [*clean["rows"][:-1], lost_outbound]}, "outbound-facade-hop")
+    h3_fixture_check(json.loads(json.dumps(clean)))
+    (evidence / "h3-fixture-green.log").write_text("Exact registration, runtime, same-line and facade controls passed\n")
+
+
+def location(row):
+    span = row["span"] or {}
+    return span.get("file"), span.get("line")
+
+
+def first_red(evidence, name, checker, clean, fault, expected):
+    clean_text = json.dumps(clean, indent=2, sort_keys=True).splitlines(keepends=True)
+    fault_text = json.dumps(fault, indent=2, sort_keys=True).splitlines(keepends=True)
+    (evidence / f"{name}.patch").write_text("".join(
+        unified_diff(clean_text, fault_text, fromfile="clean.json", tofile="fault.json")
+    ))
+    raw = json.dumps(fault)
+    cmd = [sys.executable, str(Path(__file__).resolve()), checker]
+    result = subprocess.run(cmd, input=raw, text=True, capture_output=True)
+    log = f"{shlex.join(cmd)} < fault.json\nEXIT={result.returncode}\n{result.stderr}"
+    (evidence / f"{name}-red.log").write_text(log)
+    assert result.returncode == 1 and expected in result.stderr, log
+    print(f"FIRST RED {name} EXIT=1 {expected}", flush=True)
+
+
+def fixtures(work, evidence, driver, rustc, sysroot):
+    fixture = work / "fixture"
+    fixture.mkdir()
+    for template in (HERE / "fixture").glob("*.rs.in"):
+        shutil.copyfile(template, fixture / template.stem)
+    (fixture / "lib.rs").write_text(
+        "#![allow(dead_code)]\nmod model;\nmod public_projection;\nmod inbound;\nmod facade;\nmod facade2;\n"
+        "mod facade_outbound;\n"
+    )
+    (fixture / "facade.rs").write_text("pub(crate) use crate::model::Concept as Store;\n")
+    (fixture / "facade2.rs").write_text("pub(crate) use crate::facade::Store as Hidden;\n")
+    (fixture / "facade_outbound.rs").write_text("pub(crate) use crate::inbound::local_inherent as relay;\n")
+    (fixture / "included.rs").write_text(
+        "pub fn included_case() { crate::model::Concept::load_from_store(); }\n"
+    )
+    run([*rustc, "--edition=2024", "--crate-type=proc-macro", "route_macro.rs",
+         "-o", "libroute_macro.so"], cwd=fixture)
+    base = [driver, sysroot / "bin/rustc", "--sysroot", sysroot, "--edition=2024",
+            "--crate-name", "r4", "--crate-type=lib", "--emit=metadata",
+            "--extern", "route_macro=libroute_macro.so", "lib.rs"]
+    cases = {}
+    roles = {"public_projection.rs": "outbound", "facade_outbound.rs": "outbound",
+             "facade.rs": "application", "facade2.rs": "application"}
+
+    def role(span):
+        if span and (span["file"], span["line"]) == ("model.rs", 4):
+            return "application"
+        return roles.get((span or {}).get("file"), "inbound")
+
+    for cfg, flags in [("on", ["--cfg", "gate_route"]), ("off", [])]:
+        raw = work / f"fixture-{cfg}"
+        raw.mkdir()
+        run([*base, *flags], cwd=fixture, env={**os.environ, "H2_RAW": str(raw)})
+        _, cases[cfg] = extract(raw, role)
+    on, off = cases["on"], cases["off"]
+    for file, line in list(FIXTURE)[:6]:
+        first_red(evidence, f"missing-r4-{file}-{line}", "verify-fixture", on,
+                  [r for r in on if location(r) != (file, line)], f"fixture {file}:{line}:")
+    for line, wrong_verdict in [(61, "DENY"), (62, "ALLOW")]:
+        first_red(evidence, f"d03-inbound-{line}", "verify-fixture", on,
+                  [{**r, "verdict": wrong_verdict} if location(r) == ("inbound.rs", line) else r
+                   for r in on], f"fixture inbound.rs:{line}:")
+    fixture_check(on)
+    fixture_check(off)
+    toggled = {"active_macro", "generated_proc", "included_case", "inactive_cfg"}
+    for rows, expected in [(on, toggled - {"inactive_cfg"}), (off, {"inactive_cfg"})]:
+        actual = {r["owner"].split("::")[-1]: (r["verdict"], r["from_expansion"])
+                  for r in rows if r["owner"].split("::")[-1] in toggled}
+        assert actual == {name: ("DENY", name in {"active_macro", "generated_proc"})
+                          for name in expected}, actual
+    h3_fixtures(evidence, on)
+    dump(evidence / "fixtures.json", cases)
+    (evidence / "fixtures-green.log").write_text("R4 and D03 positions and both macro cfg modes passed\n")
+
+
+def coverage_check(coverage):
+    planned = {tuple(unit) for unit in coverage["planned"]}
+    compiled = {tuple(unit[:2]) for unit in coverage["cargo"]}
+    missing = planned - compiled
+    assert not missing, f"missing Cargo unit: {sorted(missing)}"
+    receipts = Counter(map(tuple, coverage["driver"]))
+    required = Counter(map(tuple, coverage["cargo"]))
+    missing = required - receipts
+    assert not missing, f"missing driver unit: {sorted(missing.elements())}"
+    assert receipts == required and all(n == 1 for n in required.values()), (
+        f"unexpected or duplicate units: Cargo={required - Counter(required.keys())}, driver={receipts - required}"
+    )
+
+
+def collect_production(work, evidence, driver, cargo, matrix, roles):
+    target = matrix["target"]
+    flags = ["--target", target]
+    if not matrix["default_features"]:
+        flags.append("--no-default-features")
+    if matrix["features"]:
+        flags.extend(["--features", ",".join(matrix["features"])])
+    metadata = json.loads(output([*cargo, "metadata", "--no-deps", "--locked", "--format-version", "1"]))
+    packages = {p["id"]: p for p in metadata["packages"]
+                if p["id"] in metadata["workspace_members"]
+                and relative(p["manifest_path"]).split("/")[0] in {"bins", "crates"}
+                and roles["direction_package"][relative(p["manifest_path"]).split("/")[1]] != "test"}
+    assert packages, "release matrix produced no production packages"
+    kinds = {"bin", "lib", "proc-macro", "custom-build"}
+    targets = {(t["src_path"], t["name"].replace("-", "_")): t
+               for p in packages.values() for t in p["targets"] if set(t["kind"]) & kinds}
+    assert not any(t.get("required-features") for t in targets.values()), (
+        "feature-gated production targets require an explicit release-matrix coverage rule"
+    )
+    planned = list(targets)
+    assert planned, "release matrix produced no required units"
+    selections = [arg for p in packages.values() for arg in ("-p", p["name"])]
+    env = {**os.environ, "RUSTC_WORKSPACE_WRAPPER": str(driver), "CARGO_INCREMENTAL": "0",
+           "CARGO_PROFILE_DEV_DEBUG_ASSERTIONS": "false", "CARGO_PROFILE_DEV_OVERFLOW_CHECKS": "false",
+           "CARGO_TARGET_DIR": str(work / "target")}
+
+    def role(span):
+        if span:
+            file = span["file"]
+            parts = file.split("/")
+            if len(parts) > 2 and parts[0] in {"bins", "crates"}:
+                return roles["direction_file"].get(file, roles["direction_package"].get(parts[1]))
+        return None
+
+    times = {}
+    positions = {}
+    for phase in ("cold", "warm"):
+        start = time.monotonic()
+        raw = work / phase
+        raw.mkdir()
+        log = evidence / f"{phase}-cargo.jsonl"
+        if phase == "warm":
+            run([*cargo, "clean", "--locked", *selections], env=env)
+            run([*cargo, "clean", "--locked", "--target", target, *selections], env=env)
+        try:
+            with log.open("w") as stdout:
+                run([*cargo, "check", "--locked", "--message-format=json-render-diagnostics",
+                     "--lib", "--bins", *flags, *selections], stdout=stdout, env={**env, "H2_RAW": str(raw)})
+        finally:
+            times[phase] = round(time.monotonic() - start, 3)
+            dump(evidence / "timing.json", {**times, "warm_budget_seconds": 900})
+            print(f"H2 {phase} seconds={times[phase]}", flush=True)
+        units, rows = extract(raw, role, include_origin=phase == "warm")
+        artifacts = []
+        for line in log.read_text().splitlines():
+            if not line.startswith("{"):
+                continue
+            item = json.loads(line)
+            if item["reason"] == "compiler-artifact" and item["package_id"] in packages:
+                t = item["target"]
+                key = (t["src_path"], t["name"].replace("-", "_"))
+                if key in targets:
+                    assert not item["fresh"], f"stale project unit {key}"
+                    host = set(t["kind"]) & {"proc-macro", "custom-build"}
+                    outputs = {str(Path(f).parent) for f in item["filenames"]}
+                    assert len(outputs) == 1, item
+                    artifacts.append([*key, ",".join(sorted(item["features"])),
+                                      "host" if host else target, outputs.pop()])
+        coverage = {"planned": sorted(planned), "cargo": sorted(artifacts), "driver": sorted(units)}
+        dump(evidence / f"{phase}-coverage.json", coverage)
+        positions[phase] = rows
+        if phase == "cold":
+            fault = {**coverage, "driver": coverage["driver"][1:]}
+            first_red(evidence, "missing-unit", "verify-coverage", coverage, fault, "missing driver unit:")
+        coverage_check(coverage)
+        print(f"COVERAGE GREEN {phase} units={len(units)} positions={len(rows)}", flush=True)
+    print(f"H2 warm budget {'PASS' if times['warm'] <= 900 else 'OVER'}", flush=True)
+    return positions, targets, times
+
+
+def real_controls(rows):
+    controls = {}
+    for spelling, file, expected in [
+        ("BootstrapError::new", "bins/gateway/src/bootstrap.rs", ("inbound", "inbound", "ALLOW")),
+        ("humaux_adapters::continuity_repo::PostgresFacetPublication::new",
+         "crates/adapters/src/continuity_repo.rs", ("inbound", "outbound", "DENY")),
+        ("humaux_application::recall_read::ContextAssemblyReadPort::assemble_context",
+         "crates/adapters/src/context_repo.rs", ("inbound", "outbound", "ALLOW")),
+    ]:
+        matches = [r for r in rows if location(r)[0] == "bins/gateway/src/bootstrap.rs"
+                   and r["spelling"] == spelling and r["selected"] and r["selected"]["span"]
+                   and r["selected"]["span"]["file"] == file]
+        assert matches, f"missing production impl: {spelling}"
+        assert all((r["source_role"], r["target_role"], r["verdict"]) == expected for r in matches), matches
+        controls[spelling] = matches
+    return controls
+
+
+def compiler_sites(observer, rows, targets):
+    by_span = defaultdict(list)
+    for row in rows:
+        if not row["span"] or row["from_expansion"]:
+            continue
+        source, crate, features, *_ = row["unit"]
+        target = targets[(source, crate)]
+        profile = f'{target["name"]}/{target["kind"][0]} [{features}]'
+        by_span[(profile, *location(row), row["span"]["column"], row["kind"])].append(row)
+    sites = {}
+    ambiguous = set()
+    ledger = defaultdict(list)
+    assemblies = set()
+    for line in observer.splitlines():
+        label, _, payload = line.partition("\t")
+        if label == "compiler-site":
+            site = json.loads(payload)
+            key = tuple(site["key"])
+            if key in sites:
+                ambiguous.add(key)
+            sites[key] = site
+        elif label == "compiler-registration":
+            registration = json.loads(payload)
+            ledger[tuple(registration["key"])].append(registration)
+        elif label == "compiler-assembly":
+            assemblies.add(tuple(json.loads(payload)))
+    for key in ambiguous:
+        del sites[key]
+    for key, site in sites.items():
+        file, _, profile, _, kind = key
+        candidates = by_span[(profile, file, *site["start"], kind)]
+        if len(candidates) == 1:
+            row = candidates[0]
+            result, reason, registration = certify(row, site, ledger.get(key), assemblies)
+            if key not in ledger:
+                assert (result, reason) == (row["verdict"], row["reason"]), f"unregistered-verdict-changed: {key}"
+            row["verdict"], row["reason"] = result, reason
+            row["observer_key"] = site["key"]
+            row["registration"] = registration
+            site["compiler"] = row
+            site["registration"] = registration
+    return sites, ledger
+
+
+def witnesses(sites):
+    for site in sites.values():
+        if site.get("registration"):
+            compiler = site["compiler"]
+            yield {"key": site["key"], "start": site["start"], "origin": compiler["_origin"],
+                   "compiler": {key: value for key, value in compiler.items() if key != "_origin"}}
+
+
+def row_hashes(rows):
+    hashes = []
+    for row in rows:
+        fields = [row.get(field) for field in CALLABLE_IDENTITY if field != "unit"]
+        source, crate, features, target, out_dir = row["unit"]
+        profile = [re.sub(r"^.*?/(?=(?:bins|crates)/)", "", source), crate, features, target,
+                   out_dir.split("/h2-work/target/", 1)[-1]]
+        row_bytes = json.dumps([*fields, profile, row["verdict"], row["reason"]],
+                               sort_keys=True, separators=(",", ":")).encode()
+        hashes.append(sha256(row_bytes).hexdigest())
+    return sorted(hashes)
+
+
+def snapshot_check(report):
+    assert report["registrations"] == BASELINE["registrations"], "H2 registration snapshot changed"
+    assert report["rows"] == BASELINE["rows"], "H2 callable snapshot row count changed"
+    assert report["before"] == BASELINE["before"], "H2 baseline callable snapshot changed"
+    assert report["after"] == BASELINE["after"], "H2 effective callable snapshot changed"
+
+
+def compare_snapshot(evidence, phase, before, rows, outcomes):
+    after = row_hashes(rows)
+    digest = lambda hashes: sha256(("\n".join(hashes) + "\n").encode()).hexdigest()
+    for label, hashes in (("baseline", before), ("effective", after)):
+        (evidence / f"{phase}-{label}-row-hashes.txt").write_text("\n".join(hashes) + "\n")
+    report = {"rows": len(before), "before": digest(before), "after": digest(after),
+              "registrations": sorted(list(key) for key, admitted in outcomes.items() if admitted)}
+    dump(evidence / f"{phase}-snapshot.json", report)
+    snapshot_check(report)
+    if phase == "cold":
+        first_red(evidence, "snapshot-common-missing-registration", "verify-snapshot", report,
+                  {**report, "registrations": []}, "H2 registration snapshot changed")
+        example = next(row for row in rows if not row.get("registration") and row["reason"] == "standard-library")
+        original_hash, = row_hashes([example])
+        downgraded_hash, = row_hashes([{**example, "verdict": "H", "reason": "unproved-facade-route"}])
+        fault_hashes = after.copy()
+        fault_hashes.remove(original_hash)
+        fault_hashes.append(downgraded_hash)
+        first_red(evidence, "snapshot-unregistered-drift", "verify-snapshot", report,
+                  {**report, "after": digest(sorted(fault_hashes))}, "H2 effective callable snapshot changed")
+        (evidence / "snapshot-green.log").write_text("Full baseline and effective row hashes and registration keys matched\n")
+
+
+def h2_hold_lines(tsv, registered):
+    holds = []
+    for line in tsv.splitlines():
+        if not line.startswith("H\t"):
+            continue
+        _, location, _, item, profile, _, ast, kind = line.split("\t")
+        key = (location.rsplit(":", 1)[0], item, profile, ast, kind)
+        if key not in registered:
+            holds.append(line)
+    return holds
+
+
+def proof_controls(observer, env, work, evidence, pinned, syn, ledger):
+    proof = work / "compiler-proof.json"
+    dump(proof, pinned)
+    shutil.copyfile(proof, evidence / proof.name)
+    original = proof.read_bytes()
+    expected = {tuple(key) for key in BASELINE["registrations"]}
+    original_holds = h2_hold_lines(syn, ledger)
+
+    def reject(name, args, reason, test_env):
+        observed = run([*observer, *args], stdout=subprocess.PIPE, env=test_env).stdout
+        assert "compiler-decision\t" not in observed and f"compiler-proof-rejected\t{reason}" in observed, name
+        assert h2_hold_lines(observed, ledger) == original_holds, f"unregistered-observer-hold-changed: {name}"
+        lines = [line for line in observed.splitlines() if reason in line or line.startswith("direction-observe\t")]
+        (evidence / f"proof-{name}-red.log").write_text(
+            shlex.join(map(str, [*observer, *args])) + "\n" + "\n".join(lines) + "\n"
+        )
+        print(f"FIRST RED proof-{name}: {reason}", flush=True)
+
+    digest = sha256(original).hexdigest()
+    reject("outside-job", ["--job"], "compiler receipts require the same H2 CI job",
+           {**env, "GITHUB_ACTIONS": "false"})
+    reject("alternate-path", [evidence / proof.name, digest],
+           "compiler receipts require the fixed H2 job path", env)
+    native = work / "driver-receipts.tsv"
+    size = native.stat().st_size
+    try:
+        with native.open("ab") as stream:
+            stream.write(b"tampered driver receipt\n")
+        (evidence / "proof-digest.patch").write_text("Append to driver-receipts.tsv: tampered driver receipt\n")
+        reject("digest", ["--job"], "driver-recorded SHA-256 mismatch", env)
+    finally:
+        with native.open("r+b") as stream:
+            stream.truncate(size)
+    moved = native.with_suffix(".alternate")
+    native.rename(moved)
+    try:
+        native.symlink_to(moved.name)
+        (evidence / "proof-redirect.patch").write_text(f"Replace {native.name} with symlink to {moved.name}\n")
+        reject("redirect", ["--job"], "compiler receipts require a fixed job path", env)
+    finally:
+        native.unlink(missing_ok=True)
+        moved.rename(native)
+
+    first, *rest = pinned["witnesses"]
+    row = first["compiler"]
+    fake_id = "DefId(999:999 ~ fabricated)"
+    changed = {**row, "declared": {**row["declared"], "def_id": fake_id},
+               "selected": {**row["selected"], "def_id": fake_id}}
+    forged = {**first, "compiler": changed,
+              "origin": first["origin"].replace(row["selected"]["def_id"], fake_id)}
+    faults = [
+        ("sha", {**pinned, "head": "0" * 40}, "compiler proof requires the same clean SHA and release matrix"),
+        ("matrix", {**pinned, "matrix_source": ""}, "compiler proof requires the same clean SHA and release matrix"),
+        ("forged", {**pinned, "witnesses": [forged, *rest]},
+         "compiler witness does not match a native driver receipt"),
+        ("definition", {**pinned, "witnesses": [{**first, "compiler": changed}, *rest]},
+         "compiler witness does not match a native driver receipt"),
+    ]
+    try:
+        for name, payload, reason in faults:
+            dump(proof, payload)
+            broken = evidence / f"proof-{name}.json"
+            shutil.copyfile(proof, broken)
+            (evidence / f"proof-{name}.patch").write_text("".join(unified_diff(
+                original.decode().splitlines(keepends=True), proof.read_text().splitlines(keepends=True),
+                fromfile=proof.name, tofile=broken.name,
+            )))
+            reject(name, ["--job"], reason, env)
+    finally:
+        proof.write_bytes(original)
+    confirmed = run([*observer, "--job"], stdout=subprocess.PIPE, env=env).stdout
+    approvals = {tuple(json.loads(line.split("\t", 1)[1])["key"])
+                 for line in confirmed.splitlines() if line.startswith("compiler-decision\t")}
+    assert approvals == expected and "compiler-proof-rejected\t" not in confirmed
+    assert h2_hold_lines(confirmed, ledger) == original_holds, "unregistered-observer-hold-changed"
+    (evidence / "syn-with-proof.tsv").write_text(confirmed)
+    (evidence / "proof-green.log").write_text(f"{len(approvals)} verified registrations; unregistered H preserved\n")
+
+
+def compare(observer, sites):
+    profiles = set()
+    positions = defaultdict(list)
+    for key, site in sites.items():
+        profile = key[2]
+        profiles.add(profile)
+        if row := site.get("compiler"):
+            positions[key].append(row)
+
+    syn = defaultdict(set)
+    summary = {}
+    for line in observer.splitlines():
+        label, *fields = line.split("\t")
+        if label == "direction-observe":
+            summary = {k: int(v) for k, v in (f.split("=") for f in fields)}
+        if label not in {"H", "unmatched"}:
+            continue
+        loc, reason, *details = fields
+        file, lineno = loc.rsplit(":", 1)
+        if len(details) == 1:
+            values = dict(re.findall(r'(item|profile|position|kind|symbol|definition): "([^"]*)"', details[0]))
+            item, profile, symbol, ast, kind, target = (
+                values[k] for k in ("item", "profile", "symbol", "position", "kind", "definition")
+            )
+        else:
+            item, profile, symbol, ast, kind = details
+            target = ""
+        syn[(label, file, item, profile, ast, kind)].add((int(lineno), symbol, target, reason))
+
+    counts = {"H": Counter(), "unmatched": Counter()}
+    results = []
+    for (label, file, item, profile, ast, kind), diagnostics in sorted(syn.items()):
+        found = {}
+        holds = set()
+        for lineno, symbol, target, reason in diagnostics:
+            if reason == "unproved-transaction-binding":
+                holds.add("transaction-binding")
+            elif profile not in profiles:
+                holds.add("profile-not-compiled")
+            elif kind not in {"call", "value"}:
+                holds.add(f"uncertified-syn-{kind}")
+            else:
+                candidates = positions[(file, item, profile, ast, kind)]
+                if len(candidates) == 1:
+                    row = candidates[0]
+                    key = json.dumps([row["unit"], row["span"], row["declared"]["def_id"]], sort_keys=True)
+                    found[key] = row
+                else:
+                    holds.add("ambiguous-location" if candidates else "no-callable-span-match")
+        row = next(iter(found.values())) if len(found) == 1 and not holds else None
+        result, reason = (row["verdict"], row["reason"]) if row else (
+            "H", ",".join(sorted(holds)) if holds else "ambiguous-location"
+        )
+        counts[label][result] += 1
+        if result == "H":
+            counts[label][f"H:{reason}"] += 1
+        results.append({"cohort": label, "file": file, "item": item, "profile": profile,
+                        "position": ast, "kind": kind, "syn": sorted(diagnostics),
+                        "verdict": result, "reason": reason, "compiler": row})
+    for label, count in counts.items():
+        assert sum(count[v] for v in ("ALLOW", "DENY", "H")) == summary[label], (count, summary)
+        count["decided"] = count["ALLOW"] + count["DENY"]
+        for v in ("ALLOW", "DENY", "H"):
+            count[v] += 0
+    return {"observer": summary, "cohorts": counts, "positions": results}
+
+
+def main(evidence):
+    assert os.environ.get("GITHUB_ACTIONS") == "true", "H2 requires its CI job"
+    work = evidence.parent / "h2-work"
+    assert work.parent == Path(os.environ["RUNNER_TEMP"]).resolve(), "H2 requires its runner scratch directory"
+    work.mkdir()
+    evidence.mkdir()
+    rustc = ["rustc", NIGHTLY]
+    cargo = ["cargo", NIGHTLY]
+    matrix_source = (ROOT / "deploy/release/matrix.toml").read_text()
+    matrix = tomllib.loads(matrix_source)
+    version = output([*rustc, "-vV"])
+    assert f'host: {matrix["host"]}\n' in version and matrix["host"] == matrix["target"], version
+    assert "commit-hash: 137d1d49458b73b7b85d2c1599d8730886d65e47" in version, version
+    head = output(["git", "rev-parse", "HEAD"]).strip()
+    run(["git", "diff", "--quiet", "HEAD", "--"])
+    dump(evidence / "pin.json", {"head": head, "compiler": version, "matrix": matrix})
+    sysroot = Path(output([*rustc, "--print", "sysroot"]).strip())
+    lib = sysroot / "lib"
+    driver = work / "h2-driver"
+    source = work / "driver.rs"
+    shutil.copyfile(HERE / "driver.rs.in", source)
+    run([*rustc, "--edition=2024", "-L", f"native={lib}", "-C", f"link-arg=-Wl,-rpath,{lib}",
+         source, "-o", driver])
+    fixtures(work, evidence, driver, rustc, sysroot)
+    roles = tomllib.loads((ROOT / "docs/architecture/modules.toml").read_text())
+    phases, targets, times = collect_production(work, evidence, driver, cargo, matrix, roles)
+    run([driver, "--seal-h2-job"])
+    for name in ("driver-receipts.tsv", "driver-receipts.sha256"):
+        shutil.copyfile(work / name, evidence / name)
+    dump(evidence / "production-controls.json", real_controls(phases["warm"]))
+    env = {**os.environ, "CARGO_TARGET_DIR": str(work / "stable-target"), "CARGO_TERM_COLOR": "never"}
+    run(["cargo", STABLE, "fetch", "--locked", "--target", matrix["target"]], env=env)
+    observer = ["cargo", STABLE, "run", "--locked", "--quiet", "-p", "xtask", "--",
+                "architecture-check", "--direction-observe-h2"]
+    scan = run(observer, stdout=subprocess.PIPE, env=env).stdout
+    inputs = {"compiler-site", "compiler-registration", "compiler-assembly"}
+    syn = "\n".join(line for line in scan.splitlines() if line.partition("\t")[0] not in inputs) + "\n"
+    (evidence / "syn.tsv").write_text(syn)
+    outcomes = {}
+    for phase, rows in phases.items():
+        before = row_hashes(rows)
+        sites, ledger = compiler_sites(scan, rows, targets)
+        outcomes[phase] = {key: sites.get(key, {}).get("registration") is not None for key in ledger}
+        with (evidence / f"{phase}-positions.jsonl").open("w") as stream:
+            for row in rows:
+                stream.write(json.dumps({k: v for k, v in row.items() if k != "_origin"}, sort_keys=True) + "\n")
+        compare_snapshot(evidence, phase, before, rows, outcomes[phase])
+    assert outcomes["cold"] == outcomes["warm"], "compiler registration differs between cold and warm"
+    proof_controls(observer, env, work, evidence,
+                   {"head": head, "matrix_source": matrix_source, "witnesses": list(witnesses(sites))},
+                   syn, ledger)
+    report = compare(syn, sites)
+    report["registrations"] = dict(Counter("exact-match" if match else "stale"
+                                           for match in outcomes["warm"].values()))
+    position_rows = report.pop("positions")
+    with (evidence / "comparison.jsonl").open("w") as stream:
+        for row in position_rows:
+            if row["compiler"]:
+                row["compiler"].pop("_origin", None)
+            stream.write(json.dumps(row, sort_keys=True) + "\n")
+    report["timing_seconds"] = times
+    report["warm_budget"] = "PASS" if times["warm"] <= 900 else "OVER"
+    report["scope"] = "Callable identities, compiler re-export receipts and exact U3 calls. D7a remains separate."
+    dump(evidence / "report.json", report)
+    print(json.dumps(report, indent=2), flush=True)
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with Path(summary).open("a") as stream:
+            stream.write("## H2 shadow evidence\n\n```json\n" + json.dumps(report, indent=2) + "\n```\n")
+
+
+if __name__ == "__main__":
+    if sys.argv[1] == "verify-fixture":
+        fixture_check(json.load(sys.stdin))
+    elif sys.argv[1] == "verify-coverage":
+        coverage_check(json.load(sys.stdin))
+    elif sys.argv[1] == "verify-h3":
+        h3_fixture_check(json.load(sys.stdin))
+    elif sys.argv[1] == "verify-snapshot":
+        snapshot_check(json.load(sys.stdin))
+    else:
+        assert sys.argv[1] == "run"
+        main(Path(sys.argv[2]).resolve())

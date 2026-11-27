@@ -1205,11 +1205,13 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - env `HUMAUX_IMAGE_CONTEXT_DIR`
 - env `HUMAUX_NO_PYTHON_COMPOSE_JSON`
 - env `HUMAUX_REQUIRE_DOCKER`
+- env `RUNNER_TEMP`
 - service `PostgreSQL(any)`
 - service `subprocess(cargo)`
 - service `subprocess(git)`
 - service `subprocess(rustc)`
 - service `subprocess(sh)`
+- service `subprocess(shasum)`
 
 #### `xtask::benchset_declaration`
 - env `CARGO_MANIFEST_DIR`
@@ -14830,6 +14832,7 @@ executed by:
 
 ### `subprocess(shasum)`
 - `maintenance::tests::retention`
+- `xtask::architecture_check`
 
 ### `subprocess(sleep)`
 - `testkit::reaped`

@@ -6933,6 +6933,19 @@ modules:
 - `private-worker::tests::ops_listener`
 - `private-worker::tests::same_uid_boot`
 
+### `RUNNER_TEMP`
+- witness: literal
+- registry: raw
+
+kind:
+- runtime
+
+processes:
+- process(cargo-xtask)
+
+modules:
+- `xtask::architecture_check`
+
 ### `SUBCOMMAND`
 - witness: literal
 - registry: raw

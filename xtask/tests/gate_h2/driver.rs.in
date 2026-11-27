@@ -1,0 +1,429 @@
+#![feature(rustc_private)]
+
+extern crate rustc_driver;
+extern crate rustc_hir;
+extern crate rustc_interface;
+extern crate rustc_middle;
+extern crate rustc_span;
+
+use rustc_driver::{Callbacks, Compilation};
+use rustc_hir::def::{DefKind, Res};
+use rustc_hir::intravisit::{self, Visitor};
+use rustc_hir::{Expr, ExprKind, Node, PathSegment, QPath, Ty, TyKind};
+use rustc_middle::ty::{Instance, InstanceKind, TyCtxt, TypingEnv};
+use rustc_span::Span;
+use rustc_span::def_id::{DefId, LocalDefId};
+use std::fs::{self, File};
+use std::io::{BufWriter, Write};
+use std::path::PathBuf;
+
+struct Probe {
+    source: PathBuf,
+    crate_name: String,
+    features: Vec<String>,
+    target: String,
+    out_dir: String,
+    output: BufWriter<std::fs::File>,
+}
+
+struct Calls<'a, 'tcx> {
+    tcx: TyCtxt<'tcx>,
+    owner: LocalDefId,
+    typeck_root: LocalDefId,
+    output: &'a mut BufWriter<std::fs::File>,
+}
+
+impl Calls<'_, '_> {
+    fn position(&self, span: Span) -> String {
+        if span.is_dummy() {
+            return "-".into();
+        }
+        let loc = self.tcx.sess.source_map().lookup_char_pos(span.lo());
+        format!(
+            "{}:{}:{}",
+            loc.file.name.prefer_local_unconditionally(),
+            loc.line,
+            loc.col.0 + 1
+        )
+    }
+
+    fn definition(&self, id: Option<DefId>) -> [String; 4] {
+        id.map_or_else(
+            || std::array::from_fn(|_| "-".into()),
+            |id| {
+                [
+                    format!("{id:?}"),
+                    self.tcx.def_path_str(id),
+                    self.tcx.crate_name(id.krate).to_string(),
+                    self.position(self.tcx.def_span(id)),
+                ]
+            },
+        )
+    }
+
+    fn lexical_module(&self) -> DefId {
+        let mut id = self.owner.to_def_id();
+        while self.tcx.def_kind(id) != DefKind::Mod {
+            id = self.tcx.parent(id);
+        }
+        id
+    }
+
+    fn absolute_name(&self, id: DefId) -> String {
+        let name = self.tcx.def_path_str(id);
+        let krate = self.tcx.crate_name(id.krate);
+        if id.is_local() {
+            if self.tcx.opt_parent(id).is_none() {
+                return krate.to_string();
+            }
+            return format!("{krate}::{name}");
+        }
+        name
+    }
+
+    fn registration_symbol(&self, id: DefId) -> Option<String> {
+        let tcx = self.tcx;
+        if !id.is_local() && !tcx.crate_name(id.krate).as_str().starts_with("humaux_") {
+            return None;
+        }
+        match tcx.def_kind(id) {
+            DefKind::Fn => Some(self.absolute_name(id)),
+            DefKind::AssocFn => {
+                let implementation = tcx.inherent_impl_of_assoc(id)?;
+                let adt = tcx
+                    .type_of(implementation)
+                    .instantiate_identity()
+                    .skip_norm_wip()
+                    .ty_adt_def()?;
+                let name = tcx.item_name(id);
+                let mut definitions = tcx
+                    .inherent_impls(adt.did())
+                    .iter()
+                    .flat_map(|&implementation| {
+                        tcx.associated_items(implementation).in_definition_order()
+                    })
+                    .filter(|item| tcx.opt_item_name(item.def_id) == Some(name));
+                if definitions.next()?.def_id == id && definitions.next().is_none() {
+                    Some(format!("{}::{name}", self.absolute_name(adt.did())))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn path_segments(
+        &self,
+        segments: &[PathSegment<'_>],
+        terminal: Res,
+        route: &mut Vec<(DefId, String, &'static str)>,
+    ) {
+        let mut module = Some(self.lexical_module());
+        for (index, segment) in segments.iter().enumerate() {
+            let res = if index + 1 == segments.len() {
+                terminal
+            } else {
+                segment.res
+            };
+            let Some(id) = res.opt_def_id() else { continue };
+            if let Some(parent) = module {
+                let children = parent.as_local().map_or_else(
+                    || self.tcx.module_children(parent),
+                    |local| self.tcx.module_children_local(local),
+                );
+                if let Some(child) = children.iter().find(|child| {
+                    child.ident.name == segment.ident.name && child.res.opt_def_id() == Some(id)
+                }) {
+                    for (hop, export) in child.reexport_chain.iter().enumerate() {
+                        if let Some(export_id) = export.id() {
+                            let binding = if hop == 0 {
+                                format!("{}::{}", self.absolute_name(parent), segment.ident.name)
+                            } else {
+                                self.export_name(export_id, id)
+                            };
+                            route.push((export_id, binding, "export"));
+                        }
+                    }
+                }
+            }
+            route.push((id, self.absolute_name(id), "segment"));
+            module = matches!(res, Res::Def(DefKind::Mod, _)).then_some(id);
+        }
+    }
+
+    fn export_name(&self, export: DefId, target: DefId) -> String {
+        if let Some(parent) = self.tcx.opt_parent(export)
+            && self.tcx.def_kind(parent) == DefKind::Mod
+        {
+            let children = parent.as_local().map_or_else(
+                || self.tcx.module_children(parent),
+                |local| self.tcx.module_children_local(local),
+            );
+            let mut bindings = children.iter().filter(|child| {
+                child.res.opt_def_id() == Some(target)
+                    && child.reexport_chain.first().and_then(|hop| hop.id()) == Some(export)
+            });
+            if let Some(binding) = bindings.next()
+                && bindings.next().is_none()
+            {
+                return format!("{}::{}", self.absolute_name(parent), binding.ident.name);
+            }
+        }
+        self.absolute_name(export)
+    }
+
+    fn type_path(&self, ty: &Ty<'_>, route: &mut Vec<(DefId, String, &'static str)>) {
+        if let TyKind::Path(path) = &ty.kind {
+            self.reference_path(path, route);
+        }
+    }
+
+    fn reference_path(&self, path: &QPath<'_>, route: &mut Vec<(DefId, String, &'static str)>) {
+        match path {
+            QPath::Resolved(ty, path) => {
+                if let Some(ty) = ty {
+                    self.type_path(ty, route);
+                }
+                self.path_segments(path.segments, path.res, route);
+            }
+            QPath::TypeRelative(ty, _) => self.type_path(ty, route),
+        }
+    }
+
+    fn route(&self, expr: &Expr<'_>) -> String {
+        let mut route = Vec::new();
+        if let ExprKind::Path(path) = &expr.kind {
+            self.reference_path(path, &mut route);
+        }
+        route
+            .iter()
+            .flat_map(|(id, binding, kind)| {
+                [
+                    vec![(*kind).to_owned(), binding.clone()],
+                    self.definition(Some(*id)).into(),
+                ]
+                .concat()
+            })
+            .collect::<Vec<_>>()
+            .join("\t")
+    }
+}
+
+impl<'tcx> Visitor<'tcx> for Calls<'_, 'tcx> {
+    fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
+        let tcx = self.tcx;
+        let typeck = tcx.typeck(self.typeck_root);
+        let (def, span, kind) = match expr.kind {
+            ExprKind::Path(ref path) => (
+                match typeck.qpath_res(path, expr.hir_id) {
+                    Res::Def(DefKind::Fn | DefKind::AssocFn, def) => Some(def),
+                    _ => None,
+                },
+                expr.span,
+                match tcx.hir_node(tcx.parent_hir_id(expr.hir_id)) {
+                    Node::Expr(parent)
+                        if matches!(
+                            parent.kind, ExprKind::Call(callee, _) if callee.hir_id == expr.hir_id
+                        ) =>
+                    {
+                        "call"
+                    }
+                    _ => "value",
+                },
+            ),
+            ExprKind::MethodCall(segment, ..) => (
+                typeck.type_dependent_def_id(expr.hir_id),
+                segment.ident.span,
+                "method",
+            ),
+            _ => (None, expr.span, "other"),
+        };
+        if let Some(def) = def {
+            let source_trait = match expr.kind {
+                ExprKind::Path(QPath::Resolved(_, path)) => path
+                    .segments
+                    .iter()
+                    .rev()
+                    .nth(1)
+                    .and_then(|segment| match segment.res {
+                        Res::Def(DefKind::Trait, id) => Some(id),
+                        _ => None,
+                    }),
+                _ => None,
+            };
+            let qualified_trait = source_trait.is_some() && source_trait == tcx.trait_of_assoc(def);
+            let args = typeck.node_args(expr.hir_id);
+            let (selected, unresolved) = if tcx.trait_of_assoc(def).is_none() {
+                (Some(def), "")
+            } else if args.is_empty() || args.len() != tcx.generics_of(def).count() {
+                (None, "trait-arguments-unavailable")
+            } else {
+                let selected = Instance::try_resolve(
+                    tcx,
+                    TypingEnv::post_analysis(tcx, self.typeck_root),
+                    def,
+                    args,
+                )
+                .ok()
+                .flatten()
+                .filter(|instance| !matches!(instance.def, InstanceKind::Virtual(..)))
+                .map(|instance| instance.def_id());
+                (
+                    selected,
+                    if selected.is_none() {
+                        "open-dispatch"
+                    } else {
+                        ""
+                    },
+                )
+            };
+            let callsite = span.source_callsite();
+            let spelling = tcx
+                .sess
+                .source_map()
+                .span_to_snippet(span)
+                .unwrap_or_default()
+                .split_whitespace()
+                .collect::<String>();
+            writeln!(
+                self.output,
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                self.position(callsite),
+                self.position(callsite.shrink_to_hi()),
+                self.position(span),
+                tcx.def_path_str(self.owner),
+                kind,
+                spelling,
+                span.from_expansion(),
+                qualified_trait,
+                unresolved,
+                self.definition(Some(def)).join("\t"),
+                self.definition(selected).join("\t"),
+                selected
+                    .and_then(|id| self.registration_symbol(id))
+                    .unwrap_or_default(),
+                selected
+                    .and_then(|id| tcx.def_ident_span(id))
+                    .map_or_else(|| "-".into(), |span| self.position(span)),
+                self.route(expr),
+            )
+            .expect("write H2 position");
+        }
+        intravisit::walk_expr(self, expr);
+    }
+}
+
+impl Callbacks for Probe {
+    fn after_analysis<'tcx>(
+        &mut self,
+        _: &rustc_interface::interface::Compiler,
+        tcx: TyCtxt<'tcx>,
+    ) -> Compilation {
+        for owner in tcx.hir_body_owners() {
+            let typeck_root = tcx.typeck_root_def_id(owner.to_def_id()).expect_local();
+            Calls {
+                tcx,
+                owner,
+                typeck_root,
+                output: &mut self.output,
+            }
+            .visit_body(tcx.hir_body_owned_by(owner));
+        }
+        writeln!(
+            self.output,
+            "unit\t{}\t{}\t{}\t{}\t{}",
+            self.source.display(),
+            self.crate_name,
+            self.features.join(","),
+            self.target,
+            self.out_dir
+        )
+        .expect("write H2 compiler unit");
+        self.output.flush().expect("flush H2 compiler unit");
+        Compilation::Continue
+    }
+}
+
+fn seal_job_receipts() -> std::io::Result<()> {
+    let scratch = PathBuf::from(std::env::var_os("RUNNER_TEMP").expect("CI runner temp directory"))
+        .join("h2-work");
+    let artifact = scratch.join("driver-receipts.tsv");
+    let mut output = BufWriter::new(File::create_new(&artifact)?);
+    let mut inputs = fs::read_dir(scratch.join("warm"))?.collect::<Result<Vec<_>, _>>()?;
+    inputs.sort_by_key(|entry| entry.file_name());
+    assert!(!inputs.is_empty(), "missing H2 warm compiler receipts");
+    for input in inputs {
+        assert_eq!(
+            input.path().extension().and_then(|ext| ext.to_str()),
+            Some("tsv")
+        );
+        let receipt = fs::read_to_string(input.path())?;
+        let mut records = receipt.lines();
+        let unit = records
+            .next_back()
+            .and_then(|row| row.strip_prefix("unit\t"))
+            .expect("H2 compiler unit footer");
+        for record in records {
+            writeln!(output, "{unit}\t{record}")?;
+        }
+    }
+    output.flush()?;
+    drop(output);
+    let digest = std::process::Command::new("shasum")
+        .args(["-a", "256"])
+        .arg(&artifact)
+        .output()?;
+    assert!(digest.status.success(), "hash H2 driver artifact");
+    let mut seal = File::create_new(scratch.join("driver-receipts.sha256"))?;
+    seal.write_all(
+        digest
+            .stdout
+            .split(|byte| *byte == b' ')
+            .next()
+            .expect("H2 digest"),
+    )?;
+    writeln!(seal)?;
+    Ok(())
+}
+
+fn main() -> std::process::ExitCode {
+    let mut args: Vec<_> = std::env::args().collect();
+    args.remove(0);
+    if args == ["--seal-h2-job"] {
+        assert_eq!(std::env::var("GITHUB_ACTIONS").as_deref(), Ok("true"));
+        seal_job_receipts().expect("seal native H2 job receipts");
+        return std::process::ExitCode::SUCCESS;
+    }
+    let flag = |name: &str| args.windows(2).find(|pair| pair[0] == name).map(|p| &p[1]);
+    let source = args.iter().skip(1).find(|arg| arg.ends_with(".rs"));
+    let (Some(source), Some(crate_name)) = (source, flag("--crate-name")) else {
+        return std::process::Command::new(&args[0])
+            .args(&args[1..])
+            .status()
+            .expect("run Cargo compiler probe")
+            .code()
+            .map_or(std::process::ExitCode::FAILURE, |code| {
+                std::process::ExitCode::from(code as u8)
+            });
+    };
+    let source = std::fs::canonicalize(source).expect("resolve compiler input");
+    let mut features: Vec<_> = args
+        .windows(2)
+        .filter(|pair| pair[0] == "--cfg")
+        .filter_map(|pair| pair[1].strip_prefix("feature=\"")?.strip_suffix('"'))
+        .map(str::to_owned)
+        .collect();
+    features.sort_unstable();
+    let output = PathBuf::from(std::env::var_os("H2_RAW").expect("H2_RAW"));
+    let output = output.join(format!("{}.tsv", std::process::id()));
+    let mut probe = Probe {
+        source,
+        crate_name: crate_name.clone(),
+        features,
+        target: flag("--target").map_or_else(|| "host".into(), Clone::clone),
+        out_dir: flag("--out-dir").map_or_else(String::new, Clone::clone),
+        output: BufWriter::new(std::fs::File::create(output).expect("create H2 receipt")),
+    };
+    rustc_driver::catch_with_exit_code(|| rustc_driver::compiler_entrypoint(&args, &mut probe))
+}
