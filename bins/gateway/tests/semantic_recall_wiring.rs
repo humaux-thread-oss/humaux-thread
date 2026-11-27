@@ -534,9 +534,18 @@ fn context_bootstrap(handle: &Handle) -> ContextBootstrap {
 /// [`context_bootstrap`] over a registered profile resolved from `raw` (the §50 registry keys; empty = the shipped
 /// defaults).
 fn bootstrap_with_profile(handle: &Handle, raw: &BTreeMap<String, String>) -> ContextBootstrap {
+    bootstrap_with_version(handle, raw, "v1")
+}
+
+fn bootstrap_with_version(
+    handle: &Handle,
+    raw: &BTreeMap<String, String>,
+    projection_version: &str,
+) -> ContextBootstrap {
     let policy = RememberPolicy::new(
         // ADR-0054 D-D: the family only — no default (tenant, workspace) pair.
-        ProcessFamily::new("workspace", "knowledge", "ingest", "v1").expect("trusted family"),
+        ProcessFamily::new("workspace", "knowledge", "ingest", projection_version)
+            .expect("trusted family"),
         handle.reasoning_domain_id,
         Duration::from_secs(60),
         DataClass::Internal,
@@ -2107,6 +2116,7 @@ struct HybridEnv {
     points: Vec<Uuid>,
     pool: Arc<humaux_adapters::postgres::RuntimeDbPool>,
     collection: String,
+    projection_version: String,
     setup_registry: IntraCellResourceRegistry,
     setup_transport: Arc<HttpIntraCellTransport>,
     registry: IntraCellResourceRegistry,
@@ -2217,6 +2227,7 @@ impl HybridEnv {
             points,
             pool,
             collection,
+            projection_version: projection_version.to_owned(),
             setup_registry,
             setup_transport,
             registry,
@@ -2300,7 +2311,7 @@ impl HybridEnv {
                 Arc::new(CanonicalCatalog::load().expect("catalog")),
                 handle.auth.clone(),
                 Uuid::now_v7(),
-                hybrid_bootstrap_with(handle, sparse_leg, profile),
+                hybrid_bootstrap_with(handle, sparse_leg, profile, &self.projection_version),
                 request,
             ))
             .map(|pending| {
@@ -2333,6 +2344,7 @@ fn hybrid_bootstrap_with(
     handle: &Handle,
     sparse_leg: bool,
     extra: &[(&str, &str)],
+    projection_version: &str,
 ) -> ContextBootstrap {
     let mut raw = BTreeMap::from([
         (
@@ -2347,7 +2359,7 @@ fn hybrid_bootstrap_with(
     for (name, value) in extra {
         raw.insert(format!("retrieval.profile.{name}"), (*value).to_owned());
     }
-    bootstrap_with_profile(handle, &raw)
+    bootstrap_with_version(handle, &raw, projection_version)
 }
 
 /// The returned Memory ids of a recall envelope, in answer order.
