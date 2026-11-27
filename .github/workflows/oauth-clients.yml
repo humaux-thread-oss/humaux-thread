@@ -6,7 +6,7 @@ on:
       fault:
         description: Negative control for the isolated runner
         type: choice
-        options: [none, pkce, consent, gemini-consent, qwen-consent, egress, home]
+        options: [none, pkce, consent, gemini-consent, qwen-consent, egress, home, tmp-write]
         default: none
       focus:
         description: Run the full matrix or an isolated acceptance scope
@@ -55,6 +55,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Enforce and verify client egress
+        id: isolation
         run: |
           # The job UID must be able to traverse the fixture path without access to runner HOME.
           OAUTH_CLIENT_TEMP=$(mktemp -d /tmp/oauth-clients.XXXXXXXX)
@@ -79,7 +80,7 @@ jobs:
           OAUTH_TEST_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
         run: python "$OAUTH_CLIENT_TEMP/clients/run.py"
       - name: Upload client results
-        if: always() && inputs.fault != 'egress' && inputs.fault != 'home'
+        if: always() && steps.isolation.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: oauth-clients-${{ github.run_id }}

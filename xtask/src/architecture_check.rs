@@ -4077,6 +4077,8 @@ fn call_release_features(
         cargo
             .args([
                 "tree",
+                "--color",
+                "never",
                 "--locked",
                 "--offline",
                 "--workspace",
@@ -4091,6 +4093,13 @@ fn call_release_features(
             ])
             .args(&matrix.feature_args),
     )?;
+    parse_release_features(&features)
+}
+
+fn parse_release_features(features: &str) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
+    if features.as_bytes().contains(&0x1b) {
+        return Err("cargo tree output contains an ESC byte".to_owned());
+    }
     let mut feature_map = BTreeMap::<String, BTreeSet<String>>::new();
     for line in features.lines() {
         if let Some((package, features)) = line.split_once('\t')
@@ -21892,6 +21901,23 @@ basis",
     const REVIEW_OPTIONAL: &str = "[dependencies]\nwire = { package = 'humaux-adapters', path = '../adapters', optional = true }\n[features]\nship = ['dep:wire']";
     const REVIEW_ROLES: &str =
         "[direction_package]\napplication = 'application'\nadapters = 'outbound'\n";
+
+    #[test]
+    fn direction_release_features_reject_ansi() {
+        let plain = "humaux-adapters v0.1.0\tcloud-raw-pool,default\n\
+                     humaux-adapters v0.1.0\tcloud-raw-pool (*)\n";
+        let expected = BTreeMap::from([(
+            "humaux-adapters".to_owned(),
+            BTreeSet::from(["cloud-raw-pool".to_owned(), "default".to_owned()]),
+        )]);
+        assert_eq!(parse_release_features(plain), Ok(expected));
+
+        let colored = plain.replace("(*)", "\x1b[33m(*)\x1b[0m");
+        assert_eq!(
+            parse_release_features(&colored),
+            Err("cargo tree output contains an ESC byte".to_owned())
+        );
+    }
 
     #[test]
     fn direction_release_boundaries() {
