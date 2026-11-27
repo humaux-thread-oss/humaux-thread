@@ -1,7 +1,6 @@
 //! `adapters::tests::token_keys_install` — process-wide token key installation (ADR-0059 D-G).
 //! Depends-on: crates=[humaux-adapters]; services=[]; env=[]; modules=[adapters::retrieve]
 //! Called-by: [cargo-test]
-//! Invariants: [one fresh test process, synthetic key sets, conflict leaves the original set installed]
 //! Spec: ADR-0059 D-G
 
 use humaux_adapters::retrieve::{TokenKeys, install_token_keys};

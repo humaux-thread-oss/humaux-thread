@@ -6118,8 +6118,7 @@ fn direction_h3c_startup_facts(
         .filter(|line| {
             let mut fields = line.split('\t');
             fields.nth(9) == Some("call")
-                && fields.nth(1) == Some("false")
-                && fields.nth(10) == Some("humaux_adapters::retrieve::install_token_keys")
+                && fields.nth(12) == Some("humaux_adapters::retrieve::install_token_keys")
         })
         .count();
     let mut startup = BTreeMap::<_, Vec<_>>::new();

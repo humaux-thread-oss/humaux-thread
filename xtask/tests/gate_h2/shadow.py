@@ -921,7 +921,7 @@ def h3c_positions(sites, rows):
     install_checks["before_pool"] = (install[0] == connect[0] and install[88] == connect[88] != "-"
                                       and int(install[89]) < int(connect[89]))
     install_checks["unique_compiled_install"] = sum(
-        row["kind"] == "call" and not row["from_expansion"]
+        row["kind"] == "call"
         and row["registration_symbol"] == "humaux_adapters::retrieve::install_token_keys" for row in rows
     ) == 1
     def startup(spelling, kind, line, column, selected):
