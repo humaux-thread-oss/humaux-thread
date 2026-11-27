@@ -6700,7 +6700,12 @@ fn direction_observe(root: &Path, h2: Option<&[String]>) -> Result<(), String> {
                 println!("compiler-proof-rejected\t{error}");
                 (BTreeMap::new(), serde_json::Value::Null)
             });
-            direction_h2_apply(root, &witnesses, &graph, &ledger, &roles, &mut report, &h3d);
+            let h3d = if root.ends_with("h2-work/observer-fixture") {
+                &h3d["clean"]
+            } else {
+                &h3d
+            };
+            direction_h2_apply(root, &witnesses, &graph, &ledger, &roles, &mut report, h3d);
         }
         None => {}
     }

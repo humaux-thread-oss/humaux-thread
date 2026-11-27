@@ -3,11 +3,7 @@ mod application {
     pub fn install(port: Box<dyn Port>) -> Box<dyn Port> { port }
 }
 
-mod outbound {
-    struct Resource;
-    impl super::application::Port for Resource {}
-    pub fn resource() -> impl super::application::Port { Resource }
-}
+mod outbound;
 
 fn wire() -> Box<dyn application::Port> {
     let resource = Box::new(outbound::resource());
