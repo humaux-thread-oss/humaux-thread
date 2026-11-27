@@ -7462,15 +7462,7 @@ fn context_startup_reference_uses_customer_free_recall() {
                 allowed_customer,
             );
         }
-        let mandatory = handle.seed_workspace_visible_context_record();
-        let pinned = handle.seed_workspace_visible_context_record();
-        handle
-            .admin
-            .execute(
-                "UPDATE private.context_bindings SET mode='PINNED' WHERE context_binding_id=$1",
-                &[&pinned.binding_id],
-            )
-            .unwrap();
+        let lanes = seed_startup_authority_lanes(&mut handle);
         let authority_before = startup_authority_state(&mut handle);
         let runtime = handle.rt.handle().clone();
         let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -7496,7 +7488,7 @@ fn context_startup_reference_uses_customer_free_recall() {
                     current,
                     &probe,
                     &labels,
-                    [mandatory.memory_id, pinned.memory_id],
+                    lanes,
                 )
                 .await;
                 check_startup_customer_scope(
@@ -7617,15 +7609,25 @@ async fn check_startup_reference(
         1,
         "one recall attempt for this startup"
     );
-    let mut handoff = result["handoff"].clone();
-    for field in ["context_snapshot_seq", "snapshot_token_sha256"] {
-        handoff[field] = base["handoff"][field].clone();
-    }
-    assert_eq!(base["handoff"], handoff);
-    assert_eq!(base["content"], result["content"]);
     let mut ordinary = result.clone();
     ordinary.as_object_mut().unwrap().remove("reference");
     assert_same_startup_base(base, ordinary);
+}
+
+fn seed_startup_authority_lanes(handle: &mut Handle) -> [Uuid; 2] {
+    let mandatory = handle.seed_workspace_visible_context_record();
+    let pinned = handle.seed_workspace_visible_context_record();
+    assert_eq!(
+        handle
+            .admin
+            .execute(
+                "UPDATE private.context_bindings SET mode='PINNED' WHERE context_binding_id=$1",
+                &[&pinned.binding_id],
+            )
+            .unwrap(),
+        1
+    );
+    [mandatory.memory_id, pinned.memory_id]
 }
 
 fn startup_authority_state(handle: &mut Handle) -> [Value; 4] {
@@ -7756,13 +7758,19 @@ async fn check_startup_ryw(
         let ordinary =
             json!({"workspace_id":workspace, "consistency_token":receipt["consistency_token"]});
         let base = startup_call(client, ordinary.clone()).await;
+        let recent = base["recent_evidence"].as_array().unwrap();
         assert!(
-            base["recent_evidence"]
-                .as_array()
-                .unwrap()
+            recent
                 .iter()
-                .any(|item| { item["evidence_id"] == receipt["evidence_id"] }),
+                .any(|item| item["evidence_id"] == receipt["evidence_id"]),
             "valid receipt must exercise ordinary Context RYW: {base}"
+        );
+        assert_eq!(
+            recent
+                .iter()
+                .any(|item| item["evidence_id"] == foreign_receipt["evidence_id"]),
+            receipt == foreign_receipt,
+            "the first receipt must not read the later foreign event: {base}"
         );
         let mut opted_in = ordinary;
         opted_in["reference"] =
@@ -7799,17 +7807,19 @@ fn seed_startup_overlay_memory(
     subject: Uuid,
 ) -> Uuid {
     let evidence: Uuid = serde_json::from_value(receipt["evidence_id"].clone()).unwrap();
-    let id = handle.admin.query_one(
+    let mut txn = handle.admin.transaction().unwrap();
+    let id = txn.query_one(
         "INSERT INTO private.memory_records
           (tenant_id,memory_type,content,visibility_class,visibility_workspace_id,authority_class,confidence,status,asserted_at)
          VALUES($1,'LESSON',$2,'WORKSPACE_SHARED',$3,'PrivateKnowledge',0.9,'active',now())
          RETURNING memory_id",
         &[&handle.tenant_id,&json!({"key_claim":label}),&handle.workspace_id],
     ).unwrap().get(0);
-    handle.admin.execute(
+    txn.execute(
         "INSERT INTO private.memory_evidence(memory_id,evidence_id,role,grounding_mode) VALUES($1,$2,'PRIMARY','SNAPSHOT')",
         &[&id,&evidence],
     ).unwrap();
+    txn.commit().unwrap();
     link_memory_subject(handle, id, subject);
     id
 }
