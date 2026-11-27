@@ -10823,8 +10823,11 @@ impl GatewayProcessConfig {
     }
 
     fn command(&self) -> Command {
-        // dep: subprocess(humaux-gateway) — spawns the humaux-gateway binary under test
-        let mut command = Command::new(env!("CARGO_BIN_EXE_humaux-gateway"));
+        self.command_for(env!("CARGO_BIN_EXE_humaux-gateway").as_ref())
+    }
+
+    fn command_for(&self, binary: &std::path::Path) -> Command {
+        let mut command = Command::new(binary);
         for (key, _) in std::env::vars_os() {
             if key.to_string_lossy().starts_with(GATEWAY_ENV_PREFIX) {
                 command.env_remove(key);
@@ -22774,4 +22777,177 @@ fn native_mcp_sourced_put_source_version_conflict() {
             stop_server(server).await.expect("server shutdown");
         });
     });
+}
+
+#[test]
+#[ignore = "one-off R3 dual native executable witness on isolated CI"]
+fn context_startup_legacy_wire_is_identical_between_revisions() {
+    let tmp = std::env::temp_dir().join(format!("r3-native-wire-{}", Uuid::new_v4()));
+    std::fs::create_dir(&tmp).unwrap();
+    let run = std::panic::catch_unwind(|| {
+        let [base, head] = [
+            "e9a456c44568287e320443de73c9c8dfe2e66564",
+            "3eb38584f4c7a0360fab8bf64a737466d7b8217f",
+        ]
+        .map(|revision| startup_wire_build(&tmp, revision));
+        assert_ne!(base.1, head.1, "base and head are distinct executables");
+        run_db_fixture::<Fixture, _>("reuse_r3_legacy_native_wire", |mut handle| {
+            handle.seed_workspace_visible_context_record();
+            let prefix = format!("r3wire{}", &Uuid::now_v7().simple().to_string()[..12]);
+            let key = format!("{prefix}.{}", "c".repeat(32));
+            let credential = handle.seed_synthetic_service_credential_and_window(
+                SyntheticCredentialScopes::RememberWriteAndContextRead,
+                &prefix,
+                &key,
+                &compute_api_key_hash(SYNTHETIC_CREDENTIAL_PEPPER, &key),
+                10,
+            );
+            let body = rpc(
+                73,
+                "tools/call",
+                call_params(
+                    "context",
+                    json!({"action":"assemble","workspace_id":handle.workspace_id}),
+                ),
+            );
+            let schema = format!("r3_wire_{}", Uuid::new_v4().simple());
+            handle
+                .admin
+                .batch_execute(&format!(
+                    "CREATE SCHEMA {schema} AUTHORIZATION role_gateway;
+                 CREATE FUNCTION {schema}.pg_current_snapshot() RETURNS pg_catalog.pg_snapshot
+                 LANGUAGE SQL IMMUTABLE AS 'SELECT ''40:40:''::pg_catalog.pg_snapshot';",
+                ))
+                .unwrap();
+            let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let mut config =
+                    GatewayProcessConfig::for_fixture(&handle, unused_loopback_address());
+                let dsn = config.values.get_mut("HUMAUX_GATEWAY_PG_DSN").unwrap();
+                let separator = if dsn.contains('?') { '&' } else { '?' };
+                dsn.push_str(&format!(
+                    "{separator}options=-csearch_path%3D{schema}%2Cpg_catalog"
+                ));
+                let headers = tool_call_headers("context", &credential.bearer);
+                let run = |binary: &std::path::Path| {
+                    let mut process = GatewayProcess {
+                        child: Some(
+                            config
+                                .command_for(binary)
+                                .stderr(Stdio::inherit())
+                                .spawn()
+                                .unwrap(),
+                        ),
+                        address: config.address,
+                    };
+                    process.wait_for_listener().unwrap();
+                    handle
+                        .rt
+                        .block_on(try_raw_response_at(
+                            process.address,
+                            "/mcp",
+                            &headers,
+                            &body,
+                        ))
+                        .unwrap()
+                };
+                let (base_status, base_response) = run(&base.0);
+                let (head_status, head_response) = run(&head.0);
+                assert_eq!(base_status, 200, "base: {base_response}");
+                assert_eq!(head_status, 200, "head: {head_response}");
+                let parsed: Value = serde_json::from_str(&base_response).unwrap();
+                let handoff = &assert_tool_response(&parsed, ToolName::Context)["handoff"];
+                assert_eq!(handoff["context_snapshot_seq"], 40);
+                assert_eq!(
+                    handoff["snapshot_token_sha256"],
+                    startup_wire_sha(b"40:40:")
+                );
+                assert_eq!(
+                    base_response.as_bytes(),
+                    head_response.as_bytes(),
+                    "raw JSON-RPC bytes"
+                );
+                println!(
+                    "R3 native wire sha256 request={} base_response={} head_response={} request_bytes={} response_bytes={}",
+                    startup_wire_sha(body.as_bytes()),
+                    startup_wire_sha(base_response.as_bytes()),
+                    startup_wire_sha(head_response.as_bytes()),
+                    body.len(),
+                    base_response.len()
+                );
+            }));
+            handle
+                .admin
+                .batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+                .unwrap();
+            if let Err(panic) = run {
+                std::panic::resume_unwind(panic);
+            }
+        });
+    });
+    std::fs::remove_dir_all(tmp).unwrap();
+    if let Err(panic) = run {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+fn startup_wire_sha(bytes: &[u8]) -> String {
+    format!("{:x}", sha2::Sha256::digest(bytes))
+}
+
+fn startup_wire_build(tmp: &std::path::Path, revision: &str) -> (PathBuf, String) {
+    let source = tmp.join(revision);
+    std::fs::create_dir(&source).unwrap();
+    let git = |args: &[&str]| {
+        let result = Command::new("git")
+            .current_dir(&source)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        result.stdout
+    };
+    git(&["init", "--quiet"]);
+    git(&[
+        "fetch",
+        "--quiet",
+        "--depth=1",
+        "https://github.com/humaux-Thread/humaux-thread.git",
+        revision,
+    ]);
+    git(&["checkout", "--quiet", "--detach", "FETCH_HEAD"]);
+    assert_eq!(
+        String::from_utf8(git(&["rev-parse", "HEAD"]))
+            .unwrap()
+            .trim(),
+        revision
+    );
+    let target = tmp.join("target");
+    let status = Command::new("cargo")
+        .current_dir(&source)
+        .args([
+            "build",
+            "--locked",
+            "-p",
+            "humaux-gateway",
+            "--bin",
+            "humaux-gateway",
+        ])
+        .env("CARGO_TARGET_DIR", &target)
+        .env(
+            "HUMAUX_BUILD_GIT_SHA",
+            "1111111111111111111111111111111111111111",
+        )
+        .env("HUMAUX_BUILD_TIME", "2026-11-27T00:00:00Z")
+        .status()
+        .unwrap();
+    assert!(status.success(), "native compile for {revision}");
+    let binary = source.join("humaux-gateway");
+    std::fs::rename(target.join("debug/humaux-gateway"), &binary).unwrap();
+    let digest = startup_wire_sha(&std::fs::read(&binary).unwrap());
+    println!("R3 built {revision} binary_sha256={digest}");
+    (binary, digest)
 }
