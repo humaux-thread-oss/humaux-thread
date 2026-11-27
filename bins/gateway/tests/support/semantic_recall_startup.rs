@@ -1,5 +1,5 @@
 //! `gateway::tests::support::semantic_recall_startup` — ADR-0139 D25 witness through the gateway process entry.
-//! Depends-on: crates=[axum, hex, humaux-protocol, humaux-testkit, serde_json, tokio, uuid]; services=[HTTP(gateway), HTTP(loopback), PostgreSQL(owner), UDS(serve), UDS(retrieval-worker), subprocess(humaux-gateway)]; env=[CARGO_BIN_EXE_humaux-gateway]; modules=[adapters::tests::support::operation_receipt_fixture, gateway::tests::semantic_recall_wiring, gateway::tests::support::singleton_env, humaux-testkit, protocol::edge]
+//! Depends-on: crates=[axum, hex, humaux-protocol, humaux-testkit, serde_json, tokio, uuid]; services=[HTTP(gateway), HTTP(loopback), PostgreSQL(owner), UDS(serve), subprocess(humaux-gateway)]; env=[CARGO_BIN_EXE_humaux-gateway]; modules=[adapters::tests::support::operation_receipt_fixture, gateway::tests::semantic_recall_wiring, gateway::tests::support::singleton_env, protocol::edge, testkit::disposable]
 //! Called-by: [gateway::tests::semantic_recall_wiring]
 //! Invariants: [the production executable gets only fixture configuration, PostgreSQL is disposable, and the worker identity and responses are controlled over a private socket]
 //! Spec: ADR-0012; ADR-0084; ADR-0139

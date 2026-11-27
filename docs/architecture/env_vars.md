@@ -69,6 +69,7 @@ modules:
 - `gateway::tests::oauth_flow`
 - `gateway::tests::ops_listener`
 - `gateway::tests::singleton`
+- `gateway::tests::support::semantic_recall_startup`
 
 ### `CARGO_BIN_EXE_humaux-maintenance`
 - witness: literal
