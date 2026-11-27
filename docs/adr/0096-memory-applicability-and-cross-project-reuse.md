@@ -156,7 +156,7 @@ M14-5a §80.1 records (a missing database in CI is a failure, never `not_applica
 
 ## Amendment — R3 automatic references at task start
 
-**Status: Proposed (2026-11-26, M14-ADR0096-R3). Owner approval is required before enabling R3.**
+**Status: Accepted (2026-11-27, owner).**
 This amendment follows Baseline §78.6 and retains the original record. Requirement authority: owner-confirmed
 `DESIGN-REUSE-PLUGIN/OWNER-MODEL.md`, rows 2–3 (Humaux `5ff1b480-9e43-4329-a593-5aed3d2b9aac`).
 R1 source attribution and R2 customer filtering require no change under this amendment.
@@ -184,7 +184,7 @@ R1 source attribution and R2 customer filtering require no change under this ame
   read authorization. Present the section alongside the usual startup context from the same recall read path. The
   scope is the existing recall route and index coverage. Respect the existing authorization and materialization
   gates, including M08 and RLS, before using any content.
-- Enable only after the R2 customer gate is verified and the owner approves this amendment. For customer work,
+- Enable only after the R2 customer gate is verified. For customer work,
   require a trusted binding of the current task to the customer, then enforce R2's final PostgreSQL closure gate
   before body reads, reranking or presentation, including read-your-writes. A missing, ambiguous or conflicting
   binding or unverified closure fails closed for the affected reference path. Foreign-customer content, summaries,
@@ -211,7 +211,7 @@ R1 source attribution and R2 customer filtering require no change under this ame
 | ADR-0046 and Baseline §25.4.B | A project assignment or recalled customer string grants no task authorization. |
 | Baseline §§11.8, 25.4 and ADR-0093 D-A–D-E | The startup host presents a separate supplemental section alongside existing output. It does not alter the canonical brief shape, snapshot, prefix bytes/hash, formal reuse tail, or Mandatory/Pinned selection and budget. |
 | ADR-0113 D-C/D-D | Existing recall results supply the section. M15 candidates, acceptance and rule writes remain on their own path. |
-| Baseline §§52.1, 57.1, 78.2, 78.6 | No new error, eligibility enum or canonical MCP contract is authorized. The gate below is for R3 implementation. Its evidence is pending and the original ADR remains effective pending owner approval. |
+| Baseline §§52.1, 57.1, 78.2, 78.6 | No new error, eligibility enum or canonical MCP contract is authorized. The gate below is for R3 implementation. Its evidence is pending. |
 
 ### Planned acceptance — G-M14-R3-STARTUP-REFERENCES
 
