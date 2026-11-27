@@ -136,7 +136,9 @@ def first_red(evidence, name, checker, clean, fault, expected):
 
 def fixtures(work, evidence, driver, rustc, sysroot):
     fixture = work / "fixture"
-    shutil.copytree(HERE / "fixture", fixture)
+    fixture.mkdir()
+    for template in (HERE / "fixture").glob("*.rs.in"):
+        shutil.copyfile(template, fixture / template.stem)
     (fixture / "lib.rs").write_text("#![allow(dead_code)]\nmod model;\nmod public_projection;\nmod inbound;\n")
     (fixture / "included.rs").write_text(
         "pub fn included_case() { crate::model::Concept::load_from_store(); }\n"
@@ -369,8 +371,10 @@ def main(evidence):
     sysroot = Path(output([*rustc, "--print", "sysroot"]).strip())
     lib = sysroot / "lib"
     driver = work / "h2-driver"
+    source = work / "driver.rs"
+    shutil.copyfile(HERE / "driver.rs.in", source)
     run([*rustc, "--edition=2024", "-L", f"native={lib}", "-C", f"link-arg=-Wl,-rpath,{lib}",
-         HERE / "driver.rs", "-o", driver])
+         source, "-o", driver])
     fixtures(work, evidence, driver, rustc, sysroot)
     roles = tomllib.loads((ROOT / "docs/architecture/modules.toml").read_text())
     rows, targets, times = collect_production(work, evidence, driver, cargo, matrix, roles)
