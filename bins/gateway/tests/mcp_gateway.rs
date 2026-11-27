@@ -7517,13 +7517,10 @@ fn context_startup_reference_uses_customer_free_recall() {
                 )
                 .await;
                 check_startup_fallbacks(client, handle.workspace_id, current, &probe).await;
-                check_startup_ryw(
-                    client,
-                    handle.workspace_id,
-                    current,
-                    [allowed_customer, customer],
-                )
-                .await;
+                tokio::task::block_in_place(|| {
+                    assert_eq!(startup_authority_state(&mut handle), authority_before);
+                });
+                check_startup_ryw(client, &mut handle, current, [allowed_customer, customer]).await;
                 server.abort();
             })
         }));
@@ -7532,9 +7529,6 @@ fn context_startup_reference_uses_customer_free_recall() {
             &harness.registry,
             &harness.collection,
         ));
-        if run.is_ok() {
-            assert_eq!(startup_authority_state(&mut handle), authority_before);
-        }
         finish_recall_project_fixture(&mut handle, run);
     });
 }
@@ -7702,10 +7696,11 @@ async fn check_startup_fallbacks(
 
 async fn check_startup_ryw(
     client: ContextWire<'_>,
-    workspace: Uuid,
+    handle: &mut Handle,
     current: Uuid,
     [own, foreign]: [Uuid; 2],
 ) {
+    let workspace = handle.workspace_id;
     let (status, remember) = remember_with_subjects(
         client.address,
         client.bearer,
@@ -7724,12 +7719,37 @@ async fn check_startup_ryw(
         62,
         workspace,
         "R3 foreign temporary receipt",
-        vec![foreign],
+        vec![own, foreign],
         vec![],
     )
     .await;
     assert_eq!(status, 200, "{remember}");
     let foreign_receipt = assert_tool_response(&remember, ToolName::Remember);
+    let linked = tokio::task::block_in_place(|| {
+        [
+            (own_receipt, "own unindexed lesson"),
+            (foreign_receipt, "foreign unindexed lesson"),
+        ]
+        .map(|(receipt, label)| seed_startup_overlay_memory(handle, receipt, label, own))
+    });
+    let wire = RecallProjectWire {
+        address: client.address,
+        bearer: client.bearer,
+        workspace,
+    };
+    let mut replay = wire.args();
+    replay["query"] = json!(REUSE_R3_QUERY);
+    replay["subject_ids"] = json!([own]);
+    replay["consistency_token"] = foreign_receipt["consistency_token"].clone();
+    let recall = wire.call("r3-index-and-overlay-control", replay).await;
+    assert!(
+        recalled_memory_ids(&recall).contains(&linked[0].to_string()),
+        "ordinary Recall reads the own unindexed Memory through RYW: {recall}"
+    );
+    assert!(
+        !recalled_memory_ids(&recall).contains(&linked[1].to_string()),
+        "ordinary Recall applies its customer gate to the foreign linked Memory"
+    );
     for receipt in [own_receipt, foreign_receipt] {
         let ordinary =
             json!({"workspace_id":workspace, "consistency_token":receipt["consistency_token"]});
@@ -7755,7 +7775,12 @@ async fn check_startup_ryw(
             reference.to_string().contains(REUSE_R3_LABELS[7]),
             "{reference}"
         );
-        for forbidden in ["temporary", "recent_evidence", "evidence_id"] {
+        for forbidden in [
+            "unindexed lesson",
+            "temporary",
+            "recent_evidence",
+            "evidence_id",
+        ] {
             assert!(
                 !reference.to_string().contains(forbidden),
                 "RYW reached references: {reference}"
@@ -7763,6 +7788,28 @@ async fn check_startup_ryw(
         }
         assert_same_startup_base(&base, with_reference);
     }
+}
+
+fn seed_startup_overlay_memory(
+    handle: &mut Handle,
+    receipt: &Value,
+    label: &str,
+    subject: Uuid,
+) -> Uuid {
+    let evidence: Uuid = serde_json::from_value(receipt["evidence_id"].clone()).unwrap();
+    let id = handle.admin.query_one(
+        "INSERT INTO private.memory_records
+          (tenant_id,memory_type,content,visibility_class,visibility_workspace_id,authority_class,confidence,status,asserted_at)
+         VALUES($1,'LESSON',$2,'WORKSPACE_SHARED',$3,'PrivateKnowledge',0.9,'active',now())
+         RETURNING memory_id",
+        &[&handle.tenant_id,&json!({"key_claim":label}),&handle.workspace_id],
+    ).unwrap().get(0);
+    handle.admin.execute(
+        "INSERT INTO private.memory_evidence(memory_id,evidence_id,role,grounding_mode) VALUES($1,$2,'PRIMARY','SNAPSHOT')",
+        &[&id,&evidence],
+    ).unwrap();
+    link_memory_subject(handle, id, subject);
+    id
 }
 
 async fn check_startup_customer_scope(
