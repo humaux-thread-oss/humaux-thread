@@ -254,7 +254,7 @@ pub(crate) async fn startup_reference_ids_in_txn(
         SELECT m.memory_id FROM private.memory_records m CROSS JOIN target
         WHERE m.tenant_id = $1 AND m.memory_id = ANY($2)
           AND (
-              m.memory_type IN ('LESSON', 'REJECTION') OR m.note_kind = 'fix'
+              m.memory_type IN ('LESSON', 'REJECTION', 'STATE') OR m.note_kind = 'fix'
               OR (m.memory_type = 'PROCEDURE' AND EXISTS (
                   SELECT 1 FROM project_match source
                   JOIN project_match current_project ON current_project.project_id = target.project_id
