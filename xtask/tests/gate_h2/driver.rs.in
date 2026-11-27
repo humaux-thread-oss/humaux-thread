@@ -285,6 +285,278 @@ impl<'tcx> Calls<'_, 'tcx> {
         }
     }
 
+    fn h3d_initializer(&self, expr: &Expr<'tcx>) -> Option<&'tcx Expr<'tcx>> {
+        let ExprKind::Path(ref path) = expr.kind else {
+            return None;
+        };
+        let typeck = self.tcx.typeck(self.typeck_root);
+        let Res::Local(binding) = typeck.qpath_res(path, expr.hir_id) else {
+            return None;
+        };
+        let Node::Pat(pat) = self.tcx.hir_node(binding) else {
+            return None;
+        };
+        if !matches!(
+            pat.kind,
+            rustc_hir::PatKind::Binding(rustc_hir::BindingMode::NONE, _, _, None)
+        ) {
+            return None;
+        }
+        let Node::LetStmt(stmt) = self.tcx.hir_node(self.tcx.parent_hir_id(binding)) else {
+            return None;
+        };
+        stmt.init.filter(|_| stmt.els.is_none())
+    }
+
+    fn h3d_cli(&self, expr: &Expr<'tcx>) -> bool {
+        let tcx = self.tcx;
+        let mut value = expr;
+        for (expected, arity) in [("as_slice", 0), ("collect", 0), ("map", 1), ("iter", 0)] {
+            if let Some(init) = self.h3d_initializer(value) {
+                value = init;
+            }
+            let ExprKind::MethodCall(_, recv, args, _) = value.kind else {
+                return false;
+            };
+            let Some(id) = self.called(value, self.typeck_root) else {
+                return false;
+            };
+            if tcx.item_name(id).as_str() != expected
+                || args.len() != arity
+                || !matches!(tcx.crate_name(id.krate).as_str(), "alloc" | "core")
+            {
+                return false;
+            }
+            if let [mapper] = args {
+                let ExprKind::Path(ref path) = mapper.kind else {
+                    return false;
+                };
+                if !tcx
+                    .typeck(self.typeck_root)
+                    .qpath_res(path, mapper.hir_id)
+                    .opt_def_id()
+                    .is_some_and(|id| {
+                        tcx.item_name(id).as_str() == "as_str"
+                            && self.inherent_self(id).is_some_and(|adt| {
+                                self.canonical_name(adt) == "alloc::string::String"
+                            })
+                    })
+                {
+                    return false;
+                }
+            }
+            value = recv;
+        }
+        let value = self.h3d_initializer(value).unwrap_or(value);
+        let Some(collect) = self.called(value, self.typeck_root) else {
+            return false;
+        };
+        let ExprKind::MethodCall(_, skipped, [], _) = value.kind else {
+            return false;
+        };
+        let Some(skip) = self.called(skipped, self.typeck_root) else {
+            return false;
+        };
+        let ExprKind::MethodCall(_, args, [count], _) = skipped.kind else {
+            return false;
+        };
+        self.canonical_name(collect)
+            .ends_with("::Iterator::collect")
+            && self.canonical_name(skip).ends_with("::Iterator::skip")
+            && Self::integer_product(count) == Some(1)
+            && self
+                .called(args, self.typeck_root)
+                .is_some_and(|id| self.canonical_name(id) == "std::env::args")
+    }
+
+    fn h3d_context(&self, value: &Expr<'tcx>) -> Option<(bool, bool)> {
+        let tcx = self.tcx;
+        let typeck = tcx.typeck(self.typeck_root);
+        let mut parents = tcx.hir_parent_iter(value.hir_id);
+        let await_call = matches!((parents.next(), parents.next()),
+            (Some((_, Node::Expr(future))), Some((_, Node::Expr(poll))))
+                if self.called(future, self.typeck_root) == tcx.lang_items().into_future_fn()
+                    && matches!(poll.kind, ExprKind::Match(scrutinee, _, rustc_hir::MatchSource::AwaitDesugar)
+                        if scrutinee.hir_id == future.hir_id));
+        let mut serve = false;
+        let mut last_arm: Option<&rustc_hir::Arm<'tcx>> = None;
+        for (_, node) in tcx.hir_parent_iter(value.hir_id) {
+            match node {
+                Node::Expr(expr) => match expr.kind {
+                    ExprKind::Loop(..) | ExprKind::If(..) => return None,
+                    ExprKind::Closure(closure) => match closure.kind {
+                        ClosureKind::Coroutine(CoroutineKind::Desugared(
+                            CoroutineDesugaring::Async,
+                            CoroutineSource::Fn,
+                        )) if expr.hir_id
+                            == tcx.hir_body_owned_by(self.typeck_root).value.hir_id => {}
+                        ClosureKind::Coroutine(CoroutineKind::Desugared(
+                            CoroutineDesugaring::Async,
+                            CoroutineSource::Block,
+                        )) if serve && self.h3d_tokio_entry(expr) => {
+                            return Some((true, await_call));
+                        }
+                        ClosureKind::Closure if self.h3d_option_map(expr) => {}
+                        _ => return None,
+                    },
+                    ExprKind::Match(scrutinee, _, rustc_hir::MatchSource::Normal) => {
+                        let Some(arm) = last_arm.take() else { continue };
+                        if self.h3d_cli(scrutinee) {
+                            if serve
+                                || arm.guard.is_some()
+                                || !matches!(arm.pat.kind, rustc_hir::PatKind::Slice([], None, []))
+                            {
+                                return None;
+                            }
+                            serve = true;
+                        } else {
+                            let rustc_hir::PatKind::TupleStruct(ref path, _, _) = arm.pat.kind
+                            else {
+                                return None;
+                            };
+                            let id = typeck.qpath_res(path, arm.pat.hir_id).opt_def_id()?;
+                            if arm.guard.is_some() || !self.wrapper(id) {
+                                return None;
+                            }
+                        }
+                    }
+                    _ => {}
+                },
+                Node::Arm(arm) => last_arm = Some(arm),
+                _ => {}
+            }
+        }
+        (!serve).then_some((false, await_call))
+    }
+
+    fn h3d_option_map(&self, closure: &Expr<'tcx>) -> bool {
+        let Node::Expr(parent) = self.tcx.hir_node(self.tcx.parent_hir_id(closure.hir_id)) else {
+            return false;
+        };
+        matches!(parent.kind, ExprKind::MethodCall(_, _, [arg], _) if arg.hir_id == closure.hir_id)
+            && self.called(parent, self.typeck_root).is_some_and(|id| {
+                self.tcx.item_name(id).as_str() == "map"
+                    && self
+                        .inherent_self(id)
+                        .is_some_and(|adt| self.tcx.is_diagnostic_item(sym::Option, adt))
+            })
+    }
+
+    fn h3d_tokio_entry(&self, value: &Expr<'tcx>) -> bool {
+        let tcx = self.tcx;
+        tcx.entry_fn(())
+            .is_some_and(|(entry, _)| entry == self.typeck_root.to_def_id())
+            && value
+                .span
+                .ctxt()
+                .outer_expn_data()
+                .macro_def_id
+                .is_some_and(|id| {
+                    matches!(
+                        self.canonical_name(id).as_str(),
+                        "tokio_macros::main" | "tokio_macros::main_rt"
+                    )
+                })
+    }
+
+    fn h3d_shared_embedding_port(&self, value: &Expr<'tcx>) -> Option<DefId> {
+        let tcx = self.tcx;
+        let mut parents = tcx.hir_parent_iter(value.hir_id);
+        let (_, Node::Expr(arc)) = parents.next()? else {
+            return None;
+        };
+        let constructor = self.called(arc, self.typeck_root)?;
+        if !self
+            .inherent_self(constructor)
+            .is_some_and(|id| tcx.is_diagnostic_item(sym::Arc, id))
+            || !self.wrapper(constructor)
+        {
+            return None;
+        }
+        let (_, Node::LetStmt(local)) = parents.next()? else {
+            return None;
+        };
+        let rustc_hir::PatKind::Binding(rustc_hir::BindingMode::NONE, binding, _, None) =
+            local.pat.kind
+        else {
+            return None;
+        };
+        let mut port = None;
+        for usage in self.local_uses(self.owner, binding) {
+            if let Some(consumed) = self
+                .consumption(usage, None, true)
+                .and_then(|usage| self.h3d_application_port(&usage))
+            {
+                if port
+                    .replace(consumed)
+                    .is_some_and(|previous| previous != consumed)
+                {
+                    return None;
+                }
+            } else if !self.h3d_readiness_clone(usage) {
+                return None;
+            }
+        }
+        port
+    }
+
+    fn h3d_readiness_clone(&self, value: &Expr<'tcx>) -> bool {
+        let tcx = self.tcx;
+        let mut parents = tcx.hir_parent_iter(value.hir_id);
+        let Some((_, Node::Expr(clone))) = parents.next() else {
+            return false;
+        };
+        if !matches!(clone.kind, ExprKind::MethodCall(_, receiver, [], _) if receiver.hir_id == value.hir_id)
+            || !self
+                .called(clone, self.typeck_root)
+                .is_some_and(|id| self.canonical_name(id) == "core::clone::Clone::clone")
+        {
+            return false;
+        }
+        let Some((_, Node::ExprField(field))) = parents.next() else {
+            return false;
+        };
+        let Some((_, Node::Expr(record))) = parents.next() else {
+            return false;
+        };
+        field.ident.name.as_str() == "rpc"
+            && tcx
+                .typeck(self.typeck_root)
+                .expr_ty(record)
+                .ty_adt_def()
+                .is_some_and(|adt| {
+                    self.canonical_name(adt.did()) == "humaux_gateway::status::SemanticDeps"
+                })
+    }
+
+    fn h3d_application_port(&self, usage: &ValueUse) -> Option<DefId> {
+        let sink = self.registration_symbol(usage.sink)?;
+        if usage.slot != Some(0)
+            || !matches!(
+                sink.as_str(),
+                "humaux_gateway::recall::SemanticRecallRuntime::new"
+                    | "humaux_application::recall_read::RerankLane::new"
+                    | "humaux_gateway::cached_embedding::CachedEmbeddingPort::new"
+                    | "h3d_fixture::application::install"
+            )
+        {
+            return None;
+        }
+        let port = usage.port?;
+        let signature = self
+            .tcx
+            .fn_sig(usage.sink)
+            .instantiate_identity()
+            .skip_norm_wip()
+            .skip_binder();
+        (signature
+            .inputs()
+            .first()
+            .and_then(|input| self.port_type(*input))
+            == Some(port))
+        .then_some(port)
+    }
+
     fn local_use(
         &self,
         owner: LocalDefId,
@@ -1483,7 +1755,13 @@ impl<'tcx> Calls<'_, 'tcx> {
         for id in [instance.map(|i| i.def_id()), sink] {
             fields.push(id.map_or_else(|| "-".into(), |id| format!("{:?}", tcx.def_path_hash(id))));
         }
-        fields.extend(self.definition(consumption.and_then(|use_site| use_site.outer_port)));
+        fields.extend(
+            self.definition(
+                consumption
+                    .as_ref()
+                    .and_then(|use_site| use_site.outer_port),
+            ),
+        );
         let startup = self.startup_origin(value, immediate.is_some());
         fields.extend(self.definition(startup.map(|(entry, _)| entry)));
         fields.push(startup.map_or_else(|| "-".into(), |(_, edge)| self.position(edge)));
@@ -1575,6 +1853,42 @@ impl<'tcx> Calls<'_, 'tcx> {
                     })
         });
         fields.push(result_arm.to_string());
+        let h3d = matches!(
+            self.tcx
+                .crate_name(self.typeck_root.to_def_id().krate)
+                .as_str(),
+            "humaux_gateway" | "h3d_fixture"
+        ) && kind != "value"
+            && !expr.span.from_expansion();
+        fields.push(format!("{:?}", tcx.def_path_hash(root)));
+        fields.push(
+            if h3d {
+                self.h3d_context(value)
+                    .filter(|(_, awaited)| *awaited || !tcx.asyncness(declared).is_async())
+                    .map_or("-", |(serve, awaited)| match (serve, awaited) {
+                        (true, true) => "cli-await",
+                        (true, false) => "cli",
+                        (false, true) => "await",
+                        (false, false) => "direct",
+                    })
+            } else {
+                "-"
+            }
+            .into(),
+        );
+        fields.push(if h3d && kind == "call" && instance.is_some_and(|instance| {
+            matches!(self.registration_symbol(instance.def_id()).as_deref(), Some(
+                "humaux_gateway::cached_embedding::CachedEmbeddingPort::new"
+                | "humaux_gateway::rerank_client::GatewayRerankClient::new"
+                | "humaux_gateway::retrieval_embedding_client::GatewayRetrievalEmbeddingClient::new"
+                | "h3d_fixture::outbound::resource"
+            ))
+        }) {
+            consumption.as_ref().and_then(|usage| self.h3d_application_port(usage))
+                .or_else(|| self.h3d_application_port(&self.consumption(value, None, true)?))
+                .or_else(|| self.h3d_shared_embedding_port(value))
+                .map_or_else(|| "-".into(), |port| self.canonical_name(port))
+        } else { "-".into() });
         fields.join("\t")
     }
 

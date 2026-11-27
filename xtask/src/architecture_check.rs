@@ -5724,7 +5724,7 @@ fn direction_h2_origin(root: &Path, origin: &str, compiler: &serde_json::Value) 
     else {
         return false;
     };
-    let Some((native, route)) = native_and_route.split_at_checked(94) else {
+    let Some((native, route)) = native_and_route.split_at_checked(97) else {
         return false;
     };
     let hops = match route {
@@ -6004,6 +6004,151 @@ fn direction_h3c_quota_facts(
                 "humaux_adapters::memory_governance_repo::PostgresLifecycleStore::new")
             && outer_role == Some("application"),
     })
+}
+
+fn direction_h3d_checks(
+    root: &Path,
+    rows: &[Vec<&str>],
+    ports: &[(&str, &str)],
+) -> Result<serde_json::Value, String> {
+    let mut incoming = BTreeMap::<_, Vec<_>>::new();
+    for (index, row) in rows.iter().enumerate() {
+        incoming.entry(row[68]).or_default().push(index);
+    }
+    let trace = |mut index: usize| {
+        let mut chain = Vec::new();
+        let mut seen = BTreeSet::new();
+        loop {
+            let row = &rows[index];
+            if !matches!(row[119], "direct" | "await" | "cli-await") {
+                break;
+            }
+            chain.push(index);
+            if row[119] == "cli-await" {
+                return chain;
+            }
+            let parent = row[118];
+            let Some([caller]) = incoming.get(parent).map(Vec::as_slice) else {
+                break;
+            };
+            if !seen.insert(parent) {
+                break;
+            }
+            index = *caller;
+        }
+        Vec::new()
+    };
+    let listeners: Vec<_> = rows
+        .iter()
+        .filter(|row| {
+            display(root, Path::new(row[5])).starts_with("bins/gateway/src/main.rs:")
+                && row[11] == "false"
+                && row[9] == "call"
+                && row[19] == "tokio::net::TcpListener::bind"
+        })
+        .collect();
+    let mut report = serde_json::Map::new();
+    for &(symbol, port) in ports {
+        let mut candidates = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row[9] == "call" && row[22] == symbol);
+        let (index, row) = candidates
+            .next()
+            .ok_or_else(|| format!("H3D missing {symbol}"))?;
+        if candidates.next().is_some() {
+            return Err(format!("H3D ambiguous {symbol}"));
+        }
+        let mut chain = trace(index);
+        if symbol.starts_with("humaux_gateway::") && !chain.is_empty() {
+            let valid = match (chain.as_slice(), listeners.as_slice()) {
+                ([_, semantic, build, serve], [listener]) => {
+                    let build = &rows[*build];
+                    rows[*semantic][22]
+                        == "humaux_gateway::bootstrap::build_semantic_recall_runtime"
+                        && build[22] == "humaux_gateway::bootstrap::GatewayBootstrap::build"
+                        && rows[*serve][22] == "humaux_gateway::serve"
+                        && build[24] == listener[24]
+                        && build[112] == listener[112]
+                        && build[112] != "-"
+                        && build[113]
+                            .parse::<usize>()
+                            .ok()
+                            .zip(listener[113].parse::<usize>().ok())
+                            .is_some_and(|(build, listener)| build < listener)
+                }
+                _ => false,
+            };
+            if !valid {
+                chain.clear();
+            }
+        }
+        let chain: Vec<_> = chain
+            .into_iter()
+            .map(|index| display(root, Path::new(rows[index][5])))
+            .collect();
+        report.insert(
+            symbol.into(),
+            serde_json::json!({
+                "chain": chain, "application_port": row[120] == port,
+            }),
+        );
+    }
+    Ok(report.into())
+}
+
+fn direction_h3d_report(root: &Path, origins: &str) -> Result<serde_json::Value, String> {
+    let rows: Vec<Vec<_>> = origins
+        .lines()
+        .map(|line| line.split('\t').collect())
+        .filter(|r: &Vec<_>| r.len() >= 122 && r[5] != "body")
+        .collect();
+    let report = if root.ends_with("h2-work/observer-fixture") {
+        let mut units = BTreeMap::<_, Vec<_>>::new();
+        for row in rows.into_iter().filter(|row| row[1] == "h3d_fixture") {
+            units.entry(row[0]).or_default().push(row);
+        }
+        let mut report = serde_json::Map::new();
+        for (unit, rows) in units {
+            let name = Path::new(unit)
+                .file_stem()
+                .and_then(|name| name.to_str())
+                .ok_or("H3D invalid fixture unit")?;
+            report.insert(
+                name.into(),
+                direction_h3d_checks(
+                    root,
+                    &rows,
+                    &[(
+                        "h3d_fixture::outbound::resource",
+                        "h3d_fixture::application::Port",
+                    )],
+                )?,
+            );
+        }
+        serde_json::Value::Object(report)
+    } else {
+        direction_h3d_checks(
+            root,
+            &rows,
+            &[
+                (
+                    "humaux_gateway::retrieval_embedding_client::GatewayRetrievalEmbeddingClient::new",
+                    "humaux_application::retrieval_embedding_port::RetrievalEmbeddingPort",
+                ),
+                (
+                    "humaux_gateway::rerank_client::GatewayRerankClient::new",
+                    "humaux_application::recall_read::RerankPort",
+                ),
+                (
+                    "humaux_gateway::cached_embedding::CachedEmbeddingPort::new",
+                    "humaux_application::retrieval_embedding_port::RetrievalEmbeddingPort",
+                ),
+            ],
+        )?
+    };
+    println!("compiler-h3d\t{report}");
+    Ok(report)
 }
 
 fn direction_h3c_checks(
@@ -6401,6 +6546,7 @@ fn direction_h2_apply(
     ledger: &BTreeMap<DirectionKey, DirectionRegistration>,
     roles: &toml::Value,
     report: &mut DirectionObservation,
+    h3d: &serde_json::Value,
 ) {
     let registrations: BTreeMap<_, Vec<_>> = ledger
         .iter()
@@ -6451,7 +6597,26 @@ fn direction_h2_apply(
             } else {
                 wiring && assembly()
             };
+        let compiler = &row["compiler"];
+        let async_serve = compiler["registration_symbol"]
+            .as_str()
+            .is_some_and(|symbol| {
+                let proof = &h3d[symbol];
+                let span = &compiler["span"];
+                let (Some(file), Some(line), Some(column)) = (
+                    span["file"].as_str(),
+                    span["line"].as_u64(),
+                    span["column"].as_u64(),
+                ) else {
+                    return false;
+                };
+                kind == DirectionRegistration::WiringItem
+                    && (wiring || direction_h2_deferred_wiring(site, roles))
+                    && proof["application_port"] == true
+                    && proof["chain"][0] == format!("{file}:{line}:{column}")
+            });
         let authorized = legacy
+            || async_serve
             || direction_h2_native_use(
                 root,
                 &row["compiler"],
@@ -6533,13 +6698,23 @@ fn direction_observe(root: &Path, h2: Option<&[String]>) -> Result<(), String> {
                 .and_then(|(proof, origins)| {
                     let witnesses = direction_h2_witnesses(root, proof, origins)?;
                     direction_h3c_report(root, proof, origins, &witnesses, &graph, &roles)?;
-                    Ok(witnesses)
+                    let h3d = if proof["h3d"] == true {
+                        direction_h3d_report(root, origins)?
+                    } else {
+                        serde_json::Value::Null
+                    };
+                    Ok((witnesses, h3d))
                 });
-            let witnesses = witnesses.unwrap_or_else(|error| {
+            let (witnesses, h3d) = witnesses.unwrap_or_else(|error| {
                 println!("compiler-proof-rejected\t{error}");
-                BTreeMap::new()
+                (BTreeMap::new(), serde_json::Value::Null)
             });
-            direction_h2_apply(root, &witnesses, &graph, &ledger, &roles, &mut report);
+            let h3d = if root.ends_with("h2-work/observer-fixture") {
+                &h3d["clean"]
+            } else {
+                &h3d
+            };
+            direction_h2_apply(root, &witnesses, &graph, &ledger, &roles, &mut report, h3d);
         }
         None => {}
     }

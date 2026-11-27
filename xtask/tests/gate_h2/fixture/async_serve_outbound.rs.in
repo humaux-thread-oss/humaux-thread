@@ -1,0 +1,4 @@
+struct Resource;
+impl super::application::Port for Resource {}
+pub fn resource() -> impl super::application::Port { Resource }
+pub fn other_resource() -> impl super::application::Port { Resource }
