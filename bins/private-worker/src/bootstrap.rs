@@ -1,10 +1,13 @@
 //! `private-worker::bootstrap` — Adapter construction and direct delegation for consumer ports (ADR-0130 D2).
-//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-telemetry, uuid]; services=[PostgreSQL(role_private_worker)]; env=[]; modules=[adapters::attribution_repo, adapters::byok::ssrf, adapters::consolidation_reasoner, adapters::contribution_execution_repo, adapters::contribution_reasoner, adapters::contribution_scan, adapters::disclosure, adapters::distill_repo, adapters::jobs, adapters::model_call_ledger, adapters::postgres, adapters::private_inference_rpc, adapters::structured_reasoning, application::consolidate, application::contribution_execution, application::distill_execution, application::private_inference, application::private_reasoning, domain::authority, domain::error, humaux-private-worker, private-worker::route_providers, telemetry::metrics]
+//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-telemetry, uuid]; services=[PostgreSQL(role_private_worker)]; env=[]; modules=[adapters::attribution_repo, adapters::byok::ssrf, adapters::consolidation_reasoner, adapters::contribution_execution_repo, adapters::contribution_reasoner, adapters::contribution_scan, adapters::disclosure, adapters::distill_repo, adapters::jobs, adapters::postgres, adapters::private_inference_rpc, adapters::structured_reasoning, application::consolidate, application::contribution_execution, application::distill_execution, application::private_inference, application::private_reasoning, domain::authority, domain::error, humaux-private-worker, private-worker::route_providers, telemetry::metrics]
 //! Called-by: [private-worker::inference_rpc, private-worker::main, private-worker::route_providers, tests]
 //! Invariants: [no processing loop or business decisions; health observation is best effort and never changes settlement]
 //! Spec: ADR-0130 D2; ADR-0060 E3
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, atomic::AtomicU64},
+    time::Duration,
+};
 
 use humaux_adapters::{
     byok::ssrf,
@@ -31,8 +34,11 @@ use humaux_application::contribution_execution::{
 };
 use humaux_application::distill_execution::DistillDispatchConfig;
 use humaux_application::private_inference::PrivateInferenceCallsPort;
-use humaux_application::private_reasoning::RouteHealthObserver;
+use humaux_application::private_reasoning::{
+    PrivateWorkerMetrics, RouteHealthObserver, bind_private_worker_metrics,
+};
 use humaux_domain::{authority::AuthorityClass, error::ErrorCode};
+use humaux_telemetry::metrics::private_worker_counters;
 
 use crate::route_providers::{self, RouteProviders};
 use uuid::Uuid;
@@ -346,28 +352,23 @@ fn clone_config(config: &ContributionReasonerConfig) -> ContributionReasonerConf
     }
 }
 
-pub struct PrivateWorkerSampler {
-    distill_runs: fn() -> u64,
-    distill_outputs: fn() -> u64,
-    reasoning_usage: fn() -> u64,
-}
+struct TelemetryCounters;
 
-pub const PRIVATE_WORKER_SAMPLER: PrivateWorkerSampler = private_worker_sampler();
+impl PrivateWorkerMetrics for TelemetryCounters {
+    fn distill_runs(&self) -> &AtomicU64 {
+        private_worker_counters().distill_runs
+    }
 
-const fn private_worker_sampler() -> PrivateWorkerSampler {
-    PrivateWorkerSampler {
-        distill_runs: humaux_adapters::distill_repo::private_distill_runs_total,
-        distill_outputs: humaux_adapters::distill_repo::private_distill_outputs_total,
-        reasoning_usage: humaux_adapters::model_call_ledger::private_reasoning_usage_total,
+    fn distill_outputs(&self) -> &AtomicU64 {
+        private_worker_counters().distill_outputs
+    }
+
+    fn reasoning_usage(&self) -> &AtomicU64 {
+        private_worker_counters().reasoning_usage
     }
 }
 
-impl PrivateWorkerSampler {
-    pub fn sample(&self) -> humaux_telemetry::metrics::PrivateWorkerCounts {
-        humaux_telemetry::metrics::PrivateWorkerCounts {
-            distill_runs: (self.distill_runs)(),
-            distill_outputs: (self.distill_outputs)(),
-            reasoning_usage: (self.reasoning_usage)(),
-        }
-    }
+pub fn configure_private_worker_metrics() {
+    static COUNTERS: TelemetryCounters = TelemetryCounters;
+    bind_private_worker_metrics(&COUNTERS);
 }

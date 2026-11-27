@@ -156,3 +156,18 @@ impl crate::model::StoreReadDyn for Substitute {}
 impl FixtureStore {
     pub fn substitute(_: &'static dyn crate::model::StoreReadDyn) -> Self { Self(&Substitute) }
 }
+
+pub fn h3c_dsn(value: &str, calls: &std::cell::Cell<usize>) -> Option<usize> {
+    calls.set(calls.get() + 1);
+    value.parse().ok()
+}
+
+fn keep_policy(_: Policy, _: (), _: (), _: (), policy: Policy) -> Policy { policy }
+
+pub fn h3c_default_policy() -> Policy {
+    keep_policy(Policy, (), (), (), Default::default())
+}
+
+pub fn h3c_default_wrong_slot() -> Policy {
+    keep_policy(Default::default(), (), (), (), Policy)
+}

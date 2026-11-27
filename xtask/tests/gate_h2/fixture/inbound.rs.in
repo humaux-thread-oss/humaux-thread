@@ -212,3 +212,47 @@ pub fn next_request() -> Option<()> {
 pub fn wire_after_request() -> impl StoreReadDyn {
     crate::model::assemble(next_request().and_then(|()| Some(crate::public_projection::quota())))
 }
+
+pub async fn h3c_option(input: Option<&str>, calls: &std::cell::Cell<usize>) -> Option<usize> {
+    input.and_then(|value| crate::public_projection::h3c_dsn(value, calls))
+}
+
+pub async fn h3c_option_returned() -> impl FnOnce(&str) -> Option<usize> {
+    |value| crate::public_projection::h3c_dsn(value, &std::cell::Cell::default())
+}
+
+pub async fn h3c_option_stored(input: Option<&str>, calls: &std::cell::Cell<usize>) -> Option<usize> {
+    let callback = |value| crate::public_projection::h3c_dsn(value, calls);
+    input.and_then(callback)
+}
+
+pub async fn h3c_option_spawned() {
+    let _ = std::thread::spawn(|| Some("probe").and_then(|value| {
+        crate::public_projection::h3c_dsn(value, &std::cell::Cell::default())
+    }));
+}
+
+pub async fn h3c_option_loop(input: Option<&str>, calls: &std::cell::Cell<usize>) {
+    for _ in 0..2 {
+        let _ = input.and_then(|value| crate::public_projection::h3c_dsn(value, calls));
+    }
+}
+
+pub async fn h3c_option_replaced(input: Option<&str>, calls: &std::cell::Cell<usize>) -> Option<usize> {
+    (|input: Option<&str>| input.and_then(|value| crate::public_projection::h3c_dsn(value, calls)))(input)
+}
+
+pub async fn h3c_option_async_block(input: Option<&str>, calls: &std::cell::Cell<usize>) -> Option<usize> {
+    async { input.and_then(|value| crate::public_projection::h3c_dsn(value, calls)) }.await
+}
+
+#[test]
+fn h3c_option_calls_once_only_for_some() {
+    let calls = std::cell::Cell::new(0);
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    for (input, expected, count) in [(None, None, 0), (Some("7"), Some(7), 1), (Some("bad"), None, 2)] {
+        let future = std::pin::pin!(h3c_option(input, &calls));
+        assert_eq!(future.poll(&mut context), std::task::Poll::Ready(expected));
+        assert_eq!(calls.get(), count);
+    }
+}

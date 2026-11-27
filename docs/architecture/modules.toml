@@ -2050,6 +2050,10 @@ path = "bins/private-worker/tests/support/live_provider.rs"
 contexts = ["knowledge_curation", "provider_execution"]
 
 [[shared_file]]
+path = "bins/private-worker/tests/support/startup_metrics_witness.rs"
+contexts = ["knowledge_curation", "provider_execution"]
+
+[[shared_file]]
 path = "bins/retrieval-worker/src/lib.rs"
 contexts = ["provider_execution", "retrieval_read_model"]
 
@@ -2667,6 +2671,10 @@ contexts = ["commercial", "contract_kernel", "coordination", "data_rights", "doc
 
 [[shared_file]]
 path = "crates/adapters/tests/tenant_placements_migration.rs"
+contexts = ["commercial", "contract_kernel", "coordination", "data_rights", "document_acquisition", "identity_access", "job_execution", "knowledge_curation", "knowledge_lifecycle", "operations_platform", "project_continuity", "provider_execution", "public_knowledge", "retrieval_read_model", "work_attribution"]
+
+[[shared_file]]
+path = "crates/adapters/tests/token_keys_install.rs"
 contexts = ["commercial", "contract_kernel", "coordination", "data_rights", "document_acquisition", "identity_access", "job_execution", "knowledge_curation", "knowledge_lifecycle", "operations_platform", "project_continuity", "provider_execution", "public_knowledge", "retrieval_read_model", "work_attribution"]
 
 [[shared_file]]
