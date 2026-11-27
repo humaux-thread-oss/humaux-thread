@@ -7452,17 +7452,9 @@ fn context_startup_reference_uses_customer_free_recall() {
                 )
                 .unwrap();
         }
-        let customer = seed_subject_row(&mut handle, "Customer R3");
-        handle.admin.execute(
-            "INSERT INTO private.subject_roles (tenant_id,subject_id,role) VALUES ($1,$2,'CUSTOMER')",
-            &[&handle.tenant_id, &customer],
-        ).unwrap();
+        let customer = seed_startup_customer(&mut handle, "Customer R3");
         declare_fixture_evidence(&mut handle, points[2].record.evidence_id, customer);
-        let allowed_customer = seed_subject_row(&mut handle, "Customer R3 current");
-        handle.admin.execute(
-            "INSERT INTO private.subject_roles (tenant_id,subject_id,role) VALUES ($1,$2,'CUSTOMER')",
-            &[&handle.tenant_id, &allowed_customer],
-        ).unwrap();
+        let allowed_customer = seed_startup_customer(&mut handle, "Customer R3 current");
         for index in [2, 7] {
             link_memory_subject(
                 &mut handle,
@@ -7553,7 +7545,17 @@ async fn check_startup_reference(
         base["handoff"]["mandatory"][0]["memory_id"],
         json!(mandatory)
     );
-    assert_eq!(base["handoff"]["pinned"][0]["memory_id"], json!(pinned));
+    assert!(
+        base["handoff"]["mandatory"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| { item["memory_id"] == json!(pinned) }),
+        "the ProjectConstraint also qualifies for Mandatory: {base}"
+    );
+    assert_eq!(base["handoff"]["counts"]["pinned_expected"], 1);
+    assert_eq!(base["handoff"]["counts"]["pinned_excluded"], 1);
+    assert_eq!(base["handoff"]["pinned"], json!([]));
     let mut off = plain.clone();
     off["reference"] = json!({"project_id": current, "query": REUSE_R3_QUERY, "max_bytes": 0});
     let (status, disabled) = client
