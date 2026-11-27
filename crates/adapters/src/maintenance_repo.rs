@@ -43,7 +43,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use humaux_application::knowledge_backup::{
-    BackupEvidencePort, DrillEvidencePort, DrillGatewayProbe, DrillTenantCatalog, DrillVectorProbe,
+    BackupEvidencePort, DrillEvidencePort, DrillGatewayProbe,
+    DrillTenantCatalog as DrillTenantCatalogPort, DrillVectorProbe,
 };
 pub use humaux_application::knowledge_backup::{
     BackupReceipt, BackupStatusFacts, ClusterFacts, DrillReceipt, SetVerdict, TenantFacts,
@@ -188,7 +189,7 @@ impl<G: MaintenanceGuardPort> PartitionRetention<G> {
 
 pub fn drill_tenant_catalog<E: From<sqlx::Error> + std::fmt::Display + 'static>(
     pool: &MaintenanceDbPool,
-) -> impl DrillTenantCatalog<Error = E> + '_ {
+) -> impl DrillTenantCatalogPort<Error = E> + '_ {
     pool.drill_catalog(async |pool, after, limit| {
         pool.tenant_page(after, limit).await.map_err(E::from)
     })
