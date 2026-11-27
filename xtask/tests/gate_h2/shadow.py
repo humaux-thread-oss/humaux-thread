@@ -43,7 +43,7 @@ CALLABLE_IDENTITY = (
     "span", "span_end", "expansion_span", "from_expansion", "owner", "kind", "spelling",
     "unit", "declared", "selected", "source_role", "target_role", "qualified_trait", "unresolved",
 )
-NATIVE_WIDTH = 83
+NATIVE_WIDTH = 90
 IMMEDIATE = {"option-and-then", "runtime-block-on"}
 
 # Exact production positions from DENY-REG-A's h3-admission-audit.tsv and H2 artifact 15184848790.
@@ -66,6 +66,8 @@ H3C_SITES = {
     "099": ("bins/maintenance/src/roles.rs", "roles::deploy_check", "humaux-maintenance/bin []", "body.s2.c1.n1", 184, 25),
     "100": ("bins/maintenance/src/roles.rs", "roles::deploy_check", "humaux-maintenance/bin []", "body.s8.s1.c0.n1", 194, 25),
     "102": ("bins/maintenance/src/roles.rs", "roles::maintenance_dsn", "humaux-maintenance/bin []", "body.s4.s1.c0.n1", 160, 13),
+    "serve-assembly": ("bins/maintenance/src/bootstrap.rs", "bootstrap::maintenance_serve", "humaux-maintenance/bin []", "body.s1.c0.n1", 65, 5),
+    "retention-assembly": ("bins/maintenance/src/bootstrap.rs", "bootstrap::partition_retention", "humaux-maintenance/bin []", "body.s1.c0.n1", 87, 5),
 }
 H3C_TARGETS = dict(zip(H3C_SITES, (
     "postgres::RuntimeDbPool::connect_with",
@@ -78,6 +80,7 @@ H3C_TARGETS = dict(zip(H3C_SITES, (
     "provisioning::audit_maintenance_redrive", "provisioning::audit_retention_effect",
     "provisioning::install_maintenance_tenant", "provisioning::require_retention_admin",
     "role_hygiene::dsn_user", "role_hygiene::probe_options", "role_hygiene::role_dsn",
+    "maintenance_repo::MaintenanceServe::new", "maintenance_repo::PartitionRetention::new",
 ), strict=True))
 
 FIXTURE = {
@@ -829,20 +832,23 @@ def h3c_checks(row):
     if symbol.startswith("humaux_adapters::postgres::") and symbol.endswith(("::connect", "::connect_with")):
         pool = symbol.rsplit("::", 1)[0]
         return {"instantiated_pool": n[74] == pool and shape == f"Future<core::result::Result<{pool}>>",
+                "propagates_error": n[88] != "-",
                 "resource_sink": n[81] in {"humaux_application::membership_admin::apply",
                                             "humaux_application::role_rotation::rotate",
                                             "humaux_adapters::role_hygiene::deploy_checks"} and n[82] == "0",
-                "block_on": n[25] == "runtime-block-on" and n[24] != "-"}
+                "block_on_first": n[25] == "runtime-block-on" and n[24] != "-" and n[89] == "0"}
     if symbol == "humaux_adapters::retrieve::install_token_keys":
-        return {"unit_result": shape == "core::result::Result<()>"}
+        return {"unit_result": shape == "core::result::Result<()>", "propagates_error": n[88] != "-"}
     if symbol.startswith("humaux_adapters::email::RecipientAllowlist::"):
         return {"allowlist_value": shape == "humaux_adapters::email::RecipientAllowlist",
                 "login_sink": n[81:83] == ["humaux_adapters::login_repo::PostgresPasswordlessLogin::new", "5"]}
     if symbol == "humaux_adapters::role_hygiene::dsn_user":
         return {"optional_user": shape == "core::option::Option<alloc::string::String>",
-                "async_and_then": async_and_then(row)}
+                "async_and_then": async_and_then(row),
+                "deploy_use": n[83] != "-" and n[87] == "humaux_application::role_rotation::deploy_check"}
     if symbol == "humaux_adapters::role_hygiene::probe_options":
         return {"probe_options": shape == "core::option::Option<sqlx_postgres::options::PgConnectOptions>",
+                "propagates_error": n[88] != "-",
                 "probe_sink": n[81:83] == ["humaux_adapters::role_hygiene::deploy_checks", "1"]}
     if symbol == "humaux_adapters::role_hygiene::role_dsn":
         return {"optional_dsn": shape == "core::option::Option<alloc::string::String>"}
@@ -865,10 +871,15 @@ def h3c_checks(row):
         return {"guard_impl": n[61] != "-" and n[65] != "-" and n[70] == "bootstrap::MaintenanceGuard"
                 and n[21] == "humaux_adapters::maintenance_repo::MaintenanceGuardPort",
                 "mutable_argument": n[43] == "true" and not symbol.endswith("::require_retention_admin")}
+    if symbol in {"humaux_adapters::maintenance_repo::MaintenanceServe::new",
+                  "humaux_adapters::maintenance_repo::PartitionRetention::new"}:
+        wrapper = symbol.removesuffix("::new")
+        return {"concrete_guard": shape == f"{wrapper}<humaux_maintenance::bootstrap::MaintenanceGuard>",
+                "application_port": n[30] == n[0] and n[36] == "humaux_application"}
     return {}
 
 
-def h3c_positions(sites):
+def h3c_positions(sites, rows):
     focused = {}
     for point, (file, owner, profile, ast, _, _) in H3C_SITES.items():
         key = (file, owner, profile, ast, "call")
@@ -877,6 +888,15 @@ def h3c_positions(sites):
         checks = h3c_checks(row)
         assert checks, (point, key, row["registration_symbol"])
         focused[point] = (site, checks)
+    install_site, install_checks = focused["077"]
+    install = install_site["compiler"]["native"]
+    connect = focused["007"][0]["compiler"]["native"]
+    install_checks["before_pool"] = (install[0] == connect[0] and install[88] == connect[88] != "-"
+                                      and int(install[89]) < int(connect[89]))
+    install_checks["unique_compiled_install"] = sum(
+        row["kind"] == "call" and not row["from_expansion"]
+        and row["registration_symbol"] == "humaux_adapters::retrieve::install_token_keys" for row in rows
+    ) == 1
     return focused
 
 
@@ -1350,7 +1370,7 @@ def main(evidence):
         native[phase] = native_digest(rows)
         before = row_hashes(rows)
         sites, ledger = compiler_sites(scan, rows, targets)
-        focused = h3c_positions(sites)
+        focused = h3c_positions(sites, rows)
         h3c[phase] = {point: [site["key"], checks] for point, (site, checks) in focused.items()}
         dump(evidence / f"{phase}-h3c-checks.json", h3c[phase])
         if phase == "cold":

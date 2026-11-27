@@ -5715,7 +5715,7 @@ fn direction_h2_origin(root: &Path, origin: &str, compiler: &serde_json::Value) 
     else {
         return false;
     };
-    let Some((native, route)) = native_and_route.split_at_checked(83) else {
+    let Some((native, route)) = native_and_route.split_at_checked(90) else {
         return false;
     };
     let hops = match route {
@@ -5984,25 +5984,35 @@ fn direction_h3c_checks(
         && pool.starts_with("humaux_adapters::postgres::")
         && matches!(method, "connect" | "connect_with")
     {
+        let resource_sink = [
+            "humaux_application::membership_admin::apply",
+            "humaux_application::role_rotation::rotate",
+            "humaux_adapters::role_hygiene::deploy_checks",
+        ]
+        .into_iter()
+        .any(|sink| flow(sink, "0"));
         return serde_json::json!({
             "instantiated_pool": field(74) == pool && shape == format!("Future<core::result::Result<{pool}>>"),
-            "resource_sink": ["humaux_application::membership_admin::apply", "humaux_application::role_rotation::rotate", "humaux_adapters::role_hygiene::deploy_checks"].iter().any(|sink| flow(*sink, "0")),
-            "block_on": field(25) == "runtime-block-on" && field(24) != "-",
+            "propagates_error": field(88) != "-",
+            "resource_sink": resource_sink,
+            "block_on_first": field(25) == "runtime-block-on" && field(24) != "-" && field(89) == "0",
         });
     }
     match symbol {
         "humaux_adapters::retrieve::install_token_keys" => {
-            serde_json::json!({"unit_result": shape == "core::result::Result<()>"})
+            serde_json::json!({"unit_result": shape == "core::result::Result<()>", "propagates_error": field(88) != "-"})
         }
         "humaux_adapters::role_hygiene::dsn_user" => serde_json::json!({
             "optional_user": shape == optional_string,
             "async_and_then": field(25) == "option-and-then" && field(26) == "core" && !["-", field(0)].contains(&field(55)),
+            "deploy_use": field(83) != "-" && field(87) == "humaux_application::role_rotation::deploy_check",
         }),
         "humaux_adapters::role_hygiene::role_dsn" => {
             serde_json::json!({"optional_dsn": shape == optional_string})
         }
         "humaux_adapters::role_hygiene::probe_options" => serde_json::json!({
             "probe_options": shape == "core::option::Option<sqlx_postgres::options::PgConnectOptions>",
+            "propagates_error": field(88) != "-",
             "probe_sink": flow("humaux_adapters::role_hygiene::deploy_checks", "1"),
         }),
         "humaux_adapters::postgres::commercial_write_quota" => {
@@ -6044,6 +6054,11 @@ fn direction_h3c_checks(
                 && field(21) == "humaux_adapters::maintenance_repo::MaintenanceGuardPort",
             "mutable_argument": field(43) == "true" && !symbol.ends_with("::require_retention_admin"),
         }),
+        "humaux_adapters::maintenance_repo::MaintenanceServe::new"
+        | "humaux_adapters::maintenance_repo::PartitionRetention::new" => serde_json::json!({
+            "concrete_guard": symbol.strip_suffix("::new").is_some_and(|wrapper| shape == format!("{wrapper}<humaux_maintenance::bootstrap::MaintenanceGuard>")),
+            "application_port": field(30) == field(0) && field(36) == "humaux_application",
+        }),
         _ => serde_json::json!({}),
     }
 }
@@ -6051,6 +6066,7 @@ fn direction_h3c_checks(
 fn direction_h3c_report(
     root: &Path,
     proof: &serde_json::Value,
+    origins: &str,
     witnesses: &BTreeMap<[String; 5], &serde_json::Value>,
     graph: &CallInventory,
     roles: &toml::Value,
@@ -6083,7 +6099,34 @@ fn direction_h3c_report(
         if report.values().any(|(existing, _)| existing == &key) {
             return Err("duplicate focused compiler witness".into());
         }
-        report.insert(point, (key, direction_h3c_checks(root, compiler, roles)));
+        report.insert(
+            point.as_str(),
+            (key, direction_h3c_checks(root, compiler, roles)),
+        );
+    }
+    if let (Some((install_key, _)), Some((connect_key, _))) = (report.get("077"), report.get("007"))
+    {
+        let install = &witnesses[install_key]["compiler"]["native"];
+        let connect = &witnesses[connect_key]["compiler"]["native"];
+        let ordinal = |row: &serde_json::Value| row[89].as_str()?.parse::<usize>().ok();
+        let before = install[0] == connect[0]
+            && install[88] != "-"
+            && install[88] == connect[88]
+            && ordinal(install)
+                .zip(ordinal(connect))
+                .is_some_and(|(install, connect)| install < connect);
+        let count = origins
+            .lines()
+            .filter(|line| {
+                let mut fields = line.split('\t');
+                fields.nth(9) == Some("call")
+                    && fields.nth(1) == Some("false")
+                    && fields.nth(10) == Some("humaux_adapters::retrieve::install_token_keys")
+            })
+            .count();
+        let checks = &mut report.get_mut("077").expect("checked focus point").1;
+        checks["before_pool"] = before.into();
+        checks["unique_compiled_install"] = (count == 1).into();
     }
     println!("compiler-h3c\t{}", serde_json::json!(report));
     Ok(())
@@ -6306,7 +6349,7 @@ fn direction_observe(root: &Path, h2: Option<&[String]>) -> Result<(), String> {
                 .map_err(Clone::clone)
                 .and_then(|(proof, origins)| {
                     let witnesses = direction_h2_witnesses(root, proof, origins)?;
-                    direction_h3c_report(root, proof, &witnesses, &graph, &roles)?;
+                    direction_h3c_report(root, proof, origins, &witnesses, &graph, &roles)?;
                     Ok(witnesses)
                 });
             let witnesses = witnesses.unwrap_or_else(|error| {
