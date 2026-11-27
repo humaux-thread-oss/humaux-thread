@@ -1,7 +1,7 @@
 //! `adapters::distill_repo` — SQL half of the Distill hop (ADR-0016), through [`PrivateWorkerDbPool`] only: take the
 //!   one `EVIDENCE_ACCEPTED` outbox row of a claimed `DERIVED_DISTILL` job (ADR-0058), load that Evidence, record the
 //!   §16.1.1 processing run, insert the authorized memories, settle the job and its outbox row together.
-//! Depends-on: crates=[async-trait, hex, humaux-application, humaux-domain, humaux-projection, serde_json, sha2, sqlx, time]; services=[PostgreSQL(any) r=[control.memberships, ops.jobs, ops.outbox, private.events, private.evidence_affects, private.evidence_objects, private.identity_note_materializations, projection.stream_log] w=[private.distill_candidates, private.processing_runs] x=[control.current_reasoning_route_binding, private.lock_publish_source]]; env=[CARGO_MANIFEST_DIR]; modules=[adapters::affect_repo, adapters::confirm_token_repo, adapters::derived_job_lease, adapters::distill_reasoner, adapters::memory_repo, adapters::outbox_repo, adapters::postgres, adapters::quota_repo, adapters::remember, adapters::request_guard_repo, adapters::retrieve, adapters::stream_repo, adapters::subject_repo, application::confirm, application::consolidate, application::distill, application::distill_execution, domain::audit, domain::authority, domain::confirm, domain::error, domain::evidence, domain::identity, domain::ids, domain::memory, domain::policy, domain::subject, humaux-adapters, projection::fingerprint, projection::stream]
+//! Depends-on: crates=[async-trait, hex, humaux-application, humaux-domain, humaux-projection, serde_json, sha2, sqlx, time]; services=[PostgreSQL(any) r=[control.memberships, ops.jobs, ops.outbox, private.events, private.evidence_affects, private.evidence_objects, private.identity_note_materializations, projection.stream_log] w=[private.distill_candidates, private.processing_runs] x=[control.current_reasoning_route_binding, private.lock_publish_source]]; env=[CARGO_MANIFEST_DIR]; modules=[adapters::affect_repo, adapters::confirm_token_repo, adapters::derived_job_lease, adapters::distill_reasoner, adapters::memory_repo, adapters::outbox_repo, adapters::postgres, adapters::quota_repo, adapters::remember, adapters::request_guard_repo, adapters::retrieve, adapters::stream_repo, adapters::subject_repo, application::confirm, application::consolidate, application::distill, application::distill_execution, application::private_reasoning, domain::audit, domain::authority, domain::confirm, domain::error, domain::evidence, domain::identity, domain::ids, domain::memory, domain::policy, domain::subject, projection::fingerprint, projection::stream]
 //! Called-by: [adapters::context_repo, adapters::distill_reasoner, adapters::jobs, gateway::bootstrap, private-worker::bootstrap, private-worker::route_providers, tests]
 //! Invariants: [memories, run completion, the job settle and the outbox flip commit in ONE transaction whose first
 //!   statement is the job's generation-fenced finish (ADR-0058 D-E), so a superseded worker's inserts roll back; a job
@@ -30,6 +30,7 @@
 use std::time::Duration;
 
 use humaux_application::consolidate::{ReasoningRouteBindingId, ReasoningRouteBindingVersion};
+use humaux_application::private_reasoning::PrivateWorkerCounter;
 use humaux_domain::audit::{AuditEvent, AuditEventId, McpAuditAction};
 use humaux_domain::authority::{AuthorityClass, CandidateRejection};
 use humaux_domain::confirm::DestructiveOp;
@@ -47,7 +48,6 @@ use sqlx::types::time::OffsetDateTime;
 
 use crate::postgres::{PrivateWorkerDbPool, RuntimeDbPool};
 use crate::{
-    Counter,
     confirm_token_repo::{self, ConfirmationClaim},
     memory_repo::{self, authority_class_to_db_str, memory_type_db_str},
     outbox_repo::{self, DistillOutboxOutcome},
@@ -484,8 +484,10 @@ pub async fn commit_distill_write(
 
 // §41.2 row `private_distill_runs_total` / `private_distill_outputs_total` (§11 每次 run / 每条产出 · 各 1); consumers
 // §39 stage liveness and the §42 no-output stage. Rendered by `humaux-private-worker` (ADR-0061 D-C).
-static PRIVATE_DISTILL_RUNS_TOTAL: Counter = Counter::new();
-static PRIVATE_DISTILL_OUTPUTS_TOTAL: Counter = Counter::new();
+static PRIVATE_DISTILL_RUNS_TOTAL: PrivateWorkerCounter =
+    PrivateWorkerCounter::new(|metrics| metrics.distill_runs());
+static PRIVATE_DISTILL_OUTPUTS_TOTAL: PrivateWorkerCounter =
+    PrivateWorkerCounter::new(|metrics| metrics.distill_outputs());
 
 /// §41.2 `private_distill_runs_total` / `private_distill_outputs_total`: adds `runs` finished runs (a run counts
 /// whatever its output count — the §42 no-output stage is about runs without outputs) and `outputs` memory records.

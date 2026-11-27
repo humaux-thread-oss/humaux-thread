@@ -1,8 +1,13 @@
 //! `application::private_reasoning` — Sealed private reasoning execution contract shared by contribution and curation.
 //! Depends-on: crates=[async-trait, hex, humaux-domain, sha2, uuid]; services=[]; env=[]; modules=[domain::reasoning_types]
-//! Called-by: [adapters::reasoning_route_admission, adapters::structured_reasoning, private-worker::bootstrap, private-worker::route_providers]
+//! Called-by: [adapters::distill_repo, adapters::model_call_ledger, adapters::reasoning_route_admission, adapters::structured_reasoning, private-worker::bootstrap, private-worker::route_providers]
 //! Invariants: [sealed requests contain identifiers and hashes; errors and output bytes are redacted]
 //! Spec: §11.8; ADR-0130 step 5
+
+use std::sync::{
+    OnceLock,
+    atomic::{AtomicU64, Ordering},
+};
 
 use humaux_domain::reasoning_types::{
     ContentSha256, ContributionReasoningCallKind, LogicalReasoningCallId, PrivateReasoningDomainId,
@@ -10,6 +15,50 @@ use humaux_domain::reasoning_types::{
     ReasoningRouteBindingVersion,
 };
 use uuid::Uuid;
+
+/// Process-local targets for the private worker's committed distill and reasoning counters (§41.2).
+pub trait PrivateWorkerMetrics: Send + Sync {
+    fn distill_runs(&self) -> &AtomicU64;
+    fn distill_outputs(&self) -> &AtomicU64;
+    fn reasoning_usage(&self) -> &AtomicU64;
+}
+
+static PRIVATE_WORKER_METRICS: OnceLock<&'static dyn PrivateWorkerMetrics> = OnceLock::new();
+
+/// Bind the exporting process's counters before it starts any work.
+pub fn bind_private_worker_metrics(metrics: &'static dyn PrivateWorkerMetrics) {
+    PRIVATE_WORKER_METRICS.get_or_init(|| metrics);
+}
+
+/// Leave existing library callers and witnesses with process-local counts when no exporter is bound.
+pub struct PrivateWorkerCounter {
+    select: fn(&dyn PrivateWorkerMetrics) -> &AtomicU64,
+    unbound: AtomicU64,
+}
+
+impl PrivateWorkerCounter {
+    pub const fn new(select: fn(&dyn PrivateWorkerMetrics) -> &AtomicU64) -> Self {
+        Self {
+            select,
+            unbound: AtomicU64::new(0),
+        }
+    }
+
+    fn counter(&self) -> &AtomicU64 {
+        match PRIVATE_WORKER_METRICS.get() {
+            Some(metrics) => (self.select)(*metrics),
+            None => &self.unbound,
+        }
+    }
+
+    pub fn inc(&self, by: u64) {
+        self.counter().fetch_add(by, Ordering::Relaxed);
+    }
+
+    pub fn get(&self) -> u64 {
+        self.counter().load(Ordering::Relaxed)
+    }
+}
 
 /// Record health from a routed private call under the admission fence (ADR-0060 E3).
 /// Callers handle failures as diagnostics without changing settlement.

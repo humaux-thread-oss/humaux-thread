@@ -58,13 +58,13 @@ use std::time::Duration;
 
 use humaux_adapters::postgres::PrivateWorkerDbPool;
 use humaux_application::distill_execution::DistillCallBudget;
-use humaux_private_worker::bootstrap::{self, InferenceRuntime, PrivateWorkerSampler};
+use humaux_private_worker::bootstrap::{self, InferenceRuntime};
 use humaux_private_worker::distill::{self, DistillDispatchConfig};
 use humaux_private_worker::inference_rpc::{RpcState, bind_socket, serve};
 use humaux_private_worker::route_providers::{self, RouteProviders};
 use humaux_telemetry::metrics::{
     OpsListener, parse_ops_addr, process_routes, render_private_worker_counters,
-    render_stage_liveness, serve_loopback,
+    render_stage_liveness, sample_private_worker_counters, serve_loopback,
 };
 use humaux_telemetry::{ModeFailure, start_line, version_mode};
 use uuid::Uuid;
@@ -88,12 +88,11 @@ const SERVE_RPC_METRICS_ADDR: &str = "HUMAUX_PRIVATE_WORKER_SERVE_RPC_METRICS_AD
 /// §78.1 / ADR-0061 D-B: `--distill-serve`'s own ops listener address (loopback only, no default).
 const DISTILL_SERVE_METRICS_ADDR: &str = "HUMAUX_PRIVATE_WORKER_DISTILL_SERVE_METRICS_ADDR";
 
-const RENDER_METRICS: fn(&mut String) =
-    |out| render_metrics(out, &bootstrap::PRIVATE_WORKER_SAMPLER);
+const RENDER_METRICS: fn(&mut String) = render_metrics;
 
-fn render_metrics(out: &mut String, sampler: &PrivateWorkerSampler) {
+fn render_metrics(out: &mut String) {
     render_stage_liveness(out, &stages::STAGES);
-    render_private_worker_counters(out, sampler.sample());
+    render_private_worker_counters(out, sample_private_worker_counters());
 }
 
 #[cfg(test)]
@@ -111,6 +110,7 @@ mod metrics_tests {
 
     #[test]
     fn metrics_sampler_preserves_mapping_order_and_resamples() {
+        super::bootstrap::configure_private_worker_metrics();
         distill_repo::count_committed_distill(2, 5);
         count_usage(7, 11);
         let mut out = String::new();
@@ -207,6 +207,7 @@ async fn connect_pool(dsn: &str) -> Result<PrivateWorkerDbPool, String> {
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    bootstrap::configure_private_worker_metrics();
     let args = env::args().skip(1).collect::<Vec<_>>();
     // ADR-0066 D-N: exactly one mode argument; none (formerly the probe, exit 0) or more is usage, exit 2.
     if args.len() != 1 {
