@@ -1,0 +1,59 @@
+#![allow(dead_code, unused_variables)]
+
+mod application {
+    pub trait Port {}
+}
+
+mod outbound {
+    struct Resource;
+    impl super::application::Port for Resource {}
+    pub fn resource() -> Box<dyn super::application::Port> {
+        Box::new(Resource)
+    }
+}
+
+mod inbound {
+    use super::application::Port;
+    pub struct Listener;
+    pub struct Router(Box<dyn Port>);
+
+    pub fn bind() -> Result<Listener, ()> {
+        Ok(Listener)
+    }
+
+    pub fn router(port: Box<dyn Port>) -> Router {
+        Router(port)
+    }
+
+    pub fn serve(_: Listener, router: Router) {
+        drop(router.0);
+    }
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() {
+    let _ = run().await;
+}
+
+async fn run() -> Result<(), ()> {
+    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    if args.len() != 1 {
+        return Err(());
+    }
+    match args[0].as_str() {
+        "--serve-rpc" => rpc().await,
+        _ => Err(()),
+    }
+}
+
+async fn rpc() -> Result<(), ()> {
+    let _prefix = check().await?;
+    let port = outbound::resource();
+    let listener = inbound::bind()?;
+    inbound::serve(listener, inbound::router(port));
+    Ok(())
+}
+
+async fn check() -> Result<(), ()> {
+    Ok(())
+}

@@ -347,6 +347,10 @@ impl<'tcx> Calls<'_, 'tcx> {
             }
             value = recv;
         }
+        self.h3d_args(value)
+    }
+
+    fn h3d_args(&self, value: &Expr<'tcx>) -> bool {
         let value = self.h3d_initializer(value).unwrap_or(value);
         let Some(collect) = self.called(value, self.typeck_root) else {
             return false;
@@ -367,6 +371,612 @@ impl<'tcx> Calls<'_, 'tcx> {
             && self
                 .called(args, self.typeck_root)
                 .is_some_and(|id| self.canonical_name(id) == "std::env::args")
+    }
+
+    fn h3e_local(&self, value: &Expr<'_>) -> Option<rustc_hir::HirId> {
+        let ExprKind::Path(ref path) = value.kind else {
+            return None;
+        };
+        match self
+            .tcx
+            .typeck(self.typeck_root)
+            .qpath_res(path, value.hir_id)
+        {
+            Res::Local(binding) => Some(binding),
+            _ => None,
+        }
+    }
+
+    fn h3e_position(&self, value: &Expr<'tcx>) -> Option<(&'tcx rustc_hir::Block<'tcx>, usize)> {
+        let mut id = value.hir_id;
+        for (_, node) in self.tcx.hir_parent_iter(value.hir_id) {
+            match node {
+                Node::Block(block) => {
+                    let index = block
+                        .stmts
+                        .iter()
+                        .position(|stmt| stmt.hir_id == id)
+                        .or_else(|| {
+                            block
+                                .expr
+                                .filter(|tail| tail.hir_id == id)
+                                .map(|_| block.stmts.len())
+                        })?;
+                    return Some((block, index));
+                }
+                Node::Expr(expr) => id = expr.hir_id,
+                Node::Stmt(stmt) => id = stmt.hir_id,
+                Node::Arm(_) | Node::LetStmt(_) => {}
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    fn h3e_cli(&self, switch: &Expr<'tcx>, scrutinee: &Expr<'tcx>) -> bool {
+        let ExprKind::MethodCall(_, indexed, [], _) = scrutinee.kind else {
+            return false;
+        };
+        let ExprKind::Index(args, index, _) = indexed.kind else {
+            return false;
+        };
+        let Some(binding) = self.h3e_local(args) else {
+            return false;
+        };
+        let Some((block, index_in_block)) = self.h3e_position(switch) else {
+            return false;
+        };
+        if Self::integer_product(index) != Some(0)
+            || !self.called(scrutinee, self.typeck_root).is_some_and(|id| {
+                self.tcx.item_name(id).as_str() == "as_str"
+                    && self
+                        .inherent_self(id)
+                        .is_some_and(|adt| self.canonical_name(adt) == "alloc::string::String")
+            })
+            || !self.h3d_args(args)
+        {
+            return false;
+        }
+        block.stmts[..index_in_block].iter().any(|stmt| {
+            let (rustc_hir::StmtKind::Expr(expr) | rustc_hir::StmtKind::Semi(expr)) = stmt.kind
+            else {
+                return false;
+            };
+            let ExprKind::If(condition, then, None) = expr.kind else {
+                return false;
+            };
+            let condition = match condition.kind {
+                ExprKind::DropTemps(inner) => inner,
+                _ => condition,
+            };
+            let ExprKind::Binary(op, left, right) = condition.kind else {
+                return false;
+            };
+            let ExprKind::MethodCall(_, recv, [], _) = left.kind else {
+                return false;
+            };
+            op.node == rustc_hir::BinOpKind::Ne
+                && Self::integer_product(right) == Some(1)
+                && self.h3e_local(recv) == Some(binding)
+                && self.called(left, self.typeck_root).is_some_and(|id| {
+                    self.tcx.item_name(id).as_str() == "len"
+                        && self
+                            .inherent_self(id)
+                            .is_some_and(|adt| self.canonical_name(adt) == "alloc::vec::Vec")
+                })
+                && matches!(then.kind, ExprKind::Block(body, _) if
+                    body.expr.is_some_and(|expr| matches!(expr.kind, ExprKind::Ret(_)))
+                    || matches!(body.stmts.last().map(|stmt| stmt.kind), Some(
+                        rustc_hir::StmtKind::Semi(Expr { kind: ExprKind::Ret(_), .. }))))
+        })
+    }
+
+    fn h3e_flags(pat: &rustc_hir::Pat<'_>) -> Option<Vec<String>> {
+        use rustc_hir::{PatExprKind, PatKind};
+        match pat.kind {
+            PatKind::Expr(expr) => match expr.kind {
+                PatExprKind::Lit {
+                    lit,
+                    negated: false,
+                } => match lit.node {
+                    rustc_ast::LitKind::Str(flag, _) => Some(vec![flag.to_string()]),
+                    _ => None,
+                },
+                _ => None,
+            },
+            PatKind::Or(pats) => {
+                let mut flags = Vec::new();
+                for pat in pats {
+                    flags.extend(Self::h3e_flags(pat)?);
+                }
+                Some(flags)
+            }
+            PatKind::Binding(rustc_hir::BindingMode::NONE, _, _, Some(pat)) => Self::h3e_flags(pat),
+            _ => None,
+        }
+    }
+
+    fn h3e_context(&self, value: &Expr<'tcx>) -> Option<String> {
+        let tcx = self.tcx;
+        let mut parents = tcx.hir_parent_iter(value.hir_id);
+        let awaited = matches!((parents.next(), parents.next()),
+            (Some((_, Node::Expr(future))), Some((_, Node::Expr(poll))))
+                if self.called(future, self.typeck_root) == tcx.lang_items().into_future_fn()
+                    && matches!(poll.kind, ExprKind::Match(scrutinee, _, rustc_hir::MatchSource::AwaitDesugar)
+                        if scrutinee.hir_id == future.hir_id));
+        let mut arm = None;
+        let mut nested: Option<(_, Option<Vec<String>>, Vec<String>)> = None;
+        let mut flag = None;
+        let mut entry = false;
+        for (_, node) in tcx.hir_parent_iter(value.hir_id) {
+            match node {
+                Node::Arm(current) => arm = Some(current),
+                Node::Expr(expr) => match expr.kind {
+                    ExprKind::If(..) | ExprKind::Loop(..) => return None,
+                    ExprKind::Closure(closure) => match closure.kind {
+                        ClosureKind::Coroutine(CoroutineKind::Desugared(
+                            CoroutineDesugaring::Async,
+                            CoroutineSource::Fn,
+                        )) if expr.hir_id
+                            == tcx.hir_body_owned_by(self.typeck_root).value.hir_id => {}
+                        ClosureKind::Coroutine(CoroutineKind::Desugared(
+                            CoroutineDesugaring::Async,
+                            CoroutineSource::Block,
+                        )) if self.h3d_tokio_entry(expr) => {
+                            entry = true;
+                            break;
+                        }
+                        _ => return None,
+                    },
+                    ExprKind::Match(scrutinee, arms, rustc_hir::MatchSource::Normal) => {
+                        let Some(current) = arm.take() else { continue };
+                        if current.guard.is_some() || flag.is_some() {
+                            return None;
+                        }
+                        if self.h3e_cli(expr, scrutinee) {
+                            let mut flags = Self::h3e_flags(current.pat)?;
+                            if let Some((binding, selected, excluded)) = nested.take() {
+                                if !matches!(current.pat.kind, rustc_hir::PatKind::Binding(_, id, _, Some(_)) if id == binding)
+                                {
+                                    return None;
+                                }
+                                if let Some(selected) = selected {
+                                    flags.retain(|item| selected.contains(item));
+                                }
+                                flags.retain(|item| !excluded.contains(item));
+                            }
+                            if flags.len() != 1 {
+                                return None;
+                            }
+                            for predecessor in arms
+                                .iter()
+                                .take_while(|candidate| candidate.hir_id != current.hir_id)
+                            {
+                                if predecessor.guard.is_some()
+                                    || Self::h3e_flags(predecessor.pat)?
+                                        .iter()
+                                        .any(|flag| flags.contains(flag))
+                                {
+                                    return None;
+                                }
+                            }
+                            flag = flags.pop();
+                        } else {
+                            if nested.is_some() {
+                                return None;
+                            }
+                            let mut excluded = Vec::new();
+                            for predecessor in arms
+                                .iter()
+                                .take_while(|candidate| candidate.hir_id != current.hir_id)
+                            {
+                                if predecessor.guard.is_some() {
+                                    return None;
+                                }
+                                excluded.extend(Self::h3e_flags(predecessor.pat)?);
+                            }
+                            let selected = if matches!(current.pat.kind, rustc_hir::PatKind::Wild) {
+                                None
+                            } else {
+                                Some(Self::h3e_flags(current.pat)?)
+                            };
+                            nested = Some((self.h3e_local(scrutinee)?, selected, excluded));
+                        }
+                    }
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+        if nested.is_some() {
+            return None;
+        }
+        if entry
+            && self
+                .called(value, self.typeck_root)
+                .and_then(|id| self.registration_symbol(id))
+                .as_deref()
+                == Some("humaux_private_worker::distill_mode")
+        {
+            let resident = match flag.as_deref() {
+                Some("--distill-once") => false,
+                Some("--distill-serve") => true,
+                _ => return None,
+            };
+            if !matches!(value.kind, ExprKind::Call(_, [arg]) if
+                matches!(arg.kind, ExprKind::Lit(lit) if lit.node == rustc_ast::LitKind::Bool(resident)))
+            {
+                return None;
+            }
+        }
+        let context = match (entry, awaited, flag) {
+            (true, true, Some(flag)) => format!("entry:{flag}"),
+            (false, true, Some(flag)) => format!("mode:{flag}"),
+            (true, true, None) => "entry".into(),
+            (false, true, None) => "await".into(),
+            (false, false, None) => "direct".into(),
+            _ => return None,
+        };
+        Some(context)
+    }
+
+    // Project through immutable bindings, and through wrappers which preserve the success value.
+    fn h3e_project(
+        &self,
+        mut value: &'tcx Expr<'tcx>,
+        mut project: Vec<String>,
+        remaining: &[&str],
+    ) -> Option<&'tcx Expr<'tcx>> {
+        use rustc_hir::{MatchSource, PatKind};
+        let tcx = self.tcx;
+        for _ in 0..24 {
+            value = match value.kind {
+                ExprKind::DropTemps(inner) | ExprKind::AddrOf(_, _, inner) => inner,
+                ExprKind::Field(base, field) => {
+                    project.push(field.name.to_string());
+                    base
+                }
+                ExprKind::Path(_) => {
+                    let binding = self.h3e_local(value)?;
+                    if let Some(init) = self.h3d_initializer(value) {
+                        init
+                    } else {
+                        let Node::Pat(pat) = tcx.hir_node(binding) else {
+                            return None;
+                        };
+                        if !matches!(
+                            pat.kind,
+                            PatKind::Binding(rustc_hir::BindingMode::NONE, _, _, None)
+                        ) {
+                            return None;
+                        }
+                        let parent = tcx.parent_hir_id(binding);
+                        let part = match tcx.hir_node(parent) {
+                            Node::Pat(pat) => {
+                                let PatKind::Tuple(items, _) = pat.kind else {
+                                    return None;
+                                };
+                                project.push(
+                                    items
+                                        .iter()
+                                        .position(|item| item.hir_id == binding)?
+                                        .to_string(),
+                                );
+                                pat.hir_id
+                            }
+                            Node::PatField(field) => {
+                                project.push(field.ident.name.to_string());
+                                tcx.parent_hir_id(parent)
+                            }
+                            _ => return None,
+                        };
+                        let Node::LetStmt(stmt) = tcx.hir_node(tcx.parent_hir_id(part)) else {
+                            return None;
+                        };
+                        stmt.init.filter(|_| stmt.els.is_none())?
+                    }
+                }
+                ExprKind::Struct(_, fields, _) if !project.is_empty() => {
+                    let field = project.pop()?;
+                    fields
+                        .iter()
+                        .find(|item| item.ident.name.as_str() == field)?
+                        .expr
+                }
+                ExprKind::Tup(items) if !project.is_empty() => {
+                    let index = project.pop()?.parse::<usize>().ok()?;
+                    items.get(index)?
+                }
+                ExprKind::Match(
+                    scrutinee,
+                    _,
+                    MatchSource::TryDesugar(_) | MatchSource::AwaitDesugar,
+                ) => scrutinee,
+                ExprKind::Call(_, [arg])
+                    if self.called(value, self.typeck_root).is_some_and(|id| {
+                        self.wrapper(id)
+                            || tcx.lang_items().branch_fn() == Some(id)
+                            || tcx.lang_items().into_future_fn() == Some(id)
+                    }) =>
+                {
+                    arg
+                }
+                ExprKind::MethodCall(_, receiver, _, _)
+                    if self.called(value, self.typeck_root).is_some_and(|id| {
+                        let canonical = self.canonical_name(id);
+                        canonical == "core::convert::Into::into"
+                            || (tcx.item_name(id).as_str() == "map_err"
+                                && self
+                                    .inherent_self(id)
+                                    .is_some_and(|adt| tcx.is_diagnostic_item(sym::Result, adt)))
+                    }) =>
+                {
+                    receiver
+                }
+                _ => {
+                    return project
+                        .iter()
+                        .map(String::as_str)
+                        .eq(remaining.iter().copied())
+                        .then_some(value);
+                }
+            };
+        }
+        None
+    }
+
+    fn h3e_calls(&self, symbol: &str) -> Vec<&'tcx Expr<'tcx>> {
+        struct Expressions<'r, 'a, 'tcx> {
+            calls: &'r Calls<'a, 'tcx>,
+            symbol: &'r str,
+            found: Vec<&'tcx Expr<'tcx>>,
+        }
+        impl<'tcx> Visitor<'tcx> for Expressions<'_, '_, 'tcx> {
+            fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
+                if self
+                    .calls
+                    .called(expr, self.calls.typeck_root)
+                    .is_some_and(|id| {
+                        self.calls.canonical_name(id) == self.symbol
+                            || self.calls.registration_symbol(id).as_deref() == Some(self.symbol)
+                    })
+                {
+                    self.found.push(expr);
+                }
+                intravisit::walk_expr(self, expr);
+            }
+        }
+        let tcx = self.tcx;
+        let mut finder = Expressions {
+            calls: self,
+            symbol,
+            found: Vec::new(),
+        };
+        for owner in tcx.hir_body_owners() {
+            if tcx.typeck_root_def_id(owner.to_def_id()) == self.typeck_root.to_def_id() {
+                finder.visit_body(tcx.hir_body_owned_by(owner));
+            }
+        }
+        finder.found
+    }
+
+    fn h3e_argument(&self, call: &Expr<'tcx>, index: usize) -> Option<&'tcx Expr<'tcx>> {
+        match call.kind {
+            ExprKind::Call(_, args) => args.get(index),
+            ExprKind::MethodCall(_, receiver, args, _) => {
+                if index == 0 {
+                    Some(receiver)
+                } else {
+                    args.get(index - 1)
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn h3e_before(&self, first: &Expr<'tcx>, second: &Expr<'tcx>) -> bool {
+        matches!((self.h3e_position(first), self.h3e_position(second)),
+            (Some((a, i)), Some((b, j))) if a.hir_id == b.hir_id && i < j)
+    }
+
+    fn h3e_tail(&self) -> Option<&'tcx Expr<'tcx>> {
+        let ExprKind::Block(block, _) = self.tcx.hir_body_owned_by(self.typeck_root).value.kind
+        else {
+            return None;
+        };
+        block.expr
+    }
+
+    fn h3e_use(&self, symbol: &str, value: &'tcx Expr<'tcx>) -> Option<&'static str> {
+        let project = |value, field: &str| self.h3e_project(value, vec![field.into()], &[]);
+        let origin = |value| self.h3e_project(value, Vec::new(), &[]);
+        let tcx = self.tcx;
+        let owner = tcx.hir_enclosing_body_owner(value.hir_id);
+        let same = |expr: &Expr<'_>| expr.hir_id == value.hir_id;
+        let unique = |symbol| match self.h3e_calls(symbol).as_slice() {
+            [only] if tcx.hir_enclosing_body_owner(only.hir_id) == owner => Some(*only),
+            _ => None,
+        };
+        let is = |expr, symbol: &str| {
+            self.called(expr, self.typeck_root).is_some_and(|id| {
+                self.registration_symbol(id).as_deref() == Some(symbol)
+                    || self.canonical_name(id) == symbol
+            })
+        };
+        let is_slot = |call, slot| {
+            origin(self.h3e_argument(call, slot)?)
+                .is_some_and(same)
+                .then_some(())
+        };
+        match symbol {
+            "humaux_retrieval_worker::rerank::boot"
+            | "humaux_adapters::postgres::RetrievalPostgresReadinessProbe::new"
+            | "h3e_fixture::outbound::resource" => {
+                let (bind, serve, router, slot, port) = match symbol {
+                    "h3e_fixture::outbound::resource" => (
+                        "h3e_fixture::inbound::bind",
+                        "h3e_fixture::inbound::serve",
+                        "h3e_fixture::inbound::router",
+                        0,
+                        "h3e_fixture::application::Port",
+                    ),
+                    "humaux_retrieval_worker::rerank::boot" => (
+                        "humaux_infra_cell::uds::bind_guarded",
+                        "axum::serve::serve",
+                        "humaux_retrieval_worker::rpc::router_with_rerank",
+                        1,
+                        "humaux_application::recall_read::WorkerRerankScorer",
+                    ),
+                    _ => (
+                        "humaux_infra_cell::uds::bind_guarded",
+                        "axum::serve::serve",
+                        "humaux_retrieval_worker::rpc::router_with_rerank",
+                        2,
+                        "humaux_application::health::RetrievalWorkerReadinessProbe",
+                    ),
+                };
+                let bind = unique(bind)?;
+                let serve = unique(serve)?;
+                if !self.h3e_before(value, bind)
+                    || !self.h3e_before(bind, serve)
+                    || origin(self.h3e_argument(serve, 0)?)?.hir_id != bind.hir_id
+                {
+                    return None;
+                }
+                let service = self.h3e_argument(serve, 1)?;
+                let router_call = if symbol == "h3e_fixture::outbound::resource" {
+                    service
+                } else {
+                    let ExprKind::MethodCall(_, router, [], _) = service.kind else {
+                        return None;
+                    };
+                    let service_id = self.called(service, self.typeck_root)?;
+                    if self.tcx.item_name(service_id).as_str()
+                        != "into_make_service_with_connect_info"
+                        || !self
+                            .inherent_self(service_id)
+                            .is_some_and(|adt| self.canonical_name(adt) == "axum::routing::Router")
+                    {
+                        return None;
+                    }
+                    router
+                };
+                if !is(router_call, router) {
+                    return None;
+                }
+                is_slot(router_call, slot)?;
+                let router_id = self.called(router_call, self.typeck_root)?;
+                let port_id = self.port_type(
+                    self.tcx
+                        .fn_sig(router_id)
+                        .instantiate_identity()
+                        .skip_norm_wip()
+                        .skip_binder()
+                        .inputs()[slot],
+                )?;
+                (self.canonical_name(port_id) == port).then_some("consumed")
+            }
+            "humaux_adapters::byok::ssrf::PinnedDnsResolver::parse" => {
+                // Successful resolver is the first component of this lib helper's result.
+                project(self.h3e_tail()?, "0")
+                    .is_some_and(same)
+                    .then_some("returned")
+            }
+            "humaux_adapters::consolidation_reasoner::consolidation_prompt_contract" => {
+                ["system_prompt", "json_schema", "max_output_tokens"]
+                    .iter()
+                    .all(|field| {
+                        self.h3e_tail()
+                            .and_then(|tail| {
+                                self.h3e_project(tail, vec![(*field).into()], &[*field])
+                            })
+                            .is_some_and(same)
+                    })
+                    .then_some("returned")
+            }
+            "humaux_private_worker::bootstrap::dns_resolver"
+            | "humaux_private_worker::bootstrap::reasoner_config" => {
+                let runtime = unique("humaux_private_worker::bootstrap::InferenceRuntime::new")?;
+                let returned = self.h3e_owner_tail()?;
+                if project(returned, "inference")?.hir_id != runtime.hir_id {
+                    return None;
+                }
+                if symbol.ends_with("reasoner_config") {
+                    is_slot(runtime, 1)?;
+                } else {
+                    let admit = origin(self.h3e_argument(runtime, 2)?)?;
+                    let routes = origin(self.h3e_argument(admit, 0)?)?;
+                    if !is(
+                        admit,
+                        "humaux_private_worker::bootstrap::admitted_providers",
+                    ) || !is(
+                        routes,
+                        "humaux_private_worker::route_providers::RouteProviders::new",
+                    ) {
+                        return None;
+                    }
+                    let resolver = self.h3e_argument(routes, 3)?;
+                    if !self
+                        .h3e_project(resolver, Vec::new(), &["0"])
+                        .is_some_and(same)
+                    {
+                        return None;
+                    }
+                }
+                Some("returned")
+            }
+            "humaux_private_worker::bootstrap" => {
+                if let Some(bind) = unique("humaux_private_worker::inference_rpc::bind_socket") {
+                    let serve = unique("humaux_private_worker::inference_rpc::serve")?;
+                    let listener = origin(self.h3e_argument(serve, 0)?)?;
+                    let state = self.h3e_project(
+                        self.h3e_argument(serve, 1)?,
+                        vec!["inference".into()],
+                        &["inference"],
+                    )?;
+                    return (self.h3e_before(value, bind)
+                        && listener.hir_id == bind.hir_id
+                        && same(state))
+                    .then_some("rpc");
+                }
+                let runtime =
+                    unique("humaux_private_worker::bootstrap::InferenceRuntime::distill_runtime")?;
+                if !self.h3e_before(value, runtime)
+                    || self
+                        .h3e_project(self.h3e_argument(runtime, 0)?, Vec::new(), &["inference"])?
+                        .hir_id
+                        != value.hir_id
+                {
+                    return None;
+                }
+                for symbol in [
+                    "humaux_private_worker::distill::dispatch_pass",
+                    "humaux_private_worker::distill::dispatch_serve",
+                ] {
+                    let dispatch = unique(symbol)?;
+                    if origin(self.h3e_argument(dispatch, 0)?)?.hir_id != runtime.hir_id {
+                        return None;
+                    }
+                }
+                Some("distill")
+            }
+            _ => None,
+        }
+    }
+
+    fn h3e_owner_tail(&self) -> Option<&'tcx Expr<'tcx>> {
+        let tcx = self.tcx;
+        let ExprKind::Closure(closure) = tcx.hir_body_owned_by(self.typeck_root).value.kind else {
+            return None;
+        };
+        let mut body = tcx.hir_body(closure.body).value;
+        loop {
+            body = match body.kind {
+                ExprKind::DropTemps(inner) => inner,
+                ExprKind::Block(block, _) => block.expr?,
+                _ => return Some(body),
+            };
+        }
     }
 
     fn h3d_context(&self, value: &Expr<'tcx>) -> Option<(bool, bool)> {
@@ -1889,6 +2499,26 @@ impl<'tcx> Calls<'_, 'tcx> {
                 .or_else(|| self.h3d_shared_embedding_port(value))
                 .map_or_else(|| "-".into(), |port| self.canonical_name(port))
         } else { "-".into() });
+        let h3e = matches!(
+            tcx.crate_name(root.krate).as_str(),
+            "humaux_private_worker" | "humaux_retrieval_worker" | "h3e_fixture"
+        ) && kind != "value"
+            && !expr.span.from_expansion();
+        fields.push(if h3e {
+            self.h3e_context(value).unwrap_or_else(|| "-".into())
+        } else {
+            "-".into()
+        });
+        fields.push(
+            if h3e && kind == "call" {
+                self.registration_symbol(declared)
+                    .and_then(|symbol| self.h3e_use(&symbol, value))
+                    .unwrap_or("-")
+            } else {
+                "-"
+            }
+            .into(),
+        );
         fields.join("\t")
     }
 

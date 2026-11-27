@@ -46,7 +46,7 @@ CALLABLE_IDENTITY = (
     "span", "span_end", "expansion_span", "from_expansion", "owner", "kind", "spelling",
     "unit", "declared", "selected", "source_role", "target_role", "qualified_trait", "unresolved",
 )
-NATIVE_WIDTH = 97
+NATIVE_WIDTH = 99
 IMMEDIATE = {"option-and-then", "runtime-block-on"}
 H3D_PORTS = {
     "humaux_gateway::retrieval_embedding_client::GatewayRetrievalEmbeddingClient::new":
@@ -1038,6 +1038,70 @@ def h3d_checks(rows, ports):
     return report
 
 
+H3E_TARGETS = {
+    "humaux_adapters::byok::ssrf::PinnedDnsResolver::parse": ("private-worker", "bootstrap.rs"),
+    "humaux_adapters::consolidation_reasoner::consolidation_prompt_contract": ("private-worker", "bootstrap.rs"),
+    "humaux_adapters::postgres::RetrievalPostgresReadinessProbe::new": ("retrieval-worker", "main.rs"),
+    "humaux_retrieval_worker::rerank::boot": ("retrieval-worker", "main.rs"),
+}
+H3E_FLAGS = {"entry:--serve-rpc", "entry:--distill-once", "entry:--distill-serve"}
+
+
+def h3e_checks(rows, fixture=False):
+    incoming = defaultdict(list)
+    for row in rows:
+        incoming[row["native"][44]].append(row)
+
+    def trace(row, path=()):
+        owner, phase = (row["native"][index] for index in (94, 97))
+        if len(path) == 5 or any(ancestor["native"][94] == owner for ancestor in path):
+            return []
+        path = (*path, row)
+        if phase == "entry" or phase in H3E_FLAGS:
+            return [path]
+        if phase not in {"direct", "await", "mode:--serve-rpc"}:
+            return []
+        routes = [trace(caller, path) for caller in incoming[owner]]
+        return [entry for route in routes for entry in route] if all(routes) else []
+
+    report = {}
+    targets = {"h3e_fixture::outbound::resource": ("", "")} if fixture else H3E_TARGETS
+    for symbol, (binary, file) in targets.items():
+        candidates = [row for row in rows if row["kind"] == "call" and row["registration_symbol"] == symbol
+                      and (fixture or (row["unit"][1] == "humaux_" + binary.replace("-", "_")
+                                       and row["span"]["file"].endswith(f"bins/{binary}/src/{file}")))]
+        paths = trace(candidates[0]) if len(candidates) == 1 else []
+        phases = [[row["native"][97] for row in path] for path in paths]
+        uses = [[row["native"][98] for row in path] for path in paths]
+        symbols = [[row["registration_symbol"] for row in path] for path in paths]
+        if binary == "private-worker":
+            helper = "dns_resolver" if symbol.endswith("::parse") else "reasoner_config"
+            valid = (len(paths) == 3 and all(len(path) == 4 for path in paths)
+                     and {path[3] for path in phases} == H3E_FLAGS
+                     and all(phase[:3] == ["direct", "direct", "await"]
+                             and names[1:] == [f"humaux_private_worker::bootstrap::{helper}",
+                                               "humaux_private_worker::bootstrap",
+                                               "humaux_private_worker::" + ("serve_rpc" if phase[3] == "entry:--serve-rpc"
+                                                                          else "distill_mode")]
+                             for phase, names in zip(phases, symbols)))
+            port = valid and all(use == ["returned", "returned",
+                                         "rpc" if phase[3] == "entry:--serve-rpc" else "distill", "-"]
+                                 for phase, use in zip(phases, uses))
+        else:
+            delegated = phases == [["direct", "mode:--serve-rpc", "entry"]]
+            if fixture:
+                shared = (len(paths) == 3 and all(len(path) == 3 and path[:2] == ["direct", "await"] for path in phases)
+                          and {path[2] for path in phases} == H3E_FLAGS)
+                valid = delegated or shared
+            else:
+                valid = delegated and symbols[0][1:] == ["humaux_retrieval_worker::rpc_mode::run",
+                                                         "humaux_retrieval_worker::run"]
+            port = valid and uses[0][0] == "consumed"
+        chains = sorted([h3d_location(row) for row in path] for path in paths) if valid else []
+        report[symbol] = {"chain": chains[0] if chains else [], "paths": chains, "application_port": port}
+    return report
+
+
 def h3d_exact_controls(sites, proofs):
     for symbol in proofs:
         site, = (site for site in sites.values() if site.get("compiler", {}).get("registration_symbol") == symbol)
@@ -1111,6 +1175,91 @@ def h3d_fixture_sources(root, raw, work, evidence, driver, matrix_source, env):
                             '[workspace]\n')
         run(check, cwd=directory, env=compile_env)
     return cases
+
+
+def h3e_fixture_sources(root, raw, work, evidence, driver, matrix_source, env):
+    target = tomllib.loads(matrix_source)["target"]
+    lock = ROOT / "Cargo.lock"
+    tokio, = {item["version"] for item in tomllib.loads(lock.read_text())["package"] if item["name"] == "tokio"}
+    delegated = (HERE / "fixture" / "literal_cli.rs.in").read_text()
+    main_start = delegated.index("    let _ = run().await;")
+    main_end = delegated.index("\nasync fn rpc()")
+    dispatch = delegated[delegated.index("    let args ="):main_end]
+    shared = delegated[:main_start] + dispatch.replace(
+        '        "--serve-rpc" => rpc().await,',
+        '''        mode @ ("--serve-rpc" | "--distill-once" | "--distill-serve") => {
+            match mode {
+                "--serve-rpc" => rpc_mode().await,
+                "--distill-once" => distill_mode().await,
+                _ => distill_mode().await,
+            }
+        }''').replace("return Err(());", "return;").replace("    match args", "    let _ = match args").replace(
+            "    }\n}\n", "    };\n}\n") + '''
+async fn rpc_mode() -> Result<(), ()> { rpc().await }
+async fn distill_mode() -> Result<(), ()> { rpc().await }
+''' + delegated[main_end:]
+    cases = {
+        "delegated": (delegated, delegated, None),
+        "shared": (shared, shared, None),
+        "nonliteral-flag": (delegated, delegated.replace('"--serve-rpc" =>', 'RPC =>')
+                            + '\nconst RPC: &str = "--serve-rpc";\n', "chain"),
+        "dynamic-mode": (shared, shared.replace("match mode {",
+                         'match std::env::var("MASK").as_deref().unwrap_or(mode) {'), "chain"),
+        "no-length-guard": (delegated, delegated.replace("    if args.len() != 1 {\n        return Err(());\n    }\n", ""), "chain"),
+        "discarded": (delegated, delegated.replace("inbound::router(port)", "inbound::router(Box::new(Fallback))")
+                      + "\nstruct Fallback;\nimpl application::Port for Fallback {}\n", "application_port"),
+        "request-loop": (delegated, delegated.replace("    let port =", "    loop {\n    let port =")
+                         .replace("inbound::router(port));", "inbound::router(port));\n    break;\n    }"), "chain"),
+        "outside-mode": (delegated, delegated.replace("    let _ = run().await;", "    let _ = rpc().await;\n    let _ = run().await;")
+                         .replace('"--serve-rpc" => rpc().await', '"--serve-rpc" => Ok(())'), "chain"),
+        "shared-missing-mode": (shared, shared.replace('"--distill-once" => distill_mode().await',
+                                                       '"--distill-once" => Ok(())'), "chain"),
+        "unawaited": (delegated, delegated.replace('"--serve-rpc" => rpc().await,',
+                                                   '"--serve-rpc" => { drop(rpc()); Ok(()) },'), "chain"),
+        "after-bind": (delegated, delegated.replace("    let port = outbound::resource();\n    let listener = inbound::bind()?;",
+                                                  "    let listener = inbound::bind()?;\n    let port = outbound::resource();"),
+                       "application_port"),
+    }
+    directory = root / "proof/h3e"
+    directory.mkdir()
+    shutil.copyfile(lock, directory / "Cargo.lock")
+    manifest = directory / "Cargo.toml"
+    compile_env = {**env, "H2_RAW": str(raw), "CARGO_TARGET_DIR": str(work / "h3d-target"),
+                   "RUSTC_WORKSPACE_WRAPPER": str(driver)}
+    for name, (clean, code, fault) in cases.items():
+        (directory / f"{name}.rs").write_text(code)
+        if fault:
+            assert clean != code, name
+            (evidence / f"h3e-{name}.patch").write_text("".join(unified_diff(
+                clean.splitlines(keepends=True), code.splitlines(keepends=True),
+                fromfile="literal_cli.rs", tofile=f"{name}.rs")))
+        manifest.write_text('[package]\nname = "h3e-fixture"\nversion = "0.0.0"\nedition = "2024"\n'
+                            f'[[bin]]\nname = "h3e-fixture"\npath = "{name}.rs"\n'
+                            f'[dependencies]\ntokio = {{ version = "={tokio}", features = ["rt", "macros"] }}\n'
+                            '[workspace]\n')
+        run(["cargo", NIGHTLY, "check", "--offline", "--target", target], cwd=directory, env=compile_env)
+    return {name: fault for name, (_, _, fault) in cases.items()}
+
+
+def h3e_fixture_controls(rows, observed, cases, evidence):
+    native, = (json.loads(line.split("\t", 1)[1]) for line in observed.splitlines()
+               if line.startswith("compiler-h3e\t"))
+    shadow = {name: h3e_checks([row for row in rows if row["unit"][1] == "h3e_fixture"
+                              and Path(row["unit"][0]).stem == name], fixture=True)
+              for name in cases}
+    assert native == shadow, (native, shadow)
+    for name, fault in cases.items():
+        proof, = native[name].values()
+        if not fault:
+            assert proof["chain"] and proof["application_port"], (name, proof)
+        else:
+            result = subprocess.run([sys.executable, "-c",
+                "import json, sys; assert bool(json.load(sys.stdin)[sys.argv[1]]), 'H3E rejected ' + sys.argv[1]",
+                fault], input=json.dumps(proof), text=True, capture_output=True)
+            assert result.returncode == 1 and f"H3E rejected {fault}" in result.stderr, (name, proof, result)
+            (evidence / f"h3e-{name}-red.log").write_text(f"EXIT=1\n{json.dumps(proof)}\n{result.stderr}")
+            print(f"FIRST RED H3E {name}: {fault}", flush=True)
+    dump(evidence / "h3e-fixture-green.json", {name: native[name] for name, fault in cases.items() if not fault})
 
 
 def h3d_registration_controls(root, catalog, sites, proofs, pinned, observe, command, env, evidence):
@@ -1226,6 +1375,7 @@ def observer_fixture(observer, env, work, evidence, driver, sysroot, matrix_sour
              "--out-dir", proof_dir, (source / f"{name}.rs").relative_to(root)],
             cwd=root, env={**env, "H2_RAW": str(raw)})
     h3d_cases = h3d_fixture_sources(root, raw, work, evidence, driver, matrix_source, env)
+    h3e_cases = h3e_fixture_sources(root, raw, work, evidence, driver, matrix_source, env)
     run([driver, "--seal-h2-fixture-job"], env=env)
 
     def role(span):
@@ -1349,6 +1499,7 @@ def observer_fixture(observer, env, work, evidence, driver, sysroot, matrix_sour
 
     observed = observe(pinned)
     assert "compiler-proof-rejected\t" not in observed, observed
+    h3e_fixture_controls(rows, observed, h3e_cases, evidence)
     h3d_native, = (json.loads(line.split("\t", 1)[1]) for line in observed.splitlines()
                    if line.startswith("compiler-h3d\t"))
     h3d_shadow = {name: h3d_checks([row for row in rows if row["unit"][1] == "h3d_fixture"
@@ -1488,7 +1639,7 @@ def h2_hold_lines(tsv, registered):
     return holds
 
 
-def proof_controls(observer, env, work, evidence, pinned, syn, ledger, h3c, h3d):
+def proof_controls(observer, env, work, evidence, pinned, syn, ledger, h3c, h3d, h3e):
     proof = work / "compiler-proof.json"
     dump(proof, pinned)
     shutil.copyfile(proof, evidence / proof.name)
@@ -1587,6 +1738,10 @@ def proof_controls(observer, env, work, evidence, pinned, syn, ledger, h3c, h3d)
                      if line.startswith("compiler-h3d\t"))
     assert async_report == h3d, f"H3D Python and Rust evidence differ: {async_report} != {h3d}"
     dump(evidence / "h3d-rust-checks.json", async_report)
+    modes, = (json.loads(line.split("\t", 1)[1]) for line in confirmed.splitlines()
+              if line.startswith("compiler-h3e\t"))
+    assert modes == h3e, f"H3E Python and Rust evidence differ: {modes} != {h3e}"
+    dump(evidence / "h3e-rust-checks.json", modes)
     (evidence / "syn-with-proof.tsv").write_text(confirmed)
     (evidence / "proof-green.log").write_text(f"{len(approvals)} verified registrations; unregistered H preserved\n")
 
@@ -1701,11 +1856,19 @@ def main(evidence):
     native = {}
     h3c = {}
     h3d = {}
+    h3e = {}
     for phase, rows in phases.items():
         native[phase] = native_digest(rows)
         before = row_hashes(rows)
         h3d[phase] = h3d_checks(rows, H3D_PORTS)
-        sites, ledger = compiler_sites(scan, rows, targets, h3d[phase])
+        h3e[phase] = h3e_checks(rows)
+        assert all(proof["chain"] and proof["application_port"] for proof in h3e[phase].values()), h3e[phase]
+        sites, ledger = compiler_sites(scan, rows, targets, {**h3d[phase], **h3e[phase]})
+        for symbol, proof in h3e[phase].items():
+            matches = [site for site in sites.values() if site.get("compiler", {}).get("registration_symbol") == symbol
+                       and h3d_location(site["compiler"]) == proof["chain"][0]]
+            assert len(matches) == 1 and matches[0]["compiler"]["verdict"] == "DENY" and not matches[0]["registration"], matches
+        dump(evidence / f"{phase}-h3e-checks.json", h3e[phase])
         focused = h3c_positions(sites, rows)
         h3c[phase] = {point: [site["key"], checks] for point, (site, checks) in focused.items()}
         assert all(len(proof["chain"]) == 4 and proof["application_port"]
@@ -1733,12 +1896,13 @@ def main(evidence):
     assert native["cold"] == native["warm"], "native proofs differ between cold and warm"
     assert h3c["cold"] == h3c["warm"], "focused native checks differ between cold and warm"
     assert h3d["cold"] == h3d["warm"], "async serve-only evidence differs between cold and warm"
+    assert h3e["cold"] == h3e["warm"], "literal CLI evidence differs between cold and warm"
     dump(evidence / "native-digests.json", native)
     proof_controls(observer, env, work, evidence,
                    {"head": head, "matrix_source": matrix_source,
                     "witnesses": [*witnesses(sites), *(witness(site) for site, _ in focused.values())],
                     "h3c": {point: site["key"] for point, (site, _) in focused.items()}, "h3d": True},
-                   syn, ledger, h3c["warm"], h3d["warm"])
+                   syn, ledger, h3c["warm"], h3d["warm"], h3e["warm"])
     h3c_requirements(h3c["warm"])
     report = compare(syn, sites)
     report["registrations"] = dict(Counter("exact-match" if match else "stale"
