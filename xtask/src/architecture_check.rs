@@ -5910,14 +5910,12 @@ fn direction_h2_native_use(
         .as_str()
         .and_then(|body| body.rsplit_once('\t'))
         .is_some_and(|(_, slots)| slots.split(',').any(|slot| slot == field(42)));
-    if port_role == Some("application") && sink_role == Some("application") {
-        return forwarded;
-    }
     forwarded
         && role(49) == Some("application")
-        && sink_role == Some("outbound")
-        && (port_role == Some("application")
-            || port_role == Some("outbound") && field(36) == field(32))
+        && (port_role == Some("application") && sink_role == Some("application")
+            || sink_role == Some("outbound")
+                && (port_role == Some("application")
+                    || port_role == Some("outbound") && field(36) == field(32)))
 }
 
 fn direction_h2_witnesses<'a>(

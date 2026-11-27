@@ -62,9 +62,7 @@ pub fn qualified_application_port() {
     Concept::load_from_store();
 }
 
-pub fn wire() {
-    let _port = crate::model::inject(Concept::make_pool()); Concept::make_pool();
-}
+pub fn wire() -> impl StoreReadDyn { crate::model::assemble(Concept::make_pool()) } pub fn wire_second() { Concept::make_pool(); }
 
 pub fn runtime() {
     let execute = || Concept::make_pool();
@@ -90,8 +88,16 @@ pub fn hidden_hop() {
 
 pub use crate::model::StoreReadDyn;
 
-pub fn wire_reference() {
+pub fn wire_reference() -> impl StoreReadDyn {
+    crate::model::assemble(crate::public_projection::quota())
+}
+
+pub fn discarded_sink() {
     crate::model::inject(crate::public_projection::quota());
+}
+
+pub fn discarded_immediate() {
+    crate::model::inject_option(Some(()).and_then(|()| Some(crate::public_projection::quota())));
 }
 
 pub fn wire_same_name() {
@@ -110,12 +116,12 @@ pub fn wire_ignore() {
     crate::public_projection::quota();
 }
 
-pub fn handler() {
-    crate::model::inject(crate::public_projection::quota());
+pub fn handler() -> impl StoreReadDyn {
+    crate::model::assemble(crate::public_projection::quota())
 }
 
-pub fn immediate() {
-    crate::model::inject_option(Some(()).and_then(|()| Some(crate::public_projection::quota())));
+pub fn immediate() -> impl StoreReadDyn {
+    crate::model::assemble(Some(()).and_then(|()| Some(crate::public_projection::quota())))
 }
 
 pub fn stored() {
@@ -146,12 +152,12 @@ pub fn default_inbound() {
     crate::public_projection::install_policy(Default::default());
 }
 
-pub fn wire_generic() {
-    crate::model::inject(crate::public_projection::generic_quota::<crate::public_projection::FixtureDbPool>(&crate::public_projection::FixtureDbPool));
+pub fn wire_generic() -> impl StoreReadDyn {
+    crate::model::assemble(crate::public_projection::generic_quota::<crate::public_projection::FixtureDbPool>(&crate::public_projection::FixtureDbPool))
 }
 
-pub fn wire_boxed() {
-    crate::model::inject_box(Box::new(crate::public_projection::FixtureDbPool::build()));
+pub fn wire_boxed() -> impl StoreReadDyn {
+    crate::model::assemble_box(Box::new(crate::public_projection::FixtureDbPool::build()))
 }
 
 pub fn wire_opaque() -> impl StoreReadDyn {
@@ -181,8 +187,8 @@ pub fn wire_local_quota() -> impl StoreReadDyn {
 }
 
 
-pub fn handler_immediate() {
-    crate::model::inject_option(Some(()).and_then(|()| Some(crate::public_projection::quota())));
+pub fn handler_immediate() -> impl StoreReadDyn {
+    crate::model::assemble(Some(()).and_then(|()| Some(crate::public_projection::quota())))
 }
 
 pub fn wire_nested_substitute() -> impl StoreReadDyn {
@@ -194,15 +200,15 @@ pub fn wire_indirect() -> impl StoreReadDyn {
     crate::public_projection::FixtureStore::new(port)
 }
 
-pub fn wire_reused() {
-    crate::model::inject(crate::public_projection::quota());
+pub fn wire_reused() -> impl StoreReadDyn {
+    crate::model::assemble(crate::public_projection::quota())
 }
 
 
-fn next_request() -> Option<()> {
+pub fn next_request() -> Option<()> {
     std::hint::black_box(Some(()))
 }
 
-pub fn wire_after_request() {
-    crate::model::inject_option(next_request().and_then(|()| Some(crate::public_projection::quota())));
+pub fn wire_after_request() -> impl StoreReadDyn {
+    crate::model::assemble(next_request().and_then(|()| Some(crate::public_projection::quota())))
 }

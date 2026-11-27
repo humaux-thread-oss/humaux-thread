@@ -221,12 +221,11 @@ def native_use(row, site, kind):
     if row["port_role"] == "application" and sink["def_id"] == owner["def_id"]:
         return True
     forwarded = row.get("sink_body_origin", "").rsplit("\t", 1)[-1].split(",")
-    if row["port_role"] == row["sink_role"] == "application":
-        return native[42] in forwarded
     return bool(native[42] in forwarded and row["outer_port_role"] == "application"
-                and row["sink_role"] == "outbound"
-                and (row["port_role"] == "application"
-                     or row["port_role"] == "outbound" and port["crate"] == sink["crate"]))
+                and (row["port_role"] == row["sink_role"] == "application"
+                     or row["sink_role"] == "outbound"
+                     and (row["port_role"] == "application"
+                          or row["port_role"] == "outbound" and port["crate"] == sink["crate"])))
 
 
 def legacy_use(symbol, row, site, kind, assemblies):
@@ -314,10 +313,11 @@ def h3_fixture_check(payload):
 def h3_fixtures(evidence, rows):
     calls = {name: sorted(
         (row for row in rows if row["owner"].split("::")[1:2] == [name] and row["kind"] == "call"
-         and (name != "wire" or row["spelling"] == "Concept::make_pool")),
+         and (name not in {"wire", "wire_second"} or row["spelling"] == "Concept::make_pool")),
         key=lambda row: row["span"]["column"],
-    ) for name in ("wire", "runtime", "hidden", "changed", "execute", "hidden_hop")}
-    wire, second = calls["wire"]
+    ) for name in ("wire", "wire_second", "runtime", "hidden", "changed", "execute", "hidden_hop")}
+    wire, = calls["wire"]
+    second, = calls["wire_second"]
     runtime, = calls["runtime"]
     hidden, = calls["hidden"]
     changed, = calls["changed"]
@@ -327,7 +327,7 @@ def h3_fixtures(evidence, rows):
         {"key": ["inbound.rs", name, "r4/lib []", ast, "call"],
          "start": [row["span"]["line"], row["span"]["column"]], "usage": [name != "runtime", False]}
         for row, name, ast in [
-            (wire, "wire", "body.s1.c0.n1"), (second, "wire", "body.s2.c0.n1"),
+            (wire, "wire", "body.s1.c0.n1"), (second, "wire_second", "body.s1.c0.n1"),
             (runtime, "runtime", "body.s1.c1.n1"), (hidden, "hidden", "body.s1.c0.n1"),
             (execute, "execute", "body.s1.c0.n1"), (hidden_hop, "hidden_hop", "body.s1.c0.n1"),
         ]
@@ -484,6 +484,10 @@ def write_fixture(fixture):
     with model.open("a") as stream:
         stream.write(
             "\npub trait StoreReadDyn {}\n"
+            "pub struct Wired<T>(T);\n"
+            "impl<T> StoreReadDyn for Wired<T> {}\n"
+            "pub fn assemble<T>(port: T) -> Wired<T> { Wired(port) }\n"
+            "pub fn assemble_box(port: Box<dyn StoreReadDyn>) -> Wired<Box<dyn StoreReadDyn>> { Wired(port) }\n"
             "pub fn inject(port: &dyn StoreReadDyn) -> &dyn StoreReadDyn { port }\n"
             "pub fn inject_option(port: Option<&(dyn StoreReadDyn + Sync)>) -> Option<&(dyn StoreReadDyn + Sync)> { port }\n"
             "pub trait Factory {\n"
@@ -498,18 +502,6 @@ def write_fixture(fixture):
             "pub fn inject_box(port: Box<dyn StoreReadDyn>) -> Box<dyn StoreReadDyn> { port }\n"
             "pub fn inject_fake(_: crate::public_projection::FakeOption<&(dyn StoreReadDyn + Sync)>) {}\n"
         )
-    (fixture / "main.rs").write_text(
-        "#![allow(dead_code)]\nmod model;\nmod public_projection;\nmod inbound;\nmod facade;\nmod facade2;\n"
-        "mod facade_outbound;\n"
-        "fn main() {\n"
-        "  let _ports = (inbound::wire(), inbound::wire_reference(), inbound::immediate(),\n"
-        "    inbound::wire_nested(), inbound::wire_nested_effect(), inbound::wire_local_quota(),\n"
-        "    inbound::wire_generic(), inbound::wire_boxed(), inbound::wire_opaque(),\n"
-        "    inbound::wire_nested_substitute(), inbound::wire_indirect(), inbound::wire_reused(),\n"
-        "    inbound::wire_after_request());\n"
-        "  for handler in [inbound::handler as fn(), inbound::handler_immediate, inbound::wire_reused] { handler(); }\n"
-        "}\n"
-    )
     (fixture / "facade.rs").write_text("pub(crate) use crate::model::Concept as Store;\n")
     (fixture / "facade2.rs").write_text("pub(crate) use crate::facade::Store as Hidden;\n")
     (fixture / "facade_outbound.rs").write_text("pub(crate) use crate::inbound::local_inherent as relay;\n")
@@ -518,9 +510,25 @@ def write_fixture(fixture):
     )
 
 
+def write_entry(path, owner, before="()"):
+    path.write_text(
+        "#![allow(dead_code)]\nmod model;\nmod public_projection;\nmod inbound;\nmod facade;\nmod facade2;\n"
+        "mod facade_outbound;\n"
+        "fn main() {\n"
+        f"  let _ports = ({before}, inbound::{owner}());\n"
+        "  for _ in 0..2 {\n"
+        "    let _ = inbound::handler();\n"
+        "    let _ = inbound::handler_immediate();\n"
+        "    let _ = inbound::wire_reused();\n"
+        "  }\n"
+        "}\n"
+    )
+
+
 def fixtures(work, evidence, driver, rustc, sysroot):
     fixture = work / "fixture"
     write_fixture(fixture)
+    write_entry(fixture / "main.rs", "wire")
     proc_macro = "libroute_macro.dylib" if sys.platform == "darwin" else "libroute_macro.so"
     run([*rustc, "--edition=2024", "--crate-type=proc-macro", "route_macro.rs",
          "-o", proc_macro], cwd=fixture)
@@ -558,7 +566,20 @@ def fixtures(work, evidence, driver, rustc, sysroot):
         assert actual == {name: ("DENY", name in {"active_macro", "generated_proc"})
                           for name in expected}, actual
     h3_fixtures(evidence, on)
-    h3b_fixtures(evidence, on)
+    witnesses_by_owner = list(on)
+    for owner in ("wire_reference", "immediate", "wire_nested", "wire_nested_effect",
+                  "wire_local_quota", "wire_generic", "wire_boxed", "wire_opaque",
+                  "wire_nested_substitute", "wire_indirect", "wire_reused", "wire_after_request"):
+        write_entry(fixture / "main.rs", owner)
+        raw = work / f"fixture-{owner}"
+        raw.mkdir()
+        run(base, cwd=fixture, env={**os.environ, "H2_RAW": str(raw)})
+        _, rooted = extract(raw, role)
+        def is_owner(row):
+            return row["owner"].split("::{closure#")[0] == f"inbound::{owner}"
+        witnesses_by_owner = [row for row in witnesses_by_owner if not is_owner(row)]
+        witnesses_by_owner.extend(row for row in rooted if is_owner(row))
+    h3b_fixtures(evidence, witnesses_by_owner)
     dump(evidence / "fixtures.json", cases)
     (evidence / "fixtures-green.log").write_text("R4 and D03 positions and both macro cfg modes passed\n")
 
@@ -744,7 +765,23 @@ def observer_fixture(observer, env, work, evidence, driver, sysroot, matrix_sour
     source = root / "bins/r4/src"
     write_fixture(source)
     (root / "Cargo.toml").write_text('[workspace]\nmembers = ["bins/r4"]\nresolver = "3"\n')
-    (source.parent / "Cargo.toml").write_text('[package]\nname = "r4"\nversion = "0.0.0"\nedition = "2024"\n')
+    roots = {
+        "r4": ("wire_reference", "()"),
+        "r4-immediate": ("immediate", "()"),
+        "r4-nested": ("wire_nested", "()"),
+        "r4-reused": ("wire_reused", "()"),
+        "r4-after-request": ("wire_after_request", "()"),
+        "r4-substitute": ("wire_nested_substitute", "()"),
+        "r4-indirect": ("wire_indirect", "()"),
+        "r4-entry-prefix": ("wire_reference", "inbound::next_request()"),
+        "r4-discarded": ("discarded_sink", "()"),
+        "r4-discarded-immediate": ("discarded_immediate", "()"),
+    }
+    manifest = '[package]\nname = "r4"\nversion = "0.0.0"\nedition = "2024"\nautobins = false\n'
+    for name, (owner, before) in roots.items():
+        write_entry(source / f"{name}.rs", owner, before)
+        manifest += f'\n[[bin]]\nname = "{name}"\npath = "src/{name}.rs"\n'
+    (source.parent / "Cargo.toml").write_text(manifest)
     (root / "deploy/release").mkdir(parents=True)
     (root / "deploy/release/matrix.toml").write_text(matrix_source)
     catalog = root / "docs/architecture/modules.toml"
@@ -754,41 +791,46 @@ def observer_fixture(observer, env, work, evidence, driver, sysroot, matrix_sour
     catalog.write_text('module = []\n[direction_package]\nr4 = "inbound"\n[direction_file]\n'
                        + "".join(f'"bins/r4/src/{file}" = "{role}"\n' for file, role in roles.items()))
     run(["cargo", STABLE, "generate-lockfile", "--offline"], cwd=root)
-    run([driver, sysroot / "bin/rustc", "--sysroot", sysroot, "--edition=2024",
-         "--crate-name", "r4", "--crate-type=bin", "--emit=metadata", "--out-dir", proof_dir,
-         source.joinpath("main.rs").relative_to(root)],
-        cwd=root, env={**env, "H2_RAW": str(raw)})
+    for name in roots:
+        run([driver, sysroot / "bin/rustc", "--sysroot", sysroot, "--edition=2024",
+             "--crate-name", name.replace("-", "_"), "--crate-type=bin", "--emit=metadata",
+             "--out-dir", proof_dir, (source / f"{name}.rs").relative_to(root)],
+            cwd=root, env={**env, "H2_RAW": str(raw)})
     run([driver, "--seal-h2-fixture-job"], env=env)
 
     def role(span):
         return roles.get(Path(span["file"]).name, "inbound") if span and span["file"].startswith("bins/r4/src/") else None
 
     units, rows = extract(raw, role, include_origin=True)
-    targets = {(source, crate): {"name": "r4", "kind": ["bin"]} for source, crate, *_ in units}
+    targets = {(source, crate): {"name": Path(source).stem, "kind": ["bin"]} for source, crate, *_ in units}
     command = [*observer, "--fixture"]
     scan = run(command, stdout=subprocess.PIPE, env=env).stdout
     sites, _ = compiler_sites(scan, rows, targets)
     quota = "crate::public_projection::quota"
     assoc = "<SelfasInternal>::policy"
     cases = [
-        ("startup-direct", "wire_reference", quota, "wiring-item", True),
-        ("startup-immediate", "immediate", quota, "wiring-item", True),
-        ("startup-forwarded", "wire_nested", quota, "wiring-item", True),
-        ("associated", "create", assoc, "outbound-item", True),
-        ("handler", "handler", quota, "wiring-item", False),
-        ("handler-immediate", "handler_immediate", quota, "wiring-item", False),
-        ("startup-reused", "wire_reused", quota, "wiring-item", False),
-        ("startup-after-request", "wire_after_request", quota, "wiring-item", False),
-        ("nested-substitute", "wire_nested_substitute", quota, "wiring-item", False),
-        ("local-unproved", "wire_indirect", quota, "wiring-item", False),
-        ("default-discarded", "create", "Default::default", "outbound-item", False),
-        ("other-self", "other_self", "<OtherasInternal>::policy", "outbound-item", False),
+        ("startup-direct", "r4", "wire_reference", quota, "wiring-item", True),
+        ("startup-immediate", "r4-immediate", "immediate", quota, "wiring-item", True),
+        ("startup-forwarded", "r4-nested", "wire_nested", quota, "wiring-item", True),
+        ("associated", "r4", "create", assoc, "outbound-item", True),
+        ("handler", "r4", "handler", quota, "wiring-item", False),
+        ("handler-immediate", "r4-immediate", "handler_immediate", quota, "wiring-item", False),
+        ("startup-reused", "r4-reused", "wire_reused", quota, "wiring-item", False),
+        ("startup-after-request", "r4-after-request", "wire_after_request", quota, "wiring-item", False),
+        ("nested-substitute", "r4-substitute", "wire_nested_substitute", quota, "wiring-item", False),
+        ("local-unproved", "r4-indirect", "wire_indirect", quota, "wiring-item", False),
+        ("default-discarded", "r4", "create", "Default::default", "outbound-item", False),
+        ("other-self", "r4", "other_self", "<OtherasInternal>::policy", "outbound-item", False),
+        ("entry-prefix-unproved", "r4-entry-prefix", "wire_reference", quota, "wiring-item", False),
+        ("discarded-sink", "r4-discarded", "discarded_sink", quota, "wiring-item", False),
+        ("discarded-immediate", "r4-discarded-immediate", "discarded_immediate", quota, "wiring-item", False),
     ]
     bindings = {}
     registrations = defaultdict(lambda: defaultdict(list))
-    for name, owner, spelling, kind, allowed in cases:
+    for name, binary, owner, spelling, kind, allowed in cases:
         site, = (site for site in sites.values()
-                 if (row := site.get("compiler")) and row["spelling"] == spelling
+                 if site["key"][2] == f"{binary}/bin []"
+                 and (row := site.get("compiler")) and row["spelling"] == spelling
                  and row["owner"].split("::{closure#")[0].endswith("::" + owner))
         bindings[name] = (tuple(site["key"]), allowed)
         file, item, profile, ast, reference = site["key"]
@@ -818,7 +860,6 @@ def observer_fixture(observer, env, work, evidence, driver, sysroot, matrix_sour
     sites, ledger = compiler_sites(scan, rows, targets)
     assert set(ledger) == {key for key, _ in bindings.values()}, ledger
     approved = {key for key, allowed in bindings.values() if allowed}
-    assert {key for key in ledger if sites[key].get("registration")} == approved
     def fixture_row(name):
         return sites[bindings[name][0]]["compiler"]
 
@@ -855,7 +896,18 @@ def observer_fixture(observer, env, work, evidence, driver, sysroot, matrix_sour
         print(f"FIRST RED rust-{name}: {detail}", flush=True)
 
     observed = observe(pinned)
-    assert "compiler-proof-rejected\t" not in observed and decisions(observed) == approved, observed
+    assert "compiler-proof-rejected\t" not in observed, observed
+    actual = decisions(observed)
+    assert actual == approved, {name: ("ALLOW" if key in actual else "H", allowed)
+                                for name, (key, allowed) in bindings.items() if (key in actual) != allowed}
+    assert {key for key in ledger if sites[key].get("registration")} == approved
+    entry = fixture_row("entry-prefix-unproved")
+    assert entry["native"][50] == "-" and entry["outer_port_role"] == "application"
+    for name in ("discarded-sink", "discarded-immediate"):
+        row = fixture_row(name)
+        assert row["native"][50] != "-" and row["sink_role"] == "application"
+        assert row["native"][42] in row["sink_body_origin"].rsplit("\t", 1)[-1].split(",")
+        assert row["outer_port_role"] is None
     holds = h2_hold_lines(observed, set())
     for name, (key, allowed) in bindings.items():
         if allowed:

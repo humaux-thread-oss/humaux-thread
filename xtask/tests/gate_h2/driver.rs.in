@@ -54,6 +54,14 @@ fn first_expression<'tcx>(body: &'tcx Expr<'tcx>) -> Option<&'tcx Expr<'tcx>> {
     }
 }
 
+fn inert_entry_element(expr: &Expr<'_>) -> bool {
+    match expr.kind {
+        ExprKind::Lit(_) => true,
+        ExprKind::Tup(items) => items.iter().all(inert_entry_element),
+        _ => false,
+    }
+}
+
 fn startup_owners(tcx: TyCtxt<'_>) -> HashMap<LocalDefId, (DefId, Span)> {
     let Some(entry) = tcx.entry_fn(()).and_then(|(entry, _)| entry.as_local()) else {
         return HashMap::new();
@@ -73,22 +81,15 @@ fn startup_owners(tcx: TyCtxt<'_>) -> HashMap<LocalDefId, (DefId, Span)> {
     } else {
         std::slice::from_ref(init)
     };
-    for item in items {
-        let ExprKind::Call(callee, []) = item.kind else {
-            continue;
-        };
-        let ExprKind::Path(ref path) = callee.kind else {
-            continue;
-        };
-        let Res::Def(DefKind::Fn, target) = tcx.typeck(entry).qpath_res(path, callee.hir_id) else {
-            continue;
-        };
-        let Some(target) = target.as_local() else {
-            continue;
-        };
-        if !tcx.asyncness(target.to_def_id()).is_async() && !tcx.def_span(target).from_expansion() {
-            startup.insert(target, (entry.to_def_id(), item.span));
-        }
+    if let Some(item) = items.iter().find(|item| !inert_entry_element(item))
+        && let ExprKind::Call(callee, []) = item.kind
+        && let ExprKind::Path(ref path) = callee.kind
+        && let Res::Def(DefKind::Fn, target) = tcx.typeck(entry).qpath_res(path, callee.hir_id)
+        && let Some(target) = target.as_local()
+        && !tcx.asyncness(target.to_def_id()).is_async()
+        && !tcx.def_span(target).from_expansion()
+    {
+        startup.insert(target, (entry.to_def_id(), item.span));
     }
     struct References<'tcx, 'a> {
         tcx: TyCtxt<'tcx>,
@@ -391,8 +392,8 @@ impl<'tcx> Calls<'_, 'tcx> {
     fn consumption(&self, value: &Expr<'tcx>, deferred: Option<DefId>) -> Option<ValueUse> {
         let tcx = self.tcx;
         let mut value = value;
-        let mut root = self.typeck_root;
-        let mut owner = self.owner;
+        let mut owner = tcx.hir_enclosing_body_owner(value.hir_id);
+        let mut root = tcx.typeck_root_def_id(owner.to_def_id()).expect_local();
         let mut parents = tcx.hir_parent_iter(value.hir_id);
         while let Some((_, node)) = parents.next() {
             let typeck = tcx.typeck(root);
@@ -587,6 +588,10 @@ impl<'tcx> Calls<'_, 'tcx> {
                         ExprKind::MethodCall(_, receiver, args, _) => {
                             quiet(receiver) && args.iter().all(quiet)
                         }
+                        ExprKind::Tup(items) => items
+                            .iter()
+                            .position(|item| item.hir_id == active)
+                            .is_some_and(|slot| items[..slot].iter().all(inert_entry_element)),
                         ExprKind::Loop(..)
                         | ExprKind::If(..)
                         | ExprKind::Match(_, _, rustc_hir::MatchSource::Normal) => false,
