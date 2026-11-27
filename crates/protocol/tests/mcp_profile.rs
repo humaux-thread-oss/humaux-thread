@@ -364,7 +364,7 @@ fn context_strict_flat_profile_and_admission() {
     for reference in [
         Value::Null,
         json!({}),
-        json!({"project_id": UUID, "query": "channel method", "max_items": 3, "max_bytes": 1200}),
+        json!({"project_id": UUID, "query": "channel method", "max_items": 3, "max_bytes": 1200, "candidate_multiplier": 4}),
     ] {
         let mut arguments = base.clone();
         arguments["reference"] = reference.clone();
@@ -381,6 +381,8 @@ fn context_strict_flat_profile_and_admission() {
         json!({"unknown": null}),
         json!({"max_items": 4}),
         json!({"max_bytes": 1201}),
+        json!({"candidate_multiplier": 0}),
+        json!({"candidate_multiplier": 5}),
     ] {
         let mut arguments = base.clone();
         arguments["reference"] = reference;

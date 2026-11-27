@@ -900,21 +900,17 @@ impl GatewayMcpApplication {
         reference: recall::StartupReference,
         remaining: u32,
     ) -> ToolOutput {
-        let Some(workspace) = request.workspace_id() else {
-            return base;
-        };
-        let request_id = request.request_id();
         let section = recall::startup_reference(
             self.context_recall_reads.clone(),
             self.semantic_recall.clone(),
             self.catalog.clone(),
-            request.authorization().clone(),
-            request_id,
-            workspace,
-            task.map(|task| task.0),
+            &request,
             self.context_bootstrap.clone(),
-            reference,
-            remaining,
+            recall::StartupReferenceRequest {
+                reference,
+                task_id: task.map(|task| task.0),
+                remaining_tokens: remaining,
+            },
         )
         .await;
         let reason = match section {

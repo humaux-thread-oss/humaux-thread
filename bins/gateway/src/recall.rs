@@ -1,5 +1,5 @@
 //! `gateway::recall` — Native authenticated semantic recall HTTP/MCP adapter boundary (ADR-0130).
-//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, humaux-infra-cell, humaux-projection, humaux-protocol, humaux-retrieval, serde, serde_json, time, tokio, uuid]; services=[]; env=[]; modules=[application::affect, application::recall_read, application::retrieval_embedding_port, domain::affect, domain::error, domain::identity, domain::ids, domain::subject, gateway::bootstrap, gateway::context, infra-cell::resource, infra-cell::transport, projection::stream, protocol::mcp, protocol::mcp_catalog, retrieval::envelope]
+//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, humaux-infra-cell, humaux-projection, humaux-protocol, humaux-retrieval, serde, serde_json, time, tokio, uuid]; services=[]; env=[]; modules=[application::affect, application::recall_read, application::retrieval_embedding_port, domain::affect, domain::error, domain::identity, domain::ids, domain::subject, gateway::bootstrap, gateway::context, gateway::guard, infra-cell::resource, infra-cell::transport, projection::stream, protocol::mcp, protocol::mcp_catalog, retrieval::envelope]
 //! Called-by: [gateway::bootstrap, gateway::context, gateway::mcp_application, tests]
 //! Invariants: [this module owns only HTTP/MCP input/output mapping, late mood rerank composition, and async runtime primitives; all semantic recall orchestration, RRF, degrade sequencing, and single-gate hydration flow through application::recall_read::search_recall]
 //! Spec: Baseline §17.3; §17.6; §19.1; §23.3; §33; §48.1; §55.1; §78.1; ADR-0029; ADR-0031; ADR-0055; ADR-0056; ADR-0081; ADR-0083; ADR-0084; ADR-0130
@@ -15,8 +15,9 @@ use humaux_application::recall_read::{
     BoxFuture, ContextProjectionReadPort, DenseLegFailure, LateMemoryRerankPort, MaterializedItem,
     RecallAsyncSupport, RecallDiagnostic, RecallProjectContext, RecallQueryLogJob,
     RecallQueryLogPort, RecallReadState, RecallRoutePort, RerankAnswer, RerankLane,
-    SearchRecallConfig, SearchRecallInput, SearchRecallPorts, SparseLegFailure, UnservedLedger,
-    VisibleIndexRead, resolve_startup_reference, search_recall, visible_index_count,
+    SearchRecallConfig, SearchRecallInput, SearchRecallPorts, SparseLegFailure, StartupRecall,
+    UnservedLedger, VisibleIndexRead, resolve_startup_reference, search_recall,
+    visible_index_count,
 };
 use humaux_application::retrieval_embedding_port::RetrievalEmbeddingPort;
 use humaux_domain::{
@@ -37,7 +38,9 @@ use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
-use crate::{bootstrap::ContextRecallReadWiring, context::ContextBootstrap};
+use crate::{
+    bootstrap::ContextRecallReadWiring, context::ContextBootstrap, guard::AuthorizedRequest,
+};
 
 pub(crate) type ContextProjectionReader =
     dyn ContextProjectionReadPort<dyn IntraCellHttpTransport, IntraCellResourceRegistry>;
@@ -440,6 +443,7 @@ pub async fn search(
     bootstrap: ContextBootstrap,
     input: impl Into<(RecallSearchRequest, Option<RecallProjectContext>)>,
 ) -> Result<PendingEnvelope<ToolOutput>, ErrorCode> {
+    let (input, project_context) = input.into();
     search_with_reference(
         reads,
         runtime,
@@ -447,13 +451,21 @@ pub async fn search(
         authorization,
         request_id,
         bootstrap,
-        input.into(),
-        None,
+        RecallReadRequest {
+            input,
+            project_context,
+            startup: None,
+        },
     )
     .await
 }
 
-#[allow(clippy::too_many_arguments)]
+struct RecallReadRequest {
+    input: RecallSearchRequest,
+    project_context: Option<RecallProjectContext>,
+    startup: Option<StartupRecall>,
+}
+
 async fn search_with_reference(
     reads: ContextRecallReadWiring,
     runtime: Arc<SemanticRecallRuntime>,
@@ -461,9 +473,13 @@ async fn search_with_reference(
     authorization: AuthorizationScope,
     request_id: Uuid,
     bootstrap: ContextBootstrap,
-    (input, project_context): (RecallSearchRequest, Option<RecallProjectContext>),
-    startup_project: Option<Uuid>,
+    request: RecallReadRequest,
 ) -> Result<PendingEnvelope<ToolOutput>, ErrorCode> {
+    let RecallReadRequest {
+        input,
+        project_context,
+        startup,
+    } = request;
     if input.mode.as_deref().is_some_and(|mode| mode != "semantic")
         || input.completeness_request.as_deref() == Some("required")
     {
@@ -498,7 +514,7 @@ async fn search_with_reference(
         handler_timeout: runtime.handler_timeout,
         rerank: runtime.rerank.as_ref(),
         text_processing_allowed,
-        startup_project,
+        startup,
     };
     let use_case_input = SearchRecallInput {
         query: input.query,
@@ -544,24 +560,32 @@ pub(crate) struct StartupReference {
     subject_ids: Vec<Uuid>,
     max_items: Option<usize>,
     max_bytes: Option<usize>,
+    candidate_multiplier: Option<u32>,
 }
 
 const STARTUP_MAX_ITEMS: usize = 3;
 const STARTUP_MAX_BYTES: usize = 1200;
+const STARTUP_CANDIDATE_MULTIPLIER: u32 = 4;
 
-#[allow(clippy::too_many_arguments)]
+pub(crate) struct StartupReferenceRequest {
+    pub reference: StartupReference,
+    pub task_id: Option<Uuid>,
+    pub remaining_tokens: u32,
+}
+
 pub(crate) async fn startup_reference(
     reads: ContextRecallReadWiring,
     runtime: Option<Arc<SemanticRecallRuntime>>,
     catalog: Arc<CanonicalCatalog>,
-    authorization: AuthorizationScope,
-    request_id: Uuid,
-    workspace_id: WorkspaceId,
-    task_id: Option<Uuid>,
+    request: &AuthorizedRequest,
     bootstrap: ContextBootstrap,
-    requested: StartupReference,
-    remaining_tokens: u32,
+    input: StartupReferenceRequest,
 ) -> Result<Value, &'static str> {
+    let StartupReferenceRequest {
+        reference: requested,
+        task_id,
+        remaining_tokens,
+    } = input;
     let item_limit = requested
         .max_items
         .unwrap_or(STARTUP_MAX_ITEMS)
@@ -579,6 +603,9 @@ pub(crate) async fn startup_reference(
     if requested.project_id.is_none() && task_id.is_none() {
         return Err("reference_project_unresolved");
     }
+    let workspace_id = request
+        .workspace_id()
+        .ok_or("reference_project_unresolved")?;
     let runtime = runtime.ok_or("reference_recall_unavailable")?;
     let mut project_context = RecallProjectContext {
         project_id: requested.project_id,
@@ -587,7 +614,7 @@ pub(crate) async fn startup_reference(
     let recalled = tokio::time::timeout(runtime.handler_timeout, async {
         let (project_id, title) = resolve_startup_reference(
             &reads.hydration(),
-            &authorization,
+            request.authorization(),
             workspace_id,
             project_context,
         )
@@ -615,11 +642,20 @@ pub(crate) async fn startup_reference(
             reads,
             runtime,
             catalog,
-            authorization,
-            request_id,
+            request.authorization().clone(),
+            request.request_id(),
             bootstrap,
-            (input, Some(project_context)),
-            Some(project_id),
+            RecallReadRequest {
+                input,
+                project_context: Some(project_context),
+                startup: Some(StartupRecall {
+                    project_id,
+                    candidate_multiplier: requested
+                        .candidate_multiplier
+                        .unwrap_or(STARTUP_CANDIDATE_MULTIPLIER)
+                        .clamp(1, STARTUP_CANDIDATE_MULTIPLIER),
+                }),
+            },
         )
         .await
         .map(|pending| pending.finish(|_, _, _| ()).structured_content)

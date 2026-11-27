@@ -1,10 +1,11 @@
 //! `application::recall_read` — ordered candidates enter one authoritative snapshot (Baseline §23 / ADR-0130).
-//! Depends-on: crates=[async-trait, humaux-domain, humaux-projection, humaux-retrieval, serde, serde_json, sha2, time, tokio, uuid]; services=[]; env=[]; modules=[application::retrieval_embedding_port, application::retrieve, domain::affect_read, domain::authority, domain::context::budget_views, domain::error, domain::identity, domain::ids, domain::note, domain::subject, projection::dense, projection::note_chunks, projection::serving, projection::sparse, projection::stream, retrieval::compiler, retrieval::completeness, retrieval::envelope, retrieval::handoff, retrieval::planner, retrieval::request, retrieval::rerank, retrieval::signals]
+//! Depends-on: crates=[async-trait, humaux-contracts, humaux-domain, humaux-projection, humaux-retrieval, serde, serde_json, sha2, time, tokio, uuid]; services=[]; env=[]; modules=[application::retrieval_embedding_port, application::retrieve, contracts::retrieval_config, domain::affect_read, domain::authority, domain::context::budget_views, domain::error, domain::identity, domain::ids, domain::note, domain::subject, projection::dense, projection::note_chunks, projection::serving, projection::sparse, projection::stream, retrieval::compiler, retrieval::completeness, retrieval::envelope, retrieval::handoff, retrieval::planner, retrieval::request, retrieval::rerank, retrieval::signals]
 //! Called-by: [adapters::attribution_repo, adapters::context_repo, adapters::exact_census, adapters::grep_repo, adapters::memory_repo, adapters::read_materialize, adapters::retrieve, adapters::serving_repo, gateway::bootstrap, gateway::cached_embedding, gateway::context, gateway::mcp_application, gateway::memory, gateway::recall, retrieval-worker::rerank, retrieval-worker::rpc, tests]
 //! Invariants: [the read port owns the complete same-snapshot hydration; candidates confer no authority]
 //! Spec: Baseline §15.5; §22; §23; ADR-0130 D7.2
 
 use async_trait::async_trait;
+use humaux_contracts::retrieval_config::RETRIEVAL_CANDIDATE_CAP;
 use humaux_domain::{
     affect_read::AffectReadFilter, identity::AuthorizationScope, subject::SubjectId,
 };
@@ -1910,7 +1911,21 @@ pub struct SearchRecallConfig<'a> {
     pub handler_timeout: Duration,
     pub rerank: Option<&'a RerankLane>,
     pub text_processing_allowed: bool,
-    pub startup_project: Option<Uuid>,
+    pub startup: Option<StartupRecall>,
+}
+
+#[derive(Clone, Copy)]
+pub struct StartupRecall {
+    pub project_id: Uuid,
+    pub candidate_multiplier: u32,
+}
+
+impl StartupRecall {
+    fn candidate_depth(self, base_depth: u32) -> u32 {
+        base_depth
+            .saturating_mul(self.candidate_multiplier)
+            .min(RETRIEVAL_CANDIDATE_CAP)
+    }
 }
 
 pub struct VisibleIndexRead<'a> {
@@ -2235,7 +2250,7 @@ async fn answer_recall<H, T, F>(
     late_rerank: &dyn LateMemoryRerankPort,
     async_support: &dyn RecallAsyncSupport,
     config: SearchRecallConfig<'_>,
-    input: SearchRecallInput,
+    mut input: SearchRecallInput,
     render_output: F,
 ) -> Result<(PendingEnvelope<T>, RecallQueryLogCounts), ErrorCode>
 where
@@ -2244,6 +2259,10 @@ where
     F: FnOnce(Value) -> Result<T, ErrorCode>,
 {
     let mut clock = StageClock::start();
+    if config.startup.is_some() {
+        // ADR-0096 R3 review: startup references only use indexed Memory.
+        input.consistency_token = None;
+    }
     if input.mode.as_deref().is_some_and(|mode| mode != "semantic")
         || input.completeness_request.as_deref() == Some("required")
     {
@@ -2303,7 +2322,7 @@ where
                 subject_ids: &input.subject_ids,
                 affect: input.affect.as_ref(),
                 texts: GatedTexts::Skip,
-                startup_project: config.startup_project,
+                startup_project: None,
             },
         )
         .await
@@ -2515,10 +2534,13 @@ where
         config.profile.rerank_enabled(),
         config.text_processing_allowed,
     );
+    let cand_k = config.startup.map_or(retrieval.cand_k(), |startup| {
+        startup.candidate_depth(retrieval.cand_k())
+    });
     let leg_limit = if sparse_corpus.is_some() {
         config.profile.leg_depth()
     } else {
-        retrieval.cand_k()
+        cand_k
     };
     let dense_query_build_failed = |_| {
         async_support.record_diagnostic(RecallDiagnostic::DenseQueryBuildFailed { request_id });
@@ -2641,7 +2663,7 @@ where
         [dense_candidates.as_slice(), sparse_candidates.as_slice()],
         config.profile.rrf_k(),
         grouped,
-        retrieval.cand_k() as usize,
+        cand_k as usize,
     );
     clock.lap(Stage::Qdrant);
     let mut materialized = hydrate_recall(
@@ -2662,7 +2684,7 @@ where
             } else {
                 GatedTexts::Skip
             },
-            startup_project: config.startup_project,
+            startup_project: config.startup.map(|startup| startup.project_id),
         },
     )
     .await
