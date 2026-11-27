@@ -102,6 +102,9 @@ kind = "wiring-item"
 basis = "ADR-0139 U3; startup semantic recall client and port assembly"
 targets = [
   { symbol = "humaux_adapters::postgres::RuntimeDbPool", definition = "crates/adapters/src/postgres.rs", facades = ["humaux_gateway::bootstrap::RuntimeDbPool@bins/gateway/src/bootstrap.rs"], sites = ["signature.c0.n2:type"] },
+  { symbol = "humaux_gateway::retrieval_embedding_client::GatewayRetrievalEmbeddingClient::new", definition = "bins/gateway/src/retrieval_embedding_client.rs", facades = [], sites = ["body.s6.c0.n2:call"] },
+  { symbol = "humaux_gateway::rerank_client::GatewayRerankClient::new", definition = "bins/gateway/src/rerank_client.rs", facades = [], sites = ["body.s7.s1.c1.n3:call"] },
+  { symbol = "humaux_gateway::cached_embedding::CachedEmbeddingPort::new", definition = "bins/gateway/src/cached_embedding.rs", facades = [], sites = ["body.s9.c0.n2:call"] },
 ]
 
 [[direction_wiring]]
@@ -1796,6 +1799,10 @@ contexts = ["commercial", "coordination", "data_rights", "identity_access", "kno
 
 [[shared_file]]
 path = "bins/gateway/tests/support/guard_limiter.rs"
+contexts = ["commercial", "coordination", "data_rights", "identity_access", "knowledge_lifecycle", "project_continuity", "protocol_integration", "public_knowledge", "retrieval_read_model"]
+
+[[shared_file]]
+path = "bins/gateway/tests/support/semantic_recall_startup.rs"
 contexts = ["commercial", "coordination", "data_rights", "identity_access", "knowledge_lifecycle", "project_continuity", "protocol_integration", "public_knowledge", "retrieval_read_model"]
 
 [[shared_file]]

@@ -15,7 +15,7 @@
 //!   adapters::tests::support::operation_receipt_fixture, application::recall_read, application::retrieval_embedding_port,
 //!   contracts::retrieval_config, domain::authority, domain::context, domain::dataclass, domain::error,
 //!   domain::identity, domain::ids, domain::subject, domain::memory, gateway::bootstrap, gateway::context, gateway::recall, gateway::remember,
-//!   gateway::rerank_client, gateway::retrieval_embedding_client, humaux-local-secret-scan, humaux-testkit, infra-cell::permit,
+//!   gateway::rerank_client, gateway::retrieval_embedding_client, gateway::tests::support::semantic_recall_startup, humaux-local-secret-scan, humaux-testkit, infra-cell::permit,
 //!   infra-cell::resource, infra-cell::transport, projection::card, projection::dense, projection::note_chunks, protocol::mcp,
 //!   protocol::mcp_catalog,
 //!   retrieval-provider::adapters, retrieval-provider::contract, retrieval-worker::rpc, retrieval::rerank,
@@ -62,6 +62,9 @@ use uuid::Uuid;
 #[path = "../../../crates/adapters/tests/support/operation_receipt_fixture.rs"]
 mod operation_receipt_fixture;
 use operation_receipt_fixture::{Fixture, Handle};
+
+#[path = "support/semantic_recall_startup.rs"]
+mod semantic_recall_startup;
 
 use humaux_adapters::{
     postgres::RetrievalWorkerDbPool,

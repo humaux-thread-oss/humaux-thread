@@ -14029,6 +14029,7 @@ executed by:
 - `gateway::tests::memory_get_frontier`
 - `gateway::tests::read_decoupling`
 - `gateway::tests::route_cache`
+- `gateway::tests::support::semantic_recall_startup`
 - `xtask::e2e_onboard`
 - `xtask::load`
 - `xtask::soak`
@@ -14056,6 +14057,7 @@ executed by:
 - `gateway::tests::ops_listener`
 - `gateway::tests::singleton`
 - `gateway::tests::support::guard_limiter`
+- `gateway::tests::support::semantic_recall_startup`
 - `humaux-telemetry`
 - `infra-egress::http`
 - `infra-egress::oauth_metadata`
@@ -14337,6 +14339,7 @@ executed by:
 - `gateway::tests::read_decoupling`
 - `gateway::tests::semantic_recall_wiring`
 - `gateway::tests::singleton`
+- `gateway::tests::support::semantic_recall_startup`
 - `maintenance::bootstrap`
 - `maintenance::drill`
 - `maintenance::retention`
@@ -14795,6 +14798,7 @@ executed by:
 - `gateway::tests::query_embedding_rpc`
 - `gateway::tests::recall_embedding_cache`
 - `gateway::tests::semantic_recall_wiring`
+- `gateway::tests::support::semantic_recall_startup`
 - `infra-cell::uds`
 - `private-worker::inference_rpc`
 - `retrieval-worker::main`
@@ -14882,6 +14886,7 @@ executed by:
 - `gateway::tests::oauth_flow`
 - `gateway::tests::ops_listener`
 - `gateway::tests::singleton`
+- `gateway::tests::support::semantic_recall_startup`
 - `xtask::e2e_onboard`
 
 ### `subprocess(humaux-maintenance)`
@@ -18559,6 +18564,7 @@ modules naming it:
 - `gateway::tests::route_cache`
 - `gateway::tests::semantic_recall_wiring`
 - `gateway::tests::service_credentials`
+- `gateway::tests::support::semantic_recall_startup`
 - `tests`
 
 ### humaux-gateway → `humaux-projection` (normal)
@@ -18684,6 +18690,7 @@ modules naming it:
 - `gateway::tests::recall_embedding_cache`
 - `gateway::tests::route_cache`
 - `gateway::tests::semantic_recall_wiring`
+- `gateway::tests::support::semantic_recall_startup`
 - `tests`
 
 ### humaux-gateway → `serde` (normal)
@@ -18732,6 +18739,7 @@ modules naming it:
 - `gateway::tests::recall_embedding_cache`
 - `gateway::tests::semantic_recall_wiring`
 - `gateway::tests::support::guard_limiter`
+- `gateway::tests::support::semantic_recall_startup`
 - `tests`
 
 ### humaux-gateway → `sha2` (normal)
@@ -18761,6 +18769,7 @@ modules naming it:
 - `gateway::memory`
 - `gateway::tests::mcp_gateway`
 - `gateway::tests::oauth_flow`
+- `gateway::tests::support::semantic_recall_startup`
 - `tests`
 
 ### humaux-gateway → `time` (normal)
@@ -18816,6 +18825,7 @@ modules naming it:
 - `gateway::tests::service_credentials`
 - `gateway::tests::singleton`
 - `gateway::tests::support::guard_limiter`
+- `gateway::tests::support::semantic_recall_startup`
 - `tests`
 
 ### humaux-gateway → `uuid` (normal)
@@ -18854,6 +18864,7 @@ modules naming it:
 - `gateway::tests::route_cache`
 - `gateway::tests::semantic_recall_wiring`
 - `gateway::tests::singleton`
+- `gateway::tests::support::semantic_recall_startup`
 - `gateway::tests::support::singleton_env`
 - `tests`
 
@@ -18906,6 +18917,7 @@ modules naming it:
 - `gateway::tests::service_credentials`
 - `gateway::tests::singleton`
 - `gateway::tests::support::guard_limiter`
+- `gateway::tests::support::semantic_recall_startup`
 - `tests`
 
 ### humaux-gateway → `humaux-testkit` (dev)
@@ -18928,6 +18940,7 @@ modules naming it:
 - `gateway::tests::route_cache`
 - `gateway::tests::semantic_recall_wiring`
 - `gateway::tests::service_credentials`
+- `gateway::tests::support::semantic_recall_startup`
 - `tests`
 
 ### humaux-gateway → `humaux-retrieval-provider` (dev)
@@ -20355,11 +20368,13 @@ services (computed):
 - PostgreSQL
 - Qdrant
 - UDS
+- subprocess
 
 default run:
 - PostgreSQL
 - Qdrant
 - UDS
+- subprocess
 
 ### `bins/gateway/tests/service_credentials.rs`
 db-bound (default run): yes
