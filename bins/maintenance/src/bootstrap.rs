@@ -498,8 +498,13 @@ impl DrillProjectionPort for Projection<'_> {
 }
 
 #[cfg(test)]
+#[path = "throwaway.rs"]
+mod h3c_test_database;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use humaux_application::partition_retention::{DropRequest, execute};
 
     async fn assert_drill_collection_probe(
         status: &'static str,
@@ -628,5 +633,59 @@ mod tests {
         assert_eq!(pass.claim.placement.as_db_str(), "private_memory_v1");
         assert!((pass.backoff.base_secs - 1.0).abs() < f64::EPSILON);
         assert!((pass.backoff.max_secs - 2.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn h3c_088_retention_checks_admin_before_begin() {
+        let Some((_db, dsn)) = super::h3c_test_database::throwaway(
+            "h3c_088_retention_checks_admin_before_begin",
+            "h3c_088",
+        ) else {
+            return;
+        };
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime")
+            .block_on(async {
+                let executor = RetentionExecutor::connect(&dsn)
+                    .await
+                    .expect("checked PostgreSQL executor");
+                executor.close_for_test().await;
+                let port = partition_retention(executor);
+                let request = DropRequest {
+                    policy_id: Uuid::nil(),
+                    registry_id: Some(Uuid::nil()),
+                    export_dir: std::path::Path::new("."),
+                    lock_timeout: Duration::from_secs(1),
+                    dry_run: true,
+                };
+                let mut admin = RetentionAdmin {
+                    actor: "ops@example.test",
+                    reason: "H3C order probe",
+                    ticket: "H3C-088",
+                    trace_id: "h3c-088",
+                    step_up_auth_context: " ",
+                };
+                let Err(error) = execute(&port, &request, admin).await else {
+                    panic!("088 invalid admin admitted");
+                };
+                assert!(
+                    matches!(&error, MaintenanceError::InvalidInput(reason)
+                        if reason.contains("§77 Sensitive Admin Action")),
+                    "088 invalid admin must fail before BEGIN: {error:?}"
+                );
+                println!("088 invalid admin: {error:?}");
+
+                admin.step_up_auth_context = "test-step-up";
+                let Err(error) = execute(&port, &request, admin).await else {
+                    panic!("088 closed executor admitted BEGIN");
+                };
+                assert!(
+                    matches!(&error, MaintenanceError::Db(sqlx::Error::PoolClosed)),
+                    "088 valid admin must reach BEGIN on the closed pool: {error:?}"
+                );
+                println!("088 valid admin: {error:?}");
+            });
     }
 }

@@ -824,6 +824,14 @@ async fn database_identity(pool: &PgPool) -> Result<(String, String, i32), Error
     }
 }
 
+#[cfg(feature = "test-support")]
+impl RetentionExecutor {
+    /// Close the checked executor so a test can distinguish refusal before BEGIN from a failed BEGIN.
+    pub async fn close_for_test(&self) {
+        self.0.pool().close().await;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     //! Unit tests here (not `tests/`) so `.0` stays reachable without widening the field's

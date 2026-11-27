@@ -4,12 +4,13 @@
 //!   key, every hold and refusal re-derived in the database (also when `control.partition_drop` is called directly),
 //!   the export (mode 0600) / DETACH / DROP RESTRICT / receipt / §77 commit, the re-run no-op, the dry runs, the
 //!   creator's idempotence and its closed --months-ahead range, the daemon's horizon value per missed month, and the
-//!   table_key closed set against the Rust enum.
+//!   table_key closed set against the Rust enum. H3C observes the retention and redrive commits through the
+//!   real maintenance CLI, with database-local probes in the disposable fixtures.
 //! Depends-on: crates=[humaux-adapters, postgres, serde_json, tokio, uuid]; services=[PostgreSQL(owner)
-//!   r=[control.audit_events, control.partition_registry] w=[control.partition_registry, control.retention_policies,
+//!   r=[control.audit_events, control.partition_registry, ops.jobs, ops.outbox] w=[control.partition_registry, control.retention_policies,
 //!   control.tenants,
 //!   ops.maintenance_receipts, ops.model_call_ledger, ops.retrieval_provider_budget_reservations, ops.stage_runs,
-//!   private.contribution_executions] x=[control.partition_create_month, control.partition_drop,
+//!   ops.distill_calls, ops.jobs, ops.outbox, private.contribution_executions, private.evidence_objects] x=[control.partition_create_month, control.partition_drop,
 //!   control.partition_drop_check, control.partition_parent, control.retention_policy_approve], PostgreSQL(role_maintenance),
 //!   PostgreSQL(role_migration_owner), subprocess(humaux-maintenance), subprocess(shasum)];
 //!   env=[CARGO_TARGET_TMPDIR, HUMAUX_MIGRATOR_PG_DSN]; modules=[adapters::maintenance_repo, adapters::postgres,
@@ -778,6 +779,206 @@ fn fingerprint(c: &mut Client, relation: &str) -> (i64, String) {
     (row.get(0), row.get(1))
 }
 
+fn h3c_probe(db: &mut Db, audit_action: &str) {
+    db.sql(
+        "CREATE TABLE public.h3c_observations (
+            ordinal bigint GENERATED ALWAYS AS IDENTITY,
+            phase text NOT NULL,
+            xid text DEFAULT pg_current_xact_id()::text,
+            pid integer DEFAULT pg_backend_pid(),
+            principal name DEFAULT session_user,
+            tenant text DEFAULT nullif(current_setting('humaux.tenant_id', true), '')
+         );
+         CREATE FUNCTION public.h3c_observe() RETURNS trigger
+         LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+         BEGIN
+           INSERT INTO public.h3c_observations (phase) VALUES (TG_ARGV[0]);
+           RETURN NEW;
+         END $$;",
+    );
+    db.sql(&format!(
+        "CREATE TRIGGER h3c_audit BEFORE INSERT ON control.audit_events FOR EACH ROW
+         WHEN (NEW.action = '{audit_action}') EXECUTE FUNCTION public.h3c_observe('audit');"
+    ));
+}
+
+fn h3c_phases(c: &mut Client, positions: &str, phases: &[&str]) -> Vec<Option<String>> {
+    let rows = c
+        .query(
+            "SELECT phase, xid, pid, principal::text, tenant FROM public.h3c_observations ORDER BY ordinal",
+            &[],
+        )
+        .expect("H3C transaction observations");
+    let observed: Vec<&str> = rows.iter().map(|row| row.get(0)).collect();
+    assert_eq!(observed, phases, "{positions} statement order");
+    let reader_pid: i32 = c.query_one("SELECT pg_backend_pid()", &[]).unwrap().get(0);
+    let writer = |r: &postgres::Row| (r.get::<_, String>(1), r.get::<_, i32>(2));
+    let mut tenants = Vec::new();
+    for row in &rows {
+        let (xid, pid) = writer(row);
+        let principal: &str = row.get(3);
+        let tenant: Option<String> = row.get(4);
+        assert_eq!((xid.clone(), pid), writer(&rows[0]), "{positions} same Txn");
+        assert_ne!(pid, reader_pid, "{positions} independently observed");
+        if positions == "085/087" {
+            assert_eq!(principal, "role_maintenance");
+        }
+        println!(
+            "{positions} phase={} xid={xid} backend={pid} reader={reader_pid} role={principal} tenant={tenant:?}",
+            row.get::<_, &str>(0)
+        );
+        tenants.push(tenant);
+    }
+    tenants
+}
+
+fn h3c_seed_redrive(c: &mut Client) -> (String, uuid::Uuid) {
+    let tenant = tenant(c, "h3c-redrive");
+    let mut txn = c.transaction().expect("redrive seed transaction");
+    let evidence: uuid::Uuid = txn
+        .query_one(
+            "WITH d AS (INSERT INTO control.private_reasoning_domains (tenant_id, name)
+                       VALUES ($1::text::uuid, 'h3c') RETURNING reasoning_domain_id)
+             INSERT INTO private.evidence_objects (tenant_id, evidence_kind, payload_sha256, data_class,
+                                                  origin_class, visibility_class, reasoning_domain_id)
+             SELECT $1::text::uuid, 'EVENT', sha256(convert_to(gen_random_uuid()::text, 'UTF8')), 'INTERNAL',
+                    'DirectUserInput', 'TENANT_SHARED', d.reasoning_domain_id FROM d RETURNING evidence_id",
+            &[&tenant],
+        )
+        .expect("redrive evidence")
+        .get(0);
+    txn.execute(
+        "INSERT INTO ops.outbox (tenant_id, commit_seq, stream_seq, event_type, evidence_id)
+         VALUES ($1::text::uuid, nextval('ops.commit_seq_seq'), 1, 'EVIDENCE_ACCEPTED', $2)",
+        &[&tenant, &evidence],
+    )
+    .expect("enqueue outbox and distill job");
+    txn.execute(
+        "UPDATE ops.outbox SET status = 'FAILED', processed_at = now() WHERE evidence_id = $1",
+        &[&evidence],
+    )
+    .expect("settle outbox FAILED");
+    let job: uuid::Uuid = txn
+        .query_one(
+            "UPDATE ops.jobs SET status = 'DEAD', attempt = 2, last_error_class = 'FAILED_OUTPUT_SCHEMA'
+             WHERE job_type = 'DERIVED_DISTILL' AND payload ->> 'evidence_id' = $1::uuid::text
+             RETURNING job_id",
+            &[&evidence],
+        )
+        .expect("settle job DEAD")
+        .get(0);
+    txn.execute(
+        "INSERT INTO ops.distill_calls (model_call_id, tenant_id, job_id, claim_generation, attempt, begun_at)
+         VALUES (gen_random_uuid(), $1::text::uuid, $2, 0, 1, now() - interval '2 hours')",
+        &[&tenant, &job],
+    )
+    .expect("count a provider call older than the sweep cooldown");
+    txn.commit().expect("commit redrive seed");
+    (tenant, job)
+}
+
+#[test]
+fn h3c_085_087_redrive_scope_effect_and_audit_are_atomic() {
+    let Some(mut db) = head("h3c_085_087_redrive_scope_effect_and_audit_are_atomic") else {
+        return;
+    };
+    let (tenant, job) = h3c_seed_redrive(db.client());
+    h3c_probe(&mut db, "DISTILL_AUTO_REDRIVE");
+    db.sql(
+        "CREATE TRIGGER h3c_redrive_gate AFTER UPDATE ON ops.jobs FOR EACH ROW
+         WHEN (OLD.auto_redrives = 0 AND NEW.auto_redrives = 1)
+         EXECUTE FUNCTION public.h3c_observe('redrive gate');
+         CREATE TRIGGER h3c_redrive_effect AFTER UPDATE ON ops.jobs FOR EACH ROW
+         WHEN (OLD.status = 'DEAD' AND NEW.status = 'PENDING')
+         EXECUTE FUNCTION public.h3c_observe('requeue effect');
+         ALTER TABLE control.audit_events ADD CONSTRAINT h3c_reject_redrive
+         CHECK (action <> 'DISTILL_AUTO_REDRIVE') NOT VALID;",
+    );
+    let env = throwaway::serve_keys(
+        throwaway::free_addr(),
+        &db.maintenance_dsn,
+        10,
+        1000,
+        Path::new(env!("CARGO_TARGET_TMPDIR")),
+    );
+    let env: Vec<_> = env.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+    let mut args = vec!["sweep", "once"];
+    args.extend(ADMIN);
+    let redrive = |exit, failed, affected| {
+        let (code, receipt, stderr) = outcome(&throwaway::run(&args, &env));
+        println!("085/087 sweep exit={code:?} {receipt} {stderr}");
+        assert_eq!(
+            code,
+            Some(exit),
+            "085/087 sweep receipt: {receipt} {stderr}"
+        );
+        let run = receipt["tasks"]
+            .as_array()
+            .and_then(|tasks| tasks.iter().find(|task| task["task"] == "redrive"))
+            .expect("085/087 sweep redrive receipt");
+        assert_eq!(run["ran"], true, "{run}");
+        assert_eq!(run["failed"], failed, "{run}");
+        assert_eq!(run["affected"], affected, "{run}");
+        run.clone()
+    };
+    let state = |c: &mut Client, status, attempt, redrives, outbox, audits| {
+        let row = c
+            .query_one(
+                "SELECT j.status, j.attempt, j.last_error_class, j.auto_redrives, o.status,
+               (SELECT count(*) FROM control.audit_events WHERE action = 'DISTILL_AUTO_REDRIVE'
+                 AND resource_id = $1::uuid::text AND tenant_id = j.tenant_id)
+             FROM ops.jobs j JOIN ops.outbox o
+               ON o.evidence_id = (j.payload ->> 'evidence_id')::uuid WHERE j.job_id = $1",
+                &[&job],
+            )
+            .expect("085/087 independent job, outbox and audit read");
+        let actual = (
+            row.get::<_, &str>(0),
+            row.get::<_, i32>(1),
+            row.get::<_, &str>(2),
+            row.get::<_, i16>(3),
+            row.get::<_, &str>(4),
+            row.get::<_, i64>(5),
+        );
+        assert_eq!(
+            actual,
+            (
+                status,
+                attempt,
+                "FAILED_OUTPUT_SCHEMA",
+                redrives,
+                outbox,
+                audits
+            ),
+            "085/087 independently visible state"
+        );
+        println!("085/087 independent committed state {actual:?}");
+    };
+
+    let failed = redrive(1, 1, 0);
+    assert!(
+        failed["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("h3c_reject_redrive")),
+        "{failed}"
+    );
+    state(db.client(), "DEAD", 2, 0, "FAILED", 0);
+    h3c_phases(db.client(), "085/087 rollback", &[]);
+    db.sql("ALTER TABLE control.audit_events DROP CONSTRAINT h3c_reject_redrive");
+
+    redrive(0, 0, 1);
+    state(db.client(), "PENDING", 0, 1, "PENDING", 1);
+    assert_eq!(
+        h3c_phases(
+            db.client(),
+            "085/087",
+            &["redrive gate", "requeue effect", "audit"]
+        ),
+        vec![Some(tenant); 3],
+        "087 tenant GUC is in scope at the redrive door and audit"
+    );
+}
+
 fn assert_drop_rolls_back_on_audit_failure(db: &mut Db, policy: &str, registry: &str, dir: &Path) {
     // Fail the audit insert after the drop. A split transaction would leave the leaf dropped.
     db.client()
@@ -796,6 +997,18 @@ fn assert_drop_rolls_back_on_audit_failure(db: &mut Db, policy: &str, registry: 
         db.client(),
         registry,
         "audit failure must roll back the drop",
+    );
+    let audit_rows: i64 = db.client().query_one(
+        "SELECT count(*) FROM control.audit_events WHERE action = 'PARTITION_DROPPED' AND resource_id = $1",
+        &[&registry],
+    ).expect("086 independent rollback audit read").get(0);
+    assert_eq!(
+        audit_rows, 0,
+        "086 audit failure must leave zero audit rows"
+    );
+    h3c_phases(db.client(), "086 rollback", &[]);
+    println!(
+        "086 audit constraint rejected the drop; leaf remains, registry ATTACHED, audit rows={audit_rows}"
     );
     db.client()
         .batch_execute("ALTER TABLE control.audit_events DROP CONSTRAINT t_j1_reject_drop_audit")
@@ -821,6 +1034,21 @@ fn an_expired_month_without_holds_is_exported_detached_and_dropped_with_a_receip
     };
     let dir = export_dir("t_j1");
     let (policy, registry, leaf) = due_stage_leaf(&mut db, 3);
+    h3c_probe(&mut db, "PARTITION_DROPPED");
+    db.sql(
+        "CREATE FUNCTION public.h3c_observe_drop() RETURNS event_trigger
+         LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+         BEGIN
+           IF EXISTS (SELECT 1 FROM pg_event_trigger_dropped_objects()
+                      WHERE object_type = 'table' AND original AND schema_name = 'ops') THEN
+             INSERT INTO public.h3c_observations (phase) VALUES ('drop');
+           END IF;
+         END $$;
+         CREATE EVENT TRIGGER h3c_drop ON sql_drop EXECUTE FUNCTION public.h3c_observe_drop();
+         CREATE TRIGGER h3c_registry AFTER UPDATE ON control.partition_registry FOR EACH ROW
+         WHEN (OLD.state <> 'DROPPED' AND NEW.state = 'DROPPED')
+         EXECUTE FUNCTION public.h3c_observe('registry');",
+    );
     let attached_before: i64 = db
         .client()
         .query_one(
@@ -905,6 +1133,15 @@ fn an_expired_month_without_holds_is_exported_detached_and_dropped_with_a_receip
         )
         .expect("audit row");
     assert_eq!(audit.get::<_, i64>(0), 1, "one §77 row in the same commit");
+    assert_eq!(
+        h3c_phases(c, "086", &["drop", "registry", "audit"]),
+        vec![
+            None,
+            None,
+            Some("00000000-0000-0000-0000-000000000000".into())
+        ],
+        "086 retention audit installs its system tenant after the effect"
+    );
     assert_eq!(
         audit.get::<_, Option<String>>(1).as_deref(),
         Some("00000000-0000-0000-0000-000000000000")
