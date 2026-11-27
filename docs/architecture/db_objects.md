@@ -14625,6 +14625,7 @@ written by:
 - (no process): `adapters::tests::projection_claim`
 - (no process): `adapters::tests::projection_worker`
 - (no process): `adapters::tests::rebuild`
+- (no process): `gateway::tests::semantic_recall_wiring`
 
 executed by:
 
