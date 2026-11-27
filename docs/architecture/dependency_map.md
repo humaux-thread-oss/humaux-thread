@@ -292,8 +292,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `projection.stream_log`
 - executes `control.maintenance_tenant_page`
 - executes `ops.gateway_missing_migration`
+- env `HUMAUX_BUILD_REQUIRED_MIGRATIONS`
 - env `HUMAUX_TEST_PG_DSN`
-- env `OUT_DIR`
 - service `PostgreSQL(any)`
 - service `PostgreSQL(role_batch_issuer)`
 - service `PostgreSQL(role_consolidation_worker)`
@@ -1597,8 +1597,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `projection.stream_log`
 - executes `control.maintenance_tenant_page`
 - executes `ops.gateway_missing_migration`
+- env `HUMAUX_BUILD_REQUIRED_MIGRATIONS`
 - env `HUMAUX_TEST_PG_DSN`
-- env `OUT_DIR`
 - service `PostgreSQL(any)`
 - service `PostgreSQL(role_batch_issuer)`
 - service `PostgreSQL(role_consolidation_worker)`
@@ -1738,8 +1738,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `projection.stream_log`
 - executes `control.maintenance_tenant_page`
 - executes `ops.gateway_missing_migration`
+- env `HUMAUX_BUILD_REQUIRED_MIGRATIONS`
 - env `HUMAUX_TEST_PG_DSN`
-- env `OUT_DIR`
 - service `PostgreSQL(any)`
 - service `PostgreSQL(role_batch_issuer)`
 - service `PostgreSQL(role_consolidation_worker)`
@@ -2193,8 +2193,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `projection.stream_log`
 - executes `control.maintenance_tenant_page`
 - executes `ops.gateway_missing_migration`
+- env `HUMAUX_BUILD_REQUIRED_MIGRATIONS`
 - env `HUMAUX_TEST_PG_DSN`
-- env `OUT_DIR`
 - service `PostgreSQL(any)`
 - service `PostgreSQL(role_batch_issuer)`
 - service `PostgreSQL(role_consolidation_worker)`
@@ -3182,8 +3182,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `projection.stream_log`
 - executes `control.maintenance_tenant_page`
 - executes `ops.gateway_missing_migration`
+- env `HUMAUX_BUILD_REQUIRED_MIGRATIONS`
 - env `HUMAUX_TEST_PG_DSN`
-- env `OUT_DIR`
 - service `PostgreSQL(any)`
 - service `PostgreSQL(role_batch_issuer)`
 - service `PostgreSQL(role_consolidation_worker)`
@@ -4518,8 +4518,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `projection.stream_log`
 - executes `control.maintenance_tenant_page`
 - executes `ops.gateway_missing_migration`
+- env `HUMAUX_BUILD_REQUIRED_MIGRATIONS`
 - env `HUMAUX_TEST_PG_DSN`
-- env `OUT_DIR`
 - service `PostgreSQL(any)`
 - service `PostgreSQL(role_batch_issuer)`
 - service `PostgreSQL(role_consolidation_worker)`
@@ -4989,8 +4989,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `projection.stream_log`
 - executes `control.maintenance_tenant_page`
 - executes `ops.gateway_missing_migration`
+- env `HUMAUX_BUILD_REQUIRED_MIGRATIONS`
 - env `HUMAUX_TEST_PG_DSN`
-- env `OUT_DIR`
 - service `PostgreSQL(any)`
 - service `PostgreSQL(role_batch_issuer)`
 - service `PostgreSQL(role_consolidation_worker)`
@@ -5396,8 +5396,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `projection.stream_log`
 - executes `control.maintenance_tenant_page`
 - executes `ops.gateway_missing_migration`
+- env `HUMAUX_BUILD_REQUIRED_MIGRATIONS`
 - env `HUMAUX_TEST_PG_DSN`
-- env `OUT_DIR`
 - service `PostgreSQL(any)`
 - service `PostgreSQL(role_batch_issuer)`
 - service `PostgreSQL(role_consolidation_worker)`

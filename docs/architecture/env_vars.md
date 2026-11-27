@@ -649,6 +649,26 @@ modules:
 - `xtask::main`
 - `xtask::tests::version`
 
+### `HUMAUX_BUILD_REQUIRED_MIGRATIONS`
+- witness: literal
+- registry: raw
+
+kind:
+- build-time
+
+processes:
+- process(cargo-xtask)
+- process(humaux-admin)
+- process(humaux-consolidation-worker)
+- process(humaux-gateway)
+- process(humaux-maintenance)
+- process(humaux-private-worker)
+- process(humaux-public-worker)
+- process(humaux-retrieval-worker)
+
+modules:
+- `adapters::postgres`
+
 ### `HUMAUX_BUILD_TIME`
 - witness: literal
 - registry: raw
@@ -6898,17 +6918,9 @@ kind:
 
 processes:
 - process(cargo-xtask)
-- process(humaux-admin)
-- process(humaux-consolidation-worker)
-- process(humaux-gateway)
 - process(humaux-maintenance)
-- process(humaux-private-worker)
-- process(humaux-public-worker)
-- process(humaux-retrieval-worker)
 
 modules:
-- `adapters::build`
-- `adapters::postgres`
 - `maintenance::build`
 - `maintenance::migrate`
 
