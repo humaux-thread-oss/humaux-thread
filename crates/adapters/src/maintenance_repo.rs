@@ -789,17 +789,7 @@ async fn retention_execute(
         statements,
         audit_event_id: None,
     };
-    receipt.audit_event_id = Some(
-        guard
-            .audit_retention(
-                &mut txn,
-                "PARTITION_DROPPED",
-                ("partition_registry", &registry_id.to_string()),
-                admin,
-                serde_json::to_value(&receipt).unwrap_or_default(),
-            )
-            .await?,
-    );
+    receipt.audit_event_id = Some(audit_event_id);
     txn.commit().await?;
     Ok(DropOutcome::Dropped(receipt))
 }
