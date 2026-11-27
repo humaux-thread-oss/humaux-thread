@@ -96,6 +96,8 @@ def verify_isolation(fault):
     expected_home = env["HOME"]
     if fault == "home":
         env["HOME"] = os.environ["HOME"]
+    if fault == "tmp-write":
+        Path(env["TMPDIR"]).chmod(0o755)
     with closing(socket.create_server(("0.0.0.0", 0))) as listener:
         port = listener.getsockname()[1]
         with socket.create_connection((address, port), timeout=3):
