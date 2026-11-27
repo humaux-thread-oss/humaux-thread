@@ -490,6 +490,31 @@ def h3b_fixtures(evidence, rows):
     (evidence / "h3b-fixture-green.log").write_text("Native deferred, associated and reference witnesses passed\n")
 
 
+def h3c_async_check(row):
+    assert async_and_then(row), "missing generated async function and direct Option::and_then witness"
+
+
+def async_and_then(row):
+    native = row["native"]
+    return native[25:27] == ["option-and-then", "core"] and native[55] not in {"-", native[0]}
+
+
+def h3c_async_fixtures(evidence, rows):
+    cases = {}
+    for row in rows:
+        owner = row["owner"].split("::{closure#")[0]
+        if owner.startswith("inbound::h3c_option") and row["spelling"] == "crate::public_projection::h3c_dsn":
+            assert owner not in cases, owner
+            cases[owner] = row
+    clean = cases.pop("inbound::h3c_option")
+    assert len(cases) == 6, cases.keys()
+    for name, fault in cases.items():
+        first_red(evidence, name.split("::")[-1], "verify-h3c-async", clean, fault,
+                  "missing generated async function and direct Option::and_then witness")
+    h3c_async_check(clean)
+    dump(evidence / "h3c-option-green.json", clean)
+
+
 def location(row):
     span = row["span"] or {}
     return span.get("file"), span.get("line")
@@ -584,6 +609,12 @@ def fixtures(work, evidence, driver, rustc, sysroot):
         run([*base, *flags], cwd=fixture, env={**os.environ, "H2_RAW": str(raw)})
         _, cases[cfg] = extract(raw, role)
     on, off = cases["on"], cases["off"]
+    h3c_async_fixtures(evidence, on)
+    behavioral = fixture / "h3c-async-run"
+    run([*rustc, "--test", "--edition=2024", "--extern", f"route_macro={proc_macro}", "main.rs", "-o", behavioral], cwd=fixture)
+    result = run([behavioral, "inbound::h3c_option_calls_once_only_for_some", "--exact"], stdout=subprocess.PIPE)
+    assert "1 passed" in result.stdout, result.stdout
+    (evidence / "h3c-option-behavior-green.log").write_text(result.stdout)
     for file, line in list(FIXTURE)[:6]:
         first_red(evidence, f"missing-r4-{file}-{line}", "verify-fixture", on,
                   [r for r in on if location(r) != (file, line)], f"fixture {file}:{line}:")
@@ -809,7 +840,7 @@ def h3c_checks(row):
                 "login_sink": n[81:83] == ["humaux_adapters::login_repo::PostgresPasswordlessLogin::new", "5"]}
     if symbol == "humaux_adapters::role_hygiene::dsn_user":
         return {"optional_user": shape == "core::option::Option<alloc::string::String>",
-                "async_and_then": n[25:27] == ["option-and-then", "core"] and n[55] not in {"-", n[0]}}
+                "async_and_then": async_and_then(row)}
     if symbol == "humaux_adapters::role_hygiene::probe_options":
         return {"probe_options": shape == "core::option::Option<sqlx_postgres::options::PgConnectOptions>",
                 "probe_sink": n[81:83] == ["humaux_adapters::role_hygiene::deploy_checks", "1"]}
@@ -839,16 +870,26 @@ def h3c_checks(row):
 
 def h3c_positions(sites):
     focused = {}
-    for point, (file, owner, profile, ast, line, column) in H3C_SITES.items():
+    for point, (file, owner, profile, ast, _, _) in H3C_SITES.items():
         key = (file, owner, profile, ast, "call")
-        site = sites[key]
-        row = site["compiler"]
-        assert site["start"] == [line, column] and row["verdict"] == "DENY" and not row["from_expansion"], (point, key)
-        assert row["registration_symbol"] == f"humaux_adapters::{H3C_TARGETS[point]}", (point, key, row["selected"])
+        site = sites.get(key)
+        row = h3c_position({"point": point, "site": site})
         checks = h3c_checks(row)
         assert checks, (point, key, row["registration_symbol"])
         focused[point] = (site, checks)
     return focused
+
+
+def h3c_position(payload):
+    point, site = payload["point"], payload["site"]
+    file, owner, profile, ast, line, column = H3C_SITES[point]
+    assert site and site.get("compiler"), f"H3C {point} missing native receipt"
+    row = site["compiler"]
+    assert (site["key"] == [file, owner, profile, ast, "call"] and site["start"] == [line, column]
+            and row["span"] == {"file": file, "line": line, "column": column}
+            and row["kind"] == "call" and row["verdict"] == "DENY" and not row["from_expansion"]), f"H3C {point} position changed"
+    assert row["registration_symbol"] == f"humaux_adapters::{H3C_TARGETS[point]}", f"H3C {point} definition changed"
+    return row
 
 
 def observer_fixture(observer, env, work, evidence, driver, sysroot, matrix_source):
@@ -1159,6 +1200,19 @@ def proof_controls(observer, env, work, evidence, pinned, syn, ledger, h3c):
         ("definition", {**pinned, "witnesses": [{**first, "compiler": changed}, *rest]},
          "compiler witness does not match a native driver receipt"),
     ]
+    focus = pinned["h3c"]["099"]
+    without = [row for row in pinned["witnesses"] if row["key"] != focus]
+    focused, = (row for row in pinned["witnesses"] if row["key"] == focus)
+    moved_key = [*focus[:3], "body.s999.c0.n1", focus[4]]
+    different = next(row for row in pinned["witnesses"] if row["key"] == pinned["h3c"]["100"])
+    faults.extend([
+        ("h3c-missing", {**pinned, "witnesses": without}, "missing focused compiler witness"),
+        ("h3c-duplicate", {**pinned, "witnesses": [*pinned["witnesses"], focused]}, "duplicate compiler witness"),
+        ("h3c-moved", {**pinned, "h3c": {**pinned["h3c"], "099": moved_key},
+                       "witnesses": [{**focused, "key": moved_key}, *without]}, "missing focused source site"),
+        ("h3c-replacement", {**pinned, "witnesses": [{**different, "key": focus}, *without]},
+         "focused compiler witness does not match its source site"),
+    ])
     try:
         for name, payload, reason in faults:
             dump(proof, payload)
@@ -1299,6 +1353,16 @@ def main(evidence):
         focused = h3c_positions(sites)
         h3c[phase] = {point: [site["key"], checks] for point, (site, checks) in focused.items()}
         dump(evidence / f"{phase}-h3c-checks.json", h3c[phase])
+        if phase == "cold":
+            site, _ = focused["099"]
+            clean = {"point": "099", "site": site}
+            first_red(evidence, "h3c-python-missing", "verify-h3c", clean, {**clean, "site": None}, "missing native receipt")
+            first_red(evidence, "h3c-python-moved", "verify-h3c", clean,
+                      {**clean, "site": {**site, "key": [*site["key"][:3], "body.s999.c0.n1", "call"]}}, "position changed")
+            first_red(evidence, "h3c-python-replacement", "verify-h3c", clean,
+                      {**clean, "site": {**site, "compiler": {**site["compiler"], "registration_symbol": H3C_TARGETS["100"]}}},
+                      "definition changed")
+            h3c_position(clean)
         outcomes[phase] = {key: sites.get(key, {}).get("registration") is not None for key in ledger}
         with (evidence / f"{phase}-positions.jsonl").open("w") as stream:
             for row in rows:
@@ -1344,6 +1408,10 @@ if __name__ == "__main__":
         h3b_fixture_check(json.load(sys.stdin))
     elif sys.argv[1] == "verify-snapshot":
         snapshot_check(json.load(sys.stdin))
+    elif sys.argv[1] == "verify-h3c":
+        h3c_position(json.load(sys.stdin))
+    elif sys.argv[1] == "verify-h3c-async":
+        h3c_async_check(json.load(sys.stdin))
     else:
         assert sys.argv[1] == "run"
         main(Path(sys.argv[2]).resolve())
