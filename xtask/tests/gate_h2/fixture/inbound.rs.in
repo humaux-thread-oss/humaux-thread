@@ -165,3 +165,17 @@ pub async fn wire_async() {
 pub fn wire_fake_wrapper() {
     crate::model::inject_fake(crate::public_projection::fake_wrapper());
 }
+
+
+pub fn wire_nested() -> impl StoreReadDyn {
+    crate::public_projection::FixtureStore::new(crate::public_projection::quota())
+}
+
+pub fn wire_nested_effect() -> impl StoreReadDyn {
+    crate::public_projection::FixtureStore::with_effect(crate::public_projection::quota())
+}
+
+
+pub fn wire_local_quota() -> impl StoreReadDyn {
+    crate::public_projection::StoreWithLocalQuota::new(crate::public_projection::local_quota())
+}

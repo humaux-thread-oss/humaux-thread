@@ -5705,7 +5705,7 @@ fn direction_h2_origin(root: &Path, origin: &str, compiler: &serde_json::Value) 
     else {
         return false;
     };
-    let Some((native, route)) = native_and_route.split_at_checked(44) else {
+    let Some((native, route)) = native_and_route.split_at_checked(50) else {
         return false;
     };
     let hops = match route {
@@ -5819,18 +5819,12 @@ fn direction_h2_match(
             .map(|hop| direction_h2_symbol(hop, &entry.profile)))
 }
 
-fn direction_h2_body(root: &Path, body: &str, selected: &serde_json::Value) -> bool {
+fn direction_h2_body(body: &str, fingerprint: &serde_json::Value) -> bool {
     let fields: Vec<_> = body.split('\t').collect();
-    let [_, krate, _, _, _, "body", id, path, definition_crate, span] = fields.as_slice() else {
+    let [_, krate, _, _, _, "body", hash, id, _, definition_crate, _] = fields.as_slice() else {
         return false;
     };
-    krate == definition_crate
-        && id.starts_with("DefId(")
-        && selected["crate"] == *krate
-        && selected["path"].as_str().is_some_and(|p| {
-            p == *path || p.strip_prefix(*krate).and_then(|p| p.strip_prefix("::")) == Some(*path)
-        })
-        && direction_h2_position(root, span, &selected["span"])
+    krate == definition_crate && id.starts_with("DefId(") && fingerprint == *hash
 }
 
 fn direction_h2_native_use(
@@ -5876,10 +5870,21 @@ fn direction_h2_native_use(
             && field(30) == field(0);
     }
     let immediate = matches!(field(25), "option-and-then" | "runtime-block-on");
-    (usage.0 || deferred_wiring && immediate)
-        && field(4) == "-"
-        && role(37) == Some("application")
-        && (field(30) == field(0) || role(33) == Some("application"))
+    if !(usage.0 || deferred_wiring && immediate) || field(4) != "-" || field(34) == "-" {
+        return false;
+    }
+    let port_role = role(37);
+    let sink_role = role(33);
+    if port_role == Some("application")
+        && (field(30) == field(0) || sink_role == Some("application"))
+    {
+        return true;
+    }
+    compiler["sink_body_origin"].is_string()
+        && role(49) == Some("application")
+        && sink_role == Some("outbound")
+        && (port_role == Some("application")
+            || port_role == Some("outbound") && field(36) == field(32))
 }
 
 fn direction_h2_witnesses<'a>(
@@ -5897,10 +5902,15 @@ fn direction_h2_witnesses<'a>(
             .as_str()
             .ok_or("missing native driver receipt")?;
         let compiler = &row["compiler"];
-        let body = &compiler["body_origin"];
-        let body_matches = body.is_null()
-            || body.as_str().is_some_and(|body| {
-                origins.contains(body) && direction_h2_body(root, body, &compiler["selected"])
+        let body_matches = [("body_origin", 44), ("sink_body_origin", 45)]
+            .into_iter()
+            .all(|(field, index)| {
+                let body = &compiler[field];
+                body.is_null()
+                    || body.as_str().is_some_and(|body| {
+                        origins.contains(body)
+                            && direction_h2_body(body, &compiler["native"][index])
+                    })
             });
         if !origins.contains(origin)
             || !direction_h2_origin(root, origin, compiler)

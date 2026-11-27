@@ -33,6 +33,13 @@ struct Calls<'a, 'tcx> {
     output: &'a mut BufWriter<std::fs::File>,
 }
 
+struct ValueUse {
+    sink: DefId,
+    port: Option<DefId>,
+    slot: Option<usize>,
+    outer_port: Option<DefId>,
+}
+
 impl<'tcx> Calls<'_, 'tcx> {
     fn position(&self, span: Span) -> String {
         if span.is_dummy() {
@@ -299,11 +306,7 @@ impl<'tcx> Calls<'_, 'tcx> {
         }
     }
 
-    fn consumption(
-        &self,
-        value: &Expr<'tcx>,
-        deferred: Option<DefId>,
-    ) -> Option<(DefId, Option<DefId>, Option<usize>)> {
+    fn consumption(&self, value: &Expr<'tcx>, deferred: Option<DefId>) -> Option<ValueUse> {
         let tcx = self.tcx;
         let mut value = value;
         let mut root = self.typeck_root;
@@ -345,11 +348,17 @@ impl<'tcx> Calls<'_, 'tcx> {
                             value = parent;
                             continue;
                         }
-                        return Some((
+                        let port = self.port_type(typeck.expr_ty_adjusted(value));
+                        let outer_port = port.and_then(|_| {
+                            let next = self.consumption(parent, deferred)?;
+                            next.slot.is_none().then_some(next.port).flatten()
+                        });
+                        return Some(ValueUse {
                             sink,
-                            self.port_type(typeck.expr_ty_adjusted(value)),
-                            Some(slot),
-                        ));
+                            port,
+                            slot: Some(slot),
+                            outer_port,
+                        });
                     }
                     _ => return None,
                 },
@@ -376,7 +385,12 @@ impl<'tcx> Calls<'_, 'tcx> {
                     )
                     .then(|| self.port_type(output))
                     .flatten();
-                    return Some((def, port, None));
+                    return Some(ValueUse {
+                        sink: def,
+                        port,
+                        slot: None,
+                        outer_port: None,
+                    });
                 }
                 _ => return None,
             }
@@ -414,14 +428,15 @@ impl<'tcx> Calls<'_, 'tcx> {
                     return false;
                 };
                 let res = typeck.qpath_res(path, callee.hir_id);
-                let value_constructor = matches!(res, Res::Def(DefKind::Ctor(..), _))
-                    || res.opt_def_id().is_some_and(|id| {
-                        tcx.inherent_impl_of_assoc(id).is_some()
-                            && tcx.item_name(id).as_str() == "from_secs"
-                            && self
-                                .inherent_self(id)
-                                .is_some_and(|ty| self.canonical_name(ty) == "core::time::Duration")
-                    });
+                let value_constructor =
+                    matches!(res, Res::SelfCtor(_) | Res::Def(DefKind::Ctor(..), _))
+                        || res.opt_def_id().is_some_and(|id| {
+                            tcx.inherent_impl_of_assoc(id).is_some()
+                                && tcx.item_name(id).as_str() == "from_secs"
+                                && self.inherent_self(id).is_some_and(|ty| {
+                                    self.canonical_name(ty) == "core::time::Duration"
+                                })
+                        });
                 value_constructor && values.iter().all(|value| self.pure_value(value))
             }
             _ => false,
@@ -457,7 +472,8 @@ impl<'tcx> Calls<'_, 'tcx> {
             };
             body.params.iter().any(|param| {
                 matches!(param.pat.kind,
-                rustc_hir::PatKind::Binding(_, binding, _, None) if binding == id)
+                rustc_hir::PatKind::Binding(mode, binding, _, None)
+                        if mode == rustc_hir::BindingMode::NONE && binding == id)
             })
         })
     }
@@ -535,15 +551,21 @@ impl<'tcx> Calls<'_, 'tcx> {
                 )
             })
             .flatten();
-        fields.extend(self.definition(consumption.map(|(sink, _, _)| sink)));
-        fields.extend(self.definition(consumption.and_then(|(_, port, _)| port)));
+        let sink = consumption.as_ref().map(|use_site| use_site.sink);
+        fields.extend(self.definition(sink));
+        fields.extend(self.definition(consumption.as_ref().and_then(|use_site| use_site.port)));
         fields.extend(self.definition(typeck.expr_ty(value).ty_adt_def().map(|adt| adt.did())));
         fields.push(
             consumption
-                .and_then(|(_, _, slot)| slot)
+                .as_ref()
+                .and_then(|use_site| use_site.slot)
                 .map_or_else(|| "-".into(), |slot| slot.to_string()),
         );
         fields.push(self.mutable_inputs(value).to_string());
+        for id in [instance.map(|i| i.def_id()), sink] {
+            fields.push(id.map_or_else(|| "-".into(), |id| format!("{:?}", tcx.def_path_hash(id))));
+        }
+        fields.extend(self.definition(consumption.and_then(|use_site| use_site.outer_port)));
         fields.join("\t")
     }
 
@@ -779,7 +801,12 @@ impl Callbacks for Probe {
                 && calls.pure_value(body.value)
             {
                 let definition = calls.definition(Some(def)).join("\t");
-                writeln!(calls.output, "body\t{definition}").expect("write H2 pure body");
+                writeln!(
+                    calls.output,
+                    "body\t{:?}\t{definition}",
+                    tcx.def_path_hash(def)
+                )
+                .expect("write H2 pure body");
             }
             calls.visit_body(body);
         }

@@ -52,6 +52,8 @@ impl Internal for Policy {
 impl crate::model::Factory for Policy {
     fn create() -> Policy {
         install_policy(Default::default());
+        install_other(Other::default());
+        <Self as impostor::Internal>::policy();
         <Self as Internal>::policy()
     }
 
@@ -62,6 +64,12 @@ impl crate::model::Factory for Policy {
     fn wrong_txn(_: &mut FixtureTxn) -> Policy {
         let mut other = FixtureTxn;
         <Self as Internal>::in_txn(&mut other)
+    }
+
+    fn reassigned_txn<'a>(mut txn: &'a mut FixtureTxn, alternate: &'a mut FixtureTxn) -> Policy {
+        let _ = &*txn;
+        txn = alternate;
+        <Self as Internal>::in_txn(txn)
     }
 
     fn another_connection(_: &mut FixtureTxn) -> Policy {
@@ -77,6 +85,21 @@ pub struct Other;
 impl Default for Other {
     fn default() -> Self { Self }
 }
+fn install_other(_: Other) {}
+
+pub fn default_open<T: Default>() -> T {
+    T::default()
+}
+
+mod impostor {
+    pub trait Internal {
+        fn policy() -> super::Policy;
+    }
+
+    impl Internal for super::Policy {
+        fn policy() -> super::Policy { super::Policy }
+    }
+}
 
 pub fn generic_quota<T>(value: &T) -> &dyn crate::model::StoreReadDyn
 where T: crate::model::StoreReadDyn {
@@ -91,3 +114,28 @@ pub async fn async_quota() -> Quota { &FixtureDbPool }
 
 pub struct FakeOption<T>(T);
 pub fn fake_wrapper() -> FakeOption<Quota> { FakeOption(&FixtureDbPool) }
+
+
+pub struct FixtureStore(&'static dyn crate::model::StoreReadDyn);
+
+impl crate::model::StoreReadDyn for FixtureStore {}
+
+impl FixtureStore {
+    pub fn new(quota: &'static dyn crate::model::StoreReadDyn) -> Self { Self(quota) }
+
+    pub fn with_effect(quota: &'static dyn crate::model::StoreReadDyn) -> Self {
+        Concept::load_from_store();
+        Self(quota)
+    }
+}
+
+
+pub trait LocalQuota {}
+impl LocalQuota for FixtureDbPool {}
+pub fn local_quota() -> &'static dyn LocalQuota { &FixtureDbPool }
+
+pub struct StoreWithLocalQuota(&'static dyn LocalQuota);
+impl crate::model::StoreReadDyn for StoreWithLocalQuota {}
+impl StoreWithLocalQuota {
+    pub fn new(port: &'static dyn LocalQuota) -> Self { Self(port) }
+}

@@ -38,7 +38,7 @@ CALLABLE_IDENTITY = (
     "span", "span_end", "expansion_span", "from_expansion", "owner", "kind", "spelling",
     "unit", "declared", "selected", "source_role", "target_role", "qualified_trait", "unresolved",
 )
-NATIVE_WIDTH = 44
+NATIVE_WIDTH = 50
 LEGACY_WIRING = {
     "humaux_adapters::postgres::load_pool_settings",
     "humaux_adapters::rebuild::maintenance_port",
@@ -104,9 +104,9 @@ def extract(raw, roles, include_origin=False):
         units.append(unit)
         for record in records:
             if record.startswith("body\t"):
-                body = definition(record.split("\t")[1:])
-                key = (body["path"], body["crate"], span_key(body["span"]))
-                body_records[key].append("\t".join([*unit, record]))
+                _, fingerprint, *body = record.split("\t")
+                assert len(body) == 4 and body[2] == crate, record
+                body_records[fingerprint].append("\t".join([*unit, record]))
                 continue
             (start, end, expansion, owner, kind, spelling, expanded,
              qualified_trait, unresolved, *defs) = record.split("\t")
@@ -134,6 +134,8 @@ def extract(raw, roles, include_origin=False):
             row["owner_trait_role"] = roles(owner_trait["span"]) if owner_trait else None
             row["port_role"] = roles(port["span"]) if port else None
             row["sink_role"] = roles(sink["span"]) if sink else None
+            outer_port = definition(native[46:50])
+            row["outer_port_role"] = roles(outer_port["span"]) if outer_port else None
             for hop in row["route"]:
                 hop["role"] = roles(hop["span"])
             row["verdict"], row["reason"] = verdict(row)
@@ -141,12 +143,10 @@ def extract(raw, roles, include_origin=False):
                 row["_origin"] = "\t".join([*unit, record])
             rows.append(row)
     for row in rows:
-        if selected := row["selected"]:
-            # rustc prints local paths without a crate prefix.
-            path = selected["path"].removeprefix(selected["crate"] + "::")
-            found = body_records.get((path, selected["crate"], span_key(selected["span"])), [])
+        for field, fingerprint in zip(("body_origin", "sink_body_origin"), row["native"][44:46]):
+            found = body_records.get(fingerprint, [])
             if len(found) == 1:
-                row["body_origin"] = found[0]
+                row[field] = found[0]
     return units, rows
 
 
@@ -216,9 +216,16 @@ def native_use(row, site, kind):
                         and native[42].isdigit() and sink["crate"] == row["selected"]["crate"])
         return row["declared_role"] == "outbound" and sink["def_id"] == owner["def_id"]
     deferred_wiring = (site.get("deferred_wiring") and deferred and deferred["path"] in IMMEDIATE)
-    return bool((wiring or deferred_wiring) and not impl and row.get("body_origin")
-                and sink and port and port["span"] and row.get("port_role") == "application"
-                and (sink["def_id"] == owner["def_id"] or row.get("sink_role") == "application"))
+    if not ((wiring or deferred_wiring) and not impl and row.get("body_origin")
+            and sink and port and port["span"]):
+        return False
+    if row["port_role"] == "application" and (
+            sink["def_id"] == owner["def_id"] or row["sink_role"] == "application"):
+        return True
+    return bool(row.get("sink_body_origin") and row["outer_port_role"] == "application"
+                and row["sink_role"] == "outbound"
+                and (row["port_role"] == "application"
+                     or row["port_role"] == "outbound" and port["crate"] == sink["crate"]))
 
 
 def certify(row, site, registrations, assemblies):
@@ -389,24 +396,31 @@ def h3b_fixtures(evidence, rows):
     reject("same-file-handler", wire, {**wire, "row": handler, "site": {
         **wire["site"], "key": ["inbound.rs", "inbound::handler", *wire["site"]["key"][2:]]}})
     for name, clean, fields in (
-            ("trait-same-name", internal, {"registration_symbol": "r4::Other#r4::other::Internal#policy"}),
             ("trait-other-self", internal, {"registration_symbol": "r4::Other#r4::public_projection::Internal#policy"}),
             ("trait-inbound", internal, {"owner_trait_role": "inbound"}),
-            ("default-other-self", default, {"registration_symbol": "r4::Other#core::default::Default#default"}),
-            ("default-open-dispatch", default, {"selected": None, "body_origin": None, "target_role": None}),
             ("default-declared", default, {"declared": {**default["row"]["declared"], "def_id": "forged"}}),
             ("default-selected", default, {"selected": {**default["row"]["selected"], "span": None}}),
     ):
         reject(name, clean, {**clean, "row": {**clean["row"], **fields}})
-    reject("default-inbound", default, {**default, "row": pick("::default_inbound", "Default::default")})
+    for name, clean, owner, spelling in (
+        ("default-inbound", default, "::default_inbound", "Default::default"),
+        ("default-other-self", default, ">::create", "Other::default"),
+        ("default-open-dispatch", default, "::default_open", "T::default"),
+        ("trait-same-name", internal, ">::create", "<Selfasimpostor::Internal>::policy"),
+    ):
+        reject(name, clean, {**clean, "row": pick(owner, spelling)})
     fake = pick("::wire_fake_wrapper", "crate::public_projection::fake_wrapper")
     reject("reference-fake-wrapper", wire, {**wire, "row": fake, "registration": {
         **wire["registration"], "symbol": fake["registration_symbol"]}})
     txn = payload(pick(">::same_txn", "<SelfasInternal>::in_txn"),
                   "public_projection::Policy::same_txn", kind="OutboundItem")
-    for negative in ("wrong_txn", "another_connection"):
+    for negative in ("wrong_txn", "reassigned_txn", "another_connection"):
         reject(negative, txn, {**txn, "row": pick(f">::{negative}", "<SelfasInternal>::in_txn")})
-    positives = [wire, immediate, internal, default, txn]
+    nested = payload(pick("::wire_nested", quota), "inbound::wire_nested")
+    reject("reference-effectful-injector", nested, {**nested, "row": pick("::wire_nested_effect", quota)})
+    local_quota = payload(pick("::wire_local_quota", "crate::public_projection::local_quota"),
+                          "inbound::wire_local_quota")
+    positives = [wire, immediate, internal, default, txn, nested, local_quota]
     for owner, spelling in (("wire_generic", generic), ("wire_boxed", concrete),
                             ("wire_opaque", concrete), ("wire_async", "crate::public_projection::async_quota")):
         positives.append(payload(pick(f"::{owner}", spelling), f"inbound::{owner}"))
@@ -452,6 +466,8 @@ def fixtures(work, evidence, driver, rustc, sysroot):
             "    fn same_txn(txn: &mut crate::public_projection::FixtureTxn) -> crate::public_projection::Policy;\n"
             "    fn wrong_txn(txn: &mut crate::public_projection::FixtureTxn) -> crate::public_projection::Policy;\n"
             "    fn another_connection(txn: &mut crate::public_projection::FixtureTxn) -> crate::public_projection::Policy;\n"
+            "    fn reassigned_txn<'a>(txn: &'a mut crate::public_projection::FixtureTxn, "
+            "alternate: &'a mut crate::public_projection::FixtureTxn) -> crate::public_projection::Policy;\n"
             "}\n"
             "pub fn inject_box(_: Box<dyn StoreReadDyn>) {}\n"
             "pub fn inject_fake(_: crate::public_projection::FakeOption<&(dyn StoreReadDyn + Sync)>) {}\n"
@@ -617,6 +633,13 @@ def real_controls(rows):
         assert matches, f"missing production impl: {spelling}"
         assert all((r["source_role"], r["target_role"], r["verdict"]) == expected for r in matches), matches
         controls[spelling] = matches
+    quota = [r for r in rows if location(r)[0] == "bins/gateway/src/bootstrap.rs"
+             and r["registration_symbol"] == "humaux_adapters::postgres::commercial_write_quota"]
+    assert len(quota) == 3, f"expected three gateway quota injections, got {len(quota)}"
+    for row in quota:
+        assert all(row.get(field) for field in ("body_origin", "sink_body_origin")), row
+        assert (row["port_role"], row["outer_port_role"]) == ("outbound", "application"), row
+    controls["commercial_write_quota"] = quota
     return controls
 
 
@@ -686,7 +709,7 @@ def row_hashes(rows):
 
 
 def native_digest(rows):
-    receipts = sorted(json.dumps([row["span"], row["unit"], row["native"], row.get("body_origin")],
+    receipts = sorted(json.dumps([row["span"], row["unit"], row["native"], row.get("body_origin"), row.get("sink_body_origin")],
                                  sort_keys=True, separators=(",", ":")) for row in rows)
     return sha256(("\n".join(receipts) + "\n").encode()).hexdigest()
 
