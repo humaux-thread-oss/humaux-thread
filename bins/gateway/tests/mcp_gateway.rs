@@ -7417,6 +7417,28 @@ fn declare_fixture_evidence(handle: &mut Handle, evidence: Uuid, subject: Uuid) 
         .unwrap();
 }
 
+fn seed_startup_customer_scope(handle: &mut Handle, points: &[RecallPoint]) -> [Uuid; 3] {
+    let foreign = seed_startup_customer(handle, "Customer R3");
+    let merged = seed_subject_row(handle, "Customer R3 merged alias");
+    let alias = seed_subject_row(handle, "Customer R3 alias");
+    for (subject, head) in [(merged, foreign), (alias, merged)] {
+        handle
+            .admin
+            .execute(
+                "UPDATE private.subjects SET merged_into=$2 WHERE subject_id=$1",
+                &[&subject, &head],
+            )
+            .unwrap();
+    }
+    declare_fixture_evidence(handle, points[2].record.evidence_id, alias);
+    link_memory_subject(handle, points[6].record.memory_id, alias);
+    let own = seed_startup_customer(handle, "Customer R3 current");
+    for index in [2, 7] {
+        link_memory_subject(handle, points[index].record.memory_id, own);
+    }
+    [own, foreign, alias]
+}
+
 #[test]
 #[ignore = "lane(a:request_guard) requires isolated PostgreSQL, the pinned scanner and disposable Qdrant"]
 fn context_startup_reference_uses_customer_free_recall() {
@@ -7452,16 +7474,7 @@ fn context_startup_reference_uses_customer_free_recall() {
                 )
                 .unwrap();
         }
-        let customer = seed_startup_customer(&mut handle, "Customer R3");
-        declare_fixture_evidence(&mut handle, points[2].record.evidence_id, customer);
-        let allowed_customer = seed_startup_customer(&mut handle, "Customer R3 current");
-        for index in [2, 7] {
-            link_memory_subject(
-                &mut handle,
-                points[index].record.memory_id,
-                allowed_customer,
-            );
-        }
+        let [allowed_customer, customer, alias] = seed_startup_customer_scope(&mut handle, &points);
         let lanes = seed_startup_authority_lanes(&mut handle);
         let authority_before = startup_authority_state(&mut handle);
         let runtime = handle.rt.handle().clone();
@@ -7473,8 +7486,10 @@ fn context_startup_reference_uses_customer_free_recall() {
                     &harness.collection,
                 )
                 .await;
-                upsert_customer_points(&handle, &harness, &points, [allowed_customer, customer])
-                    .await;
+                for initial in [&points[..6], &points[7..]] {
+                    upsert_customer_points(&handle, &harness, initial, [allowed_customer, alias])
+                        .await;
+                }
                 let (address, server) = start(harness.app.take().unwrap()).await;
                 let client = ContextWire {
                     address,
@@ -7493,11 +7508,12 @@ fn context_startup_reference_uses_customer_free_recall() {
                 .await;
                 check_startup_customer_scope(
                     client,
-                    handle.workspace_id,
-                    current,
-                    [allowed_customer, customer],
+                    &handle,
+                    &harness,
+                    &points,
+                    [task, current, other],
+                    [allowed_customer, alias],
                     &probe,
-                    &labels,
                 )
                 .await;
                 check_startup_fallbacks(client, handle.workspace_id, current, &probe).await;
@@ -7755,8 +7771,7 @@ async fn check_startup_ryw(
         "existing Context uses the valid receipt for pending unlinked Evidence"
     );
     let mut opted_in = ordinary;
-    opted_in["reference"] =
-        json!({"query":REUSE_R3_QUERY,"project_id":current,"subject_ids":[own]});
+    opted_in["reference"] = json!({"query":REUSE_R3_QUERY,"project_id":current});
     let mut with_reference = startup_call(client, opted_in).await;
     let reference = with_reference
         .as_object_mut()
@@ -7764,12 +7779,13 @@ async fn check_startup_ryw(
         .remove("reference")
         .expect("indexed Memory reference")
         .to_string();
-    assert!(reference.contains(REUSE_R3_LABELS[7]), "{reference}");
+    assert!(reference.contains(REUSE_R3_LABELS[0]), "{reference}");
     for forbidden in [
         "unindexed lesson",
         "temporary",
         "recent_evidence",
         "evidence_id",
+        REUSE_R3_LABELS[7],
     ] {
         assert!(
             !reference.contains(forbidden),
@@ -7826,12 +7842,14 @@ fn seed_startup_overlay_memory(
 
 async fn check_startup_customer_scope(
     client: ContextWire<'_>,
-    workspace: Uuid,
-    current: Uuid,
-    [allowed_customer, other_customer]: [Uuid; 2],
+    handle: &Handle,
+    harness: &RecallHarness,
+    points: &[RecallPoint],
+    [task, current, other]: [Uuid; 3],
+    [own, foreign_alias]: [Uuid; 2],
     probe: &RecallFailureProbe,
-    labels: &[&str; 8],
 ) {
+    let workspace = handle.workspace_id;
     let unbound = json!({"workspace_id": workspace, "reference": {"query": REUSE_R3_QUERY}});
     let (status, unbound) = client
         .request("tools/call", call_params("context", unbound))
@@ -7848,40 +7866,87 @@ async fn check_startup_customer_scope(
         "unresolved project skips recall"
     );
 
-    let explicit = json!({"workspace_id": workspace, "reference": {
-        "project_id": current, "query": REUSE_R3_QUERY, "subject_ids": [allowed_customer]
-    }});
-    let (status, scoped) = client
-        .request("tools/call", call_params("context", explicit))
-        .await;
-    assert_eq!(status, 200, "{scoped}");
-    let scoped = assert_tool_response(&scoped, ToolName::Context);
-    let scoped_ref = scoped["reference"].to_string();
-    assert!(
-        scoped_ref.contains(labels[7]),
-        "eligible explicit-customer reference: {scoped_ref}"
-    );
-    assert!(
-        !scoped_ref.contains(labels[2]) && !scoped_ref.contains("香氛阿里"),
-        "R2 closure and source redaction: {scoped_ref}"
-    );
-    assert_eq!(probe.calls.load(Ordering::SeqCst), 2);
-    let empty = json!({"workspace_id": workspace, "reference": {
-        "project_id": current, "query": REUSE_R3_QUERY, "subject_ids": [other_customer]
-    }});
-    let (status, empty) = client
-        .request("tools/call", call_params("context", empty))
-        .await;
-    assert_eq!(status, 200, "{empty}");
-    assert!(
-        assert_tool_response(&empty, ToolName::Context)
-            .get("reference")
-            .is_none()
+    let ordinary = json!({"workspace_id": workspace, "task_id": task});
+    let automatic = json!({"workspace_id": workspace, "task_id": task, "reference": {}});
+    let before = startup_call(client, automatic.clone()).await;
+    assert_eq!(startup_items(&before).len(), 3, "clean reference: {before}");
+
+    let wire = RecallProjectWire {
+        address: client.address,
+        bearer: client.bearer,
+        workspace,
+    };
+    let mut own_search = wire.with_context(json!({"project_id": current, "task_id": task}));
+    own_search["query"] = json!(REUSE_R3_QUERY);
+    own_search["subject_ids"] = json!([own]);
+    let own_before = wire.call("r3-binding-own-before", own_search.clone()).await;
+    let own_ids = [points[7].record.memory_id.to_string()];
+    assert_eq!(recalled_memory_ids(&own_before), own_ids);
+
+    upsert_customer_points(handle, harness, &points[6..7], [own, foreign_alias]).await;
+    let own_after = wire.call("r3-binding-own-after", own_search).await;
+    assert_eq!(
+        recalled_memory_ids(&own_after),
+        own_ids,
+        "the pure own Memory survives"
     );
     assert_eq!(
-        probe.calls.load(Ordering::SeqCst),
-        3,
-        "empty recall makes one attempt"
+        own_after["items"][0]["content"],
+        own_before["items"][0]["content"]
+    );
+    for field in ["candidate_count", "returned"] {
+        assert_eq!(
+            own_after["completeness"][field],
+            own_before["completeness"][field]
+        );
+    }
+    let after = startup_call(client, automatic).await;
+    assert_eq!(after["reference"], before["reference"]);
+    let base = startup_call(client, ordinary.clone()).await;
+    check_startup_claims(
+        client,
+        &ordinary,
+        &base,
+        probe,
+        [
+            ("foreign-alias", current, vec![foreign_alias]),
+            ("cross-project", other, vec![foreign_alias]),
+            ("mixed-customers", current, vec![own, foreign_alias]),
+            ("own-without-binding", current, vec![own]),
+        ],
+    )
+    .await;
+}
+
+async fn check_startup_claims(
+    client: ContextWire<'_>,
+    ordinary: &Value,
+    base: &Value,
+    probe: &RecallFailureProbe,
+    cases: [(&str, Uuid, Vec<Uuid>); 4],
+) {
+    let mut failures = Vec::new();
+    for (name, project, claimed) in cases {
+        let calls = probe.calls.load(Ordering::SeqCst);
+        let mut claimed_args = ordinary.clone();
+        claimed_args["reference"] = json!({
+            "project_id": project, "query": REUSE_R3_QUERY, "subject_ids": claimed
+        });
+        eprintln!("R935 {name} begin");
+        let mut response = startup_call(client, claimed_args).await;
+        let reference = response.as_object_mut().unwrap().remove("reference");
+        let recall_calls = probe.calls.load(Ordering::SeqCst) - calls;
+        let observed = format!("{name}: recall_calls={recall_calls}, reference={reference:?}");
+        eprintln!("R935 {observed}");
+        assert_same_startup_base(base, response);
+        if recall_calls != 0 || reference.is_some() {
+            failures.push(observed);
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "unbound request subjects must cause zero recall calls and no reference in each case:\n{}",
+        failures.join("\n")
     );
 }
 
@@ -7921,36 +7986,34 @@ fn context_startup_reference_widens_before_customer_gate() {
             &vec!["LESSON"; wide + 3],
         );
         let foreign = seed_startup_customer(&mut handle, "R3 window unrelated customer");
-        let own = seed_startup_customer(&mut handle, "R3 window current customer");
         let query = semantic_vector(REUSE_R3_QUERY);
         for point in &mut points[..wide] {
             link_memory_subject(&mut handle, point.record.memory_id, foreign);
             point.vector = query.clone();
         }
         for (i, point) in points[wide..].iter_mut().enumerate() {
-            link_memory_subject(&mut handle, point.record.memory_id, own);
             point.vector = nudged(&query, 0, 1.0 + i as f32);
         }
         let runtime = handle.rt.handle().clone();
         let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             runtime.block_on(async {
             create_semantic_collection(&harness.transport, &harness.registry, &harness.collection).await;
-            upsert_customer_points(&handle, &harness, &points[wide..], [own, foreign]).await;
+            upsert_recall_points(&harness, &handle, &points[wide..]).await;
             let (address, server) = start(harness.app.take().unwrap()).await;
             let client = ContextWire { address, bearer: &harness.bearer, legacy: false };
             let args = json!({"workspace_id":handle.workspace_id,"reference":{
-                "project_id":current,"query":REUSE_R3_QUERY,"subject_ids":[own]
+                "project_id":current,"query":REUSE_R3_QUERY
             }});
             let before = startup_call(client, args.clone()).await;
             assert_eq!(startup_items(&before).len(), 3);
-            upsert_customer_points(&handle, &harness, &points[..narrow], [own, foreign]).await;
+            upsert_recall_points(&harness, &handle, &points[..narrow]).await;
             let mut original_window = args.clone();
             original_window["reference"]["candidate_multiplier"] = json!(1);
             let old = startup_call(client, original_window).await;
             let after = startup_call(client, args.clone()).await;
             assert!(startup_items(&old).is_empty(), "narrow window must be fully occupied by foreign bait: {old}");
             assert_eq!(startup_items(&after), startup_items(&before), "overfetch must recover all eligible methods after a full narrow window");
-            upsert_customer_points(&handle, &harness, &points[narrow..wide], [own, foreign]).await;
+            upsert_recall_points(&harness, &handle, &points[narrow..wide]).await;
             let saturated = startup_call(client, args).await;
             assert!(startup_items(&saturated).is_empty(), "the bounded wide window can still saturate: {saturated}");
             assert_eq!(probe.calls.load(Ordering::SeqCst), 4);
@@ -7990,7 +8053,7 @@ fn context_startup_reference_logs_expanded_depth() {
             |i| json!({"key_claim": format!("query-log lesson {i}")}),
             &["LESSON"; 27],
         );
-        let own = seed_startup_customer(&mut handle, "R3 query-log current customer");
+        let own = seed_subject_row(&mut handle, "R3 query-log subject filter");
         let foreign = seed_startup_customer(&mut handle, "R3 query-log foreign customer");
         link_memory_subject(&mut handle, points[0].record.memory_id, foreign);
         for point in &points[1..] {
@@ -8036,7 +8099,7 @@ async fn assert_startup_query_log(
     let startup = startup_call(
         client,
         json!({"workspace_id":handle.workspace_id,"reference":{
-            "project_id":project,"query":args["query"],"subject_ids":args["subject_ids"]
+            "project_id":project,"query":args["query"]
         }}),
     )
     .await;
@@ -8065,9 +8128,9 @@ async fn assert_startup_query_log(
     assert_eq!(visible, Some(27));
     assert_eq!(returned_count, 5);
     assert_eq!(expanded, vec![(100, 26, visible, returned_count)]);
-    assert_eq!(normal, vec![expanded[0], (25, 24, visible, returned_count)]);
+    assert_eq!(normal, vec![expanded[0], (25, 25, visible, returned_count)]);
     assert_eq!(recall["provenance"]["profile"]["cand_k"], 25);
-    assert_eq!(recall["completeness"]["candidate_count"], 24);
+    assert_eq!(recall["completeness"]["candidate_count"], 25);
     assert_eq!(recall["completeness"]["returned"], returned_count);
     for (item, hit) in references.iter().zip(returned) {
         assert_eq!(

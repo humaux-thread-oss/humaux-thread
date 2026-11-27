@@ -12665,6 +12665,7 @@ written by:
 - (no process): `adapters::tests::projection_claim`
 - (no process): `adapters::tests::projection_worker`
 - (no process): `adapters::tests::rebuild`
+- (no process): `gateway::tests::semantic_recall_wiring`
 
 executed by:
 
@@ -14331,6 +14332,7 @@ executed by:
 - `gateway::tests::oauth_chooser`
 - `gateway::tests::ops_listener`
 - `gateway::tests::read_decoupling`
+- `gateway::tests::semantic_recall_wiring`
 - `gateway::tests::singleton`
 - `maintenance::bootstrap`
 - `maintenance::drill`
