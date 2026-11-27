@@ -3,7 +3,7 @@
 //!   retrieval socket and on a PostgreSQL that refuses connections, the drain window, and no secret in `/status`.
 //! Depends-on: crates=[humaux-telemetry, humaux-testkit, postgres, serde_json, uuid]; services=[PostgreSQL(owner),
 //!   HTTP(loopback), UDS(serve), subprocess(humaux-gateway), subprocess(kill)];
-//!   env=[CARGO_BIN_EXE_humaux-gateway, HUMAUX_GATEWAY_METRICS_ADDR, HUMAUX_GATEWAY_PG_DSN, HUMAUX_GATEWAY_SESSION_LOCK_CHECK_SECONDS, HUMAUX_TEST_PG_DSN,
+//!   env=[CARGO_BIN_EXE_humaux-gateway, CARGO_MANIFEST_DIR, HUMAUX_GATEWAY_METRICS_ADDR, HUMAUX_GATEWAY_PG_DSN, HUMAUX_GATEWAY_SESSION_LOCK_CHECK_SECONDS, HUMAUX_TEST_PG_DSN,
 //!   HUMAUX_TEST_QDRANT_PORT]; modules=[adapters::tests::support::throwaway_db, gateway::bootstrap, humaux-testkit, telemetry::degrade]
 //! Called-by: [cargo-test]
 //! Invariants: [every listener port is taken free at run time on 127.0.0.1 and every socket is the test's own; the
@@ -555,6 +555,7 @@ fn readyz_is_not_ready_when_postgres_refuses_and_status_names_pg() {
     assert_eq!(ready.0, 200, "{ready:?}");
     assert_eq!(status(ops)["readiness"]["pg"]["state"], "pass");
 
+    // dep: PostgreSQL(owner) — refuse connections to this throwaway database
     Client::connect(&with_db(&owner, "postgres"), NoTls).expect("owner connects")
         .batch_execute(&format!(
             "REVOKE CONNECT ON DATABASE {0} FROM PUBLIC; REVOKE CONNECT ON DATABASE {0} FROM role_gateway;

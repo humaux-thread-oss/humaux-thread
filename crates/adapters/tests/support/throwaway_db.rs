@@ -137,7 +137,7 @@ fn migrate(client: &mut Client, stop_before: Option<&str>) -> Result<(), String>
         client
             .batch_execute(&sql)
             .map_err(|e| format!("apply {}: {e:?}", file.display()))?;
-        // dep: PostgreSQL(owner) w=ops.schema_migrations — record the applied fixture body
+        // dep: PostgreSQL(owner) — record the applied fixture body
         client.execute(
             "INSERT INTO ops.schema_migrations (migration_id, checksum) VALUES ($1, 'test-fixture')",
             &[&id],
