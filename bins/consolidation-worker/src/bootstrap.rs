@@ -57,7 +57,7 @@ use std::time::Duration;
 
 use humaux_adapters::postgres::ConsolidationDbPool;
 use humaux_consolidation_worker::{
-    DispatchConfig, dispatch_pass, inference_client::UdsInferenceClient,
+    DispatchConfig, dispatch_pass, inference_client::inference_client_factory,
 };
 use humaux_domain::error::ErrorCode;
 use humaux_telemetry::metrics::{OpsListener, parse_ops_addr, process_routes, serve_loopback};
@@ -285,24 +285,11 @@ async fn dispatch_mode(resident: bool) -> Result<(), ModeFailure> {
         ))
     })?;
     let mut shutdown = Shutdown::install().map_err(ModeFailure::runtime)?;
+    let bind_port =
+        inference_client_factory(&pool, socket_path, server_uid, call_ttl, dial_timeout);
 
     loop {
-        let report = dispatch_iteration(dispatch_pass(
-            &pool,
-            |tenant_id, run_id| {
-                UdsInferenceClient::new(
-                    &pool,
-                    socket_path.clone(),
-                    server_uid,
-                    tenant_id,
-                    call_ttl,
-                    dial_timeout,
-                    run_id,
-                )
-            },
-            &config,
-        ))
-        .await;
+        let report = dispatch_iteration(dispatch_pass(&pool, &bind_port, &config)).await;
         match report {
             Ok(report) => println!(
                 "humaux-consolidation-worker: dispatch pass claimed={} published={} no_output={} stale={} not_ready={} deferred={} dead={} lost_lease={}",

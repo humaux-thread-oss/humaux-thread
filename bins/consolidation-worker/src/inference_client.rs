@@ -72,6 +72,26 @@ pub struct UdsInferenceClient<'a> {
     consolidation_run_id: Uuid,
 }
 
+pub fn inference_client_factory(
+    pool: &ConsolidationDbPool,
+    socket_path: String,
+    expected_server_uid: u32,
+    call_ttl: Duration,
+    dial_timeout: Duration,
+) -> impl Fn(Uuid, Uuid) -> UdsInferenceClient<'_> + '_ {
+    move |tenant_id, run_id| {
+        UdsInferenceClient::new(
+            pool,
+            socket_path.clone(),
+            expected_server_uid,
+            tenant_id,
+            call_ttl,
+            dial_timeout,
+            run_id,
+        )
+    }
+}
+
 impl<'a> UdsInferenceClient<'a> {
     /// `expected_server_uid` is the private worker's uid (ADR-0066 D-L); every dial verifies it first.
     pub fn new(
