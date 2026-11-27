@@ -5705,7 +5705,7 @@ fn direction_h2_origin(root: &Path, origin: &str, compiler: &serde_json::Value) 
     else {
         return false;
     };
-    let Some((native, route)) = native_and_route.split_at_checked(42) else {
+    let Some((native, route)) = native_and_route.split_at_checked(44) else {
         return false;
     };
     let hops = match route {
@@ -5834,6 +5834,7 @@ fn direction_h2_body(root: &Path, body: &str, selected: &serde_json::Value) -> b
 }
 
 fn direction_h2_native_use(
+    root: &Path,
     compiler: &serde_json::Value,
     usage: (bool, bool),
     deferred_wiring: bool,
@@ -5845,7 +5846,8 @@ fn direction_h2_native_use(
         let position = field(index);
         let (file_line, _) = position.rsplit_once(':')?;
         let (file, _) = file_line.rsplit_once(':')?;
-        direction_file_role(roles, file)
+        let path = Path::new(file);
+        direction_file_role(roles, path.strip_prefix(root).unwrap_or(path).to_str()?)
     };
     if !compiler["body_origin"].is_string() || field(30) == "-" {
         return false;
@@ -5857,12 +5859,15 @@ fn direction_h2_native_use(
             || compiler["declared"]["def_id"] != field(8)
             || field(12) == "-"
             || field(16) == "-"
+            || field(43) != "true"
         {
             return false;
         }
         let symbol = compiler["registration_symbol"].as_str().unwrap_or_default();
         if field(14) == "core" && symbol.ends_with("#core::default::Default#default") {
-            return field(38) == field(16) && compiler["selected"]["crate"] == field(32);
+            return field(38) == field(16)
+                && field(42).parse::<usize>().is_ok()
+                && compiler["selected"]["crate"] == field(32);
         }
         return compiler["declared"]["span"]["file"]
             .as_str()
@@ -5924,6 +5929,7 @@ fn direction_h2_witnesses<'a>(
 }
 
 fn direction_h2_apply(
+    root: &Path,
     witnesses: &BTreeMap<[String; 5], &serde_json::Value>,
     graph: &CallInventory,
     ledger: &BTreeMap<DirectionKey, DirectionRegistration>,
@@ -5983,6 +5989,7 @@ fn direction_h2_apply(
             && assembly();
         let authorized = legacy
             || direction_h2_native_use(
+                root,
                 &row["compiler"],
                 (wiring, outbound),
                 direction_h2_deferred_wiring(site, roles),
@@ -6064,7 +6071,7 @@ fn direction_observe(root: &Path, h2: Option<&[String]>) -> Result<(), String> {
                 println!("compiler-proof-rejected\t{error}");
                 BTreeMap::new()
             });
-            direction_h2_apply(&witnesses, &graph, &ledger, &roles, &mut report);
+            direction_h2_apply(root, &witnesses, &graph, &ledger, &roles, &mut report);
         }
         None => {}
     }

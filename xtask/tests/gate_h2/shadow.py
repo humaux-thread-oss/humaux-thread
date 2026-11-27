@@ -38,7 +38,7 @@ CALLABLE_IDENTITY = (
     "span", "span_end", "expansion_span", "from_expansion", "owner", "kind", "spelling",
     "unit", "declared", "selected", "source_role", "target_role", "qualified_trait", "unresolved",
 )
-NATIVE_WIDTH = 42
+NATIVE_WIDTH = 44
 LEGACY_WIRING = {
     "humaux_adapters::postgres::load_pool_settings",
     "humaux_adapters::rebuild::maintenance_port",
@@ -209,11 +209,11 @@ def native_use(row, site, kind):
     wiring, outbound = site["usage"]
     if kind == "OutboundItem":
         if not (outbound and row.get("owner_trait_role") == "application" and owner_trait and impl and trait_item == row["declared"]
-                and trait and self_type and sink and row.get("body_origin")):
+                and trait and self_type and sink and row.get("body_origin") and native[43] == "true"):
             return False
         if trait["crate"] == "core" and row["registration_symbol"].endswith("#core::default::Default#default"):
             return bool(result and result["def_id"] == self_type["def_id"]
-                        and sink["crate"] == row["selected"]["crate"])
+                        and native[42].isdigit() and sink["crate"] == row["selected"]["crate"])
         return row["declared_role"] == "outbound" and sink["def_id"] == owner["def_id"]
     deferred_wiring = (site.get("deferred_wiring") and deferred and deferred["path"] in IMMEDIATE)
     return bool((wiring or deferred_wiring) and not impl and row.get("body_origin")
@@ -402,7 +402,11 @@ def h3b_fixtures(evidence, rows):
     fake = pick("::wire_fake_wrapper", "crate::public_projection::fake_wrapper")
     reject("reference-fake-wrapper", wire, {**wire, "row": fake, "registration": {
         **wire["registration"], "symbol": fake["registration_symbol"]}})
-    positives = [wire, immediate, internal, default]
+    txn = payload(pick(">::same_txn", "<SelfasInternal>::in_txn"),
+                  "public_projection::Policy::same_txn", kind="OutboundItem")
+    for negative in ("wrong_txn", "another_connection"):
+        reject(negative, txn, {**txn, "row": pick(f">::{negative}", "<SelfasInternal>::in_txn")})
+    positives = [wire, immediate, internal, default, txn]
     for owner, spelling in (("wire_generic", generic), ("wire_boxed", concrete),
                             ("wire_opaque", concrete), ("wire_async", "crate::public_projection::async_quota")):
         positives.append(payload(pick(f"::{owner}", spelling), f"inbound::{owner}"))
@@ -443,7 +447,12 @@ def fixtures(work, evidence, driver, rustc, sysroot):
             "\npub trait StoreReadDyn {}\n"
             "pub fn inject(_: &dyn StoreReadDyn) {}\n"
             "pub fn inject_option(_: Option<&(dyn StoreReadDyn + Sync)>) {}\n"
-            "pub trait Factory { fn create() -> crate::public_projection::Policy; }\n"
+            "pub trait Factory {\n"
+            "    fn create() -> crate::public_projection::Policy;\n"
+            "    fn same_txn(txn: &mut crate::public_projection::FixtureTxn) -> crate::public_projection::Policy;\n"
+            "    fn wrong_txn(txn: &mut crate::public_projection::FixtureTxn) -> crate::public_projection::Policy;\n"
+            "    fn another_connection(txn: &mut crate::public_projection::FixtureTxn) -> crate::public_projection::Policy;\n"
+            "}\n"
             "pub fn inject_box(_: Box<dyn StoreReadDyn>) {}\n"
             "pub fn inject_fake(_: crate::public_projection::FakeOption<&(dyn StoreReadDyn + Sync)>) {}\n"
         )

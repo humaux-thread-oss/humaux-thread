@@ -43,16 +43,35 @@ pub fn install_policy(_: Policy) {}
 
 pub trait Internal {
     fn policy() -> Policy;
+    fn in_txn(txn: &mut FixtureTxn) -> Policy;
 }
 impl Internal for Policy {
     fn policy() -> Policy { Policy }
+    fn in_txn(_: &mut FixtureTxn) -> Policy { Policy }
 }
 impl crate::model::Factory for Policy {
     fn create() -> Policy {
         install_policy(Default::default());
         <Self as Internal>::policy()
     }
+
+    fn same_txn(txn: &mut FixtureTxn) -> Policy {
+        <Self as Internal>::in_txn(&mut *txn)
+    }
+
+    fn wrong_txn(_: &mut FixtureTxn) -> Policy {
+        let mut other = FixtureTxn;
+        <Self as Internal>::in_txn(&mut other)
+    }
+
+    fn another_connection(_: &mut FixtureTxn) -> Policy {
+        <Self as Internal>::in_txn(&mut open_fixture_connection())
+    }
 }
+
+pub struct FixtureTxn;
+
+fn open_fixture_connection() -> FixtureTxn { FixtureTxn }
 
 pub struct Other;
 impl Default for Other {

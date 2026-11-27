@@ -303,7 +303,7 @@ impl<'tcx> Calls<'_, 'tcx> {
         &self,
         value: &Expr<'tcx>,
         deferred: Option<DefId>,
-    ) -> Option<(DefId, Option<DefId>)> {
+    ) -> Option<(DefId, Option<DefId>, Option<usize>)> {
         let tcx = self.tcx;
         let mut value = value;
         let mut root = self.typeck_root;
@@ -335,9 +335,8 @@ impl<'tcx> Calls<'_, 'tcx> {
                         }
                         value = caller;
                     }
-                    ExprKind::Call(_, args) | ExprKind::MethodCall(_, _, args, _)
-                        if args.iter().any(|arg| arg.hir_id == value.hir_id) =>
-                    {
+                    ExprKind::Call(_, args) | ExprKind::MethodCall(_, _, args, _) => {
+                        let slot = args.iter().position(|arg| arg.hir_id == value.hir_id)?;
                         let sink = self.called(parent, root)?;
                         if self.wrapper(sink)
                             || matches!(tcx.lang_items().into_future_fn(), Some(id) if id == sink)
@@ -346,7 +345,11 @@ impl<'tcx> Calls<'_, 'tcx> {
                             value = parent;
                             continue;
                         }
-                        return Some((sink, self.port_type(typeck.expr_ty_adjusted(value))));
+                        return Some((
+                            sink,
+                            self.port_type(typeck.expr_ty_adjusted(value)),
+                            Some(slot),
+                        ));
                     }
                     _ => return None,
                 },
@@ -373,7 +376,7 @@ impl<'tcx> Calls<'_, 'tcx> {
                     )
                     .then(|| self.port_type(output))
                     .flatten();
-                    return Some((def, port));
+                    return Some((def, port, None));
                 }
                 _ => return None,
             }
@@ -396,6 +399,9 @@ impl<'tcx> Calls<'_, 'tcx> {
                     | Res::Def(DefKind::Ctor(..) | DefKind::Const | DefKind::AssocConst, _)
             ),
             ExprKind::AddrOf(_, _, value) | ExprKind::DropTemps(value) => self.pure_value(value),
+            ExprKind::Binary(_, lhs, rhs) => [lhs, rhs]
+                .into_iter()
+                .all(|expr| matches!(expr.kind, ExprKind::Lit(_))),
             ExprKind::Block(block, _) => {
                 block.stmts.is_empty() && block.expr.is_some_and(|value| self.pure_value(value))
             }
@@ -404,12 +410,56 @@ impl<'tcx> Calls<'_, 'tcx> {
             }
             ExprKind::Tup(values) => values.iter().all(|value| self.pure_value(value)),
             ExprKind::Call(callee, values) => {
-                matches!(callee.kind, ExprKind::Path(ref path)
-                    if matches!(typeck.qpath_res(path, callee.hir_id), Res::Def(DefKind::Ctor(..), _)))
-                    && values.iter().all(|value| self.pure_value(value))
+                let ExprKind::Path(ref path) = callee.kind else {
+                    return false;
+                };
+                let res = typeck.qpath_res(path, callee.hir_id);
+                let value_constructor = matches!(res, Res::Def(DefKind::Ctor(..), _))
+                    || res.opt_def_id().is_some_and(|id| {
+                        tcx.inherent_impl_of_assoc(id).is_some()
+                            && tcx.item_name(id).as_str() == "from_secs"
+                            && self
+                                .inherent_self(id)
+                                .is_some_and(|ty| self.canonical_name(ty) == "core::time::Duration")
+                    });
+                value_constructor && values.iter().all(|value| self.pure_value(value))
             }
             _ => false,
         }
+    }
+
+    fn mutable_inputs(&self, expr: &Expr<'tcx>) -> bool {
+        let tcx = self.tcx;
+        let typeck = tcx.typeck(self.typeck_root);
+        let args = match expr.kind {
+            ExprKind::Call(_, args) | ExprKind::MethodCall(_, _, args, _) => args,
+            _ => return true,
+        };
+        let body = tcx.hir_body_owned_by(self.typeck_root);
+        args.iter().all(|arg| {
+            if !matches!(
+                typeck.expr_ty_adjusted(arg).kind(),
+                ty::Ref(_, _, rustc_hir::Mutability::Mut)
+            ) {
+                return true;
+            }
+            let mut place = arg;
+            while let ExprKind::AddrOf(_, _, inner)
+            | ExprKind::Unary(rustc_hir::UnOp::Deref, inner) = place.kind
+            {
+                place = inner;
+            }
+            let ExprKind::Path(ref path) = place.kind else {
+                return false;
+            };
+            let Res::Local(id) = typeck.qpath_res(path, place.hir_id) else {
+                return false;
+            };
+            body.params.iter().any(|param| {
+                matches!(param.pat.kind,
+                rustc_hir::PatKind::Binding(_, binding, _, None) if binding == id)
+            })
+        })
     }
 
     fn native(
@@ -485,9 +535,15 @@ impl<'tcx> Calls<'_, 'tcx> {
                 )
             })
             .flatten();
-        fields.extend(self.definition(consumption.map(|(sink, _)| sink)));
-        fields.extend(self.definition(consumption.and_then(|(_, port)| port)));
+        fields.extend(self.definition(consumption.map(|(sink, _, _)| sink)));
+        fields.extend(self.definition(consumption.and_then(|(_, port, _)| port)));
         fields.extend(self.definition(typeck.expr_ty(value).ty_adt_def().map(|adt| adt.did())));
+        fields.push(
+            consumption
+                .and_then(|(_, _, slot)| slot)
+                .map_or_else(|| "-".into(), |slot| slot.to_string()),
+        );
+        fields.push(self.mutable_inputs(value).to_string());
         fields.join("\t")
     }
 
