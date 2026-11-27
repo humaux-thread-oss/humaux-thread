@@ -11020,8 +11020,13 @@ foreign keys (outgoing):
 read by:
 - (no process): `adapters::tests::note_put`
 - (no process): `private-worker::tests::distill_hop_e2e`
+- process(cargo-xtask): `adapters::read_materialize`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-gateway): `adapters::read_materialize`
+- process(humaux-maintenance): `adapters::read_materialize`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::read_materialize`
+- process(humaux-retrieval-worker): `adapters::read_materialize`
 
 written by:
 - (no process): `adapters::tests::memory_attribution`
@@ -11704,6 +11709,7 @@ foreign keys (outgoing):
 - fk: tenant_id, subject_id -> private.subjects (NOT NULL)
 
 read by:
+- (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `adapters::read_materialize`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::forget_repo`
@@ -15024,7 +15030,6 @@ foreign keys (outgoing):
 read by:
 - (no process): `adapters::tests::rebuild`
 - (no process): `adapters::tests::serving_repo`
-- (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `adapters::rebuild`
 - process(humaux-maintenance): `maintenance::rls_check`

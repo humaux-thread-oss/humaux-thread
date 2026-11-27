@@ -362,6 +362,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `ops.jobs`
 - reads `ops.memory_lifecycle_events`
 - reads `ops.outbox`
+- reads `private.distill_candidates`
 - reads `private.events`
 - reads `private.evidence_edges`
 - reads `private.evidence_objects`
@@ -2239,6 +2240,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `ops.jobs`
 - reads `ops.memory_lifecycle_events`
 - reads `ops.outbox`
+- reads `private.distill_candidates`
 - reads `private.events`
 - reads `private.evidence_edges`
 - reads `private.evidence_objects`
@@ -3267,6 +3269,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `ops.jobs`
 - reads `ops.memory_lifecycle_events`
 - reads `ops.outbox`
+- reads `private.distill_candidates`
 - reads `private.events`
 - reads `private.evidence_edges`
 - reads `private.evidence_objects`
@@ -4547,6 +4550,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `ops.jobs`
 - reads `ops.memory_lifecycle_events`
 - reads `ops.outbox`
+- reads `private.distill_candidates`
 - reads `private.events`
 - reads `private.evidence_edges`
 - reads `private.evidence_objects`
@@ -5434,6 +5438,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `ops.jobs`
 - reads `ops.memory_lifecycle_events`
 - reads `ops.outbox`
+- reads `private.distill_candidates`
 - reads `private.events`
 - reads `private.evidence_edges`
 - reads `private.evidence_objects`
@@ -10588,8 +10593,13 @@ executed by:
 read by:
 - (no process): `adapters::tests::note_put`
 - (no process): `private-worker::tests::distill_hop_e2e`
+- process(cargo-xtask): `adapters::read_materialize`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-gateway): `adapters::read_materialize`
+- process(humaux-maintenance): `adapters::read_materialize`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::read_materialize`
+- process(humaux-retrieval-worker): `adapters::read_materialize`
 
 written by:
 - (no process): `adapters::tests::memory_attribution`
@@ -11021,6 +11031,7 @@ executed by:
 
 ### `private.evidence_subjects`
 read by:
+- (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `adapters::read_materialize`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::forget_repo`
@@ -12751,7 +12762,6 @@ executed by:
 read by:
 - (no process): `adapters::tests::rebuild`
 - (no process): `adapters::tests::serving_repo`
-- (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `adapters::rebuild`
 - process(humaux-maintenance): `maintenance::rls_check`
@@ -14207,7 +14217,6 @@ executed by:
 - `gateway::tests::coordinate_task`
 - `gateway::tests::cross_tenant_canary`
 - `gateway::tests::mcp_forget`
-- `gateway::tests::mcp_gateway`
 - `gateway::tests::memory_get_frontier`
 - `gateway::tests::oauth_chooser`
 - `gateway::tests::ops_listener`
