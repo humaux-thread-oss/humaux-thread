@@ -5414,7 +5414,14 @@ fn direction_target_keys(
     let symbol = target
         .get("symbol")
         .and_then(toml::Value::as_str)
-        .filter(|s| direction_symbol(s))
+        .filter(|s| {
+            direction_symbol(s)
+                || (kind == DirectionRegistration::OutboundItem
+                    && matches!(s.split('#').collect::<Vec<_>>().as_slice(),
+                        [concrete, trait_name, item]
+                        if direction_symbol(concrete) && direction_symbol(trait_name)
+                            && direction_exact(item) && !item.contains("::")))
+        })
         .ok_or("expected exact target symbol")?;
     let definition = target
         .get("definition")
@@ -5529,6 +5536,7 @@ fn direction_h2_inputs(
             "key": direction_h2_key(site),
             "start": site.source_start,
             "usage": direction_usage(graph, site, roles),
+            "deferred_wiring": direction_h2_deferred_wiring(site, roles),
         });
         println!("compiler-site\t{row}");
     }
@@ -5545,6 +5553,14 @@ fn direction_h2_inputs(
         });
         println!("compiler-registration\t{row}");
     }
+}
+
+fn direction_h2_deferred_wiring(site: &CallSite, roles: &toml::Value) -> bool {
+    site.deferred
+        && site.placement == "body"
+        && !site.item_key.is_empty()
+        && site.trait_impl.is_none()
+        && direction_file_role(roles, &site.source) == Some("inbound")
 }
 
 fn direction_h2_hash(bytes: &[u8]) -> Result<String, String> {
@@ -5574,15 +5590,25 @@ fn direction_h2_hash(bytes: &[u8]) -> Result<String, String> {
         .ok_or_else(|| "could not hash compiler artifact".into())
 }
 
-fn direction_h2_read(root: &Path) -> Result<(serde_json::Value, String), String> {
+fn direction_h2_scratch() -> Result<PathBuf, String> {
     if std::env::var("GITHUB_ACTIONS").as_deref() != Ok("true") {
         return Err("compiler receipts require the same H2 CI job".into());
     }
-    let scratch =
+    Ok(
         PathBuf::from(std::env::var_os("RUNNER_TEMP").ok_or("missing CI runner scratch")?)
             .canonicalize()
             .map_err(|e| e.to_string())?
-            .join("h2-work");
+            .join("h2-work"),
+    )
+}
+
+fn direction_h2_read(root: &Path) -> Result<(serde_json::Value, String), String> {
+    let scratch = direction_h2_scratch()?;
+    let scratch = if root == scratch.join("observer-fixture") {
+        root.join("proof")
+    } else {
+        scratch
+    };
     let read_fixed = |name: &str| -> Result<Vec<u8>, String> {
         let path = scratch.join(name);
         if path.canonicalize().map_err(|e| e.to_string())? != path {
@@ -5684,9 +5710,12 @@ fn direction_h2_origin(root: &Path, origin: &str, compiler: &serde_json::Value) 
         selected_span,
         symbol,
         name,
-        route @ ..,
+        native_and_route @ ..,
     ] = fields.as_slice()
     else {
+        return false;
+    };
+    let Some((native, route)) = native_and_route.split_at_checked(55) else {
         return false;
     };
     let hops = match route {
@@ -5718,6 +5747,7 @@ fn direction_h2_origin(root: &Path, origin: &str, compiler: &serde_json::Value) 
         )
         && compiler["registration_symbol"].as_str() == (!symbol.is_empty()).then_some(*symbol)
         && direction_h2_position(root, name, &compiler["selected_name"])
+        && compiler["native"] == serde_json::json!(native)
         && hops.len() == proof_hops.len() * 6
         && hops
             .as_chunks::<6>()
@@ -5787,7 +5817,9 @@ fn direction_h2_match(
         && selected["def_id"]
             .as_str()
             .is_some_and(|id| id.starts_with("DefId("))
-        && selected == &compiler["declared"]
+        && (selected == &compiler["declared"]
+            || entry.symbol.contains('#')
+                && compiler["native"][8] == compiler["declared"]["def_id"])
         && selected["span"]["file"] == entry.definition
         && direction_file_role(roles, &entry.definition) == Some("outbound")
         && compiler["registration_symbol"] == direction_h2_symbol(&entry.symbol, &entry.profile)
@@ -5795,6 +5827,95 @@ fn direction_h2_match(
             .facades
             .iter()
             .map(|hop| direction_h2_symbol(hop, &entry.profile)))
+}
+
+fn direction_h2_body(body: &str, fingerprint: &serde_json::Value) -> bool {
+    let fields: Vec<_> = body.split('\t').collect();
+    let [
+        _,
+        krate,
+        _,
+        _,
+        _,
+        "body",
+        hash,
+        id,
+        _,
+        definition_crate,
+        _,
+        _,
+    ] = fields.as_slice()
+    else {
+        return false;
+    };
+    krate == definition_crate && id.starts_with("DefId(") && fingerprint == *hash
+}
+
+fn direction_h2_native_use(
+    root: &Path,
+    compiler: &serde_json::Value,
+    usage: (bool, bool),
+    deferred_wiring: bool,
+    kind: DirectionRegistration,
+    roles: &toml::Value,
+) -> bool {
+    let field = |index: usize| compiler["native"][index].as_str().unwrap_or("-");
+    let role = |index: usize| {
+        let position = field(index);
+        let (file_line, _) = position.rsplit_once(':')?;
+        let (file, _) = file_line.rsplit_once(':')?;
+        let path = Path::new(file);
+        direction_file_role(roles, path.strip_prefix(root).unwrap_or(path).to_str()?)
+    };
+    if !compiler["body_origin"].is_string() || field(30) == "-" {
+        return false;
+    }
+    if kind == DirectionRegistration::OutboundItem {
+        if !usage.1
+            || compiler["span"]["file"]
+                .as_str()
+                .and_then(|file| direction_file_role(roles, file))
+                != Some("outbound")
+            || role(23) != Some("application")
+            || field(4) == "-"
+            || compiler["declared"]["def_id"] != field(8)
+            || field(12) == "-"
+            || field(16) == "-"
+            || field(43) != "true"
+        {
+            return false;
+        }
+        return compiler["declared"]["span"]["file"]
+            .as_str()
+            .and_then(|file| direction_file_role(roles, file))
+            == Some("outbound")
+            && field(30) == field(0);
+    }
+    let immediate = matches!(field(25), "option-and-then" | "runtime-block-on");
+    if !(usage.0 || deferred_wiring && immediate)
+        || field(4) != "-"
+        || field(34) == "-"
+        || field(50) == "-"
+        || compiler["unit"][1] != field(52)
+        || field(54) == "-"
+    {
+        return false;
+    }
+    let port_role = role(37);
+    let sink_role = role(33);
+    if port_role == Some("application") && field(30) == field(0) {
+        return true;
+    }
+    let forwarded = compiler["sink_body_origin"]
+        .as_str()
+        .and_then(|body| body.rsplit_once('\t'))
+        .is_some_and(|(_, slots)| slots.split(',').any(|slot| slot == field(42)));
+    forwarded
+        && role(49) == Some("application")
+        && (port_role == Some("application") && sink_role == Some("application")
+            || sink_role == Some("outbound")
+                && (port_role == Some("application")
+                    || port_role == Some("outbound") && field(36) == field(32)))
 }
 
 fn direction_h2_witnesses<'a>(
@@ -5811,7 +5932,21 @@ fn direction_h2_witnesses<'a>(
         let origin = row["origin"]
             .as_str()
             .ok_or("missing native driver receipt")?;
-        if !origins.contains(origin) || !direction_h2_origin(root, origin, &row["compiler"]) {
+        let compiler = &row["compiler"];
+        let body_matches = [("body_origin", 44), ("sink_body_origin", 45)]
+            .into_iter()
+            .all(|(field, index)| {
+                let body = &compiler[field];
+                body.is_null()
+                    || body.as_str().is_some_and(|body| {
+                        origins.contains(body)
+                            && direction_h2_body(body, &compiler["native"][index])
+                    })
+            });
+        if !origins.contains(origin)
+            || !direction_h2_origin(root, origin, compiler)
+            || !body_matches
+        {
             return Err("compiler witness does not match a native driver receipt".into());
         }
         let key: [String; 5] =
@@ -5834,7 +5969,87 @@ fn direction_h2_witnesses<'a>(
     Ok(witnesses)
 }
 
+fn direction_h2_legacy(key: &[&str; 5], symbol: &str, kind: DirectionRegistration) -> bool {
+    let [file, item, profile, position, "call"] = *key else {
+        return false;
+    };
+    if kind == DirectionRegistration::OutboundItem {
+        if (file, profile, position)
+            != (
+                "bins/gateway/src/bootstrap.rs",
+                "humaux_gateway/lib []",
+                "body.s1.c0.n1",
+            )
+        {
+            return false;
+        }
+        return match item {
+            "bootstrap::GuardPersistence::record" => {
+                symbol == "humaux_adapters::independent_audit::PostgresIndependentAudit::new"
+            }
+            "bootstrap::GuardPersistence::policy_facts"
+            | "bootstrap::GuardPersistence::reserve"
+            | "bootstrap::GuardPersistence::settle" => {
+                symbol == "humaux_adapters::audited_read_quota::PostgresReadQuota::new"
+            }
+            _ => false,
+        };
+    }
+    match (file, item, profile, position) {
+        (
+            "bins/maintenance/src/bootstrap.rs",
+            "bootstrap::drill_tenant_catalog",
+            "humaux-maintenance/bin []",
+            "body.s1.c0.n1",
+        ) => symbol == "humaux_adapters::maintenance_repo::drill_tenant_catalog",
+        (
+            "bins/maintenance/src/rebuild_cli.rs",
+            "rebuild_cli::wiring",
+            "humaux-maintenance/bin []",
+            "body.s3.c0.n2",
+        ) => symbol == "humaux_adapters::rebuild::maintenance_port",
+        (
+            "bins/admin/src/mechanism.rs",
+            "mechanism::connect_pool",
+            "humaux-admin/bin []",
+            "body.s3.c0.n1",
+        )
+        | (
+            "bins/consolidation-worker/src/bootstrap.rs",
+            "bootstrap::connect_pool",
+            "humaux-consolidation-worker/bin []",
+            "body.s3.c0.n1",
+        )
+        | (
+            "bins/maintenance/src/serve.rs",
+            "serve::connect_pool",
+            "humaux-maintenance/bin []",
+            "body.s3.c0.n1",
+        )
+        | (
+            "bins/private-worker/src/main.rs",
+            "connect_pool",
+            "humaux-private-worker/bin []",
+            "body.s3.c0.n1",
+        )
+        | (
+            "bins/public-worker/src/main.rs",
+            "connect_pool",
+            "humaux-public-worker/bin []",
+            "body.s3.c0.n1",
+        )
+        | (
+            "bins/retrieval-worker/src/main.rs",
+            "connect_pool",
+            "humaux-retrieval-worker/bin []",
+            "body.s2.c0.n1",
+        ) => symbol == "humaux_adapters::postgres::load_pool_settings",
+        _ => false,
+    }
+}
+
 fn direction_h2_apply(
+    root: &Path,
     witnesses: &BTreeMap<[String; 5], &serde_json::Value>,
     graph: &CallInventory,
     ledger: &BTreeMap<DirectionKey, DirectionRegistration>,
@@ -5872,6 +6087,7 @@ fn direction_h2_apply(
             report.hold(site, "stale-compiler-registration");
             continue;
         };
+        let kind = **kind;
         let (wiring, outbound) = direction_usage(graph, site, roles);
         let assembly = || {
             let point = &row["compiler"]["selected_name"];
@@ -5883,19 +6099,33 @@ fn direction_h2_apply(
                 ]))
                 .is_ok_and(|point| graph.direction_assemblies.contains(&point))
         };
-        let authorized = match kind {
-            DirectionRegistration::WiringItem | DirectionRegistration::WiringFile => {
+        let legacy = direction_h2_legacy(&key, &entry.symbol, kind)
+            && if kind == DirectionRegistration::OutboundItem {
+                outbound
+            } else {
                 wiring && assembly()
-            }
-            DirectionRegistration::OutboundItem => outbound,
-        };
+            };
+        let authorized = legacy
+            || direction_h2_native_use(
+                root,
+                &row["compiler"],
+                (wiring, outbound),
+                direction_h2_deferred_wiring(site, roles),
+                kind,
+                roles,
+            );
         if !authorized || !direction_h2_match(row, entry, site, roles) {
             report.hold(site, "stale-compiler-registration");
             continue;
         }
-        report
-            .candidates
-            .insert((*entry).clone(), (site.line, wiring, outbound));
+        report.candidates.insert(
+            (*entry).clone(),
+            (
+                site.line,
+                kind != DirectionRegistration::OutboundItem,
+                outbound,
+            ),
+        );
         report.holds.remove(&DirectionObservation::diagnostic(
             site,
             "unproved-associated-call",
@@ -5959,7 +6189,7 @@ fn direction_observe(root: &Path, h2: Option<&[String]>) -> Result<(), String> {
                 println!("compiler-proof-rejected\t{error}");
                 BTreeMap::new()
             });
-            direction_h2_apply(&witnesses, &graph, &ledger, &roles, &mut report);
+            direction_h2_apply(root, &witnesses, &graph, &ledger, &roles, &mut report);
         }
         None => {}
     }
@@ -18217,7 +18447,19 @@ pub fn run(args: &[String]) -> i32 {
         _ => None,
     };
     if args == ["--direction-observe"] || h2.is_some() {
-        return match direction_observe(&root, h2) {
+        let observed = match h2 {
+            Some([flag, args @ ..]) if flag == "--fixture" => {
+                direction_h2_scratch().and_then(|scratch| {
+                    let fixture = scratch.join("observer-fixture");
+                    if fixture.canonicalize().ok().as_ref() != Some(&fixture) {
+                        return Err("missing fixed H2 observer fixture".into());
+                    }
+                    direction_observe(&fixture, Some(args))
+                })
+            }
+            _ => direction_observe(&root, h2),
+        };
+        return match observed {
             Ok(()) => 0,
             Err(error) => {
                 eprintln!("direction-observe: {error}");

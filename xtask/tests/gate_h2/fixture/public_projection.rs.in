@@ -11,7 +11,148 @@ impl StoreRead for Concept {
 impl Concept {
     pub fn replacement() -> FixtureDbPool { FixtureDbPool }
 
-    pub fn make_pool() -> FixtureDbPool { FixtureDbPool }
+    pub fn make_pool() -> &'static (dyn crate::model::StoreReadDyn + Sync) { &FixtureDbPool }
 }
 
 pub struct FixtureDbPool;
+
+
+impl crate::model::StoreReadDyn for FixtureDbPool {}
+type Quota = &'static (dyn crate::model::StoreReadDyn + Sync);
+
+pub fn quota() -> Quota { &FixtureDbPool }
+
+mod same_name {
+    pub trait StoreReadDyn {}
+    impl StoreReadDyn for super::FixtureDbPool {}
+}
+
+pub fn fake_quota() -> &'static dyn same_name::StoreReadDyn { &FixtureDbPool }
+pub fn fake_consume(_: &dyn same_name::StoreReadDyn) {}
+
+pub fn effectful_quota() -> Quota {
+    Concept::load_from_store();
+    &FixtureDbPool
+}
+
+pub struct Policy;
+impl Default for Policy {
+    fn default() -> Self { Self }
+}
+pub fn install_policy(_: Policy) {}
+
+pub trait Internal {
+    fn policy() -> Policy;
+    fn in_txn(txn: &mut FixtureTxn) -> Policy;
+}
+impl Internal for Policy {
+    fn policy() -> Policy { Policy }
+    fn in_txn(_: &mut FixtureTxn) -> Policy { Policy }
+}
+impl crate::model::Factory for Policy {
+    fn create() -> Policy {
+        install_policy(Default::default());
+        install_other(Other::default());
+        <Self as impostor::Internal>::policy();
+        <Self as Internal>::policy()
+    }
+
+    fn other_self() -> Policy {
+        <Other as Internal>::policy()
+    }
+
+    fn same_txn(txn: &mut FixtureTxn) -> Policy {
+        <Self as Internal>::in_txn(&mut *txn)
+    }
+
+    fn wrong_txn(_: &mut FixtureTxn) -> Policy {
+        let mut other = FixtureTxn;
+        <Self as Internal>::in_txn(&mut other)
+    }
+
+    fn reassigned_txn<'a>(mut txn: &'a mut FixtureTxn, alternate: &'a mut FixtureTxn) -> Policy {
+        let _ = &*txn;
+        txn = alternate;
+        <Self as Internal>::in_txn(txn)
+    }
+
+    fn another_connection(_: &mut FixtureTxn) -> Policy {
+        <Self as Internal>::in_txn(&mut open_fixture_connection())
+    }
+}
+
+pub struct FixtureTxn;
+
+fn open_fixture_connection() -> FixtureTxn { FixtureTxn }
+
+pub struct Other;
+impl Internal for Other {
+    fn policy() -> Policy { Policy }
+    fn in_txn(_: &mut FixtureTxn) -> Policy { Policy }
+}
+
+impl Default for Other {
+    fn default() -> Self { Self }
+}
+fn install_other(_: Other) {}
+
+pub fn default_open<T: Default>() -> T {
+    T::default()
+}
+
+mod impostor {
+    pub trait Internal {
+        fn policy() -> super::Policy;
+    }
+
+    impl Internal for super::Policy {
+        fn policy() -> super::Policy { super::Policy }
+    }
+}
+
+pub fn generic_quota<T>(value: &T) -> &dyn crate::model::StoreReadDyn
+where T: crate::model::StoreReadDyn {
+    value
+}
+
+impl FixtureDbPool {
+    pub fn build() -> Self { Self }
+}
+
+pub async fn async_quota() -> Quota { &FixtureDbPool }
+
+pub struct FakeOption<T>(T);
+pub fn fake_wrapper() -> FakeOption<Quota> { FakeOption(&FixtureDbPool) }
+
+
+pub struct FixtureStore(&'static dyn crate::model::StoreReadDyn);
+
+impl crate::model::StoreReadDyn for FixtureStore {}
+
+impl FixtureStore {
+    pub fn new(quota: &'static dyn crate::model::StoreReadDyn) -> Self { Self(quota) }
+
+    pub fn with_effect(quota: &'static dyn crate::model::StoreReadDyn) -> Self {
+        Concept::load_from_store();
+        Self(quota)
+    }
+}
+
+
+pub trait LocalQuota {}
+impl LocalQuota for FixtureDbPool {}
+pub fn local_quota() -> &'static dyn LocalQuota { &FixtureDbPool }
+
+pub struct StoreWithLocalQuota(&'static dyn LocalQuota);
+impl crate::model::StoreReadDyn for StoreWithLocalQuota {}
+impl StoreWithLocalQuota {
+    pub fn new(port: &'static dyn LocalQuota) -> Self { Self(port) }
+}
+
+
+struct Substitute;
+impl crate::model::StoreReadDyn for Substitute {}
+
+impl FixtureStore {
+    pub fn substitute(_: &'static dyn crate::model::StoreReadDyn) -> Self { Self(&Substitute) }
+}
