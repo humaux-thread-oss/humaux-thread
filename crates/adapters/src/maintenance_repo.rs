@@ -789,10 +789,12 @@ async fn retention_execute(
         statements,
         audit_event_id: None,
     };
+    txn.commit().await?;
+    let mut audit_txn = exec.pool().begin().await?;
     receipt.audit_event_id = Some(
         guard
             .audit_retention(
-                &mut txn,
+                &mut audit_txn,
                 "PARTITION_DROPPED",
                 ("partition_registry", &registry_id.to_string()),
                 admin,
@@ -800,7 +802,7 @@ async fn retention_execute(
             )
             .await?,
     );
-    txn.commit().await?;
+    audit_txn.commit().await?;
     Ok(DropOutcome::Dropped(receipt))
 }
 
