@@ -3,13 +3,13 @@
 //!   HUMAUX_MAINTENANCE_QDRANT_HOST, HUMAUX_MAINTENANCE_QDRANT_PORT]; modules=[adapters::affect_repo, adapters::confirm_token_repo, adapters::maintenance_repo, adapters::postgres, adapters::projection_worker, adapters::provider_budget, adapters::provisioning, adapters::quota_repo, adapters::reasoning_route_onboarding, adapters::rebuild, adapters::retrieval_provisioning, adapters::stream_repo,
 //!   application::confirm, application::health, application::knowledge_backup, application::knowledge_backup::drill_projection, application::membership_admin, application::operator_provisioning, application::partition_retention, application::projection_maintenance, application::provider_budget, application::read_quota, application::reasoning_route_admin, application::scheduler,
 //!   domain::egress, maintenance::main, maintenance::resident, projection::stream]
-//! Called-by: [maintenance::drill, maintenance::health_serve, maintenance::main, maintenance::rebuild_cli, maintenance::retention, maintenance::serve]
+//! Called-by: [maintenance::drill, maintenance::health_serve, maintenance::main, maintenance::retention, maintenance::serve]
 //! Invariants: [binds the owner guard to the caller transaction; the application ports drive all operations]
 //! Spec: ADR-0053; ADR-0130 D2 / SLICE-15c
 
 use humaux_adapters::confirm_token_repo::PgConfirmationSweep;
 use humaux_adapters::maintenance_repo::{
-    self, MaintenanceError, MaintenanceGuardPort, MaintenanceServe, PartitionRetention, Txn,
+    MaintenanceError, MaintenanceGuardPort, MaintenanceServe, PartitionRetention, Txn,
 };
 use humaux_adapters::postgres::{
     MaintenanceDbPool, RetentionExecutor, RetrievalWorkerDbPool, RuntimeDbPool,
@@ -334,7 +334,7 @@ impl DrillSource {
     }
 
     pub(super) fn catalog(&self) -> impl DrillTenantCatalog<Error: Into<OperatorError>> + '_ {
-        self.0.drill_catalog(tenant_page_reader())
+        drill_tenant_catalog(&self.0)
     }
 }
 
@@ -365,7 +365,7 @@ impl RestoredDrill {
     }
 
     pub(super) fn catalog(&self) -> impl DrillTenantCatalog + '_ {
-        self.maintenance.drill_catalog(tenant_page_reader())
+        drill_tenant_catalog(&self.maintenance)
     }
 
     pub(super) fn fingerprints(&self) -> impl DrillWorkerFingerprint<Binding = WorkerLabel> + '_ {
@@ -377,10 +377,10 @@ impl RestoredDrill {
     }
 }
 
-pub(super) fn tenant_page_reader() -> rebuild::TenantPageReadPort {
-    |pool, after, limit| {
-        Box::pin(async move { Ok(maintenance_repo::tenant_page(pool, after, limit).await?) })
-    }
+fn drill_tenant_catalog(
+    pool: &MaintenanceDbPool,
+) -> impl DrillTenantCatalog<Error = ProvisioningError> + '_ {
+    humaux_adapters::maintenance_repo::drill_tenant_catalog(pool)
 }
 
 struct Projection<'a> {

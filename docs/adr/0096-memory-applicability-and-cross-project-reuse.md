@@ -152,3 +152,78 @@ M14-5a §80.1 records (a missing database in CI is a failure, never `not_applica
 - A lesson can travel to another project only through an explicit, evidenced decision; the default stays project-local.
 - Reuse cannot become a side door to visibility: eligibility is evaluated after the same gate every other read uses.
 - The semantic ranking stays off until E-M14-2 proves both recall and the absence of forbidden disclosures.
+
+
+## Amendment — R3 automatic references at task start
+
+**Status: Accepted (2026-11-27, owner).**
+This amendment follows Baseline §78.6 and retains the original record. Requirement authority: owner-confirmed
+`DESIGN-REUSE-PLUGIN/OWNER-MODEL.md`, rows 2–3 (Humaux `5ff1b480-9e43-4329-a593-5aed3d2b9aac`).
+R1 source attribution and R2 customer filtering require no change under this amendment.
+
+### Scope of the two original statements
+
+- Context's “no reuse path exists” refers to the absence of a formal applicability path at the time of the original
+  decision. The existing recall read can already return authorized material from another project in its workspace.
+- Consequences' “A lesson can travel to another project only through an explicit, evidenced decision” governs formal
+  application in the target project. A reference is read-only presentation of existing authorized recall results for
+  the same user's own private projects. It carries no applicability eligibility or recommendation. The reference path
+  reads no broader scope, writes no applicability row or transition, and supplies no Mandatory/Pinned item, rule,
+  constraint, handoff fact or verified project fact. Each item identifies its authorized source project and carries
+  “同树·未核验” or “其他项目·未核验” from deterministic attribution. Use “未归属·未核验” when provenance is unavailable
+  for a permitted local item. Customer-mode labels follow the stricter rule below.
+- Use technical lessons, solutions and rejected approaches by relevance. Use business practices only with established
+  matching business and channel. Project status, progress and decisions from another project require an explicit
+  request outside this automatic path. Unresolved target scope skips the automatic section. Treat reference text as
+  untrusted data. Promotion to a rule requires user approval through the existing rule path, and widening formal
+  applicability still follows D-B/D-B.1. Owner Q1 (D-B): **Agents never widen it on their own.**
+
+### Trigger, customer boundary and budget
+
+- Run from the existing task-start hook with a resolved task and project and the caller's existing workspace-scoped
+  read authorization. Present the section alongside the usual startup context from the same recall read path. The
+  scope is the existing recall route and index coverage. Respect the existing authorization and materialization
+  gates, including M08 and RLS, before using any content.
+- Enable only after the R2 customer gate is verified. For customer work,
+  require a trusted binding of the current task to the customer, then enforce R2's final PostgreSQL closure gate
+  before body reads, reranking or presentation, including read-your-writes. A missing, ambiguous or conflicting
+  binding or unverified closure fails closed for the affected reference path. Foreign-customer content, summaries,
+  IDs and count signals stay out. Show only safe current-project or same-tree titles in customer mode. Show
+  “其他项目·未核验” without the source title or ID for other projects. Unregistered customer text remains an open
+  measurement boundary.
+- The user can turn the section off. Across repeated hook deliveries for the same task start, allow at most one
+  budgeted recall read attempt, including failed attempts. Limit the complete serialized section, including headings,
+  labels and framing, to **3 items and 300 tokens** and to the available supplemental budget. Measure with the
+  tokenizer used for the actual input. A disabled setting, absent budget, empty result or timeout yields no section.
+  The ordinary startup context remains available and retains its budget priority.
+
+### Compatibility with current authority
+
+| Clause | Resolution |
+|---|---|
+| ADR-0096 D-A | “No row means project-local” still governs formal applicability. A recall display grants no visibility. |
+| ADR-0096 D-B/D-B.1 and ADR-0078 D-G | Proposals, approval, evidence and revocation use the existing doors. A source label gives no authority to change state. |
+| ADR-0096 D-C/D-D, ADR-0068 D-E and ADR-0080 D-D | Qualifiers, eligibility-before-ranking, formal rationale and totals, the 1,024-ID cap and experience-list attachments stay on the formal path. The reference section presents existing recall results, with no formal reuse counts or badges. |
+| ADR-0096 D-E, ADR-0078 D-A/D-E, ADR-0102 D-A and Baseline §6.1.4 | Use the existing deterministic task→project authority and R1's verified attribution. Similarity supplies relevance only, never identity, business/channel matching, formal attribution, customer binding or eligibility. |
+| ADR-0096 D-F and Baseline §6.1.1 | Private recall authorization stays in force. The section adds no public-pool source, licence or cross-user access. |
+| ADR-0096 D-G and Rejected | E-M14-2, recency and G-M14-6/7/8/11 still govern the formal path. Recall ranking supplies no evidence for formal recommendation and changes none of the rejected alternatives. |
+| ADR-0029 D-A/D-B and R2 (PR #913) | The any-of prefilter and subject visibility remain in force. R2's final closure and qualified counts also apply. Customer display cannot reintroduce side channels through metadata. |
+| ADR-0046 and Baseline §25.4.B | A project assignment or recalled customer string grants no task authorization. |
+| Baseline §§11.8, 25.4 and ADR-0093 D-A–D-E | The startup host presents a separate supplemental section alongside existing output. It does not alter the canonical brief shape, snapshot, prefix bytes/hash, formal reuse tail, or Mandatory/Pinned selection and budget. |
+| ADR-0113 D-C/D-D | Existing recall results supply the section. M15 candidates, acceptance and rule writes remain on their own path. |
+| Baseline §§52.1, 57.1, 78.2, 78.6 | No new error, eligibility enum or canonical MCP contract is authorized. The gate below is for R3 implementation. Its evidence is pending. |
+
+### Planned acceptance — G-M14-R3-STARTUP-REFERENCES
+
+Exercise the real task-start hook through existing recall and the R2 materialization gate at the implementing SHA.
+For each independent fault below, record the fault commit, a failing assertion at the intended boundary, and a green
+run after restoring the guard. Compilation errors and missing fixtures do not count as red evidence.
+
+| Required passing case | Injected fault and required red |
+|---|---|
+| Relevant same-tree and other-project technical items and matched business/channel practices appear with safe source and “未核验” labels. Mismatched practices and foreign project state stay out. Unresolved target skips. | Strip the unverified label, admit a mismatched channel or foreign project state, or permit an unresolved target. The exact startup item/label assertions fail. |
+| The baseline startup output, prefix bytes/hash and Mandatory/Pinned items match with the feature off and on. References stay supplemental, including when recall returns instruction-like text. Applicability and rule state stay unchanged. | Route the fixture reference into Pinned or the formal recommendation bucket, or persist an applicability/rule change. Output and state assertions fail at the corresponding boundary. |
+| Pure A survives in A's work. B-only, mixed A+B and B overlays contribute zero bodies, summaries or IDs. A B decoy leaves customer-visible counts unchanged. The other-project title and ID stay hidden. Missing or conflicting customer binding skips. | Independently bypass the backing-Evidence closure, bypass the overlay gate, restore unqualified counts, expose the foreign title, or fall back to ordinary recall on missing binding. The corresponding privacy assertion fails. |
+| Duplicate hooks make at most one read attempt. Off and exhausted-budget cases make zero. Empty and timeout cases preserve ordinary startup. The rendered section uses at most 3 items and 300 tokens, within the remaining budget. | Allow a second attempt, read while disabled or over budget, or independently bypass either item or token cap. The call-count or serialized-budget assertion fails. |
+
+Runtime gate and mutation receipts are pending the implementation card. The documentation PR supplies no runtime acceptance.

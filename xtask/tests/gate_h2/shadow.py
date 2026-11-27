@@ -19,14 +19,19 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 NIGHTLY = "+nightly-2026-11-23"
 STABLE = "+1.100.0"
-# ADR-0139 baseline from #922 and the approved registration delta from R923 artifact 15179787979.
+# ADR-0139 snapshot from the D12 compiler artifact 15182654269.
 BASELINE = {
-    "rows": 90770,
-    "before": "09c796d52d11f95f0c72a41ac278f6d0a7ba982525e7031a5d7749939dbb4c28",
-    "after": "1b7d94f1fd5b405229e0838e1f4111acd97b6f77ef04eeceafda96d64e4b8c6f",
+    "rows": 90764,
+    "before": "592e7022d1ac0fce3b7276e9d151bbcd789c38ea5322cf1dcda9a91a4287ec75",
+    "after": "58a9883872f910a0ca5682864784cfb870d50f81b28a47699a306b7e615a0471",
     "registrations": [
         ["bins/admin/src/mechanism.rs","mechanism::connect_pool","humaux-admin/bin []","body.s3.c0.n1","call"],
         ["bins/consolidation-worker/src/bootstrap.rs","bootstrap::connect_pool","humaux-consolidation-worker/bin []","body.s3.c0.n1","call"],
+        ["bins/gateway/src/bootstrap.rs","bootstrap::GuardPersistence::policy_facts","humaux_gateway/lib []","body.s1.c0.n1","call"],
+        ["bins/gateway/src/bootstrap.rs","bootstrap::GuardPersistence::record","humaux_gateway/lib []","body.s1.c0.n1","call"],
+        ["bins/gateway/src/bootstrap.rs","bootstrap::GuardPersistence::reserve","humaux_gateway/lib []","body.s1.c0.n1","call"],
+        ["bins/gateway/src/bootstrap.rs","bootstrap::GuardPersistence::settle","humaux_gateway/lib []","body.s1.c0.n1","call"],
+        ["bins/maintenance/src/bootstrap.rs","bootstrap::drill_tenant_catalog","humaux-maintenance/bin []","body.s1.c0.n1","call"],
         ["bins/maintenance/src/rebuild_cli.rs","rebuild_cli::wiring","humaux-maintenance/bin []","body.s3.c0.n2","call"],
         ["bins/maintenance/src/serve.rs","serve::connect_pool","humaux-maintenance/bin []","body.s3.c0.n1","call"],
         ["bins/private-worker/src/main.rs","connect_pool","humaux-private-worker/bin []","body.s3.c0.n1","call"],
