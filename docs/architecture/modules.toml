@@ -541,7 +541,7 @@ profile = "humaux_gateway/lib []"
 kind = "outbound-item"
 basis = "ADR-0139:32,49,61; independent audit persistence implements the application audit port"
 targets = [
-  { symbol = "humaux_adapters::independent_audit::PostgresIndependentAudit::new", definition = "crates/adapters/src/independent_audit.rs", facades = [], sites = ["body.s1.c0.n1:call"] },
+  { symbol = "humaux_adapters::independent_audit::PostgresIndependentAudit::new", definition = "crates/adapters/src/independent_audit.rs", facades = [], sites = ["body.s1.c0.n99:call"] },
 ]
 
 [[direction_wiring]]
