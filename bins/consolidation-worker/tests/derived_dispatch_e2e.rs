@@ -1284,13 +1284,102 @@ fn readyz_binary_names_postgresql_when_the_database_is_down() {
     );
 }
 
+#[test]
+fn resident_factory_rejects_wrong_server_uid_before_request() {
+    let _guard = SERIAL_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+    run_db_fixture::<DispatchFixture, _>(
+        "resident_factory_rejects_wrong_server_uid_before_request",
+        |mut handle| {
+            let wrong_uid = own_uid() ^ 1;
+            let (request, closed_after) = observe_resident_rpc(&mut handle, wrong_uid, 5);
+            assert_eq!(
+                (request.first(), closed_after.is_some()),
+                (None, true),
+                "configured wrong server UID must close the connection before any request bytes"
+            );
+        },
+    );
+}
+
+#[test]
+fn resident_factory_honors_configured_dial_timeout() {
+    let _guard = SERIAL_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+    for (seconds, bounds) in [(2, 1.0..4.0), (8, 6.0..11.0)] {
+        run_db_fixture::<DispatchFixture, _>(
+            "resident_factory_honors_configured_dial_timeout",
+            |mut handle| {
+                let (request, closed_after) = observe_resident_rpc(&mut handle, own_uid(), seconds);
+                assert_eq!(
+                    request.first(),
+                    Some(&b'P'),
+                    "POST on the UID-checked socket"
+                );
+                let observed = closed_after.map(|elapsed| elapsed.as_secs_f64());
+                assert!(
+                    observed.is_some_and(|elapsed| bounds.contains(&elapsed)),
+                    "configured dial timeout {seconds}s: observed closure {observed:?}s, expected {bounds:?}s"
+                );
+            },
+        );
+    }
+}
+
+fn observe_resident_rpc(
+    handle: &mut Handle,
+    expected_uid: u32,
+    dial_timeout_secs: u64,
+) -> (Vec<u8>, Option<std::time::Duration>) {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
+    use tokio::io::AsyncReadExt;
+
+    warm_binary();
+    seed_memory(handle, 0);
+    let path = socket_path("factory");
+    let listener = handle.rt.block_on(async {
+        // dep: UDS(serve) — unix-socket RPC
+        tokio::net::UnixListener::bind(&path).expect("bind the stand-in private-worker socket")
+    });
+    std::fs::set_permissions(&path, PermissionsExt::from_mode(0o660))
+        .expect("chmod the stand-in socket");
+    let dsn = dsn_as_role(&handle.dsn, "role_consolidation_worker");
+    let child = serve_command(&dsn, &path.to_string_lossy())
+        .env(
+            "HUMAUX_CONSOLIDATION_WORKER_RPC_SERVER_UID",
+            expected_uid.to_string(),
+        )
+        .env("HUMAUX_CONSOLIDATION_WORKER_CALL_TTL_SECS", "30")
+        .env(
+            "HUMAUX_CONSOLIDATION_WORKER_DIAL_TIMEOUT_SECS",
+            dial_timeout_secs.to_string(),
+        )
+        .arg("--serve")
+        .spawn_reaped("spawn humaux-consolidation-worker --serve");
+    let result = handle.rt.block_on(async {
+        let (mut stream, _) = tokio::time::timeout(Duration::from_secs(60), listener.accept())
+            .await
+            .expect("resident dispatch must dial the stand-in socket")
+            .expect("accept the resident dial");
+        let accepted_at = Instant::now();
+        let mut request = Vec::new();
+        let closed_after =
+            tokio::time::timeout(Duration::from_secs(12), stream.read_to_end(&mut request))
+                .await
+                .ok()
+                .map(|result| {
+                    result.expect("read the resident dial until EOF");
+                    accepted_at.elapsed()
+                });
+        (request, closed_after)
+    });
+    drop(child);
+    std::fs::remove_file(path).expect("unlink the stand-in socket");
+    result
+}
+
 /// (11) ADR-0037 D3, the card's acceptance item asserted against the BINARY and then against
 /// SQL: SIGTERM delivered while a pass is genuinely in flight must drain and exit ZERO, leaving
 /// no job `PROCESSING` with a live lease that only expiry could free.
-///
-/// "In flight" is made deterministic rather than hoped for: the stand-in private-worker socket
-/// ACCEPTS the connection and then never answers, so the claimed job sits in the §11.8 inference
-/// hop until `HUMAUX_CONSOLIDATION_WORKER_DIAL_TIMEOUT_SECS` elapses.
 ///
 /// 注错: move the `shutdown.recv()` arm from the poll wait INTO the pass (cancel `dispatch_pass`
 /// mid-flight) ⇒ the claimed job is left `PROCESSING` with a live lease and the final assertion
