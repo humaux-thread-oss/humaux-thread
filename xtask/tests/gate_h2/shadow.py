@@ -164,6 +164,8 @@ def i888_report(origins, root):
         "before": sum(counts.values()), "after": len(counts),
         "before_minus_after": [(key, n - 1) for key, n in sorted(counts.items()) if n > 1],
         "after_minus_before": [], "evidence": sorted(evidence),
+        "transaction_denials": sorted({key for key, kind, _, field, _, _ in evidence
+                                       if kind == "transaction" and field == "-"}),
     }
 
 
@@ -175,28 +177,31 @@ def i888_check(report, check):
         assert len(methods) == 4 and {key[3] for key in methods} == {
             "i888::left::{impl#0}::new", "i888::right::{impl#0}::new"
         }, "same-named constructors lost their distinct compiler definitions"
-        assert len({key[4] for key in methods}) == 2, methods
+        assert len({tuple(key[4]) for key in methods}) == 2, methods
         literals = [key for key, kind, resolution, *_ in evidence
                     if kind == "constructor" and resolution == "selected" and key[3] == "i888::Record"]
         assert len(literals) == 2 and literals[0][4] == literals[1][4], literals
     elif check == "positions":
         repeated = [key for key, removed in report["before_minus_after"]
                     if key[3] == "i888::left::{impl#0}::new" and removed == 1]
-        assert len(repeated) == 3 and len({key[:3] for key in repeated}) == 3, (
+        assert len(repeated) == 3 and len({tuple(key[:3]) for key in repeated}) == 3, (
             "two columns must survive repeated compiler positions"
         )
         assert len({key[1] for key in repeated}) == 2, repeated
         assert report["before"] == 2 * report["after"], report
     else:
         assert check == "transactions"
-        bindings = {owner.rsplit("::", 1)[-1]: (field, receiver)
-                    for _, kind, _, field, receiver, owner in evidence if kind == "transaction"}
+        bindings = {owner.rsplit("::", 1)[-1]: (key, field, receiver)
+                    for key, kind, _, field, receiver, owner in evidence if kind == "transaction"}
         assert set(bindings) == {"original_receiver", "wrong_field", "shadowed_receiver", "reassigned_field"}, (
             "missing compiler transaction controls"
         )
-        field, receiver = bindings.pop("original_receiver")
-        assert field == "i888::Exchange::txn" and receiver[1] > 0, "original receiver needs a field binding"
-        assert all(field == "-" and not receiver[1] for field, receiver in bindings.values()), (
+        key, field, receiver = bindings.pop("original_receiver")
+        denied = report["transaction_denials"]
+        assert field == "i888::Exchange::txn" and receiver[1] > 0 and key not in denied, (
+            "original receiver needs a field binding"
+        )
+        assert all(field == "-" and not receiver[1] and key in denied for key, field, receiver in bindings.values()), (
             "another field, shadowed receiver or reassigned field acquired transaction evidence"
         )
 
@@ -232,26 +237,40 @@ def i888_fixture(work, evidence, driver, sysroot):
 
     report = compile_fixture("green", original)
     dump(evidence / "i888-fixture.json", report)
-    for check, before, after, expected in (
-        ("definitions", "use right::Port", "use left::Port",
+    door = "        read_effective_entitlements_in_txn(&mut self.txn);"
+    for case, check, before, after, expected in (
+        ("definitions", "definitions", "use right::Port", "use left::Port",
          "same-named constructors lost their distinct compiler definitions"),
-        ("positions", "left::Port::new(), left::Port::new()", "left::Port::new()",
+        ("positions", "positions", "left::Port::new(), left::Port::new()", "left::Port::new()",
          "two columns must survive repeated compiler positions"),
-        ("transactions", "in_txn(&mut self.txn)", "in_txn(&mut self.other)",
+        ("transactions", "transactions", "in_txn(&mut self.txn)", "in_txn(&mut self.other)",
+         "original receiver needs a field binding"),
+        ("transactions-swap", "transactions", door,
+         "        std::mem::swap(&mut self.txn, &mut self.other);\n" + door,
+         "original receiver needs a field binding"),
+        ("transactions-helper", "transactions", door,
+         "        let slot = &mut self.txn;\n"
+         "        replace_slot(slot, std::mem::replace(&mut self.other, Txn(2)));\n" + door,
          "original receiver needs a field binding"),
     ):
         assert before in original, check
         changed = original.replace(before, after, 1)
-        fault = compile_fixture(check, changed)
-        (evidence / f"i888-{check}-source.patch").write_text("".join(unified_diff(
+        fault = compile_fixture(case, changed)
+        if case.startswith("transactions-"):
+            _, = (key for key, kind, _, _, _, owner in fault["evidence"]
+                  if kind == "transaction" and owner.endswith("::original_receiver")
+                  and key in fault["transaction_denials"])
+        (evidence / f"i888-{case}-source.patch").write_text("".join(unified_diff(
             original.splitlines(keepends=True), changed.splitlines(keepends=True),
-            fromfile="green/lib.rs", tofile=f"{check}/lib.rs",
+            fromfile="green/lib.rs", tofile=f"{case}/lib.rs",
         )))
-        first_red(evidence, f"i888-{check}", "verify-i888", {"report": report, "check": check},
+        first_red(evidence, f"i888-{case}", "verify-i888", {"report": report, "check": check},
                   {"report": fault, "check": check}, expected)
-        i888_check(report, check)
     source.write_text(original)
-    (evidence / "i888-fixture-green.log").write_text("Definitions, unique positions and transaction bindings verified\n")
+    for check in ("definitions", "positions", "transactions"):
+        run([sys.executable, HERE / "shadow.py", "verify-i888"],
+            input=json.dumps({"report": report, "check": check}))
+    (evidence / "i888-fixture-green.log").write_text("verify-i888 JSON EXIT=0: definitions, positions, transactions\n")
 
 
 def i888_production_check(report):

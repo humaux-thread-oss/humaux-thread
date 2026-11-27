@@ -5646,9 +5646,16 @@ fn direction_compiler_observation(root: &Path, origins: &str) -> Result<serde_js
         .filter(|(_, n)| **n > 1)
         .map(|(key, n)| (key, n - 1))
         .collect::<Vec<_>>();
+    let transaction_denials: BTreeSet<_> = evidence
+        .iter()
+        .filter_map(|(key, kind, _, field, _, _)| {
+            (*kind == "transaction" && *field == "-").then_some(key)
+        })
+        .collect();
     Ok(serde_json::json!({
         "before": positions.values().sum::<usize>(), "after": positions.len(),
         "before_minus_after": duplicates, "after_minus_before": [], "evidence": evidence,
+        "transaction_denials": transaction_denials,
     }))
 }
 
@@ -21653,6 +21660,25 @@ basis = "ADR-0139 U3; fixture"
             .map(|key| key.item.as_str())
             .collect();
         assert_eq!(calls, ["production"]);
+    }
+
+    #[test]
+    fn direction_compiler_transaction_denies_missing_handle() {
+        let receipts = concat!(
+            "unit\tcrate\t\ttarget\tout\ti888-position\tcrates/test/src/lib.rs:2:3\tcrate::door\tcrates/test/src/lib.rs:9:1\ttransaction\tselected\tcrate::Exchange::txn\tcrates/test/src/lib.rs:1:8\tcrate::first\n",
+            "unit\tcrate\t\ttarget\tout\ti888-position\tcrates/test/src/lib.rs:5:3\tcrate::door\tcrates/test/src/lib.rs:9:1\ttransaction\tselected\t-\t-\tcrate::second\n",
+        );
+        let report = direction_compiler_observation(Path::new("/unused"), receipts).unwrap();
+        assert_eq!(
+            report["transaction_denials"],
+            serde_json::json!([[
+                "crates/test/src/lib.rs",
+                5,
+                3,
+                "crate::door",
+                ["crates/test/src/lib.rs", 9, 1]
+            ]]),
+        );
     }
 
     fn direction_review_txn_binding(parameters: &str, body: &str) -> Option<&'static str> {

@@ -1989,7 +1989,7 @@ impl<'tcx> Calls<'_, 'tcx> {
     }
 
     fn transaction_binding(&self, callee: &Expr<'tcx>) -> Option<(DefId, Span)> {
-        use rustc_hir::{BindingMode, HirId, LocalSource, Mutability, PatKind};
+        use rustc_hir::{BorrowKind, Mutability};
 
         let tcx = self.tcx;
         let typeck = tcx.typeck(self.typeck_root);
@@ -1999,20 +1999,12 @@ impl<'tcx> Calls<'_, 'tcx> {
         let ExprKind::Call(_, [first, ..]) = call.kind else {
             return None;
         };
-        let ExprKind::AddrOf(_, Mutability::Mut, place) = first.kind else {
+        let ExprKind::AddrOf(BorrowKind::Ref, Mutability::Mut, place) = first.kind else {
             return None;
         };
         let ExprKind::Field(base, _) = place.kind else {
             return None;
         };
-        let binding = |expr: &Expr<'_>| match expr.kind {
-            ExprKind::Path(ref path) => match typeck.qpath_res(path, expr.hir_id) {
-                Res::Local(id) => Some(id),
-                _ => None,
-            },
-            _ => None,
-        };
-        let local = binding(base)?;
         let root = self.typeck_root.to_def_id();
         let implementation = tcx.impl_of_assoc(root)?;
         let owner_type = tcx
@@ -2030,66 +2022,163 @@ impl<'tcx> Calls<'_, 'tcx> {
             return None;
         }
         let receiver = tcx.hir_body_owned_by(self.typeck_root).params.first()?.pat;
-        let PatKind::Binding(_, receiver_id, _, None) = receiver.kind else {
-            return None;
-        };
-        let mut tracked = vec![local];
-        // Rust async lowering and async_trait can move the receiver into generated bindings.
-        while *tracked.last()? != receiver_id {
-            let id = *tracked.last()?;
-            let Node::Pat(pat) = tcx.hir_node(id) else {
-                return None;
-            };
-            let Node::LetStmt(statement) = tcx.hir_node(tcx.parent_hir_id(id)) else {
-                return None;
-            };
-            if !matches!(statement.source, LocalSource::AsyncFn) && !statement.span.from_expansion()
-                || !matches!(pat.kind, PatKind::Binding(BindingMode(_, _), bound, _, None) if bound == id)
-            {
-                return None;
-            }
-            tracked.push(binding(statement.init?)?);
+        self.transaction_slot_intact(self.typeck_root, Some(field.did), Some(first.hir_id))
+            .then_some((field.did, receiver.span))
+    }
+
+    fn transaction_slot_intact(
+        &self,
+        owner: LocalDefId,
+        field: Option<DefId>,
+        witness: Option<rustc_hir::HirId>,
+    ) -> bool {
+        use rustc_hir::{BodyId, BorrowKind, HirId, LocalSource, Mutability, PatKind, UnOp};
+
+        struct Uses<'a, 'b, 'tcx> {
+            calls: &'a Calls<'b, 'tcx>,
+            owner: LocalDefId,
+            field: Option<DefId>,
+            witness: Option<HirId>,
+            bindings: Vec<HirId>,
+            intact: bool,
+            proved_use: bool,
         }
 
-        struct Writes<'a, F, G> {
-            tracked: &'a [HirId],
-            binding: F,
-            same_field: G,
-            found: bool,
-        }
-        impl<'tcx, F, G> Visitor<'tcx> for Writes<'_, F, G>
-        where
-            F: Fn(&Expr<'_>) -> Option<HirId>,
-            G: Fn(HirId) -> bool,
-        {
-            fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
-                if let ExprKind::Assign(mut lhs, ..) | ExprKind::AssignOp(_, mut lhs, _) = expr.kind
-                {
-                    let mut accessed_field = None;
-                    loop {
-                        match lhs.kind {
-                            ExprKind::Unary(rustc_hir::UnOp::Deref, base) => lhs = base,
-                            ExprKind::Field(base, _) => {
-                                accessed_field = Some(lhs.hir_id);
-                                lhs = base;
-                            }
-                            _ => break,
+        impl<'tcx> Uses<'_, '_, 'tcx> {
+            fn intact_use(&mut self, mut place: &'tcx Expr<'tcx>) -> bool {
+                let tcx = self.calls.tcx;
+                let typeck = tcx.typeck(self.owner);
+                let mut at_slot = self.field.is_none();
+                for (_, node) in tcx.hir_parent_iter(place.hir_id) {
+                    let Node::Expr(parent) = node else {
+                        // Track receiver forwarding from native async lowering and async_trait.
+                        if let Node::LetStmt(statement) = node
+                            && (matches!(statement.source, LocalSource::AsyncFn)
+                                || statement.span.from_expansion())
+                            && let PatKind::Binding(_, binding, _, None) = statement.pat.kind
+                            && statement
+                                .init
+                                .is_some_and(|init| init.hir_id == place.hir_id)
+                            && matches!(place.kind, ExprKind::Path(_))
+                        {
+                            self.bindings.push(binding);
+                            return true;
                         }
+                        return false;
+                    };
+                    match parent.kind {
+                        ExprKind::Field(base, _) if !at_slot && base.hir_id == place.hir_id => {
+                            let Some(adt) = typeck
+                                .expr_ty_adjusted(base)
+                                .peel_refs()
+                                .ty_adt_def()
+                                .filter(|adt| adt.is_struct())
+                            else {
+                                return false;
+                            };
+                            let member = adt.non_enum_variant().fields
+                                [typeck.field_index(parent.hir_id)]
+                            .did;
+                            if self.field != Some(member) {
+                                return true;
+                            }
+                            at_slot = true;
+                        }
+                        ExprKind::Unary(UnOp::Deref, _) if typeck.expr_ty(place).is_ref() => {}
+                        ExprKind::Unary(UnOp::Deref, _) if at_slot => {
+                            // SQLx only exposes the connection behind the transaction at this projection.
+                            let connection =
+                                typeck.expr_ty(place).ty_adt_def().is_some_and(|adt| {
+                                    self.calls.canonical_name(adt.did())
+                                        == "sqlx_core::transaction::Transaction"
+                                }) && typeck.expr_ty(parent).ty_adt_def().is_some_and(|adt| {
+                                    self.calls.canonical_name(adt.did())
+                                        == "sqlx_postgres::connection::PgConnection"
+                                });
+                            self.proved_use |= connection && self.witness.is_none();
+                            return connection;
+                        }
+                        ExprKind::AddrOf(BorrowKind::Ref, Mutability::Mut, _) if at_slot => {
+                            if self.witness == Some(parent.hir_id) {
+                                self.proved_use = true;
+                                return true;
+                            }
+                            let Node::Expr(call) = tcx.hir_node(tcx.parent_hir_id(parent.hir_id))
+                            else {
+                                return false;
+                            };
+                            return self.witness.is_some()
+                                && matches!(call.kind, ExprKind::Call(_, [first, ..]) if first.hir_id == parent.hir_id)
+                                && self.calls.called(call, self.owner).is_some_and(|id| {
+                                    self.calls.canonical_name(id)
+                                        == "humaux_adapters::session_repo::chooser_session_live"
+                                        && id.as_local().is_some_and(|helper| {
+                                            self.calls.transaction_slot_intact(helper, None, None)
+                                        })
+                                });
+                        }
+                        ExprKind::MethodCall(_, receiver, ..)
+                            if !at_slot && receiver.hir_id == place.hir_id =>
+                        {
+                            return self.witness.is_some()
+                                && self.calls.called(parent, self.owner).is_some_and(|id| {
+                                    self.calls.registration_symbol(id).as_deref()
+                                        == Some("humaux_adapters::oauth_repo::OAuthTxn::issue_code")
+                                        && id.as_local().is_some_and(|helper| {
+                                            self.calls
+                                                .transaction_slot_intact(helper, self.field, None)
+                                        })
+                                });
+                        }
+                        _ => return false,
                     }
-                    self.found |= (self.binding)(lhs).is_some_and(|id| self.tracked.contains(&id))
-                        && accessed_field.is_none_or(&self.same_field);
+                    place = parent;
+                }
+                false
+            }
+        }
+
+        impl<'tcx> Visitor<'tcx> for Uses<'_, '_, 'tcx> {
+            fn visit_nested_body(&mut self, body: BodyId) {
+                self.visit_body(self.calls.tcx.hir_body(body));
+            }
+
+            fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
+                if !self.intact {
+                    return;
+                }
+                if let ExprKind::Path(ref path) = expr.kind
+                    && let Res::Local(id) = self
+                        .calls
+                        .tcx
+                        .typeck(self.owner)
+                        .qpath_res(path, expr.hir_id)
+                    && self.bindings.contains(&id)
+                {
+                    self.intact = self.intact_use(expr);
                 }
                 intravisit::walk_expr(self, expr);
             }
         }
-        let mut writes = Writes {
-            tracked: &tracked,
-            binding,
-            same_field: |id| typeck.field_index(id) == field_index,
-            found: false,
+
+        let body = self.tcx.hir_body_owned_by(owner);
+        let Some(parameter) = body.params.first() else {
+            return false;
         };
-        writes.visit_body(tcx.hir_body_owned_by(self.owner));
-        (!writes.found).then_some((field.did, receiver.span))
+        let PatKind::Binding(_, binding, _, None) = parameter.pat.kind else {
+            return false;
+        };
+        let mut uses = Uses {
+            calls: self,
+            owner,
+            field,
+            witness,
+            bindings: vec![binding],
+            intact: true,
+            proved_use: false,
+        };
+        uses.visit_body(body);
+        uses.intact && uses.proved_use
     }
 
     fn observation(
