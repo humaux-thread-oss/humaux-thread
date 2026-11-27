@@ -308,15 +308,22 @@ async fn auto_redrive_schema_failed(
         }
     }
     let rearmed = i64::try_from(redriven.len()).unwrap_or(i64::MAX);
-    guard
+    let mut audit_txn = sqlx::Acquire::begin(&mut txn).await?;
+    let audited = guard
         .audit_redrive(
-            &mut txn,
+            &mut audit_txn,
             tenant,
             &ids.join(","),
             audit,
             json!({ "redriven": redriven, "skipped": skipped }),
         )
-        .await?;
+        .await;
+    if let Err(error) = audited {
+        audit_txn.rollback().await?;
+        txn.commit().await?;
+        return Err(error);
+    }
+    audit_txn.commit().await?;
     txn.commit().await?;
     Ok(rearmed)
 }
