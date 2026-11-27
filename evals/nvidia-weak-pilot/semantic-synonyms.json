@@ -1,0 +1,29 @@
+{
+  "V2-02": {
+    "The finite-pressure spool on Starlit Bracket now runs in idle mode": "Starlit Bracket 的 finite-pressure spool 现运行于 idle 模式",
+    "Its warning light is currently disabled": "该 spool 的警示灯当前被禁用"
+  },
+  "V2-06": {
+    "The board adopted the double-check route for Sapphire Nip": "board 为 Sapphire Nip 采用 double-check 路线"
+  },
+  "V2-07": {
+    "The Plover Loft demonstration has passed its compliance check": "Plover Loft 演示已通过合规检查"
+  },
+  "V2-09": {
+    "绢松的夜班检修": "绢松夜班检修",
+    "要先取得实际断电确认": "须先取得实际断电确认"
+  },
+  "V2-14": {
+    "During the joint Copper Sleet rehearsal, a renamed folder invalidated two proof links": "联合 Copper Sleet 演练中文件夹改名使两个校验链接失效"
+  },
+  "V2-20": {
+    "接近 16 转就卡住": "接近 16 转即卡住"
+  },
+  "V2-29": {
+    "Silver Lute inventory requires two independent signatures": "Silver Lute 入库须两次独立签名",
+    "Unsigned packs cannot enter storage": "未签名包装不得入库"
+  },
+  "V2-31": {
+    "砂桅演练已否决凌晨卸货方案": "砂桅演练否决凌晨卸货方案"
+  }
+}
