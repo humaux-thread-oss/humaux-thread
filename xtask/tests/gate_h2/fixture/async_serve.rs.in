@@ -1,0 +1,33 @@
+mod application {
+    pub trait Port {}
+    pub fn install(port: Box<dyn Port>) -> Box<dyn Port> { port }
+}
+
+mod outbound {
+    struct Resource;
+    impl super::application::Port for Resource {}
+    pub fn resource() -> impl super::application::Port { Resource }
+}
+
+fn wire() -> Box<dyn application::Port> {
+    let resource = Box::new(outbound::resource());
+    application::install(resource)
+}
+
+async fn checked_pool() -> Result<(), ()> { Ok(()) }
+
+async fn serve() -> Result<(), ()> {
+    let _pool = checked_pool().await?;
+    let _port = wire();
+    Ok(())
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        [] => { let _ = serve().await; }
+        ["--version"] => println!("1"),
+        _ => (),
+    }
+}
