@@ -352,11 +352,15 @@ pub struct PrivateWorkerSampler {
     reasoning_usage: fn() -> u64,
 }
 
-pub const PRIVATE_WORKER_SAMPLER: PrivateWorkerSampler = PrivateWorkerSampler {
-    distill_runs: humaux_adapters::distill_repo::private_distill_runs_total,
-    distill_outputs: humaux_adapters::distill_repo::private_distill_outputs_total,
-    reasoning_usage: humaux_adapters::model_call_ledger::private_reasoning_usage_total,
-};
+pub const PRIVATE_WORKER_SAMPLER: PrivateWorkerSampler = private_worker_sampler();
+
+const fn private_worker_sampler() -> PrivateWorkerSampler {
+    PrivateWorkerSampler {
+        distill_runs: humaux_adapters::distill_repo::private_distill_runs_total,
+        distill_outputs: humaux_adapters::distill_repo::private_distill_outputs_total,
+        reasoning_usage: humaux_adapters::model_call_ledger::private_reasoning_usage_total,
+    }
+}
 
 impl PrivateWorkerSampler {
     pub fn sample(&self) -> humaux_telemetry::metrics::PrivateWorkerCounts {
