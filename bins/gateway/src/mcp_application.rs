@@ -930,6 +930,9 @@ impl GatewayMcpApplication {
         };
         match reason {
             "reference_budget" => eprintln!("humaux-gateway: context reference_budget"),
+            "reference_customer_unbound" => {
+                eprintln!("humaux-gateway: context reference_customer_unbound")
+            }
             "reference_project_unresolved" => {
                 eprintln!("humaux-gateway: context reference_project_unresolved")
             }

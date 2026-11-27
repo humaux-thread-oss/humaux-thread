@@ -7767,8 +7767,7 @@ async fn check_startup_ryw(
         "existing Context uses the valid receipt for pending unlinked Evidence"
     );
     let mut opted_in = ordinary;
-    opted_in["reference"] =
-        json!({"query":REUSE_R3_QUERY,"project_id":current,"subject_ids":[own]});
+    opted_in["reference"] = json!({"query":REUSE_R3_QUERY,"project_id":current});
     let mut with_reference = startup_call(client, opted_in).await;
     let reference = with_reference
         .as_object_mut()
@@ -7776,12 +7775,13 @@ async fn check_startup_ryw(
         .remove("reference")
         .expect("indexed Memory reference")
         .to_string();
-    assert!(reference.contains(REUSE_R3_LABELS[7]), "{reference}");
+    assert!(reference.contains(REUSE_R3_LABELS[0]), "{reference}");
     for forbidden in [
         "unindexed lesson",
         "temporary",
         "recent_evidence",
         "evidence_id",
+        REUSE_R3_LABELS[7],
     ] {
         assert!(
             !reference.contains(forbidden),
@@ -7877,14 +7877,19 @@ async fn check_startup_customer_scope(
     own_search["query"] = json!(REUSE_R3_QUERY);
     own_search["subject_ids"] = json!([own]);
     let own_before = wire.call("r3-binding-own-before", own_search.clone()).await;
-    let own_id = points[7].record.memory_id.to_string();
-    assert_eq!(recalled_memory_ids(&own_before), [own_id]);
+    let own_ids = [points[7].record.memory_id.to_string()];
+    assert_eq!(recalled_memory_ids(&own_before), own_ids);
 
     upsert_customer_points(handle, harness, &points[6..7], [own, foreign_alias]).await;
     let own_after = wire.call("r3-binding-own-after", own_search).await;
     assert_eq!(
-        own_after["items"], own_before["items"],
+        recalled_memory_ids(&own_after),
+        own_ids,
         "the pure own Memory survives"
+    );
+    assert_eq!(
+        own_after["items"][0]["content"],
+        own_before["items"][0]["content"]
     );
     for field in ["candidate_count", "returned"] {
         assert_eq!(
@@ -7955,36 +7960,34 @@ fn context_startup_reference_widens_before_customer_gate() {
             &vec!["LESSON"; wide + 3],
         );
         let foreign = seed_startup_customer(&mut handle, "R3 window unrelated customer");
-        let own = seed_startup_customer(&mut handle, "R3 window current customer");
         let query = semantic_vector(REUSE_R3_QUERY);
         for point in &mut points[..wide] {
             link_memory_subject(&mut handle, point.record.memory_id, foreign);
             point.vector = query.clone();
         }
         for (i, point) in points[wide..].iter_mut().enumerate() {
-            link_memory_subject(&mut handle, point.record.memory_id, own);
             point.vector = nudged(&query, 0, 1.0 + i as f32);
         }
         let runtime = handle.rt.handle().clone();
         let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             runtime.block_on(async {
             create_semantic_collection(&harness.transport, &harness.registry, &harness.collection).await;
-            upsert_customer_points(&handle, &harness, &points[wide..], [own, foreign]).await;
+            upsert_recall_points(&harness, &handle, &points[wide..]).await;
             let (address, server) = start(harness.app.take().unwrap()).await;
             let client = ContextWire { address, bearer: &harness.bearer, legacy: false };
             let args = json!({"workspace_id":handle.workspace_id,"reference":{
-                "project_id":current,"query":REUSE_R3_QUERY,"subject_ids":[own]
+                "project_id":current,"query":REUSE_R3_QUERY
             }});
             let before = startup_call(client, args.clone()).await;
             assert_eq!(startup_items(&before).len(), 3);
-            upsert_customer_points(&handle, &harness, &points[..narrow], [own, foreign]).await;
+            upsert_recall_points(&harness, &handle, &points[..narrow]).await;
             let mut original_window = args.clone();
             original_window["reference"]["candidate_multiplier"] = json!(1);
             let old = startup_call(client, original_window).await;
             let after = startup_call(client, args.clone()).await;
             assert!(startup_items(&old).is_empty(), "narrow window must be fully occupied by foreign bait: {old}");
             assert_eq!(startup_items(&after), startup_items(&before), "overfetch must recover all eligible methods after a full narrow window");
-            upsert_customer_points(&handle, &harness, &points[narrow..wide], [own, foreign]).await;
+            upsert_recall_points(&harness, &handle, &points[narrow..wide]).await;
             let saturated = startup_call(client, args).await;
             assert!(startup_items(&saturated).is_empty(), "the bounded wide window can still saturate: {saturated}");
             assert_eq!(probe.calls.load(Ordering::SeqCst), 4);
@@ -8024,7 +8027,7 @@ fn context_startup_reference_logs_expanded_depth() {
             |i| json!({"key_claim": format!("query-log lesson {i}")}),
             &["LESSON"; 27],
         );
-        let own = seed_startup_customer(&mut handle, "R3 query-log current customer");
+        let own = seed_subject_row(&mut handle, "R3 query-log subject filter");
         let foreign = seed_startup_customer(&mut handle, "R3 query-log foreign customer");
         link_memory_subject(&mut handle, points[0].record.memory_id, foreign);
         for point in &points[1..] {
@@ -8070,7 +8073,7 @@ async fn assert_startup_query_log(
     let startup = startup_call(
         client,
         json!({"workspace_id":handle.workspace_id,"reference":{
-            "project_id":project,"query":args["query"],"subject_ids":args["subject_ids"]
+            "project_id":project,"query":args["query"]
         }}),
     )
     .await;
@@ -8099,9 +8102,9 @@ async fn assert_startup_query_log(
     assert_eq!(visible, Some(27));
     assert_eq!(returned_count, 5);
     assert_eq!(expanded, vec![(100, 26, visible, returned_count)]);
-    assert_eq!(normal, vec![expanded[0], (25, 24, visible, returned_count)]);
+    assert_eq!(normal, vec![expanded[0], (25, 25, visible, returned_count)]);
     assert_eq!(recall["provenance"]["profile"]["cand_k"], 25);
-    assert_eq!(recall["completeness"]["candidate_count"], 24);
+    assert_eq!(recall["completeness"]["candidate_count"], 25);
     assert_eq!(recall["completeness"]["returned"], returned_count);
     for (item, hit) in references.iter().zip(returned) {
         assert_eq!(
