@@ -228,7 +228,7 @@ impl RuntimeDbPool {
     /// ADR-0065 D-A / D-B: [`Self::connect`] with the gateway's sized pool and its session timeouts as startup
     /// options. The gateway's production bootstrap opens its pool only through here.
     pub async fn connect_with(dsn: &str, settings: &PoolSettings) -> Result<Self, PoolInitError> {
-        connect_checked(dsn, ROLE_GATEWAY, Some(settings))
+        connect_checked(dsn, ROLE_MAINTENANCE, Some(settings))
             .await
             .map(Self)
     }
