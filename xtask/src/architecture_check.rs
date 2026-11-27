@@ -3188,22 +3188,21 @@ impl CallInventory {
         }
 
         for item in items {
-            match item {
-                syn::Item::Fn(f) if options.cfg.active(&f.attrs) => {
-                    let key: CallPath = scope
-                        .iter()
-                        .cloned()
-                        .chain([f.sig.ident.unraw().to_string()])
-                        .collect();
-                    if options.scan_directions {
-                        self.direction_functions
-                            .insert(key.clone(), direction_function(&f.sig));
-                    }
-                    self.functions
-                        .entry(key)
-                        .or_insert_with(|| source.to_owned());
+            if let syn::Item::Fn(f) = item
+                && options.cfg.active(&f.attrs)
+            {
+                let key: CallPath = scope
+                    .iter()
+                    .cloned()
+                    .chain([f.sig.ident.unraw().to_string()])
+                    .collect();
+                if options.scan_directions {
+                    self.direction_functions
+                        .insert(key.clone(), direction_function(&f.sig));
                 }
-                _ => {}
+                self.functions
+                    .entry(key)
+                    .or_insert_with(|| source.to_owned());
             }
             if options.scan_directions
                 && let Some((name, attrs)) = direction_definition(item)
