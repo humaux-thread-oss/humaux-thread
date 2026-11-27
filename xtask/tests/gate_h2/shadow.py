@@ -197,7 +197,7 @@ def i888_check(report, check):
             "missing compiler transaction controls"
         )
         key, field, receiver = bindings.pop("original_receiver")
-        denied = report["transaction_denials"]
+        denied = report.get("transaction_denials", [key for key, field, _ in bindings.values() if field == "-"])
         assert field == "i888::Exchange::txn" and receiver[1] > 0 and key not in denied, (
             "original receiver needs a field binding"
         )
@@ -270,6 +270,9 @@ def i888_fixture(work, evidence, driver, sysroot):
     for check in ("definitions", "positions", "transactions"):
         run([sys.executable, HERE / "shadow.py", "verify-i888"],
             input=json.dumps({"report": report, "check": check}))
+    legacy_report = {key: value for key, value in report.items() if key != "transaction_denials"}
+    run([sys.executable, HERE / "shadow.py", "verify-i888"],
+        input=json.dumps({"report": legacy_report, "check": "transactions"}))
     (evidence / "i888-fixture-green.log").write_text("verify-i888 JSON EXIT=0: definitions, positions, transactions\n")
 
 
