@@ -157,7 +157,7 @@ impl Verdict {
 /// The three hard dependencies (ADR-0061 D-F, E15) as of the last refresh.
 #[derive(Clone, Debug)]
 pub struct ReadinessSnapshot {
-    /// `SELECT 1` as `role_gateway`.
+    /// PostgreSQL connectivity and migration readiness as `role_gateway`.
     pub pg: DepCheck,
     /// `GET /internal/v1/retrieval/readyz` over the worker socket.
     pub retrieval_rpc: DepCheck,
