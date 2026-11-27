@@ -72,13 +72,13 @@ pub struct UdsInferenceClient<'a> {
     consolidation_run_id: Uuid,
 }
 
-pub fn inference_client_factory(
-    pool: &ConsolidationDbPool,
+pub fn inference_client_factory<'a>(
+    pool: &'a ConsolidationDbPool,
     socket_path: String,
     expected_server_uid: u32,
     call_ttl: Duration,
     dial_timeout: Duration,
-) -> impl Fn(Uuid, Uuid) -> UdsInferenceClient<'_> + '_ {
+) -> impl Fn(Uuid, Uuid) -> UdsInferenceClient<'a> {
     move |tenant_id, run_id| {
         UdsInferenceClient::new(
             pool,
