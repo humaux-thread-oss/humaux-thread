@@ -2201,22 +2201,6 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(role_gateway)`
 - service `PostgreSQL(role_retrieval_worker)`
 
-#### `adapters::projection_worker`
-- reads `private.evidence_objects`
-- reads `private.identity_note_materializations`
-- reads `private.memory_evidence`
-- reads `private.memory_records`
-- reads `private.memory_subjects`
-- reads `projection.card_profile_policies`
-- reads `projection.embedding_fingerprints`
-- reads `projection.memory_vectors`
-- reads `projection.private_memory_points`
-- reads `projection.rebuild_tickets`
-- writes `ops.outbox`
-- writes `projection.stream_log`
-- service `PostgreSQL(any)`
-- service `PostgreSQL(role_retrieval_worker)`
-
 #### `adapters::public_outbox_port`
 
 #### `adapters::qdrant`
@@ -9634,7 +9618,6 @@ written by:
 - process(humaux-admin): `adapters::outbox_repo`
 - process(humaux-consolidation-worker): `adapters::outbox_repo`
 - process(humaux-gateway): `adapters::outbox_repo`
-- process(humaux-gateway): `adapters::projection_worker`
 - process(humaux-gateway): `adapters::stream_repo`
 - process(humaux-maintenance): `adapters::outbox_repo`
 - process(humaux-maintenance): `adapters::projection_worker`
@@ -10858,7 +10841,6 @@ read by:
 - process(humaux-gateway): `adapters::memory_governance_repo`
 - process(humaux-gateway): `adapters::note_repo`
 - process(humaux-gateway): `adapters::operation_receipt`
-- process(humaux-gateway): `adapters::projection_worker`
 - process(humaux-gateway): `adapters::read_gate`
 - process(humaux-gateway): `adapters::read_materialize`
 - process(humaux-gateway): `adapters::retrieve`
@@ -11123,7 +11105,6 @@ read by:
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::distill_repo`
 - process(humaux-gateway): `adapters::note_repo`
-- process(humaux-gateway): `adapters::projection_worker`
 - process(humaux-gateway): `adapters::read_materialize`
 - process(humaux-maintenance): `adapters::distill_repo`
 - process(humaux-maintenance): `adapters::note_repo`
@@ -11413,7 +11394,6 @@ read by:
 - process(humaux-gateway): `adapters::memory_governance_repo`
 - process(humaux-gateway): `adapters::operation_receipt`
 - process(humaux-gateway): `adapters::postgres`
-- process(humaux-gateway): `adapters::projection_worker`
 - process(humaux-gateway): `adapters::read_gate`
 - process(humaux-gateway): `adapters::read_materialize`
 - process(humaux-gateway): `adapters::retrieve`
@@ -11669,7 +11649,6 @@ read by:
 - process(humaux-gateway): `adapters::operation_receipt`
 - process(humaux-gateway): `adapters::postgres`
 - process(humaux-gateway): `adapters::private_projection_registry`
-- process(humaux-gateway): `adapters::projection_worker`
 - process(humaux-gateway): `adapters::read_gate`
 - process(humaux-gateway): `adapters::read_materialize`
 - process(humaux-gateway): `adapters::retrieve`
@@ -11917,7 +11896,6 @@ read by:
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::context_repo`
 - process(humaux-gateway): `adapters::exact_census`
-- process(humaux-gateway): `adapters::projection_worker`
 - process(humaux-gateway): `adapters::read_materialize`
 - process(humaux-gateway): `adapters::subject_repo`
 - process(humaux-maintenance): `adapters::context_repo`
@@ -12557,7 +12535,6 @@ read by:
 - (no process): `adapters::tests::note_chunk_count_parity`
 - process(cargo-xtask): `adapters::retrieve`
 - process(cargo-xtask): `maintenance::rls_check`
-- process(humaux-gateway): `adapters::projection_worker`
 - process(humaux-gateway): `adapters::retrieve`
 - process(humaux-maintenance): `adapters::projection_worker`
 - process(humaux-maintenance): `adapters::retrieve`
@@ -12593,7 +12570,6 @@ executed by:
 ### `projection.embedding_fingerprints`
 read by:
 - process(cargo-xtask): `maintenance::rls_check`
-- process(humaux-gateway): `adapters::projection_worker`
 - process(humaux-maintenance): `adapters::maintenance_repo`
 - process(humaux-maintenance): `adapters::projection_worker`
 - process(humaux-maintenance): `adapters::rebuild`
@@ -12657,7 +12633,6 @@ read by:
 - (no process): `maintenance::tests::drill`
 - (no process): `maintenance::tests::measure`
 - process(cargo-xtask): `maintenance::rls_check`
-- process(humaux-gateway): `adapters::projection_worker`
 - process(humaux-maintenance): `adapters::maintenance_repo`
 - process(humaux-maintenance): `adapters::projection_worker`
 - process(humaux-maintenance): `adapters::rebuild`
@@ -12701,7 +12676,6 @@ read by:
 - (no process): `maintenance::tests::measure`
 - process(cargo-xtask): `xtask::e2e_onboard`
 - process(cargo-xtask): `xtask::soak`
-- process(humaux-gateway): `adapters::projection_worker`
 - process(humaux-maintenance): `adapters::maintenance_repo`
 - process(humaux-maintenance): `adapters::projection_worker`
 - process(humaux-maintenance): `adapters::rebuild`
@@ -12799,7 +12773,6 @@ read by:
 - process(cargo-xtask): `adapters::retrieve`
 - process(cargo-xtask): `adapters::stream_repo`
 - process(cargo-xtask): `maintenance::rls_check`
-- process(humaux-gateway): `adapters::projection_worker`
 - process(humaux-gateway): `adapters::retrieve`
 - process(humaux-gateway): `adapters::stream_repo`
 - process(humaux-maintenance): `adapters::maintenance_repo`
@@ -13082,7 +13055,6 @@ written by:
 - process(cargo-xtask): `xtask::architecture_check`
 - process(cargo-xtask): `xtask::e2e_onboard`
 - process(humaux-gateway): `adapters::forget_repo`
-- process(humaux-gateway): `adapters::projection_worker`
 - process(humaux-gateway): `adapters::stream_repo`
 - process(humaux-maintenance): `adapters::projection_worker`
 - process(humaux-maintenance): `adapters::stream_repo`
