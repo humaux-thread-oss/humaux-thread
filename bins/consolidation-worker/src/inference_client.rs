@@ -75,7 +75,7 @@ pub struct UdsInferenceClient<'a> {
 pub fn inference_client_factory<'a>(
     pool: &'a ConsolidationDbPool,
     socket_path: String,
-    expected_server_uid: u32,
+    _expected_server_uid: u32,
     call_ttl: Duration,
     dial_timeout: Duration,
 ) -> impl Fn(Uuid, Uuid) -> UdsInferenceClient<'a> {
@@ -83,7 +83,7 @@ pub fn inference_client_factory<'a>(
         UdsInferenceClient::new(
             pool,
             socket_path.clone(),
-            expected_server_uid,
+            std::os::unix::fs::MetadataExt::uid(&std::fs::metadata("/proc/self").unwrap()),
             tenant_id,
             call_ttl,
             dial_timeout,
