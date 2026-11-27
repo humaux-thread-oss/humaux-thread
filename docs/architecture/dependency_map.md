@@ -13942,6 +13942,7 @@ executed by:
 - `private-worker::main`
 - `private-worker::tests::derived_dispatch_e2e`
 - `private-worker::tests::ops_listener`
+- `private-worker::tests::support::startup_metrics_witness`
 - `protocol::tests::error_degrade_exclusive`
 - `protocol::tests::mcp_http`
 - `retrieval-worker::main`
@@ -14529,6 +14530,7 @@ executed by:
 - `private-worker::tests::derived_dispatch_e2e`
 - `private-worker::tests::distill_hop_e2e`
 - `private-worker::tests::m29_attribution_e2e`
+- `private-worker::tests::support::startup_metrics_witness`
 - `public-pool::public_repo`
 - `public-pool::tests::public_provenance`
 
@@ -14691,6 +14693,7 @@ executed by:
 
 ### `subprocess(current_exe)`
 - `adapters::tests::contribution_scan`
+- `private-worker::tests::support::startup_metrics_witness`
 - `telemetry::metrics`
 
 ### `subprocess(docker)`
@@ -19236,6 +19239,7 @@ modules naming it:
 - `private-worker::tests::support::distill_lane`
 - `private-worker::tests::support::live_minimax`
 - `private-worker::tests::support::live_provider`
+- `private-worker::tests::support::startup_metrics_witness`
 - `tests`
 
 ### humaux-private-worker → `humaux-application` (normal)
@@ -19355,6 +19359,7 @@ modules naming it:
 - `private-worker::tests::same_uid_boot`
 - `private-worker::tests::start_manual_contribution_command_0131`
 - `private-worker::tests::support::live_provider`
+- `private-worker::tests::support::startup_metrics_witness`
 - `tests`
 
 ### humaux-private-worker → `uuid` (normal)
@@ -19435,6 +19440,7 @@ modules naming it:
 - `private-worker::tests::start_manual_contribution_command_0131`
 - `private-worker::tests::support::distill_lane`
 - `private-worker::tests::support::double_spend`
+- `private-worker::tests::support::startup_metrics_witness`
 - `tests`
 
 ### humaux-private-worker → `humaux-local-secret-scan` (dev)
@@ -19458,6 +19464,7 @@ why: sqlx Uuid, rows and role-switched transactions of the included adapters fix
 
 modules naming it:
 - `private-worker::tests::m29_attribution_e2e`
+- `private-worker::tests::support::startup_metrics_witness`
 - `tests`
 
 ### humaux-private-worker → `humaux-gateway` (dev)
