@@ -5715,7 +5715,7 @@ fn direction_h2_origin(root: &Path, origin: &str, compiler: &serde_json::Value) 
     else {
         return false;
     };
-    let Some((native, route)) = native_and_route.split_at_checked(55) else {
+    let Some((native, route)) = native_and_route.split_at_checked(83) else {
         return false;
     };
     let hops = match route {
@@ -5969,6 +5969,126 @@ fn direction_h2_witnesses<'a>(
     Ok(witnesses)
 }
 
+fn direction_h3c_checks(
+    root: &Path,
+    row: &serde_json::Value,
+    roles: &toml::Value,
+) -> serde_json::Value {
+    let field = |index: usize| row["native"][index].as_str().unwrap_or("-");
+    let symbol = row["registration_symbol"].as_str().unwrap_or("");
+    let shape = field(59);
+    let flow = |sink, slot| field(81) == sink && field(82) == slot;
+    let optional_string = "core::option::Option<alloc::string::String>";
+    let policy = "humaux_adapters::byok::ssrf::CustomEndpointPolicy";
+    if let Some((pool, method)) = symbol.rsplit_once("::")
+        && pool.starts_with("humaux_adapters::postgres::")
+        && matches!(method, "connect" | "connect_with")
+    {
+        return serde_json::json!({
+            "instantiated_pool": field(74) == pool && shape == format!("Future<core::result::Result<{pool}>>"),
+            "resource_sink": ["humaux_application::membership_admin::apply", "humaux_application::role_rotation::rotate", "humaux_adapters::role_hygiene::deploy_checks"].iter().any(|sink| flow(*sink, "0")),
+            "block_on": field(25) == "runtime-block-on" && field(24) != "-",
+        });
+    }
+    match symbol {
+        "humaux_adapters::retrieve::install_token_keys" => {
+            serde_json::json!({"unit_result": shape == "core::result::Result<()>"})
+        }
+        "humaux_adapters::role_hygiene::dsn_user" => serde_json::json!({
+            "optional_user": shape == optional_string,
+            "async_and_then": field(25) == "option-and-then" && field(26) == "core" && !["-", field(0)].contains(&field(55)),
+        }),
+        "humaux_adapters::role_hygiene::role_dsn" => {
+            serde_json::json!({"optional_dsn": shape == optional_string})
+        }
+        "humaux_adapters::role_hygiene::probe_options" => serde_json::json!({
+            "probe_options": shape == "core::option::Option<sqlx_postgres::options::PgConnectOptions>",
+            "probe_sink": flow("humaux_adapters::role_hygiene::deploy_checks", "1"),
+        }),
+        "humaux_adapters::postgres::commercial_write_quota" => {
+            let forwarded = row["sink_body_origin"]
+                .as_str()
+                .and_then(|body| body.rsplit_once('\t'))
+                .is_some_and(|(_, slots)| slots.split(',').any(|slot| slot == "1"));
+            let outer_role = field(49)
+                .rsplit_once(':')
+                .and_then(|(location, _)| location.rsplit_once(':'))
+                .and_then(|(file, _)| {
+                    let path = Path::new(file);
+                    direction_file_role(roles, path.strip_prefix(root).unwrap_or(path).to_str()?)
+                });
+            serde_json::json!({
+                "quota_reference": shape == "&dyn humaux_adapters::quota_reservation_port::QuotaReservationPort",
+                "quota_constructor": row["body_origin"].is_string() && field(42) == "1" && forwarded
+                    && matches!(field(60), "humaux_adapters::operation_receipt::PostgresNoteStore::new" |
+                        "humaux_adapters::remember::PostgresRememberStore::new" |
+                        "humaux_adapters::memory_governance_repo::PostgresLifecycleStore::new")
+                    && outer_role == Some("application"),
+            })
+        }
+        "humaux_adapters::byok::ssrf::CustomEndpointPolicy#core::default::Default#default" => {
+            serde_json::json!({
+                "static_default": shape == policy && field(4) != "-" && row["declared"]["def_id"] == field(8)
+                    && field(14) == "core" && field(16) == field(38) && row["declared"] != row["selected"] && row["body_origin"].is_string(),
+                "policy_slot": field(42) == "4" && field(60) == "humaux_adapters::byok::OpenAiCompatibleProvider::with_egress_transport",
+            })
+        }
+        _ if symbol.starts_with("humaux_adapters::email::RecipientAllowlist::") => {
+            serde_json::json!({
+                "allowlist_value": shape == "humaux_adapters::email::RecipientAllowlist",
+                "login_sink": flow("humaux_adapters::login_repo::PostgresPasswordlessLogin::new", "5"),
+            })
+        }
+        _ if symbol.starts_with("humaux_adapters::provisioning::") => serde_json::json!({
+            "guard_impl": field(61) != "-" && field(65) != "-" && field(70) == "bootstrap::MaintenanceGuard"
+                && field(21) == "humaux_adapters::maintenance_repo::MaintenanceGuardPort",
+            "mutable_argument": field(43) == "true" && !symbol.ends_with("::require_retention_admin"),
+        }),
+        _ => serde_json::json!({}),
+    }
+}
+
+fn direction_h3c_report(
+    root: &Path,
+    proof: &serde_json::Value,
+    witnesses: &BTreeMap<[String; 5], &serde_json::Value>,
+    graph: &CallInventory,
+    roles: &toml::Value,
+) -> Result<(), String> {
+    let Some(focus) = proof["h3c"].as_object() else {
+        return Ok(());
+    };
+    let mut report = BTreeMap::new();
+    for (point, key) in focus {
+        let key: [String; 5] = serde_json::from_value(key.clone()).map_err(|e| e.to_string())?;
+        let row = witnesses
+            .get(&key)
+            .ok_or("missing focused compiler witness")?;
+        let mut sites = graph
+            .direction_refs
+            .iter()
+            .filter(|site| direction_h2_key(site) == key.each_ref().map(String::as_str));
+        let site = sites.next().ok_or("missing focused source site")?;
+        let compiler = &row["compiler"];
+        if sites.next().is_some()
+            || site.kind != "call"
+            || compiler["kind"] != "call"
+            || compiler["from_expansion"] != false
+            || row["start"] != serde_json::json!(site.source_start)
+            || compiler["span"]
+                != serde_json::json!({"file": site.source, "line": site.source_start.0, "column": site.source_start.1})
+        {
+            return Err("focused compiler witness does not match its source site".into());
+        }
+        if report.values().any(|(existing, _)| existing == &key) {
+            return Err("duplicate focused compiler witness".into());
+        }
+        report.insert(point, (key, direction_h3c_checks(root, compiler, roles)));
+    }
+    println!("compiler-h3c\t{}", serde_json::json!(report));
+    Ok(())
+}
+
 fn direction_h2_legacy(key: &[&str; 5], symbol: &str, kind: DirectionRegistration) -> bool {
     let [file, item, profile, position, "call"] = *key else {
         return false;
@@ -6184,7 +6304,11 @@ fn direction_observe(root: &Path, h2: Option<&[String]>) -> Result<(), String> {
             let witnesses = proof
                 .as_ref()
                 .map_err(Clone::clone)
-                .and_then(|(proof, origins)| direction_h2_witnesses(root, proof, origins));
+                .and_then(|(proof, origins)| {
+                    let witnesses = direction_h2_witnesses(root, proof, origins)?;
+                    direction_h3c_report(root, proof, &witnesses, &graph, &roles)?;
+                    Ok(witnesses)
+                });
             let witnesses = witnesses.unwrap_or_else(|error| {
                 println!("compiler-proof-rejected\t{error}");
                 BTreeMap::new()

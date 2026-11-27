@@ -9,7 +9,10 @@ extern crate rustc_span;
 use rustc_driver::{Callbacks, Compilation};
 use rustc_hir::def::{DefKind, Res};
 use rustc_hir::intravisit::{self, Visitor};
-use rustc_hir::{Expr, ExprKind, Node, PathSegment, QPath, Ty, TyKind};
+use rustc_hir::{
+    ClosureKind, CoroutineDesugaring, CoroutineKind, CoroutineSource, Expr, ExprKind, Node,
+    PathSegment, QPath, Ty, TyKind,
+};
 use rustc_middle::ty::{self, Instance, InstanceKind, TyCtxt, TypingEnv};
 use rustc_span::def_id::{DefId, LocalDefId};
 use rustc_span::{Span, sym};
@@ -281,9 +284,60 @@ impl<'tcx> Calls<'_, 'tcx> {
         }
     }
 
-    fn deferred(&self) -> Option<(DefId, String)> {
+    fn local_use(
+        &self,
+        owner: LocalDefId,
+        binding: &rustc_hir::Pat<'_>,
+    ) -> Option<&'tcx Expr<'tcx>> {
+        let rustc_hir::PatKind::Binding(rustc_hir::BindingMode::NONE, id, _, None) = binding.kind
+        else {
+            return None;
+        };
+        struct Uses<'tcx> {
+            tcx: TyCtxt<'tcx>,
+            root: LocalDefId,
+            id: rustc_hir::HirId,
+            count: usize,
+            found: Option<&'tcx Expr<'tcx>>,
+        }
+        impl<'tcx> Visitor<'tcx> for Uses<'tcx> {
+            fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
+                let is_use = match expr.kind {
+                    ExprKind::Path(ref path) => {
+                        matches!(self.tcx.typeck(self.root).qpath_res(path, expr.hir_id), Res::Local(id) if id == self.id)
+                    }
+                    ExprKind::Closure(closure) => self
+                        .tcx
+                        .closure_captures(closure.def_id)
+                        .iter()
+                        .any(|capture| capture.get_root_variable() == self.id),
+                    _ => false,
+                };
+                if is_use {
+                    self.count += 1;
+                    self.found = Some(expr);
+                }
+                intravisit::walk_expr(self, expr);
+            }
+        }
+        let mut uses = Uses {
+            tcx: self.tcx,
+            root: self.typeck_root,
+            id,
+            count: 0,
+            found: None,
+        };
+        uses.visit_body(self.tcx.hir_body_owned_by(owner));
+        uses.found
+            .filter(|expr| uses.count == 1 && matches!(expr.kind, ExprKind::Path(_)))
+    }
+
+    fn deferred(&self) -> Option<(DefId, String, Option<DefId>)> {
         let tcx = self.tcx;
         let Node::Expr(closure) = tcx.hir_node(tcx.local_def_id_to_hir_id(self.owner)) else {
+            return None;
+        };
+        let ExprKind::Closure(closure_decl) = closure.kind else {
             return None;
         };
         let repeats = |node| {
@@ -303,25 +357,58 @@ impl<'tcx> Calls<'_, 'tcx> {
             .typeck_root_def_id(closure.hir_id.owner.def_id.to_def_id())
             .expect_local();
         let sink = self.called(caller, outer)?;
+        match self.immediate_kind(sink) {
+            Some("option-and-then")
+                if closure_decl.kind != ClosureKind::Closure
+                    || closure_decl.fn_decl_span.from_expansion() =>
+            {
+                return None;
+            }
+            Some("runtime-block-on")
+                if !matches!(
+                    closure_decl.kind,
+                    ClosureKind::Coroutine(CoroutineKind::Desugared(
+                        CoroutineDesugaring::Async,
+                        CoroutineSource::Block
+                    ))
+                ) =>
+            {
+                return None;
+            }
+            _ => {}
+        }
         let is_direct_arg = match caller.kind {
             ExprKind::Call(_, args) | ExprKind::MethodCall(_, _, args, _) => {
                 args.iter().any(|arg| arg.hir_id == closure.hir_id)
             }
             _ => false,
         };
-        if !is_direct_arg
-            || tcx.hir_parent_iter(caller.hir_id).any(|(_, node)| {
-                repeats(node)
-                    || matches!(
-                        node,
-                        Node::Expr(Expr {
-                            kind: ExprKind::Closure(_),
-                            ..
-                        })
-                    )
-            })
-        {
+        if !is_direct_arg {
             return None;
+        }
+        let mut async_outer = None;
+        for (_, node) in tcx.hir_parent_iter(caller.hir_id) {
+            if repeats(node) {
+                return None;
+            }
+            if let Node::Expr(expr) = node
+                && let ExprKind::Closure(outer_closure) = expr.kind
+            {
+                if async_outer.is_some()
+                    || expr.hir_id != tcx.hir_body_owned_by(outer).value.hir_id
+                    || !tcx.asyncness(outer.to_def_id()).is_async()
+                    || !matches!(
+                        outer_closure.kind,
+                        ClosureKind::Coroutine(CoroutineKind::Desugared(
+                            CoroutineDesugaring::Async,
+                            CoroutineSource::Fn
+                        ))
+                    )
+                {
+                    return None;
+                }
+                async_outer = Some(outer_closure.def_id.to_def_id());
+            }
         }
         let captures = tcx
             .closure_captures(self.owner)
@@ -336,7 +423,7 @@ impl<'tcx> Calls<'_, 'tcx> {
             })
             .collect::<Vec<_>>()
             .join(",");
-        Some((sink, captures))
+        Some((sink, captures, async_outer))
     }
 
     fn port_type(&self, ty: ty::Ty<'tcx>) -> Option<DefId> {
@@ -389,7 +476,67 @@ impl<'tcx> Calls<'_, 'tcx> {
         }
     }
 
-    fn consumption(&self, value: &Expr<'tcx>, deferred: Option<DefId>) -> Option<ValueUse> {
+    fn value_shape(&self, ty: ty::Ty<'tcx>) -> String {
+        let tcx = self.tcx;
+        match *ty.kind() {
+            ty::Adt(adt, args) => {
+                let adt = adt.did();
+                let name = self.canonical_name(adt);
+                if [sym::Result, sym::Option, sym::Arc]
+                    .into_iter()
+                    .any(|item| tcx.is_diagnostic_item(item, adt))
+                    || tcx.lang_items().owned_box() == Some(adt)
+                {
+                    format!("{name}<{}>", self.value_shape(args.type_at(0)))
+                } else {
+                    name
+                }
+            }
+            ty::Alias(
+                _,
+                ty::AliasTy {
+                    kind: ty::Opaque { def_id },
+                    args,
+                    ..
+                },
+            ) => tcx
+                .explicit_item_bounds(def_id)
+                .skip_binder()
+                .iter()
+                .find_map(|&(bound, _)| {
+                    let bound = ty::EarlyBinder::bind(tcx, bound)
+                        .instantiate(tcx, args)
+                        .skip_norm_wip();
+                    let bound = bound.as_projection_clause()?.skip_binder();
+                    (Some(bound.projection_term.expect_projection_def_id())
+                        == tcx.lang_items().future_output())
+                    .then(|| bound.term.as_type())
+                    .flatten()
+                })
+                .map_or_else(
+                    || "-".into(),
+                    |output| format!("Future<{}>", self.value_shape(output)),
+                ),
+            ty::Ref(_, inner, mutability) => format!(
+                "{}{}",
+                if mutability.is_mut() { "&mut " } else { "&" },
+                self.value_shape(inner)
+            ),
+            ty::Dynamic(predicates, _) => predicates.principal().map_or_else(
+                || "-".into(),
+                |principal| format!("dyn {}", self.canonical_name(principal.def_id())),
+            ),
+            ty::Tuple(items) if items.is_empty() => "()".into(),
+            _ => "-".into(),
+        }
+    }
+
+    fn consumption(
+        &self,
+        value: &Expr<'tcx>,
+        deferred: Option<DefId>,
+        follow_locals: bool,
+    ) -> Option<ValueUse> {
         let tcx = self.tcx;
         let mut value = value;
         let mut owner = tcx.hir_enclosing_body_owner(value.hir_id);
@@ -400,6 +547,28 @@ impl<'tcx> Calls<'_, 'tcx> {
             match node {
                 Node::Block(block)
                     if block.expr.is_some_and(|tail| tail.hir_id == value.hir_id) => {}
+                Node::LetStmt(binding)
+                    if follow_locals
+                        && binding.els.is_none()
+                        && binding.init.is_some_and(|init| init.hir_id == value.hir_id) =>
+                {
+                    value = self.local_use(owner, binding.pat)?;
+                    parents = tcx.hir_parent_iter(value.hir_id);
+                }
+                Node::Arm(arm)
+                    if follow_locals && arm.guard.is_none() && arm.body.hir_id == value.hir_id =>
+                {
+                    let (_, Node::Expr(parent)) = parents.next()? else {
+                        return None;
+                    };
+                    if !matches!(
+                        parent.kind,
+                        ExprKind::Match(_, _, rustc_hir::MatchSource::Normal)
+                    ) {
+                        return None;
+                    }
+                    value = parent;
+                }
                 Node::Expr(parent) => match parent.kind {
                     ExprKind::Block(..) | ExprKind::DropTemps(_) | ExprKind::AddrOf(..) => {
                         value = parent
@@ -421,6 +590,20 @@ impl<'tcx> Calls<'_, 'tcx> {
                         }
                         value = caller;
                     }
+                    ExprKind::MethodCall(_, receiver, _, _)
+                        if follow_locals && receiver.hir_id == value.hir_id =>
+                    {
+                        let method = self.called(parent, root)?;
+                        let adt = self.inherent_self(method)?;
+                        let name = tcx.item_name(method);
+                        if !(name.as_str() == "map_err" && tcx.is_diagnostic_item(sym::Result, adt)
+                            || name.as_str() == "ok_or_else"
+                                && tcx.is_diagnostic_item(sym::Option, adt))
+                        {
+                            return None;
+                        }
+                        value = parent;
+                    }
                     ExprKind::Call(_, args) | ExprKind::MethodCall(_, _, args, _) => {
                         let slot = args.iter().position(|arg| arg.hir_id == value.hir_id)?
                             + usize::from(matches!(parent.kind, ExprKind::MethodCall(..)));
@@ -437,7 +620,7 @@ impl<'tcx> Calls<'_, 'tcx> {
                         }
                         let port = self.port_type(typeck.expr_ty_adjusted(value));
                         let outer_port = port.and_then(|_| {
-                            let next = self.consumption(parent, deferred)?;
+                            let next = self.consumption(parent, deferred, follow_locals)?;
                             next.slot.is_none().then_some(next.port).flatten()
                         });
                         return Some(ValueUse {
@@ -554,9 +737,32 @@ impl<'tcx> Calls<'_, 'tcx> {
             let ExprKind::Path(ref path) = place.kind else {
                 return false;
             };
-            let Res::Local(id) = typeck.qpath_res(path, place.hir_id) else {
+            let Res::Local(mut id) = typeck.qpath_res(path, place.hir_id) else {
                 return false;
             };
+            if let ExprKind::Closure(closure) = body.value.kind
+                && matches!(closure.kind, ClosureKind::Coroutine(CoroutineKind::Desugared(
+                    CoroutineDesugaring::Async, CoroutineSource::Fn
+                )))
+                && let ExprKind::Block(block, _) = tcx.hir_body(closure.body).value.kind
+                && let Some(source) = block.stmts.iter().find_map(|stmt| {
+                    let rustc_hir::StmtKind::Let(binding) = stmt.kind else { return None };
+                    if !matches!(binding.source, rustc_hir::LocalSource::AsyncFn)
+                        || !matches!(binding.pat.kind, rustc_hir::PatKind::Binding(mode, bound, _, None)
+                            if mode == rustc_hir::BindingMode::NONE && bound == id)
+                    {
+                        return None;
+                    }
+                    let init = binding.init?;
+                    let ExprKind::Path(ref path) = init.kind else { return None };
+                    match typeck.qpath_res(path, init.hir_id) {
+                        Res::Local(source) => Some(source),
+                        _ => None,
+                    }
+                })
+            {
+                id = source;
+            }
             body.params.iter().any(|param| {
                 matches!(param.pat.kind,
                 rustc_hir::PatKind::Binding(mode, binding, _, None)
@@ -693,9 +899,10 @@ impl<'tcx> Calls<'_, 'tcx> {
         for def in instance_dispatch.map_or([None; 4], |defs| defs.map(Some)) {
             fields.extend(self.definition(def));
         }
+        let root = self.typeck_root.to_def_id();
         fields.extend(
             self.definition(
-                tcx.trait_item_of(owner)
+                tcx.trait_item_of(root)
                     .and_then(|item| tcx.trait_of_assoc(item)),
             ),
         );
@@ -713,10 +920,10 @@ impl<'tcx> Calls<'_, 'tcx> {
         } else {
             self.deferred()
         };
-        let mut boundary = self.definition(deferred.as_ref().map(|(sink, _)| *sink));
+        let mut boundary = self.definition(deferred.as_ref().map(|(sink, ..)| *sink));
         let immediate = deferred
             .as_ref()
-            .and_then(|(sink, _)| self.immediate_kind(*sink));
+            .and_then(|(sink, ..)| self.immediate_kind(*sink));
         if let Some(kind) = immediate {
             boundary[1] = kind.into();
         }
@@ -724,7 +931,7 @@ impl<'tcx> Calls<'_, 'tcx> {
         fields.push(
             deferred
                 .as_ref()
-                .map_or_else(String::new, |(_, captures)| captures.clone()),
+                .map_or_else(String::new, |(_, captures, _)| captures.clone()),
         );
         let value = if kind == "call" {
             match tcx.hir_node(tcx.parent_hir_id(expr.hir_id)) {
@@ -748,7 +955,8 @@ impl<'tcx> Calls<'_, 'tcx> {
                     deferred
                         .as_ref()
                         .filter(|_| immediate.is_some())
-                        .map(|(sink, _)| *sink),
+                        .map(|(sink, ..)| *sink),
+                    false,
                 )
             })
             .flatten();
@@ -770,6 +978,46 @@ impl<'tcx> Calls<'_, 'tcx> {
         let startup = self.startup_origin(value, immediate.is_some());
         fields.extend(self.definition(startup.map(|(entry, _)| entry)));
         fields.push(startup.map_or_else(|| "-".into(), |(_, edge)| self.position(edge)));
+        fields.extend(self.definition(deferred.and_then(|(_, _, outer)| outer)));
+        fields.push(if kind == "value" {
+            "-".into()
+        } else {
+            self.value_shape(typeck.expr_ty(value))
+        });
+        fields.push(
+            sink.and_then(|sink| self.registration_symbol(sink))
+                .unwrap_or_default(),
+        );
+        let owner_item = tcx.trait_item_of(root);
+        let owner_impl = tcx.impl_of_assoc(root);
+        let owner_self = owner_impl.and_then(|id| {
+            tcx.type_of(id)
+                .instantiate_identity()
+                .skip_norm_wip()
+                .ty_adt_def()
+                .map(|adt| adt.did())
+        });
+        for id in [
+            owner_impl,
+            owner_item,
+            owner_self,
+            instance.and_then(|i| self.inherent_self(i.def_id())),
+        ] {
+            fields.extend(self.definition(id));
+        }
+        let flow = (kind == "call" && sink.is_none())
+            .then(|| self.consumption(value, None, true))
+            .flatten();
+        fields.extend(self.definition(flow.as_ref().map(|usage| usage.sink)));
+        fields.push(
+            flow.as_ref()
+                .and_then(|usage| self.registration_symbol(usage.sink))
+                .unwrap_or_default(),
+        );
+        fields.push(
+            flow.and_then(|usage| usage.slot)
+                .map_or_else(|| "-".into(), |slot| slot.to_string()),
+        );
         fields.join("\t")
     }
 

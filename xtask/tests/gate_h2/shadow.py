@@ -43,8 +43,42 @@ CALLABLE_IDENTITY = (
     "span", "span_end", "expansion_span", "from_expansion", "owner", "kind", "spelling",
     "unit", "declared", "selected", "source_role", "target_role", "qualified_trait", "unresolved",
 )
-NATIVE_WIDTH = 55
+NATIVE_WIDTH = 83
 IMMEDIATE = {"option-and-then", "runtime-block-on"}
+
+# Exact production positions from DENY-REG-A's h3-admission-audit.tsv and H2 artifact 15184848790.
+H3C_SITES = {
+    "007": ("bins/gateway/src/bootstrap.rs", "bootstrap::GatewayBootstrap::build", "humaux_gateway/lib []", "body.s3.c0.n1", 608, 20),
+    "027": ("bins/gateway/src/bootstrap.rs", "bootstrap::passwordless_login_port", "humaux_gateway/lib []", "body.s1.c0.n1", 2618, 15),
+    "028": ("bins/gateway/src/bootstrap.rs", "bootstrap::passwordless_login_port", "humaux_gateway/lib []", "body.s1.c0.n2", 2619, 17),
+    "050": ("bins/maintenance/src/member.rs", "member::run_inner", "humaux_maintenance/lib []", "body.s12.s1.c1.n1", 113, 20),
+    "055": ("bins/maintenance/src/roles.rs", "roles::deploy_check", "humaux-maintenance/bin []", "body.s8.s2.c0.n1", 198, 24),
+    "056": ("bins/maintenance/src/roles.rs", "roles::rotate", "humaux-maintenance/bin []", "body.s8.c0.n1", 113, 16),
+    "068": ("bins/private-worker/src/route_providers.rs", "route_providers::RouteProviders::provider_for", "humaux_private_worker/lib []", "body.s9.c0.n3", 435, 17),
+    "077": ("bins/gateway/src/bootstrap.rs", "bootstrap::GatewayBootstrap::build", "humaux_gateway/lib []", "body.s2.c0.n1", 601, 9),
+    "078": ("bins/gateway/src/bootstrap.rs", "bootstrap::NoteStoreFactory::create", "humaux_gateway/lib []", "body.s1.c0.n2", 2708, 13),
+    "079": ("bins/gateway/src/bootstrap.rs", "bootstrap::RememberStoreFactory::create", "humaux_gateway/lib []", "body.s1.c0.n2", 2697, 72),
+    "080": ("bins/gateway/src/bootstrap.rs", "bootstrap::lifecycle_store", "humaux_gateway/lib []", "body.s1.c0.n2", 2949, 9),
+    "085": ("bins/maintenance/src/bootstrap.rs", "bootstrap::MaintenanceGuard::audit_redrive", "humaux-maintenance/bin []", "body.s2.c0.n1", 153, 9),
+    "086": ("bins/maintenance/src/bootstrap.rs", "bootstrap::MaintenanceGuard::audit_retention", "humaux-maintenance/bin []", "body.s1.c0.n1", 167, 9),
+    "087": ("bins/maintenance/src/bootstrap.rs", "bootstrap::MaintenanceGuard::install_tenant", "humaux-maintenance/bin []", "body.s1.c0.n1", 126, 9),
+    "088": ("bins/maintenance/src/bootstrap.rs", "bootstrap::MaintenanceGuard::require_retention_admin", "humaux-maintenance/bin []", "body.s1.c0.n1", 135, 9),
+    "099": ("bins/maintenance/src/roles.rs", "roles::deploy_check", "humaux-maintenance/bin []", "body.s2.c1.n1", 184, 25),
+    "100": ("bins/maintenance/src/roles.rs", "roles::deploy_check", "humaux-maintenance/bin []", "body.s8.s1.c0.n1", 194, 25),
+    "102": ("bins/maintenance/src/roles.rs", "roles::maintenance_dsn", "humaux-maintenance/bin []", "body.s4.s1.c0.n1", 160, 13),
+}
+H3C_TARGETS = dict(zip(H3C_SITES, (
+    "postgres::RuntimeDbPool::connect_with",
+    "email::RecipientAllowlist::allow_all", "email::RecipientAllowlist::parse",
+    "postgres::MaintenanceDbPool::connect", "postgres::MaintenanceDbPool::connect",
+    "postgres::MigratorDbPool::connect",
+    "byok::ssrf::CustomEndpointPolicy#core::default::Default#default",
+    "retrieve::install_token_keys",
+    *["postgres::commercial_write_quota"] * 3,
+    "provisioning::audit_maintenance_redrive", "provisioning::audit_retention_effect",
+    "provisioning::install_maintenance_tenant", "provisioning::require_retention_admin",
+    "role_hygiene::dsn_user", "role_hygiene::probe_options", "role_hygiene::role_dsn",
+), strict=True))
 
 FIXTURE = {
     ("inbound.rs", 8): ("inbound.rs", 6, "ALLOW"),
@@ -757,6 +791,66 @@ def witnesses(sites):
     return (witness(site) for site in sites.values() if site.get("registration"))
 
 
+def h3c_checks(row):
+    n = row["native"]
+    symbol = row["registration_symbol"] or ""
+    shape = n[59]
+    if symbol.startswith("humaux_adapters::postgres::") and symbol.endswith(("::connect", "::connect_with")):
+        pool = symbol.rsplit("::", 1)[0]
+        return {"instantiated_pool": n[74] == pool and shape == f"Future<core::result::Result<{pool}>>",
+                "resource_sink": n[81] in {"humaux_application::membership_admin::apply",
+                                            "humaux_application::role_rotation::rotate",
+                                            "humaux_adapters::role_hygiene::deploy_checks"} and n[82] == "0",
+                "block_on": n[25] == "runtime-block-on" and n[24] != "-"}
+    if symbol == "humaux_adapters::retrieve::install_token_keys":
+        return {"unit_result": shape == "core::result::Result<()>"}
+    if symbol.startswith("humaux_adapters::email::RecipientAllowlist::"):
+        return {"allowlist_value": shape == "humaux_adapters::email::RecipientAllowlist",
+                "login_sink": n[81:83] == ["humaux_adapters::login_repo::PostgresPasswordlessLogin::new", "5"]}
+    if symbol == "humaux_adapters::role_hygiene::dsn_user":
+        return {"optional_user": shape == "core::option::Option<alloc::string::String>",
+                "async_and_then": n[25:27] == ["option-and-then", "core"] and n[55] not in {"-", n[0]}}
+    if symbol == "humaux_adapters::role_hygiene::probe_options":
+        return {"probe_options": shape == "core::option::Option<sqlx_postgres::options::PgConnectOptions>",
+                "probe_sink": n[81:83] == ["humaux_adapters::role_hygiene::deploy_checks", "1"]}
+    if symbol == "humaux_adapters::role_hygiene::role_dsn":
+        return {"optional_dsn": shape == "core::option::Option<alloc::string::String>"}
+    if symbol == "humaux_adapters::postgres::commercial_write_quota":
+        forwarded = row.get("sink_body_origin", "").rsplit("\t", 1)[-1].split(",")
+        return {"quota_reference": shape == "&dyn humaux_adapters::quota_reservation_port::QuotaReservationPort",
+                "quota_constructor": bool(row.get("body_origin") and n[42] == "1" and "1" in forwarded
+                                          and n[60] in {
+                                              "humaux_adapters::operation_receipt::PostgresNoteStore::new",
+                                              "humaux_adapters::remember::PostgresRememberStore::new",
+                                              "humaux_adapters::memory_governance_repo::PostgresLifecycleStore::new",
+                                          } and row["outer_port_role"] == "application")}
+    policy = "humaux_adapters::byok::ssrf::CustomEndpointPolicy"
+    if symbol == f"{policy}#core::default::Default#default":
+        return {"static_default": (shape == policy and n[4] != "-" and n[8] == row["declared"]["def_id"]
+                                   and n[14] == "core" and n[16] == n[38]
+                                   and row["declared"] != row["selected"] and bool(row.get("body_origin"))),
+                "policy_slot": n[42] == "4" and n[60] == "humaux_adapters::byok::OpenAiCompatibleProvider::with_egress_transport"}
+    if symbol.startswith("humaux_adapters::provisioning::"):
+        return {"guard_impl": n[61] != "-" and n[65] != "-" and n[70] == "bootstrap::MaintenanceGuard"
+                and n[21] == "humaux_adapters::maintenance_repo::MaintenanceGuardPort",
+                "mutable_argument": n[43] == "true" and not symbol.endswith("::require_retention_admin")}
+    return {}
+
+
+def h3c_positions(sites):
+    focused = {}
+    for point, (file, owner, profile, ast, line, column) in H3C_SITES.items():
+        key = (file, owner, profile, ast, "call")
+        site = sites[key]
+        row = site["compiler"]
+        assert site["start"] == [line, column] and row["verdict"] == "DENY" and not row["from_expansion"], (point, key)
+        assert row["registration_symbol"] == f"humaux_adapters::{H3C_TARGETS[point]}", (point, key, row["selected"])
+        checks = h3c_checks(row)
+        assert checks, (point, key, row["registration_symbol"])
+        focused[point] = (site, checks)
+    return focused
+
+
 def observer_fixture(observer, env, work, evidence, driver, sysroot, matrix_source):
     root = work / "observer-fixture"
     proof_dir = root / "proof"
@@ -1003,7 +1097,7 @@ def h2_hold_lines(tsv, registered):
     return holds
 
 
-def proof_controls(observer, env, work, evidence, pinned, syn, ledger):
+def proof_controls(observer, env, work, evidence, pinned, syn, ledger, h3c):
     proof = work / "compiler-proof.json"
     dump(proof, pinned)
     shutil.copyfile(proof, evidence / proof.name)
@@ -1082,6 +1176,9 @@ def proof_controls(observer, env, work, evidence, pinned, syn, ledger):
                  for line in confirmed.splitlines() if line.startswith("compiler-decision\t")}
     assert approvals == expected and "compiler-proof-rejected\t" not in confirmed
     assert h2_hold_lines(confirmed, ledger) == original_holds, "unregistered-observer-hold-changed"
+    report, = (json.loads(line.split("\t", 1)[1]) for line in confirmed.splitlines() if line.startswith("compiler-h3c\t"))
+    assert report == h3c, f"focused Python and Rust evidence differ: {report} != {h3c}"
+    dump(evidence / "h3c-rust-checks.json", report)
     (evidence / "syn-with-proof.tsv").write_text(confirmed)
     (evidence / "proof-green.log").write_text(f"{len(approvals)} verified registrations; unregistered H preserved\n")
 
@@ -1194,10 +1291,14 @@ def main(evidence):
     (evidence / "syn.tsv").write_text(syn)
     outcomes = {}
     native = {}
+    h3c = {}
     for phase, rows in phases.items():
         native[phase] = native_digest(rows)
         before = row_hashes(rows)
         sites, ledger = compiler_sites(scan, rows, targets)
+        focused = h3c_positions(sites)
+        h3c[phase] = {point: [site["key"], checks] for point, (site, checks) in focused.items()}
+        dump(evidence / f"{phase}-h3c-checks.json", h3c[phase])
         outcomes[phase] = {key: sites.get(key, {}).get("registration") is not None for key in ledger}
         with (evidence / f"{phase}-positions.jsonl").open("w") as stream:
             for row in rows:
@@ -1205,10 +1306,13 @@ def main(evidence):
         compare_snapshot(evidence, phase, before, rows, outcomes[phase])
     assert outcomes["cold"] == outcomes["warm"], "compiler registration differs between cold and warm"
     assert native["cold"] == native["warm"], "native proofs differ between cold and warm"
+    assert h3c["cold"] == h3c["warm"], "focused native checks differ between cold and warm"
     dump(evidence / "native-digests.json", native)
     proof_controls(observer, env, work, evidence,
-                   {"head": head, "matrix_source": matrix_source, "witnesses": list(witnesses(sites))},
-                   syn, ledger)
+                   {"head": head, "matrix_source": matrix_source,
+                    "witnesses": [*witnesses(sites), *(witness(site) for site, _ in focused.values())],
+                    "h3c": {point: site["key"] for point, (site, _) in focused.items()}},
+                   syn, ledger, h3c["warm"])
     report = compare(syn, sites)
     report["registrations"] = dict(Counter("exact-match" if match else "stale"
                                            for match in outcomes["warm"].values()))
