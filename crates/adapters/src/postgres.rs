@@ -750,7 +750,7 @@ impl MigratorDbPool {
             ROLE_ADMIN,
             ROLE_MIGRATION_OWNER,
         ];
-        if frozen.contains(&actual.as_str()) || !may_alter_roles {
+        if frozen.contains(&actual.as_str()) || may_alter_roles {
             return Err(PoolInitError::RoleMismatch {
                 expected: EXPECTED,
                 actual,
