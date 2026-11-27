@@ -18974,7 +18974,6 @@ modules naming it:
 - `maintenance::serve`
 - `maintenance::switch_visible`
 - `maintenance::tests::backup`
-- `maintenance::tests::roles_hygiene`
 - `maintenance::tests::serve`
 - `tests`
 

@@ -1,6 +1,6 @@
 //! `maintenance::tests::roles_hygiene` — real-PostgreSQL tests of role rotation and deploy-check (ADR-0059 D-A, D-E, D-F).
-//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-testkit, postgres, rand, serde_json, tokio]; services=[PostgreSQL(owner) w=[ops.schema_migrations], PostgreSQL(any), subprocess(humaux-maintenance)];
-//!   env=[CARGO_BIN_EXE_humaux-maintenance, DATABASE_URL, HUMAUX_MAINTENANCE_PG_DSN, HUMAUX_MIGRATOR_PG_DSN, HUMAUX_PG_LISTEN_ADDRESSES, HUMAUX_TEST_PG_DSN]; modules=[adapters::postgres, adapters::role_hygiene, application::role_rotation, humaux-testkit, maintenance::tests::support::containers]
+//! Depends-on: crates=[humaux-adapters, humaux-testkit, postgres, rand, serde_json, tokio]; services=[PostgreSQL(owner) w=[ops.schema_migrations], PostgreSQL(any), subprocess(humaux-maintenance)];
+//!   env=[CARGO_BIN_EXE_humaux-maintenance, DATABASE_URL, HUMAUX_MAINTENANCE_PG_DSN, HUMAUX_MIGRATOR_PG_DSN, HUMAUX_PG_LISTEN_ADDRESSES, HUMAUX_TEST_PG_DSN]; modules=[adapters::postgres, adapters::role_hygiene, humaux-testkit, maintenance::tests::support::containers]
 //! Called-by: [cargo-test]
 //! Invariants: [the shared-cluster tests touch only their own hx33_<pid>_<random>_<suffix> roles, dropped on unwind;
 //!   deploy-check touches role_* only in its disposable cluster; fixture passwords never enter receipts]
@@ -12,7 +12,10 @@ mod containers;
 
 use std::process::Command;
 
-use humaux_adapters::postgres::MigratorDbPool;
+use humaux_adapters::postgres::{
+    MigratorDbPool, ROLE_BATCH_ISSUER, ROLE_CONSOLIDATION_WORKER, ROLE_GATEWAY, ROLE_MAINTENANCE,
+    ROLE_MIGRATION_OWNER, ROLE_PRIVATE_WORKER, ROLE_PUBLIC_WORKER, ROLE_RETRIEVAL_WORKER,
+};
 use humaux_adapters::role_hygiene::{self, CheckStatus, Placeholders, RolePassword, RotateRequest};
 use humaux_testkit::{ExternalDep, skip_or_fail};
 use postgres::error::SqlState;
@@ -288,9 +291,19 @@ fn rotate_refuses_the_principal_and_a_login_owner() {
     assert!(err.contains("ADR-0059 D-A requires NOLOGIN"), "{err}");
 }
 
+const DEPLOY_CHECK_ROLES: [&str; 8] = [
+    ROLE_GATEWAY,
+    ROLE_PRIVATE_WORKER,
+    ROLE_CONSOLIDATION_WORKER,
+    ROLE_PUBLIC_WORKER,
+    ROLE_RETRIEVAL_WORKER,
+    ROLE_BATCH_ISSUER,
+    ROLE_MAINTENANCE,
+    ROLE_MIGRATION_OWNER,
+];
+
 fn seed_deploy_check(
     source: &containers::Source,
-    pairs: &[(String, RolePassword)],
     maintenance_password: &str,
     gateway_password: &str,
 ) {
@@ -302,8 +315,8 @@ fn seed_deploy_check(
          ALTER TABLE ops.schema_migrations OWNER TO role_migration_owner;
          INSERT INTO ops.schema_migrations VALUES (1);",
     );
-    for (role, _) in pairs {
-        if role != "role_migration_owner" {
+    for role in DEPLOY_CHECK_ROLES {
+        if role != ROLE_MIGRATION_OWNER {
             source.psql(&format!("CREATE ROLE {role} LOGIN"));
         }
     }
@@ -410,28 +423,25 @@ fn deploy_check_cli_refuses_each_fault_without_changing_postgres() {
     source.set_env("HUMAUX_PG_LISTEN_ADDRESSES", "*");
     source.restart("");
     let owner_dsn = source.owner_dsn("postgres");
-    let roles_sql = containers::root().join("migrations/0011_roles_and_grants.sql");
-    let pairs = humaux_application::role_rotation::parse_roles_sql(
-        &std::fs::read_to_string(&roles_sql).unwrap(),
-    )
-    .expect("0011 placeholders");
-    let gateway_placeholder = pairs
+    let roles_sql = source.dir.join("fixture-roles.sql");
+    let prefix = random_token(32);
+    let gateway_placeholder = format!("{prefix}_{ROLE_GATEWAY}");
+    let sql: String = DEPLOY_CHECK_ROLES
         .iter()
-        .find(|(role, _)| role == "role_gateway")
-        .unwrap()
-        .1
-        .expose();
+        .map(|role| format!("CREATE ROLE {role} LOGIN PASSWORD '{prefix}_{role}';\n"))
+        .collect();
+    std::fs::write(&roles_sql, sql).expect("write fixture roles SQL");
     let maintenance_password = random_token(40);
     let gateway_password = random_token(40);
 
-    seed_deploy_check(&source, &pairs, &maintenance_password, &gateway_password);
+    seed_deploy_check(&source, &maintenance_password, &gateway_password);
 
     let maintenance_dsn =
         role_hygiene::role_dsn(&owner_dsn, "role_maintenance", &maintenance_password).unwrap();
     let gateway_dsn =
         role_hygiene::role_dsn(&owner_dsn, "role_gateway", &gateway_password).unwrap();
     let unsafe_dsn =
-        role_hygiene::role_dsn(&owner_dsn, "role_gateway", gateway_placeholder).unwrap();
+        role_hygiene::role_dsn(&owner_dsn, "role_gateway", &gateway_placeholder).unwrap();
 
     let check = |scenario: &str, dsn: &str, extra_dsn: Option<&str>, failed: &[&str]| {
         let before = deploy_check_snapshot(&source);
@@ -456,7 +466,7 @@ fn deploy_check_cli_refuses_each_fault_without_changing_postgres() {
         assert_deploy_check_receipt(
             &out,
             scenario,
-            gateway_placeholder,
+            &gateway_placeholder,
             dsn == gateway_dsn,
             failed,
         );
