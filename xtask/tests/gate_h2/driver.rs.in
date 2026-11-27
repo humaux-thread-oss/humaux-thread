@@ -13,6 +13,7 @@ use rustc_hir::{Expr, ExprKind, Node, PathSegment, QPath, Ty, TyKind};
 use rustc_middle::ty::{self, Instance, InstanceKind, TyCtxt, TypingEnv};
 use rustc_span::def_id::{DefId, LocalDefId};
 use rustc_span::{Span, sym};
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::PathBuf;
@@ -31,6 +32,7 @@ struct Calls<'a, 'tcx> {
     owner: LocalDefId,
     typeck_root: LocalDefId,
     output: &'a mut BufWriter<std::fs::File>,
+    startup: &'a HashMap<LocalDefId, (DefId, Span)>,
 }
 
 struct ValueUse {
@@ -38,6 +40,86 @@ struct ValueUse {
     port: Option<DefId>,
     slot: Option<usize>,
     outer_port: Option<DefId>,
+}
+
+fn first_expression<'tcx>(body: &'tcx Expr<'tcx>) -> Option<&'tcx Expr<'tcx>> {
+    let ExprKind::Block(block, _) = body.kind else {
+        return None;
+    };
+    match block.stmts.first().map(|stmt| stmt.kind) {
+        Some(rustc_hir::StmtKind::Let(binding)) => binding.init,
+        Some(rustc_hir::StmtKind::Expr(expr) | rustc_hir::StmtKind::Semi(expr)) => Some(expr),
+        None => block.expr,
+        _ => None,
+    }
+}
+
+fn startup_owners(tcx: TyCtxt<'_>) -> HashMap<LocalDefId, (DefId, Span)> {
+    let Some(entry) = tcx.entry_fn(()).and_then(|(entry, _)| entry.as_local()) else {
+        return HashMap::new();
+    };
+    let ExprKind::Block(block, _) = tcx.hir_body_owned_by(entry).value.kind else {
+        return HashMap::new();
+    };
+    let Some(rustc_hir::StmtKind::Let(binding)) = block.stmts.first().map(|stmt| stmt.kind) else {
+        return HashMap::new();
+    };
+    let Some(init) = binding.init else {
+        return HashMap::new();
+    };
+    let mut startup = HashMap::from([(entry, (entry.to_def_id(), init.span))]);
+    let items = if let ExprKind::Tup(items) = init.kind {
+        items
+    } else {
+        std::slice::from_ref(init)
+    };
+    for item in items {
+        let ExprKind::Call(callee, []) = item.kind else {
+            continue;
+        };
+        let ExprKind::Path(ref path) = callee.kind else {
+            continue;
+        };
+        let Res::Def(DefKind::Fn, target) = tcx.typeck(entry).qpath_res(path, callee.hir_id) else {
+            continue;
+        };
+        let Some(target) = target.as_local() else {
+            continue;
+        };
+        if !tcx.asyncness(target.to_def_id()).is_async() && !tcx.def_span(target).from_expansion() {
+            startup.insert(target, (entry.to_def_id(), item.span));
+        }
+    }
+    struct References<'tcx, 'a> {
+        tcx: TyCtxt<'tcx>,
+        root: LocalDefId,
+        counts: &'a mut HashMap<LocalDefId, usize>,
+    }
+    impl<'tcx> Visitor<'tcx> for References<'tcx, '_> {
+        fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
+            if let ExprKind::Path(ref path) = expr.kind
+                && let Res::Def(DefKind::Fn, id) =
+                    self.tcx.typeck(self.root).qpath_res(path, expr.hir_id)
+                && let Some(id) = id.as_local()
+                && let Some(count) = self.counts.get_mut(&id)
+            {
+                *count += 1;
+            }
+            intravisit::walk_expr(self, expr);
+        }
+    }
+    let mut counts = startup.keys().map(|&id| (id, 0)).collect();
+    for owner in tcx.hir_body_owners() {
+        let root = tcx.typeck_root_def_id(owner.to_def_id()).expect_local();
+        References {
+            tcx,
+            root,
+            counts: &mut counts,
+        }
+        .visit_body(tcx.hir_body_owned_by(owner));
+    }
+    startup.retain(|id, _| *id == entry || counts[id] == 1);
+    startup
 }
 
 impl<'tcx> Calls<'_, 'tcx> {
@@ -339,7 +421,8 @@ impl<'tcx> Calls<'_, 'tcx> {
                         value = caller;
                     }
                     ExprKind::Call(_, args) | ExprKind::MethodCall(_, _, args, _) => {
-                        let slot = args.iter().position(|arg| arg.hir_id == value.hir_id)?;
+                        let slot = args.iter().position(|arg| arg.hir_id == value.hir_id)?
+                            + usize::from(matches!(parent.kind, ExprKind::MethodCall(..)));
                         let sink = self.called(parent, root)?;
                         if self.wrapper(sink)
                             || matches!(tcx.lang_items().into_future_fn(), Some(id) if id == sink)
@@ -347,6 +430,9 @@ impl<'tcx> Calls<'_, 'tcx> {
                         {
                             value = parent;
                             continue;
+                        }
+                        if tcx.trait_of_assoc(sink).is_some() {
+                            return None;
                         }
                         let port = self.port_type(typeck.expr_ty_adjusted(value));
                         let outer_port = port.and_then(|_| {
@@ -478,6 +564,106 @@ impl<'tcx> Calls<'_, 'tcx> {
         })
     }
 
+    fn startup_origin(&self, value: &Expr<'tcx>, immediate: bool) -> Option<(DefId, Span)> {
+        let &(entry, edge) = self.startup.get(&self.typeck_root)?;
+        if self.owner != self.typeck_root && !immediate {
+            return None;
+        }
+        let body = self.tcx.hir_body_owned_by(self.typeck_root).value;
+        let prefix = first_expression(body)?;
+        if value.hir_id == prefix.hir_id {
+            return Some((entry, edge));
+        }
+        for (id, node) in self.tcx.hir_parent_iter(value.hir_id) {
+            if id == prefix.hir_id {
+                return Some((entry, edge));
+            }
+            match node {
+                Node::Block(block) if !block.stmts.is_empty() => return None,
+                Node::Expr(parent)
+                    if matches!(
+                        parent.kind,
+                        ExprKind::Loop(..)
+                            | ExprKind::If(..)
+                            | ExprKind::Match(_, _, rustc_hir::MatchSource::Normal)
+                    ) =>
+                {
+                    return None;
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    fn returned_inputs(&self, body: &rustc_hir::Body<'tcx>) -> String {
+        struct ValueInputs<'tcx> {
+            tcx: TyCtxt<'tcx>,
+            root: LocalDefId,
+            bindings: Vec<rustc_hir::HirId>,
+        }
+        impl<'tcx> Visitor<'tcx> for ValueInputs<'tcx> {
+            fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
+                match expr.kind {
+                    ExprKind::Path(ref path) => {
+                        if let Res::Local(id) =
+                            self.tcx.typeck(self.root).qpath_res(path, expr.hir_id)
+                        {
+                            self.bindings.push(id);
+                        }
+                    }
+                    ExprKind::AddrOf(_, _, part) | ExprKind::DropTemps(part) => {
+                        self.visit_expr(part)
+                    }
+                    ExprKind::Block(block, _) if block.stmts.is_empty() => {
+                        if let Some(tail) = block.expr {
+                            self.visit_expr(tail);
+                        }
+                    }
+                    ExprKind::Struct(_, fields, rustc_hir::StructTailExpr::None) => {
+                        for field in fields {
+                            self.visit_expr(field.expr);
+                        }
+                    }
+                    ExprKind::Tup(values) => {
+                        for value in values {
+                            self.visit_expr(value);
+                        }
+                    }
+                    ExprKind::Call(callee, args)
+                        if matches!(callee.kind, ExprKind::Path(ref path)
+                        if matches!(self.tcx.typeck(self.root).qpath_res(path, callee.hir_id),
+                            Res::SelfCtor(_) | Res::Def(DefKind::Ctor(..), _))) =>
+                    {
+                        for value in args {
+                            self.visit_expr(value);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut inputs = ValueInputs {
+            tcx: self.tcx,
+            root: self.typeck_root,
+            bindings: Vec::new(),
+        };
+        inputs.visit_expr(body.value);
+        body.params
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, param)| {
+                let rustc_hir::PatKind::Binding(rustc_hir::BindingMode::NONE, id, _, None) =
+                    param.pat.kind
+                else {
+                    return None;
+                };
+                inputs.bindings.contains(&id).then(|| slot.to_string())
+            })
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
     fn native(
         &self,
         expr: &'tcx Expr<'tcx>,
@@ -566,6 +752,9 @@ impl<'tcx> Calls<'_, 'tcx> {
             fields.push(id.map_or_else(|| "-".into(), |id| format!("{:?}", tcx.def_path_hash(id))));
         }
         fields.extend(self.definition(consumption.and_then(|use_site| use_site.outer_port)));
+        let startup = self.startup_origin(value, immediate.is_some());
+        fields.extend(self.definition(startup.map(|(entry, _)| entry)));
+        fields.push(startup.map_or_else(|| "-".into(), |(_, edge)| self.position(edge)));
         fields.join("\t")
     }
 
@@ -786,6 +975,7 @@ impl Callbacks for Probe {
         _: &rustc_interface::interface::Compiler,
         tcx: TyCtxt<'tcx>,
     ) -> Compilation {
+        let startup = startup_owners(tcx);
         for owner in tcx.hir_body_owners() {
             let typeck_root = tcx.typeck_root_def_id(owner.to_def_id()).expect_local();
             let body = tcx.hir_body_owned_by(owner);
@@ -794,6 +984,7 @@ impl Callbacks for Probe {
                 owner,
                 typeck_root,
                 output: &mut self.output,
+                startup: &startup,
             };
             let def = owner.to_def_id();
             if matches!(tcx.def_kind(def), DefKind::Fn | DefKind::AssocFn)
@@ -801,9 +992,10 @@ impl Callbacks for Probe {
                 && calls.pure_value(body.value)
             {
                 let definition = calls.definition(Some(def)).join("\t");
+                let forwarded = calls.returned_inputs(body);
                 writeln!(
                     calls.output,
-                    "body\t{:?}\t{definition}",
+                    "body\t{:?}\t{definition}\t{forwarded}",
                     tcx.def_path_hash(def)
                 )
                 .expect("write H2 pure body");
@@ -825,9 +1017,14 @@ impl Callbacks for Probe {
     }
 }
 
-fn seal_job_receipts() -> std::io::Result<()> {
+fn seal_job_receipts(fixture: bool) -> std::io::Result<()> {
     let scratch = PathBuf::from(std::env::var_os("RUNNER_TEMP").expect("CI runner temp directory"))
         .join("h2-work");
+    let scratch = if fixture {
+        scratch.join("observer-fixture/proof")
+    } else {
+        scratch
+    };
     let artifact = scratch.join("driver-receipts.tsv");
     let mut output = BufWriter::new(File::create_new(&artifact)?);
     let mut inputs = fs::read_dir(scratch.join("warm"))?.collect::<Result<Vec<_>, _>>()?;
@@ -870,9 +1067,9 @@ fn seal_job_receipts() -> std::io::Result<()> {
 fn main() -> std::process::ExitCode {
     let mut args: Vec<_> = std::env::args().collect();
     args.remove(0);
-    if args == ["--seal-h2-job"] {
+    if args == ["--seal-h2-job"] || args == ["--seal-h2-fixture-job"] {
         assert_eq!(std::env::var("GITHUB_ACTIONS").as_deref(), Ok("true"));
-        seal_job_receipts().expect("seal native H2 job receipts");
+        seal_job_receipts(args == ["--seal-h2-fixture-job"]).expect("seal native H2 job receipts");
         return std::process::ExitCode::SUCCESS;
     }
     let flag = |name: &str| args.windows(2).find(|pair| pair[0] == name).map(|p| &p[1]);

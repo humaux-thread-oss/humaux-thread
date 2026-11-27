@@ -179,3 +179,21 @@ pub fn wire_nested_effect() -> impl StoreReadDyn {
 pub fn wire_local_quota() -> impl StoreReadDyn {
     crate::public_projection::StoreWithLocalQuota::new(crate::public_projection::local_quota())
 }
+
+
+pub fn handler_immediate() {
+    crate::model::inject_option(Some(()).and_then(|()| Some(crate::public_projection::quota())));
+}
+
+pub fn wire_nested_substitute() -> impl StoreReadDyn {
+    crate::public_projection::FixtureStore::substitute(crate::public_projection::quota())
+}
+
+pub fn wire_indirect() -> impl StoreReadDyn {
+    let port = crate::public_projection::quota();
+    crate::public_projection::FixtureStore::new(port)
+}
+
+pub fn wire_reused() {
+    crate::model::inject(crate::public_projection::quota());
+}

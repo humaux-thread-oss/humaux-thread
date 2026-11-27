@@ -57,6 +57,10 @@ impl crate::model::Factory for Policy {
         <Self as Internal>::policy()
     }
 
+    fn other_self() -> Policy {
+        <Other as Internal>::policy()
+    }
+
     fn same_txn(txn: &mut FixtureTxn) -> Policy {
         <Self as Internal>::in_txn(&mut *txn)
     }
@@ -82,6 +86,11 @@ pub struct FixtureTxn;
 fn open_fixture_connection() -> FixtureTxn { FixtureTxn }
 
 pub struct Other;
+impl Internal for Other {
+    fn policy() -> Policy { Policy }
+    fn in_txn(_: &mut FixtureTxn) -> Policy { Policy }
+}
+
 impl Default for Other {
     fn default() -> Self { Self }
 }
@@ -138,4 +147,12 @@ pub struct StoreWithLocalQuota(&'static dyn LocalQuota);
 impl crate::model::StoreReadDyn for StoreWithLocalQuota {}
 impl StoreWithLocalQuota {
     pub fn new(port: &'static dyn LocalQuota) -> Self { Self(port) }
+}
+
+
+struct Substitute;
+impl crate::model::StoreReadDyn for Substitute {}
+
+impl FixtureStore {
+    pub fn substitute(_: &'static dyn crate::model::StoreReadDyn) -> Self { Self(&Substitute) }
 }

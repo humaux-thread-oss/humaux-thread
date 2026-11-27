@@ -38,7 +38,7 @@ CALLABLE_IDENTITY = (
     "span", "span_end", "expansion_span", "from_expansion", "owner", "kind", "spelling",
     "unit", "declared", "selected", "source_role", "target_role", "qualified_trait", "unresolved",
 )
-NATIVE_WIDTH = 50
+NATIVE_WIDTH = 55
 LEGACY_WIRING = {
     "humaux_adapters::postgres::load_pool_settings",
     "humaux_adapters::rebuild::maintenance_port",
@@ -105,7 +105,7 @@ def extract(raw, roles, include_origin=False):
         for record in records:
             if record.startswith("body\t"):
                 _, fingerprint, *body = record.split("\t")
-                assert len(body) == 4 and body[2] == crate, record
+                assert len(body) == 5 and body[2] == crate, record
                 body_records[fingerprint].append("\t".join([*unit, record]))
                 continue
             (start, end, expansion, owner, kind, spelling, expanded,
@@ -205,24 +205,24 @@ def native_use(row, site, kind):
     owner, impl, trait_item, trait, self_type, owner_trait, deferred = (
         definition(native[i:i + 4]) for i in range(0, 28, 4)
     )
-    sink, port, result = (definition(native[i:i + 4]) for i in range(30, 42, 4))
+    sink, port = (definition(native[i:i + 4]) for i in (30, 34))
     wiring, outbound = site["usage"]
     if kind == "OutboundItem":
-        if not (outbound and row.get("owner_trait_role") == "application" and owner_trait and impl and trait_item == row["declared"]
+        if not (outbound and row["source_role"] == "outbound" and row.get("owner_trait_role") == "application" and owner_trait and impl and trait_item == row["declared"]
                 and trait and self_type and sink and row.get("body_origin") and native[43] == "true"):
             return False
-        if trait["crate"] == "core" and row["registration_symbol"].endswith("#core::default::Default#default"):
-            return bool(result and result["def_id"] == self_type["def_id"]
-                        and native[42].isdigit() and sink["crate"] == row["selected"]["crate"])
         return row["declared_role"] == "outbound" and sink["def_id"] == owner["def_id"]
     deferred_wiring = (site.get("deferred_wiring") and deferred and deferred["path"] in IMMEDIATE)
-    if not ((wiring or deferred_wiring) and not impl and row.get("body_origin")
+    startup = native[50] != "-" and native[52] == row["unit"][1] and native[54] != "-"
+    if not (startup and (wiring or deferred_wiring) and not impl and row.get("body_origin")
             and sink and port and port["span"]):
         return False
-    if row["port_role"] == "application" and (
-            sink["def_id"] == owner["def_id"] or row["sink_role"] == "application"):
+    if row["port_role"] == "application" and sink["def_id"] == owner["def_id"]:
         return True
-    return bool(row.get("sink_body_origin") and row["outer_port_role"] == "application"
+    forwarded = row.get("sink_body_origin", "").rsplit("\t", 1)[-1].split(",")
+    if row["port_role"] == row["sink_role"] == "application":
+        return native[42] in forwarded
+    return bool(native[42] in forwarded and row["outer_port_role"] == "application"
                 and row["sink_role"] == "outbound"
                 and (row["port_role"] == "application"
                      or row["port_role"] == "outbound" and port["crate"] == sink["crate"]))
@@ -236,7 +236,7 @@ def certify(row, site, registrations, assemblies):
         profile = site["key"][2]
         entry = registrations[0]
         wiring, _ = site["usage"]
-        legacy_use = (wiring and symbol in LEGACY_WIRING and
+        legacy_use = (wiring and site["key"] in BASELINE["registrations"] and symbol in LEGACY_WIRING and
                       span_key(row["selected_name"]) in assemblies and entry["kind"] != "OutboundItem")
         legal_use = legacy_use or native_use(row, site, entry["kind"])
         registered_facades = [qualified(hop.rsplit("@", 1)[0], profile) + "@" + hop.rsplit("@", 1)[1]
@@ -389,17 +389,19 @@ def h3b_fixtures(evidence, rows):
             ("reference-escape", "wire_escape", quota),
     ):
         other = pick(f"::{owner}", spelling)
-        # Correct target identity alone cannot supply missing proof of assembly use.
         reject(name, wire, {**wire, "row": other, "registration": {
             **wire["registration"], "symbol": other["registration_symbol"]}})
-    handler = pick("::handler", quota)
-    reject("same-file-handler", wire, {**wire, "row": handler, "site": {
-        **wire["site"], "key": ["inbound.rs", "inbound::handler", *wire["site"]["key"][2:]]}})
+    for name, owner, positive, deferred in (
+        ("same-file-handler", "handler", wire, False),
+        ("same-file-handler-immediate", "handler_immediate", immediate, True),
+        ("startup-also-used-at-runtime", "wire_reused", wire, False),
+    ):
+        reject(name, positive, payload(pick(f"::{owner}", quota), f"inbound::{owner}", deferred=deferred))
     for name, clean, fields in (
             ("trait-other-self", internal, {"registration_symbol": "r4::Other#r4::public_projection::Internal#policy"}),
             ("trait-inbound", internal, {"owner_trait_role": "inbound"}),
-            ("default-declared", default, {"declared": {**default["row"]["declared"], "def_id": "forged"}}),
-            ("default-selected", default, {"selected": {**default["row"]["selected"], "span": None}}),
+            ("associated-declared", internal, {"declared": {**internal["row"]["declared"], "def_id": "forged"}}),
+            ("associated-selected", internal, {"selected": {**internal["row"]["selected"], "span": None}}),
     ):
         reject(name, clean, {**clean, "row": {**clean["row"], **fields}})
     for name, clean, owner, spelling in (
@@ -420,9 +422,14 @@ def h3b_fixtures(evidence, rows):
     reject("reference-effectful-injector", nested, {**nested, "row": pick("::wire_nested_effect", quota)})
     local_quota = payload(pick("::wire_local_quota", "crate::public_projection::local_quota"),
                           "inbound::wire_local_quota")
-    positives = [wire, immediate, internal, default, txn, nested, local_quota]
+    reject("default-discarded", internal, default)
+    for name, owner in (("nested-substituted", "wire_nested_substitute"), ("local-use-unproved", "wire_indirect")):
+        reject(name, nested, payload(pick(f"::{owner}", quota), f"inbound::{owner}"))
+    reject("async-startup-unproved", wire,
+           payload(pick("::wire_async", "crate::public_projection::async_quota"), "inbound::wire_async"))
+    positives = [wire, immediate, internal, txn, nested, local_quota]
     for owner, spelling in (("wire_generic", generic), ("wire_boxed", concrete),
-                            ("wire_opaque", concrete), ("wire_async", "crate::public_projection::async_quota")):
+                            ("wire_opaque", concrete)):
         positives.append(payload(pick(f"::{owner}", spelling), f"inbound::{owner}"))
     for positive in positives:
         h3b_fixture_check(positive)
@@ -450,31 +457,38 @@ def first_red(evidence, name, checker, clean, fault, expected):
     print(f"FIRST RED {name} EXIT=1 {expected}", flush=True)
 
 
-def fixtures(work, evidence, driver, rustc, sysroot):
-    fixture = work / "fixture"
-    fixture.mkdir()
+def write_fixture(fixture):
+    fixture.mkdir(parents=True)
     for template in (HERE / "fixture").glob("*.rs.in"):
         shutil.copyfile(template, fixture / template.stem)
     model = fixture / "model.rs"
     with model.open("a") as stream:
         stream.write(
             "\npub trait StoreReadDyn {}\n"
-            "pub fn inject(_: &dyn StoreReadDyn) {}\n"
-            "pub fn inject_option(_: Option<&(dyn StoreReadDyn + Sync)>) {}\n"
+            "pub fn inject(port: &dyn StoreReadDyn) -> &dyn StoreReadDyn { port }\n"
+            "pub fn inject_option(port: Option<&(dyn StoreReadDyn + Sync)>) -> Option<&(dyn StoreReadDyn + Sync)> { port }\n"
             "pub trait Factory {\n"
             "    fn create() -> crate::public_projection::Policy;\n"
+            "    fn other_self() -> crate::public_projection::Policy;\n"
             "    fn same_txn(txn: &mut crate::public_projection::FixtureTxn) -> crate::public_projection::Policy;\n"
             "    fn wrong_txn(txn: &mut crate::public_projection::FixtureTxn) -> crate::public_projection::Policy;\n"
             "    fn another_connection(txn: &mut crate::public_projection::FixtureTxn) -> crate::public_projection::Policy;\n"
             "    fn reassigned_txn<'a>(txn: &'a mut crate::public_projection::FixtureTxn, "
             "alternate: &'a mut crate::public_projection::FixtureTxn) -> crate::public_projection::Policy;\n"
             "}\n"
-            "pub fn inject_box(_: Box<dyn StoreReadDyn>) {}\n"
+            "pub fn inject_box(port: Box<dyn StoreReadDyn>) -> Box<dyn StoreReadDyn> { port }\n"
             "pub fn inject_fake(_: crate::public_projection::FakeOption<&(dyn StoreReadDyn + Sync)>) {}\n"
         )
-    (fixture / "lib.rs").write_text(
+    (fixture / "main.rs").write_text(
         "#![allow(dead_code)]\nmod model;\nmod public_projection;\nmod inbound;\nmod facade;\nmod facade2;\n"
         "mod facade_outbound;\n"
+        "fn main() {\n"
+        "  let _ports = (inbound::wire(), inbound::wire_reference(), inbound::immediate(),\n"
+        "    inbound::wire_nested(), inbound::wire_nested_effect(), inbound::wire_local_quota(),\n"
+        "    inbound::wire_generic(), inbound::wire_boxed(), inbound::wire_opaque(),\n"
+        "    inbound::wire_nested_substitute(), inbound::wire_indirect(), inbound::wire_reused());\n"
+        "  for handler in [inbound::handler as fn(), inbound::handler_immediate, inbound::wire_reused] { handler(); }\n"
+        "}\n"
     )
     (fixture / "facade.rs").write_text("pub(crate) use crate::model::Concept as Store;\n")
     (fixture / "facade2.rs").write_text("pub(crate) use crate::facade::Store as Hidden;\n")
@@ -482,12 +496,17 @@ def fixtures(work, evidence, driver, rustc, sysroot):
     (fixture / "included.rs").write_text(
         "pub fn included_case() { crate::model::Concept::load_from_store(); }\n"
     )
+
+
+def fixtures(work, evidence, driver, rustc, sysroot):
+    fixture = work / "fixture"
+    write_fixture(fixture)
     proc_macro = "libroute_macro.dylib" if sys.platform == "darwin" else "libroute_macro.so"
     run([*rustc, "--edition=2024", "--crate-type=proc-macro", "route_macro.rs",
          "-o", proc_macro], cwd=fixture)
     base = [driver, sysroot / "bin/rustc", "--sysroot", sysroot, "--edition=2024",
-            "--crate-name", "r4", "--crate-type=lib", "--emit=metadata",
-            "--extern", f"route_macro={proc_macro}", "lib.rs"]
+            "--crate-name", "r4", "--crate-type=bin", "--emit=metadata",
+            "--extern", f"route_macro={proc_macro}", "main.rs"]
     cases = {}
     roles = {"public_projection.rs": "outbound", "facade_outbound.rs": "outbound",
              "facade.rs": "application", "facade2.rs": "application"}
@@ -687,12 +706,162 @@ def compiler_sites(observer, rows, targets):
     return sites, ledger
 
 
+def witness(site):
+    compiler = site["compiler"]
+    return {"key": site["key"], "start": site["start"], "origin": compiler["_origin"],
+            "compiler": {key: value for key, value in compiler.items() if key != "_origin"}}
+
+
 def witnesses(sites):
-    for site in sites.values():
-        if site.get("registration"):
-            compiler = site["compiler"]
-            yield {"key": site["key"], "start": site["start"], "origin": compiler["_origin"],
-                   "compiler": {key: value for key, value in compiler.items() if key != "_origin"}}
+    return (witness(site) for site in sites.values() if site.get("registration"))
+
+
+def observer_fixture(observer, env, work, evidence, driver, sysroot, matrix_source):
+    root = work / "observer-fixture"
+    proof_dir = root / "proof"
+    raw = proof_dir / "warm"
+    raw.mkdir(parents=True)
+    source = root / "bins/r4/src"
+    write_fixture(source)
+    (root / "Cargo.toml").write_text('[workspace]\nmembers = ["bins/r4"]\nresolver = "3"\n')
+    (source.parent / "Cargo.toml").write_text('[package]\nname = "r4"\nversion = "0.0.0"\nedition = "2024"\n')
+    (root / "deploy/release").mkdir(parents=True)
+    (root / "deploy/release/matrix.toml").write_text(matrix_source)
+    catalog = root / "docs/architecture/modules.toml"
+    catalog.parent.mkdir(parents=True)
+    roles = {"public_projection.rs": "outbound", "model.rs": "application",
+             "facade.rs": "application", "facade2.rs": "application", "facade_outbound.rs": "outbound"}
+    catalog.write_text('module = []\n[direction_package]\nr4 = "inbound"\n[direction_file]\n'
+                       + "".join(f'"bins/r4/src/{file}" = "{role}"\n' for file, role in roles.items()))
+    run(["cargo", STABLE, "generate-lockfile", "--offline"], cwd=root)
+    run([driver, sysroot / "bin/rustc", "--sysroot", sysroot, "--edition=2024",
+         "--crate-name", "r4", "--crate-type=bin", "--emit=metadata", "--out-dir", proof_dir,
+         source.joinpath("main.rs").relative_to(root)],
+        cwd=root, env={**env, "H2_RAW": str(raw)})
+    run([driver, "--seal-h2-fixture-job"], env=env)
+
+    def role(span):
+        return roles.get(Path(span["file"]).name, "inbound") if span and span["file"].startswith("bins/r4/src/") else None
+
+    units, rows = extract(raw, role, include_origin=True)
+    targets = {(source, crate): {"name": "r4", "kind": ["bin"]} for source, crate, *_ in units}
+    command = [*observer, "--fixture"]
+    scan = run(command, stdout=subprocess.PIPE, env=env).stdout
+    sites, _ = compiler_sites(scan, rows, targets)
+    quota = "crate::public_projection::quota"
+    assoc = "<SelfasInternal>::policy"
+    cases = [
+        ("startup-direct", "wire_reference", quota, "wiring-item", True),
+        ("startup-immediate", "immediate", quota, "wiring-item", True),
+        ("startup-forwarded", "wire_nested", quota, "wiring-item", True),
+        ("associated", "create", assoc, "outbound-item", True),
+        ("handler", "handler", quota, "wiring-item", False),
+        ("handler-immediate", "handler_immediate", quota, "wiring-item", False),
+        ("startup-reused", "wire_reused", quota, "wiring-item", False),
+        ("nested-substitute", "wire_nested_substitute", quota, "wiring-item", False),
+        ("local-unproved", "wire_indirect", quota, "wiring-item", False),
+        ("default-discarded", "create", "Default::default", "outbound-item", False),
+        ("other-self", "other_self", "<OtherasInternal>::policy", "outbound-item", False),
+    ]
+    bindings = {}
+    registrations = defaultdict(lambda: defaultdict(list))
+    for name, owner, spelling, kind, allowed in cases:
+        site, = (site for site in sites.values()
+                 if (row := site.get("compiler")) and row["spelling"] == spelling
+                 and row["owner"].split("::{closure#")[0].endswith("::" + owner))
+        bindings[name] = (tuple(site["key"]), allowed)
+        file, item, profile, ast, reference = site["key"]
+        symbol, definition_path, facades = compiler_identity(site["compiler"], site)
+        if name == "other-self":
+            symbol = next(iter(registrations[(*bindings["associated"][0][:3], kind)]))[0]
+        registrations[(file, item, profile, kind)][(symbol, definition_path, tuple(facades))].append(f"{ast}:{reference}")
+    with catalog.open("a") as stream:
+        for (file, item, profile, kind), targets_for_item in registrations.items():
+            stream.write('\n[[direction_wiring]]\n' + "".join(
+                f"{field} = {json.dumps(value)}\n" for field, value in
+                (("file", file), ("item", item), ("profile", profile), ("kind", kind),
+                 ("basis", "ADR-0139 R926 fixture"))))
+            stream.write("targets = [\n")
+            for (symbol, definition_path, facades), refs in targets_for_item.items():
+                stream.write("  { " + ", ".join(f"{field} = {json.dumps(value)}"
+                    for field, value in (("symbol", symbol), ("definition", definition_path),
+                                         ("facades", facades), ("sites", refs))) + " },\n")
+            stream.write("]\n")
+    run(["git", "init", "-q"], cwd=root)
+    run(["git", "add", "Cargo.toml", "Cargo.lock", "bins", "deploy", "docs"], cwd=root)
+    run(["git", "-c", "user.name=H2 fixture", "-c", "user.email=h2@example.invalid",
+         "-c", "core.hooksPath=/dev/null", "commit", "-qm", "R926 fixture"], cwd=root)
+    head = run(["git", "rev-parse", "HEAD"], cwd=root, stdout=subprocess.PIPE).stdout.strip()
+    scan = run(command, stdout=subprocess.PIPE, env=env).stdout
+    _, rows = extract(raw, role, include_origin=True)
+    sites, ledger = compiler_sites(scan, rows, targets)
+    assert set(ledger) == {key for key, _ in bindings.values()}, ledger
+    approved = {key for key, allowed in bindings.values() if allowed}
+    assert {key for key in ledger if sites[key].get("registration")} == approved
+    def fixture_row(name):
+        return sites[bindings[name][0]]["compiler"]
+
+    for name, positive in (("handler", "startup-direct"), ("handler-immediate", "startup-immediate")):
+        candidate, control = fixture_row(name), fixture_row(positive)
+        assert candidate["native"][50] == "-" and control["native"][50] != "-"
+        assert candidate["native"][25] == control["native"][25]
+        assert candidate["body_origin"] == control["body_origin"]
+        assert candidate["sink_body_origin"] == control["sink_body_origin"]
+    candidate, control = fixture_row("nested-substitute"), fixture_row("startup-forwarded")
+    assert candidate["native"][50] != "-" and candidate["outer_port_role"] == "application"
+    slot = candidate["native"][42]
+    assert slot == control["native"][42]
+    assert slot in control["sink_body_origin"].rsplit("\t", 1)[-1].split(",")
+    assert slot not in candidate["sink_body_origin"].rsplit("\t", 1)[-1].split(",")
+    all_witnesses = [witness(sites[key]) for key in ledger]
+    pinned = {"head": head, "matrix_source": matrix_source, "witnesses": all_witnesses}
+
+    def observe(payload):
+        dump(proof_dir / "compiler-proof.json", payload)
+        return run([*command, "--job"], stdout=subprocess.PIPE, env=env).stdout
+
+    def decisions(observed):
+        return {tuple(json.loads(line.split("\t", 1)[1])["key"])
+                for line in observed.splitlines() if line.startswith("compiler-decision\t")}
+
+    def red(name, clean, fault, observed, detail):
+        patch = unified_diff(json.dumps(clean, indent=2, sort_keys=True).splitlines(keepends=True),
+                             json.dumps(fault, indent=2, sort_keys=True).splitlines(keepends=True),
+                             fromfile="clean.json", tofile="fault.json")
+        (evidence / f"rust-{name}.patch").write_text("".join(patch))
+        (evidence / f"rust-{name}-red.log").write_text(
+            shlex.join(map(str, [*command, "--job"])) + "\n" + detail + "\n" + observed)
+        print(f"FIRST RED rust-{name}: {detail}", flush=True)
+
+    observed = observe(pinned)
+    assert "compiler-proof-rejected\t" not in observed and decisions(observed) == approved, observed
+    holds = h2_hold_lines(observed, set())
+    for name, (key, allowed) in bindings.items():
+        if allowed:
+            continue
+        file, item, profile, ast, reference = key
+        expected = f"\t{item}\t{profile}\t"
+        assert any(line.startswith(f"H\t{file}:") and "stale-compiler-registration" in line
+                   and expected in line and line.endswith(f"\t{ast}\t{reference}") for line in holds), (name, key)
+        red(name, {"candidate": witness(sites[bindings["startup-direct"][0]])},
+            {"candidate": witness(sites[key]), "registration": ledger[key]}, observed,
+            f"{name}: H/stale-compiler-registration with sealed native witness and matched location")
+    first, *rest = all_witnesses
+    drop = {**pinned, "witnesses": rest}
+    missing = observe(drop)
+    assert decisions(missing) == approved - {tuple(first["key"])}
+    red("missing", pinned, drop, missing, "exact site has no witness")
+    native = first["compiler"]["native"].copy()
+    native[50] = "DefId(999:999 ~ forged entry)"
+    forged = {**pinned, "witnesses": [
+        {**first, "compiler": {**first["compiler"], "native": native}}, *rest]}
+    invalid = observe(forged)
+    assert not decisions(invalid) and "compiler-proof-rejected\tcompiler witness does not match a native driver receipt" in invalid
+    red("forged", pinned, forged, invalid, "compiler witness does not match a native driver receipt")
+    green = observe(pinned)
+    assert green == observed
+    (evidence / "rust-fixture-green.log").write_text(green)
+    dump(evidence / "rust-fixture-cases.json", bindings)
 
 
 def row_hashes(rows):
@@ -944,6 +1113,7 @@ def main(evidence):
     run(["cargo", STABLE, "fetch", "--locked", "--target", matrix["target"]], env=env)
     observer = ["cargo", STABLE, "run", "--locked", "--quiet", "-p", "xtask", "--",
                 "architecture-check", "--direction-observe-h2"]
+    observer_fixture(observer, env, work, evidence, driver, sysroot, matrix_source)
     scan = run(observer, stdout=subprocess.PIPE, env=env).stdout
     inputs = {"compiler-site", "compiler-registration", "compiler-assembly"}
     syn = "\n".join(line for line in scan.splitlines() if line.partition("\t")[0] not in inputs) + "\n"
