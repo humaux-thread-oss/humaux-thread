@@ -1,6 +1,6 @@
 //! `maintenance::bootstrap` — Wires maintenance operator adapters from process configuration (ADR-0130 D2).
-//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-projection, serde_json, tokio, uuid]; services=[HTTP(loopback), PostgreSQL(role_maintenance)]; env=[HUMAUX_MAINTENANCE_EMBEDDING_DIMENSION, HUMAUX_MAINTENANCE_PG_DSN, HUMAUX_MAINTENANCE_PRIVATE_MEMORY_COLLECTION, HUMAUX_MAINTENANCE_QDRANT_CIDR,
-//!   HUMAUX_MAINTENANCE_QDRANT_HOST, HUMAUX_MAINTENANCE_QDRANT_PORT]; modules=[adapters::affect_repo, adapters::confirm_token_repo, adapters::maintenance_repo, adapters::postgres, adapters::projection_worker, adapters::provider_budget, adapters::provisioning, adapters::quota_repo, adapters::reasoning_route_onboarding, adapters::rebuild, adapters::retrieval_provisioning, adapters::stream_repo,
+//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-projection, humaux-testkit, postgres, serde_json, tokio, uuid]; services=[HTTP(loopback), PostgreSQL(owner), PostgreSQL(role_maintenance)]; env=[HUMAUX_MAINTENANCE_EMBEDDING_DIMENSION, HUMAUX_MAINTENANCE_PG_DSN, HUMAUX_MAINTENANCE_PRIVATE_MEMORY_COLLECTION, HUMAUX_MAINTENANCE_QDRANT_CIDR,
+//!   HUMAUX_MAINTENANCE_QDRANT_HOST, HUMAUX_MAINTENANCE_QDRANT_PORT, HUMAUX_TEST_PG_DSN]; modules=[adapters::affect_repo, adapters::confirm_token_repo, adapters::maintenance_repo, adapters::postgres, adapters::projection_worker, adapters::provider_budget, adapters::provisioning, adapters::quota_repo, adapters::reasoning_route_onboarding, adapters::rebuild, adapters::retrieval_provisioning, adapters::stream_repo,
 //!   application::confirm, application::health, application::knowledge_backup, application::knowledge_backup::drill_projection, application::membership_admin, application::operator_provisioning, application::partition_retention, application::projection_maintenance, application::provider_budget, application::read_quota, application::reasoning_route_admin, application::scheduler,
 //!   domain::egress, maintenance::main, maintenance::resident, projection::stream]
 //! Called-by: [maintenance::drill, maintenance::health_serve, maintenance::main, maintenance::retention, maintenance::serve]
@@ -498,13 +498,10 @@ impl DrillProjectionPort for Projection<'_> {
 }
 
 #[cfg(test)]
-#[path = "throwaway.rs"]
-mod h3c_test_database;
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use humaux_application::partition_retention::{DropRequest, execute};
+    use humaux_testkit::{ExternalDep, skip_or_fail};
     use postgres::{Client, NoTls};
 
     async fn assert_drill_collection_probe(
@@ -638,10 +635,7 @@ mod tests {
 
     #[test]
     fn h3c_088_retention_checks_admin_before_begin() {
-        let Some((_db, dsn)) = super::h3c_test_database::throwaway(
-            "h3c_088_retention_checks_admin_before_begin",
-            "h3c_088",
-        ) else {
+        let Some((mut db, dsn)) = H3cDatabase::create() else {
             return;
         };
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -651,7 +645,7 @@ mod tests {
         let executor = runtime
             .block_on(RetentionExecutor::connect(&dsn))
             .expect("checked PostgreSQL executor");
-        refuse_h3c_database_connections(&dsn);
+        db.refuse_connections();
         runtime.block_on(async {
             let port = partition_retention(executor);
             let request = DropRequest {
@@ -681,49 +675,71 @@ mod tests {
             let Err(error) = execute(&port, &request, admin("test-step-up")).await else {
                 panic!("088 disabled fixture database admitted BEGIN");
             };
-            let MaintenanceError::Db(error) = error else {
-                panic!("088 valid admin must reach BEGIN: {error:?}");
-            };
-            let error = error
-                .as_database_error()
-                .expect("088 PostgreSQL connection refusal");
-            assert_eq!(error.code().as_deref(), Some("55000"), "{error}");
             assert!(
-                error
-                    .message()
-                    .contains("is not currently accepting connections"),
-                "088 valid admin must reach BEGIN on the disabled fixture database: {error}"
+                matches!(&error, MaintenanceError::Refused(reason)
+                    if reason == &format!("database \"{}\" is not currently accepting connections", db.name)),
+                "088 valid admin must reach BEGIN on the disabled fixture database: {error:?}"
             );
-            println!("088 valid admin: SQLSTATE 55000 {}", error.message());
+            println!("088 valid admin: {error:?}");
         });
     }
 
-    fn refuse_h3c_database_connections(dsn: &str) {
-        // dep: PostgreSQL(owner) — make only the disposable database refuse connections after executor setup.
-        let mut fixture = Client::connect(dsn, NoTls).expect("connect to disposable database");
-        let row = fixture
-            .query_one(
-                "SELECT current_database()::text, quote_ident(current_database())",
-                &[],
-            )
-            .expect("identify disposable database");
-        let database: &str = row.get(0);
-        let quoted: &str = row.get(1);
-        assert!(database.starts_with("humaux_thread_c25_h3c_088_"));
-        drop(fixture);
-        let base = super::h3c_test_database::base_dsn("h3c_088").expect("test base DSN");
-        // dep: PostgreSQL(owner) — admin connection stays outside the disposable database.
-        let mut admin = Client::connect(&base, NoTls).expect("connect outside disposable database");
-        admin
-            .batch_execute(&format!("ALTER DATABASE {quoted} ALLOW_CONNECTIONS false"))
-            .expect("disable new connections to disposable database");
-        let terminated = admin
-            .query(
-                "SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE datname = $1",
-                &[&database],
-            )
-            .expect("terminate existing connections to disposable database");
-        assert!(!terminated.is_empty(), "the checked executor connected");
-        assert!(terminated.iter().all(|row| row.get::<_, bool>(0)));
+    struct H3cDatabase {
+        admin: Client,
+        name: String,
+    }
+
+    impl H3cDatabase {
+        fn create() -> Option<(Self, String)> {
+            let Ok(base) = std::env::var("HUMAUX_TEST_PG_DSN") else {
+                skip_or_fail(
+                    "h3c_088_retention_checks_admin_before_begin",
+                    "missing object: HUMAUX_TEST_PG_DSN",
+                    ExternalDep::Postgres,
+                );
+                return None;
+            };
+            let (path, query) = base
+                .split_once('?')
+                .map_or((base.as_str(), String::new()), |(path, q)| {
+                    (path, format!("?{q}"))
+                });
+            let (server, _) = path.rsplit_once('/').expect("test DSN database path");
+            let name = format!("humaux_thread_h3c_088_{}", Uuid::new_v4().simple());
+            let dsn = format!("{server}/{name}{query}");
+            // dep: PostgreSQL(owner) — create this test's disposable database from the separate fixture admin connection.
+            let mut admin =
+                Client::connect(&base, NoTls).expect("connect PostgreSQL fixture admin");
+            admin
+                .batch_execute(&format!("CREATE DATABASE {name}"))
+                .expect("create disposable H3C database");
+            Some((Self { admin, name }, dsn))
+        }
+
+        fn refuse_connections(&mut self) {
+            let name = &self.name;
+            self.admin
+                .batch_execute(&format!("ALTER DATABASE {name} ALLOW_CONNECTIONS false"))
+                .expect("disable new connections to disposable database");
+            let terminated = self.admin
+                .query(
+                    "SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE datname = $1",
+                    &[&name],
+                )
+                .expect("terminate existing connections to disposable database");
+            assert!(!terminated.is_empty(), "the checked executor connected");
+            assert!(terminated.iter().all(|row| row.get::<_, bool>(0)));
+        }
+    }
+
+    impl Drop for H3cDatabase {
+        fn drop(&mut self) {
+            if let Err(error) = self
+                .admin
+                .batch_execute(&format!("DROP DATABASE {} WITH (FORCE)", self.name))
+            {
+                eprintln!("dispose H3C database {}: {error}", self.name);
+            }
+        }
     }
 }

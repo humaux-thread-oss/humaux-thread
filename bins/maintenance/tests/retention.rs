@@ -7,7 +7,7 @@
 //!   table_key closed set against the Rust enum. H3C observes the retention and redrive commits through the
 //!   real maintenance CLI, with database-local probes in the disposable fixtures.
 //! Depends-on: crates=[humaux-adapters, postgres, serde_json, tokio, uuid]; services=[PostgreSQL(owner)
-//!   r=[control.audit_events, control.partition_registry, ops.jobs, ops.outbox] w=[control.partition_registry, control.retention_policies,
+//!   r=[control.audit_events, control.partition_registry, ops.commit_seq_seq, ops.jobs, ops.outbox] w=[control.partition_registry, control.private_reasoning_domains, control.retention_policies,
 //!   control.tenants,
 //!   ops.maintenance_receipts, ops.model_call_ledger, ops.retrieval_provider_budget_reservations, ops.stage_runs,
 //!   ops.distill_calls, ops.jobs, ops.outbox, private.contribution_executions, private.evidence_objects] x=[control.partition_create_month, control.partition_drop,
@@ -781,7 +781,8 @@ fn fingerprint(c: &mut Client, relation: &str) -> (i64, String) {
 
 fn h3c_probe(db: &mut Db, audit_action: &str) {
     db.sql(
-        "CREATE TABLE public.h3c_observations (
+        "CREATE SCHEMA h3c_fixture;
+         CREATE TABLE h3c_fixture.observations (
             ordinal bigint GENERATED ALWAYS AS IDENTITY,
             phase text NOT NULL,
             xid text DEFAULT pg_current_xact_id()::text,
@@ -789,23 +790,23 @@ fn h3c_probe(db: &mut Db, audit_action: &str) {
             principal name DEFAULT session_user,
             tenant text DEFAULT nullif(current_setting('humaux.tenant_id', true), '')
          );
-         CREATE FUNCTION public.h3c_observe() RETURNS trigger
+         CREATE FUNCTION h3c_fixture.observe() RETURNS trigger
          LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
          BEGIN
-           INSERT INTO public.h3c_observations (phase) VALUES (TG_ARGV[0]);
+           INSERT INTO h3c_fixture.observations (phase) VALUES (TG_ARGV[0]);
            RETURN NEW;
          END $$;",
     );
     db.sql(&format!(
         "CREATE TRIGGER h3c_audit BEFORE INSERT ON control.audit_events FOR EACH ROW
-         WHEN (NEW.action = '{audit_action}') EXECUTE FUNCTION public.h3c_observe('audit');"
+         WHEN (NEW.action = '{audit_action}') EXECUTE FUNCTION h3c_fixture.observe('audit');"
     ));
 }
 
 fn h3c_phases(c: &mut Client, positions: &str, phases: &[&str]) -> Vec<Option<String>> {
     let rows = c
         .query(
-            "SELECT phase, xid, pid, principal::text, tenant FROM public.h3c_observations ORDER BY ordinal",
+            "SELECT phase, xid, pid, principal::text, tenant FROM h3c_fixture.observations ORDER BY ordinal",
             &[],
         )
         .expect("H3C transaction observations");
@@ -887,10 +888,10 @@ fn h3c_085_087_redrive_scope_effect_and_audit_are_atomic() {
     db.sql(
         "CREATE TRIGGER h3c_redrive_gate AFTER UPDATE ON ops.jobs FOR EACH ROW
          WHEN (OLD.auto_redrives = 0 AND NEW.auto_redrives = 1)
-         EXECUTE FUNCTION public.h3c_observe('redrive gate');
+         EXECUTE FUNCTION h3c_fixture.observe('redrive gate');
          CREATE TRIGGER h3c_redrive_effect AFTER UPDATE ON ops.jobs FOR EACH ROW
          WHEN (OLD.status = 'DEAD' AND NEW.status = 'PENDING')
-         EXECUTE FUNCTION public.h3c_observe('requeue effect');
+         EXECUTE FUNCTION h3c_fixture.observe('requeue effect');
          ALTER TABLE control.audit_events ADD CONSTRAINT h3c_reject_redrive
          CHECK (action <> 'DISTILL_AUTO_REDRIVE') NOT VALID;",
     );
@@ -1021,18 +1022,18 @@ fn assert_drop_rolls_back_on_audit_failure(db: &mut Db, policy: &str, registry: 
 fn h3c_retention_probe(db: &mut Db) {
     h3c_probe(db, "PARTITION_DROPPED");
     db.sql(
-        "CREATE FUNCTION public.h3c_observe_drop() RETURNS event_trigger
+        "CREATE FUNCTION h3c_fixture.observe_drop() RETURNS event_trigger
          LANGUAGE plpgsql SET search_path = pg_catalog AS $$
          BEGIN
            IF EXISTS (SELECT 1 FROM pg_event_trigger_dropped_objects()
                       WHERE object_type = 'table' AND original AND schema_name = 'ops') THEN
-             INSERT INTO public.h3c_observations (phase) VALUES ('drop');
+             INSERT INTO h3c_fixture.observations (phase) VALUES ('drop');
            END IF;
          END $$;
-         CREATE EVENT TRIGGER h3c_drop ON sql_drop EXECUTE FUNCTION public.h3c_observe_drop();
+         CREATE EVENT TRIGGER h3c_drop ON sql_drop EXECUTE FUNCTION h3c_fixture.observe_drop();
          CREATE TRIGGER h3c_registry AFTER UPDATE ON control.partition_registry FOR EACH ROW
          WHEN (OLD.state <> 'DROPPED' AND NEW.state = 'DROPPED')
-         EXECUTE FUNCTION public.h3c_observe('registry');",
+         EXECUTE FUNCTION h3c_fixture.observe('registry');",
     );
 }
 
