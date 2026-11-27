@@ -15,7 +15,7 @@
 //!   private.evidence_objects, private.memory_records, projection.embedding_fingerprints,
 //!   projection.private_memory_points, projection.rebuild_tickets, projection.stream_log]
 //!   w=[control.partition_registry, ops.repair_findings] x=[
-//!   control.maintenance_tenant_page, ops.auto_redrive_schema_failed, ops.i4_authority_scan,
+//!   ops.auto_redrive_schema_failed, ops.i4_authority_scan,
 //!   ops.purge_expired_selection_snapshots, ops.purge_terminal_jobs, projection.reissue_unsettled_tickets],
 //!   PostgreSQL(owner) r=[control.partition_registry, control.retention_policies] x=[control.partition_create_month,
 //!   control.partition_drop, control.partition_drop_check, control.partition_drop_statements,
@@ -43,7 +43,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use humaux_application::knowledge_backup::{
-    BackupEvidencePort, DrillEvidencePort, DrillGatewayProbe, DrillVectorProbe,
+    BackupEvidencePort, DrillEvidencePort, DrillGatewayProbe,
+    DrillTenantCatalog as DrillTenantCatalogPort, DrillVectorProbe,
 };
 pub use humaux_application::knowledge_backup::{
     BackupReceipt, BackupStatusFacts, ClusterFacts, DrillReceipt, SetVerdict, TenantFacts,
@@ -186,19 +187,12 @@ impl<G: MaintenanceGuardPort> PartitionRetention<G> {
     }
 }
 
-/// ADR-0062 D-D: up to `limit` tenant ids strictly after `after` (`None` starts a rotation). A page shorter than
-/// `limit` ends the rotation.
-pub async fn tenant_page(
+pub fn drill_tenant_catalog<E: From<sqlx::Error> + std::fmt::Display + 'static>(
     pool: &MaintenanceDbPool,
-    after: Option<Uuid>,
-    limit: i32,
-) -> Result<Vec<Uuid>, sqlx::Error> {
-    // dep: PostgreSQL(role_maintenance) — control.maintenance_tenant_page (0214 owner definer, EXECUTE role_maintenance only)
-    sqlx::query_scalar("SELECT control.maintenance_tenant_page($1, $2)")
-        .bind(after)
-        .bind(limit)
-        .fetch_all(pool.pool())
-        .await
+) -> impl DrillTenantCatalogPort<Error = E> + '_ {
+    pool.drill_catalog(async |pool, after, limit| {
+        pool.tenant_page(after, limit).await.map_err(E::from)
+    })
 }
 
 /// One door call: the tenant GUC, then the door's single statement, then commit (ADR-0062 D-E: the door asserts
@@ -1243,7 +1237,8 @@ pub async fn vector_isolation(
 #[async_trait::async_trait]
 impl<G: MaintenanceGuardPort> MaintenanceServePort for MaintenanceServe<'_, G> {
     async fn tenant_page(&self, after: Option<Uuid>, limit: i32) -> Result<Vec<Uuid>, String> {
-        tenant_page(self.pool, after, limit)
+        self.pool
+            .tenant_page(after, limit)
             .await
             .map_err(|e| e.to_string())
     }

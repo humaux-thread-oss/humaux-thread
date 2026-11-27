@@ -242,6 +242,18 @@ targets = [
 
 [[direction_wiring]]
 file = "bins/maintenance/src/bootstrap.rs"
+item = "bootstrap::drill_tenant_catalog"
+profile = "humaux-maintenance/bin []"
+kind = "wiring-item"
+basis = "ADR-0139 U3; inject the PostgreSQL drill tenant catalog"
+targets = [
+  { symbol = "humaux_adapters::maintenance_repo::drill_tenant_catalog", definition = "crates/adapters/src/maintenance_repo.rs", facades = [], sites = ["body.s1.c0.n1:call"] },
+  { symbol = "humaux_adapters::postgres::MaintenanceDbPool", definition = "crates/adapters/src/postgres.rs", facades = ["humaux-maintenance@bin::bootstrap::MaintenanceDbPool@bins/maintenance/src/bootstrap.rs"], sites = ["signature.c0.n1:type"] },
+  { symbol = "humaux_adapters::provisioning::ProvisioningError", definition = "crates/adapters/src/provisioning.rs", facades = ["humaux-maintenance@bin::bootstrap::ProvisioningError@bins/maintenance/src/bootstrap.rs"], sites = ["signature.c0.n3:type"] },
+]
+
+[[direction_wiring]]
+file = "bins/maintenance/src/bootstrap.rs"
 item = "bootstrap::drill_target"
 profile = "humaux-maintenance/bin []"
 kind = "wiring-item"
@@ -319,16 +331,6 @@ kind = "wiring-item"
 basis = "ADR-0139 U3; construct drill scanner pin"
 targets = [
   { symbol = "humaux_adapters::rebuild::ScannerPin", definition = "crates/adapters/src/rebuild.rs", facades = ["humaux-maintenance@bin::bootstrap::ScannerPin@bins/maintenance/src/bootstrap.rs"], sites = ["signature.c0.n4:type"] },
-]
-
-[[direction_wiring]]
-file = "bins/maintenance/src/bootstrap.rs"
-item = "bootstrap::tenant_page_reader"
-profile = "humaux-maintenance/bin []"
-kind = "wiring-item"
-basis = "ADR-0139 U3; construct tenant page callback for injection"
-targets = [
-  { symbol = "humaux_adapters::rebuild::TenantPageReadPort", definition = "crates/adapters/src/rebuild.rs", facades = ["humaux-maintenance@bin::bootstrap::rebuild::TenantPageReadPort@bins/maintenance/src/bootstrap.rs"], sites = ["signature.c0.n1:type"] },
 ]
 
 [[direction_wiring]]

@@ -255,22 +255,6 @@ pub async fn streams(
     Ok(out)
 }
 
-/// ADR-0062 D-D.
-pub async fn all_tenants(
-    pool: &MaintenanceDbPool,
-    read_page: TenantPageReadPort,
-) -> Result<Vec<Uuid>> {
-    read_page(pool, None, i32::MAX).await
-}
-
-/// Tenant catalog read supplied by maintenance assembly, in the catalog's original page order.
-pub type TenantPageReadPort =
-    for<'a> fn(
-        &'a MaintenanceDbPool,
-        Option<Uuid>,
-        i32,
-    ) -> Pin<Box<dyn Future<Output = Result<Vec<Uuid>>> + Send + 'a>>;
-
 // ============================================================================
 // D-G precheck
 // ============================================================================
@@ -1894,12 +1878,10 @@ pub fn drill_closed_deps(
 /// Assemble the projection maintenance port; all adapter DTOs remain private to this wiring.
 /// # Errors
 /// Preserves Qdrant setup and worker-label binding failures.
-#[allow(clippy::too_many_arguments)]
 pub async fn maintenance_port(
     maintenance: MaintenanceDbPool,
     reader: RetrievalWorkerDbPool,
     read_affects: ProjectionAffectReadPort,
-    read_tenant_page: TenantPageReadPort,
     host: &str,
     port: u16,
     cidr: &str,
@@ -1915,7 +1897,6 @@ pub async fn maintenance_port(
         read_affects,
         maintenance,
         reader,
-        read_tenant_page,
         face,
         worker,
     })
@@ -1925,7 +1906,6 @@ struct MaintenanceProjection {
     read_affects: ProjectionAffectReadPort,
     maintenance: MaintenanceDbPool,
     reader: RetrievalWorkerDbPool,
-    read_tenant_page: TenantPageReadPort,
     face: QdrantFace,
     worker: WorkerLabel,
 }
@@ -1983,7 +1963,7 @@ impl humaux_application::projection_maintenance::ProjectionMaintenancePort
             }
             app::Scope::All => {
                 let mut selected = Vec::new();
-                for tenant in all_tenants(&self.maintenance, self.read_tenant_page).await? {
+                for tenant in self.maintenance.tenant_page(None, i32::MAX).await? {
                     selected.extend(streams(&self.maintenance, tenant, None).await?);
                 }
                 selected
