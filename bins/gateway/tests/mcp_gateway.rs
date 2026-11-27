@@ -7453,7 +7453,16 @@ fn context_startup_reference_uses_customer_free_recall() {
                 .unwrap();
         }
         let customer = seed_startup_customer(&mut handle, "Customer R3");
-        declare_fixture_evidence(&mut handle, points[2].record.evidence_id, customer);
+        let alias = seed_subject_row(&mut handle, "Customer R3 alias");
+        handle
+            .admin
+            .execute(
+                "UPDATE private.subjects SET merged_into=$2 WHERE subject_id=$1",
+                &[&alias, &customer],
+            )
+            .unwrap();
+        declare_fixture_evidence(&mut handle, points[2].record.evidence_id, alias);
+        link_memory_subject(&mut handle, points[6].record.memory_id, alias);
         let allowed_customer = seed_startup_customer(&mut handle, "Customer R3 current");
         for index in [2, 7] {
             link_memory_subject(
@@ -7473,8 +7482,10 @@ fn context_startup_reference_uses_customer_free_recall() {
                     &harness.collection,
                 )
                 .await;
-                upsert_customer_points(&handle, &harness, &points, [allowed_customer, customer])
-                    .await;
+                for initial in [&points[..6], &points[7..]] {
+                    upsert_customer_points(&handle, &harness, initial, [allowed_customer, alias])
+                        .await;
+                }
                 let (address, server) = start(harness.app.take().unwrap()).await;
                 let client = ContextWire {
                     address,
@@ -7493,11 +7504,12 @@ fn context_startup_reference_uses_customer_free_recall() {
                 .await;
                 check_startup_customer_scope(
                     client,
-                    handle.workspace_id,
-                    current,
-                    [allowed_customer, customer],
+                    &handle,
+                    &harness,
+                    &points,
+                    [task, current, other],
+                    [allowed_customer, alias],
                     &probe,
-                    &labels,
                 )
                 .await;
                 check_startup_fallbacks(client, handle.workspace_id, current, &probe).await;
@@ -7826,12 +7838,14 @@ fn seed_startup_overlay_memory(
 
 async fn check_startup_customer_scope(
     client: ContextWire<'_>,
-    workspace: Uuid,
-    current: Uuid,
-    [allowed_customer, other_customer]: [Uuid; 2],
+    handle: &Handle,
+    harness: &RecallHarness,
+    points: &[RecallPoint],
+    [task, current, other]: [Uuid; 3],
+    [own, foreign_alias]: [Uuid; 2],
     probe: &RecallFailureProbe,
-    labels: &[&str; 8],
 ) {
+    let workspace = handle.workspace_id;
     let unbound = json!({"workspace_id": workspace, "reference": {"query": REUSE_R3_QUERY}});
     let (status, unbound) = client
         .request("tools/call", call_params("context", unbound))
@@ -7848,40 +7862,60 @@ async fn check_startup_customer_scope(
         "unresolved project skips recall"
     );
 
-    let explicit = json!({"workspace_id": workspace, "reference": {
-        "project_id": current, "query": REUSE_R3_QUERY, "subject_ids": [allowed_customer]
-    }});
-    let (status, scoped) = client
-        .request("tools/call", call_params("context", explicit))
-        .await;
-    assert_eq!(status, 200, "{scoped}");
-    let scoped = assert_tool_response(&scoped, ToolName::Context);
-    let scoped_ref = scoped["reference"].to_string();
-    assert!(
-        scoped_ref.contains(labels[7]),
-        "eligible explicit-customer reference: {scoped_ref}"
+    let ordinary = json!({"workspace_id": workspace, "task_id": task});
+    let base = startup_call(client, ordinary.clone()).await;
+    let automatic = json!({"workspace_id": workspace, "task_id": task, "reference": {}});
+    let before = startup_call(client, automatic.clone()).await;
+    assert_eq!(startup_items(&before).len(), 3, "clean reference: {before}");
+
+    let wire = RecallProjectWire {
+        address: client.address,
+        bearer: client.bearer,
+        workspace,
+    };
+    let mut own_search = wire.with_context(json!({"project_id": current, "task_id": task}));
+    own_search["query"] = json!(REUSE_R3_QUERY);
+    own_search["subject_ids"] = json!([own]);
+    let own_before = wire.call("r3-binding-own-before", own_search.clone()).await;
+    let own_id = points[7].record.memory_id.to_string();
+    assert_eq!(recalled_memory_ids(&own_before), [own_id]);
+
+    upsert_customer_points(handle, harness, &points[6..7], [own, foreign_alias]).await;
+    let own_after = wire.call("r3-binding-own-after", own_search).await;
+    assert_eq!(
+        own_after["items"], own_before["items"],
+        "the pure own Memory survives"
     );
-    assert!(
-        !scoped_ref.contains(labels[2]) && !scoped_ref.contains("香氛阿里"),
-        "R2 closure and source redaction: {scoped_ref}"
-    );
-    assert_eq!(probe.calls.load(Ordering::SeqCst), 2);
-    let empty = json!({"workspace_id": workspace, "reference": {
-        "project_id": current, "query": REUSE_R3_QUERY, "subject_ids": [other_customer]
-    }});
-    let (status, empty) = client
-        .request("tools/call", call_params("context", empty))
-        .await;
-    assert_eq!(status, 200, "{empty}");
-    assert!(
-        assert_tool_response(&empty, ToolName::Context)
-            .get("reference")
-            .is_none()
-    );
+    for field in ["candidate_count", "returned"] {
+        assert_eq!(
+            own_after["completeness"][field],
+            own_before["completeness"][field]
+        );
+    }
+    let after = startup_call(client, automatic).await;
+    assert_eq!(startup_items(&after), startup_items(&before));
+    let calls = probe.calls.load(Ordering::SeqCst);
+    for (project, claimed) in [
+        (current, vec![foreign_alias]),
+        (other, vec![foreign_alias]),
+        (current, vec![own, foreign_alias]),
+        (current, vec![own]),
+    ] {
+        let mut claimed_args = ordinary.clone();
+        claimed_args["reference"] = json!({
+            "project_id": project, "query": REUSE_R3_QUERY, "subject_ids": claimed
+        });
+        let response = startup_call(client, claimed_args).await;
+        assert!(
+            response.get("reference").is_none(),
+            "an unbound request subject cannot enable customer references: {response}"
+        );
+        assert_same_startup_base(&base, response);
+    }
     assert_eq!(
         probe.calls.load(Ordering::SeqCst),
-        3,
-        "empty recall makes one attempt"
+        calls,
+        "untrusted claims never invoke recall"
     );
 }
 
