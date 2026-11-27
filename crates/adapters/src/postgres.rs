@@ -276,29 +276,7 @@ const REQUIRED_MIGRATIONS: &str = env!("HUMAUX_BUILD_REQUIRED_MIGRATIONS");
 #[async_trait::async_trait]
 impl GatewayPostgresProbe for RuntimeDbPool {
     async fn probe(&self) -> Result<(), String> {
-        let required: Vec<_> = REQUIRED_MIGRATIONS.split_ascii_whitespace().collect();
-        // dep: PostgreSQL(role_gateway) — migration ledger stays owner-only
-        let missing =
-            sqlx::query_scalar::<_, Option<String>>("SELECT ops.gateway_missing_migration($1)")
-                .bind(&required)
-                .fetch_one(&self.0)
-                .await;
-
-        match missing {
-            Ok(None) => Ok(()),
-            Ok(Some(id)) => Err(format!("missing migration {id}")),
-            Err(error)
-                if error
-                    .as_database_error()
-                    .and_then(sqlx::error::DatabaseError::code)
-                    .is_some_and(|code| matches!(code.as_ref(), "42883" | "3F000")) =>
-            {
-                // On a schema older than the read door the ordered head is also absent.
-                let head = required.last().expect("build requires migrations");
-                Err(format!("cannot verify required migration {head}: {error}"))
-            }
-            Err(error) => Err(error.to_string()),
-        }
+        self.ping().await.map_err(|error| error.to_string())
     }
 }
 
