@@ -14628,6 +14628,7 @@ written by:
 - (no process): `adapters::tests::private_projection_registry`
 - (no process): `adapters::tests::rebuild`
 - (no process): `adapters::tests::serving_repo`
+- (no process): `gateway::tests::mcp_gateway`
 - (no process): `maintenance::tests::drill`
 - (no process): `maintenance::tests::rebuild_cli`
 - process(cargo-xtask): `adapters::private_projection_registry`
@@ -14970,6 +14971,7 @@ written by:
 executed by:
 - (no process): `adapters::tests::rebuild`
 - (no process): `adapters::tests::serving_repo`
+- (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `adapters::rebuild`
 - process(humaux-maintenance): `maintenance::rls_check`
@@ -14992,6 +14994,7 @@ written by:
 executed by:
 - (no process): `adapters::tests::rebuild`
 - (no process): `adapters::tests::serving_repo`
+- (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `adapters::rebuild`
 - process(humaux-maintenance): `maintenance::rls_check`
@@ -15021,6 +15024,7 @@ foreign keys (outgoing):
 read by:
 - (no process): `adapters::tests::rebuild`
 - (no process): `adapters::tests::serving_repo`
+- (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `adapters::rebuild`
 - process(humaux-maintenance): `maintenance::rls_check`
@@ -15029,6 +15033,7 @@ written by:
 - (no process): `adapters::tests::forget_confirm`
 - (no process): `adapters::tests::serving_repo`
 - (no process): `adapters::tests::support::a2_fixture`
+- (no process): `gateway::tests::mcp_gateway`
 
 executed by:
 

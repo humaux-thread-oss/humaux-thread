@@ -40,7 +40,7 @@ use humaux_retrieval::{
         GroundingBlock, KnowledgeBlock, LaneStatus, MandatoryReport, PendingEnvelope, PinnedReport,
         PipelineBlock, ProfileBlock, ProvenanceBlock, ProvenanceValue, build_projection_block,
         dense_lane_outcome_block, dense_lane_substitution, no_serving_projection_envelope,
-        sparse_lane_unavailable,
+        sparse_lane_unavailable, sparse_only_outcome_block,
     },
     signals::summarize_freshness,
 };
@@ -463,6 +463,8 @@ pub struct RecallHydrationRequest<'a> {
     pub embedding_version: &'a str,
     /// Ordered, untrusted nominations.
     pub candidates: &'a [RecallCandidate],
+    /// U6 receipt bound to a fallback candidate batch, including an empty batch.
+    pub sparse_coverage: Option<&'a RecallSparseCoverage>,
     /// Subject any-of filter, rechecked during hydration.
     pub subject_ids: &'a [SubjectId],
     /// Optional affect filter, rechecked during hydration.
@@ -1467,6 +1469,19 @@ impl std::fmt::Debug for RecallPlacement {
     }
 }
 
+/// Opaque U6 receipt and route, minted by the route adapter for final hydration.
+pub struct RecallSparseCoverage(Box<dyn Any + Send + Sync>);
+
+impl RecallSparseCoverage {
+    pub fn new<T: Send + Sync + 'static>(inner: T) -> Self {
+        Self(Box::new(inner))
+    }
+
+    pub fn downcast_ref<T: 'static>(&self) -> Option<&T> {
+        self.0.downcast_ref::<T>()
+    }
+}
+
 /// Opaque Qdrant cell access permit minted by [`RecallCandidateIndexPort::authorize_index_access`].
 #[derive(Clone)]
 pub struct RecallIndexPermit(Arc<dyn Any + Send + Sync>);
@@ -1566,7 +1581,7 @@ pub enum PlacementLookupError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DenseLegFailure {
     WriteDenied,
-    Unavailable,
+    Unavailable { authorized_query: bool },
 }
 
 /// Closed failure categories from the bounded sparse leg.
@@ -1626,6 +1641,14 @@ pub trait RecallRoutePort: Send + Sync {
         key: &StreamKey,
         unserved: UnservedLedger,
     ) -> Result<RecallReadState, ErrorCode>;
+
+    async fn sparse_coverage(
+        &self,
+        authorization: &AuthorizationScope,
+        key: &StreamKey,
+        placement: &RecallPlacement,
+        embedding_version: &str,
+    ) -> Result<Option<RecallSparseCoverage>, ErrorCode>;
 
     async fn observe_candidate_frontier(
         &self,
@@ -2246,6 +2269,7 @@ where
                 frontier: None,
                 embedding_version: config.embedding_version,
                 candidates: &[],
+                sparse_coverage: None,
                 subject_ids: &input.subject_ids,
                 affect: input.affect.as_ref(),
                 texts: GatedTexts::Skip,
@@ -2387,7 +2411,14 @@ where
         query: trusted_query.text(),
         deadline_unix_ms,
     };
-    let (vector, embedding_model_id) = match embedding_port.embed_query(embedding_input).await? {
+    let fallback_allowed = input.consistency_token.is_none()
+        && matches!(
+            input.completeness_request.as_deref(),
+            None | Some("best_effort")
+        )
+        && config.profile.sparse_leg_enabled()
+        && config.text_processing_allowed;
+    let embedding = match embedding_port.embed_query(embedding_input).await? {
         RetrievalEmbeddingOutcome::Embedded {
             vector,
             dimension,
@@ -2396,7 +2427,7 @@ where
         } if dimension == config.embedding_dimension
             && vector.len() == config.embedding_dimension as usize =>
         {
-            (vector, model_id)
+            Some((vector, model_id))
         }
         RetrievalEmbeddingOutcome::Embedded {
             vector, dimension, ..
@@ -2429,7 +2460,10 @@ where
                 request_id,
                 reason: failure.reason(),
             });
-            return Err(ErrorCode::DependencyUnavailable);
+            if !fallback_allowed || clock.elapsed() >= config.handler_timeout {
+                return Err(ErrorCode::DependencyUnavailable);
+            }
+            None
         }
     };
     clock.lap(Stage::Embed);
@@ -2472,26 +2506,20 @@ where
             tombstoned_seqs,
         })
         .map_err(dense_query_build_failed)?;
-    let dense = index_port
-        .build_dense_query(&candidates_query, vector)
-        .map_err(dense_query_build_failed)?;
+    let dense = embedding
+        .map(|(vector, model)| {
+            index_port
+                .build_dense_query(&candidates_query, vector)
+                .map(|dense| (dense, model))
+                .map_err(dense_query_build_failed)
+        })
+        .transpose()?;
     let grouped = route_port.grouped_recall(&serving_key).await.map_err(|_| {
         async_support
             .record_diagnostic(RecallDiagnostic::CardProfilePolicyReadFailed { request_id });
         ErrorCode::DependencyUnavailable
     })?;
     let permit = index_port.authorize_index_access()?;
-    let sparse_leg_input = sparse_corpus.as_ref().map(|corpus| {
-        (
-            Duration::from_millis(u64::from(config.profile.sparse_timeout_ms())),
-            Box::pin(index_port.search_sparse(
-                &permit,
-                &candidates_query,
-                trusted_query.text(),
-                corpus,
-            )) as BoxFuture<'_, Result<Vec<RecallCandidate>, &'static str>>,
-        )
-    });
     let frontier = if input.consistency_token.is_some() {
         Some(
             route_port
@@ -2501,36 +2529,82 @@ where
     } else {
         None
     };
-    let (dense_outcome, sparse_outcome) = async_support
-        .run_candidate_legs(
-            Box::pin(index_port.search_dense(&permit, &dense, grouped)),
-            sparse_leg_input,
-        )
-        .await;
-    let dense_candidates = dense_outcome.map_err(|error| match error {
-        DenseLegFailure::WriteDenied => ErrorCode::Forbidden,
-        DenseLegFailure::Unavailable => {
-            async_support.record_diagnostic(RecallDiagnostic::QdrantQueryFailed { request_id });
-            ErrorCode::DependencyUnavailable
+    let (dense_candidates, embedding_model_id) = if let Some((dense, model)) = dense {
+        match index_port.search_dense(&permit, &dense, grouped).await {
+            Ok(candidates) => (candidates, Some(model)),
+            Err(DenseLegFailure::WriteDenied) => return Err(ErrorCode::Forbidden),
+            Err(DenseLegFailure::Unavailable { authorized_query }) => {
+                async_support.record_diagnostic(RecallDiagnostic::QdrantQueryFailed { request_id });
+                if !authorized_query {
+                    return Err(ErrorCode::DependencyUnavailable);
+                }
+                (Vec::new(), None)
+            }
         }
-    })?;
+    } else {
+        (Vec::new(), None)
+    };
+    let mut sparse_budget = Duration::from_millis(u64::from(config.profile.sparse_timeout_ms()));
+    let sparse_coverage = if embedding_model_id.is_none() {
+        if !fallback_allowed || clock.elapsed() >= config.handler_timeout {
+            return Err(ErrorCode::DependencyUnavailable);
+        }
+        let coverage = route_port
+            .sparse_coverage(
+                &authorization,
+                &serving_key,
+                &placement,
+                config.embedding_version,
+            )
+            .await?
+            .ok_or(ErrorCode::DependencyUnavailable)?;
+        sparse_budget = sparse_budget.min(config.handler_timeout.saturating_sub(clock.elapsed()));
+        if sparse_budget.is_zero() {
+            return Err(ErrorCode::DependencyUnavailable);
+        }
+        Some(coverage)
+    } else {
+        None
+    };
     let mut sparse_candidates = Vec::new();
     let mut sparse = SparseLeg::NotRun;
-    if let Some((outcome, elapsed)) = sparse_outcome {
-        clock.note_sparse(elapsed);
-        match outcome {
-            Ok(found) => {
-                sparse_candidates = found;
-                sparse = SparseLeg::Answered;
-            }
-            Err(error) => {
-                async_support.record_diagnostic(RecallDiagnostic::SparseLegFailed {
-                    request_id,
-                    class: sparse_failure_class(&error),
-                });
-                sparse = SparseLeg::Failed;
+    let dense_candidates = if let Some(corpus) = sparse_corpus.as_ref() {
+        let (dense, sparse_outcome) = async_support
+            .run_candidate_legs(
+                Box::pin(std::future::ready(Ok(dense_candidates))),
+                Some((
+                    sparse_budget,
+                    Box::pin(index_port.search_sparse(
+                        &permit,
+                        &candidates_query,
+                        trusted_query.text(),
+                        corpus,
+                    )),
+                )),
+            )
+            .await;
+        if let Some((outcome, elapsed)) = sparse_outcome {
+            clock.note_sparse(elapsed);
+            match outcome {
+                Ok(found) => {
+                    sparse_candidates = found;
+                    sparse = SparseLeg::Answered;
+                }
+                Err(error) => {
+                    async_support.record_diagnostic(RecallDiagnostic::SparseLegFailed {
+                        request_id,
+                        class: sparse_failure_class(&error),
+                    });
+                    sparse = SparseLeg::Failed;
+                }
             }
         }
+        dense.map_err(|_| ErrorCode::DependencyUnavailable)?
+    } else {
+        dense_candidates
+    };
+    if sparse_coverage.is_some() && sparse != SparseLeg::Answered {
+        return Err(ErrorCode::DependencyUnavailable);
     }
     let candidates = fuse_rrf(
         [dense_candidates.as_slice(), sparse_candidates.as_slice()],
@@ -2549,6 +2623,7 @@ where
             frontier,
             embedding_version: config.embedding_version,
             candidates: &candidates,
+            sparse_coverage: sparse_coverage.as_ref(),
             subject_ids: &input.subject_ids,
             affect: input.affect.as_ref(),
             texts: if rerank_selected {
@@ -2646,7 +2721,7 @@ where
         config.projection_lag,
         config.embedding_version,
         &projection_version,
-        &embedding_model_id,
+        embedding_model_id.as_deref(),
         candidate_count,
         qualified_count,
         rerank,
@@ -2930,7 +3005,7 @@ fn accepted_output<T, F>(
     projection_lag: Duration,
     embedding_version: &str,
     projection_version: &str,
-    embedding_model_id: &str,
+    embedding_model_id: Option<&str>,
     candidate_count: usize,
     qualified_count: Option<usize>,
     rerank: RerankReport,
@@ -2966,9 +3041,12 @@ where
         projection_version: ProvenanceValue::Used {
             id: projection_version.to_owned(),
         },
-        embedding_model_id: ProvenanceValue::Used {
-            id: format!("{embedding_model_id}@{embedding_version}"),
-        },
+        embedding_model_id: embedding_model_id.map_or(
+            ProvenanceValue::CannotEstablish {},
+            |model| ProvenanceValue::Used {
+                id: format!("{model}@{embedding_version}"),
+            },
+        ),
         rerank_model_id: rerank.model.clone(),
         card_builder_version: ProvenanceValue::NotApplicable {},
         profile_fingerprint: request.profile_fingerprint_identity().clone(),
@@ -2988,7 +3066,11 @@ where
         .planner_decision()
         .wire_class()
         .map_or("CANNOT_ESTABLISH", QueryClass::as_wire_name);
-    let substituted = dense_lane_substitution(request.planner_decision(), explicit_mode);
+    let substituted = if embedding_model_id.is_some() {
+        dense_lane_substitution(request.planner_decision(), explicit_mode)
+    } else {
+        Vec::new()
+    };
     let (sparse_lane, sparse_degradations) = match sparse {
         SparseLeg::NotRun => (LaneStatus::NotRequired, Vec::new()),
         SparseLeg::Answered => (LaneStatus::Ok, Vec::new()),
@@ -3009,68 +3091,85 @@ where
         .collect();
     let reranked_count = rerank.reranked_count;
     let mut stage_ms = None;
-    let pending = dense_lane_outcome_block(
-        request,
-        CompletenessInputs {
-            lane_status: &lane_status,
-            census: &census,
-            ledger: &materialized.ledger,
-            pipeline: &pipeline,
-            provenance: &provenance,
-            visible,
-            context: None,
-            mandatory_missing: 0,
-            lag_threshold: projection_lag,
-        },
-        |outcome| {
-            let value = serde_json::to_value(Envelope {
-                items,
-                completeness: CompletenessBlock {
-                    class: outcome.class,
-                    reason: outcome.reason,
-                    exact: outcome.exact,
-                    known_lower_bound: outcome.known_lower_bound,
-                    lanes: BTreeMap::from([
-                        ("dense".to_owned(), lane_status),
-                        ("sparse".to_owned(), sparse_lane),
-                    ]),
-                    candidate_count,
-                    reranked_count,
-                    returned,
-                    truncated,
-                    degradations: projection
-                        .degradations
-                        .iter()
-                        .chain(&substituted)
-                        .map(|code| code.line_format())
-                        .chain(sparse_degradations.iter().cloned())
-                        .chain(rerank_degradations.iter().cloned())
-                        .collect(),
-                },
-                pipeline: pipeline.clone(),
-                provenance: provenance.clone(),
-                freshness,
-                grounding: materialized.grounding,
-                mandatory: MandatoryReport::NotRun,
-                pinned: PinnedReport::NotRun,
-            })
-            .map_err(|_| ErrorCode::Internal)?;
-            clock.lap(Stage::Assemble);
-            if let Some(laps) = clock.out_of_sequence_laps() {
-                async_support.record_diagnostic(RecallDiagnostic::StageClockOutOfSequence { laps });
-            }
-            let mut value = value;
-            let provenance = value
-                .get_mut("provenance")
-                .and_then(Value::as_object_mut)
-                .ok_or(ErrorCode::Internal)?;
-            provenance.insert("planner_class".to_owned(), json!(planner_class));
-            let report = clock.to_json();
-            stage_ms = Some(report.clone());
-            provenance.insert("stage_ms".to_owned(), report);
-            render_output(value)
-        },
-    )?;
+    let completeness_inputs = CompletenessInputs {
+        lane_status: &lane_status,
+        census: &census,
+        ledger: &materialized.ledger,
+        pipeline: &pipeline,
+        provenance: &provenance,
+        visible,
+        context: None,
+        mandatory_missing: 0,
+        lag_threshold: projection_lag,
+    };
+    let accept = |outcome: humaux_retrieval::envelope::ExactOutcome,
+                  lanes,
+                  provenance: &ProvenanceBlock,
+                  dense_degradation: Option<String>| {
+        let value = serde_json::to_value(Envelope {
+            items,
+            completeness: CompletenessBlock {
+                class: outcome.class,
+                reason: outcome.reason,
+                exact: outcome.exact,
+                known_lower_bound: outcome.known_lower_bound,
+                lanes,
+                candidate_count,
+                reranked_count,
+                returned,
+                truncated,
+                degradations: projection
+                    .degradations
+                    .iter()
+                    .chain(&substituted)
+                    .map(|code| code.line_format())
+                    .chain(dense_degradation)
+                    .chain(sparse_degradations.iter().cloned())
+                    .chain(rerank_degradations.iter().cloned())
+                    .collect(),
+            },
+            pipeline: pipeline.clone(),
+            provenance: provenance.clone(),
+            freshness,
+            grounding: materialized.grounding,
+            mandatory: MandatoryReport::NotRun,
+            pinned: PinnedReport::NotRun,
+        })
+        .map_err(|_| ErrorCode::Internal)?;
+        clock.lap(Stage::Assemble);
+        if let Some(laps) = clock.out_of_sequence_laps() {
+            async_support.record_diagnostic(RecallDiagnostic::StageClockOutOfSequence { laps });
+        }
+        let mut value = value;
+        let provenance = value
+            .get_mut("provenance")
+            .and_then(Value::as_object_mut)
+            .ok_or(ErrorCode::Internal)?;
+        provenance.insert("planner_class".to_owned(), json!(planner_class));
+        let report = clock.to_json();
+        stage_ms = Some(report.clone());
+        provenance.insert("stage_ms".to_owned(), report);
+        render_output(value)
+    };
+    let pending = if embedding_model_id.is_some() {
+        dense_lane_outcome_block(request, completeness_inputs, |outcome| {
+            accept(
+                outcome,
+                BTreeMap::from([
+                    ("dense".to_owned(), lane_status),
+                    ("sparse".to_owned(), sparse_lane),
+                ]),
+                &provenance,
+                None,
+            )
+        })
+    } else {
+        sparse_only_outcome_block(
+            request,
+            completeness_inputs,
+            |outcome, lanes, provenance, code| accept(outcome, lanes, provenance, Some(code)),
+        )
+    }?;
     let counts = RecallQueryLogCounts {
         cand_k: request.cand_k(),
         candidates: candidate_count,

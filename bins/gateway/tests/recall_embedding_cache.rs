@@ -589,22 +589,29 @@ async fn g8p_same_key_failures_overlap_but_keep_their_own_calls_and_outcomes() {
 /// The overlap above over the real client: each request's failure answers the `call_id` PostgreSQL registered for it.
 #[tokio::test]
 async fn g8p_overlapping_failures_answer_their_own_registered_call_ids() {
-    use humaux_application::retrieval_embedding_port::TrustedProviderFailure;
-    use std::future::{Future, poll_fn};
-    use std::pin::pin;
-    use std::task::Poll;
+    g8p_registered_overlap(false).await;
+}
 
-    #[derive(Default)]
-    struct Worker {
-        entered: tokio::sync::Notify,
-        release: tokio::sync::Notify,
-        wire_ids: std::sync::Mutex<Vec<String>>,
-    }
-    let worker = Arc::new(Worker::default());
-    let path = temp_socket_path("overlap");
+#[tokio::test]
+async fn g8p_overlap_exits_and_cleans_up_if_leader_never_reaches_worker() {
+    tokio::time::timeout(Duration::from_secs(10), g8p_registered_overlap(true))
+        .await
+        .expect("an early leader failure must settle the overlap fixture");
+}
+
+#[derive(Default)]
+struct OverlapWorker {
+    entered: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+    wire_ids: std::sync::Mutex<Vec<String>>,
+}
+fn spawn_overlap_worker(
+    path: &std::path::Path,
+) -> (Arc<OverlapWorker>, tokio::task::JoinHandle<()>) {
+    let worker = Arc::new(OverlapWorker::default());
     // dep: UDS(serve) — stand-in worker holds the leader's registered call while the follower starts
-    let listener = UnixListener::bind(&path).expect("bind overlap fixture");
-    std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o660))
+    let listener = UnixListener::bind(path).expect("bind overlap fixture");
+    std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o660))
         .expect("chmod overlap fixture");
     let seen = Arc::clone(&worker);
     let app =
@@ -635,14 +642,26 @@ async fn g8p_overlapping_failures_answer_their_own_registered_call_ids() {
     let server = tokio::spawn(async move {
         axum::serve(listener, app).await.expect("serve overlap");
     });
+    (worker, server)
+}
+
+async fn g8p_registered_overlap(wrong_peer: bool) {
+    use humaux_application::retrieval_embedding_port::TrustedProviderFailure;
+    use std::future::{Future, poll_fn};
+    use std::pin::pin;
+    use std::task::Poll;
+
     // dep: PostgreSQL(role_gateway) — the gateway's registration pool behind the real client
     let gateway_pool = RuntimeDbPool::connect(&required("HUMAUX_GATEWAY_PG_DSN"))
         .await
         .expect("runtime db pool");
+    let uid = own_uid().await;
+    let path = temp_socket_path("overlap");
+    let (worker, server) = spawn_overlap_worker(&path);
     let client = GatewayRetrievalEmbeddingClient::new(
         Arc::new(gateway_pool),
         path.to_string_lossy().into_owned(),
-        own_uid().await,
+        if wrong_peer { uid ^ 1 } else { uid },
         cell_registry(),
         Duration::from_secs(30),
     );
@@ -659,26 +678,47 @@ async fn g8p_overlapping_failures_answer_their_own_registered_call_ids() {
     let (first, second) = (Uuid::now_v7(), Uuid::now_v7());
 
     let follow = async {
-        worker.entered.notified().await;
+        tokio::time::timeout(Duration::from_secs(5), worker.entered.notified()).await?;
         let mut follower = pin!(embed_for_request(&port, &actor, workspace, query, second));
-        poll_fn(|cx| {
-            assert!(
-                follower.as_mut().poll(cx).is_pending(),
-                "follower overlaps the held leader"
-            );
-            Poll::Ready(())
-        })
-        .await;
-        assert_eq!(worker.wire_ids.lock().expect("wire trace").len(), 1);
+        let pending = poll_fn(|cx| Poll::Ready(follower.as_mut().poll(cx).is_pending())).await;
+        let observed_calls = worker.wire_ids.lock().expect("wire trace").len();
         worker.release.notify_one();
-        follower.await
+        Ok::<_, tokio::time::error::Elapsed>((pending, observed_calls, follower.await))
     };
     let (leader_result, follower_result) = tokio::join!(
         embed_for_request(&port, &actor, workspace, query, first),
         follow
     );
     server.abort();
-    std::fs::remove_file(path).expect("remove overlap socket");
+    let stopped = server.await;
+    std::fs::remove_file(&path).expect("remove overlap socket");
+    assert!(
+        stopped.is_err_and(|error| error.is_cancelled()),
+        "stop overlap worker"
+    );
+    if wrong_peer {
+        assert!(!path.exists());
+        assert_eq!(
+            leader_result,
+            Ok(RetrievalEmbeddingOutcome::Unavailable {
+                reason: format!(
+                    "TRANSPORT: retrieval rpc peer uid {uid}, expected {}",
+                    uid ^ 1
+                ),
+            })
+        );
+        assert!(
+            follower_result.is_err(),
+            "the follower never observed the worker"
+        );
+        assert!(worker.wire_ids.lock().expect("wire trace").is_empty());
+        return;
+    }
+    let (pending, observed_calls, follower_result) = follower_result.unwrap_or_else(|_| {
+        panic!("leader did not reach the overlap worker within 5s: {leader_result:?}")
+    });
+    assert!(pending, "follower overlaps the held leader");
+    assert_eq!(observed_calls, 1);
     let expected = |failure| Ok(RetrievalEmbeddingOutcome::ProviderUnavailable { failure });
     assert_eq!(leader_result, expected(TrustedProviderFailure::Transient));
     assert_eq!(
