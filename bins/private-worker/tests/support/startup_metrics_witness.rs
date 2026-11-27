@@ -1,4 +1,4 @@
-//! `private-worker::tests::support::startup_metrics_witness` checks the process startup binding with a real commit and scrape.
+//! `private-worker::tests::support::startup_metrics_witness` — checks the process startup binding with a real commit and scrape.
 //! Depends-on: crates=[humaux-adapters, humaux-testkit, sqlx, tokio]; services=[HTTP(loopback), PostgreSQL(role_private_worker), subprocess(current_exe)]; env=[HUMAUX_TEST_PG_DSN, HUMAUX_TEST_R932_METRICS_CHILD]; modules=[adapters::distill_repo, humaux-testkit, private-worker::main, testkit::disposable]
 //! Called-by: [private-worker::main]
 //! Invariants: [a fresh child binds the production counters before mode dispatch; only a disposable database accepts the temporary write; one committed row must appear as one exported run]
