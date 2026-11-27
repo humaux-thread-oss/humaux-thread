@@ -917,6 +917,7 @@ impl GatewayMcpApplication {
             Ok(section) => {
                 let mut value = base.structured_content.clone();
                 value["reference"] = section;
+                value["handoff"]["pinned"] = json!([value["handoff"]["mandatory"][0].clone()]);
                 if let Ok(augmented) = self
                     .catalog
                     .validate_output(ToolName::Context, &value)
