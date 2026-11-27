@@ -86,7 +86,9 @@ use crate::qdrant::{
     count_visible_excluding_seqs, ha_profile_for, query_dense, query_dense_groups_bounded,
     query_sparse_groups,
 };
-use crate::read_materialize::{AffectMatchReadPort, materialize_final_bodies_about_in_txn};
+use crate::read_materialize::{
+    AffectMatchReadPort, customer_context_in_txn, materialize_final_bodies_about_in_txn,
+};
 use crate::retrieval_query_log::{self, QueryLogCounts};
 use crate::serving_repo::{self, ServingRepoError};
 use crate::stream_repo::close_ledger_in_txn;
@@ -1039,7 +1041,7 @@ async fn materialize_recall_snapshot(
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .execute(&mut *txn)
         .await?;
-    let (bodies, point_slots, key) = materialize_private_read_serving_in_txn(
+    let (bodies, point_slots, key, customer_scoped) = materialize_private_read_serving_in_txn(
         &mut txn,
         consistency_token,
         authorization,
@@ -1071,6 +1073,7 @@ async fn materialize_recall_snapshot(
         point_slots,
         gated_texts,
         project_attribution: None,
+        customer_scoped,
         ledger,
         pipeline,
         grounding,
@@ -1157,7 +1160,7 @@ async fn materialize_private_read_serving_in_txn(
     sparse_coverage: Option<&RecallSparseCoverage>,
     subject_ids: &[SubjectId],
     affect: Option<AffectRead<'_>>,
-) -> Result<(MaterializedBodies, PointSlots, StreamKey), RetrieveError> {
+) -> Result<(MaterializedBodies, PointSlots, StreamKey, bool), RetrieveError> {
     let issued = match consistency_token {
         Some(token) => Some(read_issued_token(txn, token, authorization, family).await?),
         None => {
@@ -1165,6 +1168,9 @@ async fn materialize_private_read_serving_in_txn(
             None
         }
     };
+    let customer = customer_context_in_txn(txn, authorization.tenant_id().0, subject_ids)
+        .await
+        .map_err(RetrieveError::FinalMaterialization)?;
     let serving_version =
         private_read_projection_selector_in_txn(txn, authorization, family).await?;
     if serving_version.as_deref() != projection_version {
@@ -1238,11 +1244,12 @@ async fn materialize_private_read_serving_in_txn(
         subject_ids,
         // §8.5.1/ADR-0030 D-D: affect re-check (per annotation, effective intensity) too.
         affect,
+        customer.as_ref(),
     )
     .await
     .map_err(RetrieveError::FinalMaterialization)?;
     let key = projection_version.map_or(overlay_key, |version| family.with_version(version));
-    Ok((bodies, point_slots, key))
+    Ok((bodies, point_slots, key, customer.is_some()))
 }
 
 /// ADR-0084 D-C 3 / G-RET-13: the canonical text of exactly the Memory items `bodies` holds, read in the hydrate
@@ -2340,6 +2347,28 @@ impl<'a> PostgresRecallHydration<'a> {
 #[async_trait::async_trait]
 impl humaux_application::recall_read::RecallHydrationReadPort for PostgresRecallHydration<'_> {
     type Error = RetrieveError;
+
+    async fn validate_unserved_subjects(
+        &self,
+        authorization: &AuthorizationScope,
+        subjects: &[SubjectId],
+    ) -> Result<(), RetrieveError> {
+        if subjects.is_empty() {
+            return Ok(());
+        }
+        // dep: PostgreSQL(role_gateway) — unserved recall has no final hydration transaction.
+        let mut txn = self.pool.pool().begin().await?;
+        sqlx::query("SET TRANSACTION READ ONLY")
+            .execute(&mut *txn)
+            .await?;
+        set_authorization_local(&mut txn, authorization).await?;
+        customer_context_in_txn(&mut txn, authorization.tenant_id().0, subjects)
+            .await
+            .map_err(RetrieveError::FinalMaterialization)?;
+        txn.commit().await?;
+        Ok(())
+    }
+
     async fn hydrate(
         &self,
         request: humaux_application::recall_read::RecallHydrationRequest<'_>,
@@ -2400,6 +2429,7 @@ impl From<RetrieveError> for HydrateRefusal {
         match error {
             RetrieveError::CrossTenant
             | RetrieveError::CrossWorkspace
+            | RetrieveError::FinalMaterialization(ErrorCode::Forbidden)
             | RetrieveError::UntrustedStreamFamily => HydrateRefusal::Forbidden,
             RetrieveError::TokenMalformed(_) => HydrateRefusal::ConsistencyTokenRefused {
                 reason: "token_malformed",

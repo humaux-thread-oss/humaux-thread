@@ -1,6 +1,6 @@
 //! `adapters::read_materialize` — Final PostgreSQL body materialization after authorization and token-ledger
 //!   validation.
-//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, humaux-projection, humaux-retrieval, serde_json, sha2, sqlx, time]; services=[PostgreSQL(role_gateway) r=[coord.task_runs, coord.tasks, ops.jobs, ops.outbox, private.events, private.evidence_objects, private.evidence_subjects, private.evidence_task_runs, private.identity_note_materializations, private.memory_evidence, private.memory_records, private.memory_subjects, private.note_heads, private.memory_text_v, projection.stream_log] x=[private.declared_project_visible]]; env=[]; modules=[adapters::context_repo, adapters::postgres, adapters::read_gate, adapters::retrieve, adapters::selection_repo, adapters::stream_repo, application::recall_read, domain::affect_read, domain::authority, domain::error, domain::identity, domain::ids, domain::memory, domain::note, domain::selection, domain::subject, projection::serving, projection::stream, retrieval::completeness, retrieval::envelope, retrieval::signals]
+//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, humaux-projection, humaux-retrieval, serde_json, sha2, sqlx, time]; services=[PostgreSQL(role_gateway) r=[coord.task_runs, coord.tasks, ops.jobs, ops.memory_lifecycle_events, ops.outbox, private.distill_candidates, private.events, private.evidence_edges, private.evidence_objects, private.evidence_subjects, private.evidence_task_runs, private.identity_note_materializations, private.memory_evidence, private.memory_records, private.memory_subjects, private.note_heads, private.memory_text_v, private.subject_roles, private.subjects, projection.stream_log] x=[private.declared_project_visible]]; env=[]; modules=[adapters::context_repo, adapters::postgres, adapters::read_gate, adapters::retrieve, adapters::selection_repo, adapters::stream_repo, application::recall_read, domain::affect_read, domain::authority, domain::error, domain::identity, domain::ids, domain::memory, domain::note, domain::selection, domain::subject, projection::serving, projection::stream, retrieval::completeness, retrieval::envelope, retrieval::signals]
 //! Called-by: [adapters::affect_repo, adapters::context_repo, adapters::continuity_read, adapters::exact_census, adapters::grep_repo, adapters::operation_receipt, adapters::retrieve, tests]
 //! Invariants: [read-only on role_gateway under RLS; an invisible or unknown source is NotFound/Forbidden, never
 //!   partially materialized; a PG error is DependencyUnavailable; the recall/context entry points take no
@@ -43,6 +43,153 @@ pub type AffectMatchReadPort = for<'a, 'tx> fn(
 >;
 
 type AffectRead<'a> = (&'a AffectReadFilter, AffectMatchReadPort);
+
+pub(crate) struct CustomerContext {
+    excluded_subjects: Vec<Uuid>,
+}
+
+pub(crate) async fn customer_context_in_txn(
+    txn: &mut Txn<'_>,
+    tenant: Uuid,
+    subjects: &[SubjectId],
+) -> Result<Option<CustomerContext>, ErrorCode> {
+    if subjects.is_empty() {
+        return Ok(None);
+    }
+    let rows = sqlx::query_as::<_, (Uuid, Option<Uuid>, bool)>(
+        r#"
+        WITH RECURSIVE identities(subject_id, head_id) AS (
+            SELECT subject_id, subject_id FROM private.subjects
+            WHERE tenant_id = $1 AND merged_into IS NULL
+            UNION ALL
+            SELECT child.subject_id, parent.head_id
+            FROM private.subjects child JOIN identities parent ON child.merged_into = parent.subject_id
+            WHERE child.tenant_id = $1
+        ), customers AS (
+            SELECT DISTINCT i.head_id FROM identities i JOIN private.subject_roles r USING (subject_id)
+            WHERE r.tenant_id = $1 AND r.role = 'CUSTOMER'
+        )
+        SELECT s.subject_id, i.head_id, c.head_id IS NOT NULL
+        FROM private.subjects s LEFT JOIN identities i USING (subject_id)
+        LEFT JOIN customers c ON c.head_id = i.head_id
+        WHERE s.tenant_id = $1
+        "#,
+    )
+    .bind(tenant)
+    .fetch_all(&mut **txn)
+    .await
+    .map_err(|_| ErrorCode::DependencyUnavailable)?;
+    let mut current = None;
+    for (id, head, is_customer) in &rows {
+        if !subjects.contains(&SubjectId(*id)) {
+            continue;
+        }
+        let head = head.ok_or(ErrorCode::Forbidden)?;
+        if *is_customer
+            && current
+                .replace(head)
+                .is_some_and(|existing| existing != head)
+        {
+            return Err(ErrorCode::Forbidden);
+        }
+    }
+    Ok(current.map(|current| CustomerContext {
+        excluded_subjects: rows
+            .into_iter()
+            .filter_map(|(id, head, customer)| {
+                (head.is_none() || (customer && head != Some(current))).then_some(id)
+            })
+            .collect(),
+    }))
+}
+
+impl CustomerContext {
+    async fn eligible(
+        &self,
+        txn: &mut Txn<'_>,
+        tenant: Uuid,
+        ids: &[Uuid],
+        memory: bool,
+    ) -> Result<HashSet<Uuid>, ErrorCode> {
+        if ids.is_empty() {
+            return Ok(HashSet::new());
+        }
+        // The lifecycle log retains correction edges even when the predecessor is hidden by RLS.
+        // Independent rollup rows are not projection candidates on this route.
+        let eligible = sqlx::query_scalar(
+            r#"
+            WITH RECURSIVE roots(id) AS (SELECT unnest($2::uuid[])), seeds(root, is_memory, id) AS (
+                SELECT id, $3::boolean, id FROM roots
+                UNION ALL
+                SELECT roots.id, true, m.memory_id
+                FROM roots JOIN private.memory_evidence me ON me.evidence_id = roots.id
+                JOIN private.memory_records m ON m.memory_id = me.memory_id
+                WHERE NOT $3 AND m.tenant_id = $1 AND m.status = 'active'
+            ), closure(root, is_memory, id) AS (
+                SELECT * FROM seeds
+                UNION
+                SELECT c.root, parent.is_memory, parent.id
+                FROM closure c
+                CROSS JOIN LATERAL (
+                    SELECT false, me.evidence_id FROM private.memory_evidence me
+                    WHERE c.is_memory AND me.memory_id = c.id
+                    UNION ALL
+                    SELECT true, e.memory_id FROM ops.memory_lifecycle_events e
+                    WHERE c.is_memory AND e.tenant_id = $1 AND e.replacement_memory_id = c.id
+                      AND e.op = 'SUPERSEDE' AND e.reason_code = 'USER_CORRECTION'
+                    UNION ALL
+                    SELECT true, m.note_id FROM private.memory_records m
+                    WHERE c.is_memory AND m.tenant_id = $1 AND m.memory_id = c.id
+                      AND m.note_id <> c.id
+                    UNION ALL
+                    SELECT true, predecessor.memory_id FROM private.memory_records current_version
+                    JOIN private.memory_records predecessor ON predecessor.superseded_by = current_version.memory_id
+                      AND predecessor.tenant_id = $1 AND predecessor.note_id = current_version.note_id
+                    WHERE c.is_memory AND current_version.tenant_id = $1 AND current_version.memory_id = c.id
+                    UNION ALL
+                    SELECT false, e.parent_evidence_id FROM private.evidence_edges e
+                    WHERE NOT c.is_memory AND e.child_evidence_id = c.id
+                    UNION ALL
+                    SELECT false, source.source_evidence_id
+                    FROM private.evidence_objects confirmed
+                    LEFT JOIN LATERAL (
+                        SELECT candidate.source_evidence_id
+                        FROM private.memory_evidence link
+                        JOIN private.distill_candidates candidate
+                          ON candidate.tenant_id = $1 AND candidate.confirmed_memory_id = link.memory_id
+                         AND candidate.state = 'CONFIRMED'
+                        WHERE link.evidence_id = confirmed.evidence_id AND link.role = 'PRIMARY'
+                    ) source ON true
+                    WHERE NOT c.is_memory AND confirmed.tenant_id = $1
+                      AND confirmed.evidence_id = c.id AND confirmed.origin_class = 'UserConfirmed'
+                ) parent(is_memory, id)
+            )
+            SELECT c.root FROM closure c
+            LEFT JOIN private.memory_records m ON c.is_memory AND m.tenant_id = $1 AND m.memory_id = c.id
+            LEFT JOIN private.evidence_objects e ON NOT c.is_memory AND e.tenant_id = $1 AND e.evidence_id = c.id
+            GROUP BY c.root
+            HAVING bool_and(CASE WHEN c.is_memory THEN
+                m.memory_id IS NOT NULL
+                AND EXISTS (SELECT 1 FROM private.memory_evidence me WHERE me.memory_id = c.id)
+                AND NOT EXISTS (SELECT 1 FROM private.memory_subjects s
+                                WHERE s.tenant_id = $1 AND s.memory_id = c.id AND s.subject_id = ANY($4))
+            ELSE
+                e.evidence_id IS NOT NULL AND e.data_class <> 'SECRET_MATERIAL'
+                AND NOT EXISTS (SELECT 1 FROM private.evidence_subjects s
+                                WHERE s.tenant_id = $1 AND s.evidence_id = c.id AND s.subject_id = ANY($4))
+            END)
+            "#,
+        )
+        .bind(tenant)
+        .bind(ids)
+        .bind(memory)
+        .bind(&self.excluded_subjects)
+        .fetch_all(&mut **txn)
+        .await
+        .map_err(|_| ErrorCode::DependencyUnavailable)?;
+        Ok(eligible.into_iter().collect())
+    }
+}
 
 use humaux_application::recall_read::{
     ItemFreshness, MaterializationSnapshot, MaterializedBodies, MaterializedItem,
@@ -312,8 +459,9 @@ async fn load_memories(
     lifecycle: Lifecycle,
     subject_ids: &[SubjectId],
     affect: Option<AffectRead<'_>>,
+    customer: Option<&CustomerContext>,
 ) -> Result<Vec<(Uuid, serde_json::Value, ItemFreshness)>, ErrorCode> {
-    let eligible = final_memory_ids_about_in_txn(
+    let mut eligible = final_memory_ids_about_in_txn(
         txn,
         authorization,
         candidates,
@@ -322,6 +470,12 @@ async fn load_memories(
         affect,
     )
     .await?;
+    if let Some(customer) = customer {
+        let qualified = customer
+            .eligible(txn, authorization.tenant_id().0, &eligible, true)
+            .await?;
+        eligible.retain(|id| qualified.contains(id));
+    }
     // ADR-0085 D-A (M07 D1): the two text keys are resolved by `private.memory_text_v`, the one place a Memory's text
     // is resolved; every other key stays the row's own. A non-object `content` (the `memory.correct` bare-string
     // shape) has no text keys to replace and is returned unchanged; the view resolves none for it either.
@@ -515,8 +669,16 @@ async fn load_overlay(
     input: &[OverlayCandidate],
     subject_ids: &[SubjectId],
     scope: OverlayScope,
+    customer: Option<&CustomerContext>,
 ) -> Result<Vec<RecheckedOverlay>, ErrorCode> {
-    let requested = dedup(input.iter().map(|item| (item.stream_seq, item.evidence_id)));
+    let mut requested = dedup(input.iter().map(|item| (item.stream_seq, item.evidence_id)));
+    if let Some(customer) = customer {
+        let evidence_ids = dedup(requested.iter().map(|(_, id)| *id));
+        let qualified = customer
+            .eligible(txn, authorization.tenant_id().0, &evidence_ids, false)
+            .await?;
+        requested.retain(|(_, id)| qualified.contains(id));
+    }
     if requested.is_empty() {
         return Ok(Vec::new());
     }
@@ -715,6 +877,7 @@ pub(crate) async fn materialize_one_memory_in_txn(
         &[],
         None,
         OverlayScope::Recall,
+        None,
     )
     .await?;
     match bodies.items.as_slice() {
@@ -752,6 +915,7 @@ pub(crate) async fn materialize_final_bodies_in_txn(
         overlay,
         &[],
         None,
+        None,
     )
     .await
 }
@@ -777,6 +941,7 @@ pub(crate) async fn materialize_context_overlay_in_txn(
         &[],
         None,
         OverlayScope::Context(task_id),
+        None,
     )
     .await
 }
@@ -802,6 +967,7 @@ pub(crate) async fn materialize_selected_bodies_in_txn(
         &[],
         None,
         OverlayScope::Recall,
+        None,
     )
     .await
 }
@@ -828,6 +994,7 @@ pub(crate) async fn materialize_final_bodies_about_in_txn(
     overlay: &[OverlayCandidate],
     subject_ids: &[SubjectId],
     affect: Option<AffectRead<'_>>,
+    customer: Option<&CustomerContext>,
 ) -> Result<MaterializedBodies, ErrorCode> {
     materialize_final_bodies_gated_in_txn(
         txn,
@@ -840,6 +1007,7 @@ pub(crate) async fn materialize_final_bodies_about_in_txn(
         subject_ids,
         affect,
         OverlayScope::Recall,
+        customer,
     )
     .await
 }
@@ -857,6 +1025,7 @@ async fn materialize_final_bodies_gated_in_txn(
     subject_ids: &[SubjectId],
     affect: Option<AffectRead<'_>>,
     scope: OverlayScope,
+    customer: Option<&CustomerContext>,
 ) -> Result<MaterializedBodies, ErrorCode> {
     let authorization = effective_authorization(authorization, expected_family, validated_key)?;
     set_authorization_local(txn, &authorization).await?;
@@ -867,6 +1036,7 @@ async fn materialize_final_bodies_gated_in_txn(
         overlay,
         subject_ids,
         scope,
+        customer,
     )
     .await?;
     let candidate_ids = dedup(
@@ -883,6 +1053,7 @@ async fn materialize_final_bodies_gated_in_txn(
         lifecycle,
         subject_ids,
         affect,
+        customer,
     )
     .await?;
     if affect.is_some() {
