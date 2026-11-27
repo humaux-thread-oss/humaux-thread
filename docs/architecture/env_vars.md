@@ -85,7 +85,6 @@ modules:
 - `maintenance::tests::exit_codes`
 - `maintenance::tests::onboarding`
 - `maintenance::tests::reasoning_routes`
-- `maintenance::tests::roles_hygiene`
 - `maintenance::tests::support::containers`
 - `maintenance::tests::support::throwaway`
 
@@ -365,7 +364,7 @@ kind:
 processes:
 
 modules:
-- `maintenance::tests::roles_hygiene`
+- `maintenance::tests::drill`
 
 ### `GITHUB_ACTIONS`
 - witness: literal
@@ -3624,7 +3623,6 @@ modules:
 - `maintenance::tests::onboarding`
 - `maintenance::tests::reasoning_routes`
 - `maintenance::tests::rebuild_cli`
-- `maintenance::tests::roles_hygiene`
 - `maintenance::tests::support::containers`
 - `maintenance::tests::support::throwaway`
 - `public-pool::tests::mechanism_observation`
@@ -4290,7 +4288,6 @@ modules:
 - `maintenance::tests::drill`
 - `maintenance::tests::partitions`
 - `maintenance::tests::retention`
-- `maintenance::tests::roles_hygiene`
 - `maintenance::tests::serve`
 - `xtask::dep_map`
 
@@ -4419,7 +4416,6 @@ modules:
 - `maintenance::drill`
 - `maintenance::tests::drill`
 - `maintenance::tests::measure`
-- `maintenance::tests::roles_hygiene`
 - `maintenance::tests::support::containers`
 
 ### `HUMAUX_PG_PORT`
