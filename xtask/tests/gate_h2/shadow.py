@@ -21,9 +21,9 @@ NIGHTLY = "+nightly-2026-11-23"
 STABLE = "+1.100.0"
 # ADR-0139 snapshot from the D12 compiler artifact 15182654269.
 BASELINE = {
-    "rows": 90764,
-    "before": "592e7022d1ac0fce3b7276e9d151bbcd789c38ea5322cf1dcda9a91a4287ec75",
-    "after": "58a9883872f910a0ca5682864784cfb870d50f81b28a47699a306b7e615a0471",
+    "rows": 91116,
+    "before": "37238c8084cfeb9b1e434b91636139c8e19901b2bcf5d0b705b45432b35d489d",
+    "after": "6a87747afea8e356a54afba109ec528399a572d186674bc325b168e3ea2f8379",
     "registrations": [
         ["bins/admin/src/mechanism.rs","mechanism::connect_pool","humaux-admin/bin []","body.s3.c0.n1","call"],
         ["bins/consolidation-worker/src/bootstrap.rs","bootstrap::connect_pool","humaux-consolidation-worker/bin []","body.s3.c0.n1","call"],
