@@ -54,9 +54,9 @@ use humaux_domain::error::ErrorCode;
 use humaux_domain::ids::{TenantId, WorkspaceId};
 use humaux_domain::ticket_family::TicketFamily;
 use humaux_infra_cell::{
-    CallerId, CellAccessPermit, CellId, HttpIntraCellTransport, IntraCellHttpTransport,
-    IntraCellMethod, IntraCellRequest, IntraCellResource, IntraCellResourceRegistry, ResourceEntry,
-    authorize_cell_access,
+    CallerId, CellAccessPermit, CellId, HttpIntraCellTransport, IntraCellError,
+    IntraCellHttpTransport, IntraCellMethod, IntraCellRequest, IntraCellResource,
+    IntraCellResourceRegistry, ResourceEntry, authorize_cell_access,
 };
 use humaux_local_secret_scan::{LocalSecretScanner, LocalSecretScannerConfig, SealedRetrievalCard};
 use humaux_projection::dense::{StreamCountFilter, build_stream_count_filter};
@@ -1764,7 +1764,23 @@ impl QdrantFace {
                 },
             )
             .await
-            .map_err(|e| ProvisioningError::Qdrant(format!("{e:?}")))?;
+            .map_err(|error| {
+                let diagnostic = match error {
+                    IntraCellError::ResponseBodyInvalid { reason, .. } => {
+                        format!("ResponseBodyInvalid({reason:?})")
+                    }
+                    IntraCellError::ResponseTooLarge { max, .. } => {
+                        format!("ResponseTooLarge {{ max: {max} }}")
+                    }
+                    IntraCellError::ConnectFailed(reason)
+                    | IntraCellError::RequestTimedOut(reason)
+                    | IntraCellError::ResponseReadFailed { reason, .. } => {
+                        format!("RequestFailed({reason:?})")
+                    }
+                    error => format!("{error:?}"),
+                };
+                ProvisioningError::Qdrant(diagnostic)
+            })?;
         if response.status != 200 {
             return Err(ProvisioningError::Qdrant(format!(
                 "GET /collections: status {}",
