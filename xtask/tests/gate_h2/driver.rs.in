@@ -1673,6 +1673,160 @@ impl<'tcx> Calls<'_, 'tcx> {
             .collect::<Vec<_>>()
             .join("\t")
     }
+
+    fn transaction_binding(&self, callee: &Expr<'tcx>) -> Option<(DefId, Span)> {
+        use rustc_hir::{BindingMode, HirId, LocalSource, Mutability, PatKind};
+
+        let tcx = self.tcx;
+        let typeck = tcx.typeck(self.typeck_root);
+        let Node::Expr(call) = tcx.hir_node(tcx.parent_hir_id(callee.hir_id)) else {
+            return None;
+        };
+        let ExprKind::Call(_, [first, ..]) = call.kind else {
+            return None;
+        };
+        let ExprKind::AddrOf(_, Mutability::Mut, place) = first.kind else {
+            return None;
+        };
+        let ExprKind::Field(base, _) = place.kind else {
+            return None;
+        };
+        let binding = |expr: &Expr<'_>| match expr.kind {
+            ExprKind::Path(ref path) => match typeck.qpath_res(path, expr.hir_id) {
+                Res::Local(id) => Some(id),
+                _ => None,
+            },
+            _ => None,
+        };
+        let local = binding(base)?;
+        let root = self.typeck_root.to_def_id();
+        let implementation = tcx.impl_of_assoc(root)?;
+        let owner_type = tcx
+            .type_of(implementation)
+            .instantiate_identity()
+            .skip_norm_wip();
+        let adt = owner_type.ty_adt_def()?;
+        let base_type = typeck.expr_ty_adjusted(base).peel_refs();
+        if base_type.ty_adt_def()?.did() != adt.did() || !adt.is_struct() {
+            return None;
+        }
+        let field_index = typeck.field_index(place.hir_id);
+        let field = &adt.non_enum_variant().fields[field_index];
+        if field.name.as_str() != "txn" || !tcx.associated_item(root).is_method() {
+            return None;
+        }
+        let receiver = tcx.hir_body_owned_by(self.typeck_root).params.first()?.pat;
+        let PatKind::Binding(_, receiver_id, _, None) = receiver.kind else {
+            return None;
+        };
+        let mut tracked = vec![local];
+        // Rust async lowering and async_trait can move the receiver into generated bindings.
+        while *tracked.last()? != receiver_id {
+            let id = *tracked.last()?;
+            let Node::Pat(pat) = tcx.hir_node(id) else {
+                return None;
+            };
+            let Node::LetStmt(statement) = tcx.hir_node(tcx.parent_hir_id(id)) else {
+                return None;
+            };
+            if !matches!(statement.source, LocalSource::AsyncFn) && !statement.span.from_expansion()
+                || !matches!(pat.kind, PatKind::Binding(BindingMode(_, _), bound, _, None) if bound == id)
+            {
+                return None;
+            }
+            tracked.push(binding(statement.init?)?);
+        }
+
+        struct Writes<'a, F, G> {
+            tracked: &'a [HirId],
+            binding: F,
+            same_field: G,
+            found: bool,
+        }
+        impl<'tcx, F, G> Visitor<'tcx> for Writes<'_, F, G>
+        where
+            F: Fn(&Expr<'_>) -> Option<HirId>,
+            G: Fn(HirId) -> bool,
+        {
+            fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
+                if let ExprKind::Assign(mut lhs, ..) | ExprKind::AssignOp(_, mut lhs, _) = expr.kind
+                {
+                    let mut accessed_field = None;
+                    loop {
+                        match lhs.kind {
+                            ExprKind::Unary(rustc_hir::UnOp::Deref, base) => lhs = base,
+                            ExprKind::Field(base, _) => {
+                                accessed_field = Some(lhs.hir_id);
+                                lhs = base;
+                            }
+                            _ => break,
+                        }
+                    }
+                    self.found |= (self.binding)(lhs).is_some_and(|id| self.tracked.contains(&id))
+                        && accessed_field.is_none_or(&self.same_field);
+                }
+                intravisit::walk_expr(self, expr);
+            }
+        }
+        let mut writes = Writes {
+            tracked: &tracked,
+            binding,
+            same_field: |id| typeck.field_index(id) == field_index,
+            found: false,
+        };
+        writes.visit_body(tcx.hir_body_owned_by(self.owner));
+        (!writes.found).then_some((field.did, receiver.span))
+    }
+
+    fn observation(
+        &mut self,
+        expr: &'tcx Expr<'tcx>,
+        span: Span,
+        kind: &str,
+        declared: DefId,
+        selected: Option<DefId>,
+    ) {
+        let tcx = self.tcx;
+        let def = selected.unwrap_or(declared);
+        let transaction = kind == "call"
+            && tcx.def_kind(def) == DefKind::Fn
+            && tcx
+                .opt_item_name(def)
+                .is_some_and(|name| name.as_str() == "read_effective_entitlements_in_txn");
+        let classification = match tcx.def_kind(declared) {
+            _ if transaction => "transaction",
+            DefKind::AssocFn if kind == "call" => "associated-call",
+            DefKind::AssocFn if kind == "value" => "associated-value",
+            DefKind::AssocFn if kind == "method" => "associated-method",
+            DefKind::Ctor(..) | DefKind::Struct | DefKind::Variant => "constructor",
+            _ => "callable",
+        };
+        let owner = if transaction {
+            self.canonical_name(self.typeck_root.to_def_id())
+        } else {
+            "-".into()
+        };
+        let (field, receiver) = transaction
+            .then(|| self.transaction_binding(expr))
+            .flatten()
+            .map_or_else(
+                || ("-".into(), "-".into()),
+                |(field, receiver)| (self.canonical_name(field), self.position(receiver)),
+            );
+        writeln!(
+            self.output,
+            "i888-position\t{}\t{}\t{}\t{classification}\t{}\t{field}\t{receiver}\t{owner}",
+            self.position(span.source_callsite()),
+            self.canonical_name(def),
+            self.position(tcx.def_span(def)),
+            if selected.is_some() {
+                "selected"
+            } else {
+                "declared-only"
+            },
+        )
+        .expect("write compiler observation");
+    }
 }
 
 impl<'tcx> Visitor<'tcx> for Calls<'_, 'tcx> {
@@ -1682,7 +1836,14 @@ impl<'tcx> Visitor<'tcx> for Calls<'_, 'tcx> {
         let (def, span, kind) = match expr.kind {
             ExprKind::Path(ref path) => (
                 match typeck.qpath_res(path, expr.hir_id) {
-                    Res::Def(DefKind::Fn | DefKind::AssocFn, def) => Some(def),
+                    Res::Def(DefKind::Fn | DefKind::AssocFn | DefKind::Ctor(..), def) => Some(def),
+                    Res::SelfCtor(implementation) => tcx
+                        .type_of(implementation)
+                        .instantiate_identity()
+                        .skip_norm_wip()
+                        .ty_adt_def()
+                        .filter(|adt| adt.has_ctor())
+                        .and_then(|adt| adt.non_enum_variant().ctor.map(|(_, id)| id)),
                     _ => None,
                 },
                 expr.span,
@@ -1702,9 +1863,19 @@ impl<'tcx> Visitor<'tcx> for Calls<'_, 'tcx> {
                 segment.ident.span,
                 "method",
             ),
+            ExprKind::Struct(ref path, ..) => (
+                typeck.qpath_res(path, expr.hir_id).opt_def_id(),
+                expr.span,
+                "literal",
+            ),
             _ => (None, expr.span, "other"),
         };
         if let Some(def) = def {
+            if kind == "literal" || matches!(tcx.def_kind(def), DefKind::Ctor(..)) {
+                self.observation(expr, span, kind, def, Some(def));
+                intravisit::walk_expr(self, expr);
+                return;
+            }
             let source_trait = match expr.kind {
                 ExprKind::Path(QPath::Resolved(_, path)) => path
                     .segments
@@ -1743,6 +1914,7 @@ impl<'tcx> Visitor<'tcx> for Calls<'_, 'tcx> {
                 )
             };
             let selected = instance.map(|i| i.def_id());
+            self.observation(expr, span, kind, def, selected);
             let symbol = instance
                 .and_then(|i| self.dispatch(def, i))
                 .map(|[_, _, trait_id, adt]| {

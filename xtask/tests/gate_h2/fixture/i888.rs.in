@@ -1,0 +1,49 @@
+#![allow(dead_code)]
+
+mod left {
+    pub struct Port;
+    impl Port {
+        pub fn new() -> Self { Self }
+    }
+}
+
+mod right {
+    pub struct Port;
+    impl Port {
+        pub fn new() -> Self { Self }
+    }
+}
+
+fn distinct_constructors() {
+    let _ = (left::Port::new(), right::Port::new());
+}
+
+fn repeated_target_at_distinct_columns() {
+    let _ = (left::Port::new(), left::Port::new());
+}
+
+struct Txn;
+struct Exchange { txn: Txn, other: Txn }
+
+fn read_effective_entitlements_in_txn(_: &mut Txn) {}
+
+impl Exchange {
+    async fn original_receiver(&mut self) {
+        read_effective_entitlements_in_txn(&mut self.txn);
+    }
+
+    async fn wrong_field(&mut self) {
+        read_effective_entitlements_in_txn(&mut self.other);
+    }
+
+    async fn shadowed_receiver(&mut self, other: &mut Self) {
+        let (exchange,) = (other,);
+        let _ = &mut self.txn;
+        read_effective_entitlements_in_txn(&mut exchange.txn);
+    }
+
+    async fn reassigned_field(&mut self) {
+        self.txn = Txn;
+        read_effective_entitlements_in_txn(&mut self.txn);
+    }
+}

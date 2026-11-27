@@ -129,6 +129,136 @@ def output(args):
     return run(args, stdout=subprocess.PIPE).stdout
 
 
+def i888_report(origins, root):
+    counts = Counter()
+    evidence = set()
+
+    def point(raw):
+        if raw == "-":
+            return ("", 0, 0)
+        file, line, column = raw.rsplit(":", 2)
+        return (file.removeprefix(f"{root}/"), int(line), int(column))
+
+    for origin in origins:
+        unit = origin.split("\t", 5)
+        if len(unit) != 6 or not unit[5].startswith("i888-position\t"):
+            continue
+        _, start, target, definition, kind, resolution, field, receiver, owner = unit[5].split("\t")
+        site = point(start)
+        if not site[0].startswith(("bins/", "crates/")):
+            continue
+        key = (*site, target, point(definition))
+        counts[key] += 1
+        if kind != "callable":
+            evidence.add((key, kind, resolution, field, point(receiver), owner))
+    return {
+        "before": sum(counts.values()), "after": len(counts),
+        "before_minus_after": [(key, n - 1) for key, n in sorted(counts.items()) if n > 1],
+        "after_minus_before": [], "evidence": sorted(evidence),
+    }
+
+
+def i888_check(report, check):
+    evidence = report["evidence"]
+    if check == "definitions":
+        methods = [key for key, kind, resolution, *_ in evidence
+                   if kind == "associated-call" and resolution == "selected"]
+        assert len(methods) == 4 and {key[3] for key in methods} == {
+            "i888::left::{impl#0}::new", "i888::right::{impl#0}::new"
+        }, "same-named constructors lost their distinct compiler definitions"
+        assert len({key[4] for key in methods}) == 2, methods
+    elif check == "positions":
+        repeated = [key for key, removed in report["before_minus_after"]
+                    if key[3] == "i888::left::{impl#0}::new" and removed == 1]
+        assert len(repeated) == 3 and len({key[:3] for key in repeated}) == 3, (
+            "two columns must survive repeated compiler positions"
+        )
+        assert len({key[1] for key in repeated}) == 2, repeated
+        assert report["before"] == 2 * report["after"], report
+    else:
+        assert check == "transactions"
+        bindings = {owner.rsplit("::", 1)[-1]: (field, receiver)
+                    for _, kind, _, field, receiver, owner in evidence if kind == "transaction"}
+        assert set(bindings) == {"original_receiver", "wrong_field", "shadowed_receiver", "reassigned_field"}, (
+            "missing compiler transaction controls"
+        )
+        field, receiver = bindings.pop("original_receiver")
+        assert field == "i888::Exchange::txn" and receiver[1] > 0, "original receiver needs a field binding"
+        assert all(field == "-" and not receiver[1] for field, receiver in bindings.values()), (
+            "another field, shadowed receiver or reassigned field acquired transaction evidence"
+        )
+
+
+def i888_origins(raw):
+    for receipt in sorted(raw.glob("*.tsv")):
+        *rows, footer = receipt.read_text().splitlines()
+        tag, unit = footer.split("\t", 1)
+        assert tag == "unit", receipt
+        for row in rows:
+            if row.startswith("i888-position\t"):
+                yield f"{unit}\t{row}"
+
+
+def i888_fixture(work, evidence, driver, sysroot):
+    root = work / "i888-fixture"
+    source = root / "crates/i888/src/lib.rs"
+    source.parent.mkdir(parents=True)
+    original = (HERE / "fixture/i888.rs.in").read_text()
+
+    def compile_fixture(case, text):
+        source.write_text(text)
+        origins = []
+        for profile in ("first", "second"):
+            raw = root / case / profile
+            raw.mkdir(parents=True)
+            run([driver, sysroot / "bin/rustc", "--sysroot", sysroot, "--edition=2024", "--crate-name", "i888",
+                 "--crate-type=lib", "--emit=metadata", "--out-dir", raw, source.relative_to(root)],
+                cwd=root, env={**os.environ, "H2_RAW": str(raw)})
+            origins.extend(i888_origins(raw))
+        return i888_report(origins, root)
+
+    report = compile_fixture("green", original)
+    dump(evidence / "i888-fixture.json", report)
+    for check, before, after, expected in (
+        ("definitions", "right::Port::new()", "left::Port::new()",
+         "same-named constructors lost their distinct compiler definitions"),
+        ("positions", "left::Port::new(), left::Port::new()", "left::Port::new()",
+         "two columns must survive repeated compiler positions"),
+        ("transactions", "in_txn(&mut self.txn)", "in_txn(&mut self.other)",
+         "original receiver needs a field binding"),
+    ):
+        assert before in original, check
+        changed = original.replace(before, after, 1)
+        fault = compile_fixture(check, changed)
+        (evidence / f"i888-{check}-source.patch").write_text("".join(unified_diff(
+            original.splitlines(keepends=True), changed.splitlines(keepends=True),
+            fromfile="green/lib.rs", tofile=f"{check}/lib.rs",
+        )))
+        first_red(evidence, f"i888-{check}", "verify-i888", {"report": report, "check": check},
+                  {"report": fault, "check": check}, expected)
+        i888_check(report, check)
+    source.write_text(original)
+    (evidence / "i888-fixture-green.log").write_text("Definitions, unique positions and transaction bindings verified\n")
+
+
+def i888_production_check(report):
+    source = "crates/adapters/src/oauth_repo.rs"
+    target = "humaux_adapters::request_guard_repo::read_effective_entitlements_in_txn"
+    doors = [(key, field, receiver, owner.rsplit("::", 1)[-1])
+             for key, kind, resolution, field, receiver, owner in report["evidence"]
+             if key[0] == source and key[3] == target and kind == "transaction" and resolution == "selected"]
+    assert {(owner, field, receiver[0]) for _, field, receiver, owner in doors} == {
+        (owner, "humaux_adapters::oauth_repo::OAuthTxn::txn", source)
+        for owner in ("admit_consent", "issue_consent_code")
+    } and len(doors) == 2, f"OAuth transaction binding missing: {doors}"
+    assert any(kind == "associated-call" and resolution == "selected"
+               and key[0] == "bins/gateway/src/bootstrap.rs"
+               and key[4][0] == "crates/adapters/src/continuity_repo.rs" and key[3].endswith("::new")
+               for key, kind, resolution, *_ in report["evidence"]), "gateway constructor definition missing"
+    assert report["before"] == report["after"] + sum(count for _, count in report["before_minus_after"])
+    assert not report["after_minus_before"]
+
+
 def relative(path):
     return Path(path).resolve().relative_to(ROOT).as_posix()
 
@@ -160,6 +290,8 @@ def extract(raw, roles, include_origin=False):
         unit = [source, crate, features, target, out_dir]
         units.append(unit)
         for record in records:
+            if record.startswith("i888-position\t"):
+                continue
             if record.startswith("body\t"):
                 _, fingerprint, *body = record.split("\t")
                 assert len(body) == 5 and body[2] == crate, record
@@ -1247,7 +1379,7 @@ def h2_hold_lines(tsv, registered):
     return holds
 
 
-def proof_controls(observer, env, work, evidence, pinned, syn, ledger, h3c):
+def proof_controls(observer, env, work, evidence, pinned, syn, ledger, h3c, native_observation):
     proof = work / "compiler-proof.json"
     dump(proof, pinned)
     shutil.copyfile(proof, evidence / proof.name)
@@ -1342,6 +1474,10 @@ def proof_controls(observer, env, work, evidence, pinned, syn, ledger, h3c):
     report, = (json.loads(line.split("\t", 1)[1]) for line in confirmed.splitlines() if line.startswith("compiler-h3c\t"))
     assert report == h3c, f"focused Python and Rust evidence differ: {report} != {h3c}"
     dump(evidence / "h3c-rust-checks.json", report)
+    native, = (json.loads(line.split("\t", 1)[1]) for line in confirmed.splitlines()
+               if line.startswith("compiler-observation\t"))
+    assert native == json.loads(json.dumps(native_observation)), "I888 Python and Rust observations differ"
+    dump(evidence / "i888-rust.json", native)
     (evidence / "syn-with-proof.tsv").write_text(confirmed)
     (evidence / "proof-green.log").write_text(f"{len(approvals)} verified registrations; unregistered H preserved\n")
 
@@ -1436,12 +1572,19 @@ def main(evidence):
     shutil.copyfile(HERE / "driver.rs.in", source)
     run([*rustc, "--edition=2024", "-L", f"native={lib}", "-C", f"link-arg=-Wl,-rpath,{lib}",
          source, "-o", driver])
+    i888_fixture(work, evidence, driver, sysroot)
     fixtures(work, evidence, driver, rustc, sysroot)
     roles = tomllib.loads((ROOT / "docs/architecture/modules.toml").read_text())
     phases, targets, times = collect_production(work, evidence, driver, cargo, matrix, roles)
     run([driver, "--seal-h2-job"])
     for name in ("driver-receipts.tsv", "driver-receipts.sha256"):
         shutil.copyfile(work / name, evidence / name)
+    native_observations = {phase: i888_report(i888_origins(work / phase), ROOT)
+                           for phase in ("cold", "warm")}
+    for phase, observation in native_observations.items():
+        dump(evidence / f"i888-{phase}.json", observation)
+    assert native_observations["cold"] == native_observations["warm"], "I888 compiler observations drifted"
+    i888_production_check(native_observations["warm"])
     dump(evidence / "production-controls.json", real_controls(phases["warm"]))
     env = {**os.environ, "CARGO_TARGET_DIR": str(work / "stable-target"), "CARGO_TERM_COLOR": "never"}
     run(["cargo", STABLE, "fetch", "--locked", "--target", matrix["target"]], env=env)
@@ -1485,7 +1628,7 @@ def main(evidence):
                    {"head": head, "matrix_source": matrix_source,
                     "witnesses": [*witnesses(sites), *(witness(site) for site, _ in focused.values())],
                     "h3c": {point: site["key"] for point, (site, _) in focused.items()}},
-                   syn, ledger, h3c["warm"])
+                    syn, ledger, h3c["warm"], native_observations["warm"])
     h3c_requirements(h3c["warm"])
     report = compare(syn, sites)
     report["registrations"] = dict(Counter("exact-match" if match else "stale"
@@ -1501,6 +1644,8 @@ def main(evidence):
     report["scope"] = "Callable identities, compiler re-export receipts, exact U3 calls and focused H3C evidence."
     report["h3c"] = {"positions": len(h3c["warm"]), "evidence_only": True,
                      "production_pg_085_088": "HOLD", "checks": "warm-h3c-checks.json"}
+    report["i888"] = {key: native_observations["warm"][key] for key in ("before", "after")}
+    report["i888"].update({"evidence": "i888-rust.json", "enforce": "HOLD", "new_allow": 0})
     dump(evidence / "report.json", report)
     print(json.dumps(report, indent=2), flush=True)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
@@ -1524,6 +1669,8 @@ if __name__ == "__main__":
         h3c_position(json.load(sys.stdin))
     elif sys.argv[1] == "verify-h3c-async":
         h3c_async_check(json.load(sys.stdin))
+    elif sys.argv[1] == "verify-i888":
+        i888_check(**json.load(sys.stdin))
     else:
         assert sys.argv[1] == "run"
         main(Path(sys.argv[2]).resolve())
