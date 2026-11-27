@@ -1001,6 +1001,7 @@ fn h3c_087_redrive_door_requires_the_seed_tenant_scope() {
     };
     let (tenant, job) = h3c_seed_redrive(db.client());
     h3c_redrive_probe(&mut db);
+    // dep: PostgreSQL(role_maintenance) — exercise the 0221 tenant fence with a wrong scope.
     let mut maintenance =
         Client::connect(&db.maintenance_dsn, postgres::NoTls).expect("maintenance fixture");
     let mut wrong_scope = maintenance.transaction().expect("wrong-scope transaction");
