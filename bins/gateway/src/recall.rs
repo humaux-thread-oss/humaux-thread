@@ -694,7 +694,7 @@ fn render_startup_items(
             .flatten()
             .filter_map(|source| match source["relation"].as_str() {
                 Some("same" | "related") => {
-                    Some(json!({"label": "同树·未核验", "title": source["title"]}))
+                    Some(json!({"label": "其他项目·未核验", "title": source["title"]}))
                 }
                 Some("other") => {
                     Some(json!({"label": "其他项目·未核验", "title": source["title"]}))
