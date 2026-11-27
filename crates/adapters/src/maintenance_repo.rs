@@ -280,7 +280,6 @@ async fn auto_redrive_schema_failed(
 ) -> Result<i64, MaintenanceError> {
     // dep: PostgreSQL(role_maintenance) — one transaction: tenant GUC, the 0221 door, the §77 row
     let mut txn = pool.pool().begin().await?;
-    guard.install_tenant(&mut txn, tenant).await?;
     // dep: PostgreSQL(role_maintenance) — ops.auto_redrive_schema_failed (0221 owner definer)
     let rows = sqlx::query(
         "SELECT job_id, evidence_id, skipped \
@@ -291,6 +290,7 @@ async fn auto_redrive_schema_failed(
     .bind(limit)
     .fetch_all(&mut *txn)
     .await?;
+    guard.install_tenant(&mut txn, tenant).await?;
     if rows.is_empty() {
         txn.commit().await?;
         return Ok(0);
