@@ -2070,9 +2070,16 @@ written by:
 
 executed by:
 - (no process): `maintenance::tests::serve`
+- process(cargo-xtask): `adapters::postgres`
 - process(cargo-xtask): `maintenance::rls_check`
-- process(humaux-maintenance): `adapters::maintenance_repo`
+- process(humaux-admin): `adapters::postgres`
+- process(humaux-consolidation-worker): `adapters::postgres`
+- process(humaux-gateway): `adapters::postgres`
+- process(humaux-maintenance): `adapters::postgres`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::postgres`
+- process(humaux-public-worker): `adapters::postgres`
+- process(humaux-retrieval-worker): `adapters::postgres`
 
 ### `control.mcp_connection_policies`
 - kind: table

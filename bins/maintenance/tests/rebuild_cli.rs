@@ -28,12 +28,7 @@ use serde_json::Value;
 use throwaway::{run, with_db};
 use uuid::Uuid;
 
-/// CLI (ADR-0064 D-E, §78.1): removing any one required flag of `projection rebuild` exits 2 naming it, before any
-/// environment is read; with every flag, two serving streams of a tenant yield two receipt objects, each
-/// `equivalent` and closed. Fault: a default for `--batch` → the run proceeds to the environment and stderr no
-/// longer names `--batch` → red.
-#[test]
-fn projection_rebuild_requires_every_flag_and_prints_one_object_per_stream() {
+fn assert_rebuild_rejects_missing_flags() {
     let tenant = Uuid::now_v7().to_string();
     let full = [
         "projection",
@@ -65,7 +60,13 @@ fn projection_rebuild_requires_every_flag_and_prints_one_object_per_stream() {
         );
         assert!(out.stdout.is_empty(), "nothing printed before the refusal");
     }
+}
 
+/// CLI (ADR-0064 D-E, §78.1): required flags are checked before connecting. With a valid scope,
+/// each serving stream yields an equivalent, closed receipt in tenant order.
+#[test]
+fn projection_rebuild_requires_every_flag_and_prints_one_object_per_stream() {
+    assert_rebuild_rejects_missing_flags();
     let test = "projection_rebuild_requires_every_flag_and_prints_one_object_per_stream";
     let Some(mut db) = throwaway::db(test, "c37_cli") else {
         return;

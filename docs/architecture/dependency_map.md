@@ -290,6 +290,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.memory_records`
 - reads `projection.stream_checkpoints`
 - reads `projection.stream_log`
+- executes `control.maintenance_tenant_page`
 - env `HUMAUX_TEST_PG_DSN`
 - service `PostgreSQL(any)`
 - service `PostgreSQL(role_batch_issuer)`
@@ -1586,6 +1587,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.memory_records`
 - reads `projection.stream_checkpoints`
 - reads `projection.stream_log`
+- executes `control.maintenance_tenant_page`
 - env `HUMAUX_TEST_PG_DSN`
 - service `PostgreSQL(any)`
 - service `PostgreSQL(role_batch_issuer)`
@@ -1724,6 +1726,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.memory_records`
 - reads `projection.stream_checkpoints`
 - reads `projection.stream_log`
+- executes `control.maintenance_tenant_page`
 - env `HUMAUX_TEST_PG_DSN`
 - service `PostgreSQL(any)`
 - service `PostgreSQL(role_batch_issuer)`
@@ -2176,6 +2179,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.memory_records`
 - reads `projection.stream_checkpoints`
 - reads `projection.stream_log`
+- executes `control.maintenance_tenant_page`
 - env `HUMAUX_TEST_PG_DSN`
 - service `PostgreSQL(any)`
 - service `PostgreSQL(role_batch_issuer)`
@@ -3087,7 +3091,6 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `projection.stream_log`
 - writes `control.partition_registry`
 - writes `ops.repair_findings`
-- executes `control.maintenance_tenant_page`
 - executes `control.partition_create_month`
 - executes `control.partition_drop`
 - executes `control.partition_drop_check`
@@ -3173,6 +3176,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.memory_records`
 - reads `projection.stream_checkpoints`
 - reads `projection.stream_log`
+- executes `control.maintenance_tenant_page`
 - env `HUMAUX_TEST_PG_DSN`
 - service `PostgreSQL(any)`
 - service `PostgreSQL(role_batch_issuer)`
@@ -4498,6 +4502,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.memory_records`
 - reads `projection.stream_checkpoints`
 - reads `projection.stream_log`
+- executes `control.maintenance_tenant_page`
 - env `HUMAUX_TEST_PG_DSN`
 - service `PostgreSQL(any)`
 - service `PostgreSQL(role_batch_issuer)`
@@ -4960,6 +4965,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.memory_records`
 - reads `projection.stream_checkpoints`
 - reads `projection.stream_log`
+- executes `control.maintenance_tenant_page`
 - env `HUMAUX_TEST_PG_DSN`
 - service `PostgreSQL(any)`
 - service `PostgreSQL(role_batch_issuer)`
@@ -5364,6 +5370,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.memory_records`
 - reads `projection.stream_checkpoints`
 - reads `projection.stream_log`
+- executes `control.maintenance_tenant_page`
 - env `HUMAUX_TEST_PG_DSN`
 - service `PostgreSQL(any)`
 - service `PostgreSQL(role_batch_issuer)`
@@ -6745,9 +6752,16 @@ written by:
 
 executed by:
 - (no process): `maintenance::tests::serve`
+- process(cargo-xtask): `adapters::postgres`
 - process(cargo-xtask): `maintenance::rls_check`
-- process(humaux-maintenance): `adapters::maintenance_repo`
+- process(humaux-admin): `adapters::postgres`
+- process(humaux-consolidation-worker): `adapters::postgres`
+- process(humaux-gateway): `adapters::postgres`
+- process(humaux-maintenance): `adapters::postgres`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::postgres`
+- process(humaux-public-worker): `adapters::postgres`
+- process(humaux-retrieval-worker): `adapters::postgres`
 
 ### `control.mcp_connection_policies`
 read by:

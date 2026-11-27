@@ -4,7 +4,7 @@
 //! Depends-on: crates=[humaux-adapters, humaux-application, serde_json, tokio]; services=[PostgreSQL(role_maintenance),
 //!   PostgreSQL(role_retrieval_worker), Qdrant(*)]; env=[HUMAUX_MAINTENANCE_PG_DSN, HUMAUX_MAINTENANCE_QDRANT_CIDR,
 //!   HUMAUX_MAINTENANCE_QDRANT_HOST, HUMAUX_MAINTENANCE_QDRANT_PORT, HUMAUX_RETRIEVAL_WORKER_EMBEDDING_VERSION,
-//!   HUMAUX_RETRIEVAL_WORKER_PG_DSN]; modules=[adapters::affect_repo, adapters::postgres, adapters::rebuild, application::projection_maintenance, maintenance::bootstrap, maintenance::main]
+//!   HUMAUX_RETRIEVAL_WORKER_PG_DSN]; modules=[adapters::affect_repo, adapters::postgres, adapters::rebuild, application::projection_maintenance, maintenance::main]
 //! Called-by: [maintenance::main]
 //! Invariants: [every flag is required with no default except the D-G consent `--allow-reembed` (§78.1); flags are
 //!   parsed before any connection (a missing flag is exit 2 with nothing read); exactly one receipt object per stream

@@ -249,6 +249,7 @@ basis = "ADR-0139 U3; inject the PostgreSQL drill tenant catalog"
 targets = [
   { symbol = "humaux_adapters::maintenance_repo::drill_tenant_catalog", definition = "crates/adapters/src/maintenance_repo.rs", facades = [], sites = ["body.s1.c0.n1:call"] },
   { symbol = "humaux_adapters::postgres::MaintenanceDbPool", definition = "crates/adapters/src/postgres.rs", facades = ["humaux-maintenance@bin::bootstrap::MaintenanceDbPool@bins/maintenance/src/bootstrap.rs"], sites = ["signature.c0.n1:type"] },
+  { symbol = "humaux_adapters::provisioning::ProvisioningError", definition = "crates/adapters/src/provisioning.rs", facades = ["humaux-maintenance@bin::bootstrap::ProvisioningError@bins/maintenance/src/bootstrap.rs"], sites = ["signature.c0.n3:type"] },
 ]
 
 [[direction_wiring]]
