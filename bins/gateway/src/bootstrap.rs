@@ -1847,7 +1847,7 @@ fn build_semantic_recall_runtime(
         qdrant: qdrant_transport.clone(),
         registry: registry.clone(),
     };
-    let embedding_port: Arc<dyn RetrievalEmbeddingPort> = match config.query_cache {
+    let embedding_port: Arc<dyn RetrievalEmbeddingPort> = match config.query_cache.filter(|_| false) {
         Some((stamp, cache)) => Arc::new(CachedEmbeddingPort::new(
             client,
             stamp,
