@@ -258,7 +258,7 @@ pub(crate) async fn startup_reference_ids_in_txn(
               OR (m.memory_type = 'PROCEDURE' AND EXISTS (
                   SELECT 1 FROM project_match source
                   JOIN project_match current_project ON current_project.project_id = target.project_id
-                  WHERE source.channel_key = current_project.channel_key
+                  WHERE source.channel_key IS NOT NULL
                     AND cardinality(source.business_ids) = 1
                     AND source.business_ids = current_project.business_ids
                     AND private.memory_in_project($1, m.memory_id, source.project_id)
