@@ -226,6 +226,7 @@ def collect_production(work, evidence, driver, cargo, matrix, roles):
         log = evidence / f"{phase}-cargo.jsonl"
         if phase == "warm":
             run([*cargo, "clean", "--locked", *selections], env=env)
+            run([*cargo, "clean", "--locked", "--target", target, *selections], env=env)
         try:
             with log.open("w") as stdout:
                 run([*cargo, "check", "--locked", "--message-format=json-render-diagnostics",
