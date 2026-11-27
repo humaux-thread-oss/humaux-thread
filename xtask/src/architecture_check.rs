@@ -5969,6 +5969,34 @@ fn direction_h2_witnesses<'a>(
     Ok(witnesses)
 }
 
+fn direction_h3c_quota_facts(
+    root: &Path,
+    row: &serde_json::Value,
+    roles: &toml::Value,
+) -> serde_json::Value {
+    let field = |index: usize| row["native"][index].as_str().unwrap_or("-");
+    let shape = field(59);
+    let forwarded = row["sink_body_origin"]
+        .as_str()
+        .and_then(|body| body.rsplit_once('\t'))
+        .is_some_and(|(_, slots)| slots.split(',').any(|slot| slot == "1"));
+    let outer_role = field(49)
+        .rsplit_once(':')
+        .and_then(|(location, _)| location.rsplit_once(':'))
+        .and_then(|(file, _)| {
+            let path = Path::new(file);
+            direction_file_role(roles, path.strip_prefix(root).unwrap_or(path).to_str()?)
+        });
+    serde_json::json!({
+        "quota_reference": shape == "&dyn humaux_adapters::quota_reservation_port::QuotaReservationPort",
+        "quota_constructor": row["body_origin"].is_string() && field(42) == "1" && forwarded
+            && matches!(field(60), "humaux_adapters::operation_receipt::PostgresNoteStore::new" |
+                "humaux_adapters::remember::PostgresRememberStore::new" |
+                "humaux_adapters::memory_governance_repo::PostgresLifecycleStore::new")
+            && outer_role == Some("application"),
+    })
+}
+
 fn direction_h3c_checks(
     root: &Path,
     row: &serde_json::Value,
@@ -6032,25 +6060,7 @@ fn direction_h3c_checks(
             "probe_sink": flow("humaux_adapters::role_hygiene::deploy_checks", "1"),
         }),
         "humaux_adapters::postgres::commercial_write_quota" => {
-            let forwarded = row["sink_body_origin"]
-                .as_str()
-                .and_then(|body| body.rsplit_once('\t'))
-                .is_some_and(|(_, slots)| slots.split(',').any(|slot| slot == "1"));
-            let outer_role = field(49)
-                .rsplit_once(':')
-                .and_then(|(location, _)| location.rsplit_once(':'))
-                .and_then(|(file, _)| {
-                    let path = Path::new(file);
-                    direction_file_role(roles, path.strip_prefix(root).unwrap_or(path).to_str()?)
-                });
-            serde_json::json!({
-                "quota_reference": shape == "&dyn humaux_adapters::quota_reservation_port::QuotaReservationPort",
-                "quota_constructor": row["body_origin"].is_string() && field(42) == "1" && forwarded
-                    && matches!(field(60), "humaux_adapters::operation_receipt::PostgresNoteStore::new" |
-                        "humaux_adapters::remember::PostgresRememberStore::new" |
-                        "humaux_adapters::memory_governance_repo::PostgresLifecycleStore::new")
-                    && outer_role == Some("application"),
-            })
+            direction_h3c_quota_facts(root, row, roles)
         }
         "humaux_adapters::byok::ssrf::CustomEndpointPolicy#core::default::Default#default" => {
             serde_json::json!({
@@ -6087,6 +6097,148 @@ fn direction_h3c_checks(
             "application_port": field(30) == field(0) && field(36) == "humaux_application",
         }),
         _ => serde_json::json!({}),
+    }
+}
+
+fn direction_h3c_startup_facts(
+    origins: &str,
+    install: &serde_json::Value,
+    connect: &serde_json::Value,
+    checks: &mut serde_json::Value,
+) {
+    let ordinal = |row: &serde_json::Value| row[89].as_str()?.parse::<usize>().ok();
+    let before = install[0] == connect[0]
+        && install[88] != "-"
+        && install[88] == connect[88]
+        && ordinal(install)
+            .zip(ordinal(connect))
+            .is_some_and(|(install, connect)| install < connect);
+    let count = origins
+        .lines()
+        .filter(|line| {
+            let mut fields = line.split('\t');
+            fields.nth(9) == Some("call")
+                && fields.nth(1) == Some("false")
+                && fields.nth(10) == Some("humaux_adapters::retrieve::install_token_keys")
+        })
+        .count();
+    let mut startup = BTreeMap::<_, Vec<_>>::new();
+    for row in origins
+        .lines()
+        .filter(|line| line.contains("bins/gateway/src/main.rs"))
+    {
+        let fields = row.split('\t').collect::<Vec<_>>();
+        if fields.len() < 114 || fields[11] != "false" {
+            continue;
+        }
+        let point = match (fields[5], fields[9], fields[19]) {
+            (
+                "bins/gateway/src/main.rs:161:33",
+                "method",
+                "humaux_gateway::bootstrap::GatewayBootstrap::build",
+            ) => "build",
+            ("bins/gateway/src/main.rs:184:20", "call", "tokio::net::TcpListener::bind") => {
+                "listener"
+            }
+            _ => continue,
+        };
+        startup.entry(point).or_default().push((
+            fields[24],
+            fields[112],
+            fields[113].parse::<usize>().ok(),
+        ));
+    }
+    let before_listener = match (startup.get("build"), startup.get("listener")) {
+        (Some(builds), Some(listeners)) => match (builds.as_slice(), listeners.as_slice()) {
+            ([(build, block, Some(first))], [(listener, later, Some(second))]) => {
+                build == listener && block == later && first < second
+            }
+            _ => false,
+        },
+        _ => false,
+    };
+    checks["before_pool"] = before.into();
+    checks["unique_compiled_install"] = (count == 1).into();
+    checks["before_listener"] = before_listener.into();
+}
+
+fn direction_h3c_deploy_caller(origins: &str, graph: &CallInventory) -> bool {
+    let mut callers = origins.lines().filter(|row| {
+        row.split('\t').nth(22) == Some("humaux_maintenance::roles::maintenance_dsn")
+    });
+    callers.next().is_some_and(|row| {
+        let fields = row.split('\t').collect::<Vec<_>>();
+        fields[5] == "bins/maintenance/src/roles.rs:189:23"
+            && fields[8].starts_with("roles::deploy_check::{closure#")
+            && fields[9] == "call"
+            && fields[11] == "false"
+            && graph
+                .direction_refs
+                .iter()
+                .filter(|site| {
+                    direction_h2_key(site)
+                        == [
+                            "bins/maintenance/src/roles.rs",
+                            "roles::deploy_check",
+                            "humaux-maintenance/bin []",
+                            "body.s6.c0.n1",
+                            "call",
+                        ]
+                        && site.source_start == (189, 23)
+                })
+                .count()
+                == 1
+    }) && callers.next().is_none()
+}
+
+fn direction_h3c_resource_facts(
+    origins: &str,
+    row: &serde_json::Value,
+    checks: &mut serde_json::Value,
+    validate_rotation: bool,
+) {
+    let mut count = 0;
+    let mut checked = BTreeSet::new();
+    for origin in origins.lines() {
+        let fields = origin.split('\t').collect::<Vec<_>>();
+        if fields.len() < 118
+            || fields[9] != "call"
+            || fields[11] != "false"
+            || fields[24] != row["native"][0]
+            || !fields[..5]
+                .iter()
+                .zip(row["unit"].as_array().expect("validated unit"))
+                .all(|(field, unit)| *field == unit)
+        {
+            continue;
+        }
+        count += usize::from(fields[22] == row["registration_symbol"]);
+        if validate_rotation
+            && fields[112] != "-"
+            && fields[112] == row["native"][88]
+            && fields[113]
+                .parse::<usize>()
+                .ok()
+                .zip(
+                    row["native"][89]
+                        .as_str()
+                        .and_then(|slot| slot.parse::<usize>().ok()),
+                )
+                .is_some_and(|(left, right)| left < right)
+        {
+            checked.insert(fields[22]);
+        }
+    }
+    checks["single_connection_site"] = (count == 1).into();
+    if validate_rotation {
+        checks["parameter_validation"] = [
+            "humaux_application::role_rotation::rotation_targets",
+            "humaux_application::role_rotation::prepare_passwords",
+            "humaux_maintenance::roles::placeholders_from",
+        ]
+        .into_iter()
+        .all(|symbol| checked.contains(symbol))
+        .into();
     }
 }
 
@@ -6131,142 +6283,24 @@ fn direction_h3c_report(
             (key, direction_h3c_checks(root, compiler, roles)),
         );
     }
-    if let (Some((install_key, _)), Some((connect_key, _))) = (report.get("077"), report.get("007"))
-    {
-        let install = &witnesses[install_key]["compiler"]["native"];
+    if let Some((connect_key, _)) = report.get("007") {
         let connect = &witnesses[connect_key]["compiler"]["native"];
-        let ordinal = |row: &serde_json::Value| row[89].as_str()?.parse::<usize>().ok();
-        let before = install[0] == connect[0]
-            && install[88] != "-"
-            && install[88] == connect[88]
-            && ordinal(install)
-                .zip(ordinal(connect))
-                .is_some_and(|(install, connect)| install < connect);
-        let count = origins
-            .lines()
-            .filter(|line| {
-                let mut fields = line.split('\t');
-                fields.nth(9) == Some("call")
-                    && fields.nth(1) == Some("false")
-                    && fields.nth(10) == Some("humaux_adapters::retrieve::install_token_keys")
-            })
-            .count();
-        let mut startup = BTreeMap::<_, Vec<_>>::new();
-        for row in origins
-            .lines()
-            .filter(|line| line.contains("bins/gateway/src/main.rs"))
-        {
-            let fields = row.split('\t').collect::<Vec<_>>();
-            if fields.len() < 114 || fields[11] != "false" {
-                continue;
-            }
-            let point = match (fields[5], fields[9], fields[19]) {
-                (
-                    "bins/gateway/src/main.rs:161:33",
-                    "method",
-                    "humaux_gateway::bootstrap::GatewayBootstrap::build",
-                ) => "build",
-                ("bins/gateway/src/main.rs:184:20", "call", "tokio::net::TcpListener::bind") => {
-                    "listener"
-                }
-                _ => continue,
-            };
-            startup.entry(point).or_default().push((
-                fields[24],
-                fields[112],
-                fields[113].parse::<usize>().ok(),
-            ));
+        if let Some((install_key, checks)) = report.get_mut("077") {
+            let install = &witnesses[install_key]["compiler"]["native"];
+            direction_h3c_startup_facts(origins, install, connect, checks);
         }
-        let before_listener = match (startup.get("build"), startup.get("listener")) {
-            (Some(builds), Some(listeners)) => match (builds.as_slice(), listeners.as_slice()) {
-                ([(build, block, Some(first))], [(listener, later, Some(second))]) => {
-                    build == listener && block == later && first < second
-                }
-                _ => false,
-            },
-            _ => false,
-        };
-        let checks = &mut report.get_mut("077").expect("checked focus point").1;
-        checks["before_pool"] = before.into();
-        checks["unique_compiled_install"] = (count == 1).into();
-        checks["before_listener"] = before_listener.into();
     }
     if let Some((_, checks)) = report.get_mut("102") {
-        let mut callers = origins.lines().filter(|row| {
-            row.split('\t').nth(22) == Some("humaux_maintenance::roles::maintenance_dsn")
-        });
-        let sole = callers.next().is_some_and(|row| {
-            let fields = row.split('\t').collect::<Vec<_>>();
-            fields[5] == "bins/maintenance/src/roles.rs:189:23"
-                && fields[8].starts_with("roles::deploy_check::{closure#")
-                && fields[9] == "call"
-                && fields[11] == "false"
-                && graph
-                    .direction_refs
-                    .iter()
-                    .filter(|site| {
-                        direction_h2_key(site)
-                            == [
-                                "bins/maintenance/src/roles.rs",
-                                "roles::deploy_check",
-                                "humaux-maintenance/bin []",
-                                "body.s6.c0.n1",
-                                "call",
-                            ]
-                            && site.source_start == (189, 23)
-                    })
-                    .count()
-                    == 1
-        }) && callers.next().is_none();
-        checks["single_deploy_caller"] = sole.into();
+        checks["single_deploy_caller"] = direction_h3c_deploy_caller(origins, graph).into();
     }
     for point in ["007", "050", "055", "056"] {
-        let Some((key, checks)) = report.get_mut(point) else {
-            continue;
-        };
-        let row = &witnesses[key]["compiler"];
-        let mut count = 0;
-        let mut checked = BTreeSet::new();
-        for origin in origins.lines() {
-            let fields = origin.split('\t').collect::<Vec<_>>();
-            if fields.len() < 118
-                || fields[9] != "call"
-                || fields[11] != "false"
-                || fields[24] != row["native"][0]
-                || !fields[..5]
-                    .iter()
-                    .zip(row["unit"].as_array().expect("validated unit"))
-                    .all(|(field, unit)| *field == unit)
-            {
-                continue;
-            }
-            count += usize::from(fields[22] == row["registration_symbol"]);
-            if point == "056"
-                && fields[112] != "-"
-                && fields[112] == row["native"][88]
-                && fields[113]
-                    .parse::<usize>()
-                    .ok()
-                    .zip(
-                        row["native"][89]
-                            .as_str()
-                            .and_then(|slot| slot.parse::<usize>().ok()),
-                    )
-                    .is_some_and(|(left, right)| left < right)
-            {
-                checked.insert(fields[22]);
-            }
-        }
-        checks["single_connection_site"] = (count == 1).into();
-        if point == "056" {
-            checks["parameter_validation"] = [
-                "humaux_application::role_rotation::rotation_targets",
-                "humaux_application::role_rotation::prepare_passwords",
-                "humaux_maintenance::roles::placeholders_from",
-            ]
-            .into_iter()
-            .all(|symbol| checked.contains(symbol))
-            .into();
+        if let Some((key, checks)) = report.get_mut(point) {
+            direction_h3c_resource_facts(
+                origins,
+                &witnesses[key]["compiler"],
+                checks,
+                point == "056",
+            );
         }
     }
     println!("compiler-h3c\t{}", serde_json::json!(report));
