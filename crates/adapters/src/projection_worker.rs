@@ -12,7 +12,7 @@
 //!   application::projection_execution, domain::affect_read, domain::authority, domain::dataclass, domain::egress, domain::error, domain::identity,
 //!   domain::ids, domain::memory, domain::subject, domain::ticket_family, humaux-local-secret-scan, infra-cell::permit,
 //!   infra-cell::transport, projection::card, projection::note_chunks, projection::serving, projection::stream]
-//! Called-by: [adapters::rebuild, gateway::bootstrap, maintenance::bootstrap, retrieval-worker::main, tests]
+//! Called-by: [adapters::rebuild, maintenance::bootstrap, retrieval-worker::main, tests]
 //! Invariants: [run_claimed_pass claims across tenants by lease and processes one family's tickets sequentially in one
 //!   worker; every family a pass holds is lease-renewed while any of them is worked; per row: resolve bound memories,
 //!   upsert, verify search-visible, then settle; a transient failure returns the ticket to ISSUED with backoff
@@ -474,18 +474,9 @@ pub async fn card_profile_policy_row(
     .await
 }
 
-pub use humaux_application::projection_execution::note_chunk_policy_refusal;
-
-/// ADR-0083 D-A/D-E, U4: whether `tenant` allows text processing INSIDE the Data Cell (§17.6), i.e. whether a point of
-/// this tenant carries a `bm25` sparse vector and the sparse leg may run for it. `false` is the §17.6 "extreme policy"
-/// that makes the sparse lane `SKIPPED_BY_POLICY` (never a fallback to an external provider). It is the ONE decision:
-/// the write path (`finish_row`, so an upsert and a rebuild alike), the rebuild verifier's `bm25` expectation and
-/// T-RET-6c's query path all call this function and no other, so they cannot disagree about a tenant. Pure and
-/// synchronous on purpose: when a policy source lands it is read here, and the callers do not change.
-// ponytail: no tenant policy field exists (Baseline §17.6 prose only; TenantDataPolicy has none), so in-cell text processing is always allowed; upgrade = a TenantDataPolicy / control.egress_policies field read here when a tenant first needs it
-pub fn in_cell_text_processing_allowed(_tenant: TenantId) -> bool {
-    true
-}
+pub use humaux_application::projection_execution::{
+    in_cell_text_processing_allowed, note_chunk_policy_refusal,
+};
 
 /// ADR-0068 D-I: the policy one pass plans under, read before anything is claimed. A missing row reads as NULL, as
 /// the ledger reads the same row (the binary refuses a missing row of its own projection at boot); a hash this build

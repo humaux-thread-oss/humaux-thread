@@ -22,8 +22,8 @@ STABLE = "+1.100.0"
 # ADR-0139 snapshot from D13 artifact 15187885564 and #925 artifact 15186610398.
 BASELINE = {
     "rows": 90765,
-    "before": "52b0d39ce665ccc619a80b5c867b9e19d8776d17f1238577e4b4d7471faaee09",
-    "after": "f523bdcaf0d79fdf578236ebfd21e20dbf2d247493b15ea064d577b9906d4a3a",
+    "before": "3822e152c172f321012a21496a5727a074e462f0bd8420983e5d1b611a8ad1e2",
+    "after": "5576e4112cf4822bc57104c207a1aa09c4beb346d177ac46c555dc7b246f189f",
     "registrations": [
         ["bins/admin/src/mechanism.rs","mechanism::connect_pool","humaux-admin/bin []","body.s3.c0.n1","call"],
         ["bins/consolidation-worker/src/bootstrap.rs","bootstrap::connect_pool","humaux-consolidation-worker/bin []","body.s3.c0.n1","call"],
