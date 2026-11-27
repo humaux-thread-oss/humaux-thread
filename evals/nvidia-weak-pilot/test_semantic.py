@@ -49,6 +49,27 @@ class SemanticTest(unittest.TestCase):
             with self.subTest(altered=altered):
                 self.assertLess(semantic.score([distill("fixture", altered)], gold, {}, {})["matched"], 2)
 
+    def test_squared_units_preserve_the_conversion_factor(self):
+        gold = {"fixture": ("store", [
+            {"claim": "Pressure variance is 1 kPa^2", "memory_type": "Fact"},
+        ])}
+        wrong = semantic.score(
+            [distill("fixture", "Pressure variance is 1000 Pa^2")], gold, {}, {},
+        )
+        self.assertEqual(wrong["matched"], 0)
+        right = semantic.score(
+            [distill("fixture", "Pressure variance is 1000000 Pa²")], gold, {}, {},
+        )
+        self.assertEqual(right["matched"], 1)
+        for left, right in (
+            ("1 MPa²", "1 mPa²"),
+            ("1 kPa", "1000 Pa²"),
+            ("1 kPa/m²", "1000 Pa/m²"),
+            ("1 kPa^2 / m²", "1000 Pa^2 / m²"),
+        ):
+            with self.subTest(left=left, right=right):
+                self.assertNotEqual(semantic.normalize(left, {}), semantic.normalize(right, {}))
+
     def test_duplicates_and_parse_failures_keep_denominator(self):
         gold = {
             "first": ("store", [{"claim": "Valve closed", "memory_type": "Fact"}]),

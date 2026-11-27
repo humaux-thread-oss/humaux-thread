@@ -28,7 +28,9 @@ UNITS = {
 }
 QUANTITY = re.compile(
     r"(?<![A-Za-z0-9.,+\-])([+-]?[0-9]{1,16}(?:\.[0-9]{1,16})?)\s*("
-    + "|".join(sorted(UNITS, key=len, reverse=True)) + r")(?![A-Za-z0-9])"
+    + "|".join(sorted(UNITS, key=len, reverse=True))
+    # NFKC turns the superscript ² into 2. Leave compound units unconverted.
+    + r")(\s*\^\s*2|2)?(?![A-Za-z0-9_]|\s*[\^*/·⋅×÷⁄∕]|\.[A-Za-z0-9]|[-+−][0-9])"
 )
 SEPARATOR = re.compile(r"[;；。\n]+|\.(?=\s+[A-Z])")
 DEPENDENT = re.compile(
@@ -52,10 +54,12 @@ def text_form(text):
 def quantity_form(text):
     def quantity(match):
         base, factor = UNITS[match[2]]
+        power = 2 if match[3] else 1
         with localcontext() as ctx:
             ctx.prec = 48
-            value = Decimal(match[1]) * factor
-            return f"{value.normalize():f} [{base}]"
+            value = Decimal(match[1]) * factor ** power
+            unit = f"{base}^2" if power == 2 else base
+            return f"{value.normalize():f} [{unit}]"
 
     return text_form(QUANTITY.sub(quantity, unicodedata.normalize("NFKC", text)))
 
@@ -194,7 +198,6 @@ def score_rollup(stats, output, inputs):
 
 
 def emit_aggregate(result, stdout):
-    # The decrypted proposal is untrusted data. Only these numeric counters can cross stdout.
     if (set(result) != set(COUNTS) | set(SCORES)
             or any(type(result[key]) is not int or result[key] < 0 for key in COUNTS)
             or any(result[key] is not None and (
