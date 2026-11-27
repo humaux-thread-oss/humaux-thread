@@ -7895,6 +7895,7 @@ read by:
 written by:
 
 executed by:
+- (no process): `gateway::tests::ops_listener`
 - process(cargo-xtask): `adapters::postgres`
 - process(humaux-admin): `adapters::postgres`
 - process(humaux-consolidation-worker): `adapters::postgres`

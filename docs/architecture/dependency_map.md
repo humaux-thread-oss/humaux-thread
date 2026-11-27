@@ -9269,6 +9269,7 @@ read by:
 written by:
 
 executed by:
+- (no process): `gateway::tests::ops_listener`
 - process(cargo-xtask): `adapters::postgres`
 - process(humaux-admin): `adapters::postgres`
 - process(humaux-consolidation-worker): `adapters::postgres`
@@ -10039,6 +10040,7 @@ read by:
 - (no process): `adapters::tests::health_snapshot`
 - (no process): `adapters::tests::support::throwaway_db`
 - (no process): `admin::tests::probes`
+- (no process): `gateway::tests::ops_listener`
 - (no process): `maintenance::tests::billing_legacy_migration`
 - (no process): `maintenance::tests::billing_slot_migration`
 - (no process): `maintenance::tests::onboarding`
@@ -10054,6 +10056,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::support::throwaway_db`
+- (no process): `gateway::tests::ops_listener`
 - (no process): `maintenance::tests::drill`
 - process(cargo-xtask): `maintenance::migrate`
 - process(cargo-xtask): `xtask::serial_lane`
@@ -14509,6 +14512,7 @@ executed by:
 - `gateway::tests::memory_get_frontier`
 - `gateway::tests::oauth_chooser`
 - `gateway::tests::oauth_flow`
+- `gateway::tests::ops_listener`
 - `gateway::tests::query_embedding_rpc`
 - `gateway::tests::recall_embedding_cache`
 - `gateway::tests::semantic_recall_wiring`
