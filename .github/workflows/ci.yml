@@ -787,6 +787,8 @@ jobs:
     continue-on-error: true
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Install the shadow compiler and stable observer toolchain
         run: |
           rustup toolchain install nightly-2026-11-23 --profile minimal -c rustc-dev
@@ -800,7 +802,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: direction-shadow-${{ github.sha }}
+          name: direction-shadow-${{ github.event.pull_request.head.sha || github.sha }}
           path: ${{ runner.temp }}/h2-evidence/
 
   # Real-provider tests (the local chain's distill_hop_live / distill_fairness_live /

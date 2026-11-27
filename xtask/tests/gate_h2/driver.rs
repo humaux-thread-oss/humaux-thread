@@ -9,7 +9,7 @@ extern crate rustc_span;
 use rustc_driver::{Callbacks, Compilation};
 use rustc_hir::def::{DefKind, Res};
 use rustc_hir::intravisit::{self, Visitor};
-use rustc_hir::{Expr, ExprKind};
+use rustc_hir::{Expr, ExprKind, Node};
 use rustc_middle::ty::{Instance, InstanceKind, TyCtxt, TypingEnv};
 use rustc_span::Span;
 use rustc_span::def_id::{DefId, LocalDefId};
@@ -71,7 +71,16 @@ impl<'tcx> Visitor<'tcx> for Calls<'_, 'tcx> {
                     _ => None,
                 },
                 expr.span,
-                "path",
+                match tcx.hir_node(tcx.parent_hir_id(expr.hir_id)) {
+                    Node::Expr(parent)
+                        if matches!(
+                            parent.kind, ExprKind::Call(callee, _) if callee.hir_id == expr.hir_id
+                        ) =>
+                    {
+                        "call"
+                    }
+                    _ => "value",
+                },
             ),
             ExprKind::MethodCall(segment, ..) => (
                 typeck.type_dependent_def_id(expr.hir_id),
@@ -81,19 +90,30 @@ impl<'tcx> Visitor<'tcx> for Calls<'_, 'tcx> {
             _ => (None, expr.span, "other"),
         };
         if let Some(def) = def {
-            let selected = if tcx.trait_of_assoc(def).is_some() {
-                Instance::try_resolve(
+            let args = typeck.node_args(expr.hir_id);
+            let (selected, unresolved) = if tcx.trait_of_assoc(def).is_none() {
+                (Some(def), "")
+            } else if args.is_empty() || args.len() != tcx.generics_of(def).count() {
+                (None, "trait-arguments-unavailable")
+            } else {
+                let selected = Instance::try_resolve(
                     tcx,
                     TypingEnv::post_analysis(tcx, self.typeck_root),
                     def,
-                    typeck.node_args(expr.hir_id),
+                    args,
                 )
                 .ok()
                 .flatten()
                 .filter(|instance| !matches!(instance.def, InstanceKind::Virtual(..)))
-                .map(|instance| instance.def_id())
-            } else {
-                Some(def)
+                .map(|instance| instance.def_id());
+                (
+                    selected,
+                    if selected.is_none() {
+                        "open-dispatch"
+                    } else {
+                        ""
+                    },
+                )
             };
             let callsite = span.source_callsite();
             let spelling = tcx
@@ -105,7 +125,7 @@ impl<'tcx> Visitor<'tcx> for Calls<'_, 'tcx> {
                 .collect::<String>();
             writeln!(
                 self.output,
-                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
                 self.position(callsite),
                 self.position(callsite.shrink_to_hi()),
                 self.position(span),
@@ -113,6 +133,7 @@ impl<'tcx> Visitor<'tcx> for Calls<'_, 'tcx> {
                 kind,
                 spelling,
                 span.from_expansion(),
+                unresolved,
                 self.definition(Some(def)).join("\t"),
                 self.definition(selected).join("\t"),
             )

@@ -73,12 +73,13 @@ def extract(raw, roles):
         unit = [source, crate, features, target]
         units.append(unit)
         for record in records:
-            start, end, expansion, owner, kind, spelling, expanded, *defs = record.split("\t")
+            start, end, expansion, owner, kind, spelling, expanded, unresolved, *defs = record.split("\t")
             row = {
                 "span": position(start), "span_end": position(end),
                 "expansion_span": position(expansion), "from_expansion": expanded == "true",
                 "owner": owner, "kind": kind, "spelling": spelling, "unit": unit,
                 "declared": definition(defs[:4]), "selected": definition(defs[4:]),
+                "unresolved": unresolved or None,
             }
             row["source_role"] = roles(row["span"])
             selected = row["selected"]
@@ -91,7 +92,7 @@ def extract(raw, roles):
 def verdict(row):
     source, target = row["source_role"], row["target_role"]
     if not row["selected"]:
-        return "H", "open-dispatch"
+        return "H", row["unresolved"]
     if source and row["selected"]["crate"] in {"std", "core", "alloc", "proc_macro"}:
         return "ALLOW", "standard-library"
     if not source or not target:
@@ -272,13 +273,13 @@ def real_controls(rows):
 
 
 def compare(observer, rows, targets):
-    profiles = {}
+    profiles = set()
     positions = defaultdict(list)
     for row in rows:
         source, crate, features, _ = row["unit"]
         t = targets[(source, crate)]
         profile = f'{t["name"]}/{t["kind"][0]} [{features}]'
-        profiles[profile] = True
+        profiles.add(profile)
         positions[(profile, *location(row))].append(row)
 
     syn = defaultdict(set)
@@ -311,11 +312,11 @@ def compare(observer, rows, targets):
                 holds.add("transaction-binding")
             elif profile not in profiles:
                 holds.add("profile-not-compiled")
-            elif kind != "call":
+            elif kind not in {"call", "value"}:
                 holds.add(f"uncertified-syn-{kind}")
             else:
                 candidates = [r for r in positions[(profile, file, lineno)]
-                              if r["kind"] == "path" and not r["from_expansion"]
+                              if r["kind"] == kind and not r["from_expansion"]
                               and (r["spelling"] == symbol or target and r["selected"]
                                    and r["selected"]["span"] and r["selected"]["span"]["file"] == target
                                    and r["selected"]["path"].removeprefix(r["selected"]["crate"] + "::")
