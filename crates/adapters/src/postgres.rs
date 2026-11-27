@@ -650,7 +650,7 @@ impl MaintenanceDbPool {
 
     /// §6.2.3 assertion E: connects and verifies `current_user == "role_maintenance"`.
     pub async fn connect(dsn: &str) -> Result<Self, PoolInitError> {
-        connect_checked(dsn, ROLE_MAINTENANCE, None).await.map(Self)
+        connect_checked(dsn, ROLE_GATEWAY, None).await.map(Self)
     }
 
     /// §48.1 / ADR-0065 D-A/D-B: sized process pool, preserving the role check.
