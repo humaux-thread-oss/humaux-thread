@@ -314,6 +314,7 @@ fn context_strict_flat_profile_and_admission() {
             "consistency_token",
             "limit",
             "query",
+            "reference",
             "task_id",
             "workspace_id"
         ],
@@ -359,6 +360,31 @@ fn context_strict_flat_profile_and_admission() {
             validate(ToolName::Context, &arguments).is_err(),
             "invalid context field {field}"
         );
+    }
+    for reference in [
+        Value::Null,
+        json!({}),
+        json!({"project_id": UUID, "query": "channel method", "max_items": 3, "max_bytes": 1200}),
+    ] {
+        let mut arguments = base.clone();
+        arguments["reference"] = reference.clone();
+        let mut expected = canonical.clone();
+        if !reference.is_null() {
+            expected["reference"] = reference;
+        }
+        let call = validate(ToolName::Context, &arguments).expect("valid optional reference");
+        assert_eq!(call.action, "assemble");
+        assert_eq!(call.args, expected);
+    }
+    for reference in [
+        json!(true),
+        json!({"unknown": null}),
+        json!({"max_items": 4}),
+        json!({"max_bytes": 1201}),
+    ] {
+        let mut arguments = base.clone();
+        arguments["reference"] = reference;
+        assert!(validate(ToolName::Context, &arguments).is_err());
     }
 }
 
