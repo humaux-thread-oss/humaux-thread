@@ -1,7 +1,7 @@
 //! `consolidation-worker::tests::derived_dispatch_e2e` — ADR-0036 (card 14) acceptance: cross-tenant pending-work
 //!   discovery for the consolidation worker.
 //! Depends-on: crates=[async-trait, humaux-adapters, humaux-application, humaux-testkit, postgres, tokio, uuid];
-//!   services=[PostgreSQL(role_consolidation_worker) r=[ops.claim_derived_work, private.memory_rollups] w=[control.credentials, control.memberships, control.private_reasoning_domains,
+//!   services=[PostgreSQL(role_consolidation_worker) r=[ops.claim_derived_work, ops.private_inference_rpc_calls, private.memory_consolidation_inputs, private.memory_consolidation_runs, private.memory_rollups] w=[control.credentials, control.memberships, control.private_reasoning_domains,
 //!   control.processor_models, control.provider_accounts, control.provider_endpoints,
 //!   control.reasoning_credential_bindings, control.reasoning_profiles, control.reasoning_route_bindings,
 //!   control.reasoning_route_candidates, control.reasoning_route_policies, control.tenants, control.users, ops.jobs,
@@ -1284,14 +1284,102 @@ fn readyz_binary_names_postgresql_when_the_database_is_down() {
     );
 }
 
+#[test]
+fn resident_factory_rejects_wrong_server_uid_before_request() {
+    let _guard = SERIAL_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+    run_db_fixture::<DispatchFixture, _>(
+        "resident_factory_rejects_wrong_server_uid_before_request",
+        |mut handle| {
+            let wrong_uid = own_uid() ^ 1;
+            let (request, closed_after) = observe_resident_rpc(&mut handle, wrong_uid, 5);
+            assert_eq!(
+                (request.first(), closed_after.is_some()),
+                (None, true),
+                "configured wrong server UID must close the connection before any request bytes"
+            );
+        },
+    );
+}
+
+#[test]
+fn resident_factory_honors_configured_dial_timeout() {
+    let _guard = SERIAL_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+    for (seconds, bounds) in [(2, 1.0..4.0), (8, 6.0..11.0)] {
+        run_db_fixture::<DispatchFixture, _>(
+            "resident_factory_honors_configured_dial_timeout",
+            |mut handle| {
+                let (request, closed_after) = observe_resident_rpc(&mut handle, own_uid(), seconds);
+                assert_eq!(
+                    request.first(),
+                    Some(&b'P'),
+                    "POST on the UID-checked socket"
+                );
+                let observed = closed_after.map(|elapsed| elapsed.as_secs_f64());
+                assert!(
+                    observed.is_some_and(|elapsed| bounds.contains(&elapsed)),
+                    "configured dial timeout {seconds}s: observed closure {observed:?}s, expected {bounds:?}s"
+                );
+            },
+        );
+    }
+}
+
+fn observe_resident_rpc(
+    handle: &mut Handle,
+    expected_uid: u32,
+    dial_timeout_secs: u64,
+) -> (Vec<u8>, Option<std::time::Duration>) {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
+    use tokio::io::AsyncReadExt;
+
+    warm_binary();
+    seed_memory(handle, 0);
+    let path = socket_path("factory");
+    let listener = handle.rt.block_on(async {
+        // dep: UDS(serve) — unix-socket RPC
+        tokio::net::UnixListener::bind(&path).expect("bind the stand-in private-worker socket")
+    });
+    std::fs::set_permissions(&path, PermissionsExt::from_mode(0o660))
+        .expect("chmod the stand-in socket");
+    let dsn = dsn_as_role(&handle.dsn, "role_consolidation_worker");
+    let child = serve_command(&dsn, &path.to_string_lossy())
+        .env(
+            "HUMAUX_CONSOLIDATION_WORKER_RPC_SERVER_UID",
+            expected_uid.to_string(),
+        )
+        .env("HUMAUX_CONSOLIDATION_WORKER_CALL_TTL_SECS", "30")
+        .env(
+            "HUMAUX_CONSOLIDATION_WORKER_DIAL_TIMEOUT_SECS",
+            dial_timeout_secs.to_string(),
+        )
+        .arg("--serve")
+        .spawn_reaped("spawn humaux-consolidation-worker --serve");
+    let result = handle.rt.block_on(async {
+        let (mut stream, _) = tokio::time::timeout(Duration::from_secs(60), listener.accept())
+            .await
+            .expect("resident dispatch must dial the stand-in socket")
+            .expect("accept the resident dial");
+        let accepted_at = Instant::now();
+        let mut request = Vec::new();
+        let closed_after =
+            tokio::time::timeout(Duration::from_secs(12), stream.read_to_end(&mut request))
+                .await
+                .ok()
+                .map(|result| {
+                    result.expect("read the resident dial until EOF");
+                    accepted_at.elapsed()
+                });
+        (request, closed_after)
+    });
+    drop(child);
+    std::fs::remove_file(path).expect("unlink the stand-in socket");
+    result
+}
+
 /// (11) ADR-0037 D3, the card's acceptance item asserted against the BINARY and then against
 /// SQL: SIGTERM delivered while a pass is genuinely in flight must drain and exit ZERO, leaving
 /// no job `PROCESSING` with a live lease that only expiry could free.
-///
-/// "In flight" is made deterministic rather than hoped for: the stand-in private-worker socket
-/// ACCEPTS the connection and then never answers, so the claimed job sits in the §11.8 inference
-/// hop until `HUMAUX_CONSOLIDATION_WORKER_CALL_TTL_SECS` elapses. The test waits until
-/// `ops.jobs` actually shows `PROCESSING` — i.e. the claim has happened — and only then signals.
 ///
 /// 注错: move the `shutdown.recv()` arm from the poll wait INTO the pass (cancel `dispatch_pass`
 /// mid-flight) ⇒ the claimed job is left `PROCESSING` with a live lease and the final assertion
@@ -1325,7 +1413,7 @@ fn drain_mid_pass_leaves_no_live_lease(signal: &str, test_name: &'static str) {
     let _guard = SERIAL_GUARD.lock().unwrap_or_else(|e| e.into_inner());
     run_db_fixture::<DispatchFixture, _>(test_name, |mut handle| {
         warm_binary();
-        seed_memory(&mut handle, 0);
+        let memory_id = seed_memory(&mut handle, 0);
         assert_eq!(job_ids(&mut handle, 0).len(), 1, "one job to claim");
         let tenant_id = handle.tenants[0].tenant_id;
 
@@ -1340,11 +1428,18 @@ fn drain_mid_pass_leaves_no_live_lease(signal: &str, test_name: &'static str) {
             std::os::unix::fs::PermissionsExt::from_mode(0o660),
         )
         .expect("chmod the stand-in socket");
-        // Accept and hold: the worker's inference hop blocks here until its call TTL, which
-        // is the window this test needs the signal to land in.
+        let (request_seen, request) = std::sync::mpsc::sync_channel(1);
         let stalling = std::thread::spawn(move || {
+            use std::io::Read;
             let mut held = Vec::new();
-            while let Ok((stream, _)) = listener.accept() {
+            while let Ok((mut stream, _)) = listener.accept() {
+                stream
+                    .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+                    .expect("bound stand-in read");
+                let mut first = [0];
+                stream.read_exact(&mut first).expect("read RPC request");
+                assert_eq!(first, [b'P'], "POST on the uid-checked socket");
+                let _ = request_seen.try_send(());
                 held.push(stream);
                 if held.len() > 8 {
                     break;
@@ -1354,31 +1449,25 @@ fn drain_mid_pass_leaves_no_live_lease(signal: &str, test_name: &'static str) {
 
         let dsn = dsn_as_role(&handle.dsn, "role_consolidation_worker");
         let mut child = serve_command(&dsn, &socket_path.to_string_lossy())
+            .env("HUMAUX_CONSOLIDATION_WORKER_CALL_TTL_SECS", "30")
             .arg("--serve")
             .spawn_reaped("spawn humaux-consolidation-worker --serve");
+        request
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("resident dispatch must send a real UDS request");
 
-        // Wait for the claim to actually have happened (bounded, monotonic).
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        let mut claimed = false;
-        while std::time::Instant::now() < deadline {
-            let processing: i64 = handle
-                .admin
-                .query_one(
-                    "SELECT count(*) FROM ops.jobs \
-                         WHERE tenant_id = $1 AND status = 'PROCESSING'",
-                    &[&tenant_id],
-                )
-                .expect("read job status")
-                .get(0);
-            if processing > 0 {
-                claimed = true;
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
+        let processing: i64 = handle
+            .admin
+            .query_one(
+                "SELECT count(*) FROM ops.jobs \
+                     WHERE tenant_id = $1 AND status = 'PROCESSING'",
+                &[&tenant_id],
+            )
+            .expect("read job status")
+            .get(0);
         assert!(
-            claimed,
-            "the worker never claimed the seeded job — this test would assert nothing"
+            processing > 0,
+            "the worker must hold the claim when it sends the UDS request"
         );
 
         // The signal, mid-pass by construction.
@@ -1390,14 +1479,12 @@ fn drain_mid_pass_leaves_no_live_lease(signal: &str, test_name: &'static str) {
             .expect("send the termination signal");
         assert!(signalled.success(), "kill -{signal} failed");
 
-        // Drain must complete well inside the call TTL plus one poll interval; the deadline
-        // is generous but bounded, so a worker that ignores SIGTERM fails rather than hangs.
-        let exit_deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
+        let exit_deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         let status = loop {
             match child.try_wait().expect("poll the worker") {
                 Some(status) => break status,
                 None if std::time::Instant::now() >= exit_deadline => {
-                    panic!("the worker did not exit within 90s of SIG{signal}");
+                    panic!("the worker exceeded the dial timeout bound after SIG{signal}");
                 }
                 None => std::thread::sleep(std::time::Duration::from_millis(100)),
             }
@@ -1410,6 +1497,7 @@ fn drain_mid_pass_leaves_no_live_lease(signal: &str, test_name: &'static str) {
             "a worker drained by SIG{signal} must exit zero, got {status:?} — a non-zero \
                  status here means the signal hit its default disposition instead of a handler"
         );
+        assert_resident_rpc_registration(&mut handle.admin, tenant_id, memory_id);
 
         // The invariant this card exists for, read from the database and not from a log.
         let stuck = handle
@@ -1429,4 +1517,22 @@ fn drain_mid_pass_leaves_no_live_lease(signal: &str, test_name: &'static str) {
             stuck.len()
         );
     });
+}
+
+fn assert_resident_rpc_registration(admin: &mut Client, tenant_id: Uuid, memory_id: Uuid) {
+    let row = admin
+        .query_one(
+            "SELECT c.registered_by::text, \
+                    EXTRACT(EPOCH FROM c.expires_at - c.registered_at)::double precision \
+             FROM ops.private_inference_rpc_calls c \
+             JOIN private.memory_consolidation_runs r \
+               ON r.tenant_id = c.tenant_id AND r.run_id = c.consolidation_run_id \
+             JOIN private.memory_consolidation_inputs i ON i.run_id = r.run_id \
+             WHERE c.tenant_id = $1 AND i.memory_id = $2 AND c.purpose = 'Consolidate'",
+            &[&tenant_id, &memory_id],
+        )
+        .expect("one RPC registration for the seeded tenant and its materialized run");
+    assert_eq!(row.get::<_, String>(0), "role_consolidation_worker");
+    let ttl = row.get::<_, f64>(1);
+    assert!((29.0..=31.0).contains(&ttl), "expected 30s TTL, got {ttl}");
 }
