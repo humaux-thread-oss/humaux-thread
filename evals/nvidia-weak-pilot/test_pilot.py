@@ -2,6 +2,7 @@ from collections import Counter
 from contextlib import redirect_stdout
 from hashlib import sha256
 from io import StringIO
+from itertools import count
 import json
 import os
 from pathlib import Path
@@ -42,6 +43,23 @@ def fake_contract(operation, _phase, _case, _content=None):
     return {"status": "PARSED", "types": [], "all_sources": True}
 
 
+def score_synthetic_fixture(report):
+    gold = {"V2-01": ("left atom", "origin-a"), "V2-02": ("right atom", "origin-b")}
+    rows = [row for row in pilot.scoring_slots(report) if row["status"] == "PARSED"]
+    candidates = {
+        row["case_id"]: tuple(row["output"]["memories"][0]["content"].split("|"))
+        for row in rows
+    }
+    atomic_matches = sum(candidates.get(case) == value for case, value in gold.items())
+    attributed = sum(candidates[case][1] == gold[case][1] for case in candidates)
+    return (
+        2 * atomic_matches / (len(gold) + len(candidates)),
+        attributed / len(gold),
+        sum(row["usage"]["completion_tokens"] for row in rows),
+        [row["provider_ms"] for row in rows],
+    )
+
+
 class PilotGateTest(unittest.TestCase):
     data = pilot.MANIFEST.read_bytes()
 
@@ -57,7 +75,7 @@ class PilotGateTest(unittest.TestCase):
                 http.getresponse.return_value = reply or Reply()
             report = pilot.run(
                 mode, sha, self.data if data is None else data,
-                lambda request: pilot.send("offline-fixture", request, Counter()), contract,
+                lambda request, slot: pilot.send("offline-fixture", request, Counter(), slot), contract,
             )
         return http.request.call_count, report
 
@@ -102,7 +120,7 @@ class PilotGateTest(unittest.TestCase):
         ):
             http = connection.return_value
             http.getresponse.return_value = Reply()
-            pilot.send("offline-fixture", fake_contract("request", None, None), Counter())
+            pilot.send("offline-fixture", fake_contract("request", None, None), Counter(), {})
             wire = json.loads(http.request.call_args.args[2])
         self.assertIs(wire.get("stream"), False, "outbound request must contain stream=false")
 
@@ -112,6 +130,11 @@ class PilotGateTest(unittest.TestCase):
                 sent, report = self.run_offline(reply=reply)
                 self.assertEqual(sent, 1, f"HTTP request sent after {expected}")
                 self.assertEqual(report["status"], expected)
+                first = pilot.scoring_slots(report)[0]
+                self.assertEqual(first["usage"], {})
+                self.assertIsNone(first["output"])
+                self.assertEqual(first["http_status"], 503 if isinstance(reply, Reply) else None)
+                self.assertGreaterEqual(first["elapsed_ms"], first["provider_ms"])
 
     def invoke_report_command(self, path, report=None):
         env = {
@@ -184,10 +207,24 @@ class PilotGateTest(unittest.TestCase):
     def test_public_log_allowlist_and_encrypted_report(self):
         openssl = shutil.which("openssl")
         self.assertIsNotNone(openssl, "OpenSSL is required for the artifact gate")
-        synthetic = {
-            "status": "RATE_LIMIT", "attempted": 2,
-            "counts": {"repeat_same_output": 1, "hard_primary_present": 1},
-        }
+        def reply(body, tokens):
+            output = {"memories": [{"content": body, "memory_type": "FACT"}]}
+            return Reply(headers={"x-fixture-header": "only the output is retained"}, payload={
+                "choices": [{"finish_reason": "stop", "message": {"content": json.dumps(output)}}],
+                "usage": {"prompt_tokens": 3, "completion_tokens": tokens, "total_tokens": 3 + tokens},
+            })
+
+        with patch.object(pilot, "HTTPSConnection") as connection, patch.object(
+            pilot.ssl, "create_default_context",
+        ), patch.object(pilot, "perf_counter_ns", side_effect=count(0, 1_000_000)):
+            connection.return_value.getresponse.side_effect = [
+                reply("left atom|origin-a", 2), reply("right atom|wrong-origin", 4), Reply(429),
+            ]
+            synthetic = pilot.run(
+                pilot.MODE, pilot.MANIFEST_SHA256, self.data,
+                lambda request, slot: pilot.send("offline-fixture", request, Counter(), slot),
+                fake_contract,
+            )
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)
             key = folder / "fixture-key.pem"
@@ -206,7 +243,7 @@ class PilotGateTest(unittest.TestCase):
                 "manifest_sha256", "ciphertext_sha256",
             }, "public log contains fields outside the allowlist")
             self.assertEqual((exit_code, log["stop_reason"], started), (1, "RATE_LIMIT", 1))
-            self.assertEqual(log["attempted"], 2)
+            self.assertEqual(log["attempted"], 3)
             sealed = path.read_bytes()
             self.assertEqual(log["ciphertext_sha256"], sha256(sealed).hexdigest())
             self.assertEqual(set(folder.iterdir()), {key, cert, path})
@@ -214,7 +251,28 @@ class PilotGateTest(unittest.TestCase):
                 [openssl, "cms", "-decrypt", "-binary", "-inform", "DER", "-recip", cert, "-inkey", key],
                 input=sealed, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True, env={},
             )
-            self.assertEqual(json.loads(decrypted.stdout), synthetic, "CMS did not round-trip the report")
+            result = json.loads(decrypted.stdout)
+            self.assertEqual(score_synthetic_fixture(result), (0.5, 0.5, 6, [1.0, 1.0]))
+            self.assertEqual(result, synthetic, "CMS did not round-trip the report")
+            rows = result["slots"]
+            self.assertEqual([row["status"] for row in rows[:4]], ["PARSED", "PARSED", "RATE_LIMIT", "NOT_RUN"])
+            self.assertEqual([row["http_status"] for row in rows[:4]], [200, 200, 429, None])
+            self.assertEqual([row["elapsed_ms"] for row in rows[:4]], [3.0, 3.0, 3.0, None])
+            self.assertEqual(rows[2]["usage"], {})
+            self.assertIsNone(rows[2]["output"])
+            self.assertEqual(len(rows), 40)
+            for key in ("output", "case_id", "usage", "provider_ms", "elapsed_ms"):
+                with self.subTest(missing=key):
+                    corrupted = json.loads(decrypted.stdout)
+                    del corrupted["slots"][0][key]
+                    with self.assertRaisesRegex(ValueError, "^NOT_SCORABLE:"):
+                        score_synthetic_fixture(corrupted)
+            swapped = json.loads(decrypted.stdout)
+            swapped["slots"][0]["case_id"] = swapped["slots"][1]["case_id"]
+            with self.assertRaisesRegex(ValueError, "^NOT_SCORABLE:"):
+                score_synthetic_fixture(swapped)
+            with self.assertRaisesRegex(ValueError, "^NOT_SCORABLE:"):
+                score_synthetic_fixture({"status": "RATE_LIMIT", "attempted": 3, "counts": {}})
 
     def test_committed_report_certificate_can_seal(self):
         openssl = shutil.which("openssl")
@@ -247,16 +305,16 @@ class PilotGateTest(unittest.TestCase):
                 "choices": [{"finish_reason": "tool_calls", "message": {"tool_calls": calls}}],
             })
 
-        self.assertEqual(pilot.response_content(reply([tool]), "emit_distillation"), "{}")
-        self.assertIsNone(pilot.response_content(reply([tool]), "other"))
-        self.assertIsNone(pilot.response_content(reply([tool, tool]), "emit_distillation"))
+        self.assertEqual(pilot.response_content(reply([tool]), "emit_distillation", {}), "{}")
+        self.assertIsNone(pilot.response_content(reply([tool]), "other", {}))
+        self.assertIsNone(pilot.response_content(reply([tool, tool]), "emit_distillation", {}))
 
     @unittest.skipUnless(os.environ.get("PILOT_CONTRACT_BIN"), "set PILOT_CONTRACT_BIN for Rust bridge")
     def test_frozen_manifest_with_real_contracts(self):
         def contract(operation, phase, case, content=None):
             return pilot.call_contract(os.environ["PILOT_CONTRACT_BIN"], operation, phase, case, content)
 
-        def transport(request):
+        def transport(request, _slot):
             self.assertEqual(request["model"], pilot.MODEL)
             user = json.loads(request["messages"][1]["content"])
             if "tools" in request:
@@ -271,6 +329,9 @@ class PilotGateTest(unittest.TestCase):
         self.assertEqual(report["counts"]["distill_parsed"], 24)
         self.assertEqual(report["counts"]["repeat_same_types"], 12)
         self.assertEqual(report["counts"]["consolidate_all_sources"], 4)
+        records = pilot.scoring_slots(report)
+        self.assertEqual(records[37]["output"]["sources"], [1, 2])
+        self.assertEqual((records[36]["phase"], records[36]["case_id"]), ("consolidate", "C-01"))
         case = {"inputs": ["one", "two"]}
         self.assertEqual(contract("score", "consolidate", case,
                          '{"content":"fixture","class":"ProjectDecision","sources":[1]}')["status"], "AUTHORITY")
