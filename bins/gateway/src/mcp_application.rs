@@ -842,10 +842,17 @@ impl GatewayMcpApplication {
                     .ok_or(ErrorCode::InvalidInput)
             })
             .transpose()?;
+        let reference = value
+            .get("reference")
+            .map(|reference| {
+                serde_json::from_value::<recall::StartupReference>(reference.clone())
+                    .map_err(|_| ErrorCode::InvalidInput)
+            })
+            .transpose()?;
         let reads = self.context_recall_reads.clone();
         let bootstrap = self.context_bootstrap.clone();
         let catalog = self.catalog.clone();
-        let pending = self
+        let (pending, startup) = self
             .guard
             .run_local_read(
                 context,
@@ -853,7 +860,8 @@ impl GatewayMcpApplication {
                 requested_workspace,
                 raw_arguments,
                 move |request| async move {
-                    context::assemble(
+                    let startup = reference.map(|reference| (request.clone(), reference));
+                    let pending = context::assemble(
                         reads,
                         request.authorization().clone(),
                         request.workspace_id(),
@@ -861,19 +869,60 @@ impl GatewayMcpApplication {
                         consistency_token.as_deref(),
                         bootstrap,
                         |result| {
+                            let remaining = result.remaining_supplemental_tokens;
                             let value =
                                 serde_json::to_value(result).map_err(|_| ErrorCode::Internal)?;
                             catalog.validate_output(ToolName::Context, &value)?;
-                            output(value)
+                            Ok((output(value)?, remaining))
                         },
                     )
-                    .await
+                    .await?;
+                    Ok((pending, startup))
                 },
             )
             .await?;
         // Failed output validation, quota settlement or audit drops the pending result.
         // Only the accepted result may publish its final completeness metric.
-        Ok(pending.finish(record_final_classification))
+        let (mut base, remaining) = pending.finish(record_final_classification);
+        if let Some((request, reference)) = startup
+            && let Some(workspace) = request.workspace_id()
+        {
+            let request_id = request.request_id();
+            match recall::startup_reference(
+                self.context_recall_reads.clone(),
+                self.semantic_recall.clone(),
+                self.catalog.clone(),
+                request.authorization().clone(),
+                request_id,
+                workspace,
+                requested_task.map(|task| task.0),
+                self.context_bootstrap.clone(),
+                reference,
+                remaining,
+            )
+            .await
+            {
+                Ok(section) => {
+                    let mut value = base.structured_content.clone();
+                    value["reference"] = section;
+                    if let Ok(augmented) = self
+                        .catalog
+                        .validate_output(ToolName::Context, &value)
+                        .and_then(|()| output(value))
+                    {
+                        base = augmented;
+                    } else {
+                        eprintln!(
+                            "humaux-gateway: context request_id={request_id} reference_invalid"
+                        );
+                    }
+                }
+                Err(reason) => {
+                    eprintln!("humaux-gateway: context request_id={request_id} {reason}")
+                }
+            }
+        }
+        Ok(base)
     }
 
     async fn memory_get(

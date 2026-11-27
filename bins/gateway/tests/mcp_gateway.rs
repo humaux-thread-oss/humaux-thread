@@ -7401,7 +7401,7 @@ fn context_startup_reference_uses_customer_free_recall() {
         ];
         let ([current, ..], _, points) = seed_recall_project_fixture_with_types(
             &mut handle,
-            |i| json!({"key_claim": if i == 3 { labels[i].repeat(400) } else { labels[i].to_owned() }}),
+            |i| json!({"key_claim": if i == 3 { labels[i].repeat(1500) } else { labels[i].to_owned() }}),
             ["LESSON", "STATE", "LESSON", "LESSON"],
         );
         let customer = seed_subject_row(&mut handle, "Customer R3");

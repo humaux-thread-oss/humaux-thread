@@ -33,6 +33,7 @@ use humaux_protocol::{
     mcp_catalog::CanonicalCatalog,
 };
 use humaux_retrieval::envelope::PendingEnvelope;
+use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
@@ -439,7 +440,30 @@ pub async fn search(
     bootstrap: ContextBootstrap,
     input: impl Into<(RecallSearchRequest, Option<RecallProjectContext>)>,
 ) -> Result<PendingEnvelope<ToolOutput>, ErrorCode> {
-    let (input, project_context) = input.into();
+    search_with_reference(
+        reads,
+        runtime,
+        catalog,
+        authorization,
+        request_id,
+        bootstrap,
+        input.into(),
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn search_with_reference(
+    reads: ContextRecallReadWiring,
+    runtime: Arc<SemanticRecallRuntime>,
+    catalog: Arc<CanonicalCatalog>,
+    authorization: AuthorizationScope,
+    request_id: Uuid,
+    bootstrap: ContextBootstrap,
+    (input, project_context): (RecallSearchRequest, Option<RecallProjectContext>),
+    startup_project: Option<Uuid>,
+) -> Result<PendingEnvelope<ToolOutput>, ErrorCode> {
     if input.mode.as_deref().is_some_and(|mode| mode != "semantic")
         || input.completeness_request.as_deref() == Some("required")
     {
@@ -449,6 +473,10 @@ pub async fn search(
     let (family, key) = bootstrap.request_stream(authorization.tenant_id(), input.workspace_id);
     let route_store = reads.route();
     let hydration = reads.hydration();
+    let hydration = match startup_project {
+        Some(project_id) => hydration.for_startup_reference(project_id),
+        None => hydration,
+    };
     let index_store = reads.index(runtime.qdrant.as_ref(), &runtime.cell_registry);
     let log_port = reads.query_log();
     let (log_gate, log_deadline) = runtime.query_log_gate(log_port.as_ref());
@@ -509,6 +537,150 @@ pub async fn search(
         },
     )
     .await
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct StartupReference {
+    pub project_id: Option<Uuid>,
+    query: Option<String>,
+    #[serde(default)]
+    subject_ids: Vec<Uuid>,
+    max_items: Option<usize>,
+    max_bytes: Option<usize>,
+}
+
+const STARTUP_MAX_ITEMS: usize = 3;
+const STARTUP_MAX_BYTES: usize = 1200;
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn startup_reference(
+    reads: ContextRecallReadWiring,
+    runtime: Option<Arc<SemanticRecallRuntime>>,
+    catalog: Arc<CanonicalCatalog>,
+    authorization: AuthorizationScope,
+    request_id: Uuid,
+    workspace_id: WorkspaceId,
+    task_id: Option<Uuid>,
+    bootstrap: ContextBootstrap,
+    requested: StartupReference,
+    remaining_tokens: u32,
+) -> Result<Value, &'static str> {
+    let item_limit = requested
+        .max_items
+        .unwrap_or(STARTUP_MAX_ITEMS)
+        .min(STARTUP_MAX_ITEMS);
+    let byte_limit = requested
+        .max_bytes
+        .unwrap_or(STARTUP_MAX_BYTES)
+        .min(STARTUP_MAX_BYTES)
+        .min(remaining_tokens.saturating_mul(4) as usize);
+    let mut section = json!({"title": "参考", "items": []});
+    let framing_bytes = json!({"reference": &section}).to_string().len();
+    if item_limit == 0 || byte_limit <= framing_bytes {
+        return Err("reference_budget");
+    }
+    if requested.project_id.is_none() && task_id.is_none() {
+        return Err("reference_project_unresolved");
+    }
+    let runtime = runtime.ok_or("reference_recall_unavailable")?;
+    let mut project_context = RecallProjectContext {
+        project_id: requested.project_id,
+        task_id,
+    };
+    let recalled = tokio::time::timeout(runtime.handler_timeout, async {
+        let (project_id, title) = reads
+            .hydration()
+            .startup_reference_target(&authorization, project_context)
+            .await
+            .map_err(|_| "reference_project_unavailable")?
+            .ok_or("reference_project_unresolved")?;
+        project_context.project_id = Some(project_id);
+        let query = requested
+            .query
+            .or(title)
+            .filter(|query| !query.trim().is_empty() && query.len() <= 4096)
+            .ok_or("reference_query_unavailable")?;
+        let input = RecallSearchRequest {
+            query,
+            workspace_id,
+            consistency_token: None,
+            mode: Some("semantic".into()),
+            completeness_request: None,
+            limit: None,
+            subject_ids: requested.subject_ids.into_iter().map(SubjectId).collect(),
+            affect: None,
+            mood_congruence: None,
+        };
+        search_with_reference(
+            reads,
+            runtime,
+            catalog,
+            authorization,
+            request_id,
+            bootstrap,
+            (input, Some(project_context)),
+            Some(project_id),
+        )
+        .await
+        .map(|pending| pending.finish(|_, _, _| ()).structured_content)
+        .map_err(|_| "reference_recall_unavailable")
+    })
+    .await
+    .map_err(|_| "reference_timeout")??;
+    let mut bytes = framing_bytes;
+    let mut budget_clipped = false;
+    let items = section["items"]
+        .as_array_mut()
+        .ok_or("reference_recall_unavailable")?;
+    for record in recalled["items"].as_array().into_iter().flatten() {
+        if items.len() == item_limit {
+            break;
+        }
+        if record["kind"] != "memory" {
+            continue;
+        }
+        let Some(content) = record.get("content") else {
+            continue;
+        };
+        let sources: Vec<_> = record["project_attribution"]["projects"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|source| match source["relation"].as_str() {
+                Some("same" | "related") => {
+                    Some(json!({"label": "同树·未核验", "title": source["title"]}))
+                }
+                Some("other") => {
+                    Some(json!({"label": "其他项目·未核验", "title": source["title"]}))
+                }
+                None if source["label"] == "其他项目" => {
+                    Some(json!({"label": "其他项目·未核验"}))
+                }
+                _ => None,
+            })
+            .collect();
+        let sources = if sources.is_empty() {
+            vec![json!({"label": "未归属·未核验"})]
+        } else {
+            sources
+        };
+        let item = json!({"content": content, "sources": sources});
+        let next = bytes.saturating_add(item.to_string().len() + usize::from(!items.is_empty()));
+        if next > byte_limit {
+            budget_clipped = true;
+            continue;
+        }
+        items.push(item);
+        bytes = next;
+    }
+    if items.is_empty() {
+        return Err(if budget_clipped {
+            "reference_budget"
+        } else {
+            "reference_no_hits"
+        });
+    }
+    Ok(section)
 }
 
 #[cfg(test)]

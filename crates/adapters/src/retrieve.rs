@@ -1012,6 +1012,7 @@ pub async fn materialize_private_read_serving_about(
         subject_ids,
         affect,
         read_texts,
+        None,
     )
     .await
 }
@@ -1035,6 +1036,7 @@ async fn materialize_recall_snapshot(
     subject_ids: &[SubjectId],
     affect: Option<AffectRead<'_>>,
     read_texts: Option<MemoryTextReadPort>,
+    startup_reference: Option<Uuid>,
 ) -> Result<MaterializedPrivateReadServing, RetrieveError> {
     // dep: PostgreSQL(role_gateway) — transaction entry for `materialize_recall_snapshot`
     let mut txn = pool.pool().begin().await?;
@@ -1053,6 +1055,7 @@ async fn materialize_recall_snapshot(
         sparse_coverage,
         subject_ids,
         affect,
+        startup_reference,
     )
     .await?;
     let gated_texts = match read_texts {
@@ -1160,6 +1163,7 @@ async fn materialize_private_read_serving_in_txn(
     sparse_coverage: Option<&RecallSparseCoverage>,
     subject_ids: &[SubjectId],
     affect: Option<AffectRead<'_>>,
+    startup_reference: Option<Uuid>,
 ) -> Result<(MaterializedBodies, PointSlots, StreamKey, bool), RetrieveError> {
     let issued = match consistency_token {
         Some(token) => Some(read_issued_token(txn, token, authorization, family).await?),
@@ -1168,9 +1172,14 @@ async fn materialize_private_read_serving_in_txn(
             None
         }
     };
-    let customer = customer_context_in_txn(txn, authorization.tenant_id().0, subject_ids)
-        .await
-        .map_err(RetrieveError::FinalMaterialization)?;
+    let customer = customer_context_in_txn(
+        txn,
+        authorization.tenant_id().0,
+        subject_ids,
+        startup_reference.is_some(),
+    )
+    .await
+    .map_err(RetrieveError::FinalMaterialization)?;
     let serving_version =
         private_read_projection_selector_in_txn(txn, authorization, family).await?;
     if serving_version.as_deref() != projection_version {
@@ -1230,7 +1239,17 @@ async fn materialize_private_read_serving_in_txn(
             },
         )
         .collect();
-    let (memory_ids, point_slots) = stand_in_points(resolved, &groups);
+    let (mut memory_ids, point_slots) = stand_in_points(resolved, &groups);
+    if let Some(project_id) = startup_reference {
+        let eligible = crate::read_materialize::startup_reference_ids_in_txn(
+            txn,
+            authorization,
+            project_id,
+            &memory_ids,
+        )
+        .await?;
+        memory_ids.retain(|id| eligible.contains(id));
+    }
     let bodies = materialize_final_bodies_about_in_txn(
         txn,
         authorization,
@@ -2325,6 +2344,7 @@ pub struct PostgresRecallHydration<'a> {
     read_affect: AffectMatchReadPort,
     read_texts: MemoryTextReadPort,
     read_projects: ProjectAttributionReadPort,
+    startup_reference: Option<Uuid>,
 }
 
 impl<'a> PostgresRecallHydration<'a> {
@@ -2340,7 +2360,55 @@ impl<'a> PostgresRecallHydration<'a> {
             read_affect,
             read_texts,
             read_projects,
+            startup_reference: None,
         }
+    }
+
+    #[must_use]
+    pub fn for_startup_reference(mut self, project_id: Uuid) -> Self {
+        self.startup_reference = Some(project_id);
+        self
+    }
+
+    pub async fn startup_reference_target(
+        &self,
+        authorization: &AuthorizationScope,
+        context: RecallProjectContext,
+    ) -> Result<Option<(Uuid, Option<String>)>, RetrieveError> {
+        let mut txn = self.pool.pool().begin().await?;
+        sqlx::query("SET TRANSACTION READ ONLY")
+            .execute(&mut *txn)
+            .await?;
+        set_authorization_local(&mut txn, authorization).await?;
+        let workspaces: Vec<_> = authorization
+            .allowed_workspace_ids()
+            .iter()
+            .map(|id| id.0)
+            .collect();
+        let target = sqlx::query_as(
+            r#"
+            WITH bound_task AS (
+                SELECT project_id, title FROM coord.tasks WHERE tenant_id = $1 AND task_id = $2
+            ), candidate AS (
+                SELECT COALESCE($3, (SELECT project_id FROM bound_task)) AS project_id
+            )
+            SELECT candidate.project_id, bound_task.title
+            FROM candidate LEFT JOIN bound_task USING (project_id)
+            WHERE private.declared_project_visible($1, candidate.project_id, $4)
+              AND NOT EXISTS (
+                  SELECT 1 FROM coord.workspace_unfiled_projects u
+                  WHERE u.tenant_id = $1 AND u.project_id = candidate.project_id
+              )
+            "#,
+        )
+        .bind(authorization.tenant_id().0)
+        .bind(context.task_id)
+        .bind(context.project_id)
+        .bind(workspaces)
+        .fetch_optional(&mut *txn)
+        .await?;
+        txn.commit().await?;
+        Ok(target)
     }
 }
 
@@ -2362,9 +2430,14 @@ impl humaux_application::recall_read::RecallHydrationReadPort for PostgresRecall
             .execute(&mut *txn)
             .await?;
         set_authorization_local(&mut txn, authorization).await?;
-        customer_context_in_txn(&mut txn, authorization.tenant_id().0, subjects)
-            .await
-            .map_err(RetrieveError::FinalMaterialization)?;
+        customer_context_in_txn(
+            &mut txn,
+            authorization.tenant_id().0,
+            subjects,
+            self.startup_reference.is_some(),
+        )
+        .await
+        .map_err(RetrieveError::FinalMaterialization)?;
         txn.commit().await?;
         Ok(())
     }
@@ -2399,6 +2472,7 @@ impl humaux_application::recall_read::RecallHydrationReadPort for PostgresRecall
             request.subject_ids,
             request.affect.map(|filter| (filter, self.read_affect)),
             matches!(request.texts, GatedTexts::Read).then_some(self.read_texts),
+            self.startup_reference,
         )
         .await
     }

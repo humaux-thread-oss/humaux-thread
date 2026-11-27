@@ -214,6 +214,8 @@ pub struct ContextResult {
     pub content: Envelope<ContextItem>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     recent_evidence: Vec<RecentEvidenceItem>,
+    #[serde(skip)]
+    pub(crate) remaining_supplemental_tokens: u32,
 }
 
 /// §23.1③ `binary_build`: the running binary's build identity, which is its `--version` line
@@ -302,6 +304,7 @@ pub async fn assemble<T>(
                     handoff,
                     content,
                     recent_evidence: Vec::new(),
+                    remaining_supplemental_tokens: 0,
                 })
             },
         );
@@ -433,11 +436,18 @@ fn into_result<T>(
     let (mandatory, pinned, lane_status) = selector_reports(&handoff, &outcome);
     let lanes = vec!["mandatory".to_owned(), "pinned".to_owned()];
     let mandatory_missing = handoff.counts.mandatory_missing;
+    let remaining_supplemental_tokens = match &outcome {
+        ContextOutcome::Compiled(compiled) if !truncated => {
+            compiled.remaining_supplemental_tokens()
+        }
+        _ => 0,
+    };
     let accept = |content| {
         accept(ContextResult {
             handoff,
             content,
             recent_evidence,
+            remaining_supplemental_tokens,
         })
     };
     if no_serving {

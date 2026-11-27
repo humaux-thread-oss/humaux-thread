@@ -52,8 +52,9 @@ pub(crate) async fn customer_context_in_txn(
     txn: &mut Txn<'_>,
     tenant: Uuid,
     subjects: &[SubjectId],
+    startup_reference: bool,
 ) -> Result<Option<CustomerContext>, ErrorCode> {
-    if subjects.is_empty() {
+    if subjects.is_empty() && !startup_reference {
         return Ok(None);
     }
     let rows = sqlx::query_as::<_, (Uuid, Option<Uuid>, bool)>(
@@ -93,14 +94,19 @@ pub(crate) async fn customer_context_in_txn(
             return Err(ErrorCode::Forbidden);
         }
     }
-    Ok(current.map(|current| CustomerContext {
-        excluded_subjects: rows
-            .into_iter()
-            .filter_map(|(id, head, customer)| {
-                (head.is_none() || (customer && head != Some(current))).then_some(id)
-            })
-            .collect(),
-    }))
+    if startup_reference && !subjects.is_empty() && current.is_none() {
+        return Err(ErrorCode::Forbidden);
+    }
+    Ok(
+        (current.is_some() || startup_reference).then(|| CustomerContext {
+            excluded_subjects: rows
+                .into_iter()
+                .filter_map(|(id, head, customer)| {
+                    (head.is_none() || (customer && head != current)).then_some(id)
+                })
+                .collect(),
+        }),
+    )
 }
 
 impl CustomerContext {
@@ -189,6 +195,92 @@ impl CustomerContext {
         .map_err(|_| ErrorCode::DependencyUnavailable)?;
         Ok(eligible.into_iter().collect())
     }
+}
+
+pub(crate) async fn startup_reference_ids_in_txn(
+    txn: &mut Txn<'_>,
+    authorization: &AuthorizationScope,
+    project_id: Uuid,
+    ids: &[Uuid],
+) -> Result<HashSet<Uuid>, sqlx::Error> {
+    if ids.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let workspaces: Vec<_> = authorization
+        .allowed_workspace_ids()
+        .iter()
+        .map(|id| id.0)
+        .collect();
+    let qualified = sqlx::query_scalar(
+        r#"
+        WITH target AS (
+            SELECT $3::uuid AS project_id
+            WHERE private.declared_project_visible($1, $3, $4)
+              AND NOT EXISTS (
+                SELECT 1 FROM coord.workspace_unfiled_projects u
+                WHERE u.tenant_id = $1 AND u.project_id = $3
+              )
+        ), visible_procedures AS (
+            SELECT p.memory_id, p.project_id
+            FROM private.memory_projects_live p
+            JOIN private.memory_records m USING (tenant_id, memory_id)
+            WHERE p.tenant_id = $1 AND p.memory_id = ANY($2)
+              AND m.memory_type = 'PROCEDURE'
+              AND private.declared_project_visible($1, p.project_id, $4)
+        ), project_ids AS (
+            SELECT project_id FROM visible_procedures UNION SELECT project_id FROM target
+        ), current_serves AS (
+            SELECT DISTINCT ON (relation_id) src_id, dst_id, valid
+            FROM private.project_subject_relations
+            WHERE tenant_id = $1 AND relation_kind = 'SERVES'
+              AND src_id IN (SELECT project_id FROM project_ids)
+            ORDER BY relation_id, revision DESC
+        ), current_owns AS (
+            SELECT DISTINCT ON (relation_id) src_id, dst_id, valid
+            FROM private.subject_relations
+            WHERE tenant_id = $1 AND relation_kind = 'OWNED_BY'
+              AND src_id IN (SELECT dst_id FROM current_serves WHERE valid @> now())
+            ORDER BY relation_id, revision DESC
+        ), project_business AS (
+            SELECT DISTINCT serves.src_id AS project_id,
+                   CASE subject.kind WHEN 'BUSINESS' THEN subject.subject_id ELSE business.subject_id END AS business_id
+            FROM current_serves serves
+            JOIN private.subjects subject ON subject.tenant_id = $1 AND subject.subject_id = serves.dst_id
+              AND subject.merged_into IS NULL AND subject.kind IN ('BUSINESS', 'BRAND')
+            LEFT JOIN current_owns owns ON subject.kind = 'BRAND' AND owns.src_id = subject.subject_id
+              AND owns.valid @> now()
+            LEFT JOIN private.subjects business ON business.tenant_id = $1 AND business.subject_id = owns.dst_id
+              AND business.kind = 'BUSINESS' AND business.merged_into IS NULL
+            WHERE serves.valid @> now()
+        ), project_match AS (
+            SELECT p.project_id,
+                   private.read_project_rollup($1, p.project_id, 'PROJECT', $4)
+                       #>> '{children,0,channel_key}' AS channel_key,
+                   array_agg(p.business_id) AS business_ids
+            FROM project_business p WHERE p.business_id IS NOT NULL
+            GROUP BY p.project_id
+        )
+        SELECT m.memory_id FROM private.memory_records m CROSS JOIN target
+        WHERE m.tenant_id = $1 AND m.memory_id = ANY($2)
+          AND (
+              m.memory_type IN ('LESSON', 'REJECTION') OR m.note_kind = 'fix'
+              OR EXISTS (
+                  SELECT 1 FROM visible_procedures p
+                  JOIN project_match source ON source.project_id = p.project_id
+                  JOIN project_match current ON current.project_id = target.project_id
+                  WHERE p.memory_id = m.memory_id AND source.channel_key = current.channel_key
+                    AND cardinality(source.business_ids) = 1 AND source.business_ids = current.business_ids
+              )
+          )
+        "#,
+    )
+    .bind(authorization.tenant_id().0)
+    .bind(ids)
+    .bind(project_id)
+    .bind(workspaces)
+    .fetch_all(&mut **txn)
+    .await?;
+    Ok(qualified.into_iter().collect())
 }
 
 use humaux_application::recall_read::{
