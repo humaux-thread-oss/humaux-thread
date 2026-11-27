@@ -160,7 +160,6 @@ def slot_record(number, phase, case):
 
 
 def scoring_slots(report):
-    """Read decrypted slot records for offline scoring with the frozen manifest and gold."""
     if report.get("schema_version") != 2 or not isinstance(report.get("slots"), list):
         raise ValueError("NOT_SCORABLE: missing slot records")
     slots = report["slots"]
@@ -176,8 +175,12 @@ def scoring_slots(report):
                 or any(slot[key] != required[key] for key in ("slot", "phase", "case_id"))
                 or type(slot["attempted"]) is not bool):
             raise ValueError("NOT_SCORABLE: incomplete or mismatched slot record")
-        if slot["status"] == "PARSED" and not isinstance(slot["output"], dict):
-            raise ValueError("NOT_SCORABLE: parsed slot has no structured output")
+        if slot["status"] == "NOT_RUN" and any(slot[key] != value for key, value in required.items()):
+            raise ValueError("NOT_SCORABLE: unrun slot has attempt evidence")
+        if slot["status"] in ("PARSED", "AUTHORITY") and (
+            not slot["attempted"] or not isinstance(slot["output"], dict)
+        ):
+            raise ValueError("NOT_SCORABLE: completed proposal has no attempt or structured output")
         if slot["attempted"] and (
             not isinstance(slot["usage"], dict)
             or any(type(slot[key]) not in (int, float) or not isfinite(slot[key]) or slot[key] < 0
