@@ -571,6 +571,7 @@ pub(crate) struct StartupReferenceRequest {
     pub reference: StartupReference,
     pub task_id: Option<Uuid>,
     pub remaining_tokens: u32,
+    pub consistency_token: Option<String>,
 }
 
 pub(crate) async fn startup_reference(
@@ -585,6 +586,7 @@ pub(crate) async fn startup_reference(
         reference: requested,
         task_id,
         remaining_tokens,
+        consistency_token,
     } = input;
     let item_limit = requested
         .max_items
@@ -630,7 +632,7 @@ pub(crate) async fn startup_reference(
         let input = RecallSearchRequest {
             query,
             workspace_id,
-            consistency_token: None,
+            consistency_token,
             mode: Some("semantic".into()),
             completeness_request: None,
             limit: None,
