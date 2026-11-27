@@ -7413,12 +7413,13 @@ fn context_startup_reference_uses_customer_free_recall() {
             "lesson two",
             "lesson three",
             "lesson four outside item cap",
+            "assistive-device customer method",
         ];
         let ([current, ..], task, points) = seed_recall_project_fixture_with_types(
             &mut handle,
             |i| json!({"key_claim": if i == 3 { labels[i].repeat(1500) } else { labels[i].to_owned() }}),
             &[
-                "LESSON", "STATE", "LESSON", "LESSON", "LESSON", "LESSON", "LESSON",
+                "LESSON", "STATE", "LESSON", "LESSON", "LESSON", "LESSON", "LESSON", "LESSON",
             ],
         );
         let customer = seed_subject_row(&mut handle, "Customer R3");
@@ -7427,6 +7428,18 @@ fn context_startup_reference_uses_customer_free_recall() {
             &[&handle.tenant_id, &customer],
         ).unwrap();
         declare_fixture_evidence(&mut handle, points[2].record.evidence_id, customer);
+        let allowed_customer = seed_subject_row(&mut handle, "Customer R3 current");
+        handle.admin.execute(
+            "INSERT INTO private.subject_roles (tenant_id,subject_id,role) VALUES ($1,$2,'CUSTOMER')",
+            &[&handle.tenant_id, &allowed_customer],
+        ).unwrap();
+        for index in [2, 7] {
+            link_memory_subject(
+                &mut handle,
+                points[index].record.memory_id,
+                allowed_customer,
+            );
+        }
         let runtime = handle.rt.handle().clone();
         let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             runtime.block_on(async {
@@ -7436,7 +7449,7 @@ fn context_startup_reference_uses_customer_free_recall() {
                     &harness.collection,
                 )
                 .await;
-                upsert_recall_points(&harness, &handle, &points).await;
+                upsert_customer_points(&handle, &harness, &points, [allowed_customer, customer]).await;
                 let (address, server) = start(harness.app.take().unwrap()).await;
                 let client = ContextWire {
                     address,
@@ -7507,6 +7520,23 @@ fn context_startup_reference_uses_customer_free_recall() {
                 );
                 assert_eq!(base["handoff"], result["handoff"]);
                 assert_eq!(base["content"], result["content"]);
+
+                let unbound = json!({"workspace_id": handle.workspace_id, "reference": {"query": REUSE_R1_QUERY}});
+                let (status, unbound) = client.request("tools/call", call_params("context", unbound)).await;
+                assert_eq!(status, 200, "{unbound}");
+                assert!(assert_tool_response(&unbound, ToolName::Context).get("reference").is_none());
+                assert_eq!(probe.calls.load(Ordering::SeqCst), 1, "unresolved project skips recall");
+
+                let explicit = json!({"workspace_id": handle.workspace_id, "reference": {
+                    "project_id": current, "query": REUSE_R1_QUERY, "subject_ids": [allowed_customer]
+                }});
+                let (status, scoped) = client.request("tools/call", call_params("context", explicit)).await;
+                assert_eq!(status, 200, "{scoped}");
+                let scoped = assert_tool_response(&scoped, ToolName::Context);
+                let scoped_ref = scoped["reference"].to_string();
+                assert!(scoped_ref.contains(labels[7]), "eligible explicit-customer reference: {scoped_ref}");
+                assert!(!scoped_ref.contains(labels[2]) && !scoped_ref.contains("another"), "R2 closure and source redaction: {scoped_ref}");
+                assert_eq!(probe.calls.load(Ordering::SeqCst), 2);
                 server.abort();
             })
         }));
