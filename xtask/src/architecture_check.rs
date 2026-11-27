@@ -2905,6 +2905,7 @@ struct CallSite {
     source: String,
     item: String,
     line: usize,
+    source_start: (usize, usize),
     target: String,
     escape: bool,
     position: String,
@@ -3475,6 +3476,7 @@ impl CallVisitor<'_, '_> {
             source: self.source.to_owned(),
             item,
             line,
+            source_start: (0, 0),
             target: self.options.target.to_owned(),
             escape,
             position,
@@ -3515,12 +3517,16 @@ impl CallVisitor<'_, '_> {
         let absolute = expr.path.leading_colon.is_some();
         let old_kind = std::mem::replace(&mut self.kind, kind);
         if absolute || raw.len() > 1 || !self.shadowed.contains(head) {
-            let site = self.site(
-                &raw,
-                absolute,
-                expr.path.segments[0].ident.span().start().line,
-                kind == "value",
-            );
+            let ident = expr.path.segments[0].ident.span();
+            let start = expr
+                .qself
+                .as_ref()
+                .map(|qself| qself.lt_token.span)
+                .or_else(|| expr.path.leading_colon.as_ref().map(|colon| colon.spans[0]))
+                .unwrap_or(ident)
+                .start();
+            let mut site = self.site(&raw, absolute, ident.start().line, kind == "value");
+            site.source_start = (start.line, start.column + 1);
             if self.options.scan_calls
                 && expr.qself.is_none()
                 && site.path.last().is_some_and(|name| call_lowercase(name))
@@ -5489,7 +5495,155 @@ fn direction_compare(
     comparison
 }
 
-fn direction_observe(root: &Path) -> Result<(), String> {
+fn direction_h2_key(site: &CallSite) -> [&str; 5] {
+    [
+        &site.source,
+        &site.item_key,
+        &site.target,
+        &site.position,
+        site.kind,
+    ]
+}
+
+fn direction_h2_inputs(
+    graph: &CallInventory,
+    ledger: &BTreeMap<DirectionKey, DirectionRegistration>,
+) {
+    for site in graph
+        .direction_refs
+        .iter()
+        .filter(|site| site.source_start.0 != 0)
+    {
+        let traces = graph.direction_targets(site, true);
+        let row = serde_json::json!({
+            "key": direction_h2_key(site),
+            "start": site.source_start,
+            "deferred": site.deferred,
+            "traces": traces,
+        });
+        println!("compiler-site\t{row}");
+    }
+    for (key, kind) in ledger.iter().filter(|(key, _)| key.kind == "call") {
+        let row = serde_json::json!({
+            "key": [key.location().0, key.location().1, key.location().2, key.location().3, key.location().4],
+            "symbol": key.symbol,
+            "definition": key.definition,
+            "facades": key.facades,
+            "kind": format!("{kind:?}"),
+        });
+        println!("compiler-registration\t{row}");
+    }
+}
+
+fn direction_h2_read(root: &Path, path: &Path) -> Result<serde_json::Value, String> {
+    let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let proof: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let head = std::process::Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(root)
+        .output()
+        .map_err(|e| e.to_string())?;
+    let clean = std::process::Command::new("git")
+        .args(["diff", "--quiet", "HEAD", "--"])
+        .current_dir(root)
+        .status()
+        .map_err(|e| e.to_string())?;
+    let matrix = fs::read_to_string(root.join(RELEASE_MATRIX)).map_err(|e| e.to_string())?;
+    if !head.status.success()
+        || !clean.success()
+        || proof["head"].as_str() != Some(String::from_utf8_lossy(&head.stdout).trim())
+        || proof["matrix_source"].as_str() != Some(&matrix)
+    {
+        return Err("compiler proof requires the same clean SHA and release matrix".into());
+    }
+    Ok(proof)
+}
+
+fn direction_h2_apply(
+    proof: &serde_json::Value,
+    graph: &CallInventory,
+    ledger: &BTreeMap<DirectionKey, DirectionRegistration>,
+    report: &mut DirectionObservation,
+) -> Result<(), String> {
+    let mut decisions = BTreeMap::new();
+    for row in proof["decisions"]
+        .as_array()
+        .ok_or("missing compiler decisions")?
+    {
+        let key: [String; 5] =
+            serde_json::from_value(row["key"].clone()).map_err(|e| e.to_string())?;
+        if decisions.insert(key, row).is_some() {
+            return Err("duplicate compiler decision".into());
+        }
+    }
+    let registrations: BTreeMap<_, Vec<_>> = ledger
+        .iter()
+        .filter(|(key, _)| key.kind == "call")
+        .fold(BTreeMap::new(), |mut entries, (key, kind)| {
+            entries
+                .entry(key.location())
+                .or_insert_with(Vec::new)
+                .push((key, kind));
+            entries
+        });
+    report
+        .candidates
+        .retain(|key, _| !registrations.contains_key(&key.location()));
+    for site in graph
+        .direction_refs
+        .iter()
+        .filter(|site| site.kind == "call")
+    {
+        let key = direction_h2_key(site);
+        let location = (key[0], key[1], key[2], key[3], key[4]);
+        let registered = registrations.get(&location);
+        let Some(row) = decisions.remove(&key.map(str::to_owned)) else {
+            if registered.is_some() {
+                report.hold(site, "stale-compiler-registration");
+            }
+            continue;
+        };
+        if row["start"] != serde_json::json!(site.source_start)
+            || row["def_id"].as_str().is_none_or(str::is_empty)
+        {
+            return Err(format!("invalid compiler decision for {key:?}"));
+        }
+        if let Some(entries) = registered {
+            if let [(entry, kind)] = entries.as_slice()
+                && !site.deferred
+                && row["verdict"] == "ALLOW"
+                && row["reason"] == "exact-registration"
+                && row["symbol"] == entry.symbol
+                && row["definition"] == entry.definition
+                && row["facades"] == serde_json::json!(entry.facades)
+            {
+                let wiring = **kind != DirectionRegistration::OutboundItem;
+                report
+                    .candidates
+                    .insert((*entry).clone(), (site.line, wiring, !wiring));
+            } else {
+                report.hold(site, "stale-compiler-registration");
+                continue;
+            }
+        }
+        if matches!(row["verdict"].as_str(), Some("ALLOW" | "DENY")) {
+            report.holds.remove(&DirectionObservation::diagnostic(
+                site,
+                "unproved-associated-call",
+            ));
+            if row["verdict"] == "DENY" {
+                report.unregistered(site, "compiler-proved-deny");
+            }
+            println!("compiler-decision\t{row}");
+        }
+    }
+    if !decisions.is_empty() {
+        return Err("compiler decisions refer to unknown observer sites".into());
+    }
+    Ok(())
+}
+
+fn direction_observe(root: &Path, h2: Option<&[String]>) -> Result<(), String> {
     let modules = fs::read_to_string(root.join(HEX_MODULES)).map_err(|e| e.to_string())?;
     let roles: toml::Value = toml::from_str(&modules).map_err(|e| e.to_string())?;
     let ledger = direction_registrations(&roles);
@@ -5529,6 +5683,14 @@ fn direction_observe(root: &Path) -> Result<(), String> {
         println!("registration-error\t{HEX_MODULES}\t{error}");
         BTreeMap::new()
     });
+    if let Some(args) = h2 {
+        if let [path] = args {
+            let proof = direction_h2_read(root, Path::new(path))?;
+            direction_h2_apply(&proof, &graph, &ledger, &mut report)?;
+        } else {
+            direction_h2_inputs(&graph, &ledger);
+        }
+    }
     let comparison = direction_compare(&report, &ledger);
     for (key, line, reason) in &comparison.unmatched {
         println!("unmatched\t{}:{line}\t{reason}\t{key:?}", key.file);
@@ -17778,8 +17940,12 @@ pub fn run(args: &[String]) -> i32 {
     if args == ["--direction-inventory"] {
         return direction_inventory(&root);
     }
-    if args == ["--direction-observe"] {
-        return match direction_observe(&root) {
+    let h2 = match args {
+        [flag, rest @ ..] if flag == "--direction-observe-h2" && rest.len() <= 1 => Some(rest),
+        _ => None,
+    };
+    if args == ["--direction-observe"] || h2.is_some() {
+        return match direction_observe(&root, h2) {
             Ok(()) => 0,
             Err(error) => {
                 eprintln!("direction-observe: {error}");

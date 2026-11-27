@@ -61,3 +61,20 @@ pub fn qualified_application_port() {
     <Concept as StoreRead>::load_via_trait();
     Concept::load_from_store();
 }
+
+pub fn wire() {
+    Concept::load_from_store(); Concept::load_from_store();
+}
+
+pub fn runtime() {
+    let execute = || Concept::load_from_store();
+    execute();
+}
+
+pub fn hidden() {
+    crate::facade2::Hidden::load_from_store();
+}
+
+pub fn changed() {
+    Concept::replacement();
+}

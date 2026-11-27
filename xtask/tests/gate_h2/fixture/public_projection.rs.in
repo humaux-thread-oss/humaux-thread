@@ -7,3 +7,7 @@ impl Concept {
 impl StoreRead for Concept {
     fn load_via_trait() {}
 }
+
+impl Concept {
+    pub fn replacement() {}
+}
