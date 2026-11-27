@@ -75,49 +75,72 @@ fn projection_rebuild_requires_every_flag_and_prints_one_object_per_stream() {
         .expect("HUMAUX_RETRIEVAL_WORKER_PG_DSN (§79.2: required with the DB)");
     let label = "c37-cli-embed@r1";
     let tenant = seed(&mut db, label);
+    let other = seed(&mut db, label);
+    let mut all_tenants = vec![tenant, tenant, other, other];
+    all_tenants.sort_unstable();
+    let env = cli_env(&db, &worker_dsn, label, &qdrant);
+    let selected = [tenant; 2];
     let tenant = tenant.to_string();
-    let args = [
-        "projection",
-        "rebuild",
-        "--tenant",
-        &tenant,
-        "--batch",
-        "10",
-        "--wait-seconds",
-        "5",
-    ];
-    let out = run(
-        &args,
-        &[
-            ("HUMAUX_MAINTENANCE_PG_DSN", db.maintenance_dsn.clone()),
-            (
-                "HUMAUX_RETRIEVAL_WORKER_PG_DSN",
-                with_db(&worker_dsn, &db.name),
-            ),
-            (
-                "HUMAUX_RETRIEVAL_WORKER_EMBEDDING_VERSION",
-                label.to_owned(),
-            ),
-            ("HUMAUX_MAINTENANCE_QDRANT_HOST", "127.0.0.1".to_owned()),
-            ("HUMAUX_MAINTENANCE_QDRANT_PORT", qdrant.port.to_string()),
-            ("HUMAUX_MAINTENANCE_QDRANT_CIDR", "127.0.0.1/32".to_owned()),
-        ],
-    );
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "{stdout} {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let receipt: Value = serde_json::from_str(stdout.trim()).expect("one JSON receipt");
-    let streams = receipt["streams"].as_array().expect("streams");
-    assert_eq!(streams.len(), 2, "one object per stream: {receipt}");
-    for stream in streams {
-        assert_eq!(stream["verdict"], "equivalent", "{stream}");
-        assert_eq!(stream["closed"], true, "{stream}");
+    for (scope, expected) in [
+        (&["--tenant", tenant.as_str()][..], selected.as_slice()),
+        (&["--all"][..], all_tenants.as_slice()),
+    ] {
+        let mut args = vec![
+            "projection",
+            "rebuild",
+            "--batch",
+            "10",
+            "--wait-seconds",
+            "5",
+        ];
+        args.extend_from_slice(scope);
+        let out = run(&args, &env);
+        let receipt = receipt_of(&out);
+        assert_eq!(out.status.code(), Some(0), "{scope:?}: {receipt}");
+        let streams = receipt["streams"].as_array().expect("streams");
+        let mut seen = Vec::new();
+        for stream in streams {
+            seen.push(
+                stream["tenant_id"]
+                    .as_str()
+                    .expect("tenant_id")
+                    .parse::<Uuid>()
+                    .expect("UUID tenant_id"),
+            );
+            assert_eq!(stream["verdict"], "equivalent", "{stream}");
+            assert_eq!(stream["closed"], true, "{stream}");
+        }
+        assert_eq!(
+            seen, expected,
+            "{scope:?}: one receipt per stream in tenant order"
+        );
     }
-    drop(qdrant);
+
+    let mut denied_env = env;
+    denied_env
+        .iter_mut()
+        .find(|(key, _)| *key == "HUMAUX_MAINTENANCE_PG_DSN")
+        .expect("maintenance DSN")
+        .1 = with_db(&worker_dsn, &db.name);
+    let out = run(
+        &[
+            "projection",
+            "rebuild",
+            "--all",
+            "--batch",
+            "10",
+            "--wait-seconds",
+            "5",
+        ],
+        &denied_env,
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("role mismatch"), "{stderr}");
+    assert!(
+        out.stdout.is_empty(),
+        "no receipts for a refused database role"
+    );
 }
 
 /// The environment of one `humaux-maintenance` run against `db` and `qdrant` under `label`.
@@ -286,7 +309,7 @@ fn seed(db: &mut throwaway::Db, label: &str) -> Uuid {
                model_id, model_revision, dimension, task_type, preprocessing_version, projection_contract_version, \
                dtype, normalization, distance) \
              VALUES (sha256('c37 cli'::bytea), $1, 'c37-test', 'c37-model', 'r1', 4, 'document', 'v1-test', 'v1', \
-               'float32', 'provider-raw', 'Cosine')",
+               'float32', 'provider-raw', 'Cosine') ON CONFLICT (fingerprint_sha256) DO NOTHING",
             &[&label],
         )
         .expect("label binding");
