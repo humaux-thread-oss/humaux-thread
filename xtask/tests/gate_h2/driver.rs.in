@@ -574,24 +574,34 @@ impl<'tcx> Calls<'_, 'tcx> {
         if value.hir_id == prefix.hir_id {
             return Some((entry, edge));
         }
+        let mut active = value.hir_id;
         for (id, node) in self.tcx.hir_parent_iter(value.hir_id) {
-            if id == prefix.hir_id {
-                return Some((entry, edge));
-            }
+            let quiet = |part: &Expr<'tcx>| part.hir_id == active || self.pure_value(part);
             match node {
                 Node::Block(block) if !block.stmts.is_empty() => return None,
-                Node::Expr(parent)
-                    if matches!(
-                        parent.kind,
+                Node::Expr(parent) => {
+                    let clear = match parent.kind {
+                        ExprKind::Call(callee, args) => {
+                            matches!(callee.kind, ExprKind::Path(_)) && args.iter().all(quiet)
+                        }
+                        ExprKind::MethodCall(_, receiver, args, _) => {
+                            quiet(receiver) && args.iter().all(quiet)
+                        }
                         ExprKind::Loop(..)
-                            | ExprKind::If(..)
-                            | ExprKind::Match(_, _, rustc_hir::MatchSource::Normal)
-                    ) =>
-                {
-                    return None;
+                        | ExprKind::If(..)
+                        | ExprKind::Match(_, _, rustc_hir::MatchSource::Normal) => false,
+                        _ => true,
+                    };
+                    if !clear {
+                        return None;
+                    }
                 }
                 _ => {}
             }
+            if id == prefix.hir_id {
+                return Some((entry, edge));
+            }
+            active = id;
         }
         None
     }

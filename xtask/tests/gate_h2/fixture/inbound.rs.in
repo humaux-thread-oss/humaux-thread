@@ -197,3 +197,12 @@ pub fn wire_indirect() -> impl StoreReadDyn {
 pub fn wire_reused() {
     crate::model::inject(crate::public_projection::quota());
 }
+
+
+fn next_request() -> Option<()> {
+    std::hint::black_box(Some(()))
+}
+
+pub fn wire_after_request() {
+    crate::model::inject_option(next_request().and_then(|()| Some(crate::public_projection::quota())));
+}

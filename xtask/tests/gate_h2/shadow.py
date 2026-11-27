@@ -395,6 +395,7 @@ def h3b_fixtures(evidence, rows):
         ("same-file-handler", "handler", wire, False),
         ("same-file-handler-immediate", "handler_immediate", immediate, True),
         ("startup-also-used-at-runtime", "wire_reused", wire, False),
+        ("startup-preceded-by-request", "wire_after_request", immediate, True),
     ):
         reject(name, positive, payload(pick(f"::{owner}", quota), f"inbound::{owner}", deferred=deferred))
     for name, clean, fields in (
@@ -486,7 +487,8 @@ def write_fixture(fixture):
         "  let _ports = (inbound::wire(), inbound::wire_reference(), inbound::immediate(),\n"
         "    inbound::wire_nested(), inbound::wire_nested_effect(), inbound::wire_local_quota(),\n"
         "    inbound::wire_generic(), inbound::wire_boxed(), inbound::wire_opaque(),\n"
-        "    inbound::wire_nested_substitute(), inbound::wire_indirect(), inbound::wire_reused());\n"
+        "    inbound::wire_nested_substitute(), inbound::wire_indirect(), inbound::wire_reused(),\n"
+        "    inbound::wire_after_request());\n"
         "  for handler in [inbound::handler as fn(), inbound::handler_immediate, inbound::wire_reused] { handler(); }\n"
         "}\n"
     )
@@ -758,6 +760,7 @@ def observer_fixture(observer, env, work, evidence, driver, sysroot, matrix_sour
         ("handler", "handler", quota, "wiring-item", False),
         ("handler-immediate", "handler_immediate", quota, "wiring-item", False),
         ("startup-reused", "wire_reused", quota, "wiring-item", False),
+        ("startup-after-request", "wire_after_request", quota, "wiring-item", False),
         ("nested-substitute", "wire_nested_substitute", quota, "wiring-item", False),
         ("local-unproved", "wire_indirect", quota, "wiring-item", False),
         ("default-discarded", "create", "Default::default", "outbound-item", False),
