@@ -937,7 +937,12 @@ impl GatewayMcpApplication {
                 eprintln!("humaux-gateway: context reference_query_unavailable")
             }
             "reference_no_hits" => eprintln!("humaux-gateway: context reference_no_hits"),
-            "reference_timeout" => eprintln!("humaux-gateway: context reference_timeout"),
+            "reference_timeout" => {
+                return ToolOutput {
+                    is_error: true,
+                    ..base
+                };
+            }
             _ => eprintln!("humaux-gateway: context reference_unavailable"),
         }
         base
