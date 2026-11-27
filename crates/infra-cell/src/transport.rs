@@ -245,11 +245,10 @@ fn is_dot_dot_segment(segment: &str) -> bool {
 /// per group, and both the grouped dense leg (ADR-0068 D-E) and the sparse leg (ADR-0083 D-C)
 /// post there. Matched by suffix, not exact equality, so a per-collection path
 /// (`/collections/{name}/points/search`) still matches.
-const QDRANT_READ_ONLY_POST_SUFFIXES: [&str; 6] = [
+const QDRANT_READ_ONLY_POST_SUFFIXES: [&str; 5] = [
     "/points/search",
     "/points/search/batch",
     "/points/query",
-    "/points/query/groups",
     "/points/scroll",
     "/points/count",
 ];
