@@ -6345,6 +6345,16 @@ fn recalled_memory_ids(structured: &Value) -> Vec<String> {
 
 const REUSE_R1_QUERY: &str = "operation receipt scoped context";
 const REUSE_R3_QUERY: &str = "助听器阿里关键词核对";
+const REUSE_R3_LABELS: [&str; 8] = [
+    "香氛阿里：先核对关键词",
+    "foreign project status",
+    "registered customer secret",
+    "x",
+    "lesson two",
+    "lesson three",
+    "lesson four outside item cap",
+    "assistive-device customer method",
+];
 
 struct RecallProjectWire<'a> {
     address: SocketAddr,
@@ -7409,16 +7419,7 @@ fn context_startup_reference_uses_customer_free_recall() {
             ..RecallFailureProbe::new(false)
         });
         let mut harness = recall_harness_with(&mut handle, "reuse_r3", Some(probe.clone()));
-        let labels = [
-            "香氛阿里：先核对关键词",
-            "foreign project status",
-            "registered customer secret",
-            "x",
-            "lesson two",
-            "lesson three",
-            "lesson four outside item cap",
-            "assistive-device customer method",
-        ];
+        let labels = REUSE_R3_LABELS;
         let ([current, other, ..], task, points) = seed_recall_project_fixture_with_types(
             &mut handle,
             REUSE_R3_QUERY,
