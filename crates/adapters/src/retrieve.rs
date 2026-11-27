@@ -2372,7 +2372,7 @@ impl humaux_application::recall_read::RecallHydrationReadPort for PostgresRecall
         authorization: &AuthorizationScope,
         context: RecallProjectContext,
     ) -> Result<Option<(Uuid, Option<String>)>, RetrieveError> {
-        // dep: PostgreSQL(role_gateway)
+        // dep: PostgreSQL(role_gateway) — ADR-0096 forbids exposing a project title outside the authorized workspace.
         let mut txn = self.pool.pool().begin().await?;
         sqlx::query("SET TRANSACTION READ ONLY")
             .execute(&mut *txn)
