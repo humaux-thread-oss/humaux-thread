@@ -571,6 +571,7 @@ pub(crate) async fn startup_reference(
         .min(STARTUP_MAX_ITEMS);
     let byte_limit = requested
         .max_bytes
+        .filter(|bytes| *bytes > 0)
         .unwrap_or(STARTUP_MAX_BYTES)
         .min(STARTUP_MAX_BYTES)
         .min(remaining_tokens.saturating_mul(4) as usize);
