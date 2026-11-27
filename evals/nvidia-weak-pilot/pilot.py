@@ -5,6 +5,7 @@ from datetime import datetime
 from hashlib import sha256
 from http.client import HTTPSConnection, HTTPException
 import json
+from math import isfinite
 import os
 from pathlib import Path
 import re
@@ -12,6 +13,7 @@ import shutil
 import ssl
 import subprocess
 import tempfile
+from time import perf_counter_ns
 
 MANIFEST = Path(__file__).with_name("dev-manifest.json")
 MANIFEST_SHA256 = "a4b39bb026705d843444c14b0c7140c6d55fe0eabd0456b6e9c6e1ba3a11bf10"
@@ -68,7 +70,7 @@ def check_status(status):
         raise Stop(critical.get(status, "HTTP_ERROR"))
 
 
-def response_content(response, tool_name):
+def response_content(response, tool_name, slot):
     check_status(response.status)
     # The success envelope may still carry a provider fault. Inspect only metadata and never log it.
     error_headers = (
@@ -87,6 +89,12 @@ def response_content(response, tool_name):
         raise Stop("RESPONSE_TOO_LARGE")
     try:
         reply = json.loads(body)
+        usage = reply.get("usage")
+        if isinstance(usage, dict):
+            for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
+                count = usage.get(key)
+                if type(count) is int and count >= 0:
+                    slot["usage"][key] = count
         upstream = reply.get("base_resp") or {}
         upstream_code = upstream.get("status_code", 0)
         if str(upstream_code) in ("401", "402", "403", "429"):
@@ -121,7 +129,7 @@ def response_content(response, tool_name):
         raise Stop("INVALID_RESPONSE") from None
 
 
-def send(api_key, request, http_counts):
+def send(api_key, request, http_counts, slot):
     wire = json.dumps({**request, "model": MODEL, "stream": False}, ensure_ascii=False).encode()
     tools = request.get("tools")
     tool_name = tools[0]["function"]["name"] if tools else None
@@ -131,9 +139,10 @@ def send(api_key, request, http_counts):
             "Authorization": f"Bearer {api_key}", "Content-Type": "application/json",
         })
         with conn.getresponse() as response:
+            slot["http_status"] = response.status
             if 100 <= response.status <= 599:
                 http_counts[f"{response.status // 100}xx"] += 1
-            return response_content(response, tool_name)
+            return response_content(response, tool_name, slot)
     except TimeoutError:
         raise Stop("TIMEOUT") from None
     except (OSError, HTTPException):
@@ -142,32 +151,95 @@ def send(api_key, request, http_counts):
         conn.close()
 
 
+def slot_record(number, phase, case):
+    return {
+        "slot": number, "phase": phase, "case_id": case["id"], "status": "NOT_RUN",
+        "attempted": False, "http_status": None, "output": None, "usage": {},
+        "provider_ms": None, "elapsed_ms": None,
+    }
+
+
+def scoring_slots(report):
+    if report.get("schema_version") != 2 or not isinstance(report.get("slots"), list):
+        raise ValueError("NOT_SCORABLE: missing slot records")
+    slots = report["slots"]
+    try:
+        plan = load_plan(MODE, report.get("manifest_sha256"), MANIFEST.read_bytes())
+    except (OSError, Stop):
+        raise ValueError("NOT_SCORABLE: unverified manifest") from None
+    if len(slots) != len(plan):
+        raise ValueError("NOT_SCORABLE: incomplete slot coverage")
+    for number, ((phase, case), slot) in enumerate(zip(plan, slots, strict=True), 1):
+        required = slot_record(number, phase, case)
+        if (not isinstance(slot, dict) or not required.keys() <= slot.keys()
+                or any(slot[key] != required[key] for key in ("slot", "phase", "case_id"))
+                or type(slot["attempted"]) is not bool):
+            raise ValueError("NOT_SCORABLE: incomplete or mismatched slot record")
+        if slot["status"] == "NOT_RUN" and any(slot[key] != value for key, value in required.items()):
+            raise ValueError("NOT_SCORABLE: unrun slot has attempt evidence")
+        if slot["status"] in ("PARSED", "AUTHORITY") and (
+            not slot["attempted"] or not isinstance(slot["output"], dict)
+        ):
+            raise ValueError("NOT_SCORABLE: completed proposal has no attempt or structured output")
+        if slot["attempted"] and (
+            not isinstance(slot["usage"], dict)
+            or any(type(slot[key]) not in (int, float) or not isfinite(slot[key]) or slot[key] < 0
+                   for key in ("provider_ms", "elapsed_ms"))
+        ):
+            raise ValueError("NOT_SCORABLE: missing per-call usage or timing record")
+    if sum(slot["attempted"] for slot in slots) != report.get("attempted"):
+        raise ValueError("NOT_SCORABLE: incomplete slot coverage")
+
+    return slots
+
+
 def run(mode, requested_sha, manifest_bytes, transport, contract):
     totals = Counter()
     originals = {}
+    slots = []
     attempted = 0
     status = "FINISHED"
     try:
         plan = load_plan(mode, requested_sha, manifest_bytes)
-        for phase, row in plan:
+        slots = [slot_record(number, phase, row) for number, (phase, row) in enumerate(plan, 1)]
+        for slot, (phase, row) in zip(slots, plan, strict=True):
             if attempted >= MAX_CALLS:
                 raise Stop("BUDGET")
-            case = row.copy()
-            if phase != "consolidate":
-                case["timestamp"] = int(datetime.fromisoformat(case["occurred_at"]).timestamp())
-            request = contract("request", phase, case)
-            attempted += 1
-            totals[f"{phase}_attempted"] += 1
-            content = transport(request)
-            if content is None:
-                totals[f"{phase}_incomplete"] += 1
-                continue
-            result = contract("score", phase, case, content)
-            if result["status"] == "AUTHORITY":
-                raise Stop("AUTHORITY")
-            if result["status"] == "INVALID":
-                totals[f"{phase}_parser_rejected"] += 1
-                continue
+            started = perf_counter_ns()
+            try:
+                case = row.copy()
+                if phase != "consolidate":
+                    case["timestamp"] = int(datetime.fromisoformat(case["occurred_at"]).timestamp())
+                request = contract("request", phase, case)
+                attempted += 1
+                slot["attempted"] = True
+                totals[f"{phase}_attempted"] += 1
+                provider_started = perf_counter_ns()
+                try:
+                    content = transport(request, slot)
+                finally:
+                    slot["provider_ms"] = (perf_counter_ns() - provider_started) / 1_000_000
+                if content is None:
+                    slot["status"] = "INCOMPLETE"
+                    totals[f"{phase}_incomplete"] += 1
+                    continue
+                result = contract("score", phase, case, content)
+                slot["status"] = result["status"]
+                if slot["status"] in ("PARSED", "AUTHORITY"):
+                    slot["output"] = json.loads(content)
+                if slot["status"] == "AUTHORITY":
+                    raise Stop("AUTHORITY")
+                if slot["status"] == "INVALID":
+                    totals[f"{phase}_parser_rejected"] += 1
+                    continue
+            except Stop as stop:
+                slot["status"] = stop.code
+                raise
+            except Exception:
+                slot["status"] = "INTERNAL_ERROR"
+                raise
+            finally:
+                slot["elapsed_ms"] = (perf_counter_ns() - started) / 1_000_000
             totals[f"{phase}_parsed"] += 1
             if phase == "consolidate":
                 totals["consolidate_all_sources"] += result["all_sources"]
@@ -193,7 +265,10 @@ def run(mode, requested_sha, manifest_bytes, transport, contract):
         status = stop.code
     except Exception:
         status = "INTERNAL_ERROR"
-    return {"status": status, "attempted": attempted, "counts": dict(totals)}
+    return {
+        "schema_version": 2, "manifest_sha256": requested_sha, "model": MODEL,
+        "status": status, "attempted": attempted, "counts": dict(totals), "slots": slots,
+    }
 
 
 def call_contract(binary, operation, phase, case, content=None):
@@ -280,7 +355,7 @@ def main():
 
             report = run(
                 mode, requested_sha, manifest_bytes,
-                lambda request: send(api_key, request, http_counts),
+                lambda request, slot: send(api_key, request, http_counts, slot),
                 lambda *request: call_contract(binary, *request),
             )
             public.update(stop_reason=report["status"], attempted=report["attempted"])

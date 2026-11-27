@@ -6625,6 +6625,7 @@ modules:
 - `private-worker::tests::m29_attribution_e2e`
 - `private-worker::tests::start_manual_contribution_command_0131`
 - `private-worker::tests::support::double_spend`
+- `private-worker::tests::support::startup_metrics_witness`
 - `public-pool::tests::completeness`
 - `public-pool::tests::mechanism_observation`
 - `public-pool::tests::notice`
@@ -6694,6 +6695,18 @@ modules:
 - `adapters::tests::projection_worker`
 - `adapters::tests::support::a2_fixture`
 - `maintenance::switch_visible`
+
+### `HUMAUX_TEST_R932_METRICS_CHILD`
+- witness: literal
+- registry: raw
+
+kind:
+- runtime
+
+processes:
+
+modules:
+- `private-worker::tests::support::startup_metrics_witness`
 
 ### `HUMAUX_TEST_SCAN_CONFIG_CHILD`
 - witness: literal
