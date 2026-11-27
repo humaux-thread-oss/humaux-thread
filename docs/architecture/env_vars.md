@@ -175,6 +175,7 @@ processes:
 - process(humaux-retrieval-worker)
 
 modules:
+- `adapters::build`
 - `adapters::byok`
 - `adapters::distill_repo`
 - `adapters::email::outbox`
@@ -201,6 +202,7 @@ modules:
 - `fail-closed-macro::tests::compile_fail`
 - `gateway::tests::no_memory_text_reader`
 - `gateway::tests::oauth_flow`
+- `gateway::tests::ops_listener`
 - `gateway::tests::semantic_recall_wiring`
 - `maintenance::build`
 - `maintenance::deploy_check`
@@ -6896,9 +6898,17 @@ kind:
 
 processes:
 - process(cargo-xtask)
+- process(humaux-admin)
+- process(humaux-consolidation-worker)
+- process(humaux-gateway)
 - process(humaux-maintenance)
+- process(humaux-private-worker)
+- process(humaux-public-worker)
+- process(humaux-retrieval-worker)
 
 modules:
+- `adapters::build`
+- `adapters::postgres`
 - `maintenance::build`
 - `maintenance::migrate`
 
