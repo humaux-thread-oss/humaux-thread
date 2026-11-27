@@ -10023,6 +10023,7 @@ read by:
 
 written by:
 - (no process): `maintenance::tests::drill`
+- (no process): `maintenance::tests::roles_hygiene`
 - process(cargo-xtask): `maintenance::migrate`
 - process(cargo-xtask): `xtask::serial_lane`
 - process(humaux-maintenance): `maintenance::migrate`
@@ -14861,6 +14862,7 @@ executed by:
 - `maintenance::tests::partitions`
 - `maintenance::tests::reasoning_routes`
 - `maintenance::tests::retention`
+- `maintenance::tests::roles_hygiene`
 - `maintenance::tests::serve`
 - `maintenance::tests::support::containers`
 - `maintenance::tests::support::throwaway`
@@ -18972,6 +18974,7 @@ modules naming it:
 - `maintenance::serve`
 - `maintenance::switch_visible`
 - `maintenance::tests::backup`
+- `maintenance::tests::roles_hygiene`
 - `maintenance::tests::serve`
 - `tests`
 
@@ -19093,6 +19096,7 @@ modules naming it:
 - `maintenance::tests::reasoning_routes`
 - `maintenance::tests::rebuild_cli`
 - `maintenance::tests::retention`
+- `maintenance::tests::roles_hygiene`
 - `maintenance::tests::serve`
 - `maintenance::tests::support::containers`
 - `tests`
@@ -19260,6 +19264,7 @@ modules naming it:
 - `maintenance::tests::reasoning_routes`
 - `maintenance::tests::rebuild_cli`
 - `maintenance::tests::retention`
+- `maintenance::tests::roles_hygiene`
 - `maintenance::tests::serve`
 - `maintenance::tests::support::containers`
 - `tests`
@@ -20505,9 +20510,11 @@ db-bound (default run): yes
 
 services (computed):
 - PostgreSQL
+- subprocess
 
 default run:
 - PostgreSQL
+- subprocess
 
 ### `bins/maintenance/tests/serve.rs`
 db-bound (default run): yes

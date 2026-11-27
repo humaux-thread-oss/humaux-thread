@@ -1,21 +1,23 @@
-//! `maintenance::tests::roles_hygiene` — real-PostgreSQL tests of role rotation and the placeholder probe
-//!   (ADR-0059 D-A, D-E, D-F) on throwaway cluster roles.
-//! Depends-on: crates=[humaux-adapters, humaux-testkit, postgres, rand, tokio]; services=[PostgreSQL(owner), PostgreSQL(any)];
-//!   env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::postgres, adapters::role_hygiene, humaux-testkit]
+//! `maintenance::tests::roles_hygiene` — real-PostgreSQL tests of role rotation and deploy-check (ADR-0059 D-A, D-E, D-F).
+//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-testkit, postgres, rand, serde_json, tokio]; services=[PostgreSQL(owner) w=[ops.schema_migrations], PostgreSQL(any), subprocess(humaux-maintenance)];
+//!   env=[CARGO_BIN_EXE_humaux-maintenance, DATABASE_URL, HUMAUX_MAINTENANCE_PG_DSN, HUMAUX_MIGRATOR_PG_DSN, HUMAUX_PG_LISTEN_ADDRESSES, HUMAUX_TEST_PG_DSN]; modules=[adapters::postgres, adapters::role_hygiene, application::role_rotation, humaux-testkit, maintenance::tests::support::containers]
 //! Called-by: [cargo-test]
-//! Invariants: [every role a test touches is named hx33_<pid>_<random>_<suffix>, created by the test and dropped by
-//!   the fixture's Drop even on panic; no role_* role, grant or function is altered; every password is generated
-//!   at run time and never printed]
+//! Invariants: [the shared-cluster tests touch only their own hx33_<pid>_<random>_<suffix> roles, dropped on unwind;
+//!   deploy-check touches role_* only in its disposable cluster; fixture passwords never enter receipts]
 //! Spec: Baseline §6.2.0; §79.2; ADR-0059
-//!
-//! Roles are cluster-global, so these tests never touch the frozen `role_*` set: the injected
-//! placeholder list is a generated `P_<role>` set over throwaway role names.
+
+#[path = "support/containers.rs"]
+#[allow(dead_code)]
+mod containers;
+
+use std::process::Command;
 
 use humaux_adapters::postgres::MigratorDbPool;
 use humaux_adapters::role_hygiene::{self, CheckStatus, Placeholders, RolePassword, RotateRequest};
 use humaux_testkit::{ExternalDep, skip_or_fail};
 use postgres::error::SqlState;
 use postgres::{Client, NoTls};
+use serde_json::Value;
 
 const OWNER_DSN: &str = "HUMAUX_TEST_PG_DSN";
 
@@ -284,4 +286,222 @@ fn rotate_refuses_the_principal_and_a_login_owner() {
         .rotate(&pool, &[(f.role("a"), password())], false)
         .expect_err("a LOGIN owner refuses");
     assert!(err.contains("ADR-0059 D-A requires NOLOGIN"), "{err}");
+}
+
+fn seed_deploy_check(
+    source: &containers::Source,
+    pairs: &[(String, RolePassword)],
+    maintenance_password: &str,
+    gateway_password: &str,
+) {
+    // dep: PostgreSQL(owner) — ADR-0059 D-F fixture; role names are isolated by the scratch cluster.
+    source.psql(
+        "CREATE ROLE role_migration_owner NOLOGIN;
+         CREATE SCHEMA ops AUTHORIZATION role_migration_owner;
+         CREATE TABLE ops.schema_migrations (version integer PRIMARY KEY);
+         ALTER TABLE ops.schema_migrations OWNER TO role_migration_owner;
+         INSERT INTO ops.schema_migrations VALUES (1);",
+    );
+    for (role, _) in pairs {
+        if role != "role_migration_owner" {
+            source.psql(&format!("CREATE ROLE {role} LOGIN"));
+        }
+    }
+    source.psql(&format!(
+        "ALTER ROLE role_maintenance PASSWORD '{maintenance_password}';
+         ALTER ROLE role_gateway PASSWORD '{gateway_password}';
+         CREATE ROLE role_admin LOGIN;
+         GRANT USAGE ON SCHEMA ops TO role_maintenance, role_gateway;
+         GRANT SELECT ON ops.schema_migrations TO role_maintenance;"
+    ));
+}
+
+fn deploy_check_snapshot(source: &containers::Source) -> (Vec<u8>, Vec<u8>) {
+    let globals = source.exec(&[
+        "pg_dumpall",
+        "--globals-only",
+        "--restrict-key=H2DeployCheck",
+    ]);
+    let database = source.exec(&["pg_dump", "--restrict-key=H2DeployCheck", "postgres"]);
+    assert!(
+        globals.status.success() && database.status.success(),
+        "fixture dump"
+    );
+    (globals.stdout, database.stdout)
+}
+
+fn assert_deploy_check_receipt(
+    out: &std::process::Output,
+    scenario: &str,
+    gateway_placeholder: &str,
+    wrong_role: bool,
+    failed: &[&str],
+) {
+    assert!(
+        !out.stdout
+            .windows(gateway_placeholder.len())
+            .any(|value| value == gateway_placeholder.as_bytes())
+            && !out
+                .stderr
+                .windows(gateway_placeholder.len())
+                .any(|value| value == gateway_placeholder.as_bytes()),
+        "{scenario}: placeholder leaked"
+    );
+    if wrong_role {
+        assert_eq!(out.status.code(), Some(1), "{scenario}");
+        assert!(out.stdout.is_empty(), "{scenario}: unexpected receipt");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains(
+                r#"role mismatch: expected current_user = "role_maintenance", got "role_gateway""#
+            ),
+            "{scenario}: missing role isolation refusal"
+        );
+        println!("{scenario}: exit {}, PostgreSQL dump unchanged", out.status);
+        return;
+    }
+    let receipt: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+        panic!(
+            "{scenario}: missing JSON receipt ({e}), exit {}",
+            out.status
+        )
+    });
+    assert_eq!(receipt["command"], "deploy-check", "{scenario}");
+    let checks = receipt["checks"].as_array().expect("five named checks");
+    assert_eq!(checks.len(), 5, "{scenario}");
+    for name in [
+        "placeholder_login",
+        "probe_valid",
+        "owner_nologin",
+        "schema_migrations_write",
+        "env_dsn_placeholders",
+    ] {
+        let got: Vec<_> = checks
+            .iter()
+            .filter(|check| check["name"] == name)
+            .collect();
+        assert_eq!(got.len(), 1, "{scenario}: {name}");
+        let expected = if failed.contains(&name) {
+            "fail"
+        } else {
+            "pass"
+        };
+        assert_eq!(got[0]["status"], expected, "{scenario}: {name}");
+    }
+    assert_eq!(
+        out.status.code(),
+        Some(if failed.is_empty() { 0 } else { 3 }),
+        "{scenario}"
+    );
+    println!(
+        "{scenario}: exit {}, failed checks={failed:?}, PostgreSQL dump unchanged",
+        out.status
+    );
+}
+
+#[test]
+fn deploy_check_cli_refuses_each_fault_without_changing_postgres() {
+    let Some(mut source) = containers::Source::prepare(
+        "deploy_check_cli_refuses_each_fault_without_changing_postgres",
+        "deploy-check",
+    ) else {
+        return;
+    };
+    source.set_env("HUMAUX_PG_LISTEN_ADDRESSES", "*");
+    source.restart("");
+    let owner_dsn = source.owner_dsn("postgres");
+    let roles_sql = containers::root().join("migrations/0011_roles_and_grants.sql");
+    let pairs = humaux_application::role_rotation::parse_roles_sql(
+        &std::fs::read_to_string(&roles_sql).unwrap(),
+    )
+    .expect("0011 placeholders");
+    let gateway_placeholder = pairs
+        .iter()
+        .find(|(role, _)| role == "role_gateway")
+        .unwrap()
+        .1
+        .expose();
+    let maintenance_password = random_token(40);
+    let gateway_password = random_token(40);
+
+    seed_deploy_check(&source, &pairs, &maintenance_password, &gateway_password);
+
+    let maintenance_dsn =
+        role_hygiene::role_dsn(&owner_dsn, "role_maintenance", &maintenance_password).unwrap();
+    let gateway_dsn =
+        role_hygiene::role_dsn(&owner_dsn, "role_gateway", &gateway_password).unwrap();
+    let unsafe_dsn =
+        role_hygiene::role_dsn(&owner_dsn, "role_gateway", gateway_placeholder).unwrap();
+
+    let check = |scenario: &str, dsn: &str, extra_dsn: Option<&str>, failed: &[&str]| {
+        let before = deploy_check_snapshot(&source);
+        // dep: subprocess(humaux-maintenance) — ADR-0059 D-F CLI, with only fixture DSNs.
+        let mut command = Command::new(env!("CARGO_BIN_EXE_humaux-maintenance"));
+        command
+            .arg("deploy-check")
+            .arg("--roles-sql")
+            .arg(&roles_sql)
+            .env_clear()
+            .env("HUMAUX_MAINTENANCE_PG_DSN", dsn)
+            .env("HUMAUX_MIGRATOR_PG_DSN", &owner_dsn);
+        if let Some(extra_dsn) = extra_dsn {
+            command.env("DATABASE_URL", extra_dsn);
+        }
+        let out = command.output().expect("run deploy-check");
+        assert!(
+            before == deploy_check_snapshot(&source),
+            "{scenario}: durable PostgreSQL state changed"
+        );
+
+        assert_deploy_check_receipt(
+            &out,
+            scenario,
+            gateway_placeholder,
+            dsn == gateway_dsn,
+            failed,
+        );
+    };
+
+    check("clean", &maintenance_dsn, None, &[]);
+    source.psql(&format!(
+        "ALTER ROLE role_gateway PASSWORD '{gateway_placeholder}'"
+    ));
+    check(
+        "placeholder login",
+        &maintenance_dsn,
+        None,
+        &["placeholder_login"],
+    );
+    source.psql(&format!(
+        "ALTER ROLE role_gateway PASSWORD '{gateway_password}'"
+    ));
+    source.psql("ALTER ROLE role_migration_owner LOGIN");
+    check("owner login", &maintenance_dsn, None, &["owner_nologin"]);
+    source.psql("ALTER ROLE role_migration_owner NOLOGIN");
+    source.psql("GRANT INSERT ON ops.schema_migrations TO role_gateway");
+    check(
+        "migration writer",
+        &maintenance_dsn,
+        None,
+        &["schema_migrations_write"],
+    );
+    source.psql("REVOKE INSERT ON ops.schema_migrations FROM role_gateway");
+    check(
+        "environment placeholder",
+        &maintenance_dsn,
+        Some(&unsafe_dsn),
+        &["env_dsn_placeholders"],
+    );
+    check("wrong catalog role", &gateway_dsn, None, &[]);
+
+    source.sh(r#"hba=$(psql -qAt -c 'SHOW hba_file')
+        { printf 'host all role_gateway all trust\n'; cat "$hba"; } > "$hba.h2"
+        mv "$hba.h2" "$hba""#);
+    source.restart("");
+    check(
+        "passwordless probe",
+        &maintenance_dsn,
+        None,
+        &["placeholder_login", "probe_valid"],
+    );
 }

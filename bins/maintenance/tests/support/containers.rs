@@ -9,7 +9,7 @@
 //!   HUMAUX_PG_CONTAINER, HUMAUX_PG_IMAGE, HUMAUX_PG_LISTEN_ADDRESSES, HUMAUX_PG_PORT, HUMAUX_PG_REPO_DIR];
 //!   modules=[humaux-testkit]
 //! Called-by: [maintenance::tests::backup, maintenance::tests::drill, maintenance::tests::measure,
-//!   maintenance::tests::spike]
+//!   maintenance::tests::roles_hygiene, maintenance::tests::spike]
 //! Invariants: [one scratch source at a time per test process (the 8 GiB Docker VM is shared, D-P); nothing starts
 //!   below 1 GiB of free VM memory besides the 768 MiB cap and the reason is `blocked: free=<n> MiB`; the guard exists
 //!   before `up`, so its Drop runs `down -v` for the project, `rm -f -v` for every one-shot it named and removes the
