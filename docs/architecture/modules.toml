@@ -1444,6 +1444,7 @@ files = [
   "bins/admin/src/tls_expiry.rs",
   "bins/admin/tests/exit_codes.rs",
   "bins/admin/tests/probes.rs",
+  "crates/adapters/build.rs",
   "crates/adapters/src/health.rs",
   "crates/application/src/health.rs",
   "crates/adapters/src/mechanism_observation.rs",

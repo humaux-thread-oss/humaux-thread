@@ -7879,6 +7879,32 @@ executed by:
 - process(humaux-maintenance): `maintenance::rls_check`
 - process(humaux-private-worker): `adapters::jobs`
 
+### `ops.gateway_missing_migration`
+- kind: function (SECURITY DEFINER)
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0316_gateway_schema_readiness
+
+grants (runtime roles):
+- role_gateway: EXECUTE
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+- (no process): `gateway::tests::ops_listener`
+- process(cargo-xtask): `adapters::postgres`
+- process(humaux-admin): `adapters::postgres`
+- process(humaux-consolidation-worker): `adapters::postgres`
+- process(humaux-gateway): `adapters::postgres`
+- process(humaux-maintenance): `adapters::postgres`
+- process(humaux-private-worker): `adapters::postgres`
+- process(humaux-public-worker): `adapters::postgres`
+- process(humaux-retrieval-worker): `adapters::postgres`
+
 ### `ops.global_anonymous_public_dispatch_live_lease`
 - kind: function (SECURITY DEFINER)
 - owner: role_migration_owner
