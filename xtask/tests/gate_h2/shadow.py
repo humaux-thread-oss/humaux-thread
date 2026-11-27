@@ -846,7 +846,8 @@ def observer_fixture(observer, env, work, evidence, driver, sysroot, matrix_sour
         red(name, {"candidate": witness(sites[bindings["startup-direct"][0]])},
             {"candidate": witness(sites[key]), "registration": ledger[key]}, observed,
             f"{name}: H/stale-compiler-registration with sealed native witness and matched location")
-    first, *rest = all_witnesses
+    first = witness(sites[bindings["startup-direct"][0]])
+    rest = [row for row in all_witnesses if row["key"] != first["key"]]
     drop = {**pinned, "witnesses": rest}
     missing = observe(drop)
     assert decisions(missing) == approved - {tuple(first["key"])}
