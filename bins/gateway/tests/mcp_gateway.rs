@@ -7453,14 +7453,17 @@ fn context_startup_reference_uses_customer_free_recall() {
                 .unwrap();
         }
         let customer = seed_startup_customer(&mut handle, "Customer R3");
+        let merged = seed_subject_row(&mut handle, "Customer R3 merged alias");
         let alias = seed_subject_row(&mut handle, "Customer R3 alias");
-        handle
-            .admin
-            .execute(
-                "UPDATE private.subjects SET merged_into=$2 WHERE subject_id=$1",
-                &[&alias, &customer],
-            )
-            .unwrap();
+        for (subject, head) in [(merged, customer), (alias, merged)] {
+            handle
+                .admin
+                .execute(
+                    "UPDATE private.subjects SET merged_into=$2 WHERE subject_id=$1",
+                    &[&subject, &head],
+                )
+                .unwrap();
+        }
         declare_fixture_evidence(&mut handle, points[2].record.evidence_id, alias);
         link_memory_subject(&mut handle, points[6].record.memory_id, alias);
         let allowed_customer = seed_startup_customer(&mut handle, "Customer R3 current");
@@ -7863,7 +7866,6 @@ async fn check_startup_customer_scope(
     );
 
     let ordinary = json!({"workspace_id": workspace, "task_id": task});
-    let base = startup_call(client, ordinary.clone()).await;
     let automatic = json!({"workspace_id": workspace, "task_id": task, "reference": {}});
     let before = startup_call(client, automatic.clone()).await;
     assert_eq!(startup_items(&before).len(), 3, "clean reference: {before}");
@@ -7898,7 +7900,8 @@ async fn check_startup_customer_scope(
         );
     }
     let after = startup_call(client, automatic).await;
-    assert_eq!(startup_items(&after), startup_items(&before));
+    assert_eq!(after["reference"], before["reference"]);
+    let base = startup_call(client, ordinary.clone()).await;
     let calls = probe.calls.load(Ordering::SeqCst);
     for (project, claimed) in [
         (current, vec![foreign_alias]),
