@@ -1509,6 +1509,187 @@ def main(evidence):
             stream.write("## H2 shadow evidence\n\n```json\n" + json.dumps(report, indent=2) + "\n```\n")
 
 
+def source_python_checks(actual, rows):
+    focused = {point: (site, h3c_checks(site["compiler"])) for point, site in actual.items()}
+    if "077" in focused:
+        install_site, install_checks = focused["077"]
+        install = install_site["compiler"]["native"]
+        connect = focused["007"][0]["compiler"]["native"]
+        install_checks["before_pool"] = (install[0] == connect[0] and install[88] == connect[88] != "-"
+                                          and int(install[89]) < int(connect[89]))
+        install_checks["unique_compiled_install"] = sum(
+            row["kind"] == "call" and not row["from_expansion"]
+            and row["registration_symbol"] == "humaux_adapters::retrieve::install_token_keys" for row in rows
+        ) == 1
+        def startup(spelling, kind, line, column, selected):
+            return [row["native"] for row in rows if row["kind"] == kind and row["spelling"] == spelling
+                    and row["span"] == {"file": "bins/gateway/src/main.rs", "line": line, "column": column}
+                    and not row["from_expansion"] and (row["selected"] or {}).get("path") == selected]
+        builds = startup("build", "method", 161, 33, "humaux_gateway::bootstrap::GatewayBootstrap::build")
+        listeners = startup("tokio::net::TcpListener::bind", "call", 184, 20, "tokio::net::TcpListener::bind")
+        install_checks["before_listener"] = (len(builds) == len(listeners) == 1 and
+            builds[0][0] == listeners[0][0] and builds[0][88] == listeners[0][88] != "-"
+            and int(builds[0][89]) < int(listeners[0][89]))
+    if "102" in focused:
+        callers = [row for row in rows if row["registration_symbol"] == "humaux_maintenance::roles::maintenance_dsn"]
+        focused["102"][1]["single_deploy_caller"] = (len(callers) == 1 and callers[0]["kind"] == "call"
+            and not callers[0]["from_expansion"] and callers[0].get("observer_key") == [
+                "bins/maintenance/src/roles.rs", "roles::deploy_check", "humaux-maintenance/bin []", "body.s6.c0.n1", "call"])
+    for point in set(focused) & {"007", "050", "055", "056"}:
+        site, checks = focused[point]
+        call = site["compiler"]
+        following = [row for row in rows if row["kind"] == "call" and not row["from_expansion"]
+                     and row["unit"] == call["unit"] and row["native"][0] == call["native"][0]]
+        checks["single_connection_site"] = sum(row["registration_symbol"] == call["registration_symbol"] for row in following) == 1
+        if point == "056":
+            checked = {row["registration_symbol"] for row in following
+                       if row["native"][88] == call["native"][88] != "-" and int(row["native"][89]) < int(call["native"][89])}
+            checks["parameter_validation"] = {
+                "humaux_application::role_rotation::rotation_targets", "humaux_application::role_rotation::prepare_passwords",
+                "humaux_maintenance::roles::placeholders_from",
+            } <= checked
+    return focused
+
+
+def source_controls(evidence):
+    assert os.environ.get("GITHUB_ACTIONS") == "true" and os.environ["GITHUB_REF"].startswith("refs/heads/ci/r930-source-077-")
+    work = evidence.parent / "h2-work"
+    work.mkdir()
+    evidence.mkdir()
+    harness_head = output(["git", "rev-parse", "HEAD"]).strip()
+    head = "7d1225b7122905eb9a6d93cc9b5368f63be9fe2e"
+    parent = output(["git", "cat-file", "-p", harness_head]).splitlines()[1]
+    assert parent == f"parent {head}", parent
+    run(["git", "fetch", "--no-tags", "--depth=1", "origin", head])
+    run(["git", "diff", "--quiet", "HEAD", "--"])
+    assert output(["git", "diff", "--name-only", head, harness_head]).splitlines() == ["xtask/tests/gate_h2/shadow.py"]
+    run(["git", "switch", "--detach", head])
+    matrix_source = (ROOT / "deploy/release/matrix.toml").read_text()
+    matrix = tomllib.loads(matrix_source)
+    assert matrix["default_features"] and not matrix["features"]
+    rustc = ["rustc", NIGHTLY]
+    version = output([*rustc, "-vV"])
+    assert f'host: {matrix["target"]}\n' in version and "137d1d49458b73b7b85d2c1599d8730886d65e47" in version
+    dump(evidence / "source-pin.json", {"head": head, "harness_head": harness_head, "compiler": version, "matrix": matrix})
+    lib = Path(output([*rustc, "--print", "sysroot"]).strip()) / "lib"
+    driver = work / "h2-driver"
+    source = work / "driver.rs"
+    shutil.copyfile(HERE / "driver.rs.in", source)
+    run([*rustc, "--edition=2024", "-L", f"native={lib}", "-C", f"link-arg=-Wl,-rpath,{lib}", source, "-o", driver])
+    stable_target = work / "stable"
+    run(["cargo", STABLE, "fetch", "--locked", "--target", matrix["target"]])
+    run(["cargo", STABLE, "build", "--locked", "--quiet", "-p", "xtask"], env={**os.environ, "CARGO_TARGET_DIR": str(stable_target)})
+    observer = [stable_target / "debug/xtask", "architecture-check", "--direction-observe-h2"]
+    observer_env = {**os.environ, "CARGO_TARGET_DIR": str(stable_target), "CARGO_TERM_COLOR": "never"}
+    packages = json.loads(output(["cargo", NIGHTLY, "metadata", "--locked", "--no-deps", "--format-version", "1"]))["packages"]
+    targets = {(t["src_path"], t["name"].replace("-", "_")): t for p in packages for t in p["targets"]}
+    roles = tomllib.loads((ROOT / "docs/architecture/modules.toml").read_text())
+
+    def role(span):
+        if span:
+            file = span["file"]
+            pieces = file.split("/")
+            if len(pieces) > 2 and pieces[0] in {"bins", "crates"}:
+                return roles["direction_file"].get(file, roles["direction_package"].get(pieces[1]))
+        return None
+
+    def repoint(sites, point, changed_self=False):
+        file, item, profile, _, _, _ = H3C_SITES[point]
+        if changed_self:
+            item = item.replace("::MaintenanceGuard::", "::OtherMaintenanceGuard::")
+        matching = [entry for key, entry in sites.items() if key[:3] == (file, item, profile)
+                    and entry.get("compiler", {}).get("registration_symbol") == f"humaux_adapters::{H3C_TARGETS[point]}"
+                    and key[4] == "call"]
+        assert matching, (point, item, "missing actual source-compiled candidate")
+        return min(matching, key=lambda entry: entry["start"])
+
+    def probe(name, package, wanted, revision, changed_self=False):
+        warm = work / "warm"
+        if warm.exists():
+            shutil.rmtree(warm)
+        warm.mkdir()
+        for filename in ("driver-receipts.tsv", "driver-receipts.sha256"):
+            (work / filename).unlink(missing_ok=True)
+        release_env = {**os.environ, "RUSTC_WORKSPACE_WRAPPER": str(driver), "CARGO_INCREMENTAL": "0",
+                       "CARGO_TARGET_DIR": str(work / "release"), "CARGO_PROFILE_DEV_DEBUG_ASSERTIONS": "false",
+                       "CARGO_PROFILE_DEV_OVERFLOW_CHECKS": "false", "H2_RAW": str(warm)}
+        selected = ["-p", f"humaux-{package}", "-p", "humaux-adapters"]
+        release = ["cargo", NIGHTLY, "check", "--locked", "--lib", "--bins", "--target", matrix["target"], *selected]
+        run(["cargo", NIGHTLY, "clean", "--locked", *selected], env=release_env)
+        run(["cargo", NIGHTLY, "clean", "--locked", "--target", matrix["target"], *selected], env=release_env)
+        with (evidence / f"{name}-compile.log").open("w") as log:
+            result = subprocess.run(release, env=release_env, stdout=log, stderr=subprocess.STDOUT)
+        assert result.returncode == 0, (name, "source mutant did not compile")
+        units, rows = extract(warm, role, include_origin=True)
+        calls = [row for row in rows if row["kind"] == "call" and
+                 row["registration_symbol"] == "humaux_adapters::retrieve::install_token_keys"]
+        origins = [row["_origin"] for row in calls]
+        expected = [False] if name == "restored" else [False, True]
+        assert sorted(row["from_expansion"] for row in calls) == expected, (name, len(calls))
+        dump(evidence / f"{name}-install-origins.json", [
+            {key: row[key] for key in ("span", "expansion_span", "owner", "selected", "registration_symbol", "from_expansion", "_origin")}
+            for row in calls
+        ])
+        scan = run(observer, stdout=subprocess.PIPE, env=observer_env).stdout
+        sites, _ = compiler_sites(scan, rows, targets)
+        points = set(wanted)
+        if "077" in points:
+            points.add("007")
+        actual = {point: repoint(sites, point, changed_self) for point in sorted(points)}
+        run([driver, "--seal-h2-job"])
+        sealed = set((work / "driver-receipts.tsv").read_text().splitlines())
+        assert all(origin in sealed for origin in origins)
+        dump(work / "compiler-proof.json", {"head": revision, "matrix_source": matrix_source,
+             "witnesses": [witness(site) for site in actual.values()],
+             "h3c": {point: site["key"] for point, site in actual.items()}})
+        observed = run([*observer, "--job"], stdout=subprocess.PIPE, env=observer_env).stdout
+        assert "compiler-proof-rejected\t" not in observed, next((line for line in observed.splitlines() if line.startswith("compiler-proof-rejected")), "")
+        report, = (json.loads(line.split("\t", 1)[1]) for line in observed.splitlines() if line.startswith("compiler-h3c\t"))
+        python = source_python_checks(actual, rows)
+        assert report == {point: [site["key"], checks] for point, (site, checks) in python.items()}, (name, python.keys())
+        dump(evidence / f"{name}-native.json", {"head": revision, "units": units, "report": report,
+             "driver_sha256": (work / "driver-receipts.sha256").read_text().strip(),
+             "witnesses": [witness(site) for site in actual.values()]})
+        return {point: report[point][1] for point in wanted}
+
+
+    file = "bins/gateway/src/bootstrap.rs"
+    before = "        let pool = RuntimeDbPool::connect_with(&self.pg_dsn, &self.pool_settings)"
+    insertion = """        macro_rules! h3c_second_install {
+            ($keys:expr) => { humaux_adapters::retrieve::install_token_keys($keys) };
+        }
+        let _ = h3c_second_install!(
+            TokenKeys::new(vec![0x9d; 32], None).expect("synthetic fixture")
+        );
+"""
+    path = ROOT / file
+    source = path.read_text()
+    assert source.count(before) == 1
+    path.write_text(source.replace(before, insertion + before))
+    run(["git", "add", "--", file])
+    patch = output(["git", "diff", "--cached", "--", file])
+    (evidence / "077-macro-second-install.patch").write_text(patch)
+    run(["git", "-c", "user.name=H3C CI", "-c", "user.email=h3c@example.invalid",
+         "-c", "core.hooksPath=/dev/null", "commit", "-qm", "077-macro-second-install"])
+    revision = output(["git", "rev-parse", "HEAD"]).strip()
+    point, fact = "077", "unique_compiled_install"
+    result = {"base": head, "mutant": revision, "patch_sha256": sha256(patch.encode()).hexdigest()}
+    try:
+        checks = probe("expanded", "gateway", {point: fact}, revision)
+        result["expanded"] = checks[point]
+        dump(evidence / "077-macro-result.json", result)
+        assert checks[point][fact] is False, "077 unique_compiled_install accepted the resolved expanded second install"
+        print("SOURCE FIRST RED 077 unique_compiled_install: direct=1 expanded=1", flush=True)
+    finally:
+        run(["git", "restore", "--source", head, "--staged", "--worktree", "--", file])
+        run(["git", "reset", "--soft", head])
+    checks = probe("restored", "gateway", {point: fact}, head)
+    assert checks[point][fact] is True
+    result["restored"] = checks[point]
+    dump(evidence / "077-macro-result.json", result)
+    print("SOURCE RESTORED GREEN 077 unique_compiled_install: direct=1 expanded=0", flush=True)
+
+
 if __name__ == "__main__":
     if sys.argv[1] == "verify-fixture":
         fixture_check(json.load(sys.stdin))
@@ -1526,4 +1707,4 @@ if __name__ == "__main__":
         h3c_async_check(json.load(sys.stdin))
     else:
         assert sys.argv[1] == "run"
-        main(Path(sys.argv[2]).resolve())
+        source_controls(Path(sys.argv[2]).resolve())
