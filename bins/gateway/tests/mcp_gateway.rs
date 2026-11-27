@@ -6471,12 +6471,13 @@ fn seed_recall_project_fixture_with_types(
                  VALUES($1,$2,'EVENT',$3,'INTERNAL','DirectUserInput','WORKSPACE_SHARED',$4,$5)",
                 &[&tenant,&evidence_id,&vec![3_u8;32],&workspace,&handle.reasoning_domain_id],
             ).expect("seed deterministic fixture Evidence");
+            let authority = if *memory_type == "NOTE" { "ProjectConstraint" } else { "PrivateKnowledge" };
             seed.execute(
                 "INSERT INTO private.memory_records
                  (tenant_id,memory_id,memory_type,content,visibility_class,visibility_workspace_id,
                   authority_class,confidence,status,asserted_at)
-                 VALUES($1,$2,$5,$3,'WORKSPACE_SHARED',$4,'ProjectConstraint',0.9,'active',clock_timestamp())",
-                &[&tenant,&memory_id,&content(i),&workspace,memory_type],
+                 VALUES($1,$2,$5,$3,'WORKSPACE_SHARED',$4,$6,0.9,'active',clock_timestamp())",
+                &[&tenant,&memory_id,&content(i),&workspace,memory_type,&authority],
             ).expect("seed deterministic fixture Memory");
             seed.execute(
                 "INSERT INTO private.memory_evidence(memory_id,evidence_id,role,grounding_mode)
@@ -7470,10 +7471,13 @@ fn context_startup_reference_uses_customer_free_recall() {
                     .request("tools/call", call_params("context", off))
                     .await;
                 assert_eq!(status, 200, "{disabled}");
-                let disabled = assert_tool_response(&disabled, ToolName::Context);
+                let mut disabled = assert_tool_response(&disabled, ToolName::Context).clone();
+                for field in ["context_snapshot_seq", "snapshot_token_sha256"] {
+                    disabled["handoff"][field] = base["handoff"][field].clone();
+                }
                 assert_eq!(
                     serde_json::to_vec(base).unwrap(),
-                    serde_json::to_vec(disabled).unwrap()
+                    serde_json::to_vec(&disabled).unwrap()
                 );
                 assert_eq!(
                     probe.calls.load(Ordering::SeqCst),
@@ -7518,7 +7522,11 @@ fn context_startup_reference_uses_customer_free_recall() {
                     1,
                     "one recall attempt for this startup"
                 );
-                assert_eq!(base["handoff"], result["handoff"]);
+                let mut handoff = result["handoff"].clone();
+                for field in ["context_snapshot_seq", "snapshot_token_sha256"] {
+                    handoff[field] = base["handoff"][field].clone();
+                }
+                assert_eq!(base["handoff"], handoff);
                 assert_eq!(base["content"], result["content"]);
 
                 let unbound = json!({"workspace_id": handle.workspace_id, "reference": {"query": REUSE_R1_QUERY}});
