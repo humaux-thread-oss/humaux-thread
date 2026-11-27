@@ -1172,14 +1172,9 @@ async fn materialize_private_read_serving_in_txn(
             None
         }
     };
-    let customer = customer_context_in_txn(
-        txn,
-        authorization.tenant_id().0,
-        subject_ids,
-        startup_reference.is_some(),
-    )
-    .await
-    .map_err(RetrieveError::FinalMaterialization)?;
+    let customer = customer_context_in_txn(txn, authorization.tenant_id().0, subject_ids, false)
+        .await
+        .map_err(RetrieveError::FinalMaterialization)?;
     let serving_version =
         private_read_projection_selector_in_txn(txn, authorization, family).await?;
     if serving_version.as_deref() != projection_version {
