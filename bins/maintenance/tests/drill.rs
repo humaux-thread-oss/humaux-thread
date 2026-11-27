@@ -4,13 +4,14 @@
 //!   destroy, an evidence file without secrets, and the ignored live legs (end to end, a corrupt WAL segment, the
 //!   injected catalog faults, `restore pitr`); T-L1's step 5 is one DR_EVIDENCE pass of the daemon (card 37 S6,
 //!   ADR-0064 D-K). Each test names the fault that turns it red.
+//!   Also covers the read-only role deployment check (ADR-0059 D-F).
 //! Depends-on: crates=[async-trait, humaux-adapters, humaux-infra-cell, humaux-local-secret-scan, humaux-projection,
 //!   humaux-retrieval, humaux-retrieval-provider, postgres, serde_json, sqlx, uuid]; services=[subprocess(docker),
 //!   subprocess(humaux-maintenance), PostgreSQL(owner) r=[ops.restore_drills, ops.restore_witnesses, private.memory_records,
 //!   projection.memory_vectors, projection.stream_log] w=[control.tenants, ops.backup_receipts, ops.backup_sets, ops.outbox,
 //!   ops.schema_migrations, private.evidence_objects, projection.embedding_fingerprints, projection.stream_checkpoints,
 //!   projection.tenant_placements] x=[public.r849_witness_fixture],
-//!   PostgreSQL(role_private_worker), Qdrant(*), HTTP(loopback)]; env=[CARGO_BIN_EXE_humaux-maintenance, HOME, HUMAUX_C37_EVIDENCE,
+//!   PostgreSQL(role_private_worker), Qdrant(*), HTTP(loopback)]; env=[CARGO_BIN_EXE_humaux-maintenance, DATABASE_URL, HOME, HUMAUX_C37_EVIDENCE,
 //!   HUMAUX_DRILL_CPUS, HUMAUX_DRILL_PG_MEM_LIMIT, HUMAUX_DRILL_QDRANT_MEM_LIMIT,
 //!   HUMAUX_MAINTENANCE_BACKUP_COMPOSE_FILE, HUMAUX_MAINTENANCE_BACKUP_PROJECT, HUMAUX_MAINTENANCE_DRILL_COMPOSE_FILE,
 //!   HUMAUX_MAINTENANCE_DRILL_MIN_FREE_MEMORY_BYTES, HUMAUX_MAINTENANCE_DRILL_RESTORE_TIMEOUT_SECONDS,
@@ -20,7 +21,7 @@
 //!   HUMAUX_PG_PORT, HUMAUX_PG_REPO_DIR, HUMAUX_RETRIEVAL_WORKER_GITLEAKS_BIN, HUMAUX_RETRIEVAL_WORKER_GITLEAKS_SHA256,
 //!   HUMAUX_RETRIEVAL_WORKER_GITLEAKS_VERSION, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_GITLEAKS_SHA256,
 //!   HUMAUX_TEST_GITLEAKS_VERSION, PATH];
-//!   modules=[adapters::private_projection_registry, adapters::tests::support::a2_fixture,
+//!   modules=[adapters::postgres, adapters::private_projection_registry, adapters::role_hygiene, adapters::tests::support::a2_fixture,
 //!   adapters::tests::support::governance_ops, adapters::tests::support::scratch_qdrant,
 //!   humaux-infra-cell, humaux-local-secret-scan, humaux-retrieval, humaux-retrieval-provider,
 //!   maintenance::tests::support::containers, maintenance::tests::support::throwaway, projection::stream]
@@ -60,16 +61,22 @@ use humaux_retrieval as _;
 use humaux_retrieval_provider as _;
 use sqlx as _;
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Output;
+use std::process::{Command, Output, Stdio};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use a2_fixture::{Handle, TENANT_SHARED};
 use containers::{IMAGE, Source, both, docker, root};
+use humaux_adapters::postgres::{
+    ROLE_BATCH_ISSUER, ROLE_CONSOLIDATION_WORKER, ROLE_GATEWAY, ROLE_MAINTENANCE,
+    ROLE_MIGRATION_OWNER, ROLE_PRIVATE_WORKER, ROLE_PUBLIC_WORKER, ROLE_RETRIEVAL_WORKER,
+};
 use humaux_adapters::private_projection_registry::{
     bind_embedding_fingerprint, worker_fingerprint_inputs,
 };
+use humaux_adapters::role_hygiene;
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -1781,4 +1788,245 @@ fn restore_pitr_to_end_of_archive_quarantines_worker_roles() {
     drop(client);
     drop(live);
     drop(one);
+}
+
+const DEPLOY_CHECK_ROLES: [&str; 8] = [
+    ROLE_GATEWAY,
+    ROLE_PRIVATE_WORKER,
+    ROLE_CONSOLIDATION_WORKER,
+    ROLE_PUBLIC_WORKER,
+    ROLE_RETRIEVAL_WORKER,
+    ROLE_BATCH_ISSUER,
+    ROLE_MAINTENANCE,
+    ROLE_MIGRATION_OWNER,
+];
+
+fn seed_deploy_check(source: &Source) {
+    // dep: PostgreSQL(owner) — ADR-0059 D-F fixture; role names are isolated by the scratch cluster.
+    source.psql(
+        "CREATE ROLE role_migration_owner NOLOGIN;
+         CREATE SCHEMA ops AUTHORIZATION role_migration_owner;
+         CREATE TABLE ops.schema_migrations (version integer PRIMARY KEY);
+         ALTER TABLE ops.schema_migrations OWNER TO role_migration_owner;
+         INSERT INTO ops.schema_migrations VALUES (1);",
+    );
+    for role in DEPLOY_CHECK_ROLES {
+        if role != ROLE_MIGRATION_OWNER {
+            source.psql(&format!("CREATE ROLE {role} LOGIN"));
+        }
+    }
+    source.psql(
+        "CREATE ROLE role_admin LOGIN;
+         GRANT USAGE ON SCHEMA ops TO role_maintenance, role_gateway;
+         GRANT SELECT ON ops.schema_migrations TO role_maintenance;",
+    );
+}
+
+fn set_deploy_check_password(source: &Source, role: &str, password: &str) {
+    // dep: subprocess(docker) — ADR-0059 D-F fixture input over stdin.
+    let mut psql = Command::new("docker")
+        .args(["exec", "-i", "--user", "postgres", &source.name])
+        .args(["psql", "-Xq", "-v", "ON_ERROR_STOP=1", "-f", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("start deploy-check fixture psql");
+    let sent = writeln!(
+        psql.stdin.take().expect("fixture psql stdin"),
+        "SET log_min_error_statement = 'panic'; ALTER ROLE {role} PASSWORD '{password}';"
+    )
+    .is_ok();
+    let succeeded = psql.wait().is_ok_and(|status| status.success());
+    assert!(sent && succeeded, "set deploy-check fixture role password");
+}
+
+fn deploy_check_snapshot(source: &Source) -> (Vec<u8>, Vec<u8>) {
+    let globals = source.exec(&[
+        "pg_dumpall",
+        "--globals-only",
+        "--restrict-key=H2DeployCheck",
+    ]);
+    let database = source.exec(&["pg_dump", "--restrict-key=H2DeployCheck", "postgres"]);
+    assert!(
+        globals.status.success() && database.status.success(),
+        "fixture dump"
+    );
+    (globals.stdout, database.stdout)
+}
+
+fn assert_deploy_check_receipt(
+    out: &std::process::Output,
+    scenario: &str,
+    secret_values: &[&str],
+    wrong_role: bool,
+    failed: &[&str],
+) {
+    for stream in [&out.stdout, &out.stderr] {
+        assert!(
+            secret_values.iter().all(|secret| !stream
+                .windows(secret.len())
+                .any(|window| window == secret.as_bytes())),
+            "{scenario}: fixture credential leaked"
+        );
+    }
+    if wrong_role {
+        assert_eq!(out.status.code(), Some(1), "{scenario}");
+        assert!(out.stdout.is_empty(), "{scenario}: unexpected receipt");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains(
+                r#"role mismatch: expected current_user = "role_maintenance", got "role_gateway""#
+            ),
+            "{scenario}: missing role isolation refusal"
+        );
+        println!("{scenario}: exit {}, PostgreSQL dump unchanged", out.status);
+        return;
+    }
+    let Ok(receipt) = serde_json::from_slice::<Value>(&out.stdout) else {
+        panic!("{scenario}: missing JSON receipt, exit {}", out.status);
+    };
+    assert!(
+        receipt["command"] == "deploy-check",
+        "{scenario}: wrong command in receipt"
+    );
+    let checks = receipt["checks"].as_array().expect("five named checks");
+    assert_eq!(checks.len(), 5, "{scenario}");
+    for name in [
+        "placeholder_login",
+        "probe_valid",
+        "owner_nologin",
+        "schema_migrations_write",
+        "env_dsn_placeholders",
+    ] {
+        let got: Vec<_> = checks
+            .iter()
+            .filter(|check| check["name"] == name)
+            .collect();
+        assert_eq!(got.len(), 1, "{scenario}: {name}");
+        let expected = if failed.contains(&name) {
+            "fail"
+        } else {
+            "pass"
+        };
+        let observed = match got[0]["status"].as_str() {
+            Some("pass") => "pass",
+            Some("fail") => "fail",
+            Some("not_applicable") => "not_applicable",
+            _ => "invalid",
+        };
+        assert_eq!(observed, expected, "{scenario}: {name}");
+    }
+    assert_eq!(
+        out.status.code(),
+        Some(if failed.is_empty() { 0 } else { 3 }),
+        "{scenario}"
+    );
+    println!(
+        "{scenario}: exit {}, failed checks={failed:?}, PostgreSQL dump unchanged",
+        out.status
+    );
+}
+
+#[test]
+fn deploy_check_cli_refuses_each_fault_without_changing_postgres() {
+    let Some(mut source) = Source::prepare(
+        "deploy_check_cli_refuses_each_fault_without_changing_postgres",
+        "deploy-check",
+    ) else {
+        return;
+    };
+    source.set_env("HUMAUX_PG_LISTEN_ADDRESSES", "*");
+    source.restart("");
+    let owner_dsn = source.owner_dsn("postgres");
+    let roles_sql = source.dir.join("fixture-roles.sql");
+    let prefix = random_hex();
+    let gateway_placeholder = format!("{prefix}_{ROLE_GATEWAY}");
+    let sql: String = DEPLOY_CHECK_ROLES
+        .iter()
+        .map(|role| format!("CREATE ROLE {role} LOGIN PASSWORD '{prefix}_{role}';\n"))
+        .collect();
+    std::fs::write(&roles_sql, sql).expect("write fixture roles SQL");
+    let maintenance_password = random_hex();
+    let gateway_password = random_hex();
+
+    seed_deploy_check(&source);
+    set_deploy_check_password(&source, ROLE_MAINTENANCE, &maintenance_password);
+    set_deploy_check_password(&source, ROLE_GATEWAY, &gateway_password);
+    let owner_password = source.env_value("POSTGRES_PASSWORD");
+    let secret_values = [
+        prefix.as_str(),
+        maintenance_password.as_str(),
+        gateway_password.as_str(),
+        owner_password.as_str(),
+    ];
+
+    let maintenance_dsn =
+        role_hygiene::role_dsn(&owner_dsn, "role_maintenance", &maintenance_password).unwrap();
+    let gateway_dsn =
+        role_hygiene::role_dsn(&owner_dsn, "role_gateway", &gateway_password).unwrap();
+    let unsafe_dsn =
+        role_hygiene::role_dsn(&owner_dsn, "role_gateway", &gateway_placeholder).unwrap();
+
+    let check = |scenario: &str, dsn: &str, extra_dsn: Option<&str>, failed: &[&str]| {
+        let before = deploy_check_snapshot(&source);
+        // dep: subprocess(humaux-maintenance) — ADR-0059 D-F CLI, with only fixture DSNs.
+        let mut command = Command::new(env!("CARGO_BIN_EXE_humaux-maintenance"));
+        command
+            .arg("deploy-check")
+            .arg("--roles-sql")
+            .arg(&roles_sql)
+            .env_clear()
+            .env("HUMAUX_MAINTENANCE_PG_DSN", dsn)
+            .env("HUMAUX_MIGRATOR_PG_DSN", &owner_dsn);
+        if let Some(extra_dsn) = extra_dsn {
+            command.env("DATABASE_URL", extra_dsn);
+        }
+        let out = command.output().expect("run deploy-check");
+        assert!(
+            before == deploy_check_snapshot(&source),
+            "{scenario}: durable PostgreSQL state changed"
+        );
+
+        assert_deploy_check_receipt(&out, scenario, &secret_values, dsn == gateway_dsn, failed);
+    };
+
+    check("clean", &maintenance_dsn, None, &[]);
+    set_deploy_check_password(&source, ROLE_GATEWAY, &gateway_placeholder);
+    check(
+        "placeholder login",
+        &maintenance_dsn,
+        None,
+        &["placeholder_login"],
+    );
+    set_deploy_check_password(&source, ROLE_GATEWAY, &gateway_password);
+    source.psql("ALTER ROLE role_migration_owner LOGIN");
+    check("owner login", &maintenance_dsn, None, &["owner_nologin"]);
+    source.psql("ALTER ROLE role_migration_owner NOLOGIN");
+    source.psql("GRANT INSERT ON ops.schema_migrations TO role_gateway");
+    check(
+        "migration writer",
+        &maintenance_dsn,
+        None,
+        &["schema_migrations_write"],
+    );
+    source.psql("REVOKE INSERT ON ops.schema_migrations FROM role_gateway");
+    check(
+        "environment placeholder",
+        &maintenance_dsn,
+        Some(&unsafe_dsn),
+        &["env_dsn_placeholders"],
+    );
+    check("wrong catalog role", &gateway_dsn, None, &[]);
+
+    source.sh(r#"hba=$(psql -qAt -c 'SHOW hba_file')
+        { printf 'host all role_gateway all trust\n'; cat "$hba"; } > "$hba.h2"
+        mv "$hba.h2" "$hba""#);
+    source.restart("");
+    check(
+        "passwordless probe",
+        &maintenance_dsn,
+        None,
+        &["placeholder_login", "probe_valid"],
+    );
 }
