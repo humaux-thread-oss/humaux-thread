@@ -6412,6 +6412,14 @@ fn seed_recall_project_fixture(
     handle: &mut Handle,
     content: impl Fn(usize) -> Value,
 ) -> ([Uuid; 5], Uuid, Vec<RecallPoint>) {
+    seed_recall_project_fixture_with_types(handle, content, ["NOTE"; 4])
+}
+
+fn seed_recall_project_fixture_with_types(
+    handle: &mut Handle,
+    content: impl Fn(usize) -> Value,
+    memory_types: [&str; 4],
+) -> ([Uuid; 5], Uuid, Vec<RecallPoint>) {
     let tenant = handle.tenant_id;
     let workspace = handle.workspace_id;
     let q = semantic_vector(REUSE_R1_QUERY);
@@ -6460,8 +6468,8 @@ fn seed_recall_project_fixture(
                 "INSERT INTO private.memory_records
                  (tenant_id,memory_id,memory_type,content,visibility_class,visibility_workspace_id,
                   authority_class,confidence,status,asserted_at)
-                 VALUES($1,$2,'NOTE',$3,'WORKSPACE_SHARED',$4,'ProjectConstraint',0.9,'active',clock_timestamp())",
-                &[&tenant,&memory_id,&content(i),&workspace],
+                 VALUES($1,$2,$5,$3,'WORKSPACE_SHARED',$4,'ProjectConstraint',0.9,'active',clock_timestamp())",
+                &[&tenant,&memory_id,&content(i),&workspace,&memory_types[i]],
             ).expect("seed deterministic fixture Memory");
             seed.execute(
                 "INSERT INTO private.memory_evidence(memory_id,evidence_id,role,grounding_mode)
@@ -7378,6 +7386,85 @@ fn declare_fixture_evidence(handle: &mut Handle, evidence: Uuid, subject: Uuid) 
             &[&handle.tenant_id, &evidence, &subject],
         )
         .unwrap();
+}
+
+#[test]
+#[ignore = "lane(a:request_guard) requires isolated PostgreSQL, the pinned scanner and disposable Qdrant"]
+fn context_startup_reference_uses_customer_free_recall() {
+    run_db_fixture::<Fixture, _>("reuse_r3_startup", |mut handle| {
+        let mut harness = recall_harness(&mut handle, "reuse_r3");
+        let labels = [
+            "香氛阿里：先核对关键词",
+            "foreign project status",
+            "registered customer secret",
+            "x",
+        ];
+        let ([current, ..], _, points) = seed_recall_project_fixture_with_types(
+            &mut handle,
+            |i| json!({"key_claim": if i == 3 { labels[i].repeat(400) } else { labels[i].to_owned() }}),
+            ["LESSON", "STATE", "LESSON", "LESSON"],
+        );
+        let customer = seed_subject_row(&mut handle, "Customer R3");
+        handle.admin.execute(
+            "INSERT INTO private.subject_roles (tenant_id,subject_id,role) VALUES ($1,$2,'CUSTOMER')",
+            &[&handle.tenant_id, &customer],
+        ).unwrap();
+        declare_fixture_evidence(&mut handle, points[2].record.evidence_id, customer);
+        let runtime = handle.rt.handle().clone();
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            runtime.block_on(async {
+                create_semantic_collection(
+                    &harness.transport,
+                    &harness.registry,
+                    &harness.collection,
+                )
+                .await;
+                upsert_recall_points(&harness, &handle, &points).await;
+                let (address, server) = start(harness.app.take().unwrap()).await;
+                let client = ContextWire {
+                    address,
+                    bearer: &harness.bearer,
+                    legacy: false,
+                };
+                let plain = json!({"workspace_id": handle.workspace_id});
+                let (status, base) = client
+                    .request("tools/call", call_params("context", plain.clone()))
+                    .await;
+                assert_eq!(status, 200, "{base}");
+                let mut opt_in = plain.clone();
+                opt_in["reference"] = json!({"project_id": current, "query": REUSE_R1_QUERY});
+                let (status, reply) = client
+                    .request("tools/call", call_params("context", opt_in))
+                    .await;
+                assert_eq!(
+                    status, 200,
+                    "R3 startup opt-in must use the real Context route: {reply}"
+                );
+                let result = assert_tool_response(&reply, ToolName::Context);
+                let reference = &result["reference"];
+                let items = reference["items"]
+                    .as_array()
+                    .expect("independent startup reference");
+                assert_eq!(items.len(), 1, "{reference}");
+                let serialized = serde_json::to_string(reference).unwrap();
+                assert!(
+                    serialized.contains(labels[0]) && serialized.contains("其他项目·未核验"),
+                    "{reference}"
+                );
+                assert!(!reply.to_string().contains(labels[2]), "{reply}");
+                let base = assert_tool_response(&base, ToolName::Context);
+                assert_eq!(base["handoff"], result["handoff"]);
+                assert!(base.get("reference").is_none());
+                server.abort();
+            })
+        }));
+        runtime.block_on(delete_semantic_collection(
+            &harness.transport,
+            &harness.registry,
+            &harness.collection,
+        ));
+        finish_recall_project_fixture(&mut handle, run);
+    });
 }
 
 #[test]
