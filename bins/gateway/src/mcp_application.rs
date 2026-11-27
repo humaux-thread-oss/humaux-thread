@@ -860,7 +860,8 @@ impl GatewayMcpApplication {
                 requested_workspace,
                 raw_arguments,
                 move |request| async move {
-                    let startup = reference.map(|reference| (request.clone(), reference));
+                    let startup = reference
+                        .map(|reference| (request.clone(), reference, consistency_token.clone()));
                     let pending = context::assemble(
                         reads,
                         request.authorization().clone(),
@@ -884,11 +885,11 @@ impl GatewayMcpApplication {
         // Failed output validation, quota settlement or audit drops the pending result.
         // Only the accepted result may publish its final completeness metric.
         let (base, remaining) = pending.finish(record_final_classification);
-        let Some((request, reference)) = startup else {
+        let Some((request, reference, token)) = startup else {
             return Ok(base);
         };
         Ok(self
-            .append_startup_reference(base, request, requested_task, reference, remaining)
+            .append_startup_reference(base, request, requested_task, reference, remaining, token)
             .await)
     }
 
@@ -899,6 +900,7 @@ impl GatewayMcpApplication {
         task: Option<TaskId>,
         reference: recall::StartupReference,
         remaining: u32,
+        token: Option<String>,
     ) -> ToolOutput {
         let section = recall::startup_reference(
             self.context_recall_reads.clone(),
@@ -910,6 +912,7 @@ impl GatewayMcpApplication {
                 reference,
                 task_id: task.map(|task| task.0),
                 remaining_tokens: remaining,
+                consistency_token: token,
             },
         )
         .await;

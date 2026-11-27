@@ -2250,7 +2250,7 @@ async fn answer_recall<H, T, F>(
     late_rerank: &dyn LateMemoryRerankPort,
     async_support: &dyn RecallAsyncSupport,
     config: SearchRecallConfig<'_>,
-    mut input: SearchRecallInput,
+    input: SearchRecallInput,
     render_output: F,
 ) -> Result<(PendingEnvelope<T>, RecallQueryLogCounts), ErrorCode>
 where
@@ -2259,10 +2259,6 @@ where
     F: FnOnce(Value) -> Result<T, ErrorCode>,
 {
     let mut clock = StageClock::start();
-    if config.startup.is_some() {
-        // ADR-0096 R3 review: startup references only use indexed Memory.
-        input.consistency_token = None;
-    }
     if input.mode.as_deref().is_some_and(|mode| mode != "semantic")
         || input.completeness_request.as_deref() == Some("required")
     {
