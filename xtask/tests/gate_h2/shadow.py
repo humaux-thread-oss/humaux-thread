@@ -375,7 +375,7 @@ def main(evidence):
     roles = tomllib.loads((ROOT / "docs/architecture/modules.toml").read_text())
     rows, targets, times = collect_production(work, evidence, driver, cargo, matrix, roles)
     dump(evidence / "production-controls.json", real_controls(rows))
-    env = {**os.environ, "CARGO_TARGET_DIR": str(work / "stable-target")}
+    env = {**os.environ, "CARGO_TARGET_DIR": str(work / "stable-target"), "CARGO_TERM_COLOR": "never"}
     run(["cargo", STABLE, "fetch", "--locked", "--target", matrix["target"]], env=env)
     with (evidence / "syn.tsv").open("w") as stdout:
         run(["cargo", STABLE, "run", "--locked", "--quiet", "-p", "xtask", "--",
