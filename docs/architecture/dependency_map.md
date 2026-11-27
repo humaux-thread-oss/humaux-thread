@@ -3643,7 +3643,9 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - env `HUMAUX_MAINTENANCE_QDRANT_CIDR`
 - env `HUMAUX_MAINTENANCE_QDRANT_HOST`
 - env `HUMAUX_MAINTENANCE_QDRANT_PORT`
+- env `HUMAUX_TEST_PG_DSN`
 - service `HTTP(loopback)`
+- service `PostgreSQL(owner)`
 - service `PostgreSQL(role_maintenance)`
 
 #### `maintenance::deploy_check`
@@ -7390,6 +7392,7 @@ written by:
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::memory_get_frontier`
 - (no process): `maintenance::tests::partitions`
+- (no process): `maintenance::tests::retention`
 - (no process): `private-worker::tests::derived_dispatch_e2e`
 - (no process): `private-worker::tests::distill_hop_e2e`
 - (no process): `private-worker::tests::m29_attribution_e2e`
@@ -8729,6 +8732,7 @@ read by:
 written by:
 
 executed by:
+- (no process): `maintenance::tests::retention`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `adapters::maintenance_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
@@ -8906,6 +8910,7 @@ read by:
 - (no process): `gateway::tests::read_decoupling`
 - (no process): `gateway::tests::semantic_recall_wiring`
 - (no process): `maintenance::tests::onboarding`
+- (no process): `maintenance::tests::retention`
 - (no process): `private-worker::tests::derived_dispatch_e2e`
 - (no process): `private-worker::tests::distill_hop_e2e`
 - process(cargo-xtask): `adapters::stream_repo`
@@ -9047,6 +9052,7 @@ read by:
 written by:
 - (no process): `adapters::tests::distill_dispatch_v2`
 - (no process): `adapters::tests::maintenance_doors`
+- (no process): `maintenance::tests::retention`
 - (no process): `private-worker::tests::support::double_spend`
 
 executed by:
@@ -9244,6 +9250,7 @@ read by:
 - (no process): `adapters::tests::hot_path_indexes`
 - (no process): `adapters::tests::phase9_assessed_contract`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
+- (no process): `maintenance::tests::retention`
 - (no process): `private-worker::tests::start_manual_contribution_command_0131`
 - (no process): `private-worker::tests::support::dispatch_fence`
 - process(cargo-xtask): `adapters::distill_repo`
@@ -9307,6 +9314,7 @@ written by:
 - (no process): `consolidation-worker::tests::run_once_e2e`
 - (no process): `maintenance::tests::health_serve`
 - (no process): `maintenance::tests::onboarding`
+- (no process): `maintenance::tests::retention`
 - (no process): `maintenance::tests::serve`
 - (no process): `private-worker::tests::contribution_execution_runner`
 - (no process): `private-worker::tests::derived_dispatch_e2e`
@@ -9523,6 +9531,7 @@ read by:
 - (no process): `adapters::tests::support::contribution_fixture`
 - (no process): `consolidation-worker::tests::consolidation_hop_e2e`
 - (no process): `gateway::tests::read_decoupling`
+- (no process): `maintenance::tests::retention`
 - (no process): `public-pool::tests::public_runtime`
 - (no process): `public-pool::tests::public_trust`
 - process(cargo-xtask): `adapters::distill_repo`
@@ -9610,6 +9619,7 @@ written by:
 - (no process): `maintenance::tests::drill`
 - (no process): `maintenance::tests::measure`
 - (no process): `maintenance::tests::onboarding`
+- (no process): `maintenance::tests::retention`
 - (no process): `private-worker::tests::derived_dispatch_e2e`
 - (no process): `private-worker::tests::distill_hop_e2e`
 - process(cargo-xtask): `adapters::outbox_repo`
@@ -10960,6 +10970,7 @@ written by:
 - (no process): `maintenance::tests::drill`
 - (no process): `maintenance::tests::onboarding`
 - (no process): `maintenance::tests::partitions`
+- (no process): `maintenance::tests::retention`
 - (no process): `private-worker::tests::derived_dispatch_e2e`
 - (no process): `private-worker::tests::distill_hop_e2e`
 - (no process): `retrieval-provider::tests::dashscope_live_smoke`
@@ -14213,6 +14224,7 @@ executed by:
 - `gateway::tests::ops_listener`
 - `gateway::tests::read_decoupling`
 - `gateway::tests::singleton`
+- `maintenance::bootstrap`
 - `maintenance::drill`
 - `maintenance::retention`
 - `maintenance::roles`
@@ -19059,6 +19071,7 @@ modules naming it:
 why: the blocking client of migrate / rls-check / switch_visible
 
 modules naming it:
+- `maintenance::bootstrap`
 - `maintenance::migrate`
 - `maintenance::projection_serve`
 - `maintenance::rls_check`
@@ -19111,6 +19124,7 @@ modules naming it:
 why: skip_or_fail of the throwaway-database test support, only under the test-support feature
 
 modules naming it:
+- `maintenance::bootstrap`
 - `maintenance::migrate`
 - `maintenance::switch_visible`
 - `maintenance::tests::onboarding`
@@ -19126,6 +19140,7 @@ modules naming it:
 why: the §79.2 three-state skip contract (skip_or_fail)
 
 modules naming it:
+- `maintenance::bootstrap`
 - `maintenance::migrate`
 - `maintenance::switch_visible`
 - `maintenance::tests::onboarding`
