@@ -44,10 +44,6 @@ CALLABLE_IDENTITY = (
     "unit", "declared", "selected", "source_role", "target_role", "qualified_trait", "unresolved",
 )
 NATIVE_WIDTH = 55
-LEGACY_WIRING = {
-    "humaux_adapters::postgres::load_pool_settings",
-    "humaux_adapters::rebuild::maintenance_port",
-}
 IMMEDIATE = {"option-and-then", "runtime-block-on"}
 
 FIXTURE = {
@@ -233,6 +229,26 @@ def native_use(row, site, kind):
                      or row["port_role"] == "outbound" and port["crate"] == sink["crate"]))
 
 
+def legacy_use(symbol, row, site, kind, assemblies):
+    key = site["key"]
+    if key not in BASELINE["registrations"]:
+        return False
+    item = key[1]
+    wiring, outbound = site["usage"]
+    if item.startswith("bootstrap::GuardPersistence::"):
+        expected = ("humaux_adapters::independent_audit::PostgresIndependentAudit::new"
+                    if item.endswith("::record")
+                    else "humaux_adapters::audited_read_quota::PostgresReadQuota::new")
+        return kind == "OutboundItem" and outbound and symbol == expected
+    if kind == "OutboundItem" or not wiring or span_key(row["selected_name"]) not in assemblies:
+        return False
+    if item == "bootstrap::drill_tenant_catalog":
+        return symbol == "humaux_adapters::maintenance_repo::drill_tenant_catalog"
+    if item == "rebuild_cli::wiring":
+        return symbol == "humaux_adapters::rebuild::maintenance_port"
+    return symbol == "humaux_adapters::postgres::load_pool_settings"
+
+
 def certify(row, site, registrations, assemblies):
     if not registrations:
         return row["verdict"], row["reason"], None
@@ -240,10 +256,7 @@ def certify(row, site, registrations, assemblies):
     if len(registrations) == 1:
         profile = site["key"][2]
         entry = registrations[0]
-        wiring, _ = site["usage"]
-        legacy_use = (wiring and site["key"] in BASELINE["registrations"] and symbol in LEGACY_WIRING and
-                      span_key(row["selected_name"]) in assemblies and entry["kind"] != "OutboundItem")
-        legal_use = legacy_use or native_use(row, site, entry["kind"])
+        legal_use = legacy_use(symbol, row, site, entry["kind"], assemblies) or native_use(row, site, entry["kind"])
         registered_facades = [qualified(hop.rsplit("@", 1)[0], profile) + "@" + hop.rsplit("@", 1)[1]
                               for hop in entry["facades"]]
         if (entry["key"] == site["key"] and legal_use and row["kind"] == "call" and not row["from_expansion"]

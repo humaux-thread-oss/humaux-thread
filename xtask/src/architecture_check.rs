@@ -5971,11 +5971,39 @@ fn direction_h2_witnesses<'a>(
     Ok(witnesses)
 }
 
-fn direction_h2_legacy(key: &[&str; 5], symbol: &str) -> bool {
+fn direction_h2_legacy(key: &[&str; 5], symbol: &str, kind: DirectionRegistration) -> bool {
     let [file, item, profile, position, "call"] = *key else {
         return false;
     };
+    if kind == DirectionRegistration::OutboundItem {
+        if (file, profile, position)
+            != (
+                "bins/gateway/src/bootstrap.rs",
+                "humaux_gateway/lib []",
+                "body.s1.c0.n1",
+            )
+        {
+            return false;
+        }
+        return match item {
+            "bootstrap::GuardPersistence::record" => {
+                symbol == "humaux_adapters::independent_audit::PostgresIndependentAudit::new"
+            }
+            "bootstrap::GuardPersistence::policy_facts"
+            | "bootstrap::GuardPersistence::reserve"
+            | "bootstrap::GuardPersistence::settle" => {
+                symbol == "humaux_adapters::audited_read_quota::PostgresReadQuota::new"
+            }
+            _ => false,
+        };
+    }
     match (file, item, profile, position) {
+        (
+            "bins/maintenance/src/bootstrap.rs",
+            "bootstrap::drill_tenant_catalog",
+            "humaux-maintenance/bin []",
+            "body.s1.c0.n1",
+        ) => symbol == "humaux_adapters::maintenance_repo::drill_tenant_catalog",
         (
             "bins/maintenance/src/rebuild_cli.rs",
             "rebuild_cli::wiring",
@@ -6073,10 +6101,12 @@ fn direction_h2_apply(
                 ]))
                 .is_ok_and(|point| graph.direction_assemblies.contains(&point))
         };
-        let legacy = kind != DirectionRegistration::OutboundItem
-            && wiring
-            && direction_h2_legacy(&key, &entry.symbol)
-            && assembly();
+        let legacy = direction_h2_legacy(&key, &entry.symbol, kind)
+            && if kind == DirectionRegistration::OutboundItem {
+                outbound
+            } else {
+                wiring && assembly()
+            };
         let authorized = legacy
             || direction_h2_native_use(
                 root,
