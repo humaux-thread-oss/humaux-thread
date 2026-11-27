@@ -7598,32 +7598,7 @@ async fn check_customer_scope_changes(
     let (status, refused) = recall_call(wire.address, Some(wire.bearer), conflict).await;
     assert_eq!(status, 403, "conflicting customers: {refused}");
     assert_eq!(refused["error"]["data"]["code"], "FORBIDDEN");
-    tokio::task::block_in_place(|| {
-        let tenant = handle.tenant_id;
-        let mut txn = handle.admin.transaction().unwrap();
-        txn.query_one(
-            "SELECT set_config('humaux.tenant_id',$1,true)",
-            &[&tenant.to_string()],
-        )
-        .unwrap();
-        txn.execute(
-        "INSERT INTO private.memory_project_revocations (tenant_id,memory_id,project_id,revoked_by,reason)
-         VALUES($1,$2,$3,'rule:fixture@1','customer source revocation')",
-        &[&tenant, &points[0].record.memory_id, &other],
-    ).unwrap();
-        txn.commit().unwrap();
-    });
-    let revoked = wire.call("r2-project-revoked", args.clone()).await;
-    let first = revoked["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|item| item["memory_id"] == json!(points[0].record.memory_id))
-        .unwrap();
-    assert_eq!(
-        first["project_attribution"],
-        json!({"projects":[],"label":"未归属"})
-    );
+    check_customer_label_snapshot(handle, wire, points, other, args.clone()).await;
     check_customer_confirmed_source(handle, wire, points, a, args.clone()).await;
     tokio::task::block_in_place(|| {
         handle
@@ -7640,7 +7615,138 @@ async fn check_customer_scope_changes(
         recalled_memory_ids(&derived),
         [points[0].record.memory_id.to_string()]
     );
+    check_customer_body_snapshot(handle, wire, points, b, wire.args(), a).await;
     check_customer_overlay(handle, wire, [a, b], points[2].record.memory_id).await;
+}
+
+async fn recall_across_fixture_commit(
+    handle: &Handle,
+    wire: &RecallProjectWire<'_>,
+    args: Value,
+    lock: &'static str,
+    change: impl FnOnce(&mut postgres::Transaction<'_>) + Send + 'static,
+) -> Value {
+    let (mut writer, mut observer) = tokio::task::block_in_place(|| {
+        (
+            handle.owner_client().unwrap(),
+            handle.owner_client().unwrap(),
+        )
+    });
+    let tenant = handle.tenant_id;
+    let (ready, locked) = tokio::sync::oneshot::channel();
+    let commit = tokio::task::spawn_blocking(move || {
+        let mut txn = writer.transaction().unwrap();
+        txn.query_one(
+            "SELECT set_config('humaux.tenant_id',$1,true)",
+            &[&tenant.to_string()],
+        )
+        .unwrap();
+        let pid: i32 = txn
+            .query_one("SELECT pg_backend_pid()", &[])
+            .unwrap()
+            .get(0);
+        txn.batch_execute(lock).unwrap();
+        ready.send(()).unwrap();
+        wait_for_gateway_blocked_by(&mut observer, pid)
+            .expect("recall is blocked inside its PostgreSQL snapshot");
+        change(&mut txn);
+        txn.commit().unwrap();
+    });
+    locked.await.expect("fixture writer holds its barrier");
+    let (reply, result) = tokio::join!(wire.call("r913-in-flight", args), commit);
+    result.expect("fixture writes committed before recall crossed the barrier");
+    reply
+}
+
+async fn check_customer_label_snapshot(
+    handle: &Handle,
+    wire: &RecallProjectWire<'_>,
+    points: &[RecallPoint],
+    other: Uuid,
+    args: Value,
+) {
+    let current: Uuid =
+        serde_json::from_value(args["project_context"]["project_id"].clone()).unwrap();
+    let tenant = handle.tenant_id;
+    let [first, second] = [points[0].record.memory_id, points[1].record.memory_id];
+    let labels = |reply: &Value| {
+        let items = reply["items"].as_array().unwrap();
+        [first, second].map(|id| {
+            items
+                .iter()
+                .find(|item| item["memory_id"] == json!(id))
+                .unwrap()["project_attribution"]
+                .clone()
+        })
+    };
+    let prior = wire.call("r913-label-before", args.clone()).await;
+    let inflight = recall_across_fixture_commit(handle, wire, args.clone(),
+        "LOCK TABLE private.evidence_projects IN ACCESS EXCLUSIVE MODE",
+        move |txn| {
+            txn.execute(
+                "INSERT INTO private.memory_project_revocations (tenant_id,memory_id,project_id,revoked_by,reason)
+                 VALUES($1,$2,$3,'rule:fixture@1','customer source revocation')",
+                &[&tenant,&first,&other],
+            ).unwrap();
+            txn.execute("UPDATE private.continuity_projects SET title='new fixture title' WHERE tenant_id=$1 AND project_id=$2",
+                &[&tenant,&current]).unwrap();
+        }).await;
+    assert_eq!(
+        labels(&inflight),
+        labels(&prior),
+        "the label transaction combines only old links and old titles"
+    );
+    let fresh = wire.call("r913-label-after", args).await;
+    let [first_labels, second_labels] = labels(&fresh);
+    assert_eq!(first_labels, json!({"projects":[],"label":"未归属"}));
+    assert!(second_labels.to_string().contains("new fixture title"));
+    assert_eq!(recalled_memory_ids(&fresh), recalled_memory_ids(&prior));
+}
+
+async fn check_customer_body_snapshot(
+    handle: &Handle,
+    wire: &RecallProjectWire<'_>,
+    points: &[RecallPoint],
+    foreign_customer: Uuid,
+    mut args: Value,
+    customer: Uuid,
+) {
+    args["subject_ids"] = json!([customer]);
+    let tenant = handle.tenant_id;
+    let [first, second, foreign] = [
+        points[0].record.evidence_id,
+        points[1].record.evidence_id,
+        points[3].record.evidence_id,
+    ];
+    let prior = wire.call("r913-body-before", args.clone()).await;
+    assert_eq!(
+        recalled_memory_ids(&prior),
+        [points[0].record.memory_id.to_string()]
+    );
+    let inflight = recall_across_fixture_commit(handle, wire, args.clone(),
+        "LOCK TABLE private.evidence_subjects IN ACCESS EXCLUSIVE MODE",
+        move |txn| {
+            txn.execute(
+                "INSERT INTO private.evidence_subjects (tenant_id,evidence_id,subject_id,source_kind)
+                 VALUES ($1,$2,$3,'DECLARED')",
+                &[&tenant,&first,&foreign_customer],
+            ).unwrap();
+            txn.execute(
+                "DELETE FROM private.evidence_edges WHERE child_evidence_id=$1 AND parent_evidence_id=$2",
+                &[&second,&foreign],
+            ).unwrap();
+        }).await;
+    assert_eq!(
+        inflight["items"], prior["items"],
+        "the body snapshot uses only the old customer closure"
+    );
+    assert_eq!(inflight["completeness"]["candidate_count"], 1);
+    let fresh = wire.call("r913-body-after", args).await;
+    assert_eq!(
+        recalled_memory_ids(&fresh),
+        [points[1].record.memory_id.to_string()]
+    );
+    assert_eq!(fresh["completeness"]["candidate_count"], 1);
 }
 
 async fn check_customer_confirmed_source(
@@ -7745,7 +7851,6 @@ async fn check_customer_overlay(
     [a, b]: [Uuid; 2],
     mixed_memory: Uuid,
 ) {
-    // Keep the same token while switching the serving route and the positive Evidence kind.
     let (status, own) = remember_with_subjects(
         wire.address,
         wire.bearer,

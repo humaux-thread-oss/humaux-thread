@@ -1,6 +1,6 @@
 //! `adapters::read_materialize` — Final PostgreSQL body materialization after authorization and token-ledger
 //!   validation.
-//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, humaux-projection, humaux-retrieval, serde_json, sha2, sqlx, time]; services=[PostgreSQL(role_gateway) r=[coord.task_runs, coord.tasks, ops.jobs, ops.memory_lifecycle_events, ops.outbox, private.events, private.evidence_edges, private.evidence_objects, private.evidence_subjects, private.evidence_task_runs, private.identity_note_materializations, private.memory_evidence, private.memory_records, private.memory_subjects, private.note_heads, private.memory_text_v, private.subject_roles, private.subjects, projection.stream_log] x=[private.declared_project_visible]]; env=[]; modules=[adapters::context_repo, adapters::postgres, adapters::read_gate, adapters::retrieve, adapters::selection_repo, adapters::stream_repo, application::recall_read, domain::affect_read, domain::authority, domain::error, domain::identity, domain::ids, domain::memory, domain::note, domain::selection, domain::subject, projection::serving, projection::stream, retrieval::completeness, retrieval::envelope, retrieval::signals]
+//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, humaux-projection, humaux-retrieval, serde_json, sha2, sqlx, time]; services=[PostgreSQL(role_gateway) r=[coord.task_runs, coord.tasks, ops.jobs, ops.memory_lifecycle_events, ops.outbox, private.distill_candidates, private.events, private.evidence_edges, private.evidence_objects, private.evidence_subjects, private.evidence_task_runs, private.identity_note_materializations, private.memory_evidence, private.memory_records, private.memory_subjects, private.note_heads, private.memory_text_v, private.subject_roles, private.subjects, projection.stream_log] x=[private.declared_project_visible]]; env=[]; modules=[adapters::context_repo, adapters::postgres, adapters::read_gate, adapters::retrieve, adapters::selection_repo, adapters::stream_repo, application::recall_read, domain::affect_read, domain::authority, domain::error, domain::identity, domain::ids, domain::memory, domain::note, domain::selection, domain::subject, projection::serving, projection::stream, retrieval::completeness, retrieval::envelope, retrieval::signals]
 //! Called-by: [adapters::affect_repo, adapters::context_repo, adapters::continuity_read, adapters::exact_census, adapters::grep_repo, adapters::operation_receipt, adapters::retrieve, tests]
 //! Invariants: [read-only on role_gateway under RLS; an invisible or unknown source is NotFound/Forbidden, never
 //!   partially materialized; a PG error is DependencyUnavailable; the recall/context entry points take no
@@ -56,7 +56,6 @@ pub(crate) async fn customer_context_in_txn(
     if subjects.is_empty() {
         return Ok(None);
     }
-    // Walk down from live heads. Cyclic components have no head and cannot attest an item.
     let rows = sqlx::query_as::<_, (Uuid, Option<Uuid>, bool)>(
         r#"
         WITH RECURSIVE identities(subject_id, head_id) AS (
@@ -150,6 +149,19 @@ impl CustomerContext {
                     UNION ALL
                     SELECT false, e.parent_evidence_id FROM private.evidence_edges e
                     WHERE NOT c.is_memory AND e.child_evidence_id = c.id
+                    UNION ALL
+                    SELECT false, source.source_evidence_id
+                    FROM private.evidence_objects confirmed
+                    LEFT JOIN LATERAL (
+                        SELECT candidate.source_evidence_id
+                        FROM private.memory_evidence link
+                        JOIN private.distill_candidates candidate
+                          ON candidate.tenant_id = $1 AND candidate.confirmed_memory_id = link.memory_id
+                         AND candidate.state = 'CONFIRMED'
+                        WHERE link.evidence_id = confirmed.evidence_id AND link.role = 'PRIMARY'
+                    ) source ON true
+                    WHERE NOT c.is_memory AND confirmed.tenant_id = $1
+                      AND confirmed.evidence_id = c.id AND confirmed.origin_class = 'UserConfirmed'
                 ) parent(is_memory, id)
             )
             SELECT c.root FROM closure c
