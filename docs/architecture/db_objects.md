@@ -10914,6 +10914,7 @@ foreign keys (outgoing):
 read by:
 - (no process): `adapters::candidate_repo`
 - (no process): `adapters::tests::candidates`
+- (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(cargo-xtask): `xtask::architecture_check`
 - process(humaux-maintenance): `maintenance::rls_check`
@@ -12196,6 +12197,7 @@ foreign keys (outgoing):
 read by:
 - (no process): `adapters::tests::applicability`
 - (no process): `adapters::tests::facet_contract`
+- (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
@@ -13498,6 +13500,7 @@ read by:
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
+- (no process): `gateway::tests::mcp_gateway`
 
 executed by:
 
@@ -13563,6 +13566,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::project_rollup`
+- (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `adapters::relation_repo`
 - process(humaux-gateway): `adapters::relation_repo`
 - process(humaux-maintenance): `adapters::relation_repo`
