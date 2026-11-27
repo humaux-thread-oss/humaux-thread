@@ -655,11 +655,11 @@ pub struct PrivateWorkerCounts {
 
 pub fn render_private_worker_counters(out: &mut String, counts: PrivateWorkerCounts) {
     for (family, value) in [
-        (&families::PRIVATE_DISTILL_RUNS_TOTAL, counts.distill_runs),
         (
             &families::PRIVATE_DISTILL_OUTPUTS_TOTAL,
             counts.distill_outputs,
         ),
+        (&families::PRIVATE_DISTILL_RUNS_TOTAL, counts.distill_runs),
         (
             &families::PRIVATE_REASONING_USAGE_TOTAL,
             counts.reasoning_usage,
