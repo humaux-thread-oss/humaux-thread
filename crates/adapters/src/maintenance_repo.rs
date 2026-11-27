@@ -762,6 +762,15 @@ async fn retention_execute(
         return Err(MaintenanceError::Refused("export_mismatch".to_owned()));
     }
     let export = export_path.display().to_string();
+    let audit_event_id = guard
+        .audit_retention(
+            &mut txn,
+            "PARTITION_DROPPED",
+            ("partition_registry", &registry_id.to_string()),
+            admin,
+            serde_json::json!({}),
+        )
+        .await?;
     // dep: PostgreSQL(owner) — control.partition_drop (0224 superuser-only invoker): re-check, DETACH, DROP RESTRICT,
     // registry receipt
     let statements: Vec<String> =
@@ -789,17 +798,7 @@ async fn retention_execute(
         statements,
         audit_event_id: None,
     };
-    receipt.audit_event_id = Some(
-        guard
-            .audit_retention(
-                &mut txn,
-                "PARTITION_DROPPED",
-                ("partition_registry", &registry_id.to_string()),
-                admin,
-                serde_json::to_value(&receipt).unwrap_or_default(),
-            )
-            .await?,
-    );
+    receipt.audit_event_id = Some(audit_event_id);
     txn.commit().await?;
     Ok(DropOutcome::Dropped(receipt))
 }
