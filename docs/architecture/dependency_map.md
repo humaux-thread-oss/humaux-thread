@@ -1210,6 +1210,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `subprocess(git)`
 - service `subprocess(rustc)`
 - service `subprocess(sh)`
+- service `subprocess(shasum)`
 
 #### `xtask::benchset_declaration`
 - env `CARGO_MANIFEST_DIR`
@@ -14830,6 +14831,7 @@ executed by:
 
 ### `subprocess(shasum)`
 - `maintenance::tests::retention`
+- `xtask::architecture_check`
 
 ### `subprocess(sleep)`
 - `testkit::reaped`

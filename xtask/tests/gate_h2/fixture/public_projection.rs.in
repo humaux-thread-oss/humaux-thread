@@ -9,5 +9,9 @@ impl StoreRead for Concept {
 }
 
 impl Concept {
-    pub fn replacement() {}
+    pub fn replacement() -> FixtureDbPool { FixtureDbPool }
+
+    pub fn make_pool() -> FixtureDbPool { FixtureDbPool }
 }
+
+pub struct FixtureDbPool;

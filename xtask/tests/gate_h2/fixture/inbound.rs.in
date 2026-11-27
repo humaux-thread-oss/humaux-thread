@@ -63,11 +63,11 @@ pub fn qualified_application_port() {
 }
 
 pub fn wire() {
-    Concept::load_from_store(); Concept::load_from_store();
+    Concept::make_pool(); Concept::make_pool();
 }
 
 pub fn runtime() {
-    let execute = || Concept::load_from_store();
+    let execute = || Concept::make_pool();
     execute();
 }
 
@@ -77,4 +77,12 @@ pub fn hidden() {
 
 pub fn changed() {
     Concept::replacement();
+}
+
+pub fn execute() {
+    Concept::load_from_store();
+}
+
+pub fn hidden_hop() {
+    crate::facade_outbound::relay();
 }

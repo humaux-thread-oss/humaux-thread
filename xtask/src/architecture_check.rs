@@ -1,5 +1,5 @@
 //! `xtask::architecture_check` — CI gate family for §53.3 / §55.1 / §48.0① / §59.1 / §78.3 architecture boundary lints.
-//! Depends-on: crates=[humaux-domain, humaux-protocol, proc-macro2, serde_json, syn, toml]; services=[PostgreSQL(any) r=[ops.commit_seq_seq, ops.model_call_ledger, ops.provider_health_current, ops.reasoning_account_health_observations, ops.reasoning_provider_health_observations, private.continuity_facet_evidence_links, private.continuity_facet_memory_links, private.continuity_facet_slots, private.continuity_facet_versions, private.continuity_projects, private.curation_candidate_targets, private.curation_candidates, private.memory_projects, private.memory_projects_live, private.nodes, private.publish_continuity_facet, private.read_continuity_project_storage_v1, private.register_continuity_project, private.subjects, public.entities] w=[control.boundary_writer_fixture, coord.tasks, private.context_bindings, private.evidence_objects, private.evidence_projects, private.evidence_task_runs, private.memory_evidence, private.memory_projects, private.memory_records, private.processing_runs, private.task_binding_grants, projection.stream_log] x=[control.deletion_request_accept, control.deletion_request_freeze, control.resolve_user_reasoning_admission, ops.i4_authority_scan, ops.reasoning_health_observation_reject_mutation, ops.reasoning_model_call_validate, private.memory_in_project, private.publish_continuity_facet, private.read_continuity_project_storage_v1], subprocess(cargo), subprocess(git), subprocess(rustc), subprocess(sh)]; env=[CARGO_MANIFEST_DIR, CARGO_TARGET_DIR, GITHUB_ACTIONS, HUMAUX_IMAGE_CONTEXT_DIR, HUMAUX_NO_PYTHON_COMPOSE_JSON, HUMAUX_REQUIRE_DOCKER]; modules=[domain::affect, domain::confirm, domain::plan, domain::subject, protocol::mcp_catalog, xtask::known_red, xtask::serial_lane]
+//! Depends-on: crates=[humaux-domain, humaux-protocol, proc-macro2, serde_json, syn, toml]; services=[PostgreSQL(any) r=[ops.commit_seq_seq, ops.model_call_ledger, ops.provider_health_current, ops.reasoning_account_health_observations, ops.reasoning_provider_health_observations, private.continuity_facet_evidence_links, private.continuity_facet_memory_links, private.continuity_facet_slots, private.continuity_facet_versions, private.continuity_projects, private.curation_candidate_targets, private.curation_candidates, private.memory_projects, private.memory_projects_live, private.nodes, private.publish_continuity_facet, private.read_continuity_project_storage_v1, private.register_continuity_project, private.subjects, public.entities] w=[control.boundary_writer_fixture, coord.tasks, private.context_bindings, private.evidence_objects, private.evidence_projects, private.evidence_task_runs, private.memory_evidence, private.memory_projects, private.memory_records, private.processing_runs, private.task_binding_grants, projection.stream_log] x=[control.deletion_request_accept, control.deletion_request_freeze, control.resolve_user_reasoning_admission, ops.i4_authority_scan, ops.reasoning_health_observation_reject_mutation, ops.reasoning_model_call_validate, private.memory_in_project, private.publish_continuity_facet, private.read_continuity_project_storage_v1], subprocess(cargo), subprocess(git), subprocess(rustc), subprocess(sh), subprocess(shasum)]; env=[CARGO_MANIFEST_DIR, CARGO_TARGET_DIR, GITHUB_ACTIONS, HUMAUX_IMAGE_CONTEXT_DIR, HUMAUX_NO_PYTHON_COMPOSE_JSON, HUMAUX_REQUIRE_DOCKER]; modules=[domain::affect, domain::confirm, domain::plan, domain::subject, protocol::mcp_catalog, xtask::known_red, xtask::serial_lane]
 //! Called-by: [xtask::direction_table, xtask::known_red, xtask::main, xtask::vocab_check]
 //! Invariants: [each sub-check reports pass/fail/not_applicable independently except HEX-COVERAGE/LAYER/CONTEXT/WRITER which are two-state and fail on named missing inputs (ADR-0130 / #520); not_applicable names the missing object (§57.1); exit 1 iff any sub-check fails; G-M23-3 / G-M23-3b read docs/architecture/db_objects.md and backup_catalog.toml and fail, never not_applicable, on a missing file or an inventory without foreign-key blocks; G-M23-3b also fails unless every D5_RESTORE_DEPENDENCIES entry is a KNOWLEDGE catalog row (M23 D5)]
 //! Spec: Baseline §53.3; §55.1; §59.1; §65; §78.3; §78; §78.1; §78.4; §52.4; §22.1; §23.1④; ADR-0110 D-B; ADR-0110 D-C; ADR-0121 D-A; ADR-0123 D3
@@ -2894,6 +2894,7 @@ struct CallInventory {
     direction_manifests: Vec<DirectionManifest>,
     direction_external: BTreeSet<String>,
     direction_functions: BTreeMap<CallPath, DirectionFunction>,
+    direction_assemblies: BTreeSet<(String, usize, usize)>,
     direction_opaque: Vec<CallSite>,
 }
 
@@ -3157,6 +3158,7 @@ impl CallInventory {
             sites: &mut self.sites,
             direction_refs: &mut self.direction_refs,
             opaque: &mut self.direction_opaque,
+            assemblies: &mut self.direction_assemblies,
         };
         if options.scan_directions {
             self.direction_modules.insert(
@@ -3431,6 +3433,7 @@ struct CallVisitor<'a, 'b> {
     sites: &'b mut Vec<CallSite>,
     direction_refs: &'b mut Vec<CallSite>,
     opaque: &'b mut Vec<CallSite>,
+    assemblies: &'b mut BTreeSet<(String, usize, usize)>,
 }
 
 impl CallVisitor<'_, '_> {
@@ -3555,6 +3558,11 @@ impl CallVisitor<'_, '_> {
         body: Option<&syn::Block>,
         visit: impl FnOnce(&mut Self),
     ) {
+        if self.options.scan_directions && direction_function(sig).assembly_result {
+            let start = sig.ident.span().start();
+            self.assemblies
+                .insert((self.source.to_owned(), start.line, start.column + 1));
+        }
         let outer = self.shadowed.clone();
         let placement = std::mem::replace(&mut self.placement, "body");
         let transaction = std::mem::replace(
@@ -4978,6 +4986,31 @@ struct DirectionObservation {
     unmatched: BTreeSet<DirectionDiagnostic>,
 }
 
+fn direction_usage(graph: &CallInventory, site: &CallSite, roles: &toml::Value) -> (bool, bool) {
+    if site.placement == "module" || site.item_key.is_empty() || site.deferred {
+        return (false, false);
+    }
+    let role = direction_file_role(roles, &site.source).unwrap_or("unknown");
+    let wiring = role == "inbound" && site.trait_impl.is_none();
+    let outbound = matches!(role, "outbound" | "inbound")
+        && site.trait_impl.as_ref().is_some_and(|path| {
+            let trait_site = CallSite {
+                path: path.clone(),
+                absolute: false,
+                ..site.clone()
+            };
+            let traces = graph.direction_targets(&trait_site, false);
+            traces.len() == 1
+                && traces.iter().flatten().last().is_some_and(|terminal| {
+                    graph.direction_owner(terminal).is_some_and(|owner| {
+                        let definition = &graph.direction_modules[&terminal[..owner]].0;
+                        direction_file_role(roles, definition) == Some("application")
+                    })
+                })
+        });
+    (wiring, outbound)
+}
+
 impl DirectionObservation {
     fn diagnostic(site: &CallSite, reason: &'static str) -> DirectionDiagnostic {
         DirectionDiagnostic {
@@ -5018,7 +5051,6 @@ impl DirectionObservation {
             return;
         };
         let definition = &graph.direction_modules[&terminal[..owner]].0;
-        let role = direction_file_role(roles, &site.source).unwrap_or("unknown");
         let outbound_definition = direction_file_role(roles, definition) == Some("outbound");
         let facades = trace[..trace.len() - 1]
             .iter()
@@ -5041,12 +5073,9 @@ impl DirectionObservation {
             definition: definition.clone(),
             facades,
         };
-        let within_item = site.placement != "module" && !site.item_key.is_empty();
-        let wiring = role == "inbound"
+        let (wiring_item, outbound_item) = direction_usage(graph, site, roles);
+        let wiring = wiring_item
             && outbound_definition
-            && within_item
-            && site.trait_impl.is_none()
-            && !site.deferred
             && match site.kind {
                 "call" => graph
                     .direction_functions
@@ -5055,26 +5084,8 @@ impl DirectionObservation {
                 "import" | "type" => true,
                 _ => false,
             };
-        let outbound = matches!(role, "outbound" | "inbound")
-            && outbound_definition
-            && within_item
-            && site.trait_impl.as_ref().is_some_and(|path| {
-                let trait_site = CallSite {
-                    path: path.clone(),
-                    absolute: false,
-                    ..site.clone()
-                };
-                let traces = graph.direction_targets(&trait_site, false);
-                traces.len() == 1
-                    && traces.iter().flatten().last().is_some_and(|terminal| {
-                        graph.direction_owner(terminal).is_some_and(|owner| {
-                            let definition = &graph.direction_modules[&terminal[..owner]].0;
-                            direction_file_role(roles, definition) == Some("application")
-                        })
-                    })
-            })
-            && !site.deferred
-            && matches!(site.kind, "call" | "import" | "type");
+        let outbound =
+            outbound_item && outbound_definition && matches!(site.kind, "call" | "import" | "type");
         self.candidates.insert(key, (site.line, wiring, outbound));
     }
 }
@@ -5508,20 +5519,22 @@ fn direction_h2_key(site: &CallSite) -> [&str; 5] {
 fn direction_h2_inputs(
     graph: &CallInventory,
     ledger: &BTreeMap<DirectionKey, DirectionRegistration>,
+    roles: &toml::Value,
 ) {
     for site in graph
         .direction_refs
         .iter()
         .filter(|site| site.source_start.0 != 0)
     {
-        let traces = graph.direction_targets(site, true);
         let row = serde_json::json!({
             "key": direction_h2_key(site),
             "start": site.source_start,
-            "deferred": site.deferred,
-            "traces": traces,
+            "usage": direction_usage(graph, site, roles),
         });
         println!("compiler-site\t{row}");
+    }
+    for point in &graph.direction_assemblies {
+        println!("compiler-assembly\t{}", serde_json::json!(point));
     }
     for (key, kind) in ledger.iter().filter(|(key, _)| key.kind == "call") {
         let row = serde_json::json!({
@@ -5535,14 +5548,50 @@ fn direction_h2_inputs(
     }
 }
 
-fn direction_h2_read(root: &Path, path: &Path) -> Result<serde_json::Value, String> {
-    let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
-    let proof: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+fn direction_h2_hash(bytes: &[u8]) -> Result<String, String> {
+    use std::io::Write as _;
+    use std::process::Stdio;
+
+    // dep: subprocess(shasum) — verify the H2 producer's SHA-256 before consuming ADR-0139 receipts.
+    let mut child = std::process::Command::new("shasum")
+        .args(["-a", "256"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let sent = child
+        .stdin
+        .take()
+        .ok_or("missing hash input")?
+        .write_all(bytes);
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    sent.map_err(|e| e.to_string())?;
+    let digest = String::from_utf8(out.stdout).map_err(|e| e.to_string())?;
+    out.status
+        .success()
+        .then(|| digest.split_whitespace().next())
+        .flatten()
+        .map(str::to_owned)
+        .ok_or_else(|| "could not hash compiler artifact".into())
+}
+
+fn direction_h2_read(
+    root: &Path,
+    path: &Path,
+    expected: &str,
+) -> Result<serde_json::Value, String> {
+    let bytes = fs::read(path).map_err(|e| e.to_string())?;
+    if direction_h2_hash(&bytes)? != expected {
+        return Err("compiler artifact SHA-256 mismatch".into());
+    }
+    let proof: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    // dep: subprocess(git) — bind ADR-0139 compiler evidence to the observer checkout.
     let head = std::process::Command::new("git")
         .args(["rev-parse", "HEAD"])
         .current_dir(root)
         .output()
         .map_err(|e| e.to_string())?;
+    // dep: subprocess(git) — reject tracked changes under the recorded ADR-0139 SHA.
     let clean = std::process::Command::new("git")
         .args(["diff", "--quiet", "HEAD", "--"])
         .current_dir(root)
@@ -5559,23 +5608,96 @@ fn direction_h2_read(root: &Path, path: &Path) -> Result<serde_json::Value, Stri
     Ok(proof)
 }
 
-fn direction_h2_apply(
+fn direction_h2_symbol(symbol: &str, profile: &str) -> String {
+    let Some((package, kind)) = profile.split(' ').next().and_then(|p| p.split_once('/')) else {
+        return symbol.to_owned();
+    };
+    symbol
+        .strip_prefix(&format!("{package}@{kind}::"))
+        .map_or_else(
+            || symbol.to_owned(),
+            |suffix| format!("{}::{suffix}", package.replace('-', "_")),
+        )
+}
+
+fn direction_h2_match(
+    row: &serde_json::Value,
+    entry: &DirectionKey,
+    site: &CallSite,
+    roles: &toml::Value,
+) -> bool {
+    let compiler = &row["compiler"];
+    let selected = &compiler["selected"];
+    let Some(route) = compiler["route"].as_array() else {
+        return false;
+    };
+    let mut exports = Vec::new();
+    for hop in route.iter().filter(|hop| hop["kind"] == "export") {
+        let (Some(file), Some(binding), Some(def_id)) = (
+            hop["span"]["file"].as_str(),
+            hop["binding"].as_str(),
+            hop["def_id"].as_str(),
+        ) else {
+            return false;
+        };
+        if def_id.is_empty()
+            || direction_file_role(roles, file) == Some("test")
+            || (direction_file_role(roles, &site.source) == Some("inbound")
+                && direction_file_role(roles, file) == Some("outbound"))
+        {
+            return false;
+        }
+        if file != site.source {
+            let hop = format!("{binding}@{file}");
+            if !exports.contains(&hop) {
+                exports.push(hop);
+            }
+        }
+    }
+    row["start"] == serde_json::json!(site.source_start)
+        && compiler["kind"] == "call"
+        && compiler["from_expansion"].as_bool() == Some(false)
+        && compiler["span"]
+            == serde_json::json!({
+                "file": site.source, "line": site.source_start.0, "column": site.source_start.1
+            })
+        && selected["def_id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("DefId("))
+        && selected == &compiler["declared"]
+        && selected["span"]["file"] == entry.definition
+        && direction_file_role(roles, &entry.definition) == Some("outbound")
+        && compiler["registration_symbol"] == direction_h2_symbol(&entry.symbol, &entry.profile)
+        && exports.into_iter().eq(entry
+            .facades
+            .iter()
+            .map(|hop| direction_h2_symbol(hop, &entry.profile)))
+}
+
+fn direction_h2_witnesses(
     proof: &serde_json::Value,
-    graph: &CallInventory,
-    ledger: &BTreeMap<DirectionKey, DirectionRegistration>,
-    report: &mut DirectionObservation,
-) -> Result<(), String> {
-    let mut decisions = BTreeMap::new();
-    for row in proof["decisions"]
+) -> Result<BTreeMap<[String; 5], &serde_json::Value>, String> {
+    let mut witnesses = BTreeMap::new();
+    for row in proof["witnesses"]
         .as_array()
-        .ok_or("missing compiler decisions")?
+        .ok_or("missing compiler witnesses")?
     {
         let key: [String; 5] =
             serde_json::from_value(row["key"].clone()).map_err(|e| e.to_string())?;
-        if decisions.insert(key, row).is_some() {
-            return Err("duplicate compiler decision".into());
+        if witnesses.insert(key, row).is_some() {
+            return Err("duplicate compiler witness".into());
         }
     }
+    Ok(witnesses)
+}
+
+fn direction_h2_apply(
+    witnesses: &BTreeMap<[String; 5], &serde_json::Value>,
+    graph: &CallInventory,
+    ledger: &BTreeMap<DirectionKey, DirectionRegistration>,
+    roles: &toml::Value,
+    report: &mut DirectionObservation,
+) {
     let registrations: BTreeMap<_, Vec<_>> = ledger
         .iter()
         .filter(|(key, _)| key.kind == "call")
@@ -5596,51 +5718,47 @@ fn direction_h2_apply(
     {
         let key = direction_h2_key(site);
         let location = (key[0], key[1], key[2], key[3], key[4]);
-        let registered = registrations.get(&location);
-        let Some(row) = decisions.remove(&key.map(str::to_owned)) else {
-            if registered.is_some() {
-                report.hold(site, "stale-compiler-registration");
-            }
+        let Some(entries) = registrations.get(&location) else {
             continue;
         };
-        if row["start"] != serde_json::json!(site.source_start)
-            || row["def_id"].as_str().is_none_or(str::is_empty)
-        {
-            return Err(format!("invalid compiler decision for {key:?}"));
-        }
-        if let Some(entries) = registered {
-            if let [(entry, kind)] = entries.as_slice()
-                && !site.deferred
-                && row["verdict"] == "ALLOW"
-                && row["reason"] == "exact-registration"
-                && row["symbol"] == entry.symbol
-                && row["definition"] == entry.definition
-                && row["facades"] == serde_json::json!(entry.facades)
-            {
-                let wiring = **kind != DirectionRegistration::OutboundItem;
-                report
-                    .candidates
-                    .insert((*entry).clone(), (site.line, wiring, !wiring));
-            } else {
-                report.hold(site, "stale-compiler-registration");
-                continue;
+        let Some(row) = witnesses.get(&key.map(str::to_owned)) else {
+            report.hold(site, "stale-compiler-registration");
+            continue;
+        };
+        let [(entry, kind)] = entries.as_slice() else {
+            report.hold(site, "stale-compiler-registration");
+            continue;
+        };
+        let (wiring, outbound) = direction_usage(graph, site, roles);
+        let assembly = || {
+            let point = &row["compiler"]["selected_name"];
+            point["file"] == entry.definition
+                && serde_json::from_value::<(String, usize, usize)>(serde_json::json!([
+                    point["file"],
+                    point["line"],
+                    point["column"]
+                ]))
+                .is_ok_and(|point| graph.direction_assemblies.contains(&point))
+        };
+        let authorized = match kind {
+            DirectionRegistration::WiringItem | DirectionRegistration::WiringFile => {
+                wiring && assembly()
             }
+            DirectionRegistration::OutboundItem => outbound,
+        };
+        if !authorized || !direction_h2_match(row, entry, site, roles) {
+            report.hold(site, "stale-compiler-registration");
+            continue;
         }
-        if matches!(row["verdict"].as_str(), Some("ALLOW" | "DENY")) {
-            report.holds.remove(&DirectionObservation::diagnostic(
-                site,
-                "unproved-associated-call",
-            ));
-            if row["verdict"] == "DENY" {
-                report.unregistered(site, "compiler-proved-deny");
-            }
-            println!("compiler-decision\t{row}");
-        }
+        report
+            .candidates
+            .insert((*entry).clone(), (site.line, wiring, outbound));
+        report.holds.remove(&DirectionObservation::diagnostic(
+            site,
+            "unproved-associated-call",
+        ));
+        println!("compiler-decision\t{row}");
     }
-    if !decisions.is_empty() {
-        return Err("compiler decisions refer to unknown observer sites".into());
-    }
-    Ok(())
 }
 
 fn direction_observe(root: &Path, h2: Option<&[String]>) -> Result<(), String> {
@@ -5683,13 +5801,24 @@ fn direction_observe(root: &Path, h2: Option<&[String]>) -> Result<(), String> {
         println!("registration-error\t{HEX_MODULES}\t{error}");
         BTreeMap::new()
     });
-    if let Some(args) = h2 {
-        if let [path] = args {
-            let proof = direction_h2_read(root, Path::new(path))?;
-            direction_h2_apply(&proof, &graph, &ledger, &mut report)?;
-        } else {
-            direction_h2_inputs(&graph, &ledger);
+    match h2 {
+        Some([]) => direction_h2_inputs(&graph, &ledger, &roles),
+        Some(args) => {
+            let proof = match args {
+                [path, digest] => direction_h2_read(root, Path::new(path), digest),
+                _ => Err("missing trusted compiler artifact SHA-256".into()),
+            };
+            let witnesses = proof
+                .as_ref()
+                .map_err(Clone::clone)
+                .and_then(direction_h2_witnesses);
+            let witnesses = witnesses.unwrap_or_else(|error| {
+                println!("compiler-proof-rejected\t{error}");
+                BTreeMap::new()
+            });
+            direction_h2_apply(&witnesses, &graph, &ledger, &roles, &mut report);
         }
+        None => {}
     }
     let comparison = direction_compare(&report, &ledger);
     for (key, line, reason) in &comparison.unmatched {
@@ -17941,7 +18070,7 @@ pub fn run(args: &[String]) -> i32 {
         return direction_inventory(&root);
     }
     let h2 = match args {
-        [flag, rest @ ..] if flag == "--direction-observe-h2" && rest.len() <= 1 => Some(rest),
+        [flag, rest @ ..] if flag == "--direction-observe-h2" && rest.len() <= 2 => Some(rest),
         _ => None,
     };
     if args == ["--direction-observe"] || h2.is_some() {

@@ -2,6 +2,7 @@
 
 from collections import Counter, defaultdict
 from difflib import unified_diff
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -77,7 +78,7 @@ def extract(raw, roles):
         for record in records:
             (start, end, expansion, owner, kind, spelling, expanded,
              qualified_trait, unresolved, *defs) = record.split("\t")
-            route = defs[9:]
+            route = defs[10:]
             assert (len(route) == 1 and not route[0]) or len(route) % 6 == 0, record
             row = {
                 "span": position(start), "span_end": position(end),
@@ -86,6 +87,7 @@ def extract(raw, roles):
                 "qualified_trait": qualified_trait == "true",
                 "declared": definition(defs[:4]), "selected": definition(defs[4:8]),
                 "registration_symbol": defs[8] or None,
+                "selected_name": position(defs[9]),
                 "route": [{"kind": route[i], "binding": route[i + 1], **definition(route[i + 2:i + 6])}
                           for i in range(0, len(route) - 1, 6)],
                 "unresolved": unresolved or None,
@@ -139,41 +141,38 @@ def compiler_identity(row, site):
     if not selected or not selected["span"]:
         return None, None, None
     symbol = row["registration_symbol"]
-    exports = [hop for hop in row["route"] if hop["kind"] == "export"
-               and hop["span"] and hop["span"]["file"] != site["key"][0]]
-    # A syntactic facade with no compiler receipt remains unproved.
-    traces = site["traces"]
+    exports = [hop for hop in row["route"] if hop["kind"] == "export"]
+    if any(not hop["span"] or not hop["def_id"] for hop in exports):
+        return symbol, selected["span"]["file"], None
+    exports = [hop for hop in exports if hop["span"]["file"] != site["key"][0]]
     facades = list(dict.fromkeys(f'{hop["binding"]}@{hop["span"]["file"]}' for hop in exports))
-    if len(traces) > 1 or any(len(trace) - 1 > len(facades) for trace in traces):
-        facades = None
     return symbol, selected["span"]["file"], facades
 
 
-def certify(row, site, registrations):
+def span_key(span):
+    return (span.get("file"), span.get("line"), span.get("column")) if span else None
+
+
+def certify(row, site, registrations, assemblies):
+    if not registrations:
+        return row["verdict"], row["reason"], None
     symbol, definition, facades = compiler_identity(row, site)
-    registered = None
-    if registrations:
+    if len(registrations) == 1:
         profile = site["key"][2]
-        if len(registrations) == 1:
-            entry = registrations[0]
-            registered_facades = [
-                qualified(hop.rsplit("@", 1)[0], profile) + "@" + hop.rsplit("@", 1)[1]
-                for hop in entry["facades"]
-            ]
-            if (row["kind"] == "call" and not site["deferred"] and not row["from_expansion"]
-                and row["source_role"] in {"inbound", "outbound"} and row["target_role"] == "outbound"
-                and (entry["kind"] == "OutboundItem" or row["source_role"] == "inbound")
-                and row["selected"]["def_id"] == row["declared"]["def_id"]
-                and row["reason"] != "facade-layer-direction"
-                and (symbol, definition, facades) ==
-                    (qualified(entry["symbol"], profile), entry["definition"], registered_facades)):
-                registered = entry
-        if registered:
-            return "ALLOW", "exact-registration", registered
-        return "H", "stale-compiler-registration", None
-    if facades is None and row["verdict"] == "ALLOW":
-        return "H", "unproved-facade-route", None
-    return row["verdict"], row["reason"], None
+        entry = registrations[0]
+        wiring, outbound = site["usage"]
+        legal_use = (outbound if entry["kind"] == "OutboundItem"
+                     else wiring and span_key(row["selected_name"]) in assemblies)
+        registered_facades = [qualified(hop.rsplit("@", 1)[0], profile) + "@" + hop.rsplit("@", 1)[1]
+                              for hop in entry["facades"]]
+        if (legal_use and row["kind"] == "call" and not row["from_expansion"]
+            and row["target_role"] == "outbound"
+            and row["selected"]["def_id"] == row["declared"]["def_id"]
+            and row["reason"] != "facade-layer-direction"
+            and (symbol, definition, facades) ==
+                (qualified(entry["symbol"], profile), entry["definition"], registered_facades)):
+            return "ALLOW", "exact-registration", entry
+    return "H", "stale-compiler-registration", None
 
 
 def fixture_check(rows):
@@ -196,18 +195,21 @@ def h3_fixture_check(payload):
     targets = {(row["unit"][0], row["unit"][1]): {"name": "r4", "kind": ["lib"]} for row in rows}
     observer = "\n".join(
         label + "\t" + json.dumps(row)
-        for label, records in (("compiler-site", sites), ("compiler-registration", ledger))
+        for label, records in (("compiler-site", sites), ("compiler-registration", ledger),
+                               ("compiler-assembly", payload["assemblies"]))
         for row in records
     )
     proved, entries = compiler_sites(observer, rows, targets)
     assert sum(bool(site.get("registration")) for site in proved.values()) == len(entries) == 1, (
         "stale-compiler-registration"
     )
-    wire, second, runtime, hidden = (site["compiler"] for site in proved.values())
+    wire, second, runtime, hidden, execute, hidden_hop = (site["compiler"] for site in proved.values())
     assert wire["verdict"] == "ALLOW" and wire["reason"] == "exact-registration"
     assert second["verdict"] == "DENY" and wire["span"]["line"] == second["span"]["line"]
     assert second["span"]["column"] > wire["span"]["column"], "same-line position collapsed"
     assert runtime["verdict"] == "DENY" and "{closure#" in runtime["owner"]
+    assert execute["verdict"] == "DENY"
+    assert hidden_hop["reason"] == "facade-layer-direction", "outbound-facade-hop"
     exports = [hop for hop in hidden["route"] if hop["kind"] == "export"]
     assert hidden["verdict"] == "DENY" and [hop["span"]["file"] for hop in exports] == [
         "facade2.rs", "facade.rs",
@@ -218,23 +220,26 @@ def h3_fixtures(evidence, rows):
     calls = {name: sorted(
         (row for row in rows if row["owner"].split("::")[1:2] == [name] and row["kind"] == "call"),
         key=lambda row: row["span"]["column"],
-    ) for name in ("wire", "runtime", "hidden", "changed")}
+    ) for name in ("wire", "runtime", "hidden", "changed", "execute", "hidden_hop")}
     wire, second = calls["wire"]
     runtime, = calls["runtime"]
     hidden, = calls["hidden"]
     changed, = calls["changed"]
+    execute, = calls["execute"]
+    hidden_hop, = calls["hidden_hop"]
     sites = [
         {"key": ["inbound.rs", name, "r4/lib []", ast, "call"],
-         "start": [row["span"]["line"], row["span"]["column"]], "deferred": name == "runtime",
-         "traces": []}
+         "start": [row["span"]["line"], row["span"]["column"]], "usage": [name != "runtime", False]}
         for row, name, ast in [
             (wire, "wire", "body.s1.c0.n1"), (second, "wire", "body.s2.c0.n1"),
             (runtime, "runtime", "body.s1.c1.n1"), (hidden, "hidden", "body.s1.c0.n1"),
+            (execute, "execute", "body.s1.c0.n1"), (hidden_hop, "hidden_hop", "body.s1.c0.n1"),
         ]
     ]
     registration = {"key": sites[0]["key"], "kind": "WiringItem", "facades": [],
-                    "definition": "public_projection.rs", "symbol": "r4::model::Concept::load_from_store"}
-    clean = {"rows": [wire, second, runtime, hidden], "sites": sites, "ledger": [registration]}
+                    "definition": "public_projection.rs", "symbol": "r4::model::Concept::make_pool"}
+    clean = {"rows": [wire, second, runtime, hidden, execute, hidden_hop], "sites": sites,
+             "ledger": [registration], "assemblies": [span_key(row["selected_name"]) for row in (wire, changed)]}
     dump(evidence / "h3-fixture.json", clean)
     h3_fixture_check(json.loads(json.dumps(clean)))
     for name, changes in (
@@ -242,16 +247,22 @@ def h3_fixtures(evidence, rows):
         ("wrong-definition", {"definition": "model.rs"}),
         ("same-count-replacement", {"symbol": "r4::model::Concept::replacement"}),
         ("runtime-closure", {"key": sites[2]["key"]}),
+        ("outbound-without-port-trait", {"kind": "OutboundItem"}),
+        ("execution-is-not-wiring", {"key": sites[4]["key"], "symbol": execute["registration_symbol"]}),
     ):
         first_red(evidence, name, "verify-h3", clean, {**clean, "ledger": [{**registration, **changes}]},
                   "stale-compiler-registration")
     retargeted = {**wire, **{field: changed[field]
-                            for field in ("declared", "selected", "registration_symbol")}}
+                            for field in ("declared", "selected", "registration_symbol", "selected_name")}}
     first_red(evidence, "changed-compiler-definition", "verify-h3", clean,
-              {**clean, "rows": [retargeted, second, runtime, hidden]}, "stale-compiler-registration")
+              {**clean, "rows": [retargeted, *clean["rows"][1:]]}, "stale-compiler-registration")
     lost_hop = {**hidden, "route": [hop for hop in hidden["route"] if hop["kind"] != "export"]}
     first_red(evidence, "hidden-facade", "verify-h3", clean,
-              {**clean, "rows": [wire, second, runtime, lost_hop]}, "facade-chain-not-proved")
+              {**clean, "rows": [wire, second, runtime, lost_hop, execute, hidden_hop]}, "facade-chain-not-proved")
+    lost_outbound = {**hidden_hop, "route": [hop for hop in hidden_hop["route"] if hop["kind"] != "export"]}
+    lost_outbound["verdict"], lost_outbound["reason"] = verdict(lost_outbound)
+    first_red(evidence, "outbound-facade-hop", "verify-h3", clean,
+              {**clean, "rows": [*clean["rows"][:-1], lost_outbound]}, "outbound-facade-hop")
     h3_fixture_check(json.loads(json.dumps(clean)))
     (evidence / "h3-fixture-green.log").write_text("Exact registration, runtime, same-line and facade controls passed\n")
 
@@ -283,9 +294,11 @@ def fixtures(work, evidence, driver, rustc, sysroot):
         shutil.copyfile(template, fixture / template.stem)
     (fixture / "lib.rs").write_text(
         "#![allow(dead_code)]\nmod model;\nmod public_projection;\nmod inbound;\nmod facade;\nmod facade2;\n"
+        "mod facade_outbound;\n"
     )
     (fixture / "facade.rs").write_text("pub(crate) use crate::model::Concept as Store;\n")
     (fixture / "facade2.rs").write_text("pub(crate) use crate::facade::Store as Hidden;\n")
+    (fixture / "facade_outbound.rs").write_text("pub(crate) use crate::model::local_facade_target as relay;\n")
     (fixture / "included.rs").write_text(
         "pub fn included_case() { crate::model::Concept::load_from_store(); }\n"
     )
@@ -295,7 +308,8 @@ def fixtures(work, evidence, driver, rustc, sysroot):
             "--crate-name", "r4", "--crate-type=lib", "--emit=metadata",
             "--extern", "route_macro=libroute_macro.so", "lib.rs"]
     cases = {}
-    roles = {"public_projection.rs": "outbound", "facade.rs": "application", "facade2.rs": "application"}
+    roles = {"public_projection.rs": "outbound", "facade_outbound.rs": "outbound",
+             "facade.rs": "application", "facade2.rs": "application"}
 
     def role(span):
         if span and (span["file"], span["line"]) == ("model.rs", 4):
@@ -452,6 +466,7 @@ def compiler_sites(observer, rows, targets):
     sites = {}
     ambiguous = set()
     ledger = defaultdict(list)
+    assemblies = set()
     for line in observer.splitlines():
         label, _, payload = line.partition("\t")
         if label == "compiler-site":
@@ -463,6 +478,8 @@ def compiler_sites(observer, rows, targets):
         elif label == "compiler-registration":
             registration = json.loads(payload)
             ledger[tuple(registration["key"])].append(registration)
+        elif label == "compiler-assembly":
+            assemblies.add(tuple(json.loads(payload)))
     for key in ambiguous:
         del sites[key]
     for key, site in sites.items():
@@ -470,7 +487,10 @@ def compiler_sites(observer, rows, targets):
         candidates = by_span[(profile, file, *site["start"], kind)]
         if len(candidates) == 1:
             row = candidates[0]
-            row["verdict"], row["reason"], registration = certify(row, site, ledger.get(key))
+            result, reason, registration = certify(row, site, ledger.get(key), assemblies)
+            if key not in ledger:
+                assert (result, reason) == (row["verdict"], row["reason"]), f"unregistered-verdict-changed: {key}"
+            row["verdict"], row["reason"] = result, reason
             row["observer_key"] = site["key"]
             row["registration"] = registration
             site["compiler"] = row
@@ -478,16 +498,71 @@ def compiler_sites(observer, rows, targets):
     return sites, ledger
 
 
-def decisions(sites):
+def witnesses(sites):
     for site in sites.values():
-        row = site.get("compiler")
-        if not row or row["kind"] != "call" or not row["selected"]:
+        if site.get("registration"):
+            yield {field: site[field] for field in ("key", "start", "compiler")}
+
+
+def h2_hold_lines(tsv, registered):
+    holds = []
+    for line in tsv.splitlines():
+        if not line.startswith("H\t"):
             continue
-        record = {field: site[field] for field in ("key", "start")}
-        record.update(def_id=row["selected"]["def_id"], verdict=row["verdict"], reason=row["reason"])
-        if entry := site["registration"]:
-            record.update({field: entry[field] for field in ("symbol", "definition", "facades")})
-        yield record
+        _, location, _, item, profile, _, ast, kind = line.split("\t")
+        key = (location.rsplit(":", 1)[0], item, profile, ast, kind)
+        if key not in registered:
+            holds.append(line)
+    return holds
+
+
+def proof_controls(observer, env, evidence, pinned, syn, ledger):
+    proof = evidence / "compiler-proof.json"
+    dump(proof, pinned)
+    digest = sha256(proof.read_bytes()).hexdigest()
+    (evidence / "compiler-proof.sha256").write_text(f"{digest}  {proof.name}\n")
+    expected = {tuple(row["key"]) for row in pinned["witnesses"]}
+    original_holds = h2_hold_lines(syn, ledger)
+
+    faults = [
+        ("untrusted", pinned, None, "missing trusted compiler artifact SHA-256", set()),
+        ("digest", {**pinned, "witnesses": []}, digest, "compiler artifact SHA-256 mismatch", set()),
+        ("sha", {**pinned, "head": "0" * 40}, "", "same clean SHA and release matrix", set()),
+        ("matrix", {**pinned, "matrix_source": ""}, "", "same clean SHA and release matrix", set()),
+    ]
+    if pinned["witnesses"]:
+        first, *rest = pinned["witnesses"]
+        row = first["compiler"]
+        changed_def = {**row, "selected": {**row["selected"], "def_id": "DefId(unproved)"}}
+        faults.append(("definition", {**pinned, "witnesses": [{**first, "compiler": changed_def}, *rest]},
+                       "", "stale-compiler-registration", expected - {tuple(first["key"])}))
+        forged = {**pinned, "witnesses": [{**first, "compiler": None, "def_id": "forged", "verdict": "ALLOW"}]}
+        faults.append(("forged", forged, "", "stale-compiler-registration", set()))
+    good_text = proof.read_text().splitlines(keepends=True)
+    for name, payload, expected_digest, reason, allowed in faults:
+        broken = evidence / f"proof-{name}.json"
+        dump(broken, payload)
+        (evidence / f"proof-{name}.patch").write_text("".join(unified_diff(
+            good_text, broken.read_text().splitlines(keepends=True), fromfile=proof.name, tofile=broken.name
+        )))
+        args = [*observer, broken]
+        if expected_digest is not None:
+            args.append(expected_digest or sha256(broken.read_bytes()).hexdigest())
+        observed = run(args, stdout=subprocess.PIPE, env=env).stdout
+        approvals = {tuple(json.loads(line.split("\t", 1)[1])["key"])
+                     for line in observed.splitlines() if line.startswith("compiler-decision\t")}
+        assert approvals == allowed and reason in observed, (name, approvals, allowed)
+        assert h2_hold_lines(observed, ledger) == original_holds, f"unregistered-observer-hold-changed: {name}"
+        lines = [line for line in observed.splitlines() if reason in line or line.startswith("direction-observe\t")]
+        (evidence / f"proof-{name}-red.log").write_text(shlex.join(map(str, args)) + "\n" + "\n".join(lines) + "\n")
+        print(f"FIRST RED proof-{name}: {reason}", flush=True)
+    confirmed = run([*observer, proof, digest], stdout=subprocess.PIPE, env=env).stdout
+    approvals = {tuple(json.loads(line.split("\t", 1)[1])["key"])
+                 for line in confirmed.splitlines() if line.startswith("compiler-decision\t")}
+    assert approvals == expected and "compiler-proof-rejected\t" not in confirmed
+    assert h2_hold_lines(confirmed, ledger) == original_holds, "unregistered-observer-hold-changed"
+    (evidence / "syn-with-proof.tsv").write_text(confirmed)
+    (evidence / "proof-green.log").write_text(f"{len(approvals)} verified registrations; unregistered H preserved\n")
 
 
 def compare(observer, sites):
@@ -587,7 +662,7 @@ def main(evidence):
     observer = ["cargo", STABLE, "run", "--locked", "--quiet", "-p", "xtask", "--",
                 "architecture-check", "--direction-observe-h2"]
     scan = run(observer, stdout=subprocess.PIPE, env=env).stdout
-    inputs = {"compiler-site", "compiler-registration"}
+    inputs = {"compiler-site", "compiler-registration", "compiler-assembly"}
     syn = "\n".join(line for line in scan.splitlines() if line.partition("\t")[0] not in inputs) + "\n"
     (evidence / "syn.tsv").write_text(syn)
     outcomes = {}
@@ -598,10 +673,9 @@ def main(evidence):
             for row in rows:
                 stream.write(json.dumps(row, sort_keys=True) + "\n")
     assert outcomes["cold"] == outcomes["warm"], "compiler registration differs between cold and warm"
-    proof = evidence / "compiler-proof.json"
-    dump(proof, {"head": head, "matrix_source": matrix_source, "decisions": list(decisions(sites))})
-    with (evidence / "syn-with-proof.tsv").open("w") as stdout:
-        run([*observer, proof], stdout=stdout, env=env)
+    proof_controls(observer, env, evidence,
+                   {"head": head, "matrix_source": matrix_source, "witnesses": list(witnesses(sites))},
+                   syn, ledger)
     report = compare(syn, sites)
     report["registrations"] = dict(Counter("exact-match" if match else "stale"
                                            for match in outcomes["warm"].values()))

@@ -287,7 +287,7 @@ impl<'tcx> Visitor<'tcx> for Calls<'_, 'tcx> {
                 .collect::<String>();
             writeln!(
                 self.output,
-                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
                 self.position(callsite),
                 self.position(callsite.shrink_to_hi()),
                 self.position(span),
@@ -302,6 +302,9 @@ impl<'tcx> Visitor<'tcx> for Calls<'_, 'tcx> {
                 selected
                     .and_then(|id| self.registration_symbol(id))
                     .unwrap_or_default(),
+                selected
+                    .and_then(|id| tcx.def_ident_span(id))
+                    .map_or_else(|| "-".into(), |span| self.position(span)),
                 self.route(expr),
             )
             .expect("write H2 position");
