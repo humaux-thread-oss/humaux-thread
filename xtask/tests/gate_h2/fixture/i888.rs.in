@@ -15,11 +15,20 @@ mod right {
 }
 
 fn distinct_constructors() {
-    let _ = (left::Port::new(), right::Port::new());
+    let _ = ({ use left::Port; Port::new() }, { use right::Port; Port::new() });
 }
 
 fn repeated_target_at_distinct_columns() {
     let _ = (left::Port::new(), left::Port::new());
+}
+
+struct Record { value: u8 }
+type Alias = Record;
+impl Record {
+    fn build(value: u8) -> Self {
+        let _ = Alias { value };
+        Self { value }
+    }
 }
 
 struct Txn;

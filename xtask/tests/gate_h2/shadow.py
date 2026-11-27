@@ -167,6 +167,9 @@ def i888_check(report, check):
             "i888::left::{impl#0}::new", "i888::right::{impl#0}::new"
         }, "same-named constructors lost their distinct compiler definitions"
         assert len({key[4] for key in methods}) == 2, methods
+        literals = [key for key, kind, resolution, *_ in evidence
+                    if kind == "constructor" and resolution == "selected" and key[3] == "i888::Record"]
+        assert len(literals) == 2 and literals[0][4] == literals[1][4], literals
     elif check == "positions":
         repeated = [key for key, removed in report["before_minus_after"]
                     if key[3] == "i888::left::{impl#0}::new" and removed == 1]
@@ -212,7 +215,8 @@ def i888_fixture(work, evidence, driver, sysroot):
             raw = root / case / profile
             raw.mkdir(parents=True)
             run([driver, sysroot / "bin/rustc", "--sysroot", sysroot, "--edition=2024", "--crate-name", "i888",
-                 "--crate-type=lib", "--emit=metadata", "--out-dir", raw, source.relative_to(root)],
+                 "--crate-type=lib", "--emit=metadata", "--cfg", f'feature="{profile}"',
+                 "--out-dir", raw, source.relative_to(root)],
                 cwd=root, env={**os.environ, "H2_RAW": str(raw)})
             origins.extend(i888_origins(raw))
         return i888_report(origins, root)
@@ -220,7 +224,7 @@ def i888_fixture(work, evidence, driver, sysroot):
     report = compile_fixture("green", original)
     dump(evidence / "i888-fixture.json", report)
     for check, before, after, expected in (
-        ("definitions", "right::Port::new()", "left::Port::new()",
+        ("definitions", "use right::Port", "use left::Port",
          "same-named constructors lost their distinct compiler definitions"),
         ("positions", "left::Port::new(), left::Port::new()", "left::Port::new()",
          "two columns must survive repeated compiler positions"),

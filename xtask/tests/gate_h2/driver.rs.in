@@ -1798,7 +1798,9 @@ impl<'tcx> Calls<'_, 'tcx> {
             DefKind::AssocFn if kind == "call" => "associated-call",
             DefKind::AssocFn if kind == "value" => "associated-value",
             DefKind::AssocFn if kind == "method" => "associated-method",
-            DefKind::Ctor(..) | DefKind::Struct | DefKind::Variant => "constructor",
+            DefKind::Ctor(..) | DefKind::Struct | DefKind::Union | DefKind::Variant => {
+                "constructor"
+            }
             _ => "callable",
         };
         let owner = if transaction {
@@ -1864,7 +1866,10 @@ impl<'tcx> Visitor<'tcx> for Calls<'_, 'tcx> {
                 "method",
             ),
             ExprKind::Struct(ref path, ..) => (
-                typeck.qpath_res(path, expr.hir_id).opt_def_id(),
+                match typeck.qpath_res(path, expr.hir_id) {
+                    Res::Def(DefKind::Variant, variant) => Some(variant),
+                    _ => typeck.expr_ty(expr).ty_adt_def().map(|adt| adt.did()),
+                },
                 expr.span,
                 "literal",
             ),
