@@ -1,6 +1,6 @@
 //! `application::projection_execution` — resident/one-shot projection worker orchestration and boot verification (ADR-0130).
-//! Depends-on: crates=[async-trait, humaux-domain, humaux-projection, tokio]; services=[]; env=[]; modules=[domain::error, domain::ticket_family, projection::note_chunks]
-//! Called-by: [adapters::projection_worker, retrieval-worker::main, tests]
+//! Depends-on: crates=[async-trait, humaux-domain, humaux-projection, tokio]; services=[]; env=[]; modules=[domain::error, domain::ids, domain::ticket_family, projection::note_chunks]
+//! Called-by: [adapters::projection_worker, gateway::bootstrap, retrieval-worker::main, tests]
 //! Invariants: [no pass runs until embedding fingerprint binding and card profile policy both pass; fingerprint or policy refusal exits configuration-refused, never retried; resident mode logs DB/pass outages and waits for next poll or shutdown between passes]
 //! Spec: Baseline §15.1; §17.4; ADR-0037; ADR-0052 D-F; ADR-0064 D-C; ADR-0068 D-I; ADR-0130
 
@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use humaux_domain::error::ErrorCode;
+use humaux_domain::ids::TenantId;
 use humaux_domain::ticket_family::TicketFamily;
 use humaux_projection::note_chunks::{NoteChunkPolicy, UnknownNoteChunkProfile};
 
@@ -65,6 +66,12 @@ pub struct FingerprintInputs {
 pub enum WorkerOutcome {
     ConfigFailed(String),
     Runtime(String),
+}
+
+/// Baseline §17.6 and ADR-0083 D-A/D-E, U4 share one in-cell text policy across writes, rebuild and recall.
+/// The default permits in-cell processing because tenant data policy has no field for it yet.
+pub fn in_cell_text_processing_allowed(_tenant: TenantId) -> bool {
+    true
 }
 
 /// ADR-0068 D-I, the boot check of the binary's own projection: `None` when the row exists and its hash (NULL
