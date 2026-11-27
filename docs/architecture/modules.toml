@@ -564,16 +564,6 @@ targets = [
   { symbol = "humaux_adapters::audited_read_quota::PostgresReadQuota::new", definition = "crates/adapters/src/audited_read_quota.rs", facades = [], sites = ["body.s1.c0.n1:call"] },
 ]
 
-[[direction_wiring]]
-file = "bins/maintenance/src/roles.rs"
-item = "roles::deploy_check"
-profile = "humaux-maintenance/bin []"
-kind = "wiring-item"
-basis = "ADR-0139:33,61,181; assemble read-only deploy checks with the maintenance pool and probe settings"
-targets = [
-  { symbol = "humaux_adapters::role_hygiene::deploy_checks", definition = "crates/adapters/src/role_hygiene.rs", facades = [], sites = ["body.s8.s3.c0.n2:call"] },
-]
-
 [[module]]
 id = "knowledge_lifecycle"
 # ADR-0130: expanded from MD1 source_top_level_map; package module_layers for roots/tests.
