@@ -1,5 +1,5 @@
 //! `xtask::architecture_check` — CI gate family for §53.3 / §55.1 / §48.0① / §59.1 / §78.3 architecture boundary lints.
-//! Depends-on: crates=[humaux-domain, humaux-protocol, proc-macro2, serde_json, syn, toml]; services=[PostgreSQL(any) r=[ops.commit_seq_seq, ops.model_call_ledger, ops.provider_health_current, ops.reasoning_account_health_observations, ops.reasoning_provider_health_observations, private.continuity_facet_evidence_links, private.continuity_facet_memory_links, private.continuity_facet_slots, private.continuity_facet_versions, private.continuity_projects, private.curation_candidate_targets, private.curation_candidates, private.memory_projects, private.memory_projects_live, private.nodes, private.publish_continuity_facet, private.read_continuity_project_storage_v1, private.register_continuity_project, private.subjects, public.entities] w=[control.boundary_writer_fixture, coord.tasks, private.context_bindings, private.evidence_objects, private.evidence_projects, private.evidence_task_runs, private.memory_evidence, private.memory_projects, private.memory_records, private.processing_runs, private.task_binding_grants, projection.stream_log] x=[control.deletion_request_accept, control.deletion_request_freeze, control.resolve_user_reasoning_admission, ops.i4_authority_scan, ops.reasoning_health_observation_reject_mutation, ops.reasoning_model_call_validate, private.memory_in_project, private.publish_continuity_facet, private.read_continuity_project_storage_v1], subprocess(cargo), subprocess(git), subprocess(rustc), subprocess(sh), subprocess(shasum)]; env=[CARGO_MANIFEST_DIR, CARGO_TARGET_DIR, GITHUB_ACTIONS, HUMAUX_IMAGE_CONTEXT_DIR, HUMAUX_NO_PYTHON_COMPOSE_JSON, HUMAUX_REQUIRE_DOCKER]; modules=[domain::affect, domain::confirm, domain::plan, domain::subject, protocol::mcp_catalog, xtask::known_red, xtask::serial_lane]
+//! Depends-on: crates=[humaux-domain, humaux-protocol, proc-macro2, serde_json, syn, toml]; services=[PostgreSQL(any) r=[ops.commit_seq_seq, ops.model_call_ledger, ops.provider_health_current, ops.reasoning_account_health_observations, ops.reasoning_provider_health_observations, private.continuity_facet_evidence_links, private.continuity_facet_memory_links, private.continuity_facet_slots, private.continuity_facet_versions, private.continuity_projects, private.curation_candidate_targets, private.curation_candidates, private.memory_projects, private.memory_projects_live, private.nodes, private.publish_continuity_facet, private.read_continuity_project_storage_v1, private.register_continuity_project, private.subjects, public.entities] w=[control.boundary_writer_fixture, coord.tasks, private.context_bindings, private.evidence_objects, private.evidence_projects, private.evidence_task_runs, private.memory_evidence, private.memory_projects, private.memory_records, private.processing_runs, private.task_binding_grants, projection.stream_log] x=[control.deletion_request_accept, control.deletion_request_freeze, control.resolve_user_reasoning_admission, ops.i4_authority_scan, ops.reasoning_health_observation_reject_mutation, ops.reasoning_model_call_validate, private.memory_in_project, private.publish_continuity_facet, private.read_continuity_project_storage_v1], subprocess(cargo), subprocess(git), subprocess(rustc), subprocess(sh), subprocess(shasum)]; env=[CARGO_MANIFEST_DIR, CARGO_TARGET_DIR, GITHUB_ACTIONS, HUMAUX_IMAGE_CONTEXT_DIR, HUMAUX_NO_PYTHON_COMPOSE_JSON, HUMAUX_REQUIRE_DOCKER, RUNNER_TEMP]; modules=[domain::affect, domain::confirm, domain::plan, domain::subject, protocol::mcp_catalog, xtask::known_red, xtask::serial_lane]
 //! Called-by: [xtask::direction_table, xtask::known_red, xtask::main, xtask::vocab_check]
 //! Invariants: [each sub-check reports pass/fail/not_applicable independently except HEX-COVERAGE/LAYER/CONTEXT/WRITER which are two-state and fail on named missing inputs (ADR-0130 / #520); not_applicable names the missing object (§57.1); exit 1 iff any sub-check fails; G-M23-3 / G-M23-3b read docs/architecture/db_objects.md and backup_catalog.toml and fail, never not_applicable, on a missing file or an inventory without foreign-key blocks; G-M23-3b also fails unless every D5_RESTORE_DEPENDENCIES entry is a KNOWLEDGE catalog row (M23 D5)]
 //! Spec: Baseline §53.3; §55.1; §59.1; §65; §78.3; §78; §78.1; §78.4; §52.4; §22.1; §23.1④; ADR-0110 D-B; ADR-0110 D-C; ADR-0121 D-A; ADR-0123 D3
@@ -5574,16 +5574,30 @@ fn direction_h2_hash(bytes: &[u8]) -> Result<String, String> {
         .ok_or_else(|| "could not hash compiler artifact".into())
 }
 
-fn direction_h2_read(
-    root: &Path,
-    path: &Path,
-    expected: &str,
-) -> Result<serde_json::Value, String> {
-    let bytes = fs::read(path).map_err(|e| e.to_string())?;
-    if direction_h2_hash(&bytes)? != expected {
-        return Err("compiler artifact SHA-256 mismatch".into());
+fn direction_h2_read(root: &Path) -> Result<(serde_json::Value, String), String> {
+    if std::env::var("GITHUB_ACTIONS").as_deref() != Ok("true") {
+        return Err("compiler receipts require the same H2 CI job".into());
     }
-    let proof: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    let scratch =
+        PathBuf::from(std::env::var_os("RUNNER_TEMP").ok_or("missing CI runner scratch")?)
+            .canonicalize()
+            .map_err(|e| e.to_string())?
+            .join("h2-work");
+    let read_fixed = |name: &str| -> Result<Vec<u8>, String> {
+        let path = scratch.join(name);
+        if path.canonicalize().map_err(|e| e.to_string())? != path {
+            return Err("compiler receipts require a fixed job path".into());
+        }
+        fs::read(path).map_err(|e| e.to_string())
+    };
+    let origins = read_fixed("driver-receipts.tsv")?;
+    let expected =
+        String::from_utf8(read_fixed("driver-receipts.sha256")?).map_err(|e| e.to_string())?;
+    if direction_h2_hash(&origins)? != expected.trim_end() {
+        return Err("driver-recorded SHA-256 mismatch".into());
+    }
+    let proof: serde_json::Value =
+        serde_json::from_slice(&read_fixed("compiler-proof.json")?).map_err(|e| e.to_string())?;
     // dep: subprocess(git) — bind ADR-0139 compiler evidence to the observer checkout.
     let head = std::process::Command::new("git")
         .args(["rev-parse", "HEAD"])
@@ -5604,7 +5618,117 @@ fn direction_h2_read(
     {
         return Err("compiler proof requires the same clean SHA and release matrix".into());
     }
-    Ok(proof)
+    Ok((
+        proof,
+        String::from_utf8(origins).map_err(|e| e.to_string())?,
+    ))
+}
+
+fn direction_h2_position(root: &Path, raw: &str, position: &serde_json::Value) -> bool {
+    if raw == "-" {
+        return position.is_null();
+    }
+    let Some((file_line, column)) = raw.rsplit_once(':') else {
+        return false;
+    };
+    let Some((file, line)) = file_line.rsplit_once(':') else {
+        return false;
+    };
+    let file = Path::new(file)
+        .strip_prefix(root)
+        .unwrap_or(Path::new(file));
+    position["file"]
+        .as_str()
+        .is_some_and(|p| Path::new(p) == file)
+        && line.parse::<u64>().ok() == position["line"].as_u64()
+        && column.parse::<u64>().ok() == position["column"].as_u64()
+}
+
+fn direction_h2_definition(root: &Path, fields: &[&str], definition: &serde_json::Value) -> bool {
+    let [id, path, krate, span] = fields else {
+        return false;
+    };
+    if *id == "-" {
+        return definition.is_null();
+    }
+    definition["def_id"] == *id
+        && definition["path"] == *path
+        && definition["crate"] == *krate
+        && direction_h2_position(root, span, &definition["span"])
+}
+
+fn direction_h2_origin(root: &Path, origin: &str, compiler: &serde_json::Value) -> bool {
+    let fields: Vec<_> = origin.split('\t').collect();
+    let [
+        source,
+        krate,
+        features,
+        target,
+        out_dir,
+        start,
+        end,
+        expansion,
+        owner,
+        kind,
+        spelling,
+        expanded,
+        qualified,
+        unresolved,
+        declared_id,
+        declared_path,
+        declared_crate,
+        declared_span,
+        selected_id,
+        selected_path,
+        selected_crate,
+        selected_span,
+        symbol,
+        name,
+        route @ ..,
+    ] = fields.as_slice()
+    else {
+        return false;
+    };
+    let hops = match route {
+        [""] => &[][..],
+        hops => hops,
+    };
+    let Some(proof_hops) = compiler["route"].as_array() else {
+        return false;
+    };
+    compiler["unit"] == serde_json::json!([source, krate, features, target, out_dir])
+        && direction_h2_position(root, start, &compiler["span"])
+        && direction_h2_position(root, end, &compiler["span_end"])
+        && direction_h2_position(root, expansion, &compiler["expansion_span"])
+        && compiler["owner"] == *owner
+        && compiler["kind"] == *kind
+        && compiler["spelling"] == *spelling
+        && compiler["from_expansion"].as_bool() == Some(*expanded == "true")
+        && compiler["qualified_trait"].as_bool() == Some(*qualified == "true")
+        && compiler["unresolved"].as_str() == (!unresolved.is_empty()).then_some(*unresolved)
+        && direction_h2_definition(
+            root,
+            &[declared_id, declared_path, declared_crate, declared_span],
+            &compiler["declared"],
+        )
+        && direction_h2_definition(
+            root,
+            &[selected_id, selected_path, selected_crate, selected_span],
+            &compiler["selected"],
+        )
+        && compiler["registration_symbol"].as_str() == (!symbol.is_empty()).then_some(*symbol)
+        && direction_h2_position(root, name, &compiler["selected_name"])
+        && hops.len() == proof_hops.len() * 6
+        && hops
+            .as_chunks::<6>()
+            .0
+            .iter()
+            .zip(proof_hops)
+            .all(|(fields, hop)| {
+                hop["kind"] == fields[0]
+                    && hop["binding"] == fields[1]
+                    && direction_h2_definition(root, &fields[2..], hop)
+            })
 }
 
 fn direction_h2_symbol(symbol: &str, profile: &str) -> String {
@@ -5673,16 +5797,36 @@ fn direction_h2_match(
             .map(|hop| direction_h2_symbol(hop, &entry.profile)))
 }
 
-fn direction_h2_witnesses(
-    proof: &serde_json::Value,
-) -> Result<BTreeMap<[String; 5], &serde_json::Value>, String> {
+fn direction_h2_witnesses<'a>(
+    root: &Path,
+    proof: &'a serde_json::Value,
+    origins: &str,
+) -> Result<BTreeMap<[String; 5], &'a serde_json::Value>, String> {
+    let origins: std::collections::HashSet<_> = origins.lines().collect();
     let mut witnesses = BTreeMap::new();
     for row in proof["witnesses"]
         .as_array()
         .ok_or("missing compiler witnesses")?
     {
+        let origin = row["origin"]
+            .as_str()
+            .ok_or("missing native driver receipt")?;
+        if !origins.contains(origin) || !direction_h2_origin(root, origin, &row["compiler"]) {
+            return Err("compiler witness does not match a native driver receipt".into());
+        }
         let key: [String; 5] =
             serde_json::from_value(row["key"].clone()).map_err(|e| e.to_string())?;
+        let Some((target, profile)) = key[2].split_once(" [") else {
+            return Err("invalid compiler witness profile".into());
+        };
+        let Some((name, _)) = target.split_once('/') else {
+            return Err("invalid compiler witness target".into());
+        };
+        if row["compiler"]["unit"][1] != name.replace('-', "_")
+            || row["compiler"]["unit"][2].as_str() != profile.strip_suffix(']')
+        {
+            return Err("compiler witness does not match its registered profile".into());
+        }
         if witnesses.insert(key, row).is_some() {
             return Err("duplicate compiler witness".into());
         }
@@ -5804,13 +5948,13 @@ fn direction_observe(root: &Path, h2: Option<&[String]>) -> Result<(), String> {
         Some([]) => direction_h2_inputs(&graph, &ledger, &roles),
         Some(args) => {
             let proof = match args {
-                [path, digest] => direction_h2_read(root, Path::new(path), digest),
-                _ => Err("missing trusted compiler artifact SHA-256".into()),
+                [mode] if mode == "--job" => direction_h2_read(root),
+                _ => Err("compiler receipts require the fixed H2 job path".into()),
             };
             let witnesses = proof
                 .as_ref()
                 .map_err(Clone::clone)
-                .and_then(direction_h2_witnesses);
+                .and_then(|(proof, origins)| direction_h2_witnesses(root, proof, origins));
             let witnesses = witnesses.unwrap_or_else(|error| {
                 println!("compiler-proof-rejected\t{error}");
                 BTreeMap::new()
@@ -18069,7 +18213,7 @@ pub fn run(args: &[String]) -> i32 {
         return direction_inventory(&root);
     }
     let h2 = match args {
-        [flag, rest @ ..] if flag == "--direction-observe-h2" && rest.len() <= 2 => Some(rest),
+        [flag, rest @ ..] if flag == "--direction-observe-h2" => Some(rest),
         _ => None,
     };
     if args == ["--direction-observe"] || h2.is_some() {

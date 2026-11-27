@@ -19,5 +19,3 @@ impl Legal {
         Legal::make(); // same-file inherent control
     }
 }
-
-pub fn local_facade_target() {}

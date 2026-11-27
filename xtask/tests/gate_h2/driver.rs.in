@@ -13,6 +13,7 @@ use rustc_hir::{Expr, ExprKind, Node, PathSegment, QPath, Ty, TyKind};
 use rustc_middle::ty::{Instance, InstanceKind, TyCtxt, TypingEnv};
 use rustc_span::Span;
 use rustc_span::def_id::{DefId, LocalDefId};
+use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::PathBuf;
 
@@ -344,9 +345,56 @@ impl Callbacks for Probe {
     }
 }
 
+fn seal_job_receipts() -> std::io::Result<()> {
+    let scratch = PathBuf::from(std::env::var_os("RUNNER_TEMP").expect("CI runner temp directory"))
+        .join("h2-work");
+    let artifact = scratch.join("driver-receipts.tsv");
+    let mut output = BufWriter::new(File::create_new(&artifact)?);
+    let mut inputs = fs::read_dir(scratch.join("warm"))?.collect::<Result<Vec<_>, _>>()?;
+    inputs.sort_by_key(|entry| entry.file_name());
+    assert!(!inputs.is_empty(), "missing H2 warm compiler receipts");
+    for input in inputs {
+        assert_eq!(
+            input.path().extension().and_then(|ext| ext.to_str()),
+            Some("tsv")
+        );
+        let receipt = fs::read_to_string(input.path())?;
+        let mut records = receipt.lines();
+        let unit = records
+            .next_back()
+            .and_then(|row| row.strip_prefix("unit\t"))
+            .expect("H2 compiler unit footer");
+        for record in records {
+            writeln!(output, "{unit}\t{record}")?;
+        }
+    }
+    output.flush()?;
+    drop(output);
+    let digest = std::process::Command::new("shasum")
+        .args(["-a", "256"])
+        .arg(&artifact)
+        .output()?;
+    assert!(digest.status.success(), "hash H2 driver artifact");
+    let mut seal = File::create_new(scratch.join("driver-receipts.sha256"))?;
+    seal.write_all(
+        digest
+            .stdout
+            .split(|byte| *byte == b' ')
+            .next()
+            .expect("H2 digest"),
+    )?;
+    writeln!(seal)?;
+    Ok(())
+}
+
 fn main() -> std::process::ExitCode {
     let mut args: Vec<_> = std::env::args().collect();
     args.remove(0);
+    if args == ["--seal-h2-job"] {
+        assert_eq!(std::env::var("GITHUB_ACTIONS").as_deref(), Ok("true"));
+        seal_job_receipts().expect("seal native H2 job receipts");
+        return std::process::ExitCode::SUCCESS;
+    }
     let flag = |name: &str| args.windows(2).find(|pair| pair[0] == name).map(|p| &p[1]);
     let source = args.iter().skip(1).find(|arg| arg.ends_with(".rs"));
     let (Some(source), Some(crate_name)) = (source, flag("--crate-name")) else {

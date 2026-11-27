@@ -19,6 +19,25 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 NIGHTLY = "+nightly-2026-11-23"
 STABLE = "+1.100.0"
+# ADR-0139 baseline from #922 and the approved registration delta from R923 artifact 15179787979.
+BASELINE = {
+    "rows": 90770,
+    "before": "09c796d52d11f95f0c72a41ac278f6d0a7ba982525e7031a5d7749939dbb4c28",
+    "after": "1b7d94f1fd5b405229e0838e1f4111acd97b6f77ef04eeceafda96d64e4b8c6f",
+    "registrations": [
+        ["bins/admin/src/mechanism.rs","mechanism::connect_pool","humaux-admin/bin []","body.s3.c0.n1","call"],
+        ["bins/consolidation-worker/src/bootstrap.rs","bootstrap::connect_pool","humaux-consolidation-worker/bin []","body.s3.c0.n1","call"],
+        ["bins/maintenance/src/rebuild_cli.rs","rebuild_cli::wiring","humaux-maintenance/bin []","body.s3.c0.n2","call"],
+        ["bins/maintenance/src/serve.rs","serve::connect_pool","humaux-maintenance/bin []","body.s3.c0.n1","call"],
+        ["bins/private-worker/src/main.rs","connect_pool","humaux-private-worker/bin []","body.s3.c0.n1","call"],
+        ["bins/public-worker/src/main.rs","connect_pool","humaux-public-worker/bin []","body.s3.c0.n1","call"],
+        ["bins/retrieval-worker/src/main.rs","connect_pool","humaux-retrieval-worker/bin []","body.s2.c0.n1","call"],
+    ],
+}
+CALLABLE_IDENTITY = (
+    "span", "span_end", "expansion_span", "from_expansion", "owner", "kind", "spelling",
+    "unit", "declared", "selected", "source_role", "target_role", "qualified_trait", "unresolved",
+)
 FIXTURE = {
     ("inbound.rs", 8): ("inbound.rs", 6, "ALLOW"),
     ("inbound.rs", 12): ("public_projection.rs", 8, "DENY"),
@@ -66,7 +85,7 @@ def definition(fields):
     return dict(zip(("def_id", "path", "crate", "span"), [*fields[:3], position(fields[3])]))
 
 
-def extract(raw, roles):
+def extract(raw, roles, include_origin=False):
     units = []
     rows = []
     for receipt in sorted(raw.glob("*.tsv")):
@@ -99,6 +118,8 @@ def extract(raw, roles):
             for hop in row["route"]:
                 hop["role"] = roles(hop["span"])
             row["verdict"], row["reason"] = verdict(row)
+            if include_origin:
+                row["_origin"] = "\t".join([*unit, record])
             rows.append(row)
     return units, rows
 
@@ -298,7 +319,7 @@ def fixtures(work, evidence, driver, rustc, sysroot):
     )
     (fixture / "facade.rs").write_text("pub(crate) use crate::model::Concept as Store;\n")
     (fixture / "facade2.rs").write_text("pub(crate) use crate::facade::Store as Hidden;\n")
-    (fixture / "facade_outbound.rs").write_text("pub(crate) use crate::model::local_facade_target as relay;\n")
+    (fixture / "facade_outbound.rs").write_text("pub(crate) use crate::inbound::local_inherent as relay;\n")
     (fixture / "included.rs").write_text(
         "pub fn included_case() { crate::model::Concept::load_from_store(); }\n"
     )
@@ -408,7 +429,7 @@ def collect_production(work, evidence, driver, cargo, matrix, roles):
             times[phase] = round(time.monotonic() - start, 3)
             dump(evidence / "timing.json", {**times, "warm_budget_seconds": 900})
             print(f"H2 {phase} seconds={times[phase]}", flush=True)
-        units, rows = extract(raw, role)
+        units, rows = extract(raw, role, include_origin=phase == "warm")
         artifacts = []
         for line in log.read_text().splitlines():
             if not line.startswith("{"):
@@ -501,7 +522,52 @@ def compiler_sites(observer, rows, targets):
 def witnesses(sites):
     for site in sites.values():
         if site.get("registration"):
-            yield {field: site[field] for field in ("key", "start", "compiler")}
+            compiler = site["compiler"]
+            yield {"key": site["key"], "start": site["start"], "origin": compiler["_origin"],
+                   "compiler": {key: value for key, value in compiler.items() if key != "_origin"}}
+
+
+def row_hashes(rows):
+    hashes = []
+    for row in rows:
+        fields = [row.get(field) for field in CALLABLE_IDENTITY if field != "unit"]
+        source, crate, features, target, out_dir = row["unit"]
+        profile = [re.sub(r"^.*?/(?=(?:bins|crates)/)", "", source), crate, features, target,
+                   out_dir.split("/h2-work/target/", 1)[-1]]
+        row_bytes = json.dumps([*fields, profile, row["verdict"], row["reason"]],
+                               sort_keys=True, separators=(",", ":")).encode()
+        hashes.append(sha256(row_bytes).hexdigest())
+    return sorted(hashes)
+
+
+def snapshot_check(report):
+    assert report["registrations"] == BASELINE["registrations"], "H2 registration snapshot changed"
+    assert report["rows"] == BASELINE["rows"], "H2 callable snapshot row count changed"
+    assert report["before"] == BASELINE["before"], "H2 baseline callable snapshot changed"
+    assert report["after"] == BASELINE["after"], "H2 effective callable snapshot changed"
+
+
+def compare_snapshot(evidence, phase, before, rows, outcomes):
+    after = row_hashes(rows)
+    digest = lambda hashes: sha256(("\n".join(hashes) + "\n").encode()).hexdigest()
+    for label, hashes in (("baseline", before), ("effective", after)):
+        (evidence / f"{phase}-{label}-row-hashes.txt").write_text("\n".join(hashes) + "\n")
+    report = {"rows": len(before), "before": digest(before), "after": digest(after),
+              "registrations": sorted(list(key) for key, admitted in outcomes.items() if admitted)}
+    dump(evidence / f"{phase}-snapshot.json", report)
+    snapshot_check(report)
+    if phase == "cold":
+        first_red(evidence, "snapshot-common-missing-registration", "verify-snapshot", report,
+                  {**report, "registrations": []}, "H2 registration snapshot changed")
+        example = next(row for row in rows if not row.get("registration") and row["reason"] == "standard-library")
+        original_hash, = row_hashes([example])
+        downgraded_hash, = row_hashes([{**example, "verdict": "H", "reason": "unproved-facade-route"}])
+        fault_hashes = after.copy()
+        fault_hashes.remove(original_hash)
+        fault_hashes.append(downgraded_hash)
+        first_red(evidence, "snapshot-unregistered-drift", "verify-snapshot", report,
+                  {**report, "after": digest(sorted(fault_hashes))}, "H2 effective callable snapshot changed")
+        (evidence / "snapshot-green.log").write_text("Full baseline and effective row hashes and registration keys matched\n")
 
 
 def h2_hold_lines(tsv, registered):
@@ -516,48 +582,77 @@ def h2_hold_lines(tsv, registered):
     return holds
 
 
-def proof_controls(observer, env, evidence, pinned, syn, ledger):
-    proof = evidence / "compiler-proof.json"
+def proof_controls(observer, env, work, evidence, pinned, syn, ledger):
+    proof = work / "compiler-proof.json"
     dump(proof, pinned)
-    digest = sha256(proof.read_bytes()).hexdigest()
-    (evidence / "compiler-proof.sha256").write_text(f"{digest}  {proof.name}\n")
-    expected = {tuple(row["key"]) for row in pinned["witnesses"]}
+    shutil.copyfile(proof, evidence / proof.name)
+    original = proof.read_bytes()
+    expected = {tuple(key) for key in BASELINE["registrations"]}
     original_holds = h2_hold_lines(syn, ledger)
 
-    faults = [
-        ("untrusted", pinned, None, "missing trusted compiler artifact SHA-256", set()),
-        ("digest", {**pinned, "matrix_source": pinned["matrix_source"] + "\n"}, digest,
-         "compiler artifact SHA-256 mismatch", set()),
-        ("sha", {**pinned, "head": "0" * 40}, "", "same clean SHA and release matrix", set()),
-        ("matrix", {**pinned, "matrix_source": ""}, "", "same clean SHA and release matrix", set()),
-    ]
-    if pinned["witnesses"]:
-        first, *rest = pinned["witnesses"]
-        row = first["compiler"]
-        changed_def = {**row, "selected": {**row["selected"], "def_id": "DefId(unproved)"}}
-        faults.append(("definition", {**pinned, "witnesses": [{**first, "compiler": changed_def}, *rest]},
-                       "", "stale-compiler-registration", expected - {tuple(first["key"])}))
-        forged = {**pinned, "witnesses": [{**first, "compiler": None, "def_id": "forged", "verdict": "ALLOW"}]}
-        faults.append(("forged", forged, "", "stale-compiler-registration", set()))
-    good_text = proof.read_text().splitlines(keepends=True)
-    for name, payload, expected_digest, reason, allowed in faults:
-        broken = evidence / f"proof-{name}.json"
-        dump(broken, payload)
-        (evidence / f"proof-{name}.patch").write_text("".join(unified_diff(
-            good_text, broken.read_text().splitlines(keepends=True), fromfile=proof.name, tofile=broken.name
-        )))
-        args = [*observer, broken]
-        if expected_digest is not None:
-            args.append(expected_digest or sha256(broken.read_bytes()).hexdigest())
-        observed = run(args, stdout=subprocess.PIPE, env=env).stdout
-        approvals = {tuple(json.loads(line.split("\t", 1)[1])["key"])
-                     for line in observed.splitlines() if line.startswith("compiler-decision\t")}
-        assert approvals == allowed and reason in observed, (name, approvals, allowed)
+    def reject(name, args, reason, test_env):
+        observed = run([*observer, *args], stdout=subprocess.PIPE, env=test_env).stdout
+        assert "compiler-decision\t" not in observed and f"compiler-proof-rejected\t{reason}" in observed, name
         assert h2_hold_lines(observed, ledger) == original_holds, f"unregistered-observer-hold-changed: {name}"
         lines = [line for line in observed.splitlines() if reason in line or line.startswith("direction-observe\t")]
-        (evidence / f"proof-{name}-red.log").write_text(shlex.join(map(str, args)) + "\n" + "\n".join(lines) + "\n")
+        (evidence / f"proof-{name}-red.log").write_text(
+            shlex.join(map(str, [*observer, *args])) + "\n" + "\n".join(lines) + "\n"
+        )
         print(f"FIRST RED proof-{name}: {reason}", flush=True)
-    confirmed = run([*observer, proof, digest], stdout=subprocess.PIPE, env=env).stdout
+
+    digest = sha256(original).hexdigest()
+    reject("outside-job", ["--job"], "compiler receipts require the same H2 CI job",
+           {**env, "GITHUB_ACTIONS": "false"})
+    reject("alternate-path", [evidence / proof.name, digest],
+           "compiler receipts require the fixed H2 job path", env)
+    native = work / "driver-receipts.tsv"
+    size = native.stat().st_size
+    try:
+        with native.open("ab") as stream:
+            stream.write(b"tampered driver receipt\n")
+        (evidence / "proof-digest.patch").write_text("Append to driver-receipts.tsv: tampered driver receipt\n")
+        reject("digest", ["--job"], "driver-recorded SHA-256 mismatch", env)
+    finally:
+        with native.open("r+b") as stream:
+            stream.truncate(size)
+    moved = native.with_suffix(".alternate")
+    native.rename(moved)
+    try:
+        native.symlink_to(moved.name)
+        (evidence / "proof-redirect.patch").write_text(f"Replace {native.name} with symlink to {moved.name}\n")
+        reject("redirect", ["--job"], "compiler receipts require a fixed job path", env)
+    finally:
+        native.unlink(missing_ok=True)
+        moved.rename(native)
+
+    first, *rest = pinned["witnesses"]
+    row = first["compiler"]
+    fake_id = "DefId(999:999 ~ fabricated)"
+    changed = {**row, "declared": {**row["declared"], "def_id": fake_id},
+               "selected": {**row["selected"], "def_id": fake_id}}
+    forged = {**first, "compiler": changed,
+              "origin": first["origin"].replace(row["selected"]["def_id"], fake_id)}
+    faults = [
+        ("sha", {**pinned, "head": "0" * 40}, "compiler proof requires the same clean SHA and release matrix"),
+        ("matrix", {**pinned, "matrix_source": ""}, "compiler proof requires the same clean SHA and release matrix"),
+        ("forged", {**pinned, "witnesses": [forged, *rest]},
+         "compiler witness does not match a native driver receipt"),
+        ("definition", {**pinned, "witnesses": [{**first, "compiler": changed}, *rest]},
+         "compiler witness does not match a native driver receipt"),
+    ]
+    try:
+        for name, payload, reason in faults:
+            dump(proof, payload)
+            broken = evidence / f"proof-{name}.json"
+            shutil.copyfile(proof, broken)
+            (evidence / f"proof-{name}.patch").write_text("".join(unified_diff(
+                original.decode().splitlines(keepends=True), proof.read_text().splitlines(keepends=True),
+                fromfile=proof.name, tofile=broken.name,
+            )))
+            reject(name, ["--job"], reason, env)
+    finally:
+        proof.write_bytes(original)
+    confirmed = run([*observer, "--job"], stdout=subprocess.PIPE, env=env).stdout
     approvals = {tuple(json.loads(line.split("\t", 1)[1])["key"])
                  for line in confirmed.splitlines() if line.startswith("compiler-decision\t")}
     assert approvals == expected and "compiler-proof-rejected\t" not in confirmed
@@ -634,7 +729,9 @@ def compare(observer, sites):
 
 
 def main(evidence):
+    assert os.environ.get("GITHUB_ACTIONS") == "true", "H2 requires its CI job"
     work = evidence.parent / "h2-work"
+    assert work.parent == Path(os.environ["RUNNER_TEMP"]).resolve(), "H2 requires its runner scratch directory"
     work.mkdir()
     evidence.mkdir()
     rustc = ["rustc", NIGHTLY]
@@ -657,6 +754,9 @@ def main(evidence):
     fixtures(work, evidence, driver, rustc, sysroot)
     roles = tomllib.loads((ROOT / "docs/architecture/modules.toml").read_text())
     phases, targets, times = collect_production(work, evidence, driver, cargo, matrix, roles)
+    run([driver, "--seal-h2-job"])
+    for name in ("driver-receipts.tsv", "driver-receipts.sha256"):
+        shutil.copyfile(work / name, evidence / name)
     dump(evidence / "production-controls.json", real_controls(phases["warm"]))
     env = {**os.environ, "CARGO_TARGET_DIR": str(work / "stable-target"), "CARGO_TERM_COLOR": "never"}
     run(["cargo", STABLE, "fetch", "--locked", "--target", matrix["target"]], env=env)
@@ -668,13 +768,15 @@ def main(evidence):
     (evidence / "syn.tsv").write_text(syn)
     outcomes = {}
     for phase, rows in phases.items():
+        before = row_hashes(rows)
         sites, ledger = compiler_sites(scan, rows, targets)
         outcomes[phase] = {key: sites.get(key, {}).get("registration") is not None for key in ledger}
         with (evidence / f"{phase}-positions.jsonl").open("w") as stream:
             for row in rows:
-                stream.write(json.dumps(row, sort_keys=True) + "\n")
+                stream.write(json.dumps({k: v for k, v in row.items() if k != "_origin"}, sort_keys=True) + "\n")
+        compare_snapshot(evidence, phase, before, rows, outcomes[phase])
     assert outcomes["cold"] == outcomes["warm"], "compiler registration differs between cold and warm"
-    proof_controls(observer, env, evidence,
+    proof_controls(observer, env, work, evidence,
                    {"head": head, "matrix_source": matrix_source, "witnesses": list(witnesses(sites))},
                    syn, ledger)
     report = compare(syn, sites)
@@ -683,6 +785,8 @@ def main(evidence):
     position_rows = report.pop("positions")
     with (evidence / "comparison.jsonl").open("w") as stream:
         for row in position_rows:
+            if row["compiler"]:
+                row["compiler"].pop("_origin", None)
             stream.write(json.dumps(row, sort_keys=True) + "\n")
     report["timing_seconds"] = times
     report["warm_budget"] = "PASS" if times["warm"] <= 900 else "OVER"
@@ -702,6 +806,8 @@ if __name__ == "__main__":
         coverage_check(json.load(sys.stdin))
     elif sys.argv[1] == "verify-h3":
         h3_fixture_check(json.load(sys.stdin))
+    elif sys.argv[1] == "verify-snapshot":
+        snapshot_check(json.load(sys.stdin))
     else:
         assert sys.argv[1] == "run"
         main(Path(sys.argv[2]).resolve())
