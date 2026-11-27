@@ -9977,6 +9977,7 @@ executed by:
 
 ### `ops.retrieval_query_log`
 read by:
+- (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
