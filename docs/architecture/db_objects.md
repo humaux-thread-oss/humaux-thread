@@ -3466,6 +3466,7 @@ written by:
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::memory_get_frontier`
 - (no process): `maintenance::tests::partitions`
+- (no process): `maintenance::tests::retention`
 - (no process): `private-worker::tests::derived_dispatch_e2e`
 - (no process): `private-worker::tests::distill_hop_e2e`
 - (no process): `private-worker::tests::m29_attribution_e2e`
@@ -7022,6 +7023,7 @@ read by:
 - (no process): `gateway::tests::read_decoupling`
 - (no process): `gateway::tests::semantic_recall_wiring`
 - (no process): `maintenance::tests::onboarding`
+- (no process): `maintenance::tests::retention`
 - (no process): `private-worker::tests::derived_dispatch_e2e`
 - (no process): `private-worker::tests::distill_hop_e2e`
 - process(cargo-xtask): `adapters::stream_repo`
@@ -7465,6 +7467,7 @@ read by:
 written by:
 - (no process): `adapters::tests::distill_dispatch_v2`
 - (no process): `adapters::tests::maintenance_doors`
+- (no process): `maintenance::tests::retention`
 - (no process): `private-worker::tests::support::double_spend`
 
 executed by:
@@ -8045,6 +8048,7 @@ read by:
 - (no process): `adapters::tests::hot_path_indexes`
 - (no process): `adapters::tests::phase9_assessed_contract`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
+- (no process): `maintenance::tests::retention`
 - (no process): `private-worker::tests::start_manual_contribution_command_0131`
 - (no process): `private-worker::tests::support::dispatch_fence`
 - process(cargo-xtask): `adapters::distill_repo`
@@ -8108,6 +8112,7 @@ written by:
 - (no process): `consolidation-worker::tests::run_once_e2e`
 - (no process): `maintenance::tests::health_serve`
 - (no process): `maintenance::tests::onboarding`
+- (no process): `maintenance::tests::retention`
 - (no process): `maintenance::tests::serve`
 - (no process): `private-worker::tests::contribution_execution_runner`
 - (no process): `private-worker::tests::derived_dispatch_e2e`
@@ -8601,6 +8606,7 @@ read by:
 - (no process): `adapters::tests::support::contribution_fixture`
 - (no process): `consolidation-worker::tests::consolidation_hop_e2e`
 - (no process): `gateway::tests::read_decoupling`
+- (no process): `maintenance::tests::retention`
 - (no process): `public-pool::tests::public_runtime`
 - (no process): `public-pool::tests::public_trust`
 - process(cargo-xtask): `adapters::distill_repo`
@@ -8688,6 +8694,7 @@ written by:
 - (no process): `maintenance::tests::drill`
 - (no process): `maintenance::tests::measure`
 - (no process): `maintenance::tests::onboarding`
+- (no process): `maintenance::tests::retention`
 - (no process): `private-worker::tests::derived_dispatch_e2e`
 - (no process): `private-worker::tests::distill_hop_e2e`
 - process(cargo-xtask): `adapters::outbox_repo`
@@ -11574,6 +11581,7 @@ written by:
 - (no process): `maintenance::tests::drill`
 - (no process): `maintenance::tests::onboarding`
 - (no process): `maintenance::tests::partitions`
+- (no process): `maintenance::tests::retention`
 - (no process): `private-worker::tests::derived_dispatch_e2e`
 - (no process): `private-worker::tests::distill_hop_e2e`
 - (no process): `retrieval-provider::tests::dashscope_live_smoke`
