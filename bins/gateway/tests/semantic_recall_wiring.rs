@@ -6,6 +6,7 @@
 //!   ops.retrieval_embedding_rpc_calls, ops.retrieval_query_log, private.evidence_subjects,
 //!   private.memory_subjects, private.subject_roles, private.subjects, projection.private_memory_points,
 //!   projection.stream_checkpoints, projection.stream_log, projection.tenant_placements],
+//!   PostgreSQL(owner) w=[projection.card_profile_policies],
 //!   PostgreSQL(role_retrieval_worker), Qdrant(*),
 //!   UDS(retrieval-worker), UDS(serve)]; env=[CARGO_MANIFEST_DIR, HUMAUX_GATEWAY_PG_DSN,
 //!   HUMAUX_RETRIEVAL_WORKER_PG_DSN, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_GITLEAKS_SHA256,
@@ -15,7 +16,7 @@
 //!   contracts::retrieval_config, domain::authority, domain::context, domain::dataclass, domain::error,
 //!   domain::identity, domain::ids, domain::subject, domain::memory, gateway::bootstrap, gateway::context, gateway::recall, gateway::remember,
 //!   gateway::rerank_client, gateway::retrieval_embedding_client, humaux-local-secret-scan, humaux-testkit, infra-cell::permit,
-//!   infra-cell::resource, infra-cell::transport, projection::card, projection::dense, protocol::mcp,
+//!   infra-cell::resource, infra-cell::transport, projection::card, projection::dense, projection::note_chunks, protocol::mcp,
 //!   protocol::mcp_catalog,
 //!   retrieval-provider::adapters, retrieval-provider::contract, retrieval-worker::rpc, retrieval::rerank,
 //!   telemetry::degrade, telemetry::metrics]
@@ -433,13 +434,14 @@ fn seed_registry_row(
     workspace_id: Uuid,
     memory_id: Uuid,
     point_id: Uuid,
+    projection_version: &str,
 ) {
     admin
         .execute(
             "INSERT INTO projection.private_memory_points \
                (point_id,tenant_id,scope_kind,scope_id,domain,projection_kind, \
                 projection_version,embedding_version,memory_id,source_updated_at,body_sha256) \
-             SELECT $1,$2,'workspace',$3,'knowledge','ingest','v1',$4,memory_id, \
+             SELECT $1,$2,'workspace',$3,'knowledge','ingest',$6,$4,memory_id, \
                     updated_at,sha256(convert_to(content::text,'UTF8')) \
              FROM private.memory_records WHERE tenant_id=$2 AND memory_id=$5",
             &[
@@ -448,19 +450,25 @@ fn seed_registry_row(
                 &workspace_id,
                 &EMBEDDING_VERSION,
                 &memory_id,
+                &projection_version,
             ],
         )
         .expect("owner registers opaque Qdrant point identity");
 }
 
-fn seed_checkpoint(admin: &mut Client, tenant_id: Uuid, workspace_id: Uuid) {
+fn seed_checkpoint(
+    admin: &mut Client,
+    tenant_id: Uuid,
+    workspace_id: Uuid,
+    projection_version: &str,
+) {
     admin
         .execute(
             "INSERT INTO projection.stream_checkpoints \
                (tenant_id,scope_kind,scope_id,domain,projection_kind,projection_version, \
                 issued_highwater,evidence_highwater,knowledge_highwater,projection_highwater,serving) \
-             VALUES($1,'workspace',$2,'knowledge','ingest','v1',0,0,0,0,true)",
-            &[&tenant_id, &workspace_id],
+             VALUES($1,'workspace',$2,'knowledge','ingest',$3,0,0,0,0,true)",
+            &[&tenant_id, &workspace_id, &projection_version],
         )
         .expect("owner seeds the trusted serving version");
 }
@@ -475,6 +483,7 @@ fn payload(
         workspace_id,
         humaux_domain::authority::MemoryId::new(),
         source_updated_at,
+        "v1",
     )
 }
 
@@ -485,6 +494,7 @@ fn payload_for_memory(
     workspace_id: Uuid,
     memory_id: humaux_domain::authority::MemoryId,
     source_updated_at: time::OffsetDateTime,
+    projection_version: &str,
 ) -> humaux_adapters::qdrant::IndexablePayload {
     QdrantPointPayload {
         memory_id,
@@ -500,7 +510,7 @@ fn payload_for_memory(
         created_at: source_updated_at,
         effective_at: source_updated_at,
         embedding_version: EMBEDDING_VERSION.to_owned(),
-        projection_version: "v1".to_owned(),
+        projection_version: projection_version.to_owned(),
         source_stream_seq: 0,
         data_class: DataClass::Internal,
         egress_disposition: EgressDisposition::Allowed,
@@ -579,8 +589,9 @@ fn happy_path_placement_and_point_hit() {
             handle.workspace_id,
             context_row.memory_id,
             point_id,
+            "v1",
         );
-        seed_checkpoint(&mut admin, handle.tenant_id, handle.workspace_id);
+        seed_checkpoint(&mut admin, handle.tenant_id, handle.workspace_id, "v1");
         let source_updated_at = time::OffsetDateTime::now_utc();
 
         let collection = format!("wiring_happy_{}", Uuid::now_v7().simple());
@@ -881,7 +892,7 @@ fn wrong_dimension_vector_from_port_is_never_hydrated() {
         let collection = format!("wiring_wrong_dim_{}", Uuid::now_v7().simple());
         let mut admin = handle.owner_client().expect("owner client for placement");
         seed_tenant_placement(&mut admin, handle.tenant_id, &collection);
-        seed_checkpoint(&mut admin, handle.tenant_id, handle.workspace_id);
+        seed_checkpoint(&mut admin, handle.tenant_id, handle.workspace_id, "v1");
 
         rt.block_on(async {
             let pool = Arc::new(
@@ -989,8 +1000,9 @@ fn recall_stage_ms_cover_at_least_ninety_percent_of_in_process_search_time() {
             handle.workspace_id,
             context_row.memory_id,
             point_id,
+            "v1",
         );
-        seed_checkpoint(&mut admin, handle.tenant_id, handle.workspace_id);
+        seed_checkpoint(&mut admin, handle.tenant_id, handle.workspace_id, "v1");
         let source_updated_at = time::OffsetDateTime::now_utc();
         let collection = format!("c30_wiring_stage_{}", Uuid::now_v7().simple());
         let cell = CellId(Uuid::now_v7());
@@ -1203,8 +1215,9 @@ fn a_transient_query_embedding_failure_fails_fast_with_one_worker_call() {
             handle.workspace_id,
             context_row.memory_id,
             point_id,
+            "v1",
         );
-        seed_checkpoint(&mut admin, handle.tenant_id, handle.workspace_id);
+        seed_checkpoint(&mut admin, handle.tenant_id, handle.workspace_id, "v1");
         let source_updated_at = time::OffsetDateTime::now_utc();
         let collection = format!("wiring_fail_fast_{}", Uuid::now_v7().simple());
         let cell = CellId(Uuid::now_v7());
@@ -1370,8 +1383,9 @@ impl LogEnv {
             handle.workspace_id,
             context_row.memory_id,
             point_id,
+            "v1",
         );
-        seed_checkpoint(&mut admin, handle.tenant_id, handle.workspace_id);
+        seed_checkpoint(&mut admin, handle.tenant_id, handle.workspace_id, "v1");
         let collection = format!("t_ret_1b_{}", Uuid::now_v7().simple());
         seed_tenant_placement(&mut admin, handle.tenant_id, &collection);
         let cell = CellId(Uuid::now_v7());
@@ -1982,6 +1996,7 @@ fn hybrid_vector(index: usize) -> Vec<f32> {
 enum Shape {
     /// No bending: the real server answers both legs.
     Real,
+    ExpectGrouped,
     /// The sparse request (`using: bm25`) answers HTTP 500.
     SparseStatus500,
     /// The sparse request fails at the transport, as a timeout does.
@@ -2056,6 +2071,15 @@ impl IntraCellHttpTransport for ShapedTransport {
             _ => {}
         }
         let dense = is_dense_query(&request);
+        if matches!(self.shape, Shape::ExpectGrouped) && (dense || is_sparse_query(&request)) {
+            assert!(
+                request.path.split_once('?').is_some_and(|(path, query)| {
+                    path.ends_with("/points/query/groups") && query == "consistency=quorum"
+                }),
+                "grouped read must use the production Qdrant endpoint: {}",
+                request.path
+            );
+        }
         let mut response = self.inner.execute(permit, request).await?;
         if let (Shape::DropDensePoint(point), true) = (self.shape, dense) {
             let wire = serde_json::json!(point.to_string());
@@ -2102,6 +2126,15 @@ impl HybridEnv {
         tag: &str,
         subject_ids: Vec<humaux_domain::subject::SubjectId>,
     ) -> Self {
+        Self::seed_version(handle, tag, subject_ids, "v1")
+    }
+
+    fn seed_version(
+        handle: &mut Handle,
+        tag: &str,
+        subject_ids: Vec<humaux_domain::subject::SubjectId>,
+        projection_version: &str,
+    ) -> Self {
         let mut admin = handle.owner_client().expect("owner client for setup");
         let (mut memories, mut evidences, mut points) = (Vec::new(), Vec::new(), Vec::new());
         for (index, text) in HYBRID_TEXTS.into_iter().enumerate() {
@@ -2116,12 +2149,18 @@ impl HybridEnv {
                 handle.workspace_id,
                 row.memory_id,
                 point,
+                projection_version,
             );
             memories.push(row.memory_id);
             evidences.push(row.evidence_id);
             points.push(point);
         }
-        seed_checkpoint(&mut admin, handle.tenant_id, handle.workspace_id);
+        seed_checkpoint(
+            &mut admin,
+            handle.tenant_id,
+            handle.workspace_id,
+            projection_version,
+        );
         let collection = format!("wiring_{tag}_{}", Uuid::now_v7().simple());
         seed_tenant_placement(&mut admin, handle.tenant_id, &collection);
         let cell = CellId(Uuid::now_v7());
@@ -2145,6 +2184,7 @@ impl HybridEnv {
                     workspace_id,
                     humaux_domain::authority::MemoryId(memories[index]),
                     time::OffsetDateTime::now_utc(),
+                    projection_version,
                 )
                 .with_subject_ids(subject_ids.clone());
                 upsert_fenced(
@@ -2419,6 +2459,44 @@ fn hybrid_recall_returns_a_lexical_only_memory_only_with_the_sparse_leg_on() {
             on["provenance"]["stage_ms"]
         );
         env.teardown(&handle);
+    });
+}
+
+#[test]
+fn grouped_hybrid_recall_reaches_qdrant_with_gateway_read_only_permit() {
+    run_db_fixture::<Fixture, _>("semantic_recall_wiring_grouped_hybrid", |mut handle| {
+        handle.assert_gateway_login();
+        let projection_version = format!("grouped-{}", Uuid::now_v7().simple());
+        let mut admin = handle.owner_client().expect("owner client for setup");
+        let env = HybridEnv::seed_version(&mut handle, "grouped", Vec::new(), &projection_version);
+        let profile = humaux_projection::note_chunks::NOTE_CHUNKS_V1_PROFILE_HASH;
+        // dep: PostgreSQL(owner) — seed the isolated serving version's chunk policy.
+        admin
+            .execute(
+                "INSERT INTO projection.card_profile_policies \
+                 (domain,projection_kind,projection_version,note_chunk_profile_hash) \
+                 VALUES ('knowledge','ingest',$1,$2)",
+                &[&projection_version, &profile],
+            )
+            .expect("seed the fixture serving projection chunk profile");
+        let answer = env.recall(&handle, Shape::ExpectGrouped, true);
+        // dep: PostgreSQL(owner) — delete the fixture's chunk policy.
+        admin
+            .execute(
+                "DELETE FROM projection.card_profile_policies \
+                 WHERE domain='knowledge' AND projection_kind='ingest' AND projection_version=$1",
+                &[&projection_version],
+            )
+            .expect("cleanup fixture chunk profile");
+        env.teardown(&handle);
+
+        let answer = answer.expect("healthy grouped recall through QdrantReadOnly (#158)");
+        assert_eq!(
+            answer["completeness"]["lanes"],
+            serde_json::json!({ "dense": "ok", "sparse": "ok" }),
+        );
+        assert!(returned_ids(&answer).contains(&env.memories[4].to_string()));
+        assert!(!has_degradation(&answer, "SPARSE_LANE_UNAVAILABLE"));
     });
 }
 
