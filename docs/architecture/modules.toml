@@ -536,16 +536,6 @@ targets = [
 
 [[direction_wiring]]
 file = "bins/gateway/src/bootstrap.rs"
-item = "bootstrap::GuardPersistence::record"
-profile = "humaux_gateway/lib []"
-kind = "outbound-item"
-basis = "ADR-0139:32,49,61; independent audit persistence implements the application audit port"
-targets = [
-  { symbol = "humaux_adapters::independent_audit::PostgresIndependentAudit::new", definition = "crates/adapters/src/independent_audit.rs", facades = [], sites = ["body.s1.c0.n1:call"] },
-]
-
-[[direction_wiring]]
-file = "bins/gateway/src/bootstrap.rs"
 item = "bootstrap::GuardPersistence::reserve"
 profile = "humaux_gateway/lib []"
 kind = "outbound-item"
