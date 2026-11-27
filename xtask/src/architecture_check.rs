@@ -5961,6 +5961,7 @@ fn direction_h2_apply(
             report.hold(site, "stale-compiler-registration");
             continue;
         };
+        let kind = **kind;
         let (wiring, outbound) = direction_usage(graph, site, roles);
         let assembly = || {
             let point = &row["compiler"]["selected_name"];
@@ -5972,7 +5973,7 @@ fn direction_h2_apply(
                 ]))
                 .is_ok_and(|point| graph.direction_assemblies.contains(&point))
         };
-        let legacy = *kind != DirectionRegistration::OutboundItem
+        let legacy = kind != DirectionRegistration::OutboundItem
             && wiring
             && matches!(
                 entry.symbol.as_str(),
@@ -5985,7 +5986,7 @@ fn direction_h2_apply(
                 &row["compiler"],
                 (wiring, outbound),
                 direction_h2_deferred_wiring(site, roles),
-                *kind,
+                kind,
                 roles,
             );
         if !authorized || !direction_h2_match(row, entry, site, roles) {
@@ -5996,7 +5997,7 @@ fn direction_h2_apply(
             (*entry).clone(),
             (
                 site.line,
-                *kind != DirectionRegistration::OutboundItem,
+                kind != DirectionRegistration::OutboundItem,
                 outbound,
             ),
         );
