@@ -43,7 +43,7 @@ CALLABLE_IDENTITY = (
     "span", "span_end", "expansion_span", "from_expansion", "owner", "kind", "spelling",
     "unit", "declared", "selected", "source_role", "target_role", "qualified_trait", "unresolved",
 )
-NATIVE_WIDTH = 90
+NATIVE_WIDTH = 94
 IMMEDIATE = {"option-and-then", "runtime-block-on"}
 
 # Exact production positions from DENY-REG-A's h3-admission-audit.tsv and H2 artifact 15184848790.
@@ -82,6 +82,25 @@ H3C_TARGETS = dict(zip(H3C_SITES, (
     "role_hygiene::dsn_user", "role_hygiene::probe_options", "role_hygiene::role_dsn",
     "maintenance_repo::MaintenanceServe::new", "maintenance_repo::PartitionRetention::new",
 ), strict=True))
+POOL_FACTS = {"instantiated_pool", "propagates_error", "resource_sink", "single_connection_site"}
+ALLOWLIST_FACTS = {"allowlist_value", "allowlist_branch", "login_sink"}
+QUOTA_FACTS = {"quota_reference", "quota_constructor"}
+GUARD_FACTS = {"guard_impl", "mutable_argument"}
+ASSEMBLY_FACTS = {"concrete_guard", "application_port"}
+H3C_REQUIRED = {
+    "007": POOL_FACTS,
+    "027": ALLOWLIST_FACTS, "028": ALLOWLIST_FACTS,
+    "050": POOL_FACTS | {"block_on_first"}, "055": POOL_FACTS | {"result_arm"},
+    "056": POOL_FACTS | {"parameter_validation"},
+    "068": {"static_default", "policy_slot"},
+    "077": {"unit_result", "propagates_error", "before_pool", "before_listener", "unique_compiled_install"},
+    "078": QUOTA_FACTS, "079": QUOTA_FACTS, "080": QUOTA_FACTS,
+    "085": GUARD_FACTS, "086": GUARD_FACTS, "087": GUARD_FACTS, "088": {"guard_impl"},
+    "099": {"optional_user", "async_and_then", "deploy_use"},
+    "100": {"probe_options", "propagates_error", "probe_sink"},
+    "102": {"optional_dsn", "derived_success", "single_deploy_caller"},
+    "serve-assembly": ASSEMBLY_FACTS, "retention-assembly": ASSEMBLY_FACTS,
+}
 
 FIXTURE = {
     ("inbound.rs", 8): ("inbound.rs", 6, "ALLOW"),
@@ -833,7 +852,8 @@ def h3c_checks(row):
         pool = symbol.rsplit("::", 1)[0]
         return {"instantiated_pool": n[74] == pool and shape == f"Future<core::result::Result<{pool}>>",
                 "propagates_error": n[88] != "-",
-                "resource_sink": n[81] in {"humaux_application::membership_admin::apply",
+                "result_arm": n[93] == "true",
+                "resource_sink": n[92] == "true" or n[81] in {"humaux_application::membership_admin::apply",
                                             "humaux_application::role_rotation::rotate",
                                             "humaux_adapters::role_hygiene::deploy_checks"} and n[82] == "0",
                 "block_on_first": n[25] == "runtime-block-on" and n[24] != "-" and n[89] == "0"}
@@ -841,6 +861,8 @@ def h3c_checks(row):
         return {"unit_result": shape == "core::result::Result<()>", "propagates_error": n[88] != "-"}
     if symbol.startswith("humaux_adapters::email::RecipientAllowlist::"):
         return {"allowlist_value": shape == "humaux_adapters::email::RecipientAllowlist",
+                "allowlist_branch": (symbol.endswith("::allow_all") and n[90] == "blank")
+                                    or (symbol.endswith("::parse") and n[90] == "configured"),
                 "login_sink": n[81:83] == ["humaux_adapters::login_repo::PostgresPasswordlessLogin::new", "5"]}
     if symbol == "humaux_adapters::role_hygiene::dsn_user":
         return {"optional_user": shape == "core::option::Option<alloc::string::String>",
@@ -851,7 +873,7 @@ def h3c_checks(row):
                 "propagates_error": n[88] != "-",
                 "probe_sink": n[81:83] == ["humaux_adapters::role_hygiene::deploy_checks", "1"]}
     if symbol == "humaux_adapters::role_hygiene::role_dsn":
-        return {"optional_dsn": shape == "core::option::Option<alloc::string::String>"}
+        return {"optional_dsn": shape == "core::option::Option<alloc::string::String>", "derived_success": n[91] == "true"}
     if symbol == "humaux_adapters::postgres::commercial_write_quota":
         forwarded = row.get("sink_body_origin", "").rsplit("\t", 1)[-1].split(",")
         return {"quota_reference": shape == "&dyn humaux_adapters::quota_reservation_port::QuotaReservationPort",
@@ -897,6 +919,32 @@ def h3c_positions(sites, rows):
         row["kind"] == "call" and not row["from_expansion"]
         and row["registration_symbol"] == "humaux_adapters::retrieve::install_token_keys" for row in rows
     ) == 1
+    def startup(spelling, kind, line, column, selected):
+        return [row["native"] for row in rows if row["kind"] == kind and row["spelling"] == spelling
+                and row["span"] == {"file": "bins/gateway/src/main.rs", "line": line, "column": column}
+                and not row["from_expansion"] and (row["selected"] or {}).get("path") == selected]
+    builds = startup("build", "method", 161, 33, "humaux_gateway::bootstrap::GatewayBootstrap::build")
+    listeners = startup("tokio::net::TcpListener::bind", "call", 184, 20, "tokio::net::TcpListener::bind")
+    install_checks["before_listener"] = (len(builds) == len(listeners) == 1 and
+        builds[0][0] == listeners[0][0] and builds[0][88] == listeners[0][88] != "-"
+        and int(builds[0][89]) < int(listeners[0][89]))
+    callers = [row for row in rows if row["registration_symbol"] == "humaux_maintenance::roles::maintenance_dsn"]
+    focused["102"][1]["single_deploy_caller"] = (len(callers) == 1 and callers[0]["kind"] == "call"
+        and not callers[0]["from_expansion"] and callers[0].get("observer_key") == [
+            "bins/maintenance/src/roles.rs", "roles::deploy_check", "humaux-maintenance/bin []", "body.s6.c0.n1", "call"])
+    for point in ("007", "050", "055", "056"):
+        site, checks = focused[point]
+        call = site["compiler"]
+        following = [row for row in rows if row["kind"] == "call" and not row["from_expansion"]
+                     and row["unit"] == call["unit"] and row["native"][0] == call["native"][0]]
+        checks["single_connection_site"] = sum(row["registration_symbol"] == call["registration_symbol"] for row in following) == 1
+        if point == "056":
+            checked = {row["registration_symbol"] for row in following
+                       if row["native"][88] == call["native"][88] != "-" and int(row["native"][89]) < int(call["native"][89])}
+            checks["parameter_validation"] = {
+                "humaux_application::role_rotation::rotation_targets", "humaux_application::role_rotation::prepare_passwords",
+                "humaux_maintenance::roles::placeholders_from",
+            } <= checked
     return focused
 
 
@@ -910,6 +958,13 @@ def h3c_position(payload):
             and row["kind"] == "call" and row["verdict"] == "DENY" and not row["from_expansion"]), f"H3C {point} position changed"
     assert row["registration_symbol"] == f"humaux_adapters::{H3C_TARGETS[point]}", f"H3C {point} definition changed"
     return row
+
+
+def h3c_requirements(report):
+    assert set(report) == set(H3C_REQUIRED), "H3C position inventory changed"
+    missing = {point: sorted(fields - {key for key, present in report[point][1].items() if present is True})
+               for point, fields in H3C_REQUIRED.items()}
+    assert not any(missing.values()), f"missing required H3C compiler facts: {missing}"
 
 
 def observer_fixture(observer, env, work, evidence, driver, sysroot, matrix_source):
@@ -1030,8 +1085,17 @@ def observer_fixture(observer, env, work, evidence, driver, sysroot, matrix_sour
     assert slot == control["native"][42]
     assert slot in control["sink_body_origin"].rsplit("\t", 1)[-1].split(",")
     assert slot not in candidate["sink_body_origin"].rsplit("\t", 1)[-1].split(",")
-    all_witnesses = [witness(sites[key]) for key in ledger]
-    pinned = {"head": head, "matrix_source": matrix_source, "witnesses": all_witnesses}
+    async_fixtures = {}
+    for site in sites.values():
+        row = site.get("compiler")
+        if site["key"][2] == "r4/bin []" and row and row["registration_symbol"] == "r4::public_projection::h3c_dsn":
+            owner = row["owner"].split("::{closure#")[0]
+            assert owner not in async_fixtures, owner
+            async_fixtures[owner] = site
+    assert len(async_fixtures) == 7
+    all_witnesses = [*(witness(sites[key]) for key in ledger), *(witness(site) for site in async_fixtures.values())]
+    pinned = {"head": head, "matrix_source": matrix_source, "witnesses": all_witnesses,
+              "h3c": {owner: site["key"] for owner, site in async_fixtures.items()}}
 
     def observe(payload):
         dump(proof_dir / "compiler-proof.json", payload)
@@ -1052,6 +1116,12 @@ def observer_fixture(observer, env, work, evidence, driver, sysroot, matrix_sour
 
     observed = observe(pinned)
     assert "compiler-proof-rejected\t" not in observed, observed
+    async_report, = (json.loads(line.split("\t", 1)[1]) for line in observed.splitlines() if line.startswith("compiler-h3c\t"))
+    async_python = {owner: [site["key"], {"async_and_then": async_and_then(site["compiler"])}]
+                    for owner, site in async_fixtures.items()}
+    assert async_report == async_python and sum(v[1]["async_and_then"] for v in async_report.values()) == 1
+    assert async_report["inbound::h3c_option"][1]["async_and_then"]
+    dump(evidence / "h3c-option-rust-checks.json", async_report)
     actual = decisions(observed)
     assert actual == approved, {name: ("ALLOW" if key in actual else "H", allowed)
                                 for name, (key, allowed) in bindings.items() if (key in actual) != allowed}
@@ -1397,6 +1467,7 @@ def main(evidence):
                     "witnesses": [*witnesses(sites), *(witness(site) for site, _ in focused.values())],
                     "h3c": {point: site["key"] for point, (site, _) in focused.items()}},
                    syn, ledger, h3c["warm"])
+    h3c_requirements(h3c["warm"])
     report = compare(syn, sites)
     report["registrations"] = dict(Counter("exact-match" if match else "stale"
                                            for match in outcomes["warm"].values()))
@@ -1408,7 +1479,9 @@ def main(evidence):
             stream.write(json.dumps(row, sort_keys=True) + "\n")
     report["timing_seconds"] = times
     report["warm_budget"] = "PASS" if times["warm"] <= 900 else "OVER"
-    report["scope"] = "Callable identities, compiler re-export receipts and exact U3 calls. D7a remains separate."
+    report["scope"] = "Callable identities, compiler re-export receipts, exact U3 calls and focused H3C evidence."
+    report["h3c"] = {"positions": len(h3c["warm"]), "evidence_only": True,
+                     "production_pg_085_088": "HOLD", "checks": "warm-h3c-checks.json"}
     dump(evidence / "report.json", report)
     print(json.dumps(report, indent=2), flush=True)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")

@@ -5715,7 +5715,7 @@ fn direction_h2_origin(root: &Path, origin: &str, compiler: &serde_json::Value) 
     else {
         return false;
     };
-    let Some((native, route)) = native_and_route.split_at_checked(90) else {
+    let Some((native, route)) = native_and_route.split_at_checked(94) else {
         return false;
     };
     let hops = match route {
@@ -5980,6 +5980,9 @@ fn direction_h3c_checks(
     let flow = |sink, slot| field(81) == sink && field(82) == slot;
     let optional_string = "core::option::Option<alloc::string::String>";
     let policy = "humaux_adapters::byok::ssrf::CustomEndpointPolicy";
+    let async_and_then = field(25) == "option-and-then"
+        && field(26) == "core"
+        && !["-", field(0)].contains(&field(55));
     if let Some((pool, method)) = symbol.rsplit_once("::")
         && pool.starts_with("humaux_adapters::postgres::")
         && matches!(method, "connect" | "connect_with")
@@ -5994,7 +5997,8 @@ fn direction_h3c_checks(
         return serde_json::json!({
             "instantiated_pool": field(74) == pool && shape == format!("Future<core::result::Result<{pool}>>"),
             "propagates_error": field(88) != "-",
-            "resource_sink": resource_sink,
+            "result_arm": field(93) == "true",
+            "resource_sink": resource_sink || field(92) == "true",
             "block_on_first": field(25) == "runtime-block-on" && field(24) != "-" && field(89) == "0",
         });
     }
@@ -6004,11 +6008,14 @@ fn direction_h3c_checks(
         }
         "humaux_adapters::role_hygiene::dsn_user" => serde_json::json!({
             "optional_user": shape == optional_string,
-            "async_and_then": field(25) == "option-and-then" && field(26) == "core" && !["-", field(0)].contains(&field(55)),
+            "async_and_then": async_and_then,
             "deploy_use": field(83) != "-" && field(87) == "humaux_application::role_rotation::deploy_check",
         }),
+        "r4::public_projection::h3c_dsn" if root.ends_with("h2-work/observer-fixture") => {
+            serde_json::json!({"async_and_then": async_and_then})
+        }
         "humaux_adapters::role_hygiene::role_dsn" => {
-            serde_json::json!({"optional_dsn": shape == optional_string})
+            serde_json::json!({"optional_dsn": shape == optional_string, "derived_success": field(91) == "true"})
         }
         "humaux_adapters::role_hygiene::probe_options" => serde_json::json!({
             "probe_options": shape == "core::option::Option<sqlx_postgres::options::PgConnectOptions>",
@@ -6046,6 +6053,8 @@ fn direction_h3c_checks(
         _ if symbol.starts_with("humaux_adapters::email::RecipientAllowlist::") => {
             serde_json::json!({
                 "allowlist_value": shape == "humaux_adapters::email::RecipientAllowlist",
+                "allowlist_branch": symbol.ends_with("::allow_all") && field(90) == "blank"
+                    || symbol.ends_with("::parse") && field(90) == "configured",
                 "login_sink": flow("humaux_adapters::login_repo::PostgresPasswordlessLogin::new", "5"),
             })
         }
@@ -6124,9 +6133,123 @@ fn direction_h3c_report(
                     && fields.nth(10) == Some("humaux_adapters::retrieve::install_token_keys")
             })
             .count();
+        let mut startup = BTreeMap::<_, Vec<_>>::new();
+        for row in origins
+            .lines()
+            .filter(|line| line.contains("bins/gateway/src/main.rs"))
+        {
+            let fields = row.split('\t').collect::<Vec<_>>();
+            if fields.len() < 114 || fields[11] != "false" {
+                continue;
+            }
+            let point = match (fields[5], fields[9], fields[19]) {
+                (
+                    "bins/gateway/src/main.rs:161:33",
+                    "method",
+                    "humaux_gateway::bootstrap::GatewayBootstrap::build",
+                ) => "build",
+                ("bins/gateway/src/main.rs:184:20", "call", "tokio::net::TcpListener::bind") => {
+                    "listener"
+                }
+                _ => continue,
+            };
+            startup.entry(point).or_default().push((
+                fields[24],
+                fields[112],
+                fields[113].parse::<usize>().ok(),
+            ));
+        }
+        let before_listener = match (startup.get("build"), startup.get("listener")) {
+            (Some(builds), Some(listeners)) => match (builds.as_slice(), listeners.as_slice()) {
+                ([(build, block, Some(first))], [(listener, later, Some(second))]) => {
+                    build == listener && block == later && first < second
+                }
+                _ => false,
+            },
+            _ => false,
+        };
         let checks = &mut report.get_mut("077").expect("checked focus point").1;
         checks["before_pool"] = before.into();
         checks["unique_compiled_install"] = (count == 1).into();
+        checks["before_listener"] = before_listener.into();
+    }
+    if let Some((_, checks)) = report.get_mut("102") {
+        let mut callers = origins.lines().filter(|row| {
+            row.split('\t').nth(22) == Some("humaux_maintenance::roles::maintenance_dsn")
+        });
+        let sole = callers.next().is_some_and(|row| {
+            let fields = row.split('\t').collect::<Vec<_>>();
+            fields[5] == "bins/maintenance/src/roles.rs:189:23"
+                && fields[8].starts_with("roles::deploy_check::{closure#")
+                && fields[9] == "call"
+                && fields[11] == "false"
+                && graph
+                    .direction_refs
+                    .iter()
+                    .filter(|site| {
+                        direction_h2_key(site)
+                            == [
+                                "bins/maintenance/src/roles.rs",
+                                "roles::deploy_check",
+                                "humaux-maintenance/bin []",
+                                "body.s6.c0.n1",
+                                "call",
+                            ]
+                            && site.source_start == (189, 23)
+                    })
+                    .count()
+                    == 1
+        }) && callers.next().is_none();
+        checks["single_deploy_caller"] = sole.into();
+    }
+    for point in ["007", "050", "055", "056"] {
+        let Some((key, checks)) = report.get_mut(point) else {
+            continue;
+        };
+        let row = &witnesses[key]["compiler"];
+        let mut count = 0;
+        let mut checked = BTreeSet::new();
+        for origin in origins.lines() {
+            let fields = origin.split('\t').collect::<Vec<_>>();
+            if fields.len() < 118
+                || fields[9] != "call"
+                || fields[11] != "false"
+                || fields[24] != row["native"][0]
+                || !fields[..5]
+                    .iter()
+                    .zip(row["unit"].as_array().expect("validated unit"))
+                    .all(|(field, unit)| *field == unit)
+            {
+                continue;
+            }
+            count += usize::from(fields[22] == row["registration_symbol"]);
+            if point == "056"
+                && fields[112] != "-"
+                && fields[112] == row["native"][88]
+                && fields[113]
+                    .parse::<usize>()
+                    .ok()
+                    .zip(
+                        row["native"][89]
+                            .as_str()
+                            .and_then(|slot| slot.parse::<usize>().ok()),
+                    )
+                    .is_some_and(|(left, right)| left < right)
+            {
+                checked.insert(fields[22]);
+            }
+        }
+        checks["single_connection_site"] = (count == 1).into();
+        if point == "056" {
+            checks["parameter_validation"] = [
+                "humaux_application::role_rotation::rotation_targets",
+                "humaux_application::role_rotation::prepare_passwords",
+                "humaux_maintenance::roles::placeholders_from",
+            ]
+            .into_iter()
+            .all(|symbol| checked.contains(symbol))
+            .into();
+        }
     }
     println!("compiler-h3c\t{}", serde_json::json!(report));
     Ok(())
