@@ -6344,6 +6344,7 @@ fn recalled_memory_ids(structured: &Value) -> Vec<String> {
 }
 
 const REUSE_R1_QUERY: &str = "operation receipt scoped context";
+const REUSE_R3_QUERY: &str = "助听器阿里关键词核对";
 
 struct RecallProjectWire<'a> {
     address: SocketAddr,
@@ -6413,17 +6414,18 @@ fn seed_recall_project_fixture(
     handle: &mut Handle,
     content: impl Fn(usize) -> Value,
 ) -> ([Uuid; 5], Uuid, Vec<RecallPoint>) {
-    seed_recall_project_fixture_with_types(handle, content, &["NOTE"; 4])
+    seed_recall_project_fixture_with_types(handle, REUSE_R1_QUERY, content, &["NOTE"; 4])
 }
 
 fn seed_recall_project_fixture_with_types(
     handle: &mut Handle,
+    query: &str,
     content: impl Fn(usize) -> Value,
     memory_types: &[&str],
 ) -> ([Uuid; 5], Uuid, Vec<RecallPoint>) {
     let tenant = handle.tenant_id;
     let workspace = handle.workspace_id;
-    let q = semantic_vector(REUSE_R1_QUERY);
+    let q = semantic_vector(query);
     let projects = ["current", "another", "archived", "outside route", "Unfiled"]
         .map(|title| {
             let project = Uuid::now_v7();
@@ -6455,6 +6457,7 @@ fn seed_recall_project_fixture_with_types(
         .enumerate()
         .map(|(i, memory_type)| {
             let sources = match i {
+                1 if *memory_type == "STATE" => vec![other],
                 1 => vec![current, other],
                 2 => vec![archived, outside, unfiled],
                 3 => vec![],
@@ -7416,13 +7419,30 @@ fn context_startup_reference_uses_customer_free_recall() {
             "lesson four outside item cap",
             "assistive-device customer method",
         ];
-        let ([current, ..], task, points) = seed_recall_project_fixture_with_types(
+        let ([current, other, ..], task, points) = seed_recall_project_fixture_with_types(
             &mut handle,
+            REUSE_R3_QUERY,
             |i| json!({"key_claim": if i == 3 { labels[i].repeat(1500) } else { labels[i].to_owned() }}),
             &[
                 "LESSON", "STATE", "LESSON", "LESSON", "LESSON", "LESSON", "LESSON", "LESSON",
             ],
         );
+        handle
+            .admin
+            .execute(
+                "UPDATE coord.tasks SET title=$2 WHERE task_id=$1",
+                &[&task, &REUSE_R3_QUERY],
+            )
+            .unwrap();
+        for (project, title) in [(current, "助听器阿里"), (other, "香氛阿里")] {
+            handle
+                .admin
+                .execute(
+                    "UPDATE private.continuity_projects SET title=$2 WHERE project_id=$1",
+                    &[&project, &title],
+                )
+                .unwrap();
+        }
         let customer = seed_subject_row(&mut handle, "Customer R3");
         handle.admin.execute(
             "INSERT INTO private.subject_roles (tenant_id,subject_id,role) VALUES ($1,$2,'CUSTOMER')",
@@ -7471,7 +7491,7 @@ fn context_startup_reference_uses_customer_free_recall() {
                     client,
                     handle.workspace_id,
                     current,
-                    allowed_customer,
+                    [allowed_customer, customer],
                     &probe,
                     &labels,
                 )
@@ -7504,7 +7524,7 @@ async fn check_startup_reference(
     let base = assert_tool_response(&base, ToolName::Context);
     assert!(base.get("reference").is_none());
     let mut off = plain.clone();
-    off["reference"] = json!({"project_id": current, "query": REUSE_R1_QUERY, "max_bytes": 0});
+    off["reference"] = json!({"project_id": current, "query": REUSE_R3_QUERY, "max_bytes": 0});
     let (status, disabled) = client
         .request("tools/call", call_params("context", off))
         .await;
@@ -7524,7 +7544,7 @@ async fn check_startup_reference(
     );
 
     let mut opt_in = plain.clone();
-    opt_in["reference"] = json!({"query": REUSE_R1_QUERY});
+    opt_in["reference"] = json!({});
     let (status, reply) = client
         .request("tools/call", call_params("context", opt_in))
         .await;
@@ -7572,11 +7592,11 @@ async fn check_startup_customer_scope(
     client: ContextWire<'_>,
     workspace: Uuid,
     current: Uuid,
-    allowed_customer: Uuid,
+    [allowed_customer, other_customer]: [Uuid; 2],
     probe: &RecallFailureProbe,
     labels: &[&str; 8],
 ) {
-    let unbound = json!({"workspace_id": workspace, "reference": {"query": REUSE_R1_QUERY}});
+    let unbound = json!({"workspace_id": workspace, "reference": {"query": REUSE_R3_QUERY}});
     let (status, unbound) = client
         .request("tools/call", call_params("context", unbound))
         .await;
@@ -7593,7 +7613,7 @@ async fn check_startup_customer_scope(
     );
 
     let explicit = json!({"workspace_id": workspace, "reference": {
-        "project_id": current, "query": REUSE_R1_QUERY, "subject_ids": [allowed_customer]
+        "project_id": current, "query": REUSE_R3_QUERY, "subject_ids": [allowed_customer]
     }});
     let (status, scoped) = client
         .request("tools/call", call_params("context", explicit))
@@ -7606,10 +7626,27 @@ async fn check_startup_customer_scope(
         "eligible explicit-customer reference: {scoped_ref}"
     );
     assert!(
-        !scoped_ref.contains(labels[2]) && !scoped_ref.contains("another"),
+        !scoped_ref.contains(labels[2]) && !scoped_ref.contains("香氛阿里"),
         "R2 closure and source redaction: {scoped_ref}"
     );
     assert_eq!(probe.calls.load(Ordering::SeqCst), 2);
+    let empty = json!({"workspace_id": workspace, "reference": {
+        "project_id": current, "query": REUSE_R3_QUERY, "subject_ids": [other_customer]
+    }});
+    let (status, empty) = client
+        .request("tools/call", call_params("context", empty))
+        .await;
+    assert_eq!(status, 200, "{empty}");
+    assert!(
+        assert_tool_response(&empty, ToolName::Context)
+            .get("reference")
+            .is_none()
+    );
+    assert_eq!(
+        probe.calls.load(Ordering::SeqCst),
+        3,
+        "empty recall makes one attempt"
+    );
 }
 
 #[test]
