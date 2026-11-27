@@ -294,9 +294,7 @@ impl GatewayPostgresProbe for RuntimeDbPool {
                     .is_some_and(|code| matches!(code.as_ref(), "42883" | "3F000")) =>
             {
                 // On a schema older than the read door the ordered head is also absent.
-                let head = REQUIRED_MIGRATIONS
-                    .last()
-                    .expect("build requires migrations");
+                let head = required.last().expect("build requires migrations");
                 Err(format!("cannot verify required migration {head}: {error}"))
             }
             Err(error) => Err(error.to_string()),
