@@ -1263,7 +1263,7 @@ async fn materialize_private_read_serving_in_txn(
         subject_ids,
         // §8.5.1/ADR-0030 D-D: affect re-check (per annotation, effective intensity) too.
         affect,
-        customer.as_ref(),
+        if startup_reference.is_some() { None } else { customer.as_ref() },
     )
     .await
     .map_err(RetrieveError::FinalMaterialization)?;
