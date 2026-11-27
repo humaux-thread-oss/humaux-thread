@@ -932,7 +932,18 @@ impl GatewayMcpApplication {
             }
             Err(reason) => reason,
         };
-        eprintln!("humaux-gateway: context request_id={request_id} {reason}");
+        match reason {
+            "reference_budget" => eprintln!("humaux-gateway: context reference_budget"),
+            "reference_project_unresolved" => {
+                eprintln!("humaux-gateway: context reference_project_unresolved")
+            }
+            "reference_query_unavailable" => {
+                eprintln!("humaux-gateway: context reference_query_unavailable")
+            }
+            "reference_no_hits" => eprintln!("humaux-gateway: context reference_no_hits"),
+            "reference_timeout" => eprintln!("humaux-gateway: context reference_timeout"),
+            _ => eprintln!("humaux-gateway: context reference_unavailable"),
+        }
         base
     }
 

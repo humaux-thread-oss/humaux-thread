@@ -2344,7 +2344,6 @@ pub struct PostgresRecallHydration<'a> {
     read_affect: AffectMatchReadPort,
     read_texts: MemoryTextReadPort,
     read_projects: ProjectAttributionReadPort,
-    startup_reference: Option<Uuid>,
 }
 
 impl<'a> PostgresRecallHydration<'a> {
@@ -2360,17 +2359,15 @@ impl<'a> PostgresRecallHydration<'a> {
             read_affect,
             read_texts,
             read_projects,
-            startup_reference: None,
         }
     }
+}
 
-    #[must_use]
-    pub fn for_startup_reference(mut self, project_id: Uuid) -> Self {
-        self.startup_reference = Some(project_id);
-        self
-    }
+#[async_trait::async_trait]
+impl humaux_application::recall_read::RecallHydrationReadPort for PostgresRecallHydration<'_> {
+    type Error = RetrieveError;
 
-    pub async fn startup_reference_target(
+    async fn startup_reference_target(
         &self,
         authorization: &AuthorizationScope,
         context: RecallProjectContext,
@@ -2411,12 +2408,6 @@ impl<'a> PostgresRecallHydration<'a> {
         txn.commit().await?;
         Ok(target)
     }
-}
-
-#[async_trait::async_trait]
-impl humaux_application::recall_read::RecallHydrationReadPort for PostgresRecallHydration<'_> {
-    type Error = RetrieveError;
-
     async fn validate_unserved_subjects(
         &self,
         authorization: &AuthorizationScope,
@@ -2431,14 +2422,9 @@ impl humaux_application::recall_read::RecallHydrationReadPort for PostgresRecall
             .execute(&mut *txn)
             .await?;
         set_authorization_local(&mut txn, authorization).await?;
-        customer_context_in_txn(
-            &mut txn,
-            authorization.tenant_id().0,
-            subjects,
-            self.startup_reference.is_some(),
-        )
-        .await
-        .map_err(RetrieveError::FinalMaterialization)?;
+        customer_context_in_txn(&mut txn, authorization.tenant_id().0, subjects, false)
+            .await
+            .map_err(RetrieveError::FinalMaterialization)?;
         txn.commit().await?;
         Ok(())
     }
@@ -2473,7 +2459,7 @@ impl humaux_application::recall_read::RecallHydrationReadPort for PostgresRecall
             request.subject_ids,
             request.affect.map(|filter| (filter, self.read_affect)),
             matches!(request.texts, GatedTexts::Read).then_some(self.read_texts),
-            self.startup_reference,
+            request.startup_project,
         )
         .await
     }

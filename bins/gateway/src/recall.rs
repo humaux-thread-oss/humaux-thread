@@ -16,7 +16,7 @@ use humaux_application::recall_read::{
     RecallAsyncSupport, RecallDiagnostic, RecallProjectContext, RecallQueryLogJob,
     RecallQueryLogPort, RecallReadState, RecallRoutePort, RerankAnswer, RerankLane,
     SearchRecallConfig, SearchRecallInput, SearchRecallPorts, SparseLegFailure, UnservedLedger,
-    VisibleIndexRead, search_recall, visible_index_count,
+    VisibleIndexRead, resolve_startup_reference, search_recall, visible_index_count,
 };
 use humaux_application::retrieval_embedding_port::RetrievalEmbeddingPort;
 use humaux_domain::{
@@ -473,10 +473,6 @@ async fn search_with_reference(
     let (family, key) = bootstrap.request_stream(authorization.tenant_id(), input.workspace_id);
     let route_store = reads.route();
     let hydration = reads.hydration();
-    let hydration = match startup_project {
-        Some(project_id) => hydration.for_startup_reference(project_id),
-        None => hydration,
-    };
     let index_store = reads.index(runtime.qdrant.as_ref(), &runtime.cell_registry);
     let log_port = reads.query_log();
     let (log_gate, log_deadline) = runtime.query_log_gate(log_port.as_ref());
@@ -502,6 +498,7 @@ async fn search_with_reference(
         handler_timeout: runtime.handler_timeout,
         rerank: runtime.rerank.as_ref(),
         text_processing_allowed,
+        startup_project,
     };
     let use_case_input = SearchRecallInput {
         query: input.query,
@@ -588,12 +585,15 @@ pub(crate) async fn startup_reference(
         task_id,
     };
     let recalled = tokio::time::timeout(runtime.handler_timeout, async {
-        let (project_id, title) = reads
-            .hydration()
-            .startup_reference_target(&authorization, project_context)
-            .await
-            .map_err(|_| "reference_project_unavailable")?
-            .ok_or("reference_project_unresolved")?;
+        let (project_id, title) = resolve_startup_reference(
+            &reads.hydration(),
+            &authorization,
+            workspace_id,
+            project_context,
+        )
+        .await
+        .map_err(|_| "reference_project_unavailable")?
+        .ok_or("reference_project_unresolved")?;
         project_context.project_id = Some(project_id);
         let query = requested
             .query

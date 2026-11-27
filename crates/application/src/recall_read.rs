@@ -471,6 +471,7 @@ pub struct RecallHydrationRequest<'a> {
     pub affect: Option<&'a AffectReadFilter>,
     /// Canonical text read policy inside the same snapshot.
     pub texts: GatedTexts,
+    pub startup_project: Option<Uuid>,
 }
 
 /// Read purpose: hydrate recall candidates, overlay, texts, ledger and grounding in one snapshot.
@@ -478,6 +479,12 @@ pub struct RecallHydrationRequest<'a> {
 pub trait RecallHydrationReadPort: Send + Sync {
     /// Existing adapter refusal type, preserved while the remaining reads migrate in SLICE-2b.
     type Error: Send;
+
+    async fn startup_reference_target(
+        &self,
+        authorization: &AuthorizationScope,
+        context: RecallProjectContext,
+    ) -> Result<Option<(Uuid, Option<String>)>, Self::Error>;
 
     /// An ordinary unserved recall would otherwise skip final hydration entirely.
     async fn validate_unserved_subjects(
@@ -497,6 +504,18 @@ pub trait RecallHydrationReadPort: Send + Sync {
         context: RecallProjectContext,
         items: &[MaterializedItem],
     ) -> Result<GatedProjectAttribution, Self::Error>;
+}
+
+pub async fn resolve_startup_reference<P: RecallHydrationReadPort>(
+    port: &P,
+    authorization: &AuthorizationScope,
+    workspace: WorkspaceId,
+    context: RecallProjectContext,
+) -> Result<Option<(Uuid, Option<String>)>, ErrorCode> {
+    let authorization = authorization.narrow(workspace)?;
+    port.startup_reference_target(&authorization, context)
+        .await
+        .map_err(|_| ErrorCode::DependencyUnavailable)
 }
 
 /// Execute the recall hydration use case through the complete snapshot port (§23).
@@ -888,6 +907,16 @@ impl MaterializedContext {
     pub fn supplements_truncated(&self) -> bool {
         matches!(&self.outcome, ContextOutcome::Compiled(compiled)
             if !compiled.dropped_supplemental().is_empty())
+    }
+
+    #[must_use]
+    pub fn remaining_supplemental_tokens(&self) -> u32 {
+        match &self.outcome {
+            ContextOutcome::Compiled(compiled) if compiled.dropped_supplemental().is_empty() => {
+                compiled.remaining_supplemental_tokens()
+            }
+            _ => 0,
+        }
     }
 }
 
@@ -1881,6 +1910,7 @@ pub struct SearchRecallConfig<'a> {
     pub handler_timeout: Duration,
     pub rerank: Option<&'a RerankLane>,
     pub text_processing_allowed: bool,
+    pub startup_project: Option<Uuid>,
 }
 
 pub struct VisibleIndexRead<'a> {
@@ -2273,6 +2303,7 @@ where
                 subject_ids: &input.subject_ids,
                 affect: input.affect.as_ref(),
                 texts: GatedTexts::Skip,
+                startup_project: config.startup_project,
             },
         )
         .await
@@ -2631,6 +2662,7 @@ where
             } else {
                 GatedTexts::Skip
             },
+            startup_project: config.startup_project,
         },
     )
     .await

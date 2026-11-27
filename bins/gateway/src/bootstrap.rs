@@ -3035,7 +3035,11 @@ impl ContextRecallReadWiring {
         recall_route_store(&self.pool)
     }
 
-    pub fn hydration(&self) -> humaux_adapters::retrieve::PostgresRecallHydration<'_> {
+    pub fn hydration(
+        &self,
+    ) -> impl humaux_application::recall_read::RecallHydrationReadPort<
+        Error: Into<humaux_application::recall_read::HydrateRefusal>,
+    > + '_ {
         recall_hydration(&self.pool)
     }
 
@@ -3079,7 +3083,9 @@ pub fn recall_route_store(
 
 pub(crate) fn recall_hydration(
     pool: &RuntimeDbPool,
-) -> humaux_adapters::retrieve::PostgresRecallHydration<'_> {
+) -> impl humaux_application::recall_read::RecallHydrationReadPort<
+    Error = humaux_adapters::retrieve::RetrieveError,
+> + '_ {
     humaux_adapters::retrieve::PostgresRecallHydration::new(
         pool,
         humaux_adapters::affect_repo::recall_affect_reader(),

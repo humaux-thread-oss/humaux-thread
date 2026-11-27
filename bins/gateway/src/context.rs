@@ -407,6 +407,7 @@ fn into_result<T>(
     accept: impl FnOnce(ContextResult) -> Result<T, ErrorCode>,
 ) -> Result<PendingEnvelope<T>, ErrorCode> {
     let truncated = materialized.supplements_truncated();
+    let remaining_supplemental_tokens = materialized.remaining_supplemental_tokens();
     let MaterializedContext {
         handoff,
         outcome,
@@ -436,12 +437,6 @@ fn into_result<T>(
     let (mandatory, pinned, lane_status) = selector_reports(&handoff, &outcome);
     let lanes = vec!["mandatory".to_owned(), "pinned".to_owned()];
     let mandatory_missing = handoff.counts.mandatory_missing;
-    let remaining_supplemental_tokens = match &outcome {
-        ContextOutcome::Compiled(compiled) if !truncated => {
-            compiled.remaining_supplemental_tokens()
-        }
-        _ => 0,
-    };
     let accept = |content| {
         accept(ContextResult {
             handoff,
