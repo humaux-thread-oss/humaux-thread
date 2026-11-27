@@ -440,9 +440,7 @@ pub async fn search(
     input: impl Into<(RecallSearchRequest, Option<RecallProjectContext>)>,
 ) -> Result<PendingEnvelope<ToolOutput>, ErrorCode> {
     let (input, project_context) = input.into();
-    if input.mode.as_deref().is_some_and(|mode| mode != "semantic")
-        || input.completeness_request.as_deref() == Some("required")
-    {
+    if input.mode.as_deref().is_some_and(|mode| mode != "semantic") {
         return Err(ErrorCode::DependencyUnavailable);
     }
     let text_processing_allowed = (runtime.text_processing_allowed)(authorization.tenant_id());

@@ -2196,9 +2196,7 @@ where
     F: FnOnce(Value) -> Result<T, ErrorCode>,
 {
     let mut clock = StageClock::start();
-    if input.mode.as_deref().is_some_and(|mode| mode != "semantic")
-        || input.completeness_request.as_deref() == Some("required")
-    {
+    if input.mode.as_deref().is_some_and(|mode| mode != "semantic") {
         return Err(ErrorCode::DependencyUnavailable);
     }
     let request_id = config.request_id;
@@ -2387,7 +2385,7 @@ where
     let fallback_allowed = input.consistency_token.is_none()
         && matches!(
             input.completeness_request.as_deref(),
-            None | Some("best_effort")
+            None | Some("best_effort" | "required")
         )
         && config.profile.sparse_leg_enabled()
         && config.text_processing_allowed;
