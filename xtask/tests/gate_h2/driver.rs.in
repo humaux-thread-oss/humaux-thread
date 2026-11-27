@@ -1,5 +1,6 @@
 #![feature(rustc_private)]
 
+extern crate rustc_ast;
 extern crate rustc_driver;
 extern crate rustc_hir;
 extern crate rustc_interface;
@@ -9,7 +10,10 @@ extern crate rustc_span;
 use rustc_driver::{Callbacks, Compilation};
 use rustc_hir::def::{DefKind, Res};
 use rustc_hir::intravisit::{self, Visitor};
-use rustc_hir::{Expr, ExprKind, Node, PathSegment, QPath, Ty, TyKind};
+use rustc_hir::{
+    ClosureKind, CoroutineDesugaring, CoroutineKind, CoroutineSource, Expr, ExprKind, Node,
+    PathSegment, QPath, Ty, TyKind,
+};
 use rustc_middle::ty::{self, Instance, InstanceKind, TyCtxt, TypingEnv};
 use rustc_span::def_id::{DefId, LocalDefId};
 use rustc_span::{Span, sym};
@@ -281,9 +285,202 @@ impl<'tcx> Calls<'_, 'tcx> {
         }
     }
 
-    fn deferred(&self) -> Option<(DefId, String)> {
+    fn local_use(
+        &self,
+        owner: LocalDefId,
+        binding: &rustc_hir::Pat<'_>,
+    ) -> Option<&'tcx Expr<'tcx>> {
+        let rustc_hir::PatKind::Binding(rustc_hir::BindingMode::NONE, id, _, None) = binding.kind
+        else {
+            return None;
+        };
+        let uses = self.local_uses(owner, id);
+        let [value] = uses.as_slice() else {
+            return None;
+        };
+        matches!(value.kind, ExprKind::Path(_)).then_some(*value)
+    }
+
+    fn local_uses(&self, owner: LocalDefId, id: rustc_hir::HirId) -> Vec<&'tcx Expr<'tcx>> {
+        struct Uses<'tcx> {
+            tcx: TyCtxt<'tcx>,
+            root: LocalDefId,
+            id: rustc_hir::HirId,
+            found: Vec<&'tcx Expr<'tcx>>,
+        }
+        impl<'tcx> Visitor<'tcx> for Uses<'tcx> {
+            fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
+                let is_use = match expr.kind {
+                    ExprKind::Path(ref path) => {
+                        matches!(self.tcx.typeck(self.root).qpath_res(path, expr.hir_id), Res::Local(id) if id == self.id)
+                    }
+                    ExprKind::Closure(closure) => self
+                        .tcx
+                        .closure_captures(closure.def_id)
+                        .iter()
+                        .any(|capture| capture.get_root_variable() == self.id),
+                    _ => false,
+                };
+                if is_use {
+                    self.found.push(expr);
+                }
+                intravisit::walk_expr(self, expr);
+            }
+        }
+        let mut uses = Uses {
+            tcx: self.tcx,
+            root: self.typeck_root,
+            id,
+            found: Vec::new(),
+        };
+        uses.visit_body(self.tcx.hir_body_owned_by(owner));
+        uses.found
+    }
+
+    fn deploy_input(
+        &self,
+        value: &'tcx Expr<'tcx>,
+        name: &str,
+    ) -> Option<(DefId, rustc_hir::HirId)> {
+        let tcx = self.tcx;
+        let mut parents = tcx.hir_parent_iter(value.hir_id);
+        let (_, mut node) = parents.next()?;
+        if matches!(
+            node,
+            Node::Expr(Expr {
+                kind: ExprKind::AddrOf(..),
+                ..
+            })
+        ) {
+            node = parents.next()?.1;
+        }
+        let Node::ExprField(field) = node else {
+            return None;
+        };
+        let (_, Node::Expr(record)) = parents.next()? else {
+            return None;
+        };
+        let adt = tcx
+            .typeck(self.typeck_root)
+            .expr_ty(record)
+            .ty_adt_def()?
+            .did();
+        if field.ident.name.as_str() != name
+            || self.canonical_name(adt) != "humaux_application::role_rotation::DeployCheck"
+        {
+            return None;
+        }
+        let usage = self.consumption(record, None, false)?;
+        let (call, _) = parents.next()?;
+        (usage.slot == Some(1)
+            && self.canonical_name(usage.sink) == "humaux_application::role_rotation::deploy_check"
+            && !parents.any(|(_, node)| {
+                matches!(
+                    node,
+                    Node::Expr(Expr {
+                        kind: ExprKind::Loop(..),
+                        ..
+                    })
+                )
+            }))
+        .then_some((usage.sink, call))
+    }
+
+    fn option_deploy_use(&self, value: &'tcx Expr<'tcx>, outer: LocalDefId) -> Option<DefId> {
+        let tcx = self.tcx;
+        let typeck = tcx.typeck(self.typeck_root);
+        if tcx.hir_body_owned_by(self.owner).value.hir_id != value.hir_id {
+            return None;
+        }
+        let parent_expr = |id| match tcx.hir_node(tcx.parent_hir_id(id)) {
+            Node::Expr(expr) => Some(expr),
+            _ => None,
+        };
+        let closure = tcx.local_def_id_to_hir_id(self.owner);
+        let and_then = parent_expr(closure)?;
+        let Node::LetStmt(binding) = tcx.hir_node(tcx.parent_hir_id(and_then.hir_id)) else {
+            return None;
+        };
+        let rustc_hir::PatKind::Binding(rustc_hir::BindingMode::NONE, id, _, None) =
+            binding.pat.kind
+        else {
+            return None;
+        };
+        let uses = self.local_uses(outer, id);
+        let [first, second] = uses.as_slice() else {
+            return None;
+        };
+        let method_for = |value: &Expr<'_>, name: &str| {
+            let method = parent_expr(value.hir_id)?;
+            let ExprKind::MethodCall(_, receiver, [], _) = method.kind else {
+                return None;
+            };
+            let id = self.called(method, self.typeck_root)?;
+            (receiver.hir_id == value.hir_id && tcx.item_name(id).as_str() == name)
+                .then_some((method, id))
+        };
+        let (clone, as_deref) = if method_for(first, "clone").is_some() {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        let (as_deref, method) = method_for(as_deref, "as_deref")?;
+        if !tcx.is_diagnostic_item(sym::Option, self.inherent_self(method)?) {
+            return None;
+        }
+        let sink = self.deploy_input(as_deref, "superuser")?;
+        let (clone, method) = method_for(clone, "clone")?;
+        if self.canonical_name(tcx.trait_of_assoc(method)?) != "core::clone::Clone" {
+            return None;
+        }
+        let extend = parent_expr(clone.hir_id)?;
+        let ExprKind::MethodCall(_, probed, [arg], _) = extend.kind else {
+            return None;
+        };
+        let method = self.called(extend, self.typeck_root)?;
+        if arg.hir_id != clone.hir_id
+            || self.canonical_name(method) != "core::iter::traits::collect::Extend::extend"
+        {
+            return None;
+        }
+        let ExprKind::Path(ref path) = probed.kind else {
+            return None;
+        };
+        let Res::Local(probed_id) = typeck.qpath_res(path, probed.hir_id) else {
+            return None;
+        };
+        let mut push = 0;
+        let mut input = 0;
+        for usage in self.local_uses(outer, probed_id) {
+            if usage.hir_id == probed.hir_id {
+                continue;
+            }
+            if self.deploy_input(usage, "probed") == Some(sink) {
+                input += 1;
+            } else {
+                let call = parent_expr(usage.hir_id)?;
+                let ExprKind::MethodCall(_, receiver, [_], _) = call.kind else {
+                    return None;
+                };
+                let method = self.called(call, self.typeck_root)?;
+                if receiver.hir_id != usage.hir_id
+                    || tcx.item_name(method).as_str() != "push"
+                    || self.canonical_name(self.inherent_self(method)?) != "alloc::vec::Vec"
+                {
+                    return None;
+                }
+                push += 1;
+            }
+        }
+        (input == 1 && push == 1).then_some(sink.0)
+    }
+
+    fn deferred(&self) -> Option<(DefId, String, Option<DefId>)> {
         let tcx = self.tcx;
         let Node::Expr(closure) = tcx.hir_node(tcx.local_def_id_to_hir_id(self.owner)) else {
+            return None;
+        };
+        let ExprKind::Closure(closure_decl) = closure.kind else {
             return None;
         };
         let repeats = |node| {
@@ -303,25 +500,58 @@ impl<'tcx> Calls<'_, 'tcx> {
             .typeck_root_def_id(closure.hir_id.owner.def_id.to_def_id())
             .expect_local();
         let sink = self.called(caller, outer)?;
+        match self.immediate_kind(sink) {
+            Some("option-and-then")
+                if closure_decl.kind != ClosureKind::Closure
+                    || closure_decl.fn_decl_span.from_expansion() =>
+            {
+                return None;
+            }
+            Some("runtime-block-on")
+                if !matches!(
+                    closure_decl.kind,
+                    ClosureKind::Coroutine(CoroutineKind::Desugared(
+                        CoroutineDesugaring::Async,
+                        CoroutineSource::Block
+                    ))
+                ) =>
+            {
+                return None;
+            }
+            _ => {}
+        }
         let is_direct_arg = match caller.kind {
             ExprKind::Call(_, args) | ExprKind::MethodCall(_, _, args, _) => {
                 args.iter().any(|arg| arg.hir_id == closure.hir_id)
             }
             _ => false,
         };
-        if !is_direct_arg
-            || tcx.hir_parent_iter(caller.hir_id).any(|(_, node)| {
-                repeats(node)
-                    || matches!(
-                        node,
-                        Node::Expr(Expr {
-                            kind: ExprKind::Closure(_),
-                            ..
-                        })
-                    )
-            })
-        {
+        if !is_direct_arg {
             return None;
+        }
+        let mut async_outer = None;
+        for (_, node) in tcx.hir_parent_iter(caller.hir_id) {
+            if repeats(node) {
+                return None;
+            }
+            if let Node::Expr(expr) = node
+                && let ExprKind::Closure(outer_closure) = expr.kind
+            {
+                if async_outer.is_some()
+                    || expr.hir_id != tcx.hir_body_owned_by(outer).value.hir_id
+                    || !tcx.asyncness(outer.to_def_id()).is_async()
+                    || !matches!(
+                        outer_closure.kind,
+                        ClosureKind::Coroutine(CoroutineKind::Desugared(
+                            CoroutineDesugaring::Async,
+                            CoroutineSource::Fn
+                        ))
+                    )
+                {
+                    return None;
+                }
+                async_outer = Some(outer_closure.def_id.to_def_id());
+            }
         }
         let captures = tcx
             .closure_captures(self.owner)
@@ -336,7 +566,7 @@ impl<'tcx> Calls<'_, 'tcx> {
             })
             .collect::<Vec<_>>()
             .join(",");
-        Some((sink, captures))
+        Some((sink, captures, async_outer))
     }
 
     fn port_type(&self, ty: ty::Ty<'tcx>) -> Option<DefId> {
@@ -389,7 +619,75 @@ impl<'tcx> Calls<'_, 'tcx> {
         }
     }
 
-    fn consumption(&self, value: &Expr<'tcx>, deferred: Option<DefId>) -> Option<ValueUse> {
+    fn value_shape(&self, ty: ty::Ty<'tcx>) -> String {
+        let tcx = self.tcx;
+        match *ty.kind() {
+            ty::Adt(adt, args) => {
+                let adt = adt.did();
+                let name = self.canonical_name(adt);
+                if [sym::Result, sym::Option, sym::Arc]
+                    .into_iter()
+                    .any(|item| tcx.is_diagnostic_item(item, adt))
+                    || tcx.lang_items().owned_box() == Some(adt)
+                {
+                    format!("{name}<{}>", self.value_shape(args.type_at(0)))
+                } else if matches!(
+                    name.as_str(),
+                    "humaux_adapters::maintenance_repo::MaintenanceServe"
+                        | "humaux_adapters::maintenance_repo::PartitionRetention"
+                ) {
+                    args.types().next().map_or(name.clone(), |guard| {
+                        format!("{name}<{}>", self.value_shape(guard))
+                    })
+                } else {
+                    name
+                }
+            }
+            ty::Alias(
+                _,
+                ty::AliasTy {
+                    kind: ty::Opaque { def_id },
+                    args,
+                    ..
+                },
+            ) => tcx
+                .explicit_item_bounds(def_id)
+                .skip_binder()
+                .iter()
+                .find_map(|&(bound, _)| {
+                    let bound = ty::EarlyBinder::bind(tcx, bound)
+                        .instantiate(tcx, args)
+                        .skip_norm_wip();
+                    let bound = bound.as_projection_clause()?.skip_binder();
+                    (Some(bound.projection_term.expect_projection_def_id())
+                        == tcx.lang_items().future_output())
+                    .then(|| bound.term.as_type())
+                    .flatten()
+                })
+                .map_or_else(
+                    || "-".into(),
+                    |output| format!("Future<{}>", self.value_shape(output)),
+                ),
+            ty::Ref(_, inner, mutability) => format!(
+                "{}{}",
+                if mutability.is_mut() { "&mut " } else { "&" },
+                self.value_shape(inner)
+            ),
+            ty::Dynamic(predicates, _) => predicates.principal().map_or_else(
+                || "-".into(),
+                |principal| format!("dyn {}", self.canonical_name(principal.def_id())),
+            ),
+            ty::Tuple(items) if items.is_empty() => "()".into(),
+            _ => "-".into(),
+        }
+    }
+
+    fn consumption(
+        &self,
+        value: &Expr<'tcx>,
+        deferred: Option<DefId>,
+        follow_locals: bool,
+    ) -> Option<ValueUse> {
         let tcx = self.tcx;
         let mut value = value;
         let mut owner = tcx.hir_enclosing_body_owner(value.hir_id);
@@ -400,6 +698,28 @@ impl<'tcx> Calls<'_, 'tcx> {
             match node {
                 Node::Block(block)
                     if block.expr.is_some_and(|tail| tail.hir_id == value.hir_id) => {}
+                Node::LetStmt(binding)
+                    if follow_locals
+                        && binding.els.is_none()
+                        && binding.init.is_some_and(|init| init.hir_id == value.hir_id) =>
+                {
+                    value = self.local_use(owner, binding.pat)?;
+                    parents = tcx.hir_parent_iter(value.hir_id);
+                }
+                Node::Arm(arm)
+                    if follow_locals && arm.guard.is_none() && arm.body.hir_id == value.hir_id =>
+                {
+                    let (_, Node::Expr(parent)) = parents.next()? else {
+                        return None;
+                    };
+                    if !matches!(
+                        parent.kind,
+                        ExprKind::Match(_, _, rustc_hir::MatchSource::Normal)
+                    ) {
+                        return None;
+                    }
+                    value = parent;
+                }
                 Node::Expr(parent) => match parent.kind {
                     ExprKind::Block(..) | ExprKind::DropTemps(_) | ExprKind::AddrOf(..) => {
                         value = parent
@@ -421,6 +741,20 @@ impl<'tcx> Calls<'_, 'tcx> {
                         }
                         value = caller;
                     }
+                    ExprKind::MethodCall(_, receiver, _, _)
+                        if follow_locals && receiver.hir_id == value.hir_id =>
+                    {
+                        let method = self.called(parent, root)?;
+                        let adt = self.inherent_self(method)?;
+                        let name = tcx.item_name(method);
+                        if !(name.as_str() == "map_err" && tcx.is_diagnostic_item(sym::Result, adt)
+                            || name.as_str() == "ok_or_else"
+                                && tcx.is_diagnostic_item(sym::Option, adt))
+                        {
+                            return None;
+                        }
+                        value = parent;
+                    }
                     ExprKind::Call(_, args) | ExprKind::MethodCall(_, _, args, _) => {
                         let slot = args.iter().position(|arg| arg.hir_id == value.hir_id)?
                             + usize::from(matches!(parent.kind, ExprKind::MethodCall(..)));
@@ -437,7 +771,7 @@ impl<'tcx> Calls<'_, 'tcx> {
                         }
                         let port = self.port_type(typeck.expr_ty_adjusted(value));
                         let outer_port = port.and_then(|_| {
-                            let next = self.consumption(parent, deferred)?;
+                            let next = self.consumption(parent, deferred, follow_locals)?;
                             next.slot.is_none().then_some(next.port).flatten()
                         });
                         return Some(ValueUse {
@@ -500,9 +834,13 @@ impl<'tcx> Calls<'_, 'tcx> {
                     | Res::Def(DefKind::Ctor(..) | DefKind::Const | DefKind::AssocConst, _)
             ),
             ExprKind::AddrOf(_, _, value) | ExprKind::DropTemps(value) => self.pure_value(value),
-            ExprKind::Binary(_, lhs, rhs) => [lhs, rhs]
-                .into_iter()
-                .all(|expr| matches!(expr.kind, ExprKind::Lit(_))),
+            ExprKind::Binary(_, lhs, rhs) => {
+                [lhs, rhs]
+                    .into_iter()
+                    .all(|expr| matches!(expr.kind, ExprKind::Lit(_)))
+                    || typeck.expr_ty(expr) == tcx.types.u64
+                        && Self::integer_product(expr).is_some()
+            }
             ExprKind::Block(block, _) => {
                 block.stmts.is_empty() && block.expr.is_some_and(|value| self.pure_value(value))
             }
@@ -530,6 +868,360 @@ impl<'tcx> Calls<'_, 'tcx> {
         }
     }
 
+    fn integer_product(expr: &Expr<'_>) -> Option<u64> {
+        match expr.kind {
+            ExprKind::Lit(lit) => match lit.node {
+                rustc_ast::ast::LitKind::Int(value, _) => u64::try_from(value.get()).ok(),
+                _ => None,
+            },
+            ExprKind::Binary(op, left, right) if op.node == rustc_hir::BinOpKind::Mul => {
+                Self::integer_product(left)?.checked_mul(Self::integer_product(right)?)
+            }
+            _ => None,
+        }
+    }
+
+    fn statement_after_try(
+        &self,
+        value: &Expr<'tcx>,
+    ) -> Option<(Span, usize, Option<rustc_hir::HirId>)> {
+        let tcx = self.tcx;
+        let mut handled = false;
+        let mut current = value.hir_id;
+        let mut local = None;
+        for (_, node) in tcx.hir_parent_iter(value.hir_id) {
+            match node {
+                Node::Expr(expr) => {
+                    match expr.kind {
+                        ExprKind::DropTemps(inner) if inner.hir_id == current => {}
+                        ExprKind::MethodCall(_, receiver, _, _) if receiver.hir_id == current => {
+                            let method = self.called(expr, self.typeck_root)?;
+                            let adt = self.inherent_self(method)?;
+                            if !(tcx.item_name(method).as_str() == "map_err"
+                                && tcx.is_diagnostic_item(sym::Result, adt)
+                                || tcx.item_name(method).as_str() == "ok_or_else"
+                                    && tcx.is_diagnostic_item(sym::Option, adt))
+                            {
+                                return None;
+                            }
+                        }
+                        ExprKind::Call(_, [arg]) if arg.hir_id == current => {
+                            let callee = self.called(expr, self.typeck_root)?;
+                            if ![
+                                tcx.lang_items().branch_fn(),
+                                tcx.lang_items().into_future_fn(),
+                            ]
+                            .contains(&Some(callee))
+                            {
+                                return None;
+                            }
+                        }
+                        ExprKind::Match(scrutinee, _, rustc_hir::MatchSource::AwaitDesugar)
+                            if scrutinee.hir_id == current => {}
+                        ExprKind::Match(
+                            scrutinee,
+                            [failure, _],
+                            rustc_hir::MatchSource::TryDesugar(_),
+                        ) if scrutinee.hir_id == current
+                            && matches!(failure.body.kind, ExprKind::Ret(Some(_))) =>
+                        {
+                            handled = true
+                        }
+                        _ => return None,
+                    }
+                    current = expr.hir_id;
+                }
+                Node::LetStmt(binding)
+                    if handled && binding.init.is_some_and(|init| init.hir_id == current) =>
+                {
+                    if let rustc_hir::PatKind::Binding(rustc_hir::BindingMode::NONE, id, _, None) =
+                        binding.pat.kind
+                    {
+                        local = Some(id);
+                    }
+                    current = binding.hir_id;
+                }
+                Node::Stmt(stmt) if handled => {
+                    let Node::Block(block) = tcx.hir_node(tcx.parent_hir_id(stmt.hir_id)) else {
+                        return None;
+                    };
+                    let index = block
+                        .stmts
+                        .iter()
+                        .position(|entry| entry.hir_id == stmt.hir_id)?;
+                    return Some((block.span, index, local));
+                }
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    fn gateway_pool_uses(&self, binding: rustc_hir::HirId) -> Option<()> {
+        let tcx = self.tcx;
+        let typeck = tcx.typeck(self.typeck_root);
+        let uses = self.local_uses(self.owner, binding);
+        let [lock, arc] = uses.as_slice() else {
+            return None;
+        };
+        let parent_of = |id| tcx.hir_node(tcx.parent_hir_id(id));
+        let Node::Expr(lock_ref) = parent_of(lock.hir_id) else {
+            return None;
+        };
+        let Node::Expr(lock) = parent_of(lock_ref.hir_id) else {
+            return None;
+        };
+        if !matches!(lock_ref.kind, ExprKind::AddrOf(..))
+            || self.canonical_name(self.called(lock, self.typeck_root)?)
+                != "humaux_gateway::bootstrap::acquire_gateway_lock"
+        {
+            return None;
+        }
+        let Node::Expr(arc) = parent_of(arc.hir_id) else {
+            return None;
+        };
+        let creator = self.called(arc, self.typeck_root)?;
+        if !self.wrapper(creator) || !tcx.is_diagnostic_item(sym::Arc, self.inherent_self(creator)?)
+        {
+            return None;
+        }
+        let Node::LetStmt(local) = parent_of(arc.hir_id) else {
+            return None;
+        };
+        let rustc_hir::PatKind::Binding(rustc_hir::BindingMode::NONE, local, _, None) =
+            local.pat.kind
+        else {
+            return None;
+        };
+        let mut uses = Vec::new();
+        for value in self.local_uses(self.owner, local) {
+            let mut value = value;
+            let mut parent = parent_of(value.hir_id);
+            if let Node::Expr(expr) = parent
+                && matches!(expr.kind, ExprKind::AddrOf(..))
+            {
+                value = expr;
+                parent = parent_of(value.hir_id);
+            }
+            if let Node::Expr(expr) = parent
+                && let Some(wrapper) = self.called(expr, self.typeck_root)
+                && let Some(contract) = tcx.trait_of_assoc(wrapper)
+                && matches!(
+                    self.canonical_name(contract).as_str(),
+                    "core::clone::Clone" | "core::convert::AsRef"
+                )
+                && typeck
+                    .expr_ty(value)
+                    .peel_refs()
+                    .ty_adt_def()
+                    .is_some_and(|adt| tcx.is_diagnostic_item(sym::Arc, adt.did()))
+            {
+                parent = parent_of(expr.hir_id);
+            }
+            let label = match parent {
+                Node::Expr(sink) => {
+                    let target = self.registration_symbol(self.called(sink, self.typeck_root)?)?;
+                    match target.as_str() {
+                        "humaux_gateway::bootstrap::McpWiring::new" => {
+                            let Node::Expr(app) = parent_of(sink.hir_id) else {
+                                return None;
+                            };
+                            let app =
+                                self.registration_symbol(self.called(app, self.typeck_root)?)?;
+                            if app
+                                != "humaux_gateway::mcp_application::GatewayMcpApplication::new_wired"
+                            {
+                                return None;
+                            }
+                            "application"
+                        }
+                        "humaux_gateway::bootstrap::build_semantic_recall_runtime" => "semantic",
+                        "humaux_gateway::bootstrap::provision_oauth_clients" => "oauth",
+                        "humaux_gateway::bootstrap::CredentialGatewaySettings::build_guard" => {
+                            "guard"
+                        }
+                        "humaux_gateway::mcp_application::GatewayMcpApplication::with_task_coordination" => {
+                            "coordination"
+                        }
+                        _ => return None,
+                    }
+                }
+                Node::ExprField(field) => {
+                    let Node::Expr(record) = parent_of(field.hir_id) else {
+                        return None;
+                    };
+                    let ty = typeck.expr_ty(record).ty_adt_def()?.did();
+                    match (self.canonical_name(ty).as_str(), field.ident.name.as_str()) {
+                        ("humaux_gateway::status::ReadinessProbe", "postgres") => "readiness",
+                        ("humaux_gateway::bootstrap::GatewayRuntime", "pool") => "runtime",
+                        _ => return None,
+                    }
+                }
+                _ => return None,
+            };
+            uses.push(label);
+        }
+        uses.sort_unstable();
+        (uses
+            == [
+                "application",
+                "coordination",
+                "guard",
+                "oauth",
+                "readiness",
+                "runtime",
+                "semantic",
+            ])
+        .then_some(())
+    }
+
+    fn allowlist_arm(&self, value: &Expr<'tcx>, selected: DefId) -> Option<&'static str> {
+        let tcx = self.tcx;
+        let typeck = tcx.typeck(self.typeck_root);
+        let ExprKind::Call(_, args) = value.kind else {
+            return None;
+        };
+        let mut parents = tcx.hir_parent_iter(value.hir_id);
+        let (_, Node::Arm(arm)) = parents.next()? else {
+            return None;
+        };
+        let (_, Node::Expr(parent)) = parents.next()? else {
+            return None;
+        };
+        let ExprKind::Match(scrutinee, [blank, configured], rustc_hir::MatchSource::Normal) =
+            parent.kind
+        else {
+            return None;
+        };
+        let ExprKind::MethodCall(_, receiver, [], _) = scrutinee.kind else {
+            return None;
+        };
+        let ExprKind::Field(config, field) = receiver.kind else {
+            return None;
+        };
+        let config = typeck.expr_ty(config).peel_refs().ty_adt_def()?.did();
+        let trim = self.called(scrutinee, self.typeck_root)?;
+        let rustc_hir::PatKind::Expr(pattern) = blank.pat.kind else {
+            return None;
+        };
+        if !matches!(pattern.kind, rustc_hir::PatExprKind::Lit { lit, negated: false }
+            if matches!(lit.node, rustc_ast::ast::LitKind::Str(value, _) if value.as_str().is_empty()))
+            || blank.guard.is_some()
+            || configured.guard.is_some()
+            || field.name.as_str() != "recipient_allowlist"
+            || self.canonical_name(config) != "humaux_gateway::auth_pages::AuthPagesConfig"
+            || tcx.crate_name(trim.krate).as_str() != "core"
+            || tcx.item_name(trim).as_str() != "trim"
+        {
+            return None;
+        }
+        match (tcx.item_name(selected).as_str(), args) {
+            ("allow_all", []) if arm.hir_id == blank.hir_id => Some("blank"),
+            ("parse", [some]) if arm.hir_id == configured.hir_id => {
+                let ExprKind::Call(_, [list]) = some.kind else {
+                    return None;
+                };
+                let ctor = self.called(some, self.typeck_root)?;
+                let rustc_hir::PatKind::Binding(rustc_hir::BindingMode::NONE, id, _, None) =
+                    configured.pat.kind
+                else {
+                    return None;
+                };
+                let ExprKind::Path(ref path) = list.kind else {
+                    return None;
+                };
+                (matches!(tcx.def_kind(ctor), DefKind::Ctor(..)) && self.wrapper(ctor)
+                    && tcx.item_name(tcx.parent(ctor)).as_str() == "Some"
+                    && matches!(typeck.qpath_res(path, list.hir_id), Res::Local(binding) if binding == id))
+                    .then_some("configured")
+            }
+            _ => None,
+        }
+    }
+
+    fn derived_dsn(&self, value: &Expr<'tcx>) -> bool {
+        let tcx = self.tcx;
+        let ExprKind::Call(_, [migrator, role, password]) = value.kind else {
+            return false;
+        };
+        let typeck = tcx.typeck(self.typeck_root);
+        if !matches!(role.kind, ExprKind::Path(ref path) if matches!(typeck.qpath_res(path, role.hir_id),
+            Res::Def(DefKind::Const, id) if self.canonical_name(id) == "humaux_adapters::postgres::ROLE_MAINTENANCE"))
+        {
+            return false;
+        }
+        let matches_some = |pat: &rustc_hir::Pat<'_>, arg: &Expr<'_>| {
+            let rustc_hir::PatKind::TupleStruct(ref path, [bound], _) = pat.kind else {
+                return false;
+            };
+            let Some(ctor) = typeck.qpath_res(path, pat.hir_id).opt_def_id() else {
+                return false;
+            };
+            let ExprKind::AddrOf(_, _, local) = arg.kind else {
+                return false;
+            };
+            let rustc_hir::PatKind::Binding(rustc_hir::BindingMode::NONE, id, _, None) = bound.kind
+            else {
+                return false;
+            };
+            matches!(tcx.def_kind(ctor), DefKind::Ctor(..))
+                && self.wrapper(ctor)
+                && tcx.item_name(tcx.parent(ctor)).as_str() == "Some"
+                && matches!(local.kind, ExprKind::Path(ref path) if typeck.qpath_res(path, local.hir_id) == Res::Local(id))
+        };
+        let option_method = |expr: &Expr<'_>, name: &str| {
+            self.called(expr, self.typeck_root).is_some_and(|method| {
+                tcx.item_name(method).as_str() == name
+                    && self
+                        .inherent_self(method)
+                        .is_some_and(|adt| tcx.is_diagnostic_item(sym::Option, adt))
+            })
+        };
+        let mut parents = tcx.hir_parent_iter(value.hir_id);
+        let Some((_, Node::Expr(map))) = parents.next() else {
+            return false;
+        };
+        let ExprKind::MethodCall(_, receiver, [mapper], _) = map.kind else {
+            return false;
+        };
+        let ExprKind::Closure(mapper) = mapper.kind else {
+            return false;
+        };
+        if receiver.hir_id != value.hir_id
+            || !option_method(map, "map")
+            || mapper.kind != ClosureKind::Closure
+        {
+            return false;
+        }
+        let body = tcx.hir_body(mapper.body);
+        let [param] = body.params else { return false };
+        let rustc_hir::PatKind::Binding(rustc_hir::BindingMode::NONE, binding, _, None) =
+            param.pat.kind
+        else {
+            return false;
+        };
+        let ExprKind::Tup([dsn, source]) = body.value.kind else {
+            return false;
+        };
+        if !matches!(dsn.kind, ExprKind::Path(ref path) if matches!(typeck.qpath_res(path, dsn.hir_id), Res::Local(id) if id == binding))
+            || !matches!(source.kind, ExprKind::Path(ref path) if matches!(typeck.qpath_res(path, source.hir_id),
+                Res::Def(DefKind::Const, def) if self.canonical_name(def) == "humaux_maintenance::roles::DERIVED_SOURCE"))
+        {
+            return false;
+        }
+        let Some((_, Node::Expr(result))) = parents.next() else {
+            return false;
+        };
+        let Some((_, Node::Block(block))) = parents.next() else {
+            return false;
+        };
+        option_method(result, "ok_or_else") && block.stmts.is_empty()
+            && block.expr.is_some_and(|tail| tail.hir_id == result.hir_id)
+            && parents.any(|(_, node)| matches!(node, Node::Arm(arm)
+                if arm.guard.is_none() && matches!(arm.pat.kind, rustc_hir::PatKind::Tuple([left, right], _)
+                    if matches_some(left, migrator) && matches_some(right, password))))
+    }
+
     fn mutable_inputs(&self, expr: &Expr<'tcx>) -> bool {
         let tcx = self.tcx;
         let typeck = tcx.typeck(self.typeck_root);
@@ -554,9 +1246,32 @@ impl<'tcx> Calls<'_, 'tcx> {
             let ExprKind::Path(ref path) = place.kind else {
                 return false;
             };
-            let Res::Local(id) = typeck.qpath_res(path, place.hir_id) else {
+            let Res::Local(mut id) = typeck.qpath_res(path, place.hir_id) else {
                 return false;
             };
+            if let ExprKind::Closure(closure) = body.value.kind
+                && matches!(closure.kind, ClosureKind::Coroutine(CoroutineKind::Desugared(
+                    CoroutineDesugaring::Async, CoroutineSource::Fn
+                )))
+                && let ExprKind::Block(block, _) = tcx.hir_body(closure.body).value.kind
+                && let Some(source) = block.stmts.iter().find_map(|stmt| {
+                    let rustc_hir::StmtKind::Let(binding) = stmt.kind else { return None };
+                    if !matches!(binding.source, rustc_hir::LocalSource::AsyncFn)
+                        || !matches!(binding.pat.kind, rustc_hir::PatKind::Binding(mode, bound, _, None)
+                            if mode == rustc_hir::BindingMode::NONE && bound == id)
+                    {
+                        return None;
+                    }
+                    let init = binding.init?;
+                    let ExprKind::Path(ref path) = init.kind else { return None };
+                    match typeck.qpath_res(path, init.hir_id) {
+                        Res::Local(source) => Some(source),
+                        _ => None,
+                    }
+                })
+            {
+                id = source;
+            }
             body.params.iter().any(|param| {
                 matches!(param.pat.kind,
                 rustc_hir::PatKind::Binding(mode, binding, _, None)
@@ -693,9 +1408,10 @@ impl<'tcx> Calls<'_, 'tcx> {
         for def in instance_dispatch.map_or([None; 4], |defs| defs.map(Some)) {
             fields.extend(self.definition(def));
         }
+        let root = self.typeck_root.to_def_id();
         fields.extend(
             self.definition(
-                tcx.trait_item_of(owner)
+                tcx.trait_item_of(root)
                     .and_then(|item| tcx.trait_of_assoc(item)),
             ),
         );
@@ -713,10 +1429,10 @@ impl<'tcx> Calls<'_, 'tcx> {
         } else {
             self.deferred()
         };
-        let mut boundary = self.definition(deferred.as_ref().map(|(sink, _)| *sink));
+        let mut boundary = self.definition(deferred.as_ref().map(|(sink, ..)| *sink));
         let immediate = deferred
             .as_ref()
-            .and_then(|(sink, _)| self.immediate_kind(*sink));
+            .and_then(|(sink, ..)| self.immediate_kind(*sink));
         if let Some(kind) = immediate {
             boundary[1] = kind.into();
         }
@@ -724,7 +1440,7 @@ impl<'tcx> Calls<'_, 'tcx> {
         fields.push(
             deferred
                 .as_ref()
-                .map_or_else(String::new, |(_, captures)| captures.clone()),
+                .map_or_else(String::new, |(_, captures, _)| captures.clone()),
         );
         let value = if kind == "call" {
             match tcx.hir_node(tcx.parent_hir_id(expr.hir_id)) {
@@ -748,7 +1464,8 @@ impl<'tcx> Calls<'_, 'tcx> {
                     deferred
                         .as_ref()
                         .filter(|_| immediate.is_some())
-                        .map(|(sink, _)| *sink),
+                        .map(|(sink, ..)| *sink),
+                    false,
                 )
             })
             .flatten();
@@ -770,6 +1487,94 @@ impl<'tcx> Calls<'_, 'tcx> {
         let startup = self.startup_origin(value, immediate.is_some());
         fields.extend(self.definition(startup.map(|(entry, _)| entry)));
         fields.push(startup.map_or_else(|| "-".into(), |(_, edge)| self.position(edge)));
+        let async_outer = deferred.and_then(|(_, _, outer)| outer);
+        fields.extend(self.definition(async_outer));
+        fields.push(if kind == "value" {
+            "-".into()
+        } else {
+            self.value_shape(typeck.expr_ty(value))
+        });
+        fields.push(
+            sink.and_then(|sink| self.registration_symbol(sink))
+                .unwrap_or_default(),
+        );
+        let owner_item = tcx.trait_item_of(root);
+        let owner_impl = tcx.impl_of_assoc(root);
+        let owner_self = owner_impl.and_then(|id| {
+            tcx.type_of(id)
+                .instantiate_identity()
+                .skip_norm_wip()
+                .ty_adt_def()
+                .map(|adt| adt.did())
+        });
+        for id in [
+            owner_impl,
+            owner_item,
+            owner_self,
+            instance.and_then(|i| self.inherent_self(i.def_id())),
+        ] {
+            fields.extend(self.definition(id));
+        }
+        let flow = (kind == "call" && sink.is_none())
+            .then(|| self.consumption(value, None, true))
+            .flatten();
+        fields.extend(self.definition(flow.as_ref().map(|usage| usage.sink)));
+        fields.push(
+            flow.as_ref()
+                .and_then(|usage| self.registration_symbol(usage.sink))
+                .unwrap_or_default(),
+        );
+        fields.push(
+            flow.and_then(|usage| usage.slot)
+                .map_or_else(|| "-".into(), |slot| slot.to_string()),
+        );
+        let deploy_use = (immediate == Some("option-and-then"))
+            .then(|| self.option_deploy_use(value, async_outer?.as_local()?))
+            .flatten();
+        fields.extend(self.definition(deploy_use));
+        fields.push(deploy_use.map_or_else(|| "-".into(), |id| self.canonical_name(id)));
+        let checked = matches!(kind, "call" | "method")
+            .then(|| self.statement_after_try(value))
+            .flatten();
+        fields.extend(checked.map_or_else(
+            || ["-".into(), "-".into()],
+            |(block, index, _)| [self.position(block), index.to_string()],
+        ));
+        let branch = instance.and_then(|selected| {
+            let selected = selected.def_id();
+            let adt = self.inherent_self(selected)?;
+            (self.canonical_name(adt) == "humaux_adapters::email::RecipientAllowlist")
+                .then(|| self.allowlist_arm(value, selected))
+                .flatten()
+        });
+        fields.push(branch.unwrap_or("-").into());
+        fields.push(
+            (self.canonical_name(declared) == "humaux_adapters::role_hygiene::role_dsn"
+                && self.derived_dsn(value))
+            .to_string(),
+        );
+        let gateways = self.registration_symbol(declared).as_deref()
+            == Some("humaux_adapters::postgres::RuntimeDbPool::connect_with")
+            && checked
+                .and_then(|(_, _, id)| self.gateway_pool_uses(id?))
+                .is_some();
+        fields.push(gateways.to_string());
+        let result_arm = self.tcx.hir_parent_iter(value.hir_id).any(|(_, node)| {
+            let Node::Arm(arm) = node else { return false };
+            let rustc_hir::PatKind::TupleStruct(ref path, [_], _) = arm.pat.kind else {
+                return false;
+            };
+            arm.guard.is_none()
+                && typeck
+                    .qpath_res(path, arm.pat.hir_id)
+                    .opt_def_id()
+                    .is_some_and(|ctor| {
+                        matches!(tcx.def_kind(ctor), DefKind::Ctor(..))
+                            && self.wrapper(ctor)
+                            && tcx.item_name(tcx.parent(ctor)).as_str() == "Ok"
+                    })
+        });
+        fields.push(result_arm.to_string());
         fields.join("\t")
     }
 

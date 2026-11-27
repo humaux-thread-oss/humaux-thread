@@ -16008,6 +16008,7 @@ modules naming it:
 - `adapters::tests::support::token_keys`
 - `adapters::tests::switch_user_private`
 - `adapters::tests::tenant_placements_migration`
+- `adapters::tests::token_keys_install`
 - `adapters::tests::token_keys_unset`
 - `adapters::tests::visible_index_count`
 - `tests`
@@ -21751,6 +21752,13 @@ services (computed):
 
 default run:
 - PostgreSQL
+
+### `crates/adapters/tests/token_keys_install.rs`
+db-bound (default run): no
+
+services (computed):
+
+default run:
 
 ### `crates/adapters/tests/token_keys_unset.rs`
 db-bound (default run): no
