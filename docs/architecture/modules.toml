@@ -563,36 +563,6 @@ targets = [
 ]
 
 [[direction_wiring]]
-file = "bins/gateway/src/bootstrap.rs"
-item = "bootstrap::NoteStoreFactory::create"
-profile = "humaux_gateway/lib []"
-kind = "wiring-item"
-basis = "ADR-0139:33,39,61,143; inject the quota port into the atomic note store"
-targets = [
-  { symbol = "humaux_adapters::postgres::commercial_write_quota", definition = "crates/adapters/src/postgres.rs", facades = [], sites = ["body.s1.c0.n2:call"] },
-]
-
-[[direction_wiring]]
-file = "bins/gateway/src/bootstrap.rs"
-item = "bootstrap::RememberStoreFactory::create"
-profile = "humaux_gateway/lib []"
-kind = "wiring-item"
-basis = "ADR-0139:33,39,61,143; inject the quota port into the atomic remember store"
-targets = [
-  { symbol = "humaux_adapters::postgres::commercial_write_quota", definition = "crates/adapters/src/postgres.rs", facades = [], sites = ["body.s1.c0.n2:call"] },
-]
-
-[[direction_wiring]]
-file = "bins/gateway/src/bootstrap.rs"
-item = "bootstrap::lifecycle_store"
-profile = "humaux_gateway/lib []"
-kind = "wiring-item"
-basis = "ADR-0139:33,39,61,143; inject the quota port into the atomic lifecycle store"
-targets = [
-  { symbol = "humaux_adapters::postgres::commercial_write_quota", definition = "crates/adapters/src/postgres.rs", facades = [], sites = ["body.s1.c0.n2:call"] },
-]
-
-[[direction_wiring]]
 file = "bins/maintenance/src/roles.rs"
 item = "roles::deploy_check"
 profile = "humaux-maintenance/bin []"
