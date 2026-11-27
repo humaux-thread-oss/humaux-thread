@@ -550,7 +550,7 @@ pub(crate) struct StartupReference {
 }
 
 const STARTUP_MAX_ITEMS: usize = 3;
-const STARTUP_MAX_BYTES: usize = 1200;
+const STARTUP_MAX_BYTES: usize = 2400;
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn startup_reference(
