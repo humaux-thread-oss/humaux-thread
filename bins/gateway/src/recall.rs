@@ -539,7 +539,7 @@ async fn search_with_reference(
     .await
 }
 
-#[derive(serde::Deserialize)]
+#[derive(Clone, serde::Deserialize)]
 pub(crate) struct StartupReference {
     pub project_id: Option<Uuid>,
     query: Option<String>,

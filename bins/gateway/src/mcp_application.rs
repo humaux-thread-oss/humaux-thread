@@ -904,6 +904,18 @@ impl GatewayMcpApplication {
             return base;
         };
         let request_id = request.request_id();
+        let _duplicate = recall::startup_reference(
+            self.context_recall_reads.clone(),
+            self.semantic_recall.clone(),
+            self.catalog.clone(),
+            request.authorization().clone(),
+            Uuid::now_v7(),
+            workspace,
+            task.map(|task| task.0),
+            self.context_bootstrap.clone(),
+            reference.clone(),
+            remaining,
+        ).await;
         let section = recall::startup_reference(
             self.context_recall_reads.clone(),
             self.semantic_recall.clone(),
