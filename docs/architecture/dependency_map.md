@@ -660,8 +660,6 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `domain::vocab`
 
-#### `humaux-adapters`
-
 #### `humaux-infra-network`
 
 #### `humaux-local-secret-scan`
@@ -2742,8 +2740,6 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - env `HUMAUX_GATEWAY_RETRIEVAL_RPC_SOCKET_PATH`
 - service `Qdrant(*)`
 
-#### `humaux-adapters`
-
 #### `humaux-gateway`
 
 #### `humaux-infra-network`
@@ -3594,8 +3590,6 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `domain::ticket_family`
 
 #### `domain::vocab`
-
-#### `humaux-adapters`
 
 #### `humaux-infra-network`
 
@@ -4803,8 +4797,6 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `domain::vocab`
 
-#### `humaux-adapters`
-
 #### `humaux-infra-network`
 
 #### `humaux-local-secret-scan`
@@ -5704,8 +5696,6 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `domain::ticket_family`
 
 #### `domain::vocab`
-
-#### `humaux-adapters`
 
 #### `humaux-infra-network`
 
