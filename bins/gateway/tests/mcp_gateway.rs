@@ -7417,6 +7417,28 @@ fn declare_fixture_evidence(handle: &mut Handle, evidence: Uuid, subject: Uuid) 
         .unwrap();
 }
 
+fn seed_startup_customer_scope(handle: &mut Handle, points: &[RecallPoint]) -> [Uuid; 3] {
+    let foreign = seed_startup_customer(handle, "Customer R3");
+    let merged = seed_subject_row(handle, "Customer R3 merged alias");
+    let alias = seed_subject_row(handle, "Customer R3 alias");
+    for (subject, head) in [(merged, foreign), (alias, merged)] {
+        handle
+            .admin
+            .execute(
+                "UPDATE private.subjects SET merged_into=$2 WHERE subject_id=$1",
+                &[&subject, &head],
+            )
+            .unwrap();
+    }
+    declare_fixture_evidence(handle, points[2].record.evidence_id, alias);
+    link_memory_subject(handle, points[6].record.memory_id, alias);
+    let own = seed_startup_customer(handle, "Customer R3 current");
+    for index in [2, 7] {
+        link_memory_subject(handle, points[index].record.memory_id, own);
+    }
+    [own, foreign, alias]
+}
+
 #[test]
 #[ignore = "lane(a:request_guard) requires isolated PostgreSQL, the pinned scanner and disposable Qdrant"]
 fn context_startup_reference_uses_customer_free_recall() {
@@ -7452,28 +7474,7 @@ fn context_startup_reference_uses_customer_free_recall() {
                 )
                 .unwrap();
         }
-        let customer = seed_startup_customer(&mut handle, "Customer R3");
-        let merged = seed_subject_row(&mut handle, "Customer R3 merged alias");
-        let alias = seed_subject_row(&mut handle, "Customer R3 alias");
-        for (subject, head) in [(merged, customer), (alias, merged)] {
-            handle
-                .admin
-                .execute(
-                    "UPDATE private.subjects SET merged_into=$2 WHERE subject_id=$1",
-                    &[&subject, &head],
-                )
-                .unwrap();
-        }
-        declare_fixture_evidence(&mut handle, points[2].record.evidence_id, alias);
-        link_memory_subject(&mut handle, points[6].record.memory_id, alias);
-        let allowed_customer = seed_startup_customer(&mut handle, "Customer R3 current");
-        for index in [2, 7] {
-            link_memory_subject(
-                &mut handle,
-                points[index].record.memory_id,
-                allowed_customer,
-            );
-        }
+        let [allowed_customer, customer, alias] = seed_startup_customer_scope(&mut handle, &points);
         let lanes = seed_startup_authority_lanes(&mut handle);
         let authority_before = startup_authority_state(&mut handle);
         let runtime = handle.rt.handle().clone();
