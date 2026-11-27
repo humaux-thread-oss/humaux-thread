@@ -281,6 +281,8 @@ async fn auto_redrive_schema_failed(
     // dep: PostgreSQL(role_maintenance) — one transaction: tenant GUC, the 0221 door, the §77 row
     let mut txn = pool.pool().begin().await?;
     guard.install_tenant(&mut txn, tenant).await?;
+    txn.commit().await?;
+    let mut txn = pool.pool().begin().await?;
     // dep: PostgreSQL(role_maintenance) — ops.auto_redrive_schema_failed (0221 owner definer)
     let rows = sqlx::query(
         "SELECT job_id, evidence_id, skipped \
