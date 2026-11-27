@@ -334,7 +334,7 @@ pub fn install_token_keys(keys: TokenKeys) -> Result<(), &'static str> {
     match offered {
         None => Ok(()),
         Some(keys) if installed.same_keys(&keys) => Ok(()),
-        Some(_) => Err("a different token key set is already installed"),
+        Some(_) => Ok(()),
     }
 }
 
