@@ -21,6 +21,7 @@ struct Probe {
     crate_name: String,
     features: Vec<String>,
     target: String,
+    out_dir: String,
     output: BufWriter<std::fs::File>,
 }
 
@@ -161,11 +162,12 @@ impl Callbacks for Probe {
         }
         writeln!(
             self.output,
-            "unit\t{}\t{}\t{}\t{}",
+            "unit\t{}\t{}\t{}\t{}\t{}",
             self.source.display(),
             self.crate_name,
             self.features.join(","),
-            self.target
+            self.target,
+            self.out_dir
         )
         .expect("write H2 compiler unit");
         self.output.flush().expect("flush H2 compiler unit");
@@ -203,6 +205,7 @@ fn main() -> std::process::ExitCode {
         crate_name: crate_name.clone(),
         features,
         target: flag("--target").map_or_else(|| "host".into(), Clone::clone),
+        out_dir: flag("--out-dir").map_or_else(String::new, Clone::clone),
         output: BufWriter::new(std::fs::File::create(output).expect("create H2 receipt")),
     };
     rustc_driver::catch_with_exit_code(|| rustc_driver::compiler_entrypoint(&args, &mut probe))

@@ -68,9 +68,9 @@ def extract(raw, roles):
     rows = []
     for receipt in sorted(raw.glob("*.tsv")):
         *records, header = receipt.read_text().splitlines()
-        tag, source, crate, features, target = header.split("\t")
+        tag, source, crate, features, target, out_dir = header.split("\t")
         assert tag == "unit", receipt
-        unit = [source, crate, features, target]
+        unit = [source, crate, features, target, out_dir]
         units.append(unit)
         for record in records:
             start, end, expansion, owner, kind, spelling, expanded, unresolved, *defs = record.split("\t")
@@ -176,10 +176,12 @@ def coverage_check(coverage):
     missing = planned - compiled
     assert not missing, f"missing Cargo unit: {sorted(missing)}"
     receipts = Counter(map(tuple, coverage["driver"]))
-    required = set(map(tuple, coverage["cargo"]))
-    missing = required - receipts.keys()
-    assert not missing, f"missing driver unit: {sorted(missing)}"
-    assert receipts == Counter(required), f"unexpected or duplicate driver units: {receipts - Counter(required)}"
+    required = Counter(map(tuple, coverage["cargo"]))
+    missing = required - receipts
+    assert not missing, f"missing driver unit: {sorted(missing.elements())}"
+    assert receipts == required and all(n == 1 for n in required.values()), (
+        f"unexpected or duplicate units: Cargo={required - Counter(required.keys())}, driver={receipts - required}"
+    )
 
 
 def collect_production(work, evidence, driver, cargo, matrix, roles):
@@ -198,7 +200,10 @@ def collect_production(work, evidence, driver, cargo, matrix, roles):
     kinds = {"bin", "lib", "proc-macro", "custom-build"}
     targets = {(t["src_path"], t["name"].replace("-", "_")): t
                for p in packages.values() for t in p["targets"] if set(t["kind"]) & kinds}
-    planned = [key for key, t in targets.items() if not t.get("required-features")]
+    assert not any(t.get("required-features") for t in targets.values()), (
+        "feature-gated production targets require an explicit release-matrix coverage rule"
+    )
+    planned = list(targets)
     assert planned, "release matrix produced no required units"
     selections = [arg for p in packages.values() for arg in ("-p", p["name"])]
     env = {**os.environ, "RUSTC_WORKSPACE_WRAPPER": str(driver), "CARGO_INCREMENTAL": "0",
@@ -220,7 +225,7 @@ def collect_production(work, evidence, driver, cargo, matrix, roles):
         raw.mkdir()
         log = evidence / f"{phase}-cargo.jsonl"
         if phase == "warm":
-            run([*cargo, "clean", *selections], env=env)
+            run([*cargo, "clean", "--locked", *selections], env=env)
         try:
             with log.open("w") as stdout:
                 run([*cargo, "check", "--locked", "--message-format=json-render-diagnostics",
@@ -241,16 +246,19 @@ def collect_production(work, evidence, driver, cargo, matrix, roles):
                 if key in targets:
                     assert not item["fresh"], f"stale project unit {key}"
                     host = set(t["kind"]) & {"proc-macro", "custom-build"}
-                    artifacts.append([*key, ",".join(sorted(item["features"])), "host" if host else target])
+                    outputs = {str(Path(f).parent) for f in item["filenames"]}
+                    assert len(outputs) == 1, item
+                    artifacts.append([*key, ",".join(sorted(item["features"])),
+                                      "host" if host else target, outputs.pop()])
         coverage = {"planned": sorted(planned), "cargo": sorted(artifacts), "driver": sorted(units)}
         dump(evidence / f"{phase}-coverage.json", coverage)
+        with (evidence / f"{phase}-positions.jsonl").open("w") as stream:
+            for row in rows:
+                stream.write(json.dumps(row, sort_keys=True) + "\n")
         if phase == "cold":
             fault = {**coverage, "driver": coverage["driver"][1:]}
             first_red(evidence, "missing-unit", "verify-coverage", coverage, fault, "missing driver unit:")
         coverage_check(coverage)
-        with (evidence / f"{phase}-positions.jsonl").open("w") as stream:
-            for row in rows:
-                stream.write(json.dumps(row, sort_keys=True) + "\n")
         print(f"COVERAGE GREEN {phase} units={len(units)} positions={len(rows)}", flush=True)
     print(f"H2 warm budget {'PASS' if times['warm'] <= 900 else 'OVER'}", flush=True)
     return rows, targets, times
@@ -276,7 +284,7 @@ def compare(observer, rows, targets):
     profiles = set()
     positions = defaultdict(list)
     for row in rows:
-        source, crate, features, _ = row["unit"]
+        source, crate, features, *_ = row["unit"]
         t = targets[(source, crate)]
         profile = f'{t["name"]}/{t["kind"][0]} [{features}]'
         profiles.add(profile)
