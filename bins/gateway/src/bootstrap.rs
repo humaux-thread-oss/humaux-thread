@@ -1823,7 +1823,7 @@ fn build_semantic_recall_runtime(
     );
     let client = Arc::new(GatewayRetrievalEmbeddingClient::new(
         pool,
-        config.socket_path.clone(),
+        String::new(),
         config.server_uid,
         registry.clone(),
         config.permit_ttl,
