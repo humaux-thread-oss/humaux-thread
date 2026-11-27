@@ -38,6 +38,13 @@ CALLABLE_IDENTITY = (
     "span", "span_end", "expansion_span", "from_expansion", "owner", "kind", "spelling",
     "unit", "declared", "selected", "source_role", "target_role", "qualified_trait", "unresolved",
 )
+NATIVE_WIDTH = 42
+LEGACY_WIRING = {
+    "humaux_adapters::postgres::load_pool_settings",
+    "humaux_adapters::rebuild::maintenance_port",
+}
+IMMEDIATE = {"option-and-then", "runtime-block-on"}
+
 FIXTURE = {
     ("inbound.rs", 8): ("inbound.rs", 6, "ALLOW"),
     ("inbound.rs", 12): ("public_projection.rs", 8, "DENY"),
@@ -88,6 +95,7 @@ def definition(fields):
 def extract(raw, roles, include_origin=False):
     units = []
     rows = []
+    body_records = defaultdict(list)
     for receipt in sorted(raw.glob("*.tsv")):
         *records, header = receipt.read_text().splitlines()
         tag, source, crate, features, target, out_dir = header.split("\t")
@@ -95,9 +103,16 @@ def extract(raw, roles, include_origin=False):
         unit = [source, crate, features, target, out_dir]
         units.append(unit)
         for record in records:
+            if record.startswith("body\t"):
+                body = definition(record.split("\t")[1:])
+                key = (body["path"], body["crate"], span_key(body["span"]))
+                body_records[key].append("\t".join([*unit, record]))
+                continue
             (start, end, expansion, owner, kind, spelling, expanded,
              qualified_trait, unresolved, *defs) = record.split("\t")
-            route = defs[10:]
+            native = defs[10:10 + NATIVE_WIDTH]
+            assert len(native) == NATIVE_WIDTH, record
+            route = defs[10 + NATIVE_WIDTH:]
             assert (len(route) == 1 and not route[0]) or len(route) % 6 == 0, record
             row = {
                 "span": position(start), "span_end": position(end),
@@ -109,18 +124,29 @@ def extract(raw, roles, include_origin=False):
                 "selected_name": position(defs[9]),
                 "route": [{"kind": route[i], "binding": route[i + 1], **definition(route[i + 2:i + 6])}
                           for i in range(0, len(route) - 1, 6)],
-                "unresolved": unresolved or None,
+                "unresolved": unresolved or None, "native": native,
             }
             row["source_role"] = roles(row["span"])
             row["declared_role"] = roles(row["declared"]["span"])
             selected = row["selected"]
             row["target_role"] = roles(selected["span"]) if selected else None
+            owner_trait, sink, port = (definition(native[i:i + 4]) for i in (20, 30, 34))
+            row["owner_trait_role"] = roles(owner_trait["span"]) if owner_trait else None
+            row["port_role"] = roles(port["span"]) if port else None
+            row["sink_role"] = roles(sink["span"]) if sink else None
             for hop in row["route"]:
                 hop["role"] = roles(hop["span"])
             row["verdict"], row["reason"] = verdict(row)
             if include_origin:
                 row["_origin"] = "\t".join([*unit, record])
             rows.append(row)
+    for row in rows:
+        if selected := row["selected"]:
+            # rustc prints local paths without a crate prefix.
+            path = selected["path"].removeprefix(selected["crate"] + "::")
+            found = body_records.get((path, selected["crate"], span_key(selected["span"])), [])
+            if len(found) == 1:
+                row["body_origin"] = found[0]
     return units, rows
 
 
@@ -174,6 +200,27 @@ def span_key(span):
     return (span.get("file"), span.get("line"), span.get("column")) if span else None
 
 
+def native_use(row, site, kind):
+    native = row["native"]
+    owner, impl, trait_item, trait, self_type, owner_trait, deferred = (
+        definition(native[i:i + 4]) for i in range(0, 28, 4)
+    )
+    sink, port, result = (definition(native[i:i + 4]) for i in range(30, 42, 4))
+    wiring, outbound = site["usage"]
+    if kind == "OutboundItem":
+        if not (outbound and row.get("owner_trait_role") == "application" and owner_trait and impl and trait_item == row["declared"]
+                and trait and self_type and sink and row.get("body_origin")):
+            return False
+        if trait["crate"] == "core" and row["registration_symbol"].endswith("#core::default::Default#default"):
+            return bool(result and result["def_id"] == self_type["def_id"]
+                        and sink["crate"] == row["selected"]["crate"])
+        return row["declared_role"] == "outbound" and sink["def_id"] == owner["def_id"]
+    deferred_wiring = (site.get("deferred_wiring") and deferred and deferred["path"] in IMMEDIATE)
+    return bool((wiring or deferred_wiring) and not impl and row.get("body_origin")
+                and sink and port and port["span"] and row.get("port_role") == "application"
+                and (sink["def_id"] == owner["def_id"] or row.get("sink_role") == "application"))
+
+
 def certify(row, site, registrations, assemblies):
     if not registrations:
         return row["verdict"], row["reason"], None
@@ -181,14 +228,16 @@ def certify(row, site, registrations, assemblies):
     if len(registrations) == 1:
         profile = site["key"][2]
         entry = registrations[0]
-        wiring, outbound = site["usage"]
-        legal_use = (outbound if entry["kind"] == "OutboundItem"
-                     else wiring and span_key(row["selected_name"]) in assemblies)
+        wiring, _ = site["usage"]
+        legacy_use = (wiring and symbol in LEGACY_WIRING and
+                      span_key(row["selected_name"]) in assemblies and entry["kind"] != "OutboundItem")
+        legal_use = legacy_use or native_use(row, site, entry["kind"])
         registered_facades = [qualified(hop.rsplit("@", 1)[0], profile) + "@" + hop.rsplit("@", 1)[1]
                               for hop in entry["facades"]]
-        if (legal_use and row["kind"] == "call" and not row["from_expansion"]
+        if (entry["key"] == site["key"] and legal_use and row["kind"] == "call" and not row["from_expansion"]
             and row["target_role"] == "outbound"
-            and row["selected"]["def_id"] == row["declared"]["def_id"]
+            and (row["selected"]["def_id"] == row["declared"]["def_id"]
+                 or entry["kind"] == "OutboundItem" and symbol and "#" in symbol)
             and row["reason"] != "facade-layer-direction"
             and (symbol, definition, facades) ==
                 (qualified(entry["symbol"], profile), entry["definition"], registered_facades)):
@@ -239,7 +288,8 @@ def h3_fixture_check(payload):
 
 def h3_fixtures(evidence, rows):
     calls = {name: sorted(
-        (row for row in rows if row["owner"].split("::")[1:2] == [name] and row["kind"] == "call"),
+        (row for row in rows if row["owner"].split("::")[1:2] == [name] and row["kind"] == "call"
+         and (name != "wire" or row["spelling"] == "Concept::make_pool")),
         key=lambda row: row["span"]["column"],
     ) for name in ("wire", "runtime", "hidden", "changed", "execute", "hidden_hop")}
     wire, second = calls["wire"]
@@ -288,6 +338,80 @@ def h3_fixtures(evidence, rows):
     (evidence / "h3-fixture-green.log").write_text("Exact registration, runtime, same-line and facade controls passed\n")
 
 
+def h3b_fixture_check(payload):
+    row, site, entry = (payload[field] for field in ("row", "site", "registration"))
+    decision, reason, registered = certify(row, site, [entry], set())
+    assert (decision, reason, registered) == ("ALLOW", "exact-registration", entry), reason
+
+
+def h3b_fixtures(evidence, rows):
+    def pick(owner, spelling):
+        row, = (row for row in rows if row["owner"].split("::{closure#")[0].endswith(owner)
+                and row["spelling"] == spelling)
+        return row
+
+    def payload(row, owner, kind="WiringItem", deferred=False):
+        site = {"key": [row["span"]["file"], owner, "r4/lib []", "body.s1.c0.n1", "call"],
+                "usage": [kind == "WiringItem" and not deferred, kind == "OutboundItem"],
+                "deferred_wiring": deferred}
+        return {"row": row, "site": site, "registration": {
+            "key": site["key"], "kind": kind, "symbol": row["registration_symbol"],
+            "facades": compiler_identity(row, site)[2],
+            "definition": row["selected"]["span"]["file"],
+        }}
+
+    def reject(name, clean, replacement):
+        first_red(evidence, f"h3b-{name}", "verify-h3b", clean, replacement,
+                  "stale-compiler-registration")
+
+    quota = "crate::public_projection::quota"
+    concrete = "crate::public_projection::FixtureDbPool::build"
+    generic = "crate::public_projection::generic_quota::<crate::public_projection::FixtureDbPool>"
+    wire = payload(pick("::wire_reference", quota), "inbound::wire_reference")
+    immediate = payload(pick("::immediate", quota), "inbound::immediate", deferred=True)
+    internal = payload(pick(">::create", "<SelfasInternal>::policy"), "public_projection::Policy::create",
+                       kind="OutboundItem")
+    default = payload(pick(">::create", "Default::default"), "public_projection::Policy::create",
+                      kind="OutboundItem")
+    for owner in ("stored", "spawned", "returned", "repeated", "replaced"):
+        reject(owner, immediate, {**immediate, "row": pick(f"::{owner}", quota)})
+    for name, owner, spelling in (
+            ("reference-same-name", "wire_same_name", "crate::public_projection::fake_quota"),
+            ("reference-effects", "wire_effect", "crate::public_projection::effectful_quota"),
+            ("reference-unused", "wire_ignore", quota),
+            ("reference-escape", "wire_escape", quota),
+    ):
+        other = pick(f"::{owner}", spelling)
+        # Correct target identity alone cannot supply missing proof of assembly use.
+        reject(name, wire, {**wire, "row": other, "registration": {
+            **wire["registration"], "symbol": other["registration_symbol"]}})
+    handler = pick("::handler", quota)
+    reject("same-file-handler", wire, {**wire, "row": handler, "site": {
+        **wire["site"], "key": ["inbound.rs", "inbound::handler", *wire["site"]["key"][2:]]}})
+    for name, clean, fields in (
+            ("trait-same-name", internal, {"registration_symbol": "r4::Other#r4::other::Internal#policy"}),
+            ("trait-other-self", internal, {"registration_symbol": "r4::Other#r4::public_projection::Internal#policy"}),
+            ("trait-inbound", internal, {"owner_trait_role": "inbound"}),
+            ("default-other-self", default, {"registration_symbol": "r4::Other#core::default::Default#default"}),
+            ("default-open-dispatch", default, {"selected": None, "body_origin": None, "target_role": None}),
+            ("default-declared", default, {"declared": {**default["row"]["declared"], "def_id": "forged"}}),
+            ("default-selected", default, {"selected": {**default["row"]["selected"], "span": None}}),
+    ):
+        reject(name, clean, {**clean, "row": {**clean["row"], **fields}})
+    reject("default-inbound", default, {**default, "row": pick("::default_inbound", "Default::default")})
+    fake = pick("::wire_fake_wrapper", "crate::public_projection::fake_wrapper")
+    reject("reference-fake-wrapper", wire, {**wire, "row": fake, "registration": {
+        **wire["registration"], "symbol": fake["registration_symbol"]}})
+    positives = [wire, immediate, internal, default]
+    for owner, spelling in (("wire_generic", generic), ("wire_boxed", concrete),
+                            ("wire_opaque", concrete), ("wire_async", "crate::public_projection::async_quota")):
+        positives.append(payload(pick(f"::{owner}", spelling), f"inbound::{owner}"))
+    for positive in positives:
+        h3b_fixture_check(positive)
+    dump(evidence / "h3b-fixtures.json", positives)
+    (evidence / "h3b-fixture-green.log").write_text("Native deferred, associated and reference witnesses passed\n")
+
+
 def location(row):
     span = row["span"] or {}
     return span.get("file"), span.get("line")
@@ -313,6 +437,16 @@ def fixtures(work, evidence, driver, rustc, sysroot):
     fixture.mkdir()
     for template in (HERE / "fixture").glob("*.rs.in"):
         shutil.copyfile(template, fixture / template.stem)
+    model = fixture / "model.rs"
+    with model.open("a") as stream:
+        stream.write(
+            "\npub trait StoreReadDyn {}\n"
+            "pub fn inject(_: &dyn StoreReadDyn) {}\n"
+            "pub fn inject_option(_: Option<&(dyn StoreReadDyn + Sync)>) {}\n"
+            "pub trait Factory { fn create() -> crate::public_projection::Policy; }\n"
+            "pub fn inject_box(_: Box<dyn StoreReadDyn>) {}\n"
+            "pub fn inject_fake(_: crate::public_projection::FakeOption<&(dyn StoreReadDyn + Sync)>) {}\n"
+        )
     (fixture / "lib.rs").write_text(
         "#![allow(dead_code)]\nmod model;\nmod public_projection;\nmod inbound;\nmod facade;\nmod facade2;\n"
         "mod facade_outbound;\n"
@@ -323,17 +457,18 @@ def fixtures(work, evidence, driver, rustc, sysroot):
     (fixture / "included.rs").write_text(
         "pub fn included_case() { crate::model::Concept::load_from_store(); }\n"
     )
+    proc_macro = "libroute_macro.dylib" if sys.platform == "darwin" else "libroute_macro.so"
     run([*rustc, "--edition=2024", "--crate-type=proc-macro", "route_macro.rs",
-         "-o", "libroute_macro.so"], cwd=fixture)
+         "-o", proc_macro], cwd=fixture)
     base = [driver, sysroot / "bin/rustc", "--sysroot", sysroot, "--edition=2024",
             "--crate-name", "r4", "--crate-type=lib", "--emit=metadata",
-            "--extern", "route_macro=libroute_macro.so", "lib.rs"]
+            "--extern", f"route_macro={proc_macro}", "lib.rs"]
     cases = {}
     roles = {"public_projection.rs": "outbound", "facade_outbound.rs": "outbound",
              "facade.rs": "application", "facade2.rs": "application"}
 
     def role(span):
-        if span and (span["file"], span["line"]) == ("model.rs", 4):
+        if span and span["file"] == "model.rs" and (span["line"] == 4 or span["line"] > 20):
             return "application"
         return roles.get((span or {}).get("file"), "inbound")
 
@@ -359,6 +494,7 @@ def fixtures(work, evidence, driver, rustc, sysroot):
         assert actual == {name: ("DENY", name in {"active_macro", "generated_proc"})
                           for name in expected}, actual
     h3_fixtures(evidence, on)
+    h3b_fixtures(evidence, on)
     dump(evidence / "fixtures.json", cases)
     (evidence / "fixtures-green.log").write_text("R4 and D03 positions and both macro cfg modes passed\n")
 
@@ -540,6 +676,12 @@ def row_hashes(rows):
     return sorted(hashes)
 
 
+def native_digest(rows):
+    receipts = sorted(json.dumps([row["span"], row["unit"], row["native"], row.get("body_origin")],
+                                 sort_keys=True, separators=(",", ":")) for row in rows)
+    return sha256(("\n".join(receipts) + "\n").encode()).hexdigest()
+
+
 def snapshot_check(report):
     assert report["registrations"] == BASELINE["registrations"], "H2 registration snapshot changed"
     assert report["rows"] == BASELINE["rows"], "H2 callable snapshot row count changed"
@@ -559,6 +701,10 @@ def compare_snapshot(evidence, phase, before, rows, outcomes):
     if phase == "cold":
         first_red(evidence, "snapshot-common-missing-registration", "verify-snapshot", report,
                   {**report, "registrations": []}, "H2 registration snapshot changed")
+        replaced = [key.copy() for key in report["registrations"]]
+        replaced[0][3] = "body.s999.c0.n1"
+        first_red(evidence, "snapshot-same-count-replacement", "verify-snapshot", report,
+                  {**report, "registrations": replaced}, "H2 registration snapshot changed")
         example = next(row for row in rows if not row.get("registration") and row["reason"] == "standard-library")
         original_hash, = row_hashes([example])
         downgraded_hash, = row_hashes([{**example, "verdict": "H", "reason": "unproved-facade-route"}])
@@ -632,7 +778,11 @@ def proof_controls(observer, env, work, evidence, pinned, syn, ledger):
                "selected": {**row["selected"], "def_id": fake_id}}
     forged = {**first, "compiler": changed,
               "origin": first["origin"].replace(row["selected"]["def_id"], fake_id)}
+    native = row["native"].copy()
+    native[0] = fake_id
     faults = [
+        ("native", {**pinned, "witnesses": [{**first, "compiler": {**row, "native": native}}, *rest]},
+         "compiler witness does not match a native driver receipt"),
         ("sha", {**pinned, "head": "0" * 40}, "compiler proof requires the same clean SHA and release matrix"),
         ("matrix", {**pinned, "matrix_source": ""}, "compiler proof requires the same clean SHA and release matrix"),
         ("forged", {**pinned, "witnesses": [forged, *rest]},
@@ -767,7 +917,9 @@ def main(evidence):
     syn = "\n".join(line for line in scan.splitlines() if line.partition("\t")[0] not in inputs) + "\n"
     (evidence / "syn.tsv").write_text(syn)
     outcomes = {}
+    native = {}
     for phase, rows in phases.items():
+        native[phase] = native_digest(rows)
         before = row_hashes(rows)
         sites, ledger = compiler_sites(scan, rows, targets)
         outcomes[phase] = {key: sites.get(key, {}).get("registration") is not None for key in ledger}
@@ -776,6 +928,8 @@ def main(evidence):
                 stream.write(json.dumps({k: v for k, v in row.items() if k != "_origin"}, sort_keys=True) + "\n")
         compare_snapshot(evidence, phase, before, rows, outcomes[phase])
     assert outcomes["cold"] == outcomes["warm"], "compiler registration differs between cold and warm"
+    assert native["cold"] == native["warm"], "native proofs differ between cold and warm"
+    dump(evidence / "native-digests.json", native)
     proof_controls(observer, env, work, evidence,
                    {"head": head, "matrix_source": matrix_source, "witnesses": list(witnesses(sites))},
                    syn, ledger)
@@ -806,6 +960,8 @@ if __name__ == "__main__":
         coverage_check(json.load(sys.stdin))
     elif sys.argv[1] == "verify-h3":
         h3_fixture_check(json.load(sys.stdin))
+    elif sys.argv[1] == "verify-h3b":
+        h3b_fixture_check(json.load(sys.stdin))
     elif sys.argv[1] == "verify-snapshot":
         snapshot_check(json.load(sys.stdin))
     else:

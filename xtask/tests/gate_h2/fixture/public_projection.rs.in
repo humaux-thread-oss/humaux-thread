@@ -11,7 +11,64 @@ impl StoreRead for Concept {
 impl Concept {
     pub fn replacement() -> FixtureDbPool { FixtureDbPool }
 
-    pub fn make_pool() -> FixtureDbPool { FixtureDbPool }
+    pub fn make_pool() -> &'static (dyn crate::model::StoreReadDyn + Sync) { &FixtureDbPool }
 }
 
 pub struct FixtureDbPool;
+
+
+impl crate::model::StoreReadDyn for FixtureDbPool {}
+type Quota = &'static (dyn crate::model::StoreReadDyn + Sync);
+
+pub fn quota() -> Quota { &FixtureDbPool }
+
+mod same_name {
+    pub trait StoreReadDyn {}
+    impl StoreReadDyn for super::FixtureDbPool {}
+}
+
+pub fn fake_quota() -> &'static dyn same_name::StoreReadDyn { &FixtureDbPool }
+pub fn fake_consume(_: &dyn same_name::StoreReadDyn) {}
+
+pub fn effectful_quota() -> Quota {
+    Concept::load_from_store();
+    &FixtureDbPool
+}
+
+pub struct Policy;
+impl Default for Policy {
+    fn default() -> Self { Self }
+}
+pub fn install_policy(_: Policy) {}
+
+pub trait Internal {
+    fn policy() -> Policy;
+}
+impl Internal for Policy {
+    fn policy() -> Policy { Policy }
+}
+impl crate::model::Factory for Policy {
+    fn create() -> Policy {
+        install_policy(Default::default());
+        <Self as Internal>::policy()
+    }
+}
+
+pub struct Other;
+impl Default for Other {
+    fn default() -> Self { Self }
+}
+
+pub fn generic_quota<T>(value: &T) -> &dyn crate::model::StoreReadDyn
+where T: crate::model::StoreReadDyn {
+    value
+}
+
+impl FixtureDbPool {
+    pub fn build() -> Self { Self }
+}
+
+pub async fn async_quota() -> Quota { &FixtureDbPool }
+
+pub struct FakeOption<T>(T);
+pub fn fake_wrapper() -> FakeOption<Quota> { FakeOption(&FixtureDbPool) }
