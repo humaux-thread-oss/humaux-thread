@@ -7903,28 +7903,50 @@ async fn check_startup_customer_scope(
     let after = startup_call(client, automatic).await;
     assert_eq!(after["reference"], before["reference"]);
     let base = startup_call(client, ordinary.clone()).await;
-    let calls = probe.calls.load(Ordering::SeqCst);
-    for (project, claimed) in [
-        (current, vec![foreign_alias]),
-        (other, vec![foreign_alias]),
-        (current, vec![own, foreign_alias]),
-        (current, vec![own]),
-    ] {
+    check_startup_claims(
+        client,
+        &ordinary,
+        &base,
+        probe,
+        [
+            ("foreign-alias", current, vec![foreign_alias]),
+            ("cross-project", other, vec![foreign_alias]),
+            ("mixed-customers", current, vec![own, foreign_alias]),
+            ("own-without-binding", current, vec![own]),
+        ],
+    )
+    .await;
+}
+
+async fn check_startup_claims(
+    client: ContextWire<'_>,
+    ordinary: &Value,
+    base: &Value,
+    probe: &RecallFailureProbe,
+    cases: [(&str, Uuid, Vec<Uuid>); 4],
+) {
+    let mut failures = Vec::new();
+    for (name, project, claimed) in cases {
+        let calls = probe.calls.load(Ordering::SeqCst);
         let mut claimed_args = ordinary.clone();
         claimed_args["reference"] = json!({
             "project_id": project, "query": REUSE_R3_QUERY, "subject_ids": claimed
         });
-        let response = startup_call(client, claimed_args).await;
-        assert!(
-            response.get("reference").is_none(),
-            "an unbound request subject cannot enable customer references: {response}"
-        );
-        assert_same_startup_base(&base, response);
+        eprintln!("R935 {name} begin");
+        let mut response = startup_call(client, claimed_args).await;
+        let reference = response.as_object_mut().unwrap().remove("reference");
+        let recall_calls = probe.calls.load(Ordering::SeqCst) - calls;
+        let observed = format!("{name}: recall_calls={recall_calls}, reference={reference:?}");
+        eprintln!("R935 {observed}");
+        assert_same_startup_base(base, response);
+        if recall_calls != 0 || reference.is_some() {
+            failures.push(observed);
+        }
     }
-    assert_eq!(
-        probe.calls.load(Ordering::SeqCst),
-        calls,
-        "untrusted claims never invoke recall"
+    assert!(
+        failures.is_empty(),
+        "unbound request subjects must cause zero recall calls and no reference in each case:\n{}",
+        failures.join("\n")
     );
 }
 

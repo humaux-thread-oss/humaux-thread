@@ -7,7 +7,9 @@
 
 M18 为每个任务保存至多一条当前客户绑定。绑定包含 tenant、任务、确认时的项目、登记的客户主体及授权证据，使用带 tenant 的键校验端点。项目仍由 [ADR-0102 D-A](0102-task-project-authority-and-contains-mapping.md#d-a-one-writable-authority-one-mapping-transaction-note-d4) 的 `coord.tasks.project_id` 决定。客户登记仍由 Baseline §6.1.3 的 `private.subjects` 和 `private.subject_roles` 决定。现有任务保持无绑定，无正文或项目关系回填。
 
-M18 拥有唯一写门。复用已鉴权的 owner 写路径，以 Baseline §73.6 的可信用户会话、现有同源与 CSRF 校验，以及 ADR-0096 D-B.1 对活跃 OWNER 和同租户授权证据的约束作前置条件。复用现有会话及确认能力。确认时把具体操作、tenant、任务、期望旧绑定、项目和新客户一并向 owner 展示并绑定在服务端回执。Agent 的请求、owner 名下 API key 或复述的聊天文字不足以确认此操作。
+目前没有可用的任务客户 owner 确认入口。现行适用性函数拒绝 `OWNER_CONSOLE`，其 agent 路径依赖 API key 和 `AuthenticatedAgent` Evidence，均不受本提案采信。[0273 迁移第 102–115、132–136 行](../../migrations/0273_memory_applicability.sql#L102-L136)
+
+M18 需新建唯一的 owner 会话确认写门。OAuth consent 提供可复用组件，包括[验证可信会话（第 717–721 行）](../../bins/gateway/src/oauth_http.rs#L717-L721)、[同源校验（第 711–713 行）](../../bins/gateway/src/oauth_http.rs#L711-L713)与 [CSRF 校验（第 722–729 行）](../../bins/gateway/src/oauth_http.rs#L722-L729)，以及[签发绑定会话的回执（第 613–626 行）](../../bins/gateway/src/oauth_http.rs#L613-L626)和[验证签名、有效期及会话绑定（第 695–704 行）](../../bins/gateway/src/oauth_http.rs#L695-L704)。这些组件目前服务 OAuth consent。M18 写门沿用 Baseline §73.6 的可信会话与 ADR-0096 D-B.1 的活跃 OWNER 和同租户授权证据约束，向 owner 展示并在回执中绑定具体操作、tenant、任务、期望旧绑定、项目和新客户。复用现有凭证机制。Agent 请求、owner 名下 API key 与转述的聊天文字均不具备该确认权限。
 
 写入事务复核该 owner 的当前写权限、项目与工作区可见性、任务的当前项目、客户登记和完整确认回执。绑定、换绑、撤销与移项共用 M18 任务行锁。换绑和撤销比较期望旧绑定；移项同事务撤销，移回原项目须重新确认。校验失败、并发版本不符或证据写入失败，事务整体拒绝。
 
