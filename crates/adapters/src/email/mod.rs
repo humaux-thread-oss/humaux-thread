@@ -329,6 +329,7 @@ impl RecipientAllowlist {
     pub fn parse(setting: Option<&str>) -> Self {
         match setting {
             None => Self::allow_all(),
+            Some(csv) if csv.trim().is_empty() => Self::allow_all(),
             Some(csv) => Self::only(csv.split(',')),
         }
     }
