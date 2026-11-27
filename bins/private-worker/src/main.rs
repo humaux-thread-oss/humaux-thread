@@ -58,7 +58,7 @@ use std::time::Duration;
 
 use humaux_adapters::postgres::PrivateWorkerDbPool;
 use humaux_application::distill_execution::DistillCallBudget;
-use humaux_private_worker::bootstrap::{self, InferenceRuntime};
+use humaux_private_worker::bootstrap::{self, InferenceRuntime, PrivateWorkerSampler};
 use humaux_private_worker::distill::{self, DistillDispatchConfig};
 use humaux_private_worker::inference_rpc::{RpcState, bind_socket, serve};
 use humaux_private_worker::route_providers::{self, RouteProviders};
@@ -88,49 +88,76 @@ const SERVE_RPC_METRICS_ADDR: &str = "HUMAUX_PRIVATE_WORKER_SERVE_RPC_METRICS_AD
 /// §78.1 / ADR-0061 D-B: `--distill-serve`'s own ops listener address (loopback only, no default).
 const DISTILL_SERVE_METRICS_ADDR: &str = "HUMAUX_PRIVATE_WORKER_DISTILL_SERVE_METRICS_ADDR";
 
-fn render_metrics(out: &mut String) {
+const RENDER_METRICS: fn(&mut String) =
+    |out| render_metrics(out, &bootstrap::PRIVATE_WORKER_SAMPLER);
+
+fn render_metrics(out: &mut String, sampler: &PrivateWorkerSampler) {
     render_stage_liveness(out, &stages::STAGES);
-    render_private_worker_counters(out, bootstrap::private_worker_counts());
+    render_private_worker_counters(out, sampler.sample());
 }
 
 #[cfg(test)]
 mod metrics_tests {
-    use super::render_metrics;
+    use super::RENDER_METRICS;
+    use humaux_adapters::{distill_repo, model_call_ledger};
 
-    fn assert_counter(family: &str, expected: u64) {
-        use humaux_adapters::{distill_repo, model_call_ledger};
-
-        static SEED: std::sync::Once = std::sync::Once::new();
-        SEED.call_once(|| {
-            distill_repo::count_committed_distill(2, 5);
-            model_call_ledger::count_private_reasoning_usage(&model_call_ledger::FinalizeCall {
-                input_tokens: Some(7),
-                output_tokens: Some(11),
-                ..Default::default()
-            });
+    fn count_usage(input_tokens: i64, output_tokens: i64) {
+        model_call_ledger::count_private_reasoning_usage(&model_call_ledger::FinalizeCall {
+            input_tokens: Some(input_tokens),
+            output_tokens: Some(output_tokens),
+            ..Default::default()
         });
+    }
+
+    #[test]
+    fn metrics_sampler_preserves_mapping_order_and_resamples() {
+        distill_repo::count_committed_distill(2, 5);
+        count_usage(7, 11);
         let mut out = String::new();
-        render_metrics(&mut out);
-        let prefix = format!("# TYPE {family} counter\n");
-        let sample = out
-            .split_once(&prefix)
-            .and_then(|(_, body)| body.lines().next());
-        assert_eq!(sample, Some(format!("{family} {expected}").as_str()));
-    }
+        RENDER_METRICS(&mut out);
+        let expected = [
+            ("private_distill_runs_total", 2),
+            ("private_distill_outputs_total", 5),
+            ("private_reasoning_usage_total", 18),
+        ];
+        for (family, value) in expected {
+            let prefix = format!("# TYPE {family} counter\n");
+            let sample = out
+                .split_once(&prefix)
+                .and_then(|(_, body)| body.lines().next());
+            assert_eq!(
+                sample,
+                Some(format!("{family} {value}").as_str()),
+                "injected sample for {family}"
+            );
+        }
+        assert_eq!(
+            out.lines()
+                .filter(|line| line.starts_with("private_"))
+                .collect::<Vec<_>>(),
+            [
+                "private_distill_runs_total 2",
+                "private_distill_outputs_total 5",
+                "private_reasoning_usage_total 18",
+            ],
+            "ordered counter samples"
+        );
 
-    #[test]
-    fn renders_distill_runs() {
-        assert_counter("private_distill_runs_total", 2);
-    }
-
-    #[test]
-    fn renders_distill_outputs() {
-        assert_counter("private_distill_outputs_total", 5);
-    }
-
-    #[test]
-    fn renders_reasoning_usage() {
-        assert_counter("private_reasoning_usage_total", 18);
+        distill_repo::count_committed_distill(3, 7);
+        count_usage(13, 17);
+        out.clear();
+        RENDER_METRICS(&mut out);
+        assert_eq!(
+            out.lines()
+                .filter(|line| line.starts_with("private_"))
+                .collect::<Vec<_>>(),
+            [
+                "private_distill_runs_total 5",
+                "private_distill_outputs_total 12",
+                "private_reasoning_usage_total 48",
+            ],
+            "fresh counter samples after increments"
+        );
     }
 }
 
@@ -144,7 +171,7 @@ fn ops_listener(key: &'static str, mode: &'static str) -> Result<OpsListener, St
         mode,
         env!("CARGO_PKG_VERSION"),
         option_env!("HUMAUX_BUILD_GIT_SHA"),
-        render_metrics,
+        RENDER_METRICS,
     );
     // dep: HTTP(loopback) — this mode's /metrics + /status listener
     serve_loopback(key, addr, routes).map_err(|e| e.to_string())
@@ -192,7 +219,7 @@ async fn main() -> ExitCode {
         // ADR-0061 D-C: before any configuration is read.
         "--metrics-families" => {
             let mut out = String::new();
-            render_metrics(&mut out);
+            RENDER_METRICS(&mut out);
             print!("{out}");
             ExitCode::SUCCESS
         }
