@@ -356,6 +356,18 @@ modules:
 - `consolidation-worker::tests::derived_dispatch_e2e`
 - `consolidation-worker::tests::ops_listener`
 
+### `DATABASE_URL`
+- witness: literal
+- registry: raw
+
+kind:
+- child
+
+processes:
+
+modules:
+- `maintenance::tests::drill`
+
 ### `GITHUB_ACTIONS`
 - witness: literal
 - registry: raw
@@ -4277,6 +4289,7 @@ modules:
 - registry: raw
 
 kind:
+- child
 - runtime
 
 processes:
