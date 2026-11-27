@@ -1,6 +1,6 @@
 """Outbound policy and disposable environments for CI OAuth clients."""
 
-from contextlib import closing
+from contextlib import ExitStack, contextmanager
 import json
 import os
 from pathlib import Path
@@ -74,71 +74,124 @@ def stop_clients():
         raise RuntimeError("Could not reap isolated client processes")
 
 
+@contextmanager
+def preflight(stage):
+    try:
+        yield
+    except (OSError, ValueError, LookupError, subprocess.SubprocessError) as error:
+        sys.exit(f"OAuth isolation check failed [{stage}]: {type(error).__name__}")
+
+
 def verify_isolation(fault):
-    subprocess.run(["sudo", "-n", "useradd", "--no-create-home", "--shell", "/usr/sbin/nologin",
-                    USER], check=True)
-    uid = pwd.getpwnam(USER).pw_uid
+    data_ports = (5432, 6333, 6334)
+    with preflight("create-client-identity"):
+        subprocess.run(["sudo", "-n", "useradd", "--no-create-home", "--shell",
+                        "/usr/sbin/nologin", USER], check=True, capture_output=True)
+        uid = pwd.getpwnam(USER).pw_uid
     if fault != "egress":
-        for tool, loopback in (("iptables", "127.0.0.1"), ("ip6tables", "::1")):
+        for family, tool, loopback in (("ipv4", "iptables", "127.0.0.1"),
+                                       ("ipv6", "ip6tables", "::1")):
             rule = ["sudo", "-n", tool, "-w", "-I", "OUTPUT", "-m", "owner",
                     "--uid-owner", str(uid)]
-            subprocess.run([*rule, "!", "-d", loopback, "-j", "REJECT"], check=True)
-            subprocess.run([*rule, "!", "-o", "lo", "-j", "REJECT"], check=True)
-            # The harness owns the database fixtures. Clients reach only the OAuth fixtures.
-            subprocess.run([*rule, "-p", "tcp", "-m", "multiport",
-                            "--dports", "5432,6333,6334", "-j", "REJECT"], check=True)
+            for name, args in (
+                ("destination", ["!", "-d", loopback]),
+                ("interface", ["!", "-o", "lo"]),
+                ("data-ports", ["-p", "tcp", "-m", "multiport",
+                                "--dports", ",".join(map(str, data_ports))]),
+            ):
+                with preflight(f"install-{family}-{name}-rule"):
+                    subprocess.run([*rule, *args, "-j", "REJECT"], check=True, capture_output=True)
 
-    # This address belongs to the runner itself. The witness exercises a real socket
-    # without sending a packet or depending on an Internet service.
-    route = json.loads(subprocess.check_output(["ip", "-j", "-4", "route", "get", "192.0.2.1"]))
-    address = route[0]["prefsrc"]
-    env = isolated_env(os.environ, Path(os.environ["OAUTH_CLIENT_TEMP"]) / "policy-probe")
-    expected_home = env["HOME"]
-    if fault == "home":
-        env["HOME"] = os.environ["HOME"]
-    with closing(socket.create_server(("0.0.0.0", 0))) as listener:
-        port = listener.getsockname()[1]
-        with socket.create_connection((address, port), timeout=3):
-            pass
+    with preflight("prepare-probe-directories"):
+        env = isolated_env(os.environ, Path(os.environ["OAUTH_CLIENT_TEMP"]) / "policy-probe")
+        expected_home = env["HOME"]
+        if fault == "home":
+            env["HOME"] = os.environ["HOME"]
+        if fault == "tmp-write":
+            Path(env["TMPDIR"]).chmod(0o755)
+
+    # #784: use addresses owned by the runner, including on runners with no public IPv6.
+    ipv6_address = "fd00:784::1"
+    with preflight("prepare-ipv6-witness-address"):
+        subprocess.run(["sudo", "-n", "ip", "-6", "address", "add",
+                        f"{ipv6_address}/128", "dev", "lo", "nodad"],
+                       check=True, capture_output=True)
+    with preflight("select-ipv4-witness-address"):
+        route = json.loads(subprocess.check_output(["ip", "-j", "-4", "route", "get", "192.0.2.1"],
+                                                  stderr=subprocess.DEVNULL))
+        ipv4_address = route[0]["prefsrc"]
+
+    allowed = {}
+    egress = {}
+    data = {f"data-port-{port}": ("127.0.0.1", port) for port in data_ports}
+    with ExitStack() as listeners:
+        for family, af, bind, loopback, address in (
+            ("ipv4", socket.AF_INET, "0.0.0.0", "127.0.0.1", ipv4_address),
+            ("ipv6", socket.AF_INET6, "::", "::1", ipv6_address),
+        ):
+            with preflight(f"listen-{family}"):
+                listener = listeners.enter_context(socket.create_server((bind, 0), family=af))
+                port = listener.getsockname()[1]
+                allowed[f"loopback-{family}"] = (loopback, port)
+                egress[f"non-loopback-{family}"] = (address, port)
+        for name, endpoint in {**allowed, **egress, **data}.items():
+            with preflight(f"trusted-{name}"):
+                with socket.create_connection(endpoint, timeout=3):
+                    pass
+
         program = """
-import os, socket, sys
+import os, socket, sys, json
 from pathlib import Path
+
+def fail(stage):
+    print(stage, flush=True)
+    sys.exit(10)
+
 if os.getuid() != int(sys.argv[1]) or os.getgroups():
-    sys.exit(2)
-if os.environ["HOME"] != sys.argv[4]:
-    sys.exit(4)
-try:
-    for key in ("HOME", "TMPDIR", "XDG_CACHE_HOME"):
+    fail("client-identity")
+if os.environ.get("HOME") != sys.argv[2]:
+    fail("client-home")
+for key in ("HOME", "TMPDIR", "XDG_CACHE_HOME", "XDG_CONFIG_HOME"):
+    try:
         (Path(os.environ[key]) / "write-probe").touch()
-except OSError:
-    sys.exit(5)
-port = int(sys.argv[3])
-try:
-    with socket.create_connection(('127.0.0.1', port), timeout=3):
-        pass
-except OSError:
-    sys.exit(6)
-try:
-    with socket.create_connection((sys.argv[2], port), timeout=3):
-        pass
-except OSError:
-    sys.exit(0)
-sys.exit(3)
+    except (OSError, KeyError):
+        fail(f"client-write-{key}")
+
+allowed, egress, data = json.loads(sys.argv[3])
+for stage, endpoint in allowed.items():
+    try:
+        with socket.create_connection(endpoint, timeout=3):
+            pass
+    except OSError:
+        fail(stage)
+
+for blocked in (egress, data):
+    reached = []
+    for stage, endpoint in blocked.items():
+        try:
+            with socket.create_connection(endpoint, timeout=3):
+                reached.append(stage)
+        except ConnectionRefusedError:
+            pass
+        except OSError:
+            fail(f"{stage}-rejection-unverified")
+    if reached:
+        fail(", ".join(reached) + " reachable")
 """
-        result = subprocess.run(
-            client_command([sys.executable, "-c", program, str(uid), address, str(port), expected_home], env),
-            env=env, capture_output=True, timeout=12,
-        )
+        with preflight("probe-launcher"):
+            result = subprocess.run(
+                client_command([sys.executable, "-c", program, str(uid), expected_home,
+                                json.dumps((allowed, egress, data))], env),
+                env=env, capture_output=True, text=True, timeout=35,
+            )
+    if result.returncode == 10 and result.stdout.strip():
+        sys.exit(f"OAuth isolation check failed [{result.stdout.strip()}]")
     if result.returncode:
-        reason = {
-            2: "client identity did not drop to the job UID",
-            3: "isolated client reached non-loopback",
-            4: "client HOME was not the disposable directory",
-            5: "client could not write its disposable directories",
-            6: "client could not reach loopback",
-        }.get(result.returncode, f"probe launcher exited {result.returncode}")
-        sys.exit(f"OAuth isolation check failed: {reason}")
-    print("OAuth isolation check passed: disposable HOME and cache writable, loopback reachable, non-loopback blocked")
+        sys.exit(f"OAuth isolation check failed [probe-launcher]: exit {result.returncode}")
+    if fault in {"egress", "home", "tmp-write"}:
+        sys.exit(f"OAuth isolation check failed [negative-control]: {fault} was not detected")
+    print("OAuth isolation check passed: client directories writable, IPv4/IPv6 loopback reachable, "
+          "IPv4/IPv6 non-loopback and data ports 5432/6333/6334 refused")
 
 
 if __name__ == "__main__":
