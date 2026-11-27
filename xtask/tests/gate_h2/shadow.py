@@ -1102,9 +1102,10 @@ def h3e_checks(rows, fixture=False):
     return report
 
 
-def h3d_exact_controls(sites, proofs):
-    for symbol in proofs:
-        site, = (site for site in sites.values() if site.get("compiler", {}).get("registration_symbol") == symbol)
+def startup_exact_controls(sites, proofs):
+    for symbol, proof in proofs.items():
+        site, = (site for site in sites.values() if site.get("compiler", {}).get("registration_symbol") == symbol
+                 and h3d_location(site["compiler"]) == proof["chain"][0])
         row = site["compiler"].copy()
         row["verdict"], row["reason"] = verdict(row)
         _, definition, facades = compiler_identity(row, site)
@@ -1864,17 +1865,13 @@ def main(evidence):
         h3e[phase] = h3e_checks(rows)
         assert all(proof["chain"] and proof["application_port"] for proof in h3e[phase].values()), h3e[phase]
         sites, ledger = compiler_sites(scan, rows, targets, {**h3d[phase], **h3e[phase]})
-        for symbol, proof in h3e[phase].items():
-            matches = [site for site in sites.values() if site.get("compiler", {}).get("registration_symbol") == symbol
-                       and h3d_location(site["compiler"]) == proof["chain"][0]]
-            assert len(matches) == 1 and matches[0]["compiler"]["verdict"] == "DENY" and not matches[0]["registration"], matches
         dump(evidence / f"{phase}-h3e-checks.json", h3e[phase])
         focused = h3c_positions(sites, rows)
         h3c[phase] = {point: [site["key"], checks] for point, (site, checks) in focused.items()}
         assert all(len(proof["chain"]) == 4 and proof["application_port"]
                    for proof in h3d[phase].values()), h3d[phase]
         assert h3c[phase]["077"][1]["before_listener"], "H3D gateway build must precede listener bind"
-        h3d_exact_controls(sites, h3d[phase])
+        startup_exact_controls(sites, {**h3d[phase], **h3e[phase]})
         dump(evidence / f"{phase}-h3d-checks.json", h3d[phase])
         dump(evidence / f"{phase}-h3c-checks.json", h3c[phase])
         if phase == "cold":
@@ -1920,6 +1917,8 @@ def main(evidence):
                      "production_pg_085_088": "HOLD", "checks": "warm-h3c-checks.json"}
     report["h3d"] = {"positions": len(h3d["warm"]), "registrations_added": 0,
                      "checks": "warm-h3d-checks.json"}
+    report["h3e"] = {"positions": len(h3e["warm"]), "checks": "warm-h3e-checks.json",
+                     "fixture": "h3e-fixture-green.json"}
     dump(evidence / "report.json", report)
     print(json.dumps(report, indent=2), flush=True)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
