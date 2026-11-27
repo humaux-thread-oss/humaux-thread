@@ -1509,6 +1509,405 @@ def main(evidence):
             stream.write("## H2 shadow evidence\n\n```json\n" + json.dumps(report, indent=2) + "\n```\n")
 
 
+
+
+def source_cases():
+    gateway = "bins/gateway/src/bootstrap.rs"
+    roles = "bins/maintenance/src/roles.rs"
+    member = "bins/maintenance/src/member.rs"
+    guard = "bins/maintenance/src/bootstrap.rs"
+    provider = "bins/private-worker/src/route_providers.rs"
+    quota = "crates/adapters/src/postgres.rs"
+    initial = '''        install_token_keys(self.token_keys).map_err(|_| {
+            BootstrapError::new(
+                "HUMAUX_GATEWAY_TOKEN_HMAC_KEY",
+                "a different key set is already installed",
+            )
+        })?;'''
+    pool = '''        let pool = RuntimeDbPool::connect_with(&self.pg_dsn, &self.pool_settings)
+            .await
+            .map_err(|_| BootstrapError::new("HUMAUX_GATEWAY_PG_DSN", "connection rejected"))?;'''
+    quota_target = "postgres::commercial_write_quota"
+    cases = [
+        ("007-drop-named-wiring", "gateway", {"007": "resource_sink"}, gateway,
+         "        let pool = Arc::new(pool);", "        let pool = Arc::new(pool);\n        std::hint::black_box(&pool);"),
+        ("007-trap-connect-error", "gateway", {"007": "propagates_error"}, gateway, pool,
+         pool.replace('.map_err(|_| BootstrapError::new("HUMAUX_GATEWAY_PG_DSN", "connection rejected"))?', '.expect("source control")')),
+        ("007-second-connect", "gateway", {"007": "single_connection_site"}, gateway, pool,
+         pool + "\n        drop(RuntimeDbPool::connect_with(&self.pg_dsn, &self.pool_settings).await);"),
+        ("027-028-wrong-empty-arm", "gateway", {"027": "allowlist_branch", "028": "allowlist_branch"}, gateway,
+         '        "" => RecipientAllowlist::allow_all(),', '        " " => RecipientAllowlist::allow_all(),'),
+        ("028-bypass-configured-value", "gateway", {"028": "allowlist_branch"}, gateway,
+         '        list => RecipientAllowlist::parse(Some(list)),', '        _ => RecipientAllowlist::parse(None),'),
+        ("027-028-discard-enqueue-policy", "gateway", {"027": "login_sink", "028": "login_sink"}, gateway,
+         '        allowlist,\n        humaux_application::session::SessionPolicy::from(&config.auth),',
+         '        RecipientAllowlist::default(),\n        humaux_application::session::SessionPolicy::from(&config.auth),'),
+        ("050-action-before-connect", "maintenance", {"050": "block_on_first"}, member,
+         "    rt.block_on(async {\n", "    rt.block_on(async {\n        std::hint::black_box(());\n"),
+        ("050-second-connect", "maintenance", {"050": "single_connection_site"}, member,
+         "        let outcome = membership_admin::apply", "        drop(MaintenanceDbPool::connect(&dsn).await);\n        let outcome = membership_admin::apply"),
+        ("050-pool-escapes", "maintenance", {"050": "resource_sink"}, member,
+         "        let outcome = membership_admin::apply", "        std::hint::black_box(&pool);\n        let outcome = membership_admin::apply"),
+        ("055-bypass-result-arm", "maintenance", {"055": "result_arm"}, roles,
+         '''    let catalog = match maintenance {
+        Err(missing) => Err(missing),
+        Ok((dsn, _)) => {''',
+         '''    let catalog = {
+        let (dsn, _) = maintenance.map_err(Failure::Usage)?;
+        {'''),
+        ("055-discard-pool", "maintenance", {"055": "resource_sink"}, roles,
+         "            Ok(role_hygiene::deploy_checks(pool, probe))", "            std::hint::black_box(&pool);\n            Ok(role_hygiene::deploy_checks(pool, probe))"),
+        ("056-no-validation-propagation", "maintenance", {"056": "parameter_validation"}, roles,
+         "    let placeholders = placeholders_from(args)?;\n    let rotated =", '    let placeholders = placeholders_from(args).unwrap_or_else(|_| panic!("source control"));\n    let rotated ='),
+        ("056-pool-escapes", "maintenance", {"056": "resource_sink"}, roles,
+         "    role_rotation::rotate(\n", "    std::hint::black_box(&pool);\n    role_rotation::rotate(\n"),
+        ("068-nonconstructing-default", "private-worker", {"068": "static_default"}, "crates/adapters/src/byok/ssrf.rs",
+         "            max_response_bytes: 4 * 1024 * 1024,", "            max_response_bytes: std::hint::black_box(4 * 1024 * 1024),"),
+        ("068-policy-escapes-argument", "private-worker", {"068": "policy_slot"}, provider,
+         "        let built: Arc<dyn UserReasoningProvider> = Arc::new(",
+         "        let policy = ssrf::CustomEndpointPolicy::default();\n        let built: Arc<dyn UserReasoningProvider> = Arc::new(",
+         "                ssrf::CustomEndpointPolicy::default(),", "                policy,"),
+        ("077-swallow-install-error", "gateway", {"077": "propagates_error"}, gateway, initial,
+         initial.replace("        install_token_keys", "        let _ = install_token_keys").removesuffix("?;") + ";"),
+        ("077-install-after-pool", "gateway", {"077": "before_pool"}, gateway, initial, "",
+         pool, pool + "\n" + initial),
+        ("077-start-without-error-propagation", "gateway", {"077": "before_listener"}, "bins/gateway/src/main.rs",
+         "    let mut runtime = bootstrap.build().await?;", '    let mut runtime = bootstrap.build().await.expect("source control");'),
+        ("077-second-install", "gateway", {"077": "unique_compiled_install"}, gateway, initial,
+         initial + '\n        let _ = install_token_keys(TokenKeys::new(vec![0x9d; 32], None).expect("source control"));'),
+        ("078-080-borrow-producer-side-effect", "gateway", {p: "quota_constructor" for p in ("078", "079", "080")}, quota,
+         "pub fn commercial_write_quota() -> &'static dyn QuotaReservationPort {", "pub fn commercial_write_quota() -> &'static dyn QuotaReservationPort {\n    std::hint::black_box(());"),
+        ("085-088-and-assembly-other-self", "maintenance", {**{p: "guard_impl" for p in ("085", "086", "087", "088")},
+         "serve-assembly": "concrete_guard", "retention-assembly": "concrete_guard"}, guard, r"\bMaintenanceGuard\b", "OtherMaintenanceGuard"),
+        ("085-087-rebind-txn", "maintenance", {p: "mutable_argument" for p in ("085", "086", "087")}, guard,
+         r"(?m)^(        provisioning::(?:install_maintenance_tenant|audit_maintenance_redrive|audit_retention_effect)\()", r"        let txn = &mut *txn;\n\1"),
+        ("serve-concrete-return", "maintenance", {"serve-assembly": "application_port"}, guard,
+         "-> impl MaintenanceServePort + '_ {", "-> MaintenanceServe<'_, MaintenanceGuard> {",
+         "struct MaintenanceGuard;", "pub(super) struct MaintenanceGuard;"),
+        ("retention-concrete-return", "maintenance", {"retention-assembly": "application_port"}, guard,
+         "-> impl PartitionRetentionPort<Error = MaintenanceError> {", "-> PartitionRetention<MaintenanceGuard> {",
+         "struct MaintenanceGuard;", "pub(super) struct MaintenanceGuard;"),
+        ("099-read-escapes-deploy-input", "maintenance", {"099": "deploy_use"}, roles,
+         "    probed.extend(superuser.clone());", "    probed.extend(superuser.clone());\n    std::hint::black_box(&superuser);"),
+        ("100-trap-parser-failure", "maintenance", {"100": "propagates_error"}, roles,
+         '''.ok_or_else(|| {
+                Failure::Usage(format!("{MAINTENANCE_DSN}: not a PostgreSQL URL"))
+            })?;''', '.expect("source control");'),
+        ("100-parser-value-escapes", "maintenance", {"100": "probe_sink"}, roles,
+         "            Ok(role_hygiene::deploy_checks(pool, probe))", "            std::hint::black_box(&probe);\n            Ok(role_hygiene::deploy_checks(pool, probe))"),
+        ("102-wrong-derived-source", "maintenance", {"102": "derived_success"}, roles,
+         "                .map(|dsn| (dsn, DERIVED_SOURCE))", '                .map(|dsn| (dsn, "env"))'),
+        ("102-extra-rotation-caller", "maintenance", {"102": "single_deploy_caller"}, roles,
+         "    let create_missing = args.0", "    let _ = maintenance_dsn(|_| None);\n    let create_missing = args.0"),
+    ]
+    return cases
+
+
+
+def source_type_cases():
+    roles = "bins/maintenance/src/roles.rs"
+    hygiene = "crates/adapters/src/role_hygiene.rs"
+    quota = "crates/adapters/src/postgres.rs"
+    email = "crates/adapters/src/email/mod.rs"
+    gateway = "bins/gateway/src/bootstrap.rs"
+    retrieve = "crates/adapters/src/retrieve.rs"
+    return [
+        ("027-028-wrong-concrete-value", "gateway", {p: "allowlist_value" for p in ("027", "028")},
+         (email, gateway),
+         "pub fn allow_all() -> Self {\n        Self(None)", "pub fn allow_all() -> Box<Self> {\n        Box::new(Self(None))",
+         "pub fn parse(setting: Option<&str>) -> Self {", "pub fn parse(setting: Option<&str>) -> Box<Self> {",
+         "            Some(csv) => Self::only(csv.split(',')),", "            Some(csv) => Box::new(Self::only(csv.split(','))),",
+         "        allowlist,\n        humaux_application::session::SessionPolicy::from(&config.auth),",
+         "        *allowlist,\n        humaux_application::session::SessionPolicy::from(&config.auth),"),
+        ("077-wrong-result-success-type", "gateway", {"077": "unit_result"}, retrieve,
+         "pub fn install_token_keys(keys: TokenKeys) -> Result<(), &'static str>", "pub fn install_token_keys(keys: TokenKeys) -> Result<bool, &'static str>",
+         "        None => Ok(()),\n        Some(keys) if installed.same_keys(&keys) => Ok(()),",
+         "        None => Ok(true),\n        Some(keys) if installed.same_keys(&keys) => Ok(false),"),
+        ("077-listener-before-startup", "gateway", {"077": "before_listener"}, "bins/gateway/src/main.rs",
+         "    let mut runtime = bootstrap.build().await?;",
+         "    let listener = tokio::net::TcpListener::bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0))).await?;\n    let mut runtime = bootstrap.build().await?;",
+         "    let listener = tokio::net::TcpListener::bind(runtime.bind_addr()).await?;", ""),
+        ("078-080-concrete-borrow", "gateway", {p: "quota_reference" for p in ("078", "079", "080")}, quota,
+         "pub fn commercial_write_quota() -> &'static dyn QuotaReservationPort", "pub fn commercial_write_quota() -> &'static impl QuotaReservationPort"),
+        ("099-boxed-user", "maintenance", {"099": "optional_user"}, (hygiene, roles),
+         "pub fn dsn_user(dsn: &str) -> Option<String>", "pub fn dsn_user(dsn: &str) -> Option<Box<str>>",
+         "        .map(|o| o.get_username().to_owned())", "        .map(|o| Box::<str>::from(o.get_username()))",
+         "    probed.extend(superuser.clone());", "    probed.extend(superuser.as_ref().map(ToString::to_string));"),
+        ("100-boxed-probe", "maintenance", {"100": "probe_options"}, (hygiene, roles),
+         "pub fn probe_options(dsn: &str) -> Option<PgConnectOptions> {\n    dsn.parse().ok()", 
+         "pub fn probe_options(dsn: &str) -> Option<Box<PgConnectOptions>> {\n    dsn.parse().ok().map(Box::new)",
+         "            Ok(role_hygiene::deploy_checks(pool, probe))", "            Ok(role_hygiene::deploy_checks(pool, *probe))"),
+        ("102-boxed-dsn", "maintenance", {"102": "optional_dsn"}, (hygiene, roles),
+         "pub fn role_dsn(dsn: &str, role: &str, password: &str) -> Option<String>", 
+         "pub fn role_dsn(dsn: &str, role: &str, password: &str) -> Option<Box<str>>",
+         '    Some(format!("{scheme}://{role}:{encoded}@{host}{tail}"))',
+         '    Some(format!("{scheme}://{role}:{encoded}@{host}{tail}").into_boxed_str())',
+         "                .map(|dsn| (dsn, DERIVED_SOURCE))", "                .map(|dsn| (String::from(dsn), DERIVED_SOURCE))"),
+    ]
+
+
+
+def source_role_cases():
+    postgres = "crates/adapters/src/postgres.rs"
+    gateway = "bins/gateway/src/bootstrap.rs"
+    member = "bins/maintenance/src/member.rs"
+    roles = "bins/maintenance/src/roles.rs"
+    boot = "bins/maintenance/src/bootstrap.rs"
+    cli = "bins/maintenance/src/main.rs"
+    projection = "bins/maintenance/src/projection_serve/bootstrap.rs"
+    drill = "bins/maintenance/src/drill.rs"
+    maintenance_fn = """    pub async fn connect(dsn: &str) -> Result<Self, PoolInitError> {
+        connect_checked(dsn, ROLE_MAINTENANCE, None).await.map(Self)
+    }"""
+    migrator_fn = """    pub async fn connect(dsn: &str) -> Result<Self, PoolInitError> {
+        const EXPECTED: &str"""
+    return [
+        ("007-boxed-pool-result", "gateway", {"007": "instantiated_pool"}, (postgres, gateway),
+         """    pub async fn connect_with(dsn: &str, settings: &PoolSettings) -> Result<Self, PoolInitError> {
+        connect_checked(dsn, ROLE_GATEWAY, Some(settings))
+            .await
+            .map(Self)
+    }""",
+         """    pub async fn connect_with(dsn: &str, settings: &PoolSettings) -> Result<Box<Self>, PoolInitError> {
+        connect_checked(dsn, ROLE_GATEWAY, Some(settings))
+            .await
+            .map(|pool| Box::new(Self(pool)))
+    }""",
+         "        let pool = Arc::new(pool);", "        let pool = Arc::new(*pool);"),
+        ("050-055-boxed-pool-result", "maintenance", {"050": "instantiated_pool", "055": "instantiated_pool"},
+         (postgres, roles, boot, cli, projection, drill, member),
+         maintenance_fn, maintenance_fn.replace("Result<Self,", "Result<Box<Self>,").replace(".map(Self)", ".map(|pool| Box::new(Self(pool)))"),
+         "            Ok(role_hygiene::deploy_checks(pool, probe))", "            Ok(role_hygiene::deploy_checks(*pool, probe))",
+         '.map_err(|e| crate::Failure::Infra(format!("connect {PG_DSN}: {e}")))', '.map(|pool| *pool)\n        .map_err(|e| crate::Failure::Infra(format!("connect {PG_DSN}: {e}")))',
+         '.map_err(|e| Failure::Infra(format!("connect HUMAUX_MAINTENANCE_PG_DSN: {e}")))\n}', '.map(|pool| *pool)\n        .map_err(|e| Failure::Infra(format!("connect HUMAUX_MAINTENANCE_PG_DSN: {e}")))\n}',
+         '.map_err(|e| format!("maintenance pool: {e:?}"))', '.map(|pool| *pool)\n        .map_err(|e| format!("maintenance pool: {e:?}"))',
+         """                Ok(pool) => break pool,
+                Err(e) if started.elapsed() >= self.timeout""", """                Ok(pool) => break *pool,
+                Err(e) if started.elapsed() >= self.timeout""",
+         "membership_admin::apply(&pool, tenant_id", "membership_admin::apply(&*pool, tenant_id"),
+        ("056-boxed-pool-result", "maintenance", {"056": "instantiated_pool"}, (postgres, roles),
+         migrator_fn, migrator_fn.replace("Result<Self,", "Result<Box<Self>,"),
+         """        Ok(Self(pool))
+    }
+
+    /// `adapters::role_hygiene`""", """        Ok(Box::new(Self(pool)))
+    }
+
+    /// `adapters::role_hygiene`""",
+         "        Ok(Self(migrator))", "        Ok(Self(*migrator))",
+         "    role_rotation::rotate(\n        &pool,", "    role_rotation::rotate(\n        &*pool,"),
+        ("050-trap-connect-error", "maintenance", {"050": "propagates_error"}, member,
+         '.map_err(|e| format!("cannot connect to ${MAINTENANCE_DSN_ENV}: {e}"))?;', '.expect("source control");'),
+        ("055-trap-connect-error", "maintenance", {"055": "propagates_error"}, roles,
+         '.map_err(|e| Failure::Infra(format!("connect {MAINTENANCE_DSN}: {e}")))?;', '.unwrap_or_else(|_| panic!("source control"));'),
+        ("056-trap-connect-error", "maintenance", {"056": "propagates_error"}, roles,
+         '.map_err(|e| Failure::Infra(format!("connect HUMAUX_MIGRATOR_PG_DSN: {e}")))?;', '.unwrap_or_else(|_| panic!("source control"));'),
+        ("055-second-connect", "maintenance", {"055": "single_connection_site"}, roles,
+         "            Ok(role_hygiene::deploy_checks(pool, probe))",
+         "            drop(MaintenanceDbPool::connect(&dsn).await);\n            Ok(role_hygiene::deploy_checks(pool, probe))"),
+        ("056-second-connect", "maintenance", {"056": "single_connection_site"}, roles,
+         "    let pairs: Vec<RoleCredential<'_>>", "    drop(MigratorDbPool::connect(&dsn).await);\n    let pairs: Vec<RoleCredential<'_>>"),
+    ]
+
+
+
+def source_python_checks(actual, rows):
+    focused = {point: (site, h3c_checks(site["compiler"])) for point, site in actual.items()}
+    if "077" in focused:
+        install_site, install_checks = focused["077"]
+        install = install_site["compiler"]["native"]
+        connect = focused["007"][0]["compiler"]["native"]
+        install_checks["before_pool"] = (install[0] == connect[0] and install[88] == connect[88] != "-"
+                                          and int(install[89]) < int(connect[89]))
+        install_checks["unique_compiled_install"] = sum(
+            row["kind"] == "call" and not row["from_expansion"]
+            and row["registration_symbol"] == "humaux_adapters::retrieve::install_token_keys" for row in rows
+        ) == 1
+        def startup(spelling, kind, line, column, selected):
+            return [row["native"] for row in rows if row["kind"] == kind and row["spelling"] == spelling
+                    and row["span"] == {"file": "bins/gateway/src/main.rs", "line": line, "column": column}
+                    and not row["from_expansion"] and (row["selected"] or {}).get("path") == selected]
+        builds = startup("build", "method", 161, 33, "humaux_gateway::bootstrap::GatewayBootstrap::build")
+        listeners = startup("tokio::net::TcpListener::bind", "call", 184, 20, "tokio::net::TcpListener::bind")
+        install_checks["before_listener"] = (len(builds) == len(listeners) == 1 and
+            builds[0][0] == listeners[0][0] and builds[0][88] == listeners[0][88] != "-"
+            and int(builds[0][89]) < int(listeners[0][89]))
+    if "102" in focused:
+        callers = [row for row in rows if row["registration_symbol"] == "humaux_maintenance::roles::maintenance_dsn"]
+        focused["102"][1]["single_deploy_caller"] = (len(callers) == 1 and callers[0]["kind"] == "call"
+            and not callers[0]["from_expansion"] and callers[0].get("observer_key") == [
+                "bins/maintenance/src/roles.rs", "roles::deploy_check", "humaux-maintenance/bin []", "body.s6.c0.n1", "call"])
+    for point in set(focused) & {"007", "050", "055", "056"}:
+        site, checks = focused[point]
+        call = site["compiler"]
+        following = [row for row in rows if row["kind"] == "call" and not row["from_expansion"]
+                     and row["unit"] == call["unit"] and row["native"][0] == call["native"][0]]
+        checks["single_connection_site"] = sum(row["registration_symbol"] == call["registration_symbol"] for row in following) == 1
+        if point == "056":
+            checked = {row["registration_symbol"] for row in following
+                       if row["native"][88] == call["native"][88] != "-" and int(row["native"][89]) < int(call["native"][89])}
+            checks["parameter_validation"] = {
+                "humaux_application::role_rotation::rotation_targets", "humaux_application::role_rotation::prepare_passwords",
+                "humaux_maintenance::roles::placeholders_from",
+            } <= checked
+    return focused
+
+
+def source_controls(evidence):
+    assert os.environ.get("GITHUB_ACTIONS") == "true" and os.environ["GITHUB_REF"].startswith("refs/heads/ci/h3c-source-")
+    work = evidence.parent / "h2-work"
+    work.mkdir()
+    evidence.mkdir()
+    harness_head = output(["git", "rev-parse", "HEAD"]).strip()
+    head = "86d7de8d1d43e4d70ba1910c3489737f990acf97"
+    parent = output(["git", "cat-file", "-p", harness_head]).splitlines()[1]
+    assert parent == f"parent {head}", parent
+    run(["git", "fetch", "--no-tags", "--depth=1", "origin", head])
+    run(["git", "diff", "--quiet", "HEAD", "--"])
+    assert output(["git", "diff", "--name-only", head, harness_head]).splitlines() == ["xtask/tests/gate_h2/shadow.py"]
+    run(["git", "switch", "--detach", head])
+    matrix_source = (ROOT / "deploy/release/matrix.toml").read_text()
+    matrix = tomllib.loads(matrix_source)
+    assert matrix["default_features"] and not matrix["features"]
+    rustc = ["rustc", NIGHTLY]
+    version = output([*rustc, "-vV"])
+    assert f'host: {matrix["target"]}\n' in version and "137d1d49458b73b7b85d2c1599d8730886d65e47" in version
+    dump(evidence / "source-pin.json", {"head": head, "harness_head": harness_head, "compiler": version, "matrix": matrix})
+    lib = Path(output([*rustc, "--print", "sysroot"]).strip()) / "lib"
+    driver = work / "h2-driver"
+    source = work / "driver.rs"
+    shutil.copyfile(HERE / "driver.rs.in", source)
+    run([*rustc, "--edition=2024", "-L", f"native={lib}", "-C", f"link-arg=-Wl,-rpath,{lib}", source, "-o", driver])
+    stable_target = work / "stable"
+    run(["cargo", STABLE, "fetch", "--locked", "--target", matrix["target"]])
+    run(["cargo", STABLE, "build", "--locked", "--quiet", "-p", "xtask"], env={**os.environ, "CARGO_TARGET_DIR": str(stable_target)})
+    observer = [stable_target / "debug/xtask", "architecture-check", "--direction-observe-h2"]
+    packages = json.loads(output(["cargo", NIGHTLY, "metadata", "--locked", "--no-deps", "--format-version", "1"]))["packages"]
+    targets = {(t["src_path"], t["name"].replace("-", "_")): t for p in packages for t in p["targets"]}
+    roles = tomllib.loads((ROOT / "docs/architecture/modules.toml").read_text())
+
+    def role(span):
+        if span:
+            file = span["file"]
+            pieces = file.split("/")
+            if len(pieces) > 2 and pieces[0] in {"bins", "crates"}:
+                return roles["direction_file"].get(file, roles["direction_package"].get(pieces[1]))
+        return None
+
+    def repoint(sites, point, changed_self=False):
+        file, item, profile, _, _, _ = H3C_SITES[point]
+        if changed_self:
+            item = item.replace("::MaintenanceGuard::", "::OtherMaintenanceGuard::")
+        matching = [entry for key, entry in sites.items() if key[:3] == (file, item, profile)
+                    and entry.get("compiler", {}).get("registration_symbol") == f"humaux_adapters::{H3C_TARGETS[point]}"
+                    and key[4] == "call"]
+        assert matching, (point, item, "missing actual source-compiled candidate")
+        return min(matching, key=lambda entry: entry["start"])
+
+    def probe(name, package, wanted, revision, changed_self=False):
+        warm = work / "warm"
+        if warm.exists():
+            shutil.rmtree(warm)
+        warm.mkdir()
+        for filename in ("driver-receipts.tsv", "driver-receipts.sha256"):
+            (work / filename).unlink(missing_ok=True)
+        release_env = {**os.environ, "RUSTC_WORKSPACE_WRAPPER": str(driver), "CARGO_INCREMENTAL": "0",
+                       "CARGO_TARGET_DIR": str(work / "release"), "CARGO_PROFILE_DEV_DEBUG_ASSERTIONS": "false",
+                       "CARGO_PROFILE_DEV_OVERFLOW_CHECKS": "false", "H2_RAW": str(warm)}
+        selected = ["-p", f"humaux-{package}", "-p", "humaux-adapters"]
+        release = ["cargo", NIGHTLY, "check", "--locked", "--lib", "--bins", "--target", matrix["target"], *selected]
+        run(["cargo", NIGHTLY, "clean", "--locked", *selected], env=release_env)
+        run(["cargo", NIGHTLY, "clean", "--locked", "--target", matrix["target"], *selected], env=release_env)
+        with (evidence / f"{name}-compile.log").open("w") as log:
+            result = subprocess.run(release, env=release_env, stdout=log, stderr=subprocess.STDOUT)
+        assert result.returncode == 0, (name, "source mutant did not compile")
+        units, rows = extract(warm, role, include_origin=True)
+        scan = output(observer)
+        sites, _ = compiler_sites(scan, rows, targets)
+        points = set(wanted)
+        if "077" in points:
+            points.add("007")
+        for point in points:
+            file, item, profile, *_ = H3C_SITES[point]
+            target_symbol = f"humaux_adapters::{H3C_TARGETS[point]}"
+            details = {"units": units, "row_count": len(rows), "site_count": len(sites),
+                       "point": [file, item, profile, target_symbol],
+                       "rows": [[row["span"], row["owner"], row["unit"], row["registration_symbol"]]
+                                for row in rows if (row["span"] or {}).get("file") == file and
+                                row["registration_symbol"] == target_symbol],
+                       "sites": [[key, entry["start"], entry.get("compiler", {}).get("registration_symbol")]
+                                 for key, entry in sites.items() if key[:2] == (file, item)]}
+            dump(evidence / f"{name}-diagnostic.json", details)
+            print("SOURCE DIAGNOSTIC", json.dumps({**details, "sites": details["sites"][:45]}), flush=True)
+        actual = {point: repoint(sites, point, changed_self) for point in sorted(points)}
+        run([driver, "--seal-h2-job"])
+        dump(work / "compiler-proof.json", {"head": revision, "matrix_source": matrix_source,
+             "witnesses": [witness(site) for site in actual.values()],
+             "h3c": {point: site["key"] for point, site in actual.items()}})
+        observed = output([*observer, "--job"])
+        assert "compiler-proof-rejected\t" not in observed, next((line for line in observed.splitlines() if line.startswith("compiler-proof-rejected")), "")
+        report, = (json.loads(line.split("\t", 1)[1]) for line in observed.splitlines() if line.startswith("compiler-h3c\t"))
+        python = source_python_checks(actual, rows)
+        assert report == {point: [site["key"], checks] for point, (site, checks) in python.items()}, (name, python.keys())
+        dump(evidence / f"{name}-native.json", {"head": revision, "units": units, "report": report,
+             "driver_sha256": (work / "driver-receipts.sha256").read_text().strip(),
+             "witnesses": [witness(site) for site in actual.values()]})
+        return {point: report[point][1] for point in wanted}
+
+    cases = [case for case in source_cases() if case[0] == "099-read-escapes-deploy-input"]
+    probe("diagnostic-clean", "maintenance", {"099": "deploy_use"}, head)
+    reports = []
+    for name, package, wanted, file, *replacements in cases:
+        files = (file,) if isinstance(file, str) else file
+        edited = {file: (ROOT / file).read_text() for file in files}
+        for before, after in zip(replacements[::2], replacements[1::2], strict=True):
+            if before.startswith((r"\b", "(?m)")):
+                owners = [file for file, text in edited.items() if re.search(before, text)]
+                assert len(owners) == 1, (name, owners)
+                source = owners[0]
+                edited[source], count = re.subn(before, after, edited[source])
+                assert count in {3, 4}, (name, count)
+            else:
+                owners = [file for file, text in edited.items() if before in text]
+                assert len(owners) == 1 and edited[owners[0]].count(before) == 1, (name, before, owners)
+                source = owners[0]
+                edited[source] = edited[source].replace(before, after)
+        for file, source in edited.items():
+            (ROOT / file).write_text(source)
+        run(["git", "add", "--", *files])
+        patch = output(["git", "diff", "--cached", "--", *files])
+        assert patch
+        (evidence / f"{name}.patch").write_text(patch)
+        try:
+            run(["git", "-c", "user.name=H3C CI", "-c", "user.email=h3c@example.invalid", "-c", "core.hooksPath=/dev/null", "commit", "-qm", name])
+            revision = output(["git", "rev-parse", "HEAD"]).strip()
+            checks = probe(name, package, wanted, revision, name == "085-088-and-assembly-other-self")
+            assert all(checks[point].get(fact) is False for point, fact in wanted.items()), (name, wanted, checks)
+            report = {"case": name, "package": package, "red_head": revision, "required_false": wanted,
+                      "patch_sha256": sha256(patch.encode()).hexdigest(), "first_red": checks}
+            print(f"SOURCE FIRST RED {name}: {wanted}", flush=True)
+            reports.append(report)
+        except Exception as error:
+            print(f"SOURCE CONTROL ERROR {name}: {error}", flush=True)
+            reports.append({"case": name, "error": str(error), "required_false": wanted})
+        finally:
+            run(["git", "restore", "--source", head, "--staged", "--worktree", "--", *files])
+            run(["git", "reset", "--soft", head])
+        dump(evidence / "source-results.json", reports)
+    for package in sorted({case[1] for case in cases}):
+        relevant = [r for r in reports if r.get("package") == package]
+        wanted = {point: fact for r in relevant for point, fact in r["required_false"].items()}
+        if not wanted:
+            continue
+        checks = probe(f"restored-{package}", package, wanted, head)
+        for report in relevant:
+            assert all(checks[point].get(fact) is True for point, fact in report["required_false"].items()), (report, checks)
+            report["restored_green"] = head
+            print(f'SOURCE RESTORED GREEN {report["case"]}: {report["required_false"]}', flush=True)
+        dump(evidence / "source-results.json", reports)
+    run(["git", "diff", "--quiet", "HEAD", "--"])
+    assert all("restored_green" in report for report in reports), reports
+
 if __name__ == "__main__":
     if sys.argv[1] == "verify-fixture":
         fixture_check(json.load(sys.stdin))
@@ -1526,4 +1925,4 @@ if __name__ == "__main__":
         h3c_async_check(json.load(sys.stdin))
     else:
         assert sys.argv[1] == "run"
-        main(Path(sys.argv[2]).resolve())
+        source_controls(Path(sys.argv[2]).resolve())
