@@ -2,9 +2,9 @@
 //!   delta overlay `recall`/`context` fall back to when serving Qdrant has not yet caught up to a token's write
 //!   (T3.8).
 //! Depends-on: crates=[async-trait, hex, hmac, humaux-application, humaux-contracts, humaux-domain, humaux-infra-cell, humaux-projection, humaux-retrieval, sha2, sqlx];
-//!   services=[PostgreSQL(role_gateway) r=[ops.outbox, private.evidence_objects, private.memory_evidence,
+//!   services=[PostgreSQL(role_gateway) r=[coord.tasks, coord.workspace_unfiled_projects, ops.outbox, private.evidence_objects, private.memory_evidence,
 //!   private.memory_records, projection.card_profile_policies, projection.rebuild_tickets, projection.stream_checkpoints,
-//!   projection.stream_log]];
+//!   projection.stream_log] x=[private.declared_project_visible]];
 //!   env=[CARGO_MANIFEST_DIR];
 //!   modules=[adapters::context_repo, adapters::placement_repo, adapters::postgres, adapters::private_projection_registry, adapters::qdrant, adapters::read_materialize, adapters::retrieval_query_log, adapters::serving_repo, adapters::stream_repo, application::projection_maintenance, application::recall_read, application::signed_token, contracts::retrieval_config, domain::affect_read, domain::error, domain::identity, domain::ids, domain::subject, infra-cell::permit, infra-cell::resource, infra-cell::transport, projection::dense, projection::serving, projection::stream, retrieval::completeness, retrieval::envelope]
 //! Called-by: [adapters::attribution_repo, adapters::context_repo, adapters::distill_repo, adapters::memory_governance_repo, adapters::memory_repo, adapters::operation_receipt, adapters::read_materialize, adapters::remember, adapters::retrieval_provisioning, adapters::stream_repo, gateway::bootstrap, maintenance::switch_visible, tests]
@@ -2375,6 +2375,7 @@ impl<'a> PostgresRecallHydration<'a> {
         authorization: &AuthorizationScope,
         context: RecallProjectContext,
     ) -> Result<Option<(Uuid, Option<String>)>, RetrieveError> {
+        // dep: PostgreSQL(role_gateway) — validate startup scope before semantic recall.
         let mut txn = self.pool.pool().begin().await?;
         sqlx::query("SET TRANSACTION READ ONLY")
             .execute(&mut *txn)

@@ -4656,6 +4656,7 @@ struct RecallFailureProbe {
 
 #[derive(Clone, Copy)]
 enum G8DenseFault {
+    Healthy,
     Provider,
     RateLimited,
     Query,
@@ -5070,7 +5071,7 @@ impl IntraCellHttpTransport for ObservedRecallTransport {
                         .execute(permit, request)
                         .await;
                 }
-                G8DenseFault::Provider | G8DenseFault::RateLimited => {}
+                G8DenseFault::Healthy | G8DenseFault::Provider | G8DenseFault::RateLimited => {}
             }
         }
         let response = self.inner.execute(permit, request).await?;
@@ -6412,13 +6413,13 @@ fn seed_recall_project_fixture(
     handle: &mut Handle,
     content: impl Fn(usize) -> Value,
 ) -> ([Uuid; 5], Uuid, Vec<RecallPoint>) {
-    seed_recall_project_fixture_with_types(handle, content, ["NOTE"; 4])
+    seed_recall_project_fixture_with_types(handle, content, &["NOTE"; 4])
 }
 
 fn seed_recall_project_fixture_with_types(
     handle: &mut Handle,
     content: impl Fn(usize) -> Value,
-    memory_types: [&str; 4],
+    memory_types: &[&str],
 ) -> ([Uuid; 5], Uuid, Vec<RecallPoint>) {
     let tenant = handle.tenant_id;
     let workspace = handle.workspace_id;
@@ -6449,10 +6450,16 @@ fn seed_recall_project_fixture_with_types(
         &[&tenant, &current],
     ).expect("seed live task binding").get(0);
 
-    let points: Vec<_> = [vec![other], vec![current, other], vec![archived, outside, unfiled], vec![]]
-        .into_iter()
+    let points: Vec<_> = memory_types
+        .iter()
         .enumerate()
-        .map(|(i, sources)| {
+        .map(|(i, memory_type)| {
+            let sources = match i {
+                1 => vec![current, other],
+                2 => vec![archived, outside, unfiled],
+                3 => vec![],
+                _ => vec![other],
+            };
             let n = i as u128;
             let memory_id = Uuid::from_u128(0x01900123456770008000000000000010 + n);
             let evidence_id = Uuid::from_u128(0x01900123456770008000000000000020 + n);
@@ -6469,7 +6476,7 @@ fn seed_recall_project_fixture_with_types(
                  (tenant_id,memory_id,memory_type,content,visibility_class,visibility_workspace_id,
                   authority_class,confidence,status,asserted_at)
                  VALUES($1,$2,$5,$3,'WORKSPACE_SHARED',$4,'ProjectConstraint',0.9,'active',clock_timestamp())",
-                &[&tenant,&memory_id,&content(i),&workspace,&memory_types[i]],
+                &[&tenant,&memory_id,&content(i),&workspace,memory_type],
             ).expect("seed deterministic fixture Memory");
             seed.execute(
                 "INSERT INTO private.memory_evidence(memory_id,evidence_id,role,grounding_mode)
@@ -7392,17 +7399,27 @@ fn declare_fixture_evidence(handle: &mut Handle, evidence: Uuid, subject: Uuid) 
 #[ignore = "lane(a:request_guard) requires isolated PostgreSQL, the pinned scanner and disposable Qdrant"]
 fn context_startup_reference_uses_customer_free_recall() {
     run_db_fixture::<Fixture, _>("reuse_r3_startup", |mut handle| {
-        let mut harness = recall_harness(&mut handle, "reuse_r3");
+        let probe = Arc::new(RecallFailureProbe {
+            dense: G8DenseFault::Healthy,
+            enable_sparse: Some(false),
+            ..RecallFailureProbe::new(false)
+        });
+        let mut harness = recall_harness_with(&mut handle, "reuse_r3", Some(probe.clone()));
         let labels = [
             "香氛阿里：先核对关键词",
             "foreign project status",
             "registered customer secret",
             "x",
+            "lesson two",
+            "lesson three",
+            "lesson four outside item cap",
         ];
-        let ([current, ..], _, points) = seed_recall_project_fixture_with_types(
+        let ([current, ..], task, points) = seed_recall_project_fixture_with_types(
             &mut handle,
             |i| json!({"key_claim": if i == 3 { labels[i].repeat(1500) } else { labels[i].to_owned() }}),
-            ["LESSON", "STATE", "LESSON", "LESSON"],
+            &[
+                "LESSON", "STATE", "LESSON", "LESSON", "LESSON", "LESSON", "LESSON",
+            ],
         );
         let customer = seed_subject_row(&mut handle, "Customer R3");
         handle.admin.execute(
@@ -7426,13 +7443,33 @@ fn context_startup_reference_uses_customer_free_recall() {
                     bearer: &harness.bearer,
                     legacy: false,
                 };
-                let plain = json!({"workspace_id": handle.workspace_id});
+                let plain = json!({"workspace_id": handle.workspace_id, "task_id": task});
                 let (status, base) = client
                     .request("tools/call", call_params("context", plain.clone()))
                     .await;
                 assert_eq!(status, 200, "{base}");
+                let base = assert_tool_response(&base, ToolName::Context);
+                assert!(base.get("reference").is_none());
+                let mut off = plain.clone();
+                off["reference"] =
+                    json!({"project_id": current, "query": REUSE_R1_QUERY, "max_bytes": 0});
+                let (status, disabled) = client
+                    .request("tools/call", call_params("context", off))
+                    .await;
+                assert_eq!(status, 200, "{disabled}");
+                let disabled = assert_tool_response(&disabled, ToolName::Context);
+                assert_eq!(
+                    serde_json::to_vec(base).unwrap(),
+                    serde_json::to_vec(disabled).unwrap()
+                );
+                assert_eq!(
+                    probe.calls.load(Ordering::SeqCst),
+                    0,
+                    "disabled makes no recall attempt"
+                );
+
                 let mut opt_in = plain.clone();
-                opt_in["reference"] = json!({"project_id": current, "query": REUSE_R1_QUERY});
+                opt_in["reference"] = json!({"query": REUSE_R1_QUERY});
                 let (status, reply) = client
                     .request("tools/call", call_params("context", opt_in))
                     .await;
@@ -7445,16 +7482,31 @@ fn context_startup_reference_uses_customer_free_recall() {
                 let items = reference["items"]
                     .as_array()
                     .expect("independent startup reference");
-                assert_eq!(items.len(), 1, "{reference}");
-                let serialized = serde_json::to_string(reference).unwrap();
+                assert_eq!(items.len(), 3, "{reference}");
+                let serialized = json!({"reference": reference}).to_string();
+                assert!(serialized.len() <= 1200, "serialized reference budget");
+                assert!(
+                    !serialized.contains(&"x".repeat(1500)),
+                    "oversized candidate"
+                );
                 assert!(
                     serialized.contains(labels[0]) && serialized.contains("其他项目·未核验"),
                     "{reference}"
                 );
+                for excluded in [labels[1], labels[2], labels[6]] {
+                    assert!(
+                        !serialized.contains(excluded),
+                        "unexpected reference: {excluded}"
+                    );
+                }
                 assert!(!reply.to_string().contains(labels[2]), "{reply}");
-                let base = assert_tool_response(&base, ToolName::Context);
+                assert_eq!(
+                    probe.calls.load(Ordering::SeqCst),
+                    1,
+                    "one recall attempt for this startup"
+                );
                 assert_eq!(base["handoff"], result["handoff"]);
-                assert!(base.get("reference").is_none());
+                assert_eq!(base["content"], result["content"]);
                 server.abort();
             })
         }));
