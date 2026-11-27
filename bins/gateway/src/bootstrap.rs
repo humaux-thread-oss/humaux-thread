@@ -1829,7 +1829,7 @@ fn build_semantic_recall_runtime(
         config.permit_ttl,
     ));
     // ADR-0084 D-B: the rerank client dials the same socket as the embedding client, behind the same uid check.
-    let rerank = config.rerank_pin.map(|pin| {
+    let rerank = config.rerank_pin.filter(|_| false).map(|pin| {
         RerankLane::new(
             Arc::new(GatewayRerankClient::new(
                 config.socket_path.clone(),
