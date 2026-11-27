@@ -356,7 +356,7 @@ pub const PRIVATE_WORKER_SAMPLER: PrivateWorkerSampler = private_worker_sampler(
 
 const fn private_worker_sampler() -> PrivateWorkerSampler {
     PrivateWorkerSampler {
-        distill_runs: humaux_adapters::distill_repo::private_distill_runs_total,
+        distill_runs: || 0,
         distill_outputs: humaux_adapters::distill_repo::private_distill_outputs_total,
         reasoning_usage: humaux_adapters::model_call_ledger::private_reasoning_usage_total,
     }
