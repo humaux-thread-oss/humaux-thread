@@ -56,3 +56,8 @@ route_macro::emit_forbidden!();
 
 #[cfg(gate_route)]
 include!("included.rs");
+
+pub fn qualified_application_port() {
+    <Concept as StoreRead>::load_via_trait();
+    Concept::load_from_store();
+}

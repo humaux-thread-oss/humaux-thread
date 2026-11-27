@@ -26,6 +26,8 @@ FIXTURE = {
     ("inbound.rs", 31): (None, None, "H"),
     ("model.rs", 9): ("public_projection.rs", 4, "DENY"),
     ("model.rs", 19): ("model.rs", 16, "ALLOW"),
+    ("inbound.rs", 61): ("public_projection.rs", 8, "ALLOW"),
+    ("inbound.rs", 62): ("public_projection.rs", 4, "DENY"),
 }
 
 
@@ -73,23 +75,25 @@ def extract(raw, roles):
         unit = [source, crate, features, target, out_dir]
         units.append(unit)
         for record in records:
-            start, end, expansion, owner, kind, spelling, expanded, unresolved, *defs = record.split("\t")
+            (start, end, expansion, owner, kind, spelling, expanded,
+             qualified_trait, unresolved, *defs) = record.split("\t")
             row = {
                 "span": position(start), "span_end": position(end),
                 "expansion_span": position(expansion), "from_expansion": expanded == "true",
                 "owner": owner, "kind": kind, "spelling": spelling, "unit": unit,
+                "qualified_trait": qualified_trait == "true",
                 "declared": definition(defs[:4]), "selected": definition(defs[4:]),
                 "unresolved": unresolved or None,
             }
             row["source_role"] = roles(row["span"])
             selected = row["selected"]
             row["target_role"] = roles(selected["span"]) if selected else None
-            row["verdict"], row["reason"] = verdict(row)
+            row["verdict"], row["reason"] = verdict(row, roles)
             rows.append(row)
     return units, rows
 
 
-def verdict(row):
+def verdict(row, roles):
     source, target = row["source_role"], row["target_role"]
     if not row["selected"]:
         return "H", row["unresolved"]
@@ -99,6 +103,10 @@ def verdict(row):
         return "H", "unmapped-role"
     if source == target and row["span"]["file"] == row["selected"]["span"]["file"]:
         return "ALLOW", "same-file-role"
+    if (source == "inbound" and target == "outbound" and row["kind"] == "call"
+            and row["qualified_trait"] and not row["from_expansion"]
+            and roles(row["declared"]["span"]) == "application"):
+        return "ALLOW", "qualified-application-port"
     if target == "test" or source in {"domain", "contracts", "inbound"} and target == "outbound":
         return "DENY", "direct-layer-direction"
     return "H", "facade-or-cross-file-role-review"
@@ -112,6 +120,11 @@ def fixture_check(rows):
             dest = row["selected"]["span"] if row["selected"] else None
             actual.append((dest and dest["file"], dest and dest["line"], row["verdict"]))
         assert actual == [expected], f"fixture {file}:{line}: expected {expected}, got {actual}"
+    port, concrete = [next(r for r in rows if location(r) == ("inbound.rs", line))
+                      for line in (61, 62)]
+    assert (port["declared"]["path"].endswith("StoreRead::load_via_trait")
+            and port["declared"]["def_id"] != port["selected"]["def_id"]), port
+    assert concrete["declared"] == concrete["selected"], concrete
 
 
 def location(row):
@@ -149,17 +162,27 @@ def fixtures(work, evidence, driver, rustc, sysroot):
             "--crate-name", "r4", "--crate-type=lib", "--emit=metadata",
             "--extern", "route_macro=libroute_macro.so", "lib.rs"]
     cases = {}
+
+    def role(span):
+        if span and span["file"] == "public_projection.rs":
+            return "outbound"
+        if span and (span["file"], span["line"]) == ("model.rs", 4):
+            return "application"
+        return "inbound"
+
     for cfg, flags in [("on", ["--cfg", "gate_route"]), ("off", [])]:
         raw = work / f"fixture-{cfg}"
         raw.mkdir()
         run([*base, *flags], cwd=fixture, env={**os.environ, "H2_RAW": str(raw)})
-        _, cases[cfg] = extract(
-            raw, lambda span: "outbound" if span and span["file"] == "public_projection.rs" else "inbound"
-        )
+        _, cases[cfg] = extract(raw, role)
     on, off = cases["on"], cases["off"]
     for file, line in list(FIXTURE)[:6]:
         first_red(evidence, f"missing-r4-{file}-{line}", "verify-fixture", on,
                   [r for r in on if location(r) != (file, line)], f"fixture {file}:{line}:")
+    for line, wrong_verdict in [(61, "DENY"), (62, "ALLOW")]:
+        first_red(evidence, f"d03-inbound-{line}", "verify-fixture", on,
+                  [{**r, "verdict": wrong_verdict} if location(r) == ("inbound.rs", line) else r
+                   for r in on], f"fixture inbound.rs:{line}:")
     fixture_check(on)
     fixture_check(off)
     toggled = {"active_macro", "generated_proc", "included_case", "inactive_cfg"}
@@ -169,7 +192,7 @@ def fixtures(work, evidence, driver, rustc, sysroot):
         assert actual == {name: ("DENY", name in {"active_macro", "generated_proc"})
                           for name in expected}, actual
     dump(evidence / "fixtures.json", cases)
-    (evidence / "fixtures-green.log").write_text("Seven R4 positions and both macro cfg modes passed\n")
+    (evidence / "fixtures-green.log").write_text("R4 and D03 positions and both macro cfg modes passed\n")
 
 
 def coverage_check(coverage):
