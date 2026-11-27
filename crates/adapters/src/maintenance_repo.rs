@@ -715,7 +715,6 @@ async fn retention_execute(
     request: &DropRequest<'_>,
     admin: &RetentionAdmin<'_>,
 ) -> Result<DropOutcome, MaintenanceError> {
-    guard.require_retention_admin(admin)?;
     // D-I: a real run names its one leaf; refused before any SQL.
     if request.registry_id.is_none() && !request.dry_run {
         return Err(MaintenanceError::InvalidInput(
