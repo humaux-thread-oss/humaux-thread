@@ -2776,6 +2776,7 @@ where
         config.embedding_version,
         &projection_version,
         embedding_model_id.as_deref(),
+        cand_k,
         candidate_count,
         qualified_count,
         rerank,
@@ -3060,6 +3061,7 @@ fn accepted_output<T, F>(
     embedding_version: &str,
     projection_version: &str,
     embedding_model_id: Option<&str>,
+    log_cand_k: u32,
     candidate_count: usize,
     qualified_count: Option<usize>,
     rerank: RerankReport,
@@ -3225,7 +3227,7 @@ where
         )
     }?;
     let counts = RecallQueryLogCounts {
-        cand_k: request.cand_k(),
+        cand_k: log_cand_k,
         candidates: candidate_count,
         visible,
         returned,
