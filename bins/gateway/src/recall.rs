@@ -652,7 +652,7 @@ pub(crate) async fn startup_reference(
                     project_id,
                     candidate_multiplier: requested
                         .candidate_multiplier
-                        .unwrap_or(STARTUP_CANDIDATE_MULTIPLIER)
+                        .unwrap_or(1)
                         .clamp(1, STARTUP_CANDIDATE_MULTIPLIER),
                 }),
             },
