@@ -308,15 +308,18 @@ async fn auto_redrive_schema_failed(
         }
     }
     let rearmed = i64::try_from(redriven.len()).unwrap_or(i64::MAX);
+    let mut audit_txn = pool.pool().begin().await?;
+    guard.install_tenant(&mut audit_txn, tenant).await?;
     guard
         .audit_redrive(
-            &mut txn,
+            &mut audit_txn,
             tenant,
             &ids.join(","),
             audit,
             json!({ "redriven": redriven, "skipped": skipped }),
         )
         .await?;
+    audit_txn.commit().await?;
     txn.commit().await?;
     Ok(rearmed)
 }
