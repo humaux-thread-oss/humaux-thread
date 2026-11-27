@@ -883,46 +883,57 @@ impl GatewayMcpApplication {
             .await?;
         // Failed output validation, quota settlement or audit drops the pending result.
         // Only the accepted result may publish its final completeness metric.
-        let (mut base, remaining) = pending.finish(record_final_classification);
-        if let Some((request, reference)) = startup
-            && let Some(workspace) = request.workspace_id()
-        {
-            let request_id = request.request_id();
-            match recall::startup_reference(
-                self.context_recall_reads.clone(),
-                self.semantic_recall.clone(),
-                self.catalog.clone(),
-                request.authorization().clone(),
-                request_id,
-                workspace,
-                requested_task.map(|task| task.0),
-                self.context_bootstrap.clone(),
-                reference,
-                remaining,
-            )
-            .await
-            {
-                Ok(section) => {
-                    let mut value = base.structured_content.clone();
-                    value["reference"] = section;
-                    if let Ok(augmented) = self
-                        .catalog
-                        .validate_output(ToolName::Context, &value)
-                        .and_then(|()| output(value))
-                    {
-                        base = augmented;
-                    } else {
-                        eprintln!(
-                            "humaux-gateway: context request_id={request_id} reference_invalid"
-                        );
-                    }
+        let (base, remaining) = pending.finish(record_final_classification);
+        let Some((request, reference)) = startup else {
+            return Ok(base);
+        };
+        Ok(self
+            .append_startup_reference(base, request, requested_task, reference, remaining)
+            .await)
+    }
+
+    async fn append_startup_reference(
+        &self,
+        base: ToolOutput,
+        request: AuthorizedRequest,
+        task: Option<TaskId>,
+        reference: recall::StartupReference,
+        remaining: u32,
+    ) -> ToolOutput {
+        let Some(workspace) = request.workspace_id() else {
+            return base;
+        };
+        let request_id = request.request_id();
+        let section = recall::startup_reference(
+            self.context_recall_reads.clone(),
+            self.semantic_recall.clone(),
+            self.catalog.clone(),
+            request.authorization().clone(),
+            request_id,
+            workspace,
+            task.map(|task| task.0),
+            self.context_bootstrap.clone(),
+            reference,
+            remaining,
+        )
+        .await;
+        let reason = match section {
+            Ok(section) => {
+                let mut value = base.structured_content.clone();
+                value["reference"] = section;
+                if let Ok(augmented) = self
+                    .catalog
+                    .validate_output(ToolName::Context, &value)
+                    .and_then(|()| output(value))
+                {
+                    return augmented;
                 }
-                Err(reason) => {
-                    eprintln!("humaux-gateway: context request_id={request_id} {reason}")
-                }
+                "reference_invalid"
             }
-        }
-        Ok(base)
+            Err(reason) => reason,
+        };
+        eprintln!("humaux-gateway: context request_id={request_id} {reason}");
+        base
     }
 
     async fn memory_get(

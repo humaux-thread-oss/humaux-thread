@@ -574,7 +574,7 @@ pub(crate) async fn startup_reference(
         .unwrap_or(STARTUP_MAX_BYTES)
         .min(STARTUP_MAX_BYTES)
         .min(remaining_tokens.saturating_mul(4) as usize);
-    let mut section = json!({"title": "参考", "items": []});
+    let section = json!({"title": "参考", "items": []});
     let framing_bytes = json!({"reference": &section}).to_string().len();
     if item_limit == 0 || byte_limit <= framing_bytes {
         return Err("reference_budget");
@@ -627,6 +627,16 @@ pub(crate) async fn startup_reference(
     })
     .await
     .map_err(|_| "reference_timeout")??;
+    render_startup_items(recalled, section, framing_bytes, item_limit, byte_limit)
+}
+
+fn render_startup_items(
+    recalled: Value,
+    mut section: Value,
+    framing_bytes: usize,
+    item_limit: usize,
+    byte_limit: usize,
+) -> Result<Value, &'static str> {
     let mut bytes = framing_bytes;
     let mut budget_clipped = false;
     let items = section["items"]

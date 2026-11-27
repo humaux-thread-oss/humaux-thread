@@ -7450,101 +7450,32 @@ fn context_startup_reference_uses_customer_free_recall() {
                     &harness.collection,
                 )
                 .await;
-                upsert_customer_points(&handle, &harness, &points, [allowed_customer, customer]).await;
+                upsert_customer_points(&handle, &harness, &points, [allowed_customer, customer])
+                    .await;
                 let (address, server) = start(harness.app.take().unwrap()).await;
                 let client = ContextWire {
                     address,
                     bearer: &harness.bearer,
                     legacy: false,
                 };
-                let plain = json!({"workspace_id": handle.workspace_id, "task_id": task});
-                let (status, base) = client
-                    .request("tools/call", call_params("context", plain.clone()))
-                    .await;
-                assert_eq!(status, 200, "{base}");
-                let base = assert_tool_response(&base, ToolName::Context);
-                assert!(base.get("reference").is_none());
-                let mut off = plain.clone();
-                off["reference"] =
-                    json!({"project_id": current, "query": REUSE_R1_QUERY, "max_bytes": 0});
-                let (status, disabled) = client
-                    .request("tools/call", call_params("context", off))
-                    .await;
-                assert_eq!(status, 200, "{disabled}");
-                let mut disabled = assert_tool_response(&disabled, ToolName::Context).clone();
-                for field in ["context_snapshot_seq", "snapshot_token_sha256"] {
-                    disabled["handoff"][field] = base["handoff"][field].clone();
-                }
-                assert_eq!(
-                    serde_json::to_vec(base).unwrap(),
-                    serde_json::to_vec(&disabled).unwrap()
-                );
-                assert_eq!(
-                    probe.calls.load(Ordering::SeqCst),
-                    0,
-                    "disabled makes no recall attempt"
-                );
-
-                let mut opt_in = plain.clone();
-                opt_in["reference"] = json!({"query": REUSE_R1_QUERY});
-                let (status, reply) = client
-                    .request("tools/call", call_params("context", opt_in))
-                    .await;
-                assert_eq!(
-                    status, 200,
-                    "R3 startup opt-in must use the real Context route: {reply}"
-                );
-                let result = assert_tool_response(&reply, ToolName::Context);
-                let reference = &result["reference"];
-                let items = reference["items"]
-                    .as_array()
-                    .expect("independent startup reference");
-                assert_eq!(items.len(), 3, "{reference}");
-                let serialized = json!({"reference": reference}).to_string();
-                assert!(serialized.len() <= 1200, "serialized reference budget");
-                assert!(
-                    !serialized.contains(&"x".repeat(1500)),
-                    "oversized candidate"
-                );
-                assert!(
-                    serialized.contains(labels[0]) && serialized.contains("其他项目·未核验"),
-                    "{reference}"
-                );
-                for excluded in [labels[1], labels[2], labels[6]] {
-                    assert!(
-                        !serialized.contains(excluded),
-                        "unexpected reference: {excluded}"
-                    );
-                }
-                assert!(!reply.to_string().contains(labels[2]), "{reply}");
-                assert_eq!(
-                    probe.calls.load(Ordering::SeqCst),
-                    1,
-                    "one recall attempt for this startup"
-                );
-                let mut handoff = result["handoff"].clone();
-                for field in ["context_snapshot_seq", "snapshot_token_sha256"] {
-                    handoff[field] = base["handoff"][field].clone();
-                }
-                assert_eq!(base["handoff"], handoff);
-                assert_eq!(base["content"], result["content"]);
-
-                let unbound = json!({"workspace_id": handle.workspace_id, "reference": {"query": REUSE_R1_QUERY}});
-                let (status, unbound) = client.request("tools/call", call_params("context", unbound)).await;
-                assert_eq!(status, 200, "{unbound}");
-                assert!(assert_tool_response(&unbound, ToolName::Context).get("reference").is_none());
-                assert_eq!(probe.calls.load(Ordering::SeqCst), 1, "unresolved project skips recall");
-
-                let explicit = json!({"workspace_id": handle.workspace_id, "reference": {
-                    "project_id": current, "query": REUSE_R1_QUERY, "subject_ids": [allowed_customer]
-                }});
-                let (status, scoped) = client.request("tools/call", call_params("context", explicit)).await;
-                assert_eq!(status, 200, "{scoped}");
-                let scoped = assert_tool_response(&scoped, ToolName::Context);
-                let scoped_ref = scoped["reference"].to_string();
-                assert!(scoped_ref.contains(labels[7]), "eligible explicit-customer reference: {scoped_ref}");
-                assert!(!scoped_ref.contains(labels[2]) && !scoped_ref.contains("another"), "R2 closure and source redaction: {scoped_ref}");
-                assert_eq!(probe.calls.load(Ordering::SeqCst), 2);
+                check_startup_reference(
+                    client,
+                    handle.workspace_id,
+                    task,
+                    current,
+                    &probe,
+                    &labels,
+                )
+                .await;
+                check_startup_customer_scope(
+                    client,
+                    handle.workspace_id,
+                    current,
+                    allowed_customer,
+                    &probe,
+                    &labels,
+                )
+                .await;
                 server.abort();
             })
         }));
@@ -7555,6 +7486,130 @@ fn context_startup_reference_uses_customer_free_recall() {
         ));
         finish_recall_project_fixture(&mut handle, run);
     });
+}
+
+async fn check_startup_reference(
+    client: ContextWire<'_>,
+    workspace: Uuid,
+    task: Uuid,
+    current: Uuid,
+    probe: &RecallFailureProbe,
+    labels: &[&str; 8],
+) {
+    let plain = json!({"workspace_id": workspace, "task_id": task});
+    let (status, base) = client
+        .request("tools/call", call_params("context", plain.clone()))
+        .await;
+    assert_eq!(status, 200, "{base}");
+    let base = assert_tool_response(&base, ToolName::Context);
+    assert!(base.get("reference").is_none());
+    let mut off = plain.clone();
+    off["reference"] = json!({"project_id": current, "query": REUSE_R1_QUERY, "max_bytes": 0});
+    let (status, disabled) = client
+        .request("tools/call", call_params("context", off))
+        .await;
+    assert_eq!(status, 200, "{disabled}");
+    let mut disabled = assert_tool_response(&disabled, ToolName::Context).clone();
+    for field in ["context_snapshot_seq", "snapshot_token_sha256"] {
+        disabled["handoff"][field] = base["handoff"][field].clone();
+    }
+    assert_eq!(
+        serde_json::to_vec(base).unwrap(),
+        serde_json::to_vec(&disabled).unwrap()
+    );
+    assert_eq!(
+        probe.calls.load(Ordering::SeqCst),
+        0,
+        "disabled makes no recall attempt"
+    );
+
+    let mut opt_in = plain.clone();
+    opt_in["reference"] = json!({"query": REUSE_R1_QUERY});
+    let (status, reply) = client
+        .request("tools/call", call_params("context", opt_in))
+        .await;
+    assert_eq!(
+        status, 200,
+        "R3 startup opt-in must use the real Context route: {reply}"
+    );
+    let result = assert_tool_response(&reply, ToolName::Context);
+    let reference = &result["reference"];
+    let items = reference["items"]
+        .as_array()
+        .expect("independent startup reference");
+    assert_eq!(items.len(), 3, "{reference}");
+    let serialized = json!({"reference": reference}).to_string();
+    assert!(serialized.len() <= 1200, "serialized reference budget");
+    assert!(
+        !serialized.contains(&"x".repeat(1500)),
+        "oversized candidate"
+    );
+    assert!(
+        serialized.contains(labels[0]) && serialized.contains("其他项目·未核验"),
+        "{reference}"
+    );
+    for excluded in [labels[1], labels[2], labels[6]] {
+        assert!(
+            !serialized.contains(excluded),
+            "unexpected reference: {excluded}"
+        );
+    }
+    assert!(!reply.to_string().contains(labels[2]), "{reply}");
+    assert_eq!(
+        probe.calls.load(Ordering::SeqCst),
+        1,
+        "one recall attempt for this startup"
+    );
+    let mut handoff = result["handoff"].clone();
+    for field in ["context_snapshot_seq", "snapshot_token_sha256"] {
+        handoff[field] = base["handoff"][field].clone();
+    }
+    assert_eq!(base["handoff"], handoff);
+    assert_eq!(base["content"], result["content"]);
+}
+
+async fn check_startup_customer_scope(
+    client: ContextWire<'_>,
+    workspace: Uuid,
+    current: Uuid,
+    allowed_customer: Uuid,
+    probe: &RecallFailureProbe,
+    labels: &[&str; 8],
+) {
+    let unbound = json!({"workspace_id": workspace, "reference": {"query": REUSE_R1_QUERY}});
+    let (status, unbound) = client
+        .request("tools/call", call_params("context", unbound))
+        .await;
+    assert_eq!(status, 200, "{unbound}");
+    assert!(
+        assert_tool_response(&unbound, ToolName::Context)
+            .get("reference")
+            .is_none()
+    );
+    assert_eq!(
+        probe.calls.load(Ordering::SeqCst),
+        1,
+        "unresolved project skips recall"
+    );
+
+    let explicit = json!({"workspace_id": workspace, "reference": {
+        "project_id": current, "query": REUSE_R1_QUERY, "subject_ids": [allowed_customer]
+    }});
+    let (status, scoped) = client
+        .request("tools/call", call_params("context", explicit))
+        .await;
+    assert_eq!(status, 200, "{scoped}");
+    let scoped = assert_tool_response(&scoped, ToolName::Context);
+    let scoped_ref = scoped["reference"].to_string();
+    assert!(
+        scoped_ref.contains(labels[7]),
+        "eligible explicit-customer reference: {scoped_ref}"
+    );
+    assert!(
+        !scoped_ref.contains(labels[2]) && !scoped_ref.contains("another"),
+        "R2 closure and source redaction: {scoped_ref}"
+    );
+    assert_eq!(probe.calls.load(Ordering::SeqCst), 2);
 }
 
 #[test]
