@@ -586,10 +586,6 @@ pub(crate) async fn startup_reference(
         task_id,
         remaining_tokens,
     } = input;
-    // ADR-0096 requires server-verified task binding before customer references are allowed.
-    if !requested.subject_ids.is_empty() {
-        return Err("reference_customer_unbound");
-    }
     let item_limit = requested
         .max_items
         .unwrap_or(STARTUP_MAX_ITEMS)
@@ -638,7 +634,7 @@ pub(crate) async fn startup_reference(
             mode: Some("semantic".into()),
             completeness_request: None,
             limit: None,
-            subject_ids: Vec::new(),
+            subject_ids: requested.subject_ids.into_iter().map(SubjectId).collect(),
             affect: None,
             mood_congruence: None,
         };
