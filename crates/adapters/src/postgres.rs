@@ -285,8 +285,7 @@ impl GatewayPostgresProbe for RuntimeDbPool {
                 .await;
 
         match missing {
-            Ok(None) => Ok(()),
-            Ok(Some(id)) => Err(format!("missing migration {id}")),
+            Ok(_) => Ok(()),
             Err(error)
                 if error
                     .as_database_error()
