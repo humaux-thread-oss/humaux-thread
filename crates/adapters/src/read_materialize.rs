@@ -1,6 +1,6 @@
 //! `adapters::read_materialize` — Final PostgreSQL body materialization after authorization and token-ledger
 //!   validation.
-//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, humaux-projection, humaux-retrieval, serde_json, sha2, sqlx, time]; services=[PostgreSQL(role_gateway) r=[coord.task_runs, coord.tasks, ops.jobs, ops.memory_lifecycle_events, ops.outbox, private.distill_candidates, private.events, private.evidence_edges, private.evidence_objects, private.evidence_subjects, private.evidence_task_runs, private.identity_note_materializations, private.memory_evidence, private.memory_records, private.memory_subjects, private.note_heads, private.memory_text_v, private.subject_roles, private.subjects, projection.stream_log] x=[private.declared_project_visible]]; env=[]; modules=[adapters::context_repo, adapters::postgres, adapters::read_gate, adapters::retrieve, adapters::selection_repo, adapters::stream_repo, application::recall_read, domain::affect_read, domain::authority, domain::error, domain::identity, domain::ids, domain::memory, domain::note, domain::selection, domain::subject, projection::serving, projection::stream, retrieval::completeness, retrieval::envelope, retrieval::signals]
+//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, humaux-projection, humaux-retrieval, serde_json, sha2, sqlx, time]; services=[PostgreSQL(role_gateway) r=[coord.task_runs, coord.tasks, coord.workspace_unfiled_projects, ops.jobs, ops.memory_lifecycle_events, ops.outbox, private.distill_candidates, private.events, private.evidence_edges, private.evidence_objects, private.evidence_subjects, private.evidence_task_runs, private.identity_note_materializations, private.memory_evidence, private.memory_records, private.memory_subjects, private.note_heads, private.memory_text_v, private.project_subject_relations, private.subject_relations, private.subject_roles, private.subjects, projection.stream_log] x=[private.declared_project_visible, private.memory_in_project, private.read_project_rollup]]; env=[]; modules=[adapters::context_repo, adapters::postgres, adapters::read_gate, adapters::retrieve, adapters::selection_repo, adapters::stream_repo, application::recall_read, domain::affect_read, domain::authority, domain::error, domain::identity, domain::ids, domain::memory, domain::note, domain::selection, domain::subject, projection::serving, projection::stream, retrieval::completeness, retrieval::envelope, retrieval::signals]
 //! Called-by: [adapters::affect_repo, adapters::context_repo, adapters::continuity_read, adapters::exact_census, adapters::grep_repo, adapters::operation_receipt, adapters::retrieve, tests]
 //! Invariants: [read-only on role_gateway under RLS; an invisible or unknown source is NotFound/Forbidden, never
 //!   partially materialized; a PG error is DependencyUnavailable; the recall/context entry points take no
@@ -52,8 +52,9 @@ pub(crate) async fn customer_context_in_txn(
     txn: &mut Txn<'_>,
     tenant: Uuid,
     subjects: &[SubjectId],
+    startup_reference: bool,
 ) -> Result<Option<CustomerContext>, ErrorCode> {
-    if subjects.is_empty() {
+    if subjects.is_empty() && !startup_reference {
         return Ok(None);
     }
     let rows = sqlx::query_as::<_, (Uuid, Option<Uuid>, bool)>(
@@ -93,14 +94,19 @@ pub(crate) async fn customer_context_in_txn(
             return Err(ErrorCode::Forbidden);
         }
     }
-    Ok(current.map(|current| CustomerContext {
-        excluded_subjects: rows
-            .into_iter()
-            .filter_map(|(id, head, customer)| {
-                (head.is_none() || (customer && head != Some(current))).then_some(id)
-            })
-            .collect(),
-    }))
+    if startup_reference && !subjects.is_empty() && current.is_none() {
+        return Err(ErrorCode::Forbidden);
+    }
+    Ok(
+        (current.is_some() || startup_reference).then(|| CustomerContext {
+            excluded_subjects: rows
+                .into_iter()
+                .filter_map(|(id, head, customer)| {
+                    (head.is_none() || (customer && head != current)).then_some(id)
+                })
+                .collect(),
+        }),
+    )
 }
 
 impl CustomerContext {
@@ -189,6 +195,84 @@ impl CustomerContext {
         .map_err(|_| ErrorCode::DependencyUnavailable)?;
         Ok(eligible.into_iter().collect())
     }
+}
+
+pub(crate) async fn startup_reference_ids_in_txn(
+    txn: &mut Txn<'_>,
+    authorization: &AuthorizationScope,
+    project_id: Uuid,
+    ids: &[Uuid],
+) -> Result<HashSet<Uuid>, sqlx::Error> {
+    if ids.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let workspaces: Vec<_> = authorization
+        .allowed_workspace_ids()
+        .iter()
+        .map(|id| id.0)
+        .collect();
+    let qualified = sqlx::query_scalar(
+        r#"
+        WITH target AS (
+            SELECT $3::uuid AS project_id
+            WHERE private.declared_project_visible($1, $3, $4)
+              AND NOT EXISTS (
+                SELECT 1 FROM coord.workspace_unfiled_projects u
+                WHERE u.tenant_id = $1 AND u.project_id = $3
+              )
+        ), current_serves AS (
+            SELECT DISTINCT ON (relation_id) src_id, dst_id, valid
+            FROM private.project_subject_relations
+            WHERE tenant_id = $1 AND relation_kind = 'SERVES'
+              AND private.declared_project_visible($1, src_id, $4)
+            ORDER BY relation_id, revision DESC
+        ), current_owns AS (
+            SELECT DISTINCT ON (relation_id) src_id, dst_id, valid
+            FROM private.subject_relations
+            WHERE tenant_id = $1 AND relation_kind = 'OWNED_BY'
+              AND src_id IN (SELECT dst_id FROM current_serves WHERE valid @> now())
+            ORDER BY relation_id, revision DESC
+        ), project_business AS (
+            SELECT DISTINCT serves.src_id AS project_id,
+                   CASE subject.kind WHEN 'BUSINESS' THEN subject.subject_id ELSE business.subject_id END AS business_id
+            FROM current_serves serves
+            JOIN private.subjects subject ON subject.tenant_id = $1 AND subject.subject_id = serves.dst_id
+              AND subject.merged_into IS NULL AND subject.kind IN ('BUSINESS', 'BRAND')
+            LEFT JOIN current_owns owns ON subject.kind = 'BRAND' AND owns.src_id = subject.subject_id
+              AND owns.valid @> now()
+            LEFT JOIN private.subjects business ON business.tenant_id = $1 AND business.subject_id = owns.dst_id
+              AND business.kind = 'BUSINESS' AND business.merged_into IS NULL
+            WHERE serves.valid @> now()
+        ), project_match AS (
+            SELECT p.project_id,
+                   private.read_project_rollup($1, p.project_id, 'PROJECT', $4)
+                       #>> '{children,0,channel_key}' AS channel_key,
+                   array_agg(p.business_id) AS business_ids
+            FROM project_business p WHERE p.business_id IS NOT NULL
+            GROUP BY p.project_id
+        )
+        SELECT m.memory_id FROM private.memory_records m CROSS JOIN target
+        WHERE m.tenant_id = $1 AND m.memory_id = ANY($2)
+          AND (
+              m.memory_type IN ('LESSON', 'REJECTION') OR m.note_kind = 'fix'
+              OR (m.memory_type = 'PROCEDURE' AND EXISTS (
+                  SELECT 1 FROM project_match source
+                  JOIN project_match current_project ON current_project.project_id = target.project_id
+                  WHERE source.channel_key = current_project.channel_key
+                    AND cardinality(source.business_ids) = 1
+                    AND source.business_ids = current_project.business_ids
+                    AND private.memory_in_project($1, m.memory_id, source.project_id)
+              ))
+          )
+        "#,
+    )
+    .bind(authorization.tenant_id().0)
+    .bind(ids)
+    .bind(project_id)
+    .bind(workspaces)
+    .fetch_all(&mut **txn)
+    .await?;
+    Ok(qualified.into_iter().collect())
 }
 
 use humaux_application::recall_read::{

@@ -842,10 +842,17 @@ impl GatewayMcpApplication {
                     .ok_or(ErrorCode::InvalidInput)
             })
             .transpose()?;
+        let reference = value
+            .get("reference")
+            .map(|reference| {
+                serde_json::from_value::<recall::StartupReference>(reference.clone())
+                    .map_err(|_| ErrorCode::InvalidInput)
+            })
+            .transpose()?;
         let reads = self.context_recall_reads.clone();
         let bootstrap = self.context_bootstrap.clone();
         let catalog = self.catalog.clone();
-        let pending = self
+        let (pending, startup) = self
             .guard
             .run_local_read(
                 context,
@@ -853,7 +860,8 @@ impl GatewayMcpApplication {
                 requested_workspace,
                 raw_arguments,
                 move |request| async move {
-                    context::assemble(
+                    let startup = reference.map(|reference| (request.clone(), reference));
+                    let pending = context::assemble(
                         reads,
                         request.authorization().clone(),
                         request.workspace_id(),
@@ -861,19 +869,78 @@ impl GatewayMcpApplication {
                         consistency_token.as_deref(),
                         bootstrap,
                         |result| {
+                            let remaining = result.remaining_supplemental_tokens;
                             let value =
                                 serde_json::to_value(result).map_err(|_| ErrorCode::Internal)?;
                             catalog.validate_output(ToolName::Context, &value)?;
-                            output(value)
+                            Ok((output(value)?, remaining))
                         },
                     )
-                    .await
+                    .await?;
+                    Ok((pending, startup))
                 },
             )
             .await?;
         // Failed output validation, quota settlement or audit drops the pending result.
         // Only the accepted result may publish its final completeness metric.
-        Ok(pending.finish(record_final_classification))
+        let (base, remaining) = pending.finish(record_final_classification);
+        let Some((request, reference)) = startup else {
+            return Ok(base);
+        };
+        Ok(self
+            .append_startup_reference(base, request, requested_task, reference, remaining)
+            .await)
+    }
+
+    async fn append_startup_reference(
+        &self,
+        base: ToolOutput,
+        request: AuthorizedRequest,
+        task: Option<TaskId>,
+        reference: recall::StartupReference,
+        remaining: u32,
+    ) -> ToolOutput {
+        let section = recall::startup_reference(
+            self.context_recall_reads.clone(),
+            self.semantic_recall.clone(),
+            self.catalog.clone(),
+            &request,
+            self.context_bootstrap.clone(),
+            recall::StartupReferenceRequest {
+                reference,
+                task_id: task.map(|task| task.0),
+                remaining_tokens: remaining,
+            },
+        )
+        .await;
+        let reason = match section {
+            Ok(section) => {
+                let mut value = base.structured_content.clone();
+                value["reference"] = section;
+                if let Ok(augmented) = self
+                    .catalog
+                    .validate_output(ToolName::Context, &value)
+                    .and_then(|()| output(value))
+                {
+                    return augmented;
+                }
+                "reference_invalid"
+            }
+            Err(reason) => reason,
+        };
+        match reason {
+            "reference_budget" => eprintln!("humaux-gateway: context reference_budget"),
+            "reference_project_unresolved" => {
+                eprintln!("humaux-gateway: context reference_project_unresolved")
+            }
+            "reference_query_unavailable" => {
+                eprintln!("humaux-gateway: context reference_query_unavailable")
+            }
+            "reference_no_hits" => eprintln!("humaux-gateway: context reference_no_hits"),
+            "reference_timeout" => eprintln!("humaux-gateway: context reference_timeout"),
+            _ => eprintln!("humaux-gateway: context reference_unavailable"),
+        }
+        base
     }
 
     async fn memory_get(

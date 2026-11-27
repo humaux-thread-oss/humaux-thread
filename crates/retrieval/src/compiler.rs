@@ -77,6 +77,7 @@ pub struct RecentCandidate {
 pub struct CompiledContext {
     ordered: Vec<ContextItem>,
     dropped_supplemental: Vec<String>,
+    remaining_supplemental_tokens: u32,
 }
 
 impl CompiledContext {
@@ -126,6 +127,11 @@ impl CompiledContext {
     #[must_use]
     pub fn dropped_supplemental(&self) -> &[String] {
         &self.dropped_supplemental
+    }
+
+    #[must_use]
+    pub const fn remaining_supplemental_tokens(&self) -> u32 {
+        self.remaining_supplemental_tokens
     }
 }
 
@@ -220,6 +226,7 @@ fn compile_items(
     CompiledContext {
         ordered,
         dropped_supplemental: dropped,
+        remaining_supplemental_tokens: remaining,
     }
 }
 
@@ -464,6 +471,7 @@ mod tests {
         CompiledContext {
             ordered,
             dropped_supplemental: dropped,
+            remaining_supplemental_tokens: remaining,
         }
     }
 

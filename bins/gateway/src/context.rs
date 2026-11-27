@@ -214,6 +214,8 @@ pub struct ContextResult {
     pub content: Envelope<ContextItem>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     recent_evidence: Vec<RecentEvidenceItem>,
+    #[serde(skip)]
+    pub(crate) remaining_supplemental_tokens: u32,
 }
 
 /// §23.1③ `binary_build`: the running binary's build identity, which is its `--version` line
@@ -302,6 +304,7 @@ pub async fn assemble<T>(
                     handoff,
                     content,
                     recent_evidence: Vec::new(),
+                    remaining_supplemental_tokens: 0,
                 })
             },
         );
@@ -404,6 +407,7 @@ fn into_result<T>(
     accept: impl FnOnce(ContextResult) -> Result<T, ErrorCode>,
 ) -> Result<PendingEnvelope<T>, ErrorCode> {
     let truncated = materialized.supplements_truncated();
+    let remaining_supplemental_tokens = materialized.remaining_supplemental_tokens();
     let MaterializedContext {
         handoff,
         outcome,
@@ -438,6 +442,7 @@ fn into_result<T>(
             handoff,
             content,
             recent_evidence,
+            remaining_supplemental_tokens,
         })
     };
     if no_serving {

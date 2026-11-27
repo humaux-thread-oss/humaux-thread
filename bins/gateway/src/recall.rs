@@ -1,5 +1,5 @@
 //! `gateway::recall` — Native authenticated semantic recall HTTP/MCP adapter boundary (ADR-0130).
-//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, humaux-infra-cell, humaux-projection, humaux-protocol, humaux-retrieval, serde_json, time, tokio, uuid]; services=[]; env=[]; modules=[application::affect, application::recall_read, application::retrieval_embedding_port, domain::affect, domain::error, domain::identity, domain::ids, domain::subject, gateway::bootstrap, gateway::context, infra-cell::resource, infra-cell::transport, projection::stream, protocol::mcp, protocol::mcp_catalog, retrieval::envelope]
+//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, humaux-infra-cell, humaux-projection, humaux-protocol, humaux-retrieval, serde, serde_json, time, tokio, uuid]; services=[]; env=[]; modules=[application::affect, application::recall_read, application::retrieval_embedding_port, domain::affect, domain::error, domain::identity, domain::ids, domain::subject, gateway::bootstrap, gateway::context, gateway::guard, infra-cell::resource, infra-cell::transport, projection::stream, protocol::mcp, protocol::mcp_catalog, retrieval::envelope]
 //! Called-by: [gateway::bootstrap, gateway::context, gateway::mcp_application, tests]
 //! Invariants: [this module owns only HTTP/MCP input/output mapping, late mood rerank composition, and async runtime primitives; all semantic recall orchestration, RRF, degrade sequencing, and single-gate hydration flow through application::recall_read::search_recall]
 //! Spec: Baseline §17.3; §17.6; §19.1; §23.3; §33; §48.1; §55.1; §78.1; ADR-0029; ADR-0031; ADR-0055; ADR-0056; ADR-0081; ADR-0083; ADR-0084; ADR-0130
@@ -15,8 +15,9 @@ use humaux_application::recall_read::{
     BoxFuture, ContextProjectionReadPort, DenseLegFailure, LateMemoryRerankPort, MaterializedItem,
     RecallAsyncSupport, RecallDiagnostic, RecallProjectContext, RecallQueryLogJob,
     RecallQueryLogPort, RecallReadState, RecallRoutePort, RerankAnswer, RerankLane,
-    SearchRecallConfig, SearchRecallInput, SearchRecallPorts, SparseLegFailure, UnservedLedger,
-    VisibleIndexRead, search_recall, visible_index_count,
+    SearchRecallConfig, SearchRecallInput, SearchRecallPorts, SparseLegFailure, StartupRecall,
+    UnservedLedger, VisibleIndexRead, resolve_startup_reference, search_recall,
+    visible_index_count,
 };
 use humaux_application::retrieval_embedding_port::RetrievalEmbeddingPort;
 use humaux_domain::{
@@ -33,10 +34,13 @@ use humaux_protocol::{
     mcp_catalog::CanonicalCatalog,
 };
 use humaux_retrieval::envelope::PendingEnvelope;
+use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
-use crate::{bootstrap::ContextRecallReadWiring, context::ContextBootstrap};
+use crate::{
+    bootstrap::ContextRecallReadWiring, context::ContextBootstrap, guard::AuthorizedRequest,
+};
 
 pub(crate) type ContextProjectionReader =
     dyn ContextProjectionReadPort<dyn IntraCellHttpTransport, IntraCellResourceRegistry>;
@@ -440,6 +444,42 @@ pub async fn search(
     input: impl Into<(RecallSearchRequest, Option<RecallProjectContext>)>,
 ) -> Result<PendingEnvelope<ToolOutput>, ErrorCode> {
     let (input, project_context) = input.into();
+    search_with_reference(
+        reads,
+        runtime,
+        catalog,
+        authorization,
+        request_id,
+        bootstrap,
+        RecallReadRequest {
+            input,
+            project_context,
+            startup: None,
+        },
+    )
+    .await
+}
+
+struct RecallReadRequest {
+    input: RecallSearchRequest,
+    project_context: Option<RecallProjectContext>,
+    startup: Option<StartupRecall>,
+}
+
+async fn search_with_reference(
+    reads: ContextRecallReadWiring,
+    runtime: Arc<SemanticRecallRuntime>,
+    catalog: Arc<CanonicalCatalog>,
+    authorization: AuthorizationScope,
+    request_id: Uuid,
+    bootstrap: ContextBootstrap,
+    request: RecallReadRequest,
+) -> Result<PendingEnvelope<ToolOutput>, ErrorCode> {
+    let RecallReadRequest {
+        input,
+        project_context,
+        startup,
+    } = request;
     if input.mode.as_deref().is_some_and(|mode| mode != "semantic")
         || input.completeness_request.as_deref() == Some("required")
     {
@@ -474,6 +514,7 @@ pub async fn search(
         handler_timeout: runtime.handler_timeout,
         rerank: runtime.rerank.as_ref(),
         text_processing_allowed,
+        startup,
     };
     let use_case_input = SearchRecallInput {
         query: input.query,
@@ -509,6 +550,183 @@ pub async fn search(
         },
     )
     .await
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct StartupReference {
+    pub project_id: Option<Uuid>,
+    query: Option<String>,
+    #[serde(default)]
+    subject_ids: Vec<Uuid>,
+    max_items: Option<usize>,
+    max_bytes: Option<usize>,
+    candidate_multiplier: Option<u32>,
+}
+
+const STARTUP_MAX_ITEMS: usize = 3;
+const STARTUP_MAX_BYTES: usize = 1200;
+const STARTUP_CANDIDATE_MULTIPLIER: u32 = 4;
+
+pub(crate) struct StartupReferenceRequest {
+    pub reference: StartupReference,
+    pub task_id: Option<Uuid>,
+    pub remaining_tokens: u32,
+}
+
+pub(crate) async fn startup_reference(
+    reads: ContextRecallReadWiring,
+    runtime: Option<Arc<SemanticRecallRuntime>>,
+    catalog: Arc<CanonicalCatalog>,
+    request: &AuthorizedRequest,
+    bootstrap: ContextBootstrap,
+    input: StartupReferenceRequest,
+) -> Result<Value, &'static str> {
+    let StartupReferenceRequest {
+        reference: requested,
+        task_id,
+        remaining_tokens,
+    } = input;
+    let item_limit = requested
+        .max_items
+        .unwrap_or(STARTUP_MAX_ITEMS)
+        .min(STARTUP_MAX_ITEMS);
+    let byte_limit = requested
+        .max_bytes
+        .unwrap_or(STARTUP_MAX_BYTES)
+        .min(STARTUP_MAX_BYTES)
+        .min(remaining_tokens.saturating_mul(4) as usize);
+    let section = json!({"title": "参考", "items": []});
+    let framing_bytes = json!({"reference": &section}).to_string().len();
+    if item_limit == 0 || byte_limit <= framing_bytes {
+        return Err("reference_budget");
+    }
+    if requested.project_id.is_none() && task_id.is_none() {
+        return Err("reference_project_unresolved");
+    }
+    let workspace_id = request
+        .workspace_id()
+        .ok_or("reference_project_unresolved")?;
+    let runtime = runtime.ok_or("reference_recall_unavailable")?;
+    let mut project_context = RecallProjectContext {
+        project_id: requested.project_id,
+        task_id,
+    };
+    let recalled = tokio::time::timeout(runtime.handler_timeout, async {
+        let (project_id, title) = resolve_startup_reference(
+            &reads.hydration(),
+            request.authorization(),
+            workspace_id,
+            project_context,
+        )
+        .await
+        .map_err(|_| "reference_project_unavailable")?
+        .ok_or("reference_project_unresolved")?;
+        project_context.project_id = Some(project_id);
+        let query = requested
+            .query
+            .or(title)
+            .filter(|query| !query.trim().is_empty() && query.len() <= 4096)
+            .ok_or("reference_query_unavailable")?;
+        let input = RecallSearchRequest {
+            query,
+            workspace_id,
+            consistency_token: None,
+            mode: Some("semantic".into()),
+            completeness_request: None,
+            limit: None,
+            subject_ids: requested.subject_ids.into_iter().map(SubjectId).collect(),
+            affect: None,
+            mood_congruence: None,
+        };
+        search_with_reference(
+            reads,
+            runtime,
+            catalog,
+            request.authorization().clone(),
+            request.request_id(),
+            bootstrap,
+            RecallReadRequest {
+                input,
+                project_context: Some(project_context),
+                startup: Some(StartupRecall {
+                    project_id,
+                    candidate_multiplier: requested
+                        .candidate_multiplier
+                        .unwrap_or(STARTUP_CANDIDATE_MULTIPLIER)
+                        .clamp(1, STARTUP_CANDIDATE_MULTIPLIER),
+                }),
+            },
+        )
+        .await
+        .map(|pending| pending.finish(|_, _, _| ()).structured_content)
+        .map_err(|_| "reference_recall_unavailable")
+    })
+    .await
+    .map_err(|_| "reference_timeout")??;
+    render_startup_items(recalled, section, framing_bytes, item_limit, byte_limit)
+}
+
+fn render_startup_items(
+    recalled: Value,
+    mut section: Value,
+    framing_bytes: usize,
+    item_limit: usize,
+    byte_limit: usize,
+) -> Result<Value, &'static str> {
+    let mut bytes = framing_bytes;
+    let mut budget_clipped = false;
+    let items = section["items"]
+        .as_array_mut()
+        .ok_or("reference_recall_unavailable")?;
+    for record in recalled["items"].as_array().into_iter().flatten() {
+        if items.len() == item_limit {
+            break;
+        }
+        if record["kind"] != "memory" {
+            continue;
+        }
+        let Some(content) = record.get("content") else {
+            continue;
+        };
+        let sources: Vec<_> = record["project_attribution"]["projects"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|source| match source["relation"].as_str() {
+                Some("same" | "related") => {
+                    Some(json!({"label": "同树·未核验", "title": source["title"]}))
+                }
+                Some("other") => {
+                    Some(json!({"label": "其他项目·未核验", "title": source["title"]}))
+                }
+                None if source["label"] == "其他项目" => {
+                    Some(json!({"label": "其他项目·未核验"}))
+                }
+                _ => None,
+            })
+            .collect();
+        let sources = if sources.is_empty() {
+            vec![json!({"label": "未归属·未核验"})]
+        } else {
+            sources
+        };
+        let item = json!({"content": content, "sources": sources});
+        let next = bytes.saturating_add(item.to_string().len() + usize::from(!items.is_empty()));
+        if next > byte_limit {
+            budget_clipped = true;
+            continue;
+        }
+        items.push(item);
+        bytes = next;
+    }
+    if items.is_empty() {
+        return Err(if budget_clipped {
+            "reference_budget"
+        } else {
+            "reference_no_hits"
+        });
+    }
+    Ok(section)
 }
 
 #[cfg(test)]
