@@ -260,7 +260,7 @@ pub(crate) async fn startup_reference_ids_in_txn(
                   JOIN project_match current_project ON current_project.project_id = target.project_id
                   WHERE source.channel_key = current_project.channel_key
                     AND cardinality(source.business_ids) = 1
-                    AND source.business_ids = current_project.business_ids
+                    AND cardinality(current_project.business_ids) = 1
                     AND private.memory_in_project($1, m.memory_id, source.project_id)
               ))
           )
