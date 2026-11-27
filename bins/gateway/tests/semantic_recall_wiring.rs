@@ -2482,7 +2482,7 @@ fn grouped_hybrid_recall_reaches_qdrant_with_gateway_read_only_permit() {
         let mut admin = handle.owner_client().expect("owner client for setup");
         let env = HybridEnv::seed_version(&mut handle, "grouped", Vec::new(), &projection_version);
         let profile = humaux_projection::note_chunks::NOTE_CHUNKS_V1_PROFILE_HASH;
-        // dep: PostgreSQL(owner) — seed the isolated serving version's chunk policy.
+        // dep: PostgreSQL(owner) — ADR-0068 D-E selects grouped dense recall for a serving chunk policy.
         admin
             .execute(
                 "INSERT INTO projection.card_profile_policies \
@@ -2492,7 +2492,7 @@ fn grouped_hybrid_recall_reaches_qdrant_with_gateway_read_only_permit() {
             )
             .expect("seed the fixture serving projection chunk profile");
         let answer = env.recall(&handle, Shape::ExpectGrouped, true);
-        // dep: PostgreSQL(owner) — delete the fixture's chunk policy.
+        // dep: PostgreSQL(owner) — the ADR-0068 D-I policy is global and outlives tenant fixture cleanup.
         admin
             .execute(
                 "DELETE FROM projection.card_profile_policies \

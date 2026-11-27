@@ -13,4 +13,4 @@
 | #158 分组读及权限负控 | [问题与历史修复](https://github.com/humaux-Thread/humaux-thread/issues/158) · 移除同一白名单条目后的 [chunking dense 注错](https://github.com/humaux-Thread/humaux-thread/actions/runs/46053748902) 与 [sparse 注错](https://github.com/humaux-Thread/humaux-thread/actions/runs/46053440760) · [仅许可 grouped 读、拒绝写](https://github.com/humaux-Thread/humaux-thread/actions/runs/46053299095) |
 | U6 回填、组合回执与授权读 | [rebuild / serving_repo 对照](https://github.com/humaux-Thread/humaux-thread/actions/runs/46053299076) 覆盖缺 BM25 的负控、原地补齐、两值同次封闭及缺值、错代、跨租户/工作区、同版本重建与切回的拒绝 |
 | G8 最终快照重验 | [MCP G8 对照](https://github.com/humaux-Thread/humaux-thread/actions/runs/46053299032) 覆盖成功续答与空命中、旧批拒绝、撤权、PG hydrate 失败及默认关闭 |
-| 提交验收 | [同提交全量 CI](https://github.com/humaux-Thread/humaux-thread/actions/workflows/ci.yml?query=branch%3Aci%2Fbm25-enable-158) |
+| 提交验收 | [复核提交 `e655c00b9cae0a46a4f703a964b36ac27fff0b49` 的全量 CI](https://github.com/humaux-Thread/humaux-thread/actions/runs/46054084945) · [后续提交的同头回执见 PR #934](https://github.com/humaux-Thread/humaux-thread/pull/934#testing) |
