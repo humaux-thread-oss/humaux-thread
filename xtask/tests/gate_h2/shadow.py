@@ -43,8 +43,17 @@ CALLABLE_IDENTITY = (
     "span", "span_end", "expansion_span", "from_expansion", "owner", "kind", "spelling",
     "unit", "declared", "selected", "source_role", "target_role", "qualified_trait", "unresolved",
 )
-NATIVE_WIDTH = 94
+NATIVE_WIDTH = 97
 IMMEDIATE = {"option-and-then", "runtime-block-on"}
+H3D_PORTS = {
+    "humaux_gateway::retrieval_embedding_client::GatewayRetrievalEmbeddingClient::new":
+        "humaux_application::retrieval_embedding_port::RetrievalEmbeddingPort",
+    "humaux_gateway::rerank_client::GatewayRerankClient::new":
+        "humaux_application::recall_read::RerankPort",
+    "humaux_gateway::cached_embedding::CachedEmbeddingPort::new":
+        "humaux_application::retrieval_embedding_port::RetrievalEmbeddingPort",
+}
+H3D_FIXTURE_PORTS = {"h3d_fixture::outbound::resource": "h3d_fixture::application::Port"}
 
 # Exact production positions from DENY-REG-A's h3-admission-audit.tsv and H2 artifact 15184848790.
 H3C_SITES = {
@@ -440,14 +449,19 @@ def legacy_use(symbol, row, site, kind, assemblies):
     return symbol == "humaux_adapters::postgres::load_pool_settings"
 
 
-def certify(row, site, registrations, assemblies):
+def certify(row, site, registrations, assemblies, h3d=None):
     if not registrations:
         return row["verdict"], row["reason"], None
     symbol, definition, facades = compiler_identity(row, site)
     if len(registrations) == 1:
         profile = site["key"][2]
         entry = registrations[0]
-        legal_use = legacy_use(symbol, row, site, entry["kind"], assemblies) or native_use(row, site, entry["kind"])
+        proof = (h3d or {}).get(symbol, {})
+        async_serve = (entry["kind"] == "WiringItem" and (site["usage"][0] or site.get("deferred_wiring"))
+                       and proof.get("application_port") and proof.get("chain")
+                       and proof["chain"][0] == h3d_location(row))
+        legal_use = (legacy_use(symbol, row, site, entry["kind"], assemblies)
+                     or native_use(row, site, entry["kind"]) or async_serve)
         registered_facades = [qualified(hop.rsplit("@", 1)[0], profile) + "@" + hop.rsplit("@", 1)[1]
                               for hop in entry["facades"]]
         if (entry["key"] == site["key"] and legal_use and row["kind"] == "call" and not row["from_expansion"]
@@ -703,7 +717,8 @@ def first_red(evidence, name, checker, clean, fault, expected):
 def write_fixture(fixture):
     fixture.mkdir(parents=True)
     for template in (HERE / "fixture").glob("*.rs.in"):
-        shutil.copyfile(template, fixture / template.stem)
+        if not template.name.startswith("async_serve"):
+            shutil.copyfile(template, fixture / template.stem)
     model = fixture / "model.rs"
     with model.open("a") as stream:
         stream.write(
@@ -933,7 +948,7 @@ def real_controls(rows):
     return controls
 
 
-def compiler_sites(observer, rows, targets):
+def compiler_sites(observer, rows, targets, h3d=None):
     by_span = defaultdict(list)
     for row in rows:
         if not row["span"] or row["from_expansion"]:
@@ -966,7 +981,7 @@ def compiler_sites(observer, rows, targets):
         candidates = by_span[(profile, file, *site["start"], kind)]
         if len(candidates) == 1:
             row = candidates[0]
-            result, reason, registration = certify(row, site, ledger.get(key), assemblies)
+            result, reason, registration = certify(row, site, ledger.get(key), assemblies, h3d)
             if key not in ledger:
                 assert (result, reason) == (row["verdict"], row["reason"]), f"unregistered-verdict-changed: {key}"
             row["verdict"], row["reason"] = result, reason
@@ -1108,6 +1123,197 @@ def h3c_requirements(report):
     assert not any(missing.values()), f"missing required H3C compiler facts: {missing}"
 
 
+def h3d_location(row):
+    span = row["span"]
+    return f'{span["file"]}:{span["line"]}:{span["column"]}'
+
+
+def h3d_checks(rows, ports):
+    incoming = defaultdict(list)
+    for row in rows:
+        incoming[row["native"][44]].append(row)
+
+    def trace(row):
+        chain = []
+        seen = set()
+        while row["native"][95] in {"direct", "await", "cli-await"}:
+            chain.append(row)
+            if row["native"][95] == "cli-await":
+                return chain
+            parent = row["native"][94]
+            callers = incoming[parent]
+            if parent in seen or len(callers) != 1:
+                break
+            seen.add(parent)
+            row, = callers
+        return []
+
+    report = {}
+    listeners = [row["native"] for row in rows if row["span"]
+                 and row["span"]["file"] == "bins/gateway/src/main.rs" and not row["from_expansion"]
+                 and row["kind"] == "call" and (row["selected"] or {}).get("path") == "tokio::net::TcpListener::bind"]
+    for symbol, port in sorted(ports.items()):
+        candidate, = (row for row in rows if row["kind"] == "call"
+                      and row["registration_symbol"] == symbol)
+        chain = trace(candidate)
+        if symbol in H3D_PORTS and chain:
+            expected = ["humaux_gateway::bootstrap::build_semantic_recall_runtime",
+                        "humaux_gateway::bootstrap::GatewayBootstrap::build", "humaux_gateway::serve"]
+            if [row["registration_symbol"] for row in chain[1:]] != expected or len(listeners) != 1:
+                chain = []
+            else:
+                build, listener = chain[2]["native"], listeners[0]
+                if (build[0] != listener[0] or build[88] != listener[88] or build[88] == "-"
+                        or int(build[89]) >= int(listener[89])):
+                    chain = []
+        report[symbol] = {"chain": [h3d_location(row) for row in chain],
+                          "application_port": candidate["native"][96] == port}
+    return report
+
+
+def h3d_exact_controls(sites, proofs):
+    for symbol in proofs:
+        site, = (site for site in sites.values() if site.get("compiler", {}).get("registration_symbol") == symbol)
+        row = site["compiler"].copy()
+        row["verdict"], row["reason"] = verdict(row)
+        _, definition, facades = compiler_identity(row, site)
+        entry = {"key": site["key"], "symbol": symbol, "definition": definition,
+                 "facades": facades, "kind": "WiringItem"}
+        assert certify(row, site, [], set(), proofs)[0] == "DENY", symbol
+        assert certify(row, site, [entry], set(), proofs)[:2] == ("ALLOW", "exact-registration"), symbol
+        assert certify(row, site, [entry], set())[0] == "H", symbol
+
+
+def h3d_fixture_sources(root, raw, work, evidence, driver, matrix_source, env):
+    target = tomllib.loads(matrix_source)["target"]
+    lock = ROOT / "Cargo.lock"
+    tokio, = {item["version"] for item in tomllib.loads(lock.read_text())["package"] if item["name"] == "tokio"}
+    source = (HERE / "fixture" / "async_serve.rs.in").read_text()
+    branch = '[] => { let _ = serve().await; }\n        ["--version"] => println!("1"),'
+    install = "let resource = Box::new(outbound::resource());\n    application::install(resource)"
+    cases = {
+        "clean": source,
+        "option-map": source.replace(install, "Some(()).map(|()| application::install(Box::new(outbound::resource())))")
+            .replace("fn wire() -> Box<dyn application::Port>", "fn wire() -> Option<Box<dyn application::Port>>"),
+        "fake-cli": source.replace("args.iter().map(String::as_str).collect::<Vec<_>>()",
+                                   "Vec::<&str>::new()"),
+        "fake-entry": source.replace("async fn main()", "async fn pretend_startup()")
+            .replace('#[tokio::main(flavor = "current_thread")]\n', '')
+            + "\nfn main() { std::mem::drop(pretend_startup()); }\n",
+        "non-serve": source.replace(branch, '[] => (),\n        ["--version"] => { let _ = serve().await; }'),
+        "discarded-port": source.replace("fn wire() -> Box<dyn application::Port>", "fn wire()")
+            .replace("application::install(resource)", "let _: Box<dyn application::Port> = resource;"),
+        "untyped-sink": source.replace("fn install(port: Box<dyn Port>) -> Box<dyn Port>",
+                                       "fn install<T: Port + 'static>(port: Box<T>) -> Box<dyn Port>"),
+        "deferred-closure": source.replace(install, "|| application::install(Box::new(outbound::resource()))")
+            .replace("fn wire() -> Box<dyn application::Port>", "fn wire() -> impl FnOnce() -> Box<dyn application::Port>"),
+        "request-loop": source.replace("let _port = wire();", "for _ in 0..2 { let _port = wire(); }"),
+        "error-arm": source.replace("let _pool = checked_pool().await?;\n    let _port = wire();\n    Ok(())",
+                                    "match checked_pool().await { Ok(()) => Ok(()), Err(()) => { let _ = wire(); Err(()) } }"),
+        "reused": source.replace("let _port = wire();", "let _port = wire();\n    for _ in 0..2 { let _ = wire(); }"),
+        "unpolled": source.replace("serve().await", "serve()"),
+        "substitute-await": source.replace("serve().await", "ignore(serve()).await")
+            + "\nasync fn ignore<F: Future>(future: F) { drop(future); }\n",
+    }
+    directory = root / "proof" / "h3d"
+    directory.mkdir()
+    shutil.copyfile(lock, directory / "Cargo.lock")
+    outbound = HERE / "fixture" / "async_serve_outbound.rs.in"
+    shutil.copyfile(outbound, directory / "outbound.rs")
+    manifest = directory / "Cargo.toml"
+    compile_env = {**env, "H2_RAW": str(raw), "CARGO_TARGET_DIR": str(work / "h3d-target"),
+                   "RUSTC_WORKSPACE_WRAPPER": str(driver)}
+    check = ["cargo", NIGHTLY, "check", "--offline", "--target", target]
+    for name, code in cases.items():
+        if name == "clean":
+            tracked = root / "bins/r4/src/h3d"
+            tracked.mkdir()
+            (tracked / "clean.rs").write_text(code)
+            shutil.copyfile(outbound, tracked / "outbound.rs")
+            run([*check, "-p", "r4", "--bin", "h3d-fixture"], cwd=root, env=compile_env)
+            continue
+        fixture = directory / f"{name}.rs"
+        fixture.write_text(code)
+        assert source != code, name
+        (evidence / f"h3d-{name}.patch").write_text("".join(unified_diff(
+            source.splitlines(keepends=True), code.splitlines(keepends=True),
+            fromfile="async_serve.rs", tofile=f"{name}.rs")))
+        manifest.write_text('[package]\nname = "h3d-fixture"\nversion = "0.0.0"\nedition = "2024"\n'
+                            f'[[bin]]\nname = "h3d-fixture"\npath = "{name}.rs"\n'
+                            f'[dependencies]\ntokio = {{ version = "={tokio}", features = ["rt", "macros"] }}\n'
+                            '[workspace]\n')
+        run(check, cwd=directory, env=compile_env)
+    return cases
+
+
+def h3d_registration_controls(root, catalog, sites, proofs, pinned, observe, command, env, evidence):
+    symbol, = H3D_FIXTURE_PORTS
+    site, = (site for site in sites.values()
+             if site.get("compiler", {}).get("registration_symbol") == symbol)
+    file, item, profile, ast, reference = key = tuple(site["key"])
+    row = site["compiler"]
+    _, definition, facades = compiler_identity(row, site)
+    assert row["verdict"] == "DENY" and definition == "bins/r4/src/h3d/outbound.rs", row["verdict"]
+    base = catalog.read_text()
+    block = "\n[[direction_wiring]]\n" + "".join(
+        f"{name} = {json.dumps(value)}\n" for name, value in (
+            ("file", file), ("item", item), ("profile", profile),
+            ("kind", "wiring-item"), ("basis", "ADR-0139 H3D fixture")))
+
+    def exercise(name, target=symbol, position=ast, h3d=True):
+        entry = (f'targets = [{{ symbol = {json.dumps(target)}, definition = {json.dumps(definition)}, '
+                 f'facades = {json.dumps(facades)}, sites = ["{position}:{reference}"] }}]\n')
+        catalog.write_text(base if target is None else base + block + entry)
+        run(["git", "add", str(catalog)], cwd=root)
+        run(["git", "-c", "user.name=H2 fixture", "-c", "user.email=h2@example.invalid",
+             "-c", "core.hooksPath=/dev/null", "commit", "--allow-empty", "-qm", f"H3D {name}"], cwd=root)
+        head = output(["git", "-C", root, "rev-parse", "HEAD"]).strip()
+        payload = {**pinned, "head": head, "h3d": h3d, "witnesses": [*pinned["witnesses"], witness(site)]}
+        rust = observe(payload)
+        assert "compiler-proof-rejected\t" not in rust, name
+        approvals = {tuple(json.loads(line.split("\t", 1)[1])["key"])
+                     for line in rust.splitlines() if line.startswith("compiler-decision\t")}
+        prefix = f"{file}:{row['span']['line']}"
+        suffix = f"\t{item}\t{profile}\t"
+        stale = any(line.startswith(f"H\t{prefix}\tstale-compiler-registration{suffix}")
+                    and line.endswith(f"\t{ast}\t{reference}") for line in rust.splitlines())
+        denied = any(line.startswith(f"unmatched\t{prefix}\tunregistered\t")
+                     and f'position: "{ast}", kind: "{reference}"' in line for line in rust.splitlines())
+        if position != ast:
+            assert any(line.startswith("registration-error\tdocs/architecture/modules.toml\tunused-stale-or-moved\t")
+                       and f'file: "{file}"' in line and f'position: "{position}"' in line for line in rust.splitlines()), name
+        actual, = [verdict for verdict, seen in (("ALLOW", key in approvals), ("H", stale), ("DENY", denied)) if seen]
+        scan = run(command, stdout=subprocess.PIPE, env=env).stdout
+        registrations = [json.loads(line.split("\t", 1)[1]) for line in scan.splitlines()
+                         if line.startswith("compiler-registration\t")]
+        shadow = certify(row, site, [entry for entry in registrations if tuple(entry["key"]) == key],
+                         set(), proofs if h3d else None)[0]
+        assert actual == shadow, (name, actual, shadow)
+        (evidence / f"h3d-registration-{name}.tsv").write_text(rust)
+        return {"rust": actual, "python": shadow, "fixture_head": head,
+                "catalog_suffix": catalog.read_text()[len(base):], "h3d": h3d}
+
+    green = exercise("exact")
+    h3d_registration_green(green)
+    for name, expected, change in (
+        ("missing", "DENY", {"target": None}),
+        ("wrong-target", "H", {"target": "h3d_fixture::outbound::other_resource"}),
+        ("wrong-position", "DENY", {"position": "body.s999.c0.n1"}),
+        ("missing-proof", "H", {"h3d": False}),
+    ):
+        fault = exercise(name, **change)
+        assert fault["rust"] == expected, fault
+        first_red(evidence, f"h3d-registration-{name}", "verify-h3d-registration", green, fault,
+                  f"H3D exact registration expected ALLOW, got {expected}")
+    restored = exercise("restored")
+    h3d_registration_green(restored)
+    dump(evidence / "h3d-registration-green.json", restored)
+
+
+def h3d_registration_green(result):
+    assert result["rust"] == result["python"] == "ALLOW", f"H3D exact registration expected ALLOW, got {result['rust']}"
+
+
 def observer_fixture(observer, env, work, evidence, driver, sysroot, matrix_source):
     root = work / "observer-fixture"
     proof_dir = root / "proof"
@@ -1132,6 +1338,10 @@ def observer_fixture(observer, env, work, evidence, driver, sysroot, matrix_sour
     for name, (owner, before) in roots.items():
         write_entry(source / f"{name}.rs", owner, before)
         manifest += f'\n[[bin]]\nname = "{name}"\npath = "src/{name}.rs"\n'
+    tokio, = {item["version"] for item in tomllib.loads((ROOT / "Cargo.lock").read_text())["package"]
+              if item["name"] == "tokio"}
+    manifest += ('\n[[bin]]\nname = "h3d-fixture"\npath = "src/h3d/clean.rs"\n'
+                 f'\n[dependencies]\ntokio = {{ version = "={tokio}", features = ["rt", "macros"] }}\n')
     (source.parent / "Cargo.toml").write_text(manifest)
     (root / "deploy/release").mkdir(parents=True)
     (root / "deploy/release/matrix.toml").write_text(matrix_source)
@@ -1140,20 +1350,25 @@ def observer_fixture(observer, env, work, evidence, driver, sysroot, matrix_sour
     roles = {"public_projection.rs": "outbound", "model.rs": "application",
              "facade.rs": "application", "facade2.rs": "application", "facade_outbound.rs": "outbound"}
     catalog.write_text('module = []\n[direction_package]\nr4 = "inbound"\n[direction_file]\n'
-                       + "".join(f'"bins/r4/src/{file}" = "{role}"\n' for file, role in roles.items()))
-    run(["cargo", STABLE, "generate-lockfile", "--offline"], cwd=root)
+                       + "".join(f'"bins/r4/src/{file}" = "{role}"\n' for file, role in roles.items())
+                       + '"bins/r4/src/h3d/outbound.rs" = "outbound"\n')
+    shutil.copyfile(ROOT / "Cargo.lock", root / "Cargo.lock")
     for name in roots:
         run([driver, sysroot / "bin/rustc", "--sysroot", sysroot, "--edition=2024",
              "--crate-name", name.replace("-", "_"), "--crate-type=bin", "--emit=metadata",
              "--out-dir", proof_dir, (source / f"{name}.rs").relative_to(root)],
             cwd=root, env={**env, "H2_RAW": str(raw)})
+    h3d_cases = h3d_fixture_sources(root, raw, work, evidence, driver, matrix_source, env)
     run([driver, "--seal-h2-fixture-job"], env=env)
 
     def role(span):
-        return roles.get(Path(span["file"]).name, "inbound") if span and span["file"].startswith("bins/r4/src/") else None
+        if span and span["file"].startswith("bins/r4/src/"):
+            return "outbound" if span["file"] == "bins/r4/src/h3d/outbound.rs" else roles.get(Path(span["file"]).name, "inbound")
+        return None
 
     units, rows = extract(raw, role, include_origin=True)
     targets = {(source, crate): {"name": Path(source).stem, "kind": ["bin"]} for source, crate, *_ in units}
+    targets[(str(source / "h3d/clean.rs"), "h3d_fixture")]["name"] = "h3d-fixture"
     command = [*observer, "--fixture"]
     scan = run(command, stdout=subprocess.PIPE, env=env).stdout
     sites, _ = compiler_sites(scan, rows, targets)
@@ -1246,7 +1461,7 @@ def observer_fixture(observer, env, work, evidence, driver, sysroot, matrix_sour
     all_witnesses = [*(witness(sites[key]) for key in ledger),
                      *(witness(site) for site, _ in h3c_fixtures.values() if tuple(site["key"]) not in ledger)]
     pinned = {"head": head, "matrix_source": matrix_source, "witnesses": all_witnesses,
-              "h3c": {owner: site["key"] for owner, (site, _) in h3c_fixtures.items()}}
+              "h3c": {owner: site["key"] for owner, (site, _) in h3c_fixtures.items()}, "h3d": True}
 
     def observe(payload):
         dump(proof_dir / "compiler-proof.json", payload)
@@ -1267,6 +1482,28 @@ def observer_fixture(observer, env, work, evidence, driver, sysroot, matrix_sour
 
     observed = observe(pinned)
     assert "compiler-proof-rejected\t" not in observed, observed
+    h3d_native, = (json.loads(line.split("\t", 1)[1]) for line in observed.splitlines()
+                   if line.startswith("compiler-h3d\t"))
+    h3d_shadow = {name: h3d_checks([row for row in rows if row["unit"][1] == "h3d_fixture"
+                                   and Path(row["unit"][0]).stem == name], H3D_FIXTURE_PORTS)
+                  for name in h3d_cases}
+    assert h3d_native == h3d_shadow, (h3d_native, h3d_shadow)
+    for name, report in h3d_native.items():
+        proof, = report.values()
+        checks = (bool(proof["chain"]), proof["application_port"])
+        positive = name in {"clean", "option-map"}
+        port_fault = name in {"discarded-port", "untyped-sink"}
+        expected = (positive or port_fault, not port_fault)
+        assert checks == expected, (name, proof)
+        if not positive:
+            field = "application_port" if port_fault else "chain"
+            result = subprocess.run([sys.executable, "-c",
+                "import json, sys; assert bool(json.load(sys.stdin)[sys.argv[1]]), 'H3D rejected ' + sys.argv[1]",
+                field], input=json.dumps(proof), text=True, capture_output=True)
+            assert result.returncode == 1 and f"H3D rejected {field}" in result.stderr, (name, result)
+            (evidence / f"h3d-{name}-red.log").write_text(f"EXIT=1\n{json.dumps(proof)}\n{result.stderr}")
+            print(f"FIRST RED H3D {name}: {field}", flush=True)
+    dump(evidence / "h3d-fixture-green.json", {name: h3d_native[name] for name in ("clean", "option-map")})
     fixture_report, = (json.loads(line.split("\t", 1)[1]) for line in observed.splitlines() if line.startswith("compiler-h3c\t"))
     assert fixture_report == {owner: [site["key"], checks] for owner, (site, checks) in h3c_fixtures.items()}
     passed = {owner for owner, (_, checks) in fixture_report.items() if all(checks.values())}
@@ -1316,6 +1553,7 @@ def observer_fixture(observer, env, work, evidence, driver, sysroot, matrix_sour
     assert green == observed
     (evidence / "rust-fixture-green.log").write_text(green)
     dump(evidence / "rust-fixture-cases.json", bindings)
+    h3d_registration_controls(root, catalog, sites, h3d_shadow["clean"], pinned, observe, command, env, evidence)
 
 
 def row_hashes(rows):
@@ -1383,7 +1621,7 @@ def h2_hold_lines(tsv, registered):
     return holds
 
 
-def proof_controls(observer, env, work, evidence, pinned, syn, ledger, h3c, native_observation):
+def proof_controls(observer, env, work, evidence, pinned, syn, ledger, h3c, h3d):
     proof = work / "compiler-proof.json"
     dump(proof, pinned)
     shutil.copyfile(proof, evidence / proof.name)
@@ -1478,10 +1716,10 @@ def proof_controls(observer, env, work, evidence, pinned, syn, ledger, h3c, nati
     report, = (json.loads(line.split("\t", 1)[1]) for line in confirmed.splitlines() if line.startswith("compiler-h3c\t"))
     assert report == h3c, f"focused Python and Rust evidence differ: {report} != {h3c}"
     dump(evidence / "h3c-rust-checks.json", report)
-    native, = (json.loads(line.split("\t", 1)[1]) for line in confirmed.splitlines()
-               if line.startswith("compiler-observation\t"))
-    assert native == json.loads(json.dumps(native_observation)), "I888 Python and Rust observations differ"
-    dump(evidence / "i888-rust.json", native)
+    async_report, = (json.loads(line.split("\t", 1)[1]) for line in confirmed.splitlines()
+                     if line.startswith("compiler-h3d\t"))
+    assert async_report == h3d, f"H3D Python and Rust evidence differ: {async_report} != {h3d}"
+    dump(evidence / "h3d-rust-checks.json", async_report)
     (evidence / "syn-with-proof.tsv").write_text(confirmed)
     (evidence / "proof-green.log").write_text(f"{len(approvals)} verified registrations; unregistered H preserved\n")
 
@@ -1602,12 +1840,19 @@ def main(evidence):
     outcomes = {}
     native = {}
     h3c = {}
+    h3d = {}
     for phase, rows in phases.items():
         native[phase] = native_digest(rows)
         before = row_hashes(rows)
-        sites, ledger = compiler_sites(scan, rows, targets)
+        h3d[phase] = h3d_checks(rows, H3D_PORTS)
+        sites, ledger = compiler_sites(scan, rows, targets, h3d[phase])
         focused = h3c_positions(sites, rows)
         h3c[phase] = {point: [site["key"], checks] for point, (site, checks) in focused.items()}
+        assert all(len(proof["chain"]) == 4 and proof["application_port"]
+                   for proof in h3d[phase].values()), h3d[phase]
+        assert h3c[phase]["077"][1]["before_listener"], "H3D gateway build must precede listener bind"
+        h3d_exact_controls(sites, h3d[phase])
+        dump(evidence / f"{phase}-h3d-checks.json", h3d[phase])
         dump(evidence / f"{phase}-h3c-checks.json", h3c[phase])
         if phase == "cold":
             site, _ = focused["099"]
@@ -1627,12 +1872,18 @@ def main(evidence):
     assert outcomes["cold"] == outcomes["warm"], "compiler registration differs between cold and warm"
     assert native["cold"] == native["warm"], "native proofs differ between cold and warm"
     assert h3c["cold"] == h3c["warm"], "focused native checks differ between cold and warm"
+    assert h3d["cold"] == h3d["warm"], "async serve-only evidence differs between cold and warm"
     dump(evidence / "native-digests.json", native)
     proof_controls(observer, env, work, evidence,
                    {"head": head, "matrix_source": matrix_source,
                     "witnesses": [*witnesses(sites), *(witness(site) for site, _ in focused.values())],
-                    "h3c": {point: site["key"] for point, (site, _) in focused.items()}},
-                    syn, ledger, h3c["warm"], native_observations["warm"])
+                    "h3c": {point: site["key"] for point, (site, _) in focused.items()}, "h3d": True},
+                   syn, ledger, h3c["warm"], h3d["warm"])
+    confirmed = (evidence / "syn-with-proof.tsv").read_text()
+    native_report, = (json.loads(line.split("\t", 1)[1]) for line in confirmed.splitlines()
+                      if line.startswith("compiler-observation\t"))
+    assert native_report == json.loads(json.dumps(native_observations["warm"])), "I888 Python and Rust observations differ"
+    dump(evidence / "i888-rust.json", native_report)
     h3c_requirements(h3c["warm"])
     report = compare(syn, sites)
     report["registrations"] = dict(Counter("exact-match" if match else "stale"
@@ -1648,6 +1899,8 @@ def main(evidence):
     report["scope"] = "Callable identities, compiler re-export receipts, exact U3 calls and focused H3C evidence."
     report["h3c"] = {"positions": len(h3c["warm"]), "evidence_only": True,
                      "production_pg_085_088": "HOLD", "checks": "warm-h3c-checks.json"}
+    report["h3d"] = {"positions": len(h3d["warm"]), "registrations_added": 0,
+                     "checks": "warm-h3d-checks.json"}
     report["i888"] = {key: native_observations["warm"][key] for key in ("before", "after")}
     report["i888"].update({"evidence": "i888-rust.json", "enforce": "HOLD", "new_allow": 0})
     dump(evidence / "report.json", report)
@@ -1673,6 +1926,8 @@ if __name__ == "__main__":
         h3c_position(json.load(sys.stdin))
     elif sys.argv[1] == "verify-h3c-async":
         h3c_async_check(json.load(sys.stdin))
+    elif sys.argv[1] == "verify-h3d-registration":
+        h3d_registration_green(json.load(sys.stdin))
     elif sys.argv[1] == "verify-i888":
         i888_check(**json.load(sys.stdin))
     else:
