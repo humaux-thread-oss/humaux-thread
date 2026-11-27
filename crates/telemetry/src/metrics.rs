@@ -647,10 +647,37 @@ pub fn count_dns_pin_deferred() {
     DNS_PIN_DEFERRED_TOTAL.inc(0, 1);
 }
 
-pub struct PrivateWorkerCounts {
-    pub distill_runs: u64,
-    pub distill_outputs: u64,
-    pub reasoning_usage: u64,
+pub struct PrivateWorkerCounts<T = u64> {
+    pub distill_runs: T,
+    pub distill_outputs: T,
+    pub reasoning_usage: T,
+}
+
+static PRIVATE_WORKER_COUNTERS: PrivateWorkerCounts<AtomicU64> = PrivateWorkerCounts {
+    distill_runs: AtomicU64::new(0),
+    distill_outputs: AtomicU64::new(0),
+    reasoning_usage: AtomicU64::new(0),
+};
+
+/// Handles for the private worker composition root to bind to the commit observers.
+pub fn private_worker_counters() -> PrivateWorkerCounts<&'static AtomicU64> {
+    PrivateWorkerCounts {
+        distill_runs: &PRIVATE_WORKER_COUNTERS.distill_runs,
+        distill_outputs: &PRIVATE_WORKER_COUNTERS.distill_outputs,
+        reasoning_usage: &PRIVATE_WORKER_COUNTERS.reasoning_usage,
+    }
+}
+
+pub fn sample_private_worker_counters() -> PrivateWorkerCounts {
+    PrivateWorkerCounts {
+        distill_runs: PRIVATE_WORKER_COUNTERS.distill_runs.load(Ordering::Relaxed),
+        distill_outputs: PRIVATE_WORKER_COUNTERS
+            .distill_outputs
+            .load(Ordering::Relaxed),
+        reasoning_usage: PRIVATE_WORKER_COUNTERS
+            .reasoning_usage
+            .load(Ordering::Relaxed),
+    }
 }
 
 pub fn render_private_worker_counters(out: &mut String, counts: PrivateWorkerCounts) {

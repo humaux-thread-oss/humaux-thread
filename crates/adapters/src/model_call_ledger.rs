@@ -3,8 +3,8 @@
 //!   pre-call cost estimate before the external provider call is made, `status='RESERVED'`; [`finalize_call`] fills
 //!   in the token/latency/actual-cost/ error columns and flips `status` to `SUCCEEDED`/`FAILED` after the call
 //!   returns.
-//! Depends-on: crates=[humaux-application, humaux-domain, sqlx]; services=[PostgreSQL(any) r=[control.provider_pricing_versions, ops.data_disclosures] w=[ops.model_call_ledger]]; env=[]; modules=[adapters::disclosure, adapters::postgres, adapters::reasoning_route_admission, adapters::tenant_cost_write_repo, application::consolidate, domain::egress, domain::ledger, humaux-adapters]
-//! Called-by: [adapters::consolidation_reasoner, adapters::contribution_reasoner, adapters::distill_reasoner, adapters::provider_budget, adapters::structured_reasoning, private-worker::bootstrap, retrieval-provider::adapters, tests]
+//! Depends-on: crates=[humaux-application, humaux-domain, sqlx]; services=[PostgreSQL(any) r=[control.provider_pricing_versions, ops.data_disclosures] w=[ops.model_call_ledger]]; env=[]; modules=[adapters::disclosure, adapters::postgres, adapters::reasoning_route_admission, adapters::tenant_cost_write_repo, application::consolidate, application::private_reasoning, domain::egress, domain::ledger]
+//! Called-by: [adapters::consolidation_reasoner, adapters::contribution_reasoner, adapters::distill_reasoner, adapters::provider_budget, adapters::structured_reasoning, retrieval-provider::adapters, tests]
 //! Invariants: [every real provider call is bracketed by reserve_call/finalize_call (a skipped reserve leaves no row,
 //!   which the 0094 guard cannot see); costs are persisted as given, never computed here; a reservation conflict is a
 //!   typed error, not a second attempt identity; one (tenant_id, request_id) is reserved once: both writers take the
@@ -41,6 +41,7 @@
 use humaux_application::consolidate::{
     ContributionReasoningCallKind, LogicalReasoningCallId, ReasoningIntentSha256,
 };
+use humaux_application::private_reasoning::PrivateWorkerCounter;
 use humaux_domain::egress::{AuthorizedEgressPayload, EgressPermit};
 use humaux_domain::ledger::ModelCallPurpose;
 use sqlx::Row;
@@ -48,7 +49,6 @@ use sqlx::types::Uuid;
 use sqlx::types::time::OffsetDateTime;
 
 use crate::{
-    Counter,
     disclosure::{self, DisclosureError, DisclosureSource},
     postgres::{PrivateWorkerDbPool, RetrievalWorkerDbPool},
     reasoning_route_admission::ReasoningAdmissionLocator,
@@ -678,7 +678,8 @@ pub async fn finalize_private_call(
 
 // §41.2 row `private_reasoning_usage_total` (§11 推理调用返回读 usage · 1; consumer §35 quota). Rendered by
 // `humaux-private-worker` (ADR-0061 D-C).
-static PRIVATE_REASONING_USAGE_TOTAL: Counter = Counter::new();
+static PRIVATE_REASONING_USAGE_TOTAL: PrivateWorkerCounter =
+    PrivateWorkerCounter::new(|metrics| metrics.reasoning_usage());
 
 /// §41.2 `private_reasoning_usage_total`: adds the tokens the provider reported for one finalized private call,
 /// input + output as §35 quota counts them; an unreported or negative count adds 0 and never fails the call.

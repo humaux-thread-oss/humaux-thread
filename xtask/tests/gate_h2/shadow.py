@@ -21,9 +21,9 @@ NIGHTLY = "+nightly-2026-11-23"
 STABLE = "+1.100.0"
 # ADR-0139 snapshot from D13 artifact 15187885564 and #925 artifact 15186610398.
 BASELINE = {
-    "rows": 90765,
-    "before": "3822e152c172f321012a21496a5727a074e462f0bd8420983e5d1b611a8ad1e2",
-    "after": "5576e4112cf4822bc57104c207a1aa09c4beb346d177ac46c555dc7b246f189f",
+    "rows": 90783,
+    "before": "6975899755e88a9f35e8e390c166bc51e7021a8a2d24e86ebf5a6e82ad0162c7",
+    "after": "337a017fcbb2f91b0cefdb9c8fbc6e2a639b9e65f5f91d1318d4402d535c6081",
     "registrations": [
         ["bins/admin/src/mechanism.rs","mechanism::connect_pool","humaux-admin/bin []","body.s3.c0.n1","call"],
         ["bins/consolidation-worker/src/bootstrap.rs","bootstrap::connect_pool","humaux-consolidation-worker/bin []","body.s3.c0.n1","call"],
