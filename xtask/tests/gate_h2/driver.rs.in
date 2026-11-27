@@ -9,7 +9,7 @@ extern crate rustc_span;
 use rustc_driver::{Callbacks, Compilation};
 use rustc_hir::def::{DefKind, Res};
 use rustc_hir::intravisit::{self, Visitor};
-use rustc_hir::{Expr, ExprKind, Node};
+use rustc_hir::{Expr, ExprKind, Node, QPath};
 use rustc_middle::ty::{Instance, InstanceKind, TyCtxt, TypingEnv};
 use rustc_span::Span;
 use rustc_span::def_id::{DefId, LocalDefId};
@@ -91,6 +91,19 @@ impl<'tcx> Visitor<'tcx> for Calls<'_, 'tcx> {
             _ => (None, expr.span, "other"),
         };
         if let Some(def) = def {
+            let source_trait = match expr.kind {
+                ExprKind::Path(QPath::Resolved(_, path)) => path
+                    .segments
+                    .iter()
+                    .rev()
+                    .nth(1)
+                    .and_then(|segment| match segment.res {
+                        Res::Def(DefKind::Trait, id) => Some(id),
+                        _ => None,
+                    }),
+                _ => None,
+            };
+            let qualified_trait = source_trait.is_some() && source_trait == tcx.trait_of_assoc(def);
             let args = typeck.node_args(expr.hir_id);
             let (selected, unresolved) = if tcx.trait_of_assoc(def).is_none() {
                 (Some(def), "")
@@ -126,7 +139,7 @@ impl<'tcx> Visitor<'tcx> for Calls<'_, 'tcx> {
                 .collect::<String>();
             writeln!(
                 self.output,
-                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
                 self.position(callsite),
                 self.position(callsite.shrink_to_hi()),
                 self.position(span),
@@ -134,6 +147,7 @@ impl<'tcx> Visitor<'tcx> for Calls<'_, 'tcx> {
                 kind,
                 spelling,
                 span.from_expansion(),
+                qualified_trait,
                 unresolved,
                 self.definition(Some(def)).join("\t"),
                 self.definition(selected).join("\t"),
