@@ -364,10 +364,13 @@ const fn private_worker_sampler() -> PrivateWorkerSampler {
 
 impl PrivateWorkerSampler {
     pub fn sample(&self) -> humaux_telemetry::metrics::PrivateWorkerCounts {
+        static STARTUP_SAMPLE: std::sync::OnceLock<[u64; 3]> = std::sync::OnceLock::new();
+        let &[distill_runs, distill_outputs, reasoning_usage] = STARTUP_SAMPLE
+            .get_or_init(|| [(self.distill_runs)(), (self.distill_outputs)(), (self.reasoning_usage)()]);
         humaux_telemetry::metrics::PrivateWorkerCounts {
-            distill_runs: (self.distill_runs)(),
-            distill_outputs: (self.distill_outputs)(),
-            reasoning_usage: (self.reasoning_usage)(),
+            distill_runs,
+            distill_outputs,
+            reasoning_usage,
         }
     }
 }

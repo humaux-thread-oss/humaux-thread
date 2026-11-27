@@ -207,6 +207,7 @@ async fn connect_pool(dsn: &str) -> Result<PrivateWorkerDbPool, String> {
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    let _ = bootstrap::PRIVATE_WORKER_SAMPLER.sample();
     let args = env::args().skip(1).collect::<Vec<_>>();
     // ADR-0066 D-N: exactly one mode argument; none (formerly the probe, exit 0) or more is usage, exit 2.
     if args.len() != 1 {
