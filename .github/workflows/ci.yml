@@ -780,6 +780,31 @@ jobs:
           test '${{ needs.rerank-parity.result }}' = success
           test '${{ needs.prometheus-rules.result }}' = success
 
+  direction-shadow:
+    name: ADR-0139 H2 compiler shadow
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Install the shadow compiler and stable observer toolchain
+        run: |
+          rustup toolchain install nightly-2026-11-23 --profile minimal -c rustc-dev
+          rustup toolchain install 1.100.0 --profile minimal -c clippy -c rustfmt
+          if ! command -v ld.lld >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq lld
+          fi
+      - name: Run H2 fixture controls, unit census and syn comparison
+        run: python3 xtask/tests/gate_h2/shadow.py run "$RUNNER_TEMP/h2-evidence"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: direction-shadow-${{ github.event.pull_request.head.sha || github.sha }}
+          path: ${{ runner.temp }}/h2-evidence/
+
   # Real-provider tests (the local chain's distill_hop_live / distill_fairness_live /
   # distill_poison_live / two_provider_live / consolidation hop / dashscope_live_smoke).
   # Keys come from the `minimax m3` environment the owner created (ALIBABA_CLOUD_API_KEY,
