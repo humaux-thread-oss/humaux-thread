@@ -526,7 +526,8 @@ def proof_controls(observer, env, evidence, pinned, syn, ledger):
 
     faults = [
         ("untrusted", pinned, None, "missing trusted compiler artifact SHA-256", set()),
-        ("digest", {**pinned, "witnesses": []}, digest, "compiler artifact SHA-256 mismatch", set()),
+        ("digest", {**pinned, "matrix_source": pinned["matrix_source"] + "\n"}, digest,
+         "compiler artifact SHA-256 mismatch", set()),
         ("sha", {**pinned, "head": "0" * 40}, "", "same clean SHA and release matrix", set()),
         ("matrix", {**pinned, "matrix_source": ""}, "", "same clean SHA and release matrix", set()),
     ]
