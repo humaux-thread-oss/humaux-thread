@@ -23,7 +23,7 @@ STABLE = "+1.100.0"
 BASELINE = {
     "rows": 91207,
     "before": "becfa8bfe900b00f5e550c3575c0796033605f787786c5941dd2c7727fb42d8d",
-    "after": "27da54c78ee51bbb3e5a1b7100b1f669c6674d54a8d22fd0f5fefebb64c13a85",
+    "after": "f9664cc95dc22e45a96dd8ba7808725276c6d1dd9d493d69e788d4d4ddd6a9c1",
     "registrations": [
         ["bins/admin/src/mechanism.rs","mechanism::connect_pool","humaux-admin/bin []","body.s3.c0.n1","call"],
         ["bins/consolidation-worker/src/bootstrap.rs","bootstrap::connect_pool","humaux-consolidation-worker/bin []","body.s3.c0.n1","call"],
@@ -31,6 +31,9 @@ BASELINE = {
         ["bins/gateway/src/bootstrap.rs","bootstrap::GuardPersistence::record","humaux_gateway/lib []","body.s1.c0.n1","call"],
         ["bins/gateway/src/bootstrap.rs","bootstrap::GuardPersistence::reserve","humaux_gateway/lib []","body.s1.c0.n1","call"],
         ["bins/gateway/src/bootstrap.rs","bootstrap::GuardPersistence::settle","humaux_gateway/lib []","body.s1.c0.n1","call"],
+        ["bins/gateway/src/bootstrap.rs","bootstrap::build_semantic_recall_runtime","humaux_gateway/lib []","body.s6.c0.n2","call"],
+        ["bins/gateway/src/bootstrap.rs","bootstrap::build_semantic_recall_runtime","humaux_gateway/lib []","body.s7.s1.c1.n3","call"],
+        ["bins/gateway/src/bootstrap.rs","bootstrap::build_semantic_recall_runtime","humaux_gateway/lib []","body.s9.c0.n2","call"],
         ["bins/maintenance/src/bootstrap.rs","bootstrap::drill_tenant_catalog","humaux-maintenance/bin []","body.s1.c0.n1","call"],
         ["bins/maintenance/src/rebuild_cli.rs","rebuild_cli::wiring","humaux-maintenance/bin []","body.s3.c0.n2","call"],
         ["bins/maintenance/src/serve.rs","serve::connect_pool","humaux-maintenance/bin []","body.s3.c0.n1","call"],
