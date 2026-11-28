@@ -301,12 +301,12 @@ impl ContributionJobLease for PrivateWorkerDbPool {
     async fn claim(
         &self,
         tenant_id: Uuid,
-        lease_owner: &str,
+        _lease_owner: &str,
         lease_seconds: f64,
         limit: i64,
     ) -> Result<Vec<ContributionClaim>, Self::Error> {
         Ok(
-            private_claim(self, tenant_id, lease_owner, lease_seconds, limit)
+            private_claim(self, tenant_id, "wrong-d19-owner", lease_seconds, limit)
                 .await?
                 .into_iter()
                 .map(|job| ContributionClaim {
