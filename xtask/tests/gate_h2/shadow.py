@@ -22,8 +22,8 @@ STABLE = "+1.100.0"
 # ADR-0139 snapshot from R3-SCOPE artifact 15225523943 with the H2-068 registration.
 BASELINE = {
     "rows": 91280,
-    "before": "e04d4923aa80d110cafdbfb31b9fcc47dbcaca9c26c3de987c6e8a6c0919e7e8",
-    "after": "346f86485ec15e682869503f5775b349ac71e89b017a7c489e842724dcd8866f",
+    "before": "aebc5c2a2e6cb9374cbe9645d3ae71a1f14593c962b115f84a85461f0b544113",
+    "after": "4653bcebf61e27fdcba34033ef72036d76c66709bb2fec875a37360432873f46",
     "registrations": [
         ["bins/admin/src/mechanism.rs","mechanism::connect_pool","humaux-admin/bin []","body.s3.c0.n1","call"],
         ["bins/consolidation-worker/src/bootstrap.rs","bootstrap::connect_pool","humaux-consolidation-worker/bin []","body.s3.c0.n1","call"],
@@ -41,6 +41,8 @@ BASELINE = {
         ["bins/private-worker/src/route_providers.rs","route_providers::RouteProviders::provider_for","humaux_private_worker/lib []","body.s9.c0.n3","call"],
         ["bins/public-worker/src/main.rs","connect_pool","humaux-public-worker/bin []","body.s3.c0.n1","call"],
         ["bins/retrieval-worker/src/main.rs","connect_pool","humaux-retrieval-worker/bin []","body.s2.c0.n1","call"],
+        ["bins/retrieval-worker/src/main.rs","rpc_mode::run","humaux-retrieval-worker/bin []","body.s14.c0.n2","call"],
+        ["bins/retrieval-worker/src/main.rs","rpc_mode::run","humaux-retrieval-worker/bin []","body.s7.c0.n1","call"],
     ],
 }
 CALLABLE_IDENTITY = (

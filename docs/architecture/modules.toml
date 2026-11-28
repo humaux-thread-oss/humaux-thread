@@ -535,6 +535,8 @@ kind = "wiring-item"
 basis = "ADR-0139 U3; assemble retrieval RPC providers"
 targets = [
   { symbol = "humaux_retrieval_provider::contract::EmbeddingProvider", definition = "crates/retrieval-provider/src/contract.rs", facades = [], sites = ["body.s11.c0.n2:type"] },
+  { symbol = "humaux_adapters::postgres::RetrievalPostgresReadinessProbe::new", definition = "crates/adapters/src/postgres.rs", facades = [], sites = ["body.s14.c0.n2:call"] },
+  { symbol = "humaux_retrieval_worker::rerank::boot", definition = "bins/retrieval-worker/src/rerank.rs", facades = [], sites = ["body.s7.c0.n1:call"] },
 ]
 
 [[direction_wiring]]

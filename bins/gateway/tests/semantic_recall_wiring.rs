@@ -2471,9 +2471,6 @@ impl HybridEnv {
     }
 }
 
-/// The registered profile of the hybrid fixtures: `top_k` [`HYBRID_TOP_K`], an optional sparse override,
-/// and further registered-profile entries
-/// (`retrieval.profile.<name>` = value).
 fn hybrid_bootstrap_with(
     handle: &Handle,
     sparse_leg: Option<bool>,
@@ -2563,7 +2560,6 @@ fn bm25_default_u6_read_error_matches_dense_only() {
                 "REVOKE EXECUTE ON FUNCTION {U6} FROM role_gateway"
             ))
             .expect("inject U6 read failure in the fixture database");
-        // Restore the ACL even if the test unwinds inside the recall.
         struct RestoreU6(Client);
         impl Drop for RestoreU6 {
             fn drop(&mut self) {

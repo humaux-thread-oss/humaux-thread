@@ -14380,6 +14380,7 @@ executed by:
 - `retrieval-provider::tests::router_rls_integration`
 - `retrieval-worker::tests::ops_listener`
 - `retrieval-worker::tests::rpc_readyz`
+- `retrieval-worker::tests::same_uid_boot`
 - `testkit::tests::metrics::retrieval_completeness_total`
 - `xtask::dep_map`
 - `xtask::e2e_onboard`
@@ -19865,6 +19866,7 @@ why: owner-DSN fixtures on the throwaway database (create, revoke, terminate, dr
 modules naming it:
 - `retrieval-worker::tests::ops_listener`
 - `retrieval-worker::tests::rpc_readyz`
+- `retrieval-worker::tests::same_uid_boot`
 - `tests`
 
 ### xtask → `toml` (normal)

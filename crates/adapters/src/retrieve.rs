@@ -2719,7 +2719,6 @@ impl RecallRoutePort for PostgresRecallRouteStore<'_> {
                     Ok((tombstones, identity.is_some()))
                 }
                 Err(_) => {
-                    // The mandatory overlay was read successfully before the optional U6 check.
                     let _ = txn.rollback().await;
                     Ok((tombstones, false))
                 }
