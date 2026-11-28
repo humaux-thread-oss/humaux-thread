@@ -220,11 +220,10 @@ pub async fn read_memory_attribution(
     })
 }
 
-pub fn recall_project_reader() -> ProjectAttributionReadPort {
+pub const RECALL_PROJECT_READER: ProjectAttributionReadPort =
     ProjectAttributionReadPort(|txn, scope, context, items| {
         Box::pin(read_recall_projects(txn, scope, context, items))
-    })
-}
+    });
 
 const READ_RECALL_PROJECTS: &str = r#"
     WITH RECURSIVE candidate_target AS (
