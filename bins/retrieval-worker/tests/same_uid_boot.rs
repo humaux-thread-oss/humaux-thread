@@ -357,6 +357,7 @@ impl ReadinessDb {
 
     fn wrong_role(&mut self) {
         let name = &self.name;
+        // dep: PostgreSQL(owner) — set the role for fresh sessions on this fixture database.
         self.admin
             .batch_execute(&format!(
                 "CREATE ROLE {name} NOLOGIN;
