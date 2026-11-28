@@ -1,8 +1,8 @@
 //! `retrieval-worker::tests::same_uid_boot` — ADR-0066 D-K against the BINARY: `--serve-rpc` refuses to boot (exit 2,
 //!   the key named) when the expected gateway uid is its own uid, unless HUMAUX_RETRIEVAL_WORKER_ALLOW_SAME_UID is
 //!   exactly `1`; with the opt-in it boots, and the boot and every accepted same-uid peer log a WARN.
-//! D26-A (ADR-0139 H3E): witness fresh readiness role rejection and rerank pin refusal through the same RPC entry.
-//! Depends-on: crates=[humaux-infra-cell, humaux-testkit, postgres, sha2, tokio]; services=[PostgreSQL(owner), subprocess(humaux-retrieval-worker),
+//!   D26-A (ADR-0139 H3E): witness fresh readiness role rejection and rerank pin refusal through the same RPC entry.
+//! Depends-on: crates=[humaux-infra-cell, humaux-testkit, postgres, tokio]; services=[PostgreSQL(owner), subprocess(humaux-retrieval-worker),
 //!   UDS(retrieval-worker)]; env=[CARGO_BIN_EXE_humaux-retrieval-worker, HUMAUX_RETRIEVAL_WORKER_ALLOW_SAME_UID,
 //!   HUMAUX_RETRIEVAL_WORKER_CALLER, HUMAUX_RETRIEVAL_WORKER_CELL_ID, HUMAUX_RETRIEVAL_WORKER_DIMENSION,
 //!   HUMAUX_RETRIEVAL_WORKER_EGRESS_PROCESSOR_ID, HUMAUX_RETRIEVAL_WORKER_EMBEDDING_MAX_BATCH_ITEMS,
@@ -13,7 +13,12 @@
 //!   HUMAUX_RETRIEVAL_WORKER_MAX_INPUT_TOKENS, HUMAUX_RETRIEVAL_WORKER_MODEL_REVISION,
 //!   HUMAUX_RETRIEVAL_WORKER_PG_DSN, HUMAUX_RETRIEVAL_WORKER_QDRANT_CIDR, HUMAUX_RETRIEVAL_WORKER_QDRANT_HOST,
 //!   HUMAUX_RETRIEVAL_WORKER_QDRANT_PORT, HUMAUX_RETRIEVAL_WORKER_QDRANT_TLS, HUMAUX_RETRIEVAL_WORKER_REGION,
-//!   HUMAUX_RETRIEVAL_WORKER_RPC_SOCKET_PATH, HUMAUX_RETRIEVAL_WORKER_SERVE_RPC_METRICS_ADDR,
+//!   HUMAUX_RETRIEVAL_WORKER_ONNXRUNTIME_PATH, HUMAUX_RETRIEVAL_WORKER_RERANK_MODEL_PATH,
+//!   HUMAUX_RETRIEVAL_WORKER_RERANK_MODEL_SHA256, HUMAUX_RETRIEVAL_WORKER_RERANK_RECIPE,
+//!   HUMAUX_RETRIEVAL_WORKER_RERANK_REPO, HUMAUX_RETRIEVAL_WORKER_RERANK_REVISION,
+//!   HUMAUX_RETRIEVAL_WORKER_RERANK_TOKENIZER_PATH, HUMAUX_RETRIEVAL_WORKER_RERANK_TOKENIZER_SHA256,
+//!   HUMAUX_RETRIEVAL_WORKER_RETRIEVAL_PROFILE_RERANK_ENABLED, HUMAUX_RETRIEVAL_WORKER_RPC_SOCKET_PATH,
+//!   HUMAUX_RETRIEVAL_WORKER_SERVE_RPC_METRICS_ADDR,
 //!   HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_GITLEAKS_SHA256, HUMAUX_TEST_GITLEAKS_VERSION, HUMAUX_TEST_PG_DSN];
 //!   modules=[humaux-testkit, infra-cell::uds, testkit::disposable, testkit::reaped]
 //! Called-by: [cargo-test]
@@ -35,7 +40,6 @@ use humaux_testkit::disposable::require_disposable;
 use humaux_testkit::reaped::{Reaped, SpawnReaped};
 use humaux_testkit::{ExternalDep, skip_or_fail};
 use postgres::{Client, NoTls};
-use sha2::{Digest, Sha256};
 
 const BIN: &str = env!("CARGO_BIN_EXE_humaux-retrieval-worker");
 const UID_KEY: &str = "HUMAUX_RETRIEVAL_WORKER_GATEWAY_UID";
@@ -484,7 +488,7 @@ fn rpc_bad_rerank_pin_refuses_before_bind() {
         ),
         (
             "HUMAUX_RETRIEVAL_WORKER_RERANK_TOKENIZER_SHA256",
-            format!("{:x}", Sha256::digest(tokenizer_bytes)),
+            "55f086170e80e9feaba60e75b3e1f3cf4719d8da2cb24238e1617495344105ff".into(),
         ),
         (
             "HUMAUX_RETRIEVAL_WORKER_ONNXRUNTIME_PATH",
