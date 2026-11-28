@@ -12,7 +12,8 @@ use humaux_adapters::maintenance_repo::{
     MaintenanceError, MaintenanceGuardPort, MaintenanceServe, PartitionRetention, Txn,
 };
 use humaux_adapters::postgres::{
-    MaintenanceDbPool, RetentionExecutor, RetrievalWorkerDbPool, RuntimeDbPool,
+    MaintenanceDbPool, PgDrillPoolConnector, RetentionExecutor, RetrievalWorkerDbPool,
+    RuntimeDbPool,
 };
 use humaux_adapters::projection_worker::{PassConfig, SharedProjectionDeps};
 use humaux_adapters::provider_budget::PgProviderBudgetSweep;
@@ -30,7 +31,7 @@ use humaux_application::knowledge_backup::drill_projection::{
     DrillCollectionProbe, DrillProjectionPort, DrillWorkerFingerprint,
 };
 use humaux_application::knowledge_backup::{
-    DrillEvidencePort, DrillGatewayProbe, DrillTenantCatalog, DrillVectorProbe,
+    DrillEvidencePort, DrillGatewayProbe, DrillPoolConnector, DrillTenantCatalog, DrillVectorProbe,
 };
 use humaux_application::membership_admin::AdminAction;
 use humaux_application::operator_provisioning::{
@@ -345,8 +346,15 @@ pub(super) struct RestoredDrill {
     pass: Option<RetrievalWorkerDbPool>,
 }
 
+pub(super) fn drill_pool_connector() -> impl DrillPoolConnector<Pools = RestoredDrill> {
+    PgDrillPoolConnector {
+        assemble: RestoredDrill::new,
+        sleep: tokio::time::sleep,
+    }
+}
+
 impl RestoredDrill {
-    pub(super) fn new(
+    fn new(
         maintenance: MaintenanceDbPool,
         gateway: RuntimeDbPool,
         reader: RetrievalWorkerDbPool,
