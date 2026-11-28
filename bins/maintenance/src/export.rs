@@ -414,9 +414,6 @@ pub(crate) fn run(args: &Args) -> Result<Output> {
 
     let files = inventory(&dump)?;
     check_toc(&dump, &toc)?;
-    if inventory(&dump)? != files {
-        return Err(fail("export digest or size differs"));
-    }
     scratch_check(&dump, &versions, &months, &tables, &expected)?;
     if inventory(&dump)? != files {
         return Err(fail("export changed during the scratch check"));
