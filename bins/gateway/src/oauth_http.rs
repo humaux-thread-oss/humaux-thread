@@ -460,15 +460,14 @@ fn session_secret(headers: &HeaderMap) -> Option<SessionSecret> {
 async fn binding_browser_session(
     state: &HttpState,
     headers: &HeaderMap,
-) -> Result<(VerifiedSession, SessionSecret), Response> {
+) -> Result<(VerifiedSession, SessionSecret), ErrorCode> {
     if headers.contains_key(header::AUTHORIZATION) {
-        return Err(auth_pages::forbidden());
+        return Err(ErrorCode::Forbidden);
     }
-    let secret = session_secret(headers).ok_or_else(auth_pages::forbidden)?;
+    let secret = session_secret(headers).ok_or(ErrorCode::Forbidden)?;
     let verified = login::authenticate_session(state.login.as_ref(), &secret)
-        .await
-        .map_err(server_failure)?
-        .ok_or_else(auth_pages::forbidden)?;
+        .await?
+        .ok_or(ErrorCode::Forbidden)?;
     Ok((verified, secret))
 }
 
@@ -476,9 +475,9 @@ async fn binding_post_session(
     state: &HttpState,
     headers: &HeaderMap,
     csrf: &str,
-) -> Result<(VerifiedSession, SessionSecret), Response> {
+) -> Result<(VerifiedSession, SessionSecret), ErrorCode> {
     if !auth_pages::same_origin(headers, &state.config.issuer) {
-        return Err(auth_pages::forbidden());
+        return Err(ErrorCode::Forbidden);
     }
     let (session, secret) = binding_browser_session(state, headers).await?;
     if !verify_csrf(
@@ -487,7 +486,7 @@ async fn binding_post_session(
         Some(csrf),
         &csrf_token(&state.config.keys, session.session_id),
     ) {
-        return Err(auth_pages::forbidden());
+        return Err(ErrorCode::Forbidden);
     }
     Ok((session, secret))
 }
@@ -495,7 +494,7 @@ async fn binding_post_session(
 async fn binding_page(State(state): State<Arc<HttpState>>, headers: HeaderMap) -> Response {
     let (session, _) = match binding_browser_session(&state, &headers).await {
         Ok(session) => session,
-        Err(response) => return response,
+        Err(code) => return binding_failure(code),
     };
     let csrf = csrf_token(&state.config.keys, session.session_id);
     Html(format!(
@@ -548,7 +547,7 @@ async fn prepare_binding(
     };
     let (verified, secret) = match binding_post_session(&state, &headers, &form.csrf).await {
         Ok(session) => session,
-        Err(response) => return response,
+        Err(code) => return binding_failure(code),
     };
     let task_ids = form
         .tasks
@@ -661,7 +660,7 @@ async fn confirm_binding(
     };
     let (verified, secret) = match binding_post_session(&state, &headers, &form.csrf).await {
         Ok(session) => session,
-        Err(response) => return response,
+        Err(code) => return binding_failure(code),
     };
     let ticket = state
         .config

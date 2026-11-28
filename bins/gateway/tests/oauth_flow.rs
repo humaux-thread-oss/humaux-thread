@@ -3948,6 +3948,38 @@ enum BindingPostRefusal {
     Bearer,
 }
 
+fn demote_binding_owner(h: &mut Handle) {
+    let other_owner: Uuid = h
+        .admin
+        .query_one(
+            "INSERT INTO control.users(state) VALUES ('ACTIVE') RETURNING user_id",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    h.admin.execute(
+        "INSERT INTO control.memberships(tenant_id,user_id,role,state) VALUES($1,$2,'OWNER','ACTIVE')",
+        &[&h.tenant_id,&other_owner],
+    ).unwrap();
+    h.admin
+        .execute(
+            "UPDATE control.memberships SET role='MEMBER' WHERE tenant_id=$1 AND user_id=$2",
+            &[&h.tenant_id, &h.user_id],
+        )
+        .unwrap();
+}
+
+fn expire_binding_receipts(h: &mut Handle) {
+    h.admin
+        .execute(
+            "UPDATE coord.customer_binding_receipts
+         SET issued_at=clock_timestamp()-interval '2 minutes',
+             expires_at=clock_timestamp()-interval '1 minute' WHERE tenant_id=$1",
+            &[&h.tenant_id],
+        )
+        .unwrap();
+}
+
 fn binding_http_refusal(case: BindingPostRefusal, name: &str) {
     run_db_fixture::<IsolatedOAuthFixture, _>(name, |mut h| {
         let world = binding_world(&mut h);
@@ -3956,22 +3988,7 @@ fn binding_http_refusal(case: BindingPostRefusal, name: &str) {
         let other_cookie;
         let expected = match case {
             BindingPostRefusal::Owner => {
-                let other_owner: Uuid = h
-                    .admin
-                    .query_one(
-                        "INSERT INTO control.users(state) VALUES ('ACTIVE') RETURNING user_id",
-                        &[],
-                    )
-                    .unwrap()
-                    .get(0);
-                h.admin.execute(
-                    "INSERT INTO control.memberships(tenant_id,user_id,role,state) VALUES($1,$2,'OWNER','ACTIVE')",
-                    &[&h.tenant_id,&other_owner],
-                ).unwrap();
-                h.admin.execute(
-                    "UPDATE control.memberships SET role='MEMBER' WHERE tenant_id=$1 AND user_id=$2",
-                    &[&h.tenant_id,&h.user_id],
-                ).unwrap();
+                demote_binding_owner(&mut h);
                 403
             }
             BindingPostRefusal::Origin => {
@@ -4012,14 +4029,7 @@ fn binding_http_refusal(case: BindingPostRefusal, name: &str) {
                 409
             }
             BindingPostRefusal::Expired => {
-                h.admin
-                    .execute(
-                        "UPDATE coord.customer_binding_receipts
-                     SET issued_at=clock_timestamp()-interval '2 minutes',
-                         expires_at=clock_timestamp()-interval '1 minute' WHERE tenant_id=$1",
-                        &[&h.tenant_id],
-                    )
-                    .unwrap();
+                expire_binding_receipts(&mut h);
                 409
             }
             BindingPostRefusal::IdentityScope => {
