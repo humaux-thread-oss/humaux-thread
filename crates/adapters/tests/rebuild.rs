@@ -1161,7 +1161,8 @@ use std::sync::{MutexGuard, PoisonError};
 use humaux_adapters::forget_repo;
 use humaux_adapters::postgres::RetrievalWorkerDbPool;
 use humaux_adapters::projection_worker::{
-    PassConfig, SharedProjectionDeps, run_claimed_pass, run_claimed_pass_for_run,
+    PassConfig, SharedProjectionDeps, projection_worker_port, run_claimed_pass,
+    run_claimed_pass_for_run,
 };
 use humaux_adapters::provisioning::ProvisioningError;
 use humaux_adapters::qdrant::{
@@ -3232,7 +3233,7 @@ fn an_old_collection_is_written_dense_only_and_no_ticket_fails() {
 
             let shared = counting(h, Arc::new(CountingEmbedder::default()));
             let embedder = shared.embedder;
-            let worker = (RetrievalWorkerDbPool::PROJECTION_WORKER_PORT)(
+            let worker = projection_worker_port(
                 shared.pool,
                 shared.read_affects,
                 Box::new(move |tenant, dimension, cards, memory_ids| {

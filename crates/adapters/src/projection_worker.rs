@@ -2239,13 +2239,12 @@ type ProjectionWorkerFactory =
         Arc<dyn Fn(Duration) -> Sleep + Send + Sync>,
     ) -> Arc<dyn humaux_application::projection_execution::ProjectionWorkerPort>;
 
-impl RetrievalWorkerDbPool {
-    /// Keeps the role-scoped projection adapter out of the process's runtime wiring (ADR-0139).
-    pub const PROJECTION_WORKER_PORT: ProjectionWorkerFactory = projection_worker_port;
-}
+/// ADR-0139: construction stays in the projection owner while the worker binds the factory value.
+pub const PROJECTION_WORKER_PORT: ProjectionWorkerFactory = build_projection_worker_port;
+pub use PROJECTION_WORKER_PORT as projection_worker_port;
 
 #[allow(clippy::too_many_arguments)]
-fn projection_worker_port(
+fn build_projection_worker_port(
     pool: RetrievalWorkerDbPool,
     read_affects: ProjectionAffectReadPort,
     embed_cards: ProjectionEmbedding,

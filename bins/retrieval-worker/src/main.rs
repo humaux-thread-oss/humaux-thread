@@ -64,6 +64,7 @@ use std::{
 };
 
 use humaux_adapters::postgres::RetrievalWorkerDbPool;
+use humaux_adapters::projection_worker::projection_worker_port;
 use humaux_application::projection_execution::{
     BackoffConfig, FingerprintInputs, PassConfig, PassOutcome, ProjectionRuntimePort,
     ProjectionWorkerPort, WorkerOutcome, run_projection_worker,
@@ -532,7 +533,7 @@ impl ProjectionRuntimePort for WorkerRuntime {
             };
         let transport: Arc<dyn IntraCellHttpTransport> = self.transport.clone();
         let registry = self.registry.clone();
-        let port = (RetrievalWorkerDbPool::PROJECTION_WORKER_PORT)(
+        let port = projection_worker_port(
             pool,
             humaux_adapters::affect_repo::read_projection_affects,
             Box::new(move |tenant_id, dimension, cards, memory_ids| {
