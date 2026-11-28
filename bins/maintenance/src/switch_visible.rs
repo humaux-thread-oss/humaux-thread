@@ -313,11 +313,16 @@ mod tests {
                 &[&tenant, &workspace],
             )
             .expect("checkpoint");
-            let points: Vec<serde_json::Value> =
-                [("TENANT_SHARED", None), ("USER_PRIVATE", Some(users[1]))]
-                    .into_iter()
-                    .map(|(class, user)| seed_point(db, tenant, workspace, evidence, class, user))
-                    .collect();
+            let points: Vec<_> = [
+                ("v1", "TENANT_SHARED", None),
+                ("v1", "USER_PRIVATE", Some(users[1])),
+                ("v2", "TENANT_SHARED", None),
+            ]
+            .into_iter()
+            .map(|(version, class, user)| {
+                seed_point(db, tenant, workspace, evidence, version, class, user)
+            })
+            .collect();
             let c = &seeded.collection;
             seeded.qdrant(
                 IntraCellMethod::Put,
@@ -366,6 +371,7 @@ mod tests {
         tenant: Uuid,
         workspace: Uuid,
         evidence: Uuid,
+        version: &str,
         class: &str,
         user: Option<Uuid>,
     ) -> serde_json::Value {
@@ -394,9 +400,16 @@ mod tests {
             "INSERT INTO projection.private_memory_points (point_id, tenant_id, \
                scope_kind, scope_id, domain, projection_kind, projection_version, \
                embedding_version, memory_id, source_updated_at, body_sha256) \
-             VALUES ($1, $2, 'workspace', $3, 'private_memory', 'PRIVATE_MEMORY', 'v1', \
+             VALUES ($1, $2, 'workspace', $3, 'private_memory', 'PRIVATE_MEMORY', $6, \
                      'embed-v1', $4, now(), $5)",
-            &[&point, &tenant, &workspace, &memory, &vec![1u8; 32]],
+            &[
+                &point,
+                &tenant,
+                &workspace,
+                &memory,
+                &vec![1u8; 32],
+                &version,
+            ],
         )
         .expect("registry row");
         serde_json::json!({
@@ -405,7 +418,7 @@ mod tests {
             "payload": {
                 "tenant_id": tenant.to_string(),
                 "workspace_id": workspace.to_string(),
-                "projection_version": "v1",
+                "projection_version": version,
                 "visibility_class": class,
                 "visibility_user_id": user.map(|u| u.to_string()),
             },
@@ -503,6 +516,25 @@ mod tests {
             .expect("candidate facts")
             .expect("placement row");
         let rt = tokio::runtime::Runtime::new().expect("runtime");
+        let two_versions = read_candidate_facts(&mut maintenance, &family, "v1", Some("v2"))
+            .expect("two-version facts")
+            .expect("placement row");
+        assert_eq!(
+            rt.block_on(visible_pair(
+                &s.face,
+                &Candidate {
+                    tenant: TenantId(s.tenant),
+                    workspace: WorkspaceId(s.workspace),
+                    collection: &two_versions.collection,
+                    candidate_version: "v1",
+                    candidate_tombstoned: &two_versions.candidate_tombstoned,
+                    serving_version: Some("v2"),
+                    serving_tombstoned: &two_versions.serving_tombstoned,
+                },
+            )),
+            (Some(("v1".to_owned(), 2)), Some(("v2".to_owned(), 1))),
+            "shadow and serving counts belong to their respective versions"
+        );
         let pair = rt.block_on(visible_pair(
             &s.face,
             &Candidate {
