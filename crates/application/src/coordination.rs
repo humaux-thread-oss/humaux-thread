@@ -78,7 +78,6 @@ pub enum CustomerBindingCommit {
     ReceiptUnavailable,
 }
 
-/// The verified browser session and its possession proof, used for the transaction's live session recheck.
 pub struct CustomerBindingSession<'a> {
     pub verified: VerifiedSession,
     pub secret: &'a SessionSecret,
