@@ -1,5 +1,5 @@
 //! `maintenance::switch_visible` — §16.2 serve switch: live visible_* counts taken from Qdrant/Postgres.
-//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-infra-cell, humaux-projection, humaux-testkit, postgres, serde_json, tokio, uuid]; services=[PostgreSQL(any) r=[projection.stream_checkpoints, projection.stream_log, projection.tenant_placements], PostgreSQL(owner) w=[control.private_reasoning_domains, control.tenants, control.users, control.workspaces, private.events, private.evidence_objects, private.memory_evidence, private.memory_records, projection.private_memory_points, projection.stream_checkpoints, projection.tenant_placements], PostgreSQL(role_maintenance), Qdrant(*)]; env=[HUMAUX_MAINTENANCE_PG_DSN, HUMAUX_TEST_PG_DSN, HUMAUX_TEST_QDRANT_URL]; modules=[adapters::retrieve, application::projection_maintenance, infra-cell::permit, infra-cell::resource, infra-cell::transport, projection::serving, projection::stream]
+//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-infra-cell, humaux-projection, humaux-testkit, postgres, serde_json, tokio, uuid]; services=[PostgreSQL(any) r=[projection.stream_checkpoints, projection.stream_log, projection.tenant_placements], PostgreSQL(owner) w=[control.private_reasoning_domains, control.tenants, control.users, control.workspaces, private.events, private.evidence_objects, private.memory_evidence, private.memory_records, projection.private_memory_points, projection.stream_checkpoints, projection.tenant_placements], PostgreSQL(role_maintenance), Qdrant(*)]; env=[HUMAUX_MAINTENANCE_PG_DSN, HUMAUX_TEST_PG_DSN, HUMAUX_TEST_QDRANT_URL]; modules=[application::projection_maintenance, projection::serving, projection::stream]
 //! Called-by: [maintenance::projection_serve, xtask::soak]
 //! Invariants: [visible_serving/visible_shadow are real Qdrant/Postgres counts, never operator-supplied numbers;
 //!   both count every point of the stream whatever its visibility class (ADR-0057 D-C)]
@@ -19,7 +19,7 @@
 //! into the three read routes and the tally did not move by one.
 //!
 //! This module is the serve-side half of that wiring, and it holds **no filter of its own**:
-//! the count is `adapters::retrieve::stream_count_of_version` (ADR-0057 D-C), the ops producer
+//! the count is `VisibleStreamCountPort` (ADR-0057 D-C), the ops producer
 //! over `projection::dense::build_stream_count_filter` — tenant + workspace + version, every
 //! visibility class, so the switch sees every user's private points (ADR-0040 D-J's
 //! USER_PRIVATE refusal is superseded) — with the same §37 tombstone overlay the read routes'
@@ -35,22 +35,15 @@
 //! `None` for every genuine (candidate ≠ serving) promotion, i.e. `VisibleUnavailable` forever —
 //! the bug this module exists to remove.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::time::Duration;
-
-use humaux_adapters::retrieve::visible_stream_counter;
-use humaux_application::projection_maintenance;
+use humaux_application::projection_maintenance::{
+    self, VisibleStreamCountFactory, VisibleStreamCountPort,
+};
 pub use humaux_application::projection_maintenance::{
     VisiblePair, VisibleStreamCandidate as Candidate,
-};
-use humaux_infra_cell::{
-    CallerId, CellId, DEFAULT_MAX_RESPONSE_BYTES, HttpIntraCellTransport, IntraCellResource,
-    IntraCellResourceRegistry, ResourceEntry,
 };
 use humaux_projection::serving::StreamFamily;
 use humaux_projection::stream::RetrievalFamily;
 use postgres::Client;
-use uuid::Uuid;
 
 /// §17.3: the tenant's own collection, never a constant and never another tenant's — the same
 /// row `adapters::placement_repo::tenant_placement` reads on the request path. `$1` = tenant.
@@ -75,53 +68,15 @@ pub const SERVING_ROW_VERSION_SQL: &str = "SELECT projection_version \
      WHERE tenant_id = $1 AND scope_kind = $2 AND scope_id = $3 AND domain = $4 \
        AND projection_kind = $5 AND serving";
 
-/// One live Qdrant face for this ops process: the one-entry `IntraCellResource::QDRANT_REST`
-/// registry plus its transport (same shape as `xtask::e2e_seed::qdrant_registry`, ADR-0003 —
-/// Qdrant is same-Cell, not egress). Built once and reused for every count so the two sides of
-/// §16.3's criterion ① go over one connection pool rather than two.
-pub struct VisibleFace {
-    registry: IntraCellResourceRegistry,
-    transport: HttpIntraCellTransport,
-}
+pub struct VisibleFace(Box<dyn VisibleStreamCountPort>);
 
 impl VisibleFace {
-    /// `host` is restricted to `127.0.0.1` — the same binding rule `xtask::e2e_seed` applies:
-    /// no ops tool in this workspace dials a non-local Qdrant.
-    pub fn connect(host: &str, port: u16) -> Result<Self, String> {
-        if host != "127.0.0.1" {
-            return Err(format!(
-                "refusing: --qdrant-host {host:?} must be 127.0.0.1 (never production)"
-            ));
-        }
-        let cell = CellId(Uuid::new_v4());
-        let caller = CallerId("xtask-switch-visible".to_string());
-        let cidr = format!("{host}/32")
-            .parse()
-            .map_err(|e| format!("qdrant cidr {host}/32: {e:?}"))?;
-        let mut entries = BTreeMap::new();
-        entries.insert(
-            IntraCellResource::QDRANT_REST,
-            ResourceEntry::new(
-                host,
-                port,
-                cell,
-                vec![cidr],
-                BTreeSet::from([caller.clone()]),
-                false,
-            )
-            .map_err(|e| format!("qdrant resource entry: {e}"))?,
-        );
-        let registry = IntraCellResourceRegistry::new(entries, cell, caller);
-        let transport = HttpIntraCellTransport::new(
-            registry.clone(),
-            Duration::from_secs(10),
-            DEFAULT_MAX_RESPONSE_BYTES,
-        )
-        .map_err(|e| format!("qdrant transport: {e}"))?;
-        Ok(Self {
-            registry,
-            transport,
-        })
+    pub fn connect(
+        factory: &dyn VisibleStreamCountFactory,
+        host: &str,
+        port: u16,
+    ) -> Result<Self, String> {
+        factory.connect(host, port).map(Self)
     }
 }
 
@@ -129,8 +84,7 @@ impl VisibleFace {
 /// the exact `(visible_shadow, visible_serving)` pair
 /// `adapters::serving_repo::switch_projection_version` and `xtask::soak`'s report both need.
 pub async fn visible_pair(face: &VisibleFace, c: &Candidate<'_>) -> VisiblePair {
-    let port = visible_stream_counter(&face.registry, &face.transport);
-    projection_maintenance::visible_pair(&port, c).await
+    projection_maintenance::visible_pair(face.0.as_ref(), c).await
 }
 
 /// `--qdrant-host` / `--qdrant-port` for the two ops subcommands. Same two defaults
@@ -213,17 +167,24 @@ fn tombstoned_seqs(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::time::Duration;
+
     use super::*;
     use humaux_adapters::qdrant::{
         Distance, ShardingMethod, create_collection_body, tenant_index_body,
     };
+    use humaux_adapters::retrieve::LoopbackVisibleStreamCountFactory;
     use humaux_domain::ids::{TenantId, WorkspaceId};
     use humaux_infra_cell::{
-        IntraCellHttpTransport, IntraCellMethod, IntraCellRequest, authorize_cell_access,
+        CallerId, CellId, DEFAULT_MAX_RESPONSE_BYTES, HttpIntraCellTransport,
+        IntraCellHttpTransport, IntraCellMethod, IntraCellRequest, IntraCellResource,
+        IntraCellResourceRegistry, ResourceEntry, authorize_cell_access,
     };
     use humaux_testkit::fixture_purge::purge_tenant_fixture_sql;
     use humaux_testkit::{ExternalDep, skip_or_fail};
     use postgres::NoTls;
+    use uuid::Uuid;
 
     /// One throwaway tenant whose `v1` workspace stream holds two live points — a TENANT_SHARED
     /// memory and ANOTHER user's USER_PRIVATE memory — in PostgreSQL (memory rows + live
@@ -232,15 +193,43 @@ mod tests {
     /// checkpoint: an ADR-0017 first activation. Rows and collection are removed on Drop.
     struct UserPrivateStream {
         db: Client,
-        face: VisibleFace,
+        registry: IntraCellResourceRegistry,
+        transport: HttpIntraCellTransport,
         tenant: Uuid,
         workspace: Uuid,
         users: [Uuid; 2],
         collection: String,
     }
 
+    fn fixture_qdrant(port: u16) -> (IntraCellResourceRegistry, HttpIntraCellTransport) {
+        let cell = CellId(Uuid::new_v4());
+        let caller = CallerId("switch-visible-fixture".to_string());
+        let entry = ResourceEntry::new(
+            "127.0.0.1",
+            port,
+            cell,
+            vec!["127.0.0.1/32".parse().expect("loopback CIDR")],
+            BTreeSet::from([caller.clone()]),
+            false,
+        )
+        .expect("Qdrant fixture resource");
+        let registry = IntraCellResourceRegistry::new(
+            BTreeMap::from([(IntraCellResource::QDRANT_REST, entry)]),
+            cell,
+            caller,
+        );
+        let transport = HttpIntraCellTransport::new(
+            registry.clone(),
+            Duration::from_secs(10),
+            DEFAULT_MAX_RESPONSE_BYTES,
+        )
+        .expect("Qdrant fixture transport");
+        (registry, transport)
+    }
+
     impl UserPrivateStream {
-        fn seed(mut db: Client, face: VisibleFace) -> Self {
+        fn seed(mut db: Client, port: u16) -> Self {
+            let (registry, transport) = fixture_qdrant(port);
             let one = |db: &mut Client,
                        sql: &str,
                        params: &[&(dyn postgres::types::ToSql + Sync)]|
@@ -254,7 +243,8 @@ mod tests {
             let collection = format!("test_switch_up_{}", Uuid::new_v4().simple());
             let mut seeded = Self {
                 db,
-                face,
+                registry,
+                transport,
                 tenant,
                 workspace: Uuid::nil(),
                 users: [Uuid::nil(); 2],
@@ -313,40 +303,49 @@ mod tests {
                 &[&tenant, &workspace],
             )
             .expect("checkpoint");
-            let points: Vec<serde_json::Value> =
-                [("TENANT_SHARED", None), ("USER_PRIVATE", Some(users[1]))]
-                    .into_iter()
-                    .map(|(class, user)| seed_point(db, tenant, workspace, evidence, class, user))
-                    .collect();
-            let c = &seeded.collection;
-            seeded.qdrant(
+            let points: Vec<_> = [
+                ("v1", "TENANT_SHARED", None),
+                ("v1", "USER_PRIVATE", Some(users[1])),
+                ("v2", "TENANT_SHARED", None),
+            ]
+            .into_iter()
+            .map(|(version, class, user)| {
+                seed_point(db, tenant, workspace, evidence, version, class, user)
+            })
+            .collect();
+            seeded.seed_qdrant(points);
+            seeded
+        }
+
+        fn seed_qdrant(&self, points: Vec<serde_json::Value>) {
+            let c = &self.collection;
+            self.qdrant(
                 IntraCellMethod::Put,
                 format!("/collections/{c}"),
                 create_collection_body(4, Distance::Cosine, 1, 1, 1, ShardingMethod::Auto),
             );
-            seeded.qdrant(
+            self.qdrant(
                 IntraCellMethod::Put,
                 format!("/collections/{c}/index"),
                 tenant_index_body(),
             );
-            seeded.qdrant(
+            self.qdrant(
                 IntraCellMethod::Put,
                 format!("/collections/{c}/points?wait=true"),
                 serde_json::json!({ "points": points }),
             );
-            seeded
         }
 
         fn qdrant(&self, method: IntraCellMethod, path: String, body: serde_json::Value) {
             let permit = authorize_cell_access(
-                &self.face.registry,
+                &self.registry,
                 IntraCellResource::QDRANT_REST,
                 Duration::from_secs(60),
             )
             .expect("Qdrant permit");
             let rt = tokio::runtime::Runtime::new().expect("runtime");
             // dep: Qdrant(*) — fixture collection and points for the switch test
-            rt.block_on(self.face.transport.execute(
+            rt.block_on(self.transport.execute(
                 &permit,
                 IntraCellRequest {
                     method,
@@ -366,6 +365,7 @@ mod tests {
         tenant: Uuid,
         workspace: Uuid,
         evidence: Uuid,
+        version: &str,
         class: &str,
         user: Option<Uuid>,
     ) -> serde_json::Value {
@@ -394,9 +394,16 @@ mod tests {
             "INSERT INTO projection.private_memory_points (point_id, tenant_id, \
                scope_kind, scope_id, domain, projection_kind, projection_version, \
                embedding_version, memory_id, source_updated_at, body_sha256) \
-             VALUES ($1, $2, 'workspace', $3, 'private_memory', 'PRIVATE_MEMORY', 'v1', \
+             VALUES ($1, $2, 'workspace', $3, 'private_memory', 'PRIVATE_MEMORY', $6, \
                      'embed-v1', $4, now(), $5)",
-            &[&point, &tenant, &workspace, &memory, &vec![1u8; 32]],
+            &[
+                &point,
+                &tenant,
+                &workspace,
+                &memory,
+                &vec![1u8; 32],
+                &version,
+            ],
         )
         .expect("registry row");
         serde_json::json!({
@@ -405,7 +412,7 @@ mod tests {
             "payload": {
                 "tenant_id": tenant.to_string(),
                 "workspace_id": workspace.to_string(),
-                "projection_version": "v1",
+                "projection_version": version,
                 "visibility_class": class,
                 "visibility_user_id": user.map(|u| u.to_string()),
             },
@@ -416,13 +423,13 @@ mod tests {
         fn drop(&mut self) {
             let c = self.collection.clone();
             let permit = authorize_cell_access(
-                &self.face.registry,
+                &self.registry,
                 IntraCellResource::QDRANT_REST,
                 Duration::from_secs(60),
             );
             if let (Ok(permit), Ok(rt)) = (permit, tokio::runtime::Runtime::new()) {
                 // dep: Qdrant(*) — drops the fixture collection
-                let _ = rt.block_on(self.face.transport.execute(
+                let _ = rt.block_on(self.transport.execute(
                     &permit,
                     IntraCellRequest {
                         method: IntraCellMethod::Delete,
@@ -457,6 +464,33 @@ mod tests {
             .unwrap_or(6333)
     }
 
+    fn assert_version_pair(
+        maintenance: &mut Client,
+        family: &StreamFamily,
+        face: &VisibleFace,
+        rt: &tokio::runtime::Runtime,
+    ) {
+        let two_versions = read_candidate_facts(maintenance, family, "v1", Some("v2"))
+            .expect("two-version facts")
+            .expect("placement row");
+        assert_eq!(
+            rt.block_on(visible_pair(
+                face,
+                &Candidate {
+                    tenant: family.tenant_id,
+                    workspace: WorkspaceId(family.scope_id),
+                    collection: &two_versions.collection,
+                    candidate_version: "v1",
+                    candidate_tombstoned: &two_versions.candidate_tombstoned,
+                    serving_version: Some("v2"),
+                    serving_tombstoned: &two_versions.serving_tombstoned,
+                },
+            )),
+            (Some(("v1".to_owned(), 2)), Some(("v2".to_owned(), 1))),
+            "shadow and serving counts belong to their respective versions"
+        );
+    }
+
     /// test 26 on the production wiring (ADR-0057 D-C; review P1): the real
     /// `humaux-maintenance projection serve` entry point — `visible_inputs` → [`read_candidate_facts`]
     /// → [`visible_pair`] → `serving_repo::switch_projection_version` — promotes a first
@@ -484,8 +518,9 @@ mod tests {
             return;
         };
         let port = qdrant_port();
-        let face = VisibleFace::connect("127.0.0.1", port).expect("Qdrant face");
-        let s = UserPrivateStream::seed(owner, face);
+        let face = VisibleFace::connect(&LoopbackVisibleStreamCountFactory, "127.0.0.1", port)
+            .expect("Qdrant face");
+        let s = UserPrivateStream::seed(owner, port);
         let family = StreamFamily::new(
             TenantId(s.tenant),
             "workspace",
@@ -503,8 +538,9 @@ mod tests {
             .expect("candidate facts")
             .expect("placement row");
         let rt = tokio::runtime::Runtime::new().expect("runtime");
+        assert_version_pair(&mut maintenance, &family, &face, &rt);
         let pair = rt.block_on(visible_pair(
-            &s.face,
+            &face,
             &Candidate {
                 tenant: TenantId(s.tenant),
                 workspace: WorkspaceId(s.workspace),
@@ -541,7 +577,7 @@ mod tests {
         .map(|a| a.to_string())
         .collect();
         assert_eq!(
-            crate::projection_serve::run(&args),
+            crate::projection_serve::run(&args, &LoopbackVisibleStreamCountFactory),
             0,
             "projection-serve switched"
         );
@@ -559,8 +595,12 @@ mod tests {
 
     #[test]
     fn a_non_loopback_qdrant_host_is_refused() {
-        assert!(VisibleFace::connect("10.0.0.4", 6333).is_err());
-        assert!(VisibleFace::connect("127.0.0.1", 6333).is_ok());
+        assert!(
+            VisibleFace::connect(&LoopbackVisibleStreamCountFactory, "10.0.0.4", 6333).is_err()
+        );
+        assert!(
+            VisibleFace::connect(&LoopbackVisibleStreamCountFactory, "127.0.0.1", 6333).is_ok()
+        );
     }
 
     #[test]

@@ -7,7 +7,7 @@
 //!   projection.stream_log] x=[private.declared_project_visible]];
 //!   env=[CARGO_MANIFEST_DIR];
 //!   modules=[adapters::context_repo, adapters::placement_repo, adapters::postgres, adapters::private_projection_registry, adapters::qdrant, adapters::read_materialize, adapters::retrieval_query_log, adapters::serving_repo, adapters::stream_repo, application::projection_maintenance, application::recall_read, application::signed_token, contracts::retrieval_config, domain::affect_read, domain::error, domain::identity, domain::ids, domain::subject, infra-cell::permit, infra-cell::resource, infra-cell::transport, projection::dense, projection::serving, projection::stream, retrieval::completeness, retrieval::envelope]
-//! Called-by: [adapters::attribution_repo, adapters::context_repo, adapters::distill_repo, adapters::memory_governance_repo, adapters::memory_repo, adapters::operation_receipt, adapters::read_materialize, adapters::remember, adapters::retrieval_provisioning, adapters::stream_repo, gateway::bootstrap, maintenance::switch_visible, tests]
+//! Called-by: [adapters::attribution_repo, adapters::context_repo, adapters::distill_repo, adapters::memory_governance_repo, adapters::memory_repo, adapters::operation_receipt, adapters::read_materialize, adapters::remember, adapters::retrieval_provisioning, adapters::stream_repo, gateway::bootstrap, maintenance::bootstrap, tests, xtask::projection_serve, xtask::soak]
 //! Invariants: [read-your-writes on role_gateway: an expired token, cross-tenant/workspace scope or a changed serving
 //!   projection is a typed RetrieveError, never a stale answer passed off as caught up; the read-route visible count
 //!   is caller-scoped (family_probe), the visibility-free stream count serves ops callers only (ADR-0057 D-C);
@@ -37,7 +37,7 @@
 //! Evidence/stream write and returns the result only after commit, so every returned token is
 //! accepted by [`recall_with_overlay`] without a compatibility parser.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -45,6 +45,9 @@ use sqlx::Row;
 use sqlx::types::Uuid;
 use sqlx::types::time::OffsetDateTime;
 
+use humaux_application::projection_maintenance::{
+    VisibleStreamCountFactory, VisibleStreamCountPort,
+};
 use humaux_application::recall_read::{
     DenseLegFailure, GatedProjectAttribution, HydrateRefusal, MaterializedBodies, MaterializedItem,
     MemoryText, PlacementLookupError, PreparedCandidateQuery, PreparedDenseQuery,
@@ -62,8 +65,9 @@ use humaux_domain::identity::AuthorizationScope;
 use humaux_domain::ids::{TenantId, WorkspaceId};
 use humaux_domain::subject::SubjectId;
 use humaux_infra_cell::{
-    CellAccessPermit, IntraCellError, IntraCellHttpTransport, IntraCellResource,
-    IntraCellResourceRegistry, authorize_cell_access,
+    CallerId, CellAccessPermit, CellId, DEFAULT_MAX_RESPONSE_BYTES, HttpIntraCellTransport,
+    IntraCellError, IntraCellHttpTransport, IntraCellResource, IntraCellResourceRegistry,
+    ResourceEntry, authorize_cell_access,
 };
 use humaux_projection::dense::{DenseQueryFilter, build_stream_count_filter};
 #[cfg(test)]
@@ -1650,15 +1654,13 @@ async fn count_of(
     .ok()
 }
 
-struct QdrantVisibleStreamCounter<'a> {
-    registry: &'a IntraCellResourceRegistry,
-    transport: &'a humaux_infra_cell::HttpIntraCellTransport,
+struct QdrantVisibleStreamCounter {
+    registry: IntraCellResourceRegistry,
+    transport: HttpIntraCellTransport,
 }
 
 #[async_trait::async_trait]
-impl humaux_application::projection_maintenance::VisibleStreamCountPort
-    for QdrantVisibleStreamCounter<'_>
-{
+impl VisibleStreamCountPort for QdrantVisibleStreamCounter {
     async fn count_stream_version(
         &self,
         collection: &str,
@@ -1668,14 +1670,14 @@ impl humaux_application::projection_maintenance::VisibleStreamCountPort
         tombstoned_seqs: &[i64],
     ) -> Option<u64> {
         let permit = authorize_cell_access(
-            self.registry,
+            &self.registry,
             IntraCellResource::QDRANT_REST,
             Duration::from_secs(60),
         )
         .ok()?;
         stream_count_of_version(
             &IndexFace {
-                transport: self.transport,
+                transport: &self.transport,
                 permit: &permit,
                 collection,
             },
@@ -1688,14 +1690,45 @@ impl humaux_application::projection_maintenance::VisibleStreamCountPort
     }
 }
 
-/// Borrow `(registry, transport)` as the outbound [`VisibleStreamCountPort`] for `switch_visible`.
-pub fn visible_stream_counter<'a>(
-    registry: &'a IntraCellResourceRegistry,
-    transport: &'a humaux_infra_cell::HttpIntraCellTransport,
-) -> impl humaux_application::projection_maintenance::VisibleStreamCountPort + 'a {
-    QdrantVisibleStreamCounter {
-        registry,
-        transport,
+/// ADR-0057 D-C operator-side Qdrant counter factory.
+pub struct LoopbackVisibleStreamCountFactory;
+
+impl VisibleStreamCountFactory for LoopbackVisibleStreamCountFactory {
+    fn connect(&self, host: &str, port: u16) -> Result<Box<dyn VisibleStreamCountPort>, String> {
+        if host != std::net::Ipv4Addr::LOCALHOST.to_string() {
+            return Err(format!(
+                "refusing: --qdrant-host {host:?} must be 127.0.0.1 (never production)"
+            ));
+        }
+        let cell = CellId(Uuid::new_v4());
+        let caller = CallerId("xtask-switch-visible".to_string());
+        let cidr = format!("{host}/32")
+            .parse()
+            .map_err(|e| format!("qdrant cidr {host}/32: {e:?}"))?;
+        let mut entries = BTreeMap::new();
+        entries.insert(
+            IntraCellResource::QDRANT_REST,
+            ResourceEntry::new(
+                host,
+                port,
+                cell,
+                vec![cidr],
+                BTreeSet::from([caller.clone()]),
+                false,
+            )
+            .map_err(|e| format!("qdrant resource entry: {e}"))?,
+        );
+        let registry = IntraCellResourceRegistry::new(entries, cell, caller);
+        let transport = HttpIntraCellTransport::new(
+            registry.clone(),
+            Duration::from_secs(10),
+            DEFAULT_MAX_RESPONSE_BYTES,
+        )
+        .map_err(|e| format!("qdrant transport: {e}"))?;
+        Ok(Box::new(QdrantVisibleStreamCounter {
+            registry,
+            transport,
+        }))
     }
 }
 

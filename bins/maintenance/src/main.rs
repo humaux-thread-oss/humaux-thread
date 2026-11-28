@@ -122,7 +122,10 @@ fn lib_subcommand(args: &[String]) -> Option<ExitCode> {
         ["migrate", ..] => humaux_maintenance::migrate::run(&args[1..]),
         ["rls-check", ..] => humaux_maintenance::rls_check::run(&args[1..]),
         ["member", ..] => humaux_maintenance::member::run(&args[1..]),
-        ["projection", "serve"] => humaux_maintenance::projection_serve::run(&args[2..]),
+        ["projection", "serve"] => humaux_maintenance::projection_serve::run(
+            &args[2..],
+            &bootstrap::visible_stream_count_factory(),
+        ),
         ["deploy-check", ..]
             if deploy_check::MODE_FLAGS
                 .iter()

@@ -110,10 +110,9 @@ sha2 = "0.11"
 hex = "0.4"
 # T4.4/T4.5 `byok.rs` (§11.1/§11.2.1): `CredentialRef`/`ReasoningDomainId` mint new ids
 # directly via `Uuid::now_v7()`, same minting convention `domain::ids`'s `uuid_newtype!` macro
-# uses — promoted from dev-only (below) to a real dependency for that reason. `v4` (dev-only
-# feature) stays alongside for test fixtures; `v7` is what production code here calls.
+# uses. The visibility counter uses v4 through the SQLx UUID re-export.
 # why: id minting/binding; used-by: [adapters::confirm_token_repo, adapters::byok]
-uuid = { version = "1.25.0", features = ["v7", "serde"] }
+uuid = { version = "1.25.0", features = ["v4", "v7", "serde"] }
 # ADR-0059 D-E: client-side SCRAM-SHA-256 role verifiers (PBKDF2 on HMAC-SHA256, base64 fields) and
 # their random salts; all three versions already resolved in the lockfile (protocol, maintenance).
 # why: SCRAM verifier computation for role rotation and the consistency-token MAC (ADR-0059 D-G); used-by: [adapters::retrieve, adapters::role_hygiene]

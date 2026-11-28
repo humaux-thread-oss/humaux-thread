@@ -30,7 +30,7 @@ libc = "0.2"
 serde_json = "1"
 # why: the Serialize bound of the receipt-to-JSON helper; used-by: [maintenance::main]
 serde = "1"
-# why: tenant/user/workspace id parsing; v4 for the moved switch_visible cell id (ADR-0066 D-Q); used-by: [maintenance::main, maintenance::switch_visible]
+# why: tenant/user/workspace id parsing and maintenance-issued IDs; used-by: [maintenance::main, maintenance::switch_visible]
 uuid = { version = "1.25.0", features = ["v4", "v7"] }
 # why: the API-key secret (workspace rand line, no hand-rolled RNG); used-by: [maintenance::main]
 rand = "0.9"
@@ -45,8 +45,6 @@ postgres = { version = "0.19", features = ["with-uuid-1", "with-serde_json-1"] }
 toml = "1"
 # why: the §16.2 serve switch evaluator and stream families; used-by: [maintenance::projection_serve, maintenance::switch_visible]
 humaux-projection = { path = "../../crates/projection" }
-# why: the Qdrant transport behind the live visible_* counts; used-by: [maintenance::switch_visible]
-humaux-infra-cell = { path = "../../crates/infra-cell" }
 # why: skip_or_fail of the throwaway-database test support, only under the test-support feature; used-by: [maintenance::throwaway]
 humaux-testkit = { path = "../../crates/testkit", optional = true }
 
@@ -56,6 +54,8 @@ humaux-testkit = { path = "../../crates/testkit", optional = true }
 test-support = ["dep:humaux-testkit"]
 
 [dev-dependencies]
+# why: isolated Qdrant collection setup and cleanup; used-by: [maintenance::switch_visible]
+humaux-infra-cell = { path = "../../crates/infra-cell" }
 # why: the §79.2 three-state skip contract (skip_or_fail); used-by: [tests]
 humaux-testkit = { path = "../../crates/testkit" }
 # why: parse the binary's JSON receipts; used-by: [tests]
