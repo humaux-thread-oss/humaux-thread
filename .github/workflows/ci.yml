@@ -929,13 +929,13 @@ jobs:
       - name: distill hop (private worker, MiniMax)
         env:
           MINIMAX_API_KEY: ${{ secrets.MINIMAXAPIKEY }}
-          DASHSCOPE_API_KEY: ${{ secrets.ALIBABA_CLOUD_API_KEY }}
+          DASHSCOPE_API_KEY: ${{ secrets.ALIBABA_CLOUD_API }}
         run: cargo test -p humaux-private-worker --test distill_hop_e2e -- --include-ignored
 
       - name: derived dispatch live tests (fairness, poison, two providers, channel A/B)
         env:
           MINIMAX_API_KEY: ${{ secrets.MINIMAXAPIKEY }}
-          DASHSCOPE_API_KEY: ${{ secrets.ALIBABA_CLOUD_API_KEY }}
+          DASHSCOPE_API_KEY: ${{ secrets.ALIBABA_CLOUD_API }}
         run: cargo test -p humaux-private-worker --test derived_dispatch_e2e -- --include-ignored live
 
       # M29 T08 experiment E-D (design v0.2 §15.9, ADR-0078 G-N09-4). Runs even when an earlier live step failed, so
@@ -944,17 +944,17 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           MINIMAX_API_KEY: ${{ secrets.MINIMAXAPIKEY }}
-          DASHSCOPE_API_KEY: ${{ secrets.ALIBABA_CLOUD_API_KEY }}
+          DASHSCOPE_API_KEY: ${{ secrets.ALIBABA_CLOUD_API }}
         run: cargo test -p humaux-private-worker --test m29_attribution_e2e -- --include-ignored live
 
       - name: consolidation hop (MiniMax)
         env:
           MINIMAX_API_KEY: ${{ secrets.MINIMAXAPIKEY }}
-          DASHSCOPE_API_KEY: ${{ secrets.ALIBABA_CLOUD_API_KEY }}
+          DASHSCOPE_API_KEY: ${{ secrets.ALIBABA_CLOUD_API }}
         run: cargo test -p humaux-consolidation-worker --test consolidation_hop_e2e -- --include-ignored
 
       - name: dashscope live smoke (retrieval provider)
         env:
           MINIMAX_API_KEY: ${{ secrets.MINIMAXAPIKEY }}
-          DASHSCOPE_API_KEY: ${{ secrets.ALIBABA_CLOUD_API_KEY }}
+          DASHSCOPE_API_KEY: ${{ secrets.ALIBABA_CLOUD_API }}
         run: cargo test -p humaux-retrieval-provider --test dashscope_live_smoke -- --include-ignored

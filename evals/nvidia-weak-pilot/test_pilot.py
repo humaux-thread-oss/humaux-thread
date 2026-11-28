@@ -214,7 +214,7 @@ class PilotGateTest(unittest.TestCase):
         workflow = (root / ".github/workflows/nvidia-weak-pilot.yml").read_text()
         self.assertNotIn("EVAL_PACK_KEY", workflow, "workflow references the sealed-corpus key")
         references = re.findall(r"\$\{\{\s*secrets\b[^}]*\}\}", workflow)
-        self.assertEqual(references, ["${{ secrets.NVIDIA }}"])
+        self.assertEqual(references, ["${{ secrets.NVIDIA_API }}"])
 
     def synthetic_report(self):
         bridge = os.environ.get("PILOT_CONTRACT_BIN")
