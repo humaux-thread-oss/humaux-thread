@@ -1,9 +1,12 @@
 //! `adapters::coord_task_repo` — M18's task→project authority: the one writer of `coord.tasks.project_id`, which in the
 //!   same transaction closes and opens the Project CONTAINS Task revisions that mirror it (ADR-0102 D-A, D-C).
-//! Depends-on: crates=[humaux-domain, sqlx]; services=[PostgreSQL(role_gateway) r=[private.project_task_relations]
-//!   w=[coord.tasks, coord.workspace_unfiled_projects] x=[coord.revoke_moved_task_customer_binding, private.declared_project_visible,
-//!   private.register_continuity_project]]; env=[]; modules=[adapters::relation_repo, domain::continuity,
-//!   domain::coordination, domain::error, domain::identity, domain::ids, domain::relation]
+//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, serde, serde_json, sqlx];
+//!   services=[PostgreSQL(role_gateway) r=[control.private_reasoning_domains, private.project_task_relations]
+//!   w=[coord.tasks, coord.workspace_unfiled_projects] x=[coord.customer_binding_confirmation,
+//!   coord.revoke_moved_task_customer_binding, private.declared_project_visible, private.register_continuity_project]];
+//!   env=[]; modules=[adapters::evidence_repo, adapters::postgres, adapters::relation_repo, application::coordination,
+//!   domain::continuity, domain::coordination, domain::dataclass, domain::error, domain::evidence,
+//!   domain::identity, domain::ids, domain::relation]
 //! Called-by: [adapters::coord_repo, tests]
 //! Invariants: [coord.tasks.project_id is written only here: the INSERT by insert_task_in_txn, the UPDATE by
 //!   set_task_project_in_txn; that UPDATE closes the old CONTAINS edge's valid and opens the new one in the same
@@ -11,7 +14,8 @@
 //!   lock, so the edges never overlap and never leave
 //!   a gap; every CONTAINS revision goes through relation_repo::append_contains_revision from one call site (xtask
 //!   m18_task_project_sole_writer); an Unfiled project carries no CONTAINS edge (N09 R3, never a default); provenance
-//!   (decided_by, factual and authorization Evidence) is the caller's, this module mints none; every rejection is an
+//!   (decided_by, factual and authorization Evidence) is the caller's on a move; Owner confirmation commits
+//!   its Evidence with the consumed receipt and bindings; every rejection is an
 //!   existing ErrorCode]
 //! Spec: Baseline §6.1.4; §30; §52; ADR-0078 D-C; ADR-0101 D-B; ADR-0102 D-A; ADR-0102 D-C; ADR-0102 D-D; ADR-0141
 //!
@@ -30,24 +34,162 @@
 //! - a relation write the kernel refuses (0249, 0253): [`ErrorCode::InvalidInput`] / [`ErrorCode::Conflict`];
 //! - PG failure: [`ErrorCode::DependencyUnavailable`].
 
-use std::ops::Bound;
+use std::{ops::Bound, time::Duration};
 
+use humaux_application::coordination::{
+    CustomerBindingCommit, CustomerBindingDraft, CustomerBindingPreview, CustomerBindingReceipt,
+    CustomerBindingSession, TaskCustomerConfirmationPort,
+};
 use humaux_domain::continuity::ProjectId;
 use humaux_domain::coordination::TaskState;
+use humaux_domain::dataclass::DataClass;
 use humaux_domain::error::ErrorCode;
-use humaux_domain::identity::AuthorizationScope;
+use humaux_domain::evidence::{EvidenceOriginClass, payload_sha256};
+use humaux_domain::identity::{AuthorizationScope, VisibilityClass};
 use humaux_domain::ids::{TaskId, WorkspaceId};
 use humaux_domain::relation::{
     DecidedBy, RawRange, RelationEdge, RelationId, RelationKind, RelationPair, Timestamp, Validity,
 };
 use sqlx::types::Uuid;
 
-use crate::relation_repo::{self, Provenance};
+use crate::{
+    evidence_repo::{NewEvidence, OccurredAt, insert_evidence_in_txn},
+    postgres::RuntimeDbPool,
+    relation_repo::{self, Provenance},
+};
 
 type Txn<'c> = sqlx::Transaction<'c, sqlx::Postgres>;
 
 /// ADR-0102 D-D: the title of every workspace's Unfiled project. Identity is the marker row, never this text.
 const UNFILED_TITLE: &str = "Unfiled";
+
+struct ConfirmationCall<'a> {
+    tenant_id: Uuid,
+    request: &'a str,
+    ttl: Option<i32>,
+    receipt_id: Option<Uuid>,
+    evidence_id: Option<Uuid>,
+}
+
+async fn customer_binding_confirmation<T: serde::de::DeserializeOwned + Send + Unpin + 'static>(
+    txn: &mut Txn<'_>,
+    session: CustomerBindingSession<'_>,
+    call: ConfirmationCall<'_>,
+) -> Result<T, ErrorCode> {
+    let idle = i32::try_from(session.policy.idle_ttl.as_secs()).map_err(|_| ErrorCode::Internal)?;
+    let result: sqlx::types::Json<T> = sqlx::query_scalar(
+        "SELECT coord.customer_binding_confirmation($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+    )
+    .bind(session.verified.user_id.0)
+    .bind(session.verified.session_id.0)
+    .bind(session.secret.cookie_value())
+    .bind(idle)
+    .bind(call.tenant_id)
+    .bind(call.request)
+    .bind(call.ttl)
+    .bind(call.receipt_id)
+    .bind(call.evidence_id)
+    .fetch_one(&mut **txn)
+    .await
+    .map_err(db_error)?;
+    Ok(result.0)
+}
+
+#[async_trait::async_trait]
+impl TaskCustomerConfirmationPort for RuntimeDbPool {
+    async fn preview(
+        &self,
+        session: CustomerBindingSession<'_>,
+        tenant_id: Uuid,
+        draft: CustomerBindingDraft,
+        ttl: Duration,
+    ) -> Result<CustomerBindingPreview, ErrorCode> {
+        let request = serde_json::to_string(&draft).map_err(|_| ErrorCode::Internal)?;
+        let ttl = i32::try_from(ttl.as_secs()).map_err(|_| ErrorCode::Internal)?;
+        // dep: PostgreSQL(role_gateway) — the browser receipt is issued in one database transaction.
+        let mut txn = self.pool().begin().await.map_err(db_error)?;
+        let preview = customer_binding_confirmation(
+            &mut txn,
+            session,
+            ConfirmationCall {
+                tenant_id,
+                request: &request,
+                ttl: Some(ttl),
+                receipt_id: None,
+                evidence_id: None,
+            },
+        )
+        .await?;
+        txn.commit().await.map_err(db_error)?;
+        Ok(preview)
+    }
+
+    async fn confirm(
+        &self,
+        session: CustomerBindingSession<'_>,
+        receipt: &CustomerBindingReceipt,
+    ) -> Result<CustomerBindingCommit, ErrorCode> {
+        let user_id = session.verified.user_id.0;
+        let tenant_id = receipt.intent.tenant_id;
+        let request = serde_json::to_string(&receipt.intent).map_err(|_| ErrorCode::Internal)?;
+        // dep: PostgreSQL(role_gateway) — Evidence, receipt consumption, and bindings share this commit.
+        let mut txn = self.pool().begin().await.map_err(db_error)?;
+        sqlx::query("SELECT set_config('humaux.tenant_id', $1, true), set_config('humaux.user_id', $2, true)")
+            .bind(tenant_id.to_string())
+            .bind(user_id.to_string())
+            .execute(&mut *txn)
+            .await
+            .map_err(db_error)?;
+        let domain = sqlx::query_scalar(
+            "SELECT reasoning_domain_id FROM control.private_reasoning_domains
+              WHERE tenant_id = $1 AND owner_user_id = $2 AND status = 'ACTIVE'
+              ORDER BY created_at, reasoning_domain_id LIMIT 1",
+        )
+        .bind(tenant_id)
+        .bind(user_id)
+        .fetch_optional(&mut *txn)
+        .await
+        .map_err(db_error)?
+        .ok_or(ErrorCode::Forbidden)?;
+        let digest = payload_sha256(request.as_bytes());
+        let evidence_id = insert_evidence_in_txn(
+            &mut txn,
+            &NewEvidence {
+                tenant_id,
+                payload_sha256: &digest,
+                data_class: DataClass::Internal,
+                origin_class: EvidenceOriginClass::UserConfirmed,
+                origin_principal_id: Some(user_id),
+                origin_connector_id: None,
+                visibility_class: VisibilityClass::UserPrivate,
+                visibility_user_id: Some(user_id),
+                visibility_workspace_id: None,
+                reasoning_domain_id: domain,
+                occurred_at: OccurredAt::DatabaseClock,
+            },
+        )
+        .await
+        .map_err(db_error)?;
+        let result = customer_binding_confirmation(
+            &mut txn,
+            session,
+            ConfirmationCall {
+                tenant_id,
+                request: &request,
+                ttl: None,
+                receipt_id: Some(receipt.receipt_id),
+                evidence_id: Some(evidence_id),
+            },
+        )
+        .await?;
+        match result {
+            CustomerBindingCommit::Applied => txn.commit().await,
+            _ => txn.rollback().await,
+        }
+        .map_err(db_error)?;
+        Ok(result)
+    }
+}
 
 /// §52 mapping for this module's statements: a lost race or serialization failure is `CONFLICT`, a refused value
 /// (FK, CHECK, invalid argument) is `INVALID_INPUT`, a refused context is `FORBIDDEN`.

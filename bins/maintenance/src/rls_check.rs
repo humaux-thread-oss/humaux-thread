@@ -1781,6 +1781,7 @@ const ADDITIVE_SEAM_MATRIX: &[Cell] = &[
 /// mutation surface is a narrowly granted SECURITY DEFINER function, so they still must bypass
 /// the wider `ops.*` domain default even though there is no non-empty [`Cell`] to carry the name.
 const NAMED_NO_NON_OWNER_GRANTS: &[&str] = &[
+    "coord.customer_binding_receipts",
     // §6.2.2 / migration 0281: project facets are owner-only, with no direct runtime grants.
     "private.project_facets",
     // 0130 R3 health truth is append-only and resolver-only.  These entries must override
