@@ -6,15 +6,7 @@ use std::process::Command;
 const PG19: &str =
     "postgres:19.0@sha256:bb6e70add742cd868fb62cb3b2f67d1dd2bdd2b65a521e778420748753687c60";
 
-#[test]
-fn exports_consistent_knowledge_without_publishing() {
-    let binary = env!("CARGO_BIN_EXE_humaux-maintenance");
-    let output = Command::new("docker")
-        .args([
-            "run", "--rm", "--network", "none", "--memory", "1536m", "--user", "postgres",
-            "--mount", &format!("type=bind,source={binary},target=/maintenance,readonly"),
-            "--entrypoint", "bash", PG19, "-euc",
-            r#"
+const REHEARSAL: &str = r#"
 root=$(mktemp -d /tmp/dr01a.XXXXXX)
 mkdir -m 700 "$root/source" "$root/output"
 initdb -D "$root/data" --auth=trust --locale-provider=libc --lc-collate=en_US.utf8 --lc-ctype=en_US.utf8 >/dev/null
@@ -99,7 +91,28 @@ rc=$?
 set -e
 test "$rc" = 3
 grep -q 'B7' "$root/publish-out"
-"#,
+"#;
+
+#[test]
+fn exports_consistent_knowledge_without_publishing() {
+    let binary = env!("CARGO_BIN_EXE_humaux-maintenance");
+    let output = Command::new("docker")
+        .args([
+            "run",
+            "--rm",
+            "--network",
+            "none",
+            "--memory",
+            "1536m",
+            "--user",
+            "postgres",
+            "--mount",
+            &format!("type=bind,source={binary},target=/maintenance,readonly"),
+            "--entrypoint",
+            "bash",
+            PG19,
+            "-euc",
+            REHEARSAL,
         ])
         .output()
         .expect("Docker required for isolated PG19 validation");
