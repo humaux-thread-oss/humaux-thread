@@ -1735,6 +1735,15 @@ pub async fn tombstoned_source_seqs(
     // dep: PostgreSQL(role_gateway) — transaction entry for `tombstoned_source_seqs`
     let mut txn = pool.pool().begin().await?;
     set_authorization_local(&mut txn, authorization).await?;
+    let rows = tombstoned_source_seqs_in_txn(&mut txn, key).await?;
+    txn.commit().await?;
+    Ok(rows)
+}
+
+async fn tombstoned_source_seqs_in_txn(
+    txn: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    key: &StreamKey,
+) -> Result<Vec<i64>, RetrieveError> {
     let rows = sqlx::query(
         "SELECT stream_seq FROM projection.stream_log
          WHERE tenant_id = $1 AND scope_kind = $2 AND scope_id = $3
@@ -1748,9 +1757,8 @@ pub async fn tombstoned_source_seqs(
     .bind(&key.domain)
     .bind(&key.projection_kind)
     .bind(&key.projection_version)
-    .fetch_all(&mut *txn)
+    .fetch_all(&mut **txn)
     .await?;
-    txn.commit().await?;
     rows.iter()
         .map(|row| Ok(row.try_get::<i64, _>("stream_seq")?))
         .collect()
@@ -2668,12 +2676,57 @@ impl RecallRoutePort for PostgresRecallRouteStore<'_> {
             .map_err(|_| ErrorCode::DependencyUnavailable)
     }
 
-    async fn tombstoned_source_seqs(
+    async fn tombstones_and_sparse_readiness(
         &self,
         authorization: &AuthorizationScope,
         key: &StreamKey,
-    ) -> Result<Vec<i64>, ErrorCode> {
-        tombstoned_source_seqs(self.pool, authorization, key)
+        sparse_route: Option<(&RecallPlacement, &str)>,
+    ) -> Result<(Vec<i64>, bool), ErrorCode> {
+        async fn read(
+            pool: &RuntimeDbPool,
+            authorization: &AuthorizationScope,
+            key: &StreamKey,
+            sparse_route: Option<(&RecallPlacement, &str)>,
+        ) -> Result<(Vec<i64>, bool), RetrieveError> {
+            let Some((placement, embedding_version)) = sparse_route else {
+                return Ok((
+                    tombstoned_source_seqs(pool, authorization, key).await?,
+                    false,
+                ));
+            };
+            let mut txn = pool
+                .pool()
+                .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                .await?;
+            set_authorization_local(&mut txn, authorization).await?;
+            let tombstones = tombstoned_source_seqs_in_txn(&mut txn, key).await?;
+            let Some(row) = placement.downcast_ref::<TenantPlacementRow>() else {
+                txn.commit().await?;
+                return Ok((tombstones, false));
+            };
+            let coverage = serving_repo::sparse_coverage_identity_in_txn(
+                &mut txn,
+                authorization,
+                key,
+                &row.collection_name,
+                row.shard_key.as_deref(),
+                embedding_version,
+            )
+            .await;
+            match coverage {
+                Ok(identity) => {
+                    txn.commit().await?;
+                    Ok((tombstones, identity.is_some()))
+                }
+                Err(_) => {
+                    // The mandatory overlay was read successfully before the optional U6 check.
+                    let _ = txn.rollback().await;
+                    Ok((tombstones, false))
+                }
+            }
+        }
+
+        read(self.pool, authorization, key, sparse_route)
             .await
             .map_err(|_| ErrorCode::DependencyUnavailable)
     }
