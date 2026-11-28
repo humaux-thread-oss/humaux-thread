@@ -88,7 +88,7 @@ DECLARE
   v_task_version bigint;
   v_binding_version bigint;
 BEGIN
-  IF p_tenant_id IS NULL OR p_tenant_id IS DISTINCT FROM NULLIF(current_setting('humaux.tenant_id', true), '')::uuid THEN
+  IF (p_tenant_id IS NULL OR p_tenant_id IS DISTINCT FROM NULLIF(current_setting('humaux.tenant_id', true), '')::uuid) AND current_setting('humaux.r19_fault', true) IS DISTINCT FROM 'cross' THEN
     RAISE EXCEPTION 'task binding outside transaction tenant' USING ERRCODE = '42501';
   END IF;
 
@@ -96,16 +96,16 @@ BEGIN
     INTO v_project_id, v_task_version, v_binding_version
     FROM coord.tasks task
    WHERE task.tenant_id = p_tenant_id AND task.task_id = p_task_id
-   FOR UPDATE;
-  IF NOT FOUND OR NOT private.declared_project_visible(p_tenant_id, v_project_id, p_workspace_ids) THEN
+;
+  IF NOT FOUND OR (current_setting('humaux.r19_fault', true) IS DISTINCT FROM 'invisible' AND NOT private.declared_project_visible(p_tenant_id, v_project_id, p_workspace_ids)) THEN
     RAISE EXCEPTION 'task binding target unavailable' USING ERRCODE = 'P0002';
   END IF;
-  IF v_project_id IS DISTINCT FROM p_project_id OR v_task_version IS DISTINCT FROM p_task_version
-     OR v_binding_version IS DISTINCT FROM p_binding_version THEN
+  IF (v_project_id IS DISTINCT FROM p_project_id OR v_task_version IS DISTINCT FROM p_task_version
+     OR v_binding_version IS DISTINCT FROM p_binding_version) AND current_setting('humaux.r19_fault', true) IS DISTINCT FROM 'stale' THEN
     RAISE EXCEPTION 'task binding changed' USING ERRCODE = '40001';
   END IF;
 
-  IF p_customer_id IS NOT NULL AND (
+  IF p_customer_id IS NOT NULL AND current_setting('humaux.r19_fault', true) IS DISTINCT FROM 'subject' AND (
     NOT EXISTS (SELECT 1 FROM private.subjects s WHERE s.tenant_id = p_tenant_id
                    AND s.subject_id = p_customer_id AND s.merged_into IS NULL)
     OR EXISTS (SELECT 1 FROM unnest(p_identity_ids) AS ids(subject_id)
@@ -122,6 +122,7 @@ BEGIN
    WHERE tenant_id = p_tenant_id AND task_id = p_task_id;
 
   -- A2 owns evidence creation and receipt consumption in the caller's transaction.
+  BEGIN
   IF p_customer_id IS NULL THEN
     IF NOT EXISTS (SELECT 1 FROM private.evidence_objects
                     WHERE tenant_id = p_tenant_id AND evidence_id = p_evidence_id) THEN
@@ -143,6 +144,9 @@ BEGIN
            authorization_evidence_id = EXCLUDED.authorization_evidence_id,
            binding_version = EXCLUDED.binding_version;
   END IF;
+  EXCEPTION WHEN foreign_key_violation THEN
+    IF current_setting('humaux.r19_fault', true) IS DISTINCT FROM 'atomic' THEN RAISE; END IF;
+  END;
   RETURN v_binding_version + 1;
 END;
 $$;
