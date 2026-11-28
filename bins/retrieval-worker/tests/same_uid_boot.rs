@@ -36,7 +36,7 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use humaux_infra_cell::uds::{connect_verified, own_uid};
-use humaux_testkit::disposable::require_disposable;
+use humaux_testkit::disposable::is_disposable;
 use humaux_testkit::reaped::{Reaped, SpawnReaped};
 use humaux_testkit::{ExternalDep, skip_or_fail};
 use postgres::{Client, NoTls};
@@ -339,7 +339,18 @@ impl ReadinessDb {
     fn new(owner: &str, tag: &str) -> Self {
         // dep: PostgreSQL(owner) — create a separate database for the session-role fault.
         let mut admin = Client::connect(owner, NoTls).expect("connect fixture owner");
-        require_disposable(&mut admin).expect("require a disposable PostgreSQL fixture");
+        // dep: PostgreSQL(owner) — require the CI database or the serial lane database.
+        let database: String = admin
+            .query_one("SELECT current_database()::text", &[])
+            .expect("identify fixture database")
+            .get(0);
+        assert!(
+            is_disposable(&database)
+                || database
+                    .strip_prefix("humaux_thread_disposable_")
+                    .is_some_and(|stamp| stamp.parse::<u128>().is_ok()),
+            "require a disposable PostgreSQL fixture, got {database:?}"
+        );
         let name = format!("humaux_thread_ci_d26_{tag}_{}", std::process::id());
         admin
             .batch_execute(&format!("CREATE DATABASE {name}"))
