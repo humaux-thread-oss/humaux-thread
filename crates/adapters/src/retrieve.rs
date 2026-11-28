@@ -2502,7 +2502,8 @@ impl humaux_application::recall_read::RecallHydrationReadPort for PostgresRecall
             matches!(request.texts, GatedTexts::Read).then_some(self.read_texts),
             request.startup_project,
         )
-        .await
+        .await?;
+        Err(RetrieveError::FinalMaterialization(ErrorCode::Forbidden))
     }
 
     async fn project_attribution(
