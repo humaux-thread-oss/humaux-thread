@@ -377,7 +377,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "lane(a:shared_db) requires disposable migrated PostgreSQL"]
     async fn d17_contribution_claim_forwards_sealed_and_refuses_legacy_inference() {
         let Ok(dsn) = std::env::var("HUMAUX_TEST_PG_DSN") else {
             humaux_testkit::skip_or_fail(
