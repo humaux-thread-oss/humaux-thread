@@ -7837,6 +7837,7 @@ fn context_strict_recent_uses_confirmed_task_customer() {
             &compute_api_key_hash(SYNTHETIC_CREDENTIAL_PEPPER, &bearer),
             32,
         );
+        let mandatory = handle.seed_workspace_visible_context_record().memory_id;
         let workspace = handle.workspace_id;
         let tenant = handle.tenant_id;
         let project = t06c_project(&mut handle.admin, tenant, workspace, "ACTIVE");
@@ -7861,7 +7862,7 @@ fn context_strict_recent_uses_confirmed_task_customer() {
                 let app = application_with_budget(
                     &handle,
                     handle.fresh_runtime().await.unwrap(),
-                    ContextBudget::new(40, 20).unwrap(),
+                    ContextBudget::new(52, 24).unwrap(),
                 );
                 let (address, server) = start(app).await;
                 let wire = ContextWire {
@@ -7882,6 +7883,7 @@ fn context_strict_recent_uses_confirmed_task_customer() {
                     wire,
                     project,
                     tasks[0],
+                    mandatory,
                     customers,
                     [
                         (first.task_run_id.0, first.fencing_token.0),
@@ -7928,6 +7930,7 @@ async fn check_recent_task_customer(
     wire: ContextWire<'_>,
     project: Uuid,
     task: Uuid,
+    mandatory: Uuid,
     [own, other]: [Uuid; 2],
     [same_run, other_run]: [(Uuid, i64); 2],
 ) {
@@ -7987,8 +7990,13 @@ async fn check_recent_task_customer(
             "evidence_id": allowed["evidence_id"], "processing_state": "ISSUED", "payload": "B2 own recent"
         }])
     );
-    assert_eq!(base["content"]["items"][0]["memory_id"], json!(allowed_id));
-    assert_eq!(base["content"]["completeness"]["returned"], 1);
+    assert_eq!(
+        base["handoff"]["mandatory"][0]["memory_id"],
+        json!(mandatory)
+    );
+    assert_eq!(base["content"]["items"][0]["memory_id"], json!(mandatory));
+    assert_eq!(base["content"]["items"][1]["memory_id"], json!(allowed_id));
+    assert_eq!(base["content"]["completeness"]["returned"], 2);
     assert_eq!(base["content"]["completeness"]["truncated"], false);
     for (case, receipt, body) in [
         ("other-task", &other_task, task_only),
@@ -7997,32 +8005,7 @@ async fn check_recent_task_customer(
         ("linked-memory-closure", &linked_evidence, linked),
     ] {
         let actual = startup_call(wire, args(receipt)).await;
-        let result = actual.to_string();
-        for forbidden in [body, receipt["evidence_id"].as_str().unwrap()] {
-            assert!(
-                !result.contains(forbidden),
-                "[{case}] omitted from the MCP payload: {actual}"
-            );
-        }
-        assert!(
-            !result.contains(&foreign_id.to_string()),
-            "[{case}] linked Memory ID: {actual}"
-        );
-        for marker in [
-            "B2 foreign record synopsis",
-            "B2 foreign record title",
-            "B2 foreign record summary",
-        ] {
-            assert!(
-                !result.contains(marker),
-                "[{case}] linked Memory body: {actual}"
-            );
-        }
-        assert_eq!(
-            actual["content"]["completeness"], base["content"]["completeness"],
-            "[{case}] counts and truncation"
-        );
-        assert_same_startup_base(&base, actual);
+        assert_recent_matches_clean(&base, actual, case, receipt, body, foreign_id);
     }
     tokio::task::block_in_place(|| {
         change_startup_fixture_binding(handle, task, project, None, &[], allowed_evidence);
@@ -8033,10 +8016,47 @@ async fn check_recent_task_customer(
         "[unbound] {unbound}"
     );
     assert_eq!(
-        unbound["content"]["items"],
-        json!([]),
+        unbound["content"]["items"][0]["memory_id"],
+        json!(mandatory),
         "[unbound] {unbound}"
     );
+    assert_eq!(unbound["content"]["completeness"]["returned"], 1);
+}
+
+fn assert_recent_matches_clean(
+    base: &Value,
+    actual: Value,
+    case: &str,
+    receipt: &Value,
+    body: &str,
+    foreign_id: Uuid,
+) {
+    let result = actual.to_string();
+    for forbidden in [body, receipt["evidence_id"].as_str().unwrap()] {
+        assert!(
+            !result.contains(forbidden),
+            "[{case}] omitted from the MCP payload: {actual}"
+        );
+    }
+    assert!(
+        !result.contains(&foreign_id.to_string()),
+        "[{case}] linked Memory ID: {actual}"
+    );
+    for marker in [
+        "B2 foreign record synopsis",
+        "B2 foreign record title",
+        "B2 foreign record summary",
+    ] {
+        assert!(
+            !result.contains(marker),
+            "[{case}] linked Memory body: {actual}"
+        );
+    }
+    assert_eq!(
+        actual["content"]["completeness"], base["content"]["completeness"],
+        "[{case}] counts and truncation"
+    );
+    assert_same_startup_base(base, actual);
 }
 
 async fn remember_startup_receipt(

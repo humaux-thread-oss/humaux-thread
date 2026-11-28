@@ -335,6 +335,35 @@ impl Fixture {
                  VALUES ($1,$2,$3,1)", &[&self.tenant_id, evidence_id, &run],
             ).expect("seed verified-association shape");
         }
+        let customer: Uuid = txn.query_one(
+            "INSERT INTO private.subjects(tenant_id,kind,name) VALUES ($1,'PERSON','Context customer')
+             RETURNING subject_id",
+            &[&self.tenant_id],
+        ).expect("fixture customer").get(0);
+        txn.execute(
+            "INSERT INTO private.subject_roles (tenant_id,subject_id,role) VALUES ($1,$2,'CUSTOMER')",
+            &[&self.tenant_id, &customer],
+        ).expect("fixture customer role");
+        txn.execute(
+            "SELECT set_config('humaux.tenant_id',$1,true)",
+            &[&self.tenant_id.to_string()],
+        )
+        .expect("task binding tenant");
+        txn.query_one(
+            "SELECT coord.change_task_customer_binding(
+                $1,$2,$3,$4,task_project_version,customer_binding_version,$5,$6,$6,$7
+             ) FROM coord.tasks WHERE task_id=$2",
+            &[
+                &self.tenant_id,
+                &task,
+                &project,
+                &vec![workspace],
+                &customer,
+                &vec![customer],
+                &evidence_ids.first().expect("task Evidence"),
+            ],
+        )
+        .expect("confirm the fixture task customer");
         txn.commit().expect("commit task fixtures");
         task
     }
