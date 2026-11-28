@@ -1,0 +1,50 @@
+#![allow(dead_code)]
+
+mod left {
+    pub struct Port;
+    impl Port {
+        pub fn new() -> Self { Self }
+    }
+}
+
+mod right {
+    pub struct Port;
+    impl Port {
+        pub fn new() -> Self { Self }
+    }
+}
+
+fn distinct_constructors() {
+    let _ = ({ use left::Port; Port::new() }, { use right::Port; Port::new() });
+}
+
+fn repeated_target_at_distinct_columns() {
+    let _ = (left::Port::new(), left::Port::new());
+}
+
+struct Record { value: u8 }
+type Alias = Record;
+impl Record {
+    fn build(value: u8) -> Self {
+        let _ = Alias { value };
+        Self { value }
+    }
+}
+
+type Txn = sqlx::Transaction<'static, sqlx::Postgres>;
+struct Exchange { txn: Txn, other: Txn }
+
+fn read_effective_entitlements_in_txn(_: &mut Txn) {}
+fn replace_slot(slot: &mut Txn, replacement: Txn) { *slot = replacement; }
+
+impl Exchange {
+    async fn begin(pool: &sqlx::PgPool, _alternate: bool) -> Result<Self, sqlx::Error> {
+        let txn = pool.begin().await?;
+        let other = pool.begin().await?;
+        Ok(Self { txn, other })
+    }
+
+    async fn original_receiver(&mut self, _replacement: Txn) {
+        read_effective_entitlements_in_txn(&mut self.txn);
+    }
+}
