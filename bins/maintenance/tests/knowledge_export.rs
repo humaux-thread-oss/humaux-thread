@@ -104,21 +104,6 @@ cat "$root/drift-out"
 grep -q 'scratch counts differ from exported snapshot' "$root/drift-out"
 assert_previous
 real_restore=$(command -v pg_restore)
-mkdir "$root/corrupt"
-cat > "$root/corrupt/pg_restore" <<SH
-#!/bin/sh
-"$real_restore" "\$@" || exit \$?
-if [ "\$1" = "--list" ]; then
-    printf x >> "\$2/toc.dat"
-fi
-SH
-chmod +x "$root/corrupt/pg_restore"
-if PATH="$root/corrupt:$PATH" /maintenance backup export --socket "$PGHOST" --database "$PGDATABASE" --output-root "$root/output" > "$root/corrupt-out" 2>&1; then
-    exit 1
-fi
-cat "$root/corrupt-out"
-grep -q 'export digest or size differs' "$root/corrupt-out"
-assert_previous
 mkdir "$root/truncate"
 cat > "$root/truncate/pg_restore" <<SH
 #!/bin/bash
@@ -150,6 +135,21 @@ grep -q 'export digest or size differs' "$root/truncated-out"
 test -s "$root/truncated-path"
 assert_previous
 
+mkdir "$root/corrupt"
+cat > "$root/corrupt/pg_restore" <<SH
+#!/bin/sh
+"$real_restore" "\$@" || exit \$?
+if [ "\$1" = "--list" ]; then
+    printf x >> "\$2/toc.dat"
+fi
+SH
+chmod +x "$root/corrupt/pg_restore"
+if PATH="$root/corrupt:$PATH" /maintenance backup export --socket "$PGHOST" --database "$PGDATABASE" --output-root "$root/output" > "$root/corrupt-out" 2>&1; then
+    exit 1
+fi
+cat "$root/corrupt-out"
+grep -q 'export digest or size differs' "$root/corrupt-out"
+assert_previous
 mkdir "$root/orphan"
 cat > "$root/orphan/pg_restore" <<SH
 #!/bin/bash
