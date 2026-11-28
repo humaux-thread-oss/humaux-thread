@@ -179,9 +179,11 @@ fn adr0141_project_move_revokes_current_binding() {
     run_db_fixture::<Fixture, _>(
         "adr0141_project_move_revokes_current_binding",
         |mut handle| {
-            let (old, new, authz) = world(&mut handle);
+            let workspace = handle.workspace_id;
+            let new = project(&mut handle, workspace);
+            let authz = authorization_evidence(&mut handle);
             let task = submit(&handle);
-            assert_eq!(move_task(&handle, authz, task, old), Ok(()));
+            let old = unfiled(&mut handle);
             let subject: Uuid = handle
                 .admin
                 .query_one(
@@ -191,14 +193,18 @@ fn adr0141_project_move_revokes_current_binding() {
                 )
                 .expect("seed the fixture subject")
                 .get(0);
-            handle.admin.execute(
-            "UPDATE coord.tasks SET customer_binding_version = 2 WHERE tenant_id = $1 AND task_id = $2",
-            &[&handle.tenant_id, &task.0],
-        ).expect("seed the fixture version");
+            handle
+                .admin
+                .execute(
+                    "UPDATE coord.tasks SET customer_binding_version = 1
+                     WHERE tenant_id = $1 AND task_id = $2",
+                    &[&handle.tenant_id, &task.0],
+                )
+                .expect("seed the fixture version");
             let seed = "INSERT INTO coord.task_customer_bindings
            (tenant_id, task_id, confirmed_project_id, customer_subject_id, identity_subject_ids,
             customer_role_subject_ids, authorization_evidence_id, confirmation_method, binding_version)
-           VALUES ($1, $2, $3, $4, ARRAY[$4], ARRAY[$4], $5, 'OWNER_CONSOLE', 2)";
+           VALUES ($1, $2, $3, $4::uuid, ARRAY[$4::uuid], ARRAY[$4::uuid], $5, 'OWNER_CONSOLE', 1)";
             let parameters: &[&(dyn postgres::types::ToSql + Sync)] =
                 &[&handle.tenant_id, &task.0, &old, &subject, &authz];
             assert_eq!(
@@ -218,10 +224,15 @@ fn adr0141_project_move_revokes_current_binding() {
             );
 
             let count = |handle: &mut Handle| -> i64 {
-                handle.admin.query_one(
-                "SELECT count(*) FROM coord.task_customer_bindings WHERE tenant_id = $1 AND task_id = $2",
-                &[&handle.tenant_id, &task.0],
-            ).expect("read the fixture binding").get(0)
+                handle
+                    .admin
+                    .query_one(
+                        "SELECT count(*) FROM coord.task_customer_bindings
+                 WHERE tenant_id = $1 AND task_id = $2",
+                        &[&handle.tenant_id, &task.0],
+                    )
+                    .expect("read the fixture binding")
+                    .get(0)
             };
             assert_eq!(move_task(&handle, authz, task, old), Ok(()));
             assert_eq!(
