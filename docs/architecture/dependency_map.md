@@ -15635,6 +15635,7 @@ modules naming it:
 - `adapters::tests::project_continuity_read_0137`
 - `adapters::tests::read_gate_closure`
 - `adapters::tests::reasoning_route_runtime`
+- `adapters::tests::rebuild`
 - `adapters::tests::recall_envelope_g23`
 - `adapters::tests::request_guard`
 - `adapters::tests::retrieve_read_your_writes`
