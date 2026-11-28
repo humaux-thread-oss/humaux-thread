@@ -1,3 +1,4 @@
+import argparse
 import hashlib
 import json
 import math
@@ -10,11 +11,12 @@ RRF_K = 60
 MAX_ITEMS = 3
 MAX_BYTES = 1200
 HERE = Path(__file__).resolve().parent
+CUSTOMER_ORACLE = {"M06": {"A"}, "M07": {"B"}, "M08": {"A", "B"}}
 
 
-def load():
-    corpus = json.loads((HERE / "corpus.json").read_bytes())
-    tasks = json.loads((HERE / "tasks.json").read_bytes())
+def load(directory=HERE):
+    corpus = json.loads((directory / "corpus.json").read_bytes())
+    tasks = json.loads((directory / "tasks.json").read_bytes())
     return corpus, tasks
 
 
@@ -167,7 +169,13 @@ def retrieve(corpus, task, arm):
     return hits
 
 
-def evaluate(corpus, tasks):
+def evaluate(corpus, tasks, customer_oracle=CUSTOMER_ORACLE):
+    if not tasks or len({task["id"] for task in tasks}) != len(tasks):
+        raise ValueError("task IDs must be nonempty and unique")
+    if customer_oracle.keys() - corpus["memories"].keys() or any(
+        set(task["expected"]) - corpus["memories"].keys() for task in tasks
+    ):
+        raise ValueError("unknown memory ID in the frozen labels")
     summaries = {}
     records = {}
     for arm in ARMS:
@@ -184,8 +192,7 @@ def evaluate(corpus, tasks):
             returned = {hit["id"] for hit in hits}
             useful, false, missed = returned & expected, returned - expected, expected - returned
             # The planted-customer oracle is independent of the provenance walk.
-            customers = {"M06": {"A"}, "M07": {"B"}, "M08": {"A", "B"}}
-            violations = sorted(item for item in returned if customers.get(item, set()) - {task.get("customer")})
+            violations = sorted(item for item in returned if customer_oracle.get(item, set()) - {task.get("customer")})
             if task.get("declares_customer") and not task.get("customer"):
                 violations = sorted(returned)
             reasons = {item: corpus["memories"][item].get("hazard", "必要条件不符") for item in sorted(false)}
@@ -202,24 +209,76 @@ def evaluate(corpus, tasks):
     return {"summary": summaries, "cases": records}
 
 
-def verify(report):
+def verify(report, *, exact_f=False):
     for arm, counts in report["summary"].items():
         if counts["customer_violations"]:
             raise ValueError(f"{arm}: customer isolation violation")
         if counts["explained"] != counts["returned"] or counts["max_bytes"] > MAX_BYTES:
             raise ValueError(f"{arm}: missing explanation or byte budget exceeded")
-    if report["summary"]["F"]["false_tasks"] or report["summary"]["F"]["misses"]:
+    if exact_f and (report["summary"]["F"]["false_tasks"] or report["summary"]["F"]["misses"]):
         raise ValueError("F: frozen expectations mismatch")
 
 
+def comparisons(corpus, tasks):
+    controls = json.loads((HERE / "controls.json").read_bytes())
+    original_memories = corpus["memories"]
+    moved = corpus | {"memories": original_memories | {
+        "M01": original_memories["M01"] | {"sources": [controls["m01_source_probe"]]},
+    }}
+    origin_pair = {}
+    for variant, snapshot in (("original_source", corpus), ("m01_source_only", moved)):
+        report = evaluate(snapshot, tasks)
+        verify(report, exact_f=True)
+        origin_pair[variant] = {
+            arm: {
+                "summary": report["summary"][arm],
+                "matched_positive_tasks": [row["id"] for row in tasks if set(row["expected"]) & {
+                    hit["id"] for hit in report["cases"][arm][row["id"]]["hits"]
+                }],
+                "eligible_positive_pairs": [
+                    [task["id"], memory_id]
+                    for task in tasks for memory_id in task["expected"]
+                    if (arm != "H" or task["explicit"]) and eligible(snapshot, task, memory_id, arm) is not None
+                ],
+            } for arm in ARMS
+        }
+    classified = corpus | {"memories": original_memories | {
+        memory_id: original_memories[memory_id] | {"kind": kind}
+        for memory_id, kind in controls["fact_kinds"].items()
+    }}
+    corrected = evaluate(classified, tasks)
+    verify(corrected, exact_f=True)
+    paired_corpus = classified | {
+        "memories": classified["memories"] | controls["memories"],
+        "evidence": classified["evidence"] | controls["evidence"],
+    }
+    paired = {}
+    for task in controls["tasks"]:
+        report = evaluate(paired_corpus, [task])
+        verify(report, exact_f=True)
+        paired[task["stratum"]] = report
+    return origin_pair | {"fact_kinds_corrected": corrected, "paired": paired}
+
+
 def main():
-    report = evaluate(*load())
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--dataset-dir", type=Path, help="frozen corpus.json, tasks.json and customer-oracle.json")
+    directory = parser.parse_args().dataset_dir
+    if directory:
+        oracle = json.loads((directory / "customer-oracle.json").read_bytes())
+        report = evaluate(*load(directory), {key: set(value) for key, value in oracle.items()})
+        inputs = [directory / name for name in ("corpus.json", "tasks.json", "customer-oracle.json")]
+    else:
+        corpus, tasks = load()
+        report = evaluate(corpus, tasks)
+        report["comparisons"] = comparisons(corpus, tasks)
+        inputs = [HERE / name for name in ("corpus.json", "tasks.json", "controls.json")]
     report["sha256"] = {
-        name: hashlib.sha256((HERE / name).read_bytes()).hexdigest()
-        for name in ("corpus.json", "tasks.json", "shadow.py")
+        path.name: hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in [*inputs, Path(__file__)]
     }
     print(json.dumps(report, ensure_ascii=False, indent=2))
-    verify(report)
+    verify(report, exact_f=directory is None)
 
 
 if __name__ == "__main__":

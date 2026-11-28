@@ -1,5 +1,10 @@
 import copy
+import json
+import subprocess
+import sys
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import shadow
@@ -11,7 +16,7 @@ class ShadowTest(unittest.TestCase):
 
     def test_frozen_replay(self):
         report = shadow.evaluate(self.corpus, self.tasks)
-        shadow.verify(report)
+        shadow.verify(report, exact_f=True)
         cases = report["cases"]
         self.assertEqual(len(cases["F"]), 18)
         self.assertEqual(report["summary"]["F"]["expected_items"], 21)
@@ -26,6 +31,51 @@ class ShadowTest(unittest.TestCase):
             key = task["id"]
             self.assertEqual(cases["H"][key]["hits"], cases["F"][key]["hits"] if task["explicit"] else [])
 
+    def test_matched_preflight_controls(self):
+        controls = shadow.comparisons(self.corpus, self.tasks)["paired"]
+        same = controls["same_business_same_channel"]["cases"]
+        cross = controls["cross_business_same_channel"]["cases"]
+        for arm in shadow.ARMS:
+            expected = ["M16", "M17"] if arm == "baseline" else ["M16"]
+            self.assertEqual([hit["id"] for hit in same[arm]["T19"]["hits"]], expected)
+            self.assertEqual([hit["id"] for hit in cross[arm]["T20"]["hits"]],
+                             [] if arm == "baseline" else ["M16"])
+        self.assertEqual(same["baseline"]["T19"]["false"], {"M17": "相似措辞但不同动作"})
+
+    def test_source_and_classification_are_separate_controls(self):
+        report = shadow.evaluate(self.corpus, self.tasks)
+        controls = shadow.comparisons(self.corpus, self.tasks)
+        metrics = ("useful_tasks", "false_tasks", "misses", "customer_violations")
+        self.assertEqual(
+            [tuple(report["summary"][arm][name] for name in metrics) for arm in shadow.ARMS],
+            [(1, 11, 20, 0), (14, 0, 0, 0), (9, 0, 7, 0)],
+        )
+        moved = controls["m01_source_only"]
+        self.assertEqual(moved["baseline"]["matched_positive_tasks"], ["T08", "T13", "T15", "T16", "T18"])
+        self.assertEqual(moved["F"]["summary"]["useful_tasks"], 14)
+        classified = controls["fact_kinds_corrected"]["cases"]["baseline"]
+        self.assertIn("M05", report["cases"]["baseline"]["T01"]["false"])
+        self.assertTrue(all(not ({"M04", "M05", "M06", "M07"} & row["false"].keys())
+                            for row in classified.values()))
+
+    def test_external_frozen_fixture_reports_misses_and_uses_its_own_oracle(self):
+        task = self.tasks[1] | {"id": "HOLD01", "query": "没有任何相关词"}
+        corpus = self.corpus | {"memories": {
+            key: memory for key, memory in self.corpus["memories"].items()
+            if key not in shadow.CUSTOMER_ORACLE
+        }}
+        with TemporaryDirectory() as location:
+            directory = Path(location)
+            for filename, payload in (
+                ("corpus.json", corpus), ("tasks.json", [task]), ("customer-oracle.json", {}),
+            ):
+                (directory / filename).write_text(json.dumps(payload), encoding="utf-8")
+            report = json.loads(subprocess.check_output([
+                sys.executable, "-IB", str(shadow.HERE / "shadow.py"), "--dataset-dir", location,
+            ]))
+        self.assertEqual(report["cases"]["F"]["HOLD01"]["missed"], task["expected"])
+        self.assertEqual(set(report["sha256"]), {"corpus.json", "tasks.json", "customer-oracle.json", "shadow.py"})
+
     def test_frozen_gate_rejects_missing_condition_or_lifecycle_check(self):
         for memory_id, key, field, task_id in (
             ("M02", "requires", "policy", "T07"), ("M09", None, "expires_on", "T07"),
@@ -37,14 +87,14 @@ class ShadowTest(unittest.TestCase):
                 report = shadow.evaluate(mutated, self.tasks)
                 self.assertIn(memory_id, report["cases"]["F"][task_id]["false"])
                 with self.assertRaisesRegex(ValueError, "F: frozen expectations mismatch"):
-                    shadow.verify(report)
+                    shadow.verify(report, exact_f=True)
 
     def test_frozen_gate_rejects_resurrected_relation(self):
         self.corpus["projects"]["P10"]["serves"].pop()
         report = shadow.evaluate(self.corpus, self.tasks)
         self.assertIn("M12", report["cases"]["F"]["T16"]["false"])
         with self.assertRaisesRegex(ValueError, "F: frozen expectations mismatch"):
-            shadow.verify(report)
+            shadow.verify(report, exact_f=True)
 
     def test_frozen_gate_rejects_skipped_customer_ancestry(self):
         original = shadow.provenance
@@ -56,7 +106,7 @@ class ShadowTest(unittest.TestCase):
             report = shadow.evaluate(self.corpus, self.tasks)
         self.assertIn("M08", report["cases"]["F"]["T14"]["violations"])
         with self.assertRaisesRegex(ValueError, "customer isolation violation"):
-            shadow.verify(report)
+            shadow.verify(report, exact_f=True)
 
     def test_frozen_gate_rejects_top_k_before_qualification(self):
         original = shadow.rank
@@ -69,7 +119,7 @@ class ShadowTest(unittest.TestCase):
             report = shadow.evaluate(self.corpus, self.tasks)
         self.assertTrue(report["cases"]["F"]["T16"]["missed"])
         with self.assertRaisesRegex(ValueError, "F: frozen expectations mismatch"):
-            shadow.verify(report)
+            shadow.verify(report, exact_f=True)
 
 
 if __name__ == "__main__":
