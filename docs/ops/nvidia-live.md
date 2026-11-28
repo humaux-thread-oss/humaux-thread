@@ -5,7 +5,7 @@ write access can run **Actions → NVIDIA manual live → Run workflow**. Select
 the default branch and enter 1–5 D1 samples. The default is 1.
 
 ```sh
-gh workflow run nvidia-live.yml -R humaux-Thread/humaux-thread --ref main -f d1_runs=1
+gh workflow run nvidia-live.yml -R humaux-thread-oss/humaux-thread --ref main -f d1_runs=1
 ```
 
 The job exercises D1 distillation and projection, E-D work attribution,
@@ -22,7 +22,7 @@ handling, channel A/B and DashScope. The MiniMax and DashScope workflow
 continues independently. This manual job is outside required checks.
 
 The checked-in job runs on manual dispatches on the default branch of
-`humaux-Thread/humaux-thread` and maps the `NVIDIA` environment secret only
+`humaux-thread-oss/humaux-thread` and maps the `NVIDIA` environment secret only
 into its test step. GitHub withholds Actions secrets from fork-triggered
 runs, and this workflow has no pull-request trigger.
 [GitHub secrets](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-secrets#using-secrets-in-a-workflow)

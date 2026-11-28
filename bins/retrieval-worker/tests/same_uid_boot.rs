@@ -354,27 +354,6 @@ impl ReadinessDb {
         let options = tail.find('?').map_or("", |start| &tail[start..]);
         format!("{prefix}/{}{options}", self.name)
     }
-
-    fn wrong_role(&mut self) {
-        let name = &self.name;
-        // dep: PostgreSQL(owner) — set the role for fresh sessions on this fixture database.
-        self.admin
-            .batch_execute(&format!(
-                "CREATE ROLE {name} NOLOGIN;
-             GRANT {name} TO role_retrieval_worker;
-             ALTER ROLE role_retrieval_worker IN DATABASE {name} SET role TO {name}"
-            ))
-            .expect("set the scratch session role");
-    }
-
-    fn restore_role(&mut self) {
-        self.admin
-            .batch_execute(&format!(
-                "ALTER ROLE role_retrieval_worker IN DATABASE {} RESET role",
-                self.name
-            ))
-            .expect("restore the scratch session role");
-    }
 }
 
 impl Drop for ReadinessDb {
@@ -391,6 +370,7 @@ impl Drop for ReadinessDb {
 }
 
 #[test]
+#[ignore = "lane(a:disposable) changes session defaults for an isolated database"]
 fn rpc_readiness_rejects_the_wrong_postgres_role() {
     let test = "rpc_readiness_rejects_the_wrong_postgres_role";
     let Some(owner) = fixture_env(test, "HUMAUX_TEST_PG_DSN") else {
@@ -404,18 +384,25 @@ fn rpc_readiness_rejects_the_wrong_postgres_role() {
     };
     let mut db = ReadinessDb::new(&owner, "role");
     let dsn = db.dsn(&dsn);
-    let own = own_uid().expect("own uid");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let own = runtime.block_on(async { own_uid().expect("own uid") });
     let dir = SockDir::new("rwd26-role");
     let socket = dir.0.join("rpc.sock");
     let log = dir.0.join("stderr.log");
     let mut child = spawn(&admitted_env(dsn, gitleaks, &socket, own), &log);
     wait_for_rpc(&mut child, &socket, &log);
-    db.wrong_role();
-
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("runtime");
+    let name = &db.name;
+    // dep: PostgreSQL(owner) — the role default applies only to fresh sessions in this scratch database.
+    db.admin
+        .batch_execute(&format!(
+            "CREATE ROLE {name} NOLOGIN;
+         GRANT {name} TO role_retrieval_worker;
+         ALTER ROLE role_retrieval_worker IN DATABASE {name} SET role TO {name}"
+        ))
+        .expect("set the scratch session role");
     let probe = || {
         runtime.block_on(admitted_request(
         &socket, own,
@@ -435,7 +422,11 @@ fn rpc_readiness_rejects_the_wrong_postgres_role() {
         "D26 readiness must name the actual wrong role: {response}"
     );
 
-    db.restore_role();
+    db.admin
+        .batch_execute(&format!(
+            "ALTER ROLE role_retrieval_worker IN DATABASE {name} RESET role"
+        ))
+        .expect("restore the scratch session role");
     let (status, response) = probe();
     assert_eq!(status, "200", "D26 restored PostgreSQL role: {response}");
 }
@@ -454,7 +445,11 @@ fn rpc_bad_rerank_pin_refuses_before_bind() {
     };
     let db = ReadinessDb::new(&owner, "pin");
     let dsn = db.dsn(&dsn);
-    let own = own_uid().expect("own uid");
+    let own = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime")
+        .block_on(async { own_uid().expect("own uid") });
     let dir = SockDir::new("rwd26-pin");
     let socket = dir.0.join("rpc.sock");
     let log = dir.0.join("stderr.log");
