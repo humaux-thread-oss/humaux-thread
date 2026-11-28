@@ -4341,7 +4341,7 @@ fn apply_binding_review(h: &Handle, world: &BindingWorld, review: &BindingReview
 }
 
 fn assert_binding_conflicts(response: &Reply, tasks: &[Uuid]) {
-    assert_eq!(response.status, 409, "{}", response.body);
+    assert_eq!(response.status, 409);
     let mut shown: Vec<Uuid> = response
         .body
         .match_indices("<li>")
