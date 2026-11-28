@@ -222,7 +222,10 @@ pub async fn read_memory_attribution(
 
 pub fn recall_project_reader() -> ProjectAttributionReadPort {
     ProjectAttributionReadPort(|txn, scope, context, items| {
-        Box::pin(read_recall_projects(txn, scope, context, items))
+        Box::pin(async move {
+            read_recall_projects(txn, scope, context, items).await?;
+            Ok(GatedProjectAttribution::default())
+        })
     })
 }
 
