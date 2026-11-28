@@ -2,7 +2,7 @@
 //!   the embedding-fingerprint binding, the DR receipt tables, and the projection worker's stored vectors, against a
 //!   real PostgreSQL throwaway database per test (and a real Qdrant collection for the worker tests). S1 holds the
 //!   DB-only tests (module `c37_s1`); S2 the top-level worker tests; S3 appends the rebuild tests.
-//! Depends-on: crates=[async-trait, humaux-adapters, humaux-domain, humaux-infra-cell, humaux-local-secret-scan,
+//! Depends-on: crates=[async-trait, humaux-adapters, humaux-application, humaux-domain, humaux-infra-cell, humaux-local-secret-scan,
 //!   humaux-projection, humaux-testkit, postgres, serde_json, sha2, sqlx, tokio];
 //!   services=[PostgreSQL(owner) w=[control.private_reasoning_domains, control.tenants,
 //!   ops.outbox, private.events, private.evidence_objects, private.identity_note_materializations,
@@ -18,8 +18,8 @@
 //!   adapters::private_projection_registry, adapters::projection_worker, adapters::provisioning, adapters::qdrant,
 //!   adapters::rebuild, adapters::retrieval_provisioning, adapters::retrieve, adapters::stream_repo, adapters::tests::support::a2_fixture,
 //!   adapters::tests::support::governance_ops, adapters::tests::support::scratch_qdrant,
-//!   adapters::tests::support::throwaway_db, domain::authority, domain::confirm, domain::egress, domain::error,
-//!   domain::ids, humaux-local-secret-scan, humaux-testkit, infra-cell::permit, infra-cell::resource,
+//!   adapters::tests::support::throwaway_db, application::projection_execution, domain::authority, domain::confirm,
+//!   domain::egress, domain::error, domain::ids, domain::ticket_family, humaux-local-secret-scan, humaux-testkit, infra-cell::permit, infra-cell::resource,
 //!   infra-cell::transport, projection::embedding_fingerprint, projection::note_chunks, projection::serving]
 //! Called-by: [cargo-test]
 //! Invariants: [every test owns its throwaway database humaux_thread_c37_s1_<pid>_<n> / humaux_thread_c37_s2_<pid>_<n>,
@@ -1161,7 +1161,8 @@ use std::sync::{MutexGuard, PoisonError};
 use humaux_adapters::forget_repo;
 use humaux_adapters::postgres::RetrievalWorkerDbPool;
 use humaux_adapters::projection_worker::{
-    PassConfig, SharedProjectionDeps, run_claimed_pass, run_claimed_pass_for_run,
+    PassConfig, SharedProjectionDeps, projection_worker_port, run_claimed_pass,
+    run_claimed_pass_for_run,
 };
 use humaux_adapters::provisioning::ProvisioningError;
 use humaux_adapters::qdrant::{
@@ -1175,7 +1176,9 @@ use humaux_adapters::rebuild::{
 use humaux_adapters::retrieval_provisioning::{self, QdrantFace};
 use humaux_adapters::retrieve;
 use humaux_adapters::stream_repo::{Backoff, ClaimFamily, OnlyRun};
+use humaux_application::projection_execution;
 use humaux_domain::egress::ProcessorId;
+use humaux_domain::ticket_family::TicketFamily;
 use humaux_infra_cell::{
     IntraCellHttpTransport, IntraCellMethod, IntraCellRequest, IntraCellResource,
     authorize_cell_access,
@@ -3229,9 +3232,41 @@ fn an_old_collection_is_written_dense_only_and_no_ticket_fails() {
             make_old_collection(h);
 
             let shared = counting(h, Arc::new(CountingEmbedder::default()));
+            let embedder = shared.embedder;
+            let worker = projection_worker_port(
+                shared.pool,
+                shared.read_affects,
+                Box::new(move |tenant, dimension, cards, memory_ids| {
+                    let embedder = Arc::clone(&embedder);
+                    Box::pin(async move {
+                        embedder
+                            .embed_cards(tenant, dimension, &cards, &memory_ids)
+                            .await
+                    })
+                }),
+                shared.scanner,
+                shared.transport,
+                shared.mint_permit,
+                shared.embedding_version,
+                shared.dimension,
+                shared.processor_id,
+                shared.sleep,
+            );
+            let config = pass_cfg();
             let pass =
-                h.rt.block_on(run_claimed_pass(&shared, &pass_cfg()))
-                    .expect("pass");
+                h.rt.block_on(worker.run_claimed_pass(&projection_execution::PassConfig {
+                    family: TicketFamily::PrivateMemory,
+                    lease_owner: config.lease_owner,
+                    lease_secs: config.lease_secs,
+                    batch: config.batch,
+                    per_tenant_cap: config.per_tenant_cap,
+                    max_attempts: config.max_attempts,
+                    backoff: projection_execution::BackoffConfig {
+                        base_secs: config.backoff.base_secs,
+                        max_secs: config.backoff.max_secs,
+                    },
+                }))
+                .expect("pass");
             assert_eq!(
                 (pass.claimed, pass.done, pass.failed, pass.retried),
                 (1, 1, 0, 0),

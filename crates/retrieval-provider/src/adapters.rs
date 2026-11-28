@@ -503,16 +503,23 @@ pub fn embedding_provider_for(
     }
 }
 
-/// Worker-process constructor for [`embedding_provider_for`]: supplies the batch-level placeholder
-/// `DisclosureSource::Memory(Uuid::nil())` inside `provider_execution` until the model catalog lands
-/// (tracked in coord task 7e6da2f9). Only `embed_cards` (no memory ids) ever reads that fallback;
-/// `embed_cards_for_memories` builds one real `DisclosureSource::Memory` per card.
-pub fn embedding_provider_for_worker(
+pub type WorkerEmbeddingProviderFactory = fn(
+    &str,
+    RetrievalWorkerDbPool,
+    ProcessorId,
+    EmbeddingModelDescriptor,
+    String,
+) -> Result<Arc<dyn EmbeddingProvider>, ErrorCode>;
+
+/// The legacy no-memory-ID batch path alone uses the placeholder disclosed source (§7.4).
+pub const WORKER_EMBEDDING_PROVIDER: WorkerEmbeddingProviderFactory = embedding_provider_for_worker;
+
+fn embedding_provider_for_worker(
     provider_id: &str,
     pool: RetrievalWorkerDbPool,
     processor: ProcessorId,
     model: EmbeddingModelDescriptor,
-    region: impl Into<String>,
+    region: String,
 ) -> Result<Arc<dyn EmbeddingProvider>, ErrorCode> {
     embedding_provider_for(
         provider_id,
