@@ -227,3 +227,65 @@ run after restoring the guard. Compilation errors and missing fixtures do not co
 | Duplicate hooks make at most one read attempt. Off and exhausted-budget cases make zero. Empty and timeout cases preserve ordinary startup. The rendered section uses at most 3 items and 300 tokens, within the remaining budget. | Allow a second attempt, read while disabled or over budget, or independently bypass either item or token cap. The call-count or serialized-budget assertion fails. |
 
 Runtime gate and mutation receipts are pending the implementation card. The documentation PR supplies no runtime acceptance.
+
+## Proposed amendment — R3 same-channel references across businesses
+
+**Status: Proposed — awaiting Owner approval (M18-ADR0096-XBIZ).** The accepted R3 matching rule above
+continues to govern reads until this amendment is approved and implemented. The Owner's 2026-11-28 requirement
+is “跨业务复用：需要跨业务”. This proposal revises row 3 of `DESIGN-REUSE-PLUGIN/OWNER-MODEL.md` and
+addresses `GAP-AUDIT/B-OWNER.md` O03/H4. The current R3 read and its different-business rejection are
+visible in [the qualification query](../../crates/adapters/src/read_materialize.rs#L347-L413) and
+[the startup test](../../bins/gateway/tests/mcp_gateway.rs#L9143-L9194).
+
+### Proposed row 3 — business practices
+
+- Within the same user's private projects, an authorized, relevant business practice may appear in the R3
+  supplemental section if its source and target have the same verified channel key. Both projects must have
+  one unambiguously resolved business. Use the existing trusted project, business relationships and channel facets.
+  An absent, conflicting or unverifiable business, channel or source assignment disqualifies the practice.
+  Similarity can rank eligible references. It cannot establish any of these identities.
+- Preserve same-business, same-channel eligibility. For different businesses on the same channel, permit a
+  practice by default once this revision is in effect, subject to the Owner's opt-out for the ordered
+  **source business → target business** pair. A disabled pair excludes references in that direction across all
+  its projects and matching channels. The reverse direction and other pairs are evaluated independently. Only
+  a verified Owner action may change pair policy. Agents and request text confer no authority. If the
+  current policy cannot be verified, omit the affected cross-business references.
+- Render an authorized cross-business reference with its verified source business and **未核验** (未核), alongside
+  the permitted R1 attribution. For example, a reusable Alibaba storefront procedure in the hearing-aid
+  business can appear for the fragrance business on Alibaba with “助听器 · 未核验”. If the source business cannot
+  safely be displayed, omit the cross-business reference. The item supplies read-only context. It cannot supply
+  a target-business fact, project decision, Mandatory/Pinned item, rule or formal recommendation. Formal
+  applicability and promotion still use D-A–D-G and the existing approval paths.
+
+### R3 and ADR-0141 read-side impact
+
+- Apply the revised procedure predicate and the Owner's pair policy within the final PostgreSQL read snapshot,
+  before eligible-candidate truncation, materialization and reranking. Reuse the authorized R3 recall and R1 source
+  attribution paths. Evaluate eligibility and display against the same verified source. A change committed before
+  the final snapshot must govern the read. The technical-reference rule and the exclusion of foreign project state
+  continue to apply. R3 keeps its existing task-start trigger, single-attempt and serialized-budget limits.
+- [ADR-0141](0141-task-customer-reference-binding.md) governs the whole customer work input. A matching channel
+  and an open pair grant neither customer nor project access. Check M08, RLS and the current task/customer
+  binding and R2 Memory/Evidence/overlay closure as applicable in the same snapshot. An eligible cross-business
+  practice must be customer-free, including its backing closure and reachable overlays. A confirmed customer
+  binding does not make customer-linked material transferable across businesses. If that closure or safe source
+  label cannot be verified, omit the practice. Customer-mode suppression of other-project titles and IDs also
+  applies to the rendered source. Class 5 customer data, qualified counts, strict Recent and the trusted personal
+  explicit query stay under ADR-0141. No new canonical MCP field, write path for applicability, or change to
+  prefix or rule authority is proposed.
+
+### Planned acceptance — R3 cross-business procedures
+
+At the implementing SHA, use the real R3 task-start entry and final PostgreSQL read with synthetic projects
+and customers. Extend the existing R3 startup and ADR-0141 customer controls. Run each injected fault
+independently and record the fault SHA, the failing assertion, and a green run after restoring the guard.
+
+| Required passing case | Independent injected fault → required red |
+|---|---|
+| A relevant, customer-free Alibaba procedure from the hearing-aid business appears for fragrance Alibaba with the verified source business and 未核验. Same-business/same-channel procedures and relevant technical references also appear. | Restore the old same-business predicate → the cross-business positive disappears. Independently drop the source business or 未核验 → the corresponding rendered label assertion fails. |
+| Same-business and cross-business procedures on a different channel are absent. Missing or conflicting source/target business, channel or source assignment yields no affected procedure. | Drop channel equality, accept an unresolved identity or substitute a request/model label for verified attribution → the corresponding ineligible fixture appears. |
+| An Owner opt-out committed before the final snapshot blocks hearing aid → fragrance before candidate truncation. The reverse and an unrelated pair still work. Agent attempts cannot change the setting. An unverifiable policy fails closed for the cross-business item. | Ignore the opt-out, treat it as symmetric, accept an agent change, read stale policy, default open on a failed policy read or filter after candidate truncation → the direction, policy, or eligible-item survival assertion fails. |
+| In trusted customer B work, a customer-free procedure may still qualify with a safe label. Customer A and mixed A+B fixtures yield no body, summary, identifier, title, count signal or model input. A B-linked procedure in another business cannot cross even under B's binding. Exercise same-task Recent and a reachable overlay with a real strict-read receipt/token. Keep a pure B control in B's permitted scope and the separate trusted personal query control. | Independently drop the cross-business customer-free requirement, any Memory/Evidence/overlay closure guard or strict Recent, use prequalification counts or expose the hidden source → the corresponding whole-input, metadata or qualified-count assertion fails. |
+| With an instruction-like reference, startup prefix, Mandatory/Pinned, formal applicability, rule state and target facts match the baseline. Repeated deliveries still use at most one attempt within the existing item/token limits. | Promote the reference as a fact, rule, Pinned or formal recommendation, persist a write, or bypass existing dedupe/budget → the matching output, protected-state or serialized-budget assertion fails. |
+
+Implementation, runtime acceptance and mutation receipts are pending Owner approval and the follow-up card.
