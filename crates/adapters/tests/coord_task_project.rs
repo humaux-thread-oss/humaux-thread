@@ -977,6 +977,15 @@ const CHANGE_BINDING: &str =
 
 async fn binding_change(txn: &mut PgTxn<'_>, intent: BindingIntent) -> Result<i64, sqlx::Error> {
     let subjects: Vec<_> = intent.customer.into_iter().collect();
+    binding_change_with_scope(txn, intent, &subjects, &subjects).await
+}
+
+async fn binding_change_with_scope(
+    txn: &mut PgTxn<'_>,
+    intent: BindingIntent,
+    identities: &[Uuid],
+    customer_roles: &[Uuid],
+) -> Result<i64, sqlx::Error> {
     sqlx::query_scalar(CHANGE_BINDING)
         .bind(intent.tenant)
         .bind(intent.task.0)
@@ -985,8 +994,8 @@ async fn binding_change(txn: &mut PgTxn<'_>, intent: BindingIntent) -> Result<i6
         .bind(intent.task_version)
         .bind(intent.binding_version)
         .bind(intent.customer)
-        .bind(&subjects)
-        .bind(&subjects)
+        .bind(identities)
+        .bind(customer_roles)
         .bind(intent.evidence)
         .fetch_one(&mut **txn)
         .await
@@ -1039,11 +1048,21 @@ async fn fixture_txn(conn: &mut PgConnection) -> PgTxn<'_> {
 }
 
 fn change(handle: &Handle, intent: BindingIntent) -> Result<i64, sqlx::Error> {
+    let subjects: Vec<_> = intent.customer.into_iter().collect();
+    change_with_scope(handle, intent, &subjects, &subjects)
+}
+
+fn change_with_scope(
+    handle: &Handle,
+    intent: BindingIntent,
+    identities: &[Uuid],
+    customer_roles: &[Uuid],
+) -> Result<i64, sqlx::Error> {
     handle.rt.block_on(async {
         let mut conn = fixture_owner_conn().await;
         let mut txn = fixture_txn(&mut conn).await;
         binding_owner_scope(&mut txn, handle).await;
-        let result = binding_change(&mut txn, intent).await;
+        let result = binding_change_with_scope(&mut txn, intent, identities, customer_roles).await;
         txn.commit().await.expect("finish transaction");
         result
     })
@@ -1218,6 +1237,112 @@ fn adr0141_owner_binding_rejects_unregistered_subject() {
                 },
                 "22023",
             );
+        },
+    );
+}
+
+fn assert_binding_scope_refused(
+    handle: &mut Handle,
+    intent: BindingIntent,
+    identities: &[Uuid],
+    customer_roles: &[Uuid],
+) {
+    let before = binding_state(handle, intent.task);
+    let result = change_with_scope(handle, intent, identities, customer_roles);
+    let after = binding_state(handle, intent.task);
+    assert_eq!(pg_code(&result.expect_err("reject binding scope")), "22023");
+    assert_eq!(after, before, "rejection leaves binding state unchanged");
+}
+
+#[test]
+fn adr0141_owner_binding_rejects_customer_role_from_another_root() {
+    run_db_fixture::<Fixture, _>(
+        "adr0141_owner_binding_rejects_customer_role_from_another_root",
+        |mut handle| {
+            let initial = seed_binding(&mut handle);
+            let customer_root: Uuid = handle
+                .admin
+                .query_one(
+                    "INSERT INTO private.subjects (tenant_id, kind, display_name)
+                     VALUES ($1, 'ORGANISATION', 'fixture root') RETURNING subject_id",
+                    &[&handle.tenant_id],
+                )
+                .expect("register root fixture")
+                .get(0);
+            let role_subject = initial.customer.unwrap();
+            assert_binding_scope_refused(
+                &mut handle,
+                BindingIntent {
+                    customer: Some(customer_root),
+                    ..initial
+                },
+                &[customer_root, role_subject],
+                &[role_subject],
+            );
+        },
+    );
+}
+
+#[test]
+fn adr0141_owner_binding_rejects_identity_from_another_root() {
+    run_db_fixture::<Fixture, _>(
+        "adr0141_owner_binding_rejects_identity_from_another_root",
+        |mut handle| {
+            let initial = seed_binding(&mut handle);
+            let customer_root = initial.customer.unwrap();
+            let unrelated = seed_customer(&mut handle);
+            assert_binding_scope_refused(
+                &mut handle,
+                initial,
+                &[customer_root, unrelated],
+                &[customer_root],
+            );
+        },
+    );
+}
+
+#[test]
+fn adr0141_owner_binding_accepts_customer_role_on_same_root_alias() {
+    run_db_fixture::<Fixture, _>(
+        "adr0141_owner_binding_accepts_customer_role_on_same_root_alias",
+        |mut handle| {
+            let initial = seed_binding(&mut handle);
+            let customer_root = initial.customer.unwrap();
+            let middle = seed_customer(&mut handle);
+            let alias = seed_customer(&mut handle);
+            for (subject, parent) in [(middle, customer_root), (alias, middle)] {
+                assert_eq!(
+                    handle
+                        .admin
+                        .execute(
+                            "UPDATE private.subjects SET merged_into = $3
+                             WHERE tenant_id = $1 AND subject_id = $2",
+                            &[&handle.tenant_id, &subject, &parent],
+                        )
+                        .expect("merge fixture identity"),
+                    1
+                );
+            }
+            let identities = [customer_root, middle, alias];
+            let roles = [alias];
+            assert_eq!(
+                change_with_scope(&handle, initial, &identities, &roles)
+                    .expect("accept same-root alias"),
+                2
+            );
+            let stored = handle
+                .admin
+                .query_one(
+                    "SELECT customer_subject_id, identity_subject_ids, customer_role_subject_ids,
+                            binding_version FROM coord.task_customer_bindings
+                     WHERE tenant_id = $1 AND task_id = $2",
+                    &[&handle.tenant_id, &initial.task.0],
+                )
+                .expect("read confirmed scope");
+            assert_eq!(stored.get::<_, Uuid>(0), customer_root);
+            assert_eq!(stored.get::<_, Vec<Uuid>>(1), identities);
+            assert_eq!(stored.get::<_, Vec<Uuid>>(2), roles);
+            assert_eq!(stored.get::<_, i64>(3), 2);
         },
     );
 }
