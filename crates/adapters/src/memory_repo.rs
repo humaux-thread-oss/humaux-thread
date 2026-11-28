@@ -244,11 +244,10 @@ pub async fn insert_memory_in_txn(
 use humaux_application::recall_read::MemoryText;
 
 /// Binds the canonical text reader for recall hydration within its existing transaction.
-pub fn canonical_text_reader() -> crate::retrieve::MemoryTextReadPort {
+pub const CANONICAL_TEXT_READER: crate::retrieve::MemoryTextReadPort =
     crate::retrieve::MemoryTextReadPort(|txn, tenant_id, memory_ids| {
         Box::pin(memory_texts_in_txn(txn, tenant_id, memory_ids))
-    })
-}
+    });
 
 /// Reads the canonical text of `memory_ids` from `private.memory_text_v` in the caller's transaction, ordered by `memory_id`.
 /// The view is `security_invoker`, so a Memory the caller's role and RLS context cannot read is absent from the result, never

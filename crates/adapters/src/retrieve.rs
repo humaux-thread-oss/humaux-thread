@@ -2382,14 +2382,14 @@ mod contract_tests {
 
 pub struct PostgresRecallHydration<'a> {
     pool: &'a RuntimeDbPool,
+
     read_affect: AffectMatchReadPort,
     read_texts: MemoryTextReadPort,
     read_projects: ProjectAttributionReadPort,
 }
 
 impl<'a> PostgresRecallHydration<'a> {
-    /// Binds the read-model source ports supplied by process assembly.
-    pub fn new(
+    fn new(
         pool: &'a RuntimeDbPool,
         read_affect: AffectMatchReadPort,
         read_texts: MemoryTextReadPort,
@@ -3004,6 +3004,12 @@ impl RecallQueryLogPort for PostgresRecallQueryLogStore {
 
 pub struct RecallStoreFactory {
     pub route: for<'a> fn(&'a RuntimeDbPool) -> PostgresRecallRouteStore<'a>,
+    pub hydration: for<'a> fn(
+        &'a RuntimeDbPool,
+        AffectMatchReadPort,
+        MemoryTextReadPort,
+        ProjectAttributionReadPort,
+    ) -> PostgresRecallHydration<'a>,
     pub index: for<'a> fn(
         &'a RuntimeDbPool,
         &'a dyn IntraCellHttpTransport,
@@ -3015,6 +3021,9 @@ pub struct RecallStoreFactory {
 impl RecallStoreFactory {
     pub const POSTGRES_QDRANT: Self = Self {
         route: |pool| PostgresRecallRouteStore::new(pool),
+        hydration: |pool, affect, texts, projects| {
+            PostgresRecallHydration::new(pool, affect, texts, projects)
+        },
         index: |pool, qdrant, cell_registry| QdrantRecallIndex::new(pool, qdrant, cell_registry),
         query_log: |pool| Arc::new(PostgresRecallQueryLogStore::new(pool)),
     };
