@@ -2743,8 +2743,7 @@ fn assert_restore_receipts(
         "close only with stored vectors"
     );
     let g1: (String, i32) = {
-        let row = h
-        .admin
+        let row = admin
         .query_one(
             "SELECT sl.state, sl.attempts FROM projection.stream_log sl JOIN ops.outbox o \
                ON o.tenant_id = sl.tenant_id AND o.commit_seq = sl.commit_seq WHERE o.evidence_id = $1",
