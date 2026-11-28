@@ -3699,12 +3699,17 @@ const BINDING_DOOR: &str = "SELECT coord.customer_binding_confirmation($1,$2,$3,
 struct BindingWorld {
     address: SocketAddr,
     cookie: String,
+    tenant: Uuid,
     customer: Uuid,
     domain: Uuid,
     tasks: [Uuid; 3],
 }
 
 fn binding_customer(h: &mut Handle) -> Uuid {
+    binding_customer_in(h, h.tenant_id)
+}
+
+fn binding_customer_in(h: &mut Handle, tenant: Uuid) -> Uuid {
     h.admin
         .query_one(
             "WITH registered AS (
@@ -3712,7 +3717,7 @@ fn binding_customer(h: &mut Handle) -> Uuid {
            VALUES ($1,'ORGANISATION','customer fixture') RETURNING subject_id
          ) INSERT INTO private.subject_roles (tenant_id,subject_id,role)
            SELECT $1,subject_id,'CUSTOMER' FROM registered RETURNING subject_id",
-            &[&h.tenant_id],
+            &[&tenant],
         )
         .unwrap()
         .get(0)
@@ -3730,13 +3735,20 @@ fn register_binding_alias(h: &mut Handle, root: Uuid) -> Uuid {
 }
 
 fn binding_world(h: &mut Handle) -> BindingWorld {
-    add_active_membership(h, h.tenant_id);
-    let workspace = fixture_workspace(h).0;
+    binding_world_in(h, h.tenant_id)
+}
+
+fn binding_world_in(h: &mut Handle, tenant: Uuid) -> BindingWorld {
+    add_active_membership(h, tenant);
+    let workspace: Uuid = h.admin.query_one(
+        "INSERT INTO control.workspaces(tenant_id,name) VALUES ($1,'binding fixture') RETURNING workspace_id",
+        &[&tenant],
+    ).unwrap().get(0);
     h.admin
         .execute(
             "INSERT INTO control.workspace_memberships(tenant_id,workspace_id,user_id,role)
          VALUES ($1,$2,$3,'MEMBER')",
-            &[&h.tenant_id, &workspace, &h.user_id],
+            &[&tenant, &workspace, &h.user_id],
         )
         .unwrap();
     let project: Uuid = h
@@ -3744,7 +3756,7 @@ fn binding_world(h: &mut Handle) -> BindingWorld {
         .query_one(
             "INSERT INTO private.continuity_projects(project_id,tenant_id,workspace_id,title)
          VALUES (uuidv7(),$1,$2,'binding fixture') RETURNING project_id",
-            &[&h.tenant_id, &workspace],
+            &[&tenant, &workspace],
         )
         .unwrap()
         .get(0);
@@ -3753,7 +3765,7 @@ fn binding_world(h: &mut Handle) -> BindingWorld {
         .query_one(
             "INSERT INTO control.private_reasoning_domains(tenant_id,owner_user_id,name)
          VALUES ($1,$2,'binding fixture') RETURNING reasoning_domain_id",
-            &[&h.tenant_id, &h.user_id],
+            &[&tenant, &h.user_id],
         )
         .unwrap()
         .get(0);
@@ -3761,17 +3773,27 @@ fn binding_world(h: &mut Handle) -> BindingWorld {
         h.admin.query_one(
         "INSERT INTO coord.tasks(tenant_id,project_id,title) VALUES ($1,$2,'binding fixture')
          RETURNING task_id",
-        &[&h.tenant_id,&project],
+        &[&tenant,&project],
     ).unwrap().get(0)
     });
-    let customer = binding_customer(h);
+    let customer = binding_customer_in(h, tenant);
     BindingWorld {
         address: serve(h, 900),
         cookie: session_cookie(h),
+        tenant,
         customer,
         domain,
         tasks,
     }
+}
+
+fn binding_tenants(h: &mut Handle) -> [BindingWorld; 2] {
+    let own = binding_world(h);
+    let tenant: Uuid = h.admin.query_one(
+        "INSERT INTO control.tenants(name,state) VALUES ('other binding fixture','ACTIVE') RETURNING tenant_id",
+        &[],
+    ).unwrap().get(0);
+    [own, binding_world_in(h, tenant)]
 }
 
 struct BindingReview {
@@ -3780,13 +3802,13 @@ struct BindingReview {
     intent: String,
 }
 
-fn binding_review(
+fn binding_preview_request(
     h: &Handle,
     world: &BindingWorld,
     action: &str,
     customer: Uuid,
     tasks: &[Uuid],
-) -> BindingReview {
+) -> Reply {
     let page = browser_get(h, world.address, BINDING_ROUTE, &world.cookie);
     assert_eq!(page.status, 200);
     let tasks_text = tasks
@@ -3796,12 +3818,12 @@ fn binding_review(
         .join(",");
     let request = form(&[
         ("csrf", hidden(&page, "csrf")),
-        ("tenant_id", &h.tenant_id.to_string()),
+        ("tenant_id", &world.tenant.to_string()),
         ("customer_id", &customer.to_string()),
         ("action", action),
         ("tasks", &tasks_text),
     ]);
-    let review = h.rt.block_on(http_with(
+    h.rt.block_on(http_with(
         world.address,
         "POST",
         BINDING_ROUTE,
@@ -3811,7 +3833,17 @@ fn binding_review(
             ("Sec-Fetch-Site", "same-origin"),
         ],
         &request,
-    ));
+    ))
+}
+
+fn binding_review(
+    h: &Handle,
+    world: &BindingWorld,
+    action: &str,
+    customer: Uuid,
+    tasks: &[Uuid],
+) -> BindingReview {
+    let review = binding_preview_request(h, world, action, customer, tasks);
     assert_eq!(review.status, 200, "{}", review.body);
     let intent = hidden(&review, "intent").replace("&quot;", "\"");
     let decoded: CustomerBindingIntent = serde_json::from_str(&intent).unwrap();
@@ -3834,17 +3866,22 @@ fn binding_confirm_request(
     review: &BindingReview,
     headers: &[(&str, &str)],
 ) -> Reply {
+    let payload = binding_confirmation_payload(review);
     h.rt.block_on(http_with(
         world.address,
         "POST",
         BINDING_SUBMIT,
         headers,
-        &form(&[
-            ("csrf", &review.csrf),
-            ("ticket", &review.ticket),
-            ("intent", &review.intent),
-        ]),
+        &payload,
     ))
+}
+
+fn binding_confirmation_payload(review: &BindingReview) -> String {
+    form(&[
+        ("csrf", &review.csrf),
+        ("ticket", &review.ticket),
+        ("intent", &review.intent),
+    ])
 }
 
 fn normal_binding_headers(world: &BindingWorld) -> [(&str, &str); 3] {
@@ -3860,10 +3897,14 @@ struct BindingFootprint {
     tasks: String,
     bindings: String,
     receipts: String,
-    evidence: i64,
+    evidence: String,
 }
 
 fn binding_footprint(h: &mut Handle) -> BindingFootprint {
+    binding_footprint_in(h, h.tenant_id)
+}
+
+fn binding_footprint_in(h: &mut Handle, tenant: Uuid) -> BindingFootprint {
     let row = h.admin.query_one(
         "SELECT
            (SELECT jsonb_agg(jsonb_build_array(task_id,project_id,task_project_version,customer_binding_version)
@@ -3872,8 +3913,9 @@ fn binding_footprint(h: &mut Handle) -> BindingFootprint {
              FROM coord.task_customer_bindings b WHERE tenant_id=$1),
            (SELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY receipt_id),'[]')::text
              FROM coord.customer_binding_receipts r WHERE tenant_id=$1),
-           (SELECT count(*) FROM private.evidence_objects WHERE tenant_id=$1)",
-        &[&h.tenant_id],
+           (SELECT coalesce(jsonb_agg(to_jsonb(e) ORDER BY evidence_id),'[]')::text
+             FROM private.evidence_objects e WHERE tenant_id=$1)",
+        &[&tenant],
     ).unwrap();
     BindingFootprint {
         tasks: row.get(0),
@@ -3881,6 +3923,17 @@ fn binding_footprint(h: &mut Handle) -> BindingFootprint {
         receipts: row.get(2),
         evidence: row.get(3),
     }
+}
+
+fn binding_footprints(
+    h: &mut Handle,
+    own: &BindingWorld,
+    other: &BindingWorld,
+) -> [BindingFootprint; 2] {
+    [
+        binding_footprint_in(h, own.tenant),
+        binding_footprint_in(h, other.tenant),
+    ]
 }
 
 #[test]
@@ -3897,14 +3950,10 @@ fn adr0141_owner_confirms_exact_batch_then_rebinds_and_revokes() {
         );
         assert_ne!(pending.receipts, initial.receipts);
 
-        let confirm = |h: &Handle, review: &BindingReview| {
-            let reply = binding_confirm_request(h, &world, review, &normal_binding_headers(&world));
-            assert_eq!(reply.status, 200, "{}", reply.body);
-        };
-        confirm(&h, &review);
+        apply_binding_review(&h, &world, &review);
         let alias = register_binding_alias(&mut h, world.customer);
         let review = binding_review(&h, &world, "rebind", world.customer, chosen);
-        confirm(&h, &review);
+        apply_binding_review(&h, &world, &review);
         let updated: i64 = h
             .admin
             .query_one(
@@ -3918,7 +3967,7 @@ fn adr0141_owner_confirms_exact_batch_then_rebinds_and_revokes() {
         assert_eq!(updated, 2);
         let next_customer = binding_customer(&mut h);
         let review = binding_review(&h, &world, "rebind", next_customer, chosen);
-        confirm(&h, &review);
+        apply_binding_review(&h, &world, &review);
         let receipt_state = h.admin.query_one(
             "SELECT count(b.*), count(DISTINCT b.authorization_evidence_id)
              FROM coord.task_customer_bindings b
@@ -3937,7 +3986,7 @@ fn adr0141_owner_confirms_exact_batch_then_rebinds_and_revokes() {
             (2, 1)
         );
         let review = binding_review(&h, &world, "revoke", next_customer, chosen);
-        confirm(&h, &review);
+        apply_binding_review(&h, &world, &review);
         assert_eq!(binding_footprint(&mut h).bindings, "[]");
         let rows = h
             .admin
@@ -4166,23 +4215,40 @@ enum PgBindingRefusal {
     Worker,
 }
 
+fn issued_binding_receipt(h: &mut Handle, world: &BindingWorld) -> (Uuid, Uuid) {
+    let secret = world.cookie.split_once('=').unwrap().1;
+    let session: Uuid = h
+        .admin
+        .query_one(
+            "SELECT session_id FROM control.sessions WHERE token_hash=sha256(decode($1,'hex'))",
+            &[&secret],
+        )
+        .unwrap()
+        .get(0);
+    let receipt = h.admin.query_one(
+        "SELECT receipt_id FROM coord.customer_binding_receipts WHERE tenant_id=$1 AND session_id=$2",
+        &[&world.tenant,&session],
+    ).unwrap().get(0);
+    (session, receipt)
+}
+
+fn binding_evidence(h: &mut Handle, world: &BindingWorld, request: &str) -> Uuid {
+    h.admin.query_one(
+        "INSERT INTO private.evidence_objects
+         (tenant_id,evidence_kind,payload_sha256,data_class,origin_class,origin_principal_id,
+          visibility_class,visibility_user_id,reasoning_domain_id)
+         VALUES($1,'EVENT',sha256(convert_to($4,'UTF8')),'INTERNAL','UserConfirmed',$2,'USER_PRIVATE',$2,$3)
+         RETURNING evidence_id",
+        &[&world.tenant,&h.user_id,&world.domain,&request],
+    ).unwrap().get(0)
+}
+
 fn binding_pg_refusal(case: PgBindingRefusal, name: &str) {
     run_db_fixture::<IsolatedOAuthFixture, _>(name, |mut h| {
         let world = binding_world(&mut h);
         let review = binding_review(&h, &world, "bind", world.customer, &world.tasks[..2]);
         let secret = world.cookie.split_once('=').unwrap().1;
-        let session: Uuid = h
-            .admin
-            .query_one(
-                "SELECT session_id FROM control.sessions WHERE token_hash=sha256(decode($1,'hex'))",
-                &[&secret],
-            )
-            .unwrap()
-            .get(0);
-        let issued: Uuid = h.admin.query_one(
-            "SELECT receipt_id FROM coord.customer_binding_receipts WHERE tenant_id=$1 AND session_id=$2",
-            &[&h.tenant_id,&session],
-        ).unwrap().get(0);
+        let (session, issued) = issued_binding_receipt(&mut h, &world);
         let mut request = review.intent.clone();
         let receipt = match case {
             PgBindingRefusal::Absent => None,
@@ -4202,14 +4268,7 @@ fn binding_pg_refusal(case: PgBindingRefusal, name: &str) {
             }
             PgBindingRefusal::Worker => Some(issued),
         };
-        let evidence: Uuid = h.admin.query_one(
-            "INSERT INTO private.evidence_objects
-             (tenant_id,evidence_kind,payload_sha256,data_class,origin_class,origin_principal_id,
-              visibility_class,visibility_user_id,reasoning_domain_id)
-             VALUES($1,'EVENT',sha256(convert_to($4,'UTF8')),'INTERNAL','UserConfirmed',$2,'USER_PRIVATE',$2,$3)
-             RETURNING evidence_id",
-            &[&h.tenant_id,&h.user_id,&world.domain,&request],
-        ).unwrap().get(0);
+        let evidence = binding_evidence(&mut h, &world, &request);
         let before = binding_footprint(&mut h);
         let tenant = h.tenant_id;
         let user = h.user_id;
@@ -4274,4 +4333,282 @@ binding_pg_tests! {
     adr0141_pg_refuses_changed_receipt_intent: Intent,
     adr0141_pg_refuses_consumed_receipt: Replay,
     adr0141_pg_wrapper_is_gateway_only: Worker,
+}
+
+fn apply_binding_review(h: &Handle, world: &BindingWorld, review: &BindingReview) {
+    let response = binding_confirm_request(h, world, review, &normal_binding_headers(world));
+    assert_eq!(response.status, 200, "{}", response.body);
+}
+
+fn assert_binding_conflicts(response: &Reply, tasks: &[Uuid]) {
+    assert_eq!(response.status, 409, "{}", response.body);
+    let mut shown: Vec<Uuid> = response
+        .body
+        .match_indices("<li>")
+        .map(|(start, prefix)| {
+            response.body[start + prefix.len()..]
+                .split_once("</li>")
+                .unwrap()
+                .0
+                .parse()
+                .unwrap()
+        })
+        .collect();
+    shown.sort_unstable();
+    let mut expected = tasks.to_vec();
+    expected.sort_unstable();
+    assert_eq!(shown, expected);
+}
+
+#[derive(Clone, Copy)]
+enum StaleBindingVersion {
+    Task,
+    Binding,
+}
+
+fn binding_version_refusal(version: StaleBindingVersion, name: &str) {
+    run_db_fixture::<IsolatedOAuthFixture, _>(name, |mut h| {
+        let [world, other] = binding_tenants(&mut h);
+        let tasks = &world.tasks[..2];
+        let initial = binding_review(&h, &world, "bind", world.customer, tasks);
+        apply_binding_review(&h, &world, &initial);
+        let stale = binding_review(&h, &world, "rebind", world.customer, tasks);
+        let checked = tasks[0];
+        let expected: CustomerBindingIntent = serde_json::from_str(&stale.intent).unwrap();
+        let expected = expected
+            .tasks
+            .iter()
+            .find(|task| task.task_id == checked)
+            .unwrap();
+
+        let (task_delta, binding_delta) = match version {
+            StaleBindingVersion::Task => {
+                assert_eq!(
+                    h.admin
+                        .execute(
+                            "UPDATE coord.tasks SET task_project_version=task_project_version+1
+                     WHERE tenant_id=$1 AND task_id=$2",
+                            &[&world.tenant, &checked],
+                        )
+                        .unwrap(),
+                    1
+                );
+                (1, 0)
+            }
+            StaleBindingVersion::Binding => {
+                let refresh = binding_review(&h, &world, "rebind", world.customer, &[checked]);
+                apply_binding_review(&h, &world, &refresh);
+                (0, 1)
+            }
+        };
+        let row = h.admin.query_one(
+            "SELECT t.project_id,t.task_project_version,t.customer_binding_version,b.customer_subject_id
+             FROM coord.tasks t JOIN coord.task_customer_bindings b USING (tenant_id,task_id)
+             WHERE t.tenant_id=$1 AND t.task_id=$2",
+            &[&world.tenant,&checked],
+        ).unwrap();
+        assert_eq!(row.get::<_, Uuid>(0), expected.project_id);
+        assert_eq!(row.get::<_, i64>(1), expected.task_version + task_delta);
+        assert_eq!(
+            row.get::<_, i64>(2),
+            expected.binding_version + binding_delta
+        );
+        assert_eq!(row.get::<_, Option<Uuid>>(3), expected.expected_customer_id);
+        assert_eq!(expected.expected_customer_id, Some(world.customer));
+
+        let before = binding_footprints(&mut h, &world, &other);
+        let response = binding_confirm_request(&h, &world, &stale, &normal_binding_headers(&world));
+        assert_binding_conflicts(&response, &[checked]);
+        assert_eq!(binding_footprints(&mut h, &world, &other), before);
+    });
+}
+
+#[test]
+fn adr0141_r24_refuses_only_stale_binding_version() {
+    binding_version_refusal(
+        StaleBindingVersion::Binding,
+        "ADR-0141 stale binding version only",
+    );
+}
+
+#[test]
+fn adr0141_r24_refuses_only_stale_task_version() {
+    binding_version_refusal(
+        StaleBindingVersion::Task,
+        "ADR-0141 stale task version only",
+    );
+}
+
+#[test]
+fn adr0141_r24_refuses_a_mixed_tenant_batch() {
+    run_db_fixture::<IsolatedOAuthFixture, _>("ADR-0141 mixed tenant batch", |mut h| {
+        let [world, other] = binding_tenants(&mut h);
+        let foreign_task = other.tasks[0];
+        let tasks = [world.tasks[0], world.tasks[1], foreign_task];
+        let before = binding_footprints(&mut h, &world, &other);
+        let response = binding_preview_request(&h, &world, "bind", world.customer, &tasks);
+        assert_binding_conflicts(&response, &[foreign_task]);
+        assert_eq!(binding_footprints(&mut h, &world, &other), before);
+    });
+}
+
+#[test]
+fn adr0141_r24_refuses_a_foreign_tenant_receipt() {
+    run_db_fixture::<IsolatedOAuthFixture, _>("ADR-0141 foreign tenant receipt", |mut h| {
+        let [world, other] = binding_tenants(&mut h);
+        let review = binding_review(&h, &world, "bind", world.customer, &world.tasks[..2]);
+        let secret = world.cookie.split_once('=').unwrap().1;
+        let (session, receipt) = issued_binding_receipt(&mut h, &world);
+        let evidence = binding_evidence(&mut h, &other, &review.intent);
+        let before = binding_footprints(&mut h, &world, &other);
+        let user = h.user_id;
+        // dep: PostgreSQL(any)
+        let mut txn = h.admin.transaction().unwrap();
+        // dep: PostgreSQL(role_gateway)
+        txn.batch_execute("SET LOCAL ROLE role_gateway").unwrap();
+        let verdict: Value = txn
+            .query_one(
+                BINDING_DOOR,
+                &[
+                    &user,
+                    &session,
+                    &secret,
+                    &1_800_i32,
+                    &other.tenant,
+                    &review.intent,
+                    &None::<i32>,
+                    &Some(receipt),
+                    &Some(evidence),
+                ],
+            )
+            .unwrap()
+            .get(0);
+        txn.commit().unwrap();
+        assert_eq!(verdict["status"], "receipt_unavailable");
+        assert_eq!(binding_footprints(&mut h, &world, &other), before);
+    });
+}
+
+#[derive(Clone, Copy)]
+enum BindingScopeChange {
+    CustomerRole,
+    Merge,
+}
+
+fn wait_for_blocked_binding_confirmation(h: &mut Handle, blocker_pid: i32) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let blocked: bool = h
+            .admin
+            .query_one(
+                "SELECT EXISTS (
+               SELECT FROM pg_stat_activity
+               WHERE datname=current_database()
+                 AND query LIKE 'SELECT coord.customer_binding_confirmation(%'
+                 AND $1=ANY(pg_blocking_pids(pid)))",
+                &[&blocker_pid],
+            )
+            .unwrap()
+            .get(0);
+        if blocked {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "confirmation never waited on the fixture lock"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn binding_scope_race(change: BindingScopeChange, name: &str) {
+    run_db_fixture::<IsolatedOAuthFixture, _>(name, |mut h| {
+        let [world, other] = binding_tenants(&mut h);
+        let alias = match change {
+            BindingScopeChange::CustomerRole => register_binding_alias(&mut h, world.customer),
+            BindingScopeChange::Merge => h
+                .admin
+                .query_one(
+                    "INSERT INTO private.subjects(tenant_id,kind,display_name)
+                 VALUES($1,'ORGANISATION','independent fixture identity') RETURNING subject_id",
+                    &[&world.tenant],
+                )
+                .unwrap()
+                .get(0),
+        };
+        let selected = &world.tasks[..2];
+        let review = binding_review(&h, &world, "bind", world.customer, selected);
+        let before = binding_footprints(&mut h, &world, &other);
+
+        // dep: PostgreSQL(any)
+        let mut conn = Client::connect(&h.dsn, NoTls).unwrap();
+        // dep: PostgreSQL(any)
+        let mut blocker = conn.transaction().unwrap();
+        let blocker_pid: i32 = blocker
+            .query_one("SELECT pg_backend_pid()", &[])
+            .unwrap()
+            .get(0);
+        match change {
+            BindingScopeChange::CustomerRole => blocker.query_one(
+                "SELECT subject_id FROM private.subject_roles
+                 WHERE tenant_id=$1 AND subject_id=$2 AND role='CUSTOMER' FOR UPDATE",
+                &[&world.tenant,&alias],
+            ).unwrap(),
+            BindingScopeChange::Merge => blocker.query_one(
+                "SELECT subject_id FROM private.subjects WHERE tenant_id=$1 AND subject_id=$2 FOR UPDATE",
+                &[&world.tenant,&world.customer],
+            ).unwrap(),
+        };
+
+        let address = world.address;
+        let cookie = world.cookie.clone();
+        let payload = binding_confirmation_payload(&review);
+        let confirmation = h.rt.spawn(async move {
+            http_with(
+                address,
+                "POST",
+                BINDING_SUBMIT,
+                &[
+                    ("Cookie", &cookie),
+                    ("Origin", ORIGIN),
+                    ("Sec-Fetch-Site", "same-origin"),
+                ],
+                &payload,
+            )
+            .await
+        });
+        wait_for_blocked_binding_confirmation(&mut h, blocker_pid);
+
+        let changed = match change {
+            BindingScopeChange::CustomerRole => blocker.execute(
+                "DELETE FROM private.subject_roles WHERE tenant_id=$1 AND subject_id=$2 AND role='CUSTOMER'",
+                &[&world.tenant,&alias],
+            ).unwrap(),
+            BindingScopeChange::Merge => blocker.execute(
+                "UPDATE private.subjects SET merged_into=$3 WHERE tenant_id=$1 AND subject_id=$2",
+                &[&world.tenant,&alias,&world.customer],
+            ).unwrap(),
+        };
+        assert_eq!(changed, 1);
+        blocker.commit().unwrap();
+        let response = h.rt.block_on(confirmation).unwrap();
+        assert_binding_conflicts(&response, selected);
+        assert_eq!(binding_footprints(&mut h, &world, &other), before);
+    });
+}
+
+#[test]
+fn adr0141_r24_refuses_customer_role_changed_during_confirmation() {
+    binding_scope_race(
+        BindingScopeChange::CustomerRole,
+        "ADR-0141 concurrent CUSTOMER role change",
+    );
+}
+
+#[test]
+fn adr0141_r24_refuses_merge_committed_during_confirmation() {
+    binding_scope_race(
+        BindingScopeChange::Merge,
+        "ADR-0141 concurrent customer merge",
+    );
 }
