@@ -145,6 +145,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.project_task_relations`
 - writes `coord.tasks`
 - writes `coord.workspace_unfiled_projects`
+- executes `coord.revoke_moved_task_customer_binding`
 - executes `private.declared_project_visible`
 - executes `private.register_continuity_project`
 - service `PostgreSQL(role_gateway)`
@@ -2009,6 +2010,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.project_task_relations`
 - writes `coord.tasks`
 - writes `coord.workspace_unfiled_projects`
+- executes `coord.revoke_moved_task_customer_binding`
 - executes `private.declared_project_visible`
 - executes `private.register_continuity_project`
 - service `PostgreSQL(role_gateway)`
@@ -3006,6 +3008,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.project_task_relations`
 - writes `coord.tasks`
 - writes `coord.workspace_unfiled_projects`
+- executes `coord.revoke_moved_task_customer_binding`
 - executes `private.declared_project_visible`
 - executes `private.register_continuity_project`
 - service `PostgreSQL(role_gateway)`
@@ -4388,6 +4391,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.project_task_relations`
 - writes `coord.tasks`
 - writes `coord.workspace_unfiled_projects`
+- executes `coord.revoke_moved_task_customer_binding`
 - executes `private.declared_project_visible`
 - executes `private.register_continuity_project`
 - service `PostgreSQL(role_gateway)`
@@ -5275,6 +5279,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.project_task_relations`
 - writes `coord.tasks`
 - writes `coord.workspace_unfiled_projects`
+- executes `coord.revoke_moved_task_customer_binding`
 - executes `private.declared_project_visible`
 - executes `private.register_continuity_project`
 - service `PostgreSQL(role_gateway)`
@@ -8603,6 +8608,19 @@ executed by:
 - (no process): `adapters::tests::mcp_chooser_storage`
 - (no process): `gateway::tests::oauth_chooser`
 - process(humaux-gateway): `adapters::oauth_repo`
+
+### `coord.revoke_moved_task_customer_binding`
+read by:
+
+written by:
+
+executed by:
+- (no process): `adapters::tests::coord_task_project`
+- process(cargo-xtask): `adapters::coord_task_repo`
+- process(humaux-gateway): `adapters::coord_task_repo`
+- process(humaux-maintenance): `adapters::coord_task_repo`
+- process(humaux-private-worker): `adapters::coord_task_repo`
+- process(humaux-retrieval-worker): `adapters::coord_task_repo`
 
 ### `coord.task_customer_bindings`
 read by:
