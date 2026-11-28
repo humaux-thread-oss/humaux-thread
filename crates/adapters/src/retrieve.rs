@@ -2940,6 +2940,7 @@ impl RecallCandidateIndexPort for QdrantRecallIndex<'_> {
             ledger,
         )
         .await
+        .map(|_| 0)
     }
 }
 
