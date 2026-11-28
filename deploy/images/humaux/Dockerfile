@@ -35,13 +35,15 @@ FROM docker/compose-bin:v5.5.1@sha256:14162382692aae43977f79effa64a499d61de19d46
 # the Debian 13 base the release builder is pinned to (deploy/release/build.sh BUILDER); only three files leave it,
 # into the retrieval-worker target.
 FROM rust:1.100.0-slim-trixie@sha256:6f14b2b4b278ec0d50aa1d69541c304ce0f95e0f6268487aa9924af1c2e9aebe AS rerank-fetch
-ADD --checksum=sha256:e16a27a8ed330bbc698df7330b0cf56e722f354e3bcc92118682c74ef3c3e3da https://github.com/microsoft/onnxruntime/releases/download/v1.30.0/onnxruntime-linux-aarch64-1.30.0.tgz /fetch/onnxruntime.tgz
+ADD --checksum=sha256:30df119bd9164eaa187666d93147448fdd4a9a1a3caf83f1505daf7af2d1c5d2 https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.30.0/microsoft.ml.onnxruntime.1.30.0.nupkg /fetch/onnxruntime.nupkg
 ADD --checksum=sha256:cd90976aa97eee7a29221a1bd136e3b44545e1df1dec2008b613b67711b82c2f https://github.com/humaux/humaux-thread/releases/download/rerank-mmarco-int8-v1/rerank-mmarco-int8-v1.tar.gz /fetch/rerank.tar.gz
 RUN set -eu; \
-    mkdir -p /fetch/ort /fetch/rerank /out; \
-    tar -xzf /fetch/onnxruntime.tgz -C /fetch/ort; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends unzip; \
+    mkdir -p /fetch/rerank /out; \
+    unzip -p /fetch/onnxruntime.nupkg runtimes/linux-arm64/native/libonnxruntime.so > /out/libonnxruntime.so.1.30.0; \
+    test -s /out/libonnxruntime.so.1.30.0; \
     tar -xzf /fetch/rerank.tar.gz -C /fetch/rerank; \
-    cp /fetch/ort/onnxruntime-linux-aarch64-1.30.0/lib/libonnxruntime.so.1.30.0 /out/libonnxruntime.so.1.30.0; \
     cp /fetch/rerank/rerank-mmarco-int8-v1/model_quantized.onnx /out/model_quantized.onnx; \
     cp /fetch/rerank/rerank-mmarco-int8-v1/tokenizer.json /out/tokenizer.json
 

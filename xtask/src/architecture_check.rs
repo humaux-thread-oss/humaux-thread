@@ -2465,7 +2465,8 @@ fn check_release_matrix(root: &Path, matrix: &ReleaseMatrix) -> Result<(), Strin
         || matrix.target != proof.host
         || !dockerfile.lines().any(|line| {
             line.trim_start().starts_with("ADD --checksum=")
-                && line.contains("/onnxruntime-linux-aarch64-")
+                && line.contains("/microsoft.ml.onnxruntime/")
+                && line.ends_with(" /fetch/onnxruntime.nupkg")
         })
         || app_stages.get("runtime") != Some(&proof.runtime_image.as_str())
         || !release_image_pin(

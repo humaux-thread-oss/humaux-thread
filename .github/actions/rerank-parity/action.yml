@@ -13,13 +13,13 @@ name: rerank parity (G-RET-11, G-RET-14)
 description: G-RET-11 score parity and G-RET-14 artifact pin inside the pinned distroless runtime image
 inputs:
   ort_url:
-    description: ONNX Runtime aarch64 tarball (pinned)
+    description: Microsoft.ML.OnnxRuntime NuGet package containing the Linux ARM64 library (pinned)
     required: false
-    default: https://github.com/microsoft/onnxruntime/releases/download/v1.30.0/onnxruntime-linux-aarch64-1.30.0.tgz
+    default: https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.30.0/microsoft.ml.onnxruntime.1.30.0.nupkg
   ort_sha256:
-    description: sha256 of the ONNX Runtime tarball
+    description: sha256 of the ONNX Runtime NuGet package
     required: false
-    default: e16a27a8ed330bbc698df7330b0cf56e722f354e3bcc92118682c74ef3c3e3da
+    default: 30df119bd9164eaa187666d93147448fdd4a9a1a3caf83f1505daf7af2d1c5d2
   rerank_url:
     description: rerank artifact tarball (pinned)
     required: false
@@ -56,7 +56,7 @@ runs:
         workspaces: ". -> target"
         save-if: ${{ inputs.save_cache }}
 
-    # The two tarballs are cached by their sha256 (a changed pin is a new key); the checksum is verified on every run,
+    # The two archives are cached by their sha256 (a changed pin is a new key); the checksum is verified on every run,
     # a cache hit included, so a poisoned cache cannot pass.
     - uses: actions/cache@v4
       with:
@@ -78,16 +78,16 @@ runs:
           [ -f "$dl/$3" ] || curl --fail --location --silent --show-error "$1" -o "$dl/$3"
           printf '%s  %s\n' "$2" "$dl/$3" | sha256sum --check --strict
         }
-        fetch "$ORT_URL" "$ORT_SHA256" ort.tgz
+        fetch "$ORT_URL" "$ORT_SHA256" ort.nupkg
         fetch "$RERANK_URL" "$RERANK_SHA256" rerank.tar.gz
         art="$RUNNER_TEMP/rerank-artifacts"
         mkdir -p "$art"
-        tar -xzf "$dl/ort.tgz" -C "$art"
+        lib="$art/libonnxruntime.so.1.30.0"
+        unzip -p "$dl/ort.nupkg" runtimes/linux-arm64/native/libonnxruntime.so > "$lib"
         tar -xzf "$dl/rerank.tar.gz" -C "$art"
-        lib="$(find "$art" -name 'libonnxruntime.so.1.30.0' -type f | head -n1)"
         model="$(find "$art" -name 'model_quantized.onnx' -type f | head -n1)"
         tok="$(find "$art" -name 'tokenizer.json' -type f | head -n1)"
-        test -n "$lib" && test -n "$model" && test -n "$tok"
+        test -s "$lib" && test -n "$model" && test -n "$tok"
         sha256sum "$lib" "$model" "$tok"
         {
           echo "HUMAUX_RETRIEVAL_WORKER_ONNXRUNTIME_PATH=$lib"
