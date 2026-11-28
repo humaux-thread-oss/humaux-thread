@@ -951,7 +951,7 @@ impl Drill {
             }
         };
         // dep: PostgreSQL(role_gateway) — ADR-0064 D-N(f).
-        let gateway = humaux_adapters::postgres::RuntimeDbPool::connect(&dsn("role_gateway"))
+        let gateway = humaux_adapters::postgres::RuntimeDbPool::connect(&dsn("role_retrieval_worker"))
             .await
             .map_err(|e| format!("infra:drill role_gateway: {e}"))?;
         let retrieval_dsn = dsn("role_retrieval_worker");
