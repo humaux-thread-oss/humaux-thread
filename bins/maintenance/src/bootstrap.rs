@@ -497,6 +497,11 @@ impl DrillProjectionPort for Projection<'_> {
     }
 }
 
+pub(super) fn visible_stream_count_factory()
+-> impl humaux_application::projection_maintenance::VisibleStreamCountFactory {
+    humaux_adapters::retrieve::LoopbackVisibleStreamCountFactory
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -742,9 +747,4 @@ mod tests {
             }
         }
     }
-}
-
-pub(super) fn visible_stream_count_factory()
--> impl humaux_application::projection_maintenance::VisibleStreamCountFactory {
-    humaux_adapters::retrieve::LoopbackVisibleStreamCountFactory
 }

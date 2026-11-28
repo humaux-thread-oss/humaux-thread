@@ -19895,6 +19895,8 @@ modules naming it:
 - `xtask::e2e_onboard`
 - `xtask::e2e_seed`
 - `xtask::mechanism_registry`
+- `xtask::projection_serve`
+- `xtask::soak`
 
 ### xtask → `tokio` (normal)
 why: async runtime for the ops subcommands that call async adapters
