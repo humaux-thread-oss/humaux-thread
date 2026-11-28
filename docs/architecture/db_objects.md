@@ -6352,6 +6352,46 @@ written by:
 
 executed by:
 
+### `coord.task_customer_bindings`
+- kind: table
+- owner: role_migration_owner
+- RLS: yes
+- FORCE: yes
+- created in: 0317_task_customer_binding
+
+grants (runtime roles):
+- role_gateway: DELETE
+- role_gateway: SELECT
+- role_migration_owner: DELETE
+- role_migration_owner: INSERT
+- role_migration_owner: MAINTAIN
+- role_migration_owner: REFERENCES
+- role_migration_owner: SELECT
+- role_migration_owner: TRIGGER
+- role_migration_owner: TRUNCATE
+- role_migration_owner: UPDATE
+
+foreign keys (outgoing):
+- fk: tenant_id, authorization_evidence_id -> private.evidence_objects (NOT NULL)
+- fk: tenant_id, confirmed_project_id -> private.continuity_projects (NOT NULL)
+- fk: tenant_id, customer_subject_id -> private.subjects (NOT NULL)
+- fk: tenant_id, task_id -> coord.tasks (NOT NULL)
+
+read by:
+- (no process): `adapters::tests::coord_task_project`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+- (no process): `adapters::tests::coord_task_project`
+- process(cargo-xtask): `adapters::coord_task_repo`
+- process(humaux-gateway): `adapters::coord_task_repo`
+- process(humaux-maintenance): `adapters::coord_task_repo`
+- process(humaux-private-worker): `adapters::coord_task_repo`
+- process(humaux-retrieval-worker): `adapters::coord_task_repo`
+
+executed by:
+
 ### `coord.task_runs`
 - kind: table
 - owner: role_migration_owner
@@ -14457,6 +14497,7 @@ read by:
 written by:
 - (no process): `adapters::tests::applicability`
 - (no process): `adapters::tests::contribution_eligibility`
+- (no process): `adapters::tests::coord_task_project`
 - (no process): `adapters::tests::forget_preview`
 - (no process): `adapters::tests::memory_affects`
 - (no process): `adapters::tests::memory_attribution`

@@ -157,8 +157,10 @@ fn adr0141_binding_method_matches_live_pg_enum() {
             let actual: Vec<String> = handle
                 .admin
                 .query(
-                    "SELECT enumlabel::text FROM pg_catalog.pg_enum
-                 WHERE enumtypid = 'coord.task_customer_binding_method'::regtype
+                    "SELECT enumlabel::text FROM pg_catalog.pg_enum e
+                 JOIN pg_catalog.pg_type t ON t.oid = e.enumtypid
+                 JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace
+                 WHERE n.nspname = 'coord' AND t.typname = 'task_customer_binding_method'
                  ORDER BY enumsortorder",
                     &[],
                 )

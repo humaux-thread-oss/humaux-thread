@@ -6,7 +6,8 @@ SELECT to_regclass('coord.tasks') IS NOT NULL
    AND to_regclass('private.subjects') IS NOT NULL
    AND to_regclass('private.evidence_objects') IS NOT NULL
    AND to_regclass('coord.task_customer_bindings') IS NULL
-   AND to_regtype('coord.task_customer_binding_method') IS NULL AS precheck_ok
+   AND to_regtype('coord.task_customer_binding_method') IS NULL
+   AND to_regprocedure('coord.revoke_task_customer_binding_on_move()') IS NULL AS precheck_ok
 """
 
 postcheck = """
@@ -16,8 +17,13 @@ SELECT relrowsecurity AND relforcerowsecurity AND relowner = 'role_migration_own
          WHERE conrelid = binding.oid AND contype = 'f' AND convalidated AND cardinality(conkey) = 2) = 4
    AND NOT EXISTS (SELECT 1 FROM coord.task_customer_bindings)
    AND has_table_privilege('role_gateway', oid, 'SELECT')
-   AND has_table_privilege('role_gateway', oid, 'DELETE')
-   AND NOT has_any_column_privilege('role_gateway', oid, 'INSERT,UPDATE') AS postcheck_ok
+   AND NOT has_table_privilege('role_gateway', oid, 'INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER')
+   AND NOT has_any_column_privilege('role_gateway', oid, 'INSERT,UPDATE')
+   AND EXISTS (SELECT 1 FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
+         WHERE t.tgrelid = 'coord.tasks'::regclass AND t.tgname = 'task_customer_binding_project_move'
+           AND t.tgenabled = 'O' AND p.oid = 'coord.revoke_task_customer_binding_on_move()'::regprocedure
+           AND p.prosecdef AND p.proowner = 'role_migration_owner'::regrole
+           AND NOT has_function_privilege('role_gateway', p.oid, 'EXECUTE')) AS postcheck_ok
 FROM pg_class AS binding WHERE oid = 'coord.task_customer_bindings'::regclass
 """
 

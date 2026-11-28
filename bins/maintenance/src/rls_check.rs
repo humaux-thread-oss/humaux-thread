@@ -1774,11 +1774,7 @@ const ADDITIVE_SEAM_MATRIX: &[Cell] = &[
     // 0288 (M04-8, contract C4): the webhook route inserts the verified raw event as role_gateway, and role_gateway holds nothing
     // else on the inbox (no SELECT: inbox_insert writes ON CONFLICT DO NOTHING without RETURNING). No other role holds a verb.
     cell!("control.billing_inbox", "role_gateway", ["INSERT"]),
-    cell!(
-        "coord.task_customer_bindings",
-        "role_gateway",
-        ["SELECT", "DELETE"]
-    ),
+    cell!("coord.task_customer_bindings", "role_gateway", ["SELECT"]),
 ];
 
 /// Named §6.2.2 tables whose non-owner cells are all deliberately empty. Their only public

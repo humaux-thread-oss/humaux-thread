@@ -49,5 +49,25 @@ CREATE POLICY tenant_isolation ON coord.task_customer_bindings
 REVOKE ALL ON coord.task_customer_bindings FROM PUBLIC, role_gateway, role_private_worker,
   role_consolidation_worker, role_public_worker, role_retrieval_worker,
   role_batch_issuer, role_maintenance, role_admin;
--- The move transaction can revoke. The Owner confirmation migration will grant the remaining write privileges.
-GRANT SELECT, DELETE ON coord.task_customer_bindings TO role_gateway;
+GRANT SELECT ON coord.task_customer_bindings TO role_gateway;
+
+CREATE FUNCTION coord.revoke_task_customer_binding_on_move() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog
+SET humaux.tenant_id = ''
+AS $$
+BEGIN
+  PERFORM set_config('humaux.tenant_id', OLD.tenant_id::text, true);
+  DELETE FROM coord.task_customer_bindings
+   WHERE tenant_id = OLD.tenant_id AND task_id = OLD.task_id;
+  RETURN NULL;
+END;
+$$;
+
+ALTER FUNCTION coord.revoke_task_customer_binding_on_move() OWNER TO role_migration_owner;
+REVOKE ALL ON FUNCTION coord.revoke_task_customer_binding_on_move() FROM PUBLIC;
+
+CREATE TRIGGER task_customer_binding_project_move
+  AFTER UPDATE OF project_id ON coord.tasks
+  FOR EACH ROW WHEN (OLD.project_id IS DISTINCT FROM NEW.project_id)
+  EXECUTE FUNCTION coord.revoke_task_customer_binding_on_move();
