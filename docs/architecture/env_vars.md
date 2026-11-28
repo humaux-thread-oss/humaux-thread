@@ -6668,12 +6668,12 @@ modules:
 - `maintenance::tests::roles_hygiene`
 - `maintenance::tests::support::throwaway`
 - `maintenance::throwaway`
-- `private-worker::bootstrap`
 - `private-worker::tests::contribution_execution_runner`
 - `private-worker::tests::derived_dispatch_e2e`
 - `private-worker::tests::distill_hop_e2e`
 - `private-worker::tests::m29_attribution_e2e`
 - `private-worker::tests::start_manual_contribution_command_0131`
+- `private-worker::tests::support::claimed_registration`
 - `private-worker::tests::support::double_spend`
 - `private-worker::tests::support::startup_metrics_witness`
 - `public-pool::tests::completeness`

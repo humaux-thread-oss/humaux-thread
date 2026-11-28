@@ -1,5 +1,5 @@
 //! `private-worker::tests::support::claimed_registration` — PostgreSQL claim and sealed-request forwarding witness.
-//! Depends-on: crates=[async-trait, humaux-adapters, humaux-application, humaux-testkit, tokio]; services=[PostgreSQL(role_consolidation_worker), PostgreSQL(role_private_worker)]; env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::postgres, adapters::private_inference_rpc, application::consolidate, application::private_inference, humaux-testkit]
+//! Depends-on: crates=[async-trait, humaux-adapters, humaux-application, humaux-testkit, tokio]; services=[PostgreSQL(role_consolidation_worker), PostgreSQL(role_private_worker)]; env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::postgres, adapters::private_inference_rpc, application::consolidate, application::private_inference, humaux-testkit, private-worker::bootstrap]
 //! Called-by: [private-worker::bootstrap]
 //! Invariants: [register and claim through their typed PostgreSQL roles; use the real contribution adapter without provider dispatch]
 //! Spec: Baseline §11.8; ADR-0139
