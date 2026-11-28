@@ -1193,7 +1193,7 @@ fn hydrate_ids(
             &[],
             None,
             matches!(texts, GatedTexts::Read)
-                .then(humaux_adapters::memory_repo::canonical_text_reader),
+                .then_some(humaux_adapters::memory_repo::CANONICAL_TEXT_READER),
         ))
         .expect("hydrate the candidate");
     let gated = read

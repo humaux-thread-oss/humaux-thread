@@ -184,7 +184,7 @@ pub fn read_projection_affects<'a>(
 }
 
 /// Binds the affect query and decay policy to recall's same-snapshot re-check.
-pub fn recall_affect_reader() -> crate::read_materialize::AffectMatchReadPort {
+pub const RECALL_AFFECT_READER: crate::read_materialize::AffectMatchReadPort =
     |txn, tenant_id, memory_ids, filter| {
         Box::pin(async move {
             let rows = affects_for_memories_in_txn(txn, tenant_id, memory_ids).await?;
@@ -193,8 +193,7 @@ pub fn recall_affect_reader() -> crate::read_materialize::AffectMatchReadPort {
                 &observed(&rows, OffsetDateTime::now_utc()),
             ))
         })
-    }
-}
+    };
 
 /// [`affects_for_memories_in_txn`] on its own read-only transaction under `auth` (memory.get /
 /// memory.enumerate item enrichment, the recall mood rerank).
