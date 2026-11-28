@@ -820,7 +820,7 @@ async fn run(args: Args) -> Result<Output> {
             .await
             .map_err(|_| Failure::Infra("knowledge export worker failed".to_owned()))?,
         ["backup", "publish"] => Ok(export::publish()),
-        ["restore", "drill"] => drill::drill(&args).await,
+        ["restore", "drill"] => drill::drill(&args, bootstrap::drill_pool_connector()).await,
         ["restore", "pitr"] => drill::pitr(&args).await,
         _ => Err(Failure::Usage(USAGE.to_owned())),
     }

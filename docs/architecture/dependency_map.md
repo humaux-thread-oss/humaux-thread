@@ -3707,9 +3707,6 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - env `HUMAUX_RETRIEVAL_WORKER_GITLEAKS_BIN`
 - env `HUMAUX_RETRIEVAL_WORKER_GITLEAKS_SHA256`
 - env `HUMAUX_RETRIEVAL_WORKER_GITLEAKS_VERSION`
-- service `PostgreSQL(role_maintenance)`
-- service `PostgreSQL(role_gateway)`
-- service `PostgreSQL(role_retrieval_worker)`
 - service `PostgreSQL(owner)`
 - service `subprocess(docker)`
 
@@ -14670,7 +14667,6 @@ executed by:
 - `gateway::tests::semantic_recall_wiring`
 - `gateway::tests::service_credentials`
 - `gateway::tests::singleton`
-- `maintenance::drill`
 - `maintenance::migrate`
 - `maintenance::rls_check`
 - `maintenance::tests::i4_scan`
@@ -14739,7 +14735,6 @@ executed by:
 - `gateway::tests::semantic_recall_wiring`
 - `gateway::tests::service_credentials`
 - `maintenance::bootstrap`
-- `maintenance::drill`
 - `maintenance::health_serve`
 - `maintenance::main`
 - `maintenance::member`
@@ -14878,7 +14873,6 @@ executed by:
 - `gateway::tests::query_embedding_rpc`
 - `gateway::tests::recall_embedding_cache`
 - `gateway::tests::semantic_recall_wiring`
-- `maintenance::drill`
 - `maintenance::rebuild_cli`
 - `maintenance::tests::measure`
 - `maintenance::tests::partitions`
@@ -19211,7 +19205,6 @@ why: the onboarding library (provisioning), typed maintenance pool, quota window
 
 modules naming it:
 - `maintenance::bootstrap`
-- `maintenance::drill`
 - `maintenance::main`
 - `maintenance::member`
 - `maintenance::projection_serve::bootstrap`
