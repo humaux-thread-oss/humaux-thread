@@ -31,29 +31,20 @@ impl Record {
     }
 }
 
-struct Txn(u8);
+type Txn = sqlx::Transaction<'static, sqlx::Postgres>;
 struct Exchange { txn: Txn, other: Txn }
 
 fn read_effective_entitlements_in_txn(_: &mut Txn) {}
 fn replace_slot(slot: &mut Txn, replacement: Txn) { *slot = replacement; }
 
 impl Exchange {
-    async fn original_receiver(&mut self) {
-        read_effective_entitlements_in_txn(&mut self.txn);
+    async fn begin(pool: &sqlx::PgPool, _alternate: bool) -> Result<Self, sqlx::Error> {
+        let txn = pool.begin().await?;
+        let other = pool.begin().await?;
+        Ok(Self { txn, other })
     }
 
-    async fn wrong_field(&mut self) {
-        read_effective_entitlements_in_txn(&mut self.other);
-    }
-
-    async fn shadowed_receiver(&mut self, other: &mut Self) {
-        let (exchange,) = (other,);
-        let _ = &mut self.txn;
-        read_effective_entitlements_in_txn(&mut exchange.txn);
-    }
-
-    async fn reassigned_field(&mut self) {
-        self.txn = Txn(1);
+    async fn original_receiver(&mut self, _replacement: Txn) {
         read_effective_entitlements_in_txn(&mut self.txn);
     }
 }

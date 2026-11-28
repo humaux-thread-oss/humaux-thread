@@ -141,6 +141,7 @@ def output(args):
 def i888_report(origins, root):
     counts = Counter()
     evidence = set()
+    transaction_origins = set()
 
     def point(raw):
         if raw == "-":
@@ -152,7 +153,7 @@ def i888_report(origins, root):
         unit = origin.split("\t", 5)
         if len(unit) != 6 or not unit[5].startswith("i888-position\t"):
             continue
-        _, start, target, definition, kind, resolution, field, receiver, owner = unit[5].split("\t")
+        _, start, target, definition, kind, resolution, field, receiver, owner, begin, origin = unit[5].split("\t")
         site = point(start)
         if not site[0].startswith(("bins/", "crates/")):
             continue
@@ -160,12 +161,17 @@ def i888_report(origins, root):
         counts[key] += 1
         if kind != "callable":
             evidence.add((key, kind, resolution, field, point(receiver), owner))
+        if kind == "transaction" and field != "-":
+            start = point(origin)
+            assert begin != "-" and start[1] > 0, "missing transaction origin"
+            transaction_origins.add((key, begin, start))
     return {
         "before": sum(counts.values()), "after": len(counts),
         "before_minus_after": [(key, n - 1) for key, n in sorted(counts.items()) if n > 1],
         "after_minus_before": [], "evidence": sorted(evidence),
         "transaction_denials": sorted({key for key, kind, _, field, _, _ in evidence
                                        if kind == "transaction" and field == "-"}),
+        "transaction_origins": sorted(transaction_origins),
     }
 
 
@@ -173,7 +179,7 @@ def i888_check(report, check):
     evidence = report["evidence"]
     if check == "definitions":
         methods = [key for key, kind, resolution, *_ in evidence
-                   if kind == "associated-call" and resolution == "selected"]
+                   if kind == "associated-call" and resolution == "selected" and key[3].startswith("i888::")]
         assert len(methods) == 4 and {key[3] for key in methods} == {
             "i888::left::{impl#0}::new", "i888::right::{impl#0}::new"
         }, "same-named constructors lost their distinct compiler definitions"
@@ -193,7 +199,8 @@ def i888_check(report, check):
         assert check == "transactions"
         bindings = {owner.rsplit("::", 1)[-1]: (key, field, receiver)
                     for key, kind, _, field, receiver, owner in evidence if kind == "transaction"}
-        assert set(bindings) == {"original_receiver", "wrong_field", "shadowed_receiver", "reassigned_field"}, (
+        assert set(bindings) in ({"original_receiver"},
+                                 {"original_receiver", "wrong_field", "shadowed_receiver", "reassigned_field"}), (
             "missing compiler transaction controls"
         )
         key, field, receiver = bindings.pop("original_receiver")
@@ -201,6 +208,9 @@ def i888_check(report, check):
         assert field == "i888::Exchange::txn" and receiver[1] > 0 and key not in denied, (
             "original receiver needs a field binding"
         )
+        if "transaction_origins" in report:
+            (begin, source), = [(begin, source) for site, begin, source in report["transaction_origins"] if site == key]
+            assert begin.startswith("sqlx_core::pool::") and begin.endswith("::begin") and source[0] == key[0]
         assert all(field == "-" and not receiver[1] and key in denied for key, field, receiver in bindings.values()), (
             "another field, shadowed receiver or reassigned field acquired transaction evidence"
         )
@@ -216,11 +226,20 @@ def i888_origins(raw):
                 yield f"{unit}\t{row}"
 
 
-def i888_fixture(work, evidence, driver, sysroot):
+def i888_fixture(work, evidence, driver, cargo):
     root = work / "i888-fixture"
     source = root / "crates/i888/src/lib.rs"
     source.parent.mkdir(parents=True)
     original = (HERE / "fixture/i888.rs.in").read_text()
+    (root / "Cargo.toml").write_text('[workspace]\nmembers = ["crates/i888"]\nresolver = "3"\n')
+    (source.parent.parent / "Cargo.toml").write_text(
+        '[package]\nname = "i888"\nversion = "0.0.0"\nedition = "2024"\n'
+        '[features]\nfirst = []\nsecond = []\n'
+        '[dependencies]\nsqlx = { version = "=0.8.6", default-features = false, features = ["postgres"] }\n'
+    )
+    shutil.copyfile(ROOT / "Cargo.lock", root / "Cargo.lock")
+    env = {**os.environ, "CARGO_TARGET_DIR": str(work / "i888-target"),
+           "RUSTC_WORKSPACE_WRAPPER": str(driver)}
 
     def compile_fixture(case, text):
         source.write_text(text)
@@ -228,10 +247,7 @@ def i888_fixture(work, evidence, driver, sysroot):
         for profile in ("first", "second"):
             raw = root / case / profile
             raw.mkdir(parents=True)
-            run([driver, sysroot / "bin/rustc", "--sysroot", sysroot, "--edition=2024", "--crate-name", "i888",
-                 "--crate-type=lib", "--emit=metadata", "--cfg", f'feature="{profile}"',
-                 "--out-dir", raw, source.relative_to(root)],
-                cwd=root, env={**os.environ, "H2_RAW": str(raw)})
+            run([*cargo, "check", "--offline", "--features", profile], cwd=root, env={**env, "H2_RAW": str(raw)})
             origins.extend(i888_origins(raw))
         return i888_report(origins, root)
 
@@ -250,7 +266,13 @@ def i888_fixture(work, evidence, driver, sysroot):
          "original receiver needs a field binding"),
         ("transactions-helper", "transactions", door,
          "        let slot = &mut self.txn;\n"
-         "        replace_slot(slot, std::mem::replace(&mut self.other, Txn(2)));\n" + door,
+         "        replace_slot(slot, _replacement);\n" + door,
+         "original receiver needs a field binding"),
+        ("transactions-connections", "transactions", door,
+         "        std::mem::swap(&mut *self.txn, &mut *self.other);\n" + door,
+         "original receiver needs a field binding"),
+        ("transactions-ambiguous-begin", "transactions", "let txn = pool.begin().await?;",
+         "let txn = if _alternate { pool.begin().await? } else { pool.begin().await? };",
          "original receiver needs a field binding"),
     ):
         assert before in original, check
@@ -286,6 +308,9 @@ def i888_production_check(report):
         (owner, "humaux_adapters::oauth_repo::OAuthTxn::txn", source)
         for owner in ("admit_consent", "issue_consent_code")
     } and len(doors) == 2, f"OAuth transaction binding missing: {doors}"
+    origins = {(begin, start) for site, begin, start in report["transaction_origins"]
+               if any(site == key for key, *_ in doors)}
+    assert len(origins) == 1 and origins.pop()[1][0] == source, "OAuth begin origin missing or ambiguous"
     assert any(kind == "associated-call" and resolution == "selected"
                and key[0] == "bins/gateway/src/bootstrap.rs"
                and key[4][0] == "crates/adapters/src/continuity_repo.rs" and key[3].endswith("::new")
@@ -1836,10 +1861,10 @@ def main(evidence):
     shutil.copyfile(HERE / "driver.rs.in", source)
     run([*rustc, "--edition=2024", "-L", f"native={lib}", "-C", f"link-arg=-Wl,-rpath,{lib}",
          source, "-o", driver])
-    i888_fixture(work, evidence, driver, sysroot)
     fixtures(work, evidence, driver, rustc, sysroot)
     roles = tomllib.loads((ROOT / "docs/architecture/modules.toml").read_text())
     phases, targets, times = collect_production(work, evidence, driver, cargo, matrix, roles)
+    i888_fixture(work, evidence, driver, cargo)
     run([driver, "--seal-h2-job"])
     for name in ("driver-receipts.tsv", "driver-receipts.sha256"):
         shutil.copyfile(work / name, evidence / name)

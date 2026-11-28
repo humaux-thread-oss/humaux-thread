@@ -5594,6 +5594,7 @@ fn direction_compiler_observation(root: &Path, origins: &str) -> Result<serde_js
     let invalid = || "invalid compiler observation receipt".to_owned();
     let mut positions = BTreeMap::new();
     let mut evidence = BTreeSet::new();
+    let mut transaction_origins = BTreeSet::new();
     for origin in origins.lines() {
         let Some(record) = origin.splitn(6, '\t').nth(5) else {
             continue;
@@ -5611,6 +5612,8 @@ fn direction_compiler_observation(root: &Path, origins: &str) -> Result<serde_js
             field,
             receiver,
             owner,
+            begin,
+            origin,
         ] = fields.as_slice()
         else {
             return Err(invalid());
@@ -5626,6 +5629,13 @@ fn direction_compiler_observation(root: &Path, origins: &str) -> Result<serde_js
             *target,
             point(root, definition).ok_or_else(invalid)?,
         );
+        if *kind == "transaction" && *field != "-" {
+            let start = point(root, origin).ok_or_else(invalid)?;
+            if *begin == "-" || start.1 == 0 {
+                return Err(invalid());
+            }
+            transaction_origins.insert((key, *begin, start));
+        }
         *positions.entry(key).or_insert(0_usize) += 1;
         if *kind != "callable" {
             evidence.insert((
@@ -5656,6 +5666,7 @@ fn direction_compiler_observation(root: &Path, origins: &str) -> Result<serde_js
         "before": positions.values().sum::<usize>(), "after": positions.len(),
         "before_minus_after": duplicates, "after_minus_before": [], "evidence": evidence,
         "transaction_denials": transaction_denials,
+        "transaction_origins": transaction_origins,
     }))
 }
 
@@ -21665,8 +21676,8 @@ basis = "ADR-0139 U3; fixture"
     #[test]
     fn direction_compiler_transaction_denies_missing_handle() {
         let receipts = concat!(
-            "unit\tcrate\t\ttarget\tout\ti888-position\tcrates/test/src/lib.rs:2:3\tcrate::door\tcrates/test/src/lib.rs:9:1\ttransaction\tselected\tcrate::Exchange::txn\tcrates/test/src/lib.rs:1:8\tcrate::first\n",
-            "unit\tcrate\t\ttarget\tout\ti888-position\tcrates/test/src/lib.rs:5:3\tcrate::door\tcrates/test/src/lib.rs:9:1\ttransaction\tselected\t-\t-\tcrate::second\n",
+            "unit\tcrate\t\ttarget\tout\ti888-position\tcrates/test/src/lib.rs:2:3\tcrate::door\tcrates/test/src/lib.rs:9:1\ttransaction\tselected\tcrate::Exchange::txn\tcrates/test/src/lib.rs:1:8\tcrate::first\tsqlx_core::pool::{impl#0}::begin\tcrates/test/src/lib.rs:7:9\n",
+            "unit\tcrate\t\ttarget\tout\ti888-position\tcrates/test/src/lib.rs:5:3\tcrate::door\tcrates/test/src/lib.rs:9:1\ttransaction\tselected\t-\t-\tcrate::second\t-\t-\n",
         );
         let report = direction_compiler_observation(Path::new("/unused"), receipts).unwrap();
         assert_eq!(
