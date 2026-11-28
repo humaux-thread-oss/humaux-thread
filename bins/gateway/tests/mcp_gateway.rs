@@ -1,5 +1,5 @@
 //! `gateway::tests::mcp_gateway` — Native MCP -> Gateway actual PostgreSQL acceptance.
-//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-infra-cell, humaux-local-secret-scan, humaux-projection, humaux-protocol, humaux-retrieval, humaux-retrieval-provider, humaux-retrieval-worker, humaux-telemetry, humaux-testkit, postgres, serde_json, sha2, time, tokio, uuid]; services=[PostgreSQL(role_consolidation_worker), PostgreSQL(role_gateway) r=[control.audit_events, control.quota_windows, control.usage_reservations, control.users, ops.commit_seq_seq, ops.retrieval_query_log, private.continuity_facet_memory_links, private.continuity_facet_slots, private.continuity_facet_versions, private.curation_candidates, private.events, private.evidence_affects, private.evidence_sources, private.evidence_subjects, private.identity_note_materializations, private.memory_applicability, private.note_heads, private.subject_keys, private.task_binding_grants, public.humaux_test_restore_fault_, public.humaux_test_supersede_fault_] w=[control.api_keys, control.confirm_tokens, control.memberships, control.operation_receipts, control.private_reasoning_domains, control.tenants, control.workspace_memberships, control.workspaces, coord.task_runs, coord.tasks, coord.workspace_unfiled_projects, ops.memory_lifecycle_events, ops.outbox, ops.selection_snapshots, private.context_bindings, private.continuity_projects, private.distill_candidates, private.evidence_edges, private.evidence_objects, private.evidence_projects, private.evidence_subjects, private.evidence_task_runs, private.memory_affects, private.memory_consolidation_inputs, private.memory_consolidation_runs, private.memory_evidence, private.memory_project_revocations, private.memory_projects, private.memory_records, private.memory_subject_presence, private.memory_subjects, private.project_facets, private.project_subject_relations, private.subject_roles, private.subjects, projection.embedding_fingerprints, projection.private_memory_points, projection.rebuild_runs, projection.stream_checkpoints, projection.stream_log, projection.tenant_placements] x=[control.bump_user_security_epoch, control.onboard_workspace, control.set_workspace_membership, projection.rebuild_close, projection.rebuild_open], PostgreSQL(role_maintenance), PostgreSQL(role_retrieval_worker), Qdrant(*), UDS(retrieval-worker), UDS(serve), subprocess(humaux-gateway), subprocess(kill), HTTP(gateway)]; env=[CARGO_BIN_EXE_humaux-gateway, CARGO_PKG_VERSION, HUMAUX_BUILD_GIT_SHA, HUMAUX_BUILD_TIME, HUMAUX_GATEWAY_ADMISSION_BODY_READ_TIMEOUT_MS, HUMAUX_GATEWAY_ADMISSION_CONCURRENCY, HUMAUX_GATEWAY_ADMISSION_MAX_WAIT_MS, HUMAUX_GATEWAY_ADMISSION_PER_KEY_LIMIT, HUMAUX_GATEWAY_ADMISSION_QUEUE_DEPTH, HUMAUX_GATEWAY_ALLOWED_HOSTS, HUMAUX_GATEWAY_ALLOWED_ORIGINS, HUMAUX_GATEWAY_BIND_ADDR, HUMAUX_GATEWAY_CONFIRM_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_CONTEXT_MANDATORY_TOKENS, HUMAUX_GATEWAY_CONTEXT_TOTAL_TOKENS, HUMAUX_GATEWAY_CREDENTIAL_PEPPER_HEX, HUMAUX_GATEWAY_DEPLOYMENT, HUMAUX_GATEWAY_ENUMERATION_MANIFEST_CAP, HUMAUX_GATEWAY_ENUMERATION_TTL_SECONDS, HUMAUX_GATEWAY_FINALIZE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_GLOBAL_DENYLIST, HUMAUX_GATEWAY_GLOBAL_EMERGENCY_ALLOWLIST, HUMAUX_GATEWAY_HANDLER_TIMEOUT_SECONDS, HUMAUX_GATEWAY_MAX_FORWARDED_HOPS, HUMAUX_GATEWAY_MAX_REQUEST_BODY_BYTES, HUMAUX_GATEWAY_MCP_LEGACY_ENABLED, HUMAUX_GATEWAY_METRICS_ADDR, HUMAUX_GATEWAY_MOOD_HALF_LIFE_SECONDS, HUMAUX_GATEWAY_PG_ACQUIRE_TIMEOUT_MS, HUMAUX_GATEWAY_PG_DSN, HUMAUX_GATEWAY_PG_IDLE_IN_TRANSACTION_TIMEOUT_MS, HUMAUX_GATEWAY_PG_IDLE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_PG_MAX_LIFETIME_SECONDS, HUMAUX_GATEWAY_PG_POOL_MAX_CONNECTIONS, HUMAUX_GATEWAY_PG_POOL_MIN_CONNECTIONS, HUMAUX_GATEWAY_PG_STATEMENT_TIMEOUT_MS, HUMAUX_GATEWAY_PROJECTION_LAG_SECONDS, HUMAUX_GATEWAY_RATE_LOCK_TIMEOUT_MS, HUMAUX_GATEWAY_RATE_PREAUTH_IPV6_PREFIX_BITS, HUMAUX_GATEWAY_READINESS_REFRESH_SECONDS, HUMAUX_GATEWAY_REMEMBER_DATA_CLASS, HUMAUX_GATEWAY_REMEMBER_DOMAIN, HUMAUX_GATEWAY_REMEMBER_EVENT_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_VERSION, HUMAUX_GATEWAY_REMEMBER_REASONING_DOMAIN_ID, HUMAUX_GATEWAY_REMEMBER_SCOPE_KIND, HUMAUX_GATEWAY_REMEMBER_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_REMEMBER_VISIBILITY_CLASS, HUMAUX_GATEWAY_REPLAY_TTL_SECONDS, HUMAUX_GATEWAY_RESERVATION_TTL_SECONDS, HUMAUX_GATEWAY_RETRIEVAL_PROFILE_TOP_K, HUMAUX_GATEWAY_TOKEN_HMAC_KEY, HUMAUX_GATEWAY_TRUSTED_PROXY_CIDRS, HUMAUX_GATEWAY_UNDO_WINDOW_SECONDS, HUMAUX_GATEWAY_UNKNOWN, HUMAUX_RETRIEVAL_WORKER_PG_DSN, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_GITLEAKS_SHA256, HUMAUX_TEST_GITLEAKS_VERSION, HUMAUX_TEST_PG_DSN, HUMAUX_TEST_QDRANT_PORT]; modules=[adapters::confirm_token_repo, adapters::consolidate_repo, adapters::context_repo, adapters::continuity_repo, adapters::coord_repo, adapters::forget_repo, adapters::grep_repo, adapters::membership_repo, adapters::operation_receipt, adapters::postgres, adapters::qdrant, adapters::remember, adapters::retrieve, adapters::subject_repo, adapters::tests::support::operation_receipt_fixture, application::recall_read, application::retrieval_embedding_port, contracts::retrieval_config, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::memory, domain::selection, domain::subject, gateway::bootstrap, gateway::context, gateway::guard, gateway::limiter, gateway::mcp_application, gateway::recall, gateway::remember, gateway::retrieval_embedding_client, gateway::tests::support::guard_limiter, humaux-local-secret-scan, humaux-telemetry, humaux-testkit, infra-cell::permit, infra-cell::resource, infra-cell::transport, projection::card, projection::stream, protocol::edge, protocol::mcp, protocol::mcp_catalog, retrieval-provider::adapters, retrieval-provider::contract, retrieval-worker::rpc, retrieval::request, retrieval::rerank, telemetry::degrade, telemetry::metrics, testkit::tests::pair::projection_lag_terminal]
+//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-infra-cell, humaux-local-secret-scan, humaux-projection, humaux-protocol, humaux-retrieval, humaux-retrieval-provider, humaux-retrieval-worker, humaux-telemetry, humaux-testkit, postgres, serde_json, sha2, time, tokio, uuid]; services=[PostgreSQL(owner) r=[coord.tasks] w=[coord.tasks] x=[coord.change_task_customer_binding], PostgreSQL(role_consolidation_worker), PostgreSQL(role_gateway) r=[control.audit_events, control.quota_windows, control.usage_reservations, control.users, ops.commit_seq_seq, ops.retrieval_query_log, private.continuity_facet_memory_links, private.continuity_facet_slots, private.continuity_facet_versions, private.curation_candidates, private.events, private.evidence_affects, private.evidence_sources, private.evidence_subjects, private.identity_note_materializations, private.memory_applicability, private.note_heads, private.subject_keys, private.task_binding_grants, public.humaux_test_restore_fault_, public.humaux_test_supersede_fault_] w=[control.api_keys, control.confirm_tokens, control.memberships, control.operation_receipts, control.private_reasoning_domains, control.tenants, control.workspace_memberships, control.workspaces, coord.task_runs, coord.tasks, coord.workspace_unfiled_projects, ops.memory_lifecycle_events, ops.outbox, ops.selection_snapshots, private.context_bindings, private.continuity_projects, private.distill_candidates, private.evidence_edges, private.evidence_objects, private.evidence_projects, private.evidence_subjects, private.evidence_task_runs, private.memory_affects, private.memory_consolidation_inputs, private.memory_consolidation_runs, private.memory_evidence, private.memory_project_revocations, private.memory_projects, private.memory_records, private.memory_subject_presence, private.memory_subjects, private.project_facets, private.project_subject_relations, private.subject_roles, private.subjects, projection.embedding_fingerprints, projection.private_memory_points, projection.rebuild_runs, projection.stream_checkpoints, projection.stream_log, projection.tenant_placements] x=[control.bump_user_security_epoch, control.onboard_workspace, control.set_workspace_membership, projection.rebuild_close, projection.rebuild_open], PostgreSQL(role_maintenance), PostgreSQL(role_retrieval_worker), Qdrant(*), UDS(retrieval-worker), UDS(serve), subprocess(humaux-gateway), subprocess(kill), HTTP(gateway)]; env=[CARGO_BIN_EXE_humaux-gateway, CARGO_PKG_VERSION, HUMAUX_BUILD_GIT_SHA, HUMAUX_BUILD_TIME, HUMAUX_GATEWAY_ADMISSION_BODY_READ_TIMEOUT_MS, HUMAUX_GATEWAY_ADMISSION_CONCURRENCY, HUMAUX_GATEWAY_ADMISSION_MAX_WAIT_MS, HUMAUX_GATEWAY_ADMISSION_PER_KEY_LIMIT, HUMAUX_GATEWAY_ADMISSION_QUEUE_DEPTH, HUMAUX_GATEWAY_ALLOWED_HOSTS, HUMAUX_GATEWAY_ALLOWED_ORIGINS, HUMAUX_GATEWAY_BIND_ADDR, HUMAUX_GATEWAY_CONFIRM_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_CONTEXT_MANDATORY_TOKENS, HUMAUX_GATEWAY_CONTEXT_TOTAL_TOKENS, HUMAUX_GATEWAY_CREDENTIAL_PEPPER_HEX, HUMAUX_GATEWAY_DEPLOYMENT, HUMAUX_GATEWAY_ENUMERATION_MANIFEST_CAP, HUMAUX_GATEWAY_ENUMERATION_TTL_SECONDS, HUMAUX_GATEWAY_FINALIZE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_GLOBAL_DENYLIST, HUMAUX_GATEWAY_GLOBAL_EMERGENCY_ALLOWLIST, HUMAUX_GATEWAY_HANDLER_TIMEOUT_SECONDS, HUMAUX_GATEWAY_MAX_FORWARDED_HOPS, HUMAUX_GATEWAY_MAX_REQUEST_BODY_BYTES, HUMAUX_GATEWAY_MCP_LEGACY_ENABLED, HUMAUX_GATEWAY_METRICS_ADDR, HUMAUX_GATEWAY_MOOD_HALF_LIFE_SECONDS, HUMAUX_GATEWAY_PG_ACQUIRE_TIMEOUT_MS, HUMAUX_GATEWAY_PG_DSN, HUMAUX_GATEWAY_PG_IDLE_IN_TRANSACTION_TIMEOUT_MS, HUMAUX_GATEWAY_PG_IDLE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_PG_MAX_LIFETIME_SECONDS, HUMAUX_GATEWAY_PG_POOL_MAX_CONNECTIONS, HUMAUX_GATEWAY_PG_POOL_MIN_CONNECTIONS, HUMAUX_GATEWAY_PG_STATEMENT_TIMEOUT_MS, HUMAUX_GATEWAY_PROJECTION_LAG_SECONDS, HUMAUX_GATEWAY_RATE_LOCK_TIMEOUT_MS, HUMAUX_GATEWAY_RATE_PREAUTH_IPV6_PREFIX_BITS, HUMAUX_GATEWAY_READINESS_REFRESH_SECONDS, HUMAUX_GATEWAY_REMEMBER_DATA_CLASS, HUMAUX_GATEWAY_REMEMBER_DOMAIN, HUMAUX_GATEWAY_REMEMBER_EVENT_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_VERSION, HUMAUX_GATEWAY_REMEMBER_REASONING_DOMAIN_ID, HUMAUX_GATEWAY_REMEMBER_SCOPE_KIND, HUMAUX_GATEWAY_REMEMBER_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_REMEMBER_VISIBILITY_CLASS, HUMAUX_GATEWAY_REPLAY_TTL_SECONDS, HUMAUX_GATEWAY_RESERVATION_TTL_SECONDS, HUMAUX_GATEWAY_RETRIEVAL_PROFILE_TOP_K, HUMAUX_GATEWAY_TOKEN_HMAC_KEY, HUMAUX_GATEWAY_TRUSTED_PROXY_CIDRS, HUMAUX_GATEWAY_UNDO_WINDOW_SECONDS, HUMAUX_GATEWAY_UNKNOWN, HUMAUX_RETRIEVAL_WORKER_PG_DSN, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_GITLEAKS_SHA256, HUMAUX_TEST_GITLEAKS_VERSION, HUMAUX_TEST_PG_DSN, HUMAUX_TEST_QDRANT_PORT]; modules=[adapters::confirm_token_repo, adapters::consolidate_repo, adapters::context_repo, adapters::continuity_repo, adapters::coord_repo, adapters::forget_repo, adapters::grep_repo, adapters::membership_repo, adapters::operation_receipt, adapters::postgres, adapters::qdrant, adapters::remember, adapters::retrieve, adapters::subject_repo, adapters::tests::support::operation_receipt_fixture, application::recall_read, application::retrieval_embedding_port, contracts::retrieval_config, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::memory, domain::selection, domain::subject, gateway::bootstrap, gateway::context, gateway::guard, gateway::limiter, gateway::mcp_application, gateway::recall, gateway::remember, gateway::retrieval_embedding_client, gateway::tests::support::guard_limiter, humaux-local-secret-scan, humaux-telemetry, humaux-testkit, infra-cell::permit, infra-cell::resource, infra-cell::transport, projection::card, projection::stream, protocol::edge, protocol::mcp, protocol::mcp_catalog, retrieval-provider::adapters, retrieval-provider::contract, retrieval-worker::rpc, retrieval::request, retrieval::rerank, telemetry::degrade, telemetry::metrics, testkit::tests::pair::projection_lag_terminal]
 //! Called-by: [cargo-test]
 //! Invariants: [each test wires its own PostgreSQL/Qdrant/UDS fixtures and gateway subprocess; no test depends on state left by another test]
 //! Spec: Baseline §33.10; §34.0.1; ADR-0030; ADR-0031; ADR-0054; ADR-0056
@@ -4653,6 +4653,7 @@ struct RecallFailureProbe {
     calls: AtomicUsize,
     sparse: AtomicUsize,
     stall_dense: AtomicBool,
+    pause_after_dense: std::sync::Mutex<Option<Arc<(tokio::sync::Notify, tokio::sync::Notify)>>>,
 }
 
 #[derive(Clone, Copy)]
@@ -4695,6 +4696,7 @@ impl RecallFailureProbe {
             calls: AtomicUsize::new(0),
             sparse: AtomicUsize::new(0),
             stall_dense: AtomicBool::new(false),
+            pause_after_dense: std::sync::Mutex::new(None),
         }
     }
 
@@ -5079,7 +5081,16 @@ impl IntraCellHttpTransport for ObservedRecallTransport {
                 G8DenseFault::Healthy | G8DenseFault::Provider | G8DenseFault::RateLimited => {}
             }
         }
+        let dense = !sparse && request.path.contains("/points/query");
         let response = self.inner.execute(permit, request).await?;
+        if dense {
+            let pause = self.probe.pause_after_dense.lock().unwrap().take();
+            if let Some(pause) = pause {
+                assert_eq!(response.status, 200);
+                pause.0.notify_one();
+                pause.1.notified().await;
+            }
+        }
         if sparse {
             if let Some(relay) = &self.probe.read_relay {
                 assert_eq!(response.status, 200, "real Qdrant completed before PG loss");
@@ -7970,7 +7981,8 @@ async fn check_startup_claims(
 
 #[test]
 #[ignore = "lane(a:request_guard) requires isolated PostgreSQL, the pinned scanner and disposable Qdrant"]
-fn context_startup_reference_widens_before_customer_gate() {
+#[allow(clippy::too_many_lines)] // One fixture compares ranks and counts across window sizes.
+fn context_startup_reference_qualifies_before_candidate_cutoff() {
     run_db_fixture::<Fixture, _>("reuse_r3_full_window", |mut handle| {
         let probe = Arc::new(RecallFailureProbe {
             dense: G8DenseFault::Healthy,
@@ -7997,11 +8009,20 @@ fn context_startup_reference_widens_before_customer_gate() {
         let wide = (4 * request.cand_k())
             .min(humaux_contracts::retrieval_config::RETRIEVAL_CANDIDATE_CAP)
             as usize;
-        let ([current, ..], _, mut points) = seed_recall_project_fixture_with_types(
+        let ([current, ..], task, mut points) = seed_recall_project_fixture_with_types(
             &mut handle,
             REUSE_R3_QUERY,
             |i| json!({"key_claim": if i < wide { format!("foreign window bait {i}") } else { format!("eligible method {i}") }}),
             &vec!["LESSON"; wide + 3],
+        );
+        let customer = seed_startup_customer(&mut handle, "R3 window current customer");
+        change_startup_fixture_binding(
+            &mut handle,
+            task,
+            current,
+            Some(customer),
+            &[customer],
+            points[wide].record.evidence_id,
         );
         let foreign = seed_startup_customer(&mut handle, "R3 window unrelated customer");
         let query = semantic_vector(REUSE_R3_QUERY);
@@ -8015,30 +8036,57 @@ fn context_startup_reference_widens_before_customer_gate() {
         let runtime = handle.rt.handle().clone();
         let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             runtime.block_on(async {
-            create_semantic_collection(&harness.transport, &harness.registry, &harness.collection).await;
-            upsert_recall_points(&harness, &handle, &points[wide..]).await;
-            let (address, server) = start(harness.app.take().unwrap()).await;
-            let client = ContextWire { address, bearer: &harness.bearer, legacy: false };
-            let args = json!({"workspace_id":handle.workspace_id,"reference":{
-                "project_id":current,"query":REUSE_R3_QUERY
-            }});
-            let before = startup_call(client, args.clone()).await;
-            assert_eq!(startup_items(&before).len(), 3);
-            upsert_recall_points(&harness, &handle, &points[..narrow]).await;
-            let mut original_window = args.clone();
-            original_window["reference"]["candidate_multiplier"] = json!(1);
-            let old = startup_call(client, original_window).await;
-            let after = startup_call(client, args.clone()).await;
-            assert!(startup_items(&old).is_empty(), "narrow window must be fully occupied by foreign bait: {old}");
-            assert_eq!(startup_items(&after), startup_items(&before), "overfetch must recover all eligible methods after a full narrow window");
-            upsert_recall_points(&harness, &handle, &points[narrow..wide]).await;
-            let saturated = startup_call(client, args).await;
-            assert!(startup_items(&saturated).is_empty(), "the bounded wide window can still saturate: {saturated}");
-            assert_eq!(probe.calls.load(Ordering::SeqCst), 4);
-            println!("R3 full-window measured: narrow={narrow} wide={wide}; eligible before={}, narrow-baited={}, wide-recovered={}, wide-baited={}",
-                startup_items(&before).len(), startup_items(&old).len(), startup_items(&after).len(), startup_items(&saturated).len());
-            server.abort();
-        })
+                create_semantic_collection(
+                    &harness.transport,
+                    &harness.registry,
+                    &harness.collection,
+                )
+                .await;
+                upsert_recall_points(&harness, &handle, &points[wide..]).await;
+                let (address, server) = start(harness.app.take().unwrap()).await;
+                let client = ContextWire {
+                    address,
+                    bearer: &harness.bearer,
+                    legacy: false,
+                };
+                let args = json!({"workspace_id":handle.workspace_id,"task_id":task,"reference":{
+                    "project_id":current,"query":REUSE_R3_QUERY
+                }});
+                let before = startup_call(client, args.clone()).await;
+                assert_eq!(startup_items(&before).len(), 3);
+                upsert_recall_points(&harness, &handle, &points[..narrow]).await;
+                let mut original_window = args.clone();
+                original_window["reference"]["candidate_multiplier"] = json!(1);
+                let narrow_result = startup_call(client, original_window).await;
+                let after = startup_call(client, args.clone()).await;
+                assert_eq!(
+                    startup_items(&narrow_result),
+                    startup_items(&before),
+                    "qualification precedes the narrow cutoff"
+                );
+                assert_eq!(
+                    startup_items(&after),
+                    startup_items(&before),
+                    "qualified ranking is invariant under a full narrow window"
+                );
+                upsert_recall_points(&harness, &handle, &points[narrow..wide]).await;
+                let saturated = startup_call(client, args).await;
+                assert_eq!(
+                    startup_items(&saturated),
+                    startup_items(&before),
+                    "higher-ranked unrelated records cannot crowd out the qualified references"
+                );
+                assert_eq!(probe.calls.load(Ordering::SeqCst), 4);
+                let counts = wait_startup_query_log(&mut handle, 4).await;
+                assert_eq!(counts.len(), 4, "one measured query per startup");
+                assert!(
+                    counts
+                        .iter()
+                        .all(|row| (row.1, row.2, row.3) == (3, Some(3), 3)),
+                    "qualified counts are invariant: {counts:?}"
+                );
+                server.abort();
+            })
         }));
         runtime.block_on(delete_semantic_collection(
             &harness.transport,
@@ -8053,6 +8101,202 @@ fn startup_items(content: &Value) -> &[Value] {
     content["reference"]["items"]
         .as_array()
         .map_or(&[], Vec::as_slice)
+}
+
+fn change_startup_fixture_binding(
+    handle: &mut Handle,
+    task: Uuid,
+    project: Uuid,
+    customer: Option<Uuid>,
+    identities: &[Uuid],
+    evidence: Uuid,
+) {
+    // dep: PostgreSQL(owner) — set the confirmed binding of this disposable task fixture.
+    let mut txn = handle.admin.transaction().unwrap();
+    txn.execute(
+        "SELECT set_config('humaux.tenant_id', $1, true)",
+        &[&handle.tenant_id.to_string()],
+    )
+    .unwrap();
+    let task_row = txn.query_one("SELECT task_project_version, customer_binding_version FROM coord.tasks WHERE task_id=$1", &[&task]).unwrap();
+    let (project_version, binding_version): (i64, i64) = (task_row.get(0), task_row.get(1));
+    let new_version: i64 = txn
+        .query_one(
+            "SELECT coord.change_task_customer_binding($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
+            &[
+                &handle.tenant_id,
+                &task,
+                &project,
+                &vec![handle.workspace_id],
+                &project_version,
+                &binding_version,
+                &customer,
+                &identities,
+                &customer.into_iter().collect::<Vec<_>>(),
+                &evidence,
+            ],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(new_version, binding_version + 1);
+    txn.commit().unwrap();
+}
+
+async fn startup_after_dense_change(
+    client: ContextWire<'_>,
+    args: Value,
+    probe: &RecallFailureProbe,
+    change: impl FnOnce(),
+) -> Value {
+    let pause = Arc::new((tokio::sync::Notify::new(), tokio::sync::Notify::new()));
+    *probe.pause_after_dense.lock().unwrap() = Some(pause.clone());
+    let (result, ()) = tokio::join!(startup_call(client, args), async {
+        tokio::time::timeout(Duration::from_secs(5), pause.0.notified())
+            .await
+            .expect("ranking reached the final snapshot interleave");
+        tokio::task::block_in_place(change);
+        pause.1.notify_one();
+    });
+    result
+}
+
+#[test]
+#[ignore = "lane(a:request_guard) requires isolated PostgreSQL, the pinned scanner and disposable Qdrant"]
+#[allow(clippy::too_many_lines)] // All interleavings use the same task and binding history.
+fn context_startup_reference_uses_current_binding_and_rechecks_final_snapshot() {
+    run_db_fixture::<Fixture, _>("adr0141_r3_current_binding", |mut handle| {
+        let probe = Arc::new(RecallFailureProbe {
+            dense: G8DenseFault::Healthy,
+            enable_sparse: Some(false),
+            ..RecallFailureProbe::new(false)
+        });
+        let mut harness =
+            recall_harness_with(&mut handle, "r3_current_binding", Some(probe.clone()));
+        let labels = [
+            "Current-method marker",
+            "Other-method marker",
+            "Mixed-method marker",
+            "Other-evidence marker",
+            "Neutral-method marker",
+        ];
+        let ([current, other, ..], task, points) = seed_recall_project_fixture_with_types(
+            &mut handle,
+            REUSE_R3_QUERY,
+            |i| json!({"key_claim": labels[i], "summary": format!("Summary {}", labels[i])}),
+            &["LESSON"; 5],
+        );
+        let a = seed_startup_customer(&mut handle, "Current customer");
+        let a_alias = seed_subject_row(&mut handle, "Current customer alias");
+        let b = seed_startup_customer(&mut handle, "Other customer");
+        handle
+            .admin
+            .execute(
+                "UPDATE private.subjects SET merged_into=$1 WHERE subject_id=$2",
+                &[&a, &a_alias],
+            )
+            .unwrap();
+        handle.admin.execute("UPDATE private.continuity_projects SET title='Other-project marker' WHERE project_id=$1", &[&other]).unwrap();
+        for (i, subject) in [(0, a), (1, b), (2, a), (2, b), (3, a)] {
+            link_memory_subject(&mut handle, points[i].record.memory_id, subject);
+        }
+        declare_fixture_evidence(&mut handle, points[3].record.evidence_id, b);
+        let evidence = points[4].record.evidence_id;
+        change_startup_fixture_binding(
+            &mut handle,
+            task,
+            current,
+            Some(a),
+            &[a, a_alias],
+            evidence,
+        );
+        let runtime = handle.rt.handle().clone();
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            runtime.block_on(async {
+                create_semantic_collection(&harness.transport, &harness.registry, &harness.collection).await;
+                upsert_recall_points(&harness, &handle, &points).await;
+                let (address, server) = start(harness.app.take().unwrap()).await;
+                let client = ContextWire { address, bearer: &harness.bearer, legacy: false };
+                let ordinary = json!({"workspace_id":handle.workspace_id,"task_id":task});
+                let mut requested = ordinary.clone();
+                requested["reference"] = json!({"query": REUSE_R3_QUERY, "subject_ids": [a_alias]});
+                let result = startup_call(client, requested.clone()).await;
+                let whole = result.to_string();
+                for i in [1, 2, 3] {
+                    assert!(!whole.contains(labels[i]), "scope closure {i}: {whole}");
+                    assert!(!whole.contains(&points[i].record.memory_id.to_string()), "{whole}");
+                    assert!(!whole.contains(&points[i].record.evidence_id.to_string()), "{whole}");
+                }
+                assert!(!whole.contains("Other-project marker") && !whole.contains(&other.to_string()), "[source-title] {whole}");
+                assert_eq!(startup_items(&result).len(), 2, "confirmed alias reference: {result}");
+                let reference = result["reference"].to_string();
+                assert!(reference.contains(labels[0]) && reference.contains(labels[4]), "{reference}");
+                assert_same_startup_base(&startup_call(client, ordinary.clone()).await, {
+                    let mut base = result;
+                    base.as_object_mut().unwrap().remove("reference");
+                    base
+                });
+                let mut conflict = requested.clone();
+                conflict["reference"]["subject_ids"] = json!([b]);
+                let calls = probe.calls.load(Ordering::SeqCst);
+                let refused = startup_call(client, conflict).await;
+                assert!(refused.get("reference").is_none(), "[binding-declaration] {refused}");
+                assert_eq!(probe.calls.load(Ordering::SeqCst), calls);
+                let mut wrong_project = requested.clone();
+                wrong_project["reference"]["project_id"] = json!(other);
+                assert!(startup_call(client, wrong_project).await.get("reference").is_none());
+
+                requested["reference"] = json!({"query": REUSE_R3_QUERY});
+                let role_changed = startup_after_dense_change(client, requested.clone(), &probe, || {
+                    handle.admin.execute("INSERT INTO private.subject_roles (tenant_id,subject_id,role) VALUES ($1,$2,'CUSTOMER')", &[&handle.tenant_id, &a_alias]).unwrap();
+                }).await;
+                assert!(role_changed.get("reference").is_none(), "[binding-role] the effective roles changed: {role_changed}");
+                tokio::task::block_in_place(|| handle.admin.execute("DELETE FROM private.subject_roles WHERE tenant_id=$1 AND subject_id=$2 AND role='CUSTOMER'", &[&handle.tenant_id, &a_alias]).unwrap());
+                let task_advanced = startup_after_dense_change(client, requested.clone(), &probe, || {
+                    handle.admin.execute("UPDATE coord.tasks SET task_project_version=task_project_version+1 WHERE task_id=$1", &[&task]).unwrap();
+                }).await;
+                assert!(task_advanced.get("reference").is_none(), "[task-version] the task version advanced: {task_advanced}");
+                let stale = startup_after_dense_change(client, requested.clone(), &probe, || {
+                    change_startup_fixture_binding(&mut handle, task, current, Some(b), &[b], evidence);
+                }).await;
+                assert!(stale.get("reference").is_none(), "[binding-version] the finished ranking belongs to the prior confirmation: {stale}");
+                let fresh = startup_call(client, requested.clone()).await;
+                let reference = fresh["reference"].to_string();
+                assert!(reference.contains(labels[1]) && reference.contains(labels[4]), "[fresh-binding] {fresh}");
+                assert!(!reference.contains(labels[0]), "[fresh-binding] {fresh}");
+
+                let changed = startup_after_dense_change(client, requested.clone(), &probe, || {
+                    handle.admin.execute("UPDATE private.subjects SET merged_into=$1 WHERE subject_id=$2", &[&b, &a_alias]).unwrap();
+                }).await;
+                assert!(changed.get("reference").is_none(), "[binding-identity] the same root now has a different scope: {changed}");
+
+                tokio::task::block_in_place(|| change_startup_fixture_binding(&mut handle, task, current, Some(b), &[b, a_alias], evidence));
+                let revoked = startup_after_dense_change(client, requested.clone(), &probe, || {
+                    change_startup_fixture_binding(&mut handle, task, current, None, &[], evidence);
+                }).await;
+                assert!(revoked.get("reference").is_none(), "[binding-revoked] {revoked}");
+                let unbound = startup_call(client, requested.clone()).await;
+                assert_eq!(startup_items(&unbound).len(), 1, "{unbound}");
+                assert!(unbound["reference"].to_string().contains(labels[4]), "{unbound}");
+
+                tokio::task::block_in_place(|| change_startup_fixture_binding(&mut handle, task, current, Some(b), &[b, a_alias], evidence));
+                let moved = startup_after_dense_change(client, requested.clone(), &probe, || {
+                    change_startup_fixture_binding(&mut handle, task, current, None, &[], evidence);
+                    handle.admin.execute("UPDATE coord.tasks SET project_id=$2, task_project_version=task_project_version+1 WHERE task_id=$1", &[&task, &other]).unwrap();
+                }).await;
+                assert!(moved.get("reference").is_none(), "[task-moved] {moved}");
+                let new_project = startup_call(client, requested).await;
+                assert_eq!(startup_items(&new_project).len(), 1, "{new_project}");
+                assert!(new_project["reference"].to_string().contains(labels[4]), "{new_project}");
+                server.abort();
+            })
+        }));
+        runtime.block_on(delete_semantic_collection(
+            &harness.transport,
+            &harness.registry,
+            &harness.collection,
+        ));
+        finish_recall_project_fixture(&mut handle, run);
+    });
 }
 
 #[test]
@@ -8145,7 +8389,7 @@ async fn assert_startup_query_log(
     let returned_count = i32::try_from(returned.len()).unwrap();
     assert_eq!(visible, Some(27));
     assert_eq!(returned_count, 5);
-    assert_eq!(expanded, vec![(100, 26, visible, returned_count)]);
+    assert_eq!(expanded, vec![(100, 26, Some(26), returned_count)]);
     assert_eq!(normal, vec![expanded[0], (25, 25, visible, returned_count)]);
     assert_eq!(recall["provenance"]["profile"]["cand_k"], 25);
     assert_eq!(recall["completeness"]["candidate_count"], 25);
