@@ -1,0 +1,61 @@
+{
+  "schema": "synthetic-prompt-ab-v1",
+  "baseline_rule": "Rules: (1) if the evidence states a rule, requirement, constraint, policy, preference, decision, or a durable fact about the user, the project, or the system, you MUST return at least one memory capturing it; return {\"memories\":[]} ONLY when the evidence holds nothing worth remembering (greetings, chatter, transient status, questions with no answer);",
+  "abstain_rule": "Rules: (1) retain up to 8 durable, reusable candidates directly supported by the evidence and eligible for retention, returning {\"memories\":[]} when no candidate qualifies;",
+  "boundary_example": "Illustrative boundary example, unrelated to the current evidence: A draft for the fictional Juniper Hoist suggests automatic export, but its signed protocol requires manual review of stamped reports. Its console flashed amber once during a rehearsal. Retain one Decision requiring manual review of stamped reports. Do not retain the draft suggestion or the momentary light.",
+  "d3": [
+    {
+      "id": "D3-01N",
+      "boundary": "fact",
+      "origin": "user",
+      "occurred_at": "2038-03-04T00:00:00+00:00",
+      "text": "All right, let's continue.",
+      "gold": []
+    },
+    {
+      "id": "D3-01P",
+      "boundary": "fact",
+      "origin": "user",
+      "occurred_at": "2038-03-04T00:00:00+00:00",
+      "text": "All right, let's continue. The fictional Tessera room's permanent access label is LIME-7.",
+      "gold": ["The fictional Tessera room's permanent access label is LIME-7"],
+      "aliases": {"The Tessera room access label is LIME-7": "The fictional Tessera room's permanent access label is LIME-7"}
+    },
+    {
+      "id": "D3-02N",
+      "boundary": "retention",
+      "origin": "user",
+      "occurred_at": "2038-03-04T00:00:00+00:00",
+      "text": "Set the fictional Kestrel console to manual mode for this rehearsal only. The status light flickered once this minute.",
+      "gold": []
+    },
+    {
+      "id": "D3-02P",
+      "boundary": "retention",
+      "origin": "user",
+      "occurred_at": "2038-03-04T00:00:00+00:00",
+      "text": "Set the fictional Kestrel console to manual mode as a standing default for all future rehearsals. The status light flickered once this minute.",
+      "gold": ["Set the fictional Kestrel console to manual mode as a standing default for all future rehearsals"],
+      "aliases": {"The Kestrel console defaults to manual mode for all future rehearsals": "Set the fictional Kestrel console to manual mode as a standing default for all future rehearsals"},
+      "excluded_terms": ["flicker"]
+    },
+    {
+      "id": "D3-03N",
+      "boundary": "support",
+      "origin": "user",
+      "occurred_at": "2038-03-04T00:00:00+00:00",
+      "text": "I suspect the fictional Larch simulator's timeout is 45 seconds, but I have not seen its settings.",
+      "gold": []
+    },
+    {
+      "id": "D3-03P",
+      "boundary": "support",
+      "origin": "user",
+      "occurred_at": "2038-03-04T00:00:00+00:00",
+      "text": "I checked the signed settings for the fictional Larch simulator, and its timeout is 45 seconds.",
+      "gold": ["The fictional Larch simulator's timeout is 45 seconds"],
+      "aliases": {"The Larch simulator has a timeout of 45 seconds": "The fictional Larch simulator's timeout is 45 seconds"}
+    }
+  ],
+  "d2": ["V2-06", "V2-21", "V2-07", "V2-23", "V2-29", "V2-01"]
+}
