@@ -8004,8 +8004,11 @@ async fn check_recent_task_customer(
         ("same-task-mixed", &mixed_customer, mixed),
         ("linked-memory-closure", &linked_evidence, linked),
     ] {
-        let actual = startup_call(wire, args(receipt)).await;
-        assert_recent_matches_clean(&base, actual, case, receipt, body, foreign_id);
+        let (status, response) = wire
+            .request("tools/call", call_params("context", args(receipt)))
+            .await;
+        assert_eq!(status, 200, "{response}");
+        assert_recent_matches_clean(&base, &response, case, receipt, body, foreign_id);
     }
     tokio::task::block_in_place(|| {
         change_startup_fixture_binding(handle, task, project, None, &[], allowed_evidence);
@@ -8025,13 +8028,14 @@ async fn check_recent_task_customer(
 
 fn assert_recent_matches_clean(
     base: &Value,
-    actual: Value,
+    response: &Value,
     case: &str,
     receipt: &Value,
     body: &str,
     foreign_id: Uuid,
 ) {
-    let result = actual.to_string();
+    let actual = assert_tool_response(response, ToolName::Context);
+    let result = response.to_string();
     for forbidden in [body, receipt["evidence_id"].as_str().unwrap()] {
         assert!(
             !result.contains(forbidden),
@@ -8056,7 +8060,7 @@ fn assert_recent_matches_clean(
         actual["content"]["completeness"], base["content"]["completeness"],
         "[{case}] counts and truncation"
     );
-    assert_same_startup_base(base, actual);
+    assert_same_startup_base(base, actual.clone());
 }
 
 async fn remember_startup_receipt(
