@@ -2914,8 +2914,6 @@ struct CallSite {
     item_key: String,
     placement: &'static str,
     deferred: bool,
-    first_arg: Option<String>,
-    transaction: Option<String>,
     trait_impl: Option<CallPath>,
     #[cfg(test)]
     public_reexport: Option<PublicReexport>,
@@ -2932,20 +2930,6 @@ enum PublicReexport {
 
 struct DirectionFunction {
     assembly_result: bool,
-    transaction: Option<String>,
-}
-
-fn direction_argument(expr: &syn::Expr) -> Option<String> {
-    match expr {
-        syn::Expr::Path(expr) if expr.qself.is_none() => {
-            expr.path.get_ident().map(ToString::to_string)
-        }
-        syn::Expr::Reference(expr) => direction_argument(&expr.expr),
-        syn::Expr::Unary(expr) if matches!(expr.op, syn::UnOp::Deref(_)) => {
-            direction_argument(&expr.expr)
-        }
-        _ => None,
-    }
 }
 
 fn direction_function(sig: &syn::Signature) -> DirectionFunction {
@@ -2967,69 +2951,9 @@ fn direction_function(sig: &syn::Signature) -> DirectionFunction {
             _ => false,
         }
     }
-    let transaction = sig.inputs.first().and_then(|arg| {
-        let syn::FnArg::Typed(arg) = arg else { return None };
-        let syn::Type::Reference(reference) = &*arg.ty else { return None };
-        let syn::Type::Path(ty) = &*reference.elem else { return None };
-        let syn::Pat::Ident(pat) = &*arg.pat else { return None };
-        (pat.mutability.is_none() && pat.by_ref.is_none() && pat.subpat.is_none() && reference.mutability.is_some()
-            && ty.path.segments.last().is_some_and(|p| p.ident == "Transaction"
-                && matches!(&p.arguments, syn::PathArguments::AngleBracketed(args)
-                    if args.args.iter().any(|arg| matches!(arg, syn::GenericArgument::Type(syn::Type::Path(db)) if db.path.segments.last().is_some_and(|segment| segment.ident == "Postgres"))))))
-            .then(|| pat.ident.to_string())
-    });
     DirectionFunction {
         assembly_result: matches!(&sig.output, syn::ReturnType::Type(_, ty) if assembly_type(ty)),
-        transaction,
     }
-}
-
-fn direction_transaction_binding(
-    sig: &syn::Signature,
-    body: Option<&syn::Block>,
-) -> Option<String> {
-    use syn::visit::Visit;
-
-    struct TransactionUse<'a> {
-        name: &'a str,
-        references: usize,
-        shadowed: bool,
-    }
-
-    impl<'ast> Visit<'ast> for TransactionUse<'_> {
-        fn visit_pat_ident(&mut self, node: &'ast syn::PatIdent) {
-            self.shadowed |= node.ident == self.name;
-            syn::visit::visit_pat_ident(self, node);
-        }
-
-        fn visit_expr_path(&mut self, node: &'ast syn::ExprPath) {
-            if node.path.is_ident(self.name) {
-                self.references += 1;
-            }
-            syn::visit::visit_expr_path(self, node);
-        }
-
-        fn visit_macro(&mut self, node: &'ast syn::Macro) {
-            fn mentions(stream: proc_macro2::TokenStream, name: &str) -> bool {
-                stream.into_iter().any(|token| match token {
-                    proc_macro2::TokenTree::Ident(ident) => ident == name,
-                    proc_macro2::TokenTree::Group(group) => mentions(group.stream(), name),
-                    _ => false,
-                })
-            }
-            self.shadowed |= mentions(node.tokens.clone(), self.name);
-        }
-    }
-
-    // ADR-0130 D7a: a sole use of the original parameter avoids AST-only alias or mutation inference.
-    let name = direction_function(sig).transaction?;
-    let mut proof = TransactionUse {
-        name: &name,
-        references: 0,
-        shadowed: false,
-    };
-    proof.visit_block(body?);
-    (proof.references == 1 && !proof.shadowed).then_some(name)
 }
 
 #[derive(Eq, Ord, PartialEq, PartialOrd)]
@@ -3150,8 +3074,6 @@ impl CallInventory {
             blocks: Vec::new(),
             kind: "path",
             placement: "module",
-            first_arg: None,
-            transaction: None,
             trait_impl: None,
             associated_type: None,
             shadowed: BTreeSet::new(),
@@ -3424,8 +3346,6 @@ struct CallVisitor<'a, 'b> {
     blocks: Vec<usize>,
     kind: &'static str,
     placement: &'static str,
-    first_arg: Option<String>,
-    transaction: Option<String>,
     trait_impl: Option<CallPath>,
     associated_type: Option<String>,
     shadowed: BTreeSet<String>,
@@ -3486,8 +3406,6 @@ impl CallVisitor<'_, '_> {
             item_key,
             placement: self.placement,
             deferred: self.deferred != 0,
-            first_arg: self.first_arg.clone(),
-            transaction: self.transaction.clone(),
             trait_impl: self.trait_impl.clone(),
             #[cfg(test)]
             public_reexport: None,
@@ -3551,12 +3469,7 @@ impl CallVisitor<'_, '_> {
         self.kind = old_kind;
     }
 
-    fn visit_named(
-        &mut self,
-        sig: &syn::Signature,
-        body: Option<&syn::Block>,
-        visit: impl FnOnce(&mut Self),
-    ) {
+    fn visit_named(&mut self, sig: &syn::Signature, visit: impl FnOnce(&mut Self)) {
         if self.options.scan_directions && direction_function(sig).assembly_result {
             let start = sig.ident.span().start();
             self.assemblies
@@ -3564,16 +3477,11 @@ impl CallVisitor<'_, '_> {
         }
         let outer = self.shadowed.clone();
         let placement = std::mem::replace(&mut self.placement, "body");
-        let transaction = std::mem::replace(
-            &mut self.transaction,
-            direction_transaction_binding(sig, body),
-        );
         let blocks = std::mem::take(&mut self.blocks);
         self.item.push(sig.ident.to_string());
         visit(self);
         self.item.pop();
         self.blocks = blocks;
-        self.transaction = transaction;
         self.placement = placement;
         self.shadowed = outer;
     }
@@ -3796,7 +3704,7 @@ impl<'ast> syn::visit::Visit<'ast> for CallVisitor<'_, '_> {
 
     fn visit_trait_item_fn(&mut self, node: &'ast syn::TraitItemFn) {
         if self.options.cfg.active(&node.attrs) {
-            self.visit_named(&node.sig, node.default.as_ref(), |this| {
+            self.visit_named(&node.sig, |this| {
                 syn::visit::visit_trait_item_fn(this, node)
             });
         }
@@ -3804,9 +3712,7 @@ impl<'ast> syn::visit::Visit<'ast> for CallVisitor<'_, '_> {
 
     fn visit_item_fn(&mut self, node: &'ast syn::ItemFn) {
         if self.options.cfg.active(&node.attrs) {
-            self.visit_named(&node.sig, Some(&node.block), |this| {
-                syn::visit::visit_item_fn(this, node)
-            });
+            self.visit_named(&node.sig, |this| syn::visit::visit_item_fn(this, node));
         }
     }
 
@@ -3832,9 +3738,7 @@ impl<'ast> syn::visit::Visit<'ast> for CallVisitor<'_, '_> {
 
     fn visit_impl_item_fn(&mut self, node: &'ast syn::ImplItemFn) {
         if self.options.cfg.active(&node.attrs) {
-            self.visit_named(&node.sig, Some(&node.block), |this| {
-                syn::visit::visit_impl_item_fn(this, node)
-            });
+            self.visit_named(&node.sig, |this| syn::visit::visit_impl_item_fn(this, node));
         }
     }
 
@@ -3980,10 +3884,7 @@ impl<'ast> syn::visit::Visit<'ast> for CallVisitor<'_, '_> {
             };
         }
         if let syn::Expr::Path(expr) = callee {
-            let first_arg = call.args.first().and_then(direction_argument);
-            let outer = std::mem::replace(&mut self.first_arg, first_arg);
             self.expression_path(expr, "call");
-            self.first_arg = outer;
         } else {
             self.visit_expr(&call.func);
         }
@@ -5266,8 +5167,7 @@ fn direction_transaction(
     {
         return Some("transaction-door-source");
     }
-    (site.deferred || site.transaction.is_none() || site.first_arg != site.transaction)
-        .then_some("unproved-transaction-binding")
+    Some("unproved-transaction-binding")
 }
 
 fn direction_fields<'a>(
@@ -5677,6 +5577,97 @@ fn direction_h2_position(root: &Path, raw: &str, position: &serde_json::Value) -
         .is_some_and(|p| Path::new(p) == file)
         && line.parse::<u64>().ok() == position["line"].as_u64()
         && column.parse::<u64>().ok() == position["column"].as_u64()
+}
+
+fn direction_compiler_observation(root: &Path, origins: &str) -> Result<serde_json::Value, String> {
+    fn point<'a>(root: &Path, raw: &'a str) -> Option<(&'a str, usize, usize)> {
+        if raw == "-" {
+            return Some(("", 0, 0));
+        }
+        let (file_line, column) = raw.rsplit_once(':')?;
+        let (file, line) = file_line.rsplit_once(':')?;
+        let path = Path::new(file)
+            .strip_prefix(root)
+            .unwrap_or(Path::new(file));
+        Some((path.to_str()?, line.parse().ok()?, column.parse().ok()?))
+    }
+    let invalid = || "invalid compiler observation receipt".to_owned();
+    let mut positions = BTreeMap::new();
+    let mut evidence = BTreeSet::new();
+    let mut transaction_origins = BTreeSet::new();
+    for origin in origins.lines() {
+        let Some(record) = origin.splitn(6, '\t').nth(5) else {
+            continue;
+        };
+        let Some(record) = record.strip_prefix("i888-position\t") else {
+            continue;
+        };
+        let fields = record.split('\t').collect::<Vec<_>>();
+        let [
+            start,
+            target,
+            definition,
+            kind,
+            resolution,
+            field,
+            receiver,
+            owner,
+            begin,
+            origin,
+        ] = fields.as_slice()
+        else {
+            return Err(invalid());
+        };
+        let (file, line, column) = point(root, start).ok_or_else(invalid)?;
+        if !file.starts_with("bins/") && !file.starts_with("crates/") {
+            continue;
+        }
+        let key = (
+            file,
+            line,
+            column,
+            *target,
+            point(root, definition).ok_or_else(invalid)?,
+        );
+        if *kind == "transaction" && *field != "-" {
+            let start = point(root, origin).ok_or_else(invalid)?;
+            if *begin == "-" || start.1 == 0 {
+                return Err(invalid());
+            }
+            transaction_origins.insert((key, *begin, start));
+        }
+        *positions.entry(key).or_insert(0_usize) += 1;
+        if *kind != "callable" {
+            evidence.insert((
+                key,
+                *kind,
+                *resolution,
+                *field,
+                point(root, receiver).ok_or_else(invalid)?,
+                *owner,
+            ));
+        }
+    }
+    if positions.is_empty() {
+        return Err("missing compiler observation positions".into());
+    }
+    let duplicates = positions
+        .iter()
+        .filter(|(_, n)| **n > 1)
+        .map(|(key, n)| (key, n - 1))
+        .collect::<Vec<_>>();
+    let transaction_denials: BTreeSet<_> = evidence
+        .iter()
+        .filter_map(|(key, kind, _, field, _, _)| {
+            (*kind == "transaction" && *field == "-").then_some(key)
+        })
+        .collect();
+    Ok(serde_json::json!({
+        "before": positions.values().sum::<usize>(), "after": positions.len(),
+        "before_minus_after": duplicates, "after_minus_before": [], "evidence": evidence,
+        "transaction_denials": transaction_denials,
+        "transaction_origins": transaction_origins,
+    }))
 }
 
 fn direction_h2_definition(root: &Path, fields: &[&str], definition: &serde_json::Value) -> bool {
@@ -6697,12 +6688,14 @@ fn direction_observe(root: &Path, h2: Option<&[String]>) -> Result<(), String> {
                 .map_err(Clone::clone)
                 .and_then(|(proof, origins)| {
                     let witnesses = direction_h2_witnesses(root, proof, origins)?;
+                    let native = direction_compiler_observation(root, origins)?;
                     direction_h3c_report(root, proof, origins, &witnesses, &graph, &roles)?;
                     let h3d = if proof["h3d"] == true {
                         direction_h3d_report(root, origins)?
                     } else {
                         serde_json::Value::Null
                     };
+                    println!("compiler-observation\t{native}");
                     Ok((witnesses, h3d))
                 });
             let (witnesses, h3d) = witnesses.unwrap_or_else(|error| {
@@ -21680,6 +21673,25 @@ basis = "ADR-0139 U3; fixture"
         assert_eq!(calls, ["production"]);
     }
 
+    #[test]
+    fn direction_compiler_transaction_denies_missing_handle() {
+        let receipts = concat!(
+            "unit\tcrate\t\ttarget\tout\ti888-position\tcrates/test/src/lib.rs:2:3\tcrate::door\tcrates/test/src/lib.rs:9:1\ttransaction\tselected\tcrate::Exchange::txn\tcrates/test/src/lib.rs:1:8\tcrate::first\tsqlx_core::pool::{impl#0}::begin\tcrates/test/src/lib.rs:7:9\n",
+            "unit\tcrate\t\ttarget\tout\ti888-position\tcrates/test/src/lib.rs:5:3\tcrate::door\tcrates/test/src/lib.rs:9:1\ttransaction\tselected\t-\t-\tcrate::second\t-\t-\n",
+        );
+        let report = direction_compiler_observation(Path::new("/unused"), receipts).unwrap();
+        assert_eq!(
+            report["transaction_denials"],
+            serde_json::json!([[
+                "crates/test/src/lib.rs",
+                5,
+                3,
+                "crate::door",
+                ["crates/test/src/lib.rs", 9, 1]
+            ]]),
+        );
+    }
+
     fn direction_review_txn_binding(parameters: &str, body: &str) -> Option<&'static str> {
         direction_review_txn_at(REVIEW_TXN_SOURCE, parameters, body)
     }
@@ -21757,10 +21769,10 @@ basis = "ADR-0139 U3; fixture"
     }
 
     #[test]
-    fn direction_review_txn_original_binding_is_proved() {
+    fn direction_review_txn_original_binding_requires_compiler_evidence() {
         assert_eq!(
             direction_review_txn_binding(REVIEW_TXN_PARAM, REVIEW_TXN_CALL),
-            None
+            Some("unproved-transaction-binding")
         );
     }
 
@@ -21768,7 +21780,7 @@ basis = "ADR-0139 U3; fixture"
     fn direction_review_txn_moved_to_application() {
         let source = REVIEW_TXN_SOURCE;
         let check = |source| direction_review_txn_at(source, REVIEW_TXN_PARAM, REVIEW_TXN_CALL);
-        assert_eq!(check(source), None, "authorized transaction source");
+        assert_eq!(check(source), Some("unproved-transaction-binding"));
         assert_eq!(
             check("crates/application/src/oauth.rs"),
             Some("transaction-door-source")
@@ -21780,8 +21792,7 @@ basis = "ADR-0139 U3; fixture"
         let body = REVIEW_TXN_CALL.to_owned();
         assert_eq!(
             direction_review_txn_binding(REVIEW_TXN_PARAM, &body),
-            None,
-            "authorized entitlement target"
+            Some("unproved-transaction-binding")
         );
         let wrong = REVIEW_TXN_CALL.replace("read_effective_entitlements_in_txn", "another_in_txn");
         assert_eq!(
@@ -22392,19 +22403,13 @@ basis",
         let definition = &catalog.in_txn_door[0].files[1];
         assert_eq!(
             direction_transaction(&site, &site.path, definition, &catalog),
-            None
+            Some("unproved-transaction-binding")
         );
         let mut wrong = site.path.clone();
         *wrong.last_mut().unwrap() = "another_in_txn".into();
         assert_eq!(
             direction_transaction(&site, &wrong, definition, &catalog),
             Some("transaction-door-target")
-        );
-        let mut other_transaction = site.clone();
-        other_transaction.first_arg = Some("other".into());
-        assert_eq!(
-            direction_transaction(&other_transaction, &site.path, definition, &catalog),
-            Some("unproved-transaction-binding")
         );
         site.source = "crates/application/src/oauth.rs".into();
         assert_eq!(
