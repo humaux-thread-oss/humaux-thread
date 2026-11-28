@@ -1,7 +1,7 @@
 //! `private-worker::tests::exit_codes` — the process command line of `humaux-private-worker` (ADR-0066 D-D / D-N): no argument and an unknown argument
 //!   are usage (exit 2), `--version` follows the burned-in sha, and `--serve-rpc` prints the start line first.
 //! Depends-on: crates=[humaux-telemetry, humaux-testkit]; services=[subprocess(humaux-private-worker)];
-//!   env=[CARGO_BIN_EXE_humaux-private-worker, CARGO_PKG_VERSION, HUMAUX_BUILD_GIT_SHA, HUMAUX_BUILD_TIME, HUMAUX_PRIVATE_WORKER_CONSOLIDATION_UID, HUMAUX_PRIVATE_WORKER_CREDENTIALS, HUMAUX_PRIVATE_WORKER_EGRESS_RECIPIENTS, HUMAUX_PRIVATE_WORKER_HEALTH_RENEW_SECS, HUMAUX_PRIVATE_WORKER_HTTP_TIMEOUT_SECS, HUMAUX_PRIVATE_WORKER_PERMIT_TTL_SECS, HUMAUX_PRIVATE_WORKER_PG_DSN, HUMAUX_PRIVATE_WORKER_REGIONS, HUMAUX_PRIVATE_WORKER_RPC_SOCKET_PATH, HUMAUX_PRIVATE_WORKER_SERVE_RPC_METRICS_ADDR]; modules=[humaux-telemetry, testkit::reaped]
+//!   env=[CARGO_BIN_EXE_humaux-private-worker, CARGO_PKG_VERSION, HUMAUX_BUILD_GIT_SHA, HUMAUX_BUILD_TIME, HUMAUX_PRIVATE_WORKER_CONSOLIDATION_UID, HUMAUX_PRIVATE_WORKER_CREDENTIALS, HUMAUX_PRIVATE_WORKER_DISTILL_POLL_INTERVAL_SECS, HUMAUX_PRIVATE_WORKER_DISTILL_SERVE_METRICS_ADDR, HUMAUX_PRIVATE_WORKER_DNS_PINS, HUMAUX_PRIVATE_WORKER_EGRESS_RECIPIENTS, HUMAUX_PRIVATE_WORKER_HEALTH_RENEW_SECS, HUMAUX_PRIVATE_WORKER_HTTP_TIMEOUT_SECS, HUMAUX_PRIVATE_WORKER_PERMIT_TTL_SECS, HUMAUX_PRIVATE_WORKER_PG_DSN, HUMAUX_PRIVATE_WORKER_PG_POOL_MAX_CONNECTIONS, HUMAUX_PRIVATE_WORKER_REGIONS, HUMAUX_PRIVATE_WORKER_RPC_SOCKET_PATH, HUMAUX_PRIVATE_WORKER_SERVE_RPC_METRICS_ADDR]; modules=[humaux-telemetry, testkit::reaped]
 //! Called-by: [cargo-test]
 //! Invariants: [every humaux-private-worker spawn runs with a cleared environment and closed stdin and exits on its own (the one mode that connects dials a loopback listener that drops every connection, under a 60 s deadline, owned by a Reaped); nothing is written outside the process]
 //! Spec: ADR-0037; ADR-0066 D-D; ADR-0066 D-N
@@ -152,6 +152,71 @@ fn resident_start_line_comes_first() {
     );
     assert_eq!(stderr.lines().next(), Some(expected.as_str()), "{stderr}");
     assert_eq!(out.status.code(), Some(2), "{stderr}");
+}
+
+fn check_shared_bootstrap(pins: &str, ttl: &str, expected: (Option<i32>, &str)) {
+    let ops = free_addr();
+    let socket = std::env::temp_dir().join(format!("humaux_d18_{}.sock", std::process::id()));
+    let env = [
+        ("HUMAUX_PRIVATE_WORKER_SERVE_RPC_METRICS_ADDR", ops.as_str()),
+        ("HUMAUX_PRIVATE_WORKER_DISTILL_SERVE_METRICS_ADDR", &ops),
+        (
+            "HUMAUX_PRIVATE_WORKER_RPC_SOCKET_PATH",
+            socket.to_str().expect("socket path"),
+        ),
+        ("HUMAUX_PRIVATE_WORKER_CONSOLIDATION_UID", "4000000000"),
+        ("HUMAUX_PRIVATE_WORKER_DISTILL_POLL_INTERVAL_SECS", "1"),
+        (
+            "HUMAUX_PRIVATE_WORKER_PG_DSN",
+            "postgres://unused:unused@127.0.0.1:1/unused",
+        ),
+        ("HUMAUX_PRIVATE_WORKER_PG_POOL_MAX_CONNECTIONS", "0"),
+        ("HUMAUX_PRIVATE_WORKER_HTTP_TIMEOUT_SECS", "30"),
+        ("HUMAUX_PRIVATE_WORKER_HEALTH_RENEW_SECS", "60"),
+        ("HUMAUX_PRIVATE_WORKER_CREDENTIALS", ""),
+        ("HUMAUX_PRIVATE_WORKER_EGRESS_RECIPIENTS", ""),
+        ("HUMAUX_PRIVATE_WORKER_REGIONS", ""),
+        ("HUMAUX_PRIVATE_WORKER_DNS_PINS", pins),
+        ("HUMAUX_PRIVATE_WORKER_PERMIT_TTL_SECS", ttl),
+    ];
+    let modes = ["--serve-rpc", "--distill-once", "--distill-serve"];
+    let outcomes = modes.map(|mode| {
+        let (code, stderr) = run_bounded(&[mode], &env, 10);
+        (
+            code,
+            stderr.lines().last().unwrap_or_default().to_owned(),
+            socket.exists(),
+        )
+    });
+    assert_eq!(
+        outcomes,
+        modes.map(|_| (expected.0, expected.1.to_owned(), false)),
+        "startup outcomes for {modes:?}"
+    );
+}
+
+#[test]
+fn shared_bootstrap_refuses_malformed_dns_pin() {
+    check_shared_bootstrap(
+        "fixture.invalid=not-an-ip",
+        "not-a-ttl",
+        (
+            Some(2),
+            r#"humaux-private-worker: invalid configuration: HUMAUX_PRIVATE_WORKER_DNS_PINS (UrlMalformed("dns pin \"fixture.invalid=not-an-ip\": bad address"))"#,
+        ),
+    );
+}
+
+#[test]
+fn shared_bootstrap_accepts_consolidation_prompt_schema() {
+    check_shared_bootstrap(
+        "fixture.invalid=192.0.2.10",
+        "60",
+        (
+            Some(1),
+            "humaux-private-worker: private worker database role connection failed: invalid PG_POOL_MAX_CONNECTIONS",
+        ),
+    );
 }
 
 /// ADR-0066 D-N / ADR-0037 addendum (review P1, 2026-10-08): a resident mode whose database is down at boot is a
