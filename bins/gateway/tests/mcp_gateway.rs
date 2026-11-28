@@ -8010,10 +8010,43 @@ async fn check_recent_task_customer(
         assert_eq!(status, 200, "{response}");
         assert_recent_matches_clean(&base, &response, case, receipt, body, foreign_id);
     }
+    check_recent_review_edges(
+        handle,
+        wire,
+        args(&foreign_customer),
+        &base,
+        [
+            allowed_evidence,
+            serde_json::from_value(foreign_customer["evidence_id"].clone()).unwrap(),
+        ],
+        other,
+    )
+    .await;
+    assert_recent_after_revocation(
+        handle,
+        wire,
+        args(&linked_evidence),
+        task,
+        project,
+        allowed_evidence,
+        mandatory,
+    )
+    .await;
+}
+
+async fn assert_recent_after_revocation(
+    handle: &mut Handle,
+    wire: ContextWire<'_>,
+    args: Value,
+    task: Uuid,
+    project: Uuid,
+    allowed_evidence: Uuid,
+    mandatory: Uuid,
+) {
     tokio::task::block_in_place(|| {
         change_startup_fixture_binding(handle, task, project, None, &[], allowed_evidence);
     });
-    let unbound = startup_call(wire, args(&linked_evidence)).await;
+    let unbound = startup_call(wire, args).await;
     assert!(
         unbound.get("recent_evidence").is_none(),
         "[unbound] {unbound}"
@@ -8024,6 +8057,112 @@ async fn check_recent_task_customer(
         "[unbound] {unbound}"
     );
     assert_eq!(unbound["content"]["completeness"]["returned"], 1);
+}
+
+async fn check_recent_review_edges(
+    handle: &mut Handle,
+    wire: ContextWire<'_>,
+    args: Value,
+    clean: &Value,
+    body_ids: [Uuid; 2],
+    declared: Uuid,
+) {
+    let mut with_declaration = args.clone();
+    with_declaration["reference"] = json!({"subject_ids":[declared]});
+    let conflict = startup_call(wire, with_declaration).await;
+    assert_eq!(
+        conflict["recent_evidence"], clean["recent_evidence"],
+        "[request-declaration] Recent follows the confirmed binding"
+    );
+    assert_same_startup_base(clean, conflict);
+
+    observe_recent_body_reads(handle, wire, args, clean, body_ids).await;
+}
+
+async fn observe_recent_body_reads(
+    handle: &mut Handle,
+    wire: ContextWire<'_>,
+    args: Value,
+    clean: &Value,
+    ids: [Uuid; 2],
+) {
+    let [allowed, excluded] = ids;
+    let name = format!("humaux_test_recent_body_{}", excluded.simple());
+    let allowed_key = i64::from_be_bytes(allowed.as_bytes()[8..].try_into().unwrap());
+    let excluded_key = i64::from_be_bytes(excluded.as_bytes()[8..].try_into().unwrap());
+    assert_ne!(allowed_key, excluded_key);
+    let observed = |handle: &mut Handle, key| {
+        let acquired: bool = handle
+            .admin
+            .query_one("SELECT pg_try_advisory_lock($1)", &[&key])
+            .unwrap()
+            .get(0);
+        if acquired {
+            handle
+                .admin
+                .execute("SELECT pg_advisory_unlock($1)", &[&key])
+                .unwrap();
+        }
+        !acquired
+    };
+    tokio::task::block_in_place(|| {
+        handle.admin.batch_execute(&format!(
+            "CREATE FUNCTION public.{name}(id uuid, body jsonb) RETURNS boolean
+             LANGUAGE plpgsql AS $probe$
+             BEGIN
+               IF body IS NOT NULL THEN
+                 IF id = '{allowed}'::uuid THEN PERFORM pg_try_advisory_lock({allowed_key}::bigint); END IF;
+                 IF id = '{excluded}'::uuid THEN PERFORM pg_try_advisory_lock({excluded_key}::bigint); END IF;
+               END IF;
+               RETURN true;
+             END;
+             $probe$;
+             CREATE POLICY {name} ON private.events AS RESTRICTIVE FOR SELECT TO role_gateway
+               USING (public.{name}(event_id, payload));"
+        )).expect("install read probes on disposable PostgreSQL");
+    });
+    let bearer = wire.bearer.to_owned();
+    let (address, legacy) = (wire.address, wire.legacy);
+    let response = tokio::spawn(async move {
+        ContextWire {
+            address,
+            bearer: &bearer,
+            legacy,
+        }
+        .request("tools/call", call_params("context", args))
+        .await
+    })
+    .await;
+    let [allowed_read, excluded_read] = tokio::task::block_in_place(|| {
+        let reads = [
+            observed(handle, allowed_key),
+            observed(handle, excluded_key),
+        ];
+        handle
+            .admin
+            .batch_execute(&format!(
+                "DROP POLICY {name} ON private.events; DROP FUNCTION public.{name}(uuid,jsonb)"
+            ))
+            .expect("remove read probes from disposable PostgreSQL");
+        reads
+    });
+    let (status, response) = response.expect("strict Context probe request");
+    assert_eq!(status, 200, "{response}");
+    let actual = assert_tool_response(&response, ToolName::Context);
+    assert_eq!(
+        actual["content"]["completeness"], clean["content"]["completeness"],
+        "[pre-body] unchanged counts and budget"
+    );
+    assert_same_startup_base(clean, actual.clone());
+    eprintln!("[recent-body-probe] admitted={allowed_read} excluded={excluded_read}");
+    assert!(
+        allowed_read,
+        "[pre-body] accepted payload hits the SQL read probe"
+    );
+    assert!(
+        !excluded_read,
+        "[pre-body] excluded payload never hits the SQL read probe"
+    );
 }
 
 fn assert_recent_matches_clean(
