@@ -30,8 +30,8 @@
 
 use async_trait::async_trait;
 use humaux_application::consolidate::{
-    ConsolidationInference, ContentSha256, PrivateReasoningError, PrivateReasoningPort,
-    PrivateReasoningPurpose, PrivateReasoningResult, ProviderTraceRef,
+    ClaimedConsolidationPort, ConsolidationInference, ContentSha256, PrivateReasoningError,
+    PrivateReasoningPort, PrivateReasoningPurpose, PrivateReasoningResult, ProviderTraceRef,
     SealedPrivateReasoningRequest,
 };
 use humaux_application::remember::json_has_nul;
@@ -305,23 +305,24 @@ pub struct ConsolidationCallBinding {
     pub consolidation_run_id: Uuid,
 }
 
-pub type ClaimedConsolidationFuture<'a> = std::pin::Pin<
-    Box<dyn Future<Output = Result<ConsolidationInference, &'static str>> + Send + 'a>,
->;
+pub struct ClaimedConsolidationAdapter {
+    pub pool: std::sync::Arc<PrivateWorkerDbPool>,
+    pub providers: std::sync::Arc<ProviderFor>,
+    pub config: std::sync::Arc<ContributionReasonerConfig>,
+}
 
-pub fn run_claimed_consolidation<'a>(
-    pool: &'a PrivateWorkerDbPool,
-    providers: &'a ProviderFor,
-    config: ContributionReasonerConfig,
-    tenant_id: Uuid,
-    consolidation_run_id: Uuid,
-    sealed: SealedPrivateReasoningRequest,
-) -> ClaimedConsolidationFuture<'a> {
-    Box::pin(async move {
+#[async_trait]
+impl ClaimedConsolidationPort for ClaimedConsolidationAdapter {
+    async fn execute(
+        &self,
+        tenant_id: Uuid,
+        consolidation_run_id: Uuid,
+        sealed: SealedPrivateReasoningRequest,
+    ) -> Result<ConsolidationInference, &'static str> {
         let reasoner = ConsolidationReasoner::new(
-            pool,
-            providers,
-            config,
+            self.pool.as_ref(),
+            self.providers.as_ref(),
+            self.config.as_ref().clone(),
             ConsolidationCallBinding {
                 tenant_id,
                 consolidation_run_id,
@@ -334,7 +335,7 @@ pub fn run_claimed_consolidation<'a>(
             observed_call: reasoner.observed_call(),
             route: reasoner.route_fields().map(str::to_owned),
         })
-    })
+    }
 }
 
 /// Private worker implementation of [`PrivateReasoningPort`] for one Consolidate call.

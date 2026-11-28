@@ -108,6 +108,16 @@ impl SealedPrivateReasoningRequest {
     }
 }
 
+#[async_trait::async_trait]
+pub trait ClaimedConsolidationPort: Send + Sync {
+    async fn execute(
+        &self,
+        tenant_id: uuid::Uuid,
+        run_id: uuid::Uuid,
+        request: SealedPrivateReasoningRequest,
+    ) -> Result<ConsolidationInference, &'static str>;
+}
+
 /// Concrete provider work and health observation for the claimed inference path (§11.8).
 pub trait ClaimedReasoningPort: Sync {
     /// Execute the consolidation run and return the admitted route and health observation.

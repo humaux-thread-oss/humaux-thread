@@ -1,5 +1,5 @@
 //! `private-worker::bootstrap` — Adapter construction and direct delegation for consumer ports (ADR-0130 D2).
-//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-telemetry, uuid]; services=[PostgreSQL(role_private_worker)]; env=[]; modules=[adapters::attribution_repo, adapters::byok::ssrf, adapters::consolidation_reasoner, adapters::contribution_execution_repo, adapters::contribution_reasoner, adapters::contribution_scan, adapters::disclosure, adapters::distill_repo, adapters::jobs, adapters::postgres, adapters::private_inference_rpc, adapters::structured_reasoning, application::consolidate, application::contribution_execution, application::distill_execution, application::private_inference, application::private_reasoning, domain::authority, domain::error, humaux-private-worker, private-worker::route_providers, telemetry::metrics]
+//! Depends-on: crates=[async-trait, humaux-adapters, humaux-application, humaux-domain, humaux-telemetry, humaux-testkit, tokio, uuid]; services=[PostgreSQL(role_consolidation_worker), PostgreSQL(role_private_worker)]; env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::attribution_repo, adapters::byok::ssrf, adapters::consolidation_reasoner, adapters::contribution_execution_repo, adapters::contribution_reasoner, adapters::contribution_scan, adapters::disclosure, adapters::distill_repo, adapters::jobs, adapters::postgres, adapters::private_inference_rpc, adapters::structured_reasoning, application::consolidate, application::contribution_execution, application::distill_execution, application::private_inference, application::private_reasoning, domain::authority, domain::error, humaux-private-worker, private-worker::route_providers, telemetry::metrics]
 //! Called-by: [private-worker::inference_rpc, private-worker::main, private-worker::route_providers, tests]
 //! Invariants: [no processing loop or business decisions; health observation is best effort and never changes settlement]
 //! Spec: ADR-0130 D2; ADR-0060 E3
@@ -11,13 +11,9 @@ use std::{
 
 use humaux_adapters::{
     byok::ssrf,
-    consolidation_reasoner::{
-        ClaimedConsolidationFuture, consolidation_prompt_contract, run_claimed_consolidation,
-    },
+    consolidation_reasoner::{ClaimedConsolidationAdapter, consolidation_prompt_contract},
     contribution_execution_repo::ContributionExecutionRepoError,
-    contribution_reasoner::{
-        self, ClaimedContributionFuture, ContributionReasoner, run_claimed_contribution,
-    },
+    contribution_reasoner::{self, ClaimedContributionAdapter, ContributionReasoner},
     contribution_scan::ContributionScanner,
     disclosure::DeletionCapability,
     jobs::JobsError,
@@ -26,8 +22,8 @@ use humaux_adapters::{
     structured_reasoning::{ContributionReasonerConfig, ProviderFor, ReasoningAdmissionLocator},
 };
 use humaux_application::consolidate::{
-    ClaimedReasoningPort, ConsolidationInference, PrivateReasoningError, PrivateReasoningResult,
-    SealedPrivateReasoningRequest,
+    ClaimedConsolidationPort, ClaimedReasoningPort, ConsolidationInference, PrivateReasoningError,
+    PrivateReasoningResult, SealedPrivateReasoningRequest,
 };
 use humaux_application::contribution_execution::{
     ContributionExecutionFailure, ContributionExecutionRunnerConfig, ContributionExecutionUseCase,
@@ -36,7 +32,7 @@ use humaux_application::contribution_execution::{
 use humaux_application::distill_execution::DistillDispatchConfig;
 use humaux_application::private_inference::PrivateInferenceCallsPort;
 use humaux_application::private_reasoning::{
-    PrivateWorkerMetrics, RouteHealthObserver, bind_private_worker_metrics,
+    ClaimedContributionPort, PrivateWorkerMetrics, RouteHealthObserver, bind_private_worker_metrics,
 };
 use humaux_domain::{authority::AuthorityClass, error::ErrorCode};
 use humaux_telemetry::metrics::private_worker_counters;
@@ -202,31 +198,15 @@ pub fn admitted_providers(routes: RouteProviders) -> Box<ProviderFor> {
     Box::new(move |route: &ReasoningAdmissionLocator| routes.provider_for(route))
 }
 
-type ConsolidationCall = for<'a> fn(
-    &'a PrivateWorkerDbPool,
-    &'a ProviderFor,
-    ContributionReasonerConfig,
-    Uuid,
-    Uuid,
-    SealedPrivateReasoningRequest,
-) -> ClaimedConsolidationFuture<'a>;
-
-type ContributionCall = for<'a> fn(
-    &'a PrivateWorkerDbPool,
-    &'a ProviderFor,
-    ContributionReasonerConfig,
-    SealedPrivateReasoningRequest,
-) -> ClaimedContributionFuture<'a>;
-
 /// Shared private inference resources for the RPC and Distill modes.
 pub struct InferenceRuntime {
-    calls: PrivateWorkerDbPool,
-    config: ContributionReasonerConfig,
+    calls: Arc<PrivateWorkerDbPool>,
+    config: Arc<ContributionReasonerConfig>,
     /// ADR-0060 D-E: resolve the admitted route without any provider identity from the wire.
-    pub providers: Box<ProviderFor>,
+    pub providers: Arc<ProviderFor>,
     health_renew_seconds: i64,
-    consolidate_claim: ConsolidationCall,
-    contribution_claim: ContributionCall,
+    consolidate_claim: Box<dyn ClaimedConsolidationPort>,
+    contribution_claim: Box<dyn ClaimedContributionPort>,
 }
 
 impl InferenceRuntime {
@@ -237,13 +217,26 @@ impl InferenceRuntime {
         providers: Box<ProviderFor>,
         health_renew_seconds: i64,
     ) -> Self {
+        let calls = Arc::new(calls);
+        let config = Arc::new(config);
+        let providers: Arc<ProviderFor> = Arc::from(providers);
+        let consolidate_claim = Box::new(ClaimedConsolidationAdapter {
+            pool: Arc::clone(&calls),
+            config: Arc::clone(&config),
+            providers: Arc::clone(&providers),
+        });
+        let contribution_claim = Box::new(ClaimedContributionAdapter {
+            pool: Arc::clone(&calls),
+            config: Arc::clone(&config),
+            providers: Arc::clone(&providers),
+        });
         Self {
             calls,
             config,
             providers,
             health_renew_seconds,
-            consolidate_claim: run_claimed_consolidation,
-            contribution_claim: run_claimed_contribution,
+            consolidate_claim,
+            contribution_claim,
         }
     }
 
@@ -266,7 +259,7 @@ impl InferenceRuntime {
         route_providers::distill_runtime(
             &self.calls,
             &*self.providers,
-            clone_config(&self.config),
+            self.config.as_ref().clone(),
             dispatch,
         )
     }
@@ -279,28 +272,16 @@ impl ClaimedReasoningPort for InferenceRuntime {
         consolidation_run_id: Uuid,
         sealed: SealedPrivateReasoningRequest,
     ) -> Result<ConsolidationInference, &'static str> {
-        (self.consolidate_claim)(
-            &self.calls,
-            self.providers.as_ref(),
-            clone_config(&self.config),
-            tenant_id,
-            consolidation_run_id,
-            sealed,
-        )
-        .await
+        self.consolidate_claim
+            .execute(tenant_id, consolidation_run_id, sealed)
+            .await
     }
 
     async fn contribution(
         &self,
         sealed: SealedPrivateReasoningRequest,
     ) -> Result<Result<PrivateReasoningResult, PrivateReasoningError>, &'static str> {
-        (self.contribution_claim)(
-            &self.calls,
-            self.providers.as_ref(),
-            clone_config(&self.config),
-            sealed,
-        )
-        .await
+        self.contribution_claim.execute(sealed).await
     }
 
     async fn observe_health(
@@ -310,28 +291,13 @@ impl ClaimedReasoningPort for InferenceRuntime {
         credential_rejected: bool,
     ) {
         observe_route_health(
-            &self.calls,
+            self.calls.as_ref(),
             tenant_id,
             model_call_id,
             credential_rejected,
             self.health_renew_seconds,
         )
         .await;
-    }
-}
-
-// The configuration is fixed for the process lifetime (ADR-0016).
-fn clone_config(config: &ContributionReasonerConfig) -> ContributionReasonerConfig {
-    ContributionReasonerConfig {
-        permit_ttl: config.permit_ttl,
-        deletion_capability: match config.deletion_capability {
-            DeletionCapability::Supported => DeletionCapability::Supported,
-            DeletionCapability::Unsupported => DeletionCapability::Unsupported,
-            DeletionCapability::Unknown => DeletionCapability::Unknown,
-        },
-        system_prompt: config.system_prompt.clone(),
-        json_schema: config.json_schema.clone(),
-        max_output_tokens: config.max_output_tokens,
     }
 }
 
@@ -377,18 +343,22 @@ mod tests {
 
     use super::*;
 
-    static FORWARDED: OnceLock<SealedPrivateReasoningRequest> = OnceLock::new();
+    struct RecordContribution {
+        inner: Box<dyn ClaimedContributionPort>,
+        forwarded: Arc<OnceLock<SealedPrivateReasoningRequest>>,
+    }
 
-    fn record_contribution<'a>(
-        pool: &'a PrivateWorkerDbPool,
-        providers: &'a ProviderFor,
-        config: ContributionReasonerConfig,
-        sealed: SealedPrivateReasoningRequest,
-    ) -> ClaimedContributionFuture<'a> {
-        FORWARDED
-            .set(sealed)
-            .expect("the claimed RPC reaches the callback once");
-        run_claimed_contribution(pool, providers, config, sealed)
+    #[async_trait::async_trait]
+    impl ClaimedContributionPort for RecordContribution {
+        async fn execute(
+            &self,
+            sealed: SealedPrivateReasoningRequest,
+        ) -> Result<Result<PrivateReasoningResult, PrivateReasoningError>, &'static str> {
+            self.forwarded
+                .set(sealed)
+                .expect("the claimed RPC reaches the port once");
+            self.inner.execute(sealed).await
+        }
     }
 
     #[tokio::test]
@@ -451,7 +421,11 @@ mod tests {
             providers,
             1800,
         );
-        runtime.contribution_claim = record_contribution;
+        let forwarded = Arc::new(OnceLock::new());
+        runtime.contribution_claim = Box::new(RecordContribution {
+            inner: runtime.contribution_claim,
+            forwarded: Arc::clone(&forwarded),
+        });
         let ClaimOutcome::Claimed(registration) = runtime
             .calls()
             .claim(call_id, tenant_id)
@@ -464,7 +438,7 @@ mod tests {
             .await
             .expect("claim configuration is valid");
         assert_eq!(
-            FORWARDED.get(),
+            forwarded.get(),
             Some(&expected),
             "sealed request at the contribution callback"
         );
