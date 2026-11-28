@@ -4716,6 +4716,7 @@ processes:
 modules:
 - `private-worker::main`
 - `private-worker::tests::derived_dispatch_e2e`
+- `private-worker::tests::exit_codes`
 - `private-worker::tests::ops_listener`
 - `xtask::e2e_onboard`
 
@@ -4734,6 +4735,7 @@ processes:
 modules:
 - `private-worker::main`
 - `private-worker::tests::derived_dispatch_e2e`
+- `private-worker::tests::exit_codes`
 - `private-worker::tests::ops_listener`
 - `xtask::e2e_onboard`
 
@@ -4754,6 +4756,7 @@ modules:
 - `maintenance::deploy_check`
 - `private-worker::main`
 - `private-worker::tests::derived_dispatch_e2e`
+- `private-worker::tests::exit_codes`
 - `xtask::e2e_onboard`
 
 ### `HUMAUX_PRIVATE_WORKER_EGRESS_PROCESSOR_ID`
@@ -4919,6 +4922,7 @@ processes:
 
 modules:
 - `private-worker::main`
+- `private-worker::tests::exit_codes`
 
 ### `HUMAUX_PRIVATE_WORKER_PROVIDER_ID`
 - witness: literal
