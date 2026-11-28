@@ -1,11 +1,12 @@
 //! DR-01a end-to-end validation on a fresh, networkless PostgreSQL 19 container.
+#![cfg(target_os = "linux")]
+
 use std::process::Command;
 
 const PG19: &str =
     "postgres:19.0@sha256:bb6e70add742cd868fb62cb3b2f67d1dd2bdd2b65a521e778420748753687c60";
 
 #[test]
-#[cfg(target_os = "linux")]
 fn exports_consistent_knowledge_without_publishing() {
     let binary = env!("CARGO_BIN_EXE_humaux-maintenance");
     let output = Command::new("docker")
@@ -43,6 +44,26 @@ grep -q '"control.tenants":2' "$manifest"
 test "$(psql -Atc 'SELECT count(*) FROM control.tenants')" = 3
 test ! -e "$root/output/current"
 test -z "$(find "$root/output" -name VERIFIED)"
+real_restore=$(command -v pg_restore)
+mkdir "$root/corrupt"
+cat > "$root/corrupt/pg_restore" <<SH
+#!/bin/sh
+"$real_restore" "\$@" || exit \$?
+if [ "\$1" = "--list" ]; then
+    printf x >> "\$2/toc.dat"
+fi
+SH
+chmod +x "$root/corrupt/pg_restore"
+if PATH="$root/corrupt:$PATH" /maintenance backup export --socket "$PGHOST" --database "$PGDATABASE" --output-root "$root/output" > "$root/corrupt-out" 2>&1; then
+    exit 1
+fi
+grep -q 'export digest or size differs' "$root/corrupt-out"
+test "$(find "$root/output" -name manifest.json)" = "$manifest"
+psql -v ON_ERROR_STOP=1 -c "COMMENT ON DATABASE humaux_thread_ci_dr01a IS NULL"
+if /maintenance backup export --socket "$PGHOST" --database "$PGDATABASE" --output-root "$root/output" > "$root/guard-out" 2>&1; then
+    exit 1
+fi
+grep -q 'explicitly marked synthetic' "$root/guard-out"
 set +e
 /maintenance backup publish > "$root/publish-out" 2>&1
 rc=$?

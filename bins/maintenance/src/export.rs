@@ -1,0 +1,523 @@
+//! DR-01a knowledge export rehearsal. Candidate artifacts have no serving or publication authority.
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output as ChildOutput};
+
+use postgres::{Client, Config, GenericClient, IsolationLevel, NoTls};
+use serde_json::json;
+use uuid::Uuid;
+
+use crate::{Args, Failure, Output, Result};
+
+const CATALOG: &str = include_str!("../../../docs/architecture/backup_catalog.toml");
+const DATABASE_MARKER: &str = "humaux-dr-01a-synthetic";
+const PG_VERSION: i32 = 190000;
+
+fn fail(message: impl Into<String>) -> Failure {
+    Failure::Infra(message.into())
+}
+
+fn checked(command: &mut Command, stage: &str) -> Result<ChildOutput> {
+    let output = command
+        .output()
+        .map_err(|_| fail(format!("{stage}: cannot execute")))?;
+    if !output.status.success() {
+        return Err(fail(format!("{stage}: exit {}", output.status)));
+    }
+    Ok(output)
+}
+
+fn tool(name: &str) -> Command {
+    let mut cmd = Command::new(name);
+    cmd.env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("LC_ALL", "C")
+        .env("TZ", "UTC");
+    cmd
+}
+
+fn pg_tool(name: &str, socket: &Path, database: &str) -> Command {
+    let mut cmd = tool(name);
+    cmd.env("PGHOST", socket)
+        .env("PGDATABASE", database)
+        .env("PGUSER", "postgres")
+        .env("PGPORT", "5432")
+        .env("PGCONNECT_TIMEOUT", "5");
+    cmd
+}
+
+fn connect(socket: &Path, database: &str) -> Result<Client> {
+    Config::new()
+        .host_path(socket)
+        .user("postgres")
+        .dbname(database)
+        .connect_timeout(std::time::Duration::from_secs(5))
+        .connect(NoTls)
+        .map_err(|_| fail("cannot connect to the isolated PostgreSQL socket"))
+}
+
+fn private_dir(path: &Path) -> Result<()> {
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(path)
+        .map_err(|_| fail("cannot create private directory"))
+}
+
+fn existing_private_dir(path: &Path) -> Result<PathBuf> {
+    let path = path.canonicalize().map_err(|_| fail("directory missing"))?;
+    let meta = fs::metadata(&path).map_err(|_| fail("cannot read directory metadata"))?;
+    if !meta.is_dir() || meta.permissions().mode() & 0o077 != 0 {
+        return Err(fail("expected a private directory (0700)"));
+    }
+    Ok(path)
+}
+
+fn synthetic_source(socket: &Path, database: &str) -> Result<Client> {
+    if !database
+        .strip_prefix("humaux_thread_ci_")
+        .is_some_and(identifier)
+        || !fs::symlink_metadata(socket.join(".s.PGSQL.5432"))
+            .is_ok_and(|meta| meta.file_type().is_socket())
+    {
+        return Err(fail(
+            "isolated source socket and disposable database required",
+        ));
+    }
+    let mut client = connect(socket, database)?;
+    let row = client.query_one(
+        "SELECT current_database(), current_setting('listen_addresses'),          current_setting('server_version_num')::int, r.rolsuper,          shobj_description(d.oid, 'pg_database')          FROM pg_database d CROSS JOIN pg_roles r          WHERE d.datname=current_database() AND r.rolname=current_user", &[],
+    ).map_err(|_| fail("cannot inspect source identity"))?;
+    if row.get::<_, String>(0) != database
+        || !row.get::<_, String>(1).is_empty()
+        || row.get::<_, i32>(2) != PG_VERSION
+        || !row.get::<_, bool>(3)
+        || row.get::<_, Option<String>>(4).as_deref() != Some(DATABASE_MARKER)
+    {
+        return Err(fail(
+            "source must be explicitly marked synthetic, socket-only PG19.0 and connected as superuser",
+        ));
+    }
+    Ok(client)
+}
+
+fn identifier(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+fn qualified(name: &str) -> bool {
+    name.split_once('.')
+        .is_some_and(|(schema, table)| identifier(schema) && identifier(table))
+}
+
+fn catalog() -> Result<BTreeMap<String, Vec<String>>> {
+    let rows: toml::Table =
+        toml::from_str(CATALOG).map_err(|_| fail("invalid embedded backup catalog"))?;
+    let mut knowledge = BTreeMap::new();
+    for (name, row) in rows {
+        if !qualified(&name) {
+            return Err(fail("invalid backup catalog table name"));
+        }
+        match row.get("class").and_then(toml::Value::as_str) {
+            Some("EXCLUDED") => {}
+            Some("KNOWLEDGE") => {
+                let mut columns = Vec::new();
+                if let Some(value) = row.get("set_null") {
+                    for col in value
+                        .as_array()
+                        .ok_or_else(|| fail("invalid set_null list"))?
+                    {
+                        let col = col
+                            .as_str()
+                            .filter(|col| identifier(col))
+                            .ok_or_else(|| fail("invalid set_null column"))?;
+                        columns.push(col.to_owned());
+                    }
+                }
+                knowledge.insert(name, columns);
+            }
+            _ => return Err(fail("unknown backup catalog classification")),
+        }
+    }
+    Ok(knowledge)
+}
+
+fn counts(
+    db: &mut impl GenericClient,
+    tables: &BTreeMap<String, Vec<String>>,
+) -> Result<BTreeMap<String, i64>> {
+    tables
+        .keys()
+        .map(|name| {
+            db.query_one(&format!("SELECT count(*) FROM {name}"), &[])
+                .map(|row| (name.clone(), row.get(0)))
+                .map_err(|_| fail(format!("cannot count {name}")))
+        })
+        .collect()
+}
+
+fn sha256(path: &Path) -> Result<String> {
+    let file = fs::File::open(path).map_err(|_| fail("cannot open export file"))?;
+    let output = checked(tool("sha256sum").stdin(file), "sha256sum")?;
+    let digest = std::str::from_utf8(&output.stdout)
+        .ok()
+        .and_then(|s| s.split_whitespace().next())
+        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or_else(|| fail("invalid SHA-256 output"))?;
+    Ok(digest.to_owned())
+}
+
+fn inventory(dump: &Path) -> Result<BTreeMap<String, (u64, String)>> {
+    let mut files = BTreeMap::new();
+    for entry in fs::read_dir(dump).map_err(|_| fail("cannot enumerate dump"))? {
+        let entry = entry.map_err(|_| fail("cannot read dump entry"))?;
+        let name = entry
+            .file_name()
+            .into_string()
+            .map_err(|_| fail("non-UTF8 dump filename"))?;
+        let meta =
+            fs::symlink_metadata(entry.path()).map_err(|_| fail("cannot inspect dump entry"))?;
+        if !meta.is_file()
+            || !(name == "toc.dat"
+                || name
+                    .strip_suffix(".dat.zst")
+                    .or_else(|| name.strip_suffix(".dat"))
+                    .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())))
+        {
+            return Err(fail("unexpected dump file"));
+        }
+        files.insert(name, (meta.len(), sha256(&entry.path())?));
+    }
+    if !files.contains_key("toc.dat") {
+        return Err(fail("dump has no toc.dat"));
+    }
+    Ok(files)
+}
+
+fn data_relations(
+    db: &mut impl GenericClient,
+    tables: &BTreeMap<String, Vec<String>>,
+) -> Result<BTreeSet<String>> {
+    let mut relations = BTreeSet::new();
+    for name in tables.keys() {
+        let rows = db.query(
+            "WITH RECURSIVE tree(oid) AS (SELECT $1::text::regclass::oid UNION              SELECT i.inhrelid FROM pg_inherits i JOIN tree ON i.inhparent=tree.oid)              SELECT n.nspname || '.' || c.relname FROM tree JOIN pg_class c USING (oid)              JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind='r'", &[name],
+        ).map_err(|_| fail(format!("cannot inspect data relations of {name}")))?;
+        relations.extend(rows.into_iter().map(|row| row.get::<_, String>(0)));
+    }
+    Ok(relations)
+}
+
+fn check_toc(dump: &Path, expected: &BTreeSet<String>) -> Result<()> {
+    let output = checked(
+        tool("pg_restore").arg("--list").arg(dump),
+        "pg_restore --list",
+    )?;
+    let toc = std::str::from_utf8(&output.stdout).map_err(|_| fail("invalid dump TOC"))?;
+    let mut found = BTreeSet::new();
+    for line in toc
+        .lines()
+        .filter(|line| !line.starts_with(';') && !line.trim().is_empty())
+    {
+        let fields: Vec<_> = line.split_whitespace().collect();
+        let [_, _, _, "TABLE", "DATA", schema, table, _] = fields.as_slice() else {
+            return Err(fail("dump TOC contains an entry other than table data"));
+        };
+        if !found.insert(format!("{schema}.{table}")) {
+            return Err(fail("duplicate data relation in dump TOC"));
+        }
+    }
+    if &found != expected {
+        return Err(fail("dump TOC differs from catalog data relations"));
+    }
+    Ok(())
+}
+
+fn catalog_digest(root: &Path) -> Result<String> {
+    let path = root.join("catalog.toml");
+    fs::write(&path, CATALOG).map_err(|_| fail("cannot write effective backup catalog"))?;
+    sha256(&path)
+}
+
+struct Directory(PathBuf);
+
+struct Candidate {
+    path: PathBuf,
+    keep: bool,
+}
+
+impl Drop for Candidate {
+    fn drop(&mut self) {
+        if !self.keep && fs::remove_dir_all(&self.path).is_err() {
+            eprintln!("DR-01a failed candidate cleanup failed");
+        }
+    }
+}
+
+impl Drop for Directory {
+    fn drop(&mut self) {
+        if fs::remove_dir_all(&self.0).is_err() {
+            eprintln!("DR-01a temporary directory cleanup failed");
+        }
+    }
+}
+
+pub(crate) fn publish() -> Output {
+    Output {
+        refused: true,
+        ..Output::ok(
+            json!({"outcome":"HOLD","reason":"B7/M19-9 erasure replay and M02 credential scope pending"}),
+        )
+    }
+}
+
+pub(crate) fn run(args: &Args) -> Result<Output> {
+    let socket = existing_private_dir(Path::new(&args.required("--socket")?))?;
+    let root = existing_private_dir(Path::new(&args.required("--output-root")?))?;
+    let database = args.required("--database")?;
+    let mut source = synthetic_source(&socket, &database)?;
+    let tables = catalog()?;
+    let candidate = root.join(format!("{}-candidate", Uuid::new_v4()));
+    private_dir(&candidate)?;
+    let mut cleanup = Candidate {
+        path: candidate.clone(),
+        keep: false,
+    };
+    let dump = candidate.join("dump");
+
+    let mut txn = source
+        .build_transaction()
+        .isolation_level(IsolationLevel::RepeatableRead)
+        .read_only(true)
+        .start()
+        .map_err(|_| fail("cannot start snapshot transaction"))?;
+    let snapshot: String = txn
+        .query_one("SELECT pg_export_snapshot()", &[])
+        .map_err(|_| fail("cannot export snapshot"))?
+        .get(0);
+    let versions = migrations(&mut txn)?;
+    let expected = counts(&mut txn, &tables)?;
+    let relations = data_relations(&mut txn, &tables)?;
+    txn.batch_execute("SET LOCAL timezone = 'UTC'")
+        .map_err(|_| fail("cannot set the partition inventory timezone"))?;
+    let months = partition_months(&mut txn)?;
+    let mut pg_dump = pg_tool("pg_dump", &socket, &database);
+    pg_dump
+        .args([
+            "--format=directory",
+            "--compress=zstd:3",
+            "--data-only",
+            "--no-large-objects",
+            "--strict-names",
+            "--no-password",
+        ])
+        .arg(format!("--snapshot={snapshot}"))
+        .arg("--file")
+        .arg(&dump);
+    for name in tables.keys() {
+        pg_dump.arg(format!("--table-and-children={name}"));
+    }
+    checked(&mut pg_dump, "pg_dump")?;
+    txn.commit()
+        .map_err(|_| fail("cannot close snapshot transaction"))?;
+
+    let files = inventory(&dump)?;
+    check_toc(&dump, &relations)?;
+    if inventory(&dump)? != files {
+        return Err(fail("export digest or size differs"));
+    }
+    scratch_check(&dump, &versions, &months, &tables, &expected)?;
+    if inventory(&dump)? != files {
+        return Err(fail("export changed during the scratch check"));
+    }
+    let manifest = json!({
+        "format": "humaux-knowledge-candidate/1",
+        "publication": "HOLD",
+        "pg_version": PG_VERSION,
+        "schema_version": versions.last().map(|(version, _)| version),
+        "catalog_sha256": catalog_digest(&candidate)?,
+        "tables": expected,
+        "partition_months": months,
+        "files": files.iter().map(|(path, (bytes, sha256))|
+            json!({"path":format!("dump/{path}"),"bytes":bytes,"sha256":sha256})).collect::<Vec<_>>(),
+    });
+    let path = candidate.join("manifest.json");
+    fs::write(&path, manifest.to_string()).map_err(|_| fail("cannot write candidate manifest"))?;
+    let manifest_sha256 = sha256(&path)?;
+    cleanup.keep = true;
+    Ok(Output::ok(
+        json!({"outcome":"SCRATCH_CHECKED","publication":"HOLD",
+        "candidate":candidate,"manifest_sha256":manifest_sha256}),
+    ))
+}
+
+fn migrations(db: &mut impl GenericClient) -> Result<Vec<(String, String)>> {
+    db.query(
+        "SELECT migration_id, checksum FROM ops.schema_migrations ORDER BY migration_id",
+        &[],
+    )
+    .map(|rows| rows.into_iter().map(|r| (r.get(0), r.get(1))).collect())
+    .map_err(|_| fail("cannot read schema migration identity"))
+}
+
+fn partition_months(db: &mut impl GenericClient) -> Result<Vec<(String, String)>> {
+    db.query("SELECT table_key, lower_bound::text FROM control.partition_registry         WHERE state='ATTACHED' AND lower_bound IS NOT NULL ORDER BY table_key, lower_bound", &[])
+        .map(|rows| rows.into_iter().map(|r| (r.get(0), r.get(1))).collect())
+        .map_err(|_| fail("cannot read partition months"))
+}
+
+fn scratch_check(
+    dump: &Path,
+    versions: &[(String, String)],
+    months: &[(String, String)],
+    tables: &BTreeMap<String, Vec<String>>,
+    expected: &BTreeMap<String, i64>,
+) -> Result<()> {
+    let path = Path::new("/tmp").join(format!("hxdr-{}", Uuid::new_v4()));
+    private_dir(&path)?;
+    let root = Directory(path);
+    let data = root.0.join("data");
+    checked(
+        tool("initdb").arg("-D").arg(&data).args([
+            "--username=postgres",
+            "--auth=trust",
+            "--locale-provider=libc",
+            "--lc-collate=en_US.utf8",
+            "--lc-ctype=en_US.utf8",
+        ]),
+        "scratch initdb",
+    )?;
+    let scratch = Scratch { root, data };
+    checked(
+        tool("pg_ctl")
+            .arg("-D")
+            .arg(&scratch.data)
+            .arg("-l")
+            .arg(scratch.root.0.join("postgres.log"))
+            .arg("-o")
+            .arg(format!(
+                "-h '' -k {} -c timezone=UTC",
+                scratch.root.0.display()
+            ))
+            .args(["-w", "-t", "25", "start"]),
+        "scratch pg_ctl start",
+    )?;
+    let socket = &scratch.root.0;
+    let mut db = connect(socket, "postgres")?;
+    if db
+        .query_one("SELECT current_setting('server_version_num')::int", &[])
+        .map_err(|_| fail("cannot check scratch version"))?
+        .get::<_, i32>(0)
+        != PG_VERSION
+    {
+        return Err(fail("scratch differs from source PostgreSQL version"));
+    }
+    let binary =
+        std::env::current_exe().map_err(|_| fail("cannot resolve maintenance executable"))?;
+    let mut migrate = pg_tool(
+        binary
+            .to_str()
+            .ok_or_else(|| fail("invalid maintenance path"))?,
+        socket,
+        "postgres",
+    );
+    migrate.arg("migrate").arg("--dsn").arg(format!(
+        "host={} user=postgres dbname=postgres",
+        socket.display()
+    ));
+    checked(&mut migrate, "scratch migrate")?;
+    if migrations(&mut db)? != versions {
+        return Err(fail("scratch migration checksums differ from source"));
+    }
+    for (key, month) in months {
+        db.query_one(
+            "SELECT control.partition_create_month($1, $2::text::timestamptz)",
+            &[key, month],
+        )
+        .map_err(|_| fail("cannot reproduce source partition month"))?;
+    }
+    // Migrations seed this operational registry. Verify the dumped registry without duplicate generated rows.
+    db.batch_execute("DELETE FROM control.partition_registry")
+        .map_err(|_| fail("cannot clear scratch partition registry"))?;
+    checked(
+        pg_tool("pg_restore", socket, "postgres")
+            .args([
+                "--dbname=postgres",
+                "--no-password",
+                "--data-only",
+                "--disable-triggers",
+                "--exit-on-error",
+                "--single-transaction",
+            ])
+            .arg(dump),
+        "scratch pg_restore",
+    )?;
+    for (table, columns) in tables {
+        for col in columns {
+            db.batch_execute(&format!(
+                "UPDATE {table} SET {col}=NULL WHERE {col} IS NOT NULL"
+            ))
+            .map_err(|_| fail(format!("scratch set_null failed for {table}.{col}")))?;
+        }
+    }
+    audit_foreign_keys(&mut db, tables)?;
+    if &counts(&mut db, tables)? != expected {
+        return Err(fail("scratch counts differ from exported snapshot"));
+    }
+    Ok(())
+}
+
+struct Scratch {
+    root: Directory,
+    data: PathBuf,
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        if self.data.join("postmaster.pid").exists()
+            && checked(
+                tool("pg_ctl").arg("-D").arg(&self.data).args([
+                    "-w",
+                    "-t",
+                    "25",
+                    "-m",
+                    "immediate",
+                    "stop",
+                ]),
+                "scratch pg_ctl stop",
+            )
+            .is_err()
+        {
+            eprintln!("DR-01a scratch postmaster did not stop cleanly");
+        }
+    }
+}
+
+fn audit_foreign_keys(db: &mut Client, tables: &BTreeMap<String, Vec<String>>) -> Result<()> {
+    let names: Vec<_> = tables.keys().cloned().collect();
+    let constraints = db.query(
+        "SELECT c.conname::text, format('%I.%I', sn.nspname, s.relname), format('%I.%I', pn.nspname, p.relname),          string_agg(format('src.%I = dst.%I', sa.attname, pa.attname), ' AND '),          string_agg(format('src.%I IS NOT NULL', sa.attname),            CASE WHEN c.confmatchtype='f' THEN ' OR ' ELSE ' AND ' END)          FROM pg_constraint c JOIN pg_class s ON s.oid=c.conrelid JOIN pg_namespace sn ON sn.oid=s.relnamespace          JOIN pg_class p ON p.oid=c.confrelid JOIN pg_namespace pn ON pn.oid=p.relnamespace          CROSS JOIN LATERAL unnest(c.conkey,c.confkey) AS keys(src,dst)          JOIN pg_attribute sa ON sa.attrelid=s.oid AND sa.attnum=keys.src          JOIN pg_attribute pa ON pa.attrelid=p.oid AND pa.attnum=keys.dst          WHERE c.contype='f' AND (sn.nspname || '.' || s.relname)=ANY($1)          GROUP BY c.oid, sn.nspname, s.relname, pn.nspname, p.relname", &[&names],
+    ).map_err(|_| fail("cannot inspect scratch foreign keys"))?;
+    for row in constraints {
+        let name: String = row.get(0);
+        let src: String = row.get(1);
+        let dst: String = row.get(2);
+        let join: String = row.get(3);
+        let populated: String = row.get(4);
+        let sql = format!(
+            "SELECT EXISTS (SELECT 1 FROM {src} src WHERE ({populated})                            AND NOT EXISTS (SELECT 1 FROM {dst} dst WHERE {join}))"
+        );
+        if db
+            .query_one(&sql, &[])
+            .map_err(|_| fail(format!("cannot audit scratch FK {name}")))?
+            .get(0)
+        {
+            return Err(fail(format!("scratch orphan violates {name}")));
+        }
+    }
+    Ok(())
+}
