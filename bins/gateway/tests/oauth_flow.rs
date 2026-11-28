@@ -4065,6 +4065,12 @@ fn binding_http_refusal(case: BindingPostRefusal, name: &str) {
                 response.body
             );
         }
+        if matches!(case, BindingPostRefusal::Bearer) {
+            headers.retain(|(name, _)| *name != "Cookie" && *name != "Authorization");
+            let response = binding_confirm_request(&h, &world, &review, &headers);
+            assert_eq!(response.status, 403);
+            assert_eq!(binding_footprint(&mut h), before);
+        }
     });
 }
 

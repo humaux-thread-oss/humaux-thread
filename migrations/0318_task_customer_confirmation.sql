@@ -200,6 +200,9 @@ BEGIN
   IF p_preview_ttl IS NOT NULL THEN
     v_intent := jsonb_build_object('tenant_id', p_tenant, 'action', v_action, 'customer_id', v_customer,
       'identity_ids', v_identities, 'customer_role_ids', v_roles, 'tasks', v_tasks);
+    IF octet_length(v_intent::text) > 32768 THEN
+      RAISE EXCEPTION 'customer confirmation request unavailable' USING ERRCODE = '22023';
+    END IF;
     INSERT INTO coord.customer_binding_receipts (tenant_id, owner_user_id, session_id, intent, expires_at)
     VALUES (p_tenant, p_user, p_session, v_intent, clock_timestamp() + make_interval(secs => p_preview_ttl))
     RETURNING receipt_id, expires_at INTO v_receipt, v_expires;
