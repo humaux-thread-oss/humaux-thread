@@ -12,8 +12,7 @@ use humaux_adapters::maintenance_repo::{
     MaintenanceError, MaintenanceGuardPort, MaintenanceServe, PartitionRetention, Txn,
 };
 use humaux_adapters::postgres::{
-    MaintenanceDbPool, PgDrillPoolConnector, RetentionExecutor, RetrievalWorkerDbPool,
-    RuntimeDbPool,
+    MaintenanceDbPool, RetentionExecutor, RetrievalWorkerDbPool, RuntimeDbPool,
 };
 use humaux_adapters::projection_worker::{PassConfig, SharedProjectionDeps};
 use humaux_adapters::provider_budget::PgProviderBudgetSweep;
@@ -347,7 +346,7 @@ pub(super) struct RestoredDrill {
 }
 
 pub(super) fn drill_pool_connector() -> impl DrillPoolConnector<Pools = RestoredDrill> {
-    PgDrillPoolConnector {
+    humaux_adapters::postgres::PgDrillPoolConnector {
         assemble: RestoredDrill::new,
         sleep: tokio::time::sleep,
     }
