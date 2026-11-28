@@ -310,23 +310,27 @@ mod tests {
                 seed_point(db, tenant, workspace, evidence, version, class, user)
             })
             .collect();
-            let c = &seeded.collection;
-            seeded.qdrant(
+            seeded.seed_qdrant(points);
+            seeded
+        }
+
+        fn seed_qdrant(&self, points: Vec<serde_json::Value>) {
+            let c = &self.collection;
+            self.qdrant(
                 IntraCellMethod::Put,
                 format!("/collections/{c}"),
                 create_collection_body(4, Distance::Cosine, 1, 1, 1, ShardingMethod::Auto),
             );
-            seeded.qdrant(
+            self.qdrant(
                 IntraCellMethod::Put,
                 format!("/collections/{c}/index"),
                 tenant_index_body(),
             );
-            seeded.qdrant(
+            self.qdrant(
                 IntraCellMethod::Put,
                 format!("/collections/{c}/points?wait=true"),
                 serde_json::json!({ "points": points }),
             );
-            seeded
         }
 
         fn qdrant(&self, method: IntraCellMethod, path: String, body: serde_json::Value) {

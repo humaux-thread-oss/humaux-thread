@@ -21,9 +21,9 @@ NIGHTLY = "+nightly-2026-11-23"
 STABLE = "+1.100.0"
 # ADR-0139 snapshot from R3-SCOPE artifact 15225523943 with the H2-068 registration.
 BASELINE = {
-    "rows": 91283,
-    "before": "a57e7c66e23595ad67cc0b70152a8fc7b9e806d6251aecf2852e8888f9ed0f4a",
-    "after": "b8cb003dba4938a43915bcdf66fcfdebd287ef123480aec7fe7d65a6827afbc2",
+    "rows": 91284,
+    "before": "874ebd5981878233cc7f108a14795773a12f4e3869459b2bcd9c0e176a155ee1",
+    "after": "1902506304dfbd726f2d85fdf3202c3ffa810396d35580c998e195410079396d",
     "registrations": [
         ["bins/admin/src/mechanism.rs","mechanism::connect_pool","humaux-admin/bin []","body.s3.c0.n1","call"],
         ["bins/consolidation-worker/src/bootstrap.rs","bootstrap::connect_pool","humaux-consolidation-worker/bin []","body.s3.c0.n1","call"],
