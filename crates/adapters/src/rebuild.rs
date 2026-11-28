@@ -433,7 +433,7 @@ pub async fn wait_drill_generation(
 ) -> Result<bool> {
     let only = crate::stream_repo::OnlyRun {
         tenant_id: stream.key.tenant_id.0,
-        run_id: run.run_id,
+        run_id: Uuid::nil(),
     };
     let pump = move || -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
         Box::pin(async move {
