@@ -1067,6 +1067,7 @@ struct BindingState {
     project: Uuid,
     binding: Option<String>,
     customer: Option<Uuid>,
+    stored_binding_version: Option<i64>,
     authorization_evidence: i64,
     relations: i64,
 }
@@ -1080,6 +1081,8 @@ fn binding_state(handle: &mut Handle, task: TaskId) -> BindingState {
                   WHERE (b.tenant_id,b.task_id) = (task.tenant_id,task.task_id)),
                 (SELECT customer_subject_id FROM coord.task_customer_bindings b
                   WHERE (b.tenant_id,b.task_id) = (task.tenant_id,task.task_id)),
+                (SELECT binding_version FROM coord.task_customer_bindings b
+                  WHERE (b.tenant_id,b.task_id) = (task.tenant_id,task.task_id)),
                 (SELECT count(*) FROM private.evidence_objects WHERE tenant_id = $1)
          FROM coord.tasks task WHERE task.tenant_id = $1 AND task.task_id = $2",
             &[&handle.tenant_id, &task.0],
@@ -1090,7 +1093,8 @@ fn binding_state(handle: &mut Handle, task: TaskId) -> BindingState {
         project: row.get(0),
         binding: row.get(3),
         customer: row.get(4),
-        authorization_evidence: row.get(5),
+        stored_binding_version: row.get(5),
+        authorization_evidence: row.get(6),
         relations: relation_rows(handle, task),
     }
 }
@@ -1290,23 +1294,44 @@ fn adr0141_move_revocation_failure_rolls_back() {
             let next = project(&mut handle, initial.workspace);
             let before = binding_state(&mut handle, initial.task);
             let failure = handle.rt.block_on(async {
-            let mut conn = fixture_owner_conn().await;
-            let mut txn = conn.begin().await.expect("begin");
-            sqlx::query("REVOKE EXECUTE ON FUNCTION coord.revoke_moved_task_customer_binding(uuid,uuid) FROM role_gateway")
-                .execute(&mut *txn).await.expect("inject a late move failure in this transaction");
-            gateway_scope(&mut txn, &handle).await;
-            let moved = set_task_project_in_txn(&mut txn, &handle.auth, initial.task, ProjectId(next),
-                                               &decider(&handle), &[], initial.evidence).await;
-            txn.commit().await.expect("finish failed move transaction");
-            moved
-        });
+                let mut blocker = fixture_owner_conn().await;
+                let mut locked = blocker.begin().await.expect("begin blocker");
+                sqlx::query(
+                    "SELECT binding_version FROM coord.task_customer_bindings
+                     WHERE tenant_id = $1 AND task_id = $2 FOR UPDATE",
+                )
+                .bind(initial.tenant)
+                .bind(initial.task.0)
+                .fetch_one(&mut *locked)
+                .await
+                .expect("only the binding row is held");
+                let mut conn = fixture_owner_conn().await;
+                let mut txn = gateway_txn(&mut conn, &handle).await;
+                sqlx::query("SET LOCAL lock_timeout = '1s'")
+                    .execute(&mut *txn)
+                    .await
+                    .expect("bound the wait at revocation");
+                let moved = set_task_project_in_txn(
+                    &mut txn,
+                    &handle.auth,
+                    initial.task,
+                    ProjectId(next),
+                    &decider(&handle),
+                    &[],
+                    initial.evidence,
+                )
+                .await;
+                txn.commit().await.expect("finish failed move transaction");
+                locked.rollback().await.expect("release blocker");
+                moved
+            });
             let after = binding_state(&mut handle, initial.task);
             purge_relations(&mut handle);
             assert_eq!(
                 after, before,
                 "move failure preserves project, both versions, binding, evidence and relations"
             );
-            assert_eq!(failure, Err(ErrorCode::Forbidden));
+            assert_eq!(failure, Err(ErrorCode::DependencyUnavailable));
         },
     );
 }
@@ -1473,6 +1498,7 @@ fn adr0141_rebind_and_revoke_serialize() {
             );
             assert_eq!(after.versions, (0, 2));
             assert_eq!(after.customer, (!revoke_first).then_some(customer));
+            assert_eq!(after.stored_binding_version, (!revoke_first).then_some(2));
         }
     });
 }

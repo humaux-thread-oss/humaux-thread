@@ -8609,6 +8609,14 @@ executed by:
 - (no process): `gateway::tests::oauth_chooser`
 - process(humaux-gateway): `adapters::oauth_repo`
 
+### `coord.change_task_customer_binding`
+read by:
+
+written by:
+
+executed by:
+- (no process): `adapters::tests::coord_task_project`
+
 ### `coord.revoke_moved_task_customer_binding`
 read by:
 
@@ -12596,6 +12604,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::contribution_eligibility`
+- (no process): `adapters::tests::coord_task_project`
 - (no process): `adapters::tests::subject_registry_rls`
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::semantic_recall_wiring`

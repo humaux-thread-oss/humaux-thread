@@ -6249,6 +6249,23 @@ written by:
 
 executed by:
 
+### `coord.change_task_customer_binding`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0317_task_customer_binding
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+- (no process): `adapters::tests::coord_task_project`
+
 ### `coord.handoffs`
 - kind: table
 - owner: role_migration_owner
@@ -14463,6 +14480,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::contribution_eligibility`
+- (no process): `adapters::tests::coord_task_project`
 - (no process): `adapters::tests::subject_registry_rls`
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::semantic_recall_wiring`
