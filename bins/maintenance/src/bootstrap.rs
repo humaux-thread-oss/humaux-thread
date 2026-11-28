@@ -37,9 +37,7 @@ use humaux_application::operator_provisioning::{
     CollectionProvisioningPort, ProvisioningError as OperatorError, WorkspaceActivationPort,
 };
 use humaux_application::partition_retention::{PartitionRetentionPort, RetentionAdmin};
-use humaux_application::projection_maintenance::{
-    ProjectionRecoveryFactory, ProjectionRecoveryPort, TicketSweepPort,
-};
+use humaux_application::projection_maintenance::TicketSweepPort;
 use humaux_application::provider_budget::ProviderBudgetSweepPort;
 use humaux_application::read_quota::QuotaSweepPort;
 use humaux_application::scheduler::{MaintenanceServePort, RedriveAudit};
@@ -219,6 +217,11 @@ pub(super) fn reasoning_routes(
 
 /// D-M: the drill's egress identity. The closed no-provider deps never disclose anything, so no ledger row carries it.
 const DRILL_PROCESSOR: Uuid = Uuid::from_u128(0x0c37_d211_0000_0000_0000_0000_0000_0001);
+
+use humaux_application::projection_maintenance::{
+    ProjectionRecoveryFactory, ProjectionRecoveryPort,
+};
+
 /// The drill's in-process pass: one claimer, its own run's tickets only (D-N(g)).
 // ponytail: fixed knobs (issue/claim batch 50, lease 60 s, 3 attempts, 1–2 s backoff, 50 ms between passes) — the
 // run-scoped pass has no competitor, so they only bound a stuck pass; read the worker's keys if a drill ever
