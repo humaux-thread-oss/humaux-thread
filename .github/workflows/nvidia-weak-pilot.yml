@@ -48,8 +48,10 @@ jobs:
       github.repository == 'humaux-thread-oss/humaux-thread' &&
       github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
       github.run_attempt == 1 &&
-      (inputs.mode == 'weak_lightning' || inputs.mode == 'strong_super') &&
-      inputs.dev_manifest_sha256 == 'a4b39bb026705d843444c14b0c7140c6d55fe0eabd0456b6e9c6e1ba3a11bf10'
+      (((inputs.mode == 'weak_lightning' || inputs.mode == 'strong_super') &&
+      inputs.dev_manifest_sha256 == 'a4b39bb026705d843444c14b0c7140c6d55fe0eabd0456b6e9c6e1ba3a11bf10') ||
+      (inputs.mode == 'strong_super' &&
+      inputs.dev_manifest_sha256 == 'bc26e0bb006668be6858a8eee38daa3ede6ba329b6a80955cd27ccfd6c0d3940'))
     runs-on: ubuntu-24.04-arm
     environment: minimax m3
     concurrency:
@@ -93,7 +95,7 @@ jobs:
       - uses: actions/upload-artifact@v4.6.2
         if: ${{ !cancelled() && steps.run-pilot.outputs.sealed == 'true' }}
         with:
-          name: ${{ inputs.mode == 'strong_super' && 'strong-pilot-sealed-report' || 'weak-pilot-sealed-report' }}
+          name: ${{ inputs.dev_manifest_sha256 == 'bc26e0bb006668be6858a8eee38daa3ede6ba329b6a80955cd27ccfd6c0d3940' && 'prompt-ab-sealed-report' || (inputs.mode == 'strong_super' && 'strong-pilot-sealed-report' || 'weak-pilot-sealed-report') }}
           path: ${{ runner.temp }}/weak-pilot-sealed/report.json.cms
           if-no-files-found: error
           retention-days: 3
