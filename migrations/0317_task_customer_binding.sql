@@ -105,15 +105,24 @@ BEGIN
     RAISE EXCEPTION 'task binding changed' USING ERRCODE = '40001';
   END IF;
 
+  -- Use the tenant-rooted merge walk from R2 customer_context_in_txn, scoped to the confirmed root.
   IF p_customer_id IS NOT NULL AND (
-    NOT EXISTS (SELECT 1 FROM private.subjects s WHERE s.tenant_id = p_tenant_id
-                   AND s.subject_id = p_customer_id AND s.merged_into IS NULL)
+    WITH RECURSIVE identities(subject_id) AS (
+      SELECT subject_id FROM private.subjects
+      WHERE tenant_id = p_tenant_id AND subject_id = p_customer_id AND merged_into IS NULL
+      UNION ALL
+      SELECT child.subject_id FROM private.subjects child
+      JOIN identities parent ON child.merged_into = parent.subject_id
+      WHERE child.tenant_id = p_tenant_id
+    ), customer_roles AS (
+      SELECT i.subject_id FROM identities i JOIN private.subject_roles r USING (subject_id)
+      WHERE r.tenant_id = p_tenant_id AND r.role = 'CUSTOMER'
+    )
+    SELECT NOT EXISTS (SELECT 1 FROM identities)
     OR EXISTS (SELECT 1 FROM unnest(p_identity_ids) AS ids(subject_id)
-                WHERE NOT EXISTS (SELECT 1 FROM private.subjects s
-                                   WHERE s.tenant_id = p_tenant_id AND s.subject_id = ids.subject_id))
+                WHERE NOT EXISTS (SELECT 1 FROM identities i WHERE i.subject_id = ids.subject_id))
     OR EXISTS (SELECT 1 FROM unnest(p_customer_role_ids) AS ids(subject_id)
-                WHERE NOT EXISTS (SELECT 1 FROM private.subject_roles r
-                                   WHERE r.tenant_id = p_tenant_id AND r.subject_id = ids.subject_id AND r.role = 'CUSTOMER'))
+                WHERE NOT EXISTS (SELECT 1 FROM customer_roles r WHERE r.subject_id = ids.subject_id))
   ) THEN
     RAISE EXCEPTION 'task binding subject unavailable' USING ERRCODE = '22023';
   END IF;
