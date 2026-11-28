@@ -217,7 +217,7 @@ pub fn reasoner_config(permit_ttl: Duration) -> Result<ContributionReasonerConfi
         // move to per-recipient configuration when one is onboarded (ADR-0060 L7).
         deletion_capability: DeletionCapability::Unknown,
         system_prompt: contract.system_prompt,
-        json_schema: contract.json_schema,
+        json_schema: String::new(),
         max_output_tokens: contract.max_output_tokens,
     };
     config

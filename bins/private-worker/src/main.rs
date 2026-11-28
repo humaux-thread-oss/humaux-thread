@@ -414,7 +414,7 @@ async fn bootstrap() -> Result<Bootstrap, ModeFailure> {
     // forbidden-range check still runs on the pins. ADR-0039 判据0: this one resolver is handed
     // to every instance, which derives both its §11.4 check and its dial from it.
     let (resolver, dns_pins_configured) =
-        bootstrap::dns_resolver(&env::var("HUMAUX_PRIVATE_WORKER_DNS_PINS").unwrap_or_default())?;
+        bootstrap::dns_resolver("")?;
     let config = bootstrap::reasoner_config(Duration::from_secs(parse::<u64>(
         "HUMAUX_PRIVATE_WORKER_PERMIT_TTL_SECS",
     )?))?;
