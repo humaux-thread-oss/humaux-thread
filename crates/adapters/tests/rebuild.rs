@@ -18,7 +18,7 @@
 //!   adapters::private_projection_registry, adapters::projection_worker, adapters::provisioning, adapters::qdrant,
 //!   adapters::rebuild, adapters::retrieval_provisioning, adapters::retrieve, adapters::stream_repo, adapters::tests::support::a2_fixture,
 //!   adapters::tests::support::governance_ops, adapters::tests::support::scratch_qdrant,
-//!   adapters::tests::support::throwaway_db, application::projection_execution, domain::authority, domain::confirm,
+//!   adapters::tests::support::throwaway_db, application::projection_execution, application::projection_maintenance, domain::authority, domain::confirm,
 //!   domain::egress, domain::error, domain::ids, domain::ticket_family, humaux-local-secret-scan, humaux-testkit, infra-cell::permit, infra-cell::resource,
 //!   infra-cell::transport, projection::embedding_fingerprint, projection::note_chunks, projection::serving]
 //! Called-by: [cargo-test]
@@ -1162,7 +1162,6 @@ use humaux_adapters::forget_repo;
 use humaux_adapters::postgres::RetrievalWorkerDbPool;
 use humaux_adapters::projection_worker::{
     PassConfig, SharedProjectionDeps, projection_worker_port, run_claimed_pass,
-    run_claimed_pass_for_run,
 };
 use humaux_adapters::provisioning::ProvisioningError;
 use humaux_adapters::qdrant::{
@@ -1175,8 +1174,9 @@ use humaux_adapters::rebuild::{
 };
 use humaux_adapters::retrieval_provisioning::{self, QdrantFace};
 use humaux_adapters::retrieve;
-use humaux_adapters::stream_repo::{Backoff, ClaimFamily, OnlyRun};
+use humaux_adapters::stream_repo::{Backoff, ClaimFamily};
 use humaux_application::projection_execution;
+use humaux_application::projection_maintenance::ProjectionRecoveryPort;
 use humaux_domain::egress::ProcessorId;
 use humaux_domain::ticket_family::TicketFamily;
 use humaux_infra_cell::{
@@ -2627,10 +2627,7 @@ fn allow_reembed_backfills_legacy_vectors_under_the_bound_fingerprint() {
     );
 }
 
-/// T-E9 (ADR-0064 D-N(g), finding 18): an ISSUED generation-1 ticket without a vector (restored state) beside a
-/// run's generation tickets: the run-scoped pass claims only the generation, and the NoProviderEmbedder counts 0
-/// attempts; the g1 ticket stays ISSUED and unclaimed. Fault: ignore `only_run` → the g1 ticket is claimed and the
-/// provider is attempted → red.
+/// ADR-0064 D-N(g): restored tickets remain unclaimed while the disposable worker closes its own runs.
 #[test]
 fn drill_scoped_claim_leaves_restored_g1_tickets_alone() {
     run_db_fixture::<S3Fixture, _>(
@@ -2640,34 +2637,95 @@ fn drill_scoped_claim_leaves_restored_g1_tickets_alone() {
             let h = &mut s.h;
             prepare(h);
             let ws = h.workspace();
-            h.fan_out(ws, "c37 e9 projected", 1);
-            drain(h, ws, &Arc::new(CountingEmbedder::default()));
-            serve(h, ws);
+            let other_ws = h.workspace();
+            for (scope, label) in [(ws, "c37 e9 first"), (other_ws, "c37 e9 second")] {
+                h.fan_out(scope, label, 1);
+                drain(h, scope, &Arc::new(CountingEmbedder::default()));
+                serve(h, scope);
+            }
             let stream = stream_of(h, ws);
+            let other_stream = stream_of(h, other_ws);
             let rb = Rb::new(h, port);
-            let deps = rb.deps();
-            let run =
-                h.rt.block_on(rebuild::open_run(&deps, &stream))
-                    .expect("open");
-            h.rt.block_on(rebuild::issue_tickets(&deps, &stream, &run, 10, true))
-                .expect("issue");
+            let recovery = (rebuild::DRILL_PROJECTION_FACTORY)(
+                rb.deps(),
+                closed(h),
+                pass_cfg(),
+                50,
+                std::time::Duration::from_millis(50),
+            );
+            let (run, other_run) = h.rt.block_on(async {
+                assert_eq!(
+                    recovery.streams(h.tenant_id).await.expect("streams").len(),
+                    2
+                );
+                let prepare_run = async |stream| {
+                    assert_eq!(recovery.precheck(stream).await.expect("precheck"), Ok(0));
+                    let run = recovery.open(stream).await.expect("open");
+                    recovery
+                        .ensure_collection(stream)
+                        .await
+                        .expect("collection");
+                    assert_eq!(recovery.issue(stream, &run).await.expect("issue"), 1);
+                    run
+                };
+                (prepare_run(&stream).await, prepare_run(&other_stream).await)
+            });
             let restored = h.evidence(ws, "c37 e9 restored g1");
             h.memory(restored, "c37 e9 restored g1", TENANT_SHARED);
             settle_distill(h);
-            let (shared, no_provider) = closed(h);
-            let outcome =
-                h.rt.block_on(run_claimed_pass_for_run(
-                    &shared,
-                    &pass_cfg(),
-                    OnlyRun {
-                        tenant_id: h.tenant_id,
-                        run_id: run.run_id,
-                    },
-                ))
-                .expect("scoped pass");
-            assert_eq!(outcome.claimed, 1, "{outcome:?}");
-            assert_eq!(outcome.done, 1, "{outcome:?}");
-            assert_eq!(no_provider.attempts(), 0);
+            h.rt.block_on(async {
+                let timeout = std::time::Duration::from_secs(3);
+                let settled = recovery
+                    .wait(&stream, &run, timeout)
+                    .await
+                    .expect("scoped pass");
+                assert_eq!(
+                    (settled, recovery.provider_calls()),
+                    (true, 0),
+                    "settle the selected run without calling a provider"
+                );
+                let pending = recovery
+                    .verify_stream(&other_stream, &other_run)
+                    .await
+                    .expect("pending");
+                assert_eq!(
+                    pending.verdict,
+                    Verdict::CannotEstablish,
+                    "{}",
+                    pending.json
+                );
+                assert!(
+                    recovery
+                        .wait(&other_stream, &other_run, timeout)
+                        .await
+                        .expect("second pass"),
+                    "the second run settles when explicitly selected"
+                );
+                let (report, orphans) = recovery
+                    .verify_run(&other_stream, &other_run)
+                    .await
+                    .expect("verify");
+                assert_eq!(report.verdict, Verdict::Equivalent, "{}", report.json);
+                assert_eq!(orphans, 0);
+                recovery
+                    .close(&other_stream, &other_run, &report)
+                    .await
+                    .expect("close");
+            });
+            let closed: bool = h
+                .admin
+                .query_one(
+                    "SELECT closed_at IS NOT NULL AND verdict = 'equivalent' \
+                     FROM projection.rebuild_runs WHERE run_id = $1",
+                    &[&other_run.run_id],
+                )
+                .expect("closure receipt")
+                .get(0);
+            assert_eq!(
+                (closed, recovery.provider_calls()),
+                (true, 0),
+                "close only with stored vectors"
+            );
             let g1: (String, i32) = {
                 let row = h
                 .admin

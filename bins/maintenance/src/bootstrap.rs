@@ -22,7 +22,7 @@ use humaux_adapters::reasoning_route_onboarding::ReasoningRouteAdapter;
 use humaux_adapters::rebuild::{
     self, NoProviderEmbedder, RebuildDeps, ScannerPin, Stream, Verdict, WorkerLabel,
 };
-use humaux_adapters::retrieval_provisioning::{self, QdrantFace, WorkspaceActivationAdapter};
+use humaux_adapters::retrieval_provisioning::{QdrantFace, WorkspaceActivationAdapter};
 use humaux_adapters::stream_repo::PgTicketSweep;
 use humaux_application::confirm::ConfirmationSweepPort;
 use humaux_application::health::HealthSnapshotPort;
@@ -37,7 +37,9 @@ use humaux_application::operator_provisioning::{
     CollectionProvisioningPort, ProvisioningError as OperatorError, WorkspaceActivationPort,
 };
 use humaux_application::partition_retention::{PartitionRetentionPort, RetentionAdmin};
-use humaux_application::projection_maintenance::TicketSweepPort;
+use humaux_application::projection_maintenance::{
+    ProjectionRecoveryFactory, ProjectionRecoveryPort, TicketSweepPort,
+};
 use humaux_application::provider_budget::ProviderBudgetSweepPort;
 use humaux_application::read_quota::QuotaSweepPort;
 use humaux_application::scheduler::{MaintenanceServePort, RedriveAudit};
@@ -247,6 +249,7 @@ pub(super) fn pass_config(id: Uuid) -> Option<PassConfig> {
 pub(super) struct DrillTarget {
     worker: WorkerLabel,
     face: QdrantFace,
+    projection_factory: <MaintenanceDbPool as ProjectionRecoveryFactory>::Constructor,
 }
 
 pub(super) fn drill_target(
@@ -256,6 +259,7 @@ pub(super) fn drill_target(
     Ok(DrillTarget {
         worker,
         face: QdrantFace::new("127.0.0.1", port, "127.0.0.1/32")?,
+        projection_factory: rebuild::DRILL_PROJECTION_FACTORY,
     })
 }
 
@@ -299,18 +303,19 @@ impl DrillTarget {
         pass: (SharedProjectionDeps, Arc<NoProviderEmbedder>),
         cfg: PassConfig,
     ) -> impl DrillProjectionPort + 'a {
-        Projection {
-            deps: RebuildDeps {
+        Projection((self.projection_factory)(
+            RebuildDeps {
                 read_affects: pass.0.read_affects,
                 maintenance: &restored.maintenance,
                 reader: &restored.reader,
                 qdrant: &self.face,
                 worker: &self.worker,
             },
-            shared: pass.0,
-            provider: pass.1,
+            pass,
             cfg,
-        }
+            PASS_BATCH,
+            PASS_PAUSE,
+        ))
     }
 }
 
@@ -383,54 +388,42 @@ fn drill_tenant_catalog(
     humaux_adapters::maintenance_repo::drill_tenant_catalog(pool)
 }
 
-struct Projection<'a> {
-    deps: RebuildDeps<'a>,
-    shared: SharedProjectionDeps,
-    provider: Arc<NoProviderEmbedder>,
-    cfg: PassConfig,
-}
+struct Projection<P>(P);
 
-impl DrillProjectionPort for Projection<'_> {
+impl<P> DrillProjectionPort for Projection<P>
+where
+    P: ProjectionRecoveryPort<
+            Error = ProvisioningError,
+            Stream = Stream,
+            Run = rebuild::Run,
+            Report = rebuild::Report,
+        >,
+{
     type Error = OperatorError;
     type Stream = Stream;
     type Run = rebuild::Run;
     type Report = rebuild::Report;
     async fn streams(&self, tenant: Uuid) -> std::result::Result<Vec<Stream>, Self::Error> {
-        rebuild::streams(self.deps.maintenance, tenant, None)
-            .await
-            .map_err(Into::into)
+        self.0.streams(tenant).await.map_err(Into::into)
     }
     async fn precheck(
         &self,
         stream: &Stream,
     ) -> std::result::Result<std::result::Result<i64, Value>, Self::Error> {
-        rebuild::precheck(&self.deps, stream, None)
-            .await
-            .map_err(Into::into)
+        self.0.precheck(stream).await.map_err(Into::into)
     }
     async fn open(&self, stream: &Stream) -> std::result::Result<Self::Run, Self::Error> {
-        rebuild::open_run(&self.deps, stream)
-            .await
-            .map_err(Into::into)
+        self.0.open(stream).await.map_err(Into::into)
     }
     async fn ensure_collection(&self, stream: &Stream) -> std::result::Result<(), Self::Error> {
-        retrieval_provisioning::ensure_collection(
-            self.deps.qdrant,
-            &stream.collection,
-            self.deps.worker.dimension,
-        )
-        .await
-        .map_err(Into::into)
-        .map(|_| ())
+        self.0.ensure_collection(stream).await.map_err(Into::into)
     }
     async fn issue(
         &self,
         stream: &Stream,
         run: &Self::Run,
     ) -> std::result::Result<i64, Self::Error> {
-        rebuild::issue_tickets(&self.deps, stream, run, PASS_BATCH, true)
-            .await
-            .map_err(Into::into)
+        self.0.issue(stream, run).await.map_err(Into::into)
     }
     async fn wait(
         &self,
@@ -438,35 +431,21 @@ impl DrillProjectionPort for Projection<'_> {
         run: &Self::Run,
         timeout: Duration,
     ) -> std::result::Result<bool, Self::Error> {
-        rebuild::wait_drill_generation(
-            &self.deps,
-            stream,
-            run,
-            &self.shared,
-            &self.cfg,
-            timeout,
-            PASS_PAUSE,
-        )
-        .await
-        .map_err(Into::into)
+        self.0.wait(stream, run, timeout).await.map_err(Into::into)
     }
     async fn verify_run(
         &self,
         stream: &Stream,
         run: &Self::Run,
     ) -> std::result::Result<(Self::Report, u64), Self::Error> {
-        rebuild::verify_run(&self.deps, stream, run, true)
-            .await
-            .map_err(Into::into)
+        self.0.verify_run(stream, run).await.map_err(Into::into)
     }
     async fn verify_stream(
         &self,
         stream: &Stream,
         run: &Self::Run,
     ) -> std::result::Result<Self::Report, Self::Error> {
-        rebuild::verify_stream(&self.deps, stream, Some(run.run_id), true)
-            .await
-            .map_err(Into::into)
+        self.0.verify_stream(stream, run).await.map_err(Into::into)
     }
     async fn close(
         &self,
@@ -474,7 +453,9 @@ impl DrillProjectionPort for Projection<'_> {
         run: &Self::Run,
         report: &Self::Report,
     ) -> std::result::Result<std::result::Result<(), String>, Self::Error> {
-        match rebuild::close_run(&self.deps, stream, run, report)
+        match self
+            .0
+            .close(stream, run, report)
             .await
             .map_err(OperatorError::from)
         {
@@ -493,7 +474,7 @@ impl DrillProjectionPort for Projection<'_> {
         &mut report.json
     }
     fn provider_calls(&self) -> u64 {
-        self.provider.attempts()
+        self.0.provider_calls()
     }
 }
 

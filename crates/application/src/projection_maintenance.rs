@@ -1,6 +1,6 @@
 //! `application::projection_maintenance` — projection rebuild/verification and serving-switch boundary (ADR-0130 step 7).
 //! Depends-on: crates=[async-trait, humaux-domain, humaux-projection, serde_json, uuid]; services=[]; env=[]; modules=[domain::error, domain::ids, projection::serving, projection::stream]
-//! Called-by: [adapters::rebuild, adapters::retrieve, adapters::serving_repo, adapters::stream_repo, maintenance::bootstrap, maintenance::projection_serve, maintenance::projection_serve::bootstrap, maintenance::rebuild_cli, maintenance::serve, maintenance::switch_visible]
+//! Called-by: [adapters::rebuild, adapters::retrieve, adapters::serving_repo, adapters::stream_repo, maintenance::bootstrap, maintenance::projection_serve, maintenance::projection_serve::bootstrap, maintenance::rebuild_cli, maintenance::serve, maintenance::switch_visible, tests]
 //! Invariants: [adapter retains generation and serving-switch transactions; no serving switch or job lease changes]
 //! Spec: §15.2; §16.3; ADR-0057 D-C; ADR-0064 D-E/D-F; ADR-0068
 
@@ -259,6 +259,58 @@ pub trait ProjectionMaintenancePort: Send + Sync {
     async fn verify(&self, stream: &Stream) -> Result<StreamOutcome, Self::Error>;
     /// Backfill registered memory identifiers.
     async fn backfill(&self, stream: &Stream) -> Result<BackfillReport, Self::Error>;
+}
+
+pub trait ProjectionRecoveryFactory {
+    type Constructor;
+}
+
+/// Stored-vector recovery operations for a disposable restore.
+pub trait ProjectionRecoveryPort {
+    type Error;
+    type Stream;
+    type Run;
+    type Report;
+
+    fn streams(&self, tenant: Uuid)
+    -> impl Future<Output = Result<Vec<Self::Stream>, Self::Error>>;
+    fn precheck(
+        &self,
+        stream: &Self::Stream,
+    ) -> impl Future<Output = Result<Result<i64, Value>, Self::Error>>;
+    fn open(&self, stream: &Self::Stream) -> impl Future<Output = Result<Self::Run, Self::Error>>;
+    fn ensure_collection(
+        &self,
+        stream: &Self::Stream,
+    ) -> impl Future<Output = Result<(), Self::Error>>;
+    fn issue(
+        &self,
+        stream: &Self::Stream,
+        run: &Self::Run,
+    ) -> impl Future<Output = Result<i64, Self::Error>>;
+    fn wait(
+        &self,
+        stream: &Self::Stream,
+        run: &Self::Run,
+        timeout: Duration,
+    ) -> impl Future<Output = Result<bool, Self::Error>>;
+    fn verify_run(
+        &self,
+        stream: &Self::Stream,
+        run: &Self::Run,
+    ) -> impl Future<Output = Result<(Self::Report, u64), Self::Error>>;
+    fn verify_stream(
+        &self,
+        stream: &Self::Stream,
+        run: &Self::Run,
+    ) -> impl Future<Output = Result<Self::Report, Self::Error>>;
+    fn close(
+        &self,
+        stream: &Self::Stream,
+        run: &Self::Run,
+        report: &Self::Report,
+    ) -> impl Future<Output = Result<(), Self::Error>>;
+    fn provider_calls(&self) -> u64;
 }
 
 /// Resolve scope through the projection maintenance boundary.
