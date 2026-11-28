@@ -17629,6 +17629,7 @@ read by:
 - (no process): `adapters::tests::support::contribution_fixture`
 - (no process): `private-worker::tests::contribution_execution_runner`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::export`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:

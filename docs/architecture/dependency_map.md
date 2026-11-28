@@ -3713,6 +3713,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `maintenance::export`
 - reads `control.partition_registry`
 - reads `ops.schema_migrations`
+- reads `staging.contribution_candidates`
 - executes `control.partition_create_month`
 - env `HUMAUX_TEST_PG_DSN`
 - env `LC_ALL`
@@ -14050,6 +14051,7 @@ read by:
 - (no process): `adapters::tests::support::contribution_fixture`
 - (no process): `private-worker::tests::contribution_execution_runner`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::export`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
