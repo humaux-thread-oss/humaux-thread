@@ -64,7 +64,7 @@ use std::{
 };
 
 use humaux_adapters::postgres::RetrievalWorkerDbPool;
-use humaux_adapters::projection_worker::projection_worker_port;
+use humaux_adapters::projection_worker;
 use humaux_application::projection_execution::{
     BackoffConfig, FingerprintInputs, PassConfig, PassOutcome, ProjectionRuntimePort,
     ProjectionWorkerPort, WorkerOutcome, run_projection_worker,
@@ -78,7 +78,7 @@ use humaux_infra_cell::{
     authorize_cell_access,
 };
 use humaux_local_secret_scan::{LocalSecretScanner, LocalSecretScannerConfig, SealedRetrievalCard};
-use humaux_retrieval_provider::adapters::embedding_provider_for_worker;
+use humaux_retrieval_provider::adapters as provider_adapters;
 use humaux_retrieval_provider::contract::{EmbeddingModelDescriptor, EmbeddingProvider, ModelId};
 use humaux_retrieval_provider::metrics as provider_metrics;
 use humaux_telemetry::metrics::{
@@ -329,6 +329,10 @@ async fn run() -> Result<(), Outcome> {
     if args.len() != 1 {
         return Err(Outcome::Failed(usage().to_owned()));
     }
+    let factories = WorkerFactories {
+        projection: projection_worker::projection_worker_port,
+        embedding: provider_adapters::WORKER_EMBEDDING_PROVIDER,
+    };
     match args[0].as_str() {
         // ADR-0061 D-C: before any configuration is read.
         "--metrics-families" => {
@@ -344,15 +348,15 @@ async fn run() -> Result<(), Outcome> {
             Ok(())
         }
         "--readyz" => readyz().await,
-        "--run-once" => projection_mode(false).await,
+        "--run-once" => projection_mode(false, factories).await,
         // ADR-0066 D-D: a resident mode's first line names the build it runs.
         "--serve" => {
             eprintln!("{}", start_line(BIN, "serve", VERSION, GIT_SHA));
-            projection_mode(true).await
+            projection_mode(true, factories).await
         }
         "--serve-rpc" => {
             eprintln!("{}", start_line(BIN, "serve-rpc", VERSION, GIT_SHA));
-            rpc_mode::run().await
+            rpc_mode::run(factories.embedding).await
         }
         _ => Err(Outcome::Failed(usage().to_owned())),
     }
@@ -407,18 +411,13 @@ async fn readyz() -> Result<(), Outcome> {
 
 /// `--run-once` (`resident == false`: one pass, then exit — nothing claimable exits 0) and
 /// `--serve` (the same pass every poll interval until SIGTERM/SIGINT). ADR-0052 D-F.
-async fn projection_mode(resident: bool) -> Result<(), Outcome> {
+async fn projection_mode(resident: bool, factories: WorkerFactories) -> Result<(), Outcome> {
     // ADR-0061 D-B: only the resident mode is scraped; a one-shot `--run-once` opens no listener.
     let _ops = if resident {
         Some(ops_listener(SERVE_METRICS_ADDR, "serve")?)
     } else {
         None
     };
-    // Gate: the embedding-model descriptor is config-driven (§78.1 bans a hardcoded model/
-    // dim/endpoint), and the catalog that would otherwise supply it does not exist yet
-    // (`crates/retrieval-provider/src/contract.rs`'s own T7.1 scope note).
-    // ponytail: descriptor from env until the embedding-model catalog lands (spec silent;
-    // tracked in coord task 7e6da2f9).
     for var in [
         "HUMAUX_RETRIEVAL_WORKER_EMBEDDING_MODEL",
         "HUMAUX_RETRIEVAL_WORKER_MODEL_REVISION",
@@ -450,10 +449,10 @@ async fn projection_mode(resident: bool) -> Result<(), Outcome> {
         format!("humaux-retrieval-worker/{}", Uuid::now_v7()),
     );
 
-    // Both handlers are installed before the first pass (the consolidation worker's reason:
-    // a signal during pass one must not hit the default disposition mid-pass).
+    // Install signal handlers before claiming tickets so shutdown can drain the first pass.
     let shutdown = Shutdown::install().map_err(Outcome::Runtime)?;
     let mut runtime = WorkerRuntime {
+        factories,
         dsn,
         dimension,
         embedding_version,
@@ -491,6 +490,7 @@ fn pass_line(o: &PassOutcome) -> String {
 }
 
 struct WorkerRuntime {
+    factories: WorkerFactories,
     dsn: String,
     dimension: u32,
     embedding_version: String,
@@ -509,7 +509,7 @@ impl ProjectionRuntimePort for WorkerRuntime {
         let pool = connect_pool(dsn)
             .await
             .map_err(|e| format!("retrieval worker database role connection failed: {e}"))?;
-        let provider = build_embedding_provider(dsn, self.dimension)
+        let provider = build_embedding_provider(dsn, (self.dimension, self.factories.embedding))
             .await
             .map_err(|outcome| match outcome {
                 Outcome::NotApplicable(reason)
@@ -533,10 +533,12 @@ impl ProjectionRuntimePort for WorkerRuntime {
             };
         let transport: Arc<dyn IntraCellHttpTransport> = self.transport.clone();
         let registry = self.registry.clone();
-        let port = projection_worker_port(
+        let port = (self.factories.projection)(
             pool,
             humaux_adapters::affect_repo::read_projection_affects,
-            embed_cards,
+            Box::new(move |tenant_id, dimension, cards, memory_ids| {
+                Box::pin(embed_cards(tenant_id, dimension, cards, memory_ids))
+            }),
             self.scanner.clone(),
             transport,
             // ADR-0052 D-F: one permit per ticket, so no permit outlives its PERMIT_TTL.
@@ -707,17 +709,18 @@ fn egress_processor_id() -> Result<ProcessorId, String> {
     Ok(ProcessorId(id))
 }
 
-/// ponytail: a per-memory `DisclosureSource` attribution needs the model catalog the "ponytail:
-/// descriptor from env" note above already names as missing — a fixed batch-level
-/// `DisclosureSource` stands in until that registry exists (tracked in coord task 7e6da2f9).
-/// It is only ever reached by `embed_cards` (no memory ids); the projection path this binary
-/// actually drives calls `embed_cards_for_memories`, which builds one real
-/// `DisclosureSource::Memory` per card. Shared by both `--run-once` (wrapped as `CardEmbedder`)
-/// and `--serve-rpc` (used directly as `EmbeddingProvider`).
+struct WorkerFactories {
+    projection: <RetrievalWorkerDbPool as humaux_application::projection_execution::ProjectionWorkerFactory>::Constructor,
+    embedding: provider_adapters::WorkerEmbeddingProviderFactory,
+}
+
+type EmbeddingBuild = (u32, provider_adapters::WorkerEmbeddingProviderFactory);
+
 async fn build_embedding_provider(
     dsn: &str,
-    dimension: u32,
+    build: EmbeddingBuild,
 ) -> Result<Arc<dyn EmbeddingProvider>, Outcome> {
+    let (dimension, factory) = build;
     let model = EmbeddingModelDescriptor {
         model_id: ModelId(required("HUMAUX_RETRIEVAL_WORKER_EMBEDDING_MODEL")?),
         model_revision: required("HUMAUX_RETRIEVAL_WORKER_MODEL_REVISION")?,
@@ -739,7 +742,7 @@ async fn build_embedding_provider(
     })?;
     // §78.1: the provider is configuration, not code — the id selects the adapter inside
     // `humaux_retrieval_provider::adapters` (§19 Gate 3/7 keeps the concrete type there).
-    let provider = embedding_provider_for_worker(
+    let provider = factory(
         &required("HUMAUX_RETRIEVAL_WORKER_EMBEDDING_PROVIDER")?,
         embedder_pool,
         egress_processor_id()?,
@@ -757,13 +760,15 @@ mod rpc_mode {
 
     use super::{
         Outcome, SERVE_RPC_METRICS_ADDR, build_embedding_provider, build_scanner, connect_pool,
-        ops_listener, parse, required, retrieval_pool_ceiling,
+        ops_listener, parse, provider_adapters, required, retrieval_pool_ceiling,
     };
     use humaux_adapters::postgres::RetrievalPostgresReadinessProbe;
     use humaux_retrieval_worker::rerank;
     use humaux_retrieval_worker::rpc::{RpcState, router_with_rerank};
 
-    pub async fn run() -> Result<(), Outcome> {
+    pub async fn run(
+        factory: provider_adapters::WorkerEmbeddingProviderFactory,
+    ) -> Result<(), Outcome> {
         let _ops = ops_listener(SERVE_RPC_METRICS_ADDR, "serve-rpc")?;
         for var in [
             "HUMAUX_RETRIEVAL_WORKER_EMBEDDING_MODEL",
@@ -806,7 +811,7 @@ mod rpc_mode {
         let dsn = required("HUMAUX_RETRIEVAL_WORKER_PG_DSN")?;
 
         let embedder: Arc<dyn humaux_retrieval_provider::contract::EmbeddingProvider> =
-            build_embedding_provider(&dsn, dimension).await?;
+            build_embedding_provider(&dsn, (dimension, factory)).await?;
         let scanner = Arc::new(build_scanner()?);
         // dep: PostgreSQL(role_retrieval_worker) — retained query embedding pool
         let calls = connect_pool(&dsn).await.map_err(|_| {

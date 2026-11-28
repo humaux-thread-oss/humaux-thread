@@ -22,12 +22,19 @@ on:
   push:
     branches: [main, 'ci/**']
   pull_request:
+  schedule:
+    - cron: '0 18 * * *'
   workflow_dispatch:
+    inputs:
+      run_live:
+        description: Run paid live provider tests (requires prior user approval)
+        type: boolean
+        default: false
 
-# One run per ref: a newer push supersedes the one still queued (free-tier
-# concurrency is shared with the owner's other repositories).
+# A newer push supersedes the one still queued. The daily schedule has its
+# own group so a routine push cannot cancel the scheduled provider run.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}${{ github.event_name == 'schedule' && '-scheduled' || '' }}
   cancel-in-progress: true
 
 env:
@@ -63,6 +70,7 @@ jobs:
   # qdrant (the same services and env, YAML anchors below), and the required check keeps its name as the
   # summary job at the end. Nothing is skipped or loosened: the same commands run, split across runners.
   lint:
+    if: github.event_name != 'schedule'
     name: fmt + check + clippy + xtask gates
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
@@ -386,6 +394,7 @@ jobs:
         run: cargo xtask known-red
 
   test-a:
+    if: github.event_name != 'schedule'
     name: cargo test (workspace)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
@@ -481,6 +490,7 @@ jobs:
           exit $rc
 
   test-b:
+    if: github.event_name != 'schedule'
     name: cargo test (retrieval-provider, gateway, maintenance)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
@@ -609,6 +619,7 @@ jobs:
           exit $rc
 
   serial-lane:
+    if: github.event_name != 'schedule'
     name: serial lane (the ignored tier)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
@@ -658,6 +669,7 @@ jobs:
   # ponytail: whole-workspace scan on every push (~7 min measured, budget ≤ 15 min in parallel, M24 §7); if it
   # outgrows that, PRs scan changed crates and the full scan moves to nightly (ADR-M24-a).
   sast:
+    if: github.event_name != 'schedule'
     name: CodeQL (Rust)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -740,6 +752,7 @@ jobs:
   # runtime base image (U3). The steps and pins live in .github/actions/rerank-parity so targeted.yml's rerank dispatch
   # runs the same gate (T-CI-4); this job keeps its name, runner and no services (the tests need no database).
   rerank-parity:
+    if: github.event_name != 'schedule'
     name: rerank parity (G-RET-11, G-RET-14)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
@@ -751,6 +764,7 @@ jobs:
   # The steps and the promtool pin live in .github/actions/prometheus-rules so targeted.yml's prom_rules dispatch runs
   # the same gates; no services (promtool reads the unit-test fixtures only).
   prometheus-rules:
+    if: github.event_name != 'schedule'
     name: prometheus rules (promtool + mutations)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
@@ -763,7 +777,7 @@ jobs:
   ci:
     name: fmt + check + clippy + test + gates
     needs: [lint, test-a, test-b, serial-lane, sast, rerank-parity, prometheus-rules]
-    if: always()
+    if: always() && github.event_name != 'schedule'
     # Pinned x64 image: this job only compares results, and on the arm queue it waited ~5.5 min for a runner
     # after every part had finished (run 38351566010).
     runs-on: ubuntu-24.04
@@ -781,6 +795,7 @@ jobs:
           test '${{ needs.prometheus-rules.result }}' = success
 
   direction-shadow:
+    if: github.event_name != 'schedule'
     name: ADR-0139 H2 compiler shadow
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
@@ -805,17 +820,59 @@ jobs:
           name: direction-shadow-${{ github.event.pull_request.head.sha || github.sha }}
           path: ${{ runner.temp }}/h2-evidence/
 
-  # Real-provider tests (the local chain's distill_hop_live / distill_fairness_live /
-  # distill_poison_live / two_provider_live / consolidation hop / dashscope_live_smoke).
-  # Keys come from the `minimax m3` environment the owner created (ALIBABA_CLOUD_API,
-  # MINIMAXAPIKEY); they are mapped onto the names the code reads and never printed.
-  # Each run spends provider money, so it runs on pushes to main and on manual dispatch
-  # only, never on PRs or ci/** pushes. DNS pins are omitted: the pins exist for the dev
-  # Mac's proxy fake-IP resolver (ADR-0039 / ADR-0060) and are optional in every test.
+  # Job-level filtering keeps every existing required CI trigger. Compare the
+  # full push range so changes in earlier commits of a batch also count.
+  live-paths:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      changed: ${{ steps.paths.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: paths
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          paths=(
+          # Provider transport, routing, reasoning and RPC adapters
+            crates/retrieval-provider
+            ':(glob)crates/adapters/src/*reason*.rs'
+            ':(glob)crates/adapters/src/*provider*.rs'
+            crates/adapters/src/dashscope.rs crates/adapters/src/byok.rs crates/adapters/src/byok
+            crates/adapters/src/private_inference_rpc.rs crates/adapters/src/model_call_ledger.rs
+            crates/application/src/private_inference.rs crates/application/src/private_reasoning.rs
+            bins/private-worker/src/bootstrap.rs bins/private-worker/src/route_providers.rs
+            bins/private-worker/src/inference_rpc.rs bins/consolidation-worker/src/inference_client.rs
+          # Live fixtures, shared test support and CI setup
+            bins/private-worker/tests/distill_hop_e2e.rs bins/private-worker/tests/derived_dispatch_e2e.rs
+            bins/private-worker/tests/m29_attribution_e2e.rs bins/private-worker/tests/support
+            bins/consolidation-worker/tests/consolidation_hop_e2e.rs
+            .github/actions/setup
+          )
+          status=0
+          git diff --quiet --no-renames "$BEFORE" "$GITHUB_SHA" -- "${paths[@]}" || status=$?
+          case "$status" in
+            0) echo "changed=false" >> "$GITHUB_OUTPUT" ;;
+            1) echo "changed=true" >> "$GITHUB_OUTPUT" ;;
+            *) exit "$status" ;;
+          esac
+
   live:
     name: live providers (MiniMax + DashScope)
-    needs: ci
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    needs: [ci, live-paths]
+    if: >-
+      ${{ !cancelled() &&
+          (github.event_name == 'schedule' ||
+           (needs.ci.result == 'success' &&
+            ((github.event_name == 'workflow_dispatch' && inputs.run_live) ||
+             (github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+              needs.live-paths.outputs.changed == 'true')))) }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     environment: minimax m3
