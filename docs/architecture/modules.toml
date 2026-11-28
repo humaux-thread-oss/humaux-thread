@@ -1447,6 +1447,9 @@ may_depend_on = [
   "data_rights",
   "knowledge_backup",
   "knowledge_curation",
+  # 2026-11-28 coordinator ruling (D19): the ops.jobs writer implements the
+  # public_knowledge ContributionJobLease port using only its contract types.
+  "public_knowledge",
 ]
 
 [[module]]
