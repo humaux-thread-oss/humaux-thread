@@ -532,6 +532,11 @@ owner = "M18"
 basis = "M18:156; D1"
 reason = "ephemeral coordination state (D1)"
 
+["coord.task_customer_bindings"]
+class = "KNOWLEDGE"
+owner = "M18"
+basis = "ADR-0141; confirmed task customer authority"
+
 ["coord.task_runs"]
 class = "EXCLUDED"
 owner = "M18"

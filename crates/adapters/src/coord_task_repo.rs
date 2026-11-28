@@ -1,7 +1,7 @@
 //! `adapters::coord_task_repo` — M18's task→project authority: the one writer of `coord.tasks.project_id`, which in the
 //!   same transaction closes and opens the Project CONTAINS Task revisions that mirror it (ADR-0102 D-A, D-C).
 //! Depends-on: crates=[humaux-domain, sqlx]; services=[PostgreSQL(role_gateway) r=[private.project_task_relations]
-//!   w=[coord.tasks, coord.workspace_unfiled_projects] x=[private.declared_project_visible,
+//!   w=[coord.tasks, coord.workspace_unfiled_projects] x=[coord.revoke_moved_task_customer_binding, private.declared_project_visible,
 //!   private.register_continuity_project]]; env=[]; modules=[adapters::relation_repo, domain::continuity,
 //!   domain::coordination, domain::error, domain::identity, domain::ids, domain::relation]
 //! Called-by: [adapters::coord_repo, tests]
@@ -13,7 +13,7 @@
 //!   m18_task_project_sole_writer); an Unfiled project carries no CONTAINS edge (N09 R3, never a default); provenance
 //!   (decided_by, factual and authorization Evidence) is the caller's, this module mints none; every rejection is an
 //!   existing ErrorCode]
-//! Spec: Baseline §6.1.4; §30; §52; ADR-0078 D-C; ADR-0101 D-B; ADR-0102 D-A; ADR-0102 D-C; ADR-0102 D-D
+//! Spec: Baseline §6.1.4; §30; §52; ADR-0078 D-C; ADR-0101 D-B; ADR-0102 D-A; ADR-0102 D-C; ADR-0102 D-D; ADR-0141
 //!
 //! Both doors run in the caller's transaction, under the caller's role (`role_gateway`) and RLS: the caller has already
 //! installed `humaux.tenant_id` and `humaux.user_id` (`coord_repo::submit` does, through `set_authorization_local`),
@@ -332,7 +332,8 @@ async fn open_edge(
 /// 4. `t` is one `clock_timestamp()` read after the lock: the close's upper bound and the open's lower bound;
 /// 5. every segment of the old edge that reaches `t` ends at `t` (skipped when the old project is an Unfiled project);
 /// 6. the new edge is opened at `t` (skipped when `project` is an Unfiled project: Unfiled carries no CONTAINS);
-/// 7. the column is updated.
+/// 7. ADR-0141: the placement update advances both versions and revokes the old project's binding under
+///    the same lock, so a move out and back cannot make an earlier confirmation current again.
 ///
 /// Two concurrent moves of one task take turns on the row lock, and the second one reads the project the first
 /// committed, so a task never has two open CONTAINS edges. The relation_repo.rs:116 precondition (§6.1.4) requires
@@ -389,10 +390,21 @@ pub async fn set_task_project_in_txn(
     if !is_unfiled(txn, tenant, project.0).await? {
         open_edge(txn, tenant, project.0, task, at, &provenance).await?;
     }
-    sqlx::query("UPDATE coord.tasks SET project_id = $3 WHERE tenant_id = $1 AND task_id = $2")
+    sqlx::query(
+        "UPDATE coord.tasks SET project_id = $3,
+           task_project_version = task_project_version + 1,
+           customer_binding_version = customer_binding_version + 1
+         WHERE tenant_id = $1 AND task_id = $2",
+    )
+    .bind(tenant)
+    .bind(task.0)
+    .bind(project.0)
+    .execute(&mut **txn)
+    .await
+    .map_err(db_error)?;
+    sqlx::query("SELECT coord.revoke_moved_task_customer_binding($1, $2)")
         .bind(tenant)
         .bind(task.0)
-        .bind(project.0)
         .execute(&mut **txn)
         .await
         .map_err(db_error)?;
