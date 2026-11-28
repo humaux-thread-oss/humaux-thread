@@ -2766,7 +2766,6 @@ pub(crate) fn oauth_http_ports(pool: Arc<RuntimeDbPool>) -> OAuthHttpPorts {
         exchange: humaux_application::oauth_exchange::OAuthExchange::new(pool),
     }
 }
-
 pub fn oauth_chooser(pool: Arc<RuntimeDbPool>) -> humaux_application::oauth_exchange::OAuthChooser {
     humaux_application::oauth_exchange::OAuthChooser::new(pool.clone(), pool.clone(), pool)
 }
