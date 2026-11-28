@@ -14668,6 +14668,7 @@ executed by:
 - `xtask::soak`
 
 ### `PostgreSQL(role_migration_owner)`
+- `adapters::tests::coord_task_project`
 - `adapters::tests::cost_repo`
 - `adapters::tests::forget_confirm`
 - `adapters::tests::health_snapshot`
