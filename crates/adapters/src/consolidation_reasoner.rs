@@ -30,8 +30,9 @@
 
 use async_trait::async_trait;
 use humaux_application::consolidate::{
-    ContentSha256, PrivateReasoningError, PrivateReasoningPort, PrivateReasoningPurpose,
-    PrivateReasoningResult, ProviderTraceRef, SealedPrivateReasoningRequest,
+    ClaimedConsolidationPort, ConsolidationInference, ContentSha256, PrivateReasoningError,
+    PrivateReasoningPort, PrivateReasoningPurpose, PrivateReasoningResult, ProviderTraceRef,
+    SealedPrivateReasoningRequest,
 };
 use humaux_application::remember::json_has_nul;
 use humaux_domain::{
@@ -302,6 +303,39 @@ pub const MANIFEST_MISMATCH: &str = "consolidation input manifest mismatch";
 pub struct ConsolidationCallBinding {
     pub tenant_id: Uuid,
     pub consolidation_run_id: Uuid,
+}
+
+pub struct ClaimedConsolidationAdapter {
+    pub pool: std::sync::Arc<PrivateWorkerDbPool>,
+    pub providers: std::sync::Arc<ProviderFor>,
+    pub config: std::sync::Arc<ContributionReasonerConfig>,
+}
+
+#[async_trait]
+impl ClaimedConsolidationPort for ClaimedConsolidationAdapter {
+    async fn execute(
+        &self,
+        tenant_id: Uuid,
+        consolidation_run_id: Uuid,
+        sealed: SealedPrivateReasoningRequest,
+    ) -> Result<ConsolidationInference, &'static str> {
+        let reasoner = ConsolidationReasoner::new(
+            self.pool.as_ref(),
+            self.providers.as_ref(),
+            self.config.as_ref().clone(),
+            ConsolidationCallBinding {
+                tenant_id,
+                consolidation_run_id,
+            },
+        )
+        .map_err(|_| "INVALID_CONFIG")?;
+        let result = reasoner.infer(sealed).await;
+        Ok(ConsolidationInference {
+            result,
+            observed_call: reasoner.observed_call(),
+            route: reasoner.route_fields().map(str::to_owned),
+        })
+    }
 }
 
 /// Private worker implementation of [`PrivateReasoningPort`] for one Consolidate call.

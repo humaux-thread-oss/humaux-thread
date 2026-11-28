@@ -1,6 +1,6 @@
 //! `application::private_reasoning` — Sealed private reasoning execution contract shared by contribution and curation.
 //! Depends-on: crates=[async-trait, hex, humaux-domain, sha2, uuid]; services=[]; env=[]; modules=[domain::reasoning_types]
-//! Called-by: [adapters::distill_repo, adapters::model_call_ledger, adapters::reasoning_route_admission, adapters::structured_reasoning, private-worker::bootstrap, private-worker::route_providers]
+//! Called-by: [adapters::contribution_reasoner, adapters::distill_repo, adapters::model_call_ledger, adapters::reasoning_route_admission, adapters::structured_reasoning, private-worker::bootstrap, private-worker::route_providers]
 //! Invariants: [sealed requests contain identifiers and hashes; errors and output bytes are redacted]
 //! Spec: §11.8; ADR-0130 step 5
 
@@ -237,6 +237,14 @@ impl std::fmt::Display for PrivateReasoningError {
 }
 
 impl std::error::Error for PrivateReasoningError {}
+
+#[async_trait::async_trait]
+pub trait ClaimedContributionPort: Send + Sync {
+    async fn execute(
+        &self,
+        request: SealedPrivateReasoningRequest,
+    ) -> Result<Result<PrivateReasoningResult, PrivateReasoningError>, &'static str>;
+}
 
 /// §11.8 verbatim: `humaux-consolidation-worker`'s only inference interface. Implemented in
 /// `humaux-private-worker` (over internal mTLS) — this crate defines the boundary, not the
