@@ -4,6 +4,7 @@ use std::fs;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output as ChildOutput};
+use std::time::Duration;
 
 use postgres::{Client, Config, GenericClient, IsolationLevel, NoTls};
 use serde_json::json;
@@ -14,6 +15,7 @@ use crate::{Args, Failure, Output, Result};
 const CATALOG: &str = include_str!("../../../docs/architecture/backup_catalog.toml");
 const DATABASE_MARKER: &str = "humaux-dr-01a-synthetic";
 const PG_VERSION: i32 = 190000;
+const MIB: i64 = 1024 * 1024;
 
 fn fail(message: impl Into<String>) -> Failure {
     Failure::Infra(message.into())
@@ -53,7 +55,7 @@ fn connect(socket: &Path, database: &str) -> Result<Client> {
         .host_path(socket)
         .user("postgres")
         .dbname(database)
-        .connect_timeout(std::time::Duration::from_secs(5))
+        .connect_timeout(Duration::from_secs(5))
         .connect(NoTls)
         .map_err(|_| fail("cannot connect to the isolated PostgreSQL socket"))
 }
@@ -171,6 +173,36 @@ fn sha256(path: &Path) -> Result<String> {
     Ok(digest.to_owned())
 }
 
+fn admit_disk(source: &mut impl GenericClient, root: &Path) -> Result<()> {
+    let bytes: i64 = source
+        .query_one("SELECT pg_database_size(current_database())", &[])
+        .map_err(|_| fail("cannot estimate fixture disk usage"))?
+        .get(0);
+    if !(1..=128 * MIB).contains(&bytes) {
+        return Err(fail("DR-01a supports synthetic fixtures up to 128 MiB"));
+    }
+    // This floor applies even when candidate and scratch share one filesystem.
+    let required = 3 * bytes + 256 * MIB;
+    for path in [root, Path::new("/tmp")] {
+        let output = checked(
+            tool("df").args(["-Pk", "--"]).arg(path),
+            "fixture disk headroom",
+        )?;
+        let available_kib: i64 = std::str::from_utf8(&output.stdout)
+            .ok()
+            .and_then(|s| s.lines().nth(1))
+            .and_then(|line| line.split_whitespace().nth(3))
+            .and_then(|value| value.parse().ok())
+            .ok_or_else(|| fail("cannot read fixture disk headroom"))?;
+        if available_kib < required / 1024 {
+            return Err(fail(
+                "insufficient disk headroom for dump and scratch PostgreSQL",
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn inventory(dump: &Path) -> Result<BTreeMap<String, (u64, String)>> {
     let mut files = BTreeMap::new();
     for entry in fs::read_dir(dump).map_err(|_| fail("cannot enumerate dump"))? {
@@ -260,7 +292,7 @@ impl Drop for Candidate {
 
 impl Drop for Directory {
     fn drop(&mut self) {
-        if fs::remove_dir_all(&self.0).is_err() {
+        if !self.0.join("data/postmaster.pid").exists() && fs::remove_dir_all(&self.0).is_err() {
             eprintln!("DR-01a temporary directory cleanup failed");
         }
     }
@@ -281,6 +313,7 @@ pub(crate) fn run(args: &Args) -> Result<Output> {
     let database = args.required("--database")?;
     let mut source = synthetic_source(&socket, &database)?;
     let tables = catalog()?;
+    admit_disk(&mut source, &root)?;
     let candidate = root.join(format!("{}-candidate", Uuid::new_v4()));
     private_dir(&candidate)?;
     let mut cleanup = Candidate {
@@ -425,10 +458,12 @@ fn scratch_check(
         socket,
         "postgres",
     );
-    migrate.arg("migrate").arg("--dsn").arg(format!(
-        "host={} user=postgres dbname=postgres",
-        socket.display()
-    ));
+    migrate
+        .args(["migrate", "--dev-placeholder-roles", "--dsn"])
+        .arg(format!(
+            "host={} user=postgres dbname=postgres",
+            socket.display()
+        ));
     checked(&mut migrate, "scratch migrate")?;
     if migrations(&mut db)? != versions {
         return Err(fail("scratch migration checksums differ from source"));
