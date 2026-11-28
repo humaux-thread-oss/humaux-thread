@@ -154,8 +154,12 @@ where
     where
         Connect: 'a,
     {
-        let projection = PublicProjectionAdapter::new(transport, permit, collection)
-            .map_err(|_| "invalid Qdrant collection configuration".to_owned())?;
+        let projection = PublicProjectionAdapter::new(
+            transport,
+            permit,
+            collection.trim_end_matches("_intended"),
+        )
+        .map_err(|_| "invalid Qdrant collection configuration".to_owned())?;
         let pool = connect.await?;
         Ok(Box::new(PublicDispatch { pool, projection }))
     }
