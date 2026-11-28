@@ -1686,11 +1686,12 @@ pub trait RecallRoutePort: Send + Sync {
         key: &StreamKey,
     ) -> Result<RecallServingFrontier, ErrorCode>;
 
-    async fn tombstoned_source_seqs(
+    async fn tombstones_and_sparse_readiness(
         &self,
         authorization: &AuthorizationScope,
         key: &StreamKey,
-    ) -> Result<Vec<i64>, ErrorCode>;
+        sparse_route: Option<(&RecallPlacement, &str)>,
+    ) -> Result<(Vec<i64>, bool), ErrorCode>;
 
     async fn grouped_recall(&self, key: &StreamKey) -> Result<bool, ErrorCode>;
 }
@@ -2518,18 +2519,20 @@ where
     };
     clock.lap(Stage::Embed);
     let serving_key = config.family.with_version(projection_version.clone());
-    let tombstoned_seqs = route_port
-        .tombstoned_source_seqs(&authorization, &serving_key)
-        .await
-        .map_err(|_| {
-            async_support.record_diagnostic(RecallDiagnostic::TombstoneReadFailed { request_id });
-            ErrorCode::DependencyUnavailable
-        })?;
     let sparse_corpus = sparse_corpus_filter(
         config.profile.sparse_leg_enabled(),
         config.text_processing_allowed,
         &authorization,
     );
+    let sparse_route = (embedding.is_some() && sparse_corpus.is_some())
+        .then_some((&placement, config.embedding_version));
+    let (tombstoned_seqs, hybrid_ready) = route_port
+        .tombstones_and_sparse_readiness(&authorization, &serving_key, sparse_route)
+        .await
+        .map_err(|_| {
+            async_support.record_diagnostic(RecallDiagnostic::TombstoneReadFailed { request_id });
+            ErrorCode::DependencyUnavailable
+        })?;
     let rerank_selected = rerank_branch_selected(
         config.profile.rerank_enabled(),
         config.text_processing_allowed,
@@ -2537,7 +2540,7 @@ where
     let cand_k = config.startup.map_or(retrieval.cand_k(), |startup| {
         startup.candidate_depth(retrieval.cand_k())
     });
-    let leg_limit = if sparse_corpus.is_some() {
+    let leg_limit = if hybrid_ready || embedding.is_none() {
         config.profile.leg_depth()
     } else {
         cand_k
@@ -2546,19 +2549,22 @@ where
         async_support.record_diagnostic(RecallDiagnostic::DenseQueryBuildFailed { request_id });
         ErrorCode::DependencyUnavailable
     };
-    let candidates_query = index_port
-        .build_candidate_query(RecallCandidateSearchRequest {
-            authorization: &authorization,
-            placement: &placement,
-            projection_version: &projection_version,
-            embedding_version: config.embedding_version,
-            limit: leg_limit,
-            subject_ids: &input.subject_ids,
-            affect: input.affect.as_ref(),
-            workspace_id: input.workspace_id,
-            tombstoned_seqs,
-        })
-        .map_err(dense_query_build_failed)?;
+    let build_candidate_query = |limit| {
+        index_port
+            .build_candidate_query(RecallCandidateSearchRequest {
+                authorization: &authorization,
+                placement: &placement,
+                projection_version: &projection_version,
+                embedding_version: config.embedding_version,
+                limit,
+                subject_ids: &input.subject_ids,
+                affect: input.affect.as_ref(),
+                workspace_id: input.workspace_id,
+                tombstoned_seqs: tombstoned_seqs.clone(),
+            })
+            .map_err(dense_query_build_failed)
+    };
+    let candidates_query = build_candidate_query(leg_limit)?;
     let dense = embedding
         .map(|(vector, model)| {
             index_port
@@ -2621,7 +2627,15 @@ where
     };
     let mut sparse_candidates = Vec::new();
     let mut sparse = SparseLeg::NotRun;
-    let dense_candidates = if let Some(corpus) = sparse_corpus.as_ref() {
+    let dense_candidates = if let Some(corpus) = sparse_corpus
+        .as_ref()
+        .filter(|_| hybrid_ready || sparse_coverage.is_some())
+    {
+        let candidates_query = if leg_limit == config.profile.leg_depth() {
+            candidates_query
+        } else {
+            build_candidate_query(config.profile.leg_depth())?
+        };
         let (dense, sparse_outcome) = async_support
             .run_candidate_legs(
                 Box::pin(std::future::ready(Ok(dense_candidates))),

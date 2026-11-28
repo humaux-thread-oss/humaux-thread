@@ -293,7 +293,7 @@ pub fn retrieval_profile_registry() -> Vec<ConfigEntry> {
         entry(CAND_MULTIPLIER, "u32", "5"),
         entry(LEG_DEPTH, "u32", "200"),
         entry(RRF_K, "u32", "60"),
-        entry(SPARSE_LEG_ENABLED, "bool", "false"),
+        entry(SPARSE_LEG_ENABLED, "bool", "true"),
         entry(SPARSE_TIMEOUT_MS, "u32", "1000"),
         entry(RERANK_ENABLED, "bool", "false"),
         entry(RERANK_DEPTH, "u32", "25"),
@@ -473,7 +473,7 @@ mod tests {
         assert_eq!(profile.cand_multiplier(), 5);
         assert_eq!(profile.leg_depth(), 200);
         assert_eq!(profile.rrf_k(), 60);
-        assert!(!profile.sparse_leg_enabled());
+        assert!(profile.sparse_leg_enabled());
         assert_eq!(profile.sparse_timeout_ms(), 1000);
         assert_eq!(profile.effective_config_fingerprint().len(), 64);
     }
@@ -544,7 +544,7 @@ mod tests {
             Err(RetrievalConfigError::InvalidSparseLegEnabled(_))
         ));
         assert!(
-            resolve_one(SPARSE_LEG_ENABLED, "true")
+            !resolve_one(SPARSE_LEG_ENABLED, "false")
                 .expect("bool")
                 .sparse_leg_enabled()
         );
@@ -558,7 +558,7 @@ mod tests {
             (CAND_MULTIPLIER, "6"),
             (LEG_DEPTH, "201"),
             (RRF_K, "61"),
-            (SPARSE_LEG_ENABLED, "true"),
+            (SPARSE_LEG_ENABLED, "false"),
             (SPARSE_TIMEOUT_MS, "1001"),
         ] {
             let changed = resolve_one(key, value).expect(key);

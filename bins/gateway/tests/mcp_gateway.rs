@@ -4683,7 +4683,7 @@ impl RecallFailureProbe {
     fn new(u6: bool) -> Self {
         Self {
             u6,
-            enable_sparse: Some(true),
+            enable_sparse: None,
             allow_text: true,
             timeout: Duration::from_secs(10),
             dense: G8DenseFault::Provider,
@@ -5373,6 +5373,7 @@ enum G8Receipt {
     Missing,
     MissingStrays,
     NonzeroBm25,
+    NonzeroStrays,
     ForeignActivation,
 }
 
@@ -5383,6 +5384,7 @@ impl G8Receipt {
             Self::Valid => None,
             Self::MissingStrays => Some("report #- '{sparse_coverage,strays}'"),
             Self::NonzeroBm25 => Some("jsonb_set(report, '{bm25_missing_points}', '1')"),
+            Self::NonzeroStrays => Some("jsonb_set(report, '{sparse_coverage,strays}', '1')"),
             Self::ForeignActivation => {
                 Some("jsonb_set(report, '{sparse_coverage,activation}', to_jsonb(uuidv7()))")
             }
@@ -5473,6 +5475,7 @@ fn g8_scenario(
         }
         let code = DegradeCode::DenseLaneUnavailable;
         let before = degrade_total_count(code);
+        let all_before = DegradeCode::ALL.map(degrade_total_count);
         let alternative = memory.filter(|_| probe.sparse_failure);
         let (status, wire) =
             handle
@@ -5503,6 +5506,13 @@ fn g8_scenario(
             );
         }
         let degradation_count = degrade_total_count(code) - before;
+        if matches!(expected, G8Expected::Error(..)) {
+            assert_eq!(
+                DegradeCode::ALL.map(degrade_total_count),
+                all_before,
+                "{name}: refused recall emits no degradation"
+            );
+        }
         assert_g8_result(
             name,
             &response,
@@ -5645,6 +5655,13 @@ fn assert_g8_result(
                 json!({"dense":"failed","sparse":"ok"})
             );
             assert_eq!(answer["completeness"]["class"], "cannot_establish");
+            assert!(
+                answer["completeness"]["degradations"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("DENSE_LANE_UNAVAILABLE")),
+                "{name}: {answer}"
+            );
             if matches!(expected, G8Expected::LedgerNotClosed) {
                 assert_eq!(
                     answer["completeness"]["reason"], "ledger_not_closed",
@@ -6158,6 +6175,7 @@ fn g8_sparse_only_requires_current_two_zero_u6_receipt() {
         ("g8_missing_u6", G8Receipt::Missing),
         ("g8_missing_strays", G8Receipt::MissingStrays),
         ("g8_nonzero_bm25", G8Receipt::NonzeroBm25),
+        ("g8_nonzero_strays", G8Receipt::NonzeroStrays),
         ("g8_foreign_activation", G8Receipt::ForeignActivation),
     ] {
         g8_scenario(
@@ -6173,16 +6191,16 @@ fn g8_sparse_only_requires_current_two_zero_u6_receipt() {
 }
 
 #[test]
-fn g8_sparse_only_registration_default_keeps_error_bytes_and_zero_calls() {
+fn g8_sparse_only_explicit_false_keeps_error_bytes_and_zero_calls() {
     let mut off = RecallFailureProbe::new(true);
-    off.enable_sparse = None;
+    off.enable_sparse = Some(false);
     g8_scenario(
-        "g8_default_off",
+        "g8_explicit_off",
         off,
         G8Receipt::Valid,
         None,
         None,
-        false,
+        true,
         G8Expected::Error("DEPENDENCY_UNAVAILABLE", 0),
     );
 }

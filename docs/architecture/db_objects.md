@@ -14776,6 +14776,7 @@ written by:
 - (no process): `adapters::tests::rebuild`
 - (no process): `adapters::tests::serving_repo`
 - (no process): `gateway::tests::mcp_gateway`
+- (no process): `gateway::tests::semantic_recall_wiring`
 - (no process): `maintenance::tests::drill`
 - (no process): `maintenance::tests::rebuild_cli`
 - process(cargo-xtask): `adapters::private_projection_registry`
@@ -15117,6 +15118,7 @@ executed by:
 - (no process): `adapters::tests::rebuild`
 - (no process): `adapters::tests::serving_repo`
 - (no process): `gateway::tests::mcp_gateway`
+- (no process): `gateway::tests::semantic_recall_wiring`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `adapters::rebuild`
 - process(humaux-maintenance): `maintenance::rls_check`
@@ -15140,6 +15142,7 @@ executed by:
 - (no process): `adapters::tests::rebuild`
 - (no process): `adapters::tests::serving_repo`
 - (no process): `gateway::tests::mcp_gateway`
+- (no process): `gateway::tests::semantic_recall_wiring`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `adapters::rebuild`
 - process(humaux-maintenance): `maintenance::rls_check`
@@ -15178,6 +15181,7 @@ written by:
 - (no process): `adapters::tests::serving_repo`
 - (no process): `adapters::tests::support::a2_fixture`
 - (no process): `gateway::tests::mcp_gateway`
+- (no process): `gateway::tests::semantic_recall_wiring`
 
 executed by:
 
@@ -15376,6 +15380,7 @@ written by:
 executed by:
 - (no process): `adapters::tests::rebuild`
 - (no process): `adapters::tests::serving_repo`
+- (no process): `gateway::tests::semantic_recall_wiring`
 - process(cargo-xtask): `adapters::serving_repo`
 - process(humaux-gateway): `adapters::serving_repo`
 - process(humaux-maintenance): `adapters::serving_repo`
