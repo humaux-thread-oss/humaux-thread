@@ -22,8 +22,6 @@ on:
   push:
     branches: [main, 'ci/**']
   pull_request:
-  schedule:
-    - cron: '0 18 * * *'
   workflow_dispatch:
     inputs:
       run_live:
@@ -31,10 +29,9 @@ on:
         type: boolean
         default: false
 
-# A newer push supersedes the one still queued. The daily schedule has its
-# own group so a routine push cannot cancel the scheduled provider run.
+# A newer push supersedes the one still queued.
 concurrency:
-  group: ci-${{ github.ref }}${{ github.event_name == 'schedule' && '-scheduled' || '' }}
+  group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -820,59 +817,11 @@ jobs:
           name: direction-shadow-${{ github.event.pull_request.head.sha || github.sha }}
           path: ${{ runner.temp }}/h2-evidence/
 
-  # Job-level filtering keeps every existing required CI trigger. Compare the
-  # full push range so changes in earlier commits of a batch also count.
-  live-paths:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: read
-    outputs:
-      changed: ${{ steps.paths.outputs.changed }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - id: paths
-        env:
-          BEFORE: ${{ github.event.before }}
-        run: |
-          paths=(
-          # Provider transport, routing, reasoning and RPC adapters
-            crates/retrieval-provider
-            ':(glob)crates/adapters/src/*reason*.rs'
-            ':(glob)crates/adapters/src/*provider*.rs'
-            crates/adapters/src/dashscope.rs crates/adapters/src/byok.rs crates/adapters/src/byok
-            crates/adapters/src/private_inference_rpc.rs crates/adapters/src/model_call_ledger.rs
-            crates/application/src/private_inference.rs crates/application/src/private_reasoning.rs
-            bins/private-worker/src/bootstrap.rs bins/private-worker/src/route_providers.rs
-            bins/private-worker/src/inference_rpc.rs bins/consolidation-worker/src/inference_client.rs
-          # Live fixtures, shared test support and CI setup
-            bins/private-worker/tests/distill_hop_e2e.rs bins/private-worker/tests/derived_dispatch_e2e.rs
-            bins/private-worker/tests/m29_attribution_e2e.rs bins/private-worker/tests/support
-            bins/consolidation-worker/tests/consolidation_hop_e2e.rs
-            .github/actions/setup
-          )
-          status=0
-          git diff --quiet --no-renames "$BEFORE" "$GITHUB_SHA" -- "${paths[@]}" || status=$?
-          case "$status" in
-            0) echo "changed=false" >> "$GITHUB_OUTPUT" ;;
-            1) echo "changed=true" >> "$GITHUB_OUTPUT" ;;
-            *) exit "$status" ;;
-          esac
-
+  # Get user approval before enabling the paid run_live input.
   live:
     name: live providers (MiniMax + DashScope)
-    needs: [ci, live-paths]
-    if: >-
-      ${{ !cancelled() &&
-          (github.event_name == 'schedule' ||
-           (needs.ci.result == 'success' &&
-            ((github.event_name == 'workflow_dispatch' && inputs.run_live) ||
-             (github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-              needs.live-paths.outputs.changed == 'true')))) }}
+    needs: ci
+    if: github.event_name == 'workflow_dispatch' && inputs.run_live
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     environment: minimax m3
