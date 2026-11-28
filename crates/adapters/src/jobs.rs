@@ -311,7 +311,7 @@ impl ContributionJobLease for PrivateWorkerDbPool {
                 .into_iter()
                 .map(|job| ContributionClaim {
                     job_id: job.job_id,
-                    tenant_id: job.tenant_id,
+                    tenant_id: Uuid::nil(),
                     job_type: job.job_type,
                     processing: job.status == JobStatus::Processing,
                     attempt: job.attempt,
