@@ -1,7 +1,8 @@
 //! `retrieval-worker::tests::same_uid_boot` — ADR-0066 D-K against the BINARY: `--serve-rpc` refuses to boot (exit 2,
 //!   the key named) when the expected gateway uid is its own uid, unless HUMAUX_RETRIEVAL_WORKER_ALLOW_SAME_UID is
 //!   exactly `1`; with the opt-in it boots, and the boot and every accepted same-uid peer log a WARN.
-//! Depends-on: crates=[humaux-infra-cell, humaux-testkit, tokio]; services=[subprocess(humaux-retrieval-worker),
+//! D26-A (ADR-0139 H3E): witness fresh readiness role rejection and rerank pin refusal through the same RPC entry.
+//! Depends-on: crates=[humaux-infra-cell, humaux-testkit, postgres, sha2, tokio]; services=[PostgreSQL(owner), subprocess(humaux-retrieval-worker),
 //!   UDS(retrieval-worker)]; env=[CARGO_BIN_EXE_humaux-retrieval-worker, HUMAUX_RETRIEVAL_WORKER_ALLOW_SAME_UID,
 //!   HUMAUX_RETRIEVAL_WORKER_CALLER, HUMAUX_RETRIEVAL_WORKER_CELL_ID, HUMAUX_RETRIEVAL_WORKER_DIMENSION,
 //!   HUMAUX_RETRIEVAL_WORKER_EGRESS_PROCESSOR_ID, HUMAUX_RETRIEVAL_WORKER_EMBEDDING_MAX_BATCH_ITEMS,
@@ -13,8 +14,8 @@
 //!   HUMAUX_RETRIEVAL_WORKER_PG_DSN, HUMAUX_RETRIEVAL_WORKER_QDRANT_CIDR, HUMAUX_RETRIEVAL_WORKER_QDRANT_HOST,
 //!   HUMAUX_RETRIEVAL_WORKER_QDRANT_PORT, HUMAUX_RETRIEVAL_WORKER_QDRANT_TLS, HUMAUX_RETRIEVAL_WORKER_REGION,
 //!   HUMAUX_RETRIEVAL_WORKER_RPC_SOCKET_PATH, HUMAUX_RETRIEVAL_WORKER_SERVE_RPC_METRICS_ADDR,
-//!   HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_GITLEAKS_SHA256, HUMAUX_TEST_GITLEAKS_VERSION];
-//!   modules=[humaux-testkit, infra-cell::uds, testkit::reaped]
+//!   HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_GITLEAKS_SHA256, HUMAUX_TEST_GITLEAKS_VERSION, HUMAUX_TEST_PG_DSN];
+//!   modules=[humaux-testkit, infra-cell::uds, testkit::disposable, testkit::reaped]
 //! Called-by: [cargo-test]
 //! Invariants: [the binary runs with a cleared environment and is held as Reaped (killed when the test ends or
 //!   unwinds); the refused boots open no connection and bind no socket; the admitted boot connects only as
@@ -30,8 +31,11 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use humaux_infra_cell::uds::{connect_verified, own_uid};
+use humaux_testkit::disposable::require_disposable;
 use humaux_testkit::reaped::{Reaped, SpawnReaped};
 use humaux_testkit::{ExternalDep, skip_or_fail};
+use postgres::{Client, NoTls};
+use sha2::{Digest, Sha256};
 
 const BIN: &str = env!("CARGO_BIN_EXE_humaux-retrieval-worker");
 const UID_KEY: &str = "HUMAUX_RETRIEVAL_WORKER_GATEWAY_UID";
@@ -148,49 +152,23 @@ async fn same_uid_expected_gateway_refuses_boot_without_allow() {
 #[tokio::test]
 async fn same_uid_with_allow_boots_and_warns_on_accept() {
     let test = "same_uid_with_allow_boots_and_warns_on_accept";
-    let Some(dsn) = std::env::var("HUMAUX_RETRIEVAL_WORKER_PG_DSN")
-        .ok()
-        .filter(|v| !v.is_empty())
-    else {
-        skip_or_fail(
-            test,
-            "missing object: HUMAUX_RETRIEVAL_WORKER_PG_DSN",
-            ExternalDep::Postgres,
-        );
+    let Some(dsn) = fixture_env(test, "HUMAUX_RETRIEVAL_WORKER_PG_DSN") else {
         return;
     };
-    let mut gitleaks = Vec::new();
-    for (key, test_key) in [
-        (
-            "HUMAUX_RETRIEVAL_WORKER_GITLEAKS_BIN",
-            "HUMAUX_TEST_GITLEAKS_BIN",
-        ),
-        (
-            "HUMAUX_RETRIEVAL_WORKER_GITLEAKS_VERSION",
-            "HUMAUX_TEST_GITLEAKS_VERSION",
-        ),
-        (
-            "HUMAUX_RETRIEVAL_WORKER_GITLEAKS_SHA256",
-            "HUMAUX_TEST_GITLEAKS_SHA256",
-        ),
-    ] {
-        let Some(value) = std::env::var(test_key).ok().filter(|v| !v.is_empty()) else {
-            skip_or_fail(
-                test,
-                &format!("missing object: {test_key}"),
-                ExternalDep::Postgres,
-            );
-            return;
-        };
-        gitleaks.push((key, value));
-    }
+    let Some(gitleaks) = gitleaks_env(test) else {
+        return;
+    };
     let own = own_uid().expect("own uid");
     let dir = SockDir::new("rwallow");
     let socket = dir.0.join("rpc.sock");
     let log = dir.0.join("stderr.log");
     let env = admitted_env(dsn, gitleaks, &socket, own);
     let mut child = spawn(&env, &log);
-    let (status, response) = admitted_request(&mut child, &socket, &log, own).await;
+    wait_for_rpc(&mut child, &socket, &log);
+    let (status, response) = admitted_request(
+        &socket, own,
+        b"POST /internal/v1/retrieval/query-embedding HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+    ).await;
     let stderr = std::fs::read_to_string(&log).unwrap_or_default();
     assert_eq!(
         status, "422",
@@ -204,14 +182,7 @@ async fn same_uid_with_allow_boots_and_warns_on_accept() {
     }
 }
 
-/// Waits for `--serve-rpc` to bind `socket`, dials it verified as `own` and sends one malformed request;
-/// returns the HTTP status and the raw response.
-async fn admitted_request(
-    child: &mut Reaped,
-    socket: &Path,
-    log: &Path,
-    own: u32,
-) -> (String, String) {
+fn wait_for_rpc(child: &mut Reaped, socket: &Path, log: &Path) {
     let deadline = Instant::now() + Duration::from_secs(60);
     while !socket.exists() {
         if let Some(status) = child.try_wait().expect("poll the child") {
@@ -227,6 +198,9 @@ async fn admitted_request(
         );
         std::thread::sleep(Duration::from_millis(100));
     }
+}
+
+async fn admitted_request(socket: &Path, own: u32, request: &[u8]) -> (String, String) {
     // dep: UDS(retrieval-worker) — the test dials the worker as its gateway would, verified (ADR-0066 D-L)
     let stream = connect_verified(socket.to_str().expect("utf-8 path"), own)
         .await
@@ -236,12 +210,7 @@ async fn admitted_request(
     stream
         .set_read_timeout(Some(Duration::from_secs(20)))
         .expect("read timeout");
-    stream
-        .write_all(
-            b"POST /internal/v1/retrieval/query-embedding HTTP/1.1\r\nHost: localhost\r\n\
-              Content-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
-        )
-        .expect("write the request");
+    stream.write_all(request).expect("write the request");
     let mut response = String::new();
     let _ = stream.read_to_string(&mut response);
     let status = response
@@ -250,6 +219,39 @@ async fn admitted_request(
         .unwrap_or_default()
         .to_owned();
     (status, response)
+}
+
+fn fixture_env(test: &str, key: &str) -> Option<String> {
+    let value = std::env::var(key).ok().filter(|v| !v.is_empty());
+    if value.is_none() {
+        skip_or_fail(
+            test,
+            &format!("missing object: {key}"),
+            ExternalDep::Postgres,
+        );
+    }
+    value
+}
+
+fn gitleaks_env(test: &str) -> Option<Vec<(&'static str, String)>> {
+    let mut gitleaks = Vec::new();
+    for (key, test_key) in [
+        (
+            "HUMAUX_RETRIEVAL_WORKER_GITLEAKS_BIN",
+            "HUMAUX_TEST_GITLEAKS_BIN",
+        ),
+        (
+            "HUMAUX_RETRIEVAL_WORKER_GITLEAKS_VERSION",
+            "HUMAUX_TEST_GITLEAKS_VERSION",
+        ),
+        (
+            "HUMAUX_RETRIEVAL_WORKER_GITLEAKS_SHA256",
+            "HUMAUX_TEST_GITLEAKS_SHA256",
+        ),
+    ] {
+        gitleaks.push((key, fixture_env(test, test_key)?));
+    }
+    Some(gitleaks)
 }
 
 /// The full `--serve-rpc` configuration with the dev-only opt-in: this uid is the expected gateway uid.
@@ -322,4 +324,194 @@ fn admitted_env(
     ];
     env.extend(gitleaks);
     env
+}
+
+struct ReadinessDb {
+    admin: Client,
+    name: String,
+}
+
+impl ReadinessDb {
+    fn new(owner: &str, tag: &str) -> Self {
+        // dep: PostgreSQL(owner) — create a separate database for the session-role fault.
+        let mut admin = Client::connect(owner, NoTls).expect("connect fixture owner");
+        require_disposable(&mut admin).expect("require a disposable PostgreSQL fixture");
+        let name = format!("humaux_thread_ci_d26_{tag}_{}", std::process::id());
+        admin
+            .batch_execute(&format!("CREATE DATABASE {name}"))
+            .expect("create D26 database");
+        Self { admin, name }
+    }
+
+    fn dsn(&self, worker_dsn: &str) -> String {
+        let (prefix, tail) = worker_dsn
+            .rsplit_once('/')
+            .expect("fixture DSN has a database path");
+        let options = tail.find('?').map_or("", |start| &tail[start..]);
+        format!("{prefix}/{}{options}", self.name)
+    }
+
+    fn wrong_role(&mut self) {
+        let name = &self.name;
+        self.admin
+            .batch_execute(&format!(
+                "CREATE ROLE {name} NOLOGIN;
+             GRANT {name} TO role_retrieval_worker;
+             ALTER ROLE role_retrieval_worker IN DATABASE {name} SET role TO {name}"
+            ))
+            .expect("set the scratch session role");
+    }
+
+    fn restore_role(&mut self) {
+        self.admin
+            .batch_execute(&format!(
+                "ALTER ROLE role_retrieval_worker IN DATABASE {} RESET role",
+                self.name
+            ))
+            .expect("restore the scratch session role");
+    }
+}
+
+impl Drop for ReadinessDb {
+    fn drop(&mut self) {
+        for sql in [
+            format!("DROP DATABASE {} WITH (FORCE)", self.name),
+            format!("DROP ROLE IF EXISTS {}", self.name),
+        ] {
+            if let Err(error) = self.admin.batch_execute(&sql) {
+                eprintln!("D26 scratch cleanup: {sql}: {error}");
+            }
+        }
+    }
+}
+
+#[test]
+fn rpc_readiness_rejects_the_wrong_postgres_role() {
+    let test = "rpc_readiness_rejects_the_wrong_postgres_role";
+    let Some(owner) = fixture_env(test, "HUMAUX_TEST_PG_DSN") else {
+        return;
+    };
+    let Some(dsn) = fixture_env(test, "HUMAUX_RETRIEVAL_WORKER_PG_DSN") else {
+        return;
+    };
+    let Some(gitleaks) = gitleaks_env(test) else {
+        return;
+    };
+    let mut db = ReadinessDb::new(&owner, "role");
+    let dsn = db.dsn(&dsn);
+    let own = own_uid().expect("own uid");
+    let dir = SockDir::new("rwd26-role");
+    let socket = dir.0.join("rpc.sock");
+    let log = dir.0.join("stderr.log");
+    let mut child = spawn(&admitted_env(dsn, gitleaks, &socket, own), &log);
+    wait_for_rpc(&mut child, &socket, &log);
+    db.wrong_role();
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let probe = || {
+        runtime.block_on(admitted_request(
+        &socket, own,
+        b"GET /internal/v1/retrieval/readyz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    ))
+    };
+    let (status, response) = probe();
+    assert_eq!(
+        status, "503",
+        "D26 wrong PostgreSQL role must fail fresh readiness: {response}"
+    );
+    assert!(
+        response.contains(&format!(
+            "role mismatch: expected current_user = \"role_retrieval_worker\", got \"{}\"",
+            db.name
+        )),
+        "D26 readiness must name the actual wrong role: {response}"
+    );
+
+    db.restore_role();
+    let (status, response) = probe();
+    assert_eq!(status, "200", "D26 restored PostgreSQL role: {response}");
+}
+
+#[test]
+fn rpc_bad_rerank_pin_refuses_before_bind() {
+    let test = "rpc_bad_rerank_pin_refuses_before_bind";
+    let Some(owner) = fixture_env(test, "HUMAUX_TEST_PG_DSN") else {
+        return;
+    };
+    let Some(dsn) = fixture_env(test, "HUMAUX_RETRIEVAL_WORKER_PG_DSN") else {
+        return;
+    };
+    let Some(gitleaks) = gitleaks_env(test) else {
+        return;
+    };
+    let db = ReadinessDb::new(&owner, "pin");
+    let dsn = db.dsn(&dsn);
+    let own = own_uid().expect("own uid");
+    let dir = SockDir::new("rwd26-pin");
+    let socket = dir.0.join("rpc.sock");
+    let log = dir.0.join("stderr.log");
+    let model = dir.0.join("model.onnx");
+    let tokenizer = dir.0.join("tokenizer.json");
+    std::fs::write(&model, b"D26 model pin fixture").expect("write model");
+    let tokenizer_bytes = b"D26 tokenizer pin fixture";
+    std::fs::write(&tokenizer, tokenizer_bytes).expect("write tokenizer");
+    let mut env = admitted_env(dsn, gitleaks, &socket, own);
+    env.extend([
+        (
+            "HUMAUX_RETRIEVAL_WORKER_RETRIEVAL_PROFILE_RERANK_ENABLED",
+            "true".into(),
+        ),
+        (
+            "HUMAUX_RETRIEVAL_WORKER_RERANK_REPO",
+            "cross-encoder/example".into(),
+        ),
+        ("HUMAUX_RETRIEVAL_WORKER_RERANK_REVISION", "r1".into()),
+        ("HUMAUX_RETRIEVAL_WORKER_RERANK_RECIPE", "d26".into()),
+        (
+            "HUMAUX_RETRIEVAL_WORKER_RERANK_MODEL_PATH",
+            model.display().to_string(),
+        ),
+        (
+            "HUMAUX_RETRIEVAL_WORKER_RERANK_MODEL_SHA256",
+            "0".repeat(64),
+        ),
+        (
+            "HUMAUX_RETRIEVAL_WORKER_RERANK_TOKENIZER_PATH",
+            tokenizer.display().to_string(),
+        ),
+        (
+            "HUMAUX_RETRIEVAL_WORKER_RERANK_TOKENIZER_SHA256",
+            format!("{:x}", Sha256::digest(tokenizer_bytes)),
+        ),
+        (
+            "HUMAUX_RETRIEVAL_WORKER_ONNXRUNTIME_PATH",
+            dir.0.join("unused.so").display().to_string(),
+        ),
+    ]);
+    let mut child = spawn(&env, &log);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let exit = loop {
+        assert!(
+            !socket.exists(),
+            "D26 bad rerank pin must refuse before bind"
+        );
+        if let Some(status) = child.try_wait().expect("poll the child") {
+            break status;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "D26 bad rerank pin did not finish"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let stderr = std::fs::read_to_string(&log).expect("read stderr");
+    assert_eq!(exit.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("rerank model: sha256 mismatch"), "{stderr}");
+    assert!(
+        !socket.exists(),
+        "D26 bad rerank pin must refuse before bind"
+    );
 }
