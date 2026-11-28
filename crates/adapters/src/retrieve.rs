@@ -2598,9 +2598,15 @@ impl<'a> PostgresRecallRouteStore<'a> {
 impl RecallRoutePort for PostgresRecallRouteStore<'_> {
     async fn private_memory_placement(
         &self,
-        tenant_id: TenantId,
+        _tenant_id: TenantId,
     ) -> Result<Option<RecallPlacement>, PlacementLookupError> {
-        match tenant_placement(self.pool, tenant_id, RetrievalFamily::PrivateMemoryV1).await {
+        match tenant_placement(
+            self.pool,
+            TenantId(Uuid::nil()),
+            RetrievalFamily::PrivateMemoryV1,
+        )
+        .await
+        {
             Ok(Some(row)) => Ok(Some(RecallPlacement::new(row))),
             Ok(None) => Ok(None),
             Err(_) => Err(PlacementLookupError::LookupFailed),
