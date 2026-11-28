@@ -1,7 +1,7 @@
 //! `public-pool::public_projection` — Public Qdrant projection writes and bounded dispatch assembly (§17.6).
 //! Depends-on: crates=[async-trait, hex, humaux-adapters, humaux-application, humaux-domain, humaux-infra-cell, serde_json, sha2, uuid];
 //!   services=[Qdrant(*)]; env=[]; modules=[adapters::postgres, application::public_dispatch, domain::error, domain::ids, infra-cell::permit, infra-cell::transport, public-pool::public_repo]
-//! Called-by: [public-worker::bootstrap, tests]
+//! Called-by: [public-worker::main, tests]
 //! Invariants: [writes only the public payload contract through the same-cell transport; no dense vector, private
 //!   payload; dispatch captures only the public-role pool and retains repository transaction fences; a Qdrant failure is DependencyUnavailable]
 //! Spec: none
@@ -9,13 +9,15 @@
 //! This adapter is deliberately narrow: it writes only the public payload contract through the
 //! same-cell HTTP transport. It has no dense vector, private payload, tenant, or database seam.
 
+use humaux_adapters::postgres::PublicWorkerDbPool;
+use humaux_application::public_dispatch::PublicDispatchPort;
 use humaux_domain::error::ErrorCode;
 use humaux_infra_cell::{
     CellAccessPermit, IntraCellError, IntraCellHttpTransport, IntraCellMethod, IntraCellRequest,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::num::NonZeroU32;
+use std::{future::Future, num::NonZeroU32};
 use uuid::Uuid;
 
 use crate::public_repo::{
@@ -133,18 +135,20 @@ pub struct PublicProjectionAdapter<'a> {
     collection: &'a str,
 }
 
-impl<'a> PublicProjectionAdapter<'a> {
-    /// Compose dispatch with the existing public-role pool; projection stays inside the cloud port.
-    pub fn dispatcher<'b>(
-        &'b self,
-        pool: &'b humaux_adapters::postgres::PublicWorkerDbPool,
-    ) -> impl humaux_application::public_dispatch::PublicDispatchPort + 'b {
-        PublicDispatch {
-            pool,
-            projection: self,
-        }
-    }
+/// Validate the collection before the worker's lazy database connection can open its pool.
+pub async fn prepare_dispatch<'a>(
+    transport: &'a dyn IntraCellHttpTransport,
+    permit: &'a CellAccessPermit,
+    collection: &'a str,
+    connect: impl Future<Output = Result<PublicWorkerDbPool, String>>,
+) -> Result<Box<dyn PublicDispatchPort + 'a>, String> {
+    let projection = PublicProjectionAdapter::new(transport, permit, collection)
+        .map_err(|_| "invalid Qdrant collection configuration".to_owned())?;
+    let pool = connect.await?;
+    Ok(Box::new(PublicDispatch { pool, projection }))
+}
 
+impl<'a> PublicProjectionAdapter<'a> {
     pub async fn query_live(
         &self,
         text: &str,
@@ -530,18 +534,18 @@ fn point_id(kind: &str, object_id: Uuid, revision: i64) -> Uuid {
 }
 
 struct PublicDispatch<'a> {
-    pool: &'a humaux_adapters::postgres::PublicWorkerDbPool,
-    projection: &'a dyn PublicProjectionPort,
+    pool: PublicWorkerDbPool,
+    projection: PublicProjectionAdapter<'a>,
 }
 
 #[async_trait::async_trait]
-impl humaux_application::public_dispatch::PublicDispatchPort for PublicDispatch<'_> {
+impl PublicDispatchPort for PublicDispatch<'_> {
     async fn drain_outbox(
         &self,
         tenant_id: humaux_domain::ids::TenantId,
         limit: i64,
     ) -> Result<u64, humaux_domain::error::ErrorCode> {
-        crate::public_repo::drain_outbox(self.pool, tenant_id, limit).await
+        crate::public_repo::drain_outbox(&self.pool, tenant_id, limit).await
     }
     async fn run_once(
         &self,
@@ -549,7 +553,7 @@ impl humaux_application::public_dispatch::PublicDispatchPort for PublicDispatch<
         lease_owner: &str,
         limit: i64,
     ) -> Result<u64, humaux_domain::error::ErrorCode> {
-        crate::public_repo::run_once(self.pool, tenant_id, lease_owner, limit, self.projection)
+        crate::public_repo::run_once(&self.pool, tenant_id, lease_owner, limit, &self.projection)
             .await
     }
     async fn run_anonymous_once(
@@ -557,7 +561,8 @@ impl humaux_application::public_dispatch::PublicDispatchPort for PublicDispatch<
         lease_owner: &str,
         limit: i64,
     ) -> Result<u64, humaux_domain::error::ErrorCode> {
-        crate::public_repo::run_anonymous_once(self.pool, lease_owner, limit, self.projection).await
+        crate::public_repo::run_anonymous_once(&self.pool, lease_owner, limit, &self.projection)
+            .await
     }
 }
 

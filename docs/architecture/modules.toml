@@ -488,16 +488,6 @@ targets = [
 ]
 
 [[direction_wiring]]
-file = "bins/public-worker/src/bootstrap.rs"
-item = "bootstrap::projection"
-profile = "humaux-public-worker/bin []"
-kind = "wiring-item"
-basis = "ADR-0139 U3; build public projection adapter"
-targets = [
-  { symbol = "humaux_public_pool::public_projection::PublicProjectionAdapter", definition = "crates/public-pool/src/public_projection.rs", facades = ["humaux-public-worker@bin::bootstrap::PublicProjectionAdapter@bins/public-worker/src/bootstrap.rs"], sites = ["signature.c0.n5:type"] },
-]
-
-[[direction_wiring]]
 file = "bins/public-worker/src/main.rs"
 item = "connect_pool"
 profile = "humaux-public-worker/bin []"
@@ -1032,7 +1022,6 @@ id = "public_knowledge"
 # ADR-0130: expanded from MD1 source_top_level_map; package module_layers for roots/tests.
 files = [
   "crates/application/src/public_dispatch.rs",
-  "bins/public-worker/src/bootstrap.rs",
   "bins/public-worker/src/main.rs",
   "bins/public-worker/tests/readyz_probe.rs",
   "crates/adapters/src/contribution_eligibility.rs",

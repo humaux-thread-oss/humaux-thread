@@ -1,9 +1,9 @@
 //! `public-pool::tests::public_runtime_qdrant` — Real PostgreSQL + same-cell Qdrant acceptance for the Phase 9 bounded
 //!   public worker.
-//! Depends-on: crates=[humaux-adapters, humaux-infra-cell, serde_json, uuid];
+//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-infra-cell, serde_json, uuid];
 //!   services=[PostgreSQL(role_public_worker) r=[control.anonymous_source_lineage, public.claims], Qdrant(*)];
 //!   env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::contribution_repo, adapters::postgres,
-//!   adapters::tests::support::contribution_fixture, infra-cell::transport, public-pool::public_projection,
+//!   adapters::tests::support::contribution_fixture, application::public_dispatch, infra-cell::transport, public-pool::public_projection,
 //!   public-pool::public_repo, public-pool::tests::support::public_anonymous_seam,
 //!   public-pool::tests::support::public_qdrant_fixture]
 //! Called-by: [cargo-test]
@@ -22,9 +22,10 @@ use std::{num::NonZeroU32, sync::Mutex};
 
 use contribution_fixture::ContributionFixture;
 use humaux_adapters::{contribution_repo, postgres::PublicWorkerDbPool};
+use humaux_application::public_dispatch;
 use humaux_infra_cell::{IntraCellHttpTransport, IntraCellMethod, IntraCellRequest};
 use humaux_public_pool::{
-    public_projection::PublicProjectionAdapter,
+    public_projection::{PublicProjectionAdapter, prepare_dispatch},
     public_repo::{self, ProjectionIdentity},
 };
 use public_anonymous_seam::{
@@ -93,19 +94,24 @@ fn projection_live(
 #[allow(clippy::too_many_lines)] // One end-to-end oracle keeps anonymous admission, PG revoke fence, and Qdrant tombstone causally ordered.
 fn supported_projection_revoke_fences_hydrate_and_tombstones_old_live() {
     let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(qdrant) = setup() else {
+    let Some(mut qdrant) = setup() else {
         return;
     };
+    let mut other = setup().expect("same live Qdrant for the isolated comparison collection");
+    other.collection.clone_from(&qdrant.collection);
+    qdrant.collection.push_str("_intended");
     let mut fixture = ContributionFixture::new();
+    let dsn = dsn_as_role(
+        &std::env::var("HUMAUX_TEST_PG_DSN").expect("isolated PG"),
+        "role_public_worker",
+    );
     let public = fixture
         .rt
         // dep: PostgreSQL(role_public_worker) — open a role-scoped PG connection/pool for this test
-        .block_on(PublicWorkerDbPool::connect(&dsn_as_role(
-            &std::env::var("HUMAUX_TEST_PG_DSN").expect("isolated PG"),
-            "role_public_worker",
-        )))
+        .block_on(PublicWorkerDbPool::connect(&dsn))
         .expect("public role pool");
     fixture.rt.block_on(create_collection(&qdrant));
+    fixture.rt.block_on(create_collection(&other));
     let adapter =
         PublicProjectionAdapter::new(&qdrant.transport, &qdrant.permit, &qdrant.collection)
             .expect("public projection adapter");
@@ -144,15 +150,28 @@ fn supported_projection_revoke_fences_hydrate_and_tombstones_old_live() {
         evaluation.object_revision,
         &format!("public-runtime-qdrant-live-{}", Uuid::now_v7()),
     );
+    let dispatch = fixture
+        .rt
+        .block_on(prepare_dispatch(
+            &qdrant.transport,
+            &qdrant.permit,
+            &qdrant.collection,
+            async {
+                // dep: PostgreSQL(role_public_worker) — open the pool only after binding the collection
+                PublicWorkerDbPool::connect(&dsn)
+                    .await
+                    .map_err(|e| e.to_string())
+            },
+        ))
+        .expect("prepare configured public dispatch");
     assert_eq!(
         fixture
             .rt
-            .block_on(public_repo::run_once(
-                &public,
+            .block_on(public_dispatch::run_once(
+                dispatch.as_ref(),
                 fixture.auth.tenant_id(),
                 "public-runtime-qdrant-live",
                 8,
-                &adapter,
             ))
             .expect("bounded live projection"),
         1
@@ -163,8 +182,22 @@ fn supported_projection_revoke_fences_hydrate_and_tombstones_old_live() {
         .rt
         .block_on(adapter.query_live(&body, NonZeroU32::new(8).unwrap()))
         .expect("production public query");
-    assert_eq!(queried_live.len(), 1);
+    assert_eq!(
+        queried_live.len(),
+        1,
+        "configured collection must contain the dispatched revision"
+    );
     assert_eq!(queried_live[0].identity, identity);
+    let other_adapter =
+        PublicProjectionAdapter::new(&other.transport, &other.permit, &other.collection)
+            .expect("comparison projection adapter");
+    assert!(
+        fixture
+            .rt
+            .block_on(other_adapter.query_live(&body, NonZeroU32::new(8).unwrap()))
+            .expect("comparison collection query")
+            .is_empty()
+    );
     assert!(
         fixture
             .rt
@@ -256,4 +289,5 @@ fn supported_projection_revoke_fences_hydrate_and_tombstones_old_live() {
             .superseded
     );
     fixture.rt.block_on(delete_collection(&qdrant));
+    fixture.rt.block_on(delete_collection(&other));
 }
