@@ -620,7 +620,6 @@ impl<'tcx> Calls<'_, 'tcx> {
         Some(context)
     }
 
-    // Project through immutable bindings, and through wrappers which preserve the success value.
     fn h3e_project(
         &self,
         mut value: &'tcx Expr<'tcx>,
@@ -703,12 +702,10 @@ impl<'tcx> Calls<'_, 'tcx> {
                 }
                 ExprKind::MethodCall(_, receiver, _, _)
                     if self.called(value, self.typeck_root).is_some_and(|id| {
-                        let canonical = self.canonical_name(id);
-                        canonical == "core::convert::Into::into"
-                            || (tcx.item_name(id).as_str() == "map_err"
-                                && self
-                                    .inherent_self(id)
-                                    .is_some_and(|adt| tcx.is_diagnostic_item(sym::Result, adt)))
+                        tcx.item_name(id).as_str() == "map_err"
+                            && self
+                                .inherent_self(id)
+                                .is_some_and(|adt| tcx.is_diagnostic_item(sym::Result, adt))
                     }) =>
                 {
                     receiver
@@ -723,6 +720,79 @@ impl<'tcx> Calls<'_, 'tcx> {
             };
         }
         None
+    }
+
+    fn h3e_into(&self, call: &'tcx Expr<'tcx>) -> Option<(DefId, &'tcx Expr<'tcx>)> {
+        let tcx = self.tcx;
+        let typeck = tcx.typeck(self.typeck_root);
+        let ExprKind::MethodCall(_, receiver, [], _) = call.kind else {
+            return None;
+        };
+        let into = self.called(call, self.typeck_root)?;
+        if self.canonical_name(into) != "core::convert::Into::into" {
+            return None;
+        }
+        let env = TypingEnv::post_analysis(tcx, self.typeck_root);
+        let selected =
+            Instance::try_resolve(tcx, env, into, typeck.node_args(call.hir_id)).ok()??;
+        let blanket = tcx.impl_of_assoc(selected.def_id())?;
+        let from_trait = tcx.get_diagnostic_item(rustc_span::Symbol::intern("From"))?;
+        let from = tcx
+            .associated_items(from_trait)
+            .in_definition_order()
+            .find(|item| item.name().as_str() == "from")?
+            .def_id;
+        let args = tcx.mk_args(&[typeck.expr_ty(call).into(), typeck.expr_ty(receiver).into()]);
+        let implementation = Instance::try_resolve(tcx, env, from, args).ok()??;
+        // The core blanket Into implementation calls From with the input unchanged.
+        if tcx.crate_name(blanket.krate).as_str() != "core"
+            || tcx.trait_item_of(implementation.def_id()) != Some(from)
+        {
+            return None;
+        }
+        Some((implementation.def_id(), receiver))
+    }
+
+    fn h3e_forwarded_from(&self, map: &Expr<'tcx>) -> bool {
+        use rustc_hir::{BindingMode, PatKind};
+        let tcx = self.tcx;
+        let Some(declared) = tcx.trait_item_of(self.typeck_root.to_def_id()) else {
+            return false;
+        };
+        if self.canonical_name(declared) != "core::convert::From::from" {
+            return false;
+        }
+        let body = tcx.hir_body_owned_by(self.typeck_root);
+        let [input] = body.params else { return false };
+        let ExprKind::Block(block, _) = body.value.kind else {
+            return false;
+        };
+        let ExprKind::MethodCall(_, receiver, [mapper], _) = map.kind else {
+            return false;
+        };
+        let ExprKind::Field(lane, field) = receiver.kind else {
+            return false;
+        };
+        let ExprKind::Closure(closure) = mapper.kind else {
+            return false;
+        };
+        let returned = tcx.hir_body(closure.body);
+        let [item] = returned.params else {
+            return false;
+        };
+        let output = match returned.value.kind {
+            ExprKind::Block(block, _) if block.stmts.is_empty() => block.expr,
+            ExprKind::Block(..) => None,
+            _ => Some(returned.value),
+        };
+        block.stmts.is_empty()
+            && block.expr.is_some_and(|tail| tail.hir_id == map.hir_id)
+            && field.name.as_str() == "0"
+            && matches!(input.pat.kind, PatKind::Binding(BindingMode::NONE, id, _, None)
+                if self.h3e_local(lane) == Some(id))
+            && self.h3d_option_map(mapper)
+            && matches!(item.pat.kind, PatKind::Binding(BindingMode::NONE, id, _, None)
+                if output.and_then(|output| self.h3e_local(output)) == Some(id))
     }
 
     fn h3e_calls(&self, symbol: &str) -> Vec<&'tcx Expr<'tcx>> {
@@ -787,7 +857,7 @@ impl<'tcx> Calls<'_, 'tcx> {
         block.expr
     }
 
-    fn h3e_use(&self, symbol: &str, value: &'tcx Expr<'tcx>) -> Option<&'static str> {
+    fn h3e_use(&self, symbol: &str, value: &'tcx Expr<'tcx>) -> Option<String> {
         let project = |value, field: &str| self.h3e_project(value, vec![field.into()], &[]);
         let origin = |value| self.h3e_project(value, Vec::new(), &[]);
         let tcx = self.tcx;
@@ -864,7 +934,6 @@ impl<'tcx> Calls<'_, 'tcx> {
                 if !is(router_call, router) {
                     return None;
                 }
-                is_slot(router_call, slot)?;
                 let router_id = self.called(router_call, self.typeck_root)?;
                 let port_id = self.port_type(
                     self.tcx
@@ -874,13 +943,23 @@ impl<'tcx> Calls<'_, 'tcx> {
                         .skip_binder()
                         .inputs()[slot],
                 )?;
-                (self.canonical_name(port_id) == port).then_some("consumed")
+                if self.canonical_name(port_id) != port {
+                    return None;
+                }
+                if symbol.ends_with("ReadinessProbe::new") {
+                    is_slot(router_call, slot)?;
+                    return Some("consumed".into());
+                }
+                let argument = origin(self.h3e_argument(router_call, slot)?)?;
+                let (implementation, receiver) = self.h3e_into(argument)?;
+                origin(receiver)
+                    .is_some_and(same)
+                    .then(|| format!("convert:{:?}", tcx.def_path_hash(implementation)))
             }
             "humaux_adapters::byok::ssrf::PinnedDnsResolver::parse" => {
-                // Successful resolver is the first component of this lib helper's result.
                 project(self.h3e_tail()?, "0")
                     .is_some_and(same)
-                    .then_some("returned")
+                    .then_some("returned".into())
             }
             "humaux_adapters::consolidation_reasoner::consolidation_prompt_contract" => {
                 ["system_prompt", "json_schema", "max_output_tokens"]
@@ -892,7 +971,7 @@ impl<'tcx> Calls<'_, 'tcx> {
                             })
                             .is_some_and(same)
                     })
-                    .then_some("returned")
+                    .then_some("returned".into())
             }
             "humaux_private_worker::bootstrap::dns_resolver"
             | "humaux_private_worker::bootstrap::reasoner_config" => {
@@ -923,7 +1002,7 @@ impl<'tcx> Calls<'_, 'tcx> {
                         return None;
                     }
                 }
-                Some("returned")
+                Some("returned".into())
             }
             "humaux_private_worker::bootstrap" => {
                 if let Some(bind) = unique("humaux_private_worker::inference_rpc::bind_socket") {
@@ -937,7 +1016,7 @@ impl<'tcx> Calls<'_, 'tcx> {
                     return (self.h3e_before(value, bind)
                         && listener.hir_id == bind.hir_id
                         && same(state))
-                    .then_some("rpc");
+                    .then_some("rpc".into());
                 }
                 let runtime =
                     unique("humaux_private_worker::bootstrap::InferenceRuntime::distill_runtime")?;
@@ -958,7 +1037,7 @@ impl<'tcx> Calls<'_, 'tcx> {
                         return None;
                     }
                 }
-                Some("distill")
+                Some("distill".into())
             }
             _ => None,
         }
@@ -2509,16 +2588,15 @@ impl<'tcx> Calls<'_, 'tcx> {
         } else {
             "-".into()
         });
-        fields.push(
-            if h3e && kind == "call" {
-                self.registration_symbol(declared)
-                    .and_then(|symbol| self.h3e_use(&symbol, value))
-                    .unwrap_or("-")
-            } else {
-                "-"
-            }
-            .into(),
-        );
+        fields.push(if h3e && kind == "call" {
+            self.registration_symbol(declared)
+                .and_then(|symbol| self.h3e_use(&symbol, value))
+                .unwrap_or_else(|| "-".into())
+        } else if h3e && kind == "method" && self.h3e_forwarded_from(value) {
+            "conversion".into()
+        } else {
+            "-".into()
+        });
         fields.join("\t")
     }
 

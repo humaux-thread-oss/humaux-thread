@@ -4,24 +4,26 @@ mod application {
     pub trait Port {}
 }
 
-mod outbound {
-    struct Resource;
-    impl super::application::Port for Resource {}
-    pub fn resource() -> Box<dyn super::application::Port> {
-        Box::new(Resource)
+mod outbound;
+
+use std::sync::Arc;
+
+impl From<outbound::Lane> for Option<Arc<dyn application::Port>> {
+    fn from(lane: outbound::Lane) -> Self {
+        lane.0.map(|resource| -> Arc<dyn application::Port> { resource })
     }
 }
 
 mod inbound {
-    use super::application::Port;
+    use super::{Arc, application::Port};
     pub struct Listener;
-    pub struct Router(Box<dyn Port>);
+    pub struct Router(Option<Arc<dyn Port>>);
 
     pub fn bind() -> Result<Listener, ()> {
         Ok(Listener)
     }
 
-    pub fn router(port: Box<dyn Port>) -> Router {
+    pub fn router(port: Option<Arc<dyn Port>>) -> Router {
         Router(port)
     }
 
@@ -50,7 +52,7 @@ async fn rpc() -> Result<(), ()> {
     let _prefix = check().await?;
     let port = outbound::resource();
     let listener = inbound::bind()?;
-    inbound::serve(listener, inbound::router(port));
+    inbound::serve(listener, inbound::router(port.into()));
     Ok(())
 }
 

@@ -6183,6 +6183,11 @@ fn direction_h3e_checks(root: &Path, rows: &[Vec<&str>], fixture: bool) -> serde
         incoming.entry(row[68]).or_default().push(row);
     }
 
+    let conversions: BTreeSet<_> = rows
+        .iter()
+        .filter(|row| row[122] == "conversion")
+        .map(|row| row[118])
+        .collect();
     let symbols: &[_] = if fixture {
         &["h3e_fixture::outbound::resource"]
     } else {
@@ -6234,6 +6239,9 @@ fn direction_h3e_checks(root: &Path, rows: &[Vec<&str>], fixture: bool) -> serde
                         && path[2][122] == receiver
                 } else {
                     path[0][122] == "consumed"
+                        || path[0][122]
+                            .strip_prefix("convert:")
+                            .is_some_and(|implementation| conversions.contains(implementation))
                 }
             });
         let mut chains: Vec<Vec<_>> = if valid {
@@ -6253,6 +6261,8 @@ fn direction_h3e_checks(root: &Path, rows: &[Vec<&str>], fixture: bool) -> serde
             symbol.into(),
             serde_json::json!({
                 "chain": chains.first().cloned().unwrap_or_default(),
+                "site": candidates.first().filter(|_| candidates.len() == 1)
+                    .map(|row| display(root, Path::new(row[5]))),
                 "paths": chains,
                 "application_port": port,
             }),
@@ -6285,7 +6295,11 @@ fn direction_h3e_report(root: &Path, rows: &[Vec<&str>]) -> serde_json::Value {
     report
 }
 
-fn direction_h3d_report(root: &Path, origins: &str) -> Result<serde_json::Value, String> {
+fn direction_h3d_report(
+    root: &Path,
+    origins: &str,
+    h3e_enabled: bool,
+) -> Result<serde_json::Value, String> {
     let rows: Vec<Vec<_>> = origins
         .lines()
         .map(|line| line.split('\t').collect())
@@ -6336,11 +6350,22 @@ fn direction_h3d_report(root: &Path, origins: &str) -> Result<serde_json::Value,
         )?
     };
     println!("compiler-h3d\t{report}");
-    let h3e = direction_h3e_report(root, &rows);
-    let mut combined = report.as_object().cloned().unwrap_or_default();
-    if !root.ends_with("h2-work/observer-fixture")
-        && let Some(report) = h3e.as_object()
+    let mut h3e = direction_h3e_report(root, &rows);
+    let fixture = root.ends_with("h2-work/observer-fixture");
+    if fixture {
+        h3e = h3e["delegated"].take();
+    }
+    if fixture
+        && !h3e_enabled
+        && let Some(proofs) = h3e.as_object_mut()
     {
+        for proof in proofs.values_mut() {
+            proof["application_port"] = false.into();
+        }
+    }
+    let h3d = if fixture { &report["clean"] } else { &report };
+    let mut combined = h3d.as_object().cloned().unwrap_or_default();
+    if let Some(report) = h3e.as_object() {
         combined.extend(report.clone());
     }
     Ok(combined.into())
@@ -6793,23 +6818,17 @@ fn direction_h2_apply(
                 wiring && assembly()
             };
         let compiler = &row["compiler"];
-        let async_serve = compiler["registration_symbol"]
+        let proof = compiler["registration_symbol"]
             .as_str()
-            .is_some_and(|symbol| {
-                let proof = &h3d[symbol];
-                let span = &compiler["span"];
-                let (Some(file), Some(line), Some(column)) = (
-                    span["file"].as_str(),
-                    span["line"].as_u64(),
-                    span["column"].as_u64(),
-                ) else {
-                    return false;
-                };
-                kind == DirectionRegistration::WiringItem
-                    && (wiring || direction_h2_deferred_wiring(site, roles))
-                    && proof["application_port"] == true
-                    && proof["chain"][0] == format!("{file}:{line}:{column}")
-            });
+            .map_or(&serde_json::Value::Null, |symbol| &h3d[symbol]);
+        let position = format!(
+            "{}:{}:{}",
+            site.source, site.source_start.0, site.source_start.1
+        );
+        let async_serve = kind == DirectionRegistration::WiringItem
+            && (wiring || direction_h2_deferred_wiring(site, roles))
+            && proof["application_port"] == true
+            && proof["chain"][0] == position;
         let authorized = legacy
             || async_serve
             || direction_h2_native_use(
@@ -6821,6 +6840,15 @@ fn direction_h2_apply(
                 roles,
             );
         if !authorized || !direction_h2_match(row, entry, site, roles) {
+            if proof["site"] == position
+                && direction_file_role(roles, &site.source) == Some("inbound")
+                && compiler["selected"]["span"]["file"]
+                    .as_str()
+                    .and_then(|file| direction_file_role(roles, file))
+                    == Some("outbound")
+            {
+                report.unregistered(site, "direct-layer-direction");
+            }
             report.hold(site, "stale-compiler-registration");
             continue;
         }
@@ -6894,7 +6922,7 @@ fn direction_observe(root: &Path, h2: Option<&[String]>) -> Result<(), String> {
                     let witnesses = direction_h2_witnesses(root, proof, origins)?;
                     direction_h3c_report(root, proof, origins, &witnesses, &graph, &roles)?;
                     let h3d = if proof["h3d"] == true {
-                        direction_h3d_report(root, origins)?
+                        direction_h3d_report(root, origins, proof["h3e"] != false)?
                     } else {
                         serde_json::Value::Null
                     };
@@ -6904,12 +6932,7 @@ fn direction_observe(root: &Path, h2: Option<&[String]>) -> Result<(), String> {
                 println!("compiler-proof-rejected\t{error}");
                 (BTreeMap::new(), serde_json::Value::Null)
             });
-            let h3d = if root.ends_with("h2-work/observer-fixture") {
-                &h3d["clean"]
-            } else {
-                &h3d
-            };
-            direction_h2_apply(root, &witnesses, &graph, &ledger, &roles, &mut report, h3d);
+            direction_h2_apply(root, &witnesses, &graph, &ledger, &roles, &mut report, &h3d);
         }
         None => {}
     }
