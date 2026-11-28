@@ -259,7 +259,7 @@ impl InferenceRuntime {
         route_providers::distill_runtime(
             &self.calls,
             &*self.providers,
-            self.config.as_ref().clone(),
+            clone_config(&self.config),
             dispatch,
         )
     }
@@ -298,6 +298,21 @@ impl ClaimedReasoningPort for InferenceRuntime {
             self.health_renew_seconds,
         )
         .await;
+    }
+}
+
+// The configuration is fixed for the process lifetime (ADR-0016).
+fn clone_config(config: &ContributionReasonerConfig) -> ContributionReasonerConfig {
+    ContributionReasonerConfig {
+        permit_ttl: config.permit_ttl,
+        deletion_capability: match config.deletion_capability {
+            DeletionCapability::Supported => DeletionCapability::Supported,
+            DeletionCapability::Unsupported => DeletionCapability::Unsupported,
+            DeletionCapability::Unknown => DeletionCapability::Unknown,
+        },
+        system_prompt: config.system_prompt.clone(),
+        json_schema: config.json_schema.clone(),
+        max_output_tokens: config.max_output_tokens,
     }
 }
 
