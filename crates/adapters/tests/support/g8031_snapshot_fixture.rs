@@ -1,5 +1,5 @@
 //! `adapters::tests::support::g8031_snapshot_fixture` — seeds and cleans one G80 tenant; no production entry point.
-//! Depends-on: crates=[humaux-domain, humaux-testkit, postgres, serde_json, sqlx, uuid]; services=[PostgreSQL(any) r=[ops.commit_seq_seq] w=[control.memberships, control.private_reasoning_domains, control.tenants, control.workspace_memberships, control.users, control.workspaces, coord.task_runs, coord.tasks, ops.jobs, ops.outbox, ops.selection_snapshot_items, ops.selection_snapshots, private.context_bindings, private.continuity_projects, private.events, private.evidence_objects, private.evidence_task_runs, private.memory_evidence, private.memory_records, projection.stream_checkpoints, projection.stream_log], PostgreSQL(owner), PostgreSQL(role_gateway), PostgreSQL(role_maintenance)]; env=[HUMAUX_TEST_PG_DSN, HUMAUX_GATEWAY_PG_DSN]; modules=[domain::context, domain::identity, domain::ids, humaux-testkit, testkit::fixture_purge]
+//! Depends-on: crates=[humaux-domain, humaux-testkit, postgres, serde_json, sqlx, uuid]; services=[PostgreSQL(any) r=[ops.commit_seq_seq] w=[control.memberships, control.private_reasoning_domains, control.tenants, control.workspace_memberships, control.users, control.workspaces, coord.task_runs, coord.tasks, ops.jobs, ops.outbox, ops.selection_snapshot_items, ops.selection_snapshots, private.context_bindings, private.continuity_projects, private.events, private.evidence_objects, private.evidence_task_runs, private.memory_evidence, private.memory_records, private.subject_roles, private.subjects, projection.stream_checkpoints, projection.stream_log], PostgreSQL(owner) x=[coord.change_task_customer_binding], PostgreSQL(role_gateway), PostgreSQL(role_maintenance)]; env=[HUMAUX_TEST_PG_DSN, HUMAUX_GATEWAY_PG_DSN]; modules=[domain::context, domain::identity, domain::ids, humaux-testkit, testkit::fixture_purge]
 //! Called-by: [adapters::context_repo, adapters::context_repo::g8031_snapshot_tests, adapters::tests::g80_31_handoff]
 //! Invariants: [one fixture per process; full snapshot identity requires explicit import]
 //! Spec: ADR-0047; ADR-0050; Baseline §57.1
@@ -335,6 +335,35 @@ impl Fixture {
                  VALUES ($1,$2,$3,1)", &[&self.tenant_id, evidence_id, &run],
             ).expect("seed verified-association shape");
         }
+        let customer: Uuid = txn.query_one(
+            "INSERT INTO private.subjects(tenant_id,kind,display_name) VALUES ($1,'ORGANISATION','Context customer')
+             RETURNING subject_id",
+            &[&self.tenant_id],
+        ).expect("fixture customer").get(0);
+        txn.execute(
+            "INSERT INTO private.subject_roles (tenant_id,subject_id,role) VALUES ($1,$2,'CUSTOMER')",
+            &[&self.tenant_id, &customer],
+        ).expect("fixture customer role");
+        txn.execute(
+            "SELECT set_config('humaux.tenant_id',$1,true)",
+            &[&self.tenant_id.to_string()],
+        )
+        .expect("task binding tenant");
+        txn.query_one(
+            "SELECT coord.change_task_customer_binding(
+                $1,$2,$3,$4,task_project_version,customer_binding_version,$5,$6,$6,$7
+             ) FROM coord.tasks WHERE task_id=$2",
+            &[
+                &self.tenant_id,
+                &task,
+                &project,
+                &vec![workspace],
+                &customer,
+                &vec![customer],
+                &evidence_ids.first().expect("task Evidence"),
+            ],
+        )
+        .expect("confirm the fixture task customer");
         txn.commit().expect("commit task fixtures");
         task
     }
