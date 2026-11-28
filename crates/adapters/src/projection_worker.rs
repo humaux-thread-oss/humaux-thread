@@ -2225,7 +2225,7 @@ type ProjectionEmbedding = Box<
         + Sync,
 >;
 
-type ProjectionWorkerFactory =
+pub type ProjectionWorkerFactory =
     fn(
         RetrievalWorkerDbPool,
         ProjectionAffectReadPort,
@@ -2239,7 +2239,6 @@ type ProjectionWorkerFactory =
         Arc<dyn Fn(Duration) -> Sleep + Send + Sync>,
     ) -> Arc<dyn humaux_application::projection_execution::ProjectionWorkerPort>;
 
-/// ADR-0139: construction stays in the projection owner while the worker binds the factory value.
 pub const PROJECTION_WORKER_PORT: ProjectionWorkerFactory = build_projection_worker_port;
 pub use PROJECTION_WORKER_PORT as projection_worker_port;
 
