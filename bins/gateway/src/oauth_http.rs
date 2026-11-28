@@ -1,9 +1,9 @@
 //! `gateway::oauth_http` — M02 browser authorization, token exchange, revocation, registration and AS metadata.
-//! Depends-on: crates=[axum, humaux-application, humaux-domain, humaux-protocol, serde, serde_json, time, url, uuid]; services=[]; env=[]; modules=[application::cimd, application::login, application::oauth, application::oauth_exchange, application::session, application::signed_token, domain::error, domain::identity, domain::ids, gateway::auth_pages, gateway::guard, gateway::limiter, protocol::edge]
+//! Depends-on: crates=[axum, humaux-application, humaux-domain, humaux-protocol, serde, serde_json, time, url, uuid]; services=[]; env=[]; modules=[application::cimd, application::coordination, application::login, application::oauth, application::oauth_exchange, application::session, application::signed_token, domain::error, domain::identity, domain::ids, gateway::auth_pages, gateway::guard, gateway::limiter, protocol::edge]
 //! Called-by: [gateway::bootstrap, gateway::main, tests]
 //! Invariants: [OAuth refusals render OAUTH_REASONS strings; DCR admission uses the bounded IP limiter; precheck precedes consume; spent codes and revoking denies
 //!   commit, other denies roll back; consent submits one exact target from a signed, session-bound page; no raw code or refresh token is logged or stored]
-//! Spec: ADR-0137; §73.5; §78.1; M02 D3; M02 D4; M02 D9; RFC 8414; RFC 8707; RFC 6749 §5; MCP 2026-07-28
+//! Spec: ADR-0137; ADR-0141; §73.5; §78.1; M02 D3; M02 D4; M02 D9; RFC 8414; RFC 8707; RFC 6749 §5; MCP 2026-07-28
 
 use crate::{
     auth_pages,
@@ -23,6 +23,11 @@ use axum::{
 };
 use humaux_application::{
     cimd::{CimdClient, CimdResolver, is_url_identifier},
+    coordination::{
+        CustomerBindingAction, CustomerBindingCommit, CustomerBindingDraft, CustomerBindingIntent,
+        CustomerBindingPreview, CustomerBindingReceipt, CustomerBindingSession,
+        MAX_CUSTOMER_BINDING_TASKS, TaskCustomerConfirmationPort,
+    },
     login::{self, PasswordlessLoginPort},
     oauth::{
         self, ACCESS_TOKEN_LABEL, AccessTerms, AuthorizeRequest, ClientView, CodeExchangeRequest,
@@ -53,6 +58,11 @@ const REGISTER: &str = "/oauth/register";
 // Matches the client registry's M02 D5 metadata bound.
 const REGISTRATION_BODY_LIMIT: usize = 8192;
 const CONSENT_LABEL: TokenLabel = TokenLabel::new(b"oauth-consent@2", b"oauth-consent.kid@2");
+const BINDING_LABEL: TokenLabel =
+    TokenLabel::new(b"task-customer-binding@1", b"task-customer-binding.kid@1");
+const BINDING_PAGE: &str = "/console/task-customer-binding";
+const BINDING_CONFIRM: &str = "/console/task-customer-binding/confirm";
+const BINDING_FORM_LIMIT: usize = 128 * 1024;
 // A signed, hex-encoded return value must fit in the browser's 4 KiB cookie.
 const MAX_AUTH_QUERY: usize = 1750;
 
@@ -131,6 +141,7 @@ pub struct OAuthHttpPorts {
     pub exchange: OAuthExchange,
     pub chooser: OAuthChooser,
     pub client_registry: Arc<dyn DynamicClientRegistry>,
+    pub task_customer_confirmation: Arc<dyn TaskCustomerConfirmationPort>,
 }
 
 struct HttpState {
@@ -162,6 +173,11 @@ pub fn router_with_ports(
         .route("/.well-known/oauth-authorization-server", get(metadata))
         .route("/oauth/token", post(token))
         .route(AUTHORIZE, get(authorize).post(consent))
+        .route(BINDING_PAGE, get(binding_page).post(prepare_binding))
+        .route(
+            BINDING_CONFIRM,
+            post(confirm_binding).layer(DefaultBodyLimit::max(BINDING_FORM_LIMIT)),
+        )
         .route(REVOKE, post(revoke))
         .route(
             REGISTER,
@@ -430,12 +446,277 @@ async fn live_session(
     state: &HttpState,
     headers: &HeaderMap,
 ) -> Result<Option<VerifiedSession>, ErrorCode> {
-    let Some(secret) = auth_pages::cookie_value(headers, SESSION_COOKIE_NAME)
-        .and_then(SessionSecret::from_cookie_value)
-    else {
+    let Some(secret) = session_secret(headers) else {
         return Ok(None);
     };
     login::authenticate_session(state.login.as_ref(), &secret).await
+}
+
+fn session_secret(headers: &HeaderMap) -> Option<SessionSecret> {
+    auth_pages::cookie_value(headers, SESSION_COOKIE_NAME)
+        .and_then(SessionSecret::from_cookie_value)
+}
+
+async fn binding_browser_session(
+    state: &HttpState,
+    headers: &HeaderMap,
+) -> Result<(VerifiedSession, SessionSecret), ErrorCode> {
+    if headers.contains_key(header::AUTHORIZATION) {
+        return Err(ErrorCode::Forbidden);
+    }
+    let secret = session_secret(headers).ok_or(ErrorCode::Forbidden)?;
+    let verified = login::authenticate_session(state.login.as_ref(), &secret)
+        .await?
+        .ok_or(ErrorCode::Forbidden)?;
+    Ok((verified, secret))
+}
+
+async fn binding_post_session(
+    state: &HttpState,
+    headers: &HeaderMap,
+    csrf: &str,
+) -> Result<(VerifiedSession, SessionSecret), ErrorCode> {
+    if !auth_pages::same_origin(headers, &state.config.issuer) {
+        return Err(ErrorCode::Forbidden);
+    }
+    let (session, secret) = binding_browser_session(state, headers).await?;
+    if !verify_csrf(
+        "POST",
+        FetchSite::from_header(auth_pages::header_str(headers, FETCH_SITE_HEADER_NAME)),
+        Some(csrf),
+        &csrf_token(&state.config.keys, session.session_id),
+    ) {
+        return Err(ErrorCode::Forbidden);
+    }
+    Ok((session, secret))
+}
+
+async fn binding_page(State(state): State<Arc<HttpState>>, headers: HeaderMap) -> Response {
+    let (session, _) = match binding_browser_session(&state, &headers).await {
+        Ok(session) => session,
+        Err(code) => return binding_failure(code),
+    };
+    let csrf = csrf_token(&state.config.keys, session.session_id);
+    Html(format!(
+        r#"<!doctype html><html lang="en"><meta charset="utf-8"><title>Task customer binding</title>
+<main><h1>Task customer binding</h1>
+<form action="{BINDING_PAGE}" method="post">
+<input type="hidden" name="csrf" value="{csrf}">
+<label>Tenant ID <input name="tenant_id" required></label>
+<label>Customer ID <input name="customer_id" required></label>
+<label>Operation <select name="action"><option value="bind">Bind</option>
+<option value="rebind">Change binding</option><option value="revoke">Revoke binding</option></select></label>
+<label>Task IDs, separated by commas <textarea name="tasks" required></textarea></label>
+<button type="submit">Review tasks</button></form></main></html>"#
+    ))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BindingDraftForm {
+    csrf: String,
+    tenant_id: Uuid,
+    customer_id: Uuid,
+    action: CustomerBindingAction,
+    tasks: String,
+}
+
+#[derive(Deserialize, Serialize)]
+struct BindingTicket {
+    session_id: Uuid,
+    user_id: Uuid,
+    receipt: CustomerBindingReceipt,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BindingConfirmForm {
+    csrf: String,
+    ticket: String,
+    intent: String,
+}
+
+async fn prepare_binding(
+    State(state): State<Arc<HttpState>>,
+    headers: HeaderMap,
+    form: Result<Form<BindingDraftForm>, FormRejection>,
+) -> Response {
+    let Ok(Form(form)) = form else {
+        return auth_pages::forbidden();
+    };
+    let (verified, secret) = match binding_post_session(&state, &headers, &form.csrf).await {
+        Ok(session) => session,
+        Err(code) => return binding_failure(code),
+    };
+    let task_ids = form
+        .tasks
+        .split(',')
+        .take(MAX_CUSTOMER_BINDING_TASKS + 1)
+        .map(|id| id.trim().parse::<Uuid>())
+        .collect::<Result<Vec<_>, _>>();
+    let Ok(task_ids) = task_ids else {
+        return binding_failure(ErrorCode::InvalidInput);
+    };
+    if task_ids.len() > MAX_CUSTOMER_BINDING_TASKS {
+        return binding_failure(ErrorCode::InvalidInput);
+    }
+    let draft = CustomerBindingDraft {
+        customer_id: form.customer_id,
+        action: form.action,
+        task_ids,
+    };
+    let session = CustomerBindingSession {
+        verified,
+        secret: &secret,
+        policy: state.config.session_policy,
+    };
+    match state
+        .ports
+        .task_customer_confirmation
+        .preview(session, form.tenant_id, draft, state.config.code_ttl)
+        .await
+    {
+        Ok(CustomerBindingPreview::Ready(receipt)) => {
+            show_binding_confirmation(&state, verified, receipt)
+        }
+        Ok(CustomerBindingPreview::Conflict { tasks }) => binding_conflicts(&tasks),
+        Err(code) => binding_failure(code),
+    }
+}
+
+fn show_binding_confirmation(
+    state: &HttpState,
+    session: VerifiedSession,
+    receipt: CustomerBindingReceipt,
+) -> Response {
+    let ticket = BindingTicket {
+        session_id: session.session_id.0,
+        user_id: session.user_id.0,
+        receipt,
+    };
+    let Ok(signed) = serde_json::to_string(&ticket) else {
+        return server_failure(ErrorCode::Internal);
+    };
+    let token = state.config.keys.sign(&BINDING_LABEL, &signed);
+    let intent = &ticket.receipt.intent;
+    let Ok(intent_json) = serde_json::to_string(intent) else {
+        return server_failure(ErrorCode::Internal);
+    };
+    let intent_json = html_text(&intent_json).replace('"', "&quot;");
+    let csrf = csrf_token(&state.config.keys, session.session_id);
+    let action = match intent.action {
+        CustomerBindingAction::Bind => "Bind",
+        CustomerBindingAction::Rebind => "Change binding",
+        CustomerBindingAction::Revoke => "Revoke binding",
+    };
+    let tasks = intent
+        .tasks
+        .iter()
+        .map(|task| {
+            let old = task
+                .expected_customer_id
+                .map_or_else(|| "None".to_owned(), |id| id.to_string());
+            format!(
+                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{old}</td><td>{}</td><td>{}</td></tr>",
+                task.task_id,
+                task.project_id,
+                task.workspace_id,
+                task.task_version,
+                task.binding_version
+            )
+        })
+        .collect::<String>();
+    let ids = |ids: &[Uuid]| {
+        ids.iter()
+            .map(Uuid::to_string)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    Html(format!(
+        r#"<!doctype html><html lang="en"><meta charset="utf-8"><title>Confirm task customer binding</title>
+<main><h1>Confirm task customer binding</h1>
+<dl><dt>Operation</dt><dd>{action}</dd><dt>Tenant ID</dt><dd>{}</dd>
+<dt>Customer ID</dt><dd>{}</dd><dt>Confirmed identity IDs</dt><dd>{}</dd>
+<dt>CUSTOMER role subject IDs</dt><dd>{}</dd></dl>
+<table><thead><tr><th>Task</th><th>Project</th><th>Workspace</th><th>Current customer</th>
+<th>Task version</th><th>Binding version</th></tr></thead><tbody>{tasks}</tbody></table>
+<form action="{BINDING_CONFIRM}" method="post">
+<input type="hidden" name="csrf" value="{csrf}">
+<input type="hidden" name="ticket" value="{token}">
+<input type="hidden" name="intent" value="{intent_json}">
+<button type="submit">Confirm this batch</button></form></main></html>"#,
+        intent.tenant_id, intent.customer_id, ids(&intent.identity_ids), ids(&intent.customer_role_ids)
+    )).into_response()
+}
+
+async fn confirm_binding(
+    State(state): State<Arc<HttpState>>,
+    headers: HeaderMap,
+    form: Result<Form<BindingConfirmForm>, FormRejection>,
+) -> Response {
+    let Ok(Form(form)) = form else {
+        return auth_pages::forbidden();
+    };
+    let (verified, secret) = match binding_post_session(&state, &headers, &form.csrf).await {
+        Ok(session) => session,
+        Err(code) => return binding_failure(code),
+    };
+    let ticket = state
+        .config
+        .keys
+        .verify(&BINDING_LABEL, &form.ticket)
+        .ok()
+        .and_then(|payload| serde_json::from_str::<BindingTicket>(&payload).ok());
+    let Some(ticket) = ticket else {
+        return auth_pages::forbidden();
+    };
+    if ticket.session_id != verified.session_id.0
+        || ticket.user_id != verified.user_id.0
+        || ticket.receipt.expires <= auth_pages::unix_now()
+        || serde_json::from_str::<CustomerBindingIntent>(&form.intent)
+            .ok()
+            .as_ref()
+            != Some(&ticket.receipt.intent)
+    {
+        return auth_pages::forbidden();
+    }
+    let session = CustomerBindingSession {
+        verified,
+        secret: &secret,
+        policy: state.config.session_policy,
+    };
+    match state.ports.task_customer_confirmation.confirm(session, &ticket.receipt).await {
+        Ok(CustomerBindingCommit::Applied) =>
+            Html("<!doctype html><meta charset=utf-8><title>Batch applied</title><main><h1>Batch applied</h1></main>").into_response(),
+        Ok(CustomerBindingCommit::Conflict { tasks }) => binding_conflicts(&tasks),
+        Ok(CustomerBindingCommit::ReceiptUnavailable) => (
+            StatusCode::CONFLICT, Html("<!doctype html><meta charset=utf-8><title>Receipt unavailable</title><main><h1>Receipt unavailable</h1><p>Review the task list again.</p></main>")
+        ).into_response(),
+        Err(code) => binding_failure(code),
+    }
+}
+
+fn binding_conflicts(tasks: &[Uuid]) -> Response {
+    let items = tasks
+        .iter()
+        .map(|task| format!("<li>{task}</li>"))
+        .collect::<String>();
+    (StatusCode::CONFLICT, Html(format!(
+        "<!doctype html><meta charset=utf-8><title>Tasks changed</title><main><h1>Tasks changed</h1><p>Review the task list again.</p><ul>{items}</ul></main>"
+    ))).into_response()
+}
+
+fn binding_failure(code: ErrorCode) -> Response {
+    match code {
+        ErrorCode::Forbidden | ErrorCode::NotFound => auth_pages::forbidden(),
+        ErrorCode::InvalidInput => (
+            StatusCode::BAD_REQUEST,
+            Html("<!doctype html><meta charset=utf-8><title>Task list unavailable</title><main><h1>Task list unavailable</h1></main>"),
+        ).into_response(),
+        ErrorCode::Conflict => (StatusCode::CONFLICT, Html("<!doctype html><meta charset=utf-8><title>Review tasks again</title><main><h1>Review tasks again</h1></main>")).into_response(),
+        _ => server_failure(code),
+    }
 }
 
 struct Authorization {
