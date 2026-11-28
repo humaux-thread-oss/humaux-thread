@@ -106,7 +106,7 @@ impl TaskCustomerConfirmationPort for RuntimeDbPool {
     ) -> Result<CustomerBindingPreview, ErrorCode> {
         let request = serde_json::to_string(&draft).map_err(|_| ErrorCode::Internal)?;
         let ttl = i32::try_from(ttl.as_secs()).map_err(|_| ErrorCode::Internal)?;
-        // dep: PostgreSQL(role_gateway)
+        // dep: PostgreSQL(role_gateway) — ADR-0141 Owner confirmation boundary
         let mut txn = self.pool().begin().await.map_err(db_error)?;
         let preview = customer_binding_confirmation(
             &mut txn,
@@ -132,7 +132,7 @@ impl TaskCustomerConfirmationPort for RuntimeDbPool {
         let user_id = session.verified.user_id.0;
         let tenant_id = receipt.intent.tenant_id;
         let request = serde_json::to_string(&receipt.intent).map_err(|_| ErrorCode::Internal)?;
-        // dep: PostgreSQL(role_gateway)
+        // dep: PostgreSQL(role_gateway) — ADR-0141 Owner confirmation boundary
         let mut txn = self.pool().begin().await.map_err(db_error)?;
         sqlx::query("SELECT set_config('humaux.tenant_id', $1, true), set_config('humaux.user_id', $2, true)")
             .bind(tenant_id.to_string())

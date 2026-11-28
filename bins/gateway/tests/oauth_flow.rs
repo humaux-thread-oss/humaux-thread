@@ -4462,9 +4462,9 @@ fn adr0141_r24_refuses_a_foreign_tenant_receipt() {
         let evidence = binding_evidence(&mut h, &other, &review.intent);
         let before = binding_footprints(&mut h, &world, &other);
         let user = h.user_id;
-        // dep: PostgreSQL(any)
+        // dep: PostgreSQL(any) — fixture-scoped role transition
         let mut txn = h.admin.transaction().unwrap();
-        // dep: PostgreSQL(role_gateway)
+        // dep: PostgreSQL(role_gateway) — production EXECUTE grant
         txn.batch_execute("SET LOCAL ROLE role_gateway").unwrap();
         let verdict: Value = txn
             .query_one(
@@ -4540,9 +4540,9 @@ fn binding_scope_race(change: BindingScopeChange, name: &str) {
         let review = binding_review(&h, &world, "bind", world.customer, selected);
         let before = binding_footprints(&mut h, &world, &other);
 
-        // dep: PostgreSQL(any)
+        // dep: PostgreSQL(any) — separate backend for the registry writer
         let mut conn = Client::connect(&h.dsn, NoTls).unwrap();
-        // dep: PostgreSQL(any)
+        // dep: PostgreSQL(any) — hold the registry row across confirmation
         let mut blocker = conn.transaction().unwrap();
         let blocker_pid: i32 = blocker
             .query_one("SELECT pg_backend_pid()", &[])
