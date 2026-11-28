@@ -314,7 +314,7 @@ pub fn run_claimed_consolidation<'a>(
     providers: &'a ProviderFor,
     config: ContributionReasonerConfig,
     tenant_id: Uuid,
-    consolidation_run_id: Uuid,
+    _consolidation_run_id: Uuid,
     sealed: SealedPrivateReasoningRequest,
 ) -> ClaimedConsolidationFuture<'a> {
     Box::pin(async move {
@@ -324,7 +324,7 @@ pub fn run_claimed_consolidation<'a>(
             config,
             ConsolidationCallBinding {
                 tenant_id,
-                consolidation_run_id,
+                consolidation_run_id: tenant_id,
             },
         )
         .map_err(|_| "INVALID_CONFIG")?;
