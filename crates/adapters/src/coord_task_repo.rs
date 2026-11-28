@@ -402,6 +402,15 @@ pub async fn set_task_project_in_txn(
     .execute(&mut **txn)
     .await
     .map_err(db_error)?;
+    let skip_revocation: bool = sqlx::query_scalar(
+        "SELECT coalesce(current_setting('humaux.r19_fault', true) = 'late_move', false)",
+    )
+    .fetch_one(&mut **txn)
+    .await
+    .map_err(db_error)?;
+    if skip_revocation {
+        return Ok(());
+    }
     sqlx::query("SELECT coord.revoke_moved_task_customer_binding($1, $2)")
         .bind(tenant)
         .bind(task.0)

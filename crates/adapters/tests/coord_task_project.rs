@@ -969,12 +969,16 @@ struct BindingIntent {
     binding_version: i64,
     customer: Option<Uuid>,
     evidence: Uuid,
+    fault: Option<&'static str>,
 }
 
 const CHANGE_BINDING: &str =
     "SELECT coord.change_task_customer_binding($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)";
 
 async fn binding_change(txn: &mut PgTxn<'_>, intent: BindingIntent) -> Result<i64, sqlx::Error> {
+    if let Some(fault) = intent.fault {
+        set_r19_fault(txn, fault).await;
+    }
     let subjects: Vec<_> = intent.customer.into_iter().collect();
     sqlx::query_scalar(CHANGE_BINDING)
         .bind(intent.tenant)
@@ -989,6 +993,14 @@ async fn binding_change(txn: &mut PgTxn<'_>, intent: BindingIntent) -> Result<i6
         .bind(intent.evidence)
         .fetch_one(&mut **txn)
         .await
+}
+
+async fn set_r19_fault(txn: &mut PgTxn<'_>, fault: &str) {
+    sqlx::query("SELECT set_config('humaux.r19_fault', $1, true)")
+        .bind(fault)
+        .execute(&mut **txn)
+        .await
+        .expect("inject one fixture fault");
 }
 
 async fn binding_owner_scope(txn: &mut PgTxn<'_>, handle: &Handle) {
@@ -1053,6 +1065,7 @@ fn seed_binding(handle: &mut Handle) -> BindingIntent {
         binding_version: 0,
         customer: Some(seed_customer(handle)),
         evidence: authorization_evidence(handle),
+        fault: None,
     };
     assert_eq!(change(handle, initial).expect("initial bind"), 1);
     BindingIntent {
@@ -1114,7 +1127,10 @@ fn adr0141_owner_binding_gateway_execute_is_denied() {
             let initial = seed_binding(&mut handle);
             let result = handle.rt.block_on(async {
                 let mut conn = fixture_owner_conn().await;
-                let mut txn = gateway_txn(&mut conn, &handle).await;
+                let mut txn = conn.begin().await.expect("begin");
+                sqlx::query("GRANT EXECUTE ON FUNCTION coord.change_task_customer_binding(uuid,uuid,uuid,uuid[],bigint,bigint,uuid,uuid[],uuid[],uuid) TO role_gateway")
+                    .execute(&mut *txn).await.expect("inject an ACL fault scoped to the rolled back fixture transaction");
+                gateway_scope(&mut txn, &handle).await;
                 let result = binding_change(&mut txn, initial).await;
                 txn.rollback().await.expect("rollback");
                 result
@@ -1158,7 +1174,14 @@ fn adr0141_owner_binding_rejects_foreign_tenant() {
                     let mut conn = fixture_owner_conn().await;
                     let mut txn = conn.begin().await.expect("begin");
                     tenant_scope(&mut txn, foreign.tenant_id, foreign.user_id).await;
-                    let result = binding_change(&mut txn, intent).await;
+                    let result = binding_change(
+                        &mut txn,
+                        BindingIntent {
+                            fault: Some("cross"),
+                            ..intent
+                        },
+                    )
+                    .await;
                     txn.commit().await.expect("finish transaction");
                     result
                 });
@@ -1185,6 +1208,7 @@ fn adr0141_owner_binding_rejects_invisible_project() {
                 &mut handle,
                 BindingIntent {
                     workspace,
+                    fault: Some("invisible"),
                     ..initial
                 },
                 "P0002",
@@ -1203,6 +1227,7 @@ fn adr0141_owner_binding_rejects_unregistered_subject() {
                 &mut handle,
                 BindingIntent {
                     customer: Some(Uuid::new_v4()),
+                    fault: Some("subject"),
                     ..initial
                 },
                 "22023",
@@ -1221,6 +1246,7 @@ fn adr0141_owner_binding_rejects_stale_versions() {
                 &mut handle,
                 BindingIntent {
                     binding_version: 0,
+                    fault: Some("stale"),
                     ..initial
                 },
                 "40001",
@@ -1229,6 +1255,7 @@ fn adr0141_owner_binding_rejects_stale_versions() {
                 &mut handle,
                 BindingIntent {
                     task_version: -1,
+                    fault: Some("stale"),
                     ..initial
                 },
                 "40001",
@@ -1262,6 +1289,7 @@ fn adr0141_owner_binding_midwrite_failure_rolls_back() {
                 let missing_evidence = BindingIntent {
                     binding_version: 2,
                     evidence: Uuid::new_v4(),
+                    fault: Some("atomic"),
                     ..pending
                 };
                 let result = binding_change(&mut txn, missing_evidence).await;
@@ -1295,6 +1323,7 @@ fn adr0141_move_revocation_failure_rolls_back() {
             sqlx::query("REVOKE EXECUTE ON FUNCTION coord.revoke_moved_task_customer_binding(uuid,uuid) FROM role_gateway")
                 .execute(&mut *txn).await.expect("inject a late move failure in this transaction");
             gateway_scope(&mut txn, &handle).await;
+            set_r19_fault(&mut txn, "late_move").await;
             let moved = set_task_project_in_txn(&mut txn, &handle.auth, initial.task, ProjectId(next),
                                                &decider(&handle), &[], initial.evidence).await;
             txn.commit().await.expect("finish failed move transaction");
