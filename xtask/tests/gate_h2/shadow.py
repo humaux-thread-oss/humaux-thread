@@ -23,7 +23,7 @@ STABLE = "+1.100.0"
 BASELINE = {
     "rows": 91207,
     "before": "becfa8bfe900b00f5e550c3575c0796033605f787786c5941dd2c7727fb42d8d",
-    "after": "ecbe14ab355f10ab9fc71c8eb907e1519ed95bebff19fe2314dc106188e80701",
+    "after": "e183bd359814d0b05904a78f11991549d2d0a577eda828374b55153a911caec6",
     "registrations": [
         ["bins/admin/src/mechanism.rs","mechanism::connect_pool","humaux-admin/bin []","body.s3.c0.n1","call"],
         ["bins/consolidation-worker/src/bootstrap.rs","bootstrap::connect_pool","humaux-consolidation-worker/bin []","body.s3.c0.n1","call"],
@@ -37,6 +37,8 @@ BASELINE = {
         ["bins/maintenance/src/bootstrap.rs","bootstrap::drill_tenant_catalog","humaux-maintenance/bin []","body.s1.c0.n1","call"],
         ["bins/maintenance/src/rebuild_cli.rs","rebuild_cli::wiring","humaux-maintenance/bin []","body.s3.c0.n2","call"],
         ["bins/maintenance/src/serve.rs","serve::connect_pool","humaux-maintenance/bin []","body.s3.c0.n1","call"],
+        ["bins/private-worker/src/bootstrap.rs","bootstrap::dns_resolver","humaux_private_worker/lib []","body.s1.c0.n1","call"],
+        ["bins/private-worker/src/bootstrap.rs","bootstrap::reasoner_config","humaux_private_worker/lib []","body.s1.c0.n1","call"],
         ["bins/private-worker/src/main.rs","connect_pool","humaux-private-worker/bin []","body.s3.c0.n1","call"],
         ["bins/private-worker/src/route_providers.rs","route_providers::RouteProviders::provider_for","humaux_private_worker/lib []","body.s9.c0.n3","call"],
         ["bins/public-worker/src/main.rs","connect_pool","humaux-public-worker/bin []","body.s3.c0.n1","call"],
