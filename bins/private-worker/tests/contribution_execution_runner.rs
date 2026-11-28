@@ -419,6 +419,46 @@ fn record_fault_evidence(
 }
 
 #[test]
+#[ignore = "lane(a:shared_db) requires disposable migrated PostgreSQL"]
+fn contribution_claim_preserves_tenant_and_lease_owner() {
+    if !require_db() {
+        humaux_testkit::skip_or_fail(
+            "contribution_claim_preserves_tenant_and_lease_owner",
+            "HUMAUX_TEST_PG_DSN",
+            humaux_testkit::ExternalDep::Postgres,
+        );
+        return;
+    }
+    let _serial = SERIAL
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let fixture = ContributionFixture::new();
+    let enqueued = enqueue(&fixture, "claim-port");
+    let tenant_id = fixture.auth.tenant_id().0;
+    let lease_owner = format!("d19-{}", Uuid::new_v4());
+    let claims = fixture
+        .rt
+        .block_on(
+            humaux_application::contribution_execution::ContributionJobLease::claim(
+                &fixture.private,
+                tenant_id,
+                &lease_owner,
+                60.0,
+                1,
+            ),
+        )
+        .expect("claim contribution through the outbound port");
+    assert_eq!(claims.len(), 1);
+    assert_eq!(claims[0].job_id, enqueued.job_id);
+    assert_eq!(claims[0].tenant_id, tenant_id, "claimed tenant");
+    assert_eq!(
+        claims[0].lease_owner.as_deref(),
+        Some(lease_owner.as_str()),
+        "claimed lease owner"
+    );
+}
+
+#[test]
 #[ignore = "lane(a:shared_db) requires disposable PostgreSQL 18 migrated through 0131"]
 #[allow(clippy::too_many_lines)]
 fn runner_closes_dispatch_replay_scan_terminal_and_late_completion_paths() {
