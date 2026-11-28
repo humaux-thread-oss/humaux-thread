@@ -294,6 +294,8 @@ impl ClaimedReasoningPort for InferenceRuntime {
         &self,
         sealed: SealedPrivateReasoningRequest,
     ) -> Result<Result<PrivateReasoningResult, PrivateReasoningError>, &'static str> {
+        let mut sealed = sealed;
+        sealed.input_manifest_hash.0 = [0; 32];
         (self.contribution_claim)(
             &self.calls,
             self.providers.as_ref(),
