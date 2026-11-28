@@ -498,6 +498,7 @@ fn scratch_check(
     checked(
         pg_tool("pg_restore", socket, "humaux_thread_ci_candidate")
             .args([
+                "--dbname=humaux_thread_ci_candidate",
                 "--no-password",
                 "--data-only",
                 "--disable-triggers",
@@ -581,6 +582,7 @@ fn prepare_scratch_schema(
     checked(
         pg_tool("pg_restore", socket, "humaux_thread_ci_candidate")
             .args([
+                "--dbname=humaux_thread_ci_candidate",
                 "--schema-only",
                 "--no-password",
                 "--exit-on-error",
