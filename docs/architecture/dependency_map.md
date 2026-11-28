@@ -143,7 +143,6 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `adapters::coord_task_repo`
 - reads `private.project_task_relations`
-- writes `coord.task_customer_bindings`
 - writes `coord.tasks`
 - writes `coord.workspace_unfiled_projects`
 - executes `private.declared_project_visible`
@@ -2008,7 +2007,6 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `adapters::coord_task_repo`
 - reads `private.project_task_relations`
-- writes `coord.task_customer_bindings`
 - writes `coord.tasks`
 - writes `coord.workspace_unfiled_projects`
 - executes `private.declared_project_visible`
@@ -3006,7 +3004,6 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `adapters::coord_task_repo`
 - reads `private.project_task_relations`
-- writes `coord.task_customer_bindings`
 - writes `coord.tasks`
 - writes `coord.workspace_unfiled_projects`
 - executes `private.declared_project_visible`
@@ -4389,7 +4386,6 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `adapters::coord_task_repo`
 - reads `private.project_task_relations`
-- writes `coord.task_customer_bindings`
 - writes `coord.tasks`
 - writes `coord.workspace_unfiled_projects`
 - executes `private.declared_project_visible`
@@ -5277,7 +5273,6 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `adapters::coord_task_repo`
 - reads `private.project_task_relations`
-- writes `coord.task_customer_bindings`
 - writes `coord.tasks`
 - writes `coord.workspace_unfiled_projects`
 - executes `private.declared_project_visible`
@@ -8617,11 +8612,6 @@ read by:
 
 written by:
 - (no process): `adapters::tests::coord_task_project`
-- process(cargo-xtask): `adapters::coord_task_repo`
-- process(humaux-gateway): `adapters::coord_task_repo`
-- process(humaux-maintenance): `adapters::coord_task_repo`
-- process(humaux-private-worker): `adapters::coord_task_repo`
-- process(humaux-retrieval-worker): `adapters::coord_task_repo`
 
 executed by:
 

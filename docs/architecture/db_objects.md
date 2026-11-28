@@ -6352,6 +6352,22 @@ written by:
 
 executed by:
 
+### `coord.revoke_task_customer_binding_on_move`
+- kind: function (SECURITY DEFINER)
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0317_task_customer_binding
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+
 ### `coord.task_customer_bindings`
 - kind: table
 - owner: role_migration_owner
@@ -6360,7 +6376,6 @@ executed by:
 - created in: 0317_task_customer_binding
 
 grants (runtime roles):
-- role_gateway: DELETE
 - role_gateway: SELECT
 - role_migration_owner: DELETE
 - role_migration_owner: INSERT
@@ -6384,11 +6399,6 @@ read by:
 
 written by:
 - (no process): `adapters::tests::coord_task_project`
-- process(cargo-xtask): `adapters::coord_task_repo`
-- process(humaux-gateway): `adapters::coord_task_repo`
-- process(humaux-maintenance): `adapters::coord_task_repo`
-- process(humaux-private-worker): `adapters::coord_task_repo`
-- process(humaux-retrieval-worker): `adapters::coord_task_repo`
 
 executed by:
 
