@@ -1,6 +1,6 @@
 //! `adapters::contribution_reasoner` — §12.1.1 production bridge from a sealed contribution request to
 //!   USER_REASONING.
-//! Depends-on: crates=[async-trait, hex, humaux-application, humaux-domain, serde_json, sha2, sqlx, uuid]; services=[PostgreSQL(any) r=[control.memberships, control.private_reasoning_domains, control.tenants, control.users, private.events, private.evidence_objects, private.memory_evidence, private.memory_records] x=[ops.lock_contribution_inputs, public.phase9_public_coverage_for_probe]]; env=[]; modules=[adapters::byok, adapters::contribution_entry_repo, adapters::contribution_execution_repo, adapters::contribution_scan, adapters::disclosure, adapters::model_call_ledger, adapters::postgres, adapters::structured_reasoning, application::consolidate, application::contribute, application::contribution_execution, application::remember, domain::dataclass, domain::egress, domain::error, domain::evidence, domain::ids, domain::ledger, domain::public]
+//! Depends-on: crates=[async-trait, hex, humaux-application, humaux-domain, serde_json, sha2, sqlx, uuid]; services=[PostgreSQL(any) r=[control.memberships, control.private_reasoning_domains, control.tenants, control.users, private.events, private.evidence_objects, private.memory_evidence, private.memory_records] x=[ops.lock_contribution_inputs, public.phase9_public_coverage_for_probe]]; env=[]; modules=[adapters::byok, adapters::contribution_entry_repo, adapters::contribution_execution_repo, adapters::contribution_scan, adapters::disclosure, adapters::model_call_ledger, adapters::postgres, adapters::structured_reasoning, application::consolidate, application::contribute, application::contribution_execution, application::private_reasoning, application::remember, domain::dataclass, domain::egress, domain::error, domain::evidence, domain::ids, domain::ledger, domain::public]
 //! Called-by: [adapters::consolidation_reasoner, adapters::contribution_execution_ingress, adapters::distill_reasoner, private-worker::bootstrap, tests]
 //! Invariants: [private-worker only: source identifiers are reloaded and validated under the authenticated scope
 //!   before any outbound body is built; callers cannot inject private text; an existing reservation or failed
@@ -22,7 +22,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use humaux_application::remember::json_has_nul;
 use humaux_application::{
     consolidate::{
         ContentSha256, ContributionReasoningCallKind, PrivateReasoningDomainId,
@@ -41,6 +40,7 @@ use humaux_application::{
         ContributionPromptContract, ExactContributionCallBinding, ProviderDispatchPermit,
     },
 };
+use humaux_application::{private_reasoning::ClaimedContributionPort, remember::json_has_nul};
 use humaux_domain::{
     dataclass::{DataClass, join_data_class},
     egress::{AuthorizedEgressPayload, EgressPermit, PrivateDataPurpose, authorize},
@@ -1286,6 +1286,28 @@ async fn materialize_event(
     output.fragments.push(content);
     output.sources.push(DisclosureSource::Evidence(evidence_id));
     Ok(())
+}
+
+pub struct ClaimedContributionAdapter {
+    pub pool: Arc<PrivateWorkerDbPool>,
+    pub providers: Arc<ProviderFor>,
+    pub config: Arc<ContributionReasonerConfig>,
+}
+
+#[async_trait]
+impl ClaimedContributionPort for ClaimedContributionAdapter {
+    async fn execute(
+        &self,
+        sealed: SealedPrivateReasoningRequest,
+    ) -> Result<Result<PrivateReasoningResult, PrivateReasoningError>, &'static str> {
+        let reasoner = ContributionReasoner::new_for_execution(
+            self.pool.as_ref(),
+            self.providers.as_ref(),
+            self.config.as_ref().clone(),
+        )
+        .map_err(|_| "INVALID_CONFIG")?;
+        Ok(reasoner.infer(sealed).await)
+    }
 }
 
 #[async_trait]

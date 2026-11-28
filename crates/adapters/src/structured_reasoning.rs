@@ -124,6 +124,7 @@ pub(crate) trait ReasoningAdmissionPort {
 /// the admitted route names all of them, and the caller's [`ProviderFor`] maps that route to its
 /// provider instance (ADR-0060 D-B/D-C). The deployment's deny-only recipient and region lists
 /// live with that mapping, not here, so no config can select a recipient (§11.2.5).
+#[derive(Clone)]
 pub struct ContributionReasonerConfig {
     pub permit_ttl: Duration,
     pub deletion_capability: DeletionCapability,

@@ -11,11 +11,9 @@ use std::{
 
 use humaux_adapters::{
     byok::ssrf,
-    consolidation_reasoner::{
-        ConsolidationCallBinding, ConsolidationReasoner, consolidation_prompt_contract,
-    },
+    consolidation_reasoner::{ClaimedConsolidationAdapter, consolidation_prompt_contract},
     contribution_execution_repo::ContributionExecutionRepoError,
-    contribution_reasoner::{self, ContributionReasoner},
+    contribution_reasoner::{self, ClaimedContributionAdapter, ContributionReasoner},
     contribution_scan::ContributionScanner,
     disclosure::DeletionCapability,
     jobs::JobsError,
@@ -24,7 +22,7 @@ use humaux_adapters::{
     structured_reasoning::{ContributionReasonerConfig, ProviderFor, ReasoningAdmissionLocator},
 };
 use humaux_application::consolidate::{
-    ClaimedReasoningPort, ConsolidationInference, PrivateReasoningError, PrivateReasoningPort,
+    ClaimedConsolidationPort, ClaimedReasoningPort, ConsolidationInference, PrivateReasoningError,
     PrivateReasoningResult, SealedPrivateReasoningRequest,
 };
 use humaux_application::contribution_execution::{
@@ -34,7 +32,7 @@ use humaux_application::contribution_execution::{
 use humaux_application::distill_execution::DistillDispatchConfig;
 use humaux_application::private_inference::PrivateInferenceCallsPort;
 use humaux_application::private_reasoning::{
-    PrivateWorkerMetrics, RouteHealthObserver, bind_private_worker_metrics,
+    ClaimedContributionPort, PrivateWorkerMetrics, RouteHealthObserver, bind_private_worker_metrics,
 };
 use humaux_domain::{authority::AuthorityClass, error::ErrorCode};
 use humaux_telemetry::metrics::private_worker_counters;
@@ -202,11 +200,13 @@ pub fn admitted_providers(routes: RouteProviders) -> Box<ProviderFor> {
 
 /// Shared private inference resources for the RPC and Distill modes.
 pub struct InferenceRuntime {
-    calls: PrivateWorkerDbPool,
-    config: ContributionReasonerConfig,
+    calls: Arc<PrivateWorkerDbPool>,
+    config: Arc<ContributionReasonerConfig>,
     /// ADR-0060 D-E: resolve the admitted route without any provider identity from the wire.
-    pub providers: Box<ProviderFor>,
+    pub providers: Arc<ProviderFor>,
     health_renew_seconds: i64,
+    consolidate_claim: Box<dyn ClaimedConsolidationPort>,
+    contribution_claim: Box<dyn ClaimedContributionPort>,
 }
 
 impl InferenceRuntime {
@@ -217,11 +217,26 @@ impl InferenceRuntime {
         providers: Box<ProviderFor>,
         health_renew_seconds: i64,
     ) -> Self {
+        let calls = Arc::new(calls);
+        let config = Arc::new(config);
+        let providers: Arc<ProviderFor> = Arc::from(providers);
+        let consolidate_claim = Box::new(ClaimedConsolidationAdapter {
+            pool: Arc::clone(&calls),
+            config: Arc::clone(&config),
+            providers: Arc::clone(&providers),
+        });
+        let contribution_claim = Box::new(ClaimedContributionAdapter {
+            pool: Arc::clone(&calls),
+            config: Arc::clone(&config),
+            providers: Arc::clone(&providers),
+        });
         Self {
             calls,
             config,
             providers,
             health_renew_seconds,
+            consolidate_claim,
+            contribution_claim,
         }
     }
 
@@ -257,35 +272,16 @@ impl ClaimedReasoningPort for InferenceRuntime {
         consolidation_run_id: Uuid,
         sealed: SealedPrivateReasoningRequest,
     ) -> Result<ConsolidationInference, &'static str> {
-        let reasoner = ConsolidationReasoner::new(
-            &self.calls,
-            self.providers.as_ref(),
-            clone_config(&self.config),
-            ConsolidationCallBinding {
-                tenant_id,
-                consolidation_run_id,
-            },
-        )
-        .map_err(|_| "INVALID_CONFIG")?;
-        let result = reasoner.infer(sealed).await;
-        Ok(ConsolidationInference {
-            result,
-            observed_call: reasoner.observed_call(),
-            route: reasoner.route_fields().map(str::to_owned),
-        })
+        self.consolidate_claim
+            .execute(tenant_id, consolidation_run_id, sealed)
+            .await
     }
 
     async fn contribution(
         &self,
         sealed: SealedPrivateReasoningRequest,
     ) -> Result<Result<PrivateReasoningResult, PrivateReasoningError>, &'static str> {
-        let reasoner = ContributionReasoner::new_for_execution(
-            &self.calls,
-            self.providers.as_ref(),
-            clone_config(&self.config),
-        )
-        .map_err(|_| "INVALID_CONFIG")?;
-        Ok(reasoner.infer(sealed).await)
+        self.contribution_claim.execute(sealed).await
     }
 
     async fn observe_health(
@@ -295,7 +291,7 @@ impl ClaimedReasoningPort for InferenceRuntime {
         credential_rejected: bool,
     ) {
         observe_route_health(
-            &self.calls,
+            self.calls.as_ref(),
             tenant_id,
             model_call_id,
             credential_rejected,
@@ -340,3 +336,7 @@ pub fn configure_private_worker_metrics() {
     static COUNTERS: TelemetryCounters = TelemetryCounters;
     bind_private_worker_metrics(&COUNTERS);
 }
+
+#[cfg(test)]
+#[path = "../tests/support/claimed_registration.rs"]
+mod tests;

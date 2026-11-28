@@ -14536,6 +14536,7 @@ executed by:
 - `consolidation-worker::tests::derived_dispatch_e2e`
 - `consolidation-worker::tests::run_once_e2e`
 - `gateway::tests::mcp_gateway`
+- `private-worker::tests::support::claimed_registration`
 
 ### `PostgreSQL(role_gateway)`
 - `adapters::audited_read_quota`
@@ -14801,6 +14802,7 @@ executed by:
 - `private-worker::tests::derived_dispatch_e2e`
 - `private-worker::tests::distill_hop_e2e`
 - `private-worker::tests::m29_attribution_e2e`
+- `private-worker::tests::support::claimed_registration`
 - `private-worker::tests::support::startup_metrics_witness`
 - `public-pool::public_repo`
 - `public-pool::tests::public_provenance`
@@ -19530,6 +19532,7 @@ modules naming it:
 - `private-worker::tests::distill_hop_e2e`
 - `private-worker::tests::m29_attribution_e2e`
 - `private-worker::tests::start_manual_contribution_command_0131`
+- `private-worker::tests::support::claimed_registration`
 - `private-worker::tests::support::distill_lane`
 - `private-worker::tests::support::live_minimax`
 - `private-worker::tests::support::live_provider`
@@ -19550,6 +19553,7 @@ modules naming it:
 - `private-worker::tests::derived_dispatch_e2e`
 - `private-worker::tests::distill_hop_e2e`
 - `private-worker::tests::start_manual_contribution_command_0131`
+- `private-worker::tests::support::claimed_registration`
 - `tests`
 
 ### humaux-private-worker → `humaux-domain` (normal)
@@ -19652,6 +19656,7 @@ modules naming it:
 - `private-worker::tests::m29_attribution_e2e`
 - `private-worker::tests::same_uid_boot`
 - `private-worker::tests::start_manual_contribution_command_0131`
+- `private-worker::tests::support::claimed_registration`
 - `private-worker::tests::support::live_provider`
 - `private-worker::tests::support::startup_metrics_witness`
 - `tests`
@@ -19683,6 +19688,7 @@ modules naming it:
 - `private-worker::tests::derived_dispatch_e2e`
 - `private-worker::tests::distill_hop_e2e`
 - `private-worker::tests::m29_attribution_e2e`
+- `private-worker::tests::support::claimed_registration`
 - `private-worker::tests::support::distill_lane`
 - `private-worker::tests::support::live_minimax`
 - `private-worker::tests::support::live_provider`
@@ -19732,6 +19738,7 @@ modules naming it:
 - `private-worker::tests::m29_attribution_e2e`
 - `private-worker::tests::same_uid_boot`
 - `private-worker::tests::start_manual_contribution_command_0131`
+- `private-worker::tests::support::claimed_registration`
 - `private-worker::tests::support::distill_lane`
 - `private-worker::tests::support::double_spend`
 - `private-worker::tests::support::startup_metrics_witness`
