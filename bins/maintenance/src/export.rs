@@ -1,4 +1,10 @@
-//! DR-01a knowledge export rehearsal. Candidate artifacts have no serving or publication authority.
+//! `maintenance::export` — one-shot knowledge export rehearsal (DR-01a).
+//! Depends-on: crates=[postgres, serde_json, toml, uuid]; services=[PostgreSQL(owner) r=[ops.schema_migrations, control.partition_registry] x=[control.partition_create_month],
+//!   subprocess(pg_dump), subprocess(pg_restore), subprocess(pg_ctl), subprocess(initdb), subprocess(humaux-maintenance), subprocess(sha256sum), subprocess(df)];
+//!   env=[LC_ALL, PATH, PGCONNECT_TIMEOUT, PGDATABASE, PGHOST, PGPORT, PGUSER, TZ]; modules=[maintenance::main]
+//! Called-by: [maintenance::main]
+//! Invariants: [source is explicitly synthetic and socket-only; scratch schema is rebuilt from the embedded migrations; candidate is never published]
+//! Spec: ADR-0121 D-B, D-F
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, PermissionsExt};
@@ -32,6 +38,13 @@ fn checked(command: &mut Command, stage: &str) -> Result<ChildOutput> {
 }
 
 fn tool(name: &str) -> Command {
+    // dep: subprocess(df) — preflight the candidate and scratch storage.
+    // dep: subprocess(sha256sum) — hash sealed candidate files.
+    // dep: subprocess(initdb) — initialize a private scratch instance.
+    // dep: subprocess(pg_ctl) — own the scratch postmaster lifetime.
+    // dep: subprocess(humaux-maintenance) — apply the embedded migrations on scratch.
+    // dep: subprocess(pg_restore) — check the TOC and restore into scratch.
+    // dep: subprocess(pg_dump) — export fixture rows and the scratch schema.
     let mut cmd = Command::new(name);
     cmd.env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
@@ -362,6 +375,7 @@ pub(crate) fn run(args: &Args) -> Result<Output> {
     };
     let dump = candidate.join("dump");
 
+    // dep: PostgreSQL(owner) — hold counts and dump under the same exported snapshot.
     let mut txn = source
         .build_transaction()
         .isolation_level(IsolationLevel::RepeatableRead)
@@ -515,14 +529,36 @@ fn scratch_check(
         )
         .map_err(|_| fail("cannot reproduce source partition month"))?;
     }
-    // The fresh migrations seed these rows, which are then replaced by their dumped counterparts.
-    db.batch_execute("DELETE FROM control.partition_registry;
-                      DELETE FROM control.tenants WHERE tenant_id='00000000-0000-0000-0000-000000000000'")
-        .map_err(|_| fail("cannot clear scratch-generated fixture rows"))?;
+    let schema = scratch.root.0.join("schema.dump");
     checked(
-        pg_tool("pg_restore", socket, "postgres")
+        pg_tool("pg_dump", socket, "postgres")
             .args([
-                "--dbname=postgres",
+                "--schema-only",
+                "--format=custom",
+                "--no-password",
+                "--file",
+            ])
+            .arg(&schema),
+        "dump migrated scratch schema",
+    )?;
+    // The seeded migration database is the schema authority. A fresh database receives every exported row.
+    db.batch_execute("CREATE DATABASE humaux_thread_ci_candidate")
+        .map_err(|_| fail("cannot create empty scratch destination"))?;
+    let mut db = connect(socket, "humaux_thread_ci_candidate")?;
+    checked(
+        pg_tool("pg_restore", socket, "humaux_thread_ci_candidate")
+            .args([
+                "--schema-only",
+                "--no-password",
+                "--exit-on-error",
+                "--single-transaction",
+            ])
+            .arg(&schema),
+        "restore migrated scratch schema",
+    )?;
+    checked(
+        pg_tool("pg_restore", socket, "humaux_thread_ci_candidate")
+            .args([
                 "--no-password",
                 "--data-only",
                 "--disable-triggers",

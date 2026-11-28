@@ -1,4 +1,10 @@
-//! DR-01a end-to-end validation on a fresh, networkless PostgreSQL 19 container.
+//! `maintenance::tests::knowledge_export` — validate a logical export with a fresh, networkless PG19 fixture.
+//! Depends-on: crates=[]; services=[PostgreSQL(owner) r=[control.tenants, private.conversations, private.messages]
+//!   w=[control.tenants, private.conversations, private.messages], subprocess(docker)];
+//!   env=[CARGO_BIN_EXE_humaux-maintenance]; modules=[]
+//! Called-by: [cargo-test]
+//! Invariants: [the test uses only synthetic data and an ephemeral networkless container]
+//! Spec: ADR-0121 D-B, D-F
 #![cfg(target_os = "linux")]
 
 use std::process::Command;
@@ -96,6 +102,7 @@ grep -q 'B7' "$root/publish-out"
 #[test]
 fn exports_consistent_knowledge_without_publishing() {
     let binary = env!("CARGO_BIN_EXE_humaux-maintenance");
+    // dep: subprocess(docker) — contain both synthetic postmasters without a network.
     let output = Command::new("docker")
         .args([
             "run",

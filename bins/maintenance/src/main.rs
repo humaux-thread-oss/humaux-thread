@@ -17,7 +17,7 @@
 //!   modules=[adapters::postgres, application::membership_admin, application::operator_provisioning,
 //!   application::read_quota, application::reasoning_route_admin, application::role_rotation, domain::identity, domain::ids,
 //!   domain::ticket_family, humaux-telemetry, maintenance::backup, maintenance::bootstrap, maintenance::deploy_check,
-//!   maintenance::drill, maintenance::health_serve, maintenance::member, maintenance::migrate,
+//!   maintenance::drill, maintenance::export, maintenance::health_serve, maintenance::member, maintenance::migrate,
 //!   maintenance::projection_serve, maintenance::rebuild_cli, maintenance::retention, maintenance::rls_check,
 //!   maintenance::roles, maintenance::serve, protocol::edge]
 //! Called-by: [process(humaux-maintenance)]
