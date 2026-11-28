@@ -3718,6 +3718,17 @@ fn binding_customer(h: &mut Handle) -> Uuid {
         .get(0)
 }
 
+fn register_binding_alias(h: &mut Handle, root: Uuid) -> Uuid {
+    let alias = binding_customer(h);
+    h.admin
+        .execute(
+            "UPDATE private.subjects SET merged_into=$3 WHERE tenant_id=$1 AND subject_id=$2",
+            &[&h.tenant_id, &alias, &root],
+        )
+        .unwrap();
+    alias
+}
+
 fn binding_world(h: &mut Handle) -> BindingWorld {
     add_active_membership(h, h.tenant_id);
     let workspace = fixture_workspace(h).0;
@@ -3891,6 +3902,20 @@ fn adr0141_owner_confirms_exact_batch_then_rebinds_and_revokes() {
             assert_eq!(reply.status, 200, "{}", reply.body);
         };
         confirm(&h, &review);
+        let alias = register_binding_alias(&mut h, world.customer);
+        let review = binding_review(&h, &world, "rebind", world.customer, chosen);
+        confirm(&h, &review);
+        let updated: i64 = h
+            .admin
+            .query_one(
+                "SELECT count(*) FROM coord.task_customer_bindings
+             WHERE tenant_id=$1 AND customer_subject_id=$2
+               AND $3=ANY(identity_subject_ids) AND $3=ANY(customer_role_subject_ids)",
+                &[&h.tenant_id, &world.customer, &alias],
+            )
+            .unwrap()
+            .get(0);
+        assert_eq!(updated, 2);
         let next_customer = binding_customer(&mut h);
         let review = binding_review(&h, &world, "rebind", next_customer, chosen);
         confirm(&h, &review);
@@ -3925,7 +3950,7 @@ fn adr0141_owner_confirms_exact_batch_then_rebinds_and_revokes() {
             assert_eq!(
                 row.get::<_, i64>(1),
                 if chosen.contains(&row.get::<_, Uuid>(0)) {
-                    3
+                    4
                 } else {
                     0
                 }
@@ -4033,11 +4058,7 @@ fn binding_http_refusal(case: BindingPostRefusal, name: &str) {
                 409
             }
             BindingPostRefusal::IdentityScope => {
-                let alias = binding_customer(&mut h);
-                h.admin.execute(
-                    "UPDATE private.subjects SET merged_into=$3 WHERE tenant_id=$1 AND subject_id=$2",
-                    &[&h.tenant_id,&alias,&world.customer],
-                ).unwrap();
+                register_binding_alias(&mut h, world.customer);
                 409
             }
             BindingPostRefusal::Bearer => {

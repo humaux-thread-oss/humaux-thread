@@ -161,8 +161,7 @@ BEGIN
     IF v_actual IS NULL
        OR (p_preview_ttl IS NULL AND v_actual IS DISTINCT FROM v_expected)
        OR (v_action = 'bind' AND v_actual->>'expected_customer_id' IS NOT NULL)
-       OR (v_action = 'rebind' AND (v_actual->>'expected_customer_id' IS NULL
-          OR (v_actual->>'expected_customer_id')::uuid = v_customer))
+       OR (v_action = 'rebind' AND v_actual->>'expected_customer_id' IS NULL)
        OR (v_action = 'revoke' AND (v_actual->>'expected_customer_id')::uuid IS DISTINCT FROM v_customer) THEN
       v_conflicts := array_append(v_conflicts, v_task);
     ELSE
