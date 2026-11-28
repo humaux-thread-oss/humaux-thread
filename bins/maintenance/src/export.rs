@@ -494,6 +494,39 @@ fn scratch_check(
         "scratch pg_ctl start",
     )?;
     let socket = &scratch.root.0;
+    let mut db = prepare_scratch_schema(socket, versions, months)?;
+    checked(
+        pg_tool("pg_restore", socket, "humaux_thread_ci_candidate")
+            .args([
+                "--no-password",
+                "--data-only",
+                "--disable-triggers",
+                "--exit-on-error",
+                "--single-transaction",
+            ])
+            .arg(dump),
+        "scratch pg_restore",
+    )?;
+    for (table, columns) in tables {
+        for col in columns {
+            db.batch_execute(&format!(
+                "UPDATE {table} SET {col}=NULL WHERE {col} IS NOT NULL"
+            ))
+            .map_err(|_| fail(format!("scratch set_null failed for {table}.{col}")))?;
+        }
+    }
+    audit_foreign_keys(&mut db, tables)?;
+    if &counts(&mut db, tables)? != expected {
+        return Err(fail("scratch counts differ from exported snapshot"));
+    }
+    Ok(())
+}
+
+fn prepare_scratch_schema(
+    socket: &Path,
+    versions: &[(String, String)],
+    months: &[(String, String)],
+) -> Result<Client> {
     let mut db = connect(socket, "postgres")?;
     if db
         .query_one("SELECT current_setting('server_version_num')::int", &[])
@@ -529,7 +562,7 @@ fn scratch_check(
         )
         .map_err(|_| fail("cannot reproduce source partition month"))?;
     }
-    let schema = scratch.root.0.join("schema.dump");
+    let schema = socket.join("schema.dump");
     checked(
         pg_tool("pg_dump", socket, "postgres")
             .args([
@@ -544,7 +577,7 @@ fn scratch_check(
     // The seeded migration database is the schema authority. A fresh database receives every exported row.
     db.batch_execute("CREATE DATABASE humaux_thread_ci_candidate")
         .map_err(|_| fail("cannot create empty scratch destination"))?;
-    let mut db = connect(socket, "humaux_thread_ci_candidate")?;
+    let db = connect(socket, "humaux_thread_ci_candidate")?;
     checked(
         pg_tool("pg_restore", socket, "humaux_thread_ci_candidate")
             .args([
@@ -556,31 +589,7 @@ fn scratch_check(
             .arg(&schema),
         "restore migrated scratch schema",
     )?;
-    checked(
-        pg_tool("pg_restore", socket, "humaux_thread_ci_candidate")
-            .args([
-                "--no-password",
-                "--data-only",
-                "--disable-triggers",
-                "--exit-on-error",
-                "--single-transaction",
-            ])
-            .arg(dump),
-        "scratch pg_restore",
-    )?;
-    for (table, columns) in tables {
-        for col in columns {
-            db.batch_execute(&format!(
-                "UPDATE {table} SET {col}=NULL WHERE {col} IS NOT NULL"
-            ))
-            .map_err(|_| fail(format!("scratch set_null failed for {table}.{col}")))?;
-        }
-    }
-    audit_foreign_keys(&mut db, tables)?;
-    if &counts(&mut db, tables)? != expected {
-        return Err(fail("scratch counts differ from exported snapshot"));
-    }
-    Ok(())
+    Ok(db)
 }
 
 struct Scratch {

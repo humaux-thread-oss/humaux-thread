@@ -3713,6 +3713,27 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(owner)`
 - service `subprocess(docker)`
 
+#### `maintenance::export`
+- reads `control.partition_registry`
+- reads `ops.schema_migrations`
+- executes `control.partition_create_month`
+- env `LC_ALL`
+- env `PATH`
+- env `PGCONNECT_TIMEOUT`
+- env `PGDATABASE`
+- env `PGHOST`
+- env `PGPORT`
+- env `PGUSER`
+- env `TZ`
+- service `PostgreSQL(owner)`
+- service `subprocess(pg_dump)`
+- service `subprocess(pg_restore)`
+- service `subprocess(pg_ctl)`
+- service `subprocess(initdb)`
+- service `subprocess(humaux-maintenance)`
+- service `subprocess(sha256sum)`
+- service `subprocess(df)`
+
 #### `maintenance::health_serve`
 - executes `ops.health_snapshot`
 - env `HUMAUX_MAINTENANCE_HEALTH_SAMPLE_SECONDS`
@@ -7276,6 +7297,7 @@ executed by:
 - (no process): `maintenance::tests::retention`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `adapters::maintenance_repo`
+- process(humaux-maintenance): `maintenance::export`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 ### `control.partition_drop`
@@ -7327,6 +7349,7 @@ read by:
 - (no process): `maintenance::tests::serve`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `adapters::maintenance_repo`
+- process(humaux-maintenance): `maintenance::export`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
@@ -8204,6 +8227,7 @@ read by:
 - (no process): `adapters::tests::mcp_chooser_storage`
 - (no process): `adapters::tests::project_continuity_read_0137_acceptance`
 - (no process): `adapters::tests::support::continuity_0137_cleanup`
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::onboarding`
 - process(cargo-xtask): `adapters::consolidation_reasoner`
 - process(cargo-xtask): `adapters::contribution_entry_repo`
@@ -8330,6 +8354,7 @@ written by:
 - (no process): `maintenance::tests::drill`
 - (no process): `maintenance::tests::health_serve`
 - (no process): `maintenance::tests::i4_scan`
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::partitions`
 - (no process): `maintenance::tests::rebuild_cli`
 - (no process): `maintenance::tests::retention`
@@ -10157,6 +10182,7 @@ read by:
 - process(cargo-xtask): `xtask::serial_lane`
 - process(humaux-maintenance): `adapters::role_hygiene`
 - process(humaux-maintenance): `maintenance::drill`
+- process(humaux-maintenance): `maintenance::export`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
@@ -10706,8 +10732,10 @@ executed by:
 
 ### `private.conversations`
 read by:
+- (no process): `maintenance::tests::knowledge_export`
 
 written by:
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::partitions`
 - process(cargo-xtask): `xtask::e2e_seed`
 
@@ -12152,8 +12180,10 @@ executed by:
 
 ### `private.messages`
 read by:
+- (no process): `maintenance::tests::knowledge_export`
 
 written by:
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::partitions`
 - process(cargo-xtask): `xtask::e2e_seed`
 
@@ -14457,6 +14487,7 @@ executed by:
 - `gateway::tests::support::semantic_recall_startup`
 - `maintenance::bootstrap`
 - `maintenance::drill`
+- `maintenance::export`
 - `maintenance::retention`
 - `maintenance::roles`
 - `maintenance::switch_visible`
@@ -14466,6 +14497,7 @@ executed by:
 - `maintenance::tests::drill`
 - `maintenance::tests::health_serve`
 - `maintenance::tests::i4_scan`
+- `maintenance::tests::knowledge_export`
 - `maintenance::tests::measure`
 - `maintenance::tests::onboarding`
 - `maintenance::tests::partition_pg_facts`
@@ -14956,12 +14988,16 @@ executed by:
 - `private-worker::tests::support::startup_metrics_witness`
 - `telemetry::metrics`
 
+### `subprocess(df)`
+- `maintenance::export`
+
 ### `subprocess(docker)`
 - `adapters::tests::support::scratch_qdrant`
 - `maintenance::backup`
 - `maintenance::deploy_check`
 - `maintenance::drill`
 - `maintenance::tests::drill`
+- `maintenance::tests::knowledge_export`
 - `maintenance::tests::measure`
 - `maintenance::tests::partitions`
 - `maintenance::tests::support::containers`
@@ -15011,6 +15047,7 @@ executed by:
 - `xtask::e2e_onboard`
 
 ### `subprocess(humaux-maintenance)`
+- `maintenance::export`
 - `maintenance::tests::backup`
 - `maintenance::tests::billing_legacy_migration`
 - `maintenance::tests::billing_slot_migration`
@@ -15048,6 +15085,9 @@ executed by:
 ### `subprocess(id)`
 - `xtask::e2e_onboard`
 
+### `subprocess(initdb)`
+- `maintenance::export`
+
 ### `subprocess(kill)`
 - `consolidation-worker::tests::derived_dispatch_e2e`
 - `gateway::tests::mcp_gateway`
@@ -15058,6 +15098,15 @@ executed by:
 - `retrieval-worker::tests::ops_listener`
 - `retrieval-worker::tests::serve_drain`
 - `testkit::reaped`
+
+### `subprocess(pg_ctl)`
+- `maintenance::export`
+
+### `subprocess(pg_dump)`
+- `maintenance::export`
+
+### `subprocess(pg_restore)`
+- `maintenance::export`
 
 ### `subprocess(ps)`
 - `maintenance::throwaway`
@@ -15072,6 +15121,9 @@ executed by:
 - `xtask::architecture_check`
 - `xtask::load`
 - `xtask::soak`
+
+### `subprocess(sha256sum)`
+- `maintenance::export`
 
 ### `subprocess(shasum)`
 - `maintenance::tests::retention`
@@ -19254,6 +19306,7 @@ modules naming it:
 - `maintenance::bootstrap`
 - `maintenance::deploy_check`
 - `maintenance::drill`
+- `maintenance::export`
 - `maintenance::health_serve`
 - `maintenance::main`
 - `maintenance::rebuild_cli`
@@ -19288,6 +19341,7 @@ why: tenant/user/workspace id parsing and maintenance-issued IDs
 modules naming it:
 - `maintenance::bootstrap`
 - `maintenance::drill`
+- `maintenance::export`
 - `maintenance::main`
 - `maintenance::member`
 - `maintenance::projection_serve`
@@ -19333,6 +19387,7 @@ why: the blocking client of migrate / rls-check / switch_visible
 
 modules naming it:
 - `maintenance::bootstrap`
+- `maintenance::export`
 - `maintenance::migrate`
 - `maintenance::projection_serve`
 - `maintenance::rls_check`
@@ -19357,6 +19412,7 @@ modules naming it:
 why: the manifest `transaction` key and the manifest parser
 
 modules naming it:
+- `maintenance::export`
 - `maintenance::migrate`
 - `maintenance::migration_manifest`
 - `tests`
@@ -19421,6 +19477,7 @@ modules naming it:
 - `maintenance::bootstrap`
 - `maintenance::deploy_check`
 - `maintenance::drill`
+- `maintenance::export`
 - `maintenance::health_serve`
 - `maintenance::main`
 - `maintenance::rebuild_cli`
@@ -19449,6 +19506,7 @@ why: fixture ids
 modules naming it:
 - `maintenance::bootstrap`
 - `maintenance::drill`
+- `maintenance::export`
 - `maintenance::main`
 - `maintenance::member`
 - `maintenance::projection_serve`
@@ -20608,6 +20666,15 @@ services (computed):
 
 default run:
 - PostgreSQL
+- subprocess
+
+### `bins/maintenance/tests/knowledge_export.rs`
+db-bound (default run): no
+
+services (computed):
+- subprocess
+
+default run:
 - subprocess
 
 ### `bins/maintenance/tests/measure.rs`

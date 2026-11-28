@@ -3072,6 +3072,7 @@ executed by:
 - (no process): `maintenance::tests::retention`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `adapters::maintenance_repo`
+- process(humaux-maintenance): `maintenance::export`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 ### `control.partition_drop`
@@ -3180,6 +3181,7 @@ read by:
 - (no process): `maintenance::tests::serve`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `adapters::maintenance_repo`
+- process(humaux-maintenance): `maintenance::export`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
@@ -5495,6 +5497,7 @@ read by:
 - (no process): `adapters::tests::mcp_chooser_storage`
 - (no process): `adapters::tests::project_continuity_read_0137_acceptance`
 - (no process): `adapters::tests::support::continuity_0137_cleanup`
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::onboarding`
 - process(cargo-xtask): `adapters::consolidation_reasoner`
 - process(cargo-xtask): `adapters::contribution_entry_repo`
@@ -5621,6 +5624,7 @@ written by:
 - (no process): `maintenance::tests::drill`
 - (no process): `maintenance::tests::health_serve`
 - (no process): `maintenance::tests::i4_scan`
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::partitions`
 - (no process): `maintenance::tests::rebuild_cli`
 - (no process): `maintenance::tests::retention`
@@ -11038,8 +11042,10 @@ foreign keys (outgoing):
 - fk: workspace_id -> control.workspaces (NULL)
 
 read by:
+- (no process): `maintenance::tests::knowledge_export`
 
 written by:
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::partitions`
 - process(cargo-xtask): `xtask::e2e_seed`
 
@@ -13491,8 +13497,10 @@ foreign keys (outgoing):
 - fk: tenant_id -> control.tenants (NOT NULL)
 
 read by:
+- (no process): `maintenance::tests::knowledge_export`
 
 written by:
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::partitions`
 - process(cargo-xtask): `xtask::e2e_seed`
 
