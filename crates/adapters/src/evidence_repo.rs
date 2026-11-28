@@ -1,7 +1,7 @@
 //! `adapters::evidence_repo` — the sole `INSERT INTO private.evidence_objects` door (M07 D9, gate G-M07-1): one `evidence_kind = 'EVENT'`
 //!   identity row, written in the caller's transaction.
 //! Depends-on: crates=[humaux-domain, serde_json, sqlx]; services=[PostgreSQL(any) w=[private.events, private.evidence_objects, private.evidence_sources, private.evidence_task_runs]]; env=[CARGO_MANIFEST_DIR]; modules=[adapters::coord_repo, domain::dataclass, domain::evidence, domain::identity, domain::ids, domain::source]
-//! Called-by: [adapters::context_repo, adapters::remember]
+//! Called-by: [adapters::context_repo, adapters::coord_task_repo, adapters::remember]
 //! Invariants: [every non-test Evidence INSERT in the workspace is this one statement (xtask architecture-check G-M07-1, counted `== 1`); the
 //!   statement runs inside the caller's transaction and never commits, so a caller's rollback discards the row; `evidence_id` and `created_at`
 //!   are the table's own defaults, never bound; the digest comes from an `EvidencePayloadSha256`, so no caller can hand in bytes that
