@@ -2382,13 +2382,13 @@ mod contract_tests {
 
 pub struct PostgresRecallHydration<'a> {
     pool: &'a RuntimeDbPool,
+
     read_affect: AffectMatchReadPort,
     read_texts: MemoryTextReadPort,
     read_projects: ProjectAttributionReadPort,
 }
 
 impl<'a> PostgresRecallHydration<'a> {
-    /// Binds the read-model source ports supplied by process assembly.
     fn new(
         pool: &'a RuntimeDbPool,
         read_affect: AffectMatchReadPort,
