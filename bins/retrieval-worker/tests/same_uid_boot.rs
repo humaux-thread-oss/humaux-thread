@@ -1,7 +1,6 @@
 //! `retrieval-worker::tests::same_uid_boot` — ADR-0066 D-K against the BINARY: `--serve-rpc` refuses to boot (exit 2,
 //!   the key named) when the expected gateway uid is its own uid, unless HUMAUX_RETRIEVAL_WORKER_ALLOW_SAME_UID is
 //!   exactly `1`; with the opt-in it boots, and the boot and every accepted same-uid peer log a WARN.
-//!   D26-A (ADR-0139 H3E): witness fresh readiness role rejection and rerank pin refusal through the same RPC entry.
 //! Depends-on: crates=[humaux-infra-cell, humaux-testkit, postgres, tokio]; services=[PostgreSQL(owner), subprocess(humaux-retrieval-worker),
 //!   UDS(retrieval-worker)]; env=[CARGO_BIN_EXE_humaux-retrieval-worker, HUMAUX_RETRIEVAL_WORKER_ALLOW_SAME_UID,
 //!   HUMAUX_RETRIEVAL_WORKER_CALLER, HUMAUX_RETRIEVAL_WORKER_CELL_ID, HUMAUX_RETRIEVAL_WORKER_DIMENSION,
