@@ -12,6 +12,22 @@
 
 use uuid::Uuid;
 
+/// Provenance of a confirmed task customer binding (ADR-0141).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskCustomerBindingMethod {
+    OwnerConsole,
+}
+
+impl TaskCustomerBindingMethod {
+    pub const ALL: [Self; 1] = [Self::OwnerConsole];
+
+    pub const fn as_db_str(self) -> &'static str {
+        match self {
+            Self::OwnerConsole => "OWNER_CONFIRMATION",
+        }
+    }
+}
+
 /// §30.1 task state, verbatim seven-value closed set, in spec order. No `Other` arm: a value
 /// outside this set is a schema drift, not a state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
