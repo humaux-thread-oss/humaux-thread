@@ -12,10 +12,12 @@ use std::{
 use humaux_adapters::{
     byok::ssrf,
     consolidation_reasoner::{
-        ConsolidationCallBinding, ConsolidationReasoner, consolidation_prompt_contract,
+        ClaimedConsolidationFuture, consolidation_prompt_contract, run_claimed_consolidation,
     },
     contribution_execution_repo::ContributionExecutionRepoError,
-    contribution_reasoner::{self, ContributionReasoner},
+    contribution_reasoner::{
+        self, ClaimedContributionFuture, ContributionReasoner, run_claimed_contribution,
+    },
     contribution_scan::ContributionScanner,
     disclosure::DeletionCapability,
     jobs::JobsError,
@@ -24,8 +26,8 @@ use humaux_adapters::{
     structured_reasoning::{ContributionReasonerConfig, ProviderFor, ReasoningAdmissionLocator},
 };
 use humaux_application::consolidate::{
-    ClaimedReasoningPort, ConsolidationInference, PrivateReasoningError, PrivateReasoningPort,
-    PrivateReasoningResult, SealedPrivateReasoningRequest,
+    ClaimedReasoningPort, ConsolidationInference, PrivateReasoningError, PrivateReasoningResult,
+    SealedPrivateReasoningRequest,
 };
 use humaux_application::contribution_execution::{
     ContributionExecutionFailure, ContributionExecutionRunnerConfig, ContributionExecutionUseCase,
@@ -200,6 +202,22 @@ pub fn admitted_providers(routes: RouteProviders) -> Box<ProviderFor> {
     Box::new(move |route: &ReasoningAdmissionLocator| routes.provider_for(route))
 }
 
+type ConsolidationCall = for<'a> fn(
+    &'a PrivateWorkerDbPool,
+    &'a ProviderFor,
+    ContributionReasonerConfig,
+    Uuid,
+    Uuid,
+    SealedPrivateReasoningRequest,
+) -> ClaimedConsolidationFuture<'a>;
+
+type ContributionCall = for<'a> fn(
+    &'a PrivateWorkerDbPool,
+    &'a ProviderFor,
+    ContributionReasonerConfig,
+    SealedPrivateReasoningRequest,
+) -> ClaimedContributionFuture<'a>;
+
 /// Shared private inference resources for the RPC and Distill modes.
 pub struct InferenceRuntime {
     calls: PrivateWorkerDbPool,
@@ -207,6 +225,8 @@ pub struct InferenceRuntime {
     /// ADR-0060 D-E: resolve the admitted route without any provider identity from the wire.
     pub providers: Box<ProviderFor>,
     health_renew_seconds: i64,
+    consolidate_claim: ConsolidationCall,
+    contribution_claim: ContributionCall,
 }
 
 impl InferenceRuntime {
@@ -222,6 +242,8 @@ impl InferenceRuntime {
             config,
             providers,
             health_renew_seconds,
+            consolidate_claim: run_claimed_consolidation,
+            contribution_claim: run_claimed_contribution,
         }
     }
 
@@ -257,35 +279,28 @@ impl ClaimedReasoningPort for InferenceRuntime {
         consolidation_run_id: Uuid,
         sealed: SealedPrivateReasoningRequest,
     ) -> Result<ConsolidationInference, &'static str> {
-        let reasoner = ConsolidationReasoner::new(
+        (self.consolidate_claim)(
             &self.calls,
             self.providers.as_ref(),
             clone_config(&self.config),
-            ConsolidationCallBinding {
-                tenant_id,
-                consolidation_run_id,
-            },
+            tenant_id,
+            consolidation_run_id,
+            sealed,
         )
-        .map_err(|_| "INVALID_CONFIG")?;
-        let result = reasoner.infer(sealed).await;
-        Ok(ConsolidationInference {
-            result,
-            observed_call: reasoner.observed_call(),
-            route: reasoner.route_fields().map(str::to_owned),
-        })
+        .await
     }
 
     async fn contribution(
         &self,
         sealed: SealedPrivateReasoningRequest,
     ) -> Result<Result<PrivateReasoningResult, PrivateReasoningError>, &'static str> {
-        let reasoner = ContributionReasoner::new_for_execution(
+        (self.contribution_claim)(
             &self.calls,
             self.providers.as_ref(),
             clone_config(&self.config),
+            sealed,
         )
-        .map_err(|_| "INVALID_CONFIG")?;
-        Ok(reasoner.infer(sealed).await)
+        .await
     }
 
     async fn observe_health(
@@ -339,4 +354,129 @@ impl PrivateWorkerMetrics for TelemetryCounters {
 pub fn configure_private_worker_metrics() {
     static COUNTERS: TelemetryCounters = TelemetryCounters;
     bind_private_worker_metrics(&COUNTERS);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{
+        OnceLock,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    use humaux_adapters::{
+        postgres::ConsolidationDbPool,
+        private_inference_rpc::{ConsolidationRegistrations, RegisterCall, purpose_db_str},
+    };
+    use humaux_application::{
+        consolidate::{
+            ContentSha256, PrivateReasoningDomainId, PrivateReasoningPurpose,
+            ReasoningRouteBindingId, ReasoningRouteBindingVersion, infer_claimed,
+        },
+        private_inference::ClaimOutcome,
+    };
+
+    use super::*;
+
+    static FORWARDED: OnceLock<SealedPrivateReasoningRequest> = OnceLock::new();
+
+    fn record_contribution<'a>(
+        pool: &'a PrivateWorkerDbPool,
+        providers: &'a ProviderFor,
+        config: ContributionReasonerConfig,
+        sealed: SealedPrivateReasoningRequest,
+    ) -> ClaimedContributionFuture<'a> {
+        FORWARDED
+            .set(sealed)
+            .expect("the claimed RPC reaches the callback once");
+        run_claimed_contribution(pool, providers, config, sealed)
+    }
+
+    #[tokio::test]
+    #[ignore = "lane(a:shared_db) requires disposable migrated PostgreSQL"]
+    async fn d17_contribution_claim_forwards_sealed_and_refuses_legacy_inference() {
+        let Ok(dsn) = std::env::var("HUMAUX_TEST_PG_DSN") else {
+            humaux_testkit::skip_or_fail(
+                "d17_contribution_claim_forwards_sealed_and_refuses_legacy_inference",
+                "HUMAUX_TEST_PG_DSN",
+                humaux_testkit::ExternalDep::Postgres,
+            );
+            return;
+        };
+        let role_dsn = |role: &str| {
+            humaux_testkit::role_login_dsn(&dsn, role, |name| std::env::var(name).ok())
+                .expect("fixture role DSN")
+        };
+        // dep: PostgreSQL(role_consolidation_worker) — role-scoped pool call
+        let registrations = ConsolidationDbPool::connect(&role_dsn("role_consolidation_worker"))
+            .await
+            .expect("registration pool");
+        // dep: PostgreSQL(role_private_worker) — role-scoped pool call
+        let pool = PrivateWorkerDbPool::connect(&role_dsn("role_private_worker"))
+            .await
+            .expect("claim pool");
+        let call_id = Uuid::now_v7();
+        let tenant_id = Uuid::now_v7();
+        let expected = SealedPrivateReasoningRequest {
+            reasoning_domain_id: PrivateReasoningDomainId(Uuid::now_v7()),
+            binding_id: ReasoningRouteBindingId(Uuid::now_v7()),
+            binding_version: ReasoningRouteBindingVersion(3),
+            input_manifest_hash: ContentSha256([0x59; 32]),
+            purpose: PrivateReasoningPurpose::ContributionDeidentify,
+            contribution_attempt: None,
+        };
+        ConsolidationRegistrations::new(&registrations)
+            .register(&RegisterCall {
+                call_id,
+                tenant_id,
+                reasoning_domain_id: expected.reasoning_domain_id.0,
+                binding_id: expected.binding_id.0,
+                binding_version: expected.binding_version.0,
+                purpose: purpose_db_str(expected.purpose),
+                input_manifest_hash: expected.input_manifest_hash.0,
+                consolidation_run_id: None,
+                ttl: Duration::from_secs(30),
+            })
+            .await
+            .expect("register sealed identifiers in PostgreSQL");
+
+        let resolutions = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&resolutions);
+        let providers: Box<ProviderFor> = Box::new(move |_| {
+            seen.fetch_add(1, Ordering::SeqCst);
+            Err("legacy contribution must refuse before provider resolution")
+        });
+        let mut runtime = InferenceRuntime::new(
+            pool,
+            reasoner_config(Duration::from_secs(30)).expect("fixture config"),
+            providers,
+            1800,
+        );
+        runtime.contribution_claim = record_contribution;
+        let ClaimOutcome::Claimed(registration) = runtime
+            .calls()
+            .claim(call_id, tenant_id)
+            .await
+            .expect("claim the PostgreSQL registration")
+        else {
+            panic!("expected a fresh claimed registration");
+        };
+        let (result, route) = infer_claimed(&runtime, &registration)
+            .await
+            .expect("claim configuration is valid");
+        assert_eq!(
+            FORWARDED.get(),
+            Some(&expected),
+            "sealed request at the contribution callback"
+        );
+        assert_eq!(
+            result.expect_err("legacy inference is refused").class(),
+            Some("legacy contribution inference lacks canonical public coverage")
+        );
+        assert!(route.is_none());
+        assert_eq!(
+            resolutions.load(Ordering::SeqCst),
+            0,
+            "no provider resolution or call"
+        );
+    }
 }

@@ -1288,6 +1288,31 @@ async fn materialize_event(
     Ok(())
 }
 
+pub type ClaimedContributionFuture<'a> = std::pin::Pin<
+    Box<
+        dyn Future<
+                Output = Result<
+                    Result<PrivateReasoningResult, PrivateReasoningError>,
+                    &'static str,
+                >,
+            > + Send
+            + 'a,
+    >,
+>;
+
+pub fn run_claimed_contribution<'a>(
+    pool: &'a PrivateWorkerDbPool,
+    providers: &'a ProviderFor,
+    config: ContributionReasonerConfig,
+    sealed: SealedPrivateReasoningRequest,
+) -> ClaimedContributionFuture<'a> {
+    Box::pin(async move {
+        let reasoner = ContributionReasoner::new_for_execution(pool, providers, config)
+            .map_err(|_| "INVALID_CONFIG")?;
+        Ok(reasoner.infer(sealed).await)
+    })
+}
+
 #[async_trait]
 impl PrivateReasoningPort for ContributionReasoner<'_> {
     async fn infer(
