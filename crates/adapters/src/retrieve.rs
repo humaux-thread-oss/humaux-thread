@@ -903,9 +903,6 @@ pub struct PrivateReadServingCandidates {
     pub serving_version: Option<String>,
 }
 
-use humaux_application::projection_maintenance::{
-    VisibleStreamCountFactory, VisibleStreamCountPort,
-};
 use humaux_application::recall_read::{GatedTexts, MaterializedPrivateReadServing, PointSlots};
 
 /// Carries an already-authorized RYW decision to the final materializer without making Qdrant
