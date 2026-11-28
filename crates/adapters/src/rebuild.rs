@@ -431,13 +431,9 @@ pub async fn wait_drill_generation(
     wait: Duration,
     pause: Duration,
 ) -> Result<bool> {
-    let only = crate::stream_repo::OnlyRun {
-        tenant_id: stream.key.tenant_id.0,
-        run_id: run.run_id,
-    };
     let pump = move || -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
         Box::pin(async move {
-            if let Err(e) = projection_worker::run_claimed_pass_for_run(shared, cfg, only).await {
+            if let Err(e) = projection_worker::run_claimed_pass(shared, cfg).await {
                 eprintln!("humaux-maintenance restore drill: pass: {e:?}");
             }
             (shared.sleep)(pause).await;
