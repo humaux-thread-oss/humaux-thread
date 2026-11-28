@@ -1379,6 +1379,7 @@ pub struct CandidateQuery {
     tombstoned: Vec<PointId>,
     /// ADR-0055 D-B: §37 `TOMBSTONED` stream seqs, folded as the `source_stream_seq` overlay.
     tombstoned_seqs: Vec<i64>,
+    startup_point_ids: Option<Vec<Uuid>>,
     ha_profile: HaConsistencyProfile,
 }
 
@@ -1463,12 +1464,18 @@ impl CandidateQuery {
             limit,
             tombstoned,
             tombstoned_seqs: Vec::new(),
+            startup_point_ids: None,
             ha_profile,
         })
     }
 
     pub fn with_subject_ids(mut self, subject_ids: &[SubjectId]) -> Self {
         self.filter = self.filter.about_any_of(subject_ids);
+        self
+    }
+
+    pub(crate) fn with_startup_points(mut self, point_ids: Option<&[Uuid]>) -> Self {
+        self.startup_point_ids = point_ids.map(<[Uuid]>::to_vec);
         self
     }
 
@@ -1585,10 +1592,34 @@ pub fn dense_group_query_body(query: &DenseQuery) -> Value {
 }
 
 fn retrieval_filter_json(query: &CandidateQuery) -> Value {
-    tombstoned_seq_overlay_filter(
+    let filter = tombstoned_seq_overlay_filter(
         overlay_filter(condition_to_filter(&query.filter), &query.tombstoned),
         &query.tombstoned_seqs,
+    );
+    match &query.startup_point_ids {
+        Some(ids) => json!({"must": [filter, {"has_id": ids}]}),
+        None => filter,
+    }
+}
+
+pub(crate) async fn startup_count(
+    transport: &dyn IntraCellHttpTransport,
+    permit: &CellAccessPermit,
+    query: &CandidateQuery,
+    point_ids: &[Uuid],
+) -> Option<u64> {
+    if point_ids.is_empty() {
+        return Some(0);
+    }
+    let query = query.clone().with_startup_points(Some(point_ids));
+    count_exact(
+        transport,
+        permit,
+        &query.collection,
+        retrieval_filter_json(&query),
     )
+    .await
+    .ok()
 }
 
 /// Qdrant's documented points/query dense-vector shape.

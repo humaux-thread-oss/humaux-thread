@@ -2,9 +2,9 @@
 //!   delta overlay `recall`/`context` fall back to when serving Qdrant has not yet caught up to a token's write
 //!   (T3.8).
 //! Depends-on: crates=[async-trait, hex, hmac, humaux-application, humaux-contracts, humaux-domain, humaux-infra-cell, humaux-projection, humaux-retrieval, sha2, sqlx];
-//!   services=[PostgreSQL(role_gateway) r=[coord.tasks, coord.workspace_unfiled_projects, ops.outbox, private.evidence_objects, private.memory_evidence,
+//!   services=[PostgreSQL(role_gateway) r=[ops.outbox, private.evidence_objects, private.memory_evidence,
 //!   private.memory_records, projection.card_profile_policies, projection.rebuild_tickets, projection.stream_checkpoints,
-//!   projection.stream_log] x=[private.declared_project_visible]];
+//!   projection.stream_log]];
 //!   env=[CARGO_MANIFEST_DIR];
 //!   modules=[adapters::context_repo, adapters::placement_repo, adapters::postgres, adapters::private_projection_registry, adapters::qdrant, adapters::read_materialize, adapters::retrieval_query_log, adapters::serving_repo, adapters::stream_repo, application::projection_maintenance, application::recall_read, application::signed_token, contracts::retrieval_config, domain::affect_read, domain::error, domain::identity, domain::ids, domain::subject, infra-cell::permit, infra-cell::resource, infra-cell::transport, projection::dense, projection::serving, projection::stream, retrieval::completeness, retrieval::envelope]
 //! Called-by: [adapters::attribution_repo, adapters::context_repo, adapters::distill_repo, adapters::memory_governance_repo, adapters::memory_repo, adapters::operation_receipt, adapters::read_materialize, adapters::remember, adapters::retrieval_provisioning, adapters::stream_repo, gateway::bootstrap, maintenance::bootstrap, tests, xtask::projection_serve, xtask::soak]
@@ -54,7 +54,7 @@ use humaux_application::recall_read::{
     PreparedQueryDigest, RecallCandidate, RecallCandidateIndexPort, RecallCandidateSearchRequest,
     RecallIndexPermit, RecallPlacement, RecallPoint, RecallProjectContext, RecallQueryLogCounts,
     RecallQueryLogPort, RecallReadState, RecallRoutePort, RecallServingFrontier,
-    RecallSparseCoverage, UnservedLedger,
+    RecallSparseCoverage, StartupReferenceTarget, UnservedLedger,
 };
 pub use humaux_application::signed_token::TokenKeys;
 use humaux_application::signed_token::{FIELD_SEP, TokenLabel, labelled_hmac};
@@ -82,16 +82,17 @@ use crate::placement_repo::tenant_placement;
 use crate::postgres::RuntimeDbPool;
 use crate::private_projection_registry::{
     PrivateProjectionRegistryError, ProjectionPointId, ResolvedPrivateMemoryPoint,
-    resolve_private_memory_points_in_txn,
+    read_private_memory_points_in_txn, resolve_private_memory_points_in_txn,
 };
 use crate::qdrant::{
     CandidateQuery, DenseCandidate, DenseQuery, DenseQueryVersions, PointId, QdrantOperation,
     QdrantTransportError, RetrievalFamily, TenantPlacementRow, VisibleCountFilter,
     count_visible_excluding_seqs, ha_profile_for, query_dense, query_dense_groups_bounded,
-    query_sparse_groups,
+    query_sparse_groups, startup_count,
 };
 use crate::read_materialize::{
-    AffectMatchReadPort, customer_context_in_txn, materialize_final_bodies_about_in_txn,
+    AffectMatchReadPort, CustomerContext, customer_context_in_txn, final_memory_ids_in_txn,
+    materialize_final_bodies_about_in_txn, startup_customer_in_txn, startup_reference_ids_in_txn,
 };
 use crate::retrieval_query_log::{self, QueryLogCounts};
 use crate::serving_repo::{self, ServingRepoError};
@@ -1040,28 +1041,29 @@ async fn materialize_recall_snapshot(
     subject_ids: &[SubjectId],
     affect: Option<AffectRead<'_>>,
     read_texts: Option<MemoryTextReadPort>,
-    startup_reference: Option<Uuid>,
+    startup_reference: Option<(StartupReferenceTarget, ProjectAttributionReadPort)>,
 ) -> Result<MaterializedPrivateReadServing, RetrieveError> {
     // dep: PostgreSQL(role_gateway) — transaction entry for `materialize_recall_snapshot`
     let mut txn = pool.pool().begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .execute(&mut *txn)
         .await?;
-    let (bodies, point_slots, key, customer_scoped) = materialize_private_read_serving_in_txn(
-        &mut txn,
-        consistency_token,
-        authorization,
-        family,
-        projection_version,
-        frontier,
-        embedding_version,
-        semantic,
-        sparse_coverage,
-        subject_ids,
-        affect,
-        startup_reference,
-    )
-    .await?;
+    let (bodies, point_slots, key, customer_scoped, startup_point_ids) =
+        materialize_private_read_serving_in_txn(
+            &mut txn,
+            consistency_token,
+            authorization,
+            family,
+            projection_version,
+            frontier,
+            embedding_version,
+            semantic,
+            sparse_coverage,
+            subject_ids,
+            affect,
+            startup_reference.map(|(target, _)| target),
+        )
+        .await?;
     let gated_texts = match read_texts {
         None => BTreeMap::new(),
         Some(read) => gated_memory_texts(&mut txn, authorization, &bodies, read).await?,
@@ -1074,13 +1076,27 @@ async fn materialize_recall_snapshot(
     // claim-level resolver is joined to this semantic path, every returned item is reported as
     // not judged instead of being silently treated as current.
     let grounding = GroundingBlock::tally(std::iter::repeat_n(None, bodies.items.len()));
+    let project_attribution = if let Some((target, read_projects)) = startup_reference {
+        Some(
+            (read_projects.0)(
+                &mut txn,
+                authorization,
+                target.project_context(),
+                &bodies.items,
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
     txn.commit().await?;
     Ok(MaterializedPrivateReadServing {
         bodies,
         point_slots,
         gated_texts,
-        project_attribution: None,
+        project_attribution,
         customer_scoped,
+        startup_point_ids,
         ledger,
         pipeline,
         grounding,
@@ -1154,7 +1170,78 @@ async fn recheck_sparse_coverage(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)] // Transaction-owned twin of `materialize_private_read_serving_about`.
+async fn recheck_startup_customer(
+    txn: &mut Txn<'_>,
+    authorization: &AuthorizationScope,
+    target: StartupReferenceTarget,
+    declared_subjects: &[SubjectId],
+) -> Result<CustomerContext, RetrieveError> {
+    let checked = startup_customer_in_txn(
+        txn,
+        authorization,
+        target.project_context(),
+        declared_subjects,
+    )
+    .await
+    .map_err(RetrieveError::FinalMaterialization)?;
+    checked
+        .filter(|(current, _, _)| *current == target)
+        .map(|(_, _, customer)| customer)
+        .ok_or(RetrieveError::FinalMaterialization(ErrorCode::Forbidden))
+}
+
+async fn startup_qualified_points_in_txn(
+    txn: &mut Txn<'_>,
+    authorization: &AuthorizationScope,
+    family: &StreamFamily,
+    projection_version: &str,
+    embedding_version: &str,
+    project_id: Uuid,
+    customer: &CustomerContext,
+) -> Result<Vec<Uuid>, RetrieveError> {
+    let points = read_private_memory_points_in_txn(
+        txn,
+        authorization,
+        family,
+        projection_version,
+        embedding_version,
+        None,
+    )
+    .await?;
+    let ids: Vec<_> = points
+        .iter()
+        .map(|point| point.memory_id.0)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let qualified = startup_reference_ids_in_txn(txn, authorization, project_id, &ids).await?;
+    let ids: Vec<_> = ids
+        .into_iter()
+        .filter(|id| qualified.contains(id))
+        .collect();
+    let ids = final_memory_ids_in_txn(txn, authorization, &ids)
+        .await
+        .map_err(RetrieveError::FinalMaterialization)?;
+    let qualified = customer
+        .eligible(txn, authorization.tenant_id().0, &ids, true)
+        .await
+        .map_err(RetrieveError::FinalMaterialization)?;
+    Ok(points
+        .into_iter()
+        .filter(|point| qualified.contains(&point.memory_id.0))
+        .map(|point| point.point_id.as_uuid())
+        .collect())
+}
+
+type ReadServingBodies = (
+    MaterializedBodies,
+    PointSlots,
+    StreamKey,
+    bool,
+    Option<Vec<Uuid>>,
+);
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)] // Keep the final read axes in one snapshot.
 async fn materialize_private_read_serving_in_txn(
     txn: &mut Txn<'_>,
     consistency_token: Option<&str>,
@@ -1167,8 +1254,8 @@ async fn materialize_private_read_serving_in_txn(
     sparse_coverage: Option<&RecallSparseCoverage>,
     subject_ids: &[SubjectId],
     affect: Option<AffectRead<'_>>,
-    startup_reference: Option<Uuid>,
-) -> Result<(MaterializedBodies, PointSlots, StreamKey, bool), RetrieveError> {
+    startup_reference: Option<StartupReferenceTarget>,
+) -> Result<ReadServingBodies, RetrieveError> {
     let issued = match consistency_token {
         Some(token) => Some(read_issued_token(txn, token, authorization, family).await?),
         None => {
@@ -1176,14 +1263,18 @@ async fn materialize_private_read_serving_in_txn(
             None
         }
     };
-    let customer = customer_context_in_txn(
-        txn,
-        authorization.tenant_id().0,
-        subject_ids,
-        startup_reference.is_some(),
-    )
-    .await
-    .map_err(RetrieveError::FinalMaterialization)?;
+    let (customer, subject_ids) = match startup_reference {
+        Some(target) => (
+            Some(recheck_startup_customer(txn, authorization, target, subject_ids).await?),
+            &[][..],
+        ),
+        None => (
+            customer_context_in_txn(txn, authorization.tenant_id().0, subject_ids)
+                .await
+                .map_err(RetrieveError::FinalMaterialization)?,
+            subject_ids,
+        ),
+    };
     let serving_version =
         private_read_projection_selector_in_txn(txn, authorization, family).await?;
     if serving_version.as_deref() != projection_version {
@@ -1211,13 +1302,34 @@ async fn materialize_private_read_serving_in_txn(
         )
         .await?;
     }
-    let point_ids = semantic
+    let startup_point_ids =
+        if let Some((target, customer)) = startup_reference.zip(customer.as_ref()) {
+            Some(
+                startup_qualified_points_in_txn(
+                    txn,
+                    authorization,
+                    family,
+                    &overlay_key.projection_version,
+                    embedding_version,
+                    target.project_id,
+                    customer,
+                )
+                .await?,
+            )
+        } else {
+            None
+        };
+    let mut point_ids = semantic
         .iter()
         .map(|candidate| match candidate.point_id {
             PointId::Uuid(id) => Ok(ProjectionPointId::new(id)),
             PointId::Num(_) => Err(RetrieveError::UnsupportedPrivateProjectionPointId),
         })
         .collect::<Result<Vec<_>, _>>()?;
+    if let Some(qualified) = &startup_point_ids {
+        let qualified: HashSet<_> = qualified.iter().copied().collect();
+        point_ids.retain(|point| qualified.contains(&point.as_uuid()));
+    }
     let resolved = if let Some(version) = projection_version {
         resolve_private_memory_points_in_txn(
             txn,
@@ -1243,17 +1355,7 @@ async fn materialize_private_read_serving_in_txn(
             },
         )
         .collect();
-    let (mut memory_ids, point_slots) = stand_in_points(resolved, &groups);
-    if let Some(project_id) = startup_reference {
-        let eligible = crate::read_materialize::startup_reference_ids_in_txn(
-            txn,
-            authorization,
-            project_id,
-            &memory_ids,
-        )
-        .await?;
-        memory_ids.retain(|id| eligible.contains(id));
-    }
+    let (memory_ids, point_slots) = stand_in_points(resolved, &groups);
     let bodies = materialize_final_bodies_about_in_txn(
         txn,
         authorization,
@@ -1272,7 +1374,13 @@ async fn materialize_private_read_serving_in_txn(
     .await
     .map_err(RetrieveError::FinalMaterialization)?;
     let key = projection_version.map_or(overlay_key, |version| family.with_version(version));
-    Ok((bodies, point_slots, key, customer.is_some()))
+    Ok((
+        bodies,
+        point_slots,
+        key,
+        customer.is_some(),
+        startup_point_ids,
+    ))
 }
 
 /// ADR-0084 D-C 3 / G-RET-13: the canonical text of exactly the Memory items `bodies` holds, read in the hydrate
@@ -2412,42 +2520,50 @@ impl humaux_application::recall_read::RecallHydrationReadPort for PostgresRecall
         &self,
         authorization: &AuthorizationScope,
         context: RecallProjectContext,
-    ) -> Result<Option<(Uuid, Option<String>)>, RetrieveError> {
-        // dep: PostgreSQL(role_gateway) — ADR-0096 forbids exposing a project title outside the authorized workspace.
+        declared_subjects: &[SubjectId],
+    ) -> Result<Option<(StartupReferenceTarget, Option<String>)>, RetrieveError> {
+        // dep: PostgreSQL(role_gateway) — resolve the target before ranking under ADR-0141.
         let mut txn = self.pool.pool().begin().await?;
-        sqlx::query("SET TRANSACTION READ ONLY")
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             .execute(&mut *txn)
             .await?;
         set_authorization_local(&mut txn, authorization).await?;
-        let workspaces: Vec<_> = authorization
-            .allowed_workspace_ids()
-            .iter()
-            .map(|id| id.0)
-            .collect();
-        let target = sqlx::query_as(
-            r#"
-            WITH bound_task AS (
-                SELECT project_id, title FROM coord.tasks WHERE tenant_id = $1 AND task_id = $2
-            ), candidate AS (
-                SELECT COALESCE($3, (SELECT project_id FROM bound_task)) AS project_id
-            )
-            SELECT candidate.project_id, bound_task.title
-            FROM candidate LEFT JOIN bound_task USING (project_id)
-            WHERE private.declared_project_visible($1, candidate.project_id, $4)
-              AND NOT EXISTS (
-                  SELECT 1 FROM coord.workspace_unfiled_projects u
-                  WHERE u.tenant_id = $1 AND u.project_id = candidate.project_id
-              )
-            "#,
+        let target = startup_customer_in_txn(&mut txn, authorization, context, declared_subjects)
+            .await
+            .map_err(RetrieveError::FinalMaterialization)?;
+        txn.commit().await?;
+        Ok(target.map(|(target, title, _)| (target, title)))
+    }
+
+    async fn startup_candidate_points(
+        &self,
+        authorization: &AuthorizationScope,
+        family: &StreamFamily,
+        projection_version: &str,
+        embedding_version: &str,
+        target: StartupReferenceTarget,
+        declared_subjects: &[SubjectId],
+    ) -> Result<Vec<Uuid>, RetrieveError> {
+        // dep: PostgreSQL(role_gateway) — qualify points before the index ranks them.
+        let mut txn = self.pool.pool().begin().await?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            .execute(&mut *txn)
+            .await?;
+        set_authorization_local(&mut txn, authorization).await?;
+        let customer =
+            recheck_startup_customer(&mut txn, authorization, target, declared_subjects).await?;
+        let points = startup_qualified_points_in_txn(
+            &mut txn,
+            authorization,
+            family,
+            projection_version,
+            embedding_version,
+            target.project_id,
+            &customer,
         )
-        .bind(authorization.tenant_id().0)
-        .bind(context.task_id)
-        .bind(context.project_id)
-        .bind(workspaces)
-        .fetch_optional(&mut *txn)
         .await?;
         txn.commit().await?;
-        Ok(target)
+        Ok(points)
     }
     async fn validate_unserved_subjects(
         &self,
@@ -2463,7 +2579,7 @@ impl humaux_application::recall_read::RecallHydrationReadPort for PostgresRecall
             .execute(&mut *txn)
             .await?;
         set_authorization_local(&mut txn, authorization).await?;
-        customer_context_in_txn(&mut txn, authorization.tenant_id().0, subjects, false)
+        customer_context_in_txn(&mut txn, authorization.tenant_id().0, subjects)
             .await
             .map_err(RetrieveError::FinalMaterialization)?;
         txn.commit().await?;
@@ -2500,7 +2616,9 @@ impl humaux_application::recall_read::RecallHydrationReadPort for PostgresRecall
             request.subject_ids,
             request.affect.map(|filter| (filter, self.read_affect)),
             matches!(request.texts, GatedTexts::Read).then_some(self.read_texts),
-            request.startup_project,
+            request
+                .startup_target
+                .map(|target| (target, self.read_projects)),
         )
         .await
     }
@@ -2816,6 +2934,7 @@ impl RecallCandidateIndexPort for QdrantRecallIndex<'_> {
         .map_err(|_| ErrorCode::DependencyUnavailable)?
         .with_subject_ids(request.subject_ids)
         .with_affect_filter(request.affect)
+        .with_startup_points(request.startup_point_ids)
         .in_workspace_stream(request.workspace_id, request.tombstoned_seqs);
         Ok(PreparedCandidateQuery::new(candidates))
     }
@@ -2938,6 +3057,21 @@ impl RecallCandidateIndexPort for QdrantRecallIndex<'_> {
             key,
             serving_version,
             ledger,
+        )
+        .await
+    }
+
+    async fn startup_visible_count(
+        &self,
+        permit: &RecallIndexPermit,
+        query: &PreparedCandidateQuery,
+        point_ids: &[Uuid],
+    ) -> Option<u64> {
+        startup_count(
+            self.qdrant,
+            permit.downcast_ref::<CellAccessPermit>()?,
+            query.downcast_ref::<CandidateQuery>()?,
+            point_ids,
         )
         .await
     }

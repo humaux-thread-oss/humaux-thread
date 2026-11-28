@@ -1,6 +1,6 @@
 //! `adapters::read_materialize` — Final PostgreSQL body materialization after authorization and token-ledger
 //!   validation.
-//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, humaux-projection, humaux-retrieval, serde_json, sha2, sqlx, time]; services=[PostgreSQL(role_gateway) r=[coord.task_runs, coord.tasks, coord.workspace_unfiled_projects, ops.jobs, ops.memory_lifecycle_events, ops.outbox, private.distill_candidates, private.events, private.evidence_edges, private.evidence_objects, private.evidence_subjects, private.evidence_task_runs, private.identity_note_materializations, private.memory_evidence, private.memory_records, private.memory_subjects, private.note_heads, private.memory_text_v, private.project_subject_relations, private.subject_relations, private.subject_roles, private.subjects, projection.stream_log] x=[private.declared_project_visible, private.memory_in_project, private.read_project_rollup]]; env=[]; modules=[adapters::context_repo, adapters::postgres, adapters::read_gate, adapters::retrieve, adapters::selection_repo, adapters::stream_repo, application::recall_read, domain::affect_read, domain::authority, domain::error, domain::identity, domain::ids, domain::memory, domain::note, domain::selection, domain::subject, projection::serving, projection::stream, retrieval::completeness, retrieval::envelope, retrieval::signals]
+//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, humaux-projection, humaux-retrieval, serde_json, sha2, sqlx, time]; services=[PostgreSQL(role_gateway) r=[coord.task_customer_bindings, coord.task_runs, coord.tasks, coord.workspace_unfiled_projects, ops.jobs, ops.memory_lifecycle_events, ops.outbox, private.distill_candidates, private.events, private.evidence_edges, private.evidence_objects, private.evidence_subjects, private.evidence_task_runs, private.identity_note_materializations, private.memory_evidence, private.memory_records, private.memory_subjects, private.note_heads, private.memory_text_v, private.project_subject_relations, private.subject_relations, private.subject_roles, private.subjects, projection.stream_log] x=[private.declared_project_visible, private.memory_in_project, private.read_project_rollup]]; env=[]; modules=[adapters::context_repo, adapters::postgres, adapters::read_gate, adapters::retrieve, adapters::selection_repo, adapters::stream_repo, application::recall_read, domain::affect_read, domain::authority, domain::error, domain::identity, domain::ids, domain::memory, domain::note, domain::selection, domain::subject, projection::serving, projection::stream, retrieval::completeness, retrieval::envelope, retrieval::signals]
 //! Called-by: [adapters::affect_repo, adapters::context_repo, adapters::continuity_read, adapters::exact_census, adapters::grep_repo, adapters::operation_receipt, adapters::retrieve, tests]
 //! Invariants: [read-only on role_gateway under RLS; an invisible or unknown source is NotFound/Forbidden, never
 //!   partially materialized; a PG error is DependencyUnavailable; the recall/context entry points take no
@@ -48,16 +48,18 @@ pub(crate) struct CustomerContext {
     excluded_subjects: Vec<Uuid>,
 }
 
-pub(crate) async fn customer_context_in_txn(
+struct SubjectIdentity {
+    id: Uuid,
+    head: Option<Uuid>,
+    customer_root: bool,
+    has_role: bool,
+}
+
+async fn customer_identities_in_txn(
     txn: &mut Txn<'_>,
     tenant: Uuid,
-    subjects: &[SubjectId],
-    startup_reference: bool,
-) -> Result<Option<CustomerContext>, ErrorCode> {
-    if subjects.is_empty() && !startup_reference {
-        return Ok(None);
-    }
-    let rows = sqlx::query_as::<_, (Uuid, Option<Uuid>, bool)>(
+) -> Result<Vec<SubjectIdentity>, ErrorCode> {
+    let rows = sqlx::query_as::<_, (Uuid, Option<Uuid>, bool, bool)>(
         r#"
         WITH RECURSIVE identities(subject_id, head_id) AS (
             SELECT subject_id, subject_id FROM private.subjects
@@ -66,13 +68,15 @@ pub(crate) async fn customer_context_in_txn(
             SELECT child.subject_id, parent.head_id
             FROM private.subjects child JOIN identities parent ON child.merged_into = parent.subject_id
             WHERE child.tenant_id = $1
+        ), customer_roles AS (
+            SELECT subject_id FROM private.subject_roles WHERE tenant_id = $1 AND role = 'CUSTOMER'
         ), customers AS (
-            SELECT DISTINCT i.head_id FROM identities i JOIN private.subject_roles r USING (subject_id)
-            WHERE r.tenant_id = $1 AND r.role = 'CUSTOMER'
+            SELECT DISTINCT i.head_id FROM identities i JOIN customer_roles r USING (subject_id)
         )
-        SELECT s.subject_id, i.head_id, c.head_id IS NOT NULL
+        SELECT s.subject_id, i.head_id, c.head_id IS NOT NULL, r.subject_id IS NOT NULL
         FROM private.subjects s LEFT JOIN identities i USING (subject_id)
         LEFT JOIN customers c ON c.head_id = i.head_id
+        LEFT JOIN customer_roles r USING (subject_id)
         WHERE s.tenant_id = $1
         "#,
     )
@@ -80,13 +84,33 @@ pub(crate) async fn customer_context_in_txn(
     .fetch_all(&mut **txn)
     .await
     .map_err(|_| ErrorCode::DependencyUnavailable)?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, head, customer_root, has_role)| SubjectIdentity {
+            id,
+            head,
+            customer_root,
+            has_role,
+        })
+        .collect())
+}
+
+pub(crate) async fn customer_context_in_txn(
+    txn: &mut Txn<'_>,
+    tenant: Uuid,
+    subjects: &[SubjectId],
+) -> Result<Option<CustomerContext>, ErrorCode> {
+    if subjects.is_empty() {
+        return Ok(None);
+    }
+    let rows = customer_identities_in_txn(txn, tenant).await?;
     let mut current = None;
-    for (id, head, is_customer) in &rows {
-        if !subjects.contains(&SubjectId(*id)) {
+    for row in &rows {
+        if !subjects.contains(&SubjectId(row.id)) {
             continue;
         }
-        let head = head.ok_or(ErrorCode::Forbidden)?;
-        if *is_customer
+        let head = row.head.ok_or(ErrorCode::Forbidden)?;
+        if row.customer_root
             && current
                 .replace(head)
                 .is_some_and(|existing| existing != head)
@@ -94,23 +118,126 @@ pub(crate) async fn customer_context_in_txn(
             return Err(ErrorCode::Forbidden);
         }
     }
-    if startup_reference && !subjects.is_empty() && current.is_none() {
-        return Err(ErrorCode::Forbidden);
-    }
-    Ok(
-        (current.is_some() || startup_reference).then(|| CustomerContext {
-            excluded_subjects: rows
-                .into_iter()
-                .filter_map(|(id, head, customer)| {
-                    (head.is_none() || (customer && head != current)).then_some(id)
-                })
-                .collect(),
-        }),
+    Ok(current.map(|head| CustomerContext::for_head(&rows, Some(head))))
+}
+
+struct StartupBindingRow {
+    target: StartupReferenceTarget,
+    title: Option<String>,
+    customer: Option<Uuid>,
+    identities: Option<Vec<Uuid>>,
+    customer_roles: Option<Vec<Uuid>>,
+}
+
+pub(crate) async fn startup_customer_in_txn(
+    txn: &mut Txn<'_>,
+    authorization: &AuthorizationScope,
+    context: RecallProjectContext,
+    declared_subjects: &[SubjectId],
+) -> Result<Option<(StartupReferenceTarget, Option<String>, CustomerContext)>, ErrorCode> {
+    let tenant = authorization.tenant_id().0;
+    let workspaces: Vec<_> = authorization
+        .allowed_workspace_ids()
+        .iter()
+        .map(|id| id.0)
+        .collect();
+    let row = sqlx::query(
+        r#"
+        SELECT target.project_id, t.title, t.task_project_version, t.customer_binding_version,
+               b.customer_subject_id, b.identity_subject_ids, b.customer_role_subject_ids
+        FROM (SELECT $2::uuid AS task_id, $3::uuid AS project_id) request
+        LEFT JOIN coord.tasks t ON t.tenant_id = $1 AND t.task_id = request.task_id
+        LEFT JOIN coord.task_customer_bindings b ON b.tenant_id = t.tenant_id AND b.task_id = t.task_id
+        CROSS JOIN LATERAL (SELECT COALESCE(t.project_id, request.project_id) AS project_id) target
+        WHERE (request.task_id IS NULL OR t.project_id IS NOT NULL)
+          AND (request.project_id IS NULL OR request.project_id = target.project_id)
+          AND (b.task_id IS NULL OR (b.confirmed_project_id = target.project_id
+                                  AND b.binding_version = t.customer_binding_version))
+          AND private.declared_project_visible($1, target.project_id, $4)
+          AND NOT EXISTS (SELECT 1 FROM coord.workspace_unfiled_projects u
+                          WHERE u.tenant_id = $1 AND u.project_id = target.project_id)
+        "#,
     )
+    .bind(tenant)
+    .bind(context.task_id)
+    .bind(context.project_id)
+    .bind(workspaces)
+    .fetch_optional(&mut **txn)
+    .await
+    .map_err(|_| ErrorCode::DependencyUnavailable)?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let binding = StartupBindingRow {
+        target: StartupReferenceTarget {
+            project_id: row.get("project_id"),
+            task: context.task_id.map(|task_id| StartupTaskVersion {
+                task_id,
+                project_version: row.get("task_project_version"),
+                binding_version: row.get("customer_binding_version"),
+            }),
+        },
+        title: row.get("title"),
+        customer: row.get("customer_subject_id"),
+        identities: row.get("identity_subject_ids"),
+        customer_roles: row.get("customer_role_subject_ids"),
+    };
+    if binding.customer.is_none() && !declared_subjects.is_empty() {
+        return Ok(None);
+    }
+    let rows = customer_identities_in_txn(txn, tenant).await?;
+    if let Some(customer) = binding.customer {
+        let identity_scope: HashSet<_> = rows
+            .iter()
+            .filter(|row| row.head == Some(customer))
+            .map(|row| row.id)
+            .collect();
+        let role_scope: HashSet<_> = rows
+            .iter()
+            .filter(|row| row.head == Some(customer) && row.has_role)
+            .map(|row| row.id)
+            .collect();
+        if role_scope.is_empty()
+            || binding
+                .identities
+                .unwrap_or_default()
+                .into_iter()
+                .collect::<HashSet<_>>()
+                != identity_scope
+            || binding
+                .customer_roles
+                .unwrap_or_default()
+                .into_iter()
+                .collect::<HashSet<_>>()
+                != role_scope
+            || !declared_subjects
+                .iter()
+                .all(|subject| identity_scope.contains(&subject.0))
+        {
+            return Ok(None);
+        }
+    }
+    Ok(Some((
+        binding.target,
+        binding.title,
+        CustomerContext::for_head(&rows, binding.customer),
+    )))
 }
 
 impl CustomerContext {
-    async fn eligible(
+    fn for_head(rows: &[SubjectIdentity], head: Option<Uuid>) -> Self {
+        Self {
+            excluded_subjects: rows
+                .iter()
+                .filter_map(|row| {
+                    (row.head.is_none() || (row.customer_root && row.head != head))
+                        .then_some(row.id)
+                })
+                .collect(),
+        }
+    }
+
+    pub(crate) async fn eligible(
         &self,
         txn: &mut Txn<'_>,
         tenant: Uuid,
@@ -277,6 +404,7 @@ pub(crate) async fn startup_reference_ids_in_txn(
 
 use humaux_application::recall_read::{
     ItemFreshness, MaterializationSnapshot, MaterializedBodies, MaterializedItem,
+    RecallProjectContext, StartupReferenceTarget, StartupTaskVersion,
 };
 
 fn item_freshness(row: &sqlx::postgres::PgRow) -> Result<ItemFreshness, ErrorCode> {
