@@ -2206,8 +2206,20 @@ mod tests {
         }
     }
 
-    // §48.1: every deployed binary, including new source files, is pinned; no missing input skips.
     // ponytail: literal call-form matching; use a Rust AST if pool call syntax expands (§48.1).
+    fn pool_site_count(text: &str) -> usize {
+        [
+            concat!("connect_", "pool("),
+            concat!("DbPool::", "connect"),
+            concat!("DbPool::", "probe_fresh("),
+            concat!("RetrievalPostgres", "ReadinessProbe::new("),
+        ]
+        .into_iter()
+        .map(|needle| text.matches(needle).count())
+        .sum()
+    }
+
+    // §48.1: every deployed binary, including new source files, is pinned; no missing input skips.
     fn pool_sites(root: &Path, directory: &Path, sites: &mut BTreeMap<String, usize>) {
         for entry in std::fs::read_dir(directory).expect("deployed binary sources") {
             let path = entry.expect("source entry").path();
@@ -2215,15 +2227,7 @@ mod tests {
                 pool_sites(root, &path, sites);
             } else if path.extension().is_some_and(|ext| ext == "rs") {
                 let text = std::fs::read_to_string(&path).expect("read deployed source");
-                let count = [
-                    concat!("connect_", "pool("),
-                    concat!("DbPool::", "connect"),
-                    concat!("DbPool::", "probe_fresh("),
-                    concat!("RetrievalPostgres", "ReadinessProbe::new("),
-                ]
-                .into_iter()
-                .map(|needle| text.matches(needle).count())
-                .sum();
+                let count = pool_site_count(&text);
                 if count != 0 {
                     sites.insert(
                         path.strip_prefix(root)
@@ -2252,6 +2256,17 @@ mod tests {
         ] {
             pool_sites(&root, &root.join(process).join("src"), &mut sites);
         }
+        let (_, drill_factory) = include_str!("../../../crates/adapters/src/postgres.rs")
+            .split_once("DrillPoolConnector for PgDrillPoolConnector")
+            .expect("restore drill pool implementation");
+        let (drill_factory, _) = drill_factory
+            .split_once("\n}\n")
+            .expect("end of restore drill pool implementation");
+        let drill_factory_site = "../crates/adapters/src/postgres.rs::PgDrillPoolConnector";
+        sites.insert(
+            drill_factory_site.to_owned(),
+            pool_site_count(drill_factory),
+        );
         assert_eq!(
             sites,
             BTreeMap::from(
@@ -2263,7 +2278,7 @@ mod tests {
                     ("gateway/src/mcp_application.rs", 3),
                     ("maintenance/src/bootstrap.rs", 1),
                     ("maintenance/src/deploy_check.rs", 8),
-                    ("maintenance/src/drill.rs", 4),
+                    (drill_factory_site, 4),
                     ("maintenance/src/main.rs", 1),
                     ("maintenance/src/member.rs", 1),
                     ("maintenance/src/projection_serve/bootstrap.rs", 1),

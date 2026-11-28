@@ -1,6 +1,6 @@
 //! `application::projection_maintenance` — projection rebuild/verification and serving-switch boundary (ADR-0130 step 7).
 //! Depends-on: crates=[async-trait, humaux-domain, humaux-projection, serde_json, uuid]; services=[]; env=[]; modules=[domain::error, domain::ids, projection::serving, projection::stream]
-//! Called-by: [adapters::rebuild, adapters::retrieve, adapters::serving_repo, adapters::stream_repo, maintenance::bootstrap, maintenance::projection_serve, maintenance::projection_serve::bootstrap, maintenance::rebuild_cli, maintenance::serve, maintenance::switch_visible]
+//! Called-by: [adapters::rebuild, adapters::retrieve, adapters::serving_repo, adapters::stream_repo, maintenance::bootstrap, maintenance::projection_serve, maintenance::projection_serve::bootstrap, maintenance::rebuild_cli, maintenance::serve, maintenance::switch_visible, tests]
 //! Invariants: [adapter retains generation and serving-switch transactions; no serving switch or job lease changes]
 //! Spec: §15.2; §16.3; ADR-0057 D-C; ADR-0064 D-E/D-F; ADR-0068
 
@@ -259,6 +259,46 @@ pub trait ProjectionMaintenancePort: Send + Sync {
     async fn verify(&self, stream: &Stream) -> Result<StreamOutcome, Self::Error>;
     /// Backfill registered memory identifiers.
     async fn backfill(&self, stream: &Stream) -> Result<BackfillReport, Self::Error>;
+}
+
+pub trait ProjectionRecoveryFactory {
+    type Constructor;
+}
+
+#[async_trait::async_trait(?Send)]
+pub trait ProjectionRecoveryPort {
+    type Error;
+    type Stream;
+    type Run;
+    type Report;
+
+    async fn streams(&self, tenant: Uuid) -> Result<Vec<Self::Stream>, Self::Error>;
+    async fn precheck(&self, stream: &Self::Stream) -> Result<Result<i64, Value>, Self::Error>;
+    async fn open(&self, stream: &Self::Stream) -> Result<Self::Run, Self::Error>;
+    async fn ensure_collection(&self, stream: &Self::Stream) -> Result<(), Self::Error>;
+    async fn issue(&self, stream: &Self::Stream, run: &Self::Run) -> Result<i64, Self::Error>;
+    async fn wait(
+        &self,
+        stream: &Self::Stream,
+        run: &Self::Run,
+        timeout: Duration,
+    ) -> Result<bool, Self::Error>;
+    async fn verify_run(
+        &self,
+        stream: &Self::Stream,
+        run: &Self::Run,
+    ) -> Result<(Self::Report, u64), Self::Error>;
+    async fn verify_stream(
+        &self,
+        stream: &Self::Stream,
+        run: &Self::Run,
+    ) -> Result<Self::Report, Self::Error>;
+    async fn close(
+        &self,
+        stream: &Self::Stream,
+        run: &Self::Run,
+        report: &Self::Report,
+    ) -> Result<(), Self::Error>;
 }
 
 /// Resolve scope through the projection maintenance boundary.
