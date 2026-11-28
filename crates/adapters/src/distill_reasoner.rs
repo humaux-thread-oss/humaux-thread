@@ -246,7 +246,7 @@ fn render_system_prompt(
     format!(
         concat!(
             "DISTILL_MEMORY_V3: read ONE evidence record and deliver the durable, reusable memories a future assistant session working with this user would need {deliver} {{\"memories\":[{{\"content\":string,\"memory_type\":string,\"class\":string,\"confidence\":number}}]}}.",
-            " Rules: (1) retain every durable, reusable candidate directly supported by the evidence and eligible for retention, returning {{\"memories\":[]}} when no candidate qualifies;",
+            " Rules: (1) retain up to 8 durable, reusable candidates directly supported by the evidence and eligible for retention, returning {{\"memories\":[]}} when no candidate qualifies;",
             " (2) each content is ONE self-contained statement, in the evidence's own language, traceable to the evidence — never add facts, assumptions, or outside knowledge;",
             " (3) memory_type is EXACTLY one of Fact, Preference, Decision, Rejection, State, Issue — a closed list, there is no other memory_type (no Requirement, Rule, Constraint, Policy, Lesson or Note): a rule, requirement, constraint, or policy is memory_type Decision; a durable fact about the user, the project, or the system is Fact;",
             " (4) class is one of {menu} (listed lowest to highest). This list is ALREADY the complete set of classes this evidence's origin is permitted to assert — every value on it is legal, nothing outside it exists for this record, and a statement that feels like it deserves more authority than the highest listed class is still recorded at that highest listed class rather than dropped. When in doubt use {fallback};",
@@ -1199,7 +1199,7 @@ mod tests {
             contract
                 .system_prompt
                 .contains(concat!(
-                    "Rules: (1) retain every durable, reusable candidate directly supported by the evidence ",
+                    "Rules: (1) retain up to 8 durable, reusable candidates directly supported by the evidence ",
                     "and eligible for retention, returning {\"memories\":[]} when no candidate qualifies;"
                 ))
         );
