@@ -23,7 +23,7 @@ STABLE = "+1.100.0"
 BASELINE = {
     "rows": 91207,
     "before": "becfa8bfe900b00f5e550c3575c0796033605f787786c5941dd2c7727fb42d8d",
-    "after": "da75f92addd36a8b48a283238045a3087582f6920104b89684fcde6924c6fef4",
+    "after": "ecbe14ab355f10ab9fc71c8eb907e1519ed95bebff19fe2314dc106188e80701",
     "registrations": [
         ["bins/admin/src/mechanism.rs","mechanism::connect_pool","humaux-admin/bin []","body.s3.c0.n1","call"],
         ["bins/consolidation-worker/src/bootstrap.rs","bootstrap::connect_pool","humaux-consolidation-worker/bin []","body.s3.c0.n1","call"],
@@ -41,6 +41,8 @@ BASELINE = {
         ["bins/private-worker/src/route_providers.rs","route_providers::RouteProviders::provider_for","humaux_private_worker/lib []","body.s9.c0.n3","call"],
         ["bins/public-worker/src/main.rs","connect_pool","humaux-public-worker/bin []","body.s3.c0.n1","call"],
         ["bins/retrieval-worker/src/main.rs","connect_pool","humaux-retrieval-worker/bin []","body.s2.c0.n1","call"],
+        ["bins/retrieval-worker/src/main.rs","rpc_mode::run","humaux-retrieval-worker/bin []","body.s14.c0.n2","call"],
+        ["bins/retrieval-worker/src/main.rs","rpc_mode::run","humaux-retrieval-worker/bin []","body.s7.c0.n1","call"],
     ],
 }
 CALLABLE_IDENTITY = (
