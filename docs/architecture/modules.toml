@@ -2057,6 +2057,10 @@ path = "bins/private-worker/tests/start_manual_contribution_command_0131.rs"
 contexts = ["knowledge_curation", "provider_execution"]
 
 [[shared_file]]
+path = "bins/private-worker/tests/support/claimed_registration.rs"
+contexts = ["knowledge_curation", "provider_execution"]
+
+[[shared_file]]
 path = "bins/private-worker/tests/support/dispatch_fence.rs"
 contexts = ["knowledge_curation", "provider_execution"]
 
