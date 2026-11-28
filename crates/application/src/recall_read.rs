@@ -442,7 +442,6 @@ pub struct MaterializedPrivateReadServing {
     pub gated_texts: BTreeMap<Uuid, MemoryText>,
     pub project_attribution: Option<GatedProjectAttribution>,
     pub customer_scoped: bool,
-    /// R3 counting uses the eligible point set from this snapshot.
     pub startup_point_ids: Option<Vec<Uuid>>,
     pub ledger: LedgerClosure,
     /// §23.3④ `stream_ledger` pipeline readings for the same six-column `StreamKey` the ledger

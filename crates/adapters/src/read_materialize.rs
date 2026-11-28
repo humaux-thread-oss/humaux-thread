@@ -46,6 +46,7 @@ type AffectRead<'a> = (&'a AffectReadFilter, AffectMatchReadPort);
 
 pub(crate) struct CustomerContext {
     excluded_subjects: Vec<Uuid>,
+    require_complete_closure: bool,
 }
 
 struct SubjectIdentity {
@@ -220,7 +221,10 @@ pub(crate) async fn startup_customer_in_txn(
     Ok(Some((
         binding.target,
         binding.title,
-        CustomerContext::for_head(&rows, binding.customer),
+        CustomerContext {
+            require_complete_closure: true,
+            ..CustomerContext::for_head(&rows, binding.customer)
+        },
     )))
 }
 
@@ -234,6 +238,7 @@ impl CustomerContext {
                         .then_some(row.id)
                 })
                 .collect(),
+            require_complete_closure: false,
         }
     }
 
@@ -249,7 +254,7 @@ impl CustomerContext {
         }
         // The lifecycle log retains correction edges even when the predecessor is hidden by RLS.
         // Independent rollup rows are not projection candidates on this route.
-        let eligible = sqlx::query_scalar(
+        let closure = sqlx::query_as::<_, (Uuid, bool, bool)>(
             r#"
             WITH RECURSIVE roots(id) AS (SELECT unnest($2::uuid[])), seeds(root, is_memory, id) AS (
                 SELECT id, $3::boolean, id FROM roots
@@ -297,20 +302,27 @@ impl CustomerContext {
                       AND confirmed.evidence_id = c.id AND confirmed.origin_class = 'UserConfirmed'
                 ) parent(is_memory, id)
             )
-            SELECT c.root FROM closure c
+            SELECT c.root,
+                   bool_and(node.verified AND node.allowed),
+                   bool_and(node.verified)
+            FROM closure c
             LEFT JOIN private.memory_records m ON c.is_memory AND m.tenant_id = $1 AND m.memory_id = c.id
             LEFT JOIN private.evidence_objects e ON NOT c.is_memory AND e.tenant_id = $1 AND e.evidence_id = c.id
-            GROUP BY c.root
-            HAVING bool_and(CASE WHEN c.is_memory THEN
-                m.memory_id IS NOT NULL
-                AND EXISTS (SELECT 1 FROM private.memory_evidence me WHERE me.memory_id = c.id)
-                AND NOT EXISTS (SELECT 1 FROM private.memory_subjects s
+            CROSS JOIN LATERAL (
+                SELECT CASE WHEN c.is_memory THEN
+                    m.memory_id IS NOT NULL
+                    AND EXISTS (SELECT 1 FROM private.memory_evidence me WHERE me.memory_id = c.id)
+                ELSE e.evidence_id IS NOT NULL END AS verified,
+                CASE WHEN c.is_memory THEN
+                    NOT EXISTS (SELECT 1 FROM private.memory_subjects s
                                 WHERE s.tenant_id = $1 AND s.memory_id = c.id AND s.subject_id = ANY($4))
-            ELSE
-                e.evidence_id IS NOT NULL AND e.data_class <> 'SECRET_MATERIAL'
-                AND NOT EXISTS (SELECT 1 FROM private.evidence_subjects s
-                                WHERE s.tenant_id = $1 AND s.evidence_id = c.id AND s.subject_id = ANY($4))
-            END)
+                ELSE
+                    e.data_class <> 'SECRET_MATERIAL'
+                    AND NOT EXISTS (SELECT 1 FROM private.evidence_subjects s
+                                    WHERE s.tenant_id = $1 AND s.evidence_id = c.id AND s.subject_id = ANY($4))
+                END AS allowed
+            ) node
+            GROUP BY c.root
             "#,
         )
         .bind(tenant)
@@ -320,7 +332,13 @@ impl CustomerContext {
         .fetch_all(&mut **txn)
         .await
         .map_err(|_| ErrorCode::DependencyUnavailable)?;
-        Ok(eligible.into_iter().collect())
+        if self.require_complete_closure && closure.iter().any(|(_, _, verified)| !verified) {
+            return Err(ErrorCode::Forbidden);
+        }
+        Ok(closure
+            .into_iter()
+            .filter_map(|(root, allowed, _)| allowed.then_some(root))
+            .collect())
     }
 }
 
