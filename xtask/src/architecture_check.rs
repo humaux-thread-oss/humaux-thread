@@ -5325,7 +5325,9 @@ fn direction_target_keys(
         .and_then(toml::Value::as_str)
         .filter(|s| {
             direction_symbol(s)
-                || (kind == DirectionRegistration::OutboundItem
+                || ((kind == DirectionRegistration::OutboundItem
+                    || kind == DirectionRegistration::WiringItem
+                        && s.ends_with("#core::default::Default#default"))
                     && matches!(s.split('#').collect::<Vec<_>>().as_slice(),
                         [concrete, trait_name, item]
                         if direction_symbol(concrete) && direction_symbol(trait_name)
@@ -5362,6 +5364,9 @@ fn direction_target_keys(
             .split_once(':')
             .ok_or("site needs an AST position and reference kind")?;
         if !direction_registration_position(position)
+            || kind == DirectionRegistration::WiringItem
+                && symbol.contains('#')
+                && reference != "call"
             || !matches!(
                 reference,
                 "call" | "type" | "import" | "reexport" | "value" | "macro" | "path"
@@ -5829,6 +5834,43 @@ fn direction_h2_match(
             .map(|hop| direction_h2_symbol(hop, &entry.profile)))
 }
 
+fn direction_h4_policy_site(root: &Path, key: &[&str; 5]) -> Option<(&'static str, &'static str)> {
+    match *key {
+        [
+            "bins/private-worker/src/route_providers.rs",
+            "route_providers::RouteProviders::provider_for",
+            "humaux_private_worker/lib []",
+            "body.s9.c0.n3",
+            "call",
+        ] => Some((
+            "humaux_adapters::byok::ssrf::CustomEndpointPolicy",
+            "humaux_adapters::byok::OpenAiCompatibleProvider::with_egress_transport",
+        )),
+        [
+            "bins/r4/src/inbound.rs",
+            "inbound::h4_policy",
+            "r4/bin []",
+            "body.s1.c0.n2",
+            "call",
+        ] if root.ends_with("h2-work/observer-fixture") => Some((
+            "r4::public_projection::Policy",
+            "r4::public_projection::h4_install_policy",
+        )),
+        _ => None,
+    }
+}
+
+fn direction_static_default(row: &serde_json::Value, policy: &str) -> bool {
+    let field = |index: usize| row["native"][index].as_str().unwrap_or("-");
+    field(59) == policy
+        && field(4) != "-"
+        && row["declared"]["def_id"] == field(8)
+        && field(14) == "core"
+        && field(16) == field(38)
+        && row["declared"] != row["selected"]
+        && row["body_origin"].is_string()
+}
+
 fn direction_h2_body(body: &str, fingerprint: &serde_json::Value) -> bool {
     let fields: Vec<_> = body.split('\t').collect();
     let [
@@ -6156,15 +6198,6 @@ fn direction_h3c_checks(
     let async_and_then = field(25) == "option-and-then"
         && field(26) == "core"
         && !["-", field(0)].contains(&field(55));
-    let static_default = |policy| {
-        shape == policy
-            && field(4) != "-"
-            && row["declared"]["def_id"] == field(8)
-            && field(14) == "core"
-            && field(16) == field(38)
-            && row["declared"] != row["selected"]
-            && row["body_origin"].is_string()
-    };
     if let Some((pool, method)) = symbol.rsplit_once("::")
         && pool.starts_with("humaux_adapters::postgres::")
         && matches!(method, "connect" | "connect_with")
@@ -6209,7 +6242,7 @@ fn direction_h3c_checks(
         }
         "humaux_adapters::byok::ssrf::CustomEndpointPolicy#core::default::Default#default" => {
             serde_json::json!({
-                "static_default": static_default(policy),
+                "static_default": direction_static_default(row, policy),
                 "policy_slot": field(42) == "4" && field(60) == "humaux_adapters::byok::OpenAiCompatibleProvider::with_egress_transport",
             })
         }
@@ -6220,7 +6253,7 @@ fn direction_h3c_checks(
                 .as_str()
                 .and_then(|body| body.rsplit_once('\t'))
                 .is_some_and(|(_, slots)| slots.split(',').any(|slot| slot == "4"));
-            serde_json::json!({"static_default": static_default("r4::public_projection::Policy"),
+            serde_json::json!({"static_default": direction_static_default(row, "r4::public_projection::Policy"),
                 "policy_slot": field(42) == "4" && forwarded})
         }
         _ if symbol.starts_with("humaux_adapters::email::RecipientAllowlist::") => {
@@ -6559,15 +6592,30 @@ fn direction_h2_apply(
     {
         let key = direction_h2_key(site);
         let location = (key[0], key[1], key[2], key[3], key[4]);
+        let policy_site = direction_h4_policy_site(root, &key);
+        let reject = |report: &mut DirectionObservation| {
+            if policy_site.is_some() {
+                report.unregistered(site, "unproved-selected-policy");
+                report.holds.remove(&DirectionObservation::diagnostic(
+                    site,
+                    "unproved-associated-call",
+                ));
+            } else {
+                report.hold(site, "stale-compiler-registration");
+            }
+        };
         let Some(entries) = registrations.get(&location) else {
+            if policy_site.is_some() {
+                reject(report);
+            }
             continue;
         };
         let Some(row) = witnesses.get(&key.map(str::to_owned)) else {
-            report.hold(site, "stale-compiler-registration");
+            reject(report);
             continue;
         };
         let [(entry, kind)] = entries.as_slice() else {
-            report.hold(site, "stale-compiler-registration");
+            reject(report);
             continue;
         };
         let kind = **kind;
@@ -6606,18 +6654,28 @@ fn direction_h2_apply(
                     && proof["application_port"] == true
                     && proof["chain"][0] == format!("{file}:{line}:{column}")
             });
-        let authorized = legacy
-            || async_serve
-            || direction_h2_native_use(
-                root,
-                &row["compiler"],
-                (wiring, outbound),
-                direction_h2_deferred_wiring(site, roles),
-                kind,
-                roles,
-            );
+        let authorized = if let Some((policy, sink)) = policy_site {
+            kind == DirectionRegistration::WiringItem
+                && wiring
+                && entry.symbol == format!("{policy}#core::default::Default#default")
+                && direction_static_default(compiler, policy)
+                && compiler["native"][30] != "-"
+                && compiler["native"][42] == "4"
+                && compiler["native"][60] == sink
+        } else {
+            legacy
+                || async_serve
+                || direction_h2_native_use(
+                    root,
+                    compiler,
+                    (wiring, outbound),
+                    direction_h2_deferred_wiring(site, roles),
+                    kind,
+                    roles,
+                )
+        };
         if !authorized || !direction_h2_match(row, entry, site, roles) {
-            report.hold(site, "stale-compiler-registration");
+            reject(report);
             continue;
         }
         report.candidates.insert(

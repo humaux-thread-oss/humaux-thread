@@ -453,6 +453,16 @@ targets = [
 
 [[direction_wiring]]
 file = "bins/private-worker/src/route_providers.rs"
+item = "route_providers::RouteProviders::provider_for"
+profile = "humaux_private_worker/lib []"
+kind = "wiring-item"
+basis = "ADR-0139 H4; pass the proven request-free default endpoint policy to the admitted provider constructor"
+targets = [
+  { symbol = "humaux_adapters::byok::ssrf::CustomEndpointPolicy#core::default::Default#default", definition = "crates/adapters/src/byok/ssrf.rs", facades = [], sites = ["body.s9.c0.n3:call"] },
+]
+
+[[direction_wiring]]
+file = "bins/private-worker/src/route_providers.rs"
 item = "route_providers::RouteProviders::new"
 profile = "humaux_private_worker/lib []"
 kind = "wiring-item"

@@ -19,11 +19,11 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 NIGHTLY = "+nightly-2026-11-23"
 STABLE = "+1.100.0"
-# ADR-0139 snapshot from R3-SCOPE artifact 15225523943.
+# ADR-0139 snapshot from R3-SCOPE artifact 15225523943 with the H2-068 registration.
 BASELINE = {
     "rows": 91207,
     "before": "becfa8bfe900b00f5e550c3575c0796033605f787786c5941dd2c7727fb42d8d",
-    "after": "f9664cc95dc22e45a96dd8ba7808725276c6d1dd9d493d69e788d4d4ddd6a9c1",
+    "after": "da75f92addd36a8b48a283238045a3087582f6920104b89684fcde6924c6fef4",
     "registrations": [
         ["bins/admin/src/mechanism.rs","mechanism::connect_pool","humaux-admin/bin []","body.s3.c0.n1","call"],
         ["bins/consolidation-worker/src/bootstrap.rs","bootstrap::connect_pool","humaux-consolidation-worker/bin []","body.s3.c0.n1","call"],
@@ -38,6 +38,7 @@ BASELINE = {
         ["bins/maintenance/src/rebuild_cli.rs","rebuild_cli::wiring","humaux-maintenance/bin []","body.s3.c0.n2","call"],
         ["bins/maintenance/src/serve.rs","serve::connect_pool","humaux-maintenance/bin []","body.s3.c0.n1","call"],
         ["bins/private-worker/src/main.rs","connect_pool","humaux-private-worker/bin []","body.s3.c0.n1","call"],
+        ["bins/private-worker/src/route_providers.rs","route_providers::RouteProviders::provider_for","humaux_private_worker/lib []","body.s9.c0.n3","call"],
         ["bins/public-worker/src/main.rs","connect_pool","humaux-public-worker/bin []","body.s3.c0.n1","call"],
         ["bins/retrieval-worker/src/main.rs","connect_pool","humaux-retrieval-worker/bin []","body.s2.c0.n1","call"],
     ],
@@ -500,7 +501,10 @@ def legacy_use(symbol, row, site, kind, assemblies):
 
 
 def certify(row, site, registrations, assemblies, h3d=None):
+    policy_site = h4_policy_site(site)
     if not registrations:
+        if policy_site and row["verdict"] != "DENY":
+            return "DENY", "unproved-selected-policy", None
         return row["verdict"], row["reason"], None
     symbol, definition, facades = compiler_identity(row, site)
     if len(registrations) == 1:
@@ -512,17 +516,34 @@ def certify(row, site, registrations, assemblies, h3d=None):
                        and proof["chain"][0] == h3d_location(row))
         legal_use = (legacy_use(symbol, row, site, entry["kind"], assemblies)
                      or native_use(row, site, entry["kind"]) or async_serve)
+        if policy_site:
+            policy, sink = policy_site
+            legal_use = (entry["kind"] == "WiringItem" and site["usage"][0]
+                         and entry["symbol"] == f"{policy}#core::default::Default#default"
+                         and static_default(row, policy) and row["native"][30] != "-"
+                         and row["native"][42] == "4" and row["native"][60] == sink)
         registered_facades = [qualified(hop.rsplit("@", 1)[0], profile) + "@" + hop.rsplit("@", 1)[1]
                               for hop in entry["facades"]]
         if (entry["key"] == site["key"] and legal_use and row["kind"] == "call" and not row["from_expansion"]
             and row["target_role"] == "outbound"
             and (row["selected"]["def_id"] == row["declared"]["def_id"]
-                 or entry["kind"] == "OutboundItem" and symbol and "#" in symbol)
+                 or (entry["kind"] == "OutboundItem" or policy_site) and symbol and "#" in symbol)
             and row["reason"] != "facade-layer-direction"
             and (symbol, definition, facades) ==
                 (qualified(entry["symbol"], profile), entry["definition"], registered_facades)):
             return "ALLOW", "exact-registration", entry
+    if policy_site:
+        return "DENY", "unproved-selected-policy", None
     return "H", "stale-compiler-registration", None
+
+
+def h4_policy_site(site):
+    if list(site["key"]) == [*H3C_SITES["068"][:4], "call"]:
+        return ("humaux_adapters::byok::ssrf::CustomEndpointPolicy",
+                "humaux_adapters::byok::OpenAiCompatibleProvider::with_egress_transport")
+    if list(site["key"]) == ["bins/r4/src/inbound.rs", "inbound::h4_policy", "r4/bin []", "body.s1.c0.n2", "call"]:
+        return "r4::public_projection::Policy", "r4::public_projection::h4_install_policy"
+    return None
 
 
 def fixture_check(rows):
@@ -814,7 +835,72 @@ def write_entry(path, owner, before="()"):
     )
 
 
+def h4_method_checks(case):
+    expected = {
+        "override": ["Primary::assemble", "<Overridden as Primary>::assemble", None],
+        "default": ["Primary::assemble", "Primary::assemble", None],
+        "same-name": ["Other::assemble", "Other::assemble", None],
+        "generic": ["Primary::assemble", None, "open-dispatch"],
+    }
+    name = case["name"]
+    assert case["dispatch"] == expected[name], f"H4 source {name} selected a different definition"
+    if name == "generic":
+        expected_mono = sorted(item for concrete in ("GenericInherited", "GenericOverride")
+                               for item in (f"generic::<{concrete}>", f"<{concrete} as Primary>::assemble"))
+        assert case["mono"] == expected_mono, "H4 source generic lost a monomorphized selection"
+
+
+def h4_method_fixtures(work, evidence, driver, sysroot):
+    template = (HERE / "fixture/h4_methods.rs.in").read_text()
+    cases = {
+        "override": ("override_case", "Primary::assemble(&Overridden)", "Primary::assemble(&Inherited)"),
+        "default": ("default_case", "Inherited.assemble()", "Primary::assemble(&Overridden)"),
+        "same-name": ("same_name_case", "Other::assemble(&Overridden)", "Primary::assemble(&Overridden)"),
+        "generic": ("generic", "generic(&GenericInherited)", "generic(&GenericOverride)"),
+    }
+
+    def compile_source(label, source):
+        fixture = work / f"h4-methods-{label}"
+        raw = fixture / "raw"
+        raw.mkdir(parents=True)
+        (fixture / "h4_methods.rs").write_text(source)
+        command = [driver, sysroot / "bin/rustc", "--sysroot", sysroot, "--edition=2024",
+                   "--crate-name", "h4_methods", "-Zprint-mono-items=yes", "-Zmir-opt-level=0",
+                   "h4_methods.rs", "-o", fixture / "h4-methods"]
+        result = run(command, cwd=fixture, env={**os.environ, "H2_RAW": str(raw)}, stdout=subprocess.PIPE)
+        mono = sorted(line.removeprefix("MONO_ITEM fn ").split(" @@ ")[0]
+                      for line in result.stdout.splitlines()
+                      if line.startswith("MONO_ITEM fn ") and "Generic" in line)
+        (evidence / f"h4-methods-{label}-mono.log").write_text(result.stdout)
+        receipt, = raw.glob("*.tsv")
+        shutil.copyfile(receipt, evidence / f"h4-methods-{label}-receipt.tsv")
+        _, rows = extract(raw, lambda _: "inbound")
+        result = {}
+        for name, (owner, _, _) in cases.items():
+            row, = (row for row in rows if row["owner"] == owner and row["spelling"].endswith("assemble"))
+            result[name] = {"name": name, "mono": mono,
+                            "dispatch": [row["declared"]["path"], (row["selected"] or {}).get("path"),
+                                         row["unresolved"]]}
+        return result
+
+    for name, (_, before, after) in cases.items():
+        assert template.count(before) == 1, name
+        mutated = template.replace(before, after)
+        (evidence / f"h4-methods-{name}-source.patch").write_text("".join(unified_diff(
+            template.splitlines(keepends=True), mutated.splitlines(keepends=True),
+            fromfile="h4_methods.rs", tofile="h4_methods.rs")))
+        fault = compile_source(name, mutated)[name]
+        detail = "lost a monomorphized selection" if name == "generic" else "selected a different definition"
+        first_red(evidence, f"h4-methods-{name}", "verify-h4-method", {"name": name}, fault,
+                  f"H4 source {name} {detail}")
+    restored = compile_source("restored", template)
+    for case in restored.values():
+        h4_method_checks(case)
+    dump(evidence / "h4-methods-green.json", restored)
+
+
 def fixtures(work, evidence, driver, rustc, sysroot):
+    h4_method_fixtures(work, evidence, driver, sysroot)
     fixture = work / "fixture"
     write_fixture(fixture)
     write_entry(fixture / "main.rs", "wire")
@@ -1033,7 +1119,8 @@ def compiler_sites(observer, rows, targets, h3d=None):
             row = candidates[0]
             result, reason, registration = certify(row, site, ledger.get(key), assemblies, h3d)
             if key not in ledger:
-                assert (result, reason) == (row["verdict"], row["reason"]), f"unregistered-verdict-changed: {key}"
+                assert ((result, reason) == (row["verdict"], row["reason"])
+                        or h4_policy_site(site) and result == "DENY"), f"unregistered-verdict-changed: {key}"
             row["verdict"], row["reason"] = result, reason
             row["observer_key"] = site["key"]
             row["registration"] = registration
@@ -1364,6 +1451,69 @@ def h3d_registration_green(result):
     assert result["rust"] == result["python"] == "ALLOW", f"H3D exact registration expected ALLOW, got {result['rust']}"
 
 
+def h4_registration_green(result):
+    assert result["rust"] == result["python"] == "ALLOW", "H4 exact registration rejected selected impl"
+
+
+def h4_registration_controls(root, catalog, sites, pinned, approved, observe, command, env, evidence):
+    site, = (site for site in sites.values() if site["key"][2] == "r4/bin []"
+             and site["key"][1] == "inbound::h4_policy"
+             and site.get("compiler", {}).get("spelling") == "crate::public_projection::Policy::default")
+    row = site["compiler"]
+    key = site["key"]
+    file, item, profile, position, reference = key
+    symbol, definition, facades = compiler_identity(row, site)
+    base = catalog.read_text()
+    block = '\n[[direction_wiring]]\n' + "".join(
+        f"{field} = {json.dumps(value)}\n" for field, value in
+        (("file", file), ("item", item), ("profile", profile), ("kind", "wiring-item"),
+         ("basis", "ADR-0139 H4 fixture")))
+
+    def exercise(name, target=symbol, incomplete=False):
+        entry = (f'targets = [{{ symbol = {json.dumps(target)}, definition = {json.dumps(definition)}, '
+                 f'facades = {json.dumps(facades)}, sites = ["{position}:{reference}"] }}]\n')
+        catalog.write_text(base if target is None else base + block + entry)
+        run(["git", "add", str(catalog)], cwd=root)
+        run(["git", "-c", "user.name=H2 fixture", "-c", "user.email=h2@example.invalid",
+             "-c", "core.hooksPath=/dev/null", "commit", "--allow-empty", "-qm", f"H4 {name}"], cwd=root)
+        head = output(["git", "-C", root, "rev-parse", "HEAD"]).strip()
+        receipt = witness(site)
+        if incomplete:
+            del receipt["compiler"]["body_origin"]
+        observed = observe({**pinned, "head": head, "witnesses": [*pinned["witnesses"], receipt]})
+        (evidence / f"h4-registration-{name}.tsv").write_text(observed)
+        assert "compiler-proof-rejected\t" not in observed, name
+        approvals = [json.loads(line.split("\t", 1)[1])["key"] for line in observed.splitlines()
+                     if line.startswith("compiler-decision\t")]
+        assert {tuple(other) for other in approvals if other != key} == approved, name
+        prefix = f"unmatched\t{file}:{row['span']['line']}\tunproved-selected-policy\t{item}\t{profile}\t"
+        deny = [line for line in observed.splitlines()
+                if line.startswith(prefix) and line.endswith(f"\t{position}\t{reference}")]
+        assert approvals.count(key) + len(deny) <= 1, name
+        actual = "ALLOW" if key in approvals else "DENY" if deny else "H"
+        scan = run(command, stdout=subprocess.PIPE, env=env).stdout
+        entries = [json.loads(line.split("\t", 1)[1]) for line in scan.splitlines()
+                   if line.startswith("compiler-registration\t")]
+        shadow = certify(receipt["compiler"], site, [entry for entry in entries if entry["key"] == key], set())[0]
+        return {"rust": actual, "python": shadow, "fixture_head": head,
+                "catalog_suffix": catalog.read_text()[len(base):], "incomplete": incomplete}
+
+    green = exercise("exact")
+    h4_registration_green(green)
+    for name, fault in (
+        ("missing", {"target": None}),
+        ("wrong-target", {"target": "r4::public_projection::h4_install_policy"}),
+        ("missing-proof", {"incomplete": True}),
+    ):
+        rejected = exercise(name, **fault)
+        assert rejected["rust"] == rejected["python"] == "DENY", (name, rejected)
+        first_red(evidence, f"h4-registration-{name}", "verify-h4-registration", green, rejected,
+                  "H4 exact registration rejected selected impl")
+    restored = exercise("restored")
+    h4_registration_green(restored)
+    dump(evidence / "h4-registration-green.json", restored)
+
+
 def observer_fixture(observer, env, work, evidence, driver, sysroot, matrix_source):
     root = work / "observer-fixture"
     proof_dir = root / "proof"
@@ -1604,6 +1754,7 @@ def observer_fixture(observer, env, work, evidence, driver, sysroot, matrix_sour
     (evidence / "rust-fixture-green.log").write_text(green)
     dump(evidence / "rust-fixture-cases.json", bindings)
     h3d_registration_controls(root, catalog, sites, h3d_shadow["clean"], pinned, observe, command, env, evidence)
+    h4_registration_controls(root, catalog, sites, pinned, approved, observe, command, env, evidence)
 
 
 def row_hashes(rows):
@@ -1926,7 +2077,8 @@ def main(evidence):
     dump(evidence / "native-digests.json", native)
     proof_controls(observer, env, work, evidence,
                    {"head": head, "matrix_source": matrix_source,
-                    "witnesses": [*witnesses(sites), *(witness(site) for site, _ in focused.values())],
+                    "witnesses": [*witnesses(sites), *(witness(site) for site, _ in focused.values()
+                                                       if not site.get("registration"))],
                     "h3c": {point: site["key"] for point, (site, _) in focused.items()}, "h3d": True},
                    syn, ledger, h3c["warm"], h3d["warm"])
     confirmed = (evidence / "syn-with-proof.tsv").read_text()
@@ -1939,6 +2091,10 @@ def main(evidence):
     report["registrations"] = dict(Counter("exact-match" if match else "stale"
                                            for match in outcomes["warm"].values()))
     position_rows = report.pop("positions")
+    policy_key = [*H3C_SITES["068"][:4], "call"]
+    policy, = (row for row in position_rows if [row[field] for field in
+               ("file", "item", "profile", "position", "kind")] == policy_key)
+    assert (policy["verdict"], policy["reason"]) == ("ALLOW", "exact-registration"), policy
     with (evidence / "comparison.jsonl").open("w") as stream:
         for row in position_rows:
             if row["compiler"]:
@@ -1978,6 +2134,10 @@ if __name__ == "__main__":
         h3c_async_check(json.load(sys.stdin))
     elif sys.argv[1] == "verify-h3d-registration":
         h3d_registration_green(json.load(sys.stdin))
+    elif sys.argv[1] == "verify-h4-method":
+        h4_method_checks(json.load(sys.stdin))
+    elif sys.argv[1] == "verify-h4-registration":
+        h4_registration_green(json.load(sys.stdin))
     elif sys.argv[1] == "verify-i888":
         i888_check(**json.load(sys.stdin))
     else:
