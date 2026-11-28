@@ -8016,11 +8016,11 @@ fn context_startup_reference_qualifies_before_candidate_cutoff() {
             &vec!["LESSON"; wide + 3],
         );
         let customer = seed_startup_customer(&mut handle, "R3 window current customer");
-        confirm_startup_fixture_binding(
+        change_startup_fixture_binding(
             &mut handle,
             task,
             current,
-            customer,
+            Some(customer),
             &[customer],
             points[wide].record.evidence_id,
         );
@@ -8103,11 +8103,11 @@ fn startup_items(content: &Value) -> &[Value] {
         .map_or(&[], Vec::as_slice)
 }
 
-fn confirm_startup_fixture_binding(
+fn change_startup_fixture_binding(
     handle: &mut Handle,
     task: Uuid,
     project: Uuid,
-    customer: Uuid,
+    customer: Option<Uuid>,
     identities: &[Uuid],
     evidence: Uuid,
 ) {
@@ -8131,7 +8131,7 @@ fn confirm_startup_fixture_binding(
                 &binding_version,
                 &customer,
                 &identities,
-                &vec![customer],
+                &customer.into_iter().collect::<Vec<_>>(),
                 &evidence,
             ],
         )
@@ -8200,7 +8200,14 @@ fn context_startup_reference_uses_current_binding_and_rechecks_final_snapshot() 
         }
         declare_fixture_evidence(&mut handle, points[3].record.evidence_id, b);
         let evidence = points[4].record.evidence_id;
-        confirm_startup_fixture_binding(&mut handle, task, current, a, &[a, a_alias], evidence);
+        change_startup_fixture_binding(
+            &mut handle,
+            task,
+            current,
+            Some(a),
+            &[a, a_alias],
+            evidence,
+        );
         let runtime = handle.rt.handle().clone();
         let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             runtime.block_on(async {
@@ -8243,8 +8250,12 @@ fn context_startup_reference_uses_current_binding_and_rechecks_final_snapshot() 
                 }).await;
                 assert!(role_changed.get("reference").is_none(), "[binding-role] the effective roles changed: {role_changed}");
                 tokio::task::block_in_place(|| handle.admin.execute("DELETE FROM private.subject_roles WHERE tenant_id=$1 AND subject_id=$2 AND role='CUSTOMER'", &[&handle.tenant_id, &a_alias]).unwrap());
+                let task_advanced = startup_after_dense_change(client, requested.clone(), &probe, || {
+                    handle.admin.execute("UPDATE coord.tasks SET task_project_version=task_project_version+1 WHERE task_id=$1", &[&task]).unwrap();
+                }).await;
+                assert!(task_advanced.get("reference").is_none(), "[task-version] the task version advanced: {task_advanced}");
                 let stale = startup_after_dense_change(client, requested.clone(), &probe, || {
-                    confirm_startup_fixture_binding(&mut handle, task, current, b, &[b], evidence);
+                    change_startup_fixture_binding(&mut handle, task, current, Some(b), &[b], evidence);
                 }).await;
                 assert!(stale.get("reference").is_none(), "[binding-version] the finished ranking belongs to the prior confirmation: {stale}");
                 let fresh = startup_call(client, requested.clone()).await;
@@ -8252,10 +8263,29 @@ fn context_startup_reference_uses_current_binding_and_rechecks_final_snapshot() 
                 assert!(reference.contains(labels[1]) && reference.contains(labels[4]), "[fresh-binding] {fresh}");
                 assert!(!reference.contains(labels[0]), "[fresh-binding] {fresh}");
 
-                let changed = startup_after_dense_change(client, requested, &probe, || {
+                let changed = startup_after_dense_change(client, requested.clone(), &probe, || {
                     handle.admin.execute("UPDATE private.subjects SET merged_into=$1 WHERE subject_id=$2", &[&b, &a_alias]).unwrap();
                 }).await;
                 assert!(changed.get("reference").is_none(), "[binding-identity] the same root now has a different scope: {changed}");
+
+                tokio::task::block_in_place(|| change_startup_fixture_binding(&mut handle, task, current, Some(b), &[b, a_alias], evidence));
+                let revoked = startup_after_dense_change(client, requested.clone(), &probe, || {
+                    change_startup_fixture_binding(&mut handle, task, current, None, &[], evidence);
+                }).await;
+                assert!(revoked.get("reference").is_none(), "[binding-revoked] {revoked}");
+                let unbound = startup_call(client, requested.clone()).await;
+                assert_eq!(startup_items(&unbound).len(), 1, "{unbound}");
+                assert!(unbound["reference"].to_string().contains(labels[4]), "{unbound}");
+
+                tokio::task::block_in_place(|| change_startup_fixture_binding(&mut handle, task, current, Some(b), &[b, a_alias], evidence));
+                let moved = startup_after_dense_change(client, requested.clone(), &probe, || {
+                    change_startup_fixture_binding(&mut handle, task, current, None, &[], evidence);
+                    handle.admin.execute("UPDATE coord.tasks SET project_id=$2, task_project_version=task_project_version+1 WHERE task_id=$1", &[&task, &other]).unwrap();
+                }).await;
+                assert!(moved.get("reference").is_none(), "[task-moved] {moved}");
+                let new_project = startup_call(client, requested).await;
+                assert_eq!(startup_items(&new_project).len(), 1, "{new_project}");
+                assert!(new_project["reference"].to_string().contains(labels[4]), "{new_project}");
                 server.abort();
             })
         }));
