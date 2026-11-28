@@ -733,6 +733,7 @@ legacy_m = ["M18"]
 owned_tables = [
   "coord.canvas_elements",
   "coord.canvases",
+  "coord.customer_binding_receipts",
   "coord.handoffs",
   "coord.leases",
   "coord.locks",
