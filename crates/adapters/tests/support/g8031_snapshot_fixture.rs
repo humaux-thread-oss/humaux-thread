@@ -336,7 +336,7 @@ impl Fixture {
             ).expect("seed verified-association shape");
         }
         let customer: Uuid = txn.query_one(
-            "INSERT INTO private.subjects(tenant_id,kind,name) VALUES ($1,'PERSON','Context customer')
+            "INSERT INTO private.subjects(tenant_id,kind,display_name) VALUES ($1,'ORGANISATION','Context customer')
              RETURNING subject_id",
             &[&self.tenant_id],
         ).expect("fixture customer").get(0);
