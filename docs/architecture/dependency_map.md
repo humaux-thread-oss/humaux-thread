@@ -363,6 +363,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(any)`
 
 #### `adapters::read_materialize`
+- reads `coord.task_customer_bindings`
 - reads `coord.task_runs`
 - reads `coord.tasks`
 - reads `coord.workspace_unfiled_projects`
@@ -434,8 +435,6 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(role_gateway)`
 
 #### `adapters::retrieve`
-- reads `coord.tasks`
-- reads `coord.workspace_unfiled_projects`
 - reads `ops.outbox`
 - reads `private.evidence_objects`
 - reads `private.memory_evidence`
@@ -444,7 +443,6 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `projection.rebuild_tickets`
 - reads `projection.stream_checkpoints`
 - reads `projection.stream_log`
-- executes `private.declared_project_visible`
 - env `CARGO_MANIFEST_DIR`
 - service `PostgreSQL(role_gateway)`
 
@@ -2247,6 +2245,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(any)`
 
 #### `adapters::read_materialize`
+- reads `coord.task_customer_bindings`
 - reads `coord.task_runs`
 - reads `coord.tasks`
 - reads `coord.workspace_unfiled_projects`
@@ -2315,8 +2314,6 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(role_gateway)`
 
 #### `adapters::retrieve`
-- reads `coord.tasks`
-- reads `coord.workspace_unfiled_projects`
 - reads `ops.outbox`
 - reads `private.evidence_objects`
 - reads `private.memory_evidence`
@@ -2325,7 +2322,6 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `projection.rebuild_tickets`
 - reads `projection.stream_checkpoints`
 - reads `projection.stream_log`
-- executes `private.declared_project_visible`
 - env `CARGO_MANIFEST_DIR`
 - service `PostgreSQL(role_gateway)`
 
@@ -3287,6 +3283,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(any)`
 
 #### `adapters::read_materialize`
+- reads `coord.task_customer_bindings`
 - reads `coord.task_runs`
 - reads `coord.tasks`
 - reads `coord.workspace_unfiled_projects`
@@ -3386,8 +3383,6 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(role_gateway)`
 
 #### `adapters::retrieve`
-- reads `coord.tasks`
-- reads `coord.workspace_unfiled_projects`
 - reads `ops.outbox`
 - reads `private.evidence_objects`
 - reads `private.memory_evidence`
@@ -3396,7 +3391,6 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `projection.rebuild_tickets`
 - reads `projection.stream_checkpoints`
 - reads `projection.stream_log`
-- executes `private.declared_project_visible`
 - env `CARGO_MANIFEST_DIR`
 - service `PostgreSQL(role_gateway)`
 
@@ -4584,6 +4578,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(any)`
 
 #### `adapters::read_materialize`
+- reads `coord.task_customer_bindings`
 - reads `coord.task_runs`
 - reads `coord.tasks`
 - reads `coord.workspace_unfiled_projects`
@@ -4648,8 +4643,6 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(role_gateway)`
 
 #### `adapters::retrieve`
-- reads `coord.tasks`
-- reads `coord.workspace_unfiled_projects`
 - reads `ops.outbox`
 - reads `private.evidence_objects`
 - reads `private.memory_evidence`
@@ -4658,7 +4651,6 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `projection.rebuild_tickets`
 - reads `projection.stream_checkpoints`
 - reads `projection.stream_log`
-- executes `private.declared_project_visible`
 - env `CARGO_MANIFEST_DIR`
 - service `PostgreSQL(role_gateway)`
 
@@ -5503,6 +5495,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(any)`
 
 #### `adapters::read_materialize`
+- reads `coord.task_customer_bindings`
 - reads `coord.task_runs`
 - reads `coord.tasks`
 - reads `coord.workspace_unfiled_projects`
@@ -5573,8 +5566,6 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(role_retrieval_worker)`
 
 #### `adapters::retrieve`
-- reads `coord.tasks`
-- reads `coord.workspace_unfiled_projects`
 - reads `ops.outbox`
 - reads `private.evidence_objects`
 - reads `private.memory_evidence`
@@ -5583,7 +5574,6 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `projection.rebuild_tickets`
 - reads `projection.stream_checkpoints`
 - reads `projection.stream_log`
-- executes `private.declared_project_visible`
 - env `CARGO_MANIFEST_DIR`
 - service `PostgreSQL(role_gateway)`
 
@@ -8667,6 +8657,7 @@ written by:
 
 executed by:
 - (no process): `adapters::tests::coord_task_project`
+- (no process): `gateway::tests::mcp_gateway`
 
 ### `coord.customer_binding_confirmation`
 read by:
@@ -8709,8 +8700,13 @@ executed by:
 read by:
 - (no process): `adapters::tests::coord_task_project`
 - (no process): `gateway::tests::oauth_flow`
+- process(cargo-xtask): `adapters::read_materialize`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-gateway): `adapters::read_materialize`
+- process(humaux-maintenance): `adapters::read_materialize`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::read_materialize`
+- process(humaux-retrieval-worker): `adapters::read_materialize`
 
 written by:
 - (no process): `adapters::tests::coord_task_project`
@@ -8759,27 +8755,23 @@ executed by:
 read by:
 - (no process): `adapters::tests::coord_task_project`
 - (no process): `gateway::tests::coordinate_task`
+- (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::oauth_flow`
 - process(cargo-xtask): `adapters::attribution_repo`
 - process(cargo-xtask): `adapters::context_repo`
 - process(cargo-xtask): `adapters::read_materialize`
-- process(cargo-xtask): `adapters::retrieve`
 - process(humaux-gateway): `adapters::attribution_repo`
 - process(humaux-gateway): `adapters::context_repo`
 - process(humaux-gateway): `adapters::read_materialize`
-- process(humaux-gateway): `adapters::retrieve`
 - process(humaux-maintenance): `adapters::attribution_repo`
 - process(humaux-maintenance): `adapters::context_repo`
 - process(humaux-maintenance): `adapters::read_materialize`
-- process(humaux-maintenance): `adapters::retrieve`
 - process(humaux-private-worker): `adapters::attribution_repo`
 - process(humaux-private-worker): `adapters::context_repo`
 - process(humaux-private-worker): `adapters::read_materialize`
-- process(humaux-private-worker): `adapters::retrieve`
 - process(humaux-retrieval-worker): `adapters::attribution_repo`
 - process(humaux-retrieval-worker): `adapters::context_repo`
 - process(humaux-retrieval-worker): `adapters::read_materialize`
-- process(humaux-retrieval-worker): `adapters::retrieve`
 
 written by:
 - (no process): `adapters::tests::coord_task_project`
@@ -8809,21 +8801,16 @@ read by:
 - (no process): `adapters::tests::coord_task_project`
 - process(cargo-xtask): `adapters::attribution_repo`
 - process(cargo-xtask): `adapters::read_materialize`
-- process(cargo-xtask): `adapters::retrieve`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::attribution_repo`
 - process(humaux-gateway): `adapters::read_materialize`
-- process(humaux-gateway): `adapters::retrieve`
 - process(humaux-maintenance): `adapters::attribution_repo`
 - process(humaux-maintenance): `adapters::read_materialize`
-- process(humaux-maintenance): `adapters::retrieve`
 - process(humaux-maintenance): `maintenance::rls_check`
 - process(humaux-private-worker): `adapters::attribution_repo`
 - process(humaux-private-worker): `adapters::read_materialize`
-- process(humaux-private-worker): `adapters::retrieve`
 - process(humaux-retrieval-worker): `adapters::attribution_repo`
 - process(humaux-retrieval-worker): `adapters::read_materialize`
-- process(humaux-retrieval-worker): `adapters::retrieve`
 
 written by:
 - (no process): `adapters::tests::support::operation_receipt_fixture`
@@ -10784,25 +10771,20 @@ executed by:
 - process(cargo-xtask): `adapters::attribution_repo`
 - process(cargo-xtask): `adapters::coord_task_repo`
 - process(cargo-xtask): `adapters::read_materialize`
-- process(cargo-xtask): `adapters::retrieve`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::attribution_repo`
 - process(humaux-gateway): `adapters::coord_task_repo`
 - process(humaux-gateway): `adapters::read_materialize`
-- process(humaux-gateway): `adapters::retrieve`
 - process(humaux-maintenance): `adapters::attribution_repo`
 - process(humaux-maintenance): `adapters::coord_task_repo`
 - process(humaux-maintenance): `adapters::read_materialize`
-- process(humaux-maintenance): `adapters::retrieve`
 - process(humaux-maintenance): `maintenance::rls_check`
 - process(humaux-private-worker): `adapters::attribution_repo`
 - process(humaux-private-worker): `adapters::coord_task_repo`
 - process(humaux-private-worker): `adapters::read_materialize`
-- process(humaux-private-worker): `adapters::retrieve`
 - process(humaux-retrieval-worker): `adapters::attribution_repo`
 - process(humaux-retrieval-worker): `adapters::coord_task_repo`
 - process(humaux-retrieval-worker): `adapters::read_materialize`
-- process(humaux-retrieval-worker): `adapters::retrieve`
 
 ### `private.distill_candidates`
 read by:
@@ -14462,6 +14444,7 @@ executed by:
 - `gateway::tests::coordinate_task`
 - `gateway::tests::cross_tenant_canary`
 - `gateway::tests::mcp_forget`
+- `gateway::tests::mcp_gateway`
 - `gateway::tests::memory_get_frontier`
 - `gateway::tests::oauth_chooser`
 - `gateway::tests::ops_listener`

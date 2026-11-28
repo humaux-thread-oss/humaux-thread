@@ -25,7 +25,9 @@
 //! mutable Memory source fence.  It deliberately performs no Qdrant I/O; remote projection
 //! work must happen after a committed PG registration transaction.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+#[cfg(test)]
+use std::collections::HashSet;
 
 use humaux_domain::authority::MemoryId;
 use humaux_domain::identity::AuthorizationScope;
@@ -899,12 +901,37 @@ pub(crate) async fn resolve_private_memory_points_in_txn(
     embedding_version: &str,
     point_ids: &[ProjectionPointId],
 ) -> Result<Vec<ResolvedPrivateMemoryPoint>, PrivateProjectionRegistryError> {
-    validate_family(authorization, family, projection_version, embedding_version)?;
     if point_ids.is_empty() {
+        validate_family(authorization, family, projection_version, embedding_version)?;
         return Ok(Vec::new());
     }
-    set_authorization_local(txn, authorization).await?;
     let ids = point_ids.iter().map(|id| id.0).collect::<Vec<_>>();
+    let rows = read_private_memory_points_in_txn(
+        txn,
+        authorization,
+        family,
+        projection_version,
+        embedding_version,
+        Some(&ids),
+    )
+    .await?;
+    let mut resolved: HashMap<_, _> = rows.into_iter().map(|row| (row.point_id, row)).collect();
+    Ok(point_ids
+        .iter()
+        .filter_map(|id| resolved.remove(id))
+        .collect())
+}
+
+pub(crate) async fn read_private_memory_points_in_txn(
+    txn: &mut Txn<'_>,
+    authorization: &AuthorizationScope,
+    family: &StreamFamily,
+    projection_version: &str,
+    embedding_version: &str,
+    ids: Option<&[Uuid]>,
+) -> Result<Vec<ResolvedPrivateMemoryPoint>, PrivateProjectionRegistryError> {
+    validate_family(authorization, family, projection_version, embedding_version)?;
+    set_authorization_local(txn, authorization).await?;
     let rows = sqlx::query(
         "SELECT r.point_id, r.memory_id, r.card_profile_hash, r.chunk_ordinal \
          FROM projection.private_memory_points AS r \
@@ -912,7 +939,7 @@ pub(crate) async fn resolve_private_memory_points_in_txn(
            ON m.tenant_id = r.tenant_id AND m.memory_id = r.memory_id \
          WHERE r.tenant_id = $1 AND r.scope_kind = $2 AND r.scope_id = $3 AND r.domain = $4 \
            AND r.projection_kind = $5 AND r.projection_version = $6 \
-           AND r.embedding_version = $7 AND r.point_id = ANY($8) \
+           AND r.embedding_version = $7 AND ($8::uuid[] IS NULL OR r.point_id = ANY($8)) \
            AND r.projection_live AND r.retired_at IS NULL \
            AND m.status = 'active' AND m.superseded_by IS NULL \
            AND r.source_updated_at = m.updated_at \
@@ -929,36 +956,17 @@ pub(crate) async fn resolve_private_memory_points_in_txn(
     .fetch_all(&mut **txn)
     .await?;
 
-    let mut resolved = HashMap::with_capacity(rows.len());
-    for row in rows {
-        let point_id: Uuid = row.try_get("point_id")?;
-        let memory_id: Uuid = row.try_get("memory_id")?;
-        let card_profile_hash: String = row.try_get("card_profile_hash")?;
-        let chunk_ordinal: i32 = row.try_get("chunk_ordinal")?;
-        resolved.insert(
-            point_id,
-            (
-                MemoryId(memory_id),
-                CardSlot::from_registry(&card_profile_hash, chunk_ordinal),
-            ),
-        );
-    }
-
-    let mut seen = HashSet::new();
-    Ok(point_ids
-        .iter()
-        .filter(|point_id| seen.insert(point_id.0))
-        .filter_map(|point_id| {
-            resolved
-                .get(&point_id.0)
-                .copied()
-                .map(|(memory_id, slot)| ResolvedPrivateMemoryPoint {
-                    point_id: *point_id,
-                    memory_id,
-                    slot,
-                })
+    rows.into_iter()
+        .map(|row| {
+            let card_profile_hash: String = row.try_get("card_profile_hash")?;
+            let chunk_ordinal: i32 = row.try_get("chunk_ordinal")?;
+            Ok(ResolvedPrivateMemoryPoint {
+                point_id: ProjectionPointId::new(row.try_get("point_id")?),
+                memory_id: MemoryId(row.try_get("memory_id")?),
+                slot: CardSlot::from_registry(&card_profile_hash, chunk_ordinal),
+            })
         })
-        .collect())
+        .collect()
 }
 
 #[cfg(test)]

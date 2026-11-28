@@ -586,10 +586,6 @@ pub(crate) async fn startup_reference(
         task_id,
         remaining_tokens,
     } = input;
-    // ADR-0096 requires server-verified task binding before customer references are allowed.
-    if !requested.subject_ids.is_empty() {
-        return Err("reference_customer_unbound");
-    }
     let item_limit = requested
         .max_items
         .unwrap_or(STARTUP_MAX_ITEMS)
@@ -611,21 +607,27 @@ pub(crate) async fn startup_reference(
         .workspace_id()
         .ok_or("reference_project_unresolved")?;
     let runtime = runtime.ok_or("reference_recall_unavailable")?;
-    let mut project_context = RecallProjectContext {
+    let project_context = RecallProjectContext {
         project_id: requested.project_id,
         task_id,
     };
     let recalled = tokio::time::timeout(runtime.handler_timeout, async {
-        let (project_id, title) = resolve_startup_reference(
+        let subjects: Vec<_> = requested.subject_ids.into_iter().map(SubjectId).collect();
+        let unresolved = if subjects.is_empty() {
+            "reference_project_unresolved"
+        } else {
+            "reference_customer_unbound"
+        };
+        let (target, title) = resolve_startup_reference(
             &reads.hydration(),
             request.authorization(),
             workspace_id,
             project_context,
+            &subjects,
         )
         .await
         .map_err(|_| "reference_project_unavailable")?
-        .ok_or("reference_project_unresolved")?;
-        project_context.project_id = Some(project_id);
+        .ok_or(unresolved)?;
         let query = requested
             .query
             .or(title)
@@ -638,7 +640,7 @@ pub(crate) async fn startup_reference(
             mode: Some("semantic".into()),
             completeness_request: None,
             limit: None,
-            subject_ids: Vec::new(),
+            subject_ids: subjects,
             affect: None,
             mood_congruence: None,
         };
@@ -651,9 +653,9 @@ pub(crate) async fn startup_reference(
             bootstrap,
             RecallReadRequest {
                 input,
-                project_context: Some(project_context),
+                project_context: None,
                 startup: Some(StartupRecall {
-                    project_id,
+                    target,
                     candidate_multiplier: requested
                         .candidate_multiplier
                         .unwrap_or(STARTUP_CANDIDATE_MULTIPLIER)
