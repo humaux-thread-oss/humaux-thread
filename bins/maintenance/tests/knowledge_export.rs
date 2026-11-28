@@ -50,7 +50,7 @@ assert_previous() {
     cmp -s "$root/expected-pointer" "$root/current-pointer"
     cmp -s "$root/expected-marker" "$root/output/current/VERIFIED"
     test "$(find "$root/output" -name VERIFIED)" = "$root/output/previous/VERIFIED"
-    test "$(find "$root/output" -name manifest.json)" = "$manifest"
+    test "$(find "$root/output" -name manifest.json | sort)" = "$manifests"
 }
 
 mkdir "$root/bin"
@@ -78,6 +78,10 @@ printf '%s\n' original-marker > "$root/expected-marker"
 printf 'previous\0' > "$root/expected-pointer"
 cp "$root/expected-marker" "$root/output/previous/VERIFIED"
 ln -s previous "$root/output/current"
+/maintenance backup export --socket "$PGHOST" --database "$PGDATABASE" --output-root "$root/output" > "$root/current-result"
+grep -q '"outcome":"SCRATCH_CHECKED"' "$root/current-result"
+manifests=$(find "$root/output" -name manifest.json | sort)
+test "$(find "$root/output" -name manifest.json | wc -l)" -eq 2
 assert_previous
 mkdir "$root/drift"
 cat > "$root/drift/pg_dump" <<SH
