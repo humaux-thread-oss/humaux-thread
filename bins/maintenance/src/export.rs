@@ -1,7 +1,7 @@
 //! `maintenance::export` — one-shot knowledge export rehearsal (DR-01a).
-//! Depends-on: crates=[postgres, serde_json, toml, uuid]; services=[PostgreSQL(owner) r=[ops.schema_migrations, control.partition_registry] x=[control.partition_create_month],
+//! Depends-on: crates=[humaux-testkit, postgres, serde_json, toml, uuid]; services=[PostgreSQL(owner) r=[ops.schema_migrations, control.partition_registry] x=[control.partition_create_month],
 //!   subprocess(pg_dump), subprocess(pg_restore), subprocess(pg_ctl), subprocess(initdb), subprocess(humaux-maintenance), subprocess(sha256sum), subprocess(df)];
-//!   env=[LC_ALL, PATH, PGCONNECT_TIMEOUT, PGDATABASE, PGHOST, PGPORT, PGUSER, TZ]; modules=[maintenance::main]
+//!   env=[HUMAUX_TEST_PG_DSN, LC_ALL, PATH, PGCONNECT_TIMEOUT, PGDATABASE, PGHOST, PGPORT, PGUSER, TZ]; modules=[maintenance::main]
 //! Called-by: [maintenance::main]
 //! Invariants: [source is explicitly synthetic and socket-only; scratch schema is rebuilt from the embedded migrations; candidate is never published]
 //! Spec: ADR-0121 D-B, D-F
@@ -518,12 +518,23 @@ fn scratch_check(
 
 fn apply_set_null(db: &mut Client, tables: &BTreeMap<String, Vec<String>>) -> Result<()> {
     for (table, columns) in tables {
-        for col in columns {
-            db.batch_execute(&format!(
-                "UPDATE {table} SET {col}=NULL WHERE {col} IS NOT NULL"
-            ))
-            .map_err(|_| fail(format!("scratch set_null failed for {table}.{col}")))?;
+        if columns.is_empty() {
+            continue;
         }
+        let assignments = columns
+            .iter()
+            .map(|col| format!("{col}=NULL"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let populated = columns
+            .iter()
+            .map(|col| format!("{col} IS NOT NULL"))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        db.batch_execute(&format!(
+            "UPDATE {table} SET {assignments} WHERE {populated}"
+        ))
+        .map_err(|_| fail(format!("scratch set_null failed for {table}")))?;
     }
     Ok(())
 }
@@ -580,7 +591,7 @@ fn prepare_scratch_schema(
             .arg(&schema),
         "dump migrated scratch schema",
     )?;
-    // The seeded migration database is the schema authority. A fresh database receives every exported row.
+    // The seeded migration database is the schema authority.
     db.batch_execute("CREATE DATABASE humaux_thread_ci_candidate")
         .map_err(|_| fail("cannot create empty scratch destination"))?;
     let db = connect(socket, "humaux_thread_ci_candidate")?;
