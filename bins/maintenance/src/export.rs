@@ -508,6 +508,15 @@ fn scratch_check(
             .arg(dump),
         "scratch pg_restore",
     )?;
+    apply_set_null(&mut db, tables)?;
+    audit_foreign_keys(&mut db, tables)?;
+    if &counts(&mut db, tables)? != expected {
+        return Err(fail("scratch counts differ from exported snapshot"));
+    }
+    Ok(())
+}
+
+fn apply_set_null(db: &mut Client, tables: &BTreeMap<String, Vec<String>>) -> Result<()> {
     for (table, columns) in tables {
         for col in columns {
             db.batch_execute(&format!(
@@ -515,10 +524,6 @@ fn scratch_check(
             ))
             .map_err(|_| fail(format!("scratch set_null failed for {table}.{col}")))?;
         }
-    }
-    audit_foreign_keys(&mut db, tables)?;
-    if &counts(&mut db, tables)? != expected {
-        return Err(fail("scratch counts differ from exported snapshot"));
     }
     Ok(())
 }
@@ -643,4 +648,57 @@ fn audit_foreign_keys(db: &mut Client, tables: &BTreeMap<String, Vec<String>>) -
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::apply_set_null;
+    use std::collections::BTreeMap;
+
+    use humaux_testkit::{ExternalDep, disposable::require_disposable, skip_or_fail};
+    use postgres::{Client, NoTls};
+
+    #[test]
+    fn set_null_clears_the_real_candidate_tuple_in_one_update() {
+        let Ok(dsn) = std::env::var("HUMAUX_TEST_PG_DSN") else {
+            skip_or_fail(
+                "set_null_clears_the_real_candidate_tuple_in_one_update",
+                "HUMAUX_TEST_PG_DSN",
+                ExternalDep::Postgres,
+            );
+            return;
+        };
+        // dep: PostgreSQL(owner) — read the production CHECK from the disposable PG schema.
+        let mut db = Client::connect(&dsn, NoTls).expect("connect to disposable PG");
+        require_disposable(&mut db).expect("disposable PG guard");
+        let constraint: String = db
+            .query_one(
+                "SELECT pg_get_constraintdef(oid) FROM pg_constraint
+             WHERE conname='contribution_candidates_reasoning_binding_pair'
+               AND conrelid='staging.contribution_candidates'::regclass",
+                &[],
+            )
+            .expect("migrated candidate CHECK")
+            .get(0);
+        db.batch_execute(&format!(
+            "CREATE TEMP TABLE r42_candidate (
+                binding_id uuid, binding_version bigint, model_call_id uuid, {constraint}
+             );
+             INSERT INTO r42_candidate VALUES (uuidv7(), 1, uuidv7());"
+        ))
+        .expect("fixture admits the all-present tuple");
+        let tables = BTreeMap::from([(
+            "r42_candidate".to_owned(),
+            ["binding_id", "binding_version", "model_call_id"]
+                .map(str::to_owned)
+                .to_vec(),
+        )]);
+        apply_set_null(&mut db, &tables).unwrap_or_else(|_| {
+            panic!("R42 original candidate CHECK refused a partially cleared tuple")
+        });
+        let cleared: bool = db.query_one(
+            "SELECT binding_id IS NULL AND binding_version IS NULL AND model_call_id IS NULL FROM r42_candidate", &[],
+        ).expect("read candidate tuple").get(0);
+        assert!(cleared, "all three route fields must be cleared");
+    }
 }
