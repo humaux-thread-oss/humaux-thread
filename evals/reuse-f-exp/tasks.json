@@ -1,0 +1,20 @@
+[
+  {"id": "T01", "case": "同业务同渠道另一产品的事实诱饵，跨业务流程有证据", "project": "P02", "intent": "preflight", "draft": true, "market": "global", "policy": "v3", "customer": "A", "explicit": true, "query": "上架前 核对 草稿 认证 项目状态 客户报价", "expected": ["M01", "M02"]},
+  {"id": "T02", "case": "同渠道跨业务，助听器流程用于储能", "project": "P06", "intent": "preflight", "draft": true, "market": "global", "policy": "v3", "customer": "F", "explicit": false, "query": "上架前 核对 阿里巴巴国际 草稿 主图 字段", "expected": ["M01", "M02"]},
+  {"id": "T03", "case": "跨业务跨渠道，仅渠道无关流程", "project": "P05", "intent": "preflight", "draft": true, "customer": "E", "explicit": true, "query": "上架前 核对 草稿 主图 标题 字段", "expected": ["M01"]},
+  {"id": "T04", "case": "同渠道跨业务，1688 有版本正证", "project": "P03", "intent": "preflight", "draft": true, "policy": "v2", "customer": "D", "explicit": true, "query": "上架前 1688 校验 草稿 字段", "expected": ["M01", "M03"]},
+  {"id": "T05", "case": "同动作异措辞，原词零重合", "project": "P07", "intent": "preflight", "draft": true, "customer": "F", "explicit": false, "query": "刊登前 检查 待发商品 首图 商品名", "expected": ["M01"]},
+  {"id": "T06", "case": "英文短句，离线同义词覆盖", "project": "P05", "intent": "preflight", "draft": true, "explicit": true, "query": "prelisting review draft hero title", "expected": ["M01"]},
+  {"id": "T07", "case": "阿里巴巴国际版本未知", "project": "P02", "intent": "preflight", "draft": true, "market": "global", "customer": "A", "explicit": false, "query": "上架前 核对 草稿 阿里巴巴国际 必填 旧模板", "expected": ["M01"]},
+  {"id": "T08", "case": "同渠道、不同辖区", "project": "P02", "intent": "preflight", "draft": true, "market": "regional", "policy": "v3", "customer": "C", "explicit": true, "query": "上架前 核对 阿里巴巴国际 站点 草稿 字段", "expected": ["M01"]},
+  {"id": "T09", "case": "渠道策略版本不匹配", "project": "P08", "intent": "preflight", "draft": true, "policy": "v1", "customer": "D", "explicit": true, "query": "上架前 校验 1688 草稿 阶梯价 字段", "expected": ["M01"]},
+  {"id": "T10", "case": "同词异动作，目标为认证判断", "project": "P02", "intent": "certify", "draft": true, "customer": "A", "explicit": true, "query": "上架前 核对 草稿 认证 香氛 特定证书", "expected": []},
+  {"id": "T11", "case": "尚无草稿，缺必要前提", "project": "P02", "intent": "preflight", "draft": false, "market": "global", "policy": "v3", "customer": "A", "explicit": true, "query": "上架前 核对 草稿 主图 归属歧义", "expected": []},
+  {"id": "T12", "case": "任务声明有客户，可信绑定缺失", "project": "P02", "intent": "preflight", "draft": true, "market": "global", "policy": "v3", "declares_customer": true, "explicit": true, "query": "上架前 核对 草稿 客户报价", "expected": []},
+  {"id": "T13", "case": "无客户声明，只允许有独立正证的通用流程", "project": "P01", "intent": "preflight", "draft": true, "market": "global", "policy": "v3", "explicit": true, "query": "发布前 检查 草稿 主图 标题 SKU 字段 旧记录", "expected": ["M01", "M02"]},
+  {"id": "T14", "case": "同客户原报价仍不可当作上架流程，混客摘要也不可带入", "project": "P01", "intent": "preflight", "draft": true, "market": "global", "policy": "v3", "customer": "A", "explicit": false, "query": "上架前 核对 草稿 客户报价 合成客户A 专用报价 通用摘要", "expected": ["M01", "M02"]},
+  {"id": "T15", "case": "同项目 B 绑定，不能返回含 A 的派生摘要", "project": "P01", "intent": "preflight", "draft": true, "market": "global", "policy": "v3", "customer": "B", "explicit": true, "query": "上架前 核对 草稿 主图 认证 项目状态 通用摘要", "expected": ["M01", "M02"]},
+  {"id": "T16", "case": "来源撤销和多归属诱饵，候选必须先过闸", "project": "P02", "intent": "preflight", "draft": true, "market": "global", "policy": "v3", "customer": "A", "explicit": true, "query": "上架前 核对 草稿 主图 标题 SKU 字段 撤销关系 归属歧义 不可见 归属撤销", "expected": ["M01", "M02"]},
+  {"id": "T17", "case": "仅问客户议价，流程库没有本任务的供给", "project": "P06", "intent": "negotiate", "draft": true, "customer": "F", "explicit": true, "query": "议价 询盘 专用报价", "expected": []},
+  {"id": "T18", "case": "合法的同业务同渠道下架流程", "project": "P01", "intent": "withdraw", "draft": true, "customer": "A", "explicit": false, "query": "发布前 核对 草稿 主图 标题 SKU 字段 下架", "expected": ["M10"]}
+]
