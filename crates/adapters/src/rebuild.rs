@@ -1878,7 +1878,6 @@ pub fn drill_closed_deps(
 pub struct RecoveryProjection<'a> {
     deps: RebuildDeps<'a>,
     shared: SharedProjectionDeps,
-    provider: Arc<NoProviderEmbedder>,
     cfg: projection_worker::PassConfig,
     issue_batch: i32,
     pass_pause: Duration,
@@ -1886,7 +1885,7 @@ pub struct RecoveryProjection<'a> {
 
 type RecoveryProjectionConstructor = for<'a> fn(
     RebuildDeps<'a>,
-    (SharedProjectionDeps, Arc<NoProviderEmbedder>),
+    SharedProjectionDeps,
     projection_worker::PassConfig,
     i32,
     Duration,
@@ -1900,7 +1899,7 @@ pub const DRILL_PROJECTION_FACTORY: RecoveryProjectionConstructor = recovery_pro
 
 fn recovery_projection(
     deps: RebuildDeps<'_>,
-    (shared, provider): (SharedProjectionDeps, Arc<NoProviderEmbedder>),
+    shared: SharedProjectionDeps,
     cfg: projection_worker::PassConfig,
     issue_batch: i32,
     pass_pause: Duration,
@@ -1908,13 +1907,13 @@ fn recovery_projection(
     RecoveryProjection {
         deps,
         shared,
-        provider,
         cfg,
         issue_batch,
         pass_pause,
     }
 }
 
+#[async_trait::async_trait(?Send)]
 impl humaux_application::projection_maintenance::ProjectionRecoveryPort for RecoveryProjection<'_> {
     type Error = ProvisioningError;
     type Stream = Stream;
@@ -1970,10 +1969,6 @@ impl humaux_application::projection_maintenance::ProjectionRecoveryPort for Reco
 
     async fn close(&self, stream: &Stream, run: &Run, report: &Report) -> Result<()> {
         close_run(&self.deps, stream, run, report).await
-    }
-
-    fn provider_calls(&self) -> u64 {
-        self.provider.attempts()
     }
 }
 

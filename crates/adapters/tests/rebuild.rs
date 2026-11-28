@@ -2646,9 +2646,10 @@ fn drill_scoped_claim_leaves_restored_g1_tickets_alone() {
             let stream = stream_of(h, ws);
             let other_stream = stream_of(h, other_ws);
             let rb = Rb::new(h, port);
+            let (shared, provider) = closed(h);
             let recovery = (rebuild::DRILL_PROJECTION_FACTORY)(
                 rb.deps(),
-                closed(h),
+                shared,
                 pass_cfg(),
                 50,
                 std::time::Duration::from_millis(50),
@@ -2680,7 +2681,7 @@ fn drill_scoped_claim_leaves_restored_g1_tickets_alone() {
                     .await
                     .expect("scoped pass");
                 assert_eq!(
-                    (settled, recovery.provider_calls()),
+                    (settled, provider.attempts()),
                     (true, 0),
                     "settle the selected run without calling a provider"
                 );
@@ -2722,7 +2723,7 @@ fn drill_scoped_claim_leaves_restored_g1_tickets_alone() {
                 .expect("closure receipt")
                 .get(0);
             assert_eq!(
-                (closed, recovery.provider_calls()),
+                (closed, provider.attempts()),
                 (true, 0),
                 "close only with stored vectors"
             );

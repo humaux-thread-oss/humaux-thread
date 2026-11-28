@@ -303,7 +303,7 @@ impl DrillTarget {
         pass: (SharedProjectionDeps, Arc<NoProviderEmbedder>),
         cfg: PassConfig,
     ) -> impl DrillProjectionPort + 'a {
-        Projection((self.projection_factory)(
+        let recovery = (self.projection_factory)(
             RebuildDeps {
                 read_affects: pass.0.read_affects,
                 maintenance: &restored.maintenance,
@@ -311,11 +311,15 @@ impl DrillTarget {
                 qdrant: &self.face,
                 worker: &self.worker,
             },
-            pass,
+            pass.0,
             cfg,
             PASS_BATCH,
             PASS_PAUSE,
-        ))
+        );
+        Projection {
+            recovery: Box::new(recovery),
+            provider: pass.1,
+        }
     }
 }
 
@@ -388,42 +392,47 @@ fn drill_tenant_catalog(
     humaux_adapters::maintenance_repo::drill_tenant_catalog(pool)
 }
 
-struct Projection<P>(P);
+struct Projection<'a> {
+    recovery: Box<
+        dyn ProjectionRecoveryPort<
+                Error = ProvisioningError,
+                Stream = Stream,
+                Run = rebuild::Run,
+                Report = rebuild::Report,
+            > + 'a,
+    >,
+    provider: Arc<NoProviderEmbedder>,
+}
 
-impl<P> DrillProjectionPort for Projection<P>
-where
-    P: ProjectionRecoveryPort<
-            Error = ProvisioningError,
-            Stream = Stream,
-            Run = rebuild::Run,
-            Report = rebuild::Report,
-        >,
-{
+impl DrillProjectionPort for Projection<'_> {
     type Error = OperatorError;
     type Stream = Stream;
     type Run = rebuild::Run;
     type Report = rebuild::Report;
     async fn streams(&self, tenant: Uuid) -> std::result::Result<Vec<Stream>, Self::Error> {
-        self.0.streams(tenant).await.map_err(Into::into)
+        self.recovery.streams(tenant).await.map_err(Into::into)
     }
     async fn precheck(
         &self,
         stream: &Stream,
     ) -> std::result::Result<std::result::Result<i64, Value>, Self::Error> {
-        self.0.precheck(stream).await.map_err(Into::into)
+        self.recovery.precheck(stream).await.map_err(Into::into)
     }
     async fn open(&self, stream: &Stream) -> std::result::Result<Self::Run, Self::Error> {
-        self.0.open(stream).await.map_err(Into::into)
+        self.recovery.open(stream).await.map_err(Into::into)
     }
     async fn ensure_collection(&self, stream: &Stream) -> std::result::Result<(), Self::Error> {
-        self.0.ensure_collection(stream).await.map_err(Into::into)
+        self.recovery
+            .ensure_collection(stream)
+            .await
+            .map_err(Into::into)
     }
     async fn issue(
         &self,
         stream: &Stream,
         run: &Self::Run,
     ) -> std::result::Result<i64, Self::Error> {
-        self.0.issue(stream, run).await.map_err(Into::into)
+        self.recovery.issue(stream, run).await.map_err(Into::into)
     }
     async fn wait(
         &self,
@@ -431,21 +440,30 @@ where
         run: &Self::Run,
         timeout: Duration,
     ) -> std::result::Result<bool, Self::Error> {
-        self.0.wait(stream, run, timeout).await.map_err(Into::into)
+        self.recovery
+            .wait(stream, run, timeout)
+            .await
+            .map_err(Into::into)
     }
     async fn verify_run(
         &self,
         stream: &Stream,
         run: &Self::Run,
     ) -> std::result::Result<(Self::Report, u64), Self::Error> {
-        self.0.verify_run(stream, run).await.map_err(Into::into)
+        self.recovery
+            .verify_run(stream, run)
+            .await
+            .map_err(Into::into)
     }
     async fn verify_stream(
         &self,
         stream: &Stream,
         run: &Self::Run,
     ) -> std::result::Result<Self::Report, Self::Error> {
-        self.0.verify_stream(stream, run).await.map_err(Into::into)
+        self.recovery
+            .verify_stream(stream, run)
+            .await
+            .map_err(Into::into)
     }
     async fn close(
         &self,
@@ -454,7 +472,7 @@ where
         report: &Self::Report,
     ) -> std::result::Result<std::result::Result<(), String>, Self::Error> {
         match self
-            .0
+            .recovery
             .close(stream, run, report)
             .await
             .map_err(OperatorError::from)
@@ -474,7 +492,7 @@ where
         &mut report.json
     }
     fn provider_calls(&self) -> u64 {
-        self.0.provider_calls()
+        self.provider.attempts()
     }
 }
 

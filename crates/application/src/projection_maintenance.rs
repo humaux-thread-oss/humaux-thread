@@ -266,51 +266,40 @@ pub trait ProjectionRecoveryFactory {
 }
 
 /// Stored-vector recovery operations for a disposable restore.
+#[async_trait::async_trait(?Send)]
 pub trait ProjectionRecoveryPort {
     type Error;
     type Stream;
     type Run;
     type Report;
 
-    fn streams(&self, tenant: Uuid)
-    -> impl Future<Output = Result<Vec<Self::Stream>, Self::Error>>;
-    fn precheck(
-        &self,
-        stream: &Self::Stream,
-    ) -> impl Future<Output = Result<Result<i64, Value>, Self::Error>>;
-    fn open(&self, stream: &Self::Stream) -> impl Future<Output = Result<Self::Run, Self::Error>>;
-    fn ensure_collection(
-        &self,
-        stream: &Self::Stream,
-    ) -> impl Future<Output = Result<(), Self::Error>>;
-    fn issue(
-        &self,
-        stream: &Self::Stream,
-        run: &Self::Run,
-    ) -> impl Future<Output = Result<i64, Self::Error>>;
-    fn wait(
+    async fn streams(&self, tenant: Uuid) -> Result<Vec<Self::Stream>, Self::Error>;
+    async fn precheck(&self, stream: &Self::Stream) -> Result<Result<i64, Value>, Self::Error>;
+    async fn open(&self, stream: &Self::Stream) -> Result<Self::Run, Self::Error>;
+    async fn ensure_collection(&self, stream: &Self::Stream) -> Result<(), Self::Error>;
+    async fn issue(&self, stream: &Self::Stream, run: &Self::Run) -> Result<i64, Self::Error>;
+    async fn wait(
         &self,
         stream: &Self::Stream,
         run: &Self::Run,
         timeout: Duration,
-    ) -> impl Future<Output = Result<bool, Self::Error>>;
-    fn verify_run(
+    ) -> Result<bool, Self::Error>;
+    async fn verify_run(
         &self,
         stream: &Self::Stream,
         run: &Self::Run,
-    ) -> impl Future<Output = Result<(Self::Report, u64), Self::Error>>;
-    fn verify_stream(
+    ) -> Result<(Self::Report, u64), Self::Error>;
+    async fn verify_stream(
         &self,
         stream: &Self::Stream,
         run: &Self::Run,
-    ) -> impl Future<Output = Result<Self::Report, Self::Error>>;
-    fn close(
+    ) -> Result<Self::Report, Self::Error>;
+    async fn close(
         &self,
         stream: &Self::Stream,
         run: &Self::Run,
         report: &Self::Report,
-    ) -> impl Future<Output = Result<(), Self::Error>>;
-    fn provider_calls(&self) -> u64;
+    ) -> Result<(), Self::Error>;
 }
 
 /// Resolve scope through the projection maintenance boundary.
