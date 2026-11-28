@@ -1695,7 +1695,7 @@ pub struct LoopbackVisibleStreamCountFactory;
 
 impl VisibleStreamCountFactory for LoopbackVisibleStreamCountFactory {
     fn connect(&self, host: &str, port: u16) -> Result<Box<dyn VisibleStreamCountPort>, String> {
-        if host != "127.0.0.1" {
+        if host != std::net::Ipv4Addr::LOCALHOST.to_string() {
             return Err(format!(
                 "refusing: --qdrant-host {host:?} must be 127.0.0.1 (never production)"
             ));

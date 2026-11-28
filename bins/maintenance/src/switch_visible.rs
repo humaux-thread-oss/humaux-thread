@@ -1,5 +1,5 @@
 //! `maintenance::switch_visible` — §16.2 serve switch: live visible_* counts taken from Qdrant/Postgres.
-//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-infra-cell, humaux-projection, humaux-testkit, postgres, serde_json, tokio, uuid]; services=[PostgreSQL(any) r=[projection.stream_checkpoints, projection.stream_log, projection.tenant_placements], PostgreSQL(owner) w=[control.private_reasoning_domains, control.tenants, control.users, control.workspaces, private.events, private.evidence_objects, private.memory_evidence, private.memory_records, projection.private_memory_points, projection.stream_checkpoints, projection.tenant_placements], PostgreSQL(role_maintenance), Qdrant(*)]; env=[HUMAUX_MAINTENANCE_PG_DSN, HUMAUX_TEST_PG_DSN, HUMAUX_TEST_QDRANT_URL]; modules=[adapters::retrieve, application::projection_maintenance, infra-cell::permit, infra-cell::resource, infra-cell::transport, projection::serving, projection::stream]
+//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-infra-cell, humaux-projection, humaux-testkit, postgres, serde_json, tokio, uuid]; services=[PostgreSQL(any) r=[projection.stream_checkpoints, projection.stream_log, projection.tenant_placements], PostgreSQL(owner) w=[control.private_reasoning_domains, control.tenants, control.users, control.workspaces, private.events, private.evidence_objects, private.memory_evidence, private.memory_records, projection.private_memory_points, projection.stream_checkpoints, projection.tenant_placements], PostgreSQL(role_maintenance), Qdrant(*)]; env=[HUMAUX_MAINTENANCE_PG_DSN, HUMAUX_TEST_PG_DSN, HUMAUX_TEST_QDRANT_URL]; modules=[adapters::retrieve, application::projection_maintenance, projection::serving, projection::stream]
 //! Called-by: [maintenance::projection_serve, xtask::soak]
 //! Invariants: [visible_serving/visible_shadow are real Qdrant/Postgres counts, never operator-supplied numbers;
 //!   both count every point of the stream whatever its visibility class (ADR-0057 D-C)]
@@ -45,7 +45,6 @@ pub use humaux_application::projection_maintenance::{
 use humaux_projection::serving::StreamFamily;
 use humaux_projection::stream::RetrievalFamily;
 use postgres::Client;
-use uuid::Uuid;
 
 /// §17.3: the tenant's own collection, never a constant and never another tenant's — the same
 /// row `adapters::placement_repo::tenant_placement` reads on the request path. `$1` = tenant.
@@ -182,6 +181,7 @@ mod tests {
     use humaux_testkit::fixture_purge::purge_tenant_fixture_sql;
     use humaux_testkit::{ExternalDep, skip_or_fail};
     use postgres::NoTls;
+    use uuid::Uuid;
 
     /// One throwaway tenant whose `v1` workspace stream holds two live points — a TENANT_SHARED
     /// memory and ANOTHER user's USER_PRIVATE memory — in PostgreSQL (memory rows + live
@@ -198,30 +198,35 @@ mod tests {
         collection: String,
     }
 
+    fn fixture_qdrant(port: u16) -> (IntraCellResourceRegistry, HttpIntraCellTransport) {
+        let cell = CellId(Uuid::new_v4());
+        let caller = CallerId("switch-visible-fixture".to_string());
+        let entry = ResourceEntry::new(
+            "127.0.0.1",
+            port,
+            cell,
+            vec!["127.0.0.1/32".parse().expect("loopback CIDR")],
+            BTreeSet::from([caller.clone()]),
+            false,
+        )
+        .expect("Qdrant fixture resource");
+        let registry = IntraCellResourceRegistry::new(
+            BTreeMap::from([(IntraCellResource::QDRANT_REST, entry)]),
+            cell,
+            caller,
+        );
+        let transport = HttpIntraCellTransport::new(
+            registry.clone(),
+            Duration::from_secs(10),
+            DEFAULT_MAX_RESPONSE_BYTES,
+        )
+        .expect("Qdrant fixture transport");
+        (registry, transport)
+    }
+
     impl UserPrivateStream {
         fn seed(mut db: Client, port: u16) -> Self {
-            let cell = CellId(Uuid::new_v4());
-            let caller = CallerId("switch-visible-fixture".to_string());
-            let entry = ResourceEntry::new(
-                "127.0.0.1",
-                port,
-                cell,
-                vec!["127.0.0.1/32".parse().expect("loopback CIDR")],
-                BTreeSet::from([caller.clone()]),
-                false,
-            )
-            .expect("Qdrant fixture resource");
-            let registry = IntraCellResourceRegistry::new(
-                BTreeMap::from([(IntraCellResource::QDRANT_REST, entry)]),
-                cell,
-                caller,
-            );
-            let transport = HttpIntraCellTransport::new(
-                registry.clone(),
-                Duration::from_secs(10),
-                DEFAULT_MAX_RESPONSE_BYTES,
-            )
-            .expect("Qdrant fixture transport");
+            let (registry, transport) = fixture_qdrant(port);
             let one = |db: &mut Client,
                        sql: &str,
                        params: &[&(dyn postgres::types::ToSql + Sync)]|
@@ -452,6 +457,33 @@ mod tests {
             .unwrap_or(6333)
     }
 
+    fn assert_version_pair(
+        maintenance: &mut Client,
+        family: &StreamFamily,
+        face: &VisibleFace,
+        rt: &tokio::runtime::Runtime,
+    ) {
+        let two_versions = read_candidate_facts(maintenance, family, "v1", Some("v2"))
+            .expect("two-version facts")
+            .expect("placement row");
+        assert_eq!(
+            rt.block_on(visible_pair(
+                face,
+                &Candidate {
+                    tenant: family.tenant_id,
+                    workspace: WorkspaceId(family.scope_id),
+                    collection: &two_versions.collection,
+                    candidate_version: "v1",
+                    candidate_tombstoned: &two_versions.candidate_tombstoned,
+                    serving_version: Some("v2"),
+                    serving_tombstoned: &two_versions.serving_tombstoned,
+                },
+            )),
+            (Some(("v1".to_owned(), 2)), Some(("v2".to_owned(), 1))),
+            "shadow and serving counts belong to their respective versions"
+        );
+    }
+
     /// test 26 on the production wiring (ADR-0057 D-C; review P1): the real
     /// `humaux-maintenance projection serve` entry point — `visible_inputs` → [`read_candidate_facts`]
     /// → [`visible_pair`] → `serving_repo::switch_projection_version` — promotes a first
@@ -498,25 +530,7 @@ mod tests {
             .expect("candidate facts")
             .expect("placement row");
         let rt = tokio::runtime::Runtime::new().expect("runtime");
-        let two_versions = read_candidate_facts(&mut maintenance, &family, "v1", Some("v2"))
-            .expect("two-version facts")
-            .expect("placement row");
-        assert_eq!(
-            rt.block_on(visible_pair(
-                &face,
-                &Candidate {
-                    tenant: TenantId(s.tenant),
-                    workspace: WorkspaceId(s.workspace),
-                    collection: &two_versions.collection,
-                    candidate_version: "v1",
-                    candidate_tombstoned: &two_versions.candidate_tombstoned,
-                    serving_version: Some("v2"),
-                    serving_tombstoned: &two_versions.serving_tombstoned,
-                },
-            )),
-            (Some(("v1".to_owned(), 2)), Some(("v2".to_owned(), 1))),
-            "shadow and serving counts belong to their respective versions"
-        );
+        assert_version_pair(&mut maintenance, &family, &face, &rt);
         let pair = rt.block_on(visible_pair(
             &face,
             &Candidate {
