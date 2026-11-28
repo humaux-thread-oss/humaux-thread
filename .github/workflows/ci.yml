@@ -70,6 +70,7 @@ jobs:
   # qdrant (the same services and env, YAML anchors below), and the required check keeps its name as the
   # summary job at the end. Nothing is skipped or loosened: the same commands run, split across runners.
   lint:
+    if: github.event_name != 'schedule'
     name: fmt + check + clippy + xtask gates
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
@@ -393,6 +394,7 @@ jobs:
         run: cargo xtask known-red
 
   test-a:
+    if: github.event_name != 'schedule'
     name: cargo test (workspace)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
@@ -488,6 +490,7 @@ jobs:
           exit $rc
 
   test-b:
+    if: github.event_name != 'schedule'
     name: cargo test (retrieval-provider, gateway, maintenance)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
@@ -616,6 +619,7 @@ jobs:
           exit $rc
 
   serial-lane:
+    if: github.event_name != 'schedule'
     name: serial lane (the ignored tier)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
@@ -665,6 +669,7 @@ jobs:
   # ponytail: whole-workspace scan on every push (~7 min measured, budget ≤ 15 min in parallel, M24 §7); if it
   # outgrows that, PRs scan changed crates and the full scan moves to nightly (ADR-M24-a).
   sast:
+    if: github.event_name != 'schedule'
     name: CodeQL (Rust)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -747,6 +752,7 @@ jobs:
   # runtime base image (U3). The steps and pins live in .github/actions/rerank-parity so targeted.yml's rerank dispatch
   # runs the same gate (T-CI-4); this job keeps its name, runner and no services (the tests need no database).
   rerank-parity:
+    if: github.event_name != 'schedule'
     name: rerank parity (G-RET-11, G-RET-14)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
@@ -758,6 +764,7 @@ jobs:
   # The steps and the promtool pin live in .github/actions/prometheus-rules so targeted.yml's prom_rules dispatch runs
   # the same gates; no services (promtool reads the unit-test fixtures only).
   prometheus-rules:
+    if: github.event_name != 'schedule'
     name: prometheus rules (promtool + mutations)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
@@ -770,7 +777,7 @@ jobs:
   ci:
     name: fmt + check + clippy + test + gates
     needs: [lint, test-a, test-b, serial-lane, sast, rerank-parity, prometheus-rules]
-    if: always()
+    if: always() && github.event_name != 'schedule'
     # Pinned x64 image: this job only compares results, and on the arm queue it waited ~5.5 min for a runner
     # after every part had finished (run 38351566010).
     runs-on: ubuntu-24.04
@@ -788,6 +795,7 @@ jobs:
           test '${{ needs.prometheus-rules.result }}' = success
 
   direction-shadow:
+    if: github.event_name != 'schedule'
     name: ADR-0139 H2 compiler shadow
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
@@ -855,17 +863,16 @@ jobs:
             *) exit "$status" ;;
           esac
 
-  # Live tests incur provider costs. Manual opt-in requires prior user approval.
-  # The provider keys come from the owner's `minimax m3` environment.
   live:
     name: live providers (MiniMax + DashScope)
     needs: [ci, live-paths]
     if: >-
-      ${{ !cancelled() && needs.ci.result == 'success' &&
+      ${{ !cancelled() &&
           (github.event_name == 'schedule' ||
-           (github.event_name == 'workflow_dispatch' && inputs.run_live) ||
-           (github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-            needs.live-paths.outputs.changed == 'true')) }}
+           (needs.ci.result == 'success' &&
+            ((github.event_name == 'workflow_dispatch' && inputs.run_live) ||
+             (github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+              needs.live-paths.outputs.changed == 'true')))) }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     environment: minimax m3
