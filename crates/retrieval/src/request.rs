@@ -448,7 +448,7 @@ mod tests {
             ("cand_multiplier", "6"),
             ("leg_depth", "201"),
             ("rrf_k", "61"),
-            ("sparse_leg_enabled", "true"),
+            ("sparse_leg_enabled", "false"),
             ("sparse_timeout_ms", "1001"),
             // ADR-0084 D-E: the five rerank entries move it too.
             ("rerank_enabled", "true"),

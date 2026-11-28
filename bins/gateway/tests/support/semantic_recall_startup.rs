@@ -114,7 +114,12 @@ fn free_address() -> SocketAddr {
         .expect("address")
 }
 
-async fn launch_gateway(handle: &Handle, worker: &Worker, bind: SocketAddr) -> Gateway {
+async fn launch_gateway(
+    handle: &Handle,
+    worker: &Worker,
+    bind: SocketAddr,
+    fixture: &HybridEnv,
+) -> Gateway {
     let mut env = singleton_env::base_env(handle.gateway_dsn_for_process(), bind, free_address());
     for (key, value) in [
         (
@@ -125,6 +130,8 @@ async fn launch_gateway(handle: &Handle, worker: &Worker, bind: SocketAddr) -> G
             "REMEMBER_REASONING_DOMAIN_ID",
             handle.reasoning_domain_id.to_string(),
         ),
+        ("REMEMBER_DOMAIN", super::HYBRID_FAMILY.0.into()),
+        ("REMEMBER_PROJECTION_KIND", super::HYBRID_FAMILY.1.into()),
         (
             "RETRIEVAL_RPC_SOCKET_PATH",
             worker
@@ -135,7 +142,7 @@ async fn launch_gateway(handle: &Handle, worker: &Worker, bind: SocketAddr) -> G
         ),
         ("RETRIEVAL_RPC_SERVER_UID", own_uid().await.to_string()),
         ("RETRIEVAL_RPC_PERMIT_TTL_SECONDS", "30".into()),
-        ("EMBEDDING_VERSION", "embed-v1".into()),
+        ("EMBEDDING_VERSION", fixture.embedding_version.clone()),
         ("EMBEDDING_DIMENSION", "4".into()),
         ("EMBEDDING_PROVIDER_ID", "d25-provider".into()),
         ("EMBEDDING_MODEL_ID", "d25-embedding".into()),
@@ -244,7 +251,7 @@ fn d25_semantic_recall_startup() {
         let (first, second, first_calls, embedding, rerank) = handle.rt.block_on(async {
             let worker = Worker::start().await;
             let bind = free_address();
-            let _gateway = launch_gateway(&handle, &worker, bind).await;
+            let _gateway = launch_gateway(&handle, &worker, bind, &fixture).await;
             let first = recall(bind, &credential.bearer, handle.workspace_id, 1).await;
             let first_calls = worker.calls.embedding.load(Ordering::SeqCst);
             let second = recall(bind, &credential.bearer, handle.workspace_id, 2).await;
