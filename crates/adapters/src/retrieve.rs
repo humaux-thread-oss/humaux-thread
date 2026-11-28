@@ -2960,10 +2960,10 @@ impl PostgresRecallQueryLogStore {
 impl RecallQueryLogPort for PostgresRecallQueryLogStore {
     fn prepare_digest(
         &self,
-        tenant_id: TenantId,
+        _tenant_id: TenantId,
         query: &[u8],
     ) -> Result<PreparedQueryDigest, String> {
-        query_hmac(tenant_id, query)
+        query_hmac(TenantId(Uuid::nil()), query)
             .map(PreparedQueryDigest::new)
             .map_err(|error| query_log_failure_reason(&error))
     }
