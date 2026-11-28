@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Frozen task recall case",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "seeds",
+    "prompt",
+    "expected",
+    "failure_example"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[ABCDHF][1-5]$"
+    },
+    "seeds": {
+      "type": "string",
+      "minLength": 1
+    },
+    "prompt": {
+      "type": "string",
+      "minLength": 1
+    },
+    "expected": {
+      "type": "string",
+      "minLength": 1
+    },
+    "failure_example": {
+      "type": "string",
+      "minLength": 1
+    }
+  }
+}

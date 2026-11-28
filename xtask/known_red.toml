@@ -47,7 +47,7 @@ reason = "no verifier registered in crates/testkit/src/dod.rs; adapters/tests/pr
 [[dod]]
 id = "DOD-015"
 owner = "M24"
-reason = "no verifier registered in crates/testkit/src/dod.rs; no evaluator, fixture or baseline_min for continuation_198_v2 (see the benchset row)"
+reason = "task_recall fixture is frozen; no admitted verifier in crates/testkit/src/dod.rs or same-candidate host and agent behavior receipts"
 
 [[dod]]
 id = "DOD-016"
@@ -235,7 +235,7 @@ reason = "owning phase 8 passed; no measured declaration (fixed_denominator, dec
 [[benchset]]
 id = "continuation_198_v2"
 owner = "M11"
-reason = "owning phase 7 passed; state-layer resolution and a screened spread_tol are unmeasured, frozen_by missing"
+reason = "legacy G80-16 binding stays NOT_DECLARED pending migration to task_recall; never a DOD-015 or release receipt"
 
 [[benchset]]
 id = "longmemeval_style"
