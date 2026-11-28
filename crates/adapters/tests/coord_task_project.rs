@@ -5,8 +5,8 @@
 //! Depends-on: crates=[humaux-adapters, humaux-domain, humaux-testkit, postgres, sqlx, tokio];
 //!   services=[PostgreSQL(owner) r=[coord.task_customer_bindings, coord.tasks, coord.workspace_unfiled_projects, private.memory_projects,
 //!   private.project_task_relations] w=[coord.task_customer_bindings, coord.tasks, private.continuity_projects, private.evidence_objects,
-//!   private.evidence_task_runs, private.memory_evidence, private.memory_records, private.project_task_relations, private.subjects],
-//!   PostgreSQL(role_gateway) x=[coord.revoke_moved_task_customer_binding]];
+//!   private.evidence_task_runs, private.memory_evidence, private.memory_records, private.project_task_relations, private.subject_roles, private.subjects]
+//!   x=[coord.change_task_customer_binding], PostgreSQL(role_gateway) x=[coord.revoke_moved_task_customer_binding]];
 //!   env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::attribution_repo, adapters::coord_repo, adapters::coord_task_repo,
 //!   adapters::memory_repo, adapters::relation_repo, adapters::tests::support::operation_receipt_fixture,
 //!   domain::continuity, domain::coordination, domain::error, domain::identity, domain::ids, domain::relation, humaux-testkit]
@@ -432,20 +432,28 @@ async fn gateway_txn<'c>(
 ) -> sqlx::Transaction<'c, sqlx::Postgres> {
     // dep: PostgreSQL(any) — pool/txn query execution
     let mut txn = conn.begin().await.expect("begin");
+    gateway_scope(&mut txn, handle).await;
+    txn
+}
+
+async fn gateway_scope(txn: &mut sqlx::Transaction<'_, sqlx::Postgres>, handle: &Handle) {
     // dep: PostgreSQL(role_gateway) — test switches PG role to exercise RLS
     sqlx::query("SET LOCAL ROLE role_gateway")
-        .execute(&mut *txn)
+        .execute(&mut **txn)
         .await
         .expect("gateway role");
+    tenant_scope(txn, handle.tenant_id, handle.user_id).await;
+}
+
+async fn tenant_scope(txn: &mut sqlx::Transaction<'_, sqlx::Postgres>, tenant: Uuid, user: Uuid) {
     sqlx::query(
         "SELECT set_config('humaux.tenant_id', $1, true), set_config('humaux.user_id', $2, true)",
     )
-    .bind(handle.tenant_id.to_string())
-    .bind(handle.user_id.to_string())
-    .execute(&mut *txn)
+    .bind(tenant.to_string())
+    .bind(user.to_string())
+    .execute(&mut **txn)
     .await
     .expect("request GUCs");
-    txn
 }
 
 /// `principal:<fixture user>`: an ACTIVE member of the fixture tenant (0253).
@@ -947,4 +955,524 @@ fn g_m18_6_f_concurrent_moves_never_leave_two_open_edges() {
             assert_eq!(broken, Vec::<String>::new(), "the mapping holds");
         },
     );
+}
+
+type PgTxn<'a> = sqlx::Transaction<'a, sqlx::Postgres>;
+
+#[derive(Clone, Copy)]
+struct BindingIntent {
+    tenant: Uuid,
+    task: TaskId,
+    project: Uuid,
+    workspace: Uuid,
+    task_version: i64,
+    binding_version: i64,
+    customer: Option<Uuid>,
+    evidence: Uuid,
+}
+
+const CHANGE_BINDING: &str =
+    "SELECT coord.change_task_customer_binding($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)";
+
+async fn binding_change(txn: &mut PgTxn<'_>, intent: BindingIntent) -> Result<i64, sqlx::Error> {
+    let subjects: Vec<_> = intent.customer.into_iter().collect();
+    sqlx::query_scalar(CHANGE_BINDING)
+        .bind(intent.tenant)
+        .bind(intent.task.0)
+        .bind(intent.project)
+        .bind([intent.workspace])
+        .bind(intent.task_version)
+        .bind(intent.binding_version)
+        .bind(intent.customer)
+        .bind(&subjects)
+        .bind(&subjects)
+        .bind(intent.evidence)
+        .fetch_one(&mut **txn)
+        .await
+}
+
+async fn binding_owner_scope(txn: &mut PgTxn<'_>, handle: &Handle) {
+    sqlx::query("SET LOCAL ROLE role_migration_owner")
+        .execute(&mut **txn)
+        .await
+        .expect("migration owner role");
+    tenant_scope(txn, handle.tenant_id, handle.user_id).await;
+}
+
+fn seed_customer(handle: &mut Handle) -> Uuid {
+    handle
+        .admin
+        .query_one(
+            "WITH subject AS (
+           INSERT INTO private.subjects (tenant_id, kind, display_name)
+           VALUES ($1, 'ORGANISATION', 'fixture customer') RETURNING subject_id
+         ) INSERT INTO private.subject_roles (tenant_id, subject_id, role)
+         SELECT $1, subject_id, 'CUSTOMER' FROM subject RETURNING subject_id",
+            &[&handle.tenant_id],
+        )
+        .expect("register customer fixture")
+        .get(0)
+}
+
+fn pg_code(error: &sqlx::Error) -> &str {
+    match error {
+        sqlx::Error::Database(error) => error
+            .try_downcast_ref::<sqlx::postgres::PgDatabaseError>()
+            .expect("PostgreSQL error")
+            .code(),
+        _ => panic!("expected a PostgreSQL verdict, got {error}"),
+    }
+}
+
+async fn fixture_owner_conn() -> PgConnection {
+    // dep: PostgreSQL(owner) — disposable database, test opens an isolated connection
+    PgConnection::connect(&dsn())
+        .await
+        .expect("owner connection")
+}
+
+fn change(handle: &Handle, intent: BindingIntent) -> Result<i64, sqlx::Error> {
+    handle.rt.block_on(async {
+        let mut conn = fixture_owner_conn().await;
+        let mut txn = conn.begin().await.expect("begin");
+        binding_owner_scope(&mut txn, handle).await;
+        let result = binding_change(&mut txn, intent).await;
+        txn.commit().await.expect("finish transaction");
+        result
+    })
+}
+
+fn seed_binding(handle: &mut Handle) -> BindingIntent {
+    let task = submit(handle);
+    let initial = BindingIntent {
+        tenant: handle.tenant_id,
+        task,
+        project: unfiled(handle),
+        workspace: handle.workspace_id,
+        task_version: 0,
+        binding_version: 0,
+        customer: Some(seed_customer(handle)),
+        evidence: authorization_evidence(handle),
+    };
+    assert_eq!(change(handle, initial).expect("initial bind"), 1);
+    BindingIntent {
+        binding_version: 1,
+        ..initial
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct BindingState {
+    versions: (i64, i64),
+    project: Uuid,
+    binding: Option<String>,
+    customer: Option<Uuid>,
+    authorization_evidence: i64,
+    relations: i64,
+}
+
+fn binding_state(handle: &mut Handle, task: TaskId) -> BindingState {
+    let row = handle
+        .admin
+        .query_one(
+            "SELECT task.project_id, task.task_project_version, task.customer_binding_version,
+                (SELECT to_jsonb(b)::text FROM coord.task_customer_bindings b
+                  WHERE (b.tenant_id,b.task_id) = (task.tenant_id,task.task_id)),
+                (SELECT customer_subject_id FROM coord.task_customer_bindings b
+                  WHERE (b.tenant_id,b.task_id) = (task.tenant_id,task.task_id)),
+                (SELECT count(*) FROM private.evidence_objects WHERE tenant_id = $1)
+         FROM coord.tasks task WHERE task.tenant_id = $1 AND task.task_id = $2",
+            &[&handle.tenant_id, &task.0],
+        )
+        .expect("read committed binding state");
+    BindingState {
+        versions: (row.get(1), row.get(2)),
+        project: row.get(0),
+        binding: row.get(3),
+        customer: row.get(4),
+        authorization_evidence: row.get(5),
+        relations: relation_rows(handle, task),
+    }
+}
+
+fn assert_binding_refused(handle: &mut Handle, attempted: BindingIntent, code: &str) {
+    let before = binding_state(handle, attempted.task);
+    let result = change(handle, attempted);
+    let after = binding_state(handle, attempted.task);
+    assert_eq!(pg_code(&result.expect_err("reject binding intent")), code);
+    assert_eq!(
+        after, before,
+        "rejection leaves no binding, version, evidence or relation write"
+    );
+}
+
+#[test]
+fn adr0141_owner_binding_gateway_execute_is_denied() {
+    run_db_fixture::<Fixture, _>(
+        "adr0141_owner_binding_gateway_execute_is_denied",
+        |mut handle| {
+            let initial = seed_binding(&mut handle);
+            let result = handle.rt.block_on(async {
+                let mut conn = fixture_owner_conn().await;
+                let mut txn = gateway_txn(&mut conn, &handle).await;
+                let result = binding_change(&mut txn, initial).await;
+                txn.rollback().await.expect("rollback");
+                result
+            });
+            let err = result.expect_err("gateway cannot invoke the owner-only function");
+            assert_eq!(pg_code(&err), "42501");
+            assert!(
+                err.as_database_error()
+                    .unwrap()
+                    .message()
+                    .starts_with("permission denied for function"),
+                "permission must be denied at the function boundary: {err}"
+            );
+            let grants: Vec<String> = handle
+                .admin
+                .query(
+                    "SELECT rolname::text FROM pg_roles
+                     WHERE rolname LIKE 'role_%' AND NOT rolsuper
+                       AND has_function_privilege(oid, 'coord.change_task_customer_binding(uuid,uuid,uuid,uuid[],bigint,bigint,uuid,uuid[],uuid[],uuid)', 'EXECUTE')
+                     ORDER BY rolname",
+                    &[],
+                )
+                .expect("inspect effective execute privileges")
+                .iter()
+                .map(|row| row.get(0))
+                .collect();
+            assert_eq!(grants, ["role_migration_owner".to_owned()]);
+        },
+    );
+}
+
+#[test]
+fn adr0141_owner_binding_rejects_foreign_tenant() {
+    run_db_fixture::<Fixture, _>(
+        "adr0141_owner_binding_rejects_foreign_tenant",
+        |mut handle| {
+            let intent = seed_binding(&mut handle);
+            run_db_fixture::<Fixture, _>("adr0141_foreign_binding_tenant", |foreign| {
+                let before = binding_state(&mut handle, intent.task);
+                let result = handle.rt.block_on(async {
+                    let mut conn = fixture_owner_conn().await;
+                    let mut txn = conn.begin().await.expect("begin");
+                    tenant_scope(&mut txn, foreign.tenant_id, foreign.user_id).await;
+                    let result = binding_change(&mut txn, intent).await;
+                    txn.commit().await.expect("finish transaction");
+                    result
+                });
+                let err = result.expect_err("scope cannot bind another tenant's task");
+                assert_eq!(pg_code(&err), "42501");
+                assert_eq!(
+                    err.as_database_error().unwrap().message(),
+                    "task binding outside transaction tenant"
+                );
+                assert_eq!(binding_state(&mut handle, intent.task), before);
+            });
+        },
+    );
+}
+
+#[test]
+fn adr0141_owner_binding_rejects_invisible_project() {
+    run_db_fixture::<Fixture, _>(
+        "adr0141_owner_binding_rejects_invisible_project",
+        |mut handle| {
+            let initial = seed_binding(&mut handle);
+            let workspace = handle.seed_workspace();
+            assert_binding_refused(
+                &mut handle,
+                BindingIntent {
+                    workspace,
+                    ..initial
+                },
+                "P0002",
+            );
+        },
+    );
+}
+
+#[test]
+fn adr0141_owner_binding_rejects_unregistered_subject() {
+    run_db_fixture::<Fixture, _>(
+        "adr0141_owner_binding_rejects_unregistered_subject",
+        |mut handle| {
+            let initial = seed_binding(&mut handle);
+            assert_binding_refused(
+                &mut handle,
+                BindingIntent {
+                    customer: Some(Uuid::new_v4()),
+                    ..initial
+                },
+                "22023",
+            );
+        },
+    );
+}
+
+#[test]
+fn adr0141_owner_binding_rejects_stale_versions() {
+    run_db_fixture::<Fixture, _>(
+        "adr0141_owner_binding_rejects_stale_versions",
+        |mut handle| {
+            let initial = seed_binding(&mut handle);
+            assert_binding_refused(
+                &mut handle,
+                BindingIntent {
+                    binding_version: 0,
+                    ..initial
+                },
+                "40001",
+            );
+            assert_binding_refused(
+                &mut handle,
+                BindingIntent {
+                    task_version: -1,
+                    ..initial
+                },
+                "40001",
+            );
+        },
+    );
+}
+
+#[test]
+fn adr0141_owner_binding_midwrite_failure_rolls_back() {
+    run_db_fixture::<Fixture, _>(
+        "adr0141_owner_binding_midwrite_failure_rolls_back",
+        |mut handle| {
+            let initial = seed_binding(&mut handle);
+            let customer = seed_customer(&mut handle);
+            let before = binding_state(&mut handle, initial.task);
+            let failure = handle.rt.block_on(async {
+                let mut conn = fixture_owner_conn().await;
+                let mut txn = conn.begin().await.expect("begin");
+                binding_owner_scope(&mut txn, &handle).await;
+                let pending = BindingIntent {
+                    customer: Some(customer),
+                    ..initial
+                };
+                assert_eq!(
+                    binding_change(&mut txn, pending)
+                        .await
+                        .expect("stage rebind"),
+                    2
+                );
+                let missing_evidence = BindingIntent {
+                    binding_version: 2,
+                    evidence: Uuid::new_v4(),
+                    ..pending
+                };
+                let result = binding_change(&mut txn, missing_evidence).await;
+                txn.commit().await.expect("finish failed transaction");
+                result
+            });
+            assert_eq!(
+                binding_state(&mut handle, initial.task),
+                before,
+                "both changes roll back"
+            );
+            assert_eq!(
+                pg_code(&failure.expect_err("missing evidence aborts the write")),
+                "23503"
+            );
+        },
+    );
+}
+
+#[test]
+fn adr0141_move_revocation_failure_rolls_back() {
+    run_db_fixture::<Fixture, _>(
+        "adr0141_move_revocation_failure_rolls_back",
+        |mut handle| {
+            let initial = seed_binding(&mut handle);
+            let next = project(&mut handle, initial.workspace);
+            let before = binding_state(&mut handle, initial.task);
+            let failure = handle.rt.block_on(async {
+            let mut conn = fixture_owner_conn().await;
+            let mut txn = conn.begin().await.expect("begin");
+            sqlx::query("REVOKE EXECUTE ON FUNCTION coord.revoke_moved_task_customer_binding(uuid,uuid) FROM role_gateway")
+                .execute(&mut *txn).await.expect("inject a late move failure in this transaction");
+            gateway_scope(&mut txn, &handle).await;
+            let moved = set_task_project_in_txn(&mut txn, &handle.auth, initial.task, ProjectId(next),
+                                               &decider(&handle), &[], initial.evidence).await;
+            txn.commit().await.expect("finish failed move transaction");
+            moved
+        });
+            let after = binding_state(&mut handle, initial.task);
+            purge_relations(&mut handle);
+            assert_eq!(
+                after, before,
+                "move failure preserves project, both versions, binding, evidence and relations"
+            );
+            assert_eq!(failure, Err(ErrorCode::Forbidden));
+        },
+    );
+}
+
+#[derive(Clone, Copy)]
+enum BindingRace {
+    Change(BindingIntent),
+    Move { initial: BindingIntent, to: Uuid },
+}
+
+impl BindingRace {
+    async fn scope(self, txn: &mut PgTxn<'_>, handle: &Handle) {
+        match self {
+            Self::Change(_) => binding_owner_scope(txn, handle).await,
+            Self::Move { .. } => gateway_scope(txn, handle).await,
+        }
+    }
+
+    async fn apply(self, txn: &mut PgTxn<'_>, handle: &Handle) -> Result<Option<i64>, String> {
+        match self {
+            Self::Change(intent) => binding_change(txn, intent)
+                .await
+                .map(Some)
+                .map_err(|e| pg_code(&e).to_owned()),
+            Self::Move { initial, to } => set_task_project_in_txn(
+                txn,
+                &handle.auth,
+                initial.task,
+                ProjectId(to),
+                &decider(handle),
+                &[],
+                initial.evidence,
+            )
+            .await
+            .map(|()| None)
+            .map_err(|e| e.as_str().to_owned()),
+        }
+    }
+}
+
+fn binding_race(
+    handle: &Handle,
+    first: BindingRace,
+    second: BindingRace,
+) -> Result<Option<i64>, String> {
+    handle.rt.block_on(async {
+        let (mut a, mut b) = (fixture_owner_conn().await, fixture_owner_conn().await);
+        let a_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut a)
+            .await
+            .expect("first pid");
+        let b_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut b)
+            .await
+            .expect("second pid");
+        let (mut a, mut b) = (
+            a.begin().await.expect("begin first"),
+            b.begin().await.expect("begin second"),
+        );
+        first.scope(&mut a, handle).await;
+        second.scope(&mut b, handle).await;
+        first.apply(&mut a, handle).await.expect("first write");
+        let (result, blocked) = tokio::join!(
+            async {
+                let result = second.apply(&mut b, handle).await;
+                b.commit().await.expect("finish second transaction");
+                result
+            },
+            async {
+                let blocked = tokio::time::timeout(Duration::from_secs(5), async {
+                    loop {
+                        let waiting: bool =
+                            sqlx::query_scalar("SELECT $1 = ANY(pg_blocking_pids($2))")
+                                .bind(a_pid)
+                                .bind(b_pid)
+                                .fetch_one(&mut *a)
+                                .await
+                                .expect("observe PostgreSQL lock wait");
+                        if waiting {
+                            break;
+                        }
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .is_ok();
+                a.commit().await.expect("commit first transaction");
+                blocked
+            }
+        );
+        assert!(
+            blocked,
+            "second transaction must wait for the first on PostgreSQL"
+        );
+        result
+    })
+}
+
+#[test]
+fn adr0141_rebind_and_move_serialize() {
+    run_db_fixture::<Fixture, _>("adr0141_rebind_and_move_serialize", |mut handle| {
+        let mut outcomes = Vec::new();
+        for move_first in [true, false] {
+            let initial = seed_binding(&mut handle);
+            let rebind = BindingRace::Change(BindingIntent {
+                customer: Some(seed_customer(&mut handle)),
+                ..initial
+            });
+            let next = project(&mut handle, initial.workspace);
+            let moved = BindingRace::Move { initial, to: next };
+            let result = if move_first {
+                binding_race(&handle, moved, rebind)
+            } else {
+                binding_race(&handle, rebind, moved)
+            };
+            let after = binding_state(&mut handle, initial.task);
+            outcomes.push((move_first, next, result, after));
+        }
+        let broken = violations(&mut handle);
+        purge_relations(&mut handle);
+        for (move_first, next, result, after) in outcomes {
+            assert_eq!(
+                result,
+                if move_first {
+                    Err("40001".to_owned())
+                } else {
+                    Ok(None)
+                }
+            );
+            assert_eq!(after.versions, (1, if move_first { 2 } else { 3 }));
+            assert_eq!(
+                (after.project, after.binding, after.relations),
+                (next, None, 1)
+            );
+        }
+        assert!(broken.is_empty(), "move mapping remains unique: {broken:?}");
+    });
+}
+
+#[test]
+fn adr0141_rebind_and_revoke_serialize() {
+    run_db_fixture::<Fixture, _>("adr0141_rebind_and_revoke_serialize", |mut handle| {
+        for revoke_first in [true, false] {
+            let initial = seed_binding(&mut handle);
+            let customer = seed_customer(&mut handle);
+            let rebind = BindingRace::Change(BindingIntent {
+                customer: Some(customer),
+                ..initial
+            });
+            let revoke = BindingRace::Change(BindingIntent {
+                customer: None,
+                ..initial
+            });
+            let second = if revoke_first {
+                binding_race(&handle, revoke, rebind)
+            } else {
+                binding_race(&handle, rebind, revoke)
+            };
+            let after = binding_state(&mut handle, initial.task);
+            assert_eq!(
+                second,
+                Err("40001".to_owned()),
+                "only the first confirmation commits"
+            );
+            assert_eq!(after.versions, (0, 2));
+            assert_eq!(after.customer, (!revoke_first).then_some(customer));
+        }
+    });
 }

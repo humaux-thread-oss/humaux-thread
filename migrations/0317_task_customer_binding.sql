@@ -74,3 +74,81 @@ $$;
 ALTER FUNCTION coord.revoke_moved_task_customer_binding(uuid, uuid) OWNER TO role_migration_owner;
 REVOKE ALL ON FUNCTION coord.revoke_moved_task_customer_binding(uuid, uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION coord.revoke_moved_task_customer_binding(uuid, uuid) TO role_gateway;
+
+CREATE FUNCTION coord.change_task_customer_binding(
+  p_tenant_id uuid, p_task_id uuid, p_project_id uuid, p_workspace_ids uuid[],
+  p_task_version bigint, p_binding_version bigint, p_customer_id uuid,
+  p_identity_ids uuid[], p_customer_role_ids uuid[], p_evidence_id uuid
+) RETURNS bigint
+LANGUAGE plpgsql SECURITY INVOKER
+SET search_path = pg_catalog
+AS $$
+DECLARE
+  v_project_id uuid;
+  v_task_version bigint;
+  v_binding_version bigint;
+BEGIN
+  IF p_tenant_id IS NULL OR p_tenant_id IS DISTINCT FROM NULLIF(current_setting('humaux.tenant_id', true), '')::uuid THEN
+    RAISE EXCEPTION 'task binding outside transaction tenant' USING ERRCODE = '42501';
+  END IF;
+
+  SELECT task.project_id, task.task_project_version, task.customer_binding_version
+    INTO v_project_id, v_task_version, v_binding_version
+    FROM coord.tasks task
+   WHERE task.tenant_id = p_tenant_id AND task.task_id = p_task_id
+   FOR UPDATE;
+  IF NOT FOUND OR NOT private.declared_project_visible(p_tenant_id, v_project_id, p_workspace_ids) THEN
+    RAISE EXCEPTION 'task binding target unavailable' USING ERRCODE = 'P0002';
+  END IF;
+  IF v_project_id IS DISTINCT FROM p_project_id OR v_task_version IS DISTINCT FROM p_task_version
+     OR v_binding_version IS DISTINCT FROM p_binding_version THEN
+    RAISE EXCEPTION 'task binding changed' USING ERRCODE = '40001';
+  END IF;
+
+  IF p_customer_id IS NOT NULL AND (
+    NOT EXISTS (SELECT 1 FROM private.subjects s WHERE s.tenant_id = p_tenant_id
+                   AND s.subject_id = p_customer_id AND s.merged_into IS NULL)
+    OR EXISTS (SELECT 1 FROM unnest(p_identity_ids) AS ids(subject_id)
+                WHERE NOT EXISTS (SELECT 1 FROM private.subjects s
+                                   WHERE s.tenant_id = p_tenant_id AND s.subject_id = ids.subject_id))
+    OR EXISTS (SELECT 1 FROM unnest(p_customer_role_ids) AS ids(subject_id)
+                WHERE NOT EXISTS (SELECT 1 FROM private.subject_roles r
+                                   WHERE r.tenant_id = p_tenant_id AND r.subject_id = ids.subject_id AND r.role = 'CUSTOMER'))
+  ) THEN
+    RAISE EXCEPTION 'task binding subject unavailable' USING ERRCODE = '22023';
+  END IF;
+
+  UPDATE coord.tasks SET customer_binding_version = v_binding_version + 1
+   WHERE tenant_id = p_tenant_id AND task_id = p_task_id;
+
+  -- A2 owns evidence creation and receipt consumption in the caller's transaction.
+  IF p_customer_id IS NULL THEN
+    IF NOT EXISTS (SELECT 1 FROM private.evidence_objects
+                    WHERE tenant_id = p_tenant_id AND evidence_id = p_evidence_id) THEN
+      RAISE EXCEPTION 'task binding evidence unavailable' USING ERRCODE = '23503';
+    END IF;
+    DELETE FROM coord.task_customer_bindings WHERE tenant_id = p_tenant_id AND task_id = p_task_id;
+  ELSE
+    INSERT INTO coord.task_customer_bindings (
+      tenant_id, task_id, confirmed_project_id, customer_subject_id, identity_subject_ids,
+      customer_role_subject_ids, authorization_evidence_id, confirmation_method, binding_version
+    ) VALUES (
+      p_tenant_id, p_task_id, v_project_id, p_customer_id, p_identity_ids,
+      p_customer_role_ids, p_evidence_id, 'OWNER_CONSOLE', v_binding_version + 1
+    ) ON CONFLICT (tenant_id, task_id) DO UPDATE
+       SET confirmed_project_id = EXCLUDED.confirmed_project_id,
+           customer_subject_id = EXCLUDED.customer_subject_id,
+           identity_subject_ids = EXCLUDED.identity_subject_ids,
+           customer_role_subject_ids = EXCLUDED.customer_role_subject_ids,
+           authorization_evidence_id = EXCLUDED.authorization_evidence_id,
+           binding_version = EXCLUDED.binding_version;
+  END IF;
+  RETURN v_binding_version + 1;
+END;
+$$;
+
+ALTER FUNCTION coord.change_task_customer_binding(uuid, uuid, uuid, uuid[], bigint, bigint, uuid, uuid[], uuid[], uuid)
+  OWNER TO role_migration_owner;
+REVOKE ALL ON FUNCTION coord.change_task_customer_binding(uuid, uuid, uuid, uuid[], bigint, bigint, uuid, uuid[], uuid[], uuid)
+  FROM PUBLIC, role_gateway, role_private_worker, role_consolidation_worker, role_public_worker,
+       role_retrieval_worker, role_batch_issuer, role_maintenance, role_admin, role_health_reader;
