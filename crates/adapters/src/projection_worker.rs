@@ -2195,14 +2195,10 @@ pub async fn run_claimed_pass_for_run(
     claimed_pass(shared, cfg, Some(only_run)).await
 }
 
-struct FnCardEmbedder<F>(F);
+struct FnCardEmbedder(ProjectionEmbedding);
 
 #[async_trait::async_trait]
-impl<F, Fut> CardEmbedder for FnCardEmbedder<F>
-where
-    F: Fn(TenantId, u32, Vec<SealedRetrievalCard>, Vec<Uuid>) -> Fut + Send + Sync,
-    Fut: Future<Output = Result<Vec<Vec<f32>>, ErrorCode>> + Send,
-{
+impl CardEmbedder for FnCardEmbedder {
     async fn embed_cards(
         &self,
         tenant_id: TenantId,
@@ -2218,14 +2214,41 @@ struct ProjectionWorkerAdapter {
     deps: SharedProjectionDeps,
 }
 
-/// Process-assembly constructor for [`humaux_application::projection_execution::ProjectionWorkerPort`]:
-/// keeps [`SharedProjectionDeps`] and [`CardEmbedder`] inside the adapter boundary so the worker entry
-/// crate wires only runtime dependencies.
+type ProjectionEmbedding = Box<
+    dyn Fn(
+            TenantId,
+            u32,
+            Vec<SealedRetrievalCard>,
+            Vec<Uuid>,
+        ) -> Pin<Box<dyn Future<Output = Result<Vec<Vec<f32>>, ErrorCode>> + Send>>
+        + Send
+        + Sync,
+>;
+
+type ProjectionWorkerFactory =
+    fn(
+        RetrievalWorkerDbPool,
+        ProjectionAffectReadPort,
+        ProjectionEmbedding,
+        Arc<LocalSecretScanner>,
+        Arc<dyn IntraCellHttpTransport>,
+        Arc<dyn Fn() -> Option<CellAccessPermit> + Send + Sync>,
+        String,
+        u32,
+        ProcessorId,
+        Arc<dyn Fn(Duration) -> Sleep + Send + Sync>,
+    ) -> Arc<dyn humaux_application::projection_execution::ProjectionWorkerPort>;
+
+impl RetrievalWorkerDbPool {
+    /// Keeps the role-scoped projection adapter out of the process's runtime wiring (ADR-0139).
+    pub const PROJECTION_WORKER_PORT: ProjectionWorkerFactory = projection_worker_port;
+}
+
 #[allow(clippy::too_many_arguments)]
-pub fn projection_worker_port<F, Fut>(
+fn projection_worker_port(
     pool: RetrievalWorkerDbPool,
     read_affects: ProjectionAffectReadPort,
-    embed_cards: F,
+    embed_cards: ProjectionEmbedding,
     scanner: Arc<LocalSecretScanner>,
     transport: Arc<dyn IntraCellHttpTransport>,
     mint_permit: Arc<dyn Fn() -> Option<CellAccessPermit> + Send + Sync>,
@@ -2233,11 +2256,7 @@ pub fn projection_worker_port<F, Fut>(
     dimension: u32,
     processor_id: ProcessorId,
     sleep: Arc<dyn Fn(Duration) -> Sleep + Send + Sync>,
-) -> Arc<dyn humaux_application::projection_execution::ProjectionWorkerPort>
-where
-    F: Fn(TenantId, u32, Vec<SealedRetrievalCard>, Vec<Uuid>) -> Fut + Send + Sync + 'static,
-    Fut: Future<Output = Result<Vec<Vec<f32>>, ErrorCode>> + Send + 'static,
-{
+) -> Arc<dyn humaux_application::projection_execution::ProjectionWorkerPort> {
     Arc::new(ProjectionWorkerAdapter {
         deps: SharedProjectionDeps {
             pool,

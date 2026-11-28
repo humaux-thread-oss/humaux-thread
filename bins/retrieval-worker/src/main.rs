@@ -64,7 +64,6 @@ use std::{
 };
 
 use humaux_adapters::postgres::RetrievalWorkerDbPool;
-use humaux_adapters::projection_worker::projection_worker_port;
 use humaux_application::projection_execution::{
     BackoffConfig, FingerprintInputs, PassConfig, PassOutcome, ProjectionRuntimePort,
     ProjectionWorkerPort, WorkerOutcome, run_projection_worker,
@@ -78,7 +77,7 @@ use humaux_infra_cell::{
     authorize_cell_access,
 };
 use humaux_local_secret_scan::{LocalSecretScanner, LocalSecretScannerConfig, SealedRetrievalCard};
-use humaux_retrieval_provider::adapters::embedding_provider_for_worker;
+use humaux_retrieval_provider::adapters::WORKER_EMBEDDING_PROVIDER;
 use humaux_retrieval_provider::contract::{EmbeddingModelDescriptor, EmbeddingProvider, ModelId};
 use humaux_retrieval_provider::metrics as provider_metrics;
 use humaux_telemetry::metrics::{
@@ -533,10 +532,12 @@ impl ProjectionRuntimePort for WorkerRuntime {
             };
         let transport: Arc<dyn IntraCellHttpTransport> = self.transport.clone();
         let registry = self.registry.clone();
-        let port = projection_worker_port(
+        let port = (RetrievalWorkerDbPool::PROJECTION_WORKER_PORT)(
             pool,
             humaux_adapters::affect_repo::read_projection_affects,
-            embed_cards,
+            Box::new(move |tenant_id, dimension, cards, memory_ids| {
+                Box::pin(embed_cards(tenant_id, dimension, cards, memory_ids))
+            }),
             self.scanner.clone(),
             transport,
             // ADR-0052 D-F: one permit per ticket, so no permit outlives its PERMIT_TTL.
@@ -707,13 +708,6 @@ fn egress_processor_id() -> Result<ProcessorId, String> {
     Ok(ProcessorId(id))
 }
 
-/// ponytail: a per-memory `DisclosureSource` attribution needs the model catalog the "ponytail:
-/// descriptor from env" note above already names as missing — a fixed batch-level
-/// `DisclosureSource` stands in until that registry exists (tracked in coord task 7e6da2f9).
-/// It is only ever reached by `embed_cards` (no memory ids); the projection path this binary
-/// actually drives calls `embed_cards_for_memories`, which builds one real
-/// `DisclosureSource::Memory` per card. Shared by both `--run-once` (wrapped as `CardEmbedder`)
-/// and `--serve-rpc` (used directly as `EmbeddingProvider`).
 async fn build_embedding_provider(
     dsn: &str,
     dimension: u32,
@@ -739,7 +733,7 @@ async fn build_embedding_provider(
     })?;
     // §78.1: the provider is configuration, not code — the id selects the adapter inside
     // `humaux_retrieval_provider::adapters` (§19 Gate 3/7 keeps the concrete type there).
-    let provider = embedding_provider_for_worker(
+    let provider = (WORKER_EMBEDDING_PROVIDER)(
         &required("HUMAUX_RETRIEVAL_WORKER_EMBEDDING_PROVIDER")?,
         embedder_pool,
         egress_processor_id()?,
