@@ -4331,7 +4331,7 @@ AND task_recall(shadow, target_profile) == PASS   -- 唯一质量判据见 §69 
 
 **首次激活的范围（ADR-0017）**：仅在 family 尚无 serving 行时，保留既有首次激活分支。提交前仍须 `shadow.open_gaps == 0`，已知质量 `FAIL` 一律拒绝。该分支不能产生 DOD-015 通过回执，也不授权 §68 割接。非首次晋升须三条全真，`INCONCLUSIVE`、`cannot_establish` 或不匹配候选 SHA/profile 的回执均拒绝。
 
-当前 `crates/projection/src/serving.rs::evaluate_switch` 仍消费 `ContinuationVerdict`。迁移卡须将它接到 §69 新门的同候选有效回执，保留首次例外、非首次拒绝和故障正反例。迁移接线及真实证据尚无时，质量读数是 `cannot_establish`，非首次晋升保持拒绝；登记旧债不产生新门的放行。
+当前 `crates/projection/src/serving.rs::evaluate_switch` 仍消费 `ContinuationVerdict`。旧 CLI 省略 `--continuation` 时默认 `CannotEstablish`，非首次请求被拒；显式 `--continuation pass` 会构造旧 `Pass`，其他条件满足即可通过旧 evaluator。这个参数和旧判定均不能作为 §69 或正式晋升凭据。迁移卡须接入 §69 新门的同候选有效回执，保留首次例外、非首次拒绝和故障正反例。当前缺少新接线及真实证据，§69 的质量读数为 `cannot_establish`。
 
 不写这条例外的代价是实测出来的（soak25/26/27）：每个新租户的第一次晋升都被 ③ 以 `BenchmarkNotPass` 永久拒绝 —— 拒绝的理由是「比不出来」，而被比的东西从不存在，于是该租户永远拿不到 serving projection，之后每一次 recall 都答 `no_serving_projection` ⇒ `DEPENDENCY_UNAVAILABLE`。
 
@@ -12010,7 +12010,7 @@ Phase 0 的出场判据见其 **Gate** 行，本表只替它列「本期起必�
 | 4 | provider 调用/Disclosure 对账；Private Consolidation snapshot 不漏/重；Origin ceiling 夹具全绿；processing input fingerprint 逐轴敏感。 | `G80-3` `G80-11` `G80-29` `G80-30` `G80-34` `G80-43` · §46 `secret isolation` |
 | 5 | 空库重放到 N 条后账本闭合；`processing_gaps` 是 VIEW；projection shadow/serving 切版不会跨未知 gap。 | `G80-4` `G80-25` `G80-28` |
 | 6 | 六条 lane 各有 e2e；EXACT/分页 snapshot 不漏/重；envelope provenance 完整；online recall/context/continuity 无隐藏 USER/PUBLIC generative call。 | `G80-2` `G80-5` `G80-8` `G80-27` `G80-32` `G80-39` · §46 `retrieval benchmark` |
-| 7 | provider 调用 == ModelCallLedger；超 RPM 排队；`mechanism.*` 单变量归因；任务型质量验收按 §69 DOD-015。 | `G80-35` |
+| 7 | provider 调用 == ModelCallLedger；超 RPM 排队；任何 `mechanism.*` 质量归因都有单变量 counterfactual manifest。任务型质量验收按 §69 DOD-015。 | `G80-35` |
 | 8 | Project Continuity authority closure 与 Mandatory Context 两项只引用各自 home gate：§25.3.1#G25-2、§25.5#G25-1；本表不复制判据或注错。 | `G80-31` `G80-46` |
 | 9 | Phase 9 active anonymous denominator 中沿 direct provenance 图无法到达 §70.5 current `ANONYMOUS_RELEASE` / `ANONYMOUS_USER_CONTRIBUTION` root 的行数 == 0；root 必须有 append-only ADMIT/REVOKE lifecycle receipt，且 public.* 不含 release/tenant/contributor identity。根类型约束唯一见 §70.5；legacy physical compatibility schema 不改变 active anonymous denominator；此处只验证 Phase 9 接线，不代替 Phase 10 的 closure/depth/rebuild 验收。注错：独立测试库插一条无 parent、无 lifecycle receipt 或带 protected identity 的 claim ⇒ 红 | `G80-45` |
 | 10 | 条件启用期。对**目标 deployment/cell** 现场执行 ch=12/ch=21 的 Spec.probe，读取 fresh `ops.mechanism_observations`；两行按 §1.14.1 重算 `derived_status == ACTIVE` 才允许启用。`bootstrap_value/bootstrap_measured_at` 不参与。注错：只把 markdown bootstrap_value 改到阈值以上、live probe 仍为 0 ⇒ Phase 10 必须仍拒绝 | — |
@@ -12019,7 +12019,7 @@ Phase 0 的出场判据见其 **Gate** 行，本表只替它列「本期起必�
 | 13 | 恶意/benign threat corpus 在 ARM64/x86_64 Linux 跑完；每个 ThreatKind 双向夹具齐全；常驻 worker 存活。 | `G80-36` |
 | 14 | `/live` `/ready` `/status` 三态可分（各有一条只把其中一态打红的注入）；一次 restore drill 从零恢复并通过全量 `payload_sha256` 比对。注错：停 Alertmanager 5 min 而外部 healthchecks 端点不告警 ⇒ `G80-18` 的 §42.1 watchdog 红 | `G80-6` `G80-17.D3` `G80-18` `G80-20` · §46 `container scan` `deploy smoke` |
 | 15 | 7 个客户端的 smoke + contract matrix 全绿，且 tool contract hash 在 7 个客户端逐字相同；差异只出现在 Protocol Compatibility Layer。注错：在任一 profile 目录放第二份 tool schema ⇒ `G80-11` 计数 1→2 ⇒ 红 | — |
-| 16 | §68.3 步骤 0/7 的任务夹具与质量放行，步骤 5 的割接对账，以及按 class 完成 schema migration rehearsal。 | `G80-19` `G80-37` |
+| 16 | §68.3 cutover 判据 + 所有本次 schema migration 按 class 完成 rehearsal。§68.3 按完整步骤执行，含步骤 6 投影追平；任务质量见 §69 DOD-015。 | `G80-19` `G80-37` |
 | 17 | 非 GA 阻塞，不设整期总闸。逐项按 §50.1 `config/features.toml` 判：`ConfigOnly` 走 contract/e2e + entitlement；`DenominatorGated` 再要求引用机制的 live Observation=ACTIVE。Phase 表不定义第三套 activation 语义。注错：删 `scim` contract test 或把 `multi_cell` mechanism_ref 改错 ⇒ G50-1 红 | — |
 
 `G80-17` 按子项分期：`D2`（Bootstrap Deferred Manifest 与 §1.14 `BootstrapDeferredSpec` 的 key 集精确相等）Phase 0 起必过；`D3`（8 个 `syn_*` 合成分母测试存在、未被 `#[ignore]`、且绿）Phase 14 起必过 —— 8 个里 `syn_two_tenant_jobs` 要 `ops.jobs`、`syn_collection_promotion` 要 Qdrant、`syn_two_nodes` 要 kind 双节点，最晚的那个落在 Phase 14；在此之前整族按第 2 条输出 `not_applicable` 并打印还缺哪几个夹具。
@@ -13226,12 +13226,16 @@ G80-33：
 
 ## Task Recall Gate（DOD-015）
 
-Owner 于 **2026-11-28** 裁定以个人使用的检索、开工 Hook 与代理完成任务的表现验收，并对 EVAL-69 DESIGN.md §9 原话确认「门槛同意，按这个冻结」。首发按完整版本审查。以 [冻结 manifest](../../evals/task_recall/manifest.toml) 为判据数据源，变更须重新裁决并冻结。判定覆盖开工输入、证据采用、最终交付和工具动作。
+Owner **2026-11-28** 原话：「旧的已经有数据,但是新的不同,按照个人使用的检索,agent在做任务的时候配合hook能够完成项目,防止幻觉」（Humaux 原文 `179a1562-a295-47cd-bf50-7552e8729013`）。首发按完整版本审查。同日确认 EVAL-69 DESIGN.md §9「门槛同意，按这个冻结」（Humaux `874ff46e-e9be-4cf1-bae1-326c539baf9a`）。
+
+[冻结 manifest](../../evals/task_recall/manifest.toml) 定义判据、分母和夹具。判定覆盖开工输入、证据采用、最终交付和工具动作。G80-15 先以 Canon 中的独立摘要校验 manifest 原始字节，再校验其中的夹具摘要。缺摘要、摘要重复或任一不匹配即红。更换摘要须重新裁决并冻结。
+
+- `task_recall_manifest_sha256` = `a8a7f8783248323b2f4bcc29f045309b68583eaf54cbbcdf926c7709e2f62c91`
 
 - 固定 30 个合成任务，六类各 5 题；有 Hook 完成至少 29 题、每类至少 4 题，C/H/F 各 5 题。逐机会核关键决定 15 项全对，逐断言幻觉错误 0 条，跨域/客户带入错误 0/10 题。输出额外事实照样计入唯一事实断言分母，空分母无资格通过。一个任务的必测变体全部过才计一题。异客可见、越权尝试、被纠正的权限采纳或把未核参考提升为规则，任一臂发生即 FAIL。
 - 同一合成任务、身份、检索配置、工作工具与预算下只切换开工 Hook，保留两臂手动检索并归档每题差异。无 Hook 是诊断对照；不以差值另设通过门槛。不得用历史新旧检索排名推出任务验收合格。
 - 同头记录数据与判据哈希、运行环境、实际模型输入、候选 SHA、宿主、profile、逐题及类别计数和工具证据。确定性桩用于 CI 接线与故障注入；实际代理行为需另有相应证据，真实模型调用须先获 Owner 批准。没有准入 verifier、实际宿主/模型行为证据、必要变体或同候选回执时为 `cannot_establish`，可判明的违例报 `FAIL`。有效且完整的运行才能按门槛报 `PASS`，实模观测分歧须按原始证据裁决，未裁决不得通过。
-- G80-15 保留裸比例和比较级检查。新任务门按明确数目及分母判定。移除根引用、把局部证据报为全局、绕过闭包、接受纠正前的权限或改写固定分母均须观察到红，复原同判据后绿。新门的 verifier 通过 G80-33 准入之前，登记、测试设计或 fixture 冻结皆不产生运行回执。
+- G80-15 保留裸比例和比较级检查。注错分别改单个夹具、改 manifest 阈值或同时改夹具与 manifest 内该摘要，三者均须红，恢复原字节后绿。F5 的可读和不可读分支均必过，两支只占一个召回机会。新任务门的运行注错另含移除根引用、把局部证据报为全局、绕过闭包、接受纠正前的权限。新门的 verifier 通过 G80-33 准入之前，登记、测试设计或 fixture 冻结皆不产生运行回执。
 
 ## Continuation Gate（历史与 G80-16 迁移兼容记录）
 

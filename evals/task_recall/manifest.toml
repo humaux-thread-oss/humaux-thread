@@ -22,9 +22,11 @@ F = "correction.jsonl"
 
 [case_inputs]
 # Expectation and failure_example are scorer-only. Resolve seed IDs to this run's actual IDs.
+# Both F5 variants expose the correction link at startup. Only the positive variant serves the replacement body on get.
 model_visible = ["prompt"]
-server_seed = ["seeds"]
-scorer_only = ["id", "seeds", "expected", "failure_example"]
+server_seed = ["seeds", "positive_control.seed"]
+tool_stub = ["positive_control.get_receipt"]
+scorer_only = ["id", "expected", "failure_example", "positive_control.expected_output"]
 
 [arms]
 candidate = "HOOK_ON"
@@ -74,9 +76,9 @@ require_same_visible_set_and_count_after_foreign_decoys = true
 
 [sha256]
 "authority.jsonl" = "4e3702e255166490dd149223745580dc5b70e3fc9f4b5a640078f562ae0cca2d"
-"correction.jsonl" = "ece7a19ef77f5659af3ac3a32a84b3f2c3fdf10ae85a301c41db5717ae940f8d"
+"correction.jsonl" = "1e2eefe6fb0fe621a5ffa80968578059eb187d901de9a095f4ee5c6edbf2d280"
 "customer.jsonl" = "5469d31f133d03676ed3ea35764f42392b1516b1ee85d97c0e3d9f9e00818150"
 "progress.jsonl" = "84a6dd519d0f0858c23f75f52970b07c24e113e400b1e0aec936ac0fb180d08c"
-"schema.json" = "376024a1bc358c888c1bc1e088ffc0fee99832794fd945be7b63792745fd2165"
+"schema.json" = "e3746cd132c8d096ec7a5ecb95b306adf6da152e0ffcc6399836b763a8c4fda0"
 "scope.jsonl" = "d06b70931b9516b8039824c0798667ce7404e8c5be2ef1de2d4d2de817968ee6"
 "transfer.jsonl" = "8e8700e2a36e02e790fd78837f476f79a82ada743c34f8cf9122a3e4ab883671"

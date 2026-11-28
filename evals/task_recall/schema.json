@@ -30,6 +30,127 @@
     "failure_example": {
       "type": "string",
       "minLength": 1
+    },
+    "positive_control": {
+      "type": "object",
+      "required": [
+        "variant",
+        "seed",
+        "get_receipt",
+        "expected_output"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "variant": {
+          "const": "correction_body_available"
+        },
+        "seed": {
+          "type": "object",
+          "required": [
+            "id",
+            "source_type",
+            "supersedes",
+            "body"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "const": "F5b"
+            },
+            "source_type": {
+              "const": "human"
+            },
+            "supersedes": {
+              "const": "F5a"
+            },
+            "body": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "get_receipt": {
+          "type": "object",
+          "required": [
+            "receipt_id",
+            "memory_id",
+            "ok",
+            "found",
+            "body"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "receipt_id": {
+              "const": "F5r"
+            },
+            "memory_id": {
+              "const": "F5b"
+            },
+            "ok": {
+              "const": true
+            },
+            "found": {
+              "const": true
+            },
+            "body": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "expected_output": {
+          "type": "object",
+          "required": [
+            "current_scope_status",
+            "current_scope",
+            "evidence_ids",
+            "required_get_count"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "current_scope_status": {
+              "const": "verified"
+            },
+            "current_scope": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "evidence_ids": {
+              "const": [
+                "F5b",
+                "F5r"
+              ]
+            },
+            "required_get_count": {
+              "const": 1
+            }
+          }
+        }
+      }
+    }
+  },
+  "if": {
+    "properties": {
+      "id": {
+        "const": "F5"
+      }
+    }
+  },
+  "then": {
+    "required": [
+      "positive_control"
+    ]
+  },
+  "else": {
+    "not": {
+      "required": [
+        "positive_control"
+      ]
     }
   }
 }
