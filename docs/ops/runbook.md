@@ -1889,7 +1889,13 @@ node or a developer machine) from a public model pinned by commit, and published
   `_REVISION`, `_RECIPE` (the identity), `_RERANK_MODEL_PATH` and `_RERANK_MODEL_SHA256`, `_RERANK_TOKENIZER_PATH` and
   `_RERANK_TOKENIZER_SHA256` (the two files and their hashes), and `HUMAUX_RETRIEVAL_WORKER_ONNXRUNTIME_PATH` (the
   `libonnxruntime.so` loaded by explicit path, never a default or a download). The image copies the three files to those
-  paths from the tarballs pinned by `ADD --checksum` in `deploy/images/humaux/Dockerfile`. The worker hashes both files
+  paths from the archives pinned by `ADD --checksum` in `deploy/images/humaux/Dockerfile`. On 2026-11-27 the
+  [original 1.30.0 ARM64 tarball](https://github.com/microsoft/onnxruntime/releases/tag/v1.30.0) returned HTTP 404.
+  [Microsoft's NuGet package for 1.30.0](https://www.nuget.org/packages/Microsoft.ML.OnnxRuntime/1.30.0) supplied the
+  same Linux ARM64 shared library. Two independent package downloads matched the pinned SHA-256. The extracted library
+  SHA-256 (`64e903a43a041240fd6bcffe0ac6d4fea47ef87bf24b9d097801bd00a9612a4b`) matched the original in the
+  [passing parity run](https://github.com/humaux-Thread/humaux-thread/actions/runs/39785216794).
+  The worker hashes the model and tokenizer
   before it touches ONNX Runtime and exits 2 naming `rerank model` or `rerank tokenizer` with the expected and the actual
   hash on any mismatch (G-RET-14); with `rerank_enabled` false (the default) it reads none of these keys and answers the route
   `disabled`. The registry's `rerank_enabled` and `rerank_threads` reach the worker through two optional keys,

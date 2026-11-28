@@ -1,0 +1,38 @@
+trait Primary {
+    #[inline(never)]
+    fn assemble(&self) -> u8 { 1 }
+}
+
+trait Other {
+    #[inline(never)]
+    fn assemble(&self) -> u8 { 3 }
+}
+
+struct Overridden;
+struct Inherited;
+struct GenericOverride;
+struct GenericInherited;
+
+impl Primary for Overridden {
+    #[inline(never)]
+    fn assemble(&self) -> u8 { 2 }
+}
+impl Primary for Inherited {}
+impl Other for Overridden {}
+impl Primary for GenericOverride {
+    #[inline(never)]
+    fn assemble(&self) -> u8 { 4 }
+}
+impl Primary for GenericInherited {}
+
+fn override_case() -> u8 { Primary::assemble(&Overridden) }
+fn default_case() -> u8 { Inherited.assemble() }
+fn same_name_case() -> u8 { Other::assemble(&Overridden) }
+
+#[inline(never)]
+fn generic<T: Primary>(value: &T) -> u8 { value.assemble() }
+
+fn main() {
+    std::hint::black_box((override_case(), default_case(), same_name_case(),
+                          generic(&GenericOverride), generic(&GenericInherited)));
+}
