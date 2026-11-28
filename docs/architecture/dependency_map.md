@@ -145,6 +145,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.project_task_relations`
 - writes `coord.tasks`
 - writes `coord.workspace_unfiled_projects`
+- executes `coord.revoke_moved_task_customer_binding`
 - executes `private.declared_project_visible`
 - executes `private.register_continuity_project`
 - service `PostgreSQL(role_gateway)`
@@ -798,6 +799,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `control.usage_reservations`
 - reads `control.workspace_memberships`
 - reads `control.workspaces`
+- reads `coord.task_customer_bindings`
 - reads `coord.workspace_unfiled_projects`
 - reads `ops.anonymous_public_revocations`
 - reads `ops.backup_receipts`
@@ -2008,6 +2010,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.project_task_relations`
 - writes `coord.tasks`
 - writes `coord.workspace_unfiled_projects`
+- executes `coord.revoke_moved_task_customer_binding`
 - executes `private.declared_project_visible`
 - executes `private.register_continuity_project`
 - service `PostgreSQL(role_gateway)`
@@ -3005,6 +3008,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.project_task_relations`
 - writes `coord.tasks`
 - writes `coord.workspace_unfiled_projects`
+- executes `coord.revoke_moved_task_customer_binding`
 - executes `private.declared_project_visible`
 - executes `private.register_continuity_project`
 - service `PostgreSQL(role_gateway)`
@@ -3829,6 +3833,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `control.usage_reservations`
 - reads `control.workspace_memberships`
 - reads `control.workspaces`
+- reads `coord.task_customer_bindings`
 - reads `coord.workspace_unfiled_projects`
 - reads `ops.anonymous_public_revocations`
 - reads `ops.backup_receipts`
@@ -4386,6 +4391,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.project_task_relations`
 - writes `coord.tasks`
 - writes `coord.workspace_unfiled_projects`
+- executes `coord.revoke_moved_task_customer_binding`
 - executes `private.declared_project_visible`
 - executes `private.register_continuity_project`
 - service `PostgreSQL(role_gateway)`
@@ -5273,6 +5279,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.project_task_relations`
 - writes `coord.tasks`
 - writes `coord.workspace_unfiled_projects`
+- executes `coord.revoke_moved_task_customer_binding`
 - executes `private.declared_project_visible`
 - executes `private.register_continuity_project`
 - service `PostgreSQL(role_gateway)`
@@ -8601,6 +8608,38 @@ executed by:
 - (no process): `adapters::tests::mcp_chooser_storage`
 - (no process): `gateway::tests::oauth_chooser`
 - process(humaux-gateway): `adapters::oauth_repo`
+
+### `coord.change_task_customer_binding`
+read by:
+
+written by:
+
+executed by:
+- (no process): `adapters::tests::coord_task_project`
+
+### `coord.revoke_moved_task_customer_binding`
+read by:
+
+written by:
+
+executed by:
+- (no process): `adapters::tests::coord_task_project`
+- process(cargo-xtask): `adapters::coord_task_repo`
+- process(humaux-gateway): `adapters::coord_task_repo`
+- process(humaux-maintenance): `adapters::coord_task_repo`
+- process(humaux-private-worker): `adapters::coord_task_repo`
+- process(humaux-retrieval-worker): `adapters::coord_task_repo`
+
+### `coord.task_customer_bindings`
+read by:
+- (no process): `adapters::tests::coord_task_project`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+- (no process): `adapters::tests::coord_task_project`
+
+executed by:
 
 ### `coord.task_runs`
 read by:
@@ -12565,6 +12604,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::contribution_eligibility`
+- (no process): `adapters::tests::coord_task_project`
 - (no process): `adapters::tests::subject_registry_rls`
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::semantic_recall_wiring`
@@ -12590,6 +12630,7 @@ read by:
 written by:
 - (no process): `adapters::tests::applicability`
 - (no process): `adapters::tests::contribution_eligibility`
+- (no process): `adapters::tests::coord_task_project`
 - (no process): `adapters::tests::forget_preview`
 - (no process): `adapters::tests::memory_affects`
 - (no process): `adapters::tests::memory_attribution`
@@ -14627,6 +14668,7 @@ executed by:
 - `xtask::soak`
 
 ### `PostgreSQL(role_migration_owner)`
+- `adapters::tests::coord_task_project`
 - `adapters::tests::cost_repo`
 - `adapters::tests::forget_confirm`
 - `adapters::tests::health_snapshot`
@@ -16202,6 +16244,7 @@ modules naming it:
 - `adapters::tests::contribution_repo`
 - `adapters::tests::contribution_self_principal_authority_0133`
 - `adapters::tests::coord_rls`
+- `adapters::tests::coord_task_project`
 - `adapters::tests::coord_task_run`
 - `adapters::tests::core_never_auto`
 - `adapters::tests::credential_grants`
