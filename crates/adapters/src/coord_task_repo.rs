@@ -1,7 +1,7 @@
 //! `adapters::coord_task_repo` — M18's task→project authority: the one writer of `coord.tasks.project_id`, which in the
 //!   same transaction closes and opens the Project CONTAINS Task revisions that mirror it (ADR-0102 D-A, D-C).
 //! Depends-on: crates=[humaux-domain, sqlx]; services=[PostgreSQL(role_gateway) r=[private.project_task_relations]
-//!   w=[coord.tasks, coord.workspace_unfiled_projects] x=[private.declared_project_visible,
+//!   w=[coord.tasks, coord.workspace_unfiled_projects] x=[coord.revoke_moved_task_customer_binding, private.declared_project_visible,
 //!   private.register_continuity_project]]; env=[]; modules=[adapters::relation_repo, domain::continuity,
 //!   domain::coordination, domain::error, domain::identity, domain::ids, domain::relation]
 //! Called-by: [adapters::coord_repo, tests]
@@ -332,7 +332,7 @@ async fn open_edge(
 /// 4. `t` is one `clock_timestamp()` read after the lock: the close's upper bound and the open's lower bound;
 /// 5. every segment of the old edge that reaches `t` ends at `t` (skipped when the old project is an Unfiled project);
 /// 6. the new edge is opened at `t` (skipped when `project` is an Unfiled project: Unfiled carries no CONTAINS);
-/// 7. ADR-0141: the placement update advances both versions and its DB trigger revokes the current binding under
+/// 7. ADR-0141: the placement update advances both versions and revokes the old project's binding under
 ///    the same lock, so a move out and back cannot make an earlier confirmation current again.
 ///
 /// Two concurrent moves of one task take turns on the row lock, and the second one reads the project the first
@@ -402,6 +402,12 @@ pub async fn set_task_project_in_txn(
     .execute(&mut **txn)
     .await
     .map_err(db_error)?;
+    sqlx::query("SELECT coord.revoke_moved_task_customer_binding($1, $2)")
+        .bind(tenant)
+        .bind(task.0)
+        .execute(&mut **txn)
+        .await
+        .map_err(db_error)?;
     Ok(())
 }
 

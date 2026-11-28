@@ -51,23 +51,26 @@ REVOKE ALL ON coord.task_customer_bindings FROM PUBLIC, role_gateway, role_priva
   role_batch_issuer, role_maintenance, role_admin;
 GRANT SELECT ON coord.task_customer_bindings TO role_gateway;
 
-CREATE FUNCTION coord.revoke_task_customer_binding_on_move() RETURNS trigger
+CREATE FUNCTION coord.revoke_moved_task_customer_binding(p_tenant_id uuid, p_task_id uuid) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog
-SET humaux.tenant_id = ''
 AS $$
+DECLARE
+  v_project_id uuid;
 BEGIN
-  PERFORM set_config('humaux.tenant_id', OLD.tenant_id::text, true);
-  DELETE FROM coord.task_customer_bindings
-   WHERE tenant_id = OLD.tenant_id AND task_id = OLD.task_id;
-  RETURN NULL;
+  SELECT t.project_id INTO v_project_id
+    FROM coord.tasks t
+   WHERE t.tenant_id = p_tenant_id AND t.task_id = p_task_id
+     AND t.tenant_id = NULLIF(current_setting('humaux.tenant_id', true), '')::uuid
+   FOR UPDATE;
+  IF FOUND THEN
+    DELETE FROM coord.task_customer_bindings b
+     WHERE b.tenant_id = p_tenant_id AND b.task_id = p_task_id
+       AND b.confirmed_project_id <> v_project_id;
+  END IF;
 END;
 $$;
 
-ALTER FUNCTION coord.revoke_task_customer_binding_on_move() OWNER TO role_migration_owner;
-REVOKE ALL ON FUNCTION coord.revoke_task_customer_binding_on_move() FROM PUBLIC;
-
-CREATE TRIGGER task_customer_binding_project_move
-  AFTER UPDATE OF project_id ON coord.tasks
-  FOR EACH ROW WHEN (OLD.project_id IS DISTINCT FROM NEW.project_id)
-  EXECUTE FUNCTION coord.revoke_task_customer_binding_on_move();
+ALTER FUNCTION coord.revoke_moved_task_customer_binding(uuid, uuid) OWNER TO role_migration_owner;
+REVOKE ALL ON FUNCTION coord.revoke_moved_task_customer_binding(uuid, uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION coord.revoke_moved_task_customer_binding(uuid, uuid) TO role_gateway;

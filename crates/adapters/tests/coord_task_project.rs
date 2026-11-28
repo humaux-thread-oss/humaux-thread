@@ -6,7 +6,7 @@
 //!   services=[PostgreSQL(owner) r=[coord.task_customer_bindings, coord.tasks, coord.workspace_unfiled_projects, private.memory_projects,
 //!   private.project_task_relations] w=[coord.task_customer_bindings, coord.tasks, private.continuity_projects, private.evidence_objects,
 //!   private.evidence_task_runs, private.memory_evidence, private.memory_records, private.project_task_relations, private.subjects],
-//!   PostgreSQL(role_gateway)];
+//!   PostgreSQL(role_gateway) x=[coord.revoke_moved_task_customer_binding]];
 //!   env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::attribution_repo, adapters::coord_repo, adapters::coord_task_repo,
 //!   adapters::memory_repo, adapters::relation_repo, adapters::tests::support::operation_receipt_fixture,
 //!   domain::continuity, domain::coordination, domain::error, domain::identity, domain::ids, domain::relation, humaux-testkit]
@@ -241,6 +241,25 @@ fn adr0141_project_move_revokes_current_binding() {
                 count(&mut handle),
                 1,
                 "same-project move preserves the binding"
+            );
+            handle.rt.block_on(async {
+                // dep: PostgreSQL(owner) — test opens a direct fixture connection before assuming gateway role
+                let mut conn = PgConnection::connect(&dsn())
+                    .await
+                    .expect("owner connection");
+                let mut txn = gateway_txn(&mut conn, &handle).await;
+                sqlx::query("SELECT coord.revoke_moved_task_customer_binding($1, $2)")
+                    .bind(handle.tenant_id)
+                    .bind(task.0)
+                    .execute(&mut *txn)
+                    .await
+                    .expect("try the move-only revocation with an unchanged project");
+                txn.commit().await.expect("commit");
+            });
+            assert_eq!(
+                count(&mut handle),
+                1,
+                "move-only revocation preserves a current binding"
             );
             assert_eq!(move_task(&handle, authz, task, new), Ok(()));
             assert_eq!(column(&mut handle, task), new);
