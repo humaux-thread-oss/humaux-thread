@@ -30,7 +30,7 @@ use humaux_application::knowledge_backup::drill_projection::{
     DrillCollectionProbe, DrillProjectionPort, DrillWorkerFingerprint,
 };
 use humaux_application::knowledge_backup::{
-    DrillEvidencePort, DrillGatewayProbe, DrillTenantCatalog, DrillVectorProbe,
+    DrillEvidencePort, DrillGatewayProbe, DrillPoolConnector, DrillTenantCatalog, DrillVectorProbe,
 };
 use humaux_application::membership_admin::AdminAction;
 use humaux_application::operator_provisioning::{
@@ -357,8 +357,15 @@ pub(super) struct RestoredDrill {
     pass: Option<RetrievalWorkerDbPool>,
 }
 
+pub(super) fn drill_pool_connector() -> impl DrillPoolConnector<Pools = RestoredDrill> {
+    humaux_adapters::postgres::PgDrillPoolConnector {
+        assemble: RestoredDrill::new,
+        sleep: tokio::time::sleep,
+    }
+}
+
 impl RestoredDrill {
-    pub(super) fn new(
+    fn new(
         maintenance: MaintenanceDbPool,
         gateway: RuntimeDbPool,
         reader: RetrievalWorkerDbPool,

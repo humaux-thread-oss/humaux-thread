@@ -7,11 +7,27 @@
 pub mod drill_projection;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
+use std::time::Duration;
 
 use serde_json::json;
 
 use time::OffsetDateTime;
 use uuid::Uuid;
+
+/// Opens the role-checked pools for an already validated restore target (ADR-0064 D-M).
+pub trait DrillPoolConnector {
+    type Pools;
+
+    fn connect(
+        &self,
+        pg_addr: &str,
+        db: &str,
+        passwords: &BTreeMap<&str, String>,
+        timeout: Duration,
+        poll: Duration,
+    ) -> impl Future<Output = Result<Self::Pools, String>>;
+}
 
 /// ADR-0064 D-V: the newest VERIFIED set's repository bytes × 1.25, rounded down to whole bytes.
 pub const fn estimate_from_set_bytes(set_repo_bytes: i64) -> i64 {

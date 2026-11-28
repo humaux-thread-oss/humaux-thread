@@ -814,7 +814,7 @@ async fn run(args: Args) -> Result<Output> {
         ["backup", "run"] => backup::run(&args).await,
         ["backup", "verify"] => backup::verify(&args).await,
         ["backup", "status"] => backup::status(&args).await,
-        ["restore", "drill"] => drill::drill(&args).await,
+        ["restore", "drill"] => drill::drill(&args, bootstrap::drill_pool_connector()).await,
         ["restore", "pitr"] => drill::pitr(&args).await,
         _ => Err(Failure::Usage(USAGE.to_owned())),
     }
