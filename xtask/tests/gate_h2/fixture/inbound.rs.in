@@ -256,3 +256,7 @@ fn h3c_option_calls_once_only_for_some() {
         assert_eq!(calls.get(), count);
     }
 }
+
+pub fn h4_policy() -> crate::public_projection::Policy {
+    crate::public_projection::h4_install_policy((), (), (), (), crate::public_projection::Policy::default())
+}

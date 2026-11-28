@@ -171,3 +171,7 @@ pub fn h3c_default_policy() -> Policy {
 pub fn h3c_default_wrong_slot() -> Policy {
     keep_policy(Default::default(), (), (), (), Policy)
 }
+
+pub fn h4_install_policy(_: (), _: (), _: (), _: (), policy: Policy) -> Policy {
+    policy
+}

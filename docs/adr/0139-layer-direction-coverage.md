@@ -64,6 +64,8 @@ H3D 为 gateway 的语义召回装配补充编译器证据。它从实际 Tokio 
 
 H3E 为 `retrieval-worker` 和 `private-worker` 补充字面 CLI 模式的启动证据。仅从真实 Tokio 入口出发，核对参数来自进程、参数个数为一、模式由字面量匹配、异步启动调用直接等待。retrieval-worker 的 `--serve-rpc` 在守卫绑定前装配 readiness 与 rerank，由绑定后交给服务的 router 消费两个类型化应用端口。private-worker 的 RPC 与 Distill 两条启动路径共享 bootstrap；RPC 由 `--serve-rpc` 选择，Distill 由 `--distill-once` 或 `--distill-serve` 选择。编译器跨 bin/lib 核对所有引用及共享配置和 DNS resolver 的去向，直到实际提交给 RPC 或 Distill。动态模式、模式分支外装配和请求期构造不在此证据范围。H2 逐处精确登记要求继续适用。
 
+H4 在 H2-068 核对 rustc 解析出的 `Default::default` 实现。精确登记同时绑定调用位置、选中的实现定义、默认策略的纯值体以及它在 `with_egress_transport` 中的第 5 个参数位置。选中 trait 自带方法体时，声明与选中定义相同。泛型调用点可产生不同的单态化目标，H2 保留其开放分派状态。H4 的登记仅覆盖这一处策略参数，ENFORCE 维持 HOLD。
+
 `MEASURE.md` 的历史同口径为 48 键、63 个调用点。用当前基准的 #787 收集器复测得到 **51 键、66 个调用点**。47 个历史键仍在，新增 4 个 `gateway/src/auth.rs` 键。原 `gateway/src/guard.rs` 的 `confirm_token_repo::mint_with_audit` 键离开旧扫描域，同一目标在 `gateway/src/bootstrap.rs:2839` 的运行期闭包中仍在，按 B 处置。
 
 扩大只读候选扫描，在 74 个 `bins/*/src` Rust 文件上使用 #787 的作用域与 alias 解析，观察三个具名 crate 根下的直接小写路径，包含旧排除文件及 postgres 配置调用。排除明确的测试支撑文件和 `cfg(test)` 模块。共 **97 键、115 个调用点、22 个文件**，含历史同口径的 51 键。逐键结果为 **R 28 / X 0 / M 42 / B 21 / H 6**，见附录。M 中接线另按 U3 登记，出站与遥测按角色审核。该探针未展开宏、跨文件 re-export 或编译特征图，也未纳入进程内客户端的完整角色索引。盘点卡以真实生产 target 和 feature 校验全量覆盖及候选角色。语法夹具验证三种写法归一并排除遮蔽和测试模块，不构成正式门禁注错。
