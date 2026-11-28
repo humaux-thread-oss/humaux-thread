@@ -8174,6 +8174,73 @@ async fn startup_after_dense_change(
 
 #[test]
 #[ignore = "lane(a:request_guard) requires isolated PostgreSQL, the pinned scanner and disposable Qdrant"]
+fn context_startup_reference_omits_unverified_closure() {
+    run_db_fixture::<Fixture, _>("adr0141_r3_unverified_closure", |mut handle| {
+        let probe = Arc::new(RecallFailureProbe {
+            dense: G8DenseFault::Healthy,
+            enable_sparse: Some(false),
+            ..RecallFailureProbe::new(false)
+        });
+        let mut harness =
+            recall_harness_with(&mut handle, "r3_unverified_closure", Some(probe.clone()));
+        let ([project, ..], task, points) = seed_recall_project_fixture_with_types(
+            &mut handle,
+            REUSE_R3_QUERY,
+            |i| json!({"key_claim": (["Verified source", "Source to recheck"][i])}),
+            &["LESSON"; 2],
+        );
+        let customer = seed_startup_customer(&mut handle, "R3 confirmed fixture customer");
+        for point in &points {
+            link_memory_subject(&mut handle, point.record.memory_id, customer);
+        }
+        let evidence_to_recheck = points[1].record.evidence_id;
+        change_startup_fixture_binding(
+            &mut handle,
+            task,
+            project,
+            Some(customer),
+            &[customer],
+            points[0].record.evidence_id,
+        );
+        let runtime = handle.rt.handle().clone();
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            runtime.block_on(async {
+                create_semantic_collection(&harness.transport, &harness.registry, &harness.collection).await;
+                upsert_recall_points(&harness, &handle, &points).await;
+                let (address, server) = start(harness.app.take().unwrap()).await;
+                let client = ContextWire { address, bearer: &harness.bearer, legacy: false };
+                let ordinary = json!({"workspace_id": handle.workspace_id, "task_id": task});
+                let mut reference = ordinary.clone();
+                reference["reference"] = json!({"query": REUSE_R3_QUERY, "subject_ids": [customer]});
+                let verified = startup_call(client, reference.clone()).await;
+                assert_eq!(startup_items(&verified).len(), 2, "both closures are initially verified: {verified}");
+
+                let changed = startup_after_dense_change(client, reference.clone(), &probe, || {
+                    handle.admin.execute(
+                        "UPDATE private.evidence_objects SET origin_class='UserConfirmed' WHERE evidence_id=$1",
+                        &[&evidence_to_recheck],
+                    ).unwrap();
+                }).await;
+                assert!(changed.get("reference").is_none(), "[unverified-closure] the entire reference must be omitted: {changed}");
+                let base = startup_call(client, ordinary).await;
+                assert_same_startup_base(&base, changed);
+                let fresh = startup_call(client, reference).await;
+                assert!(fresh.get("reference").is_none(), "[unverified-closure] a fresh read must omit the reference: {fresh}");
+                assert_same_startup_base(&base, fresh);
+                server.abort();
+            })
+        }));
+        runtime.block_on(delete_semantic_collection(
+            &harness.transport,
+            &harness.registry,
+            &harness.collection,
+        ));
+        finish_recall_project_fixture(&mut handle, run);
+    });
+}
+
+#[test]
+#[ignore = "lane(a:request_guard) requires isolated PostgreSQL, the pinned scanner and disposable Qdrant"]
 fn context_startup_reference_uses_current_binding_and_rechecks_final_snapshot() {
     run_db_fixture::<Fixture, _>("adr0141_r3_current_binding", |mut handle| {
         let probe = Arc::new(RecallFailureProbe {
