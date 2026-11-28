@@ -46,6 +46,7 @@ type AffectRead<'a> = (&'a AffectReadFilter, AffectMatchReadPort);
 
 pub(crate) struct CustomerContext {
     excluded_subjects: Vec<Uuid>,
+    has_customer: bool,
     require_complete_closure: bool,
 }
 
@@ -238,6 +239,7 @@ impl CustomerContext {
                         .then_some(row.id)
                 })
                 .collect(),
+            has_customer: head.is_some(),
             require_complete_closure: false,
         }
     }
@@ -886,6 +888,27 @@ const OVERLAY_SQL: &str = r#"
         ORDER BY sl.stream_seq, ob.evidence_id
         "#;
 
+async fn recent_customer_in_txn(
+    txn: &mut Txn<'_>,
+    authorization: &AuthorizationScope,
+    task: TaskId,
+) -> Result<Option<CustomerContext>, ErrorCode> {
+    let binding = startup_customer_in_txn(
+        txn,
+        authorization,
+        RecallProjectContext {
+            task_id: Some(task.0),
+            project_id: None,
+        },
+        &[],
+    )
+    .await?;
+    Ok(binding.and_then(|(_, _, mut customer)| {
+        customer.require_complete_closure = false;
+        customer.has_customer.then_some(customer)
+    }))
+}
+
 /// Re-checks the RYW overlay under the caller's RLS snapshot. `subject_ids` (§6.1.3 / ADR-0029
 /// D-A) is the same any-of scope the memory gate applies: when non-empty, an overlay Evidence
 /// rides in only if `private.evidence_subjects` declares it about one of those subjects —
@@ -901,8 +924,20 @@ async fn load_overlay(
     scope: OverlayScope,
     customer: Option<&CustomerContext>,
 ) -> Result<Vec<RecheckedOverlay>, ErrorCode> {
+    if input.is_empty() {
+        return Ok(Vec::new());
+    }
+    let recent_customer = if let OverlayScope::Context(Some(task)) = scope {
+        let Some(customer) = recent_customer_in_txn(txn, authorization, task).await? else {
+            return Ok(Vec::new());
+        };
+        Some(customer)
+    } else {
+        None
+    };
+
     let mut requested = dedup(input.iter().map(|item| (item.stream_seq, item.evidence_id)));
-    if let Some(customer) = customer {
+    if let Some(customer) = customer.or(recent_customer.as_ref()) {
         let evidence_ids = dedup(requested.iter().map(|(_, id)| *id));
         let qualified = customer
             .eligible(txn, authorization.tenant_id().0, &evidence_ids, false)

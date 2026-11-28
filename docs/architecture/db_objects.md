@@ -6272,6 +6272,7 @@ written by:
 
 executed by:
 - (no process): `adapters::tests::coord_task_project`
+- (no process): `adapters::tests::support::g8031_snapshot_fixture`
 - (no process): `gateway::tests::mcp_gateway`
 
 ### `coord.customer_binding_confirmation`
@@ -14557,6 +14558,7 @@ written by:
 - (no process): `adapters::tests::contribution_eligibility`
 - (no process): `adapters::tests::coord_task_project`
 - (no process): `adapters::tests::subject_registry_rls`
+- (no process): `adapters::tests::support::g8031_snapshot_fixture`
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::oauth_flow`
 - (no process): `gateway::tests::semantic_recall_wiring`
@@ -14618,6 +14620,7 @@ written by:
 - (no process): `adapters::tests::projection_worker`
 - (no process): `adapters::tests::relation_kernel`
 - (no process): `adapters::tests::subject_registry_rls`
+- (no process): `adapters::tests::support::g8031_snapshot_fixture`
 - (no process): `consolidation-worker::tests::consolidation_hop_e2e`
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::oauth_flow`
