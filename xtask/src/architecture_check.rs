@@ -4942,6 +4942,16 @@ impl DirectionObservation {
         self.unmatched.insert(Self::diagnostic(site, reason));
     }
 
+    fn reject_compiler_registration(&mut self, site: &CallSite, policy_site: bool) {
+        if policy_site {
+            self.unregistered(site, "unproved-selected-policy");
+            self.holds
+                .remove(&Self::diagnostic(site, "unproved-associated-call"));
+        } else {
+            self.hold(site, "stale-compiler-registration");
+        }
+    }
+
     fn reference(
         &mut self,
         graph: &CallInventory,
@@ -6563,6 +6573,34 @@ fn direction_h2_legacy(key: &[&str; 5], symbol: &str, kind: DirectionRegistratio
     }
 }
 
+fn direction_h2_async_serve(compiler: &serde_json::Value, h3d: &serde_json::Value) -> bool {
+    let Some(symbol) = compiler["registration_symbol"].as_str() else {
+        return false;
+    };
+    let proof = &h3d[symbol];
+    let span = &compiler["span"];
+    let (Some(file), Some(line), Some(column)) = (
+        span["file"].as_str(),
+        span["line"].as_u64(),
+        span["column"].as_u64(),
+    ) else {
+        return false;
+    };
+    proof["application_port"] == true && proof["chain"][0] == format!("{file}:{line}:{column}")
+}
+
+fn direction_h4_policy_default(
+    compiler: &serde_json::Value,
+    symbol: &str,
+    (policy, sink): (&str, &str),
+) -> bool {
+    symbol == format!("{policy}#core::default::Default#default")
+        && direction_static_default(compiler, policy)
+        && compiler["native"][30] != "-"
+        && compiler["native"][42] == "4"
+        && compiler["native"][60] == sink
+}
+
 fn direction_h2_apply(
     root: &Path,
     witnesses: &BTreeMap<[String; 5], &serde_json::Value>,
@@ -6593,29 +6631,16 @@ fn direction_h2_apply(
         let key = direction_h2_key(site);
         let location = (key[0], key[1], key[2], key[3], key[4]);
         let policy_site = direction_h4_policy_site(root, &key);
-        let reject = |report: &mut DirectionObservation| {
-            if policy_site.is_some() {
-                report.unregistered(site, "unproved-selected-policy");
-                report.holds.remove(&DirectionObservation::diagnostic(
-                    site,
-                    "unproved-associated-call",
-                ));
-            } else {
-                report.hold(site, "stale-compiler-registration");
-            }
-        };
         let Some(entries) = registrations.get(&location) else {
             if policy_site.is_some() {
-                reject(report);
+                report.reject_compiler_registration(site, true);
             }
             continue;
         };
-        let Some(row) = witnesses.get(&key.map(str::to_owned)) else {
-            reject(report);
-            continue;
-        };
-        let [(entry, kind)] = entries.as_slice() else {
-            reject(report);
+        let (Some(row), [(entry, kind)]) =
+            (witnesses.get(&key.map(str::to_owned)), entries.as_slice())
+        else {
+            report.reject_compiler_registration(site, policy_site.is_some());
             continue;
         };
         let kind = **kind;
@@ -6637,45 +6662,28 @@ fn direction_h2_apply(
                 wiring && assembly()
             };
         let compiler = &row["compiler"];
-        let async_serve = compiler["registration_symbol"]
-            .as_str()
-            .is_some_and(|symbol| {
-                let proof = &h3d[symbol];
-                let span = &compiler["span"];
-                let (Some(file), Some(line), Some(column)) = (
-                    span["file"].as_str(),
-                    span["line"].as_u64(),
-                    span["column"].as_u64(),
-                ) else {
-                    return false;
-                };
-                kind == DirectionRegistration::WiringItem
-                    && (wiring || direction_h2_deferred_wiring(site, roles))
-                    && proof["application_port"] == true
-                    && proof["chain"][0] == format!("{file}:{line}:{column}")
-            });
-        let authorized = if let Some((policy, sink)) = policy_site {
+        let deferred = direction_h2_deferred_wiring(site, roles);
+        let authorized = if let Some(policy) = policy_site {
             kind == DirectionRegistration::WiringItem
                 && wiring
-                && entry.symbol == format!("{policy}#core::default::Default#default")
-                && direction_static_default(compiler, policy)
-                && compiler["native"][30] != "-"
-                && compiler["native"][42] == "4"
-                && compiler["native"][60] == sink
+                && direction_h4_policy_default(compiler, &entry.symbol, policy)
         } else {
+            let async_serve = kind == DirectionRegistration::WiringItem
+                && (wiring || deferred)
+                && direction_h2_async_serve(compiler, h3d);
             legacy
                 || async_serve
                 || direction_h2_native_use(
                     root,
                     compiler,
                     (wiring, outbound),
-                    direction_h2_deferred_wiring(site, roles),
+                    deferred,
                     kind,
                     roles,
                 )
         };
         if !authorized || !direction_h2_match(row, entry, site, roles) {
-            reject(report);
+            report.reject_compiler_registration(site, policy_site.is_some());
             continue;
         }
         report.candidates.insert(
