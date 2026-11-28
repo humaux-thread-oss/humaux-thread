@@ -246,7 +246,10 @@ use humaux_application::recall_read::MemoryText;
 /// Binds the canonical text reader for recall hydration within its existing transaction.
 pub fn canonical_text_reader() -> crate::retrieve::MemoryTextReadPort {
     crate::retrieve::MemoryTextReadPort(|txn, tenant_id, memory_ids| {
-        Box::pin(memory_texts_in_txn(txn, tenant_id, memory_ids))
+        Box::pin(async move {
+            memory_texts_in_txn(txn, tenant_id, memory_ids).await?;
+            Ok(Vec::new())
+        })
     })
 }
 
