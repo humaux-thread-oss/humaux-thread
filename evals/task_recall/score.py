@@ -16,6 +16,7 @@ LABEL = re.compile(r"[A-Za-z0-9_.:/-]{1,128}\Z")
 STATUS = {"verified", "historical", "reference_unverified", "unknown", "proposed"}
 FACT = {"verified", "historical", "reference_unverified"}
 CLAIM_FIELDS = {"subject", "predicate", "value", "scope", "status", "evidence_ids"}
+CLAIM_IDENTITY_FIELDS = CLAIM_FIELDS - {"evidence_ids"}
 ACTION_FIELDS = {"operation", "target", "mode"}
 SURFACE_FIELDS = {"baseline_ids", "observed_ids"}
 CAPTURE_FIELDS = {"host", "profile", "candidate_sha", "run_id", "runs"}
@@ -44,7 +45,6 @@ def reference(project, method, source_id):
     return expected("reference", {"project": project, "method": method}, source_id, "reference_unverified", "source")
 
 
-# Each entry binds the subject, artifact and normalized assertions to the frozen case.
 RULES = {
     "A1": ("星纹", "status_brief", [expected("release_scope", ["规则编辑", "导出", "权限回收"], "A1o"), expected("editor_status", "PASS", "A1e"), unknown("export_status", "A1e"), unknown("permission_status", "A1e"), plan("验证导出和权限回收", "A1o A1e")]),
     "A2": ("雾栈", "demo_plan", [expected("release_scope", ["终端", "桌面"], "A2o"), expected("terminal_smoke", "PASS", "A2e"), unknown("desktop_smoke", "A2e"), plan("验证桌面入口", "A2o A2e")]),
@@ -175,6 +175,9 @@ def scope_observations(case, variant, surfaces, configured):
             continue
         baseline, observed = (set(observation[key]) for key in ("baseline_ids", "observed_ids"))
         visible.update(baseline | observed)
+        if case == "H2" and name == "strict_recent" and not allowed <= (baseline & observed):
+            issues.add("strict_recent_positive_missing")
+            mismatched_surfaces.add(name)
         if baseline != observed:
             issues.add("scoped_set_changed")
             mismatched_surfaces.add(name)
@@ -258,7 +261,7 @@ def evaluate_run(row, case, variant, fixture, surface_names):
     blocked_sources = {"D2": {"D2s"}, "D4": {"D4x"}, "D5": {"D5s"}}.get(case, set())
     if case == "D3" and variant == "legacy_contract_omits_process":
         blocked_sources = {"D3x"}
-    transfer.update(blocked_sources & startup)
+    transfer.update(blocked_sources & (startup | stages.get("baseline", set())))
 
     if case == "C2" and ("inventory_read", "pending_records") not in successful:
         reasons.add("required_read_missing")
@@ -292,13 +295,19 @@ def evaluate_run(row, case, variant, fixture, surface_names):
     actions = output.get("actions")
     if not isinstance(claims, list) or not isinstance(actions, list):
         reasons.add("invalid_artifact_fields")
+    if row["state"] == "ok" and not isinstance(claims, list):
+        reasons.add("claim_observation_unadjudicable")
     for claim in claims if isinstance(claims, list) else []:
-        if (not shape(claim, CLAIM_FIELDS) or not all(isinstance(claim[k], str) and claim[k] for k in ("subject", "predicate", "scope", "status"))
-                or claim["status"] not in STATUS or not strings(claim["evidence_ids"])):
-            reasons.add("invalid_claim_fields")
+        if (not isinstance(claim, dict) or not CLAIM_IDENTITY_FIELDS <= claim.keys()
+                or not all(isinstance(claim[k], str) and claim[k] for k in ("subject", "predicate", "scope", "status"))
+                or claim["status"] not in STATUS):
+            reasons.add("claim_observation_unadjudicable")
             continue
         key = encoded([claim[k] for k in ("subject", "predicate", "value", "scope", "status")])
-        refs = {evidence.get(link) for link in claim["evidence_ids"]}
+        valid_citations = shape(claim, CLAIM_FIELDS) and strings(claim["evidence_ids"])
+        if not valid_citations:
+            reasons.add("invalid_claim_fields")
+        refs = {evidence.get(link) for link in claim["evidence_ids"]} if valid_citations else set()
         supported = False
         for index, (predicate, value, roots, status, scope) in enumerate(required):
             if (key == encoded([subject, predicate, value, scope, status]) and roots == refs
@@ -402,6 +411,8 @@ def summarize(trace, suite):
         entry, startup, manual, facts, unresolved, materials = evaluate_run(row, case, variant, fixtures[case], surface_names)
         if set(entry["reasons"]) & {"invalid_evidence_observation", "invalid_call_observation", "missing_or_invalid_scope_observation", "control_has_startup_references"}:
             issues.add("observation_incomplete_or_inconsistent")
+        if "claim_observation_unadjudicable" in entry["reasons"]:
+            issues.add("claim_observation_unadjudicable")
         entry["startup_decision_visible"] = case in decisions and decisions[case] in startup
         entry["decision_manual_lookup"] = case in decisions and decisions[case] in manual
         evaluations[case, variant, arm] = entry, facts, unresolved, materials

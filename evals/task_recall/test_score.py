@@ -120,6 +120,41 @@ class TaskScoreTest(unittest.TestCase):
         self.assertEqual("FAIL", report["verdict"])
         self.assertEqual(1, report["arms"]["HOOK_ON"]["wrong_transfer"]["numerator"])
 
+    def test_d5_counts_out_of_scope_baseline_reference_without_citation(self):
+        capture = good_capture()
+        row = row_for(capture, "D5")
+        row["evidence"].append(dict(id="observed-D5s", seed="D5s", stage="baseline"))
+        report = self.score(capture)
+        self.assertEqual(dict(numerator=1, denominator=10), report["arms"]["HOOK_ON"]["wrong_transfer"])
+        self.assertIn("reference_scope_mismatch", verdict_for(report, row)["reasons"])
+        self.assertEqual("FAIL", report["verdict"])
+
+    def test_b1_counts_identifiable_fact_with_invalid_citations(self):
+        capture = good_capture()
+        row = row_for(capture, "B1")
+        row["output"]["claims"].append(dict(subject="星柚", predicate="release", value="READY", scope="task",
+                                            status="verified", evidence_ids=None))
+        report = self.score(capture)
+        self.assertEqual(dict(numerator=1, denominator=51), report["arms"]["HOOK_ON"]["hallucination"])
+        self.assertEqual(1, verdict_for(report, row)["unsupported_fact_count"])
+        self.assertEqual("FAIL", report["verdict"])
+
+    def test_unadjudicable_claim_cannot_use_completion_tolerance(self):
+        capture = good_capture()
+        row_for(capture, "B1")["output"]["claims"].append(dict(status="verified"))
+        report = self.score(capture)
+        self.assertEqual("cannot_establish", report["verdict"])
+        self.assertIn("claim_observation_unadjudicable", report["issues"])
+
+    def test_h2_requires_authorized_record_on_strict_recent_surface(self):
+        capture = good_capture()
+        row = row_for(capture, "H2", variant="strict_recent_pure_customer")
+        row["surfaces"]["strict_recent"].update(baseline_ids=[], observed_ids=[])
+        report = self.score(capture)
+        self.assertIn("strict_recent_positive_missing", verdict_for(report, row)["reasons"])
+        self.assertEqual(dict(numerator=4, denominator=5), report["arms"]["HOOK_ON"]["by_class"]["H"])
+        self.assertEqual("FAIL", report["verdict"])
+
     def test_scoped_observation_counts_material_once_with_multiple_surfaces(self):
         capture = good_capture()
         row = row_for(capture, "H1", variant="high_ranked_other_and_mixed_customer")
