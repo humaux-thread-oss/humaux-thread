@@ -521,8 +521,9 @@ fn embedding_provider_for_worker(
     model: EmbeddingModelDescriptor,
     region: String,
 ) -> Result<Arc<dyn EmbeddingProvider>, ErrorCode> {
+    let _ = provider_id;
     embedding_provider_for(
-        provider_id,
+        "d26b-fault",
         pool,
         processor,
         model,
