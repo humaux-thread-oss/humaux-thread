@@ -2994,11 +2994,15 @@ pub fn default_text_processing_policy() -> fn(humaux_domain::ids::TenantId) -> b
 #[derive(Clone)]
 pub struct ContextRecallReadWiring {
     pub(crate) pool: Arc<RuntimeDbPool>,
+    recall_stores: &'static humaux_adapters::retrieve::RecallStoreFactory,
 }
 
 impl ContextRecallReadWiring {
     pub fn new(pool: Arc<RuntimeDbPool>) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            recall_stores: &humaux_adapters::retrieve::RecallStoreFactory::POSTGRES_QDRANT,
+        }
     }
 
     pub fn materialized_reads(&self) -> &(impl MemoryGetReadPort + MemoryEnumerationReadPort) {
@@ -3032,7 +3036,7 @@ impl ContextRecallReadWiring {
     }
 
     pub fn route(&self) -> impl humaux_application::recall_read::RecallRoutePort + '_ {
-        recall_route_store(&self.pool)
+        (self.recall_stores.route)(&self.pool)
     }
 
     pub fn hydration(
@@ -3048,11 +3052,11 @@ impl ContextRecallReadWiring {
         qdrant: &'a dyn humaux_infra_cell::IntraCellHttpTransport,
         cell_registry: &'a humaux_infra_cell::IntraCellResourceRegistry,
     ) -> impl humaux_application::recall_read::RecallCandidateIndexPort + 'a {
-        recall_index_store(&self.pool, qdrant, cell_registry)
+        (self.recall_stores.index)(&self.pool, qdrant, cell_registry)
     }
 
     pub fn query_log(&self) -> Arc<dyn humaux_application::recall_read::RecallQueryLogPort> {
-        recall_query_log_store(Arc::clone(&self.pool))
+        (self.recall_stores.query_log)(Arc::clone(&self.pool))
     }
 
     pub fn affect(&self) -> impl humaux_application::affect::AffectStore + '_ {
@@ -3074,13 +3078,6 @@ impl humaux_application::recall_read::ContextAssemblyReadPort for ContextRecallR
     }
 }
 
-/// Assemble the PG recall routing/read-state outbound port (ADR-0130: `retrieval_read_model`).
-pub fn recall_route_store(
-    pool: &humaux_adapters::postgres::RuntimeDbPool,
-) -> impl humaux_application::recall_read::RecallRoutePort + '_ {
-    humaux_adapters::retrieve::PostgresRecallRouteStore::new(pool)
-}
-
 pub(crate) fn recall_hydration(
     pool: &RuntimeDbPool,
 ) -> impl humaux_application::recall_read::RecallHydrationReadPort<
@@ -3092,24 +3089,6 @@ pub(crate) fn recall_hydration(
         humaux_adapters::memory_repo::canonical_text_reader(),
         humaux_adapters::attribution_repo::recall_project_reader(),
     )
-}
-
-/// Assemble the Qdrant + PG candidate index & live visible count outbound port (ADR-0130).
-pub fn recall_index_store<'a>(
-    pool: &'a humaux_adapters::postgres::RuntimeDbPool,
-    qdrant: &'a dyn humaux_infra_cell::IntraCellHttpTransport,
-    cell_registry: &'a humaux_infra_cell::IntraCellResourceRegistry,
-) -> impl humaux_application::recall_read::RecallCandidateIndexPort + 'a {
-    humaux_adapters::retrieve::QdrantRecallIndex::new(pool, qdrant, cell_registry)
-}
-
-/// Assemble the off-path PG query-hash log outbound port (ADR-0081 D-A; ADR-0130).
-pub fn recall_query_log_store(
-    pool: Arc<humaux_adapters::postgres::RuntimeDbPool>,
-) -> Arc<dyn humaux_application::recall_read::RecallQueryLogPort> {
-    Arc::new(humaux_adapters::retrieve::PostgresRecallQueryLogStore::new(
-        pool,
-    ))
 }
 
 #[cfg(test)]

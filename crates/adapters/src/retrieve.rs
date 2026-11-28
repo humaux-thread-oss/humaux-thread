@@ -3001,3 +3001,21 @@ impl RecallQueryLogPort for PostgresRecallQueryLogStore {
         .map_err(|error| query_log_failure_reason(&error))
     }
 }
+
+pub struct RecallStoreFactory {
+    pub route: for<'a> fn(&'a RuntimeDbPool) -> PostgresRecallRouteStore<'a>,
+    pub index: for<'a> fn(
+        &'a RuntimeDbPool,
+        &'a dyn IntraCellHttpTransport,
+        &'a IntraCellResourceRegistry,
+    ) -> QdrantRecallIndex<'a>,
+    pub query_log: fn(Arc<RuntimeDbPool>) -> Arc<dyn RecallQueryLogPort>,
+}
+
+impl RecallStoreFactory {
+    pub const POSTGRES_QDRANT: Self = Self {
+        route: PostgresRecallRouteStore::new,
+        index: QdrantRecallIndex::new,
+        query_log: |pool| Arc::new(PostgresRecallQueryLogStore::new(pool)),
+    };
+}
