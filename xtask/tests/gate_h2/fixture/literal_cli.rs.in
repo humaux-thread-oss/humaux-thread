@@ -1,0 +1,61 @@
+#![allow(dead_code, unused_variables)]
+
+mod application {
+    pub trait Port {}
+}
+
+mod outbound;
+
+use std::sync::Arc;
+
+impl From<outbound::Lane> for Option<Arc<dyn application::Port>> {
+    fn from(lane: outbound::Lane) -> Self {
+        lane.0.map(|resource| -> Arc<dyn application::Port> { resource })
+    }
+}
+
+mod inbound {
+    use super::{Arc, application::Port};
+    pub struct Listener;
+    pub struct Router(Option<Arc<dyn Port>>);
+
+    pub fn bind() -> Result<Listener, ()> {
+        Ok(Listener)
+    }
+
+    pub fn router(port: Option<Arc<dyn Port>>) -> Router {
+        Router(port)
+    }
+
+    pub fn serve(_: Listener, router: Router) {
+        drop(router.0);
+    }
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() {
+    let _ = run().await;
+}
+
+async fn run() -> Result<(), ()> {
+    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    if args.len() != 1 {
+        return Err(());
+    }
+    match args[0].as_str() {
+        "--serve-rpc" => rpc().await,
+        _ => Err(()),
+    }
+}
+
+async fn rpc() -> Result<(), ()> {
+    let _prefix = check().await?;
+    let port = outbound::resource();
+    let listener = inbound::bind()?;
+    inbound::serve(listener, inbound::router(port.into()));
+    Ok(())
+}
+
+async fn check() -> Result<(), ()> {
+    Ok(())
+}

@@ -1,0 +1,13 @@
+use super::{Arc, application::Port};
+
+pub struct Resource;
+impl Port for Resource {}
+pub struct Lane(pub Option<Arc<Resource>>);
+
+pub fn resource() -> Lane {
+    Lane(Some(Arc::new(Resource)))
+}
+
+pub fn other_resource() -> Lane {
+    Lane(None)
+}

@@ -62,6 +62,8 @@ U2 覆盖 `bins/*` 可达的生产 Rust 源码。检查直接调用表达式中�
 
 H3D 为 gateway 的语义召回装配补充编译器证据。它从实际 Tokio 进程入口的无参 `serve` 分支追踪静态调用，跨 bin 和 lib 时用 rustc 的定义哈希对接。沿途每个装配函数只允许一个引用，异步调用须直接 `await`，`GatewayBootstrap::build` 须在同一语句块内早于监听。配置前置语句和 `Result` 早退保留原有顺序。三处构造分别核对实际类型化端口与消费参数，embedding 允许同一实例另外供 readiness 使用。H2 仍要求逐处精确登记。H3D 不新增生产登记。运行期按请求装配、函数值间接调用以及其他二进制的模式分派不在本次证据范围。
 
+H3E 为 `retrieval-worker` 和 `private-worker` 补充字面 CLI 模式的启动证据。仅从真实 Tokio 入口出发，核对参数来自进程、参数个数为一、模式由字面量匹配、异步启动调用直接等待。retrieval-worker 的 `--serve-rpc` 在守卫绑定前装配 readiness 与 rerank，由绑定后交给服务的 router 消费两个类型化应用端口。private-worker 的 RPC 与 Distill 两条启动路径共享 bootstrap；RPC 由 `--serve-rpc` 选择，Distill 由 `--distill-once` 或 `--distill-serve` 选择。编译器跨 bin/lib 核对所有引用及共享配置和 DNS resolver 的去向，直到实际提交给 RPC 或 Distill。动态模式、模式分支外装配和请求期构造不在此证据范围。H2 逐处精确登记要求继续适用。
+
 H4 在 H2-068 核对 rustc 解析出的 `Default::default` 实现。精确登记同时绑定调用位置、选中的实现定义、默认策略的纯值体以及它在 `with_egress_transport` 中的第 5 个参数位置。选中 trait 自带方法体时，声明与选中定义相同。泛型调用点可产生不同的单态化目标，H2 保留其开放分派状态。H4 的登记仅覆盖这一处策略参数，ENFORCE 维持 HOLD。
 
 `MEASURE.md` 的历史同口径为 48 键、63 个调用点。用当前基准的 #787 收集器复测得到 **51 键、66 个调用点**。47 个历史键仍在，新增 4 个 `gateway/src/auth.rs` 键。原 `gateway/src/guard.rs` 的 `confirm_token_repo::mint_with_audit` 键离开旧扫描域，同一目标在 `gateway/src/bootstrap.rs:2839` 的运行期闭包中仍在，按 B 处置。

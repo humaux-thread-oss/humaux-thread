@@ -5730,7 +5730,7 @@ fn direction_h2_origin(root: &Path, origin: &str, compiler: &serde_json::Value) 
     else {
         return false;
     };
-    let Some((native, route)) = native_and_route.split_at_checked(97) else {
+    let Some((native, route)) = native_and_route.split_at_checked(99) else {
         return false;
     };
     let hops = match route {
@@ -6140,16 +6140,218 @@ fn direction_h3d_checks(
     Ok(report.into())
 }
 
-fn direction_h3d_report(root: &Path, origins: &str) -> Result<serde_json::Value, String> {
+type DirectionOrigin<'a> = Vec<&'a str>;
+
+fn direction_h3e_trace<'a>(
+    row: &'a DirectionOrigin<'a>,
+    incoming: &BTreeMap<&str, Vec<&'a DirectionOrigin<'a>>>,
+    path: &mut Vec<&'a DirectionOrigin<'a>>,
+    result: &mut Vec<Vec<&'a DirectionOrigin<'a>>>,
+) -> bool {
+    if path.len() == 5 || path.iter().any(|prior| prior[118] == row[118]) {
+        return false;
+    }
+    path.push(row);
+    let accepted = match row[121] {
+        "entry" | "entry:--serve-rpc" | "entry:--distill-once" | "entry:--distill-serve" => {
+            result.push(path.clone());
+            true
+        }
+        "direct" | "await" | "mode:--serve-rpc" => incoming.get(row[118]).is_some_and(|callers| {
+            !callers.is_empty()
+                && callers
+                    .iter()
+                    .all(|caller| direction_h3e_trace(caller, incoming, path, result))
+        }),
+        _ => false,
+    };
+    path.pop();
+    accepted
+}
+
+fn direction_h3e_path_valid(
+    paths: &[Vec<&DirectionOrigin<'_>>],
+    symbol: &str,
+    fixture: bool,
+    private: bool,
+) -> bool {
+    fn fields<'a>(path: &[&DirectionOrigin<'a>], field: usize) -> Vec<&'a str> {
+        path.iter().map(|row| row[field]).collect()
+    }
+    if private {
+        let mut entries = BTreeSet::new();
+        paths.len() == 3
+            && paths.iter().all(|path| {
+                let [build, helper, boot, dispatch] = path.as_slice() else {
+                    return false;
+                };
+                build[121] == "direct"
+                    && helper[121] == "direct"
+                    && boot[121] == "await"
+                    && dispatch[121].starts_with("entry:")
+                    && entries.insert(dispatch[121])
+                    && boot[22] == "humaux_private_worker::bootstrap"
+                    && match dispatch[121] {
+                        "entry:--serve-rpc" => dispatch[22] == "humaux_private_worker::serve_rpc",
+                        "entry:--distill-once" | "entry:--distill-serve" => {
+                            dispatch[22] == "humaux_private_worker::distill_mode"
+                        }
+                        _ => false,
+                    }
+                    && helper[22]
+                        == if symbol.ends_with("::parse") {
+                            "humaux_private_worker::bootstrap::dns_resolver"
+                        } else {
+                            "humaux_private_worker::bootstrap::reasoner_config"
+                        }
+            })
+    } else {
+        let delegated =
+            paths.len() == 1 && fields(&paths[0], 121) == ["direct", "mode:--serve-rpc", "entry"];
+        if fixture {
+            let mut entries = BTreeSet::new();
+            delegated || (paths.len() == 3 && paths.iter().all(|path| matches!(
+                    fields(path, 121).as_slice(), ["direct", "await", flag @ ("entry:--serve-rpc" | "entry:--distill-once" | "entry:--distill-serve")] if entries.insert(*flag))))
+        } else {
+            delegated
+                && paths[0][1][22] == "humaux_retrieval_worker::rpc_mode::run"
+                && paths[0][2][22] == "humaux_retrieval_worker::run"
+        }
+    }
+}
+
+fn direction_h3e_checks(root: &Path, rows: &[Vec<&str>], fixture: bool) -> serde_json::Value {
+    let mut incoming = BTreeMap::<_, Vec<_>>::new();
+    for row in rows {
+        incoming.entry(row[68]).or_default().push(row);
+    }
+
+    let conversions: BTreeSet<_> = rows
+        .iter()
+        .filter(|row| row[122] == "conversion")
+        .map(|row| row[118])
+        .collect();
+    let symbols: &[_] = if fixture {
+        &["h3e_fixture::outbound::resource"]
+    } else {
+        &[
+            "humaux_adapters::byok::ssrf::PinnedDnsResolver::parse",
+            "humaux_adapters::consolidation_reasoner::consolidation_prompt_contract",
+            "humaux_adapters::postgres::RetrievalPostgresReadinessProbe::new",
+            "humaux_retrieval_worker::rerank::boot",
+        ]
+    };
+    let mut report = serde_json::Map::new();
+    for &symbol in symbols {
+        let private = matches!(
+            symbol,
+            "humaux_adapters::byok::ssrf::PinnedDnsResolver::parse"
+                | "humaux_adapters::consolidation_reasoner::consolidation_prompt_contract"
+        );
+        let candidates: Vec<_> = rows
+            .iter()
+            .filter(|row| {
+                row[9] == "call"
+                    && row[22] == symbol
+                    && (fixture
+                        || if private {
+                            row[1] == "humaux_private_worker"
+                                && row[5].contains("bins/private-worker/src/bootstrap.rs:")
+                        } else {
+                            row[1] == "humaux_retrieval_worker"
+                                && row[5].contains("bins/retrieval-worker/src/main.rs:")
+                        })
+            })
+            .collect();
+        let mut paths = Vec::new();
+        let traced = match candidates.as_slice() {
+            [row] => direction_h3e_trace(row, &incoming, &mut Vec::new(), &mut paths),
+            _ => false,
+        };
+        let valid = traced && direction_h3e_path_valid(&paths, symbol, fixture, private);
+        let port = valid
+            && paths.iter().all(|path| {
+                if private {
+                    let receiver = if path[3][121] == "entry:--serve-rpc" {
+                        "rpc"
+                    } else {
+                        "distill"
+                    };
+                    path[0][122] == "returned"
+                        && path[1][122] == "returned"
+                        && path[2][122] == receiver
+                } else {
+                    path[0][122] == "consumed"
+                        || path[0][122]
+                            .strip_prefix("convert:")
+                            .is_some_and(|implementation| conversions.contains(implementation))
+                }
+            });
+        let mut chains: Vec<Vec<_>> = if valid {
+            paths
+                .iter()
+                .map(|path| {
+                    path.iter()
+                        .map(|row| display(root, Path::new(row[5])))
+                        .collect()
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        chains.sort();
+        report.insert(
+            symbol.into(),
+            serde_json::json!({
+                "chain": chains.first().cloned().unwrap_or_default(),
+                "site": candidates.first().filter(|_| candidates.len() == 1)
+                    .map(|row| display(root, Path::new(row[5]))),
+                "paths": chains,
+                "application_port": port,
+            }),
+        );
+    }
+    report.into()
+}
+
+fn direction_h3e_report(root: &Path, rows: &[Vec<&str>]) -> serde_json::Value {
+    let report = if root.ends_with("h2-work/observer-fixture") {
+        let mut units = BTreeMap::<_, Vec<_>>::new();
+        for row in rows.iter().filter(|row| row[1] == "h3e_fixture") {
+            units.entry(row[0]).or_default().push(row.clone());
+        }
+        units
+            .into_iter()
+            .map(|(unit, rows)| {
+                let name = Path::new(unit)
+                    .file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy();
+                (name.into_owned(), direction_h3e_checks(root, &rows, true))
+            })
+            .collect::<serde_json::Map<_, _>>()
+            .into()
+    } else {
+        direction_h3e_checks(root, rows, false)
+    };
+    println!("compiler-h3e\t{report}");
+    report
+}
+
+fn direction_h3d_report(
+    root: &Path,
+    origins: &str,
+    h3e_enabled: bool,
+) -> Result<serde_json::Value, String> {
     let rows: Vec<Vec<_>> = origins
         .lines()
         .map(|line| line.split('\t').collect())
-        .filter(|r: &Vec<_>| r.len() >= 122 && r[5] != "body")
+        .filter(|r: &Vec<_>| r.len() >= 124 && r[5] != "body")
         .collect();
     let report = if root.ends_with("h2-work/observer-fixture") {
         let mut units = BTreeMap::<_, Vec<_>>::new();
-        for row in rows.into_iter().filter(|row| row[1] == "h3d_fixture") {
-            units.entry(row[0]).or_default().push(row);
+        for row in rows.iter().filter(|row| row[1] == "h3d_fixture") {
+            units.entry(row[0]).or_default().push(row.clone());
         }
         let mut report = serde_json::Map::new();
         for (unit, rows) in units {
@@ -6191,7 +6393,25 @@ fn direction_h3d_report(root: &Path, origins: &str) -> Result<serde_json::Value,
         )?
     };
     println!("compiler-h3d\t{report}");
-    Ok(report)
+    let mut h3e = direction_h3e_report(root, &rows);
+    let fixture = root.ends_with("h2-work/observer-fixture");
+    if fixture {
+        h3e = h3e["delegated"].take();
+    }
+    if fixture
+        && !h3e_enabled
+        && let Some(proofs) = h3e.as_object_mut()
+    {
+        for proof in proofs.values_mut() {
+            proof["application_port"] = false.into();
+        }
+    }
+    let h3d = if fixture { &report["clean"] } else { &report };
+    let mut combined = h3d.as_object().cloned().unwrap_or_default();
+    if let Some(report) = h3e.as_object() {
+        combined.extend(report.clone());
+    }
+    Ok(combined.into())
 }
 
 fn direction_h3c_checks(
@@ -6573,20 +6793,27 @@ fn direction_h2_legacy(key: &[&str; 5], symbol: &str, kind: DirectionRegistratio
     }
 }
 
-fn direction_h2_async_serve(compiler: &serde_json::Value, h3d: &serde_json::Value) -> bool {
-    let Some(symbol) = compiler["registration_symbol"].as_str() else {
-        return false;
-    };
-    let proof = &h3d[symbol];
-    let span = &compiler["span"];
-    let (Some(file), Some(line), Some(column)) = (
-        span["file"].as_str(),
-        span["line"].as_u64(),
-        span["column"].as_u64(),
-    ) else {
-        return false;
-    };
-    proof["application_port"] == true && proof["chain"][0] == format!("{file}:{line}:{column}")
+fn direction_h2_startup_use(
+    compiler: &serde_json::Value,
+    startup: &serde_json::Value,
+    site: &CallSite,
+    roles: &toml::Value,
+) -> (bool, bool) {
+    let proof = compiler["registration_symbol"]
+        .as_str()
+        .map_or(&serde_json::Value::Null, |symbol| &startup[symbol]);
+    let position = format!(
+        "{}:{}:{}",
+        site.source, site.source_start.0, site.source_start.1
+    );
+    let witnessed = proof["application_port"] == true && proof["chain"][0] == position;
+    let inbound_to_outbound = proof["site"] == position
+        && direction_file_role(roles, &site.source) == Some("inbound")
+        && compiler["selected"]["span"]["file"]
+            .as_str()
+            .and_then(|file| direction_file_role(roles, file))
+            == Some("outbound");
+    (witnessed, inbound_to_outbound)
 }
 
 fn direction_h4_policy_default(
@@ -6663,14 +6890,14 @@ fn direction_h2_apply(
             };
         let compiler = &row["compiler"];
         let deferred = direction_h2_deferred_wiring(site, roles);
+        let (startup, startup_direction) = direction_h2_startup_use(compiler, h3d, site, roles);
         let authorized = if let Some(policy) = policy_site {
             kind == DirectionRegistration::WiringItem
                 && wiring
                 && direction_h4_policy_default(compiler, &entry.symbol, policy)
         } else {
-            let async_serve = kind == DirectionRegistration::WiringItem
-                && (wiring || deferred)
-                && direction_h2_async_serve(compiler, h3d);
+            let async_serve =
+                kind == DirectionRegistration::WiringItem && (wiring || deferred) && startup;
             legacy
                 || async_serve
                 || direction_h2_native_use(
@@ -6683,6 +6910,9 @@ fn direction_h2_apply(
                 )
         };
         if !authorized || !direction_h2_match(row, entry, site, roles) {
+            if startup_direction {
+                report.unregistered(site, "direct-layer-direction");
+            }
             report.reject_compiler_registration(site, policy_site.is_some());
             continue;
         }
@@ -6757,7 +6987,7 @@ fn direction_observe(root: &Path, h2: Option<&[String]>) -> Result<(), String> {
                     let native = direction_compiler_observation(root, origins)?;
                     direction_h3c_report(root, proof, origins, &witnesses, &graph, &roles)?;
                     let h3d = if proof["h3d"] == true {
-                        direction_h3d_report(root, origins)?
+                        direction_h3d_report(root, origins, proof["h3e"] != false)?
                     } else {
                         serde_json::Value::Null
                     };
@@ -6768,12 +6998,7 @@ fn direction_observe(root: &Path, h2: Option<&[String]>) -> Result<(), String> {
                 println!("compiler-proof-rejected\t{error}");
                 (BTreeMap::new(), serde_json::Value::Null)
             });
-            let h3d = if root.ends_with("h2-work/observer-fixture") {
-                &h3d["clean"]
-            } else {
-                &h3d
-            };
-            direction_h2_apply(root, &witnesses, &graph, &ledger, &roles, &mut report, h3d);
+            direction_h2_apply(root, &witnesses, &graph, &ledger, &roles, &mut report, &h3d);
         }
         None => {}
     }
