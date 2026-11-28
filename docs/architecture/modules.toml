@@ -732,6 +732,7 @@ owned_tables = [
   "coord.handoffs",
   "coord.leases",
   "coord.locks",
+  "coord.task_customer_bindings",
   "coord.task_runs",
   "coord.tasks",
   "coord.workspace_unfiled_projects",

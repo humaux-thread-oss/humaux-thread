@@ -2,14 +2,14 @@
 //!   `coord_task_repo::set_task_project_in_txn` writes `coord.tasks.project_id` and, in the same transaction, closes the
 //!   old Project CONTAINS Task revision and opens the new one at one DB-clock instant; no other caller can write a
 //!   CONTAINS revision.
-//! Depends-on: crates=[humaux-adapters, humaux-domain, humaux-testkit, sqlx, tokio];
-//!   services=[PostgreSQL(owner) r=[coord.tasks, coord.workspace_unfiled_projects, private.memory_projects,
-//!   private.project_task_relations] w=[coord.tasks, private.continuity_projects, private.evidence_objects,
-//!   private.evidence_task_runs, private.memory_evidence, private.memory_records, private.project_task_relations],
+//! Depends-on: crates=[humaux-adapters, humaux-domain, humaux-testkit, postgres, sqlx, tokio];
+//!   services=[PostgreSQL(owner) r=[coord.task_customer_bindings, coord.tasks, coord.workspace_unfiled_projects, private.memory_projects,
+//!   private.project_task_relations] w=[coord.task_customer_bindings, coord.tasks, private.continuity_projects, private.evidence_objects,
+//!   private.evidence_task_runs, private.memory_evidence, private.memory_records, private.project_task_relations, private.subjects],
 //!   PostgreSQL(role_gateway)];
 //!   env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::attribution_repo, adapters::coord_repo, adapters::coord_task_repo,
 //!   adapters::memory_repo, adapters::relation_repo, adapters::tests::support::operation_receipt_fixture,
-//!   domain::continuity, domain::error, domain::identity, domain::ids, domain::relation, humaux-testkit]
+//!   domain::continuity, domain::coordination, domain::error, domain::identity, domain::ids, domain::relation, humaux-testkit]
 //! Called-by: [cargo-test]
 //! Invariants: [every move runs the real door in its own role_gateway transaction (tenant and user GUCs installed the
 //!   way the gateway installs them); the owner connection only seeds projects and Evidence, reads the mapping and
@@ -47,6 +47,7 @@ use humaux_adapters::coord_task_repo::set_task_project_in_txn;
 use humaux_adapters::memory_repo::MemoryAttribution;
 use humaux_adapters::relation_repo::append_revision;
 use humaux_domain::continuity::ProjectId;
+use humaux_domain::coordination::TaskCustomerBindingMethod;
 use humaux_domain::error::ErrorCode;
 use humaux_domain::identity::{AuthorizationScope, BoundedSet, PrincipalId};
 use humaux_domain::ids::{TaskId, WorkspaceId};
@@ -146,6 +147,152 @@ fn unfiled(handle: &mut Handle) -> Uuid {
         )
         .expect("the submit registered the workspace's Unfiled project")
         .get(0)
+}
+
+#[test]
+fn adr0141_binding_method_matches_live_pg_enum() {
+    run_db_fixture::<Fixture, _>(
+        "adr0141_binding_method_matches_live_pg_enum",
+        |mut handle| {
+            let actual: Vec<String> = handle
+                .admin
+                .query(
+                    "SELECT enumlabel::text FROM pg_catalog.pg_enum
+                 WHERE enumtypid = 'coord.task_customer_binding_method'::regtype
+                 ORDER BY enumsortorder",
+                    &[],
+                )
+                .expect("read the deployed binding enum")
+                .iter()
+                .map(|row| row.get(0))
+                .collect();
+            assert_eq!(
+                actual,
+                TaskCustomerBindingMethod::ALL.map(|value| value.as_db_str().to_owned())
+            );
+        },
+    );
+}
+
+#[test]
+fn adr0141_project_move_revokes_current_binding() {
+    run_db_fixture::<Fixture, _>(
+        "adr0141_project_move_revokes_current_binding",
+        |mut handle| {
+            let workspace = handle.workspace_id;
+            let new = project(&mut handle, workspace);
+            let authz = authorization_evidence(&mut handle);
+            let task = submit(&handle);
+            let old = unfiled(&mut handle);
+            let subject: Uuid = handle
+                .admin
+                .query_one(
+                    "INSERT INTO private.subjects (tenant_id, kind, display_name)
+             VALUES ($1, 'ORGANISATION', 'customer fixture') RETURNING subject_id",
+                    &[&handle.tenant_id],
+                )
+                .expect("seed the fixture subject")
+                .get(0);
+            handle
+                .admin
+                .execute(
+                    "UPDATE coord.tasks SET customer_binding_version = 1
+                     WHERE tenant_id = $1 AND task_id = $2",
+                    &[&handle.tenant_id, &task.0],
+                )
+                .expect("seed the fixture version");
+            let seed = "INSERT INTO coord.task_customer_bindings
+           (tenant_id, task_id, confirmed_project_id, customer_subject_id, identity_subject_ids,
+            customer_role_subject_ids, authorization_evidence_id, confirmation_method, binding_version)
+           VALUES ($1, $2, $3, $4::uuid, ARRAY[$4::uuid], ARRAY[$4::uuid], $5, 'OWNER_CONSOLE', 1)";
+            let parameters: &[&(dyn postgres::types::ToSql + Sync)] =
+                &[&handle.tenant_id, &task.0, &old, &subject, &authz];
+            assert_eq!(
+                handle
+                    .admin
+                    .execute(seed, parameters)
+                    .expect("seed the fixture binding"),
+                1
+            );
+            assert_eq!(
+                handle
+                    .admin
+                    .execute(seed, parameters)
+                    .expect_err("one current binding per task")
+                    .code(),
+                Some(&postgres::error::SqlState::UNIQUE_VIOLATION),
+            );
+
+            let count = |handle: &mut Handle| -> i64 {
+                handle
+                    .admin
+                    .query_one(
+                        "SELECT count(*) FROM coord.task_customer_bindings
+                 WHERE tenant_id = $1 AND task_id = $2",
+                        &[&handle.tenant_id, &task.0],
+                    )
+                    .expect("read the fixture binding")
+                    .get(0)
+            };
+            assert_eq!(move_task(&handle, authz, task, old), Ok(()));
+            assert_eq!(
+                count(&mut handle),
+                1,
+                "same-project move preserves the binding"
+            );
+            assert_eq!(move_task(&handle, authz, task, new), Ok(()));
+            assert_eq!(column(&mut handle, task), new);
+            let bindings_after_move = count(&mut handle);
+            assert_eq!(move_task(&handle, authz, task, old), Ok(()));
+            let bindings_after_return = count(&mut handle);
+            purge_relations(&mut handle);
+            assert_eq!(
+                bindings_after_move, 0,
+                "moving away must revoke the binding"
+            );
+            assert_eq!(
+                bindings_after_return, 0,
+                "moving back must not restore the binding"
+            );
+        },
+    );
+}
+
+#[test]
+fn adr0141_project_move_advances_versions_for_unbound_task() {
+    run_db_fixture::<Fixture, _>(
+        "adr0141_project_move_advances_versions_for_unbound_task",
+        |mut handle| {
+            let (next, _, authz) = world(&mut handle);
+            let task = submit(&handle);
+            let home = unfiled(&mut handle);
+            let versions = |handle: &mut Handle| -> (i64, i64) {
+                let row = handle
+                    .admin
+                    .query_one(
+                        "SELECT task_project_version, customer_binding_version FROM coord.tasks
+                 WHERE tenant_id = $1 AND task_id = $2",
+                        &[&handle.tenant_id, &task.0],
+                    )
+                    .expect("read persisted task and binding versions");
+                (row.get(0), row.get(1))
+            };
+            assert_eq!(versions(&mut handle), (0, 0));
+            assert_eq!(move_task(&handle, authz, task, next), Ok(()));
+            let outbound = versions(&mut handle);
+            assert_eq!(move_task(&handle, authz, task, next), Ok(()));
+            let unchanged = versions(&mut handle);
+            assert_eq!(move_task(&handle, authz, task, home), Ok(()));
+            let returned = versions(&mut handle);
+            purge_relations(&mut handle);
+            assert_eq!(outbound, (1, 1), "moving away advances both versions");
+            assert_eq!(
+                unchanged, outbound,
+                "same-project move leaves versions unchanged"
+            );
+            assert_eq!(returned, (2, 2), "moving back must keep advancing versions");
+        },
+    );
 }
 
 /// A fresh task of the fixture principal; it is born in the workspace's Unfiled project.
