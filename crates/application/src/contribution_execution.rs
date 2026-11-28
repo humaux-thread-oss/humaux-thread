@@ -1,7 +1,7 @@
 //! `application::contribution_execution` — Phase 9 R4 application contract for one durable two-stage contribution
 //!   execution.
 //! Depends-on: crates=[async-trait, humaux-domain, serde_json, sha2, uuid]; services=[]; env=[]; modules=[application::consolidate, application::contribute, domain::error, domain::evidence]
-//! Called-by: [adapters::contribution_execution_ingress, adapters::contribution_execution_repo, adapters::contribution_reasoner, humaux-private-worker, private-worker::bootstrap, tests]
+//! Called-by: [adapters::contribution_execution_ingress, adapters::contribution_execution_repo, adapters::contribution_reasoner, adapters::jobs, humaux-private-worker, private-worker::bootstrap, tests]
 //! Invariants: [only newly reserved permits dispatch; exact late completion retries only a fresh-lease refusal; each durable transition remains one adapter transaction]
 //! Spec: none
 //!

@@ -1,6 +1,6 @@
 //! `adapters::jobs` — `ops.jobs` SKIP LOCKED claim, lease heartbeat, and terminal-state transitions (§31 Durable Jobs
 //!   / §61 SKIP LOCKED Claim SQL).
-//! Depends-on: crates=[async-trait, humaux-application, serde_json, sqlx]; services=[PostgreSQL(any) r=[ops.claim_derived_work] w=[ops.jobs] x=[ops.admit_distill_budget, ops.begin_call, ops.claim_derived_work, ops.claim_derived_work_v2, ops.distill_slots_all_bound, ops.finish_derived_work_v2, ops.renew_lease]]; env=[CARGO_MANIFEST_DIR]; modules=[adapters::derived_job_lease, adapters::distill_repo, adapters::postgres, application::consolidation_execution, application::distill_execution]
+//! Depends-on: crates=[async-trait, humaux-application, serde_json, sqlx]; services=[PostgreSQL(any) r=[ops.claim_derived_work] w=[ops.jobs] x=[ops.admit_distill_budget, ops.begin_call, ops.claim_derived_work, ops.claim_derived_work_v2, ops.distill_slots_all_bound, ops.finish_derived_work_v2, ops.renew_lease]]; env=[CARGO_MANIFEST_DIR]; modules=[adapters::derived_job_lease, adapters::distill_repo, adapters::postgres, application::consolidation_execution, application::contribution_execution, application::distill_execution]
 //! Called-by: [private-worker::bootstrap, tests]
 //! Invariants: [one tenant per call: each table-level function opens a transaction and sets humaux.tenant_id before
 //!   touching FORCE-RLS ops.jobs; claims use SKIP LOCKED with a lease; a PG error returns to the caller with no job
@@ -34,6 +34,7 @@
 use humaux_application::consolidation_execution::{
     ConsolidationClaim, ConsolidationJobPort, DispatchConfig, JobOutcome,
 };
+use humaux_application::contribution_execution::{ContributionClaim, ContributionJobLease};
 use sqlx::Row;
 use sqlx::types::Uuid;
 use sqlx::types::time::OffsetDateTime;
@@ -292,6 +293,37 @@ pub async fn private_claim(
     .await?;
     txn.commit().await?;
     Ok(claimed)
+}
+
+impl ContributionJobLease for PrivateWorkerDbPool {
+    type Error = JobsError;
+
+    async fn claim(
+        &self,
+        tenant_id: Uuid,
+        lease_owner: &str,
+        lease_seconds: f64,
+        limit: i64,
+    ) -> Result<Vec<ContributionClaim>, Self::Error> {
+        Ok(
+            private_claim(self, tenant_id, lease_owner, lease_seconds, limit)
+                .await?
+                .into_iter()
+                .map(|job| ContributionClaim {
+                    job_id: job.job_id,
+                    tenant_id: job.tenant_id,
+                    job_type: job.job_type,
+                    processing: job.status == JobStatus::Processing,
+                    attempt: job.attempt,
+                    lease_owner: job.lease_owner,
+                    has_lease_expiry: job.lease_expires_at.is_some(),
+                    has_stream_key: job.stream_key.is_some(),
+                    has_stream_seq: job.stream_seq.is_some(),
+                    payload: job.payload,
+                })
+                .collect(),
+        )
+    }
 }
 
 /// §78.2 closed set: the derived-layer job types `migrations/0164_derived_work_dispatch.sql`'s

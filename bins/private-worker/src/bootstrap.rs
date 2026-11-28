@@ -18,7 +18,7 @@ use humaux_adapters::{
     contribution_reasoner::{self, ContributionReasoner},
     contribution_scan::ContributionScanner,
     disclosure::DeletionCapability,
-    jobs::{self, JobStatus, JobsError},
+    jobs::JobsError,
     postgres::PrivateWorkerDbPool,
     private_inference_rpc::PrivateWorkerInferenceCalls,
     structured_reasoning::{ContributionReasonerConfig, ProviderFor, ReasoningAdmissionLocator},
@@ -28,9 +28,8 @@ use humaux_application::consolidate::{
     PrivateReasoningResult, SealedPrivateReasoningRequest,
 };
 use humaux_application::contribution_execution::{
-    ContributionClaim, ContributionExecutionFailure, ContributionExecutionRunnerConfig,
-    ContributionExecutionUseCase, ContributionJobLease, ContributionRouteHealth,
-    ContributionRunOnceReport,
+    ContributionExecutionFailure, ContributionExecutionRunnerConfig, ContributionExecutionUseCase,
+    ContributionRouteHealth, ContributionRunOnceReport,
 };
 use humaux_application::distill_execution::DistillDispatchConfig;
 use humaux_application::private_inference::PrivateInferenceCallsPort;
@@ -132,39 +131,8 @@ impl<'a, 'provider> ContributionExecutionRunner<'a, 'provider> {
             self.scanner,
         );
         ContributionExecutionUseCase::new(&io, self, self.config.clone())?
-            .run_once(self, tenant_id)
+            .run_once(self.pool, tenant_id)
             .await
-    }
-}
-
-impl ContributionJobLease for ContributionExecutionRunner<'_, '_> {
-    type Error = JobsError;
-
-    async fn claim(
-        &self,
-        tenant_id: Uuid,
-        lease_owner: &str,
-        lease_seconds: f64,
-        limit: i64,
-    ) -> Result<Vec<ContributionClaim>, Self::Error> {
-        Ok(
-            jobs::private_claim(self.pool, tenant_id, lease_owner, lease_seconds, limit)
-                .await?
-                .into_iter()
-                .map(|job| ContributionClaim {
-                    job_id: job.job_id,
-                    tenant_id: job.tenant_id,
-                    job_type: job.job_type,
-                    processing: job.status == JobStatus::Processing,
-                    attempt: job.attempt,
-                    lease_owner: job.lease_owner,
-                    has_lease_expiry: job.lease_expires_at.is_some(),
-                    has_stream_key: job.stream_key.is_some(),
-                    has_stream_seq: job.stream_seq.is_some(),
-                    payload: job.payload,
-                })
-                .collect(),
-        )
     }
 }
 
