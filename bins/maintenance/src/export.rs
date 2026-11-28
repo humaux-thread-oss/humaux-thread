@@ -230,40 +230,80 @@ fn inventory(dump: &Path) -> Result<BTreeMap<String, (u64, String)>> {
     Ok(files)
 }
 
-fn data_relations(
-    db: &mut impl GenericClient,
-    tables: &BTreeMap<String, Vec<String>>,
-) -> Result<BTreeSet<String>> {
-    let mut relations = BTreeSet::new();
-    for name in tables.keys() {
-        let rows = db.query(
-            "WITH RECURSIVE tree(oid) AS (SELECT $1::text::regclass::oid UNION              SELECT i.inhrelid FROM pg_inherits i JOIN tree ON i.inhparent=tree.oid)              SELECT n.nspname || '.' || c.relname FROM tree JOIN pg_class c USING (oid)              JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind='r'", &[name],
-        ).map_err(|_| fail(format!("cannot inspect data relations of {name}")))?;
-        relations.extend(rows.into_iter().map(|row| row.get::<_, String>(0)));
-    }
-    Ok(relations)
+#[derive(Default)]
+struct TocScope {
+    tables: BTreeSet<String>,
+    owned_sequences: BTreeSet<String>,
 }
 
-fn check_toc(dump: &Path, expected: &BTreeSet<String>) -> Result<()> {
+fn toc_scope(
+    db: &mut impl GenericClient,
+    tables: &BTreeMap<String, Vec<String>>,
+) -> Result<TocScope> {
+    let mut scope = TocScope::default();
+    for name in tables.keys() {
+        let rows = db
+            .query(
+                "WITH RECURSIVE tree(oid) AS (
+                 SELECT $1::text::regclass::oid
+                 UNION SELECT i.inhrelid FROM pg_inherits i JOIN tree ON i.inhparent=tree.oid
+             ),
+             relations(oid, is_sequence) AS (
+                 SELECT c.oid, false FROM tree JOIN pg_class c USING (oid) WHERE c.relkind='r'
+                 UNION
+                 SELECT seq.oid, true FROM tree
+                   JOIN pg_depend dep ON dep.refobjid=tree.oid
+                   JOIN pg_class seq ON seq.oid=dep.objid AND seq.relkind='S'
+                 WHERE dep.classid='pg_class'::regclass AND dep.refclassid='pg_class'::regclass
+                   AND dep.refobjsubid>0 AND dep.deptype IN ('a','i')
+             )
+             SELECT n.nspname || '.' || c.relname, is_sequence
+             FROM relations JOIN pg_class c USING (oid)
+             JOIN pg_namespace n ON n.oid=c.relnamespace",
+                &[name],
+            )
+            .map_err(|_| fail(format!("cannot inspect data relations of {name}")))?;
+        for row in rows {
+            let relation = row.get::<_, String>(0);
+            if row.get::<_, bool>(1) {
+                scope.owned_sequences.insert(relation);
+            } else {
+                scope.tables.insert(relation);
+            }
+        }
+    }
+    Ok(scope)
+}
+
+fn check_toc(dump: &Path, expected: &TocScope) -> Result<()> {
     let output = checked(
         tool("pg_restore").arg("--list").arg(dump),
         "pg_restore --list",
     )?;
     let toc = std::str::from_utf8(&output.stdout).map_err(|_| fail("invalid dump TOC"))?;
-    let mut found = BTreeSet::new();
+    let mut tables = BTreeSet::new();
+    let mut sequences = BTreeSet::new();
     for line in toc
         .lines()
         .filter(|line| !line.starts_with(';') && !line.trim().is_empty())
     {
         let fields: Vec<_> = line.split_whitespace().collect();
-        let [_, _, _, "TABLE", "DATA", schema, table, _] = fields.as_slice() else {
-            return Err(fail("dump TOC contains an entry other than table data"));
-        };
-        if !found.insert(format!("{schema}.{table}")) {
-            return Err(fail("duplicate data relation in dump TOC"));
+        match fields.as_slice() {
+            [_, _, _, "TABLE", "DATA", schema, table, _] => {
+                if !tables.insert(format!("{schema}.{table}")) {
+                    return Err(fail("duplicate data relation in dump TOC"));
+                }
+            }
+            [_, _, _, "SEQUENCE", "SET", schema, sequence, _] => {
+                let name = format!("{schema}.{sequence}");
+                if !expected.owned_sequences.contains(&name) || !sequences.insert(name) {
+                    return Err(fail("dump TOC includes an unexpected sequence"));
+                }
+            }
+            _ => return Err(fail("dump TOC includes an unsupported entry")),
         }
     }
-    if &found != expected {
+    if tables != expected.tables {
         return Err(fail("dump TOC differs from catalog data relations"));
     }
     Ok(())
@@ -334,7 +374,7 @@ pub(crate) fn run(args: &Args) -> Result<Output> {
         .get(0);
     let versions = migrations(&mut txn)?;
     let expected = counts(&mut txn, &tables)?;
-    let relations = data_relations(&mut txn, &tables)?;
+    let toc = toc_scope(&mut txn, &tables)?;
     txn.batch_execute("SET LOCAL timezone = 'UTC'")
         .map_err(|_| fail("cannot set the partition inventory timezone"))?;
     let months = partition_months(&mut txn)?;
@@ -359,7 +399,7 @@ pub(crate) fn run(args: &Args) -> Result<Output> {
         .map_err(|_| fail("cannot close snapshot transaction"))?;
 
     let files = inventory(&dump)?;
-    check_toc(&dump, &relations)?;
+    check_toc(&dump, &toc)?;
     if inventory(&dump)? != files {
         return Err(fail("export digest or size differs"));
     }
@@ -475,9 +515,10 @@ fn scratch_check(
         )
         .map_err(|_| fail("cannot reproduce source partition month"))?;
     }
-    // Migrations seed this operational registry. Verify the dumped registry without duplicate generated rows.
-    db.batch_execute("DELETE FROM control.partition_registry")
-        .map_err(|_| fail("cannot clear scratch partition registry"))?;
+    // The fresh migrations seed these rows, which are then replaced by their dumped counterparts.
+    db.batch_execute("DELETE FROM control.partition_registry;
+                      DELETE FROM control.tenants WHERE tenant_id='00000000-0000-0000-0000-000000000000'")
+        .map_err(|_| fail("cannot clear scratch-generated fixture rows"))?;
     checked(
         pg_tool("pg_restore", socket, "postgres")
             .args([
@@ -535,7 +576,7 @@ impl Drop for Scratch {
 fn audit_foreign_keys(db: &mut Client, tables: &BTreeMap<String, Vec<String>>) -> Result<()> {
     let names: Vec<_> = tables.keys().cloned().collect();
     let constraints = db.query(
-        "SELECT c.conname::text, format('%I.%I', sn.nspname, s.relname), format('%I.%I', pn.nspname, p.relname),          string_agg(format('src.%I = dst.%I', sa.attname, pa.attname), ' AND '),          string_agg(format('src.%I IS NOT NULL', sa.attname),            CASE WHEN c.confmatchtype='f' THEN ' OR ' ELSE ' AND ' END)          FROM pg_constraint c JOIN pg_class s ON s.oid=c.conrelid JOIN pg_namespace sn ON sn.oid=s.relnamespace          JOIN pg_class p ON p.oid=c.confrelid JOIN pg_namespace pn ON pn.oid=p.relnamespace          CROSS JOIN LATERAL unnest(c.conkey,c.confkey) AS keys(src,dst)          JOIN pg_attribute sa ON sa.attrelid=s.oid AND sa.attnum=keys.src          JOIN pg_attribute pa ON pa.attrelid=p.oid AND pa.attnum=keys.dst          WHERE c.contype='f' AND (sn.nspname || '.' || s.relname)=ANY($1)          GROUP BY c.oid, sn.nspname, s.relname, pn.nspname, p.relname", &[&names],
+        "SELECT c.conname::text, format('%I.%I', sn.nspname, s.relname), format('%I.%I', pn.nspname, p.relname),          string_agg(format('src.%I = dst.%I', sa.attname, pa.attname), ' AND '),          string_agg(format('src.%I IS NOT NULL', sa.attname),            CASE WHEN c.confmatchtype='f' THEN ' OR ' ELSE ' AND ' END)          FROM pg_constraint c JOIN pg_class s ON s.oid=c.conrelid JOIN pg_namespace sn ON sn.oid=s.relnamespace          JOIN pg_class p ON p.oid=c.confrelid JOIN pg_namespace pn ON pn.oid=p.relnamespace          CROSS JOIN LATERAL unnest(c.conkey,c.confkey) AS keys(src,dst)          JOIN pg_attribute sa ON sa.attrelid=s.oid AND sa.attnum=keys.src          JOIN pg_attribute pa ON pa.attrelid=p.oid AND pa.attnum=keys.dst          WHERE c.contype='f' AND (sn.nspname || '.' || s.relname)=ANY($1)          GROUP BY c.oid, c.conname, c.confmatchtype, sn.nspname, s.relname, pn.nspname, p.relname", &[&names],
     ).map_err(|_| fail("cannot inspect scratch foreign keys"))?;
     for row in constraints {
         let name: String = row.get(0);

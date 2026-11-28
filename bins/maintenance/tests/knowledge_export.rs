@@ -47,10 +47,10 @@ cat "$root/result"
 grep -q '"outcome":"SCRATCH_CHECKED"' "$root/result"
 manifest=$(find "$root/output" -name manifest.json)
 test -n "$manifest"
-grep -q '"control.tenants":2' "$manifest"
+grep -q '"control.tenants":3' "$manifest"
 grep -q '"private.messages":2' "$manifest"
-test "$(psql -Atc 'SELECT count(*) FROM control.tenants')" = 3
-test ! -e "$root/output/current"
+test "$(psql -Atc 'SELECT count(*) FROM control.tenants')" = 4
+test ! -e "$root/output/current" && test ! -L "$root/output/current"
 test -z "$(find "$root/output" -name VERIFIED)"
 mkdir "$root/drift"
 cat > "$root/drift/pg_dump" <<SH
