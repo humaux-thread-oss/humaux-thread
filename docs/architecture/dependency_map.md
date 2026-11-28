@@ -4888,6 +4888,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `HTTP(loopback)`
 
 #### `private-worker::bootstrap`
+- env `HUMAUX_TEST_PG_DSN`
+- service `PostgreSQL(role_consolidation_worker)`
 - service `PostgreSQL(role_private_worker)`
 
 #### `private-worker::distill`
@@ -14453,6 +14455,7 @@ executed by:
 - `consolidation-worker::tests::derived_dispatch_e2e`
 - `consolidation-worker::tests::run_once_e2e`
 - `gateway::tests::mcp_gateway`
+- `private-worker::bootstrap`
 
 ### `PostgreSQL(role_gateway)`
 - `adapters::audited_read_quota`
@@ -19553,6 +19556,7 @@ modules naming it:
 why: tokio dependency
 
 modules naming it:
+- `private-worker::bootstrap`
 - `private-worker::distill`
 - `private-worker::inference_rpc`
 - `private-worker::main`
@@ -19589,6 +19593,7 @@ modules naming it:
 why: async-trait dependency
 
 modules naming it:
+- `private-worker::bootstrap`
 - `private-worker::tests::contribution_execution_runner`
 - `private-worker::tests::derived_dispatch_e2e`
 - `private-worker::tests::distill_hop_e2e`
@@ -19635,6 +19640,7 @@ modules naming it:
 why: humaux-testkit dependency
 
 modules naming it:
+- `private-worker::bootstrap`
 - `private-worker::tests::contribution_execution_runner`
 - `private-worker::tests::derived_dispatch_e2e`
 - `private-worker::tests::distill_hop_e2e`
