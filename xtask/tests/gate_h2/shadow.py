@@ -1248,7 +1248,7 @@ def h3c_position(payload):
     row = site["compiler"]
     assert (site["key"] == [file, owner, profile, ast, "call"] and site["start"] == [line, column]
             and row["span"] == {"file": file, "line": line, "column": column}
-            and row["kind"] == "call" and row["verdict"] == "DENY" and not row["from_expansion"]), f"H3C {point} position changed"
+            and row["kind"] == "call" and verdict(row)[0] == "DENY" and not row["from_expansion"]), f"H3C {point} position changed"
     assert row["registration_symbol"] == f"humaux_adapters::{H3C_TARGETS[point]}", f"H3C {point} definition changed"
     return row
 
