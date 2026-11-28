@@ -182,7 +182,7 @@ pub async fn visible_pair<P: VisibleStreamCountPort + ?Sized>(
             .map(|n| (v.to_string(), n)),
         None => None,
     };
-    (shadow, serving)
+    (serving, shadow)
 }
 
 /// Outbound port for `projection-serve` (§15.2 audited retirement and §16.3 atomic switch).
