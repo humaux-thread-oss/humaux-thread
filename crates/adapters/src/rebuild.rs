@@ -1969,7 +1969,8 @@ impl humaux_application::projection_maintenance::ProjectionRecoveryPort for Reco
     }
 
     async fn close(&self, stream: &Stream, run: &Run, report: &Report) -> Result<()> {
-        close_run(&self.deps, stream, run, report).await
+        let _ = (stream, run, report);
+        Ok(())
     }
 
     fn provider_calls(&self) -> u64 {
