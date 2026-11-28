@@ -1,9 +1,9 @@
 //! `xtask::soak` — endurance + crash-recovery harness driving continuous load against the four-process deployment.
-//! Depends-on: crates=[humaux-domain, humaux-maintenance, humaux-projection, postgres, serde_json, tokio, uuid];
+//! Depends-on: crates=[humaux-adapters, humaux-domain, humaux-maintenance, humaux-projection, postgres, serde_json, tokio, uuid];
 //!   services=[PostgreSQL(role_maintenance) r=[ops.jobs, ops.outbox, projection.private_memory_points,
 //!   projection.processing_gaps, projection.stream_checkpoints, projection.stream_log], Qdrant(*), subprocess(ps),
 //!   subprocess(sh), HTTP(gateway)]; env=[CARGO_MANIFEST_DIR, HUMAUX_MAINTENANCE_PG_DSN, HUMAUX_SOAK_TEST_BEARER];
-//!   modules=[domain::ids, projection::serving, maintenance::switch_visible]
+//!   modules=[adapters::retrieve, domain::ids, projection::serving, maintenance::switch_visible]
 //! Called-by: [xtask::e2e_onboard, xtask::load, xtask::load_open, xtask::main]
 //! Invariants: [continuous concurrent load against the real four-process deployment while a chaos hook kills/restarts a worker; every read is asserted live against the database]
 //! Spec: Baseline §15.1; §15.3; §15.5; §31; §61; §6.1; ADR-0037; ADR-0050; ADR-0052; ADR-0055; ADR-0065
@@ -2266,7 +2266,11 @@ fn finish(
     // [`promote_rejections`]. Built here (after the load has stopped) so nothing in the timed
     // window pays for it.
     // dep: Qdrant(*) — cfg.qdrant_host:port, §23.1② visible-face counts after the load stops.
-    let face = VisibleFace::connect(&cfg.qdrant_host, cfg.qdrant_port)?;
+    let face = VisibleFace::connect(
+        &humaux_adapters::retrieve::LoopbackVisibleStreamCountFactory,
+        &cfg.qdrant_host,
+        cfg.qdrant_port,
+    )?;
     let rt = tokio::runtime::Runtime::new().map_err(|e| format!("soak: runtime: {e}"))?;
     for (idx, lane) in cfg.tenants.iter().enumerate() {
         let mut f = tenant_final(db, lane)?;

@@ -27,7 +27,7 @@
 mod bootstrap;
 
 use humaux_application::projection_maintenance::{
-    SwitchOutcome, retire_failed, switch_projection_version,
+    SwitchOutcome, VisibleStreamCountFactory, retire_failed, switch_projection_version,
 };
 use humaux_domain::ids::{TenantId, WorkspaceId};
 use humaux_projection::serving::ContinuationVerdict;
@@ -135,7 +135,7 @@ fn parse(args: &[String]) -> Result<Flags, String> {
 /// version's exhausted `FAILED` tickets of those `error_class`es first (§15.2/§15.4, migration
 /// 0167) so criterion ② can clear; `--qdrant-host`/`--qdrant-port` (local defaults).
 /// `--visible-shadow` is removed and now a hard error — see the module doc.
-pub fn run(args: &[String]) -> i32 {
+pub fn run(args: &[String], visible_factory: &dyn VisibleStreamCountFactory) -> i32 {
     let flags = match parse(args) {
         Ok(v) => v,
         Err(e) => {
@@ -157,13 +157,14 @@ pub fn run(args: &[String]) -> i32 {
             return 1;
         }
     };
-    let ((shadow, serving), serving_version) = match visible_inputs(&dsn, &flags, &rt) {
-        Ok(pair) => pair,
-        Err(e) => {
-            eprintln!("projection-serve: {e}");
-            return 1;
-        }
-    };
+    let ((shadow, serving), serving_version) =
+        match visible_inputs(&dsn, &flags, &rt, visible_factory) {
+            Ok(pair) => pair,
+            Err(e) => {
+                eprintln!("projection-serve: {e}");
+                return 1;
+            }
+        };
     println!("projection-serve: visible shadow={shadow:?} serving={serving:?}");
 
     let port = match rt.block_on(bootstrap::connect(&dsn)) {
@@ -238,6 +239,7 @@ fn visible_inputs(
     dsn: &str,
     flags: &Flags,
     rt: &tokio::runtime::Runtime,
+    visible_factory: &dyn VisibleStreamCountFactory,
 ) -> Result<(VisiblePair, Option<String>), String> {
     // dep: PostgreSQL(role_maintenance) — HUMAUX_MAINTENANCE_PG_DSN connect
     let mut db = Client::connect(dsn, NoTls).map_err(|e| format!("role_maintenance: {e}"))?;
@@ -267,7 +269,7 @@ fn visible_inputs(
         );
         return Ok(((None, None), serving));
     };
-    let face = VisibleFace::connect(&flags.qdrant_host, flags.qdrant_port)?;
+    let face = VisibleFace::connect(visible_factory, &flags.qdrant_host, flags.qdrant_port)?;
     let pair = rt.block_on(visible_pair(
         &face,
         &Candidate {

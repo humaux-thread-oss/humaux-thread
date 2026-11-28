@@ -19203,7 +19203,7 @@ modules naming it:
 - `maintenance::main`
 
 ### humaux-maintenance → `uuid` (normal)
-why: tenant/user/workspace id parsing; v4 for the moved switch_visible cell id (ADR-0066 D-Q)
+why: tenant/user/workspace id parsing and maintenance-issued IDs
 
 modules naming it:
 - `maintenance::bootstrap`
@@ -19292,15 +19292,6 @@ modules naming it:
 - `maintenance::tests::measure`
 - `tests`
 
-### humaux-maintenance → `humaux-infra-cell` (normal)
-why: the Qdrant transport behind the live visible_* counts
-
-modules naming it:
-- `maintenance::switch_visible`
-- `maintenance::tests::drill`
-- `maintenance::tests::measure`
-- `tests`
-
 ### humaux-maintenance → `humaux-testkit` (normal)
 why: skip_or_fail of the throwaway-database test support, only under the test-support feature
 
@@ -19315,6 +19306,15 @@ modules naming it:
 - `maintenance::tests::support::containers`
 - `maintenance::tests::support::throwaway`
 - `maintenance::throwaway`
+- `tests`
+
+### humaux-maintenance → `humaux-infra-cell` (dev)
+why: isolated Qdrant collection setup and cleanup
+
+modules naming it:
+- `maintenance::switch_visible`
+- `maintenance::tests::drill`
+- `maintenance::tests::measure`
 - `tests`
 
 ### humaux-maintenance → `humaux-testkit` (dev)
@@ -19938,6 +19938,8 @@ modules naming it:
 - `xtask::e2e_onboard`
 - `xtask::e2e_seed`
 - `xtask::mechanism_registry`
+- `xtask::projection_serve`
+- `xtask::soak`
 
 ### xtask → `tokio` (normal)
 why: async runtime for the ops subcommands that call async adapters

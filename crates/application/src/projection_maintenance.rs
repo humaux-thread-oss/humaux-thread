@@ -160,6 +160,11 @@ pub trait VisibleStreamCountPort: Send + Sync {
     ) -> Option<u64>;
 }
 
+/// Builds the outbound counter when the operator path needs live visibility.
+pub trait VisibleStreamCountFactory {
+    fn connect(&self, host: &str, port: u16) -> Result<Box<dyn VisibleStreamCountPort>, String>;
+}
+
 /// §16.3 criterion ①'s two inputs, tagged with the version each was counted against.
 pub async fn visible_pair<P: VisibleStreamCountPort + ?Sized>(
     port: &P,
