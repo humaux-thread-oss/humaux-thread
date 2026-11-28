@@ -36,7 +36,7 @@ FROM docker/compose-bin:v5.5.1@sha256:14162382692aae43977f79effa64a499d61de19d46
 # into the retrieval-worker target.
 FROM rust:1.100.0-slim-trixie@sha256:6f14b2b4b278ec0d50aa1d69541c304ce0f95e0f6268487aa9924af1c2e9aebe AS rerank-fetch
 ADD --checksum=sha256:30df119bd9164eaa187666d93147448fdd4a9a1a3caf83f1505daf7af2d1c5d2 https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.30.0/microsoft.ml.onnxruntime.1.30.0.nupkg /fetch/onnxruntime.nupkg
-ADD --checksum=sha256:cd90976aa97eee7a29221a1bd136e3b44545e1df1dec2008b613b67711b82c2f https://github.com/humaux/humaux-thread/releases/download/rerank-mmarco-int8-v1/rerank-mmarco-int8-v1.tar.gz /fetch/rerank.tar.gz
+ADD --checksum=sha256:cd90976aa97eee7a29221a1bd136e3b44545e1df1dec2008b613b67711b82c2f https://github.com/humaux-thread-oss/humaux-thread/releases/download/rerank-mmarco-int8-v1/rerank-mmarco-int8-v1.tar.gz /fetch/rerank.tar.gz
 RUN set -eu; \
     apt-get update; \
     apt-get install -y --no-install-recommends unzip; \

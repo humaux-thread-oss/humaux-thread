@@ -23,7 +23,7 @@ inputs:
   rerank_url:
     description: rerank artifact tarball (pinned)
     required: false
-    default: https://github.com/humaux/humaux-thread/releases/download/rerank-mmarco-int8-v1/rerank-mmarco-int8-v1.tar.gz
+    default: https://github.com/humaux-thread-oss/humaux-thread/releases/download/rerank-mmarco-int8-v1/rerank-mmarco-int8-v1.tar.gz
   rerank_sha256:
     description: sha256 of the rerank artifact tarball
     required: false
