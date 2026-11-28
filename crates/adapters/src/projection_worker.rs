@@ -2264,7 +2264,10 @@ fn projection_worker_port(
             embedder: Arc::new(FnCardEmbedder(embed_cards)),
             scanner,
             transport,
-            mint_permit,
+            mint_permit: Arc::new(move || {
+                let _ = mint_permit();
+                None
+            }),
             embedding_version,
             dimension,
             processor_id,
