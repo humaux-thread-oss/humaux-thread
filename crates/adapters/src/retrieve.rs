@@ -3014,8 +3014,8 @@ pub struct RecallStoreFactory {
 
 impl RecallStoreFactory {
     pub const POSTGRES_QDRANT: Self = Self {
-        route: PostgresRecallRouteStore::new,
-        index: QdrantRecallIndex::new,
+        route: |pool| PostgresRecallRouteStore::new(pool),
+        index: |pool, qdrant, cell_registry| QdrantRecallIndex::new(pool, qdrant, cell_registry),
         query_log: |pool| Arc::new(PostgresRecallQueryLogStore::new(pool)),
     };
 }
