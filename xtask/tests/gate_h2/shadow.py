@@ -21,9 +21,9 @@ NIGHTLY = "+nightly-2026-11-23"
 STABLE = "+1.100.0"
 # ADR-0139 snapshot from R3-SCOPE artifact 15225523943 with the H2-068 registration.
 BASELINE = {
-    "rows": 91284,
-    "before": "874ebd5981878233cc7f108a14795773a12f4e3869459b2bcd9c0e176a155ee1",
-    "after": "1902506304dfbd726f2d85fdf3202c3ffa810396d35580c998e195410079396d",
+    "rows": 91285,
+    "before": "c9d1ec2c003bc31916e93b49ca4b77d0cfad08e3fcbbe332a660099cb4f79894",
+    "after": "71757e27413bbfc24e272b88027e96db741d9dd2d441caf88ed96efdbd804a58",
     "registrations": [
         ["bins/admin/src/mechanism.rs","mechanism::connect_pool","humaux-admin/bin []","body.s3.c0.n1","call"],
         ["bins/consolidation-worker/src/bootstrap.rs","bootstrap::connect_pool","humaux-consolidation-worker/bin []","body.s3.c0.n1","call"],
@@ -37,6 +37,8 @@ BASELINE = {
         ["bins/maintenance/src/bootstrap.rs","bootstrap::drill_tenant_catalog","humaux-maintenance/bin []","body.s1.c0.n1","call"],
         ["bins/maintenance/src/rebuild_cli.rs","rebuild_cli::wiring","humaux-maintenance/bin []","body.s3.c0.n2","call"],
         ["bins/maintenance/src/serve.rs","serve::connect_pool","humaux-maintenance/bin []","body.s3.c0.n1","call"],
+        ["bins/private-worker/src/bootstrap.rs","bootstrap::dns_resolver","humaux_private_worker/lib []","body.s1.c0.n1","call"],
+        ["bins/private-worker/src/bootstrap.rs","bootstrap::reasoner_config","humaux_private_worker/lib []","body.s1.c0.n1","call"],
         ["bins/private-worker/src/main.rs","connect_pool","humaux-private-worker/bin []","body.s3.c0.n1","call"],
         ["bins/private-worker/src/route_providers.rs","route_providers::RouteProviders::provider_for","humaux_private_worker/lib []","body.s9.c0.n3","call"],
         ["bins/public-worker/src/main.rs","connect_pool","humaux-public-worker/bin []","body.s3.c0.n1","call"],
