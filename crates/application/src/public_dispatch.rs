@@ -6,6 +6,18 @@
 
 use humaux_domain::{error::ErrorCode, ids::TenantId};
 
+/// Prepare dispatch using the authorized projection inputs before awaiting the database pool.
+#[async_trait::async_trait]
+pub trait PublicDispatchFactory<Transport: ?Sized, Permit, Connect>: Sync {
+    async fn prepare<'a>(
+        &self,
+        transport: &'a Transport,
+        permit: &'a Permit,
+        collection: &'a str,
+        connect: Connect,
+    ) -> Result<Box<dyn PublicDispatchPort + 'a>, String>;
+}
+
 /// Bounded dispatch operations; implementations retain lease and revocation fences (§13/§14).
 #[async_trait::async_trait]
 pub trait PublicDispatchPort: Send + Sync {

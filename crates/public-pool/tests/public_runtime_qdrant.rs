@@ -22,10 +22,10 @@ use std::{num::NonZeroU32, sync::Mutex};
 
 use contribution_fixture::ContributionFixture;
 use humaux_adapters::{contribution_repo, postgres::PublicWorkerDbPool};
-use humaux_application::public_dispatch;
+use humaux_application::public_dispatch::{self, PublicDispatchFactory};
 use humaux_infra_cell::{IntraCellHttpTransport, IntraCellMethod, IntraCellRequest};
 use humaux_public_pool::{
-    public_projection::{PublicProjectionAdapter, prepare_dispatch},
+    public_projection::{PublicProjectionAdapter, QdrantPublicDispatchFactory},
     public_repo::{self, ProjectionIdentity},
 };
 use public_anonymous_seam::{
@@ -152,7 +152,7 @@ fn supported_projection_revoke_fences_hydrate_and_tombstones_old_live() {
     );
     let dispatch = fixture
         .rt
-        .block_on(prepare_dispatch(
+        .block_on(QdrantPublicDispatchFactory {}.prepare(
             &qdrant.transport,
             &qdrant.permit,
             &qdrant.collection,

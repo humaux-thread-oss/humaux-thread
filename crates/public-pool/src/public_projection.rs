@@ -10,7 +10,7 @@
 //! same-cell HTTP transport. It has no dense vector, private payload, tenant, or database seam.
 
 use humaux_adapters::postgres::PublicWorkerDbPool;
-use humaux_application::public_dispatch::PublicDispatchPort;
+use humaux_application::public_dispatch::{PublicDispatchFactory, PublicDispatchPort};
 use humaux_domain::error::ErrorCode;
 use humaux_infra_cell::{
     CellAccessPermit, IntraCellError, IntraCellHttpTransport, IntraCellMethod, IntraCellRequest,
@@ -135,17 +135,27 @@ pub struct PublicProjectionAdapter<'a> {
     collection: &'a str,
 }
 
-/// Validate the collection before the worker's lazy database connection can open its pool.
-pub async fn prepare_dispatch<'a>(
-    transport: &'a dyn IntraCellHttpTransport,
-    permit: &'a CellAccessPermit,
-    collection: &'a str,
-    connect: impl Future<Output = Result<PublicWorkerDbPool, String>>,
-) -> Result<Box<dyn PublicDispatchPort + 'a>, String> {
-    let projection = PublicProjectionAdapter::new(transport, permit, collection)
-        .map_err(|_| "invalid Qdrant collection configuration".to_owned())?;
-    let pool = connect.await?;
-    Ok(Box::new(PublicDispatch { pool, projection }))
+/// Build the public worker's projection-backed dispatch port for one bounded pass.
+pub struct QdrantPublicDispatchFactory {}
+
+#[async_trait::async_trait]
+impl<Connect> PublicDispatchFactory<dyn IntraCellHttpTransport, CellAccessPermit, Connect>
+    for QdrantPublicDispatchFactory
+where
+    Connect: Future<Output = Result<PublicWorkerDbPool, String>> + Send,
+{
+    async fn prepare<'a>(
+        &self,
+        transport: &'a (dyn IntraCellHttpTransport + 'static),
+        permit: &'a CellAccessPermit,
+        collection: &'a str,
+        connect: Connect,
+    ) -> Result<Box<dyn PublicDispatchPort + 'a>, String> {
+        let projection = PublicProjectionAdapter::new(transport, permit, collection)
+            .map_err(|_| "invalid Qdrant collection configuration".to_owned())?;
+        let pool = connect.await?;
+        Ok(Box::new(PublicDispatch { pool, projection }))
+    }
 }
 
 impl<'a> PublicProjectionAdapter<'a> {

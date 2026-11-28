@@ -30,7 +30,7 @@ use std::{
 };
 
 use humaux_adapters::postgres::PublicWorkerDbPool;
-use humaux_application::public_dispatch::{self, PublicDispatchPort};
+use humaux_application::public_dispatch::{self, PublicDispatchFactory};
 use humaux_domain::ids::TenantId;
 use humaux_infra_cell::{
     CallerId, CellAccessPermit, CellId, HttpIntraCellTransport, IntraCellHttpTransport,
@@ -71,7 +71,7 @@ async fn connect_pool(dsn: &str) -> Result<PublicWorkerDbPool, String> {
 #[tokio::main]
 async fn main() -> ExitCode {
     match run(
-        humaux_public_pool::public_projection::prepare_dispatch,
+        &humaux_public_pool::public_projection::QdrantPublicDispatchFactory {},
         async {
             let dsn = required("HUMAUX_PUBLIC_WORKER_PG_DSN")?;
             // dep: PostgreSQL(role_public_worker) — opens the public worker pool before dispatch
@@ -215,12 +215,7 @@ fn build_cell_access()
 }
 
 async fn run<Connect>(
-    prepare_dispatch: impl for<'a> AsyncFnOnce(
-        &'a dyn IntraCellHttpTransport,
-        &'a CellAccessPermit,
-        &'a str,
-        Connect,
-    ) -> Result<Box<dyn PublicDispatchPort + 'a>, String>,
+    factory: &dyn PublicDispatchFactory<dyn IntraCellHttpTransport, CellAccessPermit, Connect>,
     connect: Connect,
 ) -> Result<(), String> {
     let args = env::args().skip(1).collect::<Vec<_>>();
@@ -251,7 +246,9 @@ async fn run<Connect>(
     }
     let collection = required("HUMAUX_PUBLIC_WORKER_QDRANT_COLLECTION")?;
     let (permit, transport) = build_cell_access()?;
-    let dispatch = prepare_dispatch(&transport, &permit, &collection, connect).await?;
+    let dispatch = factory
+        .prepare(&transport, &permit, &collection, connect)
+        .await?;
     if let Some(tenant_id) = tenant_id {
         public_dispatch::drain_outbox(dispatch.as_ref(), tenant_id, limit)
             .await
