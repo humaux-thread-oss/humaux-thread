@@ -76,7 +76,7 @@ jobs:
       - name: Run weak dev pilot tests
         id: run-pilot
         env:
-          NVIDIA_API_KEY: ${{ secrets.NVIDIA }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API }}
           PILOT_REPORT_PATH: ${{ runner.temp }}/weak-pilot-sealed/report.json.cms
         run: |
           set -euo pipefail

@@ -86,7 +86,7 @@ jobs:
           HUMAUX_LIVE_PROVIDER: nvidia
           NVIDIA_CHAT_URL: https://integrate.api.nvidia.com/v1/chat/completions
           NVIDIA_MODEL: nvidia/nemotron-3.5-lightning-30b-a3b
-          NVIDIA_API_KEY: ${{ secrets.NVIDIA }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API }}
         run: |
           set -euo pipefail
           if [[ ! "$NVIDIA_API_KEY" =~ [^[:space:]] ]]; then
