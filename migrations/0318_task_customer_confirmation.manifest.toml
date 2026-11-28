@@ -1,0 +1,31 @@
+migration_id = "0318_task_customer_confirmation"
+class = "EXPAND_CONTRACT"
+
+precheck = """
+SELECT to_regclass('coord.customer_binding_receipts') IS NULL
+   AND to_regprocedure('coord.customer_binding_identity(uuid,uuid)') IS NULL
+   AND to_regprocedure('coord.customer_binding_confirmation(uuid,uuid,text,integer,uuid,text,integer,uuid,uuid)') IS NULL
+   AND to_regprocedure('coord.change_task_customer_binding(uuid,uuid,uuid,uuid[],bigint,bigint,uuid,uuid[],uuid[],uuid)') IS NOT NULL AS precheck_ok
+"""
+
+postcheck = """
+SELECT c.relrowsecurity AND c.relforcerowsecurity AND c.relowner = 'role_migration_owner'::regrole
+   AND EXISTS (SELECT FROM pg_policy WHERE polrelid=c.oid AND polname='tenant_isolation')
+   AND NOT EXISTS (SELECT FROM aclexplode(c.relacl) a WHERE a.grantee <> c.relowner)
+   AND EXISTS (SELECT FROM pg_proc p
+         WHERE p.oid = 'coord.customer_binding_confirmation(uuid,uuid,text,integer,uuid,text,integer,uuid,uuid)'::regprocedure
+           AND p.prosecdef AND p.proowner = 'role_migration_owner'::regrole
+           AND 'search_path=pg_catalog' = ANY(p.proconfig)
+           AND has_function_privilege('role_gateway', p.oid, 'EXECUTE')
+           AND NOT EXISTS (SELECT FROM aclexplode(p.proacl) a
+                WHERE a.privilege_type='EXECUTE' AND a.grantee NOT IN (p.proowner,'role_gateway'::regrole)))
+   AND NOT EXISTS (SELECT FROM pg_proc p CROSS JOIN LATERAL aclexplode(p.proacl) a
+         WHERE p.oid IN (
+          'coord.customer_binding_identity(uuid,uuid)'::regprocedure,
+          'coord.change_task_customer_binding(uuid,uuid,uuid,uuid[],bigint,bigint,uuid,uuid[],uuid[],uuid)'::regprocedure)
+           AND a.privilege_type='EXECUTE' AND a.grantee <> p.proowner) AS postcheck_ok
+FROM pg_class c WHERE c.oid = 'coord.customer_binding_receipts'::regclass
+"""
+
+rollback_or_forward_fix = "Disable the HTTP confirmation route by reverting its executable. Preserve issued and consumed receipts and existing Evidence. Forward-fix the wrapper before re-enabling the route."
+backup_restore_requirement = "Standard pre-deploy snapshot. Restore the confirmation receipt ledger with coordination and authorization Evidence."

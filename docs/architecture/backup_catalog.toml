@@ -515,6 +515,11 @@ class = "KNOWLEDGE"
 owner = "M18"
 basis = "M18:156; D1"
 
+["coord.customer_binding_receipts"]
+class = "KNOWLEDGE"
+owner = "M18"
+basis = "ADR-0141; Owner confirmation and consumption history"
+
 ["coord.handoffs"]
 class = "KNOWLEDGE"
 owner = "M18"

@@ -1,17 +1,105 @@
 //! `application::coordination` — Task lifecycle and run ownership (§30.2; ADR-0078 Q10).
-//! Depends-on: crates=[async-trait, humaux-domain, time]; services=[]; env=[]; modules=[domain::coordination, domain::error, domain::identity, domain::ids]
-//! Called-by: [adapters::coord_repo, gateway::mcp_application]
+//! Depends-on: crates=[async-trait, humaux-domain, serde, time, uuid]; services=[]; env=[]; modules=[application::session, domain::coordination, domain::error, domain::identity, domain::ids]
+//! Called-by: [adapters::coord_repo, adapters::coord_task_repo, gateway::mcp_application, gateway::oauth_http, tests]
 //! Invariants: [the adapter owns each transaction and uses the database clock and fencing sequence]
 //! Spec: §30.2; ADR-0130 D2/D7a
 
+use crate::session::{SessionPolicy, SessionSecret, VerifiedSession};
 use humaux_domain::{
     coordination::{FencingToken, TaskRunId},
     error::ErrorCode,
     identity::AuthorizationScope,
     ids::TaskId,
 };
+use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use time::OffsetDateTime;
+use uuid::Uuid;
+
+pub const MAX_CUSTOMER_BINDING_TASKS: usize = 32;
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CustomerBindingAction {
+    Bind,
+    Rebind,
+    Revoke,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CustomerBindingDraft {
+    pub customer_id: Uuid,
+    pub action: CustomerBindingAction,
+    pub task_ids: Vec<Uuid>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CustomerBindingTask {
+    pub task_id: Uuid,
+    pub project_id: Uuid,
+    pub workspace_id: Uuid,
+    pub expected_customer_id: Option<Uuid>,
+    pub task_version: i64,
+    pub binding_version: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CustomerBindingIntent {
+    pub tenant_id: Uuid,
+    pub customer_id: Uuid,
+    pub action: CustomerBindingAction,
+    pub identity_ids: Vec<Uuid>,
+    pub customer_role_ids: Vec<Uuid>,
+    pub tasks: Vec<CustomerBindingTask>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct CustomerBindingReceipt {
+    pub receipt_id: Uuid,
+    pub expires: u64,
+    pub intent: CustomerBindingIntent,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum CustomerBindingPreview {
+    Ready(CustomerBindingReceipt),
+    Conflict { tasks: Vec<Uuid> },
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum CustomerBindingCommit {
+    Applied,
+    Conflict { tasks: Vec<Uuid> },
+    ReceiptUnavailable,
+}
+
+pub struct CustomerBindingSession<'a> {
+    pub verified: VerifiedSession,
+    pub secret: &'a SessionSecret,
+    pub policy: SessionPolicy,
+}
+
+#[async_trait::async_trait]
+pub trait TaskCustomerConfirmationPort: Send + Sync {
+    async fn preview(
+        &self,
+        session: CustomerBindingSession<'_>,
+        tenant_id: Uuid,
+        draft: CustomerBindingDraft,
+        ttl: Duration,
+    ) -> Result<CustomerBindingPreview, ErrorCode>;
+
+    async fn confirm(
+        &self,
+        session: CustomerBindingSession<'_>,
+        receipt: &CustomerBindingReceipt,
+    ) -> Result<CustomerBindingCommit, ErrorCode>;
+}
 
 /// A lease opened by [`claim`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
