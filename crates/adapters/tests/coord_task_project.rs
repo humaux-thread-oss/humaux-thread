@@ -6,7 +6,8 @@
 //!   services=[PostgreSQL(owner) r=[coord.task_customer_bindings, coord.tasks, coord.workspace_unfiled_projects, private.memory_projects,
 //!   private.project_task_relations] w=[coord.task_customer_bindings, coord.tasks, private.continuity_projects, private.evidence_objects,
 //!   private.evidence_task_runs, private.memory_evidence, private.memory_records, private.project_task_relations, private.subject_roles, private.subjects]
-//!   x=[coord.change_task_customer_binding], PostgreSQL(role_gateway) x=[coord.revoke_moved_task_customer_binding]];
+//!   x=[coord.change_task_customer_binding], PostgreSQL(role_gateway) x=[coord.revoke_moved_task_customer_binding],
+//!   PostgreSQL(role_migration_owner)];
 //!   env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::attribution_repo, adapters::coord_repo, adapters::coord_task_repo,
 //!   adapters::memory_repo, adapters::relation_repo, adapters::tests::support::operation_receipt_fixture,
 //!   domain::continuity, domain::coordination, domain::error, domain::identity, domain::ids, domain::relation, humaux-testkit]
@@ -992,6 +993,7 @@ async fn binding_change(txn: &mut PgTxn<'_>, intent: BindingIntent) -> Result<i6
 }
 
 async fn binding_owner_scope(txn: &mut PgTxn<'_>, handle: &Handle) {
+    // dep: PostgreSQL(role_migration_owner) — exercise the storage function under FORCE RLS
     sqlx::query("SET LOCAL ROLE role_migration_owner")
         .execute(&mut **txn)
         .await
@@ -1031,10 +1033,15 @@ async fn fixture_owner_conn() -> PgConnection {
         .expect("owner connection")
 }
 
+async fn fixture_txn(conn: &mut PgConnection) -> PgTxn<'_> {
+    // dep: PostgreSQL(any) — begin an independent fixture transaction
+    conn.begin().await.expect("begin fixture transaction")
+}
+
 fn change(handle: &Handle, intent: BindingIntent) -> Result<i64, sqlx::Error> {
     handle.rt.block_on(async {
         let mut conn = fixture_owner_conn().await;
-        let mut txn = conn.begin().await.expect("begin");
+        let mut txn = fixture_txn(&mut conn).await;
         binding_owner_scope(&mut txn, handle).await;
         let result = binding_change(&mut txn, intent).await;
         txn.commit().await.expect("finish transaction");
@@ -1160,7 +1167,7 @@ fn adr0141_owner_binding_rejects_foreign_tenant() {
                 let before = binding_state(&mut handle, intent.task);
                 let result = handle.rt.block_on(async {
                     let mut conn = fixture_owner_conn().await;
-                    let mut txn = conn.begin().await.expect("begin");
+                    let mut txn = fixture_txn(&mut conn).await;
                     tenant_scope(&mut txn, foreign.tenant_id, foreign.user_id).await;
                     let result = binding_change(&mut txn, intent).await;
                     txn.commit().await.expect("finish transaction");
@@ -1251,7 +1258,7 @@ fn adr0141_owner_binding_midwrite_failure_rolls_back() {
             let before = binding_state(&mut handle, initial.task);
             let failure = handle.rt.block_on(async {
                 let mut conn = fixture_owner_conn().await;
-                let mut txn = conn.begin().await.expect("begin");
+                let mut txn = fixture_txn(&mut conn).await;
                 binding_owner_scope(&mut txn, &handle).await;
                 let pending = BindingIntent {
                     customer: Some(customer),
@@ -1295,7 +1302,7 @@ fn adr0141_move_revocation_failure_rolls_back() {
             let before = binding_state(&mut handle, initial.task);
             let failure = handle.rt.block_on(async {
                 let mut blocker = fixture_owner_conn().await;
-                let mut locked = blocker.begin().await.expect("begin blocker");
+                let mut locked = fixture_txn(&mut blocker).await;
                 sqlx::query(
                     "SELECT binding_version FROM coord.task_customer_bindings
                      WHERE tenant_id = $1 AND task_id = $2 FOR UPDATE",
@@ -1387,10 +1394,7 @@ fn binding_race(
             .fetch_one(&mut b)
             .await
             .expect("second pid");
-        let (mut a, mut b) = (
-            a.begin().await.expect("begin first"),
-            b.begin().await.expect("begin second"),
-        );
+        let (mut a, mut b) = (fixture_txn(&mut a).await, fixture_txn(&mut b).await);
         first.scope(&mut a, handle).await;
         second.scope(&mut b, handle).await;
         first.apply(&mut a, handle).await.expect("first write");
