@@ -1,6 +1,6 @@
 //! `application::public_dispatch` — bounded public admission, revocation and projection dispatch (§13/§14).
 //! Depends-on: crates=[async-trait, humaux-domain]; services=[]; env=[]; modules=[domain::error, domain::ids]
-//! Called-by: [public-pool::public_projection, public-worker::main]
+//! Called-by: [public-pool::public_projection, public-worker::main, tests]
 //! Invariants: [the cloud port owns projection and complete database transactions; private facts never cross this port]
 //! Spec: §13; §14; ADR-0130 D2/D7a; ADR-0112
 
