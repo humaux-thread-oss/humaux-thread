@@ -112,6 +112,32 @@ class PilotGateTest(unittest.TestCase):
         self.assertEqual(sent, 1, "HTTP request sent after 429")
         self.assertEqual(report["status"], "RATE_LIMIT")
 
+    def test_strong_enum_pins_wire_model_and_stops_on_429(self):
+        def contract(operation, phase, case):
+            return {**fake_contract(operation, phase, case), "model": pilot.MODEL}
+
+        with patch.object(pilot, "HTTPSConnection") as connection, patch.object(
+            pilot.ssl, "create_default_context",
+        ):
+            http = connection.return_value
+            http.getresponse.return_value = Reply(429)
+            report = pilot.run(
+                "strong_super", pilot.MANIFEST_SHA256, self.data,
+                lambda request, slot: pilot.send("offline-fixture", request, Counter(), slot),
+                contract,
+            )
+        self.assertEqual((report["status"], report["attempted"]), ("RATE_LIMIT", 1))
+        http.request.assert_called_once()
+        wire = json.loads(http.request.call_args.args[2])
+        self.assertEqual(wire["model"], "nvidia/nemotron-3.5-super-vl-120b-a12b")
+        self.assertEqual(report["model"], wire["model"])
+        self.assertIs(wire["stream"], False)
+        slots = pilot.scoring_slots(report)
+        self.assertEqual(len(slots), 40)
+        self.assertTrue(all(not slot["attempted"] and slot["status"] == "NOT_RUN" for slot in slots[1:]))
+        with self.assertRaisesRegex(ValueError, "unapproved model"):
+            pilot.scoring_slots({**report, "model": "unlisted"})
+
     def test_auth_charge_and_redirect_stop_the_run(self):
         for reply, status in [
             (Reply(401), "AUTH"), (Reply(403), "AUTH"), (Reply(402), "PAYMENT_REQUIRED"),
@@ -132,7 +158,8 @@ class PilotGateTest(unittest.TestCase):
         ):
             http = connection.return_value
             http.getresponse.return_value = Reply()
-            pilot.send("offline-fixture", fake_contract("request", None, None), Counter(), {})
+            request = {**fake_contract("request", None, None), "model": pilot.MODEL}
+            pilot.send("offline-fixture", request, Counter(), {})
             wire = json.loads(http.request.call_args.args[2])
         self.assertIs(wire.get("stream"), False, "outbound request must contain stream=false")
 
