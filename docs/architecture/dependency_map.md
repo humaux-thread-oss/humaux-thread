@@ -17537,6 +17537,7 @@ modules naming it:
 - `public-pool::public_projection`
 - `public-pool::tests::mechanism_observation`
 - `public-pool::tests::public_runtime`
+- `public-pool::tests::public_runtime_qdrant`
 - `public-pool::tests::support::public_anonymous_seam`
 - `tests`
 
@@ -19799,7 +19800,6 @@ modules naming it:
 why: same-Cell transport and CellAccessPermit for Qdrant/UDS calls
 
 modules naming it:
-- `public-worker::bootstrap`
 - `public-worker::main`
 
 ### humaux-public-worker → `humaux-public-pool` (normal)

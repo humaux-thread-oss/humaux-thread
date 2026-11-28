@@ -32,11 +32,11 @@ use std::{
 };
 
 use humaux_adapters::postgres::PublicWorkerDbPool;
-use humaux_application::public_dispatch;
+use humaux_application::public_dispatch::{self, PublicDispatchFactory};
 use humaux_domain::ids::TenantId;
 use humaux_infra_cell::{
-    CallerId, CellId, HttpIntraCellTransport, IntraCellHttpTransport, IntraCellMethod,
-    IntraCellRequest, IntraCellResource, IntraCellResourceRegistry, ResourceEntry,
+    CallerId, CellAccessPermit, CellId, HttpIntraCellTransport, IntraCellHttpTransport,
+    IntraCellMethod, IntraCellRequest, IntraCellResource, IntraCellResourceRegistry, ResourceEntry,
     authorize_cell_access,
 };
 use uuid::Uuid;
@@ -72,7 +72,15 @@ async fn connect_pool(dsn: &str) -> Result<PublicWorkerDbPool, String> {
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    match run().await {
+    match run(&bootstrap::DISPATCH_FACTORY, async {
+        let dsn = required("HUMAUX_PUBLIC_WORKER_PG_DSN")?;
+        // dep: PostgreSQL(role_public_worker) — opens the public worker pool before dispatch
+        connect_pool(&dsn)
+            .await
+            .map_err(|_| "public worker database role connection failed".to_owned())
+    })
+    .await
+    {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("humaux-public-worker: {error}");
@@ -205,7 +213,10 @@ fn build_cell_access()
     Ok((permit, transport))
 }
 
-async fn run() -> Result<(), String> {
+async fn run<Connect>(
+    factory: &dyn PublicDispatchFactory<dyn IntraCellHttpTransport, CellAccessPermit, Connect>,
+    connect: Connect,
+) -> Result<(), String> {
     let args = env::args().skip(1).collect::<Vec<_>>();
     if args.len() != 1
         || !matches!(
@@ -234,24 +245,18 @@ async fn run() -> Result<(), String> {
     }
     let collection = required("HUMAUX_PUBLIC_WORKER_QDRANT_COLLECTION")?;
     let (permit, transport) = build_cell_access()?;
-    let projection = bootstrap::projection(&transport, &permit, &collection)
-        .map_err(|_| "invalid Qdrant collection configuration".to_owned())?;
-    let dsn = required("HUMAUX_PUBLIC_WORKER_PG_DSN")?;
-    // dep: PostgreSQL(role_public_worker) — reconnects the pool after a lease-loop error
-    let pool = connect_pool(&dsn)
-        .await
-        .map_err(|_| "public worker database role connection failed".to_owned())?;
-
-    let dispatch = projection.dispatcher(&pool);
+    let dispatch = factory
+        .prepare(&transport, &permit, &collection, connect)
+        .await?;
     if let Some(tenant_id) = tenant_id {
-        public_dispatch::drain_outbox(&dispatch, tenant_id, limit)
+        public_dispatch::drain_outbox(dispatch.as_ref(), tenant_id, limit)
             .await
             .map_err(|_| "public outbox drain failed".to_owned())?;
-        public_dispatch::run_once(&dispatch, tenant_id, &lease_owner, limit)
+        public_dispatch::run_once(dispatch.as_ref(), tenant_id, &lease_owner, limit)
             .await
             .map_err(|_| "public run-once failed".to_owned())?;
     } else {
-        public_dispatch::run_anonymous_once(&dispatch, &lease_owner, limit)
+        public_dispatch::run_anonymous_once(dispatch.as_ref(), &lease_owner, limit)
             .await
             .map_err(|_| "anonymous public run-once failed".to_owned())?;
     }

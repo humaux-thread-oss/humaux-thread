@@ -1,10 +1,24 @@
 //! `application::public_dispatch` — bounded public admission, revocation and projection dispatch (§13/§14).
 //! Depends-on: crates=[async-trait, humaux-domain]; services=[]; env=[]; modules=[domain::error, domain::ids]
-//! Called-by: [public-pool::public_projection, public-worker::main]
+//! Called-by: [public-pool::public_projection, public-worker::main, tests]
 //! Invariants: [the cloud port owns projection and complete database transactions; private facts never cross this port]
 //! Spec: §13; §14; ADR-0130 D2/D7a; ADR-0112
 
 use humaux_domain::{error::ErrorCode, ids::TenantId};
+
+/// Prepare dispatch using the authorized projection inputs before awaiting the database pool.
+#[async_trait::async_trait]
+pub trait PublicDispatchFactory<Transport: ?Sized, Permit, Connect>: Sync {
+    async fn prepare<'a>(
+        &self,
+        transport: &'a Transport,
+        permit: &'a Permit,
+        collection: &'a str,
+        connect: Connect,
+    ) -> Result<Box<dyn PublicDispatchPort + 'a>, String>
+    where
+        Connect: 'a;
+}
 
 /// Bounded dispatch operations; implementations retain lease and revocation fences (§13/§14).
 #[async_trait::async_trait]
