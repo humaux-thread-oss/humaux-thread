@@ -46,8 +46,9 @@ for shape in regular dangling live; do
     unlink "$root/output/current"
 done
 assert_previous() {
-    test "$(readlink "$root/output/current")" = previous
-    test "$(cat "$root/output/previous/VERIFIED")" = original-marker
+    readlink -z "$root/output/current" > "$root/current-pointer"
+    cmp -s "$root/expected-pointer" "$root/current-pointer"
+    cmp -s "$root/expected-marker" "$root/output/current/VERIFIED"
     test "$(find "$root/output" -name VERIFIED)" = "$root/output/previous/VERIFIED"
     test "$(find "$root/output" -name manifest.json)" = "$manifest"
 }
@@ -73,8 +74,9 @@ test "$(psql -Atc 'SELECT count(*) FROM control.tenants')" = 4
 assert_no_current
 test -z "$(find "$root/output" -name VERIFIED)"
 mkdir "$root/output/previous"
-printf 'original-marker
-' > "$root/output/previous/VERIFIED"
+printf '%s\n' original-marker > "$root/expected-marker"
+printf 'previous\0' > "$root/expected-pointer"
+cp "$root/expected-marker" "$root/output/previous/VERIFIED"
 ln -s previous "$root/output/current"
 assert_previous
 mkdir "$root/drift"
