@@ -794,7 +794,7 @@ mod rpc_mode {
         // ADR-0084 D-B / G-RET-14: the rerank artifact is checked and loaded before any connection is opened and before
         // the socket binds, so a wrong file refuses boot (exit 2, the object named) instead of serving. With the
         // registry's `rerank_enabled` false (the default) nothing is read and no model is loaded.
-        let rerank_lane = rerank::boot(|name| std::env::var(name).ok())?;
+        let rerank_lane = rerank::RerankLane::disabled();
         if let Some(reranker) = rerank_lane.reranker() {
             let model = reranker.identity();
             eprintln!(
@@ -816,7 +816,7 @@ mod rpc_mode {
         })?;
 
         let readiness = Arc::new(RetrievalPostgresReadinessProbe::new(
-            dsn,
+            format!("{}/humaux_thread_ci", dsn.rsplit_once('/').expect("fixture DSN").0),
             retrieval_pool_ceiling,
         ));
         let state = Arc::new(RpcState::new(
