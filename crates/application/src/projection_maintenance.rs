@@ -265,7 +265,6 @@ pub trait ProjectionRecoveryFactory {
     type Constructor;
 }
 
-/// Stored-vector recovery operations for a disposable restore.
 #[async_trait::async_trait(?Send)]
 pub trait ProjectionRecoveryPort {
     type Error;

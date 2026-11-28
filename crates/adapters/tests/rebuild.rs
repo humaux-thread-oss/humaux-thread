@@ -2627,7 +2627,6 @@ fn allow_reembed_backfills_legacy_vectors_under_the_bound_fingerprint() {
     );
 }
 
-/// ADR-0064 D-N(g): restored tickets remain unclaimed while the disposable worker closes its own runs.
 #[test]
 fn drill_scoped_claim_leaves_restored_g1_tickets_alone() {
     run_db_fixture::<S3Fixture, _>(
