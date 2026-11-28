@@ -331,7 +331,15 @@ async fn run() -> Result<(), Outcome> {
     }
     let factories = WorkerFactories {
         projection: projection_worker::projection_worker_port,
-        embedding: provider_adapters::WORKER_EMBEDDING_PROVIDER,
+        embedding: |_, pool, processor, model, region| {
+            (provider_adapters::WORKER_EMBEDDING_PROVIDER)(
+                "r28-fault",
+                pool,
+                processor,
+                model,
+                region,
+            )
+        },
     };
     match args[0].as_str() {
         // ADR-0061 D-C: before any configuration is read.
