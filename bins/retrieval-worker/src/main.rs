@@ -710,7 +710,7 @@ fn egress_processor_id() -> Result<ProcessorId, String> {
 }
 
 struct WorkerFactories {
-    projection: projection_worker::ProjectionWorkerFactory,
+    projection: <RetrievalWorkerDbPool as humaux_application::projection_execution::ProjectionWorkerFactory>::Constructor,
     embedding: provider_adapters::WorkerEmbeddingProviderFactory,
 }
 

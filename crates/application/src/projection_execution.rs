@@ -118,6 +118,10 @@ pub trait ProjectionWorkerPort: Send + Sync {
     async fn run_claimed_pass(&self, config: &PassConfig) -> Result<PassOutcome, ErrorCode>;
 }
 
+pub trait ProjectionWorkerFactory {
+    type Constructor;
+}
+
 /// Process-level runtime hooks (lazy adapter connection, stage instrumentation, logging, shutdown/poll sleep).
 #[async_trait]
 pub trait ProjectionRuntimePort: Send + Sync {

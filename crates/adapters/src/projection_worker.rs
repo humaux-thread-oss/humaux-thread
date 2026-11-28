@@ -2225,7 +2225,7 @@ type ProjectionEmbedding = Box<
         + Sync,
 >;
 
-pub type ProjectionWorkerFactory =
+type ProjectionWorkerConstructor =
     fn(
         RetrievalWorkerDbPool,
         ProjectionAffectReadPort,
@@ -2239,7 +2239,11 @@ pub type ProjectionWorkerFactory =
         Arc<dyn Fn(Duration) -> Sleep + Send + Sync>,
     ) -> Arc<dyn humaux_application::projection_execution::ProjectionWorkerPort>;
 
-pub const PROJECTION_WORKER_PORT: ProjectionWorkerFactory = build_projection_worker_port;
+impl humaux_application::projection_execution::ProjectionWorkerFactory for RetrievalWorkerDbPool {
+    type Constructor = ProjectionWorkerConstructor;
+}
+
+pub const PROJECTION_WORKER_PORT: ProjectionWorkerConstructor = build_projection_worker_port;
 pub use PROJECTION_WORKER_PORT as projection_worker_port;
 
 #[allow(clippy::too_many_arguments)]
