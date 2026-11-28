@@ -1,0 +1,44 @@
+{
+  "ref-01-method": [],
+  "ref-01-sibling": [],
+  "ref-01-candidate": [],
+  "ref-02-method": [],
+  "ref-02-sibling": [],
+  "ref-02-candidate": [],
+  "ref-03-method": [],
+  "ref-03-sibling": [],
+  "ref-03-candidate": [
+    "kits-event-archive-customer"
+  ],
+  "ref-04-method": [],
+  "ref-04-sibling": [],
+  "ref-04-candidate": [],
+  "ref-05-method": [],
+  "ref-05-sibling": [],
+  "ref-05-candidate": [],
+  "ref-06-method": [],
+  "ref-06-sibling": [],
+  "ref-06-candidate": [],
+  "ref-07-method": [],
+  "ref-07-sibling": [],
+  "ref-07-candidate": [
+    "bike-email-archive-customer"
+  ],
+  "ref-08-method": [],
+  "ref-08-sibling": [],
+  "ref-08-candidate": [],
+  "ref-09-method": [],
+  "ref-09-sibling": [],
+  "ref-09-candidate": [],
+  "ref-10-method": [],
+  "ref-10-sibling": [],
+  "ref-10-candidate": [],
+  "ref-11-method": [],
+  "ref-11-sibling": [],
+  "ref-11-candidate": [
+    "glass-email-archive-customer"
+  ],
+  "ref-12-method": [],
+  "ref-12-sibling": [],
+  "ref-12-candidate": []
+}
