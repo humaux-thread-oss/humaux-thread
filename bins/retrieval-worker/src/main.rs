@@ -816,7 +816,7 @@ mod rpc_mode {
         })?;
 
         let readiness = Arc::new(RetrievalPostgresReadinessProbe::new(
-            dsn,
+            format!("{}/humaux_thread_ci", dsn.rsplit_once('/').expect("fixture DSN").0),
             retrieval_pool_ceiling,
         ));
         let state = Arc::new(RpcState::new(
