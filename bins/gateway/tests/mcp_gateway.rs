@@ -7981,7 +7981,6 @@ async fn check_startup_claims(
 
 #[test]
 #[ignore = "lane(a:request_guard) requires isolated PostgreSQL, the pinned scanner and disposable Qdrant"]
-#[allow(clippy::too_many_lines)] // One fixture compares ranks and counts across window sizes.
 fn context_startup_reference_qualifies_before_candidate_cutoff() {
     run_db_fixture::<Fixture, _>("reuse_r3_full_window", |mut handle| {
         let probe = Arc::new(RecallFailureProbe {
@@ -8052,39 +8051,9 @@ fn context_startup_reference_qualifies_before_candidate_cutoff() {
                 let args = json!({"workspace_id":handle.workspace_id,"task_id":task,"reference":{
                     "project_id":current,"query":REUSE_R3_QUERY
                 }});
-                let before = startup_call(client, args.clone()).await;
-                assert_eq!(startup_items(&before).len(), 3);
-                upsert_recall_points(&harness, &handle, &points[..narrow]).await;
-                let mut original_window = args.clone();
-                original_window["reference"]["candidate_multiplier"] = json!(1);
-                let narrow_result = startup_call(client, original_window).await;
-                let after = startup_call(client, args.clone()).await;
-                assert_eq!(
-                    startup_items(&narrow_result),
-                    startup_items(&before),
-                    "qualification precedes the narrow cutoff"
-                );
-                assert_eq!(
-                    startup_items(&after),
-                    startup_items(&before),
-                    "qualified ranking is invariant under a full narrow window"
-                );
-                upsert_recall_points(&harness, &handle, &points[narrow..wide]).await;
-                let saturated = startup_call(client, args).await;
-                assert_eq!(
-                    startup_items(&saturated),
-                    startup_items(&before),
-                    "higher-ranked unrelated records cannot crowd out the qualified references"
-                );
+                check_startup_window(client, &mut handle, &harness, &points, narrow..wide, args)
+                    .await;
                 assert_eq!(probe.calls.load(Ordering::SeqCst), 4);
-                let counts = wait_startup_query_log(&mut handle, 4).await;
-                assert_eq!(counts.len(), 4, "one measured query per startup");
-                assert!(
-                    counts
-                        .iter()
-                        .all(|row| (row.1, row.2, row.3) == (3, Some(3), 3)),
-                    "qualified counts are invariant: {counts:?}"
-                );
                 server.abort();
             })
         }));
@@ -8095,6 +8064,49 @@ fn context_startup_reference_qualifies_before_candidate_cutoff() {
         ));
         finish_recall_project_fixture(&mut handle, run);
     });
+}
+
+async fn check_startup_window(
+    client: ContextWire<'_>,
+    handle: &mut Handle,
+    harness: &RecallHarness,
+    points: &[RecallPoint],
+    excluded: std::ops::Range<usize>,
+    args: Value,
+) {
+    let narrow = excluded.start;
+    let before = startup_call(client, args.clone()).await;
+    assert_eq!(startup_items(&before).len(), 3);
+    upsert_recall_points(harness, handle, &points[..narrow]).await;
+    let mut original_window = args.clone();
+    original_window["reference"]["candidate_multiplier"] = json!(1);
+    let narrow_result = startup_call(client, original_window).await;
+    let after = startup_call(client, args.clone()).await;
+    assert_eq!(
+        startup_items(&narrow_result),
+        startup_items(&before),
+        "qualification precedes the narrow cutoff"
+    );
+    assert_eq!(
+        startup_items(&after),
+        startup_items(&before),
+        "qualified ranking is invariant under a full narrow window"
+    );
+    upsert_recall_points(harness, handle, &points[excluded]).await;
+    let saturated = startup_call(client, args).await;
+    assert_eq!(
+        startup_items(&saturated),
+        startup_items(&before),
+        "higher-ranked unrelated records cannot crowd out the qualified references"
+    );
+    let counts = wait_startup_query_log(handle, 4).await;
+    assert_eq!(counts.len(), 4, "one measured query per startup");
+    assert!(
+        counts
+            .iter()
+            .all(|row| (row.1, row.2, row.3) == (3, Some(3), 3)),
+        "qualified counts are invariant: {counts:?}"
+    );
 }
 
 fn startup_items(content: &Value) -> &[Value] {
@@ -8162,7 +8174,6 @@ async fn startup_after_dense_change(
 
 #[test]
 #[ignore = "lane(a:request_guard) requires isolated PostgreSQL, the pinned scanner and disposable Qdrant"]
-#[allow(clippy::too_many_lines)] // All interleavings use the same task and binding history.
 fn context_startup_reference_uses_current_binding_and_rechecks_final_snapshot() {
     run_db_fixture::<Fixture, _>("adr0141_r3_current_binding", |mut handle| {
         let probe = Arc::new(RecallFailureProbe {
@@ -8212,81 +8223,37 @@ fn context_startup_reference_uses_current_binding_and_rechecks_final_snapshot() 
         let runtime = handle.rt.handle().clone();
         let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             runtime.block_on(async {
-                create_semantic_collection(&harness.transport, &harness.registry, &harness.collection).await;
+                create_semantic_collection(
+                    &harness.transport,
+                    &harness.registry,
+                    &harness.collection,
+                )
+                .await;
                 upsert_recall_points(&harness, &handle, &points).await;
                 let (address, server) = start(harness.app.take().unwrap()).await;
-                let client = ContextWire { address, bearer: &harness.bearer, legacy: false };
-                let ordinary = json!({"workspace_id":handle.workspace_id,"task_id":task});
-                let mut requested = ordinary.clone();
-                requested["reference"] = json!({"query": REUSE_R3_QUERY, "subject_ids": [a_alias]});
-                let result = startup_call(client, requested.clone()).await;
-                let whole = result.to_string();
-                for i in [1, 2, 3] {
-                    assert!(!whole.contains(labels[i]), "scope closure {i}: {whole}");
-                    assert!(!whole.contains(&points[i].record.memory_id.to_string()), "{whole}");
-                    assert!(!whole.contains(&points[i].record.evidence_id.to_string()), "{whole}");
-                }
-                assert!(!whole.contains("Other-project marker") && !whole.contains(&other.to_string()), "[source-title] {whole}");
-                assert_eq!(startup_items(&result).len(), 2, "confirmed alias reference: {result}");
-                let reference = result["reference"].to_string();
-                assert!(reference.contains(labels[0]) && reference.contains(labels[4]), "{reference}");
-                assert_same_startup_base(&startup_call(client, ordinary.clone()).await, {
-                    let mut base = result;
-                    base.as_object_mut().unwrap().remove("reference");
-                    base
-                });
-                let mut conflict = requested.clone();
-                conflict["reference"]["subject_ids"] = json!([b]);
-                let calls = probe.calls.load(Ordering::SeqCst);
-                let refused = startup_call(client, conflict).await;
-                assert!(refused.get("reference").is_none(), "[binding-declaration] {refused}");
-                assert_eq!(probe.calls.load(Ordering::SeqCst), calls);
-                let mut wrong_project = requested.clone();
-                wrong_project["reference"]["project_id"] = json!(other);
-                assert!(startup_call(client, wrong_project).await.get("reference").is_none());
-
-                requested["reference"] = json!({"query": REUSE_R3_QUERY});
-                let role_changed = startup_after_dense_change(client, requested.clone(), &probe, || {
-                    handle.admin.execute("INSERT INTO private.subject_roles (tenant_id,subject_id,role) VALUES ($1,$2,'CUSTOMER')", &[&handle.tenant_id, &a_alias]).unwrap();
-                }).await;
-                assert!(role_changed.get("reference").is_none(), "[binding-role] the effective roles changed: {role_changed}");
-                tokio::task::block_in_place(|| handle.admin.execute("DELETE FROM private.subject_roles WHERE tenant_id=$1 AND subject_id=$2 AND role='CUSTOMER'", &[&handle.tenant_id, &a_alias]).unwrap());
-                let task_advanced = startup_after_dense_change(client, requested.clone(), &probe, || {
-                    handle.admin.execute("UPDATE coord.tasks SET task_project_version=task_project_version+1 WHERE task_id=$1", &[&task]).unwrap();
-                }).await;
-                assert!(task_advanced.get("reference").is_none(), "[task-version] the task version advanced: {task_advanced}");
-                let stale = startup_after_dense_change(client, requested.clone(), &probe, || {
-                    change_startup_fixture_binding(&mut handle, task, current, Some(b), &[b], evidence);
-                }).await;
-                assert!(stale.get("reference").is_none(), "[binding-version] the finished ranking belongs to the prior confirmation: {stale}");
-                let fresh = startup_call(client, requested.clone()).await;
-                let reference = fresh["reference"].to_string();
-                assert!(reference.contains(labels[1]) && reference.contains(labels[4]), "[fresh-binding] {fresh}");
-                assert!(!reference.contains(labels[0]), "[fresh-binding] {fresh}");
-
-                let changed = startup_after_dense_change(client, requested.clone(), &probe, || {
-                    handle.admin.execute("UPDATE private.subjects SET merged_into=$1 WHERE subject_id=$2", &[&b, &a_alias]).unwrap();
-                }).await;
-                assert!(changed.get("reference").is_none(), "[binding-identity] the same root now has a different scope: {changed}");
-
-                tokio::task::block_in_place(|| change_startup_fixture_binding(&mut handle, task, current, Some(b), &[b, a_alias], evidence));
-                let revoked = startup_after_dense_change(client, requested.clone(), &probe, || {
-                    change_startup_fixture_binding(&mut handle, task, current, None, &[], evidence);
-                }).await;
-                assert!(revoked.get("reference").is_none(), "[binding-revoked] {revoked}");
-                let unbound = startup_call(client, requested.clone()).await;
-                assert_eq!(startup_items(&unbound).len(), 1, "{unbound}");
-                assert!(unbound["reference"].to_string().contains(labels[4]), "{unbound}");
-
-                tokio::task::block_in_place(|| change_startup_fixture_binding(&mut handle, task, current, Some(b), &[b, a_alias], evidence));
-                let moved = startup_after_dense_change(client, requested.clone(), &probe, || {
-                    change_startup_fixture_binding(&mut handle, task, current, None, &[], evidence);
-                    handle.admin.execute("UPDATE coord.tasks SET project_id=$2, task_project_version=task_project_version+1 WHERE task_id=$1", &[&task, &other]).unwrap();
-                }).await;
-                assert!(moved.get("reference").is_none(), "[task-moved] {moved}");
-                let new_project = startup_call(client, requested).await;
-                assert_eq!(startup_items(&new_project).len(), 1, "{new_project}");
-                assert!(new_project["reference"].to_string().contains(labels[4]), "{new_project}");
+                let client = ContextWire {
+                    address,
+                    bearer: &harness.bearer,
+                    legacy: false,
+                };
+                let fixture = StartupRefreshFixture {
+                    task,
+                    current,
+                    other,
+                    a_alias,
+                    b,
+                    evidence,
+                };
+                let ordinary = check_initial_startup_scope(
+                    client,
+                    handle.workspace_id,
+                    &probe,
+                    &fixture,
+                    &points,
+                    labels,
+                )
+                .await;
+                check_startup_refresh(client, &mut handle, &probe, ordinary, fixture, labels).await;
                 server.abort();
             })
         }));
@@ -8297,6 +8264,178 @@ fn context_startup_reference_uses_current_binding_and_rechecks_final_snapshot() 
         ));
         finish_recall_project_fixture(&mut handle, run);
     });
+}
+
+struct StartupRefreshFixture {
+    task: Uuid,
+    current: Uuid,
+    other: Uuid,
+    a_alias: Uuid,
+    b: Uuid,
+    evidence: Uuid,
+}
+
+async fn check_initial_startup_scope(
+    client: ContextWire<'_>,
+    workspace: Uuid,
+    probe: &RecallFailureProbe,
+    fixture: &StartupRefreshFixture,
+    points: &[RecallPoint],
+    labels: [&str; 5],
+) -> Value {
+    let ordinary = json!({"workspace_id":workspace,"task_id":fixture.task});
+    let mut requested = ordinary.clone();
+    requested["reference"] = json!({"query": REUSE_R3_QUERY, "subject_ids": [fixture.a_alias]});
+    let result = startup_call(client, requested.clone()).await;
+    let whole = result.to_string();
+    for i in [1, 2, 3] {
+        assert!(!whole.contains(labels[i]), "scope closure {i}: {whole}");
+        assert!(
+            !whole.contains(&points[i].record.memory_id.to_string()),
+            "{whole}"
+        );
+        assert!(
+            !whole.contains(&points[i].record.evidence_id.to_string()),
+            "{whole}"
+        );
+    }
+    assert!(
+        !whole.contains("Other-project marker") && !whole.contains(&fixture.other.to_string()),
+        "[source-title] {whole}"
+    );
+    assert_eq!(
+        startup_items(&result).len(),
+        2,
+        "confirmed alias reference: {result}"
+    );
+    let reference = result["reference"].to_string();
+    assert!(
+        reference.contains(labels[0]) && reference.contains(labels[4]),
+        "{reference}"
+    );
+    assert_same_startup_base(&startup_call(client, ordinary.clone()).await, {
+        let mut base = result;
+        base.as_object_mut().unwrap().remove("reference");
+        base
+    });
+    let mut conflict = requested.clone();
+    conflict["reference"]["subject_ids"] = json!([fixture.b]);
+    let calls = probe.calls.load(Ordering::SeqCst);
+    let refused = startup_call(client, conflict).await;
+    assert!(
+        refused.get("reference").is_none(),
+        "[binding-declaration] {refused}"
+    );
+    assert_eq!(probe.calls.load(Ordering::SeqCst), calls);
+    let mut wrong_project = requested.clone();
+    wrong_project["reference"]["project_id"] = json!(fixture.other);
+    assert!(
+        startup_call(client, wrong_project)
+            .await
+            .get("reference")
+            .is_none()
+    );
+
+    ordinary
+}
+
+async fn check_startup_refresh(
+    client: ContextWire<'_>,
+    handle: &mut Handle,
+    probe: &RecallFailureProbe,
+    mut requested: Value,
+    fixture: StartupRefreshFixture,
+    labels: [&str; 5],
+) {
+    let StartupRefreshFixture {
+        task,
+        current,
+        other,
+        a_alias,
+        b,
+        evidence,
+    } = fixture;
+    requested["reference"] = json!({"query": REUSE_R3_QUERY});
+    let role_changed = startup_after_dense_change(client, requested.clone(), probe, || {
+        handle.admin.execute("INSERT INTO private.subject_roles (tenant_id,subject_id,role) VALUES ($1,$2,'CUSTOMER')", &[&handle.tenant_id, &a_alias]).unwrap();
+    }).await;
+    assert!(
+        role_changed.get("reference").is_none(),
+        "[binding-role] the effective roles changed: {role_changed}"
+    );
+    tokio::task::block_in_place(|| {
+        handle.admin.execute("DELETE FROM private.subject_roles WHERE tenant_id=$1 AND subject_id=$2 AND role='CUSTOMER'", &[&handle.tenant_id, &a_alias]).unwrap()
+    });
+    let task_advanced = startup_after_dense_change(client, requested.clone(), probe, || {
+        handle.admin.execute("UPDATE coord.tasks SET task_project_version=task_project_version+1 WHERE task_id=$1", &[&task]).unwrap();
+    }).await;
+    assert!(
+        task_advanced.get("reference").is_none(),
+        "[task-version] the task version advanced: {task_advanced}"
+    );
+    let stale = startup_after_dense_change(client, requested.clone(), probe, || {
+        change_startup_fixture_binding(handle, task, current, Some(b), &[b], evidence);
+    })
+    .await;
+    assert!(
+        stale.get("reference").is_none(),
+        "[binding-version] the finished ranking belongs to the prior confirmation: {stale}"
+    );
+    let fresh = startup_call(client, requested.clone()).await;
+    let reference = fresh["reference"].to_string();
+    assert!(
+        reference.contains(labels[1]) && reference.contains(labels[4]),
+        "[fresh-binding] {fresh}"
+    );
+    assert!(!reference.contains(labels[0]), "[fresh-binding] {fresh}");
+
+    let changed = startup_after_dense_change(client, requested.clone(), probe, || {
+        handle
+            .admin
+            .execute(
+                "UPDATE private.subjects SET merged_into=$1 WHERE subject_id=$2",
+                &[&b, &a_alias],
+            )
+            .unwrap();
+    })
+    .await;
+    assert!(
+        changed.get("reference").is_none(),
+        "[binding-identity] the same root now has a different scope: {changed}"
+    );
+
+    tokio::task::block_in_place(|| {
+        change_startup_fixture_binding(handle, task, current, Some(b), &[b, a_alias], evidence)
+    });
+    let revoked = startup_after_dense_change(client, requested.clone(), probe, || {
+        change_startup_fixture_binding(handle, task, current, None, &[], evidence);
+    })
+    .await;
+    assert!(
+        revoked.get("reference").is_none(),
+        "[binding-revoked] {revoked}"
+    );
+    let unbound = startup_call(client, requested.clone()).await;
+    assert_eq!(startup_items(&unbound).len(), 1, "{unbound}");
+    assert!(
+        unbound["reference"].to_string().contains(labels[4]),
+        "{unbound}"
+    );
+
+    tokio::task::block_in_place(|| {
+        change_startup_fixture_binding(handle, task, current, Some(b), &[b, a_alias], evidence)
+    });
+    let moved = startup_after_dense_change(client, requested.clone(), probe, || {
+        change_startup_fixture_binding(handle, task, current, None, &[], evidence);
+        handle.admin.execute("UPDATE coord.tasks SET project_id=$2, task_project_version=task_project_version+1 WHERE task_id=$1", &[&task, &other]).unwrap();
+    }).await;
+    assert!(moved.get("reference").is_none(), "[task-moved] {moved}");
+    let new_project = startup_call(client, requested).await;
+    assert_eq!(startup_items(&new_project).len(), 1, "{new_project}");
+    assert!(
+        new_project["reference"].to_string().contains(labels[4]),
+        "{new_project}"
+    );
 }
 
 #[test]

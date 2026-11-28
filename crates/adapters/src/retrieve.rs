@@ -1241,7 +1241,7 @@ type ReadServingBodies = (
     Option<Vec<Uuid>>,
 );
 
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)] // Keep the final read axes in one snapshot.
+#[allow(clippy::too_many_arguments)] // The final snapshot shares the route and read axes.
 async fn materialize_private_read_serving_in_txn(
     txn: &mut Txn<'_>,
     consistency_token: Option<&str>,
@@ -1319,6 +1319,52 @@ async fn materialize_private_read_serving_in_txn(
         } else {
             None
         };
+    let (memory_ids, point_slots) = resolve_ranked_memories_in_txn(
+        txn,
+        authorization,
+        family,
+        projection_version,
+        embedding_version,
+        semantic,
+        startup_point_ids.as_deref(),
+    )
+    .await?;
+    let bodies = materialize_final_bodies_about_in_txn(
+        txn,
+        authorization,
+        family,
+        &overlay_key,
+        &memory_ids,
+        &overlay,
+        // Q3/ADR-0024 D-C, ADR-0067 D-J2: this face of the shared hydrate gate is always `Lifecycle::CURRENT`
+        // (archived and superseded rows excluded; the Qdrant points stay, PG filters).
+        // §6.1.3/ADR-0029 D-A: subject membership re-check at the same gate.
+        subject_ids,
+        // §8.5.1/ADR-0030 D-D: affect re-check (per annotation, effective intensity) too.
+        affect,
+        customer.as_ref(),
+    )
+    .await
+    .map_err(RetrieveError::FinalMaterialization)?;
+    let key = projection_version.map_or(overlay_key, |version| family.with_version(version));
+    Ok((
+        bodies,
+        point_slots,
+        key,
+        customer.is_some(),
+        startup_point_ids,
+    ))
+}
+
+async fn resolve_ranked_memories_in_txn(
+    txn: &mut Txn<'_>,
+    authorization: &AuthorizationScope,
+    family: &StreamFamily,
+    projection_version: Option<&str>,
+    embedding_version: &str,
+    semantic: &[DenseCandidate],
+    startup_point_ids: Option<&[Uuid]>,
+) -> Result<(Vec<Uuid>, PointSlots), RetrieveError> {
     let mut point_ids = semantic
         .iter()
         .map(|candidate| match candidate.point_id {
@@ -1326,7 +1372,7 @@ async fn materialize_private_read_serving_in_txn(
             PointId::Num(_) => Err(RetrieveError::UnsupportedPrivateProjectionPointId),
         })
         .collect::<Result<Vec<_>, _>>()?;
-    if let Some(qualified) = &startup_point_ids {
+    if let Some(qualified) = startup_point_ids {
         let qualified: HashSet<_> = qualified.iter().copied().collect();
         point_ids.retain(|point| qualified.contains(&point.as_uuid()));
     }
@@ -1355,32 +1401,7 @@ async fn materialize_private_read_serving_in_txn(
             },
         )
         .collect();
-    let (memory_ids, point_slots) = stand_in_points(resolved, &groups);
-    let bodies = materialize_final_bodies_about_in_txn(
-        txn,
-        authorization,
-        family,
-        &overlay_key,
-        &memory_ids,
-        &overlay,
-        // Q3/ADR-0024 D-C, ADR-0067 D-J2: this face of the shared hydrate gate is always `Lifecycle::CURRENT`
-        // (archived and superseded rows excluded; the Qdrant points stay, PG filters).
-        // §6.1.3/ADR-0029 D-A: subject membership re-check at the same gate.
-        subject_ids,
-        // §8.5.1/ADR-0030 D-D: affect re-check (per annotation, effective intensity) too.
-        affect,
-        customer.as_ref(),
-    )
-    .await
-    .map_err(RetrieveError::FinalMaterialization)?;
-    let key = projection_version.map_or(overlay_key, |version| family.with_version(version));
-    Ok((
-        bodies,
-        point_slots,
-        key,
-        customer.is_some(),
-        startup_point_ids,
-    ))
+    Ok(stand_in_points(resolved, &groups))
 }
 
 /// ADR-0084 D-C 3 / G-RET-13: the canonical text of exactly the Memory items `bodies` holds, read in the hydrate
