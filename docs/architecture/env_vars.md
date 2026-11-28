@@ -5765,6 +5765,7 @@ modules:
 - `retrieval-worker::rerank`
 - `retrieval-worker::tests::rerank_parity`
 - `retrieval-worker::tests::rerank_pin`
+- `retrieval-worker::tests::same_uid_boot`
 
 ### `HUMAUX_RETRIEVAL_WORKER_PER_TENANT_CAP`
 - witness: literal
@@ -5963,6 +5964,7 @@ modules:
 - `retrieval-worker::rerank`
 - `retrieval-worker::tests::rerank_parity`
 - `retrieval-worker::tests::rerank_pin`
+- `retrieval-worker::tests::same_uid_boot`
 
 ### `HUMAUX_RETRIEVAL_WORKER_RERANK_MODEL_SHA256`
 - witness: literal
@@ -5977,6 +5979,7 @@ processes:
 modules:
 - `retrieval-worker::rerank`
 - `retrieval-worker::tests::rerank_pin`
+- `retrieval-worker::tests::same_uid_boot`
 
 ### `HUMAUX_RETRIEVAL_WORKER_RERANK_RECIPE`
 - witness: literal
@@ -5991,6 +5994,7 @@ processes:
 modules:
 - `retrieval-worker::rerank`
 - `retrieval-worker::tests::rerank_pin`
+- `retrieval-worker::tests::same_uid_boot`
 
 ### `HUMAUX_RETRIEVAL_WORKER_RERANK_REPO`
 - witness: literal
@@ -6005,6 +6009,7 @@ processes:
 modules:
 - `retrieval-worker::rerank`
 - `retrieval-worker::tests::rerank_pin`
+- `retrieval-worker::tests::same_uid_boot`
 
 ### `HUMAUX_RETRIEVAL_WORKER_RERANK_REVISION`
 - witness: literal
@@ -6019,6 +6024,7 @@ processes:
 modules:
 - `retrieval-worker::rerank`
 - `retrieval-worker::tests::rerank_pin`
+- `retrieval-worker::tests::same_uid_boot`
 
 ### `HUMAUX_RETRIEVAL_WORKER_RERANK_TOKENIZER_PATH`
 - witness: literal
@@ -6034,6 +6040,7 @@ modules:
 - `retrieval-worker::rerank`
 - `retrieval-worker::tests::rerank_parity`
 - `retrieval-worker::tests::rerank_pin`
+- `retrieval-worker::tests::same_uid_boot`
 
 ### `HUMAUX_RETRIEVAL_WORKER_RERANK_TOKENIZER_SHA256`
 - witness: literal
@@ -6048,6 +6055,7 @@ processes:
 modules:
 - `retrieval-worker::rerank`
 - `retrieval-worker::tests::rerank_pin`
+- `retrieval-worker::tests::same_uid_boot`
 
 ### `HUMAUX_RETRIEVAL_WORKER_RETRIEVAL_PROFILE_RERANK_ENABLED`
 - witness: literal
@@ -6062,6 +6070,7 @@ processes:
 modules:
 - `retrieval-worker::rerank`
 - `retrieval-worker::tests::rerank_pin`
+- `retrieval-worker::tests::same_uid_boot`
 
 ### `HUMAUX_RETRIEVAL_WORKER_RETRIEVAL_PROFILE_RERANK_THREADS`
 - witness: literal
@@ -6677,6 +6686,7 @@ modules:
 - `retrieval-provider::tests::router_rls_integration`
 - `retrieval-worker::tests::ops_listener`
 - `retrieval-worker::tests::rpc_readyz`
+- `retrieval-worker::tests::same_uid_boot`
 - `testkit::tests::disposable_guard`
 - `xtask::dep_map`
 - `xtask::e2e_onboard`
