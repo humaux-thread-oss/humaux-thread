@@ -1,4 +1,4 @@
-name: NVIDIA weak synthetic dev pilot
+name: NVIDIA synthetic dev pilot
 
 on:
   pull_request:
@@ -14,6 +14,7 @@ on:
         required: true
         options:
           - weak_lightning
+          - strong_super
       dev_manifest_sha256:
         description: Approved synthetic dev manifest SHA256
         type: string
@@ -47,7 +48,7 @@ jobs:
       github.repository == 'humaux-thread-oss/humaux-thread' &&
       github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
       github.run_attempt == 1 &&
-      inputs.mode == 'weak_lightning' &&
+      (inputs.mode == 'weak_lightning' || inputs.mode == 'strong_super') &&
       inputs.dev_manifest_sha256 == 'a4b39bb026705d843444c14b0c7140c6d55fe0eabd0456b6e9c6e1ba3a11bf10'
     runs-on: ubuntu-24.04-arm
     environment: minimax m3
@@ -73,7 +74,7 @@ jobs:
           test -x "$binary"
           PILOT_CONTRACT_BIN="$binary" python3 -B -m unittest discover -s evals/nvidia-weak-pilot
           printf 'PILOT_CONTRACT_BIN=%s\n' "$binary" >> "$GITHUB_ENV"
-      - name: Run weak dev pilot tests
+      - name: Run synthetic dev pilot
         id: run-pilot
         env:
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API }}
@@ -92,7 +93,7 @@ jobs:
       - uses: actions/upload-artifact@v4.6.2
         if: ${{ !cancelled() && steps.run-pilot.outputs.sealed == 'true' }}
         with:
-          name: weak-pilot-sealed-report
+          name: ${{ inputs.mode == 'strong_super' && 'strong-pilot-sealed-report' || 'weak-pilot-sealed-report' }}
           path: ${{ runner.temp }}/weak-pilot-sealed/report.json.cms
           if-no-files-found: error
           retention-days: 3

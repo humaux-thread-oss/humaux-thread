@@ -19,6 +19,10 @@ MANIFEST = Path(__file__).with_name("dev-manifest.json")
 MANIFEST_SHA256 = "a4b39bb026705d843444c14b0c7140c6d55fe0eabd0456b6e9c6e1ba3a11bf10"
 MODE = "weak_lightning"
 MODEL = "nvidia/nemotron-3.5-lightning-30b-a3b"
+MODELS = {
+    MODE: MODEL,
+    "strong_super": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+}
 HOST = "integrate.api.nvidia.com"
 MAX_CALLS = 40
 MAX_REPLY_BYTES = 2 * 1024 * 1024
@@ -39,7 +43,7 @@ class Stop(Exception):
 
 
 def load_plan(mode, requested_sha, manifest_bytes):
-    if mode != MODE:
+    if mode not in MODELS:
         raise Stop("UNKNOWN_MODE")
     if requested_sha != MANIFEST_SHA256:
         raise Stop("UNAPPROVED_SHA256")
@@ -130,7 +134,7 @@ def response_content(response, tool_name, slot):
 
 
 def send(api_key, request, http_counts, slot):
-    wire = json.dumps({**request, "model": MODEL, "stream": False}, ensure_ascii=False).encode()
+    wire = json.dumps({**request, "stream": False}, ensure_ascii=False).encode()
     tools = request.get("tools")
     tool_name = tools[0]["function"]["name"] if tools else None
     conn = HTTPSConnection(HOST, timeout=25, context=ssl.create_default_context())
@@ -162,6 +166,8 @@ def slot_record(number, phase, case):
 def scoring_slots(report):
     if report.get("schema_version") != 2 or not isinstance(report.get("slots"), list):
         raise ValueError("NOT_SCORABLE: missing slot records")
+    if report.get("model") not in MODELS.values():
+        raise ValueError("NOT_SCORABLE: unapproved model")
     slots = report["slots"]
     try:
         plan = load_plan(MODE, report.get("manifest_sha256"), MANIFEST.read_bytes())
@@ -199,6 +205,7 @@ def run(mode, requested_sha, manifest_bytes, transport, contract):
     slots = []
     attempted = 0
     status = "FINISHED"
+    model = MODELS.get(mode)
     try:
         plan = load_plan(mode, requested_sha, manifest_bytes)
         slots = [slot_record(number, phase, row) for number, (phase, row) in enumerate(plan, 1)]
@@ -210,7 +217,7 @@ def run(mode, requested_sha, manifest_bytes, transport, contract):
                 case = row.copy()
                 if phase != "consolidate":
                     case["timestamp"] = int(datetime.fromisoformat(case["occurred_at"]).timestamp())
-                request = contract("request", phase, case)
+                request = {**contract("request", phase, case), "model": model}
                 attempted += 1
                 slot["attempted"] = True
                 totals[f"{phase}_attempted"] += 1
@@ -266,7 +273,7 @@ def run(mode, requested_sha, manifest_bytes, transport, contract):
     except Exception:
         status = "INTERNAL_ERROR"
     return {
-        "schema_version": 2, "manifest_sha256": requested_sha, "model": MODEL,
+        "schema_version": 2, "manifest_sha256": requested_sha, "model": model,
         "status": status, "attempted": attempted, "counts": dict(totals), "slots": slots,
     }
 
