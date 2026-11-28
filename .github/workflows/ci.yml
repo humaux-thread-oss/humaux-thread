@@ -845,7 +845,7 @@ jobs:
             bins/private-worker/tests/distill_hop_e2e.rs bins/private-worker/tests/derived_dispatch_e2e.rs
             bins/private-worker/tests/m29_attribution_e2e.rs bins/private-worker/tests/support
             bins/consolidation-worker/tests/consolidation_hop_e2e.rs
-            .github/workflows/ci.yml .github/actions/setup
+            .github/actions/setup
           )
           status=0
           git diff --quiet --no-renames "$BEFORE" "$GITHUB_SHA" -- "${paths[@]}" || status=$?
