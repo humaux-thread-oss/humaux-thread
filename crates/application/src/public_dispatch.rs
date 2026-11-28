@@ -15,7 +15,9 @@ pub trait PublicDispatchFactory<Transport: ?Sized, Permit, Connect>: Sync {
         permit: &'a Permit,
         collection: &'a str,
         connect: Connect,
-    ) -> Result<Box<dyn PublicDispatchPort + 'a>, String>;
+    ) -> Result<Box<dyn PublicDispatchPort + 'a>, String>
+    where
+        Connect: 'a;
 }
 
 /// Bounded dispatch operations; implementations retain lease and revocation fences (§13/§14).

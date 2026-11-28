@@ -150,7 +150,10 @@ where
         permit: &'a CellAccessPermit,
         collection: &'a str,
         connect: Connect,
-    ) -> Result<Box<dyn PublicDispatchPort + 'a>, String> {
+    ) -> Result<Box<dyn PublicDispatchPort + 'a>, String>
+    where
+        Connect: 'a,
+    {
         let projection = PublicProjectionAdapter::new(transport, permit, collection)
             .map_err(|_| "invalid Qdrant collection configuration".to_owned())?;
         let pool = connect.await?;
