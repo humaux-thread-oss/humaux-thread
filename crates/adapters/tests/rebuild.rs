@@ -2713,37 +2713,50 @@ fn drill_scoped_claim_leaves_restored_g1_tickets_alone() {
                     .await
                     .expect("close");
             });
-            let closed: bool = h
-                .admin
-                .query_one(
-                    "SELECT closed_at IS NOT NULL AND verdict = 'equivalent' \
-                     FROM projection.rebuild_runs WHERE run_id = $1",
-                    &[&other_run.run_id],
-                )
-                .expect("closure receipt")
-                .get(0);
-            assert_eq!(
-                (closed, provider.attempts()),
-                (true, 0),
-                "close only with stored vectors"
-            );
-            let g1: (String, i32) = {
-                let row = h
-                .admin
-                .query_one(
-                    "SELECT sl.state, sl.attempts FROM projection.stream_log sl JOIN ops.outbox o \
-                       ON o.tenant_id = sl.tenant_id AND o.commit_seq = sl.commit_seq WHERE o.evidence_id = $1",
-                    &[&restored],
-                )
-                .expect("restored g1 ticket");
-                (row.get(0), row.get(1))
-            };
-            assert_eq!(
-                g1,
-                ("ISSUED".to_owned(), 0),
-                "the restored g1 ticket was never claimed"
+            assert_restore_receipts(
+                &mut h.admin,
+                other_run.run_id,
+                restored,
+                provider.attempts(),
             );
         },
+    );
+}
+
+fn assert_restore_receipts(
+    admin: &mut postgres::Client,
+    run: Uuid,
+    restored: Uuid,
+    provider_calls: u64,
+) {
+    let closed: bool = admin
+        .query_one(
+            "SELECT closed_at IS NOT NULL AND verdict = 'equivalent' \
+             FROM projection.rebuild_runs WHERE run_id = $1",
+            &[&run],
+        )
+        .expect("closure receipt")
+        .get(0);
+    assert_eq!(
+        (closed, provider_calls),
+        (true, 0),
+        "close only with stored vectors"
+    );
+    let g1: (String, i32) = {
+        let row = h
+        .admin
+        .query_one(
+            "SELECT sl.state, sl.attempts FROM projection.stream_log sl JOIN ops.outbox o \
+               ON o.tenant_id = sl.tenant_id AND o.commit_seq = sl.commit_seq WHERE o.evidence_id = $1",
+            &[&restored],
+        )
+        .expect("restored g1 ticket");
+        (row.get(0), row.get(1))
+    };
+    assert_eq!(
+        g1,
+        ("ISSUED".to_owned(), 0),
+        "the restored g1 ticket was never claimed"
     );
 }
 
