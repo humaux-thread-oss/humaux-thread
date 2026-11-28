@@ -1,6 +1,6 @@
 //! `maintenance::bootstrap` — Wires maintenance operator adapters from process configuration (ADR-0130 D2).
 //! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-projection, humaux-testkit, postgres, serde_json, tokio, uuid]; services=[HTTP(loopback), PostgreSQL(owner), PostgreSQL(role_maintenance)]; env=[HUMAUX_MAINTENANCE_EMBEDDING_DIMENSION, HUMAUX_MAINTENANCE_PG_DSN, HUMAUX_MAINTENANCE_PRIVATE_MEMORY_COLLECTION, HUMAUX_MAINTENANCE_QDRANT_CIDR,
-//!   HUMAUX_MAINTENANCE_QDRANT_HOST, HUMAUX_MAINTENANCE_QDRANT_PORT, HUMAUX_TEST_PG_DSN]; modules=[adapters::affect_repo, adapters::confirm_token_repo, adapters::maintenance_repo, adapters::postgres, adapters::projection_worker, adapters::provider_budget, adapters::provisioning, adapters::quota_repo, adapters::reasoning_route_onboarding, adapters::rebuild, adapters::retrieval_provisioning, adapters::stream_repo,
+//!   HUMAUX_MAINTENANCE_QDRANT_HOST, HUMAUX_MAINTENANCE_QDRANT_PORT, HUMAUX_TEST_PG_DSN]; modules=[adapters::affect_repo, adapters::confirm_token_repo, adapters::maintenance_repo, adapters::postgres, adapters::projection_worker, adapters::provider_budget, adapters::provisioning, adapters::quota_repo, adapters::reasoning_route_onboarding, adapters::rebuild, adapters::retrieve, adapters::retrieval_provisioning, adapters::stream_repo,
 //!   application::confirm, application::health, application::knowledge_backup, application::knowledge_backup::drill_projection, application::membership_admin, application::operator_provisioning, application::partition_retention, application::projection_maintenance, application::provider_budget, application::read_quota, application::reasoning_route_admin, application::scheduler,
 //!   domain::egress, maintenance::main, maintenance::resident, projection::stream]
 //! Called-by: [maintenance::drill, maintenance::health_serve, maintenance::main, maintenance::retention, maintenance::serve]
@@ -742,4 +742,9 @@ mod tests {
             }
         }
     }
+}
+
+pub(super) fn visible_stream_count_factory()
+-> impl humaux_application::projection_maintenance::VisibleStreamCountFactory {
+    humaux_adapters::retrieve::LoopbackVisibleStreamCountFactory
 }

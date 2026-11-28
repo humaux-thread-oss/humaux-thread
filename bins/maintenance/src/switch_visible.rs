@@ -1,5 +1,5 @@
 //! `maintenance::switch_visible` — §16.2 serve switch: live visible_* counts taken from Qdrant/Postgres.
-//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-infra-cell, humaux-projection, humaux-testkit, postgres, serde_json, tokio, uuid]; services=[PostgreSQL(any) r=[projection.stream_checkpoints, projection.stream_log, projection.tenant_placements], PostgreSQL(owner) w=[control.private_reasoning_domains, control.tenants, control.users, control.workspaces, private.events, private.evidence_objects, private.memory_evidence, private.memory_records, projection.private_memory_points, projection.stream_checkpoints, projection.tenant_placements], PostgreSQL(role_maintenance), Qdrant(*)]; env=[HUMAUX_MAINTENANCE_PG_DSN, HUMAUX_TEST_PG_DSN, HUMAUX_TEST_QDRANT_URL]; modules=[adapters::retrieve, application::projection_maintenance, projection::serving, projection::stream]
+//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-infra-cell, humaux-projection, humaux-testkit, postgres, serde_json, tokio, uuid]; services=[PostgreSQL(any) r=[projection.stream_checkpoints, projection.stream_log, projection.tenant_placements], PostgreSQL(owner) w=[control.private_reasoning_domains, control.tenants, control.users, control.workspaces, private.events, private.evidence_objects, private.memory_evidence, private.memory_records, projection.private_memory_points, projection.stream_checkpoints, projection.tenant_placements], PostgreSQL(role_maintenance), Qdrant(*)]; env=[HUMAUX_MAINTENANCE_PG_DSN, HUMAUX_TEST_PG_DSN, HUMAUX_TEST_QDRANT_URL]; modules=[application::projection_maintenance, projection::serving, projection::stream]
 //! Called-by: [maintenance::projection_serve, xtask::soak]
 //! Invariants: [visible_serving/visible_shadow are real Qdrant/Postgres counts, never operator-supplied numbers;
 //!   both count every point of the stream whatever its visibility class (ADR-0057 D-C)]
@@ -35,7 +35,6 @@
 //! `None` for every genuine (candidate ≠ serving) promotion, i.e. `VisibleUnavailable` forever —
 //! the bug this module exists to remove.
 
-use humaux_adapters::retrieve::LoopbackVisibleStreamCountFactory;
 use humaux_application::projection_maintenance::{
     self, VisibleStreamCountFactory, VisibleStreamCountPort,
 };
@@ -72,8 +71,11 @@ pub const SERVING_ROW_VERSION_SQL: &str = "SELECT projection_version \
 pub struct VisibleFace(Box<dyn VisibleStreamCountPort>);
 
 impl VisibleFace {
-    pub fn connect(host: &str, port: u16) -> Result<Self, String> {
-        let factory: &dyn VisibleStreamCountFactory = &LoopbackVisibleStreamCountFactory;
+    pub fn connect(
+        factory: &dyn VisibleStreamCountFactory,
+        host: &str,
+        port: u16,
+    ) -> Result<Self, String> {
         factory.connect(host, port).map(Self)
     }
 }
@@ -172,6 +174,7 @@ mod tests {
     use humaux_adapters::qdrant::{
         Distance, ShardingMethod, create_collection_body, tenant_index_body,
     };
+    use humaux_adapters::retrieve::LoopbackVisibleStreamCountFactory;
     use humaux_domain::ids::{TenantId, WorkspaceId};
     use humaux_infra_cell::{
         CallerId, CellId, DEFAULT_MAX_RESPONSE_BYTES, HttpIntraCellTransport,
@@ -515,7 +518,8 @@ mod tests {
             return;
         };
         let port = qdrant_port();
-        let face = VisibleFace::connect("127.0.0.1", port).expect("Qdrant face");
+        let face = VisibleFace::connect(&LoopbackVisibleStreamCountFactory, "127.0.0.1", port)
+            .expect("Qdrant face");
         let s = UserPrivateStream::seed(owner, port);
         let family = StreamFamily::new(
             TenantId(s.tenant),
@@ -573,7 +577,7 @@ mod tests {
         .map(|a| a.to_string())
         .collect();
         assert_eq!(
-            crate::projection_serve::run(&args),
+            crate::projection_serve::run(&args, &LoopbackVisibleStreamCountFactory),
             0,
             "projection-serve switched"
         );
@@ -591,8 +595,12 @@ mod tests {
 
     #[test]
     fn a_non_loopback_qdrant_host_is_refused() {
-        assert!(VisibleFace::connect("10.0.0.4", 6333).is_err());
-        assert!(VisibleFace::connect("127.0.0.1", 6333).is_ok());
+        assert!(
+            VisibleFace::connect(&LoopbackVisibleStreamCountFactory, "10.0.0.4", 6333).is_err()
+        );
+        assert!(
+            VisibleFace::connect(&LoopbackVisibleStreamCountFactory, "127.0.0.1", 6333).is_ok()
+        );
     }
 
     #[test]
