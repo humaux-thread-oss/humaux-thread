@@ -389,6 +389,29 @@ pub struct RecallProjectContext {
     pub task_id: Option<Uuid>,
 }
 
+/// Request-local target selected before ranking and checked again in the body snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StartupReferenceTarget {
+    pub project_id: Uuid,
+    pub task: Option<StartupTaskVersion>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StartupTaskVersion {
+    pub task_id: Uuid,
+    pub project_version: i64,
+    pub binding_version: i64,
+}
+
+impl StartupReferenceTarget {
+    pub fn project_context(self) -> RecallProjectContext {
+        RecallProjectContext {
+            project_id: Some(self.project_id),
+            task_id: self.task.map(|task| task.task_id),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub enum RecallProjectRelation {
     Same,
@@ -419,6 +442,7 @@ pub struct MaterializedPrivateReadServing {
     pub gated_texts: BTreeMap<Uuid, MemoryText>,
     pub project_attribution: Option<GatedProjectAttribution>,
     pub customer_scoped: bool,
+    pub startup_point_ids: Option<Vec<Uuid>>,
     pub ledger: LedgerClosure,
     /// §23.3④ `stream_ledger` pipeline readings for the same six-column `StreamKey` the ledger
     /// closed on, taken in the same snapshot (ADR-0041 D-H). Not an `Option`: no census travels
@@ -472,7 +496,7 @@ pub struct RecallHydrationRequest<'a> {
     pub affect: Option<&'a AffectReadFilter>,
     /// Canonical text read policy inside the same snapshot.
     pub texts: GatedTexts,
-    pub startup_project: Option<Uuid>,
+    pub startup_target: Option<StartupReferenceTarget>,
 }
 
 /// Read purpose: hydrate recall candidates, overlay, texts, ledger and grounding in one snapshot.
@@ -485,7 +509,18 @@ pub trait RecallHydrationReadPort: Send + Sync {
         &self,
         authorization: &AuthorizationScope,
         context: RecallProjectContext,
-    ) -> Result<Option<(Uuid, Option<String>)>, Self::Error>;
+        declared_subjects: &[SubjectId],
+    ) -> Result<Option<(StartupReferenceTarget, Option<String>)>, Self::Error>;
+
+    async fn startup_candidate_points(
+        &self,
+        authorization: &AuthorizationScope,
+        family: &StreamFamily,
+        projection_version: &str,
+        embedding_version: &str,
+        target: StartupReferenceTarget,
+        declared_subjects: &[SubjectId],
+    ) -> Result<Vec<Uuid>, Self::Error>;
 
     /// An ordinary unserved recall would otherwise skip final hydration entirely.
     async fn validate_unserved_subjects(
@@ -512,9 +547,10 @@ pub async fn resolve_startup_reference<P: RecallHydrationReadPort>(
     authorization: &AuthorizationScope,
     workspace: WorkspaceId,
     context: RecallProjectContext,
-) -> Result<Option<(Uuid, Option<String>)>, ErrorCode> {
+    declared_subjects: &[SubjectId],
+) -> Result<Option<(StartupReferenceTarget, Option<String>)>, ErrorCode> {
     let authorization = authorization.narrow(workspace)?;
-    port.startup_reference_target(&authorization, context)
+    port.startup_reference_target(&authorization, context, declared_subjects)
         .await
         .map_err(|_| ErrorCode::DependencyUnavailable)
 }
@@ -1655,6 +1691,7 @@ pub struct RecallCandidateSearchRequest<'a> {
     pub affect: Option<&'a AffectReadFilter>,
     pub workspace_id: WorkspaceId,
     pub tombstoned_seqs: Vec<i64>,
+    pub startup_point_ids: Option<&'a [Uuid]>,
 }
 
 /// Outbound port for recall routing, read state, tombstones, and chunking policy in PostgreSQL.
@@ -1735,6 +1772,13 @@ pub trait RecallCandidateIndexPort: Send + Sync {
         key: &StreamKey,
         serving_version: Option<&str>,
         ledger: &LedgerClosure,
+    ) -> Option<u64>;
+
+    async fn startup_visible_count(
+        &self,
+        permit: &RecallIndexPermit,
+        query: &PreparedCandidateQuery,
+        point_ids: &[Uuid],
     ) -> Option<u64>;
 }
 
@@ -1917,7 +1961,7 @@ pub struct SearchRecallConfig<'a> {
 
 #[derive(Clone, Copy)]
 pub struct StartupRecall {
-    pub project_id: Uuid,
+    pub target: StartupReferenceTarget,
     pub candidate_multiplier: u32,
 }
 
@@ -2323,7 +2367,7 @@ where
                 subject_ids: &input.subject_ids,
                 affect: input.affect.as_ref(),
                 texts: GatedTexts::Skip,
-                startup_project: None,
+                startup_target: None,
             },
         )
         .await
@@ -2545,6 +2589,23 @@ where
     } else {
         cand_k
     };
+    let startup_point_ids = if let Some(startup) = config.startup {
+        Some(
+            hydration_port
+                .startup_candidate_points(
+                    &authorization,
+                    &config.family,
+                    &projection_version,
+                    config.embedding_version,
+                    startup.target,
+                    &input.subject_ids,
+                )
+                .await
+                .map_err(|error| recall_hydration_error(error.into(), async_support, request_id))?,
+        )
+    } else {
+        None
+    };
     let dense_query_build_failed = |_| {
         async_support.record_diagnostic(RecallDiagnostic::DenseQueryBuildFailed { request_id });
         ErrorCode::DependencyUnavailable
@@ -2557,10 +2618,15 @@ where
                 projection_version: &projection_version,
                 embedding_version: config.embedding_version,
                 limit,
-                subject_ids: &input.subject_ids,
+                subject_ids: if config.startup.is_some() {
+                    &[]
+                } else {
+                    &input.subject_ids
+                },
                 affect: input.affect.as_ref(),
                 workspace_id: input.workspace_id,
                 tombstoned_seqs: tombstoned_seqs.clone(),
+                startup_point_ids: startup_point_ids.as_deref(),
             })
             .map_err(dense_query_build_failed)
     };
@@ -2631,10 +2697,12 @@ where
         .as_ref()
         .filter(|_| hybrid_ready || sparse_coverage.is_some())
     {
+        let sparse_query;
         let candidates_query = if leg_limit == config.profile.leg_depth() {
-            candidates_query
+            &candidates_query
         } else {
-            build_candidate_query(config.profile.leg_depth())?
+            sparse_query = build_candidate_query(config.profile.leg_depth())?;
+            &sparse_query
         };
         let (dense, sparse_outcome) = async_support
             .run_candidate_legs(
@@ -2643,7 +2711,7 @@ where
                     sparse_budget,
                     Box::pin(index_port.search_sparse(
                         &permit,
-                        &candidates_query,
+                        candidates_query,
                         trusted_query.text(),
                         corpus,
                     )),
@@ -2698,7 +2766,7 @@ where
             } else {
                 GatedTexts::Skip
             },
-            startup_project: config.startup.map(|startup| startup.project_id),
+            startup_target: config.startup.map(|startup| startup.target),
         },
     )
     .await
@@ -2758,7 +2826,7 @@ where
         },
         ..rerank
     };
-    if let Some(context) = input.project_context {
+    if let Some(context) = input.project_context.filter(|_| config.startup.is_none()) {
         materialized.project_attribution = Some(
             hydration_port
                 .project_attribution(&authorization, context, &materialized.bodies.items)
@@ -2767,16 +2835,22 @@ where
         );
     }
     let assemble_permit = index_port.authorize_index_access()?;
-    let visible = index_port
-        .visible_index_count(
-            &assemble_permit,
-            &authorization,
-            &placement,
-            &config.family.with_version(projection_version.clone()),
-            Some(projection_version.as_str()),
-            &materialized.ledger,
-        )
-        .await;
+    let visible = if let Some(points) = &materialized.startup_point_ids {
+        index_port
+            .startup_visible_count(&assemble_permit, &candidates_query, points)
+            .await
+    } else {
+        index_port
+            .visible_index_count(
+                &assemble_permit,
+                &authorization,
+                &placement,
+                &config.family.with_version(projection_version.clone()),
+                Some(projection_version.as_str()),
+                &materialized.ledger,
+            )
+            .await
+    };
     if visible.is_none() {
         async_support
             .record_diagnostic(RecallDiagnostic::VisibleIndexCountUnavailable { request_id });
@@ -3099,7 +3173,14 @@ where
         qualified_count.map_or(candidate_count > items.len(), |count| count > items.len());
     let returned = u32::try_from(items.len()).map_err(|_| ErrorCode::Internal)?;
     let candidate_count = u32::try_from(candidate_count).map_err(|_| ErrorCode::Internal)?;
-    let projection = build_projection_block(&materialized.ledger, visible, projection_lag);
+    // The stream ledger covers all visible points, while R3 counts only qualified points.
+    let projection_visible = if materialized.startup_point_ids.is_some() {
+        None
+    } else {
+        visible
+    };
+    let projection =
+        build_projection_block(&materialized.ledger, projection_visible, projection_lag);
     let (evidence, knowledge) = materialized.pipeline.blocks();
     let pipeline = PipelineBlock {
         evidence,
@@ -3167,7 +3248,7 @@ where
         ledger: &materialized.ledger,
         pipeline: &pipeline,
         provenance: &provenance,
-        visible,
+        visible: projection_visible,
         context: None,
         mandatory_missing: 0,
         lag_threshold: projection_lag,
