@@ -427,6 +427,7 @@ profile = "humaux_private_worker/lib []"
 kind = "wiring-item"
 basis = "ADR-0139 U3; assemble pinned DNS resolver"
 targets = [
+  { symbol = "humaux_adapters::byok::ssrf::PinnedDnsResolver::parse", definition = "crates/adapters/src/byok/ssrf.rs", facades = [], sites = ["body.s1.c0.n1:call"] },
   { symbol = "humaux_adapters::byok::ssrf::DnsResolver", definition = "crates/adapters/src/byok/ssrf.rs", facades = ["humaux_private_worker::bootstrap::ssrf::DnsResolver@bins/private-worker/src/bootstrap.rs"], sites = ["signature.c0.n4:type"] },
 ]
 
@@ -437,6 +438,7 @@ profile = "humaux_private_worker/lib []"
 kind = "wiring-item"
 basis = "ADR-0139 U3; initialize shared reasoning config"
 targets = [
+  { symbol = "humaux_adapters::consolidation_reasoner::consolidation_prompt_contract", definition = "crates/adapters/src/consolidation_reasoner.rs", facades = [], sites = ["body.s1.c0.n1:call"] },
   { symbol = "humaux_adapters::structured_reasoning::ContributionReasonerConfig", definition = "crates/adapters/src/structured_reasoning.rs", facades = ["humaux_private_worker::bootstrap::ContributionReasonerConfig@bins/private-worker/src/bootstrap.rs"], sites = ["signature.c0.n3:type"] },
 ]
 
