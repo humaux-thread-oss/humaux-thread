@@ -6660,6 +6660,7 @@ modules:
 - `gateway::tests::service_credentials`
 - `gateway::tests::singleton`
 - `maintenance::bootstrap`
+- `maintenance::export`
 - `maintenance::rls_check`
 - `maintenance::switch_visible`
 - `maintenance::tests::billing_legacy_migration`

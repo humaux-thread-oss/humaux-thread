@@ -3714,6 +3714,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `control.partition_registry`
 - reads `ops.schema_migrations`
 - executes `control.partition_create_month`
+- env `HUMAUX_TEST_PG_DSN`
 - env `LC_ALL`
 - env `PATH`
 - env `PGCONNECT_TIMEOUT`
@@ -19426,6 +19427,7 @@ why: skip_or_fail of the throwaway-database test support, only under the test-su
 
 modules naming it:
 - `maintenance::bootstrap`
+- `maintenance::export`
 - `maintenance::migrate`
 - `maintenance::switch_visible`
 - `maintenance::tests::onboarding`
@@ -19451,6 +19453,7 @@ why: the §79.2 three-state skip contract (skip_or_fail)
 
 modules naming it:
 - `maintenance::bootstrap`
+- `maintenance::export`
 - `maintenance::migrate`
 - `maintenance::switch_visible`
 - `maintenance::tests::onboarding`
