@@ -1,7 +1,7 @@
-//! `xtask::threshold_shape` — G80-15 threshold-shape-check: bare-ratio and 不劣于 sweep over §55/§69.
-//! Depends-on: crates=[]; services=[]; env=[CARGO_MANIFEST_DIR]; modules=[]
+//! `xtask::threshold_shape` — G80-15 threshold shape and task-recall freeze integrity.
+//! Depends-on: crates=[humaux-domain, toml]; services=[]; env=[CARGO_MANIFEST_DIR]; modules=[domain::evidence]
 //! Called-by: [xtask::main]
-//! Invariants: [a bare ratio with no adjoining dimension word, or a 不劣于 with no adjoining negation/deprecation marker, is fail]
+//! Invariants: [invalid threshold shape or a digest mismatch in the task-recall freeze is fail]
 //! Spec: Baseline §55; §69
 //!
 //! xtask `threshold-shape` — G80-15 threshold-shape-check.
@@ -10,9 +10,12 @@
 //! ②逐行扫全文「不劣于」，该行须同时含否定/作废标记之一，否则 ⇒ 红。本文件不复述判据散文，
 //! 只引用 § 号（仓库硬边界）。
 
-use std::fs;
+use humaux_domain::evidence::payload_sha256;
+use std::{fs, path::Path};
 
 const SPEC_PATH: &str = "docs/architecture/Baseline_2.9.md";
+const TASK_RECALL_DIR: &str = "evals/task_recall";
+const MANIFEST_ANCHOR: &str = "- `task_recall_manifest_sha256` = `";
 
 /// §69 判据①「量纲词」清单（题 / 条 / n=），逐字取自 spec 行 11049。
 const DIMENSION_WORDS: [&str; 3] = ["题", "条", "n="];
@@ -148,6 +151,49 @@ fn run_on(spec_md: &str) -> i32 {
     1
 }
 
+fn verify_task_recall_freeze(spec_md: &str, root: &Path) -> Result<(), String> {
+    let mut anchors = spec_md
+        .lines()
+        .filter_map(|line| line.strip_prefix(MANIFEST_ANCHOR));
+    let expected = anchors
+        .next()
+        .and_then(|line| line.strip_suffix('`'))
+        .ok_or("§69 task_recall_manifest_sha256 missing or malformed")?;
+    if anchors.next().is_some() {
+        return Err("§69 task_recall_manifest_sha256 must appear once".to_owned());
+    }
+
+    let read = |path: &Path| fs::read(path).map_err(|error| format!("{}: {error}", path.display()));
+    let fixture_dir = root.join(TASK_RECALL_DIR);
+    let manifest = read(&fixture_dir.join("manifest.toml"))?;
+    let actual = payload_sha256(&manifest).to_hex();
+    if actual != expected {
+        return Err(format!(
+            "task_recall manifest SHA-256 mismatch (Canon {expected}, actual {actual})"
+        ));
+    }
+
+    let manifest = std::str::from_utf8(&manifest)
+        .map_err(|error| format!("task_recall manifest is not UTF-8: {error}"))?
+        .parse::<toml::Table>()
+        .map_err(|error| format!("task_recall manifest is not valid TOML: {error}"))?;
+    let digests = manifest
+        .get("sha256")
+        .and_then(toml::Value::as_table)
+        .filter(|entries| !entries.is_empty())
+        .ok_or("task_recall manifest [sha256] is missing or empty")?;
+    for (name, expected) in digests {
+        if Path::new(name).file_name().and_then(|entry| entry.to_str()) != Some(name.as_str()) {
+            return Err(format!("invalid task_recall fixture file name: {name}"));
+        }
+        let actual = payload_sha256(&read(&fixture_dir.join(name))?).to_hex();
+        if expected.as_str() != Some(actual.as_str()) {
+            return Err(format!("task_recall fixture SHA-256 mismatch: {name}"));
+        }
+    }
+    Ok(())
+}
+
 pub fn run(args: &[String]) -> i32 {
     let _ = args;
     let spec_md = match fs::read_to_string(SPEC_PATH) {
@@ -157,13 +203,16 @@ pub fn run(args: &[String]) -> i32 {
             return 1;
         }
     };
+    if let Err(error) = verify_task_recall_freeze(&spec_md, Path::new(".")) {
+        eprintln!("threshold-shape: fail — {error}");
+        return 1;
+    }
     run_on(&spec_md)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     fn real_spec_md() -> String {
@@ -192,6 +241,67 @@ mod tests {
             chapter_line_range(spec_md, 55).expect("§55 must exist"),
             chapter_line_range(spec_md, 69).expect("§69 must exist"),
         ]
+    }
+
+    #[test]
+    fn task_recall_freeze_rejects_rewritten_threshold_and_fixture() {
+        let spec = real_spec_md();
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let root = std::env::temp_dir().join(format!("xtask-task-recall-{}", std::process::id()));
+        let dir = root.join(TASK_RECALL_DIR);
+        fs::create_dir(&root).unwrap();
+        fs::create_dir_all(&dir).unwrap();
+        for item in fs::read_dir(repo.join(TASK_RECALL_DIR)).unwrap() {
+            let item = item.unwrap();
+            if item.file_type().unwrap().is_file() {
+                fs::copy(item.path(), dir.join(item.file_name())).unwrap();
+            }
+        }
+        verify_task_recall_freeze(&spec, &root).unwrap();
+
+        let manifest_path = dir.join("manifest.toml");
+        let manifest = fs::read_to_string(&manifest_path).unwrap();
+        let lowered = manifest.replacen("minimum = 29", "minimum = 28", 1);
+        assert_ne!(lowered, manifest);
+        fs::write(&manifest_path, lowered).unwrap();
+        let threshold_fault = verify_task_recall_freeze(&spec, &root);
+
+        fs::write(&manifest_path, &manifest).unwrap();
+        let fixture_path = dir.join("scope.jsonl");
+        let fixture = fs::read(&fixture_path).unwrap();
+        let mut changed = fixture.clone();
+        changed[0] ^= 1;
+        fs::write(&fixture_path, &changed).unwrap();
+        let fixture_fault = verify_task_recall_freeze(&spec, &root);
+
+        let original_hash = payload_sha256(&fixture).to_hex();
+        let new_hash = payload_sha256(&changed).to_hex();
+        let rewritten = manifest.replacen(&original_hash, &new_hash, 1);
+        assert_ne!(rewritten, manifest);
+        fs::write(&manifest_path, rewritten).unwrap();
+        let joint_fault = verify_task_recall_freeze(&spec, &root);
+
+        fs::write(&fixture_path, fixture).unwrap();
+        fs::write(&manifest_path, manifest).unwrap();
+        let restored = verify_task_recall_freeze(&spec, &root);
+        fs::remove_dir_all(root).unwrap();
+
+        assert!(
+            threshold_fault
+                .unwrap_err()
+                .contains("manifest SHA-256 mismatch")
+        );
+        assert!(
+            fixture_fault
+                .unwrap_err()
+                .contains("fixture SHA-256 mismatch: scope.jsonl")
+        );
+        assert!(
+            joint_fault
+                .unwrap_err()
+                .contains("manifest SHA-256 mismatch")
+        );
+        restored.unwrap();
     }
 
     #[test]

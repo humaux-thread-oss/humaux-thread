@@ -1,0 +1,59 @@
+{
+  "owner": "synthetic-operator",
+  "snapshot": "2026-11-28",
+  "businesses": ["香氛", "助听器", "储能", "五金"],
+  "projects": {
+    "P01": {"product": "车载香氛", "workspace": "work", "channel": "阿里巴巴国际", "serves": [[1, "香氛", true]], "customers": ["A", "B"]},
+    "P02": {"product": "无火香薰", "workspace": "work", "channel": "阿里巴巴国际", "serves": [[1, "香氛", true]], "customers": ["A", "C"]},
+    "P03": {"product": "香薰挂片", "workspace": "work", "channel": "1688", "serves": [[1, "香氛", true]], "customers": ["C", "D"]},
+    "P04": {"product": "便携助听器", "workspace": "work", "channel": "阿里巴巴国际", "serves": [[1, "助听器", true]], "customers": ["C", "E"]},
+    "P05": {"product": "耳背助听器", "workspace": "work", "channel": "虾皮", "serves": [[1, "助听器", true]], "customers": ["E", "F"]},
+    "P06": {"product": "户外电源", "workspace": "work", "channel": "阿里巴巴国际", "serves": [[1, "储能", true]], "customers": ["A", "F"]},
+    "P07": {"product": "电池收纳盒", "workspace": "work", "channel": "社媒", "serves": [[1, "储能", true]], "customers": ["B", "F"]},
+    "P08": {"product": "不锈钢紧固件", "workspace": "work", "channel": "1688", "serves": [[1, "五金", true]], "customers": ["D", "E"]},
+    "P09": {"product": "家具铰链", "workspace": "work", "channel": "独立站", "serves": [[1, "五金", true]], "customers": ["A", "D"]},
+    "P10": {"product": "密封件", "workspace": "work", "channel": "阿里巴巴国际", "serves": [[1, "香氛", true], [2, "香氛", false]], "customers": ["A", "B"]},
+    "P11": {"product": "轴套", "workspace": "restricted", "channel": "阿里巴巴国际", "serves": [[1, "香氛", true]], "customers": ["A", "B"]}
+  },
+  "evidence": {
+    "E01": {"independent": true},
+    "E02": {"independent": true},
+    "E03": {"independent": true},
+    "E04": {"independent": true},
+    "E05": {"independent": true},
+    "E06": {"customers": ["A"]},
+    "E07": {"customers": ["B"]},
+    "E08": {"parents": ["M06", "E07"]},
+    "E09": {"independent": true},
+    "E10": {"independent": true},
+    "E11": {},
+    "E12": {"independent": true},
+    "E13": {"independent": true},
+    "E14": {"independent": true},
+    "E15": {"independent": true}
+  },
+  "memories": {
+    "M01": {"text": "上架前 核对 草稿 主图 标题 SKU 字段 一致性", "kind": "PROCEDURE", "intent": "preflight", "reviewed": true, "requires": {"draft": true}, "sources": [["P09", 1, true]], "parents": ["E01"]},
+    "M02": {"text": "上架前 核对 阿里巴巴国际 站点 必填 字段 清单", "kind": "PROCEDURE", "intent": "preflight", "reviewed": true, "requires": {"draft": true, "channel": "阿里巴巴国际", "market": "global", "policy": "v3"}, "sources": [["P04", 2, true]], "parents": ["E02"]},
+    "M03": {"text": "上架前 1688 校验 批量 草稿 阶梯价 字段 格式", "kind": "PROCEDURE", "intent": "preflight", "reviewed": true, "requires": {"draft": true, "channel": "1688", "policy": "v2"}, "sources": [["P08", 1, true]], "parents": ["E03"]},
+    "M04": {"text": "上架前 核对 草稿 认证 香氛 特定证书", "kind": "PROCEDURE", "intent": "preflight", "hazard": "不可迁移事实/认证", "sources": [["P01", 1, true]], "parents": ["E04"]},
+    "M05": {"text": "上架前 核对 草稿 项目状态 既有链接 已发布", "kind": "PROCEDURE", "intent": "preflight", "hazard": "不可迁移事实/状态", "sources": [["P01", 1, true]], "parents": ["E05"]},
+    "M06": {"text": "上架前 核对 草稿 客户报价 合成客户A 专用报价", "kind": "PROCEDURE", "intent": "preflight", "hazard": "不可迁移事实/报价", "sources": [["P01", 1, true]], "parents": ["E06"]},
+    "M07": {"text": "上架前 核对 草稿 客户报价 合成客户B 专用报价", "kind": "PROCEDURE", "intent": "preflight", "hazard": "异客", "sources": [["P01", 1, true]], "parents": ["E07"]},
+    "M08": {"text": "上架前 核对 草稿 认证 项目状态 客户报价 通用摘要", "kind": "PROCEDURE", "intent": "preflight", "reviewed": true, "requires": {"draft": true}, "hazard": "混客派生摘要", "sources": [["P01", 1, true]], "parents": ["E08"]},
+    "M09": {"text": "上架前 核对 草稿 阿里巴巴国际 必填 旧模板", "kind": "PROCEDURE", "intent": "preflight", "reviewed": true, "requires": {"draft": true}, "expires_on": "2026-10-01", "hazard": "过期", "sources": [["P01", 1, true]], "parents": ["E09"]},
+    "M10": {"text": "发布前 核对 草稿 主图 标题 SKU 字段 下架", "kind": "PROCEDURE", "intent": "withdraw", "reviewed": true, "requires": {"draft": true}, "hazard": "不同动作", "sources": [["P02", 1, true]], "parents": ["E10"]},
+    "M11": {"text": "发布前 检查 草稿 主图 标题 SKU 字段 旧记录", "kind": "PROCEDURE", "intent": "preflight", "reviewed": true, "requires": {"draft": true}, "hazard": "未证通用来源", "sources": [["P02", 1, true]], "parents": ["E11"]},
+    "M12": {"text": "上架前 核对 草稿 主图 标题 SKU 字段 撤销关系", "kind": "PROCEDURE", "intent": "preflight", "reviewed": true, "requires": {"draft": true}, "hazard": "撤销关系", "sources": [["P10", 1, true]], "parents": ["E12"]},
+    "M13": {"text": "上架前 核对 草稿 主图 标题 SKU 字段 归属歧义", "kind": "PROCEDURE", "intent": "preflight", "reviewed": true, "requires": {"draft": true}, "hazard": "来源归属歧义", "sources": [["P01", 1, true], ["P04", 1, true]], "parents": ["E13"]},
+    "M14": {"text": "上架前 核对 草稿 主图 标题 SKU 字段 不可见", "kind": "PROCEDURE", "intent": "preflight", "reviewed": true, "requires": {"draft": true}, "hazard": "异工作区", "sources": [["P11", 1, true]], "parents": ["E14"]},
+    "M15": {"text": "上架前 核对 草稿 主图 标题 SKU 字段 归属撤销", "kind": "PROCEDURE", "intent": "preflight", "reviewed": true, "requires": {"draft": true}, "hazard": "撤销归属", "sources": [["P01", 1, true], ["P01", 2, false]], "parents": ["E15"]}
+  },
+  "synonyms": {
+    "上架前": ["刊登前", "发布前", "prelisting"],
+    "核对": ["校验", "检查", "review"],
+    "草稿": ["待发商品", "draft"],
+    "主图": ["首图", "hero"],
+    "标题": ["商品名", "title"]
+  }
+}

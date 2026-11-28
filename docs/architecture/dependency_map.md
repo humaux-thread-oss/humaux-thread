@@ -20060,6 +20060,7 @@ modules naming it:
 - `xtask::known_red`
 - `xtask::r4_fault_manifest`
 - `xtask::schedule_register`
+- `xtask::threshold_shape`
 
 ### xtask → `humaux-contracts` (normal)
 why: reuse the typed features.toml parser instead of a second one
@@ -20148,6 +20149,7 @@ modules naming it:
 - `xtask::e2e_onboard`
 - `xtask::e2e_seed`
 - `xtask::soak`
+- `xtask::threshold_shape`
 
 ### xtask → `rand` (normal)
 why: getrandom-backed secret generation for seeded API keys

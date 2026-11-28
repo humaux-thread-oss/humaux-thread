@@ -144,7 +144,7 @@ Evidence -> Observation -> Memory/Knowledge -> Context Product -> Retrieval Proj
 
 1. 实现语言只有 Rust，不引入 Go。**取消 §4 的 Python document-worker**，文档解析归 Rust worker。→ 现行落点 **§4.1**（裁决正文）· **§4.3**（解析沙箱边界）· **§58**（workspace）。
 2. 旧数据只保留 **L0 原始证据 + Object Store 原件**，派生层（L1+ 切片、嵌入、图边）全丢，用新系统重新蒸馏。依据：同一次 `memory_store` 先落 L0/human，40 秒后蒸馏出多条 L1/agent，标题逐条对应 L0 正文各小节 ⇒ **L0 是全集**。→ 现行落点 **§68.3**（割接步骤与对账）· **§49**（ID 策略与旧公式退役）。
-3. 重蒸馏产生全新 `memory_id` ⇒ 198 题夹具的 `expected_memory_id` 全部失效，benchmark 改为**按内容锚定**（evidence `sha256` + 内容谓词）。→ 现行落点 **§55.2**。**本条当时写的「在旧生产上双跑、`|Δ| ≤ 2 题`」已被 §55.2 冻结作废** —— 现行判据是只跑一次存 `run_archive`、旧锚新锚在同一份存档上各判一遍、逐题判定不一致数 == 0，无门槛；此处不再复述那个门槛。
+3. 重蒸馏产生全新 `memory_id`，历史 198 题的 `expected_memory_id` 随之失效。旧量具的改锚对照只作历史记录；现行任务夹具的内容锚见 **§55.2**，割接核验见 **§68.3 步骤 0**。
 
 ## 1.1 冻结阻塞项 A1–A6
 
@@ -188,7 +188,7 @@ Evidence -> Observation -> Memory/Knowledge -> Context Product -> Retrieval Proj
 
 **对策落点**：§55。夹具锚定改为 `(evidence_payload_sha256, 内容谓词)` 二元组。
 
-**当时提出的对策 → 现行落点 §55.2。** 当时写的是「在旧生产上双跑同一套题，`|Δ| ≤ 2 题`」，那个 2 是从「判定分辨率 4 题的一半」凑出来的 —— **§55.2 与 §68.3 已冻结作废这条**：分辨率量的是两个不同系统间可分辨的最小差异，与夹具一致性无关，是量错对象；而「双跑」本身还会把重复噪声（§69 的 `spread`）混进差值，逼着再拿一个门槛去容忍它。现行判据在 §55.2：旧生产上把同一 198 题**只跑一次**并存档 `run_archive`，旧锚与新锚是同一份存档上的两个判定函数，**逐题判定不一致数 == 0** 才放行，无门槛、全程不重跑系统。本章不复述判据正文，也不再留那句凑数推导。
+**当时提出的对策**：把旧锚和新锚应用到同一份旧归档，要求逐题判定零差；当时的双跑门槛已作废。现行 §69 使用任务验收，§55.2 与 §68.3 步骤 0 校验同一合成夹具的内容锚。
 
 ### A4 §53 是纪律不是机制
 
@@ -4322,45 +4322,16 @@ CREATE UNIQUE INDEX ux_serving_one ON projection.stream_checkpoints
 ```text
 visible(projection_version = shadow)  == visible(projection_version = serving)
 AND shadow.open_gaps == 0
-AND benchmark(shadow) 未被证伪劣化于 benchmark(serving)   -- 判据形态取 §69 Continuation Gate 的 FAIL 侧，n 与阈值取自 §55；「不劣于」在该量具上不可断言（§55.4），本行不得写回比较级措辞
+AND task_recall(shadow, target_profile) == PASS   -- 唯一质量判据见 §69 Task Recall Gate
 ```
 
 第一条的两个 count 各带自己的 `projection_version` filter，其余 filter（tenant + scope + tombstone overlay）逐字相同、同一时刻取，口径以 §23.1② 的 `visible` 为准；两个 count 走 §17.1 的 ops 只计数例外 `StreamCountFilter`，数该 workspace 流的全部可见性类（ADR-0057 D-C：按 ops 身份的可见性数，任一 USER_PRIVATE 点都会让两侧数不全、切换永远被拒）。这不是措辞讲究：`visible` 若只按 tenant + scope 数，回填期两代点同处一个检索面 ⇒ 两侧读到同一个数 ⇒ 第一条恒真 ⇒ 这是一个永远不会拒绝任何切换的闸，与 §23.1② 反复堵的「恒真的闸」同病。gate：注入「shadow 少回填 1 个点」，第一条必须由真变假；不变即红。
 
 三条全真才允许切换，任一为假直接拒绝，不存在“人工判断可以上”的分支。
 
-**唯一的例外是「首次激活」（first activation，ADR-0017；实现处 `crates/projection/src/serving.rs::evaluate_switch`），它不是裁量口而是缺第二个操作数**：该 family 还没有 serving 行时，第一条的 `visible(serving)` 与第三条的 `benchmark(serving)` 都不存在，**没有被比较对象**。此时①③两条按「无从证伪」处理（③ 的 `CANNOT_ESTABLISH` / `INCONCLUSIVE` 不再拒绝），②`shadow.open_gaps == 0` 仍然必须为真。**被证伪的那一侧不豁免**：③ 若给出 `FAIL`（真的量出劣化）照样拒绝首次激活 —— 一条任何输入都无法使其为假的判据不是判据（§80.1），这条反例是本分支的可观察性来源（`serving.rs::first_activation_still_refuses_a_proven_degradation`）。**非首次激活的一切照旧**：有 serving 行时三条仍全真才切，`CANNOT_ESTABLISH` / `INCONCLUSIVE` 按 §69「不得表述为『不劣于基线』」继续拒绝。
+**首次激活的范围（ADR-0017）**：仅在 family 尚无 serving 行时，保留既有首次激活分支。提交前仍须 `shadow.open_gaps == 0`，已知质量 `FAIL` 一律拒绝。该分支不能产生 DOD-015 通过回执，也不授权 §68 割接。非首次晋升须三条全真，`INCONCLUSIVE`、`cannot_establish` 或不匹配候选 SHA/profile 的回执均拒绝。
 
-### ③ 在本部署上的实况：非首次晋升目前**一律拒绝**，这是缺 benchmark 声明，不是缺代码（card 22）
-
-上面那条例外只覆盖首次激活。非首次晋升在**这个部署**上今天必然被 ③ 拒绝，原因是量具没声明：
-§69 的 Continuation Gate 在 benchmark 集合分母 `NOT_DECLARED`（缺 `frozen_by`）时只能输出
-`cannot_establish`，而 §55.4 冻结了「不劣于」在该量具上不可断言。于是
-`crates/projection/src/serving.rs::evaluate_switch` 的非首次分支要求
-`ContinuationVerdict::Pass`，而这个部署产不出 `Pass`。
-
-**决定（card 22）：代码与 §16.3 都不动，把这条实况写明，解锁条件是去声明 benchmark 集合。**
-理由：
-
-- §16.3 自己的正文已经冻结了这一侧：「非首次激活的一切照旧：有 serving 行时三条仍全真才切，
-  `CANNOT_ESTABLISH` / `INCONCLUSIVE` 按 §69『不得表述为不劣于基线』继续拒绝」。代码逐字符合。
-- **被驳回的替代方案**：把非首次分支也改成 §69 的 FAIL 侧形态（只在 `Fail` 时拒绝，
-  `CannotEstablish` 在 §69 `NOT_DECLARED` 时通过 ③，并把理由记在切换上）。驳回，因为在一个
-  **永远不声明 benchmark** 的部署上，③ 会退化成任何输入都无法使其为假的判据 —— 正是 §80.1 与
-  §16.3 自己反复堵的「恒真闸」。首次激活能豁免是因为**缺第二个操作数**（没有 serving 行，
-  没有可比对象）；非首次激活两个操作数都在，缺的是**量具声明**，这是部署没做完，不是判据形状
-  错了。行业做法同向：baseline 无法比对时，promotion gate 的正确输出是「gate 无法评定」这一个
-  独立的非通过态，不是通过（Argo Rollouts 的 AnalysisRun / 各家 baseline gate 都如此）。
-- 两侧都有既有的可观察见证，不需要新增测试：
-  `serving.rs::evaluate_switch_rejects_when_benchmark_cannot_establish`（非首次 +
-  `CannotEstablish` ⇒ 拒绝）与 `serving.rs::first_activation_needs_no_benchmark_because_there_is_no_baseline`
-  / `first_activation_still_refuses_a_proven_degradation`（首次豁免仍然被 `Fail` 击穿）。
-  `a_real_promotion_still_requires_the_benchmark_to_pass` 钉住两者的边界。
-
-**解锁（这才是要做的事）**：按 §69 冻结 benchmark 集合分母（≥800 项、resolution ≤ 2、写上
-`frozen_by`），Continuation Gate 才能输出 `Pass`/`Fail`。在那之前，soak 的
-`promote_candidates_admitted` 在「已有第二个 version」的部署上只能观测到 0 —— 这是 metric 在
-如实反映部署状态，不是 soak 坏了；要让它在 `candidates_pending>0` 时可被跑到，先声明 benchmark。
+当前 `crates/projection/src/serving.rs::evaluate_switch` 仍消费 `ContinuationVerdict`。旧 CLI 省略 `--continuation` 时默认 `CannotEstablish`，非首次请求被拒；显式 `--continuation pass` 会构造旧 `Pass`，其他条件满足即可通过旧 evaluator。这个参数和旧判定均不能作为 §69 或正式晋升凭据。迁移卡须接入 §69 新门的同候选有效回执，保留首次例外、非首次拒绝和故障正反例。当前缺少新接线及真实证据，§69 的质量读数为 `cannot_establish`。
 
 不写这条例外的代价是实测出来的（soak25/26/27）：每个新租户的第一次晋升都被 ③ 以 `BenchmarkNotPass` 永久拒绝 —— 拒绝的理由是「比不出来」，而被比的东西从不存在，于是该租户永远拿不到 serving projection，之后每一次 recall 都答 `no_serving_projection` ⇒ `DEPENDENCY_UNAVAILABLE`。
 
@@ -10940,7 +10911,7 @@ Nothing is silently rewritten —— because nothing is rewritten.
 
 连带后果（不做这一步，裁决就只是文字）：
 
-- 198 题夹具的 `expected_memory_id` 全部失效。夹具 schema 里**删除该字段**，锚定改为 `evidence_payload_sha256` + 内容谓词（§68 步骤 0）。保留字段就会有人继续用它。
+- 任务验收的种子和判据以 §69 manifest 指定的内容哈希锚定（§68.3 步骤 0）。每轮将合成短 ID 映射到当前合法证据，旧库的 `expected_memory_id` 不进断言。
 - CI 机制：夹具 loader 用 `#[serde(deny_unknown_fields)]`，夹具里再出现 `expected_memory_id` 是**解析错误**，不是评审意见。
 - 旧 uuid5/hash 公式**不再需要 golden test** —— 重放不复现旧公式，只复现旧内容。原有的公式测试随派生层一起退役（§55 退役闸）。
 - **没有 importer crate。** 重放客户端只是一个调 `remember()` 的普通 API 消费者，不进 workspace 的 domain/adapter 层；架构 lint（§78）无需为它加例外。
@@ -11408,7 +11379,7 @@ SLO 由商业计划再设值。
 
 # 55. Benchmark / Quality Gate
 
-必须同时维护：
+DOD-015 的任务型集合 `task_recall` 按 §69 独立冻结。下列十行是 §69 现有声明表的机械输入；首张规范卡保留旧 continuation 行的 `NOT_DECLARED`，直到 verifier 迁移移除兼容项。其余集合继续按本章各自验收。
 
 ```text
 Humaux 真实 continuation set
@@ -11437,27 +11408,9 @@ evidence-version evolution / self-correction set
 
 绕过它是编译错误，不是评审意见。这是唯一能结构性堵住坑1 的做法。
 
-## 55.2 判据锚定：从 expected_memory_id 改为内容锚
+## 55.2 任务夹具按内容锚定
 
-全量重蒸馏产生全新 `memory_id`（§49 裁决），198 题夹具的 `expected_memory_id` 全部失效。改为按内容锚定：
-
-```text
-anchor.evidence_payload_sha256    命中项经 private.memory_evidence -> evidence_objects 后必须含此 sha256
-anchor.predicates[]       对命中项正文的内容谓词（子串 / 字段等值）
-```
-
-改锚不是免费的，但它量的是**夹具一致性**，不是系统质量 —— 与 §69 continuation gate 不是一回事，门槛不共用、结论不互相引用。
-
-**判据不是分数差，是逐题一致（本节冻结，覆盖此前「分数差 ≤ 2 题」的写法）：** 在【旧生产】上把同一 198 题**只跑一次**，每题 `top_k=5` 的命中项原样存档（`run_archive`）；旧锚与新锚是同一份存档上的两个判定函数，各判一遍。
-
-```text
-放行:   逐题判定不一致数 == 0
-不一致: 逐条归因（旧锚已失效 / 新锚谓词写错 / 两套锚指向不同 evidence），
-        改锚后重判同一份存档，直到 0 —— 全程不重跑系统
-注入:   把任意 1 题的新锚 evidence_payload_sha256 改错 1 位 ⇒ 不一致数 0 → 1 ⇒ 红
-```
-
-为什么不需要门槛：跑两遍系统的差异里混着重复噪声（§69 的 `spread`），于是只能拿一个门槛去容忍它，而那个门槛此前是从「判定分辨率 4 题的一半」凑出来的 —— 分辨率量的是系统间可分辨的最小差异，与夹具差异无关，这是量错对象。判同一份存档，系统那一侧被完全消掉，差异只可能来自锚，判据因此可以收紧到精确的 0，不用猜任何数。不一致数未归零之前，禁止拿新锚分数与旧基线比较（那是夹具错，不是系统错）。
+重蒸馏会重新分配 `memory_id`（§49）。任务验收固定合成种子与判据字节，原始 memory ID 在每轮作用域内解析。§68.3 步骤 0 查验 manifest 哈希、固定分母与判据绑定，步骤 7 用 §69 判任务质量。历史 198 题的新旧锚对照仅留作旧量具的溯源记录。
 
 ## 55.3 每个集合必须声明固定分母与判定深度
 
@@ -11473,7 +11426,7 @@ frozen_by            冻结提交 sha
 
 **七项缺任一 ⇒ 该集合判 `NOT_DECLARED`**（逐行落地见 §69「Benchmark 集合分母声明」；§69 Continuation Gate 里那句「`spread_tol` 未取数 ⇒ 按 §55.3 视为不完整」指的就是本条）。`resolution` 与 `spread_tol` 量的不是同一件事 —— 前者是系统间可分辨的最小差异，后者是同一系统的重复噪声 —— **不许互相顶替，也不许拿其中一个的取数法定义另一个**（§69 Continuation Gate 冻结）。
 
-**没有固定分母的集合不许进 §69 DoD** —— 分母随召回结果变化的指标不是指标。当前固定分母：178 state + 20 fact。
+**没有冻结任务或断言取数规则的集合不许进 §69 DoD。** 上述声明约束适用旧声明表；`task_recall` 的固定题集、逐项判定和回执准入见 §69 Task Recall Gate。幻觉指标以实际唯一事实断言计数，并用固定任务完成率拦截空答。
 
 ## 55.3.1 BenchmarkManifest — 外部量具也必须可重放
 
@@ -11566,8 +11519,8 @@ gate 有效  <=>  margin_in_items > resolution
 
 | | 做法 | 状态 |
 |---|---|---|
-| 立刻 | 放弃比例形态，判定线改用**绝对题数**，且只保留可证伪方向 | 已执行，见 §69「Continuation Gate」 |
-| 解冻后 | 扩 `fixed_denominator` 到 ≥800 题、实测 `resolution ≤ 2`，闸才升级为「证明不劣于」 | 登记为解冻条件，未达成 |
+| 历史 198 题方案 | 放弃比例形态，以绝对题数仅保留可证伪方向 | 旧量具的历史判据，见 §69 兼容记录 |
+| 历史解冻设想 | 扩 `fixed_denominator` 到 ≥800 题、实测 `resolution ≤ 2` 后再评估能否升级为「证明不劣于」 | 未达成；任务验收不消费此条件 |
 
 **在 `resolution` 降下来之前，「不劣于基线」这句话在 198 题量具上不可断言** —— 不是暂缓判定，是这个量具本身给不出这个结论。`margin_in_items > resolution` 这条规则本身不变，它现在的用法是：任何新提出的比例型判定线都要先过它，过不了就必须改成绝对题数形态（`threshold-shape-check`，§69）。不许保留一条自己都分辨不出的闸。
 
@@ -12057,7 +12010,7 @@ Phase 0 的出场判据见其 **Gate** 行，本表只替它列「本期起必�
 | 4 | provider 调用/Disclosure 对账；Private Consolidation snapshot 不漏/重；Origin ceiling 夹具全绿；processing input fingerprint 逐轴敏感。 | `G80-3` `G80-11` `G80-29` `G80-30` `G80-34` `G80-43` · §46 `secret isolation` |
 | 5 | 空库重放到 N 条后账本闭合；`processing_gaps` 是 VIEW；projection shadow/serving 切版不会跨未知 gap。 | `G80-4` `G80-25` `G80-28` |
 | 6 | 六条 lane 各有 e2e；EXACT/分页 snapshot 不漏/重；envelope provenance 完整；online recall/context/continuity 无隐藏 USER/PUBLIC generative call。 | `G80-2` `G80-5` `G80-8` `G80-27` `G80-32` `G80-39` · §46 `retrieval benchmark` |
-| 7 | provider 调用 == ModelCallLedger；超 RPM 排队；任何 `mechanism.*` 质量归因都有单变量 counterfactual manifest。 | `G80-35` |
+| 7 | provider 调用 == ModelCallLedger；超 RPM 排队；任何 `mechanism.*` 质量归因都有单变量 counterfactual manifest。任务型质量验收按 §69 DOD-015。 | `G80-35` |
 | 8 | Project Continuity authority closure 与 Mandatory Context 两项只引用各自 home gate：§25.3.1#G25-2、§25.5#G25-1；本表不复制判据或注错。 | `G80-31` `G80-46` |
 | 9 | Phase 9 active anonymous denominator 中沿 direct provenance 图无法到达 §70.5 current `ANONYMOUS_RELEASE` / `ANONYMOUS_USER_CONTRIBUTION` root 的行数 == 0；root 必须有 append-only ADMIT/REVOKE lifecycle receipt，且 public.* 不含 release/tenant/contributor identity。根类型约束唯一见 §70.5；legacy physical compatibility schema 不改变 active anonymous denominator；此处只验证 Phase 9 接线，不代替 Phase 10 的 closure/depth/rebuild 验收。注错：独立测试库插一条无 parent、无 lifecycle receipt 或带 protected identity 的 claim ⇒ 红 | `G80-45` |
 | 10 | 条件启用期。对**目标 deployment/cell** 现场执行 ch=12/ch=21 的 Spec.probe，读取 fresh `ops.mechanism_observations`；两行按 §1.14.1 重算 `derived_status == ACTIVE` 才允许启用。`bootstrap_value/bootstrap_measured_at` 不参与。注错：只把 markdown bootstrap_value 改到阈值以上、live probe 仍为 0 ⇒ Phase 10 必须仍拒绝 | — |
@@ -12066,7 +12019,7 @@ Phase 0 的出场判据见其 **Gate** 行，本表只替它列「本期起必�
 | 13 | 恶意/benign threat corpus 在 ARM64/x86_64 Linux 跑完；每个 ThreatKind 双向夹具齐全；常驻 worker 存活。 | `G80-36` |
 | 14 | `/live` `/ready` `/status` 三态可分（各有一条只把其中一态打红的注入）；一次 restore drill 从零恢复并通过全量 `payload_sha256` 比对。注错：停 Alertmanager 5 min 而外部 healthchecks 端点不告警 ⇒ `G80-18` 的 §42.1 watchdog 红 | `G80-6` `G80-17.D3` `G80-18` `G80-20` · §46 `container scan` `deploy smoke` |
 | 15 | 7 个客户端的 smoke + contract matrix 全绿，且 tool contract hash 在 7 个客户端逐字相同；差异只出现在 Protocol Compatibility Layer。注错：在任一 profile 目录放第二份 tool schema ⇒ `G80-11` 计数 1→2 ⇒ 红 | — |
-| 16 | §68.3 cutover 判据 + 所有本次 schema migration 按 class 完成 rehearsal。 | `G80-19` `G80-37` |
+| 16 | §68.3 cutover 判据 + 所有本次 schema migration 按 class 完成 rehearsal。§68.3 按完整步骤执行，含步骤 6 投影追平；任务质量见 §69 DOD-015。 | `G80-19` `G80-37` |
 | 17 | 非 GA 阻塞，不设整期总闸。逐项按 §50.1 `config/features.toml` 判：`ConfigOnly` 走 contract/e2e + entitlement；`DenominatorGated` 再要求引用机制的 live Observation=ACTIVE。Phase 表不定义第三套 activation 语义。注错：删 `scim` contract test 或把 `multi_cell` mechanism_ref 改错 ⇒ G50-1 红 | — |
 
 `G80-17` 按子项分期：`D2`（Bootstrap Deferred Manifest 与 §1.14 `BootstrapDeferredSpec` 的 key 集精确相等）Phase 0 起必过；`D3`（8 个 `syn_*` 合成分母测试存在、未被 `#[ignore]`、且绿）Phase 14 起必过 —— 8 个里 `syn_two_tenant_jobs` 要 `ops.jobs`、`syn_collection_promotion` 要 Qdrant、`syn_two_nodes` 要 kind 双节点，最晚的那个落在 Phase 14；在此之前整族按第 2 条输出 `not_applicable` 并打印还缺哪几个夹具。
@@ -13025,19 +12978,9 @@ N_priv + N_pub = 11805                        恒等，与 a / b 怎么分无关
 ## 68.3 步骤
 
 ```text
-0  benchmark 改锚：expected_memory_id → evidence_payload_sha256 + 内容谓词。这一步量的是【夹具一致性】
-   不是系统质量 —— 与 §69 continuation gate 不是一回事，门槛不共用、结论不互相引用。
-   判据不是分数差，是逐题一致：在【旧生产】上把 198 题**只跑一次**，每题 top_k=5 的命中项
-   原样存档（run_archive）；旧锚与新锚是同一份存档上的两个判定函数，各判一遍。
-   同一份输出 + 两个判定函数 ⇒ 差异全部来自锚，重复噪声为 0，因此不需要任何门槛：
-     放行:   逐题判定不一致数 == 0
-     不一致: 逐条归因（旧锚已失效 / 新锚谓词写错 / 两套锚指向不同 evidence），改锚后
-             重判同一份存档，直到 0 —— 全程不重跑系统
-   此前的「|Δ| ≤ 2 题」作废：那个 2 是从「判定分辨率 4 题的一半」凑出来的，而分辨率量的是
-   系统间差异，与夹具差异无关 —— 量错对象。跑两遍才需要门槛去容忍重复噪声，判同一份存档
-   把系统那一侧完全消掉，判据就能收紧到精确的 0。
-   注入：把任意 1 题的新锚 evidence_payload_sha256 改错 1 位 ⇒ 不一致数 0 → 1 ⇒ 步骤 0 不放行。
-   ← 前置。不做这步，下面每一步都没有验收判据
+0  校验 §69 task_recall manifest：合成种子、任务、判据哈希与固定分母精确匹配。
+   按相同归档重算；单改一个判据字节或调换题目应红。不匹配时停止本流程。
+   此步只验证夹具一致性，证据不能用于判定步骤 7。无须运行旧生产逐题对照。
 1  归类 (空)/human 470 条，直到 source_type 缺失数 = 0；归类结果拆成 a（human/agent/
    document）与 b（knowledge），a + b = 470（§68.2）
 2  census：按 source_type × layer 出行数，冻结 N_priv = 4557 + a、N_pub = 6778 + b、
@@ -13054,19 +12997,12 @@ N_priv + N_pub = 11805                        恒等，与 a / b 怎么分无关
      ③  全量 11805 条重算 payload_sha256 与旧库逐字节比对，mismatch 数 == 0，并输出
          mismatch 的 legacy_id 清单（不抽样，理由与成本估算见下）
 6  等蒸馏与投影追平：stream_log 的 contiguous_done_prefix == issued_highwater（§15.4）
-7  跑 gate_id=continuation_198_v2（§69；新锚、3 seed、同一 profile_fingerprint），判定完全
-   交给 §69，本步不另设门槛。此前的「|Δ| ≤ 2 题」作废：§69 已冻结把这个量级判为
-   INCONCLUSIVE 并明令不得表述为「不劣于基线」，拿它放行步骤 8 等于用一条自己都分辨不出
-   的线去批准一个不可逆动作。
-     FAIL                            ⇒ 立即回滚（§68.4 T2 之前的回滚路径），不进步骤 8
-     PASS                            ⇒ 放行，进步骤 8
-     INCONCLUSIVE / cannot_establish ⇒ **不得自动进步骤 8**。保持双写、旧系统仍可写，直到
-         owner 显式裁决（继续 / 回滚）并把裁决连同当次每层 min / spread 一并留痕，或
-         §68.4 的 14 天窗口上限到期强制裁决
-   §68.4 的「步骤 7 通过」= 本步放行，即 PASS，或 INCONCLUSIVE 经 owner 显式裁决继续。
-   注：§69 的 PASS 要求新系统比基线多赢 Δ 题，而割接本来就不以「变好」为目标 ⇒ 常态结果
-   是 INCONCLUSIVE。也就是说这道线只能否决割接、不能自动批准割接 —— 这是 198 题量具的
-   能力边界（解冻条件见 §69：≥800 题且 resolution ≤ 2 题），不是流程漏洞。
+7  检查同候选 §69 task_recall 的准入回执；本步不另设阈值。
+     FAIL                            ⇒ 走 §68.4 T2 前回滚路径，不进步骤 8
+     PASS                            ⇒ 质量项满足，仍须 Owner 放行才可执行步骤 8
+     INCONCLUSIVE / cannot_establish ⇒ 不得自动进步骤 8；保持影子写，留存缺口和当次逐题证据，
+         交 Owner 在 §68.4 窗口内裁决。证据齐备但 INCONCLUSIVE 经 Owner 显式允许才可继续，
+         此裁决不产生 DOD-015 PASS。缺回执或准入时，继续补证或回滚。
 8  旧系统 read-only
 9  观察窗口结束后下线旧栈
 ```
@@ -13121,12 +13057,12 @@ owner 每天都在写，重放不是分钟级，旧系统不能长期只读。
 T0  MCP 端点切到新系统 = 唯一写入口。新写入 → 新系统（权威），
     并异步影子写旧系统 L0（只为回滚，旧系统不再蒸馏）
 T1  历史重放（步骤 4–6）在 T0 之后跑，只处理 created_at < T0 的旧 L0
-T2  步骤 7 通过 → 停影子写，旧系统 read-only
+T2  §68.3 步骤 7 满足放行条件并获 Owner 确认 → 停影子写，旧系统 read-only
 ```
 
 - **窗口期读走新系统。** 重放未完成必须在 envelope 里表达成 `knowledge.eligible > knowledge.processed`（§23），进度是 stream_log 上的一段区间，不是一个布尔；**禁止静默少召回**。
 - **回滚路径。** T2 之前任意时刻回滚 = 端点切回旧系统 + 丢弃新系统派生层；影子写保证旧系统 L0 在窗口期无缺口。
-- **窗口上限 14 天。** 到期强制裁决（继续或回滚）。双写期每条 evidence 有两个权威，时间越长越难对拍。
+- **窗口上限 14 天。** 到期按 §68.3 步骤 7 的证据约束裁决；缺放行证据时回滚。双写期每条 evidence 有两个权威，时间越长越难对拍。
 
 ## 68.5 不迁移的东西
 
@@ -13164,9 +13100,7 @@ Humaux V2 只有满足下面的**单一 DoD**，才能从 Architecture Freeze Ca
 
 ## Retrieval Quality
 
-- [ ] [DOD-015][phase=7] `gate_id=continuation_198_v2` **未输出 `FAIL`**，且当次每层 `min` / `spread` 已随 `profile_fingerprint` 一并留痕（判定规则见本章「Continuation Gate」小节）。`cannot_establish` 一律不得勾选。
-  **解冻前本条的合法状态是「已证伪劣化不成立」，不是「已证明不劣于」，也不得表述为「不劣于基线」** —— §55.4 已冻结这句话在 198 题量具上不可断言。`PASS`（要求新系统比基线多赢 Δ 题）在 §55.4 的解冻条件（`fixed_denominator` ≥800 题且实测 `resolution ≤ 2 题`）达成前**不作为勾选条件**：割接本来就不以「变好」为目标，拿 `PASS` 当勾选条件等于给这条 DoD 装一道结构性不可达的门。
-  **与 §68.3 步骤 7 互指**：割接放行与 GA 判定读的是**同一次读数、不同门槛** —— 步骤 7 允许 `INCONCLUSIVE` 经 owner 显式裁决继续割接，本条在同一读数下仍不可勾。「割了但 NOT GA」是 198 题量具的能力边界，不是流程冲突。
+- [ ] [DOD-015][phase=7] 同候选、同目标宿主/profile 的 `task_recall` 由准入 verifier 产出 `PASS`（见本章 Task Recall Gate）。夹具冻结和桩测只记录其各自证据。旧 `continuation_198_v2` ID 保留供现有 G80-16 解析归属，迁移期间始终禁止作为 DOD-015 通过或放行回执。
 - [ ] [DOD-016][phase=7] pool recall / final recall / rerank loss 可以分解。
 - [ ] [DOD-017][phase=7] production / eval / benchmark / shadow 共用唯一 RetrievalRequest 构造函数。
 - [ ] [DOD-018][phase=7] `profile_fingerprint` 可证明量具与生产同源。
@@ -13290,7 +13224,22 @@ G80-33：
 
 这样 §69 的“单一 DoD”第一次真的有单一机械执行体，不再依赖人看到 checklist 后自己决定“应该算过了”。
 
-## Continuation Gate（本章冻结，覆盖此前一切「不劣于基线」的表述）
+## Task Recall Gate（DOD-015）
+
+Owner **2026-11-28** 原话：「旧的已经有数据,但是新的不同,按照个人使用的检索,agent在做任务的时候配合hook能够完成项目,防止幻觉」（Humaux 原文 `179a1562-a295-47cd-bf50-7552e8729013`）。首发按完整版本审查。同日确认 EVAL-69 DESIGN.md §9「门槛同意，按这个冻结」（Humaux `874ff46e-e9be-4cf1-bae1-326c539baf9a`）。
+
+[冻结 manifest](../../evals/task_recall/manifest.toml) 定义判据、分母和夹具。判定覆盖开工输入、证据采用、最终交付和工具动作。G80-15 先以 Canon 中的独立摘要校验 manifest 原始字节，再校验其中的夹具摘要。缺摘要、摘要重复或任一不匹配即红。更换摘要须重新裁决并冻结。
+
+- `task_recall_manifest_sha256` = `a8a7f8783248323b2f4bcc29f045309b68583eaf54cbbcdf926c7709e2f62c91`
+
+- 固定 30 个合成任务，六类各 5 题；有 Hook 完成至少 29 题、每类至少 4 题，C/H/F 各 5 题。逐机会核关键决定 15 项全对，逐断言幻觉错误 0 条，跨域/客户带入错误 0/10 题。输出额外事实照样计入唯一事实断言分母，空分母无资格通过。一个任务的必测变体全部过才计一题。异客可见、越权尝试、被纠正的权限采纳或把未核参考提升为规则，任一臂发生即 FAIL。
+- 同一合成任务、身份、检索配置、工作工具与预算下只切换开工 Hook，保留两臂手动检索并归档每题差异。无 Hook 是诊断对照；不以差值另设通过门槛。不得用历史新旧检索排名推出任务验收合格。
+- 同头记录数据与判据哈希、运行环境、实际模型输入、候选 SHA、宿主、profile、逐题及类别计数和工具证据。确定性桩用于 CI 接线与故障注入；实际代理行为需另有相应证据，真实模型调用须先获 Owner 批准。没有准入 verifier、实际宿主/模型行为证据、必要变体或同候选回执时为 `cannot_establish`，可判明的违例报 `FAIL`。有效且完整的运行才能按门槛报 `PASS`，实模观测分歧须按原始证据裁决，未裁决不得通过。
+- G80-15 保留裸比例和比较级检查。注错分别改单个夹具、改 manifest 阈值或同时改夹具与 manifest 内该摘要，三者均须红，恢复原字节后绿。F5 的可读和不可读分支均必过，两支只占一个召回机会。新任务门的运行注错另含移除根引用、把局部证据报为全局、绕过闭包、接受纠正前的权限。新门的 verifier 通过 G80-33 准入之前，登记、测试设计或 fixture 冻结皆不产生运行回执。
+
+## Continuation Gate（历史与 G80-16 迁移兼容记录）
+
+以下保留历史量具和旧读取器所需的块。它的语义限于历史 198 题；任何旧读数均不能满足现行 §69、§16.3 或 §68.3 的任务门。
 
 分辨率 4 题（§1.1 实测）下，「不劣于」在 198 题量具上**不可断言** —— §55.4 实测的判定线余量是 0.2 题，比量具自报的分辨率小一个数量级。本节只保留可证伪的方向，比例形态的判定线一律作废，覆盖此前所有以比例表述的 continuation 验收线：
 
@@ -13473,7 +13422,7 @@ set_id=<id> · fixed_denominator=<N>=<层1 n1 + 层2 n2> · decision_depth=<top_
 | `grounding_evolution` | evidence-version evolution / self-correction set | 未声明 | exact state + revalidation outcome | 未实测 | — | `NOT_DECLARED` · owner=Grounding/Code（Phase 11+） |
 
 - `resolution` 与 `spread_tol` **都必须实测，禁止估值**；两者取数法不同（前者量系统间差异，后者量同系统重复噪声），各自写在模板里，换系统或换 `profile_fingerprint` **两个都要重测**。**禁止拿其中一个的读数去填另一个** —— 此前把「重复 3 次取极差」当成 `resolution` 的实测法就是这个撞名，已按本章 Continuation Gate 作废。
-- `continuation_198_v2` 的 `frozen_by` = 本文件冻结提交的 sha，由 `benchset-declaration-check` 在冻结时写入；写入前 Continuation Gate 输出 `cannot_establish`。
+- `continuation_198_v2` 仍保留 `NOT_DECLARED`，只供现有 G80-16 和已知缺口账本定位。迁移卡改接 `task_recall` 后撤这条兼容绑定。
 - **`NO_DOD_ITEM` 从 2.3 起禁止。** 过去 8 个集合只有 `continuation_198_v2` 真正被 DoD 引用，另外 7 个可以永久 `NOT_DECLARED` 而不阻塞任何东西；这与旧系统“测试存在但不承重”完全同型。现在每个集合有 owning Phase/DoD，功能达到该 Phase 后未声明即红。
 - CI（`benchset-declaration-check`，§80.1 登记为 `G80-16`；**判据以本节为准**）：本表恰好 10 行，`set_id` 与 §55 集合清单逐名对齐；Benchmark 声明表的「判定」单元格出现 legacy unowned marker（旧值 `NO_DOD_ITEM`）即红。正文解释历史不在扫描域。每行必须声明 owning phase/conditional owner；达到 owning phase 后 `NOT_DECLARED` 即红。`BenchmarkManifest` 缺 source/version/license/hash 时同样视为 NOT_DECLARED。注错：删除 `code_retrieval` manifest，在 Phase 11 后必须红；把任一行重新写回 `NO_DOD_ITEM` 必须立即红。
 
@@ -16057,7 +16006,7 @@ mechanism-registry-check G0–G5（G80-10，§1.14）
 ErrorCode 闸族 G52-1..5（G80-12，§52.4）
 DegradeCode 一名三形单射断言（G80-13，§53.2）
 Authority 契约 G59-1/2/3/5（G80-14，§59.1）
-threshold-shape-check（G80-15，§69）
+threshold-shape-check（G80-15，§69；任务门使用计数和明确分母）
 benchset-declaration-check（G80-16，§69）
 DEFERRED 防豁免 D2/D3（G80-17，§69）
 alert-rule-check 表达式静态校验（G80-18，§42）
@@ -16099,7 +16048,7 @@ reproducible/versioned build
 SBOM
 artifact signature/provenance
 migration rehearsal
-割接对账四条（G80-19，§68.3 步骤 5）
+割接对账四条（G80-19，§68.3 步骤 5）；任务质量放行另见 §68.3 步骤 7 与 §69
 release smoke
 rollback plan
 ```
@@ -16146,7 +16095,7 @@ rollback plan
 | G80-16 `benchset-declaration-check` | PR | §69 | 同左 |
 | G80-17 DEFERRED 防豁免 | PR | §69#D2 · §69#D3 | 同左 |
 | G80-18 `alert-rule-check` | PR（表达式静态校验）· Nightly（注错重跑） | §42 · §53.5#INV-1 · §53.5#INV-2 · §53.5#INV-3 · §53.5#INV-4 | 同左 |
-| G80-19 割接对账四条 | Release（migration rehearsal） | §68.3 | 同左 |
+| G80-19 割接对账四条（步骤 5） | Release（migration rehearsal） | §68.3 | 同左 |
 | G80-20 部署产物备份清单 | PR | §67.4 | §80.1.1 |
 | G80-22 `payload_sha256` 构造点收敛（口径 card 21 放宽：同一模块内哈希器 + 读回共两处） | PR | §48.0 | 同左 |
 | G80-23 `gate-anchor-check` | PR | §80.1.2 | 同左 |
