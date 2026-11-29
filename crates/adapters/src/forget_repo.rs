@@ -485,7 +485,7 @@ async fn roots_readable(
             .await?
             .into_iter()
             .collect(),
-        _ => visible_evidence(txn, authorization, &candidates).await?.0,
+        _ => readable_evidence(txn, authorization, &candidates).await?,
     };
     Ok(readable == wanted)
 }
@@ -678,13 +678,12 @@ async fn visible_titles(
         .collect()
 }
 
-/// Closure Evidence `authorization` may read (the §6.1.1 judgement per row, so another workspace's Evidence never counts),
-/// and which of it links two or more subjects.
-async fn visible_evidence(
+/// Evidence readable in the caller's §6.1.1 scope.
+async fn readable_evidence(
     txn: &mut Txn<'_>,
     authorization: &AuthorizationScope,
     candidates: &[Uuid],
-) -> Result<(BTreeSet<Uuid>, BTreeSet<Uuid>), ErrorCode> {
+) -> Result<BTreeSet<Uuid>, ErrorCode> {
     let tenant_id = authorization.tenant_id().0;
     let rows = sqlx::query(
         "SELECT evidence_id, visibility_class, visibility_user_id, visibility_workspace_id \
@@ -701,6 +700,16 @@ async fn visible_evidence(
             readable.insert(row.try_get::<Uuid, _>("evidence_id").map_err(dependency)?);
         }
     }
+    Ok(readable)
+}
+
+async fn visible_evidence(
+    txn: &mut Txn<'_>,
+    authorization: &AuthorizationScope,
+    candidates: &[Uuid],
+) -> Result<(BTreeSet<Uuid>, BTreeSet<Uuid>), ErrorCode> {
+    let tenant_id = authorization.tenant_id().0;
+    let readable = readable_evidence(txn, authorization, candidates).await?;
     let ids: Vec<Uuid> = readable.iter().copied().collect();
     let multi = sqlx::query(
         "SELECT evidence_id FROM private.evidence_subjects WHERE tenant_id = $1 AND evidence_id = ANY($2) \
