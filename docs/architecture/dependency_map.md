@@ -2095,6 +2095,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - writes `projection.stream_log`
 - executes `control.deletion_request_accept`
 - executes `control.deletion_request_freeze`
+- executes `control.erasure_journal_covers`
 - executes `control.erasure_journal_pending`
 - executes `control.erasure_journal_record`
 - executes `ops.record_deletion_plan_step`
@@ -6787,6 +6788,15 @@ written by:
 - (no process): `maintenance::tests::serve`
 
 executed by:
+
+### `control.erasure_journal_covers`
+read by:
+
+written by:
+
+executed by:
+- (no process): `maintenance::tests::restore_erasure`
+- process(humaux-gateway): `adapters::forget_repo`
 
 ### `control.erasure_journal_pending`
 read by:
@@ -15910,7 +15920,7 @@ modules naming it:
 - `adapters::email::smtp`
 
 ### humaux-adapters → `serde_json` (normal)
-why: jsonb column binding
+why: jsonb binding
 
 modules naming it:
 - `adapters::applicability_repo`
@@ -15933,6 +15943,7 @@ modules naming it:
 - `adapters::email::outbox`
 - `adapters::entitlement_repo`
 - `adapters::evidence_repo`
+- `adapters::forget_repo`
 - `adapters::jobs`
 - `adapters::login_repo`
 - `adapters::maintenance_repo`

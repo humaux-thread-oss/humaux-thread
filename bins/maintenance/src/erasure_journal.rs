@@ -1,7 +1,7 @@
 //! `maintenance::erasure_journal` — durable journal producer for ADR-0092 D-F.
 //! Depends-on: crates=[humaux-application, libc, serde, serde_json, tokio, uuid]; services=[fs(erasure journal)]; env=[]; modules=[application::forget]
 //! Called-by: [maintenance::serve]
-//! Invariants: [receipt after fsync; existing private journal only; lock held across parse and append]
+//! Invariants: [receipt after fsync; existing private journal only; lock held from parse through receipt]
 //! Spec: ADR-0092 D-F; ADR-0121 D-E
 
 use std::collections::BTreeMap;
@@ -71,7 +71,13 @@ fn read_journal(file: &File) -> io::Result<Vec<ErasureRecord>> {
     }
 }
 
-fn append(path: &Path, batch: &[ErasureRecord]) -> io::Result<()> {
+struct LockedJournal {
+    _lock: File,
+    file: File,
+    records: Vec<ErasureRecord>,
+}
+
+fn open_journal(path: &Path) -> io::Result<LockedJournal> {
     // dep: fs(erasure journal) — require the existing, singly-linked private journal before any receipt.
     let directory = path.parent().ok_or_else(invalid)?;
     let metadata = directory.symlink_metadata()?;
@@ -90,7 +96,7 @@ fn append(path: &Path, batch: &[ErasureRecord]) -> io::Result<()> {
         return Err(invalid());
     }
     lock.try_lock().map_err(io::Error::other)?;
-    let mut file = OpenOptions::new()
+    let file = OpenOptions::new()
         .read(true)
         .append(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -100,7 +106,16 @@ fn append(path: &Path, batch: &[ErasureRecord]) -> io::Result<()> {
         return Err(invalid());
     }
     let records = read_journal(&file)?;
-    let mut seen: BTreeMap<_, _> = records
+    Ok(LockedJournal {
+        _lock: lock,
+        file,
+        records,
+    })
+}
+
+fn append(journal: &mut LockedJournal, batch: &[ErasureRecord]) -> io::Result<()> {
+    let mut seen: BTreeMap<_, _> = journal
+        .records
         .iter()
         .map(|record| (record.request_id, record))
         .collect();
@@ -126,8 +141,8 @@ fn append(path: &Path, batch: &[ErasureRecord]) -> io::Result<()> {
             }
         }
     }
-    file.write_all(&append)?;
-    file.sync_all()
+    journal.file.write_all(&append)?;
+    journal.file.sync_all()
 }
 
 pub(crate) async fn drain_tenant(
@@ -140,9 +155,22 @@ pub(crate) async fn drain_tenant(
         .pending_erasure_records(tenant, limit)
         .await
         .map_err(io::Error::other)?;
-    let pending = tokio::task::spawn_blocking(move || {
-        append(&path, &pending)?;
-        Ok::<_, io::Error>(pending)
+    if pending.is_empty() {
+        return Ok(0);
+    }
+    let mut journal = tokio::task::spawn_blocking(move || open_journal(&path))
+        .await
+        .map_err(io::Error::other)??;
+    if !store
+        .erasure_receipts_covered(&journal.records)
+        .await
+        .map_err(io::Error::other)?
+    {
+        return Err(invalid());
+    }
+    let (_journal, pending) = tokio::task::spawn_blocking(move || {
+        append(&mut journal, &pending)?;
+        Ok::<_, io::Error>((journal, pending))
     })
     .await
     .map_err(io::Error::other)??;

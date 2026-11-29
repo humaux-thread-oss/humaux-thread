@@ -34,6 +34,10 @@ pub trait ErasureJournalStore: Sync {
         tenant: Uuid,
         limit: i32,
     ) -> Result<Vec<ErasureRecord>, Self::Error>;
+    async fn erasure_receipts_covered(
+        &self,
+        journal: &[ErasureRecord],
+    ) -> Result<bool, Self::Error>;
     async fn record_durable_erasure(
         &self,
         tenant: Uuid,
@@ -88,20 +92,19 @@ fn journal_digest(records: &[ErasureRecord]) -> [u8; 32] {
     hash.finalize().into()
 }
 
-/// ADR-0121 D-E: use receipts from the same PostgreSQL snapshot as the dump.
+/// ADR-0121 D-E: use receipts from the dump's PostgreSQL snapshot and the same journal generation.
+/// A verified swap must hand off a compatible receipt inventory before pruning that generation.
 pub fn erasure_watermark(
     journal: &[ErasureRecord],
     snapshot_receipts: &[ErasureRecord],
 ) -> Option<ErasureWatermark> {
-    index_erasure(journal)?;
+    let indexed = index_erasure(journal)?;
     let receipts = index_erasure(snapshot_receipts)?;
-    for record in journal {
-        if receipts
-            .get(&record.request_id)
-            .is_some_and(|receipt| *receipt != record)
-        {
-            return None;
-        }
+    if receipts
+        .iter()
+        .any(|(id, receipt)| indexed.get(id) != Some(receipt))
+    {
+        return None;
     }
     let records = journal
         .iter()

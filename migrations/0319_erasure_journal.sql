@@ -76,3 +76,24 @@ $$;
 ALTER FUNCTION control.erasure_journal_pending(integer) OWNER TO role_migration_owner;
 REVOKE ALL ON FUNCTION control.erasure_journal_pending(integer) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION control.erasure_journal_pending(integer) TO role_maintenance;
+
+CREATE FUNCTION control.erasure_journal_covers(p_records jsonb) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog
+AS $$
+    SELECT p_records IS NOT NULL
+       AND NOT EXISTS (
+        SELECT 1
+          FROM control.erasure_ledger l
+         WHERE NOT EXISTS (
+            SELECT 1
+              FROM pg_catalog.jsonb_to_recordset(p_records)
+                   AS j(request_id uuid, scope_kind text, target_sha256 text[], confirmed_at bigint)
+             WHERE j.request_id = l.request_id AND j.scope_kind = l.scope_kind
+               AND j.target_sha256 = l.target_sha256
+               AND j.confirmed_at = EXTRACT(epoch FROM l.confirmed_at) * 1000000
+         )
+    );
+$$;
+ALTER FUNCTION control.erasure_journal_covers(jsonb) OWNER TO role_migration_owner;
+REVOKE ALL ON FUNCTION control.erasure_journal_covers(jsonb) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION control.erasure_journal_covers(jsonb) TO role_maintenance;

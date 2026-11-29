@@ -1,5 +1,5 @@
 //! `maintenance::tests::restore_erasure` — PG19 confirmation, journal and replay contract.
-//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-testkit, postgres, serde_json, sqlx, tokio, uuid]; services=[subprocess(docker), subprocess(humaux-maintenance), PostgreSQL(owner) r=[control.erasure_ledger, private.memory_records] w=[control.api_keys, control.confirm_tokens, control.memberships, control.private_reasoning_domains, control.tenants, control.users, control.workspace_memberships, control.workspaces, private.evidence_objects, private.memory_evidence, private.memory_records], PostgreSQL(role_gateway), PostgreSQL(role_maintenance), fs(disposable journal)]; env=[CARGO_BIN_EXE_humaux-maintenance, HUMAUX_ERASURE_JOURNAL_DIR, HUMAUX_GATEWAY_PG_DSN,
+//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-testkit, postgres, serde_json, sqlx, tokio, uuid]; services=[subprocess(docker), subprocess(humaux-maintenance), PostgreSQL(owner) r=[control.erasure_ledger, private.memory_records] w=[control.api_keys, control.confirm_tokens, control.memberships, control.private_reasoning_domains, control.tenants, control.users, control.workspace_memberships, control.workspaces, private.evidence_objects, private.memory_evidence, private.memory_records], PostgreSQL(role_gateway), PostgreSQL(role_maintenance) x=[control.erasure_journal_covers], fs(disposable journal)]; env=[CARGO_BIN_EXE_humaux-maintenance, HUMAUX_ERASURE_JOURNAL_DIR, HUMAUX_GATEWAY_PG_DSN,
 //!   HUMAUX_GATEWAY_PROJECTION_LAG_SECONDS, HUMAUX_MAINTENANCE_DR_PGDATA_FS_PATH, HUMAUX_MAINTENANCE_DR_REPO_FS_PATH,
 //!   HUMAUX_MAINTENANCE_PG_DSN, HUMAUX_MAINTENANCE_SERVE_CONFIRM_TOKENS_CONSUMED_RETENTION_SECONDS, HUMAUX_MAINTENANCE_SERVE_CYCLE_SECONDS,
 //!   HUMAUX_MAINTENANCE_SERVE_JOBS_DEAD_RETENTION_SECONDS, HUMAUX_MAINTENANCE_SERVE_JOBS_DONE_RETENTION_SECONDS, HUMAUX_MAINTENANCE_SERVE_LOST_AFTER_SECONDS,
@@ -187,9 +187,9 @@ impl Fixture {
 fn freeze(h: &Fixture, owner: &mut postgres::Client) -> (Uuid, ConfirmationClaim) {
     let memory = h.seed_memory(owner);
     let request = h.rt.block_on(async {
-        // dep: PostgreSQL(role_gateway) — existing gateway freeze transaction.
+        // dep: PostgreSQL(role_gateway) — tenant scope shared with the confirmation
         let mut conn = sqlx::PgConnection::connect(&h.gateway_dsn).await.unwrap();
-        // dep: PostgreSQL(role_gateway) — normal caller-owned transaction.
+        // dep: PostgreSQL(role_gateway) — keep tenant scope transaction-local
         let mut txn = conn.begin().await.unwrap();
         let frozen = forget_repo::freeze_memory_in_txn(&mut txn, &h.auth, memory)
             .await
@@ -219,9 +219,9 @@ fn freeze(h: &Fixture, owner: &mut postgres::Client) -> (Uuid, ConfirmationClaim
 
 fn accept(h: &Fixture, claim: &ConfirmationClaim) {
     h.rt.block_on(async {
-        // dep: PostgreSQL(role_gateway) — existing gateway accept transaction.
+        // dep: PostgreSQL(role_gateway) — confirmation belongs to the original actor
         let mut conn = sqlx::PgConnection::connect(&h.gateway_dsn).await.unwrap();
-        // dep: PostgreSQL(role_gateway) — normal caller-owned transaction.
+        // dep: PostgreSQL(role_gateway) — keep tenant scope transaction-local
         let mut txn = conn.begin().await.unwrap();
         forget_repo::accept_in_txn(&mut txn, &h.auth, claim.target_id, Some(claim))
             .await
@@ -239,6 +239,7 @@ fn erasure_pg19_inner() {
     let h = Fixture::seed(&mut owner);
     let (memory, claim) = freeze(&h, &mut owner);
     let (_, second_claim) = freeze(&h, &mut owner);
+    let (_, third_claim) = freeze(&h, &mut owner);
     // dep: PostgreSQL(owner) — retain the pre-confirmation snapshot while the gateway commits.
     let mut snapshot = owner
         .build_transaction()
@@ -312,7 +313,7 @@ fn erasure_pg19_inner() {
         memory,
         erasure_replay_plan(entries, &watermark, Some(&confirmed), &[]).unwrap(),
     );
-    assert_later_confirmation(&h, path, &second_claim, &confirmed);
+    assert_later_confirmation(&h, path, &second_claim, &third_claim, &confirmed);
     println!(
         "PG{version}: confirmed journal, durable retry, contiguous watermark and scratch replay checked"
     );
@@ -359,22 +360,33 @@ fn assert_coverage_door(
     changed.target_sha256 = vec!["00".repeat(32)];
     let tampered = serde_json::json!([journal_json(first), journal_json(&changed)]).to_string();
 
-    // dep: PostgreSQL(role_gateway)
+    // dep: PostgreSQL(role_gateway) — ungranted role exercises the denial
     let mut gateway = postgres::Client::connect(&h.gateway_dsn, postgres::NoTls).unwrap();
-    let denied = gateway.query_one(CHECK, &[&full]).expect_err("gateway EXECUTE must be denied");
-    assert_eq!(denied.code(), Some(&postgres::error::SqlState::INSUFFICIENT_PRIVILEGE));
+    let denied = gateway
+        .query_one(CHECK, &[&full])
+        .expect_err("gateway EXECUTE must be denied");
+    assert_eq!(
+        denied.code(),
+        Some(&postgres::error::SqlState::INSUFFICIENT_PRIVILEGE)
+    );
 
-    // dep: PostgreSQL(owner)
+    // dep: PostgreSQL(owner) — the synthetic decoy must exist in the caller's session
     let mut txn = owner.transaction().unwrap();
+    // dep: PostgreSQL(owner) — grant the function owner access to the decoy so ACL cannot mask lookup drift
     txn.batch_execute(
         "CREATE TEMP TABLE erasure_ledger (LIKE control.erasure_ledger);
-         GRANT SELECT ON pg_temp.erasure_ledger TO role_migration_owner;
-         SET LOCAL ROLE role_maintenance;
-         SET LOCAL search_path = pg_temp, public, control, pg_catalog",
-    ).unwrap();
+         GRANT SELECT ON pg_temp.erasure_ledger TO role_migration_owner",
+    )
+    .unwrap();
+    // dep: PostgreSQL(role_maintenance) — model the caller's ambient search path
+    txn.batch_execute("SET LOCAL ROLE role_maintenance; SET LOCAL search_path = pg_temp, public, control, pg_catalog")
+        .unwrap();
     for (input, expected) in [(&prefix, false), (&tampered, false), (&full, true)] {
         let covered: bool = txn.query_one(CHECK, &[input]).unwrap().get(0);
-        assert_eq!(covered, expected, "same-name temporary table cannot shadow the real ledger");
+        assert_eq!(
+            covered, expected,
+            "same-name temporary table cannot shadow the real ledger"
+        );
     }
     txn.rollback().unwrap();
 }
@@ -393,9 +405,10 @@ fn erasure_pg19_complete_tail_inner() {
     assert!(sweep_journal(path));
     let prefix = fs::read(path).unwrap();
 
-    let (_, second) = freeze(&h, &mut owner);
-    accept(&h, &second);
-    let second_record = pending(&h).remove(0);
+    let other = Fixture::seed(&mut owner);
+    let (_, second) = freeze(&other, &mut owner);
+    accept(&other, &second);
+    let second_record = pending(&other).remove(0);
     assert!(sweep_journal(path));
     assert_eq!(ledger_count(&mut owner), 2);
     assert!(fs::metadata(path).unwrap().len() > prefix.len() as u64);
@@ -486,6 +499,7 @@ fn assert_later_confirmation(
     h: &Fixture,
     path: &Path,
     second_claim: &ConfirmationClaim,
+    third_claim: &ConfirmationClaim,
     confirmed: &[ErasureRecord],
 ) {
     use std::io::Write as _;
@@ -515,6 +529,9 @@ fn assert_later_confirmation(
         [second_claim.target_id, confirmed[0].request_id],
         "restore also resumes snapshot nonterminal requests"
     );
+    accept(h, third_claim);
+    let third = pending(h);
+    assert_eq!(third[0].request_id, third_claim.target_id);
     fs::OpenOptions::new()
         .append(true)
         .open(path)
@@ -525,6 +542,7 @@ fn assert_later_confirmation(
         !sweep_journal(path),
         "partial line refuses further receipts"
     );
+    assert_eq!(pending(h), third);
 }
 
 fn journal_json(record: &ErasureRecord) -> serde_json::Value {

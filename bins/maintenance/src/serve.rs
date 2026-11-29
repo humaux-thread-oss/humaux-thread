@@ -1087,16 +1087,28 @@ async fn drain_erasure_page(
     tenants: &[Uuid],
     limit: usize,
     after: &mut Option<Uuid>,
+    deadline: tokio::time::Instant,
     mut drain: impl AsyncFnMut(Uuid) -> std::io::Result<usize>,
 ) -> std::io::Result<()> {
+    let start = *after;
     for &tenant in tenants {
-        drain(tenant).await?;
+        match tokio::time::timeout_at(deadline, drain(tenant)).await {
+            Ok(result) => {
+                result?;
+            }
+            Err(timeout) => {
+                // A tenant consuming the whole cycle must yield until the next rotation.
+                if *after == start {
+                    *after = Some(tenant);
+                }
+                return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, timeout));
+            }
+        }
+        *after = Some(tenant);
     }
-    *after = if tenants.len() < limit {
-        None
-    } else {
-        tenants.last().copied()
-    };
+    if tenants.len() < limit {
+        *after = None;
+    }
     Ok(())
 }
 
@@ -1108,35 +1120,34 @@ async fn erasure_tick(
     after: &mut Option<Uuid>,
 ) -> Option<String> {
     let path = path?;
-    let drain = async {
-        let tenants = scheduler::tenant_page(serve, *after, cfg.tenants_per_run)
-            .await
-            .map_err(std::io::Error::other)?;
-        let mut cursor = *after;
-        drain_erasure_page(
-            &tenants,
-            usize::try_from(cfg.tenants_per_run).unwrap_or(usize::MAX),
-            &mut cursor,
-            async |tenant| {
-                crate::erasure_journal::drain_tenant(
-                    pool,
-                    path.to_path_buf(),
-                    tenant,
-                    cfg.tenants_per_run,
-                )
-                .await
-            },
-        )
-        .await?;
-        Ok::<_, std::io::Error>(cursor)
+    let deadline = tokio::time::Instant::now() + cfg.cycle;
+    let tenants = tokio::time::timeout_at(
+        deadline,
+        scheduler::tenant_page(serve, *after, cfg.tenants_per_run),
+    )
+    .await;
+    let failure = || "ERASURE_JOURNAL: reconciliation incomplete".to_owned();
+    let Ok(Ok(tenants)) = tenants else {
+        return Some(failure());
     };
-    match tokio::time::timeout(cfg.cycle, drain).await {
-        Ok(Ok(cursor)) => {
-            *after = cursor;
-            None
-        }
-        _ => Some("ERASURE_JOURNAL: reconciliation incomplete".to_owned()),
-    }
+    drain_erasure_page(
+        &tenants,
+        usize::try_from(cfg.tenants_per_run).unwrap_or(usize::MAX),
+        after,
+        deadline,
+        async |tenant| {
+            crate::erasure_journal::drain_tenant(
+                pool,
+                path.to_path_buf(),
+                tenant,
+                cfg.tenants_per_run,
+            )
+            .await
+        },
+    )
+    .await
+    .err()
+    .map(|_| failure())
 }
 
 /// `--serve`: runs cycles until SIGTERM / SIGINT, serving readiness and the last cycle on the ops listener.
@@ -1309,43 +1320,50 @@ pub(crate) async fn sweep_once(args: &Args) -> Result<Output> {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn erasure_page_timeout_preserves_progress_and_retries_suffix() {
-        use std::future::Future;
-        use std::task::{Context, Poll, Waker};
-
+    #[tokio::test]
+    async fn erasure_page_timeout_preserves_progress_and_retries_suffix() {
         use super::{Uuid, drain_erasure_page};
+        use tokio::time::Instant;
 
         let page = [1, 2, 3].map(Uuid::from_u128);
         let mut after = None;
         let mut called = Vec::new();
-        let mut cx = Context::from_waker(Waker::noop());
-        {
-            let mut attempt =
-                std::pin::pin!(drain_erasure_page(&page, 3, &mut after, async |tenant| {
-                    called.push(tenant);
-                    if tenant == page[1] {
-                        std::future::pending().await
-                    } else {
-                        Ok(0)
-                    }
-                }));
-            assert!(attempt.as_mut().poll(&mut cx).is_pending());
-        }
+        let failure = drain_erasure_page(&page, 3, &mut after, Instant::now(), async |tenant| {
+            called.push(tenant);
+            if tenant == page[1] {
+                std::future::pending().await
+            } else {
+                Ok(0)
+            }
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(failure.kind(), std::io::ErrorKind::TimedOut);
         assert_eq!(after, Some(page[0]), "timeout must retain completed tenant");
         let suffix: Vec<_> = page
             .into_iter()
             .filter(|tenant| Some(*tenant) > after)
             .collect();
-        {
-            let mut retry =
-                std::pin::pin!(drain_erasure_page(&suffix, 3, &mut after, async |tenant| {
-                    called.push(tenant);
-                    Ok(1)
-                }));
-            assert!(matches!(retry.as_mut().poll(&mut cx), Poll::Ready(Ok(()))));
-        }
+        drain_erasure_page(&suffix, 3, &mut after, Instant::now(), async |tenant| {
+            called.push(tenant);
+            Ok(1)
+        })
+        .await
+        .unwrap();
         assert_eq!(called, [page[0], page[1], page[1], page[2]]);
+        assert_eq!(after, None, "short suffix wraps the next page");
+
+        let err = drain_erasure_page(&page, 3, &mut after, Instant::now(), async |_| {
+            std::future::pending().await
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+        assert_eq!(
+            after,
+            Some(page[0]),
+            "a permanently slow first tenant must yield"
+        );
     }
 
     // §39 / ADR-0062 D-B: a spent budget still advances the returned page without inventing an error.

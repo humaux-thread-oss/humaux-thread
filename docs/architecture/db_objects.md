@@ -1862,6 +1862,25 @@ written by:
 
 executed by:
 
+### `control.erasure_journal_covers`
+- kind: function (SECURITY DEFINER)
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0319_erasure_journal
+
+grants (runtime roles):
+- role_maintenance: EXECUTE
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+- (no process): `maintenance::tests::restore_erasure`
+- process(humaux-gateway): `adapters::forget_repo`
+
 ### `control.erasure_journal_pending`
 - kind: function (SECURITY DEFINER)
 - owner: role_migration_owner
