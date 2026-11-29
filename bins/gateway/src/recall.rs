@@ -16,8 +16,8 @@ use humaux_application::recall_read::{
     RecallAsyncSupport, RecallDiagnostic, RecallProjectContext, RecallQueryLogJob,
     RecallQueryLogPort, RecallReadState, RecallRoutePort, RerankAnswer, RerankLane,
     SearchRecallConfig, SearchRecallInput, SearchRecallPorts, SparseLegFailure, StartupRecall,
-    UnservedLedger, VisibleIndexRead, resolve_startup_reference, search_recall,
-    visible_index_count,
+    StartupReferenceTarget, UnservedLedger, VisibleIndexRead, resolve_startup_reference,
+    search_recall, visible_index_count,
 };
 use humaux_application::retrieval_embedding_port::RetrievalEmbeddingPort;
 use humaux_domain::{
@@ -571,6 +571,7 @@ pub(crate) struct StartupReferenceRequest {
     pub reference: StartupReference,
     pub task_id: Option<Uuid>,
     pub remaining_tokens: u32,
+    pub expected_target: Option<StartupReferenceTarget>,
 }
 
 pub(crate) async fn startup_reference(
@@ -585,6 +586,7 @@ pub(crate) async fn startup_reference(
         reference: requested,
         task_id,
         remaining_tokens,
+        expected_target,
     } = input;
     let item_limit = requested
         .max_items
@@ -628,6 +630,9 @@ pub(crate) async fn startup_reference(
         .await
         .map_err(|_| "reference_project_unavailable")?
         .ok_or(unresolved)?;
+        if expected_target.is_some_and(|expected| target != expected) {
+            return Err("reference_binding_changed");
+        }
         let query = requested
             .query
             .or(title)

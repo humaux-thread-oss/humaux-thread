@@ -63,6 +63,7 @@ fn main() -> std::process::ExitCode {
         Some("migration-rehearsal") => migration_rehearsal::run(&args[2..]),
         Some("metrics-registry") => metrics_registry::run(&args[2..]),
         Some("contract-impact") => contract_impact::run(&args[2..]),
+        Some("mcp-contract-lock") => contract_impact::run_mcp_contract_lock(&args[2..]),
         Some("config-check") => config_check::run(&args[2..]),
         Some("rls-check") => rls_check::run(&args[2..]),
         Some("schedule-register") => schedule_register::run(&args[2..]),
@@ -89,7 +90,7 @@ fn main() -> std::process::ExitCode {
         Some("deploy-env") => dep_map::run_deploy_env(&args[2..]),
         _ => {
             eprintln!(
-                "usage: cargo xtask <vocab-check|architecture-check|mechanism-registry|migration-rehearsal|metrics-registry|contract-impact|config-check|rls-check|schedule-register|threshold-shape|benchset-declaration|gate-registry|dod-check|phase-check|r4-fault-manifest|direction-table|card-version|migrate|e2e-seed|e2e-onboard|member|projection-serve|serial-lane|soak|load|load-open|gate-truth|known-red|dep-map|deploy-env>"
+                "usage: cargo xtask <vocab-check|architecture-check|mechanism-registry|migration-rehearsal|metrics-registry|contract-impact|mcp-contract-lock|config-check|rls-check|schedule-register|threshold-shape|benchset-declaration|gate-registry|dod-check|phase-check|r4-fault-manifest|direction-table|card-version|migrate|e2e-seed|e2e-onboard|member|projection-serve|serial-lane|soak|load|load-open|gate-truth|known-red|dep-map|deploy-env>"
             );
             2
         }

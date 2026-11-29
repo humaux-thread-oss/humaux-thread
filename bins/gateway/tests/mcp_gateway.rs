@@ -54,7 +54,7 @@ use humaux_gateway::{
     bootstrap::build_gateway_guard,
     context::ContextBootstrap,
     guard::{GatewayGuard, GuardRatePolicies, GuardSettings, TenantNetworkPolicy},
-    mcp_application::GatewayMcpApplication,
+    mcp_application::{GatewayMcpApplication, StartupRead, StartupReadOutcome, TrustedKickoff},
     recall::{SemanticRecallRuntime, SemanticRecallVersions},
     remember::{ProcessFamily, RememberEventKind, RememberPolicy},
 };
@@ -68,7 +68,10 @@ use humaux_projection::card::EgressDisposition;
 use humaux_projection::stream::StreamKey;
 use humaux_protocol::{
     edge::{TrustedProxyConfig, compute_api_key_hash},
-    mcp::{McpAdapter, McpHttpConfig, ToolName},
+    mcp::{
+        McpAdapter, McpApplication, McpHttpConfig, McpHttpContext, McpOperation, McpToolArguments,
+        ToolName, ToolOutput,
+    },
     mcp_catalog::CanonicalCatalog,
 };
 use humaux_retrieval_provider::{
@@ -973,7 +976,7 @@ async fn start(application: GatewayMcpApplication) -> (SocketAddr, tokio::task::
 }
 
 async fn start_mcp(
-    application: GatewayMcpApplication,
+    application: impl McpApplication + 'static,
     legacy: bool,
 ) -> (SocketAddr, tokio::task::JoinHandle<()>) {
     let catalog = CanonicalCatalog::load()
@@ -1002,6 +1005,43 @@ async fn start_mcp(
         .expect("serve loopback MCP");
     });
     (address, server)
+}
+
+struct StartupLauncherFixture {
+    gateway: GatewayMcpApplication,
+    kickoff: Arc<std::sync::Mutex<Arc<TrustedKickoff>>>,
+    replies: tokio::sync::mpsc::UnboundedSender<StartupRead>,
+}
+
+#[async_trait::async_trait]
+impl McpApplication for StartupLauncherFixture {
+    async fn check_access(
+        &self,
+        context: &McpHttpContext,
+        operation: McpOperation,
+    ) -> Result<(), ErrorCode> {
+        self.gateway.check_access(context, operation).await
+    }
+
+    async fn invoke(
+        &self,
+        context: &McpHttpContext,
+        tool: ToolName,
+        arguments: McpToolArguments<'_>,
+    ) -> Result<ToolOutput, ErrorCode> {
+        assert_eq!(tool, ToolName::Context);
+        let kickoff = self.kickoff.lock().unwrap().clone();
+        let read = self
+            .gateway
+            .read_startup(context, arguments, &kickoff)
+            .await?;
+        self.replies.send(read).map_err(|_| ErrorCode::Internal)?;
+        Ok(ToolOutput {
+            text: "{}".into(),
+            structured_content: json!({}),
+            is_error: false,
+        })
+    }
 }
 
 async fn raw_request(address: SocketAddr, headers: &[(&str, &str)], body: &str) -> (u16, Value) {
@@ -7466,6 +7506,595 @@ fn seed_startup_customer_scope(handle: &mut Handle, points: &[RecallPoint]) -> [
         link_memory_subject(handle, points[index].record.memory_id, own);
     }
     [own, foreign, alias]
+}
+
+#[test]
+#[ignore = "lane(a:request_guard) requires isolated PostgreSQL, the pinned scanner and disposable Qdrant"]
+fn context_startup_trusted_read_receipt() {
+    run_db_fixture::<Fixture, _>("hook_s_h1a", |mut handle| {
+        let probe = Arc::new(RecallFailureProbe {
+            dense: G8DenseFault::Healthy,
+            enable_sparse: Some(false),
+            ..RecallFailureProbe::new(false)
+        });
+        let mut harness = recall_harness_with(&mut handle, "hook_h1a", Some(probe.clone()));
+        let labels = REUSE_R3_LABELS;
+        let ([project, other, ..], task_id, points) = seed_recall_project_fixture_with_types(
+            &mut handle,
+            REUSE_R3_QUERY,
+            |i| json!({"key_claim": labels[i]}),
+            &[
+                "LESSON", "STATE", "LESSON", "LESSON", "LESSON", "LESSON", "LESSON", "LESSON",
+            ],
+        );
+        let [customer, _, alias] = seed_startup_customer_scope(&mut handle, &points);
+        let workspace_id = WorkspaceId(handle.workspace_id);
+        let correct = startup_fixture_kickoff(&mut handle, harness.principal_id, project, task_id);
+        let launcher = Arc::new(std::sync::Mutex::new(correct.clone()));
+        let (replies, mut reads) = tokio::sync::mpsc::unbounded_channel();
+        let runtime = handle.rt.handle().clone();
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            runtime.block_on(async {
+                create_semantic_collection(
+                    &harness.transport,
+                    &harness.registry,
+                    &harness.collection,
+                )
+                .await;
+                upsert_customer_points(&handle, &harness, &points, [customer, alias]).await;
+                let (address, server) = start_mcp(
+                    StartupLauncherFixture {
+                        gateway: harness.app.take().unwrap(),
+                        kickoff: launcher.clone(),
+                        replies,
+                    },
+                    false,
+                )
+                .await;
+                let client = ContextWire {
+                    address,
+                    bearer: &harness.bearer,
+                    legacy: false,
+                };
+                let args = json!({"workspace_id": workspace_id.0, "task_id": task_id,
+                    "reference": {"project_id": project, "query": REUSE_R3_QUERY}});
+                let (_, accepted) = client
+                    .request("tools/call", call_params("context", args.clone()))
+                    .await;
+                assert!(
+                    accepted
+                        .get("result")
+                        .is_some_and(|result| result.get("isError") != Some(&json!(true))),
+                    "startup control failed: {accepted}"
+                );
+                assert_startup_read_receipt(
+                    reads.try_recv().expect("trusted read returned a receipt"),
+                    &correct,
+                    &harness.bearer,
+                    customer,
+                );
+
+                check_startup_read_refusals(
+                    client,
+                    args.clone(),
+                    other,
+                    &launcher,
+                    &correct,
+                    &probe,
+                    &mut reads,
+                )
+                .await;
+                *launcher.lock().unwrap() = correct.clone();
+                let stale = startup_read_after_dense(client, args, &probe, || {
+                    change_startup_fixture_binding(
+                        &mut handle,
+                        task_id,
+                        project,
+                        Some(customer),
+                        &[customer],
+                        points[0].record.evidence_id,
+                    );
+                })
+                .await;
+                assert_eq!(stale["error"]["data"]["code"], "FORBIDDEN", "{stale}");
+                assert!(
+                    reads.try_recv().is_err(),
+                    "in-flight old binding reached delivery"
+                );
+                stop_server(server).await.expect("server shutdown");
+            })
+        }));
+        runtime.block_on(delete_semantic_collection(
+            &harness.transport,
+            &harness.registry,
+            &harness.collection,
+        ));
+        finish_recall_project_fixture(&mut handle, run);
+    });
+}
+
+fn startup_fixture_kickoff(
+    handle: &mut Handle,
+    principal: PrincipalId,
+    project: Uuid,
+    task_id: Uuid,
+) -> Arc<TrustedKickoff> {
+    let task_versions = handle
+        .admin
+        .query_one(
+            "SELECT task_project_version, customer_binding_version FROM coord.tasks WHERE task_id=$1",
+            &[&task_id],
+        )
+        .expect("read the PostgreSQL kickoff versions");
+    let workspace_id = WorkspaceId(handle.workspace_id);
+    let authorization = AuthorizationScope::new(
+        TenantId(handle.tenant_id),
+        principal,
+        Some(UserId(handle.user_id)),
+        BoundedSet::new([workspace_id]).unwrap(),
+    );
+    Arc::new(TrustedKickoff {
+        authorization,
+        authorization_epoch: 0,
+        workspace_id,
+        project_id: project,
+        task: humaux_application::recall_read::StartupTaskVersion {
+            task_id,
+            project_version: task_versions.get(0),
+            binding_version: task_versions.get(1),
+        },
+        session_id: Uuid::now_v7(),
+        sequence: std::num::NonZeroU64::new(7).unwrap(),
+        context_generation: 3,
+        expires_at: time::OffsetDateTime::now_utc() + Duration::from_secs(120),
+        supplemental_tokens: 300,
+    })
+}
+
+#[derive(Clone, Copy)]
+enum StartupReviewCase {
+    BoundCustomer,
+    WrongTenant,
+    WrongPrincipal,
+    WireKickoff,
+    RevokedInFlight,
+}
+
+#[test]
+#[ignore = "lane(a:request_guard) requires isolated PostgreSQL, the pinned scanner and disposable Qdrant"]
+fn context_startup_trusted_review_bound_customer() {
+    run_startup_review_case("bound_customer", StartupReviewCase::BoundCustomer);
+}
+
+#[test]
+#[ignore = "lane(a:request_guard) requires isolated PostgreSQL, the pinned scanner and disposable Qdrant"]
+fn context_startup_trusted_review_wrong_tenant() {
+    run_startup_review_case("wrong_tenant", StartupReviewCase::WrongTenant);
+}
+
+#[test]
+#[ignore = "lane(a:request_guard) requires isolated PostgreSQL, the pinned scanner and disposable Qdrant"]
+fn context_startup_trusted_review_wrong_principal() {
+    run_startup_review_case("wrong_principal", StartupReviewCase::WrongPrincipal);
+}
+
+#[test]
+#[ignore = "lane(a:request_guard) requires isolated PostgreSQL, the pinned scanner and disposable Qdrant"]
+fn context_startup_trusted_review_wire_kickoff() {
+    run_startup_review_case("wire_kickoff", StartupReviewCase::WireKickoff);
+}
+
+#[test]
+#[ignore = "lane(a:request_guard) requires isolated PostgreSQL, the pinned scanner and disposable Qdrant"]
+fn context_startup_trusted_review_revoked_in_flight() {
+    run_startup_review_case("revoked_in_flight", StartupReviewCase::RevokedInFlight);
+}
+
+const STARTUP_REVIEW_LABELS: [&str; 4] = [
+    "Current customer startup marker",
+    "Foreign customer startup marker",
+    "Mixed customer startup marker",
+    "Neutral startup marker",
+];
+
+fn run_startup_review_case(tag: &str, case: StartupReviewCase) {
+    run_db_fixture::<Fixture, _>(tag, |mut handle| {
+        let probe = Arc::new(RecallFailureProbe {
+            dense: G8DenseFault::Healthy,
+            enable_sparse: Some(false),
+            ..RecallFailureProbe::new(false)
+        });
+        let mut harness = recall_harness_with(&mut handle, tag, Some(probe.clone()));
+        let ([project, ..], task, points) = seed_recall_project_fixture_with_types(
+            &mut handle,
+            REUSE_R3_QUERY,
+            |i| json!({"key_claim": STARTUP_REVIEW_LABELS[i]}),
+            &["LESSON"; 4],
+        );
+        let [current, foreign] = seed_startup_review_binding(&mut handle, task, project, &points);
+        let kickoff =
+            startup_review_kickoff(&mut handle, harness.principal_id, project, task, case);
+        let mut args = json!({"workspace_id": handle.workspace_id, "task_id": task,
+            "reference": {"project_id": project, "query": REUSE_R3_QUERY, "subject_ids": [current]}});
+        let entry_error = if matches!(case, StartupReviewCase::WireKickoff) {
+            args["kickoff"] = json!({
+                "tenant_id": handle.tenant_id, "principal_id": harness.principal_id.0,
+                "session_id": Uuid::now_v7(), "sequence": 7, "context_generation": 3,
+            });
+            "INVALID_INPUT"
+        } else {
+            "FORBIDDEN"
+        };
+        let (replies, mut reads) = tokio::sync::mpsc::unbounded_channel();
+        let runtime = handle.rt.handle().clone();
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            runtime.block_on(async {
+                create_semantic_collection(
+                    &harness.transport,
+                    &harness.registry,
+                    &harness.collection,
+                )
+                .await;
+                upsert_recall_points(&harness, &handle, &points).await;
+                let (address, server) = start_mcp(
+                    StartupLauncherFixture {
+                        gateway: harness.app.take().unwrap(),
+                        kickoff: Arc::new(std::sync::Mutex::new(kickoff)),
+                        replies,
+                    },
+                    false,
+                )
+                .await;
+                let client = ContextWire {
+                    address,
+                    bearer: &harness.bearer,
+                    legacy: false,
+                };
+                match case {
+                    StartupReviewCase::BoundCustomer => {
+                        check_review_bound_customer(
+                            client, args, foreign, &points, &probe, &mut reads,
+                        )
+                        .await;
+                    }
+                    StartupReviewCase::RevokedInFlight => {
+                        check_review_startup_revocation(
+                            client,
+                            args,
+                            &mut handle,
+                            &harness,
+                            &probe,
+                            &mut reads,
+                        )
+                        .await;
+                    }
+                    _ => {
+                        let (_, denied) = client
+                            .request("tools/call", call_params("context", args))
+                            .await;
+                        assert_review_startup_denied(&denied, entry_error, tag, &mut reads);
+                        assert_eq!(
+                            probe.calls.load(Ordering::SeqCst),
+                            0,
+                            "{tag} reached ranking"
+                        );
+                    }
+                }
+                stop_server(server).await.expect("server shutdown");
+            })
+        }));
+        runtime.block_on(delete_semantic_collection(
+            &harness.transport,
+            &harness.registry,
+            &harness.collection,
+        ));
+        finish_recall_project_fixture(&mut handle, run);
+    });
+}
+
+fn seed_startup_review_binding(
+    handle: &mut Handle,
+    task: Uuid,
+    project: Uuid,
+    points: &[RecallPoint],
+) -> [Uuid; 2] {
+    let current = seed_startup_customer(handle, "R57 current customer");
+    let foreign = seed_startup_customer(handle, "R57 foreign customer");
+    for (index, subject) in [(0, current), (1, foreign), (2, current), (2, foreign)] {
+        link_memory_subject(handle, points[index].record.memory_id, subject);
+        declare_fixture_evidence(handle, points[index].record.evidence_id, subject);
+    }
+    change_startup_fixture_binding(
+        handle,
+        task,
+        project,
+        Some(current),
+        &[current],
+        points[3].record.evidence_id,
+    );
+    [current, foreign]
+}
+
+fn startup_review_kickoff(
+    handle: &mut Handle,
+    principal: PrincipalId,
+    project: Uuid,
+    task: Uuid,
+    case: StartupReviewCase,
+) -> Arc<TrustedKickoff> {
+    let kickoff = startup_fixture_kickoff(handle, principal, project, task);
+    let (tenant, principal) = match case {
+        StartupReviewCase::WrongTenant => (TenantId(Uuid::now_v7()), principal),
+        StartupReviewCase::WrongPrincipal => {
+            (TenantId(handle.tenant_id), PrincipalId(Uuid::now_v7()))
+        }
+        _ => return kickoff,
+    };
+    Arc::new(TrustedKickoff {
+        authorization: AuthorizationScope::new(
+            tenant,
+            principal,
+            kickoff.authorization.user_id(),
+            BoundedSet::new([kickoff.workspace_id]).unwrap(),
+        ),
+        ..kickoff.as_ref().clone()
+    })
+}
+
+async fn check_review_bound_customer(
+    client: ContextWire<'_>,
+    mut args: Value,
+    foreign: Uuid,
+    points: &[RecallPoint],
+    probe: &RecallFailureProbe,
+    reads: &mut tokio::sync::mpsc::UnboundedReceiver<StartupRead>,
+) {
+    let (_, accepted) = client
+        .request("tools/call", call_params("context", args.clone()))
+        .await;
+    assert!(
+        accepted.get("result").is_some(),
+        "bound customer response: {accepted}"
+    );
+    let read = reads.try_recv().expect("bound customer read receipt");
+    assert_eq!(read.receipt.outcome, StartupReadOutcome::Included);
+    let package = read
+        .reference_json
+        .expect("bound customer reference package");
+    assert!(
+        package.contains(STARTUP_REVIEW_LABELS[0]),
+        "pure current customer was omitted"
+    );
+    for index in [1, 2] {
+        assert!(
+            !package.contains(STARTUP_REVIEW_LABELS[index]),
+            "ineligible marker {index}"
+        );
+        assert!(
+            !package.contains(&points[index].record.memory_id.to_string()),
+            "ineligible memory {index}"
+        );
+        assert!(
+            !package.contains(&points[index].record.evidence_id.to_string()),
+            "ineligible evidence {index}"
+        );
+    }
+    args["reference"]["subject_ids"] = json!([foreign]);
+    let attempted = probe.calls.load(Ordering::SeqCst);
+    assert!(
+        attempted > 0,
+        "bound customer positive control must reach ranking"
+    );
+    client
+        .request("tools/call", call_params("context", args))
+        .await;
+    let conflict = reads
+        .try_recv()
+        .expect("conflicting declaration omission receipt");
+    assert_eq!(conflict.receipt.outcome, StartupReadOutcome::Omitted);
+    assert!(conflict.reference_json.is_none() && conflict.receipt.package_sha256.is_none());
+    assert_eq!(
+        probe.calls.load(Ordering::SeqCst),
+        attempted,
+        "foreign declaration reached ranking"
+    );
+}
+
+async fn check_review_startup_revocation(
+    client: ContextWire<'_>,
+    args: Value,
+    handle: &mut Handle,
+    harness: &RecallHarness,
+    probe: &RecallFailureProbe,
+    reads: &mut tokio::sync::mpsc::UnboundedReceiver<StartupRead>,
+) {
+    let credential = SyntheticServiceCredential {
+        api_key_id: harness.principal_id.0,
+        bearer: harness.bearer.clone(),
+    };
+    let denied = startup_read_after_dense(client, args.clone(), probe, || {
+        handle.revoke_service_credential(&credential);
+    })
+    .await;
+    assert_review_startup_denied(&denied, "UNAUTHORIZED", "revoked_in_flight", reads);
+    let attempted = probe.calls.load(Ordering::SeqCst);
+    assert!(
+        attempted > 0,
+        "in-flight revocation fixture must reach ranking"
+    );
+    let (_, denied) = client
+        .request("tools/call", call_params("context", args))
+        .await;
+    assert_review_startup_denied(&denied, "UNAUTHORIZED", "revoked_at_entry", reads);
+    assert_eq!(
+        probe.calls.load(Ordering::SeqCst),
+        attempted,
+        "revoked_at_entry reached ranking"
+    );
+}
+
+fn assert_review_startup_denied(
+    response: &Value,
+    code: &str,
+    label: &str,
+    reads: &mut tokio::sync::mpsc::UnboundedReceiver<StartupRead>,
+) {
+    assert_eq!(
+        response["error"]["data"]["code"], code,
+        "{label}: {response}"
+    );
+    assert!(
+        response.get("result").is_none(),
+        "{label} returned a package on wire"
+    );
+    let read = reads.try_recv();
+    assert!(
+        !matches!(
+            &read,
+            Ok(StartupRead {
+                reference_json: Some(_),
+                ..
+            })
+        ),
+        "{label} returned a package to the launcher"
+    );
+    assert!(read.is_err(), "{label} returned a read receipt");
+}
+
+async fn startup_read_after_dense(
+    client: ContextWire<'_>,
+    args: Value,
+    probe: &RecallFailureProbe,
+    change: impl FnOnce(),
+) -> Value {
+    let pause = Arc::new((tokio::sync::Notify::new(), tokio::sync::Notify::new()));
+    *probe.pause_after_dense.lock().unwrap() = Some(pause.clone());
+    let ((_, response), ()) = tokio::join!(
+        client.request("tools/call", call_params("context", args)),
+        async {
+            tokio::time::timeout(Duration::from_secs(5), pause.0.notified())
+                .await
+                .expect("in-flight startup reached Qdrant");
+            tokio::task::block_in_place(change);
+            pause.1.notify_one();
+        }
+    );
+    response
+}
+
+fn assert_startup_read_receipt(
+    read: StartupRead,
+    kickoff: &TrustedKickoff,
+    bearer: &str,
+    customer: Uuid,
+) {
+    assert_eq!(read.receipt.outcome, StartupReadOutcome::Included);
+    assert_eq!(read.receipt.authorization_epoch, 0);
+    assert_eq!(read.receipt.sequence.get(), 7);
+    assert_eq!(read.receipt.context_generation, 3);
+    let bytes = read.reference_json.expect("serialized R3 package");
+    assert_eq!(
+        read.receipt.package_sha256,
+        Some(payload_sha256(bytes.as_bytes()).to_hex())
+    );
+    let package: Value = serde_json::from_str(&bytes).unwrap();
+    assert_eq!(package.as_object().unwrap().len(), 1);
+    assert!(
+        bytes.contains(REUSE_R3_LABELS[0]),
+        "R3 retrieval canary must survive"
+    );
+    assert!(
+        !bytes.contains(REUSE_R3_LABELS[2]) && !bytes.contains(REUSE_R3_LABELS[7]),
+        "foreign customer canaries"
+    );
+    let receipt = serde_json::to_string(&read.receipt).unwrap();
+    for restricted in [
+        bearer,
+        &kickoff.task.task_id.to_string(),
+        &kickoff.project_id.to_string(),
+        &customer.to_string(),
+        &kickoff.session_id.to_string(),
+        REUSE_R3_LABELS[0],
+    ] {
+        assert!(
+            !receipt.contains(restricted),
+            "receipt contains restricted fixture data"
+        );
+    }
+}
+
+async fn check_startup_read_refusals(
+    client: ContextWire<'_>,
+    args: Value,
+    other: Uuid,
+    launcher: &std::sync::Mutex<Arc<TrustedKickoff>>,
+    correct: &TrustedKickoff,
+    probe: &RecallFailureProbe,
+    reads: &mut tokio::sync::mpsc::UnboundedReceiver<StartupRead>,
+) {
+    let attempted = probe.calls.load(Ordering::SeqCst);
+    assert!(
+        attempted > 0,
+        "the positive control must reach real R3 ranking"
+    );
+    let mut wrong_project = args.clone();
+    wrong_project["reference"]["project_id"] = json!(other);
+    let (_, denied) = client
+        .request("tools/call", call_params("context", wrong_project))
+        .await;
+    assert_eq!(denied["error"]["data"]["code"], "FORBIDDEN", "{denied}");
+    for (label, kickoff) in [
+        (
+            "authorization_epoch",
+            TrustedKickoff {
+                authorization_epoch: 1,
+                ..correct.clone()
+            },
+        ),
+        (
+            "binding_version",
+            TrustedKickoff {
+                task: humaux_application::recall_read::StartupTaskVersion {
+                    binding_version: 1,
+                    ..correct.task
+                },
+                ..correct.clone()
+            },
+        ),
+        (
+            "expired",
+            TrustedKickoff {
+                expires_at: time::OffsetDateTime::UNIX_EPOCH,
+                ..correct.clone()
+            },
+        ),
+    ] {
+        *launcher.lock().unwrap() = Arc::new(kickoff);
+        let (_, denied) = client
+            .request("tools/call", call_params("context", args.clone()))
+            .await;
+        assert_eq!(
+            denied["error"]["data"]["code"], "FORBIDDEN",
+            "{label}: {denied}"
+        );
+        assert!(reads.try_recv().is_err(), "{label} published a receipt");
+        assert_eq!(
+            probe.calls.load(Ordering::SeqCst),
+            attempted,
+            "{label} reached ranking"
+        );
+    }
+    *launcher.lock().unwrap() = Arc::new(TrustedKickoff {
+        supplemental_tokens: 0,
+        ..correct.clone()
+    });
+    client
+        .request("tools/call", call_params("context", args.clone()))
+        .await;
+    let omitted = reads.try_recv().expect("zero-budget terminal receipt");
+    assert_eq!(omitted.receipt.outcome, StartupReadOutcome::NoBudget);
+    assert!(omitted.reference_json.is_none() && omitted.receipt.package_sha256.is_none());
+    assert_eq!(probe.calls.load(Ordering::SeqCst), attempted);
 }
 
 #[test]

@@ -1,5 +1,5 @@
 //! `xtask::contract_impact` — G80-42 contract-impact-check: contract-changed blocks run their mandatory checkers.
-//! Depends-on: crates=[]; services=[subprocess(git)]; env=[CARGO_MANIFEST_DIR, CI, GITHUB_ACTIONS]; modules=[]
+//! Depends-on: crates=[humaux-domain, serde_json]; services=[subprocess(git)]; env=[CARGO_MANIFEST_DIR, CI, GITHUB_ACTIONS, GITHUB_EVENT_NAME, GITHUB_EVENT_PATH]; modules=[domain::evidence]
 //! Called-by: [xtask::main]
 //! Invariants: [canonical block ids and the block→checker map are parsed live from spec §80.3, never hardcoded here]
 //! Spec: Baseline §80.3; §80.1
@@ -16,7 +16,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::path::Path;
 use std::process::Command;
+
+use humaux_domain::evidence::payload_sha256;
+use serde_json::Value;
 
 /// spec 唯一真源；cwd 假定为 repo root（`cargo xtask` 惯例，同 config_check.rs），
 /// 这样才能与 `git diff --name-only` 输出的仓库相对路径直接比较。
@@ -25,6 +29,9 @@ const CI_WORKFLOW_PATH: &str = ".github/workflows/ci.yml";
 const FEATURES_TOML_PATH: &str = "config/features.toml";
 const ROOT_CARGO_TOML_PATH: &str = "Cargo.toml";
 const METRICS_REGISTRY_SRC_PATH: &str = "xtask/src/metrics_registry.rs";
+const MCP_CONTRACT_DIR: &str = "contracts/mcp/";
+const MCP_LOCK_CHECKER: &str = "mcp-contract-lock";
+const MCP_LOCK_ANCHOR: &str = "- `mcp_contract_lock_sha256` = `";
 
 /// §80.3「机器识别以下 10 个承重块」正文前的锚点，定位其后紧跟的 ```text 围栏。
 ///
@@ -173,6 +180,7 @@ enum Location {
     SpecRange(usize, usize),
     /// 整个外部文件即该 block 本体（block 变更 == 该文件出现在 git diff 里）。
     WholeFile(&'static str),
+    PathPrefix(&'static str),
 }
 
 /// 定位 `heading` 这一行开始、到下一条满足 `is_boundary` 的行之前结束的 1-indexed 闭区间。
@@ -215,13 +223,13 @@ fn resolve_block_locations(spec_text: &str) -> BTreeMap<&'static str, Vec<Locati
         })
         .map_or(vec![], |(s, e)| vec![Location::SpecRange(s, e)]),
     );
-    m.insert(
-        "MCP_TOOL_CATALOG",
-        section_range(spec_text, "## 33.1 Canonical Tool Contract", |l| {
-            l.starts_with("## ")
-        })
-        .map_or(vec![], |(s, e)| vec![Location::SpecRange(s, e)]),
-    );
+    let mut mcp = vec![Location::PathPrefix(MCP_CONTRACT_DIR)];
+    if let Some((s, e)) = section_range(spec_text, "## 33.1 Canonical Tool Contract", |l| {
+        l.starts_with("## ")
+    }) {
+        mcp.insert(0, Location::SpecRange(s, e));
+    }
+    m.insert("MCP_TOOL_CATALOG", mcp);
     {
         // G-M24-5: the registry's code-side half (PROCESSES, NOT_YET_PRODUCED, ABSENT_UNTIL_FIRST_RUN)
         // lives in the checker source, so editing it is a registry change too (§80.2; ADR-0061 D-H, ADR-0063 D-K).
@@ -316,6 +324,7 @@ fn block_changed(
 ) -> bool {
     locations.iter().any(|loc| match loc {
         Location::WholeFile(path) => changed_files.contains(*path),
+        Location::PathPrefix(prefix) => changed_files.iter().any(|p| p.starts_with(prefix)),
         Location::SpecRange(s, e) => changed_spec_lines.range(*s..=*e).next().is_some(),
     })
 }
@@ -356,7 +365,7 @@ fn default_checker_kind(id: &str) -> CheckerKind {
         "G80-17" => CheckerKind::Implemented("known-red"),
         "G80-18" => CheckerKind::NotImplemented("M22"),
         "G80-46" => CheckerKind::NotImplemented("M14"),
-        "mcp-contract-lock" => CheckerKind::NotImplemented("M26"),
+        MCP_LOCK_CHECKER => CheckerKind::Implemented(MCP_LOCK_CHECKER),
         _ => CheckerKind::NotImplemented(UNASSIGNED_OWNER),
     }
 }
@@ -529,6 +538,154 @@ fn counted_xtask_subcommand(block: &[&str]) -> Option<String> {
     sub
 }
 
+fn check_required_contract_steps(ci: &str) -> Result<(), String> {
+    let missing = "expected the canonical jobs.lint.steps list";
+    let content_lines = |line: &&str| {
+        let content = line.trim_start();
+        !content.is_empty() && !content.starts_with('#')
+    };
+    let mut root_keys = ci
+        .lines()
+        .filter(content_lines)
+        .filter(|line| !line.starts_with(' '));
+    if root_keys.clone().filter(|line| *line == "jobs:").count() != 1
+        || root_keys.any(|line| {
+            !matches!(
+                line.split_once(':').map(|(name, _)| name),
+                Some("name" | "run-name" | "on" | "permissions" | "concurrency" | "env" | "jobs")
+            )
+        })
+    {
+        return Err(missing.to_owned());
+    }
+    let (start, end) = section_range(ci, "jobs:", |line| {
+        !line.starts_with([' ', '#']) && !line.trim().is_empty()
+    })
+    .ok_or(missing)?;
+    let jobs = ci.lines().skip(start).take(end - start);
+    if jobs.clone().filter(|line| *line == "  lint:").count() != 1 {
+        return Err(missing.to_owned());
+    }
+    let lint: Vec<_> = jobs
+        .skip_while(|line| *line != "  lint:")
+        .skip(1)
+        .filter(content_lines)
+        .take_while(|line| line.starts_with("    "))
+        .collect();
+    let start = lint
+        .iter()
+        .position(|line| *line == "    steps:")
+        .ok_or(missing)?;
+    let steps = &lint[start + 1..];
+    let unsupported_job_key = lint[..start].iter().any(|line| {
+        let key = &line[4..];
+        !key.starts_with(' ')
+            && key != "if: github.event_name != 'schedule'"
+            && !matches!(
+                key.split_once(':').map(|(name, _)| name),
+                Some("name" | "runs-on" | "timeout-minutes" | "outputs" | "services" | "env")
+            )
+    });
+    if unsupported_job_key || steps.iter().any(|line| !line.starts_with("      ")) {
+        return Err(missing.to_owned());
+    }
+    for (name, run) in [
+        (
+            "contract-impact",
+            "        run: cargo xtask contract-impact",
+        ),
+        (
+            MCP_LOCK_CHECKER,
+            "        run: cargo xtask mcp-contract-lock",
+        ),
+    ] {
+        let header = format!("{STEP_ITEM_PREFIX}name: cargo xtask {name}");
+        let error = || format!("lint must run {name} as one unconditional name/run step");
+        let mut matching = steps
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| **line == header);
+        let (position, _) = matching.next().ok_or_else(&error)?;
+        let mut body = steps[position + 1..]
+            .iter()
+            .take_while(|line| !line.starts_with(STEP_ITEM_PREFIX));
+        if body.next() != Some(&run) || body.next().is_some() || matching.next().is_some() {
+            return Err(error());
+        }
+    }
+    Ok(())
+}
+
+fn verify_mcp_lock(spec: &str, root: &Path) -> Result<(), String> {
+    let mut anchors = spec
+        .lines()
+        .filter_map(|line| line.strip_prefix(MCP_LOCK_ANCHOR));
+    let expected = anchors
+        .next()
+        .and_then(|line| line.strip_suffix('`'))
+        .ok_or("§33.1 mcp_contract_lock_sha256 missing or malformed")?;
+    if anchors.next().is_some() {
+        return Err("§33.1 mcp_contract_lock_sha256 must appear once".to_owned());
+    }
+
+    let dir = root.join(MCP_CONTRACT_DIR);
+    let check = |name: &str, expected: &str| -> Result<Vec<u8>, String> {
+        let path = dir.join(name);
+        let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let actual = payload_sha256(&bytes).to_hex();
+        if actual != expected {
+            return Err(format!(
+                "{name} SHA-256 mismatch (expected {expected}, actual {actual})"
+            ));
+        }
+        Ok(bytes)
+    };
+
+    let lock = check("contract-lock.json", expected).map_err(|e| format!("§33.1 Canon: {e}"))?;
+    let lock: Value = serde_json::from_slice(&lock)
+        .map_err(|e| format!("contract-lock.json is not valid JSON: {e}"))?;
+    let manifest = lock["manifest_sha256"]
+        .as_str()
+        .ok_or("contract-lock.json lacks manifest_sha256")?;
+    check("manifest.json", manifest)?;
+    let schemas = lock["canonical_schema_sha256"]
+        .as_object()
+        .filter(|schemas| !schemas.is_empty())
+        .ok_or("contract-lock.json lacks canonical_schema_sha256 entries")?;
+    for (name, digest) in schemas {
+        if Path::new(name).file_name().and_then(|entry| entry.to_str()) != Some(name.as_str())
+            || !name.ends_with(".schema.json")
+        {
+            return Err(format!("invalid MCP schema file name: {name}"));
+        }
+        let digest = digest
+            .as_str()
+            .ok_or_else(|| format!("invalid SHA-256 for {name}"))?;
+        check(name, digest)?;
+    }
+    Ok(())
+}
+
+pub fn run_mcp_contract_lock(args: &[String]) -> i32 {
+    if !args.is_empty() {
+        eprintln!("usage: cargo xtask mcp-contract-lock");
+        return 2;
+    }
+    let result = fs::read_to_string(SPEC_PATH)
+        .map_err(|e| format!("{SPEC_PATH}: {e}"))
+        .and_then(|spec| verify_mcp_lock(&spec, Path::new(".")));
+    match result {
+        Ok(()) => {
+            println!("mcp-contract-lock: pass");
+            0
+        }
+        Err(error) => {
+            eprintln!("mcp-contract-lock: fail — {error}");
+            1
+        }
+    }
+}
+
 /// §80.3 步骤 1-4 的核心：对每个 impact-map 行判断 block 是否变了，变了就逐 checker 求状态。
 /// 纯函数，供 [`run`] 与单测共用（单测直接构造 changed_files/changed_spec_lines，不碰真 git）。
 fn evaluate_closure(
@@ -559,26 +716,12 @@ fn evaluate_closure(
     out
 }
 
-/// §80.1 前言 / §57.1 第2条: verdict for "--base not provided", as a pure function of
-/// whether this is an actual CI run. Extracted (rather than inlined at the `std::env::var`
-/// call site) so the branching is unit-testable without mutating real process env vars —
-/// `run()` supplies the live `CI`/`GITHUB_ACTIONS` lookup, tests inject the bool directly.
-///
-/// In CI the merge-base is always computable (the checked-out ref has a base commit), so a
-/// missing `--base` there is a wiring gap between this checker and its caller, not a
-/// legitimate "被测对象尚未交付" not_applicable — silently skipping the closure would leave
-/// only the 7-block structural sentinel running in CI, exactly the "静默过期" shape §80.1
-/// warns about. Outside CI (a developer running the sentinel-only mode ad hoc) the object
-/// really is absent by choice, so not_applicable still applies there.
 fn missing_base_verdict(in_ci: bool) -> (bool, String) {
     if in_ci {
         (
             true,
-            "contract-impact closure: fail — missing object: --base <merge-base> not provided \
-             while running in CI (CI/GITHUB_ACTIONS env detected); merge-base is computable \
-             here, so this is a caller wiring gap, not a legitimate not_applicable — pass \
-             --base <merge-base sha> from the CI job"
-                .to_string(),
+            "contract-impact closure: fail — caller wiring gap: CI outside GitHub Actions must pass --base"
+                .to_owned(),
         )
     } else {
         (
@@ -590,22 +733,116 @@ fn missing_base_verdict(in_ci: bool) -> (bool, String) {
     }
 }
 
-fn parse_base_arg(args: &[String]) -> Option<String> {
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        if let Some(v) = a.strip_prefix("--base=") {
-            return Some(v.to_string());
-        }
-        if a == "--base" {
-            return it.next().cloned();
-        }
+fn parse_base_arg(args: &[String]) -> Result<Option<&str>, &'static str> {
+    let usage = "usage: cargo xtask contract-impact [--base <sha> | --print-base]";
+    match args {
+        [] => Ok(None),
+        [flag, base] if flag == "--base" && !base.is_empty() => Ok(Some(base)),
+        [flag] => flag
+            .strip_prefix("--base=")
+            .filter(|base| !base.is_empty())
+            .map(Some)
+            .ok_or(usage),
+        _ => Err(usage),
     }
-    None
 }
 
-/// `cargo xtask contract-impact [--base <sha>]`: runs the block sentinel, then the change-closure over
-/// `git diff <base>`. Exit 0 green or not_applicable, 1 red (§80.3).
+fn github_event_base(
+    event: &str,
+    payload: &[u8],
+    head: &str,
+    explicit: Option<&str>,
+) -> Result<String, String> {
+    let field = match event {
+        "pull_request" => "/pull_request/base/sha",
+        "push" => "/before",
+        "merge_group" => "/merge_group/base_sha",
+        _ => {
+            return Err(format!(
+                "GitHub event {event} has no supported comparison base"
+            ));
+        }
+    };
+    let payload: Value = serde_json::from_slice(payload)
+        .map_err(|e| format!("invalid GitHub Actions event JSON: {e}"))?;
+    let base = payload
+        .pointer(field)
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| format!("GitHub event {event} lacks comparison base {field}"))?;
+    if base.len() != 40
+        || !base
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        || base.bytes().all(|byte| byte == b'0')
+    {
+        return Err(format!(
+            "GitHub event {event} {field} must be a nonzero full commit SHA"
+        ));
+    }
+    if base == head {
+        return Err("GitHub event comparison base equals checked-out HEAD".to_owned());
+    }
+    if explicit.is_some_and(|value| value != base) {
+        return Err("--base does not match the GitHub event comparison base".to_owned());
+    }
+    Ok(base.to_owned())
+}
+
+fn github_base_from_runner(explicit: Option<&str>) -> Result<String, String> {
+    let event = std::env::var("GITHUB_EVENT_NAME")
+        .map_err(|e| format!("cannot read GITHUB_EVENT_NAME: {e}"))?;
+    let path = std::env::var_os("GITHUB_EVENT_PATH").ok_or("GITHUB_EVENT_PATH is missing")?;
+    let payload = fs::read(path).map_err(|e| format!("cannot read GITHUB_EVENT_PATH: {e}"))?;
+    // dep: subprocess(git) — compare the event base with the actual checkout
+    let head = Command::new("git")
+        .args(["rev-parse", "--verify", "HEAD"])
+        .output()
+        .map_err(|e| format!("cannot resolve checked-out HEAD: {e}"))?;
+    if !head.status.success() {
+        return Err("cannot resolve checked-out HEAD".to_owned());
+    }
+    github_event_base(
+        &event,
+        &payload,
+        String::from_utf8_lossy(&head.stdout).trim(),
+        explicit,
+    )
+}
+
 pub fn run(args: &[String]) -> i32 {
+    let print_base = args == ["--print-base"];
+    let explicit = match parse_base_arg(if print_base { &[] } else { args }) {
+        Ok(value) => value,
+        Err(error) => {
+            eprintln!("{error}");
+            return 2;
+        }
+    };
+    let github = std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true");
+    let base = if github {
+        match github_base_from_runner(explicit) {
+            Ok(base) => Some(base),
+            Err(error) => {
+                eprintln!("contract-impact comparison base: fail — {error}");
+                return 1;
+            }
+        }
+    } else {
+        explicit.map(str::to_owned)
+    };
+    if print_base {
+        if let Some(base) = base {
+            println!("{base}");
+            return 0;
+        }
+        eprintln!("contract-impact --print-base requires a GitHub Actions event");
+        return 1;
+    }
+    run_checks(base)
+}
+
+fn run_checks(base: Option<String>) -> i32 {
     let spec_text = match fs::read_to_string(SPEC_PATH) {
         Ok(t) => t,
         Err(e) => {
@@ -630,14 +867,15 @@ pub fn run(args: &[String]) -> i32 {
         sentinel.detail
     );
 
-    match parse_base_arg(args) {
+    match base {
         None => {
-            let in_ci = std::env::var("CI").is_ok() || std::env::var("GITHUB_ACTIONS").is_ok();
+            let in_ci = std::env::var("CI").is_ok();
             let (must_fail, msg) = missing_base_verdict(in_ci);
             eprintln!("{msg}");
             failed = failed || must_fail;
         }
         Some(base) => {
+            eprintln!("contract-impact comparison base: {base}");
             let changed_files = match git_changed_files(&base) {
                 Ok(f) => f,
                 Err(e) => {
@@ -666,6 +904,10 @@ pub fn run(args: &[String]) -> i32 {
                 }
             };
             let executed = executed_xtask_subcommands(&ci_text);
+            if let Err(error) = check_required_contract_steps(&ci_text) {
+                eprintln!("contract-impact CI wiring: fail — {error}");
+                failed = true;
+            }
             let locations = resolve_block_locations(&spec_text);
             let statuses = evaluate_closure(
                 &map,
@@ -864,11 +1106,15 @@ CONTINUITY_AUTHORITY | G80-46,mcp-contract-lock,continuity-authority-live
                 .collect::<BTreeSet<_>>(),
             BTreeSet::from(["G80-46", "continuity-authority-live", "mcp-contract-lock",])
         );
-        assert!(
-            continuity
-                .iter()
-                .all(|(_, _, status)| matches!(status, CheckerStatus::NotApplicable(_)))
-        );
+        for (_, checker, status) in continuity {
+            if checker == MCP_LOCK_CHECKER {
+                assert!(
+                    matches!(status, CheckerStatus::Fail(message) if message.contains(MCP_LOCK_CHECKER))
+                );
+            } else {
+                assert!(matches!(status, CheckerStatus::NotApplicable(_)));
+            }
+        }
     }
 
     // ---- G80-42 注错 A：修改 MECHANISM_SPEC，CI manifest 删除 G80-10 -> mandatory checker 缺项 ----
@@ -1053,12 +1299,12 @@ CONTINUITY_AUTHORITY | G80-46,mcp-contract-lock,continuity-authority-live
             &BTreeSet::new(),
             default_checker_kind,
         );
-        let mcp_lock = statuses
+        let mcp_matrix = statuses
             .iter()
-            .find(|(b, c, _)| b == "MCP_TOOL_CATALOG" && c == "mcp-contract-lock")
+            .find(|(b, c, _)| b == "MCP_TOOL_CATALOG" && c == "mcp-compat-matrix")
             .unwrap();
         assert!(
-            matches!(&mcp_lock.2, CheckerStatus::NotApplicable(d) if d.contains("mcp-contract-lock") && d.contains("owning card: M26"))
+            matches!(&mcp_matrix.2, CheckerStatus::NotApplicable(d) if d.contains("mcp-compat-matrix"))
         );
     }
 
@@ -1066,11 +1312,7 @@ CONTINUITY_AUTHORITY | G80-46,mcp-contract-lock,continuity-authority-live
     #[test]
     fn not_applicable_text_names_the_owning_card() {
         let none = BTreeSet::new();
-        for (id, owner) in [
-            ("G80-18", "M22"),
-            ("G80-46", "M14"),
-            ("mcp-contract-lock", "M26"),
-        ] {
+        for (id, owner) in [("G80-18", "M22"), ("G80-46", "M14")] {
             let CheckerStatus::NotApplicable(d) = evaluate_checker(id, &none, default_checker_kind)
             else {
                 panic!("{id} must be not_applicable");
@@ -1094,6 +1336,7 @@ CONTINUITY_AUTHORITY | G80-46,mcp-contract-lock,continuity-authority-live
             ("G80-24", "gate-registry"),
             ("G80-17", "known-red"),
             ("workspace-member-check", "architecture-check"),
+            (MCP_LOCK_CHECKER, MCP_LOCK_CHECKER),
         ] {
             assert_eq!(
                 default_checker_kind(id),
@@ -1350,6 +1593,108 @@ CONTINUITY_AUTHORITY | G80-46,mcp-contract-lock,continuity-authority-live
         }
     }
 
+    #[test]
+    fn r55_mcp_contract_lock_frozen_sources() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        assert_eq!(verify_mcp_lock(&real_spec(), &root), Ok(()));
+    }
+
+    #[test]
+    fn r55_fix2_required_steps_in_real_ci() {
+        assert_eq!(check_required_contract_steps(&real_ci_yml()), Ok(()));
+    }
+
+    #[test]
+    fn r55_fix2_workflow_fixtures() {
+        let valid = concat!(
+            "jobs:\n  lint:\n    runs-on: ubuntu-24.04-arm\n    steps:\n",
+            "      - name: cargo xtask contract-impact\n",
+            "        run: cargo xtask contract-impact\n",
+            "      - name: cargo xtask mcp-contract-lock\n",
+            "        run: cargo xtask mcp-contract-lock\n",
+        );
+        assert_eq!(check_required_contract_steps(valid), Ok(()));
+        let impact = "      - name: cargo xtask contract-impact\n";
+        let lock = "      - name: cargo xtask mcp-contract-lock\n";
+        let mutate = |step: &str, extra: &str| {
+            assert_eq!(valid.matches(step).count(), 1);
+            valid.replacen(step, &format!("{step}{extra}"), 1)
+        };
+        let cases = [
+            ("disabled contract-impact only", mutate(impact, "        if: false\n")),
+            ("single-quoted if", mutate(lock, "        'if': false\n")),
+            ("double-quoted if", mutate(lock, "        \"if\": false\n")),
+            ("explicit if key", mutate(lock, "        ? if\n        : false\n")),
+            ("continue-on-error", mutate(lock, "        continue-on-error: true\n")),
+            (
+                "anchored condition merge",
+                valid.replacen(
+                    lock,
+                    "      - &dormant\n        if: false\n        run: echo fixture\n      - name: cargo xtask mcp-contract-lock\n        <<: *dormant\n",
+                    1,
+                ),
+            ),
+            (
+                "flow mapping",
+                valid.replacen(
+                    &format!("{lock}        run: cargo xtask mcp-contract-lock\n"),
+                    "      - {name: cargo xtask mcp-contract-lock, if: false, run: cargo xtask mcp-contract-lock}\n",
+                    1,
+                ),
+            ),
+            ("unknown step key", mutate(lock, "        working-directory: somewhere\n")),
+            (
+                "inherited run defaults",
+                format!("defaults:\n  run:\n    shell: bash\n{valid}"),
+            ),
+            (
+                "contract-impact with step-provided environment base",
+                valid.replace(
+                    "        run: cargo xtask contract-impact\n",
+                    "        run: cargo xtask contract-impact --base ${{ env.CONTRACT_IMPACT_BASE }}\n",
+                ),
+            ),
+        ];
+        let bypasses: Vec<_> = cases
+            .iter()
+            .filter_map(|(name, ci)| {
+                assert_ne!(ci, valid, "{name}");
+                let actual = check_required_contract_steps(ci);
+                println!("{name}: {actual:?}");
+                actual.is_ok().then_some(*name)
+            })
+            .collect();
+        assert!(
+            bypasses.is_empty(),
+            "expected all fixtures to be rejected; accepted: {bypasses:?}"
+        );
+    }
+
+    #[test]
+    fn mcp_schema_diff_requires_the_checker() {
+        let ci = real_ci_yml();
+        let evaluate = |ci: &str| {
+            evaluate_closure(
+                &parse_impact_map(VALID_FIXTURE),
+                &resolve_block_locations(VALID_FIXTURE),
+                &["contracts/mcp/remember.schema.json".to_owned()].into(),
+                &BTreeSet::new(),
+                &executed_xtask_subcommands(ci),
+                default_checker_kind,
+            )
+            .into_iter()
+            .find(|(_, checker, _)| checker == MCP_LOCK_CHECKER)
+            .unwrap()
+            .2
+        };
+        assert_eq!(evaluate(&ci), CheckerStatus::Pass);
+        let skipped = ci.replace(
+            "run: cargo xtask mcp-contract-lock",
+            "run: echo cargo xtask mcp-contract-lock",
+        );
+        assert!(matches!(evaluate(&skipped), CheckerStatus::Fail(_)));
+    }
+
     // ---- blocker fix: missing --base in an actual CI run must fail, not silently skip ----
 
     #[test]
@@ -1367,40 +1712,80 @@ CONTINUITY_AUTHORITY | G80-46,mcp-contract-lock,continuity-authority-live
         assert!(msg.starts_with("contract-impact closure: not_applicable"));
     }
 
-    /// Positive control, inverse of the fixed wiring gap: real `ci.yml` now invokes
-    /// `cargo xtask contract-impact` with `--base ${{ github.event.pull_request.base.sha }}`
-    /// (see `.github/workflows/ci.yml`'s `cargo xtask contract-impact` step) — the closure
-    /// this module computes therefore actually runs in CI instead of silently reporting
-    /// `not_applicable` on every PR (the exact gap `missing_base_verdict(true)` above pins the
-    /// failing shape of).
-    #[test]
-    fn real_ci_yml_contract_impact_step_has_base_flag() {
-        let ci_text = real_ci_yml();
-        // The step's `name:` line also contains the literal `cargo xtask contract-impact`
-        // text (as the step's display name) — split on the `run:` line specifically so this
-        // does not match that unrelated first occurrence.
-        let step = ci_text
-            .split("run: cargo xtask contract-impact")
-            .nth(1)
-            .map(|rest| rest.lines().next().unwrap_or(""))
-            .unwrap_or("");
-        assert!(
-            step.contains("--base"),
-            "ci.yml's contract-impact step lost its --base flag — the closure this module \
-             computes would go back to never running in CI"
-        );
-    }
-
     #[test]
     fn base_arg_parsing_supports_space_and_equals_forms() {
         assert_eq!(
             parse_base_arg(&["--base".into(), "abc123".into()]),
-            Some("abc123".into())
+            Ok(Some("abc123"))
         );
         assert_eq!(
             parse_base_arg(&["--base=abc123".into()]),
-            Some("abc123".into())
+            Ok(Some("abc123"))
         );
-        assert_eq!(parse_base_arg(&["--other".into()]), None);
+        assert_eq!(parse_base_arg(&[]), Ok(None));
+        for malformed in ["--base", "--base=", "--other"] {
+            assert!(parse_base_arg(&[malformed.into()]).is_err());
+        }
+    }
+
+    #[test]
+    fn r55_fix3_invalid_github_bases() {
+        let base = "1".repeat(40);
+        let head = "2".repeat(40);
+        let event =
+            |sha: &str| serde_json::json!({"pull_request":{"base":{"sha":sha}}}).to_string();
+        let cases = [
+            ("missing event base", "{}".to_owned(), base.as_str()),
+            ("empty event base", event(""), base.as_str()),
+            ("event base equals HEAD", event(&head), head.as_str()),
+            ("CLI differs from event", event(&base), head.as_str()),
+            ("zero event base", event(&"0".repeat(40)), base.as_str()),
+            (
+                "event base is not a commit SHA",
+                event("HEAD"),
+                base.as_str(),
+            ),
+        ];
+        let accepted: Vec<_> = cases
+            .iter()
+            .filter_map(|(name, payload, supplied)| {
+                let result =
+                    github_event_base("pull_request", payload.as_bytes(), &head, Some(supplied));
+                println!("{name}: {result:?}");
+                result.is_ok().then_some(*name)
+            })
+            .collect();
+        assert!(
+            accepted.is_empty(),
+            "invalid CI bases accepted: {accepted:?}"
+        );
+    }
+
+    #[test]
+    fn r55_fix3_github_event_fields() {
+        let base = "1".repeat(40);
+        let head = "2".repeat(40);
+        for (event, payload) in [
+            (
+                "pull_request",
+                serde_json::json!({"pull_request":{"base":{"sha":base}}}),
+            ),
+            ("push", serde_json::json!({"before":base})),
+            (
+                "merge_group",
+                serde_json::json!({"merge_group":{"base_sha":base}}),
+            ),
+        ] {
+            let bytes = serde_json::to_vec(&payload).unwrap();
+            assert_eq!(
+                github_event_base(event, &bytes, &head, None),
+                Ok(base.clone())
+            );
+            assert_eq!(
+                github_event_base(event, &bytes, &head, Some(&base)),
+                Ok(base.clone())
+            );
+        }
+        assert!(github_event_base("workflow_dispatch", b"{}", &head, None).is_err());
     }
 }

@@ -1,5 +1,5 @@
 //! `protocol::tests::mcp_http` — integration test: spins up `protocol::mcp`'s Axum router on a real loopback TCP listener and drives it as an HTTP client, covering dual-output raw arguments, stateless transport, legacy/malformed request rejection, and authorization-error status codes.
-//! Depends-on: crates=[async-trait, axum, humaux-domain, serde_json, tokio, uuid]; services=[HTTP(loopback)]; env=[];
+//! Depends-on: crates=[async-trait, axum, humaux-domain, jsonschema, rmcp, serde_json, sha2, tokio, uuid]; services=[HTTP(loopback)]; env=[CARGO_MANIFEST_DIR];
 //!   modules=[domain::error, protocol::mcp, protocol::mcp_catalog]
 //! Called-by: [cargo-test]
 //! Invariants: [drives protocol::mcp's router over a real loopback listener: malformed/legacy transport is rejected
@@ -8,6 +8,7 @@
 //!
 use std::{
     collections::BTreeMap,
+    fmt::Write as _,
     net::SocketAddr,
     sync::{Arc, Mutex},
 };
@@ -19,7 +20,13 @@ use humaux_protocol::mcp::{
     McpToolArguments, McpToolSchema, ToolName, ToolOutput, TrustedMcpCatalog,
 };
 use humaux_protocol::mcp_catalog::CanonicalCatalog;
+use rmcp::{
+    model::{CallToolRequestParams, ClientConfig, ProtocolVersion},
+    service::{ClientLifecycleMode, ClientServiceExt},
+    transport::StreamableHttpClientTransport,
+};
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
@@ -27,6 +34,7 @@ use tokio::{
 
 #[derive(Default)]
 struct MockApplication {
+    structured_output: Option<Value>,
     /// Refuses only the pre-parse `Preflight` access check.
     denied: Mutex<Option<ErrorCode>>,
     preflight_budget: Option<usize>,
@@ -104,7 +112,10 @@ impl McpApplication for MockApplication {
         ));
         Ok(ToolOutput {
             text: "\u{feff}line\r\n".to_owned(),
-            structured_content: json!({"kind":"mock","ok":true}),
+            structured_content: self
+                .structured_output
+                .clone()
+                .unwrap_or_else(|| json!({"kind":"mock","ok":true})),
             is_error: false,
         })
     }
@@ -163,8 +174,12 @@ async fn start_with_oauth(
     issuer: Option<&str>,
     legacy_enabled: bool,
 ) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback");
+    let address = listener.local_addr().expect("loopback address");
     let mut config = McpHttpConfig::new(
-        vec!["mcp.test".to_owned()],
+        vec!["mcp.test".to_owned(), address.to_string()],
         vec!["https://mcp.test".to_owned()],
         64 * 1024,
     )
@@ -174,10 +189,6 @@ async fn start_with_oauth(
         config = config.with_oauth_issuer(issuer.to_owned());
     }
     let adapter = McpAdapter::new(app, catalog(), config);
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind loopback");
-    let address = listener.local_addr().expect("loopback address");
     let handle = tokio::spawn(async move {
         axum::serve(
             listener,
@@ -762,6 +773,164 @@ fn assert_flat_tool_list(response: &Value) {
         }
         assert_eq!(schema["required"], json!(["action"]), "{tool}");
     }
+}
+
+const CONTRACT_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../contracts/mcp");
+const MANIFEST: &[u8] = include_bytes!("../../../contracts/mcp/manifest.json");
+const CONTRACT_LOCK: &str = include_str!("../../../contracts/mcp/contract-lock.json");
+
+fn sha256(bytes: &[u8]) -> String {
+    let mut digest = String::with_capacity(64);
+    for byte in Sha256::digest(bytes) {
+        write!(digest, "{byte:02x}").unwrap();
+    }
+    digest
+}
+
+fn contract_lock() -> Value {
+    serde_json::from_str(CONTRACT_LOCK).expect("Phase 15 contract lock")
+}
+
+#[test]
+fn phase15_manifest_fingerprint() {
+    assert_eq!(
+        json!(sha256(MANIFEST)),
+        contract_lock()["manifest_sha256"],
+        "Phase 15 manifest drift"
+    );
+}
+
+#[test]
+fn phase15_canonical_schema_fingerprints() {
+    let manifest: Value = serde_json::from_slice(MANIFEST).unwrap();
+    let schemas: BTreeMap<_, _> = manifest["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|tool| {
+            [
+                tool["input_schema"].as_str(),
+                tool["output_schema"].as_str(),
+            ]
+        })
+        .flatten()
+        .chain(manifest["shared_output_schema"].as_str())
+        .map(|file| {
+            let bytes = std::fs::read(format!("{CONTRACT_DIR}/{file}")).unwrap();
+            (file, sha256(&bytes))
+        })
+        .collect();
+    assert_eq!(
+        json!(schemas),
+        contract_lock()["canonical_schema_sha256"],
+        "Phase 15 canonical schema drift"
+    );
+}
+
+#[tokio::test]
+async fn phase15_official_sdk_native_profile() {
+    let version = ProtocolVersion::V_2026_07_28;
+    check_sdk_profile(
+        "/mcp",
+        version.clone(),
+        ClientLifecycleMode::Discover {
+            preferred_versions: vec![version],
+        },
+        McpOperation::Discover,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn phase15_official_sdk_legacy_profile() {
+    check_sdk_profile(
+        LEGACY_PATH,
+        ProtocolVersion::V_2025_06_18,
+        ClientLifecycleMode::Initialize,
+        McpOperation::Initialize,
+    )
+    .await;
+}
+
+async fn check_sdk_profile(
+    path: &str,
+    version: ProtocolVersion,
+    lifecycle: ClientLifecycleMode,
+    startup: McpOperation,
+) {
+    let fixture = json!({"items":[{"kind":"memory","memory_id":"01900123-4567-7000-8000-000000000001",
+        "content":{"text":"contract fixture"},"freshness":{"class":"unknown","policy_id":null,
+        "policy_version":null,"latest_evidence_at":null,"state_age_seconds":null}}]});
+    let app = Arc::new(MockApplication {
+        structured_output: Some(fixture.clone()),
+        ..MockApplication::default()
+    });
+    let (address, server) = start_with_oauth(app.clone(), McpAdapter::router, None, true).await;
+    let transport = StreamableHttpClientTransport::from_uri(format!("http://{address}{path}"));
+    let config = ClientConfig::default().with_protocol_version(version.clone());
+    let client = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        config.serve_with_lifecycle(transport, lifecycle),
+    )
+    .await
+    .expect("SDK connection deadline")
+    .expect("SDK lifecycle");
+    let peer = client.peer_info().expect("advertised peer info");
+    assert_eq!(peer.protocol_version, version);
+    assert!(peer.capabilities.tools.is_some());
+    let mut tools = client.list_all_tools().await.expect("SDK tools/list");
+    tools.sort_by(|left, right| left.name.cmp(&right.name));
+    let mut advertised = json!(tools);
+    advertised.sort_all_objects();
+    assert_eq!(
+        json!(sha256(&serde_json::to_vec(&advertised).unwrap())),
+        contract_lock()["advertised_tools_sha256"],
+        "{path} Phase 15 advertised tool drift"
+    );
+
+    let input = json!({"action":"search","query":"phase15 fixture"});
+    let call = |input: &Value| {
+        client.call_tool(
+            CallToolRequestParams::new("recall").with_arguments(input.as_object().unwrap().clone()),
+        )
+    };
+    let recall = advertised
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "recall")
+        .unwrap();
+    assert!(jsonschema::is_valid(&recall["inputSchema"], &input));
+    assert!(call(&json!({"action":"search"})).await.is_err());
+    assert!(app.invocations.lock().unwrap().is_empty());
+    let result = call(&input).await.expect("SDK tools/call");
+    assert_ne!(result.is_error, Some(true));
+    assert_eq!(
+        json!(result.content),
+        json!([{"type":"text","text":"\u{feff}line\r\n"}])
+    );
+    let output = result.structured_content.expect("structured recall");
+    assert_eq!(output, fixture);
+    assert!(jsonschema::is_valid(&recall["outputSchema"], &output));
+    assert!(!jsonschema::is_valid(
+        &recall["outputSchema"],
+        &json!({"items":[{"kind":"memory"}]})
+    ));
+    let invocations = app.invocations.lock().unwrap().clone();
+    let [(ToolName::Recall, raw, decoded)] = invocations.as_slice() else {
+        panic!("expected one canonical recall dispatch");
+    };
+    assert_eq!(serde_json::from_str::<Value>(raw).unwrap(), input);
+    assert_eq!(
+        serde_json::from_str::<Value>(decoded).unwrap(),
+        json!({"query":"phase15 fixture"})
+    );
+    assert!(
+        app.operations.lock().unwrap().contains(&startup),
+        "{path} did not dispatch {startup:?}"
+    );
+    client.cancel().await.expect("SDK shutdown");
+    server.abort();
 }
 
 #[tokio::test]
