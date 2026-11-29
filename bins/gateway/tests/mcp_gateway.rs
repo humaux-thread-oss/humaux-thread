@@ -7767,8 +7767,10 @@ async fn check_startup_ryw(
         ]
         .map(|(receipt, label)| seed_startup_overlay_memory(handle, receipt, label, own))
     });
+    let pending_customer =
+        remember_startup_receipt(client, workspace, 63, "R3 customer temporary", vec![own]).await;
     let pending =
-        remember_startup_receipt(client, workspace, 63, "R3 still temporary", vec![own]).await;
+        remember_startup_receipt(client, workspace, 64, "R3 still temporary", vec![]).await;
     let wire = RecallProjectWire {
         address: client.address,
         bearer: client.bearer,
@@ -7797,7 +7799,13 @@ async fn check_startup_ryw(
             "processing_state": "ISSUED",
             "payload": "R3 still temporary"
         }]),
-        "existing Context uses the valid receipt for pending unlinked Evidence"
+        "customer-free Context uses the valid receipt for eligible pending Evidence"
+    );
+    let serialized = base.to_string();
+    assert!(!serialized.contains("R3 customer temporary"), "{base}");
+    assert!(
+        !serialized.contains(pending_customer["evidence_id"].as_str().unwrap()),
+        "{base}"
     );
     let mut opted_in = ordinary;
     opted_in["reference"] = json!({"query":REUSE_R3_QUERY,"project_id":current});
