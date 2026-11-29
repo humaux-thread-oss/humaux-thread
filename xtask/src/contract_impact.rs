@@ -1,5 +1,5 @@
 //! `xtask::contract_impact` — G80-42 contract-impact-check: contract-changed blocks run their mandatory checkers.
-//! Depends-on: crates=[]; services=[subprocess(git)]; env=[CARGO_MANIFEST_DIR, CI, GITHUB_ACTIONS]; modules=[]
+//! Depends-on: crates=[humaux-domain, serde_json]; services=[subprocess(git)]; env=[CARGO_MANIFEST_DIR, CI, GITHUB_ACTIONS]; modules=[domain::evidence]
 //! Called-by: [xtask::main]
 //! Invariants: [canonical block ids and the block→checker map are parsed live from spec §80.3, never hardcoded here]
 //! Spec: Baseline §80.3; §80.1
@@ -16,7 +16,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::path::Path;
 use std::process::Command;
+
+use humaux_domain::evidence::payload_sha256;
+use serde_json::Value;
 
 /// spec 唯一真源；cwd 假定为 repo root（`cargo xtask` 惯例，同 config_check.rs），
 /// 这样才能与 `git diff --name-only` 输出的仓库相对路径直接比较。
@@ -25,6 +29,9 @@ const CI_WORKFLOW_PATH: &str = ".github/workflows/ci.yml";
 const FEATURES_TOML_PATH: &str = "config/features.toml";
 const ROOT_CARGO_TOML_PATH: &str = "Cargo.toml";
 const METRICS_REGISTRY_SRC_PATH: &str = "xtask/src/metrics_registry.rs";
+const MCP_CONTRACT_DIR: &str = "contracts/mcp/";
+const MCP_LOCK_CHECKER: &str = "mcp-contract-lock";
+const MCP_LOCK_ANCHOR: &str = "- `mcp_contract_lock_sha256` = `";
 
 /// §80.3「机器识别以下 10 个承重块」正文前的锚点，定位其后紧跟的 ```text 围栏。
 ///
@@ -173,6 +180,7 @@ enum Location {
     SpecRange(usize, usize),
     /// 整个外部文件即该 block 本体（block 变更 == 该文件出现在 git diff 里）。
     WholeFile(&'static str),
+    PathPrefix(&'static str),
 }
 
 /// 定位 `heading` 这一行开始、到下一条满足 `is_boundary` 的行之前结束的 1-indexed 闭区间。
@@ -215,13 +223,13 @@ fn resolve_block_locations(spec_text: &str) -> BTreeMap<&'static str, Vec<Locati
         })
         .map_or(vec![], |(s, e)| vec![Location::SpecRange(s, e)]),
     );
-    m.insert(
-        "MCP_TOOL_CATALOG",
-        section_range(spec_text, "## 33.1 Canonical Tool Contract", |l| {
-            l.starts_with("## ")
-        })
-        .map_or(vec![], |(s, e)| vec![Location::SpecRange(s, e)]),
-    );
+    let mut mcp = vec![Location::PathPrefix(MCP_CONTRACT_DIR)];
+    if let Some((s, e)) = section_range(spec_text, "## 33.1 Canonical Tool Contract", |l| {
+        l.starts_with("## ")
+    }) {
+        mcp.insert(0, Location::SpecRange(s, e));
+    }
+    m.insert("MCP_TOOL_CATALOG", mcp);
     {
         // G-M24-5: the registry's code-side half (PROCESSES, NOT_YET_PRODUCED, ABSENT_UNTIL_FIRST_RUN)
         // lives in the checker source, so editing it is a registry change too (§80.2; ADR-0061 D-H, ADR-0063 D-K).
@@ -316,6 +324,7 @@ fn block_changed(
 ) -> bool {
     locations.iter().any(|loc| match loc {
         Location::WholeFile(path) => changed_files.contains(*path),
+        Location::PathPrefix(prefix) => changed_files.iter().any(|p| p.starts_with(prefix)),
         Location::SpecRange(s, e) => changed_spec_lines.range(*s..=*e).next().is_some(),
     })
 }
@@ -356,7 +365,7 @@ fn default_checker_kind(id: &str) -> CheckerKind {
         "G80-17" => CheckerKind::Implemented("known-red"),
         "G80-18" => CheckerKind::NotImplemented("M22"),
         "G80-46" => CheckerKind::NotImplemented("M14"),
-        "mcp-contract-lock" => CheckerKind::NotImplemented("M26"),
+        MCP_LOCK_CHECKER => CheckerKind::Implemented(MCP_LOCK_CHECKER),
         _ => CheckerKind::NotImplemented(UNASSIGNED_OWNER),
     }
 }
@@ -529,6 +538,96 @@ fn counted_xtask_subcommand(block: &[&str]) -> Option<String> {
     sub
 }
 
+fn check_mcp_lock_ci_step(ci: &str) -> Result<(), String> {
+    let missing = "required lint job must run cargo xtask mcp-contract-lock";
+    let (start, end) = section_range(ci, "  lint:", |line| {
+        line.strip_prefix("  ")
+            .is_some_and(|rest| !rest.starts_with([' ', '#']))
+    })
+    .ok_or(missing)?;
+    let lint = ci.lines().skip(start).take(end - start).collect::<Vec<_>>();
+    if lint.iter().any(|line| {
+        line.starts_with("    continue-on-error:")
+            || (line.starts_with("    if:") && *line != "    if: github.event_name != 'schedule'")
+    }) {
+        return Err(missing.to_owned());
+    }
+    if !executed_xtask_subcommands(&lint.join("\n")).contains(MCP_LOCK_CHECKER) {
+        return Err(missing.to_owned());
+    }
+    Ok(())
+}
+
+fn verify_mcp_lock(spec: &str, root: &Path) -> Result<(), String> {
+    let mut anchors = spec
+        .lines()
+        .filter_map(|line| line.strip_prefix(MCP_LOCK_ANCHOR));
+    let expected = anchors
+        .next()
+        .and_then(|line| line.strip_suffix('`'))
+        .ok_or("§33.1 mcp_contract_lock_sha256 missing or malformed")?;
+    if anchors.next().is_some() {
+        return Err("§33.1 mcp_contract_lock_sha256 must appear once".to_owned());
+    }
+
+    let dir = root.join(MCP_CONTRACT_DIR);
+    let check = |name: &str, expected: &str| -> Result<Vec<u8>, String> {
+        let path = dir.join(name);
+        let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let actual = payload_sha256(&bytes).to_hex();
+        if actual != expected {
+            return Err(format!(
+                "{name} SHA-256 mismatch (expected {expected}, actual {actual})"
+            ));
+        }
+        Ok(bytes)
+    };
+
+    let lock = check("contract-lock.json", expected).map_err(|e| format!("§33.1 Canon: {e}"))?;
+    let lock: Value = serde_json::from_slice(&lock)
+        .map_err(|e| format!("contract-lock.json is not valid JSON: {e}"))?;
+    let manifest = lock["manifest_sha256"]
+        .as_str()
+        .ok_or("contract-lock.json lacks manifest_sha256")?;
+    check("manifest.json", manifest)?;
+    let schemas = lock["canonical_schema_sha256"]
+        .as_object()
+        .filter(|schemas| !schemas.is_empty())
+        .ok_or("contract-lock.json lacks canonical_schema_sha256 entries")?;
+    for (name, digest) in schemas {
+        if Path::new(name).file_name().and_then(|entry| entry.to_str()) != Some(name.as_str())
+            || !name.ends_with(".schema.json")
+        {
+            return Err(format!("invalid MCP schema file name: {name}"));
+        }
+        let digest = digest
+            .as_str()
+            .ok_or_else(|| format!("invalid SHA-256 for {name}"))?;
+        check(name, digest)?;
+    }
+    Ok(())
+}
+
+pub fn run_mcp_contract_lock(args: &[String]) -> i32 {
+    if !args.is_empty() {
+        eprintln!("usage: cargo xtask mcp-contract-lock");
+        return 2;
+    }
+    let result = fs::read_to_string(SPEC_PATH)
+        .map_err(|e| format!("{SPEC_PATH}: {e}"))
+        .and_then(|spec| verify_mcp_lock(&spec, Path::new(".")));
+    match result {
+        Ok(()) => {
+            println!("mcp-contract-lock: pass");
+            0
+        }
+        Err(error) => {
+            eprintln!("mcp-contract-lock: fail — {error}");
+            1
+        }
+    }
+}
+
 /// §80.3 步骤 1-4 的核心：对每个 impact-map 行判断 block 是否变了，变了就逐 checker 求状态。
 /// 纯函数，供 [`run`] 与单测共用（单测直接构造 changed_files/changed_spec_lines，不碰真 git）。
 fn evaluate_closure(
@@ -666,6 +765,10 @@ pub fn run(args: &[String]) -> i32 {
                 }
             };
             let executed = executed_xtask_subcommands(&ci_text);
+            if let Err(error) = check_mcp_lock_ci_step(&ci_text) {
+                eprintln!("contract-impact mcp-contract-lock: fail — {error}");
+                failed = true;
+            }
             let locations = resolve_block_locations(&spec_text);
             let statuses = evaluate_closure(
                 &map,
@@ -864,11 +967,15 @@ CONTINUITY_AUTHORITY | G80-46,mcp-contract-lock,continuity-authority-live
                 .collect::<BTreeSet<_>>(),
             BTreeSet::from(["G80-46", "continuity-authority-live", "mcp-contract-lock",])
         );
-        assert!(
-            continuity
-                .iter()
-                .all(|(_, _, status)| matches!(status, CheckerStatus::NotApplicable(_)))
-        );
+        for (_, checker, status) in continuity {
+            if checker == MCP_LOCK_CHECKER {
+                assert!(
+                    matches!(status, CheckerStatus::Fail(message) if message.contains(MCP_LOCK_CHECKER))
+                );
+            } else {
+                assert!(matches!(status, CheckerStatus::NotApplicable(_)));
+            }
+        }
     }
 
     // ---- G80-42 注错 A：修改 MECHANISM_SPEC，CI manifest 删除 G80-10 -> mandatory checker 缺项 ----
@@ -1053,12 +1160,12 @@ CONTINUITY_AUTHORITY | G80-46,mcp-contract-lock,continuity-authority-live
             &BTreeSet::new(),
             default_checker_kind,
         );
-        let mcp_lock = statuses
+        let mcp_matrix = statuses
             .iter()
-            .find(|(b, c, _)| b == "MCP_TOOL_CATALOG" && c == "mcp-contract-lock")
+            .find(|(b, c, _)| b == "MCP_TOOL_CATALOG" && c == "mcp-compat-matrix")
             .unwrap();
         assert!(
-            matches!(&mcp_lock.2, CheckerStatus::NotApplicable(d) if d.contains("mcp-contract-lock") && d.contains("owning card: M26"))
+            matches!(&mcp_matrix.2, CheckerStatus::NotApplicable(d) if d.contains("mcp-compat-matrix"))
         );
     }
 
@@ -1066,11 +1173,7 @@ CONTINUITY_AUTHORITY | G80-46,mcp-contract-lock,continuity-authority-live
     #[test]
     fn not_applicable_text_names_the_owning_card() {
         let none = BTreeSet::new();
-        for (id, owner) in [
-            ("G80-18", "M22"),
-            ("G80-46", "M14"),
-            ("mcp-contract-lock", "M26"),
-        ] {
+        for (id, owner) in [("G80-18", "M22"), ("G80-46", "M14")] {
             let CheckerStatus::NotApplicable(d) = evaluate_checker(id, &none, default_checker_kind)
             else {
                 panic!("{id} must be not_applicable");
@@ -1094,6 +1197,7 @@ CONTINUITY_AUTHORITY | G80-46,mcp-contract-lock,continuity-authority-live
             ("G80-24", "gate-registry"),
             ("G80-17", "known-red"),
             ("workspace-member-check", "architecture-check"),
+            (MCP_LOCK_CHECKER, MCP_LOCK_CHECKER),
         ] {
             assert_eq!(
                 default_checker_kind(id),
@@ -1348,6 +1452,42 @@ CONTINUITY_AUTHORITY | G80-46,mcp-contract-lock,continuity-authority-live
                 CheckerStatus::Pass
             );
         }
+    }
+
+    #[test]
+    fn r55_mcp_contract_lock_frozen_sources() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        assert_eq!(verify_mcp_lock(&real_spec(), &root), Ok(()));
+    }
+
+    #[test]
+    fn r55_mcp_contract_lock_required_in_lint() {
+        assert_eq!(check_mcp_lock_ci_step(&real_ci_yml()), Ok(()));
+    }
+
+    #[test]
+    fn mcp_schema_diff_requires_the_checker() {
+        let ci = real_ci_yml();
+        let evaluate = |ci: &str| {
+            evaluate_closure(
+                &parse_impact_map(VALID_FIXTURE),
+                &resolve_block_locations(VALID_FIXTURE),
+                &["contracts/mcp/remember.schema.json".to_owned()].into(),
+                &BTreeSet::new(),
+                &executed_xtask_subcommands(ci),
+                default_checker_kind,
+            )
+            .into_iter()
+            .find(|(_, checker, _)| checker == MCP_LOCK_CHECKER)
+            .unwrap()
+            .2
+        };
+        assert_eq!(evaluate(&ci), CheckerStatus::Pass);
+        let skipped = ci.replace(
+            "run: cargo xtask mcp-contract-lock",
+            "run: echo cargo xtask mcp-contract-lock",
+        );
+        assert!(matches!(evaluate(&skipped), CheckerStatus::Fail(_)));
     }
 
     // ---- blocker fix: missing --base in an actual CI run must fail, not silently skip ----

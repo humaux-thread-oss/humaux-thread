@@ -20208,6 +20208,7 @@ why: parse cargo metadata / gate report JSON
 modules naming it:
 - `tests`
 - `xtask::architecture_check`
+- `xtask::contract_impact`
 - `xtask::dep_map`
 - `xtask::e2e_onboard`
 - `xtask::e2e_seed`
@@ -20259,6 +20260,7 @@ why: typed ids shared with adapters::quota_repo::issue_window's signature
 
 modules naming it:
 - `xtask::architecture_check`
+- `xtask::contract_impact`
 - `xtask::e2e_onboard`
 - `xtask::e2e_seed`
 - `xtask::soak`
