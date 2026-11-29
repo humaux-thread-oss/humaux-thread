@@ -2261,6 +2261,7 @@ fn evidence_closure_pending_fingerprint_blocks_owner_completion() {
     }
 }
 
+#[track_caller]
 fn assert_owner_completion_boundary(h: &mut Handle, request: Uuid, pending: bool) {
     let before = request_state(h, request);
     let tenant = h.tenant_id;
@@ -2900,6 +2901,49 @@ fn sec02a_note_anchor_guard_rejects_runtime_marker() {
                 );
                 probe.rollback().unwrap();
             }
+        },
+    );
+}
+
+#[test]
+fn evidence_closure_census_marker_alone_blocks_owner_completion() {
+    run_db_fixture::<Fixture, _>(
+        "evidence_closure_census_marker_alone_blocks_owner_completion",
+        |mut h| {
+            pg19(&mut h);
+            let rig = Rig::new(&mut h);
+            let memory = unbound_memory(&mut h, "r70 census marker only");
+            let root = private_root(&mut h, &rig, memory);
+            attest_fixture_derivation(&mut h, memory, root);
+            let (request, token) =
+                prepare(&rig, &h, json!({"action":"forget","evidence_ids":[root]}));
+            assert_eq!(
+                structured(&accept(&rig, &h, request, &token))["forgotten"],
+                true
+            );
+            record_journal(&h, request);
+            let mut maintenance = purge_connection("HUMAUX_MAINTENANCE_PG_DSN");
+            let tenant = h.tenant_id;
+            assert_eq!(
+                purge(&mut maintenance, tenant, request).unwrap(),
+                "PG_PURGED"
+            );
+
+            assert_owner_completion_boundary(&mut h, request, false);
+            assert_eq!(
+                h.admin.execute(
+                    "UPDATE ops.deletion_plan_steps SET detail='REQUEST_FINGERPRINT_PENDING'
+                     WHERE tenant_id=$1 AND deletion_request_id=$2 AND step='AUTHORITY_ROWS'
+                       AND detail IS NULL AND NOT EXISTS (
+                           SELECT FROM ops.outbox o JOIN control.operation_receipts r USING (tenant_id,commit_seq)
+                            WHERE o.tenant_id=$1 AND o.evidence_id=$3 AND o.event_type='EVIDENCE_ACCEPTED'
+                       )",
+                    &[&tenant, &request, &root],
+                ).unwrap(),
+                1,
+                "the fixture adds exactly one marker with no live fingerprint association"
+            );
+            assert_owner_completion_boundary(&mut h, request, true);
         },
     );
 }
