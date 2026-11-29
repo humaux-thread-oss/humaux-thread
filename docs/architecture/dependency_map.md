@@ -175,6 +175,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - writes `private.distill_candidates`
 - writes `private.processing_runs`
 - executes `control.current_reasoning_route_binding`
+- executes `private.distill_output_live`
 - executes `private.lock_publish_source`
 - env `CARGO_MANIFEST_DIR`
 - service `PostgreSQL(any)`
@@ -892,6 +893,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.memory_subject_visibility_ok`
 - reads `private.memory_subjects`
 - reads `private.memory_text_v`
+- reads `private.memory_version_anchors`
 - reads `private.note_heads`
 - reads `private.project_facets`
 - reads `private.project_subject_relations`
@@ -2054,6 +2056,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - writes `private.distill_candidates`
 - writes `private.processing_runs`
 - executes `control.current_reasoning_route_binding`
+- executes `private.distill_output_live`
 - executes `private.lock_publish_source`
 - env `CARGO_MANIFEST_DIR`
 - service `PostgreSQL(any)`
@@ -3048,6 +3051,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - writes `private.distill_candidates`
 - writes `private.processing_runs`
 - executes `control.current_reasoning_route_binding`
+- executes `private.distill_output_live`
 - executes `private.lock_publish_source`
 - env `CARGO_MANIFEST_DIR`
 - service `PostgreSQL(any)`
@@ -3961,6 +3965,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.memory_subject_visibility_ok`
 - reads `private.memory_subjects`
 - reads `private.memory_text_v`
+- reads `private.memory_version_anchors`
 - reads `private.note_heads`
 - reads `private.project_facets`
 - reads `private.project_subject_relations`
@@ -4460,6 +4465,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - writes `private.distill_candidates`
 - writes `private.processing_runs`
 - executes `control.current_reasoning_route_binding`
+- executes `private.distill_output_live`
 - executes `private.lock_publish_source`
 - env `CARGO_MANIFEST_DIR`
 - service `PostgreSQL(any)`
@@ -5364,6 +5370,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - writes `private.distill_candidates`
 - writes `private.processing_runs`
 - executes `control.current_reasoning_route_binding`
+- executes `private.distill_output_live`
 - executes `private.lock_publish_source`
 - env `CARGO_MANIFEST_DIR`
 - service `PostgreSQL(any)`
@@ -6104,6 +6111,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::applicability`
+- (no process): `adapters::tests::forget_confirm`
 - (no process): `adapters::tests::health_snapshot`
 - (no process): `adapters::tests::relation_kernel`
 - (no process): `adapters::tests::support::governance_ops`
@@ -6116,6 +6124,7 @@ written by:
 - (no process): `gateway::tests::service_credentials`
 - (no process): `maintenance::tests::health_serve`
 - (no process): `maintenance::tests::restore_erasure`
+- (no process): `private-worker::tests::distill_hop_e2e`
 
 executed by:
 
@@ -6438,6 +6447,7 @@ written by:
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `maintenance::tests::restore_erasure`
 - (no process): `maintenance::tests::serve`
+- (no process): `private-worker::tests::distill_hop_e2e`
 - process(cargo-xtask): `adapters::confirm_token_repo`
 - process(humaux-gateway): `adapters::confirm_token_repo`
 - process(humaux-maintenance): `adapters::confirm_token_repo`
@@ -6626,6 +6636,7 @@ read by:
 written by:
 
 executed by:
+- (no process): `adapters::tests::forget_confirm`
 - (no process): `adapters::tests::forget_race`
 - process(cargo-xtask): `xtask::architecture_check`
 - process(humaux-gateway): `adapters::forget_repo`
@@ -6645,6 +6656,7 @@ executed by:
 ### `control.deletion_requests`
 read by:
 - (no process): `gateway::tests::mcp_forget`
+- (no process): `private-worker::tests::distill_hop_e2e`
 - process(humaux-gateway): `adapters::forget_repo`
 
 written by:
@@ -7716,6 +7728,7 @@ written by:
 
 executed by:
 - (no process): `gateway::tests::mcp_forget`
+- (no process): `private-worker::tests::distill_hop_e2e`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
@@ -9287,6 +9300,7 @@ executed by:
 ### `ops.deletion_plan_steps`
 read by:
 - (no process): `gateway::tests::mcp_forget`
+- (no process): `private-worker::tests::distill_hop_e2e`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::forget_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
@@ -9696,6 +9710,7 @@ read by:
 - (no process): `adapters::tests::note_replace`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `gateway::tests::mcp_forget`
+- (no process): `private-worker::tests::distill_hop_e2e`
 - process(cargo-xtask): `adapters::memory_governance_repo`
 - process(cargo-xtask): `adapters::read_materialize`
 - process(cargo-xtask): `maintenance::rls_check`
@@ -10914,6 +10929,27 @@ written by:
 - process(humaux-retrieval-worker): `adapters::distill_repo`
 
 executed by:
+
+### `private.distill_output_identity`
+read by:
+
+written by:
+
+executed by:
+- (no process): `gateway::tests::mcp_forget`
+- (no process): `private-worker::tests::distill_hop_e2e`
+
+### `private.distill_output_live`
+read by:
+
+written by:
+
+executed by:
+- process(cargo-xtask): `adapters::distill_repo`
+- process(humaux-gateway): `adapters::distill_repo`
+- process(humaux-maintenance): `adapters::distill_repo`
+- process(humaux-private-worker): `adapters::distill_repo`
+- process(humaux-retrieval-worker): `adapters::distill_repo`
 
 ### `private.enqueue_contribution_execution`
 read by:
@@ -12265,6 +12301,18 @@ written by:
 
 executed by:
 
+### `private.memory_version_anchors`
+read by:
+- (no process): `gateway::tests::mcp_forget`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+- (no process): `gateway::tests::mcp_forget`
+- (no process): `private-worker::tests::distill_hop_e2e`
+
+executed by:
+
 ### `private.messages`
 read by:
 - (no process): `maintenance::tests::knowledge_export`
@@ -13048,6 +13096,7 @@ written by:
 - (no process): `adapters::tests::rebuild`
 - (no process): `adapters::tests::support::a2_fixture`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
+- (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::semantic_recall_wiring`
 - process(cargo-xtask): `adapters::private_projection_registry`
@@ -16857,6 +16906,7 @@ modules naming it:
 - `adapters::tests::evidence_sources_dedupe`
 - `adapters::tests::exact_census_project`
 - `adapters::tests::exact_completeness_eval`
+- `adapters::tests::forget_confirm`
 - `adapters::tests::forget_preview`
 - `adapters::tests::forget_repo`
 - `adapters::tests::g80_31_handoff`

@@ -371,7 +371,7 @@ BEGIN
   IF v_hash IS DISTINCT FROM v_request.manifest_hash THEN
     RAISE EXCEPTION 'deletion_request_accept: manifest_changed' USING ERRCODE = 'serialization_failure';
   END IF;
-  -- ADR-0092 D-A. The MEMORY root lock serializes with FK KEY SHARE on new incoming edges.
+  -- ADR-0092 D-A. The MEMORY root lock serializes with the successor trigger's KEY SHARE on new incoming edges.
   IF v_request.scope_kind = 'MEMORY' AND (
     EXISTS (SELECT 1 FROM private.memory_records m
              WHERE m.tenant_id = v_tenant AND m.memory_id = ANY(v_roots)
@@ -411,7 +411,8 @@ BEGIN
    WHERE tenant_id = v_tenant AND request_id = p_request_id AND kind = 'MEMORY' ORDER BY id
   LOOP
     v_event := ops.append_memory_lifecycle(v_tenant, 'MEMORY', v_memory, 'TOMBSTONE', 'USER_DELETE',
-      p_principal_id, NULL, NULL, NULL, NULL, p_request_id::text || ':' || v_memory::text,
+      p_principal_id, NULL, NULL, NULL, NULL, p_request_id::text || CASE WHEN v_request.scope_kind = 'MEMORY'
+        THEN ':edgeless:' ELSE ':' END || v_memory::text,
       encode(v_intent, 'hex'), NULL, NULL);
     IF v_event IS NULL THEN
       RAISE EXCEPTION 'deletion_request_accept: lifecycle_conflict' USING ERRCODE = 'serialization_failure';

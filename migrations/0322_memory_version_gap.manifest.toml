@@ -1,0 +1,30 @@
+migration_id = "0322_memory_version_gap"
+class = "EXPAND_CONTRACT"
+
+precheck = """
+SELECT to_regclass('private.memory_version_anchors') IS NULL
+   AND to_regprocedure('control.purge_deletion_request(uuid)') IS NOT NULL AS precheck_ok
+"""
+
+postcheck = """
+SELECT c.relrowsecurity AND c.relforcerowsecurity
+   AND c.relowner = 'role_migration_owner'::regrole
+   AND NOT EXISTS (SELECT FROM aclexplode(c.relacl) a WHERE a.grantee <> c.relowner)
+   AND EXISTS (
+       SELECT FROM pg_constraint fk WHERE fk.conrelid = 'private.memory_records'::regclass
+        AND fk.conname = 'memory_records_superseded_by_fkey' AND fk.confrelid = c.oid
+        AND fk.convalidated
+   )
+   AND EXISTS (
+       SELECT FROM pg_proc p
+        WHERE p.oid = 'private.distill_output_live(uuid,uuid,text,jsonb)'::regprocedure
+          AND p.proowner = c.relowner AND p.prosecdef AND p.proconfig = ARRAY['search_path=pg_catalog']
+          AND has_function_privilege('role_private_worker', p.oid, 'EXECUTE')
+          AND NOT EXISTS (SELECT FROM aclexplode(p.proacl) a
+                           WHERE a.grantee NOT IN (p.proowner, 'role_private_worker'::regrole))
+   ) AS postcheck_ok
+FROM pg_class c WHERE c.oid = 'private.memory_version_anchors'::regclass
+"""
+
+rollback_or_forward_fix = "Forward fix. Preserve the version anchors and exact replay suppressors. Erased payloads cannot be restored by reverting the migration."
+backup_restore_requirement = "Export the anchor table with memory_records. ADR-0092 D-C / DR-01b still gates opening a restored database."
