@@ -13081,7 +13081,7 @@ fn concurrent_wiring_continuity(
 }
 
 #[test]
-fn wiring_continuity_production_read_publish_and_cas() {
+fn d15_wiring_continuity_production_read_publish_and_cas() {
     run_db_fixture::<Fixture, _>(
         "wiring_continuity_production_read_publish_and_cas",
         |mut a| {
