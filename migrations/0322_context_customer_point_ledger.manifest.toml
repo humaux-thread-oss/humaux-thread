@@ -1,0 +1,21 @@
+migration_id = "0322_context_customer_point_ledger"
+class = "EXPAND_CONTRACT"
+
+precheck = """
+SELECT to_regprocedure('projection.stream_point_ledger(uuid,text,uuid,text,text,text,text,uuid[])') IS NOT NULL
+  AS precheck_ok
+"""
+
+postcheck = """
+SELECT p.prosecdef
+   AND p.proowner = 'role_migration_owner'::regrole
+   AND p.proconfig = ARRAY['search_path=pg_catalog']
+   AND has_function_privilege('role_gateway', p.oid, 'EXECUTE')
+   AND NOT EXISTS (SELECT FROM aclexplode(p.proacl) a
+                   WHERE a.grantee NOT IN (p.proowner, 'role_gateway'::regrole)) AS postcheck_ok
+FROM pg_proc p
+WHERE p.oid = 'projection.stream_point_ledger_scoped(uuid,text,uuid,text,text,text,text,uuid[],bigint[],uuid[])'::regprocedure
+"""
+
+rollback_or_forward_fix = "Forward-fix the Context qualification path while retaining the stream-wide compatibility function."
+backup_restore_requirement = "Standard migration backup. Function changes only."

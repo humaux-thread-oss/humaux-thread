@@ -928,6 +928,7 @@ pub struct MaterializedContext {
     pub bodies: MaterializedContextBodies,
     /// Stream ledger closure read in that same transaction snapshot.
     pub ledger: humaux_retrieval::completeness::LedgerClosure,
+    pub index: Option<ContextIndexSnapshot>,
     /// §23.3④ `stream_ledger` pipeline readings for `validated_key`, taken in that same
     /// snapshot as the ledger and the bodies (ADR-0041 D-H). Not an `Option`: unlike
     /// [`crate::read_gate::MaterializedMemoryPage::census`] there is no census travelling with it and
@@ -936,6 +937,12 @@ pub struct MaterializedContext {
     pub pipeline: StreamPipelineCounts,
     /// §8.8 snapshot verdicts tallied over returned Mandatory, Pinned and recent Memory.
     pub grounding: GroundingBlock,
+}
+
+pub struct ContextIndexSnapshot {
+    pub serving_version: Option<String>,
+    pub point_ids: Vec<Uuid>,
+    pub tombstoned_seqs: Vec<i64>,
 }
 
 impl MaterializedContext {
@@ -1767,11 +1774,8 @@ pub trait RecallCandidateIndexPort: Send + Sync {
     async fn visible_index_count(
         &self,
         permit: &RecallIndexPermit,
-        authorization: &AuthorizationScope,
         placement: &RecallPlacement,
-        key: &StreamKey,
-        serving_version: Option<&str>,
-        ledger: &LedgerClosure,
+        read: VisibleIndexRead<'_>,
     ) -> Option<u64>;
 
     async fn startup_visible_count(
@@ -1978,6 +1982,7 @@ pub struct VisibleIndexRead<'a> {
     pub key: &'a StreamKey,
     pub serving_version: Option<&'a str>,
     pub ledger: &'a LedgerClosure,
+    pub context_index: Option<&'a ContextIndexSnapshot>,
 }
 
 #[async_trait]
@@ -2001,26 +2006,14 @@ pub trait ContextProjectionReadPort<T: ?Sized + Sync, R: Sync>: Send + Sync {
 pub async fn visible_index_count(
     route: &dyn RecallRoutePort,
     index: &dyn RecallCandidateIndexPort,
-    authorization: &AuthorizationScope,
-    key: &StreamKey,
-    serving_version: Option<&str>,
-    ledger: &LedgerClosure,
+    read: VisibleIndexRead<'_>,
 ) -> Option<u64> {
     let placement = route
-        .private_memory_placement(authorization.tenant_id())
+        .private_memory_placement(read.authorization.tenant_id())
         .await
         .ok()??;
     let permit = index.authorize_index_access().ok()?;
-    index
-        .visible_index_count(
-            &permit,
-            authorization,
-            &placement,
-            key,
-            serving_version,
-            ledger,
-        )
-        .await
+    index.visible_index_count(&permit, &placement, read).await
 }
 
 /// Render hydrated Memory/Evidence items into the JSON items shape expected by the Recall schema.
@@ -2843,11 +2836,14 @@ where
         index_port
             .visible_index_count(
                 &assemble_permit,
-                &authorization,
                 &placement,
-                &config.family.with_version(projection_version.clone()),
-                Some(projection_version.as_str()),
-                &materialized.ledger,
+                VisibleIndexRead {
+                    authorization: &authorization,
+                    key: &config.family.with_version(projection_version.clone()),
+                    serving_version: Some(projection_version.as_str()),
+                    ledger: &materialized.ledger,
+                    context_index: None,
+                },
             )
             .await
     };

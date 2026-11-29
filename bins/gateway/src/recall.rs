@@ -66,15 +66,7 @@ impl ContextProjectionReadPort<dyn IntraCellHttpTransport, IntraCellResourceRegi
         registry: &IntraCellResourceRegistry,
         read: VisibleIndexRead<'_>,
     ) -> Option<u64> {
-        visible_index_count(
-            &self.route(),
-            &self.index(transport, registry),
-            read.authorization,
-            read.key,
-            read.serving_version,
-            read.ledger,
-        )
-        .await
+        visible_index_count(&self.route(), &self.index(transport, registry), read).await
     }
 }
 
