@@ -95,6 +95,7 @@ pub struct GuardRatePolicies {
 pub struct AuthorizedRequest {
     authorization: AuthorizationScope,
     authorization_epoch: i64,
+    authorization_filter: Option<WorkspaceId>,
     workspace_id: Option<WorkspaceId>,
     request_id: Uuid,
 }
@@ -341,6 +342,7 @@ struct AdmittedOperation {
     network: ClientNetworkIdentity,
     charge_policy: ChargePolicy,
     headless_workspace: Option<WorkspaceId>,
+    oauth_access: bool,
 }
 
 struct ReadCompletion<'a, R> {
@@ -858,7 +860,7 @@ impl GatewayGuard {
         let current = Self::authorize_bearer(
             &credential,
             operation.required_scope(),
-            request.workspace_id,
+            request.authorization_filter,
             context,
         )?;
         if current != request.authorization
@@ -1544,6 +1546,7 @@ impl GatewayGuard {
         let request = AuthorizedRequest {
             authorization: auth,
             authorization_epoch: credential.authorization_epoch(),
+            authorization_filter,
             workspace_id: routed_workspace,
             request_id: context.request_id(),
         };
@@ -1569,16 +1572,20 @@ impl GatewayGuard {
         }
         .await;
         match policy_result {
-            Ok(charge_policy) => Ok(AdmittedOperation {
-                request,
-                network,
-                charge_policy,
-                headless_workspace: credential.workspace_read_only_pat().filter(|_| {
-                    context
-                        .authorization()
-                        .is_some_and(|header| header.contains('.'))
-                }),
-            }),
+            Ok(charge_policy) => {
+                let oauth_access = context
+                    .authorization()
+                    .is_some_and(|header| !header.contains('.'));
+                Ok(AdmittedOperation {
+                    request,
+                    network,
+                    charge_policy,
+                    headless_workspace: credential
+                        .workspace_read_only_pat()
+                        .filter(|_| !oauth_access),
+                    oauth_access,
+                })
+            }
             Err(code) => {
                 self.audit(
                     context,
@@ -1649,7 +1656,8 @@ impl GatewayGuard {
         } else {
             tokio::time::timeout(execution_limit, async {
                 let result = handler(admitted.request.clone()).await;
-                self.recheck_headless_read(context, admitted).await?;
+                self.recheck_revocable_read(context, operation, admitted)
+                    .await?;
                 result
             })
             .await
@@ -1657,7 +1665,9 @@ impl GatewayGuard {
         };
         let consume = !execution_limit.is_zero() && admitted.charge_policy.consumes(&result);
         let defer_finished = consume
-            && (admitted.headless_workspace.is_some() || (result.is_ok() && publication.is_some()));
+            && (admitted.oauth_access
+                || admitted.headless_workspace.is_some()
+                || (result.is_ok() && publication.is_some()));
         let completion = ReadCompletion {
             reservation: reservation.as_ref(),
             consume,
@@ -1711,7 +1721,7 @@ impl GatewayGuard {
     ) -> Result<T, ErrorCode> {
         tokio::time::timeout(
             self.settings.finalize_timeout,
-            self.recheck_headless_read(context, admitted),
+            self.recheck_revocable_read(context, operation, admitted),
         )
         .await
         .map_err(|_| ErrorCode::DependencyUnavailable)??;
@@ -1729,11 +1739,17 @@ impl GatewayGuard {
         Ok(value)
     }
 
-    async fn recheck_headless_read(
+    async fn recheck_revocable_read(
         &self,
         context: &McpHttpContext,
+        operation: &OperationDescriptor,
         admitted: &AdmittedOperation,
     ) -> Result<(), ErrorCode> {
+        if admitted.oauth_access {
+            return self
+                .recheck_read_scope(context, operation, &admitted.request)
+                .await;
+        }
         let Some(workspace) = admitted.headless_workspace else {
             return Ok(());
         };

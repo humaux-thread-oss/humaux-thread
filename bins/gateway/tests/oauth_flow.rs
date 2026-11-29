@@ -1,7 +1,7 @@
 //! `gateway::tests::oauth_flow` — ADR-0137 chooser and G-M02-5/6/7/8/9/14 through real HTTP and PG doors.
 //! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-protocol,
 //!   humaux-testkit, postgres, rand, serde_json, time, tokio, url, uuid];
-//!   services=[HTTP(loopback), PostgreSQL(any) r=[coord.customer_binding_receipts, coord.task_customer_bindings, coord.tasks, control.sessions, private.evidence_objects, control.mcp_connection_policies, control.oauth_authorization_codes, control.oauth_client_registrations, control.oauth_grants, ops.email_outbox, public.cimd_fixture_code_attempt] w=[coord.customer_binding_receipts, coord.tasks, control.private_reasoning_domains, private.continuity_projects, private.evidence_objects, private.subject_roles, private.subjects, control.workspaces, control.workspace_memberships, control.email_challenges, control.entitlement_snapshots, control.memberships, control.oauth_authorization_codes, control.oauth_client_registrations,
+//!   services=[HTTP(loopback), PostgreSQL(any) r=[coord.customer_binding_receipts, coord.task_customer_bindings, coord.tasks, control.sessions, private.evidence_objects, control.mcp_connection_policies, control.oauth_authorization_codes, control.oauth_client_registrations, control.oauth_grants, control.oauth_refresh_tokens, ops.email_outbox, public.cimd_fixture_code_attempt] w=[coord.customer_binding_receipts, coord.tasks, control.private_reasoning_domains, private.continuity_projects, private.evidence_objects, private.subject_roles, private.subjects, control.workspaces, control.workspace_memberships, control.email_challenges, control.entitlement_snapshots, control.memberships, control.oauth_authorization_codes, control.oauth_client_registrations,
 //!   control.oauth_grants, control.oauth_refresh_tokens, control.sessions, control.tenants, control.user_emails, control.users, ops.email_outbox]
 //!   x=[control.bump_user_security_epoch, public.cimd_refuse_fixture_code], PostgreSQL(role_gateway) x=[coord.customer_binding_confirmation], PostgreSQL(role_private_worker) x=[coord.customer_binding_confirmation], subprocess(humaux-gateway), subprocess(kill), subprocess(oauth_flow)]; env=[CARGO_BIN_EXE_humaux-gateway, CARGO_MANIFEST_DIR, CI,
 //!   HUMAUX_GATEWAY_ALLOWED_HOSTS, HUMAUX_GATEWAY_ALLOWED_ORIGINS, HUMAUX_GATEWAY_AUTH_HMAC_KEY, HUMAUX_GATEWAY_AUTH_SURFACE_ENABLED, HUMAUX_GATEWAY_LOGIN_CODE_PEPPER, HUMAUX_GATEWAY_LOGIN_MAIL_FROM, HUMAUX_GATEWAY_PUBLIC_BASE_URL, HUMAUX_TEST_PG_DSN, HUMAUX_TEST_S_M3_LEAK, HUMAUX_TEST_S_M3_SECRETS];
@@ -806,6 +806,66 @@ fn g_m02_8_wrong_client_rolls_back_rotation() {
         assert_eq!(grant_count(&mut h), 1);
     });
 }
+
+#[test]
+fn hook_s_m4_wrong_client_cannot_revoke_via_replay() {
+    run_db_fixture::<OAuthFixture, _>("S-M4 replay client binding", |h| {
+        let address = serve(&h, 7200);
+        let first = issued(&h, address);
+        let second = success(&refresh(&h, address, &first, &h.client_id), 3600);
+        denied(
+            &refresh(&h, address, &first, "foreign"),
+            OAuthReason::REFRESH_CLIENT_MISMATCH,
+        );
+        success(&refresh(&h, address, &second, &h.client_id), 3600);
+    });
+}
+
+#[test]
+fn hook_s_m4_wrong_resource_cannot_revoke_via_replay() {
+    run_db_fixture::<OAuthFixture, _>("S-M4 replay resource binding", |h| {
+        let address = serve_with_legacy(&h);
+        let first = issued(&h, address);
+        let second = success(&refresh(&h, address, &first, &h.client_id), 3600);
+        denied(
+            &post(
+                &h,
+                address,
+                &form(&[
+                    ("grant_type", "refresh_token"),
+                    ("client_id", &h.client_id),
+                    ("refresh_token", first["refresh_token"].as_str().unwrap()),
+                    ("resource", LEGACY_RESOURCE),
+                ]),
+            ),
+            OAuthReason::REFRESH_RESOURCE_MISMATCH,
+        );
+        success(&refresh(&h, address, &second, &h.client_id), 3600);
+    });
+}
+
+#[test]
+fn hook_s_m4_repeated_resource_is_refused() {
+    run_db_fixture::<OAuthFixture, _>("S-M4 ambiguous resource", |h| {
+        let address = serve_with_legacy(&h);
+        let first = issued(&h, address);
+        denied(
+            &post(
+                &h,
+                address,
+                &form(&[
+                    ("grant_type", "refresh_token"),
+                    ("client_id", &h.client_id),
+                    ("refresh_token", first["refresh_token"].as_str().unwrap()),
+                    ("resource", NATIVE_RESOURCE),
+                    ("resource", LEGACY_RESOURCE),
+                ]),
+            ),
+            OAuthReason::REFRESH_RESOURCE_MISMATCH,
+        );
+        success(&refresh(&h, address, &first, &h.client_id), 3600);
+    });
+}
 fn epoch_test(tenant: bool) {
     run_db_fixture::<OAuthFixture, _>("G-M02-9 epoch", |mut h| {
         let address = serve(&h, 7200);
@@ -1213,8 +1273,9 @@ fn g_m02_10_bearer_revocation_is_live() {
         let (guard, tokens) = bearer_fixture(&mut h);
         let token = raw_access(&tokens);
         assert!(bearer(&h, &guard, token, Some(NATIVE_RESOURCE)).is_ok());
+        let address = serve(&h, 7200);
         let reply = h.rt.block_on(http_with(
-            serve(&h, 7200),
+            address,
             "POST",
             "/oauth/revoke",
             &[],
@@ -1228,6 +1289,50 @@ fn g_m02_10_bearer_revocation_is_live() {
             bearer(&h, &guard, token, Some(NATIVE_RESOURCE)).err(),
             Some(ErrorCode::Unauthorized)
         );
+        denied(
+            &refresh(&h, address, &tokens, &h.client_id),
+            OAuthReason::REFRESH_REJECTED,
+        );
+    });
+}
+
+#[test]
+fn hook_s_m4_access_revocation_closes_the_grant() {
+    run_db_fixture::<OAuthFixture, _>("S-M4 RFC 7009 access revocation", |mut h| {
+        let (guard, tokens) = bearer_fixture(&mut h);
+        let address = serve(&h, 7200);
+        let token = raw_access(&tokens);
+        let revoke = |client, presented| {
+            h.rt.block_on(http(
+                address,
+                "POST",
+                "/oauth/revoke",
+                &form(&[
+                    ("client_id", client),
+                    ("token", presented),
+                    ("token_type_hint", "refresh_token"),
+                ]),
+            ))
+        };
+        let forged = TokenKeys::new(vec![8; 32], None).unwrap().sign(
+            &ACCESS_TOKEN_LABEL,
+            &oauth::access_token_payload(&decode(&tokens)),
+        );
+        assert_eq!(revoke(&h.client_id, &forged).status, 200);
+        assert!(bearer(&h, &guard, token, Some(NATIVE_RESOURCE)).is_ok());
+        assert_eq!(revoke("foreign", token).status, 200);
+        assert!(bearer(&h, &guard, token, Some(NATIVE_RESOURCE)).is_ok());
+        assert_eq!(revoke(&h.client_id, token).status, 200);
+        assert_eq!(
+            bearer(&h, &guard, token, Some(NATIVE_RESOURCE)).err(),
+            Some(ErrorCode::Unauthorized),
+            "presenting a valid access token revokes its grant"
+        );
+        denied(
+            &refresh(&h, address, &tokens, &h.client_id),
+            OAuthReason::REFRESH_REJECTED,
+        );
+        assert_eq!(revoke(&h.client_id, token).status, 200);
     });
 }
 
@@ -2184,7 +2289,7 @@ fn gateway_logs(child: &mut Child) -> String {
     let logs = String::from_utf8_lossy(&logs).into_owned();
     assert!(
         logs.contains("drain window elapsed"),
-        "capture runs through graceful shutdown: {logs}"
+        "capture runs through graceful shutdown"
     );
     logs
 }
@@ -2289,25 +2394,65 @@ fn m01_5_gateway_boot_binds_oauth_to_request_pool() {
         let consent = browser_consent(&h, address, &cookie, ORIGIN, &consent_body(&reply, "allow"));
         let refused = callback(&consent)["code"].clone();
         let wrong_verifier = refuse_wrong_verifier(&h, address, &refused);
-        let response = post(&h, address, &code_form(&h, code, &[]));
-        assert_eq!(response.status, 200, "production token exchange");
-        let tokens: Value = serde_json::from_str(&response.body).expect("token JSON");
-        denied(
-            &post(&h, address, &code_form(&h, code, &[])),
-            OAuthReason::CODE_INVALID,
-        );
-        let secrets = format!(
-            "code\t{code}\nrefused_code\t{refused}\nverifier\t{VERIFIER}\nwrong_verifier\t{wrong_verifier}\naccess\t{}\nrefresh\t{}\n",
-            raw_access(&tokens),
-            tokens["refresh_token"].as_str().unwrap()
-        );
-        let logs = gateway_logs(&mut child.0);
-        assert_eq!(
-            leaked(&logs, &secrets),
-            Vec::<String>::new(),
-            "gateway logs"
+        assert_gateway_token_exchange_logs(
+            &h,
+            address,
+            code,
+            &refused,
+            &wrong_verifier,
+            &mut child.0,
         );
     });
+}
+
+fn assert_gateway_token_exchange_logs(
+    h: &Handle,
+    address: SocketAddr,
+    code: &str,
+    refused: &str,
+    wrong_verifier: &str,
+    child: &mut Child,
+) {
+    let response = post(h, address, &code_form(h, code, &[]));
+    assert_eq!(response.status, 200, "production token exchange");
+    let tokens: Value = serde_json::from_str(&response.body).expect("token JSON");
+    denied(
+        &post(h, address, &code_form(h, code, &[])),
+        OAuthReason::CODE_INVALID,
+    );
+    let refreshed = refresh(h, address, &tokens, &h.client_id);
+    assert_eq!(refreshed.status, 200, "production refresh");
+    let refreshed: Value = serde_json::from_str(&refreshed.body).expect("refreshed token JSON");
+    let original = decode(&tokens);
+    let rotated = decode(&refreshed);
+    assert_eq!(rotated.grant_id, original.grant_id);
+    assert_eq!(rotated.scopes, original.scopes);
+    assert_eq!(rotated.resource, original.resource);
+    assert!(refreshed["refresh_token"].is_string());
+    assert!(
+        refreshed["refresh_token"] != tokens["refresh_token"],
+        "refresh token rotated"
+    );
+    let secrets = format!(
+        "code\t{code}\nrefused_code\t{refused}\nverifier\t{VERIFIER}\nwrong_verifier\t{wrong_verifier}\naccess\t{}\nrefresh\t{}\nrotated_access\t{}\nrotated_refresh\t{}\n",
+        raw_access(&tokens),
+        tokens["refresh_token"].as_str().unwrap(),
+        raw_access(&refreshed),
+        refreshed["refresh_token"].as_str().unwrap(),
+    );
+    let logs = gateway_logs(child);
+    assert_eq!(secrets.lines().count(), 8, "scan both issued token pairs");
+    assert!(
+        leaked(&logs, &secrets).is_empty(),
+        "gateway logged a fixture secret"
+    );
+    assert!(
+        leaked(
+            &format!("{logs}\n{OAUTH_LOG_CANARY}"),
+            &format!("{secrets}canary\t{OAUTH_LOG_CANARY}\n")
+        ) == ["canary"],
+        "the synthetic positive control must be detected"
+    );
 }
 
 #[test]
@@ -3553,6 +3698,7 @@ fn serve_cimd_fixture(h: &mut Handle, legacy: bool) -> (SocketAddr, String) {
 
 const S_M3_SECRETS: &str = "HUMAUX_TEST_S_M3_SECRETS";
 const S_M3_LEAK: &str = "HUMAUX_TEST_S_M3_LEAK";
+const OAUTH_LOG_CANARY: &str = "synthetic-oauth-log-scan-canary";
 
 #[test]
 fn hook_s_m3_native_cimd() {
@@ -3577,26 +3723,109 @@ fn hook_s_m3_legacy_dcr() {
 #[test]
 fn hook_s_m3_log_scan_detects_a_logged_secret() {
     for leak in ["code", "wrong_verifier"] {
-        let found = hook_s_m3_child("hook_s_m3_native_cimd", Some(leak));
-        assert!(
-            !found.is_empty() && found.iter().all(|name| name == leak),
-            "{leak}: {found:?}"
-        );
+        let found = scan_oauth_child("hook_s_m3_native_cimd", Some(leak), 12);
+        assert!(found == [leak], "positive control did not detect {leak}");
     }
 }
 
 fn hook_s_m3_profile(test: &str, resource: &str, cimd: bool) {
     match std::env::var_os(S_M3_SECRETS) {
         Some(path) => hook_s_m3_flow(resource, cimd, std::path::Path::new(&path)),
-        None => assert_eq!(
-            hook_s_m3_child(test, None),
-            Vec::<String>::new(),
-            "{test} logs"
+        None => assert!(
+            scan_oauth_child(test, None, 12).is_empty(),
+            "{test} logged a fixture secret"
         ),
     }
 }
 
-fn hook_s_m3_child(test: &str, leak: Option<&str>) -> Vec<String> {
+#[test]
+fn hook_s_m4_token_lifecycle_and_log_scan() {
+    let Some(path) = std::env::var_os(S_M3_SECRETS) else {
+        let test = "hook_s_m4_token_lifecycle_and_log_scan";
+        assert!(
+            scan_oauth_child(test, None, 4).is_empty(),
+            "logged a fixture token"
+        );
+        for name in [
+            "initial_access",
+            "initial_refresh",
+            "rotated_access",
+            "rotated_refresh",
+        ] {
+            assert!(
+                scan_oauth_child(test, Some(name), 4) == [name],
+                "positive control did not detect {name}"
+            );
+        }
+        return;
+    };
+
+    let secrets = std::path::Path::new(&path);
+    run_db_fixture::<OAuthFixture, _>("S-M4 token scope, audience, expiry and logs", |mut h| {
+        let (guard, first) = bearer_fixture(&mut h);
+        record_oauth_secret(secrets, "initial_access", raw_access(&first));
+        record_oauth_secret(
+            secrets,
+            "initial_refresh",
+            first["refresh_token"].as_str().unwrap(),
+        );
+        let mut configured = config(7200);
+        configured.access_ttl = Duration::from_secs(601);
+        configured.refresh_ttl = Duration::from_secs(731);
+        let address = serve_surface(&h, Some(configured));
+        let second = success(&refresh(&h, address, &first, &h.client_id), 601);
+        record_oauth_secret(secrets, "rotated_access", raw_access(&second));
+        let refresh_secret = second["refresh_token"].as_str().unwrap();
+        record_oauth_secret(secrets, "rotated_refresh", refresh_secret);
+
+        let initial = decode(&first);
+        let rotated = decode(&second);
+        assert_eq!(rotated.grant_id, initial.grant_id);
+        assert_eq!(rotated.client_id, initial.client_id);
+        assert_eq!(rotated.resource, initial.resource);
+        assert_eq!(rotated.scopes, initial.scopes);
+        assert_eq!(second["expires_in"], 601);
+        assert_ne!(raw_access(&first), raw_access(&second));
+        assert_ne!(first["refresh_token"], second["refresh_token"]);
+        assert!(bearer(&h, &guard, raw_access(&second), Some(NATIVE_RESOURCE)).is_ok());
+        assert_eq!(
+            bearer(&h, &guard, raw_access(&second), Some(LEGACY_RESOURCE)).err(),
+            Some(ErrorCode::Unauthorized)
+        );
+
+        let digest = SecretHash::of_secret(refresh_secret);
+        let seconds: i32 = h.admin.query_one(
+            "SELECT extract(epoch FROM expires_at - issued_at)::int FROM control.oauth_refresh_tokens WHERE token_hash=$1",
+            &[&digest.as_bytes().as_slice()],
+        ).unwrap().get(0);
+        assert_eq!(seconds, 731, "rotation uses the configured refresh TTL");
+        assert_eq!(h.admin.execute(
+            "UPDATE control.oauth_refresh_tokens SET issued_at=now()-interval '2 seconds', expires_at=now()-interval '1 second' WHERE token_hash=$1",
+            &[&digest.as_bytes().as_slice()],
+        ).unwrap(), 1);
+        denied(
+            &refresh(&h, address, &second, &h.client_id),
+            OAuthReason::REFRESH_REJECTED,
+        );
+        assert!(bearer(&h, &guard, raw_access(&second), Some(NATIVE_RESOURCE)).is_ok());
+
+        denied(
+            &refresh(&h, address, &first, &h.client_id),
+            OAuthReason::REFRESH_REUSED,
+        );
+        revoked(&mut h, initial.grant_id, "REFRESH_REUSE");
+        for token in [&first, &second] {
+            assert_eq!(
+                bearer(&h, &guard, raw_access(token), Some(NATIVE_RESOURCE)).err(),
+                Some(ErrorCode::Unauthorized)
+            );
+        }
+    });
+}
+
+fn scan_oauth_child(test: &str, leak: Option<&str>, expected_secrets: usize) -> Vec<String> {
+    use std::fmt::Write as _;
+
     let secrets = std::env::temp_dir().join(format!("hook-s-m3-{}.tsv", Uuid::new_v4()));
     // dep: subprocess(oauth_flow) — the child's stdout/stderr is everything its in-process gateway wrote.
     let mut command = Command::new(std::env::current_exe().expect("test binary"));
@@ -3613,21 +3842,27 @@ fn hook_s_m3_child(test: &str, leak: Option<&str>) -> Vec<String> {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+    let recorded = std::fs::read_to_string(&secrets);
+    let removed = std::fs::remove_file(&secrets);
     assert!(
         output.status.success() && logs.contains("test result: ok. 1 passed"),
-        "{test} child: {logs}"
+        "{test} child failed ({})",
+        output.status
     );
-    let recorded = std::fs::read_to_string(&secrets).expect("child secrets");
-    std::fs::remove_file(&secrets).expect("remove child secrets");
+    let mut recorded = recorded.expect("child secrets");
+    removed.expect("remove child secrets");
     assert_eq!(
         recorded.lines().count(),
-        12,
-        "every code, verifier and token is recorded"
+        expected_secrets,
+        "every expected secret is recorded"
     );
+    if let Some(name) = leak {
+        writeln!(&mut recorded, "{name}\t{OAUTH_LOG_CANARY}").expect("expected synthetic leak");
+    }
     leaked(&logs, &recorded)
 }
 
-fn hook_s_m3_record(path: &std::path::Path, name: &str, value: &str) {
+fn record_oauth_secret(path: &std::path::Path, name: &str, value: &str) {
     use std::io::Write;
     let mut file = std::fs::OpenOptions::new()
         .create(true)
@@ -3636,13 +3871,13 @@ fn hook_s_m3_record(path: &std::path::Path, name: &str, value: &str) {
         .expect("open child secrets");
     writeln!(file, "{name}\t{value}").expect("record child secret");
     if std::env::var(S_M3_LEAK).as_deref() == Ok(name) {
-        eprintln!("test-only leak sentinel {name}={value}");
+        eprintln!("{OAUTH_LOG_CANARY}");
     }
 }
 
 fn hook_s_m3_flow(resource: &str, cimd: bool, secrets: &std::path::Path) {
     run_db_fixture::<OAuthFixture, _>("S-M3 discovery through PG token issuance", |mut h| {
-        hook_s_m3_record(secrets, "verifier", VERIFIER);
+        record_oauth_secret(secrets, "verifier", VERIFIER);
         let legacy = resource == LEGACY_RESOURCE;
         let prm = hook_s_m3_discover(&h, resource, legacy);
         let (address, metadata, client, redirect, kind) =
@@ -3661,7 +3896,7 @@ fn hook_s_m3_flow(resource: &str, cimd: bool, secrets: &std::path::Path) {
             ("wrong_client", h.client_id.as_str()),
             ("wrong_resource", other_resource),
         ] {
-            hook_s_m3_record(secrets, name, value);
+            record_oauth_secret(secrets, name, value);
         }
         hook_s_m3_authorize_refusals(&h, address, &session, &client, redirect, resource);
         let page = browser_get(
@@ -3679,7 +3914,7 @@ fn hook_s_m3_flow(resource: &str, cimd: bool, secrets: &std::path::Path) {
             assert_eq!(params["iss"], metadata["issuer"]);
             assert_eq!(params["state"], "state + & 東京");
             let code = params.remove("code").expect("callback code");
-            hook_s_m3_record(secrets, "code", &code);
+            record_oauth_secret(secrets, "code", &code);
             code
         };
         let exchange = |code: &str, overrides: &[(&str, Option<&str>)]| {
@@ -3719,8 +3954,8 @@ fn hook_s_m3_flow(resource: &str, cimd: bool, secrets: &std::path::Path) {
         assert_eq!(tokens.status, 200, "token exchange after S256");
         assert_eq!(tokens.headers["cache-control"], "no-store");
         let value: Value = serde_json::from_str(&tokens.body).unwrap();
-        hook_s_m3_record(secrets, "access", raw_access(&value));
-        hook_s_m3_record(secrets, "refresh", value["refresh_token"].as_str().unwrap());
+        record_oauth_secret(secrets, "access", raw_access(&value));
+        record_oauth_secret(secrets, "refresh", value["refresh_token"].as_str().unwrap());
         hook_s_m3_assert_grant(&h, &tokens, &client, resource, kind);
         denied(&exchange(&fresh, &[]), OAuthReason::CODE_INVALID);
         assert_eq!(
