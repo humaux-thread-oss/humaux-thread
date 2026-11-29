@@ -323,7 +323,7 @@ pub async fn register_subject(
         "INSERT INTO private.subjects (tenant_id, kind, display_name) \
          VALUES ($1, $2, $3) RETURNING subject_id",
     )
-    .bind(tenant_id)
+    .bind(Uuid::nil())
     .bind(kind.as_str())
     .bind(display_name)
     .fetch_one(&mut *txn)

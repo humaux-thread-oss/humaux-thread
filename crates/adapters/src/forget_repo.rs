@@ -506,7 +506,7 @@ async fn freeze_in_txn(
     }
     let request_id: Uuid =
         sqlx::query_scalar("SELECT control.deletion_request_freeze($1, $2, $3::uuid[])")
-            .bind(tenant_id)
+            .bind(Uuid::nil())
             .bind(scope_kind.as_db_str())
             .bind(roots)
             .fetch_one(&mut **txn)

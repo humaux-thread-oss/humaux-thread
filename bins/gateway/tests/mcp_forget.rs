@@ -376,7 +376,7 @@ fn get(rig: &Rig, h: &Handle, memory: Uuid) -> (u16, Value) {
 }
 
 #[test]
-fn g_m19_2_wire_round_one_previews_and_forgets_nothing() {
+fn d15_g_m19_2_wire_round_one_previews_and_forgets_nothing() {
     run_db_fixture::<Fixture, _>(
         "g_m19_2_wire_round_one_previews_and_forgets_nothing",
         |mut h| {
