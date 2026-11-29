@@ -290,7 +290,7 @@ impl TrustedKickoff {
                 authorization_epoch: request.authorization_epoch(),
                 project_version: self.task.project_version,
                 binding_version: self.task.binding_version,
-                session_sha256: payload_sha256(self.session_id.as_bytes()).to_hex(),
+                session_sha256: self.session_id.to_string(),
                 sequence: self.sequence,
                 context_generation: self.context_generation,
                 package_version: 1,
