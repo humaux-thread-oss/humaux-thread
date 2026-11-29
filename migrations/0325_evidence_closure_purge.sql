@@ -79,7 +79,7 @@ REVOKE ALL ON FUNCTION private.guard_erased_evidence_anchor() FROM PUBLIC;
 CREATE TRIGGER evidence_anchor_purge_guard BEFORE INSERT OR UPDATE ON private.evidence_objects
     FOR EACH ROW EXECUTE FUNCTION private.guard_erased_evidence_anchor();
 
--- Inherit 0228's ordinary release, retaining original event identity only at the purge door.
+-- ADR-0062 E11 and ADR-0092 D-C preserve the identity backing the original outbox proof.
 CREATE OR REPLACE FUNCTION private.event_identity_release() RETURNS trigger
 LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog
 AS $$
@@ -95,7 +95,8 @@ END;
 $$;
 
 CREATE FUNCTION private.evidence_closure_pg_census(p_tenant uuid, p_request uuid, p_roots uuid[])
-RETURNS boolean LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog
+RETURNS TABLE (payload_cleared boolean, request_fingerprint_pending boolean)
+LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog
 AS $$
     SELECT (SELECT count(*) FROM private.evidence_objects e
              WHERE e.tenant_id = p_tenant AND e.evidence_id = ANY(p_roots)
@@ -122,7 +123,13 @@ AS $$
            SELECT FROM control.deletion_targets t
             JOIN private.memory_records m ON (m.tenant_id, m.memory_id) = (t.tenant_id, t.id)
             WHERE t.tenant_id = p_tenant AND t.request_id = p_request AND t.kind = 'MEMORY'
-       );
+       ) AS payload_cleared,
+       -- ADR-0092 D-C / issue #73: the retained accounting binding still carries the original-argument digest.
+       EXISTS (
+           SELECT FROM ops.outbox o JOIN control.operation_receipts r USING (tenant_id, commit_seq)
+            WHERE o.tenant_id = p_tenant AND o.evidence_id = ANY(p_roots)
+              AND o.event_type = 'EVIDENCE_ACCEPTED'
+       ) AS request_fingerprint_pending;
 $$;
 ALTER FUNCTION private.evidence_closure_pg_census(uuid,uuid,uuid[]) OWNER TO role_migration_owner;
 REVOKE ALL ON FUNCTION private.evidence_closure_pg_census(uuid,uuid,uuid[]) FROM PUBLIC;
@@ -140,6 +147,8 @@ DECLARE
     v_manifest bytea;
     v_targets text[];
     v_step text;
+    v_payload_cleared boolean;
+    v_fingerprint_pending boolean;
     v_target private.memory_records%ROWTYPE;
     v_source uuid;
     v_identity bytea;
@@ -182,7 +191,10 @@ BEGIN
     SELECT outcome INTO v_step FROM ops.deletion_plan_steps
      WHERE tenant_id = v_tenant AND deletion_request_id = p_request AND step = 'AUTHORITY_ROWS';
     IF FOUND THEN
-        IF v_step = 'DONE' AND private.evidence_closure_pg_census(v_tenant, p_request, v_roots) THEN
+        IF v_step = 'DONE' AND EXISTS (
+            SELECT FROM private.evidence_closure_pg_census(v_tenant, p_request, v_roots)
+             WHERE payload_cleared
+        ) THEN
             RETURN 'PG_ALREADY_PURGED';
         END IF;
         RETURN 'PG_HOLD';
@@ -233,7 +245,7 @@ BEGIN
             SELECT live_derivation_identity INTO v_identity FROM private.memory_version_anchors
              WHERE tenant_id = v_tenant AND memory_id = v_target.memory_id FOR UPDATE;
             IF v_identity IS NULL OR v_source IS NULL OR NOT (v_source = ANY(v_roots))
-               OR v_identity IS DISTINCT FROM private.distill_output_identity(
+               OR v_identity <> private.distill_output_identity(
                    v_tenant, v_source, v_target.memory_type, v_target.content
                ) OR EXISTS (
                    SELECT FROM private.memory_records m
@@ -289,8 +301,13 @@ BEGIN
          WHERE tenant_id = v_tenant AND evidence_id = ANY(v_roots);
         UPDATE control.deletion_targets SET erasure_principal_id = NULL
          WHERE tenant_id = v_tenant AND request_id = p_request AND kind = 'EVIDENCE';
-        IF NOT private.evidence_closure_pg_census(v_tenant, p_request, v_roots)
-           OR NOT ops.record_deletion_plan_step(p_request, v_tenant, 'AUTHORITY_ROWS', 2::smallint, 'DONE', NULL) THEN
+        SELECT payload_cleared, request_fingerprint_pending INTO v_payload_cleared, v_fingerprint_pending
+          FROM private.evidence_closure_pg_census(v_tenant, p_request, v_roots);
+        IF v_payload_cleared IS DISTINCT FROM true
+           OR NOT ops.record_deletion_plan_step(
+               p_request, v_tenant, 'AUTHORITY_ROWS', 2::smallint, 'DONE',
+               CASE WHEN v_fingerprint_pending THEN 'REQUEST_FINGERPRINT_PENDING' END
+           ) THEN
             RAISE SQLSTATE 'P0325';
         END IF;
     EXCEPTION WHEN SQLSTATE 'P0325' OR foreign_key_violation OR unique_violation THEN
@@ -303,7 +320,7 @@ ALTER FUNCTION private.purge_evidence_closure(uuid) OWNER TO role_migration_owne
 REVOKE ALL ON FUNCTION private.purge_evidence_closure(uuid) FROM PUBLIC;
 
 
--- ADR-0092 D-C: keep the existing MEMORY arm from 0322. The 0323 freeze and accept doors are unchanged.
+-- ADR-0092 D-C requires one maintenance entry point for the supported deletion scopes.
 CREATE OR REPLACE FUNCTION control.purge_deletion_request(p_request_id uuid) RETURNS text
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog
 AS $$

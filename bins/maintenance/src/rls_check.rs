@@ -3823,7 +3823,6 @@ SELECT
    AND polname='evidence_objects_tenant_and_visibility')
  AND (SELECT count(*)=8 FROM pg_policy
   WHERE polrelid='private.evidence_objects'::regclass)
- -- 0325 adds the exact purge-owner arm and the restrictive anchor visibility policy.
  -- Owner-policy USING hashes are the 0246 deparses (GUC casts NULLIF-wrapped, M08 D7); 0136's were
  -- a0094a5c… / c4c9a222…. The two WITH CHECK legs carry no uuid cast and kept 0136's hashes.
  AND (SELECT count(*)=4 FROM (VALUES
