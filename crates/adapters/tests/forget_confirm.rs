@@ -1,5 +1,5 @@
 //! `adapters::tests::forget_confirm` — ADR-0092 D-B/D-C round-2 atomicity and scope isolation, on disposable PG.
-//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-projection, humaux-retrieval, humaux-testkit, postgres, serde_json, sqlx]; services=[PostgreSQL(owner) r=[control.audit_events, ops.commit_seq_seq] w=[control.confirm_tokens, control.deletion_requests, control.deletion_targets, ops.deletion_plan_steps, ops.memory_lifecycle_events, ops.outbox, private.memory_evidence, private.memory_records, projection.embedding_fingerprints, projection.rebuild_runs, projection.rebuild_tickets, projection.stream_checkpoints, projection.stream_log], PostgreSQL(role_gateway), PostgreSQL(role_maintenance), PostgreSQL(role_migration_owner)]; env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::confirm_token_repo, adapters::exact_census, adapters::forget_repo, adapters::grep_repo, adapters::read_materialize, adapters::tests::support::operation_receipt_fixture, application::confirm, application::forget, application::recall_read, domain::audit, domain::authority, domain::confirm, domain::context, domain::error, domain::identity, domain::ids, humaux-testkit, projection::serving, projection::stream, retrieval::predicate_registry, testkit::disposable]
+//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-projection, humaux-retrieval, humaux-testkit, postgres, serde_json, sqlx, tokio]; services=[PostgreSQL(owner) r=[control.audit_events, ops.commit_seq_seq] w=[control.confirm_tokens, control.deletion_requests, control.deletion_targets, ops.deletion_plan_steps, ops.memory_lifecycle_events, ops.outbox, private.memory_evidence, private.memory_records, projection.embedding_fingerprints, projection.rebuild_runs, projection.rebuild_tickets, projection.stream_checkpoints, projection.stream_log], PostgreSQL(role_gateway), PostgreSQL(role_maintenance), PostgreSQL(role_migration_owner)]; env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::confirm_token_repo, adapters::exact_census, adapters::forget_repo, adapters::grep_repo, adapters::read_materialize, adapters::tests::support::operation_receipt_fixture, application::confirm, application::forget, application::recall_read, domain::audit, domain::authority, domain::confirm, domain::context, domain::error, domain::identity, domain::ids, humaux-testkit, projection::serving, projection::stream, retrieval::predicate_registry, testkit::disposable]
 //! Called-by: [cargo-test]
 //! Invariants: [refusals leave token/request/lifecycle/stream state unchanged; accept re-judges the frozen roots, never the closure, under its own scope (#346); behavioral reads use role_gateway; mint receipt observed by fixture owner; exact ids and counts; fixture writes require disposable PG]
 //! Spec: Baseline §37.2; §33.10 rule 9; §41.2; §78.2; ADR-0092 D-B/D-C; G-M19-2; G-M19-3; G-M19-17; G-DOC-13; #346
@@ -1085,10 +1085,13 @@ fn set_version_edge(h: &mut Handle, from: Uuid, to: Uuid) {
     assert_eq!(updated, 1);
 }
 
-fn assert_version_edge_refusal(h: &mut Handle, world: &World, request: &FrozenDeletion) {
-    let claim = token(h, request, DeletionScopeKind::Memory, request.manifest_hash);
-    let snapshot = |h: &mut Handle| {
-        h.admin.query_one(
+fn version_refusal_state(
+    h: &mut Handle,
+    world: &World,
+    request: &FrozenDeletion,
+    claim: &ConfirmationClaim,
+) -> postgres::Row {
+    h.admin.query_one(
             "SELECT
                 (SELECT jsonb_agg(to_jsonb(m) ORDER BY memory_id)
                    FROM private.memory_records m WHERE tenant_id=$1 AND memory_id IN ($2,$3)),
@@ -1097,9 +1100,12 @@ fn assert_version_edge_refusal(h: &mut Handle, world: &World, request: &FrozenDe
                 (SELECT jsonb_agg(to_jsonb(e) ORDER BY to_jsonb(e)) FROM ops.memory_lifecycle_events e WHERE tenant_id=$1),
                 (SELECT count(*) FROM ops.deletion_plan_steps WHERE tenant_id=$1)",
             &[&h.tenant_id, &world.gated, &world.ctrl, &request.request_id, &&claim.nonce_sha256[..]],
-        ).expect("version edge refusal state")
-    };
-    let before = snapshot(h);
+    ).expect("version edge refusal state")
+}
+
+fn assert_version_edge_refusal(h: &mut Handle, world: &World, request: &FrozenDeletion) {
+    let claim = token(h, request, DeletionScopeKind::Memory, request.manifest_hash);
+    let before = version_refusal_state(h, world, request, &claim);
     let result = accept(h, request, Some(&claim));
     assert!(
         matches!(
@@ -1111,7 +1117,7 @@ fn assert_version_edge_refusal(h: &mut Handle, world: &World, request: &FrozenDe
         ),
         "G59-4 confirm must refuse a version edge before accepting: {result:?}"
     );
-    let after = snapshot(h);
+    let after = version_refusal_state(h, world, request, &claim);
     for (column, state) in [
         "memory rows and superseded_by",
         "request acceptance",
@@ -1128,6 +1134,136 @@ fn assert_version_edge_refusal(h: &mut Handle, world: &World, request: &FrozenDe
         );
     }
     assert_eq!(after.get::<_, i64>(4), 0, "refusal started physical work");
+}
+
+#[test]
+fn r62_confirm_waits_for_incoming_edge_then_refuses_without_writes() {
+    run_db_fixture::<Fixture, _>(
+        "r62_confirm_waits_for_incoming_edge_then_refuses_without_writes",
+        |mut h| {
+            let world = seed(&mut h);
+            let request = freeze(&h, world.gated, false);
+            let claim = token(
+                &mut h,
+                &request,
+                DeletionScopeKind::Memory,
+                request.manifest_hash,
+            );
+            let before = version_refusal_state(&mut h, &world, &request, &claim);
+            // dep: PostgreSQL(role_gateway) — ADR-0092 D-A interleaving witness
+            let mut publisher = postgres::Client::connect(
+                &h.gateway_application_dsn("r62-incoming"),
+                postgres::NoTls,
+            )
+            .unwrap();
+            let mut incoming = publisher.transaction().unwrap();
+            let writer_pid: i32 = incoming
+                .query_one("SELECT pg_backend_pid()", &[])
+                .unwrap()
+                .get(0);
+            incoming.query_one("SELECT set_config('humaux.tenant_id',$1,true),set_config('humaux.user_id',$2,true)",
+                           &[&h.tenant_id.to_string(), &h.user_id.to_string()]).unwrap();
+            assert_eq!(
+                incoming
+                    .execute(
+                        "UPDATE private.memory_records SET status='superseded',superseded_by=$3
+              WHERE tenant_id=$1 AND memory_id=$2",
+                        &[&h.tenant_id, &world.ctrl, &world.gated],
+                    )
+                    .unwrap(),
+                1
+            );
+            let dsn = h.gateway_application_dsn("r62-confirm");
+            let auth = h.auth.clone();
+            let request_id = request.request_id;
+            let (pid_tx, pid_rx) = std::sync::mpsc::channel();
+            let (result_tx, result_rx) = std::sync::mpsc::channel();
+            let (result, waited) = std::thread::scope(|scope| {
+                let claim = &claim;
+                scope.spawn(move || {
+                    let rt = tokio::runtime::Runtime::new().unwrap();
+                    rt.block_on(async {
+                        // dep: PostgreSQL(role_gateway) — ADR-0092 D-A interleaving witness
+                        let mut connection = sqlx::PgConnection::connect(&dsn).await.unwrap();
+                        // dep: PostgreSQL(role_gateway) — ADR-0092 D-A interleaving witness
+                        let mut txn = connection.begin().await.unwrap();
+                        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+                            .fetch_one(&mut *txn)
+                            .await
+                            .unwrap();
+                        pid_tx.send(pid).unwrap();
+                        let result =
+                            forget_repo::accept_in_txn(&mut txn, &auth, request_id, Some(claim))
+                                .await;
+                        if result.is_ok() {
+                            txn.commit().await.unwrap();
+                        } else {
+                            txn.rollback().await.unwrap();
+                        }
+                        result_tx.send(result).unwrap();
+                    });
+                });
+                let accept_pid = pid_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                let mut early = None;
+                let mut waited = false;
+                while std::time::Instant::now() < deadline {
+                    if let Ok(result) = result_rx.try_recv() {
+                        early = Some(result);
+                        break;
+                    }
+                    if h.admin
+                        .query_one(
+                            "SELECT $1=ANY(pg_blocking_pids($2))",
+                            &[&writer_pid, &accept_pid],
+                        )
+                        .unwrap()
+                        .get::<_, bool>(0)
+                    {
+                        waited = true;
+                        break;
+                    }
+                    std::thread::yield_now();
+                }
+                incoming.commit().unwrap();
+                (
+                    early
+                        .unwrap_or_else(|| result_rx.recv_timeout(Duration::from_secs(5)).unwrap()),
+                    waited,
+                )
+            });
+            assert!(
+                matches!(
+                    result,
+                    Err(ForgetRepoError::Refused {
+                        code: ErrorCode::Conflict,
+                        reason: "accept_refused"
+                    })
+                ),
+                "confirm accepted the committed incoming edge: {result:?}"
+            );
+            assert!(waited, "confirm did not wait for the incoming transaction");
+            let after = version_refusal_state(&mut h, &world, &request, &claim);
+            for column in 1..=3 {
+                assert_eq!(
+                    before.get::<_, Option<serde_json::Value>>(column),
+                    after.get::<_, Option<serde_json::Value>>(column),
+                    "confirm refusal changed request, token or lifecycle state (column {column})"
+                );
+            }
+            let pointers = h
+                .admin
+                .query_one(
+                    "SELECT (SELECT superseded_by FROM private.memory_records WHERE memory_id=$1),
+                    (SELECT superseded_by FROM private.memory_records WHERE memory_id=$2)",
+                    &[&world.ctrl, &world.gated],
+                )
+                .unwrap();
+            assert_eq!(pointers.get::<_, Option<Uuid>>(0), Some(world.gated));
+            assert_eq!(pointers.get::<_, Option<Uuid>>(1), None);
+            assert_eq!(after.get::<_, i64>(4), 0, "refusal started physical work");
+        },
+    );
 }
 
 #[test]

@@ -2,7 +2,7 @@
 //! Depends-on: crates=[axum, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-protocol,
 //!   humaux-testkit, postgres, serde_json, tokio, uuid]; services=[HTTP(gateway), PostgreSQL(owner)
 //!   r=[control.confirm_tokens, control.deletion_requests, control.deletion_targets, control.erasure_ledger, ops.deletion_plan_steps, ops.memory_lifecycle_events, private.evidence_objects, private.identity_note_materializations, private.memory_evidence, private.memory_records, private.memory_version_anchors, private.note_heads, projection.stream_log]
-//!   w=[control.api_keys, control.confirm_tokens, control.deletion_requests, control.deletion_targets, control.erasure_ledger, ops.deletion_plan_steps, ops.memory_lifecycle_events, private.context_bindings, private.evidence_objects, private.memory_evidence, private.memory_records, private.memory_version_anchors, private.note_heads, projection.stream_checkpoints] x=[private.distill_output_identity, private.refuse_note_anchor_purge], PostgreSQL(role_gateway), PostgreSQL(role_private_worker) w=[private.memory_evidence, private.memory_records] x=[private.distill_output_live], PostgreSQL(role_maintenance) r=[control.deletion_requests, ops.deletion_plan_steps] x=[control.purge_deletion_request], PostgreSQL(role_migration_owner)]; env=[HUMAUX_GATEWAY_PG_DSN, HUMAUX_MAINTENANCE_PG_DSN, HUMAUX_TEST_PG_DSN];
+//!   w=[control.api_keys, control.confirm_tokens, control.deletion_requests, control.deletion_targets, control.erasure_ledger, ops.deletion_plan_steps, ops.memory_lifecycle_events, private.context_bindings, private.evidence_objects, private.memory_evidence, private.memory_records, private.memory_version_anchors, private.note_heads, projection.private_memory_points, projection.stream_checkpoints] x=[private.distill_output_identity, private.refuse_note_anchor_purge], PostgreSQL(role_gateway), PostgreSQL(role_maintenance) r=[control.deletion_requests, ops.deletion_plan_steps] x=[control.purge_deletion_request], PostgreSQL(role_migration_owner)]; env=[HUMAUX_GATEWAY_PG_DSN, HUMAUX_MAINTENANCE_PG_DSN, HUMAUX_TEST_PG_DSN];
 //!   modules=[adapters::postgres, adapters::tests::support::operation_receipt_fixture, application::forget, contracts::retrieval_config,
 //!   domain::context, domain::dataclass, domain::evidence, domain::identity, gateway::context, gateway::bootstrap, gateway::guard, gateway::limiter,
 //!   gateway::mcp_application, gateway::remember, humaux-testkit, protocol::edge, protocol::mcp, protocol::mcp_catalog, testkit::disposable]
@@ -759,15 +759,9 @@ fn sec02a_purge_exact_and_replay_under_shadow_path() {
 fn sec02a_purge_retained_reference_is_atomic() {
     run_db_fixture::<Fixture, _>("sec02a_purge_retained_reference_is_atomic", |mut h| {
         pg19(&mut h);
-        let target = unbound_memory(&mut h, "blocked memory");
-        let predecessor = seed(&mut h, "retained predecessor");
         let rig = Rig::new(&mut h);
-        let request = confirmed_memory(&rig, &h, target);
-        record_journal(&h, request);
-        h.admin.execute(
-            "UPDATE private.memory_records SET status='superseded', superseded_by=$1 WHERE memory_id=$2",
-            &[&target, &predecessor],
-        ).unwrap();
+        let graph = legacy_version_graph(&mut h, &rig, LegacyLineage::MissingPredecessor, true);
+        let (target, predecessor, request) = (graph.b, graph.a, graph.request);
         let tenant = h.tenant_id;
         let mut direct = h.admin.transaction().unwrap();
         // dep: PostgreSQL(role_migration_owner) — check the existing FK with no marker
@@ -840,7 +834,19 @@ struct VersionGraph {
     body: Value,
 }
 
-fn legacy_version_graph(h: &mut Handle, rig: &Rig, history: bool, identity: bool) -> VersionGraph {
+#[derive(Clone, Copy)]
+enum LegacyLineage {
+    Complete,
+    MissingPredecessor,
+    OutgoingOnlyUnlogged,
+}
+
+fn legacy_version_graph(
+    h: &mut Handle,
+    rig: &Rig,
+    lineage: LegacyLineage,
+    identity: bool,
+) -> VersionGraph {
     let a = seed(h, "predecessor A");
     let b = unbound_memory(h, "legacy distill output B");
     let c = seed(h, "independent successor C");
@@ -856,9 +862,14 @@ fn legacy_version_graph(h: &mut Handle, rig: &Rig, history: bool, identity: bool
         )
         .unwrap();
     for (old, new) in [(a, b), (d, b), (b, c)] {
+        if matches!(lineage, LegacyLineage::OutgoingOnlyUnlogged) && old != b {
+            continue;
+        }
         let mut txn = h.admin.transaction().unwrap();
         let mut head = None::<Uuid>;
-        if history || old != a {
+        if matches!(lineage, LegacyLineage::Complete)
+            || (matches!(lineage, LegacyLineage::MissingPredecessor) && old != a)
+        {
             head = Some(txn.query_one(
                 "INSERT INTO ops.memory_lifecycle_events
                  (tenant_id,target_kind,memory_id,op,reason_code,actor_principal_id,replacement_memory_id,
@@ -949,41 +960,12 @@ fn version_survivors(h: &mut Handle, graph: &VersionGraph) -> Value {
         .get(0)
 }
 
-fn retry_version_output(
-    txn: &mut postgres::Transaction<'_>,
-    tenant: Uuid,
-    source: Uuid,
-    workspace: Uuid,
-    body: &Value,
-) -> Option<Uuid> {
-    // dep: PostgreSQL(role_private_worker) — the real late-publish gate and its write in one transaction.
-    let row = txn
-        .query_opt(
-            "INSERT INTO private.memory_records
-             (tenant_id,memory_type,content,visibility_class,visibility_workspace_id,
-              authority_class,confidence,status,asserted_at)
-         SELECT $1,'NOTE',$4,'WORKSPACE_SHARED',$3,'PrivateKnowledge',1,'active',clock_timestamp()
-         WHERE private.distill_output_live($1,$2,'NOTE',$4)
-         RETURNING memory_id",
-            &[&tenant, &source, &workspace, body],
-        )
-        .unwrap()?;
-    let id: Uuid = row.get(0);
-    txn.execute(
-        "INSERT INTO private.memory_evidence (memory_id,evidence_id,role,grounding_mode)
-         VALUES ($1,$2,'PRIMARY','SNAPSHOT')",
-        &[&id, &source],
-    )
-    .unwrap();
-    Some(id)
-}
-
 #[test]
 fn g59_4b_purge_leaves_irreversible_version_gap() {
     run_db_fixture::<Fixture, _>("g59_4b_purge_leaves_irreversible_version_gap", |mut h| {
         pg19(&mut h);
         let rig = Rig::new(&mut h);
-        let graph = legacy_version_graph(&mut h, &rig, true, true);
+        let graph = legacy_version_graph(&mut h, &rig, LegacyLineage::Complete, true);
         let tenant = h.tenant_id;
         let before = version_survivors(&mut h, &graph);
         let mut conn = purge_connection("HUMAUX_MAINTENANCE_PG_DSN");
@@ -1037,47 +1019,11 @@ fn g59_4b_purge_leaves_irreversible_version_gap() {
             before,
             "undo keeps predecessor superseded"
         );
-
-        let worker_dsn = humaux_testkit::role_login_dsn(
-            &std::env::var("HUMAUX_TEST_PG_DSN").expect("disposable database"),
-            "role_private_worker",
-            |name| std::env::var(name).ok(),
-        )
-        .expect("private worker login");
-        // dep: PostgreSQL(role_private_worker) — actual retry-role login to the disposable fixture.
-        let mut worker = postgres::Client::connect(&worker_dsn, postgres::NoTls).unwrap();
-        humaux_testkit::disposable::require_disposable(&mut worker).unwrap();
-        let mut attempt = worker.transaction().unwrap();
-        set_purge_tenant(&mut attempt, h.tenant_id).unwrap();
-        assert_eq!(
-            retry_version_output(
-                &mut attempt,
-                tenant,
-                graph.source,
-                h.workspace_id,
-                &graph.body
-            ),
-            None,
-            "retry may not publish the erased output under a new ID"
-        );
-        let unrelated = retry_version_output(
-            &mut attempt,
-            tenant,
-            graph.source,
-            h.workspace_id,
-            &json!({"title":"other output from the same Evidence"}),
-        )
-        .expect("a different output from the same Evidence can still publish");
-        assert_ne!(unrelated, graph.b);
-        attempt.commit().unwrap();
     });
 }
 
-fn assert_version_hold(h: &mut Handle, history: bool, identity: bool, outcome: &str) {
-    pg19(h);
-    let rig = Rig::new(h);
-    let graph = legacy_version_graph(h, &rig, history, identity);
-    let before = version_survivors(h, &graph);
+fn assert_version_hold(h: &mut Handle, graph: &VersionGraph, outcome: &str) {
+    let before = version_survivors(h, graph);
     let mut conn = purge_connection("HUMAUX_MAINTENANCE_PG_DSN");
     assert_eq!(
         purge(&mut conn, h.tenant_id, graph.request).unwrap(),
@@ -1097,21 +1043,108 @@ fn assert_version_hold(h: &mut Handle, history: bool, identity: bool, outcome: &
         json!(["REQUESTED", "revoked", graph.body, 0, 0]),
         "HOLD leaves no physical work"
     );
-    assert_eq!(version_survivors(h, &graph), before);
+    assert_eq!(version_survivors(h, graph), before);
 }
 
 #[test]
 fn g59_4b_holds_without_lineage_proof() {
     run_db_fixture::<Fixture, _>("g59_4b_holds_without_lineage_proof", |mut h| {
-        assert_version_hold(&mut h, false, true, "VERSION_HISTORY_HOLD");
+        pg19(&mut h);
+        let rig = Rig::new(&mut h);
+        let graph = legacy_version_graph(&mut h, &rig, LegacyLineage::MissingPredecessor, true);
+        assert_version_hold(&mut h, &graph, "VERSION_HISTORY_HOLD");
     });
 }
 
 #[test]
 fn g59_4b_holds_without_derivation_identity() {
     run_db_fixture::<Fixture, _>("g59_4b_holds_without_derivation_identity", |mut h| {
-        assert_version_hold(&mut h, true, false, "DERIVATION_IDENTITY_HOLD");
+        pg19(&mut h);
+        let rig = Rig::new(&mut h);
+        let graph = legacy_version_graph(&mut h, &rig, LegacyLineage::Complete, false);
+        assert_version_hold(&mut h, &graph, "DERIVATION_IDENTITY_HOLD");
     });
+}
+
+#[test]
+fn r62_outgoing_only_legacy_target_without_history_stays_pending() {
+    run_db_fixture::<Fixture, _>(
+        "r62_outgoing_only_legacy_target_without_history_stays_pending",
+        |mut h| {
+            pg19(&mut h);
+            let rig = Rig::new(&mut h);
+            let graph =
+                legacy_version_graph(&mut h, &rig, LegacyLineage::OutgoingOnlyUnlogged, true);
+            assert_version_hold(&mut h, &graph, "VERSION_HISTORY_HOLD");
+        },
+    );
+}
+
+#[test]
+fn r62_projected_target_stays_pending() {
+    run_db_fixture::<Fixture, _>("r62_projected_target_stays_pending", |mut h| {
+        pg19(&mut h);
+        let rig = Rig::new(&mut h);
+        let graph = legacy_version_graph(&mut h, &rig, LegacyLineage::Complete, true);
+        let (tenant, workspace, point) = (h.tenant_id, h.workspace_id, Uuid::new_v4());
+        h.admin.execute(
+            "INSERT INTO projection.private_memory_points
+                (point_id,tenant_id,scope_kind,scope_id,domain,projection_kind,projection_version,
+                 embedding_version,memory_id,source_updated_at,body_sha256)
+             SELECT $1,$2,'workspace',$3,'knowledge','ingest','v1','fixture',memory_id,updated_at,
+                    decode(repeat('01',32),'hex') FROM private.memory_records WHERE tenant_id=$2 AND memory_id=$4",
+            &[&point, &tenant, &workspace, &graph.b],
+        ).unwrap();
+        assert_version_hold(&mut h, &graph, "PROJECTION_HOLD");
+        assert!(h.admin.query_one(
+            "SELECT EXISTS(SELECT FROM projection.private_memory_points WHERE tenant_id=$1 AND point_id=$2)",
+            &[&tenant, &point],
+        ).unwrap().get::<_, bool>(0));
+        h.admin
+            .execute(
+                "DELETE FROM projection.private_memory_points WHERE tenant_id=$1 AND point_id=$2",
+                &[&tenant, &point],
+            )
+            .unwrap();
+    });
+}
+
+#[test]
+fn r62_foreign_anchor_presence_does_not_change_write_refusal() {
+    run_db_fixture::<Fixture, _>(
+        "r62_foreign_anchor_presence_does_not_change_write_refusal",
+        |mut h| {
+            pg19(&mut h);
+            let foreign = Fixture::isolate().expect("foreign tenant");
+            let (tenant, workspace) = (foreign.tenant_id, foreign.workspace_id);
+            let anchored = Uuid::new_v4();
+            h.admin.execute(
+            "INSERT INTO private.memory_version_anchors(tenant_id,memory_id,erased_derivation_identity)
+             VALUES($1,$2,decode(repeat('02',32),'hex'))",
+            &[&tenant, &anchored],
+        ).unwrap();
+            let mut gateway = purge_connection("HUMAUX_GATEWAY_PG_DSN");
+            let mut refusals = Vec::new();
+            for id in [anchored, Uuid::new_v4()] {
+                let mut attempt = gateway.transaction().unwrap();
+                set_purge_tenant(&mut attempt, h.tenant_id).unwrap();
+                let error = attempt.execute(
+                "INSERT INTO private.memory_records(memory_id,tenant_id,memory_type,content,visibility_class,
+                      visibility_workspace_id,authority_class,confidence,status,asserted_at)
+                 VALUES($1,$2,'NOTE','{}','WORKSPACE_SHARED',$3,'PrivateKnowledge',1,'active',clock_timestamp())",
+                &[&id, &tenant, &workspace],
+            ).unwrap_err();
+                let db = error.as_db_error().expect("database refusal");
+                refusals.push((db.code().code().to_owned(), db.message().to_owned()));
+                attempt.rollback().unwrap();
+            }
+            assert_eq!(
+                refusals[0], refusals[1],
+                "foreign anchor presence must be indistinguishable"
+            );
+            assert_eq!(refusals[0].0, "42501");
+        },
+    );
 }
 
 #[derive(PartialEq, Eq)]

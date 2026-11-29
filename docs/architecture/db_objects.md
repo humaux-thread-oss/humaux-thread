@@ -1037,6 +1037,7 @@ written by:
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `maintenance::tests::restore_erasure`
 - (no process): `maintenance::tests::serve`
+- (no process): `private-worker::tests::distill_hop_e2e`
 - process(cargo-xtask): `adapters::confirm_token_repo`
 - process(humaux-gateway): `adapters::confirm_token_repo`
 - process(humaux-maintenance): `adapters::confirm_token_repo`
@@ -1539,6 +1540,7 @@ written by:
 - (no process): `adapters::tests::forget_race`
 - (no process): `adapters::tests::forget_repo`
 - (no process): `gateway::tests::mcp_forget`
+- (no process): `private-worker::tests::distill_hop_e2e`
 
 executed by:
 
@@ -1577,6 +1579,7 @@ written by:
 - (no process): `adapters::tests::forget_race`
 - (no process): `adapters::tests::forget_repo`
 - (no process): `gateway::tests::mcp_forget`
+- (no process): `private-worker::tests::distill_hop_e2e`
 
 executed by:
 
@@ -11388,6 +11391,7 @@ written by:
 
 executed by:
 - (no process): `gateway::tests::mcp_forget`
+- (no process): `private-worker::tests::distill_hop_e2e`
 
 ### `private.distill_output_live`
 - kind: function (SECURITY DEFINER)
@@ -11405,7 +11409,6 @@ read by:
 written by:
 
 executed by:
-- (no process): `gateway::tests::mcp_forget`
 - process(cargo-xtask): `adapters::distill_repo`
 - process(humaux-gateway): `adapters::distill_repo`
 - process(humaux-maintenance): `adapters::distill_repo`
@@ -13657,6 +13660,7 @@ read by:
 
 written by:
 - (no process): `gateway::tests::mcp_forget`
+- (no process): `private-worker::tests::distill_hop_e2e`
 
 executed by:
 
@@ -15377,6 +15381,7 @@ written by:
 - (no process): `adapters::tests::rebuild`
 - (no process): `adapters::tests::support::a2_fixture`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
+- (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::semantic_recall_wiring`
 - process(cargo-xtask): `adapters::private_projection_registry`

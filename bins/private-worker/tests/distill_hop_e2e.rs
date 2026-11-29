@@ -7,12 +7,12 @@
 //!   r=[control.current_reasoning_route_binding, ops.claim_derived_work_v2, ops.commit_seq_seq, ops.data_disclosure_sources,
 //!   ops.data_disclosures, ops.model_call_ledger, ops.private_inference_rpc_calls, private.distill_candidates,
 //!   private.memory_affects, private.memory_evidence, private.memory_records, private.memory_subject_mentions, private.memory_subjects, private.processing_runs]
-//!   w=[control.memberships, control.private_reasoning_domains, control.tenants, control.users,
+//!   w=[control.confirm_tokens, control.deletion_requests, control.deletion_targets, control.memberships, control.private_reasoning_domains, control.tenants, control.users,
 //!   control.workspace_memberships, control.workspaces, ops.outbox,
 //!   ops.reasoning_provider_health_observations, private.events, private.evidence_affects, private.evidence_objects, private.evidence_subjects,
-//!   private.identity_note_materializations, private.memory_evidence, private.memory_records, private.subject_keys, private.subjects, projection.stream_checkpoints,
+//!   private.identity_note_materializations, private.memory_evidence, private.memory_records, private.memory_version_anchors, private.subject_keys, private.subjects, projection.stream_checkpoints,
 //!   projection.stream_log, ops.jobs, ops.provider_slots] x=[control.current_reasoning_route_binding,
-//!   ops.claim_derived_work_v2], PostgreSQL(role_private_worker), PostgreSQL(owner), PostgreSQL(role_maintenance),
+//!   ops.claim_derived_work_v2, private.distill_output_identity], PostgreSQL(role_private_worker), PostgreSQL(owner), PostgreSQL(role_maintenance),
 //!   PostgreSQL(role_retrieval_worker), MiniMax, subprocess(gitleaks)]; env=[HUMAUX_MINIMAX_DNS_PINS,
 //!   HUMAUX_PRIVATE_WORKER_CANDIDATE_TTL_SECONDS, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_PG_DSN, MINIMAX_API_KEY];
 //!   modules=[adapters::affect_repo, adapters::byok, adapters::byok::ssrf,
@@ -1292,6 +1292,107 @@ fn d1_projection_indexes_every_memory_from_one_evidence() {
 // ----------------------------------------------------------------------------
 // D2 — over-ceiling candidate is rejected, never downgraded.
 // ----------------------------------------------------------------------------
+
+#[test]
+fn r62_worker_retries_only_the_unerased_output() {
+    assert_r62_worker_retry(false);
+}
+
+#[test]
+fn r62_worker_suppresses_an_accepted_output_before_purge() {
+    assert_r62_worker_retry(true);
+}
+
+fn assert_r62_worker_retry(pending: bool) {
+    let Some(mut f) = setup_db("r62_worker_retry") else {
+        return;
+    };
+    let (source, _, _) = seed_evidence(&mut f, EVIDENCE_TEXT);
+    let memory = Uuid::new_v4();
+    let repeated =
+        humaux_application::distill_execution::memory_content("The already erased output.");
+    seed_r62_retry_state(&mut f, source, memory, &repeated, pending);
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let provider = FakeProvider::new(vec![
+        r#"{"memories":[{"content":"The already erased output.","memory_type":"Fact","class":"PrivateKnowledge","confidence":0.9},{"content":"A different output from the same input.","memory_type":"Fact","class":"PrivateKnowledge","confidence":0.9}]}"#,
+    ]);
+    let report = run_pass(&rt, &f, &provider, "r62-worker");
+    assert_eq!(provider.calls(), 1);
+    assert_eq!(report.completed, 1, "{report:?}");
+    let active: Vec<serde_json::Value> = f
+        .admin
+        .query(
+            "SELECT m.content FROM private.memory_records m
+         JOIN private.memory_evidence me ON me.memory_id=m.memory_id
+         WHERE m.tenant_id=$1 AND me.evidence_id=$2 AND m.status='active' ORDER BY m.memory_id",
+            &[&f.tenant_id, &source],
+        )
+        .unwrap()
+        .into_iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert_eq!(
+        active,
+        [humaux_application::distill_execution::memory_content(
+            "A different output from the same input."
+        )],
+        "production worker rematerialized a suppressed output (pending={pending})"
+    );
+    assert_eq!(report.memories, 1);
+}
+
+fn seed_r62_retry_state(
+    f: &mut Fixture,
+    source: Uuid,
+    memory: Uuid,
+    body: &serde_json::Value,
+    pending: bool,
+) {
+    let mut txn = f.admin.transaction().unwrap();
+    if pending {
+        txn.execute(
+            "INSERT INTO private.memory_records(memory_id,tenant_id,memory_type,content,visibility_class,
+                 visibility_workspace_id,authority_class,confidence,status,asserted_at)
+             VALUES($1,$2,'FACT',$3,'WORKSPACE_SHARED',$4,'PrivateKnowledge',1,'revoked',clock_timestamp())",
+            &[&memory,&f.tenant_id,body,&f.workspace_id],
+        ).unwrap();
+        txn.execute(
+            "INSERT INTO private.memory_evidence(memory_id,evidence_id,role,grounding_mode)
+             VALUES($1,$2,'PRIMARY','SNAPSHOT')",
+            &[&memory, &source],
+        )
+        .unwrap();
+        txn.execute(
+            "UPDATE private.memory_version_anchors SET live_derivation_identity=private.distill_output_identity($1,$3,'FACT',$4)
+              WHERE tenant_id=$1 AND memory_id=$2",
+            &[&f.tenant_id,&memory,&source,body],
+        ).unwrap();
+        let request = Uuid::new_v4();
+        let token: Uuid = txn.query_one(
+            "INSERT INTO control.confirm_tokens(tenant_id,user_id,operation,target_id,nonce_sha256,
+                 issued_at,expires_at,consumed_at,workspace_id,request_sha256)
+             VALUES($1,$2,'memory.forget',$3,sha256(uuid_send($3)),now(),now()+interval '1 hour',now(),$4,sha256(uuid_send($3)))
+             RETURNING confirm_token_id", &[&f.tenant_id,&f.user_id,&request,&f.workspace_id],
+        ).unwrap().get(0);
+        txn.execute(
+            "INSERT INTO control.deletion_requests(deletion_request_id,tenant_id,scope_kind,scope_id,state,
+                  requested_by,manifest_hash,confirm_token_id,logical_deleted_at)
+             VALUES($1,$2,'MEMORY',$3,'REQUESTED',$4,sha256(uuid_send($3)),$5,now())",
+            &[&request,&f.tenant_id,&memory,&f.user_id,&token],
+        ).unwrap();
+        txn.execute(
+            "INSERT INTO control.deletion_targets(request_id,tenant_id,kind,id) VALUES($1,$2,'MEMORY',$3)",
+            &[&request,&f.tenant_id,&memory],
+        ).unwrap();
+    } else {
+        txn.execute(
+            "INSERT INTO private.memory_version_anchors(tenant_id,memory_id,erased_derivation_identity)
+             VALUES($1,$2,private.distill_output_identity($1,$3,'FACT',$4))",
+            &[&f.tenant_id,&memory,&source,body],
+        ).unwrap();
+    }
+    txn.commit().unwrap();
+}
 
 #[test]
 fn d2_over_ceiling_candidate_rejected_not_downgraded() {
