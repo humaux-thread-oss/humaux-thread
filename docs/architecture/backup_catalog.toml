@@ -542,6 +542,11 @@ owner = "M18"
 basis = "M18:156; D1"
 reason = "ephemeral coordination state (D1)"
 
+["coord.startup_read_slots"]
+class = "KNOWLEDGE"
+owner = "M18"
+basis = "ADR-0142 H2; consumed startup sequences must survive restore"
+
 ["coord.task_customer_bindings"]
 class = "KNOWLEDGE"
 owner = "M18"
