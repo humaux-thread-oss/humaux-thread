@@ -227,3 +227,87 @@ run after restoring the guard. Compilation errors and missing fixtures do not co
 | Duplicate hooks make at most one read attempt. Off and exhausted-budget cases make zero. Empty and timeout cases preserve ordinary startup. The rendered section uses at most 3 items and 300 tokens, within the remaining budget. | Allow a second attempt, read while disabled or over budget, or independently bypass either item or token cap. The call-count or serialized-budget assertion fails. |
 
 Runtime gate and mutation receipts are pending the implementation card. The documentation PR supplies no runtime acceptance.
+
+## 修订 · agent 任务内显式跨项目/跨业务查询
+
+**Accepted · M11-REUSE-AGENT-LOOKUP · 2026-11-28 · Owner 原话「批 0096 agent 查询」**
+
+Owner 2026-11-28 原话：「跨项目关联：是agent查询能够看到，而不是我查询。」（Humaux `beefb944-6737-4325-b0df-698bdc6fa524`）。本修订须经 Owner 批准生效，跨业务经营经验仅在本节显式工具及其资格闸内开放。自动 R3 开工参考中的经营实践继续要求同业务、同渠道。技术参考、正式适用性、既有 `recall.search` 和 ADR-0141 本人查询沿用各自的现行契约。
+
+新增 canonical 工具按 [Baseline §78.6](../architecture/Baseline_2.9.md#786-adr--rfc) 与 [ADR-0142 H1/H5](https://github.com/humaux-thread-oss/humaux-thread/blob/63744e16202a5776b8dcbb66bd1ec5c7c309d2b1/docs/adr/0142-cross-host-startup-hook-and-mcp.md#h1--共用授权读与宿主适配) 走协议审批。Owner 批准本修订、协议审批和下列门禁均满足后，方可注册和启用。当前协议及现行授权无变更。
+
+### 资格与读取
+
+- Gateway 校验工作 agent 的凭证、现有工作区读取权限及本任务的操作授权，由 M18 当前任务记录解析项目和客户绑定。请求 ID 是选择器，查询文本与相似分只用于检索。沿用 [ADR-0102](0102-task-project-authority-and-contains-mapping.md)、[ADR-0141](0141-task-customer-reference-binding.md#读取与发布)、M08 与 RLS。只读同租户、同授权工作区内其他项目的相关经验，包含可展示的跨业务原文，冷启动允许无审核字段。
+- M11 复用现有 Recall 路径和 RRF。词项与多语语义腿各自在同一合格范围内排序、截断，随后融合。最终 R2 PostgreSQL 快照在原文读取和返回前复核授权、任务和绑定版本、客户角色与身份范围、活来源、可展示元数据及 Memory/Evidence/可达 overlay 闭包。有客户声明却缺有效绑定或绑定冲突时，本次无参考。无客户声明且无绑定时仅取可证实无客户归属的材料。闭包不可核验时省略整条。按 ADR-0141，来源元数据不可核验时仅给安全标签。
+- 每条呈现原文摘录、记录时间、可展示的来源项目和业务、「未核验」与适用时的「前提未知」。客户模式下纯当前客户的跨树条目可以返回正文，来源仅显示「其他项目·未核验」。返回、实际模型输入及客户可见日志或诊断（含错误）内，异客或混客的正文、标题、摘要、ID、来源、计数及存在信号均为零。错误使用 §52 既有通用语义，限额和可见计数只依据合格范围。交付按 ADR-0142 H5/H2 校验当前授权与版本。结果是本次调用的参考数据，禁止跨任务、版本或会话复用、写回记忆或升为规则、适用性及 Pinned。
+
+### Proposed canonical 工具 schema
+
+提议名称 `experience_lookup`。以下为工具声明的输入和成功输出 schema（MCP 错误沿用现行 envelope）。`consistency_token` 可选，使用 [ADR-0134](0134-strict-recall-read-your-writes.md) 的作用域与严格读语义。截断使用获批服务端 profile 与预算，调用方不指定客户、项目或候选深度。`source` 的可选名称仅在权威快照确认可显示时出现；跨树客户模式下该对象只含标签。schema 无来源 ID、候选总数和详细拒绝原因字段。
+
+```json
+{
+  "name": "experience_lookup",
+  "inputSchema": {
+    "type": "object",
+    "required": ["workspace_id", "task_id", "query"],
+    "additionalProperties": false,
+    "properties": {
+      "workspace_id": {"type": "string", "format": "uuid"},
+      "task_id": {"type": "string", "format": "uuid"},
+      "query": {"type": "string", "minLength": 1, "maxLength": 4096},
+      "consistency_token": {"type": "string", "minLength": 1, "maxLength": 4096}
+    }
+  },
+  "outputSchema": {
+    "type": "object",
+    "required": ["items"],
+    "additionalProperties": false,
+    "properties": {
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": ["excerpt", "recorded_at", "source", "verification"],
+          "additionalProperties": false,
+          "properties": {
+            "excerpt": {"type": "string", "minLength": 1},
+            "recorded_at": {"type": "string", "format": "date-time"},
+            "verification": {"const": "未核验"},
+            "prerequisites": {"const": "前提未知"},
+            "source": {
+              "type": "object",
+              "required": ["label"],
+              "additionalProperties": false,
+              "properties": {
+                "label": {"enum": ["同树·未核验", "其他项目·未核验"]},
+                "project_name": {"type": "string", "minLength": 1},
+                "business_name": {"type": "string", "minLength": 1}
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+### 后续验收
+
+保留 [独立冻结集](../../evals/REUSE-HOLDOUT/README.md)。另由盲态作者给出自然语言补充集，固定授权、候选预算和输出上限，对照词项与词项加语义，记录同语、跨语及改写的合格 Recall@K、误带与实际展示。覆盖同一工作区的跨业务正例及无审核字段的原文正例。
+
+真实 MCP、宿主和 PostgreSQL 使用合成 A/B 夹具。纯当前客户 A 的跨树来源必须返回正文、时间和「其他项目·未核验」，来源项目/业务名称及 ID 均省略。异客 B 与混客 A+B 的不同标记在工具响应、宿主实际序列化模型输入、客户可见日志和诊断（包括错误）均为零；加入异客高排名候选前后，可见计数与合格结果相同。覆盖跨工作区、跨租户、无有效绑定及既有自动 R3 同业务同渠道回归。
+
+| 独立注错或时序对照 | 首个应失败的断言 |
+|---|---|
+| 取消来源遮蔽 | 纯 A 跨树正文仍在，安全标签以外的来源名称或 ID 出现即失败 |
+| 仅取消词项腿排序前资格过滤 | 词项腿的饱和候选对照中，合格 A 条目被挤出该腿 Top-K 或该腿包含 B 即失败 |
+| 仅取消语义腿排序前资格过滤 | 语义腿的饱和候选对照中，合格 A 条目被挤出该腿 Top-K 或该腿包含 B 即失败 |
+| 仅取消 Memory 闭包子闸 | 从 Memory 独有异客关联取得的哨兵在任一可见面出现即失败 |
+| 仅取消 Evidence 闭包子闸 | 只由关联 Evidence 引入的混客哨兵在任一可见面出现即失败 |
+| 仅取消 overlay 闭包子闸 | 真实可达 strict token 内的异客 overlay 哨兵在任一可见面出现即失败 |
+| 真实 PG 并发拒绝对照 | 候选读后、最终授权快照取得前，另一事务分别提交撤权或 A→B 换绑；用旧授权或旧绑定得到任何参考即失败 |
+
+逐项记录故障提交、指定断言首红与恢复后的同头 CI 绿。时序对照需记录提交与快照顺序，保留同样夹具无撤权或换绑时可返回合格 A 条目的对照；快照后变更另按 ADR-0142 H2/H5 校验交付。工具实现、盲态实验、宿主及运行门禁当前均为 `NOT_RUN`。发布验收沿用 [Baseline §69](../architecture/Baseline_2.9.md#69-definition-of-done)。
