@@ -21,8 +21,8 @@ BEGIN
        SET live_derivation_identity = private.distill_output_identity(
            NEW.tenant_id, v_source, NEW.memory_type, NEW.content
        )
-     WHERE tenant_id = NEW.tenant_id AND live_memory_id = NEW.memory_id
-       AND live_derivation_identity IS NULL;
+     WHERE tenant_id = NEW.tenant_id AND memory_id = NEW.memory_id
+       AND erased_derivation_identity IS NULL AND live_derivation_identity IS NULL;
     IF NOT FOUND THEN
         RAISE EXCEPTION 'distill output requires a new live anchor' USING ERRCODE = '23514';
     END IF;
