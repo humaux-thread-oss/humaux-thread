@@ -8909,20 +8909,29 @@ async fn check_context_customer_counts(
     assert_eq!(projection["completeness_ratio"], 1.0, "{projection}");
 
     let customer = startup_call(wire, args.clone()).await;
-    check_context_unverified_ticket(handle, wire, [(args, customer), (unbound_args, neutral)])
-        .await;
+    check_context_unverified_ticket(
+        handle,
+        wire,
+        [(args, customer), (unbound_args, neutral)],
+        points[1].record.evidence_id,
+    )
+    .await;
 }
 
 async fn check_context_unverified_ticket(
     handle: &mut Handle,
     wire: ContextWire<'_>,
     requests: [(Value, Value); 2],
+    foreign_evidence: Uuid,
 ) {
-    tokio::task::block_in_place(|| seed_ledger_row(handle, 5, None));
+    tokio::task::block_in_place(|| {
+        seed_ledger_row(handle, 5, None);
+        seed_context_ticket(handle, 6, Some(foreign_evidence), Some(300));
+    });
     for (args, baseline) in &requests {
-        let settled = startup_call(wire, args.clone()).await;
+        let excluded = startup_call(wire, args.clone()).await;
         for block in ["pipeline", "completeness"] {
-            assert_eq!(settled["content"][block], baseline["content"][block]);
+            assert_eq!(excluded["content"][block], baseline["content"][block]);
         }
     }
 
@@ -8932,7 +8941,7 @@ async fn check_context_unverified_ticket(
             "UPDATE private.evidence_objects SET origin_class='UserConfirmed' WHERE evidence_id=$1",
             &[&evidence],
         ).expect("leave a confirmed Evidence anchor without provable lineage");
-        seed_context_ticket(handle, 6, Some(evidence), Some(0));
+        seed_context_ticket(handle, 7, Some(evidence), Some(0));
     });
     for (args, baseline) in requests {
         let pending = startup_call(wire, args).await;

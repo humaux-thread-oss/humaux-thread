@@ -1234,23 +1234,27 @@ pub(crate) async fn stream_pipeline_counts_in_txn(
     })
 }
 
-async fn customer_stream_counts_in_txn(
+struct QualifiedContextTickets {
+    seqs: Vec<i64>,
+    memory_ids: Vec<Uuid>,
+    unverified_pending: bool,
+}
+
+async fn qualify_context_tickets_in_txn(
     txn: &mut Txn<'_>,
     key: &StreamKey,
-    authorization: &AuthorizationScope,
     customer: &CustomerContext,
-    index_family: Option<&StreamFamily>,
-    whole_stream_closed: bool,
-) -> Result<ContextDiagnostics, ErrorCode> {
+) -> Result<QualifiedContextTickets, ErrorCode> {
     let rows = bind_pipeline_key(sqlx::query(&format!(
         "SELECT s.stream_seq, o.evidence_id, ARRAY(
              SELECT me.memory_id FROM private.memory_evidence me WHERE me.evidence_id = o.evidence_id
-         ) AS memory_ids,
-         s.state IN ('ISSUED','PROCESSING','WAITING_KEY','RETRY_WAIT') AS pending
-         FROM (SELECT stream_seq, tenant_id, commit_seq, state FROM projection.stream_log
+         ) AS memory_ids, s.pending
+         FROM (SELECT stream_seq, tenant_id, commit_seq,
+                      state IN ('ISSUED','PROCESSING','WAITING_KEY','RETRY_WAIT') AS pending
+               FROM projection.stream_log
                WHERE {PIPELINE_KEY_WHERE}) s
          LEFT JOIN ops.outbox o ON o.tenant_id = s.tenant_id AND o.commit_seq = s.commit_seq
-         WHERE o.evidence_id IS NOT NULL OR s.state IN ('ISSUED','PROCESSING','WAITING_KEY','RETRY_WAIT')"
+         WHERE o.evidence_id IS NOT NULL OR s.pending"
     )), key)
         .try_map(|row| Ok((row.try_get::<i64, _>("stream_seq")?,
             row.try_get::<Option<Uuid>, _>("evidence_id")?, row.try_get::<Vec<Uuid>, _>("memory_ids")?,
@@ -1271,7 +1275,9 @@ async fn customer_stream_counts_in_txn(
         .collect();
     let evidence: HashSet<_> = closure
         .into_iter()
-        .filter_map(|(id, customer, _, source)| (customer && source).then_some(id))
+        .filter_map(|(id, customer_allowed, _, source_allowed)| {
+            (customer_allowed && source_allowed).then_some(id)
+        })
         .collect();
     let unverified_pending = rows
         .iter()
@@ -1280,12 +1286,30 @@ async fn customer_stream_counts_in_txn(
         .into_iter()
         .filter(|(_, id, _, _)| id.is_some_and(|id| evidence.contains(&id)))
         .collect();
-    let seqs: Vec<_> = admitted.iter().map(|(seq, _, _, _)| *seq).collect();
     let memory_ids: HashSet<_> = admitted
         .iter()
         .flat_map(|(_, _, ids, _)| ids.iter().copied())
         .collect();
-    let memory_ids: Vec<_> = memory_ids.into_iter().collect();
+    Ok(QualifiedContextTickets {
+        seqs: admitted.iter().map(|(seq, _, _, _)| *seq).collect(),
+        memory_ids: memory_ids.into_iter().collect(),
+        unverified_pending,
+    })
+}
+
+async fn customer_stream_counts_in_txn(
+    txn: &mut Txn<'_>,
+    key: &StreamKey,
+    authorization: &AuthorizationScope,
+    customer: &CustomerContext,
+    index_family: Option<&StreamFamily>,
+    whole_stream_closed: bool,
+) -> Result<ContextDiagnostics, ErrorCode> {
+    let QualifiedContextTickets {
+        seqs,
+        memory_ids,
+        unverified_pending,
+    } = qualify_context_tickets_in_txn(txn, key, customer).await?;
     let memories = customer
         .eligible(txn, key.tenant_id.0, &memory_ids, true)
         .await?;
