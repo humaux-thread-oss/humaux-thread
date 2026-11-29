@@ -225,6 +225,358 @@ impl<'tcx> Calls<'_, 'tcx> {
             .map(|adt| adt.did())
     }
 
+    fn w2_item(&self, id: DefId, owner: &str, name: &str, kind: DefKind) -> bool {
+        let tcx = self.tcx;
+        tcx.def_kind(id) == kind
+            && !tcx.def_span(id).from_expansion()
+            && tcx.item_name(id).as_str() == name
+            && self.inherent_self(id).is_some_and(|adt| {
+                self.canonical_name(adt) == owner && !tcx.def_span(adt).from_expansion()
+            })
+    }
+
+    fn w2_resolved(&self, expr: &Expr<'_>) -> Option<DefId> {
+        if expr.span.from_expansion() {
+            return None;
+        }
+        let ExprKind::Path(ref path) = expr.kind else {
+            return None;
+        };
+        self.tcx
+            .typeck(self.typeck_root)
+            .qpath_res(path, expr.hir_id)
+            .opt_def_id()
+    }
+
+    fn w2_field(
+        &self,
+        expr: &'tcx Expr<'tcx>,
+        owner: &str,
+        name: &str,
+    ) -> Option<&'tcx Expr<'tcx>> {
+        let ExprKind::Struct(_, fields, rustc_hir::StructTailExpr::None) = expr.kind else {
+            return None;
+        };
+        if expr.span.from_expansion()
+            || self
+                .tcx
+                .typeck(self.typeck_root)
+                .expr_ty(expr)
+                .ty_adt_def()
+                .is_none_or(|adt| self.canonical_name(adt.did()) != owner)
+        {
+            return None;
+        }
+        let field = fields
+            .iter()
+            .find(|field| field.ident.name.as_str() == name)?;
+        (!field.span.from_expansion()).then_some(field.expr)
+    }
+
+    fn w2_reader_invocation(&self, body: &'tcx rustc_hir::Body<'tcx>) -> Option<Span> {
+        let [receiver] = body.params else { return None };
+        let rustc_hir::PatKind::Binding(_, self_id, _, None) = receiver.pat.kind else {
+            return None;
+        };
+        let ExprKind::Block(block, _) = body.value.kind else {
+            return None;
+        };
+        let tail = block
+            .expr
+            .filter(|expr| block.stmts.is_empty() && !expr.span.from_expansion())?;
+        let ExprKind::Call(reader, [pool]) = tail.kind else {
+            return None;
+        };
+        let ExprKind::Field(factories, field) = reader.kind else {
+            return None;
+        };
+        let ExprKind::Field(base, slot) = factories.kind else {
+            return None;
+        };
+        let ExprKind::Call(clone, [borrow]) = pool.kind else {
+            return None;
+        };
+        let ExprKind::AddrOf(_, rustc_hir::Mutability::Not, pool) = borrow.kind else {
+            return None;
+        };
+        let ExprKind::Field(pool_base, pool_slot) = pool.kind else {
+            return None;
+        };
+        (field.name.as_str() == "reader"
+            && slot.name.as_str() == "1"
+            && pool_slot.name.as_str() == "0"
+            && self.h3e_local(base) == Some(self_id)
+            && self.h3e_local(pool_base) == Some(self_id)
+            && self
+                .w2_resolved(clone)
+                .is_some_and(|id| self.canonical_name(id) == "core::clone::Clone::clone")
+            && [reader, factories, base, borrow, pool, pool_base]
+                .iter()
+                .all(|expr| !expr.span.from_expansion()))
+        .then_some(tail.span)
+    }
+
+    fn w2_bootstrap_injection(&self) -> Option<(&'tcx Expr<'tcx>, DefId)> {
+        const FACTORIES: &str = "humaux_gateway::bootstrap::ContinuityFactories";
+        const WIRING: &str = "humaux_gateway::bootstrap::McpWiring";
+        let body = self.tcx.hir_body_owned_by(self.owner);
+        let [parameter] = body.params else {
+            return None;
+        };
+        let rustc_hir::PatKind::Binding(_, input, _, None) = parameter.pat.kind else {
+            return None;
+        };
+        let ExprKind::Block(block, _) = body.value.kind else {
+            return None;
+        };
+        let factory = self.w2_field(
+            block.expr.filter(|_| block.stmts.is_empty())?,
+            WIRING,
+            "continuity",
+        )?;
+        let ExprKind::Call(callee, [pool, reference]) = factory.kind else {
+            return None;
+        };
+        let ExprKind::AddrOf(_, rustc_hir::Mutability::Not, binding) = reference.kind else {
+            return None;
+        };
+        let ctor = self.w2_resolved(callee)?;
+        let postgres = self.w2_resolved(binding)?;
+        (!factory.span.from_expansion()
+            && !reference.span.from_expansion()
+            && matches!(self.tcx.def_kind(ctor), DefKind::Ctor(..))
+            && self.canonical_name(self.tcx.parent(ctor))
+                == "humaux_gateway::bootstrap::ContinuityFactory"
+            && self.h3e_local(pool) == Some(input)
+            && self.w2_item(postgres, FACTORIES, "POSTGRES", DefKind::AssocConst))
+        .then_some((binding, postgres))
+    }
+
+    fn w2_composition_root(&self) -> Option<(&'tcx Expr<'tcx>, DefId)> {
+        const APPLICATION: &str = "humaux_gateway::mcp_application::GatewayMcpApplication";
+        let find = format!("{APPLICATION}::new_wired");
+        let calls = self.h3e_calls(&find);
+        let [call] = calls.as_slice() else {
+            return None;
+        };
+        let ExprKind::Call(callee, [_, _, wiring, ..]) = call.kind else {
+            return None;
+        };
+        let application = self.w2_resolved(callee)?;
+        if !self.w2_item(application, APPLICATION, "new_wired", DefKind::AssocFn) {
+            return None;
+        }
+        let ExprKind::Call(callee, [_]) = wiring.kind else {
+            return None;
+        };
+        let wiring_id = self.w2_resolved(callee)?;
+        if !self.w2_item(
+            wiring_id,
+            "humaux_gateway::bootstrap::McpWiring",
+            "new",
+            DefKind::AssocFn,
+        ) || call.span.from_expansion()
+            || wiring.span.from_expansion()
+        {
+            return None;
+        }
+        // This call must initialize a top-level local in the async composition body.
+        // Only transparent Rust desugaring and the existing application builders may wrap it.
+        let tcx = self.tcx;
+        let body = tcx.hir_body_owned_by(self.owner).value;
+        let ExprKind::Closure(closure) = body.kind else {
+            return None;
+        };
+        let ExprKind::Block(desugared, _) = tcx.hir_body(closure.body).value.kind else {
+            return None;
+        };
+        let ExprKind::DropTemps(user_body) = desugared.expr?.kind else {
+            return None;
+        };
+        let ExprKind::Block(root, _) = user_body.kind else {
+            return None;
+        };
+        let mut value = *call;
+        for (_, node) in tcx.hir_parent_iter(call.hir_id) {
+            match node {
+                Node::Expr(parent)
+                    if match parent.kind {
+                        ExprKind::DropTemps(inner) => inner.hir_id == value.hir_id,
+                        ExprKind::Match(scrutinee, _, rustc_hir::MatchSource::TryDesugar(_)) => {
+                            scrutinee.hir_id == value.hir_id
+                        }
+                        ExprKind::Call(_, [argument]) => {
+                            argument.hir_id == value.hir_id
+                                && self
+                                    .called(parent, self.typeck_root)
+                                    .is_some_and(|id| Some(id) == tcx.lang_items().branch_fn())
+                        }
+                        ExprKind::MethodCall(_, receiver, _, _) => {
+                            receiver.hir_id == value.hir_id
+                                && !parent.span.from_expansion()
+                                && self.called(parent, self.typeck_root).is_some_and(|id| {
+                                    self.inherent_self(id).is_some_and(|adt| {
+                                        (self.canonical_name(adt) == APPLICATION
+                                            && tcx.item_name(id).as_str().starts_with("with_"))
+                                            || (tcx.is_diagnostic_item(sym::Result, adt)
+                                                && tcx.item_name(id).as_str() == "map_err")
+                                    })
+                                })
+                        }
+                        _ => false,
+                    } =>
+                {
+                    value = parent
+                }
+                Node::LetStmt(binding)
+                    if binding.els.is_none()
+                        && binding.init.is_some_and(|init| init.hir_id == value.hir_id)
+                        && root.stmts.iter().any(|stmt| {
+                            matches!(stmt.kind,
+                        rustc_hir::StmtKind::Let(local) if local.hir_id == binding.hir_id)
+                        }) =>
+                {
+                    let rustc_hir::PatKind::Binding(_, local, _, None) = binding.pat.kind else {
+                        return None;
+                    };
+                    return self
+                        .w2_runtime_uses(root.expr?, local)
+                        .then_some((wiring, wiring_id));
+                }
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    fn w2_runtime_uses(&self, returned: &Expr<'tcx>, local: rustc_hir::HirId) -> bool {
+        let origin = || {
+            let ExprKind::Call(ok, [runtime]) = returned.kind else {
+                return None;
+            };
+            let ok = self.w2_resolved(ok)?;
+            if !self.wrapper(ok) {
+                return None;
+            }
+            let adapter = self.w2_field(
+                runtime,
+                "humaux_gateway::bootstrap::GatewayRuntime",
+                "adapter",
+            )?;
+            let ExprKind::Call(new, [application, ..]) = adapter.kind else {
+                return None;
+            };
+            let new = self.w2_resolved(new)?;
+            if !self.w2_item(
+                new,
+                "humaux_protocol::mcp::McpAdapter",
+                "new",
+                DefKind::AssocFn,
+            ) {
+                return None;
+            }
+            let allocated = self.h3d_initializer(application)?;
+            let ExprKind::Call(arc_new, [input]) = allocated.kind else {
+                return None;
+            };
+            let arc_new = self.w2_resolved(arc_new)?;
+            (self.wrapper(arc_new)
+                && [returned, adapter, application, allocated, input]
+                    .iter()
+                    .all(|expr| !expr.span.from_expansion()))
+            .then_some(self.h3e_local(input)?)
+        };
+        origin() == Some(local)
+    }
+
+    fn w2_observation(&mut self, body: &'tcx rustc_hir::Body<'tcx>) {
+        const READER: &str = "humaux_adapters::continuity_read::PostgresContinuityReadPort";
+        const FACTORIES: &str = "humaux_gateway::bootstrap::ContinuityFactories";
+        let tcx = self.tcx;
+        let id = self.owner.to_def_id();
+        let result = if self.w2_item(id, READER, "FACTORY", DefKind::AssocConst) {
+            self.w2_resolved(body.value)
+                .filter(|target| {
+                    self.w2_item(*target, READER, "new", DefKind::AssocFn)
+                        && tcx.inherent_impl_of_assoc(*target) == tcx.inherent_impl_of_assoc(id)
+                })
+                .map(|target| ("adapter-reader", body.value.span, target))
+        } else if self.canonical_name(id)
+            == "humaux_adapters::continuity_repo::CONTINUITY_PUBLISHER_FACTORY"
+            && !tcx.def_span(id).from_expansion()
+        {
+            self.w2_resolved(body.value)
+                .filter(|target| {
+                    self.canonical_name(*target)
+                        == "humaux_adapters::continuity_repo::facet_publication"
+                        && !tcx.def_span(*target).from_expansion()
+                })
+                .map(|target| ("adapter-publisher", body.value.span, target))
+        } else if self.w2_item(id, FACTORIES, "POSTGRES", DefKind::AssocConst) {
+            let fields = [
+                ("reader", "startup-reader"),
+                ("publisher", "startup-publisher"),
+            ];
+            for (field, edge) in fields {
+                if let Some(value) = self.w2_field(body.value, FACTORIES, field)
+                    && let Some(target) = self.w2_resolved(value)
+                    && (if field == "reader" {
+                        self.w2_item(target, READER, "FACTORY", DefKind::AssocConst)
+                    } else {
+                        self.canonical_name(target)
+                            == "humaux_adapters::continuity_repo::CONTINUITY_PUBLISHER_FACTORY"
+                            && !tcx.def_span(target).from_expansion()
+                    })
+                {
+                    self.w2_receipt(edge, value.span, target);
+                }
+            }
+            None
+        } else if self.w2_item(
+            id,
+            "humaux_gateway::bootstrap::ContinuityFactory",
+            "reader",
+            DefKind::AssocFn,
+        ) {
+            self.w2_reader_invocation(body)
+                .map(|span| ("invoke-reader", span, id))
+        } else if self.w2_item(
+            id,
+            "humaux_gateway::bootstrap::McpWiring",
+            "new",
+            DefKind::AssocFn,
+        ) {
+            self.w2_bootstrap_injection()
+                .map(|(binding, target)| ("wiring", binding.span, target))
+        } else if self.w2_item(
+            id,
+            "humaux_gateway::bootstrap::GatewayBootstrap",
+            "build",
+            DefKind::AssocFn,
+        ) {
+            self.w2_composition_root()
+                .map(|(wiring, target)| ("composition", wiring.span, target))
+        } else {
+            None
+        };
+        if let Some((edge, span, target)) = result {
+            self.w2_receipt(edge, span, target);
+        }
+    }
+
+    fn w2_receipt(&mut self, edge: &str, span: Span, target: DefId) {
+        let source = self.position(span);
+        let owner = self.position(self.tcx.def_span(self.owner));
+        let definition = self.position(self.tcx.def_span(target));
+        let owner_id = self.tcx.def_path_hash(self.owner.to_def_id());
+        let target_id = self.tcx.def_path_hash(target);
+        writeln!(
+            self.output,
+            "w2-binding\t{edge}\t{source}\t{owner}\t{definition}\t{owner_id:?}\t{target_id:?}"
+        )
+        .expect("write W2 compiler binding");
+    }
+
     fn immediate_kind(&self, id: DefId) -> Option<&'static str> {
         let receiver = self.inherent_self(id)?;
         match self.tcx.item_name(id).as_str() {
@@ -3332,6 +3684,12 @@ impl Callbacks for Probe {
                 )
                 .expect("write H2 pure body");
             }
+            if matches!(
+                self.crate_name.as_str(),
+                "humaux_adapters" | "humaux_gateway"
+            ) {
+                calls.w2_observation(body);
+            }
             calls.visit_body(body);
         }
         writeln!(
@@ -3347,6 +3705,83 @@ impl Callbacks for Probe {
         self.output.flush().expect("flush H2 compiler unit");
         Compilation::Continue
     }
+}
+
+fn verify_w2_bindings(raw: &std::path::Path) -> Result<(), String> {
+    let mut edges = HashMap::<String, Vec<(String, String)>>::new();
+    for receipt in fs::read_dir(raw).map_err(|error| error.to_string())? {
+        let file = receipt.map_err(|error| error.to_string())?.path();
+        let contents = fs::read_to_string(&file).map_err(|error| error.to_string())?;
+        for row in contents
+            .lines()
+            .filter_map(|line| line.strip_prefix("w2-binding\t"))
+        {
+            let fields: Vec<_> = row.split('\t').collect();
+            let [edge, _, _, _, owner, target] = fields.as_slice() else {
+                return Err(format!("invalid W2 compiler binding in {}", file.display()));
+            };
+            edges
+                .entry((*edge).into())
+                .or_default()
+                .push(((*owner).into(), (*target).into()));
+        }
+    }
+    for (edge, diagnostic, selected) in [
+        (
+            "invoke-reader",
+            "W2 reader must call only the injected PostgreSQL reader factory",
+            &[][..],
+        ),
+        (
+            "adapter-reader",
+            "W2 bootstrap must bind the exact PostgreSQL reader constructor (adapter)",
+            &[],
+        ),
+        (
+            "startup-reader",
+            "W2 bootstrap must bind the exact PostgreSQL reader constructor (startup)",
+            &["adapter-reader"],
+        ),
+        (
+            "adapter-publisher",
+            "W2 adapter must bind the exact PostgreSQL publisher factory",
+            &[],
+        ),
+        (
+            "startup-publisher",
+            "W2 startup must bind the exact PostgreSQL publisher factory",
+            &["adapter-publisher"],
+        ),
+        (
+            "wiring",
+            "W2 production composition root must inject the reader factory (wiring)",
+            &["startup-reader", "startup-publisher"],
+        ),
+        (
+            "composition",
+            "W2 production composition root must inject the reader factory (startup)",
+            &["wiring"],
+        ),
+    ] {
+        let matches = edges.get(edge).map_or(&[][..], Vec::as_slice);
+        let [(_, target)] = matches else {
+            return Err(format!(
+                "{diagnostic}: expected one active binding, got {}",
+                matches.len()
+            ));
+        };
+        for declaration in selected {
+            if edges.get(*declaration).is_none_or(|definitions| {
+                !matches!(definitions.as_slice(),
+                [(owner, _)] if owner == target)
+            }) {
+                return Err(format!(
+                    "{diagnostic}: selected definition does not match {declaration}"
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn seal_job_receipts(fixture: bool) -> std::io::Result<()> {
@@ -3399,6 +3834,17 @@ fn seal_job_receipts(fixture: bool) -> std::io::Result<()> {
 fn main() -> std::process::ExitCode {
     let mut args: Vec<_> = std::env::args().collect();
     args.remove(0);
+    if let [mode, raw] = args.as_slice()
+        && mode == "--verify-w2-bindings"
+    {
+        return match verify_w2_bindings(std::path::Path::new(raw)) {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
     if args == ["--seal-h2-job"] || args == ["--seal-h2-fixture-job"] {
         assert_eq!(std::env::var("GITHUB_ACTIONS").as_deref(), Ok("true"));
         seal_job_receipts(args == ["--seal-h2-fixture-job"]).expect("seal native H2 job receipts");
