@@ -8462,6 +8462,134 @@ async fn check_startup_ryw(
 }
 
 #[test]
+#[ignore = "lane(a:request_guard) requires isolated PostgreSQL, the pinned scanner and disposable Qdrant"]
+fn context_counts_only_qualified_customer_projection() {
+    run_db_fixture::<Fixture, _>("context_customer_index_counts", |mut handle| {
+        let mut harness = recall_harness(&mut handle, "context_customer_counts");
+        let ([project, ..], task, points) = seed_recall_project_fixture_with_types(
+            &mut handle,
+            REUSE_R3_QUERY,
+            |i| json!({"key_claim": format!("projection count fixture {i}")}),
+            &["LESSON"; 4],
+        );
+        let own = seed_startup_customer(&mut handle, "Index current customer");
+        let foreign = seed_startup_customer(&mut handle, "Index other customer");
+        declare_fixture_evidence(&mut handle, points[0].record.evidence_id, own);
+        declare_fixture_evidence(&mut handle, points[1].record.evidence_id, foreign);
+        link_memory_subject(&mut handle, points[2].record.memory_id, own);
+        declare_fixture_evidence(&mut handle, points[2].record.evidence_id, foreign);
+        change_startup_fixture_binding(
+            &mut handle,
+            task,
+            project,
+            Some(own),
+            &[own],
+            points[0].record.evidence_id,
+        );
+        seed_ledger_row(&mut handle, 1, Some(points[0].record.evidence_id));
+        let runtime = handle.rt.handle().clone();
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            runtime.block_on(async {
+                create_semantic_collection(
+                    &harness.transport,
+                    &harness.registry,
+                    &harness.collection,
+                )
+                .await;
+                upsert_recall_points(&harness, &handle, &points[..1]).await;
+                let (address, server) = start(harness.app.take().unwrap()).await;
+                let wire = ContextWire {
+                    address,
+                    bearer: &harness.bearer,
+                    legacy: false,
+                };
+                check_context_customer_counts(&mut handle, wire, &harness, task, &points).await;
+                stop_server(server).await.expect("server shutdown");
+            });
+        }));
+        runtime.block_on(delete_semantic_collection(
+            &harness.transport,
+            &harness.registry,
+            &harness.collection,
+        ));
+        finish_recall_project_fixture(&mut handle, run);
+    });
+}
+
+async fn check_context_customer_counts(
+    handle: &mut Handle,
+    wire: ContextWire<'_>,
+    harness: &RecallHarness,
+    task: Uuid,
+    points: &[RecallPoint],
+) {
+    let args = json!({"workspace_id": handle.workspace_id, "task_id": task});
+    let before = startup_call(wire, args.clone()).await;
+    let projection = &before["content"]["pipeline"]["projection"];
+    for field in [
+        "expected",
+        "done",
+        "points_expected",
+        "points_settled",
+        "visible",
+    ] {
+        assert_eq!(
+            projection[field], 1,
+            "pure current customer: {field}: {projection}"
+        );
+    }
+    assert_eq!(projection["completeness_ratio"], 1.0, "{projection}");
+    assert_eq!(projection["current"], true, "{projection}");
+
+    let unbound_args = json!({"workspace_id": handle.workspace_id});
+    let unbound_before = startup_call(wire, unbound_args.clone()).await;
+    tokio::task::block_in_place(|| {
+        for point in &points[1..3] {
+            seed_ledger_row(handle, point.seq, Some(point.record.evidence_id));
+        }
+    });
+    upsert_recall_points(harness, handle, &points[1..3]).await;
+    let after = startup_call(wire, args).await;
+    assert_eq!(
+        after["content"]["pipeline"]["projection"]["visible"], projection["visible"],
+        "foreign and mixed Qdrant points must contribute zero"
+    );
+    for block in ["pipeline", "completeness"] {
+        assert_eq!(
+            after["content"][block], before["content"][block],
+            "foreign and mixed material changed {block}"
+        );
+    }
+
+    let unbound_after = startup_call(wire, unbound_args.clone()).await;
+    for block in ["pipeline", "completeness"] {
+        assert_eq!(
+            unbound_after["content"][block], unbound_before["content"][block],
+            "customer-free mode changed {block}"
+        );
+    }
+    tokio::task::block_in_place(|| {
+        seed_ledger_row(handle, points[3].seq, Some(points[3].record.evidence_id))
+    });
+    upsert_recall_points(harness, handle, &points[3..]).await;
+    let neutral = startup_call(wire, unbound_args).await;
+    let projection = &neutral["content"]["pipeline"]["projection"];
+    for field in [
+        "expected",
+        "done",
+        "points_expected",
+        "points_settled",
+        "visible",
+    ] {
+        assert_eq!(
+            projection[field], 1,
+            "customer-free material: {field}: {projection}"
+        );
+    }
+    assert_eq!(projection["completeness_ratio"], 1.0, "{projection}");
+}
+
+#[test]
 #[ignore = "lane(a:request_guard) requires isolated PostgreSQL and the pinned scanner"]
 fn context_strict_recent_uses_confirmed_task_customer() {
     run_db_fixture::<Fixture, _>("adr0141_recent_customer", |mut handle| {
