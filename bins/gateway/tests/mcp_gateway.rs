@@ -13081,7 +13081,7 @@ fn concurrent_wiring_continuity(
 }
 
 #[test]
-fn wiring_continuity_production_read_publish_and_cas() {
+fn d15_wiring_continuity_production_read_publish_and_cas() {
     run_db_fixture::<Fixture, _>(
         "wiring_continuity_production_read_publish_and_cas",
         |mut a| {
@@ -14955,7 +14955,7 @@ fn mint_candidate_token(operation: &str, candidate_id: Uuid, first_call: (u16, V
 
 #[test]
 #[allow(clippy::too_many_lines)] // One HTTP fixture carries the whole confirm acceptance gate.
-fn native_mcp_memory_confirm_promotes_candidate_to_user_confirmed_evidence() {
+fn d15_native_mcp_memory_confirm_promotes_candidate_to_user_confirmed_evidence() {
     let _metrics = CONTEXT_METRIC_TEST_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -17845,7 +17845,7 @@ fn listed_subject_ids(listed: &Value) -> BTreeSet<String> {
 // One HTTP fixture pair carries the whole card-8 gateway gate.
 // ponytail: nesting past clippy.toml's 5 (§78.4 / G-M01-8, measured 39973585345); M01-6 refactors nothing
 #[allow(clippy::excessive_nesting)]
-fn native_mcp_subject_registry_declaration_and_linkage_acceptance() {
+fn d15_native_mcp_subject_registry_declaration_and_linkage_acceptance() {
     let _metrics = CONTEXT_METRIC_TEST_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
