@@ -351,7 +351,7 @@ impl OAuthExchange {
         txn.lookup_client(client_id).await
     }
 
-    /// RFC 7009 §2: present either token type, then close its client-bound grant.
+    /// RFC 7009 §2.1: the token type hint is advisory.
     pub async fn revoke_token(
         &self,
         keys: &TokenKeys,

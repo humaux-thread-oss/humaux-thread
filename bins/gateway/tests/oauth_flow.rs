@@ -2289,7 +2289,7 @@ fn gateway_logs(child: &mut Child) -> String {
     let logs = String::from_utf8_lossy(&logs).into_owned();
     assert!(
         logs.contains("drain window elapsed"),
-        "capture runs through graceful shutdown: {logs}"
+        "capture runs through graceful shutdown"
     );
     logs
 }
@@ -2394,25 +2394,65 @@ fn m01_5_gateway_boot_binds_oauth_to_request_pool() {
         let consent = browser_consent(&h, address, &cookie, ORIGIN, &consent_body(&reply, "allow"));
         let refused = callback(&consent)["code"].clone();
         let wrong_verifier = refuse_wrong_verifier(&h, address, &refused);
-        let response = post(&h, address, &code_form(&h, code, &[]));
-        assert_eq!(response.status, 200, "production token exchange");
-        let tokens: Value = serde_json::from_str(&response.body).expect("token JSON");
-        denied(
-            &post(&h, address, &code_form(&h, code, &[])),
-            OAuthReason::CODE_INVALID,
-        );
-        let secrets = format!(
-            "code\t{code}\nrefused_code\t{refused}\nverifier\t{VERIFIER}\nwrong_verifier\t{wrong_verifier}\naccess\t{}\nrefresh\t{}\n",
-            raw_access(&tokens),
-            tokens["refresh_token"].as_str().unwrap()
-        );
-        let logs = gateway_logs(&mut child.0);
-        assert_eq!(
-            leaked(&logs, &secrets),
-            Vec::<String>::new(),
-            "gateway logs"
+        assert_gateway_token_exchange_logs(
+            &h,
+            address,
+            code,
+            &refused,
+            &wrong_verifier,
+            &mut child.0,
         );
     });
+}
+
+fn assert_gateway_token_exchange_logs(
+    h: &Handle,
+    address: SocketAddr,
+    code: &str,
+    refused: &str,
+    wrong_verifier: &str,
+    child: &mut Child,
+) {
+    let response = post(h, address, &code_form(h, code, &[]));
+    assert_eq!(response.status, 200, "production token exchange");
+    let tokens: Value = serde_json::from_str(&response.body).expect("token JSON");
+    denied(
+        &post(h, address, &code_form(h, code, &[])),
+        OAuthReason::CODE_INVALID,
+    );
+    let refreshed = refresh(h, address, &tokens, &h.client_id);
+    assert_eq!(refreshed.status, 200, "production refresh");
+    let refreshed: Value = serde_json::from_str(&refreshed.body).expect("refreshed token JSON");
+    let original = decode(&tokens);
+    let rotated = decode(&refreshed);
+    assert_eq!(rotated.grant_id, original.grant_id);
+    assert_eq!(rotated.scopes, original.scopes);
+    assert_eq!(rotated.resource, original.resource);
+    assert!(refreshed["refresh_token"].is_string());
+    assert!(
+        refreshed["refresh_token"] != tokens["refresh_token"],
+        "refresh token rotated"
+    );
+    let secrets = format!(
+        "code\t{code}\nrefused_code\t{refused}\nverifier\t{VERIFIER}\nwrong_verifier\t{wrong_verifier}\naccess\t{}\nrefresh\t{}\nrotated_access\t{}\nrotated_refresh\t{}\n",
+        raw_access(&tokens),
+        tokens["refresh_token"].as_str().unwrap(),
+        raw_access(&refreshed),
+        refreshed["refresh_token"].as_str().unwrap(),
+    );
+    let logs = gateway_logs(child);
+    assert_eq!(secrets.lines().count(), 8, "scan both issued token pairs");
+    assert!(
+        leaked(&logs, &secrets).is_empty(),
+        "gateway logged a fixture secret"
+    );
+    assert!(
+        leaked(
+            &format!("{logs}\n{OAUTH_LOG_CANARY}"),
+            &format!("{secrets}canary\t{OAUTH_LOG_CANARY}\n")
+        ) == ["canary"],
+        "the synthetic positive control must be detected"
+    );
 }
 
 #[test]

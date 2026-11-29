@@ -3649,6 +3649,38 @@ async fn issue_recall_test_grant(
     (grant.grant_id, client_id, bearer)
 }
 
+fn remove_fixture_oauth_grant(handle: &mut Handle, grant_id: Uuid, client_id: &str) {
+    // dep: PostgreSQL(owner) — remove only the disposable grant and its keys.
+    for sql in [
+        "DELETE FROM control.oauth_refresh_tokens WHERE grant_id=$1",
+        "DELETE FROM control.oauth_grants WHERE grant_id=$1",
+    ] {
+        handle.admin.execute(sql, &[&grant_id]).unwrap();
+    }
+    handle
+        .admin
+        .execute(
+            "DELETE FROM control.oauth_client_registrations WHERE client_id=$1",
+            &[&client_id],
+        )
+        .unwrap();
+}
+
+async fn revoke_fixture_oauth_grant(pool: &RuntimeDbPool, grant_id: Uuid) {
+    use humaux_adapters::oauth_repo::{self, RevokeReason};
+    let mut txn = oauth_repo::begin(pool)
+        .await
+        .expect("revocation transaction");
+    assert!(
+        txn.revoke_grant(grant_id, RevokeReason::UserRequest)
+            .await
+            .expect("RFC 7009 grant door")
+    );
+    txn.commit()
+        .await
+        .expect("commit revocation before delivery");
+}
+
 async fn assert_oauth_read_revocation(
     handle: &mut Handle,
     pool: &RuntimeDbPool,
@@ -3657,8 +3689,6 @@ async fn assert_oauth_read_revocation(
     barrier: &CandidateQueryBarrier,
     query: &str,
 ) {
-    use humaux_adapters::oauth_repo::{self, RevokeReason};
-
     let (grant_id, client_id, bearer) = issue_recall_test_grant(handle, pool, keys).await;
     let args = json!({"query":query,"workspace_id":handle.workspace_id,"mode":"semantic"});
     let before = tokio::task::block_in_place(|| read_window_counts(handle));
@@ -3666,45 +3696,17 @@ async fn assert_oauth_read_revocation(
     assert_eq!(status, 200, "live OAuth grant can read");
     assert!(!returned_memory_ids(assert_tool_response(&positive, ToolName::Recall)).is_empty());
     let (status, response) = barrier
-        .recall_during(address, &bearer, args.clone(), async {
-            let mut txn = oauth_repo::begin(pool)
-                .await
-                .expect("revocation transaction");
-            assert!(
-                txn.revoke_grant(grant_id, RevokeReason::UserRequest)
-                    .await
-                    .expect("RFC 7009 grant door")
-            );
-            txn.commit()
-                .await
-                .expect("commit revocation before delivery");
-        })
+        .recall_during(
+            address,
+            &bearer,
+            args.clone(),
+            revoke_fixture_oauth_grant(pool, grant_id),
+        )
         .await;
     let (next, _) = recall_call(address, Some(&bearer), args).await;
     let after = tokio::task::block_in_place(|| {
         let after = read_window_counts(handle);
-        // dep: PostgreSQL(owner) — remove only the disposable grant and its keys.
-        handle
-            .admin
-            .execute(
-                "DELETE FROM control.oauth_refresh_tokens WHERE grant_id=$1",
-                &[&grant_id],
-            )
-            .unwrap();
-        handle
-            .admin
-            .execute(
-                "DELETE FROM control.oauth_grants WHERE grant_id=$1",
-                &[&grant_id],
-            )
-            .unwrap();
-        handle
-            .admin
-            .execute(
-                "DELETE FROM control.oauth_client_registrations WHERE client_id=$1",
-                &[&client_id],
-            )
-            .unwrap();
+        remove_fixture_oauth_grant(handle, grant_id, &client_id);
         after
     });
     assert_eq!(
@@ -13363,8 +13365,77 @@ fn r61_revoke_during_pg_settlement_keeps_bmo_and_one_refused_finish() {
         let runtime_handle = handle.rt.handle().clone();
         let runtime = runtime_handle.block_on(handle.fresh_runtime()).unwrap();
         let app = application(&handle, runtime);
-        let tenant = handle.tenant_id;
-        // dep: PostgreSQL(role_gateway) — hold the fixture reservation with the actual gateway login
+        runtime_handle.block_on(async {
+            let (address, server) = start(app).await;
+            let (response, reservation) = revoke_at_read_settlement(
+                &mut handle,
+                address,
+                &credential.bearer,
+                memory.memory_id,
+                async |handle| {
+                    tokio::task::block_in_place(|| handle.revoke_service_credential(&credential));
+                },
+            )
+            .await;
+            stop_server(server).await.unwrap();
+            assert_settlement_publication_refused(&mut handle, response, reservation);
+        });
+    });
+}
+
+#[test]
+fn hook_s_m4_oauth_revoke_during_pg_settlement() {
+    run_db_fixture::<Fixture, _>("S-M4 publication revocation", |mut handle| {
+        handle.seed_current_entitlement_and_window(4);
+        let memory = handle.seed_workspace_visible_context_record();
+        let runtime = handle.rt.handle().clone();
+        runtime.block_on(async {
+            let pool = Arc::new(handle.fresh_runtime().await.expect("gateway runtime"));
+            let keys = Arc::new(
+                humaux_application::signed_token::TokenKeys::new(vec![21; 32], None)
+                    .expect("test OAuth keys"),
+            );
+            let guard = build_gateway_guard(pool.clone(), guard_settings())
+                .expect("explicit guard")
+                .with_oauth_issuer(ORIGIN.to_owned(), keys.clone());
+            let app = application_with_guard(
+                &handle,
+                Arc::new(guard),
+                pool.clone(),
+                ContextBudget::new(2_048, 1_024).expect("trusted budget"),
+            );
+            let (grant_id, client_id, bearer) =
+                issue_recall_test_grant(&handle, &pool, &keys).await;
+            let (address, server) = start_mcp_with_issuer(app, false, Some(ORIGIN)).await;
+            let (response, reservation) = revoke_at_read_settlement(
+                &mut handle,
+                address,
+                &bearer,
+                memory.memory_id,
+                async |_| {
+                    revoke_fixture_oauth_grant(&pool, grant_id).await;
+                },
+            )
+            .await;
+            stop_server(server).await.unwrap();
+            tokio::task::block_in_place(|| {
+                remove_fixture_oauth_grant(&mut handle, grant_id, &client_id)
+            });
+            assert_settlement_publication_refused(&mut handle, response, reservation);
+        });
+    });
+}
+
+async fn revoke_at_read_settlement(
+    handle: &mut Handle,
+    address: SocketAddr,
+    bearer: &str,
+    memory_id: Uuid,
+    revoke: impl AsyncFnOnce(&mut Handle),
+) -> ((u16, Value), Uuid) {
+    let tenant = handle.tenant_id;
+    let (mut blocker, mut reader, pid) = tokio::task::block_in_place(|| {
+        // dep: PostgreSQL(role_gateway) — hold the fixture reservation with the actual gateway login.
         let mut blocker = postgres::Client::connect(
             &handle.gateway_application_dsn("r61-settlement-revocation"),
             postgres::NoTls,
@@ -13374,7 +13445,9 @@ fn r61_revoke_during_pg_settlement_keeps_bmo_and_one_refused_finish() {
             .query_one("SELECT pg_backend_pid()", &[])
             .unwrap()
             .get(0);
-        let mut reader = handle.owner_client().unwrap();
+        (blocker, handle.owner_client().unwrap(), pid)
+    });
+    let (mut read_lock, mut settlement_lock) = tokio::task::block_in_place(|| {
         let mut read_lock = reader.transaction().unwrap();
         read_lock
             .batch_execute("LOCK TABLE private.memory_records IN ACCESS EXCLUSIVE MODE")
@@ -13386,51 +13459,92 @@ fn r61_revoke_during_pg_settlement_keeps_bmo_and_one_refused_finish() {
                 &[&tenant.to_string()],
             )
             .unwrap();
-        runtime_handle.block_on(async {
-            let (address, server) = start(app).await;
-            let bearer = credential.bearer.clone();
-            let body = rpc(1, "tools/call", call_params("memory", json!({"action":"get","memory_id":memory.memory_id})));
-            let request = tokio::spawn(async move {
-                raw_request(address, &tool_call_headers("memory", &bearer), &body).await
-            });
-            let reservation = tokio::task::block_in_place(|| {
-                let reservation = reserved_read_at_read_barrier(&mut read_lock, tenant, "memory.get")
-                    .expect("handler blocked with its reservation already committed");
-                settlement_lock.query_one(
-                    "SELECT reservation_id FROM control.usage_reservations
-                     WHERE tenant_id=$1 AND reservation_id=$2 FOR UPDATE",
-                    &[&tenant, &reservation],
-                ).expect("hold the exact request's settlement row");
-                read_lock.rollback().unwrap();
-                wait_for_gateway_blocked_by(&mut handle.admin, pid)
-                    .expect("post-handler authorization passed and settlement is blocked");
-                handle.revoke_service_credential(&credential);
-                settlement_lock.rollback().unwrap();
-                reservation
-            });
-            let (status, response) = request.await.unwrap();
-            stop_server(server).await.unwrap();
-            assert_eq!(status, 401, "withdrawal during settlement must suppress the output");
-            assert_eq!(response["error"]["data"]["code"], "UNAUTHORIZED");
-            assert!(response.get("result").is_none());
-            tokio::task::block_in_place(|| {
-                assert_eq!(read_window_counts(&mut handle), (0, 1), "the committed BMO is retained once");
-                let audits = handle.admin.query(
-                    "SELECT a.action,a.result FROM control.audit_events a
-                     JOIN control.usage_reservations r
-                       ON a.tenant_id=r.tenant_id AND a.request_id=r.request_id::text
-                     WHERE r.tenant_id=$1 AND r.reservation_id=$2
-                       AND a.action IN ('MCP_REQUEST_FINISHED','MCP_REQUEST_DENIED','MCP_QUOTA_CONSUMED')
-                     ORDER BY a.action",
-                    &[&tenant, &reservation],
-                ).unwrap().into_iter().map(|row| (row.get::<_, String>(0), row.get::<_, String>(1))).collect::<Vec<_>>();
-                let finished = audits.iter().filter(|(action, _)| action == "MCP_REQUEST_FINISHED")
-                    .map(|(_, result)| result.as_str()).collect::<Vec<_>>();
-                assert_eq!(finished, ["UNAUTHORIZED"], "the one FINISHED must reflect publication refusal");
-                assert_eq!(audits.iter().filter(|(action, _)| action == "MCP_QUOTA_CONSUMED").count(), 1);
-                assert!(!audits.iter().any(|(action, _)| action == "MCP_REQUEST_DENIED"));
-            });
-        });
+        (read_lock, settlement_lock)
+    });
+    let bearer = bearer.to_owned();
+    let body = rpc(
+        1,
+        "tools/call",
+        call_params("memory", json!({"action":"get","memory_id":memory_id})),
+    );
+    let request = tokio::spawn(async move {
+        raw_request(address, &tool_call_headers("memory", &bearer), &body).await
+    });
+    let reservation = tokio::task::block_in_place(|| {
+        let reservation = reserved_read_at_read_barrier(&mut read_lock, tenant, "memory.get")
+            .expect("handler blocked with its reservation already committed");
+        settlement_lock
+            .query_one(
+                "SELECT reservation_id FROM control.usage_reservations
+             WHERE tenant_id=$1 AND reservation_id=$2 FOR UPDATE",
+                &[&tenant, &reservation],
+            )
+            .expect("hold the exact request's settlement row");
+        read_lock.rollback().unwrap();
+        wait_for_gateway_blocked_by(&mut handle.admin, pid)
+            .expect("post-handler authorization passed and settlement is blocked");
+        reservation
+    });
+    revoke(handle).await;
+    tokio::task::block_in_place(|| settlement_lock.rollback().unwrap());
+    tokio::task::block_in_place(|| drop((blocker, reader)));
+    (request.await.unwrap(), reservation)
+}
+
+fn assert_settlement_publication_refused(
+    handle: &mut Handle,
+    (status, response): (u16, Value),
+    reservation: Uuid,
+) {
+    assert_eq!(
+        status, 401,
+        "withdrawal during settlement must suppress the output"
+    );
+    assert_eq!(response["error"]["data"]["code"], "UNAUTHORIZED");
+    assert!(response.get("result").is_none());
+    tokio::task::block_in_place(|| {
+        assert_eq!(
+            read_window_counts(handle),
+            (0, 1),
+            "the committed BMO is retained once"
+        );
+        let audits = handle
+            .admin
+            .query(
+                "SELECT a.action,a.result FROM control.audit_events a
+             JOIN control.usage_reservations r
+               ON a.tenant_id=r.tenant_id AND a.request_id=r.request_id::text
+             WHERE r.tenant_id=$1 AND r.reservation_id=$2
+               AND a.action IN ('MCP_REQUEST_FINISHED','MCP_REQUEST_DENIED','MCP_QUOTA_CONSUMED')
+             ORDER BY a.action",
+                &[&handle.tenant_id, &reservation],
+            )
+            .unwrap()
+            .into_iter()
+            .map(|row| (row.get::<_, String>(0), row.get::<_, String>(1)))
+            .collect::<Vec<_>>();
+        let finished = audits
+            .iter()
+            .filter(|(action, _)| action == "MCP_REQUEST_FINISHED")
+            .map(|(_, result)| result.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            finished,
+            ["UNAUTHORIZED"],
+            "the one FINISHED must reflect publication refusal"
+        );
+        assert_eq!(
+            audits
+                .iter()
+                .filter(|(action, _)| action == "MCP_QUOTA_CONSUMED")
+                .count(),
+            1
+        );
+        assert!(
+            !audits
+                .iter()
+                .any(|(action, _)| action == "MCP_REQUEST_DENIED")
+        );
     });
 }
 
