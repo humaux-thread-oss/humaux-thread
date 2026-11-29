@@ -284,7 +284,7 @@ impl CustomerContext {
             .collect())
     }
 
-    async fn read_closure(
+    pub(crate) async fn read_closure(
         &self,
         txn: &mut Txn<'_>,
         tenant: Uuid,

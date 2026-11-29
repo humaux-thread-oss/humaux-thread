@@ -753,6 +753,15 @@ fn seed_semantic_projection_ledger_row(handle: &mut Handle, seq: i64) {
 }
 
 fn seed_ledger_row(handle: &mut Handle, seq: i64, evidence: Option<Uuid>) {
+    seed_context_ticket(handle, seq, evidence, None);
+}
+
+fn seed_context_ticket(
+    handle: &mut Handle,
+    seq: i64,
+    evidence: Option<Uuid>,
+    pending_age_secs: Option<i64>,
+) {
     let commit_seq: i64 = handle
         .admin
         .query_one("SELECT nextval('ops.commit_seq_seq')", &[])
@@ -762,19 +771,33 @@ fn seed_ledger_row(handle: &mut Handle, seq: i64, evidence: Option<Uuid>) {
         .admin
         .execute(
             "INSERT INTO projection.stream_log \
-               (tenant_id,scope_kind,scope_id,domain,projection_kind,projection_version, \
-                stream_seq,commit_seq,state,settled_at) \
-             VALUES($1,'workspace',$2,'knowledge','ingest','v1',$3,$4,'DONE',clock_timestamp())",
-            &[&handle.tenant_id, &handle.workspace_id, &seq, &commit_seq],
+                   (tenant_id,scope_kind,scope_id,domain,projection_kind,projection_version, \
+                    stream_seq,commit_seq,state,issued_at,settled_at) \
+                 VALUES($1,'workspace',$2,'knowledge','ingest','v1',$3,$4, \
+                   CASE WHEN $5::bigint IS NULL THEN 'DONE' ELSE 'ISSUED' END, \
+                   clock_timestamp() - coalesce($5, 0) * interval '1 second', \
+                   CASE WHEN $5 IS NULL THEN clock_timestamp() END)",
+            &[
+                &handle.tenant_id,
+                &handle.workspace_id,
+                &seq,
+                &commit_seq,
+                &pending_age_secs,
+            ],
         )
-        .expect("owner seeds the semantic fixture's settled ledger row");
+        .expect("owner seeds the semantic fixture's ledger row");
     if let Some(evidence_id) = evidence {
+        let status = if pending_age_secs.is_some() {
+            "PENDING"
+        } else {
+            "DONE"
+        };
         handle
             .admin
             .execute(
                 "INSERT INTO ops.outbox (tenant_id, commit_seq, stream_seq, event_type, evidence_id, status) \
-                 VALUES ($1, $2, $3, 'EVIDENCE_ACCEPTED', $4, 'DONE')",
-                &[&handle.tenant_id, &commit_seq, &seq, &evidence_id],
+                 VALUES ($1, $2, $3, 'EVIDENCE_ACCEPTED', $4, $5)",
+                &[&handle.tenant_id, &commit_seq, &seq, &evidence_id, &status],
             )
             .expect("owner links the ledger row to its Evidence");
     }
@@ -8844,7 +8867,7 @@ async fn check_context_customer_counts(
         );
     }
     tokio::task::block_in_place(|| set_semantic_issued_highwater(handle, 4));
-    let broken = startup_call(wire, args).await;
+    let broken = startup_call(wire, args.clone()).await;
     assert_eq!(
         broken["content"]["completeness"]["reason"], "ledger_not_closed",
         "A1 detects four issued and three present even in a customer scope"
@@ -8869,7 +8892,7 @@ async fn check_context_customer_counts(
         seed_ledger_row(handle, points[3].seq, Some(points[3].record.evidence_id))
     });
     upsert_recall_points(harness, handle, &points[3..]).await;
-    let neutral = startup_call(wire, unbound_args).await;
+    let neutral = startup_call(wire, unbound_args.clone()).await;
     let projection = &neutral["content"]["pipeline"]["projection"];
     for field in [
         "expected",
@@ -8884,6 +8907,99 @@ async fn check_context_customer_counts(
         );
     }
     assert_eq!(projection["completeness_ratio"], 1.0, "{projection}");
+
+    let customer = startup_call(wire, args.clone()).await;
+    check_context_unverified_ticket(handle, wire, [(args, customer), (unbound_args, neutral)])
+        .await;
+}
+
+async fn check_context_unverified_ticket(
+    handle: &mut Handle,
+    wire: ContextWire<'_>,
+    requests: [(Value, Value); 2],
+) {
+    tokio::task::block_in_place(|| seed_ledger_row(handle, 5, None));
+    for (args, baseline) in &requests {
+        let settled = startup_call(wire, args.clone()).await;
+        for block in ["pipeline", "completeness"] {
+            assert_eq!(settled["content"][block], baseline["content"][block]);
+        }
+    }
+
+    tokio::task::block_in_place(|| {
+        let evidence = seed_neutral_context_evidence(handle, handle.workspace_id);
+        handle.admin.execute(
+            "UPDATE private.evidence_objects SET origin_class='UserConfirmed' WHERE evidence_id=$1",
+            &[&evidence],
+        ).expect("leave a confirmed Evidence anchor without provable lineage");
+        seed_context_ticket(handle, 6, Some(evidence), Some(0));
+    });
+    for (args, baseline) in requests {
+        let pending = startup_call(wire, args).await;
+        let completeness = &pending["content"]["completeness"];
+        assert_eq!(completeness["class"], "cannot_establish", "{pending}");
+        assert_eq!(completeness["reason"], "ledger_not_closed", "{pending}");
+        let mut expected = baseline["content"]["pipeline"].clone();
+        expected["projection"]["completeness_ratio"] = Value::Null;
+        expected["projection"]["current"] = json!(false);
+        assert_eq!(pending["content"]["pipeline"], expected, "{pending}");
+        for field in ["candidate_count", "known_lower_bound"] {
+            assert_eq!(
+                completeness[field],
+                baseline["content"]["completeness"][field]
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "lane(a:request_guard) requires isolated PostgreSQL and the pinned scanner"]
+fn context_r65_verified_neutral_ticket_uses_projection_lag() {
+    run_db_fixture::<Fixture, _>("r65_verified_neutral_lag", |mut handle| {
+        let mut harness = recall_harness(&mut handle, "r65_verified_neutral_lag");
+        let workspace = handle.workspace_id;
+        let evidence = seed_neutral_context_evidence(&mut handle, workspace);
+        seed_context_ticket(&mut handle, 1, Some(evidence), Some(300));
+        let runtime = handle.rt.handle().clone();
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            runtime.block_on(async {
+                create_semantic_collection(
+                    &harness.transport,
+                    &harness.registry,
+                    &harness.collection,
+                )
+                .await;
+                let (address, server) = start(harness.app.take().unwrap()).await;
+                let wire = ContextWire {
+                    address,
+                    bearer: &harness.bearer,
+                    legacy: false,
+                };
+                let reply = startup_call(wire, json!({"workspace_id": workspace})).await;
+                let projection = &reply["content"]["pipeline"]["projection"];
+                assert_eq!(projection["expected"], 1, "{reply}");
+                assert_eq!(projection["pending"], 1, "{reply}");
+                assert_eq!(
+                    reply["content"]["completeness"]["reason"], "projection_lag",
+                    "{reply}"
+                );
+                assert!(
+                    reply["content"]["completeness"]["degradations"]
+                        .as_array()
+                        .unwrap()
+                        .contains(&json!("PROJECTION_LAG")),
+                    "{reply}"
+                );
+                stop_server(server).await.expect("server shutdown");
+            });
+        }));
+        runtime.block_on(delete_semantic_collection(
+            &harness.transport,
+            &harness.registry,
+            &harness.collection,
+        ));
+        finish_recall_project_fixture(&mut handle, run);
+    });
 }
 
 fn with_context_diagnostics_fixture(

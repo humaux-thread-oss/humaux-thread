@@ -1240,33 +1240,50 @@ async fn customer_stream_counts_in_txn(
     authorization: &AuthorizationScope,
     customer: &CustomerContext,
     index_family: Option<&StreamFamily>,
+    whole_stream_closed: bool,
 ) -> Result<ContextDiagnostics, ErrorCode> {
     let rows = bind_pipeline_key(sqlx::query(&format!(
         "SELECT s.stream_seq, o.evidence_id, ARRAY(
              SELECT me.memory_id FROM private.memory_evidence me WHERE me.evidence_id = o.evidence_id
-         ) AS memory_ids
-         FROM (SELECT stream_seq, tenant_id, commit_seq FROM projection.stream_log
+         ) AS memory_ids,
+         s.state IN ('ISSUED','PROCESSING','WAITING_KEY','RETRY_WAIT') AS pending
+         FROM (SELECT stream_seq, tenant_id, commit_seq, state FROM projection.stream_log
                WHERE {PIPELINE_KEY_WHERE}) s
-         JOIN ops.outbox o ON o.tenant_id = s.tenant_id AND o.commit_seq = s.commit_seq
-         WHERE o.evidence_id IS NOT NULL"
+         LEFT JOIN ops.outbox o ON o.tenant_id = s.tenant_id AND o.commit_seq = s.commit_seq
+         WHERE o.evidence_id IS NOT NULL OR s.state IN ('ISSUED','PROCESSING','WAITING_KEY','RETRY_WAIT')"
     )), key)
         .try_map(|row| Ok((row.try_get::<i64, _>("stream_seq")?,
-            row.try_get::<Uuid, _>("evidence_id")?, row.try_get::<Vec<Uuid>, _>("memory_ids")?)))
+            row.try_get::<Option<Uuid>, _>("evidence_id")?, row.try_get::<Vec<Uuid>, _>("memory_ids")?,
+            row.try_get::<bool, _>("pending")?)))
         .fetch_all(&mut **txn)
         .await
         .map_err(|_| ErrorCode::DependencyUnavailable)?;
-    let evidence_ids: Vec<_> = rows.iter().map(|(_, evidence, _)| *evidence).collect();
-    let evidence = customer
-        .eligible(txn, key.tenant_id.0, &evidence_ids, false)
+    let evidence_ids: Vec<_> = rows
+        .iter()
+        .filter_map(|(_, evidence, _, _)| *evidence)
+        .collect();
+    let closure = customer
+        .read_closure(txn, key.tenant_id.0, &evidence_ids, false)
         .await?;
+    let verified: HashSet<_> = closure
+        .iter()
+        .filter_map(|&(id, _, verified, _)| verified.then_some(id))
+        .collect();
+    let evidence: HashSet<_> = closure
+        .into_iter()
+        .filter_map(|(id, customer, _, source)| (customer && source).then_some(id))
+        .collect();
+    let unverified_pending = rows
+        .iter()
+        .any(|(_, id, _, pending)| *pending && id.is_none_or(|id| !verified.contains(&id)));
     let admitted: Vec<_> = rows
         .into_iter()
-        .filter(|(_, id, _)| evidence.contains(id))
+        .filter(|(_, id, _, _)| id.is_some_and(|id| evidence.contains(&id)))
         .collect();
-    let seqs: Vec<_> = admitted.iter().map(|(seq, _, _)| *seq).collect();
+    let seqs: Vec<_> = admitted.iter().map(|(seq, _, _, _)| *seq).collect();
     let memory_ids: HashSet<_> = admitted
         .iter()
-        .flat_map(|(_, _, ids)| ids.iter().copied())
+        .flat_map(|(_, _, ids, _)| ids.iter().copied())
         .collect();
     let memory_ids: Vec<_> = memory_ids.into_iter().collect();
     let memories = customer
@@ -1324,6 +1341,13 @@ async fn customer_stream_counts_in_txn(
         })
     } else {
         None
+    };
+    // Carry the independent A1 verdict and source uncertainty across the boundary with qualified counts.
+    let ledger = match ledger {
+        LedgerClosure::Closed(counts, points) if !whole_stream_closed || unverified_pending => {
+            LedgerClosure::Broken(counts, points)
+        }
+        ledger => ledger,
     };
     Ok((ledger, pipeline, index))
 }
@@ -1393,16 +1417,15 @@ async fn context_diagnostics_in_txn(
             None,
         ));
     };
-    let (qualified, pipeline, index) =
-        customer_stream_counts_in_txn(txn, key, authorization, customer, index_family).await?;
-    // ADR-0141 §29: carry the independent A1 verdict across the customer boundary.
-    let ledger = match qualified {
-        LedgerClosure::Closed(counts, points) if !whole_stream.is_closed() => {
-            LedgerClosure::Broken(counts, points)
-        }
-        qualified => qualified,
-    };
-    Ok((ledger, pipeline, index))
+    customer_stream_counts_in_txn(
+        txn,
+        key,
+        authorization,
+        customer,
+        index_family,
+        whole_stream.is_closed(),
+    )
+    .await
 }
 
 /// §22.1 readout frozen with one enumeration manifest. `total` / `excluded_secret` describe the

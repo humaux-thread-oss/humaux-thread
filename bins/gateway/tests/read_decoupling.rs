@@ -3,7 +3,7 @@
 //! Depends-on: crates=[async-trait, axum, humaux-adapters, humaux-application, humaux-contracts, humaux-domain,
 //!   humaux-infra-cell, humaux-protocol, humaux-testkit, serde_json,
 //!   tokio, uuid]; services=[HTTP(gateway), PostgreSQL(owner) r=[ops.commit_seq_seq, ops.outbox, private.evidence_objects]
-//!   w=[control.workspaces, projection.stream_checkpoints, projection.stream_log, projection.tenant_placements],
+//!   w=[control.workspaces, ops.outbox, projection.stream_checkpoints, projection.stream_log, projection.tenant_placements],
 //!   Qdrant(*)]; env=[HUMAUX_TEST_QDRANT_PORT]; modules=[adapters::postgres, adapters::qdrant, gateway::limiter,
 //!   adapters::tests::support::operation_receipt_fixture, application::retrieval_embedding_port,
 //!   contracts::retrieval_config, domain::context, domain::dataclass, domain::error, domain::identity, gateway::context, gateway::bootstrap, gateway::guard, gateway::mcp_application, gateway::recall, gateway::remember,
@@ -620,6 +620,15 @@ fn b_shape_is_never_exact_or_current() {
                 &[&handle.tenant_id, &pair.workspace_id, &commit_seq],
             )
             .unwrap();
+        assert_eq!(
+            handle.admin.execute(
+                "INSERT INTO ops.outbox (tenant_id,commit_seq,stream_seq,event_type,evidence_id,status)
+                 SELECT tenant_id,$3,1,'EVIDENCE_ACCEPTED',evidence_id,'DONE'
+                 FROM private.evidence_objects WHERE tenant_id=$1 AND visibility_workspace_id=$2",
+                &[&handle.tenant_id, &pair.workspace_id, &commit_seq],
+            ).expect("anchor the settled ticket to the fixture's neutral Evidence"),
+            1,
+        );
         handle
             .admin
             .execute(
