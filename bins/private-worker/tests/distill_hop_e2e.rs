@@ -6,13 +6,13 @@
 //!   humaux-projection, humaux-testkit, postgres, serde_json, sha2, time, tokio, uuid]; services=[PostgreSQL(role_gateway)
 //!   r=[control.current_reasoning_route_binding, control.deletion_requests, ops.claim_derived_work_v2, ops.commit_seq_seq, ops.data_disclosure_sources,
 //!   ops.data_disclosures, ops.deletion_plan_steps, ops.memory_lifecycle_events, ops.model_call_ledger, ops.private_inference_rpc_calls, private.distill_candidates,
-//!   private.memory_affects, private.memory_evidence, private.memory_records, private.memory_subject_mentions, private.memory_subjects, private.processing_runs]
+//!   private.memory_affects, private.memory_evidence, private.memory_records, private.memory_subject_mentions, private.memory_subjects, private.memory_version_anchors, private.processing_runs]
 //!   w=[control.api_keys, control.confirm_tokens, control.memberships, control.private_reasoning_domains, control.tenants, control.users,
 //!   control.workspace_memberships, control.workspaces, ops.outbox,
 //!   ops.reasoning_provider_health_observations, private.events, private.evidence_affects, private.evidence_objects, private.evidence_subjects,
-//!   private.identity_note_materializations, private.memory_evidence, private.memory_records, private.memory_version_anchors, private.subject_keys, private.subjects, projection.stream_checkpoints,
+//!   private.identity_note_materializations, private.memory_evidence, private.memory_records, private.subject_keys, private.subjects, projection.stream_checkpoints,
 //!   projection.stream_log, ops.jobs, ops.provider_slots] x=[control.current_reasoning_route_binding, control.purge_deletion_request,
-//!   ops.claim_derived_work_v2, private.distill_output_identity], PostgreSQL(role_private_worker), PostgreSQL(owner), PostgreSQL(role_maintenance),
+//!   ops.claim_derived_work_v2], PostgreSQL(role_private_worker), PostgreSQL(owner), PostgreSQL(role_maintenance),
 //!   PostgreSQL(role_retrieval_worker), MiniMax, subprocess(gitleaks)]; env=[HUMAUX_MINIMAX_DNS_PINS,
 //!   HUMAUX_PRIVATE_WORKER_CANDIDATE_TTL_SECONDS, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_PG_DSN, MINIMAX_API_KEY];
 //!   modules=[adapters::affect_repo, adapters::byok, adapters::byok::ssrf, adapters::confirm_token_repo,
@@ -1297,7 +1297,7 @@ fn d1_projection_indexes_every_memory_from_one_evidence() {
 // D2 — over-ceiling candidate is rejected, never downgraded.
 // ----------------------------------------------------------------------------
 
-fn seed_r62_distill_output(f: &mut Fixture, source: Uuid, proved: bool) -> (Uuid, Option<Vec<u8>>) {
+fn seed_r62_legacy_output(f: &mut Fixture, source: Uuid) -> Uuid {
     let memory = Uuid::new_v4();
     let body = humaux_application::distill_execution::memory_content("The already erased output.");
     let mut txn = f.admin.transaction().unwrap();
@@ -1314,16 +1314,8 @@ fn seed_r62_distill_output(f: &mut Fixture, source: Uuid, proved: bool) -> (Uuid
         &[&memory, &f.tenant_id, &source],
     )
     .unwrap();
-    // G59-4b: stable identity issuance remains a separate card.
-    let identity = proved.then(|| {
-        txn.query_one(
-            "UPDATE private.memory_version_anchors SET live_derivation_identity=private.distill_output_identity($1,$3,'FACT',$4)
-              WHERE tenant_id=$1 AND memory_id=$2 RETURNING live_derivation_identity",
-            &[&f.tenant_id,&memory,&source,&body],
-        ).unwrap().get(0)
-    });
     txn.commit().unwrap();
-    (memory, identity)
+    memory
 }
 
 fn confirm_r62_memory(rt: &tokio::runtime::Runtime, f: &mut Fixture, memory: Uuid) -> Uuid {
@@ -1425,10 +1417,33 @@ fn purge_r62_memory(rt: &tokio::runtime::Runtime, f: &Fixture, request: Uuid) ->
     outcome
 }
 
-fn assert_r62_worker_retry(rt: &tokio::runtime::Runtime, f: &mut Fixture, source: Uuid) {
-    let provider = FakeProvider::new(vec![
-        r#"{"memories":[{"content":"The already erased output.","memory_type":"Fact","class":"PrivateKnowledge","confidence":0.9},{"content":"A different output from the same input.","memory_type":"Fact","class":"PrivateKnowledge","confidence":0.9}]}"#,
-    ]);
+const R62_ERASED: &str = "The already erased output.";
+const R62_OTHER: &str = "A different output from the same input.";
+
+fn r62_provider_response(outputs: &[&str]) -> String {
+    let memories: Vec<_> = outputs
+        .iter()
+        .map(|output| {
+            serde_json::json!({
+                "content": output,
+                "memory_type": "Fact",
+                "class": "PrivateKnowledge",
+                "confidence": 0.9,
+            })
+        })
+        .collect();
+    serde_json::json!({"memories": memories}).to_string()
+}
+
+fn assert_r62_worker_retry(
+    rt: &tokio::runtime::Runtime,
+    f: &mut Fixture,
+    source: Uuid,
+    retry_output: &str,
+    other_output: &str,
+) {
+    let response = r62_provider_response(&[retry_output, other_output]);
+    let provider = FakeProvider::new(vec![&response]);
     let report = run_pass(rt, f, &provider, "r62-worker");
     assert_eq!(provider.calls(), 1);
     assert_eq!(report.completed, 1, "{report:?}");
@@ -1446,9 +1461,7 @@ fn assert_r62_worker_retry(rt: &tokio::runtime::Runtime, f: &mut Fixture, source
         .collect();
     assert_eq!(
         active,
-        [humaux_application::distill_execution::memory_content(
-            "A different output from the same input."
-        )],
+        [serde_json::json!({"title": other_output, "key_claim": other_output})],
         "production worker rematerialized a suppressed output"
     );
     assert_eq!(report.memories, 1);
@@ -1462,10 +1475,16 @@ fn r62_worker_retries_only_the_unerased_output() {
     humaux_testkit::disposable::require_disposable(&mut f.admin).unwrap();
     let rt = tokio::runtime::Runtime::new().unwrap();
     let (source, _, _) = seed_evidence(&mut f, EVIDENCE_TEXT);
-    let (memory, identity) = seed_r62_distill_output(&mut f, source, true);
+    publish_r62_output(&rt, &f, R62_ERASED);
+    let published = r62_published_outputs(&mut f, source);
+    let [(memory, identity)] = published.as_slice() else {
+        panic!("expected one published output, got {published:?}");
+    };
+    let memory = *memory;
     let request = confirm_r62_memory(&rt, &mut f, memory);
     assert_eq!(purge_r62_memory(&rt, &f, request), "PG_PURGED");
-    assert_r62_worker_retry(&rt, &mut f, source);
+    rearm_r62_output(&mut f, source);
+    assert_r62_worker_retry(&rt, &mut f, source, R62_ERASED, R62_OTHER);
     let row = f.admin.query_one(
         "SELECT original_successor_id, live_memory_id, live_derivation_identity, erased_derivation_identity,
                 EXISTS (SELECT FROM private.memory_records WHERE tenant_id=$1 AND memory_id=$2),
@@ -1478,9 +1497,186 @@ fn r62_worker_retries_only_the_unerased_output() {
     assert_eq!(row.get::<_, Option<Uuid>>(0), None);
     assert_eq!(row.get::<_, Option<Uuid>>(1), None);
     assert_eq!(row.get::<_, Option<Vec<u8>>>(2), None);
-    assert_eq!(row.get::<_, Option<Vec<u8>>>(3), identity);
+    assert_eq!(identity.as_ref().map(Vec::len), Some(32));
+    assert_eq!(&row.get::<_, Option<Vec<u8>>>(3), identity);
     assert!(!row.get::<_, bool>(4) && !row.get::<_, bool>(5) && row.get::<_, bool>(6));
     assert_eq!(row.get::<_, String>(7), "ERASE");
+}
+
+#[test]
+fn r69_retry_suppresses_nfc_variant_after_erasure() {
+    assert_r69_format_retry_suppressed(
+        "r69_retry_suppresses_nfc_variant_after_erasure",
+        "Café fermé.",
+        "Cafe\u{0301} ferme\u{0301}.",
+        "Café fermé?",
+    );
+}
+
+#[test]
+fn r69_retry_suppresses_whitespace_variant_after_erasure() {
+    assert_r69_format_retry_suppressed(
+        "r69_retry_suppresses_whitespace_variant_after_erasure",
+        "Work starts at nine.",
+        "Work\u{00a0} starts  at\t nine.",
+        "work starts at nine.",
+    );
+}
+
+#[test]
+fn r69_commit_rejects_multiple_sources_without_partial_output() {
+    let Some(mut f) = setup_db("r69_commit_rejects_multiple_sources_without_partial_output") else {
+        return;
+    };
+    humaux_testkit::disposable::require_disposable(&mut f.admin).unwrap();
+    let (primary, _, _) = seed_evidence(&mut f, EVIDENCE_TEXT);
+    let (supporting, _, _) = seed_evidence(&mut f, "A second grounding source.");
+    let memory = Uuid::new_v4();
+    let body = humaux_application::distill_execution::memory_content(R62_ERASED);
+    // dep: PostgreSQL(role_private_worker) — 0324 binds signing to the inserting role
+    let mut worker = Client::connect(&dsn_as_role(&f.dsn, "role_private_worker"), NoTls).unwrap();
+    // dep: PostgreSQL(role_private_worker) — establish the real worker transaction scope
+    let mut txn = worker.transaction().unwrap();
+    txn.query_one(
+        "SELECT set_config('humaux.tenant_id',$1,true), set_config('humaux.user_id',$2,true)",
+        &[&f.tenant_id.to_string(), &f.user_id.to_string()],
+    )
+    .unwrap();
+    assert_eq!(
+        txn.execute(
+            "INSERT INTO private.memory_records(memory_id,tenant_id,memory_type,content,visibility_class,
+                 visibility_workspace_id,authority_class,confidence,status,asserted_at,epistemic_status)
+             VALUES($1,$2,'FACT',$3,'WORKSPACE_SHARED',$4,'PrivateKnowledge',1,'active',clock_timestamp(),'INTERPRETATION')",
+            &[&memory, &f.tenant_id, &body, &f.workspace_id],
+        ).unwrap(),
+        1
+    );
+    assert_eq!(
+        txn.execute(
+            "INSERT INTO private.memory_evidence(memory_id,evidence_id,role,grounding_mode,recorded_version)
+             SELECT $1, e.evidence_id, link.role, 'IMMUTABLE', encode(e.payload_sha256,'hex')
+               FROM (VALUES ($3::uuid, 'PRIMARY'), ($4::uuid, 'SUPPORTING')) AS link(evidence_id, role)
+               JOIN private.evidence_objects e ON e.tenant_id=$2 AND e.evidence_id=link.evidence_id",
+            &[&memory, &f.tenant_id, &primary, &supporting],
+        ).unwrap(),
+        2
+    );
+    let commit = txn.commit();
+    let counts = f.admin.query_one(
+        "SELECT (SELECT count(*) FROM private.memory_records WHERE tenant_id=$1 AND memory_id=$2),
+                (SELECT count(*) FROM private.memory_evidence WHERE memory_id=$2),
+                (SELECT count(*) FROM private.memory_version_anchors WHERE tenant_id=$1 AND memory_id=$2)",
+        &[&f.tenant_id, &memory],
+    ).unwrap();
+    let error = commit.expect_err("0324 must refuse the second source at commit");
+    let error = error.as_db_error().unwrap();
+    assert_eq!(error.code().code(), "23514");
+    assert_eq!(
+        error.message(),
+        "distill output requires one same-tenant PRIMARY source"
+    );
+    let counts: [i64; 3] = [counts.get(0), counts.get(1), counts.get(2)];
+    assert_eq!(counts, [0; 3]);
+}
+
+fn assert_r69_format_retry_suppressed(
+    test_name: &str,
+    first_output: &str,
+    retry_output: &str,
+    other_output: &str,
+) {
+    let Some(mut f) = setup_db(test_name) else {
+        return;
+    };
+    humaux_testkit::disposable::require_disposable(&mut f.admin).unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (source, _, _) = seed_evidence(&mut f, EVIDENCE_TEXT);
+    publish_r62_output(&rt, &f, first_output);
+    let published = r62_published_outputs(&mut f, source);
+    let [(memory, Some(_))] = published.as_slice() else {
+        panic!("expected one signed output, got {published:?}");
+    };
+    let request = confirm_r62_memory(&rt, &mut f, *memory);
+    assert_eq!(purge_r62_memory(&rt, &f, request), "PG_PURGED");
+    rearm_r62_output(&mut f, source);
+    assert_r62_worker_retry(&rt, &mut f, source, retry_output, other_output);
+}
+
+fn publish_r62_output(rt: &tokio::runtime::Runtime, f: &Fixture, output: &str) {
+    let response = r62_provider_response(&[output]);
+    let provider = FakeProvider::new(vec![&response]);
+    let report = run_pass(rt, f, &provider, "r62-publish");
+    assert_eq!(provider.calls(), 1);
+    assert_eq!((report.completed, report.memories), (1, 1), "{report:?}");
+}
+
+fn r62_published_outputs(f: &mut Fixture, source: Uuid) -> Vec<(Uuid, Option<Vec<u8>>)> {
+    f.admin.query(
+        "SELECT m.memory_id, a.live_derivation_identity
+         FROM private.memory_records m
+         JOIN private.memory_evidence me ON me.memory_id = m.memory_id
+         JOIN private.memory_version_anchors a ON a.tenant_id = m.tenant_id AND a.memory_id = m.memory_id
+         WHERE m.tenant_id = $1 AND me.evidence_id = $2
+         ORDER BY m.content ->> 'key_claim', m.memory_id",
+        &[&f.tenant_id, &source],
+    ).unwrap().iter().map(|row| (row.get(0), row.get(1))).collect()
+}
+
+fn rearm_r62_output(f: &mut Fixture, source: Uuid) {
+    let job = job_of(f, source);
+    let mut txn = f.admin.transaction().unwrap();
+    assert_eq!(
+        txn.execute(
+            "UPDATE ops.jobs SET status = 'PENDING', next_retry_at = clock_timestamp()
+             WHERE tenant_id = $1 AND job_id = $2 AND status = 'DONE'",
+            &[&f.tenant_id, &job],
+        )
+        .unwrap(),
+        1
+    );
+    assert_eq!(
+        txn.execute(
+            "UPDATE ops.outbox SET status = 'PENDING', processed_at = NULL
+             WHERE tenant_id = $1 AND evidence_id = $2 AND event_type = 'EVIDENCE_ACCEPTED' AND status = 'DONE'",
+            &[&f.tenant_id, &source],
+        ).unwrap(),
+        1
+    );
+    txn.commit().unwrap();
+}
+
+#[test]
+fn r62_distill_identity_is_stable_per_output() {
+    let Some(mut f) = setup_db("r62_distill_identity_is_stable_per_output") else {
+        return;
+    };
+    humaux_testkit::disposable::require_disposable(&mut f.admin).unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (source, _, _) = seed_evidence(&mut f, EVIDENCE_TEXT);
+    publish_r62_output(&rt, &f, R62_ERASED);
+    rearm_r62_output(&mut f, source);
+    let response = r62_provider_response(&[R62_ERASED, R62_OTHER]);
+    let provider = FakeProvider::new(vec![&response]);
+    let report = run_pass(&rt, &f, &provider, "r62-stability");
+    assert_eq!((report.completed, report.memories), (1, 2), "{report:?}");
+    let published = r62_published_outputs(&mut f, source);
+    let [
+        (_, Some(different)),
+        (first_id, Some(first)),
+        (repeated_id, Some(repeated)),
+    ] = published.as_slice()
+    else {
+        panic!("expected three signed outputs, got {published:?}");
+    };
+    assert_ne!(first_id, repeated_id);
+    assert_eq!(
+        first, repeated,
+        "same source and content must repeat the identity"
+    );
+    assert_ne!(
+        first, different,
+        "different content must have a different identity"
+    );
 }
 
 #[test]
@@ -1491,7 +1687,7 @@ fn r62_edgeless_derivation_without_identity_holds() {
     humaux_testkit::disposable::require_disposable(&mut f.admin).unwrap();
     let rt = tokio::runtime::Runtime::new().unwrap();
     let (source, _, _) = seed_evidence(&mut f, EVIDENCE_TEXT);
-    let (memory, _) = seed_r62_distill_output(&mut f, source, false);
+    let memory = seed_r62_legacy_output(&mut f, source);
     let request = confirm_r62_memory(&rt, &mut f, memory);
     assert_eq!(
         purge_r62_memory(&rt, &f, request),
@@ -1526,9 +1722,15 @@ fn r62_worker_suppresses_an_accepted_output_before_purge() {
     };
     let rt = tokio::runtime::Runtime::new().unwrap();
     let (source, _, _) = seed_evidence(&mut f, EVIDENCE_TEXT);
-    let (memory, _) = seed_r62_distill_output(&mut f, source, true);
-    confirm_r62_memory(&rt, &mut f, memory);
-    assert_r62_worker_retry(&rt, &mut f, source);
+    humaux_testkit::disposable::require_disposable(&mut f.admin).unwrap();
+    publish_r62_output(&rt, &f, R62_ERASED);
+    let published = r62_published_outputs(&mut f, source);
+    let [(memory, _)] = published.as_slice() else {
+        panic!("expected one published output, got {published:?}");
+    };
+    confirm_r62_memory(&rt, &mut f, *memory);
+    rearm_r62_output(&mut f, source);
+    assert_r62_worker_retry(&rt, &mut f, source, R62_ERASED, R62_OTHER);
 }
 
 #[test]

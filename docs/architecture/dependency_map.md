@@ -10937,7 +10937,6 @@ written by:
 
 executed by:
 - (no process): `gateway::tests::mcp_forget`
-- (no process): `private-worker::tests::distill_hop_e2e`
 
 ### `private.distill_output_live`
 read by:
@@ -12304,12 +12303,12 @@ executed by:
 ### `private.memory_version_anchors`
 read by:
 - (no process): `gateway::tests::mcp_forget`
+- (no process): `private-worker::tests::distill_hop_e2e`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
 - (no process): `gateway::tests::mcp_forget`
-- (no process): `private-worker::tests::distill_hop_e2e`
 
 executed by:
 
@@ -17138,6 +17137,12 @@ modules naming it:
 - `application::recall_read`
 - `application::remember`
 - `tests`
+
+### humaux-application → `unicode-normalization` (normal)
+why: canonical Distill output content for selective erasure retries
+
+modules naming it:
+- `application::distill_execution`
 
 ### humaux-application → `thiserror` (normal)
 why: not currently named by any module in this crate
@@ -22740,7 +22745,7 @@ default run:
 - `crates/adapters/tests/contribution_execution_repo.rs:39` [table-undeclared] (line) — static source-text guard; no DB connection
 - `crates/adapters/tests/contribution_execution_repo.rs:41` [table-write] (line) — static source-text guard; no DB connection
 - `crates/adapters/tests/contribution_execution_repo.rs:42` [table-undeclared] (line) — static source-text guard; no DB connection
-- `crates/application/Cargo.toml:43` [cargo-usedby] (line) — declared but named by no module today; kept for the use-case error type (removal is a code change, out of card 26 scope)
+- `crates/application/Cargo.toml:45` [cargo-usedby] (line) — declared but named by no module today; kept for the use-case error type (removal is a code change, out of card 26 scope)
 - `crates/application/src/auth.rs:555` [table-undeclared] (line) — names the table only in a panic message; no DB access here
 - `crates/application/src/continuity.rs:1424` [table-undeclared] (line) — selector metadata names the missing column; SQL runs in adapters
 - `crates/protocol/Cargo.toml:39` [cargo-usedby] (line) — declared but named by no module today; kept for the Axum server's transitive requirement (removal is a code change, out of card 26 scope)
