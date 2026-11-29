@@ -1,5 +1,5 @@
 //! `adapters::tests::forget_confirm` — ADR-0092 D-B/D-C round-2 atomicity and scope isolation, on disposable PG.
-//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-projection, humaux-retrieval, humaux-testkit, postgres, serde_json, sqlx]; services=[PostgreSQL(owner) r=[control.audit_events, ops.commit_seq_seq] w=[control.confirm_tokens, control.deletion_requests, control.deletion_targets, ops.deletion_plan_steps, ops.memory_lifecycle_events, ops.outbox, private.memory_evidence, private.memory_records, projection.embedding_fingerprints, projection.rebuild_runs, projection.rebuild_tickets, projection.stream_checkpoints, projection.stream_log], PostgreSQL(role_gateway), PostgreSQL(role_maintenance), PostgreSQL(role_migration_owner)]; env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::confirm_token_repo, adapters::exact_census, adapters::forget_repo, adapters::grep_repo, adapters::read_materialize, adapters::tests::support::operation_receipt_fixture, application::confirm, application::forget, application::recall_read, domain::audit, domain::authority, domain::confirm, domain::context, domain::error, domain::identity, domain::ids, humaux-testkit, projection::serving, projection::stream, retrieval::predicate_registry, testkit::disposable]
+//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-projection, humaux-retrieval, humaux-testkit, postgres, serde_json, sqlx]; services=[PostgreSQL(owner) r=[control.audit_events, ops.commit_seq_seq] w=[control.confirm_tokens, control.deletion_requests, control.deletion_targets, ops.deletion_plan_steps, ops.memory_lifecycle_events, ops.outbox, private.evidence_objects, private.memory_evidence, private.memory_records, projection.embedding_fingerprints, projection.rebuild_runs, projection.rebuild_tickets, projection.stream_checkpoints, projection.stream_log], PostgreSQL(role_gateway), PostgreSQL(role_maintenance), PostgreSQL(role_migration_owner)]; env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::confirm_token_repo, adapters::exact_census, adapters::forget_repo, adapters::grep_repo, adapters::read_materialize, adapters::tests::support::operation_receipt_fixture, application::confirm, application::forget, application::recall_read, domain::audit, domain::authority, domain::confirm, domain::context, domain::error, domain::identity, domain::ids, humaux-testkit, projection::serving, projection::stream, retrieval::predicate_registry, testkit::disposable]
 //! Called-by: [cargo-test]
 //! Invariants: [refusals leave token/request/lifecycle/stream state unchanged; accept re-judges the frozen roots, never the closure, under its own scope (#346); behavioral reads use role_gateway; mint receipt observed by fixture owner; exact ids and counts; fixture writes require disposable PG]
 //! Spec: Baseline §37.2; §33.10 rule 9; §41.2; §78.2; ADR-0092 D-B/D-C; G-M19-2; G-M19-3; G-M19-17; G-DOC-13; #346
@@ -496,6 +496,26 @@ fn check(world: &World, handle: &Handle, expected: BTreeSet<Uuid>) {
     }
 }
 
+fn root_visibility(h: &mut Handle, root: Uuid, private: bool) {
+    let (user, workspace) = if private {
+        (Some(h.user_id), None)
+    } else {
+        (None, Some(h.workspace_id))
+    };
+    let class = if private {
+        "USER_PRIVATE"
+    } else {
+        "WORKSPACE_SHARED"
+    };
+    assert_eq!(
+        h.admin.execute(
+            "UPDATE private.evidence_objects SET visibility_class=$2, visibility_user_id=$3, visibility_workspace_id=$4, origin_principal_id=$5 WHERE evidence_id=$1",
+            &[&root, &class, &user, &workspace, &h.auth.principal().0],
+        ).expect("set fixture root scope"),
+        1
+    );
+}
+
 fn freeze(h: &Handle, root: Uuid, evidence: bool) -> FrozenDeletion {
     h.rt.block_on(async {
         // dep: PostgreSQL(role_gateway) — §33.10 caller transaction with session authorization
@@ -649,6 +669,7 @@ fn g_m19_2_closure_grew_is_refused_before_writes() {
     run_db_fixture::<Fixture, _>("g_m19_2_closure_grew_is_refused_before_writes", |mut h| {
         let world = seed(&mut h);
         let root = primary(&mut h, world.gated);
+        root_visibility(&mut h, root, true);
         let request = freeze(&h, root, true);
         let claim = token(
             &mut h,
@@ -740,11 +761,17 @@ fn accept_from_another_workspace_is_refused(name: &'static str, evidence: bool) 
         } else {
             (world.gated, DeletionScopeKind::Memory)
         };
+        if evidence {
+            root_visibility(&mut h, root, true);
+        }
         let request = freeze(&h, root, evidence);
         let user = h.user_id;
         let away = h.seed_workspace();
         let away_scope = scope_in(&mut h, user, away);
         let claim = token_for(&mut h, (user, away), &request, scope, request.manifest_hash);
+        if evidence {
+            root_visibility(&mut h, root, false);
+        }
         assert!(matches!(
             accept_as(&h, &away_scope, &request, Some(&claim)),
             Err(ForgetRepoError::Refused {
@@ -754,6 +781,9 @@ fn accept_from_another_workspace_is_refused(name: &'static str, evidence: bool) 
         ));
         assert_eq!(footprint(&mut h), (0, 0, 0, 0, 0));
         check(&world, &h, BTreeSet::from([world.ctrl, world.gated]));
+        if evidence {
+            root_visibility(&mut h, root, true);
+        }
         let home = token(&mut h, &request, scope, request.manifest_hash);
         accept(&h, &request, Some(&home)).expect("the request's own workspace still accepts");
         assert_eq!(footprint(&mut h), (1, 1, 1, 1, 0));
@@ -816,6 +846,7 @@ fn g_346_closure_with_an_unreadable_derived_memory_is_accepted() {
             hide_from_user(&mut h, world.ctrl);
             let root = primary(&mut h, world.gated);
             h.admin.execute("INSERT INTO private.memory_evidence (memory_id,evidence_id,role,grounding_mode) VALUES ($1,$2,'SUPPORTING','SNAPSHOT')", &[&world.ctrl,&root]).expect("derived input");
+            root_visibility(&mut h, root, true);
             let request = freeze(&h, root, true);
             assert_eq!(request.targets.len(), 3);
             let claim = token(
@@ -966,6 +997,7 @@ fn g_doc_13_supporting_evidence_accept_tombstones_generation_and_keeps_primary_s
             let commit = seed_ticket(&mut h, r, 2, "EVIDENCE_ACCEPTED");
             seed_ticket(&mut h, r, 3, "MEMORY_LIFECYCLE");
             seed_generation(&mut h, commit);
+            root_visibility(&mut h, r, true);
             check(&world, &h, BTreeSet::from([world.ctrl, world.gated]));
             let request = freeze(&h, r, true);
             assert_eq!(request.targets.len(), 2);

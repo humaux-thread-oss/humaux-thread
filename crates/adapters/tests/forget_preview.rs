@@ -217,6 +217,23 @@ fn seed_evidence(h: &mut Handle, label: &str, vis: Vis) -> Uuid {
     seed_evidence_class(h, label, vis, "INTERNAL")
 }
 
+fn set_evidence_visibility(h: &mut Handle, id: Uuid, visibility: Vis) {
+    let (class, user, workspace) = visibility.columns();
+    assert_eq!(
+        h.admin.execute(
+            "UPDATE private.evidence_objects SET visibility_class=$2, visibility_user_id=$3, visibility_workspace_id=$4, origin_principal_id=$3 WHERE evidence_id=$1",
+            &[&id, &class, &user, &workspace],
+        ).expect("pin fixture visibility and origin"),
+        1
+    );
+}
+
+fn private_root(h: &mut Handle, label: &str, requester: Uuid) -> Uuid {
+    let root = seed_evidence(h, label, Vis::User(requester));
+    set_evidence_visibility(h, root, Vis::User(requester));
+    root
+}
+
 /// A Memory titled `title` whose inputs are `inputs` (first PRIMARY, the rest SUPPORTING), in one statement so the deferred
 /// orphan check (§8.6) passes.
 fn seed_memory(h: &mut Handle, title: &str, vis: Vis, inputs: &[Uuid]) -> Uuid {
@@ -311,8 +328,8 @@ struct Seeded {
 }
 
 fn seed_closure(h: &mut Handle) -> Seeded {
-    let other = h.other_reader;
-    let root = seed_evidence(h, "root", Vis::Tenant);
+    let (other, requester) = (h.other_reader, h.requester);
+    let root = private_root(h, "root", requester);
     let child = seed_evidence(h, "child", Vis::Tenant);
     let hidden = seed_evidence(h, "hidden", Vis::User(other));
     let side = seed_evidence(h, "side", Vis::Tenant);
@@ -362,7 +379,7 @@ fn auth_in(tenant: Uuid, user: Uuid, workspaces: &[Uuid]) -> AuthorizationScope 
     };
     AuthorizationScope::new(
         TenantId(tenant),
-        PrincipalId::new(),
+        PrincipalId(user),
         Some(UserId(user)),
         BoundedSet::new(scope).expect("bounded workspaces"),
     )
@@ -650,6 +667,7 @@ fn preview_counts_only_what_the_caller_can_read() {
         let requester = h.requester;
         let frozen = freeze_as(&h, requester, &[seeded.root]).expect("freeze");
 
+        set_evidence_visibility(&mut h, seeded.root, Vis::Tenant);
         let reader = preview(&h, h.reader, frozen.request_id);
         assert_eq!(reader.scope_kind, DeletionScopeKind::EvidenceClosure);
         assert_eq!(
@@ -683,14 +701,14 @@ fn secret_backed_memories_are_never_shown_in_the_preview() {
         "secret_backed_memories_are_never_shown_in_the_preview",
         |mut h| {
             let requester = h.requester;
-            let root = seed_evidence(&mut h, "root", Vis::Tenant);
+            let root = private_root(&mut h, "root", requester);
             let vault = seed_evidence_class(&mut h, "vault", Vis::Tenant, "SECRET_MATERIAL");
             seed_memory(&mut h, "plain", Vis::Tenant, &[root]);
             seed_memory(&mut h, "classified", Vis::Tenant, &[root, vault]);
             let frozen = freeze_as(&h, requester, &[root]).expect("freeze");
             assert_eq!(frozen.targets.len(), 3, "root + both Memories are frozen");
 
-            let shown = preview(&h, h.reader, frozen.request_id);
+            let shown = preview(&h, requester, frozen.request_id);
             assert_eq!(
                 shown.memory_count, 1,
                 "the secret-backed Memory is not counted"
@@ -711,9 +729,9 @@ fn other_workspace_evidence_never_counts_for_a_scoped_caller() {
             let reader = h.reader;
             let w1 = seed_workspace_with_member(&mut h, reader);
             let w2 = seed_workspace_with_member(&mut h, reader);
-            let in_w1 = seed_evidence(&mut h, "in w1", Vis::Workspace(w1));
-            let in_w2 = seed_evidence(&mut h, "in w2", Vis::Workspace(w2));
-            let shared = seed_evidence(&mut h, "tenant shared", Vis::Tenant);
+            let in_w1 = private_root(&mut h, "in w1", reader);
+            let in_w2 = private_root(&mut h, "in w2", reader);
+            let shared = private_root(&mut h, "tenant shared", reader);
             seed_memory(&mut h, "m1", Vis::Workspace(w1), &[in_w1]);
             seed_memory(&mut h, "m2", Vis::Workspace(w2), &[in_w2]);
             let frozen = freeze_with(
@@ -722,9 +740,12 @@ fn other_workspace_evidence_never_counts_for_a_scoped_caller() {
                 &auth(&h, reader, &[w1, w2]),
                 &[in_w1, in_w2, shared],
             )
-            .expect("freeze under a scope that reads both workspaces");
+            .expect("freeze three private roots");
             assert_eq!(frozen.targets.len(), 5, "3 Evidence + 2 Memories");
 
+            set_evidence_visibility(&mut h, in_w1, Vis::Workspace(w1));
+            set_evidence_visibility(&mut h, in_w2, Vis::Workspace(w2));
+            set_evidence_visibility(&mut h, shared, Vis::Tenant);
             let scoped = preview_with(&h, &auth(&h, reader, &[w1]), frozen.request_id);
             assert_eq!(
                 scoped.evidence_count, 2,
@@ -783,8 +804,9 @@ fn a_scoped_caller_cannot_freeze_another_workspaces_root() {
             );
             assert_eq!(request_count(&mut h), before, "a refusal stores nothing");
 
-            let allowed = freeze_with(&h.rt, &h.gateway_pool, &scoped, &[in_w1])
-                .expect("the W1 root is inside the scope");
+            let private = private_root(&mut h, "private root", reader);
+            let allowed = freeze_with(&h.rt, &h.gateway_pool, &scoped, &[private])
+                .expect("the private root is inside the scope");
             assert_eq!(allowed.targets.len(), 1);
             assert_eq!(request_count(&mut h), before + 1);
         },
@@ -809,7 +831,7 @@ fn an_unreadable_target_changes_the_hash_and_no_displayed_value() {
                 again.manifest_hash, first.manifest_hash,
                 "the same closure, the same hash"
             );
-            let before = preview(&h, h.reader, first.request_id);
+            let before = preview(&h, requester, first.request_id);
 
             let other = h.other_reader;
             seed_memory(&mut h, "extra memory", Vis::User(other), &[seeded.root]);
@@ -821,7 +843,7 @@ fn an_unreadable_target_changes_the_hash_and_no_displayed_value() {
                 "one target more, another hash"
             );
 
-            let after = preview(&h, h.reader, grown.request_id);
+            let after = preview(&h, requester, grown.request_id);
             assert_eq!(after.memory_count, before.memory_count);
             assert_eq!(after.evidence_count, before.evidence_count);
             assert_eq!(after.memory_titles, before.memory_titles);
@@ -1017,7 +1039,8 @@ fn the_freeze_door_runs_as_role_gateway_and_checks_its_arguments() {
     run_db_fixture::<Fixture, _>(
         "the_freeze_door_runs_as_role_gateway_and_checks_its_arguments",
         |mut h| {
-            let evidence = seed_evidence(&mut h, "door root", Vis::Tenant);
+            let requester = h.requester;
+            let evidence = private_root(&mut h, "door root", requester);
             let call = |tenant: Uuid,
                         user: Option<Uuid>,
                         scope: &str,
@@ -1030,7 +1053,9 @@ fn the_freeze_door_runs_as_role_gateway_and_checks_its_arguments() {
                         .bind(h.tenant_id.to_string())
                         .execute(&mut *txn)
                         .await?;
-                    sqlx::query("SELECT set_config('humaux.user_id', $1, true)")
+                    sqlx::query(
+                        "SELECT set_config('humaux.user_id', $1, true), set_config('humaux.principal_id', $1, true)",
+                    )
                         .bind(user.map(|u| u.to_string()).unwrap_or_default())
                         .execute(&mut *txn)
                         .await?;
