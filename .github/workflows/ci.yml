@@ -135,6 +135,9 @@ jobs:
 
       # Toolchain, cache, gitleaks fixture and the runbook §2 cluster provisioning live in one
       # composite action so the `live` job below provisions its cluster the same way.
+      - name: Verify startup adapter framing and signed lifecycle
+        run: python3 -B -m unittest discover -v -s clients/startup_adapter
+
       - uses: ./.github/actions/setup
 
       - name: Install W2 compiler

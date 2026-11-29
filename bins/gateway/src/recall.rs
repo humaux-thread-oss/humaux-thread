@@ -561,7 +561,23 @@ impl StartupReference {
     }
 }
 
-const STARTUP_MAX_ITEMS: usize = 3;
+#[derive(serde::Deserialize)]
+struct StartupBudgetPolicy {
+    max_items: usize,
+}
+
+fn startup_budget_policy() -> &'static StartupBudgetPolicy {
+    static POLICY: std::sync::LazyLock<StartupBudgetPolicy> = std::sync::LazyLock::new(|| {
+        serde_json::from_str(include_str!("../../../clients/startup_adapter/policy.json"))
+            .expect("ADR-0142 checked-in startup budget")
+    });
+    &POLICY
+}
+
+pub(crate) struct StartupReferenceSection {
+    pub content: Value,
+    pub clipped: bool,
+}
 const STARTUP_MAX_BYTES: usize = 1200;
 const STARTUP_CANDIDATE_MULTIPLIER: u32 = 4;
 
@@ -579,22 +595,22 @@ pub(crate) async fn startup_reference(
     request: &AuthorizedRequest,
     bootstrap: ContextBootstrap,
     input: StartupReferenceRequest,
-) -> Result<Value, &'static str> {
+) -> Result<StartupReferenceSection, &'static str> {
     let StartupReferenceRequest {
         reference: requested,
         task_id,
         remaining_tokens,
         expected_target,
     } = input;
-    let item_limit = requested
-        .max_items
-        .unwrap_or(STARTUP_MAX_ITEMS)
-        .min(STARTUP_MAX_ITEMS);
-    let byte_limit = requested
+    let max_items = startup_budget_policy().max_items;
+    let item_limit = requested.max_items.unwrap_or(max_items).min(max_items);
+    let mut byte_limit = requested
         .max_bytes
         .unwrap_or(STARTUP_MAX_BYTES)
-        .min(STARTUP_MAX_BYTES)
-        .min(remaining_tokens.saturating_mul(4) as usize);
+        .min(STARTUP_MAX_BYTES);
+    if expected_target.is_none() {
+        byte_limit = byte_limit.min(remaining_tokens.saturating_mul(4) as usize);
+    }
     let section = json!({"title": "参考", "items": []});
     let framing_bytes = json!({"reference": &section}).to_string().len();
     if item_limit == 0 || byte_limit <= framing_bytes {
@@ -681,22 +697,23 @@ fn render_startup_items(
     framing_bytes: usize,
     item_limit: usize,
     byte_limit: usize,
-) -> Result<Value, &'static str> {
+) -> Result<StartupReferenceSection, &'static str> {
     let mut bytes = framing_bytes;
     let mut budget_clipped = false;
     let items = section["items"]
         .as_array_mut()
         .ok_or("reference_recall_unavailable")?;
     for record in recalled["items"].as_array().into_iter().flatten() {
-        if items.len() == item_limit {
-            break;
-        }
         if record["kind"] != "memory" {
             continue;
         }
         let Some(content) = record.get("content") else {
             continue;
         };
+        if items.len() == item_limit {
+            budget_clipped = true;
+            break;
+        }
         let sources: Vec<_> = record["project_attribution"]["projects"]
             .as_array()
             .into_iter()
@@ -735,7 +752,10 @@ fn render_startup_items(
             "reference_no_hits"
         });
     }
-    Ok(section)
+    Ok(StartupReferenceSection {
+        content: section,
+        clipped: budget_clipped,
+    })
 }
 
 #[cfg(test)]

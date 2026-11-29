@@ -217,6 +217,7 @@ pub struct StartupReadReceipt {
     pub package_version: u32,
     pub package_sha256: Option<String>,
     pub supplemental_tokens: u32,
+    pub reference_clipped: bool,
     pub outcome: StartupReadOutcome,
 }
 
@@ -309,7 +310,7 @@ impl TrustedKickoff {
         required_scope: &str,
         supplemental_tokens: u32,
         read_slot_sha256: Option<String>,
-        section: Option<String>,
+        section: Option<recall::StartupReferenceSection>,
         outcome: StartupReadOutcome,
     ) -> StartupRead {
         let scope = request.authorization();
@@ -321,6 +322,8 @@ impl TrustedKickoff {
             required_scope
         ])
         .to_string();
+        let reference_clipped = section.as_ref().is_some_and(|section| section.clipped);
+        let section = section.map(|section| json!({"reference": section.content}).to_string());
         StartupRead {
             receipt: StartupReadReceipt {
                 request_id: request.request_id(),
@@ -336,6 +339,7 @@ impl TrustedKickoff {
                     .as_ref()
                     .map(|bytes| payload_sha256(bytes.as_bytes()).to_hex()),
                 supplemental_tokens,
+                reference_clipped,
                 outcome,
             },
             reference_json: section,
@@ -1155,7 +1159,7 @@ impl GatewayMcpApplication {
             )
             .await?;
 
-        let supplemental_tokens = kickoff.supplemental_tokens.min(300);
+        let supplemental_tokens = kickoff.supplemental_tokens;
         let slot = kickoff.read_slot();
         let (section, outcome) = match (kickoff.supplemental_enabled, reference) {
             (false, _) | (_, None) => (None, StartupReadOutcome::NotRequested),
@@ -1181,10 +1185,7 @@ impl GatewayMcpApplication {
                 )
                 .await
                 {
-                    Ok(section) => (
-                        Some(json!({"reference": section}).to_string()),
-                        StartupReadOutcome::Included,
-                    ),
+                    Ok(section) => (Some(section), StartupReadOutcome::Included),
                     Err(_) => (None, StartupReadOutcome::Omitted),
                 }
             }
@@ -1237,7 +1238,7 @@ impl GatewayMcpApplication {
         let reason = match section {
             Ok(section) => {
                 let mut value = base.structured_content.clone();
-                value["reference"] = section;
+                value["reference"] = section.content;
                 if let Ok(augmented) = self
                     .catalog
                     .validate_output(ToolName::Context, &value)
