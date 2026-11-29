@@ -4220,7 +4220,7 @@ mod tests {
                 let prefix = format!("ct{}", Uuid::now_v7().simple());
                 let wire = format!("{prefix}.{}", "d".repeat(32));
                 let credential = handle.seed_synthetic_service_credential_and_window(
-                    SyntheticCredentialScopes::ContextRead,
+                    SyntheticCredentialScopes::RememberWriteAndContextRead,
                     &prefix,
                     &wire,
                     &compute_api_key_hash(SYNTHETIC_CREDENTIAL_PEPPER, &wire),
