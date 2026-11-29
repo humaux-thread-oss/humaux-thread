@@ -80,7 +80,6 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.memory_evidence`
 - reads `private.memory_records`
 - reads `private.memory_subjects`
-- reads `private.subject_roles`
 - reads `projection.stream_log`
 - writes `private.context_bindings`
 - writes `private.task_binding_grants`
@@ -1939,7 +1938,6 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.memory_evidence`
 - reads `private.memory_records`
 - reads `private.memory_subjects`
-- reads `private.subject_roles`
 - reads `projection.stream_log`
 - writes `private.context_bindings`
 - writes `private.task_binding_grants`
@@ -2959,7 +2957,6 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.memory_evidence`
 - reads `private.memory_records`
 - reads `private.memory_subjects`
-- reads `private.subject_roles`
 - reads `projection.stream_log`
 - writes `private.context_bindings`
 - writes `private.task_binding_grants`
@@ -4374,7 +4371,6 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.memory_evidence`
 - reads `private.memory_records`
 - reads `private.memory_subjects`
-- reads `private.subject_roles`
 - reads `projection.stream_log`
 - writes `private.context_bindings`
 - writes `private.task_binding_grants`
@@ -5281,7 +5277,6 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.memory_evidence`
 - reads `private.memory_records`
 - reads `private.memory_subjects`
-- reads `private.subject_roles`
 - reads `projection.stream_log`
 - writes `private.context_bindings`
 - writes `private.task_binding_grants`
@@ -12802,17 +12797,12 @@ executed by:
 
 ### `private.subject_roles`
 read by:
-- process(cargo-xtask): `adapters::context_repo`
 - process(cargo-xtask): `adapters::read_materialize`
 - process(cargo-xtask): `maintenance::rls_check`
-- process(humaux-gateway): `adapters::context_repo`
 - process(humaux-gateway): `adapters::read_materialize`
-- process(humaux-maintenance): `adapters::context_repo`
 - process(humaux-maintenance): `adapters::read_materialize`
 - process(humaux-maintenance): `maintenance::rls_check`
-- process(humaux-private-worker): `adapters::context_repo`
 - process(humaux-private-worker): `adapters::read_materialize`
-- process(humaux-retrieval-worker): `adapters::context_repo`
 - process(humaux-retrieval-worker): `adapters::read_materialize`
 
 written by:

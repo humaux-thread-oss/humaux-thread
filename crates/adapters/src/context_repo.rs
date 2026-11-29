@@ -1,5 +1,5 @@
 //! `adapters::context_repo` — §25.4 Mandatory Context Lane 的 SQL 侧。
-//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, humaux-projection, humaux-retrieval, serde_json, sha2, sqlx]; services=[PostgreSQL(any) r=[coord.tasks, ops.outbox, ops.selection_snapshots, private.evidence_objects, private.memory_evidence, private.memory_records, private.memory_subjects, private.subject_roles, projection.stream_log] w=[private.context_bindings, private.task_binding_grants] x=[projection.stream_point_ledger_scoped]]; env=[]; modules=[adapters::confirm_token_repo, adapters::distill_repo, adapters::evidence_repo, adapters::exact_census, adapters::postgres, adapters::quota_repo, adapters::read_gate, adapters::read_materialize, adapters::request_guard_repo, adapters::retrieve, adapters::selection_repo, adapters::stream_repo, application::continuity, application::lifecycle_execution, application::pin, application::recall_read, domain::audit, domain::authority, domain::confirm, domain::context, domain::dataclass, domain::error, domain::evidence, domain::grounding, domain::identity, domain::ids, domain::memory, domain::policy, domain::selection, projection::serving, projection::stream, retrieval::compiler, retrieval::completeness, retrieval::envelope, retrieval::handoff]
+//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, humaux-projection, humaux-retrieval, serde_json, sha2, sqlx]; services=[PostgreSQL(any) r=[coord.tasks, ops.outbox, ops.selection_snapshots, private.evidence_objects, private.memory_evidence, private.memory_records, private.memory_subjects, projection.stream_log] w=[private.context_bindings, private.task_binding_grants] x=[projection.stream_point_ledger_scoped]]; env=[]; modules=[adapters::confirm_token_repo, adapters::distill_repo, adapters::evidence_repo, adapters::exact_census, adapters::postgres, adapters::quota_repo, adapters::read_gate, adapters::read_materialize, adapters::request_guard_repo, adapters::retrieve, adapters::selection_repo, adapters::stream_repo, application::continuity, application::lifecycle_execution, application::pin, application::recall_read, domain::audit, domain::authority, domain::confirm, domain::context, domain::dataclass, domain::error, domain::evidence, domain::grounding, domain::identity, domain::ids, domain::memory, domain::policy, domain::selection, projection::serving, projection::stream, retrieval::compiler, retrieval::completeness, retrieval::envelope, retrieval::handoff]
 //! Called-by: [adapters::continuity_read, adapters::coord_repo, adapters::exact_census, adapters::forget_repo, adapters::grep_repo, adapters::read_materialize, adapters::retrieve, adapters::serving_repo, gateway::bootstrap, tests]
 //! Invariants: [pure reads on role_gateway; each selector enumerates twice without LIMIT so expected is never derived
 //!   from returned rows; both passes re-check readability through `read_gate::readable_memory_ids` (the read gate and
@@ -1239,34 +1239,29 @@ async fn customer_stream_counts_in_txn(
     key: &StreamKey,
     authorization: &AuthorizationScope,
     customer: &CustomerContext,
-    family: &StreamFamily,
-) -> Result<(LedgerClosure, StreamPipelineCounts, ContextIndexSnapshot), ErrorCode> {
+    index_family: Option<&StreamFamily>,
+) -> Result<ContextDiagnostics, ErrorCode> {
     let rows = bind_pipeline_key(sqlx::query(&format!(
         "SELECT s.stream_seq, o.evidence_id, ARRAY(
              SELECT me.memory_id FROM private.memory_evidence me WHERE me.evidence_id = o.evidence_id
          ) AS memory_ids
          FROM (SELECT stream_seq, tenant_id, commit_seq FROM projection.stream_log
                WHERE {PIPELINE_KEY_WHERE}) s
-         LEFT JOIN ops.outbox o ON o.tenant_id = s.tenant_id AND o.commit_seq = s.commit_seq
-         WHERE o.evidence_id IS NOT NULL OR NOT EXISTS (
-             SELECT 1 FROM private.subject_roles WHERE tenant_id = $1 AND role = 'CUSTOMER'
-         )"
+         JOIN ops.outbox o ON o.tenant_id = s.tenant_id AND o.commit_seq = s.commit_seq
+         WHERE o.evidence_id IS NOT NULL"
     )), key)
         .try_map(|row| Ok((row.try_get::<i64, _>("stream_seq")?,
-            row.try_get::<Option<Uuid>, _>("evidence_id")?, row.try_get::<Vec<Uuid>, _>("memory_ids")?)))
+            row.try_get::<Uuid, _>("evidence_id")?, row.try_get::<Vec<Uuid>, _>("memory_ids")?)))
         .fetch_all(&mut **txn)
         .await
         .map_err(|_| ErrorCode::DependencyUnavailable)?;
-    let evidence_ids: Vec<_> = rows
-        .iter()
-        .filter_map(|(_, evidence, _)| *evidence)
-        .collect();
+    let evidence_ids: Vec<_> = rows.iter().map(|(_, evidence, _)| *evidence).collect();
     let evidence = customer
         .eligible(txn, key.tenant_id.0, &evidence_ids, false)
         .await?;
     let admitted: Vec<_> = rows
         .into_iter()
-        .filter(|(_, id, _)| id.is_none_or(|id| evidence.contains(&id)))
+        .filter(|(_, id, _)| evidence.contains(id))
         .collect();
     let seqs: Vec<_> = admitted.iter().map(|(seq, _, _)| *seq).collect();
     let memory_ids: HashSet<_> = admitted
@@ -1314,13 +1309,11 @@ async fn customer_stream_counts_in_txn(
     .await
     .map_err(|_| ErrorCode::DependencyUnavailable)?;
     let (ledger, pipeline) = scoped_stream_diagnostics(&stats, &points)?;
-    let serving_version = private_read_projection_selector_in_txn(txn, authorization, family)
-        .await
-        .map_err(|_| ErrorCode::DependencyUnavailable)?;
-    Ok((
-        ledger,
-        pipeline,
-        ContextIndexSnapshot {
+    let index = if let Some(family) = index_family {
+        let serving_version = private_read_projection_selector_in_txn(txn, authorization, family)
+            .await
+            .map_err(|_| ErrorCode::DependencyUnavailable)?;
+        Some(ContextIndexSnapshot {
             serving_version,
             point_ids: points
                 .try_get("point_ids")
@@ -1328,8 +1321,11 @@ async fn customer_stream_counts_in_txn(
             tombstoned_seqs: stats
                 .try_get("tombstones")
                 .map_err(|_| ErrorCode::Internal)?,
-        },
-    ))
+        })
+    } else {
+        None
+    };
+    Ok((ledger, pipeline, index))
 }
 
 fn scoped_stream_diagnostics(
@@ -1374,28 +1370,39 @@ fn scoped_stream_diagnostics(
     Ok((ledger, pipeline))
 }
 
+type ContextDiagnostics = (
+    LedgerClosure,
+    StreamPipelineCounts,
+    Option<ContextIndexSnapshot>,
+);
+
 async fn context_diagnostics_in_txn(
     txn: &mut Txn<'_>,
     key: &StreamKey,
     authorization: &AuthorizationScope,
-    index_scope: Option<(&CustomerContext, &StreamFamily)>,
-) -> Result<
-    (
-        LedgerClosure,
-        StreamPipelineCounts,
-        Option<ContextIndexSnapshot>,
-    ),
-    ErrorCode,
-> {
-    if let Some((customer, family)) = index_scope {
-        let (ledger, pipeline, index) =
-            customer_stream_counts_in_txn(txn, key, authorization, customer, family).await?;
-        return Ok((ledger, pipeline, Some(index)));
-    }
-    let ledger = close_ledger_in_txn(txn, key, authorization)
+    customer: Option<&CustomerContext>,
+    index_family: Option<&StreamFamily>,
+) -> Result<ContextDiagnostics, ErrorCode> {
+    let whole_stream = close_ledger_in_txn(txn, key, authorization)
         .await
         .map_err(|_| ErrorCode::DependencyUnavailable)?;
-    Ok((ledger, stream_pipeline_counts_in_txn(txn, key).await?, None))
+    let Some(customer) = customer else {
+        return Ok((
+            whole_stream,
+            stream_pipeline_counts_in_txn(txn, key).await?,
+            None,
+        ));
+    };
+    let (qualified, pipeline, index) =
+        customer_stream_counts_in_txn(txn, key, authorization, customer, index_family).await?;
+    // ADR-0141 §29: carry the independent A1 verdict across the customer boundary.
+    let ledger = match qualified {
+        LedgerClosure::Closed(counts, points) if !whole_stream.is_closed() => {
+            LedgerClosure::Broken(counts, points)
+        }
+        qualified => qualified,
+    };
+    Ok((ledger, pipeline, index))
 }
 
 /// §22.1 readout frozen with one enumeration manifest. `total` / `excluded_secret` describe the
@@ -2004,10 +2011,14 @@ async fn assemble_materialized_snapshot(
     }
     let bodies = select_context_bodies(&outcome, bodies)?;
     let grounding = grounding_block(&mut txn, authorization, &outcome).await?;
-    let index_scope = (consistency_token.is_none() && canonical.workspace_id.is_some())
-        .then_some((&customer, expected_family));
-    let (ledger, pipeline, index) =
-        context_diagnostics_in_txn(&mut txn, validated_key, &narrowed, index_scope).await?;
+    let (ledger, pipeline, index) = context_diagnostics_in_txn(
+        &mut txn,
+        validated_key,
+        &narrowed,
+        canonical.workspace_id.map(|_| &customer),
+        consistency_token.is_none().then_some(expected_family),
+    )
+    .await?;
     txn.commit()
         .await
         .map_err(|_| ErrorCode::DependencyUnavailable)?;

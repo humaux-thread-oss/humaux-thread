@@ -1,5 +1,4 @@
 -- ADR-0141:29: Context A2 and the live index count share the R2-authorised PG snapshot.
--- The existing eight-argument door retains the stream-wide A2 contract.
 
 CREATE OR REPLACE FUNCTION projection.stream_point_ledger_scoped(
   p_tenant_id uuid,
@@ -53,7 +52,6 @@ BEGIN
        AND (p_stream_seqs IS NULL OR sl.stream_seq = ANY(p_stream_seqs))
        AND (p_memory_ids IS NULL OR me.memory_id = ANY(p_memory_ids))
   ), per_memory AS (
-    -- latest = the state of the highest stream_seq ticket on m (W6: one family runs in seq order)
     SELECT t.memory_id,
            bool_or(t.state = 'TOMBSTONED') AS tomb,
            bool_or(t.state IN ('ISSUED', 'PROCESSING', 'WAITING_KEY', 'RETRY_WAIT')) AS in_flight,
