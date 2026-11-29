@@ -7529,29 +7529,7 @@ fn context_startup_trusted_read_receipt() {
         );
         let [customer, _, alias] = seed_startup_customer_scope(&mut handle, &points);
         let workspace_id = WorkspaceId(handle.workspace_id);
-        let authorization = AuthorizationScope::new(
-            TenantId(handle.tenant_id),
-            harness.principal_id,
-            None,
-            BoundedSet::singleton(workspace_id),
-        );
-        let trusted = TrustedKickoff {
-            authorization,
-            authorization_epoch: 0,
-            workspace_id,
-            project_id: project,
-            task: humaux_application::recall_read::StartupTaskVersion {
-                task_id,
-                project_version: 0,
-                binding_version: 0,
-            },
-            session_id: Uuid::now_v7(),
-            sequence: std::num::NonZeroU64::new(7).unwrap(),
-            context_generation: 3,
-            expires_at: time::OffsetDateTime::now_utc() + Duration::from_secs(120),
-            supplemental_tokens: 300,
-        };
-        let correct = Arc::new(trusted);
+        let correct = startup_fixture_kickoff(&handle, harness.principal_id, project, task_id);
         let launcher = Arc::new(std::sync::Mutex::new(correct.clone()));
         let (replies, mut reads) = tokio::sync::mpsc::unbounded_channel();
         let runtime = handle.rt.handle().clone();
@@ -7632,6 +7610,37 @@ fn context_startup_trusted_read_receipt() {
         ));
         finish_recall_project_fixture(&mut handle, run);
     });
+}
+
+fn startup_fixture_kickoff(
+    handle: &Handle,
+    principal: PrincipalId,
+    project: Uuid,
+    task_id: Uuid,
+) -> Arc<TrustedKickoff> {
+    let workspace_id = WorkspaceId(handle.workspace_id);
+    let authorization = AuthorizationScope::new(
+        TenantId(handle.tenant_id),
+        principal,
+        None,
+        BoundedSet::new([workspace_id]).unwrap(),
+    );
+    Arc::new(TrustedKickoff {
+        authorization,
+        authorization_epoch: 0,
+        workspace_id,
+        project_id: project,
+        task: humaux_application::recall_read::StartupTaskVersion {
+            task_id,
+            project_version: 0,
+            binding_version: 0,
+        },
+        session_id: Uuid::now_v7(),
+        sequence: std::num::NonZeroU64::new(7).unwrap(),
+        context_generation: 3,
+        expires_at: time::OffsetDateTime::now_utc() + Duration::from_secs(120),
+        supplemental_tokens: 300,
+    })
 }
 
 async fn startup_read_after_dense(
