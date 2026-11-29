@@ -97,18 +97,14 @@ fn tenant(db: &mut Db) -> String {
         .get(0)
 }
 
-/// One memory row with no evidence link and its own id as `superseded_by` when `self_superseded` (a valid FK target;
-/// the CHECK must be dropped for `active` + a target). The §8.6 orphan trigger is the only thing the missing link would
-/// trip, so a test disables it first.
-fn memory(db: &mut Db, tenant: &str, status: &str, self_superseded: bool) -> String {
+fn memory(db: &mut Db, tenant: &str, successor: Option<&str>) -> String {
     db.client()
         .query_one(
             "INSERT INTO private.memory_records (memory_id, tenant_id, memory_type, content, visibility_class, \
                authority_class, confidence, status, asserted_at, superseded_by) \
-             SELECT m, $1::text::uuid, 'NOTE', '{}'::jsonb, 'TENANT_SHARED', 'PrivateKnowledge', 0.9, $2, now(), \
-               CASE WHEN $3 THEN m END \
-               FROM (SELECT uuidv7() AS m) s RETURNING memory_id::text",
-            &[&tenant, &status, &self_superseded],
+             VALUES (uuidv7(), $1::text::uuid, 'NOTE', '{}'::jsonb, 'TENANT_SHARED', \
+                     'PrivateKnowledge', 0.9, 'active', now(), $2::text::uuid) RETURNING memory_id::text",
+            &[&tenant, &successor],
         )
         .expect("memory")
         .get(0)
@@ -161,7 +157,7 @@ fn a_compliant_database_reads_zero_and_records_one_finding() {
     };
     let tenant = tenant(&mut db);
     db.sql("ALTER TABLE private.memory_records DISABLE TRIGGER memory_records_requires_evidence");
-    memory(&mut db, &tenant, "active", false);
+    memory(&mut db, &tenant, None);
     let addr = free_addr();
     let _serve = spawn(&keys(addr, &db.maintenance_dsn));
     assert_eq!(gauge(addr), 0.0, "a clean scan is a real 0");
@@ -181,11 +177,11 @@ fn a_violating_row_is_counted_sampled_and_left_unchanged() {
     };
     let tenant = tenant(&mut db);
     db.sql("ALTER TABLE private.memory_records DISABLE TRIGGER memory_records_requires_evidence");
-    memory(&mut db, &tenant, "active", false);
+    let successor = memory(&mut db, &tenant, None);
     db.sql(&format!(
         "ALTER TABLE private.memory_records DROP CONSTRAINT {G59_4}"
     ));
-    let violating = memory(&mut db, &tenant, "active", true);
+    let violating = memory(&mut db, &tenant, Some(&successor));
     let before = row_state(&mut db, &violating);
     let addr = free_addr();
     let _serve = spawn(&keys(addr, &db.maintenance_dsn));

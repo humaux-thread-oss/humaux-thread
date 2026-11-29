@@ -1096,6 +1096,11 @@ class = "KNOWLEDGE"
 owner = "M06"
 basis = "M06:46; D1"
 
+["private.memory_version_anchors"]
+class = "KNOWLEDGE"
+owner = "M19"
+basis = "ADR-0092 D-A; irreversible version gap and FK closure for memory_records.superseded_by"
+
 ["private.note_heads"]
 class = "KNOWLEDGE"
 owner = "M06"
