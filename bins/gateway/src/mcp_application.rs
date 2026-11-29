@@ -1074,7 +1074,7 @@ impl GatewayMcpApplication {
             )
             .await?;
 
-        let supplemental_tokens = kickoff.supplemental_tokens.min(300);
+        let supplemental_tokens = 300;
         let (section, outcome) = match reference {
             None => (None, StartupReadOutcome::NotRequested),
             Some(_) if supplemental_tokens == 0 => (None, StartupReadOutcome::NoBudget),
