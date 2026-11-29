@@ -7803,8 +7803,13 @@ fn context_startup_trusted_read_receipt() {
                     ..correct.as_ref().clone()
                 });
                 gateway.begin_startup(&fresh_session).await.unwrap();
+                let entry_stale = TrustedKickoff {
+                    session_id: Uuid::now_v7(),
+                    ..correct.as_ref().clone()
+                };
+                gateway.begin_startup(&entry_stale).await.unwrap();
                 *launcher.lock().unwrap() = fresh_session;
-                let stale = startup_read_after_dense(client, args, &probe, || {
+                let stale = startup_read_after_dense(client, args.clone(), &probe, || {
                     change_startup_fixture_binding(
                         &mut handle,
                         task_id,
@@ -7820,6 +7825,16 @@ fn context_startup_trusted_read_receipt() {
                     reads.try_recv().is_err(),
                     "in-flight old binding reached delivery"
                 );
+                check_entry_stale_binding(
+                    client,
+                    args,
+                    &mut handle,
+                    &launcher,
+                    entry_stale,
+                    &probe,
+                    &mut reads,
+                )
+                .await;
                 stop_server(server).await.expect("server shutdown");
             })
         }));
@@ -7830,6 +7845,31 @@ fn context_startup_trusted_read_receipt() {
         ));
         finish_recall_project_fixture(&mut handle, run);
     });
+}
+
+async fn check_entry_stale_binding(
+    client: ContextWire<'_>,
+    args: Value,
+    handle: &mut Handle,
+    launcher: &std::sync::Mutex<Arc<TrustedKickoff>>,
+    stale: TrustedKickoff,
+    probe: &RecallFailureProbe,
+    reads: &mut tokio::sync::mpsc::UnboundedReceiver<StartupRead>,
+) {
+    let row = startup_slot_row(handle, &stale).expect("registered stale-binding control");
+    assert!(!row.0);
+    *launcher.lock().unwrap() = Arc::new(stale.clone());
+    let before = probe.calls.load(Ordering::SeqCst);
+    let (_, denied) = client
+        .request("tools/call", call_params("context", args))
+        .await;
+    assert_eq!(
+        startup_slot_row(handle, &stale),
+        Some(row),
+        "stale binding consumed its slot before the entry check"
+    );
+    assert_review_startup_denied(&denied, "FORBIDDEN", "stale binding at entry", reads);
+    assert_eq!(probe.calls.load(Ordering::SeqCst), before);
 }
 
 async fn check_concurrent_startup_slot(
@@ -7977,6 +8017,8 @@ impl StartupSlotFixture {
         self.check_retire_before_registration(client, kickoff, next, &mut reads)
             .await;
         self.check_attempts(client, kickoff, &mut reads).await;
+        self.check_expired(handle, client, kickoff, &mut reads)
+            .await;
 
         let before = self.probe.calls.load(Ordering::SeqCst);
         self.gateway.begin_startup(kickoff).await.unwrap();
@@ -7993,12 +8035,8 @@ impl StartupSlotFixture {
         *self.current.lock().unwrap() = Arc::new(kickoff.clone());
         self.retire_in_flight(handle, client, args.clone(), kickoff, &mut reads)
             .await;
-        let before = self.probe.calls.load(Ordering::SeqCst);
-        let (_, late) = client
-            .request("tools/call", call_params("context", args))
+        self.check_late_retired_slot(handle, client, kickoff, &mut reads)
             .await;
-        assert_review_startup_denied(&late, "FORBIDDEN", "late old project", &mut reads);
-        assert_eq!(self.probe.calls.load(Ordering::SeqCst), before);
         assert_eq!(
             self.gateway.begin_startup(kickoff).await,
             Err(ErrorCode::Forbidden)
@@ -8080,6 +8118,36 @@ impl StartupSlotFixture {
             assert_eq!(read.receipt.sequence, next.sequence);
             assert!(read.read_slot_sha256.is_some());
         }
+    }
+
+    async fn check_late_retired_slot(
+        &self,
+        handle: &mut Handle,
+        client: ContextWire<'_>,
+        kickoff: &TrustedKickoff,
+        reads: &mut tokio::sync::mpsc::UnboundedReceiver<StartupRead>,
+    ) {
+        let unspent = TrustedKickoff {
+            session_id: Uuid::now_v7(),
+            ..kickoff.clone()
+        };
+        self.gateway.begin_startup(&unspent).await.unwrap();
+        let row = startup_slot_row(handle, &unspent).expect("registered late-read control");
+        assert!(!row.0);
+        self.gateway.retire_startup(&unspent).await.unwrap();
+        assert_eq!(startup_slot_row(handle, &unspent), Some(row.clone()));
+        *self.current.lock().unwrap() = Arc::new(unspent.clone());
+        let before = self.probe.calls.load(Ordering::SeqCst);
+        let (_, late) = client
+            .request("tools/call", call_params("context", self.args(&unspent)))
+            .await;
+        assert_eq!(
+            startup_slot_row(handle, &unspent),
+            Some(row),
+            "retired slot must remain unspent even if publication later rejects"
+        );
+        assert_review_startup_denied(&late, "FORBIDDEN", "late old project", reads);
+        assert_eq!(self.probe.calls.load(Ordering::SeqCst), before);
     }
 
     async fn check_restarted_app(
@@ -8259,6 +8327,56 @@ impl StartupSlotFixture {
         }
     }
 
+    async fn check_expired(
+        &self,
+        handle: &mut Handle,
+        client: ContextWire<'_>,
+        kickoff: &TrustedKickoff,
+        reads: &mut tokio::sync::mpsc::UnboundedReceiver<StartupRead>,
+    ) {
+        let ttl = Duration::from_secs(2);
+        let before = self.probe.calls.load(Ordering::SeqCst);
+        for wait_for_lock in [false, true] {
+            let expiring = TrustedKickoff {
+                session_id: Uuid::now_v7(),
+                expires_at: time::OffsetDateTime::now_utc() + ttl,
+                ..kickoff.clone()
+            };
+            self.gateway.begin_startup(&expiring).await.unwrap();
+            let row = startup_slot_row(handle, &expiring).expect("registered expiry control");
+            assert!(!row.0);
+            if !wait_for_lock {
+                sleep_past_expiry(&expiring).await;
+            }
+            lock_startup_slot(handle, &expiring);
+            *self.current.lock().unwrap() = Arc::new(expiring.clone());
+            let request =
+                client.request("tools/call", call_params("context", self.args(&expiring)));
+            let (reply, ()) = tokio::join!(tokio::time::timeout(ttl * 2, request), async {
+                if wait_for_lock {
+                    wait_for_startup_slot_waiter(handle).await;
+                    assert!(
+                        time::OffsetDateTime::now_utc() < expiring.expires_at,
+                        "the read reached the PG coordinator lock before expiry"
+                    );
+                    sleep_past_expiry(&expiring).await;
+                    unlock_startup_slot(handle);
+                }
+            });
+            if !wait_for_lock {
+                unlock_startup_slot(handle);
+            }
+            let (_, denied) = reply.expect("expired kickoff was rejected without waiting on PG");
+            assert_eq!(
+                startup_slot_row(handle, &expiring),
+                Some(row),
+                "expired slot was consumed (judged after the PG lock wait: {wait_for_lock})"
+            );
+            assert_review_startup_denied(&denied, "FORBIDDEN", "expired kickoff", reads);
+        }
+        assert_eq!(self.probe.calls.load(Ordering::SeqCst), before);
+    }
+
     fn args(&self, kickoff: &TrustedKickoff) -> Value {
         json!({"workspace_id": self.workspace, "task_id": kickoff.task.task_id,
             "reference": {"project_id": kickoff.project_id, "query": REUSE_R3_QUERY}})
@@ -8272,6 +8390,82 @@ fn startup_slot_row(handle: &mut Handle, kickoff: &TrustedKickoff) -> Option<(bo
              WHERE tenant_id=$1 AND principal_id=$2 AND session_id=$3 AND sequence=$4::text::numeric",
             &[&handle.tenant_id, &kickoff.authorization.principal().0, &kickoff.session_id, &kickoff.sequence.to_string()],
         ).unwrap().map(|row| (row.get(0), row.get(1)))
+    })
+}
+
+fn lock_startup_slot(handle: &mut Handle, kickoff: &TrustedKickoff) {
+    tokio::task::block_in_place(|| {
+        handle.admin.batch_execute("BEGIN").unwrap();
+        handle
+            .admin
+            .query_one(
+                "SELECT 1 FROM coord.startup_read_slots WHERE session_id=$1 FOR UPDATE",
+                &[&kickoff.session_id],
+            )
+            .unwrap();
+    });
+}
+
+fn unlock_startup_slot(handle: &mut Handle) {
+    tokio::task::block_in_place(|| handle.admin.batch_execute("COMMIT").unwrap());
+}
+
+async fn wait_for_startup_slot_waiter(handle: &mut Handle) {
+    for _ in 0..200 {
+        let waiters: i64 = tokio::task::block_in_place(|| {
+            handle
+                .admin
+                .query_one(
+                    "SELECT count(*) FROM pg_locks
+                     WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))",
+                    &[],
+                )
+                .unwrap()
+                .get(0)
+        });
+        if waiters > 0 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    panic!("the startup read never waited on the PG coordinator row");
+}
+
+async fn sleep_past_expiry(kickoff: &TrustedKickoff) {
+    let left = kickoff.expires_at - time::OffsetDateTime::now_utc();
+    tokio::time::sleep(Duration::try_from(left).unwrap_or_default() + Duration::from_millis(200))
+        .await;
+}
+
+fn register_requester_slot(handle: &mut Handle, principal: PrincipalId, kickoff: &TrustedKickoff) {
+    let slot = kickoff.read_slot();
+    handle
+        .admin
+        .execute(
+            "INSERT INTO coord.startup_read_slots
+                (tenant_id, principal_id, session_id, sequence, kickoff_sha256, expires_at)
+             VALUES ($1, $2, $3, $4::text::numeric, decode($5, 'hex'), now() + interval '1 minute')",
+            &[
+                &handle.tenant_id,
+                &principal.0,
+                &slot.session_id,
+                &slot.sequence.to_string(),
+                &hex::encode(slot.kickoff_sha256),
+            ],
+        )
+        .unwrap();
+}
+
+fn requester_slot_consumed(handle: &mut Handle, session: Uuid) -> Option<bool> {
+    tokio::task::block_in_place(|| {
+        handle
+            .admin
+            .query_opt(
+                "SELECT consumed FROM coord.startup_read_slots WHERE session_id=$1",
+                &[&session],
+            )
+            .unwrap()
+            .map(|row| row.get(0))
     })
 }
 
@@ -8413,6 +8607,14 @@ fn run_startup_review_case(tag: &str, case: StartupReviewCase) {
         let mut args = json!({"workspace_id": handle.workspace_id, "task_id": task,
             "reference": {"project_id": project, "query": REUSE_R3_QUERY, "subject_ids": [subject]}});
         let entry_error = case.entry_error(&handle, harness.principal_id, &mut args);
+        let requester_slot = matches!(
+            case,
+            StartupReviewCase::WrongTenant | StartupReviewCase::WrongPrincipal
+        )
+        .then(|| {
+            register_requester_slot(&mut handle, harness.principal_id, &kickoff);
+            kickoff.session_id
+        });
         let (replies, mut reads) = tokio::sync::mpsc::unbounded_channel();
         let runtime = handle.rt.handle().clone();
         let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -8470,6 +8672,13 @@ fn run_startup_review_case(tag: &str, case: StartupReviewCase) {
                         let (_, denied) = client
                             .request("tools/call", call_params("context", args))
                             .await;
+                        if let Some(session) = requester_slot {
+                            assert_eq!(
+                                requester_slot_consumed(&mut handle, session),
+                                Some(false),
+                                "{tag} consumed the requester's slot"
+                            );
+                        }
                         assert_review_startup_denied(&denied, entry_error, tag, &mut reads);
                         assert_eq!(
                             probe.calls.load(Ordering::SeqCst),

@@ -173,15 +173,21 @@ impl StartupReadSlotPort for RuntimeDbPool {
     ) -> Result<(), ErrorCode> {
         let mut txn = begin_startup_slot_txn(self, scope).await?;
         sqlx::query(
-            "UPDATE coord.startup_read_slots SET retired = true
-             WHERE tenant_id = $1 AND principal_id = $2 AND session_id = $3
-               AND sequence = $4::text::numeric AND kickoff_sha256 = $5",
+            "INSERT INTO coord.startup_read_slots AS slot
+                (tenant_id, principal_id, session_id, sequence, kickoff_sha256, expires_at, retired)
+             VALUES ($1, $2, $3, $4::text::numeric, $5, $6, true)
+             ON CONFLICT (tenant_id, principal_id, session_id) DO UPDATE
+             SET sequence = EXCLUDED.sequence, kickoff_sha256 = EXCLUDED.kickoff_sha256,
+                 expires_at = EXCLUDED.expires_at, retired = true,
+                 consumed = (slot.sequence = EXCLUDED.sequence AND slot.consumed)
+             WHERE slot.sequence <= EXCLUDED.sequence",
         )
         .bind(scope.tenant_id().0)
         .bind(scope.principal().0)
         .bind(slot.session_id)
         .bind(slot.sequence.to_string())
         .bind(slot.kickoff_sha256.as_slice())
+        .bind(slot.expires_at)
         .execute(&mut *txn)
         .await
         .map_err(db)?;

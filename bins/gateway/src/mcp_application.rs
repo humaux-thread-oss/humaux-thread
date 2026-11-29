@@ -236,7 +236,7 @@ impl StartupReadOutcome {
 }
 
 impl TrustedKickoff {
-    fn read_slot(&self) -> StartupReadSlot {
+    pub fn read_slot(&self) -> StartupReadSlot {
         let digest = json!([
             self.authorization.tenant_id().0,
             self.authorization.principal().0,
@@ -1086,7 +1086,6 @@ impl GatewayMcpApplication {
         self.context_recall_reads.pool.as_ref()
     }
 
-    /// Register only a new logical kickoff from the trusted launcher (ADR-0142 H2).
     pub async fn begin_startup(&self, kickoff: &TrustedKickoff) -> Result<(), ErrorCode> {
         kickoff.check_expiry()?;
         if kickoff.authorization.narrow(kickoff.workspace_id)? != kickoff.authorization
@@ -1102,14 +1101,12 @@ impl GatewayMcpApplication {
             .await
     }
 
-    /// Retire delivery across processes when the launcher exits this project or context (ADR-0142 H2).
     pub async fn retire_startup(&self, kickoff: &TrustedKickoff) -> Result<(), ErrorCode> {
         self.startup_slots()
             .retire_startup_slot(&kickoff.authorization, &kickoff.read_slot())
             .await
     }
 
-    /// Automatic supplements require server-side proof of a previously registered kickoff.
     pub async fn read_startup(
         &self,
         context: &McpHttpContext,
