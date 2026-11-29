@@ -985,13 +985,18 @@ def coverage_check(coverage):
     )
 
 
-def collect_production(work, evidence, driver, cargo, matrix, roles):
-    target = matrix["target"]
-    flags = ["--target", target]
+def release_cargo_flags(matrix):
+    flags = ["--target", matrix["target"]]
     if not matrix["default_features"]:
         flags.append("--no-default-features")
     if matrix["features"]:
         flags.extend(["--features", ",".join(matrix["features"])])
+    return flags
+
+
+def collect_production(work, evidence, driver, cargo, matrix, roles):
+    target = matrix["target"]
+    flags = release_cargo_flags(matrix)
     metadata = json.loads(output([*cargo, "metadata", "--no-deps", "--locked", "--format-version", "1"]))
     packages = {p["id"]: p for p in metadata["packages"]
                 if p["id"] in metadata["workspace_members"]
@@ -2328,6 +2333,50 @@ def compare(observer, sites):
     return {"observer": summary, "cohorts": counts, "positions": results}
 
 
+def build_driver(work, rustc):
+    sysroot = Path(output([*rustc, "--print", "sysroot"]).strip())
+    lib = sysroot / "lib"
+    driver = work / "h2-driver"
+    source = work / "driver.rs"
+    shutil.copyfile(HERE / "driver.rs.in", source)
+    run([*rustc, "--edition=2024", "-L", f"native={lib}", "-C", f"link-arg=-Wl,-rpath,{lib}",
+         source, "-o", driver])
+    return driver, sysroot
+
+
+def release_compiler_version(rustc, matrix):
+    version = output([*rustc, "-vV"])
+    assert f'host: {matrix["host"]}\n' in version and matrix["host"] == matrix["target"], version
+    assert "commit-hash: 137d1d49458b73b7b85d2c1599d8730886d65e47" in version, version
+    return version
+
+
+def check_w2(work, cargo, driver, matrix):
+    raw = work / "raw"
+    raw.mkdir()
+    env = {**os.environ, "RUSTC_WORKSPACE_WRAPPER": str(driver), "H2_RAW": str(raw), "H2_W2_ONLY": "1",
+           "CARGO_INCREMENTAL": "0", "CARGO_PROFILE_DEV_DEBUG_ASSERTIONS": "false",
+           "CARGO_PROFILE_DEV_OVERFLOW_CHECKS": "false", "CARGO_TARGET_DIR": str(work / "target")}
+    run([*cargo, "check", "--locked", "-p", "humaux-gateway", "--lib", *release_cargo_flags(matrix)],
+        cwd=ROOT, env=env)
+    return w2_bindings(driver, raw, production=True)
+
+
+def required_w2():
+    assert os.environ.get("GITHUB_ACTIONS") == "true", "W2 requires its CI job"
+    work = Path(os.environ["RUNNER_TEMP"]).resolve() / "w2-required"
+    work.mkdir()
+    matrix = tomllib.loads((ROOT / "deploy/release/matrix.toml").read_text())
+    rustc = ["rustc", NIGHTLY]
+    release_compiler_version(rustc, matrix)
+    run(["git", "diff", "--quiet", "HEAD", "--"], cwd=ROOT)
+    driver, _ = build_driver(work, rustc)
+    bindings = check_w2(work, ["cargo", NIGHTLY], driver, matrix)
+    print("W2 compiler bindings verified:", json.dumps(bindings, sort_keys=True), flush=True)
+    with Path(os.environ["GITHUB_OUTPUT"]).open("a") as stream:
+        stream.write("verified=true\n")
+
+
 def main(evidence):
     assert os.environ.get("GITHUB_ACTIONS") == "true", "H2 requires its CI job"
     work = evidence.parent / "h2-work"
@@ -2338,19 +2387,11 @@ def main(evidence):
     cargo = ["cargo", NIGHTLY]
     matrix_source = (ROOT / "deploy/release/matrix.toml").read_text()
     matrix = tomllib.loads(matrix_source)
-    version = output([*rustc, "-vV"])
-    assert f'host: {matrix["host"]}\n' in version and matrix["host"] == matrix["target"], version
-    assert "commit-hash: 137d1d49458b73b7b85d2c1599d8730886d65e47" in version, version
+    version = release_compiler_version(rustc, matrix)
     head = output(["git", "rev-parse", "HEAD"]).strip()
     run(["git", "diff", "--quiet", "HEAD", "--"])
     dump(evidence / "pin.json", {"head": head, "compiler": version, "matrix": matrix})
-    sysroot = Path(output([*rustc, "--print", "sysroot"]).strip())
-    lib = sysroot / "lib"
-    driver = work / "h2-driver"
-    source = work / "driver.rs"
-    shutil.copyfile(HERE / "driver.rs.in", source)
-    run([*rustc, "--edition=2024", "-L", f"native={lib}", "-C", f"link-arg=-Wl,-rpath,{lib}",
-         source, "-o", driver])
+    driver, sysroot = build_driver(work, rustc)
     fixtures(work, evidence, driver, rustc, sysroot)
     w2_fixture(work, evidence, driver, sysroot)
     roles = tomllib.loads((ROOT / "docs/architecture/modules.toml").read_text())
@@ -2488,6 +2529,8 @@ if __name__ == "__main__":
         h4_registration_green(json.load(sys.stdin))
     elif sys.argv[1] == "verify-i888":
         i888_check(**json.load(sys.stdin))
+    elif sys.argv[1] == "run-w2":
+        required_w2()
     else:
         assert sys.argv[1] == "run"
         main(Path(sys.argv[2]).resolve())

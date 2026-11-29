@@ -71,6 +71,8 @@ jobs:
     name: fmt + check + clippy + xtask gates
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
+    outputs:
+      w2_compiler_verified: ${{ steps.w2_compiler.outputs.verified }}
     services: &services
       postgres:
         image: postgres:19.0@sha256:bb6e70add742cd868fb62cb3b2f67d1dd2bdd2b65a521e778420748753687c60
@@ -134,6 +136,12 @@ jobs:
       # Toolchain, cache, gitleaks fixture and the runbook §2 cluster provisioning live in one
       # composite action so the `live` job below provisions its cluster the same way.
       - uses: ./.github/actions/setup
+
+      - name: Install W2 compiler
+        run: rustup toolchain install nightly-2026-11-23 --profile minimal -c rustc-dev
+      - name: Verify active W2 bindings
+        id: w2_compiler
+        run: python3 -B xtask/tests/gate_h2/shadow.py run-w2
 
       - name: cargo fmt --check
         run: cargo fmt --all --check
@@ -790,6 +798,10 @@ jobs:
           test '${{ needs.sast.result }}' = success
           test '${{ needs.rerank-parity.result }}' = success
           test '${{ needs.prometheus-rules.result }}' = success
+          test '${{ needs.lint.outputs.w2_compiler_verified }}' = true || {
+            echo '::error::Required W2 compiler verification did not complete'
+            exit 1
+          }
 
   direction-shadow:
     if: github.event_name != 'schedule'

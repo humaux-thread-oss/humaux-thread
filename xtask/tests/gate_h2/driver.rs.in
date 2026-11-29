@@ -25,6 +25,7 @@ use std::path::PathBuf;
 struct Probe {
     source: PathBuf,
     crate_name: String,
+    w2_only: bool,
     features: Vec<String>,
     target: String,
     out_dir: String,
@@ -3659,7 +3660,11 @@ impl Callbacks for Probe {
         _: &rustc_interface::interface::Compiler,
         tcx: TyCtxt<'tcx>,
     ) -> Compilation {
-        let startup = startup_owners(tcx);
+        let startup = if self.w2_only {
+            HashMap::new()
+        } else {
+            startup_owners(tcx)
+        };
         for owner in tcx.hir_body_owners() {
             let typeck_root = tcx.typeck_root_def_id(owner.to_def_id()).expect_local();
             let body = tcx.hir_body_owned_by(owner);
@@ -3671,7 +3676,8 @@ impl Callbacks for Probe {
                 startup: &startup,
             };
             let def = owner.to_def_id();
-            if matches!(tcx.def_kind(def), DefKind::Fn | DefKind::AssocFn)
+            if !self.w2_only
+                && matches!(tcx.def_kind(def), DefKind::Fn | DefKind::AssocFn)
                 && !tcx.def_span(def).from_expansion()
                 && calls.pure_value(body.value)
             {
@@ -3690,7 +3696,9 @@ impl Callbacks for Probe {
             ) {
                 calls.w2_observation(body);
             }
-            calls.visit_body(body);
+            if !self.w2_only {
+                calls.visit_body(body);
+            }
         }
         writeln!(
             self.output,
@@ -3852,7 +3860,10 @@ fn main() -> std::process::ExitCode {
     }
     let flag = |name: &str| args.windows(2).find(|pair| pair[0] == name).map(|p| &p[1]);
     let source = args.iter().skip(1).find(|arg| arg.ends_with(".rs"));
-    let (Some(source), Some(crate_name)) = (source, flag("--crate-name")) else {
+    let w2_only = std::env::var("H2_W2_ONLY").as_deref() == Ok("1");
+    let crate_name = flag("--crate-name")
+        .filter(|name| !w2_only || matches!(name.as_str(), "humaux_adapters" | "humaux_gateway"));
+    let (Some(source), Some(crate_name)) = (source, crate_name) else {
         return std::process::Command::new(&args[0])
             .args(&args[1..])
             .status()
@@ -3875,6 +3886,7 @@ fn main() -> std::process::ExitCode {
     let mut probe = Probe {
         source,
         crate_name: crate_name.clone(),
+        w2_only,
         features,
         target: flag("--target").map_or_else(|| "host".into(), Clone::clone),
         out_dir: flag("--out-dir").map_or_else(String::new, Clone::clone),
