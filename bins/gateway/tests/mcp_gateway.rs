@@ -7878,7 +7878,7 @@ fn context_strict_recent_uses_confirmed_task_customer() {
                     coord_repo::claim(&pool, &owner, TaskId(tasks[1]), Duration::from_secs(300))
                         .await
                         .unwrap();
-                check_recent_task_customer(
+                let receipt = check_recent_task_customer(
                     &mut handle,
                     wire,
                     project,
@@ -7889,6 +7889,15 @@ fn context_strict_recent_uses_confirmed_task_customer() {
                         (first.task_run_id.0, first.fencing_token.0),
                         (second.task_run_id.0, second.fencing_token.0),
                     ],
+                )
+                .await;
+                check_context_protected_customer(
+                    &mut handle,
+                    wire,
+                    project,
+                    tasks[0],
+                    customers,
+                    &receipt,
                 )
                 .await;
                 stop_server(server).await.expect("server shutdown");
@@ -7933,7 +7942,7 @@ async fn check_recent_task_customer(
     mandatory: Uuid,
     [own, other]: [Uuid; 2],
     [same_run, other_run]: [(Uuid, i64); 2],
-) {
+) -> Value {
     let workspace = handle.workspace_id;
     let allowed =
         put_recent_task_evidence(wire, workspace, same_run, "B2 own recent", &[own]).await;
@@ -7990,10 +7999,8 @@ async fn check_recent_task_customer(
             "evidence_id": allowed["evidence_id"], "processing_state": "ISSUED", "payload": "B2 own recent"
         }])
     );
-    assert_eq!(
-        base["handoff"]["mandatory"][0]["memory_id"],
-        json!(mandatory)
-    );
+    let mandatory_id = &base["handoff"]["mandatory"][0]["memory_id"];
+    assert_eq!(mandatory_id, &json!(mandatory));
     assert_eq!(base["content"]["items"][0]["memory_id"], json!(mandatory));
     assert_eq!(base["content"]["items"][1]["memory_id"], json!(allowed_id));
     assert_eq!(base["content"]["completeness"]["returned"], 2);
@@ -8032,8 +8039,7 @@ async fn check_recent_task_customer(
         mandatory,
     )
     .await;
-    check_context_protected_customer(handle, wire, project, task, [own, other], &allowed_link)
-        .await;
+    allowed_link
 }
 
 async fn check_context_protected_customer(
@@ -8065,6 +8071,7 @@ async fn check_context_protected_customer(
     let before = startup_call(wire, args.clone()).await;
     let strict_before = startup_call(wire, strict.clone()).await;
     for base in [&before, &strict_before] {
+        assert_eq!(base["handoff"]["counts"]["pinned_expected"], 1, "{base}");
         let serialized = base.to_string();
         for id in [own_mandatory, own_pinned] {
             assert!(
