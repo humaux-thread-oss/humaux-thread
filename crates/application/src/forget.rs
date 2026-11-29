@@ -138,7 +138,7 @@ pub fn erasure_replay_plan<'a>(
     {
         return None;
     }
-    let tail = &journal[watermark.records..];
+    let tail = &journal[journal.len()..];
     let scheduled: BTreeSet<_> = tail.iter().map(|record| record.request_id).collect();
     let mut plan: Vec<_> = tail.iter().collect();
     plan.extend(
