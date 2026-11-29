@@ -3,18 +3,20 @@ CREATE FUNCTION private.record_distill_derivation_identity() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
 DECLARE
     v_source uuid;
-    v_role text;
 BEGIN
     IF NEW.tenant_id IS DISTINCT FROM
        NULLIF(current_setting('humaux.tenant_id', true), '')::uuid THEN
         RAISE EXCEPTION 'invalid distill output scope' USING ERRCODE = '42501';
     END IF;
 
-    SELECT evidence_id, role INTO STRICT v_source, v_role
-      FROM private.memory_evidence
-     WHERE memory_id = NEW.memory_id;
-    IF v_role <> 'PRIMARY' THEN
-        RAISE EXCEPTION 'distill output requires a PRIMARY source' USING ERRCODE = '23514';
+    SELECT me.evidence_id INTO v_source
+      FROM private.memory_evidence me
+      JOIN private.evidence_objects e
+        ON e.tenant_id = NEW.tenant_id AND e.evidence_id = me.evidence_id
+     WHERE me.memory_id = NEW.memory_id AND me.role = 'PRIMARY'
+       AND 1 = (SELECT count(*) FROM private.memory_evidence WHERE memory_id = NEW.memory_id);
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'distill output requires one same-tenant PRIMARY source' USING ERRCODE = '23514';
     END IF;
 
     UPDATE private.memory_version_anchors
