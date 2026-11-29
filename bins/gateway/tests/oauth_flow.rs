@@ -3,8 +3,8 @@
 //!   humaux-testkit, postgres, rand, serde_json, time, tokio, url, uuid];
 //!   services=[HTTP(loopback), PostgreSQL(any) r=[coord.customer_binding_receipts, coord.task_customer_bindings, coord.tasks, control.sessions, private.evidence_objects, control.mcp_connection_policies, control.oauth_authorization_codes, control.oauth_client_registrations, control.oauth_grants, ops.email_outbox, public.cimd_fixture_code_attempt] w=[coord.customer_binding_receipts, coord.tasks, control.private_reasoning_domains, private.continuity_projects, private.evidence_objects, private.subject_roles, private.subjects, control.workspaces, control.workspace_memberships, control.email_challenges, control.entitlement_snapshots, control.memberships, control.oauth_authorization_codes, control.oauth_client_registrations,
 //!   control.oauth_grants, control.oauth_refresh_tokens, control.sessions, control.tenants, control.user_emails, control.users, ops.email_outbox]
-//!   x=[control.bump_user_security_epoch, public.cimd_refuse_fixture_code], PostgreSQL(role_gateway) x=[coord.customer_binding_confirmation], PostgreSQL(role_private_worker) x=[coord.customer_binding_confirmation], subprocess(humaux-gateway)]; env=[CARGO_BIN_EXE_humaux-gateway, CARGO_MANIFEST_DIR, CI,
-//!   HUMAUX_GATEWAY_ALLOWED_HOSTS, HUMAUX_GATEWAY_ALLOWED_ORIGINS, HUMAUX_GATEWAY_AUTH_HMAC_KEY, HUMAUX_GATEWAY_AUTH_SURFACE_ENABLED, HUMAUX_GATEWAY_LOGIN_CODE_PEPPER, HUMAUX_GATEWAY_LOGIN_MAIL_FROM, HUMAUX_GATEWAY_PUBLIC_BASE_URL, HUMAUX_TEST_PG_DSN];
+//!   x=[control.bump_user_security_epoch, public.cimd_refuse_fixture_code], PostgreSQL(role_gateway) x=[coord.customer_binding_confirmation], PostgreSQL(role_private_worker) x=[coord.customer_binding_confirmation], subprocess(humaux-gateway), subprocess(kill), subprocess(oauth_flow)]; env=[CARGO_BIN_EXE_humaux-gateway, CARGO_MANIFEST_DIR, CI,
+//!   HUMAUX_GATEWAY_ALLOWED_HOSTS, HUMAUX_GATEWAY_ALLOWED_ORIGINS, HUMAUX_GATEWAY_AUTH_HMAC_KEY, HUMAUX_GATEWAY_AUTH_SURFACE_ENABLED, HUMAUX_GATEWAY_LOGIN_CODE_PEPPER, HUMAUX_GATEWAY_LOGIN_MAIL_FROM, HUMAUX_GATEWAY_PUBLIC_BASE_URL, HUMAUX_TEST_PG_DSN, HUMAUX_TEST_S_M3_LEAK, HUMAUX_TEST_S_M3_SECRETS];
 //!   modules=[application::cimd, adapters::oauth_repo, adapters::postgres, adapters::session_repo, adapters::tests::support::throwaway_db, application::auth, application::coordination, application::login, application::oauth, application::oauth_exchange, application::session, application::signed_token, contracts::retrieval_config, domain::context, domain::dataclass, domain::error, domain::identity,
 //!   domain::ids, gateway::auth, gateway::auth_pages, gateway::bootstrap, gateway::context, gateway::guard, gateway::limiter, gateway::mcp_application, gateway::oauth_http, gateway::remember, gateway::tests::support::singleton_env, humaux-testkit, protocol::edge, protocol::mcp, protocol::mcp_catalog]
 //! Called-by: [cargo-test]
@@ -57,6 +57,7 @@ use serde_json::Value;
 use std::{
     cell::RefCell,
     collections::BTreeMap,
+    io::Read,
     net::SocketAddr,
     process::{Child, Command, Stdio},
     sync::Arc,
@@ -702,6 +703,20 @@ fn g_m02_7_resource_redirect_and_client_are_bound() {
         assert_eq!(grant_count(&mut h), 0);
     });
 }
+#[test]
+fn hook_s_m3_rejects_repeated_token_resource() {
+    run_db_fixture::<OAuthFixture, _>("S-M3 single token resource", |mut h| {
+        let address = serve_with_legacy(&h);
+        let code = issue_code(&h);
+        let exchange = code_form(&h, &code, &[]);
+        let repeated = format!("{exchange}&{}", form(&[("resource", LEGACY_RESOURCE)]));
+        let response = post(&h, address, &repeated);
+        denied(&response, OAuthReason::CODE_RESOURCE_MISMATCH);
+        assert_eq!(grant_count(&mut h), 0);
+        success(&post(&h, address, &exchange), 3600);
+    });
+}
+
 #[test]
 fn g_m02_7_precheck_preserves_code_and_unsupported_grant_is_refused() {
     run_db_fixture::<OAuthFixture, _>("G-M02-7 precheck", |mut h| {
@@ -1712,9 +1727,13 @@ fn browser_consent(
 }
 
 fn callback(reply: &Reply) -> BTreeMap<String, String> {
+    callback_at(reply, REDIRECT)
+}
+
+fn callback_at(reply: &Reply, redirect: &str) -> BTreeMap<String, String> {
     assert_eq!(reply.status, 303, "{}", reply.body);
     let url = url::Url::parse(&reply.headers["location"]).unwrap();
-    assert_eq!(url.as_str().split('?').next(), Some(REDIRECT));
+    assert_eq!(url.as_str().split('?').next(), Some(redirect));
     url.query_pairs().into_owned().collect()
 }
 
@@ -2147,6 +2166,45 @@ fn m01_5_authorize_uses_injected_client_lookup() {
 
 struct GatewayProcess(Child);
 
+fn gateway_logs(child: &mut Child) -> String {
+    // dep: subprocess(kill) — SIGTERM lets the gateway drain and exit before its pipes are read.
+    let signalled = Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()
+        .expect("send SIGTERM");
+    assert!(signalled.success(), "SIGTERM delivered");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while child.try_wait().expect("poll gateway").is_none() {
+        assert!(Instant::now() < deadline, "gateway did not drain");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let mut logs = Vec::new();
+    child.stdout.take().unwrap().read_to_end(&mut logs).unwrap();
+    child.stderr.take().unwrap().read_to_end(&mut logs).unwrap();
+    let logs = String::from_utf8_lossy(&logs).into_owned();
+    assert!(
+        logs.contains("drain window elapsed"),
+        "capture runs through graceful shutdown: {logs}"
+    );
+    logs
+}
+
+fn refuse_wrong_verifier(h: &Handle, address: SocketAddr, code: &str) -> String {
+    let wrong_verifier = "b".repeat(43);
+    let mismatch = code_form(h, code, &[("code_verifier", Some(&wrong_verifier))]);
+    denied(&post(h, address, &mismatch), OAuthReason::VERIFIER_MISMATCH);
+    wrong_verifier
+}
+
+fn leaked(logs: &str, secrets: &str) -> Vec<String> {
+    secrets
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+        .filter(|(_, secret)| logs.contains(secret))
+        .map(|(name, _)| name.to_owned())
+        .collect()
+}
+
 impl Drop for GatewayProcess {
     fn drop(&mut self) {
         let _ = self.0.kill();
@@ -2195,7 +2253,8 @@ fn m01_5_gateway_boot_binds_oauth_to_request_pool() {
         let mut child = GatewayProcess(
             command
                 .envs(vars)
-                .stdout(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
                 // dep: subprocess(humaux-gateway) — ADR-0139 exercises main and GatewayRuntime's real factory.
                 .spawn()
                 .expect("spawn the real gateway"),
@@ -2223,6 +2282,30 @@ fn m01_5_gateway_boot_binds_oauth_to_request_pool() {
         assert_eq!(
             reply.status, 200,
             "production OAuth client lookup must use the gateway request pool"
+        );
+        let consent = browser_consent(&h, address, &cookie, ORIGIN, &consent_body(&reply, "allow"));
+        let params = callback(&consent);
+        let code = &params["code"];
+        let consent = browser_consent(&h, address, &cookie, ORIGIN, &consent_body(&reply, "allow"));
+        let refused = callback(&consent)["code"].clone();
+        let wrong_verifier = refuse_wrong_verifier(&h, address, &refused);
+        let response = post(&h, address, &code_form(&h, code, &[]));
+        assert_eq!(response.status, 200, "production token exchange");
+        let tokens: Value = serde_json::from_str(&response.body).expect("token JSON");
+        denied(
+            &post(&h, address, &code_form(&h, code, &[])),
+            OAuthReason::CODE_INVALID,
+        );
+        let secrets = format!(
+            "code\t{code}\nrefused_code\t{refused}\nverifier\t{VERIFIER}\nwrong_verifier\t{wrong_verifier}\naccess\t{}\nrefresh\t{}\n",
+            raw_access(&tokens),
+            tokens["refresh_token"].as_str().unwrap()
+        );
+        let logs = gateway_logs(&mut child.0);
+        assert_eq!(
+            leaked(&logs, &secrets),
+            Vec::<String>::new(),
+            "gateway logs"
         );
     });
 }
@@ -3448,13 +3531,16 @@ impl humaux_application::cimd::CimdFetch for CimdFixture {
 
 const CIMD_REDIRECT: &str = "http://127.0.0.1:31001/cb";
 
-fn serve_cimd_fixture(h: &mut Handle) -> (SocketAddr, String) {
+fn serve_cimd_fixture(h: &mut Handle, legacy: bool) -> (SocketAddr, String) {
     let tenant = h.tenant_id;
     add_active_membership(h, tenant);
     add_entitlement(h, tenant);
     let id = format!("https://client.example.test/{}/metadata", h.client_id);
     h.registered_clients.push(id.clone());
     let mut enabled = config(7200);
+    if legacy {
+        enabled.resources.push(LEGACY_RESOURCE.to_owned());
+    }
     enabled.cimd = Some(humaux_application::cimd::CimdResolver::new(
         ORIGIN.into(),
         Arc::new(CimdFixture(id.clone())),
@@ -3465,10 +3551,323 @@ fn serve_cimd_fixture(h: &mut Handle) -> (SocketAddr, String) {
     (serve_surface(h, Some(enabled)), id)
 }
 
+const S_M3_SECRETS: &str = "HUMAUX_TEST_S_M3_SECRETS";
+const S_M3_LEAK: &str = "HUMAUX_TEST_S_M3_LEAK";
+
+#[test]
+fn hook_s_m3_native_cimd() {
+    hook_s_m3_profile("hook_s_m3_native_cimd", NATIVE_RESOURCE, true);
+}
+
+#[test]
+fn hook_s_m3_native_dcr() {
+    hook_s_m3_profile("hook_s_m3_native_dcr", NATIVE_RESOURCE, false);
+}
+
+#[test]
+fn hook_s_m3_legacy_cimd() {
+    hook_s_m3_profile("hook_s_m3_legacy_cimd", LEGACY_RESOURCE, true);
+}
+
+#[test]
+fn hook_s_m3_legacy_dcr() {
+    hook_s_m3_profile("hook_s_m3_legacy_dcr", LEGACY_RESOURCE, false);
+}
+
+#[test]
+fn hook_s_m3_log_scan_detects_a_logged_secret() {
+    for leak in ["code", "wrong_verifier"] {
+        let found = hook_s_m3_child("hook_s_m3_native_cimd", Some(leak));
+        assert!(
+            !found.is_empty() && found.iter().all(|name| name == leak),
+            "{leak}: {found:?}"
+        );
+    }
+}
+
+fn hook_s_m3_profile(test: &str, resource: &str, cimd: bool) {
+    match std::env::var_os(S_M3_SECRETS) {
+        Some(path) => hook_s_m3_flow(resource, cimd, std::path::Path::new(&path)),
+        None => assert_eq!(
+            hook_s_m3_child(test, None),
+            Vec::<String>::new(),
+            "{test} logs"
+        ),
+    }
+}
+
+fn hook_s_m3_child(test: &str, leak: Option<&str>) -> Vec<String> {
+    let secrets = std::env::temp_dir().join(format!("hook-s-m3-{}.tsv", Uuid::new_v4()));
+    // dep: subprocess(oauth_flow) — the child's stdout/stderr is everything its in-process gateway wrote.
+    let mut command = Command::new(std::env::current_exe().expect("test binary"));
+    command
+        .args([test, "--exact", "--nocapture"])
+        .env(S_M3_SECRETS, &secrets)
+        .env_remove(S_M3_LEAK);
+    if let Some(name) = leak {
+        command.env(S_M3_LEAK, name);
+    }
+    let output = command.output().expect("run profile child");
+    let logs = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        output.status.success() && logs.contains("test result: ok. 1 passed"),
+        "{test} child: {logs}"
+    );
+    let recorded = std::fs::read_to_string(&secrets).expect("child secrets");
+    std::fs::remove_file(&secrets).expect("remove child secrets");
+    assert_eq!(
+        recorded.lines().count(),
+        12,
+        "every code, verifier and token is recorded"
+    );
+    leaked(&logs, &recorded)
+}
+
+fn hook_s_m3_record(path: &std::path::Path, name: &str, value: &str) {
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .expect("open child secrets");
+    writeln!(file, "{name}\t{value}").expect("record child secret");
+    if std::env::var(S_M3_LEAK).as_deref() == Ok(name) {
+        eprintln!("test-only leak sentinel {name}={value}");
+    }
+}
+
+fn hook_s_m3_flow(resource: &str, cimd: bool, secrets: &std::path::Path) {
+    run_db_fixture::<OAuthFixture, _>("S-M3 discovery through PG token issuance", |mut h| {
+        hook_s_m3_record(secrets, "verifier", VERIFIER);
+        let legacy = resource == LEGACY_RESOURCE;
+        let prm = hook_s_m3_discover(&h, resource, legacy);
+        let (address, metadata, client, redirect, kind) =
+            hook_s_m3_register(&mut h, &prm, legacy, cimd);
+        let session = session_cookie(&h);
+        let other_redirect = format!("{redirect}?extra=1");
+        let wrong_verifier = "a".repeat(43);
+        let other_resource = if legacy {
+            NATIVE_RESOURCE
+        } else {
+            LEGACY_RESOURCE
+        };
+        for (name, value) in [
+            ("wrong_redirect", other_redirect.as_str()),
+            ("wrong_verifier", wrong_verifier.as_str()),
+            ("wrong_client", h.client_id.as_str()),
+            ("wrong_resource", other_resource),
+        ] {
+            hook_s_m3_record(secrets, name, value);
+        }
+        hook_s_m3_authorize_refusals(&h, address, &session, &client, redirect, resource);
+        let page = browser_get(
+            &h,
+            address,
+            &authorize_url_for(&client, redirect, "S256", resource),
+            &session,
+        );
+        assert_eq!(page.status, 200, "S256 consent");
+        let allow = consent_body(&page, "allow");
+        let code = || {
+            let reply = browser_consent(&h, address, &session, ORIGIN, &allow);
+            assert_eq!(reply.headers["cache-control"], "no-store");
+            let mut params = callback_at(&reply, redirect);
+            assert_eq!(params["iss"], metadata["issuer"]);
+            assert_eq!(params["state"], "state + & 東京");
+            let code = params.remove("code").expect("callback code");
+            hook_s_m3_record(secrets, "code", &code);
+            code
+        };
+        let exchange = |code: &str, overrides: &[(&str, Option<&str>)]| {
+            let mut terms = vec![
+                ("client_id", Some(client.as_str())),
+                ("redirect_uri", Some(redirect)),
+                ("resource", Some(resource)),
+            ];
+            terms.extend_from_slice(overrides);
+            post(&h, address, &code_form(&h, code, &terms))
+        };
+        denied(
+            &exchange(&code(), &[("redirect_uri", Some(&other_redirect))]),
+            OAuthReason::CODE_REDIRECT_MISMATCH,
+        );
+        let spent = code();
+        denied(
+            &exchange(&spent, &[("code_verifier", Some(&wrong_verifier))]),
+            OAuthReason::VERIFIER_MISMATCH,
+        );
+        denied(&exchange(&spent, &[]), OAuthReason::CODE_INVALID);
+        denied(
+            &exchange(&code(), &[("client_id", Some(&h.client_id))]),
+            OAuthReason::CODE_CLIENT_MISMATCH,
+        );
+        denied(
+            &exchange(&code(), &[("resource", Some(other_resource))]),
+            OAuthReason::CODE_RESOURCE_MISMATCH,
+        );
+
+        let fresh = code();
+        denied(
+            &exchange(&fresh, &[("code_verifier", None)]),
+            OAuthReason::VERIFIER_MISSING,
+        );
+        let tokens = exchange(&fresh, &[]);
+        assert_eq!(tokens.status, 200, "token exchange after S256");
+        assert_eq!(tokens.headers["cache-control"], "no-store");
+        let value: Value = serde_json::from_str(&tokens.body).unwrap();
+        hook_s_m3_record(secrets, "access", raw_access(&value));
+        hook_s_m3_record(secrets, "refresh", value["refresh_token"].as_str().unwrap());
+        hook_s_m3_assert_grant(&h, &tokens, &client, resource, kind);
+        denied(&exchange(&fresh, &[]), OAuthReason::CODE_INVALID);
+        assert_eq!(
+            grant_count(&mut h),
+            1,
+            "only the valid exchange created a grant"
+        );
+    });
+}
+
+fn hook_s_m3_discover(h: &Handle, resource: &str, legacy: bool) -> Value {
+    let pool = bearer_pool(h);
+    let rs = serve_router(h, mcp_router(bearer_guard(Arc::clone(&pool)), pool, legacy));
+    let route = resource.strip_prefix(ORIGIN).unwrap();
+    let prm = browser_get(
+        h,
+        rs,
+        &format!("/.well-known/oauth-protected-resource{route}"),
+        "",
+    );
+    assert_eq!(prm.status, 200, "protected resource discovery");
+    let prm: Value = serde_json::from_str(&prm.body).unwrap();
+    assert_eq!(prm["resource"], resource);
+    assert_eq!(prm["authorization_servers"], serde_json::json!([ORIGIN]));
+    prm
+}
+
+fn hook_s_m3_register(
+    h: &mut Handle,
+    prm: &Value,
+    legacy: bool,
+    cimd: bool,
+) -> (SocketAddr, Value, String, &'static str, ClientKind) {
+    let (address, cimd_id) = if cimd {
+        let (address, id) = serve_cimd_fixture(h, legacy);
+        (address, Some(id))
+    } else {
+        lock_registration_fixture(h);
+        let tenant = h.tenant_id;
+        add_active_membership(h, tenant);
+        add_entitlement(h, tenant);
+        let address = if legacy {
+            serve_with_legacy(h)
+        } else {
+            serve(h, 7200)
+        };
+        (address, None)
+    };
+    let as_metadata = browser_get(h, address, "/.well-known/oauth-authorization-server", "");
+    assert_eq!(as_metadata.status, 200, "authorization server discovery");
+    let metadata: Value = serde_json::from_str(&as_metadata.body).unwrap();
+    assert_eq!(metadata["issuer"], prm["authorization_servers"][0]);
+    assert_eq!(
+        metadata["code_challenge_methods_supported"],
+        serde_json::json!(["S256"])
+    );
+    assert_eq!(
+        metadata["authorization_response_iss_parameter_supported"],
+        true
+    );
+    assert_eq!(
+        metadata["authorization_endpoint"],
+        format!("{ORIGIN}/oauth/authorize")
+    );
+    assert_eq!(metadata["token_endpoint"], format!("{ORIGIN}/oauth/token"));
+    let registration =
+        url::Url::parse(metadata["registration_endpoint"].as_str().unwrap()).unwrap();
+    assert_eq!(registration.origin().ascii_serialization(), ORIGIN);
+    let (client, redirect, kind) = if let Some(id) = cimd_id {
+        assert_eq!(metadata["client_id_metadata_document_supported"], true);
+        assert!(
+            recorded_client(h, &id).is_none(),
+            "CIMD starts without registration POST"
+        );
+        (id, CIMD_REDIRECT, ClientKind::Cimd)
+    } else {
+        assert!(
+            metadata
+                .get("client_id_metadata_document_supported")
+                .is_none()
+        );
+        let reply = register_client_http(
+            h,
+            address,
+            registration.path(),
+            &registration_body(&[REDIRECT]).to_string(),
+        );
+        assert_eq!(reply.status, 201, "DCR compatibility registration");
+        let value: Value = serde_json::from_str(&reply.body).unwrap();
+        assert!(value.get("client_secret").is_none());
+        let id = value["client_id"].as_str().unwrap().to_owned();
+        h.registered_clients.push(id.clone());
+        (id, REDIRECT, ClientKind::Dcr)
+    };
+    (address, metadata, client, redirect, kind)
+}
+
+fn hook_s_m3_authorize_refusals(
+    h: &Handle,
+    address: SocketAddr,
+    session: &str,
+    client: &str,
+    redirect: &str,
+    resource: &str,
+) {
+    let other_redirect = format!("{redirect}?extra=1");
+    let bad_redirect = authorize_url_for(client, &other_redirect, "S256", resource);
+    let refusal = browser_get(h, address, &bad_redirect, session);
+    denied(&refusal, OAuthReason::REDIRECT_URI_MISMATCH);
+    assert!(
+        !refusal.headers.contains_key("location"),
+        "unregistered redirect gets no callback"
+    );
+    let plain = authorize_url_for(client, redirect, "plain", resource);
+    let params = callback_at(&browser_get(h, address, &plain, session), redirect);
+    assert_eq!(
+        params.get("error").map(String::as_str),
+        Some("invalid_request"),
+        "plain"
+    );
+    assert!(!params.contains_key("code"), "plain must not get a code");
+}
+
+fn hook_s_m3_assert_grant(
+    h: &Handle,
+    tokens: &Reply,
+    client: &str,
+    resource: &str,
+    kind: ClientKind,
+) {
+    let value: Value = serde_json::from_str(&tokens.body).unwrap();
+    let claims = decode(&value);
+    assert_eq!(claims.resource, resource);
+    assert_eq!(claims.client_id, client);
+    assert_eq!(claims.scopes, ["context:read"]);
+    assert_eq!(value["scope"], "context:read");
+    let grant = lookup(h, claims.grant_id);
+    assert_eq!(grant.tenant_id, TenantId(h.tenant_id));
+    assert_eq!(grant.resource, resource);
+    assert_eq!(grant.scopes, claims.scopes);
+    assert_eq!(recorded_client(h, client).unwrap().kind, Some(kind));
+}
+
 #[test]
 fn m02_11_cimd_resolves_and_commits_with_consent() {
     run_db_fixture::<OAuthFixture, _>("M02-11 authorize and token exchange", |mut h| {
-        let (address, id) = serve_cimd_fixture(&mut h);
+        let (address, id) = serve_cimd_fixture(&mut h, false);
         assert_eq!(
             browser_get(&h, address, "/.well-known/oauth-authorization-server", "").body,
             oauth_http::metadata_document(ORIGIN, true),
@@ -3562,7 +3961,7 @@ fn m02_11_cimd_resolves_and_commits_with_consent() {
 #[ignore = "lane(a:disposable) installs a code-refusal trigger on its own migrated database"]
 fn m02_11_cimd_registration_rolls_back_when_code_is_refused() {
     run_db_fixture::<IsolatedOAuthFixture, _>("CIMD rollback on code refusal", |mut h| {
-        let (address, id) = serve_cimd_fixture(&mut h);
+        let (address, id) = serve_cimd_fixture(&mut h, false);
         let session = session_cookie(&h);
         let path = authorize_url(&id, CIMD_REDIRECT, "S256");
         let page = browser_get(&h, address, &path, &session);
