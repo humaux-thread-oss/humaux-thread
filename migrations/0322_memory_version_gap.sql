@@ -170,6 +170,7 @@ DECLARE
     v_tombstone ops.memory_lifecycle_events%ROWTYPE;
     v_previous ops.memory_lifecycle_events%ROWTYPE;
     v_requires_gap boolean;
+    v_requires_identity boolean;
     v_confirmed_edgeless boolean;
     v_source uuid;
     v_identity bytea;
@@ -290,7 +291,12 @@ BEGIN
            ) THEN
             RETURN 'VERSION_HISTORY_HOLD';
         END IF;
+    END IF;
 
+    -- ADR-0092 D-A / ADR-0124 D-B: only SOURCE_REPORTED proves a non-derived producer.
+    v_requires_identity := v_requires_gap OR v_identity IS NOT NULL
+                           OR v_target.epistemic_status <> 'SOURCE_REPORTED';
+    IF v_requires_identity THEN
         IF v_identity IS NULL OR v_source IS NULL OR
            v_identity IS DISTINCT FROM private.distill_output_identity(
                v_tenant, v_source, v_target.memory_type, v_target.content
@@ -305,6 +311,9 @@ BEGIN
         ) THEN
             RETURN 'DERIVATION_IDENTITY_HOLD';
         END IF;
+    END IF;
+
+    IF v_requires_gap THEN
         SELECT workspace_id INTO v_workspace FROM control.confirm_tokens
          WHERE tenant_id = v_tenant AND confirm_token_id = v_token AND user_id = v_requester
            AND target_id = p_request_id AND operation = 'memory.forget' AND consumed_at IS NOT NULL;
@@ -343,9 +352,9 @@ BEGIN
     BEGIN
         v_prior_anchor_marker := pg_catalog.current_setting('humaux.preserve_note_anchors', true);
         SET LOCAL humaux.preserve_note_anchors = 'on';
-        IF v_requires_gap THEN
+        IF v_requires_identity THEN
             UPDATE private.memory_version_anchors
-               SET original_successor_id = v_previous.replacement_memory_id,
+               SET original_successor_id = CASE WHEN v_requires_gap THEN v_previous.replacement_memory_id END,
                    erased_derivation_identity = v_identity, live_derivation_identity = NULL
              WHERE tenant_id = v_tenant AND memory_id = v_memory;
         END IF;
@@ -356,11 +365,12 @@ BEGIN
         IF NOT v_removed THEN
             RETURN 'TARGET_NOT_ELIGIBLE';
         END IF;
-        IF v_requires_gap THEN
+        IF v_requires_identity THEN
             IF ops.append_memory_lifecycle(
                 v_tenant, 'MEMORY', v_memory, 'ERASE', 'PRIVACY_ERASE',
                 v_tombstone.actor_principal_id, NULL, NULL, NULL, NULL,
-                p_request_id::text || ':version-gap', v_tombstone.request_fingerprint, NULL, NULL
+                p_request_id::text || CASE WHEN v_requires_gap THEN ':version-gap' ELSE ':derivation' END,
+                v_tombstone.request_fingerprint, NULL, NULL
             ) IS NULL THEN
                 RAISE EXCEPTION 'PURGE_STEP_CONFLICT' USING ERRCODE = '40001';
             END IF;

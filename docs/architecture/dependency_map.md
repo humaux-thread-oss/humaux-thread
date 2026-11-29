@@ -6111,6 +6111,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::applicability`
+- (no process): `adapters::tests::forget_confirm`
 - (no process): `adapters::tests::health_snapshot`
 - (no process): `adapters::tests::relation_kernel`
 - (no process): `adapters::tests::support::governance_ops`
@@ -6123,6 +6124,7 @@ written by:
 - (no process): `gateway::tests::service_credentials`
 - (no process): `maintenance::tests::health_serve`
 - (no process): `maintenance::tests::restore_erasure`
+- (no process): `private-worker::tests::distill_hop_e2e`
 
 executed by:
 
@@ -6634,6 +6636,7 @@ read by:
 written by:
 
 executed by:
+- (no process): `adapters::tests::forget_confirm`
 - (no process): `adapters::tests::forget_race`
 - process(cargo-xtask): `xtask::architecture_check`
 - process(humaux-gateway): `adapters::forget_repo`
@@ -6652,6 +6655,7 @@ executed by:
 ### `control.deletion_requests`
 read by:
 - (no process): `gateway::tests::mcp_forget`
+- (no process): `private-worker::tests::distill_hop_e2e`
 - process(humaux-gateway): `adapters::forget_repo`
 
 written by:
@@ -6660,7 +6664,6 @@ written by:
 - (no process): `adapters::tests::forget_race`
 - (no process): `adapters::tests::forget_repo`
 - (no process): `gateway::tests::mcp_forget`
-- (no process): `private-worker::tests::distill_hop_e2e`
 
 executed by:
 
@@ -6677,7 +6680,6 @@ written by:
 - (no process): `adapters::tests::forget_race`
 - (no process): `adapters::tests::forget_repo`
 - (no process): `gateway::tests::mcp_forget`
-- (no process): `private-worker::tests::distill_hop_e2e`
 
 executed by:
 
@@ -7725,6 +7727,7 @@ written by:
 
 executed by:
 - (no process): `gateway::tests::mcp_forget`
+- (no process): `private-worker::tests::distill_hop_e2e`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
@@ -9295,6 +9298,7 @@ executed by:
 ### `ops.deletion_plan_steps`
 read by:
 - (no process): `gateway::tests::mcp_forget`
+- (no process): `private-worker::tests::distill_hop_e2e`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::forget_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
@@ -9703,6 +9707,7 @@ read by:
 - (no process): `adapters::tests::note_replace`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `gateway::tests::mcp_forget`
+- (no process): `private-worker::tests::distill_hop_e2e`
 - process(cargo-xtask): `adapters::memory_governance_repo`
 - process(cargo-xtask): `adapters::read_materialize`
 - process(cargo-xtask): `maintenance::rls_check`

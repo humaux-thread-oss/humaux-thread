@@ -602,6 +602,15 @@ fn unbound_memory(h: &mut Handle, title: &str) -> Uuid {
     assert_eq!(
         h.admin
             .execute(
+                "UPDATE private.memory_records SET epistemic_status='SOURCE_REPORTED' WHERE tenant_id=$1 AND memory_id=$2",
+                &[&h.tenant_id, &target.memory_id],
+            )
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        h.admin
+            .execute(
                 "DELETE FROM private.context_bindings WHERE tenant_id=$1 AND context_binding_id=$2",
                 &[&h.tenant_id, &target.binding_id],
             )
