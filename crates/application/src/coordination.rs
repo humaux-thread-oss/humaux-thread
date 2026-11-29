@@ -159,6 +159,40 @@ pub trait TaskCoordinationPort: Send + Sync {
     ) -> Result<TaskId, ErrorCode>;
 }
 
+pub struct StartupReadSlot {
+    pub session_id: Uuid,
+    pub sequence: std::num::NonZeroU64,
+    pub kickoff_sha256: [u8; 32],
+    pub expires_at: OffsetDateTime,
+}
+
+#[async_trait::async_trait]
+pub trait StartupReadSlotPort: Send + Sync {
+    async fn begin_startup_slot(
+        &self,
+        scope: &AuthorizationScope,
+        slot: &StartupReadSlot,
+    ) -> Result<(), ErrorCode>;
+
+    async fn consume_startup_slot(
+        &self,
+        scope: &AuthorizationScope,
+        slot: &StartupReadSlot,
+    ) -> Result<(), ErrorCode>;
+
+    async fn recheck_startup_slot(
+        &self,
+        scope: &AuthorizationScope,
+        slot: &StartupReadSlot,
+    ) -> Result<(), ErrorCode>;
+
+    async fn retire_startup_slot(
+        &self,
+        scope: &AuthorizationScope,
+        slot: &StartupReadSlot,
+    ) -> Result<(), ErrorCode>;
+}
+
 /// ADR-0078 Q10: the task/run pair is checked before the write; the run's task ID is immutable.
 pub async fn require_run_task(
     port: &dyn TaskCoordinationPort,

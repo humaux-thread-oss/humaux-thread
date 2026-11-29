@@ -555,6 +555,12 @@ pub(crate) struct StartupReference {
     candidate_multiplier: Option<u32>,
 }
 
+impl StartupReference {
+    pub(crate) fn zero_budget(&self) -> bool {
+        self.max_items == Some(0) || self.max_bytes == Some(0)
+    }
+}
+
 const STARTUP_MAX_ITEMS: usize = 3;
 const STARTUP_MAX_BYTES: usize = 1200;
 const STARTUP_CANDIDATE_MULTIPLIER: u32 = 4;
