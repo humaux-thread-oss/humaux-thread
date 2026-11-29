@@ -7974,6 +7974,8 @@ impl StartupSlotFixture {
 
         self.check_disabled(handle, client, kickoff, &mut reads)
             .await;
+        self.check_retire_before_registration(client, kickoff, next, &mut reads)
+            .await;
         self.check_attempts(client, kickoff, &mut reads).await;
 
         let before = self.probe.calls.load(Ordering::SeqCst);
@@ -8021,6 +8023,63 @@ impl StartupSlotFixture {
         assert_eq!(read.read_slot_sha256.as_deref(), Some(digest.as_str()));
         stop_server(server).await.expect("server shutdown");
         self.check_restarted_app(handle, bearer, &next).await;
+    }
+
+    async fn check_retire_before_registration(
+        &self,
+        client: ContextWire<'_>,
+        kickoff: &TrustedKickoff,
+        next: &TrustedKickoff,
+        reads: &mut tokio::sync::mpsc::UnboundedReceiver<StartupRead>,
+    ) {
+        for has_lower_row in [false, true] {
+            let retired = TrustedKickoff {
+                session_id: Uuid::now_v7(),
+                ..kickoff.clone()
+            };
+            let lower = TrustedKickoff {
+                sequence: std::num::NonZeroU64::MIN,
+                ..retired.clone()
+            };
+            if has_lower_row {
+                self.gateway.begin_startup(&lower).await.unwrap();
+            }
+            self.gateway.retire_startup(&retired).await.unwrap();
+            assert_eq!(
+                self.gateway.begin_startup(&retired).await,
+                Err(ErrorCode::Forbidden),
+                "retirement must fence late registration (lower row: {has_lower_row})"
+            );
+            assert_eq!(
+                self.gateway.begin_startup(&lower).await,
+                Err(ErrorCode::Forbidden),
+                "retirement must fence lower sequences (lower row: {has_lower_row})"
+            );
+            let before = self.probe.calls.load(Ordering::SeqCst);
+            for old in [&retired, &lower] {
+                *self.current.lock().unwrap() = Arc::new(old.clone());
+                let (_, denied) = client
+                    .request("tools/call", call_params("context", self.args(old)))
+                    .await;
+                assert_review_startup_denied(&denied, "FORBIDDEN", "fenced startup", reads);
+            }
+            assert_eq!(self.probe.calls.load(Ordering::SeqCst), before);
+
+            let next = TrustedKickoff {
+                session_id: retired.session_id,
+                sequence: retired.sequence.checked_add(1).unwrap(),
+                ..next.clone()
+            };
+            self.gateway.begin_startup(&next).await.unwrap();
+            self.gateway.retire_startup(&retired).await.unwrap();
+            *self.current.lock().unwrap() = Arc::new(next.clone());
+            client
+                .request("tools/call", call_params("context", self.args(&next)))
+                .await;
+            let read = reads.try_recv().expect("later trusted kickoff can consume");
+            assert_eq!(read.receipt.sequence, next.sequence);
+            assert!(read.read_slot_sha256.is_some());
+        }
     }
 
     async fn check_restarted_app(
