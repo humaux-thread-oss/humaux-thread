@@ -1024,7 +1024,6 @@ impl GatewayMcpApplication {
     }
 
     /// ADR-0142 S-H1a: the launcher owns the read slot and supplies the previously bound kickoff.
-    /// The ordinary Context envelope awaits CTX-CUSTOMER-CLOSURE (ADR-0141).
     pub async fn read_startup(
         &self,
         context: &McpHttpContext,
