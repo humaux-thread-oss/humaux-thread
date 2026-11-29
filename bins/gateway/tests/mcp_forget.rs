@@ -714,6 +714,14 @@ fn sec02a_purge_exact_and_replay_under_shadow_path() {
                 Ok("PG_PURGED"),
                 "real locked-path purge"
             );
+            let marker: Option<String> = txn
+                .query_one(
+                    "SELECT NULLIF(current_setting('humaux.preserve_note_anchors',true),'')",
+                    &[],
+                )
+                .unwrap()
+                .get(0);
+            assert_eq!(marker, None);
             txn.commit().unwrap();
 
             assert_eq!(physical_memory(&mut h, tenant), [survivor]);
@@ -980,33 +988,55 @@ fn sec02a_purge_preserves_confirmed_evidence_closure() {
     );
 }
 
+fn seed_note(h: &mut Handle, rig: &Rig) -> (Uuid, Uuid) {
+    let response = rig.call(
+        h,
+        json!({
+            "action":"note_put", "content":"R51 retained note",
+            "note_kind":"note", "idempotency_key":Uuid::new_v4().to_string(),
+            "workspace_id":h.workspace_id,
+        }),
+    );
+    let note = structured(&response);
+    assert_eq!(note["status"], "stored");
+    let memory = Uuid::parse_str(note["memory_id"].as_str().unwrap()).unwrap();
+    let source: Uuid = h.admin.query_one(
+        "SELECT c.evidence_id FROM private.identity_note_materializations c \
+          JOIN private.note_heads n ON n.tenant_id=c.tenant_id AND n.head_memory_id=c.output_memory_id \
+         WHERE c.tenant_id=$1 AND c.output_memory_id=$2 AND n.note_id=$2",
+        &[&h.tenant_id, &memory],
+    ).expect("real note has both retained anchors").get(0);
+    (memory, source)
+}
+
 #[test]
 fn sec02a_purge_refuses_retained_note_anchors() {
     run_db_fixture::<Fixture, _>("sec02a_purge_refuses_retained_note_anchors", |mut h| {
         pg19(&mut h);
         let rig = Rig::new(&mut h);
-        let response = rig.call(
-            &h,
-            json!({
-                "action":"note_put", "content":"R51 retained note",
-                "note_kind":"note", "idempotency_key":Uuid::new_v4().to_string(),
-                "workspace_id":h.workspace_id,
-            }),
-        );
-        let note = structured(&response);
-        assert_eq!(note["status"], "stored");
-        let memory = Uuid::parse_str(note["memory_id"].as_str().unwrap()).unwrap();
+        let (memory, source) = seed_note(&mut h, &rig);
         let tenant = h.tenant_id;
-        let source: Uuid = h.admin.query_one(
-            "SELECT c.evidence_id FROM private.identity_note_materializations c \
-              JOIN private.note_heads n ON n.tenant_id=c.tenant_id AND n.head_memory_id=c.output_memory_id \
-             WHERE c.tenant_id=$1 AND c.output_memory_id=$2 AND n.note_id=$2",
-            &[&tenant, &memory],
-        ).expect("real note has both retained anchors").get(0);
         let request = confirmed_memory(&rig, &h, memory);
         record_journal(&h, request);
         let mut conn = purge_connection("HUMAUX_MAINTENANCE_PG_DSN");
-        let outcome = purge(&mut conn, tenant, request).unwrap();
+        // dep: PostgreSQL(role_maintenance) — verify the marker rolls back inside the call's transaction
+        let mut txn = conn.transaction().unwrap();
+        set_purge_tenant(&mut txn, tenant).unwrap();
+        txn.query_one(
+            "SELECT set_config('humaux.preserve_note_anchors','caller-value',true)",
+            &[],
+        )
+        .unwrap();
+        let outcome: String = txn.query_one(PURGE_MEMORY, &[&request]).unwrap().get(0);
+        let marker: String = txn
+            .query_one(
+                "SELECT current_setting('humaux.preserve_note_anchors')",
+                &[],
+            )
+            .unwrap()
+            .get(0);
+        assert_eq!(marker, "caller-value");
+        txn.commit().unwrap();
         let state: Value = h.admin.query_one(
             "SELECT jsonb_build_array(\
                EXISTS(SELECT FROM private.memory_records WHERE memory_id=$2 AND status='revoked'),\
@@ -1024,5 +1054,77 @@ fn sec02a_purge_refuses_retained_note_anchors() {
                 json!([true, true, true, true, "REQUESTED", 0])
             ),
         );
+    });
+}
+
+#[test]
+fn sec02a_note_anchor_guard_preserves_other_paths() {
+    run_db_fixture::<Fixture, _>("sec02a_note_anchor_guard_preserves_other_paths", |mut h| {
+        pg19(&mut h);
+        let rig = Rig::new(&mut h);
+        let (memory, source) = seed_note(&mut h, &rig);
+        let tenant = h.tenant_id;
+        for marker in [None, Some("caller-value")] {
+            // dep: PostgreSQL(owner) — exercise the legacy cascade in a rollback-only fixture
+            let mut txn = h.admin.transaction().unwrap();
+            // dep: PostgreSQL(owner) — run as the actual migration owner, subject to FORCE RLS
+            txn.batch_execute("SET LOCAL ROLE role_migration_owner")
+                .unwrap();
+            set_purge_tenant(&mut txn, tenant).unwrap();
+            if let Some(value) = marker {
+                txn.query_one(
+                    "SELECT set_config('humaux.preserve_note_anchors',$1,true)",
+                    &[&value],
+                )
+                .unwrap();
+            }
+            assert_eq!(
+                txn.execute(
+                    "DELETE FROM private.memory_records WHERE tenant_id=$1 AND memory_id=$2",
+                    &[&tenant, &memory],
+                )
+                .unwrap(),
+                1
+            );
+            txn.batch_execute("RESET ROLE").unwrap();
+            let ordinary: bool = txn.query_one(
+                "SELECT NOT EXISTS(SELECT FROM private.note_heads WHERE tenant_id=$1 AND head_memory_id=$2)
+                   AND NOT EXISTS(SELECT FROM private.identity_note_materializations WHERE tenant_id=$1 AND output_memory_id=$2)
+                   AND EXISTS(SELECT FROM private.evidence_objects WHERE evidence_id=$3)",
+                &[&tenant, &memory, &source],
+            ).unwrap().get(0);
+            assert!(ordinary, "standard owner cascade with {marker:?}");
+            txn.rollback().unwrap();
+        }
+
+        let foreign = Fixture::isolate().expect("second isolated tenant");
+        let mut gateway = purge_connection("HUMAUX_GATEWAY_PG_DSN");
+        // dep: PostgreSQL(role_gateway) — arbitrary client settings must confer no authority
+        let mut txn = gateway.transaction().unwrap();
+        set_purge_tenant(&mut txn, foreign.tenant_id).unwrap();
+        txn.query_one(
+            "SELECT set_config('humaux.preserve_note_anchors','on',true)",
+            &[],
+        )
+        .unwrap();
+        let visible: i64 = txn
+            .query_one(
+                "SELECT count(*) FROM private.note_heads WHERE tenant_id=$1 AND head_memory_id=$2",
+                &[&tenant, &memory],
+            )
+            .unwrap()
+            .get(0);
+        assert_eq!(visible, 0, "the forged marker must not affect RLS");
+        let denied = txn
+            .execute(
+                "DELETE FROM private.memory_records WHERE memory_id=$1",
+                &[&memory],
+            )
+            .unwrap_err();
+        assert_eq!(
+            denied.code(),
+            Some(&postgres::error::SqlState::INSUFFICIENT_PRIVILEGE)
+        );
+        txn.rollback().unwrap();
     });
 }
