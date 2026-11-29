@@ -2604,7 +2604,7 @@ fn redacted_fingerprint(registry: &[ConfigEntry], effective: &BTreeMap<String, S
 pub fn candidate_decision_store(
     pool: &RuntimeDbPool,
 ) -> impl humaux_application::distill::CandidateDecisionStore + '_ {
-    humaux_adapters::distill_repo::PostgresCandidateDecisionStore::new(pool, &MEMORY_ATTRIBUTION)
+    (RequestStoreFactories::POSTGRES.candidate)(pool, &MEMORY_ATTRIBUTION)
 }
 
 /// Wire the production passwordless port for HTTP hosts and integration tests (ADR-0130 D5).
@@ -2955,35 +2955,35 @@ pub fn lifecycle_store(
 pub fn deletion_store(
     pool: &humaux_adapters::postgres::RuntimeDbPool,
 ) -> impl humaux_application::forget::DeletionStore + '_ {
-    humaux_adapters::forget_repo::PostgresDeletionStore::new(pool)
+    (RequestStoreFactories::POSTGRES.deletion)(pool)
 }
 
 /// Assemble the existing PG affect read/write port (§8.5.1; ADR-0130).
 pub fn affect_store(
     pool: &humaux_adapters::postgres::RuntimeDbPool,
 ) -> impl humaux_application::affect::AffectStore + '_ {
-    humaux_adapters::affect_repo::PostgresAffectStore::new(pool)
+    (RequestStoreFactories::POSTGRES.affect)(pool)
 }
 
 /// Assemble the existing PG subject registry port (§6.1.3; ADR-0130).
 pub fn subject_store(
     pool: &humaux_adapters::postgres::RuntimeDbPool,
 ) -> impl humaux_application::lifecycle_execution::SubjectStore + '_ {
-    humaux_adapters::subject_repo::PostgresSubjectStore::new(pool)
+    (RequestStoreFactories::POSTGRES.subject)(pool)
 }
 
 /// Assemble the existing atomic PG binding port (`knowledge_lifecycle`; ADR-0130).
 pub fn binding_store(
     pool: &humaux_adapters::postgres::RuntimeDbPool,
 ) -> impl humaux_application::lifecycle_execution::BindingStore + '_ {
-    humaux_adapters::context_repo::PostgresBindingStore::new(pool)
+    (RequestStoreFactories::POSTGRES.binding)(pool)
 }
 
 /// Assemble the existing PG literal grep port (§33; ADR-0130).
 pub fn grep_store(
     pool: &humaux_adapters::postgres::RuntimeDbPool,
 ) -> impl humaux_application::recall_read::GrepStore + '_ {
-    humaux_adapters::grep_repo::PostgresGrepStore::new(pool)
+    (RequestStoreFactories::POSTGRES.grep)(pool)
 }
 
 /// Default in-Cell text-processing policy for semantic recall (ADR-0083 U4 / ADR-0084 D-B).
@@ -3005,6 +3005,26 @@ impl ContinuityFactories {
     };
 }
 
+struct RequestStoreFactories {
+    candidate: humaux_adapters::distill_repo::CandidateDecisionStoreFactory,
+    deletion: humaux_adapters::forget_repo::DeletionStoreFactory,
+    affect: humaux_adapters::affect_repo::AffectStoreFactory,
+    subject: humaux_adapters::subject_repo::SubjectStoreFactory,
+    binding: humaux_adapters::context_repo::BindingStoreFactory,
+    grep: humaux_adapters::grep_repo::GrepStoreFactory,
+}
+
+impl RequestStoreFactories {
+    const POSTGRES: Self = Self {
+        candidate: humaux_adapters::distill_repo::CANDIDATE_DECISION_STORE_FACTORY,
+        deletion: humaux_adapters::forget_repo::DELETION_STORE_FACTORY,
+        affect: humaux_adapters::affect_repo::AFFECT_STORE_FACTORY,
+        subject: humaux_adapters::subject_repo::SUBJECT_STORE_FACTORY,
+        binding: humaux_adapters::context_repo::BINDING_STORE_FACTORY,
+        grep: humaux_adapters::grep_repo::GREP_STORE_FACTORY,
+    };
+}
+
 struct RecallHydrationReaders {
     affect: humaux_adapters::read_materialize::AffectMatchReadPort,
     texts: humaux_adapters::retrieve::MemoryTextReadPort,
@@ -3015,6 +3035,7 @@ struct RecallHydrationReaders {
 pub struct ContextRecallReadWiring {
     pub(crate) pool: Arc<RuntimeDbPool>,
     recall_stores: &'static humaux_adapters::retrieve::RecallStoreFactory,
+    request_stores: &'static RequestStoreFactories,
     hydration_readers: &'static RecallHydrationReaders,
 }
 
@@ -3023,6 +3044,7 @@ impl ContextRecallReadWiring {
         Self {
             pool,
             recall_stores: &humaux_adapters::retrieve::RecallStoreFactory::POSTGRES_QDRANT,
+            request_stores: &RequestStoreFactories::POSTGRES,
             hydration_readers: &RecallHydrationReaders {
                 affect: humaux_adapters::affect_repo::RECALL_AFFECT_READER,
                 texts: humaux_adapters::memory_repo::CANONICAL_TEXT_READER,
@@ -3038,7 +3060,7 @@ impl ContextRecallReadWiring {
     pub fn candidate_decisions(
         &self,
     ) -> impl humaux_application::distill::CandidateDecisionStore + '_ {
-        candidate_decision_store(&self.pool)
+        (self.request_stores.candidate)(&self.pool, &MEMORY_ATTRIBUTION)
     }
 
     pub fn lifecycle(&self) -> impl humaux_application::lifecycle_execution::LifecycleStore + '_ {
@@ -3046,19 +3068,19 @@ impl ContextRecallReadWiring {
     }
 
     pub fn deletion(&self) -> impl humaux_application::forget::DeletionStore + '_ {
-        deletion_store(&self.pool)
+        (self.request_stores.deletion)(&self.pool)
     }
 
     pub fn subjects(&self) -> impl humaux_application::lifecycle_execution::SubjectStore + '_ {
-        subject_store(&self.pool)
+        (self.request_stores.subject)(&self.pool)
     }
 
     pub fn bindings(&self) -> impl humaux_application::lifecycle_execution::BindingStore + '_ {
-        binding_store(&self.pool)
+        (self.request_stores.binding)(&self.pool)
     }
 
     pub fn grep(&self) -> impl humaux_application::recall_read::GrepStore + '_ {
-        grep_store(&self.pool)
+        (self.request_stores.grep)(&self.pool)
     }
 
     pub fn route(&self) -> impl humaux_application::recall_read::RecallRoutePort + '_ {
