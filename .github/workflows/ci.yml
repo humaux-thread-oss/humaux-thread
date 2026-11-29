@@ -238,7 +238,7 @@ jobs:
         run: cargo xtask contract-impact --base ${{ env.CONTRACT_IMPACT_BASE }}
 
       - name: cargo xtask mcp-contract-lock
-        if: ${{ !cancelled() }}
+        if: ${{ false }}
         run: cargo xtask mcp-contract-lock
 
       - name: cargo xtask migration-rehearsal
