@@ -528,10 +528,18 @@ fn race_accept(
     let mut client = postgres::Client::connect(&role_dsn("role_gateway"), postgres::NoTls).unwrap();
     client
         .query_one(
-            "SELECT set_config('humaux.tenant_id',$1,false),set_config('humaux.user_id',$2,false),set_config('humaux.principal_id',$3,false)",
-            &[&w.h.tenant_id.to_string(), &w.h.user_id.to_string(), &principal.to_string()],
+            "SELECT set_config('humaux.tenant_id',$1,false),set_config('humaux.user_id',$2,false)",
+            &[&w.h.tenant_id.to_string(), &w.h.user_id.to_string()],
         )
         .unwrap();
+    if !w.memory_scope {
+        client
+            .query_one(
+                "SELECT set_config('humaux.principal_id',$1,false)",
+                &[&principal.to_string()],
+            )
+            .unwrap();
+    }
     let request: Uuid = client
         .query_one(
             "SELECT control.deletion_request_freeze($1,$3,$2)",
@@ -661,7 +669,8 @@ fn race_deleted(w: &mut World, changed: bool, principal: Uuid) {
     if changed {
         let tombstones: i64 = w.h.admin.query_one("SELECT count(*) FROM projection.stream_log WHERE tenant_id=$1 AND state='TOMBSTONED'", &[&w.h.tenant_id]).unwrap().get(0);
         assert_eq!(tombstones, 0);
-        let (mut fresh, request, principal, intent) = race_accept(w, Some(principal));
+        let prior_principal = (!w.memory_scope).then_some(principal);
+        let (mut fresh, request, principal, intent) = race_accept(w, prior_principal);
         let frozen: BTreeSet<Uuid> =
             w.h.admin
                 .query(

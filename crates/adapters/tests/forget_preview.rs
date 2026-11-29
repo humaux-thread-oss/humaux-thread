@@ -368,10 +368,15 @@ fn expected_targets(s: &Seeded) -> Vec<DeletionTarget> {
 }
 
 fn auth(h: &Handle, user: Uuid, workspaces: &[Uuid]) -> AuthorizationScope {
-    auth_in(h.tenant_id, user, workspaces)
+    auth_in(h.tenant_id, user, workspaces, PrincipalId::new())
 }
 
-fn auth_in(tenant: Uuid, user: Uuid, workspaces: &[Uuid]) -> AuthorizationScope {
+fn auth_in(
+    tenant: Uuid,
+    user: Uuid,
+    workspaces: &[Uuid],
+    principal: PrincipalId,
+) -> AuthorizationScope {
     let scope: Vec<WorkspaceId> = if workspaces.is_empty() {
         vec![WorkspaceId::new()]
     } else {
@@ -379,7 +384,7 @@ fn auth_in(tenant: Uuid, user: Uuid, workspaces: &[Uuid]) -> AuthorizationScope 
     };
     AuthorizationScope::new(
         TenantId(tenant),
-        PrincipalId(user),
+        principal,
         Some(UserId(user)),
         BoundedSet::new(scope).expect("bounded workspaces"),
     )
@@ -387,7 +392,8 @@ fn auth_in(tenant: Uuid, user: Uuid, workspaces: &[Uuid]) -> AuthorizationScope 
 
 /// Freezes `roots` as `user` through `role_gateway`, the way the request path does.
 fn freeze_as(h: &Handle, user: Uuid, roots: &[Uuid]) -> Result<FrozenDeletion, ForgetRepoError> {
-    freeze_with(&h.rt, &h.gateway_pool, &auth(h, user, &[]), roots)
+    let authorization = auth_in(h.tenant_id, user, &[], PrincipalId(user));
+    freeze_with(&h.rt, &h.gateway_pool, &authorization, roots)
 }
 
 /// #315 / §6.1.1: a refused root must not acquire the write lock that the freeze door's INSERT takes.
@@ -633,7 +639,8 @@ fn concurrent_freezes_of_one_scope_make_one_request() {
                 let workers: Vec<_> = (0..2)
                     .map(|_| {
                         let (rt, pool, barrier) = (&h.rt, &h.gateway_pool, &barrier);
-                        let authorization = auth_in(h.tenant_id, requester, &[]);
+                        let authorization =
+                            auth_in(h.tenant_id, requester, &[], PrincipalId(requester));
                         let root = seeded.root;
                         scope.spawn(move || racing_freeze(rt, pool, barrier, &authorization, root))
                     })
@@ -708,7 +715,8 @@ fn secret_backed_memories_are_never_shown_in_the_preview() {
             let frozen = freeze_as(&h, requester, &[root]).expect("freeze");
             assert_eq!(frozen.targets.len(), 3, "root + both Memories are frozen");
 
-            let shown = preview(&h, requester, frozen.request_id);
+            set_evidence_visibility(&mut h, root, Vis::Tenant);
+            let shown = preview(&h, h.reader, frozen.request_id);
             assert_eq!(
                 shown.memory_count, 1,
                 "the secret-backed Memory is not counted"
@@ -737,7 +745,7 @@ fn other_workspace_evidence_never_counts_for_a_scoped_caller() {
             let frozen = freeze_with(
                 &h.rt,
                 &h.gateway_pool,
-                &auth(&h, reader, &[w1, w2]),
+                &auth_in(h.tenant_id, reader, &[w1, w2], PrincipalId(reader)),
                 &[in_w1, in_w2, shared],
             )
             .expect("freeze three private roots");
@@ -805,7 +813,8 @@ fn a_scoped_caller_cannot_freeze_another_workspaces_root() {
             assert_eq!(request_count(&mut h), before, "a refusal stores nothing");
 
             let private = private_root(&mut h, "private root", reader);
-            let allowed = freeze_with(&h.rt, &h.gateway_pool, &scoped, &[private])
+            let closure_scope = auth_in(h.tenant_id, reader, &[w1], PrincipalId(reader));
+            let allowed = freeze_with(&h.rt, &h.gateway_pool, &closure_scope, &[private])
                 .expect("the private root is inside the scope");
             assert_eq!(allowed.targets.len(), 1);
             assert_eq!(request_count(&mut h), before + 1);
@@ -831,10 +840,12 @@ fn an_unreadable_target_changes_the_hash_and_no_displayed_value() {
                 again.manifest_hash, first.manifest_hash,
                 "the same closure, the same hash"
             );
-            let before = preview(&h, requester, first.request_id);
+            set_evidence_visibility(&mut h, seeded.root, Vis::Tenant);
+            let before = preview(&h, h.reader, first.request_id);
 
             let other = h.other_reader;
             seed_memory(&mut h, "extra memory", Vis::User(other), &[seeded.root]);
+            set_evidence_visibility(&mut h, seeded.root, Vis::User(requester));
             let grown = freeze_as(&h, requester, &[seeded.root]).expect("freeze grown");
             assert_eq!(grown.targets.len(), 6);
             assert_ne!(grown.request_id, first.request_id);
@@ -843,7 +854,8 @@ fn an_unreadable_target_changes_the_hash_and_no_displayed_value() {
                 "one target more, another hash"
             );
 
-            let after = preview(&h, requester, grown.request_id);
+            set_evidence_visibility(&mut h, seeded.root, Vis::Tenant);
+            let after = preview(&h, h.reader, grown.request_id);
             assert_eq!(after.memory_count, before.memory_count);
             assert_eq!(after.evidence_count, before.evidence_count);
             assert_eq!(after.memory_titles, before.memory_titles);
@@ -1053,12 +1065,16 @@ fn the_freeze_door_runs_as_role_gateway_and_checks_its_arguments() {
                         .bind(h.tenant_id.to_string())
                         .execute(&mut *txn)
                         .await?;
-                    sqlx::query(
-                        "SELECT set_config('humaux.user_id', $1, true), set_config('humaux.principal_id', $1, true)",
-                    )
+                    sqlx::query("SELECT set_config('humaux.user_id', $1, true)")
                         .bind(user.map(|u| u.to_string()).unwrap_or_default())
                         .execute(&mut *txn)
                         .await?;
+                    if scope == "EVIDENCE_CLOSURE" {
+                        sqlx::query("SELECT set_config('humaux.principal_id', $1, true)")
+                            .bind(user.map(|u| u.to_string()).unwrap_or_default())
+                            .execute(&mut *txn)
+                            .await?;
+                    }
                     let request_id = sqlx::query_scalar::<_, Uuid>(
                         "SELECT control.deletion_request_freeze($1, $2, $3::uuid[])",
                     )
