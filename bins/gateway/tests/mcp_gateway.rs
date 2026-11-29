@@ -7596,7 +7596,7 @@ fn context_startup_trusted_read_receipt() {
                     );
                 })
                 .await;
-                assert_tool_error(&stale, "FORBIDDEN");
+                assert_eq!(stale["error"]["data"]["code"], "FORBIDDEN", "{stale}");
                 assert!(
                     reads.try_recv().is_err(),
                     "in-flight old binding reached delivery"
@@ -7725,7 +7725,7 @@ async fn check_startup_read_refusals(
     let (_, denied) = client
         .request("tools/call", call_params("context", wrong_project))
         .await;
-    assert_tool_error(&denied, "FORBIDDEN");
+    assert_eq!(denied["error"]["data"]["code"], "FORBIDDEN", "{denied}");
     for (label, kickoff) in [
         (
             "authorization_epoch",
@@ -7756,7 +7756,10 @@ async fn check_startup_read_refusals(
         let (_, denied) = client
             .request("tools/call", call_params("context", args.clone()))
             .await;
-        assert_tool_error(&denied, "FORBIDDEN");
+        assert_eq!(
+            denied["error"]["data"]["code"], "FORBIDDEN",
+            "{label}: {denied}"
+        );
         assert!(reads.try_recv().is_err(), "{label} published a receipt");
         assert_eq!(
             probe.calls.load(Ordering::SeqCst),
