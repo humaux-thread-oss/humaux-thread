@@ -1,10 +1,10 @@
 //! `gateway::tests::mcp_forget` — G-M19-2/G-M19-3 over real loopback MCP (§33.10; §37.2).
 //! Depends-on: crates=[axum, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-protocol,
 //!   humaux-testkit, postgres, serde_json, tokio, uuid]; services=[HTTP(gateway), PostgreSQL(owner)
-//!   r=[control.confirm_tokens, control.deletion_requests, control.deletion_targets, control.erasure_ledger, ops.deletion_plan_steps, ops.memory_lifecycle_events, private.evidence_objects, private.identity_note_materializations, private.memory_evidence, private.memory_records, private.note_heads, projection.stream_log]
-//!   w=[control.api_keys, control.confirm_tokens, control.deletion_requests, control.deletion_targets, control.erasure_ledger, ops.deletion_plan_steps, ops.memory_lifecycle_events, private.context_bindings, private.evidence_objects, private.memory_evidence, private.memory_records, private.note_heads, projection.stream_checkpoints] x=[private.refuse_note_anchor_purge], PostgreSQL(role_gateway), PostgreSQL(role_maintenance) r=[control.deletion_requests, ops.deletion_plan_steps] x=[control.purge_deletion_request], PostgreSQL(role_migration_owner)]; env=[HUMAUX_GATEWAY_PG_DSN, HUMAUX_MAINTENANCE_PG_DSN, HUMAUX_TEST_PG_DSN];
+//!   r=[control.confirm_tokens, control.deletion_requests, control.deletion_targets, control.erasure_ledger, ops.deletion_plan_steps, ops.memory_lifecycle_events, private.evidence_objects, private.identity_note_materializations, private.memory_evidence, private.memory_records, private.memory_version_anchors, private.note_heads, projection.stream_log]
+//!   w=[control.api_keys, control.confirm_tokens, control.deletion_requests, control.deletion_targets, control.erasure_ledger, ops.deletion_plan_steps, ops.memory_lifecycle_events, private.context_bindings, private.evidence_objects, private.memory_evidence, private.memory_records, private.memory_version_anchors, private.note_heads, projection.private_memory_points, projection.stream_checkpoints] x=[private.distill_output_identity, private.refuse_note_anchor_purge], PostgreSQL(role_gateway), PostgreSQL(role_maintenance) r=[control.deletion_requests, ops.deletion_plan_steps] x=[control.purge_deletion_request], PostgreSQL(role_migration_owner)]; env=[HUMAUX_GATEWAY_PG_DSN, HUMAUX_MAINTENANCE_PG_DSN, HUMAUX_TEST_PG_DSN];
 //!   modules=[adapters::postgres, adapters::tests::support::operation_receipt_fixture, application::forget, contracts::retrieval_config,
-//!   domain::context, domain::dataclass, domain::identity, gateway::context, gateway::bootstrap, gateway::guard, gateway::limiter,
+//!   domain::context, domain::dataclass, domain::evidence, domain::identity, gateway::context, gateway::bootstrap, gateway::guard, gateway::limiter,
 //!   gateway::mcp_application, gateway::remember, humaux-testkit, protocol::edge, protocol::mcp, protocol::mcp_catalog, testkit::disposable]
 //! Called-by: [cargo-test]
 //! Invariants: [only disposable CI databases; each refusal asserts its wire code and unchanged deletion footprint;
@@ -121,6 +121,8 @@ fn application(handle: &Handle) -> GatewayMcpApplication {
     )
     .with_confirm_token_ttl(Duration::from_secs(300))
     .expect("positive confirmation TTL")
+    .with_undo_window(Duration::from_secs(300))
+    .expect("positive undo window")
     .with_enumeration(Duration::from_secs(300), 100)
     .expect("bounded enumeration")
 }
@@ -600,6 +602,15 @@ fn unbound_memory(h: &mut Handle, title: &str) -> Uuid {
     assert_eq!(
         h.admin
             .execute(
+                "UPDATE private.memory_records SET epistemic_status='SOURCE_REPORTED' WHERE tenant_id=$1 AND memory_id=$2",
+                &[&h.tenant_id, &target.memory_id],
+            )
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        h.admin
+            .execute(
                 "DELETE FROM private.context_bindings WHERE tenant_id=$1 AND context_binding_id=$2",
                 &[&h.tenant_id, &target.binding_id],
             )
@@ -767,15 +778,9 @@ fn sec02a_purge_exact_and_replay_under_shadow_path() {
 fn sec02a_purge_retained_reference_is_atomic() {
     run_db_fixture::<Fixture, _>("sec02a_purge_retained_reference_is_atomic", |mut h| {
         pg19(&mut h);
-        let target = unbound_memory(&mut h, "blocked memory");
-        let predecessor = seed(&mut h, "retained predecessor");
         let rig = Rig::new(&mut h);
-        let request = confirmed_memory(&rig, &h, target);
-        record_journal(&h, request);
-        h.admin.execute(
-            "UPDATE private.memory_records SET status='superseded', superseded_by=$1 WHERE memory_id=$2",
-            &[&target, &predecessor],
-        ).unwrap();
+        let graph = legacy_version_graph(&mut h, &rig, LegacyLineage::MissingPredecessor, true);
+        let (target, predecessor, request) = (graph.b, graph.a, graph.request);
         let tenant = h.tenant_id;
         let mut direct = h.admin.transaction().unwrap();
         // dep: PostgreSQL(role_migration_owner) — check the existing FK with no marker
@@ -799,7 +804,7 @@ fn sec02a_purge_retained_reference_is_atomic() {
         let outcome = purge(&mut conn, tenant, request);
         assert_eq!(
             outcome.as_deref().map_err(|e| e.to_string()),
-            Ok("RETAINED_REFERENCE"),
+            Ok("VERSION_HISTORY_HOLD"),
             "retained predecessor must refuse atomically"
         );
         assert_eq!(physical_memory(&mut h, tenant), before);
@@ -836,6 +841,329 @@ fn sec02a_purge_retained_reference_is_atomic() {
             (2, target, "revoked".to_owned())
         );
     });
+}
+
+struct VersionGraph {
+    a: Uuid,
+    b: Uuid,
+    c: Uuid,
+    d: Uuid,
+    source: Uuid,
+    request: Uuid,
+    body: Value,
+}
+
+#[derive(Clone, Copy)]
+enum LegacyLineage {
+    Complete,
+    MissingPredecessor,
+    OutgoingOnlyUnlogged,
+}
+
+fn legacy_version_graph(
+    h: &mut Handle,
+    rig: &Rig,
+    lineage: LegacyLineage,
+    identity: bool,
+) -> VersionGraph {
+    let a = seed(h, "predecessor A");
+    let b = unbound_memory(h, "legacy distill output B");
+    let c = seed(h, "independent successor C");
+    let d = seed(h, "predecessor D");
+    let independent_hash =
+        humaux_domain::evidence::payload_sha256(b"independent successor C").to_hex();
+    h.admin
+        .execute(
+            "UPDATE private.evidence_objects SET payload_sha256=decode($3,'hex')
+           WHERE tenant_id=$1 AND evidence_id=(SELECT evidence_id FROM private.memory_evidence
+                                                WHERE memory_id=$2 AND role='PRIMARY')",
+            &[&h.tenant_id, &c, &independent_hash],
+        )
+        .unwrap();
+    for (old, new) in [(a, b), (d, b), (b, c)] {
+        if matches!(lineage, LegacyLineage::OutgoingOnlyUnlogged) && old != b {
+            continue;
+        }
+        let mut txn = h.admin.transaction().unwrap();
+        let mut head = None::<Uuid>;
+        if matches!(lineage, LegacyLineage::Complete)
+            || (matches!(lineage, LegacyLineage::MissingPredecessor) && old != a)
+        {
+            head = Some(txn.query_one(
+                "INSERT INTO ops.memory_lifecycle_events
+                 (tenant_id,target_kind,memory_id,op,reason_code,actor_principal_id,replacement_memory_id,
+                  undo_deadline,idempotency_key,request_fingerprint)
+                 VALUES ($1,'MEMORY',$2,'SUPERSEDE','EXPLICIT_SUPERSEDE',$3,$4,
+                         clock_timestamp()+interval '1 hour',$2::uuid::text,'legacy-fixture')
+                 RETURNING event_id",
+                &[&h.tenant_id, &old, &h.principal_id, &new],
+            ).unwrap().get(0));
+        }
+        txn.execute(
+            "UPDATE private.memory_records SET status='superseded',superseded_by=$3,lifecycle_head_event_id=$4
+              WHERE tenant_id=$1 AND memory_id=$2",
+            &[&h.tenant_id, &old, &new, &head],
+        ).unwrap();
+        txn.commit().unwrap();
+    }
+    let (request, _) = prepare(rig, h, json!({"action":"forget","memory_id":b}));
+    let row = h
+        .admin
+        .query_one(
+            "SELECT me.evidence_id, m.content FROM private.memory_records m
+          JOIN private.memory_evidence me USING (memory_id)
+         WHERE m.tenant_id=$1 AND m.memory_id=$2 AND me.role='PRIMARY'",
+            &[&h.tenant_id, &b],
+        )
+        .unwrap();
+    let source: Uuid = row.get(0);
+    let body: Value = row.get(1);
+
+    // ADR-0092 D-A: recreate the already-accepted 0278 state without changing the live 0321 guard.
+    let mut txn = h.admin.transaction().unwrap();
+    let token: Uuid = txn.query_one(
+        "UPDATE control.confirm_tokens SET consumed_at=clock_timestamp()
+          WHERE tenant_id=$1 AND target_id=$2 AND operation='memory.forget' RETURNING confirm_token_id",
+        &[&h.tenant_id, &request],
+    ).unwrap().get(0);
+    let tombstone: Uuid = txn.query_one(
+        "INSERT INTO ops.memory_lifecycle_events
+         (tenant_id,target_kind,memory_id,op,reason_code,actor_principal_id,idempotency_key,request_fingerprint)
+         SELECT $1,'MEMORY',$2,'TOMBSTONE','USER_DELETE',$3,$4::uuid::text||':'||$2::uuid::text,
+                encode(sha256(convert_to('humaux.deletion.confirm.v1' || chr(10) || 'MEMORY', 'UTF8')
+                              || decode('00', 'hex') || manifest_hash), 'hex')
+           FROM control.deletion_requests WHERE tenant_id=$1 AND deletion_request_id=$4
+         RETURNING event_id", &[&h.tenant_id, &b, &h.principal_id, &request],
+    ).unwrap().get(0);
+    if identity {
+        txn.execute(
+            "UPDATE private.memory_version_anchors a
+             SET live_derivation_identity=private.distill_output_identity($1,$3,m.memory_type,m.content)
+             FROM private.memory_records m
+             WHERE (a.tenant_id,a.memory_id)=(m.tenant_id,m.memory_id)
+               AND a.tenant_id=$1 AND a.memory_id=$2",
+            &[&h.tenant_id, &b, &source],
+        ).unwrap();
+    }
+    txn.execute(
+        "UPDATE private.memory_records SET status='revoked',superseded_by=NULL,lifecycle_head_event_id=$3
+          WHERE tenant_id=$1 AND memory_id=$2",
+        &[&h.tenant_id, &b, &tombstone],
+    ).unwrap();
+    txn.execute(
+        "UPDATE control.deletion_requests SET confirm_token_id=$3,logical_deleted_at=clock_timestamp()
+          WHERE tenant_id=$1 AND deletion_request_id=$2",
+        &[&h.tenant_id, &request, &token],
+    ).unwrap();
+    txn.commit().unwrap();
+    record_journal(h, request);
+    VersionGraph {
+        a,
+        b,
+        c,
+        d,
+        source,
+        request,
+        body,
+    }
+}
+
+fn version_survivors(h: &mut Handle, graph: &VersionGraph) -> Value {
+    h.admin
+        .query_one(
+            "SELECT jsonb_agg(to_jsonb(m) ORDER BY memory_id) FROM private.memory_records m
+          WHERE tenant_id=$1 AND memory_id=ANY($2)",
+            &[&h.tenant_id, &&[graph.a, graph.c, graph.d][..]],
+        )
+        .unwrap()
+        .get(0)
+}
+
+#[test]
+fn g59_4b_purge_leaves_irreversible_version_gap() {
+    run_db_fixture::<Fixture, _>("g59_4b_purge_leaves_irreversible_version_gap", |mut h| {
+        pg19(&mut h);
+        let rig = Rig::new(&mut h);
+        let graph = legacy_version_graph(&mut h, &rig, LegacyLineage::Complete, true);
+        let tenant = h.tenant_id;
+        let before = version_survivors(&mut h, &graph);
+        let mut conn = purge_connection("HUMAUX_MAINTENANCE_PG_DSN");
+        assert_eq!(
+            purge(&mut conn, tenant, graph.request).unwrap(),
+            "PG_PURGED"
+        );
+        assert_eq!(
+            version_survivors(&mut h, &graph),
+            before,
+            "retained edges and independent C"
+        );
+        let state: Value = h.admin.query_one(
+            "SELECT jsonb_build_array(
+                EXISTS (SELECT FROM private.memory_records WHERE memory_id=$2),
+                (SELECT original_successor_id FROM private.memory_version_anchors WHERE tenant_id=$1 AND memory_id=$2),
+                (SELECT erased_derivation_identity IS NOT NULL AND live_derivation_identity IS NULL
+                    AND live_memory_id IS NULL FROM private.memory_version_anchors WHERE tenant_id=$1 AND memory_id=$2),
+                EXISTS (SELECT FROM private.evidence_objects WHERE tenant_id=$1 AND evidence_id=$3),
+                EXISTS (SELECT FROM private.memory_evidence WHERE memory_id=$2),
+                (SELECT op FROM ops.memory_lifecycle_events WHERE tenant_id=$1 AND memory_id=$2 ORDER BY event_seq DESC LIMIT 1),
+                (SELECT jsonb_agg(id) FROM control.deletion_targets WHERE tenant_id=$1 AND request_id=$4)
+            )", &[&tenant, &graph.b, &graph.source, &graph.request],
+        ).unwrap().get(0);
+        assert_eq!(
+            state,
+            json!([false, graph.c, true, true, false, "ERASE", [graph.b]]),
+            "erasable payload, explicit B to C gap, retained source and exact scope"
+        );
+        assert_eq!(
+            purge(&mut conn, h.tenant_id, graph.request).unwrap(),
+            "PG_ALREADY_PURGED"
+        );
+
+        let arguments = json!({"action":"restore","memory_id":graph.a});
+        let preview = rig.call(&h, arguments);
+        let token = structured(&preview)["confirm_token"].as_str().unwrap();
+        let answer = rig.call(
+            &h,
+            json!({
+                "action":"restore","memory_id":graph.a,"confirm_token":token
+            }),
+        );
+        assert_eq!(
+            structured(&answer)["reason"],
+            1004,
+            "undo must refuse an erased successor"
+        );
+        assert_eq!(
+            version_survivors(&mut h, &graph),
+            before,
+            "undo keeps predecessor superseded"
+        );
+    });
+}
+
+fn assert_version_hold(h: &mut Handle, graph: &VersionGraph, outcome: &str) {
+    let before = version_survivors(h, graph);
+    let mut conn = purge_connection("HUMAUX_MAINTENANCE_PG_DSN");
+    assert_eq!(
+        purge(&mut conn, h.tenant_id, graph.request).unwrap(),
+        outcome
+    );
+    let state: Value = h.admin.query_one(
+        "SELECT jsonb_build_array(
+            (SELECT state FROM control.deletion_requests WHERE tenant_id=$1 AND deletion_request_id=$2),
+            (SELECT status FROM private.memory_records WHERE tenant_id=$1 AND memory_id=$3),
+            (SELECT content FROM private.memory_records WHERE tenant_id=$1 AND memory_id=$3),
+            (SELECT count(*) FROM ops.deletion_plan_steps WHERE tenant_id=$1 AND deletion_request_id=$2),
+            (SELECT count(*) FROM ops.memory_lifecycle_events WHERE tenant_id=$1 AND memory_id=$3 AND op='ERASE')
+        )", &[&h.tenant_id, &graph.request, &graph.b],
+    ).unwrap().get(0);
+    assert_eq!(
+        state,
+        json!(["REQUESTED", "revoked", graph.body, 0, 0]),
+        "HOLD leaves no physical work"
+    );
+    assert_eq!(version_survivors(h, graph), before);
+}
+
+#[test]
+fn g59_4b_holds_without_lineage_proof() {
+    run_db_fixture::<Fixture, _>("g59_4b_holds_without_lineage_proof", |mut h| {
+        pg19(&mut h);
+        let rig = Rig::new(&mut h);
+        let graph = legacy_version_graph(&mut h, &rig, LegacyLineage::MissingPredecessor, true);
+        assert_version_hold(&mut h, &graph, "VERSION_HISTORY_HOLD");
+    });
+}
+
+#[test]
+fn g59_4b_holds_without_derivation_identity() {
+    run_db_fixture::<Fixture, _>("g59_4b_holds_without_derivation_identity", |mut h| {
+        pg19(&mut h);
+        let rig = Rig::new(&mut h);
+        let graph = legacy_version_graph(&mut h, &rig, LegacyLineage::Complete, false);
+        assert_version_hold(&mut h, &graph, "DERIVATION_IDENTITY_HOLD");
+    });
+}
+
+#[test]
+fn r62_outgoing_only_legacy_target_without_history_stays_pending() {
+    run_db_fixture::<Fixture, _>(
+        "r62_outgoing_only_legacy_target_without_history_stays_pending",
+        |mut h| {
+            pg19(&mut h);
+            let rig = Rig::new(&mut h);
+            let graph =
+                legacy_version_graph(&mut h, &rig, LegacyLineage::OutgoingOnlyUnlogged, true);
+            assert_version_hold(&mut h, &graph, "VERSION_HISTORY_HOLD");
+        },
+    );
+}
+
+#[test]
+fn r62_projected_target_stays_pending() {
+    run_db_fixture::<Fixture, _>("r62_projected_target_stays_pending", |mut h| {
+        pg19(&mut h);
+        let rig = Rig::new(&mut h);
+        let graph = legacy_version_graph(&mut h, &rig, LegacyLineage::Complete, true);
+        let (tenant, workspace, point) = (h.tenant_id, h.workspace_id, Uuid::new_v4());
+        h.admin.execute(
+            "INSERT INTO projection.private_memory_points
+                (point_id,tenant_id,scope_kind,scope_id,domain,projection_kind,projection_version,
+                 embedding_version,memory_id,source_updated_at,body_sha256)
+             SELECT $1,$2,'workspace',$3,'knowledge','ingest','v1','fixture',memory_id,updated_at,
+                    decode(repeat('01',32),'hex') FROM private.memory_records WHERE tenant_id=$2 AND memory_id=$4",
+            &[&point, &tenant, &workspace, &graph.b],
+        ).unwrap();
+        assert_version_hold(&mut h, &graph, "PROJECTION_HOLD");
+        assert!(h.admin.query_one(
+            "SELECT EXISTS(SELECT FROM projection.private_memory_points WHERE tenant_id=$1 AND point_id=$2)",
+            &[&tenant, &point],
+        ).unwrap().get::<_, bool>(0));
+        h.admin
+            .execute(
+                "DELETE FROM projection.private_memory_points WHERE tenant_id=$1 AND point_id=$2",
+                &[&tenant, &point],
+            )
+            .unwrap();
+    });
+}
+
+#[test]
+fn r62_foreign_anchor_presence_does_not_change_write_refusal() {
+    run_db_fixture::<Fixture, _>(
+        "r62_foreign_anchor_presence_does_not_change_write_refusal",
+        |mut h| {
+            pg19(&mut h);
+            let foreign = Fixture::isolate().expect("foreign tenant");
+            let (tenant, workspace) = (foreign.tenant_id, foreign.workspace_id);
+            let anchored = Uuid::new_v4();
+            h.admin.execute(
+            "INSERT INTO private.memory_version_anchors(tenant_id,memory_id,erased_derivation_identity)
+             VALUES($1,$2,decode(repeat('02',32),'hex'))",
+            &[&tenant, &anchored],
+        ).unwrap();
+            let mut gateway = purge_connection("HUMAUX_GATEWAY_PG_DSN");
+            let mut refusals = Vec::new();
+            for id in [anchored, Uuid::new_v4()] {
+                let mut attempt = gateway.transaction().unwrap();
+                set_purge_tenant(&mut attempt, h.tenant_id).unwrap();
+                let error = attempt.execute(
+                "INSERT INTO private.memory_records(memory_id,tenant_id,memory_type,content,visibility_class,
+                      visibility_workspace_id,authority_class,confidence,status,asserted_at)
+                 VALUES($1,$2,'NOTE','{}','WORKSPACE_SHARED',$3,'PrivateKnowledge',1,'active',clock_timestamp())",
+                &[&id, &tenant, &workspace],
+            ).unwrap_err();
+                let db = error.as_db_error().expect("database refusal");
+                refusals.push((db.code().code().to_owned(), db.message().to_owned()));
+                attempt.rollback().unwrap();
+            }
+            assert_eq!(
+                refusals[0], refusals[1],
+                "foreign anchor presence must be indistinguishable"
+            );
+            assert_eq!(refusals[0].0, "42501");
+        },
+    );
 }
 
 #[derive(PartialEq, Eq)]

@@ -1,7 +1,7 @@
 //! `adapters::distill_repo` — SQL half of the Distill hop (ADR-0016), through [`PrivateWorkerDbPool`] only: take the
 //!   one `EVIDENCE_ACCEPTED` outbox row of a claimed `DERIVED_DISTILL` job (ADR-0058), load that Evidence, record the
 //!   §16.1.1 processing run, insert the authorized memories, settle the job and its outbox row together.
-//! Depends-on: crates=[async-trait, hex, humaux-application, humaux-domain, humaux-projection, serde_json, sha2, sqlx, time]; services=[PostgreSQL(any) r=[control.memberships, ops.jobs, ops.outbox, private.events, private.evidence_affects, private.evidence_objects, private.identity_note_materializations, projection.stream_log] w=[private.distill_candidates, private.processing_runs] x=[control.current_reasoning_route_binding, private.lock_publish_source]]; env=[CARGO_MANIFEST_DIR]; modules=[adapters::affect_repo, adapters::confirm_token_repo, adapters::derived_job_lease, adapters::distill_reasoner, adapters::memory_repo, adapters::outbox_repo, adapters::postgres, adapters::quota_repo, adapters::remember, adapters::request_guard_repo, adapters::retrieve, adapters::stream_repo, adapters::subject_repo, application::confirm, application::consolidate, application::distill, application::distill_execution, application::private_reasoning, domain::audit, domain::authority, domain::confirm, domain::error, domain::evidence, domain::identity, domain::ids, domain::memory, domain::policy, domain::subject, projection::fingerprint, projection::stream]
+//! Depends-on: crates=[async-trait, hex, humaux-application, humaux-domain, humaux-projection, serde_json, sha2, sqlx, time]; services=[PostgreSQL(any) r=[control.memberships, ops.jobs, ops.outbox, private.events, private.evidence_affects, private.evidence_objects, private.identity_note_materializations, projection.stream_log] w=[private.distill_candidates, private.processing_runs] x=[control.current_reasoning_route_binding, private.distill_output_live, private.lock_publish_source]]; env=[CARGO_MANIFEST_DIR]; modules=[adapters::affect_repo, adapters::confirm_token_repo, adapters::derived_job_lease, adapters::distill_reasoner, adapters::memory_repo, adapters::outbox_repo, adapters::postgres, adapters::quota_repo, adapters::remember, adapters::request_guard_repo, adapters::retrieve, adapters::stream_repo, adapters::subject_repo, application::confirm, application::consolidate, application::distill, application::distill_execution, application::private_reasoning, domain::audit, domain::authority, domain::confirm, domain::error, domain::evidence, domain::identity, domain::ids, domain::memory, domain::policy, domain::subject, projection::fingerprint, projection::stream]
 //! Called-by: [adapters::context_repo, adapters::distill_reasoner, adapters::jobs, gateway::bootstrap, private-worker::bootstrap, private-worker::route_providers, tests]
 //! Invariants: [memories, run completion, the job settle and the outbox flip commit in ONE transaction whose first
 //!   statement is the job's generation-fenced finish (ADR-0058 D-E), so a superseded worker's inserts roll back; a job
@@ -465,6 +465,22 @@ pub async fn finish_processing_run(
     .execute(&mut **txn)
     .await?;
     Ok(Some(finished.rows_affected()))
+}
+
+async fn output_is_live(
+    txn: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tenant_id: Uuid,
+    evidence_id: Uuid,
+    memory_type: MemoryType,
+    content: &Value,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT private.distill_output_live($1,$2,$3,$4)")
+        .bind(tenant_id)
+        .bind(evidence_id)
+        .bind(memory_type_db_str(memory_type))
+        .bind(content)
+        .fetch_one(&mut **txn)
+        .await
 }
 
 /// Commits a distill write transaction, then counts what it made durable: `finished_runs` runs
@@ -1792,6 +1808,18 @@ async fn write_txn<A: memory_repo::MemoryAttribution + Copy>(
     let mut inserted: i32 = 0;
     let mut rejected = 0_u32;
     for candidate in candidates {
+        let content = memory_content(&candidate.content);
+        if !distill_repo::output_is_live(
+            &mut txn,
+            tenant_id,
+            evidence.evidence_id,
+            candidate.memory_type,
+            &content,
+        )
+        .await?
+        {
+            continue;
+        }
         let basis =
             NonEmptyVec::new(vec![evidence.origin_class]).expect("one-element basis is non-empty");
         match OriginBoundAuthorityPolicy.authorize(
@@ -1801,7 +1829,6 @@ async fn write_txn<A: memory_repo::MemoryAttribution + Copy>(
             &scope,
         ) {
             Ok(authorized) => {
-                let content = memory_content(&candidate.content);
                 let memory_id = distill_repo::insert_memory(
                     &mut txn,
                     tenant_id,
@@ -1849,7 +1876,6 @@ async fn write_txn<A: memory_repo::MemoryAttribution + Copy>(
                 // ADR-0026 (Card 6): a §10.1-rejected candidate is persisted PENDING (same write
                 // txn as the admitted memories) so a user can promote it via memory.confirm.
                 let ttl_secs = candidate_ttl_seconds()?;
-                let content = memory_content(&candidate.content);
                 let content_bytes = serde_json::to_vec(&content)
                     .map_err(|_| DistillError::Config(ErrorCode::Internal))?;
                 let sha_bytes = hex::decode(payload_sha256(&content_bytes).to_hex())
