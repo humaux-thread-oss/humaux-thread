@@ -1486,6 +1486,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `xtask::known_red`
 - env `CARGO_MANIFEST_DIR`
+- service `subprocess(python3)`
 
 #### `xtask::load`
 - service `PostgreSQL(any)`
@@ -15179,6 +15180,9 @@ executed by:
 ### `subprocess(ps)`
 - `maintenance::throwaway`
 - `xtask::soak`
+
+### `subprocess(python3)`
+- `xtask::known_red`
 
 ### `subprocess(rustc)`
 - `xtask::architecture_check`

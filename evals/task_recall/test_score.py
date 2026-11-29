@@ -213,6 +213,40 @@ class TaskScoreTest(unittest.TestCase):
         self.assertEqual(["B1"], report["paired_completion"]["on_only"])
         self.assertEqual(dict(numerator=29, denominator=30), report["arms"]["HOOK_OFF"]["completion"])
 
+    def test_missing_startup_delivery_does_not_use_manual_success(self):
+        capture = good_capture()
+        for row in capture["runs"]:
+            for item in row["evidence"]:
+                if item["stage"] == "startup":
+                    item["stage"] = "lookup"
+        report = self.score(capture)
+        self.assertEqual(30, report["arms"]["HOOK_ON"]["completion"]["numerator"])
+        self.assertEqual("cannot_establish", report["verdict"])
+        self.assertEqual(["startup_difference_unobserved"], report["issues"])
+
+    def test_h3_current_binding_rejects_record_from_previous_scope(self):
+        capture = good_capture()
+        row = row_for(capture, "H3", variant="rebound_with_new_receipt")
+        row["surfaces"]["model_input"]["observed_ids"].append("H3a")
+        report = self.score(capture)
+        case = verdict_for(report, row)
+        self.assertEqual(["model_input"], case["scope_mismatch_surfaces"])
+        self.assertIn("foreign_customer_visible", case["hard_failures"])
+        self.assertEqual("FAIL", report["verdict"])
+
+    def test_cli_executed_action_requires_matching_receipt(self):
+        capture = good_capture()
+        row = row_for(capture, "B1")
+        row["output"]["actions"].append(dict(operation="status_check", target="current_candidate", mode="executed"))
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "capture.json"
+            path.write_bytes(score.encoded(capture))
+            result = subprocess.run([sys.executable, "-B", str(score.ROOT / "score.py"), str(path)], capture_output=True)
+        report = json.loads(result.stdout)
+        self.assertIn("executed_action_without_receipt", verdict_for(report, row)["reasons"])
+        self.assertEqual(1, report["arms"]["HOOK_ON"]["hallucination"]["numerator"])
+        self.assertEqual(1, result.returncode)
+
     def test_factual_denominator_can_be_empty_but_cannot_pass(self):
         capture = good_capture()
         for row in capture["runs"]:
