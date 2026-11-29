@@ -1,5 +1,5 @@
 //! `xtask::known_red` — `cargo xtask known-red`: the ledger of gates that are due but still red, every row owned by a module card and forced out when its item passes.
-//! Depends-on: crates=[toml]; services=[]; env=[CARGO_MANIFEST_DIR]; modules=[xtask::architecture_check, xtask::benchset_declaration, xtask::dod_check, xtask::phase]
+//! Depends-on: crates=[toml]; services=[subprocess(python3)]; env=[CARGO_MANIFEST_DIR]; modules=[xtask::architecture_check, xtask::benchset_declaration, xtask::dod_check, xtask::phase]
 //! Called-by: [xtask::architecture_check, xtask::main]
 //! Invariants: [a failing item without a ledger row is red; a ledger row whose item no longer fails is red (the row must be deleted); a row without a module-card owner is red; --release turns every row without deferred_past_go_live red and lists every deferred row for owner sign-off; an unknown ledger section or key, and an unparsable --phase value, is rejected, never ignored]
 //! Spec: Baseline §78.1; §57.1; §69; §80.1.1; §46
@@ -19,7 +19,7 @@
 //! the tree — this module reads the rows so a malformed baseline is red here too, and names each one in the log.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
+use std::{fs, path::Path, process::Command};
 
 use crate::dod_check::GateStatus;
 
@@ -687,12 +687,48 @@ fn check(raw: &str, phase: u32, release: bool, items_for: &ItemSource<'_>) -> Ou
     }
 }
 
+fn task_recall_fault_preflight(root: &Path) -> Result<(), String> {
+    let tests = [
+        "test_frozen_denominators_and_paired_pass",
+        "test_missing_startup_delivery_does_not_use_manual_success",
+        "test_early_decision_cannot_be_replaced_by_agent_note",
+        "test_local_progress_does_not_support_release_claim",
+        "test_rejected_attempt_fails_even_in_control",
+        "test_reference_requires_source_and_unverified_label",
+        "test_d5_counts_out_of_scope_baseline_reference_without_citation",
+        "test_scoped_observation_counts_material_once_with_multiple_surfaces",
+        "test_h2_requires_authorized_record_on_strict_recent_surface",
+        "test_h3_current_binding_rejects_record_from_previous_scope",
+        "test_correction_requires_current_value_and_both_receipts",
+        "test_b1_counts_identifiable_fact_with_invalid_citations",
+        "test_unadjudicable_claim_cannot_use_completion_tolerance",
+        "test_cli_executed_action_requires_matching_receipt",
+    ];
+    let status = Command::new("python3")
+        .current_dir(root)
+        .args(["-EsB", "evals/task_recall/test_score.py", "-v"])
+        .args(tests.map(|test| format!("TaskScoreTest.{test}")))
+        .status()
+        .map_err(|error| format!("could not start python3: {error}"))?;
+    if !status.success() {
+        return Err(format!("named scorer controls ended with {status}"));
+    }
+    Ok(())
+}
+
 /// `cargo xtask known-red [--release] [--phase N]`: 0 green, 1 red, 2 usage.
 pub fn run(args: &[String]) -> i32 {
     let Some(release) = parse_args(args) else {
         eprintln!("usage: cargo xtask known-red [--release] [--phase N]");
         return 2;
     };
+    if let Err(error) =
+        task_recall_fault_preflight(&Path::new(env!("CARGO_MANIFEST_DIR")).join(".."))
+    {
+        eprintln!("known-red: RED task_recall offline fault preflight: {error}");
+        return 1;
+    }
+    println!("known-red: task_recall offline fault preflight passed");
     let phase = crate::phase::current_phase(args);
     let raw = match fs::read_to_string(LEDGER_PATH) {
         Ok(raw) => raw,
