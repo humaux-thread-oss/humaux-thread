@@ -1109,7 +1109,7 @@ async fn token(
                 .await
         }
         _ => {
-            // RFC 8707 §2.1: tokens here carry one audience, so several `resource` values get invalid_target before the code is spent.
+            // RFC 8707 §2.2: each token here is usable at exactly one resource.
             if params.single("resource").is_err() {
                 return refusal(OAuthReason::CODE_RESOURCE_MISMATCH);
             }

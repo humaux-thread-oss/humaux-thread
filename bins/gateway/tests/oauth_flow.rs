@@ -2167,12 +2167,35 @@ fn m01_5_authorize_uses_injected_client_lookup() {
 struct GatewayProcess(Child);
 
 fn gateway_logs(child: &mut Child) -> String {
-    child.kill().expect("stop test gateway");
-    child.wait().expect("reap test gateway");
+    // dep: subprocess(kill) — SIGTERM lets the gateway drain and exit before its pipes are read.
+    let signalled = Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()
+        .expect("send SIGTERM");
+    assert!(signalled.success(), "SIGTERM delivered");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while child.try_wait().expect("poll gateway").is_none() {
+        assert!(Instant::now() < deadline, "gateway did not drain");
+        std::thread::sleep(Duration::from_millis(50));
+    }
     let mut logs = Vec::new();
     child.stdout.take().unwrap().read_to_end(&mut logs).unwrap();
     child.stderr.take().unwrap().read_to_end(&mut logs).unwrap();
-    String::from_utf8_lossy(&logs).into_owned()
+    let logs = String::from_utf8_lossy(&logs).into_owned();
+    assert!(
+        logs.contains("drain window elapsed"),
+        "capture runs through graceful shutdown: {logs}"
+    );
+    logs
+}
+
+fn leaked(logs: &str, secrets: &str) -> Vec<String> {
+    secrets
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+        .filter(|(_, secret)| logs.contains(secret))
+        .map(|(name, _)| name.to_owned())
+        .collect()
 }
 
 impl Drop for GatewayProcess {
@@ -2259,19 +2282,21 @@ fn m01_5_gateway_boot_binds_oauth_to_request_pool() {
         let response = post(&h, address, &code_form(&h, code, &[]));
         assert_eq!(response.status, 200, "production token exchange");
         let tokens: Value = serde_json::from_str(&response.body).expect("token JSON");
-        let logs = gateway_logs(&mut child.0);
-        assert!(
-            logs.contains("humaux-gateway"),
-            "capture includes gateway startup"
+        denied(
+            &post(&h, address, &code_form(&h, code, &[])),
+            OAuthReason::CODE_INVALID,
         );
-        for (name, secret) in [
-            ("code", code.as_str()),
-            ("verifier", VERIFIER),
-            ("access token", raw_access(&tokens)),
-            ("refresh token", tokens["refresh_token"].as_str().unwrap()),
-        ] {
-            assert!(!logs.contains(secret), "{name} appeared in gateway logs");
-        }
+        let secrets = format!(
+            "code\t{code}\nverifier\t{VERIFIER}\naccess\t{}\nrefresh\t{}\n",
+            raw_access(&tokens),
+            tokens["refresh_token"].as_str().unwrap()
+        );
+        let logs = gateway_logs(&mut child.0);
+        assert_eq!(
+            leaked(&logs, &secrets),
+            Vec::<String>::new(),
+            "gateway logs"
+        );
     });
 }
 
@@ -3516,28 +3541,96 @@ fn serve_cimd_fixture(h: &mut Handle, legacy: bool) -> (SocketAddr, String) {
     (serve_surface(h, Some(enabled)), id)
 }
 
+const S_M3_SECRETS: &str = "HUMAUX_TEST_S_M3_SECRETS";
+const S_M3_LEAK: &str = "HUMAUX_TEST_S_M3_LEAK";
+
 #[test]
 fn hook_s_m3_native_cimd() {
-    hook_s_m3_profile(NATIVE_RESOURCE, true);
+    hook_s_m3_profile("hook_s_m3_native_cimd", NATIVE_RESOURCE, true);
 }
 
 #[test]
 fn hook_s_m3_native_dcr() {
-    hook_s_m3_profile(NATIVE_RESOURCE, false);
+    hook_s_m3_profile("hook_s_m3_native_dcr", NATIVE_RESOURCE, false);
 }
 
 #[test]
 fn hook_s_m3_legacy_cimd() {
-    hook_s_m3_profile(LEGACY_RESOURCE, true);
+    hook_s_m3_profile("hook_s_m3_legacy_cimd", LEGACY_RESOURCE, true);
 }
 
 #[test]
 fn hook_s_m3_legacy_dcr() {
-    hook_s_m3_profile(LEGACY_RESOURCE, false);
+    hook_s_m3_profile("hook_s_m3_legacy_dcr", LEGACY_RESOURCE, false);
 }
 
-fn hook_s_m3_profile(resource: &str, cimd: bool) {
+#[test]
+fn hook_s_m3_log_scan_detects_a_logged_secret() {
+    let found = hook_s_m3_child("hook_s_m3_native_cimd", Some("code"));
+    assert!(
+        !found.is_empty() && found.iter().all(|name| name == "code"),
+        "{found:?}"
+    );
+}
+
+fn hook_s_m3_profile(test: &str, resource: &str, cimd: bool) {
+    match std::env::var_os(S_M3_SECRETS) {
+        Some(path) => hook_s_m3_flow(resource, cimd, std::path::Path::new(&path)),
+        None => assert_eq!(
+            hook_s_m3_child(test, None),
+            Vec::<String>::new(),
+            "{test} logs"
+        ),
+    }
+}
+
+fn hook_s_m3_child(test: &str, leak: Option<&str>) -> Vec<String> {
+    let secrets = std::env::temp_dir().join(format!("hook-s-m3-{}.tsv", Uuid::new_v4()));
+    let mut command = Command::new(std::env::current_exe().expect("test binary"));
+    command
+        .args([test, "--exact", "--nocapture"])
+        .env(S_M3_SECRETS, &secrets)
+        .env_remove(S_M3_LEAK);
+    if let Some(name) = leak {
+        command.env(S_M3_LEAK, name);
+    }
+    // dep: subprocess(oauth_flow) — the child's stdout/stderr is everything its in-process gateway wrote.
+    let output = command.output().expect("run profile child");
+    let logs = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        output.status.success() && logs.contains("test result: ok. 1 passed"),
+        "{test} child: {logs}"
+    );
+    let recorded = std::fs::read_to_string(&secrets).expect("child secrets");
+    std::fs::remove_file(&secrets).expect("remove child secrets");
+    assert_eq!(
+        recorded.lines().count(),
+        8,
+        "every code, verifier and token is recorded"
+    );
+    leaked(&logs, &recorded)
+}
+
+fn hook_s_m3_record(path: &std::path::Path, name: &str, value: &str) {
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .expect("open child secrets");
+    writeln!(file, "{name}\t{value}").expect("record child secret");
+    if std::env::var(S_M3_LEAK).as_deref() == Ok(name) {
+        eprintln!("test-only leak sentinel {name}={value}");
+    }
+}
+
+fn hook_s_m3_flow(resource: &str, cimd: bool, secrets: &std::path::Path) {
     run_db_fixture::<OAuthFixture, _>("S-M3 discovery through PG token issuance", |mut h| {
+        hook_s_m3_record(secrets, "verifier", VERIFIER);
         let legacy = resource == LEGACY_RESOURCE;
         let prm = hook_s_m3_discover(&h, resource, legacy);
         let (address, metadata, client, redirect, kind) =
@@ -3559,7 +3652,9 @@ fn hook_s_m3_profile(resource: &str, cimd: bool) {
             let mut params = callback_at(&reply, redirect);
             assert_eq!(params["iss"], metadata["issuer"]);
             assert_eq!(params["state"], "state + & 東京");
-            params.remove("code").expect("callback code")
+            let code = params.remove("code").expect("callback code");
+            hook_s_m3_record(secrets, "code", &code);
+            code
         };
         let exchange = |code: &str, overrides: &[(&str, Option<&str>)]| {
             let mut terms = vec![
@@ -3574,14 +3669,12 @@ fn hook_s_m3_profile(resource: &str, cimd: bool) {
             &exchange(&code(), &[("redirect_uri", Some(&other_redirect))]),
             OAuthReason::CODE_REDIRECT_MISMATCH,
         );
+        let spent = code();
         denied(
-            &exchange(&code(), &[("code_verifier", Some(&"a".repeat(43)))]),
+            &exchange(&spent, &[("code_verifier", Some(&"a".repeat(43)))]),
             OAuthReason::VERIFIER_MISMATCH,
         );
-        denied(
-            &exchange(&code(), &[("code_verifier", None)]),
-            OAuthReason::VERIFIER_MISSING,
-        );
+        denied(&exchange(&spent, &[]), OAuthReason::CODE_INVALID);
         denied(
             &exchange(&code(), &[("client_id", Some(&h.client_id))]),
             OAuthReason::CODE_CLIENT_MISMATCH,
@@ -3597,9 +3690,16 @@ fn hook_s_m3_profile(resource: &str, cimd: bool) {
         );
 
         let fresh = code();
+        denied(
+            &exchange(&fresh, &[("code_verifier", None)]),
+            OAuthReason::VERIFIER_MISSING,
+        );
         let tokens = exchange(&fresh, &[]);
         assert_eq!(tokens.status, 200, "token exchange after S256");
         assert_eq!(tokens.headers["cache-control"], "no-store");
+        let value: Value = serde_json::from_str(&tokens.body).unwrap();
+        hook_s_m3_record(secrets, "access", raw_access(&value));
+        hook_s_m3_record(secrets, "refresh", value["refresh_token"].as_str().unwrap());
         hook_s_m3_assert_grant(&h, &tokens, &client, resource, kind);
         denied(&exchange(&fresh, &[]), OAuthReason::CODE_INVALID);
         assert_eq!(
