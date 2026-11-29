@@ -2189,6 +2189,13 @@ fn gateway_logs(child: &mut Child) -> String {
     logs
 }
 
+fn refuse_wrong_verifier(h: &Handle, address: SocketAddr, code: &str) -> String {
+    let wrong_verifier = "b".repeat(43);
+    let mismatch = code_form(h, code, &[("code_verifier", Some(&wrong_verifier))]);
+    denied(&post(h, address, &mismatch), OAuthReason::VERIFIER_MISMATCH);
+    wrong_verifier
+}
+
 fn leaked(logs: &str, secrets: &str) -> Vec<String> {
     secrets
         .lines()
@@ -2279,6 +2286,9 @@ fn m01_5_gateway_boot_binds_oauth_to_request_pool() {
         let consent = browser_consent(&h, address, &cookie, ORIGIN, &consent_body(&reply, "allow"));
         let params = callback(&consent);
         let code = &params["code"];
+        let consent = browser_consent(&h, address, &cookie, ORIGIN, &consent_body(&reply, "allow"));
+        let refused = callback(&consent)["code"].clone();
+        let wrong_verifier = refuse_wrong_verifier(&h, address, &refused);
         let response = post(&h, address, &code_form(&h, code, &[]));
         assert_eq!(response.status, 200, "production token exchange");
         let tokens: Value = serde_json::from_str(&response.body).expect("token JSON");
@@ -2287,7 +2297,7 @@ fn m01_5_gateway_boot_binds_oauth_to_request_pool() {
             OAuthReason::CODE_INVALID,
         );
         let secrets = format!(
-            "code\t{code}\nverifier\t{VERIFIER}\naccess\t{}\nrefresh\t{}\n",
+            "code\t{code}\nrefused_code\t{refused}\nverifier\t{VERIFIER}\nwrong_verifier\t{wrong_verifier}\naccess\t{}\nrefresh\t{}\n",
             raw_access(&tokens),
             tokens["refresh_token"].as_str().unwrap()
         );
@@ -3566,11 +3576,13 @@ fn hook_s_m3_legacy_dcr() {
 
 #[test]
 fn hook_s_m3_log_scan_detects_a_logged_secret() {
-    let found = hook_s_m3_child("hook_s_m3_native_cimd", Some("code"));
-    assert!(
-        !found.is_empty() && found.iter().all(|name| name == "code"),
-        "{found:?}"
-    );
+    for leak in ["code", "wrong_verifier"] {
+        let found = hook_s_m3_child("hook_s_m3_native_cimd", Some(leak));
+        assert!(
+            !found.is_empty() && found.iter().all(|name| name == leak),
+            "{leak}: {found:?}"
+        );
+    }
 }
 
 fn hook_s_m3_profile(test: &str, resource: &str, cimd: bool) {
@@ -3609,7 +3621,7 @@ fn hook_s_m3_child(test: &str, leak: Option<&str>) -> Vec<String> {
     std::fs::remove_file(&secrets).expect("remove child secrets");
     assert_eq!(
         recorded.lines().count(),
-        8,
+        12,
         "every code, verifier and token is recorded"
     );
     leaked(&logs, &recorded)
@@ -3637,6 +3649,20 @@ fn hook_s_m3_flow(resource: &str, cimd: bool, secrets: &std::path::Path) {
             hook_s_m3_register(&mut h, &prm, legacy, cimd);
         let session = session_cookie(&h);
         let other_redirect = format!("{redirect}?extra=1");
+        let wrong_verifier = "a".repeat(43);
+        let other_resource = if legacy {
+            NATIVE_RESOURCE
+        } else {
+            LEGACY_RESOURCE
+        };
+        for (name, value) in [
+            ("wrong_redirect", other_redirect.as_str()),
+            ("wrong_verifier", wrong_verifier.as_str()),
+            ("wrong_client", h.client_id.as_str()),
+            ("wrong_resource", other_resource),
+        ] {
+            hook_s_m3_record(secrets, name, value);
+        }
         hook_s_m3_authorize_refusals(&h, address, &session, &client, redirect, resource);
         let page = browser_get(
             &h,
@@ -3671,7 +3697,7 @@ fn hook_s_m3_flow(resource: &str, cimd: bool, secrets: &std::path::Path) {
         );
         let spent = code();
         denied(
-            &exchange(&spent, &[("code_verifier", Some(&"a".repeat(43)))]),
+            &exchange(&spent, &[("code_verifier", Some(&wrong_verifier))]),
             OAuthReason::VERIFIER_MISMATCH,
         );
         denied(&exchange(&spent, &[]), OAuthReason::CODE_INVALID);
@@ -3679,11 +3705,6 @@ fn hook_s_m3_flow(resource: &str, cimd: bool, secrets: &std::path::Path) {
             &exchange(&code(), &[("client_id", Some(&h.client_id))]),
             OAuthReason::CODE_CLIENT_MISMATCH,
         );
-        let other_resource = if legacy {
-            NATIVE_RESOURCE
-        } else {
-            LEGACY_RESOURCE
-        };
         denied(
             &exchange(&code(), &[("resource", Some(other_resource))]),
             OAuthReason::CODE_RESOURCE_MISMATCH,
