@@ -582,9 +582,7 @@ pub async fn freeze_memory_in_txn(
     freeze_in_txn(txn, authorization, DeletionScopeKind::Memory, &[memory_id]).await
 }
 
-/// Freezes an `EVIDENCE_CLOSURE`-scope request from explicit `roots` (ADR-0092 D-A, ADR-0079 D-J): the roots plus every
-/// Memory with any input among them, whole. The door walks the tenant under a tenant-only predicate, so Memories the caller
-/// cannot read are frozen too; the roots themselves must be readable by `authorization`. Run it as `role_gateway`.
+/// Freezes explicit readable private Evidence roots and their requester-visible dependents (ADR-0092 D-D).
 pub async fn freeze_evidence_closure_in_txn(
     txn: &mut Txn<'_>,
     authorization: &AuthorizationScope,

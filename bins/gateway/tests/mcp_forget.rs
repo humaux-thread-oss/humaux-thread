@@ -2,7 +2,7 @@
 //! Depends-on: crates=[axum, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-protocol,
 //!   humaux-testkit, postgres, serde_json, tokio, uuid]; services=[HTTP(gateway), PostgreSQL(owner)
 //!   r=[control.confirm_tokens, control.deletion_requests, control.deletion_targets, control.erasure_ledger, ops.deletion_plan_steps, ops.memory_lifecycle_events, private.evidence_objects, private.identity_note_materializations, private.memory_evidence, private.memory_records, private.note_heads, projection.stream_log]
-//!   w=[control.api_keys, control.confirm_tokens, control.deletion_requests, control.deletion_targets, control.erasure_ledger, ops.deletion_plan_steps, ops.maintenance_receipts, ops.memory_lifecycle_events, private.context_bindings, private.evidence_objects, private.memory_evidence, private.memory_records, private.note_heads, projection.stream_checkpoints] x=[private.refuse_note_anchor_purge], PostgreSQL(role_gateway), PostgreSQL(role_maintenance) r=[control.deletion_requests, ops.deletion_plan_steps] x=[control.purge_deletion_request, control.sweep_confirm_tokens], PostgreSQL(role_migration_owner)]; env=[HUMAUX_GATEWAY_PG_DSN, HUMAUX_MAINTENANCE_PG_DSN, HUMAUX_TEST_PG_DSN];
+//!   w=[control.api_keys, control.confirm_tokens, control.deletion_requests, control.deletion_targets, control.erasure_ledger, ops.deletion_plan_steps, ops.maintenance_receipts, ops.memory_lifecycle_events, private.context_bindings, private.evidence_objects, private.memory_evidence, private.memory_records, private.note_heads, projection.stream_checkpoints] x=[private.refuse_note_anchor_purge], PostgreSQL(role_gateway) w=[control.confirm_tokens] x=[control.deletion_request_freeze], PostgreSQL(role_maintenance) r=[control.deletion_requests, ops.deletion_plan_steps] x=[control.purge_deletion_request, control.sweep_confirm_tokens], PostgreSQL(role_migration_owner)]; env=[HUMAUX_GATEWAY_PG_DSN, HUMAUX_MAINTENANCE_PG_DSN, HUMAUX_TEST_PG_DSN];
 //!   modules=[adapters::postgres, adapters::tests::support::operation_receipt_fixture, application::forget, contracts::retrieval_config,
 //!   domain::confirm, domain::context, domain::dataclass, domain::identity, gateway::context, gateway::bootstrap, gateway::guard, gateway::limiter,
 //!   gateway::mcp_application, gateway::remember, humaux-testkit, protocol::edge, protocol::mcp, protocol::mcp_catalog, testkit::disposable]
@@ -778,6 +778,132 @@ fn evidence_closure_refreezes_expired_confirmation_before_and_after_sweep() {
 }
 
 #[test]
+fn evidence_closure_rejects_mint_waiting_on_retirement() {
+    run_db_fixture::<Fixture, _>(
+        "evidence_closure_rejects_mint_waiting_on_retirement",
+        |mut h| {
+            pg19(&mut h);
+            let memory = seed(&mut h, "late confirmation mint");
+            let rig = Rig::new(&mut h);
+            let root = private_root(&mut h, &rig, memory);
+            let (prior, prior_token, manifest) =
+                prior_evidence_request(&mut h, root, memory, Some(rig.principal_id), true);
+            let old_audit = request_audit(&mut h, prior);
+            assert_eq!(old_audit.0.as_array().expect("old targets").len(), 2);
+            assert_eq!(old_audit.1.as_array().expect("unswept token").len(), 1);
+            let (token_count, request_count) = counts(&mut h);
+            let before = footprint(&mut h);
+
+            let fresh = retire_while_mint_waits(&mut h, root, prior, rig.principal_id, manifest);
+
+            assert_ne!(fresh, prior);
+            assert_eq!(request_state(&mut h, prior), ("FAILED".into(), true, false));
+            assert_eq!(request_audit(&mut h, prior), old_audit);
+            assert_eq!(counts(&mut h), (token_count, request_count + 1));
+            assert_eq!(footprint(&mut h), before);
+            refused(&accept(&rig, &h, prior, &prior_token), "CONFLICT");
+            assert_eq!(request_audit(&mut h, prior), old_audit);
+            assert_eq!(counts(&mut h), (token_count, request_count + 1));
+            assert_eq!(footprint(&mut h), before);
+
+            let (request, token) =
+                prepare(&rig, &h, json!({"action":"forget", "evidence_ids":[root]}));
+            assert_eq!(request, fresh);
+            assert_eq!(
+                structured(&accept(&rig, &h, request, &token))["forgotten"],
+                true
+            );
+        },
+    );
+}
+
+fn request_audit(h: &mut Handle, request: Uuid) -> (Value, Value) {
+    let row = h.admin.query_one(
+        "SELECT
+           (SELECT jsonb_agg(to_jsonb(t) ORDER BY t.kind, t.id) FROM control.deletion_targets t WHERE t.request_id=$1),
+           (SELECT jsonb_agg(to_jsonb(t) ORDER BY t.confirm_token_id) FROM control.confirm_tokens t WHERE t.target_id=$1)",
+        &[&request],
+    ).expect("retained targets and tokens");
+    (row.get(0), row.get(1))
+}
+
+fn retire_while_mint_waits(
+    h: &mut Handle,
+    root: Uuid,
+    prior: Uuid,
+    principal: Uuid,
+    manifest: [u8; 32],
+) -> Uuid {
+    use humaux_application::forget::{DeletionScopeKind, confirmation_digest};
+
+    let (tenant, user, workspace) = (h.tenant_id, h.user_id, h.workspace_id);
+    let intent = confirmation_digest(DeletionScopeKind::EvidenceClosure, &manifest);
+    let mut retire_connection = purge_connection("HUMAUX_GATEWAY_PG_DSN");
+    let mut mint_connection = purge_connection("HUMAUX_GATEWAY_PG_DSN");
+    let mint_pid: i32 = mint_connection
+        .query_one("SELECT pg_backend_pid()", &[])
+        .unwrap()
+        .get(0);
+    let mut retire = retire_connection
+        .transaction()
+        .expect("retirement transaction");
+    let retire_pid: i32 = retire.query_one(
+        "SELECT pg_backend_pid(), set_config('humaux.tenant_id',$1,true), set_config('humaux.user_id',$2,true),
+                set_config('humaux.principal_id',$3,true), set_config('humaux.erasure_workspace_ids',$4::uuid[]::text,true)",
+        &[&tenant.to_string(),&user.to_string(),&principal.to_string(),&vec![workspace]],
+    ).expect("bind retirement to the requester").get(0);
+    let fresh = retire
+        .query_one(
+            "SELECT control.deletion_request_freeze($1,'EVIDENCE_CLOSURE',ARRAY[$2]::uuid[])",
+            &[&tenant, &root],
+        )
+        .expect("freeze the replacement while holding the old request's row lock")
+        .get(0);
+
+    let (blocked, late_mint) = std::thread::scope(|scope| {
+        let mint = scope.spawn(move || {
+            let mut txn = mint_connection.transaction()?;
+            txn.batch_execute("SET LOCAL lock_timeout='15s'")?;
+            txn.query_one(
+                "SELECT set_config('humaux.tenant_id',$1,true), set_config('humaux.user_id',$2,true)",
+                &[&tenant.to_string(),&user.to_string()],
+            )?;
+            txn.execute(
+                "INSERT INTO control.confirm_tokens (tenant_id,user_id,operation,target_id,nonce_sha256,expires_at,workspace_id,request_sha256)
+                 VALUES($1,$2,'memory.forget',$3,sha256(uuid_send($4::uuid)),clock_timestamp()+interval '5 minutes',$5,$6)",
+                &[&tenant,&user,&prior,&Uuid::new_v4(),&workspace,&&intent[..]],
+            )?;
+            txn.commit()
+        });
+        let blocked = mint_blocked_by_retirement(&mut h.admin, mint_pid, retire_pid);
+        retire.commit().expect("commit retirement and replacement");
+        (blocked, mint.join().expect("mint thread"))
+    });
+    assert!(blocked.expect("observe mint's PostgreSQL lock wait"));
+    let error = late_mint.expect_err("late mint must refuse the retired request");
+    assert_eq!(error.code().map(|code| code.code()), Some("40001"));
+    fresh
+}
+
+fn mint_blocked_by_retirement(
+    observer: &mut postgres::Client,
+    mint: i32,
+    retire: i32,
+) -> Result<bool, postgres::Error> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while std::time::Instant::now() < deadline {
+        if observer
+            .query_one("SELECT $1 = ANY(pg_blocking_pids($2))", &[&retire, &mint])?
+            .get(0)
+        {
+            return Ok(true);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Ok(false)
+}
+
+#[test]
 fn evidence_closure_retained_visible_version_edges_refuse_confirm() {
     for outgoing in [false, true] {
         run_db_fixture::<Fixture, _>(
@@ -824,27 +950,38 @@ fn evidence_closure_retained_visible_version_edges_refuse_confirm() {
     }
 }
 
-fn confirm_with_hidden_link_locked(
+enum HiddenRow {
+    Link,
+    Memory,
+}
+
+fn confirm_with_hidden_row_locked(
     rig: &Rig,
     h: &Handle,
     request: Uuid,
     token: &str,
-    hidden_link: Option<(Uuid, Uuid)>,
+    hidden_row: Option<(HiddenRow, Uuid, Uuid)>,
 ) -> (u16, Value) {
-    let mut connection = hidden_link.map(|_| {
-        // dep: PostgreSQL(owner) — hold only the fixture's hidden link while the gateway confirms.
+    let mut connection = hidden_row.as_ref().map(|_| {
+        // dep: PostgreSQL(owner) — hold a fixture row across the wire confirmation.
         postgres::Client::connect(
             &std::env::var("HUMAUX_TEST_PG_DSN").expect("disposable PG"),
             postgres::NoTls,
         )
         .expect("hidden dependency writer connection")
     });
-    let _hidden_lock = connection.as_mut().zip(hidden_link).map(|(connection, (hidden, root))| {
+    let _hidden_lock = connection.as_mut().zip(hidden_row).map(|(connection, (row, hidden, root))| {
         let mut txn = connection.transaction().expect("hidden writer transaction");
-        txn.query_one(
-            "SELECT memory_id FROM private.memory_evidence WHERE memory_id=$1 AND evidence_id=$2 FOR UPDATE",
-            &[&hidden,&root],
-        ).expect("lock the hidden dependency without locking the requester's root");
+        match row {
+            HiddenRow::Link => txn.query_one(
+                "SELECT memory_id FROM private.memory_evidence WHERE memory_id=$1 AND evidence_id=$2 FOR UPDATE",
+                &[&hidden,&root],
+            ),
+            HiddenRow::Memory => txn.query_one(
+                "SELECT memory_id FROM private.memory_records WHERE memory_id=$1 FOR UPDATE",
+                &[&hidden],
+            ),
+        }.expect("lock the hidden row");
         txn
     });
     h.rt.block_on(async {
@@ -857,17 +994,18 @@ fn confirm_with_hidden_link_locked(
             ),
         )
         .await
-        .expect("hidden dependency lock cannot delay confirmation")
+        .expect("hidden row lock cannot delay confirmation")
     })
 }
 
 #[test]
 fn evidence_closure_private_root_ignores_hidden_dependencies() {
     let mut baseline = None;
-    for hidden_added in [false, true] {
+    for locked_row in [None, Some(HiddenRow::Link), Some(HiddenRow::Memory)] {
         run_db_fixture::<Fixture, _>(
             "evidence_closure_private_root_ignores_hidden_dependencies",
             |mut h| {
+                let hidden_added = locked_row.is_some();
                 pg19(&mut h);
                 let memory = seed(&mut h, "private root control");
                 let routed = h.workspace_id;
@@ -915,12 +1053,12 @@ fn evidence_closure_private_root_ignores_hidden_dependencies() {
                 assert_eq!(request_state(&mut h, repeated), pending);
                 assert_eq!(footprint(&mut h), (0, 0, 0, 0, 0));
 
-                let accepted = confirm_with_hidden_link_locked(
+                let accepted = confirm_with_hidden_row_locked(
                     &rig,
                     &h,
                     request,
                     token,
-                    hidden_added.then_some((hidden, root)),
+                    locked_row.map(|row| (row, hidden, root)),
                 );
                 let body = structured(&accepted);
                 assert_eq!(body["deletion_request_id"], request.to_string());

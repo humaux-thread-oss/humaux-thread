@@ -338,7 +338,6 @@ fn seed_closure(h: &mut Handle) -> Seeded {
     derive(h, hidden, root);
     link_two_subjects(h, root);
     let alpha = seed_memory(h, "alpha", Vis::Tenant, &[root]);
-    // This dependency belongs to a different reader and must stay outside the requester's closure.
     let secret = seed_memory(h, "secret", Vis::User(other), &[root]);
     // Tenant-shared, but one backing Evidence is private: unreadable to everyone but `other_reader` (§8.6).
     let mixed = seed_memory(h, "mixed", Vis::Tenant, &[root, hidden]);
@@ -471,8 +470,6 @@ fn request_count(h: &mut Handle) -> i64 {
         .get(0)
 }
 
-/// ADR-0092 D-A: the closure is exactly the roots plus every Memory with ANY input among them, whole, frozen by the door
-/// through `role_gateway` — including Memories the freezing user cannot read — and its hash is the door's own.
 #[test]
 fn closure_is_the_roots_plus_readable_memories_with_any_input_among_them() {
     run_db_fixture::<Fixture, _>(
@@ -685,7 +682,17 @@ fn preview_counts_only_what_the_caller_can_read() {
     run_db_fixture::<Fixture, _>("preview_counts_only_what_the_caller_can_read", |mut h| {
         let seeded = seed_closure(&mut h);
         let requester = h.requester;
+        let requester_only = seed_memory(
+            &mut h,
+            "requester only",
+            Vis::User(requester),
+            &[seeded.root],
+        );
         let frozen = freeze_as(&h, requester, &[seeded.root]).expect("freeze");
+        assert!(frozen.targets.contains(&DeletionTarget {
+            kind: DeletionTargetKind::Memory,
+            id: requester_only,
+        }));
 
         set_evidence_visibility(&mut h, seeded.root, Vis::Tenant);
         let reader = preview(&h, h.reader, frozen.request_id);
@@ -711,10 +718,17 @@ fn preview_counts_only_what_the_caller_can_read() {
             sorted(&["alpha", "supporting"])
         );
         assert_eq!(owner_of_hidden.manifest_hash, reader.manifest_hash);
+
+        let requester_preview = preview(&h, requester, frozen.request_id);
+        assert_eq!(requester_preview.memory_count, 3);
+        assert_eq!(
+            requester_preview.memory_titles,
+            sorted(&["alpha", "requester only", "supporting"])
+        );
+        assert_eq!(requester_preview.manifest_hash, frozen.manifest_hash);
     });
 }
 
-/// A secret-backed Memory contributes neither a target nor a preview title or count.
 #[test]
 fn secret_backed_memories_are_never_shown_in_the_preview() {
     run_db_fixture::<Fixture, _>(
@@ -835,7 +849,6 @@ fn a_scoped_caller_cannot_freeze_another_workspaces_root() {
     );
 }
 
-/// An unreadable dependency leaves the request, manifest and preview unchanged.
 #[test]
 fn an_unreadable_dependency_does_not_change_the_request_or_preview() {
     run_db_fixture::<Fixture, _>(

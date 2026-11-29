@@ -6638,6 +6638,7 @@ written by:
 executed by:
 - (no process): `adapters::tests::forget_preview`
 - (no process): `adapters::tests::forget_race`
+- (no process): `gateway::tests::mcp_forget`
 - process(cargo-xtask): `xtask::architecture_check`
 - process(humaux-gateway): `adapters::forget_repo`
 

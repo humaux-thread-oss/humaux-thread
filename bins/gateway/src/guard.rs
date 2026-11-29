@@ -1359,7 +1359,6 @@ impl GatewayGuard {
             .unwrap_or(Err(ErrorCode::DependencyUnavailable));
             let (target_id, intent, view) = match prepared {
                 Ok(view) => view,
-                // ADR-0092 D-D: the closure prepare port reports a readable shared root as a conflict.
                 Err(ErrorCode::Conflict) if evidence_closure => return Ok(None),
                 Err(code) => return self.denied(context, operation, &admitted, code).await,
             };
