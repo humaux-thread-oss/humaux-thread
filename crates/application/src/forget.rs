@@ -105,7 +105,7 @@ pub fn erasure_watermark(
     }
     let records = journal
         .iter()
-        .take_while(|record| receipts.contains_key(&record.request_id))
+        .filter(|record| receipts.contains_key(&record.request_id))
         .count();
     Some(ErasureWatermark {
         records,
