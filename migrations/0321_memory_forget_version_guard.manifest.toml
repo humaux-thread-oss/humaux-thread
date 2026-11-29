@@ -1,4 +1,4 @@
-migration_id = "0320_memory_forget_version_guard"
+migration_id = "0321_memory_forget_version_guard"
 class = "EXPAND_CONTRACT"
 
 precheck = """
