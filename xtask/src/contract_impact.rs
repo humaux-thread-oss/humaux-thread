@@ -839,7 +839,10 @@ pub fn run(args: &[String]) -> i32 {
         eprintln!("contract-impact --print-base requires a GitHub Actions event");
         return 1;
     }
+    run_checks(base)
+}
 
+fn run_checks(base: Option<String>) -> i32 {
     let spec_text = match fs::read_to_string(SPEC_PATH) {
         Ok(t) => t,
         Err(e) => {
