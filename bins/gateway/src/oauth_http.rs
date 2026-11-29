@@ -1109,6 +1109,10 @@ async fn token(
                 .await
         }
         _ => {
+            // RFC 8707 §2.2: each token here is usable at exactly one resource.
+            if params.single("resource").is_err() {
+                return refusal(OAuthReason::CODE_RESOURCE_MISMATCH);
+            }
             state
                 .ports
                 .exchange
