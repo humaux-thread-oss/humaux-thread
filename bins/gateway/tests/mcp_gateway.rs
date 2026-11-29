@@ -781,6 +781,26 @@ fn seed_ledger_row(handle: &mut Handle, seq: i64, evidence: Option<Uuid>) {
     set_semantic_issued_highwater(handle, seq);
 }
 
+fn seed_neutral_context_evidence(handle: &mut Handle, workspace: Uuid) -> Uuid {
+    handle
+        .admin
+        .query_one(
+            "INSERT INTO private.evidence_objects
+         (tenant_id,evidence_kind,payload_sha256,data_class,origin_class,visibility_class,
+          visibility_workspace_id,reasoning_domain_id)
+         VALUES($1,'EVENT',$2,'INTERNAL','DirectUserInput','WORKSPACE_SHARED',$3,$4)
+         RETURNING evidence_id",
+            &[
+                &handle.tenant_id,
+                &vec![3_u8; 32],
+                &workspace,
+                &handle.reasoning_domain_id,
+            ],
+        )
+        .expect("seed workspace-specific neutral Evidence")
+        .get(0)
+}
+
 /// Removes one seeded ledger row again (and lowers the highwater with it), so a leg that forced
 /// an A2 fault hands the fixture back healthy instead of leaking it into every later assertion.
 fn drop_semantic_projection_ledger_row(handle: &mut Handle, seq: i64) {
@@ -2859,7 +2879,8 @@ fn native_gateway_semantic_recall_real_qdrant_pg_and_ryw_acceptance() {
                 // eligible`), which is precisely the reading §23.3④ says must make the whole
                 // envelope cannot_establish. Work in flight is not "processed", and reporting
                 // it as such is the "填数充数" that section forbids.
-                tokio::task::block_in_place(|| {
+                let pending_evidence = tokio::task::block_in_place(|| {
+                    let pending_evidence = seed_neutral_context_evidence(&mut handle, workspace_id);
                     let commit_seq: i64 = handle
                         .admin
                         .query_one("SELECT nextval('ops.commit_seq_seq')", &[])
@@ -2875,6 +2896,11 @@ fn native_gateway_semantic_recall_real_qdrant_pg_and_ryw_acceptance() {
                             &[&handle.tenant_id, &handle.workspace_id, &commit_seq],
                         )
                         .expect("owner issues one not-yet-settled ticket");
+                    handle.admin.execute(
+                        "INSERT INTO ops.outbox (tenant_id, commit_seq, stream_seq, event_type, evidence_id)
+                         VALUES ($1,$2,4,'EVIDENCE_ACCEPTED',$3)",
+                        &[&handle.tenant_id, &commit_seq, &pending_evidence],
+                    ).expect("owner anchors the in-flight ticket to neutral Evidence");
                     handle
                         .admin
                         .execute(
@@ -2885,6 +2911,7 @@ fn native_gateway_semantic_recall_real_qdrant_pg_and_ryw_acceptance() {
                             &[&handle.tenant_id, &handle.workspace_id],
                         )
                         .expect("owner admits the in-flight ticket");
+                    pending_evidence
                 });
                 let (status, inflight) = enumerate_call(
                     address,
@@ -2996,6 +3023,10 @@ fn native_gateway_semantic_recall_real_qdrant_pg_and_ryw_acceptance() {
                             &[&handle.tenant_id, &handle.workspace_id],
                         )
                         .expect("owner withdraws the in-flight ticket");
+                    handle.admin.execute(
+                        "DELETE FROM ops.outbox WHERE tenant_id=$1 AND evidence_id=$2",
+                        &[&handle.tenant_id, &pending_evidence],
+                    ).expect("owner withdraws the in-flight Evidence anchor");
                     handle
                         .admin
                         .execute(
@@ -8549,7 +8580,7 @@ async fn check_context_customer_counts(
         }
     });
     upsert_recall_points(harness, handle, &points[1..3]).await;
-    let after = startup_call(wire, args).await;
+    let after = startup_call(wire, args.clone()).await;
     assert_eq!(
         after["content"]["pipeline"]["projection"]["visible"], projection["visible"],
         "foreign and mixed Qdrant points must contribute zero"
@@ -8560,6 +8591,20 @@ async fn check_context_customer_counts(
             "foreign and mixed material changed {block}"
         );
     }
+    tokio::task::block_in_place(|| set_semantic_issued_highwater(handle, 4));
+    let broken = startup_call(wire, args).await;
+    assert_eq!(
+        broken["content"]["completeness"]["reason"], "ledger_not_closed",
+        "A1 detects four issued and three present even in a customer scope"
+    );
+    let mut expected = after["content"]["pipeline"].clone();
+    expected["projection"]["completeness_ratio"] = Value::Null;
+    expected["projection"]["current"] = json!(false);
+    assert_eq!(
+        broken["content"]["pipeline"], expected,
+        "A1 failure exposes only the status, with no whole-stream ticket counts"
+    );
+    tokio::task::block_in_place(|| set_semantic_issued_highwater(handle, 3));
 
     let unbound_after = startup_call(wire, unbound_args.clone()).await;
     for block in ["pipeline", "completeness"] {
@@ -8587,6 +8632,87 @@ async fn check_context_customer_counts(
         );
     }
     assert_eq!(projection["completeness_ratio"], 1.0, "{projection}");
+}
+
+fn with_context_diagnostics_fixture(
+    name: &str,
+    check: impl for<'a> AsyncFnOnce(&'a mut Handle, ContextWire<'a>),
+) {
+    run_db_fixture::<Fixture, _>(name, |mut handle| {
+        let prefix = format!("r65{}", &Uuid::now_v7().simple().to_string()[..12]);
+        let bearer = format!("{prefix}.{}", "a".repeat(32));
+        let credential = handle.seed_synthetic_service_credential_and_window(
+            SyntheticCredentialScopes::RememberWriteAndContextRead,
+            &prefix,
+            &bearer,
+            &compute_api_key_hash(SYNTHETIC_CREDENTIAL_PEPPER, &bearer),
+            16,
+        );
+        let runtime = handle.rt.handle().clone();
+        runtime.block_on(async {
+            let app = application(&handle, handle.fresh_runtime().await.unwrap());
+            let (address, server) = start(app).await;
+            let wire = ContextWire {
+                address,
+                bearer: &credential.bearer,
+                legacy: false,
+            };
+            check(&mut handle, wire).await;
+            stop_server(server).await.expect("server shutdown");
+        });
+    });
+}
+
+#[test]
+#[ignore = "lane(a:request_guard) requires isolated PostgreSQL and the pinned scanner"]
+fn context_r65_unrelated_customer_registration_keeps_diagnostics() {
+    with_context_diagnostics_fixture("r65_role_independent", async |handle, wire| {
+        let args = json!({"workspace_id": handle.workspace_id});
+        tokio::task::block_in_place(|| seed_ledger_row(handle, 1, None));
+        let before = startup_call(wire, args.clone()).await;
+        tokio::task::block_in_place(|| {
+            let elsewhere = handle.seed_workspace();
+            let evidence = seed_neutral_context_evidence(handle, elsewhere);
+            let customer = seed_startup_customer(handle, "First customer in another workspace");
+            declare_fixture_evidence(handle, evidence, customer);
+        });
+        let after = startup_call(wire, args).await;
+        for block in ["pipeline", "completeness"] {
+            assert_eq!(
+                after["content"][block], before["content"][block],
+                "another workspace's first customer changed {block}"
+            );
+        }
+        assert_eq!(
+            before["content"]["pipeline"]["projection"]["expected"], 0,
+            "an unanchored ticket cannot be proved neutral"
+        );
+    });
+}
+
+#[test]
+#[ignore = "lane(a:request_guard) requires isolated PostgreSQL and the pinned scanner"]
+fn context_r65_neutral_missing_ticket_breaks_a1() {
+    with_context_diagnostics_fixture("r65_neutral_a1", async |handle, wire| {
+        let workspace = handle.workspace_id;
+        tokio::task::block_in_place(|| {
+            for seq in 1..=3 {
+                let evidence = seed_neutral_context_evidence(handle, workspace);
+                seed_ledger_row(handle, seq, Some(evidence));
+            }
+            set_semantic_issued_highwater(handle, 4);
+        });
+        let reply = startup_call(wire, json!({"workspace_id": workspace})).await;
+        assert_eq!(
+            reply["content"]["completeness"]["reason"], "ledger_not_closed",
+            "the neutral stream issued four tickets and three remain"
+        );
+        assert_eq!(
+            reply["content"]["pipeline"]["projection"]["expected"], 3,
+            "wire expected counts the three qualified tickets"
+        );
+        assert_eq!(reply["content"]["pipeline"]["projection"]["done"], 3);
+    });
 }
 
 #[test]
@@ -8723,6 +8849,9 @@ async fn check_recent_task_customer(
     let mixed = "B2 same task mixed body";
     let linked = "B2 evidence with a linked record";
     let other_task = put_recent_task_evidence(wire, workspace, other_run, task_only, &[own]).await;
+    let same_receipt = json!({"workspace_id": workspace, "task_id": task,
+        "consistency_token": allowed_link["consistency_token"]});
+    let before = startup_call(wire, same_receipt.clone()).await;
     let foreign_customer = put_recent_task_evidence(
         wire,
         workspace,
@@ -8739,6 +8868,14 @@ async fn check_recent_task_customer(
         &[own, other],
     )
     .await;
+    let after = startup_call(wire, same_receipt).await;
+    for block in ["pipeline", "completeness"] {
+        assert_eq!(
+            after["content"][block], before["content"][block],
+            "foreign and mixed tickets changed strict-receipt {block}"
+        );
+    }
+    assert!(after["content"]["pipeline"]["projection"]["visible"].is_null());
     let linked_evidence = put_recent_task_evidence(wire, workspace, same_run, linked, &[own]).await;
     let foreign_id = tokio::task::block_in_place(|| {
         let id = seed_startup_overlay_memory(
