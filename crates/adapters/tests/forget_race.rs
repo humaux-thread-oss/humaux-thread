@@ -1,5 +1,5 @@
 //! `adapters::tests::forget_race` — G-M19-4 commit-time deletion overlay checks.
-//! Depends-on: crates=[humaux-adapters, humaux-domain, humaux-projection, humaux-testkit, postgres, serde_json, sqlx]; services=[PostgreSQL(owner) r=[ops.commit_seq_seq, private.memory_records] w=[control.confirm_tokens, control.deletion_requests, control.deletion_targets, ops.memory_lifecycle_events, ops.outbox, private.context_bindings, private.events, private.memory_evidence, private.memory_consolidation_inputs, private.memory_consolidation_runs, private.memory_rollup_sources, private.memory_rollups, private.processing_runs, projection.private_memory_points, projection.stream_checkpoints, projection.stream_log] x=[control.deletion_request_accept, control.deletion_request_freeze, private.lock_publish_source], PostgreSQL(role_gateway), PostgreSQL(role_private_worker), PostgreSQL(role_consolidation_worker), PostgreSQL(role_retrieval_worker), PostgreSQL(role_maintenance)]; env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::attribution_repo, adapters::consolidate_repo, adapters::distill_repo, adapters::postgres, adapters::private_projection_registry, adapters::read_materialize, adapters::tests::support::operation_receipt_fixture, domain::authority, domain::ids, domain::memory, humaux-testkit, projection::serving, testkit::disposable]
+//! Depends-on: crates=[humaux-adapters, humaux-domain, humaux-projection, humaux-testkit, postgres, serde_json, sqlx]; services=[PostgreSQL(owner) r=[ops.commit_seq_seq, private.memory_records] w=[control.confirm_tokens, control.deletion_requests, control.deletion_targets, ops.memory_lifecycle_events, ops.outbox, private.context_bindings, private.evidence_objects, private.events, private.memory_evidence, private.memory_consolidation_inputs, private.memory_consolidation_runs, private.memory_rollup_sources, private.memory_rollups, private.processing_runs, projection.private_memory_points, projection.stream_checkpoints, projection.stream_log] x=[control.deletion_request_accept, control.deletion_request_freeze, private.lock_publish_source], PostgreSQL(role_gateway), PostgreSQL(role_private_worker), PostgreSQL(role_consolidation_worker), PostgreSQL(role_retrieval_worker), PostgreSQL(role_maintenance)]; env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::attribution_repo, adapters::consolidate_repo, adapters::distill_repo, adapters::postgres, adapters::private_projection_registry, adapters::read_materialize, adapters::tests::support::operation_receipt_fixture, domain::authority, domain::ids, domain::memory, humaux-testkit, projection::serving, testkit::disposable]
 //! Called-by: [cargo-test]
 //! Invariants: [load/select precedes deletion; commit checks run as runtime roles; any ticket and any source role can invalidate a derivation; exact durable output sets]
 //! Spec: Baseline §37; §11.7; ADR-0092 D-C; ADR-0079 D-J; G-M19-4
@@ -501,14 +501,29 @@ fn wait_blocked(client: &mut postgres::Client, blocker: i32, waiter: Waiter<'_>)
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
 }
-fn race_accept(w: &mut World) -> (postgres::Client, Uuid, Uuid, Vec<u8>) {
+fn race_accept(
+    w: &mut World,
+    prior_principal: Option<Uuid>,
+) -> (postgres::Client, Uuid, Uuid, Vec<u8>) {
     use operation_receipt_fixture::SyntheticCredentialScopes;
-    let credential = w.h.seed_synthetic_service_credential(
-        SyntheticCredentialScopes::RememberWrite,
-        &Uuid::new_v4().to_string(),
-        "race-only",
-        &[7; 32],
-    );
+    let principal = prior_principal.unwrap_or_else(|| {
+        let credential = w.h.seed_synthetic_service_credential(
+            SyntheticCredentialScopes::RememberWrite,
+            &Uuid::new_v4().to_string(),
+            "race-only",
+            &[7; 32],
+        );
+        if !w.memory_scope {
+            assert_eq!(
+                w.h.admin.execute(
+                    "UPDATE private.evidence_objects SET visibility_class='USER_PRIVATE', visibility_user_id=$2, visibility_workspace_id=NULL, origin_principal_id=$3 WHERE evidence_id=$1",
+                    &[&w.source, &w.h.user_id, &credential.api_key_id],
+                ).expect("deletion actor owns the private Evidence root"),
+                1
+            );
+        }
+        credential.api_key_id
+    });
     // dep: PostgreSQL(role_gateway) — §37 deletion accept door
     let mut client = postgres::Client::connect(&role_dsn("role_gateway"), postgres::NoTls).unwrap();
     client
@@ -517,6 +532,14 @@ fn race_accept(w: &mut World) -> (postgres::Client, Uuid, Uuid, Vec<u8>) {
             &[&w.h.tenant_id.to_string(), &w.h.user_id.to_string()],
         )
         .unwrap();
+    if !w.memory_scope {
+        client
+            .query_one(
+                "SELECT set_config('humaux.principal_id',$1,false)",
+                &[&principal.to_string()],
+            )
+            .unwrap();
+    }
     let request: Uuid = client
         .query_one(
             "SELECT control.deletion_request_freeze($1,$3,$2)",
@@ -537,7 +560,7 @@ fn race_accept(w: &mut World) -> (postgres::Client, Uuid, Uuid, Vec<u8>) {
     client
         .batch_execute("BEGIN; SET LOCAL statement_timeout='20s'")
         .unwrap();
-    (client, request, credential.api_key_id, intent)
+    (client, request, principal, intent)
 }
 fn race(name: &'static str, site: &str) {
     for reverse in [false, true] {
@@ -550,7 +573,7 @@ fn race_order(w: &mut World, site: &str, reverse: bool) {
     let consolidation = (site == "consolidation").then(|| prepare_consolidation(w));
     let publisher = w.h.tenant_id.to_string();
     w.concurrent = true;
-    let (mut deletion, request, principal, intent) = race_accept(w);
+    let (mut deletion, request, principal, intent) = race_accept(w, None);
     let workspace = w.h.workspace_id;
     let accept = move |c: &mut postgres::Client| {
         c.query_one(
@@ -637,16 +660,17 @@ fn race_order(w: &mut World, site: &str, reverse: bool) {
             "DROP TRIGGER race_barrier_{pid} ON {table}; DROP FUNCTION {function}()"
         ))
         .unwrap();
-    race_deleted(w, changed);
+    race_deleted(w, changed, principal);
 }
-fn race_deleted(w: &mut World, changed: bool) {
+fn race_deleted(w: &mut World, changed: bool, principal: Uuid) {
     let workspace = w.h.workspace_id;
     let mut candidates = w.ids("private.memory_records", "memory_id");
     candidates.remove(&w.control);
     if changed {
         let tombstones: i64 = w.h.admin.query_one("SELECT count(*) FROM projection.stream_log WHERE tenant_id=$1 AND state='TOMBSTONED'", &[&w.h.tenant_id]).unwrap().get(0);
         assert_eq!(tombstones, 0);
-        let (mut fresh, request, principal, intent) = race_accept(w);
+        let prior_principal = (!w.memory_scope).then_some(principal);
+        let (mut fresh, request, principal, intent) = race_accept(w, prior_principal);
         let frozen: BTreeSet<Uuid> =
             w.h.admin
                 .query(

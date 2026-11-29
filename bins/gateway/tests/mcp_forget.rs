@@ -2,7 +2,7 @@
 //! Depends-on: crates=[axum, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-protocol,
 //!   humaux-testkit, postgres, serde_json, tokio, uuid]; services=[HTTP(gateway), PostgreSQL(owner)
 //!   r=[control.confirm_tokens, control.deletion_requests, control.deletion_targets, control.erasure_ledger, ops.deletion_plan_steps, ops.memory_lifecycle_events, private.evidence_objects, private.identity_note_materializations, private.memory_evidence, private.memory_records, private.note_heads, projection.stream_log]
-//!   w=[control.api_keys, control.confirm_tokens, control.deletion_requests, control.deletion_targets, control.erasure_ledger, ops.deletion_plan_steps, ops.memory_lifecycle_events, private.context_bindings, private.memory_evidence, private.memory_records, private.note_heads, projection.stream_checkpoints] x=[private.refuse_note_anchor_purge], PostgreSQL(role_gateway), PostgreSQL(role_maintenance) r=[control.deletion_requests, ops.deletion_plan_steps] x=[control.purge_deletion_request], PostgreSQL(role_migration_owner)]; env=[HUMAUX_GATEWAY_PG_DSN, HUMAUX_MAINTENANCE_PG_DSN, HUMAUX_TEST_PG_DSN];
+//!   w=[control.api_keys, control.confirm_tokens, control.deletion_requests, control.deletion_targets, control.erasure_ledger, ops.deletion_plan_steps, ops.memory_lifecycle_events, private.context_bindings, private.evidence_objects, private.memory_evidence, private.memory_records, private.note_heads, projection.stream_checkpoints] x=[private.refuse_note_anchor_purge], PostgreSQL(role_gateway), PostgreSQL(role_maintenance) r=[control.deletion_requests, ops.deletion_plan_steps] x=[control.purge_deletion_request], PostgreSQL(role_migration_owner)]; env=[HUMAUX_GATEWAY_PG_DSN, HUMAUX_MAINTENANCE_PG_DSN, HUMAUX_TEST_PG_DSN];
 //!   modules=[adapters::postgres, adapters::tests::support::operation_receipt_fixture, application::forget, contracts::retrieval_config,
 //!   domain::context, domain::dataclass, domain::identity, gateway::context, gateway::bootstrap, gateway::guard, gateway::limiter,
 //!   gateway::mcp_application, gateway::remember, humaux-testkit, protocol::edge, protocol::mcp, protocol::mcp_catalog, testkit::disposable]
@@ -199,6 +199,7 @@ async fn call_memory(address: SocketAddr, bearer: &str, arguments: Value) -> (u1
 struct Rig {
     address: SocketAddr,
     bearer: String,
+    principal_id: Uuid,
     _server: tokio::task::JoinHandle<()>,
 }
 
@@ -242,6 +243,7 @@ impl Rig {
         Self {
             address,
             bearer: credential.bearer,
+            principal_id: credential.api_key_id,
             _server: server,
         }
     }
@@ -321,6 +323,14 @@ fn seed(h: &mut Handle, title: &str) -> Uuid {
     let content = json!({"title":title, "key_claim":title});
     h.seed_workspace_visible_context_record_with_content(&content)
         .memory_id
+}
+
+fn private_root(h: &mut Handle, rig: &Rig, memory: Uuid) -> Uuid {
+    h.admin.query_one(
+        "UPDATE private.evidence_objects e SET visibility_class='USER_PRIVATE', visibility_user_id=$2, visibility_workspace_id=NULL, origin_principal_id=$3
+          FROM private.memory_evidence me WHERE me.memory_id=$1 AND me.role='PRIMARY' AND e.evidence_id=me.evidence_id RETURNING e.evidence_id",
+        &[&memory, &h.user_id, &rig.principal_id],
+    ).expect("fixture private root owned by the wire caller").get(0)
 }
 
 fn prepare(rig: &Rig, h: &Handle, roots: Value) -> (Uuid, String) {
@@ -478,8 +488,8 @@ fn g_m19_2_wire_closure_grew_is_conflict() {
     run_db_fixture::<Fixture, _>("g_m19_2_wire_closure_grew_is_conflict", |mut h| {
         let memory = seed(&mut h, "m19wireclosure");
         let other = seed(&mut h, "m19wirelate");
-        let root: Uuid = h.admin.query_one("SELECT evidence_id FROM private.memory_evidence WHERE memory_id=$1 AND role='PRIMARY'", &[&memory]).expect("root").get(0);
         let rig = Rig::new(&mut h);
+        let root = private_root(&mut h, &rig, memory);
         let (request, token) = prepare(&rig, &h, json!({"action":"forget", "evidence_ids":[root]}));
         h.admin.execute("INSERT INTO private.memory_evidence (memory_id,evidence_id,role,grounding_mode) VALUES ($1,$2,'SUPPORTING','SNAPSHOT')", &[&other,&root]).expect("closure grows");
         refused(&accept(&rig, &h, request, &token), "CONFLICT");
@@ -967,15 +977,8 @@ fn sec02a_purge_preserves_confirmed_evidence_closure() {
         |mut h| {
             pg19(&mut h);
             let memory = seed(&mut h, "held Evidence closure");
-            let source: Uuid = h
-                .admin
-                .query_one(
-                    "SELECT evidence_id FROM private.memory_evidence WHERE memory_id=$1",
-                    &[&memory],
-                )
-                .unwrap()
-                .get(0);
             let rig = Rig::new(&mut h);
+            let source = private_root(&mut h, &rig, memory);
             let (request, token) =
                 prepare(&rig, &h, json!({"action":"forget","evidence_ids":[source]}));
             assert_eq!(
