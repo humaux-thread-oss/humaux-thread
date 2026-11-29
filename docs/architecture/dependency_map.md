@@ -139,6 +139,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `adapters::contribution_scan`
 
 #### `adapters::coord_repo`
+- writes `coord.startup_read_slots`
 - writes `coord.task_runs`
 - writes `coord.tasks`
 - service `PostgreSQL(any)`
@@ -804,6 +805,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `control.workspace_memberships`
 - reads `control.workspaces`
 - reads `coord.customer_binding_receipts`
+- reads `coord.startup_read_slots`
 - reads `coord.task_customer_bindings`
 - reads `coord.workspace_unfiled_projects`
 - reads `ops.anonymous_public_revocations`
@@ -2014,6 +2016,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `adapters::contribution_scan`
 
 #### `adapters::coord_repo`
+- writes `coord.startup_read_slots`
 - writes `coord.task_runs`
 - writes `coord.tasks`
 - service `PostgreSQL(any)`
@@ -3019,6 +3022,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `adapters::contribution_scan`
 
 #### `adapters::coord_repo`
+- writes `coord.startup_read_slots`
 - writes `coord.task_runs`
 - writes `coord.tasks`
 - service `PostgreSQL(any)`
@@ -3880,6 +3884,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `control.workspace_memberships`
 - reads `control.workspaces`
 - reads `coord.customer_binding_receipts`
+- reads `coord.startup_read_slots`
 - reads `coord.task_customer_bindings`
 - reads `coord.workspace_unfiled_projects`
 - reads `ops.anonymous_public_revocations`
@@ -4435,6 +4440,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `adapters::contribution_scan`
 
 #### `adapters::coord_repo`
+- writes `coord.startup_read_slots`
 - writes `coord.task_runs`
 - writes `coord.tasks`
 - service `PostgreSQL(any)`
@@ -5342,6 +5348,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `adapters::contribution_scan`
 
 #### `adapters::coord_repo`
+- writes `coord.startup_read_slots`
 - writes `coord.task_runs`
 - writes `coord.tasks`
 - service `PostgreSQL(any)`
@@ -8818,6 +8825,21 @@ executed by:
 - process(humaux-maintenance): `adapters::coord_task_repo`
 - process(humaux-private-worker): `adapters::coord_task_repo`
 - process(humaux-retrieval-worker): `adapters::coord_task_repo`
+
+### `coord.startup_read_slots`
+read by:
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+- (no process): `gateway::tests::mcp_gateway`
+- process(cargo-xtask): `adapters::coord_repo`
+- process(humaux-gateway): `adapters::coord_repo`
+- process(humaux-maintenance): `adapters::coord_repo`
+- process(humaux-private-worker): `adapters::coord_repo`
+- process(humaux-retrieval-worker): `adapters::coord_repo`
+
+executed by:
 
 ### `coord.task_customer_bindings`
 read by:

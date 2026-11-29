@@ -6613,6 +6613,43 @@ executed by:
 - process(humaux-private-worker): `adapters::coord_task_repo`
 - process(humaux-retrieval-worker): `adapters::coord_task_repo`
 
+### `coord.startup_read_slots`
+- kind: table
+- owner: role_migration_owner
+- RLS: yes
+- FORCE: yes
+- created in: 0326_startup_read_slots
+
+grants (runtime roles):
+- role_gateway: INSERT
+- role_gateway: SELECT
+- role_gateway: UPDATE
+- role_migration_owner: DELETE
+- role_migration_owner: INSERT
+- role_migration_owner: MAINTAIN
+- role_migration_owner: REFERENCES
+- role_migration_owner: SELECT
+- role_migration_owner: TRIGGER
+- role_migration_owner: TRUNCATE
+- role_migration_owner: UPDATE
+
+foreign keys (outgoing):
+- fk: tenant_id -> control.tenants (NOT NULL)
+
+read by:
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+- (no process): `gateway::tests::mcp_gateway`
+- process(cargo-xtask): `adapters::coord_repo`
+- process(humaux-gateway): `adapters::coord_repo`
+- process(humaux-maintenance): `adapters::coord_repo`
+- process(humaux-private-worker): `adapters::coord_repo`
+- process(humaux-retrieval-worker): `adapters::coord_repo`
+
+executed by:
+
 ### `coord.task_customer_bindings`
 - kind: table
 - owner: role_migration_owner

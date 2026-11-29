@@ -1,7 +1,7 @@
 //! `adapters::coord_repo` — M18 task-run lifecycle: submit, claim, heartbeat, complete, fail, `task_of_run`, and the
 //!   `verify_task_run` / `recheck_run_live_in_txn` ports (§30.1 state, §30.2 lease and fencing token).
-//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, sqlx]; services=[PostgreSQL(any) w=[coord.task_runs, coord.tasks]]; env=[]; modules=[adapters::context_repo, adapters::coord_task_repo, adapters::postgres, application::coordination, domain::coordination, domain::error, domain::identity, domain::ids]
-//! Called-by: [adapters::evidence_repo, adapters::operation_receipt, tests]
+//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, sqlx]; services=[PostgreSQL(any) w=[coord.startup_read_slots, coord.task_runs, coord.tasks]]; env=[]; modules=[adapters::context_repo, adapters::coord_task_repo, adapters::postgres, application::coordination, domain::coordination, domain::error, domain::identity, domain::ids]
+//! Called-by: [adapters::evidence_repo, adapters::operation_receipt, gateway::mcp_application, tests]
 //! Invariants: [lease_owner is always AuthorizationScope::principal, never a caller-supplied value; every lease time
 //!   is read and compared on the DB clock (clock_timestamp()), never the application clock; claim, heartbeat,
 //!   complete and fail take the task row FOR UPDATE before judging the lease, so they serialize per task; a run passes
@@ -37,6 +37,7 @@
 //!   [`ErrorCode::InvalidInput`];
 //! - PG failure: [`ErrorCode::DependencyUnavailable`]; an unknown `state` label: [`ErrorCode::Internal`].
 
+use std::num::NonZeroU64;
 use std::time::Duration;
 
 use humaux_application::coordination::TaskCoordinationPort;
@@ -53,6 +54,131 @@ use crate::coord_task_repo;
 use crate::postgres::RuntimeDbPool;
 
 type Txn<'c> = sqlx::Transaction<'c, sqlx::Postgres>;
+
+pub struct StartupReadSlot {
+    pub session_id: Uuid,
+    pub sequence: NonZeroU64,
+    pub kickoff_sha256: [u8; 32],
+    pub expires_at: OffsetDateTime,
+}
+
+impl RuntimeDbPool {
+    pub async fn begin_startup_slot(
+        &self,
+        scope: &AuthorizationScope,
+        slot: &StartupReadSlot,
+    ) -> Result<(), ErrorCode> {
+        let mut txn = begin(self, scope).await?;
+        let changed = sqlx::query(
+            "INSERT INTO coord.startup_read_slots AS slot
+                (tenant_id, principal_id, session_id, sequence, kickoff_sha256, expires_at)
+             SELECT $1, $2, $3, $4::text::numeric, $5, $6
+             WHERE $6 > clock_timestamp()
+             ON CONFLICT (tenant_id, principal_id, session_id) DO UPDATE
+             SET sequence = EXCLUDED.sequence, kickoff_sha256 = EXCLUDED.kickoff_sha256,
+                 expires_at = EXCLUDED.expires_at, consumed = false, retired = false
+             WHERE slot.sequence < EXCLUDED.sequence AND EXCLUDED.expires_at > clock_timestamp()",
+        )
+        .bind(scope.tenant_id().0)
+        .bind(scope.principal().0)
+        .bind(slot.session_id)
+        .bind(slot.sequence.to_string())
+        .bind(slot.kickoff_sha256.as_slice())
+        .bind(slot.expires_at)
+        .execute(&mut *txn)
+        .await
+        .map_err(db)?;
+        if changed.rows_affected() != 1 {
+            return Err(ErrorCode::Forbidden);
+        }
+        txn.commit().await.map_err(db)
+    }
+
+    pub async fn consume_startup_slot(
+        &self,
+        scope: &AuthorizationScope,
+        slot: &StartupReadSlot,
+    ) -> Result<(), ErrorCode> {
+        let mut txn = begin(self, scope).await?;
+        // ADR-0142: judge expiry after any wait for the coordinator row.
+        sqlx::query(
+            "SELECT 1 FROM coord.startup_read_slots
+             WHERE tenant_id = $1 AND principal_id = $2 AND session_id = $3 FOR UPDATE",
+        )
+        .bind(scope.tenant_id().0)
+        .bind(scope.principal().0)
+        .bind(slot.session_id)
+        .fetch_optional(&mut *txn)
+        .await
+        .map_err(db)?
+        .ok_or(ErrorCode::Forbidden)?;
+        let changed = sqlx::query(
+            "UPDATE coord.startup_read_slots SET consumed = true
+             WHERE tenant_id = $1 AND principal_id = $2 AND session_id = $3
+               AND sequence = $4::text::numeric AND kickoff_sha256 = $5
+               AND NOT consumed AND NOT retired AND expires_at > clock_timestamp()",
+        )
+        .bind(scope.tenant_id().0)
+        .bind(scope.principal().0)
+        .bind(slot.session_id)
+        .bind(slot.sequence.to_string())
+        .bind(slot.kickoff_sha256.as_slice())
+        .execute(&mut *txn)
+        .await
+        .map_err(db)?;
+        if changed.rows_affected() != 1 {
+            return Err(ErrorCode::Forbidden);
+        }
+        // ADR-0142: commit the consumption independently of the recall attempt.
+        txn.commit().await.map_err(db)
+    }
+
+    pub async fn recheck_startup_slot(
+        &self,
+        scope: &AuthorizationScope,
+        slot: &StartupReadSlot,
+    ) -> Result<(), ErrorCode> {
+        let mut txn = begin(self, scope).await?;
+        sqlx::query(
+            "SELECT 1 FROM coord.startup_read_slots
+             WHERE tenant_id = $1 AND principal_id = $2 AND session_id = $3
+               AND sequence = $4::text::numeric AND kickoff_sha256 = $5
+               AND consumed AND NOT retired AND expires_at > clock_timestamp()",
+        )
+        .bind(scope.tenant_id().0)
+        .bind(scope.principal().0)
+        .bind(slot.session_id)
+        .bind(slot.sequence.to_string())
+        .bind(slot.kickoff_sha256.as_slice())
+        .fetch_optional(&mut *txn)
+        .await
+        .map_err(db)?
+        .ok_or(ErrorCode::Forbidden)?;
+        txn.commit().await.map_err(db)
+    }
+
+    pub async fn retire_startup_slot(
+        &self,
+        scope: &AuthorizationScope,
+        slot: &StartupReadSlot,
+    ) -> Result<(), ErrorCode> {
+        let mut txn = begin(self, scope).await?;
+        sqlx::query(
+            "UPDATE coord.startup_read_slots SET retired = true
+             WHERE tenant_id = $1 AND principal_id = $2 AND session_id = $3
+               AND sequence = $4::text::numeric AND kickoff_sha256 = $5",
+        )
+        .bind(scope.tenant_id().0)
+        .bind(scope.principal().0)
+        .bind(slot.session_id)
+        .bind(slot.sequence.to_string())
+        .bind(slot.kickoff_sha256.as_slice())
+        .execute(&mut *txn)
+        .await
+        .map_err(db)?;
+        txn.commit().await.map_err(db)
+    }
+}
 
 // ponytail: compatibility for existing adapter callers; remove when those callers migrate.
 pub use humaux_application::coordination::ClaimedTaskRun;

@@ -1,5 +1,5 @@
 //! `gateway::mcp_application` — Gateway implementation of the native MCP application port.
-//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-protocol, humaux-retrieval, humaux-telemetry, humaux-testkit, postgres, serde, serde_json, time, tokio, uuid]; services=[PostgreSQL(role_gateway) r=[private.memory_records] w=[control.w2_test_request_intervals] x=[private.publish_continuity_facet, private.register_continuity_project], HTTP(gateway)]; env=[HUMAUX_CONTINUITY_DIRECT_PREAUTH_SAME_KEY, HUMAUX_CONTINUITY_W2_BARRIER_RUN_ID, HUMAUX_CONTINUITY_W2_BARRIER_SIDE]; modules=[application::confirm, application::continuity, application::coordination, application::distill, application::lifecycle_execution, application::recall_read, application::remember, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::coordination, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::note, domain::source, domain::subject, gateway::bootstrap, gateway::context, gateway::continuity, gateway::guard, gateway::memory, gateway::recall, gateway::remember, protocol::mcp, protocol::mcp_catalog, retrieval::envelope, telemetry::metrics]
+//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-protocol, humaux-retrieval, humaux-telemetry, humaux-testkit, postgres, serde, serde_json, time, tokio, uuid]; services=[PostgreSQL(role_gateway) r=[private.memory_records] w=[control.w2_test_request_intervals] x=[private.publish_continuity_facet, private.register_continuity_project], HTTP(gateway)]; env=[HUMAUX_CONTINUITY_DIRECT_PREAUTH_SAME_KEY, HUMAUX_CONTINUITY_W2_BARRIER_RUN_ID, HUMAUX_CONTINUITY_W2_BARRIER_SIDE]; modules=[adapters::coord_repo, application::confirm, application::continuity, application::coordination, application::distill, application::lifecycle_execution, application::recall_read, application::remember, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::coordination, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::note, domain::source, domain::subject, gateway::bootstrap, gateway::context, gateway::continuity, gateway::guard, gateway::memory, gateway::recall, gateway::remember, protocol::mcp, protocol::mcp_catalog, retrieval::envelope, telemetry::metrics]
 //! Called-by: [gateway::bootstrap, tests]
 //! Invariants: [no path mints and accepts in one call; the canonical catalog validates wire arguments before dispatch runs; a valid contract with no local implementation is denied by GatewayGuard, never silently no-op'd]
 //! Spec: Baseline §33.10; §34.0.1; §78.1; ADR-0030; ADR-0031
@@ -19,6 +19,7 @@ use std::{
 };
 
 use async_trait::async_trait;
+use humaux_adapters::coord_repo::StartupReadSlot;
 use humaux_application::confirm::ConfirmationNotePort;
 use humaux_application::continuity::ContinuityEvidenceSource;
 use humaux_application::continuity::ContinuityMemorySource;
@@ -192,6 +193,7 @@ pub struct TrustedKickoff {
     pub context_generation: u64,
     pub expires_at: OffsetDateTime,
     pub supplemental_tokens: u32,
+    pub supplemental_enabled: bool,
 }
 
 pub struct StartupRead {
@@ -212,6 +214,7 @@ pub struct StartupReadReceipt {
     pub context_generation: u64,
     pub package_version: u32,
     pub package_sha256: Option<String>,
+    pub read_slot_sha256: Option<String>,
     pub supplemental_tokens: u32,
     pub outcome: StartupReadOutcome,
 }
@@ -225,7 +228,39 @@ pub enum StartupReadOutcome {
     Omitted,
 }
 
+impl StartupReadOutcome {
+    fn attempted(self) -> bool {
+        matches!(self, Self::Included | Self::Omitted)
+    }
+}
+
 impl TrustedKickoff {
+    fn read_slot(&self) -> StartupReadSlot {
+        let digest = json!([
+            self.authorization.tenant_id().0,
+            self.authorization.principal().0,
+            self.authorization.user_id().map(|id| id.0),
+            self.authorization_epoch,
+            self.workspace_id.0,
+            self.project_id,
+            self.task.task_id,
+            self.task.project_version,
+            self.task.binding_version,
+            self.session_id,
+            self.sequence,
+            self.context_generation,
+            self.expires_at.unix_timestamp_nanos().to_string(),
+            self.supplemental_enabled,
+            self.supplemental_tokens,
+        ]);
+        StartupReadSlot {
+            session_id: self.session_id,
+            sequence: self.sequence,
+            kickoff_sha256: *payload_sha256(digest.to_string().as_bytes()).as_bytes(),
+            expires_at: self.expires_at,
+        }
+    }
+
     fn check_expiry(&self) -> Result<(), ErrorCode> {
         if self.expires_at <= OffsetDateTime::now_utc() {
             return Err(ErrorCode::Forbidden);
@@ -248,7 +283,7 @@ impl TrustedKickoff {
     async fn check_target(
         &self,
         reads: &crate::bootstrap::ContextRecallReadWiring,
-        request: &AuthorizedRequest,
+        authorization: &AuthorizationScope,
     ) -> Result<StartupReferenceTarget, ErrorCode> {
         let expected = StartupReferenceTarget {
             project_id: self.project_id,
@@ -256,7 +291,7 @@ impl TrustedKickoff {
         };
         let current = resolve_startup_reference(
             &reads.hydration(),
-            request.authorization(),
+            authorization,
             self.workspace_id,
             expected.project_context(),
             &[],
@@ -272,6 +307,7 @@ impl TrustedKickoff {
         request: &AuthorizedRequest,
         required_scope: &str,
         supplemental_tokens: u32,
+        read_slot_sha256: Option<String>,
         section: Option<String>,
         outcome: StartupReadOutcome,
     ) -> StartupRead {
@@ -298,6 +334,7 @@ impl TrustedKickoff {
                 package_sha256: section
                     .as_ref()
                     .map(|bytes| payload_sha256(bytes.as_bytes()).to_hex()),
+                read_slot_sha256,
                 supplemental_tokens,
                 outcome,
             },
@@ -1044,7 +1081,32 @@ impl GatewayMcpApplication {
         Ok(pending.finish(record_final_classification).0)
     }
 
-    /// ADR-0142 S-H1a: the launcher owns the read slot and supplies the previously bound kickoff.
+    /// Register only a new logical kickoff from the trusted launcher (ADR-0142 H2).
+    pub async fn begin_startup(&self, kickoff: &TrustedKickoff) -> Result<(), ErrorCode> {
+        kickoff.check_expiry()?;
+        if kickoff.authorization.narrow(kickoff.workspace_id)? != kickoff.authorization
+            || kickoff.session_id.is_nil()
+        {
+            return Err(ErrorCode::Forbidden);
+        }
+        kickoff
+            .check_target(&self.context_recall_reads, &kickoff.authorization)
+            .await?;
+        self.context_recall_reads
+            .pool
+            .begin_startup_slot(&kickoff.authorization, &kickoff.read_slot())
+            .await
+    }
+
+    /// Retire delivery across processes when the launcher exits this project or context (ADR-0142 H2).
+    pub async fn retire_startup(&self, kickoff: &TrustedKickoff) -> Result<(), ErrorCode> {
+        self.context_recall_reads
+            .pool
+            .retire_startup_slot(&kickoff.authorization, &kickoff.read_slot())
+            .await
+    }
+
+    /// Automatic supplements require server-side proof of a previously registered kickoff.
     pub async fn read_startup(
         &self,
         context: &McpHttpContext,
@@ -1068,10 +1130,9 @@ impl GatewayMcpApplication {
             .get("reference")
             .map(|value| serde_json::from_value(value.clone()).map_err(|_| ErrorCode::InvalidInput))
             .transpose()?;
-        let wrong_project = reference
+        let reference_project = reference
             .as_ref()
-            .and_then(|reference| reference.project_id)
-            .is_some_and(|project| project != kickoff.project_id);
+            .and_then(|reference| reference.project_id);
         let reads = &self.context_recall_reads;
         let (request, target) = self
             .guard
@@ -1084,22 +1145,28 @@ impl GatewayMcpApplication {
                     kickoff.check_route(&request)?;
                     if workspace != Some(kickoff.workspace_id)
                         || task != Some(kickoff.task.task_id)
-                        || wrong_project
+                        || reference_project.is_some_and(|project| project != kickoff.project_id)
                     {
                         return Err(ErrorCode::Forbidden);
                     }
-                    let target = kickoff.check_target(reads, &request).await?;
+                    let target = kickoff.check_target(reads, request.authorization()).await?;
                     Ok((request, target))
                 },
             )
             .await?;
 
         let supplemental_tokens = kickoff.supplemental_tokens.min(300);
-        let (section, outcome) = match reference {
-            None => (None, StartupReadOutcome::NotRequested),
-            Some(_) if supplemental_tokens == 0 => (None, StartupReadOutcome::NoBudget),
-            Some(reference) => {
-                kickoff.check_expiry()?;
+        let slot = kickoff.read_slot();
+        let (section, outcome) = match (kickoff.supplemental_enabled, reference) {
+            (false, _) | (_, None) => (None, StartupReadOutcome::NotRequested),
+            (_, Some(reference)) if supplemental_tokens == 0 || reference.zero_budget() => {
+                (None, StartupReadOutcome::NoBudget)
+            }
+            (true, Some(reference)) => {
+                reads
+                    .pool
+                    .consume_startup_slot(request.authorization(), &slot)
+                    .await?;
                 match recall::startup_reference(
                     reads.clone(),
                     self.semantic_recall.clone(),
@@ -1126,12 +1193,22 @@ impl GatewayMcpApplication {
         self.guard
             .recheck_read_scope(context, &operation, &request)
             .await?;
-        kickoff.check_target(reads, &request).await?;
+        kickoff.check_target(reads, request.authorization()).await?;
         kickoff.check_expiry()?;
+        let read_slot_sha256 = if outcome.attempted() {
+            reads
+                .pool
+                .recheck_startup_slot(request.authorization(), &slot)
+                .await?;
+            Some(hex::encode(slot.kickoff_sha256))
+        } else {
+            None
+        };
         Ok(kickoff.receipt(
             &request,
             operation.required_scope(),
             supplemental_tokens,
+            read_slot_sha256,
             section,
             outcome,
         ))

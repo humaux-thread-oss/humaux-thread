@@ -1,5 +1,5 @@
 //! `gateway::tests::mcp_gateway` — Native MCP -> Gateway actual PostgreSQL acceptance.
-//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-infra-cell, humaux-local-secret-scan, humaux-projection, humaux-protocol, humaux-retrieval, humaux-retrieval-provider, humaux-retrieval-worker, humaux-telemetry, humaux-testkit, postgres, serde_json, sha2, time, tokio, uuid]; services=[PostgreSQL(owner) r=[coord.tasks] w=[coord.tasks] x=[coord.change_task_customer_binding], PostgreSQL(role_consolidation_worker), PostgreSQL(role_gateway) r=[control.audit_events, control.quota_windows, control.usage_reservations, control.users, ops.commit_seq_seq, ops.retrieval_query_log, private.continuity_facet_memory_links, private.continuity_facet_slots, private.continuity_facet_versions, private.curation_candidates, private.events, private.evidence_affects, private.evidence_sources, private.evidence_subjects, private.identity_note_materializations, private.memory_applicability, private.note_heads, private.subject_keys, private.task_binding_grants, public.humaux_test_restore_fault_, public.humaux_test_supersede_fault_] w=[control.api_keys, control.confirm_tokens, control.memberships, control.operation_receipts, control.private_reasoning_domains, control.tenants, control.workspace_memberships, control.workspaces, coord.task_runs, coord.tasks, coord.workspace_unfiled_projects, ops.memory_lifecycle_events, ops.outbox, ops.selection_snapshots, private.context_bindings, private.continuity_projects, private.distill_candidates, private.evidence_edges, private.evidence_objects, private.evidence_projects, private.evidence_subjects, private.evidence_task_runs, private.memory_affects, private.memory_consolidation_inputs, private.memory_consolidation_runs, private.memory_evidence, private.memory_project_revocations, private.memory_projects, private.memory_records, private.memory_subject_presence, private.memory_subjects, private.project_facets, private.project_subject_relations, private.subject_roles, private.subjects, projection.embedding_fingerprints, projection.private_memory_points, projection.rebuild_runs, projection.stream_checkpoints, projection.stream_log, projection.tenant_placements] x=[control.bump_user_security_epoch, control.onboard_workspace, control.set_workspace_membership, projection.rebuild_close, projection.rebuild_open], PostgreSQL(role_maintenance), PostgreSQL(role_retrieval_worker), Qdrant(*), UDS(retrieval-worker), UDS(serve), subprocess(humaux-gateway), subprocess(kill), HTTP(gateway)]; env=[CARGO_BIN_EXE_humaux-gateway, CARGO_PKG_VERSION, HUMAUX_BUILD_GIT_SHA, HUMAUX_BUILD_TIME, HUMAUX_GATEWAY_ADMISSION_BODY_READ_TIMEOUT_MS, HUMAUX_GATEWAY_ADMISSION_CONCURRENCY, HUMAUX_GATEWAY_ADMISSION_MAX_WAIT_MS, HUMAUX_GATEWAY_ADMISSION_PER_KEY_LIMIT, HUMAUX_GATEWAY_ADMISSION_QUEUE_DEPTH, HUMAUX_GATEWAY_ALLOWED_HOSTS, HUMAUX_GATEWAY_ALLOWED_ORIGINS, HUMAUX_GATEWAY_BIND_ADDR, HUMAUX_GATEWAY_CONFIRM_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_CONTEXT_MANDATORY_TOKENS, HUMAUX_GATEWAY_CONTEXT_TOTAL_TOKENS, HUMAUX_GATEWAY_CREDENTIAL_PEPPER_HEX, HUMAUX_GATEWAY_DEPLOYMENT, HUMAUX_GATEWAY_ENUMERATION_MANIFEST_CAP, HUMAUX_GATEWAY_ENUMERATION_TTL_SECONDS, HUMAUX_GATEWAY_FINALIZE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_GLOBAL_DENYLIST, HUMAUX_GATEWAY_GLOBAL_EMERGENCY_ALLOWLIST, HUMAUX_GATEWAY_HANDLER_TIMEOUT_SECONDS, HUMAUX_GATEWAY_MAX_FORWARDED_HOPS, HUMAUX_GATEWAY_MAX_REQUEST_BODY_BYTES, HUMAUX_GATEWAY_MCP_LEGACY_ENABLED, HUMAUX_GATEWAY_METRICS_ADDR, HUMAUX_GATEWAY_MOOD_HALF_LIFE_SECONDS, HUMAUX_GATEWAY_PG_ACQUIRE_TIMEOUT_MS, HUMAUX_GATEWAY_PG_DSN, HUMAUX_GATEWAY_PG_IDLE_IN_TRANSACTION_TIMEOUT_MS, HUMAUX_GATEWAY_PG_IDLE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_PG_MAX_LIFETIME_SECONDS, HUMAUX_GATEWAY_PG_POOL_MAX_CONNECTIONS, HUMAUX_GATEWAY_PG_POOL_MIN_CONNECTIONS, HUMAUX_GATEWAY_PG_STATEMENT_TIMEOUT_MS, HUMAUX_GATEWAY_PROJECTION_LAG_SECONDS, HUMAUX_GATEWAY_RATE_LOCK_TIMEOUT_MS, HUMAUX_GATEWAY_RATE_PREAUTH_IPV6_PREFIX_BITS, HUMAUX_GATEWAY_READINESS_REFRESH_SECONDS, HUMAUX_GATEWAY_REMEMBER_DATA_CLASS, HUMAUX_GATEWAY_REMEMBER_DOMAIN, HUMAUX_GATEWAY_REMEMBER_EVENT_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_VERSION, HUMAUX_GATEWAY_REMEMBER_REASONING_DOMAIN_ID, HUMAUX_GATEWAY_REMEMBER_SCOPE_KIND, HUMAUX_GATEWAY_REMEMBER_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_REMEMBER_VISIBILITY_CLASS, HUMAUX_GATEWAY_REPLAY_TTL_SECONDS, HUMAUX_GATEWAY_RESERVATION_TTL_SECONDS, HUMAUX_GATEWAY_RETRIEVAL_PROFILE_TOP_K, HUMAUX_GATEWAY_TOKEN_HMAC_KEY, HUMAUX_GATEWAY_TRUSTED_PROXY_CIDRS, HUMAUX_GATEWAY_UNDO_WINDOW_SECONDS, HUMAUX_GATEWAY_UNKNOWN, HUMAUX_RETRIEVAL_WORKER_PG_DSN, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_GITLEAKS_SHA256, HUMAUX_TEST_GITLEAKS_VERSION, HUMAUX_TEST_PG_DSN, HUMAUX_TEST_QDRANT_PORT]; modules=[adapters::confirm_token_repo, adapters::consolidate_repo, adapters::context_repo, adapters::continuity_repo, adapters::coord_repo, adapters::forget_repo, adapters::grep_repo, adapters::membership_repo, adapters::operation_receipt, adapters::postgres, adapters::qdrant, adapters::remember, adapters::retrieve, adapters::subject_repo, adapters::tests::support::operation_receipt_fixture, application::recall_read, application::retrieval_embedding_port, contracts::retrieval_config, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::memory, domain::selection, domain::subject, gateway::bootstrap, gateway::context, gateway::guard, gateway::limiter, gateway::mcp_application, gateway::recall, gateway::remember, gateway::retrieval_embedding_client, gateway::tests::support::guard_limiter, humaux-local-secret-scan, humaux-telemetry, humaux-testkit, infra-cell::permit, infra-cell::resource, infra-cell::transport, projection::card, projection::stream, protocol::edge, protocol::mcp, protocol::mcp_catalog, retrieval-provider::adapters, retrieval-provider::contract, retrieval-worker::rpc, retrieval::request, retrieval::rerank, telemetry::degrade, telemetry::metrics, testkit::tests::pair::projection_lag_terminal]
+//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-infra-cell, humaux-local-secret-scan, humaux-projection, humaux-protocol, humaux-retrieval, humaux-retrieval-provider, humaux-retrieval-worker, humaux-telemetry, humaux-testkit, postgres, serde_json, sha2, time, tokio, uuid]; services=[PostgreSQL(owner) r=[coord.tasks] w=[coord.tasks] x=[coord.change_task_customer_binding], PostgreSQL(role_consolidation_worker), PostgreSQL(role_gateway) r=[control.audit_events, control.quota_windows, control.usage_reservations, control.users, ops.commit_seq_seq, ops.retrieval_query_log, private.continuity_facet_memory_links, private.continuity_facet_slots, private.continuity_facet_versions, private.curation_candidates, private.events, private.evidence_affects, private.evidence_sources, private.evidence_subjects, private.identity_note_materializations, private.memory_applicability, private.note_heads, private.subject_keys, private.task_binding_grants, public.humaux_test_restore_fault_, public.humaux_test_supersede_fault_] w=[control.api_keys, control.confirm_tokens, control.memberships, control.operation_receipts, control.private_reasoning_domains, control.tenants, control.workspace_memberships, control.workspaces, coord.startup_read_slots, coord.task_runs, coord.tasks, coord.workspace_unfiled_projects, ops.memory_lifecycle_events, ops.outbox, ops.selection_snapshots, private.context_bindings, private.continuity_projects, private.distill_candidates, private.evidence_edges, private.evidence_objects, private.evidence_projects, private.evidence_subjects, private.evidence_task_runs, private.memory_affects, private.memory_consolidation_inputs, private.memory_consolidation_runs, private.memory_evidence, private.memory_project_revocations, private.memory_projects, private.memory_records, private.memory_subject_presence, private.memory_subjects, private.project_facets, private.project_subject_relations, private.subject_roles, private.subjects, projection.embedding_fingerprints, projection.private_memory_points, projection.rebuild_runs, projection.stream_checkpoints, projection.stream_log, projection.tenant_placements] x=[control.bump_user_security_epoch, control.onboard_workspace, control.set_workspace_membership, projection.rebuild_close, projection.rebuild_open], PostgreSQL(role_maintenance), PostgreSQL(role_retrieval_worker), Qdrant(*), UDS(retrieval-worker), UDS(serve), subprocess(humaux-gateway), subprocess(kill), HTTP(gateway)]; env=[CARGO_BIN_EXE_humaux-gateway, CARGO_PKG_VERSION, HUMAUX_BUILD_GIT_SHA, HUMAUX_BUILD_TIME, HUMAUX_GATEWAY_ADMISSION_BODY_READ_TIMEOUT_MS, HUMAUX_GATEWAY_ADMISSION_CONCURRENCY, HUMAUX_GATEWAY_ADMISSION_MAX_WAIT_MS, HUMAUX_GATEWAY_ADMISSION_PER_KEY_LIMIT, HUMAUX_GATEWAY_ADMISSION_QUEUE_DEPTH, HUMAUX_GATEWAY_ALLOWED_HOSTS, HUMAUX_GATEWAY_ALLOWED_ORIGINS, HUMAUX_GATEWAY_BIND_ADDR, HUMAUX_GATEWAY_CONFIRM_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_CONTEXT_MANDATORY_TOKENS, HUMAUX_GATEWAY_CONTEXT_TOTAL_TOKENS, HUMAUX_GATEWAY_CREDENTIAL_PEPPER_HEX, HUMAUX_GATEWAY_DEPLOYMENT, HUMAUX_GATEWAY_ENUMERATION_MANIFEST_CAP, HUMAUX_GATEWAY_ENUMERATION_TTL_SECONDS, HUMAUX_GATEWAY_FINALIZE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_GLOBAL_DENYLIST, HUMAUX_GATEWAY_GLOBAL_EMERGENCY_ALLOWLIST, HUMAUX_GATEWAY_HANDLER_TIMEOUT_SECONDS, HUMAUX_GATEWAY_MAX_FORWARDED_HOPS, HUMAUX_GATEWAY_MAX_REQUEST_BODY_BYTES, HUMAUX_GATEWAY_MCP_LEGACY_ENABLED, HUMAUX_GATEWAY_METRICS_ADDR, HUMAUX_GATEWAY_MOOD_HALF_LIFE_SECONDS, HUMAUX_GATEWAY_PG_ACQUIRE_TIMEOUT_MS, HUMAUX_GATEWAY_PG_DSN, HUMAUX_GATEWAY_PG_IDLE_IN_TRANSACTION_TIMEOUT_MS, HUMAUX_GATEWAY_PG_IDLE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_PG_MAX_LIFETIME_SECONDS, HUMAUX_GATEWAY_PG_POOL_MAX_CONNECTIONS, HUMAUX_GATEWAY_PG_POOL_MIN_CONNECTIONS, HUMAUX_GATEWAY_PG_STATEMENT_TIMEOUT_MS, HUMAUX_GATEWAY_PROJECTION_LAG_SECONDS, HUMAUX_GATEWAY_RATE_LOCK_TIMEOUT_MS, HUMAUX_GATEWAY_RATE_PREAUTH_IPV6_PREFIX_BITS, HUMAUX_GATEWAY_READINESS_REFRESH_SECONDS, HUMAUX_GATEWAY_REMEMBER_DATA_CLASS, HUMAUX_GATEWAY_REMEMBER_DOMAIN, HUMAUX_GATEWAY_REMEMBER_EVENT_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_VERSION, HUMAUX_GATEWAY_REMEMBER_REASONING_DOMAIN_ID, HUMAUX_GATEWAY_REMEMBER_SCOPE_KIND, HUMAUX_GATEWAY_REMEMBER_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_REMEMBER_VISIBILITY_CLASS, HUMAUX_GATEWAY_REPLAY_TTL_SECONDS, HUMAUX_GATEWAY_RESERVATION_TTL_SECONDS, HUMAUX_GATEWAY_RETRIEVAL_PROFILE_TOP_K, HUMAUX_GATEWAY_TOKEN_HMAC_KEY, HUMAUX_GATEWAY_TRUSTED_PROXY_CIDRS, HUMAUX_GATEWAY_UNDO_WINDOW_SECONDS, HUMAUX_GATEWAY_UNKNOWN, HUMAUX_RETRIEVAL_WORKER_PG_DSN, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_GITLEAKS_SHA256, HUMAUX_TEST_GITLEAKS_VERSION, HUMAUX_TEST_PG_DSN, HUMAUX_TEST_QDRANT_PORT]; modules=[adapters::confirm_token_repo, adapters::consolidate_repo, adapters::context_repo, adapters::continuity_repo, adapters::coord_repo, adapters::forget_repo, adapters::grep_repo, adapters::membership_repo, adapters::operation_receipt, adapters::postgres, adapters::qdrant, adapters::remember, adapters::retrieve, adapters::subject_repo, adapters::tests::support::operation_receipt_fixture, application::recall_read, application::retrieval_embedding_port, contracts::retrieval_config, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::memory, domain::selection, domain::subject, gateway::bootstrap, gateway::context, gateway::guard, gateway::limiter, gateway::mcp_application, gateway::recall, gateway::remember, gateway::retrieval_embedding_client, gateway::tests::support::guard_limiter, humaux-local-secret-scan, humaux-telemetry, humaux-testkit, infra-cell::permit, infra-cell::resource, infra-cell::transport, projection::card, projection::stream, protocol::edge, protocol::mcp, protocol::mcp_catalog, retrieval-provider::adapters, retrieval-provider::contract, retrieval-worker::rpc, retrieval::request, retrieval::rerank, telemetry::degrade, telemetry::metrics, testkit::tests::pair::projection_lag_terminal]
 //! Called-by: [cargo-test]
 //! Invariants: [each test wires its own PostgreSQL/Qdrant/UDS fixtures and gateway subprocess; no test depends on state left by another test]
 //! Spec: Baseline §33.10; §34.0.1; ADR-0030; ADR-0031; ADR-0054; ADR-0056
@@ -1051,7 +1051,7 @@ async fn start_mcp(
 }
 
 struct StartupLauncherFixture {
-    gateway: GatewayMcpApplication,
+    gateway: Arc<GatewayMcpApplication>,
     kickoff: Arc<std::sync::Mutex<Arc<TrustedKickoff>>>,
     replies: tokio::sync::mpsc::UnboundedSender<StartupRead>,
 }
@@ -7655,6 +7655,7 @@ fn finish_recall_project_fixture(handle: &mut Handle, run: std::thread::Result<(
         .batch_execute("SET LOCAL session_replication_role = replica")
         .unwrap();
     for sql in [
+        "DELETE FROM coord.startup_read_slots WHERE tenant_id=$1",
         "DELETE FROM private.evidence_edges WHERE child_evidence_id IN
          (SELECT evidence_id FROM private.evidence_objects WHERE tenant_id=$1)",
         "DELETE FROM private.memory_project_revocations WHERE tenant_id=$1",
@@ -7767,9 +7768,11 @@ fn context_startup_trusted_read_receipt() {
                 )
                 .await;
                 upsert_customer_points(&handle, &harness, &points, [customer, alias]).await;
+                let gateway = Arc::new(harness.app.take().unwrap());
+                gateway.begin_startup(&correct).await.unwrap();
                 let (address, server) = start_mcp(
                     StartupLauncherFixture {
-                        gateway: harness.app.take().unwrap(),
+                        gateway: gateway.clone(),
                         kickoff: launcher.clone(),
                         replies,
                     },
@@ -7783,31 +7786,8 @@ fn context_startup_trusted_read_receipt() {
                 };
                 let args = json!({"workspace_id": workspace_id.0, "task_id": task_id,
                     "reference": {"project_id": project, "query": REUSE_R3_QUERY}});
-                let (_, accepted) = client
-                    .request("tools/call", call_params("context", args.clone()))
-                    .await;
-                assert!(
-                    accepted
-                        .get("result")
-                        .is_some_and(|result| result.get("isError") != Some(&json!(true))),
-                    "startup control failed: {accepted}"
-                );
-                assert_startup_read_receipt(
-                    reads.try_recv().expect("trusted read returned a receipt"),
-                    &correct,
-                    &harness.bearer,
-                    customer,
-                );
-
-                let (_, duplicate) = client
-                    .request("tools/call", call_params("context", args.clone()))
-                    .await;
-                assert_eq!(
-                    duplicate["error"]["data"]["code"], "FORBIDDEN",
-                    "duplicate startup reached the read path: {duplicate}"
-                );
-                assert!(reads.try_recv().is_err(), "duplicate startup issued a receipt");
-
+                let read = check_concurrent_startup_slot(client, &args, &mut reads).await;
+                assert_startup_read_receipt(read, &correct, &harness.bearer, customer);
                 check_startup_read_refusals(
                     client,
                     args.clone(),
@@ -7818,7 +7798,12 @@ fn context_startup_trusted_read_receipt() {
                     &mut reads,
                 )
                 .await;
-                *launcher.lock().unwrap() = correct.clone();
+                let fresh_session = Arc::new(TrustedKickoff {
+                    session_id: Uuid::now_v7(),
+                    ..correct.as_ref().clone()
+                });
+                gateway.begin_startup(&fresh_session).await.unwrap();
+                *launcher.lock().unwrap() = fresh_session;
                 let stale = startup_read_after_dense(client, args, &probe, || {
                     change_startup_fixture_binding(
                         &mut handle,
@@ -7845,6 +7830,382 @@ fn context_startup_trusted_read_receipt() {
         ));
         finish_recall_project_fixture(&mut handle, run);
     });
+}
+
+async fn check_concurrent_startup_slot(
+    client: ContextWire<'_>,
+    args: &Value,
+    reads: &mut tokio::sync::mpsc::UnboundedReceiver<StartupRead>,
+) -> StartupRead {
+    let ((_, first), (_, second)) = tokio::join!(
+        client.request("tools/call", call_params("context", args.clone())),
+        client.request("tools/call", call_params("context", args.clone())),
+    );
+    assert_eq!(
+        [&first, &second]
+            .iter()
+            .filter(|reply| reply.get("result").is_some())
+            .count(),
+        1,
+        "exactly one concurrent startup must claim: {first}, {second}"
+    );
+    assert!(
+        [first, second]
+            .iter()
+            .any(|reply| reply["error"]["data"]["code"] == "FORBIDDEN"),
+        "the other concurrent startup must be denied"
+    );
+    let read = reads.try_recv().expect("trusted read returned a receipt");
+    let (_, duplicate) = client
+        .request("tools/call", call_params("context", args.clone()))
+        .await;
+    assert_eq!(
+        duplicate["error"]["data"]["code"], "FORBIDDEN",
+        "duplicate startup reached the read path: {duplicate}"
+    );
+    assert!(
+        reads.try_recv().is_err(),
+        "duplicate startup issued a receipt"
+    );
+
+    read
+}
+
+#[test]
+#[ignore = "lane(a:request_guard) requires isolated PostgreSQL, the pinned scanner and disposable Qdrant"]
+fn context_startup_trusted_slot_lifecycle() {
+    run_db_fixture::<Fixture, _>("hook_h1b_slots", |mut handle| {
+        let probe = Arc::new(RecallFailureProbe {
+            dense: G8DenseFault::Healthy,
+            enable_sparse: Some(false),
+            ..RecallFailureProbe::new(false)
+        });
+        let mut harness = recall_harness_with(&mut handle, "h1b_slots", Some(probe.clone()));
+        let ([project, next_project, ..], task, points) = seed_recall_project_fixture_with_types(
+            &mut handle,
+            REUSE_R3_QUERY,
+            |i| json!({"key_claim": REUSE_R3_LABELS[i]}),
+            &["LESSON"; 4],
+        );
+        let next_task: Uuid = handle
+            .admin
+            .query_one(
+                "INSERT INTO coord.tasks (tenant_id, title, project_id)
+             VALUES ($1, 'next task', $2) RETURNING task_id",
+                &[&handle.tenant_id, &next_project],
+            )
+            .unwrap()
+            .get(0);
+        let kickoff = startup_fixture_kickoff(&mut handle, harness.principal_id, project, task);
+        let next =
+            startup_fixture_kickoff(&mut handle, harness.principal_id, next_project, next_task);
+        let fixture = StartupSlotFixture {
+            gateway: Arc::new(harness.app.take().unwrap()),
+            current: Arc::new(std::sync::Mutex::new(kickoff.clone())),
+            probe,
+            workspace: handle.workspace_id,
+        };
+        let runtime = handle.rt.handle().clone();
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            runtime.block_on(async {
+                create_semantic_collection(
+                    &harness.transport,
+                    &harness.registry,
+                    &harness.collection,
+                )
+                .await;
+                upsert_recall_points(&harness, &handle, &points).await;
+                fixture
+                    .check(&mut handle, &harness.bearer, &kickoff, &next)
+                    .await;
+            })
+        }));
+        runtime.block_on(delete_semantic_collection(
+            &harness.transport,
+            &harness.registry,
+            &harness.collection,
+        ));
+        finish_recall_project_fixture(&mut handle, run);
+    });
+}
+
+struct StartupSlotFixture {
+    gateway: Arc<GatewayMcpApplication>,
+    current: Arc<std::sync::Mutex<Arc<TrustedKickoff>>>,
+    probe: Arc<RecallFailureProbe>,
+    workspace: Uuid,
+}
+
+impl StartupSlotFixture {
+    async fn check(
+        &self,
+        handle: &mut Handle,
+        bearer: &str,
+        kickoff: &TrustedKickoff,
+        next: &TrustedKickoff,
+    ) {
+        let (replies, mut reads) = tokio::sync::mpsc::unbounded_channel();
+        let (address, server) = start_mcp(
+            StartupLauncherFixture {
+                gateway: self.gateway.clone(),
+                kickoff: self.current.clone(),
+                replies,
+            },
+            false,
+        )
+        .await;
+        let client = ContextWire {
+            address,
+            bearer,
+            legacy: false,
+        };
+        let args = self.args(kickoff);
+        let (_, denied) = client
+            .request("tools/call", call_params("context", args.clone()))
+            .await;
+        assert_review_startup_denied(
+            &denied,
+            "FORBIDDEN",
+            "cold launcher missing PG proof",
+            &mut reads,
+        );
+        assert_eq!(self.probe.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(startup_slot_row(handle, kickoff), None);
+
+        self.check_disabled(handle, client, kickoff, &mut reads)
+            .await;
+        self.check_attempts(client, kickoff, &mut reads).await;
+
+        let before = self.probe.calls.load(Ordering::SeqCst);
+        self.gateway.begin_startup(kickoff).await.unwrap();
+        *self.current.lock().unwrap() = Arc::new(TrustedKickoff {
+            context_generation: kickoff.context_generation + 1,
+            ..kickoff.clone()
+        });
+        let (_, denied) = client
+            .request("tools/call", call_params("context", args.clone()))
+            .await;
+        assert_review_startup_denied(&denied, "FORBIDDEN", "changed generation", &mut reads);
+        assert!(!startup_slot_row(handle, kickoff).unwrap().0);
+        assert_eq!(self.probe.calls.load(Ordering::SeqCst), before);
+        *self.current.lock().unwrap() = Arc::new(kickoff.clone());
+        self.retire_in_flight(client, args.clone(), kickoff, &mut reads)
+            .await;
+        let before = self.probe.calls.load(Ordering::SeqCst);
+        let (_, late) = client
+            .request("tools/call", call_params("context", args))
+            .await;
+        assert_review_startup_denied(&late, "FORBIDDEN", "late old project", &mut reads);
+        assert_eq!(self.probe.calls.load(Ordering::SeqCst), before);
+        assert_eq!(
+            self.gateway.begin_startup(kickoff).await,
+            Err(ErrorCode::Forbidden)
+        );
+
+        let next = TrustedKickoff {
+            session_id: kickoff.session_id,
+            sequence: kickoff.sequence.checked_add(1).unwrap(),
+            ..next.clone()
+        };
+        self.gateway.begin_startup(&next).await.unwrap();
+        *self.current.lock().unwrap() = Arc::new(next.clone());
+        client
+            .request("tools/call", call_params("context", self.args(&next)))
+            .await;
+        let read = reads
+            .try_recv()
+            .expect("trusted next project has a read receipt");
+        assert_eq!(read.receipt.sequence, next.sequence);
+        let (consumed, digest) = startup_slot_row(handle, &next).expect("persisted next sequence");
+        assert!(consumed);
+        assert_eq!(
+            read.receipt.read_slot_sha256.as_deref(),
+            Some(digest.as_str())
+        );
+        stop_server(server).await.expect("server shutdown");
+        self.check_restarted_app(handle, bearer, &next).await;
+    }
+
+    async fn check_restarted_app(
+        &self,
+        handle: &mut Handle,
+        bearer: &str,
+        kickoff: &TrustedKickoff,
+    ) {
+        let pool = handle
+            .fresh_runtime()
+            .await
+            .expect("fresh PostgreSQL connections");
+        let (replies, mut reads) = tokio::sync::mpsc::unbounded_channel();
+        let (address, server) = start_mcp(
+            StartupLauncherFixture {
+                gateway: Arc::new(application(handle, pool)),
+                kickoff: self.current.clone(),
+                replies,
+            },
+            false,
+        )
+        .await;
+        let client = ContextWire {
+            address,
+            bearer,
+            legacy: false,
+        };
+        let (_, spent) = client
+            .request("tools/call", call_params("context", self.args(kickoff)))
+            .await;
+        assert_review_startup_denied(
+            &spent,
+            "FORBIDDEN",
+            "restarted gateway cannot replay",
+            &mut reads,
+        );
+        let unproved = TrustedKickoff {
+            session_id: Uuid::now_v7(),
+            ..kickoff.clone()
+        };
+        *self.current.lock().unwrap() = Arc::new(unproved.clone());
+        let (_, unknown) = client
+            .request("tools/call", call_params("context", self.args(&unproved)))
+            .await;
+        assert_review_startup_denied(&unknown, "FORBIDDEN", "restart missing proof", &mut reads);
+        assert_eq!(startup_slot_row(handle, &unproved), None);
+        stop_server(server).await.expect("server shutdown");
+    }
+
+    async fn retire_in_flight(
+        &self,
+        client: ContextWire<'_>,
+        args: Value,
+        kickoff: &TrustedKickoff,
+        reads: &mut tokio::sync::mpsc::UnboundedReceiver<StartupRead>,
+    ) {
+        let pause = Arc::new((tokio::sync::Notify::new(), tokio::sync::Notify::new()));
+        *self.probe.pause_after_dense.lock().unwrap() = Some(pause.clone());
+        let ((_, denied), ()) = tokio::join!(
+            client.request("tools/call", call_params("context", args)),
+            async {
+                tokio::time::timeout(Duration::from_secs(5), pause.0.notified())
+                    .await
+                    .expect("old project read is in flight");
+                self.gateway.retire_startup(kickoff).await.unwrap();
+                pause.1.notify_one();
+            }
+        );
+        assert_review_startup_denied(
+            &denied,
+            "FORBIDDEN",
+            "project switched during recall",
+            reads,
+        );
+    }
+
+    async fn check_disabled(
+        &self,
+        handle: &mut Handle,
+        client: ContextWire<'_>,
+        kickoff: &TrustedKickoff,
+        reads: &mut tokio::sync::mpsc::UnboundedReceiver<StartupRead>,
+    ) {
+        for (enabled, tokens, limit, outcome) in [
+            (
+                false,
+                kickoff.supplemental_tokens,
+                None,
+                StartupReadOutcome::NotRequested,
+            ),
+            (true, 0, None, StartupReadOutcome::NoBudget),
+            (
+                true,
+                kickoff.supplemental_tokens,
+                Some("max_bytes"),
+                StartupReadOutcome::NoBudget,
+            ),
+            (
+                true,
+                kickoff.supplemental_tokens,
+                Some("max_items"),
+                StartupReadOutcome::NoBudget,
+            ),
+        ] {
+            let suppressed = TrustedKickoff {
+                session_id: Uuid::now_v7(),
+                supplemental_enabled: enabled,
+                supplemental_tokens: tokens,
+                ..kickoff.clone()
+            };
+            self.gateway.begin_startup(&suppressed).await.unwrap();
+            *self.current.lock().unwrap() = Arc::new(suppressed.clone());
+            let mut args = self.args(&suppressed);
+            if let Some(limit) = limit {
+                args["reference"][limit] = json!(0);
+            }
+            client
+                .request("tools/call", call_params("context", args))
+                .await;
+            let read = reads.try_recv().expect("budget or disable receipt");
+            assert_eq!(read.receipt.outcome, outcome);
+            assert!(read.reference_json.is_none() && read.receipt.read_slot_sha256.is_none());
+            assert!(!startup_slot_row(handle, &suppressed).unwrap().0);
+        }
+        assert_eq!(
+            self.probe.calls.load(Ordering::SeqCst),
+            0,
+            "disabled and zero budget make no recall"
+        );
+    }
+
+    async fn check_attempts(
+        &self,
+        client: ContextWire<'_>,
+        kickoff: &TrustedKickoff,
+        reads: &mut tokio::sync::mpsc::UnboundedReceiver<StartupRead>,
+    ) {
+        for (query, stall) in [(" ", false), (REUSE_R3_QUERY, true)] {
+            let attempt = TrustedKickoff {
+                session_id: Uuid::now_v7(),
+                ..kickoff.clone()
+            };
+            self.gateway.begin_startup(&attempt).await.unwrap();
+            *self.current.lock().unwrap() = Arc::new(attempt.clone());
+            let mut args = self.args(&attempt);
+            args["reference"]["query"] = json!(query);
+            self.probe.stall_dense.store(stall, Ordering::SeqCst);
+            client
+                .request("tools/call", call_params("context", args))
+                .await;
+            self.probe.stall_dense.store(false, Ordering::SeqCst);
+            let omitted = reads
+                .try_recv()
+                .expect("failed or timed-out attempt receipt");
+            assert_eq!(omitted.receipt.outcome, StartupReadOutcome::Omitted);
+            assert!(omitted.reference_json.is_none() && omitted.receipt.read_slot_sha256.is_some());
+            let (_, denied) = client
+                .request("tools/call", call_params("context", self.args(&attempt)))
+                .await;
+            assert_review_startup_denied(
+                &denied,
+                "FORBIDDEN",
+                "failed or timed-out slot spent",
+                reads,
+            );
+        }
+    }
+
+    fn args(&self, kickoff: &TrustedKickoff) -> Value {
+        json!({"workspace_id": self.workspace, "task_id": kickoff.task.task_id,
+            "reference": {"project_id": kickoff.project_id, "query": REUSE_R3_QUERY}})
+    }
+}
+
+fn startup_slot_row(handle: &mut Handle, kickoff: &TrustedKickoff) -> Option<(bool, String)> {
+    tokio::task::block_in_place(|| {
+        handle.admin.query_opt(
+            "SELECT consumed, encode(kickoff_sha256, 'hex') FROM coord.startup_read_slots
+             WHERE tenant_id=$1 AND principal_id=$2 AND session_id=$3 AND sequence=$4::text::numeric",
+            &[&handle.tenant_id, &kickoff.authorization.principal().0, &kickoff.session_id, &kickoff.sequence.to_string()],
+        ).unwrap().map(|row| (row.get(0), row.get(1)))
+    })
 }
 
 fn startup_fixture_kickoff(
@@ -7882,6 +8243,7 @@ fn startup_fixture_kickoff(
         context_generation: 3,
         expires_at: time::OffsetDateTime::now_utc() + Duration::from_secs(120),
         supplemental_tokens: 300,
+        supplemental_enabled: true,
     })
 }
 
@@ -7970,9 +8332,16 @@ fn run_startup_review_case(tag: &str, case: StartupReviewCase) {
                 )
                 .await;
                 upsert_recall_points(&harness, &handle, &points).await;
+                let gateway = Arc::new(harness.app.take().unwrap());
+                if matches!(
+                    case,
+                    StartupReviewCase::BoundCustomer | StartupReviewCase::RevokedInFlight
+                ) {
+                    gateway.begin_startup(&kickoff).await.unwrap();
+                }
                 let (address, server) = start_mcp(
                     StartupLauncherFixture {
-                        gateway: harness.app.take().unwrap(),
+                        gateway,
                         kickoff: Arc::new(std::sync::Mutex::new(kickoff)),
                         replies,
                     },

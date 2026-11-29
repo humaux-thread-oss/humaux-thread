@@ -727,6 +727,7 @@ owned_tables = [
   "coord.handoffs",
   "coord.leases",
   "coord.locks",
+  "coord.startup_read_slots",
   "coord.task_customer_bindings",
   "coord.task_runs",
   "coord.tasks",
