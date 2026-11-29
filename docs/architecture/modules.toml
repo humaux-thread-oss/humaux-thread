@@ -1012,6 +1012,7 @@ owned_tables = [
   "control.partition_registry",
   "control.retention_policies",
   "ops.deletion_plan_steps",
+  "private.memory_version_anchors",
 ]
 may_depend_on = [
   "contract_kernel",
