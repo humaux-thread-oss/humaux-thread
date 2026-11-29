@@ -1,3 +1,24 @@
+-- ADR-0067 D-B/D-J: FK cascades can reach anchors hidden from the caller's RLS view.
+CREATE FUNCTION private.refuse_note_anchor_purge() RETURNS trigger
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog
+AS $$
+BEGIN
+    IF pg_catalog.current_setting('humaux.preserve_note_anchors', true) = 'on' THEN
+        RAISE EXCEPTION 'retained note anchor' USING ERRCODE = '23503';
+    END IF;
+    RETURN OLD;
+END;
+$$;
+ALTER FUNCTION private.refuse_note_anchor_purge() OWNER TO role_migration_owner;
+REVOKE ALL ON FUNCTION private.refuse_note_anchor_purge() FROM PUBLIC;
+
+CREATE TRIGGER preserve_note_identity_for_memory_purge
+    BEFORE DELETE ON private.identity_note_materializations
+    FOR EACH ROW EXECUTE FUNCTION private.refuse_note_anchor_purge();
+CREATE TRIGGER preserve_note_head_for_memory_purge
+    BEFORE DELETE ON private.note_heads
+    FOR EACH ROW EXECUTE FUNCTION private.refuse_note_anchor_purge();
+
 -- ADR-0092 D-C: the DB-only MEMORY authority step. Retained references keep the request pending.
 CREATE FUNCTION control.purge_deletion_request(p_request_id uuid) RETURNS text
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog
@@ -8,6 +29,8 @@ DECLARE
     v_scope text;
     v_confirmed timestamptz;
     v_step text;
+    v_prior_anchor_marker text;
+    v_removed boolean;
 BEGIN
     SELECT r.scope_id, r.scope_kind, r.logical_deleted_at
       INTO v_memory, v_scope, v_confirmed
@@ -58,9 +81,13 @@ BEGIN
     END IF;
 
     BEGIN
+        v_prior_anchor_marker := pg_catalog.current_setting('humaux.preserve_note_anchors', true);
+        SET LOCAL humaux.preserve_note_anchors = 'on';
         DELETE FROM private.memory_records m
          WHERE m.tenant_id = v_tenant AND m.memory_id = v_memory AND m.status = 'revoked';
-        IF NOT FOUND THEN
+        v_removed := FOUND;
+        PERFORM pg_catalog.set_config('humaux.preserve_note_anchors', COALESCE(v_prior_anchor_marker, ''), true);
+        IF NOT v_removed THEN
             RETURN 'TARGET_NOT_ELIGIBLE';
         END IF;
         IF NOT ops.record_deletion_plan_step(p_request_id, v_tenant, 'AUTHORITY_ROWS', 2::smallint, 'DONE', NULL) THEN
@@ -78,4 +105,4 @@ REVOKE ALL ON FUNCTION control.purge_deletion_request(uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION control.purge_deletion_request(uuid) TO role_maintenance;
 
 COMMENT ON FUNCTION control.purge_deletion_request(uuid) IS
-    'ADR-0092 D-C: physically removes one confirmed, receipted MEMORY and records its authority step. Source Evidence and retained references are preserved. Returns a bounded outcome code; does not settle the overall request.';
+    'ADR-0092 D-C: retained Evidence must keep its identity.';

@@ -5034,8 +5034,6 @@ const MAINTENANCE_DELETE_DOORS: [(&str, &str); 6] = [
 /// before the comparison: they run with the caller's table privileges, which [`check_forbidden_verbs`] pins. Every
 /// SECURITY DEFINER trigger function is in scope whatever its ACL: an UPDATE role_maintenance may make can fire it,
 /// and firing checks no EXECUTE (review P1, card 35 fix pass).
-/// ponytail: a `DELETE` built by dynamic SQL (`EXECUTE format(...)`) evades the regex (ADR-0062 L15); every door is
-/// LANGUAGE sql; also flag maintenance-reachable definers whose body runs `EXECUTE` if one ever ships.
 const MAINTENANCE_DELETE_DOORS_SQL: &str = "SELECT p.oid::regprocedure::text FROM pg_proc p \
      WHERE p.prosecdef \
        AND (p.prorettype = 'trigger'::regtype \

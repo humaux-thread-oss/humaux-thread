@@ -767,6 +767,23 @@ fn sec02a_purge_retained_reference_is_atomic() {
             &[&target, &predecessor],
         ).unwrap();
         let tenant = h.tenant_id;
+        // dep: PostgreSQL(owner) — the existing FK also rejects a direct delete with no marker
+        let mut direct = h.admin.transaction().unwrap();
+        direct
+            .batch_execute("SET LOCAL ROLE role_migration_owner")
+            .unwrap();
+        set_purge_tenant(&mut direct, tenant).unwrap();
+        let error = direct
+            .execute(
+                "DELETE FROM private.memory_records WHERE memory_id=$1",
+                &[&target],
+            )
+            .unwrap_err();
+        assert_eq!(
+            error.as_db_error().unwrap().constraint(),
+            Some("memory_records_superseded_by_fkey")
+        );
+        direct.rollback().unwrap();
         let before = physical_memory(&mut h, tenant);
         let mut conn = purge_connection("HUMAUX_MAINTENANCE_PG_DSN");
         let outcome = purge(&mut conn, tenant, request);
@@ -1102,6 +1119,14 @@ fn sec02a_note_anchor_guard_preserves_other_paths() {
         // dep: PostgreSQL(role_gateway) — arbitrary client settings must confer no authority
         let mut txn = gateway.transaction().unwrap();
         set_purge_tenant(&mut txn, foreign.tenant_id).unwrap();
+        let visible: i64 = txn
+            .query_one(
+                "SELECT count(*) FROM private.note_heads WHERE tenant_id=$1 AND head_memory_id=$2",
+                &[&tenant, &memory],
+            )
+            .unwrap()
+            .get(0);
+        assert_eq!(visible, 0, "existing RLS with the marker unset");
         txn.query_one(
             "SELECT set_config('humaux.preserve_note_anchors','on',true)",
             &[],
