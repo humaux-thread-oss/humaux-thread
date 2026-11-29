@@ -56,6 +56,20 @@ use crate::postgres::RuntimeDbPool;
 
 type Txn<'c> = sqlx::Transaction<'c, sqlx::Postgres>;
 
+async fn begin_startup_slot_txn(
+    pool: &RuntimeDbPool,
+    scope: &AuthorizationScope,
+) -> Result<Txn<'static>, ErrorCode> {
+    // dep: PostgreSQL(any) — opens a PostgreSQL transaction
+    let mut txn = pool.pool().begin().await.map_err(db)?;
+    sqlx::query("SELECT set_config('humaux.tenant_id', $1, true)")
+        .bind(scope.tenant_id().0.to_string())
+        .execute(&mut *txn)
+        .await
+        .map_err(db)?;
+    Ok(txn)
+}
+
 #[async_trait::async_trait]
 impl StartupReadSlotPort for RuntimeDbPool {
     async fn begin_startup_slot(
@@ -63,7 +77,7 @@ impl StartupReadSlotPort for RuntimeDbPool {
         scope: &AuthorizationScope,
         slot: &StartupReadSlot,
     ) -> Result<(), ErrorCode> {
-        let mut txn = begin(self, scope).await?;
+        let mut txn = begin_startup_slot_txn(self, scope).await?;
         let changed = sqlx::query(
             "INSERT INTO coord.startup_read_slots AS slot
                 (tenant_id, principal_id, session_id, sequence, kickoff_sha256, expires_at)
@@ -94,7 +108,7 @@ impl StartupReadSlotPort for RuntimeDbPool {
         scope: &AuthorizationScope,
         slot: &StartupReadSlot,
     ) -> Result<(), ErrorCode> {
-        let mut txn = begin(self, scope).await?;
+        let mut txn = begin_startup_slot_txn(self, scope).await?;
         // ADR-0142: judge expiry after any wait for the coordinator row.
         sqlx::query(
             "SELECT 1 FROM coord.startup_read_slots
@@ -133,7 +147,7 @@ impl StartupReadSlotPort for RuntimeDbPool {
         scope: &AuthorizationScope,
         slot: &StartupReadSlot,
     ) -> Result<(), ErrorCode> {
-        let mut txn = begin(self, scope).await?;
+        let mut txn = begin_startup_slot_txn(self, scope).await?;
         sqlx::query(
             "SELECT 1 FROM coord.startup_read_slots
              WHERE tenant_id = $1 AND principal_id = $2 AND session_id = $3
@@ -157,7 +171,7 @@ impl StartupReadSlotPort for RuntimeDbPool {
         scope: &AuthorizationScope,
         slot: &StartupReadSlot,
     ) -> Result<(), ErrorCode> {
-        let mut txn = begin(self, scope).await?;
+        let mut txn = begin_startup_slot_txn(self, scope).await?;
         sqlx::query(
             "UPDATE coord.startup_read_slots SET retired = true
              WHERE tenant_id = $1 AND principal_id = $2 AND session_id = $3
