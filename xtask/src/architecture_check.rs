@@ -16308,27 +16308,20 @@ fn w2_continuity_contract_from(
     }
 }
 
-/// The W2 reader is assembled in bootstrap and injected once in each guarded MCP branch.
+/// Source-only boundary rules. H2 separately requires compiler evidence for each factory binding.
 fn w2_continuity_wiring_failures(gateway: &str, bootstrap: &str, dispatch: &str) -> Vec<String> {
-    let mut failures = Vec::new();
     let compact = |source| {
         mask_comments_and_literals(source)
             .split_whitespace()
             .collect::<String>()
     };
-    let bootstrap = compact(bootstrap);
-    let constructor =
-        "humaux_adapters::continuity_read::PostgresContinuityReadPort::new(Arc::clone(&self.0))";
-    if !r3_function_body(&bootstrap, "implContinuityFactory{")
-        .and_then(|implementation| r3_function_body(implementation, "fnreader("))
-        .is_some_and(|body| body.matches(constructor).count() == 1)
-    {
-        failures.push(
-            "W2 bootstrap must construct PostgresContinuityReadPort in ContinuityFactory::reader"
-                .into(),
-        );
-    }
     let dispatch = compact(dispatch);
+    let mut failures = Vec::new();
+    if compact(bootstrap).contains("PostgresContinuityReadPort::new")
+        || dispatch.contains("PostgresContinuityReadPort::new")
+    {
+        failures.push("W2 reader must call only the injected PostgreSQL reader factory".into());
+    }
     let injection = "continuity::get(&continuity.reader(),";
     let read = r3_function_body(&dispatch, "asyncfncontinuity_get(").unwrap_or_default();
     let guarded_reads = read
@@ -24062,16 +24055,14 @@ runs:
                 "mutation removing `{needle}` must fail the actual W2 gate"
             );
         }
-        let constructor = "PostgresContinuityReadPort::new(Arc::clone(&self.0))";
-        assert_eq!(sources[7].matches(constructor).count(), 1);
-        let mut without_constructor = sources.clone();
-        without_constructor[7] = sources[7].replacen(constructor, "", 1);
-        let mut wrong_constructor = sources.clone();
-        wrong_constructor[7] = sources[7].replacen(
-            constructor,
-            "PostgresFacetPublication::new(Arc::clone(&self.0))",
+        let mut direct_binding = sources.clone();
+        direct_binding[7] = sources[7].replacen(
+            "(self.1.reader)(Arc::clone(&self.0))",
+            "humaux_adapters::continuity_read::PostgresContinuityReadPort::new(Arc::clone(&self.0))",
             1,
         );
+        assert!(matches!(gate(&direct_binding), Verdict::Fail(lines)
+            if lines[0].starts_with("W2 reader must call only")));
         let mut with_direct_reader = sources.clone();
         with_direct_reader[4].push_str(
             r#"
@@ -24104,16 +24095,6 @@ async fn bypass(
             1,
         );
         for (label, broken, expected) in [
-            (
-                "missing bootstrap constructor",
-                without_constructor,
-                "W2 bootstrap must construct",
-            ),
-            (
-                "factory selects the publication implementation",
-                wrong_constructor,
-                "W2 bootstrap must construct",
-            ),
             (
                 "direct adapter reader in continuity.rs",
                 with_direct_reader,

@@ -21,9 +21,9 @@ NIGHTLY = "+nightly-2026-11-23"
 STABLE = "+1.100.0"
 # ADR-0139 snapshot from R3-SCOPE artifact 15225523943 with the H2-068 registration.
 BASELINE = {
-    "rows": 93891,
-    "before": "47d9017c4f84c2da1cab412ddf5a690239d3832f29f7262fc4323a1171d784a0",
-    "after": "08cadd2d90391fe95cd88d56ab1a5f1884825dd7bc56f13964996e5bea3ebc67",
+    "rows": 93893,
+    "before": "dfbbcb44313a96f727346fa833f79d237eccd8479f0c86a38e484265f8e452af",
+    "after": "cceb80762cabde3f28acdabb8d3a5a807bf7e02a10cc7e47eb7eaf28e0df4262",
     "registrations": [
         ["bins/admin/src/mechanism.rs","mechanism::connect_pool","humaux-admin/bin []","body.s3.c0.n1","call"],
         ["bins/consolidation-worker/src/bootstrap.rs","bootstrap::connect_pool","humaux-consolidation-worker/bin []","body.s3.c0.n1","call"],
@@ -319,10 +319,12 @@ def i888_production_check(report):
     origins = {(begin, start) for site, begin, start in report["transaction_origins"]
                if any(site == key for key, *_ in doors)}
     assert len(origins) == 1 and origins.pop()[1][0] == source, "OAuth begin origin missing or ambiguous"
-    assert any(kind == "associated-call" and resolution == "selected"
-               and key[0] == "bins/gateway/src/bootstrap.rs"
-               and key[4][0] == "crates/adapters/src/continuity_repo.rs" and key[3].endswith("::new")
-               for key, kind, resolution, *_ in report["evidence"]), "gateway constructor definition missing"
+    continuity = "crates/adapters/src/continuity_repo.rs"
+    constructor = "humaux_adapters::continuity_repo::{impl#0}::new"
+    calls = [key for key, kind, resolution, *_ in report["evidence"]
+             if kind == "associated-call" and resolution == "selected"
+             and key[0] == key[4][0] == continuity and key[3] == constructor]
+    assert len(calls) == 1, f"continuity publication constructor definition missing or ambiguous: {calls}"
     assert report["before"] == report["after"] + sum(count for _, count in report["before_minus_after"])
     assert not report["after_minus_before"]
 
@@ -358,7 +360,7 @@ def extract(raw, roles, include_origin=False):
         unit = [source, crate, features, target, out_dir]
         units.append(unit)
         for record in records:
-            if record.startswith("i888-position\t"):
+            if record.startswith(("i888-position\t", "w2-binding\t")):
                 continue
             if record.startswith("body\t"):
                 _, fingerprint, *body = record.split("\t")
@@ -983,13 +985,18 @@ def coverage_check(coverage):
     )
 
 
-def collect_production(work, evidence, driver, cargo, matrix, roles):
-    target = matrix["target"]
-    flags = ["--target", target]
+def release_cargo_flags(matrix):
+    flags = ["--target", matrix["target"]]
     if not matrix["default_features"]:
         flags.append("--no-default-features")
     if matrix["features"]:
         flags.extend(["--features", ",".join(matrix["features"])])
+    return flags
+
+
+def collect_production(work, evidence, driver, cargo, matrix, roles):
+    target = matrix["target"]
+    flags = release_cargo_flags(matrix)
     metadata = json.loads(output([*cargo, "metadata", "--no-deps", "--locked", "--format-version", "1"]))
     packages = {p["id"]: p for p in metadata["packages"]
                 if p["id"] in metadata["workspace_members"]
@@ -1063,12 +1070,135 @@ def collect_production(work, evidence, driver, cargo, matrix, roles):
     return positions, targets, times
 
 
+W2_BINDINGS = {
+    "invoke-reader": "W2 reader must call only the injected PostgreSQL reader factory",
+    "adapter-reader": "W2 bootstrap must bind the exact PostgreSQL reader constructor (adapter)",
+    "startup-reader": "W2 bootstrap must bind the exact PostgreSQL reader constructor (startup)",
+    "adapter-publisher": "W2 adapter must bind the exact PostgreSQL publisher factory",
+    "startup-publisher": "W2 startup must bind the exact PostgreSQL publisher factory",
+    "wiring": "W2 production composition root must inject the reader factory (wiring)",
+    "composition": "W2 production composition root must inject the reader factory (startup)",
+}
+
+
+def w2_bindings(driver, raw, production=False):
+    gate = subprocess.run([driver, "--verify-w2-bindings", raw], capture_output=True, text=True)
+    assert gate.returncode == 0, gate.stderr.strip()
+    bindings = defaultdict(list)
+    for receipt in sorted(raw.glob("*.tsv")):
+        *rows, footer = receipt.read_text().splitlines()
+        tag, unit = footer.split("\t", 1)
+        assert tag == "unit", receipt
+        crate = unit.split("\t")[1]
+        for row in rows:
+            if row.startswith("w2-binding\t"):
+                _, edge, site, owner, target, owner_id, target_id = row.split("\t")
+                assert edge in W2_BINDINGS, row
+                bindings[edge].append({
+                    "crate": crate, "site": position(site), "owner": position(owner),
+                    "target": position(target), "owner_id": owner_id, "target_id": target_id,
+                })
+    for edge, diagnostic in W2_BINDINGS.items():
+        matches = bindings[edge]
+        assert len(matches) == 1, f"{diagnostic}: {matches}"
+        if production:
+            row, = matches
+            crate, site, owner, target = (row[key] for key in ("crate", "site", "owner", "target"))
+            reader = "crates/adapters/src/continuity_read.rs"
+            publisher = "crates/adapters/src/continuity_repo.rs"
+            bootstrap = "bins/gateway/src/bootstrap.rs"
+            source = {"adapter-reader": reader, "adapter-publisher": publisher}.get(edge, bootstrap)
+            definition = {"startup-reader": reader, "startup-publisher": publisher}.get(edge, source)
+            assert (crate == ("humaux_gateway" if source == bootstrap else "humaux_adapters")
+                    and site and owner and target
+                    and (site["file"], owner["file"], target["file"]) == (source, source, definition)), (
+                        f"{diagnostic}: {matches}")
+    return dict(bindings)
+
+
+def w2_fixture(work, evidence, driver, sysroot):
+    root = work / "w2-fixture"
+    root.mkdir()
+    original = (HERE / "fixture/w2.rs.in").read_text()
+    adapter = "pub const FACTORY: ContinuityReaderFactory = Self::new;"
+    postgres = """const POSTGRES: Self = Self {
+            reader: humaux_adapters::continuity_read::PostgresContinuityReadPort::FACTORY,
+            publisher: humaux_adapters::continuity_repo::CONTINUITY_PUBLISHER_FACTORY,
+        };"""
+    factory = "humaux_adapters::continuity_read::PostgresContinuityReadPort::FACTORY"
+    reader = "(self.1.reader)(Arc::clone(&self.0))"
+    wiring = "continuity: ContinuityFactory(runtime_pool, &ContinuityFactories::POSTGRES),"
+    composition = "McpWiring::new(Arc::clone(&pool))"
+    substitute = postgres.replace(factory, "|_| unreachable!()")
+    cases = [
+        ("direct-reader", reader, "PostgresContinuityReadPort::new(Arc::clone(&self.0))", "invoke-reader"),
+        ("missing-reader", reader, "unreachable!()", "invoke-reader"),
+        ("adapter-substitute", adapter, adapter.replace("Self::new", "Self::substitute"), "adapter-reader"),
+        ("inactive-adapter", adapter, "#[cfg(any())] " + adapter + "\n"
+         + adapter.replace("Self::new", "Self::substitute"), "adapter-reader"),
+        ("startup-substitute", postgres, substitute, "startup-reader"),
+        ("inactive-postgres", postgres, "#[cfg_attr(all(), cfg(any()))] " + postgres + "\n" + substitute,
+         "startup-reader"),
+        ("macro-postgres", postgres,
+         "macro_rules! factory { () => { " + postgres + " } }", "startup-reader"),
+        ("misplaced-wiring", wiring,
+         "continuity: ContinuityFactory(runtime_pool, &ContinuityFactories::SUBSTITUTE),"
+         "\n            }\n        }\n        fn misplaced(runtime_pool: Arc<()>) -> Self {\n"
+         "            Self { " + wiring, "wiring"),
+        ("inactive-composition", composition, "replacement(pool)", "composition"),
+    ]
+    base = [driver, sysroot / "bin/rustc", "--sysroot", sysroot, "--edition=2024",
+            "--crate-type=rlib", "--emit=metadata", "-Awarnings"]
+
+    def compile_case(name, source):
+        path = root / name
+        path.mkdir()
+        raw = path / "raw"
+        raw.mkdir()
+        env = {**os.environ, "H2_RAW": str(raw)}
+        (path / "lib.rs").write_text(source)
+        run([*base, "--crate-name", "humaux_adapters", "--cfg", "w2_adapter", "lib.rs"],
+            cwd=path, env=env)
+        run([*base, "--crate-name", "humaux_protocol", "--cfg", "w2_protocol", "lib.rs"],
+            cwd=path, env=env)
+        run([*base, "--crate-name", "humaux_gateway", "--extern", "humaux_adapters=libhumaux_adapters.rmeta",
+             "--extern", "humaux_protocol=libhumaux_protocol.rmeta", "lib.rs"], cwd=path, env=env)
+        return raw
+
+    log = []
+    for name, old, new, edge in cases:
+        assert original.count(old) == 1, name
+        mutation = original.replace(old, new)
+        if name == "macro-postgres":
+            mutation = mutation.replace("    impl ContinuityFactories {", new + "\n    impl ContinuityFactories {")
+            mutation = mutation.replace("        " + new, "        factory!();", 1)
+        if name == "inactive-composition":
+            mutation = mutation.replace("    pub struct GatewayBootstrap;",
+                "    #[cfg(any())] async fn decoy(pool: Arc<()>) { let _ = " + composition + "; }\n"
+                "    fn replacement(pool: Arc<()>) -> McpWiring { McpWiring::new(pool) }\n"
+                "    pub struct GatewayBootstrap;")
+        raw = compile_case(name, mutation)
+        try:
+            w2_bindings(driver, raw)
+        except AssertionError as error:
+            assert str(error).startswith(W2_BINDINGS[edge]), (name, error)
+            log.append(f"RED {name}: {error}")
+        else:
+            raise AssertionError(f"{name} passed W2")
+    green = w2_bindings(driver, compile_case("restored", original))
+    inactive_decoys = original.replace(adapter, "#[cfg_attr(all(), cfg(any()))] "
+        + adapter.replace("Self::new", "Self::substitute") + "\n" + adapter)
+    inactive_decoys = inactive_decoys.replace(postgres, "#[cfg(any())] " + substitute + "\n" + postgres)
+    w2_bindings(driver, compile_case("inactive-decoys", inactive_decoys))
+    log.append("GREEN restored and inactive decoys")
+    (evidence / "w2-fixture.log").write_text("\n".join(log) + "\n")
+    dump(evidence / "w2-fixture-green.json", green)
+
+
 def real_controls(rows):
     controls = {}
     for spelling, file, expected in [
         ("BootstrapError::new", "bins/gateway/src/bootstrap.rs", ("inbound", "inbound", "ALLOW")),
-        ("humaux_adapters::continuity_repo::PostgresFacetPublication::new",
-         "crates/adapters/src/continuity_repo.rs", ("inbound", "outbound", "DENY")),
         ("humaux_application::recall_read::ContextAssemblyReadPort::assemble_context",
          "crates/adapters/src/context_repo.rs", ("inbound", "outbound", "ALLOW")),
     ]:
@@ -1078,6 +1208,19 @@ def real_controls(rows):
         assert matches, f"missing production impl: {spelling}"
         assert all((r["source_role"], r["target_role"], r["verdict"]) == expected for r in matches), matches
         controls[spelling] = matches
+    constructor = "continuity_repo::PostgresFacetPublication::new"
+    source = "crates/adapters/src/continuity_repo.rs"
+    publication = [r for r in rows if r["kind"] == "call" and r["selected"]
+                   and r["selected"]["crate"] == "humaux_adapters"
+                   and r["selected"]["path"] in (constructor, f"humaux_adapters::{constructor}")]
+    assert len(publication) == 1, f"expected one publication constructor call: {publication}"
+    row, = publication
+    assert row["owner"] == "continuity_repo::facet_publication", row
+    assert location(row)[0] == row["selected"]["span"]["file"] == source, row
+    assert (row["source_role"], row["target_role"], row["verdict"], row["reason"]) == (
+        "outbound", "outbound", "ALLOW", "same-file-role",
+    ), row
+    controls["PostgresFacetPublication::new"] = publication
     quota = [r for r in rows if location(r)[0] == "bins/gateway/src/bootstrap.rs"
              and r["registration_symbol"] == "humaux_adapters::postgres::commercial_write_quota"]
     assert len(quota) == 3, f"expected three gateway quota injections, got {len(quota)}"
@@ -2190,6 +2333,74 @@ def compare(observer, sites):
     return {"observer": summary, "cohorts": counts, "positions": results}
 
 
+def build_driver(work, rustc):
+    sysroot = Path(output([*rustc, "--print", "sysroot"]).strip())
+    lib = sysroot / "lib"
+    driver = work / "h2-driver"
+    source = work / "driver.rs"
+    shutil.copyfile(HERE / "driver.rs.in", source)
+    run([*rustc, "--edition=2024", "-L", f"native={lib}", "-C", f"link-arg=-Wl,-rpath,{lib}",
+         source, "-o", driver])
+    return driver, sysroot
+
+
+def release_compiler_version(rustc, matrix):
+    version = output([*rustc, "-vV"])
+    assert f'host: {matrix["host"]}\n' in version and matrix["host"] == matrix["target"], version
+    assert "commit-hash: 137d1d49458b73b7b85d2c1599d8730886d65e47" in version, version
+    return version
+
+
+def check_w2(work, cargo, driver, matrix):
+    flags = release_cargo_flags(matrix)
+    workspace = run([*cargo, "tree", "--color", "never", "--locked", "--workspace", "--edges", "normal,build",
+                     "--prefix", "none", "--format", "{p}\t{f}", *flags],
+                    cwd=ROOT, stdout=subprocess.PIPE).stdout
+    packages = {"humaux-adapters", "humaux-gateway"}
+    release_features = defaultdict(set)
+    for line in workspace.splitlines():
+        package, _, features = line.partition("\t")
+        name = package.split(" ", 1)[0]
+        if name in packages:
+            release_features[name].add(features.removesuffix("(*)").strip())
+    assert release_features.keys() == packages and all(len(values) == 1 for values in release_features.values()), (
+        f"W2 release feature graph is missing or ambiguous: {dict(release_features)}")
+    expected = {package.replace("-", "_"): values.pop() for package, values in release_features.items()}
+    extra = [f"{package}/{feature}" for package in sorted(packages)
+             for feature in expected[package.replace("-", "_")].split(",") if feature]
+    if extra:
+        flags.extend(["--features", ",".join(extra)])
+    raw = work / "raw"
+    raw.mkdir()
+    env = {**os.environ, "RUSTC_WORKSPACE_WRAPPER": str(driver), "H2_RAW": str(raw), "H2_W2_ONLY": "1",
+           "CARGO_INCREMENTAL": "0", "CARGO_PROFILE_DEV_DEBUG_ASSERTIONS": "false",
+           "CARGO_PROFILE_DEV_OVERFLOW_CHECKS": "false", "CARGO_TARGET_DIR": str(work / "target")}
+    run([*cargo, "check", "--locked", "-p", "humaux-gateway", "--lib", *flags],
+        cwd=ROOT, env=env)
+    units = []
+    for receipt in sorted(raw.glob("*.tsv")):
+        tag, _, crate, features, target, _ = receipt.read_text().splitlines()[-1].split("\t")
+        assert (tag, target) == ("unit", matrix["target"]), receipt
+        units.append((crate, features))
+    assert sorted(units) == sorted(expected.items()), f"W2 observed incorrect release units: {units}"
+    return w2_bindings(driver, raw, production=True)
+
+
+def required_w2():
+    assert os.environ.get("GITHUB_ACTIONS") == "true", "W2 requires its CI job"
+    work = Path(os.environ["RUNNER_TEMP"]).resolve() / "w2-required"
+    work.mkdir()
+    matrix = tomllib.loads((ROOT / "deploy/release/matrix.toml").read_text())
+    rustc = ["rustc", NIGHTLY]
+    release_compiler_version(rustc, matrix)
+    run(["git", "diff", "--quiet", "HEAD", "--"], cwd=ROOT)
+    driver, _ = build_driver(work, rustc)
+    bindings = check_w2(work, ["cargo", NIGHTLY], driver, matrix)
+    print("W2 compiler bindings verified:", json.dumps(bindings, sort_keys=True), flush=True)
+    with Path(os.environ["GITHUB_OUTPUT"]).open("a") as stream:
+        stream.write("verified=true\n")
+
+
 def main(evidence):
     assert os.environ.get("GITHUB_ACTIONS") == "true", "H2 requires its CI job"
     work = evidence.parent / "h2-work"
@@ -2200,22 +2411,18 @@ def main(evidence):
     cargo = ["cargo", NIGHTLY]
     matrix_source = (ROOT / "deploy/release/matrix.toml").read_text()
     matrix = tomllib.loads(matrix_source)
-    version = output([*rustc, "-vV"])
-    assert f'host: {matrix["host"]}\n' in version and matrix["host"] == matrix["target"], version
-    assert "commit-hash: 137d1d49458b73b7b85d2c1599d8730886d65e47" in version, version
+    version = release_compiler_version(rustc, matrix)
     head = output(["git", "rev-parse", "HEAD"]).strip()
     run(["git", "diff", "--quiet", "HEAD", "--"])
     dump(evidence / "pin.json", {"head": head, "compiler": version, "matrix": matrix})
-    sysroot = Path(output([*rustc, "--print", "sysroot"]).strip())
-    lib = sysroot / "lib"
-    driver = work / "h2-driver"
-    source = work / "driver.rs"
-    shutil.copyfile(HERE / "driver.rs.in", source)
-    run([*rustc, "--edition=2024", "-L", f"native={lib}", "-C", f"link-arg=-Wl,-rpath,{lib}",
-         source, "-o", driver])
+    driver, sysroot = build_driver(work, rustc)
     fixtures(work, evidence, driver, rustc, sysroot)
+    w2_fixture(work, evidence, driver, sysroot)
     roles = tomllib.loads((ROOT / "docs/architecture/modules.toml").read_text())
     phases, targets, times = collect_production(work, evidence, driver, cargo, matrix, roles)
+    w2 = {phase: w2_bindings(driver, work / phase, production=True) for phase in ("cold", "warm")}
+    assert w2["cold"] == w2["warm"], "W2 compiler binding evidence drifted"
+    dump(evidence / "w2-bindings.json", w2)
     i888_fixture(work, evidence, driver, cargo)
     run([driver, "--seal-h2-job"])
     for name in ("driver-receipts.tsv", "driver-receipts.sha256"):
@@ -2346,6 +2553,8 @@ if __name__ == "__main__":
         h4_registration_green(json.load(sys.stdin))
     elif sys.argv[1] == "verify-i888":
         i888_check(**json.load(sys.stdin))
+    elif sys.argv[1] == "run-w2":
+        required_w2()
     else:
         assert sys.argv[1] == "run"
         main(Path(sys.argv[2]).resolve())
