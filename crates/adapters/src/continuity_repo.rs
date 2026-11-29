@@ -312,7 +312,7 @@ async fn call_publish_function(
          FROM private.publish_continuity_facet(\
            $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)",
     )
-    .bind(authorization.tenant_id().0)
+    .bind(Uuid::nil())
     .bind(command.workspace_id.0)
     .bind(command.project_id.0)
     .bind(authorization.principal().0)

@@ -201,7 +201,7 @@ async fn read_raw_slots(
     workspaces.sort_unstable();
     let rows =
         sqlx::query("SELECT * FROM private.read_continuity_project_storage_v1($1,$2,$3,$4,$5,$6)")
-            .bind(authorization.tenant_id().0)
+            .bind(Uuid::nil())
             .bind(project_id.0)
             .bind(requested_workspace.map(|value| value.0))
             .bind(authorization.principal_id())

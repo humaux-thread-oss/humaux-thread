@@ -819,7 +819,7 @@ async fn lock_candidate(
         candidate_in_scope("$4", "$5")
     );
     let Some(row) = sqlx::query(&sql)
-        .bind(auth.tenant_id().0)
+        .bind(Uuid::nil())
         .bind(candidate_id)
         .bind(sha256)
         .bind(workspace.0)
