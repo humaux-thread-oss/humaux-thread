@@ -1369,6 +1369,30 @@ fn scoped_stream_diagnostics(
     Ok((ledger, pipeline))
 }
 
+async fn context_diagnostics_in_txn(
+    txn: &mut Txn<'_>,
+    key: &StreamKey,
+    authorization: &AuthorizationScope,
+    index_scope: Option<(&CustomerContext, &StreamFamily)>,
+) -> Result<
+    (
+        LedgerClosure,
+        StreamPipelineCounts,
+        Option<ContextIndexSnapshot>,
+    ),
+    ErrorCode,
+> {
+    if let Some((customer, family)) = index_scope {
+        let (ledger, pipeline, index) =
+            customer_stream_counts_in_txn(txn, key, authorization, customer, family).await?;
+        return Ok((ledger, pipeline, Some(index)));
+    }
+    let ledger = close_ledger_in_txn(txn, key, authorization)
+        .await
+        .map_err(|_| ErrorCode::DependencyUnavailable)?;
+    Ok((ledger, stream_pipeline_counts_in_txn(txn, key).await?, None))
+}
+
 /// §22.1 readout frozen with one enumeration manifest. `total` / `excluded_secret` describe the
 /// whole authorized universe the manifest was minted from; `returned` is per page, so it is
 /// supplied by [`Self::for_page`] rather than stored.
@@ -1975,26 +1999,10 @@ async fn assemble_materialized_snapshot(
     }
     let bodies = select_context_bodies(&outcome, bodies)?;
     let grounding = grounding_block(&mut txn, authorization, &outcome).await?;
-    let (ledger, pipeline, index) = if consistency_token.is_none() {
-        let (ledger, pipeline, index) = customer_stream_counts_in_txn(
-            &mut txn,
-            validated_key,
-            &narrowed,
-            &customer,
-            expected_family,
-        )
-        .await?;
-        (ledger, pipeline, Some(index))
-    } else {
-        let ledger = close_ledger_in_txn(&mut txn, validated_key, authorization)
-            .await
-            .map_err(|_| ErrorCode::DependencyUnavailable)?;
-        (
-            ledger,
-            stream_pipeline_counts_in_txn(&mut txn, validated_key).await?,
-            None,
-        )
-    };
+    let index_scope = (consistency_token.is_none() && canonical.workspace_id.is_some())
+        .then_some((&customer, expected_family));
+    let (ledger, pipeline, index) =
+        context_diagnostics_in_txn(&mut txn, validated_key, &narrowed, index_scope).await?;
     txn.commit()
         .await
         .map_err(|_| ErrorCode::DependencyUnavailable)?;
