@@ -2301,6 +2301,7 @@ modules:
 - `adapters::tests::support::g8031_snapshot_fixture`
 - `adapters::tests::support::operation_receipt_fixture`
 - `gateway::bootstrap`
+- `gateway::tests::mcp_forget`
 - `gateway::tests::mcp_gateway`
 - `gateway::tests::ops_listener`
 - `gateway::tests::query_embedding_rpc`
@@ -3652,6 +3653,7 @@ modules:
 - `adapters::tests::retrieve_read_your_writes`
 - `adapters::tests::support::a2_fixture`
 - `adapters::tests::support::operation_receipt_fixture`
+- `gateway::tests::mcp_forget`
 - `maintenance::backup`
 - `maintenance::bootstrap`
 - `maintenance::deploy_check`
