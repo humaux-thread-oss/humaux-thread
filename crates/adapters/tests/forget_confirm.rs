@@ -37,7 +37,8 @@ use serde_json::json;
 use sqlx::Connection;
 use sqlx::types::Uuid;
 use std::collections::BTreeSet;
-use std::time::{Duration, SystemTime};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::{Duration, Instant, SystemTime};
 
 #[allow(dead_code)]
 #[path = "support/operation_receipt_fixture.rs"]
@@ -1136,6 +1137,57 @@ fn assert_version_edge_refusal(h: &mut Handle, world: &World, request: &FrozenDe
     assert_eq!(after.get::<_, i64>(4), 0, "refusal started physical work");
 }
 
+async fn confirm_with_backend_pid(
+    dsn: &str,
+    auth: &AuthorizationScope,
+    request_id: Uuid,
+    claim: &ConfirmationClaim,
+    pid_tx: Sender<i32>,
+) -> Result<(), ForgetRepoError> {
+    // dep: PostgreSQL(role_gateway) — ADR-0092 D-A interleaving witness
+    let mut connection = sqlx::PgConnection::connect(dsn).await.unwrap();
+    // dep: PostgreSQL(role_gateway) — ADR-0092 D-A interleaving witness
+    let mut txn = connection.begin().await.unwrap();
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *txn)
+        .await
+        .unwrap();
+    pid_tx.send(pid).unwrap();
+    let result = forget_repo::accept_in_txn(&mut txn, auth, request_id, Some(claim)).await;
+    if result.is_ok() {
+        txn.commit().await.unwrap();
+    } else {
+        txn.rollback().await.unwrap();
+    }
+    result
+}
+
+fn observe_confirm_wait(
+    admin: &mut postgres::Client,
+    writer_pid: i32,
+    accept_pid: i32,
+    result: &Receiver<Result<(), ForgetRepoError>>,
+) -> (Option<Result<(), ForgetRepoError>>, bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if let Ok(result) = result.try_recv() {
+            return (Some(result), false);
+        }
+        if admin
+            .query_one(
+                "SELECT $1=ANY(pg_blocking_pids($2))",
+                &[&writer_pid, &accept_pid],
+            )
+            .unwrap()
+            .get::<_, bool>(0)
+        {
+            return (None, true);
+        }
+        std::thread::yield_now();
+    }
+    (None, false)
+}
+
 #[test]
 fn r62_confirm_waits_for_incoming_edge_then_refuses_without_writes() {
     run_db_fixture::<Fixture, _>(
@@ -1176,55 +1228,20 @@ fn r62_confirm_waits_for_incoming_edge_then_refuses_without_writes() {
             let dsn = h.gateway_application_dsn("r62-confirm");
             let auth = h.auth.clone();
             let request_id = request.request_id;
-            let (pid_tx, pid_rx) = std::sync::mpsc::channel();
-            let (result_tx, result_rx) = std::sync::mpsc::channel();
+            let (pid_tx, pid_rx) = mpsc::channel();
+            let (result_tx, result_rx) = mpsc::channel();
             let (result, waited) = std::thread::scope(|scope| {
                 let claim = &claim;
                 scope.spawn(move || {
                     let rt = tokio::runtime::Runtime::new().unwrap();
-                    rt.block_on(async {
-                        // dep: PostgreSQL(role_gateway) — ADR-0092 D-A interleaving witness
-                        let mut connection = sqlx::PgConnection::connect(&dsn).await.unwrap();
-                        // dep: PostgreSQL(role_gateway) — ADR-0092 D-A interleaving witness
-                        let mut txn = connection.begin().await.unwrap();
-                        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
-                            .fetch_one(&mut *txn)
-                            .await
-                            .unwrap();
-                        pid_tx.send(pid).unwrap();
-                        let result =
-                            forget_repo::accept_in_txn(&mut txn, &auth, request_id, Some(claim))
-                                .await;
-                        if result.is_ok() {
-                            txn.commit().await.unwrap();
-                        } else {
-                            txn.rollback().await.unwrap();
-                        }
-                        result_tx.send(result).unwrap();
-                    });
+                    let result = rt.block_on(confirm_with_backend_pid(
+                        &dsn, &auth, request_id, claim, pid_tx,
+                    ));
+                    result_tx.send(result).unwrap();
                 });
                 let accept_pid = pid_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-                let deadline = std::time::Instant::now() + Duration::from_secs(5);
-                let mut early = None;
-                let mut waited = false;
-                while std::time::Instant::now() < deadline {
-                    if let Ok(result) = result_rx.try_recv() {
-                        early = Some(result);
-                        break;
-                    }
-                    if h.admin
-                        .query_one(
-                            "SELECT $1=ANY(pg_blocking_pids($2))",
-                            &[&writer_pid, &accept_pid],
-                        )
-                        .unwrap()
-                        .get::<_, bool>(0)
-                    {
-                        waited = true;
-                        break;
-                    }
-                    std::thread::yield_now();
-                }
+                let (early, waited) =
+                    observe_confirm_wait(&mut h.admin, writer_pid, accept_pid, &result_rx);
                 incoming.commit().unwrap();
                 (
                     early
