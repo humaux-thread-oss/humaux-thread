@@ -3658,6 +3658,7 @@ fn serve_cimd_fixture(h: &mut Handle, legacy: bool) -> (SocketAddr, String) {
 
 const S_M3_SECRETS: &str = "HUMAUX_TEST_S_M3_SECRETS";
 const S_M3_LEAK: &str = "HUMAUX_TEST_S_M3_LEAK";
+const OAUTH_LOG_CANARY: &str = "synthetic-oauth-log-scan-canary";
 
 #[test]
 fn hook_s_m3_native_cimd() {
@@ -3683,20 +3684,16 @@ fn hook_s_m3_legacy_dcr() {
 fn hook_s_m3_log_scan_detects_a_logged_secret() {
     for leak in ["code", "wrong_verifier"] {
         let found = scan_oauth_child("hook_s_m3_native_cimd", Some(leak), 12);
-        assert!(
-            !found.is_empty() && found.iter().all(|name| name == leak),
-            "{leak}: {found:?}"
-        );
+        assert!(found == [leak], "positive control did not detect {leak}");
     }
 }
 
 fn hook_s_m3_profile(test: &str, resource: &str, cimd: bool) {
     match std::env::var_os(S_M3_SECRETS) {
         Some(path) => hook_s_m3_flow(resource, cimd, std::path::Path::new(&path)),
-        None => assert_eq!(
-            scan_oauth_child(test, None, 12),
-            Vec::<String>::new(),
-            "{test} logs"
+        None => assert!(
+            scan_oauth_child(test, None, 12).is_empty(),
+            "{test} logged a fixture secret"
         ),
     }
 }
@@ -3705,14 +3702,20 @@ fn hook_s_m3_profile(test: &str, resource: &str, cimd: bool) {
 fn hook_s_m4_token_lifecycle_and_log_scan() {
     let Some(path) = std::env::var_os(S_M3_SECRETS) else {
         let test = "hook_s_m4_token_lifecycle_and_log_scan";
-        assert_eq!(scan_oauth_child(test, None, 4), Vec::<String>::new());
+        assert!(
+            scan_oauth_child(test, None, 4).is_empty(),
+            "logged a fixture token"
+        );
         for name in [
             "initial_access",
             "initial_refresh",
             "rotated_access",
             "rotated_refresh",
         ] {
-            assert_eq!(scan_oauth_child(test, Some(name), 4), vec![name.to_owned()]);
+            assert!(
+                scan_oauth_child(test, Some(name), 4) == [name],
+                "positive control did not detect {name}"
+            );
         }
         return;
     };
@@ -3781,6 +3784,8 @@ fn hook_s_m4_token_lifecycle_and_log_scan() {
 }
 
 fn scan_oauth_child(test: &str, leak: Option<&str>, expected_secrets: usize) -> Vec<String> {
+    use std::fmt::Write as _;
+
     let secrets = std::env::temp_dir().join(format!("hook-s-m3-{}.tsv", Uuid::new_v4()));
     // dep: subprocess(oauth_flow) — the child's stdout/stderr is everything its in-process gateway wrote.
     let mut command = Command::new(std::env::current_exe().expect("test binary"));
@@ -3797,17 +3802,23 @@ fn scan_oauth_child(test: &str, leak: Option<&str>, expected_secrets: usize) -> 
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+    let recorded = std::fs::read_to_string(&secrets);
+    let removed = std::fs::remove_file(&secrets);
     assert!(
         output.status.success() && logs.contains("test result: ok. 1 passed"),
-        "{test} child: {logs}"
+        "{test} child failed ({})",
+        output.status
     );
-    let recorded = std::fs::read_to_string(&secrets).expect("child secrets");
-    std::fs::remove_file(&secrets).expect("remove child secrets");
+    let mut recorded = recorded.expect("child secrets");
+    removed.expect("remove child secrets");
     assert_eq!(
         recorded.lines().count(),
         expected_secrets,
         "every expected secret is recorded"
     );
+    if let Some(name) = leak {
+        writeln!(&mut recorded, "{name}\t{OAUTH_LOG_CANARY}").expect("expected synthetic leak");
+    }
     leaked(&logs, &recorded)
 }
 
@@ -3820,7 +3831,7 @@ fn record_oauth_secret(path: &std::path::Path, name: &str, value: &str) {
         .expect("open child secrets");
     writeln!(file, "{name}\t{value}").expect("record child secret");
     if std::env::var(S_M3_LEAK).as_deref() == Ok(name) {
-        eprintln!("test-only leak sentinel {name}={value}");
+        eprintln!("{OAUTH_LOG_CANARY}");
     }
 }
 
