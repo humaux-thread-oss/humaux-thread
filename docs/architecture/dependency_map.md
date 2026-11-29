@@ -762,6 +762,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `control.contribution_notice_events`
 - reads `control.contribution_notices`
 - reads `control.credential_pepper_state`
+- reads `control.deletion_requests`
 - reads `control.deletion_targets`
 - reads `control.email_challenges`
 - reads `control.email_change_requests`
@@ -1047,9 +1048,11 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - executes `private.enqueue_contribution_execution`
 - executes `private.event_identity_claim`
 - executes `private.event_identity_release`
+- executes `private.evidence_closure_fingerprint_pending`
 - executes `private.evidence_closure_pg_census`
 - executes `private.evidence_purge_root`
 - executes `private.guard_erased_evidence_anchor`
+- executes `private.guard_evidence_closure_completion`
 - executes `private.lock_publish_source`
 - executes `private.mark_contribution_reconciliation_required`
 - executes `private.memory_projects_on_supersede`
@@ -3843,6 +3846,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `control.contribution_notice_events`
 - reads `control.contribution_notices`
 - reads `control.credential_pepper_state`
+- reads `control.deletion_requests`
 - reads `control.deletion_targets`
 - reads `control.email_challenges`
 - reads `control.email_change_requests`
@@ -4128,9 +4132,11 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - executes `private.enqueue_contribution_execution`
 - executes `private.event_identity_claim`
 - executes `private.event_identity_release`
+- executes `private.evidence_closure_fingerprint_pending`
 - executes `private.evidence_closure_pg_census`
 - executes `private.evidence_purge_root`
 - executes `private.guard_erased_evidence_anchor`
+- executes `private.guard_evidence_closure_completion`
 - executes `private.lock_publish_source`
 - executes `private.mark_contribution_reconciliation_required`
 - executes `private.memory_projects_on_supersede`
@@ -6677,7 +6683,9 @@ executed by:
 read by:
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `private-worker::tests::distill_hop_e2e`
+- process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::forget_repo`
+- process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
 - (no process): `adapters::tests::forget_confirm`
@@ -11157,6 +11165,15 @@ written by:
 
 executed by:
 
+### `private.evidence_closure_fingerprint_pending`
+read by:
+
+written by:
+
+executed by:
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
 ### `private.evidence_closure_pg_census`
 read by:
 
@@ -11492,6 +11509,15 @@ written by:
 
 executed by:
 - (no process): `gateway::tests::mcp_forget`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+### `private.guard_evidence_closure_completion`
+read by:
+
+written by:
+
+executed by:
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 

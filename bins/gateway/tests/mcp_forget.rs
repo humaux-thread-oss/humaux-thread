@@ -2215,6 +2215,95 @@ fn assert_pending_fingerprint_census(h: &mut Handle, root: Uuid, request: Uuid, 
 }
 
 #[test]
+fn evidence_closure_pending_fingerprint_blocks_owner_completion() {
+    for pending in [true, false] {
+        run_db_fixture::<Fixture, _>(
+            "evidence_closure_pending_fingerprint_blocks_owner_completion",
+            |mut h| {
+                pg19(&mut h);
+                let rig = Rig::new(&mut h);
+                let root = if pending {
+                    let put = json!({"action":"put", "content":"r70 completion guard fixture",
+                        "visibility_class":"USER_PRIVATE", "workspace_id":h.workspace_id,
+                        "idempotency_key":Uuid::new_v4()});
+                    let accepted =
+                        h.rt.block_on(call_tool(rig.address, &rig.bearer, "remember", put));
+                    serde_json::from_value(structured(&accepted)["evidence_id"].clone()).unwrap()
+                } else {
+                    let memory = unbound_memory(&mut h, "r70 completion control");
+                    let root = private_root(&mut h, &rig, memory);
+                    attest_fixture_derivation(&mut h, memory, root);
+                    root
+                };
+                let (request, token) =
+                    prepare(&rig, &h, json!({"action":"forget","evidence_ids":[root]}));
+                assert_eq!(
+                    structured(&accept(&rig, &h, request, &token))["forgotten"],
+                    true
+                );
+                record_journal(&h, request);
+                let mut maintenance = purge_connection("HUMAUX_MAINTENANCE_PG_DSN");
+                assert_eq!(
+                    purge(&mut maintenance, h.tenant_id, request).unwrap(),
+                    "PG_PURGED"
+                );
+                let detail: Option<String> = h.admin.query_one(
+                    "SELECT detail FROM ops.deletion_plan_steps WHERE deletion_request_id=$1 AND step='AUTHORITY_ROWS'",
+                    &[&request],
+                ).unwrap().get(0);
+                assert_eq!(
+                    detail.as_deref(),
+                    pending.then_some("REQUEST_FINGERPRINT_PENDING")
+                );
+                assert_owner_completion_boundary(&mut h, request, pending);
+            },
+        );
+    }
+}
+
+fn assert_owner_completion_boundary(h: &mut Handle, request: Uuid, pending: bool) {
+    let before = request_state(h, request);
+    let tenant = h.tenant_id;
+    let mut txn = h.admin.transaction().unwrap();
+    set_purge_tenant(&mut txn, tenant).unwrap();
+    // dep: PostgreSQL(role_migration_owner) — production identity in a rollback-only completion fixture.
+    txn.batch_execute("SET LOCAL ROLE role_migration_owner")
+        .unwrap();
+    txn.query_one(
+        "SELECT set_config('humaux.evidence_purge_request',$1,true)",
+        &[&Uuid::new_v4().to_string()],
+    )
+    .unwrap();
+    for state in ["COMPLETED", "PARTIAL_CANNOT_ERASE", "FAILED"] {
+        let mut attempt = txn.transaction().unwrap();
+        let outcome = attempt.execute(
+            "UPDATE control.deletion_requests SET state=$2,completed_at=clock_timestamp() WHERE deletion_request_id=$1",
+            &[&request,&state],
+        );
+        if pending {
+            let denial = outcome
+                .as_ref()
+                .err()
+                .and_then(postgres::Error::as_db_error);
+            assert_eq!(
+                denial.map(|e| (e.code().code(), e.message(), e.detail())),
+                Some(("23514", "deletion request cannot be completed", None)),
+                "pending census must reject actual owner UPDATE to {state}"
+            );
+        } else {
+            assert_eq!(
+                outcome.unwrap(),
+                1,
+                "the no-pending control reaches {state}"
+            );
+        }
+        attempt.rollback().unwrap();
+    }
+    txn.rollback().unwrap();
+    assert_eq!(request_state(h, request), before);
+}
+
+#[test]
 fn evidence_closure_purge_refuses_withdrawn_root_proof() {
     run_db_fixture::<Fixture, _>(
         "evidence_closure_purge_refuses_withdrawn_root_proof",

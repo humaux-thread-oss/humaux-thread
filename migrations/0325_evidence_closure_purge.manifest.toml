@@ -14,16 +14,24 @@ SELECT p.prosecdef AND p.proowner = 'role_migration_owner'::regrole
    AND has_function_privilege('role_maintenance', p.oid, 'EXECUTE')
    AND NOT EXISTS (SELECT FROM aclexplode(p.proacl) a
        WHERE a.grantee NOT IN (p.proowner, 'role_maintenance'::regrole) OR a.is_grantable)
-   AND 4 = (
+   AND 6 = (
        SELECT count(*) FROM pg_proc h
         WHERE h.oid IN ('private.purge_evidence_closure(uuid)'::regprocedure,
                         'private.evidence_purge_root(uuid)'::regprocedure,
                         'private.evidence_closure_pg_census(uuid,uuid,uuid[])'::regprocedure,
-                        'private.guard_erased_evidence_anchor()'::regprocedure)
+                        'private.evidence_closure_fingerprint_pending(uuid,uuid[])'::regprocedure,
+                        'private.guard_erased_evidence_anchor()'::regprocedure,
+                        'private.guard_evidence_closure_completion()'::regprocedure)
           AND h.proowner = p.proowner AND NOT h.prosecdef
           AND h.proconfig @> ARRAY['search_path=pg_catalog']
           AND NOT EXISTS (SELECT FROM aclexplode(coalesce(h.proacl, acldefault('f', h.proowner))) a
                            WHERE a.grantee <> h.proowner OR a.is_grantable)
+   )
+   AND EXISTS (
+       SELECT FROM pg_trigger t WHERE t.tgrelid = 'control.deletion_requests'::regclass
+         AND t.tgfoid = 'private.guard_evidence_closure_completion()'::regprocedure
+         AND t.tgname = 'evidence_closure_completion_guard' AND t.tgtype = 19
+         AND NOT t.tgisinternal AND t.tgenabled = 'O'
    )
    AND EXISTS (
        SELECT FROM pg_trigger t WHERE t.tgrelid = 'private.evidence_objects'::regclass

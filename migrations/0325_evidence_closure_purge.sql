@@ -94,6 +94,54 @@ BEGIN
 END;
 $$;
 
+-- ADR-0092 D-C / issue #73: the retained accounting binding still carries the original-argument digest.
+CREATE FUNCTION private.evidence_closure_fingerprint_pending(p_tenant uuid, p_roots uuid[])
+RETURNS boolean LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog
+AS $$
+    SELECT EXISTS (
+        SELECT FROM ops.outbox o JOIN control.operation_receipts r USING (tenant_id, commit_seq)
+         WHERE o.tenant_id = p_tenant AND o.evidence_id = ANY(p_roots)
+           AND o.event_type = 'EVIDENCE_ACCEPTED'
+    );
+$$;
+ALTER FUNCTION private.evidence_closure_fingerprint_pending(uuid,uuid[]) OWNER TO role_migration_owner;
+REVOKE ALL ON FUNCTION private.evidence_closure_fingerprint_pending(uuid,uuid[]) FROM PUBLIC;
+
+-- ADR-0092 D-B: a recorded PostgreSQL payload step cannot stand in for complete D-C evidence.
+CREATE FUNCTION private.guard_evidence_closure_completion() RETURNS trigger
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog
+AS $$
+BEGIN
+    IF current_user <> 'role_migration_owner'
+       OR current_setting('humaux.tenant_id', true) IS DISTINCT FROM OLD.tenant_id::text THEN
+        RAISE EXCEPTION 'deletion request cannot be completed' USING ERRCODE = '23514';
+    END IF;
+    IF EXISTS (
+        SELECT FROM ops.deletion_plan_steps s
+         WHERE s.tenant_id = OLD.tenant_id AND s.deletion_request_id = OLD.deletion_request_id
+           AND s.step = 'AUTHORITY_ROWS' AND s.detail = 'REQUEST_FINGERPRINT_PENDING'
+    ) OR (
+        OLD.logical_deleted_at IS NOT NULL AND OLD.confirm_token_id IS NOT NULL
+        AND private.evidence_closure_fingerprint_pending(OLD.tenant_id, ARRAY(
+            SELECT t.id FROM control.deletion_targets t
+             WHERE t.tenant_id = OLD.tenant_id AND t.request_id = OLD.deletion_request_id
+               AND t.kind = 'EVIDENCE'
+        ))
+    ) THEN
+        RAISE EXCEPTION 'deletion request cannot be completed' USING ERRCODE = '23514';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+ALTER FUNCTION private.guard_evidence_closure_completion() OWNER TO role_migration_owner;
+REVOKE ALL ON FUNCTION private.guard_evidence_closure_completion() FROM PUBLIC;
+
+CREATE TRIGGER evidence_closure_completion_guard BEFORE UPDATE ON control.deletion_requests
+    FOR EACH ROW WHEN (
+        (OLD.scope_kind = 'EVIDENCE_CLOSURE' OR NEW.scope_kind = 'EVIDENCE_CLOSURE')
+        AND (NEW.completed_at IS NOT NULL OR NEW.state IN ('COMPLETED','PARTIAL_CANNOT_ERASE','FAILED'))
+    ) EXECUTE FUNCTION private.guard_evidence_closure_completion();
+
 CREATE FUNCTION private.evidence_closure_pg_census(p_tenant uuid, p_request uuid, p_roots uuid[])
 RETURNS TABLE (payload_cleared boolean, request_fingerprint_pending boolean)
 LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog
@@ -124,12 +172,7 @@ AS $$
             JOIN private.memory_records m ON (m.tenant_id, m.memory_id) = (t.tenant_id, t.id)
             WHERE t.tenant_id = p_tenant AND t.request_id = p_request AND t.kind = 'MEMORY'
        ) AS payload_cleared,
-       -- ADR-0092 D-C / issue #73: the retained accounting binding still carries the original-argument digest.
-       EXISTS (
-           SELECT FROM ops.outbox o JOIN control.operation_receipts r USING (tenant_id, commit_seq)
-            WHERE o.tenant_id = p_tenant AND o.evidence_id = ANY(p_roots)
-              AND o.event_type = 'EVIDENCE_ACCEPTED'
-       ) AS request_fingerprint_pending;
+       private.evidence_closure_fingerprint_pending(p_tenant, p_roots) AS request_fingerprint_pending;
 $$;
 ALTER FUNCTION private.evidence_closure_pg_census(uuid,uuid,uuid[]) OWNER TO role_migration_owner;
 REVOKE ALL ON FUNCTION private.evidence_closure_pg_census(uuid,uuid,uuid[]) FROM PUBLIC;
@@ -561,7 +604,7 @@ BEGIN
 END;
 $$;
 
--- ADR-0092 D-C: retain the 0269 receipt immutability and bind the anchor unlink to the owner purge.
+-- Baseline §72.2.1 requires the original argument digest for consumed reservation retries.
 CREATE OR REPLACE FUNCTION control.check_operation_receipt() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, control, private, projection, ops
 AS $$
