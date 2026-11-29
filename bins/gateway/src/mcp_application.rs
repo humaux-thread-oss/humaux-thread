@@ -1106,7 +1106,6 @@ impl GatewayMcpApplication {
         self.guard
             .recheck_read_scope(context, &operation, &request)
             .await?;
-        kickoff.check_target(reads, &request).await?;
         kickoff.check_expiry()?;
         Ok(kickoff.receipt(
             &request,
