@@ -61,6 +61,10 @@ impl AuthenticatedBearer {
         self.0.route_hint().routing_revoke_epoch
     }
 
+    pub(crate) fn workspace_read_only_pat(&self) -> Option<WorkspaceId> {
+        self.0.workspace_read_only_pat()
+    }
+
     /// Narrow the authenticated binding for a single operation.
     pub fn authorize(
         &self,
