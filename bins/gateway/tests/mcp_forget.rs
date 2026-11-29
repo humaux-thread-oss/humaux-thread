@@ -1,7 +1,7 @@
 //! `gateway::tests::mcp_forget` — G-M19-2/G-M19-3 over real loopback MCP (§33.10; §37.2).
 //! Depends-on: crates=[axum, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-protocol,
 //!   humaux-testkit, postgres, serde_json, tokio, uuid]; services=[HTTP(gateway), PostgreSQL(owner)
-//!   r=[control.confirm_tokens, control.deletion_requests, ops.deletion_plan_steps, ops.memory_lifecycle_events, private.evidence_objects, private.identity_note_materializations, private.memory_evidence, private.memory_records, private.note_heads, projection.stream_log]
+//!   r=[control.confirm_tokens, control.deletion_requests, control.deletion_targets, control.erasure_ledger, ops.deletion_plan_steps, ops.memory_lifecycle_events, private.evidence_objects, private.identity_note_materializations, private.memory_evidence, private.memory_records, private.note_heads, projection.stream_log]
 //!   w=[control.api_keys, control.confirm_tokens, control.deletion_requests, control.deletion_targets, control.erasure_ledger, ops.deletion_plan_steps, ops.memory_lifecycle_events, private.context_bindings, private.memory_evidence, private.memory_records, projection.stream_checkpoints], PostgreSQL(role_gateway), PostgreSQL(role_maintenance) r=[control.deletion_requests, ops.deletion_plan_steps] x=[control.purge_deletion_request]]; env=[HUMAUX_GATEWAY_PG_DSN, HUMAUX_MAINTENANCE_PG_DSN, HUMAUX_TEST_PG_DSN];
 //!   modules=[adapters::postgres, adapters::tests::support::operation_receipt_fixture, application::forget, contracts::retrieval_config,
 //!   domain::context, domain::dataclass, domain::identity, gateway::context, gateway::bootstrap, gateway::guard, gateway::limiter,
@@ -803,38 +803,120 @@ fn sec02a_purge_retained_reference_is_atomic() {
     });
 }
 
-#[test]
-fn sec02a_purge_refuses_unconfirmed_unreceipted_and_foreign() {
-    run_db_fixture::<Fixture, _>(
-        "sec02a_purge_refuses_unconfirmed_unreceipted_and_foreign",
-        |mut h| {
-            pg19(&mut h);
-            let memory = seed(&mut h, "refused purge target");
-            let rig = Rig::new(&mut h);
-            let (request, token) = prepare(&rig, &h, json!({"action":"forget","memory_id":memory}));
-            let tenant = h.tenant_id;
-            let mut conn = purge_connection("HUMAUX_MAINTENANCE_PG_DSN");
-            let unconfirmed = purge(&mut conn, tenant, request);
+#[derive(PartialEq, Eq)]
+enum PurgeRefusal {
+    Unconfirmed,
+    Unreceipted,
+    Foreign,
+    FrozenMismatch,
+    ReceiptMismatch,
+}
+
+fn purge_refusal(name: &str, refusal: PurgeRefusal, expected: &str) {
+    run_db_fixture::<Fixture, _>(name, |mut h| {
+        pg19(&mut h);
+        let memory = unbound_memory(&mut h, "refused purge target");
+        let rig = Rig::new(&mut h);
+        let (request, token) = prepare(&rig, &h, json!({"action":"forget","memory_id":memory}));
+        let tenant = h.tenant_id;
+        if refusal != PurgeRefusal::Unconfirmed {
             assert_eq!(
                 structured(&accept(&rig, &h, request, &token))["forgotten"],
                 true
             );
-            let unreceipted = purge(&mut conn, tenant, request);
+        }
+        if matches!(
+            refusal,
+            PurgeRefusal::Foreign | PurgeRefusal::FrozenMismatch | PurgeRefusal::ReceiptMismatch
+        ) {
             record_journal(&h, request);
-            let other = Fixture::isolate().expect("second isolated tenant");
-            let foreign = purge(&mut conn, other.tenant_id, request);
-            assert_eq!(
-                [&unconfirmed, &unreceipted, &foreign]
-                    .map(|outcome| outcome.as_deref().map_err(|e| format!("{e:?}"))),
-                [
-                    Ok("REQUEST_NOT_ELIGIBLE"),
-                    Ok("JOURNAL_RECEIPT_REQUIRED"),
-                    Ok("REQUEST_NOT_ELIGIBLE")
-                ],
-                "unconfirmed, unreceipted, foreign respectively"
-            );
-            assert_eq!(physical_memory(&mut h, tenant), [memory]);
-        },
+        }
+        let other = (refusal == PurgeRefusal::Foreign)
+            .then(|| Fixture::isolate().expect("second isolated tenant"));
+        let caller = match refusal {
+            PurgeRefusal::Foreign => other.as_ref().unwrap().tenant_id,
+            PurgeRefusal::FrozenMismatch => {
+                assert_eq!(h.admin.execute(
+                    "INSERT INTO control.deletion_targets (request_id,tenant_id,kind,id) VALUES ($1,$2,'MEMORY',$3)",
+                    &[&request, &tenant, &Uuid::new_v4()],
+                ).unwrap(), 1);
+                tenant
+            }
+            PurgeRefusal::ReceiptMismatch => {
+                assert_eq!(h.admin.execute(
+                    "UPDATE control.erasure_ledger SET target_sha256=ARRAY[repeat('0',64)] WHERE request_id=$1",
+                    &[&request],
+                ).unwrap(), 1);
+                tenant
+            }
+            PurgeRefusal::Unconfirmed | PurgeRefusal::Unreceipted => tenant,
+        };
+
+        let footprint = |h: &mut Handle| -> Value {
+            h.admin.query_one(
+                "SELECT jsonb_build_array(\
+                   (SELECT to_jsonb(r) FROM control.deletion_requests r WHERE r.deletion_request_id=$1),\
+                   (SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id) FROM control.deletion_targets t WHERE t.request_id=$1),\
+                   (SELECT to_jsonb(l) FROM control.erasure_ledger l WHERE l.request_id=$1),\
+                   (SELECT to_jsonb(m) FROM private.memory_records m WHERE m.memory_id=$2),\
+                   (SELECT count(*) FROM private.memory_evidence WHERE memory_id=$2),\
+                   (SELECT count(*) FROM ops.deletion_plan_steps WHERE deletion_request_id=$1))",
+                &[&request, &memory],
+            ).unwrap().get(0)
+        };
+        let before = footprint(&mut h);
+        let mut conn = purge_connection("HUMAUX_MAINTENANCE_PG_DSN");
+        let outcome = purge(&mut conn, caller, request).unwrap();
+        assert_eq!(
+            (outcome.as_str(), footprint(&mut h)),
+            (expected, before),
+            "{name}"
+        );
+    });
+}
+
+#[test]
+fn sec02a_purge_refuses_unconfirmed_request() {
+    purge_refusal(
+        "sec02a_purge_refuses_unconfirmed_request",
+        PurgeRefusal::Unconfirmed,
+        "REQUEST_NOT_ELIGIBLE",
+    );
+}
+
+#[test]
+fn sec02a_purge_refuses_missing_receipt() {
+    purge_refusal(
+        "sec02a_purge_refuses_missing_receipt",
+        PurgeRefusal::Unreceipted,
+        "JOURNAL_RECEIPT_REQUIRED",
+    );
+}
+
+#[test]
+fn sec02a_purge_refuses_foreign_request() {
+    purge_refusal(
+        "sec02a_purge_refuses_foreign_request",
+        PurgeRefusal::Foreign,
+        "REQUEST_NOT_ELIGIBLE",
+    );
+}
+
+#[test]
+fn sec02a_purge_refuses_mismatched_frozen_set() {
+    purge_refusal(
+        "sec02a_purge_refuses_mismatched_frozen_set",
+        PurgeRefusal::FrozenMismatch,
+        "TARGET_NOT_ELIGIBLE",
+    );
+}
+
+#[test]
+fn sec02a_purge_refuses_mismatched_receipt() {
+    purge_refusal(
+        "sec02a_purge_refuses_mismatched_receipt",
+        PurgeRefusal::ReceiptMismatch,
+        "JOURNAL_RECEIPT_REQUIRED",
     );
 }
 
