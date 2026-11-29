@@ -17,7 +17,10 @@ SELECT EXISTS (
        AND t.tgqual IS NOT NULL
        AND p.proowner = 'role_migration_owner'::regrole
        AND p.prosecdef AND p.proconfig = ARRAY['search_path=pg_catalog']
-       AND NOT EXISTS (SELECT FROM aclexplode(p.proacl) a WHERE a.grantee <> p.proowner)
+       AND NOT EXISTS (
+           SELECT FROM aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) a
+            WHERE a.grantee <> p.proowner
+       )
 ) AS postcheck_ok
 """
 
