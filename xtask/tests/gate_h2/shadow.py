@@ -1078,10 +1078,11 @@ def real_controls(rows):
         assert matches, f"missing production impl: {spelling}"
         assert all((r["source_role"], r["target_role"], r["verdict"]) == expected for r in matches), matches
         controls[spelling] = matches
-    constructor = "humaux_adapters::continuity_repo::PostgresFacetPublication::new"
+    constructor = "continuity_repo::PostgresFacetPublication::new"
     source = "crates/adapters/src/continuity_repo.rs"
     publication = [r for r in rows if r["kind"] == "call" and r["selected"]
-                   and r["selected"]["path"] == constructor]
+                   and r["selected"]["crate"] == "humaux_adapters"
+                   and r["selected"]["path"] in (constructor, f"humaux_adapters::{constructor}")]
     assert len(publication) == 1, f"expected one publication constructor call: {publication}"
     row, = publication
     assert row["owner"] == "continuity_repo::facet_publication", row
