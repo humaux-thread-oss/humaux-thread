@@ -763,6 +763,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `control.email_challenges`
 - reads `control.email_change_requests`
 - reads `control.entitlement_grants`
+- reads `control.erasure_ledger`
 - reads `control.mcp_connection_policies`
 - reads `control.mcp_connection_rules`
 - reads `control.mcp_group_members`
@@ -1485,6 +1486,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `xtask::known_red`
 - env `CARGO_MANIFEST_DIR`
+- service `subprocess(python3)`
 
 #### `xtask::load`
 - service `PostgreSQL(any)`
@@ -2094,8 +2096,12 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - writes `projection.stream_log`
 - executes `control.deletion_request_accept`
 - executes `control.deletion_request_freeze`
+- executes `control.erasure_journal_covers`
+- executes `control.erasure_journal_pending`
+- executes `control.erasure_journal_record`
 - executes `ops.record_deletion_plan_step`
 - service `PostgreSQL(any)`
+- service `PostgreSQL(role_maintenance)`
 
 #### `adapters::grep_repo`
 - reads `private.memory_records`
@@ -3487,6 +3493,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `application::entitlement`
 
+#### `application::forget`
+
 #### `application::health`
 
 #### `application::knowledge_backup`
@@ -3707,11 +3715,34 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - env `HUMAUX_RETRIEVAL_WORKER_GITLEAKS_BIN`
 - env `HUMAUX_RETRIEVAL_WORKER_GITLEAKS_SHA256`
 - env `HUMAUX_RETRIEVAL_WORKER_GITLEAKS_VERSION`
-- service `PostgreSQL(role_maintenance)`
-- service `PostgreSQL(role_gateway)`
-- service `PostgreSQL(role_retrieval_worker)`
 - service `PostgreSQL(owner)`
 - service `subprocess(docker)`
+
+#### `maintenance::erasure_journal`
+- service `fs(erasure journal)`
+
+#### `maintenance::export`
+- reads `control.partition_registry`
+- reads `ops.schema_migrations`
+- reads `staging.contribution_candidates`
+- executes `control.partition_create_month`
+- env `HUMAUX_TEST_PG_DSN`
+- env `LC_ALL`
+- env `PATH`
+- env `PGCONNECT_TIMEOUT`
+- env `PGDATABASE`
+- env `PGHOST`
+- env `PGPORT`
+- env `PGUSER`
+- env `TZ`
+- service `PostgreSQL(owner)`
+- service `subprocess(pg_dump)`
+- service `subprocess(pg_restore)`
+- service `subprocess(pg_ctl)`
+- service `subprocess(initdb)`
+- service `subprocess(humaux-maintenance)`
+- service `subprocess(sha256sum)`
+- service `subprocess(df)`
 
 #### `maintenance::health_serve`
 - executes `ops.health_snapshot`
@@ -3798,6 +3829,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `control.email_challenges`
 - reads `control.email_change_requests`
 - reads `control.entitlement_grants`
+- reads `control.erasure_ledger`
 - reads `control.mcp_connection_policies`
 - reads `control.mcp_connection_rules`
 - reads `control.mcp_group_members`
@@ -4137,6 +4169,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `maintenance::serve`
 - env `CARGO_PKG_VERSION`
+- env `HUMAUX_ERASURE_JOURNAL_DIR`
 - env `HUMAUX_GATEWAY_PROJECTION_LAG_SECONDS`
 - env `HUMAUX_MAINTENANCE_DR_PGDATA_FS_PATH`
 - env `HUMAUX_MAINTENANCE_DR_REPO_FS_PATH`
@@ -6078,6 +6111,7 @@ written by:
 - (no process): `gateway::tests::memory_get_frontier`
 - (no process): `gateway::tests::service_credentials`
 - (no process): `maintenance::tests::health_serve`
+- (no process): `maintenance::tests::restore_erasure`
 
 executed by:
 
@@ -6398,6 +6432,7 @@ written by:
 - (no process): `adapters::tests::support::governance_ops`
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::mcp_gateway`
+- (no process): `maintenance::tests::restore_erasure`
 - (no process): `maintenance::tests::serve`
 - process(cargo-xtask): `adapters::confirm_token_repo`
 - process(humaux-gateway): `adapters::confirm_token_repo`
@@ -6755,6 +6790,41 @@ written by:
 
 executed by:
 
+### `control.erasure_journal_covers`
+read by:
+
+written by:
+
+executed by:
+- (no process): `maintenance::tests::restore_erasure`
+- process(humaux-gateway): `adapters::forget_repo`
+
+### `control.erasure_journal_pending`
+read by:
+
+written by:
+
+executed by:
+- process(humaux-gateway): `adapters::forget_repo`
+
+### `control.erasure_journal_record`
+read by:
+
+written by:
+
+executed by:
+- process(humaux-gateway): `adapters::forget_repo`
+
+### `control.erasure_ledger`
+read by:
+- (no process): `maintenance::tests::restore_erasure`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+
+executed by:
+
 ### `control.issue_api_key`
 read by:
 
@@ -6960,6 +7030,7 @@ written by:
 - (no process): `gateway::tests::oauth_chooser`
 - (no process): `gateway::tests::oauth_flow`
 - (no process): `gateway::tests::service_credentials`
+- (no process): `maintenance::tests::restore_erasure`
 - (no process): `private-worker::tests::derived_dispatch_e2e`
 - (no process): `private-worker::tests::distill_hop_e2e`
 - (no process): `public-pool::tests::notice`
@@ -7276,6 +7347,7 @@ executed by:
 - (no process): `maintenance::tests::retention`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `adapters::maintenance_repo`
+- process(humaux-maintenance): `maintenance::export`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 ### `control.partition_drop`
@@ -7327,6 +7399,7 @@ read by:
 - (no process): `maintenance::tests::serve`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `adapters::maintenance_repo`
+- process(humaux-maintenance): `maintenance::export`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
@@ -7485,6 +7558,7 @@ written by:
 - (no process): `gateway::tests::memory_get_frontier`
 - (no process): `gateway::tests::oauth_flow`
 - (no process): `maintenance::tests::partitions`
+- (no process): `maintenance::tests::restore_erasure`
 - (no process): `maintenance::tests::retention`
 - (no process): `private-worker::tests::derived_dispatch_e2e`
 - (no process): `private-worker::tests::distill_hop_e2e`
@@ -8204,6 +8278,7 @@ read by:
 - (no process): `adapters::tests::mcp_chooser_storage`
 - (no process): `adapters::tests::project_continuity_read_0137_acceptance`
 - (no process): `adapters::tests::support::continuity_0137_cleanup`
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::onboarding`
 - process(cargo-xtask): `adapters::consolidation_reasoner`
 - process(cargo-xtask): `adapters::contribution_entry_repo`
@@ -8330,8 +8405,10 @@ written by:
 - (no process): `maintenance::tests::drill`
 - (no process): `maintenance::tests::health_serve`
 - (no process): `maintenance::tests::i4_scan`
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::partitions`
 - (no process): `maintenance::tests::rebuild_cli`
+- (no process): `maintenance::tests::restore_erasure`
 - (no process): `maintenance::tests::retention`
 - (no process): `maintenance::tests::serve`
 - (no process): `private-worker::tests::derived_dispatch_e2e`
@@ -8513,6 +8590,7 @@ written by:
 - (no process): `gateway::tests::oauth_flow`
 - (no process): `gateway::tests::service_credentials`
 - (no process): `maintenance::tests::partitions`
+- (no process): `maintenance::tests::restore_erasure`
 - (no process): `maintenance::tests::serve`
 - (no process): `private-worker::tests::derived_dispatch_e2e`
 - (no process): `private-worker::tests::distill_hop_e2e`
@@ -8562,6 +8640,7 @@ written by:
 - (no process): `gateway::tests::oauth_chooser`
 - (no process): `gateway::tests::oauth_flow`
 - (no process): `gateway::tests::service_credentials`
+- (no process): `maintenance::tests::restore_erasure`
 - (no process): `private-worker::tests::distill_hop_e2e`
 
 executed by:
@@ -8618,6 +8697,7 @@ written by:
 - (no process): `gateway::tests::read_decoupling`
 - (no process): `gateway::tests::service_credentials`
 - (no process): `maintenance::tests::onboarding`
+- (no process): `maintenance::tests::restore_erasure`
 - (no process): `maintenance::tests::serve`
 - (no process): `private-worker::tests::distill_hop_e2e`
 - (no process): `retrieval-provider::tests::dashscope_live_smoke`
@@ -10157,6 +10237,7 @@ read by:
 - process(cargo-xtask): `xtask::serial_lane`
 - process(humaux-maintenance): `adapters::role_hygiene`
 - process(humaux-maintenance): `maintenance::drill`
+- process(humaux-maintenance): `maintenance::export`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
@@ -10706,8 +10787,10 @@ executed by:
 
 ### `private.conversations`
 read by:
+- (no process): `maintenance::tests::knowledge_export`
 
 written by:
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::partitions`
 - process(cargo-xtask): `xtask::e2e_seed`
 
@@ -11160,6 +11243,7 @@ written by:
 - (no process): `maintenance::tests::drill`
 - (no process): `maintenance::tests::onboarding`
 - (no process): `maintenance::tests::partitions`
+- (no process): `maintenance::tests::restore_erasure`
 - (no process): `maintenance::tests::retention`
 - (no process): `private-worker::tests::derived_dispatch_e2e`
 - (no process): `private-worker::tests::distill_hop_e2e`
@@ -11693,6 +11777,7 @@ written by:
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::memory_get_frontier`
+- (no process): `maintenance::tests::restore_erasure`
 - (no process): `private-worker::tests::distill_hop_e2e`
 - process(cargo-xtask): `adapters::consolidate_repo`
 - process(cargo-xtask): `adapters::memory_repo`
@@ -11820,6 +11905,7 @@ read by:
 - (no process): `gateway::tests::semantic_recall_wiring`
 - (no process): `maintenance::tests::drill`
 - (no process): `maintenance::tests::i4_scan`
+- (no process): `maintenance::tests::restore_erasure`
 - (no process): `private-worker::tests::derived_dispatch_e2e`
 - (no process): `private-worker::tests::distill_hop_e2e`
 - (no process): `private-worker::tests::m29_attribution_e2e`
@@ -11974,6 +12060,7 @@ written by:
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::memory_get_frontier`
 - (no process): `maintenance::tests::i4_scan`
+- (no process): `maintenance::tests::restore_erasure`
 - (no process): `private-worker::tests::distill_hop_e2e`
 - process(cargo-xtask): `adapters::consolidate_repo`
 - process(cargo-xtask): `adapters::memory_governance_repo`
@@ -12152,8 +12239,10 @@ executed by:
 
 ### `private.messages`
 read by:
+- (no process): `maintenance::tests::knowledge_export`
 
 written by:
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::partitions`
 - process(cargo-xtask): `xtask::e2e_seed`
 
@@ -14022,6 +14111,7 @@ read by:
 - (no process): `adapters::tests::support::contribution_fixture`
 - (no process): `private-worker::tests::contribution_execution_runner`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::export`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
@@ -14457,6 +14547,7 @@ executed by:
 - `gateway::tests::support::semantic_recall_startup`
 - `maintenance::bootstrap`
 - `maintenance::drill`
+- `maintenance::export`
 - `maintenance::retention`
 - `maintenance::roles`
 - `maintenance::switch_visible`
@@ -14466,12 +14557,14 @@ executed by:
 - `maintenance::tests::drill`
 - `maintenance::tests::health_serve`
 - `maintenance::tests::i4_scan`
+- `maintenance::tests::knowledge_export`
 - `maintenance::tests::measure`
 - `maintenance::tests::onboarding`
 - `maintenance::tests::partition_pg_facts`
 - `maintenance::tests::partitions`
 - `maintenance::tests::reasoning_routes`
 - `maintenance::tests::rebuild_cli`
+- `maintenance::tests::restore_erasure`
 - `maintenance::tests::retention`
 - `maintenance::tests::roles_hygiene`
 - `maintenance::tests::serve`
@@ -14638,12 +14731,12 @@ executed by:
 - `gateway::tests::semantic_recall_wiring`
 - `gateway::tests::service_credentials`
 - `gateway::tests::singleton`
-- `maintenance::drill`
 - `maintenance::migrate`
 - `maintenance::rls_check`
 - `maintenance::tests::i4_scan`
 - `maintenance::tests::onboarding`
 - `maintenance::tests::partitions`
+- `maintenance::tests::restore_erasure`
 - `private-worker::tests::distill_hop_e2e`
 - `private-worker::tests::m29_attribution_e2e`
 - `public-pool::public_repo`
@@ -14655,6 +14748,7 @@ executed by:
 ### `PostgreSQL(role_maintenance)`
 - `adapters::billing_processor_repo`
 - `adapters::entitlement_repo`
+- `adapters::forget_repo`
 - `adapters::health`
 - `adapters::knowledge_backup_repo`
 - `adapters::maintenance_repo`
@@ -14707,7 +14801,6 @@ executed by:
 - `gateway::tests::semantic_recall_wiring`
 - `gateway::tests::service_credentials`
 - `maintenance::bootstrap`
-- `maintenance::drill`
 - `maintenance::health_serve`
 - `maintenance::main`
 - `maintenance::member`
@@ -14725,6 +14818,7 @@ executed by:
 - `maintenance::tests::partition_pg_facts`
 - `maintenance::tests::partitions`
 - `maintenance::tests::reasoning_routes`
+- `maintenance::tests::restore_erasure`
 - `maintenance::tests::retention`
 - `maintenance::tests::serve`
 - `maintenance::tests::spike`
@@ -14846,7 +14940,6 @@ executed by:
 - `gateway::tests::query_embedding_rpc`
 - `gateway::tests::recall_embedding_cache`
 - `gateway::tests::semantic_recall_wiring`
-- `maintenance::drill`
 - `maintenance::rebuild_cli`
 - `maintenance::tests::measure`
 - `maintenance::tests::partitions`
@@ -14931,8 +15024,14 @@ executed by:
 ### `fs(chain log)`
 - `xtask::gate_truth`
 
+### `fs(disposable journal)`
+- `maintenance::tests::restore_erasure`
+
 ### `fs(env_file of the compose document)`
 - `maintenance::deploy_check`
+
+### `fs(erasure journal)`
+- `maintenance::erasure_journal`
 
 ### `fs(statvfs of the DR paths)`
 - `maintenance::serve`
@@ -14956,14 +15055,19 @@ executed by:
 - `private-worker::tests::support::startup_metrics_witness`
 - `telemetry::metrics`
 
+### `subprocess(df)`
+- `maintenance::export`
+
 ### `subprocess(docker)`
 - `adapters::tests::support::scratch_qdrant`
 - `maintenance::backup`
 - `maintenance::deploy_check`
 - `maintenance::drill`
 - `maintenance::tests::drill`
+- `maintenance::tests::knowledge_export`
 - `maintenance::tests::measure`
 - `maintenance::tests::partitions`
+- `maintenance::tests::restore_erasure`
 - `maintenance::tests::support::containers`
 - `xtask::dep_map`
 - `xtask::load`
@@ -15011,6 +15115,7 @@ executed by:
 - `xtask::e2e_onboard`
 
 ### `subprocess(humaux-maintenance)`
+- `maintenance::export`
 - `maintenance::tests::backup`
 - `maintenance::tests::billing_legacy_migration`
 - `maintenance::tests::billing_slot_migration`
@@ -15022,6 +15127,7 @@ executed by:
 - `maintenance::tests::onboarding`
 - `maintenance::tests::partitions`
 - `maintenance::tests::reasoning_routes`
+- `maintenance::tests::restore_erasure`
 - `maintenance::tests::retention`
 - `maintenance::tests::serve`
 - `maintenance::tests::support::containers`
@@ -15048,6 +15154,9 @@ executed by:
 ### `subprocess(id)`
 - `xtask::e2e_onboard`
 
+### `subprocess(initdb)`
+- `maintenance::export`
+
 ### `subprocess(kill)`
 - `consolidation-worker::tests::derived_dispatch_e2e`
 - `gateway::tests::mcp_gateway`
@@ -15059,9 +15168,21 @@ executed by:
 - `retrieval-worker::tests::serve_drain`
 - `testkit::reaped`
 
+### `subprocess(pg_ctl)`
+- `maintenance::export`
+
+### `subprocess(pg_dump)`
+- `maintenance::export`
+
+### `subprocess(pg_restore)`
+- `maintenance::export`
+
 ### `subprocess(ps)`
 - `maintenance::throwaway`
 - `xtask::soak`
+
+### `subprocess(python3)`
+- `xtask::known_red`
 
 ### `subprocess(rustc)`
 - `xtask::architecture_check`
@@ -15072,6 +15193,9 @@ executed by:
 - `xtask::architecture_check`
 - `xtask::load`
 - `xtask::soak`
+
+### `subprocess(sha256sum)`
+- `maintenance::export`
 
 ### `subprocess(shasum)`
 - `maintenance::tests::retention`
@@ -15800,7 +15924,7 @@ modules naming it:
 - `adapters::email::smtp`
 
 ### humaux-adapters → `serde_json` (normal)
-why: jsonb column binding
+why: jsonb binding
 
 modules naming it:
 - `adapters::applicability_repo`
@@ -15823,6 +15947,7 @@ modules naming it:
 - `adapters::email::outbox`
 - `adapters::entitlement_repo`
 - `adapters::evidence_repo`
+- `adapters::forget_repo`
 - `adapters::jobs`
 - `adapters::login_repo`
 - `adapters::maintenance_repo`
@@ -15926,6 +16051,7 @@ modules naming it:
 - `adapters::billing_processor_repo`
 - `adapters::context_repo::g8031_snapshot_tests`
 - `adapters::distill_repo`
+- `adapters::forget_repo`
 - `adapters::knowledge_backup_repo`
 - `adapters::maintenance_repo`
 - `adapters::memory_governance_repo`
@@ -19140,6 +19266,7 @@ modules naming it:
 - `maintenance::bootstrap`
 - `maintenance::deploy_check`
 - `maintenance::drill`
+- `maintenance::erasure_journal`
 - `maintenance::health_serve`
 - `maintenance::main`
 - `maintenance::member`
@@ -19151,6 +19278,7 @@ modules naming it:
 - `maintenance::serve`
 - `maintenance::switch_visible`
 - `maintenance::tests::backup`
+- `maintenance::tests::restore_erasure`
 - `maintenance::tests::serve`
 - `tests`
 
@@ -19159,7 +19287,6 @@ why: the onboarding library (provisioning), typed maintenance pool, quota window
 
 modules naming it:
 - `maintenance::bootstrap`
-- `maintenance::drill`
 - `maintenance::main`
 - `maintenance::member`
 - `maintenance::projection_serve::bootstrap`
@@ -19173,6 +19300,7 @@ modules naming it:
 - `maintenance::tests::drill`
 - `maintenance::tests::measure`
 - `maintenance::tests::partitions`
+- `maintenance::tests::restore_erasure`
 - `maintenance::tests::retention`
 - `maintenance::tests::roles_hygiene`
 - `maintenance::tests::serve`
@@ -19192,6 +19320,7 @@ modules naming it:
 - `maintenance::tests::billing_legacy_migration`
 - `maintenance::tests::measure`
 - `maintenance::tests::partitions`
+- `maintenance::tests::restore_erasure`
 - `maintenance::tests::serve`
 - `tests`
 
@@ -19222,6 +19351,7 @@ why: async runtime for the sqlx pool and the Qdrant transport; signal/time/macro
 modules naming it:
 - `maintenance::bootstrap`
 - `maintenance::drill`
+- `maintenance::erasure_journal`
 - `maintenance::health_serve`
 - `maintenance::main`
 - `maintenance::member`
@@ -19234,6 +19364,7 @@ modules naming it:
 - `maintenance::tests::billing_legacy_migration`
 - `maintenance::tests::measure`
 - `maintenance::tests::partitions`
+- `maintenance::tests::restore_erasure`
 - `maintenance::tests::retention`
 - `maintenance::tests::roles_hygiene`
 - `maintenance::tests::serve`
@@ -19243,6 +19374,7 @@ modules naming it:
 why: statvfs(3) for the DR_EVIDENCE live free bytes in process — the distroless release image has no `df` (ADR-0066 review fix 5)
 
 modules naming it:
+- `maintenance::erasure_journal`
 - `maintenance::serve`
 - `tests`
 
@@ -19254,6 +19386,8 @@ modules naming it:
 - `maintenance::bootstrap`
 - `maintenance::deploy_check`
 - `maintenance::drill`
+- `maintenance::erasure_journal`
+- `maintenance::export`
 - `maintenance::health_serve`
 - `maintenance::main`
 - `maintenance::rebuild_cli`
@@ -19271,6 +19405,7 @@ modules naming it:
 - `maintenance::tests::partitions`
 - `maintenance::tests::reasoning_routes`
 - `maintenance::tests::rebuild_cli`
+- `maintenance::tests::restore_erasure`
 - `maintenance::tests::retention`
 - `maintenance::tests::serve`
 - `maintenance::tests::support::containers`
@@ -19280,6 +19415,7 @@ modules naming it:
 why: the Serialize bound of the receipt-to-JSON helper
 
 modules naming it:
+- `maintenance::erasure_journal`
 - `maintenance::main`
 
 ### humaux-maintenance → `uuid` (normal)
@@ -19288,6 +19424,8 @@ why: tenant/user/workspace id parsing and maintenance-issued IDs
 modules naming it:
 - `maintenance::bootstrap`
 - `maintenance::drill`
+- `maintenance::erasure_journal`
+- `maintenance::export`
 - `maintenance::main`
 - `maintenance::member`
 - `maintenance::projection_serve`
@@ -19301,6 +19439,7 @@ modules naming it:
 - `maintenance::tests::partitions`
 - `maintenance::tests::reasoning_routes`
 - `maintenance::tests::rebuild_cli`
+- `maintenance::tests::restore_erasure`
 - `maintenance::tests::retention`
 - `maintenance::tests::support::containers`
 - `tests`
@@ -19333,6 +19472,7 @@ why: the blocking client of migrate / rls-check / switch_visible
 
 modules naming it:
 - `maintenance::bootstrap`
+- `maintenance::export`
 - `maintenance::migrate`
 - `maintenance::projection_serve`
 - `maintenance::rls_check`
@@ -19346,6 +19486,7 @@ modules naming it:
 - `maintenance::tests::partition_pg_facts`
 - `maintenance::tests::partitions`
 - `maintenance::tests::reasoning_routes`
+- `maintenance::tests::restore_erasure`
 - `maintenance::tests::retention`
 - `maintenance::tests::roles_hygiene`
 - `maintenance::tests::spike`
@@ -19357,6 +19498,7 @@ modules naming it:
 why: the manifest `transaction` key and the manifest parser
 
 modules naming it:
+- `maintenance::export`
 - `maintenance::migrate`
 - `maintenance::migration_manifest`
 - `tests`
@@ -19377,11 +19519,13 @@ why: skip_or_fail of the throwaway-database test support, only under the test-su
 
 modules naming it:
 - `maintenance::bootstrap`
+- `maintenance::export`
 - `maintenance::migrate`
 - `maintenance::switch_visible`
 - `maintenance::tests::onboarding`
 - `maintenance::tests::partitions`
 - `maintenance::tests::reasoning_routes`
+- `maintenance::tests::restore_erasure`
 - `maintenance::tests::roles_hygiene`
 - `maintenance::tests::support::containers`
 - `maintenance::tests::support::throwaway`
@@ -19402,11 +19546,13 @@ why: the §79.2 three-state skip contract (skip_or_fail)
 
 modules naming it:
 - `maintenance::bootstrap`
+- `maintenance::export`
 - `maintenance::migrate`
 - `maintenance::switch_visible`
 - `maintenance::tests::onboarding`
 - `maintenance::tests::partitions`
 - `maintenance::tests::reasoning_routes`
+- `maintenance::tests::restore_erasure`
 - `maintenance::tests::roles_hygiene`
 - `maintenance::tests::support::containers`
 - `maintenance::tests::support::throwaway`
@@ -19421,6 +19567,8 @@ modules naming it:
 - `maintenance::bootstrap`
 - `maintenance::deploy_check`
 - `maintenance::drill`
+- `maintenance::erasure_journal`
+- `maintenance::export`
 - `maintenance::health_serve`
 - `maintenance::main`
 - `maintenance::rebuild_cli`
@@ -19438,6 +19586,7 @@ modules naming it:
 - `maintenance::tests::partitions`
 - `maintenance::tests::reasoning_routes`
 - `maintenance::tests::rebuild_cli`
+- `maintenance::tests::restore_erasure`
 - `maintenance::tests::retention`
 - `maintenance::tests::serve`
 - `maintenance::tests::support::containers`
@@ -19449,6 +19598,8 @@ why: fixture ids
 modules naming it:
 - `maintenance::bootstrap`
 - `maintenance::drill`
+- `maintenance::erasure_journal`
+- `maintenance::export`
 - `maintenance::main`
 - `maintenance::member`
 - `maintenance::projection_serve`
@@ -19462,6 +19613,7 @@ modules naming it:
 - `maintenance::tests::partitions`
 - `maintenance::tests::reasoning_routes`
 - `maintenance::tests::rebuild_cli`
+- `maintenance::tests::restore_erasure`
 - `maintenance::tests::retention`
 - `maintenance::tests::support::containers`
 - `tests`
@@ -19505,6 +19657,7 @@ why: sqlx Uuid and rows of the included a2 fixture (same spec as humaux-adapters
 modules naming it:
 - `maintenance::tests::drill`
 - `maintenance::tests::measure`
+- `maintenance::tests::restore_erasure`
 - `tests`
 
 ### humaux-private-worker → `humaux-adapters` (normal)
@@ -20006,6 +20159,7 @@ modules naming it:
 - `xtask::known_red`
 - `xtask::r4_fault_manifest`
 - `xtask::schedule_register`
+- `xtask::threshold_shape`
 
 ### xtask → `humaux-contracts` (normal)
 why: reuse the typed features.toml parser instead of a second one
@@ -20094,6 +20248,7 @@ modules naming it:
 - `xtask::e2e_onboard`
 - `xtask::e2e_seed`
 - `xtask::soak`
+- `xtask::threshold_shape`
 
 ### xtask → `rand` (normal)
 why: getrandom-backed secret generation for seeded API keys
@@ -20610,6 +20765,15 @@ default run:
 - PostgreSQL
 - subprocess
 
+### `bins/maintenance/tests/knowledge_export.rs`
+db-bound (default run): no
+
+services (computed):
+- subprocess
+
+default run:
+- subprocess
+
 ### `bins/maintenance/tests/measure.rs`
 db-bound (default run): no
 
@@ -20675,6 +20839,16 @@ services (computed):
 
 default run:
 - PostgreSQL
+- subprocess
+
+### `bins/maintenance/tests/restore_erasure.rs`
+db-bound (default run): no
+
+services (computed):
+- PostgreSQL
+- subprocess
+
+default run:
 - subprocess
 
 ### `bins/maintenance/tests/retention.rs`

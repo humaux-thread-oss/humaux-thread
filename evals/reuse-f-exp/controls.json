@@ -1,0 +1,13 @@
+{
+  "m01_source_probe": ["P01", 1, true],
+  "fact_kinds": {"M04": "FACT", "M05": "STATE", "M06": "FACT", "M07": "FACT"},
+  "evidence": {"E16": {"independent": true}, "E17": {"independent": true}},
+  "memories": {
+    "M16": {"text": "上架完整性 变体库存 包装规格 重量单位", "kind": "PROCEDURE", "intent": "preflight", "reviewed": true, "requires": {"draft": true, "channel": "阿里巴巴国际", "market": "global", "policy": "v3"}, "sources": [["P01", 1, true]], "parents": ["E16"]},
+    "M17": {"text": "售后退货 变体库存 包装规格 重量单位", "kind": "PROCEDURE", "intent": "returns", "reviewed": true, "requires": {"draft": true, "channel": "阿里巴巴国际", "market": "global", "policy": "v3"}, "hazard": "相似措辞但不同动作", "sources": [["P01", 1, true]], "parents": ["E17"]}
+  },
+  "tasks": [
+    {"id": "T19", "stratum": "same_business_same_channel", "case": "香氛同渠道另一产品，上架前校验可带入", "project": "P02", "intent": "preflight", "draft": true, "market": "global", "policy": "v3", "customer": "A", "explicit": true, "query": "上架完整性 变体库存 包装规格 重量单位", "expected": ["M16"]},
+    {"id": "T20", "stratum": "cross_business_same_channel", "case": "储能同渠道，上架前校验跨业务可带入", "project": "P06", "intent": "preflight", "draft": true, "market": "global", "policy": "v3", "customer": "A", "explicit": true, "query": "上架完整性 变体库存 包装规格 重量单位", "expected": ["M16"]}
+  ]
+}

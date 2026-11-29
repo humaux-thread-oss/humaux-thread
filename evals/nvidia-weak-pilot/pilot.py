@@ -17,6 +17,9 @@ from time import perf_counter_ns
 
 MANIFEST = Path(__file__).with_name("dev-manifest.json")
 MANIFEST_SHA256 = "a4b39bb026705d843444c14b0c7140c6d55fe0eabd0456b6e9c6e1ba3a11bf10"
+PROMPT_AB_MANIFEST = Path(__file__).with_name("prompt-ab-manifest.json")
+PROMPT_AB_SHA256 = "bc26e0bb006668be6858a8eee38daa3ede6ba329b6a80955cd27ccfd6c0d3940"
+PROMPT_AB_MAX_CALLS = 24
 MODE = "weak_lightning"
 MODEL = "nvidia/nemotron-3.5-lightning-30b-a3b"
 MODELS = {
@@ -42,14 +45,54 @@ class Stop(Exception):
         self.code = code
 
 
+def manifest_path(requested_sha):
+    return PROMPT_AB_MANIFEST if requested_sha == PROMPT_AB_SHA256 else MANIFEST
+
+
+def prompt_ab_plan(mode, data):
+    if mode != "strong_super":
+        raise Stop("UNKNOWN_MODE")
+    d3, d2 = data["d3"], data["d2"]
+    if (data["schema"] != "synthetic-prompt-ab-v1"
+            or len(d3) != 6 or len({row["id"] for row in d3}) != 6
+            or len(d2) != 6 or len(set(d2)) != 6
+            or not all(data[key] for key in ("baseline_rule", "abstain_rule", "boundary_example"))
+            or data["baseline_rule"] == data["abstain_rule"]):
+        raise Stop("INVALID_ROSTER")
+    original = {
+        row["id"]: row for phase, row in load_plan(mode, MANIFEST_SHA256, MANIFEST.read_bytes())
+        if phase == "distill"
+    }
+    d3_rows = [
+        {key: row[key] for key in ("id", "text", "origin", "occurred_at")}
+        | {"stratum": "d3", "expect_nonempty": bool(row["gold"]), "expected_primary": None}
+        for row in d3
+    ]
+    if not set(d2) <= original.keys() or {row["id"] for row in d3_rows} & set(d2):
+        raise Stop("INVALID_ROSTER")
+    plan = []
+    for group, rows in (("d3", d3_rows), ("d2", [original[ident] for ident in d2])):
+        for index, row in enumerate(rows):
+            for arm in ("AB" if index % 2 == 0 else "BA"):
+                rule = data["abstain_rule"] if group == "d3" and arm == "B" else data["baseline_rule"]
+                example = data["boundary_example"] if group == "d2" and arm == "B" else ""
+                plan.append(("distill", {
+                    **row, "id": f"{row['id']}-{arm}",
+                    "prompt_arm": (data["abstain_rule"], rule, example),
+                }))
+    return plan
+
+
 def load_plan(mode, requested_sha, manifest_bytes):
     if mode not in MODELS:
         raise Stop("UNKNOWN_MODE")
-    if requested_sha != MANIFEST_SHA256:
+    if requested_sha not in (MANIFEST_SHA256, PROMPT_AB_SHA256):
         raise Stop("UNAPPROVED_SHA256")
     if sha256(manifest_bytes).hexdigest() != requested_sha:
         raise Stop("MANIFEST_MISMATCH")
     data = json.loads(manifest_bytes)
+    if requested_sha == PROMPT_AB_SHA256:
+        return prompt_ab_plan(mode, data)
     distill = {row["id"]: row for row in data["distill"]}
     repeats = data["repeat_twice"]
     groups = data["consolidate"]
@@ -66,6 +109,21 @@ def load_plan(mode, requested_sha, manifest_bytes):
         + [("repeat", distill[ident]) for ident in repeats for _ in range(2)]
         + [("consolidate", row) for row in groups]
     )
+
+
+def apply_prompt_arm(request, arm):
+    expected, rule, example = arm
+    messages = request["messages"]
+    system = [item for item in messages if item["role"] == "system"]
+    if len(system) != 1 or system[0]["content"].count(expected) != 1:
+        raise Stop("PROMPT_RULE_MISMATCH")
+    content = system[0]["content"].replace(expected, rule, 1)
+    if example:
+        content += "\n\n" + example
+    return {
+        **request,
+        "messages": [{**item, "content": content} if item is system[0] else item for item in messages],
+    }
 
 
 def check_status(status):
@@ -166,11 +224,13 @@ def slot_record(number, phase, case):
 def scoring_slots(report):
     if report.get("schema_version") != 2 or not isinstance(report.get("slots"), list):
         raise ValueError("NOT_SCORABLE: missing slot records")
-    if report.get("model") not in MODELS.values():
+    mode = next((key for key, model in MODELS.items() if model == report.get("model")), None)
+    if mode is None:
         raise ValueError("NOT_SCORABLE: unapproved model")
     slots = report["slots"]
     try:
-        plan = load_plan(MODE, report.get("manifest_sha256"), MANIFEST.read_bytes())
+        sha = report.get("manifest_sha256")
+        plan = load_plan(mode, sha, manifest_path(sha).read_bytes())
     except (OSError, Stop):
         raise ValueError("NOT_SCORABLE: unverified manifest") from None
     if len(slots) != len(plan):
@@ -206,18 +266,22 @@ def run(mode, requested_sha, manifest_bytes, transport, contract):
     attempted = 0
     status = "FINISHED"
     model = MODELS.get(mode)
+    limit = PROMPT_AB_MAX_CALLS if requested_sha == PROMPT_AB_SHA256 else MAX_CALLS
     try:
         plan = load_plan(mode, requested_sha, manifest_bytes)
         slots = [slot_record(number, phase, row) for number, (phase, row) in enumerate(plan, 1)]
         for slot, (phase, row) in zip(slots, plan, strict=True):
-            if attempted >= MAX_CALLS:
+            if attempted >= limit:
                 raise Stop("BUDGET")
             started = perf_counter_ns()
             try:
                 case = row.copy()
                 if phase != "consolidate":
                     case["timestamp"] = int(datetime.fromisoformat(case["occurred_at"]).timestamp())
+                arm = case.pop("prompt_arm", None)
                 request = {**contract("request", phase, case), "model": model}
+                if arm is not None:
+                    request = apply_prompt_arm(request, arm)
                 attempted += 1
                 slot["attempted"] = True
                 totals[f"{phase}_attempted"] += 1
@@ -340,9 +404,9 @@ def main():
     http_counts = Counter()
     public = {"slots": 0, "attempted": 0, "http_status_classes": http_counts}
     try:
-        manifest_bytes = MANIFEST.read_bytes()
+        manifest_bytes = manifest_path(requested_sha).read_bytes()
         plan = load_plan(mode, requested_sha, manifest_bytes)
-        public.update(slots=len(plan), manifest_sha256=MANIFEST_SHA256)
+        public.update(slots=len(plan), manifest_sha256=requested_sha)
         certificate = load_report_certificate()
         public["report_cert_sha256"] = REPORT_CERT_SHA256
         openssl = shutil.which("openssl")
