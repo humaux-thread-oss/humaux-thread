@@ -1,8 +1,8 @@
 //! `gateway::tests::mcp_forget` — G-M19-2/G-M19-3 over real loopback MCP (§33.10; §37.2).
 //! Depends-on: crates=[axum, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-protocol,
 //!   humaux-testkit, postgres, serde_json, tokio, uuid]; services=[HTTP(gateway), PostgreSQL(owner)
-//!   r=[control.confirm_tokens, control.deletion_requests, control.deletion_targets, control.erasure_ledger, ops.deletion_plan_steps, ops.memory_lifecycle_events, private.evidence_objects, private.identity_note_materializations, private.memory_evidence, private.memory_records, private.memory_version_anchors, private.note_heads, projection.stream_log]
-//!   w=[control.api_keys, control.confirm_tokens, control.deletion_requests, control.deletion_targets, control.erasure_ledger, ops.deletion_plan_steps, ops.maintenance_receipts, ops.memory_lifecycle_events, private.context_bindings, private.evidence_objects, private.memory_evidence, private.memory_records, private.memory_version_anchors, private.note_heads, projection.private_memory_points, projection.stream_checkpoints] x=[private.distill_output_identity, private.refuse_note_anchor_purge], PostgreSQL(role_gateway) w=[control.confirm_tokens] x=[control.deletion_request_freeze], PostgreSQL(role_maintenance) r=[control.deletion_requests, ops.deletion_plan_steps] x=[control.purge_deletion_request, control.sweep_confirm_tokens], PostgreSQL(role_migration_owner)]; env=[HUMAUX_GATEWAY_PG_DSN, HUMAUX_MAINTENANCE_PG_DSN, HUMAUX_TEST_PG_DSN];
+//!   r=[control.confirm_tokens, control.deletion_requests, control.deletion_targets, control.erasure_ledger, control.operation_receipts, control.usage_reservations, ops.deletion_plan_steps, ops.memory_lifecycle_events, ops.outbox, private.evidence_objects, private.events, private.identity_note_materializations, private.memory_evidence, private.memory_records, private.memory_version_anchors, private.note_heads, projection.stream_log]
+//!   w=[control.api_keys, control.confirm_tokens, control.deletion_requests, control.deletion_targets, control.erasure_ledger, ops.deletion_plan_steps, ops.maintenance_receipts, ops.memory_lifecycle_events, private.artifacts, private.context_bindings, private.event_identity, private.evidence_objects, private.evidence_sources, private.memory_consolidation_runs, private.memory_evidence, private.memory_records, private.memory_rollup_sources, private.memory_rollups, private.memory_version_anchors, private.note_heads, projection.private_memory_points, projection.stream_checkpoints] x=[private.distill_output_identity, private.guard_erased_evidence_anchor, private.refuse_note_anchor_purge], PostgreSQL(role_gateway) w=[control.confirm_tokens] x=[control.deletion_request_freeze], PostgreSQL(role_maintenance) r=[control.deletion_requests, ops.deletion_plan_steps] x=[control.purge_deletion_request, control.sweep_confirm_tokens, ops.record_deletion_plan_step], PostgreSQL(role_migration_owner)]; env=[HUMAUX_GATEWAY_PG_DSN, HUMAUX_MAINTENANCE_PG_DSN, HUMAUX_TEST_PG_DSN];
 //!   modules=[adapters::postgres, adapters::tests::support::operation_receipt_fixture, application::forget, contracts::retrieval_config,
 //!   domain::confirm, domain::context, domain::dataclass, domain::evidence, domain::identity, gateway::context, gateway::bootstrap, gateway::guard, gateway::limiter,
 //!   gateway::mcp_application, gateway::remember, humaux-testkit, protocol::edge, protocol::mcp, protocol::mcp_catalog, testkit::disposable]
@@ -157,8 +157,17 @@ async fn start(application: GatewayMcpApplication) -> (SocketAddr, tokio::task::
 
 /// §33.10: exercise the Memory tool through its HTTP wire contract.
 async fn call_memory(address: SocketAddr, bearer: &str, arguments: Value) -> (u16, Value) {
+    call_tool(address, bearer, "memory", arguments).await
+}
+
+async fn call_tool(
+    address: SocketAddr,
+    bearer: &str,
+    tool: &str,
+    arguments: Value,
+) -> (u16, Value) {
     let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
-    "name": "memory", "arguments": arguments, "_meta": {
+    "name": tool, "arguments": arguments, "_meta": {
         "io.modelcontextprotocol/protocolVersion": "2026-07-28",
         "io.modelcontextprotocol/clientInfo": {"name": "mcp-forget", "version": "1"},
         "io.modelcontextprotocol/clientCapabilities": {},
@@ -169,7 +178,7 @@ async fn call_memory(address: SocketAddr, bearer: &str, arguments: Value) -> (u1
     let request = format!(
         "POST /mcp HTTP/1.1\r\nConnection: close\r\nAccept: application/json, text/event-stream\r\n\
          Content-Type: application/json\r\nContent-Length: {}\r\nHost: {HOST}\r\nOrigin: {ORIGIN}\r\n\
-         MCP-Protocol-Version: 2026-07-28\r\nMcp-Method: tools/call\r\nMcp-Name: memory\r\n\
+         MCP-Protocol-Version: 2026-07-28\r\nMcp-Method: tools/call\r\nMcp-Name: {tool}\r\n\
          Authorization: {bearer}\r\n\r\n{body}",
         body.len()
     );
@@ -300,6 +309,12 @@ impl Drop for TestHandle {
             "DELETE FROM control.deletion_requests WHERE tenant_id=$1",
             "DELETE FROM control.confirm_tokens WHERE tenant_id=$1",
             "DELETE FROM ops.memory_lifecycle_events WHERE tenant_id=$1",
+            "DELETE FROM private.memory_rollup_sources s USING private.memory_rollups r \
+              WHERE r.rollup_id=s.rollup_id AND r.tenant_id=$1",
+            "DELETE FROM private.memory_rollups WHERE tenant_id=$1",
+            "DELETE FROM private.memory_consolidation_runs WHERE tenant_id=$1",
+            "DELETE FROM private.event_identity i USING private.evidence_objects e \
+              WHERE i.event_id=e.evidence_id AND e.tenant_id=$1 AND e.payload_sha256 IS NULL",
         ] {
             self.admin
                 .execute(sql, &[&tenant])
@@ -1009,13 +1024,14 @@ fn evidence_closure_private_root_ignores_hidden_dependencies() {
             |mut h| {
                 let hidden_added = locked_row.is_some();
                 pg19(&mut h);
-                let memory = seed(&mut h, "private root control");
+                let memory = unbound_memory(&mut h, "private root control");
                 let routed = h.workspace_id;
                 h.workspace_id = h.seed_workspace_with_id(Uuid::new_v4());
                 let hidden = seed(&mut h, "another workspace derivative");
                 h.workspace_id = routed;
                 let rig = Rig::new(&mut h);
                 let root = private_root(&mut h, &rig, memory);
+                attest_fixture_derivation(&mut h, memory, root);
                 refused(&get(&rig, &h, hidden), "NOT_FOUND");
 
                 let args = json!({"action":"forget", "evidence_ids":[root]});
@@ -1067,6 +1083,12 @@ fn evidence_closure_private_root_ignores_hidden_dependencies() {
                 assert_eq!(body["forgotten"], true);
                 assert_eq!(footprint(&mut h), (1, 1, 1, 1, 0));
                 refused(&get(&rig, &h, memory), "NOT_FOUND");
+                record_journal(&h, request);
+                let mut conn = purge_connection("HUMAUX_MAINTENANCE_PG_DSN");
+                let purge_outcome = purge(&mut conn, h.tenant_id, request).unwrap();
+                assert_eq!(purge_outcome, "PG_PURGED");
+                let second_purge = purge(&mut conn, h.tenant_id, request).unwrap();
+                assert_eq!(second_purge, "PG_ALREADY_PURGED");
                 let mut comparison = body.clone();
                 comparison
                     .as_object_mut()
@@ -1080,27 +1102,53 @@ fn evidence_closure_private_root_ignores_hidden_dependencies() {
                     pending,
                     request_state(&mut h, request),
                     footprint(&mut h),
+                    purge_outcome,
+                    second_purge,
                 );
                 if let Some(control) = &baseline {
                     assert_eq!(&witness, control);
                 } else {
                     baseline = Some(witness);
                 }
-                let survivor = h.admin.query_one(
-                    "SELECT status,superseded_by FROM private.memory_records WHERE memory_id=$1",
-                    &[&hidden],
-                ).expect("hidden derivative survives");
-                assert_eq!(
-                    survivor.get::<_, String>(0),
-                    if hidden_added { "superseded" } else { "active" }
-                );
-                assert_eq!(
-                    survivor.get::<_, Option<Uuid>>(1),
-                    hidden_added.then_some(memory)
-                );
+                assert_hidden_derivation_retained(&mut h, hidden, root, memory, hidden_added);
             },
         );
     }
+}
+
+fn assert_hidden_derivation_retained(
+    h: &mut Handle,
+    hidden: Uuid,
+    root: Uuid,
+    memory: Uuid,
+    hidden_added: bool,
+) {
+    let survivor = h
+        .admin
+        .query_one(
+            "SELECT status,superseded_by FROM private.memory_records WHERE memory_id=$1",
+            &[&hidden],
+        )
+        .expect("hidden derivative survives");
+    assert_eq!(
+        survivor.get::<_, String>(0),
+        if hidden_added { "superseded" } else { "active" }
+    );
+    assert_eq!(
+        survivor.get::<_, Option<Uuid>>(1),
+        hidden_added.then_some(memory)
+    );
+    assert_eq!(
+        h.admin.query_one(
+            "SELECT EXISTS(SELECT FROM private.memory_evidence me JOIN private.evidence_objects e
+                ON e.evidence_id=me.evidence_id WHERE me.memory_id=$1 AND me.evidence_id=$2
+                AND e.payload_sha256 IS NULL)
+                AND EXISTS(SELECT FROM private.memory_version_anchors
+                 WHERE memory_id=$3 AND live_memory_id IS NULL AND erased_derivation_identity IS NOT NULL)",
+            &[&hidden,&root,&memory],
+        ).unwrap().get::<_, bool>(0),
+        hidden_added, "an invisible derivative keeps both original identity references"
+    );
 }
 
 #[test]
@@ -1264,6 +1312,16 @@ fn pg19(h: &mut Handle) {
         .unwrap()
         .get(0);
     assert_eq!(version / 10_000, 19, "SEC-02a requires PG19");
+}
+
+fn attest_fixture_derivation(h: &mut Handle, memory: Uuid, root: Uuid) {
+    assert_eq!(h.admin.execute(
+        "UPDATE private.memory_version_anchors a
+           SET live_derivation_identity=private.distill_output_identity(m.tenant_id,$2,m.memory_type,m.content)
+          FROM private.memory_records m WHERE (a.tenant_id,a.memory_id)=(m.tenant_id,m.memory_id)
+           AND m.memory_id=$1",
+        &[&memory,&root],
+    ).unwrap(), 1);
 }
 
 fn unbound_memory(h: &mut Handle, title: &str) -> Uuid {
@@ -1968,49 +2026,667 @@ fn sec02a_purge_door_not_executable_by_gateway() {
 }
 
 #[test]
-fn sec02a_purge_preserves_confirmed_evidence_closure() {
-    run_db_fixture::<Fixture, _>(
-        "sec02a_purge_preserves_confirmed_evidence_closure",
-        |mut h| {
-            pg19(&mut h);
-            let memory = seed(&mut h, "held Evidence closure");
-            let rig = Rig::new(&mut h);
-            let source = private_root(&mut h, &rig, memory);
-            let (request, token) =
-                prepare(&rig, &h, json!({"action":"forget","evidence_ids":[source]}));
-            let principal_proof = |h: &mut Handle| -> Option<Uuid> {
-                h.admin.query_one(
+fn evidence_closure_purge_holds_missing_derivation_identity() {
+    assert_evidence_closure_holds_unproved_derivation(
+        "evidence_closure_purge_holds_missing_derivation_identity",
+        false,
+    );
+}
+
+#[test]
+fn evidence_closure_purge_holds_mismatched_derivation_identity() {
+    assert_evidence_closure_holds_unproved_derivation(
+        "evidence_closure_purge_holds_mismatched_derivation_identity",
+        true,
+    );
+}
+
+fn assert_evidence_closure_holds_unproved_derivation(name: &str, mismatched: bool) {
+    run_db_fixture::<Fixture, _>(name, |mut h| {
+        pg19(&mut h);
+        let memory = unbound_memory(&mut h, "held Evidence closure");
+        let rig = Rig::new(&mut h);
+        let source = private_root(&mut h, &rig, memory);
+        if mismatched {
+            attest_fixture_derivation(&mut h, memory, source);
+            assert_eq!(
+                h.admin
+                    .execute(
+                        "UPDATE private.memory_version_anchors
+                        SET live_derivation_identity=set_byte(live_derivation_identity,0,
+                            get_byte(live_derivation_identity,0) # 1)
+                      WHERE memory_id=$1",
+                        &[&memory],
+                    )
+                    .unwrap(),
+                1
+            );
+        }
+        let (request, token) =
+            prepare(&rig, &h, json!({"action":"forget","evidence_ids":[source]}));
+        let principal_proof = |h: &mut Handle| -> Option<Uuid> {
+            h.admin.query_one(
                     "SELECT erasure_principal_id FROM control.deletion_targets WHERE request_id=$1 AND kind='EVIDENCE' AND id=$2",
                     &[&request, &source],
                 ).expect("exact frozen Evidence target").get(0)
-            };
-            assert_eq!(principal_proof(&mut h), Some(rig.principal_id));
+        };
+        assert_eq!(principal_proof(&mut h), Some(rig.principal_id));
+        assert_eq!(
+            structured(&accept(&rig, &h, request, &token))["forgotten"],
+            true
+        );
+        assert_eq!(principal_proof(&mut h), Some(rig.principal_id));
+        record_journal(&h, request);
+        let tenant = h.tenant_id;
+        let mut conn = purge_connection("HUMAUX_MAINTENANCE_PG_DSN");
+        let outcome = purge(&mut conn, tenant, request);
+        assert_eq!(
+            outcome.as_deref().map_err(|e| format!("{e:?}")),
+            Ok("PG_HOLD"),
+            "{name}"
+        );
+        assert_eq!(physical_memory(&mut h, tenant), [memory]);
+        let held: bool = h
+            .admin
+            .query_one(
+                "SELECT EXISTS(SELECT FROM private.evidence_objects WHERE evidence_id=$1) \
+              AND NOT EXISTS(SELECT FROM ops.deletion_plan_steps WHERE deletion_request_id=$2)",
+                &[&source, &request],
+            )
+            .unwrap()
+            .get(0);
+        assert!(held);
+    });
+}
+
+#[test]
+fn evidence_closure_purges_frozen_root_payload_on_pg19() {
+    run_db_fixture::<Fixture, _>(
+        "evidence_closure_purges_frozen_root_payload_on_pg19",
+        |mut h| {
+            pg19(&mut h);
+            let rig = Rig::new(&mut h);
+            let put = json!({"action":"put", "content":"ec3 distinctive source payload",
+                "visibility_class":"USER_PRIVATE", "workspace_id":h.workspace_id,
+                "idempotency_key":Uuid::new_v4()});
+            let rt = h.rt.handle().clone();
+            let put_call =
+                || rt.block_on(call_tool(rig.address, &rig.bearer, "remember", put.clone()));
+            let accepted_put = put_call();
+            let accepted = structured(&accepted_put);
+            let root: Uuid = serde_json::from_value(accepted["evidence_id"].clone()).unwrap();
+            let outbox_identity = "SELECT to_jsonb(o) FROM ops.outbox o WHERE evidence_id=$1";
+            let original: Value = h.admin.query_one(outbox_identity, &[&root]).unwrap().get(0);
+            let original_fingerprint: String = h.admin.query_one(
+                "SELECT request_fingerprint FROM control.operation_receipts WHERE evidence_id=$1",
+                &[&root],
+            ).unwrap().get(0);
+            let tenant = h.tenant_id;
+            let user = h.user_id;
+            assert_eq!(
+                h.admin
+                    .execute(
+                        "INSERT INTO private.evidence_sources
+                    (tenant_id,owner_user_id,source_kind,object_key_d16,evidence_id,payload_sha256)
+                 SELECT $1,$2,2,decode(repeat('ab',16),'hex'),evidence_id,payload_sha256
+                  FROM private.evidence_objects WHERE evidence_id=$3",
+                        &[&tenant, &user, &root],
+                    )
+                    .unwrap(),
+                1
+            );
+            let consistency = &accepted["consistency_token"];
+            let context = json!({"action":"assemble", "workspace_id":h.workspace_id, "consistency_token":consistency});
+            let before = h.rt.block_on(call_tool(
+                rig.address,
+                &rig.bearer,
+                "context",
+                context.clone(),
+            ));
+            assert_eq!(
+                structured(&before)["recent_evidence"][0]["evidence_id"],
+                json!(root)
+            );
+            let (request, token) =
+                prepare(&rig, &h, json!({"action":"forget","evidence_ids":[root]}));
             assert_eq!(
                 structured(&accept(&rig, &h, request, &token))["forgotten"],
                 true
             );
-            assert_eq!(principal_proof(&mut h), Some(rig.principal_id));
+            let mut conn = purge_connection("HUMAUX_MAINTENANCE_PG_DSN");
+            assert_eq!(
+                purge(&mut conn, h.tenant_id, request).unwrap(),
+                "JOURNAL_RECEIPT_REQUIRED"
+            );
+            record_journal(&h, request);
+            assert_eq!(purge(&mut conn, h.tenant_id, request).unwrap(), "PG_PURGED");
+            assert_eq!(
+                purge(&mut conn, h.tenant_id, request).unwrap(),
+                "PG_ALREADY_PURGED"
+            );
+            let census: Value = h.admin.query_one(
+                "SELECT jsonb_build_array(
+                    (SELECT jsonb_strip_nulls(to_jsonb(e)) -
+                       ARRAY['evidence_id','tenant_id','occurred_at','observed_at','created_at']
+                       FROM private.evidence_objects e WHERE evidence_id=$1),
+                    (SELECT count(*) FROM private.events WHERE event_id=$1),
+                    (SELECT count(*) FROM ops.outbox WHERE evidence_id=$1),
+                    (SELECT count(*) FROM control.operation_receipts WHERE evidence_id=$1),
+                    (SELECT count(*) FROM private.evidence_sources WHERE evidence_id=$1),
+                    (SELECT count(*) FROM control.deletion_targets WHERE request_id=$2 AND erasure_principal_id IS NOT NULL),
+                    (SELECT state FROM control.deletion_requests WHERE deletion_request_id=$2),
+                    (SELECT completed_at IS NULL FROM control.deletion_requests WHERE deletion_request_id=$2)
+                )", &[&root,&request],
+            ).unwrap().get(0);
+            assert_eq!(census, json!([{}, 0, 1, 0, 0, 0, "REQUESTED", true]));
+            let retained: Value = h.admin.query_one(outbox_identity, &[&root]).unwrap().get(0);
+            assert_eq!(
+                retained, original,
+                "strict proof uses the original outbox row"
+            );
+            assert_pending_fingerprint_census(&mut h, root, request, &original_fingerprint);
+            let after =
+                h.rt.block_on(call_tool(rig.address, &rig.bearer, "context", context));
+            let after = structured(&after);
+            assert!(after.get("recent_evidence").is_none(), "{after}");
+            assert!(!after.to_string().contains(&root.to_string()), "{after}");
+            refused(&put_call(), "NOT_FOUND");
+        },
+    );
+}
+
+fn assert_pending_fingerprint_census(h: &mut Handle, root: Uuid, request: Uuid, fingerprint: &str) {
+    let remaining: Value = h.admin.query_one(
+        "SELECT jsonb_build_array(
+            (SELECT detail FROM ops.deletion_plan_steps WHERE deletion_request_id=$2 AND step='AUTHORITY_ROWS'),
+            EXISTS (SELECT FROM control.operation_receipts r
+              JOIN ops.outbox o USING (tenant_id,commit_seq)
+              JOIN control.usage_reservations u
+                ON (u.tenant_id,u.reservation_id)=(r.tenant_id,r.reservation_id)
+             WHERE o.evidence_id=$1 AND r.evidence_id IS NULL
+               AND r.request_fingerprint=$3 AND u.request_fingerprint=$3 AND u.status='CONSUMED'),
+            EXISTS (SELECT FROM private.event_identity WHERE event_id=$1)
+        )", &[&root,&request,&fingerprint],
+    ).unwrap().get(0);
+    assert_eq!(
+        remaining,
+        json!(["REQUEST_FINGERPRINT_PENDING", true, true])
+    );
+}
+
+#[test]
+fn evidence_closure_pending_fingerprint_blocks_owner_completion() {
+    for pending in [true, false] {
+        run_db_fixture::<Fixture, _>(
+            "evidence_closure_pending_fingerprint_blocks_owner_completion",
+            |mut h| {
+                pg19(&mut h);
+                let rig = Rig::new(&mut h);
+                let root = if pending {
+                    let put = json!({"action":"put", "content":"r70 completion guard fixture",
+                        "visibility_class":"USER_PRIVATE", "workspace_id":h.workspace_id,
+                        "idempotency_key":Uuid::new_v4()});
+                    let accepted =
+                        h.rt.block_on(call_tool(rig.address, &rig.bearer, "remember", put));
+                    serde_json::from_value(structured(&accepted)["evidence_id"].clone()).unwrap()
+                } else {
+                    let memory = unbound_memory(&mut h, "r70 completion control");
+                    let root = private_root(&mut h, &rig, memory);
+                    attest_fixture_derivation(&mut h, memory, root);
+                    root
+                };
+                let (request, token) =
+                    prepare(&rig, &h, json!({"action":"forget","evidence_ids":[root]}));
+                assert_eq!(
+                    structured(&accept(&rig, &h, request, &token))["forgotten"],
+                    true
+                );
+                record_journal(&h, request);
+                let mut maintenance = purge_connection("HUMAUX_MAINTENANCE_PG_DSN");
+                assert_eq!(
+                    purge(&mut maintenance, h.tenant_id, request).unwrap(),
+                    "PG_PURGED"
+                );
+                let detail: Option<String> = h.admin.query_one(
+                    "SELECT detail FROM ops.deletion_plan_steps WHERE deletion_request_id=$1 AND step='AUTHORITY_ROWS'",
+                    &[&request],
+                ).unwrap().get(0);
+                assert_eq!(
+                    detail.as_deref(),
+                    pending.then_some("REQUEST_FINGERPRINT_PENDING")
+                );
+                assert_owner_completion_boundary(&mut h, request, pending);
+            },
+        );
+    }
+}
+
+#[track_caller]
+fn assert_owner_completion_boundary(h: &mut Handle, request: Uuid, pending: bool) {
+    let before = request_state(h, request);
+    let tenant = h.tenant_id;
+    let mut txn = h.admin.transaction().unwrap();
+    set_purge_tenant(&mut txn, tenant).unwrap();
+    // dep: PostgreSQL(role_migration_owner) — production identity in a rollback-only completion fixture.
+    txn.batch_execute("SET LOCAL ROLE role_migration_owner")
+        .unwrap();
+    txn.query_one(
+        "SELECT set_config('humaux.evidence_purge_request',$1,true)",
+        &[&Uuid::new_v4().to_string()],
+    )
+    .unwrap();
+    for state in ["COMPLETED", "PARTIAL_CANNOT_ERASE", "FAILED"] {
+        let mut attempt = txn.transaction().unwrap();
+        let outcome = attempt.execute(
+            "UPDATE control.deletion_requests SET state=$2,completed_at=clock_timestamp() WHERE deletion_request_id=$1",
+            &[&request,&state],
+        );
+        if pending {
+            let denial = outcome
+                .as_ref()
+                .err()
+                .and_then(postgres::Error::as_db_error);
+            assert_eq!(
+                denial.map(|e| (e.code().code(), e.message(), e.detail())),
+                Some(("23514", "deletion request cannot be completed", None)),
+                "pending census must reject actual owner UPDATE to {state}"
+            );
+        } else {
+            assert_eq!(
+                outcome.unwrap(),
+                1,
+                "the no-pending control reaches {state}"
+            );
+        }
+        attempt.rollback().unwrap();
+    }
+    txn.rollback().unwrap();
+    assert_eq!(request_state(h, request), before);
+}
+
+#[test]
+fn evidence_closure_purge_refuses_withdrawn_root_proof() {
+    run_db_fixture::<Fixture, _>(
+        "evidence_closure_purge_refuses_withdrawn_root_proof",
+        |mut h| {
+            pg19(&mut h);
+            let memory = unbound_memory(&mut h, "ec3 withdrawn root proof");
+            let rig = Rig::new(&mut h);
+            let root = private_root(&mut h, &rig, memory);
+            attest_fixture_derivation(&mut h, memory, root);
+            let (request, token) =
+                prepare(&rig, &h, json!({"action":"forget","evidence_ids":[root]}));
+            assert_eq!(
+                structured(&accept(&rig, &h, request, &token))["forgotten"],
+                true
+            );
+            record_journal(&h, request);
+            assert_eq!(h.admin.execute(
+            "UPDATE private.evidence_objects SET origin_principal_id=NULL WHERE evidence_id=$1",
+            &[&root],
+        ).unwrap(), 1);
+            let mut conn = purge_connection("HUMAUX_MAINTENANCE_PG_DSN");
+            assert_eq!(purge(&mut conn, h.tenant_id, request).unwrap(), "PG_HOLD");
+            assert_eq!(footprint(&mut h), (1, 1, 1, 1, 0));
+            let pending: bool = h.admin.query_one(
+            "SELECT EXISTS(SELECT FROM private.evidence_objects WHERE evidence_id=$1 AND payload_sha256 IS NOT NULL)
+              AND EXISTS(SELECT FROM private.memory_records WHERE memory_id=$2 AND status='revoked')",
+            &[&root,&memory],
+        ).unwrap().get(0);
+            assert!(
+                pending,
+                "withdrawn root authority leaves the entire frozen payload pending"
+            );
+        },
+    );
+}
+
+#[test]
+fn evidence_closure_purge_checks_live_census_on_replay() {
+    run_db_fixture::<Fixture, _>(
+        "evidence_closure_purge_checks_live_census_on_replay",
+        |mut h| {
+            pg19(&mut h);
+            let memory = unbound_memory(&mut h, "ec3 stale authority step");
+            let rig = Rig::new(&mut h);
+            let root = private_root(&mut h, &rig, memory);
+            let (request, token) =
+                prepare(&rig, &h, json!({"action":"forget","evidence_ids":[root]}));
+            assert_eq!(
+                structured(&accept(&rig, &h, request, &token))["forgotten"],
+                true
+            );
             record_journal(&h, request);
             let tenant = h.tenant_id;
             let mut conn = purge_connection("HUMAUX_MAINTENANCE_PG_DSN");
-            let outcome = purge(&mut conn, tenant, request);
+            let mut txn = conn.transaction().unwrap();
+            set_purge_tenant(&mut txn, tenant).unwrap();
+            let recorded: bool = txn.query_one(
+            "SELECT ops.record_deletion_plan_step($1,$2,'AUTHORITY_ROWS',2::smallint,'DONE',NULL)",
+            &[&request,&tenant],
+        ).unwrap().get(0);
+            assert!(recorded);
+            let attempted: String = txn.query_one(PURGE_MEMORY, &[&request]).unwrap().get(0);
             assert_eq!(
-                outcome.as_deref().map_err(|e| format!("{e:?}")),
-                Ok("SCOPE_HELD")
+                attempted, "PG_HOLD",
+                "a step receipt cannot stand in for live census"
             );
+            txn.rollback().unwrap();
             assert_eq!(physical_memory(&mut h, tenant), [memory]);
-            let held: bool = h
+        },
+    );
+}
+
+#[test]
+fn evidence_closure_purge_marker_confers_no_runtime_write() {
+    run_db_fixture::<Fixture, _>(
+        "evidence_closure_purge_marker_confers_no_runtime_write",
+        |mut h| {
+            pg19(&mut h);
+            let memory = unbound_memory(&mut h, "ec3 marker");
+            let rig = Rig::new(&mut h);
+            let root = private_root(&mut h, &rig, memory);
+            let (request, _) = prepare(&rig, &h, json!({"action":"forget","evidence_ids":[root]}));
+            for role_dsn in ["HUMAUX_GATEWAY_PG_DSN", "HUMAUX_MAINTENANCE_PG_DSN"] {
+                let mut conn = purge_connection(role_dsn);
+                let mut txn = conn.transaction().unwrap();
+                set_purge_tenant(&mut txn, h.tenant_id).unwrap();
+                txn.query_one(
+                    "SELECT set_config('humaux.evidence_purge_request',$1,true)",
+                    &[&request.to_string()],
+                )
+                .unwrap();
+                assert_eq!(
+                    txn.execute(
+                        "DELETE FROM private.evidence_objects WHERE evidence_id=$1",
+                        &[&root]
+                    )
+                    .unwrap_err()
+                    .code(),
+                    Some(&postgres::error::SqlState::INSUFFICIENT_PRIVILEGE)
+                );
+                txn.rollback().unwrap();
+            }
+            let mut conn = purge_connection("HUMAUX_GATEWAY_PG_DSN");
+            let mut txn = conn.transaction().unwrap();
+            set_purge_tenant(&mut txn, h.tenant_id).unwrap();
+            txn.query_one(
+                "SELECT set_config('humaux.evidence_purge_request',$1,true)",
+                &[&request.to_string()],
+            )
+            .unwrap();
+            let denial = txn
+                .execute(
+                    "INSERT INTO private.evidence_objects (tenant_id) VALUES ($1)",
+                    &[&h.tenant_id],
+                )
+                .unwrap_err();
+            assert_eq!(
+                denial.code(),
+                Some(&postgres::error::SqlState::INSUFFICIENT_PRIVILEGE)
+            );
+            assert_eq!(
+                denial.as_db_error().unwrap().message(),
+                "Evidence erasure requires the purge owner"
+            );
+            txn.rollback().unwrap();
+            assert_anchor_guard_rejects_runtime_update(&mut h, root, request);
+            let mut maintenance = purge_connection("HUMAUX_MAINTENANCE_PG_DSN");
+            assert_eq!(
+                purge(&mut maintenance, h.tenant_id, request).unwrap(),
+                "REQUEST_NOT_ELIGIBLE"
+            );
+            assert_eq!(footprint(&mut h), (0, 0, 0, 0, 0));
+        },
+    );
+}
+
+fn assert_anchor_guard_rejects_runtime_update(h: &mut Handle, root: Uuid, request: Uuid) {
+    // dep: PostgreSQL(owner) — the throwaway table isolates the production trigger from relation ACLs.
+    let mut probe = h.admin.transaction().unwrap();
+    probe.batch_execute(
+        "CREATE TEMP TABLE ec3_anchor_probe AS SELECT * FROM private.evidence_objects WITH NO DATA;
+         CREATE TRIGGER ec3_anchor_guard BEFORE UPDATE ON pg_temp.ec3_anchor_probe
+           FOR EACH ROW EXECUTE FUNCTION private.guard_erased_evidence_anchor();
+         GRANT UPDATE ON pg_temp.ec3_anchor_probe TO role_gateway;",
+    ).unwrap();
+    assert_eq!(probe.execute(
+        "INSERT INTO pg_temp.ec3_anchor_probe SELECT * FROM private.evidence_objects WHERE evidence_id=$1",
+        &[&root],
+    ).unwrap(), 1);
+    // dep: PostgreSQL(role_gateway) — the temp grant allows UPDATE to reach the invoker trigger.
+    probe.batch_execute("SET LOCAL ROLE role_gateway").unwrap();
+    probe
+        .query_one(
+            "SELECT set_config('humaux.evidence_purge_request',$1,true)",
+            &[&request.to_string()],
+        )
+        .unwrap();
+    let denial = probe
+        .execute(
+            "UPDATE pg_temp.ec3_anchor_probe SET payload_sha256=NULL",
+            &[],
+        )
+        .unwrap_err();
+    let denial = denial.as_db_error().unwrap();
+    assert_eq!(
+        (denial.code().code(), denial.message()),
+        ("42501", "Evidence erasure requires the purge owner")
+    );
+    probe.rollback().unwrap();
+}
+
+#[test]
+fn evidence_closure_artifact_locator_waits_for_object_bytes_receipt() {
+    run_db_fixture::<Fixture, _>(
+        "evidence_closure_artifact_locator_waits_for_object_bytes_receipt",
+        |mut h| {
+            pg19(&mut h);
+            let memory = unbound_memory(&mut h, "ec3 artifact");
+            let rig = Rig::new(&mut h);
+            let root = private_root(&mut h, &rig, memory);
+            attest_fixture_derivation(&mut h, memory, root);
+            h.admin.execute("UPDATE private.evidence_objects SET evidence_kind='ARTIFACT' WHERE evidence_id=$1", &[&root]).unwrap();
+            h.admin
+                .execute(
+                    "INSERT INTO private.artifacts (artifact_id,artifact_kind,object_locator)
+             VALUES($1,'TEXT','fixture/erased-artifact')",
+                    &[&root],
+                )
+                .unwrap();
+            let (request, token) =
+                prepare(&rig, &h, json!({"action":"forget","evidence_ids":[root]}));
+            assert_eq!(
+                structured(&accept(&rig, &h, request, &token))["forgotten"],
+                true
+            );
+            record_journal(&h, request);
+            let tenant = h.tenant_id;
+            let mut conn = purge_connection("HUMAUX_MAINTENANCE_PG_DSN");
+            assert_eq!(purge(&mut conn, tenant, request).unwrap(), "PG_HOLD");
+            let locator: String = h
                 .admin
                 .query_one(
-                    "SELECT EXISTS(SELECT FROM private.evidence_objects WHERE evidence_id=$1) \
-              AND NOT EXISTS(SELECT FROM ops.deletion_plan_steps WHERE deletion_request_id=$2)",
-                    &[&source, &request],
+                    "SELECT object_locator FROM private.artifacts WHERE artifact_id=$1",
+                    &[&root],
                 )
                 .unwrap()
                 .get(0);
-            assert!(held);
+            assert_eq!(locator, "fixture/erased-artifact");
+            let mut txn = conn.transaction().unwrap();
+            set_purge_tenant(&mut txn, tenant).unwrap();
+            let recorded: bool = txn.query_one(
+            "SELECT ops.record_deletion_plan_step($1,$2,'OBJECT_BYTES',6::smallint,'DONE',NULL)",
+            &[&request,&tenant],
+        ).unwrap().get(0);
+            assert!(recorded);
+            txn.commit().unwrap();
+            assert_eq!(purge(&mut conn, tenant, request).unwrap(), "PG_PURGED");
+            assert!(
+                h.admin
+                    .query_opt(
+                        "SELECT object_locator FROM private.artifacts WHERE artifact_id=$1",
+                        &[&root],
+                    )
+                    .unwrap()
+                    .is_none()
+            );
         },
     );
+}
+
+#[test]
+fn evidence_closure_protected_rollup_keeps_public_request_pending() {
+    let mut control = None;
+    for protected in [false, true] {
+        run_db_fixture::<Fixture, _>(
+            "evidence_closure_protected_rollup_keeps_public_request_pending",
+            |mut h| {
+                pg19(&mut h);
+                let memory = unbound_memory(&mut h, "ec3 protected rollup source");
+                let rig = Rig::new(&mut h);
+                let root = private_root(&mut h, &rig, memory);
+                attest_fixture_derivation(&mut h, memory, root);
+                let tenant = h.tenant_id;
+                let domain = h.reasoning_domain_id;
+                let rollup = Uuid::new_v4();
+                if protected {
+                    let hidden_workspace = h.seed_workspace_with_id(Uuid::new_v4());
+                    h.admin.execute(
+                    "WITH run AS (
+                      INSERT INTO private.memory_consolidation_runs (tenant_id,reasoning_domain_id,workspace_id)
+                       VALUES($1,$2,$3) RETURNING run_id
+                    ) INSERT INTO private.memory_rollups (
+                       tenant_id,rollup_id,run_id,content,authority_class,visibility_class,visibility_workspace_id
+                    ) SELECT $1,$4,run_id,'{}'::jsonb,'ProjectConstraint','WORKSPACE_SHARED',$3 FROM run",
+                    &[&tenant,&domain,&hidden_workspace,&rollup],
+                ).unwrap();
+                    h.admin.execute(
+                    "INSERT INTO private.memory_rollup_sources (rollup_id,memory_id,evidence_id)
+                     VALUES($1,$2,$3)",
+                    &[&rollup,&memory,&root],
+                ).unwrap();
+                }
+                let (request, token) =
+                    prepare(&rig, &h, json!({"action":"forget","evidence_ids":[root]}));
+                let accepted = accept(&rig, &h, request, &token);
+                assert_eq!(structured(&accepted)["forgotten"], true);
+                record_journal(&h, request);
+                if protected {
+                    let mut conn = purge_connection("HUMAUX_MAINTENANCE_PG_DSN");
+                    assert_eq!(purge(&mut conn, tenant, request).unwrap(), "PG_HOLD");
+                }
+                let state: Value = h.admin.query_one(
+                "SELECT jsonb_build_array(
+                    (SELECT payload_sha256 IS NOT NULL FROM private.evidence_objects WHERE evidence_id=$1),
+                    (SELECT status FROM private.memory_records WHERE memory_id=$2),
+                    (SELECT count(*) FROM ops.memory_lifecycle_events WHERE memory_id=$2 AND op='ERASE'),
+                    (SELECT count(*) FROM ops.deletion_plan_steps WHERE deletion_request_id=$3),
+                    (SELECT count(*) FROM private.memory_rollup_sources WHERE rollup_id=$4 AND memory_id=$2 AND evidence_id=$1)
+                )", &[&root,&memory,&request,&rollup],
+            ).unwrap().get(0);
+                assert_eq!(state, json!([true, "revoked", 0, 0, u32::from(protected)]));
+                refused(&get(&rig, &h, memory), "NOT_FOUND");
+                let retry = accept(&rig, &h, request, &token);
+                let mut receipt = structured(&accepted).clone();
+                receipt["deletion_request_id"] = json!("matches request");
+                let observed = (receipt, retry, request_state(&mut h, request));
+                if let Some(expected) = &control {
+                    assert_eq!(&observed, expected);
+                } else {
+                    control = Some(observed);
+                }
+            },
+        );
+    }
+}
+
+#[test]
+fn evidence_closure_hidden_duplicate_derivation_keeps_public_request_pending() {
+    let mut control = None;
+    for duplicate in [false, true] {
+        run_db_fixture::<Fixture, _>(
+            "evidence_closure_hidden_duplicate_derivation_keeps_public_request_pending",
+            |mut h| {
+                pg19(&mut h);
+                let tenant = h.tenant_id;
+                let allowed = h.workspace_id;
+                let memory = unbound_memory(&mut h, "identical derivation");
+                h.workspace_id = h.seed_workspace_with_id(Uuid::new_v4());
+                let hidden = unbound_memory(&mut h, "identical derivation");
+                h.workspace_id = allowed;
+                let rig = Rig::new(&mut h);
+                let root = private_root(&mut h, &rig, memory);
+                attest_fixture_derivation(&mut h, memory, root);
+                if duplicate {
+                    assert_eq!(h.admin.execute(
+                        "UPDATE private.memory_evidence SET evidence_id=$1 WHERE memory_id=$2 AND role='PRIMARY'",
+                        &[&root,&hidden],
+                    ).unwrap(), 1);
+                    attest_fixture_derivation(&mut h, hidden, root);
+                }
+                refused(&get(&rig, &h, hidden), "NOT_FOUND");
+                let (request, token) =
+                    prepare(&rig, &h, json!({"action":"forget","evidence_ids":[root]}));
+                let accepted = accept(&rig, &h, request, &token);
+                assert_eq!(structured(&accepted)["forgotten"], true);
+                assert_eq!(footprint(&mut h), (1, 1, 1, 1, 0));
+                record_journal(&h, request);
+                let before = duplicate_derivation_state(&mut h, memory, hidden);
+                assert_eq!(before[0][0], before[1][0], "both payloads are identical");
+                assert_eq!(before[0][1], before[1][1], "both types are identical");
+                if duplicate {
+                    assert_eq!(before[0][2], before[1][2], "both use the same source");
+                    assert_ne!(before[0][3], Value::Null, "live identity is attested");
+                    assert_eq!(before[0][3], before[1][3], "both derive the same identity");
+                    let mut conn = purge_connection("HUMAUX_MAINTENANCE_PG_DSN");
+                    assert_eq!(purge(&mut conn, tenant, request).unwrap(), "PG_HOLD");
+                }
+                assert_eq!(
+                    duplicate_derivation_state(&mut h, memory, hidden),
+                    before,
+                    "both payloads, derivation identities and source references survive",
+                );
+                assert_eq!(footprint(&mut h), (1, 1, 1, 1, 0));
+                let root_live: bool = h.admin.query_one(
+                    "SELECT payload_sha256 IS NOT NULL
+                           AND NOT EXISTS (SELECT FROM ops.deletion_plan_steps WHERE deletion_request_id=$2)
+                      FROM private.evidence_objects WHERE evidence_id=$1",
+                    &[&root,&request],
+                ).unwrap().get(0);
+                assert!(
+                    root_live,
+                    "root payload stays live and no physical step is recorded"
+                );
+                let mut receipt = structured(&accepted).clone();
+                receipt["deletion_request_id"] = json!("matches request");
+                let observed = (
+                    receipt,
+                    get(&rig, &h, hidden),
+                    accept(&rig, &h, request, &token),
+                    request_state(&mut h, request),
+                );
+                if let Some(expected) = &control {
+                    assert_eq!(&observed, expected);
+                } else {
+                    control = Some(observed);
+                }
+            },
+        );
+    }
+}
+
+fn duplicate_derivation_state(h: &mut Handle, memory: Uuid, hidden: Uuid) -> Value {
+    h.admin.query_one(
+        "SELECT jsonb_agg(jsonb_build_array(m.content,m.memory_type,me.evidence_id,
+                    encode(a.live_derivation_identity,'hex'), m.status, a.erased_derivation_identity)
+                    ORDER BY m.memory_id)
+           FROM private.memory_records m
+           JOIN private.memory_version_anchors a USING (tenant_id,memory_id)
+           JOIN private.memory_evidence me USING (memory_id)
+          WHERE m.memory_id IN ($1,$2) AND me.role='PRIMARY'",
+        &[&memory,&hidden],
+    ).unwrap().get(0)
 }
 
 fn seed_note(h: &mut Handle, rig: &Rig) -> (Uuid, Uuid) {
@@ -2225,6 +2901,49 @@ fn sec02a_note_anchor_guard_rejects_runtime_marker() {
                 );
                 probe.rollback().unwrap();
             }
+        },
+    );
+}
+
+#[test]
+fn evidence_closure_census_marker_alone_blocks_owner_completion() {
+    run_db_fixture::<Fixture, _>(
+        "evidence_closure_census_marker_alone_blocks_owner_completion",
+        |mut h| {
+            pg19(&mut h);
+            let rig = Rig::new(&mut h);
+            let memory = unbound_memory(&mut h, "r70 census marker only");
+            let root = private_root(&mut h, &rig, memory);
+            attest_fixture_derivation(&mut h, memory, root);
+            let (request, token) =
+                prepare(&rig, &h, json!({"action":"forget","evidence_ids":[root]}));
+            assert_eq!(
+                structured(&accept(&rig, &h, request, &token))["forgotten"],
+                true
+            );
+            record_journal(&h, request);
+            let mut maintenance = purge_connection("HUMAUX_MAINTENANCE_PG_DSN");
+            let tenant = h.tenant_id;
+            assert_eq!(
+                purge(&mut maintenance, tenant, request).unwrap(),
+                "PG_PURGED"
+            );
+
+            assert_owner_completion_boundary(&mut h, request, false);
+            assert_eq!(
+                h.admin.execute(
+                    "UPDATE ops.deletion_plan_steps SET detail='REQUEST_FINGERPRINT_PENDING'
+                     WHERE tenant_id=$1 AND deletion_request_id=$2 AND step='AUTHORITY_ROWS'
+                       AND detail IS NULL AND NOT EXISTS (
+                           SELECT FROM ops.outbox o JOIN control.operation_receipts r USING (tenant_id,commit_seq)
+                            WHERE o.tenant_id=$1 AND o.evidence_id=$3 AND o.event_type='EVIDENCE_ACCEPTED'
+                       )",
+                    &[&tenant, &request, &root],
+                ).unwrap(),
+                1,
+                "the fixture adds exactly one marker with no live fingerprint association"
+            );
+            assert_owner_completion_boundary(&mut h, request, true);
         },
     );
 }
