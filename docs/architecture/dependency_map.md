@@ -10934,7 +10934,6 @@ written by:
 
 executed by:
 - (no process): `gateway::tests::mcp_forget`
-- (no process): `private-worker::tests::distill_hop_e2e`
 
 ### `private.distill_output_live`
 read by:
@@ -12301,12 +12300,12 @@ executed by:
 ### `private.memory_version_anchors`
 read by:
 - (no process): `gateway::tests::mcp_forget`
+- (no process): `private-worker::tests::distill_hop_e2e`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
 - (no process): `gateway::tests::mcp_forget`
-- (no process): `private-worker::tests::distill_hop_e2e`
 
 executed by:
 

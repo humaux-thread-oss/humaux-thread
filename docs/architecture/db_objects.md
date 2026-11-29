@@ -11396,7 +11396,6 @@ written by:
 
 executed by:
 - (no process): `gateway::tests::mcp_forget`
-- (no process): `private-worker::tests::distill_hop_e2e`
 
 ### `private.distill_output_live`
 - kind: function (SECURITY DEFINER)
@@ -13662,12 +13661,12 @@ foreign keys (outgoing):
 
 read by:
 - (no process): `gateway::tests::mcp_forget`
+- (no process): `private-worker::tests::distill_hop_e2e`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
 - (no process): `gateway::tests::mcp_forget`
-- (no process): `private-worker::tests::distill_hop_e2e`
 
 executed by:
 
@@ -14179,6 +14178,22 @@ executed by:
 - process(humaux-private-worker): `adapters::read_materialize`
 - process(humaux-retrieval-worker): `adapters::attribution_repo`
 - process(humaux-retrieval-worker): `adapters::read_materialize`
+
+### `private.record_distill_derivation_identity`
+- kind: function (SECURITY DEFINER)
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0323_distill_derivation_identity
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
 
 ### `private.refuse_note_anchor_purge`
 - kind: function

@@ -1,0 +1,25 @@
+migration_id = "0323_distill_derivation_identity"
+class = "EXPAND_CONTRACT"
+
+precheck = """
+SELECT to_regprocedure('private.record_distill_derivation_identity()') IS NULL
+   AND to_regprocedure('private.distill_output_identity(uuid,uuid,text,jsonb)') IS NOT NULL
+   AND to_regclass('private.memory_version_anchors') IS NOT NULL AS precheck_ok
+"""
+
+postcheck = """
+SELECT EXISTS (
+    SELECT FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
+     WHERE t.tgrelid = 'private.memory_records'::regclass
+       AND t.tgname = 'memory_records_distill_derivation_identity'
+       AND t.tgfoid = 'private.record_distill_derivation_identity()'::regprocedure
+       AND t.tgtype = 5 AND t.tgenabled = 'O' AND t.tgdeferrable AND t.tginitdeferred
+       AND t.tgqual IS NOT NULL
+       AND p.proowner = 'role_migration_owner'::regrole
+       AND p.prosecdef AND p.proconfig = ARRAY['search_path=pg_catalog']
+       AND NOT EXISTS (SELECT FROM aclexplode(p.proacl) a WHERE a.grantee <> p.proowner)
+) AS postcheck_ok
+"""
+
+rollback_or_forward_fix = "Forward fix. If issuance must stop, drop the trigger in a new migration while preserving recorded live and erased identities."
+backup_restore_requirement = "Preserve private.memory_version_anchors with private.memory_records per 0322."
