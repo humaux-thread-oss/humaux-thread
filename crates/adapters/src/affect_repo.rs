@@ -490,6 +490,9 @@ pub async fn annotate(
     })
 }
 
+pub type AffectStoreFactory = for<'a> fn(&'a RuntimeDbPool) -> PostgresAffectStore<'a>;
+pub const AFFECT_STORE_FACTORY: AffectStoreFactory = |pool| PostgresAffectStore::new(pool);
+
 /// PG implementation of the §8.5.1 affect read/write boundary (ADR-0130).
 pub struct PostgresAffectStore<'a> {
     pool: &'a RuntimeDbPool,
