@@ -1254,7 +1254,9 @@ async fn qualify_context_tickets_in_txn(
                FROM projection.stream_log
                WHERE {PIPELINE_KEY_WHERE}) s
          LEFT JOIN ops.outbox o ON o.tenant_id = s.tenant_id AND o.commit_seq = s.commit_seq
-         WHERE o.evidence_id IS NOT NULL OR s.pending"
+         WHERE (o.evidence_id IS NULL AND s.pending)
+            OR EXISTS (SELECT 1 FROM private.evidence_objects e
+                       WHERE e.tenant_id = s.tenant_id AND e.evidence_id = o.evidence_id)"
     )), key)
         .try_map(|row| Ok((row.try_get::<i64, _>("stream_seq")?,
             row.try_get::<Option<Uuid>, _>("evidence_id")?, row.try_get::<Vec<Uuid>, _>("memory_ids")?,
@@ -1366,7 +1368,6 @@ async fn customer_stream_counts_in_txn(
     } else {
         None
     };
-    // Carry the independent A1 verdict and source uncertainty across the boundary with qualified counts.
     let ledger = match ledger {
         LedgerClosure::Closed(counts, points) if !whole_stream_closed || unverified_pending => {
             LedgerClosure::Broken(counts, points)
