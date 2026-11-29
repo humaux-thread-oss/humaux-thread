@@ -161,6 +161,8 @@ Purging a job frees its `idempotency_key`. That is safe while every producer's k
 stream ledger (stream_log is never deleted, §37.2), the five `PUBLIC_*` types by live guards. The remaining victim
 set is empty and has no producer, so the fifth door is not built. Rejected: a purge with the authority types denied
 (silently wrong the day a sixth type ships); a consumer-watermark table (the authority readers are triggers).
+The accepted erasure amendment in ADR-0092 D-C/D-G preserves the original outbox and anchor identity for
+non-`TENANT` erasure. E11 also covers retirement of those rows under ADR-0092 D-E.
 
 ### D-K  P1-14: a bounded first page (0222; Baseline §22.1 E4 sentence)
 - **One INSERT.** `selection_repo::insert_manifest_in_txn` writes a manifest with one
@@ -380,7 +382,14 @@ counter higher) and the mutation rows `maint_label`, `maint_cmp`, `maint_absent`
   carries the operator procedure (backup, impact, `sweep once`, runbook §5.2).
 - **E9** Every privilege expansion is enumerated below and pinned by rls-check closed sets.
 - **E10** Card text corrected (ADR number, `sweep_lost` line, stale counts, "marks" → D-E).
-- **E11** No outbox door: outbox rows are existence authority (private ledger joins, public guards).
+- **E11** No outbox door: outbox rows are existence authority (private ledger joins, public guards). For
+  non-`TENANT` erasure under the accepted amendment (2026-11-28), retain the original join and only the Evidence
+  anchor fields allowed by D-C of [ADR-0092](0092-m19-deletion-scopes-purge-door-erasure-ledger-export-compression.md).
+  The request-scoped purge clears the payload and in-scope copies. An erased anchor settles replay as suppression.
+  It carries no user-visible body or identifier, and never acts as live Evidence for redrive or publication.
+  Retention leaves strict-prefix and public-guard authority intact. For whole-tenant erasure, ADR-0092 D-E
+  retires that tenant's retention obligation. Its request-scoped purge physically clears the anchors and their
+  outbox rows and records the anchor count and clearance generation in the erasure ledger.
 - **E12** The 300 ms first-page bar is not met on this host and moves unrelaxed to card 35b; T-K5 asserts regression
   bars instead (§Known limits, E12).
 - **E13** LOST reads in recall as `points_unsettled` + 1 and `completeness_ratio < 1` until the reissue settles; no
