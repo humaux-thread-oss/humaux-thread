@@ -1777,10 +1777,10 @@ const ADDITIVE_SEAM_MATRIX: &[Cell] = &[
     cell!("coord.task_customer_bindings", "role_gateway", ["SELECT"]),
 ];
 
-/// Named §6.2.2 tables whose non-owner cells are all deliberately empty. Their only public
-/// mutation surface is a narrowly granted SECURITY DEFINER function, so they still must bypass
-/// the wider `ops.*` domain default even though there is no non-empty [`Cell`] to carry the name.
+/// §6.2.2 tables whose non-owner grants are all empty. A named entry overrides the schema's
+/// broader domain default even when no non-empty [`Cell`] carries the name.
 const NAMED_NO_NON_OWNER_GRANTS: &[&str] = &[
+    "control.erasure_ledger",
     "coord.customer_binding_receipts",
     // §6.2.2 / migration 0281: project facets are owner-only, with no direct runtime grants.
     "private.project_facets",
