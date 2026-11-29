@@ -545,8 +545,20 @@ fn materialized_context_reads_manifest_and_body_from_one_snapshot() {
 /// Mandatory overflow still returns a manifest, but never body data.
 #[test]
 fn materialized_context_overflow_has_no_bodies() {
+    assert_materialized_context_overflow(false);
+}
+
+#[test]
+fn materialized_context_secret_source_preserves_mandatory_overflow() {
+    assert_materialized_context_overflow(true);
+}
+
+fn assert_materialized_context_overflow(secret_source: bool) {
     let Some(mut fixture) = setup() else { return };
-    seed_many(&mut fixture, "ProjectConstraint", 1);
+    let memory = seed_many(&mut fixture, "ProjectConstraint", 1)[0];
+    if secret_source {
+        link_secret_source(&mut fixture, memory);
+    }
     let zero_budget = ContextBudget::new(0, 0).expect("zero budget");
     let rt = tokio::runtime::Runtime::new().expect("rt");
     let context = rt

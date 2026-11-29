@@ -8120,7 +8120,8 @@ async fn check_context_protected_customer(
         assert!(!serialized.contains("A mixed"), "mixed material: {after}");
         assert_same_startup_base(base, after);
     }
-    check_context_secret_sources(handle, wire, requests, own_mandatory, excluded[0]).await;
+    let identities = [own, own_mandatory, excluded[0]];
+    check_context_secret_sources(handle, wire, requests, identities).await;
     tokio::task::block_in_place(|| {
         change_startup_fixture_binding(handle, task, project, None, &[], evidence_id);
     });
@@ -8145,13 +8146,13 @@ async fn check_context_secret_sources(
     handle: &mut Handle,
     wire: ContextWire<'_>,
     requests: [(&Value, &Value); 2],
-    own: Uuid,
-    foreign: Uuid,
+    [customer, own, foreign]: [Uuid; 3],
 ) {
     tokio::task::block_in_place(|| add_context_secret_source(handle, foreign));
     for (base, request) in requests {
         assert_same_startup_base(base, startup_call(wire, request.clone()).await);
     }
+    check_excluded_secret_pin(handle, wire, requests[0].1, customer).await;
     tokio::task::block_in_place(|| add_context_secret_source(handle, own));
     for (_, request) in requests {
         let (status, response) = wire
@@ -8160,6 +8161,45 @@ async fn check_context_secret_sources(
         assert_eq!(status, 200, "{response}");
         assert_tool_error(&response, "DEPENDENCY_UNAVAILABLE");
     }
+}
+
+async fn check_excluded_secret_pin(
+    handle: &mut Handle,
+    wire: ContextWire<'_>,
+    request: &Value,
+    customer: Uuid,
+) {
+    let memory = tokio::task::block_in_place(|| {
+        let record = handle.seed_workspace_visible_context_record_with_content(
+            &json!({"title":"A low authority pinned"}),
+        );
+        pin_customer_fixture(handle, &record);
+        link_memory_subject(handle, record.memory_id, customer);
+        assert_eq!(handle.admin.execute(
+            "UPDATE private.memory_records SET authority_class = 'PrivateKnowledge' WHERE memory_id = $1",
+            &[&record.memory_id],
+        ).unwrap(), 1);
+        record.memory_id
+    });
+    let before = startup_call(wire, request.clone()).await;
+    assert_eq!(before["handoff"]["counts"]["pinned_expected"], 2);
+    assert_eq!(before["handoff"]["counts"]["pinned_excluded"], 2);
+    assert_eq!(before["handoff"]["counts"]["pinned_returned"], 0);
+    assert!(!before.to_string().contains(&memory.to_string()));
+
+    tokio::task::block_in_place(|| add_context_secret_source(handle, memory));
+    let (status, after) = wire
+        .request("tools/call", call_params("context", request.clone()))
+        .await;
+    assert_eq!(status, 200, "{after}");
+    assert_eq!(
+        after["result"]["isError"], false,
+        "low authority Pinned remains excluded: {after}"
+    );
+    assert_same_startup_base(
+        &before,
+        assert_tool_response(&after, ToolName::Context).clone(),
+    );
 }
 
 fn add_context_secret_source(handle: &mut Handle, memory: Uuid) {
