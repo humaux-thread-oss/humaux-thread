@@ -29,7 +29,7 @@
 //! The lease TTL is caller-supplied configuration (§78.1); this module holds no default.
 //!
 //! Rejections (§52, no new variant):
-//! - run or task absent, in another tenant, or in a project outside the credential's workspace scope: [`ErrorCode::NotFound`];
+//! - run or task absent, or in another tenant: [`ErrorCode::NotFound`];
 //! - caller is not the run's `lease_owner`: [`ErrorCode::Forbidden`];
 //! - run finished, lease expired, stale token, task not claimable, or claim against an
 //!   unexpired lease: [`ErrorCode::Conflict`];
