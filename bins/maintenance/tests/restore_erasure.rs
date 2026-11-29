@@ -208,7 +208,7 @@ fn accept(h: &Fixture, claim: &ConfirmationClaim) {
 }
 
 #[test]
-#[ignore = "the networkless PG19 test launches this from inside its disposable fixture"]
+#[ignore = "lane(c) the default isolated_erasure_pg19 test launches this inside its own networkless PG19 fixture"]
 fn erasure_pg19_inner() {
     let path = std::env::var("HUMAUX_SEC01_FIXTURE").expect("disposable journal path");
     let path = Path::new(&path);
