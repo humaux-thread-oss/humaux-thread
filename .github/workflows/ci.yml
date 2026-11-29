@@ -331,7 +331,7 @@ jobs:
       # `gitleaks:allow` comment silences nothing, as in the product's own seal, ADR-0068) and a .gitleaksignore file
       # fails the step; .gitleaks.toml edits are reviewed like code. The repository is PUBLIC, so the log must never carry
       # a secret: --redact is unconditional, there is no -v, and only RuleID / File:Line / short SHA are printed from the
-      # JSON report (the report file stays on the runner). Reuse the event base from §80.3 with the full-depth checkout.
+      # JSON report (the report file stays on the runner).
       - name: gitleaks secret scan (G-M24-2)
         if: ${{ !cancelled() }}
         shell: bash

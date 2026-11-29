@@ -245,6 +245,7 @@ modules:
 - `xtask::schedule_register`
 - `xtask::serial_lane`
 - `xtask::soak`
+- `xtask::tests::version`
 - `xtask::threshold_shape`
 
 ### `CARGO_PKG_NAME`
@@ -377,6 +378,7 @@ modules:
 - registry: raw
 
 kind:
+- child
 - runtime
 
 processes:
@@ -386,12 +388,14 @@ modules:
 - `xtask::architecture_check`
 - `xtask::contract_impact`
 - `xtask::schedule_register`
+- `xtask::tests::version`
 
 ### `GITHUB_EVENT_NAME`
 - witness: literal
 - registry: raw
 
 kind:
+- child
 - runtime
 
 processes:
@@ -399,12 +403,14 @@ processes:
 
 modules:
 - `xtask::contract_impact`
+- `xtask::tests::version`
 
 ### `GITHUB_EVENT_PATH`
 - witness: literal
 - registry: raw
 
 kind:
+- child
 - runtime
 
 processes:
@@ -412,6 +418,7 @@ processes:
 
 modules:
 - `xtask::contract_impact`
+- `xtask::tests::version`
 
 ### `GITLEAKS_CONFIG`
 - witness: literal
@@ -7062,6 +7069,7 @@ modules:
 - `maintenance::tests::drill`
 - `maintenance::tests::measure`
 - `xtask::e2e_onboard`
+- `xtask::tests::version`
 
 ### `PGCONNECT_TIMEOUT`
 - witness: literal

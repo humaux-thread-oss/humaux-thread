@@ -15115,6 +15115,7 @@ executed by:
 - `xtask::architecture_check`
 - `xtask::contract_impact`
 - `xtask::dep_map`
+- `xtask::tests::version`
 - `xtask::vocab_check`
 
 ### `subprocess(gitleaks)`
