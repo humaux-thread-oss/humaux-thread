@@ -9,7 +9,7 @@
 //!   `ops.repair_findings`, then `authority_i4_violations` is set once. INGEST_TICKETS calls the M09 owner door
 //!   to expire due ISSUED tickets without shrinking expected (§15.6, ADR-0123 D4).
 //! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-telemetry, libc, serde_json, tokio, uuid];
-//!   services=[PostgreSQL(role_maintenance), fs(statvfs of the DR paths)]; env=[CARGO_PKG_VERSION,
+//!   services=[PostgreSQL(role_maintenance), fs(statvfs of the DR paths)]; env=[CARGO_PKG_VERSION, HUMAUX_ERASURE_JOURNAL_DIR,
 //!   HUMAUX_GATEWAY_PROJECTION_LAG_SECONDS, HUMAUX_MAINTENANCE_DR_PGDATA_FS_PATH, HUMAUX_MAINTENANCE_DR_REPO_FS_PATH,
 //!   HUMAUX_MAINTENANCE_PG_DSN, HUMAUX_MAINTENANCE_PG_POOL_MAX_CONNECTIONS, HUMAUX_MAINTENANCE_SERVE_AUTHORITY_I4_EVERY_SECONDS,
 //!   HUMAUX_MAINTENANCE_SERVE_CONFIRM_TOKENS_CONSUMED_RETENTION_SECONDS,
@@ -32,7 +32,7 @@
 //!   HUMAUX_MAINTENANCE_SERVE_TENANTS_PER_RUN, HUMAUX_PRIVATE_WORKER_DISTILL_BUDGET_WINDOW_SECS];
 //!   modules=[adapters::postgres,
 //!   application::confirm, application::projection_maintenance, application::provider_budget, application::read_quota, application::scheduler, domain::error, domain::ids, telemetry::dr,
-//!   telemetry::metrics, maintenance::bootstrap, maintenance::main, maintenance::resident]
+//!   telemetry::metrics, maintenance::bootstrap, maintenance::erasure_journal, maintenance::main, maintenance::resident]
 //! Called-by: [maintenance::main]
 //! Invariants: [HUMAUX_MIGRATOR_PG_DSN in the environment refuses boot before anything else (ADR-0063 D-H); every
 //!   key is required with no code default and checked before any connection; LOST_AFTER must
@@ -1076,12 +1076,87 @@ fn routes(
     }
 }
 
+fn erasure_journal_path() -> Option<std::path::PathBuf> {
+    std::env::var_os("HUMAUX_ERASURE_JOURNAL_DIR")
+        .filter(|path| !path.is_empty())
+        .map(std::path::PathBuf::from)
+        .map(|directory| directory.join("journal.jsonl"))
+}
+
+async fn drain_erasure_page(
+    tenants: &[Uuid],
+    limit: usize,
+    after: &mut Option<Uuid>,
+    deadline: tokio::time::Instant,
+    mut drain: impl AsyncFnMut(Uuid) -> std::io::Result<usize>,
+) -> std::io::Result<()> {
+    let start = *after;
+    for &tenant in tenants {
+        match tokio::time::timeout_at(deadline, drain(tenant)).await {
+            Ok(result) => {
+                result?;
+            }
+            Err(timeout) => {
+                // A tenant consuming the whole cycle must yield until the next rotation.
+                if *after == start {
+                    *after = Some(tenant);
+                }
+                return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, timeout));
+            }
+        }
+        *after = Some(tenant);
+    }
+    if tenants.len() < limit {
+        *after = None;
+    }
+    Ok(())
+}
+
+async fn erasure_tick(
+    serve: &impl MaintenanceServePort,
+    pool: &MaintenanceDbPool,
+    cfg: &Config,
+    path: Option<&std::path::Path>,
+    after: &mut Option<Uuid>,
+) -> Option<String> {
+    let path = path?;
+    let deadline = tokio::time::Instant::now() + cfg.cycle;
+    let tenants = tokio::time::timeout_at(
+        deadline,
+        scheduler::tenant_page(serve, *after, cfg.tenants_per_run),
+    )
+    .await;
+    let failure = || "ERASURE_JOURNAL: reconciliation incomplete".to_owned();
+    let Ok(Ok(tenants)) = tenants else {
+        return Some(failure());
+    };
+    drain_erasure_page(
+        &tenants,
+        usize::try_from(cfg.tenants_per_run).unwrap_or(usize::MAX),
+        after,
+        deadline,
+        async |tenant| {
+            crate::erasure_journal::drain_tenant(
+                pool,
+                path.to_path_buf(),
+                tenant,
+                cfg.tenants_per_run,
+            )
+            .await
+        },
+    )
+    .await
+    .err()
+    .map(|_| failure())
+}
+
 /// `--serve`: runs cycles until SIGTERM / SIGINT, serving readiness and the last cycle on the ops listener.
 pub(crate) async fn serve() -> Result<Output> {
     resident::refuse_owner_credentials()?;
     let started = SystemTime::now();
     let addr = resident::ops_addr(METRICS_ADDR)?;
     let cfg = Config::read(Mode::Serve)?;
+    let (erasure_journal, mut erasure_after) = (erasure_journal_path(), None);
     let dsn = env(PG_DSN)?;
     let mut latch = Latch::install()?;
     // dep: PostgreSQL(role_maintenance) — the daemon's pool; every statement bounded by CYCLE_SECONDS
@@ -1134,36 +1209,18 @@ pub(crate) async fn serve() -> Result<Output> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .1 = true;
+        let erasure_failure = erasure_tick(
+            &serve,
+            &pool,
+            &cfg,
+            erasure_journal.as_deref(),
+            &mut erasure_after,
+        )
+        .await;
         let first = usize::try_from(cycles % Task::ALL.len() as u64).unwrap_or(0);
         let runs = cycle(&ports, &cfg, &mut cursors, first, &latch, &audit).await;
         cycles += 1;
-        let failure = runs
-            .iter()
-            .filter(|(_, r)| r.failed > 0)
-            .map(|(task, run)| {
-                format!(
-                    "{}: {} failed call(s), first: {}",
-                    task.label(),
-                    run.failed,
-                    run.first_error.as_deref().unwrap_or("")
-                )
-            });
-        let failure: Vec<String> = failure.collect();
-        if !failure.is_empty() {
-            eprintln!("humaux-maintenance: cycle {cycles}: {}", failure.join("; "));
-        }
-        *shared.cycles.lock().unwrap_or_else(PoisonError::into_inner) =
-            (cycles, false, report(&runs));
-        let mut last = shared.last.lock().unwrap_or_else(PoisonError::into_inner);
-        if failure.is_empty() {
-            *last = Last {
-                ok_at: Some(Instant::now()),
-                error: None,
-            };
-        } else {
-            last.error = Some(failure.join("; "));
-        }
-        drop(last);
+        finish_serve_cycle(&shared, cycles, &runs, erasure_failure);
         if latch.is_set() {
             break;
         }
@@ -1174,6 +1231,39 @@ pub(crate) async fn serve() -> Result<Output> {
         "outcome": "stopped",
         "cycles": cycles,
     })))
+}
+
+fn finish_serve_cycle(
+    shared: &Shared,
+    cycles: u64,
+    runs: &[(Task, Run)],
+    erasure_failure: Option<String>,
+) {
+    let failure = runs
+        .iter()
+        .filter(|(_, r)| r.failed > 0)
+        .map(|(task, run)| {
+            format!(
+                "{}: {} failed call(s), first: {}",
+                task.label(),
+                run.failed,
+                run.first_error.as_deref().unwrap_or("")
+            )
+        });
+    let failure: Vec<String> = failure.chain(erasure_failure).collect();
+    if !failure.is_empty() {
+        eprintln!("humaux-maintenance: cycle {cycles}: {}", failure.join("; "));
+    }
+    *shared.cycles.lock().unwrap_or_else(PoisonError::into_inner) = (cycles, false, report(runs));
+    let mut last = shared.last.lock().unwrap_or_else(PoisonError::into_inner);
+    if failure.is_empty() {
+        *last = Last {
+            ok_at: Some(Instant::now()),
+            error: None,
+        };
+    } else {
+        last.error = Some(failure.join("; "));
+    }
 }
 
 /// ADR-0062 D-Q: `sweep once`, the manual override and test seam. Every task runs over one tenant page from the
@@ -1207,19 +1297,75 @@ pub(crate) async fn sweep_once(args: &Args) -> Result<Output> {
         trace_id: &admin.trace_id,
         step_up_auth_context: &admin.step_up,
     };
+    let journal = erasure_journal_path();
+    let erasure_failure = erasure_tick(&serve, &pool, &cfg, journal.as_deref(), &mut None).await;
     let runs = cycle(&ports, &cfg, &mut cursors, 0, &latch, &audit).await;
-    let failed = runs.iter().any(|(_, run)| run.failed > 0);
-    let mut output = Output::ok(json!({
+    let failed = erasure_failure.is_some() || runs.iter().any(|(_, run)| run.failed > 0);
+    let mut receipt = json!({
         "command": "sweep once",
         "outcome": if failed { "failed" } else { "swept" },
         "tasks": report(&runs),
-    }));
+    });
+    if journal.is_some() {
+        receipt["erasure_journal"] = json!(if erasure_failure.is_some() {
+            "failed"
+        } else {
+            "recorded"
+        });
+    }
+    let mut output = Output::ok(receipt);
     output.failed = failed;
     Ok(output)
 }
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn erasure_page_timeout_preserves_progress_and_retries_suffix() {
+        use super::{Uuid, drain_erasure_page};
+        use tokio::time::Instant;
+
+        let page = [1, 2, 3].map(Uuid::from_u128);
+        let mut after = None;
+        let mut called = Vec::new();
+        let failure = drain_erasure_page(&page, 3, &mut after, Instant::now(), async |tenant| {
+            called.push(tenant);
+            if tenant == page[1] {
+                std::future::pending().await
+            } else {
+                Ok(0)
+            }
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(failure.kind(), std::io::ErrorKind::TimedOut);
+        assert_eq!(after, Some(page[0]), "timeout must retain completed tenant");
+        let suffix: Vec<_> = page
+            .into_iter()
+            .filter(|tenant| Some(*tenant) > after)
+            .collect();
+        drain_erasure_page(&suffix, 3, &mut after, Instant::now(), async |tenant| {
+            called.push(tenant);
+            Ok(1)
+        })
+        .await
+        .unwrap();
+        assert_eq!(called, [page[0], page[1], page[1], page[2]]);
+        assert_eq!(after, None, "short suffix wraps the next page");
+
+        let err = drain_erasure_page(&page, 3, &mut after, Instant::now(), async |_| {
+            std::future::pending().await
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+        assert_eq!(
+            after,
+            Some(page[0]),
+            "a permanently slow first tenant must yield"
+        );
+    }
+
     // §39 / ADR-0062 D-B: a spent budget still advances the returned page without inventing an error.
     async fn budget_cut_after_one_successful_tenant() {
         use super::{Cursor, Run, Task, Uuid, render_stage_liveness, run_page};
