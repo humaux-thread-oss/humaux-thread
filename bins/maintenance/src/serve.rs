@@ -1083,6 +1083,23 @@ fn erasure_journal_path() -> Option<std::path::PathBuf> {
         .map(|directory| directory.join("journal.jsonl"))
 }
 
+async fn drain_erasure_page(
+    tenants: &[Uuid],
+    limit: usize,
+    after: &mut Option<Uuid>,
+    mut drain: impl AsyncFnMut(Uuid) -> std::io::Result<usize>,
+) -> std::io::Result<()> {
+    for &tenant in tenants {
+        drain(tenant).await?;
+    }
+    *after = if tenants.len() < limit {
+        None
+    } else {
+        tenants.last().copied()
+    };
+    Ok(())
+}
+
 async fn erasure_tick(
     serve: &impl MaintenanceServePort,
     pool: &MaintenanceDbPool,
@@ -1095,22 +1112,23 @@ async fn erasure_tick(
         let tenants = scheduler::tenant_page(serve, *after, cfg.tenants_per_run)
             .await
             .map_err(std::io::Error::other)?;
-        for tenant in &tenants {
-            crate::erasure_journal::drain_tenant(
-                pool,
-                path.to_path_buf(),
-                *tenant,
-                cfg.tenants_per_run,
-            )
-            .await?;
-        }
-        Ok::<_, std::io::Error>(
-            if tenants.len() < usize::try_from(cfg.tenants_per_run).unwrap_or(usize::MAX) {
-                None
-            } else {
-                tenants.last().copied()
+        let mut cursor = *after;
+        drain_erasure_page(
+            &tenants,
+            usize::try_from(cfg.tenants_per_run).unwrap_or(usize::MAX),
+            &mut cursor,
+            async |tenant| {
+                crate::erasure_journal::drain_tenant(
+                    pool,
+                    path.to_path_buf(),
+                    tenant,
+                    cfg.tenants_per_run,
+                )
+                .await
             },
         )
+        .await?;
+        Ok::<_, std::io::Error>(cursor)
     };
     match tokio::time::timeout(cfg.cycle, drain).await {
         Ok(Ok(cursor)) => {
@@ -1291,6 +1309,45 @@ pub(crate) async fn sweep_once(args: &Args) -> Result<Output> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn erasure_page_timeout_preserves_progress_and_retries_suffix() {
+        use std::future::Future;
+        use std::task::{Context, Poll, Waker};
+
+        use super::{Uuid, drain_erasure_page};
+
+        let page = [1, 2, 3].map(Uuid::from_u128);
+        let mut after = None;
+        let mut called = Vec::new();
+        let mut cx = Context::from_waker(Waker::noop());
+        {
+            let mut attempt =
+                std::pin::pin!(drain_erasure_page(&page, 3, &mut after, async |tenant| {
+                    called.push(tenant);
+                    if tenant == page[1] {
+                        std::future::pending().await
+                    } else {
+                        Ok(0)
+                    }
+                }));
+            assert!(attempt.as_mut().poll(&mut cx).is_pending());
+        }
+        assert_eq!(after, Some(page[0]), "timeout must retain completed tenant");
+        let suffix: Vec<_> = page
+            .into_iter()
+            .filter(|tenant| Some(*tenant) > after)
+            .collect();
+        {
+            let mut retry =
+                std::pin::pin!(drain_erasure_page(&suffix, 3, &mut after, async |tenant| {
+                    called.push(tenant);
+                    Ok(1)
+                }));
+            assert!(matches!(retry.as_mut().poll(&mut cx), Poll::Ready(Ok(()))));
+        }
+        assert_eq!(called, [page[0], page[1], page[1], page[2]]);
+    }
+
     // §39 / ADR-0062 D-B: a spent budget still advances the returned page without inventing an error.
     async fn budget_cut_after_one_successful_tenant() {
         use super::{Cursor, Run, Task, Uuid, render_stage_liveness, run_page};

@@ -113,6 +113,21 @@ pub fn erasure_watermark(
     })
 }
 
+#[test]
+fn erasure_watermark_rejects_missing_complete_receipted_tail() {
+    let records = [1, 2].map(|id| ErasureRecord {
+        request_id: Uuid::from_u128(id),
+        scope: DeletionScopeKind::Memory,
+        target_sha256: vec!["01".repeat(32)],
+        confirmed_at_micros: i64::try_from(id).unwrap(),
+    });
+    assert_eq!(erasure_watermark(&records, &records).unwrap().records, 2);
+    assert!(
+        erasure_watermark(&records[..1], &records).is_none(),
+        "same-generation watermark cannot retreat across a receipted line"
+    );
+}
+
 /// The caller must supply an authoritative confirmation inventory as of its fenced cutover.
 /// A journal or its last entry alone cannot certify the confirm-to-fsync window.
 pub fn erasure_replay_plan<'a>(

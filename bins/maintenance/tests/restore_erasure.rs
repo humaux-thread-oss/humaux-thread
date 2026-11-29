@@ -44,12 +44,35 @@ export HUMAUX_TEST_PG_DSN="postgresql://postgres@127.0.0.1/$PGDATABASE"
 export HUMAUX_GATEWAY_PG_DSN="postgresql://role_gateway@127.0.0.1/$PGDATABASE"
 export HUMAUX_MAINTENANCE_PG_DSN="postgresql://role_maintenance@127.0.0.1/$PGDATABASE"
 export HUMAUX_SEC01_FIXTURE="$root/journal.jsonl"
-/test --ignored --exact erasure_pg19_inner --nocapture
+/test --ignored --exact "$1" --nocapture
 "#;
 
 #[cfg(target_os = "linux")]
 #[test]
 fn isolated_erasure_pg19() {
+    pg19_case("erasure_pg19_inner");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn isolated_erasure_pg19_complete_tail() {
+    pg19_case("erasure_pg19_complete_tail_inner");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn isolated_erasure_pg19_disabled() {
+    pg19_case("erasure_pg19_disabled_inner");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn isolated_erasure_pg19_receipt_refusal() {
+    pg19_case("erasure_pg19_receipt_refusal_inner");
+}
+
+#[cfg(target_os = "linux")]
+fn pg19_case(name: &str) {
     let binary = env!("CARGO_BIN_EXE_humaux-maintenance");
     let tests = std::env::current_exe().expect("current test executable");
     // dep: subprocess(docker) — PG19 is reachable inside the disposable container only.
@@ -73,7 +96,7 @@ fn isolated_erasure_pg19() {
             "type=bind,source={},target=/test,readonly",
             tests.display()
         ))
-        .args(["--entrypoint", "bash", PG19, "-euc", FIXTURE])
+        .args(["--entrypoint", "bash", PG19, "-euc", FIXTURE, "--", name])
         .output()
         .expect("Docker required");
     assert!(
@@ -212,18 +235,7 @@ fn accept(h: &Fixture, claim: &ConfirmationClaim) {
 fn erasure_pg19_inner() {
     let path = std::env::var("HUMAUX_SEC01_FIXTURE").expect("disposable journal path");
     let path = Path::new(&path);
-    // dep: PostgreSQL(owner) — validate disposable source before fixture writes.
-    let mut owner = postgres::Client::connect(
-        &std::env::var("HUMAUX_TEST_PG_DSN").unwrap(),
-        postgres::NoTls,
-    )
-    .unwrap();
-    require_disposable(&mut owner).expect("disposable DELETION source");
-    let version: i32 = owner
-        .query_one("SELECT current_setting('server_version_num')::int", &[])
-        .unwrap()
-        .get(0);
-    assert_eq!(version / 10000, 19);
+    let (mut owner, version) = pg19_owner();
     let h = Fixture::seed(&mut owner);
     let (memory, claim) = freeze(&h, &mut owner);
     let (_, second_claim) = freeze(&h, &mut owner);
@@ -304,6 +316,120 @@ fn erasure_pg19_inner() {
     println!(
         "PG{version}: confirmed journal, durable retry, contiguous watermark and scratch replay checked"
     );
+}
+
+fn pg19_owner() -> (postgres::Client, i32) {
+    // dep: PostgreSQL(owner) — validate disposable source before fixture writes.
+    let mut owner = postgres::Client::connect(
+        &std::env::var("HUMAUX_TEST_PG_DSN").unwrap(),
+        postgres::NoTls,
+    )
+    .unwrap();
+    require_disposable(&mut owner).expect("disposable DELETION source");
+    let version: i32 = owner
+        .query_one("SELECT current_setting('server_version_num')::int", &[])
+        .unwrap()
+        .get(0);
+    assert_eq!(version / 10000, 19);
+    (owner, version)
+}
+
+fn pending(h: &Fixture) -> Vec<ErasureRecord> {
+    h.rt.block_on(h.maintenance.pending_erasure_records(h.tenant, 20))
+        .unwrap()
+}
+
+fn ledger_count(owner: &mut postgres::Client) -> i64 {
+    owner
+        .query_one("SELECT count(*) FROM control.erasure_ledger", &[])
+        .unwrap()
+        .get(0)
+}
+
+#[test]
+#[ignore = "lane(c) called by the default isolated_erasure_pg19_complete_tail networkless fixture"]
+fn erasure_pg19_complete_tail_inner() {
+    let path = std::env::var("HUMAUX_SEC01_FIXTURE").unwrap();
+    let path = Path::new(&path);
+    let (mut owner, _) = pg19_owner();
+    let h = Fixture::seed(&mut owner);
+    let (_, first) = freeze(&h, &mut owner);
+    accept(&h, &first);
+    write_pre_synced_record(path, &pending(&h)[0]);
+    assert!(sweep_journal(path));
+    let prefix = fs::read(path).unwrap();
+
+    let (_, second) = freeze(&h, &mut owner);
+    accept(&h, &second);
+    assert!(sweep_journal(path));
+    assert_eq!(ledger_count(&mut owner), 2);
+    assert!(fs::metadata(path).unwrap().len() > prefix.len() as u64);
+
+    fs::write(path, &prefix).unwrap();
+    let (_, third) = freeze(&h, &mut owner);
+    accept(&h, &third);
+    let still_pending = pending(&h);
+    assert_eq!(still_pending[0].request_id, third.target_id);
+    assert!(
+        !sweep_journal(path),
+        "complete receipted tail loss must refuse append"
+    );
+    assert_eq!(fs::read(path).unwrap(), prefix);
+    assert_eq!(ledger_count(&mut owner), 2);
+    assert_eq!(pending(&h), still_pending);
+}
+
+#[test]
+#[ignore = "lane(c) called by the default isolated_erasure_pg19_disabled networkless fixture"]
+fn erasure_pg19_disabled_inner() {
+    let path = std::env::var("HUMAUX_SEC01_FIXTURE").unwrap();
+    let path = Path::new(&path);
+    let (mut owner, _) = pg19_owner();
+    let h = Fixture::seed(&mut owner);
+    let (_, claim) = freeze(&h, &mut owner);
+    accept(&h, &claim);
+    let confirmed = pending(&h);
+    write_pre_synced_record(path, &confirmed[0]);
+    for setting in [None, Some(std::ffi::OsStr::new(""))] {
+        let receipt = sweep_receipt(path, setting);
+        assert_eq!(
+            receipt.get("erasure_journal"),
+            None,
+            "unset and empty both disable journal"
+        );
+        assert_eq!(ledger_count(&mut owner), 0);
+        assert_eq!(pending(&h), confirmed);
+    }
+}
+
+#[test]
+#[ignore = "lane(c) called by the default isolated_erasure_pg19_receipt_refusal networkless fixture"]
+fn erasure_pg19_receipt_refusal_inner() {
+    let (mut owner, _) = pg19_owner();
+    let h = Fixture::seed(&mut owner);
+    let (_, claim) = freeze(&h, &mut owner);
+    accept(&h, &claim);
+    let confirmed = pending(&h);
+    let mut wrong = confirmed[0].clone();
+    wrong.target_sha256 = vec!["00".repeat(32)];
+    for (tenant, record, reason) in [
+        (h.tenant, &wrong, "erasure journal: target set mismatch"),
+        (
+            Uuid::new_v4(),
+            &confirmed[0],
+            "erasure journal: request identity mismatch",
+        ),
+    ] {
+        let result =
+            h.rt.block_on(h.maintenance.record_durable_erasure(tenant, record));
+        let Err(forget_repo::ForgetRepoError::Db(sqlx::Error::Database(error))) = result else {
+            panic!("maintenance must receive PG receipt refusal: {result:?}");
+        };
+        assert_eq!(error.code().as_deref(), Some("22023"));
+        assert_eq!(error.message(), reason);
+        assert_eq!(ledger_count(&mut owner), 0);
+        assert_eq!(pending(&h), confirmed);
+    }
 }
 
 fn write_pre_synced_record(path: &Path, record: &ErasureRecord) {
@@ -387,6 +513,15 @@ fn assert_journal(path: &Path, records: &[ErasureRecord]) {
 }
 
 fn sweep_journal(path: &Path) -> bool {
+    let receipt = sweep_receipt(path, Some(path.parent().unwrap().as_os_str()));
+    match receipt["erasure_journal"].as_str() {
+        Some("recorded") => true,
+        Some("failed") => false,
+        _ => panic!("sweep missing journal status: {receipt}"),
+    }
+}
+
+fn sweep_receipt(path: &Path, setting: Option<&std::ffi::OsStr>) -> serde_json::Value {
     let directory = path.parent().unwrap();
     let binary = Path::new(env!("CARGO_BIN_EXE_humaux-maintenance"));
     let binary = if binary.exists() {
@@ -396,6 +531,11 @@ fn sweep_journal(path: &Path) -> bool {
     };
     // dep: subprocess(humaux-maintenance) — the same journal step used by the daemon.
     let mut command = Command::new(binary);
+    if let Some(value) = setting {
+        command.env("HUMAUX_ERASURE_JOURNAL_DIR", value);
+    } else {
+        command.env_remove("HUMAUX_ERASURE_JOURNAL_DIR");
+    }
     command
         .args([
             "sweep",
@@ -409,7 +549,6 @@ fn sweep_journal(path: &Path) -> bool {
             "--step-up-auth",
             "synthetic",
         ])
-        .env("HUMAUX_ERASURE_JOURNAL_DIR", directory)
         .envs([
             ("HUMAUX_MAINTENANCE_SERVE_CYCLE_SECONDS", "5"),
             ("HUMAUX_MAINTENANCE_SERVE_TENANTS_PER_RUN", "50"),
@@ -456,17 +595,12 @@ fn sweep_journal(path: &Path) -> bool {
         command.env(format!("HUMAUX_MAINTENANCE_SERVE_{task}_LIMIT"), "50");
     }
     let output = command.output().expect("run isolated maintenance sweep");
-    let receipt: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|_| {
+    serde_json::from_slice(&output.stdout).unwrap_or_else(|_| {
         panic!(
             "sweep did not emit receipt: {}",
             String::from_utf8_lossy(&output.stderr)
         )
-    });
-    match receipt["erasure_journal"].as_str() {
-        Some("recorded") => true,
-        Some("failed") => false,
-        _ => panic!("sweep missing journal status: {receipt}"),
-    }
+    })
 }
 
 fn assert_scratch_replay(memory: Uuid, replays: Vec<&humaux_application::forget::ErasureRecord>) {
