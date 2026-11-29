@@ -704,6 +704,7 @@ fn task_recall_fault_preflight(root: &Path) -> Result<(), String> {
         "test_unadjudicable_claim_cannot_use_completion_tolerance",
         "test_cli_executed_action_requires_matching_receipt",
     ];
+    // dep: subprocess(python3) — §69 offline scorer controls for the release preflight.
     let status = Command::new("python3")
         .current_dir(root)
         .args(["-EsB", "evals/task_recall/test_score.py", "-v"])
