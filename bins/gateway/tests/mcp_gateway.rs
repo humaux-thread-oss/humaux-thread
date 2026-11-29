@@ -4108,11 +4108,21 @@ async fn context_wire_coverage(
             assert!(result.get("recent_evidence").is_none(), "{result}");
             let completeness = &result["content"]["completeness"];
             if serving {
+                assert_eq!(
+                    completeness["class"], "cannot_establish",
+                    "an issued Context ticket with its Evidence anchor removed cannot establish completeness: {result}"
+                );
+                assert_eq!(
+                    result["content"]["pipeline"]["projection"]["current"], false,
+                    "an unanchored Context ticket leaves projection currency unproven: {result}"
+                );
                 assert!(
                     completeness["degradations"]
                         .as_array()
                         .unwrap()
                         .contains(&json!("PROJECTION_LAG"))
+                        || completeness["reason"] == "ledger_not_closed",
+                    "expected lag or independently broken A1 for the original unanchored ticket: {result}"
                 );
             } else {
                 assert_eq!(completeness["reason"], "no_serving_projection", "{result}");
