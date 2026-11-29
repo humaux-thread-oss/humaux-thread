@@ -1036,7 +1036,7 @@ fn sec02a_purge_refuses_retained_note_anchors() {
         let request = confirmed_memory(&rig, &h, memory);
         record_journal(&h, request);
         let mut conn = purge_connection("HUMAUX_MAINTENANCE_PG_DSN");
-        // dep: PostgreSQL(role_maintenance) — preserve the calling transaction's settings on rejection
+        // dep: PostgreSQL(role_maintenance) — ADR-0092 D-C
         let mut txn = conn.transaction().unwrap();
         set_purge_tenant(&mut txn, tenant).unwrap();
         txn.query_one(

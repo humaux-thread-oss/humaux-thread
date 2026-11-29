@@ -5041,9 +5041,9 @@ const MAINTENANCE_DELETE_DOORS_SQL: &str = "SELECT p.oid::regprocedure::text FRO
        AND p.prosrc ~* '\\mDELETE\\M' \
      ORDER BY 1";
 
-/// ADR-0062 D-R: the maintenance DELETE doors are exactly [`MAINTENANCE_DELETE_DOORS`]; each purge door
-/// is owner-owned, SECURITY DEFINER, `search_path=pg_catalog`, EXECUTE exactly `{role_maintenance}`, PUBLIC
-/// revoked. A missing door is `not_applicable` naming it (§57.1).
+/// ADR-0062 D-R.
+///
+/// A missing door is `not_applicable` naming it (§57.1).
 pub fn check_maintenance_delete_doors(client: &mut impl GenericClient) -> GateResult {
     let check = "ADR-0062 maintenance DELETE doors";
     let expected: Vec<String> = MAINTENANCE_DELETE_DOORS
