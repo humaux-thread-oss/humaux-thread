@@ -1109,6 +1109,10 @@ async fn token(
                 .await
         }
         _ => {
+            // RFC 8707 §2.1: tokens here carry one audience, so several `resource` values get invalid_target before the code is spent.
+            if params.single("resource").is_err() {
+                return refusal(OAuthReason::CODE_RESOURCE_MISMATCH);
+            }
             state
                 .ports
                 .exchange

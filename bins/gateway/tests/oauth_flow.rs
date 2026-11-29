@@ -57,6 +57,7 @@ use serde_json::Value;
 use std::{
     cell::RefCell,
     collections::BTreeMap,
+    io::Read,
     net::SocketAddr,
     process::{Child, Command, Stdio},
     sync::Arc,
@@ -702,6 +703,20 @@ fn g_m02_7_resource_redirect_and_client_are_bound() {
         assert_eq!(grant_count(&mut h), 0);
     });
 }
+#[test]
+fn hook_s_m3_rejects_repeated_token_resource() {
+    run_db_fixture::<OAuthFixture, _>("S-M3 single token resource", |mut h| {
+        let address = serve_with_legacy(&h);
+        let code = issue_code(&h);
+        let exchange = code_form(&h, &code, &[]);
+        let repeated = format!("{exchange}&{}", form(&[("resource", LEGACY_RESOURCE)]));
+        let response = post(&h, address, &repeated);
+        denied(&response, OAuthReason::CODE_RESOURCE_MISMATCH);
+        assert_eq!(grant_count(&mut h), 0);
+        success(&post(&h, address, &exchange), 3600);
+    });
+}
+
 #[test]
 fn g_m02_7_precheck_preserves_code_and_unsupported_grant_is_refused() {
     run_db_fixture::<OAuthFixture, _>("G-M02-7 precheck", |mut h| {
@@ -1712,9 +1727,13 @@ fn browser_consent(
 }
 
 fn callback(reply: &Reply) -> BTreeMap<String, String> {
+    callback_at(reply, REDIRECT)
+}
+
+fn callback_at(reply: &Reply, redirect: &str) -> BTreeMap<String, String> {
     assert_eq!(reply.status, 303, "{}", reply.body);
     let url = url::Url::parse(&reply.headers["location"]).unwrap();
-    assert_eq!(url.as_str().split('?').next(), Some(REDIRECT));
+    assert_eq!(url.as_str().split('?').next(), Some(redirect));
     url.query_pairs().into_owned().collect()
 }
 
@@ -2195,7 +2214,8 @@ fn m01_5_gateway_boot_binds_oauth_to_request_pool() {
         let mut child = GatewayProcess(
             command
                 .envs(vars)
-                .stdout(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
                 // dep: subprocess(humaux-gateway) — ADR-0139 exercises main and GatewayRuntime's real factory.
                 .spawn()
                 .expect("spawn the real gateway"),
@@ -2224,6 +2244,42 @@ fn m01_5_gateway_boot_binds_oauth_to_request_pool() {
             reply.status, 200,
             "production OAuth client lookup must use the gateway request pool"
         );
+        let consent = browser_consent(&h, address, &cookie, ORIGIN, &consent_body(&reply, "allow"));
+        let params = callback(&consent);
+        let code = &params["code"];
+        let response = post(&h, address, &code_form(&h, code, &[]));
+        assert_eq!(response.status, 200, "production token exchange");
+        let tokens: Value = serde_json::from_str(&response.body).expect("token JSON");
+        child.0.kill().expect("stop test gateway");
+        child.0.wait().expect("reap test gateway");
+        let mut logs = Vec::new();
+        child
+            .0
+            .stdout
+            .take()
+            .unwrap()
+            .read_to_end(&mut logs)
+            .unwrap();
+        child
+            .0
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_end(&mut logs)
+            .unwrap();
+        let logs = String::from_utf8_lossy(&logs);
+        assert!(
+            logs.contains("humaux-gateway"),
+            "capture includes gateway startup"
+        );
+        for (name, secret) in [
+            ("code", code.as_str()),
+            ("verifier", VERIFIER),
+            ("access token", raw_access(&tokens)),
+            ("refresh token", tokens["refresh_token"].as_str().unwrap()),
+        ] {
+            assert!(!logs.contains(secret), "{name} appeared in gateway logs");
+        }
     });
 }
 
@@ -3448,13 +3504,16 @@ impl humaux_application::cimd::CimdFetch for CimdFixture {
 
 const CIMD_REDIRECT: &str = "http://127.0.0.1:31001/cb";
 
-fn serve_cimd_fixture(h: &mut Handle) -> (SocketAddr, String) {
+fn serve_cimd_fixture(h: &mut Handle, legacy: bool) -> (SocketAddr, String) {
     let tenant = h.tenant_id;
     add_active_membership(h, tenant);
     add_entitlement(h, tenant);
     let id = format!("https://client.example.test/{}/metadata", h.client_id);
     h.registered_clients.push(id.clone());
     let mut enabled = config(7200);
+    if legacy {
+        enabled.resources.push(LEGACY_RESOURCE.to_owned());
+    }
     enabled.cimd = Some(humaux_application::cimd::CimdResolver::new(
         ORIGIN.into(),
         Arc::new(CimdFixture(id.clone())),
@@ -3466,9 +3525,203 @@ fn serve_cimd_fixture(h: &mut Handle) -> (SocketAddr, String) {
 }
 
 #[test]
+fn hook_s_m3_native_cimd() {
+    hook_s_m3_profile(NATIVE_RESOURCE, true);
+}
+
+#[test]
+fn hook_s_m3_native_dcr() {
+    hook_s_m3_profile(NATIVE_RESOURCE, false);
+}
+
+#[test]
+fn hook_s_m3_legacy_cimd() {
+    hook_s_m3_profile(LEGACY_RESOURCE, true);
+}
+
+#[test]
+fn hook_s_m3_legacy_dcr() {
+    hook_s_m3_profile(LEGACY_RESOURCE, false);
+}
+
+fn hook_s_m3_profile(resource: &str, cimd: bool) {
+    run_db_fixture::<OAuthFixture, _>("S-M3 discovery through PG token issuance", |mut h| {
+        let legacy = resource == LEGACY_RESOURCE;
+        let pool = bearer_pool(&h);
+        let rs = serve_router(
+            &h,
+            mcp_router(bearer_guard(Arc::clone(&pool)), pool, legacy),
+        );
+        let route = resource.strip_prefix(ORIGIN).unwrap();
+        let prm = browser_get(
+            &h,
+            rs,
+            &format!("/.well-known/oauth-protected-resource{route}"),
+            "",
+        );
+        assert_eq!(prm.status, 200, "protected resource discovery");
+        let prm: Value = serde_json::from_str(&prm.body).unwrap();
+        assert_eq!(prm["resource"], resource);
+        assert_eq!(prm["authorization_servers"], serde_json::json!([ORIGIN]));
+
+        let (address, cimd_id) = if cimd {
+            let (address, id) = serve_cimd_fixture(&mut h, legacy);
+            (address, Some(id))
+        } else {
+            lock_registration_fixture(&mut h);
+            let tenant = h.tenant_id;
+            add_active_membership(&mut h, tenant);
+            add_entitlement(&mut h, tenant);
+            let address = if legacy {
+                serve_with_legacy(&h)
+            } else {
+                serve(&h, 7200)
+            };
+            (address, None)
+        };
+        let as_metadata = browser_get(&h, address, "/.well-known/oauth-authorization-server", "");
+        assert_eq!(as_metadata.status, 200, "authorization server discovery");
+        let metadata: Value = serde_json::from_str(&as_metadata.body).unwrap();
+        assert_eq!(metadata["issuer"], prm["authorization_servers"][0]);
+        assert_eq!(
+            metadata["code_challenge_methods_supported"],
+            serde_json::json!(["S256"])
+        );
+        assert_eq!(
+            metadata["authorization_response_iss_parameter_supported"],
+            true
+        );
+        assert_eq!(
+            metadata["authorization_endpoint"],
+            format!("{ORIGIN}/oauth/authorize")
+        );
+        assert_eq!(metadata["token_endpoint"], format!("{ORIGIN}/oauth/token"));
+        let registration =
+            url::Url::parse(metadata["registration_endpoint"].as_str().unwrap()).unwrap();
+        assert_eq!(registration.origin().ascii_serialization(), ORIGIN);
+        let (client, redirect, kind) = if let Some(id) = cimd_id {
+            assert_eq!(metadata["client_id_metadata_document_supported"], true);
+            assert!(
+                recorded_client(&h, &id).is_none(),
+                "CIMD starts without registration POST"
+            );
+            (id, CIMD_REDIRECT, ClientKind::Cimd)
+        } else {
+            assert!(
+                metadata
+                    .get("client_id_metadata_document_supported")
+                    .is_none()
+            );
+            let reply = register_client_http(
+                &h,
+                address,
+                registration.path(),
+                &registration_body(&[REDIRECT]).to_string(),
+            );
+            assert_eq!(reply.status, 201, "DCR compatibility registration");
+            let value: Value = serde_json::from_str(&reply.body).unwrap();
+            assert!(value.get("client_secret").is_none());
+            let id = value["client_id"].as_str().unwrap().to_owned();
+            h.registered_clients.push(id.clone());
+            (id, REDIRECT, ClientKind::Dcr)
+        };
+        let session = session_cookie(&h);
+        let other_redirect = format!("{redirect}?extra=1");
+        let bad_redirect = authorize_url_for(&client, &other_redirect, "S256", resource);
+        let refusal = browser_get(&h, address, &bad_redirect, &session);
+        denied(&refusal, OAuthReason::REDIRECT_URI_MISMATCH);
+        assert!(
+            !refusal.headers.contains_key("location"),
+            "unregistered redirect gets no callback"
+        );
+        let plain = authorize_url_for(&client, redirect, "plain", resource);
+        let params = callback_at(&browser_get(&h, address, &plain, &session), redirect);
+        assert_eq!(
+            params.get("error").map(String::as_str),
+            Some("invalid_request"),
+            "plain"
+        );
+        assert!(!params.contains_key("code"), "plain must not get a code");
+
+        let page = browser_get(
+            &h,
+            address,
+            &authorize_url_for(&client, redirect, "S256", resource),
+            &session,
+        );
+        assert_eq!(page.status, 200, "S256 consent");
+        let allow = consent_body(&page, "allow");
+        let code = || {
+            let reply = browser_consent(&h, address, &session, ORIGIN, &allow);
+            assert_eq!(reply.headers["cache-control"], "no-store");
+            let mut params = callback_at(&reply, redirect);
+            assert_eq!(params["iss"], metadata["issuer"]);
+            assert_eq!(params["state"], "state + & 東京");
+            params.remove("code").expect("callback code")
+        };
+        let exchange = |code: &str, overrides: &[(&str, Option<&str>)]| {
+            let mut terms = vec![
+                ("client_id", Some(client.as_str())),
+                ("redirect_uri", Some(redirect)),
+                ("resource", Some(resource)),
+            ];
+            terms.extend_from_slice(overrides);
+            post(&h, address, &code_form(&h, code, &terms))
+        };
+        denied(
+            &exchange(&code(), &[("redirect_uri", Some(&other_redirect))]),
+            OAuthReason::CODE_REDIRECT_MISMATCH,
+        );
+        denied(
+            &exchange(&code(), &[("code_verifier", Some(&"a".repeat(43)))]),
+            OAuthReason::VERIFIER_MISMATCH,
+        );
+        denied(
+            &exchange(&code(), &[("code_verifier", None)]),
+            OAuthReason::VERIFIER_MISSING,
+        );
+        denied(
+            &exchange(&code(), &[("client_id", Some(&h.client_id))]),
+            OAuthReason::CODE_CLIENT_MISMATCH,
+        );
+        let other_resource = if legacy {
+            NATIVE_RESOURCE
+        } else {
+            LEGACY_RESOURCE
+        };
+        denied(
+            &exchange(&code(), &[("resource", Some(other_resource))]),
+            OAuthReason::CODE_RESOURCE_MISMATCH,
+        );
+
+        let fresh = code();
+        let tokens = exchange(&fresh, &[]);
+        assert_eq!(tokens.status, 200, "token exchange after S256");
+        assert_eq!(tokens.headers["cache-control"], "no-store");
+        let value: Value = serde_json::from_str(&tokens.body).unwrap();
+        let claims = decode(&value);
+        assert_eq!(claims.resource, resource);
+        assert_eq!(claims.client_id, client);
+        assert_eq!(claims.scopes, ["context:read"]);
+        assert_eq!(value["scope"], "context:read");
+        let grant = lookup(&h, claims.grant_id);
+        assert_eq!(grant.tenant_id, TenantId(h.tenant_id));
+        assert_eq!(grant.resource, resource);
+        assert_eq!(grant.scopes, claims.scopes);
+        assert_eq!(recorded_client(&h, &client).unwrap().kind, Some(kind));
+        denied(&exchange(&fresh, &[]), OAuthReason::CODE_INVALID);
+        assert_eq!(
+            grant_count(&mut h),
+            1,
+            "only the valid exchange created a grant"
+        );
+    });
+}
+
+#[test]
 fn m02_11_cimd_resolves_and_commits_with_consent() {
     run_db_fixture::<OAuthFixture, _>("M02-11 authorize and token exchange", |mut h| {
-        let (address, id) = serve_cimd_fixture(&mut h);
+        let (address, id) = serve_cimd_fixture(&mut h, false);
         assert_eq!(
             browser_get(&h, address, "/.well-known/oauth-authorization-server", "").body,
             oauth_http::metadata_document(ORIGIN, true),
@@ -3562,7 +3815,7 @@ fn m02_11_cimd_resolves_and_commits_with_consent() {
 #[ignore = "lane(a:disposable) installs a code-refusal trigger on its own migrated database"]
 fn m02_11_cimd_registration_rolls_back_when_code_is_refused() {
     run_db_fixture::<IsolatedOAuthFixture, _>("CIMD rollback on code refusal", |mut h| {
-        let (address, id) = serve_cimd_fixture(&mut h);
+        let (address, id) = serve_cimd_fixture(&mut h, false);
         let session = session_cookie(&h);
         let path = authorize_url(&id, CIMD_REDIRECT, "S256");
         let page = browser_get(&h, address, &path, &session);
