@@ -61,6 +61,7 @@
 mod backup;
 mod bootstrap;
 mod drill;
+mod erasure_journal;
 mod export;
 mod health_serve;
 mod rebuild_cli;
