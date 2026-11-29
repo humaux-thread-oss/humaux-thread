@@ -2352,13 +2352,37 @@ def release_compiler_version(rustc, matrix):
 
 
 def check_w2(work, cargo, driver, matrix):
+    flags = release_cargo_flags(matrix)
+    workspace = run([*cargo, "tree", "--locked", "--workspace", "--edges", "normal,build",
+                     "--prefix", "none", "--format", "{p}\t{f}", *flags],
+                    cwd=ROOT, stdout=subprocess.PIPE).stdout
+    packages = {"humaux-adapters", "humaux-gateway"}
+    release_features = defaultdict(set)
+    for line in workspace.splitlines():
+        package, _, features = line.partition("\t")
+        name = package.split(" ", 1)[0]
+        if name in packages:
+            release_features[name].add(features.removesuffix("(*)").strip())
+    assert release_features.keys() == packages and all(len(values) == 1 for values in release_features.values()), (
+        f"W2 release feature graph is missing or ambiguous: {dict(release_features)}")
+    expected = {package.replace("-", "_"): values.pop() for package, values in release_features.items()}
+    extra = [f"{package}/{feature}" for package in sorted(packages)
+             for feature in expected[package.replace("-", "_")].split(",") if feature]
+    if extra:
+        flags.extend(["--features", ",".join(extra)])
     raw = work / "raw"
     raw.mkdir()
     env = {**os.environ, "RUSTC_WORKSPACE_WRAPPER": str(driver), "H2_RAW": str(raw), "H2_W2_ONLY": "1",
            "CARGO_INCREMENTAL": "0", "CARGO_PROFILE_DEV_DEBUG_ASSERTIONS": "false",
            "CARGO_PROFILE_DEV_OVERFLOW_CHECKS": "false", "CARGO_TARGET_DIR": str(work / "target")}
-    run([*cargo, "check", "--locked", "-p", "humaux-gateway", "--lib", *release_cargo_flags(matrix)],
+    run([*cargo, "check", "--locked", "-p", "humaux-gateway", "--lib", *flags],
         cwd=ROOT, env=env)
+    units = []
+    for receipt in sorted(raw.glob("*.tsv")):
+        tag, _, crate, features, target, _ = receipt.read_text().splitlines()[-1].split("\t")
+        assert (tag, target) == ("unit", matrix["target"]), receipt
+        units.append((crate, features))
+    assert sorted(units) == sorted(expected.items()), f"W2 observed incorrect release units: {units}"
     return w2_bindings(driver, raw, production=True)
 
 
