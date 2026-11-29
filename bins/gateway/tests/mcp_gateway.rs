@@ -7564,7 +7564,8 @@ fn context_startup_trusted_read_receipt() {
                 assert!(
                     accepted
                         .get("result")
-                        .is_some_and(|result| result.get("isError") != Some(&json!(true)))
+                        .is_some_and(|result| result.get("isError") != Some(&json!(true))),
+                    "startup control failed: {accepted}"
                 );
                 assert_startup_read_receipt(
                     reads.try_recv().expect("trusted read returned a receipt"),
@@ -7622,7 +7623,7 @@ fn startup_fixture_kickoff(
     let authorization = AuthorizationScope::new(
         TenantId(handle.tenant_id),
         principal,
-        None,
+        Some(UserId(handle.user_id)),
         BoundedSet::new([workspace_id]).unwrap(),
     );
     Arc::new(TrustedKickoff {
