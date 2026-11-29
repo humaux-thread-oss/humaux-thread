@@ -2644,7 +2644,7 @@ impl McpWiring {
             note_store: NoteStoreFactory(Arc::clone(&runtime_pool)),
             confirmation_notes: confirmation_note_port(Arc::clone(&runtime_pool)),
             context_recall_reads: ContextRecallReadWiring::new(Arc::clone(&runtime_pool)),
-            continuity: ContinuityFactory(runtime_pool),
+            continuity: ContinuityFactory(runtime_pool, &ContinuityFactories::POSTGRES),
         }
     }
 }
@@ -2670,7 +2670,7 @@ impl GatewayMcpApplication {
 }
 
 #[derive(Clone)]
-pub(crate) struct ContinuityFactory(Arc<RuntimeDbPool>);
+pub(crate) struct ContinuityFactory(Arc<RuntimeDbPool>, &'static ContinuityFactories);
 
 impl ContinuityFactory {
     pub(crate) fn reader(
@@ -2678,7 +2678,7 @@ impl ContinuityFactory {
     ) -> impl humaux_application::continuity::ContinuityReadPort<
         Authorization = humaux_domain::identity::AuthorizationScope,
     > + use<> {
-        humaux_adapters::continuity_read::PostgresContinuityReadPort::new(Arc::clone(&self.0))
+        (self.1.reader)(Arc::clone(&self.0))
     }
 
     pub(crate) fn publisher(
@@ -2686,7 +2686,7 @@ impl ContinuityFactory {
     ) -> impl humaux_application::continuity::FacetPublicationPort<
         Authorization = humaux_domain::identity::AuthorizationScope,
     > + use<> {
-        humaux_adapters::continuity_repo::PostgresFacetPublication::new(Arc::clone(&self.0))
+        (self.1.publisher)(Arc::clone(&self.0))
     }
 }
 
@@ -2989,6 +2989,20 @@ pub fn grep_store(
 /// Default in-Cell text-processing policy for semantic recall (ADR-0083 U4 / ADR-0084 D-B).
 pub fn default_text_processing_policy() -> fn(humaux_domain::ids::TenantId) -> bool {
     humaux_application::projection_execution::in_cell_text_processing_allowed
+}
+
+struct ContinuityFactories {
+    reader: humaux_adapters::continuity_read::ContinuityReaderFactory<
+        humaux_domain::identity::AuthorizationScope,
+    >,
+    publisher: humaux_adapters::continuity_repo::ContinuityPublisherFactory,
+}
+
+impl ContinuityFactories {
+    const POSTGRES: Self = Self {
+        reader: humaux_adapters::continuity_read::PostgresContinuityReadPort::FACTORY,
+        publisher: humaux_adapters::continuity_repo::CONTINUITY_PUBLISHER_FACTORY,
+    };
 }
 
 struct RecallHydrationReaders {

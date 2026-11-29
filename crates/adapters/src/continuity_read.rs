@@ -53,12 +53,17 @@ pub trait ContinuityReadAuthorization: ReadAuthorization + Send + Sized {
     fn narrow(&self, workspace: WorkspaceId) -> Result<Self, ErrorCode>;
 }
 
+pub type ContinuityReaderFactory<Authorization> =
+    fn(Arc<RuntimeDbPool>) -> PostgresContinuityReadPort<Authorization>;
+
 pub struct PostgresContinuityReadPort<Authorization> {
     pool: Arc<RuntimeDbPool>,
     authorization: PhantomData<fn() -> Authorization>,
 }
 
 impl<Authorization: ContinuityReadAuthorization> PostgresContinuityReadPort<Authorization> {
+    pub const FACTORY: ContinuityReaderFactory<Authorization> = Self::new;
+
     #[must_use]
     pub fn new(pool: Arc<RuntimeDbPool>) -> Self {
         Self {
