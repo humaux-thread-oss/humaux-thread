@@ -399,11 +399,38 @@ Extend G-M19-6, G-M19-10 and G-M23-7 using disposable PostgreSQL and the deploye
 receipt and usage reservation. Each fault below must fail its own assertion before restoration and green on the
 implementation head. These are acceptance requirements for the implementation. [S6, S7, S11–S16, S18]
 
+**Authorization before either lookup (R75 P1.1).** Run two independent tests through the actual entry points with
+real roles and disposable PostgreSQL. Use the full operation receipt key
+`(tenant_id, principal_id, scope_kind, scope_id, operation, idempotency_key)` in one test and the usage reservation
+key `(tenant_id, request_id)` in the other. At each entry, exercise an unauthorized principal, a foreign tenant and a
+caller with the wrong or revoked scope. For each denial, pair a retired occupied key with an unoccupied key in the
+same denied namespace. Both must produce the same existing denial on the wire (code, body and headers). Observe
+the lookup boundary to prove zero retired-state or old-fingerprint reads for both keys, zero handler calls, and
+zero business, rate or metering changes. For an authorized caller, exercise the retired key with both matching
+and different arguments. Both yield the same fixed non-retryable `CONFLICT` / `Request key retired.` without
+reading the old fingerprint, calling the handler, or changing business, rate or metering state. [S11–S13, S15]
+
+**EC-3 completion through the existing guard (R75 P1.2).** Use the same real, confirmed EC-3 request with an
+exactly linked COMMITTED receipt and CONSUMED reservation. Run the maintenance purge/census and completion paths
+against PostgreSQL with the `evidence_closure_completion_guard` trigger enabled (migration 0325, PR #70). Show the
+recorded `AUTHORITY_ROWS` detail `REQUEST_FINGERPRINT_PENDING` and the live fingerprint predicate each reject
+completion independently with SQLSTATE `23514`, leaving the request pending with no second receipt. With the
+marker absent, a live, half-retired or unproved pair must still block. With the live blocker resolved, a lingering
+marker must still block. The legacy tenant/commit sequence join is a conservative blocker and cannot establish
+authority to retire either fingerprint. After the authorized door proves exact retirement of every applicable
+pair, verify the request-scoped census closes the pending detail and the live predicate clears despite the
+retained rows and keys. Show that the same request passes the existing completion path and receives the second
+receipt when all other D-B proofs hold. Withhold one other D-B proof as a control and verify completion is still
+withheld even after both fingerprint blockers clear. [S13, S14, S16]
+
 | Existing gate | Inject one fault at a time | Required red and restored green |
 |---|---|---|
 | G-M19-6 | Widen EXECUTE or allow a direct column write. Separately omit the tenant, scope or exact reservation/target binding, admit an unconfirmed or unsettled pair, or accept an ambiguous legacy/shared association. | Any unauthorized change fails the permission, association or untouched-neighbor assertion. Restore refusal or HOLD with both rows and accounting unchanged. |
 | G-M19-6 | Permit a second retirement, revive either fingerprint, or fail between the two updates. | An extra event, restored fingerprint or half-retired pair fails its own assertion. Restore repeat with zero changes, reversal refusal and full transaction rollback. |
 | G-M19-6 | Treat a retired key as new, compare its old fingerprint first, or return its old receipt. | Either retry entry fails if authorized same/different arguments produce different terminal responses, if it reads the fingerprint, returns old data, calls the handler, changes state or meters usage. Restore the identical terminal response and keep active same/different-argument controls green. |
+| G-M19-6 operation receipt retry | Move the retired-state lookup before the tenant, principal or scope check, each in a separate run through the receipt entry. | The receipt-specific denial or zero-lookup assertion goes red. Restore authorization before lookup and verify the denied pair and authorized terminal controls above. |
+| G-M19-6 usage reservation retry | Move the retired-state lookup before the tenant, principal or scope check, each in a separate run through the reservation entry. | The reservation-specific denial or zero-lookup assertion goes red. Restore authorization before lookup and verify the denied pair and authorized terminal controls above. |
+| G-M19-6 / G-M19-10 EC-3 completion | Substitute marker-only cleanup for retirement. Separately bypass the live blocker while the marker is clear, or bypass the recorded blocker after the live predicate clears. | Marker-only cleanup fails the positive completion witness. Each guard bypass fails its own refusal witness. Restore both guards and verify authorized retirement closes both blockers and permits completion with the remaining D-B proofs. |
 | G-M19-6 / G-M19-10 | Pause a worker after claim, confirm erasure, then bypass the old-generation check at commit or downstream publication. | The old-generation write or output fails the suppression assertion. Restore drain or rejection and prove fresh dispatch blocked after confirm. |
 | G-M19-10 / G-M23-7 | Drop the confirmation inventory, truncate the tail and recompute its digest, bypass replay before opening, or drop a retired key when restoring an older generation. | Startup or retry assertions fail on early opening or re-execution. Restore closed startup until independent inventory, full tail, exact replay and key occupancy are proved. Exercise both retry entries and keep an unrelated authorized key usable. |
 | G-M19-6 / G-M19-10 / G-M23-7 | Retain one in-scope fingerprint copy, omit the in-flight or recovery proof, or change approved units, window, status, `finished_at` or amount. | A premature second receipt or altered settlement fails the copy census, completion or reconciliation assertion. Restore the missing proof and verify exact per-row and aggregate reconciliation. |
