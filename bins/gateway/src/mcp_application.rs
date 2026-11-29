@@ -1,5 +1,5 @@
 //! `gateway::mcp_application` — Gateway implementation of the native MCP application port.
-//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-protocol, humaux-retrieval, humaux-telemetry, humaux-testkit, postgres, serde, serde_json, time, tokio, uuid]; services=[PostgreSQL(role_gateway) r=[private.memory_records] w=[control.w2_test_request_intervals] x=[private.publish_continuity_facet, private.register_continuity_project], HTTP(gateway)]; env=[HUMAUX_CONTINUITY_DIRECT_PREAUTH_SAME_KEY, HUMAUX_CONTINUITY_W2_BARRIER_RUN_ID, HUMAUX_CONTINUITY_W2_BARRIER_SIDE]; modules=[adapters::coord_repo, application::confirm, application::continuity, application::coordination, application::distill, application::lifecycle_execution, application::recall_read, application::remember, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::coordination, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::note, domain::source, domain::subject, gateway::bootstrap, gateway::context, gateway::continuity, gateway::guard, gateway::memory, gateway::recall, gateway::remember, protocol::mcp, protocol::mcp_catalog, retrieval::envelope, telemetry::metrics]
+//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-protocol, humaux-retrieval, humaux-telemetry, humaux-testkit, postgres, serde, serde_json, time, tokio, uuid]; services=[PostgreSQL(role_gateway) r=[private.memory_records] w=[control.w2_test_request_intervals] x=[private.publish_continuity_facet, private.register_continuity_project], HTTP(gateway)]; env=[HUMAUX_CONTINUITY_DIRECT_PREAUTH_SAME_KEY, HUMAUX_CONTINUITY_W2_BARRIER_RUN_ID, HUMAUX_CONTINUITY_W2_BARRIER_SIDE]; modules=[application::confirm, application::continuity, application::coordination, application::distill, application::lifecycle_execution, application::recall_read, application::remember, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::coordination, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::note, domain::source, domain::subject, gateway::bootstrap, gateway::context, gateway::continuity, gateway::guard, gateway::memory, gateway::recall, gateway::remember, protocol::mcp, protocol::mcp_catalog, retrieval::envelope, telemetry::metrics]
 //! Called-by: [gateway::bootstrap, tests]
 //! Invariants: [no path mints and accepts in one call; the canonical catalog validates wire arguments before dispatch runs; a valid contract with no local implementation is denied by GatewayGuard, never silently no-op'd]
 //! Spec: Baseline §33.10; §34.0.1; §78.1; ADR-0030; ADR-0031
@@ -19,11 +19,12 @@ use std::{
 };
 
 use async_trait::async_trait;
-use humaux_adapters::coord_repo::StartupReadSlot;
 use humaux_application::confirm::ConfirmationNotePort;
 use humaux_application::continuity::ContinuityEvidenceSource;
 use humaux_application::continuity::ContinuityMemorySource;
-use humaux_application::coordination::{TaskCoordinationPort, require_run_task};
+use humaux_application::coordination::{
+    StartupReadSlot, StartupReadSlotPort, TaskCoordinationPort, require_run_task,
+};
 use humaux_application::distill::ConfirmOutcome;
 use humaux_application::distill::RejectOutcome;
 use humaux_application::lifecycle_execution::{
@@ -1081,6 +1082,10 @@ impl GatewayMcpApplication {
         Ok(pending.finish(record_final_classification).0)
     }
 
+    fn startup_slots(&self) -> &dyn StartupReadSlotPort {
+        self.context_recall_reads.pool.as_ref()
+    }
+
     /// Register only a new logical kickoff from the trusted launcher (ADR-0142 H2).
     pub async fn begin_startup(&self, kickoff: &TrustedKickoff) -> Result<(), ErrorCode> {
         kickoff.check_expiry()?;
@@ -1092,16 +1097,14 @@ impl GatewayMcpApplication {
         kickoff
             .check_target(&self.context_recall_reads, &kickoff.authorization)
             .await?;
-        self.context_recall_reads
-            .pool
+        self.startup_slots()
             .begin_startup_slot(&kickoff.authorization, &kickoff.read_slot())
             .await
     }
 
     /// Retire delivery across processes when the launcher exits this project or context (ADR-0142 H2).
     pub async fn retire_startup(&self, kickoff: &TrustedKickoff) -> Result<(), ErrorCode> {
-        self.context_recall_reads
-            .pool
+        self.startup_slots()
             .retire_startup_slot(&kickoff.authorization, &kickoff.read_slot())
             .await
     }
@@ -1163,8 +1166,7 @@ impl GatewayMcpApplication {
                 (None, StartupReadOutcome::NoBudget)
             }
             (true, Some(reference)) => {
-                reads
-                    .pool
+                self.startup_slots()
                     .consume_startup_slot(request.authorization(), &slot)
                     .await?;
                 match recall::startup_reference(
@@ -1196,8 +1198,7 @@ impl GatewayMcpApplication {
         kickoff.check_target(reads, request.authorization()).await?;
         kickoff.check_expiry()?;
         let read_slot_sha256 = if outcome.attempted() {
-            reads
-                .pool
+            self.startup_slots()
                 .recheck_startup_slot(request.authorization(), &slot)
                 .await?;
             Some(hex::encode(slot.kickoff_sha256))

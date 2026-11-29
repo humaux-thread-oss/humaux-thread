@@ -7989,7 +7989,7 @@ impl StartupSlotFixture {
         assert!(!startup_slot_row(handle, kickoff).unwrap().0);
         assert_eq!(self.probe.calls.load(Ordering::SeqCst), before);
         *self.current.lock().unwrap() = Arc::new(kickoff.clone());
-        self.retire_in_flight(client, args.clone(), kickoff, &mut reads)
+        self.retire_in_flight(handle, client, args.clone(), kickoff, &mut reads)
             .await;
         let before = self.probe.calls.load(Ordering::SeqCst);
         let (_, late) = client
@@ -8075,6 +8075,7 @@ impl StartupSlotFixture {
 
     async fn retire_in_flight(
         &self,
+        handle: &mut Handle,
         client: ContextWire<'_>,
         args: Value,
         kickoff: &TrustedKickoff,
@@ -8088,6 +8089,10 @@ impl StartupSlotFixture {
                 tokio::time::timeout(Duration::from_secs(5), pause.0.notified())
                     .await
                     .expect("old project read is in flight");
+                assert!(
+                    startup_slot_row(handle, kickoff).unwrap().0,
+                    "PG consumption is already committed during recall"
+                );
                 self.gateway.retire_startup(kickoff).await.unwrap();
                 pause.1.notify_one();
             }
@@ -8170,11 +8175,17 @@ impl StartupSlotFixture {
             *self.current.lock().unwrap() = Arc::new(attempt.clone());
             let mut args = self.args(&attempt);
             args["reference"]["query"] = json!(query);
+            let before = self.probe.calls.load(Ordering::SeqCst);
             self.probe.stall_dense.store(stall, Ordering::SeqCst);
             client
                 .request("tools/call", call_params("context", args))
                 .await;
             self.probe.stall_dense.store(false, Ordering::SeqCst);
+            assert_eq!(
+                self.probe.calls.load(Ordering::SeqCst) > before,
+                stall,
+                "only the timeout fixture reaches the retrieval worker"
+            );
             let omitted = reads
                 .try_recv()
                 .expect("failed or timed-out attempt receipt");

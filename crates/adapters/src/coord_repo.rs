@@ -1,7 +1,7 @@
 //! `adapters::coord_repo` — M18 task-run lifecycle: submit, claim, heartbeat, complete, fail, `task_of_run`, and the
 //!   `verify_task_run` / `recheck_run_live_in_txn` ports (§30.1 state, §30.2 lease and fencing token).
 //! Depends-on: crates=[async-trait, humaux-application, humaux-domain, sqlx]; services=[PostgreSQL(any) w=[coord.startup_read_slots, coord.task_runs, coord.tasks]]; env=[]; modules=[adapters::context_repo, adapters::coord_task_repo, adapters::postgres, application::coordination, domain::coordination, domain::error, domain::identity, domain::ids]
-//! Called-by: [adapters::evidence_repo, adapters::operation_receipt, gateway::mcp_application, tests]
+//! Called-by: [adapters::evidence_repo, adapters::operation_receipt, tests]
 //! Invariants: [lease_owner is always AuthorizationScope::principal, never a caller-supplied value; every lease time
 //!   is read and compared on the DB clock (clock_timestamp()), never the application clock; claim, heartbeat,
 //!   complete and fail take the task row FOR UPDATE before judging the lease, so they serialize per task; a run passes
@@ -37,10 +37,11 @@
 //!   [`ErrorCode::InvalidInput`];
 //! - PG failure: [`ErrorCode::DependencyUnavailable`]; an unknown `state` label: [`ErrorCode::Internal`].
 
-use std::num::NonZeroU64;
 use std::time::Duration;
 
-use humaux_application::coordination::TaskCoordinationPort;
+use humaux_application::coordination::{
+    StartupReadSlot, StartupReadSlotPort, TaskCoordinationPort,
+};
 use humaux_domain::coordination::{FencingToken, TaskRunId, TaskState};
 use humaux_domain::error::ErrorCode;
 use humaux_domain::identity::{AuthorizationScope, PrincipalId};
@@ -55,15 +56,9 @@ use crate::postgres::RuntimeDbPool;
 
 type Txn<'c> = sqlx::Transaction<'c, sqlx::Postgres>;
 
-pub struct StartupReadSlot {
-    pub session_id: Uuid,
-    pub sequence: NonZeroU64,
-    pub kickoff_sha256: [u8; 32],
-    pub expires_at: OffsetDateTime,
-}
-
-impl RuntimeDbPool {
-    pub async fn begin_startup_slot(
+#[async_trait::async_trait]
+impl StartupReadSlotPort for RuntimeDbPool {
+    async fn begin_startup_slot(
         &self,
         scope: &AuthorizationScope,
         slot: &StartupReadSlot,
@@ -94,7 +89,7 @@ impl RuntimeDbPool {
         txn.commit().await.map_err(db)
     }
 
-    pub async fn consume_startup_slot(
+    async fn consume_startup_slot(
         &self,
         scope: &AuthorizationScope,
         slot: &StartupReadSlot,
@@ -133,7 +128,7 @@ impl RuntimeDbPool {
         txn.commit().await.map_err(db)
     }
 
-    pub async fn recheck_startup_slot(
+    async fn recheck_startup_slot(
         &self,
         scope: &AuthorizationScope,
         slot: &StartupReadSlot,
@@ -157,7 +152,7 @@ impl RuntimeDbPool {
         txn.commit().await.map_err(db)
     }
 
-    pub async fn retire_startup_slot(
+    async fn retire_startup_slot(
         &self,
         scope: &AuthorizationScope,
         slot: &StartupReadSlot,
