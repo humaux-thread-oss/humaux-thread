@@ -175,6 +175,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - writes `private.distill_candidates`
 - writes `private.processing_runs`
 - executes `control.current_reasoning_route_binding`
+- executes `private.distill_output_live`
 - executes `private.lock_publish_source`
 - env `CARGO_MANIFEST_DIR`
 - service `PostgreSQL(any)`
@@ -892,6 +893,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.memory_subject_visibility_ok`
 - reads `private.memory_subjects`
 - reads `private.memory_text_v`
+- reads `private.memory_version_anchors`
 - reads `private.note_heads`
 - reads `private.project_facets`
 - reads `private.project_subject_relations`
@@ -2052,6 +2054,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - writes `private.distill_candidates`
 - writes `private.processing_runs`
 - executes `control.current_reasoning_route_binding`
+- executes `private.distill_output_live`
 - executes `private.lock_publish_source`
 - env `CARGO_MANIFEST_DIR`
 - service `PostgreSQL(any)`
@@ -3046,6 +3049,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - writes `private.distill_candidates`
 - writes `private.processing_runs`
 - executes `control.current_reasoning_route_binding`
+- executes `private.distill_output_live`
 - executes `private.lock_publish_source`
 - env `CARGO_MANIFEST_DIR`
 - service `PostgreSQL(any)`
@@ -3959,6 +3963,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.memory_subject_visibility_ok`
 - reads `private.memory_subjects`
 - reads `private.memory_text_v`
+- reads `private.memory_version_anchors`
 - reads `private.note_heads`
 - reads `private.project_facets`
 - reads `private.project_subject_relations`
@@ -4458,6 +4463,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - writes `private.distill_candidates`
 - writes `private.processing_runs`
 - executes `control.current_reasoning_route_binding`
+- executes `private.distill_output_live`
 - executes `private.lock_publish_source`
 - env `CARGO_MANIFEST_DIR`
 - service `PostgreSQL(any)`
@@ -5362,6 +5368,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - writes `private.distill_candidates`
 - writes `private.processing_runs`
 - executes `control.current_reasoning_route_binding`
+- executes `private.distill_output_live`
 - executes `private.lock_publish_source`
 - env `CARGO_MANIFEST_DIR`
 - service `PostgreSQL(any)`
@@ -10910,6 +10917,27 @@ written by:
 
 executed by:
 
+### `private.distill_output_identity`
+read by:
+
+written by:
+
+executed by:
+- (no process): `gateway::tests::mcp_forget`
+
+### `private.distill_output_live`
+read by:
+
+written by:
+
+executed by:
+- (no process): `gateway::tests::mcp_forget`
+- process(cargo-xtask): `adapters::distill_repo`
+- process(humaux-gateway): `adapters::distill_repo`
+- process(humaux-maintenance): `adapters::distill_repo`
+- process(humaux-private-worker): `adapters::distill_repo`
+- process(humaux-retrieval-worker): `adapters::distill_repo`
+
 ### `private.enqueue_contribution_execution`
 read by:
 
@@ -12254,6 +12282,17 @@ read by:
 - process(humaux-retrieval-worker): `adapters::read_materialize`
 
 written by:
+
+executed by:
+
+### `private.memory_version_anchors`
+read by:
+- (no process): `gateway::tests::mcp_forget`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+- (no process): `gateway::tests::mcp_forget`
 
 executed by:
 
@@ -14906,6 +14945,7 @@ executed by:
 - `adapters::tests::support::contribution_fixture`
 - `adapters::tests::task_grant_contract`
 - `consolidation-worker::tests::consolidation_hop_e2e`
+- `gateway::tests::mcp_forget`
 - `gateway::tests::oauth_flow`
 - `maintenance::tests::drill`
 - `private-worker::bootstrap`

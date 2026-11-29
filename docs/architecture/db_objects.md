@@ -11372,6 +11372,46 @@ written by:
 
 executed by:
 
+### `private.distill_output_identity`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0322_memory_version_gap
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+- (no process): `gateway::tests::mcp_forget`
+
+### `private.distill_output_live`
+- kind: function (SECURITY DEFINER)
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0322_memory_version_gap
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+- role_private_worker: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+- (no process): `gateway::tests::mcp_forget`
+- process(cargo-xtask): `adapters::distill_repo`
+- process(humaux-gateway): `adapters::distill_repo`
+- process(humaux-maintenance): `adapters::distill_repo`
+- process(humaux-private-worker): `adapters::distill_repo`
+- process(humaux-retrieval-worker): `adapters::distill_repo`
+
 ### `private.enqueue_contribution_execution`
 - kind: function (SECURITY DEFINER)
 - owner: role_migration_owner
@@ -13009,8 +13049,8 @@ grants (runtime roles):
 - role_retrieval_worker: SELECT
 
 foreign keys (outgoing):
-- fk: superseded_by -> private.memory_records (NULL)
 - fk: tenant_id -> control.tenants (NOT NULL)
+- fk: tenant_id, superseded_by -> private.memory_version_anchors (NULL)
 - fk: visibility_user_id -> control.users (NULL)
 - fk: visibility_workspace_id -> control.workspaces (NULL)
 
@@ -13585,6 +13625,37 @@ read by:
 - process(humaux-retrieval-worker): `adapters::read_materialize`
 
 written by:
+
+executed by:
+
+### `private.memory_version_anchors`
+- kind: table
+- owner: role_migration_owner
+- RLS: yes
+- FORCE: yes
+- created in: 0322_memory_version_gap
+
+grants (runtime roles):
+- role_migration_owner: DELETE
+- role_migration_owner: INSERT
+- role_migration_owner: MAINTAIN
+- role_migration_owner: REFERENCES
+- role_migration_owner: SELECT
+- role_migration_owner: TRIGGER
+- role_migration_owner: TRUNCATE
+- role_migration_owner: UPDATE
+
+foreign keys (outgoing):
+- fk: tenant_id -> control.tenants (NOT NULL)
+- fk: tenant_id, live_memory_id -> private.memory_records (NULL)
+
+read by:
+- (no process): `gateway::tests::mcp_forget`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+- (no process): `gateway::tests::mcp_forget`
 
 executed by:
 
@@ -14781,6 +14852,22 @@ written by:
 - process(humaux-maintenance): `adapters::subject_repo`
 - process(humaux-private-worker): `adapters::subject_repo`
 - process(humaux-retrieval-worker): `adapters::subject_repo`
+
+executed by:
+
+### `private.sync_memory_version_anchor`
+- kind: function (SECURITY DEFINER)
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0322_memory_version_gap
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
 
 executed by:
 
