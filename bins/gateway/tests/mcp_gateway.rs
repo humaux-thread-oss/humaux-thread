@@ -8018,10 +8018,7 @@ impl StartupSlotFixture {
         assert_eq!(read.receipt.sequence, next.sequence);
         let (consumed, digest) = startup_slot_row(handle, &next).expect("persisted next sequence");
         assert!(consumed);
-        assert_eq!(
-            read.receipt.read_slot_sha256.as_deref(),
-            Some(digest.as_str())
-        );
+        assert_eq!(read.read_slot_sha256.as_deref(), Some(digest.as_str()));
         stop_server(server).await.expect("server shutdown");
         self.check_restarted_app(handle, bearer, &next).await;
     }
@@ -8150,7 +8147,7 @@ impl StartupSlotFixture {
                 .await;
             let read = reads.try_recv().expect("budget or disable receipt");
             assert_eq!(read.receipt.outcome, outcome);
-            assert!(read.reference_json.is_none() && read.receipt.read_slot_sha256.is_none());
+            assert!(read.reference_json.is_none() && read.read_slot_sha256.is_none());
             assert!(!startup_slot_row(handle, &suppressed).unwrap().0);
         }
         assert_eq!(
@@ -8190,7 +8187,7 @@ impl StartupSlotFixture {
                 .try_recv()
                 .expect("failed or timed-out attempt receipt");
             assert_eq!(omitted.receipt.outcome, StartupReadOutcome::Omitted);
-            assert!(omitted.reference_json.is_none() && omitted.receipt.read_slot_sha256.is_some());
+            assert!(omitted.reference_json.is_none() && omitted.read_slot_sha256.is_some());
             let (_, denied) = client
                 .request("tools/call", call_params("context", self.args(&attempt)))
                 .await;
