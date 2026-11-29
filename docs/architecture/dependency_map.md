@@ -17568,6 +17568,8 @@ why: SHA256 digest for the page@1 args hash
 
 modules naming it:
 - `protocol::page`
+- `protocol::tests::mcp_http`
+- `tests`
 
 ### humaux-protocol → `rmcp` (normal)
 why: MCP-over-HTTP server framework this adapter owns
@@ -17575,6 +17577,8 @@ why: MCP-over-HTTP server framework this adapter owns
 modules naming it:
 - `protocol::mcp`
 - `protocol::mcp_legacy`
+- `protocol::tests::mcp_http`
+- `tests`
 
 ### humaux-protocol → `axum` (normal)
 why: HTTP router for both MCP profiles
@@ -17625,6 +17629,7 @@ why: validates the embedded contracts/mcp catalog documents at load time
 modules naming it:
 - `protocol::mcp_catalog`
 - `protocol::mcp_profile`
+- `protocol::tests::mcp_http`
 - `protocol::tests::mcp_profile`
 - `tests`
 
@@ -17646,6 +17651,15 @@ why: MCP request/session id generation
 
 modules naming it:
 - `protocol::mcp`
+- `protocol::tests::mcp_http`
+- `tests`
+
+### humaux-protocol → `rmcp` (dev)
+why: Phase 15 SDK lifecycle and wire compatibility checks (§33)
+
+modules naming it:
+- `protocol::mcp`
+- `protocol::mcp_legacy`
 - `protocol::tests::mcp_http`
 - `tests`
 

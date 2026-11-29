@@ -43,5 +43,7 @@ tokio-util = "0.7"
 uuid = { version = "1.25.0", features = ["v7"] }
 
 [dev-dependencies]
+# why: Phase 15 SDK lifecycle and wire compatibility checks (§33); used-by: [tests]
+rmcp = { version = "=3.9.0", default-features = false, features = ["client", "transport-streamable-http-client-reqwest"] }
 # why: exercise production degradation wire spelling in the HTTP contract test; used-by: [protocol::tests::error_degrade_exclusive]
 humaux-telemetry = { version = "0.1.0", path = "../telemetry" }

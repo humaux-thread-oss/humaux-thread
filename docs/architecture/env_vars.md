@@ -219,6 +219,7 @@ modules:
 - `maintenance::tests::support::throwaway`
 - `projection::tests::no_handwritten_filter_scan`
 - `protocol::edge`
+- `protocol::tests::mcp_http`
 - `protocol::tests::note_kind_contract`
 - `retrieval-provider::tests::contract_tests`
 - `retrieval::tests::planner_predicate_eval`
