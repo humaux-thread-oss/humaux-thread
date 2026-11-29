@@ -1036,7 +1036,7 @@ fn sec02a_purge_refuses_retained_note_anchors() {
         let request = confirmed_memory(&rig, &h, memory);
         record_journal(&h, request);
         let mut conn = purge_connection("HUMAUX_MAINTENANCE_PG_DSN");
-        // dep: PostgreSQL(role_maintenance) — verify the marker rolls back inside the call's transaction
+        // dep: PostgreSQL(role_maintenance)
         let mut txn = conn.transaction().unwrap();
         set_purge_tenant(&mut txn, tenant).unwrap();
         txn.query_one(
@@ -1152,4 +1152,71 @@ fn sec02a_note_anchor_guard_preserves_other_paths() {
         );
         txn.rollback().unwrap();
     });
+}
+
+#[test]
+fn sec02a_note_anchor_guard_rejects_runtime_marker() {
+    run_db_fixture::<Fixture, _>(
+        "sec02a_note_anchor_guard_rejects_runtime_marker",
+        |mut h| {
+            pg19(&mut h);
+            let rig = Rig::new(&mut h);
+            let (memory, _) = seed_note(&mut h, &rig);
+            const MARKER: &str = "SET LOCAL humaux.preserve_note_anchors = 'on'";
+            for env in ["HUMAUX_GATEWAY_PG_DSN", "HUMAUX_MAINTENANCE_PG_DSN"] {
+                let mut runtime = purge_connection(env);
+                // dep: PostgreSQL(any) — use each real runtime login with its actual ACL
+                let mut txn = runtime.transaction().unwrap();
+                set_purge_tenant(&mut txn, h.tenant_id).unwrap();
+                txn.batch_execute(MARKER).unwrap();
+                let acl = txn
+                    .execute(
+                        "DELETE FROM private.note_heads WHERE note_id=$1",
+                        &[&memory],
+                    )
+                    .unwrap_err();
+                assert_eq!(
+                    acl.code(),
+                    Some(&postgres::error::SqlState::INSUFFICIENT_PRIVILEGE),
+                    "{env}"
+                );
+                txn.rollback().unwrap();
+
+                // dep: PostgreSQL(owner) — exercise the same trigger after the temp table ACL admits DELETE
+                let mut probe = h.admin.transaction().unwrap();
+                probe
+                    .batch_execute(
+                        "CREATE TEMP TABLE r51_note_anchor_probe (id integer);
+                 INSERT INTO pg_temp.r51_note_anchor_probe VALUES (1);
+                 CREATE TRIGGER r51_guard_probe BEFORE DELETE ON pg_temp.r51_note_anchor_probe
+                   FOR EACH ROW EXECUTE FUNCTION private.refuse_note_anchor_purge();
+                 GRANT DELETE ON pg_temp.r51_note_anchor_probe TO role_gateway, role_maintenance;",
+                    )
+                    .unwrap();
+                if env == "HUMAUX_GATEWAY_PG_DSN" {
+                    // dep: PostgreSQL(role_gateway)
+                    probe.batch_execute("SET LOCAL ROLE role_gateway").unwrap();
+                } else {
+                    // dep: PostgreSQL(role_maintenance)
+                    probe
+                        .batch_execute("SET LOCAL ROLE role_maintenance")
+                        .unwrap();
+                }
+                probe.batch_execute(MARKER).unwrap();
+                let denied = probe
+                    .execute("DELETE FROM pg_temp.r51_note_anchor_probe", &[])
+                    .unwrap_err();
+                let denied = denied.as_db_error().unwrap();
+                assert_eq!(
+                    (denied.code().code(), denied.message()),
+                    (
+                        "42501",
+                        "note anchor purge context requires the migration owner"
+                    ),
+                    "{env} trigger must reject caller context"
+                );
+                probe.rollback().unwrap();
+            }
+        },
+    );
 }
