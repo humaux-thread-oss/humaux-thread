@@ -119,6 +119,12 @@ BEGIN
         JOIN private.memory_evidence me ON me.memory_id = m.memory_id AND me.role = 'PRIMARY'
         WHERE m.tenant_id = p_tenant AND me.evidence_id = p_source AND m.status = 'revoked'
           AND a.live_derivation_identity = v_identity
+          AND EXISTS (
+              SELECT 1 FROM control.deletion_requests r
+               WHERE r.tenant_id = p_tenant AND r.scope_kind = 'MEMORY'
+                 AND r.scope_id = m.memory_id AND r.logical_deleted_at IS NOT NULL
+                 AND r.confirm_token_id IS NOT NULL AND r.completed_at IS NULL
+          )
     );
 END;
 $$;
