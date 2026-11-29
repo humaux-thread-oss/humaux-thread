@@ -1,0 +1,25 @@
+migration_id = "0319_erasure_journal"
+class = "EXPAND_CONTRACT"
+
+precheck = """
+SELECT to_regclass('control.erasure_ledger') IS NULL
+   AND to_regclass('control.deletion_targets') IS NOT NULL
+   AND to_regprocedure('control.deletion_request_accept(uuid,bytea,text,bytea,uuid,uuid)') IS NOT NULL AS precheck_ok
+"""
+
+postcheck = """
+SELECT c.relrowsecurity AND c.relforcerowsecurity AND c.relowner = 'role_migration_owner'::regrole
+   AND NOT EXISTS (SELECT FROM aclexplode(c.relacl) a WHERE a.grantee <> c.relowner)
+   AND 2 = (SELECT count(*) FROM pg_proc p
+       WHERE p.oid IN ('control.erasure_journal_record(uuid,text,text[],timestamptz)'::regprocedure,
+                       'control.erasure_journal_pending(integer)'::regprocedure)
+         AND p.prosecdef AND p.proowner = c.relowner
+         AND 'search_path=pg_catalog' = ANY(p.proconfig)
+         AND has_function_privilege('role_maintenance', p.oid, 'EXECUTE')
+         AND NOT EXISTS (SELECT FROM aclexplode(p.proacl) a
+                           WHERE a.grantee NOT IN (p.proowner, 'role_maintenance'::regrole))) AS postcheck_ok
+FROM pg_class c WHERE c.oid = 'control.erasure_ledger'::regclass
+"""
+
+rollback_or_forward_fix = "Stop journal reconciliation. Preserve the durable ledger and journal volume. Forward-fix reconciliation before advancing the erasure gate."
+backup_restore_requirement = "Preserve the journal volume and export the control.erasure_ledger rows with the same snapshot as the frozen deletion requests."

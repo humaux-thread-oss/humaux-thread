@@ -145,6 +145,11 @@ owner = "M05"
 basis = "map:202; D1 principle"
 reason = "tenant flag whose default is deny; a restore falls back to the safe default and the tenant re-opts in"
 
+["control.erasure_ledger"]
+class = "KNOWLEDGE"
+owner = "M19"
+basis = "ADR-0092 D-F; ADR-0121 D-E"
+
 ["control.email_challenges"]
 class = "EXCLUDED"
 owner = "M02"

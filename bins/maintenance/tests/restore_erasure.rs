@@ -1,0 +1,514 @@
+//! `maintenance::tests::restore_erasure` — PG19 confirmation, journal and replay contract.
+//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-testkit, postgres, serde_json, sqlx, tokio, uuid]; services=[subprocess(docker), subprocess(humaux-maintenance), PostgreSQL(owner) r=[control.erasure_ledger, private.memory_records] w=[control.api_keys, control.confirm_tokens, control.memberships, control.private_reasoning_domains, control.tenants, control.users, control.workspace_memberships, control.workspaces, private.evidence_objects, private.memory_evidence, private.memory_records], PostgreSQL(role_gateway), PostgreSQL(role_maintenance), fs(disposable journal)]; env=[CARGO_BIN_EXE_humaux-maintenance, HUMAUX_ERASURE_JOURNAL_DIR, HUMAUX_GATEWAY_PG_DSN,
+//!   HUMAUX_GATEWAY_PROJECTION_LAG_SECONDS, HUMAUX_MAINTENANCE_DR_PGDATA_FS_PATH, HUMAUX_MAINTENANCE_DR_REPO_FS_PATH,
+//!   HUMAUX_MAINTENANCE_PG_DSN, HUMAUX_MAINTENANCE_SERVE_CONFIRM_TOKENS_CONSUMED_RETENTION_SECONDS, HUMAUX_MAINTENANCE_SERVE_CYCLE_SECONDS,
+//!   HUMAUX_MAINTENANCE_SERVE_JOBS_DEAD_RETENTION_SECONDS, HUMAUX_MAINTENANCE_SERVE_JOBS_DONE_RETENTION_SECONDS, HUMAUX_MAINTENANCE_SERVE_LOST_AFTER_SECONDS,
+//!   HUMAUX_MAINTENANCE_SERVE_QUOTA_RENEWAL_LEAD_SECONDS, HUMAUX_MAINTENANCE_SERVE_QUOTA_RENEWAL_SUBSCRIPTION_MONTHS, HUMAUX_MAINTENANCE_SERVE_REDRIVE_COOLDOWN_SECONDS,
+//!   HUMAUX_MAINTENANCE_SERVE_REISSUE_COOLDOWN_SECONDS, HUMAUX_MAINTENANCE_SERVE_TENANTS_PER_RUN, HUMAUX_PRIVATE_WORKER_DISTILL_BUDGET_WINDOW_SECS,
+//!   HUMAUX_SEC01_FIXTURE, HUMAUX_TEST_PG_DSN]; modules=[adapters::confirm_token_repo, adapters::forget_repo, adapters::postgres, application::forget, domain::confirm, domain::identity, domain::ids, testkit::disposable]
+//! Called-by: [cargo-test]
+//! Invariants: [private networkless Docker PG19, seeded synthetic identity and unprivileged confirmation; scratch witness only]
+//! Spec: ADR-0092 D-F; ADR-0121 D-E
+
+use std::{fs, os::unix::fs::OpenOptionsExt, path::Path, process::Command};
+
+use humaux_adapters::{
+    confirm_token_repo::ConfirmationClaim, forget_repo, postgres::MaintenanceDbPool,
+};
+use humaux_application::forget::{
+    DeletionScopeKind, ErasureJournalStore, ErasureRecord, confirmation_digest,
+    erasure_replay_plan, erasure_watermark,
+};
+use humaux_domain::{
+    confirm::DestructiveOp,
+    identity::{AuthorizationScope, BoundedSet, PrincipalId},
+    ids::{TenantId, UserId, WorkspaceId},
+};
+use humaux_testkit::disposable::require_disposable;
+use sqlx::Connection;
+use uuid::Uuid;
+
+#[cfg(target_os = "linux")]
+const PG19: &str =
+    "postgres:19.0@sha256:bb6e70add742cd868fb62cb3b2f67d1dd2bdd2b65a521e778420748753687c60";
+#[cfg(target_os = "linux")]
+const FIXTURE: &str = r#"
+root=$(mktemp -d /tmp/sec01.XXXXXX)
+initdb -D "$root/data" --auth=trust --locale-provider=libc --lc-collate=en_US.utf8 --lc-ctype=en_US.utf8 >/dev/null
+pg_ctl -D "$root/data" -l "$root/postgres.log" -o "-h 127.0.0.1 -k $root" -w start >/dev/null
+export PGHOST=127.0.0.1 PGUSER=postgres PGDATABASE=humaux_thread_ci_sec01
+createdb "$PGDATABASE"
+createdb humaux_thread_ci_sec01_scratch
+/maintenance migrate --dev-placeholder-roles --dsn "host=$PGHOST user=postgres dbname=$PGDATABASE"
+export HUMAUX_TEST_PG_DSN="postgresql://postgres@127.0.0.1/$PGDATABASE"
+export HUMAUX_GATEWAY_PG_DSN="postgresql://role_gateway@127.0.0.1/$PGDATABASE"
+export HUMAUX_MAINTENANCE_PG_DSN="postgresql://role_maintenance@127.0.0.1/$PGDATABASE"
+export HUMAUX_SEC01_FIXTURE="$root/journal.jsonl"
+/test --ignored --exact erasure_pg19_inner --nocapture
+"#;
+
+#[cfg(target_os = "linux")]
+#[test]
+fn isolated_erasure_pg19() {
+    let binary = env!("CARGO_BIN_EXE_humaux-maintenance");
+    let tests = std::env::current_exe().expect("current test executable");
+    // dep: subprocess(docker) — PG19 is reachable inside the disposable container only.
+    let output = Command::new("docker")
+        .args([
+            "run",
+            "--rm",
+            "--network",
+            "none",
+            "--memory",
+            "1536m",
+            "--user",
+            "postgres",
+            "--mount",
+        ])
+        .arg(format!(
+            "type=bind,source={binary},target=/maintenance,readonly"
+        ))
+        .arg("--mount")
+        .arg(format!(
+            "type=bind,source={},target=/test,readonly",
+            tests.display()
+        ))
+        .args(["--entrypoint", "bash", PG19, "-euc", FIXTURE])
+        .output()
+        .expect("Docker required");
+    assert!(
+        output.status.success(),
+        "isolated PG19 failed\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    print!("{}", String::from_utf8_lossy(&output.stdout));
+}
+
+struct Fixture {
+    rt: tokio::runtime::Runtime,
+    maintenance: MaintenanceDbPool,
+    tenant: Uuid,
+    user: Uuid,
+    workspace: Uuid,
+    domain: Uuid,
+    auth: AuthorizationScope,
+    gateway_dsn: String,
+}
+
+impl Fixture {
+    fn seed(owner: &mut postgres::Client) -> Self {
+        let [tenant, user, workspace, domain, principal] = std::array::from_fn(|_| Uuid::new_v4());
+        // dep: PostgreSQL(owner) — isolated synthetic actor and write scope.
+        let mut txn = owner.transaction().unwrap();
+        txn.execute("INSERT INTO control.tenants(tenant_id,name,state) VALUES($1,'sec01 synthetic','ACTIVE')", &[&tenant]).unwrap();
+        txn.execute(
+            "INSERT INTO control.users(user_id,state) VALUES($1,'ACTIVE')",
+            &[&user],
+        )
+        .unwrap();
+        txn.execute("INSERT INTO control.memberships(tenant_id,user_id,role,state) VALUES($1,$2,'member','ACTIVE')", &[&tenant,&user]).unwrap();
+        txn.execute("INSERT INTO control.workspaces(workspace_id,tenant_id,name) VALUES($1,$2,'sec01 synthetic')", &[&workspace,&tenant]).unwrap();
+        txn.execute("INSERT INTO control.workspace_memberships(tenant_id,workspace_id,user_id,role,state) VALUES($1,$2,$3,'MEMBER','ACTIVE')", &[&tenant,&workspace,&user]).unwrap();
+        txn.execute("INSERT INTO control.private_reasoning_domains(reasoning_domain_id,tenant_id,name) VALUES($1,$2,'default')", &[&domain,&tenant]).unwrap();
+        let key_hash = [*Uuid::new_v4().as_bytes(), *Uuid::new_v4().as_bytes()].concat();
+        txn.execute(
+            "INSERT INTO control.api_keys
+             (api_key_id,tenant_id,prefix,key_hash,status,scopes,authorization_version,user_id,workspace_id,tenant_security_epoch,user_security_epoch)
+             VALUES($1,$2,$3,$4,'ACTIVE',ARRAY['memory:write'],1,$5,$6,0,0)",
+            &[&principal,&tenant,&principal.to_string(),&key_hash,&user,&workspace],
+        ).unwrap();
+        txn.commit().unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let dsn = std::env::var("HUMAUX_MAINTENANCE_PG_DSN").unwrap();
+        // dep: PostgreSQL(role_maintenance) — actual maintenance identity for the journal.
+        let maintenance = rt.block_on(MaintenanceDbPool::connect(&dsn)).unwrap();
+        Self {
+            rt,
+            maintenance,
+            tenant,
+            user,
+            workspace,
+            domain,
+            auth: AuthorizationScope::new(
+                TenantId(tenant),
+                PrincipalId(principal),
+                Some(UserId(user)),
+                BoundedSet::new([WorkspaceId(workspace)]).unwrap(),
+            ),
+            gateway_dsn: std::env::var("HUMAUX_GATEWAY_PG_DSN").unwrap(),
+        }
+    }
+
+    fn seed_memory(&self, owner: &mut postgres::Client) -> Uuid {
+        // dep: PostgreSQL(owner) — isolated workspace-visible witness.
+        let mut txn = owner.transaction().unwrap();
+        let evidence: Uuid = txn.query_one(
+            "INSERT INTO private.evidence_objects
+             (tenant_id,evidence_kind,payload_sha256,data_class,origin_class,visibility_class,visibility_workspace_id,reasoning_domain_id)
+             VALUES($1,'EVENT',$2,'INTERNAL','DirectUserInput','WORKSPACE_SHARED',$3,$4) RETURNING evidence_id",
+            &[&self.tenant,&&[3_u8;32][..],&self.workspace,&self.domain],
+        ).unwrap().get(0);
+        let memory: Uuid = txn.query_one(
+            r#"INSERT INTO private.memory_records
+             (tenant_id,memory_type,content,visibility_class,visibility_workspace_id,authority_class,confidence,status,asserted_at)
+             VALUES($1,'NOTE','{"title":"synthetic deletion"}','WORKSPACE_SHARED',$2,'ProjectConstraint',0.9,'active',clock_timestamp()) RETURNING memory_id"#,
+            &[&self.tenant,&self.workspace],
+        ).unwrap().get(0);
+        txn.execute("INSERT INTO private.memory_evidence(memory_id,evidence_id,role,grounding_mode) VALUES($1,$2,'PRIMARY','SNAPSHOT')", &[&memory,&evidence]).unwrap();
+        txn.commit().unwrap();
+        memory
+    }
+}
+
+fn freeze(h: &Fixture, owner: &mut postgres::Client) -> (Uuid, ConfirmationClaim) {
+    let memory = h.seed_memory(owner);
+    let request = h.rt.block_on(async {
+        // dep: PostgreSQL(role_gateway) — existing gateway freeze transaction.
+        let mut conn = sqlx::PgConnection::connect(&h.gateway_dsn).await.unwrap();
+        // dep: PostgreSQL(role_gateway) — normal caller-owned transaction.
+        let mut txn = conn.begin().await.unwrap();
+        let frozen = forget_repo::freeze_memory_in_txn(&mut txn, &h.auth, memory)
+            .await
+            .unwrap();
+        txn.commit().await.unwrap();
+        frozen
+    });
+    let digest = confirmation_digest(DeletionScopeKind::Memory, &request.manifest_hash);
+    let nonce = [*Uuid::new_v4().as_bytes(), *Uuid::new_v4().as_bytes()].concat();
+    owner.execute(
+        "INSERT INTO control.confirm_tokens
+          (tenant_id,user_id,operation,target_id,nonce_sha256,expires_at,workspace_id,request_sha256)
+         VALUES ($1,$2,'memory.forget',$3,$4,clock_timestamp()+interval '1 hour',$5,$6)",
+        &[&h.tenant,&h.user,&request.request_id,&nonce,&h.workspace,&&digest[..]],
+    ).unwrap();
+    (
+        memory,
+        ConfirmationClaim {
+            op: DestructiveOp::MemoryForget,
+            target_id: request.request_id,
+            successor_id: None,
+            nonce_sha256: nonce.try_into().unwrap(),
+            request_sha256: Some(digest),
+        },
+    )
+}
+
+fn accept(h: &Fixture, claim: &ConfirmationClaim) {
+    h.rt.block_on(async {
+        // dep: PostgreSQL(role_gateway) — existing gateway accept transaction.
+        let mut conn = sqlx::PgConnection::connect(&h.gateway_dsn).await.unwrap();
+        // dep: PostgreSQL(role_gateway) — normal caller-owned transaction.
+        let mut txn = conn.begin().await.unwrap();
+        forget_repo::accept_in_txn(&mut txn, &h.auth, claim.target_id, Some(claim))
+            .await
+            .unwrap();
+        txn.commit().await.unwrap();
+    })
+}
+
+#[test]
+#[ignore = "the networkless PG19 test launches this from inside its disposable fixture"]
+fn erasure_pg19_inner() {
+    let path = std::env::var("HUMAUX_SEC01_FIXTURE").expect("disposable journal path");
+    let path = Path::new(&path);
+    // dep: PostgreSQL(owner) — validate disposable source before fixture writes.
+    let mut owner = postgres::Client::connect(
+        &std::env::var("HUMAUX_TEST_PG_DSN").unwrap(),
+        postgres::NoTls,
+    )
+    .unwrap();
+    require_disposable(&mut owner).expect("disposable DELETION source");
+    let version: i32 = owner
+        .query_one("SELECT current_setting('server_version_num')::int", &[])
+        .unwrap()
+        .get(0);
+    assert_eq!(version / 10000, 19);
+    let h = Fixture::seed(&mut owner);
+    let (memory, claim) = freeze(&h, &mut owner);
+    let (_, second_claim) = freeze(&h, &mut owner);
+    // dep: PostgreSQL(owner) — retain the pre-confirmation snapshot while the gateway commits.
+    let mut snapshot = owner
+        .build_transaction()
+        .isolation_level(postgres::IsolationLevel::RepeatableRead)
+        .read_only(true)
+        .start()
+        .unwrap();
+    let before_revoked: bool = snapshot
+        .query_one(
+            "SELECT status = 'revoked' FROM private.memory_records WHERE memory_id=$1",
+            &[&memory],
+        )
+        .unwrap()
+        .get(0);
+    assert!(!before_revoked);
+    accept(&h, &claim);
+    let pending = || {
+        h.rt.block_on(h.maintenance.pending_erasure_records(h.tenant, 20))
+            .unwrap()
+    };
+    let drain = || sweep_journal(path);
+    let confirmed = pending();
+    assert_eq!(
+        confirmed.len(),
+        1,
+        "confirmed deletion scheduled for journal"
+    );
+    assert_eq!(confirmed[0].request_id, claim.target_id);
+    assert!(!drain(), "missing journal refuses receipt");
+    assert_eq!(
+        pending(),
+        confirmed,
+        "missing journal leaves request pending"
+    );
+
+    write_pre_synced_record(path, &confirmed[0]);
+    assert_eq!(
+        pending(),
+        confirmed,
+        "crash after fsync leaves request pending"
+    );
+    assert!(drain(), "restart settles the existing line");
+    assert!(pending().is_empty(), "restart cleared the PG pending row");
+    assert!(drain(), "restart settles each request once");
+    assert_journal(path, &confirmed);
+    let entries = &confirmed;
+    let frozen_rows: i64 = snapshot
+        .query_one(
+            "SELECT count(*) FROM control.erasure_ledger WHERE request_id=$1",
+            &[&claim.target_id],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(frozen_rows, 0, "old PG snapshot has no later receipt");
+    snapshot.commit().unwrap();
+    let watermark = erasure_watermark(entries, &[]).unwrap();
+    assert_eq!(
+        watermark.records, 0,
+        "snapshot cannot cover post-snapshot confirmation"
+    );
+    assert!(
+        erasure_replay_plan(entries, &watermark, None, &[]).is_none(),
+        "missing confirmation coverage refuses replay"
+    );
+    assert!(
+        erasure_replay_plan(&[], &watermark, Some(&confirmed), &[]).is_none(),
+        "lost complete line refuses replay"
+    );
+
+    assert_scratch_replay(
+        memory,
+        erasure_replay_plan(entries, &watermark, Some(&confirmed), &[]).unwrap(),
+    );
+    assert_later_confirmation(&h, path, &second_claim, &confirmed);
+    println!(
+        "PG{version}: confirmed journal, durable retry, contiguous watermark and scratch replay checked"
+    );
+}
+
+fn write_pre_synced_record(path: &Path, record: &ErasureRecord) {
+    // dep: fs(disposable journal) — inject the already-synced line left before DB receipt.
+    let journal = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(path)
+        .unwrap();
+    let bytes = journal_json(record);
+    use std::io::Write as _;
+    writeln!(&journal, "{bytes}").unwrap();
+    journal.sync_all().unwrap();
+}
+
+fn assert_later_confirmation(
+    h: &Fixture,
+    path: &Path,
+    second_claim: &ConfirmationClaim,
+    confirmed: &[ErasureRecord],
+) {
+    use std::io::Write as _;
+    accept(h, second_claim);
+    let second =
+        h.rt.block_on(h.maintenance.pending_erasure_records(h.tenant, 20))
+            .unwrap();
+    assert_eq!(second.len(), 1);
+    assert!(
+        sweep_journal(path),
+        "normal producer appends an absent line"
+    );
+    let entries = [confirmed, second.as_slice()].concat();
+    assert_journal(path, &entries);
+    assert_eq!(
+        erasure_watermark(&entries, &second).unwrap().records,
+        0,
+        "receipt past a gap cannot advance the prefix"
+    );
+    let cut = erasure_watermark(&entries, confirmed).unwrap();
+    assert_eq!(
+        erasure_replay_plan(&entries, &cut, Some(&entries), confirmed)
+            .unwrap()
+            .iter()
+            .map(|record| record.request_id)
+            .collect::<Vec<_>>(),
+        [second_claim.target_id, confirmed[0].request_id],
+        "restore also resumes snapshot nonterminal requests"
+    );
+    fs::OpenOptions::new()
+        .append(true)
+        .open(path)
+        .unwrap()
+        .write_all(b"{")
+        .unwrap();
+    assert!(
+        !sweep_journal(path),
+        "partial line refuses further receipts"
+    );
+}
+
+fn journal_json(record: &ErasureRecord) -> serde_json::Value {
+    serde_json::json!({
+        "request_id": record.request_id,
+        "scope_kind": record.scope.as_db_str(),
+        "target_sha256": record.target_sha256,
+        "confirmed_at": record.confirmed_at_micros
+    })
+}
+
+fn assert_journal(path: &Path, records: &[ErasureRecord]) {
+    let current: Vec<serde_json::Value> = fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(
+        current,
+        records.iter().map(journal_json).collect::<Vec<_>>()
+    );
+}
+
+fn sweep_journal(path: &Path) -> bool {
+    let directory = path.parent().unwrap();
+    let binary = Path::new(env!("CARGO_BIN_EXE_humaux-maintenance"));
+    let binary = if binary.exists() {
+        binary
+    } else {
+        Path::new("/maintenance")
+    };
+    // dep: subprocess(humaux-maintenance) — the same journal step used by the daemon.
+    let mut command = Command::new(binary);
+    command
+        .args([
+            "sweep",
+            "once",
+            "--actor",
+            "sec01-fixture",
+            "--reason",
+            "erasure rehearsal",
+            "--ticket",
+            "SEC-01",
+            "--step-up-auth",
+            "synthetic",
+        ])
+        .env("HUMAUX_ERASURE_JOURNAL_DIR", directory)
+        .envs([
+            ("HUMAUX_MAINTENANCE_SERVE_CYCLE_SECONDS", "5"),
+            ("HUMAUX_MAINTENANCE_SERVE_TENANTS_PER_RUN", "50"),
+            ("HUMAUX_MAINTENANCE_SERVE_LOST_AFTER_SECONDS", "12"),
+            ("HUMAUX_GATEWAY_PROJECTION_LAG_SECONDS", "10"),
+            (
+                "HUMAUX_MAINTENANCE_SERVE_CONFIRM_TOKENS_CONSUMED_RETENTION_SECONDS",
+                "86400",
+            ),
+            (
+                "HUMAUX_MAINTENANCE_SERVE_JOBS_DONE_RETENTION_SECONDS",
+                "86400",
+            ),
+            (
+                "HUMAUX_MAINTENANCE_SERVE_JOBS_DEAD_RETENTION_SECONDS",
+                "86400",
+            ),
+            ("HUMAUX_PRIVATE_WORKER_DISTILL_BUDGET_WINDOW_SECS", "60"),
+            ("HUMAUX_MAINTENANCE_SERVE_REISSUE_COOLDOWN_SECONDS", "60"),
+            ("HUMAUX_MAINTENANCE_SERVE_REDRIVE_COOLDOWN_SECONDS", "60"),
+            (
+                "HUMAUX_MAINTENANCE_SERVE_QUOTA_RENEWAL_LEAD_SECONDS",
+                "691200",
+            ),
+            (
+                "HUMAUX_MAINTENANCE_SERVE_QUOTA_RENEWAL_SUBSCRIPTION_MONTHS",
+                "1",
+            ),
+        ])
+        .env("HUMAUX_MAINTENANCE_DR_PGDATA_FS_PATH", directory)
+        .env("HUMAUX_MAINTENANCE_DR_REPO_FS_PATH", directory);
+    for task in [
+        "LOST",
+        "QUOTA_RESERVATIONS",
+        "QUOTA_RENEWAL",
+        "PROVIDER_BUDGETS",
+        "CONFIRM_TOKENS",
+        "SNAPSHOTS",
+        "JOBS",
+        "REISSUE",
+        "REDRIVE",
+        "INGEST_TICKETS",
+    ] {
+        command.env(format!("HUMAUX_MAINTENANCE_SERVE_{task}_LIMIT"), "50");
+    }
+    let output = command.output().expect("run isolated maintenance sweep");
+    let receipt: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|_| {
+        panic!(
+            "sweep did not emit receipt: {}",
+            String::from_utf8_lossy(&output.stderr)
+        )
+    });
+    match receipt["erasure_journal"].as_str() {
+        Some("recorded") => true,
+        Some("failed") => false,
+        _ => panic!("sweep missing journal status: {receipt}"),
+    }
+}
+
+fn assert_scratch_replay(memory: Uuid, replays: Vec<&humaux_application::forget::ErasureRecord>) {
+    let mut config: postgres::Config = std::env::var("HUMAUX_TEST_PG_DSN")
+        .unwrap()
+        .parse()
+        .unwrap();
+    config.dbname("humaux_thread_ci_sec01_scratch");
+    // dep: PostgreSQL(owner) — the isolated scratch database holds the test-only replay witness.
+    let mut scratch = config.connect(postgres::NoTls).unwrap();
+    require_disposable(&mut scratch).expect("disposable scratch");
+    scratch
+        .batch_execute("CREATE TEMP TABLE erasure_witness (id uuid PRIMARY KEY)")
+        .unwrap();
+    let survivor = Uuid::new_v4();
+    for id in [memory, survivor] {
+        scratch
+            .execute("INSERT INTO erasure_witness VALUES ($1)", &[&id])
+            .unwrap();
+    }
+    for replay in replays {
+        // dep: PostgreSQL(owner) — test-only purge port; production door belongs to SEC-02.
+        let removed = scratch
+            .execute(
+                "DELETE FROM erasure_witness WHERE encode(sha256(uuid_send(id)), 'hex') = ANY($1)",
+                &[&replay.target_sha256],
+            )
+            .unwrap();
+        assert_eq!(
+            removed, 1,
+            "target hashes resolve exactly one frozen scratch witness"
+        );
+    }
+    let witnesses: Vec<Uuid> = scratch
+        .query("SELECT id FROM erasure_witness ORDER BY id", &[])
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert_eq!(
+        witnesses,
+        [survivor],
+        "post-snapshot deletion stays hidden in scratch"
+    );
+}
