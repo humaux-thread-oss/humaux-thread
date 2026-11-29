@@ -460,8 +460,9 @@ pub async fn publish_facet(
 }
 
 pub type ContinuityPublisherFactory = fn(Arc<RuntimeDbPool>) -> PostgresFacetPublication;
+pub const CONTINUITY_PUBLISHER_FACTORY: ContinuityPublisherFactory = facet_publication;
 
-pub fn facet_publication(pool: Arc<RuntimeDbPool>) -> PostgresFacetPublication {
+fn facet_publication(pool: Arc<RuntimeDbPool>) -> PostgresFacetPublication {
     PostgresFacetPublication::new(pool)
 }
 

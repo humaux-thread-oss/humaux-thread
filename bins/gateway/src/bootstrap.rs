@@ -3001,7 +3001,7 @@ struct ContinuityFactories {
 impl ContinuityFactories {
     const POSTGRES: Self = Self {
         reader: humaux_adapters::continuity_read::PostgresContinuityReadPort::FACTORY,
-        publisher: humaux_adapters::continuity_repo::facet_publication,
+        publisher: humaux_adapters::continuity_repo::CONTINUITY_PUBLISHER_FACTORY,
     };
 }
 
