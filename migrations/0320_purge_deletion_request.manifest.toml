@@ -1,0 +1,35 @@
+migration_id = "0320_purge_deletion_request"
+class = "EXPAND_CONTRACT"
+
+precheck = """
+SELECT to_regprocedure('control.purge_deletion_request(uuid)') IS NULL
+   AND to_regprocedure('private.refuse_note_anchor_purge()') IS NULL
+   AND to_regclass('control.erasure_ledger') IS NOT NULL
+   AND to_regclass('private.identity_note_materializations') IS NOT NULL
+   AND to_regclass('private.note_heads') IS NOT NULL
+   AND to_regprocedure('ops.record_deletion_plan_step(uuid,uuid,text,smallint,text,text)') IS NOT NULL AS precheck_ok
+"""
+
+postcheck = """
+SELECT p.prosecdef AND p.proowner = 'role_migration_owner'::regrole
+   AND p.proconfig = ARRAY['search_path=pg_catalog']
+   AND p.prorettype = 'text'::regtype AND NOT p.proretset
+   AND has_function_privilege('role_maintenance', p.oid, 'EXECUTE')
+   AND NOT EXISTS (SELECT FROM aclexplode(p.proacl) a
+      WHERE a.grantee NOT IN (p.proowner, 'role_maintenance'::regrole) OR a.is_grantable)
+   AND NOT g.prosecdef AND g.proowner = p.proowner
+   AND g.proconfig = ARRAY['search_path=pg_catalog'] AND g.prorettype = 'trigger'::regtype
+   AND NOT EXISTS (SELECT FROM aclexplode(coalesce(g.proacl, acldefault('f', g.proowner))) a
+      WHERE a.grantee <> g.proowner OR a.is_grantable)
+   AND 2 = (SELECT count(*) FROM pg_trigger t
+      WHERE t.tgfoid = g.oid AND NOT t.tgisinternal AND t.tgtype = 11 AND t.tgenabled = 'O'
+        AND (t.tgrelid, t.tgname) IN
+            (('private.identity_note_materializations'::regclass, 'preserve_note_identity_for_memory_purge'),
+             ('private.note_heads'::regclass, 'preserve_note_head_for_memory_purge'))) AS postcheck_ok
+FROM pg_proc p CROSS JOIN pg_proc g
+WHERE p.oid = 'control.purge_deletion_request(uuid)'::regprocedure
+  AND g.oid = 'private.refuse_note_anchor_purge()'::regprocedure
+"""
+
+rollback_or_forward_fix = "Pause invocations of the purge door and forward-fix the scope or receipt checks. Do not reinsert erased production data to revert a migration."
+backup_restore_requirement = "Preserve deletion requests, frozen targets, the erasure ledger and AUTHORITY_ROWS receipts in the same snapshot used for erasure replay."
