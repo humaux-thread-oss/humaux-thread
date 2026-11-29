@@ -1192,6 +1192,22 @@
    },
    "additionalProperties": false
   },
+  "ForgetHeld": {
+   "type": "object",
+   "required": [
+    "status",
+    "scope"
+   ],
+   "properties": {
+    "status": {
+     "const": "HOLD"
+    },
+    "scope": {
+     "const": "evidence_closure"
+    }
+   },
+   "additionalProperties": false
+  },
   "Forgotten": {
    "type": "object",
    "required": [
@@ -1306,6 +1322,9 @@
   },
   {
    "$ref": "#/$defs/Forgotten"
+  },
+  {
+   "$ref": "#/$defs/ForgetHeld"
   }
  ]
 }

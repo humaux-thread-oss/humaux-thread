@@ -6659,6 +6659,7 @@ written by:
 executed by:
 - (no process): `adapters::tests::forget_preview`
 - (no process): `adapters::tests::forget_race`
+- (no process): `gateway::tests::mcp_forget`
 - process(cargo-xtask): `xtask::architecture_check`
 - process(humaux-gateway): `adapters::forget_repo`
 
@@ -8294,6 +8295,7 @@ written by:
 
 executed by:
 - (no process): `adapters::tests::maintenance_doors`
+- (no process): `gateway::tests::mcp_forget`
 - process(cargo-xtask): `adapters::confirm_token_repo`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::confirm_token_repo`
@@ -9665,6 +9667,7 @@ read by:
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
+- (no process): `gateway::tests::mcp_forget`
 - (no process): `maintenance::tests::partitions`
 - (no process): `maintenance::tests::retention`
 
