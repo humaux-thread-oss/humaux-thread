@@ -17,7 +17,7 @@
 //!   modules=[adapters::postgres, application::membership_admin, application::operator_provisioning,
 //!   application::read_quota, application::reasoning_route_admin, application::role_rotation, domain::identity, domain::ids,
 //!   domain::ticket_family, humaux-telemetry, maintenance::backup, maintenance::bootstrap, maintenance::deploy_check,
-//!   maintenance::drill, maintenance::health_serve, maintenance::member, maintenance::migrate,
+//!   maintenance::drill, maintenance::export, maintenance::health_serve, maintenance::member, maintenance::migrate,
 //!   maintenance::projection_serve, maintenance::rebuild_cli, maintenance::retention, maintenance::rls_check,
 //!   maintenance::roles, maintenance::serve, protocol::edge]
 //! Called-by: [process(humaux-maintenance)]
@@ -61,6 +61,7 @@
 mod backup;
 mod bootstrap;
 mod drill;
+mod export;
 mod health_serve;
 mod rebuild_cli;
 mod resident;
@@ -107,6 +108,7 @@ health serve | --serve | --serve --metrics-families | sweep once | --metrics-fam
 readyz serve|health-serve | \
 projection rebuild|verify|backfill-memory-id (--tenant ID [--workspace ID] | --all) | \
 backup check|run|verify [--label SET]|status | \
+backup export --socket DIR --database DB --output-root DIR | backup publish | \
 restore drill --evidence FILE [--drill-id ID] | restore drill --destroy-stale | \
 restore pitr --compose-file FILE --project P (--target end | --target-time TS | --target-backup LABEL) --evidence FILE | \
 migrate [--migrations-dir DIR] [--dsn URL] [--through ID] [--allow-live-sessions] | rls-check [--spec PATH] [--dsn URL] | \
@@ -814,6 +816,10 @@ async fn run(args: Args) -> Result<Output> {
         ["backup", "run"] => backup::run(&args).await,
         ["backup", "verify"] => backup::verify(&args).await,
         ["backup", "status"] => backup::status(&args).await,
+        ["backup", "export"] => tokio::task::spawn_blocking(move || export::run(&args))
+            .await
+            .map_err(|_| Failure::Infra("knowledge export worker failed".to_owned()))?,
+        ["backup", "publish"] => Ok(export::publish()),
         ["restore", "drill"] => drill::drill(&args, bootstrap::drill_pool_connector()).await,
         ["restore", "pitr"] => drill::pitr(&args).await,
         _ => Err(Failure::Usage(USAGE.to_owned())),

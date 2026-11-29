@@ -84,6 +84,7 @@ modules:
 - `maintenance::tests::backup`
 - `maintenance::tests::drill`
 - `maintenance::tests::exit_codes`
+- `maintenance::tests::knowledge_export`
 - `maintenance::tests::onboarding`
 - `maintenance::tests::reasoning_routes`
 - `maintenance::tests::support::containers`
@@ -6659,6 +6660,7 @@ modules:
 - `gateway::tests::service_credentials`
 - `gateway::tests::singleton`
 - `maintenance::bootstrap`
+- `maintenance::export`
 - `maintenance::rls_check`
 - `maintenance::switch_visible`
 - `maintenance::tests::billing_legacy_migration`
@@ -6848,6 +6850,19 @@ processes:
 modules:
 - `xtask::dep_map`
 
+### `LC_ALL`
+- witness: literal
+- registry: raw
+
+kind:
+- child
+
+processes:
+- process(humaux-maintenance)
+
+modules:
+- `maintenance::export`
+
 ### `MINIMAX_API_KEY`
 - witness: literal
 - registry: raw
@@ -6963,12 +6978,79 @@ kind:
 
 processes:
 - process(cargo-xtask)
+- process(humaux-maintenance)
 
 modules:
+- `maintenance::export`
 - `maintenance::tests::backup`
 - `maintenance::tests::drill`
 - `maintenance::tests::measure`
 - `xtask::e2e_onboard`
+
+### `PGCONNECT_TIMEOUT`
+- witness: literal
+- registry: raw
+
+kind:
+- child
+
+processes:
+- process(humaux-maintenance)
+
+modules:
+- `maintenance::export`
+
+### `PGDATABASE`
+- witness: literal
+- registry: raw
+
+kind:
+- child
+
+processes:
+- process(humaux-maintenance)
+
+modules:
+- `maintenance::export`
+
+### `PGHOST`
+- witness: literal
+- registry: raw
+
+kind:
+- child
+
+processes:
+- process(humaux-maintenance)
+
+modules:
+- `maintenance::export`
+
+### `PGPORT`
+- witness: literal
+- registry: raw
+
+kind:
+- child
+
+processes:
+- process(humaux-maintenance)
+
+modules:
+- `maintenance::export`
+
+### `PGUSER`
+- witness: literal
+- registry: raw
+
+kind:
+- child
+
+processes:
+- process(humaux-maintenance)
+
+modules:
+- `maintenance::export`
 
 ### `PILOT_BRIDGE_STDIO`
 - witness: literal
@@ -7022,6 +7104,19 @@ processes:
 
 modules:
 - `xtask::tests::experiment_workflow`
+
+### `TZ`
+- witness: literal
+- registry: raw
+
+kind:
+- child
+
+processes:
+- process(humaux-maintenance)
+
+modules:
+- `maintenance::export`
 
 ### `no_proxy`
 - witness: literal
