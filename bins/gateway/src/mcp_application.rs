@@ -236,7 +236,6 @@ impl TrustedKickoff {
         self.check_expiry()?;
         if request.workspace_id() != Some(self.workspace_id)
             || request.authorization() != &self.authorization
-            || request.authorization_epoch() != self.authorization_epoch
             || self.session_id.is_nil()
         {
             return Err(ErrorCode::Forbidden);
