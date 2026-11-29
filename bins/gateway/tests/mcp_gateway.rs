@@ -8180,6 +8180,10 @@ impl StartupSlotFixture {
         self.check_attempts(client, kickoff, &mut reads).await;
         self.check_expired(handle, client, kickoff, &mut reads)
             .await;
+        self.check_expired_before_publication(handle, client, kickoff, &mut reads)
+            .await;
+        self.check_entry_target(handle, client, kickoff, next, &mut reads)
+            .await;
 
         let before = self.probe.calls.load(Ordering::SeqCst);
         self.gateway.begin_startup(kickoff).await.unwrap();
@@ -8219,6 +8223,11 @@ impl StartupSlotFixture {
         assert_eq!(read.receipt.sequence, next.sequence);
         let (consumed, digest) = startup_slot_row(handle, &next).expect("persisted next sequence");
         assert!(consumed);
+        assert_eq!(
+            kickoff_slot_sha256(&next),
+            digest,
+            "fixture slot digest drifted"
+        );
         assert_eq!(read.read_slot_sha256.as_deref(), Some(digest.as_str()));
         stop_server(server).await.expect("server shutdown");
         self.check_restarted_app(handle, bearer, &next).await;
@@ -8538,6 +8547,77 @@ impl StartupSlotFixture {
         assert_eq!(self.probe.calls.load(Ordering::SeqCst), before);
     }
 
+    async fn check_expired_before_publication(
+        &self,
+        handle: &mut Handle,
+        client: ContextWire<'_>,
+        kickoff: &TrustedKickoff,
+        reads: &mut tokio::sync::mpsc::UnboundedReceiver<StartupRead>,
+    ) {
+        let expiring = TrustedKickoff {
+            session_id: Uuid::now_v7(),
+            expires_at: time::OffsetDateTime::now_utc() + Duration::from_secs(2),
+            ..kickoff.clone()
+        };
+        self.gateway.begin_startup(&expiring).await.unwrap();
+        outlive_startup_slot(handle, &expiring);
+        *self.current.lock().unwrap() = Arc::new(expiring.clone());
+        let before = self.probe.calls.load(Ordering::SeqCst);
+        let denied = startup_read_after_dense(client, self.args(&expiring), &self.probe, || {
+            let left = expiring.expires_at - time::OffsetDateTime::now_utc();
+            std::thread::sleep(
+                Duration::try_from(left).unwrap_or_default() + Duration::from_millis(200),
+            );
+        })
+        .await;
+        assert!(
+            self.probe.calls.load(Ordering::SeqCst) > before,
+            "the publication expiry fixture must reach recall"
+        );
+        assert!(
+            startup_slot_row(handle, &expiring).unwrap().0,
+            "the slot was claimed while the kickoff was valid"
+        );
+        assert_review_startup_denied(&denied, "FORBIDDEN", "expired before publication", reads);
+    }
+
+    async fn check_entry_target(
+        &self,
+        handle: &mut Handle,
+        client: ContextWire<'_>,
+        kickoff: &TrustedKickoff,
+        next: &TrustedKickoff,
+        reads: &mut tokio::sync::mpsc::UnboundedReceiver<StartupRead>,
+    ) {
+        let before = self.probe.calls.load(Ordering::SeqCst);
+        for wrong_task in [true, false] {
+            let fresh = TrustedKickoff {
+                session_id: Uuid::now_v7(),
+                ..kickoff.clone()
+            };
+            self.gateway.begin_startup(&fresh).await.unwrap();
+            let row = startup_slot_row(handle, &fresh).expect("registered target control");
+            assert!(!row.0);
+            *self.current.lock().unwrap() = Arc::new(fresh.clone());
+            let mut args = self.args(&fresh);
+            if wrong_task {
+                args["task_id"] = json!(next.task.task_id);
+            } else {
+                args["reference"]["project_id"] = json!(next.project_id);
+            }
+            let (_, denied) = client
+                .request("tools/call", call_params("context", args))
+                .await;
+            assert_eq!(
+                startup_slot_row(handle, &fresh),
+                Some(row),
+                "entry target mismatch consumed its slot (wrong task: {wrong_task})"
+            );
+            assert_review_startup_denied(&denied, "FORBIDDEN", "entry target mismatch", reads);
+        }
+        assert_eq!(self.probe.calls.load(Ordering::SeqCst), before);
+    }
+
     fn args(&self, kickoff: &TrustedKickoff) -> Value {
         json!({"workspace_id": self.workspace, "task_id": kickoff.task.task_id,
             "reference": {"project_id": kickoff.project_id, "query": REUSE_R3_QUERY}})
@@ -8561,6 +8641,19 @@ fn lock_startup_slot(handle: &mut Handle, kickoff: &TrustedKickoff) {
             .admin
             .query_one(
                 "SELECT 1 FROM coord.startup_read_slots WHERE session_id=$1 FOR UPDATE",
+                &[&kickoff.session_id],
+            )
+            .unwrap();
+    });
+}
+
+fn outlive_startup_slot(handle: &mut Handle, kickoff: &TrustedKickoff) {
+    tokio::task::block_in_place(|| {
+        handle
+            .admin
+            .execute(
+                "UPDATE coord.startup_read_slots SET expires_at = expires_at + interval '1 minute'
+                 WHERE session_id=$1",
                 &[&kickoff.session_id],
             )
             .unwrap();
@@ -8598,8 +8691,29 @@ async fn sleep_past_expiry(kickoff: &TrustedKickoff) {
         .await;
 }
 
+fn kickoff_slot_sha256(kickoff: &TrustedKickoff) -> String {
+    let scope = &kickoff.authorization;
+    let digest = json!([
+        scope.tenant_id().0,
+        scope.principal().0,
+        scope.user_id().map(|id| id.0),
+        kickoff.authorization_epoch,
+        kickoff.workspace_id.0,
+        kickoff.project_id,
+        kickoff.task.task_id,
+        kickoff.task.project_version,
+        kickoff.task.binding_version,
+        kickoff.session_id,
+        kickoff.sequence,
+        kickoff.context_generation,
+        kickoff.expires_at.unix_timestamp_nanos().to_string(),
+        kickoff.supplemental_enabled,
+        kickoff.supplemental_tokens,
+    ]);
+    hex::encode(payload_sha256(digest.to_string().as_bytes()).as_bytes())
+}
+
 fn register_requester_slot(handle: &mut Handle, principal: PrincipalId, kickoff: &TrustedKickoff) {
-    let slot = kickoff.read_slot();
     handle
         .admin
         .execute(
@@ -8609,9 +8723,9 @@ fn register_requester_slot(handle: &mut Handle, principal: PrincipalId, kickoff:
             &[
                 &handle.tenant_id,
                 &principal.0,
-                &slot.session_id,
-                &slot.sequence.to_string(),
-                &hex::encode(slot.kickoff_sha256),
+                &kickoff.session_id,
+                &kickoff.sequence.to_string(),
+                &kickoff_slot_sha256(kickoff),
             ],
         )
         .unwrap();

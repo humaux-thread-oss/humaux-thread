@@ -236,7 +236,7 @@ impl StartupReadOutcome {
 }
 
 impl TrustedKickoff {
-    pub fn read_slot(&self) -> StartupReadSlot {
+    fn read_slot(&self) -> StartupReadSlot {
         let digest = json!([
             self.authorization.tenant_id().0,
             self.authorization.principal().0,
