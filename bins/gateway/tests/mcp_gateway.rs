@@ -7798,17 +7798,9 @@ fn context_startup_trusted_read_receipt() {
                     &mut reads,
                 )
                 .await;
-                let fresh_session = Arc::new(TrustedKickoff {
-                    session_id: Uuid::now_v7(),
-                    ..correct.as_ref().clone()
-                });
-                gateway.begin_startup(&fresh_session).await.unwrap();
-                let entry_stale = TrustedKickoff {
-                    session_id: Uuid::now_v7(),
-                    ..correct.as_ref().clone()
-                };
-                gateway.begin_startup(&entry_stale).await.unwrap();
-                *launcher.lock().unwrap() = fresh_session;
+                let fresh_session = registered_session(&gateway, &correct).await;
+                let entry_stale = registered_session(&gateway, &correct).await;
+                *launcher.lock().unwrap() = Arc::new(fresh_session);
                 let stale = startup_read_after_dense(client, args.clone(), &probe, || {
                     change_startup_fixture_binding(
                         &mut handle,
@@ -7845,6 +7837,18 @@ fn context_startup_trusted_read_receipt() {
         ));
         finish_recall_project_fixture(&mut handle, run);
     });
+}
+
+async fn registered_session(
+    gateway: &GatewayMcpApplication,
+    kickoff: &TrustedKickoff,
+) -> TrustedKickoff {
+    let fresh = TrustedKickoff {
+        session_id: Uuid::now_v7(),
+        ..kickoff.clone()
+    };
+    gateway.begin_startup(&fresh).await.unwrap();
+    fresh
 }
 
 async fn check_entry_stale_binding(
@@ -8456,19 +8460,6 @@ fn register_requester_slot(handle: &mut Handle, principal: PrincipalId, kickoff:
         .unwrap();
 }
 
-fn requester_slot_consumed(handle: &mut Handle, session: Uuid) -> Option<bool> {
-    tokio::task::block_in_place(|| {
-        handle
-            .admin
-            .query_opt(
-                "SELECT consumed FROM coord.startup_read_slots WHERE session_id=$1",
-                &[&session],
-            )
-            .unwrap()
-            .map(|row| row.get(0))
-    })
-}
-
 fn startup_fixture_kickoff(
     handle: &mut Handle,
     principal: PrincipalId,
@@ -8607,14 +8598,6 @@ fn run_startup_review_case(tag: &str, case: StartupReviewCase) {
         let mut args = json!({"workspace_id": handle.workspace_id, "task_id": task,
             "reference": {"project_id": project, "query": REUSE_R3_QUERY, "subject_ids": [subject]}});
         let entry_error = case.entry_error(&handle, harness.principal_id, &mut args);
-        let requester_slot = matches!(
-            case,
-            StartupReviewCase::WrongTenant | StartupReviewCase::WrongPrincipal
-        )
-        .then(|| {
-            register_requester_slot(&mut handle, harness.principal_id, &kickoff);
-            kickoff.session_id
-        });
         let (replies, mut reads) = tokio::sync::mpsc::unbounded_channel();
         let runtime = handle.rt.handle().clone();
         let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -8672,13 +8655,7 @@ fn run_startup_review_case(tag: &str, case: StartupReviewCase) {
                         let (_, denied) = client
                             .request("tools/call", call_params("context", args))
                             .await;
-                        if let Some(session) = requester_slot {
-                            assert_eq!(
-                                requester_slot_consumed(&mut handle, session),
-                                Some(false),
-                                "{tag} consumed the requester's slot"
-                            );
-                        }
+                        assert_requester_slot_unspent(&mut handle, harness.principal_id, case, tag);
                         assert_review_startup_denied(&denied, entry_error, tag, &mut reads);
                         assert_eq!(
                             probe.calls.load(Ordering::SeqCst),
@@ -8737,7 +8714,7 @@ fn startup_review_kickoff(
         }
         _ => return kickoff,
     };
-    Arc::new(TrustedKickoff {
+    let wrong = Arc::new(TrustedKickoff {
         authorization: AuthorizationScope::new(
             tenant,
             principal,
@@ -8745,7 +8722,37 @@ fn startup_review_kickoff(
             BoundedSet::new([kickoff.workspace_id]).unwrap(),
         ),
         ..kickoff.as_ref().clone()
-    })
+    });
+    register_requester_slot(handle, kickoff.authorization.principal(), &wrong);
+    wrong
+}
+
+fn assert_requester_slot_unspent(
+    handle: &mut Handle,
+    principal: PrincipalId,
+    case: StartupReviewCase,
+    tag: &str,
+) {
+    let registered = matches!(
+        case,
+        StartupReviewCase::WrongTenant | StartupReviewCase::WrongPrincipal
+    );
+    let counts: (i64, i64) = tokio::task::block_in_place(|| {
+        let row = handle
+            .admin
+            .query_one(
+                "SELECT count(*), count(*) FILTER (WHERE consumed) FROM coord.startup_read_slots
+                 WHERE tenant_id=$1 AND principal_id=$2",
+                &[&handle.tenant_id, &principal.0],
+            )
+            .unwrap();
+        (row.get(0), row.get(1))
+    });
+    assert_eq!(
+        counts,
+        (i64::from(registered), 0),
+        "{tag} consumed the requester's slot"
+    );
 }
 
 async fn check_review_bound_customer(
