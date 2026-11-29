@@ -8849,9 +8849,11 @@ async fn check_recent_task_customer(
     let mixed = "B2 same task mixed body";
     let linked = "B2 evidence with a linked record";
     let other_task = put_recent_task_evidence(wire, workspace, other_run, task_only, &[own]).await;
-    let same_receipt = json!({"workspace_id": workspace, "task_id": task,
-        "consistency_token": allowed_link["consistency_token"]});
-    let before = startup_call(wire, same_receipt.clone()).await;
+    let args = |receipt: &Value| {
+        json!({"workspace_id":workspace, "task_id":task,
+        "consistency_token":receipt["consistency_token"]})
+    };
+    let before = startup_call(wire, args(&allowed_link)).await;
     let foreign_customer = put_recent_task_evidence(
         wire,
         workspace,
@@ -8868,14 +8870,7 @@ async fn check_recent_task_customer(
         &[own, other],
     )
     .await;
-    let after = startup_call(wire, same_receipt).await;
-    for block in ["pipeline", "completeness"] {
-        assert_eq!(
-            after["content"][block], before["content"][block],
-            "foreign and mixed tickets changed strict-receipt {block}"
-        );
-    }
-    assert!(after["content"]["pipeline"]["projection"]["visible"].is_null());
+    assert_strict_count_isolation(&before, &startup_call(wire, args(&allowed_link)).await);
     let linked_evidence = put_recent_task_evidence(wire, workspace, same_run, linked, &[own]).await;
     let foreign_id = tokio::task::block_in_place(|| {
         let id = seed_startup_overlay_memory(
@@ -8890,23 +8885,8 @@ async fn check_recent_task_customer(
         ).unwrap();
         id
     });
-    let args = |receipt: &Value| {
-        json!({"workspace_id":workspace, "task_id":task,
-        "consistency_token":receipt["consistency_token"]})
-    };
     let base = startup_call(wire, args(&allowed_link)).await;
-    assert_eq!(
-        base["recent_evidence"],
-        json!([{
-            "evidence_id": allowed["evidence_id"], "processing_state": "ISSUED", "payload": "B2 own recent"
-        }])
-    );
-    let mandatory_id = &base["handoff"]["mandatory"][0]["memory_id"];
-    assert_eq!(mandatory_id, &json!(mandatory));
-    assert_eq!(base["content"]["items"][0]["memory_id"], json!(mandatory));
-    assert_eq!(base["content"]["items"][1]["memory_id"], json!(allowed_id));
-    assert_eq!(base["content"]["completeness"]["returned"], 2);
-    assert_eq!(base["content"]["completeness"]["truncated"], false);
+    assert_recent_own_rows(&base, allowed_evidence, mandatory, allowed_id);
     for (case, receipt, body) in [
         ("other-task", &other_task, task_only),
         ("same-task-other-customer", &foreign_customer, foreign),
@@ -8942,6 +8922,31 @@ async fn check_recent_task_customer(
     )
     .await;
     allowed_link
+}
+
+fn assert_strict_count_isolation(before: &Value, after: &Value) {
+    for block in ["pipeline", "completeness"] {
+        assert_eq!(
+            after["content"][block], before["content"][block],
+            "foreign and mixed tickets changed strict-receipt {block}"
+        );
+    }
+    assert!(after["content"]["pipeline"]["projection"]["visible"].is_null());
+}
+
+fn assert_recent_own_rows(base: &Value, allowed_evidence: Uuid, mandatory: Uuid, allowed_id: Uuid) {
+    assert_eq!(
+        base["recent_evidence"],
+        json!([{
+            "evidence_id": allowed_evidence, "processing_state": "ISSUED", "payload": "B2 own recent"
+        }])
+    );
+    let mandatory_id = &base["handoff"]["mandatory"][0]["memory_id"];
+    assert_eq!(mandatory_id, &json!(mandatory));
+    assert_eq!(base["content"]["items"][0]["memory_id"], json!(mandatory));
+    assert_eq!(base["content"]["items"][1]["memory_id"], json!(allowed_id));
+    assert_eq!(base["content"]["completeness"]["returned"], 2);
+    assert_eq!(base["content"]["completeness"]["truncated"], false);
 }
 
 async fn check_context_protected_customer(
