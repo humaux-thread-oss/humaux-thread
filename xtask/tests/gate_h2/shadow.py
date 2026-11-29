@@ -1091,6 +1091,18 @@ def real_controls(rows):
         "outbound", "outbound", "ALLOW", "same-file-role",
     ), row
     controls["PostgresFacetPublication::new"] = publication
+    reader = "continuity_read::PostgresContinuityReadPort::<Authorization>"
+    source = "crates/adapters/src/continuity_read.rs"
+    factories = [r for r in rows if r["owner"] == f"{reader}::FACTORY"
+                 and location(r)[0] == source and r["kind"] == "value"]
+    assert len(factories) == 1, f"expected one active W2 reader factory binding: {factories}"
+    factory, = factories
+    selected = factory["selected"]
+    assert (not factory["from_expansion"] and selected and selected["span"]
+            and selected["crate"] == "humaux_adapters"
+            and selected["path"] == f"{reader}::new"
+            and selected["span"]["file"] == source), f"W2 reader factory selected wrong constructor: {factory}"
+    controls["PostgresContinuityReadPort::FACTORY"] = factories
     quota = [r for r in rows if location(r)[0] == "bins/gateway/src/bootstrap.rs"
              and r["registration_symbol"] == "humaux_adapters::postgres::commercial_write_quota"]
     assert len(quota) == 3, f"expected three gateway quota injections, got {len(quota)}"

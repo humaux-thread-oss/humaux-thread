@@ -4052,16 +4052,10 @@ fn call_inventory(root: &Path, directions: bool) -> Result<CallInventory, String
     call_inventory_with_matrix(&root, directions, matrix)
 }
 
-fn call_inventory_with_matrix(
-    root: &Path,
-    directions: bool,
-    matrix: ReleaseMatrix,
-) -> Result<CallInventory, String> {
-    let packages = metadata_packages(&workspace_metadata_json(root)?)?;
-    let feature_map = call_release_features(root, &matrix)?;
+fn call_release_platform(root: &Path, matrix: &ReleaseMatrix) -> Result<BTreeSet<String>, String> {
     // dep: subprocess(rustc) — ADR-0139 U2 release target cfg
     let mut rustc = Command::new("rustc");
-    let platform = inventory_command(
+    Ok(inventory_command(
         root,
         rustc.args([
             "--print",
@@ -4074,7 +4068,17 @@ fn call_inventory_with_matrix(
     )?
     .lines()
     .map(str::to_owned)
-    .collect();
+    .collect())
+}
+
+fn call_inventory_with_matrix(
+    root: &Path,
+    directions: bool,
+    matrix: ReleaseMatrix,
+) -> Result<CallInventory, String> {
+    let packages = metadata_packages(&workspace_metadata_json(root)?)?;
+    let feature_map = call_release_features(root, &matrix)?;
+    let platform = call_release_platform(root, &matrix)?;
     let mut graph = CallInventory {
         release_target: matrix.target,
         ..CallInventory::default()
@@ -16122,12 +16126,13 @@ fn w2_continuity_contract_from(
     migration: &str,
     manifest: &str,
     application: &str,
-    adapter: &str,
+    adapter_and_cfg: (&str, &CallCfg<'_>),
     gateway_and_bootstrap: (&str, &str),
     guard: &str,
     dispatch: &str,
 ) -> Verdict {
     let (gateway, bootstrap) = gateway_and_bootstrap;
+    let (adapter, cfg) = adapter_and_cfg;
     let mut failures = Vec::new();
     let manifest: toml::Value = match toml::from_str(manifest) {
         Ok(value) => value,
@@ -16260,7 +16265,7 @@ fn w2_continuity_contract_from(
         failures.push(format!("Gateway continuity route missing `{needle}`"));
     }
     failures.extend(w2_continuity_wiring_failures(
-        gateway, bootstrap, dispatch, adapter,
+        gateway, bootstrap, dispatch, adapter, cfg,
     ));
     let needle = "WorkspaceAdmission::PreserveContinuityFilter => None";
     if !guard.contains(needle) {
@@ -16310,7 +16315,64 @@ fn w2_continuity_contract_from(
     }
 }
 
-fn w2_continuity_factory_failures(bootstrap: &str, dispatch: &str, adapter: &str) -> Vec<String> {
+fn w2_active_reader_factory(adapter: &str, cfg: &CallCfg<'_>) -> bool {
+    use syn::{Expr, GenericArgument, ImplItem, Item, PathArguments, Type};
+
+    let Ok(file) = syn::parse_file(adapter) else {
+        return false;
+    };
+    if !cfg.active(&file.attrs) {
+        return false;
+    }
+    let mut factories = file
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Impl(item)
+                if item.trait_.is_none()
+                    && cfg.active(&item.attrs)
+                    && matches!(&*item.self_ty, Type::Path(ty) if ty.qself.is_none()
+                && ty.path.segments.last().is_some_and(|segment|
+                    segment.ident == "PostgresContinuityReadPort")) =>
+            {
+                Some(item)
+            }
+            _ => None,
+        })
+        .flat_map(|item| &item.items)
+        .filter_map(|item| match item {
+            ImplItem::Const(item) if item.ident == "FACTORY" && cfg.active(&item.attrs) => {
+                Some(item)
+            }
+            _ => None,
+        });
+    let Some(factory) = factories.next() else {
+        return false;
+    };
+    factories.next().is_none()
+        && matches!(factory.vis, syn::Visibility::Public(_))
+        && matches!(&factory.ty, Type::Path(ty) if ty.qself.is_none()
+            && ty.path.leading_colon.is_none()
+            && ty.path.segments.len() == 1
+            && ty.path.segments.first().is_some_and(|segment|
+                segment.ident == "ContinuityReaderFactory"
+                    && matches!(&segment.arguments, PathArguments::AngleBracketed(args)
+                        if args.args.len() == 1 && matches!(args.args.first(),
+                            Some(GenericArgument::Type(Type::Path(arg)))
+                                if arg.qself.is_none() && arg.path.is_ident("Authorization")))))
+        && matches!(&factory.expr, Expr::Path(expr) if expr.qself.is_none()
+            && expr.path.leading_colon.is_none()
+            && expr.path.segments.len() == 2
+            && expr.path.segments.iter().zip(["Self", "new"]).all(|(segment, expected)|
+                segment.ident == expected && matches!(segment.arguments, PathArguments::None)))
+}
+
+fn w2_continuity_factory_failures(
+    bootstrap: &str,
+    dispatch: &str,
+    adapter: &str,
+    cfg: &CallCfg<'_>,
+) -> Vec<String> {
     let mut failures = Vec::new();
     if bootstrap.contains("PostgresContinuityReadPort::new")
         || dispatch.contains("PostgresContinuityReadPort::new")
@@ -16320,21 +16382,15 @@ fn w2_continuity_factory_failures(bootstrap: &str, dispatch: &str, adapter: &str
     {
         failures.push("W2 reader must call only the injected PostgreSQL reader factory".into());
     }
-    let adapter_impl = r3_function_body(
-        adapter,
-        "impl<Authorization:ContinuityReadAuthorization>PostgresContinuityReadPort<Authorization>{",
-    );
     let postgres = r3_function_body(bootstrap, "implContinuityFactories{")
         .and_then(|implementation| r3_function_body(implementation, "constPOSTGRES:Self=Self{"));
-    if !adapter_impl.is_some_and(|body| {
-        body.matches("pubconstFACTORY:ContinuityReaderFactory<Authorization>=Self::new;")
-            .count()
-            == 1
-    }) || !postgres.is_some_and(|body| {
-        body.starts_with(
-            "{reader:humaux_adapters::continuity_read::PostgresContinuityReadPort::FACTORY,",
-        ) && body.matches("reader:").count() == 1
-    }) {
+    if !w2_active_reader_factory(adapter, cfg)
+        || !postgres.is_some_and(|body| {
+            body.starts_with(
+                "{reader:humaux_adapters::continuity_read::PostgresContinuityReadPort::FACTORY,",
+            ) && body.matches("reader:").count() == 1
+        })
+    {
         failures.push("W2 bootstrap must bind the exact PostgreSQL reader constructor".into());
     }
     let wiring = r3_function_body(bootstrap, "implMcpWiring{")
@@ -16361,6 +16417,7 @@ fn w2_continuity_wiring_failures(
     bootstrap: &str,
     dispatch: &str,
     adapter: &str,
+    cfg: &CallCfg<'_>,
 ) -> Vec<String> {
     let compact = |source| {
         mask_comments_and_literals(source)
@@ -16369,8 +16426,7 @@ fn w2_continuity_wiring_failures(
     };
     let bootstrap = compact(bootstrap);
     let dispatch = compact(dispatch);
-    let adapter = compact(adapter);
-    let mut failures = w2_continuity_factory_failures(&bootstrap, &dispatch, &adapter);
+    let mut failures = w2_continuity_factory_failures(&bootstrap, &dispatch, adapter, cfg);
     let injection = "continuity::get(&continuity.reader(),";
     let read = r3_function_body(&dispatch, "asyncfncontinuity_get(").unwrap_or_default();
     let guarded_reads = read
@@ -17087,6 +17143,15 @@ fn read_contract(dir: &Path, file: &str) -> Result<serde_json::Value, CatalogDef
         .map_err(|_| CatalogDefect::Malformed(format!("contracts/mcp/{file} (not JSON)")))
 }
 
+fn w2_continuity_release_cfg(root: &Path) -> Result<(BTreeSet<String>, BTreeSet<String>), String> {
+    let matrix = release_matrix(root)?;
+    let platform = call_release_platform(root, &matrix)?;
+    let features = call_release_features(root, &matrix)?
+        .remove("humaux-adapters")
+        .ok_or("release feature graph is missing humaux-adapters")?;
+    Ok((platform, features))
+}
+
 fn w2_continuity_gate(root: &Path) -> Verdict {
     let paths = [
         "migrations/0137_project_continuity_read.sql",
@@ -17105,11 +17170,19 @@ fn w2_continuity_gate(root: &Path) -> Verdict {
             Err(_) => return Verdict::NotApplicable(format!("missing object: {path}")),
         }
     }
+    let (platform, features) = match w2_continuity_release_cfg(root) {
+        Ok(cfg) => cfg,
+        Err(error) => return Verdict::Fail(vec![format!("W2 release cfg unavailable: {error}")]),
+    };
+    let cfg = CallCfg {
+        platform: &platform,
+        features: &features,
+    };
     w2_continuity_contract_from(
         &sources[0],
         &sources[1],
         &sources[2],
-        &sources[3],
+        (&sources[3], &cfg),
         (&sources[4], &sources[7]),
         &sources[5],
         &sources[6],
@@ -24000,6 +24073,11 @@ runs:
     #[allow(clippy::too_many_lines)]
     fn w2_continuity_real_repository_and_boundary_mutations() {
         let root = real_root();
+        let (platform, features) = w2_continuity_release_cfg(&root).expect("W2 release cfg");
+        let cfg = CallCfg {
+            platform: &platform,
+            features: &features,
+        };
         let paths = [
             "migrations/0137_project_continuity_read.sql",
             "migrations/0137_project_continuity_read.manifest.toml",
@@ -24019,7 +24097,7 @@ runs:
                 &files[0],
                 &files[1],
                 &files[2],
-                &files[3],
+                (&files[3], &cfg),
                 (&files[4], &files[7]),
                 &files[5],
                 &files[6],
@@ -24105,6 +24183,14 @@ runs:
             );
         }
         let invocation = "(self.1.reader)(Arc::clone(&self.0))";
+        let declaration = "pub const FACTORY: ContinuityReaderFactory<Authorization> = Self::new;";
+        let mut with_inactive_decoy = sources.clone();
+        with_inactive_decoy[3] = sources[3].replacen(
+            declaration,
+            &format!("#[cfg(all())]\n    {declaration}\n    #[cfg(any())]\n    pub const FACTORY: ContinuityReaderFactory<Authorization> = Self::substitute;"),
+            1,
+        );
+        assert_eq!(gate(&with_inactive_decoy), Verdict::Pass);
         let reader = "humaux_adapters::continuity_read::PostgresContinuityReadPort::FACTORY";
         let binding =
             "continuity: ContinuityFactory(runtime_pool, &ContinuityFactories::POSTGRES),";
@@ -24135,6 +24221,13 @@ runs:
                 3,
                 "ContinuityReaderFactory<Authorization> = Self::new;",
                 "ContinuityReaderFactory<Authorization> = Self::substitute;",
+                "W2 bootstrap must bind the exact",
+            ),
+            (
+                "cfg-disabled real factory with an active substitute",
+                3,
+                declaration,
+                "#[cfg(any())]\n    pub const FACTORY: ContinuityReaderFactory<Authorization> = Self::new;\n    pub const FACTORY: ContinuityReaderFactory<Authorization> = Self::substitute;\n    fn substitute(pool: Arc<RuntimeDbPool>) -> Self { Self::new(pool) }",
                 "W2 bootstrap must bind the exact",
             ),
             (
