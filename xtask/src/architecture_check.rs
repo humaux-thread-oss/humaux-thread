@@ -16310,35 +16310,21 @@ fn w2_continuity_contract_from(
     }
 }
 
-/// The W2 reader is assembled in bootstrap and injected once in each guarded MCP branch.
-fn w2_continuity_wiring_failures(
-    gateway: &str,
-    bootstrap: &str,
-    dispatch: &str,
-    adapter: &str,
-) -> Vec<String> {
+fn w2_continuity_factory_failures(bootstrap: &str, dispatch: &str, adapter: &str) -> Vec<String> {
     let mut failures = Vec::new();
-    let compact = |source| {
-        mask_comments_and_literals(source)
-            .split_whitespace()
-            .collect::<String>()
-    };
-    let bootstrap = compact(bootstrap);
-    let dispatch = compact(dispatch);
     if bootstrap.contains("PostgresContinuityReadPort::new")
         || dispatch.contains("PostgresContinuityReadPort::new")
-        || r3_function_body(&bootstrap, "implContinuityFactory{")
+        || r3_function_body(bootstrap, "implContinuityFactory{")
             .and_then(|implementation| r3_function_body(implementation, "fnreader("))
             != Some("{(self.1.reader)(Arc::clone(&self.0))}")
     {
         failures.push("W2 reader must call only the injected PostgreSQL reader factory".into());
     }
-    let adapter = compact(adapter);
     let adapter_impl = r3_function_body(
-        &adapter,
+        adapter,
         "impl<Authorization:ContinuityReadAuthorization>PostgresContinuityReadPort<Authorization>{",
     );
-    let postgres = r3_function_body(&bootstrap, "implContinuityFactories{")
+    let postgres = r3_function_body(bootstrap, "implContinuityFactories{")
         .and_then(|implementation| r3_function_body(implementation, "constPOSTGRES:Self=Self{"));
     if !adapter_impl.is_some_and(|body| {
         body.matches("pubconstFACTORY:ContinuityReaderFactory<Authorization>=Self::new;")
@@ -16351,9 +16337,9 @@ fn w2_continuity_wiring_failures(
     }) {
         failures.push("W2 bootstrap must bind the exact PostgreSQL reader constructor".into());
     }
-    let wiring = r3_function_body(&bootstrap, "implMcpWiring{")
+    let wiring = r3_function_body(bootstrap, "implMcpWiring{")
         .and_then(|implementation| r3_function_body(implementation, "fnnew("));
-    let startup = r3_function_body(&bootstrap, "implGatewayBootstrap{")
+    let startup = r3_function_body(bootstrap, "implGatewayBootstrap{")
         .and_then(|implementation| r3_function_body(implementation, "asyncfnbuild("));
     if !wiring.is_some_and(|body| {
         body.starts_with("{Self{")
@@ -16366,6 +16352,25 @@ fn w2_continuity_wiring_failures(
     }) {
         failures.push("W2 production composition root must inject the reader factory".into());
     }
+    failures
+}
+
+/// The W2 reader is assembled in bootstrap and injected once in each guarded MCP branch.
+fn w2_continuity_wiring_failures(
+    gateway: &str,
+    bootstrap: &str,
+    dispatch: &str,
+    adapter: &str,
+) -> Vec<String> {
+    let compact = |source| {
+        mask_comments_and_literals(source)
+            .split_whitespace()
+            .collect::<String>()
+    };
+    let bootstrap = compact(bootstrap);
+    let dispatch = compact(dispatch);
+    let adapter = compact(adapter);
+    let mut failures = w2_continuity_factory_failures(&bootstrap, &dispatch, &adapter);
     let injection = "continuity::get(&continuity.reader(),";
     let read = r3_function_body(&dispatch, "asyncfncontinuity_get(").unwrap_or_default();
     let guarded_reads = read
