@@ -19,11 +19,11 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 NIGHTLY = "+nightly-2026-11-23"
 STABLE = "+1.100.0"
-# ADR-0139 callable snapshot from CTX-CUSTOMER-CLOSURE A artifact 15296733715.
+# ADR-0139 callable snapshot from CTX-CUSTOMER-CLOSURE A artifact 15298674959.
 BASELINE = {
-    "rows": 93937,
-    "before": "a299faaae9c86417ed62ee9390672216d4e2845d6718e3c35129ad5d54473ab8",
-    "after": "d3b9995a91e825973d69af48bf4caf311ad62d1cb303ac40e4c4ccab54c9cf14",
+    "rows": 93954,
+    "before": "a22faf8e6aea36da2619251309f39de29768d837ef82821f2c8aa67e4a20785e",
+    "after": "565b01a97ed91e53e7ddcea0af13e372911bdca628a7740a234c7461dcf7bf2c",
     "registrations": [
         ["bins/admin/src/mechanism.rs","mechanism::connect_pool","humaux-admin/bin []","body.s3.c0.n1","call"],
         ["bins/consolidation-worker/src/bootstrap.rs","bootstrap::connect_pool","humaux-consolidation-worker/bin []","body.s3.c0.n1","call"],
