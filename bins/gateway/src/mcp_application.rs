@@ -296,7 +296,7 @@ impl TrustedKickoff {
                 package_version: 1,
                 package_sha256: section
                     .as_ref()
-                    .map(|bytes| payload_sha256(bytes.as_bytes()).to_hex()),
+                    .map(|bytes| payload_sha256(format!("{bytes}\n").as_bytes()).to_hex()),
                 supplemental_tokens,
                 outcome,
             },
