@@ -1109,7 +1109,9 @@ async fn qualify_mandatory_in_txn(
         .flatten()
         .map(|id| id.0)
         .collect();
-    let eligible = customer.eligible(txn, tenant, &candidates, true).await?;
+    let eligible = customer
+        .eligible_context_lane(txn, tenant, &candidates)
+        .await?;
     for outcome in outcomes {
         if let SelectorOutcome::Ran {
             candidate_ids,
@@ -1886,12 +1888,10 @@ async fn fetch_pinned_in_txn(
         .collect::<Result<_, _>>()?;
     let mut expected_ids = readable_memory_ids(txn, authorization, &candidate_ids).await?;
     if let Some(customer) = customer {
+        let readable: Vec<_> = expected_ids.iter().copied().collect();
         expected_ids = customer
-            .eligible(txn, scope.tenant_id.0, &candidate_ids, true)
-            .await?
-            .intersection(&expected_ids)
-            .copied()
-            .collect();
+            .eligible_context_lane(txn, scope.tenant_id.0, &readable)
+            .await?;
     }
 
     let rows = sqlx::query(&format!(

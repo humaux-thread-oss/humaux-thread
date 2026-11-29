@@ -8103,8 +8103,9 @@ async fn check_context_protected_customer(
         pin_customer_fixture(handle, &mixed);
         [foreign.memory_id, mixed.memory_id]
     });
-    for (base, request) in [(&before, args.clone()), (&strict_before, strict)] {
-        let after = startup_call(wire, request).await;
+    let requests = [(&before, &args), (&strict_before, &strict)];
+    for (base, request) in requests {
+        let after = startup_call(wire, request.clone()).await;
         let serialized = after.to_string();
         for id in excluded {
             assert!(
@@ -8119,6 +8120,7 @@ async fn check_context_protected_customer(
         assert!(!serialized.contains("A mixed"), "mixed material: {after}");
         assert_same_startup_base(base, after);
     }
+    check_context_secret_sources(handle, wire, requests, own_mandatory, excluded[0]).await;
     tokio::task::block_in_place(|| {
         change_startup_fixture_binding(handle, task, project, None, &[], evidence_id);
     });
@@ -8137,6 +8139,55 @@ async fn check_context_protected_customer(
             "unbound protected ID: {unbound}"
         );
     }
+}
+
+async fn check_context_secret_sources(
+    handle: &mut Handle,
+    wire: ContextWire<'_>,
+    requests: [(&Value, &Value); 2],
+    own: Uuid,
+    foreign: Uuid,
+) {
+    tokio::task::block_in_place(|| add_context_secret_source(handle, foreign));
+    for (base, request) in requests {
+        assert_same_startup_base(base, startup_call(wire, request.clone()).await);
+    }
+    tokio::task::block_in_place(|| add_context_secret_source(handle, own));
+    for (_, request) in requests {
+        let (status, response) = wire
+            .request("tools/call", call_params("context", request.clone()))
+            .await;
+        assert_eq!(status, 200, "{response}");
+        assert_tool_error(&response, "DEPENDENCY_UNAVAILABLE");
+    }
+}
+
+fn add_context_secret_source(handle: &mut Handle, memory: Uuid) {
+    let evidence: Uuid = handle
+        .admin
+        .query_one(
+            "INSERT INTO private.evidence_objects
+            (tenant_id, evidence_kind, payload_sha256, data_class, origin_class,
+             visibility_class, visibility_workspace_id, reasoning_domain_id)
+         VALUES($1,'EVENT',$2,'SECRET_MATERIAL','DirectUserInput','WORKSPACE_SHARED',$3,$4)
+         RETURNING evidence_id",
+            &[
+                &handle.tenant_id,
+                &vec![1_u8; 32],
+                &handle.workspace_id,
+                &handle.reasoning_domain_id,
+            ],
+        )
+        .unwrap()
+        .get(0);
+    handle
+        .admin
+        .execute(
+            "INSERT INTO private.memory_evidence (memory_id,evidence_id,role,grounding_mode)
+         VALUES($1,$2,'SUPPORTING','SNAPSHOT')",
+            &[&memory, &evidence],
+        )
+        .unwrap();
 }
 
 fn pin_customer_fixture(handle: &mut Handle, record: &ScopedContextRecord) {

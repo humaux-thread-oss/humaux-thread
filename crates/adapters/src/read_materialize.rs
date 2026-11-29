@@ -249,12 +249,58 @@ impl CustomerContext {
         ids: &[Uuid],
         memory: bool,
     ) -> Result<HashSet<Uuid>, ErrorCode> {
+        self.qualify(txn, tenant, ids, memory, false).await
+    }
+
+    pub(crate) async fn eligible_context_lane(
+        &self,
+        txn: &mut Txn<'_>,
+        tenant: Uuid,
+        ids: &[Uuid],
+    ) -> Result<HashSet<Uuid>, ErrorCode> {
+        self.qualify(txn, tenant, ids, true, true).await
+    }
+
+    async fn qualify(
+        &self,
+        txn: &mut Txn<'_>,
+        tenant: Uuid,
+        ids: &[Uuid],
+        memory: bool,
+        context_lane: bool,
+    ) -> Result<HashSet<Uuid>, ErrorCode> {
         if ids.is_empty() {
             return Ok(HashSet::new());
         }
+        let closure = self.read_closure(txn, tenant, ids, memory).await?;
+        if self.require_complete_closure && closure.iter().any(|(_, _, verified, _)| !verified) {
+            return Err(ErrorCode::Forbidden);
+        }
+        // ADR-0142 H5: an excluded customer must be indistinguishable from an absent
+        // candidate. Preserve the Context manifest refusal only for qualified roots.
+        if context_lane
+            && closure
+                .iter()
+                .any(|(_, customer, _, source)| *customer && !source)
+        {
+            return Err(ErrorCode::DependencyUnavailable);
+        }
+        Ok(closure
+            .into_iter()
+            .filter_map(|(root, customer, _, source)| (customer && source).then_some(root))
+            .collect())
+    }
+
+    async fn read_closure(
+        &self,
+        txn: &mut Txn<'_>,
+        tenant: Uuid,
+        ids: &[Uuid],
+        memory: bool,
+    ) -> Result<Vec<(Uuid, bool, bool, bool)>, ErrorCode> {
         // The lifecycle log retains correction edges even when the predecessor is hidden by RLS.
         // Independent rollup rows are not projection candidates on this route.
-        let closure = sqlx::query_as::<_, (Uuid, bool, bool)>(
+        sqlx::query_as::<_, (Uuid, bool, bool, bool)>(
             r#"
             WITH RECURSIVE roots(id) AS (SELECT unnest($2::uuid[])), seeds(root, is_memory, id) AS (
                 SELECT id, $3::boolean, id FROM roots
@@ -303,8 +349,9 @@ impl CustomerContext {
                 ) parent(is_memory, id)
             )
             SELECT c.root,
-                   bool_and(node.verified AND node.allowed),
-                   bool_and(node.verified)
+                   bool_and(node.verified AND node.customer_allowed),
+                   bool_and(node.verified),
+                   bool_and(node.source_allowed)
             FROM closure c
             LEFT JOIN private.memory_records m ON c.is_memory AND m.tenant_id = $1 AND m.memory_id = c.id
             LEFT JOIN private.evidence_objects e ON NOT c.is_memory AND e.tenant_id = $1 AND e.evidence_id = c.id
@@ -317,10 +364,10 @@ impl CustomerContext {
                     NOT EXISTS (SELECT 1 FROM private.memory_subjects s
                                 WHERE s.tenant_id = $1 AND s.memory_id = c.id AND s.subject_id = ANY($4))
                 ELSE
-                    e.data_class <> 'SECRET_MATERIAL'
-                    AND NOT EXISTS (SELECT 1 FROM private.evidence_subjects s
+                    NOT EXISTS (SELECT 1 FROM private.evidence_subjects s
                                     WHERE s.tenant_id = $1 AND s.evidence_id = c.id AND s.subject_id = ANY($4))
-                END AS allowed
+                END AS customer_allowed,
+                (c.is_memory OR COALESCE(e.data_class <> 'SECRET_MATERIAL', false)) AS source_allowed
             ) node
             GROUP BY c.root
             "#,
@@ -331,14 +378,7 @@ impl CustomerContext {
         .bind(&self.excluded_subjects)
         .fetch_all(&mut **txn)
         .await
-        .map_err(|_| ErrorCode::DependencyUnavailable)?;
-        if self.require_complete_closure && closure.iter().any(|(_, _, verified)| !verified) {
-            return Err(ErrorCode::Forbidden);
-        }
-        Ok(closure
-            .into_iter()
-            .filter_map(|(root, allowed, _)| allowed.then_some(root))
-            .collect())
+        .map_err(|_| ErrorCode::DependencyUnavailable)
     }
 }
 
