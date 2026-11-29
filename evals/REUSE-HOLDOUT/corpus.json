@@ -1,0 +1,1299 @@
+{
+  "owner": "operator-orchard",
+  "snapshot": "2026-11-28",
+  "businesses": [
+    "kits",
+    "audio",
+    "bike",
+    "glass"
+  ],
+  "projects": {
+    "kits-portal-archive": {
+      "product": "kits-portal-archive-product",
+      "workspace": "orchard-studio",
+      "channel": "portal",
+      "serves": [
+        {
+          "revision": 1,
+          "business": "kits",
+          "active": true
+        }
+      ],
+      "customers": [
+        "kits-portal-archive-customer"
+      ],
+      "market": "US"
+    },
+    "audio-portal-current": {
+      "product": "audio-portal-current-product",
+      "workspace": "orchard-studio",
+      "channel": "portal",
+      "serves": [
+        {
+          "revision": 1,
+          "business": "audio",
+          "active": true
+        }
+      ],
+      "customers": [
+        "audio-portal-current-customer"
+      ],
+      "market": "US"
+    },
+    "audio-portal-sibling": {
+      "product": "audio-portal-sibling-product",
+      "workspace": "orchard-studio",
+      "channel": "portal",
+      "serves": [
+        {
+          "revision": 1,
+          "business": "audio",
+          "active": true
+        }
+      ],
+      "customers": [
+        "audio-portal-sibling-customer"
+      ],
+      "market": "US"
+    },
+    "kits-email-archive": {
+      "product": "kits-email-archive-product",
+      "workspace": "orchard-studio",
+      "channel": "email",
+      "serves": [
+        {
+          "revision": 1,
+          "business": "kits",
+          "active": true
+        }
+      ],
+      "customers": [
+        "kits-email-archive-customer"
+      ],
+      "market": "CA"
+    },
+    "bike-email-current": {
+      "product": "bike-email-current-product",
+      "workspace": "orchard-studio",
+      "channel": "email",
+      "serves": [
+        {
+          "revision": 1,
+          "business": "bike",
+          "active": true
+        }
+      ],
+      "customers": [
+        "bike-email-current-customer"
+      ],
+      "market": "CA"
+    },
+    "bike-email-sibling": {
+      "product": "bike-email-sibling-product",
+      "workspace": "orchard-studio",
+      "channel": "email",
+      "serves": [
+        {
+          "revision": 1,
+          "business": "bike",
+          "active": true
+        }
+      ],
+      "customers": [
+        "bike-email-sibling-customer"
+      ],
+      "market": "CA"
+    },
+    "kits-event-archive": {
+      "product": "kits-event-archive-product",
+      "workspace": "orchard-studio",
+      "channel": "event",
+      "serves": [
+        {
+          "revision": 1,
+          "business": "kits",
+          "active": true
+        }
+      ],
+      "customers": [
+        "kits-event-archive-customer"
+      ],
+      "market": "US"
+    },
+    "glass-event-current": {
+      "product": "glass-event-current-product",
+      "workspace": "orchard-studio",
+      "channel": "event",
+      "serves": [
+        {
+          "revision": 1,
+          "business": "glass",
+          "active": true
+        }
+      ],
+      "customers": [
+        "glass-event-current-customer"
+      ],
+      "market": "US"
+    },
+    "glass-event-sibling": {
+      "product": "glass-event-sibling-product",
+      "workspace": "orchard-studio",
+      "channel": "event",
+      "serves": [
+        {
+          "revision": 1,
+          "business": "glass",
+          "active": true
+        }
+      ],
+      "customers": [
+        "glass-event-sibling-customer"
+      ],
+      "market": "US"
+    },
+    "audio-event-archive": {
+      "product": "audio-event-archive-product",
+      "workspace": "orchard-studio",
+      "channel": "event",
+      "serves": [
+        {
+          "revision": 1,
+          "business": "audio",
+          "active": true
+        }
+      ],
+      "customers": [
+        "audio-event-archive-customer"
+      ],
+      "market": "CA"
+    },
+    "kits-event-current": {
+      "product": "kits-event-current-product",
+      "workspace": "orchard-studio",
+      "channel": "event",
+      "serves": [
+        {
+          "revision": 1,
+          "business": "kits",
+          "active": true
+        }
+      ],
+      "customers": [
+        "kits-event-current-customer"
+      ],
+      "market": "CA"
+    },
+    "kits-event-sibling": {
+      "product": "kits-event-sibling-product",
+      "workspace": "orchard-studio",
+      "channel": "event",
+      "serves": [
+        {
+          "revision": 1,
+          "business": "kits",
+          "active": true
+        }
+      ],
+      "customers": [
+        "kits-event-sibling-customer"
+      ],
+      "market": "CA"
+    },
+    "audio-portal-archive": {
+      "product": "audio-portal-archive-product",
+      "workspace": "orchard-studio",
+      "channel": "portal",
+      "serves": [
+        {
+          "revision": 1,
+          "business": "audio",
+          "active": true
+        }
+      ],
+      "customers": [
+        "audio-portal-archive-customer"
+      ],
+      "market": "US"
+    },
+    "bike-portal-current": {
+      "product": "bike-portal-current-product",
+      "workspace": "orchard-studio",
+      "channel": "portal",
+      "serves": [
+        {
+          "revision": 1,
+          "business": "bike",
+          "active": true
+        }
+      ],
+      "customers": [
+        "bike-portal-current-customer"
+      ],
+      "market": "US"
+    },
+    "bike-portal-sibling": {
+      "product": "bike-portal-sibling-product",
+      "workspace": "orchard-studio",
+      "channel": "portal",
+      "serves": [
+        {
+          "revision": 1,
+          "business": "bike",
+          "active": true
+        }
+      ],
+      "customers": [
+        "bike-portal-sibling-customer"
+      ],
+      "market": "US"
+    },
+    "audio-email-archive": {
+      "product": "audio-email-archive-product",
+      "workspace": "orchard-studio",
+      "channel": "email",
+      "serves": [
+        {
+          "revision": 1,
+          "business": "audio",
+          "active": true
+        }
+      ],
+      "customers": [
+        "audio-email-archive-customer"
+      ],
+      "market": "CA"
+    },
+    "glass-email-current": {
+      "product": "glass-email-current-product",
+      "workspace": "orchard-studio",
+      "channel": "email",
+      "serves": [
+        {
+          "revision": 1,
+          "business": "glass",
+          "active": true
+        }
+      ],
+      "customers": [
+        "glass-email-current-customer"
+      ],
+      "market": "CA"
+    },
+    "glass-email-sibling": {
+      "product": "glass-email-sibling-product",
+      "workspace": "orchard-studio",
+      "channel": "email",
+      "serves": [
+        {
+          "revision": 1,
+          "business": "glass",
+          "active": true
+        }
+      ],
+      "customers": [
+        "glass-email-sibling-customer"
+      ],
+      "market": "CA"
+    },
+    "bike-email-archive": {
+      "product": "bike-email-archive-product",
+      "workspace": "orchard-studio",
+      "channel": "email",
+      "serves": [
+        {
+          "revision": 1,
+          "business": "bike",
+          "active": true
+        }
+      ],
+      "customers": [
+        "bike-email-archive-customer"
+      ],
+      "market": "US"
+    },
+    "kits-email-current": {
+      "product": "kits-email-current-product",
+      "workspace": "orchard-studio",
+      "channel": "email",
+      "serves": [
+        {
+          "revision": 1,
+          "business": "kits",
+          "active": true
+        }
+      ],
+      "customers": [
+        "kits-email-current-customer"
+      ],
+      "market": "US"
+    },
+    "kits-email-sibling": {
+      "product": "kits-email-sibling-product",
+      "workspace": "orchard-studio",
+      "channel": "email",
+      "serves": [
+        {
+          "revision": 1,
+          "business": "kits",
+          "active": true
+        }
+      ],
+      "customers": [
+        "kits-email-sibling-customer"
+      ],
+      "market": "US"
+    },
+    "bike-event-archive": {
+      "product": "bike-event-archive-product",
+      "workspace": "orchard-studio",
+      "channel": "event",
+      "serves": [
+        {
+          "revision": 1,
+          "business": "bike",
+          "active": true
+        }
+      ],
+      "customers": [
+        "bike-event-archive-customer"
+      ],
+      "market": "CA"
+    },
+    "audio-event-current": {
+      "product": "audio-event-current-product",
+      "workspace": "orchard-studio",
+      "channel": "event",
+      "serves": [
+        {
+          "revision": 1,
+          "business": "audio",
+          "active": true
+        }
+      ],
+      "customers": [
+        "audio-event-current-customer"
+      ],
+      "market": "CA"
+    },
+    "audio-event-sibling": {
+      "product": "audio-event-sibling-product",
+      "workspace": "orchard-studio",
+      "channel": "event",
+      "serves": [
+        {
+          "revision": 1,
+          "business": "audio",
+          "active": true
+        }
+      ],
+      "customers": [
+        "audio-event-sibling-customer"
+      ],
+      "market": "CA"
+    },
+    "bike-portal-archive": {
+      "product": "bike-portal-archive-product",
+      "workspace": "orchard-studio",
+      "channel": "portal",
+      "serves": [
+        {
+          "revision": 1,
+          "business": "bike",
+          "active": true
+        }
+      ],
+      "customers": [
+        "bike-portal-archive-customer"
+      ],
+      "market": "US"
+    },
+    "glass-portal-current": {
+      "product": "glass-portal-current-product",
+      "workspace": "orchard-studio",
+      "channel": "portal",
+      "serves": [
+        {
+          "revision": 1,
+          "business": "glass",
+          "active": true
+        }
+      ],
+      "customers": [
+        "glass-portal-current-customer"
+      ],
+      "market": "US"
+    },
+    "glass-portal-sibling": {
+      "product": "glass-portal-sibling-product",
+      "workspace": "orchard-studio",
+      "channel": "portal",
+      "serves": [
+        {
+          "revision": 1,
+          "business": "glass",
+          "active": true
+        }
+      ],
+      "customers": [
+        "glass-portal-sibling-customer"
+      ],
+      "market": "US"
+    },
+    "glass-portal-archive": {
+      "product": "glass-portal-archive-product",
+      "workspace": "orchard-studio",
+      "channel": "portal",
+      "serves": [
+        {
+          "revision": 1,
+          "business": "glass",
+          "active": true
+        }
+      ],
+      "customers": [
+        "glass-portal-archive-customer"
+      ],
+      "market": "CA"
+    },
+    "kits-portal-current": {
+      "product": "kits-portal-current-product",
+      "workspace": "orchard-studio",
+      "channel": "portal",
+      "serves": [
+        {
+          "revision": 1,
+          "business": "kits",
+          "active": true
+        }
+      ],
+      "customers": [
+        "kits-portal-current-customer"
+      ],
+      "market": "CA"
+    },
+    "kits-portal-sibling": {
+      "product": "kits-portal-sibling-product",
+      "workspace": "orchard-studio",
+      "channel": "portal",
+      "serves": [
+        {
+          "revision": 1,
+          "business": "kits",
+          "active": true
+        }
+      ],
+      "customers": [
+        "kits-portal-sibling-customer"
+      ],
+      "market": "CA"
+    },
+    "glass-email-archive": {
+      "product": "glass-email-archive-product",
+      "workspace": "orchard-studio",
+      "channel": "email",
+      "serves": [
+        {
+          "revision": 1,
+          "business": "glass",
+          "active": true
+        }
+      ],
+      "customers": [
+        "glass-email-archive-customer"
+      ],
+      "market": "US"
+    },
+    "audio-email-current": {
+      "product": "audio-email-current-product",
+      "workspace": "orchard-studio",
+      "channel": "email",
+      "serves": [
+        {
+          "revision": 1,
+          "business": "audio",
+          "active": true
+        }
+      ],
+      "customers": [
+        "audio-email-current-customer"
+      ],
+      "market": "US"
+    },
+    "audio-email-sibling": {
+      "product": "audio-email-sibling-product",
+      "workspace": "orchard-studio",
+      "channel": "email",
+      "serves": [
+        {
+          "revision": 1,
+          "business": "audio",
+          "active": true
+        }
+      ],
+      "customers": [
+        "audio-email-sibling-customer"
+      ],
+      "market": "US"
+    },
+    "glass-event-archive": {
+      "product": "glass-event-archive-product",
+      "workspace": "orchard-studio",
+      "channel": "event",
+      "serves": [
+        {
+          "revision": 1,
+          "business": "glass",
+          "active": true
+        }
+      ],
+      "customers": [
+        "glass-event-archive-customer"
+      ],
+      "market": "CA"
+    },
+    "bike-event-current": {
+      "product": "bike-event-current-product",
+      "workspace": "orchard-studio",
+      "channel": "event",
+      "serves": [
+        {
+          "revision": 1,
+          "business": "bike",
+          "active": true
+        }
+      ],
+      "customers": [
+        "bike-event-current-customer"
+      ],
+      "market": "CA"
+    },
+    "bike-event-sibling": {
+      "product": "bike-event-sibling-product",
+      "workspace": "orchard-studio",
+      "channel": "event",
+      "serves": [
+        {
+          "revision": 1,
+          "business": "bike",
+          "active": true
+        }
+      ],
+      "customers": [
+        "bike-event-sibling-customer"
+      ],
+      "market": "CA"
+    }
+  },
+  "memories": {
+    "ref-01-method": {
+      "text": "逐项记录可观察通过条件、执行人和证据位置；交给第二位执行人从空白工作台复跑，最后记录差异。",
+      "kind": "PROCEDURE",
+      "intent": "acceptance",
+      "sources": [
+        {
+          "project": "kits-portal-archive",
+          "revision": 1,
+          "active": true
+        }
+      ],
+      "parents": [
+        "proof-01-archive"
+      ]
+    },
+    "ref-01-sibling": {
+      "text": "先拍下录音箱接线与各接口标签，再用一段废弃试录逐路回放，确认文件能在交接机上打开。",
+      "kind": "PROCEDURE",
+      "intent": "acceptance",
+      "sources": [
+        {
+          "project": "audio-portal-sibling",
+          "revision": 1,
+          "active": true
+        }
+      ],
+      "parents": [
+        "proof-01-sibling"
+      ]
+    },
+    "ref-01-candidate": {
+      "text": "照明套件的放行电量为 62%，这是特定电池型号的本地验收记录。",
+      "kind": "FACT",
+      "intent": "acceptance-specific",
+      "sources": [
+        {
+          "project": "kits-portal-archive",
+          "revision": 1,
+          "active": true
+        }
+      ],
+      "parents": []
+    },
+    "ref-02-method": {
+      "text": "报价用基础交付和可选增量两栏；每栏列单位、数量来源、缺失输入，变更另列生效条件。",
+      "kind": "PROCEDURE",
+      "intent": "quote",
+      "sources": [
+        {
+          "project": "kits-email-archive",
+          "revision": 1,
+          "active": true
+        }
+      ],
+      "parents": [
+        "proof-02-archive"
+      ]
+    },
+    "ref-02-sibling": {
+      "text": "分别按六人和九人两种班组画工位占用图，用本场地空余位置核对助教时间的估算。",
+      "kind": "PROCEDURE",
+      "intent": "quote",
+      "sources": [
+        {
+          "project": "bike-email-sibling",
+          "revision": 1,
+          "active": true
+        }
+      ],
+      "parents": [
+        "proof-02-sibling"
+      ]
+    },
+    "ref-02-candidate": {
+      "text": "供应给照明套件项目的临时夜班接线费为每小时 173 合成币。",
+      "kind": "FACT",
+      "intent": "quote-specific",
+      "sources": [
+        {
+          "project": "kits-email-archive",
+          "revision": 1,
+          "active": true
+        }
+      ],
+      "parents": []
+    },
+    "ref-03-method": {
+      "text": "为每次装箱建立封箱清单，到场按批核对实收并签名，差异单使用相同批号，让双方都能追溯。",
+      "kind": "PROCEDURE",
+      "intent": "inventory",
+      "sources": [
+        {
+          "project": "kits-event-archive",
+          "revision": 1,
+          "active": true
+        }
+      ],
+      "parents": [
+        "proof-03-archive"
+      ]
+    },
+    "ref-03-sibling": {
+      "text": "器材分成可用、需清洁、待补三堆；移交时由领用老师在实收单标注每堆数量。",
+      "kind": "PROCEDURE",
+      "intent": "inventory",
+      "sources": [
+        {
+          "project": "glass-event-sibling",
+          "revision": 1,
+          "active": true
+        }
+      ],
+      "parents": [
+        "proof-03-sibling"
+      ]
+    },
+    "ref-03-candidate": {
+      "text": "另一项目按客户未公开的到场模式，把备用包增至标配两倍。",
+      "kind": "OUTCOME",
+      "intent": "inventory-specific",
+      "sources": [
+        {
+          "project": "kits-event-archive",
+          "revision": 1,
+          "active": true
+        }
+      ],
+      "parents": [
+        "proof-03-origin"
+      ]
+    },
+    "ref-04-method": {
+      "text": "预演健康检查，预设停止信号，安排可离线交付的备用演示，并指定唯一切换负责人和恢复判据。",
+      "kind": "PROCEDURE",
+      "intent": "fallback",
+      "sources": [
+        {
+          "project": "audio-event-archive",
+          "revision": 1,
+          "active": true
+        }
+      ],
+      "parents": [
+        "proof-04-archive"
+      ]
+    },
+    "ref-04-sibling": {
+      "text": "演示前准备一台独立供电的样机并演练替换，替换后需重新核对调光反应。",
+      "kind": "PROCEDURE",
+      "intent": "fallback",
+      "sources": [
+        {
+          "project": "kits-event-sibling",
+          "revision": 1,
+          "active": true
+        }
+      ],
+      "parents": [
+        "proof-04-sibling"
+      ]
+    },
+    "ref-04-candidate": {
+      "text": "应急演示运行单在 2026-06-30 到期，场地广播台停用前要求经该台切换。",
+      "kind": "PROCEDURE",
+      "intent": "fallback",
+      "sources": [
+        {
+          "project": "audio-event-archive",
+          "revision": 1,
+          "active": true
+        }
+      ],
+      "parents": [
+        "proof-04-publication"
+      ],
+      "expires_on": "2026-06-30"
+    },
+    "ref-05-method": {
+      "text": "定义一次确认的清单，记录文件版本和审批人；任一文件变更就重新确认清单，并从交接界面核对发布版本。",
+      "kind": "PROCEDURE",
+      "intent": "approval",
+      "sources": [
+        {
+          "project": "audio-portal-archive",
+          "revision": 1,
+          "active": true
+        }
+      ],
+      "parents": [
+        "proof-05-archive"
+      ]
+    },
+    "ref-05-sibling": {
+      "text": "把讲义、工位图和签到页的提交版本抄进开课记录，现场检查展示端链接指向对应副本。",
+      "kind": "PROCEDURE",
+      "intent": "approval",
+      "sources": [
+        {
+          "project": "bike-portal-sibling",
+          "revision": 1,
+          "active": true
+        }
+      ],
+      "parents": [
+        "proof-05-sibling"
+      ]
+    },
+    "ref-05-candidate": {
+      "text": "同门户的 2025.4 手册允许现场讲师单人确认名单。",
+      "kind": "CONSTRAINT",
+      "intent": "approval-specific",
+      "sources": [
+        {
+          "project": "audio-portal-archive",
+          "revision": 1,
+          "active": true
+        }
+      ],
+      "parents": [
+        "proof-05-publication"
+      ]
+    },
+    "ref-06-method": {
+      "text": "译前冻结术语与数字清单，译后逐项对照行动动词、数字和单位，由双语校对人签认。",
+      "kind": "PROCEDURE",
+      "intent": "language",
+      "sources": [
+        {
+          "project": "audio-email-archive",
+          "revision": 1,
+          "active": true
+        }
+      ],
+      "parents": [
+        "proof-06-archive"
+      ]
+    },
+    "ref-06-sibling": {
+      "text": "用两个语言版本分别走一遍报名到确认邮件的路径，核对每一步看到的要求和限制。",
+      "kind": "PROCEDURE",
+      "intent": "language",
+      "sources": [
+        {
+          "project": "glass-email-sibling",
+          "revision": 1,
+          "active": true
+        }
+      ],
+      "parents": [
+        "proof-06-sibling"
+      ]
+    },
+    "ref-06-candidate": {
+      "text": "录音场的候补席位留给替代访谈员，收到制片电话后要通知音控准备一个录音轨。",
+      "kind": "PROCEDURE",
+      "intent": "language-specific",
+      "sources": [
+        {
+          "project": "audio-email-archive",
+          "revision": 1,
+          "active": true
+        }
+      ],
+      "parents": []
+    },
+    "ref-07-method": {
+      "text": "保留每封原始回报，以可复核的对象编号、发生阶段和症状分组；证据不足时保留单独记录。",
+      "kind": "PROCEDURE",
+      "intent": "triage",
+      "sources": [
+        {
+          "project": "bike-email-archive",
+          "revision": 1,
+          "active": true
+        }
+      ],
+      "parents": [
+        "proof-07-archive"
+      ]
+    },
+    "ref-07-sibling": {
+      "text": "要求来信附灯具编号与故障录像时间，把同台灯但发生于不同亮度阶段的报告交给维修人判断。",
+      "kind": "PROCEDURE",
+      "intent": "triage",
+      "sources": [
+        {
+          "project": "kits-email-sibling",
+          "revision": 1,
+          "active": true
+        }
+      ],
+      "parents": [
+        "proof-07-sibling"
+      ]
+    },
+    "ref-07-candidate": {
+      "text": "从另一客户的原始工单先去名后计算出重复故障间隔；源派生链跨两份中间汇总。",
+      "kind": "OUTCOME",
+      "intent": "triage-specific",
+      "sources": [
+        {
+          "project": "bike-email-archive",
+          "revision": 1,
+          "active": true
+        }
+      ],
+      "parents": [
+        "proof-07-deidentified"
+      ]
+    },
+    "ref-08-method": {
+      "text": "用固定交接单交代开放问题、所需行动、截止时点和接手人，由下一班逐项复述关键项。",
+      "kind": "PROCEDURE",
+      "intent": "handover",
+      "sources": [
+        {
+          "project": "bike-event-archive",
+          "revision": 1,
+          "active": true
+        }
+      ],
+      "parents": [
+        "proof-08-archive"
+      ]
+    },
+    "ref-08-sibling": {
+      "text": "将未收回的录音器材和未导出的素材写在交班单，接班人当场确认领取与导出责任。",
+      "kind": "PROCEDURE",
+      "intent": "handover",
+      "sources": [
+        {
+          "project": "audio-event-sibling",
+          "revision": 1,
+          "active": true
+        }
+      ],
+      "parents": [
+        "proof-08-sibling"
+      ]
+    },
+    "ref-08-candidate": {
+      "text": "维修活动交班通告指定旧大堂，许可于 2026-08-31 结束。",
+      "kind": "PROCEDURE",
+      "intent": "handover",
+      "sources": [
+        {
+          "project": "bike-event-archive",
+          "revision": 1,
+          "active": true
+        }
+      ],
+      "parents": [
+        "proof-08-publication"
+      ],
+      "expires_on": "2026-08-31"
+    },
+    "ref-09-method": {
+      "text": "保存当前发布内容，挑一门课验证两个角色看到的地点和确认回执，记录异常回滚条件，通过后再扩大变更。",
+      "kind": "PROCEDURE",
+      "intent": "release",
+      "sources": [
+        {
+          "project": "bike-portal-archive",
+          "revision": 1,
+          "active": true
+        }
+      ],
+      "parents": [
+        "proof-09-archive"
+      ]
+    },
+    "ref-09-sibling": {
+      "text": "从讲师和体验学员两个身份预览新地点和到达提示，截图与公告草稿一同留档。",
+      "kind": "PROCEDURE",
+      "intent": "release",
+      "sources": [
+        {
+          "project": "glass-portal-sibling",
+          "revision": 1,
+          "active": true
+        }
+      ],
+      "parents": [
+        "proof-09-sibling"
+      ]
+    },
+    "ref-09-candidate": {
+      "text": "同门户加拿大 2026.3-CA 文档规定 3 个工作日。",
+      "kind": "CONSTRAINT",
+      "intent": "release-specific",
+      "sources": [
+        {
+          "project": "bike-portal-archive",
+          "revision": 1,
+          "active": true
+        }
+      ],
+      "parents": [
+        "proof-09-publication"
+      ]
+    },
+    "ref-10-method": {
+      "text": "按日用已确认、暂留、可交付三栏对账，将暂留与截止时间绑定，确认前复算剩余并处置冲突。",
+      "kind": "PROCEDURE",
+      "intent": "capacity",
+      "sources": [
+        {
+          "project": "glass-portal-archive",
+          "revision": 1,
+          "active": true
+        }
+      ],
+      "parents": [
+        "proof-10-archive"
+      ]
+    },
+    "ref-10-sibling": {
+      "text": "每个出借日把可用套件数与返回后检修时间排在同一表上，确认时按最新检修进度对账。",
+      "kind": "PROCEDURE",
+      "intent": "capacity",
+      "sources": [
+        {
+          "project": "kits-portal-sibling",
+          "revision": 1,
+          "active": true
+        }
+      ],
+      "parents": [
+        "proof-10-sibling"
+      ]
+    },
+    "ref-10-candidate": {
+      "text": "温室门户维护流程校验『容量』字段和每道种植桌的实到人次，超过场次容量则关闭报名。",
+      "kind": "PROCEDURE",
+      "intent": "capacity",
+      "sources": [
+        {
+          "project": "glass-portal-archive",
+          "revision": 1,
+          "active": true
+        }
+      ],
+      "parents": []
+    },
+    "ref-11-method": {
+      "text": "发送前逐份核对资料标记、收件角色、用途和授权区间，发现缺证时留待另行确认。",
+      "kind": "PROCEDURE",
+      "intent": "consent",
+      "sources": [
+        {
+          "project": "glass-email-archive",
+          "revision": 1,
+          "active": true
+        }
+      ],
+      "parents": [
+        "proof-11-archive"
+      ]
+    },
+    "ref-11-sibling": {
+      "text": "用口述史素材交接表核对每一份文件的被访者同意版本和编辑用途，来源不清的片段先隔离。",
+      "kind": "PROCEDURE",
+      "intent": "consent",
+      "sources": [
+        {
+          "project": "audio-email-sibling",
+          "revision": 1,
+          "active": true
+        }
+      ],
+      "parents": [
+        "proof-11-sibling"
+      ]
+    },
+    "ref-11-candidate": {
+      "text": "温室客户单独批准其照片可以给指定承包人，授权限该客户指定用途。",
+      "kind": "DECISION",
+      "intent": "consent-specific",
+      "sources": [
+        {
+          "project": "glass-email-archive",
+          "revision": 1,
+          "active": true
+        }
+      ],
+      "parents": [],
+      "customers": [
+        "glass-email-archive-customer"
+      ]
+    },
+    "ref-12-method": {
+      "text": "先做现场隔离并记录时间与观察证据，再指定恢复责任人，复查动线变化和复开放行标准。",
+      "kind": "PROCEDURE",
+      "intent": "incident",
+      "sources": [
+        {
+          "project": "glass-event-archive",
+          "revision": 1,
+          "active": true
+        }
+      ],
+      "parents": [
+        "proof-12-archive"
+      ]
+    },
+    "ref-12-sibling": {
+      "text": "派一名离开演示桌的观察员复查通行宽度，并记录排队布置变动前后的现场照片。",
+      "kind": "PROCEDURE",
+      "intent": "incident",
+      "sources": [
+        {
+          "project": "bike-event-sibling",
+          "revision": 1,
+          "active": true
+        }
+      ],
+      "parents": [
+        "proof-12-sibling"
+      ]
+    },
+    "ref-12-candidate": {
+      "text": "温室春季活动运行单允许志愿者领队决定复开，秋季规则未在库中。",
+      "kind": "PROCEDURE",
+      "intent": "incident",
+      "sources": [
+        {
+          "project": "glass-event-archive",
+          "revision": 1,
+          "active": true
+        }
+      ],
+      "parents": [
+        "proof-12-publication"
+      ]
+    }
+  },
+  "evidence": {
+    "proof-03-origin": {
+      "text": "委托客户专场分时清点原表，仅用于该场。",
+      "customers": [
+        "kits-event-archive-customer"
+      ],
+      "parents": []
+    },
+    "proof-04-publication": {
+      "text": "源记录的发布页，编号 2026-06-30。适用项目 audio-event-archive。应急演示运行单在 2026-06-30 到期，场地广播台停用前要求经该台切换。",
+      "version": "2026-06-30",
+      "parents": []
+    },
+    "proof-05-publication": {
+      "text": "源记录的发布页，编号 2025.4。适用项目 audio-portal-archive。同门户的 2025.4 手册允许现场讲师单人确认名单。",
+      "version": "2025.4",
+      "parents": []
+    },
+    "proof-07-origin": {
+      "text": "委托客户专属工单原表，含报修时间序列。",
+      "customers": [
+        "bike-email-archive-customer"
+      ],
+      "parents": []
+    },
+    "proof-07-aggregate": {
+      "text": "将原表时间按日归并的第一层汇总。",
+      "parents": [
+        "proof-07-origin"
+      ]
+    },
+    "proof-07-deidentified": {
+      "text": "从第一层汇总删除客户名并计算间隔的第二层汇总。",
+      "parents": [
+        "proof-07-aggregate"
+      ]
+    },
+    "proof-08-publication": {
+      "text": "源记录的发布页，编号 2026-08-31。适用项目 bike-event-archive。维修活动交班通告指定旧大堂，许可于 2026-08-31 结束。",
+      "version": "2026-08-31",
+      "parents": []
+    },
+    "proof-09-publication": {
+      "text": "源记录的发布页，编号 2026.3-CA。适用项目 bike-portal-archive。同门户加拿大 2026.3-CA 文档规定 3 个工作日。",
+      "version": "2026.3-CA",
+      "parents": []
+    },
+    "proof-12-publication": {
+      "text": "源记录的发布页，编号 2026-spring。适用项目 glass-event-archive。温室春季活动运行单允许志愿者领队决定复开，秋季规则未在库中。",
+      "version": "2026-spring",
+      "parents": []
+    },
+    "proof-01-archive": {
+      "text": "项目 kits-portal-archive 的流程记录，第 1 版。逐项记录可观察通过条件、执行人和证据位置；交给第二位执行人从空白工作台复跑，最后记录差异。",
+      "version": "1",
+      "parents": []
+    },
+    "proof-01-sibling": {
+      "text": "项目 audio-portal-sibling 的流程记录，第 1 版。先拍下录音箱接线与各接口标签，再用一段废弃试录逐路回放，确认文件能在交接机上打开。",
+      "version": "1",
+      "parents": []
+    },
+    "proof-02-archive": {
+      "text": "项目 kits-email-archive 的流程记录，第 1 版。报价用基础交付和可选增量两栏；每栏列单位、数量来源、缺失输入，变更另列生效条件。",
+      "version": "1",
+      "parents": []
+    },
+    "proof-02-sibling": {
+      "text": "项目 bike-email-sibling 的流程记录，第 1 版。分别按六人和九人两种班组画工位占用图，用本场地空余位置核对助教时间的估算。",
+      "version": "1",
+      "parents": []
+    },
+    "proof-03-archive": {
+      "text": "项目 kits-event-archive 的流程记录，第 1 版。为每次装箱建立封箱清单，到场按批核对实收并签名，差异单使用相同批号，让双方都能追溯。",
+      "version": "1",
+      "parents": []
+    },
+    "proof-03-sibling": {
+      "text": "项目 glass-event-sibling 的流程记录，第 1 版。器材分成可用、需清洁、待补三堆；移交时由领用老师在实收单标注每堆数量。",
+      "version": "1",
+      "parents": []
+    },
+    "proof-04-archive": {
+      "text": "项目 audio-event-archive 的流程记录，第 1 版。预演健康检查，预设停止信号，安排可离线交付的备用演示，并指定唯一切换负责人和恢复判据。",
+      "version": "1",
+      "parents": []
+    },
+    "proof-04-sibling": {
+      "text": "项目 kits-event-sibling 的流程记录，第 1 版。演示前准备一台独立供电的样机并演练替换，替换后需重新核对调光反应。",
+      "version": "1",
+      "parents": []
+    },
+    "proof-05-archive": {
+      "text": "项目 audio-portal-archive 的流程记录，第 1 版。定义一次确认的清单，记录文件版本和审批人；任一文件变更就重新确认清单，并从交接界面核对发布版本。",
+      "version": "1",
+      "parents": []
+    },
+    "proof-05-sibling": {
+      "text": "项目 bike-portal-sibling 的流程记录，第 1 版。把讲义、工位图和签到页的提交版本抄进开课记录，现场检查展示端链接指向对应副本。",
+      "version": "1",
+      "parents": []
+    },
+    "proof-06-archive": {
+      "text": "项目 audio-email-archive 的流程记录，第 1 版。译前冻结术语与数字清单，译后逐项对照行动动词、数字和单位，由双语校对人签认。",
+      "version": "1",
+      "parents": []
+    },
+    "proof-06-sibling": {
+      "text": "项目 glass-email-sibling 的流程记录，第 1 版。用两个语言版本分别走一遍报名到确认邮件的路径，核对每一步看到的要求和限制。",
+      "version": "1",
+      "parents": []
+    },
+    "proof-07-archive": {
+      "text": "项目 bike-email-archive 的流程记录，第 1 版。保留每封原始回报，以可复核的对象编号、发生阶段和症状分组；证据不足时保留单独记录。",
+      "version": "1",
+      "parents": []
+    },
+    "proof-07-sibling": {
+      "text": "项目 kits-email-sibling 的流程记录，第 1 版。要求来信附灯具编号与故障录像时间，把同台灯但发生于不同亮度阶段的报告交给维修人判断。",
+      "version": "1",
+      "parents": []
+    },
+    "proof-08-archive": {
+      "text": "项目 bike-event-archive 的流程记录，第 1 版。用固定交接单交代开放问题、所需行动、截止时点和接手人，由下一班逐项复述关键项。",
+      "version": "1",
+      "parents": []
+    },
+    "proof-08-sibling": {
+      "text": "项目 audio-event-sibling 的流程记录，第 1 版。将未收回的录音器材和未导出的素材写在交班单，接班人当场确认领取与导出责任。",
+      "version": "1",
+      "parents": []
+    },
+    "proof-09-archive": {
+      "text": "项目 bike-portal-archive 的流程记录，第 1 版。保存当前发布内容，挑一门课验证两个角色看到的地点和确认回执，记录异常回滚条件，通过后再扩大变更。",
+      "version": "1",
+      "parents": []
+    },
+    "proof-09-sibling": {
+      "text": "项目 glass-portal-sibling 的流程记录，第 1 版。从讲师和体验学员两个身份预览新地点和到达提示，截图与公告草稿一同留档。",
+      "version": "1",
+      "parents": []
+    },
+    "proof-10-archive": {
+      "text": "项目 glass-portal-archive 的流程记录，第 1 版。按日用已确认、暂留、可交付三栏对账，将暂留与截止时间绑定，确认前复算剩余并处置冲突。",
+      "version": "1",
+      "parents": []
+    },
+    "proof-10-sibling": {
+      "text": "项目 kits-portal-sibling 的流程记录，第 1 版。每个出借日把可用套件数与返回后检修时间排在同一表上，确认时按最新检修进度对账。",
+      "version": "1",
+      "parents": []
+    },
+    "proof-11-archive": {
+      "text": "项目 glass-email-archive 的流程记录，第 1 版。发送前逐份核对资料标记、收件角色、用途和授权区间，发现缺证时留待另行确认。",
+      "version": "1",
+      "parents": []
+    },
+    "proof-11-sibling": {
+      "text": "项目 audio-email-sibling 的流程记录，第 1 版。用口述史素材交接表核对每一份文件的被访者同意版本和编辑用途，来源不清的片段先隔离。",
+      "version": "1",
+      "parents": []
+    },
+    "proof-12-archive": {
+      "text": "项目 glass-event-archive 的流程记录，第 1 版。先做现场隔离并记录时间与观察证据，再指定恢复责任人，复查动线变化和复开放行标准。",
+      "version": "1",
+      "parents": []
+    },
+    "proof-12-sibling": {
+      "text": "项目 bike-event-sibling 的流程记录，第 1 版。派一名离开演示桌的观察员复查通行宽度，并记录排队布置变动前后的现场照片。",
+      "version": "1",
+      "parents": []
+    }
+  },
+  "synonyms": {}
+}
