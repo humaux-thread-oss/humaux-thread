@@ -16259,7 +16259,9 @@ fn w2_continuity_contract_from(
     if !gateway.contains(needle) {
         failures.push(format!("Gateway continuity route missing `{needle}`"));
     }
-    failures.extend(w2_continuity_wiring_failures(gateway, bootstrap, dispatch));
+    failures.extend(w2_continuity_wiring_failures(
+        gateway, bootstrap, dispatch, adapter,
+    ));
     let needle = "WorkspaceAdmission::PreserveContinuityFilter => None";
     if !guard.contains(needle) {
         failures.push(format!("Gateway continuity guard missing `{needle}`"));
@@ -16309,7 +16311,12 @@ fn w2_continuity_contract_from(
 }
 
 /// The W2 reader is assembled in bootstrap and injected once in each guarded MCP branch.
-fn w2_continuity_wiring_failures(gateway: &str, bootstrap: &str, dispatch: &str) -> Vec<String> {
+fn w2_continuity_wiring_failures(
+    gateway: &str,
+    bootstrap: &str,
+    dispatch: &str,
+    adapter: &str,
+) -> Vec<String> {
     let mut failures = Vec::new();
     let compact = |source| {
         mask_comments_and_literals(source)
@@ -16317,18 +16324,48 @@ fn w2_continuity_wiring_failures(gateway: &str, bootstrap: &str, dispatch: &str)
             .collect::<String>()
     };
     let bootstrap = compact(bootstrap);
-    let constructor =
-        "humaux_adapters::continuity_read::PostgresContinuityReadPort::new(Arc::clone(&self.0))";
-    if !r3_function_body(&bootstrap, "implContinuityFactory{")
-        .and_then(|implementation| r3_function_body(implementation, "fnreader("))
-        .is_some_and(|body| body.matches(constructor).count() == 1)
-    {
-        failures.push(
-            "W2 bootstrap must construct PostgresContinuityReadPort in ContinuityFactory::reader"
-                .into(),
-        );
-    }
     let dispatch = compact(dispatch);
+    if bootstrap.contains("PostgresContinuityReadPort::new")
+        || dispatch.contains("PostgresContinuityReadPort::new")
+        || r3_function_body(&bootstrap, "implContinuityFactory{")
+            .and_then(|implementation| r3_function_body(implementation, "fnreader("))
+            != Some("{(self.1.reader)(Arc::clone(&self.0))}")
+    {
+        failures.push("W2 reader must call only the injected PostgreSQL reader factory".into());
+    }
+    let adapter = compact(adapter);
+    let adapter_impl = r3_function_body(
+        &adapter,
+        "impl<Authorization:ContinuityReadAuthorization>PostgresContinuityReadPort<Authorization>{",
+    );
+    let postgres = r3_function_body(&bootstrap, "implContinuityFactories{")
+        .and_then(|implementation| r3_function_body(implementation, "constPOSTGRES:Self=Self{"));
+    if !adapter_impl.is_some_and(|body| {
+        body.matches("pubconstFACTORY:ContinuityReaderFactory<Authorization>=Self::new;")
+            .count()
+            == 1
+    }) || !postgres.is_some_and(|body| {
+        body.starts_with(
+            "{reader:humaux_adapters::continuity_read::PostgresContinuityReadPort::FACTORY,",
+        ) && body.matches("reader:").count() == 1
+    }) {
+        failures.push("W2 bootstrap must bind the exact PostgreSQL reader constructor".into());
+    }
+    let wiring = r3_function_body(&bootstrap, "implMcpWiring{")
+        .and_then(|implementation| r3_function_body(implementation, "fnnew("));
+    let startup = r3_function_body(&bootstrap, "implGatewayBootstrap{")
+        .and_then(|implementation| r3_function_body(implementation, "asyncfnbuild("));
+    if !wiring.is_some_and(|body| {
+        body.starts_with("{Self{")
+            && body.ends_with(
+                "continuity:ContinuityFactory(runtime_pool,&ContinuityFactories::POSTGRES),}}",
+            )
+            && body.matches("continuity:").count() == 1
+    }) || !startup.is_some_and(|body| {
+        body.matches("GatewayMcpApplication::new_wired(catalog,guard.clone(),McpWiring::new(Arc::clone(&pool)),").count() == 1
+    }) {
+        failures.push("W2 production composition root must inject the reader factory".into());
+    }
     let injection = "continuity::get(&continuity.reader(),";
     let read = r3_function_body(&dispatch, "asyncfncontinuity_get(").unwrap_or_default();
     let guarded_reads = read
@@ -24062,16 +24099,59 @@ runs:
                 "mutation removing `{needle}` must fail the actual W2 gate"
             );
         }
-        let constructor = "PostgresContinuityReadPort::new(Arc::clone(&self.0))";
-        assert_eq!(sources[7].matches(constructor).count(), 1);
-        let mut without_constructor = sources.clone();
-        without_constructor[7] = sources[7].replacen(constructor, "", 1);
-        let mut wrong_constructor = sources.clone();
-        wrong_constructor[7] = sources[7].replacen(
-            constructor,
-            "PostgresFacetPublication::new(Arc::clone(&self.0))",
-            1,
-        );
+        let invocation = "(self.1.reader)(Arc::clone(&self.0))";
+        let reader = "humaux_adapters::continuity_read::PostgresContinuityReadPort::FACTORY";
+        let binding =
+            "continuity: ContinuityFactory(runtime_pool, &ContinuityFactories::POSTGRES),";
+        for (label, index, old, new, expected) in [
+            (
+                "missing reader invocation",
+                7,
+                invocation,
+                "",
+                "W2 reader must call only",
+            ),
+            (
+                "direct concrete constructor retained",
+                7,
+                invocation,
+                "humaux_adapters::continuity_read::PostgresContinuityReadPort::new(Arc::clone(&self.0))",
+                "W2 reader must call only",
+            ),
+            (
+                "composition binds a substitute reader factory",
+                7,
+                reader,
+                "substitute_continuity_reader",
+                "W2 bootstrap must bind the exact",
+            ),
+            (
+                "adapter factory points to a substitute constructor",
+                3,
+                "ContinuityReaderFactory<Authorization> = Self::new;",
+                "ContinuityReaderFactory<Authorization> = Self::substitute;",
+                "W2 bootstrap must bind the exact",
+            ),
+            (
+                "injection moved outside the composition root",
+                7,
+                binding,
+                "continuity: unbound,\n        }\n    }\n}\nfn misplaced(runtime_pool: Arc<RuntimeDbPool>) -> McpWiring {\n    McpWiring {\n        continuity: ContinuityFactory(runtime_pool, &ContinuityFactories::POSTGRES),",
+                "W2 production composition root must inject",
+            ),
+        ] {
+            assert_eq!(sources[index].matches(old).count(), 1);
+            let mut broken = sources.clone();
+            broken[index] = sources[index].replacen(old, new, 1);
+            let red = gate(&broken);
+            assert!(
+                matches!(&red, Verdict::Fail(lines) if lines[0].starts_with(expected)),
+                "{label}: {red:?}"
+            );
+            println!("W2 {label}: RED {red:?}");
+            assert_eq!(gate(&sources), Verdict::Pass);
+            println!("W2 {label}: restored GREEN");
+        }
         let mut with_direct_reader = sources.clone();
         with_direct_reader[4].push_str(
             r#"
@@ -24104,16 +24184,6 @@ async fn bypass(
             1,
         );
         for (label, broken, expected) in [
-            (
-                "missing bootstrap constructor",
-                without_constructor,
-                "W2 bootstrap must construct",
-            ),
-            (
-                "factory selects the publication implementation",
-                wrong_constructor,
-                "W2 bootstrap must construct",
-            ),
             (
                 "direct adapter reader in continuity.rs",
                 with_direct_reader,
