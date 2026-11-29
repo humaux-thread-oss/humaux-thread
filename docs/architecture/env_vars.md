@@ -6857,6 +6857,30 @@ processes:
 modules:
 - `adapters::tests::contribution_scan`
 
+### `HUMAUX_TEST_S_M3_LEAK`
+- witness: literal
+- registry: raw
+
+kind:
+- runtime
+
+processes:
+
+modules:
+- `gateway::tests::oauth_flow`
+
+### `HUMAUX_TEST_S_M3_SECRETS`
+- witness: literal
+- registry: raw
+
+kind:
+- runtime
+
+processes:
+
+modules:
+- `gateway::tests::oauth_flow`
+
 ### `HUMAUX_W2_V4_DIAGNOSTIC`
 - witness: literal
 - registry: raw

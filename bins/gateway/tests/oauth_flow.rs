@@ -3,8 +3,8 @@
 //!   humaux-testkit, postgres, rand, serde_json, time, tokio, url, uuid];
 //!   services=[HTTP(loopback), PostgreSQL(any) r=[coord.customer_binding_receipts, coord.task_customer_bindings, coord.tasks, control.sessions, private.evidence_objects, control.mcp_connection_policies, control.oauth_authorization_codes, control.oauth_client_registrations, control.oauth_grants, ops.email_outbox, public.cimd_fixture_code_attempt] w=[coord.customer_binding_receipts, coord.tasks, control.private_reasoning_domains, private.continuity_projects, private.evidence_objects, private.subject_roles, private.subjects, control.workspaces, control.workspace_memberships, control.email_challenges, control.entitlement_snapshots, control.memberships, control.oauth_authorization_codes, control.oauth_client_registrations,
 //!   control.oauth_grants, control.oauth_refresh_tokens, control.sessions, control.tenants, control.user_emails, control.users, ops.email_outbox]
-//!   x=[control.bump_user_security_epoch, public.cimd_refuse_fixture_code], PostgreSQL(role_gateway) x=[coord.customer_binding_confirmation], PostgreSQL(role_private_worker) x=[coord.customer_binding_confirmation], subprocess(humaux-gateway)]; env=[CARGO_BIN_EXE_humaux-gateway, CARGO_MANIFEST_DIR, CI,
-//!   HUMAUX_GATEWAY_ALLOWED_HOSTS, HUMAUX_GATEWAY_ALLOWED_ORIGINS, HUMAUX_GATEWAY_AUTH_HMAC_KEY, HUMAUX_GATEWAY_AUTH_SURFACE_ENABLED, HUMAUX_GATEWAY_LOGIN_CODE_PEPPER, HUMAUX_GATEWAY_LOGIN_MAIL_FROM, HUMAUX_GATEWAY_PUBLIC_BASE_URL, HUMAUX_TEST_PG_DSN];
+//!   x=[control.bump_user_security_epoch, public.cimd_refuse_fixture_code], PostgreSQL(role_gateway) x=[coord.customer_binding_confirmation], PostgreSQL(role_private_worker) x=[coord.customer_binding_confirmation], subprocess(humaux-gateway), subprocess(kill), subprocess(oauth_flow)]; env=[CARGO_BIN_EXE_humaux-gateway, CARGO_MANIFEST_DIR, CI,
+//!   HUMAUX_GATEWAY_ALLOWED_HOSTS, HUMAUX_GATEWAY_ALLOWED_ORIGINS, HUMAUX_GATEWAY_AUTH_HMAC_KEY, HUMAUX_GATEWAY_AUTH_SURFACE_ENABLED, HUMAUX_GATEWAY_LOGIN_CODE_PEPPER, HUMAUX_GATEWAY_LOGIN_MAIL_FROM, HUMAUX_GATEWAY_PUBLIC_BASE_URL, HUMAUX_TEST_PG_DSN, HUMAUX_TEST_S_M3_LEAK, HUMAUX_TEST_S_M3_SECRETS];
 //!   modules=[application::cimd, adapters::oauth_repo, adapters::postgres, adapters::session_repo, adapters::tests::support::throwaway_db, application::auth, application::coordination, application::login, application::oauth, application::oauth_exchange, application::session, application::signed_token, contracts::retrieval_config, domain::context, domain::dataclass, domain::error, domain::identity,
 //!   domain::ids, gateway::auth, gateway::auth_pages, gateway::bootstrap, gateway::context, gateway::guard, gateway::limiter, gateway::mcp_application, gateway::oauth_http, gateway::remember, gateway::tests::support::singleton_env, humaux-testkit, protocol::edge, protocol::mcp, protocol::mcp_catalog]
 //! Called-by: [cargo-test]
@@ -3586,6 +3586,7 @@ fn hook_s_m3_profile(test: &str, resource: &str, cimd: bool) {
 
 fn hook_s_m3_child(test: &str, leak: Option<&str>) -> Vec<String> {
     let secrets = std::env::temp_dir().join(format!("hook-s-m3-{}.tsv", Uuid::new_v4()));
+    // dep: subprocess(oauth_flow) — the child's stdout/stderr is everything its in-process gateway wrote.
     let mut command = Command::new(std::env::current_exe().expect("test binary"));
     command
         .args([test, "--exact", "--nocapture"])
@@ -3594,7 +3595,6 @@ fn hook_s_m3_child(test: &str, leak: Option<&str>) -> Vec<String> {
     if let Some(name) = leak {
         command.env(S_M3_LEAK, name);
     }
-    // dep: subprocess(oauth_flow) — the child's stdout/stderr is everything its in-process gateway wrote.
     let output = command.output().expect("run profile child");
     let logs = format!(
         "{}{}",
