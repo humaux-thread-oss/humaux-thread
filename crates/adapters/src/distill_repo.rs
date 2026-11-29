@@ -1370,6 +1370,13 @@ pub async fn list_pending_candidates(
     Ok(out)
 }
 
+pub type CandidateDecisionStoreFactory = for<'a> fn(
+    &'a RuntimeDbPool,
+    &'a dyn memory_repo::MemoryAttribution,
+) -> PostgresCandidateDecisionStore<'a>;
+pub const CANDIDATE_DECISION_STORE_FACTORY: CandidateDecisionStoreFactory =
+    |pool, attribution| PostgresCandidateDecisionStore::new(pool, attribution);
+
 /// PG implementation of the complete candidate decision boundary (ADR-0130 D7a).
 pub struct PostgresCandidateDecisionStore<'a> {
     pool: &'a RuntimeDbPool,

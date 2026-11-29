@@ -850,6 +850,9 @@ fn accept_refusal(error: sqlx::Error) -> ForgetRepoError {
     }
 }
 
+pub type DeletionStoreFactory = for<'a> fn(&'a RuntimeDbPool) -> PostgresDeletionStore<'a>;
+pub const DELETION_STORE_FACTORY: DeletionStoreFactory = |pool| PostgresDeletionStore::new(pool);
+
 /// PostgreSQL deletion boundary; SQL and transaction ownership stay here (§37.2).
 pub struct PostgresDeletionStore<'a>(&'a RuntimeDbPool);
 impl<'a> PostgresDeletionStore<'a> {
