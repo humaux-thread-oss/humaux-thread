@@ -346,6 +346,39 @@ fn ledger_count(owner: &mut postgres::Client) -> i64 {
         .get(0)
 }
 
+fn assert_coverage_door(
+    owner: &mut postgres::Client,
+    h: &Fixture,
+    first: &ErasureRecord,
+    second: &ErasureRecord,
+) {
+    const CHECK: &str = "SELECT control.erasure_journal_covers($1::text::jsonb)";
+    let prefix = serde_json::json!([journal_json(first)]).to_string();
+    let full = serde_json::json!([journal_json(first), journal_json(second)]).to_string();
+    let mut changed = second.clone();
+    changed.target_sha256 = vec!["00".repeat(32)];
+    let tampered = serde_json::json!([journal_json(first), journal_json(&changed)]).to_string();
+
+    // dep: PostgreSQL(role_gateway)
+    let mut gateway = postgres::Client::connect(&h.gateway_dsn, postgres::NoTls).unwrap();
+    let denied = gateway.query_one(CHECK, &[&full]).expect_err("gateway EXECUTE must be denied");
+    assert_eq!(denied.code(), Some(&postgres::error::SqlState::INSUFFICIENT_PRIVILEGE));
+
+    // dep: PostgreSQL(owner)
+    let mut txn = owner.transaction().unwrap();
+    txn.batch_execute(
+        "CREATE TEMP TABLE erasure_ledger (LIKE control.erasure_ledger);
+         GRANT SELECT ON pg_temp.erasure_ledger TO role_migration_owner;
+         SET LOCAL ROLE role_maintenance;
+         SET LOCAL search_path = pg_temp, public, control, pg_catalog",
+    ).unwrap();
+    for (input, expected) in [(&prefix, false), (&tampered, false), (&full, true)] {
+        let covered: bool = txn.query_one(CHECK, &[input]).unwrap().get(0);
+        assert_eq!(covered, expected, "same-name temporary table cannot shadow the real ledger");
+    }
+    txn.rollback().unwrap();
+}
+
 #[test]
 #[ignore = "lane(c) called by the default isolated_erasure_pg19_complete_tail networkless fixture"]
 fn erasure_pg19_complete_tail_inner() {
@@ -355,15 +388,18 @@ fn erasure_pg19_complete_tail_inner() {
     let h = Fixture::seed(&mut owner);
     let (_, first) = freeze(&h, &mut owner);
     accept(&h, &first);
-    write_pre_synced_record(path, &pending(&h)[0]);
+    let first_record = pending(&h).remove(0);
+    write_pre_synced_record(path, &first_record);
     assert!(sweep_journal(path));
     let prefix = fs::read(path).unwrap();
 
     let (_, second) = freeze(&h, &mut owner);
     accept(&h, &second);
+    let second_record = pending(&h).remove(0);
     assert!(sweep_journal(path));
     assert_eq!(ledger_count(&mut owner), 2);
     assert!(fs::metadata(path).unwrap().len() > prefix.len() as u64);
+    assert_coverage_door(&mut owner, &h, &first_record, &second_record);
 
     fs::write(path, &prefix).unwrap();
     let (_, third) = freeze(&h, &mut owner);
