@@ -14,7 +14,7 @@
     "output.schema.json": "5a6db1802d7f3515060678f77906368420e16f002dc760d59e62c5a6d8aac23c",
     "recall.output.schema.json": "5801a45dc53ae36beaa35a12ad51152659e4e3b57f1c14cfa5b8888de6d7065c",
     "recall.schema.json": "7303532ede93c433fb58a6bd6d05d03e355d4b148b306a3c4110c926a4a2eafa",
-    "remember.schema.json": "797effec604b0334a272dffb857963d449761c306aec1e309298c70d960d6783"
+    "remember.schema.json": "da2ca7d38e4bb94dd3f5ab2d196b22c6f953bbd763629f685378379bc15bf4b5"
   },
   "advertised_tools_sha256": "239241d3bbf6a96141677270e8afa78e9a67fcf631bdb704bf13cc603d432c9f"
 }
