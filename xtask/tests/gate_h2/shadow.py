@@ -2353,7 +2353,7 @@ def release_compiler_version(rustc, matrix):
 
 def check_w2(work, cargo, driver, matrix):
     flags = release_cargo_flags(matrix)
-    workspace = run([*cargo, "tree", "--locked", "--workspace", "--edges", "normal,build",
+    workspace = run([*cargo, "tree", "--color", "never", "--locked", "--workspace", "--edges", "normal,build",
                      "--prefix", "none", "--format", "{p}\t{f}", *flags],
                     cwd=ROOT, stdout=subprocess.PIPE).stdout
     packages = {"humaux-adapters", "humaux-gateway"}
