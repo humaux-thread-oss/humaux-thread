@@ -1,7 +1,7 @@
 //! `gateway::tests::mcp_forget` — G-M19-2/G-M19-3 over real loopback MCP (§33.10; §37.2).
 //! Depends-on: crates=[axum, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-protocol,
 //!   humaux-testkit, postgres, serde_json, tokio, uuid]; services=[HTTP(gateway), PostgreSQL(owner)
-//!   r=[control.confirm_tokens, control.deletion_requests, ops.deletion_plan_steps, ops.memory_lifecycle_events, private.evidence_objects, private.memory_evidence, private.memory_records, projection.stream_log]
+//!   r=[control.confirm_tokens, control.deletion_requests, ops.deletion_plan_steps, ops.memory_lifecycle_events, private.evidence_objects, private.identity_note_materializations, private.memory_evidence, private.memory_records, private.note_heads, projection.stream_log]
 //!   w=[control.api_keys, control.confirm_tokens, control.deletion_requests, control.deletion_targets, control.erasure_ledger, ops.deletion_plan_steps, ops.memory_lifecycle_events, private.context_bindings, private.memory_evidence, private.memory_records, projection.stream_checkpoints], PostgreSQL(role_gateway), PostgreSQL(role_maintenance) r=[control.deletion_requests, ops.deletion_plan_steps] x=[control.purge_deletion_request]]; env=[HUMAUX_GATEWAY_PG_DSN, HUMAUX_MAINTENANCE_PG_DSN, HUMAUX_TEST_PG_DSN];
 //!   modules=[adapters::postgres, adapters::tests::support::operation_receipt_fixture, application::forget, contracts::retrieval_config,
 //!   domain::context, domain::dataclass, domain::identity, gateway::context, gateway::bootstrap, gateway::guard, gateway::limiter,
@@ -896,4 +896,51 @@ fn sec02a_purge_preserves_confirmed_evidence_closure() {
             assert!(held);
         },
     );
+}
+
+#[test]
+fn sec02a_purge_refuses_retained_note_anchors() {
+    run_db_fixture::<Fixture, _>("sec02a_purge_refuses_retained_note_anchors", |mut h| {
+        pg19(&mut h);
+        let rig = Rig::new(&mut h);
+        let response = rig.call(
+            &h,
+            json!({
+                "action":"note_put", "content":"R51 retained note",
+                "note_kind":"note", "idempotency_key":Uuid::new_v4().to_string(),
+                "workspace_id":h.workspace_id,
+            }),
+        );
+        let note = structured(&response);
+        assert_eq!(note["status"], "stored");
+        let memory = Uuid::parse_str(note["memory_id"].as_str().unwrap()).unwrap();
+        let tenant = h.tenant_id;
+        let source: Uuid = h.admin.query_one(
+            "SELECT c.evidence_id FROM private.identity_note_materializations c \
+              JOIN private.note_heads n ON n.tenant_id=c.tenant_id AND n.head_memory_id=c.output_memory_id \
+             WHERE c.tenant_id=$1 AND c.output_memory_id=$2 AND n.note_id=$2",
+            &[&tenant, &memory],
+        ).expect("real note has both retained anchors").get(0);
+        let request = confirmed_memory(&rig, &h, memory);
+        record_journal(&h, request);
+        let mut conn = purge_connection("HUMAUX_MAINTENANCE_PG_DSN");
+        let outcome = purge(&mut conn, tenant, request).unwrap();
+        let state: Value = h.admin.query_one(
+            "SELECT jsonb_build_array(\
+               EXISTS(SELECT FROM private.memory_records WHERE memory_id=$2 AND status='revoked'),\
+               EXISTS(SELECT FROM private.evidence_objects WHERE evidence_id=$3),\
+               EXISTS(SELECT FROM private.identity_note_materializations WHERE tenant_id=$1 AND evidence_id=$3 AND output_memory_id=$2),\
+               EXISTS(SELECT FROM private.note_heads WHERE tenant_id=$1 AND note_id=$2 AND head_memory_id=$2),\
+               (SELECT state FROM control.deletion_requests WHERE deletion_request_id=$4),\
+               (SELECT count(*) FROM ops.deletion_plan_steps WHERE deletion_request_id=$4))",
+            &[&tenant, &memory, &source, &request],
+        ).unwrap().get(0);
+        assert_eq!(
+            (outcome.as_str(), state),
+            (
+                "RETAINED_REFERENCE",
+                json!([true, true, true, true, "REQUESTED", 0])
+            ),
+        );
+    });
 }
