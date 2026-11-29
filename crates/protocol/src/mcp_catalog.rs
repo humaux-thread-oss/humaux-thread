@@ -1604,7 +1604,7 @@ mod tests {
                 .as_array()
                 .expect("stable output union")
                 .len(),
-            20
+            21
         );
         // ADR-0110 D-A: memory.get's branch is the frontier envelope (the contract fingerprint bump of M13-2); the
         // closure Envelope is still the `content` of the enumerate page (branch 1, asserted below).
@@ -1646,6 +1646,7 @@ mod tests {
         assert_eq!(advertised["oneOf"][18]["$ref"], "#/$defs/GrepPage");
         // ADR-0092 D-B: memory.forget's executed result (its preview round is the ConfirmationRequired branch).
         assert_eq!(advertised["oneOf"][19]["$ref"], "#/$defs/Forgotten");
+        assert_eq!(advertised["oneOf"][20]["$ref"], "#/$defs/ForgetHeld");
         // D-D: the Envelope item may carry its affect annotations with effective_intensity.
         assert_eq!(
             advertised["$defs"]["Envelope"]["properties"]["items"]["items"]["properties"]["affects"]
