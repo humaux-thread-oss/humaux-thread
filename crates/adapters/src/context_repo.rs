@@ -2976,6 +2976,9 @@ fn binding_request(
     })
 }
 
+pub type BindingStoreFactory = for<'a> fn(&'a RuntimeDbPool) -> PostgresBindingStore<'a>;
+pub const BINDING_STORE_FACTORY: BindingStoreFactory = |pool| PostgresBindingStore::new(pool);
+
 /// PG implementation of the confirmed context binding boundary (`knowledge_lifecycle`; ADR-0130).
 pub struct PostgresBindingStore<'a> {
     pool: &'a RuntimeDbPool,
