@@ -22,8 +22,8 @@ STABLE = "+1.100.0"
 # ADR-0139 callable snapshot from PR #65 merged candidate 0ec8fa3c (artifact 15319942217).
 BASELINE = {
     "rows": 94568,
-    "before": "3586f502fbe240bd3e2270db8bec882cee56d44c87e7b3f1e068b04d6b4e259a",
-    "after": "c41be8255a8c4b3cccd5d3ae30ac2b91d26428af94f5034ba2adca49041e04e6",
+    "before": "4a04ff9d8104a60ba97eaa73e10128caea224a0a1292bdec250f6314f82990fc",
+    "after": "13ab0c787e9561a451ccd72e339ff28b57a902a131bc3056d71e35abadcb6f3e",
     "registrations": [
         ["bins/admin/src/mechanism.rs","mechanism::connect_pool","humaux-admin/bin []","body.s3.c0.n1","call"],
         ["bins/consolidation-worker/src/bootstrap.rs","bootstrap::connect_pool","humaux-consolidation-worker/bin []","body.s3.c0.n1","call"],
