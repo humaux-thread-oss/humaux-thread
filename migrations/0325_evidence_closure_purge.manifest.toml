@@ -1,0 +1,38 @@
+migration_id = "0325_evidence_closure_purge"
+class = "EXPAND_CONTRACT"
+
+precheck = """
+SELECT to_regprocedure('control.purge_deletion_request(uuid)') IS NOT NULL
+   AND to_regprocedure('control.deletion_request_accept(uuid,bytea,text,bytea,uuid,uuid)') IS NOT NULL
+   AND to_regprocedure('private.purge_evidence_closure(uuid)') IS NULL
+   AND to_regclass('private.memory_version_anchors') IS NOT NULL AS precheck_ok
+"""
+
+postcheck = """
+SELECT p.prosecdef AND p.proowner = 'role_migration_owner'::regrole
+   AND p.proconfig = ARRAY['search_path=pg_catalog']
+   AND has_function_privilege('role_maintenance', p.oid, 'EXECUTE')
+   AND NOT EXISTS (SELECT FROM aclexplode(p.proacl) a
+       WHERE a.grantee NOT IN (p.proowner, 'role_maintenance'::regrole) OR a.is_grantable)
+   AND 4 = (
+       SELECT count(*) FROM pg_proc h
+        WHERE h.oid IN ('private.purge_evidence_closure(uuid)'::regprocedure,
+                        'private.evidence_purge_root(uuid)'::regprocedure,
+                        'private.evidence_closure_pg_census(uuid,uuid,uuid[])'::regprocedure,
+                        'private.guard_erased_evidence_anchor()'::regprocedure)
+          AND h.proowner = p.proowner AND NOT h.prosecdef
+          AND h.proconfig @> ARRAY['search_path=pg_catalog']
+          AND NOT EXISTS (SELECT FROM aclexplode(coalesce(h.proacl, acldefault('f', h.proowner))) a
+                           WHERE a.grantee <> h.proowner OR a.is_grantable)
+   )
+   AND EXISTS (
+       SELECT FROM pg_trigger t WHERE t.tgrelid = 'private.evidence_objects'::regclass
+         AND t.tgfoid = 'private.guard_erased_evidence_anchor()'::regprocedure
+         AND t.tgname = 'evidence_anchor_purge_guard' AND t.tgtype = 23
+         AND NOT t.tgisinternal AND t.tgenabled = 'O'
+   ) AS postcheck_ok
+FROM pg_proc p WHERE p.oid = 'control.purge_deletion_request(uuid)'::regprocedure
+"""
+
+rollback_or_forward_fix = "Pause maintenance invocations and forward-fix the purge door. Erased payload cannot be reinserted as rollback."
+backup_restore_requirement = "Preserve the original Evidence identities, outbox joins, frozen requests, journal receipts and authority-step receipts together. Restore coverage is DR-01b."

@@ -1,8 +1,8 @@
 //! `gateway::tests::mcp_forget` — G-M19-2/G-M19-3 over real loopback MCP (§33.10; §37.2).
 //! Depends-on: crates=[axum, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-protocol,
 //!   humaux-testkit, postgres, serde_json, tokio, uuid]; services=[HTTP(gateway), PostgreSQL(owner)
-//!   r=[control.confirm_tokens, control.deletion_requests, control.deletion_targets, control.erasure_ledger, ops.deletion_plan_steps, ops.memory_lifecycle_events, private.evidence_objects, private.identity_note_materializations, private.memory_evidence, private.memory_records, private.memory_version_anchors, private.note_heads, projection.stream_log]
-//!   w=[control.api_keys, control.confirm_tokens, control.deletion_requests, control.deletion_targets, control.erasure_ledger, ops.deletion_plan_steps, ops.maintenance_receipts, ops.memory_lifecycle_events, private.context_bindings, private.evidence_objects, private.memory_evidence, private.memory_records, private.memory_version_anchors, private.note_heads, projection.private_memory_points, projection.stream_checkpoints] x=[private.distill_output_identity, private.refuse_note_anchor_purge], PostgreSQL(role_gateway) w=[control.confirm_tokens] x=[control.deletion_request_freeze], PostgreSQL(role_maintenance) r=[control.deletion_requests, ops.deletion_plan_steps] x=[control.purge_deletion_request, control.sweep_confirm_tokens], PostgreSQL(role_migration_owner)]; env=[HUMAUX_GATEWAY_PG_DSN, HUMAUX_MAINTENANCE_PG_DSN, HUMAUX_TEST_PG_DSN];
+//!   r=[control.confirm_tokens, control.deletion_requests, control.deletion_targets, control.erasure_ledger, control.operation_receipts, ops.deletion_plan_steps, ops.memory_lifecycle_events, ops.outbox, private.evidence_objects, private.events, private.identity_note_materializations, private.memory_evidence, private.memory_records, private.memory_version_anchors, private.note_heads, projection.stream_log]
+//!   w=[control.api_keys, control.confirm_tokens, control.deletion_requests, control.deletion_targets, control.erasure_ledger, ops.deletion_plan_steps, ops.maintenance_receipts, ops.memory_lifecycle_events, private.artifacts, private.context_bindings, private.event_identity, private.evidence_objects, private.evidence_sources, private.memory_consolidation_runs, private.memory_evidence, private.memory_records, private.memory_rollup_sources, private.memory_rollups, private.memory_version_anchors, private.note_heads, projection.private_memory_points, projection.stream_checkpoints] x=[private.distill_output_identity, private.refuse_note_anchor_purge], PostgreSQL(role_gateway) w=[control.confirm_tokens] x=[control.deletion_request_freeze], PostgreSQL(role_maintenance) r=[control.deletion_requests, ops.deletion_plan_steps] x=[control.purge_deletion_request, control.sweep_confirm_tokens, ops.record_deletion_plan_step], PostgreSQL(role_migration_owner)]; env=[HUMAUX_GATEWAY_PG_DSN, HUMAUX_MAINTENANCE_PG_DSN, HUMAUX_TEST_PG_DSN];
 //!   modules=[adapters::postgres, adapters::tests::support::operation_receipt_fixture, application::forget, contracts::retrieval_config,
 //!   domain::confirm, domain::context, domain::dataclass, domain::evidence, domain::identity, gateway::context, gateway::bootstrap, gateway::guard, gateway::limiter,
 //!   gateway::mcp_application, gateway::remember, humaux-testkit, protocol::edge, protocol::mcp, protocol::mcp_catalog, testkit::disposable]
@@ -157,8 +157,17 @@ async fn start(application: GatewayMcpApplication) -> (SocketAddr, tokio::task::
 
 /// §33.10: exercise the Memory tool through its HTTP wire contract.
 async fn call_memory(address: SocketAddr, bearer: &str, arguments: Value) -> (u16, Value) {
+    call_tool(address, bearer, "memory", arguments).await
+}
+
+async fn call_tool(
+    address: SocketAddr,
+    bearer: &str,
+    tool: &str,
+    arguments: Value,
+) -> (u16, Value) {
     let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
-    "name": "memory", "arguments": arguments, "_meta": {
+    "name": tool, "arguments": arguments, "_meta": {
         "io.modelcontextprotocol/protocolVersion": "2026-07-28",
         "io.modelcontextprotocol/clientInfo": {"name": "mcp-forget", "version": "1"},
         "io.modelcontextprotocol/clientCapabilities": {},
@@ -169,7 +178,7 @@ async fn call_memory(address: SocketAddr, bearer: &str, arguments: Value) -> (u1
     let request = format!(
         "POST /mcp HTTP/1.1\r\nConnection: close\r\nAccept: application/json, text/event-stream\r\n\
          Content-Type: application/json\r\nContent-Length: {}\r\nHost: {HOST}\r\nOrigin: {ORIGIN}\r\n\
-         MCP-Protocol-Version: 2026-07-28\r\nMcp-Method: tools/call\r\nMcp-Name: memory\r\n\
+         MCP-Protocol-Version: 2026-07-28\r\nMcp-Method: tools/call\r\nMcp-Name: {tool}\r\n\
          Authorization: {bearer}\r\n\r\n{body}",
         body.len()
     );
@@ -300,6 +309,12 @@ impl Drop for TestHandle {
             "DELETE FROM control.deletion_requests WHERE tenant_id=$1",
             "DELETE FROM control.confirm_tokens WHERE tenant_id=$1",
             "DELETE FROM ops.memory_lifecycle_events WHERE tenant_id=$1",
+            "DELETE FROM private.memory_rollup_sources s USING private.memory_rollups r \
+              WHERE r.rollup_id=s.rollup_id AND r.tenant_id=$1",
+            "DELETE FROM private.memory_rollups WHERE tenant_id=$1",
+            "DELETE FROM private.memory_consolidation_runs WHERE tenant_id=$1",
+            "DELETE FROM private.event_identity i USING private.evidence_objects e \
+              WHERE i.event_id=e.evidence_id AND e.tenant_id=$1 AND e.payload_sha256 IS NULL",
         ] {
             self.admin
                 .execute(sql, &[&tenant])
@@ -1009,13 +1024,14 @@ fn evidence_closure_private_root_ignores_hidden_dependencies() {
             |mut h| {
                 let hidden_added = locked_row.is_some();
                 pg19(&mut h);
-                let memory = seed(&mut h, "private root control");
+                let memory = unbound_memory(&mut h, "private root control");
                 let routed = h.workspace_id;
                 h.workspace_id = h.seed_workspace_with_id(Uuid::new_v4());
                 let hidden = seed(&mut h, "another workspace derivative");
                 h.workspace_id = routed;
                 let rig = Rig::new(&mut h);
                 let root = private_root(&mut h, &rig, memory);
+                attest_fixture_derivation(&mut h, memory, root);
                 refused(&get(&rig, &h, hidden), "NOT_FOUND");
 
                 let args = json!({"action":"forget", "evidence_ids":[root]});
@@ -1067,6 +1083,12 @@ fn evidence_closure_private_root_ignores_hidden_dependencies() {
                 assert_eq!(body["forgotten"], true);
                 assert_eq!(footprint(&mut h), (1, 1, 1, 1, 0));
                 refused(&get(&rig, &h, memory), "NOT_FOUND");
+                record_journal(&h, request);
+                let mut conn = purge_connection("HUMAUX_MAINTENANCE_PG_DSN");
+                let purge_outcome = purge(&mut conn, h.tenant_id, request).unwrap();
+                assert_eq!(purge_outcome, "PG_PURGED");
+                let second_purge = purge(&mut conn, h.tenant_id, request).unwrap();
+                assert_eq!(second_purge, "PG_ALREADY_PURGED");
                 let mut comparison = body.clone();
                 comparison
                     .as_object_mut()
@@ -1080,27 +1102,53 @@ fn evidence_closure_private_root_ignores_hidden_dependencies() {
                     pending,
                     request_state(&mut h, request),
                     footprint(&mut h),
+                    purge_outcome,
+                    second_purge,
                 );
                 if let Some(control) = &baseline {
                     assert_eq!(&witness, control);
                 } else {
                     baseline = Some(witness);
                 }
-                let survivor = h.admin.query_one(
-                    "SELECT status,superseded_by FROM private.memory_records WHERE memory_id=$1",
-                    &[&hidden],
-                ).expect("hidden derivative survives");
-                assert_eq!(
-                    survivor.get::<_, String>(0),
-                    if hidden_added { "superseded" } else { "active" }
-                );
-                assert_eq!(
-                    survivor.get::<_, Option<Uuid>>(1),
-                    hidden_added.then_some(memory)
-                );
+                assert_hidden_derivation_retained(&mut h, hidden, root, memory, hidden_added);
             },
         );
     }
+}
+
+fn assert_hidden_derivation_retained(
+    h: &mut Handle,
+    hidden: Uuid,
+    root: Uuid,
+    memory: Uuid,
+    hidden_added: bool,
+) {
+    let survivor = h
+        .admin
+        .query_one(
+            "SELECT status,superseded_by FROM private.memory_records WHERE memory_id=$1",
+            &[&hidden],
+        )
+        .expect("hidden derivative survives");
+    assert_eq!(
+        survivor.get::<_, String>(0),
+        if hidden_added { "superseded" } else { "active" }
+    );
+    assert_eq!(
+        survivor.get::<_, Option<Uuid>>(1),
+        hidden_added.then_some(memory)
+    );
+    assert_eq!(
+        h.admin.query_one(
+            "SELECT EXISTS(SELECT FROM private.memory_evidence me JOIN private.evidence_objects e
+                ON e.evidence_id=me.evidence_id WHERE me.memory_id=$1 AND me.evidence_id=$2
+                AND e.payload_sha256 IS NULL)
+                AND EXISTS(SELECT FROM private.memory_version_anchors
+                 WHERE memory_id=$3 AND live_memory_id IS NULL AND erased_derivation_identity IS NOT NULL)",
+            &[&hidden,&root,&memory],
+        ).unwrap().get::<_, bool>(0),
+        hidden_added, "an invisible derivative keeps both original identity references"
+    );
 }
 
 #[test]
@@ -1264,6 +1312,16 @@ fn pg19(h: &mut Handle) {
         .unwrap()
         .get(0);
     assert_eq!(version / 10_000, 19, "SEC-02a requires PG19");
+}
+
+fn attest_fixture_derivation(h: &mut Handle, memory: Uuid, root: Uuid) {
+    assert_eq!(h.admin.execute(
+        "UPDATE private.memory_version_anchors a
+           SET live_derivation_identity=private.distill_output_identity(m.tenant_id,$2,m.memory_type,m.content)
+          FROM private.memory_records m WHERE (a.tenant_id,a.memory_id)=(m.tenant_id,m.memory_id)
+           AND m.memory_id=$1",
+        &[&memory,&root],
+    ).unwrap(), 1);
 }
 
 fn unbound_memory(h: &mut Handle, title: &str) -> Uuid {
@@ -1968,9 +2026,9 @@ fn sec02a_purge_door_not_executable_by_gateway() {
 }
 
 #[test]
-fn sec02a_purge_preserves_confirmed_evidence_closure() {
+fn evidence_closure_purge_holds_missing_derivation_identity() {
     run_db_fixture::<Fixture, _>(
-        "sec02a_purge_preserves_confirmed_evidence_closure",
+        "evidence_closure_purge_holds_missing_derivation_identity",
         |mut h| {
             pg19(&mut h);
             let memory = seed(&mut h, "held Evidence closure");
@@ -1996,7 +2054,7 @@ fn sec02a_purge_preserves_confirmed_evidence_closure() {
             let outcome = purge(&mut conn, tenant, request);
             assert_eq!(
                 outcome.as_deref().map_err(|e| format!("{e:?}")),
-                Ok("SCOPE_HELD")
+                Ok("PG_HOLD")
             );
             assert_eq!(physical_memory(&mut h, tenant), [memory]);
             let held: bool = h
@@ -2011,6 +2069,285 @@ fn sec02a_purge_preserves_confirmed_evidence_closure() {
             assert!(held);
         },
     );
+}
+
+#[test]
+fn evidence_closure_purges_frozen_root_payload_on_pg19() {
+    run_db_fixture::<Fixture, _>(
+        "evidence_closure_purges_frozen_root_payload_on_pg19",
+        |mut h| {
+            pg19(&mut h);
+            let rig = Rig::new(&mut h);
+            let put = json!({"action":"put", "content":"ec3 distinctive source payload",
+                "visibility_class":"USER_PRIVATE", "workspace_id":h.workspace_id,
+                "idempotency_key":Uuid::new_v4()});
+            let rt = h.rt.handle().clone();
+            let put_call =
+                || rt.block_on(call_tool(rig.address, &rig.bearer, "remember", put.clone()));
+            let accepted_put = put_call();
+            let accepted = structured(&accepted_put);
+            let root: Uuid = serde_json::from_value(accepted["evidence_id"].clone()).unwrap();
+            let outbox_identity = "SELECT to_jsonb(o) FROM ops.outbox o WHERE evidence_id=$1";
+            let original: Value = h.admin.query_one(outbox_identity, &[&root]).unwrap().get(0);
+            let tenant = h.tenant_id;
+            let user = h.user_id;
+            assert_eq!(
+                h.admin
+                    .execute(
+                        "INSERT INTO private.evidence_sources
+                    (tenant_id,owner_user_id,source_kind,object_key_d16,evidence_id,payload_sha256)
+                 SELECT $1,$2,2,decode(repeat('ab',16),'hex'),evidence_id,payload_sha256
+                  FROM private.evidence_objects WHERE evidence_id=$3",
+                        &[&tenant, &user, &root],
+                    )
+                    .unwrap(),
+                1
+            );
+            let consistency = &accepted["consistency_token"];
+            let context = json!({"action":"assemble", "workspace_id":h.workspace_id, "consistency_token":consistency});
+            let before = h.rt.block_on(call_tool(
+                rig.address,
+                &rig.bearer,
+                "context",
+                context.clone(),
+            ));
+            assert_eq!(
+                structured(&before)["recent_evidence"][0]["evidence_id"],
+                json!(root)
+            );
+            let (request, token) =
+                prepare(&rig, &h, json!({"action":"forget","evidence_ids":[root]}));
+            assert_eq!(
+                structured(&accept(&rig, &h, request, &token))["forgotten"],
+                true
+            );
+            let mut conn = purge_connection("HUMAUX_MAINTENANCE_PG_DSN");
+            assert_eq!(
+                purge(&mut conn, h.tenant_id, request).unwrap(),
+                "JOURNAL_RECEIPT_REQUIRED"
+            );
+            record_journal(&h, request);
+            assert_eq!(purge(&mut conn, h.tenant_id, request).unwrap(), "PG_PURGED");
+            assert_eq!(
+                purge(&mut conn, h.tenant_id, request).unwrap(),
+                "PG_ALREADY_PURGED"
+            );
+            let census: Value = h.admin.query_one(
+                "SELECT jsonb_build_array(
+                    (SELECT jsonb_strip_nulls(to_jsonb(e)) -
+                       ARRAY['evidence_id','tenant_id','occurred_at','observed_at','created_at']
+                       FROM private.evidence_objects e WHERE evidence_id=$1),
+                    (SELECT count(*) FROM private.events WHERE event_id=$1),
+                    (SELECT count(*) FROM ops.outbox WHERE evidence_id=$1),
+                    (SELECT count(*) FROM control.operation_receipts WHERE evidence_id=$1),
+                    (SELECT count(*) FROM private.evidence_sources WHERE evidence_id=$1),
+                    (SELECT count(*) FROM control.deletion_targets WHERE request_id=$2 AND erasure_principal_id IS NOT NULL),
+                    (SELECT state FROM control.deletion_requests WHERE deletion_request_id=$2),
+                    (SELECT completed_at IS NULL FROM control.deletion_requests WHERE deletion_request_id=$2)
+                )", &[&root,&request],
+            ).unwrap().get(0);
+            assert_eq!(census, json!([{}, 0, 1, 0, 0, 0, "REQUESTED", true]));
+            let retained: Value = h.admin.query_one(outbox_identity, &[&root]).unwrap().get(0);
+            assert_eq!(
+                retained, original,
+                "strict proof uses the original outbox row"
+            );
+            let after =
+                h.rt.block_on(call_tool(rig.address, &rig.bearer, "context", context));
+            let after = structured(&after);
+            assert!(after.get("recent_evidence").is_none(), "{after}");
+            assert!(!after.to_string().contains(&root.to_string()), "{after}");
+            refused(&put_call(), "NOT_FOUND");
+        },
+    );
+}
+
+#[test]
+fn evidence_closure_purge_marker_confers_no_runtime_write() {
+    run_db_fixture::<Fixture, _>(
+        "evidence_closure_purge_marker_confers_no_runtime_write",
+        |mut h| {
+            pg19(&mut h);
+            let memory = unbound_memory(&mut h, "ec3 marker");
+            let rig = Rig::new(&mut h);
+            let root = private_root(&mut h, &rig, memory);
+            let (request, _) = prepare(&rig, &h, json!({"action":"forget","evidence_ids":[root]}));
+            for role_dsn in ["HUMAUX_GATEWAY_PG_DSN", "HUMAUX_MAINTENANCE_PG_DSN"] {
+                let mut conn = purge_connection(role_dsn);
+                let mut txn = conn.transaction().unwrap();
+                set_purge_tenant(&mut txn, h.tenant_id).unwrap();
+                txn.query_one(
+                    "SELECT set_config('humaux.evidence_purge_request',$1,true)",
+                    &[&request.to_string()],
+                )
+                .unwrap();
+                assert_eq!(
+                    txn.execute(
+                        "DELETE FROM private.evidence_objects WHERE evidence_id=$1",
+                        &[&root]
+                    )
+                    .unwrap_err()
+                    .code(),
+                    Some(&postgres::error::SqlState::INSUFFICIENT_PRIVILEGE)
+                );
+                txn.rollback().unwrap();
+            }
+            let mut conn = purge_connection("HUMAUX_GATEWAY_PG_DSN");
+            let mut txn = conn.transaction().unwrap();
+            set_purge_tenant(&mut txn, h.tenant_id).unwrap();
+            txn.query_one(
+                "SELECT set_config('humaux.evidence_purge_request',$1,true)",
+                &[&request.to_string()],
+            )
+            .unwrap();
+            let denial = txn
+                .execute(
+                    "INSERT INTO private.evidence_objects (tenant_id) VALUES ($1)",
+                    &[&h.tenant_id],
+                )
+                .unwrap_err();
+            assert_eq!(
+                denial.code(),
+                Some(&postgres::error::SqlState::INSUFFICIENT_PRIVILEGE)
+            );
+            assert_eq!(
+                denial.as_db_error().unwrap().message(),
+                "Evidence erasure requires the purge owner"
+            );
+            txn.rollback().unwrap();
+            let mut maintenance = purge_connection("HUMAUX_MAINTENANCE_PG_DSN");
+            assert_eq!(
+                purge(&mut maintenance, h.tenant_id, request).unwrap(),
+                "REQUEST_NOT_ELIGIBLE"
+            );
+            assert_eq!(footprint(&mut h), (0, 0, 0, 0, 0));
+        },
+    );
+}
+
+#[test]
+fn evidence_closure_artifact_locator_waits_for_object_bytes_receipt() {
+    run_db_fixture::<Fixture, _>(
+        "evidence_closure_artifact_locator_waits_for_object_bytes_receipt",
+        |mut h| {
+            pg19(&mut h);
+            let memory = unbound_memory(&mut h, "ec3 artifact");
+            let rig = Rig::new(&mut h);
+            let root = private_root(&mut h, &rig, memory);
+            attest_fixture_derivation(&mut h, memory, root);
+            h.admin.execute("UPDATE private.evidence_objects SET evidence_kind='ARTIFACT' WHERE evidence_id=$1", &[&root]).unwrap();
+            h.admin
+                .execute(
+                    "INSERT INTO private.artifacts (artifact_id,artifact_kind,object_locator)
+             VALUES($1,'TEXT','fixture/erased-artifact')",
+                    &[&root],
+                )
+                .unwrap();
+            let (request, token) =
+                prepare(&rig, &h, json!({"action":"forget","evidence_ids":[root]}));
+            assert_eq!(
+                structured(&accept(&rig, &h, request, &token))["forgotten"],
+                true
+            );
+            record_journal(&h, request);
+            let tenant = h.tenant_id;
+            let mut conn = purge_connection("HUMAUX_MAINTENANCE_PG_DSN");
+            assert_eq!(purge(&mut conn, tenant, request).unwrap(), "PG_HOLD");
+            let locator: String = h
+                .admin
+                .query_one(
+                    "SELECT object_locator FROM private.artifacts WHERE artifact_id=$1",
+                    &[&root],
+                )
+                .unwrap()
+                .get(0);
+            assert_eq!(locator, "fixture/erased-artifact");
+            let mut txn = conn.transaction().unwrap();
+            set_purge_tenant(&mut txn, tenant).unwrap();
+            let recorded: bool = txn.query_one(
+            "SELECT ops.record_deletion_plan_step($1,$2,'OBJECT_BYTES',6::smallint,'DONE',NULL)",
+            &[&request,&tenant],
+        ).unwrap().get(0);
+            assert!(recorded);
+            txn.commit().unwrap();
+            assert_eq!(purge(&mut conn, tenant, request).unwrap(), "PG_PURGED");
+            assert!(
+                h.admin
+                    .query_opt(
+                        "SELECT object_locator FROM private.artifacts WHERE artifact_id=$1",
+                        &[&root],
+                    )
+                    .unwrap()
+                    .is_none()
+            );
+        },
+    );
+}
+
+#[test]
+fn evidence_closure_protected_rollup_keeps_public_request_pending() {
+    let mut control = None;
+    for protected in [false, true] {
+        run_db_fixture::<Fixture, _>(
+            "evidence_closure_protected_rollup_keeps_public_request_pending",
+            |mut h| {
+                pg19(&mut h);
+                let memory = unbound_memory(&mut h, "ec3 protected rollup source");
+                let rig = Rig::new(&mut h);
+                let root = private_root(&mut h, &rig, memory);
+                attest_fixture_derivation(&mut h, memory, root);
+                let tenant = h.tenant_id;
+                let domain = h.reasoning_domain_id;
+                let rollup = Uuid::new_v4();
+                if protected {
+                    let hidden_workspace = h.seed_workspace_with_id(Uuid::new_v4());
+                    h.admin.execute(
+                    "WITH run AS (
+                      INSERT INTO private.memory_consolidation_runs (tenant_id,reasoning_domain_id,workspace_id)
+                       VALUES($1,$2,$3) RETURNING run_id
+                    ) INSERT INTO private.memory_rollups (
+                       tenant_id,rollup_id,run_id,content,authority_class,visibility_class,visibility_workspace_id
+                    ) SELECT $1,$4,run_id,'{}'::jsonb,'ProjectConstraint','WORKSPACE_SHARED',$3 FROM run",
+                    &[&tenant,&domain,&hidden_workspace,&rollup],
+                ).unwrap();
+                    h.admin.execute(
+                    "INSERT INTO private.memory_rollup_sources (rollup_id,memory_id,evidence_id)
+                     VALUES($1,$2,$3)",
+                    &[&rollup,&memory,&root],
+                ).unwrap();
+                }
+                let (request, token) =
+                    prepare(&rig, &h, json!({"action":"forget","evidence_ids":[root]}));
+                let accepted = accept(&rig, &h, request, &token);
+                assert_eq!(structured(&accepted)["forgotten"], true);
+                record_journal(&h, request);
+                if protected {
+                    let mut conn = purge_connection("HUMAUX_MAINTENANCE_PG_DSN");
+                    assert_eq!(purge(&mut conn, tenant, request).unwrap(), "PG_HOLD");
+                }
+                let state: Value = h.admin.query_one(
+                "SELECT jsonb_build_array(
+                    (SELECT payload_sha256 IS NOT NULL FROM private.evidence_objects WHERE evidence_id=$1),
+                    (SELECT status FROM private.memory_records WHERE memory_id=$2),
+                    (SELECT count(*) FROM ops.memory_lifecycle_events WHERE memory_id=$2 AND op='ERASE'),
+                    (SELECT count(*) FROM ops.deletion_plan_steps WHERE deletion_request_id=$3),
+                    (SELECT count(*) FROM private.memory_rollup_sources WHERE rollup_id=$4 AND memory_id=$2 AND evidence_id=$1)
+                )", &[&root,&memory,&request,&rollup],
+            ).unwrap().get(0);
+                assert_eq!(state, json!([true, "revoked", 0, 0, u32::from(protected)]));
+                refused(&get(&rig, &h, memory), "NOT_FOUND");
+                let retry = accept(&rig, &h, request, &token);
+                let mut receipt = structured(&accepted).clone();
+                receipt["deletion_request_id"] = json!("matches request");
+                let observed = (receipt, retry, request_state(&mut h, request));
+                if let Some(expected) = &control {
+                    assert_eq!(&observed, expected);
+                } else {
+                    control = Some(observed);
+                }
+            },
+        );
+    }
 }
 
 fn seed_note(h: &mut Handle, rig: &Rig) -> (Uuid, Uuid) {
