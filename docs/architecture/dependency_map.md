@@ -12296,6 +12296,7 @@ read by:
 - process(humaux-retrieval-worker): `adapters::read_materialize`
 
 written by:
+- (no process): `gateway::tests::mcp_forget`
 - process(cargo-xtask): `adapters::note_repo`
 - process(humaux-gateway): `adapters::note_repo`
 - process(humaux-maintenance): `adapters::note_repo`
@@ -12510,6 +12511,14 @@ executed by:
 - process(humaux-private-worker): `adapters::read_materialize`
 - process(humaux-retrieval-worker): `adapters::attribution_repo`
 - process(humaux-retrieval-worker): `adapters::read_materialize`
+
+### `private.refuse_note_anchor_purge`
+read by:
+
+written by:
+
+executed by:
+- (no process): `gateway::tests::mcp_forget`
 
 ### `private.register_continuity_project`
 read by:

@@ -4,6 +4,9 @@ LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog
 AS $$
 BEGIN
     IF pg_catalog.current_setting('humaux.preserve_note_anchors', true) = 'on' THEN
+        IF current_user <> 'role_migration_owner' THEN
+            RAISE EXCEPTION 'note anchor purge context requires the migration owner' USING ERRCODE = '42501';
+        END IF;
         RAISE EXCEPTION 'retained note anchor' USING ERRCODE = '23503';
     END IF;
     RETURN OLD;
@@ -19,7 +22,7 @@ CREATE TRIGGER preserve_note_head_for_memory_purge
     BEFORE DELETE ON private.note_heads
     FOR EACH ROW EXECUTE FUNCTION private.refuse_note_anchor_purge();
 
--- ADR-0092 D-C: the DB-only MEMORY authority step. Retained references keep the request pending.
+-- ADR-0092 D-C: the DB-only MEMORY authority step.
 CREATE FUNCTION control.purge_deletion_request(p_request_id uuid) RETURNS text
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog
 AS $$

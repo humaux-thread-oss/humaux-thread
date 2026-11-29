@@ -2,7 +2,7 @@
 //! Depends-on: crates=[axum, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-protocol,
 //!   humaux-testkit, postgres, serde_json, tokio, uuid]; services=[HTTP(gateway), PostgreSQL(owner)
 //!   r=[control.confirm_tokens, control.deletion_requests, control.deletion_targets, control.erasure_ledger, ops.deletion_plan_steps, ops.memory_lifecycle_events, private.evidence_objects, private.identity_note_materializations, private.memory_evidence, private.memory_records, private.note_heads, projection.stream_log]
-//!   w=[control.api_keys, control.confirm_tokens, control.deletion_requests, control.deletion_targets, control.erasure_ledger, ops.deletion_plan_steps, ops.memory_lifecycle_events, private.context_bindings, private.memory_evidence, private.memory_records, projection.stream_checkpoints], PostgreSQL(role_gateway), PostgreSQL(role_maintenance) r=[control.deletion_requests, ops.deletion_plan_steps] x=[control.purge_deletion_request], PostgreSQL(role_migration_owner)]; env=[HUMAUX_GATEWAY_PG_DSN, HUMAUX_MAINTENANCE_PG_DSN, HUMAUX_TEST_PG_DSN];
+//!   w=[control.api_keys, control.confirm_tokens, control.deletion_requests, control.deletion_targets, control.erasure_ledger, ops.deletion_plan_steps, ops.memory_lifecycle_events, private.context_bindings, private.memory_evidence, private.memory_records, private.note_heads, projection.stream_checkpoints] x=[private.refuse_note_anchor_purge], PostgreSQL(role_gateway), PostgreSQL(role_maintenance) r=[control.deletion_requests, ops.deletion_plan_steps] x=[control.purge_deletion_request], PostgreSQL(role_migration_owner)]; env=[HUMAUX_GATEWAY_PG_DSN, HUMAUX_MAINTENANCE_PG_DSN, HUMAUX_TEST_PG_DSN];
 //!   modules=[adapters::postgres, adapters::tests::support::operation_receipt_fixture, application::forget, contracts::retrieval_config,
 //!   domain::context, domain::dataclass, domain::identity, gateway::context, gateway::bootstrap, gateway::guard, gateway::limiter,
 //!   gateway::mcp_application, gateway::remember, humaux-testkit, protocol::edge, protocol::mcp, protocol::mcp_catalog, testkit::disposable]
@@ -1036,7 +1036,7 @@ fn sec02a_purge_refuses_retained_note_anchors() {
         let request = confirmed_memory(&rig, &h, memory);
         record_journal(&h, request);
         let mut conn = purge_connection("HUMAUX_MAINTENANCE_PG_DSN");
-        // dep: PostgreSQL(role_maintenance)
+        // dep: PostgreSQL(role_maintenance) — preserve the calling transaction's settings on rejection
         let mut txn = conn.transaction().unwrap();
         set_purge_tenant(&mut txn, tenant).unwrap();
         txn.query_one(
@@ -1165,7 +1165,7 @@ fn sec02a_note_anchor_guard_rejects_runtime_marker() {
             const MARKER: &str = "SET LOCAL humaux.preserve_note_anchors = 'on'";
             for env in ["HUMAUX_GATEWAY_PG_DSN", "HUMAUX_MAINTENANCE_PG_DSN"] {
                 let mut runtime = purge_connection(env);
-                // dep: PostgreSQL(any) — use each real runtime login with its actual ACL
+                // dep: PostgreSQL(any) — production ACLs are part of this regression
                 let mut txn = runtime.transaction().unwrap();
                 set_purge_tenant(&mut txn, h.tenant_id).unwrap();
                 txn.batch_execute(MARKER).unwrap();
@@ -1194,10 +1194,10 @@ fn sec02a_note_anchor_guard_rejects_runtime_marker() {
                     )
                     .unwrap();
                 if env == "HUMAUX_GATEWAY_PG_DSN" {
-                    // dep: PostgreSQL(role_gateway)
+                    // dep: PostgreSQL(role_gateway) — the temporary fixture isolates the trigger from table ACLs
                     probe.batch_execute("SET LOCAL ROLE role_gateway").unwrap();
                 } else {
-                    // dep: PostgreSQL(role_maintenance)
+                    // dep: PostgreSQL(role_maintenance) — the temporary fixture isolates the trigger from table ACLs
                     probe
                         .batch_execute("SET LOCAL ROLE role_maintenance")
                         .unwrap();

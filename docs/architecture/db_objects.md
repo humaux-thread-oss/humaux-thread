@@ -13673,6 +13673,7 @@ read by:
 - process(humaux-retrieval-worker): `adapters::read_materialize`
 
 written by:
+- (no process): `gateway::tests::mcp_forget`
 - process(cargo-xtask): `adapters::note_repo`
 - process(humaux-gateway): `adapters::note_repo`
 - process(humaux-maintenance): `adapters::note_repo`
@@ -14111,6 +14112,7 @@ read by:
 written by:
 
 executed by:
+- (no process): `gateway::tests::mcp_forget`
 
 ### `private.register_continuity_project`
 - kind: function (SECURITY DEFINER)
