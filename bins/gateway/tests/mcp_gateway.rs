@@ -7697,7 +7697,7 @@ fn assert_startup_read_receipt(
         &kickoff.project_id.to_string(),
         &customer.to_string(),
         &kickoff.session_id.to_string(),
-        &REUSE_R3_LABELS[0].to_owned(),
+        REUSE_R3_LABELS[0],
     ] {
         assert!(
             !receipt.contains(restricted),
