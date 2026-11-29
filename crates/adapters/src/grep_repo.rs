@@ -219,6 +219,9 @@ pub async fn grep(
     })
 }
 
+pub type GrepStoreFactory = for<'a> fn(&'a RuntimeDbPool) -> PostgresGrepStore<'a>;
+pub const GREP_STORE_FACTORY: GrepStoreFactory = |pool| PostgresGrepStore::new(pool);
+
 /// PG implementation of the §33 literal grep boundary (ADR-0069; ADR-0130).
 pub struct PostgresGrepStore<'a> {
     pool: &'a RuntimeDbPool,
