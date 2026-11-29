@@ -21,9 +21,9 @@ NIGHTLY = "+nightly-2026-11-23"
 STABLE = "+1.100.0"
 # ADR-0139 callable snapshot from R62 merged-tree artifact 15311345676.
 BASELINE = {
-    "rows": 94282,
-    "before": "c5ea7cf0129df7e247638e702ddcf3dcd2544e4859dd8130db5fbc6692620d08",
-    "after": "028630437dfacdd4401a487b0f43d8a78a6120bea5a8b0e5b302342864af228c",
+    "rows": 94319,
+    "before": "b300abb8cda55338c0a0e4efa97a79c7a3cc11289f1f3ab4077f0d0e6db58153",
+    "after": "1a380fe691feafa34c2c833bd6e7b7e3cba6382348ff93c4a06c465c4b371491",
     "registrations": [
         ["bins/admin/src/mechanism.rs","mechanism::connect_pool","humaux-admin/bin []","body.s3.c0.n1","call"],
         ["bins/consolidation-worker/src/bootstrap.rs","bootstrap::connect_pool","humaux-consolidation-worker/bin []","body.s3.c0.n1","call"],
