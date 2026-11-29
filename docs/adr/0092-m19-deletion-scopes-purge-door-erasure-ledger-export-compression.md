@@ -6,6 +6,9 @@
 - Erasure amendment status: Accepted (2026-11-28, M19-ERASURE-ADR). Owner: 「擦除设计的两项决定。你决定就行」.
   Under that delegation the lead accepted the same-ID, content-free anchor in D-C and the two receipts in D-B.
   E1–E4 of the ERASURE-WEBGPT research informed the amendment. Implementation and production enablement remain gated.
+- Ledger fingerprint amendment (2026-11-29, M19-LEDGER-ERASURE-ADR, issue #73): the owner delegated the erasure
+  design to the lead. Research references S1–S18 below are entries in `LEDGER-ERASURE-WEBGPT/SOURCES.tsv`
+  (L1–L3 in `REPORT.md`, SHA-256 `140dee951a880ba282ee8f0f8e2f5f290d68877cc73b5276de512e02702fe2df`).
 - Amends: Baseline §6.2.1 and §37.2 ("physical delete only by the migration owner's partition drop" — a second, narrow
   owner door is added); §37 (one pipeline, the erasure ledger, compression); §81 (the Export Manifest's v1 shape).
   Corrects the earlier plan-v2 forget ruling's "logical deletion only" (module design note M19 §2).
@@ -80,6 +83,13 @@ delete statement, or a durable journal receipt alone cannot close the request. O
 uses the existing external-copy states in D-E, without claiming full erasure. The first receipt conveys only the
 live-database result. It makes no claim about backup recovery.
 
+For a request covered by the ledger fingerprint amendment, the second receipt also requires proof of D-C fingerprint
+retirement for every authorized pair, drain or rejection of in-flight old-generation outputs, and DR-01b recovery
+coverage, including durable key occupancy on restore. Missing any proof keeps the request pending. The first receipt
+still reports live suppression at commit. During recovery, uncertainty between confirmation and journal fsync keeps
+serving and processing closed. Recovering every acknowledged confirmation after total primary loss would require a
+separate change to the acceptance durability contract. [S6, S7, S16, S18]
+
 Rejected: facade auto-confirm (owner); a single call for an author's own memory; a cooling-off period for accounts
 (owner: immediate).
 
@@ -113,6 +123,30 @@ return the erased anchor's ID, visibility, or summary. Keep the real referential
 identity. ADR-0062 E11 and ADR-0138 Coverage apply. Replay settles an erased anchor as suppression, without
 hydration, rematerialization, or repetition of business side effects. Whole-tenant erasure retires the anchor
 with the tenant under D-E.
+
+**Settled request fingerprints (issue #73).** After the existing durable journal step, the request-scoped owner
+door resolves the confirmed frozen typed targets and proves each
+`control.operation_receipts` ↔ `control.usage_reservations` ↔ frozen-target association.
+Verify the receipt's reservation reference, tenant, request identity, principal, scope, operation and original target
+provenance. Tenant and commit sequence alone are insufficient. The receipt must be COMMITTED and the reservation
+CONSUMED. For multiple receipts, shared provenance or missing legacy edges, prove authorization for each pair or
+HOLD the unresolved work. This amendment is limited to non-`TENANT` requests. [S1, S9, S13, S15]
+
+Under the existing key locks, the owner door atomically retires both `request_fingerprint` values and records an
+event without request payload, old fingerprint, or any derivative of it. An explicit, irreversible retired state
+replaces the fingerprint. Plain NULL, an all-zero digest and an FK cleared by an older purge are insufficient evidence
+of retirement or authority. Preserve both rows, their keys as permanent replay barriers, and the approved settlement
+facts: units, window, status, `finished_at` and monetary amounts. Repeating a proven retirement changes zero rows and
+emits zero events. A partial failure rolls back the whole work, including its event. ADR-0062 E11 grants the bounded
+column exception. Baseline §34.0.1 and §72.2.1 bind both retry entries to the same terminal response. Enable those
+entries' retired-state checks before enabling the write door. [S1, S4, S5, S13–S16]
+
+Confirm revokes eligibility for new dispatch. Drain already claimed work or reject old-generation commits and
+outputs at the receiving boundary, including downstream publication. A generation fence prevents new writes from old
+work. Copies created earlier still need clearance evidence. Include old tuple versions, backups/WAL and any in-scope
+stores or proofs carrying the old fingerprint in the clearance inventory. Verify reconciliation against the approved
+settlement facts and verify the applicable copy clearance separately. Unknown retention authority or unresolved
+copies keep the second receipt pending. [S1, S2, S3, S6–S9, S18]
 
 **Cutover and restore.** Keep serving and background processing closed while validating the backup and the
 authoritative confirmation inventory at the fenced cutover. Verify the journal generation, the compatible
@@ -182,6 +216,10 @@ durability, physical clearance of the authorized payload and in-scope copies, li
 `EXTERNAL_PENDING` and `PARTIAL_CANNOT_ERASE` stay nonterminal. After resolving the blocked work, re-establish all
 four proofs before completing. The UI shows the first receipt at confirm. There is no completion email because
 the address is erased. The live-data SLA is measured (X-M19-1) and disclosed with the backup age-out window.
+
+The settled fingerprint amendment is limited to non-`TENANT` erasure. Its column permission cannot authorize
+retirement based on a tenant-wide scan or a tenant/commit sequence join. Whole-tenant billing retention stays
+governed by Q3 and the D-E census. [S1, S9, S14]
 
 ### D-F  Restores never resurrect deleted data
 
@@ -355,7 +393,22 @@ green on the implementation head. The docs amendment defines these witnesses. Th
 | G-M19-10 / G-M23-7 replay record pruning | Complete verified swap and retire the previous export directory while an uncovered backup outside the rotated export directories remains eligible for restore. Assert no ledger or journal replay records needed by that generation are pruned. | Prune ledger or journal replay records on swap without proving coverage of every recoverable generation. The retained-replay assertion fails. |
 | G-M19-5/6/10 completion | Observe the accepted receipt at commit and the complete receipt only when each D-B proof exists. | Omit journal durability, physical clearing, the live census, or restore coverage in turn. An early complete receipt fails the corresponding missing-proof assertion. |
 
-Implementation splits after approval:
+### Ledger fingerprint acceptance (issue #73)
+
+Extend G-M19-6, G-M19-10 and G-M23-7 using disposable PostgreSQL and the deployed entry points for the operation
+receipt and usage reservation. Each fault below must fail its own assertion before restoration and green on the
+implementation head. These are acceptance requirements for the implementation. [S6, S7, S11–S16, S18]
+
+| Existing gate | Inject one fault at a time | Required red and restored green |
+|---|---|---|
+| G-M19-6 | Widen EXECUTE or allow a direct column write. Separately omit the tenant, scope or exact reservation/target binding, admit an unconfirmed or unsettled pair, or accept an ambiguous legacy/shared association. | Any unauthorized change fails the permission, association or untouched-neighbor assertion. Restore refusal or HOLD with both rows and accounting unchanged. |
+| G-M19-6 | Permit a second retirement, revive either fingerprint, or fail between the two updates. | An extra event, restored fingerprint or half-retired pair fails its own assertion. Restore repeat with zero changes, reversal refusal and full transaction rollback. |
+| G-M19-6 | Treat a retired key as new, compare its old fingerprint first, or return its old receipt. | Either retry entry fails if authorized same/different arguments produce different terminal responses, if it reads the fingerprint, returns old data, calls the handler, changes state or meters usage. Restore the identical terminal response and keep active same/different-argument controls green. |
+| G-M19-6 / G-M19-10 | Pause a worker after claim, confirm erasure, then bypass the old-generation check at commit or downstream publication. | The old-generation write or output fails the suppression assertion. Restore drain or rejection and prove fresh dispatch blocked after confirm. |
+| G-M19-10 / G-M23-7 | Drop the confirmation inventory, truncate the tail and recompute its digest, bypass replay before opening, or drop a retired key when restoring an older generation. | Startup or retry assertions fail on early opening or re-execution. Restore closed startup until independent inventory, full tail, exact replay and key occupancy are proved. Exercise both retry entries and keep an unrelated authorized key usable. |
+| G-M19-6 / G-M19-10 / G-M23-7 | Retain one in-scope fingerprint copy, omit the in-flight or recovery proof, or change approved units, window, status, `finished_at` or amount. | A premature second receipt or altered settlement fails the copy census, completion or reconciliation assertion. Restore the missing proof and verify exact per-row and aggregate reconciliation. |
+
+### Implementation splits after approval
 
 - **EVIDENCE_CLOSURE:** same-ID anchor and payload separation, shared-scope authorization, physical door and census.
   Preserve strict prefix and public guard proofs. Reference-blocked targets remain held until the G59-4 card qualifies them.
