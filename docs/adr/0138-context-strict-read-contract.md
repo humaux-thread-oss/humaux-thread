@@ -1,7 +1,7 @@
 # ADR-0138 — Strict read-your-writes for context
 
 - Status — Proposed
-- Erasure coverage amendment status — Accepted (2026-11-28, M19-ERASURE-ADR; the status of the remaining proposal is unchanged).
+- Erasure coverage amendment status — Accepted (2026-11-28, M19-ERASURE-ADR).
 - Date — 2026-11-21
 - Card — M01-4-CONTEXT-CONTRACT
 - Source baseline — `65074a124e6ed3f06d8450f40ba3f8671f54bf6c`
