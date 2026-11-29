@@ -1599,17 +1599,17 @@ impl GatewayGuard {
         if consume && !settled {
             return Err(ErrorCode::Conflict);
         }
-        if consume && admitted.headless_workspace.is_some() {
-            // ADR-0142 H2: settlement can wait after the read's last authorization check.
-            if let Err(code) = tokio::time::timeout(
+        // ADR-0142 H2: settlement can wait after the read's last authorization check.
+        if consume
+            && admitted.headless_workspace.is_some()
+            && let Err(code) = tokio::time::timeout(
                 self.settings.finalize_timeout,
                 self.recheck_headless_read(context, admitted),
             )
             .await
             .unwrap_or(Err(ErrorCode::DependencyUnavailable))
-            {
-                return self.denied(context, operation, admitted, code).await;
-            }
+        {
+            return self.denied(context, operation, admitted, code).await;
         }
         result
     }
