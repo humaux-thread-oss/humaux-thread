@@ -7711,66 +7711,73 @@ fn run_startup_review_case(tag: &str, case: StartupReviewCase) {
             |i| json!({"key_claim": STARTUP_REVIEW_LABELS[i]}),
             &["LESSON"; 4],
         );
-        let current = seed_startup_customer(&mut handle, "R57 current customer");
-        let foreign = seed_startup_customer(&mut handle, "R57 foreign customer");
-        for (index, subject) in [(0, current), (1, foreign), (2, current), (2, foreign)] {
-            link_memory_subject(&mut handle, points[index].record.memory_id, subject);
-            declare_fixture_evidence(&mut handle, points[index].record.evidence_id, subject);
-        }
-        change_startup_fixture_binding(
-            &mut handle,
-            task,
-            project,
-            Some(current),
-            &[current],
-            points[3].record.evidence_id,
-        );
-        let kickoff = startup_fixture_kickoff(&mut handle, harness.principal_id, project, task);
-        let kickoff = match case {
-            StartupReviewCase::WrongTenant => {
-                startup_review_scope(&kickoff, TenantId(Uuid::now_v7()), harness.principal_id)
-            }
-            StartupReviewCase::WrongPrincipal => startup_review_scope(
-                &kickoff,
-                TenantId(handle.tenant_id),
-                PrincipalId(Uuid::now_v7()),
-            ),
-            _ => kickoff,
+        let [current, foreign] = seed_startup_review_binding(&mut handle, task, project, &points);
+        let kickoff =
+            startup_review_kickoff(&mut handle, harness.principal_id, project, task, case);
+        let mut args = json!({"workspace_id": handle.workspace_id, "task_id": task,
+            "reference": {"project_id": project, "query": REUSE_R3_QUERY, "subject_ids": [current]}});
+        let entry_error = if matches!(case, StartupReviewCase::WireKickoff) {
+            args["kickoff"] = json!({
+                "tenant_id": handle.tenant_id, "principal_id": harness.principal_id.0,
+                "session_id": Uuid::now_v7(), "sequence": 7, "context_generation": 3,
+            });
+            "INVALID_INPUT"
+        } else {
+            "FORBIDDEN"
         };
         let (replies, mut reads) = tokio::sync::mpsc::unbounded_channel();
         let runtime = handle.rt.handle().clone();
         let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             runtime.block_on(async {
-                create_semantic_collection(&harness.transport, &harness.registry, &harness.collection).await;
+                create_semantic_collection(
+                    &harness.transport,
+                    &harness.registry,
+                    &harness.collection,
+                )
+                .await;
                 upsert_recall_points(&harness, &handle, &points).await;
-                let (address, server) = start_mcp(StartupLauncherFixture {
-                    gateway: harness.app.take().unwrap(),
-                    kickoff: Arc::new(std::sync::Mutex::new(kickoff)),
-                    replies,
-                }, false).await;
-                let client = ContextWire { address, bearer: &harness.bearer, legacy: false };
-                let mut args = json!({"workspace_id": handle.workspace_id, "task_id": task,
-                    "reference": {"project_id": project, "query": REUSE_R3_QUERY, "subject_ids": [current]}});
+                let (address, server) = start_mcp(
+                    StartupLauncherFixture {
+                        gateway: harness.app.take().unwrap(),
+                        kickoff: Arc::new(std::sync::Mutex::new(kickoff)),
+                        replies,
+                    },
+                    false,
+                )
+                .await;
+                let client = ContextWire {
+                    address,
+                    bearer: &harness.bearer,
+                    legacy: false,
+                };
                 match case {
                     StartupReviewCase::BoundCustomer => {
-                        check_review_bound_customer(client, args, foreign, &points, &probe, &mut reads).await;
+                        check_review_bound_customer(
+                            client, args, foreign, &points, &probe, &mut reads,
+                        )
+                        .await;
                     }
                     StartupReviewCase::RevokedInFlight => {
-                        check_review_startup_revocation(client, args, &mut handle, &harness, &probe, &mut reads).await;
+                        check_review_startup_revocation(
+                            client,
+                            args,
+                            &mut handle,
+                            &harness,
+                            &probe,
+                            &mut reads,
+                        )
+                        .await;
                     }
                     _ => {
-                        let code = if matches!(case, StartupReviewCase::WireKickoff) {
-                            args["kickoff"] = json!({
-                                "tenant_id": handle.tenant_id, "principal_id": harness.principal_id.0,
-                                "session_id": Uuid::now_v7(), "sequence": 7, "context_generation": 3,
-                            });
-                            "INVALID_INPUT"
-                        } else {
-                            "FORBIDDEN"
-                        };
-                        let (_, denied) = client.request("tools/call", call_params("context", args)).await;
-                        assert_review_startup_denied(&denied, code, tag, &mut reads);
-                        assert_eq!(probe.calls.load(Ordering::SeqCst), 0, "{tag} reached ranking");
+                        let (_, denied) = client
+                            .request("tools/call", call_params("context", args))
+                            .await;
+                        assert_review_startup_denied(&denied, entry_error, tag, &mut reads);
+                        assert_eq!(
+                            probe.calls.load(Ordering::SeqCst),
+                            0,
+                            "{tag} reached ranking"
+                        );
                     }
                 }
                 stop_server(server).await.expect("server shutdown");
@@ -7785,11 +7792,44 @@ fn run_startup_review_case(tag: &str, case: StartupReviewCase) {
     });
 }
 
-fn startup_review_scope(
-    kickoff: &TrustedKickoff,
-    tenant: TenantId,
+fn seed_startup_review_binding(
+    handle: &mut Handle,
+    task: Uuid,
+    project: Uuid,
+    points: &[RecallPoint],
+) -> [Uuid; 2] {
+    let current = seed_startup_customer(handle, "R57 current customer");
+    let foreign = seed_startup_customer(handle, "R57 foreign customer");
+    for (index, subject) in [(0, current), (1, foreign), (2, current), (2, foreign)] {
+        link_memory_subject(handle, points[index].record.memory_id, subject);
+        declare_fixture_evidence(handle, points[index].record.evidence_id, subject);
+    }
+    change_startup_fixture_binding(
+        handle,
+        task,
+        project,
+        Some(current),
+        &[current],
+        points[3].record.evidence_id,
+    );
+    [current, foreign]
+}
+
+fn startup_review_kickoff(
+    handle: &mut Handle,
     principal: PrincipalId,
+    project: Uuid,
+    task: Uuid,
+    case: StartupReviewCase,
 ) -> Arc<TrustedKickoff> {
+    let kickoff = startup_fixture_kickoff(handle, principal, project, task);
+    let (tenant, principal) = match case {
+        StartupReviewCase::WrongTenant => (TenantId(Uuid::now_v7()), principal),
+        StartupReviewCase::WrongPrincipal => {
+            (TenantId(handle.tenant_id), PrincipalId(Uuid::now_v7()))
+        }
+        _ => return kickoff,
+    };
     Arc::new(TrustedKickoff {
         authorization: AuthorizationScope::new(
             tenant,
@@ -7797,7 +7837,7 @@ fn startup_review_scope(
             kickoff.authorization.user_id(),
             BoundedSet::new([kickoff.workspace_id]).unwrap(),
         ),
-        ..kickoff.clone()
+        ..kickoff.as_ref().clone()
     })
 }
 
