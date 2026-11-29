@@ -1537,7 +1537,9 @@ foreign keys (outgoing):
 read by:
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `private-worker::tests::distill_hop_e2e`
+- process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::forget_repo`
+- process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
 - (no process): `adapters::tests::forget_confirm`
@@ -3098,6 +3100,7 @@ read by:
 - (no process): `adapters::tests::note_replace`
 - (no process): `adapters::tests::operation_receipts`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
+- (no process): `gateway::tests::mcp_forget`
 - (no process): `private-worker::tests::m29_attribution_e2e`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
@@ -5875,6 +5878,7 @@ read by:
 - (no process): `adapters::tests::request_guard`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `gateway::tests::continuity_get`
+- (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
@@ -8956,6 +8960,7 @@ read by:
 - (no process): `adapters::tests::support::continuity_0137_cleanup`
 - (no process): `adapters::tests::support::contribution_fixture`
 - (no process): `consolidation-worker::tests::consolidation_hop_e2e`
+- (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::read_decoupling`
 - (no process): `maintenance::tests::retention`
 - (no process): `public-pool::tests::public_runtime`
@@ -9473,6 +9478,7 @@ read by:
 written by:
 
 executed by:
+- (no process): `gateway::tests::mcp_forget`
 - process(humaux-gateway): `adapters::forget_repo`
 
 ### `ops.record_public_revocation_fact`
@@ -10309,10 +10315,13 @@ foreign keys (outgoing):
 - fk: artifact_id -> private.evidence_objects (NOT NULL)
 
 read by:
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
 - (no process): `adapters::tests::recall_envelope_g23`
 - (no process): `adapters::tests::retrieve_read_your_writes`
+- (no process): `gateway::tests::mcp_forget`
 
 executed by:
 
@@ -11551,6 +11560,7 @@ read by:
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
+- (no process): `gateway::tests::mcp_forget`
 
 executed by:
 
@@ -11617,6 +11627,7 @@ foreign keys (outgoing):
 read by:
 - (no process): `adapters::tests::evidence_sources_dedupe`
 - (no process): `adapters::tests::note_put`
+- (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `adapters::contribution_reasoner`
 - process(cargo-xtask): `adapters::distill_repo`
@@ -11754,6 +11765,24 @@ written by:
 
 executed by:
 
+### `private.evidence_closure_fingerprint_pending`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0325_evidence_closure_purge
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
 ### `private.evidence_closure_memory_visible`
 - kind: function
 - owner: role_migration_owner
@@ -11769,6 +11798,24 @@ read by:
 written by:
 
 executed by:
+
+### `private.evidence_closure_pg_census`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0325_evidence_closure_purge
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
 
 ### `private.evidence_edges`
 - kind: table
@@ -11837,9 +11884,9 @@ grants (runtime roles):
 - role_retrieval_worker: SELECT
 
 foreign keys (outgoing):
-- fk: reasoning_domain_id -> control.private_reasoning_domains (NOT NULL)
+- fk: reasoning_domain_id -> control.private_reasoning_domains (NULL)
 - fk: tenant_id -> control.tenants (NOT NULL)
-- fk: tenant_id, reasoning_domain_id -> control.private_reasoning_domains (NOT NULL)
+- fk: tenant_id, reasoning_domain_id -> control.private_reasoning_domains (NULL)
 - fk: visibility_user_id -> control.users (NULL)
 - fk: visibility_workspace_id -> control.workspaces (NULL)
 
@@ -12079,6 +12126,24 @@ written by:
 
 executed by:
 
+### `private.evidence_purge_root`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0325_evidence_closure_purge
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
 ### `private.evidence_sources`
 - kind: table
 - owner: role_migration_owner
@@ -12117,6 +12182,7 @@ read by:
 written by:
 - (no process): `adapters::tests::dedup`
 - (no process): `adapters::tests::evidence_sources`
+- (no process): `gateway::tests::mcp_forget`
 - process(cargo-xtask): `adapters::evidence_repo`
 - process(humaux-gateway): `adapters::evidence_repo`
 - process(humaux-maintenance): `adapters::evidence_repo`
@@ -12230,6 +12296,43 @@ written by:
 - process(humaux-retrieval-worker): `adapters::evidence_repo`
 
 executed by:
+
+### `private.guard_erased_evidence_anchor`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0325_evidence_closure_purge
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+- (no process): `gateway::tests::mcp_forget`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+### `private.guard_evidence_closure_completion`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0325_evidence_closure_purge
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
 
 ### `private.identity_note_body_sha256`
 - kind: function
@@ -12732,6 +12835,7 @@ written by:
 - (no process): `adapters::tests::retrieval_query_sources`
 - (no process): `adapters::tests::subject_registry_rls`
 - (no process): `consolidation-worker::tests::run_once_e2e`
+- (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `adapters::consolidate_repo`
 - process(humaux-gateway): `adapters::consolidate_repo`
@@ -13369,6 +13473,7 @@ written by:
 - (no process): `adapters::tests::forget_race`
 - (no process): `adapters::tests::memory_subjects_link`
 - (no process): `consolidation-worker::tests::run_once_e2e`
+- (no process): `gateway::tests::mcp_forget`
 - process(cargo-xtask): `adapters::consolidate_repo`
 - process(humaux-gateway): `adapters::consolidate_repo`
 - process(humaux-maintenance): `adapters::consolidate_repo`
@@ -13455,6 +13560,7 @@ written by:
 - (no process): `adapters::tests::retrieval_query_sources`
 - (no process): `adapters::tests::subject_registry_rls`
 - (no process): `consolidation-worker::tests::run_once_e2e`
+- (no process): `gateway::tests::mcp_forget`
 - process(cargo-xtask): `adapters::consolidate_repo`
 - process(humaux-gateway): `adapters::consolidate_repo`
 - process(humaux-maintenance): `adapters::consolidate_repo`
@@ -14177,6 +14283,24 @@ executed by:
 - process(cargo-xtask): `xtask::architecture_check`
 - process(humaux-gateway): `adapters::continuity_repo`
 - process(humaux-gateway): `gateway::mcp_application`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+### `private.purge_evidence_closure`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0325_evidence_closure_purge
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+- process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 ### `private.read_continuity_project_storage_v1`

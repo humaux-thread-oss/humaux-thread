@@ -763,6 +763,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `control.contribution_notice_events`
 - reads `control.contribution_notices`
 - reads `control.credential_pepper_state`
+- reads `control.deletion_requests`
 - reads `control.deletion_targets`
 - reads `control.email_challenges`
 - reads `control.email_change_requests`
@@ -852,6 +853,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `ops.xtask_fx_domain_owner`
 - reads `ops.xtask_fx_domain_table`
 - reads `private.any_fourth_relation`
+- reads `private.artifacts`
 - reads `private.code_active_snapshots`
 - reads `private.code_edges`
 - reads `private.code_files`
@@ -1047,11 +1049,17 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - executes `private.enqueue_contribution_execution`
 - executes `private.event_identity_claim`
 - executes `private.event_identity_release`
+- executes `private.evidence_closure_fingerprint_pending`
+- executes `private.evidence_closure_pg_census`
+- executes `private.evidence_purge_root`
+- executes `private.guard_erased_evidence_anchor`
+- executes `private.guard_evidence_closure_completion`
 - executes `private.lock_publish_source`
 - executes `private.mark_contribution_reconciliation_required`
 - executes `private.memory_projects_on_supersede`
 - executes `private.memory_subject_visibility_ok`
 - executes `private.publish_continuity_facet`
+- executes `private.purge_evidence_closure`
 - executes `private.read_continuity_project_storage_v1`
 - executes `private.register_continuity_project`
 - executes `private.relation_principal_is_member`
@@ -3841,6 +3849,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `control.contribution_notice_events`
 - reads `control.contribution_notices`
 - reads `control.credential_pepper_state`
+- reads `control.deletion_requests`
 - reads `control.deletion_targets`
 - reads `control.email_challenges`
 - reads `control.email_change_requests`
@@ -3930,6 +3939,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `ops.xtask_fx_domain_owner`
 - reads `ops.xtask_fx_domain_table`
 - reads `private.any_fourth_relation`
+- reads `private.artifacts`
 - reads `private.code_active_snapshots`
 - reads `private.code_edges`
 - reads `private.code_files`
@@ -4125,11 +4135,17 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - executes `private.enqueue_contribution_execution`
 - executes `private.event_identity_claim`
 - executes `private.event_identity_release`
+- executes `private.evidence_closure_fingerprint_pending`
+- executes `private.evidence_closure_pg_census`
+- executes `private.evidence_purge_root`
+- executes `private.guard_erased_evidence_anchor`
+- executes `private.guard_evidence_closure_completion`
 - executes `private.lock_publish_source`
 - executes `private.mark_contribution_reconciliation_required`
 - executes `private.memory_projects_on_supersede`
 - executes `private.memory_subject_visibility_ok`
 - executes `private.publish_continuity_facet`
+- executes `private.purge_evidence_closure`
 - executes `private.read_continuity_project_storage_v1`
 - executes `private.register_continuity_project`
 - executes `private.relation_principal_is_member`
@@ -6672,7 +6688,9 @@ executed by:
 read by:
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `private-worker::tests::distill_hop_e2e`
+- process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::forget_repo`
+- process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
 - (no process): `adapters::tests::forget_confirm`
@@ -7340,6 +7358,7 @@ read by:
 - (no process): `adapters::tests::note_replace`
 - (no process): `adapters::tests::operation_receipts`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
+- (no process): `gateway::tests::mcp_forget`
 - (no process): `private-worker::tests::m29_attribution_e2e`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
@@ -8509,6 +8528,7 @@ read by:
 - (no process): `adapters::tests::request_guard`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `gateway::tests::continuity_get`
+- (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
@@ -9889,6 +9909,7 @@ read by:
 - (no process): `adapters::tests::support::continuity_0137_cleanup`
 - (no process): `adapters::tests::support::contribution_fixture`
 - (no process): `consolidation-worker::tests::consolidation_hop_e2e`
+- (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::read_decoupling`
 - (no process): `maintenance::tests::retention`
 - (no process): `public-pool::tests::public_runtime`
@@ -10183,6 +10204,7 @@ read by:
 written by:
 
 executed by:
+- (no process): `gateway::tests::mcp_forget`
 - process(humaux-gateway): `adapters::forget_repo`
 
 ### `ops.renew_lease`
@@ -10521,10 +10543,13 @@ executed by:
 
 ### `private.artifacts`
 read by:
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
 - (no process): `adapters::tests::recall_envelope_g23`
 - (no process): `adapters::tests::retrieve_read_your_writes`
+- (no process): `gateway::tests::mcp_forget`
 
 executed by:
 
@@ -11049,6 +11074,7 @@ read by:
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
+- (no process): `gateway::tests::mcp_forget`
 
 executed by:
 
@@ -11074,6 +11100,7 @@ executed by:
 read by:
 - (no process): `adapters::tests::evidence_sources_dedupe`
 - (no process): `adapters::tests::note_put`
+- (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `adapters::contribution_reasoner`
 - process(cargo-xtask): `adapters::distill_repo`
@@ -11193,6 +11220,24 @@ written by:
 - process(humaux-retrieval-worker): `adapters::affect_repo`
 
 executed by:
+
+### `private.evidence_closure_fingerprint_pending`
+read by:
+
+written by:
+
+executed by:
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+### `private.evidence_closure_pg_census`
+read by:
+
+written by:
+
+executed by:
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
 
 ### `private.evidence_edges`
 read by:
@@ -11422,6 +11467,15 @@ written by:
 
 executed by:
 
+### `private.evidence_purge_root`
+read by:
+
+written by:
+
+executed by:
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
 ### `private.evidence_sources`
 read by:
 - (no process): `adapters::dedup_repo`
@@ -11438,6 +11492,7 @@ read by:
 written by:
 - (no process): `adapters::tests::dedup`
 - (no process): `adapters::tests::evidence_sources`
+- (no process): `gateway::tests::mcp_forget`
 - process(cargo-xtask): `adapters::evidence_repo`
 - process(humaux-gateway): `adapters::evidence_repo`
 - process(humaux-maintenance): `adapters::evidence_repo`
@@ -11502,6 +11557,25 @@ written by:
 - process(humaux-retrieval-worker): `adapters::evidence_repo`
 
 executed by:
+
+### `private.guard_erased_evidence_anchor`
+read by:
+
+written by:
+
+executed by:
+- (no process): `gateway::tests::mcp_forget`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+### `private.guard_evidence_closure_completion`
+read by:
+
+written by:
+
+executed by:
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
 
 ### `private.identity_note_body_sha256`
 read by:
@@ -11766,6 +11840,7 @@ written by:
 - (no process): `adapters::tests::retrieval_query_sources`
 - (no process): `adapters::tests::subject_registry_rls`
 - (no process): `consolidation-worker::tests::run_once_e2e`
+- (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `adapters::consolidate_repo`
 - process(humaux-gateway): `adapters::consolidate_repo`
@@ -12236,6 +12311,7 @@ written by:
 - (no process): `adapters::tests::forget_race`
 - (no process): `adapters::tests::memory_subjects_link`
 - (no process): `consolidation-worker::tests::run_once_e2e`
+- (no process): `gateway::tests::mcp_forget`
 - process(cargo-xtask): `adapters::consolidate_repo`
 - process(humaux-gateway): `adapters::consolidate_repo`
 - process(humaux-maintenance): `adapters::consolidate_repo`
@@ -12269,6 +12345,7 @@ written by:
 - (no process): `adapters::tests::retrieval_query_sources`
 - (no process): `adapters::tests::subject_registry_rls`
 - (no process): `consolidation-worker::tests::run_once_e2e`
+- (no process): `gateway::tests::mcp_forget`
 - process(cargo-xtask): `adapters::consolidate_repo`
 - process(humaux-gateway): `adapters::consolidate_repo`
 - process(humaux-maintenance): `adapters::consolidate_repo`
@@ -12600,6 +12677,15 @@ executed by:
 - process(cargo-xtask): `xtask::architecture_check`
 - process(humaux-gateway): `adapters::continuity_repo`
 - process(humaux-gateway): `gateway::mcp_application`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+### `private.purge_evidence_closure`
+read by:
+
+written by:
+
+executed by:
+- process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 ### `private.read_continuity_project_storage_v1`
