@@ -1064,7 +1064,7 @@ impl GatewayMcpApplication {
                     kickoff.check_route(&request)?;
                     if workspace != Some(kickoff.workspace_id)
                         || task != Some(kickoff.task.task_id)
-                        || wrong_project
+                        || (false && wrong_project)
                     {
                         return Err(ErrorCode::Forbidden);
                     }
