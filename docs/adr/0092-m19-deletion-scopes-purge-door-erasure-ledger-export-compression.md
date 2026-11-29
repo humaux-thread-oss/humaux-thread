@@ -3,6 +3,9 @@
 - Status: Accepted (2026-10-23). Card M19-1 (docs only, wave D, module M19). Content authority: module design note M19
   (§4 D1–D11, §12), whose owner answers of 2026-10-22 accepted the lead's defaults. This ADR is the repository home of
   those decisions and re-decides none of them. No code, migration or gate lands with it.
+- Erasure amendment status: Accepted (2026-11-28, M19-ERASURE-ADR). Owner: 「擦除设计的两项决定。你决定就行」.
+  Under that delegation the lead accepted the same-ID, content-free anchor in D-C and the two receipts in D-B.
+  E1–E4 of the ERASURE-WEBGPT research informed the amendment. Implementation and production enablement remain gated.
 - Amends: Baseline §6.2.1 and §37.2 ("physical delete only by the migration owner's partition drop" — a second, narrow
   owner door is added); §37 (one pipeline, the erasure ledger, compression); §81 (the Export Manifest's v1 shape).
   Corrects the earlier plan-v2 forget ruling's "logical deletion only" (module design note M19 §2).
@@ -40,6 +43,20 @@ become targets; the migration prechecks 0 rows and refuses otherwise. Closure ru
 Evidence (`source_retained = true`, R-43); `EVIDENCE_CLOSURE` starts from explicit roots; `DOCUMENT` is ADR-0079 D-J
 closure C; every Memory with **any** input in the closure loses eligibility as a whole (ADR-0079 common dependency).
 
+**Version erasure.** Freeze the typed target set by authorization and provenance. A supersede edge records a decision
+in history and never grants authority to erase another version. Erase authorized payloads and derivatives. Preserve the
+original lineage as an explicit, irreversible gap, with only approved historical metadata. For `A → B → C` and `D → B`
+in the stored old-to-new direction, erasing B leaves A and D superseded. C may survive with proven independent
+provenance. If C depends on erased material, suppress it as a whole under the applicable closure. Erasing the current
+version never automatically reactivates a predecessor or branch. Do not null, redirect, or splice existing pointers to
+make purge pass, and do not widen the frozen set to satisfy a foreign key.
+
+Until the separate G59-4 amendment proves this representation for existing rows and undo paths, the `MEMORY` scope
+admits only targets with provably exact scope and no retained incoming reference or required pointer change.
+Refuse unsupported selections before acceptance. Already accepted, blocked requests stay suppressed and pending.
+For `source_retained=true`, retries and rebuilds must also suppress the same erased derivation under a new Memory ID.
+This scope retains the source Evidence. Erasure of the source requires its own authorized closure.
+
 Rejected: one pipeline per scope; taking the closure from the generic `evidence_edges` `DERIVED_FROM` (ADR-0079 D-J);
 `ON DELETE CASCADE`.
 
@@ -51,6 +68,14 @@ rounds is refused. The legacy `memory_delete` through the M25 facade is the same
 `source_retained=true` in the preview. Account deletion additionally needs a fresh login proof (M02 email code, ≤ 10 min,
 config). `DestructiveOp` gains `MemoryForget` and `AccountDelete`, with the scope inside the digest. Authority:
 ADR-0018, §33.10 rule 9, owner instruction.
+
+**Two receipts.** The confirm transaction composes the first receipt with the suppression write and returns it only
+after commit: “accepted, hidden in the live database.” This is the confirm receipt mentioned in D-E. Issue the
+separate “erasure complete” receipt only after the durable journal receipt, physical purge of the authorized payload
+and in-scope copies, live census, and restore coverage are all proved for that request. A tombstone, a successful
+delete statement, or a durable journal receipt alone cannot close the request. Outstanding work stays pending or
+uses the existing external-copy states in D-E, without claiming full erasure. The first receipt conveys only the
+live-database result. It makes no claim about backup recovery.
 
 Rejected: facade auto-confirm (owner); a single call for an author's own memory; a cooling-off period for accounts
 (owner: immediate).
@@ -72,9 +97,29 @@ Amended (M19-3a, lead resume2/3 ruling):
 - **Red records correction (M19-3a-wire, head f92c5fa6; lines are on that head):** w2 (run 40428911565) fails with two lines, `registry operation is not admitted by wire schemas: memory.forget` and `registry carries McpPending DestructiveOp: memory.forget`; its row has no schema branch, so the schema check alone keeps w2 red and it does not isolate the reverse rule (no `McpPending` / `Rest` op in the registry). The reverse rule is isolated by two further reds on `targeted.yml`, one mutation per throwaway branch, deleted after recording: w4 run 40441778018 empties the xtask reverse arm (`xtask/src/architecture_check.rs:9117-9119`) and `mcp_tool_surface_truth_registry_confirm_wire_both_ways` fails on its own assertion (`architecture_check.rs:12418`, left empty, right `registry carries McpPending DestructiveOp: memory.forget`); w5 run 40441782877 drops the reverse half of `confirm_wire_holds` (`crates/protocol/src/mcp_catalog.rs:392`) and `registry_carries_exactly_the_mcp_wire_confirm_ops` fails on its own assertion (`mcp_catalog.rs:775`). No test fixture was added.
 
 Physical erasure of live rows runs through one owner `SECURITY DEFINER` function,
-`control.purge_deletion_request(request_id)`: owner `role_migration_owner`, EXECUTE to `role_maintenance` only, deleting
-exactly the frozen targets (for `TENANT`, every row of the tenant) in FK order. Runtime roles still hold no DELETE
-grant. This amends §6.2.1 and §37.2 and supersedes the "logical deletion only" promise.
+`control.purge_deletion_request(request_id)`: owner `role_migration_owner`, EXECUTE to `role_maintenance` only. It
+removes exactly the authorized frozen payloads and copies in FK order and proves that scope using the census. The
+`TENANT` census and its explicit retain inventory are in D-E. Runtime roles have no table DELETE grant. This amends
+§6.2.1 and §37.2 and supersedes the "logical deletion only" promise.
+
+**Canonical Evidence anchor.** Retain the same original ID and only the ID, tenant, commit/stream association, time
+and event order needed by the canonical proof. Review each retained field for identifiability, including joins with
+other retained data. Physically remove the body, content hash, object locator, linkable mappings, and provenance or
+visibility summaries from the erased representation and in-scope copies. User-role queries and exports must not
+return the erased anchor's ID, visibility, or summary. Keep the real referential link and proof join on the original
+identity. ADR-0062 E11 and ADR-0138 Coverage apply. Replay settles an erased anchor as suppression, without
+hydration, rematerialization, or repetition of business side effects.
+
+**Cutover and restore.** Keep serving and background processing closed while validating the backup and the
+authoritative confirmation inventory at the fenced cutover. Verify the journal generation, the compatible
+snapshot receipts and continuous watermark prefix. Apply the journal tail and snapshot nonterminal requests through
+the real request-scoped purge door, verify the affected payload and derived-copy census, and only then reopen.
+The maintenance-only `control.erasure_journal_covers` boolean proves coverage of receipts already recorded in that
+generation. It cannot authenticate the journal tail, authorize a target, or account for confirmations missing before
+fsync. A missing, truncated, or wrong-generation journal, an unproved confirmation inventory, or an ambiguous frozen
+target in an older backup keeps the startup gate closed. A journal target hash must be matched to an exact typed,
+authorized closure using trusted evidence. An unresolved confirmation-to-fsync window keeps the gate closed even
+if the restored database has no matching request. This is the serving condition for D-F and ADR-0121 D-E.
 
 Rejected: logical-only (fails the owner's ruling); granting DELETE to `role_maintenance` (whole-table blast radius);
 per-tenant partitions (partitions are by time, ADR-0063).
@@ -85,6 +130,16 @@ The closure is the Evidence linked to the subject in `evidence_subjects` (any ro
 `memory_subjects`; derived memories go whole (D-A); `subject_keys` rows and the subject row are purged. Reminders for the
 person die at M22's recheck once the Evidence is gone. A multi-person source (an email thread with A and B) is deleted
 whole and named in the preview, including what is lost about B. Identity is a registered subject id only (N09).
+
+**Shared Evidence.** Apply three checks to every shared root. First, resolve the root under the requester's existing
+visibility scope. Second, verify the action-specific erasure authority and recheck it and the typed frozen manifest
+inside confirm, including changes to permissions, dependencies or retention requirements. Workspace access alone
+grants no right to erase a shared original. An authorized local unlink or independent copy deletion is limited to its
+own scope. Third, let maintenance execute only the confirmed request in the bounded owner door and prove the exact
+effect under the frozen tenant and target scope. RLS-filtered zero rows cannot prove that the request is complete.
+Keep the existing RLS and narrow ACL boundary. Unreadable workspaces and dependencies must not be inferable from
+preview counts, conflict detail, FK errors or status. Admission of shared originals stays closed until the dedicated
+`EVIDENCE_CLOSURE` card proves authority and closure. A request with unproved scope must be refused.
 
 Rejected: B20's "block until a sanitized replacement" (it rewrites immutable Evidence, §8.2, or manufactures content);
 name matching.
@@ -122,6 +177,12 @@ M19 proposes values and the owner approves them with `retention approve` (§12 Q
 `MODEL_CALL_LEDGER` 13 months, `STAGE_RUNS` 3 months, `MAINTENANCE_RECEIPTS` 13 months, notifications 90 days (M22),
 usage journal 7 days (M04 D6); terminal outbox is never dropped by age (card 35 rejection: outbox rows are the existence
 authority; M09-3 conditional). No drop runs without the PITR-coverage hold (37c content, card M19-10).
+
+Retention applies to live knowledge. Authorized erasure removes its payload and copies under D-C while retaining only
+the approved original anchor. Neither age nor journal compaction permits dropping an anchor required by a valid
+strict-read prefix. Keep older backup and WAL copies isolated and beyond use until controlled replay or retirement.
+Apply the D-F and ADR-0121 D-E pruning rule only after a verified generation handoff proves coverage of every
+backup still eligible for restore. Clock expiry or an incomplete export never substitutes for that proof.
 
 Rejected: per-tenant retention (ADR-0063 D-A: per table, all tenants).
 
@@ -245,6 +306,29 @@ adds none and has no red record of its own.
 | G-M19-15 compression keeps knowledge | same | include current memories in (b) | a current memory has no point; Evidence count changes |
 | G-M19-16 PITR hold | `bins/maintenance/tests/retention.rs` (extend) | drop the hold predicate | leaf dropped with no verified backup covering it |
 | G-M19-17 closed set | domain contract test (§78.2) | add a `DestructiveOp` only in Rust | Rust ≠ DB CHECK / catalog |
+
+### M19-ERASURE-ADR implementation acceptance
+
+Use the existing gates below with disposable PostgreSQL, real runtime roles and the real purge door. Capture fixture
+state and run each injection separately against its named assertion, then restore the intended behavior and rerun
+green on the implementation head. The docs amendment defines these witnesses. Their execution is pending.
+
+| Existing gate | Positive witness | Injected fault → required red |
+|---|---|---|
+| G-M19-6 and ADR-0138 Coverage | Old issued token proves suppression through the exact original anchor. In-scope bodies and disallowed metadata disappear from live data, replay, reads, index and export. Unaffected Evidence and a public-guard control remain valid. | Drop or substitute the anchor, retain a forbidden field, or hydrate an erased slot, one at a time. The corresponding prefix, census or non-disclosure assertion fails. A genuine missing anchor yields terminal `PROJECTION_LAG`. |
+| G-M19-6 and G59-4 | Freeze A→B→C with D→B. Erase B's authorized payload while preserving the version gap, A/D's superseded state and independently sourced C. For `MEMORY`, keep source Evidence and prove restore and retry cannot publish the erased derivation under a new ID. Before the G59-4 amendment, a blocked request does no physical work. | Null or splice a retained edge, widen the frozen set, or rematerialize a forgotten derivation. The corresponding lineage, scope or non-resurrection assertion fails. |
+| G-M19-1/2/6 and rls-check | Compare two A/B fixtures that differ only in a hidden dependency. The unauthorized caller gets indistinguishable preview, confirm result and status. Withdraw authority before confirm and assert no write. The authorized exact purge preserves outside-scope rows. | Count before RLS, leak an FK detail, skip the authority recheck, or treat an owner-visible zero as proof of purge. The paired scope, non-disclosure or census assertion fails. |
+| G-M19-10 / G-M23-7 | A known erased witness is absent after an older backup is restored. Admit the journal tail plus snapshot nonterminal requests, verify duplicate replay, and keep the non-target witness. Exercise loss before fsync, fsync before DB receipt, and a snapshot missing the frozen request. | Skip the cutover inventory, advance a watermark past an unproved record, accept a wrong or truncated generation, bypass exact target resolution, or open before real replay. The first affected assertion detects wrongful opening or the witness's return. |
+| G-M19-5/6/10 completion | Observe the accepted receipt at commit and the complete receipt only when each D-B proof exists. | Omit journal durability, physical clearing, the live census, or restore coverage in turn. An early complete receipt fails the corresponding missing-proof assertion. |
+
+Implementation splits after approval:
+
+- **EVIDENCE_CLOSURE:** same-ID anchor and payload separation, shared-scope authorization, physical door and census.
+  Preserve strict prefix and public guard proofs. Reference-blocked targets remain held until the G59-4 card qualifies them.
+- **DR-01b:** connect the existing journal and watermark to verified swap, startup refusal, typed request replay and
+  the restore-coverage proof for the final receipt. Confirm with G-M19-10 / G-M23-7 on the authentic purge door.
+- **G59-4:** design and prove a version gap for referenced targets, old rows and undo. Preserve the existing constraint
+  until that amendment and its native tests pass. No pointer rewrite or closure expansion serves as a fallback.
 
 ## Owner answers in force
 

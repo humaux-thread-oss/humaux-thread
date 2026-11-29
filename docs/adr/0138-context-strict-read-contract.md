@@ -1,6 +1,7 @@
 # ADR-0138 — Strict read-your-writes for context
 
 - Status — Proposed
+- Erasure coverage amendment status — Accepted (2026-11-28, M19-ERASURE-ADR; the status of the remaining proposal is unchanged).
 - Date — 2026-11-21
 - Card — M01-4-CONTEXT-CONTRACT
 - Source baseline — `65074a124e6ed3f06d8450f40ba3f8671f54bf6c`
@@ -26,6 +27,12 @@ Authenticate and narrow using the existing route guard. Derive the expected fami
 ## Coverage and assembly
 
 Context currently obtains its candidates from PostgreSQL and uses Qdrant only for the optional visible-point count. A Qdrant count or checkpoint therefore cannot certify the context candidate set. Use the PostgreSQL proof path of ADR-0134 with no candidate-query observation. Within the existing authenticated `REPEATABLE READ, READ ONLY` assembly, validate issuance and prove the inclusive range from the start of the exact token stream through its sequence. Verify continuity, original non-rebuild tickets and canonical outbox Evidence anchors joined by tenant, commit and stream sequence. Use #707's handling of earlier rebuild slots and require an original anchor for the token slot. Establish proof before filtering bodies. An explicitly anchored tombstone proves suppression. A missing anchor, unknown gap or rebuild ticket at the token slot cannot prove the requested write. A registered retired version uses its own stream; a higher watermark on the current version has no bearing on it.
+
+For an erased Evidence slot, D-C of [ADR-0092](0092-m19-deletion-scopes-purge-door-erasure-ledger-export-compression.md)
+preserves the original anchor identity and exact tenant/commit/stream join with a content-free tombstone. In the
+same snapshot an anchored tombstone proves suppression only. It contributes no Evidence or Memory body, ID,
+visibility, or summary to the user result. A substitute anchor, detached marker, or status without the original
+anchor cannot prove coverage. Every earlier required original anchor and the token slot remain required.
 
 An original `SKIPPED_BY_POLICY` or `RETIRED_FAILED` slot with its exact anchor counts toward coverage. A settled slot without an eligible materialized Memory contributes no body or temporary Evidence entry. Its state alone never substitutes for the anchor.
 
