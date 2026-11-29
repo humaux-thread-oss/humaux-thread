@@ -1044,6 +1044,7 @@ fn g59_4b_purge_leaves_irreversible_version_gap() {
             |name| std::env::var(name).ok(),
         )
         .expect("private worker login");
+        // dep: PostgreSQL(role_private_worker) — actual retry-role login to the disposable fixture.
         let mut worker = postgres::Client::connect(&worker_dsn, postgres::NoTls).unwrap();
         humaux_testkit::disposable::require_disposable(&mut worker).unwrap();
         let mut attempt = worker.transaction().unwrap();
