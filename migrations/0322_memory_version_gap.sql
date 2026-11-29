@@ -280,6 +280,10 @@ BEGIN
             WHERE c.tenant_id = v_tenant AND c.memory_id = v_previous.replacement_memory_id
               AND c.status = 'active' AND eo.origin_class = 'DirectUserInput'
               AND eo.evidence_id <> v_source
+              AND eo.payload_sha256 <> (
+                  SELECT payload_sha256 FROM private.evidence_objects
+                   WHERE tenant_id = v_tenant AND evidence_id = v_source
+              )
               AND (eo.visibility_class <> 'WORKSPACE_SHARED' OR eo.visibility_workspace_id = v_workspace)
               AND 1 = (SELECT count(*) FROM private.memory_evidence WHERE memory_id = c.memory_id)
               AND NOT EXISTS (

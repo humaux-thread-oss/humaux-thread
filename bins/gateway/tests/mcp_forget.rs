@@ -2,9 +2,9 @@
 //! Depends-on: crates=[axum, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-protocol,
 //!   humaux-testkit, postgres, serde_json, tokio, uuid]; services=[HTTP(gateway), PostgreSQL(owner)
 //!   r=[control.confirm_tokens, control.deletion_requests, control.deletion_targets, control.erasure_ledger, ops.deletion_plan_steps, ops.memory_lifecycle_events, private.evidence_objects, private.identity_note_materializations, private.memory_evidence, private.memory_records, private.memory_version_anchors, private.note_heads, projection.stream_log]
-//!   w=[control.api_keys, control.confirm_tokens, control.deletion_requests, control.deletion_targets, control.erasure_ledger, ops.deletion_plan_steps, ops.memory_lifecycle_events, private.context_bindings, private.memory_evidence, private.memory_records, private.memory_version_anchors, private.note_heads, projection.stream_checkpoints] x=[private.distill_output_identity, private.refuse_note_anchor_purge], PostgreSQL(role_gateway), PostgreSQL(role_private_worker) w=[private.memory_evidence, private.memory_records] x=[private.distill_output_live], PostgreSQL(role_maintenance) r=[control.deletion_requests, ops.deletion_plan_steps] x=[control.purge_deletion_request], PostgreSQL(role_migration_owner)]; env=[HUMAUX_GATEWAY_PG_DSN, HUMAUX_MAINTENANCE_PG_DSN, HUMAUX_TEST_PG_DSN];
+//!   w=[control.api_keys, control.confirm_tokens, control.deletion_requests, control.deletion_targets, control.erasure_ledger, ops.deletion_plan_steps, ops.memory_lifecycle_events, private.context_bindings, private.evidence_objects, private.memory_evidence, private.memory_records, private.memory_version_anchors, private.note_heads, projection.stream_checkpoints] x=[private.distill_output_identity, private.refuse_note_anchor_purge], PostgreSQL(role_gateway), PostgreSQL(role_private_worker) w=[private.memory_evidence, private.memory_records] x=[private.distill_output_live], PostgreSQL(role_maintenance) r=[control.deletion_requests, ops.deletion_plan_steps] x=[control.purge_deletion_request], PostgreSQL(role_migration_owner)]; env=[HUMAUX_GATEWAY_PG_DSN, HUMAUX_MAINTENANCE_PG_DSN, HUMAUX_TEST_PG_DSN];
 //!   modules=[adapters::postgres, adapters::tests::support::operation_receipt_fixture, application::forget, contracts::retrieval_config,
-//!   domain::context, domain::dataclass, domain::identity, gateway::context, gateway::bootstrap, gateway::guard, gateway::limiter,
+//!   domain::context, domain::dataclass, domain::evidence, domain::identity, gateway::context, gateway::bootstrap, gateway::guard, gateway::limiter,
 //!   gateway::mcp_application, gateway::remember, humaux-testkit, protocol::edge, protocol::mcp, protocol::mcp_catalog, testkit::disposable]
 //! Called-by: [cargo-test]
 //! Invariants: [only disposable CI databases; each refusal asserts its wire code and unchanged deletion footprint;
@@ -845,6 +845,16 @@ fn legacy_version_graph(h: &mut Handle, rig: &Rig, history: bool, identity: bool
     let b = unbound_memory(h, "legacy distill output B");
     let c = seed(h, "independent successor C");
     let d = seed(h, "predecessor D");
+    let independent_hash =
+        humaux_domain::evidence::payload_sha256(b"independent successor C").to_hex();
+    h.admin
+        .execute(
+            "UPDATE private.evidence_objects SET payload_sha256=decode($3,'hex')
+           WHERE tenant_id=$1 AND evidence_id=(SELECT evidence_id FROM private.memory_evidence
+                                                WHERE memory_id=$2 AND role='PRIMARY')",
+            &[&h.tenant_id, &c, &independent_hash],
+        )
+        .unwrap();
     for (old, new) in [(a, b), (d, b), (b, c)] {
         let mut txn = h.admin.transaction().unwrap();
         let mut head = None::<Uuid>;
