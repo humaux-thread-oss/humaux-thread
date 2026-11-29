@@ -741,19 +741,30 @@ impl GatewayMcpApplication {
                     .unwrap_or_else(|| json!([])),
             )
             .map_err(|_| ErrorCode::InvalidInput)?;
-            let (token, expires, request_id, preview) = self
+            match self
                 .guard
-                .run_confirmed_write_prepared(context, operation, ttl, move |request| {
-                    memory::forget_prepare(request, bootstrap, memory_id, evidence_ids)
-                })
-                .await?;
-            json!({"confirmation_required": true, "confirm_token": token.encode(),
-                "operation": operation.operation_key(), "target": {"deletion_request_id": request_id},
-                "expires_at": rfc3339(expires)?, "preview": preview})
+                .run_confirmed_write_prepared(
+                    context,
+                    operation,
+                    ttl,
+                    memory_id.is_none(),
+                    move |request| {
+                        memory::forget_prepare(request, bootstrap, memory_id, evidence_ids)
+                    },
+                )
+                .await?
+            {
+                Some((token, expires, request_id, preview)) => json!({
+                    "confirmation_required": true, "confirm_token": token.encode(),
+                    "operation": operation.operation_key(), "target": {"deletion_request_id": request_id},
+                    "expires_at": rfc3339(expires)?, "preview": preview
+                }),
+                None => json!({"status":"HOLD", "scope":"evidence_closure"}),
+            }
         };
         self.catalog.validate_output(ToolName::Memory, &result)?;
         let mut rendered = output(result)?;
-        if roots {
+        if rendered.structured_content["confirmation_required"] == true {
             rendered.text = format!(
                 "{} memories, {} evidence; not restorable. Next call: {}",
                 rendered.structured_content["preview"]["memory_count"],

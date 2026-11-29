@@ -507,6 +507,167 @@ fn g_m19_2_wire_closure_grew_is_conflict() {
 }
 
 #[test]
+fn evidence_closure_unproved_private_root_refuses_without_writes() {
+    run_db_fixture::<Fixture, _>(
+        "evidence_closure_unproved_private_root_refuses_without_writes",
+        |mut h| {
+            pg19(&mut h);
+            let memory = seed(&mut h, "private root with missing origin");
+            let rig = Rig::new(&mut h);
+            let root = private_root(&mut h, &rig, memory);
+            h.admin.execute(
+                "UPDATE private.evidence_objects SET origin_principal_id=NULL WHERE evidence_id=$1",
+                &[&root],
+            ).expect("private root without proved origin");
+            let before = (counts(&mut h), footprint(&mut h));
+
+            let result = rig.call(&h, json!({"action":"forget","evidence_ids":[root]}));
+            assert_eq!(result.1["error"]["data"]["code"], "FORBIDDEN");
+            assert_eq!((counts(&mut h), footprint(&mut h)), before);
+        },
+    );
+}
+
+#[test]
+fn evidence_closure_origin_change_refuses_confirm_without_writes() {
+    run_db_fixture::<Fixture, _>(
+        "evidence_closure_origin_change_refuses_confirm_without_writes",
+        |mut h| {
+            pg19(&mut h);
+            let memory = seed(&mut h, "private root authority revoked");
+            let rig = Rig::new(&mut h);
+            let root = private_root(&mut h, &rig, memory);
+            let (request, token) =
+                prepare(&rig, &h, json!({"action":"forget","evidence_ids":[root]}));
+            let before = (counts(&mut h), footprint(&mut h));
+
+            assert_eq!(
+                h.admin.execute(
+                    "UPDATE private.evidence_objects SET origin_principal_id=$2 WHERE evidence_id=$1",
+                    &[&root, &Uuid::new_v4()],
+                ).expect("change fixture origin before confirm"),
+                1
+            );
+            let response = accept(&rig, &h, request, &token);
+            refused(&response, "CONFLICT");
+            assert_eq!((counts(&mut h), footprint(&mut h)), before);
+            assert_eq!(
+                structured(&get(&rig, &h, memory))["items"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                1
+            );
+        },
+    );
+}
+
+#[test]
+fn evidence_closure_rejects_a_token_frozen_by_a_different_principal() {
+    run_db_fixture::<Fixture, _>(
+        "evidence_closure_rejects_a_token_frozen_by_a_different_principal",
+        |mut h| {
+            pg19(&mut h);
+            let memory = seed(&mut h, "private root transferred to another credential");
+            let mut rig = Rig::new(&mut h);
+            let root = private_root(&mut h, &rig, memory);
+            let (request, token) =
+                prepare(&rig, &h, json!({"action":"forget","evidence_ids":[root]}));
+            let before = (counts(&mut h), footprint(&mut h));
+
+            let prefix = format!("ct{}", &Uuid::now_v7().simple().to_string()[..12]);
+            let wire = format!("{prefix}.{}", "d".repeat(32));
+            let next = h.seed_synthetic_service_credential(
+                SyntheticCredentialScopes::RememberWriteAndContextRead,
+                &prefix,
+                &wire,
+                &compute_api_key_hash(SYNTHETIC_CREDENTIAL_PEPPER, &wire),
+            );
+            rig.bearer = next.bearer;
+            rig.principal_id = next.api_key_id;
+            assert_eq!(private_root(&mut h, &rig, memory), root);
+            let response = accept(&rig, &h, request, &token);
+            refused(&response, "CONFLICT");
+            assert_eq!((counts(&mut h), footprint(&mut h)), before);
+        },
+    );
+}
+
+#[test]
+fn evidence_closure_shared_hold_is_independent_of_hidden_dependencies() {
+    run_db_fixture::<Fixture, _>(
+        "evidence_closure_shared_hold_is_independent_of_hidden_dependencies",
+        |mut h| {
+            pg19(&mut h);
+            let root = h.seed_workspace_visible_context_record();
+            let hidden_workspace = h.seed_workspace_with_id(Uuid::new_v4());
+            let routed_workspace = h.workspace_id;
+            h.workspace_id = hidden_workspace;
+            let hidden = h.seed_workspace_visible_context_record();
+            h.workspace_id = routed_workspace;
+
+            let rig = Rig::new(&mut h);
+            assert_eq!(
+                h.admin.execute(
+                    "UPDATE private.evidence_objects SET origin_principal_id=$2 WHERE evidence_id=$1",
+                    &[&root.evidence_id, &rig.principal_id],
+                ).expect("shared Evidence created by the current principal"),
+                1
+            );
+            refused(&get(&rig, &h, hidden.memory_id), "NOT_FOUND");
+            let before = (counts(&mut h), footprint(&mut h));
+            let args = json!({"action":"forget", "evidence_ids":[root.evidence_id]});
+            let without_dependency = rig.call(&h, args.clone());
+            let after_without = (counts(&mut h), footprint(&mut h));
+
+            assert_eq!(
+                h.admin
+                    .execute(
+                        "INSERT INTO private.memory_evidence (memory_id,evidence_id,role,grounding_mode) VALUES ($1,$2,'SUPPORTING','SNAPSHOT')",
+                        &[&hidden.memory_id, &root.evidence_id],
+                    )
+                    .expect("attach hidden dependent Memory"),
+                1
+            );
+            let with_dependency = rig.call(&h, args.clone());
+            assert_eq!(
+                structured(&without_dependency)["status"],
+                "HOLD",
+                "a readable shared original must stop at the admission boundary"
+            );
+            assert_eq!(after_without, before);
+
+            assert_eq!(with_dependency.0, without_dependency.0);
+            assert_eq!(
+                with_dependency.1.get("error"),
+                without_dependency.1.get("error")
+            );
+            assert_eq!(
+                structured(&with_dependency),
+                structured(&without_dependency)
+            );
+            assert_eq!(
+                structured(&with_dependency),
+                &json!({"status":"HOLD", "scope":"evidence_closure"})
+            );
+            assert_eq!((counts(&mut h), footprint(&mut h)), before);
+            assert_eq!(
+                h.admin.execute(
+                    "UPDATE private.evidence_objects SET origin_principal_id=NULL WHERE evidence_id=$1",
+                    &[&root.evidence_id],
+                ).expect("shared Evidence without a proved origin"),
+                1
+            );
+            assert_eq!(
+                structured(&rig.call(&h, args)),
+                structured(&with_dependency)
+            );
+            assert_eq!((counts(&mut h), footprint(&mut h)), before);
+        },
+    );
+}
+
+#[test]
 fn g_m19_2_wire_other_workspace_memory_is_not_found() {
     run_db_fixture::<Fixture, _>(
         "g_m19_2_wire_other_workspace_memory_is_not_found",
@@ -981,10 +1142,18 @@ fn sec02a_purge_preserves_confirmed_evidence_closure() {
             let source = private_root(&mut h, &rig, memory);
             let (request, token) =
                 prepare(&rig, &h, json!({"action":"forget","evidence_ids":[source]}));
+            let principal_proof = |h: &mut Handle| -> Option<Uuid> {
+                h.admin.query_one(
+                    "SELECT erasure_principal_id FROM control.deletion_targets WHERE request_id=$1 AND kind='EVIDENCE' AND id=$2",
+                    &[&request, &source],
+                ).expect("exact frozen Evidence target").get(0)
+            };
+            assert_eq!(principal_proof(&mut h), Some(rig.principal_id));
             assert_eq!(
                 structured(&accept(&rig, &h, request, &token))["forgotten"],
                 true
             );
+            assert_eq!(principal_proof(&mut h), Some(rig.principal_id));
             record_journal(&h, request);
             let tenant = h.tenant_id;
             let mut conn = purge_connection("HUMAUX_MAINTENANCE_PG_DSN");

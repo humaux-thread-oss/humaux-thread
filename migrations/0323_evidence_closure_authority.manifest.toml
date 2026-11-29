@@ -1,0 +1,36 @@
+migration_id = "0323_evidence_closure_authority"
+class = "EXPAND_CONTRACT"
+
+precheck = """
+SELECT to_regprocedure('control.deletion_request_freeze(uuid,text,uuid[])') IS NOT NULL
+   AND to_regprocedure('control.deletion_request_accept(uuid,bytea,text,bytea,uuid,uuid)') IS NOT NULL
+   AND NOT EXISTS (
+     SELECT FROM pg_attribute
+      WHERE attrelid = 'control.deletion_targets'::regclass
+        AND attname = 'erasure_principal_id' AND NOT attisdropped
+   ) AS precheck_ok
+"""
+
+postcheck = """
+SELECT count(*) = 2 AND bool_and(
+  p.prosecdef AND p.proowner = 'role_migration_owner'::regrole
+  AND p.proconfig = ARRAY['search_path=pg_catalog, pg_temp']
+  AND has_function_privilege('role_gateway', p.oid, 'EXECUTE')
+  AND NOT has_function_privilege('public', p.oid, 'EXECUTE')
+  AND NOT EXISTS (
+    SELECT FROM aclexplode(p.proacl) a
+     WHERE a.grantee NOT IN (p.proowner, 'role_gateway'::regrole) OR a.is_grantable
+  )) AND EXISTS (
+    SELECT FROM pg_attribute
+     WHERE attrelid = 'control.deletion_targets'::regclass
+       AND attname = 'erasure_principal_id' AND atttypid = 'uuid'::regtype AND NOT attisdropped
+  ) AS postcheck_ok
+FROM pg_proc p
+WHERE p.oid IN (
+  'control.deletion_request_freeze(uuid,text,uuid[])'::regprocedure,
+  'control.deletion_request_accept(uuid,bytea,text,bytea,uuid,uuid)'::regprocedure
+)
+"""
+
+rollback_or_forward_fix = "Forward fix while preserving the private-root confirmation requirement and shared-original hold."
+backup_restore_requirement = "Keep frozen Evidence targets and their frozen principal proof in the same snapshot as the request and journal receipt."

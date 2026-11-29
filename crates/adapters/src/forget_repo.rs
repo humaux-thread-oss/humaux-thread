@@ -440,16 +440,29 @@ fn door_refusal(error: sqlx::Error) -> ForgetRepoError {
     let state = error
         .as_database_error()
         .and_then(|e| e.code().map(|c| c.into_owned()));
-    match state.as_deref() {
-        Some("P0002") => ForgetRepoError::Refused {
+    match (
+        state.as_deref(),
+        error.as_database_error().map(|db| db.message()),
+    ) {
+        (Some("P0001"), Some("deletion_request_freeze: scope_held")) => ForgetRepoError::Refused {
+            code: ErrorCode::Conflict,
+            reason: "scope_held",
+        },
+        (Some("42501"), Some("deletion_request_freeze: scope_unproved")) => {
+            ForgetRepoError::Refused {
+                code: ErrorCode::Forbidden,
+                reason: "scope_unproved",
+            }
+        }
+        (Some("P0002"), _) => ForgetRepoError::Refused {
             code: ErrorCode::NotFound,
             reason: "root_unreadable",
         },
-        Some("22023") => ForgetRepoError::Refused {
+        (Some("22023"), _) => ForgetRepoError::Refused {
             code: ErrorCode::InvalidInput,
             reason: "bad_roots",
         },
-        Some("42501") => ForgetRepoError::Refused {
+        (Some("42501"), _) => ForgetRepoError::Refused {
             code: ErrorCode::Forbidden,
             reason: "no_session_identity",
         },
@@ -503,6 +516,12 @@ async fn freeze_in_txn(
             code: ErrorCode::NotFound,
             reason: "root_unreadable",
         });
+    }
+    if scope_kind == DeletionScopeKind::EvidenceClosure {
+        sqlx::query("SELECT set_config('humaux.principal_id', $1, true)")
+            .bind(authorization.principal().0.to_string())
+            .execute(&mut **txn)
+            .await?;
     }
     let request_id: Uuid =
         sqlx::query_scalar("SELECT control.deletion_request_freeze($1, $2, $3::uuid[])")

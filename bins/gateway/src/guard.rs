@@ -1287,8 +1287,9 @@ impl GatewayGuard {
         context: &McpHttpContext,
         operation: &OperationDescriptor,
         ttl: Duration,
+        evidence_closure: bool,
         prepare: P,
-    ) -> Result<(ConfirmToken, OffsetDateTime, Uuid, T), ErrorCode>
+    ) -> Result<Option<(ConfirmToken, OffsetDateTime, Uuid, T)>, ErrorCode>
     where
         P: FnOnce(AuthorizedRequest) -> Fut,
         Fut: Future<Output = Result<(Uuid, [u8; 32], T), ErrorCode>>,
@@ -1319,6 +1320,8 @@ impl GatewayGuard {
             .unwrap_or(Err(ErrorCode::DependencyUnavailable));
             let (target_id, intent, view) = match prepared {
                 Ok(view) => view,
+                // ADR-0092 D-D: the closure prepare port reports a readable shared root as a conflict.
+                Err(ErrorCode::Conflict) if evidence_closure => return Ok(None),
                 Err(code) => return self.denied(context, operation, &admitted, code).await,
             };
             let gate = ConfirmGate {
@@ -1341,7 +1344,7 @@ impl GatewayGuard {
                 .risk_tags
                 .extend([RISK_TAG_CONFIRMATION_MINTED.into()]);
             match self.mint_confirmation(&admitted, &gate, &audit).await {
-                Ok((token, expires)) => Ok((token, expires, target_id, view)),
+                Ok((token, expires)) => Ok(Some((token, expires, target_id, view))),
                 Err(code) => self.denied(context, operation, &admitted, code).await,
             }
         }
