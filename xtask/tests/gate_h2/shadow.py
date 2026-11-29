@@ -22,8 +22,8 @@ STABLE = "+1.100.0"
 # ADR-0139 callable snapshot from merged PR #58 artifact 15304910641.
 BASELINE = {
     "rows": 94302,
-    "before": "a2c289ea8399748a81aaf79ec1001a1c84a766997f1f91f27b00db6ec4c98989",
-    "after": "c8243121afab53d6210fe976f19e85e39b3d47ec917f9672753fe430cb69f930",
+    "before": "8918ad6dae2361306b61458f5ba5784d713d01b836c8a57ae1df681248709e88",
+    "after": "2ce4f51f195af5c2f9be0f56e276da9a36fcbf742c7cb9d068c0a018e1942e46",
     "registrations": [
         ["bins/admin/src/mechanism.rs","mechanism::connect_pool","humaux-admin/bin []","body.s3.c0.n1","call"],
         ["bins/consolidation-worker/src/bootstrap.rs","bootstrap::connect_pool","humaux-consolidation-worker/bin []","body.s3.c0.n1","call"],
