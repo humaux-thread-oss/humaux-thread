@@ -2198,9 +2198,13 @@ fn native_gateway_semantic_recall_real_qdrant_pg_and_ryw_acceptance() {
                     Duration::from_secs(30),
                 ),
             );
+            let headless_barrier = Arc::new(CandidateQueryBarrier::default());
             let semantic = SemanticRecallRuntime::new(
                 embedding_port.clone(),
-                transport.clone(),
+                Arc::new(ObservedRecallIndex {
+                    transport: transport.clone(),
+                    barrier: headless_barrier.clone(),
+                }),
                 registry.clone(),
                 SemanticRecallVersions {
                     embedding_version: "embed-v1".to_owned(),
@@ -2253,6 +2257,14 @@ fn native_gateway_semantic_recall_real_qdrant_pg_and_ryw_acceptance() {
                 .expect("real Qdrant semantic points");
 
                 let (address, server) = start(app).await;
+                assert_headless_pat(
+                    &mut handle,
+                    address,
+                    &headless_barrier,
+                    query,
+                    first.memory_id,
+                )
+                .await;
                 let (status, unauthenticated) = recall_call(
                     address,
                     None,
@@ -3497,6 +3509,155 @@ struct CandidateQueryBarrier {
     armed: AtomicBool,
     returned: tokio::sync::Notify,
     release: tokio::sync::Notify,
+}
+
+async fn assert_headless_pat(
+    handle: &mut Handle,
+    address: SocketAddr,
+    barrier: &CandidateQueryBarrier,
+    query: &str,
+    memory: Uuid,
+) {
+    let workspace = handle.workspace_id;
+    let prefix = format!("headless{}", &Uuid::now_v7().simple().to_string()[..12]);
+    let wire = format!(
+        "{prefix}.{}",
+        hex::encode(b"sm2-test-only-secret-canary-value!!")
+    );
+    let (credential, other_workspace, before) = tokio::task::block_in_place(|| {
+        let credential = handle.seed_synthetic_service_credential(
+            SyntheticCredentialScopes::ContextRead,
+            &prefix,
+            &wire,
+            &compute_api_key_hash(SYNTHETIC_CREDENTIAL_PEPPER, &wire),
+        );
+        let other_workspace = handle.seed_workspace();
+        handle.admin.execute(
+            "INSERT INTO control.workspace_memberships(tenant_id,workspace_id,user_id,role,state)
+             VALUES($1,$2,$3,'MEMBER','ACTIVE')",
+            &[&handle.tenant_id, &other_workspace, &handle.user_id],
+        ).expect("the granting user is also a member of the second workspace");
+        (credential, other_workspace, read_window_counts(handle))
+    });
+    let bearer = &credential.bearer;
+    let args = json!({"query":query,"workspace_id":workspace,"mode":"semantic"});
+
+    let (status, response) = recall_call(address, Some(bearer), args.clone()).await;
+    assert_eq!(status, 200, "headless PAT reads its granted workspace");
+    assert!(
+        returned_memory_ids(assert_tool_response(&response, ToolName::Recall))
+            .contains(&memory.to_string())
+    );
+    assert_eq!(
+        tokio::task::block_in_place(|| read_window_counts(handle)),
+        (before.0, before.1 + 1),
+        "one successful recall consumes one BMO"
+    );
+
+    let (status, response) = recall_call(
+        address,
+        Some(bearer),
+        json!({"query":query,"workspace_id":other_workspace,"mode":"semantic"}),
+    )
+    .await;
+    assert_eq!(
+        status, 403,
+        "the PAT cannot use the grantor's other workspace"
+    );
+    assert_eq!(response["error"]["data"]["code"], "FORBIDDEN");
+
+    let (status, _) = raw_request(
+        address,
+        &tool_call_headers("remember", bearer),
+        &rpc(
+            1,
+            "tools/call",
+            call_params(
+                "remember",
+                json!({
+                    "action":"put", "workspace_id":workspace, "content":"headless write refusal",
+                    "idempotency_key":"hook-s-m2-read-only"
+                }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(status, 403, "the headless PAT cannot write");
+
+    let (status, response) = barrier
+        .recall_during(address, bearer, args.clone(), async {
+            tokio::task::block_in_place(|| handle.revoke_service_credential(&credential));
+        })
+        .await;
+    assert_eq!(
+        status, 401,
+        "revocation fences an admitted read after the real Qdrant query"
+    );
+    assert_eq!(response["error"]["data"]["code"], "UNAUTHORIZED");
+    let (status, _) = recall_call(address, Some(bearer), args.clone()).await;
+    assert_eq!(status, 401, "the next request uses current authorization");
+
+    assert_headless_membership_revocation(handle, address, barrier, args, &prefix).await;
+
+    tokio::task::block_in_place(|| {
+        assert_eq!(read_window_counts(handle), (before.0, before.1 + 1));
+        let row = handle.admin.query_one(
+            "SELECT count(*) FILTER (WHERE action='MCP_REQUEST_FINISHED' AND result='UNAUTHORIZED'
+                     AND resource_id='recall.search' AND actor_id=$2::uuid::text),
+                    coalesce(bool_or(strpos(to_jsonb(a)::text, split_part($3, '.', 2))>0), false)
+             FROM control.audit_events a WHERE tenant_id=$1",
+            &[&handle.tenant_id, &credential.api_key_id, &wire],
+        ).expect("read the headless audit receipts");
+        assert_eq!(row.get::<_, i64>(0), 1);
+        assert!(
+            !row.get::<_, bool>(1),
+            "audit must contain no credential wire value"
+        );
+    });
+}
+
+async fn assert_headless_membership_revocation(
+    handle: &mut Handle,
+    address: SocketAddr,
+    barrier: &CandidateQueryBarrier,
+    args: Value,
+    prefix: &str,
+) {
+    let workspace = handle.workspace_id;
+    let grant_key = tokio::task::block_in_place(|| {
+        let prefix = format!("{prefix}grant");
+        let wire = format!("{prefix}.{}", "s".repeat(32));
+        handle.seed_synthetic_service_credential(
+            SyntheticCredentialScopes::ContextRead,
+            &prefix,
+            &wire,
+            &compute_api_key_hash(SYNTHETIC_CREDENTIAL_PEPPER, &wire),
+        )
+    });
+    let mut change_membership = |state: &str| {
+        tokio::task::block_in_place(|| {
+            assert_eq!(
+                handle
+                    .admin
+                    .execute(
+                        "UPDATE control.workspace_memberships SET state=$4
+                 WHERE tenant_id=$1 AND workspace_id=$2 AND user_id=$3",
+                        &[&handle.tenant_id, &workspace, &handle.user_id, &state],
+                    )
+                    .expect("change the isolated workspace membership"),
+                1
+            );
+        });
+    };
+    let (status, _) = barrier
+        .recall_during(address, &grant_key.bearer, args.clone(), async {
+            change_membership("SUSPENDED");
+        })
+        .await;
+    assert_eq!(status, 403, "an in-flight read loses its workspace grant");
+    let (status, _) = recall_call(address, Some(&grant_key.bearer), args).await;
+    assert_eq!(status, 403, "the next request loses its workspace grant");
+    change_membership("ACTIVE");
 }
 
 impl CandidateQueryBarrier {
@@ -8288,6 +8449,87 @@ async fn check_startup_reference(
     assert_same_startup_base(base, ordinary);
 }
 
+#[test]
+#[ignore = "lane(a:request_guard) requires isolated PostgreSQL, the pinned scanner and disposable Qdrant"]
+fn r61_context_reference_revocation_withholds_the_entire_response() {
+    run_db_fixture::<Fixture, _>("r61_context_reference_revocation", |mut handle| {
+        let probe = Arc::new(RecallFailureProbe {
+            dense: G8DenseFault::Healthy,
+            enable_sparse: Some(false),
+            ..RecallFailureProbe::new(false)
+        });
+        let mut harness = recall_harness_with(&mut handle, "r61_context", Some(probe.clone()));
+        let prefix = format!("r61ref{}", Uuid::now_v7().simple());
+        let wire = format!("{prefix}.{}", "j".repeat(32));
+        let credential = handle.seed_synthetic_service_credential(
+            SyntheticCredentialScopes::ContextRead,
+            &prefix,
+            &wire,
+            &compute_api_key_hash(SYNTHETIC_CREDENTIAL_PEPPER, &wire),
+        );
+        let (_, task, points) = seed_recall_project_fixture_with_types(
+            &mut handle,
+            REUSE_R3_QUERY,
+            |i| json!({"key_claim": format!("R61 reference fixture {i}")}),
+            &["LESSON"; 5],
+        );
+        handle
+            .admin
+            .execute(
+                "UPDATE coord.tasks SET title=$2 WHERE task_id=$1",
+                &[&task, &REUSE_R3_QUERY],
+            )
+            .unwrap();
+        let runtime = handle.rt.handle().clone();
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            runtime.block_on(async {
+                create_semantic_collection(
+                    &harness.transport,
+                    &harness.registry,
+                    &harness.collection,
+                )
+                .await;
+                upsert_recall_points(&harness, &handle, &points).await;
+                let (address, server) = start(harness.app.take().unwrap()).await;
+                let client = ContextWire {
+                    address,
+                    bearer: &credential.bearer,
+                    legacy: false,
+                };
+                let args =
+                    json!({"workspace_id":handle.workspace_id,"task_id":task,"reference":{}});
+                let control = startup_call(client, args.clone()).await;
+                assert!(
+                    control["reference"]["items"]
+                        .as_array()
+                        .is_some_and(|items| !items.is_empty())
+                );
+                let revoked = startup_read_after_dense(client, args, &probe, || {
+                    handle.revoke_service_credential(&credential);
+                })
+                .await;
+                stop_server(server)
+                    .await
+                    .expect("stop isolated Context listener");
+                assert_eq!(
+                    revoked["error"]["data"]["code"], "UNAUTHORIZED",
+                    "PAT withdrawn during Context reference read"
+                );
+                assert!(
+                    revoked.get("result").is_none(),
+                    "Context and references must both be withheld"
+                );
+            })
+        }));
+        runtime.block_on(delete_semantic_collection(
+            &harness.transport,
+            &harness.registry,
+            &harness.collection,
+        ));
+        finish_recall_project_fixture(&mut handle, run);
+    });
+}
+
 fn seed_startup_authority_lanes(handle: &mut Handle) -> [Uuid; 2] {
     let mandatory = handle.seed_workspace_visible_context_record();
     let pinned = handle.seed_workspace_visible_context_record();
@@ -12434,6 +12676,97 @@ fn assert_local_read_final_metric_after_settlement(
                 before + 1,
                 "accepted output emits once"
             );
+        });
+    });
+}
+
+#[test]
+fn r61_revoke_during_pg_settlement_keeps_bmo_and_one_refused_finish() {
+    run_db_fixture::<Fixture, _>("r61_settlement_revocation", |mut handle| {
+        let prefix = format!("r61bmo{}", Uuid::now_v7().simple());
+        let wire = format!("{prefix}.{}", "k".repeat(32));
+        let credential = handle.seed_synthetic_service_credential_and_window(
+            SyntheticCredentialScopes::ContextRead,
+            &prefix,
+            &wire,
+            &compute_api_key_hash(SYNTHETIC_CREDENTIAL_PEPPER, &wire),
+            4,
+        );
+        let memory = handle.seed_workspace_visible_context_record();
+        handle
+            .admin
+            .batch_execute("ANALYZE private.memory_records")
+            .unwrap();
+        let runtime_handle = handle.rt.handle().clone();
+        let runtime = runtime_handle.block_on(handle.fresh_runtime()).unwrap();
+        let app = application(&handle, runtime);
+        let tenant = handle.tenant_id;
+        // dep: PostgreSQL(role_gateway) — hold the fixture reservation with the actual gateway login
+        let mut blocker = postgres::Client::connect(
+            &handle.gateway_application_dsn("r61-settlement-revocation"),
+            postgres::NoTls,
+        )
+        .unwrap();
+        let pid: i32 = blocker
+            .query_one("SELECT pg_backend_pid()", &[])
+            .unwrap()
+            .get(0);
+        let mut reader = handle.owner_client().unwrap();
+        let mut read_lock = reader.transaction().unwrap();
+        read_lock
+            .batch_execute("LOCK TABLE private.memory_records IN ACCESS EXCLUSIVE MODE")
+            .unwrap();
+        let mut settlement_lock = blocker.transaction().unwrap();
+        settlement_lock
+            .query_one(
+                "SELECT set_config('humaux.tenant_id',$1,true)",
+                &[&tenant.to_string()],
+            )
+            .unwrap();
+        runtime_handle.block_on(async {
+            let (address, server) = start(app).await;
+            let bearer = credential.bearer.clone();
+            let body = rpc(1, "tools/call", call_params("memory", json!({"action":"get","memory_id":memory.memory_id})));
+            let request = tokio::spawn(async move {
+                raw_request(address, &tool_call_headers("memory", &bearer), &body).await
+            });
+            let reservation = tokio::task::block_in_place(|| {
+                let reservation = reserved_read_at_read_barrier(&mut read_lock, tenant, "memory.get")
+                    .expect("handler blocked with its reservation already committed");
+                settlement_lock.query_one(
+                    "SELECT reservation_id FROM control.usage_reservations
+                     WHERE tenant_id=$1 AND reservation_id=$2 FOR UPDATE",
+                    &[&tenant, &reservation],
+                ).expect("hold the exact request's settlement row");
+                read_lock.rollback().unwrap();
+                wait_for_gateway_blocked_by(&mut handle.admin, pid)
+                    .expect("post-handler authorization passed and settlement is blocked");
+                handle.revoke_service_credential(&credential);
+                settlement_lock.rollback().unwrap();
+                reservation
+            });
+            let (status, response) = request.await.unwrap();
+            stop_server(server).await.unwrap();
+            assert_eq!(status, 401, "withdrawal during settlement must suppress the output");
+            assert_eq!(response["error"]["data"]["code"], "UNAUTHORIZED");
+            assert!(response.get("result").is_none());
+            tokio::task::block_in_place(|| {
+                assert_eq!(read_window_counts(&mut handle), (0, 1), "the committed BMO is retained once");
+                let audits = handle.admin.query(
+                    "SELECT a.action,a.result FROM control.audit_events a
+                     JOIN control.usage_reservations r
+                       ON a.tenant_id=r.tenant_id AND a.request_id=r.request_id::text
+                     WHERE r.tenant_id=$1 AND r.reservation_id=$2
+                       AND a.action IN ('MCP_REQUEST_FINISHED','MCP_REQUEST_DENIED','MCP_QUOTA_CONSUMED')
+                     ORDER BY a.action",
+                    &[&tenant, &reservation],
+                ).unwrap().into_iter().map(|row| (row.get::<_, String>(0), row.get::<_, String>(1))).collect::<Vec<_>>();
+                let finished = audits.iter().filter(|(action, _)| action == "MCP_REQUEST_FINISHED")
+                    .map(|(_, result)| result.as_str()).collect::<Vec<_>>();
+                assert_eq!(finished, ["UNAUTHORIZED"], "the one FINISHED must reflect publication refusal");
+                assert_eq!(audits.iter().filter(|(action, _)| action == "MCP_QUOTA_CONSUMED").count(), 1);
+                assert!(!audits.iter().any(|(action, _)| action == "MCP_REQUEST_DENIED"));
+            });
         });
     });
 }
