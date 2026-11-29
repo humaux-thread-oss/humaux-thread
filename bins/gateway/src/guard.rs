@@ -347,7 +347,14 @@ struct ReadCompletion<'a, R> {
     reservation: Option<&'a R>,
     consume: bool,
     error: Option<ErrorCode>,
+    defer_finished: bool,
 }
+
+pub(crate) type ReadPublication<'a, T> = Box<
+    dyn FnOnce(AuthorizedRequest, T) -> std::pin::Pin<Box<dyn Future<Output = T> + Send + 'a>>
+        + Send
+        + 'a,
+>;
 
 /// §33.10 rule 9 / ADR-0018: the shared precondition of every destructive action. The
 /// dispatch arm names the closed operation and its target; the guard decides between
@@ -784,6 +791,30 @@ impl GatewayGuard {
         F: FnOnce(AuthorizedRequest) -> Fut,
         Fut: Future<Output = Result<T, ErrorCode>>,
     {
+        self.run_local_read_with_publication(
+            context,
+            operation,
+            requested_workspace,
+            raw_arguments,
+            handler,
+            None,
+        )
+        .await
+    }
+
+    pub(crate) async fn run_local_read_with_publication<T, F, Fut>(
+        &self,
+        context: &McpHttpContext,
+        operation: &OperationDescriptor,
+        requested_workspace: Option<WorkspaceId>,
+        raw_arguments: &str,
+        handler: F,
+        publication: Option<ReadPublication<'_, T>>,
+    ) -> Result<T, ErrorCode>
+    where
+        F: FnOnce(AuthorizedRequest) -> Fut,
+        Fut: Future<Output = Result<T, ErrorCode>>,
+    {
         let result = async {
             let admitted = self.admit(context, operation, requested_workspace).await?;
             if !matches!(
@@ -799,8 +830,15 @@ impl GatewayGuard {
                     )
                     .await;
             }
-            self.read_admitted(context, operation, raw_arguments, &admitted, handler)
-                .await
+            self.read_admitted(
+                context,
+                operation,
+                raw_arguments,
+                &admitted,
+                handler,
+                publication,
+            )
+            .await
         }
         .await;
         self.record_request(operation, &result);
@@ -879,7 +917,7 @@ impl GatewayGuard {
                     )
                     .await;
             }
-            self.read_admitted(context, operation, raw_arguments, &admitted, handler)
+            self.read_admitted(context, operation, raw_arguments, &admitted, handler, None)
                 .await
         }
         .await;
@@ -921,7 +959,7 @@ impl GatewayGuard {
                     )
                     .await;
             }
-            self.read_admitted(context, operation, raw_arguments, &admitted, handler)
+            self.read_admitted(context, operation, raw_arguments, &admitted, handler, None)
                 .await
         }
         .await;
@@ -967,7 +1005,7 @@ impl GatewayGuard {
                     )
                     .await;
             }
-            self.read_admitted(context, operation, raw_arguments, &admitted, handler)
+            self.read_admitted(context, operation, raw_arguments, &admitted, handler, None)
                 .await
         }
         .await;
@@ -1002,7 +1040,7 @@ impl GatewayGuard {
                     )
                     .await;
             }
-            self.read_admitted(context, operation, raw_arguments, &admitted, handler)
+            self.read_admitted(context, operation, raw_arguments, &admitted, handler, None)
                 .await
         }
         .await;
@@ -1580,6 +1618,7 @@ impl GatewayGuard {
         raw_arguments: &str,
         admitted: &AdmittedOperation,
         handler: F,
+        publication: Option<ReadPublication<'_, T>>,
     ) -> Result<T, ErrorCode>
     where
         F: FnOnce(AuthorizedRequest) -> Fut,
@@ -1615,10 +1654,13 @@ impl GatewayGuard {
             .unwrap_or(Err(ErrorCode::DependencyUnavailable))
         };
         let consume = !execution_limit.is_zero() && admitted.charge_policy.consumes(&result);
+        let defer_finished = consume
+            && (admitted.headless_workspace.is_some() || (result.is_ok() && publication.is_some()));
         let completion = ReadCompletion {
             reservation: reservation.as_ref(),
             consume,
             error: result.as_ref().err().copied(),
+            defer_finished,
         };
         let settled = tokio::time::timeout(
             self.settings.finalize_timeout,
@@ -1626,22 +1668,63 @@ impl GatewayGuard {
         )
         .await
         .map_err(|_| ErrorCode::DependencyUnavailable)??;
-        if consume && !settled {
-            return Err(ErrorCode::Conflict);
+        let result = if consume && !settled {
+            Err(ErrorCode::Conflict)
+        } else {
+            result
+        };
+        if !defer_finished {
+            return result;
         }
-        // ADR-0142 H2: settlement can wait after the read's last authorization check.
-        if consume
-            && admitted.headless_workspace.is_some()
-            && let Err(code) = tokio::time::timeout(
-                self.settings.finalize_timeout,
-                self.recheck_headless_read(context, admitted),
-            )
-            .await
-            .unwrap_or(Err(ErrorCode::DependencyUnavailable))
-        {
-            return self.denied(context, operation, admitted, code).await;
-        }
+        // ADR-0142 H2: settlement and reference assembly can wait after admission.
+        let result = if settled {
+            self.publish_read(context, operation, admitted, result, publication)
+                .await
+        } else {
+            result
+        };
+        tokio::time::timeout(
+            self.settings.finalize_timeout,
+            self.audit(
+                context,
+                &admitted.network,
+                Some(admitted.request.authorization()),
+                McpAuditAction::McpRequestFinished,
+                operation.operation_key(),
+                result.as_ref().err().copied(),
+            ),
+        )
+        .await
+        .map_err(|_| ErrorCode::DependencyUnavailable)??;
         result
+    }
+
+    async fn publish_read<T>(
+        &self,
+        context: &McpHttpContext,
+        operation: &OperationDescriptor,
+        admitted: &AdmittedOperation,
+        result: Result<T, ErrorCode>,
+        publication: Option<ReadPublication<'_, T>>,
+    ) -> Result<T, ErrorCode> {
+        tokio::time::timeout(
+            self.settings.finalize_timeout,
+            self.recheck_headless_read(context, admitted),
+        )
+        .await
+        .map_err(|_| ErrorCode::DependencyUnavailable)??;
+        let value = result?;
+        let Some(publish) = publication else {
+            return Ok(value);
+        };
+        let value = publish(admitted.request.clone(), value).await;
+        tokio::time::timeout(
+            self.settings.finalize_timeout,
+            self.recheck_read_scope(context, operation, &admitted.request),
+        )
+        .await
+        .map_err(|_| ErrorCode::DependencyUnavailable)??;
+        Ok(value)
     }
 
     async fn recheck_headless_read(
@@ -1725,7 +1808,11 @@ impl GatewayGuard {
             context,
             &admitted.network,
             Some(admitted.request.authorization()),
-            McpAuditAction::McpRequestFinished,
+            if completion.defer_finished {
+                McpAuditAction::McpQuotaConsumed
+            } else {
+                McpAuditAction::McpRequestFinished
+            },
             operation.operation_key(),
             completion.error,
         );

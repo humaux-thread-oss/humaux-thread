@@ -333,7 +333,6 @@ impl VerifiedCredential {
         self.workspace_id
     }
 
-    /// ADR-0142 S-M2: the read-only workspace PAT profile carries one grant.
     pub fn workspace_read_only_pat(&self) -> Option<WorkspaceId> {
         self.workspace_id.filter(|_| {
             self.authorization.user_id().is_some()

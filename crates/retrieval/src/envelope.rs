@@ -1,6 +1,6 @@
 //! `retrieval::envelope` — §23 Recall Result Envelope.
 //! Depends-on: crates=[humaux-domain, humaux-telemetry, serde, serde_json]; services=[]; env=[]; modules=[domain::context::budget_views, domain::error, domain::grounding_read, retrieval::compiler, retrieval::completeness, retrieval::planner, retrieval::request, telemetry::degrade]
-//! Called-by: [adapters::context_repo, adapters::processing_status, adapters::read_materialize, adapters::retrieve, application::continuity, application::recall_read, gateway::context, gateway::memory, gateway::recall, retrieval::compiler, retrieval::completeness, retrieval::rerank, retrieval::signals, tests]
+//! Called-by: [adapters::context_repo, adapters::processing_status, adapters::read_materialize, adapters::retrieve, application::continuity, application::recall_read, gateway::context, gateway::mcp_application, gateway::memory, gateway::recall, retrieval::compiler, retrieval::completeness, retrieval::rerank, retrieval::signals, tests]
 //! Invariants: [A2 compares the Qdrant point count with the ledger's ProjectionReads points, never with ticket
 //!   counts (ADR-0057 D-A); build_projection_block is the only place completeness_ratio / current are computed
 //!   and the only producer of PROJECTION_INVISIBLE_LOSS / PROJECTION_LAG, composed loss-then-lag (ADR-0057 D-E);
@@ -795,7 +795,7 @@ pub struct CompletenessInputs<'a> {
 
 /// A fully validated outcome whose final metric is still pending downstream acceptance.
 ///
-/// The value cannot be cloned or inspected before [`Self::finish`] consumes it. Dropping this
+/// Only [`Self::finish`] exposes the final value. Dropping this
 /// token deliberately records nothing: an output that did not survive its final schema and
 /// transaction boundary is not a final retrieval result.
 #[must_use = "call PendingEnvelope::finish only after the caller's final acceptance boundary"]
@@ -807,6 +807,18 @@ pub struct PendingEnvelope<T> {
 }
 
 impl<T> PendingEnvelope<T> {
+    pub async fn prepare<U, Fut>(self, prepare: impl FnOnce(T) -> Fut) -> PendingEnvelope<U>
+    where
+        Fut: Future<Output = U>,
+    {
+        PendingEnvelope {
+            value: prepare(self.value).await,
+            class: self.class,
+            intent: self.intent,
+            sparse_only: self.sparse_only,
+        }
+    }
+
     /// Commits the one observable final classification after the caller has accepted its output.
     /// The caller supplies the observer for the final class, reason, and returned-envelope intent
     /// (§41.2 "envelope returns", the §53.5 INV-1 denominator; ADR-0061 D-C).

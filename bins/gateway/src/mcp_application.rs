@@ -1,5 +1,5 @@
 //! `gateway::mcp_application` — Gateway implementation of the native MCP application port.
-//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-protocol, humaux-telemetry, humaux-testkit, postgres, serde, serde_json, time, tokio, uuid]; services=[PostgreSQL(role_gateway) r=[private.memory_records] w=[control.w2_test_request_intervals] x=[private.publish_continuity_facet, private.register_continuity_project], HTTP(gateway)]; env=[HUMAUX_CONTINUITY_DIRECT_PREAUTH_SAME_KEY, HUMAUX_CONTINUITY_W2_BARRIER_RUN_ID, HUMAUX_CONTINUITY_W2_BARRIER_SIDE]; modules=[application::confirm, application::continuity, application::coordination, application::distill, application::lifecycle_execution, application::recall_read, application::remember, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::coordination, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::note, domain::source, domain::subject, gateway::bootstrap, gateway::context, gateway::continuity, gateway::guard, gateway::memory, gateway::recall, gateway::remember, protocol::mcp, protocol::mcp_catalog, telemetry::metrics]
+//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-protocol, humaux-retrieval, humaux-telemetry, humaux-testkit, postgres, serde, serde_json, time, tokio, uuid]; services=[PostgreSQL(role_gateway) r=[private.memory_records] w=[control.w2_test_request_intervals] x=[private.publish_continuity_facet, private.register_continuity_project], HTTP(gateway)]; env=[HUMAUX_CONTINUITY_DIRECT_PREAUTH_SAME_KEY, HUMAUX_CONTINUITY_W2_BARRIER_RUN_ID, HUMAUX_CONTINUITY_W2_BARRIER_SIDE]; modules=[application::confirm, application::continuity, application::coordination, application::distill, application::lifecycle_execution, application::recall_read, application::remember, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::coordination, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::note, domain::source, domain::subject, gateway::bootstrap, gateway::context, gateway::continuity, gateway::guard, gateway::memory, gateway::recall, gateway::remember, protocol::mcp, protocol::mcp_catalog, retrieval::envelope, telemetry::metrics]
 //! Called-by: [gateway::bootstrap, tests]
 //! Invariants: [no path mints and accepts in one call; the canonical catalog validates wire arguments before dispatch runs; a valid contract with no local implementation is denied by GatewayGuard, never silently no-op'd]
 //! Spec: Baseline §33.10; §34.0.1; §78.1; ADR-0030; ADR-0031
@@ -67,6 +67,7 @@ use humaux_protocol::{
     mcp::{McpApplication, McpHttpContext, McpOperation, McpToolArguments, ToolName, ToolOutput},
     mcp_catalog::{CanonicalCatalog, OperationDescriptor},
 };
+use humaux_retrieval::envelope::PendingEnvelope;
 use humaux_telemetry::metrics::record_final_classification;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json, value::RawValue};
@@ -89,7 +90,7 @@ use crate::{
     continuity,
     guard::{
         AtomicRememberOp, AuthorizedRequest, ConfirmGate, ConfirmedOutcome, ConfirmedWrite,
-        GatewayGuard, PreMint,
+        GatewayGuard, PreMint, ReadPublication,
     },
     memory,
     recall::{self, RecallSearchRequest, SemanticRecallRuntime},
@@ -983,16 +984,37 @@ impl GatewayMcpApplication {
         let reads = self.context_recall_reads.clone();
         let bootstrap = self.context_bootstrap.clone();
         let catalog = self.catalog.clone();
-        let (pending, startup) = self
+        let publication = reference.map(|reference| {
+            let publish: ReadPublication<'_, PendingEnvelope<(ToolOutput, u32)>> =
+                Box::new(move |request, pending| {
+                    Box::pin(async move {
+                        pending
+                            .prepare(|(base, remaining)| async move {
+                                let packaged = self
+                                    .append_startup_reference(
+                                        base,
+                                        request,
+                                        requested_task,
+                                        reference,
+                                        remaining,
+                                    )
+                                    .await;
+                                (packaged, remaining)
+                            })
+                            .await
+                    })
+                });
+            publish
+        });
+        let pending = self
             .guard
-            .run_local_read(
+            .run_local_read_with_publication(
                 context,
                 operation,
                 requested_workspace,
                 raw_arguments,
                 move |request| async move {
-                    let startup = reference.map(|reference| (request.clone(), reference));
-                    let pending = context::assemble(
+                    context::assemble(
                         reads,
                         request.authorization().clone(),
                         request.workspace_id(),
@@ -1007,20 +1029,12 @@ impl GatewayMcpApplication {
                             Ok((output(value)?, remaining))
                         },
                     )
-                    .await?;
-                    Ok((pending, startup))
+                    .await
                 },
+                publication,
             )
             .await?;
-        // Failed output validation, quota settlement or audit drops the pending result.
-        // Only the accepted result may publish its final completeness metric.
-        let (base, remaining) = pending.finish(record_final_classification);
-        let Some((request, reference)) = startup else {
-            return Ok(base);
-        };
-        Ok(self
-            .append_startup_reference(base, request, requested_task, reference, remaining)
-            .await)
+        Ok(pending.finish(record_final_classification).0)
     }
 
     /// ADR-0142 S-H1a: the launcher owns the read slot and supplies the previously bound kickoff.
