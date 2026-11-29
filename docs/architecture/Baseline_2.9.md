@@ -7459,6 +7459,10 @@ coordinate
 
 Tool name、input/output JSON Schema 有 contract lock + fingerprint，不为 OpenAI/Claude/Qwen/Cursor 分叉业务 schema。`memory` 聚合 get/enumerate/correct/supersede/pin/archive；`coordinate` 聚合 task/lease/lock/canvas/handoff；`code` 聚合 repository/index/search/impact。
 
+- `mcp_contract_lock_sha256` = `dcc36c7fa32397d5d4826e554b5fcd227bdc24d760b849dbf90fb030e01fef99`
+
+必需 CI 的 `mcp-contract-lock` 先验证 `contracts/mcp/contract-lock.json` 全文的 SHA-256，再验证其中固定的 manifest 和 schema 源文件。两个 HTTP profile 的 SDK 验收使用同一份经过冻结的工具清单散列。更新冻结值须符合 §78.6。
+
 ## 33.2 Lowest Common Denominator = Tools
 
 现实客户端支持深度不同：

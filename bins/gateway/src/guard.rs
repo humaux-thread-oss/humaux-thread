@@ -94,6 +94,7 @@ pub struct GuardRatePolicies {
 #[derive(Clone)]
 pub struct AuthorizedRequest {
     authorization: AuthorizationScope,
+    authorization_epoch: i64,
     workspace_id: Option<WorkspaceId>,
     request_id: Uuid,
 }
@@ -101,6 +102,9 @@ pub struct AuthorizedRequest {
 impl AuthorizedRequest {
     pub fn authorization(&self) -> &AuthorizationScope {
         &self.authorization
+    }
+    pub(crate) fn authorization_epoch(&self) -> i64 {
+        self.authorization_epoch
     }
     pub fn workspace_id(&self) -> Option<WorkspaceId> {
         self.workspace_id
@@ -802,6 +806,31 @@ impl GatewayGuard {
         result
     }
 
+    pub(crate) async fn recheck_read_scope(
+        &self,
+        context: &McpHttpContext,
+        operation: &OperationDescriptor,
+        request: &AuthorizedRequest,
+    ) -> Result<(), ErrorCode> {
+        let network = self.network(context);
+        let credential = self
+            .authenticate_bearer(context.authorization(), network.client_ip, context)
+            .await?;
+        let current = Self::authorize_bearer(
+            &credential,
+            operation.required_scope(),
+            request.workspace_id,
+            context,
+        )?;
+        if current != request.authorization
+            || credential.authorization_epoch() != request.authorization_epoch
+            || !self.network_allowed(&network, Some(&current))
+        {
+            return Err(ErrorCode::Forbidden);
+        }
+        Ok(())
+    }
+
     /// A non-destructive admitted write (§6.1.3 / ADR-0028 D-F: the `SubjectWriteOp` registry
     /// ops — `memory.subject_register` / `memory.subject_link_key`; ADR-0078 Q10: the five
     /// `coordinate.task_*` ops; ADR-0094 D-A: `continuity.publish`). Same admission, rate,
@@ -1473,6 +1502,7 @@ impl GatewayGuard {
         };
         let request = AuthorizedRequest {
             authorization: auth,
+            authorization_epoch: credential.authorization_epoch(),
             workspace_id: routed_workspace,
             request_id: context.request_id(),
         };

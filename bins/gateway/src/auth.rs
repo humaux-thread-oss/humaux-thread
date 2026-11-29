@@ -57,6 +57,10 @@ impl AuthenticatedBearer {
         self.0.bound_workspace_id()
     }
 
+    pub fn authorization_epoch(&self) -> i64 {
+        self.0.route_hint().routing_revoke_epoch
+    }
+
     /// Narrow the authenticated binding for a single operation.
     pub fn authorize(
         &self,
