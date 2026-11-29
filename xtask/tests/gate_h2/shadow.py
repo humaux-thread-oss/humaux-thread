@@ -319,10 +319,12 @@ def i888_production_check(report):
     origins = {(begin, start) for site, begin, start in report["transaction_origins"]
                if any(site == key for key, *_ in doors)}
     assert len(origins) == 1 and origins.pop()[1][0] == source, "OAuth begin origin missing or ambiguous"
-    assert any(kind == "associated-call" and resolution == "selected"
-               and key[0] == "bins/gateway/src/bootstrap.rs"
-               and key[4][0] == "crates/adapters/src/continuity_repo.rs" and key[3].endswith("::new")
-               for key, kind, resolution, *_ in report["evidence"]), "gateway constructor definition missing"
+    continuity = "crates/adapters/src/continuity_repo.rs"
+    constructor = "humaux_adapters::continuity_repo::{impl#0}::new"
+    calls = [key for key, kind, resolution, *_ in report["evidence"]
+             if kind == "associated-call" and resolution == "selected"
+             and key[0] == key[4][0] == continuity and key[3] == constructor]
+    assert len(calls) == 1, f"continuity publication constructor definition missing or ambiguous: {calls}"
     assert report["before"] == report["after"] + sum(count for _, count in report["before_minus_after"])
     assert not report["after_minus_before"]
 
