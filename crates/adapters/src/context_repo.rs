@@ -60,8 +60,8 @@ use crate::postgres::RuntimeDbPool;
 use crate::quota_repo::{self, ReservationStatus, ReserveResult};
 use crate::read_gate::{ReadAuthorization, readable_memory_ids};
 use crate::read_materialize::{
-    GateReadable, final_memory_ids_with_readable_in_txn, materialize_context_overlay_in_txn,
-    materialize_final_bodies_in_txn,
+    CustomerContext, GateReadable, context_customer_in_txn, final_memory_ids_with_readable_in_txn,
+    materialize_context_bodies_in_txn,
 };
 use crate::request_guard_repo::{self, AuditTenant};
 use crate::retrieve::{
@@ -1052,10 +1052,22 @@ pub(crate) async fn fetch_frozen_in_txn(
 ) -> Result<FrozenReads, ErrorCode> {
     let (authorization, scope) = canonical_scope(authorization.read_gate_scope(), requested_scope)?;
     set_authorization_local(txn, &authorization).await?;
-    let outcomes = run_selectors_in_txn(txn, &authorization, &scope).await?;
+    fetch_frozen_lanes_in_txn(txn, &authorization, &scope, None).await
+}
+
+async fn fetch_frozen_lanes_in_txn(
+    txn: &mut Txn<'_>,
+    authorization: &AuthorizationScope,
+    scope: &Scope,
+    customer: Option<&CustomerContext>,
+) -> Result<FrozenReads, ErrorCode> {
+    let mut outcomes = run_selectors_in_txn(txn, authorization, scope).await?;
+    if let Some(customer) = customer {
+        qualify_mandatory_in_txn(txn, scope.tenant_id.0, customer, &mut outcomes).await?;
+    }
     let mandatory = MandatoryLane::from_selectors(outcomes)?;
 
-    let pinned = fetch_pinned_in_txn(txn, &authorization, &scope).await?;
+    let pinned = fetch_pinned_in_txn(txn, authorization, scope, customer).await?;
 
     // 快照身份：同一事务内取。seq（xmin）是 fingerprint 轴——必要非充分；
     // token（完整 snapshot）才是「同快照 ⇒ 同字节」的充分条件（见 FrozenReads doc）。
@@ -1080,6 +1092,38 @@ pub(crate) async fn fetch_frozen_in_txn(
         context_snapshot_seq: seq,
         snapshot_token_sha256,
     })
+}
+
+async fn qualify_mandatory_in_txn(
+    txn: &mut Txn<'_>,
+    tenant: Uuid,
+    customer: &CustomerContext,
+    outcomes: &mut [SelectorOutcome; 5],
+) -> Result<(), ErrorCode> {
+    let candidates: Vec<_> = outcomes
+        .iter()
+        .filter_map(|outcome| match outcome {
+            SelectorOutcome::Ran { candidate_ids, .. } => Some(candidate_ids),
+            SelectorOutcome::Unavailable { .. } => None,
+        })
+        .flatten()
+        .map(|id| id.0)
+        .collect();
+    let eligible = customer.eligible(txn, tenant, &candidates, true).await?;
+    for outcome in outcomes {
+        if let SelectorOutcome::Ran {
+            candidate_ids,
+            rows,
+            needs_verification,
+            ..
+        } = outcome
+        {
+            candidate_ids.retain(|id| eligible.contains(&id.0));
+            rows.retain(|row| eligible.contains(&row.memory_id().0));
+            needs_verification.retain(|row| eligible.contains(&row.memory_id.0));
+        }
+    }
+    Ok(())
 }
 
 use humaux_application::recall_read::StreamPipelineCounts;
@@ -1724,7 +1768,7 @@ async fn assemble_materialized_snapshot(
         validated_key,
         consistency_token,
     } = request;
-    let (narrowed, _) = canonical_scope(authorization, scope)?;
+    let (narrowed, canonical) = canonical_scope(authorization, scope)?;
     materialized_identity(scope, expected_family, validated_key)?;
     let mut txn = pool
         .pool()
@@ -1746,7 +1790,10 @@ async fn assemble_materialized_snapshot(
     } else {
         (authorization, None)
     };
-    let frozen = fetch_frozen_in_txn(&mut txn, authorization, scope).await?;
+    set_authorization_local(&mut txn, &narrowed).await?;
+    let customer = context_customer_in_txn(&mut txn, &narrowed, canonical.task_id).await?;
+    let frozen =
+        fetch_frozen_lanes_in_txn(&mut txn, &narrowed, &canonical, Some(&customer)).await?;
     let frozen = ClosedFrozenReads(frozen).prepare(ContextBudget::from(budget));
     let ids = if frozen.reservation.is_ok() {
         frozen
@@ -1758,32 +1805,25 @@ async fn assemble_materialized_snapshot(
     } else {
         Vec::new()
     };
-    let bodies = if let Some(claims) = claims.filter(|_| frozen.reservation.is_ok()) {
+    let (key, overlay) = if let Some(claims) = claims.filter(|_| frozen.reservation.is_ok()) {
         let key = expected_family.with_version(claims.projection_version);
         let overlay = pg_delta_overlay_in_txn(&mut txn, authorization, &key, 0, claims.stream_seq)
             .await
             .map_err(|error| HydrateRefusal::from(error).error_code())?;
-        materialize_context_overlay_in_txn(
-            &mut txn,
-            authorization,
-            expected_family,
-            &key,
-            &ids,
-            &overlay,
-            scope.task_id,
-        )
-        .await?
+        (key, overlay)
     } else {
-        materialize_final_bodies_in_txn(
-            &mut txn,
-            authorization,
-            expected_family,
-            validated_key,
-            &ids,
-            &[],
-        )
-        .await?
+        (validated_key.clone(), Vec::new())
     };
+    let bodies = materialize_context_bodies_in_txn(
+        &mut txn,
+        authorization,
+        expected_family,
+        &key,
+        &ids,
+        &overlay,
+        (canonical.task_id, &customer),
+    )
+    .await?;
     let (handoff, outcome) = assemble_prepared_context(frozen, context_supplements(&bodies));
     if handoff.context_snapshot_seq != bodies.snapshot.context_snapshot_seq
         || handoff.snapshot_token_sha256 != bodies.snapshot.snapshot_token_sha256
@@ -1816,6 +1856,7 @@ async fn fetch_pinned_in_txn(
     txn: &mut Txn<'_>,
     authorization: &AuthorizationScope,
     scope: &Scope,
+    customer: Option<&CustomerContext>,
 ) -> Result<PinnedLane, ErrorCode> {
     let (kinds, ids) = scope_chain_params(scope);
     let where_clause = "m.tenant_id = $1 AND m.status = 'active' AND m.superseded_by IS NULL \
@@ -1843,7 +1884,15 @@ async fn fetch_pinned_in_txn(
         .into_iter()
         .map(|row| row.try_get("memory_id").map_err(|_| ErrorCode::Internal))
         .collect::<Result<_, _>>()?;
-    let expected_ids = readable_memory_ids(txn, authorization, &candidate_ids).await?;
+    let mut expected_ids = readable_memory_ids(txn, authorization, &candidate_ids).await?;
+    if let Some(customer) = customer {
+        expected_ids = customer
+            .eligible(txn, scope.tenant_id.0, &candidate_ids, true)
+            .await?
+            .intersection(&expected_ids)
+            .copied()
+            .collect();
+    }
 
     let rows = sqlx::query(&format!(
         "SELECT m.memory_id, m.authority_class, {EST_TOKENS_EXPR} AS est_tokens, \
