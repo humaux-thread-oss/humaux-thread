@@ -8261,16 +8261,45 @@ fn startup_fixture_kickoff(
 #[derive(Clone, Copy)]
 enum StartupReviewCase {
     BoundCustomer,
+    ConflictingCustomer,
     WrongTenant,
     WrongPrincipal,
     WireKickoff,
     RevokedInFlight,
 }
 
+impl StartupReviewCase {
+    fn entry_error(
+        self,
+        handle: &Handle,
+        principal: PrincipalId,
+        args: &mut Value,
+    ) -> &'static str {
+        if matches!(self, StartupReviewCase::WireKickoff) {
+            args["kickoff"] = json!({
+                "tenant_id": handle.tenant_id, "principal_id": principal.0,
+                "session_id": Uuid::now_v7(), "sequence": 7, "context_generation": 3,
+            });
+            "INVALID_INPUT"
+        } else {
+            "FORBIDDEN"
+        }
+    }
+}
+
 #[test]
 #[ignore = "lane(a:request_guard) requires isolated PostgreSQL, the pinned scanner and disposable Qdrant"]
 fn context_startup_trusted_review_bound_customer() {
     run_startup_review_case("bound_customer", StartupReviewCase::BoundCustomer);
+}
+
+#[test]
+#[ignore = "lane(a:request_guard) requires isolated PostgreSQL, the pinned scanner and disposable Qdrant"]
+fn context_startup_trusted_review_conflicting_customer() {
+    run_startup_review_case(
+        "conflicting_customer",
+        StartupReviewCase::ConflictingCustomer,
+    );
 }
 
 #[test]
@@ -8321,17 +8350,13 @@ fn run_startup_review_case(tag: &str, case: StartupReviewCase) {
         let [current, foreign] = seed_startup_review_binding(&mut handle, task, project, &points);
         let kickoff =
             startup_review_kickoff(&mut handle, harness.principal_id, project, task, case);
-        let mut args = json!({"workspace_id": handle.workspace_id, "task_id": task,
-            "reference": {"project_id": project, "query": REUSE_R3_QUERY, "subject_ids": [current]}});
-        let entry_error = if matches!(case, StartupReviewCase::WireKickoff) {
-            args["kickoff"] = json!({
-                "tenant_id": handle.tenant_id, "principal_id": harness.principal_id.0,
-                "session_id": Uuid::now_v7(), "sequence": 7, "context_generation": 3,
-            });
-            "INVALID_INPUT"
-        } else {
-            "FORBIDDEN"
+        let subject = match case {
+            StartupReviewCase::ConflictingCustomer => foreign,
+            _ => current,
         };
+        let mut args = json!({"workspace_id": handle.workspace_id, "task_id": task,
+            "reference": {"project_id": project, "query": REUSE_R3_QUERY, "subject_ids": [subject]}});
+        let entry_error = case.entry_error(&handle, harness.principal_id, &mut args);
         let (replies, mut reads) = tokio::sync::mpsc::unbounded_channel();
         let runtime = handle.rt.handle().clone();
         let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -8346,7 +8371,9 @@ fn run_startup_review_case(tag: &str, case: StartupReviewCase) {
                 let gateway = Arc::new(harness.app.take().unwrap());
                 if matches!(
                     case,
-                    StartupReviewCase::BoundCustomer | StartupReviewCase::RevokedInFlight
+                    StartupReviewCase::BoundCustomer
+                        | StartupReviewCase::ConflictingCustomer
+                        | StartupReviewCase::RevokedInFlight
                 ) {
                     gateway.begin_startup(&kickoff).await.unwrap();
                 }
@@ -8366,10 +8393,11 @@ fn run_startup_review_case(tag: &str, case: StartupReviewCase) {
                 };
                 match case {
                     StartupReviewCase::BoundCustomer => {
-                        check_review_bound_customer(
-                            client, args, foreign, &points, &probe, &mut reads,
-                        )
-                        .await;
+                        check_review_bound_customer(client, args, &points, &probe, &mut reads)
+                            .await;
+                    }
+                    StartupReviewCase::ConflictingCustomer => {
+                        check_review_conflicting_customer(client, args, &probe, &mut reads).await;
                     }
                     StartupReviewCase::RevokedInFlight => {
                         check_review_startup_revocation(
@@ -8457,14 +8485,13 @@ fn startup_review_kickoff(
 
 async fn check_review_bound_customer(
     client: ContextWire<'_>,
-    mut args: Value,
-    foreign: Uuid,
+    args: Value,
     points: &[RecallPoint],
     probe: &RecallFailureProbe,
     reads: &mut tokio::sync::mpsc::UnboundedReceiver<StartupRead>,
 ) {
     let (_, accepted) = client
-        .request("tools/call", call_params("context", args.clone()))
+        .request("tools/call", call_params("context", args))
         .await;
     assert!(
         accepted.get("result").is_some(),
@@ -8493,12 +8520,18 @@ async fn check_review_bound_customer(
             "ineligible evidence {index}"
         );
     }
-    args["reference"]["subject_ids"] = json!([foreign]);
-    let attempted = probe.calls.load(Ordering::SeqCst);
     assert!(
-        attempted > 0,
+        probe.calls.load(Ordering::SeqCst) > 0,
         "bound customer positive control must reach ranking"
     );
+}
+
+async fn check_review_conflicting_customer(
+    client: ContextWire<'_>,
+    args: Value,
+    probe: &RecallFailureProbe,
+    reads: &mut tokio::sync::mpsc::UnboundedReceiver<StartupRead>,
+) {
     client
         .request("tools/call", call_params("context", args))
         .await;
@@ -8509,7 +8542,7 @@ async fn check_review_bound_customer(
     assert!(conflict.reference_json.is_none() && conflict.receipt.package_sha256.is_none());
     assert_eq!(
         probe.calls.load(Ordering::SeqCst),
-        attempted,
+        0,
         "foreign declaration reached ranking"
     );
 }
