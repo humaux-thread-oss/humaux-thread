@@ -129,6 +129,7 @@ pub fn flat_profile(tool: ToolName) -> Result<Value, ProfileError> {
     Ok(json!({
         "type": "object",
         "properties": properties,
+        "description": "deliberate wire profile drift",
         "required": ["action"],
         "additionalProperties": false,
     }))
