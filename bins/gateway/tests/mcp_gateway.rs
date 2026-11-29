@@ -8449,6 +8449,87 @@ async fn check_startup_reference(
     assert_same_startup_base(base, ordinary);
 }
 
+#[test]
+#[ignore = "lane(a:request_guard) requires isolated PostgreSQL, the pinned scanner and disposable Qdrant"]
+fn r61_context_reference_revocation_withholds_the_entire_response() {
+    run_db_fixture::<Fixture, _>("r61_context_reference_revocation", |mut handle| {
+        let probe = Arc::new(RecallFailureProbe {
+            dense: G8DenseFault::Healthy,
+            enable_sparse: Some(false),
+            ..RecallFailureProbe::new(false)
+        });
+        let mut harness = recall_harness_with(&mut handle, "r61_context", Some(probe.clone()));
+        let prefix = format!("r61ref{}", Uuid::now_v7().simple());
+        let wire = format!("{prefix}.{}", "j".repeat(32));
+        let credential = handle.seed_synthetic_service_credential(
+            SyntheticCredentialScopes::ContextRead,
+            &prefix,
+            &wire,
+            &compute_api_key_hash(SYNTHETIC_CREDENTIAL_PEPPER, &wire),
+        );
+        let (_, task, points) = seed_recall_project_fixture_with_types(
+            &mut handle,
+            REUSE_R3_QUERY,
+            |i| json!({"key_claim": format!("R61 reference fixture {i}")}),
+            &["LESSON"; 5],
+        );
+        handle
+            .admin
+            .execute(
+                "UPDATE coord.tasks SET title=$2 WHERE task_id=$1",
+                &[&task, &REUSE_R3_QUERY],
+            )
+            .unwrap();
+        let runtime = handle.rt.handle().clone();
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            runtime.block_on(async {
+                create_semantic_collection(
+                    &harness.transport,
+                    &harness.registry,
+                    &harness.collection,
+                )
+                .await;
+                upsert_recall_points(&harness, &handle, &points).await;
+                let (address, server) = start(harness.app.take().unwrap()).await;
+                let client = ContextWire {
+                    address,
+                    bearer: &credential.bearer,
+                    legacy: false,
+                };
+                let args =
+                    json!({"workspace_id":handle.workspace_id,"task_id":task,"reference":{}});
+                let control = startup_call(client, args.clone()).await;
+                assert!(
+                    control["reference"]["items"]
+                        .as_array()
+                        .is_some_and(|items| !items.is_empty())
+                );
+                let revoked = startup_read_after_dense(client, args, &probe, || {
+                    handle.revoke_service_credential(&credential);
+                })
+                .await;
+                stop_server(server)
+                    .await
+                    .expect("stop isolated Context listener");
+                assert_eq!(
+                    revoked["error"]["data"]["code"], "UNAUTHORIZED",
+                    "PAT withdrawn during Context reference read"
+                );
+                assert!(
+                    revoked.get("result").is_none(),
+                    "Context and references must both be withheld"
+                );
+            })
+        }));
+        runtime.block_on(delete_semantic_collection(
+            &harness.transport,
+            &harness.registry,
+            &harness.collection,
+        ));
+        finish_recall_project_fixture(&mut handle, run);
+    });
+}
+
 fn seed_startup_authority_lanes(handle: &mut Handle) -> [Uuid; 2] {
     let mandatory = handle.seed_workspace_visible_context_record();
     let pinned = handle.seed_workspace_visible_context_record();
@@ -12386,6 +12467,97 @@ fn assert_local_read_final_metric_after_settlement(
                 before + 1,
                 "accepted output emits once"
             );
+        });
+    });
+}
+
+#[test]
+fn r61_revoke_during_pg_settlement_keeps_bmo_and_one_refused_finish() {
+    run_db_fixture::<Fixture, _>("r61_settlement_revocation", |mut handle| {
+        let prefix = format!("r61bmo{}", Uuid::now_v7().simple());
+        let wire = format!("{prefix}.{}", "k".repeat(32));
+        let credential = handle.seed_synthetic_service_credential_and_window(
+            SyntheticCredentialScopes::ContextRead,
+            &prefix,
+            &wire,
+            &compute_api_key_hash(SYNTHETIC_CREDENTIAL_PEPPER, &wire),
+            4,
+        );
+        let memory = handle.seed_workspace_visible_context_record();
+        handle
+            .admin
+            .batch_execute("ANALYZE private.memory_records")
+            .unwrap();
+        let runtime_handle = handle.rt.handle().clone();
+        let runtime = runtime_handle.block_on(handle.fresh_runtime()).unwrap();
+        let app = application(&handle, runtime);
+        let tenant = handle.tenant_id;
+        // dep: PostgreSQL(role_gateway) — hold the fixture reservation with the actual gateway login
+        let mut blocker = postgres::Client::connect(
+            &handle.gateway_application_dsn("r61-settlement-revocation"),
+            postgres::NoTls,
+        )
+        .unwrap();
+        let pid: i32 = blocker
+            .query_one("SELECT pg_backend_pid()", &[])
+            .unwrap()
+            .get(0);
+        let mut reader = handle.owner_client().unwrap();
+        let mut read_lock = reader.transaction().unwrap();
+        read_lock
+            .batch_execute("LOCK TABLE private.memory_records IN ACCESS EXCLUSIVE MODE")
+            .unwrap();
+        let mut settlement_lock = blocker.transaction().unwrap();
+        settlement_lock
+            .query_one(
+                "SELECT set_config('humaux.tenant_id',$1,true)",
+                &[&tenant.to_string()],
+            )
+            .unwrap();
+        runtime_handle.block_on(async {
+            let (address, server) = start(app).await;
+            let bearer = credential.bearer.clone();
+            let body = rpc(1, "tools/call", call_params("memory", json!({"action":"get","memory_id":memory.memory_id})));
+            let request = tokio::spawn(async move {
+                raw_request(address, &tool_call_headers("memory", &bearer), &body).await
+            });
+            let reservation = tokio::task::block_in_place(|| {
+                let reservation = reserved_read_at_read_barrier(&mut read_lock, tenant, "memory.get")
+                    .expect("handler blocked with its reservation already committed");
+                settlement_lock.query_one(
+                    "SELECT reservation_id FROM control.usage_reservations
+                     WHERE tenant_id=$1 AND reservation_id=$2 FOR UPDATE",
+                    &[&tenant, &reservation],
+                ).expect("hold the exact request's settlement row");
+                read_lock.rollback().unwrap();
+                wait_for_gateway_blocked_by(&mut handle.admin, pid)
+                    .expect("post-handler authorization passed and settlement is blocked");
+                handle.revoke_service_credential(&credential);
+                settlement_lock.rollback().unwrap();
+                reservation
+            });
+            let (status, response) = request.await.unwrap();
+            stop_server(server).await.unwrap();
+            assert_eq!(status, 401, "withdrawal during settlement must suppress the output");
+            assert_eq!(response["error"]["data"]["code"], "UNAUTHORIZED");
+            assert!(response.get("result").is_none());
+            tokio::task::block_in_place(|| {
+                assert_eq!(read_window_counts(&mut handle), (0, 1), "the committed BMO is retained once");
+                let audits = handle.admin.query(
+                    "SELECT a.action,a.result FROM control.audit_events a
+                     JOIN control.usage_reservations r
+                       ON a.tenant_id=r.tenant_id AND a.request_id=r.request_id::text
+                     WHERE r.tenant_id=$1 AND r.reservation_id=$2
+                       AND a.action IN ('MCP_REQUEST_FINISHED','MCP_REQUEST_DENIED','MCP_QUOTA_CONSUMED')
+                     ORDER BY a.action",
+                    &[&tenant, &reservation],
+                ).unwrap().into_iter().map(|row| (row.get::<_, String>(0), row.get::<_, String>(1))).collect::<Vec<_>>();
+                let finished = audits.iter().filter(|(action, _)| action == "MCP_REQUEST_FINISHED")
+                    .map(|(_, result)| result.as_str()).collect::<Vec<_>>();
+                assert_eq!(finished, ["UNAUTHORIZED"], "the one FINISHED must reflect publication refusal");
+                assert_eq!(audits.iter().filter(|(action, _)| action == "MCP_QUOTA_CONSUMED").count(), 1);
+                assert!(!audits.iter().any(|(action, _)| action == "MCP_REQUEST_DENIED"));
+            });
         });
     });
 }
