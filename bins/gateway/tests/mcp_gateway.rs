@@ -8396,8 +8396,10 @@ async fn check_startup_ryw(
         ]
         .map(|(receipt, label)| seed_startup_overlay_memory(handle, receipt, label, own))
     });
+    let pending_customer =
+        remember_startup_receipt(client, workspace, 63, "R3 customer temporary", vec![own]).await;
     let pending =
-        remember_startup_receipt(client, workspace, 63, "R3 still temporary", vec![own]).await;
+        remember_startup_receipt(client, workspace, 64, "R3 still temporary", vec![]).await;
     let wire = RecallProjectWire {
         address: client.address,
         bearer: client.bearer,
@@ -8426,7 +8428,13 @@ async fn check_startup_ryw(
             "processing_state": "ISSUED",
             "payload": "R3 still temporary"
         }]),
-        "existing Context uses the valid receipt for pending unlinked Evidence"
+        "customer-free Context uses the valid receipt for eligible pending Evidence"
+    );
+    let serialized = base.to_string();
+    assert!(!serialized.contains("R3 customer temporary"), "{base}");
+    assert!(
+        !serialized.contains(pending_customer["evidence_id"].as_str().unwrap()),
+        "{base}"
     );
     let mut opted_in = ordinary;
     opted_in["reference"] = json!({"query":REUSE_R3_QUERY,"project_id":current});
@@ -8507,7 +8515,7 @@ fn context_strict_recent_uses_confirmed_task_customer() {
                     coord_repo::claim(&pool, &owner, TaskId(tasks[1]), Duration::from_secs(300))
                         .await
                         .unwrap();
-                check_recent_task_customer(
+                let receipt = check_recent_task_customer(
                     &mut handle,
                     wire,
                     project,
@@ -8518,6 +8526,15 @@ fn context_strict_recent_uses_confirmed_task_customer() {
                         (first.task_run_id.0, first.fencing_token.0),
                         (second.task_run_id.0, second.fencing_token.0),
                     ],
+                )
+                .await;
+                check_context_protected_customer(
+                    &mut handle,
+                    wire,
+                    project,
+                    tasks[0],
+                    customers,
+                    &receipt,
                 )
                 .await;
                 stop_server(server).await.expect("server shutdown");
@@ -8562,7 +8579,7 @@ async fn check_recent_task_customer(
     mandatory: Uuid,
     [own, other]: [Uuid; 2],
     [same_run, other_run]: [(Uuid, i64); 2],
-) {
+) -> Value {
     let workspace = handle.workspace_id;
     let allowed =
         put_recent_task_evidence(wire, workspace, same_run, "B2 own recent", &[own]).await;
@@ -8619,10 +8636,8 @@ async fn check_recent_task_customer(
             "evidence_id": allowed["evidence_id"], "processing_state": "ISSUED", "payload": "B2 own recent"
         }])
     );
-    assert_eq!(
-        base["handoff"]["mandatory"][0]["memory_id"],
-        json!(mandatory)
-    );
+    let mandatory_id = &base["handoff"]["mandatory"][0]["memory_id"];
+    assert_eq!(mandatory_id, &json!(mandatory));
     assert_eq!(base["content"]["items"][0]["memory_id"], json!(mandatory));
     assert_eq!(base["content"]["items"][1]["memory_id"], json!(allowed_id));
     assert_eq!(base["content"]["completeness"]["returned"], 2);
@@ -8661,6 +8676,200 @@ async fn check_recent_task_customer(
         mandatory,
     )
     .await;
+    allowed_link
+}
+
+async fn check_context_protected_customer(
+    handle: &mut Handle,
+    wire: ContextWire<'_>,
+    project: Uuid,
+    task: Uuid,
+    [own, other]: [Uuid; 2],
+    receipt: &Value,
+) {
+    let workspace = handle.workspace_id;
+    let args = json!({"workspace_id": workspace, "task_id": task});
+    let mut strict = args.clone();
+    strict["consistency_token"] = receipt["consistency_token"].clone();
+    let evidence_id = serde_json::from_value(receipt["evidence_id"].clone()).unwrap();
+    let (own_mandatory, own_pinned) = tokio::task::block_in_place(|| {
+        set_fixture_serving(handle, true);
+        change_startup_fixture_binding(handle, task, project, Some(own), &[own], evidence_id);
+        let mandatory = handle.seed_workspace_visible_context_record_with_content(
+            &json!({"title":"A own mandatory"}),
+        );
+        let pinned = handle
+            .seed_workspace_visible_context_record_with_content(&json!({"title":"A own pinned"}));
+        link_memory_subject(handle, mandatory.memory_id, own);
+        link_memory_subject(handle, pinned.memory_id, own);
+        pin_customer_fixture(handle, &pinned);
+        (mandatory.memory_id, pinned.memory_id)
+    });
+    let before = startup_call(wire, args.clone()).await;
+    let strict_before = startup_call(wire, strict.clone()).await;
+    for base in [&before, &strict_before] {
+        assert_eq!(base["handoff"]["counts"]["pinned_expected"], 1, "{base}");
+        let serialized = base.to_string();
+        for id in [own_mandatory, own_pinned] {
+            assert!(
+                serialized.contains(&id.to_string()),
+                "own bound Memory: {base}"
+            );
+        }
+        assert!(serialized.contains("A own mandatory"), "{base}");
+        assert!(serialized.contains("A own pinned"), "{base}");
+    }
+    let excluded = tokio::task::block_in_place(|| {
+        let foreign = handle.seed_workspace_visible_context_record_with_content(
+            &json!({"title":"A foreign title","summary":"A foreign summary","body":"A foreign body"}),
+        );
+        declare_fixture_evidence(handle, foreign.evidence_id, other);
+        let mixed = handle.seed_workspace_visible_context_record_with_content(
+            &json!({"title":"A mixed title","summary":"A mixed summary","body":"A mixed body"}),
+        );
+        link_memory_subject(handle, mixed.memory_id, own);
+        declare_fixture_evidence(handle, mixed.evidence_id, other);
+        pin_customer_fixture(handle, &mixed);
+        [foreign.memory_id, mixed.memory_id]
+    });
+    let requests = [(&before, &args), (&strict_before, &strict)];
+    for (base, request) in requests {
+        let after = startup_call(wire, request.clone()).await;
+        let serialized = after.to_string();
+        for id in excluded {
+            assert!(
+                !serialized.contains(&id.to_string()),
+                "ineligible protected ID: {after}"
+            );
+        }
+        assert!(
+            !serialized.contains("A foreign"),
+            "foreign material: {after}"
+        );
+        assert!(!serialized.contains("A mixed"), "mixed material: {after}");
+        assert_same_startup_base(base, after);
+    }
+    let identities = [own, own_mandatory, excluded[0]];
+    check_context_secret_sources(handle, wire, requests, identities).await;
+    tokio::task::block_in_place(|| {
+        change_startup_fixture_binding(handle, task, project, None, &[], evidence_id);
+    });
+    let unbound = startup_call(wire, args.clone()).await;
+    let mut declared = args;
+    declared["reference"] = json!({"subject_ids":[own]});
+    assert_same_startup_base(&unbound, startup_call(wire, declared).await);
+    let serialized = unbound.to_string();
+    assert!(
+        serialized.contains("operation receipt scoped context"),
+        "{unbound}"
+    );
+    for id in [own_mandatory, own_pinned, excluded[0], excluded[1]] {
+        assert!(
+            !serialized.contains(&id.to_string()),
+            "unbound protected ID: {unbound}"
+        );
+    }
+}
+
+async fn check_context_secret_sources(
+    handle: &mut Handle,
+    wire: ContextWire<'_>,
+    requests: [(&Value, &Value); 2],
+    [customer, own, foreign]: [Uuid; 3],
+) {
+    tokio::task::block_in_place(|| add_context_secret_source(handle, foreign));
+    for (base, request) in requests {
+        assert_same_startup_base(base, startup_call(wire, request.clone()).await);
+    }
+    check_excluded_secret_pin(handle, wire, requests[0].1, customer).await;
+    tokio::task::block_in_place(|| add_context_secret_source(handle, own));
+    for (_, request) in requests {
+        let (status, response) = wire
+            .request("tools/call", call_params("context", request.clone()))
+            .await;
+        assert_eq!(status, 200, "{response}");
+        assert_tool_error(&response, "DEPENDENCY_UNAVAILABLE");
+    }
+}
+
+async fn check_excluded_secret_pin(
+    handle: &mut Handle,
+    wire: ContextWire<'_>,
+    request: &Value,
+    customer: Uuid,
+) {
+    let memory = tokio::task::block_in_place(|| {
+        let record = handle.seed_workspace_visible_context_record_with_content(
+            &json!({"title":"A low authority pinned"}),
+        );
+        pin_customer_fixture(handle, &record);
+        link_memory_subject(handle, record.memory_id, customer);
+        assert_eq!(handle.admin.execute(
+            "UPDATE private.memory_records SET authority_class = 'PrivateKnowledge' WHERE memory_id = $1",
+            &[&record.memory_id],
+        ).unwrap(), 1);
+        record.memory_id
+    });
+    let before = startup_call(wire, request.clone()).await;
+    assert_eq!(before["handoff"]["counts"]["pinned_expected"], 2);
+    assert_eq!(before["handoff"]["counts"]["pinned_excluded"], 2);
+    assert_eq!(before["handoff"]["counts"]["pinned_returned"], 0);
+    assert!(!before.to_string().contains(&memory.to_string()));
+
+    tokio::task::block_in_place(|| add_context_secret_source(handle, memory));
+    let (status, after) = wire
+        .request("tools/call", call_params("context", request.clone()))
+        .await;
+    assert_eq!(status, 200, "{after}");
+    assert_eq!(
+        after["result"]["isError"], false,
+        "low authority Pinned remains excluded: {after}"
+    );
+    assert_same_startup_base(
+        &before,
+        assert_tool_response(&after, ToolName::Context).clone(),
+    );
+}
+
+fn add_context_secret_source(handle: &mut Handle, memory: Uuid) {
+    let evidence: Uuid = handle
+        .admin
+        .query_one(
+            "INSERT INTO private.evidence_objects
+            (tenant_id, evidence_kind, payload_sha256, data_class, origin_class,
+             visibility_class, visibility_workspace_id, reasoning_domain_id)
+         VALUES($1,'EVENT',$2,'SECRET_MATERIAL','DirectUserInput','WORKSPACE_SHARED',$3,$4)
+         RETURNING evidence_id",
+            &[
+                &handle.tenant_id,
+                &vec![1_u8; 32],
+                &handle.workspace_id,
+                &handle.reasoning_domain_id,
+            ],
+        )
+        .unwrap()
+        .get(0);
+    handle
+        .admin
+        .execute(
+            "INSERT INTO private.memory_evidence (memory_id,evidence_id,role,grounding_mode)
+         VALUES($1,$2,'SUPPORTING','SNAPSHOT')",
+            &[&memory, &evidence],
+        )
+        .unwrap();
+}
+
+fn pin_customer_fixture(handle: &mut Handle, record: &ScopedContextRecord) {
+    assert_eq!(
+        handle
+            .admin
+            .execute(
+                "UPDATE private.context_bindings SET mode = 'PINNED' WHERE context_binding_id = $1",
+                &[&record.binding_id],
+            )
+            .unwrap(),
+        1
+    );
 }
 
 async fn assert_recent_after_revocation(
