@@ -142,6 +142,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - writes `coord.startup_read_slots`
 - writes `coord.task_runs`
 - writes `coord.tasks`
+- executes `private.declared_project_visible`
 - service `PostgreSQL(any)`
 
 #### `adapters::coord_task_repo`
@@ -2027,6 +2028,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - writes `coord.startup_read_slots`
 - writes `coord.task_runs`
 - writes `coord.tasks`
+- executes `private.declared_project_visible`
 - service `PostgreSQL(any)`
 
 #### `adapters::coord_task_repo`
@@ -3033,6 +3035,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - writes `coord.startup_read_slots`
 - writes `coord.task_runs`
 - writes `coord.tasks`
+- executes `private.declared_project_visible`
 - service `PostgreSQL(any)`
 
 #### `adapters::coord_task_repo`
@@ -4459,6 +4462,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - writes `coord.startup_read_slots`
 - writes `coord.task_runs`
 - writes `coord.tasks`
+- executes `private.declared_project_visible`
 - service `PostgreSQL(any)`
 
 #### `adapters::coord_task_repo`
@@ -5367,6 +5371,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - writes `coord.startup_read_slots`
 - writes `coord.task_runs`
 - writes `coord.tasks`
+- executes `private.declared_project_visible`
 - service `PostgreSQL(any)`
 
 #### `adapters::coord_task_repo`
@@ -8708,6 +8713,7 @@ written by:
 - (no process): `adapters::tests::support::g8031_snapshot_fixture`
 - (no process): `adapters::tests::support::governance_ops`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
+- (no process): `gateway::tests::coordinate_task`
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::memory_get_frontier`
 - (no process): `gateway::tests::oauth_chooser`
@@ -8803,6 +8809,22 @@ executed by:
 - (no process): `gateway::tests::oauth_chooser`
 - process(humaux-gateway): `adapters::oauth_repo`
 
+### `coord.canvas_elements`
+read by:
+- (no process): `gateway::tests::coordinate_task`
+
+written by:
+
+executed by:
+
+### `coord.canvases`
+read by:
+- (no process): `gateway::tests::coordinate_task`
+
+written by:
+
+executed by:
+
 ### `coord.change_task_customer_binding`
 read by:
 
@@ -8834,6 +8856,30 @@ read by:
 
 written by:
 - (no process): `gateway::tests::oauth_flow`
+
+executed by:
+
+### `coord.handoffs`
+read by:
+- (no process): `gateway::tests::coordinate_task`
+
+written by:
+
+executed by:
+
+### `coord.leases`
+read by:
+- (no process): `gateway::tests::coordinate_task`
+
+written by:
+
+executed by:
+
+### `coord.locks`
+read by:
+- (no process): `gateway::tests::coordinate_task`
+
+written by:
 
 executed by:
 
@@ -8968,6 +9014,7 @@ executed by:
 ### `coord.workspace_unfiled_projects`
 read by:
 - (no process): `adapters::tests::coord_task_project`
+- (no process): `gateway::tests::coordinate_task`
 - process(cargo-xtask): `adapters::attribution_repo`
 - process(cargo-xtask): `adapters::read_materialize`
 - process(cargo-xtask): `maintenance::rls_check`
@@ -10957,20 +11004,25 @@ written by:
 executed by:
 - (no process): `adapters::tests::memory_attribution`
 - process(cargo-xtask): `adapters::attribution_repo`
+- process(cargo-xtask): `adapters::coord_repo`
 - process(cargo-xtask): `adapters::coord_task_repo`
 - process(cargo-xtask): `adapters::read_materialize`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::attribution_repo`
+- process(humaux-gateway): `adapters::coord_repo`
 - process(humaux-gateway): `adapters::coord_task_repo`
 - process(humaux-gateway): `adapters::read_materialize`
 - process(humaux-maintenance): `adapters::attribution_repo`
+- process(humaux-maintenance): `adapters::coord_repo`
 - process(humaux-maintenance): `adapters::coord_task_repo`
 - process(humaux-maintenance): `adapters::read_materialize`
 - process(humaux-maintenance): `maintenance::rls_check`
 - process(humaux-private-worker): `adapters::attribution_repo`
+- process(humaux-private-worker): `adapters::coord_repo`
 - process(humaux-private-worker): `adapters::coord_task_repo`
 - process(humaux-private-worker): `adapters::read_materialize`
 - process(humaux-retrieval-worker): `adapters::attribution_repo`
+- process(humaux-retrieval-worker): `adapters::coord_repo`
 - process(humaux-retrieval-worker): `adapters::coord_task_repo`
 - process(humaux-retrieval-worker): `adapters::read_materialize`
 
