@@ -387,6 +387,32 @@ modules:
 - `xtask::contract_impact`
 - `xtask::schedule_register`
 
+### `GITHUB_EVENT_NAME`
+- witness: literal
+- registry: raw
+
+kind:
+- runtime
+
+processes:
+- process(cargo-xtask)
+
+modules:
+- `xtask::contract_impact`
+
+### `GITHUB_EVENT_PATH`
+- witness: literal
+- registry: raw
+
+kind:
+- runtime
+
+processes:
+- process(cargo-xtask)
+
+modules:
+- `xtask::contract_impact`
+
 ### `GITLEAKS_CONFIG`
 - witness: literal
 - registry: raw

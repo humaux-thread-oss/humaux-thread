@@ -1,5 +1,5 @@
 //! `xtask::contract_impact` — G80-42 contract-impact-check: contract-changed blocks run their mandatory checkers.
-//! Depends-on: crates=[humaux-domain, serde_json]; services=[subprocess(git)]; env=[CARGO_MANIFEST_DIR, CI, GITHUB_ACTIONS]; modules=[domain::evidence]
+//! Depends-on: crates=[humaux-domain, serde_json]; services=[subprocess(git)]; env=[CARGO_MANIFEST_DIR, CI, GITHUB_ACTIONS, GITHUB_EVENT_NAME, GITHUB_EVENT_PATH]; modules=[domain::evidence]
 //! Called-by: [xtask::main]
 //! Invariants: [canonical block ids and the block→checker map are parsed live from spec §80.3, never hardcoded here]
 //! Spec: Baseline §80.3; §80.1
@@ -592,7 +592,7 @@ fn check_required_contract_steps(ci: &str) -> Result<(), String> {
     for (name, run) in [
         (
             "contract-impact",
-            "        run: cargo xtask contract-impact --base ${{ env.CONTRACT_IMPACT_BASE }}",
+            "        run: cargo xtask contract-impact",
         ),
         (
             MCP_LOCK_CHECKER,
@@ -716,26 +716,12 @@ fn evaluate_closure(
     out
 }
 
-/// §80.1 前言 / §57.1 第2条: verdict for "--base not provided", as a pure function of
-/// whether this is an actual CI run. Extracted (rather than inlined at the `std::env::var`
-/// call site) so the branching is unit-testable without mutating real process env vars —
-/// `run()` supplies the live `CI`/`GITHUB_ACTIONS` lookup, tests inject the bool directly.
-///
-/// In CI the merge-base is always computable (the checked-out ref has a base commit), so a
-/// missing `--base` there is a wiring gap between this checker and its caller, not a
-/// legitimate "被测对象尚未交付" not_applicable — silently skipping the closure would leave
-/// only the 7-block structural sentinel running in CI, exactly the "静默过期" shape §80.1
-/// warns about. Outside CI (a developer running the sentinel-only mode ad hoc) the object
-/// really is absent by choice, so not_applicable still applies there.
 fn missing_base_verdict(in_ci: bool) -> (bool, String) {
     if in_ci {
         (
             true,
-            "contract-impact closure: fail — missing object: --base <merge-base> not provided \
-             while running in CI (CI/GITHUB_ACTIONS env detected); merge-base is computable \
-             here, so this is a caller wiring gap, not a legitimate not_applicable — pass \
-             --base <merge-base sha> from the CI job"
-                .to_string(),
+            "contract-impact closure: fail — caller wiring gap: CI outside GitHub Actions must pass --base"
+                .to_owned(),
         )
     } else {
         (
@@ -747,22 +733,113 @@ fn missing_base_verdict(in_ci: bool) -> (bool, String) {
     }
 }
 
-fn parse_base_arg(args: &[String]) -> Option<String> {
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        if let Some(v) = a.strip_prefix("--base=") {
-            return Some(v.to_string());
-        }
-        if a == "--base" {
-            return it.next().cloned();
-        }
+fn parse_base_arg(args: &[String]) -> Result<Option<&str>, &'static str> {
+    let usage = "usage: cargo xtask contract-impact [--base <sha> | --print-base]";
+    match args {
+        [] => Ok(None),
+        [flag, base] if flag == "--base" && !base.is_empty() => Ok(Some(base)),
+        [flag] => flag
+            .strip_prefix("--base=")
+            .filter(|base| !base.is_empty())
+            .map(Some)
+            .ok_or(usage),
+        _ => Err(usage),
     }
-    None
 }
 
-/// `cargo xtask contract-impact [--base <sha>]`: runs the block sentinel, then the change-closure over
-/// `git diff <base>`. Exit 0 green or not_applicable, 1 red (§80.3).
+fn github_event_base(
+    event: &str,
+    payload: &[u8],
+    head: &str,
+    explicit: Option<&str>,
+) -> Result<String, String> {
+    let field = match event {
+        "pull_request" => "/pull_request/base/sha",
+        "push" => "/before",
+        "merge_group" => "/merge_group/base_sha",
+        _ => {
+            return Err(format!(
+                "GitHub event {event} has no supported comparison base"
+            ));
+        }
+    };
+    let payload: Value = serde_json::from_slice(payload)
+        .map_err(|e| format!("invalid GitHub Actions event JSON: {e}"))?;
+    let base = payload
+        .pointer(field)
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| format!("GitHub event {event} lacks comparison base {field}"))?;
+    if base.len() != 40
+        || !base
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        || base.bytes().all(|byte| byte == b'0')
+    {
+        return Err(format!(
+            "GitHub event {event} {field} must be a nonzero full commit SHA"
+        ));
+    }
+    if base == head {
+        return Err("GitHub event comparison base equals checked-out HEAD".to_owned());
+    }
+    if explicit.is_some_and(|value| value != base) {
+        return Err("--base does not match the GitHub event comparison base".to_owned());
+    }
+    Ok(base.to_owned())
+}
+
+fn github_base_from_runner(explicit: Option<&str>) -> Result<String, String> {
+    let event = std::env::var("GITHUB_EVENT_NAME")
+        .map_err(|e| format!("cannot read GITHUB_EVENT_NAME: {e}"))?;
+    let path = std::env::var_os("GITHUB_EVENT_PATH").ok_or("GITHUB_EVENT_PATH is missing")?;
+    let payload = fs::read(path).map_err(|e| format!("cannot read GITHUB_EVENT_PATH: {e}"))?;
+    // dep: subprocess(git) — compare the event base with the actual checkout
+    let head = Command::new("git")
+        .args(["rev-parse", "--verify", "HEAD"])
+        .output()
+        .map_err(|e| format!("cannot resolve checked-out HEAD: {e}"))?;
+    if !head.status.success() {
+        return Err("cannot resolve checked-out HEAD".to_owned());
+    }
+    github_event_base(
+        &event,
+        &payload,
+        String::from_utf8_lossy(&head.stdout).trim(),
+        explicit,
+    )
+}
+
 pub fn run(args: &[String]) -> i32 {
+    let print_base = args == ["--print-base"];
+    let explicit = match parse_base_arg(if print_base { &[] } else { args }) {
+        Ok(value) => value,
+        Err(error) => {
+            eprintln!("{error}");
+            return 2;
+        }
+    };
+    let github = std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true");
+    let base = if github {
+        match github_base_from_runner(explicit) {
+            Ok(base) => Some(base),
+            Err(error) => {
+                eprintln!("contract-impact comparison base: fail — {error}");
+                return 1;
+            }
+        }
+    } else {
+        explicit.map(str::to_owned)
+    };
+    if print_base {
+        if let Some(base) = base {
+            println!("{base}");
+            return 0;
+        }
+        eprintln!("contract-impact --print-base requires a GitHub Actions event");
+        return 1;
+    }
+
     let spec_text = match fs::read_to_string(SPEC_PATH) {
         Ok(t) => t,
         Err(e) => {
@@ -787,14 +864,15 @@ pub fn run(args: &[String]) -> i32 {
         sentinel.detail
     );
 
-    match parse_base_arg(args) {
+    match base {
         None => {
-            let in_ci = std::env::var("CI").is_ok() || std::env::var("GITHUB_ACTIONS").is_ok();
+            let in_ci = std::env::var("CI").is_ok();
             let (must_fail, msg) = missing_base_verdict(in_ci);
             eprintln!("{msg}");
             failed = failed || must_fail;
         }
         Some(base) => {
+            eprintln!("contract-impact comparison base: {base}");
             let changed_files = match git_changed_files(&base) {
                 Ok(f) => f,
                 Err(e) => {
@@ -1528,7 +1606,7 @@ CONTINUITY_AUTHORITY | G80-46,mcp-contract-lock,continuity-authority-live
         let valid = concat!(
             "jobs:\n  lint:\n    runs-on: ubuntu-24.04-arm\n    steps:\n",
             "      - name: cargo xtask contract-impact\n",
-            "        run: cargo xtask contract-impact --base ${{ env.CONTRACT_IMPACT_BASE }}\n",
+            "        run: cargo xtask contract-impact\n",
             "      - name: cargo xtask mcp-contract-lock\n",
             "        run: cargo xtask mcp-contract-lock\n",
         );
@@ -1567,8 +1645,11 @@ CONTINUITY_AUTHORITY | G80-46,mcp-contract-lock,continuity-authority-live
                 format!("defaults:\n  run:\n    shell: bash\n{valid}"),
             ),
             (
-                "contract-impact without base",
-                valid.replace(" --base ${{ env.CONTRACT_IMPACT_BASE }}", ""),
+                "contract-impact with step-provided environment base",
+                valid.replace(
+                    "        run: cargo xtask contract-impact\n",
+                    "        run: cargo xtask contract-impact --base ${{ env.CONTRACT_IMPACT_BASE }}\n",
+                ),
             ),
         ];
         let bypasses: Vec<_> = cases
@@ -1632,12 +1713,76 @@ CONTINUITY_AUTHORITY | G80-46,mcp-contract-lock,continuity-authority-live
     fn base_arg_parsing_supports_space_and_equals_forms() {
         assert_eq!(
             parse_base_arg(&["--base".into(), "abc123".into()]),
-            Some("abc123".into())
+            Ok(Some("abc123"))
         );
         assert_eq!(
             parse_base_arg(&["--base=abc123".into()]),
-            Some("abc123".into())
+            Ok(Some("abc123"))
         );
-        assert_eq!(parse_base_arg(&["--other".into()]), None);
+        assert_eq!(parse_base_arg(&[]), Ok(None));
+        for malformed in ["--base", "--base=", "--other"] {
+            assert!(parse_base_arg(&[malformed.into()]).is_err());
+        }
+    }
+
+    #[test]
+    fn r55_fix3_invalid_github_bases() {
+        let base = "1".repeat(40);
+        let head = "2".repeat(40);
+        let event =
+            |sha: &str| serde_json::json!({"pull_request":{"base":{"sha":sha}}}).to_string();
+        let cases = [
+            ("missing event base", "{}".to_owned(), base.as_str()),
+            ("empty event base", event(""), base.as_str()),
+            ("event base equals HEAD", event(&head), head.as_str()),
+            ("CLI differs from event", event(&base), head.as_str()),
+            ("zero event base", event(&"0".repeat(40)), base.as_str()),
+            (
+                "event base is not a commit SHA",
+                event("HEAD"),
+                base.as_str(),
+            ),
+        ];
+        let accepted: Vec<_> = cases
+            .iter()
+            .filter_map(|(name, payload, supplied)| {
+                let result =
+                    github_event_base("pull_request", payload.as_bytes(), &head, Some(supplied));
+                println!("{name}: {result:?}");
+                result.is_ok().then_some(*name)
+            })
+            .collect();
+        assert!(
+            accepted.is_empty(),
+            "invalid CI bases accepted: {accepted:?}"
+        );
+    }
+
+    #[test]
+    fn r55_fix3_github_event_fields() {
+        let base = "1".repeat(40);
+        let head = "2".repeat(40);
+        for (event, payload) in [
+            (
+                "pull_request",
+                serde_json::json!({"pull_request":{"base":{"sha":base}}}),
+            ),
+            ("push", serde_json::json!({"before":base})),
+            (
+                "merge_group",
+                serde_json::json!({"merge_group":{"base_sha":base}}),
+            ),
+        ] {
+            let bytes = serde_json::to_vec(&payload).unwrap();
+            assert_eq!(
+                github_event_base(event, &bytes, &head, None),
+                Ok(base.clone())
+            );
+            assert_eq!(
+                github_event_base(event, &bytes, &head, Some(&base)),
+                Ok(base.clone())
+            );
+        }
+        assert!(github_event_base("workflow_dispatch", b"{}", &head, None).is_err());
     }
 }

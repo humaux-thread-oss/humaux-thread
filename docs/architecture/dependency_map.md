@@ -1239,6 +1239,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - env `CARGO_MANIFEST_DIR`
 - env `CI`
 - env `GITHUB_ACTIONS`
+- env `GITHUB_EVENT_NAME`
+- env `GITHUB_EVENT_PATH`
 - service `subprocess(git)`
 
 #### `xtask::dep_map`

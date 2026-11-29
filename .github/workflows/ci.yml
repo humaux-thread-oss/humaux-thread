@@ -211,29 +211,8 @@ jobs:
       - name: cargo xtask config-check
         run: cargo xtask config-check
 
-      # §80.3: the base is the PR merge base, or on a push the merge base with main
-      # (`github.event.before` is all zeros on a branch's first push). Computed in its own
-      # step. §80.3 pins the two gate steps to literal name/run pairs.
-      - name: contract-impact base
-        if: ${{ !cancelled() }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          base='${{ github.event.pull_request.base.sha }}'
-          before='${{ github.event.before }}'
-          # Independent review of PR #1: on a push to main, merge-base(origin/main, HEAD) IS HEAD,
-          # so the diff was empty and the gate vacuous. A push compares against the previous
-          # head (github.event.before); only a branch's first push (all-zero before) and a
-          # dispatch fall back to the merge base with main.
-          if [ -z "$base" ] && [ -n "$before" ] && [ "$before" != "0000000000000000000000000000000000000000" ] && git cat-file -e "$before^{commit}" 2>/dev/null; then
-            base="$before"
-          elif [ -z "$base" ]; then
-            git fetch -q origin main
-            base="$(git merge-base origin/main HEAD)"
-          fi
-          echo "CONTRACT_IMPACT_BASE=$base" >> "$GITHUB_ENV"
       - name: cargo xtask contract-impact
-        run: cargo xtask contract-impact --base ${{ env.CONTRACT_IMPACT_BASE }}
+        run: cargo xtask contract-impact
 
       - name: cargo xtask mcp-contract-lock
         run: cargo xtask mcp-contract-lock
@@ -352,17 +331,15 @@ jobs:
       # `gitleaks:allow` comment silences nothing, as in the product's own seal, ADR-0068) and a .gitleaksignore file
       # fails the step; .gitleaks.toml edits are reviewed like code. The repository is PUBLIC, so the log must never carry
       # a secret: --redact is unconditional, there is no -v, and only RuleID / File:Line / short SHA are printed from the
-      # JSON report (the report file stays on the runner). Range = the contract-impact base above..HEAD (PR base; previous
-      # head on a push; merge base with main on a branch's first push); the full-depth checkout provides it. An empty range
-      # is not_applicable (§57.1). This workflow runs on PRs and on pushes to main and ci/** only; a push to any other
-      # branch (exp/*, card/*) is scanned by .github/workflows/secret-scan.yml with the same command: keep the two in step.
+      # JSON report (the report file stays on the runner). Reuse the event base from §80.3 with the full-depth checkout.
       - name: gitleaks secret scan (G-M24-2)
         if: ${{ !cancelled() }}
         shell: bash
         run: |
           set -euo pipefail
           test ! -e .gitleaksignore || { echo "::error::.gitleaksignore is not allowed: exempt a fixture in .gitleaks.toml (rule + path + value), reviewed like code"; exit 1; }
-          range="${CONTRACT_IMPACT_BASE:?the contract-impact base step did not run}..HEAD"
+          base="$(cargo xtask contract-impact --print-base)"
+          range="$base..HEAD"
           n="$(git rev-list --count --no-merges "$range")"
           if [ "$n" -eq 0 ]; then
             echo "not_applicable (missing object: no commits in $range)"
