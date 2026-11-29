@@ -9,6 +9,8 @@ python3 -B evals/task_recall/score.py capture.json > report.json
 
 Exit `0` means the synthetic capture met the frozen criteria. Exit `1` means a measured criterion failed. Exit `2` means the capture or frozen inputs could not establish the outcome. Archive `report.json` with the existing CI artifact mechanism when the collector is connected. The report pins the manifest, the exact capture bytes and the canonical report without its own digest. Replaying the same immutable capture produces identical report bytes. Reports contain synthetic case labels, findings, counts and configured surface names. They omit memory contents, observed identifiers, action targets and receipt bodies.
 
+`cargo xtask known-red` and its `--release` mode require the named offline scorer controls. The controls use synthetic observations and Python 3.11 or later. A missing test or a failing assertion stops the preflight. A passing preflight records scorer validation while the host and release criteria are evaluated separately.
+
 ## Capture contract
 
 The collector supplies the capture metadata, evidence records, call observations and surface measurements. The agent supplies only the closed `output` object. Keep all oracle data and normalized fixture identifiers in the collector and scorer. Trust in the observations depends on their collection boundary. Unit tests provide synthetic scorer vectors. Host collection and §69 acceptance have their own evidence requirements.
