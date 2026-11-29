@@ -230,7 +230,7 @@ Runtime gate and mutation receipts are pending the implementation card. The docu
 
 ## 修订 · agent 任务内显式跨项目/跨业务查询
 
-**Proposed · M11-REUSE-AGENT-LOOKUP · 2026-11-28**
+**Accepted · M11-REUSE-AGENT-LOOKUP · 2026-11-28 · Owner 原话「批 0096 agent 查询」**
 
 Owner 2026-11-28 原话：「跨项目关联：是agent查询能够看到，而不是我查询。」（Humaux `beefb944-6737-4325-b0df-698bdc6fa524`）。本修订须经 Owner 批准生效，跨业务经营经验仅在本节显式工具及其资格闸内开放。自动 R3 开工参考中的经营实践继续要求同业务、同渠道。技术参考、正式适用性、既有 `recall.search` 和 ADR-0141 本人查询沿用各自的现行契约。
 
