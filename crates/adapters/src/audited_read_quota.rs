@@ -1,7 +1,7 @@
 //! `adapters::audited_read_quota` — PG binding for the commercial read port and its §77 audit envelope.
 //! Depends-on: crates=[async-trait, humaux-application, humaux-domain, sqlx]; services=[PostgreSQL(role_gateway)]; env=[]; modules=[adapters::postgres, adapters::quota_repo, adapters::request_guard_repo, application::read_quota, domain::audit, domain::error, domain::identity]
 //! Called-by: [gateway::bootstrap]
-//! Invariants: [commits each quota transition and its success audits in one transaction]
+//! Invariants: [commits each quota transition and its quota audit in one transaction]
 //! Spec: Baseline §72.2.1; §77; ADR-0130 D2/D5
 
 use crate::{
@@ -122,7 +122,8 @@ async fn reserve_read_with_audit(
     Ok(reservation)
 }
 
-/// Settle a local read with both quota and finished audits in the same transaction.
+/// Settle a local read with its quota audit. ADR-0142 H2 defers the finished
+/// audit when publication still requires a live authorization decision.
 /// False means the read did not consume a BMO; the caller must withhold a success when
 /// consumption was requested but its lease expired. A failed audit rolls back settlement.
 async fn settle_read_with_audit(
@@ -132,8 +133,15 @@ async fn settle_read_with_audit(
     consume: bool,
     finished_audit: &AuditEvent,
 ) -> Result<bool, ErrorCode> {
-    let request_id =
-        validate_request_audit(auth, finished_audit, McpAuditAction::McpRequestFinished)?;
+    let finish_now = finished_audit.action == McpAuditAction::McpRequestFinished.as_str();
+    let action = if finish_now {
+        McpAuditAction::McpRequestFinished
+    } else if consume {
+        McpAuditAction::McpQuotaConsumed
+    } else {
+        return Err(ErrorCode::InvalidInput);
+    };
+    let request_id = validate_request_audit(auth, finished_audit, action)?;
     if reservation.is_some_and(|r| r.request_id() != request_id) {
         return Err(ErrorCode::Conflict);
     }
@@ -155,11 +163,13 @@ async fn settle_read_with_audit(
         .to_owned();
         audit_event_insert_in_txn(&mut txn, AuditTenant::Authenticated(auth), &quota_audit).await?;
     }
-    let mut finished = finished_audit.clone();
-    if consume && reservation.is_some() && !consumed {
-        finished.result = ErrorCode::Conflict.as_str().to_owned();
+    if finish_now {
+        let mut finished = finished_audit.clone();
+        if consume && reservation.is_some() && !consumed {
+            finished.result = ErrorCode::Conflict.as_str().to_owned();
+        }
+        audit_event_insert_in_txn(&mut txn, AuditTenant::Authenticated(auth), &finished).await?;
     }
-    audit_event_insert_in_txn(&mut txn, AuditTenant::Authenticated(auth), &finished).await?;
     if let Some(reservation) = reservation.filter(|_| consumed) {
         let now: OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
             .fetch_one(&mut *txn)

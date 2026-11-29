@@ -333,6 +333,14 @@ impl VerifiedCredential {
         self.workspace_id
     }
 
+    pub fn workspace_read_only_pat(&self) -> Option<WorkspaceId> {
+        self.workspace_id.filter(|_| {
+            self.authorization.user_id().is_some()
+                && self.scopes.len() == 1
+                && self.scopes.contains(&CredentialScope::ContextRead)
+        })
+    }
+
     /// Authorizes one operation and only narrows the database-derived scope.
     ///
     /// The RequestGuard must also bind its resource route to
