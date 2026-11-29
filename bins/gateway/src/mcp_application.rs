@@ -235,7 +235,6 @@ impl TrustedKickoff {
     fn check_route(&self, request: &AuthorizedRequest) -> Result<(), ErrorCode> {
         self.check_expiry()?;
         if request.workspace_id() != Some(self.workspace_id)
-            || request.authorization() != &self.authorization
             || request.authorization_epoch() != self.authorization_epoch
             || self.session_id.is_nil()
         {
@@ -1102,9 +1101,6 @@ impl GatewayMcpApplication {
                 }
             }
         };
-        self.guard
-            .recheck_read_scope(context, &operation, &request)
-            .await?;
         kickoff.check_target(reads, &request).await?;
         kickoff.check_expiry()?;
         Ok(kickoff.receipt(
