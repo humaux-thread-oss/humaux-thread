@@ -40,6 +40,8 @@ hex = "0.4"
 serde = { version = "1", features = ["derive"] }
 # why: JSON payload construction for continuity/contribution_execution/entitlement/notify; used-by: [application::cimd, application::continuity, application::contribution_execution, application::entitlement, application::notify]
 serde_json = "1"
+# why: canonical Distill output content for selective erasure retries; used-by: [application::distill_execution]
+unicode-normalization = "0.1.25"
 # dep-map: allow cargo-usedby — declared but named by no module today; kept for the use-case error type (removal is a code change, out of card 26 scope)
 # why: not currently named by any module in this crate; used-by: [none]
 thiserror = "2"
