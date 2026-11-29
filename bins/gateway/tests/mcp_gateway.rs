@@ -753,6 +753,15 @@ fn seed_semantic_projection_ledger_row(handle: &mut Handle, seq: i64) {
 }
 
 fn seed_ledger_row(handle: &mut Handle, seq: i64, evidence: Option<Uuid>) {
+    seed_context_ticket(handle, seq, evidence, None);
+}
+
+fn seed_context_ticket(
+    handle: &mut Handle,
+    seq: i64,
+    evidence: Option<Uuid>,
+    pending_age_secs: Option<i64>,
+) {
     let commit_seq: i64 = handle
         .admin
         .query_one("SELECT nextval('ops.commit_seq_seq')", &[])
@@ -762,23 +771,57 @@ fn seed_ledger_row(handle: &mut Handle, seq: i64, evidence: Option<Uuid>) {
         .admin
         .execute(
             "INSERT INTO projection.stream_log \
-               (tenant_id,scope_kind,scope_id,domain,projection_kind,projection_version, \
-                stream_seq,commit_seq,state,settled_at) \
-             VALUES($1,'workspace',$2,'knowledge','ingest','v1',$3,$4,'DONE',clock_timestamp())",
-            &[&handle.tenant_id, &handle.workspace_id, &seq, &commit_seq],
+                   (tenant_id,scope_kind,scope_id,domain,projection_kind,projection_version, \
+                    stream_seq,commit_seq,state,issued_at,settled_at) \
+                 VALUES($1,'workspace',$2,'knowledge','ingest','v1',$3,$4, \
+                   CASE WHEN $5::bigint IS NULL THEN 'DONE' ELSE 'ISSUED' END, \
+                   clock_timestamp() - coalesce($5, 0) * interval '1 second', \
+                   CASE WHEN $5 IS NULL THEN clock_timestamp() END)",
+            &[
+                &handle.tenant_id,
+                &handle.workspace_id,
+                &seq,
+                &commit_seq,
+                &pending_age_secs,
+            ],
         )
-        .expect("owner seeds the semantic fixture's settled ledger row");
+        .expect("owner seeds the semantic fixture's ledger row");
     if let Some(evidence_id) = evidence {
+        let status = if pending_age_secs.is_some() {
+            "PENDING"
+        } else {
+            "DONE"
+        };
         handle
             .admin
             .execute(
                 "INSERT INTO ops.outbox (tenant_id, commit_seq, stream_seq, event_type, evidence_id, status) \
-                 VALUES ($1, $2, $3, 'EVIDENCE_ACCEPTED', $4, 'DONE')",
-                &[&handle.tenant_id, &commit_seq, &seq, &evidence_id],
+                 VALUES ($1, $2, $3, 'EVIDENCE_ACCEPTED', $4, $5)",
+                &[&handle.tenant_id, &commit_seq, &seq, &evidence_id, &status],
             )
             .expect("owner links the ledger row to its Evidence");
     }
     set_semantic_issued_highwater(handle, seq);
+}
+
+fn seed_neutral_context_evidence(handle: &mut Handle, workspace: Uuid) -> Uuid {
+    handle
+        .admin
+        .query_one(
+            "INSERT INTO private.evidence_objects
+         (tenant_id,evidence_kind,payload_sha256,data_class,origin_class,visibility_class,
+          visibility_workspace_id,reasoning_domain_id)
+         VALUES($1,'EVENT',$2,'INTERNAL','DirectUserInput','WORKSPACE_SHARED',$3,$4)
+         RETURNING evidence_id",
+            &[
+                &handle.tenant_id,
+                &vec![3_u8; 32],
+                &workspace,
+                &handle.reasoning_domain_id,
+            ],
+        )
+        .expect("seed workspace-specific neutral Evidence")
+        .get(0)
 }
 
 /// Removes one seeded ledger row again (and lowers the highwater with it), so a leg that forced
@@ -2871,7 +2914,8 @@ fn native_gateway_semantic_recall_real_qdrant_pg_and_ryw_acceptance() {
                 // eligible`), which is precisely the reading §23.3④ says must make the whole
                 // envelope cannot_establish. Work in flight is not "processed", and reporting
                 // it as such is the "填数充数" that section forbids.
-                tokio::task::block_in_place(|| {
+                let pending_evidence = tokio::task::block_in_place(|| {
+                    let pending_evidence = seed_neutral_context_evidence(&mut handle, workspace_id);
                     let commit_seq: i64 = handle
                         .admin
                         .query_one("SELECT nextval('ops.commit_seq_seq')", &[])
@@ -2887,6 +2931,11 @@ fn native_gateway_semantic_recall_real_qdrant_pg_and_ryw_acceptance() {
                             &[&handle.tenant_id, &handle.workspace_id, &commit_seq],
                         )
                         .expect("owner issues one not-yet-settled ticket");
+                    handle.admin.execute(
+                        "INSERT INTO ops.outbox (tenant_id, commit_seq, stream_seq, event_type, evidence_id)
+                         VALUES ($1,$2,4,'EVIDENCE_ACCEPTED',$3)",
+                        &[&handle.tenant_id, &commit_seq, &pending_evidence],
+                    ).expect("owner anchors the in-flight ticket to neutral Evidence");
                     handle
                         .admin
                         .execute(
@@ -2897,6 +2946,7 @@ fn native_gateway_semantic_recall_real_qdrant_pg_and_ryw_acceptance() {
                             &[&handle.tenant_id, &handle.workspace_id],
                         )
                         .expect("owner admits the in-flight ticket");
+                    pending_evidence
                 });
                 let (status, inflight) = enumerate_call(
                     address,
@@ -3008,6 +3058,10 @@ fn native_gateway_semantic_recall_real_qdrant_pg_and_ryw_acceptance() {
                             &[&handle.tenant_id, &handle.workspace_id],
                         )
                         .expect("owner withdraws the in-flight ticket");
+                    handle.admin.execute(
+                        "DELETE FROM ops.outbox WHERE tenant_id=$1 AND evidence_id=$2",
+                        &[&handle.tenant_id, &pending_evidence],
+                    ).expect("owner withdraws the in-flight Evidence anchor");
                     handle
                         .admin
                         .execute(
@@ -4077,11 +4131,21 @@ async fn context_wire_coverage(
             assert!(result.get("recent_evidence").is_none(), "{result}");
             let completeness = &result["content"]["completeness"];
             if serving {
+                assert_eq!(
+                    completeness["class"], "cannot_establish",
+                    "an issued Context ticket with its Evidence anchor removed cannot establish completeness: {result}"
+                );
+                assert_eq!(
+                    result["content"]["pipeline"]["projection"]["current"], false,
+                    "an unanchored Context ticket leaves projection currency unproven: {result}"
+                );
                 assert!(
                     completeness["degradations"]
                         .as_array()
                         .unwrap()
                         .contains(&json!("PROJECTION_LAG"))
+                        || completeness["reason"] == "ledger_not_closed",
+                    "expected lag or independently broken A1 for the original unanchored ticket: {result}"
                 );
             } else {
                 assert_eq!(completeness["reason"], "no_serving_projection", "{result}");
@@ -8704,6 +8768,434 @@ async fn check_startup_ryw(
 }
 
 #[test]
+#[ignore = "lane(a:request_guard) requires isolated PostgreSQL, the pinned scanner and disposable Qdrant"]
+fn context_counts_only_qualified_customer_projection() {
+    run_db_fixture::<Fixture, _>("context_customer_index_counts", |mut handle| {
+        let mut harness = recall_harness(&mut handle, "context_customer_counts");
+        let ([project, ..], task, points) = seed_recall_project_fixture_with_types(
+            &mut handle,
+            REUSE_R3_QUERY,
+            |i| json!({"key_claim": format!("projection count fixture {i}")}),
+            &["LESSON"; 4],
+        );
+        let own = seed_startup_customer(&mut handle, "Index current customer");
+        let foreign = seed_startup_customer(&mut handle, "Index other customer");
+        declare_fixture_evidence(&mut handle, points[0].record.evidence_id, own);
+        declare_fixture_evidence(&mut handle, points[1].record.evidence_id, foreign);
+        link_memory_subject(&mut handle, points[2].record.memory_id, own);
+        declare_fixture_evidence(&mut handle, points[2].record.evidence_id, foreign);
+        change_startup_fixture_binding(
+            &mut handle,
+            task,
+            project,
+            Some(own),
+            &[own],
+            points[0].record.evidence_id,
+        );
+        seed_ledger_row(&mut handle, 1, Some(points[0].record.evidence_id));
+        let runtime = handle.rt.handle().clone();
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            runtime.block_on(async {
+                create_semantic_collection(
+                    &harness.transport,
+                    &harness.registry,
+                    &harness.collection,
+                )
+                .await;
+                upsert_recall_points(&harness, &handle, &points[..1]).await;
+                let (address, server) = start(harness.app.take().unwrap()).await;
+                let wire = ContextWire {
+                    address,
+                    bearer: &harness.bearer,
+                    legacy: false,
+                };
+                check_context_customer_counts(&mut handle, wire, &harness, task, &points).await;
+                stop_server(server).await.expect("server shutdown");
+            });
+        }));
+        runtime.block_on(delete_semantic_collection(
+            &harness.transport,
+            &harness.registry,
+            &harness.collection,
+        ));
+        finish_recall_project_fixture(&mut handle, run);
+    });
+}
+
+async fn check_context_customer_counts(
+    handle: &mut Handle,
+    wire: ContextWire<'_>,
+    harness: &RecallHarness,
+    task: Uuid,
+    points: &[RecallPoint],
+) {
+    let args = json!({"workspace_id": handle.workspace_id, "task_id": task});
+    let before = startup_call(wire, args.clone()).await;
+    let projection = &before["content"]["pipeline"]["projection"];
+    for field in [
+        "expected",
+        "done",
+        "points_expected",
+        "points_settled",
+        "visible",
+    ] {
+        assert_eq!(
+            projection[field], 1,
+            "pure current customer: {field}: {projection}"
+        );
+    }
+    assert_eq!(projection["completeness_ratio"], 1.0, "{projection}");
+    assert_eq!(projection["current"], true, "{projection}");
+
+    let unbound_args = json!({"workspace_id": handle.workspace_id});
+    let unbound_before = startup_call(wire, unbound_args.clone()).await;
+    tokio::task::block_in_place(|| {
+        for point in &points[1..3] {
+            seed_ledger_row(handle, point.seq, Some(point.record.evidence_id));
+        }
+    });
+    upsert_recall_points(harness, handle, &points[1..3]).await;
+    let after = startup_call(wire, args.clone()).await;
+    assert_eq!(
+        after["content"]["pipeline"]["projection"]["visible"], projection["visible"],
+        "foreign and mixed Qdrant points must contribute zero"
+    );
+    for block in ["pipeline", "completeness"] {
+        assert_eq!(
+            after["content"][block], before["content"][block],
+            "foreign and mixed material changed {block}"
+        );
+    }
+    tokio::task::block_in_place(|| set_semantic_issued_highwater(handle, 4));
+    let broken = startup_call(wire, args.clone()).await;
+    assert_eq!(
+        broken["content"]["completeness"]["reason"], "ledger_not_closed",
+        "A1 detects four issued and three present even in a customer scope"
+    );
+    let mut expected = after["content"]["pipeline"].clone();
+    expected["projection"]["completeness_ratio"] = Value::Null;
+    expected["projection"]["current"] = json!(false);
+    assert_eq!(
+        broken["content"]["pipeline"], expected,
+        "A1 failure exposes only the status, with no whole-stream ticket counts"
+    );
+    tokio::task::block_in_place(|| set_semantic_issued_highwater(handle, 3));
+
+    let unbound_after = startup_call(wire, unbound_args.clone()).await;
+    for block in ["pipeline", "completeness"] {
+        assert_eq!(
+            unbound_after["content"][block], unbound_before["content"][block],
+            "customer-free mode changed {block}"
+        );
+    }
+    tokio::task::block_in_place(|| {
+        seed_ledger_row(handle, points[3].seq, Some(points[3].record.evidence_id))
+    });
+    upsert_recall_points(harness, handle, &points[3..]).await;
+    let neutral = startup_call(wire, unbound_args.clone()).await;
+    let projection = &neutral["content"]["pipeline"]["projection"];
+    for field in [
+        "expected",
+        "done",
+        "points_expected",
+        "points_settled",
+        "visible",
+    ] {
+        assert_eq!(
+            projection[field], 1,
+            "customer-free material: {field}: {projection}"
+        );
+    }
+    assert_eq!(projection["completeness_ratio"], 1.0, "{projection}");
+
+    let customer = startup_call(wire, args.clone()).await;
+    check_context_unverified_ticket(
+        handle,
+        wire,
+        [(args, customer), (unbound_args, neutral)],
+        points[1].record.evidence_id,
+    )
+    .await;
+}
+
+async fn check_context_unverified_ticket(
+    handle: &mut Handle,
+    wire: ContextWire<'_>,
+    requests: [(Value, Value); 2],
+    foreign_evidence: Uuid,
+) {
+    tokio::task::block_in_place(|| {
+        seed_ledger_row(handle, 5, None);
+        seed_context_ticket(handle, 6, Some(foreign_evidence), Some(300));
+    });
+    for (args, baseline) in &requests {
+        let excluded = startup_call(wire, args.clone()).await;
+        for block in ["pipeline", "completeness"] {
+            assert_eq!(excluded["content"][block], baseline["content"][block]);
+        }
+    }
+
+    tokio::task::block_in_place(|| {
+        let evidence = seed_neutral_context_evidence(handle, handle.workspace_id);
+        handle.admin.execute(
+            "UPDATE private.evidence_objects SET origin_class='UserConfirmed' WHERE evidence_id=$1",
+            &[&evidence],
+        ).expect("leave a confirmed Evidence anchor without provable lineage");
+        seed_context_ticket(handle, 7, Some(evidence), Some(0));
+    });
+    for (args, baseline) in requests {
+        let pending = startup_call(wire, args).await;
+        let completeness = &pending["content"]["completeness"];
+        assert_eq!(completeness["class"], "cannot_establish", "{pending}");
+        assert_eq!(completeness["reason"], "ledger_not_closed", "{pending}");
+        let mut expected = baseline["content"]["pipeline"].clone();
+        expected["projection"]["completeness_ratio"] = Value::Null;
+        expected["projection"]["current"] = json!(false);
+        assert_eq!(pending["content"]["pipeline"], expected, "{pending}");
+        for field in ["candidate_count", "known_lower_bound"] {
+            assert_eq!(
+                completeness[field],
+                baseline["content"]["completeness"][field]
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "lane(a:request_guard) requires isolated PostgreSQL and the pinned scanner"]
+fn context_r65_verified_neutral_ticket_uses_projection_lag() {
+    run_db_fixture::<Fixture, _>("r65_verified_neutral_lag", |mut handle| {
+        let mut harness = recall_harness(&mut handle, "r65_verified_neutral_lag");
+        let workspace = handle.workspace_id;
+        let evidence = seed_neutral_context_evidence(&mut handle, workspace);
+        seed_context_ticket(&mut handle, 1, Some(evidence), Some(300));
+        let runtime = handle.rt.handle().clone();
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            runtime.block_on(async {
+                create_semantic_collection(
+                    &harness.transport,
+                    &harness.registry,
+                    &harness.collection,
+                )
+                .await;
+                let (address, server) = start(harness.app.take().unwrap()).await;
+                let wire = ContextWire {
+                    address,
+                    bearer: &harness.bearer,
+                    legacy: false,
+                };
+                let reply = startup_call(wire, json!({"workspace_id": workspace})).await;
+                let projection = &reply["content"]["pipeline"]["projection"];
+                assert_eq!(projection["expected"], 1, "{reply}");
+                assert_eq!(projection["pending"], 1, "{reply}");
+                assert_eq!(
+                    reply["content"]["completeness"]["reason"], "projection_lag",
+                    "{reply}"
+                );
+                assert!(
+                    reply["content"]["completeness"]["degradations"]
+                        .as_array()
+                        .unwrap()
+                        .contains(&json!("PROJECTION_LAG")),
+                    "{reply}"
+                );
+                stop_server(server).await.expect("server shutdown");
+            });
+        }));
+        runtime.block_on(delete_semantic_collection(
+            &harness.transport,
+            &harness.registry,
+            &harness.collection,
+        ));
+        finish_recall_project_fixture(&mut handle, run);
+    });
+}
+
+#[test]
+#[ignore = "lane(a:request_guard) requires isolated PostgreSQL and disposable Qdrant"]
+fn context_r65_private_pending_ticket_is_invisible_to_another_reader() {
+    run_db_fixture::<Fixture, _>("r65_reader_private_pending", |mut handle| {
+        let mut harness = recall_harness(&mut handle, "r65_reader_private_pending");
+        let reader = handle.seed_peer_user();
+        let prefix = format!("r65y{}", &Uuid::now_v7().simple().to_string()[..12]);
+        let secret = format!("{prefix}.{}", "y".repeat(32));
+        let credential = handle.seed_synthetic_service_credential(
+            SyntheticCredentialScopes::ContextRead,
+            &prefix,
+            &secret,
+            &compute_api_key_hash(SYNTHETIC_CREDENTIAL_PEPPER, &secret),
+        );
+        bind_credential_to_user(&mut handle, &credential, reader, 0);
+        let workspace = handle.workspace_id;
+        let runtime = handle.rt.handle().clone();
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            runtime.block_on(async {
+                create_semantic_collection(
+                    &harness.transport,
+                    &harness.registry,
+                    &harness.collection,
+                )
+                .await;
+                let (address, server) = start(harness.app.take().unwrap()).await;
+                let owner = ContextWire {
+                    address,
+                    bearer: &harness.bearer,
+                    legacy: false,
+                };
+                let reader = ContextWire {
+                    bearer: &credential.bearer,
+                    ..owner
+                };
+                assert_reader_ignores_private_pending_ticket(owner, reader, workspace).await;
+                stop_server(server).await.expect("server shutdown");
+            });
+        }));
+        runtime.block_on(delete_semantic_collection(
+            &harness.transport,
+            &harness.registry,
+            &harness.collection,
+        ));
+        finish_recall_project_fixture(&mut handle, run);
+    });
+}
+
+async fn assert_reader_ignores_private_pending_ticket(
+    owner: ContextWire<'_>,
+    reader: ContextWire<'_>,
+    workspace: Uuid,
+) {
+    let args = json!({"workspace_id": workspace});
+    let before = startup_call(reader, args.clone()).await;
+    let projection = &before["content"]["pipeline"]["projection"];
+    assert_eq!(projection["current"], true, "{before}");
+    assert_eq!(projection["expected"], 0, "{before}");
+
+    let (status, response) = owner
+        .request(
+            "tools/call",
+            call_params(
+                "remember",
+                json!({
+                    "action": "put", "content": "Context private pending fixture",
+                    "idempotency_key": Uuid::now_v7(), "workspace_id": workspace,
+                    "visibility_class": "USER_PRIVATE", "data_class": "PRIVATE",
+                }),
+            ),
+        )
+        .await;
+    assert_eq!(status, 200, "{response}");
+    let receipt = assert_tool_response(&response, ToolName::Remember);
+    assert!(receipt["consistency_token"].is_string(), "{receipt}");
+    let owner_reply = startup_call(owner, args.clone()).await;
+    let projection = &owner_reply["content"]["pipeline"]["projection"];
+    assert_eq!(projection["expected"], 1, "{owner_reply}");
+    assert_eq!(projection["pending"], 1, "{owner_reply}");
+
+    let after = startup_call(reader, args).await;
+    for reply in [&before, &after] {
+        let handoff = &reply["handoff"];
+        assert!(
+            handoff["context_snapshot_seq"]
+                .as_i64()
+                .is_some_and(|seq| seq >= 0),
+            "{reply}"
+        );
+        let digest = handoff["snapshot_token_sha256"]
+            .as_str()
+            .expect("snapshot digest");
+        assert!(
+            digest.len() == 64
+                && digest
+                    .bytes()
+                    .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()),
+            "{reply}"
+        );
+    }
+    assert_same_startup_base(&before, after);
+}
+
+fn with_context_diagnostics_fixture(
+    name: &str,
+    check: impl for<'a> AsyncFnOnce(&'a mut Handle, ContextWire<'a>),
+) {
+    run_db_fixture::<Fixture, _>(name, |mut handle| {
+        let prefix = format!("r65{}", &Uuid::now_v7().simple().to_string()[..12]);
+        let bearer = format!("{prefix}.{}", "a".repeat(32));
+        let credential = handle.seed_synthetic_service_credential_and_window(
+            SyntheticCredentialScopes::RememberWriteAndContextRead,
+            &prefix,
+            &bearer,
+            &compute_api_key_hash(SYNTHETIC_CREDENTIAL_PEPPER, &bearer),
+            16,
+        );
+        let runtime = handle.rt.handle().clone();
+        runtime.block_on(async {
+            let app = application(&handle, handle.fresh_runtime().await.unwrap());
+            let (address, server) = start(app).await;
+            let wire = ContextWire {
+                address,
+                bearer: &credential.bearer,
+                legacy: false,
+            };
+            check(&mut handle, wire).await;
+            stop_server(server).await.expect("server shutdown");
+        });
+    });
+}
+
+#[test]
+#[ignore = "lane(a:request_guard) requires isolated PostgreSQL and the pinned scanner"]
+fn context_r65_unrelated_customer_registration_keeps_diagnostics() {
+    with_context_diagnostics_fixture("r65_role_independent", async |handle, wire| {
+        let args = json!({"workspace_id": handle.workspace_id});
+        tokio::task::block_in_place(|| seed_ledger_row(handle, 1, None));
+        let before = startup_call(wire, args.clone()).await;
+        tokio::task::block_in_place(|| {
+            let elsewhere = handle.seed_workspace();
+            let evidence = seed_neutral_context_evidence(handle, elsewhere);
+            let customer = seed_startup_customer(handle, "First customer in another workspace");
+            declare_fixture_evidence(handle, evidence, customer);
+        });
+        let after = startup_call(wire, args).await;
+        for block in ["pipeline", "completeness"] {
+            assert_eq!(
+                after["content"][block], before["content"][block],
+                "another workspace's first customer changed {block}"
+            );
+        }
+        assert_eq!(
+            before["content"]["pipeline"]["projection"]["expected"], 0,
+            "an unanchored ticket cannot be proved neutral"
+        );
+    });
+}
+
+#[test]
+#[ignore = "lane(a:request_guard) requires isolated PostgreSQL and the pinned scanner"]
+fn context_r65_neutral_missing_ticket_breaks_a1() {
+    with_context_diagnostics_fixture("r65_neutral_a1", async |handle, wire| {
+        let workspace = handle.workspace_id;
+        tokio::task::block_in_place(|| {
+            for seq in 1..=3 {
+                let evidence = seed_neutral_context_evidence(handle, workspace);
+                seed_ledger_row(handle, seq, Some(evidence));
+            }
+            set_semantic_issued_highwater(handle, 4);
+        });
+        let reply = startup_call(wire, json!({"workspace_id": workspace})).await;
+        assert_eq!(
+            reply["content"]["completeness"]["reason"], "ledger_not_closed",
+            "the neutral stream issued four tickets and three remain"
+        );
+        assert_eq!(
+            reply["content"]["pipeline"]["projection"]["expected"], 3,
+            "wire expected counts the three qualified tickets"
+        );
+        assert_eq!(reply["content"]["pipeline"]["projection"]["done"], 3);
+    });
+}
+
+#[test]
 #[ignore = "lane(a:request_guard) requires isolated PostgreSQL and the pinned scanner"]
 fn context_strict_recent_uses_confirmed_task_customer() {
     run_db_fixture::<Fixture, _>("adr0141_recent_customer", |mut handle| {
@@ -8837,6 +9329,11 @@ async fn check_recent_task_customer(
     let mixed = "B2 same task mixed body";
     let linked = "B2 evidence with a linked record";
     let other_task = put_recent_task_evidence(wire, workspace, other_run, task_only, &[own]).await;
+    let args = |receipt: &Value| {
+        json!({"workspace_id":workspace, "task_id":task,
+        "consistency_token":receipt["consistency_token"]})
+    };
+    let before = startup_call(wire, args(&allowed_link)).await;
     let foreign_customer = put_recent_task_evidence(
         wire,
         workspace,
@@ -8853,6 +9350,7 @@ async fn check_recent_task_customer(
         &[own, other],
     )
     .await;
+    assert_strict_count_isolation(&before, &startup_call(wire, args(&allowed_link)).await);
     let linked_evidence = put_recent_task_evidence(wire, workspace, same_run, linked, &[own]).await;
     let foreign_id = tokio::task::block_in_place(|| {
         let id = seed_startup_overlay_memory(
@@ -8867,23 +9365,8 @@ async fn check_recent_task_customer(
         ).unwrap();
         id
     });
-    let args = |receipt: &Value| {
-        json!({"workspace_id":workspace, "task_id":task,
-        "consistency_token":receipt["consistency_token"]})
-    };
     let base = startup_call(wire, args(&allowed_link)).await;
-    assert_eq!(
-        base["recent_evidence"],
-        json!([{
-            "evidence_id": allowed["evidence_id"], "processing_state": "ISSUED", "payload": "B2 own recent"
-        }])
-    );
-    let mandatory_id = &base["handoff"]["mandatory"][0]["memory_id"];
-    assert_eq!(mandatory_id, &json!(mandatory));
-    assert_eq!(base["content"]["items"][0]["memory_id"], json!(mandatory));
-    assert_eq!(base["content"]["items"][1]["memory_id"], json!(allowed_id));
-    assert_eq!(base["content"]["completeness"]["returned"], 2);
-    assert_eq!(base["content"]["completeness"]["truncated"], false);
+    assert_recent_own_rows(&base, allowed_evidence, mandatory, allowed_id);
     for (case, receipt, body) in [
         ("other-task", &other_task, task_only),
         ("same-task-other-customer", &foreign_customer, foreign),
@@ -8919,6 +9402,31 @@ async fn check_recent_task_customer(
     )
     .await;
     allowed_link
+}
+
+fn assert_strict_count_isolation(before: &Value, after: &Value) {
+    for block in ["pipeline", "completeness"] {
+        assert_eq!(
+            after["content"][block], before["content"][block],
+            "foreign and mixed tickets changed strict-receipt {block}"
+        );
+    }
+    assert!(after["content"]["pipeline"]["projection"]["visible"].is_null());
+}
+
+fn assert_recent_own_rows(base: &Value, allowed_evidence: Uuid, mandatory: Uuid, allowed_id: Uuid) {
+    assert_eq!(
+        base["recent_evidence"],
+        json!([{
+            "evidence_id": allowed_evidence, "processing_state": "ISSUED", "payload": "B2 own recent"
+        }])
+    );
+    let mandatory_id = &base["handoff"]["mandatory"][0]["memory_id"];
+    assert_eq!(mandatory_id, &json!(mandatory));
+    assert_eq!(base["content"]["items"][0]["memory_id"], json!(mandatory));
+    assert_eq!(base["content"]["items"][1]["memory_id"], json!(allowed_id));
+    assert_eq!(base["content"]["completeness"]["returned"], 2);
+    assert_eq!(base["content"]["completeness"]["truncated"], false);
 }
 
 async fn check_context_protected_customer(

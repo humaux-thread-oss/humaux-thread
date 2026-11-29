@@ -54,7 +54,7 @@ use humaux_application::recall_read::{
     PreparedQueryDigest, RecallCandidate, RecallCandidateIndexPort, RecallCandidateSearchRequest,
     RecallIndexPermit, RecallPlacement, RecallPoint, RecallProjectContext, RecallQueryLogCounts,
     RecallQueryLogPort, RecallReadState, RecallRoutePort, RecallServingFrontier,
-    RecallSparseCoverage, StartupReferenceTarget, UnservedLedger,
+    RecallSparseCoverage, StartupReferenceTarget, UnservedLedger, VisibleIndexRead,
 };
 pub use humaux_application::signed_token::TokenKeys;
 use humaux_application::signed_token::{FIELD_SEP, TokenLabel, labelled_hmac};
@@ -87,8 +87,8 @@ use crate::private_projection_registry::{
 use crate::qdrant::{
     CandidateQuery, DenseCandidate, DenseQuery, DenseQueryVersions, PointId, QdrantOperation,
     QdrantTransportError, RetrievalFamily, TenantPlacementRow, VisibleCountFilter,
-    count_visible_excluding_seqs, ha_profile_for, query_dense, query_dense_groups_bounded,
-    query_sparse_groups, startup_count,
+    count_visible_excluding_seqs, count_visible_intersection, ha_profile_for, query_dense,
+    query_dense_groups_bounded, query_sparse_groups, startup_count,
 };
 use crate::read_materialize::{
     AffectMatchReadPort, CustomerContext, customer_context_in_txn, final_memory_ids_in_txn,
@@ -1122,7 +1122,7 @@ pub async fn private_read_projection_selector(
     Ok(version)
 }
 
-async fn private_read_projection_selector_in_txn(
+pub(crate) async fn private_read_projection_selector_in_txn(
     txn: &mut Txn<'_>,
     authorization: &AuthorizationScope,
     family: &StreamFamily,
@@ -3059,14 +3059,38 @@ impl RecallCandidateIndexPort for QdrantRecallIndex<'_> {
     async fn visible_index_count(
         &self,
         permit: &RecallIndexPermit,
-        authorization: &AuthorizationScope,
         placement: &RecallPlacement,
-        key: &StreamKey,
-        serving_version: Option<&str>,
-        ledger: &LedgerClosure,
+        read: VisibleIndexRead<'_>,
     ) -> Option<u64> {
         let permit = permit.downcast_ref::<CellAccessPermit>()?;
         let placement = placement.downcast_ref::<TenantPlacementRow>()?;
+        let VisibleIndexRead {
+            authorization,
+            key,
+            serving_version,
+            ledger,
+            context_index,
+        } = read;
+        if let Some(context) = context_index {
+            let serving = context.serving_version.as_deref()?;
+            if serving != key.projection_version {
+                return None;
+            }
+            let filter = VisibleCountFilter::family_probe(
+                authorization,
+                WorkspaceId(key.scope_id),
+                serving,
+            )?;
+            return count_visible_intersection(
+                self.qdrant,
+                permit,
+                &placement.collection_name,
+                &filter,
+                &context.point_ids,
+                &context.tombstoned_seqs,
+            )
+            .await;
+        }
         visible_index_count(
             self.pool,
             authorization,
