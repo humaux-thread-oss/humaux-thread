@@ -900,6 +900,31 @@ pub async fn count_visible_excluding_seqs(
     .await
 }
 
+pub(crate) async fn count_visible_intersection(
+    transport: &dyn IntraCellHttpTransport,
+    permit: &CellAccessPermit,
+    collection: &str,
+    filter: &VisibleCountFilter,
+    point_ids: &[Uuid],
+    tombstoned_seqs: &[i64],
+) -> Option<u64> {
+    let filter =
+        tombstoned_seq_overlay_filter(condition_tree_to_filter(&filter.0), tombstoned_seqs);
+    let mut total = 0_u64;
+    for ids in point_ids.chunks(1024) {
+        let count = count_exact(
+            transport,
+            permit,
+            collection,
+            json!({"must": [&filter, {"has_id": ids}]}),
+        )
+        .await
+        .ok()?;
+        total = total.checked_add(count)?;
+    }
+    Some(total)
+}
+
 /// The one `points/count` wire call every `visible` counter routes through. `exact: true`
 /// always (§23.1② needs a real denominator, never Qdrant's approximate fast-count path).
 async fn count_exact(
