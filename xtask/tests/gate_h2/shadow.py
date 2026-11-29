@@ -21,9 +21,9 @@ NIGHTLY = "+nightly-2026-11-23"
 STABLE = "+1.100.0"
 # ADR-0139 callable snapshot from merged PR #58 artifact 15304910641.
 BASELINE = {
-    "rows": 94194,
-    "before": "296111d37104b21bd9eff2d239308627e6b503a0d15d94822467f2af4b5cf7bf",
-    "after": "cd74b8509951d7bbfcf1b10cefa3a07ae10a6be9487126681a4fc4f2ff5bf99e",
+    "rows": 94199,
+    "before": "a2f82d3d87653e927cf051eab2999cb8be79ffcb89f7f420982a2307232d8e9c",
+    "after": "a640143c6e59fecf4708386a90e1ed85c71bee73d12360ac7743f78f99081c8d",
     "registrations": [
         ["bins/admin/src/mechanism.rs","mechanism::connect_pool","humaux-admin/bin []","body.s3.c0.n1","call"],
         ["bins/consolidation-worker/src/bootstrap.rs","bootstrap::connect_pool","humaux-consolidation-worker/bin []","body.s3.c0.n1","call"],
