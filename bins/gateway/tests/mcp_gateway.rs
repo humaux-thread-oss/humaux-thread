@@ -7799,6 +7799,15 @@ fn context_startup_trusted_read_receipt() {
                     customer,
                 );
 
+                let (_, duplicate) = client
+                    .request("tools/call", call_params("context", args.clone()))
+                    .await;
+                assert_eq!(
+                    duplicate["error"]["data"]["code"], "FORBIDDEN",
+                    "duplicate startup reached the read path: {duplicate}"
+                );
+                assert!(reads.try_recv().is_err(), "duplicate startup issued a receipt");
+
                 check_startup_read_refusals(
                     client,
                     args.clone(),
