@@ -22,7 +22,7 @@ def reference_frame(title, items):
     return b"\n<humaux-reference-data>\n" + data + b"\n</humaux-reference-data>\n"
 
 
-def compose(base, base_status, reference, read_receipt, *, policy, tokenizer, count_tokens):
+def compose(base, base_status, reference, read_receipt, *, server_clipped, policy, tokenizer, count_tokens):
     """Append a supplement to the unmodified ordinary input from this kickoff.
 
     The trusted host supplies its actual literal-text counter for the bytes it
@@ -33,7 +33,7 @@ def compose(base, base_status, reference, read_receipt, *, policy, tokenizer, co
         "base_sha256": digest(base), "reference_sha256": None,
         "supplement_sha256": None, "tokenizer": tokenizer,
         "included": 0, "omitted_items": 0, "omitted_tokens": 0,
-        "server_clipped": read_receipt.get("reference_clipped", False),
+        "server_clipped": server_clipped,
         "tokens": 0, "status": base_status,
     }
     if base_status != "established":

@@ -202,6 +202,7 @@ pub struct StartupRead {
     pub reference_json: Option<String>,
     pub receipt: StartupReadReceipt,
     pub read_slot_sha256: Option<String>,
+    pub reference_clipped: bool,
 }
 
 #[derive(Serialize)]
@@ -217,7 +218,6 @@ pub struct StartupReadReceipt {
     pub package_version: u32,
     pub package_sha256: Option<String>,
     pub supplemental_tokens: u32,
-    pub reference_clipped: bool,
     pub outcome: StartupReadOutcome,
 }
 
@@ -339,11 +339,11 @@ impl TrustedKickoff {
                     .as_ref()
                     .map(|bytes| payload_sha256(bytes.as_bytes()).to_hex()),
                 supplemental_tokens,
-                reference_clipped,
                 outcome,
             },
             reference_json: section,
             read_slot_sha256,
+            reference_clipped,
         }
     }
 }

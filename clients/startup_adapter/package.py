@@ -115,11 +115,11 @@ def active_profile(state_path, *, trust_key, expected_contract):
 
 
 def compose_active(state_path, base, base_status, reference, read_receipt, *,
-                   trust_key, expected_contract, tokenizer, count_tokens):
+                   trust_key, expected_contract, tokenizer, count_tokens, server_clipped):
     active = active_profile(state_path, trust_key=trust_key, expected_contract=expected_contract)
     policy = json.loads(Path(__file__).with_name("policy.json").read_bytes())
     request, receipt = compose(base, base_status, reference, read_receipt, policy=policy,
-                               tokenizer=tokenizer, count_tokens=count_tokens)
+                               tokenizer=tokenizer, count_tokens=count_tokens, server_clipped=server_clipped)
     receipt["adapter"] = active
     return request, receipt
 
