@@ -48,7 +48,7 @@ def postgres_command(env, statement):
     ]
 
 
-def open_authorization(url):
+def open_authorization(url, workspace=None):
     origin = os.environ["OAUTH_TEST_ORIGIN"]
     parsed = urlsplit(url)
     assert f"{parsed.scheme}://{parsed.netloc}" == origin and parsed.path == "/oauth/authorize"
@@ -97,7 +97,11 @@ def open_authorization(url):
     assert consent.fields.keys() == {"ticket", "csrf"}, "consent hidden fields"
     decision = "deny" if os.environ["OAUTH_CLIENT_FAULT"] in {"consent", "gemini-consent", "qwen-consent"} else "allow"
     submission = {**consent.fields, "decision": decision}
-    if decision == "allow":
+    if decision == "allow" and workspace is not None:
+        targets = [target for target in consent.targets if target.partition("/")[2] == workspace]
+        assert len(targets) == 1, "exact workspace consent choice"
+        submission["target"] = targets[0]
+    elif decision == "allow":
         tenants = [target for target in consent.targets if re.fullmatch(r"[a-f0-9-]{36}", target)]
         assert len(tenants) == 1, "fixture has exactly one tenant-level choice"
         submission["target"] = tenants[0]
@@ -121,7 +125,7 @@ def open_authorization(url):
 
 if __name__ == "__main__":
     try:
-        open_authorization(sys.argv[1])
+        open_authorization(*sys.argv[1:])
     except Exception:
         # HTTP and subprocess exceptions can include URLs, OTPs, codes or cookies.
         sys.exit("CI browser failed a login, consent or callback assertion")

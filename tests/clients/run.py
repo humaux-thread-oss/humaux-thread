@@ -76,6 +76,11 @@ class Wire(BaseHTTPRequestHandler):
             upstream.request(self.command, self.path, body or None, headers)
             response = upstream.getresponse()
             output = response.read()
+            try:
+                self.record(parsed, body, response, output)
+            except (ValueError, TypeError, AttributeError, KeyError):
+                # An unrecognized evidence payload must never prevent forwarding the reply.
+                pass
             self.send_response(response.status)
             for name, value in response.getheaders():
                 if name.lower() not in {"connection", "transfer-encoding", "content-length", "server", "date"}:
@@ -83,11 +88,6 @@ class Wire(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(output)))
             self.end_headers()
             self.wfile.write(output)
-            try:
-                self.record(parsed, body, response, output)
-            except (ValueError, TypeError, AttributeError, KeyError):
-                # An unrecognized evidence payload must never prevent forwarding the reply.
-                pass
         except (OSError, ValueError):
             return
         finally:
@@ -99,7 +99,7 @@ class Wire(BaseHTTPRequestHandler):
         path = parsed.path
         status = response.status
         origin = f"http://127.0.0.1:{self.server.server_port}"
-        resource = origin + "/mcp/legacy"
+        resource = origin + self.server.resource_path
         event = None
         if path.startswith("/mcp"):
             request = json.loads(body) if body else {}
@@ -183,10 +183,11 @@ def s256(verifier):
 
 
 @contextmanager
-def witness():
+def witness(resource_path="/mcp/legacy", wire=Wire):
     # One witness per client isolates wire facts. The gateway accepts one public origin, so the
     # clients run serially on the same port with fresh storage.
-    with ThreadingHTTPServer(("127.0.0.1", 18171), Wire) as server:
+    with ThreadingHTTPServer(("127.0.0.1", 18171), wire) as server:
+        server.resource_path = resource_path
         server.events = []
         server.pkce_challenge = ""
         thread = threading.Thread(target=server.serve_forever, daemon=True)
