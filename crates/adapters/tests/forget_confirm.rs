@@ -848,16 +848,24 @@ fn g_346_closure_with_an_unreadable_derived_memory_is_accepted() {
             h.admin.execute("INSERT INTO private.memory_evidence (memory_id,evidence_id,role,grounding_mode) VALUES ($1,$2,'SUPPORTING','SNAPSHOT')", &[&world.ctrl,&root]).expect("derived input");
             root_visibility(&mut h, root, true);
             let request = freeze(&h, root, true);
-            assert_eq!(request.targets.len(), 3);
+            assert_eq!(request.targets.len(), 2);
             let claim = token(
                 &mut h,
                 &request,
                 DeletionScopeKind::EvidenceClosure,
                 request.manifest_hash,
             );
-            accept(&h, &request, Some(&claim))
-                .expect("only the roots are judged, never the closure");
-            assert_eq!(footprint(&mut h), (1, 1, 2, 2, 0));
+            accept(&h, &request, Some(&claim)).expect("requester's visible closure is accepted");
+            assert_eq!(footprint(&mut h), (1, 1, 1, 1, 0));
+            let hidden: String = h
+                .admin
+                .query_one(
+                    "SELECT status FROM private.memory_records WHERE memory_id=$1",
+                    &[&world.ctrl],
+                )
+                .expect("unreadable dependent survives")
+                .get(0);
+            assert_eq!(hidden, "active");
         },
     );
 }

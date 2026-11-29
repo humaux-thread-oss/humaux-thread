@@ -338,7 +338,7 @@ fn seed_closure(h: &mut Handle) -> Seeded {
     derive(h, hidden, root);
     link_two_subjects(h, root);
     let alpha = seed_memory(h, "alpha", Vis::Tenant, &[root]);
-    // Private to `other_reader`: a Memory the freezer cannot read still depends on the root and must be frozen.
+    // This dependency belongs to a different reader and must stay outside the requester's closure.
     let secret = seed_memory(h, "secret", Vis::User(other), &[root]);
     // Tenant-shared, but one backing Evidence is private: unreadable to everyone but `other_reader` (§8.6).
     let mixed = seed_memory(h, "mixed", Vis::Tenant, &[root, hidden]);
@@ -360,7 +360,7 @@ fn expected_targets(s: &Seeded) -> Vec<DeletionTarget> {
         kind: DeletionTargetKind::Evidence,
         id: s.root,
     };
-    let memories = s.memories.map(|id| DeletionTarget {
+    let memories = [s.memories[0], s.memories[3]].map(|id| DeletionTarget {
         kind: DeletionTargetKind::Memory,
         id,
     });
@@ -474,9 +474,9 @@ fn request_count(h: &mut Handle) -> i64 {
 /// ADR-0092 D-A: the closure is exactly the roots plus every Memory with ANY input among them, whole, frozen by the door
 /// through `role_gateway` — including Memories the freezing user cannot read — and its hash is the door's own.
 #[test]
-fn closure_is_the_roots_plus_every_memory_with_any_input_among_them() {
+fn closure_is_the_roots_plus_readable_memories_with_any_input_among_them() {
     run_db_fixture::<Fixture, _>(
-        "closure_is_the_roots_plus_every_memory_with_any_input_among_them",
+        "closure_is_the_roots_plus_readable_memories_with_any_input_among_them",
         |mut h| {
             let seeded = seed_closure(&mut h);
             let requester = h.requester;
@@ -485,9 +485,9 @@ fn closure_is_the_roots_plus_every_memory_with_any_input_among_them() {
             assert_eq!(
                 frozen.targets.iter().copied().collect::<BTreeSet<_>>(),
                 want,
-                "root + alpha + secret + mixed + supporting; not child, hidden or beta"
+                "root + alpha + supporting"
             );
-            assert_eq!(frozen.targets.len(), 5);
+            assert_eq!(frozen.targets.len(), 3);
             for absent in [seeded.child, seeded.hidden, seeded.beta] {
                 assert!(
                     frozen.targets.iter().all(|t| t.id != absent),
@@ -510,12 +510,25 @@ fn closure_is_the_roots_plus_every_memory_with_any_input_among_them() {
                 .iter()
                 .map(|r| (r.get(0), r.get(1)))
                 .collect();
+            let unrestricted = want
+                .union(&BTreeSet::from([
+                    DeletionTarget {
+                        kind: DeletionTargetKind::Memory,
+                        id: seeded.memories[1],
+                    },
+                    DeletionTarget {
+                        kind: DeletionTargetKind::Memory,
+                        id: seeded.memories[2],
+                    },
+                ]))
+                .copied()
+                .collect::<BTreeSet<_>>();
             assert_eq!(
                 evidence_closure_targets(&[seeded.root], &links)
                     .into_iter()
                     .collect::<BTreeSet<_>>(),
-                want,
-                "the SQL door and the pure rule agree"
+                unrestricted,
+                "the unrestricted dependency rule remains available to the census"
             );
 
             let stored_by: Uuid = h
@@ -586,11 +599,11 @@ fn a_forged_root_or_hash_cannot_be_frozen() {
         assert_eq!(code.as_deref(), Some("42883"), "undefined function");
 
         let frozen = freeze_as(&h, requester, &[seeded.root]).expect("the honest freeze");
-        assert_eq!(frozen.targets.len(), 5);
+        assert_eq!(frozen.targets.len(), 3);
         assert_eq!(
             frozen.manifest_hash,
             manifest_hash(&expected_targets(&seeded)),
-            "the stored hash covers the door's own closure"
+            "the stored hash covers the requester's visible closure"
         );
         let stored: Vec<u8> = h
             .admin
@@ -661,7 +674,7 @@ fn concurrent_freezes_of_one_scope_make_one_request() {
                 )
                 .expect("count targets")
                 .get(0);
-            assert_eq!(targets, 5, "exactly one target set");
+            assert_eq!(targets, 3, "exactly one requester-visible target set");
         },
     );
 }
@@ -687,21 +700,21 @@ fn preview_counts_only_what_the_caller_can_read() {
         assert!(!reader.restore_supported && !reader.source_retained);
         assert_eq!(
             reader.manifest_hash, frozen.manifest_hash,
-            "the hash covers the whole closure"
+            "the hash covers the requester's visible closure"
         );
 
         let owner_of_hidden = preview(&h, h.other_reader, frozen.request_id);
-        assert_eq!(owner_of_hidden.memory_count, 4);
+        assert_eq!(owner_of_hidden.memory_count, 2);
         assert_eq!(owner_of_hidden.evidence_count, 1);
         assert_eq!(
             owner_of_hidden.memory_titles,
-            sorted(&["alpha", "mixed", "secret", "supporting"])
+            sorted(&["alpha", "supporting"])
         );
         assert_eq!(owner_of_hidden.manifest_hash, reader.manifest_hash);
     });
 }
 
-/// A secret-backed Memory is a target but its title and count are never shown.
+/// A secret-backed Memory contributes neither a target nor a preview title or count.
 #[test]
 fn secret_backed_memories_are_never_shown_in_the_preview() {
     run_db_fixture::<Fixture, _>(
@@ -713,7 +726,7 @@ fn secret_backed_memories_are_never_shown_in_the_preview() {
             seed_memory(&mut h, "plain", Vis::Tenant, &[root]);
             seed_memory(&mut h, "classified", Vis::Tenant, &[root, vault]);
             let frozen = freeze_as(&h, requester, &[root]).expect("freeze");
-            assert_eq!(frozen.targets.len(), 3, "root + both Memories are frozen");
+            assert_eq!(frozen.targets.len(), 2, "root + readable Memory");
 
             set_evidence_visibility(&mut h, root, Vis::Tenant);
             let shown = preview(&h, h.reader, frozen.request_id);
@@ -822,11 +835,11 @@ fn a_scoped_caller_cannot_freeze_another_workspaces_root() {
     );
 }
 
-/// An unreadable target added to the closure changes the hash and nothing the reader sees.
+/// An unreadable dependency leaves the request, manifest and preview unchanged.
 #[test]
-fn an_unreadable_target_changes_the_hash_and_no_displayed_value() {
+fn an_unreadable_dependency_does_not_change_the_request_or_preview() {
     run_db_fixture::<Fixture, _>(
-        "an_unreadable_target_changes_the_hash_and_no_displayed_value",
+        "an_unreadable_dependency_does_not_change_the_request_or_preview",
         |mut h| {
             let seeded = seed_closure(&mut h);
             let requester = h.requester;
@@ -847,11 +860,11 @@ fn an_unreadable_target_changes_the_hash_and_no_displayed_value() {
             seed_memory(&mut h, "extra memory", Vis::User(other), &[seeded.root]);
             set_evidence_visibility(&mut h, seeded.root, Vis::User(requester));
             let grown = freeze_as(&h, requester, &[seeded.root]).expect("freeze grown");
-            assert_eq!(grown.targets.len(), 6);
-            assert_ne!(grown.request_id, first.request_id);
-            assert_ne!(
+            assert_eq!(grown.targets, first.targets);
+            assert_eq!(grown.request_id, first.request_id);
+            assert_eq!(
                 grown.manifest_hash, first.manifest_hash,
-                "one target more, another hash"
+                "unreadable dependencies do not enter the hash"
             );
 
             set_evidence_visibility(&mut h, seeded.root, Vis::Tenant);
@@ -988,7 +1001,8 @@ fn db_checks_match_the_rust_enums_and_the_table_is_v2_shaped() {
                     &[],
                 )
                 .expect("columns");
-            let columns: BTreeSet<String> = rows.iter().map(|r| r.get(0)).collect();
+            let mut columns: BTreeSet<String> = rows.iter().map(|r| r.get(0)).collect();
+            assert!(columns.remove("erasure_confirmation_issued"));
             let want: BTreeSet<String> = [
                 "deletion_request_id",
                 "tenant_id",

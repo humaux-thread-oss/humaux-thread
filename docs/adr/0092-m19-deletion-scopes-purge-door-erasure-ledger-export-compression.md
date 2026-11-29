@@ -143,8 +143,20 @@ grants no right to erase a shared original. An authorized local unlink or indepe
 own scope. Third, let maintenance execute only the confirmed request in the bounded owner door and prove the exact
 effect under the frozen tenant and target scope. RLS-filtered zero rows cannot prove that the request is complete.
 Keep the existing RLS and narrow ACL boundary. Unreadable workspaces and dependencies must not be inferable from
-preview counts, conflict detail, FK errors or status. Admission of shared originals stays closed until the dedicated
-`EVIDENCE_CLOSURE` card proves authority and closure. A request with unproved scope must be refused.
+preview counts, conflict detail, FK errors, status or timing. Shared originals remain HOLD until a separate
+action-specific authorization contract and purge proof are accepted. A private root with unproved scope is refused.
+
+For an admitted `EVIDENCE_CLOSURE` request, the public preview, manifest digest, request ID, confirmation conflict
+and status depend only on the requester's visible closure. Unreadable dependencies stay outside the public manifest
+and survive the request. They continue to reference the D-C same-ID minimal anchor after the root payload is cleared.
+Independent controllers handle their own dependencies. The complete dependency closure is only an internal census
+input. It cannot alter the public result. See ERASURE-WEBGPT/REPORT.md E3 and the Humaux decision
+「EVIDENCE_CLOSURE 公开结果只取决于请求者可见闭包」 (`96e39e8b-ddf7-4d7f-a58f-5d940086cbd1`, R64).
+
+A duplicate open request with the same requester and typed visible manifest may be frozen again only if its old
+proof is missing or its issued tokens are all expired or revoked. Retire that unaccepted request to a terminal
+state in the new freeze transaction, retain it for audit and reject its old tokens. A request with a valid proof
+and live confirmation retains the existing idempotency and conflict behavior.
 
 Rejected: B20's "block until a sanitized replacement" (it rewrites immutable Evidence, §8.2, or manufactures content);
 name matching.

@@ -24,6 +24,25 @@ SELECT count(*) = 2 AND bool_and(
     SELECT FROM pg_attribute
      WHERE attrelid = 'control.deletion_targets'::regclass
        AND attname = 'erasure_principal_id' AND atttypid = 'uuid'::regtype AND NOT attisdropped
+  ) AND EXISTS (
+    SELECT FROM pg_attribute
+     WHERE attrelid = 'control.deletion_requests'::regclass
+       AND attname = 'erasure_confirmation_issued' AND atttypid = 'bool'::regtype
+       AND attnotnull AND NOT attisdropped
+  ) AND to_regclass('control.confirm_tokens_open_erasure_idx') IS NOT NULL
+  AND EXISTS (
+    SELECT FROM pg_trigger t
+    JOIN pg_proc f ON f.oid = t.tgfoid
+     WHERE t.tgrelid = 'control.confirm_tokens'::regclass AND t.tgname = 'confirm_tokens_erasure_mint'
+       AND t.tgenabled = 'O' AND f.oid = 'control.track_erasure_confirmation_mint()'::regprocedure
+       AND f.prosecdef AND f.proowner = 'role_migration_owner'::regrole
+       AND f.proconfig = ARRAY['search_path=pg_catalog, pg_temp']
+       AND NOT EXISTS (SELECT FROM aclexplode(f.proacl) a WHERE a.grantee <> f.proowner)
+  ) AND EXISTS (
+    SELECT FROM pg_proc f
+     WHERE f.oid = 'private.evidence_closure_memory_visible(uuid,uuid,uuid,uuid[])'::regprocedure
+       AND NOT f.prosecdef AND f.proowner = 'role_migration_owner'::regrole
+       AND NOT EXISTS (SELECT FROM aclexplode(f.proacl) a WHERE a.grantee <> f.proowner)
   ) AS postcheck_ok
 FROM pg_proc p
 WHERE p.oid IN (
@@ -33,4 +52,4 @@ WHERE p.oid IN (
 """
 
 rollback_or_forward_fix = "Forward fix while preserving the private-root confirmation requirement and shared-original hold."
-backup_restore_requirement = "Keep frozen Evidence targets and their frozen principal proof in the same snapshot as the request and journal receipt."
+backup_restore_requirement = "Keep frozen Evidence targets and principal proof, issuance evidence, tokens, requests and journal receipts in the same snapshot."

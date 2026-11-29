@@ -5536,6 +5536,7 @@ written by:
 
 executed by:
 - (no process): `adapters::tests::maintenance_doors`
+- (no process): `gateway::tests::mcp_forget`
 - process(cargo-xtask): `adapters::confirm_token_repo`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::confirm_token_repo`
@@ -5795,6 +5796,22 @@ written by:
 
 executed by:
 - (no process): `public-pool::policy`
+
+### `control.track_erasure_confirmation_mint`
+- kind: function (SECURITY DEFINER)
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0323_evidence_closure_authority
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
 
 ### `control.usage_reservation_transition`
 - kind: function
@@ -8507,6 +8524,7 @@ read by:
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
+- (no process): `gateway::tests::mcp_forget`
 - (no process): `maintenance::tests::partitions`
 - (no process): `maintenance::tests::retention`
 
@@ -11663,6 +11681,22 @@ written by:
 - process(humaux-maintenance): `adapters::affect_repo`
 - process(humaux-private-worker): `adapters::affect_repo`
 - process(humaux-retrieval-worker): `adapters::affect_repo`
+
+executed by:
+
+### `private.evidence_closure_memory_visible`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0323_evidence_closure_authority
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
 
 executed by:
 

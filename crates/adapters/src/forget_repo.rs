@@ -518,10 +518,19 @@ async fn freeze_in_txn(
         });
     }
     if scope_kind == DeletionScopeKind::EvidenceClosure {
-        sqlx::query("SELECT set_config('humaux.principal_id', $1, true)")
-            .bind(authorization.principal().0.to_string())
-            .execute(&mut **txn)
-            .await?;
+        let workspaces: Vec<Uuid> = authorization
+            .allowed_workspace_ids()
+            .iter()
+            .map(|workspace| workspace.0)
+            .collect();
+        sqlx::query(
+            "SELECT set_config('humaux.principal_id', $1, true), \
+                    set_config('humaux.erasure_workspace_ids', $2::uuid[]::text, true)",
+        )
+        .bind(authorization.principal().0.to_string())
+        .bind(&workspaces)
+        .execute(&mut **txn)
+        .await?;
     }
     let request_id: Uuid =
         sqlx::query_scalar("SELECT control.deletion_request_freeze($1, $2, $3::uuid[])")
@@ -678,7 +687,6 @@ async fn visible_titles(
         .collect()
 }
 
-/// Evidence readable in the caller's §6.1.1 scope.
 async fn readable_evidence(
     txn: &mut Txn<'_>,
     authorization: &AuthorizationScope,
@@ -777,9 +785,7 @@ pub async fn accept_in_txn(
     crate::confirm_token_repo::set_authorization_local(txn, authorization)
         .await
         .map_err(|code| refused(code, "session_setup"))?;
-    // #346 / §6.1.1: the door checks write scope and the token's workspace but never readability, so the roots are
-    // re-judged here under the accept-time scope, exactly like freeze. Roots only: a legal closure may hold Memories
-    // the caller cannot read (ADR-0092 D-A).
+    // ADR-0092 D-D requires the accept-time read scope even when the token is still valid.
     let stored = load_request(txn, authorization.tenant_id().0, request_id)
         .await
         .map_err(|code| refused(code, "frozen_request_unreadable"))?;
