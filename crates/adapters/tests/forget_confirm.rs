@@ -1055,52 +1055,79 @@ fn owner_arm_keeps_gateway_update_refused_and_maintenance_tombstone_working() {
 }
 
 #[test]
-fn superseded_target_is_revoked_without_mutating_successor() {
+fn g59_4_confirm_refuses_retained_incoming_edge() {
+    run_db_fixture::<Fixture, _>("g59_4_confirm_refuses_retained_incoming_edge", |mut h| {
+        let world = seed(&mut h);
+        set_version_edge(&mut h, world.ctrl, world.gated);
+        let request = freeze(&h, world.gated, false);
+        assert_version_edge_refusal(&mut h, &world, &request);
+    });
+}
+
+#[test]
+fn g59_4_confirm_refuses_outgoing_edge_added_after_freeze() {
     run_db_fixture::<Fixture, _>(
-        "superseded_target_is_revoked_without_mutating_successor",
+        "g59_4_confirm_refuses_outgoing_edge_added_after_freeze",
         |mut h| {
             let world = seed(&mut h);
             let request = freeze(&h, world.gated, false);
-            let claim = token(
-                &mut h,
-                &request,
-                DeletionScopeKind::Memory,
-                request.manifest_hash,
-            );
-            h.admin.execute("UPDATE private.memory_records SET status='superseded',superseded_by=$2 WHERE memory_id=$1", &[&world.gated,&world.ctrl]).expect("superseded target");
-            let before: serde_json::Value = h
-                .admin
-                .query_one(
-                    "SELECT to_jsonb(m) FROM private.memory_records m WHERE memory_id=$1",
-                    &[&world.ctrl],
-                )
-                .expect("successor before")
-                .get(0);
-            accept(&h, &request, Some(&claim)).expect("superseded accept");
-            let after: serde_json::Value = h
-                .admin
-                .query_one(
-                    "SELECT to_jsonb(m) FROM private.memory_records m WHERE memory_id=$1",
-                    &[&world.ctrl],
-                )
-                .expect("successor after")
-                .get(0);
-            assert_eq!(after, before);
-            let row = h
-                .admin
-                .query_one(
-                    "SELECT status,superseded_by FROM private.memory_records WHERE memory_id=$1",
-                    &[&world.gated],
-                )
-                .expect("target");
-            assert_eq!(
-                (row.get::<_, String>(0), row.get::<_, Option<Uuid>>(1)),
-                ("revoked".into(), None)
-            );
-            assert_eq!(footprint(&mut h), (1, 1, 1, 1, 0));
-            check(&world, &h, BTreeSet::from([world.ctrl]));
+            set_version_edge(&mut h, world.gated, world.ctrl);
+            assert_version_edge_refusal(&mut h, &world, &request);
         },
     );
+}
+
+fn set_version_edge(h: &mut Handle, from: Uuid, to: Uuid) {
+    let updated = h.admin.execute(
+        "UPDATE private.memory_records SET status='superseded',superseded_by=$3,superseded_at=clock_timestamp() WHERE tenant_id=$1 AND memory_id=$2",
+        &[&h.tenant_id, &from, &to],
+    ).expect("fixture version edge");
+    assert_eq!(updated, 1);
+}
+
+fn assert_version_edge_refusal(h: &mut Handle, world: &World, request: &FrozenDeletion) {
+    let claim = token(h, request, DeletionScopeKind::Memory, request.manifest_hash);
+    let snapshot = |h: &mut Handle| {
+        h.admin.query_one(
+            "SELECT
+                (SELECT jsonb_agg(to_jsonb(m) ORDER BY memory_id)
+                   FROM private.memory_records m WHERE tenant_id=$1 AND memory_id IN ($2,$3)),
+                (SELECT to_jsonb(r) FROM control.deletion_requests r WHERE tenant_id=$1 AND deletion_request_id=$4),
+                (SELECT to_jsonb(t) FROM control.confirm_tokens t WHERE tenant_id=$1 AND nonce_sha256=$5),
+                (SELECT jsonb_agg(to_jsonb(e) ORDER BY to_jsonb(e)) FROM ops.memory_lifecycle_events e WHERE tenant_id=$1),
+                (SELECT count(*) FROM ops.deletion_plan_steps WHERE tenant_id=$1)",
+            &[&h.tenant_id, &world.gated, &world.ctrl, &request.request_id, &&claim.nonce_sha256[..]],
+        ).expect("version edge refusal state")
+    };
+    let before = snapshot(h);
+    let result = accept(h, request, Some(&claim));
+    assert!(
+        matches!(
+            result,
+            Err(ForgetRepoError::Refused {
+                code: ErrorCode::Conflict,
+                reason: "accept_refused"
+            })
+        ),
+        "G59-4 confirm must refuse a version edge before accepting: {result:?}"
+    );
+    let after = snapshot(h);
+    for (column, state) in [
+        "memory rows and superseded_by",
+        "request acceptance",
+        "token consumption",
+        "lifecycle receipts",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(
+            after.get::<_, Option<serde_json::Value>>(column),
+            before.get::<_, Option<serde_json::Value>>(column),
+            "G59-4 refusal changed {state}"
+        );
+    }
+    assert_eq!(after.get::<_, i64>(4), 0, "refusal started physical work");
 }
 
 #[test]
