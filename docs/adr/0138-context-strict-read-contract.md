@@ -1,6 +1,7 @@
 # ADR-0138 — Strict read-your-writes for context
 
 - Status — Proposed
+- Erasure coverage amendment status — Accepted (2026-11-28, M19-ERASURE-ADR).
 - Date — 2026-11-21
 - Card — M01-4-CONTEXT-CONTRACT
 - Source baseline — `65074a124e6ed3f06d8450f40ba3f8671f54bf6c`
@@ -27,6 +28,12 @@ Authenticate and narrow using the existing route guard. Derive the expected fami
 
 Context currently obtains its candidates from PostgreSQL and uses Qdrant only for the optional visible-point count. A Qdrant count or checkpoint therefore cannot certify the context candidate set. Use the PostgreSQL proof path of ADR-0134 with no candidate-query observation. Within the existing authenticated `REPEATABLE READ, READ ONLY` assembly, validate issuance and prove the inclusive range from the start of the exact token stream through its sequence. Verify continuity, original non-rebuild tickets and canonical outbox Evidence anchors joined by tenant, commit and stream sequence. Use #707's handling of earlier rebuild slots and require an original anchor for the token slot. Establish proof before filtering bodies. An explicitly anchored tombstone proves suppression. A missing anchor, unknown gap or rebuild ticket at the token slot cannot prove the requested write. A registered retired version uses its own stream; a higher watermark on the current version has no bearing on it.
 
+For an erased Evidence slot, D-C of [ADR-0092](0092-m19-deletion-scopes-purge-door-erasure-ledger-export-compression.md)
+preserves the original anchor identity and exact tenant/commit/stream join with a content-free tombstone. In the
+same snapshot an anchored tombstone proves suppression only. It contributes no Evidence or Memory body, ID,
+visibility, or summary to the user result. A substitute anchor, detached marker, or status without the original
+anchor cannot prove coverage. Every earlier required original anchor and the token slot remain required.
+
 An original `SKIPPED_BY_POLICY` or `RETIRED_FAILED` slot with its exact anchor counts toward coverage. A settled slot without an eligible materialized Memory contributes no body or temporary Evidence entry. Its state alone never substitutes for the anchor.
 
 shortcut: Proving `1..=token_seq` considers O(token_seq) slots per strict read and requires retaining every historical original outbox anchor in the prefix of any valid token, including older anchors required by later tokens. An absent required anchor yields terminal `PROJECTION_LAG`. If measured strict-read latency on representative long streams exceeds the existing request budget, design an authoritative PG prefix proof that preserves exact-stream coverage and suppression in the final snapshot before permitting compaction or pruning.
@@ -34,6 +41,9 @@ shortcut: Proving `1..=token_seq` considers O(token_seq) slots per strict read a
 Use the same snapshot for coverage, task authorization, selectors, final Evidence/Memory gates, compilation, Handoff, ledger and pipeline. The existing context diagnostic stream retains its own identity. An independently sampled count, if used on the permissive route, has no influence on strict coverage. The strict path can run with Qdrant absent and reports the unread index count as null. It does not issue embedding or candidate-search calls. An initialized family with no serving version takes this same strict path before any reply. Missing proof maps to terminal lag, independent of the ticket's age.
 
 Feed authorized, selectable overlay Memory into the remaining §25.5 supplemental budget after Mandatory and Pinned. Apply current task/scope, source, lifecycle and final visibility gates; where an overlay item cannot be admitted under those gates, coverage can still succeed without surfacing the item. The token does not create a binding or a new selector. Deduplicate by Memory ID, retaining the Mandatory/Pinned position when present; consider remaining covered writes most recent stream sequence first, with stable ID order for ties. Reserve the existing total budget once, keep mandatory overflow behavior, and report supplemental clipping through the existing `content.completeness.truncated` field. Handoff v1 continues to describe Mandatory/Pinned and their diagnostics only. Verify its IDs against the corresponding subset of the single compiled outcome, and verify all materialized Memory IDs and order against that outcome. PG-only strict success means the requested boundary was covered. Completeness, freshness, grounding and selector diagnostics continue to describe the actual assembly.
+
+Whole-tenant erasure retires that tenant's anchor retention obligation under ADR-0092 D-E after confirm revokes
+its credentials and sessions and closes access to that tenant's strict-read scope.
 
 ## Canonical output and compatibility
 
