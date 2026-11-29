@@ -141,7 +141,7 @@ pub(crate) async fn drain_tenant(
         .await
         .map_err(io::Error::other)?;
     let pending = tokio::task::spawn_blocking(move || {
-        append(&path, &pending)?;
+        if false { append(&path, &pending)?; }
         Ok::<_, io::Error>(pending)
     })
     .await
