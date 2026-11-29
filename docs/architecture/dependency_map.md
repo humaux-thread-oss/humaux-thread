@@ -15247,6 +15247,7 @@ executed by:
 ### `subprocess(kill)`
 - `consolidation-worker::tests::derived_dispatch_e2e`
 - `gateway::tests::mcp_gateway`
+- `gateway::tests::oauth_flow`
 - `gateway::tests::ops_listener`
 - `maintenance::tests::health_serve`
 - `maintenance::tests::support::throwaway`
@@ -15254,6 +15255,9 @@ executed by:
 - `retrieval-worker::tests::ops_listener`
 - `retrieval-worker::tests::serve_drain`
 - `testkit::reaped`
+
+### `subprocess(oauth_flow)`
+- `gateway::tests::oauth_flow`
 
 ### `subprocess(pg_ctl)`
 - `maintenance::export`
