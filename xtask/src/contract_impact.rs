@@ -538,22 +538,80 @@ fn counted_xtask_subcommand(block: &[&str]) -> Option<String> {
     sub
 }
 
-fn check_mcp_lock_ci_step(ci: &str) -> Result<(), String> {
-    let missing = "required lint job must run cargo xtask mcp-contract-lock";
-    let (start, end) = section_range(ci, "  lint:", |line| {
-        line.strip_prefix("  ")
-            .is_some_and(|rest| !rest.starts_with([' ', '#']))
-    })
-    .ok_or(missing)?;
-    let lint = ci.lines().skip(start).take(end - start).collect::<Vec<_>>();
-    if lint.iter().any(|line| {
-        line.starts_with("    continue-on-error:")
-            || (line.starts_with("    if:") && *line != "    if: github.event_name != 'schedule'")
-    }) {
+fn check_required_contract_steps(ci: &str) -> Result<(), String> {
+    let missing = "expected the canonical jobs.lint.steps list";
+    let content_lines = |line: &&str| {
+        let content = line.trim_start();
+        !content.is_empty() && !content.starts_with('#')
+    };
+    let mut root_keys = ci
+        .lines()
+        .filter(content_lines)
+        .filter(|line| !line.starts_with(' '));
+    if root_keys.clone().filter(|line| *line == "jobs:").count() != 1
+        || root_keys.any(|line| {
+            !matches!(
+                line.split_once(':').map(|(name, _)| name),
+                Some("name" | "run-name" | "on" | "permissions" | "concurrency" | "env" | "jobs")
+            )
+        })
+    {
         return Err(missing.to_owned());
     }
-    if !executed_xtask_subcommands(&lint.join("\n")).contains(MCP_LOCK_CHECKER) {
+    let (start, end) = section_range(ci, "jobs:", |line| {
+        !line.starts_with([' ', '#']) && !line.trim().is_empty()
+    })
+    .ok_or(missing)?;
+    let jobs = ci.lines().skip(start).take(end - start);
+    if jobs.clone().filter(|line| *line == "  lint:").count() != 1 {
         return Err(missing.to_owned());
+    }
+    let lint: Vec<_> = jobs
+        .skip_while(|line| *line != "  lint:")
+        .skip(1)
+        .filter(content_lines)
+        .take_while(|line| line.starts_with("    "))
+        .collect();
+    let start = lint
+        .iter()
+        .position(|line| *line == "    steps:")
+        .ok_or(missing)?;
+    let steps = &lint[start + 1..];
+    let unsupported_job_key = lint[..start].iter().any(|line| {
+        let key = &line[4..];
+        !key.starts_with(' ')
+            && key != "if: github.event_name != 'schedule'"
+            && !matches!(
+                key.split_once(':').map(|(name, _)| name),
+                Some("name" | "runs-on" | "timeout-minutes" | "outputs" | "services" | "env")
+            )
+    });
+    if unsupported_job_key || steps.iter().any(|line| !line.starts_with("      ")) {
+        return Err(missing.to_owned());
+    }
+    for (name, run) in [
+        (
+            "contract-impact",
+            "        run: cargo xtask contract-impact --base ${{ env.CONTRACT_IMPACT_BASE }}",
+        ),
+        (
+            MCP_LOCK_CHECKER,
+            "        run: cargo xtask mcp-contract-lock",
+        ),
+    ] {
+        let header = format!("{STEP_ITEM_PREFIX}name: cargo xtask {name}");
+        let error = || format!("lint must run {name} as one unconditional name/run step");
+        let mut matching = steps
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| **line == header);
+        let (position, _) = matching.next().ok_or_else(&error)?;
+        let mut body = steps[position + 1..]
+            .iter()
+            .take_while(|line| !line.starts_with(STEP_ITEM_PREFIX));
+        if body.next() != Some(&run) || body.next().is_some() || matching.next().is_some() {
+            return Err(error());
+        }
     }
     Ok(())
 }
@@ -765,8 +823,8 @@ pub fn run(args: &[String]) -> i32 {
                 }
             };
             let executed = executed_xtask_subcommands(&ci_text);
-            if let Err(error) = check_mcp_lock_ci_step(&ci_text) {
-                eprintln!("contract-impact mcp-contract-lock: fail — {error}");
+            if let Err(error) = check_required_contract_steps(&ci_text) {
+                eprintln!("contract-impact CI wiring: fail — {error}");
                 failed = true;
             }
             let locations = resolve_block_locations(&spec_text);
@@ -1461,8 +1519,71 @@ CONTINUITY_AUTHORITY | G80-46,mcp-contract-lock,continuity-authority-live
     }
 
     #[test]
-    fn r55_mcp_contract_lock_required_in_lint() {
-        assert_eq!(check_mcp_lock_ci_step(&real_ci_yml()), Ok(()));
+    fn r55_fix2_required_steps_in_real_ci() {
+        assert_eq!(check_required_contract_steps(&real_ci_yml()), Ok(()));
+    }
+
+    #[test]
+    fn r55_fix2_workflow_fixtures() {
+        let valid = concat!(
+            "jobs:\n  lint:\n    runs-on: ubuntu-24.04-arm\n    steps:\n",
+            "      - name: cargo xtask contract-impact\n",
+            "        run: cargo xtask contract-impact --base ${{ env.CONTRACT_IMPACT_BASE }}\n",
+            "      - name: cargo xtask mcp-contract-lock\n",
+            "        run: cargo xtask mcp-contract-lock\n",
+        );
+        assert_eq!(check_required_contract_steps(valid), Ok(()));
+        let impact = "      - name: cargo xtask contract-impact\n";
+        let lock = "      - name: cargo xtask mcp-contract-lock\n";
+        let mutate = |step: &str, extra: &str| {
+            assert_eq!(valid.matches(step).count(), 1);
+            valid.replacen(step, &format!("{step}{extra}"), 1)
+        };
+        let cases = [
+            ("disabled contract-impact only", mutate(impact, "        if: false\n")),
+            ("single-quoted if", mutate(lock, "        'if': false\n")),
+            ("double-quoted if", mutate(lock, "        \"if\": false\n")),
+            ("explicit if key", mutate(lock, "        ? if\n        : false\n")),
+            ("continue-on-error", mutate(lock, "        continue-on-error: true\n")),
+            (
+                "anchored condition merge",
+                valid.replacen(
+                    lock,
+                    "      - &dormant\n        if: false\n        run: echo fixture\n      - name: cargo xtask mcp-contract-lock\n        <<: *dormant\n",
+                    1,
+                ),
+            ),
+            (
+                "flow mapping",
+                valid.replacen(
+                    &format!("{lock}        run: cargo xtask mcp-contract-lock\n"),
+                    "      - {name: cargo xtask mcp-contract-lock, if: false, run: cargo xtask mcp-contract-lock}\n",
+                    1,
+                ),
+            ),
+            ("unknown step key", mutate(lock, "        working-directory: somewhere\n")),
+            (
+                "inherited run defaults",
+                format!("defaults:\n  run:\n    shell: bash\n{valid}"),
+            ),
+            (
+                "contract-impact without base",
+                valid.replace(" --base ${{ env.CONTRACT_IMPACT_BASE }}", ""),
+            ),
+        ];
+        let bypasses: Vec<_> = cases
+            .iter()
+            .filter_map(|(name, ci)| {
+                assert_ne!(ci, valid, "{name}");
+                let actual = check_required_contract_steps(ci);
+                println!("{name}: {actual:?}");
+                actual.is_ok().then_some(*name)
+            })
+            .collect();
+        assert!(
+            bypasses.is_empty(),
+            "expected all fixtures to be rejected; accepted: {bypasses:?}"
+        );
     }
 
     #[test]
@@ -1505,30 +1626,6 @@ CONTINUITY_AUTHORITY | G80-46,mcp-contract-lock,continuity-authority-live
         let (must_fail, msg) = missing_base_verdict(false);
         assert!(!must_fail, "local ad-hoc sentinel-only run must not fail");
         assert!(msg.starts_with("contract-impact closure: not_applicable"));
-    }
-
-    /// Positive control, inverse of the fixed wiring gap: real `ci.yml` now invokes
-    /// `cargo xtask contract-impact` with `--base ${{ github.event.pull_request.base.sha }}`
-    /// (see `.github/workflows/ci.yml`'s `cargo xtask contract-impact` step) — the closure
-    /// this module computes therefore actually runs in CI instead of silently reporting
-    /// `not_applicable` on every PR (the exact gap `missing_base_verdict(true)` above pins the
-    /// failing shape of).
-    #[test]
-    fn real_ci_yml_contract_impact_step_has_base_flag() {
-        let ci_text = real_ci_yml();
-        // The step's `name:` line also contains the literal `cargo xtask contract-impact`
-        // text (as the step's display name) — split on the `run:` line specifically so this
-        // does not match that unrelated first occurrence.
-        let step = ci_text
-            .split("run: cargo xtask contract-impact")
-            .nth(1)
-            .map(|rest| rest.lines().next().unwrap_or(""))
-            .unwrap_or("");
-        assert!(
-            step.contains("--base"),
-            "ci.yml's contract-impact step lost its --base flag — the closure this module \
-             computes would go back to never running in CI"
-        );
     }
 
     #[test]
