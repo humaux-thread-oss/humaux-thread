@@ -19,11 +19,11 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 NIGHTLY = "+nightly-2026-11-23"
 STABLE = "+1.100.0"
-# ADR-0139 snapshot from R3-SCOPE artifact 15225523943 with the H2-068 registration.
+# ADR-0139 callable snapshot from merged PR #58 artifact 15304910641.
 BASELINE = {
-    "rows": 94131,
-    "before": "2322b500a6e373c920f9a81edef9bcc742dddb7e60ad57ddaa182efbf8361016",
-    "after": "18fe753758ef5418de9200aecaf1e2d60604a0752ba85e1d2dfa27af19e75d69",
+    "rows": 94162,
+    "before": "8d74eb08098bca58a210699162b18ec8f6c954d866b60b6dee6bfe78f80d9732",
+    "after": "0cdda0b2e22bfa0cbd250d321c59d3cd89ee613c2ff16d8ada3aa85f2893cc91",
     "registrations": [
         ["bins/admin/src/mechanism.rs","mechanism::connect_pool","humaux-admin/bin []","body.s3.c0.n1","call"],
         ["bins/consolidation-worker/src/bootstrap.rs","bootstrap::connect_pool","humaux-consolidation-worker/bin []","body.s3.c0.n1","call"],
