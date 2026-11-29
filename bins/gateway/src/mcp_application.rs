@@ -10,6 +10,7 @@
 //! than becoming a successful no-op.
 
 use std::{
+    num::NonZeroU64,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -31,6 +32,9 @@ use humaux_application::recall_read::Lifecycle;
 use humaux_application::recall_read::MemoryEnumerationParams;
 use humaux_application::recall_read::MemoryGetTarget;
 use humaux_application::recall_read::NoteEnumerationFilter;
+use humaux_application::recall_read::{
+    StartupReferenceTarget, StartupTaskVersion, resolve_startup_reference,
+};
 use humaux_application::remember::{
     AtomicRememberRequest, NoteIntake, NoteReplaceOutcome, json_has_nul, parse_affects,
     parse_filter, parse_mood, parse_subject_declaration, put_note, remember as accept_remember,
@@ -47,7 +51,7 @@ use humaux_domain::{
     dataclass::DataClass,
     error::ErrorCode,
     evidence::payload_sha256,
-    identity::VisibilityClass,
+    identity::{AuthorizationScope, VisibilityClass},
     ids::{TaskId, WorkspaceId},
     note::{
         NoteBody, NoteKind, authorize_note, note_title, parse_requested_authority,
@@ -64,7 +68,7 @@ use humaux_protocol::{
     mcp_catalog::{CanonicalCatalog, OperationDescriptor},
 };
 use humaux_telemetry::metrics::record_final_classification;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json, value::RawValue};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
@@ -172,6 +176,133 @@ pub struct GatewayMcpApplication {
     task_coordination: Option<(Arc<dyn TaskCoordinationPort>, Duration)>,
     #[cfg(test)]
     trusted_continuity_scope: Option<humaux_domain::identity::AuthorizationScope>,
+}
+
+/// ADR-0142: supplied by the trusted launcher in process. Never decoded from tool arguments.
+#[derive(Clone)]
+pub struct TrustedKickoff {
+    pub authorization: AuthorizationScope,
+    pub authorization_epoch: i64,
+    pub workspace_id: WorkspaceId,
+    pub project_id: Uuid,
+    pub task: StartupTaskVersion,
+    pub session_id: Uuid,
+    pub sequence: NonZeroU64,
+    pub context_generation: u64,
+    pub expires_at: OffsetDateTime,
+    pub supplemental_tokens: u32,
+}
+
+pub struct StartupRead {
+    /// Exact wire-independent R3 package bytes for the adapter's delivery witness.
+    pub reference_json: Option<String>,
+    pub receipt: StartupReadReceipt,
+}
+
+#[derive(Serialize)]
+pub struct StartupReadReceipt {
+    pub request_id: Uuid,
+    pub scope_sha256: String,
+    pub authorization_epoch: i64,
+    pub project_version: i64,
+    pub binding_version: i64,
+    pub session_sha256: String,
+    pub sequence: NonZeroU64,
+    pub context_generation: u64,
+    pub package_version: u32,
+    pub package_sha256: Option<String>,
+    pub supplemental_tokens: u32,
+    pub outcome: StartupReadOutcome,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StartupReadOutcome {
+    Included,
+    NotRequested,
+    NoBudget,
+    Omitted,
+}
+
+impl TrustedKickoff {
+    fn check_expiry(&self) -> Result<(), ErrorCode> {
+        if self.expires_at <= OffsetDateTime::now_utc() {
+            return Err(ErrorCode::Forbidden);
+        }
+        Ok(())
+    }
+
+    fn check_route(&self, request: &AuthorizedRequest) -> Result<(), ErrorCode> {
+        self.check_expiry()?;
+        if request.workspace_id() != Some(self.workspace_id)
+            || request.authorization() != &self.authorization
+            || request.authorization_epoch() != self.authorization_epoch
+            || self.session_id.is_nil()
+        {
+            return Err(ErrorCode::Forbidden);
+        }
+        Ok(())
+    }
+
+    async fn check_target(
+        &self,
+        reads: &crate::bootstrap::ContextRecallReadWiring,
+        request: &AuthorizedRequest,
+    ) -> Result<StartupReferenceTarget, ErrorCode> {
+        let expected = StartupReferenceTarget {
+            project_id: self.project_id,
+            task: Some(self.task),
+        };
+        let current = resolve_startup_reference(
+            &reads.hydration(),
+            request.authorization(),
+            self.workspace_id,
+            expected.project_context(),
+            &[],
+        )
+        .await?;
+        if current.map(|(target, _)| target) != Some(expected) {
+            return Err(ErrorCode::Forbidden);
+        }
+        Ok(expected)
+    }
+    fn receipt(
+        &self,
+        request: &AuthorizedRequest,
+        required_scope: &str,
+        supplemental_tokens: u32,
+        section: Option<String>,
+        outcome: StartupReadOutcome,
+    ) -> StartupRead {
+        let scope = request.authorization();
+        let scope_bytes = json!([
+            scope.tenant_id().0,
+            scope.principal().0,
+            scope.user_id().map(|id| id.0),
+            self.workspace_id.0,
+            required_scope
+        ])
+        .to_string();
+        StartupRead {
+            receipt: StartupReadReceipt {
+                request_id: request.request_id(),
+                scope_sha256: payload_sha256(scope_bytes.as_bytes()).to_hex(),
+                authorization_epoch: request.authorization_epoch(),
+                project_version: self.task.project_version,
+                binding_version: self.task.binding_version,
+                session_sha256: payload_sha256(self.session_id.as_bytes()).to_hex(),
+                sequence: self.sequence,
+                context_generation: self.context_generation,
+                package_version: 1,
+                package_sha256: section
+                    .as_ref()
+                    .map(|bytes| payload_sha256(bytes.as_bytes()).to_hex()),
+                supplemental_tokens,
+                outcome,
+            },
+            reference_json: section,
+        }
+    }
 }
 
 impl GatewayMcpApplication {
@@ -892,6 +1023,100 @@ impl GatewayMcpApplication {
             .await)
     }
 
+    /// ADR-0142 S-H1a: the launcher owns the read slot and supplies the previously bound kickoff.
+    /// The ordinary Context envelope awaits CTX-CUSTOMER-CLOSURE (ADR-0141).
+    pub async fn read_startup(
+        &self,
+        context: &McpHttpContext,
+        arguments: McpToolArguments<'_>,
+        kickoff: &TrustedKickoff,
+    ) -> Result<StartupRead, ErrorCode> {
+        let (operation, raw_arguments, value) = self.validated(ToolName::Context, arguments)?;
+        if value.as_object().is_none_or(|fields| {
+            fields
+                .keys()
+                .any(|key| !matches!(key.as_str(), "workspace_id" | "task_id" | "reference"))
+        }) {
+            return Err(ErrorCode::InvalidInput);
+        }
+        let workspace = workspace(&value)?;
+        let task = value
+            .get("task_id")
+            .and_then(Value::as_str)
+            .and_then(|id| Uuid::parse_str(id).ok());
+        let reference: Option<recall::StartupReference> = value
+            .get("reference")
+            .map(|value| serde_json::from_value(value.clone()).map_err(|_| ErrorCode::InvalidInput))
+            .transpose()?;
+        let wrong_project = reference
+            .as_ref()
+            .and_then(|reference| reference.project_id)
+            .is_some_and(|project| project != kickoff.project_id);
+        let reads = &self.context_recall_reads;
+        let (request, target) = self
+            .guard
+            .run_local_read(
+                context,
+                &operation,
+                workspace,
+                &raw_arguments,
+                |request| async move {
+                    kickoff.check_route(&request)?;
+                    if workspace != Some(kickoff.workspace_id)
+                        || task != Some(kickoff.task.task_id)
+                        || wrong_project
+                    {
+                        return Err(ErrorCode::Forbidden);
+                    }
+                    let target = kickoff.check_target(reads, &request).await?;
+                    Ok((request, target))
+                },
+            )
+            .await?;
+
+        let supplemental_tokens = kickoff.supplemental_tokens.min(300);
+        let (section, outcome) = match reference {
+            None => (None, StartupReadOutcome::NotRequested),
+            Some(_) if supplemental_tokens == 0 => (None, StartupReadOutcome::NoBudget),
+            Some(reference) => {
+                kickoff.check_expiry()?;
+                match recall::startup_reference(
+                    reads.clone(),
+                    self.semantic_recall.clone(),
+                    self.catalog.clone(),
+                    &request,
+                    self.context_bootstrap.clone(),
+                    recall::StartupReferenceRequest {
+                        reference,
+                        task_id: Some(kickoff.task.task_id),
+                        remaining_tokens: supplemental_tokens,
+                        expected_target: Some(target),
+                    },
+                )
+                .await
+                {
+                    Ok(section) => (
+                        Some(json!({"reference": section}).to_string()),
+                        StartupReadOutcome::Included,
+                    ),
+                    Err(_) => (None, StartupReadOutcome::Omitted),
+                }
+            }
+        };
+        self.guard
+            .recheck_read_scope(context, &operation, &request)
+            .await?;
+        kickoff.check_target(reads, &request).await?;
+        kickoff.check_expiry()?;
+        Ok(kickoff.receipt(
+            &request,
+            operation.required_scope(),
+            supplemental_tokens,
+            section,
+            outcome,
+        ))
+    }
+
     async fn append_startup_reference(
         &self,
         base: ToolOutput,
@@ -910,6 +1135,7 @@ impl GatewayMcpApplication {
                 reference,
                 task_id: task.map(|task| task.0),
                 remaining_tokens: remaining,
+                expected_target: None,
             },
         )
         .await;
