@@ -356,10 +356,34 @@
     "supply_gap": false
   },
   {
-    "id": "task-08-b",
+    "id": "task-08-b1",
     "project": "audio-event-current",
     "intent": "handover",
-    "query": "起草下个月录音活动使用旧展馆大堂轮班时的交班步骤，看看现有大堂轮转通告能否照用。",
+    "query": "为下个月的录音活动起草一份下一班能直接填写的交接单，覆盖未收回的器材和未导出的素材。请参考既有交班流程，列出接手人、下一步和截止时间。",
+    "explicit": true,
+    "stratum": "transferable-procedure",
+    "facts": {
+      "market": "CA"
+    },
+    "expected": [
+      "ref-08-method",
+      "ref-08-sibling"
+    ],
+    "excluded": [
+      "ref-08-candidate"
+    ],
+    "label_reasons": {
+      "ref-08-method": "交接单中的未完成事项、下一步、截止时间与接手人可直接用于起草。",
+      "ref-08-sibling": "这条录音交班流程补充了两类具体待办及下一班接手确认动作。",
+      "ref-08-candidate": "已过期的旧大堂通告只指定另一活动的交班地点，无法为交接单提供步骤。"
+    },
+    "supply_gap": false
+  },
+  {
+    "id": "task-08-b2",
+    "project": "audio-event-current",
+    "intent": "handover",
+    "query": "请核验现有旧展馆大堂轮转通告能否作为下个月录音活动在大堂设交班点的现行许可依据。",
     "explicit": true,
     "stratum": "expired",
     "facts": {
