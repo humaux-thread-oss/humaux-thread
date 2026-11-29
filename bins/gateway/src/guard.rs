@@ -336,6 +336,7 @@ struct AdmittedOperation {
     request: AuthorizedRequest,
     network: ClientNetworkIdentity,
     charge_policy: ChargePolicy,
+    headless_workspace: Option<WorkspaceId>,
 }
 
 struct ReadCompletion<'a, R> {
@@ -1502,6 +1503,11 @@ impl GatewayGuard {
                 request,
                 network,
                 charge_policy,
+                headless_workspace: credential.workspace_read_only_pat().filter(|_| {
+                    context
+                        .authorization()
+                        .is_some_and(|header| header.contains('.'))
+                }),
             }),
             Err(code) => {
                 self.audit(
@@ -1570,9 +1576,13 @@ impl GatewayGuard {
         let result = if execution_limit.is_zero() {
             Err(ErrorCode::Conflict)
         } else {
-            tokio::time::timeout(execution_limit, handler(admitted.request.clone()))
-                .await
-                .unwrap_or(Err(ErrorCode::DependencyUnavailable))
+            tokio::time::timeout(execution_limit, async {
+                let result = handler(admitted.request.clone()).await;
+                self.recheck_headless_read(context, admitted).await?;
+                result
+            })
+            .await
+            .unwrap_or(Err(ErrorCode::DependencyUnavailable))
         };
         let consume = !execution_limit.is_zero() && admitted.charge_policy.consumes(&result);
         let completion = ReadCompletion {
@@ -1589,7 +1599,48 @@ impl GatewayGuard {
         if consume && !settled {
             return Err(ErrorCode::Conflict);
         }
+        if consume && admitted.headless_workspace.is_some() {
+            // ADR-0142 H2: settlement can wait after the read's last authorization check.
+            if let Err(code) = tokio::time::timeout(
+                self.settings.finalize_timeout,
+                self.recheck_headless_read(context, admitted),
+            )
+            .await
+            .unwrap_or(Err(ErrorCode::DependencyUnavailable))
+            {
+                return self.denied(context, operation, admitted, code).await;
+            }
+        }
         result
+    }
+
+    async fn recheck_headless_read(
+        &self,
+        context: &McpHttpContext,
+        admitted: &AdmittedOperation,
+    ) -> Result<(), ErrorCode> {
+        let Some(workspace) = admitted.headless_workspace else {
+            return Ok(());
+        };
+        let current = self
+            .ports
+            .credentials
+            .authenticate_live(
+                context.authorization().ok_or(ErrorCode::Unauthorized)?,
+                &self.settings.credential_pepper,
+                self.settings.credential_pepper_previous.as_deref(),
+                admitted.network.client_ip,
+                SystemTime::now(),
+                None,
+            )
+            .await?;
+        if current.workspace_read_only_pat() != Some(workspace)
+            || current.authorize(CredentialScope::ContextRead, Some(workspace))?
+                != *admitted.request.authorization()
+        {
+            return Err(ErrorCode::Forbidden);
+        }
+        Ok(())
     }
 
     async fn reserve_read<S: ReadQuotaStore<Audit = AuditEvent> + ?Sized>(

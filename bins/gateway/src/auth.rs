@@ -57,6 +57,10 @@ impl AuthenticatedBearer {
         self.0.bound_workspace_id()
     }
 
+    pub(crate) fn workspace_read_only_pat(&self) -> Option<WorkspaceId> {
+        self.0.workspace_read_only_pat()
+    }
+
     /// Narrow the authenticated binding for a single operation.
     pub fn authorize(
         &self,

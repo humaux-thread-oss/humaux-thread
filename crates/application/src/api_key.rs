@@ -333,6 +333,15 @@ impl VerifiedCredential {
         self.workspace_id
     }
 
+    /// ADR-0142 S-M2: the read-only workspace PAT profile carries one grant.
+    pub fn workspace_read_only_pat(&self) -> Option<WorkspaceId> {
+        self.workspace_id.filter(|_| {
+            self.authorization.user_id().is_some()
+                && self.scopes.len() == 1
+                && self.scopes.contains(&CredentialScope::ContextRead)
+        })
+    }
+
     /// Authorizes one operation and only narrows the database-derived scope.
     ///
     /// The RequestGuard must also bind its resource route to

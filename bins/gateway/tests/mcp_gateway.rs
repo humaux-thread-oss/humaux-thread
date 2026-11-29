@@ -3480,7 +3480,10 @@ async fn assert_headless_pat(
 ) {
     let workspace = handle.workspace_id;
     let prefix = format!("headless{}", &Uuid::now_v7().simple().to_string()[..12]);
-    let wire = format!("{prefix}.{}", hex::encode(b"sm2-test-only-secret-canary-value!!"));
+    let wire = format!(
+        "{prefix}.{}",
+        hex::encode(b"sm2-test-only-secret-canary-value!!")
+    );
     let (credential, other_workspace, before) = tokio::task::block_in_place(|| {
         let credential = handle.seed_synthetic_service_credential(
             SyntheticCredentialScopes::ContextRead,
@@ -3501,8 +3504,10 @@ async fn assert_headless_pat(
 
     let (status, response) = recall_call(address, Some(bearer), args.clone()).await;
     assert_eq!(status, 200, "headless PAT reads its granted workspace");
-    assert!(returned_memory_ids(assert_tool_response(&response, ToolName::Recall))
-        .contains(&memory.to_string()));
+    assert!(
+        returned_memory_ids(assert_tool_response(&response, ToolName::Recall))
+            .contains(&memory.to_string())
+    );
     assert_eq!(
         tokio::task::block_in_place(|| read_window_counts(handle)),
         (before.0, before.1 + 1),
@@ -3515,40 +3520,104 @@ async fn assert_headless_pat(
         json!({"query":query,"workspace_id":other_workspace,"mode":"semantic"}),
     )
     .await;
-    assert_eq!(status, 403, "the PAT cannot use the grantor's other workspace");
+    assert_eq!(
+        status, 403,
+        "the PAT cannot use the grantor's other workspace"
+    );
     assert_eq!(response["error"]["data"]["code"], "FORBIDDEN");
 
     let (status, _) = raw_request(
         address,
         &tool_call_headers("remember", bearer),
-        &rpc(1, "tools/call", call_params("remember", json!({
-            "action":"put", "workspace_id":workspace, "content":"headless write refusal",
-            "idempotency_key":"hook-s-m2-read-only"
-        }))),
+        &rpc(
+            1,
+            "tools/call",
+            call_params(
+                "remember",
+                json!({
+                    "action":"put", "workspace_id":workspace, "content":"headless write refusal",
+                    "idempotency_key":"hook-s-m2-read-only"
+                }),
+            ),
+        ),
     )
     .await;
     assert_eq!(status, 403, "the headless PAT cannot write");
 
-    let (status, response) = barrier.recall_during(address, bearer, args.clone(), async {
-        tokio::task::block_in_place(|| handle.revoke_service_credential(&credential));
-    }).await;
-    assert_eq!(status, 401, "revocation fences an admitted read after the real Qdrant query");
+    let (status, response) = barrier
+        .recall_during(address, bearer, args.clone(), async {
+            tokio::task::block_in_place(|| handle.revoke_service_credential(&credential));
+        })
+        .await;
+    assert_eq!(
+        status, 401,
+        "revocation fences an admitted read after the real Qdrant query"
+    );
     assert_eq!(response["error"]["data"]["code"], "UNAUTHORIZED");
-    let (status, _) = recall_call(address, Some(bearer), args).await;
+    let (status, _) = recall_call(address, Some(bearer), args.clone()).await;
     assert_eq!(status, 401, "the next request uses current authorization");
+
+    assert_headless_membership_revocation(handle, address, barrier, args, &prefix).await;
 
     tokio::task::block_in_place(|| {
         assert_eq!(read_window_counts(handle), (before.0, before.1 + 1));
         let row = handle.admin.query_one(
             "SELECT count(*) FILTER (WHERE action='MCP_REQUEST_FINISHED' AND result='UNAUTHORIZED'
                      AND resource_id='recall.search' AND actor_id=$2::uuid::text),
-                    coalesce(bool_or(strpos(to_jsonb(a)::text, $3)>0), false)
+                    coalesce(bool_or(strpos(to_jsonb(a)::text, split_part($3, '.', 2))>0), false)
              FROM control.audit_events a WHERE tenant_id=$1",
             &[&handle.tenant_id, &credential.api_key_id, &wire],
         ).expect("read the headless audit receipts");
         assert_eq!(row.get::<_, i64>(0), 1);
-        assert!(!row.get::<_, bool>(1), "audit must contain no credential wire value");
+        assert!(
+            !row.get::<_, bool>(1),
+            "audit must contain no credential wire value"
+        );
     });
+}
+
+async fn assert_headless_membership_revocation(
+    handle: &mut Handle,
+    address: SocketAddr,
+    barrier: &CandidateQueryBarrier,
+    args: Value,
+    prefix: &str,
+) {
+    let workspace = handle.workspace_id;
+    let grant_key = tokio::task::block_in_place(|| {
+        let prefix = format!("{prefix}grant");
+        let wire = format!("{prefix}.{}", "s".repeat(32));
+        handle.seed_synthetic_service_credential(
+            SyntheticCredentialScopes::ContextRead,
+            &prefix,
+            &wire,
+            &compute_api_key_hash(SYNTHETIC_CREDENTIAL_PEPPER, &wire),
+        )
+    });
+    let mut change_membership = |state: &str| {
+        tokio::task::block_in_place(|| {
+            assert_eq!(
+                handle
+                    .admin
+                    .execute(
+                        "UPDATE control.workspace_memberships SET state=$4
+                 WHERE tenant_id=$1 AND workspace_id=$2 AND user_id=$3",
+                        &[&handle.tenant_id, &workspace, &handle.user_id, &state],
+                    )
+                    .expect("change the isolated workspace membership"),
+                1
+            );
+        });
+    };
+    let (status, _) = barrier
+        .recall_during(address, &grant_key.bearer, args.clone(), async {
+            change_membership("SUSPENDED");
+        })
+        .await;
+    assert_eq!(status, 403, "an in-flight read loses its workspace grant");
+    let (status, _) = recall_call(address, Some(&grant_key.bearer), args).await;
+    assert_eq!(status, 403, "the next request loses its workspace grant");
+    change_membership("ACTIVE");
 }
 
 impl CandidateQueryBarrier {
