@@ -1078,6 +1078,7 @@ fn routes(
 
 fn erasure_journal_path() -> Option<std::path::PathBuf> {
     std::env::var_os("HUMAUX_ERASURE_JOURNAL_DIR")
+        .filter(|path| !path.is_empty())
         .map(std::path::PathBuf::from)
         .map(|directory| directory.join("journal.jsonl"))
 }
