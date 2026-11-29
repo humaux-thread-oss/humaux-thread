@@ -440,16 +440,29 @@ fn door_refusal(error: sqlx::Error) -> ForgetRepoError {
     let state = error
         .as_database_error()
         .and_then(|e| e.code().map(|c| c.into_owned()));
-    match state.as_deref() {
-        Some("P0002") => ForgetRepoError::Refused {
+    match (
+        state.as_deref(),
+        error.as_database_error().map(|db| db.message()),
+    ) {
+        (Some("P0001"), Some("deletion_request_freeze: scope_held")) => ForgetRepoError::Refused {
+            code: ErrorCode::Conflict,
+            reason: "scope_held",
+        },
+        (Some("42501"), Some("deletion_request_freeze: scope_unproved")) => {
+            ForgetRepoError::Refused {
+                code: ErrorCode::Forbidden,
+                reason: "scope_unproved",
+            }
+        }
+        (Some("P0002"), _) => ForgetRepoError::Refused {
             code: ErrorCode::NotFound,
             reason: "root_unreadable",
         },
-        Some("22023") => ForgetRepoError::Refused {
+        (Some("22023"), _) => ForgetRepoError::Refused {
             code: ErrorCode::InvalidInput,
             reason: "bad_roots",
         },
-        Some("42501") => ForgetRepoError::Refused {
+        (Some("42501"), _) => ForgetRepoError::Refused {
             code: ErrorCode::Forbidden,
             reason: "no_session_identity",
         },
@@ -472,7 +485,7 @@ async fn roots_readable(
             .await?
             .into_iter()
             .collect(),
-        _ => visible_evidence(txn, authorization, &candidates).await?.0,
+        _ => readable_evidence(txn, authorization, &candidates).await?,
     };
     Ok(readable == wanted)
 }
@@ -503,6 +516,21 @@ async fn freeze_in_txn(
             code: ErrorCode::NotFound,
             reason: "root_unreadable",
         });
+    }
+    if scope_kind == DeletionScopeKind::EvidenceClosure {
+        let workspaces: Vec<Uuid> = authorization
+            .allowed_workspace_ids()
+            .iter()
+            .map(|workspace| workspace.0)
+            .collect();
+        sqlx::query(
+            "SELECT set_config('humaux.principal_id', $1, true), \
+                    set_config('humaux.erasure_workspace_ids', $2::uuid[]::text, true)",
+        )
+        .bind(authorization.principal().0.to_string())
+        .bind(&workspaces)
+        .execute(&mut **txn)
+        .await?;
     }
     let request_id: Uuid =
         sqlx::query_scalar("SELECT control.deletion_request_freeze($1, $2, $3::uuid[])")
@@ -554,9 +582,7 @@ pub async fn freeze_memory_in_txn(
     freeze_in_txn(txn, authorization, DeletionScopeKind::Memory, &[memory_id]).await
 }
 
-/// Freezes an `EVIDENCE_CLOSURE`-scope request from explicit `roots` (ADR-0092 D-A, ADR-0079 D-J): the roots plus every
-/// Memory with any input among them, whole. The door walks the tenant under a tenant-only predicate, so Memories the caller
-/// cannot read are frozen too; the roots themselves must be readable by `authorization`. Run it as `role_gateway`.
+/// Freezes explicit readable private Evidence roots and their requester-visible dependents (ADR-0092 D-D).
 pub async fn freeze_evidence_closure_in_txn(
     txn: &mut Txn<'_>,
     authorization: &AuthorizationScope,
@@ -659,13 +685,11 @@ async fn visible_titles(
         .collect()
 }
 
-/// Closure Evidence `authorization` may read (the §6.1.1 judgement per row, so another workspace's Evidence never counts),
-/// and which of it links two or more subjects.
-async fn visible_evidence(
+async fn readable_evidence(
     txn: &mut Txn<'_>,
     authorization: &AuthorizationScope,
     candidates: &[Uuid],
-) -> Result<(BTreeSet<Uuid>, BTreeSet<Uuid>), ErrorCode> {
+) -> Result<BTreeSet<Uuid>, ErrorCode> {
     let tenant_id = authorization.tenant_id().0;
     let rows = sqlx::query(
         "SELECT evidence_id, visibility_class, visibility_user_id, visibility_workspace_id \
@@ -682,6 +706,16 @@ async fn visible_evidence(
             readable.insert(row.try_get::<Uuid, _>("evidence_id").map_err(dependency)?);
         }
     }
+    Ok(readable)
+}
+
+async fn visible_evidence(
+    txn: &mut Txn<'_>,
+    authorization: &AuthorizationScope,
+    candidates: &[Uuid],
+) -> Result<(BTreeSet<Uuid>, BTreeSet<Uuid>), ErrorCode> {
+    let tenant_id = authorization.tenant_id().0;
+    let readable = readable_evidence(txn, authorization, candidates).await?;
     let ids: Vec<Uuid> = readable.iter().copied().collect();
     let multi = sqlx::query(
         "SELECT evidence_id FROM private.evidence_subjects WHERE tenant_id = $1 AND evidence_id = ANY($2) \
@@ -749,9 +783,7 @@ pub async fn accept_in_txn(
     crate::confirm_token_repo::set_authorization_local(txn, authorization)
         .await
         .map_err(|code| refused(code, "session_setup"))?;
-    // #346 / §6.1.1: the door checks write scope and the token's workspace but never readability, so the roots are
-    // re-judged here under the accept-time scope, exactly like freeze. Roots only: a legal closure may hold Memories
-    // the caller cannot read (ADR-0092 D-A).
+    // ADR-0092 D-D requires the accept-time read scope even when the token is still valid.
     let stored = load_request(txn, authorization.tenant_id().0, request_id)
         .await
         .map_err(|code| refused(code, "frozen_request_unreadable"))?;
