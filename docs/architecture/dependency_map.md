@@ -6655,6 +6655,7 @@ executed by:
 
 ### `control.deletion_targets`
 read by:
+- (no process): `gateway::tests::mcp_forget`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::forget_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
@@ -6819,6 +6820,7 @@ executed by:
 
 ### `control.erasure_ledger`
 read by:
+- (no process): `gateway::tests::mcp_forget`
 - (no process): `maintenance::tests::restore_erasure`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
@@ -11399,6 +11401,7 @@ read by:
 - (no process): `adapters::tests::note_put`
 - (no process): `adapters::tests::note_reads`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
+- (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `adapters::distill_repo`
 - process(cargo-xtask): `adapters::note_repo`
@@ -12277,6 +12280,7 @@ executed by:
 read by:
 - (no process): `adapters::tests::note_history`
 - (no process): `adapters::tests::note_replace`
+- (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `adapters::operation_receipt`
 - process(cargo-xtask): `adapters::read_materialize`
@@ -14859,6 +14863,7 @@ executed by:
 - `adapters::tests::relation_kernel`
 - `adapters::tests::retrieval_query_sources`
 - `adapters::tests::serving_repo`
+- `gateway::tests::mcp_forget`
 - `gateway::tests::service_credentials`
 - `maintenance::tests::partition_pg_facts`
 - `maintenance::tests::partitions`

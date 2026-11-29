@@ -2,7 +2,7 @@
 //! Depends-on: crates=[axum, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-protocol,
 //!   humaux-testkit, postgres, serde_json, tokio, uuid]; services=[HTTP(gateway), PostgreSQL(owner)
 //!   r=[control.confirm_tokens, control.deletion_requests, control.deletion_targets, control.erasure_ledger, ops.deletion_plan_steps, ops.memory_lifecycle_events, private.evidence_objects, private.identity_note_materializations, private.memory_evidence, private.memory_records, private.note_heads, projection.stream_log]
-//!   w=[control.api_keys, control.confirm_tokens, control.deletion_requests, control.deletion_targets, control.erasure_ledger, ops.deletion_plan_steps, ops.memory_lifecycle_events, private.context_bindings, private.memory_evidence, private.memory_records, projection.stream_checkpoints], PostgreSQL(role_gateway), PostgreSQL(role_maintenance) r=[control.deletion_requests, ops.deletion_plan_steps] x=[control.purge_deletion_request]]; env=[HUMAUX_GATEWAY_PG_DSN, HUMAUX_MAINTENANCE_PG_DSN, HUMAUX_TEST_PG_DSN];
+//!   w=[control.api_keys, control.confirm_tokens, control.deletion_requests, control.deletion_targets, control.erasure_ledger, ops.deletion_plan_steps, ops.memory_lifecycle_events, private.context_bindings, private.memory_evidence, private.memory_records, projection.stream_checkpoints], PostgreSQL(role_gateway), PostgreSQL(role_maintenance) r=[control.deletion_requests, ops.deletion_plan_steps] x=[control.purge_deletion_request], PostgreSQL(role_migration_owner)]; env=[HUMAUX_GATEWAY_PG_DSN, HUMAUX_MAINTENANCE_PG_DSN, HUMAUX_TEST_PG_DSN];
 //!   modules=[adapters::postgres, adapters::tests::support::operation_receipt_fixture, application::forget, contracts::retrieval_config,
 //!   domain::context, domain::dataclass, domain::identity, gateway::context, gateway::bootstrap, gateway::guard, gateway::limiter,
 //!   gateway::mcp_application, gateway::remember, humaux-testkit, protocol::edge, protocol::mcp, protocol::mcp_catalog, testkit::disposable]
@@ -767,8 +767,8 @@ fn sec02a_purge_retained_reference_is_atomic() {
             &[&target, &predecessor],
         ).unwrap();
         let tenant = h.tenant_id;
-        // dep: PostgreSQL(owner) — the existing FK also rejects a direct delete with no marker
         let mut direct = h.admin.transaction().unwrap();
+        // dep: PostgreSQL(role_migration_owner) — check the existing FK with no marker
         direct
             .batch_execute("SET LOCAL ROLE role_migration_owner")
             .unwrap();
@@ -1084,7 +1084,7 @@ fn sec02a_note_anchor_guard_preserves_other_paths() {
         for marker in [None, Some("caller-value")] {
             // dep: PostgreSQL(owner) — exercise the legacy cascade in a rollback-only fixture
             let mut txn = h.admin.transaction().unwrap();
-            // dep: PostgreSQL(owner) — run as the actual migration owner, subject to FORCE RLS
+            // dep: PostgreSQL(role_migration_owner) — FORCE RLS also applies on the ordinary path
             txn.batch_execute("SET LOCAL ROLE role_migration_owner")
                 .unwrap();
             set_purge_tenant(&mut txn, tenant).unwrap();
