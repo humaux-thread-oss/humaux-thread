@@ -16,7 +16,7 @@ from urllib.request import ProxyHandler, Request, build_opener
 from uuid import UUID
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from run import Wire, gateway, query, required, run, runtime_env, s256, witness
+from run import Wire, gateway, query, run, runtime_env, s256, witness
 
 
 HERE = Path(__file__).resolve().parent
@@ -198,13 +198,7 @@ def compare(path, env, commands, advertised_hash):
 
 
 def main():
-    required(["npm", "ci", "--prefix", str(HERE), "--ignore-scripts", "--no-audit", "--no-fund"],
-             os.environ, "locked TypeScript SDK install", 180)
-    venv = Path(os.environ["OAUTH_CLIENT_TEMP"]) / "reference-python"
-    required([sys.executable, "-m", "venv", str(venv)], os.environ, "reference Python venv")
-    python = str(venv / "bin/python")
-    required([python, "-m", "pip", "install", "--only-binary=:all:", "mcp==2.0.0", "mcp-types==2.0.0"],
-             os.environ, "pinned Python SDK install", 180)
+    python = str(Path(os.environ["OAUTH_CLIENT_TEMP"]) / "reference-python/bin/python")
     commands = (("TypeScript", ["node", str(HERE / "client.mjs")]), ("Python", [python, str(HERE / "client.py")]))
     lock = json.loads(Path("contracts/mcp/contract-lock.json").read_text())
     manifest = hashlib.sha256(Path("contracts/mcp/manifest.json").read_bytes()).hexdigest()

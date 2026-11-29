@@ -791,12 +791,29 @@ jobs:
           export OAUTH_CLIENT_TEMP
           python3 tests/clients/isolation.py
           cp -R tests/clients "$OAUTH_CLIENT_TEMP/clients"
+          reference="$OAUTH_CLIENT_TEMP/clients/reference"
+          npm ci --prefix "$reference" --ignore-scripts --no-audit --no-fund
+          npm audit --prefix "$reference" --audit-level=high --json > "$RUNNER_TEMP/mcp-reference-npm.json"
+          python3 -m venv --without-pip "$OAUTH_CLIENT_TEMP/reference-python"
+          sdk_python="$OAUTH_CLIENT_TEMP/reference-python/bin/python"
+          pip_cmd=(python3 -m pip --isolated --disable-pip-version-check --python "$sdk_python")
+          "${pip_cmd[@]}" download --no-deps --only-binary=:all: --require-hashes \
+            --index-url https://pypi.org/simple --dest "$OAUTH_CLIENT_TEMP/wheels" -r "$reference/requirements.lock"
+          "${pip_cmd[@]}" install --no-index --find-links "$OAUTH_CLIENT_TEMP/wheels" \
+            --no-deps --only-binary=:all: --require-hashes -r "$reference/requirements.lock"
+          "${pip_cmd[@]}" check
+          "$sdk_python" "$reference/dependency_gate.py" deny.toml "$RUNNER_TEMP/mcp-reference-pypi.json" \
+            2>&1 | tee "$RUNNER_TEMP/mcp-reference-dependencies.txt"
           python3 "$OAUTH_CLIENT_TEMP/clients/reference/matrix.py" 2>&1 | tee "$RUNNER_TEMP/mcp-reference.txt"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: mcp-reference-${{ github.event.pull_request.head.sha || github.sha }}
-          path: ${{ runner.temp }}/mcp-reference.txt
+          path: |
+            ${{ runner.temp }}/mcp-reference.txt
+            ${{ runner.temp }}/mcp-reference-dependencies.txt
+            ${{ runner.temp }}/mcp-reference-npm.json
+            ${{ runner.temp }}/mcp-reference-pypi.json
 
   # The required check (branch protection names it): green only when every part above is green; a skipped or
   # cancelled part is red, never a quiet pass (§79.2).
