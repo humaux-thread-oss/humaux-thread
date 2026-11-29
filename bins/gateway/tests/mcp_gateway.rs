@@ -9011,6 +9011,109 @@ fn context_r65_verified_neutral_ticket_uses_projection_lag() {
     });
 }
 
+#[test]
+#[ignore = "lane(a:request_guard) requires isolated PostgreSQL and disposable Qdrant"]
+fn context_r65_private_pending_ticket_is_invisible_to_another_reader() {
+    run_db_fixture::<Fixture, _>("r65_reader_private_pending", |mut handle| {
+        let mut harness = recall_harness(&mut handle, "r65_reader_private_pending");
+        let reader = handle.seed_peer_user();
+        let prefix = format!("r65y{}", &Uuid::now_v7().simple().to_string()[..12]);
+        let secret = format!("{prefix}.{}", "y".repeat(32));
+        let credential = handle.seed_synthetic_service_credential(
+            SyntheticCredentialScopes::ContextRead,
+            &prefix,
+            &secret,
+            &compute_api_key_hash(SYNTHETIC_CREDENTIAL_PEPPER, &secret),
+        );
+        bind_credential_to_user(&mut handle, &credential, reader, 0);
+        let workspace = handle.workspace_id;
+        let runtime = handle.rt.handle().clone();
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            runtime.block_on(async {
+                create_semantic_collection(
+                    &harness.transport,
+                    &harness.registry,
+                    &harness.collection,
+                )
+                .await;
+                let (address, server) = start(harness.app.take().unwrap()).await;
+                let owner = ContextWire {
+                    address,
+                    bearer: &harness.bearer,
+                    legacy: false,
+                };
+                let reader = ContextWire {
+                    bearer: &credential.bearer,
+                    ..owner
+                };
+                assert_reader_ignores_private_pending_ticket(owner, reader, workspace).await;
+                stop_server(server).await.expect("server shutdown");
+            });
+        }));
+        runtime.block_on(delete_semantic_collection(
+            &harness.transport,
+            &harness.registry,
+            &harness.collection,
+        ));
+        finish_recall_project_fixture(&mut handle, run);
+    });
+}
+
+async fn assert_reader_ignores_private_pending_ticket(
+    owner: ContextWire<'_>,
+    reader: ContextWire<'_>,
+    workspace: Uuid,
+) {
+    let args = json!({"workspace_id": workspace});
+    let before = startup_call(reader, args.clone()).await;
+    let projection = &before["content"]["pipeline"]["projection"];
+    assert_eq!(projection["current"], true, "{before}");
+    assert_eq!(projection["expected"], 0, "{before}");
+
+    let (status, response) = owner
+        .request(
+            "tools/call",
+            call_params(
+                "remember",
+                json!({
+                    "action": "put", "content": "Context private pending fixture",
+                    "idempotency_key": Uuid::now_v7(), "workspace_id": workspace,
+                    "visibility_class": "USER_PRIVATE", "data_class": "PRIVATE",
+                }),
+            ),
+        )
+        .await;
+    assert_eq!(status, 200, "{response}");
+    let receipt = assert_tool_response(&response, ToolName::Remember);
+    assert!(receipt["consistency_token"].is_string(), "{receipt}");
+    let owner_reply = startup_call(owner, args.clone()).await;
+    let projection = &owner_reply["content"]["pipeline"]["projection"];
+    assert_eq!(projection["expected"], 1, "{owner_reply}");
+    assert_eq!(projection["pending"], 1, "{owner_reply}");
+
+    let after = startup_call(reader, args).await;
+    for reply in [&before, &after] {
+        let handoff = &reply["handoff"];
+        assert!(
+            handoff["context_snapshot_seq"]
+                .as_i64()
+                .is_some_and(|seq| seq >= 0),
+            "{reply}"
+        );
+        let digest = handoff["snapshot_token_sha256"]
+            .as_str()
+            .expect("snapshot digest");
+        assert!(
+            digest.len() == 64
+                && digest
+                    .bytes()
+                    .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()),
+            "{reply}"
+        );
+    }
+    assert_same_startup_base(&before, after);
+}
+
 fn with_context_diagnostics_fixture(
     name: &str,
     check: impl for<'a> AsyncFnOnce(&'a mut Handle, ContextWire<'a>),
