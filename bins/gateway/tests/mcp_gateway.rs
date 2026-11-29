@@ -2158,9 +2158,13 @@ fn native_gateway_semantic_recall_real_qdrant_pg_and_ryw_acceptance() {
                     Duration::from_secs(30),
                 ),
             );
+            let headless_barrier = Arc::new(CandidateQueryBarrier::default());
             let semantic = SemanticRecallRuntime::new(
                 embedding_port.clone(),
-                transport.clone(),
+                Arc::new(ObservedRecallIndex {
+                    transport: transport.clone(),
+                    barrier: headless_barrier.clone(),
+                }),
                 registry.clone(),
                 SemanticRecallVersions {
                     embedding_version: "embed-v1".to_owned(),
@@ -2213,6 +2217,14 @@ fn native_gateway_semantic_recall_real_qdrant_pg_and_ryw_acceptance() {
                 .expect("real Qdrant semantic points");
 
                 let (address, server) = start(app).await;
+                assert_headless_pat(
+                    &mut handle,
+                    address,
+                    &headless_barrier,
+                    query,
+                    first.memory_id,
+                )
+                .await;
                 let (status, unauthenticated) = recall_call(
                     address,
                     None,
@@ -3457,6 +3469,86 @@ struct CandidateQueryBarrier {
     armed: AtomicBool,
     returned: tokio::sync::Notify,
     release: tokio::sync::Notify,
+}
+
+async fn assert_headless_pat(
+    handle: &mut Handle,
+    address: SocketAddr,
+    barrier: &CandidateQueryBarrier,
+    query: &str,
+    memory: Uuid,
+) {
+    let workspace = handle.workspace_id;
+    let prefix = format!("headless{}", &Uuid::now_v7().simple().to_string()[..12]);
+    let wire = format!("{prefix}.{}", hex::encode(b"sm2-test-only-secret-canary-value!!"));
+    let (credential, other_workspace, before) = tokio::task::block_in_place(|| {
+        let credential = handle.seed_synthetic_service_credential(
+            SyntheticCredentialScopes::ContextRead,
+            &prefix,
+            &wire,
+            &compute_api_key_hash(SYNTHETIC_CREDENTIAL_PEPPER, &wire),
+        );
+        let other_workspace = handle.seed_workspace();
+        handle.admin.execute(
+            "INSERT INTO control.workspace_memberships(tenant_id,workspace_id,user_id,role,state)
+             VALUES($1,$2,$3,'MEMBER','ACTIVE')",
+            &[&handle.tenant_id, &other_workspace, &handle.user_id],
+        ).expect("the granting user is also a member of the second workspace");
+        (credential, other_workspace, read_window_counts(handle))
+    });
+    let bearer = &credential.bearer;
+    let args = json!({"query":query,"workspace_id":workspace,"mode":"semantic"});
+
+    let (status, response) = recall_call(address, Some(bearer), args.clone()).await;
+    assert_eq!(status, 200, "headless PAT reads its granted workspace");
+    assert!(returned_memory_ids(assert_tool_response(&response, ToolName::Recall))
+        .contains(&memory.to_string()));
+    assert_eq!(
+        tokio::task::block_in_place(|| read_window_counts(handle)),
+        (before.0, before.1 + 1),
+        "one successful recall consumes one BMO"
+    );
+
+    let (status, response) = recall_call(
+        address,
+        Some(bearer),
+        json!({"query":query,"workspace_id":other_workspace,"mode":"semantic"}),
+    )
+    .await;
+    assert_eq!(status, 403, "the PAT cannot use the grantor's other workspace");
+    assert_eq!(response["error"]["data"]["code"], "FORBIDDEN");
+
+    let (status, _) = raw_request(
+        address,
+        &tool_call_headers("remember", bearer),
+        &rpc(1, "tools/call", call_params("remember", json!({
+            "action":"put", "workspace_id":workspace, "content":"headless write refusal",
+            "idempotency_key":"hook-s-m2-read-only"
+        }))),
+    )
+    .await;
+    assert_eq!(status, 403, "the headless PAT cannot write");
+
+    let (status, response) = barrier.recall_during(address, bearer, args.clone(), async {
+        tokio::task::block_in_place(|| handle.revoke_service_credential(&credential));
+    }).await;
+    assert_eq!(status, 401, "revocation fences an admitted read after the real Qdrant query");
+    assert_eq!(response["error"]["data"]["code"], "UNAUTHORIZED");
+    let (status, _) = recall_call(address, Some(bearer), args).await;
+    assert_eq!(status, 401, "the next request uses current authorization");
+
+    tokio::task::block_in_place(|| {
+        assert_eq!(read_window_counts(handle), (before.0, before.1 + 1));
+        let row = handle.admin.query_one(
+            "SELECT count(*) FILTER (WHERE action='MCP_REQUEST_FINISHED' AND result='UNAUTHORIZED'
+                     AND resource_id='recall.search' AND actor_id=$2::uuid::text),
+                    coalesce(bool_or(strpos(to_jsonb(a)::text, $3)>0), false)
+             FROM control.audit_events a WHERE tenant_id=$1",
+            &[&handle.tenant_id, &credential.api_key_id, &wire],
+        ).expect("read the headless audit receipts");
+        assert_eq!(row.get::<_, i64>(0), 1);
+        assert!(!row.get::<_, bool>(1), "audit must contain no credential wire value");
+    });
 }
 
 impl CandidateQueryBarrier {

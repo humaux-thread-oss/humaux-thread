@@ -488,7 +488,7 @@ fn seed_own(handle: &mut Handle) -> Own {
     let prefix = format!("xt{}", &Uuid::now_v7().simple().to_string()[..12]);
     let wire = format!("{prefix}.{}", "c".repeat(32));
     let credential = handle.seed_synthetic_service_credential_and_window(
-        SyntheticCredentialScopes::RememberWriteAndContextRead,
+        SyntheticCredentialScopes::ContextRead,
         &prefix,
         &wire,
         &compute_api_key_hash(SYNTHETIC_CREDENTIAL_PEPPER, &wire),
