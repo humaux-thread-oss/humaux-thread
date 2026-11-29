@@ -249,7 +249,7 @@ impl CustomerContext {
         ids: &[Uuid],
         memory: bool,
     ) -> Result<HashSet<Uuid>, ErrorCode> {
-        self.qualify(txn, tenant, ids, memory, false).await
+        self.qualify(txn, tenant, ids, memory, true).await
     }
 
     pub(crate) async fn eligible_context_lane(
@@ -258,7 +258,7 @@ impl CustomerContext {
         tenant: Uuid,
         ids: &[Uuid],
     ) -> Result<HashSet<Uuid>, ErrorCode> {
-        self.qualify(txn, tenant, ids, true, true).await
+        self.qualify(txn, tenant, ids, true, false).await
     }
 
     async fn qualify(
@@ -267,7 +267,7 @@ impl CustomerContext {
         tenant: Uuid,
         ids: &[Uuid],
         memory: bool,
-        context_lane: bool,
+        check_sources: bool,
     ) -> Result<HashSet<Uuid>, ErrorCode> {
         if ids.is_empty() {
             return Ok(HashSet::new());
@@ -276,18 +276,11 @@ impl CustomerContext {
         if self.require_complete_closure && closure.iter().any(|(_, _, verified, _)| !verified) {
             return Err(ErrorCode::Forbidden);
         }
-        // ADR-0142 H5: an excluded customer must be indistinguishable from an absent
-        // candidate. Preserve the Context manifest refusal only for qualified roots.
-        if context_lane
-            && closure
-                .iter()
-                .any(|(_, customer, _, source)| *customer && !source)
-        {
-            return Err(ErrorCode::DependencyUnavailable);
-        }
         Ok(closure
             .into_iter()
-            .filter_map(|(root, customer, _, source)| (customer && source).then_some(root))
+            .filter_map(|(root, customer, _, source)| {
+                (customer && (!check_sources || source)).then_some(root)
+            })
             .collect())
     }
 
@@ -1219,7 +1212,6 @@ pub(crate) async fn materialize_final_bodies_in_txn(
     .await
 }
 
-/// ADR-0141: recheck Context Memory and Recent Evidence through the same final gate.
 pub(crate) async fn materialize_context_bodies_in_txn(
     txn: &mut Txn<'_>,
     authorization: &AuthorizationScope,
