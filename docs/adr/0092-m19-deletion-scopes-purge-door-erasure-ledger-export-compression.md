@@ -178,8 +178,8 @@ and the D-E clearance proof for whole-tenant anchors. Each backup manifest carri
 daemon step after confirm, the M19-9 executor writes `{request_id, scope_kind, target sha256 set, confirmed_at}` to
 `erasure/journal.jsonl` on the export volume.
 
-D-C and D-G supersede the old next-verified-export window (module_design_M23.md:118–119), swap-triggered pruning,
-and reopening after the drill. Keep the ledger and journal replay records until the D-G verified generation
+D-C and D-G supersede the old next-verified-export window for replay records (module_design_M23.md:118–119),
+pruning those records on swap, and reopening after the drill. Keep the replay records until the D-G verified generation
 handoff proves coverage of every still-recoverable generation. On restore, prove the confirmation inventory
 and complete D-C replay and census before reopening serving or background processing.
 
@@ -196,9 +196,11 @@ authority; M09-3 conditional). No drop runs without the PITR-coverage hold (37c 
 Retention applies to live knowledge. Authorized erasure removes its payload and copies under D-C, with the anchor
 retained for non-`TENANT` erasure and retired under D-E for whole-tenant erasure. Neither age nor journal compaction
 permits dropping an anchor required by a valid strict-read prefix. Keep older backup and WAL copies isolated and
-beyond use until controlled replay or retirement. Prune ledger and journal replay records only after a verified
-generation handoff proves coverage of every generation still eligible for restore. An uncovered recoverable
-generation blocks pruning after swap. Clock expiry or an incomplete export never substitutes for that proof.
+beyond use until controlled replay or retirement. ADR-0121 D-D governs export directory retirement. The ledger
+and journal carry replay coverage for any copies still recoverable after that retirement. Prune those records
+only after a verified generation handoff proves coverage of every generation still eligible for restore,
+including backups outside the rotated export directories. An uncovered recoverable generation blocks replay
+record pruning after swap. Clock expiry or an incomplete export never substitutes for that proof.
 
 Rejected: per-tenant retention (ADR-0063 D-A: per table, all tenants).
 
@@ -338,7 +340,7 @@ green on the implementation head. The docs amendment defines these witnesses. Th
 | G-M19-9 account deletion | Use three controls. A `TENANT` with anchors clears the anchor and outbox rows, records their cleared-anchor count and generation in the ledger, and passes the D-E zero-row census before completion. A request with an unresolved in-scope external copy stays nonterminal with no second receipt. Exercise both `EXTERNAL_PENDING` and `PARTIAL_CANNOT_ERASE`. A request missing only restore coverage also stays nonterminal with no second receipt. | Keep a tenant anchor, omit its ledger proof, complete with the external copy unresolved, or complete without restore coverage. Each separate injection fails its corresponding census, ledger or completion assertion. |
 | G-M19-10 / G-M23-7 | A known erased witness is absent after an older backup is restored. Admit the journal tail plus snapshot nonterminal requests, verify duplicate replay, and keep the non-target witness. Exercise loss before fsync, fsync before DB receipt, and a snapshot missing the frozen request. | Skip the cutover inventory, advance a watermark past an unproved record, accept a wrong or truncated generation, bypass exact target resolution, or open before real replay. The first affected assertion detects wrongful opening or the witness's return. |
 | G-M19-10 / G-M23-7 startup | Restore an older backup with an empty journal and an unknown confirmation inventory. Assert the gateway cannot open and background processing stays closed. | Treat an empty journal as proof of a complete confirmation inventory. The startup refusal assertion fails. |
-| G-M19-10 / G-M23-7 pruning | Complete verified swap while an uncovered generation remains eligible for restore. Assert no ledger or journal replay records needed by that generation are pruned. | Prune on swap without proving coverage of every recoverable generation. The retained-replay assertion fails. |
+| G-M19-10 / G-M23-7 replay record pruning | Complete verified swap and retire the previous export directory while an uncovered backup outside the rotated export directories remains eligible for restore. Assert no ledger or journal replay records needed by that generation are pruned. | Prune ledger or journal replay records on swap without proving coverage of every recoverable generation. The retained-replay assertion fails. |
 | G-M19-5/6/10 completion | Observe the accepted receipt at commit and the complete receipt only when each D-B proof exists. | Omit journal durability, physical clearing, the live census, or restore coverage in turn. An early complete receipt fails the corresponding missing-proof assertion. |
 
 Implementation splits after approval:
@@ -389,8 +391,8 @@ email; live provider keys in tests.
 
 - Account-deletion live-data SLA → until X-M19-1, disclose "within 24 hours" and alert on
   `tombstoned_unpurged_over_sla`.
-- Backup age-out window → the next-verified-export window, swap-triggered pruning and reopening after the drill
-  are superseded by D-C and D-G. Keep coverage records until every still-recoverable generation is proved covered
+- Backup age-out window → D-C and D-G supersede the next-verified-export window for replay records, pruning those
+  records on swap, and reopening after the drill. Keep replay records until every still-recoverable generation is proved covered
   at the verified handoff. Keep serving and background processing closed until D-C proves the confirmation
   inventory, real replay and census.
 - External processors' deletion → `EXTERNAL_PENDING`, then `PARTIAL_CANNOT_ERASE` with the processor named (§37: never
