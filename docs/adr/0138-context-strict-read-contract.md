@@ -42,6 +42,9 @@ Use the same snapshot for coverage, task authorization, selectors, final Evidenc
 
 Feed authorized, selectable overlay Memory into the remaining §25.5 supplemental budget after Mandatory and Pinned. Apply current task/scope, source, lifecycle and final visibility gates; where an overlay item cannot be admitted under those gates, coverage can still succeed without surfacing the item. The token does not create a binding or a new selector. Deduplicate by Memory ID, retaining the Mandatory/Pinned position when present; consider remaining covered writes most recent stream sequence first, with stable ID order for ties. Reserve the existing total budget once, keep mandatory overflow behavior, and report supplemental clipping through the existing `content.completeness.truncated` field. Handoff v1 continues to describe Mandatory/Pinned and their diagnostics only. Verify its IDs against the corresponding subset of the single compiled outcome, and verify all materialized Memory IDs and order against that outcome. PG-only strict success means the requested boundary was covered. Completeness, freshness, grounding and selector diagnostics continue to describe the actual assembly.
 
+Whole-tenant erasure retires that tenant's anchor retention obligation under ADR-0092 D-E after confirm revokes
+its credentials and sessions and closes access to that tenant's strict-read scope.
+
 ## Canonical output and compatibility
 
 | Mode and outcome | MCP wire |

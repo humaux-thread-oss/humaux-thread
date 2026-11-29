@@ -93,24 +93,28 @@ time above an owner-stated RTO, or measured B_all-in leaving ≥ 2.5 KB/memory h
 fp16 `vectors/<fingerprint>.f16` sidecar with per-file sha256 (note :105-107). Rejected now: an fp16/fp32 sidecar
 (budget for a ≈ $1 saving) (note :107).
 
-### D-D Latest verified export only, swapped after the drill
+### D-D Latest verified export, swapped after the drill
 
 Nightly: write `<ts>.partial/` → fsync → rename `<ts>/` → verify (sha256 every file, `pg_restore --list`, counts) →
-drill (D-F) → write the `VERIFIED` marker → atomically swap the `current` symlink → delete the previous export
-(note :108-110). A failure at any step leaves the previous `current` untouched and removes the failed candidate,
-which is never verified; the receipt is FAILED and an alert fires (note :110-111). Peak disk is old + candidate +
+drill (D-F) → write the `VERIFIED` marker → atomically swap the `current` symlink → retire the previous export
+subject to the D-E recovery coverage rule (note :108-110). A failure before swap leaves the previous `current`
+untouched and removes the failed candidate. The receipt is FAILED and an alert fires (note :110-111). Peak disk is old + candidate +
 drill scratch (note :111). Authority: the owner's "latest only" (`06d03e76`) and "verify before removing"
 (`dc5792f5`) (note :111-112). Rejected: keeping 2 (owner); delete-then-write (a gap with no backup) (note :112).
 
 ### D-E Restores never resurrect deleted data
 
-The export carries `deletion_requests/targets/erasure_ledger` as of its snapshot (note :113-114). Deletions after
-it are covered by `erasure/journal.jsonl` on the export volume: M19's executor appends `{request_id, scope_kind,
-target sha256 set, confirmed_at}` (content-free, fsync) as its first daemon step after confirm; lines older than the
-current export's snapshot are pruned on swap (note :114-116). Restore re-applies journal lines after the export's
-`erasure_journal_upto` through the purge door and resumes exported non-terminal requests BEFORE serving opens; the
-residual window is confirm → journal write (seconds, priority lane) (note :116-118). The backup age-out is disclosed
-to M19: until the next verified export (≈ 24 h normally, longer while exports fail — alert) (note :118-119).
+The export carries `deletion_requests/targets/erasure_ledger` as of its snapshot (note :113-114). M19's executor
+appends `{request_id, scope_kind, target sha256 set, confirmed_at}` to `erasure/journal.jsonl` on the export
+volume (content-free, fsync) as its first daemon step after confirm.
+
+D-C and D-G of [ADR-0092](0092-m19-deletion-scopes-purge-door-erasure-ledger-export-compression.md) supersede
+the next-verified-export age-out window, pruning on swap, and reopening after the drill (note :114–119).
+After verified swap, keep ledger and journal replay records until the verified generation handoff proves
+coverage of every still-recoverable generation. An uncovered recoverable generation blocks pruning. On restore,
+prove the authoritative confirmation inventory and continuous journal coverage and resolve exact typed targets
+under ADR-0092 D-C. Replay the covered tail after `erasure_journal_upto` and the exported nonterminal requests
+through the real request-scoped purge door, then verify the live census before reopening.
 
 ### D-F The drill is a scratch postmaster inside the `dr` sidecar, with no Docker socket
 
@@ -130,12 +134,18 @@ drill audits every foreign key among the restored tables and fails naming any co
 ### D-G Restore path
 
 `restore knowledge --from <dir>` (runbook §11 rewrite) is: fresh install of the manifest's release → PG only → the
-steps of D-F against the real cluster → M04 Creem reconciliation (until then tenants read as Free, data kept, owner
-`c1152a05`) → open the gateway with exact/lexical lanes → M10 creates the generation for `embedding_fingerprint`,
+steps of D-F against the real cluster with the D-E replay rules → M04 Creem reconciliation (until then tenants read as
+Free, data kept, owner `c1152a05`) → prove the ADR-0092 D-C startup requirements → open the gateway with exact/lexical
+lanes and resume background processing → M10 creates the generation for `embedding_fingerprint`,
 paced re-embed, §16.3 switch → the semantic lane serves (note :127-130). Users sign in by email code (note :130). D7's
 step said agents get new API keys (D9) (note :131); the owner's Q3 answer carries API-key hashes, so agents keep
 working after a restore (note :254). Rejected: re-attaching the surviving Qdrant (the point registry is not exported
 and A2 is unprovable) (note :131).
+
+ADR-0092 D-C/D-G supersede the earlier drill-to-gateway sequence, the next-verified-export window and pruning
+on swap. Keep the gateway and background processing closed until the confirmation inventory, journal coverage,
+real purge replay and census are proved. An empty journal with an unknown confirmation inventory fails this gate.
+The D-E pruning rule still applies after a successful swap.
 
 ### D-H Disk guard
 
@@ -208,7 +218,7 @@ Planned and tri-state (§57.1); none exists here. DB/compose tests treat a missi
 
 | gate | test file | inject | expected red |
 |---|---|---|---|
-| G-M23-1 latest-only swap | `bins/maintenance/tests/knowledge_export.rs` | delete previous before `VERIFIED`; skip delete after swap | failed candidate leaves no verified export; two verified exports in steady state (note :168) |
+| G-M23-1 latest-only swap | `bins/maintenance/tests/knowledge_export.rs` | delete previous before `VERIFIED`; skip retirement after swap once D-E coverage permits it | failed candidate leaves no verified export; two verified exports remain after eligible retirement (note :168) |
 | G-M23-2 not RLS-filtered | same, two-tenant fixture | add `--enable-row-security` and run as a NOBYPASSRLS role | restored rows for tenant B ≠ manifest count (or run must exit non-zero) (note :169) |
 | G-M23-3 catalog complete | `xtask` architecture check | add a table with no `backup_catalog.toml` row | check fails naming the table (note :170) |
 | G-M23-3b FK closure (lead ruling, #332) | same `xtask` check + `knowledge_export.rs` drill | catalog `processing_runs` as EXCLUDED; skip the restore FK audit | check fails naming (`private.observations`, `private.processing_runs`); a restored orphan passes the drill |
