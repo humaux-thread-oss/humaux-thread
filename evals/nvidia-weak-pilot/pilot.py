@@ -20,6 +20,10 @@ MANIFEST_SHA256 = "a4b39bb026705d843444c14b0c7140c6d55fe0eabd0456b6e9c6e1ba3a11b
 PROMPT_AB_MANIFEST = Path(__file__).with_name("prompt-ab-manifest.json")
 PROMPT_AB_SHA256 = "bc26e0bb006668be6858a8eee38daa3ede6ba329b6a80955cd27ccfd6c0d3940"
 PROMPT_AB_MAX_CALLS = 24
+TWOSTAGE_MANIFEST = Path(__file__).with_name("twostage-manifest.json")
+TWOSTAGE_SHA256 = "c77e94a141c67dcd2579a40491bc05c493a5465067ef1c932963ca2779eb6935"
+TWOSTAGE_MAX_CALLS = 21
+SCREEN_DECISIONS = ("YES", "NO", "INSUFFICIENT")
 MODE = "weak_lightning"
 MODEL = "nvidia/nemotron-3.5-lightning-30b-a3b"
 MODELS = {
@@ -46,7 +50,41 @@ class Stop(Exception):
 
 
 def manifest_path(requested_sha):
+    if requested_sha == TWOSTAGE_SHA256:
+        return TWOSTAGE_MANIFEST
     return PROMPT_AB_MANIFEST if requested_sha == PROMPT_AB_SHA256 else MANIFEST
+
+
+def twostage_cases(data):
+    source_bytes = PROMPT_AB_MANIFEST.read_bytes()
+    if (data["source_prompt_ab_sha256"] != PROMPT_AB_SHA256
+            or sha256(source_bytes).hexdigest() != PROMPT_AB_SHA256):
+        raise Stop("MANIFEST_MISMATCH")
+    source = json.loads(source_bytes)
+    return source, [*source["d3"], data["mixed"]]
+
+
+def twostage_plan(mode, data):
+    if mode != "strong_super":
+        raise Stop("UNKNOWN_MODE")
+    source, cases = twostage_cases(data)
+    if (data["schema"] != "synthetic-twostage-v1" or len(cases) != 7
+            or len({case["id"] for case in cases}) != 7 or not data["screen_prompt"]):
+        raise Stop("INVALID_ROSTER")
+    rule = source["abstain_rule"]
+    plan = []
+    for index, case in enumerate(cases):
+        row = {key: case[key] for key in ("text", "origin", "occurred_at")}
+        row.update(stratum="twostage", expect_nonempty=bool(case["gold"]),
+                   expected_primary=None, prompt_arm=(rule, rule, source["boundary_example"]))
+        baseline = ("distill", {**row, "id": f"{case['id']}-A"})
+        candidate = {**row, "id": f"{case['id']}-B"}
+        gated = [
+            ("screen", {**candidate, "screen_prompt": data["screen_prompt"]}),
+            ("distill", {**candidate, "needs_screen": True}),
+        ]
+        plan.extend([baseline, *gated] if index % 2 == 0 else [*gated, baseline])
+    return plan
 
 
 def prompt_ab_plan(mode, data):
@@ -86,11 +124,13 @@ def prompt_ab_plan(mode, data):
 def load_plan(mode, requested_sha, manifest_bytes):
     if mode not in MODELS:
         raise Stop("UNKNOWN_MODE")
-    if requested_sha not in (MANIFEST_SHA256, PROMPT_AB_SHA256):
+    if requested_sha not in (MANIFEST_SHA256, PROMPT_AB_SHA256, TWOSTAGE_SHA256):
         raise Stop("UNAPPROVED_SHA256")
     if sha256(manifest_bytes).hexdigest() != requested_sha:
         raise Stop("MANIFEST_MISMATCH")
     data = json.loads(manifest_bytes)
+    if requested_sha == TWOSTAGE_SHA256:
+        return twostage_plan(mode, data)
     if requested_sha == PROMPT_AB_SHA256:
         return prompt_ab_plan(mode, data)
     distill = {row["id"]: row for row in data["distill"]}
@@ -124,6 +164,40 @@ def apply_prompt_arm(request, arm):
         **request,
         "messages": [{**item, "content": content} if item is system[0] else item for item in messages],
     }
+
+
+def screen_request(request, prompt):
+    return {
+        **request,
+        "messages": [
+            {**item, "content": prompt} if item["role"] == "system" else item
+            for item in request["messages"]
+        ],
+        "max_tokens": 128,
+        "tools": [{
+            "type": "function",
+            "function": {
+                "name": "judge_retention",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"decision": {"type": "string", "enum": list(SCREEN_DECISIONS)}},
+                    "required": ["decision"],
+                    "additionalProperties": False,
+                },
+            },
+        }],
+    }
+
+
+def screen_decision(content):
+    try:
+        pairs = json.loads(content, object_pairs_hook=tuple)
+    except (ValueError, RecursionError):
+        return None
+    if (type(pairs) is tuple and len(pairs) == 1
+            and pairs[0][0] == "decision" and pairs[0][1] in SCREEN_DECISIONS):
+        return pairs[0][1]
+    return None
 
 
 def check_status(status):
@@ -235,6 +309,7 @@ def scoring_slots(report):
         raise ValueError("NOT_SCORABLE: unverified manifest") from None
     if len(slots) != len(plan):
         raise ValueError("NOT_SCORABLE: incomplete slot coverage")
+    screens = {}
     for number, ((phase, case), slot) in enumerate(zip(plan, slots, strict=True), 1):
         required = slot_record(number, phase, case)
         if (not isinstance(slot, dict) or not required.keys() <= slot.keys()
@@ -253,6 +328,12 @@ def scoring_slots(report):
                    for key in ("provider_ms", "elapsed_ms"))
         ):
             raise ValueError("NOT_SCORABLE: missing per-call usage or timing record")
+        if phase == "screen" and slot["status"] == "PARSED":
+            if (set(slot["output"]) != {"decision"} or slot["output"]["decision"] not in SCREEN_DECISIONS):
+                raise ValueError("NOT_SCORABLE: invalid retention decision")
+            screens[case["id"]] = slot["output"]["decision"]
+        if case.get("needs_screen") and slot["attempted"] and screens.get(case["id"]) != "YES":
+            raise ValueError("NOT_SCORABLE: extraction without an affirmative decision")
     if sum(slot["attempted"] for slot in slots) != report.get("attempted"):
         raise ValueError("NOT_SCORABLE: incomplete slot coverage")
 
@@ -262,26 +343,36 @@ def scoring_slots(report):
 def run(mode, requested_sha, manifest_bytes, transport, contract):
     totals = Counter()
     originals = {}
+    screens = {}
     slots = []
     attempted = 0
     status = "FINISHED"
     model = MODELS.get(mode)
     limit = PROMPT_AB_MAX_CALLS if requested_sha == PROMPT_AB_SHA256 else MAX_CALLS
+    if requested_sha == TWOSTAGE_SHA256:
+        limit = TWOSTAGE_MAX_CALLS
     try:
         plan = load_plan(mode, requested_sha, manifest_bytes)
         slots = [slot_record(number, phase, row) for number, (phase, row) in enumerate(plan, 1)]
         for slot, (phase, row) in zip(slots, plan, strict=True):
             if attempted >= limit:
                 raise Stop("BUDGET")
+            if row.get("needs_screen") and screens.get(row["id"]) != "YES":
+                continue
             started = perf_counter_ns()
             try:
                 case = row.copy()
                 if phase != "consolidate":
                     case["timestamp"] = int(datetime.fromisoformat(case["occurred_at"]).timestamp())
                 arm = case.pop("prompt_arm", None)
-                request = {**contract("request", phase, case), "model": model}
+                case.pop("needs_screen", None)
+                prompt = case.pop("screen_prompt", None)
+                bridge_phase = "distill" if phase == "screen" else phase
+                request = {**contract("request", bridge_phase, case), "model": model}
                 if arm is not None:
                     request = apply_prompt_arm(request, arm)
+                if phase == "screen":
+                    request = screen_request(request, prompt)
                 attempted += 1
                 slot["attempted"] = True
                 totals[f"{phase}_attempted"] += 1
@@ -293,6 +384,16 @@ def run(mode, requested_sha, manifest_bytes, transport, contract):
                 if content is None:
                     slot["status"] = "INCOMPLETE"
                     totals[f"{phase}_incomplete"] += 1
+                    continue
+                if phase == "screen":
+                    decision = screen_decision(content)
+                    if decision is None:
+                        slot["status"] = "INVALID"
+                        totals["screen_parser_rejected"] += 1
+                    else:
+                        slot.update(status="PARSED", output={"decision": decision})
+                        screens[case["id"]] = decision
+                        totals["screen_parsed"] += 1
                     continue
                 result = contract("score", phase, case, content)
                 slot["status"] = result["status"]
