@@ -1069,8 +1069,6 @@ def real_controls(rows):
     controls = {}
     for spelling, file, expected in [
         ("BootstrapError::new", "bins/gateway/src/bootstrap.rs", ("inbound", "inbound", "ALLOW")),
-        ("humaux_adapters::continuity_repo::PostgresFacetPublication::new",
-         "crates/adapters/src/continuity_repo.rs", ("inbound", "outbound", "DENY")),
         ("humaux_application::recall_read::ContextAssemblyReadPort::assemble_context",
          "crates/adapters/src/context_repo.rs", ("inbound", "outbound", "ALLOW")),
     ]:
@@ -1080,6 +1078,18 @@ def real_controls(rows):
         assert matches, f"missing production impl: {spelling}"
         assert all((r["source_role"], r["target_role"], r["verdict"]) == expected for r in matches), matches
         controls[spelling] = matches
+    constructor = "humaux_adapters::continuity_repo::PostgresFacetPublication::new"
+    source = "crates/adapters/src/continuity_repo.rs"
+    publication = [r for r in rows if r["kind"] == "call" and r["selected"]
+                   and r["selected"]["path"] == constructor]
+    assert len(publication) == 1, f"expected one publication constructor call: {publication}"
+    row, = publication
+    assert row["owner"] == "continuity_repo::facet_publication", row
+    assert location(row)[0] == row["selected"]["span"]["file"] == source, row
+    assert (row["source_role"], row["target_role"], row["verdict"], row["reason"]) == (
+        "outbound", "outbound", "ALLOW", "same-file-role",
+    ), row
+    controls["PostgresFacetPublication::new"] = publication
     quota = [r for r in rows if location(r)[0] == "bins/gateway/src/bootstrap.rs"
              and r["registration_symbol"] == "humaux_adapters::postgres::commercial_write_quota"]
     assert len(quota) == 3, f"expected three gateway quota injections, got {len(quota)}"
