@@ -1,0 +1,122 @@
+#![allow(dead_code)]
+
+#[cfg(w2_adapter)]
+pub mod continuity_read {
+    use std::sync::Arc;
+
+    pub struct PostgresContinuityReadPort(Arc<()>);
+    pub type ContinuityReaderFactory = fn(Arc<()>) -> PostgresContinuityReadPort;
+
+    impl PostgresContinuityReadPort {
+        pub const FACTORY: ContinuityReaderFactory = Self::new;
+
+        pub fn new(pool: Arc<()>) -> Self {
+            Self(pool)
+        }
+
+        fn substitute(_: Arc<()>) -> Self {
+            unreachable!()
+        }
+    }
+}
+
+#[cfg(w2_adapter)]
+pub mod continuity_repo {
+    pub const CONTINUITY_PUBLISHER_FACTORY: fn() = facet_publication;
+    fn facet_publication() {}
+}
+
+#[cfg(not(any(w2_adapter, w2_protocol)))]
+pub mod bootstrap {
+    use crate::mcp_application::GatewayMcpApplication;
+    use humaux_adapters::continuity_read::{ContinuityReaderFactory, PostgresContinuityReadPort};
+    use humaux_adapters::continuity_repo::CONTINUITY_PUBLISHER_FACTORY;
+    use std::sync::Arc;
+
+    struct ContinuityFactories {
+        reader: ContinuityReaderFactory,
+        publisher: fn(),
+    }
+
+    impl ContinuityFactories {
+        const POSTGRES: Self = Self {
+            reader: humaux_adapters::continuity_read::PostgresContinuityReadPort::FACTORY,
+            publisher: humaux_adapters::continuity_repo::CONTINUITY_PUBLISHER_FACTORY,
+        };
+
+        const SUBSTITUTE: Self = Self {
+            reader: |_| unreachable!(),
+            publisher: CONTINUITY_PUBLISHER_FACTORY,
+        };
+    }
+
+    struct ContinuityFactory(Arc<()>, &'static ContinuityFactories);
+
+    impl ContinuityFactory {
+        fn reader(&self) -> PostgresContinuityReadPort {
+            (self.1.reader)(Arc::clone(&self.0))
+        }
+    }
+
+    pub struct McpWiring {
+        continuity: ContinuityFactory,
+    }
+
+    impl McpWiring {
+        fn new(runtime_pool: Arc<()>) -> Self {
+            Self {
+                continuity: ContinuityFactory(runtime_pool, &ContinuityFactories::POSTGRES),
+            }
+        }
+    }
+
+    pub struct GatewayRuntime {
+        adapter: humaux_protocol::mcp::McpAdapter,
+    }
+
+    pub struct GatewayBootstrap;
+    impl GatewayBootstrap {
+        pub async fn build(pool: Arc<()>) -> Result<GatewayRuntime, ()> {
+            let application = GatewayMcpApplication::new_wired((), (), McpWiring::new(Arc::clone(&pool)))
+                .with_attempts(1)
+                .with_timeout(1)
+                .map_err(|_| ())?;
+            let application = Arc::new(application);
+            Ok(GatewayRuntime {
+                adapter: humaux_protocol::mcp::McpAdapter::new(application),
+            })
+        }
+    }
+}
+
+#[cfg(not(any(w2_adapter, w2_protocol)))]
+pub mod mcp_application {
+    use crate::bootstrap::McpWiring;
+
+    pub struct GatewayMcpApplication(McpWiring);
+
+    impl GatewayMcpApplication {
+        pub fn new_wired(_: (), _: (), wiring: McpWiring) -> Self {
+            Self(wiring)
+        }
+
+        pub fn with_attempts(self, _: usize) -> Self {
+            self
+        }
+
+        pub fn with_timeout(self, _: usize) -> Result<Self, ()> {
+            Ok(self)
+        }
+    }
+}
+
+#[cfg(w2_protocol)]
+pub mod mcp {
+    pub struct McpAdapter;
+
+    impl McpAdapter {
+        pub fn new<T>(_: std::sync::Arc<T>) -> Self {
+            Self
+        }
+    }
+}
