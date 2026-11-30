@@ -1,0 +1,40 @@
+migration_id = "0331_erasure_journal_v2"
+class = "EXPAND_CONTRACT"
+
+precheck = """
+SELECT to_regclass('control.erasure_journal_v2') IS NULL
+   AND to_regclass('control.erasure_journal_v2_head') IS NULL AS precheck_ok
+"""
+
+postcheck = """
+SELECT
+    (SELECT count(*) FROM pg_class c
+      WHERE c.oid IN ('control.erasure_journal_v2'::regclass, 'control.erasure_journal_v2_head'::regclass)
+        AND c.relowner = 'role_migration_owner'::regrole AND c.relrowsecurity AND c.relforcerowsecurity
+        AND NOT EXISTS (
+            SELECT FROM aclexplode(COALESCE(c.relacl, acldefault('r', c.relowner))) a
+            WHERE a.grantee <> c.relowner
+        )) = 2
+    AND EXISTS (SELECT FROM control.erasure_journal_v2_head WHERE singleton AND record_no = 0
+        AND record_sha256 = private.erasure_journal_v2_genesis(generation))
+    AND (SELECT count(*) FROM pg_proc p WHERE p.oid IN (
+            'private.erasure_journal_v2_genesis(uuid)'::regprocedure,
+            'private.erasure_journal_v2_target_hash(text,uuid)'::regprocedure,
+            'private.erasure_journal_v2_record_hash(control.erasure_journal_v2)'::regprocedure,
+            'private.append_erasure_journal_v2()'::regprocedure,
+            'private.verify_erasure_journal_v2(jsonb,uuid,bigint,bytea,uuid,bigint,bytea,uuid[])'::regprocedure)
+        AND p.proowner = 'role_migration_owner'::regrole AND NOT p.prosecdef
+        AND NOT EXISTS (
+            SELECT FROM aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) a
+            WHERE a.grantee <> p.proowner
+        )) = 5
+    AND EXISTS (SELECT FROM pg_trigger
+                WHERE tgrelid = 'control.deletion_requests'::regclass
+                  AND tgname = 'deletion_confirmation_erasure_journal_v2'
+                  AND tgenabled = 'O'
+                  AND tgfoid = 'private.append_erasure_journal_v2()'::regprocedure)
+    AS postcheck_ok
+"""
+
+rollback_or_forward_fix = "Use a forward repair and retain the journal and checkpoint; disabling the confirmation trigger loses future restore coverage."
+backup_restore_requirement = "Preserve the journal with independently pinned generation and final watermark; legacy untyped records remain ineligible for replay."

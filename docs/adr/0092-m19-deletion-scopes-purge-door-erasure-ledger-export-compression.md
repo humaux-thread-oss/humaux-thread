@@ -76,7 +76,9 @@ config). `DestructiveOp` gains `MemoryForget` and `AccountDelete`, with the scop
 ADR-0018, §33.10 rule 9, owner instruction.
 
 **Two receipts.** The confirm transaction composes the first receipt with the suppression write and returns it only
-after commit: “accepted, hidden in the live database.” This is the confirm receipt mentioned in D-E. Issue the
+after commit: “accepted, hidden in the live database.” For `MEMORY` and `EVIDENCE_CLOSURE`, that same transaction
+appends the D-F v2 journal record and advances its head. It requires `fsync=on` and synchronous commit, so rollback
+leaves neither a record nor a head advance. This is the confirm receipt mentioned in D-E. Issue the
 separate “erasure complete” receipt only after the durable journal receipt, physical purge of the authorized payload
 and in-scope copies, live census, and restore coverage are all proved for that request. A tombstone, a successful
 delete statement, or a durable journal receipt alone cannot close the request. Outstanding work stays pending or
@@ -85,10 +87,10 @@ live-database result. It makes no claim about backup recovery.
 
 For a request covered by the ledger fingerprint amendment, the second receipt also requires proof of D-C fingerprint
 retirement for every authorized pair, drain or rejection of in-flight old-generation outputs, and DR-01b recovery
-coverage, including durable key occupancy on restore. Missing any proof keeps the request pending. The first receipt
-still reports live suppression at commit. During recovery, uncertainty between confirmation and journal fsync keeps
-serving and processing closed. Recovering every acknowledged confirmation after total primary loss would require a
-separate change to the acceptance durability contract. [S6, S7, S16, S18]
+coverage, including durable key occupancy on restore. Missing any proof keeps the request pending. During recovery,
+require independently retained journal and confirmation evidence. Total primary loss can still lose evidence that
+was durable on the primary. Uncertainty about a legacy confirmation or missing independent v2 coverage keeps
+serving and processing closed. [S6, S7, S16, S18]
 
 Rejected: facade auto-confirm (owner); a single call for an author's own memory; a cooling-off period for accounts
 (owner: immediate).
@@ -154,10 +156,11 @@ snapshot receipts and continuous watermark prefix. Apply the journal tail and sn
 the real request-scoped purge door, verify the affected payload and derived-copy census, and only then reopen.
 The maintenance-only `control.erasure_journal_covers` boolean proves coverage of receipts already recorded in that
 generation. It cannot authenticate the journal tail, authorize a target, or account for confirmations missing before
-fsync. A missing, truncated, or wrong-generation journal, an unproved confirmation inventory, or an ambiguous frozen
-target in an older backup keeps the startup gate closed. A journal target hash must be matched to an exact typed,
-authorized closure using trusted evidence. An unresolved confirmation-to-fsync window keeps the gate closed even
-if the restored database has no matching request. An empty journal with an unknown confirmation inventory keeps
+fsync. Only the validated v2 journal authorizes recovery replay for `MEMORY` and `EVIDENCE_CLOSURE`. Match each
+typed hash to an exact candidate and verify the reconstructed set against the confirmed manifest digest. A missing,
+truncated, or wrong-generation journal, an unproved confirmation inventory, or an ambiguous target keeps the startup
+gate closed. Legacy untyped v1 confirmations require a hold, including when the restored database has no matching
+request. An empty journal with an unknown confirmation inventory keeps
 serving and background processing closed. This is the serving condition for D-F and ADR-0121 D-E/D-G.
 
 Rejected: logical-only (fails the owner's ruling); granting DELETE to `role_maintenance` (whole-table blast radius);
@@ -226,7 +229,17 @@ governed by Q3 and the D-E census. [S1, S9, S14]
 `control.erasure_ledger` is content-free. It records the request ID, scope kind, target-ID hash set, completion time,
 and the D-E clearance proof for whole-tenant anchors. Each backup manifest carries a ledger copy. As its first
 daemon step after confirm, the M19-9 executor writes `{request_id, scope_kind, target sha256 set, confirmed_at}` to
-`erasure/journal.jsonl` on the export volume.
+`erasure/journal.jsonl` on the export volume. That v1 file and its durable ledger receipt remain the live purge
+prerequisite. They cannot authorize recovery replay and are never backfilled into v2.
+
+Migration 0331 writes the v2 confirmation journal to `control.erasure_journal_v2` and its single head to
+`control.erasure_journal_v2_head`. Alongside the existing request receipt ID, scope and confirmation time, each
+record carries the 0323 typed `manifest_hash` and `{kind, sha256}` for each target, with the digest computed as
+`SHA-256(UTF-8(kind) || uuid_send(id))`. The journal contains no target ID, source content or target mapping.
+A record carries its generation UUID, contiguous ordinal and predecessor SHA-256. Its SHA-256 covers those link
+fields and the confirmation fields and typed targets. Keep this evidence outside ordinary C7. Independently pin
+the backup prefix and fenced cutover head, and compare the journal with the authoritative confirmation inventory
+before replay. [ADR-0121 D-E](0121-knowledge-export-snapshot-verified-swap-and-restore.md)
 
 D-C and D-G supersede the old next-verified-export window for replay records (module_design_M23.md:118–119),
 pruning those records on swap, and reopening after the drill. Keep the replay records until the D-G verified generation
