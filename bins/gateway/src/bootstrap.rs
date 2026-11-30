@@ -121,7 +121,7 @@ use humaux_infra_cell::{
 };
 use humaux_protocol::{
     edge::{Cidr, TrustedProxyConfig},
-    mcp::{McpAdapter, McpHttpConfig, McpResourceRoute, TrustedMcpCatalog},
+    mcp::{McpAdapter, McpHttpConfig, McpResourceRoute},
     mcp_catalog::CanonicalCatalog,
 };
 use humaux_retrieval::rerank::ModelIdentity;
@@ -431,16 +431,6 @@ pub struct GatewayRuntime {
     billing_webhook: Option<HashMap<String, BillingWebhookConfig>>,
 }
 
-fn gateway_mcp_adapter(
-    application: GatewayMcpApplication,
-    advertised: TrustedMcpCatalog,
-    http: McpHttpConfig,
-) -> McpAdapter {
-    let application = Arc::new(application);
-    McpAdapter::new(application.clone(), advertised, http)
-        .with_host_startup(application.host_startup_handler())
-}
-
 fn declare_stages() {
     for stage in crate::status::STAGES {
         humaux_telemetry::metrics::stage_declared(stage, true, true);
@@ -631,6 +621,7 @@ impl GatewayBootstrap {
             |_| BootstrapError::new("canonical MCP catalog", "invalid embedded contract");
         let catalog = CanonicalCatalog::load().map_err(invalid_catalog)?;
         let advertised = catalog.trusted_catalog().map_err(invalid_catalog)?;
+        let positive_duration = |key| move |_| BootstrapError::new(key, "must be positive seconds");
         let mut application = GatewayMcpApplication::new_wired(
             catalog,
             guard.clone(),
@@ -641,26 +632,13 @@ impl GatewayBootstrap {
         )
         .with_continuity_list_merge_attempts(self.continuity_list_merge_attempts)
         .with_confirm_token_ttl(self.confirm_token_ttl)
-        .map_err(|_| {
-            BootstrapError::new(
-                "HUMAUX_GATEWAY_CONFIRM_TOKEN_TTL_SECONDS",
-                "must be positive seconds",
-            )
-        })?
+        .map_err(positive_duration(
+            "HUMAUX_GATEWAY_CONFIRM_TOKEN_TTL_SECONDS",
+        ))?
         .with_undo_window(self.undo_window)
-        .map_err(|_| {
-            BootstrapError::new(
-                "HUMAUX_GATEWAY_UNDO_WINDOW_SECONDS",
-                "must be positive seconds",
-            )
-        })?
+        .map_err(positive_duration("HUMAUX_GATEWAY_UNDO_WINDOW_SECONDS"))?
         .with_mood_half_life(self.mood_half_life)
-        .map_err(|_| {
-            BootstrapError::new(
-                "HUMAUX_GATEWAY_MOOD_HALF_LIFE_SECONDS",
-                "must be positive seconds",
-            )
-        })?
+        .map_err(positive_duration("HUMAUX_GATEWAY_MOOD_HALF_LIFE_SECONDS"))?
         .with_enumeration(self.enumeration_ttl, self.enumeration_manifest_cap)
         .map_err(|_| BootstrapError::new(ENUMERATION_TTL_KEY, "must be positive seconds"))?
         .with_task_coordination(pool.clone(), self.task_lease_ttl)
@@ -684,22 +662,25 @@ impl GatewayBootstrap {
         provision_oauth_clients(pool.as_ref(), &self.oauth_static_clients)
             .await
             .map_err(BootstrapError::static_oauth_client)?;
-        // ADR-0125: anonymous callers are keyed by the IP the pre-auth bucket charges them.
-        let admission = Admission::new(self.admission).keyed_by_client(Arc::clone(&guard));
+        let application = Arc::new(application);
+        let http = self
+            .http
+            .with_host_startup(application.host_startup_handler());
         Ok(GatewayRuntime {
             session_lock,
             session_lock_check: self.session_lock_check,
             session_lock_timeout: self.session_lock_timeout,
             bind_addr: self.bind_addr,
-            adapter: gateway_mcp_adapter(application, advertised, self.http),
+            adapter: McpAdapter::new(application, advertised, http),
             config_fingerprint: self.config_fingerprint,
             readiness: Some(ReadinessProbe {
                 postgres: pool.clone(),
                 semantic,
             }),
+            // ADR-0125: anonymous callers are keyed by the IP the pre-auth bucket charges them.
+            admission: Arc::new(Admission::new(self.admission).keyed_by_client(guard.clone())),
             guard,
             pool,
-            admission: Arc::new(admission),
             metrics_addr: self.metrics_addr,
             readiness_refresh: self.readiness_refresh,
             effective_config: self.effective_config,

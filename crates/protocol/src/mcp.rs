@@ -369,6 +369,7 @@ pub struct McpHttpConfig {
     max_request_body_bytes: usize,
     oauth_issuer: Option<String>,
     legacy_enabled: bool,
+    startup: Option<MethodRouter>,
 }
 
 impl McpHttpConfig {
@@ -386,6 +387,7 @@ impl McpHttpConfig {
             max_request_body_bytes,
             oauth_issuer: None,
             legacy_enabled: false,
+            startup: None,
         })
     }
 
@@ -400,6 +402,12 @@ impl McpHttpConfig {
     #[must_use]
     pub fn with_legacy_enabled(mut self, enabled: bool) -> Self {
         self.legacy_enabled = enabled;
+        self
+    }
+
+    #[must_use]
+    pub fn with_host_startup(mut self, handler: MethodRouter) -> Self {
+        self.startup = Some(handler);
         self
     }
 
@@ -422,7 +430,6 @@ pub struct McpAdapter {
     application: Arc<dyn McpApplication>,
     catalog: TrustedMcpCatalog,
     config: McpHttpConfig,
-    startup: Router,
 }
 
 impl McpAdapter {
@@ -435,27 +442,28 @@ impl McpAdapter {
             application,
             catalog,
             config,
-            startup: Router::new(),
         }
     }
 
-    pub fn with_host_startup(mut self, handler: MethodRouter) -> Self {
-        if self.config.oauth_issuer.is_some() {
-            let mut startup = self.host_startup_route(
+    fn startup_router(&self) -> Router {
+        if let Some(handler) = &self.config.startup
+            && self.config.oauth_issuer.is_some()
+        {
+            let startup = self.host_startup_route(
                 HOST_STARTUP_NATIVE,
                 McpResourceRoute::Native,
                 handler.clone(),
             );
             if self.config.legacy_enabled {
-                startup = startup.merge(self.host_startup_route(
+                return startup.merge(self.host_startup_route(
                     HOST_STARTUP_LEGACY,
                     McpResourceRoute::Legacy,
-                    handler,
+                    handler.clone(),
                 ));
             }
-            self.startup = startup;
+            return startup;
         }
-        self
+        Router::new()
     }
 
     fn host_startup_route(
@@ -494,7 +502,7 @@ impl McpAdapter {
             ));
         let router = self
             .with_metadata(router, route)
-            .merge(self.startup.clone());
+            .merge(self.startup_router());
         if self.config.legacy_enabled {
             router.merge(self.legacy_router())
         } else {
