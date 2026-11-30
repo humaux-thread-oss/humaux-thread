@@ -373,24 +373,40 @@ fn erasure_pg19_journal_v2_inner() {
         "valid full chain"
     );
 
-    for (index, (kind, target, scope, claim)) in [
-        ("MEMORY", memory, DeletionScopeKind::Memory, &memory_claim),
-        (
-            "EVIDENCE",
-            evidence,
-            DeletionScopeKind::EvidenceClosure,
-            &evidence_claim,
-        ),
-        (
-            "MEMORY",
-            last_memory,
-            DeletionScopeKind::Memory,
-            &last_claim,
-        ),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    assert_journal_v2_kind_binding(&mut owner, evidence, memory);
+    assert_journal_v2_census(
+        &mut owner,
+        &h,
+        &records,
+        [
+            ("MEMORY", memory, DeletionScopeKind::Memory, &memory_claim),
+            (
+                "EVIDENCE",
+                evidence,
+                DeletionScopeKind::EvidenceClosure,
+                &evidence_claim,
+            ),
+            (
+                "MEMORY",
+                last_memory,
+                DeletionScopeKind::Memory,
+                &last_claim,
+            ),
+        ],
+    );
+    assert_journal_v2_coverage(&mut owner, &records, &backup, &cutover, &ids);
+    println!(
+        "PG{version}: both real confirmation doors, rollback, durable head, v1 collision, v2 coverage and payload census checked"
+    );
+}
+
+fn assert_journal_v2_census(
+    owner: &mut postgres::Client,
+    h: &Fixture,
+    records: &serde_json::Value,
+    confirmed: [(&str, Uuid, DeletionScopeKind, &ConfirmationClaim); 3],
+) {
+    for (index, (kind, target, scope, claim)) in confirmed.into_iter().enumerate() {
         let row = &records[index];
         // dep: PostgreSQL(owner) — independent encoding oracle over each confirmed target.
         let digest: String = owner
@@ -419,14 +435,8 @@ fn erasure_pg19_journal_v2_inner() {
         assert_eq!(row.as_object().unwrap().len(), 9);
     }
     let census = records.to_string();
-    for id in [
-        memory,
-        evidence,
-        last_memory,
-        h.tenant,
-        h.user,
-        h.auth.principal().0,
-    ] {
+    let identities = [h.tenant, h.user, h.auth.principal().0];
+    for id in confirmed.iter().map(|(_, id, _, _)| *id).chain(identities) {
         assert!(
             !census.contains(&id.to_string()),
             "journal contains a raw source UUID"
@@ -436,7 +446,9 @@ fn erasure_pg19_journal_v2_inner() {
         !census.contains("synthetic deletion"),
         "journal contains content"
     );
+}
 
+fn assert_journal_v2_kind_binding(owner: &mut postgres::Client, evidence: Uuid, memory: Uuid) {
     // dep: PostgreSQL(owner) — reproduce the v1 UUID collision and compare the actual v2 target hash.
     let pair = owner
         .query_one(
@@ -462,75 +474,74 @@ fn erasure_pg19_journal_v2_inner() {
         "v2 must distinguish the original two and three typed targets"
     );
     assert_eq!((pair.get::<_, i32>(1), pair.get::<_, i32>(2)), (2, 3));
+}
 
+fn assert_journal_v2_coverage(
+    owner: &mut postgres::Client,
+    records: &serde_json::Value,
+    backup: &JournalHead,
+    cutover: &JournalHead,
+    ids: &[Uuid; 3],
+) {
     let mut tail = records.clone();
     tail.as_array_mut().unwrap().pop();
     assert!(
-        !journal_v2_accepts(&mut owner, &tail, &backup, &cutover, &ids),
+        !journal_v2_accepts(owner, &tail, backup, cutover, ids),
         "truncated tail"
     );
     let mut reordered = records.clone();
     reordered.as_array_mut().unwrap().swap(1, 2);
     assert!(
-        !journal_v2_accepts(&mut owner, &reordered, &backup, &cutover, &ids),
+        !journal_v2_accepts(owner, &reordered, backup, cutover, ids),
         "reordered tail"
     );
     let mut gap = records.clone();
     gap[1] = records[2].clone();
     assert!(
-        !journal_v2_accepts(&mut owner, &gap, &backup, &cutover, &ids),
+        !journal_v2_accepts(owner, &gap, backup, cutover, ids),
         "missing middle record hidden by duplicate"
     );
     let wrong_generation = (Uuid::new_v4(), backup.1, backup.2.clone());
     assert!(
-        !journal_v2_accepts(&mut owner, &records, &wrong_generation, &cutover, &ids),
+        !journal_v2_accepts(owner, records, &wrong_generation, cutover, ids),
         "wrong generation"
     );
     let wrong_cutover = (wrong_generation.0, cutover.1, cutover.2.clone());
     assert!(
-        !journal_v2_accepts(&mut owner, &records, &backup, &wrong_cutover, &ids),
+        !journal_v2_accepts(owner, records, backup, &wrong_cutover, ids),
         "wrong independent cutover generation"
     );
     assert!(
-        !journal_v2_accepts(
-            &mut owner,
-            &records,
-            &wrong_generation,
-            &wrong_cutover,
-            &ids
-        ),
+        !journal_v2_accepts(owner, records, &wrong_generation, &wrong_cutover, ids),
         "records from a different generation"
     );
     let false_prefix = (backup.0, backup.1, vec![1_u8; 32]);
     assert!(
-        !journal_v2_accepts(&mut owner, &records, &false_prefix, &cutover, &ids),
+        !journal_v2_accepts(owner, records, &false_prefix, cutover, ids),
         "wrong independent backup prefix"
     );
     let false_head = (cutover.0, cutover.1, vec![1_u8; 32]);
     assert!(
-        !journal_v2_accepts(&mut owner, &records, &backup, &false_head, &ids),
+        !journal_v2_accepts(owner, records, backup, &false_head, ids),
         "wrong independent cutover digest"
     );
     let foreign_inventory = [ids[0], Uuid::new_v4(), ids[2]];
     assert!(
-        !journal_v2_accepts(&mut owner, &records, &backup, &cutover, &foreign_inventory),
+        !journal_v2_accepts(owner, records, backup, cutover, &foreign_inventory),
         "inventory differs at the same count"
     );
     let mut altered = records.clone();
     altered[1]["typed_targets"][0]["sha256"] = serde_json::json!("0".repeat(64));
     assert!(
-        !journal_v2_accepts(&mut owner, &altered, &backup, &cutover, &ids),
+        !journal_v2_accepts(owner, &altered, backup, cutover, ids),
         "altered typed digest"
     );
     let mut legacy = records.clone();
     legacy[1] = serde_json::json!({"request_id": ids[1], "scope_kind": "EVIDENCE_CLOSURE",
         "target_hashes": ["7".repeat(64)], "confirmed_at_epoch": 1});
     assert!(
-        !journal_v2_accepts(&mut owner, &legacy, &backup, &cutover, &ids),
+        !journal_v2_accepts(owner, &legacy, backup, cutover, ids),
         "untyped v1 cannot supply v2 coverage"
-    );
-    println!(
-        "PG{version}: both real confirmation doors, rollback, durable head, v1 collision, v2 coverage and payload census checked"
     );
 }
 
