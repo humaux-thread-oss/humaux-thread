@@ -168,6 +168,13 @@ pub struct StartupReadSlot {
 
 #[async_trait::async_trait]
 pub trait StartupReadSlotPort: Send + Sync {
+    async fn startup_run(
+        &self,
+        scope: &AuthorizationScope,
+        run: TaskRunId,
+        fence: FencingToken,
+    ) -> Result<(TaskId, OffsetDateTime, OffsetDateTime), ErrorCode>;
+
     async fn begin_startup_slot(
         &self,
         scope: &AuthorizationScope,
@@ -190,6 +197,15 @@ pub trait StartupReadSlotPort: Send + Sync {
         &self,
         scope: &AuthorizationScope,
         slot: &StartupReadSlot,
+    ) -> Result<(), ErrorCode>;
+
+    async fn retire_registered_startup_slot(
+        &self,
+        scope: &AuthorizationScope,
+        slot: &StartupReadSlot,
+        run: TaskRunId,
+        fence: FencingToken,
+        versions: (i64, i64),
     ) -> Result<(), ErrorCode>;
 }
 

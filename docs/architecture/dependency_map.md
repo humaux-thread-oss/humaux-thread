@@ -769,6 +769,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `control.email_challenges`
 - reads `control.email_change_requests`
 - reads `control.entitlement_grants`
+- reads `control.erasure_journal_v2`
+- reads `control.erasure_journal_v2_head`
 - reads `control.erasure_ledger`
 - reads `control.mcp_connection_policies`
 - reads `control.mcp_connection_rules`
@@ -3867,6 +3869,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `control.email_challenges`
 - reads `control.email_change_requests`
 - reads `control.entitlement_grants`
+- reads `control.erasure_journal_v2`
+- reads `control.erasure_journal_v2_head`
 - reads `control.erasure_ledger`
 - reads `control.mcp_connection_policies`
 - reads `control.mcp_connection_rules`
@@ -6887,6 +6891,26 @@ written by:
 
 executed by:
 - process(humaux-gateway): `adapters::forget_repo`
+
+### `control.erasure_journal_v2`
+read by:
+- (no process): `maintenance::tests::restore_erasure`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+
+executed by:
+
+### `control.erasure_journal_v2_head`
+read by:
+- (no process): `maintenance::tests::restore_erasure`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+
+executed by:
 
 ### `control.erasure_ledger`
 read by:
@@ -11116,6 +11140,14 @@ executed by:
 - process(humaux-private-worker): `adapters::contribution_execution_repo`
 - process(humaux-retrieval-worker): `adapters::contribution_execution_repo`
 
+### `private.erasure_journal_v2_target_hash`
+read by:
+
+written by:
+
+executed by:
+- (no process): `maintenance::tests::restore_erasure`
+
 ### `private.event_identity`
 read by:
 - (no process): `maintenance::tests::partitions`
@@ -13119,6 +13151,14 @@ written by:
 - process(humaux-retrieval-worker): `adapters::context_repo`
 
 executed by:
+
+### `private.verify_erasure_journal_v2`
+read by:
+
+written by:
+
+executed by:
+- (no process): `maintenance::tests::restore_erasure`
 
 ### `private.visibility_allowed`
 read by:
@@ -22990,9 +23030,9 @@ default run:
 - `bins/admin/src/probe.rs:11` [table-undeclared] (file) — the table names here are probe names, refusal text and scan-scope labels; the
 - `bins/admin/tests/probes.rs:20` [table-undeclared] (file) — public.* names are the refusal objects the probes must name; no SQL reads them
 - `bins/consolidation-worker/Cargo.toml:82` [cargo-usedby] (line) — no code in this crate imports axum; referenced only in a
-- `bins/gateway/src/bootstrap.rs:4668` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
-- `bins/gateway/src/bootstrap.rs:4673` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
-- `bins/gateway/src/bootstrap.rs:4678` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
+- `bins/gateway/src/bootstrap.rs:4638` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
+- `bins/gateway/src/bootstrap.rs:4643` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
+- `bins/gateway/src/bootstrap.rs:4648` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
 - `bins/maintenance/src/deploy_check.rs:18` [env-undeclared] (file) — the HUMAUX_* names here are checked in values files, compose documents and container
 - `crates/adapters/src/email/test_double.rs:7` [table-undeclared] (file) — panic message text names ops.email_outbox for diagnostics only, no DB access here
 - `crates/adapters/tests/contribution_execution_repo.rs:38` [table-write] (line) — static source-text guard; no DB connection

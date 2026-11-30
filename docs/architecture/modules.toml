@@ -1009,6 +1009,8 @@ legacy_m = ["M19"]
 owned_tables = [
   "control.deletion_requests",
   "control.deletion_targets",
+  "control.erasure_journal_v2",
+  "control.erasure_journal_v2_head",
   "control.erasure_ledger",
   "control.partition_registry",
   "control.retention_policies",
