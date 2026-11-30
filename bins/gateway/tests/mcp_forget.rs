@@ -1717,17 +1717,7 @@ fn legacy_version_graph(
           WHERE tenant_id=$1 AND memory_id=$2",
         &[&h.tenant_id, &b, &tombstone],
     ).unwrap();
-    txn.batch_execute(
-        "ALTER TABLE control.deletion_requests DISABLE TRIGGER deletion_confirmation_erasure_journal_v2",
-    ).unwrap();
-    txn.execute(
-        "UPDATE control.deletion_requests SET confirm_token_id=$3,logical_deleted_at=clock_timestamp()
-          WHERE tenant_id=$1 AND deletion_request_id=$2",
-        &[&h.tenant_id, &request, &token],
-    ).unwrap();
-    txn.batch_execute(
-        "ALTER TABLE control.deletion_requests ENABLE TRIGGER deletion_confirmation_erasure_journal_v2",
-    ).unwrap();
+    mark_legacy_confirmed(&mut txn, h.tenant_id, request, token);
     txn.commit().unwrap();
     record_journal(h, request);
     VersionGraph {
@@ -1739,6 +1729,25 @@ fn legacy_version_graph(
         request,
         body,
     }
+}
+
+fn mark_legacy_confirmed(
+    txn: &mut postgres::Transaction<'_>,
+    tenant: Uuid,
+    request: Uuid,
+    token: Uuid,
+) {
+    txn.batch_execute(
+        "ALTER TABLE control.deletion_requests DISABLE TRIGGER deletion_confirmation_erasure_journal_v2",
+    ).unwrap();
+    txn.execute(
+        "UPDATE control.deletion_requests SET confirm_token_id=$3,logical_deleted_at=clock_timestamp()
+          WHERE tenant_id=$1 AND deletion_request_id=$2",
+        &[&tenant, &request, &token],
+    ).unwrap();
+    txn.batch_execute(
+        "ALTER TABLE control.deletion_requests ENABLE TRIGGER deletion_confirmation_erasure_journal_v2",
+    ).unwrap();
 }
 
 fn version_survivors(h: &mut Handle, graph: &VersionGraph) -> Value {
