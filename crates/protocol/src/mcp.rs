@@ -220,6 +220,7 @@ pub struct McpHttpContext {
     forwarded: Option<String>,
     raw_arguments: Option<Arc<RawValue>>,
     capacity_denied: Arc<AtomicBool>,
+    request_key_retired: Arc<AtomicBool>,
     expected_resource: Option<Arc<str>>,
     insufficient_scope: Arc<OnceLock<&'static str>>,
 }
@@ -228,6 +229,14 @@ impl McpHttpContext {
     /// Mark a limiter capacity refusal for the §67.2 / ADR-0100 transport retry hint.
     pub fn mark_capacity_denied(&self) {
         self.capacity_denied.store(true, Ordering::Release);
+    }
+
+    pub fn mark_request_key_retired(&self) {
+        self.request_key_retired.store(true, Ordering::Release);
+    }
+
+    pub fn request_key_retired(&self) -> bool {
+        self.request_key_retired.load(Ordering::Acquire)
     }
 
     pub fn request_id(&self) -> Uuid {
@@ -507,6 +516,7 @@ pub(crate) struct McpRequestState {
     request_id: Uuid,
     raw_arguments: Option<Arc<RawValue>>,
     capacity_denied: Arc<AtomicBool>,
+    request_key_retired: Arc<AtomicBool>,
     http_status: Arc<AtomicU16>,
     expected_resource: Option<Arc<str>>,
     insufficient_scope: Arc<OnceLock<&'static str>>,
@@ -565,6 +575,7 @@ async fn request_boundary(
         raw_arguments: None,
         http_status: status.clone(),
         capacity_denied: capacity_denied.clone(),
+        request_key_retired: Arc::new(AtomicBool::new(false)),
         expected_resource: config.expected_resource.clone(),
         insufficient_scope: insufficient_scope.clone(),
     };
@@ -836,6 +847,7 @@ fn http_context(parts: &Parts, state: &McpRequestState) -> Result<McpHttpContext
         forwarded: single_header(&parts.headers, "forwarded")?,
         raw_arguments: state.raw_arguments.clone(),
         capacity_denied: state.capacity_denied.clone(),
+        request_key_retired: state.request_key_retired.clone(),
         expected_resource: state.expected_resource.clone(),
         insufficient_scope: state.insufficient_scope.clone(),
     })
@@ -939,6 +951,19 @@ impl HandlerState {
                     CallToolResult::success(blocks)
                 };
                 result.structured_content = Some(output.structured_content);
+                Ok(result)
+            }
+            Err(ErrorCode::Conflict) if state.request_key_retired.load(Ordering::Acquire) => {
+                const MESSAGE: &str = "Request key retired.";
+                state.http_status.store(
+                    error_map::lookup(ErrorCode::Conflict).http_status,
+                    Ordering::Release,
+                );
+                let mut result = CallToolResult::error(vec![ContentBlock::text(MESSAGE)]);
+                result.structured_content = Some(serde_json::json!({
+                    "code": ErrorCode::Conflict.as_str(),
+                    "message": MESSAGE,
+                }));
                 Ok(result)
             }
             Err(code) => match error_map::lookup(code).mcp_error {

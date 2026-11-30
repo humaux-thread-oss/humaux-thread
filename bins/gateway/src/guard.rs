@@ -312,6 +312,15 @@ pub(crate) trait GuardCredentials: Send + Sync {
         now: SystemTime,
     ) -> Result<(), ErrorCode>;
 
+    async fn rate_if_receipt_active(
+        &self,
+        auth: &AuthorizationScope,
+        workspace: Option<WorkspaceId>,
+        operation: &str,
+        key: &str,
+        debit: &(dyn Fn() -> Result<(), ErrorCode> + Sync),
+    ) -> Result<bool, ErrorCode>;
+
     fn batch_touch(&self, interval: Duration, seconds: i32) -> BatchTouch;
 }
 
@@ -372,6 +381,7 @@ pub(crate) struct ConfirmGate {
     pub ttl: Duration,
     /// ADR-0067 D-J: the replacement intent digest a `memory.note_put` token binds; `None` for every other op.
     pub request_sha256: Option<[u8; 32]>,
+    pub receipt_key: Option<String>,
 }
 
 /// Everything a confirmed write handler needs to run its one transaction. The claim is
@@ -420,7 +430,7 @@ pub(crate) enum AtomicRememberOp {
 }
 
 impl AtomicRememberOp {
-    fn operation_key(self) -> &'static str {
+    fn operation_key(&self) -> &'static str {
         match self {
             Self::Remember => "remember.put",
             Self::NoteCreate => "memory.note_put",
@@ -743,7 +753,7 @@ impl GatewayGuard {
         let result = if !self.network_allowed(&network, Some(auth)) {
             Err(ErrorCode::Forbidden)
         } else {
-            self.postauth_rate(context, auth, "protocol").await
+            self.postauth_rate(context, auth, "protocol")
         };
         self.audit(
             context,
@@ -762,7 +772,7 @@ impl GatewayGuard {
     }
 
     /// Preserve the §72.3 credential/user/account/operation coverage with zero PG rate I/O (ADR-0100).
-    async fn postauth_rate(
+    fn postauth_rate(
         &self,
         context: &McpHttpContext,
         auth: &AuthorizationScope,
@@ -949,6 +959,7 @@ impl GatewayGuard {
                     operation,
                     requested_workspace,
                     WorkspaceAdmission::PreserveContinuityFilter,
+                    None,
                 )
                 .await?;
             if operation.operation_key() != "continuity.get" {
@@ -994,6 +1005,7 @@ impl GatewayGuard {
                     operation,
                     requested_workspace,
                     WorkspaceAdmission::PreserveContinuityFilter,
+                    None,
                 )
                 .await?;
             admitted.request.authorization = authorization;
@@ -1073,7 +1085,15 @@ impl GatewayGuard {
         ) -> Result<AtomicRememberResult, SourcedPutError>,
     {
         let result = async {
-            let admitted = self.admit(context, operation, requested_workspace).await?;
+            let admitted = self
+                .admit_with_workspace_policy(
+                    context,
+                    operation,
+                    requested_workspace,
+                    WorkspaceAdmission::NarrowRequested,
+                    Some((route.operation_key(), idempotency_key.as_str())),
+                )
+                .await?;
             if operation.operation_key() != route.operation_key()
                 || operation.meter_kind() != MeterKind::Ordinary
             {
@@ -1208,7 +1228,17 @@ impl GatewayGuard {
         Fut: Future<Output = Result<T, ErrorCode>>,
     {
         let result = async {
-            let admitted = self.admit(context, operation, requested_workspace).await?;
+            let admitted = self
+                .admit_with_workspace_policy(
+                    context,
+                    operation,
+                    requested_workspace,
+                    WorkspaceAdmission::NarrowRequested,
+                    gate.receipt_key
+                        .as_deref()
+                        .map(|key| ("memory.note_put", key)),
+                )
+                .await?;
             if DestructiveOp::parse_operation_key(operation.operation_key()) != Some(gate.op)
                 || operation.meter_kind() != MeterKind::Ordinary
             {
@@ -1371,6 +1401,7 @@ impl GatewayGuard {
                 presented: None,
                 ttl,
                 request_sha256: Some(intent),
+                receipt_key: None,
             };
             let mut audit = self.audit_event(
                 context,
@@ -1498,6 +1529,7 @@ impl GatewayGuard {
             operation,
             requested_workspace,
             WorkspaceAdmission::NarrowRequested,
+            None,
         )
         .await
     }
@@ -1508,6 +1540,7 @@ impl GatewayGuard {
         operation: &OperationDescriptor,
         requested_workspace: Option<WorkspaceId>,
         workspace_policy: WorkspaceAdmission,
+        receipt: Option<(&str, &str)>,
     ) -> Result<AdmittedOperation, ErrorCode> {
         let network = self.network(context);
         let credential = self.authenticate(context, &network).await?;
@@ -1554,7 +1587,7 @@ impl GatewayGuard {
             if !self.network_allowed(&network, Some(request.authorization())) {
                 return Err(ErrorCode::Forbidden);
             }
-            self.postauth_rate(context, request.authorization(), operation.operation_key())
+            self.debit_after_receipt_check(context, operation, &request, receipt)
                 .await?;
             let facts = self
                 .ports
@@ -1586,6 +1619,7 @@ impl GatewayGuard {
                     oauth_access,
                 })
             }
+            Err(code) if context.request_key_retired() => Err(code),
             Err(code) => {
                 self.audit(
                     context,
@@ -1599,6 +1633,36 @@ impl GatewayGuard {
                 Err(code)
             }
         }
+    }
+
+    async fn debit_after_receipt_check(
+        &self,
+        context: &McpHttpContext,
+        operation: &OperationDescriptor,
+        request: &AuthorizedRequest,
+        receipt: Option<(&str, &str)>,
+    ) -> Result<(), ErrorCode> {
+        let debit =
+            || self.postauth_rate(context, request.authorization(), operation.operation_key());
+        let Some((receipt_operation, key)) = receipt else {
+            return debit();
+        };
+        if self
+            .ports
+            .credentials
+            .rate_if_receipt_active(
+                request.authorization(),
+                request.workspace_id(),
+                receipt_operation,
+                key,
+                &debit,
+            )
+            .await?
+        {
+            context.mark_request_key_retired();
+            return Err(ErrorCode::Conflict);
+        }
+        Ok(())
     }
 
     async fn denied<T>(

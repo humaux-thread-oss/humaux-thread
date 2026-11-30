@@ -1037,6 +1037,60 @@ async fn lock_and_find_receipt(
     request: &AtomicRememberRequest,
     operation: &str,
 ) -> Result<Option<PgRow>, ErrorCode> {
+    let key = ReceiptKey {
+        scope_kind: &request.command.scope_kind,
+        scope_id: request.command.scope_id,
+        operation,
+        idempotency_key: &request.idempotency_key,
+    };
+    if lock_and_check_retired(txn, auth, key).await? {
+        return Err(ErrorCode::Conflict);
+    }
+    find_receipt(txn, auth, request, operation).await
+}
+
+struct ReceiptKey<'a> {
+    scope_kind: &'a str,
+    scope_id: Uuid,
+    operation: &'a str,
+    idempotency_key: &'a str,
+}
+
+/// ADR-0092 D-C: keep the receipt key locked through post-authentication rate admission.
+pub async fn rate_if_receipt_active(
+    pool: &RuntimeDbPool,
+    auth: &AuthorizationScope,
+    workspace: Option<WorkspaceId>,
+    operation: &str,
+    idempotency_key: &str,
+    debit: &(dyn Fn() -> Result<(), ErrorCode> + Sync),
+) -> Result<bool, ErrorCode> {
+    if !valid_key(idempotency_key) {
+        return Err(ErrorCode::InvalidInput);
+    }
+    let (scope_kind, scope_id) =
+        workspace.map_or(("tenant", auth.tenant_id().0), |w| ("workspace", w.0));
+    let key = ReceiptKey {
+        scope_kind,
+        scope_id,
+        operation,
+        idempotency_key,
+    };
+    // dep: PostgreSQL(any) — hold the existing receipt lock through the rate decision.
+    let mut txn = pool.pool().begin().await.map_err(db_error)?;
+    let retired = lock_and_check_retired(&mut txn, auth, key).await?;
+    if !retired {
+        debit()?;
+    }
+    txn.rollback().await.map_err(db_error)?;
+    Ok(retired)
+}
+
+async fn lock_and_check_retired(
+    txn: &mut Txn<'_>,
+    auth: &AuthorizationScope,
+    key: ReceiptKey<'_>,
+) -> Result<bool, ErrorCode> {
     sqlx::query(
         "SELECT set_config('humaux.tenant_id',$1,true), set_config('humaux.user_id',$2,true)",
     )
@@ -1050,18 +1104,32 @@ async fn lock_and_find_receipt(
     .execute(&mut **txn)
     .await
     .map_err(db_error)?;
-    let key = format!(
-        "operation-receipt:{}:{}:{}:{}:{operation}:{}",
+    let lock = format!(
+        "operation-receipt:{}:{}:{}:{}:{}:{}",
         auth.tenant_id().0,
         auth.principal().0,
-        request.command.scope_kind,
-        request.command.scope_id,
-        request.idempotency_key
+        key.scope_kind,
+        key.scope_id,
+        key.operation,
+        key.idempotency_key
     );
-    if !advisory_xact_lock(txn, &key, LockWait::Try).await? {
+    if !advisory_xact_lock(txn, &lock, LockWait::Try).await? {
         return Err(ErrorCode::Conflict);
     }
-    find_receipt(txn, auth, request, operation).await
+    sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT FROM control.operation_receipts
+         WHERE tenant_id=$1 AND principal_id=$2 AND scope_kind=$3 AND scope_id=$4
+           AND operation=$5 AND idempotency_key=$6 AND fingerprint_retired_by IS NOT NULL)",
+    )
+    .bind(auth.tenant_id().0)
+    .bind(auth.principal().0)
+    .bind(key.scope_kind)
+    .bind(key.scope_id)
+    .bind(key.operation)
+    .bind(key.idempotency_key)
+    .fetch_one(&mut **txn)
+    .await
+    .map_err(db_error)
 }
 
 /// Whether [`advisory_xact_lock`] gives up at once or waits for the holder to finish.
@@ -1119,7 +1187,7 @@ async fn find_receipt(
     sqlx::query(
         "SELECT *, clock_timestamp() AS observed_at FROM control.operation_receipts \
          WHERE tenant_id=$1 AND principal_id=$2 AND scope_kind=$3 AND scope_id=$4 \
-           AND operation=$5 AND idempotency_key=$6",
+           AND operation=$5 AND idempotency_key=$6 AND fingerprint_retired_by IS NULL",
     )
     .bind(auth.tenant_id().0)
     .bind(auth.principal().0)

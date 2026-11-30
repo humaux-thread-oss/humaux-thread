@@ -2862,6 +2862,25 @@ impl GuardCredentials for GuardPersistence {
         throttle.stamp(self.0.as_ref(), principal, now).await
     }
 
+    async fn rate_if_receipt_active(
+        &self,
+        auth: &AuthorizationScope,
+        workspace: Option<humaux_domain::ids::WorkspaceId>,
+        operation: &str,
+        key: &str,
+        debit: &(dyn Fn() -> Result<(), ErrorCode> + Sync),
+    ) -> Result<bool, ErrorCode> {
+        humaux_adapters::operation_receipt::rate_if_receipt_active(
+            self.0.as_ref(),
+            auth,
+            workspace,
+            operation,
+            key,
+            debit,
+        )
+        .await
+    }
+
     fn batch_touch(&self, interval: Duration, seconds: i32) -> BatchTouch {
         BatchTouch::with_store(
             PostgresCredentialBatchTouch::new(Arc::clone(&self.0)),

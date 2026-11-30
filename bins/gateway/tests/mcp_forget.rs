@@ -1,10 +1,10 @@
 //! `gateway::tests::mcp_forget` — G-M19-2/G-M19-3 over real loopback MCP (§33.10; §37.2).
 //! Depends-on: crates=[axum, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-protocol,
 //!   humaux-testkit, postgres, serde_json, tokio, uuid]; services=[HTTP(gateway), PostgreSQL(owner)
-//!   r=[control.confirm_tokens, control.deletion_requests, control.deletion_targets, control.erasure_ledger, control.operation_receipts, control.usage_reservations, ops.deletion_plan_steps, ops.memory_lifecycle_events, ops.outbox, private.evidence_objects, private.events, private.identity_note_materializations, private.memory_evidence, private.memory_records, private.memory_version_anchors, private.note_heads, projection.stream_log]
-//!   w=[control.api_keys, control.confirm_tokens, control.deletion_requests, control.deletion_targets, control.erasure_ledger, ops.deletion_plan_steps, ops.maintenance_receipts, ops.memory_lifecycle_events, private.artifacts, private.context_bindings, private.event_identity, private.evidence_objects, private.evidence_sources, private.memory_consolidation_runs, private.memory_evidence, private.memory_records, private.memory_rollup_sources, private.memory_rollups, private.memory_version_anchors, private.note_heads, projection.private_memory_points, projection.stream_checkpoints] x=[private.distill_output_identity, private.guard_erased_evidence_anchor, private.refuse_note_anchor_purge], PostgreSQL(role_gateway) w=[control.confirm_tokens] x=[control.deletion_request_freeze], PostgreSQL(role_maintenance) r=[control.deletion_requests, ops.deletion_plan_steps] x=[control.purge_deletion_request, control.sweep_confirm_tokens, ops.record_deletion_plan_step], PostgreSQL(role_migration_owner)]; env=[HUMAUX_GATEWAY_PG_DSN, HUMAUX_MAINTENANCE_PG_DSN, HUMAUX_TEST_PG_DSN];
-//!   modules=[adapters::postgres, adapters::tests::support::operation_receipt_fixture, application::forget, contracts::retrieval_config,
-//!   domain::confirm, domain::context, domain::dataclass, domain::evidence, domain::identity, gateway::context, gateway::bootstrap, gateway::guard, gateway::limiter,
+//!   r=[control.audit_events, control.confirm_tokens, control.deletion_requests, control.deletion_targets, control.erasure_ledger, control.operation_receipts, control.quota_windows, control.usage_reservations, ops.deletion_plan_steps, ops.memory_lifecycle_events, ops.outbox, private.evidence_objects, private.events, private.identity_note_materializations, private.memory_evidence, private.memory_records, private.memory_version_anchors, private.note_heads, projection.stream_log]
+//!   w=[control.api_keys, control.confirm_tokens, control.deletion_requests, control.deletion_targets, control.erasure_ledger, control.operation_receipts, control.usage_reservations, ops.deletion_plan_steps, ops.maintenance_receipts, ops.memory_lifecycle_events, private.artifacts, private.context_bindings, private.event_identity, private.evidence_objects, private.evidence_sources, private.memory_consolidation_runs, private.memory_evidence, private.memory_records, private.memory_rollup_sources, private.memory_rollups, private.memory_version_anchors, private.note_heads, projection.private_memory_points, projection.stream_checkpoints] x=[private.distill_output_identity, private.guard_erased_evidence_anchor, private.refuse_note_anchor_purge], PostgreSQL(role_gateway) w=[control.confirm_tokens] x=[control.deletion_request_freeze], PostgreSQL(role_maintenance) r=[control.deletion_requests, ops.deletion_plan_steps] x=[control.purge_deletion_request, control.sweep_confirm_tokens, ops.record_deletion_plan_step], PostgreSQL(role_migration_owner)]; env=[HUMAUX_GATEWAY_PG_DSN, HUMAUX_MAINTENANCE_PG_DSN, HUMAUX_TEST_PG_DSN];
+//!   modules=[adapters::postgres, adapters::quota_repo, adapters::tests::support::operation_receipt_fixture, application::forget, contracts::retrieval_config,
+//!   domain::confirm, domain::context, domain::dataclass, domain::error, domain::evidence, domain::identity, gateway::context, gateway::bootstrap, gateway::guard, gateway::limiter,
 //!   gateway::mcp_application, gateway::remember, humaux-testkit, protocol::edge, protocol::mcp, protocol::mcp_catalog, testkit::disposable]
 //! Called-by: [cargo-test]
 //! Invariants: [only disposable CI databases; each refusal asserts its wire code and unchanged deletion footprint;
@@ -53,7 +53,11 @@ fn rate() -> RatePolicy {
     RatePolicy::new(100, 100).expect("explicit fixture rate")
 }
 
-fn guard(runtime: Arc<RuntimeDbPool>) -> Arc<GatewayGuard> {
+fn guard(
+    runtime: Arc<RuntimeDbPool>,
+    preauth_ip: RatePolicy,
+    operation: RatePolicy,
+) -> Arc<GatewayGuard> {
     Arc::new(
         build_gateway_guard(
             runtime,
@@ -69,11 +73,11 @@ fn guard(runtime: Arc<RuntimeDbPool>) -> Arc<GatewayGuard> {
                 tenant_network: BTreeMap::new(),
                 rate_max_subjects: [50_000; 5],
                 rates: GuardRatePolicies {
-                    preauth_ip: rate(),
+                    preauth_ip,
                     credential: rate(),
                     user: rate(),
                     tenant: rate(),
-                    operation: rate(),
+                    operation,
                     lock_timeout: Duration::from_secs(2),
                     preauth_ipv6_prefix_bits: 64,
                 },
@@ -87,7 +91,11 @@ fn guard(runtime: Arc<RuntimeDbPool>) -> Arc<GatewayGuard> {
     )
 }
 
-fn application(handle: &Handle) -> GatewayMcpApplication {
+fn application(
+    handle: &Handle,
+    preauth_ip: RatePolicy,
+    operation: RatePolicy,
+) -> GatewayMcpApplication {
     let policy = RememberPolicy::new(
         ProcessFamily::new("workspace", "knowledge", "ingest", "v1").expect("trusted family"),
         handle.reasoning_domain_id,
@@ -113,7 +121,7 @@ fn application(handle: &Handle) -> GatewayMcpApplication {
     let runtime = Arc::new(runtime);
     GatewayMcpApplication::new(
         CanonicalCatalog::load().expect("closed canonical MCP catalog"),
-        guard(Arc::clone(&runtime)),
+        guard(Arc::clone(&runtime), preauth_ip, operation),
         runtime,
         policy,
         RememberEventKind::UserMessage,
@@ -166,6 +174,17 @@ async fn call_tool(
     tool: &str,
     arguments: Value,
 ) -> (u16, Value) {
+    let (status, body, _) = call_tool_wire(address, bearer, tool, arguments, None).await;
+    (status, body)
+}
+
+async fn call_tool_wire(
+    address: SocketAddr,
+    bearer: &str,
+    tool: &str,
+    arguments: Value,
+    supplied_request_id: Option<Uuid>,
+) -> (u16, Value, Vec<String>) {
     let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
     "name": tool, "arguments": arguments, "_meta": {
         "io.modelcontextprotocol/protocolVersion": "2026-07-28",
@@ -175,11 +194,13 @@ async fn call_tool(
     .to_string();
     // dep: HTTP(gateway) — the test dials the in-process gateway's loopback listener
     let mut stream = TcpStream::connect(address).await.expect("connect gateway");
+    let request_id_header =
+        supplied_request_id.map_or_else(String::new, |id| format!("X-Request-Id: {id}\r\n"));
     let request = format!(
         "POST /mcp HTTP/1.1\r\nConnection: close\r\nAccept: application/json, text/event-stream\r\n\
          Content-Type: application/json\r\nContent-Length: {}\r\nHost: {HOST}\r\nOrigin: {ORIGIN}\r\n\
          MCP-Protocol-Version: 2026-07-28\r\nMcp-Method: tools/call\r\nMcp-Name: {tool}\r\n\
-         Authorization: {bearer}\r\n\r\n{body}",
+         Authorization: {bearer}\r\n{request_id_header}\r\n{body}",
         body.len()
     );
     stream.write_all(request.as_bytes()).await.expect("write");
@@ -203,6 +224,11 @@ async fn call_tool(
     (
         status,
         serde_json::from_str(body).unwrap_or_else(|_| json!({"raw": body})),
+        head.lines()
+            .skip(1)
+            .filter(|line| !line.starts_with("date:"))
+            .map(str::to_owned)
+            .collect(),
     )
 }
 
@@ -249,7 +275,7 @@ impl Rig {
                 .execute(statement, &[&handle.tenant_id, &handle.workspace_id])
                 .expect("owner provisions the fixture stream pair");
         }
-        let application = application(handle);
+        let application = application(handle, rate(), rate());
         let (address, server) = handle.rt.block_on(start(application));
         Self {
             address,
@@ -2117,10 +2143,6 @@ fn evidence_closure_purges_frozen_root_payload_on_pg19() {
             let root: Uuid = serde_json::from_value(accepted["evidence_id"].clone()).unwrap();
             let outbox_identity = "SELECT to_jsonb(o) FROM ops.outbox o WHERE evidence_id=$1";
             let original: Value = h.admin.query_one(outbox_identity, &[&root]).unwrap().get(0);
-            let original_fingerprint: String = h.admin.query_one(
-                "SELECT request_fingerprint FROM control.operation_receipts WHERE evidence_id=$1",
-                &[&root],
-            ).unwrap().get(0);
             let tenant = h.tenant_id;
             let user = h.user_id;
             assert_eq!(
@@ -2184,18 +2206,461 @@ fn evidence_closure_purges_frozen_root_payload_on_pg19() {
                 retained, original,
                 "strict proof uses the original outbox row"
             );
-            assert_pending_fingerprint_census(&mut h, root, request, &original_fingerprint);
+            assert_retired_fingerprint_census(&mut h, root, request);
             let after =
                 h.rt.block_on(call_tool(rig.address, &rig.bearer, "context", context));
             let after = structured(&after);
             assert!(after.get("recent_evidence").is_none(), "{after}");
             assert!(!after.to_string().contains(&root.to_string()), "{after}");
-            refused(&put_call(), "NOT_FOUND");
+            refused(&put_call(), "CONFLICT");
         },
     );
 }
 
-fn assert_pending_fingerprint_census(h: &mut Handle, root: Uuid, request: Uuid, fingerprint: &str) {
+#[test]
+fn ledger_retire_clears_both_fingerprints_and_preserves_reserved_key() {
+    run_db_fixture::<Fixture, _>(
+        "ledger_retire_clears_both_fingerprints_and_preserves_reserved_key",
+        |mut h| {
+            pg19(&mut h);
+            let rig = Rig::new(&mut h);
+            let put = json!({
+                "action": "put",
+                "content": "ledger-retire exact private evidence",
+                "visibility_class": "USER_PRIVATE",
+                "workspace_id": h.workspace_id,
+                "idempotency_key": Uuid::new_v4()
+            });
+            let rt = h.rt.handle().clone();
+            let call =
+                |args: Value| rt.block_on(call_tool(rig.address, &rig.bearer, "remember", args));
+            let root: Uuid =
+                serde_json::from_value(structured(&call(put.clone()))["evidence_id"].clone())
+                    .unwrap();
+            let pair = h
+                .admin
+                .query_one(
+                    "SELECT r.reservation_id, r.request_id, r.request_fingerprint
+                   FROM control.operation_receipts r
+                   JOIN control.usage_reservations u ON u.reservation_id = r.reservation_id
+                  WHERE r.evidence_id = $1 AND r.status = 'COMMITTED' AND u.status = 'CONSUMED'",
+                    &[&root],
+                )
+                .unwrap();
+            let reservation: Uuid = pair.get(0);
+            let request_key: Uuid = pair.get(1);
+            let old_fingerprint: String = pair.get(2);
+            let (request, token) =
+                prepare(&rig, &h, json!({"action":"forget","evidence_ids":[root]}));
+            let mut maintenance = purge_connection("HUMAUX_MAINTENANCE_PG_DSN");
+            assert_eq!(
+                purge(&mut maintenance, h.tenant_id, request).unwrap(),
+                "REQUEST_NOT_ELIGIBLE"
+            );
+            assert_eq!(
+                structured(&accept(&rig, &h, request, &token))["forgotten"],
+                true
+            );
+            assert_eq!(
+                purge(&mut maintenance, h.tenant_id, request).unwrap(),
+                "JOURNAL_RECEIPT_REQUIRED"
+            );
+            record_journal(&h, request);
+            let settlement = ledger_settlement(&mut h, reservation);
+            assert_retirement_permission_and_rollback(&mut h, reservation, request);
+            assert_eq!(
+                purge(&mut maintenance, h.tenant_id, request).unwrap(),
+                "PG_PURGED"
+            );
+            let cleared: Value = h.admin.query_one(
+                "SELECT jsonb_build_array(r.request_fingerprint IS NULL, u.request_fingerprint IS NULL)
+                   FROM control.operation_receipts r
+                   JOIN control.usage_reservations u
+                     ON (u.tenant_id, u.reservation_id, u.request_id) = (r.tenant_id, r.reservation_id, r.request_id)
+                  WHERE r.reservation_id = $1 AND r.request_id = $2",
+                &[&reservation, &request_key],
+            ).unwrap().get(0);
+            assert_eq!(
+                cleared,
+                json!([true, true]),
+                "both settled fingerprints must retire"
+            );
+            assert_eq!(ledger_settlement(&mut h, reservation), settlement);
+            let mut different = put.clone();
+            different["content"] = json!("different wire arguments");
+            let same = call(put.clone());
+            let changed = call(different);
+            assert_eq!(
+                same, changed,
+                "retired response ignores old argument binding"
+            );
+            assert_retired_wire(&same);
+            assert_completion_fingerprint_faults(&mut h, request, reservation, &old_fingerprint);
+            assert_closed_retirement_marker(&mut h, &mut maintenance, request);
+            assert_retired_reserve(&h, &rig, request_key, &old_fingerprint);
+            assert_eq!(ledger_settlement(&mut h, reservation), settlement);
+            assert_http_retired_rate_order(&mut h, &rig, &put);
+            assert_http_retired_admission(&mut h, &rig, &put, request_key);
+        },
+    );
+}
+
+fn assert_closed_retirement_marker(
+    h: &mut Handle,
+    maintenance: &mut postgres::Client,
+    request: Uuid,
+) {
+    assert_eq!(
+        h.admin
+            .execute(
+                "UPDATE ops.deletion_plan_steps SET detail='REQUEST_FINGERPRINT_PENDING'
+         WHERE deletion_request_id=$1 AND step='AUTHORITY_ROWS' AND detail IS NULL",
+                &[&request],
+            )
+            .unwrap(),
+        1
+    );
+    assert_owner_completion_boundary(h, request, true);
+    assert_eq!(
+        purge(maintenance, h.tenant_id, request).unwrap(),
+        "PG_ALREADY_PURGED"
+    );
+    assert_owner_completion_boundary(h, request, false);
+    let tenant = h.tenant_id;
+    let events: Value = h.admin.query_one(
+        "SELECT jsonb_agg(jsonb_build_array(before_fingerprint,after_fingerprint,metadata))
+           FROM control.audit_events WHERE tenant_id=$1 AND request_id=$2 AND action='REQUEST_FINGERPRINT_RETIRED'",
+        &[&tenant,&request.to_string()],
+    ).unwrap().get(0);
+    assert_eq!(
+        events,
+        json!([[null, null, {}]]),
+        "repeat emits no additional event or payload"
+    );
+}
+
+fn assert_retired_wire(response: &(u16, Value)) {
+    assert_eq!(response.0, 409, "{response:?}");
+    refused(response, "CONFLICT");
+    assert_eq!(
+        response.1["result"]["structuredContent"]["message"],
+        "Request key retired."
+    );
+}
+
+fn ledger_settlement(h: &mut Handle, reservation: Uuid) -> Value {
+    h.admin
+        .query_one(
+            "SELECT jsonb_build_array(
+            to_jsonb(r) - ARRAY['request_fingerprint','fingerprint_retired_by','evidence_id'],
+            to_jsonb(u) - ARRAY['request_fingerprint','fingerprint_retired_by'],
+            (SELECT jsonb_agg(to_jsonb(w) ORDER BY w.window_start) FROM control.quota_windows w
+              WHERE w.tenant_id=r.tenant_id))
+         FROM control.operation_receipts r
+         JOIN control.usage_reservations u ON u.reservation_id=r.reservation_id
+         WHERE r.reservation_id=$1",
+            &[&reservation],
+        )
+        .unwrap()
+        .get(0)
+}
+
+fn assert_retirement_permission_and_rollback(h: &mut Handle, reservation: Uuid, request: Uuid) {
+    let tenant = h.tenant_id;
+    let mut gateway = purge_connection("HUMAUX_GATEWAY_PG_DSN");
+    let error = purge(&mut gateway, tenant, request).unwrap_err();
+    assert_eq!(error.code().unwrap().code(), "42501");
+    let mut maintenance = purge_connection("HUMAUX_MAINTENANCE_PG_DSN");
+    assert_eq!(
+        purge(&mut maintenance, Uuid::now_v7(), request).unwrap(),
+        "REQUEST_NOT_ELIGIBLE"
+    );
+    let mut txn = maintenance.transaction().unwrap();
+    set_purge_tenant(&mut txn, tenant).unwrap();
+    let error = txn.execute(
+        "UPDATE control.usage_reservations SET request_fingerprint=NULL WHERE reservation_id=$1",
+        &[&reservation],
+    ).unwrap_err();
+    assert_eq!(error.code().unwrap().code(), "42501");
+    txn.rollback().unwrap();
+
+    let mut wrong = h.admin.transaction().unwrap();
+    wrong
+        .batch_execute("SET LOCAL session_replication_role = replica")
+        .unwrap();
+    wrong
+        .execute(
+            "UPDATE control.usage_reservations SET principal_id=$2 WHERE reservation_id=$1",
+            &[&reservation, &Uuid::now_v7()],
+        )
+        .unwrap();
+    wrong
+        .batch_execute("SET LOCAL session_replication_role = origin")
+        .unwrap();
+    set_purge_tenant(&mut wrong, tenant).unwrap();
+    // dep: PostgreSQL(role_maintenance) — execute the production door on the fault fixture.
+    wrong
+        .batch_execute("SET LOCAL ROLE role_maintenance")
+        .unwrap();
+    let outcome: String = wrong.query_one(PURGE_MEMORY, &[&request]).unwrap().get(0);
+    assert_eq!(
+        outcome, "PG_HOLD",
+        "a mismatched reservation principal grants no authority"
+    );
+    let state: bool = wrong.query_one(
+        "SELECT request_fingerprint IS NOT NULL FROM control.usage_reservations WHERE reservation_id=$1",
+        &[&reservation],
+    ).unwrap().get(0);
+    assert!(state);
+    wrong.rollback().unwrap();
+
+    // ADR-0092 D-C: a fault between the writes must roll back the first update and the event.
+    let mut txn = h.admin.transaction().unwrap();
+    txn.batch_execute(
+        "CREATE FUNCTION pg_temp.reject_retirement_second_write() RETURNS trigger LANGUAGE plpgsql AS $$
+          BEGIN
+            IF NEW.fingerprint_retired_by IS NOT NULL THEN RAISE SQLSTATE 'P0325'; END IF;
+            RETURN NEW;
+          END $$;
+         CREATE TRIGGER ledger_retire_second_write_fault BEFORE UPDATE ON control.usage_reservations
+           FOR EACH ROW EXECUTE FUNCTION pg_temp.reject_retirement_second_write()",
+    ).unwrap();
+    set_purge_tenant(&mut txn, tenant).unwrap();
+    // dep: PostgreSQL(role_maintenance) — execute with the deployed maintenance privilege.
+    txn.batch_execute("SET LOCAL ROLE role_maintenance")
+        .unwrap();
+    let outcome: String = txn.query_one(PURGE_MEMORY, &[&request]).unwrap().get(0);
+    assert_eq!(outcome, "PG_HOLD");
+    // dep: PostgreSQL(owner) — inspect the rolled-back rows and event.
+    txn.batch_execute("RESET ROLE").unwrap();
+    let state: Value = txn.query_one(
+        "SELECT jsonb_build_array(r.request_fingerprint IS NOT NULL,u.request_fingerprint IS NOT NULL,
+            (SELECT count(*) FROM control.audit_events
+              WHERE tenant_id=r.tenant_id AND request_id=$2 AND action='REQUEST_FINGERPRINT_RETIRED'))
+         FROM control.operation_receipts r JOIN control.usage_reservations u USING (reservation_id)
+         WHERE reservation_id=$1",
+        &[&reservation,&request.to_string()],
+    ).unwrap().get(0);
+    assert_eq!(
+        state,
+        json!([true, true, 0]),
+        "failed second update leaves both hashes and zero events"
+    );
+    txn.rollback().unwrap();
+}
+
+fn assert_completion_fingerprint_faults(
+    h: &mut Handle,
+    request: Uuid,
+    reservation: Uuid,
+    old: &str,
+) {
+    let tenant = h.tenant_id;
+    for fault in ["half-retired", "unproved"] {
+        let mut txn = h.admin.transaction().unwrap();
+        txn.batch_execute("SET LOCAL session_replication_role = replica")
+            .unwrap();
+        match fault {
+            "half-retired" => {
+                assert_eq!(txn.execute(
+                    "UPDATE control.usage_reservations
+                     SET request_fingerprint=$2,fingerprint_retired_by=NULL WHERE reservation_id=$1",
+                    &[&reservation,&old],
+                ).unwrap(), 1);
+            }
+            _ => {
+                let unknown = Uuid::now_v7();
+                for statement in [
+                    "UPDATE control.operation_receipts SET fingerprint_retired_by=$2 WHERE reservation_id=$1",
+                    "UPDATE control.usage_reservations SET fingerprint_retired_by=$2 WHERE reservation_id=$1",
+                ] {
+                    assert_eq!(
+                        txn.execute(statement, &[&reservation, &unknown]).unwrap(),
+                        1
+                    );
+                }
+            }
+        }
+        txn.batch_execute("SET LOCAL session_replication_role = origin")
+            .unwrap();
+        set_purge_tenant(&mut txn, tenant).unwrap();
+        // dep: PostgreSQL(role_migration_owner) — exercise the original completion trigger.
+        txn.batch_execute("SET LOCAL ROLE role_migration_owner")
+            .unwrap();
+        let rejected = txn.execute(
+            "UPDATE control.deletion_requests SET state='COMPLETED',completed_at=clock_timestamp() WHERE deletion_request_id=$1",
+            &[&request],
+        ).unwrap_err();
+        assert_eq!(rejected.code().unwrap().code(), "23514", "{fault}");
+        txn.rollback().unwrap();
+    }
+    assert_owner_completion_boundary(h, request, false);
+    for statement in [
+        "UPDATE control.operation_receipts
+         SET request_fingerprint=repeat('0',64), fingerprint_retired_by=NULL WHERE reservation_id=$1",
+        "UPDATE control.usage_reservations
+         SET request_fingerprint=repeat('0',64), fingerprint_retired_by=NULL WHERE reservation_id=$1",
+        "UPDATE control.usage_reservations SET units=units+1 WHERE reservation_id=$1",
+    ] {
+        let mut txn = h.admin.transaction().unwrap();
+        set_purge_tenant(&mut txn, tenant).unwrap();
+        // dep: PostgreSQL(role_migration_owner) — exercise the immutable settled row guard.
+        txn.batch_execute("SET LOCAL ROLE role_migration_owner")
+            .unwrap();
+        let refused = txn.execute(statement, &[&reservation]).unwrap_err();
+        assert_eq!(refused.code().unwrap().code(), "23514", "{statement}");
+        txn.rollback().unwrap();
+    }
+}
+
+fn assert_retired_reserve(h: &Handle, rig: &Rig, request: Uuid, fingerprint: &str) {
+    use humaux_adapters::quota_repo::{ReservationStatus, ReserveResult, reserve_bmo};
+    use humaux_domain::{
+        error::ErrorCode,
+        identity::{AuthorizationScope, PrincipalId},
+    };
+    let matching = AuthorizationScope::new(
+        h.auth.tenant_id(),
+        PrincipalId(rig.principal_id),
+        h.auth.user_id(),
+        h.auth.allowed_workspace_ids().clone(),
+    );
+    let reserve = |auth, operation, digest| {
+        h.rt.block_on(reserve_bmo(
+            &h.runtime,
+            auth,
+            request,
+            operation,
+            digest,
+            Duration::from_secs(60),
+        ))
+    };
+    let different = "b".repeat(64);
+    for digest in [fingerprint, &different] {
+        assert!(matches!(
+            reserve(&matching, "remember.put", digest),
+            Ok(ReserveResult::Existing(
+                ReservationStatus::FingerprintRetired
+            ))
+        ));
+    }
+    assert!(matches!(
+        reserve(&h.auth, "remember.put", fingerprint),
+        Err(ErrorCode::Conflict)
+    ));
+    assert!(matches!(
+        reserve(&matching, "memory.note_put", fingerprint),
+        Err(ErrorCode::Conflict)
+    ));
+    eprintln!("not_applicable: ADR-0092 G-M19-6 trusted server-side usage-key redispatch caller");
+}
+
+fn assert_http_retired_rate_order(h: &mut Handle, rig: &Rig, put: &Value) {
+    let rt = h.rt.handle().clone();
+    let one = RatePolicy::per_minute(1, 1).unwrap();
+    let (address, server) = rt.block_on(start(application(h, one, rate())));
+    let (status, body, headers) = rt.block_on(call_tool_wire(
+        address,
+        &rig.bearer,
+        "remember",
+        put.clone(),
+        None,
+    ));
+    assert_retired_wire(&(status, body));
+    assert!(
+        headers
+            .iter()
+            .all(|header| !header.starts_with("retry-after:"))
+    );
+    let mut blocked = h.admin.transaction().unwrap();
+    blocked
+        .batch_execute("LOCK control.operation_receipts IN ACCESS EXCLUSIVE MODE")
+        .unwrap();
+    let exhausted = rt.block_on(async {
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            call_tool(address, &rig.bearer, "remember", put.clone()),
+        )
+        .await
+        .expect("IP denial precedes every receipt lookup")
+    });
+    blocked.rollback().unwrap();
+    assert_eq!(exhausted.0, 429, "{exhausted:?}");
+    assert_eq!(exhausted.1["raw"], "RATE_LIMITED");
+    server.abort();
+
+    let (address, server) = rt.block_on(start(application(h, rate(), one)));
+    let retired = rt.block_on(call_tool(address, &rig.bearer, "remember", put.clone()));
+    assert_retired_wire(&retired);
+    let mut fresh = put.clone();
+    fresh["idempotency_key"] = json!(Uuid::now_v7());
+    let admitted = rt.block_on(call_tool(address, &rig.bearer, "remember", fresh));
+    assert!(structured(&admitted).get("evidence_id").is_some());
+    server.abort();
+}
+
+fn assert_http_retired_admission(h: &mut Handle, rig: &Rig, put: &Value, usage_key: Uuid) {
+    let rt = h.rt.handle().clone();
+    let unoccupied = Uuid::now_v7();
+    let operation_keys = [Uuid::now_v7(), Uuid::now_v7()];
+    for (operation_key, supplied) in operation_keys.into_iter().zip([usage_key, unoccupied]) {
+        let mut fresh = put.clone();
+        fresh["idempotency_key"] = json!(operation_key);
+        let (status, body, _) = rt.block_on(call_tool_wire(
+            rig.address,
+            &rig.bearer,
+            "remember",
+            fresh,
+            Some(supplied),
+        ));
+        assert!(structured(&(status, body)).get("evidence_id").is_some());
+    }
+    let keys: Vec<Uuid> = h.admin.query(
+        "SELECT request_id FROM control.operation_receipts WHERE tenant_id=$1 AND idempotency_key=ANY($2)",
+        &[&h.tenant_id,&operation_keys.map(|key| key.to_string()).to_vec()],
+    ).unwrap().into_iter().map(|row| row.get(0)).collect();
+    assert_eq!(keys.len(), 2);
+    assert_ne!(keys[0], keys[1]);
+    assert!(
+        !keys.contains(&usage_key) && !keys.contains(&unoccupied),
+        "HTTP must mint fresh usage keys"
+    );
+
+    let mut unoccupied_receipt = put.clone();
+    unoccupied_receipt["idempotency_key"] = json!(Uuid::now_v7());
+    let mut foreign_handle = Fixture::isolate().unwrap();
+    let foreign = Rig::new(&mut foreign_handle);
+    let mut wrong_scope = put.clone();
+    wrong_scope["workspace_id"] = json!(Uuid::now_v7());
+    let mut wrong_scope_control = wrong_scope.clone();
+    wrong_scope_control["idempotency_key"] = unoccupied_receipt["idempotency_key"].clone();
+    let mut txn = h.admin.transaction().unwrap();
+    // dep: PostgreSQL(owner) — deny lookup even when the receipt table cannot be read.
+    txn.batch_execute("LOCK control.operation_receipts IN ACCESS EXCLUSIVE MODE")
+        .unwrap();
+    for (bearer, args, control) in [
+        ("Bearer invalid", put.clone(), unoccupied_receipt.clone()),
+        (&foreign.bearer, put.clone(), unoccupied_receipt.clone()),
+        (&rig.bearer, wrong_scope, wrong_scope_control),
+    ] {
+        let denied = |args| {
+            rt.block_on(async {
+                tokio::time::timeout(
+                    Duration::from_secs(2),
+                    call_tool_wire(rig.address, bearer, "remember", args, None),
+                )
+                .await
+                .expect("denial must not wait for receipt lookup")
+            })
+        };
+        let retired_denial = denied(args);
+        assert_eq!(retired_denial, denied(control));
+        assert!(matches!(retired_denial.0, 401 | 403), "{retired_denial:?}");
+    }
+    txn.rollback().unwrap();
+}
+
+fn assert_retired_fingerprint_census(h: &mut Handle, root: Uuid, request: Uuid) {
     let remaining: Value = h.admin.query_one(
         "SELECT jsonb_build_array(
             (SELECT detail FROM ops.deletion_plan_steps WHERE deletion_request_id=$2 AND step='AUTHORITY_ROWS'),
@@ -2204,14 +2669,12 @@ fn assert_pending_fingerprint_census(h: &mut Handle, root: Uuid, request: Uuid, 
               JOIN control.usage_reservations u
                 ON (u.tenant_id,u.reservation_id)=(r.tenant_id,r.reservation_id)
              WHERE o.evidence_id=$1 AND r.evidence_id IS NULL
-               AND r.request_fingerprint=$3 AND u.request_fingerprint=$3 AND u.status='CONSUMED'),
+               AND r.request_fingerprint IS NULL AND u.request_fingerprint IS NULL AND u.status='CONSUMED'
+               AND r.fingerprint_retired_by IS NOT NULL AND r.fingerprint_retired_by=u.fingerprint_retired_by),
             EXISTS (SELECT FROM private.event_identity WHERE event_id=$1)
-        )", &[&root,&request,&fingerprint],
+        )", &[&root,&request],
     ).unwrap().get(0);
-    assert_eq!(
-        remaining,
-        json!(["REQUEST_FINGERPRINT_PENDING", true, true])
-    );
+    assert_eq!(remaining, json!([null, true, true]));
 }
 
 #[test]
@@ -2241,6 +2704,7 @@ fn evidence_closure_pending_fingerprint_blocks_owner_completion() {
                     structured(&accept(&rig, &h, request, &token))["forgotten"],
                     true
                 );
+                assert_owner_completion_boundary(&mut h, request, pending);
                 record_journal(&h, request);
                 let mut maintenance = purge_connection("HUMAUX_MAINTENANCE_PG_DSN");
                 assert_eq!(
@@ -2251,11 +2715,8 @@ fn evidence_closure_pending_fingerprint_blocks_owner_completion() {
                     "SELECT detail FROM ops.deletion_plan_steps WHERE deletion_request_id=$1 AND step='AUTHORITY_ROWS'",
                     &[&request],
                 ).unwrap().get(0);
-                assert_eq!(
-                    detail.as_deref(),
-                    pending.then_some("REQUEST_FINGERPRINT_PENDING")
-                );
-                assert_owner_completion_boundary(&mut h, request, pending);
+                assert_eq!(detail, None);
+                assert_owner_completion_boundary(&mut h, request, false);
             },
         );
     }
