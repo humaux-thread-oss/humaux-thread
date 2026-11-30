@@ -755,11 +755,71 @@ jobs:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/prometheus-rules
 
+  mcp-reference:
+    if: github.event_name != 'schedule'
+    name: MCP SDK reference matrix
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    services: *services
+    env: *ci-env
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          save_cache: 'false'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.15.0'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Build the synthetic Gateway
+        run: cargo build --locked -p humaux-gateway
+      - name: Compare reference SDKs
+        env:
+          OAUTH_CLIENT_FAULT: none
+          OAUTH_TEST_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+          HUMAUX_TEST_DISPOSABLE_CLUSTER: '1'
+        run: |
+          set -euo pipefail
+          OAUTH_CLIENT_TEMP=$(mktemp -d /tmp/mcp-reference.XXXXXXXX)
+          chmod 0711 "$OAUTH_CLIENT_TEMP"
+          export OAUTH_CLIENT_TEMP
+          python3 tests/clients/isolation.py
+          cp -R tests/clients "$OAUTH_CLIENT_TEMP/clients"
+          reference="$OAUTH_CLIENT_TEMP/clients/reference"
+          npm ci --prefix "$reference" --ignore-scripts --no-audit --no-fund
+          npm audit --prefix "$reference" --audit-level=high --json > "$RUNNER_TEMP/mcp-reference-npm.json"
+          python3 -m venv --without-pip "$OAUTH_CLIENT_TEMP/reference-python"
+          sdk_python="$OAUTH_CLIENT_TEMP/reference-python/bin/python"
+          pip_cmd=(python3 -m pip --isolated --disable-pip-version-check --python "$sdk_python")
+          "${pip_cmd[@]}" download --no-deps --only-binary=:all: --require-hashes \
+            --index-url https://pypi.org/simple --dest "$OAUTH_CLIENT_TEMP/wheels" -r "$reference/requirements.lock"
+          "${pip_cmd[@]}" install --no-index --find-links "$OAUTH_CLIENT_TEMP/wheels" \
+            --no-deps --only-binary=:all: --require-hashes -r "$reference/requirements.lock"
+          "${pip_cmd[@]}" check
+          "$sdk_python" "$reference/dependency_gate.py" deny.toml "$RUNNER_TEMP/mcp-reference-pypi.json" \
+            2>&1 | tee "$RUNNER_TEMP/mcp-reference-dependencies.txt"
+          python3 "$OAUTH_CLIENT_TEMP/clients/reference/matrix.py" 2>&1 | tee "$RUNNER_TEMP/mcp-reference.txt"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mcp-reference-${{ github.event.pull_request.head.sha || github.sha }}
+          path: |
+            ${{ runner.temp }}/mcp-reference.txt
+            ${{ runner.temp }}/mcp-reference-dependencies.txt
+            ${{ runner.temp }}/mcp-reference-npm.json
+            ${{ runner.temp }}/mcp-reference-pypi.json
+
   # The required check (branch protection names it): green only when every part above is green; a skipped or
   # cancelled part is red, never a quiet pass (§79.2).
   ci:
     name: fmt + check + clippy + test + gates
-    needs: [lint, test-a, test-b, serial-lane, sast, rerank-parity, prometheus-rules]
+    needs: [lint, test-a, test-b, serial-lane, sast, rerank-parity, prometheus-rules, mcp-reference]
     if: always() && github.event_name != 'schedule'
     # Pinned x64 image: this job only compares results, and on the arm queue it waited ~5.5 min for a runner
     # after every part had finished (run 38351566010).
@@ -776,6 +836,7 @@ jobs:
           test '${{ needs.sast.result }}' = success
           test '${{ needs.rerank-parity.result }}' = success
           test '${{ needs.prometheus-rules.result }}' = success
+          test '${{ needs.mcp-reference.result }}' = success
           test '${{ needs.lint.outputs.w2_compiler_verified }}' = true || {
             echo '::error::Required W2 compiler verification did not complete'
             exit 1
