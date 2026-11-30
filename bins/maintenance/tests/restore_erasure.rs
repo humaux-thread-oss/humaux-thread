@@ -1,5 +1,5 @@
 //! `maintenance::tests::restore_erasure` — PG19 confirmation, journal and replay contract.
-//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-testkit, postgres, serde_json, sqlx, tokio, uuid]; services=[subprocess(docker), subprocess(humaux-maintenance), PostgreSQL(owner) r=[control.erasure_journal_v2, control.erasure_journal_v2_head, control.erasure_ledger, private.memory_records] w=[control.api_keys, control.confirm_tokens, control.memberships, control.private_reasoning_domains, control.tenants, control.users, control.workspace_memberships, control.workspaces, private.evidence_objects, private.memory_evidence, private.memory_records] x=[private.erasure_journal_v2_target_hash, private.verify_erasure_journal_v2], PostgreSQL(role_gateway), PostgreSQL(role_maintenance) x=[control.erasure_journal_covers], fs(disposable journal)]; env=[CARGO_BIN_EXE_humaux-maintenance, HUMAUX_ERASURE_JOURNAL_DIR, HUMAUX_GATEWAY_PG_DSN,
+//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-testkit, postgres, serde_json, sqlx, tokio, uuid]; services=[subprocess(docker), subprocess(humaux-maintenance), subprocess(pg_dump), subprocess(pg_restore), subprocess(pg_ctl), PostgreSQL(owner) r=[control.erasure_journal_v2, control.erasure_journal_v2_head, control.erasure_ledger, private.evidence_objects, private.events, private.memory_records, private.memory_version_anchors] w=[control.api_keys, control.confirm_tokens, control.erasure_replay_checkpoint, control.memberships, control.private_reasoning_domains, control.tenants, control.users, control.workspace_memberships, control.workspaces, private.evidence_objects, private.events, private.memory_evidence, private.memory_records, private.memory_version_anchors] x=[private.distill_output_identity, private.erasure_journal_v2_target_hash, private.verify_erasure_journal_v2], PostgreSQL(role_gateway), PostgreSQL(role_maintenance) x=[control.erasure_journal_covers, control.purge_deletion_request, control.replay_erasure_journal], fs(disposable journal)]; env=[CARGO_BIN_EXE_humaux-maintenance, HUMAUX_ERASURE_JOURNAL_DIR, HUMAUX_GATEWAY_PG_DSN,
 //!   HUMAUX_GATEWAY_PROJECTION_LAG_SECONDS, HUMAUX_MAINTENANCE_DR_PGDATA_FS_PATH, HUMAUX_MAINTENANCE_DR_REPO_FS_PATH,
 //!   HUMAUX_MAINTENANCE_PG_DSN, HUMAUX_MAINTENANCE_SERVE_CONFIRM_TOKENS_CONSUMED_RETENTION_SECONDS, HUMAUX_MAINTENANCE_SERVE_CYCLE_SECONDS,
 //!   HUMAUX_MAINTENANCE_SERVE_JOBS_DEAD_RETENTION_SECONDS, HUMAUX_MAINTENANCE_SERVE_JOBS_DONE_RETENTION_SECONDS, HUMAUX_MAINTENANCE_SERVE_LOST_AFTER_SECONDS,
@@ -38,7 +38,7 @@ initdb -D "$root/data" --auth=trust --locale-provider=libc --lc-collate=en_US.ut
 pg_ctl -D "$root/data" -l "$root/postgres.log" -o "-h 127.0.0.1 -k $root" -w start >/dev/null
 export PGHOST=127.0.0.1 PGUSER=postgres PGDATABASE=humaux_thread_ci_sec01
 createdb "$PGDATABASE"
-createdb humaux_thread_ci_sec01_scratch
+createdb humaux_thread_ci_candidate
 /maintenance migrate --dev-placeholder-roles --dsn "host=$PGHOST user=postgres dbname=$PGDATABASE"
 export HUMAUX_TEST_PG_DSN="postgresql://postgres@127.0.0.1/$PGDATABASE"
 export HUMAUX_GATEWAY_PG_DSN="postgresql://role_gateway@127.0.0.1/$PGDATABASE"
@@ -75,6 +75,12 @@ fn isolated_erasure_pg19_receipt_refusal() {
 #[test]
 fn isolated_erasure_pg19_journal_v2() {
     pg19_case("erasure_pg19_journal_v2_inner");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn isolated_erasure_pg19_replay_v2() {
+    pg19_case("erasure_pg19_replay_v2_inner");
 }
 
 #[cfg(target_os = "linux")]
@@ -624,14 +630,8 @@ fn erasure_pg19_inner() {
         "lost complete line refuses replay"
     );
 
-    assert_scratch_replay(
-        memory,
-        erasure_replay_plan(entries, &watermark, Some(&confirmed), &[]).unwrap(),
-    );
     assert_later_confirmation(&h, path, &second_claim, &third_claim, &confirmed);
-    println!(
-        "PG{version}: confirmed journal, durable retry, contiguous watermark and scratch replay checked"
-    );
+    println!("PG{version}: confirmed journal, durable retry and contiguous watermark checked");
 }
 
 fn pg19_owner() -> (postgres::Client, i32) {
@@ -972,46 +972,336 @@ fn sweep_receipt(path: &Path, setting: Option<&std::ffi::OsStr>) -> serde_json::
     })
 }
 
-fn assert_scratch_replay(memory: Uuid, replays: Vec<&humaux_application::forget::ErasureRecord>) {
-    let mut config: postgres::Config = std::env::var("HUMAUX_TEST_PG_DSN")
-        .unwrap()
-        .parse()
-        .unwrap();
-    config.dbname("humaux_thread_ci_sec01_scratch");
-    // dep: PostgreSQL(owner) — the isolated scratch database holds the test-only replay witness.
-    let mut scratch = config.connect(postgres::NoTls).unwrap();
-    require_disposable(&mut scratch).expect("disposable scratch");
-    scratch
-        .batch_execute("CREATE TEMP TABLE erasure_witness (id uuid PRIMARY KEY)")
-        .unwrap();
-    let survivor = Uuid::new_v4();
-    for id in [memory, survivor] {
-        scratch
-            .execute("INSERT INTO erasure_witness VALUES ($1)", &[&id])
-            .unwrap();
-    }
-    for replay in replays {
-        // dep: PostgreSQL(owner) — test-only purge port; production door belongs to SEC-02.
-        let removed = scratch
-            .execute(
-                "DELETE FROM erasure_witness WHERE encode(sha256(uuid_send(id)), 'hex') = ANY($1)",
-                &[&replay.target_sha256],
-            )
-            .unwrap();
-        assert_eq!(
-            removed, 1,
-            "target hashes resolve exactly one frozen scratch witness"
-        );
-    }
-    let witnesses: Vec<Uuid> = scratch
-        .query("SELECT id FROM erasure_witness ORDER BY id", &[])
-        .unwrap()
-        .iter()
+type Json = serde_json::Value;
+
+fn replay_sql(client: &mut postgres::Client, journal: &Json) -> Result<String, postgres::Error> {
+    // dep: PostgreSQL(role_maintenance) — run the actual restore-only replay door.
+    client
+        .query_one("SELECT control.replay_erasure_journal($1)", &[journal])
         .map(|row| row.get(0))
-        .collect();
-    assert_eq!(
-        witnesses,
-        [survivor],
-        "post-snapshot deletion stays hidden in scratch"
+}
+
+fn stage_checkpoint(
+    owner: &mut postgres::Client,
+    backup: &JournalHead,
+    cutover: &JournalHead,
+    ids: &[Uuid],
+) {
+    // dep: PostgreSQL(owner) — the independent control plane pins the restored backup and fenced source.
+    owner.execute(
+        "INSERT INTO control.erasure_replay_checkpoint
+         (singleton,backup_generation,backup_record_no,backup_sha256,cutover_generation,cutover_record_no,cutover_sha256,confirmations)
+         VALUES(true,$1,$2,$3,$4,$5,$6,$7)
+         ON CONFLICT(singleton) DO UPDATE SET cutover_generation=$4,cutover_record_no=$5,cutover_sha256=$6,confirmations=$7",
+        &[&backup.0,&backup.1,&backup.2,&cutover.0,&cutover.1,&cutover.2,&ids],
+    ).unwrap();
+}
+
+fn seed_replay_evidence(h: &Fixture, owner: &mut postgres::Client) -> Uuid {
+    // dep: PostgreSQL(owner) — the current principal can confirm this synthetic USER_PRIVATE root.
+    let evidence: Uuid = owner.query_one(
+        "INSERT INTO private.evidence_objects
+         (tenant_id,evidence_kind,payload_sha256,data_class,origin_class,origin_principal_id,
+          visibility_class,visibility_user_id,reasoning_domain_id,occurred_at)
+         VALUES($1,'EVENT',$2,'INTERNAL','DirectUserInput',$3,'USER_PRIVATE',$4,$5,clock_timestamp()) RETURNING evidence_id",
+        &[&h.tenant, &&[9_u8;32][..], &h.auth.principal().0, &h.user, &h.domain],
+    ).unwrap().get(0);
+    owner.execute(
+        "INSERT INTO private.events(event_id,event_kind,payload) VALUES($1,'USER_MESSAGE','{\"message\":\"synthetic erased payload\"}')",
+        &[&evidence],
+    ).unwrap();
+    evidence
+}
+
+fn seed_replay_derivation(
+    source: &Fixture,
+    owner: &mut postgres::Client,
+    evidence: Uuid,
+) -> (Uuid, Vec<u8>) {
+    let memory = source.seed_memory(owner);
+    // dep: PostgreSQL(owner) — the Evidence closure includes this exact derived Memory.
+    owner
+        .execute(
+            "UPDATE private.memory_evidence SET evidence_id=$2 WHERE memory_id=$1",
+            &[&memory, &evidence],
+        )
+        .unwrap();
+    let identity = owner
+        .query_one(
+            "UPDATE private.memory_version_anchors a SET live_derivation_identity=
+            private.distill_output_identity(m.tenant_id,$2,m.memory_type,m.content)
+           FROM private.memory_records m WHERE a.memory_id=m.memory_id AND m.memory_id=$1
+         RETURNING a.live_derivation_identity",
+            &[&memory, &evidence],
+        )
+        .unwrap()
+        .get(0);
+    (memory, identity)
+}
+
+fn assert_derivation_anchor(client: &mut postgres::Client, memory: Uuid, identity: &[u8]) {
+    // dep: PostgreSQL(owner) — the erased derived output can never rematerialize under another ID.
+    let row = client.query_one(
+        "SELECT live_memory_id IS NULL AND original_successor_id IS NULL AND live_derivation_identity IS NULL,
+                erased_derivation_identity FROM private.memory_version_anchors WHERE memory_id=$1",
+        &[&memory],
+    ).unwrap();
+    assert!(
+        row.get::<_, bool>(0),
+        "derived Memory anchor retained live payload identity"
     );
+    assert_eq!(
+        row.get::<_, Vec<u8>>(1),
+        identity,
+        "erased derivation identity was not preserved"
+    );
+}
+
+fn replay_witnesses(client: &mut postgres::Client, ids: &[Uuid]) -> Json {
+    // dep: PostgreSQL(owner) — compare the complete same- and other-tenant witness rows.
+    client.query_one(
+        "SELECT jsonb_agg(to_jsonb(m) ORDER BY memory_id) FROM private.memory_records m WHERE memory_id=ANY($1)",
+        &[&ids],
+    ).unwrap().get(0)
+}
+
+fn assert_replayed_payload(
+    client: &mut postgres::Client,
+    memories: &[Uuid],
+    evidence: Uuid,
+    anchor: &Json,
+) {
+    // dep: PostgreSQL(owner) — independent physical state census after replay.
+    let row = client.query_one(
+        "SELECT (SELECT count(*) FROM private.memory_records WHERE memory_id=ANY($1)),
+                (SELECT count(*) FROM private.events WHERE event_id=$2),
+                (SELECT jsonb_strip_nulls(to_jsonb(e)) FROM private.evidence_objects e WHERE evidence_id=$2)",
+        &[&memories,&evidence],
+    ).unwrap();
+    assert_eq!(row.get::<_, i64>(0), 0, "target MEMORY payload remains");
+    assert_eq!(
+        row.get::<_, i64>(1),
+        0,
+        "target Evidence event payload remains"
+    );
+    assert_eq!(
+        &row.get::<_, Json>(2),
+        anchor,
+        "original Evidence anchor field set or identity changed"
+    );
+}
+
+fn run_replay_fixture_tool(mut command: Command) {
+    let result = command.output().unwrap();
+    assert!(
+        result.status.success(),
+        "{command:?}: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+}
+
+fn open_replay_scratch(root: &Path, dump: &Path) -> postgres::Client {
+    // dep: subprocess(pg_ctl) — restart the disposable cluster with only its local socket.
+    let mut restart = Command::new("pg_ctl");
+    restart
+        .arg("-D")
+        .arg(root.join("data"))
+        .arg("-l")
+        .arg(root.join("postgres.log"))
+        .args(["-w", "-m", "fast", "restart", "-o"])
+        .arg(format!("-h '' -k {}", root.display()));
+    run_replay_fixture_tool(restart);
+    // dep: subprocess(pg_restore) — load the older snapshot into a fresh scratch database.
+    let mut restore = Command::new("pg_restore");
+    restore
+        .arg("--host")
+        .arg(root)
+        .args(["--exit-on-error", "--dbname", "humaux_thread_ci_candidate"])
+        .arg(dump);
+    run_replay_fixture_tool(restore);
+    // dep: PostgreSQL(owner) — only the disposable scratch database gets the restore marker.
+    let mut owner = scratch_client(root, "postgres");
+    require_disposable(&mut owner).unwrap();
+    owner
+        .batch_execute("COMMENT ON DATABASE humaux_thread_ci_candidate IS 'humaux-dr-01b-scratch'")
+        .unwrap();
+    owner
+}
+
+fn scratch_client(root: &Path, role: &str) -> postgres::Client {
+    // dep: PostgreSQL(owner) — local socket scratch connection.
+    postgres::Client::connect(
+        &format!(
+            "host={} user={} dbname=humaux_thread_ci_candidate",
+            root.display(),
+            role
+        ),
+        postgres::NoTls,
+    )
+    .unwrap()
+}
+
+fn purge_replay_source(path: &Path, source: &Fixture, claims: &[&ConfirmationClaim]) {
+    write_pre_synced_record(path, &pending(source)[0]);
+    assert!(sweep_journal(path));
+    // dep: PostgreSQL(role_maintenance) — use the live historical purge before restoring the older snapshot.
+    let mut maintenance = postgres::Client::connect(
+        &std::env::var("HUMAUX_MAINTENANCE_PG_DSN").unwrap(),
+        postgres::NoTls,
+    )
+    .unwrap();
+    let denied = replay_sql(&mut maintenance, &serde_json::json!([])).unwrap_err();
+    assert_eq!(
+        denied.as_db_error().unwrap().message(),
+        "ERASURE_REPLAY_REQUIRES_SCRATCH"
+    );
+    maintenance
+        .query_one(
+            "SELECT set_config('humaux.tenant_id',$1,false)",
+            &[&source.tenant.to_string()],
+        )
+        .unwrap();
+    for claim in claims {
+        let outcome: String = maintenance
+            .query_one(
+                "SELECT control.purge_deletion_request($1)",
+                &[&claim.target_id],
+            )
+            .unwrap()
+            .get(0);
+        assert_eq!(outcome, "PG_PURGED");
+    }
+}
+
+fn assert_replay_refusals(replay: &mut postgres::Client, records: &Json) {
+    let mut truncated = records.clone();
+    truncated.as_array_mut().unwrap().pop();
+    let tail = replay_sql(replay, &truncated).unwrap_err();
+    assert_eq!(
+        tail.as_db_error().unwrap().message(),
+        "ERASURE_REPLAY_JOURNAL_UNPROVED",
+        "trusted tail is required"
+    );
+    let tenant = replay_sql(replay, &serde_json::json!([{"scope_kind":"TENANT"}])).unwrap_err();
+    assert_eq!(
+        tenant.as_db_error().unwrap().message(),
+        "not_applicable: control.replay_erasure_journal(TENANT)"
+    );
+    let mut legacy = records.clone();
+    legacy[1] = serde_json::json!({"scope_kind":"EVIDENCE_CLOSURE","target_sha256":[]});
+    let obsolete = replay_sql(replay, &legacy).unwrap_err();
+    assert_eq!(
+        obsolete.as_db_error().unwrap().message(),
+        "ERASURE_REPLAY_JOURNAL_UNPROVED"
+    );
+}
+
+#[test]
+#[ignore = "lane(c) called by isolated_erasure_pg19_replay_v2 in networkless PG19"]
+fn erasure_pg19_replay_v2_inner() {
+    let path = std::env::var("HUMAUX_SEC01_FIXTURE").unwrap();
+    let root = Path::new(&path).parent().unwrap();
+    let dump = root.join("pre-erasure.dump");
+    let (mut owner, _) = pg19_owner();
+    let source = Fixture::seed(&mut owner);
+    let other = Fixture::seed(&mut owner);
+    let memory = source.seed_memory(&mut owner);
+    let evidence = seed_replay_evidence(&source, &mut owner);
+    let (derived, identity) = seed_replay_derivation(&source, &mut owner, evidence);
+    let witness_ids = [
+        source.seed_memory(&mut owner),
+        other.seed_memory(&mut owner),
+    ];
+    let witnesses = replay_witnesses(&mut owner, &witness_ids);
+    // dep: PostgreSQL(owner) — a non-derived target currently eligible for the live MEMORY purge.
+    owner.execute("UPDATE private.memory_records SET epistemic_status='SOURCE_REPORTED' WHERE memory_id=$1", &[&memory]).unwrap();
+    let anchor: Json = owner.query_one(
+        "SELECT jsonb_strip_nulls(jsonb_build_object('evidence_id',evidence_id,'tenant_id',tenant_id,
+                'occurred_at',occurred_at,'observed_at',observed_at,'created_at',created_at))
+         FROM private.evidence_objects WHERE evidence_id=$1", &[&evidence],
+    ).unwrap().get(0);
+    let backup = journal_head(&mut owner);
+    // dep: subprocess(pg_dump) — snapshot before either request is frozen or accepted.
+    let mut export = Command::new("pg_dump");
+    export
+        .args([
+            "--format=custom",
+            "--exclude-table-data=control.api_keys",
+            "--exclude-table-data=control.confirm_tokens",
+        ])
+        .arg("--file")
+        .arg(&dump);
+    run_replay_fixture_tool(export);
+
+    let first = freeze_target(&source, &mut owner, DeletionScopeKind::Memory, memory);
+    let second = freeze_target(
+        &source,
+        &mut owner,
+        DeletionScopeKind::EvidenceClosure,
+        evidence,
+    );
+    accept(&source, &first);
+    accept(&source, &second);
+    purge_replay_source(Path::new(&path), &source, &[&first, &second]);
+    assert_replayed_payload(&mut owner, &[memory, derived], evidence, &anchor);
+    assert_derivation_anchor(&mut owner, derived, &identity);
+
+    let cutover = journal_head(&mut owner);
+    let records = journal_rows(&mut owner);
+    let ids = [first.target_id, second.target_id];
+    let (_, absent) = freeze(&source, &mut owner);
+    accept(&source, &absent);
+    let extended = journal_rows(&mut owner);
+    let extended_head = journal_head(&mut owner);
+    drop((source, other, owner));
+    let mut scratch = open_replay_scratch(root, &dump);
+    // dep: PostgreSQL(role_maintenance) — restore caller has EXECUTE, with independently staged pins.
+    let mut replay = scratch_client(root, "role_maintenance");
+    assert_eq!(replay_witnesses(&mut scratch, &witness_ids), witnesses);
+    let mut gateway = scratch_client(root, "role_gateway");
+    assert_eq!(
+        replay_sql(&mut gateway, &records).unwrap_err().code(),
+        Some(&postgres::error::SqlState::INSUFFICIENT_PRIVILEGE)
+    );
+    assert_eq!(
+        replay_witnesses(&mut scratch, &[memory])
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    stage_checkpoint(
+        &mut scratch,
+        &backup,
+        &extended_head,
+        &[ids[0], ids[1], absent.target_id],
+    );
+    let missing = replay_sql(&mut replay, &extended).unwrap_err();
+    assert_eq!(
+        missing.as_db_error().unwrap().message(),
+        "ERASURE_REPLAY_TARGET_UNPROVED",
+        "no hash fallback"
+    );
+    stage_checkpoint(&mut scratch, &backup, &cutover, &ids);
+    assert_replay_refusals(&mut replay, &records);
+    assert_eq!(
+        replay_witnesses(&mut scratch, &[memory, derived])
+            .as_array()
+            .unwrap()
+            .len(),
+        2,
+        "refused journals changed the restored targets"
+    );
+
+    for _ in 0..2 {
+        assert_eq!(
+            replay_sql(&mut replay, &records).unwrap(),
+            "ERASURE_REPLAY_VERIFIED"
+        );
+        assert_replayed_payload(&mut scratch, &[memory, derived], evidence, &anchor);
+        assert_derivation_anchor(&mut scratch, derived, &identity);
+        assert_eq!(replay_witnesses(&mut scratch, &witness_ids), witnesses);
+    }
+    println!("PG19 snapshot, source purge, replay and second-pass census verified");
 }

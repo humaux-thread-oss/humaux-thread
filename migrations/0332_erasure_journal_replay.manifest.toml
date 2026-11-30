@@ -1,0 +1,30 @@
+migration_id = "0332_erasure_journal_replay"
+class = "EXPAND_CONTRACT"
+
+precheck = """
+SELECT to_regprocedure('private.verify_erasure_journal_v2(jsonb,uuid,bigint,bytea,uuid,bigint,bytea,uuid[])') IS NOT NULL
+   AND to_regclass('control.erasure_replay_checkpoint') IS NULL
+   AND to_regprocedure('control.replay_erasure_journal(jsonb)') IS NULL AS precheck_ok
+"""
+
+postcheck = """
+SELECT EXISTS (
+    SELECT FROM pg_proc p WHERE p.oid = 'control.replay_erasure_journal(jsonb)'::regprocedure
+      AND p.proowner = 'role_migration_owner'::regrole AND p.prosecdef
+      AND p.proconfig @> ARRAY['search_path=pg_catalog']
+      AND (SELECT array_agg(a.grantee) FROM aclexplode(p.proacl) a WHERE a.grantee <> p.proowner
+             AND a.privilege_type = 'EXECUTE' AND NOT a.is_grantable) = ARRAY['role_maintenance'::regrole::oid]
+      AND NOT EXISTS (
+          SELECT FROM aclexplode(p.proacl) a WHERE a.grantee NOT IN (p.proowner, 'role_maintenance'::regrole)
+             OR (a.grantee = 'role_maintenance'::regrole AND a.is_grantable)
+      )
+) AND EXISTS (
+    SELECT FROM pg_class c WHERE c.oid = 'control.erasure_replay_checkpoint'::regclass
+      AND c.relowner = 'role_migration_owner'::regrole AND c.relrowsecurity AND c.relforcerowsecurity
+      AND NOT EXISTS (SELECT FROM aclexplode(c.relacl) a WHERE a.grantee <> c.relowner)
+) AND NOT EXISTS (SELECT FROM control.erasure_replay_checkpoint)
+AS postcheck_ok
+"""
+
+rollback_or_forward_fix = "Leave restore closed and repair the migration forward. Preserve the independently retained v2 journal and restore pins."
+backup_restore_requirement = "Stage independent backup and cutover checkpoints and the complete confirmation inventory in isolated scratch. Ordinary C7 data excludes this checkpoint."
