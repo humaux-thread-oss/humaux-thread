@@ -13981,7 +13981,9 @@ Maintenance 回收过期 reservation，避免 worker 崩溃永久占额度。
 
 `control.usage_reservations` 保存 `(tenant_id, request_id)` 唯一性、principal、operation、`request_fingerprint` 或显式指纹退役态、完整窗口 PK、units、状态、创建/过期/完成时刻。request advisory lock 包含 tenant，不同租户的相同 request UUID 不能互相占位。reserve 的窗口条件更新与 reservation INSERT 同事务；只有新 reservation 才可进入 handler。未退役记录的重试必须核对相同身份/operation/fingerprint，不再扣量或执行 handler。没有持久化可重放响应时显式返回 `CONFLICT` / in-progress。finalize/release 锁同一 reservation 并原子更新计数与状态，终态不能改回 RESERVED。过期回收只处理 RESERVED，`control.reap_quota_reservations` 是 maintenance 的固定回收入口。已结算行的键、units、window、status、`finished_at` 及经批准的金额保持不可变。CONSUMED 行的指纹仅容许 ADR-0092 D-C / ADR-0062 E11 的属主窄门一次性退役。 [S13–S16, LEDGER-ERASURE-WEBGPT]
 
-**两条入口的退役键终态（issue #73）。** 先验证当前租户、主体、作用域及操作归属，未获授权的调用在查询前即按现有拒绝规则处理。在现有键锁内先读退役态，命中即返回固定 `CONFLICT`（沿用 §52 映射）与固定消息 `Request key retired.`。这是不可重试的终态，无重试提示、旧回执或参数相关详情。同键同参、异参的状态、业务正文和重试提示完全一致。客户端不得自动重试或换键再执行同一操作。退役路径不读原指纹，不派发或进入 handler，不改变业务、限流或计量状态。键保留防重放占位。授权者可由新键可执行与旧键终态的差异辨别旧键的存在。首期仍有此边界。验收见 ADR-0092 的 G-M19-6 / G-M19-10 / G-M23-7 扩充。 [S5, S11–S13, S15, LEDGER-ERASURE-WEBGPT]
+**两条入口的退役键终态（issue #73）。** 服务端为每次 HTTP 请求新铸 `request_id`，客户端不可重呈用量键。外部重试只经 §34.0.1 的请求回执键入口。用量键 `(tenant_id, request_id)` 的重试入口限于服务端内部可信重派发，由该路径携带原派发的稳定服务端键。两条入口先验证当前租户、主体、作用域及操作归属，未获授权的调用在查询前即按现有拒绝规则处理。在现有键锁内先读退役态，命中即返回固定 `CONFLICT`（HTTP 沿用 §52 映射）与固定消息 `Request key retired.`。这是不可重试的终态，无重试提示、旧回执或参数相关详情。同键同参、异参的状态、业务正文和重试提示完全一致。客户端不得自动重试或换键再执行同一操作。退役路径不读原指纹，不进入 handler，不改变业务状态。键保留防重放占位。授权者可由新键可执行与旧键终态的差异辨别旧键的存在。验收见 ADR-0092 的 G-M19-6 / G-M19-10 / G-M23-7 扩充。 [S5, S11–S13, S15, LEDGER-ERASURE-WEBGPT]
+
+鉴权前的全局 IP 限流桶继续作为安全闸。退役路径的零计量指零 BMO／配额消费，以及零归属于主体的计费或限流记录。退役判定须先于鉴权后限流桶扣减，或以等价方式保证零扣减。常规路径仍遵循 §83 的 rate → entitlement → quota 顺序。
 
 `success_only` 只消费成功结果；`completed_business_calls` 另消费已进入 handler 的合法业务结果（如 NOT_FOUND），不消费鉴权/参数前置失败或依赖/内部故障。Rate 尝试计数、BMO 和 ProviderCost 保持独立；§83 的 rate → entitlement → quota 顺序不变。
 
