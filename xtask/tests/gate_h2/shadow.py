@@ -19,7 +19,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 NIGHTLY = "+nightly-2026-11-23"
 STABLE = "+1.100.0"
-# ADR-0139 callable snapshot from PR #80 candidate 2c2b01b0 (artifact 15342766860).
+# ADR-0139 callable snapshot from PR #80 R80 candidate 21b5f6e1 (artifact 15345706352).
 BASELINE = {
     "rows": 95139,
     "before": "25000fc59b1ea9c43fb9107f1558e76160b095989667fed313e8948b0e06ae95",
