@@ -2344,12 +2344,15 @@ fn prepare_retry_retirement(h: &mut Handle, rig: &Rig) -> (Value, Uuid, Uuid) {
     (args, request, reservation)
 }
 
-fn ordinary_retry_audits(h: &mut Handle, principal: Uuid) -> i64 {
-    h.admin.query_one(
-        "SELECT count(*) FROM control.audit_events WHERE tenant_id=$1 AND actor_id=$2
-           AND action IN ('MCP_REQUEST_FINISHED','MCP_REQUEST_DENIED','MCP_REQUEST_OUTCOME_UNKNOWN')",
+fn ordinary_retry_footprint(h: &mut Handle, principal: Uuid) -> (i64, i64, i64) {
+    let row = h.admin.query_one(
+        "SELECT (SELECT count(*) FROM control.audit_events WHERE tenant_id=$1 AND actor_id=$2
+                   AND action IN ('MCP_REQUEST_FINISHED','MCP_REQUEST_DENIED','MCP_REQUEST_OUTCOME_UNKNOWN')),
+                (SELECT count(*) FROM control.operation_receipts WHERE tenant_id=$1),
+                (SELECT count(*) FROM control.usage_reservations WHERE tenant_id=$1)",
         &[&h.tenant_id, &principal.to_string()],
-    ).unwrap().get(0)
+    ).unwrap();
+    (row.get(0), row.get(1), row.get(2))
 }
 
 #[test]
@@ -2361,7 +2364,7 @@ fn retry_admitted_before_retirement_gets_fixed_terminal_response() {
             let rig = Rig::new(&mut h);
             let (args, request, reservation) = prepare_retry_retirement(&mut h, &rig);
             let settled = ledger_settlement(&mut h, reservation);
-            let audits = ordinary_retry_audits(&mut h, rig.principal_id);
+            let footprint = ordinary_retry_footprint(&mut h, rig.principal_id);
             let tenant = h.tenant_id;
             let rt = h.rt.handle().clone();
             let (address, server) = rt.block_on(start(application(
@@ -2405,7 +2408,10 @@ fn retry_admitted_before_retirement_gets_fixed_terminal_response() {
             gate.rollback().unwrap();
             let response = rt.block_on(retry).unwrap();
             assert_retired_wire(&response);
-            assert_eq!(ordinary_retry_audits(&mut h, rig.principal_id), audits);
+            assert_eq!(
+                ordinary_retry_footprint(&mut h, rig.principal_id),
+                footprint
+            );
             assert_eq!(ledger_settlement(&mut h, reservation), settled);
             let mut next = args;
             next["idempotency_key"] = json!(Uuid::now_v7());
@@ -2430,7 +2436,7 @@ fn concurrent_retired_retries_have_identical_wire_body() {
                 "PG_PURGED"
             );
             let settled = ledger_settlement(&mut h, reservation);
-            let audits = ordinary_retry_audits(&mut h, rig.principal_id);
+            let footprint = ordinary_retry_footprint(&mut h, rig.principal_id);
             let lock = format!(
                 "operation-receipt:{}:{}:workspace:{}:remember.put:{}",
                 h.tenant_id,
@@ -2468,7 +2474,10 @@ fn concurrent_retired_retries_have_identical_wire_body() {
                 same.split_once("\r\n\r\n").unwrap().1.as_bytes(),
                 different.split_once("\r\n\r\n").unwrap().1.as_bytes()
             );
-            assert_eq!(ordinary_retry_audits(&mut h, rig.principal_id), audits);
+            assert_eq!(
+                ordinary_retry_footprint(&mut h, rig.principal_id),
+                footprint
+            );
             assert_eq!(ledger_settlement(&mut h, reservation), settled);
         },
     );
