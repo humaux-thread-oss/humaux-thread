@@ -2782,11 +2782,12 @@ pub fn build_gateway_guard(
     settings: GuardSettings,
 ) -> Result<GatewayGuard, ErrorCode> {
     let persistence = Arc::new(GuardPersistence(Arc::clone(&pool)));
-    let confirmation: Arc<dyn ConfirmationMintPort> = pool;
+    let confirmation: Arc<dyn ConfirmationMintPort> = pool.clone();
     GatewayGuard::new(
         settings,
         GuardPorts {
             credentials: persistence.clone(),
+            receipt_rate: pool,
             quota: persistence.clone(),
             audit: persistence,
             confirmation_minter: Box::new(move |mint: ConfirmationMint<'_>| {
@@ -2860,25 +2861,6 @@ impl GuardCredentials for GuardPersistence {
         now: SystemTime,
     ) -> Result<(), ErrorCode> {
         throttle.stamp(self.0.as_ref(), principal, now).await
-    }
-
-    async fn rate_if_receipt_active(
-        &self,
-        auth: &AuthorizationScope,
-        workspace: Option<humaux_domain::ids::WorkspaceId>,
-        operation: &str,
-        key: &str,
-        debit: &(dyn Fn() -> Result<(), ErrorCode> + Sync),
-    ) -> Result<bool, ErrorCode> {
-        humaux_adapters::operation_receipt::rate_if_receipt_active(
-            self.0.as_ref(),
-            auth,
-            workspace,
-            operation,
-            key,
-            debit,
-        )
-        .await
     }
 
     fn batch_touch(&self, interval: Duration, seconds: i32) -> BatchTouch {

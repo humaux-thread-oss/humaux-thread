@@ -1,5 +1,5 @@
 //! `gateway::guard` — §83: one business admission path for every canonical MCP operation.
-//! Depends-on: crates=[async-trait, hex, humaux-application, humaux-domain, humaux-protocol, humaux-telemetry, sha2, time, tokio, uuid]; services=[]; env=[]; modules=[application::signed_token, application::read_quota, application::independent_audit, application::lifecycle_execution, application::remember, application::supersede, domain::affect, domain::audit, domain::confirm, domain::error, domain::identity, domain::ids, domain::selection, domain::subject, gateway::auth, gateway::bootstrap, gateway::limiter, gateway::route_cache, protocol::edge, protocol::mcp, protocol::mcp_catalog, telemetry::admission, telemetry::cache, telemetry::metrics]
+//! Depends-on: crates=[async-trait, hex, humaux-application, humaux-domain, humaux-protocol, humaux-telemetry, serde, serde_json, sha2, time, tokio, uuid]; services=[]; env=[]; modules=[application::signed_token, application::read_quota, application::independent_audit, application::lifecycle_execution, application::remember, application::supersede, domain::affect, domain::audit, domain::confirm, domain::error, domain::identity, domain::ids, domain::selection, domain::subject, gateway::auth, gateway::bootstrap, gateway::limiter, gateway::route_cache, protocol::edge, protocol::mcp, protocol::mcp_catalog, telemetry::admission, telemetry::cache, telemetry::metrics]
 //! Called-by: [gateway::admission, gateway::auth_pages, gateway::billing_webhook, gateway::bootstrap, gateway::main, gateway::mcp_application, gateway::memory, gateway::oauth_http, gateway::recall, gateway::status, tests]
 //! Invariants: [no path mints and accepts in one call; transport owns HTTP validation only; this layer is the sole place that authenticates, authorizes and admits a request, so an operation that bypasses it is a bug, not a variant path]
 //! Spec: Baseline §83; §52.1; ADR-0018; ADR-0028; ADR-0030; ADR-0054; ADR-0065 D-D; ADR-0125
@@ -278,6 +278,7 @@ pub struct GatewayGuard {
 
 pub(crate) struct GuardPorts {
     pub(crate) credentials: Arc<dyn GuardCredentials>,
+    pub(crate) receipt_rate: Arc<dyn read_quota::ReceiptRateAdmission>,
     pub(crate) quota: Arc<
         dyn ReadQuotaStore<Audit = AuditEvent, Reservation = crate::bootstrap::GuardReservation>,
     >,
@@ -311,15 +312,6 @@ pub(crate) trait GuardCredentials: Send + Sync {
         principal: PrincipalId,
         now: SystemTime,
     ) -> Result<(), ErrorCode>;
-
-    async fn rate_if_receipt_active(
-        &self,
-        auth: &AuthorizationScope,
-        workspace: Option<WorkspaceId>,
-        operation: &str,
-        key: &str,
-        debit: &(dyn Fn() -> Result<(), ErrorCode> + Sync),
-    ) -> Result<bool, ErrorCode>;
 
     fn batch_touch(&self, interval: Duration, seconds: i32) -> BatchTouch;
 }
@@ -381,7 +373,6 @@ pub(crate) struct ConfirmGate {
     pub ttl: Duration,
     /// ADR-0067 D-J: the replacement intent digest a `memory.note_put` token binds; `None` for every other op.
     pub request_sha256: Option<[u8; 32]>,
-    pub receipt_key: Option<String>,
 }
 
 /// Everything a confirmed write handler needs to run its one transaction. The claim is
@@ -1228,15 +1219,25 @@ impl GatewayGuard {
         Fut: Future<Output = Result<T, ErrorCode>>,
     {
         let result = async {
+            let note_key = if gate.op == DestructiveOp::MemoryNoteReplace {
+                #[derive(serde::Deserialize)]
+                struct NoteReceiptKey {
+                    idempotency_key: String,
+                }
+
+                let key: NoteReceiptKey =
+                    serde_json::from_str(raw_arguments).map_err(|_| ErrorCode::InvalidInput)?;
+                Some(key.idempotency_key)
+            } else {
+                None
+            };
             let admitted = self
                 .admit_with_workspace_policy(
                     context,
                     operation,
                     requested_workspace,
                     WorkspaceAdmission::NarrowRequested,
-                    gate.receipt_key
-                        .as_deref()
-                        .map(|key| ("memory.note_put", key)),
+                    note_key.as_deref().map(|key| ("memory.note_put", key)),
                 )
                 .await?;
             if DestructiveOp::parse_operation_key(operation.operation_key()) != Some(gate.op)
@@ -1401,7 +1402,6 @@ impl GatewayGuard {
                 presented: None,
                 ttl,
                 request_sha256: Some(intent),
-                receipt_key: None,
             };
             let mut audit = self.audit_event(
                 context,
@@ -1649,7 +1649,7 @@ impl GatewayGuard {
         };
         if self
             .ports
-            .credentials
+            .receipt_rate
             .rate_if_receipt_active(
                 request.authorization(),
                 request.workspace_id(),

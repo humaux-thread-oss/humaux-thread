@@ -1,6 +1,6 @@
 //! `adapters::operation_receipt` — §34.0.1 local `remember.put`: one transaction for business, BMO, audit, and
 //!   receipt.
-//! Depends-on: crates=[async-trait, hex, humaux-application, humaux-domain, sqlx, time, uuid]; services=[PostgreSQL(any) r=[control.memberships, control.tenants, control.users, private.evidence_objects, private.memory_evidence, private.memory_records, private.note_heads, projection.stream_log] w=[control.operation_receipts]]; env=[]; modules=[adapters::confirm_token_repo, adapters::coord_repo, adapters::memory_governance_repo, adapters::memory_repo, adapters::note_repo, adapters::postgres, adapters::quota_reservation_port, adapters::read_gate, adapters::read_materialize, adapters::remember, adapters::request_guard_repo, adapters::retrieve, application::lifecycle_execution, application::remember, domain::audit, domain::authority, domain::confirm, domain::continuity, domain::coordination, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::note, domain::source]
+//! Depends-on: crates=[async-trait, hex, humaux-application, humaux-domain, sqlx, time, uuid]; services=[PostgreSQL(any) r=[control.memberships, control.tenants, control.users, private.evidence_objects, private.memory_evidence, private.memory_records, private.note_heads, projection.stream_log] w=[control.operation_receipts]]; env=[]; modules=[adapters::confirm_token_repo, adapters::coord_repo, adapters::memory_governance_repo, adapters::memory_repo, adapters::note_repo, adapters::postgres, adapters::quota_reservation_port, adapters::read_gate, adapters::read_materialize, adapters::remember, adapters::request_guard_repo, adapters::retrieve, application::lifecycle_execution, application::read_quota, application::remember, domain::audit, domain::authority, domain::confirm, domain::continuity, domain::coordination, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::note, domain::source]
 //! Called-by: [adapters::remember, gateway::bootstrap, tests]
 //! Invariants: [receipts are written in the operation's own transaction; a failed COMMIT response is an unknown
 //!   outcome, never permission to repeat the write; tenant/visibility failures are TenantBoundary/NotFound; a note
@@ -1056,34 +1056,37 @@ struct ReceiptKey<'a> {
     idempotency_key: &'a str,
 }
 
-/// ADR-0092 D-C: keep the receipt key locked through post-authentication rate admission.
-pub async fn rate_if_receipt_active(
-    pool: &RuntimeDbPool,
-    auth: &AuthorizationScope,
-    workspace: Option<WorkspaceId>,
-    operation: &str,
-    idempotency_key: &str,
-    debit: &(dyn Fn() -> Result<(), ErrorCode> + Sync),
-) -> Result<bool, ErrorCode> {
-    if !valid_key(idempotency_key) {
-        return Err(ErrorCode::InvalidInput);
+#[async_trait::async_trait]
+impl humaux_application::read_quota::ReceiptRateAdmission for RuntimeDbPool {
+    /// ADR-0092 D-C: keep the receipt key locked through post-authentication rate admission.
+    async fn rate_if_receipt_active(
+        &self,
+        auth: &AuthorizationScope,
+        workspace: Option<WorkspaceId>,
+        operation: &str,
+        idempotency_key: &str,
+        debit: &(dyn Fn() -> Result<(), ErrorCode> + Sync),
+    ) -> Result<bool, ErrorCode> {
+        if !valid_key(idempotency_key) {
+            return Err(ErrorCode::InvalidInput);
+        }
+        let (scope_kind, scope_id) =
+            workspace.map_or(("tenant", auth.tenant_id().0), |w| ("workspace", w.0));
+        let key = ReceiptKey {
+            scope_kind,
+            scope_id,
+            operation,
+            idempotency_key,
+        };
+        // dep: PostgreSQL(any) — hold the existing receipt lock through the rate decision.
+        let mut txn = self.pool().begin().await.map_err(db_error)?;
+        let retired = lock_and_check_retired(&mut txn, auth, key).await?;
+        if !retired {
+            debit()?;
+        }
+        txn.rollback().await.map_err(db_error)?;
+        Ok(retired)
     }
-    let (scope_kind, scope_id) =
-        workspace.map_or(("tenant", auth.tenant_id().0), |w| ("workspace", w.0));
-    let key = ReceiptKey {
-        scope_kind,
-        scope_id,
-        operation,
-        idempotency_key,
-    };
-    // dep: PostgreSQL(any) — hold the existing receipt lock through the rate decision.
-    let mut txn = pool.pool().begin().await.map_err(db_error)?;
-    let retired = lock_and_check_retired(&mut txn, auth, key).await?;
-    if !retired {
-        debit()?;
-    }
-    txn.rollback().await.map_err(db_error)?;
-    Ok(retired)
 }
 
 async fn lock_and_check_retired(

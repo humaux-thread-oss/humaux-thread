@@ -763,7 +763,6 @@ impl GatewayMcpApplication {
                         presented: Some(token),
                         ttl,
                         request_sha256: None,
-                        receipt_key: None,
                     },
                     move |write| memory::forget_accept(write, bootstrap, request_id),
                 )
@@ -892,7 +891,6 @@ impl GatewayMcpApplication {
                     presented: wire.confirm_token,
                     ttl,
                     request_sha256: Some(intent),
-                    receipt_key: Some(leg.idempotency_key.clone()),
                 },
                 move |pre: PreMint| async move {
                     let checked = if ceiling_exceeded {
@@ -1968,7 +1966,6 @@ impl GatewayMcpApplication {
                     presented,
                     ttl,
                     request_sha256: None,
-                    receipt_key: None,
                 },
                 move |pre: PreMint| async move {
                     confirmation_notes
@@ -2060,7 +2057,6 @@ impl GatewayMcpApplication {
                     presented,
                     ttl,
                     request_sha256: None,
-                    receipt_key: None,
                 },
                 // ADR-0067 D-J (G26): a note is versioned through memory.note_put, never corrected; refused pre-mint.
                 move |pre: PreMint| async move {
@@ -2149,7 +2145,6 @@ impl GatewayMcpApplication {
                     presented,
                     ttl,
                     request_sha256: None,
-                    receipt_key: None,
                 },
                 // ADR-0067 D-J (G26): a note target is refused pre-mint; the confirmed leg also checks the successor.
                 move |pre: PreMint| async move {
@@ -2246,7 +2241,6 @@ impl GatewayMcpApplication {
                     presented,
                     ttl,
                     request_sha256: None,
-                    receipt_key: None,
                 },
                 move |write| async move {
                     memory::confirm(
@@ -2330,7 +2324,6 @@ impl GatewayMcpApplication {
                     presented,
                     ttl,
                     request_sha256: None,
-                    receipt_key: None,
                 },
                 move |write| async move { memory::reject(write, bootstrap, candidate_id).await },
             )
@@ -2469,7 +2462,6 @@ impl GatewayMcpApplication {
                     presented,
                     ttl,
                     request_sha256: None,
-                    receipt_key: None,
                 },
                 move |write| async move {
                     // D-E (card 13, ADR-0035): the binding lands at the request's authorized
@@ -2602,7 +2594,6 @@ impl GatewayMcpApplication {
                     presented,
                     ttl,
                     request_sha256: None,
-                    receipt_key: None,
                 },
                 move |write| async move { memory::archive(write, bootstrap, op, memory).await },
             )
