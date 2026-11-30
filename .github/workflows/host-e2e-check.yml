@@ -1,0 +1,41 @@
+name: Host E2E rig check
+
+on:
+  pull_request:
+    paths:
+      - 'deploy/host-e2e/**'
+      - '.github/workflows/host-e2e-*.yml'
+      - 'tests/clients/reference/matrix.py'
+
+permissions:
+  contents: read
+
+jobs:
+  rig:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.15.0'
+      - name: Build, boot and read synthetic Context over OAuth
+        run: |
+          rig=deploy/host-e2e/rig.sh
+          root=$(bash "$rig" init)
+          echo "RIG_ROOT=$root" >> "$GITHUB_ENV"
+          bash deploy/host-e2e/build-artifact.sh "$root/artifact"
+          bash "$rig" up "$root"
+          bash "$rig" smoke "$root" | tee "$RUNNER_TEMP/host-e2e-receipt.json"
+      - name: Stop synthetic containers
+        if: always() && env.RIG_ROOT != ''
+        run: bash deploy/host-e2e/rig.sh down "$RIG_ROOT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: host-e2e-receipt-${{ github.event.pull_request.head.sha }}
+          path: ${{ runner.temp }}/host-e2e-receipt.json
+          retention-days: 3
+          if-no-files-found: error

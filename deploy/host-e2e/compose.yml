@@ -1,0 +1,109 @@
+x-runtime: &runtime
+  image: gcr.io/distroless/cc-debian13:nonroot@sha256:e792ab3d241a468a4fd7519ddbbebe66b49b5f365771716ea688ad40b6c6f1c2
+  platform: linux/arm64
+  network_mode: service:postgres
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+
+services:
+  postgres:
+    image: postgres:19.0@sha256:bb6e70add742cd868fb62cb3b2f67d1dd2bdd2b65a521e778420748753687c60
+    platform: linux/arm64
+    command: ["postgres", "-c", "listen_addresses=127.0.0.1"]
+    environment:
+      POSTGRES_DB: humaux_thread_host_e2e
+      POSTGRES_PASSWORD: ${RIG_PG_PASSWORD:?}
+      POSTGRES_INITDB_ARGS: "--locale-provider=libc --lc-collate=en_US.utf8 --lc-ctype=en_US.utf8"
+    volumes:
+      - ${RIG_ROOT:?}/pg:/var/lib/postgresql
+    ports:
+      - "127.0.0.1:18171:8080"
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  qdrant:
+    image: qdrant/qdrant:v1.19.0@sha256:057ee3a8da769fe7310dd3537b4dc7583bf87a95ce8ac43c0af5a46bc580d1fc
+    platform: linux/arm64
+    network_mode: service:postgres
+    environment:
+      QDRANT__SERVICE__HOST: 127.0.0.1
+      QDRANT__TELEMETRY_DISABLED: "true"
+    volumes:
+      - ${RIG_ROOT:?}/qdrant:/qdrant/storage
+    healthcheck:
+      test: ["CMD", "bash", "-ec", "exec 3<>/dev/tcp/127.0.0.1/6333; printf 'GET /readyz HTTP/1.0\\r\\n\\r\\n' >&3; read -r status <&3; [[ \"$$status\" == *' 200 '* ]]"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  tool:
+    <<: *runtime
+    profiles: [tools]
+    entrypoint: ["/opt/host-e2e/xtask"]
+    environment:
+      HUMAUX_TEST_PG_DSN: postgres://postgres:${RIG_PG_PASSWORD:?}@127.0.0.1:5432/humaux_thread_host_e2e
+      HUMAUX_MAINTENANCE_PG_DSN: postgres://role_maintenance:devlocal_role_maintenance@127.0.0.1:5432/humaux_thread_host_e2e
+      HUMAUX_GATEWAY_CREDENTIAL_PEPPER_HEX: ${RIG_PEPPER:?}
+    volumes:
+      - ${RIG_ROOT:?}/bin/xtask:/opt/host-e2e/xtask:ro
+      - ../../migrations:/migrations:ro
+
+  private-worker:
+    <<: *runtime
+    user: "10103:10202"
+    entrypoint: ["/opt/host-e2e/humaux-private-worker"]
+    command: ["--serve-rpc"]
+    env_file: ../env/values/private-worker.env
+    environment:
+      HUMAUX_PRIVATE_WORKER_PG_DSN: postgres://role_private_worker:devlocal_role_private_worker@127.0.0.1:5432/humaux_thread_host_e2e
+      HUMAUX_PRIVATE_WORKER_RPC_SOCKET_PATH: /run/host-e2e/inference.sock
+      HUMAUX_PRIVATE_WORKER_CREDENTIALS: ""
+      HUMAUX_PRIVATE_WORKER_EGRESS_RECIPIENTS: ""
+      HUMAUX_PRIVATE_WORKER_REGIONS: ""
+    volumes:
+      - ${RIG_ROOT:?}/bin/humaux-private-worker:/opt/host-e2e/humaux-private-worker:ro
+    tmpfs:
+      - /run/host-e2e:uid=10103,gid=10202,mode=0700
+    healthcheck:
+      test: ["CMD", "/opt/host-e2e/humaux-private-worker", "--readyz"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  gateway:
+    <<: *runtime
+    user: "10101:10101"
+    entrypoint: ["/opt/host-e2e/humaux-gateway"]
+    env_file: ../env/values/gateway.env
+    environment:
+      HUMAUX_GATEWAY_BIND_ADDR: ${RIG_GATEWAY_IP:-127.0.0.1}:8080
+      HUMAUX_GATEWAY_ALLOWED_HOSTS: 127.0.0.1:18171
+      HUMAUX_GATEWAY_ALLOWED_ORIGINS: http://127.0.0.1:18171
+      HUMAUX_GATEWAY_PUBLIC_BASE_URL: http://127.0.0.1:18171
+      HUMAUX_GATEWAY_PG_DSN: postgres://role_gateway:devlocal_role_gateway@127.0.0.1:5432/humaux_thread_host_e2e
+      HUMAUX_GATEWAY_REMEMBER_REASONING_DOMAIN_ID: ${RIG_DOMAIN:-}
+      HUMAUX_GATEWAY_CREDENTIAL_PEPPER_HEX: ${RIG_PEPPER:?}
+      HUMAUX_GATEWAY_TOKEN_HMAC_KEY: ${RIG_TOKEN_KEY:?}
+      HUMAUX_GATEWAY_AUTH_HMAC_KEY: ${RIG_AUTH_KEY:?}
+      HUMAUX_GATEWAY_LOGIN_CODE_PEPPER: ${RIG_CODE_PEPPER:?}
+      HUMAUX_GATEWAY_LOGIN_MAIL_FROM: host-e2e@example.test
+      HUMAUX_GATEWAY_EMAIL_RECIPIENT_ALLOWLIST: host-e2e@example.test
+      HUMAUX_GATEWAY_AUTH_LOGIN_CODE_RESEND_COOLDOWN_SECONDS: "1"
+      HUMAUX_GATEWAY_AUTH_SURFACE_ENABLED: "true"
+      HUMAUX_GATEWAY_AUTH_OAUTH_CIMD_ENABLED: "false"
+      HUMAUX_GATEWAY_AUTH_OAUTH_REGISTER_IP_CAPACITY: "16"
+      HUMAUX_GATEWAY_AUTH_OAUTH_REGISTER_IP_REFILL_PER_MINUTE: "60"
+      HUMAUX_GATEWAY_AUTH_OAUTH_RESOURCE: http://127.0.0.1:18171/mcp
+      HUMAUX_GATEWAY_MCP_LEGACY_ENABLED: "true"
+      HUMAUX_GATEWAY_RETRIEVAL_RPC_SOCKET_PATH: ""
+    volumes:
+      - ${RIG_ROOT:?}/bin/humaux-gateway:/opt/host-e2e/humaux-gateway:ro
+    healthcheck:
+      test: ["CMD", "/opt/host-e2e/humaux-gateway", "--livez"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
