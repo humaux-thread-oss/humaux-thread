@@ -992,7 +992,8 @@ fn stage_checkpoint(
         "INSERT INTO control.erasure_replay_checkpoint
          (singleton,backup_generation,backup_record_no,backup_sha256,cutover_generation,cutover_record_no,cutover_sha256,confirmations)
          VALUES(true,$1,$2,$3,$4,$5,$6,$7)
-         ON CONFLICT(singleton) DO UPDATE SET cutover_generation=$4,cutover_record_no=$5,cutover_sha256=$6,confirmations=$7",
+         ON CONFLICT(singleton) DO UPDATE SET backup_generation=$1,backup_record_no=$2,backup_sha256=$3,
+            cutover_generation=$4,cutover_record_no=$5,cutover_sha256=$6,confirmations=$7",
         &[&backup.0,&backup.1,&backup.2,&cutover.0,&cutover.1,&cutover.2,&ids],
     ).unwrap();
 }
@@ -1173,7 +1174,42 @@ fn purge_replay_source(path: &Path, source: &Fixture, claims: &[&ConfirmationCla
     }
 }
 
-fn assert_replay_refusals(replay: &mut postgres::Client, records: &Json) {
+fn assert_replay_refusals(
+    scratch: &mut postgres::Client,
+    replay: &mut postgres::Client,
+    records: &Json,
+    genesis: &JournalHead,
+    backup: &JournalHead,
+    cutover: &JournalHead,
+    ids: &[Uuid; 3],
+) {
+    const UNPROVED: &str = "ERASURE_REPLAY_JOURNAL_UNPROVED";
+    let other_generation = (Uuid::new_v4(), cutover.1, cutover.2.clone());
+    stage_checkpoint(scratch, backup, &other_generation, ids);
+    let refused = replay_sql(replay, records).unwrap_err();
+    assert_eq!(
+        refused.as_db_error().unwrap().message(),
+        UNPROVED,
+        "genesis and cutover are independently pinned"
+    );
+
+    stage_checkpoint(scratch, backup, cutover, &[ids[0], ids[1], Uuid::new_v4()]);
+    let refused = replay_sql(replay, records).unwrap_err();
+    assert_eq!(
+        refused.as_db_error().unwrap().message(),
+        UNPROVED,
+        "inventory membership is checked beyond cardinality"
+    );
+
+    stage_checkpoint(scratch, genesis, cutover, ids);
+    let refused = replay_sql(replay, records).unwrap_err();
+    assert_eq!(
+        refused.as_db_error().unwrap().message(),
+        "ERASURE_REPLAY_SNAPSHOT_UNPROVED",
+        "a present confirmation cannot be outside the backup watermark"
+    );
+
+    stage_checkpoint(scratch, backup, cutover, ids);
     let mut truncated = records.clone();
     truncated.as_array_mut().unwrap().pop();
     let tail = replay_sql(replay, &truncated).unwrap_err();
@@ -1196,6 +1232,39 @@ fn assert_replay_refusals(replay: &mut postgres::Client, records: &Json) {
     );
 }
 
+fn write_replay_snapshot(dump: &Path) {
+    // dep: subprocess(pg_dump) — snapshot after the prefix confirmation and before any payload purge.
+    let mut export = Command::new("pg_dump");
+    export
+        .args([
+            "--format=custom",
+            "--exclude-table-data=control.api_keys",
+            "--exclude-table-data=control.confirm_tokens",
+            "--exclude-table-data=control.erasure_journal_v2",
+            "--exclude-table-data=control.erasure_journal_v2_head",
+            "--exclude-table-data=control.erasure_replay_checkpoint",
+        ])
+        .arg("--file")
+        .arg(dump);
+    run_replay_fixture_tool(export);
+}
+
+fn check_scratch_admission(root: &Path, records: &Json) -> postgres::Client {
+    // dep: PostgreSQL(role_maintenance) — restore authenticates an independently staged cutover.
+    let mut replay = scratch_client(root, "role_maintenance");
+    let no_checkpoint = replay_sql(&mut replay, &serde_json::json!([])).unwrap_err();
+    assert_eq!(
+        no_checkpoint.as_db_error().unwrap().message(),
+        "ERASURE_REPLAY_JOURNAL_UNPROVED"
+    );
+    let mut gateway = scratch_client(root, "role_gateway");
+    assert_eq!(
+        replay_sql(&mut gateway, records).unwrap_err().code(),
+        Some(&postgres::error::SqlState::INSUFFICIENT_PRIVILEGE)
+    );
+    replay
+}
+
 #[test]
 #[ignore = "lane(c) called by isolated_erasure_pg19_replay_v2 in networkless PG19"]
 fn erasure_pg19_replay_v2_inner() {
@@ -1206,32 +1275,32 @@ fn erasure_pg19_replay_v2_inner() {
     let source = Fixture::seed(&mut owner);
     let other = Fixture::seed(&mut owner);
     let memory = source.seed_memory(&mut owner);
+    let prefix_memory = source.seed_memory(&mut owner);
     let evidence = seed_replay_evidence(&source, &mut owner);
     let (derived, identity) = seed_replay_derivation(&source, &mut owner, evidence);
+    let erased_memories = [memory, derived, prefix_memory];
     let witness_ids = [
         source.seed_memory(&mut owner),
         other.seed_memory(&mut owner),
     ];
     let witnesses = replay_witnesses(&mut owner, &witness_ids);
     // dep: PostgreSQL(owner) — a non-derived target currently eligible for the live MEMORY purge.
-    owner.execute("UPDATE private.memory_records SET epistemic_status='SOURCE_REPORTED' WHERE memory_id=$1", &[&memory]).unwrap();
+    owner.execute("UPDATE private.memory_records SET epistemic_status='SOURCE_REPORTED' WHERE memory_id=ANY($1)", &[&&[memory,prefix_memory][..]]).unwrap();
     let anchor: Json = owner.query_one(
         "SELECT jsonb_strip_nulls(jsonb_build_object('evidence_id',evidence_id,'tenant_id',tenant_id,
                 'occurred_at',occurred_at,'observed_at',observed_at,'created_at',created_at))
          FROM private.evidence_objects WHERE evidence_id=$1", &[&evidence],
     ).unwrap().get(0);
+    let genesis = journal_head(&mut owner);
+    let prefix = freeze_target(
+        &source,
+        &mut owner,
+        DeletionScopeKind::Memory,
+        prefix_memory,
+    );
+    accept(&source, &prefix);
     let backup = journal_head(&mut owner);
-    // dep: subprocess(pg_dump) — snapshot before either request is frozen or accepted.
-    let mut export = Command::new("pg_dump");
-    export
-        .args([
-            "--format=custom",
-            "--exclude-table-data=control.api_keys",
-            "--exclude-table-data=control.confirm_tokens",
-        ])
-        .arg("--file")
-        .arg(&dump);
-    run_replay_fixture_tool(export);
+    write_replay_snapshot(&dump);
 
     let first = freeze_target(&source, &mut owner, DeletionScopeKind::Memory, memory);
     let second = freeze_target(
@@ -1242,40 +1311,27 @@ fn erasure_pg19_replay_v2_inner() {
     );
     accept(&source, &first);
     accept(&source, &second);
-    purge_replay_source(Path::new(&path), &source, &[&first, &second]);
-    assert_replayed_payload(&mut owner, &[memory, derived], evidence, &anchor);
+    purge_replay_source(Path::new(&path), &source, &[&prefix, &first, &second]);
+    assert_replayed_payload(&mut owner, &erased_memories, evidence, &anchor);
     assert_derivation_anchor(&mut owner, derived, &identity);
 
     let cutover = journal_head(&mut owner);
     let records = journal_rows(&mut owner);
-    let ids = [first.target_id, second.target_id];
+    let ids = [prefix.target_id, first.target_id, second.target_id];
     let (_, absent) = freeze(&source, &mut owner);
     accept(&source, &absent);
     let extended = journal_rows(&mut owner);
     let extended_head = journal_head(&mut owner);
     drop((source, other, owner));
     let mut scratch = open_replay_scratch(root, &dump);
-    // dep: PostgreSQL(role_maintenance) — restore caller has EXECUTE, with independently staged pins.
-    let mut replay = scratch_client(root, "role_maintenance");
+    let mut replay = check_scratch_admission(root, &records);
     assert_eq!(replay_witnesses(&mut scratch, &witness_ids), witnesses);
-    let mut gateway = scratch_client(root, "role_gateway");
-    assert_eq!(
-        replay_sql(&mut gateway, &records).unwrap_err().code(),
-        Some(&postgres::error::SqlState::INSUFFICIENT_PRIVILEGE)
-    );
-    assert_eq!(
-        replay_witnesses(&mut scratch, &[memory])
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
 
     stage_checkpoint(
         &mut scratch,
         &backup,
         &extended_head,
-        &[ids[0], ids[1], absent.target_id],
+        &[ids[0], ids[1], ids[2], absent.target_id],
     );
     let missing = replay_sql(&mut replay, &extended).unwrap_err();
     assert_eq!(
@@ -1283,14 +1339,21 @@ fn erasure_pg19_replay_v2_inner() {
         "ERASURE_REPLAY_TARGET_UNPROVED",
         "no hash fallback"
     );
-    stage_checkpoint(&mut scratch, &backup, &cutover, &ids);
-    assert_replay_refusals(&mut replay, &records);
+    assert_replay_refusals(
+        &mut scratch,
+        &mut replay,
+        &records,
+        &genesis,
+        &backup,
+        &cutover,
+        &ids,
+    );
     assert_eq!(
-        replay_witnesses(&mut scratch, &[memory, derived])
+        replay_witnesses(&mut scratch, &erased_memories)
             .as_array()
             .unwrap()
             .len(),
-        2,
+        3,
         "refused journals changed the restored targets"
     );
 
@@ -1299,7 +1362,7 @@ fn erasure_pg19_replay_v2_inner() {
             replay_sql(&mut replay, &records).unwrap(),
             "ERASURE_REPLAY_VERIFIED"
         );
-        assert_replayed_payload(&mut scratch, &[memory, derived], evidence, &anchor);
+        assert_replayed_payload(&mut scratch, &erased_memories, evidence, &anchor);
         assert_derivation_anchor(&mut scratch, derived, &identity);
         assert_eq!(replay_witnesses(&mut scratch, &witness_ids), witnesses);
     }

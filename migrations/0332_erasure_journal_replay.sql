@@ -699,6 +699,38 @@ BEGIN
         RAISE EXCEPTION 'ERASURE_REPLAY_JOURNAL_UNPROVED' USING ERRCODE = '55000';
     END IF;
 
+    FOR v_tenant IN SELECT tenant_id FROM control.tenants ORDER BY tenant_id LOOP
+        PERFORM set_config('humaux.tenant_id', v_tenant::text, true);
+        IF EXISTS (
+            SELECT FROM control.deletion_requests WHERE tenant_id = v_tenant
+             AND logical_deleted_at IS NOT NULL AND scope_kind = 'TENANT'
+        ) THEN
+            RAISE EXCEPTION 'not_applicable: control.replay_erasure_journal(TENANT)' USING ERRCODE = '55000';
+        END IF;
+        IF EXISTS (
+            SELECT FROM control.deletion_requests r
+             WHERE r.tenant_id = v_tenant AND r.logical_deleted_at IS NOT NULL AND NOT EXISTS (
+                SELECT FROM jsonb_array_elements(p_records) j
+                 WHERE (j->>'record_no')::bigint <= v_checkpoint.backup_record_no
+                   AND (j->>'request_id')::uuid = r.deletion_request_id AND j->>'scope_kind' = r.scope_kind
+                   AND (j->>'confirmed_at_micros')::bigint = (extract(epoch FROM r.logical_deleted_at) * 1000000)::bigint
+                   AND (j->>'manifest_sha256')::bytea = r.manifest_hash
+             )
+        ) THEN
+            RAISE EXCEPTION 'ERASURE_REPLAY_SNAPSHOT_UNPROVED' USING ERRCODE = '55000';
+        END IF;
+    END LOOP;
+    IF EXISTS (
+        SELECT FROM control.erasure_ledger l WHERE NOT EXISTS (
+            SELECT FROM jsonb_array_elements(p_records) j
+             WHERE (j->>'record_no')::bigint <= v_checkpoint.backup_record_no
+               AND (j->>'request_id')::uuid = l.request_id AND j->>'scope_kind' = l.scope_kind
+               AND (j->>'confirmed_at_micros')::bigint = (extract(epoch FROM l.confirmed_at) * 1000000)::bigint
+        )
+    ) THEN
+        RAISE EXCEPTION 'ERASURE_REPLAY_SNAPSHOT_UNPROVED' USING ERRCODE = '55000';
+    END IF;
+
     FOR v_item IN SELECT value FROM jsonb_array_elements(p_records) LOOP
         v_record := jsonb_populate_record(NULL::control.erasure_journal_v2, v_item);
         UPDATE control.erasure_replay_checkpoint SET active_targets = v_record.typed_targets WHERE singleton;
