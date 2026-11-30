@@ -4487,6 +4487,7 @@ dependencies = [
  "postgres",
  "proc-macro2",
  "rand 0.9.5",
+ "ring",
  "serde_json",
  "syn 2.0.119",
  "time",

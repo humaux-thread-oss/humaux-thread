@@ -20507,6 +20507,7 @@ modules naming it:
 - `xtask::e2e_seed`
 - `xtask::load`
 - `xtask::load_open`
+- `xtask::main`
 - `xtask::soak`
 
 ### xtask → `postgres` (normal)
@@ -20618,6 +20619,12 @@ why: source line diagnostics and opaque macro token groups
 
 modules naming it:
 - `xtask::architecture_check`
+
+### xtask → `ring` (normal)
+why: ADR-0142 test signing and adapter verification
+
+modules naming it:
+- `xtask::main`
 
 ### xtask → `humaux-maintenance` (dev)
 why: the throwaway-database guard (test-support feature) the lane and seed tests share with the moved migrate tests
