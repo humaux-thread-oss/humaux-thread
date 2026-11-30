@@ -108,6 +108,13 @@ class HookTransport(unittest.TestCase):
                 self.assertEqual((wire, receipt["status"]), (None, "event_omitted"))
         self.assertEqual(self.server.calls, [])
 
+    def test_base_hash_mismatch_refuses_registration(self):
+        wire, receipt = session_start(
+            self.event, {**self.plan, "base_sha256": digest(b"stale base")}, "dummy-key",
+        )
+        self.assertEqual((wire, receipt["status"]), (None, "base_unestablished"))
+        self.assertEqual(self.server.calls, [])
+
     def test_retirement_rechecks_oauth_before_emission(self):
         self.server.blocked = "retire"
         wire, receipt = session_start(self.event, self.plan, "dummy-key")

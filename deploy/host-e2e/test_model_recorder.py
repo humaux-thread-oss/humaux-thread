@@ -237,6 +237,7 @@ class RecorderTest(unittest.TestCase):
                         server.shutdown()
                         thread.join()
                 first = json.loads((evidence / "0001.json").read_text())
+                self.assertEqual(first["request_id"], "0001")
                 self.assertEqual(first["startup_delivery"]["status"], expected)
                 self.assertEqual(first["body_sha256"], hashlib.sha256(raw).hexdigest())
                 second = json.loads((evidence / "0002.json").read_text())

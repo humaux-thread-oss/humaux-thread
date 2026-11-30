@@ -269,7 +269,8 @@ class Handler(BaseHTTPRequestHandler):
         stem = f"{self.server.requests:04}"
         (self.server.evidence / f"{stem}.body").write_bytes(raw)
         metadata = {
-            "method": self.command, "target": self.path, "turn": turn, "received_unix_ns": received,
+            "request_id": stem, "method": self.command, "target": self.path,
+            "turn": turn, "received_unix_ns": received,
             "body_sha256": hashlib.sha256(raw).hexdigest(),
             "headers": [(name, value) for name, value in self.headers.raw_items()
                         if name.lower() not in CREDENTIAL_HEADERS],
