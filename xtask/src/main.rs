@@ -88,12 +88,67 @@ fn main() -> std::process::ExitCode {
         Some("known-red") => known_red::run(&args[2..]),
         Some("dep-map") => dep_map::run(&args[2..]),
         Some("deploy-env") => dep_map::run_deploy_env(&args[2..]),
+        Some("startup-adapter-crypto") => match startup_adapter_crypto(&args[2..]) {
+            Ok(()) => 0,
+            Err(message) => {
+                eprintln!("{message}");
+                1
+            }
+        },
         _ => {
             eprintln!(
-                "usage: cargo xtask <vocab-check|architecture-check|mechanism-registry|migration-rehearsal|metrics-registry|contract-impact|mcp-contract-lock|config-check|rls-check|schedule-register|threshold-shape|benchset-declaration|gate-registry|dod-check|phase-check|r4-fault-manifest|direction-table|card-version|migrate|e2e-seed|e2e-onboard|member|projection-serve|serial-lane|soak|load|load-open|gate-truth|known-red|dep-map|deploy-env>"
+                "usage: cargo xtask <vocab-check|architecture-check|mechanism-registry|migration-rehearsal|metrics-registry|contract-impact|mcp-contract-lock|config-check|rls-check|schedule-register|threshold-shape|benchset-declaration|gate-registry|dod-check|phase-check|r4-fault-manifest|direction-table|card-version|migrate|e2e-seed|e2e-onboard|member|projection-serve|serial-lane|soak|load|load-open|gate-truth|known-red|dep-map|deploy-env|startup-adapter-crypto>"
             );
             2
         }
     };
     std::process::ExitCode::from(u8::try_from(code).unwrap_or(1))
+}
+
+fn startup_adapter_crypto(args: &[String]) -> Result<(), &'static str> {
+    use std::io::{Read, Write};
+
+    use ring::rand::SystemRandom;
+    use ring::signature::{ED25519, Ed25519KeyPair, KeyPair, UnparsedPublicKey};
+
+    let [command] = args else {
+        return Err("expected test-sign or verify");
+    };
+    let mut input = Vec::new();
+    let mut stdin = std::io::stdin().lock();
+    match command.as_str() {
+        "test-sign" => {
+            let secret = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new())
+                .map_err(|_| "test key generation failed")?;
+            let key = Ed25519KeyPair::from_pkcs8(secret.as_ref())
+                .map_err(|_| "test key construction failed")?;
+            let mut stdout = std::io::stdout().lock();
+            stdout
+                .write_all(key.public_key().as_ref())
+                .and_then(|()| stdout.flush())
+                .map_err(|_| "could not send test public key")?;
+            stdin
+                .read_to_end(&mut input)
+                .map_err(|_| "could not read test messages")?;
+            let messages: Vec<String> =
+                serde_json::from_slice(&input).map_err(|_| "invalid test messages")?;
+            for message in messages {
+                stdout
+                    .write_all(key.sign(message.as_bytes()).as_ref())
+                    .map_err(|_| "could not send test signature")?;
+            }
+            Ok(())
+        }
+        "verify" => {
+            stdin
+                .read_to_end(&mut input)
+                .map_err(|_| "could not read signature input")?;
+            let (key, remaining) = input.split_at_checked(32).ok_or("missing public key")?;
+            let (signature, message) = remaining.split_at_checked(64).ok_or("missing signature")?;
+            UnparsedPublicKey::new(&ED25519, key)
+                .verify(message, signature)
+                .map_err(|_| "Ed25519 signature rejected")
+        }
+        _ => Err("expected test-sign or verify"),
+    }
 }

@@ -135,10 +135,22 @@ jobs:
 
       # Toolchain, cache, gitleaks fixture and the runbook §2 cluster provisioning live in one
       # composite action so the `live` job below provisions its cluster the same way.
-      - name: Verify startup adapter framing and signed lifecycle
-        run: python3 -B -m unittest discover -v -s clients/startup_adapter
-
       - uses: ./.github/actions/setup
+
+      - name: Verify release archive contains the shared startup policy
+        shell: bash
+        run: |
+          set -euo pipefail
+          allowlist=$(sed -n '/^ALLOWLIST="/{s/^ALLOWLIST="//;s/"$//;p;}' deploy/release/build.sh)
+          test -n "$allowlist"
+          read -r -a paths <<< "$allowlist"
+          git archive --format=tar HEAD -- "${paths[@]}" | tar -tf - > "$RUNNER_TEMP/startup-release-paths"
+          grep -Fx 'config/startup_reference.json' "$RUNNER_TEMP/startup-release-paths"
+
+      - name: Verify startup adapter framing and signed lifecycle
+        run: |
+          cargo build --locked -p xtask
+          HUMAUX_STARTUP_CRYPTO="$PWD/target/debug/xtask" python3 -B -m unittest discover -v -s clients/startup_adapter
 
       - name: Install W2 compiler
         run: rustup toolchain install nightly-2026-11-23 --profile minimal -c rustc-dev

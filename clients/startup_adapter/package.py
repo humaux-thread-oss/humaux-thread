@@ -1,8 +1,9 @@
-"""Publish test artifacts and manage the active ADR-0142 adapter profile."""
+"""ADR-0142 startup hook composition and signed profile activation."""
 
 import argparse
 import base64
 import fcntl
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -10,22 +11,113 @@ import re
 import subprocess
 import tempfile
 
-from adapter import compose, digest, encode
+
+POLICY_PATH = Path(__file__).resolve().parents[2] / "config/startup_reference.json"
+PACKAGE_FORMAT = "humaux-host-adapter-v2"
+PROFILE = "session-start-json-v1"
 
 
 class Refused(ValueError):
     pass
 
 
-def openssl(*args, data=None):
-    run = subprocess.run(["openssl", *args], input=data, capture_output=True, check=False)
-    if run.returncode != 0:
-        raise Refused("OpenSSL rejected the key or signature")
-    return run.stdout
+def digest(data):
+    return sha256(data).hexdigest()
+
+
+def encode(value):
+    return json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True,
+                      separators=(",", ":")).encode("utf-8")
+
+
+def reference_text(title, items):
+    # ADR-0142 H3: retrieved strings cannot construct a new control frame.
+    data = encode({"items": items, "title": title}).decode()
+    for char in ("<", ">", "\u2028", "\u2029"):
+        data = data.replace(char, f"\\u{ord(char):04x}")
+    return f"\n<humaux-reference-data>\n{data}\n</humaux-reference-data>\n"
+
+
+def hook_frames(host, text):
+    wire = encode({"hookSpecificOutput": {
+        "hookEventName": "SessionStart", "additionalContext": text,
+    }}) + b"\n"
+    if host == "H-01":
+        model = f"<system-reminder>\n{text}\n</system-reminder>".encode()
+    elif host == "H-02":
+        model = encode({"type": "message", "role": "developer", "content": [
+            {"type": "input_text", "text": text},
+        ]})
+    else:
+        raise Refused("unsupported startup host")
+    return wire, model
+
+
+def compose(base, base_status, reference, read_receipt, *, server_clipped, policy, host):
+    receipt = {
+        "base_sha256": digest(base), "reference_sha256": None,
+        "hook_output_sha256": None, "model_template_sha256": None,
+        "host": host, "token_basis": "byte_bpe_utf8_upper_bound",
+        "included": 0, "omitted_items": 0, "omitted_tokens": 0,
+        "server_clipped": server_clipped, "token_upper_bound": 0, "status": base_status,
+    }
+    if base_status != "established":
+        return base, None, receipt
+    if reference is None:
+        receipt["status"] = "server_clipped" if server_clipped else read_receipt["outcome"]
+        return base, None, receipt
+
+    reference_sha = digest(reference)
+    if read_receipt["outcome"] != "included" or read_receipt["package_sha256"] != reference_sha:
+        receipt["status"] = "reference_mismatch"
+        return base, None, receipt
+    receipt["reference_sha256"] = reference_sha
+    token_limit = min(policy["max_tokens"], read_receipt["supplemental_tokens"])
+    receipt["token_limit"] = token_limit
+    if token_limit <= 0:
+        receipt["status"] = "no_budget"
+        return base, None, receipt
+    if host not in {"H-01", "H-02"}:
+        receipt["status"] = "budget_unknown"
+        return base, None, receipt
+
+    section = json.loads(reference)["reference"]
+    candidates = section["items"]
+    items = []
+    wire = model = None
+    for item in candidates:
+        if len(items) >= policy["max_items"]:
+            receipt["omitted_items"] += 1
+            continue
+        candidate_wire, candidate_model = hook_frames(host, reference_text(section["title"], [*items, item]))
+        # ADR-0142 H3: literal byte-level BPE starts at one token per byte and only merges.
+        upper_bound = max(len(candidate_wire), len(candidate_model))
+        if upper_bound > token_limit:
+            receipt["omitted_tokens"] += 1
+            continue
+        items.append(item)
+        wire, model = candidate_wire, candidate_model
+        receipt["token_upper_bound"] = upper_bound
+
+    receipt.update(included=len(items), status=(
+        "clipped" if wire and (len(items) < len(candidates) or server_clipped)
+        else "included" if wire
+        else "no_fit" if candidates
+        else "no_hits"
+    ))
+    if wire is not None:
+        receipt.update(hook_output_sha256=digest(wire), model_template_sha256=digest(model))
+    return base, wire, receipt
+
+
+def crypto_command(tool, action):
+    if not tool.is_absolute():
+        raise Refused("crypto tool requires an absolute path")
+    return [str(tool), "startup-adapter-crypto", action]
 
 
 def signed_message(manifest):
-    return b"humaux.host-adapter.v1\n" + encode(manifest)
+    return b"humaux.host-adapter.v2\n" + encode(manifest)
 
 
 def contract_hash(value):
@@ -38,7 +130,7 @@ def check_manifest(manifest):
     fields = {"format", "adapter", "version", "server_contract_sha256", "signer_sha256", "profile"}
     if not isinstance(manifest, dict) or set(manifest) != fields:
         raise Refused("invalid manifest fields")
-    if manifest["format"] != "humaux-host-adapter-v1" or manifest["profile"] != "utf8-json-suffix-v1":
+    if manifest["format"] != PACKAGE_FORMAT or manifest["profile"] != PROFILE:
         raise Refused("unsupported adapter format or profile")
     if not isinstance(manifest["adapter"], str) or not re.fullmatch("[a-z0-9][a-z0-9-]*", manifest["adapter"]):
         raise Refused("invalid adapter identity")
@@ -49,35 +141,39 @@ def check_manifest(manifest):
 
 
 def public_fingerprint(public_key):
-    der = openssl("pkey", "-pubin", "-outform", "DER", data=public_key)
-    if len(der) != 44 or not der.startswith(bytes.fromhex("302a300506032b6570032100")):
-        raise Refused("trust key must be Ed25519")
-    return digest(der)
+    if len(public_key) != 32:
+        raise Refused("trust key must be a raw Ed25519 public key")
+    return digest(public_key)
 
 
-def publish_test(adapter, versions, contract):
-    """Each call generates one ephemeral Ed25519 test key in memory."""
-    private_key = openssl("genpkey", "-algorithm", "ED25519")
-    public_key = openssl("pkey", "-pubout", data=private_key)
-    fingerprint = public_fingerprint(public_key)
-    artifacts = []
-    with tempfile.TemporaryDirectory() as temp:
-        message = Path(temp) / "message"
-        for version in versions:
-            manifest = {
-                "format": "humaux-host-adapter-v1", "adapter": adapter, "version": version,
+def publish_test(adapter, versions, contract, crypto_tool):
+    with subprocess.Popen(crypto_command(crypto_tool, "test-sign"), stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE) as signer:
+        public_key = signer.stdout.read(32)
+        try:
+            fingerprint = public_fingerprint(public_key)
+            manifests = [{
+                "format": PACKAGE_FORMAT, "adapter": adapter, "version": version,
                 "server_contract_sha256": contract, "signer_sha256": fingerprint,
-                "profile": "utf8-json-suffix-v1",
-            }
-            check_manifest(manifest)
-            message.write_bytes(signed_message(manifest))
-            signature = openssl("pkeyutl", "-sign", "-rawin", "-inkey", "/dev/stdin",
-                                "-in", str(message), data=private_key)
-            artifacts.append(encode({"manifest": manifest, "signature": base64.b64encode(signature).decode()}))
+                "profile": PROFILE,
+            } for version in versions]
+            for manifest in manifests:
+                check_manifest(manifest)
+        except Refused:
+            signer.communicate()
+            raise
+        messages = [signed_message(manifest).decode() for manifest in manifests]
+        signatures, _ = signer.communicate(encode(messages))
+        if signer.returncode != 0 or len(signatures) != 64 * len(manifests):
+            raise Refused("test signature generation failed")
+    artifacts = []
+    for index, manifest in enumerate(manifests):
+        signature = signatures[index * 64:(index + 1) * 64]
+        artifacts.append(encode({"manifest": manifest, "signature": base64.b64encode(signature).decode()}))
     return public_key, artifacts
 
 
-def verified_manifest(artifact, *, trust_key, expected_contract):
+def verified_manifest(artifact, *, trust_key, expected_contract, crypto_tool):
     envelope = json.loads(artifact)
     if not isinstance(envelope, dict) or set(envelope) != {"manifest", "signature"}:
         raise Refused("invalid adapter envelope")
@@ -87,45 +183,43 @@ def verified_manifest(artifact, *, trust_key, expected_contract):
     check_manifest(manifest)
     if manifest["signer_sha256"] != public_fingerprint(trust_key):
         raise Refused("untrusted signer")
-    with tempfile.TemporaryDirectory() as temp:
-        directory = Path(temp)
-        (directory / "key").write_bytes(trust_key)
-        (directory / "signature").write_bytes(base64.b64decode(envelope["signature"], validate=True))
-        (directory / "message").write_bytes(signed_message(manifest))
-        openssl("pkeyutl", "-verify", "-pubin", "-rawin", "-inkey", str(directory / "key"),
-                "-sigfile", str(directory / "signature"), "-in", str(directory / "message"))
+    signature = base64.b64decode(envelope["signature"], validate=True)
+    if len(signature) != 64:
+        raise Refused("invalid Ed25519 signature size")
+    result = subprocess.run(crypto_command(crypto_tool, "verify"),
+                            input=trust_key + signature + signed_message(manifest),
+                            capture_output=True, check=False)
+    if result.returncode != 0:
+        raise Refused("Ed25519 signature rejected")
     if manifest["server_contract_sha256"] != contract_hash(expected_contract):
         raise Refused("server contract mismatch")
     return manifest
 
 
-def witness(artifact, trust_key, expected_contract):
+def witness(artifact, **trust):
     if artifact is None:
         return None
     raw = artifact.encode("utf-8")
-    return {
-        "manifest": verified_manifest(raw, trust_key=trust_key, expected_contract=expected_contract),
-        "artifact_sha256": digest(raw),
-    }
+    return {"manifest": verified_manifest(raw, **trust), "artifact_sha256": digest(raw)}
 
 
-def active_profile(state_path, *, trust_key, expected_contract):
-    state = json.loads(state_path.read_bytes())
-    return witness(state["active"], trust_key, expected_contract)
+def active_profile(state_path, **trust):
+    return witness(json.loads(state_path.read_bytes())["active"], **trust)
 
 
-def compose_active(state_path, base, base_status, reference, read_receipt, *,
-                   trust_key, expected_contract, tokenizer, count_tokens, server_clipped):
-    active = active_profile(state_path, trust_key=trust_key, expected_contract=expected_contract)
-    policy = json.loads(Path(__file__).with_name("policy.json").read_bytes())
-    request, receipt = compose(base, base_status, reference, read_receipt, policy=policy,
-                               tokenizer=tokenizer, count_tokens=count_tokens, server_clipped=server_clipped)
+def compose_active(state_path, base, base_status, reference, read_receipt, *, host,
+                   server_clipped, trust_key, expected_contract, crypto_tool):
+    active = active_profile(state_path, trust_key=trust_key, expected_contract=expected_contract,
+                            crypto_tool=crypto_tool)
+    policy = json.loads(POLICY_PATH.read_bytes())
+    ordinary, hook_output, receipt = compose(
+        base, base_status, reference, read_receipt, policy=policy, host=host, server_clipped=server_clipped,
+    )
     receipt["adapter"] = active
-    return request, receipt
+    return ordinary, hook_output, receipt
 
 
-def activate(state_path, action, *, artifact, trust_key, expected_contract):
-    """Serialize changes and atomically replace both active and rollback slots."""
+def activate(state_path, action, *, artifact, **trust):
     if action not in {"install", "upgrade", "rollback"}:
         raise Refused("unknown operation")
     if (artifact is None) != (action == "rollback"):
@@ -137,9 +231,9 @@ def activate(state_path, action, *, artifact, trust_key, expected_contract):
             "active": None, "previous": None,
         }
         current = state["active"]
-        before = witness(current, trust_key, expected_contract)
+        before = witness(current, **trust)
         next_artifact = state["previous"] if action == "rollback" else artifact.decode("utf-8")
-        after = witness(next_artifact, trust_key, expected_contract)
+        after = witness(next_artifact, **trust)
         if after is None or (before is None) != (action == "install"):
             raise Refused("invalid transition")
         if before:
@@ -162,6 +256,8 @@ def activate(state_path, action, *, artifact, trust_key, expected_contract):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--crypto-tool", type=Path, required=True,
+                        help="absolute path to the trusted workspace xtask binary")
     commands = parser.add_subparsers(dest="action", required=True)
     publish = commands.add_parser("publish-test")
     publish.add_argument("--adapter", required=True)
@@ -180,14 +276,15 @@ def main():
         if args.action == "publish-test":
             if len(set(args.version)) != len(args.version):
                 raise Refused("duplicate versions")
-            public_key, artifacts = publish_test(args.adapter, args.version, args.contract)
+            public_key, artifacts = publish_test(args.adapter, args.version, args.contract, args.crypto_tool)
             args.out.mkdir()
             (args.out / "test-publisher.pub").write_bytes(public_key)
             for version, artifact in zip(args.version, artifacts, strict=True):
                 with (args.out / f"{version}.json").open("xb") as destination:
                     destination.write(artifact)
         else:
-            trust = {"trust_key": args.trust_key.read_bytes(), "expected_contract": args.contract}
+            trust = {"trust_key": args.trust_key.read_bytes(), "expected_contract": args.contract,
+                     "crypto_tool": args.crypto_tool}
             if args.action == "inspect":
                 result = active_profile(args.state, **trust)
             else:

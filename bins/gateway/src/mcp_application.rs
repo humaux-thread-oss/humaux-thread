@@ -323,7 +323,9 @@ impl TrustedKickoff {
         ])
         .to_string();
         let reference_clipped = section.as_ref().is_some_and(|section| section.clipped);
-        let section = section.map(|section| json!({"reference": section.content}).to_string());
+        let section = section
+            .and_then(|section| section.content)
+            .map(|content| json!({"reference": content}).to_string());
         StartupRead {
             receipt: StartupReadReceipt {
                 request_id: request.request_id(),
@@ -1185,7 +1187,10 @@ impl GatewayMcpApplication {
                 )
                 .await
                 {
-                    Ok(section) => (Some(section), StartupReadOutcome::Included),
+                    Ok(section) if section.content.is_some() => {
+                        (Some(section), StartupReadOutcome::Included)
+                    }
+                    Ok(section) => (Some(section), StartupReadOutcome::Omitted),
                     Err(_) => (None, StartupReadOutcome::Omitted),
                 }
             }
@@ -1236,9 +1241,12 @@ impl GatewayMcpApplication {
         )
         .await;
         let reason = match section {
-            Ok(section) => {
+            Ok(recall::StartupReferenceSection {
+                content: Some(content),
+                ..
+            }) => {
                 let mut value = base.structured_content.clone();
-                value["reference"] = section.content;
+                value["reference"] = content;
                 if let Ok(augmented) = self
                     .catalog
                     .validate_output(ToolName::Context, &value)
@@ -1248,6 +1256,7 @@ impl GatewayMcpApplication {
                 }
                 "reference_invalid"
             }
+            Ok(_) => "reference_budget",
             Err(reason) => reason,
         };
         match reason {

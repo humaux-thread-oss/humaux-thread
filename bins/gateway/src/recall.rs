@@ -568,14 +568,14 @@ struct StartupBudgetPolicy {
 
 fn startup_budget_policy() -> &'static StartupBudgetPolicy {
     static POLICY: std::sync::LazyLock<StartupBudgetPolicy> = std::sync::LazyLock::new(|| {
-        serde_json::from_str(include_str!("../../../clients/startup_adapter/policy.json"))
+        serde_json::from_str(include_str!("../../../config/startup_reference.json"))
             .expect("ADR-0142 checked-in startup budget")
     });
     &POLICY
 }
 
 pub(crate) struct StartupReferenceSection {
-    pub content: Value,
+    pub content: Option<Value>,
     pub clipped: bool,
 }
 const STARTUP_MAX_BYTES: usize = 1200;
@@ -614,7 +614,10 @@ pub(crate) async fn startup_reference(
     let section = json!({"title": "参考", "items": []});
     let framing_bytes = json!({"reference": &section}).to_string().len();
     if item_limit == 0 || byte_limit <= framing_bytes {
-        return Err("reference_budget");
+        return Ok(StartupReferenceSection {
+            content: None,
+            clipped: true,
+        });
     }
     if requested.project_id.is_none() && task_id.is_none() {
         return Err("reference_project_unresolved");
@@ -745,15 +748,12 @@ fn render_startup_items(
         items.push(item);
         bytes = next;
     }
-    if items.is_empty() {
-        return Err(if budget_clipped {
-            "reference_budget"
-        } else {
-            "reference_no_hits"
-        });
+    let content = (!items.is_empty()).then_some(section);
+    if content.is_none() && !budget_clipped {
+        return Err("reference_no_hits");
     }
     Ok(StartupReferenceSection {
-        content: section,
+        content,
         clipped: budget_clipped,
     })
 }
@@ -769,6 +769,35 @@ mod tests {
     use humaux_retrieval::rerank::ModelIdentity;
     use serde_json::json;
     use std::collections::HashMap;
+
+    #[test]
+    fn startup_reference_distinguishes_full_clipping_from_no_hits() {
+        let section = json!({"title": "参考", "items": []});
+        let framing_bytes = json!({"reference": &section}).to_string().len();
+        let max_items = startup_budget_policy().max_items;
+        let returned = json!({"items": [{"kind":"memory", "content":"oversized"}]});
+        let clipped = render_startup_items(
+            returned,
+            section.clone(),
+            framing_bytes,
+            max_items,
+            framing_bytes + 1,
+        )
+        .expect("full clipping keeps its receipt");
+        assert!(clipped.clipped);
+        assert!(clipped.content.is_none());
+        assert_eq!(
+            render_startup_items(
+                json!({"items": []}),
+                section,
+                framing_bytes,
+                max_items,
+                framing_bytes + 1,
+            )
+            .err(),
+            Some("reference_no_hits")
+        );
+    }
 
     const HASH: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
