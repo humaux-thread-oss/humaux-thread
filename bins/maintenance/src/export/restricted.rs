@@ -479,6 +479,12 @@ impl Admission {
         let mut txn = db
             .transaction()
             .map_err(|_| fail("cannot start restricted import"))?;
+        txn.batch_execute(
+            "SET LOCAL log_min_messages TO panic;
+             SET LOCAL log_min_error_statement TO panic;
+             SET LOCAL log_statement TO none",
+        )
+        .map_err(|_| fail("cannot protect restricted scratch diagnostics"))?;
         if private_json::<Binding>(&self.authority.join("binding.json"))? != self.target {
             return Err(fail(
                 "target rotation binding changed during scratch restore",

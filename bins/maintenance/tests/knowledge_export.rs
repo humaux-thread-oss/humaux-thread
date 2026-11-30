@@ -261,6 +261,7 @@ printf '%s\n' "$1"
     elsif ($mode eq "singleton") { delete $p->{credential_pepper_state}; }
     elsif ($mode eq "future") { $key->{pepper_epoch} = 1; }
     elsif ($mode eq "count") { pop @{$p->{api_keys}}; }
+    elsif ($mode eq "binding") { $key->{tenant_security_epoch} = undef; }
     else { die "unknown fixture fault"; }
     print encode_json($p);
 ' "$(cat "$dir/fault")"
@@ -404,6 +405,24 @@ for fault in extra type required singleton future count; do
     esac
 done
 : > "$root/dr-auth/fault"
+cat > "$root/bin/pg_ctl" <<'SH'
+#!/bin/bash
+set -e
+bin=${0%/*}
+if [ "${!#}" = stop ] && grep -aqE 'verifier-witness|(af){32}' "${2%/data}/postgres.log"; then
+    touch "${bin%/*}/handoff/sensitive-log"
+fi
+exec /usr/lib/postgresql/19/bin/pg_ctl "$@"
+SH
+chmod 755 "$root/bin/pg_ctl"
+printf binding > "$root/dr-auth/fault"
+PATH="$root/bin:$PATH" refuse 'restricted rows failed scratch import or violated pinned binding constraints' verify
+if [ -e "$root/handoff/sensitive-log" ]; then
+    echo 'scratch constraint diagnostic leaked a synthetic verifier witness' >&2
+    exit 1
+fi
+: > "$root/dr-auth/fault"
+rm "$root/bin/pg_ctl"
 for binding in missing higher lower version previous rotating; do
     case "$binding" in
         missing) rm "$root/dr-auth/binding.json" ;;
