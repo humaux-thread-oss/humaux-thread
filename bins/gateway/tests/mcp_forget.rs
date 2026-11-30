@@ -2562,6 +2562,27 @@ fn assert_retirement_permission_and_rollback(h: &mut Handle, reservation: Uuid, 
     assert_eq!(error.code().unwrap().code(), "42501");
     txn.rollback().unwrap();
 
+    let mut txn = h.admin.transaction().unwrap();
+    txn.batch_execute(
+        "REVOKE EXECUTE ON FUNCTION private.purge_evidence_closure(uuid) FROM role_migration_owner;
+         SET LOCAL ROLE role_maintenance",
+    )
+    .unwrap();
+    set_purge_tenant(&mut txn, tenant).unwrap();
+    let error = txn.query_one(PURGE_MEMORY, &[&request]).unwrap_err();
+    let denied = error.as_db_error().unwrap();
+    assert_eq!(denied.code().code(), "42501");
+    assert_eq!(
+        denied.message(),
+        "permission denied for function purge_evidence_closure"
+    );
+    eprintln!(
+        "revoked owner EXECUTE: {} {}",
+        denied.code().code(),
+        denied.message()
+    );
+    txn.rollback().unwrap();
+
     assert_unproved_retirement_pairs(h, reservation, request);
 
     // ADR-0092 D-C: a fault between the writes must roll back the first update and the event.

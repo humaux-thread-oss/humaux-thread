@@ -5030,6 +5030,18 @@ pub fn check_maintenance_doors(client: &mut impl GenericClient) -> GateResult {
         "search_path=pg_catalog",
         &[],
     );
+    match client.query_one(
+        "SELECT has_function_privilege($1::text, $2::text, 'EXECUTE')",
+        &[&OWNER_ROLE, &RETIRE_FINGERPRINT_FN],
+    ) {
+        Ok(row) if !row.get::<_, bool>(0) => problems.push(format!(
+            "{RETIRE_FINGERPRINT_FN}/{OWNER_ROLE}: expected EXECUTE=true, actual false"
+        )),
+        Ok(_) => {}
+        Err(error) => problems.push(format!(
+            "{RETIRE_FINGERPRINT_FN}/{OWNER_ROLE}: EXECUTE probe failed: {error}"
+        )),
+    }
     for (function, executors) in [
         (PURGE_DELETION_REQUEST_FN, ONBOARDING_EXECUTORS),
         (RETIRE_FINGERPRINT_FN, &[][..]),
@@ -8177,6 +8189,41 @@ mod tests {
             }
         }
         assert!(undetected.is_empty(), "undetected: {undetected:?}");
+    }
+
+    #[test]
+    fn ledger_retirement_door_requires_owner_execute() {
+        txn_or_skip!(client, txn);
+        let database: String = txn
+            .query_one("SELECT current_database()::text", &[])
+            .unwrap()
+            .get(0);
+        assert!(
+            humaux_testkit::disposable::is_disposable(&database),
+            "{database}"
+        );
+        let clean = check_maintenance_doors(&mut txn);
+        assert_eq!(clean.status, GateStatus::Pass, "{}", clean.detail);
+
+        txn.batch_execute(
+            "SAVEPOINT owner_execute_fault;
+             REVOKE EXECUTE ON FUNCTION private.purge_evidence_closure(uuid) FROM role_migration_owner",
+        )
+        .unwrap();
+        let red = check_maintenance_doors(&mut txn);
+        println!("owner EXECUTE revoked => {:?}: {}", red.status, red.detail);
+        txn.batch_execute(
+            "ROLLBACK TO SAVEPOINT owner_execute_fault; RELEASE SAVEPOINT owner_execute_fault",
+        )
+        .unwrap();
+        let restored = check_maintenance_doors(&mut txn);
+        assert_eq!(restored.status, GateStatus::Pass, "{}", restored.detail);
+        assert_eq!(red.status, GateStatus::Fail, "{}", red.detail);
+        assert!(
+            red.detail.contains("private.purge_evidence_closure(uuid)/role_migration_owner: expected EXECUTE=true, actual false"),
+            "{}",
+            red.detail
+        );
     }
 
     /// T-R1 (ADR-0062 D-R, ruling E11): inside a never-committed transaction, (1) a table DELETE grant to
