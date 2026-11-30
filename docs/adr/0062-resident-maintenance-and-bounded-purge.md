@@ -390,12 +390,24 @@ counter higher) and the mutation rows `maint_label`, `maint_cmp`, `maint_absent`
   Retention leaves strict-prefix and public-guard authority intact. For whole-tenant erasure, ADR-0092 D-E
   retires that tenant's retention obligation. Its request-scoped purge physically clears the anchors and their
   outbox rows and records the anchor count and clearance generation in the erasure ledger.
+  For the separate settled fingerprint exception in ADR-0092 D-C (issue #73), only the request-scoped
+  `control.purge_deletion_request(request_id)` owner door may change `request_fingerprint` and its explicit retirement
+  state in `control.operation_receipts` and `control.usage_reservations`. For these columns the door allows only the
+  one-time retirement of both fingerprints with their payload-free event in the same transaction. It derives the rows from the confirmed
+  frozen targets and rechecks the exact COMMITTED/CONSUMED association under the existing key locks. The caller supplies
+  only the erasure request ID. [S13–S16, LEDGER-ERASURE-WEBGPT]
 - **E12** The 300 ms first-page bar is not met on this host and moves unrelaxed to card 35b; T-K5 asserts regression
   bars instead (§Known limits, E12).
 - **E13** LOST reads in recall as `points_unsettled` + 1 and `completeness_ratio < 1` until the reissue settles; no
   degrade code (D-L).
 
 ## Privilege expansions (ruling E9), enumerated
+- Issue #73 design contract: `role_migration_owner` owns the `SECURITY DEFINER` door with a fixed trusted
+  `search_path` and `pg_temp` last. Revoke PUBLIC EXECUTE and admit only `role_maintenance` as the runtime caller.
+  The column exception is internal to that door and covers only the fingerprint and retirement representation on
+  each table. Keep direct DML grants and existing reservation lifecycle privileges intact. Preserve keys and
+  settlement fields. Pin the EXECUTE and column boundaries in rls-check and prove refusals in G-M19-6.
+  [S14–S16, LEDGER-ERASURE-WEBGPT]
 - 0214: `control.maintenance_tenant_page(uuid,integer)` (a read of tenant ids); SELECT on `ops.maintenance_receipts`.
 - 0218: the four DELETE doors of D-E (EXECUTE `role_maintenance`). No table grant changed; no non-owner role holds
   DELETE or TRUNCATE anywhere.

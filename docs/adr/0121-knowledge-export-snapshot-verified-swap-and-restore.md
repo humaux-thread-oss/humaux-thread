@@ -121,6 +121,15 @@ authoritative confirmation inventory and continuous journal coverage and resolve
 D-C. Replay the covered tail after `erasure_journal_upto` and the exported nonterminal requests through the real
 request-scoped purge door, then verify the live census before reopening.
 
+For issue #73, DR-01b must prove restored suppression of both retired key identities and retirement of any
+restored exact COMMITTED/CONSUMED pairs under ADR-0092 D-C. The knowledge export excludes
+`control.operation_receipts` and `control.usage_reservations`. Their absence from a restored export therefore
+cannot establish that either key is available for execution. Prove both keys remain occupied from authoritative
+recovery evidence before either retry entry opens. Unknown confirmation inventory, incomplete journal coverage,
+unresolved target association, or unproved key occupancy keeps serving and processing closed. Check separately
+for fingerprint copies still recoverable from older backup/WAL or external stores. Any unresolved in-scope
+copy or missing DR-01b proof blocks the second receipt. [S5–S8, S13, S17, LEDGER-ERASURE-WEBGPT]
+
 ### D-F The drill is a scratch postmaster inside the `dr` sidecar, with no Docker socket
 
 The `dr` target is rebuilt FROM the pg image (the same PG 18.6 `pg_dump`/`pg_restore`/`initdb` as the server) plus
@@ -232,6 +241,7 @@ Planned and tri-state (§57.1); none exists here. DB/compose tests treat a missi
 | G-M23-5 integrity | same | flip one byte; delete one file; edit a manifest count | verify refuses, no `VERIFIED`, `current` unchanged (note :172) |
 | G-M23-6 one snapshot | same, concurrent-writer fixture | count rows in a separate txn | manifest counts ≠ restored counts (note :173) |
 | G-M23-7 no resurrection | `bins/maintenance/tests/restore_erasure.rs` (shared G-M19-10) | skip journal re-apply; open serving first | deleted tenant readable after restore (note :174) |
+| G-M23-7 settled fingerprint recovery | same (ADR-0092 ledger fingerprint acceptance) | In separate runs, truncate the tail and recompute its digest, lose the independent confirmation inventory, drop a retired key, bypass replay, or retain a fingerprint copy. [S5–S8, S13, S17, LEDGER-ERASURE-WEBGPT] | Early open, either old key replaying as new, or a second receipt without copy clearance fails its own assertion. After full replay and coverage verification, both old keys return the fixed terminal response and an unrelated authorized key still works. |
 | G-M23-8 drill isolation | `crates/testkit/tests/disposable_guard.rs` (extend) | point drill at the live DSN | drill runs instead of refusing (note :175) |
 | G-M23-9 Qdrant from PG | `bins/maintenance/tests/restore_rebuild.rs` (stub embedder) | skip one stream; wrong fingerprint | A2 visible ≠ expected; switch refused (note :176) |
 | G-M23-11 schedule runs | `bins/maintenance/tests/dr_serve.rs` + promtool | disable the export task | no `VERIFIED` in 26 h → `KnowledgeExportStale` fires; test red (note :178) |
