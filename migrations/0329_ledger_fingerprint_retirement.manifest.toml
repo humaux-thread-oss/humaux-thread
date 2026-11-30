@@ -1,0 +1,35 @@
+migration_id = "0329_ledger_fingerprint_retirement"
+class = "EXPAND_CONTRACT"
+
+precheck = """
+SELECT to_regprocedure('control.purge_deletion_request(uuid)') IS NOT NULL
+   AND to_regprocedure('private.purge_evidence_closure(uuid)') IS NOT NULL
+   AND to_regprocedure('private.evidence_closure_fingerprint_pending(uuid,uuid[])') IS NOT NULL
+   AND NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid IN ('control.operation_receipts'::regclass,
+       'control.usage_reservations'::regclass) AND attname = 'fingerprint_retired_by' AND NOT attisdropped)
+"""
+
+postcheck = """
+SELECT 2 = (SELECT count(*) FROM pg_constraint WHERE convalidated AND
+   (conrelid, conname) IN (('control.operation_receipts'::regclass, 'operation_receipt_fingerprint_state'),
+                          ('control.usage_reservations'::regclass, 'usage_reservation_fingerprint_state')))
+   AND EXISTS (SELECT FROM pg_trigger WHERE tgrelid = 'control.usage_reservations'::regclass
+       AND tgname = 'usage_reservation_transition' AND tgtype = 23 AND tgenabled = 'O')
+   AND EXISTS (SELECT FROM pg_trigger WHERE tgrelid = 'control.deletion_requests'::regclass
+       AND tgname = 'evidence_closure_completion_guard' AND tgenabled = 'O')
+   AND EXISTS (SELECT FROM pg_proc p WHERE p.oid = 'control.purge_deletion_request(uuid)'::regprocedure
+       AND p.prosecdef AND p.proowner = 'role_migration_owner'::regrole
+       AND has_function_privilege('role_maintenance',p.oid,'EXECUTE')
+       AND NOT EXISTS (SELECT FROM aclexplode(p.proacl) a
+           WHERE a.grantee NOT IN (p.proowner,'role_maintenance'::regrole) OR a.is_grantable))
+   AND NOT EXISTS (
+       SELECT FROM pg_roles r
+        CROSS JOIN (VALUES ('control.operation_receipts'), ('control.usage_reservations')) AS tables(name)
+        WHERE r.rolname LIKE 'role_%' AND r.rolname <> 'role_migration_owner'
+          AND (has_column_privilege(r.rolname,tables.name,'request_fingerprint','UPDATE')
+            OR has_column_privilege(r.rolname,tables.name,'fingerprint_retired_by','UPDATE'))
+   )
+"""
+
+rollback_or_forward_fix = "Pause retirement via the maintenance purge door and forward-fix. Never reconstruct a retired fingerprint or free its key."
+backup_restore_requirement = "Deploy gateway retirement detection before invoking the retirement branch. Preserve the two occupied keys, retirement event and frozen-target proof together. Restore coverage is DR-01b."

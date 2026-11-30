@@ -1,5 +1,5 @@
 //! `maintenance::rls_check` — G80-26 (§48.2) runtime DB role invariant CI enumeration gate.
-//! Depends-on: crates=[postgres]; services=[PostgreSQL(any) r=[control.anonymous_claim_trust_authorities, control.anonymous_source_lineage, control.api_keys, control.audit_event_identity, control.billing_customers, control.billing_inbox, control.billing_payments, control.confirm_tokens, control.contribution_confirmations, control.contribution_notice_events, control.contribution_notices, control.credential_pepper_state, control.deletion_requests, control.deletion_targets, control.email_challenges, control.email_change_requests, control.entitlement_grants, control.erasure_ledger, control.mcp_connection_policies, control.mcp_connection_rules, control.mcp_group_members, control.mcp_groups, control.memberships, control.oauth_authorization_codes, control.oauth_client_registrations, control.oauth_grants, control.oauth_refresh_tokens, control.operation_receipts, control.partition_registry, control.password_credentials, control.password_reset_challenges, control.processor_models, control.provider_accounts, control.provider_billing_accounts, control.provider_billing_instruments, control.provider_endpoints, control.public_moderator_grants, control.quota_windows, control.reasoning_credential_bindings, control.reasoning_profiles, control.reasoning_route_bindings, control.reasoning_route_candidates, control.reasoning_route_domain_receipts, control.reasoning_route_policies, control.reasoning_route_profile_receipts, control.recovery_codes, control.retention_policies, control.sessions, control.subscription_events, control.subscriptions, control.team_invitations, control.usage_reservations, control.workspace_memberships, control.workspaces, coord.customer_binding_receipts, coord.startup_read_slots, coord.task_customer_bindings, coord.workspace_unfiled_projects, ops.anonymous_public_revocations, ops.backup_receipts, ops.backup_sets, ops.c36_scratch, ops.claim_derived_work, ops.contribution_execution_job_links, ops.data_disclosures, ops.deletion_plan_steps, ops.distill_calls, ops.distill_tenant_scheduler, ops.email_delivery_events, ops.email_domains, ops.email_outbox, ops.email_provider_health, ops.email_suppressions, ops.jobs, ops.maintenance_receipts, ops.mechanism_e2e_runs, ops.mechanism_observations, ops.memory_lifecycle_events, ops.model_call_identity, ops.model_call_ledger, ops.outbox, ops.private_inference_rpc_calls, ops.provider_arbiters, ops.provider_slots, ops.public_anonymous_dispatches, ops.public_release_revocations, ops.reasoning_account_health_observations, ops.reasoning_provider_health_observations, ops.repair_findings, ops.restore_drills, ops.restore_witnesses, ops.retrieval_embedding_rpc_calls, ops.retrieval_provider_budget_allocations, ops.retrieval_provider_budget_reservations, ops.retrieval_query_log, ops.schema_migrations, ops.stage_runs, ops.stage_runs_default, ops.stage_runs_p209901, ops.wal_archive_failures, ops.xtask_fx_domain_owner, ops.xtask_fx_domain_table, private.any_fourth_relation, private.artifacts, private.code_active_snapshots, private.code_edges, private.code_files, private.code_snapshots, private.code_symbols, private.comment_only, private.continuity_facet_evidence_links, private.continuity_facet_memory_links, private.continuity_facet_slots, private.continuity_facet_versions, private.continuity_projects, private.contribution_execution_future_probe, private.contribution_execution_sources, private.contribution_executions, private.curation_candidate_targets, private.curation_candidates, private.distill_candidates, private.event_identity, private.events, private.evidence_affects, private.evidence_objects, private.evidence_projects, private.evidence_sources, private.evidence_subjects, private.evidence_task_runs, private.identity_note_materializations, private.lower, private.memory_affects, private.memory_applicability, private.memory_consolidation_inputs, private.memory_consolidation_runs, private.memory_evidence, private.memory_project_revocations, private.memory_projects, private.memory_projects_live, private.memory_records, private.memory_rollup_sources, private.memory_rollup_subjects, private.memory_rollups, private.memory_subject_mentions, private.memory_subject_presence, private.memory_subject_visibility_ok, private.memory_subjects, private.memory_text_v, private.memory_version_anchors, private.note_heads, private.project_facets, private.project_subject_relations, private.project_task_relations, private.read_continuity_project_storage_v1, private.retrieval_query_sources, private.some_new_table, private.some_untracked_table, private.subject_keys, private.subject_relations, private.subject_roles, private.subjects, private.task_binding_grants, projection.card_profile_policies, projection.claim_issued_tickets, projection.embedding_fingerprints, projection.family_activations, projection.memory_vectors, projection.processing_gaps, projection.rebuild_runs, projection.rebuild_tickets, projection.retire_failed_ticket, projection.stream_checkpoints, projection.stream_log, projection.stream_point_ledger, projection.tenant_placements, projection.ticket_reissues, projection.unplaced_issued_tickets, public.anonymous_claim_trust_receipts, public.anonymous_source_authority_events, public.anonymous_source_lifecycle_events, public.claim_independence_attestations, public.claim_trust_evaluation_sources, public.claim_trust_evaluations, public.concept_labels, public.concept_relations, public.concepts, public.current_anonymous_source_objects, public.eligible_objects, public.poisoning_signals, public.unit_conditions, public.unit_fields, public.units, staging.contribution_candidate_phase9_assessments, staging.contribution_candidate_sources, staging.contribution_candidates, staging.contribution_release_sources, staging.contribution_releases, staging.sanitized_public_candidates] w=[control.partition_registry, ops.jobs, ops.outbox, private.ingest_tickets] x=[private.lock_publish_source, control.billing_append_payment, control.billing_slot_observe, control.billing_handover_subscription, control.billing_inbox_claim, control.billing_inbox_settle, control.billing_apply_subscription, control.api_key_rehash, control.assert_write_scope, control.attest_reasoning_route_health, control.audit_event_identity_claim, control.audit_event_identity_release, control.bind_reasoning_domain, control.credential_pepper_epoch, control.credential_pepper_epoch_advance, control.credential_pepper_epoch_close, control.current_reasoning_route_binding, control.ensure_admission_tier, control.ensure_user, control.entitlement_grants_for_projection, control.issue_api_key, control.login_challenge_claim, control.login_challenge_issue, control.login_challenge_settle, control.maintenance_tenant_page, control.oauth_client_lookup, control.oauth_client_register, control.oauth_code_consume, control.oauth_code_issue, control.oauth_dcr_register, control.oauth_grant_issue, control.oauth_grant_lookup, control.oauth_grant_revoke, control.oauth_refresh_family_revoke, control.oauth_refresh_rotate, control.observe_reasoning_route_health, control.onboard_tenant, control.onboard_workspace, control.partition_adopt_leaf, control.partition_catalog_fingerprint, control.partition_create_month, control.partition_drop, control.partition_drop_check, control.partition_drop_statements, control.partition_parent, control.purge_deletion_request, control.reasoning_credential_accounts, control.reasoning_profile_capabilities, control.reasoning_profile_request_extras, control.reasoning_route_health_state, control.reasoning_route_status, control.register_reasoning_profile, control.reject_partition_key_update, control.renew_quota_period, control.resolve_user_reasoning_admission, control.retention_policy_approve, control.revoke_api_key, control.session_issue, control.session_lookup, control.session_revoke, control.session_touch, control.set_reasoning_profile_enabled, control.sweep_confirm_tokens, control.write_entitlement_snapshot, ops.admin_probe_snapshot, ops.admit_distill_budget, ops.auto_redrive_schema_failed, ops.begin_call, ops.c35_fault_definer_trigger, ops.c35_fault_invoker_delete, ops.c35_fault_outbox_door, ops.claim_derived_work, ops.claim_derived_work_v2, ops.contribution_reservation_authority_validate, ops.distill_scheduler_admit, ops.distill_slots_all_bound, ops.finish_derived_work_v2, ops.health_snapshot, ops.i4_authority_scan, ops.model_call_identity_claim, ops.purge_expired_selection_snapshots, ops.purge_terminal_jobs, ops.renew_lease, ops.requeue_dead_distill, ops.tenants_active_counts, private.assert_contribution_prepared_route_shape, private.assert_current_contribution_reservation_authority, private.commit_contribution_candidate, private.complete_contribution_a_exact, private.complete_contribution_b_exact, private.compute_contribution_source_backing_closure_v1, private.contribution_eligibility, private.contribution_execution_closure_seal_immutable, private.contribution_unregistered_fixture, private.declared_project_visible, private.enqueue_contribution_execution, private.event_identity_claim, private.event_identity_release, private.evidence_closure_fingerprint_pending, private.evidence_closure_pg_census, private.evidence_purge_root, private.guard_erased_evidence_anchor, private.guard_evidence_closure_completion, private.mark_contribution_reconciliation_required, private.memory_projects_on_supersede, private.memory_subject_visibility_ok, private.publish_continuity_facet, private.purge_evidence_closure, private.read_continuity_project_storage_v1, private.register_continuity_project, private.relation_principal_is_member, private.require_contribution_execution_lease, private.require_contribution_source_manifest, private.reserve_contribution_a, private.reserve_contribution_b, private.reserve_contribution_execution_call, private.revoke_attributions_on_relation_correction, private.revoke_inherited_attributions, private.settle_contribution_job_if_live, private.settle_contribution_terminal_job, private.visibility_allowed, projection.activate_empty_family, projection.claim_issued_tickets, projection.ensure_tenant_placement, projection.issue_rebuild_tickets, projection.rebuild_close, projection.rebuild_open, projection.reissue_unsettled_tickets, projection.retire_failed_ticket, projection.stream_checkpoints_workspace_write_gate, projection.stream_log_generation_never_lost, projection.stream_log_guard_state_transition, projection.stream_log_tombstone_follows_to_generation, projection.stream_point_ledger, projection.unplaced_issued_tickets, public.guard_evaluated_source_identity, public.public_receipt_matches, public.require_trust_root_seal, staging.require_phase9_exact_assessed_storage_binding], PostgreSQL(role_gateway)]; env=[CARGO_MANIFEST_DIR, HUMAUX_GATEWAY_PG_DSN, HUMAUX_MIGRATOR_PG_DSN, HUMAUX_REQUIRE_DB, HUMAUX_TEST_PG_DSN]; modules=[maintenance::migrate]
+//! Depends-on: crates=[humaux-testkit, postgres]; services=[PostgreSQL(any) r=[control.anonymous_claim_trust_authorities, control.anonymous_source_lineage, control.api_keys, control.audit_event_identity, control.billing_customers, control.billing_inbox, control.billing_payments, control.confirm_tokens, control.contribution_confirmations, control.contribution_notice_events, control.contribution_notices, control.credential_pepper_state, control.deletion_requests, control.deletion_targets, control.email_challenges, control.email_change_requests, control.entitlement_grants, control.erasure_ledger, control.mcp_connection_policies, control.mcp_connection_rules, control.mcp_group_members, control.mcp_groups, control.memberships, control.oauth_authorization_codes, control.oauth_client_registrations, control.oauth_grants, control.oauth_refresh_tokens, control.operation_receipts, control.partition_registry, control.password_credentials, control.password_reset_challenges, control.processor_models, control.provider_accounts, control.provider_billing_accounts, control.provider_billing_instruments, control.provider_endpoints, control.public_moderator_grants, control.quota_windows, control.reasoning_credential_bindings, control.reasoning_profiles, control.reasoning_route_bindings, control.reasoning_route_candidates, control.reasoning_route_domain_receipts, control.reasoning_route_policies, control.reasoning_route_profile_receipts, control.recovery_codes, control.retention_policies, control.sessions, control.subscription_events, control.subscriptions, control.team_invitations, control.usage_reservations, control.workspace_memberships, control.workspaces, coord.customer_binding_receipts, coord.startup_read_slots, coord.task_customer_bindings, coord.workspace_unfiled_projects, ops.anonymous_public_revocations, ops.backup_receipts, ops.backup_sets, ops.c36_scratch, ops.claim_derived_work, ops.contribution_execution_job_links, ops.data_disclosures, ops.deletion_plan_steps, ops.distill_calls, ops.distill_tenant_scheduler, ops.email_delivery_events, ops.email_domains, ops.email_outbox, ops.email_provider_health, ops.email_suppressions, ops.jobs, ops.maintenance_receipts, ops.mechanism_e2e_runs, ops.mechanism_observations, ops.memory_lifecycle_events, ops.model_call_identity, ops.model_call_ledger, ops.outbox, ops.private_inference_rpc_calls, ops.provider_arbiters, ops.provider_slots, ops.public_anonymous_dispatches, ops.public_release_revocations, ops.reasoning_account_health_observations, ops.reasoning_provider_health_observations, ops.repair_findings, ops.restore_drills, ops.restore_witnesses, ops.retrieval_embedding_rpc_calls, ops.retrieval_provider_budget_allocations, ops.retrieval_provider_budget_reservations, ops.retrieval_query_log, ops.schema_migrations, ops.stage_runs, ops.stage_runs_default, ops.stage_runs_p209901, ops.wal_archive_failures, ops.xtask_fx_domain_owner, ops.xtask_fx_domain_table, private.any_fourth_relation, private.artifacts, private.code_active_snapshots, private.code_edges, private.code_files, private.code_snapshots, private.code_symbols, private.comment_only, private.continuity_facet_evidence_links, private.continuity_facet_memory_links, private.continuity_facet_slots, private.continuity_facet_versions, private.continuity_projects, private.contribution_execution_future_probe, private.contribution_execution_sources, private.contribution_executions, private.curation_candidate_targets, private.curation_candidates, private.distill_candidates, private.event_identity, private.events, private.evidence_affects, private.evidence_objects, private.evidence_projects, private.evidence_sources, private.evidence_subjects, private.evidence_task_runs, private.identity_note_materializations, private.lower, private.memory_affects, private.memory_applicability, private.memory_consolidation_inputs, private.memory_consolidation_runs, private.memory_evidence, private.memory_project_revocations, private.memory_projects, private.memory_projects_live, private.memory_records, private.memory_rollup_sources, private.memory_rollup_subjects, private.memory_rollups, private.memory_subject_mentions, private.memory_subject_presence, private.memory_subject_visibility_ok, private.memory_subjects, private.memory_text_v, private.memory_version_anchors, private.note_heads, private.project_facets, private.project_subject_relations, private.project_task_relations, private.read_continuity_project_storage_v1, private.retrieval_query_sources, private.some_new_table, private.some_untracked_table, private.subject_keys, private.subject_relations, private.subject_roles, private.subjects, private.task_binding_grants, projection.card_profile_policies, projection.claim_issued_tickets, projection.embedding_fingerprints, projection.family_activations, projection.memory_vectors, projection.processing_gaps, projection.rebuild_runs, projection.rebuild_tickets, projection.retire_failed_ticket, projection.stream_checkpoints, projection.stream_log, projection.stream_point_ledger, projection.tenant_placements, projection.ticket_reissues, projection.unplaced_issued_tickets, public.anonymous_claim_trust_receipts, public.anonymous_source_authority_events, public.anonymous_source_lifecycle_events, public.claim_independence_attestations, public.claim_trust_evaluation_sources, public.claim_trust_evaluations, public.concept_labels, public.concept_relations, public.concepts, public.current_anonymous_source_objects, public.eligible_objects, public.poisoning_signals, public.unit_conditions, public.unit_fields, public.units, staging.contribution_candidate_phase9_assessments, staging.contribution_candidate_sources, staging.contribution_candidates, staging.contribution_release_sources, staging.contribution_releases, staging.sanitized_public_candidates] w=[control.partition_registry, ops.jobs, ops.outbox, private.ingest_tickets] x=[private.lock_publish_source, control.billing_append_payment, control.billing_slot_observe, control.billing_handover_subscription, control.billing_inbox_claim, control.billing_inbox_settle, control.billing_apply_subscription, control.api_key_rehash, control.assert_write_scope, control.attest_reasoning_route_health, control.audit_event_identity_claim, control.audit_event_identity_release, control.bind_reasoning_domain, control.credential_pepper_epoch, control.credential_pepper_epoch_advance, control.credential_pepper_epoch_close, control.current_reasoning_route_binding, control.ensure_admission_tier, control.ensure_user, control.entitlement_grants_for_projection, control.issue_api_key, control.login_challenge_claim, control.login_challenge_issue, control.login_challenge_settle, control.maintenance_tenant_page, control.oauth_client_lookup, control.oauth_client_register, control.oauth_code_consume, control.oauth_code_issue, control.oauth_dcr_register, control.oauth_grant_issue, control.oauth_grant_lookup, control.oauth_grant_revoke, control.oauth_refresh_family_revoke, control.oauth_refresh_rotate, control.observe_reasoning_route_health, control.onboard_tenant, control.onboard_workspace, control.partition_adopt_leaf, control.partition_catalog_fingerprint, control.partition_create_month, control.partition_drop, control.partition_drop_check, control.partition_drop_statements, control.partition_parent, control.purge_deletion_request, control.reasoning_credential_accounts, control.reasoning_profile_capabilities, control.reasoning_profile_request_extras, control.reasoning_route_health_state, control.reasoning_route_status, control.register_reasoning_profile, control.reject_partition_key_update, control.renew_quota_period, control.resolve_user_reasoning_admission, control.retention_policy_approve, control.revoke_api_key, control.session_issue, control.session_lookup, control.session_revoke, control.session_touch, control.set_reasoning_profile_enabled, control.sweep_confirm_tokens, control.write_entitlement_snapshot, ops.admin_probe_snapshot, ops.admit_distill_budget, ops.auto_redrive_schema_failed, ops.begin_call, ops.c35_fault_definer_trigger, ops.c35_fault_invoker_delete, ops.c35_fault_outbox_door, ops.claim_derived_work, ops.claim_derived_work_v2, ops.contribution_reservation_authority_validate, ops.distill_scheduler_admit, ops.distill_slots_all_bound, ops.finish_derived_work_v2, ops.health_snapshot, ops.i4_authority_scan, ops.model_call_identity_claim, ops.purge_expired_selection_snapshots, ops.purge_terminal_jobs, ops.renew_lease, ops.requeue_dead_distill, ops.tenants_active_counts, private.assert_contribution_prepared_route_shape, private.assert_current_contribution_reservation_authority, private.commit_contribution_candidate, private.complete_contribution_a_exact, private.complete_contribution_b_exact, private.compute_contribution_source_backing_closure_v1, private.contribution_eligibility, private.contribution_execution_closure_seal_immutable, private.contribution_unregistered_fixture, private.declared_project_visible, private.enqueue_contribution_execution, private.event_identity_claim, private.event_identity_release, private.evidence_closure_fingerprint_pending, private.evidence_closure_pg_census, private.evidence_purge_root, private.guard_erased_evidence_anchor, private.guard_evidence_closure_completion, private.mark_contribution_reconciliation_required, private.memory_projects_on_supersede, private.memory_subject_visibility_ok, private.publish_continuity_facet, private.purge_evidence_closure, private.read_continuity_project_storage_v1, private.register_continuity_project, private.relation_principal_is_member, private.require_contribution_execution_lease, private.require_contribution_source_manifest, private.reserve_contribution_a, private.reserve_contribution_b, private.reserve_contribution_execution_call, private.revoke_attributions_on_relation_correction, private.revoke_inherited_attributions, private.settle_contribution_job_if_live, private.settle_contribution_terminal_job, private.visibility_allowed, projection.activate_empty_family, projection.claim_issued_tickets, projection.ensure_tenant_placement, projection.issue_rebuild_tickets, projection.rebuild_close, projection.rebuild_open, projection.reissue_unsettled_tickets, projection.retire_failed_ticket, projection.stream_checkpoints_workspace_write_gate, projection.stream_log_generation_never_lost, projection.stream_log_guard_state_transition, projection.stream_log_tombstone_follows_to_generation, projection.stream_point_ledger, projection.unplaced_issued_tickets, public.guard_evaluated_source_identity, public.public_receipt_matches, public.require_trust_root_seal, staging.require_phase9_exact_assessed_storage_binding], PostgreSQL(role_gateway)]; env=[CARGO_MANIFEST_DIR, HUMAUX_GATEWAY_PG_DSN, HUMAUX_MIGRATOR_PG_DSN, HUMAUX_REQUIRE_DB, HUMAUX_TEST_PG_DSN]; modules=[maintenance::migrate]
 //! Called-by: [maintenance::main, maintenance::migrate, xtask::dep_map, xtask::rls_check]
 //! Invariants: [any catalog cell that disagrees with §48.2 / §62 grants is fail, named by role and table]
 //! Spec: Baseline §12–13 (M20 D13'); §48.2; §62; §6.2.0; §6.2.2; §59.1; §65; ADR-0061 D-D; ADR-0063 D-L; ADR-0066 D-Q; ADR-0123 D3; ADR-0114 D-B
@@ -4408,6 +4408,26 @@ fn check_definer_function(
     search_path: &str,
     executors: &[&str],
 ) {
+    check_function_boundary(
+        client,
+        problems,
+        function,
+        expected_owner,
+        true,
+        search_path,
+        executors,
+    );
+}
+
+fn check_function_boundary(
+    client: &mut impl GenericClient,
+    problems: &mut Vec<String>,
+    function: &str,
+    expected_owner: &str,
+    expected_definer: bool,
+    search_path: &str,
+    executors: &[&str],
+) {
     match client.query_one(
         "SELECT pg_get_userbyid(p.proowner), p.prosecdef, coalesce(p.proconfig, ARRAY[]::text[]) \
          FROM pg_proc p WHERE p.oid = to_regprocedure($1)",
@@ -4417,9 +4437,17 @@ fn check_definer_function(
             let owner: String = row.get(0);
             let definer: bool = row.get(1);
             let config: Vec<String> = row.get(2);
-            if owner != expected_owner || !definer || !config.iter().any(|v| v == search_path) {
+            if owner != expected_owner
+                || definer != expected_definer
+                || !config.iter().any(|v| v == search_path)
+            {
+                let security = if expected_definer {
+                    "DEFINER"
+                } else {
+                    "INVOKER"
+                };
                 problems.push(format!(
-                    "{function}: expected owner={expected_owner}, SECURITY DEFINER, \
+                    "{function}: expected owner={expected_owner}, SECURITY {security}, \
                      {search_path}; actual owner={owner}, definer={definer}, config={config:?}"
                 ));
             }
@@ -4945,11 +4973,15 @@ pub fn check_projection_claim_boundary(client: &mut impl GenericClient) -> GateR
 /// ADR-0062 D-D / D-N / D-P (migrations 0214, 0220, 0221; card 35) and ADR-0072 D-C (0245): the owner definers only
 /// the maintenance daemon may run. The page is its one cross-tenant read (tenant ids only); every sweep, purge,
 /// reissue, re-drive and quota renewal stays per tenant under the caller's GUC.
-const MAINTENANCE_DOOR_FUNCTIONS: [&str; 4] = [
+const PURGE_DELETION_REQUEST_FN: &str = "control.purge_deletion_request(uuid)";
+const RETIRE_FINGERPRINT_FN: &str = "private.purge_evidence_closure(uuid)";
+
+const MAINTENANCE_DOOR_FUNCTIONS: [&str; 5] = [
     "control.maintenance_tenant_page(uuid,integer)",
     "projection.reissue_unsettled_tickets(uuid,interval,integer)",
     "ops.auto_redrive_schema_failed(uuid,interval,integer)",
     "control.renew_quota_period(uuid,text,interval,interval,integer)",
+    PURGE_DELETION_REQUEST_FN,
 ];
 
 /// ADR-0123 D3 / 0287: the report-only I4 authority scan, the daemon's AUTHORITY_I4 door. Its pinned `search_path` carries
@@ -4965,7 +4997,7 @@ pub fn check_maintenance_doors(client: &mut impl GenericClient) -> GateResult {
     let doors: Vec<&str> = MAINTENANCE_DOOR_FUNCTIONS
         .iter()
         .copied()
-        .chain([I4_AUTHORITY_SCAN_FN])
+        .chain([I4_AUTHORITY_SCAN_FN, RETIRE_FINGERPRINT_FN])
         .collect();
     let missing: Vec<String> = match client.query(
         "SELECT f FROM unnest($1::text[]) AS f WHERE to_regprocedure(f) IS NULL",
@@ -4989,16 +5021,82 @@ pub fn check_maintenance_doors(client: &mut impl GenericClient) -> GateResult {
         I4_AUTHORITY_SCAN_SEARCH_PATH,
         ONBOARDING_EXECUTORS,
     );
+    check_function_boundary(
+        client,
+        &mut problems,
+        RETIRE_FINGERPRINT_FN,
+        OWNER_ROLE,
+        false,
+        "search_path=pg_catalog",
+        &[],
+    );
+    match client.query_one(
+        "SELECT has_function_privilege($1::text, $2::text, 'EXECUTE')",
+        &[&OWNER_ROLE, &RETIRE_FINGERPRINT_FN],
+    ) {
+        Ok(row) if !row.get::<_, bool>(0) => problems.push(format!(
+            "{RETIRE_FINGERPRINT_FN}/{OWNER_ROLE}: expected EXECUTE=true, actual false"
+        )),
+        Ok(_) => {}
+        Err(error) => problems.push(format!(
+            "{RETIRE_FINGERPRINT_FN}/{OWNER_ROLE}: EXECUTE probe failed: {error}"
+        )),
+    }
+    for (function, executors) in [
+        (PURGE_DELETION_REQUEST_FN, ONBOARDING_EXECUTORS),
+        (RETIRE_FINGERPRINT_FN, &[][..]),
+    ] {
+        check_exact_execute_grants(client, &mut problems, function, executors);
+    }
     if problems.is_empty() {
         pass(
             check,
             format!(
-                "{}: owner SECURITY DEFINER, search_path pinned, EXECUTE exactly {{role_maintenance}}, PUBLIC revoked",
-                doors.join(", ")
+                "{}: owner SECURITY DEFINER, search_path pinned, EXECUTE exactly {{role_maintenance}}, PUBLIC revoked; \
+                 {RETIRE_FINGERPRINT_FN}: owner SECURITY INVOKER, search_path pinned, owner-only EXECUTE",
+                doors[..doors.len() - 1].join(", ")
             ),
         )
     } else {
         fail(check, problems.join("; "))
+    }
+}
+
+fn check_exact_execute_grants(
+    client: &mut impl GenericClient,
+    problems: &mut Vec<String>,
+    function: &str,
+    executors: &[&str],
+) {
+    let rows = client.query(
+        "SELECT CASE WHEN a.grantee=0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee)::text END,
+                a.is_grantable
+           FROM pg_proc p, aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+          WHERE p.oid=to_regprocedure($1) AND a.grantee<>p.proowner AND a.privilege_type='EXECUTE'",
+        &[&function],
+    );
+    match rows {
+        Ok(rows) => {
+            let mut actual = Vec::new();
+            for row in rows {
+                let grantee: String = row.get(0);
+                let grantable: bool = row.get(1);
+                if grantable || !executors.contains(&grantee.as_str()) {
+                    problems.push(format!(
+                        "{function}/{grantee}: unexpected EXECUTE grant (grantable={grantable})"
+                    ));
+                }
+                actual.push(grantee);
+            }
+            for role in executors {
+                if !actual.iter().any(|grantee| grantee == role) {
+                    problems.push(format!(
+                        "{function}/{role}: required direct EXECUTE grant is missing"
+                    ));
+                }
+            }
+        }
+        Err(error) => problems.push(format!("{function}: EXECUTE grants query failed: {error}")),
     }
 }
 
@@ -8059,6 +8157,73 @@ mod tests {
         }
         let restored = check_maintenance_doors(&mut txn);
         assert_eq!(restored.status, GateStatus::Pass, "{}", restored.detail);
+    }
+
+    #[test]
+    fn ledger_retirement_doors_reject_extra_execute() {
+        txn_or_skip!(client, txn);
+        let clean = check_maintenance_doors(&mut txn);
+        assert_eq!(clean.status, GateStatus::Pass, "{}", clean.detail);
+        let mut undetected = Vec::new();
+        for function in [
+            "control.purge_deletion_request(uuid)",
+            "private.purge_evidence_closure(uuid)",
+        ] {
+            for role in ["PUBLIC", "role_gateway"] {
+                let fault = format!("GRANT EXECUTE ON FUNCTION {function} TO {role}");
+                txn.batch_execute("SAVEPOINT ledger_door_fault").unwrap();
+                txn.batch_execute(&fault).expect(&fault);
+                let red = check_maintenance_doors(&mut txn);
+                println!("{fault} => {:?}: {}", red.status, red.detail);
+                if red.status != GateStatus::Fail
+                    || !red.detail.contains(&format!("{function}/{role}:"))
+                {
+                    undetected.push(fault);
+                }
+                txn.batch_execute(
+                    "ROLLBACK TO SAVEPOINT ledger_door_fault; RELEASE SAVEPOINT ledger_door_fault",
+                )
+                .unwrap();
+                let clean = check_maintenance_doors(&mut txn);
+                assert_eq!(clean.status, GateStatus::Pass, "{}", clean.detail);
+            }
+        }
+        assert!(undetected.is_empty(), "undetected: {undetected:?}");
+    }
+
+    #[test]
+    fn ledger_retirement_door_requires_owner_execute() {
+        txn_or_skip!(client, txn);
+        let database: String = txn
+            .query_one("SELECT current_database()::text", &[])
+            .unwrap()
+            .get(0);
+        assert!(
+            humaux_testkit::disposable::is_disposable(&database),
+            "{database}"
+        );
+        let clean = check_maintenance_doors(&mut txn);
+        assert_eq!(clean.status, GateStatus::Pass, "{}", clean.detail);
+
+        txn.batch_execute(
+            "SAVEPOINT owner_execute_fault;
+             REVOKE EXECUTE ON FUNCTION private.purge_evidence_closure(uuid) FROM role_migration_owner",
+        )
+        .unwrap();
+        let red = check_maintenance_doors(&mut txn);
+        println!("owner EXECUTE revoked => {:?}: {}", red.status, red.detail);
+        txn.batch_execute(
+            "ROLLBACK TO SAVEPOINT owner_execute_fault; RELEASE SAVEPOINT owner_execute_fault",
+        )
+        .unwrap();
+        let restored = check_maintenance_doors(&mut txn);
+        assert_eq!(restored.status, GateStatus::Pass, "{}", restored.detail);
+        assert_eq!(red.status, GateStatus::Fail, "{}", red.detail);
+        assert!(
+            red.detail.contains("private.purge_evidence_closure(uuid)/role_migration_owner: expected EXECUTE=true, actual false"),
+            "{}",
+            red.detail
+        );
     }
 
     /// T-R1 (ADR-0062 D-R, ruling E11): inside a never-committed transaction, (1) a table DELETE grant to

@@ -19,11 +19,11 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 NIGHTLY = "+nightly-2026-11-23"
 STABLE = "+1.100.0"
-# ADR-0139 callable snapshot from PR #82 candidate 2699b595 (artifact 15342652362).
+# ADR-0139 callable snapshot from PR #80 owner EXECUTE candidate b32511f4 (artifact 15360002863).
 BASELINE = {
-    "rows": 96148,
-    "before": "fc2d0b32c75b0e8efc97b47c2933bc279a0738ab8c17ed6d13916b1969e8cfe8",
-    "after": "eac109a3f439a5c868d07cdea1b275c1d5b07b94b2136b53e714c4e499493bbf",
+    "rows": 96382,
+    "before": "cf7ecb1f4f135684fbecc81f20b6efce212b9aed74715e28865d83fc6854e5fb",
+    "after": "74fdd809c278808a9d2de07e83dcc4021bd9012f3d0940d2755fb81d4193249a",
     "registrations": [
         ["bins/admin/src/mechanism.rs","mechanism::connect_pool","humaux-admin/bin []","body.s3.c0.n1","call"],
         ["bins/consolidation-worker/src/bootstrap.rs","bootstrap::connect_pool","humaux-consolidation-worker/bin []","body.s3.c0.n1","call"],
@@ -75,7 +75,7 @@ H3C_SITES = {
     "077": ("bins/gateway/src/bootstrap.rs", "bootstrap::GatewayBootstrap::build", "humaux_gateway/lib []", "body.s2.c0.n1", 601, 9),
     "078": ("bins/gateway/src/bootstrap.rs", "bootstrap::NoteStoreFactory::create", "humaux_gateway/lib []", "body.s1.c0.n2", 2708, 13),
     "079": ("bins/gateway/src/bootstrap.rs", "bootstrap::RememberStoreFactory::create", "humaux_gateway/lib []", "body.s1.c0.n2", 2697, 72),
-    "080": ("bins/gateway/src/bootstrap.rs", "bootstrap::lifecycle_store", "humaux_gateway/lib []", "body.s1.c0.n2", 2949, 9),
+    "080": ("bins/gateway/src/bootstrap.rs", "bootstrap::lifecycle_store", "humaux_gateway/lib []", "body.s1.c0.n2", 2950, 9),
     "085": ("bins/maintenance/src/bootstrap.rs", "bootstrap::MaintenanceGuard::audit_redrive", "humaux-maintenance/bin []", "body.s2.c0.n1", 153, 9),
     "086": ("bins/maintenance/src/bootstrap.rs", "bootstrap::MaintenanceGuard::audit_retention", "humaux-maintenance/bin []", "body.s1.c0.n1", 167, 9),
     "087": ("bins/maintenance/src/bootstrap.rs", "bootstrap::MaintenanceGuard::install_tenant", "humaux-maintenance/bin []", "body.s1.c0.n1", 126, 9),

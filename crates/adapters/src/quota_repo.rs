@@ -41,6 +41,7 @@ pub enum ReservationStatus {
     Reserved,
     Consumed,
     Released,
+    FingerprintRetired,
 }
 
 impl ReservationStatus {
@@ -227,6 +228,47 @@ fn validate_reservation_request(
     Ok(ttl_micros)
 }
 
+async fn existing_reservation(
+    txn: &mut Txn<'_>,
+    auth: &AuthorizationScope,
+    request_id: Uuid,
+    operation: &str,
+    request_fingerprint: &str,
+) -> Result<Option<ReservationStatus>, ErrorCode> {
+    if let Some(row) = sqlx::query(
+        "SELECT fingerprint_retired_by IS NOT NULL AS retired, status FROM control.usage_reservations \
+         WHERE tenant_id = $1 AND request_id = $2 AND principal_id = $3 AND operation = $4 FOR UPDATE")
+        .bind(auth.tenant_id().0).bind(request_id).bind(auth.principal().0).bind(operation)
+        .fetch_optional(&mut **txn).await.map_err(db_error)? {
+        if field::<bool>(&row, "retired")? {
+            return Ok(Some(ReservationStatus::FingerprintRetired));
+        }
+        let fingerprint_matches: bool = sqlx::query_scalar(
+            "SELECT request_fingerprint = $5 FROM control.usage_reservations \
+             WHERE tenant_id = $1 AND request_id = $2 AND principal_id = $3 AND operation = $4",
+        )
+        .bind(auth.tenant_id().0).bind(request_id).bind(auth.principal().0).bind(operation)
+        .bind(request_fingerprint).fetch_one(&mut **txn).await.map_err(db_error)?;
+        if !fingerprint_matches {
+            return Err(ErrorCode::Conflict);
+        }
+        let status = ReservationStatus::parse(&field::<String>(&row, "status")?)?;
+        return Ok(Some(status));
+    }
+    if sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM control.usage_reservations WHERE tenant_id = $1 AND request_id = $2)",
+    )
+    .bind(auth.tenant_id().0)
+    .bind(request_id)
+    .fetch_one(&mut **txn)
+    .await
+    .map_err(db_error)?
+    {
+        return Err(ErrorCode::Conflict);
+    }
+    Ok(None)
+}
+
 /// Same reservation SQL for a local business transaction; never commits the caller's work.
 pub async fn reserve_bmo_in_txn(
     txn: &mut Txn<'_>,
@@ -244,16 +286,9 @@ pub async fn reserve_bmo_in_txn(
         .execute(&mut **txn)
         .await
         .map_err(db_error)?;
-    if let Some(row) = sqlx::query(
-        "SELECT principal_id, operation, request_fingerprint, status FROM control.usage_reservations \
-         WHERE tenant_id = $1 AND request_id = $2 FOR UPDATE")
-        .bind(auth.tenant_id().0).bind(request_id).fetch_optional(&mut **txn).await.map_err(db_error)? {
-        if field::<Uuid>(&row, "principal_id")? != auth.principal().0
-            || field::<String>(&row, "operation")? != operation
-            || field::<String>(&row, "request_fingerprint")? != request_fingerprint {
-            return Err(ErrorCode::Conflict);
-        }
-        let status = ReservationStatus::parse(&field::<String>(&row, "status")?)?;
+    if let Some(status) =
+        existing_reservation(txn, auth, request_id, operation, request_fingerprint).await?
+    {
         return Ok(ReserveResult::Existing(status));
     }
     let rows = sqlx::query(

@@ -2782,11 +2782,12 @@ pub fn build_gateway_guard(
     settings: GuardSettings,
 ) -> Result<GatewayGuard, ErrorCode> {
     let persistence = Arc::new(GuardPersistence(Arc::clone(&pool)));
-    let confirmation: Arc<dyn ConfirmationMintPort> = pool;
+    let confirmation: Arc<dyn ConfirmationMintPort> = pool.clone();
     GatewayGuard::new(
         settings,
         GuardPorts {
             credentials: persistence.clone(),
+            receipt_rate: pool,
             quota: persistence.clone(),
             audit: persistence,
             confirmation_minter: Box::new(move |mint: ConfirmationMint<'_>| {
