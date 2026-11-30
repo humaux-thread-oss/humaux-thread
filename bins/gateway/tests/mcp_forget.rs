@@ -2384,35 +2384,7 @@ fn assert_retirement_permission_and_rollback(h: &mut Handle, reservation: Uuid, 
     assert_eq!(error.code().unwrap().code(), "42501");
     txn.rollback().unwrap();
 
-    let mut wrong = h.admin.transaction().unwrap();
-    wrong
-        .batch_execute("SET LOCAL session_replication_role = replica")
-        .unwrap();
-    wrong
-        .execute(
-            "UPDATE control.usage_reservations SET principal_id=$2 WHERE reservation_id=$1",
-            &[&reservation, &Uuid::now_v7()],
-        )
-        .unwrap();
-    wrong
-        .batch_execute("SET LOCAL session_replication_role = origin")
-        .unwrap();
-    set_purge_tenant(&mut wrong, tenant).unwrap();
-    // dep: PostgreSQL(role_maintenance) — execute the production door on the fault fixture.
-    wrong
-        .batch_execute("SET LOCAL ROLE role_maintenance")
-        .unwrap();
-    let outcome: String = wrong.query_one(PURGE_MEMORY, &[&request]).unwrap().get(0);
-    assert_eq!(
-        outcome, "PG_HOLD",
-        "a mismatched reservation principal grants no authority"
-    );
-    let state: bool = wrong.query_one(
-        "SELECT request_fingerprint IS NOT NULL FROM control.usage_reservations WHERE reservation_id=$1",
-        &[&reservation],
-    ).unwrap().get(0);
-    assert!(state);
-    wrong.rollback().unwrap();
+    assert_unproved_retirement_pairs(h, reservation, request);
 
     // ADR-0092 D-C: a fault between the writes must roll back the first update and the event.
     let mut txn = h.admin.transaction().unwrap();
@@ -2447,6 +2419,75 @@ fn assert_retirement_permission_and_rollback(h: &mut Handle, reservation: Uuid, 
         "failed second update leaves both hashes and zero events"
     );
     txn.rollback().unwrap();
+}
+
+fn assert_unproved_retirement_pairs(h: &mut Handle, reservation: Uuid, request: Uuid) {
+    let tenant = h.tenant_id;
+    for (fault, statement) in [
+        (
+            "principal",
+            "UPDATE control.usage_reservations SET principal_id=uuidv7() WHERE reservation_id=$1",
+        ),
+        (
+            "operation",
+            "UPDATE control.usage_reservations SET operation='memory.note_put' WHERE reservation_id=$1",
+        ),
+        (
+            "request binding",
+            "UPDATE control.usage_reservations SET request_id=uuidv7() WHERE reservation_id=$1",
+        ),
+        (
+            "scope",
+            "UPDATE control.operation_receipts SET scope_kind='tenant',scope_id=tenant_id,workspace_id=NULL WHERE reservation_id=$1",
+        ),
+        (
+            "settlement",
+            "UPDATE control.usage_reservations SET status='RELEASED' WHERE reservation_id=$1",
+        ),
+        (
+            "legacy evidence binding",
+            "UPDATE control.operation_receipts SET evidence_id=NULL WHERE reservation_id=$1",
+        ),
+        (
+            "shared association",
+            "WITH another AS (
+                INSERT INTO control.usage_reservations
+                SELECT (jsonb_populate_record(NULL::control.usage_reservations,to_jsonb(u) ||
+                        jsonb_build_object('reservation_id',uuidv7(),'request_id',uuidv7()))).*
+                  FROM control.usage_reservations u WHERE u.reservation_id=$1
+                RETURNING reservation_id,request_id
+             )
+             INSERT INTO control.operation_receipts
+             SELECT (jsonb_populate_record(NULL::control.operation_receipts,to_jsonb(r) ||
+                     jsonb_build_object('reservation_id',a.reservation_id,'request_id',a.request_id,
+                                        'idempotency_key',uuidv7()::text))).*
+               FROM control.operation_receipts r CROSS JOIN another a WHERE r.reservation_id=$1",
+        ),
+    ] {
+        let mut txn = h.admin.transaction().unwrap();
+        txn.batch_execute("SET LOCAL session_replication_role = replica")
+            .unwrap();
+        assert_eq!(txn.execute(statement, &[&reservation]).unwrap(), 1);
+        txn.batch_execute("SET LOCAL session_replication_role = origin")
+            .unwrap();
+        set_purge_tenant(&mut txn, tenant).unwrap();
+        // dep: PostgreSQL(role_maintenance) — use the production door on the invalid pair.
+        txn.batch_execute("SET LOCAL ROLE role_maintenance")
+            .unwrap();
+        let outcome: String = txn.query_one(PURGE_MEMORY, &[&request]).unwrap().get(0);
+        assert_eq!(
+            outcome, "PG_HOLD",
+            "{fault} does not establish retirement authority"
+        );
+        let unchanged: bool = txn.query_one(
+            "SELECT r.request_fingerprint IS NOT NULL AND u.request_fingerprint IS NOT NULL
+               FROM control.operation_receipts r JOIN control.usage_reservations u USING (reservation_id)
+              WHERE reservation_id=$1",
+            &[&reservation],
+        ).unwrap().get(0);
+        assert!(unchanged, "{fault} must leave both fingerprints");
+        txn.rollback().unwrap();
+    }
 }
 
 fn assert_completion_fingerprint_faults(
