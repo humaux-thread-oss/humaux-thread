@@ -1086,10 +1086,15 @@ impl McpApplication for StartupLauncherFixture {
             .gateway
             .read_startup(context, arguments, &kickoff)
             .await?;
+        let structured_content = json!({
+            "reference_json": read.reference_json,
+            "reference_clipped": read.reference_clipped,
+            "receipt": read.receipt,
+        });
         self.replies.send(read).map_err(|_| ErrorCode::Internal)?;
         Ok(ToolOutput {
-            text: "{}".into(),
-            structured_content: json!({}),
+            text: structured_content.to_string(),
+            structured_content,
             is_error: false,
         })
     }
@@ -8115,9 +8120,8 @@ fn context_startup_trusted_slot_lifecycle() {
                     &harness.collection,
                 )
                 .await;
-                upsert_recall_points(&harness, &handle, &points).await;
                 fixture
-                    .check(&mut handle, &harness.bearer, &kickoff, &next)
+                    .check(&mut handle, &harness, &kickoff, &next, &points)
                     .await;
             })
         }));
@@ -8137,14 +8141,24 @@ struct StartupSlotFixture {
     workspace: Uuid,
 }
 
+#[derive(Clone, Copy, Debug)]
+enum StartupOmissionCase {
+    NoHits,
+    FullClip,
+    BlankQuery,
+    Timeout,
+}
+
 impl StartupSlotFixture {
     async fn check(
         &self,
         handle: &mut Handle,
-        bearer: &str,
+        harness: &RecallHarness,
         kickoff: &TrustedKickoff,
         next: &TrustedKickoff,
+        points: &[RecallPoint],
     ) {
+        let bearer = &harness.bearer;
         let (replies, mut reads) = tokio::sync::mpsc::unbounded_channel();
         let (address, server) = start_mcp(
             StartupLauncherFixture {
@@ -8175,9 +8189,18 @@ impl StartupSlotFixture {
 
         self.check_disabled(handle, client, kickoff, &mut reads)
             .await;
+        self.check_omission(client, kickoff, &mut reads, StartupOmissionCase::NoHits)
+            .await;
+        upsert_recall_points(harness, handle, points).await;
         self.check_retire_before_registration(client, kickoff, next, &mut reads)
             .await;
-        self.check_attempts(client, kickoff, &mut reads).await;
+        for case in [
+            StartupOmissionCase::FullClip,
+            StartupOmissionCase::BlankQuery,
+            StartupOmissionCase::Timeout,
+        ] {
+            self.check_omission(client, kickoff, &mut reads, case).await;
+        }
         self.check_expired(handle, client, kickoff, &mut reads)
             .await;
         self.check_expired_before_publication(handle, client, kickoff, &mut reads)
@@ -8454,47 +8477,66 @@ impl StartupSlotFixture {
         );
     }
 
-    async fn check_attempts(
+    async fn check_omission(
         &self,
         client: ContextWire<'_>,
         kickoff: &TrustedKickoff,
         reads: &mut tokio::sync::mpsc::UnboundedReceiver<StartupRead>,
+        case: StartupOmissionCase,
     ) {
-        for (query, stall) in [(" ", false), (REUSE_R3_QUERY, true)] {
-            let attempt = TrustedKickoff {
-                session_id: Uuid::now_v7(),
-                ..kickoff.clone()
-            };
-            self.gateway.begin_startup(&attempt).await.unwrap();
-            *self.current.lock().unwrap() = Arc::new(attempt.clone());
-            let mut args = self.args(&attempt);
-            args["reference"]["query"] = json!(query);
-            let before = self.probe.calls.load(Ordering::SeqCst);
-            self.probe.stall_dense.store(stall, Ordering::SeqCst);
-            client
-                .request("tools/call", call_params("context", args))
-                .await;
-            self.probe.stall_dense.store(false, Ordering::SeqCst);
-            assert_eq!(
-                self.probe.calls.load(Ordering::SeqCst) > before,
-                stall,
-                "only the timeout fixture reaches the retrieval worker"
-            );
-            let omitted = reads
-                .try_recv()
-                .expect("failed or timed-out attempt receipt");
-            assert_eq!(omitted.receipt.outcome, StartupReadOutcome::Omitted);
-            assert!(omitted.reference_json.is_none() && omitted.read_slot_sha256.is_some());
-            let (_, denied) = client
-                .request("tools/call", call_params("context", self.args(&attempt)))
-                .await;
-            assert_review_startup_denied(
-                &denied,
-                "FORBIDDEN",
-                "failed or timed-out slot spent",
-                reads,
-            );
+        let attempt = registered_session(&self.gateway, kickoff).await;
+        *self.current.lock().unwrap() = Arc::new(attempt.clone());
+        let mut args = self.args(&attempt);
+        let clipped = matches!(case, StartupOmissionCase::FullClip);
+        let blank = matches!(case, StartupOmissionCase::BlankQuery);
+        let stall = matches!(case, StartupOmissionCase::Timeout);
+        if clipped {
+            args["reference"]["max_bytes"] = json!(64);
         }
+        if blank {
+            args["reference"]["query"] = json!(" ");
+        }
+        let before = self.probe.calls.load(Ordering::SeqCst);
+        self.probe.stall_dense.store(stall, Ordering::SeqCst);
+        let (status, response) = client
+            .request("tools/call", call_params("context", args))
+            .await;
+        self.probe.stall_dense.store(false, Ordering::SeqCst);
+        assert_eq!(status, 200, "{case:?}: {response}");
+        assert_eq!(
+            self.probe.calls.load(Ordering::SeqCst) > before,
+            !blank,
+            "{case:?}: retrieval worker admission"
+        );
+        let wire = &response["result"]["structuredContent"];
+        assert_eq!(
+            wire["reference_clipped"], clipped,
+            "{case:?}: trusted wire clipping flag"
+        );
+        assert_eq!(wire.get("reference_json"), Some(&Value::Null), "{case:?}");
+        assert_eq!(wire["receipt"]["outcome"], "omitted", "{case:?}");
+        assert_eq!(
+            wire.get("receipt")
+                .and_then(|receipt| receipt.get("package_sha256")),
+            Some(&Value::Null),
+            "{case:?}"
+        );
+        assert_eq!(
+            wire["receipt"]["supplemental_tokens"], attempt.supplemental_tokens,
+            "{case:?}: receipt budget"
+        );
+        let omitted = reads.try_recv().expect("trusted omission receipt");
+        assert_eq!(
+            wire["receipt"]["request_id"],
+            json!(omitted.receipt.request_id)
+        );
+        assert_eq!(omitted.receipt.outcome, StartupReadOutcome::Omitted);
+        assert_eq!(omitted.reference_clipped, clipped, "{case:?}");
+        assert!(omitted.reference_json.is_none() && omitted.read_slot_sha256.is_some());
+        let (_, denied) = client
+            .request("tools/call", call_params("context", self.args(&attempt)))
+            .await;
+        assert_review_startup_denied(&denied, "FORBIDDEN", "omitted slot spent", reads);
     }
 
     async fn check_expired(
