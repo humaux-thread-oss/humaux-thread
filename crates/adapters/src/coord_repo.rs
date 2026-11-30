@@ -261,7 +261,7 @@ pub async fn startup_run(
     fence: i64,
 ) -> Result<(Uuid, OffsetDateTime, OffsetDateTime), ErrorCode> {
     let (run, fence) = (TaskRunId(run), FencingToken(fence));
-    let mut txn = begin(pool, scope).await?;
+    let mut txn = begin_startup_slot_txn(pool, scope).await?;
     let proof = verify_task_run(&mut txn, scope, run, fence).await?;
     let (started_at, lease_expires_at) = sqlx::query_as(
         "SELECT started_at, lease_expires_at FROM coord.task_runs
@@ -286,7 +286,7 @@ pub async fn retire_registered_startup_slot(
     (project_version, binding_version): (i64, i64),
 ) -> Result<(), ErrorCode> {
     let (run, fence) = (TaskRunId(run), FencingToken(fence));
-    let mut txn = begin(pool, scope).await?;
+    let mut txn = begin_startup_slot_txn(pool, scope).await?;
     let proof = verify_task_run(&mut txn, scope, run, fence).await?;
     let changed = sqlx::query(
         "UPDATE coord.startup_read_slots SET retired = true
