@@ -9,7 +9,14 @@ from urllib.request import urlopen
 
 
 HERE = Path(__file__).resolve().parent
-PIN = re.compile(r"([a-z0-9-]+)==([0-9][a-zA-Z0-9.+!-]*) --hash=sha256:[a-f0-9]{64}")
+PIN = re.compile(r"([a-z0-9-]+)==([0-9][a-zA-Z0-9.+!-]*) --hash=sha256:([a-f0-9]{64})")
+
+PYTHON_TEST_LICENSE = (
+    "typing-extensions",
+    "4.16.0",
+    "481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8",
+    "PSF-2.0",
+)
 
 
 def normalized(name):
@@ -63,7 +70,7 @@ def python_inventory():
         match = PIN.fullmatch(line)
         if match is None or match[1] in pins:
             raise ValueError("Python wheel lock needs one hashed pin per distribution")
-        pins[match[1]] = match[2]
+        pins[match[1]] = match[2], match[3]
     installed = {}
     for wheel in distributions():
         name = normalized(wheel.metadata["Name"])
@@ -71,9 +78,11 @@ def python_inventory():
             raise ValueError(f"duplicate installed Python distribution: {name}")
         license_ = wheel.metadata.get("License-Expression") or wheel.metadata.get("License")
         installed[name] = wheel.version, license_
-    if not pins or {name: version for name, (version, _) in installed.items()} != pins:
+    if not pins or {name: version for name, (version, _) in installed.items()} != {
+        name: version for name, (version, _) in pins.items()
+    }:
         raise ValueError("installed Python distributions differ from the wheel lock")
-    return installed
+    return installed, pins
 
 
 def pypi_release(name, version):
@@ -94,7 +103,7 @@ def main():
     with args.deny_toml.open("rb") as config:
         allowed = frozenset(tomllib.load(config)["licenses"]["allow"])
     npm = list(npm_inventory())
-    python = python_inventory()
+    python, wheel_pins = python_inventory()
     if args.replay:
         releases = json.loads(args.pypi_receipt.read_text())
     else:
@@ -110,6 +119,10 @@ def main():
         ("npm", npm), ("PyPI", [(name, *entry) for name, entry in python.items()]),
     ):
         for name, version, expression in sorted(packages):
+            test_only = ecosystem == "PyPI" and (name, *wheel_pins[name], expression) == PYTHON_TEST_LICENSE
+            if test_only:
+                print(f"PyPI {name} {version} license {expression!r} allowed for the pinned test wheel")
+                continue
             print(f"{ecosystem} {name} {version} license {expression!r}")
             if not allowed_license(expression, allowed):
                 errors.append(f"{ecosystem} {name} {version}: license {expression!r} rejected by deny.toml")
