@@ -16,7 +16,9 @@ services:
       POSTGRES_PASSWORD: ${RIG_PG_PASSWORD:?}
       POSTGRES_INITDB_ARGS: "--locale-provider=libc --lc-collate=en_US.utf8 --lc-ctype=en_US.utf8"
     volumes:
-      - ${RIG_ROOT:?}/pg:/var/lib/postgresql
+      - type: bind
+        source: ${RIG_ROOT:?}/pg
+        target: /var/lib/postgresql
     ports:
       - "127.0.0.1:18171:8080"
     healthcheck:
@@ -33,7 +35,9 @@ services:
       QDRANT__SERVICE__HOST: 127.0.0.1
       QDRANT__TELEMETRY_DISABLED: "true"
     volumes:
-      - ${RIG_ROOT:?}/qdrant:/qdrant/storage
+      - type: bind
+        source: ${RIG_ROOT:?}/qdrant
+        target: /qdrant/storage
     healthcheck:
       test: ["CMD", "bash", "-ec", "exec 3<>/dev/tcp/127.0.0.1/6333; printf 'GET /readyz HTTP/1.0\\r\\n\\r\\n' >&3; read -r status <&3; [[ \"$$status\" == *' 200 '* ]]"]
       interval: 2s
@@ -49,7 +53,10 @@ services:
       HUMAUX_MAINTENANCE_PG_DSN: postgres://role_maintenance:devlocal_role_maintenance@127.0.0.1:5432/humaux_thread_host_e2e
       HUMAUX_GATEWAY_CREDENTIAL_PEPPER_HEX: ${RIG_PEPPER:?}
     volumes:
-      - ${RIG_ROOT:?}/bin/xtask:/opt/host-e2e/xtask:ro
+      - type: bind
+        source: ${RIG_ROOT:?}/bin/xtask
+        target: /opt/host-e2e/xtask
+        read_only: true
       - ../../migrations:/migrations:ro
 
   private-worker:
@@ -65,7 +72,10 @@ services:
       HUMAUX_PRIVATE_WORKER_EGRESS_RECIPIENTS: ""
       HUMAUX_PRIVATE_WORKER_REGIONS: ""
     volumes:
-      - ${RIG_ROOT:?}/bin/humaux-private-worker:/opt/host-e2e/humaux-private-worker:ro
+      - type: bind
+        source: ${RIG_ROOT:?}/bin/humaux-private-worker
+        target: /opt/host-e2e/humaux-private-worker
+        read_only: true
     tmpfs:
       - /run/host-e2e:uid=10103,gid=10202,mode=0700
     healthcheck:
@@ -101,7 +111,10 @@ services:
       HUMAUX_GATEWAY_MCP_LEGACY_ENABLED: "true"
       HUMAUX_GATEWAY_RETRIEVAL_RPC_SOCKET_PATH: ""
     volumes:
-      - ${RIG_ROOT:?}/bin/humaux-gateway:/opt/host-e2e/humaux-gateway:ro
+      - type: bind
+        source: ${RIG_ROOT:?}/bin/humaux-gateway
+        target: /opt/host-e2e/humaux-gateway
+        read_only: true
     healthcheck:
       test: ["CMD", "/opt/host-e2e/humaux-gateway", "--livez"]
       interval: 2s
