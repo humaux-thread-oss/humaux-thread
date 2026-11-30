@@ -8081,10 +8081,10 @@ async fn serve_host_startup(
     let config = McpHttpConfig::new(vec![HOST.into()], vec![ORIGIN.into()], 64 * 1024)
         .unwrap()
         .with_oauth_issuer(ORIGIN.into())
-        .with_legacy_enabled(true);
+        .with_legacy_enabled(true)
+        .with_host_startup(app.host_startup_handler());
     let catalog = CanonicalCatalog::load().unwrap().trusted_catalog().unwrap();
-    let adapter =
-        McpAdapter::new(app.clone(), catalog, config).with_host_startup(app.host_startup_handler());
+    let adapter = McpAdapter::new(app, catalog, config);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
