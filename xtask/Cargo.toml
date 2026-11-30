@@ -23,7 +23,7 @@ humaux-adapters = { path = "../crates/adapters" }
 # why: async runtime for the ops subcommands that call async adapters; used-by: [tests, xtask::e2e_seed, xtask::mechanism_registry, xtask::soak]
 tokio = { version = "1", features = ["rt-multi-thread"] }
 # Parsing `cargo metadata` output for dependency-rule checks (§78.3) and gate reports.
-# why: parse cargo metadata / gate report JSON; used-by: [tests, xtask::architecture_check, xtask::contract_impact, xtask::e2e_onboard, xtask::soak]
+# why: parse cargo metadata / gate report JSON; used-by: [tests, xtask::architecture_check, xtask::contract_impact, xtask::e2e_onboard, xtask::main, xtask::soak]
 serde_json = "1"
 # Phase 1: migration runner (migrate.rs) + live-DB enumerations (rls_check.rs, §48.2).
 # why: direct Postgres client for migrations, rehearsal and RLS/grant enumeration; used-by: [tests, xtask::dep_map, xtask::e2e_onboard, xtask::e2e_seed, xtask::load, xtask::migration_rehearsal, xtask::serial_lane, xtask::soak]
