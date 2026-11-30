@@ -5382,6 +5382,7 @@ foreign keys (outgoing):
 read by:
 - (no process): `adapters::tests::credential_grants`
 - (no process): `gateway::tests::oauth_flow`
+- (no process): `maintenance::tests::knowledge_export`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 

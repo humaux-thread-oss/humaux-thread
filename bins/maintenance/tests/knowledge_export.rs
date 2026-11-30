@@ -1,5 +1,5 @@
 //! `maintenance::tests::knowledge_export` — validate a logical export with a fresh, networkless PG19 fixture.
-//! Depends-on: crates=[]; services=[PostgreSQL(owner) r=[control.tenants, private.conversations, private.messages]
+//! Depends-on: crates=[uuid]; services=[PostgreSQL(owner) r=[control.sessions, control.tenants, private.conversations, private.messages]
 //!   w=[control.tenants, control.api_keys, control.credential_pepper_state, private.conversations, private.messages] x=[control.import_scratch_credential_projection], subprocess(docker)];
 //!   env=[CARGO_BIN_EXE_humaux-maintenance]; modules=[]
 //! Called-by: [cargo-test]
@@ -194,7 +194,11 @@ assert_previous
 const RESTRICTED: &str = r#"
 root=$(mktemp -d /tmp/dr01b.XXXXXX)
 chmod 755 "$root"
+chmod 700 /r82-admin
+chmod 755 /r82-admin/stage
+trap 'find /r82-admin/stage -mindepth 1 -delete' EXIT
 mkdir -m 700 "$root/source" "$root/export-auth" "$root/output" "$root/dr-auth" "$root/handoff"
+mkdir -m 755 "$root/key-service"
 chown postgres "$root/source" "$root/export-auth" "$root/output"
 chown nobody "$root/dr-auth" "$root/handoff"
 export PGHOST="$root/source" PGUSER=postgres PGDATABASE=humaux_thread_ci_dr01b
@@ -216,8 +220,13 @@ other=22222222-2222-4222-8222-222222222222
 source=33333333-3333-4333-8333-333333333333
 pepper=44444444-4444-4444-8444-444444444444
 umask 077
-openssl req -x509 -newkey rsa:2048 -noenc -subj /CN=dr01b-synthetic -days 1 \
-    -keyout "$root/dr-auth/key.pem" -out "$root/export-auth/cert.pem" >/dev/null 2>&1
+for key_version in "$version" "$other"; do
+    openssl req -x509 -newkey rsa:2048 -noenc -subj "/CN=dr01b-$key_version" -days 1 \
+        -keyout "$root/key-service/$key_version.pem" \
+        -out "$root/export-auth/$key_version.crt" >/dev/null 2>&1
+done
+test "$(openssl x509 -noout -pubkey -in "$root/export-auth/$version.crt")" != \
+    "$(openssl x509 -noout -pubkey -in "$root/export-auth/$other.crt")"
 printf '"%s"' "$version" > "$root/export-auth/seal-version.json"
 printf '{"deployment":"%s","epoch":0,"pepper_version":"%s","previous_pepper":false,"rotating":false}' "$source" "$pepper" > "$root/export-auth/binding.json"
 cp "$root/export-auth/binding.json" "$root/dr-auth/binding.json"
@@ -230,12 +239,12 @@ set -euo pipefail
 dir=${0%/*}
 test "\"$1\"" = "$(cat "$dir/seal-version.json")"
 printf '%s\n' "$1"
-exec /usr/bin/openssl cms -encrypt -aes-256-gcm -binary -outform DER "$dir/cert.pem"
+exec /usr/bin/openssl cms -encrypt -aes-256-gcm -binary -outform DER "$dir/$1.crt"
 SH
-cat > "$root/dr-auth/open" <<'SH'
+cat > "$root/key-service/open" <<'SH'
 #!/bin/bash
 set -euo pipefail
-dir=${0%/*}
+dir=$(dirname "$(readlink -f "$0")")
 test "$1" = "$(cat "$dir/approved")" || test "$1" = "$(cat "$dir/alternate")"
 /usr/bin/perl -MJSON::PP -e '
     my ($file, $version, $generation, $digest, $source, $format) = @ARGV;
@@ -246,13 +255,18 @@ test "$1" = "$(cat "$dir/approved")" || test "$1" = "$(cat "$dir/alternate")"
         && $grant->{ordinary_sha256} eq $digest && $grant->{source} eq $source
         && $grant->{format} eq $format);
 ' "$dir/grant.json" "$@"
-printf '%s\n' "$1"
-/usr/bin/openssl cms -decrypt -binary -inform DER -inkey "$dir/key.pem" |
+fault=$(cat "$dir/fault")
+if [ "$fault" = receipt ]; then
+    cat "$dir/alternate"
+else
+    printf '%s\n' "$1"
+fi
+/usr/bin/openssl cms -decrypt -binary -inform DER -inkey "$dir/$1.pem" |
 /usr/bin/perl -MJSON::PP -0777 -e '
     my $mode = shift;
     local $/;
     my $input = <STDIN>;
-    if ($mode eq "") { print $input; exit; }
+    if ($mode eq "" || $mode eq "receipt") { print $input; exit; }
     my $p = decode_json($input);
     my $key = $p->{api_keys}[0];
     if ($mode eq "extra") { $key->{raw_key} = "synthetic-raw-key"; }
@@ -264,13 +278,17 @@ printf '%s\n' "$1"
     elsif ($mode eq "binding") { $key->{tenant_security_epoch} = undef; }
     else { die "unknown fixture fault"; }
     print encode_json($p);
-' "$(cat "$dir/fault")"
+' "$fault"
 SH
-# The fixture backend applies independent version policy before touching the private key.
-printf '%s' "$version" > "$root/dr-auth/approved"
-printf '%s' "$other" > "$root/dr-auth/alternate"
-touch "$root/dr-auth/fault"
-chmod 700 "$root/export-auth/seal" "$root/dr-auth/open"
+printf '%s\n' "$version" > "$root/key-service/approved"
+printf '%s\n' "$other" > "$root/key-service/alternate"
+touch "$root/key-service/fault"
+chmod 600 "$root/key-service/"*.pem
+chmod 644 "$root/key-service/"{approved,alternate,fault}
+chmod 700 "$root/export-auth/seal"
+chmod 755 "$root/key-service/open"
+chown nobody "$root/key-service/"*.pem
+ln -s "$root/key-service/open" "$root/dr-auth/open"
 chown -R postgres "$root/export-auth"
 chown -R nobody "$root/dr-auth"
 seal() {
@@ -304,6 +322,12 @@ case " \$* " in
         if flock -xn "$root/export-auth/rotation.lock" true; then
             echo 'source rotation acquired its fence during capture' >&2; exit 90
         fi
+        if psql -v ON_ERROR_STOP=1 -v VERBOSITY=verbose \
+            -c 'BEGIN; LOCK TABLE control.credential_pepper_state IN ROW EXCLUSIVE MODE NOWAIT; ROLLBACK;' \
+            > "$root/source/sql-lock-probe" 2>&1; then
+            echo 'source SQL rotation lock was acquired during capture' >&2; exit 91
+        fi
+        grep -Fq '55P03' "$root/source/sql-lock-probe"
         psql -v ON_ERROR_STOP=1 -c "UPDATE control.api_keys SET status='REVOKED' WHERE prefix='synthetic-a-verifier-witness'" >&2
         ;;
 esac
@@ -312,18 +336,21 @@ SH
 chmod 755 "$root/bin/pg_dump"
 PATH="$root/bin:$PATH" seal > "$root/result"
 grep -q 'RESTRICTED_SEALED' "$root/result"
+grep -Fq '55P03' "$root/source/sql-lock-probe"
+printf 'source SQL rotation contention: 55P03\n'
 generation=$(basename "$(find "$root/output" -mindepth 1 -maxdepth 1 -type d)" -candidate)
 original="$root/output/$generation-candidate"
-candidate="$root/handoff/$generation-candidate"
-file="$candidate/restricted/credentials.enc"
+staged="/r82-admin/stage/$generation-candidate"
+candidate="/r82-read/stage/$generation-candidate"
+file="$staged/restricted/credentials.enc"
 test "$(stat -c '%a' "$original/restricted")" = 700
 test "$(stat -c '%a' "$original/restricted/credentials.enc")" = 600
 test -z "$(grep -RalE "verifier-witness|(af){32}|$pepper" "$original" "$root/result")"
 test "$(psql -Atc "SELECT status FROM control.api_keys WHERE prefix='synthetic-a-verifier-witness'")" = REVOKED
 test ! -e "$root/output/current"
 test -z "$(find "$root/output" -name VERIFIED)"
-cp -a "$original" "$candidate"
-chown -R nobody "$candidate"
+cp -a "$original" "$staged"
+chown -R nobody "$staged"
 mkdir "$root/output/previous"
 printf 'synthetic-previous\n' > "$root/output/previous/VERIFIED"
 ln -s previous "$root/output/current"
@@ -333,10 +360,12 @@ grant() {
     digest=$(perl -MJSON::PP -0777 -ne '
         my $m = decode_json($_); delete $m->{restricted};
         print JSON::PP->new->canonical->encode($m);
-    ' "$candidate/manifest.json" | sha256sum)
+    ' "$staged/manifest.json" | sha256sum)
+    request=("$expected_version" "$target_generation" "${digest%% *}" "$source" "humaux-restricted-credentials/1")
     printf '{"format":"humaux-restricted-credentials/1","source":"%s","generation":"%s","ordinary_sha256":"%s","key_version":"%s"}' \
         "$source" "$target_generation" "${digest%% *}" "$expected_version" > "$root/dr-auth/grant.json"
     chown nobody "$root/dr-auth/grant.json"
+    install -m 644 "$root/dr-auth/grant.json" "$root/key-service/grant.json"
 }
 descriptor() {
     perl -MJSON::PP -0777 -i -pe '
@@ -344,8 +373,8 @@ descriptor() {
         $m->{restricted}{bytes} = 0 + $ENV{TEST_ENVELOPE_BYTES};
         $m->{restricted}{sha256} = $ENV{TEST_ENVELOPE_HASH};
         $_ = JSON::PP->new->canonical->encode($m);
-    ' "$candidate/manifest.json"
-    chown nobody "$candidate/manifest.json"
+    ' "$staged/manifest.json"
+    chown nobody "$staged/manifest.json"
 }
 refresh_descriptor() {
     local checksum
@@ -353,15 +382,31 @@ refresh_descriptor() {
     TEST_ENVELOPE_BYTES=$(stat -c '%s' "$file") TEST_ENVELOPE_HASH=${checksum%% *} descriptor
 }
 grant "$version"
-# Even a C7 reader who receives the ciphertext cannot invoke the DR authority.
-if runuser -u daemon -- test -r "$original/restricted/credentials.enc"; then exit 1; fi
-if runuser -u postgres -- test -r "$root/dr-auth/key.pem"; then exit 1; fi
-if runuser -u postgres -- "$root/dr-auth/open" "$version" < "$original/restricted/credentials.enc"; then exit 1; fi
+test "$(runuser -u nobody -- find /r82-read/stage -mindepth 1 -maxdepth 1 -type d)" = "$candidate"
+chmod 755 "$root/output" "$original"
+runuser -u daemon -- test -x "$original"
+if runuser -u daemon -- test -x "$original/restricted" || runuser -u daemon -- test -r "$original/restricted"; then
+    echo 'C7 can access the restricted directory' >&2; exit 1
+fi
+chmod 700 "$root/output" "$original"
 cp "$file" "$root/ciphertext-copy"
 chmod 644 "$root/ciphertext-copy"
-runuser -u daemon -- test -r "$root/ciphertext-copy"
-if runuser -u daemon -- "$root/dr-auth/open" "$version" < "$root/ciphertext-copy"; then exit 1; fi
-printf 'permissions: export cannot decrypt, C7 cannot read the directory or decrypt a copy\n'
+decrypt_copy() {
+    runuser -u "$1" -- bash -c 'copy=$1; shift; exec "$@" < "$copy"' bash \
+        "$root/ciphertext-copy" "$root/key-service/open" "${request[@]}"
+}
+decrypt_copy nobody >/dev/null
+for identity in postgres daemon; do
+    runuser -u "$identity" -- test -r "$root/ciphertext-copy"
+    if decrypt_copy "$identity" >/dev/null 2>&1; then
+        echo "$identity unexpectedly decrypted the authorized ciphertext copy" >&2; exit 1
+    fi
+done
+refuse 'Read-only file system' runuser -u nobody -- bash -c 'exec 3>>"$1"' bash "$candidate/restricted/credentials.enc"
+if runuser -u nobody -- test -x /r82-admin; then
+    echo 'DR can traverse the writable handoff alias' >&2; exit 1
+fi
+printf 'permissions: one valid request, DR opens the copy, exporter and C7 refuse, selected handoff is read-only\n'
 chmod 644 "$file"
 refuse 'restricted input must be a private regular file' verify
 chmod 600 "$file"
@@ -384,7 +429,7 @@ cp "$substitute" "$file"
 refresh_descriptor
 refuse 'restricted context or table counts differ' verify
 cp "$root/ciphertext-copy" "$file"
-cp "$original/manifest.json" "$candidate/manifest.json"
+cp "$original/manifest.json" "$staged/manifest.json"
 rm "$root/dr-auth/grant.json"
 refuse 'cannot securely open restricted input' verify
 grant 00000000-0000-0000-0000-000000000000
@@ -392,36 +437,100 @@ refuse 'independent restricted key grant does not match' verify
 grant "$version" "$other"
 refuse 'independent restricted key grant does not match' verify
 grant "$other"
-refuse 'restricted context or table counts differ' verify
+refuse 'restricted key provider refused' verify
 grant aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa
 refuse 'restricted key provider refused' verify
 grant "$version"
+printf '"%s"' "$other" > "$root/export-auth/seal-version.json"
+seal > "$root/second-version-result"
+printf '"%s"' "$version" > "$root/export-auth/seal-version.json"
+mkdir -m 700 "$root/staging-vault"
+mv "$staged" "$root/staging-vault/first"
+(
+    next=$(perl -MJSON::PP -0777 -ne 'print decode_json($_)->{candidate}' "$root/second-version-result")
+    generation=$(basename "$next" -candidate)
+    staged="/r82-admin/stage/$generation-candidate"
+    candidate="/r82-read/stage/$generation-candidate"
+    cp -a "$next" "$staged"
+    chown -R nobody "$staged"
+    test "$(runuser -u nobody -- find /r82-read/stage -mindepth 1 -maxdepth 1 -type d)" = "$candidate"
+    grant "$other"
+    verify | grep -q 'RESTRICTED_SCRATCH_CHECKED'
+    mv "$staged" "$root/staging-vault/second"
+)
+mv "$root/staging-vault/first" "$staged"
+grant "$version"
+printf receipt > "$root/key-service/fault"
+decrypt_copy nobody >/dev/null
+refuse 'restricted key provider version mismatch' verify
+: > "$root/key-service/fault"
 for fault in extra type required singleton future count; do
-    printf '%s' "$fault" > "$root/dr-auth/fault"
+    printf '%s' "$fault" > "$root/key-service/fault"
     case "$fault" in
         future) refuse 'restricted projection contains invalid pepper metadata or verifier' verify ;;
         count) refuse 'restricted context or table counts differ' verify ;;
         *) refuse 'invalid restricted projection field or type' verify ;;
     esac
 done
-: > "$root/dr-auth/fault"
-cat > "$root/bin/pg_ctl" <<'SH'
+: > "$root/key-service/fault"
+real_restore=$(command -v pg_restore)
+cat > "$root/bin/pg_restore" <<SH
 #!/bin/bash
 set -e
-bin=${0%/*}
-if [ "${!#}" = stop ] && grep -aqE 'verifier-witness|(af){32}' "${2%/data}/postgres.log"; then
-    touch "${bin%/*}/handoff/sensitive-log"
+"$real_restore" "\$@"
+case " \$* " in
+    *" --data-only "*)
+        mode=\$(cat "$root/probe-mode")
+        rehash=false
+        if [ "\$mode" = window ]; then rehash=true; fi
+        psql -v ON_ERROR_STOP=1 -c "INSERT INTO control.credential_pepper_state(id,epoch,rehash_open) VALUES(true,17,\$rehash)"
+        ;;
+esac
+SH
+chmod 755 "$root/bin/pg_restore"
+cat > "$root/bin/pg_ctl" <<'SH'
+#!/bin/bash
+set -euo pipefail
+root=${0%/bin/*}
+if [ "${!#}" = stop ]; then
+    mode=$(cat "$root/probe-mode")
+    export PGHOST=${2%/data} PGUSER=postgres PGDATABASE=humaux_thread_ci_candidate
+    if grep -aqE 'verifier-witness|(af){32}' "$PGHOST/postgres.log"; then
+        touch "$root/handoff/sensitive-log"
+    fi
+    psql -Atq -v ON_ERROR_STOP=1 -c "
+        SELECT epoch, rehash_open FROM control.credential_pepper_state ORDER BY id;
+        SELECT count(*) FROM control.api_keys;
+        SELECT tenant_id, name, security_epoch FROM control.tenants WHERE name = 'synthetic-b';
+    " > "$root/handoff/$mode-readback"
 fi
 exec /usr/lib/postgresql/19/bin/pg_ctl "$@"
 SH
 chmod 755 "$root/bin/pg_ctl"
-printf binding > "$root/dr-auth/fault"
+touch "$root/probe-mode"
+chmod 644 "$root/probe-mode"
+unaffected=$(psql -Atq -v ON_ERROR_STOP=1 -c "SELECT tenant_id, name, security_epoch FROM control.tenants WHERE name='synthetic-b'")
+test -n "$unaffected"
+assert_scratch_unchanged() {
+    local mode=$1 window=$2
+    if ! cmp -s <(printf '17|%s\n0\n%s\n' "$window" "$unaffected") "$root/handoff/$mode-readback"; then
+        echo "scratch $mode refusal changed singleton, verifiers or other-tenant witness" >&2; exit 1
+    fi
+    printf 'scratch %s refusal preserved singleton, no verifiers and exact other-tenant witness\n' "$mode"
+}
+printf binding > "$root/probe-mode"
+printf binding > "$root/key-service/fault"
 PATH="$root/bin:$PATH" refuse 'restricted rows failed scratch import or violated pinned binding constraints' verify
+assert_scratch_unchanged binding f
 if [ -e "$root/handoff/sensitive-log" ]; then
     echo 'scratch constraint diagnostic leaked a synthetic verifier witness' >&2
     exit 1
 fi
-: > "$root/dr-auth/fault"
+: > "$root/key-service/fault"
+printf window > "$root/probe-mode"
+PATH="$root/bin:$PATH" refuse 'target DB pepper window is open' verify
+assert_scratch_unchanged window t
+rm "$root/bin/pg_restore"
 rm "$root/bin/pg_ctl"
 for binding in missing higher lower version previous rotating; do
     case "$binding" in
@@ -440,19 +549,6 @@ for binding in missing higher lower version previous rotating; do
     cp "$root/export-auth/binding.json" "$root/dr-auth/binding.json"
     chown nobody "$root/dr-auth/binding.json"
 done
-real_restore=$(command -v pg_restore)
-cat > "$root/bin/pg_restore" <<SH
-#!/bin/bash
-set -e
-"$real_restore" "\$@"
-case " \$* " in
-    *" --data-only "*)
-        psql -v ON_ERROR_STOP=1 -c "INSERT INTO control.credential_pepper_state(id,epoch,rehash_open) VALUES(true,0,true)" ;;
-esac
-SH
-chmod 755 "$root/bin/pg_restore"
-PATH="$root/bin:$PATH" refuse 'target DB pepper window is open' verify
-rm "$root/bin/pg_restore"
 cat > "$root/bin/pg_ctl" <<'SH'
 #!/bin/bash
 set -e
@@ -468,6 +564,46 @@ PATH="$root/bin:$PATH" verify > "$root/verified"
 grep -q 'RESTRICTED_SCRATCH_CHECKED' "$root/verified"
 test "$(cat "$root/handoff/witness")" = 1
 printf 'scratch: two tenants, snapshot verifier bytes and status preserved, last_used_at omitted\n'
+rm "$root/bin/pg_ctl"
+mapfile -t data_tables < <(awk -F'"' '
+    /^\["/ { table = $2 }
+    /^class = "KNOWLEDGE"/ { print "--table-and-children=" table }
+' "$original/catalog.toml")
+test "$(psql -Atc 'SELECT count(*) FROM control.sessions')" = 0
+mv "$staged/dump" "$root/clean-dump"
+"$real_dump" --format=directory --compress=zstd:3 --data-only --no-large-objects --strict-names \
+    "${data_tables[@]}" --table=control.sessions --file "$staged/dump"
+"$real_restore" --list "$staged/dump" | grep -F 'TABLE DATA control sessions' > /dev/null
+R82_DUMP="$staged/dump" perl -MJSON::PP -MDigest::SHA -0777 -i -pe '
+    my $m = decode_json($_);
+    my $dir = $ENV{R82_DUMP};
+    opendir my $d, $dir or die;
+    my @files = sort grep { !/^\./ } readdir $d;
+    $m->{files} = [map {
+        open my $f, "<:raw", "$dir/$_" or die;
+        { path => "dump/$_", bytes => -s $f,
+          sha256 => Digest::SHA->new(256)->addfile($f)->hexdigest };
+    } @files];
+    $_ = JSON::PP->new->canonical->encode($m);
+' "$staged/manifest.json"
+chown -R nobody "$staged/dump" "$staged/manifest.json"
+grant "$version"
+decrypt_copy nobody | tail -n +2 | perl -MJSON::PP -0777 -e '
+    my $digest = shift;
+    local $/;
+    my $projection = decode_json(<STDIN>);
+    $projection->{context}{ordinary_sha256} = $digest;
+    print encode_json($projection);
+' "${request[2]}" | runuser -u postgres -- "$root/export-auth/seal" "${request[@]}" | tail -n +2 > "$file"
+refresh_descriptor
+refuse 'dump TOC differs from catalog data relations' verify
+printf 'DR-side authenticated archive: forbidden empty relation rejected by TOC\n'
+mv "$staged/dump" "$root/forbidden-dump"
+mv "$root/clean-dump" "$staged/dump"
+cp "$root/ciphertext-copy" "$file"
+cp "$original/manifest.json" "$staged/manifest.json"
+grant "$version"
+verify | grep -q 'RESTRICTED_SCRATCH_CHECKED'
 mkdir -m 755 "$root/drift" "$root/toc"
 cat > "$root/drift/pg_dump" <<SH
 #!/bin/bash
@@ -504,6 +640,8 @@ printf 'publication: old current pointer and marker preserved\n'
 #[test]
 fn restricted_credentials_are_sealed_and_checked_in_separate_identities() {
     let binary = env!("CARGO_BIN_EXE_humaux-maintenance");
+    let stage = std::env::temp_dir().join(format!("humaux-dr01b-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&stage).expect("create disposable handoff directory");
     // dep: subprocess(docker) — source, custody, C7 reader and DR run as distinct Unix identities.
     let output = Command::new("docker")
         .args([
@@ -517,14 +655,25 @@ fn restricted_credentials_are_sealed_and_checked_in_separate_identities() {
             "root",
             "--mount",
             &format!("type=bind,source={binary},target=/maintenance,readonly"),
+            "--mount",
+            &format!(
+                "type=bind,source={},target=/r82-admin/stage",
+                stage.display()
+            ),
+            "--mount",
+            &format!(
+                "type=bind,source={},target=/r82-read/stage,readonly",
+                stage.display()
+            ),
             "--entrypoint",
             "bash",
             PG19,
             "-euc",
             RESTRICTED,
         ])
-        .output()
-        .expect("Docker required for isolated PG19 restricted validation");
+        .output();
+    std::fs::remove_dir_all(&stage).expect("clean disposable handoff directory");
+    let output = output.expect("Docker required for isolated PG19 restricted validation");
     assert!(
         output.status.success(),
         "isolated restricted rehearsal failed\n{}\n{}",

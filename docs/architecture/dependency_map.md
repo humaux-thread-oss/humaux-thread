@@ -8280,6 +8280,7 @@ executed by:
 read by:
 - (no process): `adapters::tests::credential_grants`
 - (no process): `gateway::tests::oauth_flow`
+- (no process): `maintenance::tests::knowledge_export`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
@@ -19775,6 +19776,7 @@ modules naming it:
 - `maintenance::tests::billing_legacy_migration`
 - `maintenance::tests::billing_slot_migration`
 - `maintenance::tests::drill`
+- `maintenance::tests::knowledge_export`
 - `maintenance::tests::measure`
 - `maintenance::tests::onboarding`
 - `maintenance::tests::partitions`
@@ -19952,6 +19954,7 @@ modules naming it:
 - `maintenance::tests::billing_legacy_migration`
 - `maintenance::tests::billing_slot_migration`
 - `maintenance::tests::drill`
+- `maintenance::tests::knowledge_export`
 - `maintenance::tests::measure`
 - `maintenance::tests::onboarding`
 - `maintenance::tests::partitions`

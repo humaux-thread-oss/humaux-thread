@@ -204,7 +204,7 @@ fn pipe(command: &mut Command, bytes: Vec<u8>, stage: &'static str) -> Result<Ve
 }
 
 fn ordinary_digest(manifest: &Value) -> Result<String> {
-    // dep: subprocess(sha256sum) — hash the ordinary manifest without its restricted descriptor.
+    // dep: subprocess(sha256sum) — ADR-0121 D-I.
     let result = pipe(
         &mut tool("sha256sum"),
         manifest.to_string().into_bytes(),
