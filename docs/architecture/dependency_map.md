@@ -3772,6 +3772,16 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `subprocess(sha256sum)`
 - service `subprocess(df)`
 
+#### `maintenance::export::restricted`
+- reads `control.api_keys`
+- reads `control.credential_pepper_state`
+- writes `control.api_keys`
+- writes `control.credential_pepper_state`
+- service `fs(restricted envelope)`
+- service `PostgreSQL(owner)`
+- service `subprocess(restricted key provider)`
+- service `subprocess(sha256sum)`
+
 #### `maintenance::health_serve`
 - executes `ops.health_snapshot`
 - env `HUMAUX_MAINTENANCE_HEALTH_SAMPLE_SECONDS`
@@ -6145,6 +6155,7 @@ read by:
 - process(cargo-xtask): `maintenance::rls_check`
 - process(cargo-xtask): `xtask::e2e_onboard`
 - process(humaux-maintenance): `adapters::provisioning`
+- process(humaux-maintenance): `maintenance::export::restricted`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
@@ -6161,8 +6172,10 @@ written by:
 - (no process): `gateway::tests::memory_get_frontier`
 - (no process): `gateway::tests::service_credentials`
 - (no process): `maintenance::tests::health_serve`
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::restore_erasure`
 - (no process): `private-worker::tests::distill_hop_e2e`
+- process(humaux-maintenance): `maintenance::export::restricted`
 
 executed by:
 
@@ -6607,9 +6620,12 @@ read by:
 - (no process): `gateway::tests::service_credentials`
 - (no process): `maintenance::tests::onboarding`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::export::restricted`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
+- (no process): `maintenance::tests::knowledge_export`
+- process(humaux-maintenance): `maintenance::export::restricted`
 
 executed by:
 
@@ -14826,6 +14842,7 @@ executed by:
 - `maintenance::bootstrap`
 - `maintenance::drill`
 - `maintenance::export`
+- `maintenance::export::restricted`
 - `maintenance::retention`
 - `maintenance::roles`
 - `maintenance::switch_visible`
@@ -15313,6 +15330,9 @@ executed by:
 ### `fs(erasure journal)`
 - `maintenance::erasure_journal`
 
+### `fs(restricted envelope)`
+- `maintenance::export::restricted`
+
 ### `fs(statvfs of the DR paths)`
 - `maintenance::serve`
 
@@ -15469,6 +15489,9 @@ executed by:
 ### `subprocess(python3)`
 - `xtask::known_red`
 
+### `subprocess(restricted key provider)`
+- `maintenance::export::restricted`
+
 ### `subprocess(rustc)`
 - `xtask::architecture_check`
 
@@ -15481,6 +15504,7 @@ executed by:
 
 ### `subprocess(sha256sum)`
 - `maintenance::export`
+- `maintenance::export::restricted`
 
 ### `subprocess(shasum)`
 - `maintenance::tests::retention`
@@ -19682,6 +19706,7 @@ why: statvfs(3) for the DR_EVIDENCE live free bytes in process — the distroles
 
 modules naming it:
 - `maintenance::erasure_journal`
+- `maintenance::export::restricted`
 - `maintenance::serve`
 - `tests`
 
@@ -19695,6 +19720,7 @@ modules naming it:
 - `maintenance::drill`
 - `maintenance::erasure_journal`
 - `maintenance::export`
+- `maintenance::export::restricted`
 - `maintenance::health_serve`
 - `maintenance::main`
 - `maintenance::rebuild_cli`
@@ -19723,6 +19749,7 @@ why: the Serialize bound of the receipt-to-JSON helper
 
 modules naming it:
 - `maintenance::erasure_journal`
+- `maintenance::export::restricted`
 - `maintenance::main`
 
 ### humaux-maintenance → `uuid` (normal)
@@ -19733,6 +19760,7 @@ modules naming it:
 - `maintenance::drill`
 - `maintenance::erasure_journal`
 - `maintenance::export`
+- `maintenance::export::restricted`
 - `maintenance::main`
 - `maintenance::member`
 - `maintenance::projection_serve`
@@ -19780,6 +19808,7 @@ why: the blocking client of migrate / rls-check / switch_visible
 modules naming it:
 - `maintenance::bootstrap`
 - `maintenance::export`
+- `maintenance::export::restricted`
 - `maintenance::migrate`
 - `maintenance::projection_serve`
 - `maintenance::rls_check`
@@ -19876,6 +19905,7 @@ modules naming it:
 - `maintenance::drill`
 - `maintenance::erasure_journal`
 - `maintenance::export`
+- `maintenance::export::restricted`
 - `maintenance::health_serve`
 - `maintenance::main`
 - `maintenance::rebuild_cli`
@@ -19907,6 +19937,7 @@ modules naming it:
 - `maintenance::drill`
 - `maintenance::erasure_journal`
 - `maintenance::export`
+- `maintenance::export::restricted`
 - `maintenance::main`
 - `maintenance::member`
 - `maintenance::projection_serve`

@@ -1,10 +1,10 @@
 //! `maintenance::export` — one-shot knowledge export rehearsal (DR-01a).
 //! Depends-on: crates=[humaux-testkit, postgres, serde_json, toml, uuid]; services=[PostgreSQL(owner) r=[ops.schema_migrations, control.partition_registry, staging.contribution_candidates] x=[control.partition_create_month],
 //!   subprocess(pg_dump), subprocess(pg_restore), subprocess(pg_ctl), subprocess(initdb), subprocess(humaux-maintenance), subprocess(sha256sum), subprocess(df)];
-//!   env=[HUMAUX_TEST_PG_DSN, LC_ALL, PATH, PGCONNECT_TIMEOUT, PGDATABASE, PGHOST, PGPORT, PGUSER, TZ]; modules=[maintenance::main]
-//! Called-by: [maintenance::main]
+//!   env=[HUMAUX_TEST_PG_DSN, LC_ALL, PATH, PGCONNECT_TIMEOUT, PGDATABASE, PGHOST, PGPORT, PGUSER, TZ]; modules=[maintenance::export::restricted, maintenance::main]
+//! Called-by: [maintenance::export::restricted, maintenance::main]
 //! Invariants: [source is explicitly synthetic and socket-only; scratch schema is rebuilt from the embedded migrations; candidate is never published]
-//! Spec: ADR-0121 D-B, D-F
+//! Spec: ADR-0121 D-B, D-F, D-I
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, PermissionsExt};
@@ -13,10 +13,12 @@ use std::process::{Command, Output as ChildOutput};
 use std::time::Duration;
 
 use postgres::{Client, Config, GenericClient, IsolationLevel, NoTls};
-use serde_json::json;
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::{Args, Failure, Output, Result};
+
+mod restricted;
 
 const CATALOG: &str = include_str!("../../../docs/architecture/backup_catalog.toml");
 const DATABASE_MARKER: &str = "humaux-dr-01a-synthetic";
@@ -130,8 +132,33 @@ fn qualified(name: &str) -> bool {
 }
 
 fn catalog() -> Result<BTreeMap<String, Vec<String>>> {
+    const CREDENTIAL_TABLES: &[&str] = &[
+        "api_keys",
+        "credential_pepper_state",
+        "email_challenges",
+        "email_change_requests",
+        "oauth_authorization_codes",
+        "oauth_client_registrations",
+        "oauth_grants",
+        "oauth_refresh_tokens",
+        "password_credentials",
+        "password_reset_challenges",
+        "recovery_codes",
+        "sessions",
+        "team_invitations",
+    ];
     let rows: toml::Table =
         toml::from_str(CATALOG).map_err(|_| fail("invalid embedded backup catalog"))?;
+    if CREDENTIAL_TABLES.iter().any(|table| {
+        rows.get(&format!("control.{table}"))
+            .and_then(|entry| entry.get("class"))
+            .and_then(toml::Value::as_str)
+            != Some("EXCLUDED")
+    }) {
+        return Err(fail(
+            "ordinary catalog admits a restricted or excluded credential relation",
+        ));
+    }
     let mut knowledge = BTreeMap::new();
     for (name, row) in rows {
         if !qualified(&name) {
@@ -355,7 +382,7 @@ pub(crate) fn publish() -> Output {
     Output {
         refused: true,
         ..Output::ok(
-            json!({"outcome":"HOLD","reason":"B7/M19-9 erasure replay and M02 credential scope pending"}),
+            json!({"outcome":"HOLD","reason":"B7/M19-9 erasure replay and cutover proof pending"}),
         )
     }
 }
@@ -367,9 +394,18 @@ pub(crate) fn run(args: &Args) -> Result<Output> {
     let mut source = synthetic_source(&socket, &database)?;
     let tables = catalog()?;
     admit_disk(&mut source, &root)?;
-    let candidate = root.join(format!("{}-candidate", Uuid::new_v4()));
+    let generation = Uuid::new_v4();
+    let candidate = root.join(format!("{generation}-candidate"));
+    let authority = if args.0.iter().any(|arg| arg == "--restricted-authority") {
+        Some(restricted::ExportAuthority::acquire(
+            &args.required("--restricted-authority")?,
+            &root,
+        )?)
+    } else {
+        None
+    };
     private_dir(&candidate)?;
-    let mut cleanup = Candidate {
+    let cleanup = Candidate {
         path: candidate.clone(),
         keep: false,
     };
@@ -379,9 +415,12 @@ pub(crate) fn run(args: &Args) -> Result<Output> {
     let mut txn = source
         .build_transaction()
         .isolation_level(IsolationLevel::RepeatableRead)
-        .read_only(true)
+        .read_only(authority.is_none())
         .start()
         .map_err(|_| fail("cannot start snapshot transaction"))?;
+    if let Some(authority) = &authority {
+        authority.lock_epoch(&mut txn)?;
+    }
     let snapshot: String = txn
         .query_one("SELECT pg_export_snapshot()", &[])
         .map_err(|_| fail("cannot export snapshot"))?
@@ -392,6 +431,10 @@ pub(crate) fn run(args: &Args) -> Result<Output> {
     txn.batch_execute("SET LOCAL timezone = 'UTC'")
         .map_err(|_| fail("cannot set the partition inventory timezone"))?;
     let months = partition_months(&mut txn)?;
+    let projection = authority
+        .as_ref()
+        .map(|authority| authority.capture(&mut txn))
+        .transpose()?;
     let mut pg_dump = pg_tool("pg_dump", &socket, &database);
     pg_dump
         .args([
@@ -409,36 +452,122 @@ pub(crate) fn run(args: &Args) -> Result<Output> {
         pg_dump.arg(format!("--table-and-children={name}"));
     }
     checked(&mut pg_dump, "pg_dump")?;
-    txn.commit()
-        .map_err(|_| fail("cannot close snapshot transaction"))?;
-
     let files = inventory(&dump)?;
     check_toc(&dump, &toc)?;
     if inventory(&dump)? != files {
         return Err(fail("export digest or size differs"));
     }
-    scratch_check(&dump, &versions, &months, &tables, &expected)?;
-    if inventory(&dump)? != files {
-        return Err(fail("export changed during the scratch check"));
-    }
-    let manifest = json!({
-        "format": "humaux-knowledge-candidate/1",
+    let mut manifest = json!({
+        "format": if authority.is_some() {"humaux-knowledge-candidate/2"} else {"humaux-knowledge-candidate/1"},
         "publication": "HOLD",
         "pg_version": PG_VERSION,
         "schema_version": versions.last().map(|(version, _)| version),
         "catalog_sha256": catalog_digest(&candidate)?,
         "tables": expected,
         "partition_months": months,
-        "files": files.iter().map(|(path, (bytes, sha256))|
-            json!({"path":format!("dump/{path}"),"bytes":bytes,"sha256":sha256})).collect::<Vec<_>>(),
+        "files": manifest_files(&files),
     });
+    if let Some((authority, projection)) = authority.zip(projection) {
+        manifest["migrations"] = json!(versions);
+        let descriptor = authority.seal(projection, generation, &manifest, &candidate)?;
+        manifest["restricted"] = json!(descriptor);
+        txn.commit()
+            .map_err(|_| fail("cannot close snapshot transaction"))?;
+        return finish_candidate(cleanup, &manifest, "RESTRICTED_SEALED");
+    }
+    txn.commit()
+        .map_err(|_| fail("cannot close snapshot transaction"))?;
+    scratch_check(&dump, &versions, &months, &tables, &expected, None)?;
+    if inventory(&dump)? != files {
+        return Err(fail("export changed during the scratch check"));
+    }
+    finish_candidate(cleanup, &manifest, "SCRATCH_CHECKED")
+}
+
+fn manifest_files(files: &BTreeMap<String, (u64, String)>) -> Vec<Value> {
+    files.iter().map(|(path, (bytes, sha256))|
+        json!({"path":format!("dump/{path}"),"bytes":bytes,"sha256":sha256})).collect()
+}
+
+fn finish_candidate(mut cleanup: Candidate, manifest: &Value, outcome: &str) -> Result<Output> {
+    let candidate = &cleanup.path;
     let path = candidate.join("manifest.json");
     fs::write(&path, manifest.to_string()).map_err(|_| fail("cannot write candidate manifest"))?;
     let manifest_sha256 = sha256(&path)?;
     cleanup.keep = true;
+    Ok(Output::ok(json!({"outcome":outcome,"publication":"HOLD",
+        "candidate":candidate,"manifest_sha256":manifest_sha256})))
+}
+
+pub(crate) fn verify_restricted(args: &Args) -> Result<Output> {
+    let path = PathBuf::from(args.required("--candidate")?);
+    let candidate = existing_private_dir(&path)?;
+    if path != candidate {
+        return Err(fail("expected an absolute candidate path without symlinks"));
+    }
+    let generation = candidate
+        .file_name()
+        .and_then(|s| s.to_str())
+        .and_then(|s| s.strip_suffix("-candidate"))
+        .and_then(|s| s.parse::<Uuid>().ok())
+        .filter(|id| !id.is_nil())
+        .ok_or_else(|| fail("invalid selected candidate generation"))?;
+    let mut manifest: Value = serde_json::from_slice(
+        &fs::read(candidate.join("manifest.json"))
+            .map_err(|_| fail("cannot read candidate manifest"))?,
+    )
+    .map_err(|_| fail("invalid candidate manifest"))?;
+    let descriptor = manifest
+        .as_object_mut()
+        .and_then(|m| m.remove("restricted"))
+        .ok_or_else(|| fail("missing restricted envelope descriptor"))?;
+    let descriptor = serde_json::from_value(descriptor)
+        .map_err(|_| fail("invalid restricted envelope descriptor"))?;
+    if manifest["format"] != "humaux-knowledge-candidate/2"
+        || manifest["pg_version"] != PG_VERSION
+        || manifest["publication"] != "HOLD"
+    {
+        return Err(fail("unsupported restricted candidate format"));
+    }
+    let admission = restricted::open(
+        &args.required("--restricted-authority")?,
+        &candidate,
+        generation,
+        &manifest,
+        descriptor,
+    )?;
+    let catalog_path = candidate.join("catalog.toml");
+    if fs::read(&catalog_path).ok().as_deref() != Some(CATALOG.as_bytes())
+        || manifest["catalog_sha256"] != sha256(&catalog_path)?
+    {
+        return Err(fail("candidate catalog differs from the release"));
+    }
+    let tables = catalog()?;
+    let versions = serde_json::from_value::<Vec<(String, String)>>(manifest["migrations"].clone())
+        .map_err(|_| fail("invalid candidate migrations"))?;
+    let months =
+        serde_json::from_value::<Vec<(String, String)>>(manifest["partition_months"].clone())
+            .map_err(|_| fail("invalid candidate partitions"))?;
+    let expected = serde_json::from_value(manifest["tables"].clone())
+        .map_err(|_| fail("invalid candidate counts"))?;
+    let dump = candidate.join("dump");
+    let files = inventory(&dump)?;
+    if manifest["files"] != json!(manifest_files(&files)) {
+        return Err(fail("ordinary dump differs from authenticated manifest"));
+    }
+    scratch_check(
+        &dump,
+        &versions,
+        &months,
+        &tables,
+        &expected,
+        Some(admission),
+    )?;
+    if inventory(&dump)? != files {
+        return Err(fail("ordinary dump changed during the scratch check"));
+    }
     Ok(Output::ok(
-        json!({"outcome":"SCRATCH_CHECKED","publication":"HOLD",
-        "candidate":candidate,"manifest_sha256":manifest_sha256}),
+        json!({"outcome":"RESTRICTED_SCRATCH_CHECKED", "publication":"HOLD"}),
     ))
 }
 
@@ -463,6 +592,7 @@ fn scratch_check(
     months: &[(String, String)],
     tables: &BTreeMap<String, Vec<String>>,
     expected: &BTreeMap<String, i64>,
+    credential: Option<restricted::Admission>,
 ) -> Result<()> {
     let path = Path::new("/tmp").join(format!("hxdr-{}", Uuid::new_v4()));
     private_dir(&path)?;
@@ -495,6 +625,9 @@ fn scratch_check(
     )?;
     let socket = &scratch.root.0;
     let mut db = prepare_scratch_schema(socket, versions, months)?;
+    if credential.is_some() {
+        check_toc(dump, &toc_scope(&mut db, tables)?)?;
+    }
     checked(
         pg_tool("pg_restore", socket, "humaux_thread_ci_candidate")
             .args([
@@ -512,6 +645,9 @@ fn scratch_check(
     audit_foreign_keys(&mut db, tables)?;
     if &counts(&mut db, tables)? != expected {
         return Err(fail("scratch counts differ from exported snapshot"));
+    }
+    if let Some(credential) = credential {
+        credential.import(&mut db)?;
     }
     Ok(())
 }
