@@ -150,6 +150,18 @@ class = "KNOWLEDGE"
 owner = "M19"
 basis = "ADR-0092 D-F; ADR-0121 D-E"
 
+["control.erasure_journal_v2"]
+class = "EXCLUDED"
+owner = "M19"
+basis = "ADR-0092 D-F; ADR-0121 D-E"
+reason = "authoritative replay journal independently retained and authenticated against backup and cutover checkpoints"
+
+["control.erasure_journal_v2_head"]
+class = "EXCLUDED"
+owner = "M19"
+basis = "ADR-0092 D-F; ADR-0121 D-E"
+reason = "source-side committed checkpoint, pinned independently of the artifact on restore"
+
 ["control.email_challenges"]
 class = "EXCLUDED"
 owner = "M02"

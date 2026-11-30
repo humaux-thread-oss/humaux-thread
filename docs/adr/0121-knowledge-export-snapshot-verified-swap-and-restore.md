@@ -109,16 +109,21 @@ D-E for pruning.
 ### D-E Restores never resurrect deleted data
 
 The export carries `deletion_requests/targets/erasure_ledger` as of its snapshot (note :113-114). M19's executor
-appends `{request_id, scope_kind, target sha256 set, confirmed_at}` to `erasure/journal.jsonl` on the export
-volume (content-free, fsync) as its first daemon step after confirm.
+appends the content-free v1 record to `erasure/journal.jsonl` on the export volume as its first daemon step after
+confirm. That file serves live purge. Retain the v2 journal and head independently of ordinary C7 as prescribed
+by ADR-0092 D-F.
 
 D-C and D-G of [ADR-0092](0092-m19-deletion-scopes-purge-door-erasure-ledger-export-compression.md) supersede
 the next-verified-export age-out window for replay records, pruning those records on swap, and reopening after
 the drill (note :114–119). After verified swap, keep ledger and journal replay records until the verified generation
 handoff proves coverage of every still-recoverable generation, including backups outside the rotated export
 directories. An uncovered recoverable generation blocks pruning of the replay records. On restore, prove the
-authoritative confirmation inventory and continuous journal coverage and resolve exact typed targets under ADR-0092
-D-C. Replay the covered tail after `erasure_journal_upto` and the exported nonterminal requests through the real
+authoritative confirmation inventory and continuous v2 journal coverage. Bind `erasure_journal_upto` to the
+backup's trusted `(generation, ordinal, digest)` prefix. Check the full linked sequence from that generation's
+genesis against the independently trusted fenced cutover head and complete confirmation inventory. A watermark
+or inventory supplied only by the candidate cannot establish coverage. Missing records, a broken chain, wrong
+generation, unknown inventory or any legacy v1 confirmation keeps startup closed. Validate exact typed targets
+and the 0323 manifest digest under ADR-0092 D-C. Replay the covered tail after `erasure_journal_upto` and the exported nonterminal requests through the real
 request-scoped purge door, then verify the live census before reopening.
 
 For issue #73, DR-01b must prove restored suppression of both retired key identities and retirement of any

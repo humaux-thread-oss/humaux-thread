@@ -769,6 +769,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `control.email_challenges`
 - reads `control.email_change_requests`
 - reads `control.entitlement_grants`
+- reads `control.erasure_journal_v2`
+- reads `control.erasure_journal_v2_head`
 - reads `control.erasure_ledger`
 - reads `control.mcp_connection_policies`
 - reads `control.mcp_connection_rules`
@@ -3867,6 +3869,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `control.email_challenges`
 - reads `control.email_change_requests`
 - reads `control.entitlement_grants`
+- reads `control.erasure_journal_v2`
+- reads `control.erasure_journal_v2_head`
 - reads `control.erasure_ledger`
 - reads `control.mcp_connection_policies`
 - reads `control.mcp_connection_rules`
@@ -6887,6 +6891,26 @@ written by:
 
 executed by:
 - process(humaux-gateway): `adapters::forget_repo`
+
+### `control.erasure_journal_v2`
+read by:
+- (no process): `maintenance::tests::restore_erasure`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+
+executed by:
+
+### `control.erasure_journal_v2_head`
+read by:
+- (no process): `maintenance::tests::restore_erasure`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+
+executed by:
 
 ### `control.erasure_ledger`
 read by:
@@ -11116,6 +11140,14 @@ executed by:
 - process(humaux-private-worker): `adapters::contribution_execution_repo`
 - process(humaux-retrieval-worker): `adapters::contribution_execution_repo`
 
+### `private.erasure_journal_v2_target_hash`
+read by:
+
+written by:
+
+executed by:
+- (no process): `maintenance::tests::restore_erasure`
+
 ### `private.event_identity`
 read by:
 - (no process): `maintenance::tests::partitions`
@@ -13119,6 +13151,14 @@ written by:
 - process(humaux-retrieval-worker): `adapters::context_repo`
 
 executed by:
+
+### `private.verify_erasure_journal_v2`
+read by:
+
+written by:
+
+executed by:
+- (no process): `maintenance::tests::restore_erasure`
 
 ### `private.visibility_allowed`
 read by:
