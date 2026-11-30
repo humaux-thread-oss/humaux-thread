@@ -1930,6 +1930,62 @@ written by:
 executed by:
 - process(humaux-gateway): `adapters::forget_repo`
 
+### `control.erasure_journal_v2`
+- kind: table
+- owner: role_migration_owner
+- RLS: yes
+- FORCE: yes
+- created in: 0331_erasure_journal_v2
+
+grants (runtime roles):
+- role_migration_owner: DELETE
+- role_migration_owner: INSERT
+- role_migration_owner: MAINTAIN
+- role_migration_owner: REFERENCES
+- role_migration_owner: SELECT
+- role_migration_owner: TRIGGER
+- role_migration_owner: TRUNCATE
+- role_migration_owner: UPDATE
+
+foreign keys (outgoing):
+
+read by:
+- (no process): `maintenance::tests::restore_erasure`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+
+executed by:
+
+### `control.erasure_journal_v2_head`
+- kind: table
+- owner: role_migration_owner
+- RLS: yes
+- FORCE: yes
+- created in: 0331_erasure_journal_v2
+
+grants (runtime roles):
+- role_migration_owner: DELETE
+- role_migration_owner: INSERT
+- role_migration_owner: MAINTAIN
+- role_migration_owner: REFERENCES
+- role_migration_owner: SELECT
+- role_migration_owner: TRIGGER
+- role_migration_owner: TRUNCATE
+- role_migration_owner: UPDATE
+
+foreign keys (outgoing):
+
+read by:
+- (no process): `maintenance::tests::restore_erasure`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+
+executed by:
+
 ### `control.erasure_ledger`
 - kind: table
 - owner: role_migration_owner
@@ -10309,6 +10365,22 @@ written by:
 
 executed by:
 
+### `private.append_erasure_journal_v2`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0331_erasure_journal_v2
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+
 ### `private.artifact_parts`
 - kind: table
 - owner: role_migration_owner
@@ -11592,6 +11664,55 @@ read by:
 written by:
 
 executed by:
+
+### `private.erasure_journal_v2_genesis`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0331_erasure_journal_v2
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+
+### `private.erasure_journal_v2_record_hash`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0331_erasure_journal_v2
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+
+### `private.erasure_journal_v2_target_hash`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0331_erasure_journal_v2
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+- (no process): `maintenance::tests::restore_erasure`
 
 ### `private.event_identity`
 - kind: table
@@ -15180,6 +15301,23 @@ written by:
 - process(humaux-retrieval-worker): `adapters::context_repo`
 
 executed by:
+
+### `private.verify_erasure_journal_v2`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0331_erasure_journal_v2
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+- (no process): `maintenance::tests::restore_erasure`
 
 ### `private.visibility_allowed`
 - kind: function

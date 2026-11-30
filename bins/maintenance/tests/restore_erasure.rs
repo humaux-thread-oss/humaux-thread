@@ -1,5 +1,5 @@
 //! `maintenance::tests::restore_erasure` — PG19 confirmation, journal and replay contract.
-//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-testkit, postgres, serde_json, sqlx, tokio, uuid]; services=[subprocess(docker), subprocess(humaux-maintenance), PostgreSQL(owner) r=[control.erasure_ledger, private.memory_records] w=[control.api_keys, control.confirm_tokens, control.memberships, control.private_reasoning_domains, control.tenants, control.users, control.workspace_memberships, control.workspaces, private.evidence_objects, private.memory_evidence, private.memory_records], PostgreSQL(role_gateway), PostgreSQL(role_maintenance) x=[control.erasure_journal_covers], fs(disposable journal)]; env=[CARGO_BIN_EXE_humaux-maintenance, HUMAUX_ERASURE_JOURNAL_DIR, HUMAUX_GATEWAY_PG_DSN,
+//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-testkit, postgres, serde_json, sqlx, tokio, uuid]; services=[subprocess(docker), subprocess(humaux-maintenance), PostgreSQL(owner) r=[control.erasure_journal_v2, control.erasure_journal_v2_head, control.erasure_ledger, private.memory_records] w=[control.api_keys, control.confirm_tokens, control.memberships, control.private_reasoning_domains, control.tenants, control.users, control.workspace_memberships, control.workspaces, private.evidence_objects, private.memory_evidence, private.memory_records] x=[private.erasure_journal_v2_target_hash, private.verify_erasure_journal_v2], PostgreSQL(role_gateway), PostgreSQL(role_maintenance) x=[control.erasure_journal_covers], fs(disposable journal)]; env=[CARGO_BIN_EXE_humaux-maintenance, HUMAUX_ERASURE_JOURNAL_DIR, HUMAUX_GATEWAY_PG_DSN,
 //!   HUMAUX_GATEWAY_PROJECTION_LAG_SECONDS, HUMAUX_MAINTENANCE_DR_PGDATA_FS_PATH, HUMAUX_MAINTENANCE_DR_REPO_FS_PATH,
 //!   HUMAUX_MAINTENANCE_PG_DSN, HUMAUX_MAINTENANCE_SERVE_CONFIRM_TOKENS_CONSUMED_RETENTION_SECONDS, HUMAUX_MAINTENANCE_SERVE_CYCLE_SECONDS,
 //!   HUMAUX_MAINTENANCE_SERVE_JOBS_DEAD_RETENTION_SECONDS, HUMAUX_MAINTENANCE_SERVE_JOBS_DONE_RETENTION_SECONDS, HUMAUX_MAINTENANCE_SERVE_LOST_AFTER_SECONDS,
@@ -69,6 +69,12 @@ fn isolated_erasure_pg19_disabled() {
 #[test]
 fn isolated_erasure_pg19_receipt_refusal() {
     pg19_case("erasure_pg19_receipt_refusal_inner");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn isolated_erasure_pg19_journal_v2() {
+    pg19_case("erasure_pg19_journal_v2_inner");
 }
 
 #[cfg(target_os = "linux")]
@@ -186,18 +192,37 @@ impl Fixture {
 
 fn freeze(h: &Fixture, owner: &mut postgres::Client) -> (Uuid, ConfirmationClaim) {
     let memory = h.seed_memory(owner);
+    (
+        memory,
+        freeze_target(h, owner, DeletionScopeKind::Memory, memory),
+    )
+}
+
+fn freeze_target(
+    h: &Fixture,
+    owner: &mut postgres::Client,
+    scope: DeletionScopeKind,
+    target: Uuid,
+) -> ConfirmationClaim {
     let request = h.rt.block_on(async {
         // dep: PostgreSQL(role_gateway) — tenant scope shared with the confirmation
         let mut conn = sqlx::PgConnection::connect(&h.gateway_dsn).await.unwrap();
         // dep: PostgreSQL(role_gateway) — keep tenant scope transaction-local
         let mut txn = conn.begin().await.unwrap();
-        let frozen = forget_repo::freeze_memory_in_txn(&mut txn, &h.auth, memory)
-            .await
-            .unwrap();
+        let frozen = match scope {
+            DeletionScopeKind::Memory => {
+                forget_repo::freeze_memory_in_txn(&mut txn, &h.auth, target).await
+            }
+            DeletionScopeKind::EvidenceClosure => {
+                forget_repo::freeze_evidence_closure_in_txn(&mut txn, &h.auth, &[target]).await
+            }
+            _ => unreachable!(),
+        }
+        .unwrap();
         txn.commit().await.unwrap();
         frozen
     });
-    let digest = confirmation_digest(DeletionScopeKind::Memory, &request.manifest_hash);
+    let digest = confirmation_digest(scope, &request.manifest_hash);
     let nonce = [*Uuid::new_v4().as_bytes(), *Uuid::new_v4().as_bytes()].concat();
     owner.execute(
         "INSERT INTO control.confirm_tokens
@@ -205,29 +230,308 @@ fn freeze(h: &Fixture, owner: &mut postgres::Client) -> (Uuid, ConfirmationClaim
          VALUES ($1,$2,'memory.forget',$3,$4,clock_timestamp()+interval '1 hour',$5,$6)",
         &[&h.tenant,&h.user,&request.request_id,&nonce,&h.workspace,&&digest[..]],
     ).unwrap();
-    (
-        memory,
-        ConfirmationClaim {
-            op: DestructiveOp::MemoryForget,
-            target_id: request.request_id,
-            successor_id: None,
-            nonce_sha256: nonce.try_into().unwrap(),
-            request_sha256: Some(digest),
-        },
-    )
+    ConfirmationClaim {
+        op: DestructiveOp::MemoryForget,
+        target_id: request.request_id,
+        successor_id: None,
+        nonce_sha256: nonce.try_into().unwrap(),
+        request_sha256: Some(digest),
+    }
 }
 
 fn accept(h: &Fixture, claim: &ConfirmationClaim) {
+    confirm(h, claim, true);
+}
+
+fn confirm(h: &Fixture, claim: &ConfirmationClaim, commit: bool) {
     h.rt.block_on(async {
         // dep: PostgreSQL(role_gateway) — confirmation belongs to the original actor
         let mut conn = sqlx::PgConnection::connect(&h.gateway_dsn).await.unwrap();
         // dep: PostgreSQL(role_gateway) — keep tenant scope transaction-local
         let mut txn = conn.begin().await.unwrap();
+        sqlx::query("SET LOCAL synchronous_commit = off")
+            .execute(&mut *txn)
+            .await
+            .unwrap();
         forget_repo::accept_in_txn(&mut txn, &h.auth, claim.target_id, Some(claim))
             .await
             .unwrap();
-        txn.commit().await.unwrap();
+        let mode: String = sqlx::query_scalar("SHOW synchronous_commit")
+            .fetch_one(&mut *txn)
+            .await
+            .unwrap();
+        assert_eq!(mode, "on", "confirmation must override async commit");
+        if commit {
+            txn.commit().await.unwrap();
+        } else {
+            txn.rollback().await.unwrap();
+        }
     })
+}
+
+type JournalHead = (Uuid, i64, Vec<u8>);
+
+fn journal_head(owner: &mut postgres::Client) -> JournalHead {
+    // dep: PostgreSQL(owner) — capture the deployment head independently of the journal rows.
+    let row = owner.query_one(
+        "SELECT generation, record_no, record_sha256 FROM control.erasure_journal_v2_head WHERE singleton",
+        &[],
+    ).unwrap();
+    (row.get(0), row.get(1), row.get(2))
+}
+
+fn journal_rows(owner: &mut postgres::Client) -> serde_json::Value {
+    // dep: PostgreSQL(owner) — inspect the v2 handoff shape.
+    owner.query_one(
+        "SELECT coalesce(jsonb_agg(to_jsonb(j) ORDER BY record_no), '[]') FROM control.erasure_journal_v2 j",
+        &[],
+    ).unwrap().get(0)
+}
+
+fn journal_v2_accepts(
+    owner: &mut postgres::Client,
+    records: &serde_json::Value,
+    backup: &JournalHead,
+    cutover: &JournalHead,
+    inventory: &[Uuid],
+) -> bool {
+    // dep: PostgreSQL(owner) — run the v2 coverage check against both trusted pins.
+    owner
+        .query_one(
+            "SELECT private.verify_erasure_journal_v2($1,$2,$3,$4,$5,$6,$7,$8)",
+            &[
+                records, &backup.0, &backup.1, &backup.2, &cutover.0, &cutover.1, &cutover.2,
+                &inventory,
+            ],
+        )
+        .unwrap()
+        .get(0)
+}
+
+#[test]
+#[ignore = "lane(c) the default isolated_erasure_pg19_journal_v2 test launches this in networkless PG19"]
+fn erasure_pg19_journal_v2_inner() {
+    let (mut owner, version) = pg19_owner();
+    let h = Fixture::seed(&mut owner);
+    let genesis = journal_head(&mut owner);
+    let (memory, memory_claim) = freeze(&h, &mut owner);
+    confirm(&h, &memory_claim, false);
+    assert_eq!(
+        journal_head(&mut owner),
+        genesis,
+        "confirmation rollback advanced head"
+    );
+    assert_eq!(
+        journal_rows(&mut owner),
+        serde_json::json!([]),
+        "confirmation rollback left a row"
+    );
+    accept(&h, &memory_claim);
+    let backup = journal_head(&mut owner);
+    assert_eq!(
+        backup.1, 1,
+        "committed MEMORY must be in the durable prefix"
+    );
+
+    // dep: PostgreSQL(owner) — synthetic private Evidence that the original actor can confirm.
+    let evidence: Uuid = owner.query_one(
+        "INSERT INTO private.evidence_objects
+         (tenant_id,evidence_kind,payload_sha256,data_class,origin_class,origin_principal_id,
+          visibility_class,visibility_user_id,reasoning_domain_id)
+         VALUES($1,'EVENT',$2,'INTERNAL','DirectUserInput',$3,'USER_PRIVATE',$4,$5) RETURNING evidence_id",
+        &[&h.tenant, &&[7_u8;32][..], &h.auth.principal().0, &h.user, &h.domain],
+    ).unwrap().get(0);
+    let evidence_claim =
+        freeze_target(&h, &mut owner, DeletionScopeKind::EvidenceClosure, evidence);
+    confirm(&h, &evidence_claim, false);
+    assert_eq!(
+        journal_head(&mut owner),
+        backup,
+        "evidence rollback advanced head"
+    );
+    assert_eq!(
+        journal_rows(&mut owner).as_array().unwrap().len(),
+        1,
+        "evidence rollback left a row"
+    );
+    accept(&h, &evidence_claim);
+    let (last_memory, last_claim) = freeze(&h, &mut owner);
+    accept(&h, &last_claim);
+    let cutover = journal_head(&mut owner);
+    let ids = [
+        memory_claim.target_id,
+        evidence_claim.target_id,
+        last_claim.target_id,
+    ];
+    let records = journal_rows(&mut owner);
+    assert_eq!(
+        cutover.1, 3,
+        "committed records from both doors advance the head"
+    );
+    assert!(
+        journal_v2_accepts(&mut owner, &records, &backup, &cutover, &ids),
+        "valid full chain"
+    );
+
+    for (index, (kind, target, scope, claim)) in [
+        ("MEMORY", memory, DeletionScopeKind::Memory, &memory_claim),
+        (
+            "EVIDENCE",
+            evidence,
+            DeletionScopeKind::EvidenceClosure,
+            &evidence_claim,
+        ),
+        (
+            "MEMORY",
+            last_memory,
+            DeletionScopeKind::Memory,
+            &last_claim,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let row = &records[index];
+        // dep: PostgreSQL(owner) — independent encoding oracle over each confirmed target.
+        let digest: String = owner
+            .query_one(
+                "SELECT encode(sha256(convert_to($1,'UTF8') || uuid_send($2)), 'hex')",
+                &[&kind, &target],
+            )
+            .unwrap()
+            .get(0);
+        assert_eq!(
+            row["typed_targets"],
+            serde_json::json!([{ "kind": kind, "sha256": digest }])
+        );
+        // dep: PostgreSQL(owner) — independently observe that the durable row preserves the token-bound manifest.
+        let manifest: Vec<u8> = owner
+            .query_one(
+                "SELECT manifest_sha256 FROM control.erasure_journal_v2 WHERE request_id = $1",
+                &[&claim.target_id],
+            )
+            .unwrap()
+            .get(0);
+        assert_eq!(
+            Some(confirmation_digest(scope, &manifest.try_into().unwrap())),
+            claim.request_sha256
+        );
+        assert_eq!(row.as_object().unwrap().len(), 9);
+    }
+    let census = records.to_string();
+    for id in [
+        memory,
+        evidence,
+        last_memory,
+        h.tenant,
+        h.user,
+        h.auth.principal().0,
+    ] {
+        assert!(
+            !census.contains(&id.to_string()),
+            "journal contains a raw source UUID"
+        );
+    }
+    assert!(
+        !census.contains("synthetic deletion"),
+        "journal contains content"
+    );
+
+    // dep: PostgreSQL(owner) — reproduce the v1 UUID collision and compare the actual v2 target hash.
+    let pair = owner
+        .query_one(
+            "WITH candidates(group_no,kind,id) AS (
+            VALUES (1,'EVIDENCE',$1::uuid), (1,'MEMORY',$2::uuid),
+                   (2,'EVIDENCE',$1), (2,'MEMORY',$2), (2,'MEMORY',$1)),
+         sets AS (SELECT group_no,
+             array_agg(DISTINCT sha256(uuid_send(id)) ORDER BY sha256(uuid_send(id))) AS v1,
+             array_agg(DISTINCT private.erasure_journal_v2_target_hash(kind,id)
+                       ORDER BY private.erasure_journal_v2_target_hash(kind,id)) AS v2
+           FROM candidates GROUP BY group_no)
+         SELECT a.v1 = b.v1, cardinality(a.v2), cardinality(b.v2), a.v2 <> b.v2
+         FROM sets a, sets b WHERE a.group_no = 1 AND b.group_no = 2",
+            &[&evidence, &memory],
+        )
+        .unwrap();
+    assert!(
+        pair.get::<_, bool>(0),
+        "v1 conflates the original two and three typed targets"
+    );
+    assert!(
+        pair.get::<_, bool>(3),
+        "v2 must distinguish the original two and three typed targets"
+    );
+    assert_eq!((pair.get::<_, i32>(1), pair.get::<_, i32>(2)), (2, 3));
+
+    let mut tail = records.clone();
+    tail.as_array_mut().unwrap().pop();
+    assert!(
+        !journal_v2_accepts(&mut owner, &tail, &backup, &cutover, &ids),
+        "truncated tail"
+    );
+    let mut reordered = records.clone();
+    reordered.as_array_mut().unwrap().swap(1, 2);
+    assert!(
+        !journal_v2_accepts(&mut owner, &reordered, &backup, &cutover, &ids),
+        "reordered tail"
+    );
+    let mut gap = records.clone();
+    gap[1] = records[2].clone();
+    assert!(
+        !journal_v2_accepts(&mut owner, &gap, &backup, &cutover, &ids),
+        "missing middle record hidden by duplicate"
+    );
+    let wrong_generation = (Uuid::new_v4(), backup.1, backup.2.clone());
+    assert!(
+        !journal_v2_accepts(&mut owner, &records, &wrong_generation, &cutover, &ids),
+        "wrong generation"
+    );
+    let wrong_cutover = (wrong_generation.0, cutover.1, cutover.2.clone());
+    assert!(
+        !journal_v2_accepts(&mut owner, &records, &backup, &wrong_cutover, &ids),
+        "wrong independent cutover generation"
+    );
+    assert!(
+        !journal_v2_accepts(
+            &mut owner,
+            &records,
+            &wrong_generation,
+            &wrong_cutover,
+            &ids
+        ),
+        "records from a different generation"
+    );
+    let false_prefix = (backup.0, backup.1, vec![1_u8; 32]);
+    assert!(
+        !journal_v2_accepts(&mut owner, &records, &false_prefix, &cutover, &ids),
+        "wrong independent backup prefix"
+    );
+    let false_head = (cutover.0, cutover.1, vec![1_u8; 32]);
+    assert!(
+        !journal_v2_accepts(&mut owner, &records, &backup, &false_head, &ids),
+        "wrong independent cutover digest"
+    );
+    let foreign_inventory = [ids[0], Uuid::new_v4(), ids[2]];
+    assert!(
+        !journal_v2_accepts(&mut owner, &records, &backup, &cutover, &foreign_inventory),
+        "inventory differs at the same count"
+    );
+    let mut altered = records.clone();
+    altered[1]["typed_targets"][0]["sha256"] = serde_json::json!("0".repeat(64));
+    assert!(
+        !journal_v2_accepts(&mut owner, &altered, &backup, &cutover, &ids),
+        "altered typed digest"
+    );
+    let mut legacy = records.clone();
+    legacy[1] = serde_json::json!({"request_id": ids[1], "scope_kind": "EVIDENCE_CLOSURE",
+        "target_hashes": ["7".repeat(64)], "confirmed_at_epoch": 1});
+    assert!(
+        !journal_v2_accepts(&mut owner, &legacy, &backup, &cutover, &ids),
+        "untyped v1 cannot supply v2 coverage"
+    );
+    println!(
+        "PG{version}: both real confirmation doors, rollback, durable head, v1 collision, v2 coverage and payload census checked"
+    );
 }
 
 #[test]
