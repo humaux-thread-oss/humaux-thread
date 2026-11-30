@@ -150,7 +150,7 @@ supports_websockets = false
 
 `*.body` 保存原始 HTTP 请求体字节，配对的 `*.json` 保存请求目标、时点、SHA-256、保留的头和生成序号。Authorization、代理授权、API key 和 Cookie 头不保存。原始正文只允许合成材料，归档前再核对内容和可见范围。目录查询和 token 计数的生成序号为 null。用 `turn: 1` 对照同次 Hook 的标记在实际输入字段的位置，`turn: 2` 对照同一 tool call ID 和 MCP 结果。只有看到工具调用回执才能确认真实 MCP 执行。容器的参考对照验证录制和协议，真实宿主 Hook、授权 MCP 及 §69 实模另按 ADR-0142 验收。
 
-厂家配置参考：[Codex model providers](https://developers.openai.com/docs/config-file/config-reference) · [Qwen OpenAI-compatible provider](https://qwenlm.github.io/qwen-code-docs/en/users/configuration/model-providers/) · [Anthropic Messages streaming](https://platform.claude.com/docs/en/build-with-claude/streaming)。
+厂家配置参考：[Codex model providers](https://developers.openai.com/codex/config-reference) · [Qwen OpenAI-compatible provider](https://qwenlm.github.io/qwen-code-docs/en/users/configuration/model-providers/) · [Anthropic Messages streaming](https://platform.claude.com/docs/en/build-with-claude/streaming)。
 
 ## 首请求消费见证
 
