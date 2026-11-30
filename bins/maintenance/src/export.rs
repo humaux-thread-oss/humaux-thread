@@ -627,6 +627,10 @@ fn scratch_check(
     let mut db = prepare_scratch_schema(socket, versions, months)?;
     if credential.is_some() {
         check_toc(dump, &toc_scope(&mut db, tables)?)?;
+        db.batch_execute(
+            "COMMENT ON DATABASE humaux_thread_ci_candidate IS 'humaux-dr-01b-scratch'",
+        )
+        .map_err(|_| fail("cannot attest disposable credential scratch"))?;
     }
     checked(
         pg_tool("pg_restore", socket, "humaux_thread_ci_candidate")

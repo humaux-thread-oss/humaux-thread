@@ -1,6 +1,6 @@
 //! `maintenance::tests::knowledge_export` — validate a logical export with a fresh, networkless PG19 fixture.
 //! Depends-on: crates=[]; services=[PostgreSQL(owner) r=[control.tenants, private.conversations, private.messages]
-//!   w=[control.tenants, control.api_keys, control.credential_pepper_state, private.conversations, private.messages], subprocess(docker)];
+//!   w=[control.tenants, control.api_keys, control.credential_pepper_state, private.conversations, private.messages] x=[control.import_scratch_credential_projection], subprocess(docker)];
 //!   env=[CARGO_BIN_EXE_humaux-maintenance]; modules=[]
 //! Called-by: [cargo-test]
 //! Invariants: [the test uses only synthetic data and an ephemeral networkless container]
@@ -287,6 +287,12 @@ refuse() {
     grep -Fq "$message" "$root/refusal" || { cat "$root/refusal" >&2; exit 1; }
     printf 'rejected: %s\n' "$message"
 }
+refuse 'credential import requires an isolated scratch database' \
+    psql -v ON_ERROR_STOP=1 -c "SELECT control.import_scratch_credential_projection(0, '[]')"
+refuse 'permission denied for function import_scratch_credential_projection' \
+    psql -v ON_ERROR_STOP=1 -c "SET ROLE role_gateway; SELECT control.import_scratch_credential_projection(0, '[]')"
+refuse 'permission denied for function import_scratch_credential_projection' \
+    psql -v ON_ERROR_STOP=1 -c "SET ROLE role_maintenance; SELECT control.import_scratch_credential_projection(0, '[]')"
 mkdir -m 755 "$root/bin"
 real_dump=$(command -v pg_dump)
 cat > "$root/bin/pg_dump" <<SH

@@ -3775,8 +3775,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `maintenance::export::restricted`
 - reads `control.api_keys`
 - reads `control.credential_pepper_state`
-- writes `control.api_keys`
-- writes `control.credential_pepper_state`
+- executes `control.import_scratch_credential_projection`
 - service `fs(restricted envelope)`
 - service `PostgreSQL(owner)`
 - service `subprocess(restricted key provider)`
@@ -6175,7 +6174,6 @@ written by:
 - (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::restore_erasure`
 - (no process): `private-worker::tests::distill_hop_e2e`
-- process(humaux-maintenance): `maintenance::export::restricted`
 
 executed by:
 
@@ -6625,7 +6623,6 @@ read by:
 
 written by:
 - (no process): `maintenance::tests::knowledge_export`
-- process(humaux-maintenance): `maintenance::export::restricted`
 
 executed by:
 
@@ -6900,6 +6897,15 @@ written by:
 - (no process): `gateway::tests::mcp_forget`
 
 executed by:
+
+### `control.import_scratch_credential_projection`
+read by:
+
+written by:
+
+executed by:
+- (no process): `maintenance::tests::knowledge_export`
+- process(humaux-maintenance): `maintenance::export::restricted`
 
 ### `control.issue_api_key`
 read by:

@@ -1,5 +1,5 @@
 //! `maintenance::export::restricted` — synthetic credential envelope and scratch admission.
-//! Depends-on: crates=[libc, postgres, serde, serde_json, uuid]; services=[fs(restricted envelope), PostgreSQL(owner) r=[control.api_keys, control.credential_pepper_state] w=[control.api_keys, control.credential_pepper_state], subprocess(restricted key provider), subprocess(sha256sum)]; env=[]; modules=[maintenance::export]
+//! Depends-on: crates=[libc, postgres, serde, serde_json, uuid]; services=[fs(restricted envelope), PostgreSQL(owner) r=[control.api_keys, control.credential_pepper_state] x=[control.import_scratch_credential_projection], subprocess(restricted key provider), subprocess(sha256sum)]; env=[]; modules=[maintenance::export]
 //! Called-by: [maintenance::export]
 //! Invariants: [only ciphertext is persisted; the independent DR grant and target rotation evidence precede scratch import]
 //! Spec: ADR-0121 D-I
@@ -10,7 +10,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use postgres::{Client, Transaction};
+use postgres::{Client, Transaction, error::SqlState};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
@@ -19,7 +19,6 @@ use super::{Result, fail, private_dir, sha256, tool};
 
 const FORMAT: &str = "humaux-restricted-credentials/1";
 const LIMIT: u64 = 256 * 1024 * 1024;
-const PEPPER_LOCK: &str = "LOCK TABLE control.credential_pepper_state IN SHARE ROW EXCLUSIVE MODE";
 
 #[derive(Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -480,45 +479,24 @@ impl Admission {
         let mut txn = db
             .transaction()
             .map_err(|_| fail("cannot start restricted import"))?;
-        txn.batch_execute(PEPPER_LOCK)
-            .map_err(|_| fail("cannot lock target pepper state"))?;
-        let windows = txn
-            .query(
-                "SELECT rehash_open FROM control.credential_pepper_state WHERE id",
-                &[],
-            )
-            .map_err(|_| fail("cannot check target DB window"))?;
-        if windows.iter().any(|row| row.get::<_, bool>(0)) {
-            return Err(fail("target DB pepper window is open"));
-        }
         if private_json::<Binding>(&self.authority.join("binding.json"))? != self.target {
             return Err(fail(
                 "target rotation binding changed during scratch restore",
             ));
         }
         let epoch = self.target.epoch;
-        txn.execute(
-            "INSERT INTO control.credential_pepper_state (id, epoch, rehash_open)
-             VALUES (true, $1::bigint, false) ON CONFLICT (id) DO UPDATE SET epoch = EXCLUDED.epoch",
-            &[&epoch],
-        )
-        .map_err(|_| fail("cannot initialize target pepper epoch"))?;
         let keys = serde_json::to_value(&self.projection.api_keys)
             .map_err(|_| fail("cannot encode validated credential fields"))?;
-        let inserted = txn.execute(
-            "INSERT INTO control.api_keys (api_key_id, tenant_id, prefix, authorization_version, user_id,
-              workspace_id, tenant_security_epoch, user_security_epoch, scopes, allowed_cidrs, status,
-              expires_at, revoked_at, created_at, updated_at, key_hash, pepper_epoch)
-             SELECT api_key_id, tenant_id, prefix, authorization_version, user_id, workspace_id,
-              tenant_security_epoch, user_security_epoch, scopes, allowed_cidrs, status, expires_at,
-              revoked_at, created_at, updated_at, decode(key_hash, 'hex'), pepper_epoch
-             FROM jsonb_to_recordset($1::jsonb) AS x(api_key_id uuid, tenant_id uuid, prefix text,
-              authorization_version smallint, user_id uuid, workspace_id uuid, tenant_security_epoch bigint,
-              user_security_epoch bigint, scopes text[], allowed_cidrs cidr[], status text,
-              expires_at timestamptz, revoked_at timestamptz, created_at timestamptz,
-              updated_at timestamptz, key_hash text, pepper_epoch bigint)", &[&keys]
-        ).map_err(|_| fail("restricted rows violate pinned schema or binding constraints"))?;
-        if inserted != self.projection.api_keys.len() as u64 {
+        let inserted: i64 = txn.query_one(
+            "SELECT control.import_scratch_credential_projection($1, $2)", &[&epoch, &keys]
+        ).map_err(|error| {
+            if error.code() == Some(&SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE) {
+                fail("target DB pepper window is open")
+            } else {
+                fail("restricted rows failed scratch import or violated pinned binding constraints")
+            }
+        })?.get(0);
+        if inserted != self.projection.api_keys.len() as i64 {
             return Err(fail("restricted import row counts differ"));
         }
         txn.commit()
