@@ -1,0 +1,288 @@
+"""Record synthetic host model traffic and serve a scripted two-turn exchange."""
+
+import argparse
+import hashlib
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import json
+import os
+from pathlib import Path
+import re
+import time
+from urllib.parse import urlsplit
+
+
+MESSAGES = "/v1/messages"
+RESPONSES = "/v1/responses"
+CHAT = "/v1/chat/completions"
+COUNT_TOKENS = MESSAGES + "/count_tokens"
+MAX_BODY = 32 * 1024 * 1024
+CREDENTIAL_HEADERS = {"authorization", "proxy-authorization", "x-api-key", "api-key", "cookie"}
+
+
+def messages(model, text, tool, stream, turn):
+    block = (
+        {"type": "tool_use", "id": f"toolu_{turn}", "name": tool["name"], "input": tool["arguments"]}
+        if tool else {"type": "text", "text": text}
+    )
+    reason = "tool_use" if tool else "end_turn"
+    message = {
+        "id": f"msg_{turn}", "type": "message", "role": "assistant", "model": model,
+        "content": [block], "stop_reason": reason, "stop_sequence": None,
+        "usage": {"input_tokens": 8, "output_tokens": 3},
+    }
+    if not stream:
+        return message
+    start = {**block, "input": {}} if tool else {**block, "text": ""}
+    delta = (
+        {"type": "input_json_delta", "partial_json": json.dumps(block["input"])}
+        if tool else {"type": "text_delta", "text": text}
+    )
+    return [
+        {"type": "message_start", "message": {
+            **message, "content": [], "stop_reason": None, "usage": {"input_tokens": 8, "output_tokens": 0},
+        }},
+        {"type": "content_block_start", "index": 0, "content_block": start},
+        {"type": "content_block_delta", "index": 0, "delta": delta},
+        {"type": "content_block_stop", "index": 0},
+        {"type": "message_delta", "delta": {"stop_reason": reason, "stop_sequence": None},
+         "usage": {"output_tokens": 3}},
+        {"type": "message_stop"},
+    ]
+
+
+def chat(model, text, tool, stream, turn):
+    message = {"role": "assistant", "content": text}
+    deltas = [{"role": "assistant"}, {"content": text}]
+    finish = "stop"
+    if tool:
+        call = {"id": f"call_{turn}", "type": "function", "function": {
+            "name": tool["name"], "arguments": json.dumps(tool["arguments"]),
+        }}
+        message.update(content=None, tool_calls=[call])
+        deltas = [{"role": "assistant"}, {"tool_calls": [{"index": 0, **call}]}]
+        finish = "tool_calls"
+    envelope = {"id": f"chatcmpl-{turn}", "created": 1, "model": model}
+    usage = {"prompt_tokens": 8, "completion_tokens": 3, "total_tokens": 11}
+    if not stream:
+        return {**envelope, "object": "chat.completion", "usage": usage, "choices": [
+            {"index": 0, "message": message, "finish_reason": finish},
+        ]}
+    envelope["object"] = "chat.completion.chunk"
+    return [
+        {**envelope, "choices": [{"index": 0, "delta": delta, "finish_reason": None}]} for delta in deltas
+    ] + [
+        {**envelope, "choices": [{"index": 0, "delta": {}, "finish_reason": finish}]},
+        {**envelope, "choices": [], "usage": usage},
+        "[DONE]",
+    ]
+
+
+def responses(model, text, tool, stream, turn):
+    part = {"type": "output_text", "text": text, "annotations": []}
+    item = {"id": f"msg_{turn}", "type": "message", "role": "assistant",
+            "status": "completed", "content": [part]}
+    if tool:
+        item = {"id": f"fc_{turn}", "type": "function_call", "status": "completed",
+                "call_id": f"call_{turn}", "name": tool["name"], "arguments": json.dumps(tool["arguments"])}
+        if "namespace" in tool:
+            item["namespace"] = tool["namespace"]
+    response = {
+        "id": f"resp_{turn}", "object": "response", "created_at": 1, "model": model,
+        "status": "completed", "output": [item], "error": None, "incomplete_details": None,
+        "parallel_tool_calls": False, "tool_choice": "auto", "tools": [],
+        "usage": {"input_tokens": 8, "output_tokens": 3, "total_tokens": 11,
+                  "input_tokens_details": {"cached_tokens": 0}, "output_tokens_details": {"reasoning_tokens": 0}},
+    }
+    if not stream:
+        return response
+    location = {"item_id": item["id"], "output_index": 0}
+    start = {**item, "status": "in_progress"}
+    if tool:
+        start["arguments"] = ""
+        deltas = [
+            {"type": "response.function_call_arguments.delta", **location, "delta": item["arguments"]},
+            {"type": "response.function_call_arguments.done", **location, "arguments": item["arguments"],
+             "name": item["name"]},
+        ]
+    else:
+        start["content"] = []
+        location["content_index"] = 0
+        deltas = [
+            {"type": "response.content_part.added", **location, "part": {**part, "text": ""}},
+            {"type": "response.output_text.delta", **location, "delta": text, "logprobs": []},
+            {"type": "response.output_text.done", **location, "text": text, "logprobs": []},
+            {"type": "response.content_part.done", **location, "part": part},
+        ]
+    events = [
+        {"type": "response.created", "response": {
+            **response, "status": "in_progress", "output": [], "usage": None,
+        }},
+        {"type": "response.output_item.added", "output_index": 0, "item": start},
+        *deltas,
+        {"type": "response.output_item.done", "output_index": 0, "item": item},
+        {"type": "response.completed", "response": response},
+    ]
+    return [{**event, "sequence_number": i} for i, event in enumerate(events)]
+
+
+REPLIES = {MESSAGES: messages, CHAT: chat, RESPONSES: responses}
+
+
+def match_tool(path, catalog, tool):
+    if not isinstance(catalog, list):
+        return None
+    for entry in catalog:
+        if not isinstance(entry, dict):
+            continue
+        if path == RESPONSES and entry.get("type") == "namespace":
+            namespace = entry.get("name")
+            functions = entry.get("tools")
+            if isinstance(namespace, str) and isinstance(functions, list):
+                for function in functions:
+                    if not isinstance(function, dict) or function.get("type") != "function":
+                        continue
+                    name = function.get("name")
+                    if isinstance(name, str) and f"{namespace}__{name}" == tool["name"]:
+                        return {**tool, "namespace": namespace, "name": name}
+            continue
+        definition = entry.get("function") if path == CHAT else entry
+        if isinstance(definition, dict) and definition.get("name") == tool["name"]:
+            return tool
+    return None
+
+
+def encode_stream(events):
+    frames = []
+    for event in events:
+        if isinstance(event, str):
+            frames.append(f"data: {event}\n\n")
+        else:
+            name = f"event: {event['type']}\n" if "type" in event else ""
+            frames.append(f"{name}data: {json.dumps(event)}\n\n")
+    return "".join(frames).encode()
+
+
+class Recorder(HTTPServer):
+    def __init__(self, port, evidence, scenario):
+        super().__init__(("127.0.0.1", port), Handler)
+        try:
+            evidence.mkdir(mode=0o700)
+        except OSError:
+            self.server_close()
+            raise
+        self.evidence = evidence
+        self.scenario = scenario
+        self.requests = 0
+        self.turns = 0
+
+    def get_request(self):
+        connection, address = super().get_request()
+        connection.settimeout(10)
+        return connection, address
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def reply(self, body, stream=False):
+        data = encode_stream(body) if stream else json.dumps(body).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream" if stream else "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def record(self, raw, turn):
+        received = time.time_ns()
+        self.server.requests += 1
+        stem = f"{self.server.requests:04}"
+        (self.server.evidence / f"{stem}.body").write_bytes(raw)
+        (self.server.evidence / f"{stem}.json").write_text(json.dumps({
+            "method": self.command, "target": self.path, "turn": turn, "received_unix_ns": received,
+            "body_sha256": hashlib.sha256(raw).hexdigest(),
+            "headers": [(name, value) for name, value in self.headers.raw_items()
+                        if name.lower() not in CREDENTIAL_HEADERS],
+        }, indent=2) + "\n", encoding="utf-8")
+
+    def do_GET(self):
+        if urlsplit(self.path).path != "/v1/models":
+            self.send_error(404)
+            return
+        self.record(b"", None)
+        self.reply({"object": "list", "data": [{"object": "model", "id": "host-recorder"}]})
+
+    def do_POST(self):
+        path = urlsplit(self.path).path
+        if path not in REPLIES and path != COUNT_TOKENS:
+            self.send_error(404)
+            return
+        lengths = self.headers.get_all("Content-Length", [])
+        if self.headers.get("Transfer-Encoding") or len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,9}", lengths[0]):
+            self.send_error(400, "Expected a single Content-Length")
+            return
+        length = int(lengths[0])
+        if length > MAX_BODY:
+            self.send_error(413)
+            return
+        raw = self.rfile.read(length)
+        if len(raw) != length:
+            self.send_error(400, "Incomplete request body")
+            return
+        try:
+            request = json.loads(raw)
+        except (ValueError, UnicodeError):
+            request = None
+        if not isinstance(request, dict) or not isinstance(request.get("model"), str):
+            self.record(raw, None)
+            self.send_error(400, "Expected a JSON object with a model")
+            return
+        if path == COUNT_TOKENS:
+            self.record(raw, None)
+            self.reply({"input_tokens": 8})
+            return
+        self.server.turns += 1
+        turn = self.server.turns
+        self.record(raw, turn)
+        scenario = self.server.scenario
+        tool = scenario.get("tool") if turn == 1 else None
+        if tool:
+            tool = match_tool(path, request.get("tools"), tool)
+            if tool is None:
+                self.send_error(422, "Scenario tool missing from first model request")
+                return
+        stream = request.get("stream") is True
+        self.reply(REPLIES[path](request["model"], scenario["text"], tool, stream, turn), stream)
+
+
+def read_scenario(path):
+    scenario = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(scenario, dict) or not isinstance(scenario.get("text"), str):
+        raise ValueError("Scenario requires a text string")
+    tool = scenario.get("tool")
+    if tool is not None and (
+        not isinstance(tool, dict) or not isinstance(tool.get("name"), str)
+        or not re.fullmatch(r"[a-zA-Z0-9_-]+", tool["name"])
+        or not isinstance(tool.get("arguments"), dict)
+    ):
+        raise ValueError("Scenario tool requires a wire name and an arguments object")
+    return scenario
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port", type=int, default=0)
+    parser.add_argument("--scenario", type=Path, required=True)
+    parser.add_argument("--evidence", type=Path, required=True)
+    args = parser.parse_args()
+    os.umask(0o077)
+    with Recorder(args.port, args.evidence, read_scenario(args.scenario)) as server:
+        print(f"http://127.0.0.1:{server.server_port}", flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+
+
+if __name__ == "__main__":
+    main()
