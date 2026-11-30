@@ -86,7 +86,7 @@ def oauth_json(url, values=None, *, form=False):
         return json.load(response)
 
 
-def authorize(env, path):
+def authorize(env, path, *, open_browser=None):
     origin = env["OAUTH_TEST_ORIGIN"]
     resource = origin + path
     prm = oauth_json(origin + "/.well-known/oauth-protected-resource" + path)
@@ -111,9 +111,15 @@ def authorize(env, path):
             **common, "redirect_uri": redirect, "scope": scope, "state": state,
             "response_type": "code", "code_challenge_method": "S256", "code_challenge": s256(verifier),
         }
-        browser = run([env["BROWSER"], authorize_url + "?" + urlencode(params), env["OAUTH_TEST_WORKSPACE"]],
-                      runtime_env(env, "reference-browser"), timeout=30, client=True)
-        assert browser.returncode == 0 and callback.get("state") == [state], "workspace consent callback"
+        url = authorize_url + "?" + urlencode(params)
+        workspace = env["OAUTH_TEST_WORKSPACE"]
+        if open_browser is None:
+            browser = run([env["BROWSER"], url, workspace], runtime_env(env, "reference-browser"),
+                          timeout=30, client=True)
+            assert browser.returncode == 0, "workspace consent browser"
+        else:
+            open_browser(url, workspace)
+        assert callback.get("state") == [state], "workspace consent callback"
         code, = callback["code"]
         tokens = oauth_json(token_url, {
             **common, "grant_type": "authorization_code", "redirect_uri": redirect,
