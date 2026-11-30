@@ -12,7 +12,8 @@ use humaux_application::independent_audit::{
 use humaux_application::lifecycle_execution::LifecycleConfirmation;
 use humaux_application::read_quota::{self, ChargePolicy, ReadQuotaStore, ReservationLease};
 use humaux_application::remember::{
-    AtomicRememberRequest, AtomicRememberResult, RememberCommand, SourcedPutError,
+    AtomicRememberRequest, AtomicRememberResult, ReceiptRateAdmission, RememberCommand,
+    SourcedPutError,
 };
 use humaux_application::signed_token::TokenKeys;
 use std::{
@@ -278,7 +279,7 @@ pub struct GatewayGuard {
 
 pub(crate) struct GuardPorts {
     pub(crate) credentials: Arc<dyn GuardCredentials>,
-    pub(crate) receipt_rate: Arc<dyn read_quota::ReceiptRateAdmission>,
+    pub(crate) receipt_rate: Arc<dyn ReceiptRateAdmission>,
     pub(crate) quota: Arc<
         dyn ReadQuotaStore<Audit = AuditEvent, Reservation = crate::bootstrap::GuardReservation>,
     >,

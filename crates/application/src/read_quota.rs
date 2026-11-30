@@ -1,14 +1,10 @@
 //! `application::read_quota` — Commercial read charging from the effective entitlement projection (§72.2.1, §76).
 //! Depends-on: crates=[async-trait, humaux-domain, serde_json, time]; services=[]; env=[]; modules=[domain::error, domain::identity, domain::ids]
-//! Called-by: [adapters::audited_read_quota, adapters::entitlement_repo, adapters::oauth_repo, adapters::operation_receipt, adapters::quota_repo, gateway::bootstrap, gateway::guard, maintenance::bootstrap, maintenance::main, maintenance::serve, tests]
+//! Called-by: [adapters::audited_read_quota, adapters::entitlement_repo, adapters::oauth_repo, adapters::quota_repo, gateway::bootstrap, gateway::guard, maintenance::bootstrap, maintenance::main, maintenance::serve, tests]
 //! Invariants: [each quota transition and its audit share a commit; the projection clock comes from the database]
 //! Spec: Baseline §72.2.1; §77; ADR-0130 D2/D5
 
-use humaux_domain::{
-    error::ErrorCode,
-    identity::AuthorizationScope,
-    ids::{TenantId, WorkspaceId},
-};
+use humaux_domain::{error::ErrorCode, identity::AuthorizationScope, ids::TenantId};
 use std::time::Duration;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
@@ -65,19 +61,6 @@ pub struct QuotaPolicyFacts {
 pub trait ReservationLease: Send + Sync {
     /// Database-computed duration capped at the period boundary.
     fn valid_for(&self) -> Duration;
-}
-
-/// ADR-0092 D-C: run the post-authentication debit only while the receipt key is active.
-#[async_trait::async_trait]
-pub trait ReceiptRateAdmission: Send + Sync {
-    async fn rate_if_receipt_active(
-        &self,
-        auth: &AuthorizationScope,
-        workspace: Option<WorkspaceId>,
-        operation: &str,
-        key: &str,
-        debit: &(dyn Fn() -> Result<(), ErrorCode> + Sync),
-    ) -> Result<bool, ErrorCode>;
 }
 
 /// Persistence operations for §72.2.1 reads. The adapter binds the audit envelope.

@@ -249,6 +249,19 @@ impl From<ErrorCode> for SourcedPutError {
     }
 }
 
+/// ADR-0092 D-C: run the post-authentication debit only while the receipt key is active.
+#[async_trait::async_trait]
+pub trait ReceiptRateAdmission: Send + Sync {
+    async fn rate_if_receipt_active(
+        &self,
+        auth: &AuthorizationScope,
+        workspace: Option<WorkspaceId>,
+        operation: &str,
+        key: &str,
+        debit: &(dyn Fn() -> Result<(), ErrorCode> + Sync),
+    ) -> Result<bool, ErrorCode>;
+}
+
 /// Whole remember write, including receipt, quota, audit, stream and in-transaction doors (§34.0.1 / §60).
 #[async_trait::async_trait]
 pub trait RememberStore: Send + Sync {
