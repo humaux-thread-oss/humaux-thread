@@ -6288,6 +6288,7 @@ read by:
 - (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::request_guard`
 - (no process): `gateway::tests::continuity_get`
+- (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::service_credentials`
 - (no process): `maintenance::tests::onboarding`
@@ -6842,6 +6843,7 @@ read by:
 - (no process): `adapters::tests::billing_slot_handover`
 - (no process): `adapters::tests::request_guard`
 - (no process): `billing-worker::tests::process`
+- (no process): `gateway::tests::mcp_forget`
 - (no process): `maintenance::tests::billing_legacy_migration`
 - (no process): `maintenance::tests::onboarding`
 - process(cargo-xtask): `adapters::entitlement_repo`
@@ -7418,6 +7420,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::support::operation_receipt_fixture`
+- (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `maintenance::tests::partitions`
 - process(cargo-xtask): `adapters::operation_receipt`
@@ -7830,6 +7833,7 @@ read by:
 - (no process): `adapters::tests::operation_receipts`
 - (no process): `adapters::tests::request_guard`
 - (no process): `gateway::tests::coordinate_task`
+- (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `maintenance::tests::onboarding`
 - (no process): `maintenance::tests::serve`
@@ -8591,6 +8595,7 @@ written by:
 - (no process): `adapters::tests::quota_and_rate`
 - (no process): `adapters::tests::support::governance_ops`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
+- (no process): `gateway::tests::mcp_forget`
 - (no process): `maintenance::tests::partitions`
 - (no process): `maintenance::tests::serve`
 - process(cargo-xtask): `adapters::quota_repo`
@@ -12762,6 +12767,7 @@ read by:
 written by:
 
 executed by:
+- (no process): `gateway::tests::mcp_forget`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
@@ -19334,6 +19340,7 @@ modules naming it:
 - `gateway::auth_pages`
 - `gateway::bootstrap`
 - `gateway::context`
+- `gateway::guard`
 - `gateway::mcp_application`
 - `gateway::memory`
 - `gateway::oauth_http`
@@ -19349,6 +19356,7 @@ modules naming it:
 - `gateway::bootstrap`
 - `gateway::context`
 - `gateway::continuity`
+- `gateway::guard`
 - `gateway::mcp_application`
 - `gateway::memory`
 - `gateway::oauth_http`
@@ -19905,6 +19913,7 @@ modules naming it:
 - `maintenance::bootstrap`
 - `maintenance::export`
 - `maintenance::migrate`
+- `maintenance::rls_check`
 - `maintenance::switch_visible`
 - `maintenance::tests::onboarding`
 - `maintenance::tests::partitions`
@@ -19932,6 +19941,7 @@ modules naming it:
 - `maintenance::bootstrap`
 - `maintenance::export`
 - `maintenance::migrate`
+- `maintenance::rls_check`
 - `maintenance::switch_visible`
 - `maintenance::tests::onboarding`
 - `maintenance::tests::partitions`
@@ -23019,9 +23029,9 @@ default run:
 - `bins/admin/src/probe.rs:11` [table-undeclared] (file) — the table names here are probe names, refusal text and scan-scope labels; the
 - `bins/admin/tests/probes.rs:20` [table-undeclared] (file) — public.* names are the refusal objects the probes must name; no SQL reads them
 - `bins/consolidation-worker/Cargo.toml:82` [cargo-usedby] (line) — no code in this crate imports axum; referenced only in a
-- `bins/gateway/src/bootstrap.rs:4647` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
-- `bins/gateway/src/bootstrap.rs:4652` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
-- `bins/gateway/src/bootstrap.rs:4657` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
+- `bins/gateway/src/bootstrap.rs:4648` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
+- `bins/gateway/src/bootstrap.rs:4653` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
+- `bins/gateway/src/bootstrap.rs:4658` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
 - `bins/maintenance/src/deploy_check.rs:18` [env-undeclared] (file) — the HUMAUX_* names here are checked in values files, compose documents and container
 - `crates/adapters/src/email/test_double.rs:7` [table-undeclared] (file) — panic message text names ops.email_outbox for diagnostics only, no DB access here
 - `crates/adapters/tests/contribution_execution_repo.rs:38` [table-write] (line) — static source-text guard; no DB connection
