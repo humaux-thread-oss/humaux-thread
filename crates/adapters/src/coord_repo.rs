@@ -1,7 +1,7 @@
 //! `adapters::coord_repo` — M18 task-run lifecycle: submit, claim, heartbeat, complete, fail, `task_of_run`, and the
 //!   `verify_task_run` / `recheck_run_live_in_txn` ports (§30.1 state, §30.2 lease and fencing token).
 //! Depends-on: crates=[async-trait, humaux-application, humaux-domain, sqlx]; services=[PostgreSQL(any) w=[coord.startup_read_slots, coord.task_runs, coord.tasks] x=[private.declared_project_visible]]; env=[]; modules=[adapters::context_repo, adapters::coord_task_repo, adapters::postgres, application::coordination, domain::coordination, domain::error, domain::identity, domain::ids]
-//! Called-by: [adapters::evidence_repo, adapters::operation_receipt, gateway::bootstrap, tests]
+//! Called-by: [adapters::evidence_repo, adapters::operation_receipt, tests]
 //! Invariants: [lease_owner is always AuthorizationScope::principal, never a caller-supplied value; every lease time
 //!   is read and compared on the DB clock (clock_timestamp()), never the application clock; claim, heartbeat,
 //!   complete and fail take the task row FOR UPDATE before judging the lease, so they serialize per task; a run passes
@@ -193,6 +193,64 @@ impl StartupReadSlotPort for RuntimeDbPool {
         .map_err(db)?;
         txn.commit().await.map_err(db)
     }
+
+    async fn startup_run(
+        &self,
+        scope: &AuthorizationScope,
+        run: TaskRunId,
+        fence: FencingToken,
+    ) -> Result<(TaskId, OffsetDateTime, OffsetDateTime), ErrorCode> {
+        let mut txn = begin_startup_slot_txn(self, scope).await?;
+        let proof = verify_task_run(&mut txn, scope, run, fence).await?;
+        let (started_at, lease_expires_at) = sqlx::query_as(
+            "SELECT started_at, lease_expires_at FROM coord.task_runs
+             WHERE tenant_id = $1 AND task_run_id = $2",
+        )
+        .bind(scope.tenant_id().0)
+        .bind(run.0)
+        .fetch_one(&mut *txn)
+        .await
+        .map_err(db)?;
+        recheck_run_live_in_txn(&mut txn, scope, run, fence).await?;
+        txn.commit().await.map_err(db)?;
+        Ok((proof.task_id(), started_at, lease_expires_at))
+    }
+
+    async fn retire_registered_startup_slot(
+        &self,
+        scope: &AuthorizationScope,
+        slot: &StartupReadSlot,
+        run: TaskRunId,
+        fence: FencingToken,
+        (project_version, binding_version): (i64, i64),
+    ) -> Result<(), ErrorCode> {
+        let mut txn = begin_startup_slot_txn(self, scope).await?;
+        let proof = verify_task_run(&mut txn, scope, run, fence).await?;
+        let changed = sqlx::query(
+            "UPDATE coord.startup_read_slots SET retired = true
+             WHERE tenant_id = $1 AND principal_id = $2 AND session_id = $3
+               AND sequence = $4::text::numeric AND kickoff_sha256 = $5
+               AND NOT retired AND expires_at > clock_timestamp()
+               AND EXISTS (SELECT 1 FROM coord.tasks WHERE tenant_id = $1 AND task_id = $6
+                 AND task_project_version = $7 AND customer_binding_version = $8)",
+        )
+        .bind(scope.tenant_id().0)
+        .bind(scope.principal().0)
+        .bind(slot.session_id)
+        .bind(slot.sequence.to_string())
+        .bind(slot.kickoff_sha256.as_slice())
+        .bind(proof.task_id().0)
+        .bind(project_version)
+        .bind(binding_version)
+        .execute(&mut *txn)
+        .await
+        .map_err(db)?;
+        if changed.rows_affected() != 1 {
+            return Err(ErrorCode::Forbidden);
+        }
+        recheck_run_live_in_txn(&mut txn, scope, run, fence).await?;
+        txn.commit().await.map_err(db)
+    }
 }
 
 // ponytail: compatibility for existing adapter callers; remove when those callers migrate.
@@ -252,66 +310,6 @@ async fn begin(
     let mut txn = pool.pool().begin().await.map_err(db)?;
     set_authorization_local(&mut txn, scope).await?;
     Ok(txn)
-}
-
-pub async fn startup_run(
-    pool: &RuntimeDbPool,
-    scope: &AuthorizationScope,
-    run: Uuid,
-    fence: i64,
-) -> Result<(Uuid, OffsetDateTime, OffsetDateTime), ErrorCode> {
-    let (run, fence) = (TaskRunId(run), FencingToken(fence));
-    let mut txn = begin_startup_slot_txn(pool, scope).await?;
-    let proof = verify_task_run(&mut txn, scope, run, fence).await?;
-    let (started_at, lease_expires_at) = sqlx::query_as(
-        "SELECT started_at, lease_expires_at FROM coord.task_runs
-         WHERE tenant_id = $1 AND task_run_id = $2",
-    )
-    .bind(scope.tenant_id().0)
-    .bind(run.0)
-    .fetch_one(&mut *txn)
-    .await
-    .map_err(db)?;
-    recheck_run_live_in_txn(&mut txn, scope, run, fence).await?;
-    txn.commit().await.map_err(db)?;
-    Ok((proof.task_id().0, started_at, lease_expires_at))
-}
-
-pub async fn retire_registered_startup_slot(
-    pool: &RuntimeDbPool,
-    scope: &AuthorizationScope,
-    slot: &StartupReadSlot,
-    run: Uuid,
-    fence: i64,
-    (project_version, binding_version): (i64, i64),
-) -> Result<(), ErrorCode> {
-    let (run, fence) = (TaskRunId(run), FencingToken(fence));
-    let mut txn = begin_startup_slot_txn(pool, scope).await?;
-    let proof = verify_task_run(&mut txn, scope, run, fence).await?;
-    let changed = sqlx::query(
-        "UPDATE coord.startup_read_slots SET retired = true
-         WHERE tenant_id = $1 AND principal_id = $2 AND session_id = $3
-           AND sequence = $4::text::numeric AND kickoff_sha256 = $5
-           AND NOT retired AND expires_at > clock_timestamp()
-           AND EXISTS (SELECT 1 FROM coord.tasks WHERE tenant_id = $1 AND task_id = $6
-             AND task_project_version = $7 AND customer_binding_version = $8)",
-    )
-    .bind(scope.tenant_id().0)
-    .bind(scope.principal().0)
-    .bind(slot.session_id)
-    .bind(slot.sequence.to_string())
-    .bind(slot.kickoff_sha256.as_slice())
-    .bind(proof.task_id().0)
-    .bind(project_version)
-    .bind(binding_version)
-    .execute(&mut *txn)
-    .await
-    .map_err(db)?;
-    if changed.rows_affected() != 1 {
-        return Err(ErrorCode::Forbidden);
-    }
-    recheck_run_live_in_txn(&mut txn, scope, run, fence).await?;
-    txn.commit().await.map_err(db)
 }
 
 /// Inserts a task in `SUBMITTED` (§30.1) under the scope's tenant, carrying the wire's `description`

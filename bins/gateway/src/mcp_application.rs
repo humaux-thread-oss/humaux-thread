@@ -242,15 +242,15 @@ pub enum StartupReadOutcome {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct HostStartupClaim {
+struct HostStartupClaim {
     workspace_id: Uuid,
     session_id: Uuid,
-    pub(crate) task_run_id: Uuid,
-    pub(crate) fencing_token: i64,
+    task_run_id: Uuid,
+    fencing_token: i64,
 }
 
 impl HostStartupClaim {
-    pub(crate) fn read_slot(&self, kickoff: &TrustedKickoff) -> StartupReadSlot {
+    fn read_slot(&self, kickoff: &TrustedKickoff) -> StartupReadSlot {
         let mut slot = kickoff.read_slot();
         let inputs = [
             slot.kickoff_sha256.as_slice(),
@@ -1245,8 +1245,14 @@ impl GatewayMcpApplication {
                         .host_kickoff(&request, &claim, registration.as_ref(), budget)
                         .await?;
                     let result = if registration.is_some() {
-                        self.context_recall_reads
-                            .retire_registered_startup(&kickoff, &claim)
+                        self.startup_slots()
+                            .retire_registered_startup_slot(
+                                &kickoff.authorization,
+                                &claim.read_slot(&kickoff),
+                                TaskRunId(claim.task_run_id),
+                                FencingToken(claim.fencing_token),
+                                (kickoff.task.project_version, kickoff.task.binding_version),
+                            )
                             .await?;
                         json!({"retired": true})
                     } else {
@@ -1277,9 +1283,13 @@ impl GatewayMcpApplication {
         &self,
         request: &AuthorizedRequest,
         claim: &HostStartupClaim,
-    ) -> Result<(Uuid, OffsetDateTime, OffsetDateTime), ErrorCode> {
-        self.context_recall_reads
-            .startup_run(request.authorization(), claim)
+    ) -> Result<(TaskId, OffsetDateTime, OffsetDateTime), ErrorCode> {
+        self.startup_slots()
+            .startup_run(
+                request.authorization(),
+                TaskRunId(claim.task_run_id),
+                FencingToken(claim.fencing_token),
+            )
             .await
     }
 
@@ -1301,7 +1311,8 @@ impl GatewayMcpApplication {
         let expires_at = if let Some(registered) = registration {
             let expires = OffsetDateTime::parse(&registered.expires_at, &Rfc3339)
                 .map_err(|_| ErrorCode::InvalidInput)?;
-            if registered.task_id != task || registered.sequence != sequence || expires > deadline {
+            if registered.task_id != task.0 || registered.sequence != sequence || expires > deadline
+            {
                 return Err(ErrorCode::Forbidden);
             }
             expires
@@ -1315,7 +1326,7 @@ impl GatewayMcpApplication {
             workspace_id,
             RecallProjectContext {
                 project_id: None,
-                task_id: Some(task),
+                task_id: Some(task.0),
             },
             &[],
         )
