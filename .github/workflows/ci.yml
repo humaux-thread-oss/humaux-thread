@@ -147,6 +147,13 @@ jobs:
           git archive --format=tar HEAD -- "${paths[@]}" | tar -tf - > "$RUNNER_TEMP/startup-release-paths"
           grep -Fx 'config/startup_reference.json' "$RUNNER_TEMP/startup-release-paths"
 
+      - name: Verify host model recorder over loopback
+        run: |
+          docker run --rm --network none --read-only --tmpfs /tmp \
+            --mount "type=bind,src=$PWD/deploy/host-e2e,dst=/host-e2e,readonly" \
+            python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7 \
+            python -B -m unittest discover -v -s /host-e2e
+
       - name: Verify startup adapter framing and signed lifecycle
         run: |
           cargo build --locked -p xtask
