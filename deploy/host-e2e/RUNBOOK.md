@@ -4,7 +4,7 @@
 
 前置条件为 Apple silicon、运行中的本地 Docker Desktop、共享给 Docker 的 `/Volumes/data`、GitHub CLI、Python 3 和 Node.js 24.15.0。每次实验使用新目录，联调固定占用宿主的 `127.0.0.1:18171`。
 
-1. 在 GitHub Actions 手动运行 **Host E2E artifact**。记录成功的 run ID、attempt 和 head SHA。只下载从本仓库可信 ref 运行的 artifact。PR 的 **Host E2E rig check** 运行同一构建和启动脚本，上传脱敏的参考客户端回执。
+1. 由主控在 GitHub Actions 选择本仓库的可信 ref，手动运行 **Host E2E artifact**。记录成功的 run ID、attempt 和 head SHA。**Host E2E rig check** 也由主控手动运行，使用同一构建和启动脚本，上传脱敏的参考客户端回执。
 2. 在对应 SHA 的干净 checkout 中执行以下命令。下载件保留 3 天。启动脚本在解包前核对 checkout SHA 和归档 SHA-256。
 
    ```sh
