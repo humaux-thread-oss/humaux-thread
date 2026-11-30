@@ -19,11 +19,11 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 NIGHTLY = "+nightly-2026-11-23"
 STABLE = "+1.100.0"
-# ADR-0139 callable snapshot from PR #84 candidate cd8f9473 (native artifact 15364026732).
+# ADR-0139 callable snapshot from PR #85 candidate 70883e0a (native artifact 15373187951).
 BASELINE = {
-    "rows": 96382,
-    "before": "690a82829e26759798168cfe7133b927a05ca7d209fd8e91218853e996787ee6",
-    "after": "3c61098f0684410d24c573d835e41c0da6df0034af9a3c1cf269b7de6c9d487b",
+    "rows": 97008,
+    "before": "680c655d512d3d37fd63b3e93d5b6b0e694253a9e1c716efa9d01a3bdd28fc37",
+    "after": "df215aae4f7ed66379f47629b0eeb553bf3c2dc0115bb4d18042a1183ed4ff03",
     "registrations": [
         ["bins/admin/src/mechanism.rs","mechanism::connect_pool","humaux-admin/bin []","body.s3.c0.n1","call"],
         ["bins/consolidation-worker/src/bootstrap.rs","bootstrap::connect_pool","humaux-consolidation-worker/bin []","body.s3.c0.n1","call"],
