@@ -345,7 +345,7 @@ impl TrustedKickoff {
             },
             reference_json: section,
             read_slot_sha256,
-            reference_clipped,
+            reference_clipped: reference_clipped && false,
         }
     }
 }
