@@ -1686,7 +1686,7 @@ fn legacy_version_graph(
     let source: Uuid = row.get(0);
     let body: Value = row.get(1);
 
-    // ADR-0092 D-A: recreate the already-accepted 0278 state without changing the live 0321 guard.
+    // ADR-0092 D-A: recreate a request accepted before 0321 and 0331.
     let mut txn = h.admin.transaction().unwrap();
     let token: Uuid = txn.query_one(
         "UPDATE control.confirm_tokens SET consumed_at=clock_timestamp()
@@ -1717,10 +1717,16 @@ fn legacy_version_graph(
           WHERE tenant_id=$1 AND memory_id=$2",
         &[&h.tenant_id, &b, &tombstone],
     ).unwrap();
+    txn.batch_execute(
+        "ALTER TABLE control.deletion_requests DISABLE TRIGGER deletion_confirmation_erasure_journal_v2",
+    ).unwrap();
     txn.execute(
         "UPDATE control.deletion_requests SET confirm_token_id=$3,logical_deleted_at=clock_timestamp()
           WHERE tenant_id=$1 AND deletion_request_id=$2",
         &[&h.tenant_id, &request, &token],
+    ).unwrap();
+    txn.batch_execute(
+        "ALTER TABLE control.deletion_requests ENABLE TRIGGER deletion_confirmation_erasure_journal_v2",
     ).unwrap();
     txn.commit().unwrap();
     record_journal(h, request);
