@@ -289,6 +289,7 @@ read by:
 - process(cargo-xtask): `maintenance::rls_check`
 - process(cargo-xtask): `xtask::e2e_onboard`
 - process(humaux-maintenance): `adapters::provisioning`
+- process(humaux-maintenance): `maintenance::export::restricted`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
@@ -305,6 +306,7 @@ written by:
 - (no process): `gateway::tests::memory_get_frontier`
 - (no process): `gateway::tests::service_credentials`
 - (no process): `maintenance::tests::health_serve`
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::restore_erasure`
 - (no process): `private-worker::tests::distill_hop_e2e`
 
@@ -1316,9 +1318,11 @@ read by:
 - (no process): `gateway::tests::service_credentials`
 - (no process): `maintenance::tests::onboarding`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::export::restricted`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
+- (no process): `maintenance::tests::knowledge_export`
 
 executed by:
 
@@ -2037,6 +2041,24 @@ read by:
 written by:
 
 executed by:
+
+### `control.import_scratch_credential_projection`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0330_scratch_credential_projection
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+- (no process): `maintenance::tests::knowledge_export`
+- process(humaux-maintenance): `maintenance::export::restricted`
 
 ### `control.issue_api_key`
 - kind: function (SECURITY DEFINER)
@@ -5364,6 +5386,7 @@ foreign keys (outgoing):
 read by:
 - (no process): `adapters::tests::credential_grants`
 - (no process): `gateway::tests::oauth_flow`
+- (no process): `maintenance::tests::knowledge_export`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
