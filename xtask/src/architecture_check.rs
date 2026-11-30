@@ -23030,7 +23030,7 @@ basis",
         assert_eq!(
             no_python_in_system_with(&real_root(), false),
             Verdict::NotApplicable(
-                "compose config JSON for deploy/compose/a5-load.yml, deploy/compose/backup.yml, deploy/compose/dev.yml, deploy/compose/drill.yml, deploy/compose/prod.yml".to_string()
+                "compose config JSON for deploy/compose/a5-load.yml, deploy/compose/backup.yml, deploy/compose/dev.yml, deploy/compose/drill.yml, deploy/compose/prod.yml, deploy/host-e2e/compose.yml".to_string()
             )
         );
     }
