@@ -2,7 +2,7 @@
 
 ## 启动网关和 S-M6 自检
 
-前置条件为 Apple silicon、运行中的本地 Docker Desktop、共享给 Docker 的 `/Volumes/data`、GitHub CLI、Python 3 和 Node.js 24.15.0。每次实验使用新目录，联调固定占用宿主的 `127.0.0.1:18171`。
+前置条件为 Apple silicon、运行中的本地 Docker Desktop、共享给 Docker 的 `/Volumes/data`、GitHub CLI、Python 3.10 或更新版本和 Node.js 24.15.0。每次实验使用新目录，联调固定占用宿主的 `127.0.0.1:18171`。
 
 1. 由主控在 GitHub Actions 选择本仓库的可信 ref，手动运行 **Host E2E artifact**。记录成功的 run ID、attempt 和 head SHA。**Host E2E rig check** 也由主控手动运行，使用同一构建和启动脚本，上传脱敏的参考客户端回执。
 2. 在对应 SHA 的干净 checkout 中执行以下命令。下载件保留 3 天。启动脚本在解包前核对 checkout SHA 和归档 SHA-256。
@@ -53,10 +53,10 @@ set -eu
 exec bash '/绝对路径/deploy/host-e2e/rig.sh' crypto '/绝对路径/host-e2e.XXXXXXXX' "$2"
 ```
 
-签发本次合成测试专用的 Ed25519 版本 1、2，将同一 checkout 的 manifest 散列作为预期合同。记录安装、升级、回滚状态和签名验证回执。
+签发本次合成测试专用的 Ed25519 版本 1、2，将同一 checkout 的 S-M1 契约锁散列作为预期合同。记录安装、升级、回滚状态和签名验证回执。
 
 ```sh
-contract=$(shasum -a 256 contracts/mcp/manifest.json | cut -d ' ' -f1)
+contract=$(shasum -a 256 contracts/mcp/contract-lock.json | cut -d ' ' -f1)
 package="$repo_root/clients/startup_adapter/package.py"
 profile() { python3 -B "$package" --crypto-tool "$sandbox/crypto" "$@"; }
 profile publish-test --adapter "host-e2e-$host" --version 1 2 --contract "$contract" --out "$sandbox/releases"
@@ -84,30 +84,43 @@ activate inspect > "$sandbox/evidence/active.json"
 }
 ```
 
-`session-start` 的 stdin 是宿主事件。校验事件、当前工作目录和会话后，把身份交给本轮批准的可信启动桥。该桥需返回普通 Context 原始字节、reference 原始字节（可为空）、read receipt 和 `server_clipped`。包装的核心如下。引导脚本将 `repo_root`、`sandbox` 和合同散列写为此轮固定绝对路径和常量，再把 wrapper 设为可执行文件。
+注册的 command 以绝对路径运行：
 
-```python
-import json
-import sys
-
-sys.path.insert(0, str(repo_root / "clients/startup_adapter"))
-from package import compose_active
-
-base, wire, receipt = compose_active(
-    sandbox / "config/profile.json", base_bytes, base_status, reference_bytes, read_receipt,
-    host=host_id, server_clipped=server_clipped,
-    trust_key=(sandbox / "releases/test-publisher.pub").read_bytes(),
-    expected_contract=contract, crypto_tool=sandbox / "crypto",
-)
-with (sandbox / "evidence/hooks.jsonl").open("a") as log:
-    log.write(json.dumps({"witness_id": witness_id, "session_id": session_id, **receipt}) + "\n")
-if wire is not None:
-    sys.stdout.buffer.write(wire)
+```sh
+exec python3 -B /绝对路径/clients/startup_adapter/session_start.py --plan /绝对路径/sandbox/startup-plan.json
 ```
 
-保留普通 `base` 在宿主自己的开工路径上。无 hook 字节时 stdout 留空，诊断走 stderr。
+启动器在同一合成 workspace 的 OAuth grant 下显式调用现有 `coordinate.task_claim`。该 grant 要有 `coordination:manage`、协调角色和 `context:read`。把返回的 run ID 和 fencing token 写入沙箱的启动计划。每个新的逻辑开工由启动器生成独立 UUID。用户提示和工作目录只供核对。将同一 OAuth access token 从隔离宿主凭证存储传给 Hook 进程的 `HUMAUX_STARTUP_OAUTH_BEARER` 环境变量，省略 `Bearer` 前缀。证据只记录授予范围及摘要。
 
-当前 checkout 的 `GatewayMcpApplication::{begin_startup,read_startup,retire_startup}` 由进程内边界测试调用。此 rig 对外提供标准 MCP Context，S-H1 可信开工读的宿主传输由后续宿主卡接入。可用 S-H2 测试夹具独立试装和检验 framing，回执标 `FIXTURE`。Qwen 的 S-H2 宿主模板当前返回 `budget_unknown`，签名安装和 Qwen 的实际注入证据分别签收。H-01 执行归 Claude 车道。
+```json
+{
+  "host": "H-02",
+  "host_build": "本轮 CLI 版本与构建摘要",
+  "endpoint": "http://127.0.0.1:18171/startup/v1/legacy",
+  "cwd": "/绝对路径/sandbox/cwd",
+  "task_id": "已领取任务的 UUID",
+  "claim": {
+    "workspace_id": "合成 workspace UUID",
+    "session_id": "启动器给本次逻辑开工生成的 UUID",
+    "task_run_id": "coordinate.task_claim 返回的 UUID",
+    "fencing_token": 1
+  },
+  "query": "本轮合成工作任务的参考查询",
+  "supplemental_tokens": 0,
+  "base_path": "/绝对路径/sandbox/base-context.json",
+  "base_status": "established",
+  "base_sha256": "基础 Context 原始字节的 SHA-256",
+  "profile": "/绝对路径/sandbox/config/profile.json",
+  "trust_key": "/绝对路径/sandbox/releases/test-publisher.pub",
+  "contract_sha256": "本轮 S-M1 契约锁的 SHA-256",
+  "crypto_tool": "/绝对路径/sandbox/crypto",
+  "receipt_path": "/绝对路径/sandbox/evidence/hooks.jsonl"
+}
+```
+
+`base_path` 取同一 grant、workspace、任务的普通 Context 路径原始字节。确认基础路径已建立且 Mandatory/Pinned 可用后才设 `base_status` 为 `established`。按宿主输入的剩余补充预算填写 `supplemental_tokens`。预算未知保留 0，走显式核验。普通 Context 继续由宿主基础路径消费。Hook 只为新开请求登记、读取一次并复核退场，成功才输出 S-H2 补充段。恢复、压缩及清除事件保留事件回执。诊断写 stderr。H-01 使用对应的 host 编号和 OAuth profile，实际宿主验收由主控安排。
+
+rig 基础配置的语义召回关闭。标准 MCP、OAuth 和 Hook 握手可照常验证。要观测真实 reference，须先准备可许可的合成检索夹具，并确认 HTTP `read` 返回 `included`。语义召回不可用时保留 `HOLD`。Qwen 此轮 S-H2 模板返回 `budget_unknown`，走规则与显式入口。
 
 厂家配置参考：[Claude Code hooks](https://code.claude.com/docs/en/hooks)、[Codex hooks](https://developers.openai.com/codex/hooks)、[Qwen hooks](https://qwenlm.github.io/qwen-code-docs/en/users/features/hooks/) 和 [Qwen 环境变量](https://qwenlm.github.io/qwen-code-docs/en/users/configuration/settings/)。
 
@@ -128,7 +141,7 @@ python3 -B "$repo_root/deploy/host-e2e/model_recorder.py" \
 
 - **Claude Code** 通过 `host_env env ANTHROPIC_BASE_URL="$model_origin" ANTHROPIC_API_KEY=dummy-key DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_AUTOUPDATER=1 ENABLE_TOOL_SEARCH=false claude -p "$synthetic_prompt"` 启动。Base URL 末尾不加 `/v1`。需要跳过首次设置界面的构建，沿用 `tests/clients/terminal_clients.py` 的本地合成初始化；本卡的参考协议测试不启动 Claude Code。
 - **Codex** 将以下设置合入沙箱 `$sandbox/config/config.toml` 的对应表和根键。用 `host_env env HOST_RECORDER_KEY=dummy-key codex exec --skip-git-repo-check "$synthetic_prompt"` 从沙箱工作目录启动。
-- **Qwen** 在沙箱 `$sandbox/config/settings.json` 设 `security.auth.selectedType` 为 `openai`。用 `host_env env OPENAI_BASE_URL="$model_origin/v1" OPENAI_API_KEY=dummy-key OPENAI_MODEL=host-recorder QWEN_USAGE_STATISTICS_ENABLED=false qwen -p "$synthetic_prompt"` 启动。若构建需要显式模型条目，沿用 `tests/clients/client_probes.py` 的 `modelProviders.openai`，将 `baseUrl` 指到 `$model_origin/v1`。
+- **Qwen** 在隔离的 1.0.0-preview 会话选用原生 **Custom Provider**，将 OpenAI Chat Completions base URL 设为 `$model_origin/v1`，使用 `host-recorder` 和本轮假 key。确认本机 `/model` 已选择该 provider。仅设环境变量起步曾返回 `A session ModelProvider is required for inference.`。将对应 `mcpServers.humaux` 的 `exposure` 设为 `direct`，再用非互动 `qwen -p "$synthetic_prompt"` 验证模型首轮目录含 `mcp__humaux__context`。
 
 ```toml
 model = "host-recorder"
@@ -146,6 +159,13 @@ requires_openai_auth = false
 supports_websockets = false
 ```
 
+若 Codex 合成 MCP 对照被工具审批挡住，只在本轮沙箱合入以下单工具设置：
+
+```toml
+[mcp_servers.humaux.tools.context]
+approval_mode = "approve"
+```
+
 沿用上节的 `env -i`、全新 HOME、XDG、宿主配置和运行目录，从 `$sandbox/cwd` 启动。只用已安装、钉版的可执行文件，沙箱内只配置本地模型和合成 MCP。不要复制现有账号文件、`.env`、项目配置或连接器。验证宿主时在仅允许回环的测试环境运行；需要系统钥匙串的构建用干净系统会话。CLI 配置未被 IDE 或桌面实际读取、或宿主不能锁定回环时，该表面保持 `HOLD`。
 
 `*.body` 保存原始 HTTP 请求体字节，配对的 `*.json` 保存请求目标、时点、SHA-256、保留的头和生成序号。Authorization、代理授权、API key 和 Cookie 头不保存。原始正文只允许合成材料，归档前再核对内容和可见范围。目录查询和 token 计数的生成序号为 null。用 `turn: 1` 对照同次 Hook 的标记在实际输入字段的位置，`turn: 2` 对照同一 tool call ID 和 MCP 结果。只有看到工具调用回执才能确认真实 MCP 执行。容器的参考对照验证录制和协议，真实宿主 Hook、授权 MCP 及 §69 实模另按 ADR-0142 验收。
@@ -156,7 +176,8 @@ supports_websockets = false
 
 1. 在沙箱配置中把该宿主的模型 profile 指到受控回环模型端点，使用一次性合成 key。先验证该构建确实把请求送到回环端点。按上节启动录制器，分别用 Messages、Responses 或 Chat Completions 采集相应宿主的首轮。如果宿主无法锁定回环端点，本轮停在 `HOLD`。
 2. 每轮冻结新的不可猜合成标记和任务/见证 ID，分别运行干净开工、恢复及替换标记的反事实对照。记录运行构建、配置摘要、授权目标、启动事件、read slot/package 摘要、Hook stdout 摘要和时序。
-3. 在模型端点接收首个生成请求时散列原始请求字节，并从解析后的模型输入字段定位标记、角色与消息序号。回执绑定同一 session/见证 ID、请求序号、SHA-256 和标记匹配，记录预期的恢复/去重结果。保存必要的合成片段，从回执和日志剔除授权头和 cookie。只收到 Hook ACK 或只在后续请求找到标记时，首请求消费是 `UNKNOWN`。回环端点见证记录宿主投递，§69 实模行为另验。
+3. 启动录制器时传 `--startup-receipts "$sandbox/evidence/hooks.jsonl"`。每个对照用全新录制目录和进程。对照恢复时沿用同一会话的 Hook JSONL，便于辨别历史中原有的一份包。录制器仅为 `turn: 1` 生成 `startup_delivery`。首次应为 `observed`，恢复应为 `resume_no_reinjection`，独立撤权的干净会话应为 `withheld` 且保留 HTTP 401。任何 `unknown_hook` 或 `mismatch` 都须保留。
+4. 在模型端点接收首个生成请求时散列原始请求字节，并从解析后的模型输入字段定位标记、角色与消息序号。回执绑定同一 session/见证 ID、请求序号、SHA-256 和标记匹配，记录预期的恢复/去重结果。保存必要的合成片段，从回执和日志剔除授权头和 cookie。只收到 Hook ACK 或只在后续请求找到标记时，首请求消费是 `UNKNOWN`。回环端点见证记录宿主投递，§69 实模行为另验。
 
 ## 停止和清理
 

@@ -1,0 +1,123 @@
+from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import json
+import os
+from pathlib import Path
+import tempfile
+from threading import Thread
+import unittest
+from uuid import uuid4
+
+from package import Refused, activate, digest, encode, publish_test
+from session_start import session_start
+from test_adapter import BASE, CONTRACT, item, read_input
+
+
+class StartupHandler(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def do_POST(self):
+        message = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        action = message["operation"]
+        self.server.calls.append((self.path, self.headers.get("Authorization"), message))
+        if action == self.server.blocked:
+            self.send_error(401)
+            return
+        body = encode(self.server.responses[action])
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+class HookTransport(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        work = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(work.cleanup)
+        cls.root = Path(work.name)
+        cls.crypto = Path(os.environ["HUMAUX_STARTUP_CRYPTO"])
+        public, [artifact] = publish_test("hook-test", [1], CONTRACT, cls.crypto)
+        cls.trust_key = cls.root / "trust.pub"
+        cls.trust_key.write_bytes(public)
+        cls.profile = cls.root / "profile.json"
+        activate(cls.profile, "install", artifact=artifact, trust_key=public,
+                 expected_contract=CONTRACT, crypto_tool=cls.crypto)
+        cls.base = cls.root / "base"
+        cls.base.write_bytes(BASE)
+
+    def setUp(self):
+        self.server = HTTPServer(("127.0.0.1", 0), StartupHandler)
+        self.addCleanup(self.server.server_close)
+        self.worker = Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01})
+        self.worker.start()
+        self.addCleanup(self.worker.join)
+        self.addCleanup(self.server.shutdown)
+        self.server.calls = []
+        self.server.blocked = None
+        session_id, task_id = uuid4(), str(uuid4())
+        reference, receipt = read_input([item("nonce-b8d31")])
+        self.server.responses = {
+            "begin": {
+                "task_id": task_id, "sequence": 37, "supplemental_tokens": 300,
+                "expires_at": (datetime.now(timezone.utc) + timedelta(minutes=1)).isoformat(),
+            },
+            "read": {
+                "reference_json": reference.decode(), "reference_clipped": False,
+                "read_slot_sha256": digest(b"slot"),
+                "receipt": {**receipt, "sequence": 37, "context_generation": 0,
+                            "request_id": str(uuid4()), "session_sha256": digest(session_id.bytes)},
+            },
+            "retire": {"retired": True},
+        }
+        self.plan = {
+            "host": "H-02", "host_build": "fixture host", "task_id": task_id,
+            "endpoint": f"http://127.0.0.1:{self.server.server_port}/startup/v1/legacy",
+            "claim": {"workspace_id": str(uuid4()), "session_id": str(session_id),
+                      "task_run_id": str(uuid4()), "fencing_token": 1},
+            "base_path": str(self.base), "base_status": "established", "base_sha256": digest(BASE),
+            "supplemental_tokens": 300, "query": "synthetic", "cwd": str(self.root),
+            "crypto_tool": str(self.crypto), "trust_key": str(self.trust_key),
+            "profile": str(self.profile), "contract_sha256": CONTRACT,
+        }
+        self.event = {"hook_event_name": "SessionStart", "session_id": str(uuid4()),
+                      "source": "startup", "cwd": str(self.root)}
+
+    def test_startup_http_and_registration_binding(self):
+        for host in ("H-01", "H-02"):
+            with self.subTest(host=host):
+                self.server.calls.clear()
+                wire, receipt = session_start(self.event, {**self.plan, "host": host}, "dummy-key")
+                self.assertIn("nonce-b8d31", json.loads(wire)["hookSpecificOutput"]["additionalContext"])
+                self.assertEqual(receipt["hook_output_sha256"], digest(wire))
+                self.assertEqual(receipt["sequence"], 37)
+                self.assertEqual(receipt["base_sha256"], digest(BASE))
+                for path, auth, _ in self.server.calls:
+                    self.assertEqual((path, auth), ("/startup/v1/legacy", "Bearer dummy-key"))
+                calls = [arguments for _, _, arguments in self.server.calls]
+                self.assertEqual([call["operation"] for call in calls], ["begin", "read", "retire"])
+                self.assertEqual(calls[1]["registration"], self.server.responses["begin"])
+                self.assertEqual(calls[2]["registration"], calls[1]["registration"])
+                self.assertEqual(calls[0]["claim"], self.plan["claim"])
+
+    def test_resume_compaction_and_clear_have_no_transport(self):
+        for source in ("resume", "compact", "clear"):
+            with self.subTest(source=source):
+                wire, receipt = session_start({**self.event, "source": source}, self.plan, None)
+                self.assertEqual((wire, receipt["status"]), (None, "event_omitted"))
+        self.assertEqual(self.server.calls, [])
+
+    def test_retirement_rechecks_oauth_before_emission(self):
+        self.server.blocked = "retire"
+        wire, receipt = session_start(self.event, self.plan, "dummy-key")
+        self.assertEqual((wire, receipt["status"], receipt["http_status"]), (None, "http_refused", 401))
+        self.assertEqual([message["operation"] for _, _, message in self.server.calls],
+                         ["begin", "read", "retire"])
+        self.assertNotIn("nonce-b8d31", json.dumps(receipt))
+
+    def test_mismatched_read_receipt_refuses_publication(self):
+        self.server.responses["read"]["receipt"]["sequence"] = 38
+        with self.assertRaisesRegex(Refused, "read receipt differs"):
+            session_start(self.event, self.plan, "dummy-key")
+        self.assertEqual(len(self.server.calls), 2)

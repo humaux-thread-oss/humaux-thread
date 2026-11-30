@@ -17,6 +17,75 @@ CHAT = "/v1/chat/completions"
 COUNT_TOKENS = MESSAGES + "/count_tokens"
 MAX_BODY = 32 * 1024 * 1024
 CREDENTIAL_HEADERS = {"authorization", "proxy-authorization", "x-api-key", "api-key", "cookie"}
+REFERENCE_FRAME = re.compile(r"\n<humaux-reference-data>\n.*?\n</humaux-reference-data>\n", re.S)
+
+
+def startup_frames(request, host):
+    if host == "H-02":
+        messages = request.get("input")
+        text_type = "input_text"
+    elif host == "H-01":
+        messages = request.get("messages")
+        text_type = "text"
+        if isinstance(messages, list) and request.get("system"):
+            messages = [{"role": "system", "content": request["system"]}, *messages]
+    else:
+        return
+    for index, message in enumerate(messages if isinstance(messages, list) else []):
+        if not isinstance(message, dict):
+            continue
+        role, content = message.get("role"), message.get("content")
+        if host == "H-02" and (role != "developer" or message.get("type") != "message"):
+            continue
+        if isinstance(content, str) and host == "H-01":
+            content = [{"type": "text", "text": content}]
+        for part, block in enumerate(content if isinstance(content, list) else []):
+            if not isinstance(block, dict) or block.get("type") != text_type:
+                continue
+            text = block.get("text")
+            if not isinstance(text, str):
+                continue
+            for match in REFERENCE_FRAME.finditer(text):
+                frame = match.group()
+                if host == "H-01" and f"<system-reminder>\n{frame}\n</system-reminder>" not in text:
+                    continue
+                yield {
+                    "message": index, "part": part, "role": role,
+                    "sha256": hashlib.sha256(frame.encode()).hexdigest(),
+                }
+
+
+def startup_delivery(receipts, request, received_at):
+    try:
+        rows = [json.loads(line) for line in receipts.read_bytes().splitlines()]
+        prior = [row for row in rows if row["hook_finished_unix_ns"] <= received_at]
+        hook = prior[-1]
+        frames = list(startup_frames(request, hook["host"]))
+        hook_status, source = hook["status"], hook["source"]
+    except (OSError, ValueError, KeyError, IndexError, TypeError):
+        return {"status": "unknown_hook"}
+    keys = ("mode", "host", "host_build", "host_session_sha256", "launch_sha256", "source",
+            "read_request_id", "sequence", "package_sha256", "read_slot_sha256",
+            "hook_output_sha256", "hook_finished_unix_ns", "http_status")
+    observed = {key: hook[key] for key in keys if key in hook}
+    observed["hook_status"] = hook_status
+    expected = hook.get("additional_context_sha256")
+    if expected is not None:
+        matches = [frame for frame in frames if frame["sha256"] == expected]
+        return {**observed, "status": "observed" if len(matches) == len(frames) == 1 else "mismatch",
+                "frames": frames}
+    previous = {
+        row["additional_context_sha256"] for row in prior[:-1]
+        if row.get("host_session_sha256") == hook["host_session_sha256"]
+        and row.get("additional_context_sha256") is not None
+    }
+    if source == "resume" and len(frames) <= 1 and all(
+        frame["sha256"] in previous for frame in frames
+    ):
+        status = "resume_no_reinjection"
+    else:
+        status = "withheld" if not frames else "unexpected_frame"
+    return {**observed, "status": status, "frames": frames}
 
 
 def messages(model, text, tool, stream, turn):
@@ -163,7 +232,7 @@ def encode_stream(events):
 
 
 class Recorder(HTTPServer):
-    def __init__(self, port, evidence, scenario):
+    def __init__(self, port, evidence, scenario, startup_receipts=None):
         super().__init__(("127.0.0.1", port), Handler)
         try:
             evidence.mkdir(mode=0o700)
@@ -172,6 +241,7 @@ class Recorder(HTTPServer):
             raise
         self.evidence = evidence
         self.scenario = scenario
+        self.startup_receipts = startup_receipts
         self.requests = 0
         self.turns = 0
 
@@ -193,17 +263,22 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def record(self, raw, turn):
+    def record(self, raw, turn, request=None):
         received = time.time_ns()
         self.server.requests += 1
         stem = f"{self.server.requests:04}"
         (self.server.evidence / f"{stem}.body").write_bytes(raw)
-        (self.server.evidence / f"{stem}.json").write_text(json.dumps({
+        metadata = {
             "method": self.command, "target": self.path, "turn": turn, "received_unix_ns": received,
             "body_sha256": hashlib.sha256(raw).hexdigest(),
             "headers": [(name, value) for name, value in self.headers.raw_items()
                         if name.lower() not in CREDENTIAL_HEADERS],
-        }, indent=2) + "\n", encoding="utf-8")
+        }
+        if turn == 1 and self.server.startup_receipts is not None:
+            metadata["startup_delivery"] = startup_delivery(self.server.startup_receipts, request, received)
+        (self.server.evidence / f"{stem}.json").write_text(
+            json.dumps(metadata, indent=2) + "\n", encoding="utf-8",
+        )
 
     def do_GET(self):
         if urlsplit(self.path).path != "/v1/models":
@@ -243,7 +318,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         self.server.turns += 1
         turn = self.server.turns
-        self.record(raw, turn)
+        self.record(raw, turn, request)
         scenario = self.server.scenario
         tool = scenario.get("tool") if turn == 1 else None
         if tool:
@@ -274,9 +349,10 @@ def main():
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--scenario", type=Path, required=True)
     parser.add_argument("--evidence", type=Path, required=True)
+    parser.add_argument("--startup-receipts", type=Path)
     args = parser.parse_args()
     os.umask(0o077)
-    with Recorder(args.port, args.evidence, read_scenario(args.scenario)) as server:
+    with Recorder(args.port, args.evidence, read_scenario(args.scenario), args.startup_receipts) as server:
         print(f"http://127.0.0.1:{server.server_port}", flush=True)
         try:
             server.serve_forever()

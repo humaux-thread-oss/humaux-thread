@@ -197,6 +197,51 @@ class RecorderTest(unittest.TestCase):
             with self.subTest(stream=stream):
                 self.exchange(RESPONSES, stream, read_scenario(SCENARIO), codex_namespace=True)
 
+    def test_startup_delivery_uses_first_effective_input(self):
+        frame = '\n<humaux-reference-data>\n{"items":[{"content":"synthetic-e3"}]}\n</humaux-reference-data>\n'
+        item = {"type": "message", "role": "developer",
+                "content": [{"type": "input_text", "text": frame}]}
+        clean = {
+            "host": "H-02", "host_session_sha256": "session-1", "source": "startup",
+            "status": "included", "hook_finished_unix_ns": 1, "sequence": 37,
+            "additional_context_sha256": hashlib.sha256(frame.encode()).hexdigest(),
+        }
+        resume = {
+            "host": "H-02", "host_session_sha256": "session-1", "source": "resume",
+            "status": "event_omitted", "hook_finished_unix_ns": 2,
+        }
+        revoked = {**resume, "source": "startup", "status": "http_refused", "http_status": 401}
+        cases = [
+            ([clean], [item], "observed"),
+            ([clean], [{**item, "role": "user"}], "mismatch"),
+            ([clean, resume], [item], "resume_no_reinjection"),
+            ([clean, resume], [item, item], "unexpected_frame"),
+            ([revoked], [], "withheld"),
+        ]
+        for hooks, input_items, expected in cases:
+            with self.subTest(expected=expected), TemporaryDirectory() as root:
+                receipts = Path(root) / "hooks.jsonl"
+                receipts.write_text("".join(json.dumps(event) + "\n" for event in hooks))
+                evidence = Path(root) / "requests"
+                with Recorder(0, evidence, {"text": "done"}, receipts) as server:
+                    thread = Thread(target=server.serve_forever)
+                    thread.start()
+                    try:
+                        request = {"model": "host-recorder", "input": input_items,
+                                   "metadata": {"hook_ack": frame}}
+                        raw, status, _, _ = post(server, RESPONSES, request)
+                        self.assertEqual(status, 200)
+                        _, status, _, _ = post(server, RESPONSES, {**request, "input": [item]})
+                        self.assertEqual(status, 200)
+                    finally:
+                        server.shutdown()
+                        thread.join()
+                first = json.loads((evidence / "0001.json").read_text())
+                self.assertEqual(first["startup_delivery"]["status"], expected)
+                self.assertEqual(first["body_sha256"], hashlib.sha256(raw).hexdigest())
+                second = json.loads((evidence / "0002.json").read_text())
+                self.assertNotIn("startup_delivery", second)
+
     def test_omitting_tool_call_fails_second_turn_evidence(self):
         scenario = read_scenario(SCENARIO)
         del scenario["tool"]
