@@ -231,8 +231,9 @@ impl McpHttpContext {
         self.capacity_denied.store(true, Ordering::Release);
     }
 
-    pub fn mark_request_key_retired(&self) {
+    pub fn mark_request_key_retired(&self) -> ErrorCode {
         self.request_key_retired.store(true, Ordering::Release);
+        ErrorCode::Conflict
     }
 
     pub fn request_key_retired(&self) -> bool {

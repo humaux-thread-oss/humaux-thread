@@ -4408,6 +4408,26 @@ fn check_definer_function(
     search_path: &str,
     executors: &[&str],
 ) {
+    check_function_boundary(
+        client,
+        problems,
+        function,
+        expected_owner,
+        true,
+        search_path,
+        executors,
+    );
+}
+
+fn check_function_boundary(
+    client: &mut impl GenericClient,
+    problems: &mut Vec<String>,
+    function: &str,
+    expected_owner: &str,
+    expected_definer: bool,
+    search_path: &str,
+    executors: &[&str],
+) {
     match client.query_one(
         "SELECT pg_get_userbyid(p.proowner), p.prosecdef, coalesce(p.proconfig, ARRAY[]::text[]) \
          FROM pg_proc p WHERE p.oid = to_regprocedure($1)",
@@ -4417,9 +4437,17 @@ fn check_definer_function(
             let owner: String = row.get(0);
             let definer: bool = row.get(1);
             let config: Vec<String> = row.get(2);
-            if owner != expected_owner || !definer || !config.iter().any(|v| v == search_path) {
+            if owner != expected_owner
+                || definer != expected_definer
+                || !config.iter().any(|v| v == search_path)
+            {
+                let security = if expected_definer {
+                    "DEFINER"
+                } else {
+                    "INVOKER"
+                };
                 problems.push(format!(
-                    "{function}: expected owner={expected_owner}, SECURITY DEFINER, \
+                    "{function}: expected owner={expected_owner}, SECURITY {security}, \
                      {search_path}; actual owner={owner}, definer={definer}, config={config:?}"
                 ));
             }
@@ -4945,11 +4973,15 @@ pub fn check_projection_claim_boundary(client: &mut impl GenericClient) -> GateR
 /// ADR-0062 D-D / D-N / D-P (migrations 0214, 0220, 0221; card 35) and ADR-0072 D-C (0245): the owner definers only
 /// the maintenance daemon may run. The page is its one cross-tenant read (tenant ids only); every sweep, purge,
 /// reissue, re-drive and quota renewal stays per tenant under the caller's GUC.
-const MAINTENANCE_DOOR_FUNCTIONS: [&str; 4] = [
+const PURGE_DELETION_REQUEST_FN: &str = "control.purge_deletion_request(uuid)";
+const RETIRE_FINGERPRINT_FN: &str = "private.purge_evidence_closure(uuid)";
+
+const MAINTENANCE_DOOR_FUNCTIONS: [&str; 5] = [
     "control.maintenance_tenant_page(uuid,integer)",
     "projection.reissue_unsettled_tickets(uuid,interval,integer)",
     "ops.auto_redrive_schema_failed(uuid,interval,integer)",
     "control.renew_quota_period(uuid,text,interval,interval,integer)",
+    PURGE_DELETION_REQUEST_FN,
 ];
 
 /// ADR-0123 D3 / 0287: the report-only I4 authority scan, the daemon's AUTHORITY_I4 door. Its pinned `search_path` carries
@@ -4965,7 +4997,7 @@ pub fn check_maintenance_doors(client: &mut impl GenericClient) -> GateResult {
     let doors: Vec<&str> = MAINTENANCE_DOOR_FUNCTIONS
         .iter()
         .copied()
-        .chain([I4_AUTHORITY_SCAN_FN])
+        .chain([I4_AUTHORITY_SCAN_FN, RETIRE_FINGERPRINT_FN])
         .collect();
     let missing: Vec<String> = match client.query(
         "SELECT f FROM unnest($1::text[]) AS f WHERE to_regprocedure(f) IS NULL",
@@ -4989,16 +5021,70 @@ pub fn check_maintenance_doors(client: &mut impl GenericClient) -> GateResult {
         I4_AUTHORITY_SCAN_SEARCH_PATH,
         ONBOARDING_EXECUTORS,
     );
+    check_function_boundary(
+        client,
+        &mut problems,
+        RETIRE_FINGERPRINT_FN,
+        OWNER_ROLE,
+        false,
+        "search_path=pg_catalog",
+        &[],
+    );
+    for (function, executors) in [
+        (PURGE_DELETION_REQUEST_FN, ONBOARDING_EXECUTORS),
+        (RETIRE_FINGERPRINT_FN, &[][..]),
+    ] {
+        check_exact_execute_grants(client, &mut problems, function, executors);
+    }
     if problems.is_empty() {
         pass(
             check,
             format!(
-                "{}: owner SECURITY DEFINER, search_path pinned, EXECUTE exactly {{role_maintenance}}, PUBLIC revoked",
-                doors.join(", ")
+                "{}: owner SECURITY DEFINER, search_path pinned, EXECUTE exactly {{role_maintenance}}, PUBLIC revoked; \
+                 {RETIRE_FINGERPRINT_FN}: owner SECURITY INVOKER, search_path pinned, owner-only EXECUTE",
+                doors[..doors.len() - 1].join(", ")
             ),
         )
     } else {
         fail(check, problems.join("; "))
+    }
+}
+
+fn check_exact_execute_grants(
+    client: &mut impl GenericClient,
+    problems: &mut Vec<String>,
+    function: &str,
+    executors: &[&str],
+) {
+    let rows = client.query(
+        "SELECT CASE WHEN a.grantee=0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee)::text END,
+                a.is_grantable
+           FROM pg_proc p, aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+          WHERE p.oid=to_regprocedure($1) AND a.grantee<>p.proowner AND a.privilege_type='EXECUTE'",
+        &[&function],
+    );
+    match rows {
+        Ok(rows) => {
+            let mut actual = Vec::new();
+            for row in rows {
+                let grantee: String = row.get(0);
+                let grantable: bool = row.get(1);
+                if grantable || !executors.contains(&grantee.as_str()) {
+                    problems.push(format!(
+                        "{function}/{grantee}: unexpected EXECUTE grant (grantable={grantable})"
+                    ));
+                }
+                actual.push(grantee);
+            }
+            for role in executors {
+                if !actual.iter().any(|grantee| grantee == role) {
+                    problems.push(format!(
+                        "{function}/{role}: required direct EXECUTE grant is missing"
+                    ));
+                }
+            }
+        }
+        Err(error) => problems.push(format!("{function}: EXECUTE grants query failed: {error}")),
     }
 }
 
@@ -8059,6 +8145,38 @@ mod tests {
         }
         let restored = check_maintenance_doors(&mut txn);
         assert_eq!(restored.status, GateStatus::Pass, "{}", restored.detail);
+    }
+
+    #[test]
+    fn ledger_retirement_doors_reject_extra_execute() {
+        txn_or_skip!(client, txn);
+        let clean = check_maintenance_doors(&mut txn);
+        assert_eq!(clean.status, GateStatus::Pass, "{}", clean.detail);
+        let mut undetected = Vec::new();
+        for function in [
+            "control.purge_deletion_request(uuid)",
+            "private.purge_evidence_closure(uuid)",
+        ] {
+            for role in ["PUBLIC", "role_gateway"] {
+                let fault = format!("GRANT EXECUTE ON FUNCTION {function} TO {role}");
+                txn.batch_execute("SAVEPOINT ledger_door_fault").unwrap();
+                txn.batch_execute(&fault).expect(&fault);
+                let red = check_maintenance_doors(&mut txn);
+                println!("{fault} => {:?}: {}", red.status, red.detail);
+                if red.status != GateStatus::Fail
+                    || !red.detail.contains(&format!("{function}/{role}:"))
+                {
+                    undetected.push(fault);
+                }
+                txn.batch_execute(
+                    "ROLLBACK TO SAVEPOINT ledger_door_fault; RELEASE SAVEPOINT ledger_door_fault",
+                )
+                .unwrap();
+                let clean = check_maintenance_doors(&mut txn);
+                assert_eq!(clean.status, GateStatus::Pass, "{}", clean.detail);
+            }
+        }
+        assert!(undetected.is_empty(), "undetected: {undetected:?}");
     }
 
     /// T-R1 (ADR-0062 D-R, ruling E11): inside a never-committed transaction, (1) a table DELETE grant to

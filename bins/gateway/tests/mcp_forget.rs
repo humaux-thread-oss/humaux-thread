@@ -1,7 +1,7 @@
 //! `gateway::tests::mcp_forget` — G-M19-2/G-M19-3 over real loopback MCP (§33.10; §37.2).
 //! Depends-on: crates=[axum, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-protocol,
 //!   humaux-testkit, postgres, serde_json, tokio, uuid]; services=[HTTP(gateway), PostgreSQL(owner)
-//!   r=[control.audit_events, control.confirm_tokens, control.deletion_requests, control.deletion_targets, control.erasure_ledger, control.operation_receipts, control.quota_windows, control.usage_reservations, ops.deletion_plan_steps, ops.memory_lifecycle_events, ops.outbox, private.evidence_objects, private.events, private.identity_note_materializations, private.memory_evidence, private.memory_records, private.memory_version_anchors, private.note_heads, projection.stream_log]
+//!   r=[control.audit_events, control.confirm_tokens, control.deletion_requests, control.deletion_targets, control.entitlement_snapshots, control.erasure_ledger, control.operation_receipts, control.quota_windows, control.usage_reservations, ops.deletion_plan_steps, ops.memory_lifecycle_events, ops.outbox, private.evidence_objects, private.events, private.identity_note_materializations, private.memory_evidence, private.memory_records, private.memory_version_anchors, private.note_heads, projection.stream_log]
 //!   w=[control.api_keys, control.confirm_tokens, control.deletion_requests, control.deletion_targets, control.erasure_ledger, control.operation_receipts, control.usage_reservations, ops.deletion_plan_steps, ops.maintenance_receipts, ops.memory_lifecycle_events, private.artifacts, private.context_bindings, private.event_identity, private.evidence_objects, private.evidence_sources, private.memory_consolidation_runs, private.memory_evidence, private.memory_records, private.memory_rollup_sources, private.memory_rollups, private.memory_version_anchors, private.note_heads, projection.private_memory_points, projection.stream_checkpoints] x=[private.distill_output_identity, private.guard_erased_evidence_anchor, private.refuse_note_anchor_purge], PostgreSQL(role_gateway) w=[control.confirm_tokens] x=[control.deletion_request_freeze], PostgreSQL(role_maintenance) r=[control.deletion_requests, ops.deletion_plan_steps] x=[control.purge_deletion_request, control.sweep_confirm_tokens, ops.record_deletion_plan_step], PostgreSQL(role_migration_owner)]; env=[HUMAUX_GATEWAY_PG_DSN, HUMAUX_MAINTENANCE_PG_DSN, HUMAUX_TEST_PG_DSN];
 //!   modules=[adapters::postgres, adapters::quota_repo, adapters::tests::support::operation_receipt_fixture, application::forget, contracts::retrieval_config,
 //!   domain::confirm, domain::context, domain::dataclass, domain::error, domain::evidence, domain::identity, gateway::context, gateway::bootstrap, gateway::guard, gateway::limiter,
@@ -185,6 +185,17 @@ async fn call_tool_wire(
     arguments: Value,
     supplied_request_id: Option<Uuid>,
 ) -> (u16, Value, Vec<String>) {
+    let response = call_tool_http(address, bearer, tool, arguments, supplied_request_id).await;
+    parse_tool_wire(&response)
+}
+
+async fn call_tool_http(
+    address: SocketAddr,
+    bearer: &str,
+    tool: &str,
+    arguments: Value,
+    supplied_request_id: Option<Uuid>,
+) -> String {
     let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
     "name": tool, "arguments": arguments, "_meta": {
         "io.modelcontextprotocol/protocolVersion": "2026-07-28",
@@ -206,7 +217,10 @@ async fn call_tool_wire(
     stream.write_all(request.as_bytes()).await.expect("write");
     let mut response = Vec::new();
     stream.read_to_end(&mut response).await.expect("read");
-    let response = String::from_utf8(response).expect("utf8");
+    String::from_utf8(response).expect("utf8")
+}
+
+fn parse_tool_wire(response: &str) -> (u16, Value, Vec<String>) {
     let (head, body) = response.split_once("\r\n\r\n").expect("http body");
     let status = head
         .lines()
@@ -2301,6 +2315,161 @@ fn ledger_retire_clears_both_fingerprints_and_preserves_reserved_key() {
             assert_eq!(ledger_settlement(&mut h, reservation), settlement);
             assert_http_retired_rate_order(&mut h, &rig, &put);
             assert_http_retired_admission(&mut h, &rig, &put, request_key);
+        },
+    );
+}
+
+fn prepare_retry_retirement(h: &mut Handle, rig: &Rig) -> (Value, Uuid, Uuid) {
+    let args = json!({
+        "action":"put", "content":"concurrent retry retirement", "visibility_class":"USER_PRIVATE",
+        "workspace_id": h.workspace_id, "idempotency_key": Uuid::now_v7(),
+    });
+    let written = h.rt.block_on(call_tool(
+        rig.address,
+        &rig.bearer,
+        "remember",
+        args.clone(),
+    ));
+    let root: Uuid = serde_json::from_value(structured(&written)["evidence_id"].clone()).unwrap();
+    let reservation = h.admin.query_one(
+        "SELECT reservation_id FROM control.operation_receipts WHERE tenant_id=$1 AND evidence_id=$2",
+        &[&h.tenant_id, &root],
+    ).unwrap().get(0);
+    let (request, token) = prepare(rig, h, json!({"action":"forget","evidence_ids":[root]}));
+    assert_eq!(
+        structured(&accept(rig, h, request, &token))["forgotten"],
+        true
+    );
+    record_journal(h, request);
+    (args, request, reservation)
+}
+
+fn ordinary_retry_audits(h: &mut Handle, principal: Uuid) -> i64 {
+    h.admin.query_one(
+        "SELECT count(*) FROM control.audit_events WHERE tenant_id=$1 AND actor_id=$2
+           AND action IN ('MCP_REQUEST_FINISHED','MCP_REQUEST_DENIED','MCP_REQUEST_OUTCOME_UNKNOWN')",
+        &[&h.tenant_id, &principal.to_string()],
+    ).unwrap().get(0)
+}
+
+#[test]
+fn retry_admitted_before_retirement_gets_fixed_terminal_response() {
+    run_db_fixture::<Fixture, _>(
+        "retry_admitted_before_retirement_gets_fixed_terminal_response",
+        |mut h| {
+            pg19(&mut h);
+            let rig = Rig::new(&mut h);
+            let (args, request, reservation) = prepare_retry_retirement(&mut h, &rig);
+            let settled = ledger_settlement(&mut h, reservation);
+            let audits = ordinary_retry_audits(&mut h, rig.principal_id);
+            let tenant = h.tenant_id;
+            let rt = h.rt.handle().clone();
+            let (address, server) = rt.block_on(start(application(
+                &h,
+                rate(),
+                RatePolicy::per_minute(1, 1).unwrap(),
+            )));
+            let mut gate = h.admin.transaction().unwrap();
+            // ADR-0092 D-C: this quota-policy read is after the debit and before the receipt write transaction.
+            gate.batch_execute("LOCK control.entitlement_snapshots IN ACCESS EXCLUSIVE MODE")
+                .unwrap();
+            let (bearer, retry_args) = (rig.bearer.clone(), args.clone());
+            let retry =
+                rt.spawn(async move { call_tool(address, &bearer, "remember", retry_args).await });
+            let until = std::time::Instant::now() + Duration::from_secs(2);
+            loop {
+                let waiting: bool = gate
+                    .query_one(
+                        "SELECT EXISTS (SELECT FROM pg_locks
+                       WHERE relation='control.entitlement_snapshots'::regclass AND NOT granted
+                         AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))",
+                        &[],
+                    )
+                    .unwrap()
+                    .get(0);
+                if waiting {
+                    break;
+                }
+                assert!(
+                    !retry.is_finished() && std::time::Instant::now() < until,
+                    "retry must pause after admission debit"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let mut maintenance = purge_connection("HUMAUX_MAINTENANCE_PG_DSN");
+            maintenance.batch_execute("SET lock_timeout='2s'").unwrap();
+            assert_eq!(
+                purge(&mut maintenance, tenant, request).unwrap(),
+                "PG_PURGED"
+            );
+            gate.rollback().unwrap();
+            let response = rt.block_on(retry).unwrap();
+            assert_retired_wire(&response);
+            assert_eq!(ordinary_retry_audits(&mut h, rig.principal_id), audits);
+            assert_eq!(ledger_settlement(&mut h, reservation), settled);
+            let mut next = args;
+            next["idempotency_key"] = json!(Uuid::now_v7());
+            let capped = rt.block_on(call_tool(address, &rig.bearer, "remember", next));
+            assert_eq!(capped.0, 429, "the debit predates retirement");
+            server.abort();
+        },
+    );
+}
+
+#[test]
+fn concurrent_retired_retries_have_identical_wire_body() {
+    run_db_fixture::<Fixture, _>(
+        "concurrent_retired_retries_have_identical_wire_body",
+        |mut h| {
+            pg19(&mut h);
+            let rig = Rig::new(&mut h);
+            let (args, request, reservation) = prepare_retry_retirement(&mut h, &rig);
+            let mut maintenance = purge_connection("HUMAUX_MAINTENANCE_PG_DSN");
+            assert_eq!(
+                purge(&mut maintenance, h.tenant_id, request).unwrap(),
+                "PG_PURGED"
+            );
+            let settled = ledger_settlement(&mut h, reservation);
+            let audits = ordinary_retry_audits(&mut h, rig.principal_id);
+            let lock = format!(
+                "operation-receipt:{}:{}:workspace:{}:remember.put:{}",
+                h.tenant_id,
+                rig.principal_id,
+                h.workspace_id,
+                args["idempotency_key"].as_str().unwrap()
+            );
+            let rt = h.rt.handle().clone();
+            let mut holder = h.admin.transaction().unwrap();
+            holder
+                .query_one(
+                    "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
+                    &[&lock],
+                )
+                .unwrap();
+            let mut changed = args.clone();
+            changed["content"] = json!("changed retry content");
+            let (same, different) = rt.block_on(async {
+                tokio::time::timeout(Duration::from_secs(2), async {
+                    tokio::join!(
+                        call_tool_http(rig.address, &rig.bearer, "remember", args, None),
+                        call_tool_http(rig.address, &rig.bearer, "remember", changed, None)
+                    )
+                })
+                .await
+                .expect("committed retirement is visible even while the receipt lock is contended")
+            });
+            holder.rollback().unwrap();
+            let first = parse_tool_wire(&same);
+            let second = parse_tool_wire(&different);
+            assert_retired_wire(&(first.0, first.1.clone()));
+            assert_retired_wire(&(second.0, second.1.clone()));
+            assert_eq!(first.2, second.2);
+            assert_eq!(
+                same.split_once("\r\n\r\n").unwrap().1.as_bytes(),
+                different.split_once("\r\n\r\n").unwrap().1.as_bytes()
+            );
+            assert_eq!(ordinary_retry_audits(&mut h, rig.principal_id), audits);
+            assert_eq!(ledger_settlement(&mut h, reservation), settled);
         },
     );
 }

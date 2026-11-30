@@ -698,9 +698,7 @@ impl GatewayMcpApplication {
                     )
                 },
                 async move |authorization, request| {
-                    put_note(&self.note_store.create(), authorization, request, wire.note)
-                        .await
-                        .map_err(Into::into)
+                    put_note(&self.note_store.create(), authorization, request, wire.note).await
                 },
             )
             .await
@@ -904,6 +902,7 @@ impl GatewayMcpApplication {
                         Err(ErrorCode::Forbidden)
                     } else {
                         leg.run(
+                            context,
                             pre.request,
                             pre.finished_audit,
                             pre.reservation_ttl,
@@ -929,6 +928,7 @@ impl GatewayMcpApplication {
                     } else {
                         commit_leg
                             .run(
+                                context,
                                 write.request,
                                 write.finished_audit,
                                 write.reservation_ttl,
@@ -3143,6 +3143,7 @@ impl NoteReplaceLeg {
     /// classification is the deployment default, which the adapter replaces with the head's (D-J: no scope input).
     async fn run(
         self,
+        context: &McpHttpContext,
         request: AuthorizedRequest,
         finished_audit: AuditEvent,
         reservation_ttl: Duration,
@@ -3192,6 +3193,7 @@ impl NoteReplaceLeg {
             claim,
         )
         .await
+        .map_err(|error| GatewayGuard::receipt_write_error(context, error).code)
     }
 }
 

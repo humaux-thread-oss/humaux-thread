@@ -249,7 +249,27 @@ impl From<ErrorCode> for SourcedPutError {
     }
 }
 
-/// ADR-0092 D-C: run the post-authentication debit only while the receipt key is active.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReceiptWriteError {
+    Retired,
+    Refused(SourcedPutError),
+}
+
+impl ReceiptWriteError {
+    pub fn into_sourced(self) -> SourcedPutError {
+        match self {
+            Self::Retired => ErrorCode::Conflict.into(),
+            Self::Refused(error) => error,
+        }
+    }
+}
+
+impl From<ErrorCode> for ReceiptWriteError {
+    fn from(code: ErrorCode) -> Self {
+        Self::Refused(code.into())
+    }
+}
+
 #[async_trait::async_trait]
 pub trait ReceiptRateAdmission: Send + Sync {
     async fn rate_if_receipt_active(
@@ -273,7 +293,7 @@ pub trait RememberStore: Send + Sync {
         task_run: Option<(TaskRunId, FencingToken)>,
         project: Option<ProjectId>,
         source: Option<SourceIdentity>,
-    ) -> Result<AtomicRememberResult, SourcedPutError>;
+    ) -> Result<AtomicRememberResult, ReceiptWriteError>;
 }
 
 /// Accept one remember operation through its complete transaction port (§34.0.1 / §58).
@@ -284,7 +304,7 @@ pub async fn remember(
     task_run: Option<(TaskRunId, FencingToken)>,
     project: Option<ProjectId>,
     source: Option<SourceIdentity>,
-) -> Result<AtomicRememberResult, SourcedPutError> {
+) -> Result<AtomicRememberResult, ReceiptWriteError> {
     store
         .store(authorization, request, task_run, project, source)
         .await
@@ -324,7 +344,7 @@ pub trait NoteStore: Send + Sync {
         authorization: &AuthorizationScope,
         request: AtomicRememberRequest,
         note: NoteIntake,
-    ) -> Result<AtomicRememberResult, ErrorCode>;
+    ) -> Result<AtomicRememberResult, ReceiptWriteError>;
 
     /// Check the replacement when confirmation is absent, or commit it with its token in the receipt transaction.
     async fn replace(
@@ -335,7 +355,7 @@ pub trait NoteStore: Send + Sync {
         note_id: Uuid,
         supersedes: Uuid,
         confirmation: Option<LifecycleConfirmation>,
-    ) -> Result<NoteReplaceOutcome, ErrorCode>;
+    ) -> Result<NoteReplaceOutcome, ReceiptWriteError>;
 }
 
 /// Accept a new identity note through the complete transaction port (ADR-0067 D-A).
@@ -344,7 +364,7 @@ pub async fn put_note(
     authorization: &AuthorizationScope,
     request: AtomicRememberRequest,
     note: NoteIntake,
-) -> Result<AtomicRememberResult, ErrorCode> {
+) -> Result<AtomicRememberResult, ReceiptWriteError> {
     store.put(authorization, request, note).await
 }
 
@@ -357,7 +377,7 @@ pub async fn replace_note(
     note_id: Uuid,
     supersedes: Uuid,
     confirmation: Option<LifecycleConfirmation>,
-) -> Result<NoteReplaceOutcome, ErrorCode> {
+) -> Result<NoteReplaceOutcome, ReceiptWriteError> {
     store
         .replace(
             authorization,

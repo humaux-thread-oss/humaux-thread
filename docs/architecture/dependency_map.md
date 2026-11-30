@@ -6826,6 +6826,7 @@ read by:
 - (no process): `adapters::tests::billing_slot_handover`
 - (no process): `adapters::tests::request_guard`
 - (no process): `billing-worker::tests::process`
+- (no process): `gateway::tests::mcp_forget`
 - (no process): `maintenance::tests::billing_legacy_migration`
 - (no process): `maintenance::tests::onboarding`
 - process(cargo-xtask): `adapters::entitlement_repo`

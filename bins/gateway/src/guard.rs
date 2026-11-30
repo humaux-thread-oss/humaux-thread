@@ -12,8 +12,8 @@ use humaux_application::independent_audit::{
 use humaux_application::lifecycle_execution::LifecycleConfirmation;
 use humaux_application::read_quota::{self, ChargePolicy, ReadQuotaStore, ReservationLease};
 use humaux_application::remember::{
-    AtomicRememberRequest, AtomicRememberResult, ReceiptRateAdmission, RememberCommand,
-    SourcedPutError,
+    AtomicRememberRequest, AtomicRememberResult, ReceiptRateAdmission, ReceiptWriteError,
+    RememberCommand, SourcedPutError,
 };
 use humaux_application::signed_token::TokenKeys;
 use std::{
@@ -1074,7 +1074,7 @@ impl GatewayGuard {
         H: AsyncFnOnce(
             &AuthorizationScope,
             AtomicRememberRequest,
-        ) -> Result<AtomicRememberResult, SourcedPutError>,
+        ) -> Result<AtomicRememberResult, ReceiptWriteError>,
     {
         let result = async {
             let admitted = self
@@ -1126,7 +1126,8 @@ impl GatewayGuard {
                 handler(admitted.request.authorization(), request),
             )
             .await
-            .unwrap_or_else(|_| Err(ErrorCode::DependencyUnavailable.into()));
+            .unwrap_or_else(|_| Err(ErrorCode::DependencyUnavailable.into()))
+            .map_err(|error| Self::receipt_write_error(context, error));
             match &result {
                 Ok(outcome) if !outcome.replayed => {
                     self.metrics
@@ -1146,6 +1147,7 @@ impl GatewayGuard {
                     )
                     .await?
                 }
+                Err(_) if context.request_key_retired() => {}
                 Err(error) if error.code == ErrorCode::DependencyUnavailable => {
                     self.observe_unknown(context, operation, &admitted).await;
                 }
@@ -1166,6 +1168,16 @@ impl GatewayGuard {
         .await;
         self.record_request(operation, &result.as_ref().map_err(|error| error.code));
         result
+    }
+
+    pub(crate) fn receipt_write_error(
+        context: &McpHttpContext,
+        error: ReceiptWriteError,
+    ) -> SourcedPutError {
+        match error {
+            ReceiptWriteError::Retired => context.mark_request_key_retired().into(),
+            ReceiptWriteError::Refused(error) => error,
+        }
     }
 
     /// A confirm-gated local write (§33.10 rule 9, ADR-0018). Same admission as every other
@@ -1294,6 +1306,7 @@ impl GatewayGuard {
                         .await?;
                         return Ok(ConfirmedOutcome::Executed(done));
                     }
+                    Err(code) if context.request_key_retired() => return Err(code),
                     Err(code) => return self.denied(context, operation, &admitted, code).await,
                 }
                 // §77: the mint's finished audit must not read as an executed write.
@@ -1332,6 +1345,7 @@ impl GatewayGuard {
                     self.metrics
                         .increment(&families::MCP_BMO_CONSUMED_TOTAL, &[PLAN_CLASS]);
                 }
+                Err(_) if context.request_key_retired() => {}
                 Err(ErrorCode::DependencyUnavailable) => {
                     self.observe_unknown(context, operation, &admitted).await;
                 }
@@ -1660,8 +1674,7 @@ impl GatewayGuard {
             )
             .await?
         {
-            context.mark_request_key_retired();
-            return Err(ErrorCode::Conflict);
+            return Err(context.mark_request_key_retired());
         }
         Ok(())
     }

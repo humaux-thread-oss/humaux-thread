@@ -619,30 +619,23 @@ impl humaux_application::remember::RememberStore for PostgresRememberStore<'_> {
         source: Option<SourceIdentity>,
     ) -> Result<
         humaux_application::remember::AtomicRememberResult,
-        humaux_application::remember::SourcedPutError,
+        humaux_application::remember::ReceiptWriteError,
     > {
-        match source {
-            Some(source) => {
-                crate::operation_receipt::remember_sourced_atomically(
-                    self.pool,
-                    self.quota,
-                    authorization,
-                    request,
-                    &source,
-                )
-                .await
-            }
-            None => crate::operation_receipt::remember_for_task_run_atomically(
-                self.pool,
-                self.quota,
-                authorization,
-                request,
-                task_run,
-                project,
-            )
-            .await
-            .map_err(Into::into),
-        }
+        let (task_run, project) = if source.is_some() {
+            (None, None)
+        } else {
+            (task_run, project)
+        };
+        crate::operation_receipt::remember_with_receipt(
+            self.pool,
+            self.quota,
+            authorization,
+            request,
+            task_run,
+            project,
+            source.as_ref(),
+        )
+        .await
     }
 }
 
