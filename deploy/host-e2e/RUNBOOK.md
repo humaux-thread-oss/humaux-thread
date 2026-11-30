@@ -42,6 +42,8 @@ host_env() {
 }
 ```
 
+Codex 在本轮 `config.toml` 中设置 `mcp_oauth_credentials_store = "file"`。所有宿主用本轮合成模型 key，若实际构建要求读取或写入系统账号存储，该表面改用隔离的系统会话后再验。
+
 在 `$sandbox/crypto` 保存以下启动器并 `chmod 700`。将两个占位符替换为当前 checkout 和 rig 的绝对路径。
 
 ```sh

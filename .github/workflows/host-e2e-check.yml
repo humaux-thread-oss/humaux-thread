@@ -10,6 +10,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: host-e2e-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 jobs:
   rig:
     runs-on: ubuntu-24.04-arm

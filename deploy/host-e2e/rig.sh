@@ -110,7 +110,7 @@ case "$mode" in
     mkdir -p "$root/reference" "$root/npm-home"
     cp "$reference"/{package.json,package-lock.json,client.mjs} "$root/reference/"
     env -i PATH="$PATH" HOME="$root/npm-home" npm ci --prefix "$root/reference" \
-      --registry https://registry.npmjs.org --userconfig /dev/null --globalconfig /dev/null \
+      --registry https://registry.npmjs.org --userconfig /dev/null --globalconfig "$root/npm-home/npmrc" \
       --ignore-scripts --no-audit --no-fund >&2
     python3 -B deploy/host-e2e/smoke.py "$root" | tee "$root/evidence/reference.json"
     ;;
