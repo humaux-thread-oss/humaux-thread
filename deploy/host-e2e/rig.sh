@@ -15,6 +15,8 @@ mode=${1:-}
 if [[ "$mode" == init && $# == 1 ]]; then
   root=$(mktemp -d "$parent/host-e2e.XXXXXXXX")
   mkdir "$root"/{pg,qdrant,artifact,evidence}
+  # PG19 only chowns PGDATA inside the mount before dropping root.
+  chmod 0755 "$root/pg"
   printf '%s\n' "$root" > "$root/.host-e2e"
   python3 -c 'import secrets; [print(f"{key}={secrets.token_hex(32)}") for key in (
     "RIG_PG_PASSWORD", "RIG_PEPPER", "RIG_TOKEN_KEY", "RIG_AUTH_KEY", "RIG_CODE_PEPPER")]' > "$root/rig.env"
@@ -74,7 +76,11 @@ case "$mode" in
       mv -f "$file" "$root/bin/$binary"
     done
 
-    compose up --wait --wait-timeout 75 postgres qdrant
+    if ! compose up --wait --wait-timeout 75 postgres; then
+      compose logs --no-color --tail 20 postgres >&2
+      fail 'Synthetic PostgreSQL failed before joining its network namespace'
+    fi
+    compose up --wait --wait-timeout 75 qdrant
     if [[ ! -f "$root/workspace" ]]; then
       [[ ! -e "$root/seed.started" ]] || fail 'Interrupted seed. Use a fresh rig directory'
       touch "$root/seed.started"
