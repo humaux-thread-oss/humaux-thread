@@ -11,6 +11,7 @@ from model_recorder import CHAT, MESSAGES, RESPONSES, Recorder, read_scenario
 
 
 SCENARIO = Path(__file__).with_name("model-scenario.json")
+CODEX_REQUEST = Path(__file__).with_name("codex-0.169.0-responses.json")
 RESULT = "synthetic context result"
 
 
@@ -48,16 +49,26 @@ def response_output(path, stream, data):
     if not stream:
         body = json.loads(data)
         if path == MESSAGES:
-            return body["content"][0]
+            block = body["content"][0]
+            expected = "tool_use" if block["type"] == "tool_use" else "end_turn"
+            assert body["stop_reason"] == expected, (body["stop_reason"], expected)
+            return block
         if path == RESPONSES:
             return body["output"][0]
-        return body["choices"][0]["message"]
+        choice = body["choices"][0]
+        message = choice["message"]
+        expected = "tool_calls" if message.get("tool_calls") else "stop"
+        assert choice["finish_reason"] == expected, (choice["finish_reason"], expected)
+        return message
     lines = [line[6:] for line in data.decode().splitlines() if line.startswith("data: ")]
     frames = [json.loads(line) for line in lines if line != "[DONE]"]
     if path == MESSAGES:
         assert frames[0]["type"] == "message_start" and frames[-1]["type"] == "message_stop"
         block = frames[1]["content_block"]
         delta = frames[2]["delta"]
+        reason = frames[-2]["delta"]["stop_reason"]
+        expected = "tool_use" if block["type"] == "tool_use" else "end_turn"
+        assert reason == expected, (reason, expected)
         if block["type"] == "tool_use":
             return {**block, "input": json.loads(delta["partial_json"])}
         return {**block, "text": delta["text"]}
@@ -71,8 +82,10 @@ def response_output(path, stream, data):
             )
         return item
     assert lines[-1] == "[DONE]"
-    assert frames[-2]["choices"][0]["finish_reason"] in {"tool_calls", "stop"}
     delta = frames[1]["choices"][0]["delta"]
+    reason = frames[-2]["choices"][0]["finish_reason"]
+    expected = "tool_calls" if delta.get("tool_calls") else "stop"
+    assert reason == expected, (reason, expected)
     if "tool_calls" in delta:
         del delta["tool_calls"][0]["index"]
     return {"role": "assistant", "content": None, **delta}
@@ -85,8 +98,9 @@ def follow_up(path, request, output):
                 {"role": "user", "content": [{"type": "tool_result", "tool_use_id": output["id"],
                                                "content": RESULT}]}]}
     if path == RESPONSES and output["type"] == "function_call":
+        result = [{"type": "input_text", "text": RESULT}] if "namespace" in output else RESULT
         return {**request, "input": [*request["input"], output,
-                {"type": "function_call_output", "call_id": output["call_id"], "output": RESULT}]}
+                {"type": "function_call_output", "call_id": output["call_id"], "output": result}]}
     if path == CHAT and output.get("tool_calls"):
         return {**request, "messages": [*request["messages"], output,
                 {"role": "tool", "tool_call_id": output["tool_calls"][0]["id"], "content": RESULT}]}
@@ -94,9 +108,15 @@ def follow_up(path, request, output):
 
 
 class RecorderTest(unittest.TestCase):
-    def exchange(self, path, stream, scenario):
+    def exchange(self, path, stream, scenario, *, codex_namespace=False):
         marker = f"additionalContext:{uuid4().hex}"
-        request = first_request(path, stream, "mcp__humaux__context", marker)
+        if codex_namespace:
+            request = json.loads(CODEX_REQUEST.read_text())
+            request["stream"] = stream
+            request["input"].insert(0, {"type": "message", "role": "developer",
+                                        "content": [{"type": "input_text", "text": marker}]})
+        else:
+            request = first_request(path, stream, "mcp__humaux__context", marker)
         with TemporaryDirectory() as root:
             evidence = Path(root) / "evidence"
             with Recorder(0, evidence, scenario) as server:
@@ -130,7 +150,8 @@ class RecorderTest(unittest.TestCase):
             self.assertEqual(recorded, raw)
             parsed = json.loads(recorded)
             model_input = {MESSAGES: lambda: parsed["system"][0]["text"],
-                           RESPONSES: lambda: parsed["instructions"],
+                           RESPONSES: lambda: (parsed["input"][0]["content"][0]["text"] if codex_namespace
+                                               else parsed["instructions"]),
                            CHAT: lambda: parsed["messages"][0]["content"]}[path]()
             self.assertEqual(model_input, marker)
             self.assertEqual(first["body_sha256"], hashlib.sha256(raw).hexdigest())
@@ -151,19 +172,30 @@ class RecorderTest(unittest.TestCase):
             elif path == RESPONSES:
                 returned = second_request["input"][-1]
                 self.assertEqual(returned["call_id"], output["call_id"])
-                self.assertEqual(returned["output"], RESULT)
+                expected = [{"type": "input_text", "text": RESULT}] if codex_namespace else RESULT
+                self.assertEqual(returned["output"], expected)
             else:
                 returned = second_request["messages"][-1]
                 self.assertEqual(returned["tool_call_id"], output["tool_calls"][0]["id"])
                 self.assertEqual(returned["content"], RESULT)
-            self.assertIn(scenario["tool"]["name"], json.dumps(output))
-            self.assertIn("assemble", json.dumps(output))
+            if codex_namespace:
+                self.assertEqual(output["namespace"], "mcp__humaux")
+                self.assertEqual(output["name"], "context")
+                self.assertEqual(json.loads(output["arguments"]), scenario["tool"]["arguments"])
+            else:
+                self.assertIn(scenario["tool"]["name"], json.dumps(output))
+                self.assertIn("assemble", json.dumps(output))
 
     def test_protocols(self):
         for path in (MESSAGES, RESPONSES, CHAT):
             for stream in (False, True):
                 with self.subTest(path=path, stream=stream):
                     self.exchange(path, stream, read_scenario(SCENARIO))
+
+    def test_codex_0169_namespace_tool(self):
+        for stream in (False, True):
+            with self.subTest(stream=stream):
+                self.exchange(RESPONSES, stream, read_scenario(SCENARIO), codex_namespace=True)
 
     def test_omitting_tool_call_fails_second_turn_evidence(self):
         scenario = read_scenario(SCENARIO)

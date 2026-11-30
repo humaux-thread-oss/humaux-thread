@@ -115,7 +115,7 @@ if wire is not None:
 
 模型后端默认用回环录制端点，使用合成数据和假 key，模型费用为零。MCP 仍按上文走本地合成 workspace 的授权；模型账号和 rig 的 OAuth 是两条路径。需要实模行为对照时另报模型预算，等批准后单独运行。
 
-每个宿主、表面和对照使用新的沙箱目录和录制进程。复制示例场景到本轮沙箱，填入已授权的 MCP 工具在模型请求目录中的准确 wire name 和参数。示例调用 `context` 的 `assemble`，按当前 MCP 合同在需要时加入本轮合成 `workspace_id`。第一条生成请求须已暴露该工具，否则返回 422，并保留首条请求供排查。移除 `tool` 可做不调用工具的反事实对照。
+每个宿主、表面和对照使用新的沙箱目录和录制进程。复制示例场景到本轮沙箱，填入已授权的 MCP 工具在模型请求目录中的准确 wire name 和参数。示例调用 `context` 的 `assemble`，按当前 MCP 合同在需要时加入本轮合成 `workspace_id`。Codex Responses 的命名空间工具用 `<namespace>__<function>` 填写，例如 `mcp__humaux__context`。录制器依据首请求目录核对，回复分别携带 `namespace` 和子函数名。第一条生成请求须已暴露该工具，否则返回 422，并保留首条请求供排查。移除 `tool` 可做不调用工具的反事实对照。
 
 ```sh
 cp "$repo_root/deploy/host-e2e/model-scenario.json" "$sandbox/model-scenario.json"

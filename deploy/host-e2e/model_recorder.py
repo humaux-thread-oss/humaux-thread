@@ -84,6 +84,8 @@ def responses(model, text, tool, stream, turn):
     if tool:
         item = {"id": f"fc_{turn}", "type": "function_call", "status": "completed",
                 "call_id": f"call_{turn}", "name": tool["name"], "arguments": json.dumps(tool["arguments"])}
+        if "namespace" in tool:
+            item["namespace"] = tool["namespace"]
     response = {
         "id": f"resp_{turn}", "object": "response", "created_at": 1, "model": model,
         "status": "completed", "output": [item], "error": None, "incomplete_details": None,
@@ -124,6 +126,29 @@ def responses(model, text, tool, stream, turn):
 
 
 REPLIES = {MESSAGES: messages, CHAT: chat, RESPONSES: responses}
+
+
+def match_tool(path, catalog, tool):
+    if not isinstance(catalog, list):
+        return None
+    for entry in catalog:
+        if not isinstance(entry, dict):
+            continue
+        if path == RESPONSES and entry.get("type") == "namespace":
+            namespace = entry.get("name")
+            functions = entry.get("tools")
+            if isinstance(namespace, str) and isinstance(functions, list):
+                for function in functions:
+                    if not isinstance(function, dict) or function.get("type") != "function":
+                        continue
+                    name = function.get("name")
+                    if isinstance(name, str) and f"{namespace}__{name}" == tool["name"]:
+                        return {**tool, "namespace": namespace, "name": name}
+            continue
+        definition = entry.get("function") if path == CHAT else entry
+        if isinstance(definition, dict) and definition.get("name") == tool["name"]:
+            return tool
+    return None
 
 
 def encode_stream(events):
@@ -222,12 +247,8 @@ class Handler(BaseHTTPRequestHandler):
         scenario = self.server.scenario
         tool = scenario.get("tool") if turn == 1 else None
         if tool:
-            catalog = request.get("tools", [])
-            if not isinstance(catalog, list) or not any(
-                isinstance(entry, dict) and (
-                    entry.get("function") if path == CHAT and isinstance(entry.get("function"), dict) else entry
-                ).get("name") == tool["name"] for entry in catalog
-            ):
+            tool = match_tool(path, request.get("tools"), tool)
+            if tool is None:
                 self.send_error(422, "Scenario tool missing from first model request")
                 return
         stream = request.get("stream") is True
