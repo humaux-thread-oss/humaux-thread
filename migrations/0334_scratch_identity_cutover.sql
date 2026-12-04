@@ -1,7 +1,8 @@
 CREATE TABLE control.dr_identity_head (
     singleton boolean PRIMARY KEY CHECK (singleton),
     generation uuid NOT NULL,
-    record_no bigint NOT NULL CHECK (record_no >= 0)
+    record_no bigint NOT NULL CHECK (record_no >= 0),
+    unreconciled_users uuid[] NOT NULL DEFAULT '{}'
 );
 
 CREATE TABLE control.dr_identity_journal (
@@ -13,7 +14,7 @@ CREATE TABLE control.dr_identity_journal (
     CHECK (prior IS NOT NULL OR current_row IS NOT NULL)
 );
 
-INSERT INTO control.dr_identity_head VALUES (true, uuidv7(), 0);
+INSERT INTO control.dr_identity_head (singleton, generation, record_no) VALUES (true, uuidv7(), 0);
 
 ALTER TABLE control.dr_identity_head OWNER TO role_migration_owner;
 ALTER TABLE control.dr_identity_journal OWNER TO role_migration_owner;
@@ -49,7 +50,7 @@ DECLARE
     revision bigint;
 BEGIN
     IF NOT control.scratch_identity_guard(true) THEN
-        IF current_database() ~ '^humaux_thread_ci_[a-z0-9_]+$'
+        IF current_database() ~ '^humaux_thread_ci_[a-z0-9_]+$' AND NOT control.scratch_identity_guard(false)
            AND EXISTS (SELECT FROM control.dr_identity_head WHERE singleton AND record_no > 0) THEN
             RAISE EXCEPTION 'active identity journal lost source attestation' USING ERRCODE = '55000';
         END IF;
@@ -101,8 +102,6 @@ BEGIN
     IF NOT control.scratch_identity_guard(true) OR current_user <> 'postgres' THEN
         RAISE EXCEPTION 'identity journal requires an isolated synthetic source' USING ERRCODE = '42501';
     END IF;
-    LOCK TABLE control.user_emails, control.workspace_memberships, control.memberships,
-               control.workspaces, control.users, control.tenants IN SHARE MODE NOWAIT;
     IF (SELECT count(*) FROM pg_trigger
         WHERE tgrelid IN ('control.user_emails'::regclass, 'control.workspace_memberships'::regclass,
                           'control.memberships'::regclass, 'control.workspaces'::regclass,
@@ -120,9 +119,11 @@ CREATE FUNCTION control.scratch_identity_cutover(p_generation uuid, p_snapshot b
 RETURNS jsonb
 LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog SET timezone = 'UTC' AS $$
 DECLARE
-    v_head control.dr_identity_head%ROWTYPE;
+    v_head record;
 BEGIN
-    SELECT true, c.generation, c.record_no INTO STRICT v_head
+    LOCK TABLE control.user_emails, control.workspace_memberships, control.memberships,
+               control.workspaces, control.users, control.tenants IN SHARE MODE NOWAIT;
+    SELECT c.generation, c.record_no INTO STRICT v_head
     FROM control.scratch_identity_checkpoint() c;
     IF p_generation IS DISTINCT FROM v_head.generation
        OR p_snapshot IS NULL OR p_snapshot NOT BETWEEN 0 AND v_head.record_no
@@ -139,6 +140,13 @@ BEGIN
             CROSS JOIN LATERAL (SELECT COALESCE(j.current_row, j.prior)->>'user_email_id' AS email_id) k
             WHERE j.relation_name = 'user_emails'
             ORDER BY email_id, j.record_no DESC
+        ), latest_workspace AS (
+            SELECT DISTINCT ON (tenant_id, workspace_id, user_id) tenant_id, workspace_id, user_id, j.current_row
+            FROM control.dr_identity_journal j
+            CROSS JOIN LATERAL jsonb_to_record(COALESCE(j.current_row, j.prior))
+                AS k(tenant_id uuid, workspace_id uuid, user_id uuid)
+            WHERE j.relation_name = 'workspace_memberships'
+            ORDER BY tenant_id, workspace_id, user_id, j.record_no DESC
         ), covered_users AS (
             SELECT u.user_id
             FROM control.users u
@@ -153,6 +161,12 @@ BEGIN
                   SELECT FROM control.user_emails e
                   LEFT JOIN latest_mail l ON l.email_id = e.user_email_id::text
                   WHERE e.user_id = u.user_id AND l.current_row IS DISTINCT FROM to_jsonb(e)
+              )
+              AND NOT EXISTS (
+                  SELECT FROM control.workspace_memberships w
+                  LEFT JOIN latest_workspace l USING (tenant_id, workspace_id, user_id)
+                  WHERE w.user_id = u.user_id AND w.state = 'ACTIVE'
+                    AND l.current_row IS DISTINCT FROM to_jsonb(w)
               )
         ), mailboxes AS (
             SELECT e.* FROM control.user_emails e
@@ -176,11 +190,15 @@ BEGIN
                      AND j.prior->>'user_id' = w.user_id::text
                      AND (j.relation_name = 'memberships' OR j.prior->>'workspace_id' = w.workspace_id::text))
                  OR (j.relation_name = 'users' AND j.prior->>'user_id' = w.user_id::text)
-                 OR (j.relation_name = 'tenants' AND j.prior->>'tenant_id' = w.tenant_id::text)
+                 OR (j.relation_name = 'tenants' AND j.prior->>'tenant_id' = w.tenant_id::text
+                     AND (j.prior->>'state', j.prior->>'security_epoch') IS DISTINCT FROM
+                         (j.current_row->>'state', j.current_row->>'security_epoch'))
                  OR (j.relation_name = 'workspaces' AND j.prior->>'workspace_id' = w.workspace_id::text)
               )
         )
         SELECT jsonb_build_object(
+            'generation', v_head.generation, 'record_no', v_head.record_no,
+            'covered_users', COALESCE((SELECT jsonb_agg(u.user_id) FROM covered_users u), '[]'::jsonb),
             'mailboxes', COALESCE((SELECT jsonb_agg(m) FROM mailboxes m), '[]'::jsonb),
             'grants', COALESCE((SELECT jsonb_agg(g) FROM grants g), '[]'::jsonb))
     );
@@ -197,21 +215,32 @@ BEGIN
                control.sessions IN SHARE ROW EXCLUSIVE MODE;
     IF jsonb_typeof(p_evidence->'mailboxes') IS DISTINCT FROM 'array'
        OR jsonb_typeof(p_evidence->'grants') IS DISTINCT FROM 'array'
+       OR jsonb_typeof(p_evidence->'covered_users') IS DISTINCT FROM 'array'
        OR EXISTS (SELECT FROM control.email_challenges) OR EXISTS (SELECT FROM control.sessions) THEN
         RAISE EXCEPTION 'scratch identity reconciliation requires evidence before login' USING ERRCODE = '55000';
     END IF;
+
+    INSERT INTO control.dr_identity_head (singleton, generation, record_no, unreconciled_users)
+    SELECT true, (p_evidence->>'generation')::uuid, (p_evidence->>'record_no')::bigint,
+        ARRAY(SELECT user_id FROM control.users
+              WHERE state = 'ACTIVE' AND NOT (p_evidence->'covered_users' ? user_id::text)
+              ORDER BY user_id)
+    ON CONFLICT (singleton) DO UPDATE SET (generation, record_no, unreconciled_users) =
+        (EXCLUDED.generation, EXCLUDED.record_no, EXCLUDED.unreconciled_users);
 
     DELETE FROM control.user_emails;
     INSERT INTO control.user_emails (user_email_id, user_id, original_email, canonical_email, is_primary, verified_at, created_at)
     SELECT e.user_email_id, e.user_id, e.original_email, e.canonical_email, e.is_primary, e.verified_at, e.created_at
     FROM jsonb_populate_recordset(NULL::control.user_emails, p_evidence->'mailboxes') e
     JOIN control.users u USING (user_id)
-    WHERE u.state = 'ACTIVE' AND e.verified_at IS NOT NULL;
+    WHERE u.state = 'ACTIVE' AND e.verified_at IS NOT NULL
+      AND p_evidence->'covered_users' ? u.user_id::text;
 
     UPDATE control.workspace_memberships w SET state = 'REMOVED'
     WHERE w.state = 'ACTIVE' AND NOT EXISTS (
         SELECT FROM jsonb_to_recordset(p_evidence->'grants') a(tenant_id uuid, workspace_id uuid, user_id uuid, role text)
         WHERE (a.tenant_id, a.workspace_id, a.user_id, a.role) = (w.tenant_id, w.workspace_id, w.user_id, w.role)
+          AND p_evidence->'covered_users' ? w.user_id::text
     );
 END;
 $$;

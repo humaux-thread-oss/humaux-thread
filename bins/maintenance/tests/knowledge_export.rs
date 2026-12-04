@@ -337,7 +337,7 @@ case " \$* " in
             echo 'source SQL rotation lock was acquired during capture' >&2; exit 91
         fi
         grep -Fq '55P03' "$root/source/sql-lock-probe"
-        psql -v ON_ERROR_STOP=1 -c "UPDATE control.api_keys SET status='REVOKED' WHERE prefix='synthetic-a-verifier-witness'" >&2
+        PGOPTIONS='-c lock_timeout=5s' psql -v ON_ERROR_STOP=1 -c "UPDATE control.api_keys SET status='REVOKED' WHERE prefix='synthetic-a-verifier-witness'" >&2
         ;;
 esac
 exec "$real_dump" "\$@"
@@ -807,14 +807,18 @@ grep -Fq 'IDENTITY_APPLIED' apply.log || { cat apply.log; exit 1; }
 psql -qXv ON_ERROR_STOP=1 -d humaux_thread_ci_candidate <<'SQL'
 DO $$
 BEGIN
-    IF (SELECT state FROM control.workspace_memberships WHERE workspace_id='aaaaaaaa-2000-4000-8000-000000000001') <> 'REMOVED' THEN
+    IF (SELECT state FROM control.workspace_memberships WHERE workspace_id='aaaaaaaa-2000-4000-8000-000000000001') IS DISTINCT FROM 'REMOVED' THEN
         RAISE EXCEPTION 'R2B revoked access resurrected';
     END IF;
-    IF (SELECT state FROM control.workspace_memberships WHERE workspace_id='aaaaaaaa-2000-4000-8000-000000000002') <> 'REMOVED' THEN
+    IF (SELECT state FROM control.workspace_memberships WHERE workspace_id='aaaaaaaa-2000-4000-8000-000000000002') IS DISTINCT FROM 'REMOVED' THEN
         RAISE EXCEPTION 'R2B regrant reused a captured grant';
     END IF;
-    IF (SELECT state FROM control.workspace_memberships WHERE workspace_id='bbbbbbbb-2000-4000-8000-000000000002') <> 'ACTIVE' THEN
+    IF (SELECT state FROM control.workspace_memberships WHERE workspace_id='bbbbbbbb-2000-4000-8000-000000000002') IS DISTINCT FROM 'ACTIVE' THEN
         RAISE EXCEPTION 'R2B unrelated workspace was revoked';
+    END IF;
+    IF (SELECT unreconciled_users FROM control.dr_identity_head WHERE singleton)
+        IS DISTINCT FROM ARRAY['cccccccc-0000-4000-8000-000000000003'::uuid] THEN
+        RAISE EXCEPTION 'R2B scratch hold must mark only the account without proof';
     END IF;
 END;
 $$;
