@@ -829,6 +829,18 @@ VALUES ('dddddddd-1000-4000-8000-000000000004', 'dddddddd-2000-4000-8000-0000000
 INSERT INTO control.workspace_memberships(tenant_id, workspace_id, user_id, role, state)
 VALUES ('dddddddd-1000-4000-8000-000000000004', 'dddddddd-2000-4000-8000-000000000004',
         'dddddddd-0000-4000-8000-000000000004', 'OWNER', 'SUSPENDED');
+INSERT INTO control.users(user_id, state) VALUES ('eeeeeeee-0000-4000-8000-000000000005', 'ACTIVE');
+INSERT INTO control.user_emails(user_id, original_email, canonical_email, verified_at)
+VALUES ('eeeeeeee-0000-4000-8000-000000000005', 'uncovered@example.invalid', 'uncovered@example.invalid', now());
+INSERT INTO control.tenants(tenant_id, name, state)
+VALUES ('eeeeeeee-1000-4000-8000-000000000005', 'synthetic-uncovered', 'ACTIVE');
+INSERT INTO control.memberships(tenant_id, user_id, role, state)
+VALUES ('eeeeeeee-1000-4000-8000-000000000005', 'eeeeeeee-0000-4000-8000-000000000005', 'OWNER', 'ACTIVE');
+INSERT INTO control.workspaces(tenant_id, workspace_id, name)
+VALUES ('eeeeeeee-1000-4000-8000-000000000005', 'eeeeeeee-2000-4000-8000-000000000005', 'uncovered');
+INSERT INTO control.workspace_memberships(tenant_id, workspace_id, user_id, role, state)
+VALUES ('eeeeeeee-1000-4000-8000-000000000005', 'eeeeeeee-2000-4000-8000-000000000005',
+        'eeeeeeee-0000-4000-8000-000000000005', 'OWNER', 'ACTIVE');
 COMMENT ON DATABASE humaux_thread_ci_identity IS 'humaux-dr-01a-synthetic';
 INSERT INTO control.users(user_id, state) VALUES
     ('aaaaaaaa-0000-4000-8000-000000000001', 'ACTIVE'), ('bbbbbbbb-0000-4000-8000-000000000002', 'ACTIVE');
@@ -848,7 +860,7 @@ INSERT INTO control.workspaces(tenant_id, workspace_id, name) VALUES
     ('bbbbbbbb-1000-4000-8000-000000000002', 'bbbbbbbb-2000-4000-8000-000000000002', 'unrelated');
 INSERT INTO control.workspace_memberships(tenant_id, workspace_id, user_id, role)
 SELECT w.tenant_id, w.workspace_id, m.user_id, 'OWNER' FROM control.workspaces w JOIN control.memberships m USING (tenant_id)
-WHERE w.name <> 'unproved';
+WHERE w.name NOT IN ('unproved', 'uncovered');
 SQL
 read -r generation revision < <(psql -AtXv ON_ERROR_STOP=1 -F ' ' -c 'SELECT * FROM control.scratch_identity_checkpoint()')
 pg_dump -Fc --exclude-table-data=control.dr_identity_head --exclude-table-data=control.dr_identity_journal -f "$root/snapshot"
@@ -874,7 +886,16 @@ psql -qXv ON_ERROR_STOP=1 -d humaux_thread_ci_candidate -c "COMMENT ON DATABASE 
 cd "$root"
 cat > apply.sql <<'SQL'
 \set evidence `cat evidence.json`
-SELECT control.scratch_apply_identity(:'evidence');
+WITH source_evidence AS (SELECT :'evidence'::jsonb AS payload)
+SELECT control.scratch_apply_identity(payload || jsonb_build_object(
+    'mailboxes', (payload->'mailboxes') || jsonb_build_array((
+        SELECT to_jsonb(e) FROM control.user_emails e
+        WHERE e.user_id = 'eeeeeeee-0000-4000-8000-000000000005')),
+    'grants', (payload->'grants') || jsonb_build_array((
+        SELECT to_jsonb(w) FROM control.workspace_memberships w
+        WHERE w.workspace_id = 'eeeeeeee-2000-4000-8000-000000000005'))
+))
+FROM source_evidence;
 \echo IDENTITY_APPLIED
 SQL
 psql -qAtXv ON_ERROR_STOP=1 -v generation="$generation" -v revision="$revision" <<'SQL'
@@ -890,6 +911,8 @@ grep -Fq 'canceling statement due to lock timeout' fence.log
 grep -Fq 'IDENTITY_APPLIED' apply.log || { cat apply.log; exit 1; }
 psql -qXv ON_ERROR_STOP=1 -d humaux_thread_ci_candidate <<'SQL'
 DO $$
+DECLARE
+    uncovered_grant_state text;
 BEGIN
     IF (SELECT state FROM control.workspace_memberships WHERE workspace_id='aaaaaaaa-2000-4000-8000-000000000001') IS DISTINCT FROM 'REMOVED' THEN
         RAISE EXCEPTION 'R2B revoked access resurrected';
@@ -900,9 +923,19 @@ BEGIN
     IF (SELECT state FROM control.workspace_memberships WHERE workspace_id='bbbbbbbb-2000-4000-8000-000000000002') IS DISTINCT FROM 'ACTIVE' THEN
         RAISE EXCEPTION 'R2B unrelated workspace was revoked';
     END IF;
+    IF EXISTS (SELECT FROM control.user_emails WHERE user_id='eeeeeeee-0000-4000-8000-000000000005') THEN
+        RAISE EXCEPTION 'R2B uncovered user mailbox was backfilled (expected absent)';
+    END IF;
+    SELECT state INTO uncovered_grant_state FROM control.workspace_memberships
+    WHERE workspace_id='eeeeeeee-2000-4000-8000-000000000005';
+    IF uncovered_grant_state IS DISTINCT FROM 'REMOVED' THEN
+        RAISE EXCEPTION 'R2B uncovered user grant state: expected REMOVED, got %', uncovered_grant_state;
+    END IF;
     IF (SELECT unreconciled_users FROM control.dr_identity_head WHERE singleton)
-        IS DISTINCT FROM ARRAY['cccccccc-0000-4000-8000-000000000003'::uuid, 'dddddddd-0000-4000-8000-000000000004'::uuid] THEN
-        RAISE EXCEPTION 'R2B scratch hold must mark missing mailbox and non-active membership proof';
+        IS DISTINCT FROM ARRAY['cccccccc-0000-4000-8000-000000000003'::uuid,
+                               'dddddddd-0000-4000-8000-000000000004'::uuid,
+                               'eeeeeeee-0000-4000-8000-000000000005'::uuid] THEN
+        RAISE EXCEPTION 'R2B scratch hold must mark users without complete identity proof';
     END IF;
 END;
 $$;
