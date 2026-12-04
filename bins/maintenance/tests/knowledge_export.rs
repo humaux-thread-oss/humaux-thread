@@ -1,7 +1,7 @@
 //! `maintenance::tests::knowledge_export` — validate a logical export with a fresh, networkless PG19 fixture.
 //! Depends-on: crates=[humaux-adapters, humaux-application, postgres, tokio, uuid]; services=[PostgreSQL(owner) r=[control.email_challenges, control.sessions, control.tenants, ops.email_outbox, private.conversations, private.messages]
-//!   w=[control.tenants, control.api_keys, control.credential_pepper_state, private.conversations, private.messages] x=[control.import_scratch_credential_projection], subprocess(docker)];
-//!   env=[CARGO_BIN_EXE_humaux-maintenance, PGHOST]; modules=[adapters::email, adapters::login_repo, adapters::postgres, application::auth, application::login]
+//!   w=[control.tenants, control.api_keys, control.credential_pepper_state, private.conversations, private.messages] x=[control.import_scratch_credential_projection], PostgreSQL(role_gateway), subprocess(docker)];
+//!   env=[CARGO_BIN_EXE_humaux-maintenance]; modules=[adapters::email, adapters::login_repo, adapters::postgres, application::auth, application::login]
 //! Called-by: [cargo-test]
 //! Invariants: [the test uses only synthetic data and an ephemeral networkless container]
 //! Spec: ADR-0121 D-B, D-F
@@ -733,7 +733,8 @@ fn exports_consistent_knowledge_without_publishing() {
 
 const IDENTITY_CUTOVER: &str = r#"
 umask 077
-root=$(mktemp -d /tmp/hxidentity.XXXXXX)
+root=/tmp/hxidentity
+mkdir "$root"
 initdb -D "$root/data" --auth=trust --locale-provider=libc --lc-collate=en_US.utf8 --lc-ctype=en_US.utf8 >/dev/null
 pg_ctl -D "$root/data" -l "$root/postgres.log" -o "-h '' -k $root" -w start >/dev/null
 export PGHOST="$root" PGUSER=postgres PGDATABASE=humaux_thread_ci_identity
@@ -767,10 +768,20 @@ read -r generation revision < <(psql -AtXv ON_ERROR_STOP=1 -F ' ' -c 'SELECT * F
 pg_dump -Fc --exclude-table-data='control.dr_identity_*' -f "$root/snapshot"
 pg_restore -e -d humaux_thread_ci_candidate "$root/snapshot"
 psql -qXv ON_ERROR_STOP=1 <<'SQL'
+BEGIN;
+SET LOCAL synchronous_commit = off;
 UPDATE control.user_emails SET original_email='new@example.invalid', canonical_email='new@example.invalid'
 WHERE canonical_email='old@example.invalid';
+DO $$
+BEGIN
+    IF current_setting('synchronous_commit') <> 'on' THEN
+        RAISE EXCEPTION 'R2B mailbox update can commit without durable journal evidence';
+    END IF;
+END;
+$$;
 UPDATE control.workspace_memberships SET state='REMOVED' WHERE tenant_id='aaaaaaaa-1000-4000-8000-000000000001';
 UPDATE control.workspace_memberships SET state='ACTIVE' WHERE workspace_id='aaaaaaaa-2000-4000-8000-000000000002';
+COMMIT;
 SQL
 pg_ctl -D "$root/data" -l "$root/postgres.log" -m fast -w restart >/dev/null
 psql -qXv ON_ERROR_STOP=1 -d humaux_thread_ci_candidate -c "COMMENT ON DATABASE humaux_thread_ci_candidate IS 'humaux-dr-01b-scratch'"
@@ -859,12 +870,12 @@ fn scratch_identity_cutover_reconciles_mail_and_grants() {
 }
 
 #[test]
-#[ignore = "invoked inside the networkless synthetic PostgreSQL fixture"]
+#[ignore = "lane(c) scratch_identity_cutover_reconciles_mail_and_grants launches this in networkless PG19"]
 fn scratch_login_journal_witness() {
-    let socket = std::env::var("PGHOST").expect("synthetic socket directory");
+    let socket = "/tmp/hxidentity";
     // dep: PostgreSQL(owner) — read the scratch outbox populated by the normal login adapter.
     let mut owner = postgres::Config::new()
-        .host_path(&socket)
+        .host_path(socket)
         .user("postgres")
         .dbname("humaux_thread_ci_candidate")
         .connect(postgres::NoTls)
@@ -917,58 +928,79 @@ fn scratch_login_journal_witness() {
             1,
         ),
     ] {
-        let receipt = rt
-            .block_on(login.start(mailbox))
-            .expect("uniform login response");
-        assert_eq!(receipt.response, LoginStartResponse::UNIFORM);
-        let rows = owner
-            .query(
-                "SELECT payload->>'code' FROM ops.email_outbox WHERE to_email = $1",
-                &[&mailbox],
-            )
-            .unwrap();
+        assert_reconciled_login(&rt, &login, &mut owner, mailbox, user, expected_rows);
+    }
+}
+
+fn assert_reconciled_login(
+    rt: &tokio::runtime::Runtime,
+    login: &PostgresPasswordlessLogin,
+    owner: &mut postgres::Client,
+    mailbox: &str,
+    user: &str,
+    expected_rows: usize,
+) {
+    let receipt = rt
+        .block_on(login.start(mailbox))
+        .expect("uniform login response");
+    assert_eq!(receipt.response, LoginStartResponse::UNIFORM);
+    let rows = owner
+        .query(
+            "SELECT payload->>'code' FROM ops.email_outbox WHERE to_email = $1",
+            &[&mailbox],
+        )
+        .unwrap();
+    assert_eq!(
+        rows.len(),
+        expected_rows,
+        "DR-01b-2b login delivery to {mailbox}"
+    );
+    if expected_rows == 0 {
         assert_eq!(
-            rows.len(),
-            expected_rows,
-            "DR-01b-2b login delivery to {mailbox}"
+            receipt.disposition,
+            StartDisposition::UnknownAccount,
+            "{mailbox}"
         );
-        if expected_rows == 0 {
-            assert_eq!(
-                receipt.disposition,
-                StartDisposition::UnknownAccount,
-                "{mailbox}"
-            );
-            let count: i64 = owner
-                .query_one(
-                    "SELECT count(*) FROM control.email_challenges WHERE user_id = $1",
-                    &[&uuid::Uuid::parse_str(user).unwrap()],
-                )
+        let count: i64 = owner
+            .query_one(
+                "SELECT count(*) FROM control.email_challenges WHERE user_id = $1",
+                &[&uuid::Uuid::parse_str(user).unwrap()],
+            )
+            .unwrap()
+            .get(0);
+        assert_eq!(count, 0, "DR-01b-2b challenge for {mailbox}");
+        assert!(
+            rt.block_on(login.verify_session(mailbox, "000000"))
                 .unwrap()
-                .get(0);
-            assert_eq!(count, 0, "DR-01b-2b challenge for {mailbox}");
-            assert!(
-                rt.block_on(login.verify_session(mailbox, "000000"))
-                    .unwrap()
-                    .is_none(),
-                "{mailbox}"
-            );
-        } else {
-            let code: String = rows[0].get(0);
-            assert_eq!(receipt.disposition, StartDisposition::Issued);
-            assert!(
-                rt.block_on(login.verify_session(mailbox, &code))
-                    .unwrap()
-                    .is_some(),
-                "{mailbox}"
-            );
-            let count: i64 = owner
-                .query_one(
-                    "SELECT count(*) FROM control.sessions WHERE user_id = $1",
-                    &[&uuid::Uuid::parse_str(user).unwrap()],
-                )
-                .unwrap()
-                .get(0);
-            assert_eq!(count, 1, "DR-01b-2b fresh session for {mailbox}");
+                .is_none(),
+            "{mailbox}"
+        );
+    } else {
+        let code: String = rows[0].get(0);
+        assert_eq!(receipt.disposition, StartDisposition::Issued);
+        if mailbox == "new@example.invalid" {
+            for stale in ["old@example.invalid", "held@example.invalid"] {
+                assert!(
+                    rt.block_on(login.verify_session(stale, &code))
+                        .unwrap()
+                        .is_none(),
+                    "DR-01b-2b replacement code redeemed for {stale}"
+                );
+            }
         }
+        assert!(
+            rt.block_on(login.verify_session(mailbox, &code))
+                .unwrap()
+                .is_some(),
+            "{mailbox}"
+        );
+        let count: i64 = owner
+            .query_one(
+                "SELECT count(*) FROM control.sessions WHERE user_id = $1",
+                &[&uuid::Uuid::parse_str(user).unwrap()],
+            )
+            .unwrap()
+            .get(0);
+        assert_eq!(count, 1, "DR-01b-2b fresh session for {mailbox}");
     }
 }
