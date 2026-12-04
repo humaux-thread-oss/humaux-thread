@@ -716,6 +716,8 @@ fn startup_frames_fit(title: &Value, items: &[Value], limit: usize) -> bool {
         .replace('\u{2028}', "\\u2028")
         .replace('\u{2029}', "\\u2029");
     let text = format!("\n<humaux-reference-data>\n{data}\n</humaux-reference-data>\n");
+    let adapter_expansion = items.iter().map(adapter_float_expansion).sum();
+    let limit = limit.saturating_sub(adapter_expansion);
 
     // ADR-0142 H3: use the same UTF-8 upper bound as the adapter for both frames.
     HOSTS
@@ -767,6 +769,18 @@ fn startup_frames_fit(title: &Value, items: &[Value], limit: usize) -> bool {
             };
             model_bytes <= limit
         })
+}
+
+fn adapter_float_expansion(value: &Value) -> usize {
+    match value {
+        Value::Array(items) => items.iter().map(adapter_float_expansion).sum(),
+        Value::Object(fields) => fields.values().map(adapter_float_expansion).sum(),
+        // ADR-0142 H3: Python reserializes floats, up to 24 bytes for signed binary64.
+        Value::Number(number) if number.is_f64() => {
+            24_usize.saturating_sub(number.to_string().len())
+        }
+        _ => 0,
+    }
 }
 
 fn render_startup_items(
@@ -910,6 +924,15 @@ mod tests {
         let result = render(vec![oversized]);
         assert!(result.clipped);
         assert!(result.content.is_none());
+    }
+
+    #[test]
+    fn startup_host_budget_covers_adapter_float_serialization() {
+        let items = [json!({
+            "content": [1e-7, "x".repeat(24)],
+            "sources": [{"label": "未归属·未核验"}],
+        })];
+        assert!(!startup_frames_fit(&json!("参考"), &items, 300));
     }
 
     const HASH: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";

@@ -127,6 +127,11 @@ class CompositionTest(unittest.TestCase):
         self.assertEqual(max(map(len, hook_frames("H-04", text))), 312)
         self.assertEqual(self.render([oversized], host="H-04")[2]["status"], "no_fit")
 
+    def test_gateway_float_boundary_exceeds_adapter_budget(self):
+        row = {"content": [1e-7, "x" * 24], "sources": [{"label": "未归属·未核验"}]}
+        self.assertEqual(max(map(len, hook_frames("H-04", reference_text(TITLE, [row])))), 301)
+        self.assertEqual(self.render([row], host="H-04")[2]["status"], "no_fit")
+
     def test_full_upstream_clip_still_delivers_only_the_original(self):
         base, wire, receipt = self.render(None, clipped=True, outcome="omitted")
         self.assertEqual((base, wire), (BASE, None))
