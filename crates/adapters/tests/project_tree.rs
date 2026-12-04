@@ -1,5 +1,5 @@
 //! `adapters::tests::project_tree` — M18 project-move gates (G-M18-4, G-M18-5) and the 0281 channel-facet preservation proof, on the exact doors and the Rust adapter.
-//! Depends-on: crates=[async-trait, humaux-adapters, humaux-application, humaux-domain, humaux-projection, humaux-retrieval, humaux-testkit, postgres, serde_json, sqlx, tokio, toml, uuid]; services=[PostgreSQL(owner) r=[control.audit_events, ops.commit_seq_seq, private.evidence_objects, private.continuity_projects, private.memory_applicability, private.memory_records, private.project_facets] w=[control.api_keys, control.memberships, control.private_reasoning_domains, control.sessions, control.tenants, control.users, control.workspace_memberships, control.workspaces, coord.task_customer_bindings, coord.tasks, ops.outbox, private.continuity_projects, private.cross_business_pair_policy, private.evidence_objects, private.memory_applicability, private.memory_evidence, private.memory_projects, private.memory_records, private.memory_subjects, private.project_facets, private.project_subject_relations, private.subject_roles, private.subjects, projection.private_memory_points, projection.stream_checkpoints, projection.stream_log], PostgreSQL(role_gateway) x=[private.project_ancestors, private.project_move, private.project_subtree, private.read_project_rollup, private.set_cross_business_pair_policy, private.set_project_channel]]; env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::affect_repo, adapters::attribution_repo, adapters::coord_tree_repo, adapters::memory_repo, adapters::postgres, adapters::retrieve, adapters::tests::support::project_tree_fixture, adapters::tests::support::throwaway_db, adapters::tests::support::token_keys, application::recall_read, application::retrieve, domain::continuity, domain::error, domain::identity, domain::ids, domain::project_tree, humaux-testkit, projection::dense, projection::serving, retrieval::request]
+//! Depends-on: crates=[async-trait, humaux-adapters, humaux-application, humaux-domain, humaux-projection, humaux-retrieval, humaux-testkit, postgres, serde_json, sqlx, tokio, toml, uuid]; services=[PostgreSQL(owner) r=[control.audit_events, ops.commit_seq_seq, private.evidence_objects, private.continuity_projects, private.memory_applicability, private.memory_records, private.project_facets] w=[control.api_keys, control.memberships, control.private_reasoning_domains, control.sessions, control.tenants, control.users, control.workspace_memberships, control.workspaces, coord.task_customer_bindings, coord.task_runs, coord.tasks, ops.outbox, private.continuity_projects, private.cross_business_pair_policy, private.evidence_objects, private.memory_applicability, private.memory_evidence, private.memory_projects, private.memory_records, private.memory_subjects, private.project_facets, private.project_subject_relations, private.subject_roles, private.subjects, projection.private_memory_points, projection.stream_checkpoints, projection.stream_log], PostgreSQL(role_gateway) x=[private.project_ancestors, private.project_move, private.project_subtree, private.read_project_rollup, private.set_cross_business_pair_policy, private.set_project_channel]]; env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::affect_repo, adapters::attribution_repo, adapters::coord_tree_repo, adapters::memory_repo, adapters::postgres, adapters::retrieve, adapters::tests::support::project_tree_fixture, adapters::tests::support::throwaway_db, adapters::tests::support::token_keys, application::recall_read, application::retrieve, domain::continuity, domain::error, domain::identity, domain::ids, domain::project_tree, humaux-testkit, projection::dense, projection::serving, retrieval::request]
 //! Called-by: [cargo-test]
 //! Invariants: [§80.1 exact counts/sets; lock witnesses fix concurrency ordering; missing inputs fail]
 //! Spec: Baseline §30; §46.1; §78.2; §79.2; §80.1; ADR-0101
@@ -602,7 +602,7 @@ mod cross_business_reference {
                 false,
             );
             let decoy = practice(db, tenant, a.project, evidence, "unproved practice", false);
-            Self {
+            let world = Self {
                 tenant,
                 workspace,
                 owner,
@@ -616,7 +616,33 @@ mod cross_business_reference {
                 unrelated,
                 overlap,
                 decoy,
-            }
+            };
+            world.open_lookup_lease(db, world.a.task, world.credential, 1, 3600);
+            world.open_lookup_lease(db, world.b.task, world.credential, 1, 3600);
+            world
+        }
+
+        fn open_lookup_lease(
+            &self,
+            db: &mut Client,
+            task: Uuid,
+            principal: Uuid,
+            fence: i64,
+            expires_in_seconds: i32,
+        ) -> Uuid {
+            let mut tx = db.transaction().unwrap();
+            tx.execute(
+                "UPDATE coord.tasks SET state='CLAIMED', fencing_seq=$3 WHERE tenant_id=$1 AND task_id=$2",
+                &[&self.tenant, &task, &fence],
+            )
+            .unwrap();
+            let run = tx.query_one(
+                "INSERT INTO coord.task_runs (tenant_id, task_id, lease_owner, fencing_token, lease_expires_at)
+                 VALUES ($1,$2,$3,$4,clock_timestamp() + $5::int * interval '1 second') RETURNING task_run_id",
+                &[&self.tenant, &task, &principal, &fence, &expires_in_seconds],
+            ).unwrap().get(0);
+            tx.commit().unwrap();
+            run
         }
 
         fn set_policy(
@@ -714,6 +740,7 @@ mod cross_business_reference {
         owner.execute("INSERT INTO private.subject_roles (tenant_id,subject_id,role) VALUES ($1,$2,'CUSTOMER')", &[&w.tenant, &customer]).unwrap();
         owner.execute("INSERT INTO private.memory_subjects (tenant_id,memory_id,subject_id,relation,source_kind,confidence_bp) VALUES ($1,$2,$3,'ABOUT','DECLARED',10000)", &[&w.tenant, &contaminated, &customer]).unwrap();
         owner.execute("INSERT INTO coord.tasks (tenant_id,task_id,title,project_id) VALUES ($1,$2,'new task',$3)", &[&w.tenant, &task, &w.b.project]).unwrap();
+        w.open_lookup_lease(owner, task, w.credential, 1, 3600);
         let lookup = CrossBusinessLookup {
             authorization: auth,
             workspace: WorkspaceId(w.workspace),
@@ -1266,6 +1293,116 @@ mod cross_business_reference {
             expires_at: issued_at + Duration::from_secs(300),
         })
         .unwrap()
+    }
+
+    #[test]
+    fn adr_0096_indexed_lookup_requires_unchanged_live_task_lease() {
+        run_db_fixture::<Fixture, _>(
+            "adr_0096_indexed_lookup_requires_unchanged_live_task_lease",
+            |db| {
+                // dep: PostgreSQL(owner) — change synthetic leases between committed read snapshots.
+                let mut owner = Client::connect(&db.dsn(), NoTls).unwrap();
+                let w = World::seed(&mut owner);
+                register_point(&mut owner, &w, w.a_practice, w.a_practice);
+                let separator = if db.dsn().contains('?') { '&' } else { '?' };
+                let dsn = format!("{}{separator}options=-c%20role%3Drole_gateway", db.dsn());
+                let runtime = tokio::runtime::Runtime::new().unwrap();
+                // dep: PostgreSQL(role_gateway) — exercise the production lookup adapter under RLS.
+                let pool = runtime.block_on(RuntimeDbPool::connect(&dsn)).unwrap();
+                let auth = AuthorizationScope::new(
+                    TenantId(w.tenant),
+                    PrincipalId(w.credential),
+                    Some(UserId(w.owner)),
+                    BoundedSet::new([WorkspaceId(w.workspace)]).unwrap(),
+                );
+                let lookup = CrossBusinessLookup {
+                    authorization: &auth,
+                    workspace: WorkspaceId(w.workspace),
+                    task_id: w.b.task,
+                    declared_subjects: &[],
+                };
+                let family = StreamFamily::new(
+                    TenantId(w.tenant),
+                    "workspace",
+                    w.workspace,
+                    "knowledge",
+                    "ingest",
+                );
+                let route = CrossBusinessIndexRoute {
+                    family: &family,
+                    projection_version: "v1",
+                    embedding_version: "embed-v1",
+                    consistency_token: None,
+                };
+                let qualify = || runtime.block_on(pool.qualify_indexed_references(&lookup, &route));
+                let read = |batch| {
+                    runtime.block_on(pool.read_ranked_indexed_references(
+                        &lookup,
+                        &route,
+                        batch,
+                        &[w.a_practice],
+                    ))
+                };
+                let first = qualify().unwrap().unwrap();
+                assert_eq!(read(&first).unwrap()[0].excerpt, "verified practice A");
+
+                owner
+                    .execute(
+                        "UPDATE coord.tasks SET fencing_seq=2 WHERE task_id=$1",
+                        &[&w.b.task],
+                    )
+                    .unwrap();
+                assert_eq!(
+                    qualify().err(),
+                    Some(ErrorCode::Forbidden),
+                    "run fence is stale against the task"
+                );
+                owner.execute("UPDATE coord.task_runs SET fencing_token=2 WHERE task_id=$1 AND finished_at IS NULL", &[&w.b.task]).unwrap();
+                assert_eq!(
+                    read(&first).unwrap_err(),
+                    ErrorCode::Forbidden,
+                    "the same run with a new fence cannot finish an old lookup"
+                );
+                let second = qualify().unwrap().unwrap();
+
+                let close = |db: &mut Client| {
+                    db.execute("UPDATE coord.task_runs SET finished_at=clock_timestamp() WHERE task_id=$1 AND finished_at IS NULL", &[&w.b.task]).unwrap();
+                };
+                close(&mut owner);
+                assert_eq!(qualify().err(), Some(ErrorCode::Forbidden), "no open lease");
+                assert_eq!(
+                    read(&second).unwrap_err(),
+                    ErrorCode::Forbidden,
+                    "a closed lease cannot complete hydration"
+                );
+
+                w.open_lookup_lease(&mut owner, w.b.task, Uuid::now_v7(), 3, 3600);
+                assert_eq!(
+                    qualify().err(),
+                    Some(ErrorCode::Forbidden),
+                    "lease belongs to another principal"
+                );
+                close(&mut owner);
+                w.open_lookup_lease(&mut owner, w.b.task, w.credential, 4, -1);
+                assert_eq!(
+                    qualify().err(),
+                    Some(ErrorCode::Forbidden),
+                    "caller owns an expired lease"
+                );
+                close(&mut owner);
+                w.open_lookup_lease(&mut owner, w.b.task, w.credential, 5, 3600);
+                assert_eq!(
+                    read(&second).unwrap_err(),
+                    ErrorCode::Forbidden,
+                    "a replacement lease cannot complete the old batch"
+                );
+                let replacement = qualify().unwrap().unwrap();
+                assert_eq!(
+                    read(&replacement).unwrap()[0].excerpt,
+                    "verified practice A"
+                );
+            },
+        );
     }
 
     #[test]

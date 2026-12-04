@@ -13,6 +13,7 @@ use humaux_domain::{
     authority::MemoryId,
     context::budget_views::ContextBudgetLimits,
     error::ErrorCode,
+    identity::PrincipalId,
     ids::{Scope, TenantId, WorkspaceId},
     note::NoteKind,
 };
@@ -424,7 +425,15 @@ pub struct CrossBusinessLookup<'a> {
 
 pub struct CrossBusinessCandidates {
     pub target: StartupReferenceTarget,
+    pub task_lease: CrossBusinessTaskLease,
     pub eligible_ids: HashSet<Uuid>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct CrossBusinessTaskLease {
+    pub principal: PrincipalId,
+    pub run_id: Uuid,
+    pub fencing_token: i64,
 }
 
 pub struct CrossBusinessIndexRoute<'a> {
