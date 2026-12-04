@@ -754,6 +754,68 @@ class HeaderBindingTest(unittest.TestCase):
         self.assertIsNone(background["turn"])
         self.assertEqual(business["startup_delivery"]["status"], "observed")
 
+    def antigravity_binding(self):
+        self.launch.update(host="H-04", host_build="1.5.24")
+        self.header = "X-Host-H04-Probe"
+        frame = "<USER_REQUEST>\n\n<humaux-reference-data>\n{}\n</humaux-reference-data>\n\n</USER_REQUEST>"
+        tail = ("\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-04T08:25:14-08:00."
+                "\n</ADDITIONAL_METADATA>")
+        return GEMINI_PATH, {"contents": [
+            {"role": "user", "parts": [{"text": "task"}]},
+            {"role": "user", "parts": [{"text": frame + tail}]},
+        ]}, self.sha(frame)
+
+    def zcode_binding(self):
+        self.launch.update(host="H-10", host_build="ZCode CLI 0.18.0")
+        self.header = "X-Humaux-H10-Candidate"
+        frame = ("<system-reminder>\nSessionStart hook additional context: \n#1\n"
+                 "\n<humaux-reference-data>\n{}\n</humaux-reference-data>\n\n</system-reminder>")
+        return CHAT, {"model": "fixture", "messages": [
+            {"role": "system", "content": "base"},
+            {"role": "user", "content": frame},
+            {"role": "user", "content": "task"},
+        ]}, self.sha(frame)
+
+    def assert_observed_launch(self, first):
+        delivery = first["startup_delivery"]
+        self.assertEqual(delivery["status"], "observed")
+        self.assertEqual((delivery["host_session_sha256"], delivery["sequence"], delivery["context_generation"]),
+                         (self.session, 37, 0))
+        self.assertEqual(first["bind_header_sha256"], [self.header_sha])
+        self.assertNotIn(self.token, json.dumps(first))
+        self.assertTrue(self.receipts.with_name(f"{self.receipts.name}.{self.session}.37.observed").is_file())
+
+    def test_antigravity_gateway_issued_first_request_is_observed(self):
+        path, request, frame_sha = self.antigravity_binding()
+        self.register(bind_frame_sha256=frame_sha)
+        first, = self.record(request, path=path)
+        self.assert_observed_launch(first)
+
+    def test_zcode_provider_issued_first_request_is_observed(self):
+        path, request, frame_sha = self.zcode_binding()
+        self.register(bind_frame_sha256=frame_sha)
+        first, = self.record(request, path=path)
+        self.assert_observed_launch(first)
+
+    def assert_unobserved_launch(self, binding, *, issued):
+        path, request, frame_sha = binding()
+        self.register(issued=issued, bind_frame_sha256=frame_sha)
+        first, = self.record(request, path=path, token=uuid4().hex if issued else self.token)
+        self.assertEqual(first["startup_delivery"]["status"], "unknown_hook")
+        self.assertFalse(list(self.receipts.parent.glob("*.observed")))
+
+    def test_antigravity_gateway_rejects_wrong_identifier(self):
+        self.assert_unobserved_launch(self.antigravity_binding, issued=True)
+
+    def test_zcode_provider_rejects_wrong_identifier(self):
+        self.assert_unobserved_launch(self.zcode_binding, issued=True)
+
+    def test_antigravity_gateway_rejects_user_header_without_issuance(self):
+        self.assert_unobserved_launch(self.antigravity_binding, issued=False)
+
+    def test_zcode_provider_rejects_user_header_without_issuance(self):
+        self.assert_unobserved_launch(self.zcode_binding, issued=False)
+
     def test_wrong_launch_identifier_is_rejected(self):
         self.register()
         first, = self.record(self.gemini(), token=uuid4().hex)

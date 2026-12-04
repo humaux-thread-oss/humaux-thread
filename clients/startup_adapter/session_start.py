@@ -44,12 +44,33 @@ def launch_identity(plan):
     }
 
 
+def zcode_chat_api(provider):
+    config = provider["config"]
+    selected = config["defaultModelSelection"]["providerId"]
+    rules = config["providerConfigRules"]["providerRules"]
+    matches = [rule["config"]["api"] for rule in rules if rule["providerId"] == selected]
+    if len(matches) != 1 or matches[0]["type"] != "openai-chat-completions":
+        raise Refused("binding requires a single selected Chat Completions provider")
+    return matches[0]
+
+
 def launch_environment(plan, inherited):
-    binding = HOSTS[plan["host"]].get("bind", {}).get("bind_header")
+    bind = HOSTS[plan["host"]].get("bind", {})
+    binding = bind.get("bind_header")
     if binding is None:
         return inherited
-    endpoint = urlsplit(inherited.get(binding["origin_env"], ""))
-    if (endpoint.scheme != "http" or endpoint.hostname != "127.0.0.1" or not endpoint.port
+    if plan["host_build"] != bind.get("host_build", plan["host_build"]):
+        raise Refused("binding requires a pinned host build")
+    provider_env = binding.get("provider_env")
+    if provider_env is not None:
+        provider = private_json(inherited[provider_env])
+        api = zcode_chat_api(provider)
+        origin = api["baseUrl"]
+    else:
+        origin = inherited.get(binding["origin_env"], "")
+    endpoint = urlsplit(origin)
+    if (endpoint.scheme not in binding.get("origin_schemes", ["http"])
+            or endpoint.hostname != "127.0.0.1" or not endpoint.port
             or endpoint.netloc != f"127.0.0.1:{endpoint.port}" or endpoint.path != binding["origin_path"]
             or endpoint.query or endpoint.fragment):
         raise Refused("binding requires an isolated loopback model endpoint")
@@ -59,10 +80,22 @@ def launch_environment(plan, inherited):
             or receipts.exists()):
         raise Refused("binding requires a fresh private receipt path")
     token = secrets.token_hex(16)
+    name = binding["name"]
+    if provider_env is not None:
+        headers = api.get("headers", {})
+        if not isinstance(headers, dict):
+            raise Refused("invalid provider headers")
+        api["headers"] = {key: value for key, value in headers.items() if key.lower() != name.lower()}
+        api["headers"][name] = token
+        launch_config = str(receipts) + ".provider.json"
+        write_private_json(launch_config, provider)
+        launch_env = {provider_env: launch_config}
+    else:
+        launch_env = {binding["env"]: f"{name}: {token}"}
     write_private_json(plan["receipt_path"] + ".launch", {
         **launch_identity(plan), "bind_header_sha256": digest(token.encode()),
     })
-    return {**inherited, binding["env"]: f'{binding["name"]}: {token}'}
+    return {**inherited, **launch_env}
 
 
 def hook_binding(plan, binding):
@@ -70,10 +103,16 @@ def hook_binding(plan, binding):
         issued = private_json(plan["receipt_path"] + ".launch")
     except FileNotFoundError:
         return {}
-    prefix = binding["name"] + ": "
-    value = os.environ.get(binding["env"], "")
-    token = value.removeprefix(prefix)
-    if not value.startswith(prefix) or not re.fullmatch(r"[0-9a-f]{32}", token):
+    if provider_env := binding.get("provider_env"):
+        launch_config = plan["receipt_path"] + ".provider.json"
+        if os.environ.get(provider_env) != launch_config:
+            raise Refused("missing launcher provider config")
+        token = zcode_chat_api(private_json(launch_config))["headers"][binding["name"]]
+    else:
+        prefix = binding["name"] + ": "
+        value = os.environ.get(binding["env"], "")
+        token = value.removeprefix(prefix) if value.startswith(prefix) else ""
+    if not isinstance(token, str) or not re.fullmatch(r"[0-9a-f]{32}", token):
         raise Refused("missing launcher header")
     correlation = {"bind_header_sha256": digest(token.encode())}
     if issued != {**launch_identity(plan), **correlation}:
@@ -152,12 +191,16 @@ def session_start(event, plan, bearer):
         return None, {**receipt, "status": "http_refused", "http_status": error.code}
     if wire is not None and "bind_header_sha256" in receipt:
         text = hook_text(host, wire)
-        if registration["witness"].get("escape_angles"):
-            receipt["bind_frame_sha256"] = details["model_template_sha256"]
+        witness = registration["witness"]
+        if witness.get("escape_angles"):
+            frame_sha = details["model_template_sha256"]
+        elif "prefix" in witness:
+            frame_sha = digest((witness["prefix"] + text + witness["suffix"]).encode())
         else:
             wrapper = bind["wrapper"]
             frame = f"<{wrapper}>{text.strip()}</{wrapper.split()[0]}>"
-            receipt["bind_frame_sha256"] = digest(frame.encode())
+            frame_sha = digest(frame.encode())
+        receipt["bind_frame_sha256"] = frame_sha
     return wire, {**receipt, **details}
 
 
