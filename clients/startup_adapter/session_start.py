@@ -75,7 +75,14 @@ def session_start(event, plan, bearer):
 
 
 def start(event, plan, bearer, state, binding, launch_sha256):
-    if Path(event["cwd"]).resolve() != Path(plan["cwd"]).resolve():
+    cwd = event.get("cwd")
+    if "cwd" not in event:
+        cwd_env = HOSTS[plan["host"]].get("cwd_env")
+        if cwd_env is not None:
+            cwd = os.environ.get(cwd_env)
+    if not isinstance(cwd, str) or not Path(cwd).is_absolute():
+        raise Refused("invalid startup directory")
+    if Path(cwd).resolve() != Path(plan["cwd"]).resolve():
         raise Refused("unexpected startup directory")
     base = Path(plan["base_path"]).read_bytes()
     if plan["base_status"] != "established" or digest(base) != plan["base_sha256"]:
