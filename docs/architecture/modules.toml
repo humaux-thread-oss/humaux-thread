@@ -1222,6 +1222,7 @@ owned_tables = [
   "ops.selection_snapshot_items",
   "ops.selection_snapshots",
   "ops.stage_runs",
+  "private.cross_business_pair_policy",
   "projection.card_profile_policies",
   "projection.embedding_fingerprints",
   "projection.family_activations",
@@ -2574,6 +2575,10 @@ contexts = ["commercial", "contract_kernel", "coordination", "data_rights", "doc
 
 [[shared_file]]
 path = "crates/adapters/tests/quota_and_rate.rs"
+contexts = ["commercial", "contract_kernel", "coordination", "data_rights", "document_acquisition", "identity_access", "job_execution", "knowledge_curation", "knowledge_lifecycle", "operations_platform", "project_continuity", "provider_execution", "public_knowledge", "retrieval_read_model", "work_attribution"]
+
+[[shared_file]]
+path = "crates/adapters/tests/cross_business_reference.rs"
 contexts = ["commercial", "contract_kernel", "coordination", "data_rights", "document_acquisition", "identity_access", "job_execution", "knowledge_curation", "knowledge_lifecycle", "operations_platform", "project_continuity", "provider_execution", "public_knowledge", "retrieval_read_model", "work_attribution"]
 
 [[shared_file]]

@@ -1,6 +1,6 @@
 //! `adapters::read_materialize` — Final PostgreSQL body materialization after authorization and token-ledger
 //!   validation.
-//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, humaux-projection, humaux-retrieval, serde_json, sha2, sqlx, time]; services=[PostgreSQL(role_gateway) r=[coord.task_customer_bindings, coord.task_runs, coord.tasks, coord.workspace_unfiled_projects, ops.jobs, ops.memory_lifecycle_events, ops.outbox, private.distill_candidates, private.events, private.evidence_edges, private.evidence_objects, private.evidence_subjects, private.evidence_task_runs, private.identity_note_materializations, private.memory_evidence, private.memory_records, private.memory_subjects, private.note_heads, private.memory_text_v, private.project_subject_relations, private.subject_relations, private.subject_roles, private.subjects, projection.stream_log] x=[private.declared_project_visible, private.memory_in_project, private.read_project_rollup]]; env=[]; modules=[adapters::context_repo, adapters::postgres, adapters::read_gate, adapters::retrieve, adapters::selection_repo, adapters::stream_repo, application::recall_read, domain::affect_read, domain::authority, domain::error, domain::identity, domain::ids, domain::memory, domain::note, domain::selection, domain::subject, projection::serving, projection::stream, retrieval::completeness, retrieval::envelope, retrieval::signals]
+//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, humaux-projection, humaux-retrieval, serde_json, sha2, sqlx, time]; services=[PostgreSQL(role_gateway) r=[coord.task_customer_bindings, coord.task_runs, coord.tasks, coord.workspace_unfiled_projects, ops.jobs, ops.memory_lifecycle_events, ops.outbox, private.distill_candidates, private.events, private.evidence_edges, private.evidence_objects, private.evidence_subjects, private.evidence_task_runs, private.identity_note_materializations, private.memory_evidence, private.memory_records, private.memory_subjects, private.note_heads, private.memory_text_v, private.project_subject_relations, private.subject_relations, private.subject_roles, private.subjects, projection.stream_log] x=[private.cross_business_reference_sources, private.declared_project_visible, private.memory_in_project, private.read_project_rollup]]; env=[]; modules=[adapters::context_repo, adapters::postgres, adapters::read_gate, adapters::retrieve, adapters::selection_repo, adapters::stream_repo, application::recall_read, domain::affect_read, domain::authority, domain::error, domain::identity, domain::ids, domain::memory, domain::note, domain::selection, domain::subject, projection::serving, projection::stream, retrieval::completeness, retrieval::envelope, retrieval::signals]
 //! Called-by: [adapters::affect_repo, adapters::context_repo, adapters::continuity_read, adapters::exact_census, adapters::grep_repo, adapters::operation_receipt, adapters::retrieve, gateway::bootstrap, tests]
 //! Invariants: [read-only on role_gateway under RLS; an invisible or unknown source is NotFound/Forbidden, never
 //!   partially materialized; a PG error is DependencyUnavailable; the recall/context entry points take no
@@ -9,6 +9,10 @@
 
 use std::collections::{HashMap, HashSet};
 
+use humaux_application::recall_read::{
+    CrossBusinessCandidates, CrossBusinessLookup, CrossBusinessReference,
+    CrossBusinessReferenceReadPort,
+};
 use humaux_domain::affect_read::AffectReadFilter;
 use humaux_domain::authority::MemoryId;
 use humaux_domain::error::ErrorCode;
@@ -47,6 +51,7 @@ type AffectRead<'a> = (&'a AffectReadFilter, AffectMatchReadPort);
 pub(crate) struct CustomerContext {
     excluded_subjects: Vec<Uuid>,
     require_complete_closure: bool,
+    bound_customer: bool,
 }
 
 struct SubjectIdentity {
@@ -239,6 +244,7 @@ impl CustomerContext {
                 })
                 .collect(),
             require_complete_closure: false,
+            bound_customer: head.is_some(),
         }
     }
 
@@ -451,6 +457,164 @@ pub(crate) async fn startup_reference_ids_in_txn(
     .fetch_all(&mut **txn)
     .await?;
     Ok(qualified.into_iter().collect())
+}
+
+async fn cross_business_lookup_target(
+    txn: &mut Txn<'_>,
+    lookup: &CrossBusinessLookup<'_>,
+) -> Result<Option<(AuthorizationScope, StartupReferenceTarget, CustomerContext)>, ErrorCode> {
+    let authorization = lookup.authorization.narrow(lookup.workspace)?;
+    if authorization.user_id().is_none() {
+        return Err(ErrorCode::Forbidden);
+    }
+    set_authorization_local(txn, &authorization).await?;
+    let resolved = startup_customer_in_txn(
+        txn,
+        &authorization,
+        RecallProjectContext {
+            project_id: None,
+            task_id: Some(lookup.task_id),
+        },
+        lookup.declared_subjects,
+    )
+    .await?;
+    Ok(resolved.map(|(target, _, customer)| (authorization, target, customer)))
+}
+
+async fn cross_business_sources_in_txn(
+    txn: &mut Txn<'_>,
+    lookup: &CrossBusinessLookup<'_>,
+    target: &(AuthorizationScope, StartupReferenceTarget, CustomerContext),
+    ids: &[Uuid],
+    legacy_ids: &[Uuid],
+) -> Result<HashMap<Uuid, String>, ErrorCode> {
+    let (authorization, task, customer) = target;
+    let tenant = authorization.tenant_id().0;
+    let readable = final_memory_ids_in_txn(txn, authorization, ids).await?;
+    let customer_free = if customer.bound_customer {
+        Some(CustomerContext::for_head(
+            &customer_identities_in_txn(txn, tenant).await?,
+            None,
+        ))
+    } else {
+        None
+    };
+    let closure = customer_free.as_ref().unwrap_or(customer);
+    let eligible: Vec<_> = closure
+        .read_closure(txn, tenant, &readable, true)
+        .await?
+        .into_iter()
+        .filter_map(|(id, allowed, verified, visible)| {
+            (allowed && verified && visible).then_some(id)
+        })
+        .collect();
+    let rows = sqlx::query_as::<_, (Uuid, String)>(
+        "SELECT memory_id, business_name FROM private.cross_business_reference_sources($1,$2,$3,$4,$5,$6,$7)",
+    )
+    .bind(tenant)
+    .bind(authorization.principal().0)
+    .bind(lookup.workspace.0)
+    .bind(task.project_id)
+    .bind(eligible)
+    .bind(legacy_ids)
+    .bind(customer.bound_customer)
+    .fetch_all(&mut **txn)
+    .await
+    .map_err(|_| ErrorCode::DependencyUnavailable)?;
+    Ok(rows.into_iter().collect())
+}
+
+impl RuntimeDbPool {
+    async fn begin_cross_business_read(&self) -> Result<Txn<'_>, ErrorCode> {
+        // dep: PostgreSQL(role_gateway) — ADR-0096 uses separate candidate and final snapshots.
+        let mut txn = self
+            .pool()
+            .begin()
+            .await
+            .map_err(|_| ErrorCode::DependencyUnavailable)?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            .execute(&mut *txn)
+            .await
+            .map_err(|_| ErrorCode::DependencyUnavailable)?;
+        Ok(txn)
+    }
+}
+
+#[async_trait::async_trait]
+impl CrossBusinessReferenceReadPort for RuntimeDbPool {
+    async fn qualify_before_ranking(
+        &self,
+        lookup: &CrossBusinessLookup<'_>,
+        memory_ids: &[Uuid],
+        legacy_ids: &[Uuid],
+    ) -> Result<Option<CrossBusinessCandidates>, ErrorCode> {
+        let mut txn = self.begin_cross_business_read().await?;
+        let Some(target) = cross_business_lookup_target(&mut txn, lookup).await? else {
+            return Ok(None);
+        };
+        let sources =
+            cross_business_sources_in_txn(&mut txn, lookup, &target, memory_ids, legacy_ids)
+                .await?;
+        txn.commit()
+            .await
+            .map_err(|_| ErrorCode::DependencyUnavailable)?;
+        Ok(Some(CrossBusinessCandidates {
+            target: target.1,
+            eligible_ids: sources.into_keys().collect(),
+        }))
+    }
+
+    async fn read_ranked_references(
+        &self,
+        lookup: &CrossBusinessLookup<'_>,
+        candidates: &CrossBusinessCandidates,
+        ranked_ids: &[Uuid],
+        legacy_ids: &[Uuid],
+    ) -> Result<Vec<CrossBusinessReference>, ErrorCode> {
+        let mut txn = self.begin_cross_business_read().await?;
+        let Some(target) = cross_business_lookup_target(&mut txn, lookup)
+            .await?
+            .filter(|current| current.1 == candidates.target)
+        else {
+            return Ok(Vec::new());
+        };
+        let ranked: Vec<_> = dedup(ranked_ids.iter().copied())
+            .into_iter()
+            .filter(|id| candidates.eligible_ids.contains(id))
+            .collect();
+        let mut sources =
+            cross_business_sources_in_txn(&mut txn, lookup, &target, &ranked, legacy_ids).await?;
+        let ids: Vec<_> = sources.keys().copied().collect();
+        let mut texts: HashMap<_, _> = sqlx::query_as::<_, (Uuid, String, OffsetDateTime)>(
+            "SELECT m.memory_id, t.body, m.created_at
+            FROM private.memory_records m JOIN private.memory_text_v t USING (tenant_id, memory_id)
+            WHERE m.tenant_id = $1 AND m.memory_id = ANY($2) AND NULLIF(btrim(t.body), '') IS NOT NULL",
+        )
+        .bind(target.0.tenant_id().0)
+        .bind(ids)
+        .fetch_all(&mut *txn)
+        .await
+        .map_err(|_| ErrorCode::DependencyUnavailable)?
+        .into_iter()
+        .map(|(id, excerpt, recorded_at)| (id, (excerpt, recorded_at)))
+        .collect();
+        txn.commit()
+            .await
+            .map_err(|_| ErrorCode::DependencyUnavailable)?;
+        Ok(ranked
+            .into_iter()
+            .filter_map(|id| {
+                let source_business = sources.remove(&id)?;
+                let (excerpt, recorded_at) = texts.remove(&id)?;
+                Some(CrossBusinessReference {
+                    excerpt,
+                    recorded_at,
+                    source_business,
+                    verification: "未核验",
+                })
+            })
+            .collect())
+    }
 }
 
 use humaux_application::recall_read::{
