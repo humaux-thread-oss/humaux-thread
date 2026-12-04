@@ -1,5 +1,5 @@
 {
-  "manifest_sha256": "7296603f93d68358ffbf8dd7931cbf9c2530e38eacea4330790dcf5d688b14cb",
+  "manifest_sha256": "c451dfd196c118d12011b901beb02239ce44782a70b8720e2b47b508ed8fef16",
   "canonical_schema_sha256": {
     "artifact.schema.json": "5724f9c9bee6ea906f8bc77ddc4c4c0aabf7413f8a60a48ed251f08f6cff2bcc",
     "code.schema.json": "829a114f4b123e898745c9c1bd85d02a6e20309120de6419af0f4599cbc8a1bd",
@@ -9,6 +9,8 @@
     "continuity.schema.json": "5835500e43c48994e278605b42af668809b846cc6be8779fb14f9030c01a44e8",
     "coordinate.output.schema.json": "6b14f0b45dd2192bacf14bc574af6f6497ad5ee695b740e42c68d97d58237d09",
     "coordinate.schema.json": "777c6ce0eecc42013687674eca2f2d39e83b67aed7f2d7e0c8c6a9b05a9b7795",
+    "experience_lookup.output.schema.json": "b5e23e96a73872289c5d9cf72f183a4b6dcb04294d247e5c79f782a89f50e545",
+    "experience_lookup.schema.json": "63d4114b29a9c886a884bb247762b21766678a7092c5d76eb26e627214cba757",
     "memory.output.schema.json": "e8caa3846089cae9ea4e0d2e532cb8bb9abab318076840c0aa44be1e238c2b84",
     "memory.schema.json": "7905c8bafd84b1ee222bd1f46bd301a3d11e7829d1a16a6df45ddd73f0822105",
     "output.schema.json": "5a6db1802d7f3515060678f77906368420e16f002dc760d59e62c5a6d8aac23c",

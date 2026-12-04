@@ -12,6 +12,9 @@
     {"name":"code","title":"Code","description":"Manage and query code knowledge.","input_schema":"code.schema.json"},
     {"name":"coordinate","title":"Coordinate","description":"Coordinate tasks, leases, locks, and canvas state.","input_schema":"coordinate.schema.json","output_schema":"coordinate.output.schema.json"}
   ],
+  "disabled_tools": [
+    {"name":"experience_lookup","input_schema":"experience_lookup.schema.json","output_schema":"experience_lookup.output.schema.json"}
+  ],
   "budget_cap_bytes": 49152,
   "operations": [
     {"op":"remember.put","tool":"remember","action":"put","owner_module":"M06","edition":"core","scope":"memory:write","roles":["agent","coordinator","verifier"],"effect":"write","input_schema":"remember.schema.json#/oneOf/0","output_schema":"output.schema.json","budget_bytes":8192,"relay_critical":false},

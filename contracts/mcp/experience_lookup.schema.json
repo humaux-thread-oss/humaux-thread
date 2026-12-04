@@ -1,0 +1,33 @@
+{
+  "type": "object",
+  "required": [
+    "action",
+    "workspace_id",
+    "task_id",
+    "query"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "action": {
+      "const": "lookup"
+    },
+    "workspace_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "task_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "query": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096
+    },
+    "consistency_token": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096
+    }
+  }
+}
