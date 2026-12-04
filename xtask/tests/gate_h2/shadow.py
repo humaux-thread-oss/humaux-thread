@@ -21,9 +21,9 @@ NIGHTLY = "+nightly-2026-11-23"
 STABLE = "+1.100.0"
 # ADR-0139 callable snapshot from PR #89 candidate 85a9bb67 (native artifact 15828789576).
 BASELINE = {
-    "rows": 97571,
-    "before": "433d5025752b8a1c345de71e22c9d907d23776a2728d89034594dfa79368e013",
-    "after": "e8222765755cc2cae591f176f9bb191ae3efa597aab42a09e29ec07dd131398c",
+    "rows": 97904,
+    "before": "e215cbfe09f253183e16fc0394312c87e94d49cb603c51d10f7b2617e2b4ce48",
+    "after": "71c092e352b2f6bbed09b4dd4c7ad23e9b9b3b4739cd9f53a6dae9bd98c112a2",
     "registrations": [
         ["bins/admin/src/mechanism.rs","mechanism::connect_pool","humaux-admin/bin []","body.s3.c0.n1","call"],
         ["bins/consolidation-worker/src/bootstrap.rs","bootstrap::connect_pool","humaux-consolidation-worker/bin []","body.s3.c0.n1","call"],
