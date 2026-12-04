@@ -1,7 +1,7 @@
 //! `maintenance::tests::knowledge_export` — validate a logical export with a fresh, networkless PG19 fixture.
 //! Depends-on: crates=[humaux-adapters, humaux-application, postgres, tokio, uuid]; services=[PostgreSQL(owner) r=[control.deletion_requests, control.erasure_complete_receipts, control.erasure_ledger, control.dr_identity_head, control.erasure_journal_v2_head, control.recovered_operation_keys, control.recovered_usage_keys, control.email_challenges, control.erasure_journal_v2, control.erasure_retirement_proofs, control.operation_receipts, control.usage_reservations, control.sessions, control.tenants, ops.email_outbox, private.conversations, private.memory_records, private.messages]
-//!   w=[control.api_keys, control.audit_events, control.confirm_tokens, control.credential_pepper_state, control.deletion_requests, control.deletion_targets, control.dr_identity_journal, control.erasure_journal_v2, control.erasure_journal_v2_head, control.erasure_retirement_proofs, control.memberships, control.operation_receipts, control.private_reasoning_domains, control.quota_windows, control.tenants, control.usage_reservations, control.user_emails, control.users, control.workspace_memberships, control.workspaces, ops.outbox, private.conversations, private.evidence_objects, private.memory_evidence, private.memory_records, private.messages]
-//!   x=[control.import_scratch_credential_projection, control.scratch_apply_identity, control.scratch_identity_checkpoint, control.scratch_identity_cutover, control.stage_scratch_erasure_checkpoint, control.stage_scratch_retirements, private.erasure_journal_v2_record_hash, private.erasure_journal_v2_target_hash], PostgreSQL(role_migration_owner) x=[control.stage_scratch_retirements], PostgreSQL(role_maintenance) x=[control.erasure_journal_record, control.purge_deletion_request, control.replay_erasure_journal], PostgreSQL(role_gateway) x=[control.deletion_request_accept, control.deletion_request_freeze], subprocess(docker)];
+//!   w=[control.api_keys, control.audit_events, control.confirm_tokens, control.credential_pepper_state, control.deletion_requests, control.deletion_targets, control.dr_identity_journal, control.erasure_journal_v2, control.erasure_journal_v2_head, control.erasure_ledger, control.erasure_retirement_proofs, control.memberships, control.operation_receipts, control.private_reasoning_domains, control.quota_windows, control.tenants, control.usage_reservations, control.user_emails, control.users, control.workspace_memberships, control.workspaces, ops.deletion_plan_steps, ops.outbox, private.conversations, private.evidence_objects, private.memory_evidence, private.memory_records, private.messages]
+//!   x=[control.import_scratch_credential_projection, control.scratch_apply_identity, control.scratch_identity_checkpoint, control.scratch_identity_cutover, control.stage_scratch_erasure_checkpoint, control.stage_scratch_retirements, private.b2_interrupt, private.erasure_journal_v2_record_hash, private.erasure_journal_v2_target_hash], PostgreSQL(role_migration_owner) x=[control.stage_scratch_retirements], PostgreSQL(role_maintenance) x=[control.erasure_journal_record, control.purge_deletion_request, control.replay_erasure_journal], PostgreSQL(role_gateway) x=[control.deletion_request_accept, control.deletion_request_freeze], subprocess(docker)];
 //!   env=[CARGO_BIN_EXE_humaux-maintenance]; modules=[adapters::email, adapters::login_repo, adapters::postgres, application::auth, application::login]
 //! Called-by: [cargo-test]
 //! Invariants: [the test uses only synthetic data and an ephemeral networkless container]
@@ -1146,6 +1146,7 @@ test "$(PGDATABASE=humaux_thread_ci_candidate psql -XAtc \
 dropdb humaux_thread_ci_candidate
 "#;
 
+// dep: PostgreSQL(role_maintenance) — record the durable first receipt and run the real purge door.
 const RESTRICTED_ARCHIVE: &str = r#"
 older=$(basename "$previous" -candidate)
 grant_publication "$previous"
@@ -1313,6 +1314,10 @@ require_output '"outcome":"erasure-complete"' recover_with_archive --complete-er
 assert_completion '1|t'
 require_output '"outcome":"erasure-complete"' recover_with_archive --complete-erasure "$completion_request"
 assert_completion '1|t'
+"#;
+
+// dep: PostgreSQL(role_gateway) — confirm the new tail through the original entry point.
+const RESTRICTED_ARCHIVE_TAIL: &str = r#"
 
 psql -Xqv ON_ERROR_STOP=1 <<'SQL'
 SELECT tenant_id AS tenant FROM control.tenants WHERE name='synthetic-a' \gset
@@ -1374,6 +1379,7 @@ fn restricted_credentials_are_sealed_and_checked_in_separate_identities() {
         RESTRICTED_RECONCILE,
         RESTRICTED_REPLAY,
         RESTRICTED_ARCHIVE,
+        RESTRICTED_ARCHIVE_TAIL,
     ]
     .concat();
     // dep: subprocess(docker) — source, custody, C7 reader and DR run as distinct Unix identities.

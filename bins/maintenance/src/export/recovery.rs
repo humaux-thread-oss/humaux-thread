@@ -1,6 +1,8 @@
-//! Recovery registry admission for the disposable DR-01b scratch path.
-//! Depends-on: crates=[postgres, serde_json, uuid]; services=[fs(recovery registry), PostgreSQL(owner) r=[control.erasure_ledger, ops.backup_sets]]; env=[]; modules=[maintenance::export, maintenance::export::retirement]
+//! `maintenance::export::recovery` — admit independent recovery evidence on the disposable DR-01b scratch path.
+//! Depends-on: crates=[postgres, serde_json, uuid]; services=[fs(recovery registry), PostgreSQL(owner) r=[control.erasure_journal_v2, control.erasure_ledger, ops.backup_sets]]; env=[]; modules=[maintenance::export, maintenance::export::retirement, maintenance::main]
 //! Called-by: [maintenance::export]
+//! Invariants: [the inventory and fenced journal are signed by independently pinned issuers]
+//! Spec: ADR-0121 D-E.1 G1, G3
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -40,6 +42,7 @@ impl Recovery {
         if sha256(&backup)? == sha256(&m19)? {
             return Err(fail("inventory and cutover require separate issuers"));
         }
+        // dep: fs(recovery registry) — ADR-0121 D-E.1 pins the evidence epoch outside the export.
         let fence = File::open(&registry).map_err(|_| fail("cannot fence recovery registry"))?;
         fence
             .try_lock_shared()

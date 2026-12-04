@@ -889,6 +889,7 @@ impl Replay {
                 .find(|row| row["request_id"] == json!(request))
                 .map(|row| &row["typed_targets"])
                 .ok_or_else(|| fail("DURABLE_JOURNAL: request is absent from the fenced chain"))?;
+            // dep: PostgreSQL(role_migration_owner) — inspect the protected snapshot before replay.
             txn.batch_execute("SET LOCAL ROLE role_migration_owner")
                 .map_err(|_| fail("cannot assume scratch census owner"))?;
             let row = txn
@@ -960,6 +961,7 @@ impl Replay {
         let head = recovery.checkpoint["head"]
             .as_str()
             .ok_or_else(|| fail("invalid checkpoint digest"))?;
+        // dep: PostgreSQL(role_migration_owner) — the 0339 cleanup door requires the scratch owner.
         txn.batch_execute("SET LOCAL ROLE role_migration_owner")
             .map_err(|_| fail("cannot assume scratch pruning owner"))?;
         txn.query_one(
@@ -998,6 +1000,7 @@ impl Replay {
         let restore = recovery.inventory_digest();
         let clearance = recovery.completion_witness(request, &manifest, "copy-clearance")?;
         let drain = recovery.completion_witness(request, &manifest, "work-drain")?;
+        // dep: PostgreSQL(role_migration_owner) — the 0339 receipt commits as the scratch owner.
         txn.batch_execute("SET LOCAL ROLE role_migration_owner")
             .map_err(|_| fail("cannot assume scratch completion owner"))?;
         txn.query_one("SELECT set_config('humaux.tenant_id',$1,true)", &[&tenant])
