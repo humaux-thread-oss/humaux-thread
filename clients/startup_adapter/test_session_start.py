@@ -395,8 +395,9 @@ class GatewayAndProviderLaunch(unittest.TestCase):
                     "headers": {"x-humaux-h08-launch": "user-value", "X-Fixture": "preserved"}}
         config = {"model": "local/fixture", "small_model": "local/fixture", "providers": {"local": provider}}
         source.write_bytes(encode(config))
-        inherited = {"OPENCODE_CONFIG": str(source)}
+        inherited = {"OPENCODE_CONFIG": str(source), "OPENCODE_CONFIG_PROJECT_DISABLE": "0"}
         env = launch_environment(self.plan, inherited)
+        self.assertEqual(env.get("OPENCODE_CONFIG_PROJECT_DISABLE"), "1")
         launched = Path(env["OPENCODE_CONFIG"])
         self.assertEqual(source.read_bytes(), encode(config))
         self.assertEqual(launched.stat().st_mode & 0o777, 0o600)

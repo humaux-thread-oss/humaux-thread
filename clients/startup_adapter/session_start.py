@@ -134,6 +134,8 @@ def launch_environment(plan, inherited):
         launch_config = Path(str(receipts) + (".kimi" if raw is not None else ".provider.json"))
         write_provider_config(launch_config, config, raw, name, token)
         launch_env = {provider_env: str(launch_config)}
+        if host == "H-08":
+            launch_env["OPENCODE_CONFIG_PROJECT_DISABLE"] = "1"
     else:
         launch_env = {binding["env"]: f"{name}: {token}"}
     write_private_json(plan["receipt_path"] + ".launch", {

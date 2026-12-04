@@ -315,7 +315,7 @@ H-03 与 H-04 的开工段在 `contents[1].parts[0]`，H-10、H-11 和 H-12 的�
 
 1. 执行 `opencode --version`，核对 `v2.4.4` 和已审阅的本仓 checkout。插件使用该构建内置的 `@opencode/plugin` 2.4.4 V2 server context API。保持 `clients/startup_adapter/opencode` 与同 checkout 的 Python 适配器相邻。
 2. 在隔离配置 `opencode.json` 的 `plugins` 数组加入 `"/绝对路径/clients/startup_adapter/opencode"`。确认该条路径指向已审阅的插件目录，并在适用的 `policies` 中只允许该路径的 `plugin.use`。CLI standalone 会自动加载获准的本地插件。启动前由操作者确认路径和策略；默认加载没有交互式信任确认。
-3. 照上文创建私有启动计划，设置 `host=H-08`、`host_build=2.4.4` 与新的开工 UUID、回执路径。计划文件设为 0600，回执父目录设为 0700。使用名为 `local` 的 OpenAI Chat Completions provider，把 `settings.baseURL` 指向受控回环的 `/v1` 并使用合成 key。限制非回环出站。由已授权的启动器提供 `HUMAUX_STARTUP_OAUTH_BEARER`，从计划的 `cwd` 执行：
+3. 照上文创建私有启动计划，设置 `host=H-08`、`host_build=2.4.4` 与新的开工 UUID、回执路径。计划文件设为 0600，回执父目录设为 0700。使用名为 `local` 的 OpenAI Chat Completions provider，把 `settings.baseURL` 指向受控回环的 `/v1` 并使用合成 key。限制非回环出站。启动器设置 `OPENCODE_CONFIG_PROJECT_DISABLE=1`，避免祖先项目的 `opencode.json` 覆盖 launch 配置中的签发头。由已授权的启动器提供 `HUMAUX_STARTUP_OAUTH_BEARER`，从计划的 `cwd` 执行：
 
    ```sh
    OPENCODE_CONFIG="$sandbox/opencode.json" \
