@@ -400,6 +400,20 @@ class GeminiRecorderTest(unittest.TestCase):
         _, status, _, _ = post(self.server, GEMINI_PATH, request)
         self.assertEqual(status, 422)
 
+    def test_gemini_h04_accepts_function_response_in_model_role(self):
+        self.scenario["host"] = "H-04"
+        request = self.follow_up(self.first_call())
+        request["contents"][-1]["role"] = "model"
+        _, status, _, data = post(self.server, GEMINI_PATH, request)
+        self.assertEqual(status, 200, data)
+
+    def test_gemini_h03_rejects_function_response_in_model_role(self):
+        self.scenario["host"] = "H-03"
+        request = self.follow_up(self.first_call())
+        request["contents"][-1]["role"] = "model"
+        _, status, _, _ = post(self.server, GEMINI_PATH, request)
+        self.assertEqual(status, 422)
+
     def test_gemini_rejects_function_response_in_earlier_content(self):
         request = self.follow_up(self.first_call())
         request["contents"].append(self.request["contents"][0])

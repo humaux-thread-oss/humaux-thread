@@ -1439,14 +1439,7 @@ impl GatewayMcpApplication {
         authority: StartupAuthority<'_>,
     ) -> Result<StartupRead, ErrorCode> {
         let (operation, raw_arguments, value) = self.validated(ToolName::Context, arguments)?;
-        if value.as_object().is_none_or(|fields| {
-            fields
-                .keys()
-                .any(|key| !matches!(key.as_str(), "workspace_id" | "task_id" | "reference"))
-        }) {
-            return Err(ErrorCode::InvalidInput);
-        }
-        let workspace = workspace(&value)?;
+        let workspace = startup_read_workspace(&value)?;
         let task = value
             .get("task_id")
             .and_then(Value::as_str)
@@ -1498,7 +1491,14 @@ impl GatewayMcpApplication {
             StartupAuthority::Host(claim, _) => claim.read_slot(&kickoff),
         };
         let (section, outcome) = self
-            .recall_startup(&request, &kickoff, &slot, reference, target)
+            .recall_startup(
+                &request,
+                &kickoff,
+                &slot,
+                reference,
+                target,
+                matches!(authority, StartupAuthority::Host(..)),
+            )
             .await?;
         match authority {
             StartupAuthority::Local(_) => {
@@ -1545,6 +1545,7 @@ impl GatewayMcpApplication {
         slot: &StartupReadSlot,
         reference: Option<recall::StartupReference>,
         target: StartupReferenceTarget,
+        host_transport: bool,
     ) -> Result<(Option<recall::StartupReferenceSection>, StartupReadOutcome), ErrorCode> {
         let result = match (kickoff.supplemental_enabled, reference) {
             (false, _) | (_, None) => (None, StartupReadOutcome::NotRequested),
@@ -1566,6 +1567,7 @@ impl GatewayMcpApplication {
                         task_id: Some(kickoff.task.task_id),
                         remaining_tokens: kickoff.supplemental_tokens,
                         expected_target: Some(target),
+                        host_transport,
                     },
                 )
                 .await
@@ -1600,6 +1602,7 @@ impl GatewayMcpApplication {
                 task_id: task.map(|task| task.0),
                 remaining_tokens: remaining,
                 expected_target: None,
+                host_transport: false,
             },
         )
         .await;
@@ -3661,6 +3664,17 @@ impl RememberPutWire {
             project_id: raw.project_id.map(ProjectId),
         })
     }
+}
+
+fn startup_read_workspace(value: &Value) -> Result<Option<WorkspaceId>, ErrorCode> {
+    if value.as_object().is_none_or(|fields| {
+        fields
+            .keys()
+            .any(|key| !matches!(key.as_str(), "workspace_id" | "task_id" | "reference"))
+    }) {
+        return Err(ErrorCode::InvalidInput);
+    }
+    workspace(value)
 }
 
 fn workspace(value: &Value) -> Result<Option<WorkspaceId>, ErrorCode> {
