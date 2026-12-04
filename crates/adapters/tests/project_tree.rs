@@ -438,6 +438,7 @@ mod cross_business_reference {
     use humaux_retrieval::request::{RetrievalIntent, resolve_registered_retrieval_profile};
     use humaux_testkit::{DbFixtureSkipReason, DbIntegrationFixture, run_db_fixture};
     use postgres::{Client, NoTls, error::SqlState};
+    use sqlx::Connection;
     use std::{
         collections::{BTreeMap, BTreeSet},
         sync::{Arc, Mutex},
@@ -1049,12 +1050,12 @@ mod cross_business_reference {
             *self.sparse_hits.lock().unwrap() = ranked.iter().map(|hit| hit.point_id).collect();
             if let Some((dsn, session)) = &self.published_policy {
                 // dep: PostgreSQL(owner) — commit opt-out between candidate and final snapshots.
-                let db = sqlx::PgPool::connect(dsn).await.unwrap();
+                let mut db = sqlx::PgConnection::connect(dsn).await.unwrap();
                 let change = sqlx::query(
                     "UPDATE private.cross_business_pair_policy SET opted_out = true WHERE owner_session_id = $1",
                 )
                 .bind(session)
-                .execute(&db)
+                .execute(&mut db)
                 .await
                 .unwrap();
                 assert_eq!(change.rows_affected(), 1, "one pair policy was changed");
