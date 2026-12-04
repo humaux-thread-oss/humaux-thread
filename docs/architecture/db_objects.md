@@ -2071,6 +2071,7 @@ read by:
 - (no process): `maintenance::tests::restore_erasure`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::export`
+- process(humaux-maintenance): `maintenance::export::recovery`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
@@ -2138,6 +2139,7 @@ read by:
 
 written by:
 - (no process): `gateway::tests::mcp_forget`
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::restore_erasure`
 
 executed by:
@@ -8420,6 +8422,7 @@ written by:
 - (no process): `adapters::tests::forget_confirm`
 - (no process): `adapters::tests::forget_repo`
 - (no process): `gateway::tests::mcp_forget`
+- (no process): `maintenance::tests::knowledge_export`
 
 executed by:
 

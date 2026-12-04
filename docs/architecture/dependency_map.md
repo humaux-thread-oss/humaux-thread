@@ -3893,6 +3893,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `subprocess(df)`
 
 #### `maintenance::export::recovery`
+- reads `control.erasure_journal_v2`
 - reads `control.erasure_ledger`
 - reads `ops.backup_sets`
 - service `fs(recovery registry)`
@@ -7172,6 +7173,7 @@ read by:
 - (no process): `maintenance::tests::restore_erasure`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::export`
+- process(humaux-maintenance): `maintenance::export::recovery`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
@@ -7203,6 +7205,7 @@ read by:
 
 written by:
 - (no process): `gateway::tests::mcp_forget`
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::restore_erasure`
 
 executed by:
@@ -10001,6 +10004,7 @@ written by:
 - (no process): `adapters::tests::forget_confirm`
 - (no process): `adapters::tests::forget_repo`
 - (no process): `gateway::tests::mcp_forget`
+- (no process): `maintenance::tests::knowledge_export`
 
 executed by:
 
@@ -11185,6 +11189,14 @@ written by:
 executed by:
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
+
+### `private.b2_interrupt`
+read by:
+
+written by:
+
+executed by:
+- (no process): `maintenance::tests::knowledge_export`
 
 ### `private.code_active_snapshots`
 read by:
