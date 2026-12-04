@@ -66,6 +66,8 @@ pub enum Subject {
     Account(Uuid),
     /// Tenant, credential and server-classified operation.
     Operation(Uuid, Uuid, String),
+    /// Tenant and an already-authorized task. Shares the Recall operation tier policy.
+    ExperienceLookupTask(Uuid, Uuid),
 }
 
 impl Subject {
@@ -89,7 +91,7 @@ impl Subject {
             Self::Credential(..) => 1,
             Self::User(..) => 2,
             Self::Account(_) => 3,
-            Self::Operation(..) => 4,
+            Self::Operation(..) | Self::ExperienceLookupTask(..) => 4,
         }
     }
 

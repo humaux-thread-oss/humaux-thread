@@ -5,7 +5,7 @@
 //! Spec: Baseline §15.5; §22; §23; ADR-0130 D7.2
 
 use async_trait::async_trait;
-use humaux_contracts::retrieval_config::RETRIEVAL_CANDIDATE_CAP;
+use humaux_contracts::retrieval_config::{ExperienceLookupBudget, RETRIEVAL_CANDIDATE_CAP};
 use humaux_domain::{
     affect_read::AffectReadFilter, identity::AuthorizationScope, subject::SubjectId,
 };
@@ -455,6 +455,38 @@ pub struct CrossBusinessReference {
     pub recorded_at: OffsetDateTime,
     pub source_business: String,
     pub verification: &'static str,
+}
+
+/// ADR-0096 U2. Caps the ranked prefix using the full serialized response. The caller supplies
+/// its trusted remaining request budget and measures the actual framing used at that boundary.
+pub fn budget_experience_lookup(
+    budget: &ExperienceLookupBudget,
+    items: &[Value],
+    remaining_items: u32,
+    remaining_tokens: u32,
+    mut measure_tokens: impl FnMut(&[u8]) -> Option<u32>,
+) -> Result<Value, ErrorCode> {
+    let mut allowed = 0;
+    let item_limit = budget.max_items().min(remaining_items) as usize;
+    let token_limit = budget.max_tokens().min(remaining_tokens);
+    if token_limit == 0 {
+        return Ok(json!({"items": []}));
+    }
+    for count in 1..=items.len().min(item_limit) {
+        let prefix = json!({"items": &items[..count]});
+        let bytes = serde_json::to_vec(&prefix).map_err(|_| ErrorCode::Internal)?;
+        if bytes.len() > budget.max_bytes() as usize {
+            break;
+        }
+        let Some(tokens) = measure_tokens(&bytes).filter(|tokens| *tokens > 0) else {
+            return Ok(json!({"items": []}));
+        };
+        if tokens > token_limit {
+            break;
+        }
+        allowed = count;
+    }
+    Ok(json!({"items": &items[..allowed]}))
 }
 
 #[async_trait]
@@ -3494,6 +3526,59 @@ mod recall_tests {
     use humaux_domain::identity::{BoundedSet, PrincipalId};
     use humaux_projection::dense::build_dense_filter;
     use std::sync::{Mutex, atomic::AtomicUsize, atomic::Ordering};
+
+    #[test]
+    fn explicit_lookup_budget_retains_only_the_measured_ranked_prefix() {
+        let budget = ExperienceLookupBudget::resolve(&BTreeMap::new()).unwrap();
+        let item =
+            |excerpt: &str| json!({"excerpt": excerpt, "source":{"label":"其他项目·未核验"}});
+        let items = [item("one"), item("two"), item("three"), item("four")];
+        let fit = budget_experience_lookup(&budget, &items, 4, 500, |_| Some(299)).unwrap();
+        assert_eq!(fit, json!({"items": &items[..3]}));
+
+        let measured = budget_experience_lookup(&budget, &items, 4, 500, |bytes| {
+            let wire: Value = serde_json::from_slice(bytes).unwrap();
+            assert_eq!(wire["items"][0]["source"]["label"], "其他项目·未核验");
+            Some(if wire["items"].as_array().unwrap().len() == 1 {
+                300
+            } else {
+                301
+            })
+        })
+        .unwrap();
+        assert_eq!(measured, json!({"items": &items[..1]}));
+    }
+
+    #[test]
+    fn explicit_lookup_budget_honors_remaining_request_budget_and_unknown_measurement() {
+        let budget = ExperienceLookupBudget::resolve(&BTreeMap::new()).unwrap();
+        let items = [json!({"excerpt":"one"}), json!({"excerpt":"two"})];
+        let fit = budget_experience_lookup(&budget, &items, 1, 299, |_| Some(299)).unwrap();
+        assert_eq!(fit, json!({"items": &items[..1]}));
+        let exhausted = budget_experience_lookup(&budget, &items, 2, 299, |_| Some(300)).unwrap();
+        assert_eq!(exhausted, json!({"items": []}));
+        let unknown = budget_experience_lookup(&budget, &items, 2, 300, |_| None).unwrap();
+        assert_eq!(unknown, json!({"items": []}));
+    }
+
+    #[test]
+    fn explicit_lookup_budget_stops_before_the_first_prefix_over_the_byte_ceiling() {
+        let items = [
+            json!({"excerpt":"a"}),
+            json!({"excerpt":"字段超过预算"}),
+            json!({"excerpt":"b"}),
+        ];
+        let limit = serde_json::to_vec(&json!({"items": &items[..1]}))
+            .unwrap()
+            .len();
+        let budget = ExperienceLookupBudget::resolve(&BTreeMap::from([(
+            "experience_lookup.budget.max_bytes".to_owned(),
+            limit.to_string(),
+        )]))
+        .unwrap();
+        let fit = budget_experience_lookup(&budget, &items, 3, 300, |_| Some(1)).unwrap();
+        assert_eq!(fit, json!({"items": &items[..1]}));
+    }
 
     fn clock_after(laps: &[Stage]) -> Value {
         let mut clock = StageClock::start();
