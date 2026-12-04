@@ -1,0 +1,36 @@
+services:
+  startup-fixture:
+    image: python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
+    platform: linux/arm64
+    user: "10102:10101"
+    network_mode: service:postgres
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    command: [python, -B, /startup-fixture.py]
+    volumes:
+      - ./startup_fixture.py:/startup-fixture.py:ro
+      - ${RIG_ROOT:?}/startup-fixture/seed.json:/seed.json:ro
+      - startup-embedding:/tmp
+    healthcheck:
+      test: [CMD, test, -S, /tmp/embedding.sock]
+      interval: 1s
+      timeout: 2s
+      retries: 20
+
+  gateway:
+    environment:
+      HUMAUX_GATEWAY_RETRIEVAL_RPC_SOCKET_PATH: /fixture/embedding.sock
+      HUMAUX_GATEWAY_QDRANT_HOST: 127.0.0.1
+      HUMAUX_GATEWAY_QDRANT_CIDR: 127.0.0.1/32
+      HUMAUX_GATEWAY_CELL_ID: bbdfecca-09e8-4d7a-9cba-e48ccb86d139
+      HUMAUX_GATEWAY_EMBEDDING_DIMENSION: "4"
+      HUMAUX_GATEWAY_EMBEDDING_VERSION: host-fixture-v1
+      HUMAUX_GATEWAY_EMBEDDING_PROVIDER_ID: host-fixture
+      HUMAUX_GATEWAY_EMBEDDING_MODEL_ID: fixed-vector
+      HUMAUX_GATEWAY_EMBEDDING_MODEL_REVISION: "1"
+    volumes:
+      - startup-embedding:/fixture:ro
+
+volumes:
+  startup-embedding:

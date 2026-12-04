@@ -17,6 +17,103 @@ CHAT = "/v1/chat/completions"
 COUNT_TOKENS = MESSAGES + "/count_tokens"
 MAX_BODY = 32 * 1024 * 1024
 CREDENTIAL_HEADERS = {"authorization", "proxy-authorization", "x-api-key", "api-key", "cookie"}
+REFERENCE_FRAME = re.compile(r"\n<humaux-reference-data>\n.*?\n</humaux-reference-data>\n", re.S)
+
+
+def startup_frames(request, host):
+    if host == "H-02":
+        messages = request.get("input")
+        text_type = "input_text"
+    elif host == "H-01":
+        messages = request.get("messages")
+        text_type = "text"
+        if isinstance(messages, list) and request.get("system"):
+            messages = [{"role": "system", "content": request["system"]}, *messages]
+    else:
+        return
+    for index, message in enumerate(messages if isinstance(messages, list) else []):
+        if not isinstance(message, dict):
+            continue
+        role, content = message.get("role"), message.get("content")
+        if host == "H-02" and (role != "developer" or message.get("type") != "message"):
+            continue
+        if isinstance(content, str) and host == "H-01":
+            content = [{"type": "text", "text": content}]
+        for part, block in enumerate(content if isinstance(content, list) else []):
+            if not isinstance(block, dict) or block.get("type") != text_type:
+                continue
+            text = block.get("text")
+            if not isinstance(text, str):
+                continue
+            for match in REFERENCE_FRAME.finditer(text):
+                frame = match.group()
+                if host == "H-01" and f"<system-reminder>\n{frame}\n</system-reminder>" not in text:
+                    continue
+                yield {
+                    "message": index, "part": part, "role": role,
+                    "sha256": hashlib.sha256(frame.encode()).hexdigest(),
+                }
+
+
+def observation_path(receipts, session, sequence):
+    if type(sequence) is not int or not 0 < sequence < 2**64:
+        raise ValueError("missing startup sequence")
+    return receipts.with_name(f"{receipts.name}.{session}.{sequence}.observed")
+
+
+def startup_delivery(receipts, request, received_at):
+    try:
+        rows = [json.loads(line) for line in receipts.read_bytes().splitlines()]
+        prior = [row for row in rows if row.get("hook_event_name", "SessionStart") == "SessionStart"
+                 and row["hook_finished_unix_ns"] <= received_at]
+        hook = prior[-1]
+        cache_key = request.get("prompt_cache_key")
+        if hook["host"] != "H-02" or not isinstance(cache_key, str) or not cache_key:
+            return {"status": "unknown_hook"}
+        session = hashlib.sha256(cache_key.encode()).hexdigest()
+        if session != hook["host_session_sha256"]:
+            return {"status": "unknown_hook"}
+        frames = list(startup_frames(request, hook["host"]))
+        hook_status, source = hook["status"], hook["source"]
+    except (OSError, ValueError, KeyError, IndexError, TypeError):
+        return {"status": "unknown_hook"}
+    keys = ("mode", "host", "host_build", "host_session_sha256", "launch_sha256", "source",
+            "read_request_id", "sequence", "package_sha256", "read_slot_sha256",
+            "hook_output_sha256", "hook_finished_unix_ns", "http_status")
+    observed = {key: hook[key] for key in keys if key in hook}
+    observed["hook_status"] = hook_status
+    expected = hook.get("additional_context_sha256")
+    previous = [row for row in prior[:-1] if row.get("host_session_sha256") == session
+                and row.get("source") == "startup" and row.get("additional_context_sha256") is not None]
+    try:
+        if expected is not None:
+            sequence = hook.get("sequence")
+            if source != "startup" or any(row["additional_context_sha256"] == expected
+                                          and row.get("sequence") != sequence for row in previous):
+                return {"status": "unknown_hook"}
+            marker = observation_path(receipts, session, sequence)
+            status = "mismatch"
+            if len(frames) == 1 and frames[0]["sha256"] == expected:
+                try:
+                    marker.touch(mode=0o600, exist_ok=False)
+                    status = "observed"
+                except FileExistsError:
+                    status = "reused_hook"
+        elif source == "resume":
+            original = previous[-1]
+            sequence = original.get("sequence")
+            if (original["launch_sha256"] != hook["launch_sha256"]
+                    or not observation_path(receipts, session, sequence).is_file()):
+                return {"status": "unknown_hook"}
+            observed["previous_sequence"] = sequence
+            status = ("resume_no_reinjection" if len(frames) <= 1 and all(
+                frame["sha256"] == original["additional_context_sha256"] for frame in frames
+            ) else "unexpected_frame")
+        else:
+            status = "withheld" if not frames else "unexpected_frame"
+    except (OSError, ValueError, KeyError, IndexError):
+        return {"status": "unknown_hook"}
+    return {**observed, "status": status, "frames": frames}
 
 
 def messages(model, text, tool, stream, turn):
@@ -163,7 +260,7 @@ def encode_stream(events):
 
 
 class Recorder(HTTPServer):
-    def __init__(self, port, evidence, scenario):
+    def __init__(self, port, evidence, scenario, startup_receipts=None):
         super().__init__(("127.0.0.1", port), Handler)
         try:
             evidence.mkdir(mode=0o700)
@@ -172,6 +269,7 @@ class Recorder(HTTPServer):
             raise
         self.evidence = evidence
         self.scenario = scenario
+        self.startup_receipts = startup_receipts
         self.requests = 0
         self.turns = 0
 
@@ -193,17 +291,23 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def record(self, raw, turn):
+    def record(self, raw, turn, request=None):
         received = time.time_ns()
         self.server.requests += 1
         stem = f"{self.server.requests:04}"
         (self.server.evidence / f"{stem}.body").write_bytes(raw)
-        (self.server.evidence / f"{stem}.json").write_text(json.dumps({
-            "method": self.command, "target": self.path, "turn": turn, "received_unix_ns": received,
+        metadata = {
+            "request_id": stem, "method": self.command, "target": self.path,
+            "turn": turn, "received_unix_ns": received,
             "body_sha256": hashlib.sha256(raw).hexdigest(),
             "headers": [(name, value) for name, value in self.headers.raw_items()
                         if name.lower() not in CREDENTIAL_HEADERS],
-        }, indent=2) + "\n", encoding="utf-8")
+        }
+        if turn == 1 and self.server.startup_receipts is not None:
+            metadata["startup_delivery"] = startup_delivery(self.server.startup_receipts, request, received)
+        (self.server.evidence / f"{stem}.json").write_text(
+            json.dumps(metadata, indent=2) + "\n", encoding="utf-8",
+        )
 
     def do_GET(self):
         if urlsplit(self.path).path != "/v1/models":
@@ -243,7 +347,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         self.server.turns += 1
         turn = self.server.turns
-        self.record(raw, turn)
+        self.record(raw, turn, request)
         scenario = self.server.scenario
         tool = scenario.get("tool") if turn == 1 else None
         if tool:
@@ -274,9 +378,10 @@ def main():
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--scenario", type=Path, required=True)
     parser.add_argument("--evidence", type=Path, required=True)
+    parser.add_argument("--startup-receipts", type=Path)
     args = parser.parse_args()
     os.umask(0o077)
-    with Recorder(args.port, args.evidence, read_scenario(args.scenario)) as server:
+    with Recorder(args.port, args.evidence, read_scenario(args.scenario), args.startup_receipts) as server:
         print(f"http://127.0.0.1:{server.server_port}", flush=True)
         try:
             server.serve_forever()
