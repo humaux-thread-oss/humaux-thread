@@ -1439,3 +1439,21 @@ basis = "map:514 staging.*; FK closure: parent of control.anonymous_source_linea
 class = "KNOWLEDGE"
 owner = "M20"
 basis = "map:514 staging.*; M23 D5 + ADR-0121 D-A amendment (M23-2 fix 1): trigger parent of the assessed branch of 0126 (:97-106, :113-119, raise :121-126), fired by :197/:201; the restored withdraw/revoke and the set_null UPDATE need it; FKs only to KNOWLEDGE (control.tenants, control.anonymous_source_lineage)"
+
+["control.erasure_retirement_proofs"]
+class = "EXCLUDED"
+owner = "M19"
+basis = "ADR-0121 D-E.1"
+reason = "authoritative proof is independently published as a signed fenced acknowledgment"
+
+["control.recovered_operation_keys"]
+class = "EXCLUDED"
+owner = "M06"
+basis = "ADR-0121 D-E.1"
+reason = "restore reconstructs the occupancy barrier from independently signed retirements"
+
+["control.recovered_usage_keys"]
+class = "EXCLUDED"
+owner = "M04"
+basis = "ADR-0121 D-E.1"
+reason = "restore reconstructs the occupancy barrier from independently signed retirements"

@@ -1,8 +1,8 @@
 //! `maintenance::export` — one-shot knowledge export rehearsal (DR-01a).
 //! Depends-on: crates=[humaux-testkit, postgres, serde_json, toml, uuid]; services=[PostgreSQL(owner) r=[ops.schema_migrations, control.partition_registry, staging.contribution_candidates, control.deletion_requests, control.erasure_journal_v2, control.erasure_journal_v2_head] x=[control.partition_create_month, control.scratch_apply_identity, control.scratch_identity_checkpoint, control.scratch_identity_cutover, control.stage_scratch_erasure_checkpoint],
 //!   PostgreSQL(role_maintenance) x=[control.replay_erasure_journal], subprocess(pg_dump), subprocess(pg_restore), subprocess(pg_ctl), subprocess(initdb), subprocess(humaux-maintenance), subprocess(sha256sum), subprocess(df)];
-//!   env=[HUMAUX_TEST_PG_DSN, LC_ALL, PATH, PGCONNECT_TIMEOUT, PGDATABASE, PGHOST, PGPORT, PGUSER, TZ]; modules=[maintenance::export::restricted, maintenance::main]
-//! Called-by: [maintenance::export::restricted, maintenance::main]
+//!   env=[HUMAUX_TEST_PG_DSN, LC_ALL, PATH, PGCONNECT_TIMEOUT, PGDATABASE, PGHOST, PGPORT, PGUSER, TZ]; modules=[maintenance::export::restricted, maintenance::export::retirement, maintenance::main]
+//! Called-by: [maintenance::export::restricted, maintenance::export::retirement, maintenance::main]
 //! Invariants: [source is explicitly synthetic and socket-only; scratch schema is rebuilt from the embedded migrations; publication follows fenced replay]
 //! Spec: ADR-0121 D-D, D-E, D-F, D-I
 use std::collections::{BTreeMap, BTreeSet};
@@ -20,6 +20,7 @@ use uuid::Uuid;
 use crate::{Args, Failure, Output, Result};
 
 mod restricted;
+mod retirement;
 
 const CATALOG: &str = include_str!("../../../docs/architecture/backup_catalog.toml");
 const DATABASE_MARKER: &str = "humaux-dr-01a-synthetic";
@@ -447,7 +448,7 @@ fn publish_checked(args: &Args, restore: bool) -> Result<Output> {
     let mut fence = source
         .transaction()
         .map_err(|_| fail("cannot fence erasure confirmations"))?;
-    let replay = Replay::capture(&mut fence)?;
+    let replay = Replay::capture(&mut fence, args, &root)?;
     let manifest = check_restricted(args, &path, Some(&mut fence), Some(&replay))?;
     if sha256(&path.join("manifest.json"))? != pin {
         return Err(fail(
@@ -720,14 +721,29 @@ struct Replay {
     cutover: JournalHead,
     confirmations: Vec<Uuid>,
     records: Value,
+    retirements: Option<Value>,
+}
+
+fn confirmation_fence(source: &mut Transaction<'_>) -> Result<()> {
+    source.batch_execute(
+        "LOCK TABLE control.deletion_requests, control.erasure_journal_v2_head IN SHARE MODE NOWAIT"
+    ).map_err(|_| fail("cannot fence erasure confirmations"))
+}
+
+pub(crate) fn retirement_cutover(args: &Args) -> Result<Output> {
+    let mut source =
+        open_identity_source(args)?.ok_or_else(|| fail("missing fenced cutover source"))?;
+    let mut fence = source
+        .transaction()
+        .map_err(|_| fail("cannot fence retirement cutover"))?;
+    confirmation_fence(&mut fence)?;
+    let head = journal_head(&mut fence)?;
+    Ok(Output::ok(retirement::capture(&mut fence, &head)?))
 }
 
 impl Replay {
-    fn capture(source: &mut Transaction<'_>) -> Result<Self> {
-        // ADR-0121 D-E: fence both confirming writes and the independently read request inventory.
-        source.batch_execute(
-            "LOCK TABLE control.deletion_requests, control.erasure_journal_v2_head IN SHARE MODE NOWAIT"
-        ).map_err(|_| fail("cannot fence erasure confirmations"))?;
+    fn capture(source: &mut Transaction<'_>, args: &Args, root: &Path) -> Result<Self> {
+        confirmation_fence(source)?;
         let cutover = journal_head(source)?;
         let inventory = source.query_one(
             "SELECT COALESCE(array_agg(deletion_request_id ORDER BY deletion_request_id), ARRAY[]::uuid[]),
@@ -735,11 +751,15 @@ impl Replay {
              FROM control.deletion_requests WHERE logical_deleted_at IS NOT NULL",
             &[],
         ).map_err(|_| fail("missing authoritative confirmation inventory"))?;
-        if inventory.get::<_, bool>(1) {
-            return Err(fail(
-                "retired key occupancy is unproved for EVIDENCE_CLOSURE",
-            ));
-        }
+        let retirements = if inventory.get::<_, bool>(1)
+            || args.get("--retirement-registry").is_some()
+            || args.get("--retirement-signer").is_some()
+        {
+            let expected = retirement::capture(source, &cutover)?;
+            Some(retirement::admit(args, root, &expected)?)
+        } else {
+            None
+        };
         let records = source
             .query_one(
                 "SELECT COALESCE(jsonb_agg(to_jsonb(j) ORDER BY record_no), '[]'::jsonb)
@@ -752,6 +772,7 @@ impl Replay {
             cutover,
             confirmations: inventory.get(0),
             records,
+            retirements,
         })
     }
 
@@ -772,6 +793,9 @@ impl Replay {
             ],
         )
         .map_err(|_| fail("cannot stage independent scratch erasure checkpoints"))?;
+        if let Some(proofs) = &self.retirements {
+            retirement::stage(&mut txn, proofs, &self.records)?;
+        }
         // dep: PostgreSQL(role_maintenance) — ADR-0121 D-E replays with the production door's role.
         txn.batch_execute("SET LOCAL ROLE role_maintenance")
             .map_err(|_| fail("cannot assume scratch maintenance role"))?;

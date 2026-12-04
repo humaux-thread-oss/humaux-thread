@@ -112,10 +112,11 @@ backup check|run|verify [--label SET]|status | \
 backup export --socket DIR --database DB --output-root DIR [--restricted-authority DIR [--scratch-publication]] | \
 backup verify-restricted --candidate DIR --restricted-authority DIR \
   [--identity-source-socket DIR --identity-source-database DB] | \
+backup retirement-cutover --identity-source-socket DIR --identity-source-database DB | \
 backup publish --candidate DIR --output-root DIR --restricted-authority DIR --manifest-pin SHA256 \
-  --identity-source-socket DIR --identity-source-database DB | \
+  --identity-source-socket DIR --identity-source-database DB [--retirement-registry DIR --retirement-signer CERT] | \
 restore knowledge --from DIR --output-root DIR --restricted-authority DIR \
-  --identity-source-socket DIR --identity-source-database DB | \
+  --identity-source-socket DIR --identity-source-database DB [--retirement-registry DIR --retirement-signer CERT] | \
 restore drill --evidence FILE [--drill-id ID] | restore drill --destroy-stale | \
 restore pitr --compose-file FILE --project P (--target end | --target-time TS | --target-backup LABEL) --evidence FILE | \
 migrate [--migrations-dir DIR] [--dsn URL] [--through ID] [--allow-live-sessions] | rls-check [--spec PATH] [--dsn URL] | \
@@ -830,6 +831,11 @@ async fn run(args: Args) -> Result<Output> {
             tokio::task::spawn_blocking(move || export::verify_restricted(&args))
                 .await
                 .map_err(|_| Failure::Infra("restricted scratch worker failed".to_owned()))?
+        }
+        ["backup", "retirement-cutover"] => {
+            tokio::task::spawn_blocking(move || export::retirement_cutover(&args))
+                .await
+                .map_err(|_| Failure::Infra("retirement cutover worker failed".to_owned()))?
         }
         ["backup", "publish"] | ["restore", "knowledge"] => {
             let restore = words[0] == "restore";

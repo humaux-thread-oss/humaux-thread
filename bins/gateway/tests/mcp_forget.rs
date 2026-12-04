@@ -1,8 +1,8 @@
 //! `gateway::tests::mcp_forget` — G-M19-2/G-M19-3 over real loopback MCP (§33.10; §37.2).
 //! Depends-on: crates=[axum, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-protocol,
 //!   humaux-testkit, postgres, serde_json, tokio, uuid]; services=[HTTP(gateway), PostgreSQL(owner)
-//!   r=[control.audit_events, control.confirm_tokens, control.deletion_requests, control.deletion_targets, control.entitlement_snapshots, control.erasure_ledger, control.operation_receipts, control.quota_windows, control.usage_reservations, ops.deletion_plan_steps, ops.memory_lifecycle_events, ops.outbox, private.evidence_objects, private.events, private.identity_note_materializations, private.memory_evidence, private.memory_records, private.memory_version_anchors, private.note_heads, projection.stream_log]
-//!   w=[control.api_keys, control.confirm_tokens, control.deletion_requests, control.deletion_targets, control.erasure_ledger, control.operation_receipts, control.usage_reservations, ops.deletion_plan_steps, ops.maintenance_receipts, ops.memory_lifecycle_events, private.artifacts, private.context_bindings, private.event_identity, private.evidence_objects, private.evidence_sources, private.memory_consolidation_runs, private.memory_evidence, private.memory_records, private.memory_rollup_sources, private.memory_rollups, private.memory_version_anchors, private.note_heads, projection.private_memory_points, projection.stream_checkpoints] x=[private.distill_output_identity, private.guard_erased_evidence_anchor, private.purge_evidence_closure, private.refuse_note_anchor_purge], PostgreSQL(role_gateway) w=[control.confirm_tokens] x=[control.deletion_request_freeze], PostgreSQL(role_maintenance) r=[control.deletion_requests, ops.deletion_plan_steps] x=[control.purge_deletion_request, control.sweep_confirm_tokens, ops.record_deletion_plan_step], PostgreSQL(role_migration_owner)]; env=[HUMAUX_GATEWAY_PG_DSN, HUMAUX_MAINTENANCE_PG_DSN, HUMAUX_TEST_PG_DSN];
+//!   r=[control.audit_events, control.confirm_tokens, control.deletion_requests, control.deletion_targets, control.entitlement_snapshots, control.erasure_ledger, control.erasure_retirement_proofs, control.operation_receipts, control.quota_windows, control.usage_reservations, ops.deletion_plan_steps, ops.memory_lifecycle_events, ops.outbox, private.evidence_objects, private.events, private.identity_note_materializations, private.memory_evidence, private.memory_records, private.memory_version_anchors, private.note_heads, projection.stream_log]
+//!   w=[control.api_keys, control.confirm_tokens, control.deletion_requests, control.deletion_targets, control.erasure_ledger, control.operation_receipts, control.recovered_operation_keys, control.recovered_usage_keys, control.usage_reservations, ops.deletion_plan_steps, ops.maintenance_receipts, ops.memory_lifecycle_events, private.artifacts, private.context_bindings, private.event_identity, private.evidence_objects, private.evidence_sources, private.memory_consolidation_runs, private.memory_evidence, private.memory_records, private.memory_rollup_sources, private.memory_rollups, private.memory_version_anchors, private.note_heads, projection.private_memory_points, projection.stream_checkpoints] x=[private.distill_output_identity, private.guard_erased_evidence_anchor, private.purge_evidence_closure, private.refuse_note_anchor_purge], PostgreSQL(role_gateway) w=[control.confirm_tokens] x=[control.deletion_request_freeze], PostgreSQL(role_maintenance) r=[control.deletion_requests, ops.deletion_plan_steps] x=[control.purge_deletion_request, control.sweep_confirm_tokens, ops.record_deletion_plan_step], PostgreSQL(role_migration_owner)]; env=[HUMAUX_GATEWAY_PG_DSN, HUMAUX_MAINTENANCE_PG_DSN, HUMAUX_TEST_PG_DSN];
 //!   modules=[adapters::postgres, adapters::quota_repo, adapters::tests::support::operation_receipt_fixture, application::forget, contracts::retrieval_config,
 //!   domain::confirm, domain::context, domain::dataclass, domain::error, domain::evidence, domain::identity, gateway::context, gateway::bootstrap, gateway::guard, gateway::limiter,
 //!   gateway::mcp_application, gateway::remember, humaux-testkit, protocol::edge, protocol::mcp, protocol::mcp_catalog, testkit::disposable]
@@ -2496,6 +2496,126 @@ fn concurrent_retired_retries_have_identical_wire_body() {
             assert_eq!(ledger_settlement(&mut h, reservation), settled);
         },
     );
+}
+
+#[test]
+fn retirement_proof_is_atomic_and_recovered_keys_close_real_retry_entries() {
+    run_db_fixture::<Fixture, _>(
+        "retirement_proof_is_atomic_and_recovered_keys_close_real_retry_entries",
+        |mut h| {
+            pg19(&mut h);
+            let rig = Rig::new(&mut h);
+            let (args, request, reservation) = prepare_retry_retirement(&mut h, &rig);
+            let settled = ledger_settlement(&mut h, reservation);
+            let tenant = h.tenant_id;
+            let mut maintenance = purge_connection("HUMAUX_MAINTENANCE_PG_DSN");
+            let mut rollback = maintenance.transaction().unwrap();
+            set_purge_tenant(&mut rollback, tenant).unwrap();
+            assert_eq!(
+                rollback
+                    .query_one("SELECT control.purge_deletion_request($1)", &[&request])
+                    .unwrap()
+                    .get::<_, String>(0),
+                "PG_PURGED"
+            );
+            assert_eq!(retirement_proofs(&mut h, reservation), json!([]));
+            rollback.rollback().unwrap();
+            assert_eq!(retirement_proofs(&mut h, reservation), json!([]));
+            assert_eq!(ledger_settlement(&mut h, reservation), settled);
+
+            assert_eq!(
+                purge(&mut maintenance, tenant, request).unwrap(),
+                "PG_PURGED"
+            );
+            let proofs = retirement_proofs(&mut h, reservation);
+            assert_eq!(proofs.as_array().unwrap().len(), 1);
+            let proof = &proofs[0];
+            assert_eq!(proof["deletion_request"], json!(request));
+            assert_eq!(proof["principal_id"], json!(rig.principal_id));
+            assert_eq!(proof["scope_id"], json!(h.workspace_id));
+            assert_eq!(proof["idempotency_key"], args["idempotency_key"]);
+            assert_eq!(proof["units"], settled[1]["units"]);
+            assert_eq!(proof["finished_at"], settled[1]["finished_at"]);
+            assert!(proof.get("request_fingerprint").is_none());
+            assert_eq!(ledger_settlement(&mut h, reservation), settled);
+            assert_eq!(
+                purge(&mut maintenance, tenant, request).unwrap(),
+                "PG_ALREADY_PURGED"
+            );
+            assert_eq!(retirement_proofs(&mut h, reservation), proofs);
+            assert_recovered_retry(&mut h, &rig, args, reservation, proof);
+        },
+    );
+}
+
+fn retirement_proofs(h: &mut Handle, reservation: Uuid) -> Value {
+    h.admin
+        .query_one(
+            "SELECT COALESCE(jsonb_agg(to_jsonb(p)), '[]'::jsonb)
+             FROM control.erasure_retirement_proofs p WHERE reservation_id=$1",
+            &[&reservation],
+        )
+        .unwrap()
+        .get(0)
+}
+
+fn assert_recovered_retry(
+    h: &mut Handle,
+    rig: &Rig,
+    mut args: Value,
+    reservation: Uuid,
+    proof: &Value,
+) {
+    let usage_key: Uuid = serde_json::from_value(proof["request_id"].clone()).unwrap();
+    let mut fixture = h.admin.transaction().unwrap();
+    fixture.execute(
+        "INSERT INTO control.recovered_operation_keys
+         SELECT tenant_id, principal_id, scope_kind, scope_id, operation, idempotency_key, retirement_event
+           FROM control.erasure_retirement_proofs WHERE reservation_id=$1",
+        &[&reservation],
+    ).unwrap();
+    fixture.execute(
+        "INSERT INTO control.recovered_usage_keys
+         SELECT tenant_id, request_id, principal_id, operation, scope_kind, scope_id, reservation_id, retirement_event
+           FROM control.erasure_retirement_proofs WHERE reservation_id=$1",
+        &[&reservation],
+    ).unwrap();
+    // ADR-0121 D-E.1: reproduce the absence of the C7-excluded tables for this test pair.
+    assert_eq!(
+        fixture
+            .execute(
+                "DELETE FROM control.operation_receipts WHERE reservation_id=$1",
+                &[&reservation],
+            )
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        fixture
+            .execute(
+                "DELETE FROM control.usage_reservations WHERE reservation_id=$1",
+                &[&reservation],
+            )
+            .unwrap(),
+        1
+    );
+    fixture.commit().unwrap();
+
+    let footprint = ordinary_retry_footprint(h, rig.principal_id);
+    assert_retired_wire(&h.rt.block_on(call_tool(
+        rig.address,
+        &rig.bearer,
+        "remember",
+        args.clone(),
+    )));
+    assert_retired_reserve(h, rig, usage_key, &"c".repeat(64));
+    assert_eq!(ordinary_retry_footprint(h, rig.principal_id), footprint);
+
+    args["idempotency_key"] = json!(Uuid::now_v7());
+    let next =
+        h.rt.block_on(call_tool(rig.address, &rig.bearer, "remember", args));
+    assert_eq!(next.0, 200);
+    assert!(structured(&next).get("evidence_id").is_some());
 }
 
 fn assert_closed_retirement_marker(

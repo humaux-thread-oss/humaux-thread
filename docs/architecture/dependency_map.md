@@ -289,6 +289,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `adapters::operation_receipt`
 - reads `control.memberships`
+- reads `control.recovered_operation_keys`
 - reads `control.tenants`
 - reads `control.users`
 - reads `private.evidence_objects`
@@ -372,6 +373,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `Qdrant(*)`
 
 #### `adapters::quota_repo`
+- reads `control.recovered_usage_keys`
 - writes `control.quota_windows`
 - writes `control.usage_reservations`
 - executes `control.issue_quota_window`
@@ -810,6 +812,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `control.erasure_journal_v2_head`
 - reads `control.erasure_ledger`
 - reads `control.erasure_replay_checkpoint`
+- reads `control.erasure_retirement_proofs`
 - reads `control.mcp_connection_policies`
 - reads `control.mcp_connection_rules`
 - reads `control.mcp_group_members`
@@ -837,6 +840,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `control.reasoning_route_domain_receipts`
 - reads `control.reasoning_route_policies`
 - reads `control.reasoning_route_profile_receipts`
+- reads `control.recovered_operation_keys`
+- reads `control.recovered_usage_keys`
 - reads `control.recovery_codes`
 - reads `control.retention_policies`
 - reads `control.sessions`
@@ -1677,6 +1682,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `adapters::public_outbox_port`
 
 #### `adapters::quota_repo`
+- reads `control.recovered_usage_keys`
 - writes `control.quota_windows`
 - writes `control.usage_reservations`
 - executes `control.issue_quota_window`
@@ -1822,6 +1828,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `adapters::public_outbox_port`
 
 #### `adapters::quota_repo`
+- reads `control.recovered_usage_keys`
 - writes `control.quota_windows`
 - writes `control.usage_reservations`
 - executes `control.issue_quota_window`
@@ -2254,6 +2261,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `adapters::operation_receipt`
 - reads `control.memberships`
+- reads `control.recovered_operation_keys`
 - reads `control.tenants`
 - reads `control.users`
 - reads `private.evidence_objects`
@@ -2311,6 +2319,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `Qdrant(*)`
 
 #### `adapters::quota_repo`
+- reads `control.recovered_usage_keys`
 - writes `control.quota_windows`
 - writes `control.usage_reservations`
 - executes `control.issue_quota_window`
@@ -3276,6 +3285,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `adapters::operation_receipt`
 - reads `control.memberships`
+- reads `control.recovered_operation_keys`
 - reads `control.tenants`
 - reads `control.users`
 - reads `private.evidence_objects`
@@ -3381,6 +3391,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `Qdrant(*)`
 
 #### `adapters::quota_repo`
+- reads `control.recovered_usage_keys`
 - writes `control.quota_windows`
 - writes `control.usage_reservations`
 - executes `control.issue_quota_window`
@@ -3885,6 +3896,20 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `subprocess(restricted key provider)`
 - service `subprocess(sha256sum)`
 
+#### `maintenance::export::retirement`
+- reads `control.audit_events`
+- reads `control.deletion_requests`
+- reads `control.deletion_targets`
+- reads `control.erasure_retirement_proofs`
+- reads `control.operation_receipts`
+- reads `control.usage_reservations`
+- reads `ops.outbox`
+- executes `control.stage_scratch_retirements`
+- service `fs(retirement registry)`
+- service `PostgreSQL(owner)`
+- service `PostgreSQL(role_migration_owner)`
+- service `subprocess(openssl)`
+
 #### `maintenance::health_serve`
 - executes `ops.health_snapshot`
 - env `HUMAUX_MAINTENANCE_HEALTH_SAMPLE_SECONDS`
@@ -3977,6 +4002,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `control.erasure_journal_v2_head`
 - reads `control.erasure_ledger`
 - reads `control.erasure_replay_checkpoint`
+- reads `control.erasure_retirement_proofs`
 - reads `control.mcp_connection_policies`
 - reads `control.mcp_connection_rules`
 - reads `control.mcp_group_members`
@@ -4004,6 +4030,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `control.reasoning_route_domain_receipts`
 - reads `control.reasoning_route_policies`
 - reads `control.reasoning_route_profile_receipts`
+- reads `control.recovered_operation_keys`
+- reads `control.recovered_usage_keys`
 - reads `control.recovery_codes`
 - reads `control.retention_policies`
 - reads `control.sessions`
@@ -4718,6 +4746,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `adapters::operation_receipt`
 - reads `control.memberships`
+- reads `control.recovered_operation_keys`
 - reads `control.tenants`
 - reads `control.users`
 - reads `private.evidence_objects`
@@ -4779,6 +4808,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `Qdrant(*)`
 
 #### `adapters::quota_repo`
+- reads `control.recovered_usage_keys`
 - writes `control.quota_windows`
 - writes `control.usage_reservations`
 - executes `control.issue_quota_window`
@@ -5275,6 +5305,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `adapters::public_outbox_port`
 
 #### `adapters::quota_repo`
+- reads `control.recovered_usage_keys`
 - writes `control.quota_windows`
 - writes `control.usage_reservations`
 - executes `control.issue_quota_window`
@@ -5653,6 +5684,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `adapters::operation_receipt`
 - reads `control.memberships`
+- reads `control.recovered_operation_keys`
 - reads `control.tenants`
 - reads `control.users`
 - reads `private.evidence_objects`
@@ -5736,6 +5768,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `Qdrant(*)`
 
 #### `adapters::quota_repo`
+- reads `control.recovered_usage_keys`
 - writes `control.quota_windows`
 - writes `control.usage_reservations`
 - executes `control.issue_quota_window`
@@ -6475,10 +6508,12 @@ read by:
 - (no process): `private-worker::tests::derived_dispatch_e2e`
 - process(cargo-xtask): `xtask::e2e_onboard`
 - process(cargo-xtask): `xtask::e2e_seed`
+- process(humaux-maintenance): `maintenance::export::retirement`
 
 written by:
 - (no process): `adapters::tests::membership_lifecycle`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::partitions`
 
 executed by:
@@ -6898,6 +6933,7 @@ read by:
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::forget_repo`
 - process(humaux-maintenance): `maintenance::export`
+- process(humaux-maintenance): `maintenance::export::retirement`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
@@ -6906,6 +6942,7 @@ written by:
 - (no process): `adapters::tests::forget_race`
 - (no process): `adapters::tests::forget_repo`
 - (no process): `gateway::tests::mcp_forget`
+- (no process): `maintenance::tests::knowledge_export`
 
 executed by:
 
@@ -6914,6 +6951,7 @@ read by:
 - (no process): `gateway::tests::mcp_forget`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::forget_repo`
+- process(humaux-maintenance): `maintenance::export::retirement`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
@@ -6922,6 +6960,7 @@ written by:
 - (no process): `adapters::tests::forget_race`
 - (no process): `adapters::tests::forget_repo`
 - (no process): `gateway::tests::mcp_forget`
+- (no process): `maintenance::tests::knowledge_export`
 
 executed by:
 
@@ -7111,12 +7150,14 @@ executed by:
 
 ### `control.erasure_journal_v2_head`
 read by:
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::restore_erasure`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::export`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
+- (no process): `maintenance::tests::knowledge_export`
 
 executed by:
 
@@ -7140,6 +7181,19 @@ read by:
 
 written by:
 - (no process): `maintenance::tests::restore_erasure`
+
+executed by:
+
+### `control.erasure_retirement_proofs`
+read by:
+- (no process): `gateway::tests::mcp_forget`
+- (no process): `maintenance::tests::knowledge_export`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::export::retirement`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+- (no process): `maintenance::tests::knowledge_export`
 
 executed by:
 
@@ -7696,14 +7750,17 @@ read by:
 - (no process): `adapters::tests::operation_receipts`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `gateway::tests::mcp_forget`
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `private-worker::tests::m29_attribution_e2e`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::export::retirement`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::mcp_gateway`
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::partitions`
 - process(cargo-xtask): `adapters::operation_receipt`
 - process(cargo-xtask): `xtask::e2e_seed`
@@ -8131,6 +8188,7 @@ written by:
 - (no process): `adapters::tests::quota_and_rate`
 - (no process): `adapters::tests::support::governance_ops`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::partitions`
 - (no process): `maintenance::tests::serve`
 - process(cargo-xtask): `adapters::quota_repo`
@@ -8392,6 +8450,41 @@ written by:
 executed by:
 - (no process): `public-pool::notice`
 
+### `control.recovered_operation_keys`
+read by:
+- (no process): `maintenance::tests::knowledge_export`
+- process(cargo-xtask): `adapters::operation_receipt`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-gateway): `adapters::operation_receipt`
+- process(humaux-maintenance): `adapters::operation_receipt`
+- process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::operation_receipt`
+- process(humaux-retrieval-worker): `adapters::operation_receipt`
+
+written by:
+- (no process): `gateway::tests::mcp_forget`
+
+executed by:
+
+### `control.recovered_usage_keys`
+read by:
+- (no process): `maintenance::tests::knowledge_export`
+- process(cargo-xtask): `adapters::quota_repo`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-admin): `adapters::quota_repo`
+- process(humaux-consolidation-worker): `adapters::quota_repo`
+- process(humaux-gateway): `adapters::quota_repo`
+- process(humaux-maintenance): `adapters::quota_repo`
+- process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::quota_repo`
+- process(humaux-public-worker): `adapters::quota_repo`
+- process(humaux-retrieval-worker): `adapters::quota_repo`
+
+written by:
+- (no process): `gateway::tests::mcp_forget`
+
+executed by:
+
 ### `control.recovery_codes`
 read by:
 - (no process): `adapters::tests::credential_grants`
@@ -8445,6 +8538,7 @@ read by:
 written by:
 
 executed by:
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::restore_erasure`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::export`
@@ -8693,6 +8787,15 @@ written by:
 executed by:
 - (no process): `maintenance::tests::knowledge_export`
 - process(humaux-maintenance): `maintenance::export`
+
+### `control.stage_scratch_retirements`
+read by:
+
+written by:
+
+executed by:
+- (no process): `maintenance::tests::knowledge_export`
+- process(humaux-maintenance): `maintenance::export::retirement`
 
 ### `control.subscription_events`
 read by:
@@ -8946,7 +9049,9 @@ read by:
 - (no process): `gateway::tests::continuity_get`
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::mcp_gateway`
+- (no process): `maintenance::tests::knowledge_export`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::export::retirement`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
@@ -8954,6 +9059,7 @@ written by:
 - (no process): `adapters::tests::support::governance_ops`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `gateway::tests::mcp_forget`
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::partitions`
 - (no process): `maintenance::tests::serve`
 - process(cargo-xtask): `adapters::quota_repo`
@@ -10401,6 +10507,7 @@ read by:
 - process(humaux-maintenance): `adapters::remember`
 - process(humaux-maintenance): `adapters::retrieve`
 - process(humaux-maintenance): `adapters::stream_repo`
+- process(humaux-maintenance): `maintenance::export::retirement`
 - process(humaux-maintenance): `maintenance::rls_check`
 - process(humaux-private-worker): `adapters::context_repo`
 - process(humaux-private-worker): `adapters::distill_repo`
@@ -10458,6 +10565,7 @@ written by:
 - (no process): `gateway::tests::read_decoupling`
 - (no process): `gateway::tests::semantic_recall_wiring`
 - (no process): `maintenance::tests::drill`
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::measure`
 - (no process): `maintenance::tests::onboarding`
 - (no process): `maintenance::tests::retention`
@@ -11544,12 +11652,21 @@ executed by:
 - process(humaux-private-worker): `adapters::contribution_execution_repo`
 - process(humaux-retrieval-worker): `adapters::contribution_execution_repo`
 
+### `private.erasure_journal_v2_record_hash`
+read by:
+
+written by:
+
+executed by:
+- (no process): `maintenance::tests::knowledge_export`
+
 ### `private.erasure_journal_v2_target_hash`
 read by:
 
 written by:
 
 executed by:
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::restore_erasure`
 
 ### `private.event_identity`
@@ -15362,6 +15479,7 @@ executed by:
 - `maintenance::drill`
 - `maintenance::export`
 - `maintenance::export::restricted`
+- `maintenance::export::retirement`
 - `maintenance::retention`
 - `maintenance::roles`
 - `maintenance::switch_visible`
@@ -15630,6 +15748,7 @@ executed by:
 - `maintenance::tests::backup`
 - `maintenance::tests::billing_legacy_migration`
 - `maintenance::tests::i4_scan`
+- `maintenance::tests::knowledge_export`
 - `maintenance::tests::measure`
 - `maintenance::tests::onboarding`
 - `maintenance::tests::partition_pg_facts`
@@ -15660,6 +15779,8 @@ executed by:
 - `adapters::tests::serving_repo`
 - `gateway::tests::mcp_forget`
 - `gateway::tests::service_credentials`
+- `maintenance::export::retirement`
+- `maintenance::tests::knowledge_export`
 - `maintenance::tests::partition_pg_facts`
 - `maintenance::tests::partitions`
 - `maintenance::tests::retention`
@@ -15854,6 +15975,9 @@ executed by:
 ### `fs(restricted envelope)`
 - `maintenance::export::restricted`
 
+### `fs(retirement registry)`
+- `maintenance::export::retirement`
+
 ### `fs(statvfs of the DR paths)`
 - `maintenance::serve`
 
@@ -15993,6 +16117,9 @@ executed by:
 
 ### `subprocess(oauth_flow)`
 - `gateway::tests::oauth_flow`
+
+### `subprocess(openssl)`
+- `maintenance::export::retirement`
 
 ### `subprocess(pg_ctl)`
 - `maintenance::export`
@@ -20241,6 +20368,7 @@ why: statvfs(3) for the DR_EVIDENCE live free bytes in process — the distroles
 modules naming it:
 - `maintenance::erasure_journal`
 - `maintenance::export::restricted`
+- `maintenance::export::retirement`
 - `maintenance::serve`
 - `tests`
 
@@ -20255,6 +20383,7 @@ modules naming it:
 - `maintenance::erasure_journal`
 - `maintenance::export`
 - `maintenance::export::restricted`
+- `maintenance::export::retirement`
 - `maintenance::health_serve`
 - `maintenance::main`
 - `maintenance::rebuild_cli`
@@ -20344,6 +20473,7 @@ modules naming it:
 - `maintenance::bootstrap`
 - `maintenance::export`
 - `maintenance::export::restricted`
+- `maintenance::export::retirement`
 - `maintenance::migrate`
 - `maintenance::projection_serve`
 - `maintenance::rls_check`
@@ -20444,6 +20574,7 @@ modules naming it:
 - `maintenance::erasure_journal`
 - `maintenance::export`
 - `maintenance::export::restricted`
+- `maintenance::export::retirement`
 - `maintenance::health_serve`
 - `maintenance::main`
 - `maintenance::rebuild_cli`
