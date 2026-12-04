@@ -6,6 +6,7 @@ from pathlib import Path
 import tempfile
 from threading import Thread
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
 from package import Refused, activate, digest, encode, hook_frames, publish_test
@@ -119,6 +120,47 @@ class HookTransport(unittest.TestCase):
                 self.assertEqual(calls[2]["registration"], calls[1]["registration"])
                 self.assertEqual(calls[0]["claim"], self.plan["claim"])
 
+    def test_codebuddy_missing_cwd_uses_registered_environment(self):
+        del self.event["cwd"]
+        plan = {**self.plan, "host": "H-11"}
+        with patch.dict(os.environ, {"CODEBUDDY_PROJECT_DIR": str(self.root)}):
+            wire, _ = session_start(self.event, plan, "dummy-key")
+        self.assertIn("nonce-b8d31", json.loads(wire)["hookSpecificOutput"]["additionalContext"])
+        self.assertEqual([message["operation"] for _, _, message in self.server.calls],
+                         ["begin", "read"])
+
+    def test_missing_cwd_without_registered_source_refuses_before_http(self):
+        del self.event["cwd"]
+        with patch.dict(os.environ, {"CODEBUDDY_PROJECT_DIR": str(self.root)}):
+            with self.assertRaisesRegex(Refused, "invalid startup directory"):
+                session_start(self.event, self.plan, "dummy-key")
+        self.assertEqual(self.server.calls, [])
+
+    def test_codebuddy_relative_or_empty_fallback_refuses_before_http(self):
+        del self.event["cwd"]
+        self.server.blocked = "begin"
+        for cwd in (".", ""):
+            with self.subTest(cwd=cwd):
+                plan = {**self.plan, "host": "H-11", "cwd": os.getcwd()}
+                with patch.dict(os.environ, {"CODEBUDDY_PROJECT_DIR": cwd}):
+                    with self.assertRaisesRegex(Refused, "invalid startup directory"):
+                        session_start(self.event, plan, "dummy-key")
+                self.assertEqual(self.server.calls, [])
+
+    def test_codebuddy_cwd_must_match_plan_even_with_registered_environment(self):
+        plan = {**self.plan, "host": "H-11"}
+        self.server.blocked = "begin"
+        different_cwd = str(self.root / "different-project")
+        self.event["cwd"] = different_cwd
+        with patch.dict(os.environ, {"CODEBUDDY_PROJECT_DIR": str(self.root)}):
+            with self.assertRaisesRegex(Refused, "unexpected startup directory"):
+                session_start(self.event, plan, "dummy-key")
+        del self.event["cwd"]
+        with patch.dict(os.environ, {"CODEBUDDY_PROJECT_DIR": different_cwd}):
+            with self.assertRaisesRegex(Refused, "unexpected startup directory"):
+                session_start(self.event, plan, "dummy-key")
+        self.assertEqual(self.server.calls, [])
+
     def test_resume_compaction_and_clear_have_no_transport(self):
         for source in ("resume", "compact", "clear"):
             with self.subTest(source=source):
@@ -167,3 +209,24 @@ class GeminiHookFrames(unittest.TestCase):
         }})
         self.assertEqual(model, b"<hook_context>\n&lt;humaux-reference-data&gt;\n{}\n"
                                 b"&lt;/humaux-reference-data&gt;\n</hook_context>")
+
+
+class ChatHookFrames(unittest.TestCase):
+    def assert_native_hook(self, host):
+        context = "\n<humaux-reference-data>\n{}\n</humaux-reference-data>\n"
+        wire, model = hook_frames(host, context)
+        self.assertEqual(json.loads(wire), {"hookSpecificOutput": {
+            "hookEventName": "SessionStart", "additionalContext": context,
+        }})
+        self.assertEqual(json.loads(model), {
+            "role": "developer", "content": [{"type": "text", "text": context}],
+        })
+
+    def test_qwen_native_hook_output(self):
+        self.assert_native_hook("H-14")
+
+    def test_codebuddy_native_hook_output(self):
+        self.assert_native_hook("H-11")
+
+    def test_kimi_native_hook_output(self):
+        self.assert_native_hook("H-12")

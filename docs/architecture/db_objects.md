@@ -9128,17 +9128,17 @@ read by:
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `private-worker::tests::distill_hop_e2e`
 - process(cargo-xtask): `adapters::memory_governance_repo`
-- process(cargo-xtask): `adapters::read_materialize`
+- process(cargo-xtask): `adapters::read_gate`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::memory_governance_repo`
-- process(humaux-gateway): `adapters::read_materialize`
+- process(humaux-gateway): `adapters::read_gate`
 - process(humaux-maintenance): `adapters::memory_governance_repo`
-- process(humaux-maintenance): `adapters::read_materialize`
+- process(humaux-maintenance): `adapters::read_gate`
 - process(humaux-maintenance): `maintenance::rls_check`
 - process(humaux-private-worker): `adapters::memory_governance_repo`
-- process(humaux-private-worker): `adapters::read_materialize`
+- process(humaux-private-worker): `adapters::read_gate`
 - process(humaux-retrieval-worker): `adapters::memory_governance_repo`
-- process(humaux-retrieval-worker): `adapters::read_materialize`
+- process(humaux-retrieval-worker): `adapters::read_gate`
 
 written by:
 - (no process): `adapters::tests::forget_confirm`
@@ -11833,7 +11833,7 @@ read by:
 written by:
 
 executed by:
-- (no process): `adapters::applicability_repo`
+- process(humaux-gateway): `adapters::applicability_repo`
 
 ### `private.declared_project_visible`
 - kind: function (SECURITY DEFINER)
@@ -11906,13 +11906,13 @@ foreign keys (outgoing):
 read by:
 - (no process): `adapters::tests::note_put`
 - (no process): `private-worker::tests::distill_hop_e2e`
-- process(cargo-xtask): `adapters::read_materialize`
+- process(cargo-xtask): `adapters::read_gate`
 - process(cargo-xtask): `maintenance::rls_check`
-- process(humaux-gateway): `adapters::read_materialize`
-- process(humaux-maintenance): `adapters::read_materialize`
+- process(humaux-gateway): `adapters::read_gate`
+- process(humaux-maintenance): `adapters::read_gate`
 - process(humaux-maintenance): `maintenance::rls_check`
-- process(humaux-private-worker): `adapters::read_materialize`
-- process(humaux-retrieval-worker): `adapters::read_materialize`
+- process(humaux-private-worker): `adapters::read_gate`
+- process(humaux-retrieval-worker): `adapters::read_gate`
 
 written by:
 - (no process): `adapters::tests::memory_attribution`
@@ -12325,15 +12325,21 @@ foreign keys (outgoing):
 read by:
 - (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `adapters::distill_repo`
+- process(cargo-xtask): `adapters::read_gate`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::distill_repo`
+- process(humaux-gateway): `adapters::read_gate`
 - process(humaux-maintenance): `adapters::distill_repo`
+- process(humaux-maintenance): `adapters::read_gate`
 - process(humaux-maintenance): `maintenance::rls_check`
 - process(humaux-private-worker): `adapters::distill_repo`
+- process(humaux-private-worker): `adapters::read_gate`
 - process(humaux-retrieval-worker): `adapters::distill_repo`
+- process(humaux-retrieval-worker): `adapters::read_gate`
 
 written by:
 - (no process): `adapters::tests::contribution_eligibility`
+- (no process): `adapters::tests::exact_census_project`
 - (no process): `adapters::tests::memory_affects`
 - (no process): `private-worker::tests::distill_hop_e2e`
 - process(cargo-xtask): `adapters::affect_repo`
@@ -12427,13 +12433,14 @@ foreign keys (outgoing):
 - fk: parent_evidence_id -> private.evidence_objects (NOT NULL)
 
 read by:
-- process(cargo-xtask): `adapters::read_materialize`
-- process(humaux-gateway): `adapters::read_materialize`
-- process(humaux-maintenance): `adapters::read_materialize`
-- process(humaux-private-worker): `adapters::read_materialize`
-- process(humaux-retrieval-worker): `adapters::read_materialize`
+- process(cargo-xtask): `adapters::read_gate`
+- process(humaux-gateway): `adapters::read_gate`
+- process(humaux-maintenance): `adapters::read_gate`
+- process(humaux-private-worker): `adapters::read_gate`
+- process(humaux-retrieval-worker): `adapters::read_gate`
 
 written by:
+- (no process): `adapters::tests::exact_census_project`
 - (no process): `adapters::tests::forget_preview`
 - (no process): `gateway::tests::mcp_gateway`
 
@@ -13239,11 +13246,17 @@ foreign keys (outgoing):
 read by:
 - (no process): `private-worker::tests::derived_dispatch_e2e`
 - (no process): `private-worker::tests::distill_hop_e2e`
+- process(cargo-xtask): `adapters::read_gate`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-gateway): `adapters::read_gate`
+- process(humaux-maintenance): `adapters::read_gate`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::read_gate`
+- process(humaux-retrieval-worker): `adapters::read_gate`
 
 written by:
 - (no process): `adapters::tests::contribution_eligibility`
+- (no process): `adapters::tests::exact_census_project`
 - (no process): `adapters::tests::memory_affects`
 - (no process): `adapters::tests::projection_worker`
 - (no process): `gateway::tests::mcp_gateway`
@@ -13301,11 +13314,13 @@ read by:
 - (no process): `adapters::tests::facet_contract`
 - (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-gateway): `adapters::applicability_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
 - (no process): `adapters::tests::applicability`
 - (no process): `adapters::tests::contribution_eligibility`
+- (no process): `adapters::tests::exact_census_project`
 
 executed by:
 
@@ -13630,6 +13645,7 @@ executed by:
 - process(cargo-xtask): `adapters::exact_census`
 - process(cargo-xtask): `adapters::read_materialize`
 - process(cargo-xtask): `xtask::architecture_check`
+- process(humaux-gateway): `adapters::applicability_repo`
 - process(humaux-gateway): `adapters::exact_census`
 - process(humaux-gateway): `adapters::read_materialize`
 - process(humaux-maintenance): `adapters::exact_census`
@@ -13858,6 +13874,7 @@ read by:
 - process(humaux-admin): `adapters::postgres`
 - process(humaux-consolidation-worker): `adapters::postgres`
 - process(humaux-gateway): `adapters::affect_repo`
+- process(humaux-gateway): `adapters::applicability_repo`
 - process(humaux-gateway): `adapters::consolidation_reasoner`
 - process(humaux-gateway): `adapters::context_repo`
 - process(humaux-gateway): `adapters::continuity_read`
@@ -14619,6 +14636,7 @@ executed by:
 - (no process): `adapters::tests::coord_rls`
 - (no process): `adapters::tests::project_tree`
 - process(cargo-xtask): `adapters::attribution_repo`
+- process(humaux-gateway): `adapters::applicability_repo`
 - process(humaux-gateway): `adapters::attribution_repo`
 - process(humaux-maintenance): `adapters::attribution_repo`
 - process(humaux-private-worker): `adapters::attribution_repo`
@@ -14650,6 +14668,7 @@ read by:
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
+- (no process): `adapters::tests::exact_census_project`
 - (no process): `gateway::tests::mcp_gateway`
 
 executed by:
@@ -14704,6 +14723,7 @@ read by:
 - process(cargo-xtask): `adapters::read_materialize`
 - process(cargo-xtask): `adapters::relation_repo`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-gateway): `adapters::applicability_repo`
 - process(humaux-gateway): `adapters::read_materialize`
 - process(humaux-gateway): `adapters::relation_repo`
 - process(humaux-maintenance): `adapters::read_materialize`
@@ -14715,6 +14735,7 @@ read by:
 - process(humaux-retrieval-worker): `adapters::relation_repo`
 
 written by:
+- (no process): `adapters::tests::exact_census_project`
 - (no process): `adapters::tests::project_rollup`
 - (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `adapters::relation_repo`
@@ -14839,8 +14860,8 @@ read by:
 written by:
 
 executed by:
-- (no process): `adapters::applicability_repo`
 - (no process): `adapters::tests::applicability`
+- process(humaux-gateway): `adapters::applicability_repo`
 
 ### `private.publish_continuity_facet`
 - kind: function (SECURITY DEFINER)
@@ -14938,6 +14959,7 @@ executed by:
 - (no process): `adapters::tests::project_tree`
 - process(cargo-xtask): `adapters::attribution_repo`
 - process(cargo-xtask): `adapters::read_materialize`
+- process(humaux-gateway): `adapters::applicability_repo`
 - process(humaux-gateway): `adapters::attribution_repo`
 - process(humaux-gateway): `adapters::read_materialize`
 - process(humaux-maintenance): `adapters::attribution_repo`
@@ -15633,6 +15655,7 @@ read by:
 - process(cargo-xtask): `adapters::read_materialize`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(cargo-xtask): `xtask::architecture_check`
+- process(humaux-gateway): `adapters::applicability_repo`
 - process(humaux-gateway): `adapters::read_materialize`
 - process(humaux-maintenance): `adapters::read_materialize`
 - process(humaux-maintenance): `maintenance::rls_check`
@@ -15643,6 +15666,7 @@ written by:
 - (no process): `adapters::tests::applicability`
 - (no process): `adapters::tests::contribution_eligibility`
 - (no process): `adapters::tests::coord_task_project`
+- (no process): `adapters::tests::exact_census_project`
 - (no process): `adapters::tests::forget_preview`
 - (no process): `adapters::tests::memory_affects`
 - (no process): `adapters::tests::memory_attribution`

@@ -1,6 +1,7 @@
 # ADR-0142 — 跨宿主开工 Hook 与 MCP 接入
 
-- Status: Accepted (2026-11-28)。Owner 原话「批 0142」。执行卡 `M27-HOOK-ADR`（编排卡 `HOOK-ADR`）。基线 `ffd253f7`。
+- Status: Accepted (2026-12-04)。Owner 已选「请求头绑定+降级兜底」。原版于 2026-11-28 获批（「批 0142」）。执行卡 `M27-HOOK-ADR`（编排卡 `HOOK-ADR`），修订卡 `M01-5-ADR0142-BIND`。基线 `ffd253f7`。
+- Owner 2026-12-04 批准（Humaux `305537ea-386d-462a-9b87-e6cbd7f6dfc9`）。Owner 原话「批准 #97」。
 - 需求源为 2026-11-28 Owner 原话。Humaux `179a1562-a295-47cd-bf50-7552e8729013` 确认完整首发及任务型 §69，`1b45d9e2-ef85-445b-bc76-4534fe03df22` 要求 Hook 与 MCP 都覆盖主流厂家，`fbef7dc0-5f2e-42d7-9902-dfdf6925e5a4` 选方案 B 并允许单列降级通过，`6bc714cb-f3b8-4279-b9dd-e02d23106d07` 指定不确定的设计问题走网页 GPT。厂家能力仍须用官方契约和钉版实测证明。
 - 现行契约见 [Baseline §33](../architecture/Baseline_2.9.md#33-mcp-2026-07-28-与跨平台兼容层)、[§57 Phase 15](../architecture/Baseline_2.9.md#phase-15--mcp-ga--oauth--cross-platform)、[§69](../architecture/Baseline_2.9.md#69-definition-of-done)、[ADR-0093](0093-brief-stable-prefix-and-tail.md)、[ADR-0096 R3](0096-memory-applicability-and-cross-project-reuse.md#amendment--r3-automatic-references-at-task-start) 和 [ADR-0141](0141-task-customer-reference-binding.md)。
 
@@ -14,6 +15,7 @@
 | `HOST-MATRIX/SCOPE-B.md` | 方案 B 的首发与后续范围 | `15cf84f80a9b233483610116f954f4becd41fda1d912e4b7d190f5a239b65d20` |
 | `HOST-MATRIX/MATRIX.md` | 宿主编号、配置面、版本和来源 | `db0e0ea1f9c609c8c3759914a21fc7ea20f1b722a503ade664564f2bbd3524ac` |
 | `EVAL-69/DESIGN.md` | 六类 30 题、对照及签收设计 | `3edbf0be5545c99b7984f91364f87a3fd388744f53acaaa2e4decf81374cfb01` |
+| `M01-5-REPAIR/evidence/HOST-BIND-DESIGN/RESULT.md` | 出站关联证据与降级方案。方向见 Owner 决策 Humaux `c4df087b-a075-48ba-b024-b7d0f190a45b` | `21c11ef784b5b131b64cc18522ce80c3130b400a01cebf44dcbee32146ab6e89` |
 
 ## H1 · 共用授权读与宿主适配
 
@@ -21,19 +23,23 @@
 
 | 实际模式 | 宿主职责 | 可签收的交付 |
 |---|---|---|
-| 原生 | 将受信生命周期事件映射到开工，等待宿主认可的上下文回传点 | 同次开工包确实进入实际首个模型请求 |
-| 扩展 | 通过钉版官方 SDK 或插件的上下文入口应用同一包 | 同次开工包确实进入实际首个模型请求 |
+| 原生 | 将受信生命周期事件映射到开工，等待宿主认可的上下文回传点 | 按 H2 独立关联实际首个业务请求并证实同次开工包已进入该请求 |
+| 扩展 | 通过钉版官方 SDK 或插件的上下文入口应用同一包 | 按 H2 独立关联实际首个业务请求并证实同次开工包已进入该请求 |
 | 规则 | 用固定规则或 agent 指令指向获批的显式工具，以范围约束任务链 | 规则进入本次任务上下文，授权工具实际调用，结果进入随后模型输入并用于交付 |
 | 显式 | 用户或调用方在正常入口明确选择工具、连接器或受支持的 prompt | 明确选择与授权回执，以及工具结果实际进入模型输入并用于交付 |
 
-规则和显式为降级档，均须有实际授权调用。MCP tools、prompts 和 resources 分别按宿主实际支持和选择取证。安装、工具发现、事件触发、服务返回和模型消费分别记录。若自动首输入举证失败，可按方案 B 转到获准的降级路径，§69 必过判据一致，记录实际模式。
+规则和显式为降级档，均须有实际授权调用。MCP tools、prompts 和 resources 分别按宿主实际支持和选择取证。安装、工具发现、事件触发、服务返回和模型消费分别记录。缺首请求、缺独立关联或缺包段见证时，自动投递记 `UNKNOWN`，原生/扩展签收为 `HOLD`。该表面转入获准的规则档或显式档，独立采集本表要求的证据并按同一 §69 判据签收，报告实际模式。无可取证的获准降级路径时保持 `HOLD`。
 
 ## H2 · 开工序号、读位与交付回执
 
 1. 可信启动器在宿主会话内给每次逻辑开工发单调序号，绑定认证租户、主体、可信任务、项目与宿主会话。请求身份先经过服务端授权，宿主事件、提示或工作目录只供核对。
 2. 补充读取在请求发出前原子占用一次性读位。单进程串行或原子消耗，多进程由既有唯一协调者分配。关闭开关或无预算时零次。失败、超时、崩溃、重复/并发通知、恢复和压缩都不返还。进程重启后若无法证明读位，停自动补充，走显式核验。切项目先停旧交付，只有可信的新任务开工可领新序号。
 3. 首次在已证入模点拉取。恢复核当前上下文及关联是否有效，压缩使旧的入模见证失效。中途对新断言用显式核验，恢复和压缩都不重投旧包。交付前复核会话、序号、上下文代次、当前作用域和授权版本。拒收迟到、错代、错绑、撤权或版本失配的包。禁止跨任务、版本或会话复用已渲染参考。
-4. 服务端读回执关联请求、认证范围和授权/绑定版本、开工序号与代次、包版本和内容摘要、预算、结果状态。适配器的交付见证另关联宿主构建、序列化包摘要、实际模型请求标识和时点、模式与结果。用实际发送的模型输入或能核验其字节与边界的见证绑定两段记录。ACK 只证明收到。能取得包但无法观测首输入时，自动交付记 `UNKNOWN`。客户正文、凭证和受限标识不进入共享诊断记录。
+4. 服务端读回执关联请求、认证范围和授权/绑定版本、开工序号与代次、包版本和内容摘要、预算、结果状态。可信启动器为每次 launch 发唯一不透明标识，可信 Hook 登记将其与钉版宿主表面、原生会话、开工序号及上下文代次唯一关联，并核对授权读回执。独立的出站录制器或可核验的传输见证从实际发出的请求取得字段、请求标识、顺序和序列化输入，以登记关系核对同一关联，并校验完整补充段的角色、位置、边界及摘要。交付见证记录构建、模式与结果。自定义请求头、`prompt_cache_key` 或原生会话字段仅在该表面和构建实测可承载唯一关联时使用。跨开工恒定且无法消歧的字段不足以绑定。
+
+   首个业务请求是此次 launch 针对此次任务的第一条、实际发往模型生成端点且携带任务输入以生成、推理或选择工具的出站请求，按发送顺序判定。只有按该构建的端点及请求形态证明与任务生成无关的健康检查、模型发现、独立计数或后台请求可排除。无法排除的先行请求使首请求证据不足。第一条业务请求即使失败或超时仍占首位，后续重试、工具续轮及恢复历史均不能补证。拒收缺失或有歧义的关联、重放、串线、旧代或已退场关联，以及首请求缺段、错角色、错位置或摘要失配。ACK 只证明收到，正文标记、时距及最近 Hook 不能替代首请求证据。拒收或证据缺失时按 H1 记录自动交付和降级状态。客户正文、凭证和受限标识不进入共享诊断记录。
+
+   可信模型请求前 Hook 亦可作为关联候选。按钉版核验 Gemini `BeforeModel` 或 Codex `PreModelRequest` 的会话及尝试覆盖。只有 Hook 侧请求能独立计算完整最终请求的字节摘要，且与录制器的实际出站摘要逐次唯一匹配并绑定登记关系时，才可采纳。须对照缺发、重试及同内容并发，确保相同摘要不会串线。只见结构化投影、文本子集或缺失序列化字段时保持缺证，仍按 H1 降级。 [Gemini CLI 0.38.2 Hook 契约](https://github.com/google-gemini/gemini-cli/blob/v0.38.2/docs/hooks/reference.md#beforemodel) · [Codex Hook 契约](https://learn.chatgpt.com/docs/hooks#premodelrequest)
 
 ### 宿主开工 HTTP 传输（HOOK-S-H1c）
 
@@ -73,10 +79,19 @@
 
 每个钉版配置面都走正常入口，覆盖个人检索和工作任务两条旅程。个人检索回到正确的人、项目、时间和可查原件。工作任务覆盖开工、采用约束、执行、中断续接和实际交付，报告真实剩余依赖与 `HOLD`。不同 UI、CLI、桌面、网页或云 profile 即使共卡也单取回执。
 
-- 冻结合成夹具、判据、时钟与身份，记录候选 SHA、宿主和模型构建、传输、配置散列、授权及绑定版本、模式、任务/见证 ID 和实际 tokenizer。回执串起开工触发、授权包、实际序列化输入、补查、输出、逐项证据与独立判卷。自动档须关联实际首请求，降级档须关联真实选择或已消费规则以及随后实际输入。仅 ACK 或结果猜中时，交付状态依观测保留 `UNKNOWN`。用不可猜决定及反事实替换识别桩回填和幸运命中。
+- 冻结合成夹具、判据、时钟与身份，记录候选 SHA、宿主和模型构建、传输、配置散列、授权及绑定版本、模式、任务/见证 ID 和实际 tokenizer。回执串起开工触发、授权包、实际序列化输入、补查、输出、逐项证据与独立判卷。自动档按 H2 关联实际首个业务请求。降级档按实际模式单独验收，规则档须证明规则进入任务上下文，显式档须证明真实选择，两者均须证明授权工具调用、结果进入随后实际模型输入并用于交付。仅 ACK 或结果猜中时，交付状态依观测保留 `UNKNOWN`。用不可猜决定及反事实替换识别桩回填和幸运命中。
 - 沿用 EVAL-69 的决定、进度、授权、跨域复用、隔离、纠正六类共 30 个唯一任务。变体和重复不增加分母，超时按原设计计失败。配对开启/关闭开工路径，控制身份、数据、权限、模型、预算与显式补查能力，记录 `ON-only/OFF-only/both/neither`、补查次数、人工干预和延迟。两臂都守安全硬边界。实际模式采用同一组必过用例和门槛。设计稿候选值为 29/30、逐类至少 4/5（授权、隔离、纠正各 5/5）、关键决定 15/15、错带入 0/10、事实错误 0；最终值由源处冻结。
 - 逐项注错取得指定断言的红与恢复后的同头绿，至少覆盖禁启动路径、晚到及重复序号、错项目/租户/旧绑定、资格过滤后移、虚假 Owner 或根引用、局部冒充全局、旧纠正和序列化超预算。客户对照含同名、共享账号、旧线程、异客高排名和真实可达 overlay。关闭或回退时保留既有授权核验与现行门禁。
 - 分别签收确定性合同、真实宿主投递与获批的实模行为。实模只按 Owner 批准的宿主/模型、合成数据、出网与费用界限运行。正式 §69 变更采纳实模证据或 Owner 在 Canon 批准的等效证据。协议、适配、构建、模型/tokenizer 或授权变化须复跑受影响的验收面并保留隔离回归。
+
+| 首请求对照 | 注错红 | 同候选恢复绿 |
+|---|---|---|
+| 变更 / 重试 | 变更后仍用旧关联，或首请求缺证而重试包完整 | 仅可信的新开工登记新关联，旧包失效。同次重试沿用读位且不能补记首投 |
+| 同内容并发 | A/B 使用相同段摘要，交换或合并出站关联 | 即使发送次序交错，两次 launch 分别匹配自己的会话、序号、代次和首请求 |
+| 辅助请求 | 把任务生成标为辅助，或拿辅助请求的字段代证 | 按钉版协议识别辅助流量，保留实际首条业务请求及其独立见证 |
+| 恢复历史 | 以旧历史同段或旧代字段冒充新投，恢复时重投旧包 | 识别历史来源，恢复及压缩均零重投且不恢复读位。需新断言时走获准显式路径 |
+
+对同一有效首投夹具，逐一注入错误标识、跨会话回执、延到第二个请求才出现的段落、首请求重复段落、错误角色及晚到回执。每个反例都须单独拒收且不能由后续请求补证。每次恢复仅凭正确会话下及时关联、角色与位置正确且恰好出现一次的完整首请求段落通过。
 
 本 ADR 不修改现行 §69 DOD-015、§68.3 切换门或既有 `known_red`。任务型替代待 EVAL-69 在规范源处冻结、实现并签收，当前宿主与实模回执为 `NOT_RUN`，发布为 `HOLD`。
 
@@ -102,29 +117,29 @@
 | S-M4 | 授权刷新、撤销和凭证过期 | 正常刷新维持原授予范围，撤销、错受众和重放失败，敏感值无可见日志 |
 | S-M5 | 协作工具契约与读写边界 | Canonical 协作调用通过，角色/范围错配被挡，受控操作保留原确认及执行门禁 |
 | S-M6 | Generic reference client 与七端协议矩阵 | 两套 SDK 对照，同一授权读和错误语义在所支持 profile 一致，旧六卡覆盖表面凭证随实际旅程补齐 |
-| S-H1 | 可信开工序号、一次性读位、统一授权包及两段回执 | 并发、重复、恢复、压缩和重启读位不复活，错绑定/过期/晚到不进模型，实际首请求和显式对照可追溯 |
+| S-H1 | 可信开工序号、一次性读位、统一授权包及独立来源的读/出站回执 | 实际首个业务请求唯一关联 launch、原生会话、开工序号、代次和完整包段，缺证或错绑按 H2 拒收。按 H6 跑首请求红绿对照及独立降级对照。并发、重复、恢复、压缩和重启读位不复活，过期及晚到不进模型 |
 | S-H2 | 稳定上下文、实际 token、适配发布/安装、签名与回滚 | 保留前缀与 Mandatory/Pinned，3 条/300 token 含包装及越界注错，签名与信任错误拒装，干净安装/升级/回滚各有输入见证 |
 
 ### 第二、三批 · 每行交付卡
 
 编号沿用 HOST-MATRIX。每行 `H-编号` 一张 Hook 卡。MCP 为 `M-编号` 时另派一张，`基线` 复用第一批，`共 M-04` 复用 Antigravity 配置工件。三种情况都要在当前表面实际验证协议、工具调用、授权、撤销或限制和同场景回执。每张新增 MCP 卡以这个通用验收加下表的本行 MCP 检查签收。每张 Hook 卡以 H2–H6 的适用用例和下表的本行交付检查签收。共用回执必须能定位到同一候选、表面和任务。
 
-第二批先试装 Claude Code、Codex、Qwen，跑干净开工/恢复对照，再派其余各行。先并行实现 MCP 与 Hook，联合签收时使用同一候选的真实链路。下表的原生事件与 SDK 是接入目标，候选档需要证明首请求消费。整行候选降级时移原卡到第三批并只计一次，只有部分子面降级时由原卡补该模式的独立回执。首发总数不变。
+第二批先试装 Claude Code、Codex、Qwen，跑干净开工/恢复对照，再派其余各行。先并行实现 MCP 与 Hook，联合签收时使用同一候选的真实链路。下表每个原生或扩展表面均须按钉版实发字段验证 H2 关联和 H6 首请求红绿对照。证明不了的表面按实际规则档或显式档独立走 H6，保留自动档的 `HOLD` 及缺证项。整行降级时移原卡到第三批并只计一次，部分子面降级时由原卡补该模式的独立回执。首发总数不变。
 
 | Hook 卡 / 宿主 | MCP 卡及本行验证 | Hook 路径及本行验证 |
 |---|---|---|
 | H-01 Claude Code CLI / IDE / Code Desktop 本机 | 基线，CLI、扩展和桌面的配置与授权各取证 | 原生 `SessionStart.additionalContext`，新开与恢复分验，各表面绑定各自首输入 |
-| H-02 Codex CLI / IDE / ChatGPT Desktop 本地 Codex | 基线，CLI OAuth 回调与 UI 设置独验 | 原生 `SessionStart.additionalContext`，验 Hook trust 和恢复，CLI/IDE/桌面独取首输入 |
-| H-14 Qwen Code | 基线，互动渐进发现和非互动连接分别取证 | 原生 `SessionStart.additionalContext`，首次交付不因工具加载时序失效 |
-| H-03 Gemini CLI | 基线，钉 CLI 构建及账号资格 | 原生 `SessionStart.additionalContext`，新开及恢复各验，迁移入口归 H-04 |
+| H-02 Codex CLI / IDE / ChatGPT Desktop 本地 Codex | 基线，CLI OAuth 回调与 UI 设置独验 | 原生 `SessionStart.additionalContext`，验 Hook trust 和恢复，CLI/IDE/桌面独取首输入。在支持的钉版另验 `PreModelRequest` 摘要候选 |
+| H-14 Qwen Code | 基线，互动渐进发现和非互动连接分别取证 | 原生 `SessionStart.additionalContext`，验工具加载时序及同构建、同 provider 的 `extraHeaders` 实发候选。缺关联走规则或显式档 |
+| H-03 Gemini CLI | 基线，钉 CLI 构建及账号资格 | 原生 `SessionStart.additionalContext`，分验 `GEMINI_CLI_CUSTOM_HEADERS` 实发及 `BeforeModel` 摘要候选，新开及恢复各验。缺关联走规则或显式档，迁移入口归 H-04 |
 | H-04 Google Antigravity CLI | M-04，CLI 配置与 OAuth profile | 原生 `SessionStart.injectSteps`，resume 与 `PreInvocation` 不重复占位 |
 | H-05 Google Antigravity IDE | 共 M-04，IDE 回调与授权独验 | 原生 `SessionStart.injectSteps`，取 IDE 信任、首输入及恢复见证 |
 | H-06 Google Antigravity App | 共 M-04，验 App transport、授权和独立数据目录 | 原生 `SessionStart.injectSteps`，App 首输入及恢复独验 |
 | H-07 Cursor IDE Agent / 本地 CLI | 基线，本地两面分别验配置及回调 | 原生候选 `sessionStart.additional_context`，验 fire-and-forget 实际首输入时序，不足走规则与显式工具 |
 | H-08 OpenCode CLI / 桌面 | M-08，远端 transport、认证与回退 | 扩展，钉 V1 system transform 或 V2 context Hook，首轮和恢复去重 |
 | H-10 Z.ai ZCode | M-10，真实宿主与旧 adapter 探针分别记账 | 原生 `SessionStart.additionalContext`，取官方构建首输入及 workspace trust |
-| H-11 Tencent CodeBuddy Code CLI | M-11，固定 runner 版本与认证 | 原生 `SessionStart.additionalContext`，命令类 Hook、信任及启动/恢复各验 |
-| H-12 Moonshot Kimi Code CLI / 本机 Web | M-12，CLI 和本机 Web 分验授权与工具链 | 原生 `SessionStart.additionalContext`，透明重载单验，必要时显式续接 |
+| H-11 Tencent CodeBuddy Code CLI | M-11，固定 runner 版本与认证 | 原生 `SessionStart.additionalContext`，验命令类 Hook、信任及启动/恢复，核 Chat profile 的 `CODEBUDDY_CUSTOM_HEADERS` 实发候选。缺关联走规则或显式档 |
+| H-12 Moonshot Kimi Code CLI / 本机 Web | M-12，CLI 和本机 Web 分验授权与工具链 | 原生 `SessionStart.additionalContext`，各表面单验透明重载和 `prompt_cache_key` 或 provider 请求头实发候选。缺关联走规则或显式档 |
 | H-15 VS Code/GitHub Copilot Agent / vscode.dev | 基线，桌面、远程及网页各自 runner 和接入回执 | 原生 `SessionStart`，钉实际 runner。网页首轮未证走规则与显式工具，独验 |
 | H-16 GitHub Copilot CLI / Copilot app 本地 | M-16，独验 CLI/app 配置和授权 | 原生候选 `sessionStart.additionalContext`，按固定构建验证首输入及恢复 |
 | H-23 JetBrains Junie CLI / 独立 IDE 插件 | M-23，CLI 与 IDE 独验配置、回调和凭证隔离 | CLI 原生候选 `SessionStart` / `UserPromptSubmit`，IDE 另取回执，首轮未证走 guidelines 与显式工具 |

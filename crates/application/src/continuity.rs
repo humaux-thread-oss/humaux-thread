@@ -1,6 +1,6 @@
 //! `application::continuity` — §25.3 continuity 产品的装配入口（G80-31 的被测调用路径）。
-//! Depends-on: crates=[async-trait, hex, humaux-domain, humaux-retrieval, serde, serde_json, sha2, uuid]; services=[]; env=[]; modules=[domain::context, domain::continuity, domain::error, domain::grounding, domain::ids, retrieval::compiler, retrieval::envelope, retrieval::handoff]
-//! Called-by: [adapters::context_repo, adapters::continuity_read, adapters::continuity_repo, gateway::bootstrap, gateway::continuity, gateway::mcp_application, tests]
+//! Depends-on: crates=[async-trait, hex, humaux-domain, humaux-retrieval, serde, serde_json, sha2, uuid]; services=[]; env=[]; modules=[domain::authority, domain::context, domain::continuity, domain::error, domain::grounding, domain::ids, retrieval::compiler, retrieval::envelope, retrieval::handoff]
+//! Called-by: [adapters::applicability_repo, adapters::context_repo, adapters::continuity_read, adapters::continuity_repo, gateway::bootstrap, gateway::continuity, gateway::mcp_application, tests]
 //! Invariants: [facet_completeness is the one FACET_COMPLETE predicate: only ContinuityStatus::Current covers a
 //!   required facet, and an empty required profile fails closed (§22.0, ADR-0110 D-D)]
 //! Spec: §25.3; §25.3.1; §22.2; §22.0; ADR-0110
@@ -13,6 +13,7 @@
 //! 装配」两步，**收不到时钟、收不到连接**——G80-31「同一快照两次装配逐字节相同」的
 //! application 侧保证就是这个签名形状。
 
+use humaux_domain::authority::MemoryId;
 use humaux_domain::context::{ContextBudget, FrozenReads, MandatoryRow, SelectorId, spec};
 use humaux_domain::continuity::{
     ContinuityFacetKind, ContinuityPublishResult, ContinuityPublishState, ProjectId,
@@ -132,6 +133,24 @@ pub trait ContinuityReadPort: Send + Sync {
         requested_workspace: Option<WorkspaceId>,
         budget: ContextBudget,
     ) -> Result<ClosedContinuitySnapshot, ErrorCode>;
+
+    /// ADR-0096 D-C/D-D. The target must be resolved before reading. Supply an implementation
+    /// language only when the target context establishes one.
+    async fn read_reuse_eligibility(
+        &self,
+        authorization: &Self::Authorization,
+        target: ProjectId,
+        implementation_language: Option<&str>,
+    ) -> Result<ReuseEligibility, ErrorCode>;
+}
+
+/// Formal eligibility for one target, before any retrieval. An overflowing eligible set
+/// requires a narrower target and carries no eligible IDs.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ReuseEligibility {
+    pub eligible: Vec<MemoryId>,
+    pub needs_revalidation: Vec<MemoryId>,
+    pub needs_more_specific_target: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

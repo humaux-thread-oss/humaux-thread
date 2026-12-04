@@ -25,5 +25,33 @@
       "messages": "contents", "system": "systemInstruction", "parts": "parts",
       "wrapper": "hook_context", "escape_angles": true, "record_unbound_frames": true
     }
+  },
+  "H-11": {
+    "events": {"start": "SessionStart", "end": "SessionEnd"},
+    "cwd_env": "CODEBUDDY_PROJECT_DIR",
+    "output": {"container": "hookSpecificOutput", "event": "hookEventName", "context": "additionalContext"},
+    "witness": {
+      "protocol": "/v1/chat/completions",
+      "messages": "messages", "parts": "content", "text_type": "text",
+      "string_content": true, "record_unbound_frames": true
+    }
+  },
+  "H-12": {
+    "events": {"start": "SessionStart", "end": "SessionEnd"},
+    "output": {"container": "hookSpecificOutput", "event": "hookEventName", "context": "additionalContext"},
+    "witness": {
+      "protocol": "/v1/chat/completions",
+      "messages": "messages", "parts": "content", "text_type": "text",
+      "string_content": true, "record_unbound_frames": true
+    }
+  },
+  "H-14": {
+    "events": {"start": "SessionStart", "end": "SessionEnd"},
+    "output": {"container": "hookSpecificOutput", "event": "hookEventName", "context": "additionalContext"},
+    "witness": {
+      "protocol": "/v1/chat/completions",
+      "messages": "messages", "parts": "content", "text_type": "text",
+      "string_content": true, "record_unbound_frames": true
+    }
   }
 }

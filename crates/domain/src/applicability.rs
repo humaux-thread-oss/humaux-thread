@@ -17,6 +17,14 @@ closed_set! { wire, parse_wire, array;
 }
 
 closed_set! { wire, parse_wire, array;
+    /// ADR-0101 D-D: project topology restriction on the approved applicability scope.
+    ApplicabilityProjectScope {
+        Exact => "EXACT",
+        Subtree => "SUBTREE",
+    }
+}
+
+closed_set! { wire, parse_wire, array;
     /// ADR-0096 D-B: only a decision door can leave the proposed state.
     ApplicabilityStatus {
         /// Candidate only; grants no reuse eligibility.
