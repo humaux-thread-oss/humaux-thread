@@ -9,7 +9,7 @@ use humaux_domain::{
     coordination::{FencingToken, TaskRunId},
     error::ErrorCode,
     identity::AuthorizationScope,
-    ids::TaskId,
+    ids::{TaskId, WorkspaceId},
 };
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -166,8 +166,27 @@ pub struct StartupReadSlot {
     pub expires_at: OffsetDateTime,
 }
 
+pub struct RegisteredStartupSlot<'a> {
+    pub slot: &'a StartupReadSlot,
+    pub workspace: WorkspaceId,
+    pub run: TaskRunId,
+    pub fence: FencingToken,
+    pub versions: (i64, i64),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum StartupSlotEnd {
+    Publish,
+    Retire,
+}
+
+pub type StartupOAuthVerifier<'a, A> =
+    dyn Fn(OffsetDateTime) -> Result<A, ErrorCode> + Send + Sync + 'a;
+
 #[async_trait::async_trait]
 pub trait StartupReadSlotPort: Send + Sync {
+    type Access;
+
     async fn startup_run(
         &self,
         scope: &AuthorizationScope,
@@ -199,13 +218,12 @@ pub trait StartupReadSlotPort: Send + Sync {
         slot: &StartupReadSlot,
     ) -> Result<(), ErrorCode>;
 
-    async fn retire_registered_startup_slot(
+    async fn finish_registered_startup_slot(
         &self,
         scope: &AuthorizationScope,
-        slot: &StartupReadSlot,
-        run: TaskRunId,
-        fence: FencingToken,
-        versions: (i64, i64),
+        registered: RegisteredStartupSlot<'_>,
+        end: StartupSlotEnd,
+        verify_access: &StartupOAuthVerifier<'_, Self::Access>,
     ) -> Result<(), ErrorCode>;
 }
 
