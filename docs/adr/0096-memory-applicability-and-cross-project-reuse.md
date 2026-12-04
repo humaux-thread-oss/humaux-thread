@@ -337,6 +337,12 @@ Owner 已批准显式 agent 查阅的业务语义（Humaux `8b57ba8a-2133-423f-b
   `其他项目·未核验`，省略项目名、业务名及 ID。无客户声明且无绑定时只取可证实无客户归属的材料。
   Memory、Evidence 和真实可达 overlay 中任一异客、混客或闭包未知均排除整条。
 
+**首发实现裁决（主控，2026-12-04）。** 候选和最终 PG 只读快照分别从 `coord.tasks` 与 `coord.task_runs`
+核验经认证 principal 的当前开放租约与 fencing。网关从存储读取 run ID 和 fencing，flat wire 仍只接受 `task_id`。
+无租约、租约属于他人、租约过期或前后 run ID／fencing 不一致时返回 `FORBIDDEN`。
+首发 `legacy_ids` 为空。仅凭旧显式查找合同可达且缺获准 applicability 的条目不返回；有向 opt-out 仍适用于所有条目。
+旧合同候选上游接线由后续卡负责。
+
 | 情形 | 工具回执 |
 |---|---|
 | 参数或 strict token 校验失败 | `INVALID_INPUT`。token 的签名、期限、workspace、可信流族、版本和签发记录按 ADR-0134 校验。 |

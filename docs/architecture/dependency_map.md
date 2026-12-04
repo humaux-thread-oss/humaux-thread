@@ -808,6 +808,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `control.email_challenges`
 - reads `control.email_change_requests`
 - reads `control.entitlement_grants`
+- reads `control.erasure_complete_receipts`
 - reads `control.erasure_journal_v2`
 - reads `control.erasure_journal_v2_head`
 - reads `control.erasure_ledger`
@@ -3862,9 +3863,12 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `control.partition_registry`
 - reads `ops.schema_migrations`
 - reads `staging.contribution_candidates`
+- executes `control.complete_scratch_erasure`
 - executes `control.partition_create_month`
+- executes `control.prune_scratch_erasure_journal`
 - executes `control.replay_erasure_journal`
 - executes `control.scratch_apply_identity`
+- executes `control.scratch_erasure_copy_clear`
 - executes `control.scratch_identity_checkpoint`
 - executes `control.scratch_identity_cutover`
 - executes `control.stage_scratch_erasure_checkpoint`
@@ -3878,6 +3882,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - env `PGUSER`
 - env `TZ`
 - service `PostgreSQL(owner)`
+- service `PostgreSQL(role_migration_owner)`
 - service `PostgreSQL(role_maintenance)`
 - service `subprocess(pg_dump)`
 - service `subprocess(pg_restore)`
@@ -3886,6 +3891,13 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `subprocess(humaux-maintenance)`
 - service `subprocess(sha256sum)`
 - service `subprocess(df)`
+
+#### `maintenance::export::recovery`
+- reads `control.erasure_journal_v2`
+- reads `control.erasure_ledger`
+- reads `ops.backup_sets`
+- service `fs(recovery registry)`
+- service `PostgreSQL(owner)`
 
 #### `maintenance::export::restricted`
 - reads `control.api_keys`
@@ -3998,6 +4010,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `control.email_challenges`
 - reads `control.email_change_requests`
 - reads `control.entitlement_grants`
+- reads `control.erasure_complete_receipts`
 - reads `control.erasure_journal_v2`
 - reads `control.erasure_journal_v2_head`
 - reads `control.erasure_ledger`
@@ -6693,6 +6706,14 @@ written by:
 executed by:
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 
+### `control.complete_scratch_erasure`
+read by:
+
+written by:
+
+executed by:
+- process(humaux-maintenance): `maintenance::export`
+
 ### `control.confirm_tokens`
 read by:
 - (no process): `adapters::tests::candidates`
@@ -7110,6 +7131,16 @@ written by:
 
 executed by:
 
+### `control.erasure_complete_receipts`
+read by:
+- (no process): `maintenance::tests::knowledge_export`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+
+executed by:
+
 ### `control.erasure_journal_covers`
 read by:
 
@@ -7133,6 +7164,7 @@ read by:
 written by:
 
 executed by:
+- (no process): `maintenance::tests::knowledge_export`
 - process(humaux-gateway): `adapters::forget_repo`
 
 ### `control.erasure_journal_v2`
@@ -7141,6 +7173,7 @@ read by:
 - (no process): `maintenance::tests::restore_erasure`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::export`
+- process(humaux-maintenance): `maintenance::export::recovery`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
@@ -7164,12 +7197,15 @@ executed by:
 ### `control.erasure_ledger`
 read by:
 - (no process): `gateway::tests::mcp_forget`
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::restore_erasure`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::export::recovery`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
 - (no process): `gateway::tests::mcp_forget`
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::restore_erasure`
 
 executed by:
@@ -8127,6 +8163,14 @@ written by:
 
 executed by:
 
+### `control.prune_scratch_erasure_journal`
+read by:
+
+written by:
+
+executed by:
+- process(humaux-maintenance): `maintenance::export`
+
 ### `control.public_moderator_grants`
 read by:
 - process(cargo-xtask): `maintenance::rls_check`
@@ -8163,6 +8207,7 @@ written by:
 
 executed by:
 - (no process): `gateway::tests::mcp_forget`
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::restore_erasure`
 - (no process): `private-worker::tests::distill_hop_e2e`
 - process(cargo-xtask): `maintenance::rls_check`
@@ -8663,6 +8708,14 @@ written by:
 
 executed by:
 - (no process): `maintenance::tests::knowledge_export`
+- process(humaux-maintenance): `maintenance::export`
+
+### `control.scratch_erasure_copy_clear`
+read by:
+
+written by:
+
+executed by:
 - process(humaux-maintenance): `maintenance::export`
 
 ### `control.scratch_identity_checkpoint`
@@ -9483,6 +9536,7 @@ written by:
 - (no process): `adapters::tests::coord_task_run`
 - (no process): `adapters::tests::evidence_task_runs`
 - (no process): `adapters::tests::memory_attribution`
+- (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::support::g8031_snapshot_fixture`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `gateway::tests::coordinate_task`
@@ -9677,11 +9731,13 @@ read by:
 - (no process): `maintenance::tests::backup`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `adapters::maintenance_repo`
+- process(humaux-maintenance): `maintenance::export::recovery`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
 - (no process): `adapters::tests::rebuild`
 - (no process): `maintenance::tests::drill`
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::serve`
 - process(humaux-maintenance): `adapters::knowledge_backup_repo`
 
@@ -9816,6 +9872,7 @@ read by:
 - (no process): `adapters::tests::outbox_batch_remember`
 - (no process): `adapters::tests::phase9_exact_assessed_storage_binding`
 - (no process): `adapters::tests::private_projection_registry`
+- (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::projection_lag`
 - (no process): `adapters::tests::projection_worker`
 - (no process): `adapters::tests::rebuild`
@@ -9950,6 +10007,7 @@ written by:
 - (no process): `adapters::tests::forget_confirm`
 - (no process): `adapters::tests::forget_repo`
 - (no process): `gateway::tests::mcp_forget`
+- (no process): `maintenance::tests::knowledge_export`
 
 executed by:
 
@@ -10545,6 +10603,7 @@ written by:
 - (no process): `adapters::tests::outbox_batch_remember`
 - (no process): `adapters::tests::phase9_exact_assessed_storage_binding`
 - (no process): `adapters::tests::private_projection_registry`
+- (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::projection_claim`
 - (no process): `adapters::tests::projection_lag`
 - (no process): `adapters::tests::projection_worker`
@@ -11134,6 +11193,14 @@ written by:
 executed by:
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
+
+### `private.b2_interrupt`
+read by:
+
+written by:
+
+executed by:
+- (no process): `maintenance::tests::knowledge_export`
 
 ### `private.code_active_snapshots`
 read by:
@@ -11877,6 +11944,7 @@ read by:
 - (no process): `adapters::tests::note_history`
 - (no process): `adapters::tests::note_put`
 - (no process): `adapters::tests::note_reads`
+- (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::support::continuity_0137_cleanup`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `gateway::tests::mcp_forget`
@@ -14125,6 +14193,7 @@ written by:
 - (no process): `adapters::tests::outbox_batch_remember`
 - (no process): `adapters::tests::private_projection_registry`
 - (no process): `adapters::tests::processing_status`
+- (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::projection_claim`
 - (no process): `adapters::tests::projection_lag`
 - (no process): `adapters::tests::projection_worker`
@@ -14272,6 +14341,7 @@ written by:
 - (no process): `adapters::tests::outbox_batch_remember`
 - (no process): `adapters::tests::private_projection_registry`
 - (no process): `adapters::tests::processing_status`
+- (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::projection_claim`
 - (no process): `adapters::tests::projection_lag`
 - (no process): `adapters::tests::projection_worker`
@@ -15478,6 +15548,7 @@ executed by:
 - `maintenance::bootstrap`
 - `maintenance::drill`
 - `maintenance::export`
+- `maintenance::export::recovery`
 - `maintenance::export::restricted`
 - `maintenance::export::retirement`
 - `maintenance::retention`
@@ -15779,6 +15850,7 @@ executed by:
 - `adapters::tests::serving_repo`
 - `gateway::tests::mcp_forget`
 - `gateway::tests::service_credentials`
+- `maintenance::export`
 - `maintenance::export::retirement`
 - `maintenance::tests::knowledge_export`
 - `maintenance::tests::partition_pg_facts`
@@ -15971,6 +16043,9 @@ executed by:
 
 ### `fs(erasure journal)`
 - `maintenance::erasure_journal`
+
+### `fs(recovery registry)`
+- `maintenance::export::recovery`
 
 ### `fs(restricted envelope)`
 - `maintenance::export::restricted`
@@ -20384,6 +20459,7 @@ modules naming it:
 - `maintenance::drill`
 - `maintenance::erasure_journal`
 - `maintenance::export`
+- `maintenance::export::recovery`
 - `maintenance::export::restricted`
 - `maintenance::export::retirement`
 - `maintenance::health_serve`
@@ -20425,6 +20501,7 @@ modules naming it:
 - `maintenance::drill`
 - `maintenance::erasure_journal`
 - `maintenance::export`
+- `maintenance::export::recovery`
 - `maintenance::export::restricted`
 - `maintenance::main`
 - `maintenance::member`
@@ -20474,6 +20551,7 @@ why: the blocking client of migrate / rls-check / switch_visible
 modules naming it:
 - `maintenance::bootstrap`
 - `maintenance::export`
+- `maintenance::export::recovery`
 - `maintenance::export::restricted`
 - `maintenance::export::retirement`
 - `maintenance::migrate`
@@ -20575,6 +20653,7 @@ modules naming it:
 - `maintenance::drill`
 - `maintenance::erasure_journal`
 - `maintenance::export`
+- `maintenance::export::recovery`
 - `maintenance::export::restricted`
 - `maintenance::export::retirement`
 - `maintenance::health_serve`
@@ -20608,6 +20687,7 @@ modules naming it:
 - `maintenance::drill`
 - `maintenance::erasure_journal`
 - `maintenance::export`
+- `maintenance::export::recovery`
 - `maintenance::export::restricted`
 - `maintenance::main`
 - `maintenance::member`
