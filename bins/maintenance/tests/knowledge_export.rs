@@ -1,7 +1,7 @@
 //! `maintenance::tests::knowledge_export` — validate a logical export with a fresh, networkless PG19 fixture.
-//! Depends-on: crates=[humaux-adapters, humaux-application, postgres, tokio, uuid]; services=[PostgreSQL(owner) r=[control.dr_identity_head, control.email_challenges, control.sessions, control.tenants, ops.email_outbox, private.conversations, private.messages]
-//!   w=[control.api_keys, control.credential_pepper_state, control.dr_identity_journal, control.memberships, control.tenants, control.user_emails, control.users, control.workspace_memberships, control.workspaces, private.conversations, private.messages]
-//!   x=[control.import_scratch_credential_projection, control.scratch_apply_identity, control.scratch_identity_checkpoint, control.scratch_identity_cutover], PostgreSQL(role_gateway), subprocess(docker)];
+//! Depends-on: crates=[humaux-adapters, humaux-application, postgres, tokio, uuid]; services=[PostgreSQL(owner) r=[control.deletion_requests, control.dr_identity_head, control.email_challenges, control.erasure_journal_v2, control.sessions, control.tenants, ops.email_outbox, private.conversations, private.memory_records, private.messages]
+//!   w=[control.api_keys, control.confirm_tokens, control.credential_pepper_state, control.dr_identity_journal, control.erasure_journal_v2, control.memberships, control.private_reasoning_domains, control.tenants, control.user_emails, control.users, control.workspace_memberships, control.workspaces, private.conversations, private.evidence_objects, private.memory_evidence, private.memory_records, private.messages]
+//!   x=[control.import_scratch_credential_projection, control.scratch_apply_identity, control.scratch_identity_checkpoint, control.scratch_identity_cutover], PostgreSQL(role_gateway) x=[control.deletion_request_accept, control.deletion_request_freeze], subprocess(docker)];
 //!   env=[CARGO_BIN_EXE_humaux-maintenance]; modules=[adapters::email, adapters::login_repo, adapters::postgres, application::auth, application::login]
 //! Called-by: [cargo-test]
 //! Invariants: [the test uses only synthetic data and an ephemeral networkless container]
@@ -725,6 +725,120 @@ test "$(readlink "$root/output/current")" = previous
 test "$(cat "$root/output/current/VERIFIED")" = synthetic-previous
 test "$(find "$root/output" -name VERIFIED)" = "$root/output/previous/VERIFIED"
 printf 'publication: old current pointer and marker preserved\n'
+
+psql -Xqv ON_ERROR_STOP=1 <<'SQL'
+UPDATE control.credential_pepper_state SET rehash_open=false WHERE id;
+INSERT INTO control.api_keys(api_key_id, tenant_id, prefix, key_hash, status, scopes,
+    authorization_version, user_id, workspace_id, tenant_security_epoch, user_security_epoch)
+SELECT 'aaaaaaaa-3000-4000-8000-000000000001', tenant_id, 'synthetic-publisher',
+    decode(repeat('cd',32),'hex'), 'ACTIVE', ARRAY['memory:write'], 1,
+    'aaaaaaaa-0000-4000-8000-000000000001', 'aaaaaaaa-2000-4000-8000-000000000001', 0, 0
+FROM control.tenants WHERE name='synthetic-a';
+UPDATE control.workspace_memberships SET state='ACTIVE'
+WHERE workspace_id='aaaaaaaa-2000-4000-8000-000000000001';
+INSERT INTO control.private_reasoning_domains(reasoning_domain_id,tenant_id,name)
+SELECT 'aaaaaaaa-4500-4000-8000-000000000001',tenant_id,'publication'
+FROM control.tenants WHERE name='synthetic-a';
+WITH evidence AS (
+    INSERT INTO private.evidence_objects(evidence_id, tenant_id, evidence_kind, payload_sha256,
+        data_class, origin_class, visibility_class, visibility_user_id, reasoning_domain_id)
+    SELECT 'aaaaaaaa-4000-4000-8000-000000000001', tenant_id, 'EVENT', decode(repeat('ef',32),'hex'),
+        'INTERNAL', 'DirectUserInput', 'USER_PRIVATE', 'aaaaaaaa-0000-4000-8000-000000000001',
+        'aaaaaaaa-4500-4000-8000-000000000001'
+    FROM control.tenants WHERE name='synthetic-a'
+    RETURNING evidence_id
+), memories AS (
+    INSERT INTO private.memory_records(memory_id, tenant_id, memory_type, content,
+        visibility_class, visibility_workspace_id, authority_class, confidence, status, asserted_at, epistemic_status)
+    SELECT 'aaaaaaaa-5000-4000-8000-000000000001', tenant_id, 'NOTE', '{"title":"erase after export"}',
+        'WORKSPACE_SHARED', 'aaaaaaaa-2000-4000-8000-000000000001',
+        'ProjectConstraint', 0.9, 'active', clock_timestamp(), 'SOURCE_REPORTED'
+    FROM control.tenants WHERE name='synthetic-a'
+    RETURNING memory_id
+)
+INSERT INTO private.memory_evidence(memory_id,evidence_id,role,grounding_mode)
+SELECT memory_id,evidence_id,'PRIMARY','SNAPSHOT' FROM memories CROSS JOIN evidence;
+SQL
+mkdir -m 700 "$root/publication"
+chown postgres "$root/publication"
+capture_publication() {
+    runuser -u postgres -- /maintenance backup export --socket "$PGHOST" --database "$PGDATABASE" \
+        --output-root "$root/publication" --restricted-authority "$root/export-auth" --scratch-publication +        > "$root/publication-receipt"
+    selected=$(perl -MJSON::PP -0777 -ne 'print decode_json($_)->{candidate}' "$root/publication-receipt")
+    pin=$(perl -MJSON::PP -0777 -ne 'print decode_json($_)->{manifest_sha256}' "$root/publication-receipt")
+    grant_publication "$selected"
+}
+grant_publication() {
+    local staged=$1
+    grant "$version" "$(basename "$staged" -candidate)"
+    install -o postgres -m 600 "$root/dr-auth/grant.json" "$root/cutover-auth/grant.json"
+    install -o postgres -m 644 "$root/key-service/grant.json" "$root/cutover-key-service/grant.json"
+}
+handoff() {
+    runuser -u postgres -- /maintenance "$@" --output-root "$root/publication" \
+        --restricted-authority "$root/cutover-auth" \
+        --identity-source-socket "$PGHOST" --identity-source-database "$PGDATABASE"
+}
+publish() {
+    handoff backup publish --candidate "$selected" --manifest-pin "$pin"
+}
+capture_publication
+previous=$selected
+previous_pin=$pin
+publish | grep -Fq '"outcome":"SCRATCH_PUBLISHED"'
+capture_publication
+psql -Xqv ON_ERROR_STOP=1 <<'SQL'
+BEGIN;
+SELECT tenant_id AS tenant FROM control.tenants WHERE name='synthetic-a' \gset
+SELECT set_config('humaux.tenant_id', :'tenant', true),
+       set_config('humaux.user_id','aaaaaaaa-0000-4000-8000-000000000001',true);
+SET LOCAL ROLE role_gateway;
+SELECT control.deletion_request_freeze(:'tenant','MEMORY',
+    ARRAY['aaaaaaaa-5000-4000-8000-000000000001'::uuid]) AS request \gset
+RESET ROLE;
+SELECT encode(sha256(convert_to('humaux.deletion.confirm.v1' || chr(10) || scope_kind, 'UTF8')
+    || decode('00','hex') || manifest_hash), 'hex') AS digest
+FROM control.deletion_requests WHERE deletion_request_id=:'request' \gset
+INSERT INTO control.confirm_tokens(tenant_id,user_id,operation,target_id,nonce_sha256,expires_at,workspace_id,request_sha256)
+VALUES (:'tenant','aaaaaaaa-0000-4000-8000-000000000001','memory.forget',:'request',
+    decode(repeat('ab',32),'hex'),clock_timestamp()+interval '1 hour',
+    'aaaaaaaa-2000-4000-8000-000000000001',decode(:'digest','hex'));
+SET LOCAL ROLE role_gateway;
+SELECT control.deletion_request_accept(:'request',decode(repeat('ab',32),'hex'),'memory.forget',
+   decode(:'digest','hex'),'aaaaaaaa-2000-4000-8000-000000000001','aaaaaaaa-3000-4000-8000-000000000001');
+COMMIT;
+CREATE TABLE public.scratch_saved_replay AS TABLE control.erasure_journal_v2;
+DELETE FROM control.erasure_journal_v2;
+SQL
+refuse 'journal chain or confirmation inventory is unproved' publish
+test "$(readlink "$root/publication/current")" = "$(basename "$previous")"
+test ! -e "$selected/VERIFIED"
+test "$(cat "$previous/VERIFIED")" = "$previous_pin"
+psql -Xqv ON_ERROR_STOP=1 -c 'INSERT INTO control.erasure_journal_v2 SELECT * FROM public.scratch_saved_replay'
+cat > "$root/bin/pg_ctl" <<'SH'
+#!/bin/bash
+set -e
+if [ "${!#}" = stop ]; then
+    PGHOST=${2%/data} PGUSER=postgres PGDATABASE=humaux_thread_ci_candidate \
+        psql -XAtv ON_ERROR_STOP=1 -c "
+        SELECT (SELECT count(*) FROM private.memory_records
+                   WHERE memory_id='aaaaaaaa-5000-4000-8000-000000000001'),
+               (SELECT count(*) FROM control.tenants WHERE name='synthetic-b');" \
+        > "${0%/bin/pg_ctl}/handoff/erasure-witness"
+fi
+exec /usr/lib/postgresql/19/bin/pg_ctl "$@"
+SH
+chmod 755 "$root/bin/pg_ctl"
+PATH="$root/bin:$PATH" publish | grep -Fq '"outcome":"SCRATCH_PUBLISHED"'
+test "$(cat "$root/handoff/erasure-witness")" = '0|1'
+test "$(readlink "$root/publication/current")" = "$(basename "$selected")"
+test -d "$previous"
+grant_publication "$previous"
+refuse 'scratch restore requires the current generation' handoff restore knowledge --from "$previous"
+grant_publication "$selected"
+PATH="$root/bin:$PATH" handoff restore knowledge --from "$selected" | grep -Fq '"outcome":"SCRATCH_RESTORED"'
+test "$(cat "$root/handoff/erasure-witness")" = '0|1'
+test "$(psql -XAtc 'SELECT count(*) FROM control.erasure_journal_v2')" = 1
 "#;
 
 #[test]
