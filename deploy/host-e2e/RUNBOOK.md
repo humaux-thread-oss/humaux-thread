@@ -142,7 +142,7 @@ exec python3 -B /绝对路径/clients/startup_adapter/session_start.py --plan /�
 
 `base_path` 取同一 grant、workspace、任务的普通 Context 路径原始字节。确认基础路径已建立且 Mandatory/Pinned 可用后才设 `base_status` 为 `established`。按宿主输入的剩余补充预算填写 `supplemental_tokens`。预算未知保留 0，走显式核验。普通 Context 继续由宿主基础路径消费。新会话登记并读取一次，成功且未过期才输出 S-H2 补充段。恢复、压缩及清除的启动事件只写事件回执。`SessionEnd` 读取本会话的私有登记状态并调用 `retire`，成功后清除该状态。会话未正常结束时由服务端租约限制读位有效期。诊断写 stderr。H-01 使用对应的 host 编号和 OAuth profile，实际宿主验收由主控安排。
 
-rig 默认关闭语义召回。验证补充包时，用新 rig 目录和本节对应构建执行 `bash "$rig" up "$rig_root" --startup-fixture`。该选项为合成 workspace 创建一个项目、待办任务和参考条目，经现有网关本地 embedding RPC 和 Qdrant 查询。fixture 的 Unix socket 只为该租户和随机合成查询返回固定向量，没有 provider 凭证。以 `$rig_root/startup-fixture/seed.json` 的 `task` 认领任务，以 `marker` 填启动计划的 `query`。保持启动计划与该次授权绑定。确认首次读回执为 `included` 且首请求含该 marker，再做恢复和撤权。语义召回不可用时保留 `HOLD`。Qwen 此轮 S-H2 模板返回 `budget_unknown`，走规则与显式入口。
+rig 默认关闭语义召回。验证补充包时，用新 rig 目录和本节对应构建执行 `bash "$rig" up "$rig_root" --startup-fixture`。该选项为合成 workspace 创建一个项目、待办任务和参考条目，经现有网关本地 embedding RPC 和 Qdrant 查询。fixture 的 Unix socket 只为该租户和随机合成查询返回固定向量，没有 provider 凭证。以 `$rig_root/startup-fixture/seed.json` 的 `task` 认领任务，以 `marker` 填启动计划的 `query`。保持启动计划与该次授权绑定。确认首次读回执为 `included` 且首请求含该 marker，再做恢复和撤权。语义召回不可用时保留 `HOLD`。
 
 厂家配置参考：[Claude Code hooks](https://code.claude.com/docs/en/hooks)、[Codex hooks](https://developers.openai.com/codex/hooks)、[Qwen hooks](https://qwenlm.github.io/qwen-code-docs/en/users/features/hooks/) 和 [Qwen 环境变量](https://qwenlm.github.io/qwen-code-docs/en/users/configuration/settings/)。
 
@@ -163,7 +163,6 @@ python3 -B "$repo_root/deploy/host-e2e/model_recorder.py" \
 
 - **Claude Code** 通过 `host_env env ANTHROPIC_BASE_URL="$model_origin" ANTHROPIC_API_KEY=dummy-key DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_AUTOUPDATER=1 ENABLE_TOOL_SEARCH=false claude -p "$synthetic_prompt"` 启动。Base URL 末尾不加 `/v1`。需要跳过首次设置界面的构建，沿用 `tests/clients/terminal_clients.py` 的本地合成初始化；本卡的参考协议测试不启动 Claude Code。
 - **Codex** 将以下设置合入 `$sandbox/config/config.toml`。配置通过变量名取同一 grant，在本轮免登录对照中只从进程环境传递 bearer。启动器可直接导出该变量后调用 `host_env`。手工启动示例从终端无回显输入已取得的合成 access token。恢复臂对同一会话使用相同的环境传递方式。
-- **Qwen** 在隔离的 1.0.0-preview 会话选用原生 **Custom Provider**，将 OpenAI Chat Completions base URL 设为 `$model_origin/v1`，使用 `host-recorder` 和本轮假 key。确认本机 `/model` 已选择该 provider。仅设环境变量起步曾返回 `A session ModelProvider is required for inference.`。将对应 `mcpServers.humaux` 的 `exposure` 设为 `direct`，再用非互动 `qwen -p "$synthetic_prompt"` 验证模型首轮目录含 `mcp__humaux__context`。
 
 ```toml
 model = "host-recorder"
@@ -206,6 +205,49 @@ approval_mode = "approve"
 `*.body` 保存原始 HTTP 请求体字节，配对的 `*.json` 保存请求目标、时点、SHA-256、保留的头和生成序号。Authorization、代理授权、API key（含 `x-goog-api-key`）和 Cookie 头不保存。查询仅保留协议所需的已知值。原始正文只允许合成材料，归档前再核对内容和可见范围。目录查询和 token 计数的生成序号为 null。用 `turn: 1` 对照同次 Hook 的标记在实际输入字段的位置，`turn: 2` 对照同一 tool call ID 和 MCP 结果。只有看到工具调用回执才能确认真实 MCP 执行。容器的参考对照验证录制和协议，真实宿主 Hook、授权 MCP 及 §69 实模另按 ADR-0142 验收。
 
 厂家配置参考：[Codex model providers](https://developers.openai.com/codex/config-reference) · [Qwen OpenAI-compatible provider](https://qwenlm.github.io/qwen-code-docs/en/users/configuration/model-providers/) · [Anthropic Messages streaming](https://platform.claude.com/docs/en/build-with-claude/streaming)。
+
+### OpenAI Chat Completions（H-14 / H-11 / H-12）
+
+每个宿主用独立回环录制进程和 Hook 回执，启动录制器时加 `--startup-receipts "$sandbox/evidence/hooks.jsonl"`。启动计划的 `host` 与下表宿主一致。三个 CLI 均登记 `SessionStart` 和 `SessionEnd`，开工 stdout 使用 `hookSpecificOutput.hookEventName` 和 `hookSpecificOutput.additionalContext`。安装命令及合成授权沿用上节。
+
+| 宿主 | 无登录模型配置 | Hook 配置 |
+|---|---|---|
+| Qwen Code CLI 1.0.0-preview（H-14） | 沿用 HOST-B2 的原生 **Custom Provider**，选择 OpenAI Chat Completions，填 `$model_origin/v1`、`host-recorder` 和本轮假 key。在隔离会话用 `/model` 确认 provider，再运行 `qwen -p "$synthetic_prompt"`。做合成 MCP 对照时将 `mcpServers.humaux.exposure` 设为 `direct`，首轮目录核对 `mcp__humaux__context`。 | 在沙箱的 Qwen settings 中登记命令 Hook。 |
+| CodeBuddy Code CLI 2.189.0（H-11） | `CODEBUDDY_BASE_URL` 必须带 `/v1`，否则该构建请求 `/chat/completions` 并得到 404。用下方命令。 | 在沙箱的 CodeBuddy settings 中登记命令 Hook，用 `/hooks` 核对注册。 |
+| Kimi Code CLI 2.9.0（H-12） | 启动前设 `KIMI_CODE_WATCH=false`，避免曾阻断模型请求的文件监听 `EMFILE`。先写配置再启动。 | 在 `$KIMI_CODE_HOME/config.toml` 用 `[[hooks]]` 添加两条规则，每条填写 `event` 和上节的沙箱 `command`。 |
+
+```sh
+host_env env CODEBUDDY_BASE_URL="$model_origin/v1" CODEBUDDY_API_KEY=synthetic-key \
+  CODEBUDDY_MODEL=host-recorder CODEBUDDY_SMALL_FAST_MODEL=host-recorder \
+  CODEBUDDY_BIG_SLOW_MODEL=host-recorder DISABLE_TELEMETRY=1 DISABLE_AUTOUPDATER=1 \
+  DISABLE_ERROR_REPORTING=1 codebuddy -p "$synthetic_prompt"
+```
+
+将以下 Kimi 配置写入 `$sandbox/home/.kimi-code/config.toml`，用本轮 `model_origin` 替换示例地址的端口并加入 Hook 规则。
+
+```toml
+default_model = "recorder"
+
+[providers.recorder]
+type = "openai"
+base_url = "http://127.0.0.1:<port>/v1"
+api_key = "synthetic-key"
+
+[models.recorder]
+provider = "recorder"
+model = "host-recorder"
+max_context_size = 131072
+```
+
+```sh
+host_env env KIMI_CODE_HOME="$sandbox/home/.kimi-code" KIMI_CODE_WATCH=false \
+  KIMI_DISABLE_TELEMETRY=1 KIMI_CODE_NO_AUTO_UPDATE=1 \
+  kimi --model recorder --prompt "$synthetic_prompt"
+```
+
+首个生成请求应走 `POST /v1/chat/completions`。录制器从 `messages[].content` 字符串或 `messages[].content[]` 的 `type: "text"` 块记录开工候选段的消息序号、块序号、角色和摘要。三个宿主都尚无经验证的请求会话和开工序号绑定。即使找到唯一候选段，`startup_delivery.status` 也保持 `unknown_hook`（`UNKNOWN`），重复段记为 `duplicate_frame`，两种情况均不写 `.observed`。合成测试的消息角色及适配器的 Chat 预算模板只用于测试与估算。真实首包中的角色、包装和时序保持 `UNKNOWN`，实际预算未测时计划中保留 `supplemental_tokens: 0`。
+
+厂家配置参考见 [Qwen Hooks](https://qwenlm.github.io/qwen-code-docs/en/users/features/hooks/)、[CodeBuddy Hooks](https://www.codebuddy.ai/docs/cli/hooks) 和 [Kimi Hooks](https://github.com/MoonshotAI/kimi-code/blob/827dc5f507be6660e63b772b3d28fa64bbedfea2/docs/en/customization/hooks.md)。
 
 ### Gemini CLI 0.38.2（H-03）
 
