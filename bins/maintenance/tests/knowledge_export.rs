@@ -1,6 +1,6 @@
 //! `maintenance::tests::knowledge_export` — validate a logical export with a fresh, networkless PG19 fixture.
 //! Depends-on: crates=[humaux-adapters, humaux-application, postgres, tokio, uuid]; services=[PostgreSQL(owner) r=[control.deletion_requests, control.erasure_complete_receipts, control.erasure_ledger, control.dr_identity_head, control.erasure_journal_v2_head, control.recovered_operation_keys, control.recovered_usage_keys, control.email_challenges, control.erasure_journal_v2, control.erasure_retirement_proofs, control.operation_receipts, control.usage_reservations, control.sessions, control.tenants, ops.email_outbox, private.conversations, private.memory_records, private.messages]
-//!   w=[control.api_keys, control.audit_events, control.confirm_tokens, control.credential_pepper_state, control.deletion_requests, control.deletion_targets, control.dr_identity_journal, control.erasure_journal_v2, control.erasure_journal_v2_head, control.erasure_ledger, control.erasure_retirement_proofs, control.memberships, control.operation_receipts, control.private_reasoning_domains, control.quota_windows, control.tenants, control.usage_reservations, control.user_emails, control.users, control.workspace_memberships, control.workspaces, ops.deletion_plan_steps, ops.outbox, private.conversations, private.evidence_objects, private.memory_evidence, private.memory_records, private.messages]
+//!   w=[control.api_keys, control.audit_events, control.confirm_tokens, control.credential_pepper_state, control.deletion_requests, control.deletion_targets, control.dr_identity_journal, control.erasure_journal_v2, control.erasure_journal_v2_head, control.erasure_ledger, control.erasure_retirement_proofs, control.memberships, control.operation_receipts, control.private_reasoning_domains, control.quota_windows, control.tenants, control.usage_reservations, control.user_emails, control.users, control.workspace_memberships, control.workspaces, ops.backup_sets, ops.deletion_plan_steps, ops.outbox, private.conversations, private.evidence_objects, private.memory_evidence, private.memory_records, private.messages]
 //!   x=[control.import_scratch_credential_projection, control.scratch_apply_identity, control.scratch_identity_checkpoint, control.scratch_identity_cutover, control.stage_scratch_erasure_checkpoint, control.stage_scratch_retirements, private.b2_interrupt, private.erasure_journal_v2_record_hash, private.erasure_journal_v2_target_hash], PostgreSQL(role_migration_owner) x=[control.stage_scratch_retirements], PostgreSQL(role_maintenance) x=[control.erasure_journal_record, control.purge_deletion_request, control.replay_erasure_journal], PostgreSQL(role_gateway) x=[control.deletion_request_accept, control.deletion_request_freeze], subprocess(docker)];
 //!   env=[CARGO_BIN_EXE_humaux-maintenance]; modules=[adapters::email, adapters::login_repo, adapters::postgres, application::auth, application::login]
 //! Called-by: [cargo-test]
@@ -1170,6 +1170,7 @@ COMMIT;
 \endif
 SQL
 recovery_epoch yes
+archived_generation=$(psql -XAtc 'SELECT generation FROM control.erasure_journal_v2_head')
 recover_with_archive() {
     PATH="$root/bin:$PATH" handoff restore knowledge --from "$selected" \
         --retirement-registry "$root/retirement-registry" --retirement-signer "$root/m19.crt" \
@@ -1216,6 +1217,13 @@ rm -rf "$root/sources/retained/$(basename "$previous")"
 touch "$root/sources/wal/unproved-timeline"
 refuse 'WAL and physical generation coverage unproved' recover_with_archive --prune-replay
 rm "$root/sources/wal/unproved-timeline"
+psql -Xqv ON_ERROR_STOP=1 -c "
+    INSERT INTO ops.backup_sets (backup_label, manifest_sha256)
+    VALUES ('20261006-000000F', sha256('synthetic backup'::bytea))"
+refuse 'WAL and physical generation coverage unproved' recover_with_archive --prune-replay
+assert_online_journal 2
+psql -Xqv ON_ERROR_STOP=1 -c "
+    DELETE FROM ops.backup_sets WHERE backup_label = '20261006-000000F'"
 assert_online_journal 2
 psql -Xqv ON_ERROR_STOP=1 <<'SQL'
 CREATE FUNCTION private.b2_interrupt() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -1335,6 +1343,10 @@ INSERT INTO private.memory_evidence(memory_id,evidence_id,role,grounding_mode)
 VALUES ('aaaaaaaa-5000-4000-8000-000000000003','aaaaaaaa-4000-4000-8000-000000000003','PRIMARY','SNAPSHOT');
 COMMIT;
 SQL
+older=$(basename "$selected" -candidate)
+cp -a "$root/cutover-auth" "$root/authorities/$older"
+cp -a "$root/cutover-key-service" "$root/authorities/$older-key"
+ln -sfn "$root/authorities/$older-key/open" "$root/authorities/$older/open"
 capture_publication
 psql -Xqv ON_ERROR_STOP=1 <<'SQL'
 BEGIN;
@@ -1368,6 +1380,13 @@ PATH="$root/bin:$PATH" require_output '"outcome":"SCRATCH_PUBLISHED"' handoff ba
 require_output '"outcome":"SCRATCH_RESTORED"' recover_with_archive
 test "$(cat "$root/handoff/tail-witness")" = 0
 assert_online_journal 1
+tail_record=$(psql -XAtc "
+    SELECT to_jsonb(j) FROM control.erasure_journal_v2 j
+    WHERE j.generation = '$archived_generation' AND j.record_no = 3")
+test -n "$tail_record"
+require_output '"removed":0' recover_with_archive --prune-replay
+assert_online_journal 1
+test "$(psql -XAtc 'SELECT to_jsonb(j) FROM control.erasure_journal_v2 j')" = "$tail_record"
 
 "#;
 
