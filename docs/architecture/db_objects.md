@@ -2015,6 +2015,35 @@ read by:
 
 written by:
 - (no process): `gateway::tests::mcp_forget`
+- (no process): `maintenance::tests::restore_erasure`
+
+executed by:
+
+### `control.erasure_replay_checkpoint`
+- kind: table
+- owner: role_migration_owner
+- RLS: yes
+- FORCE: yes
+- created in: 0332_erasure_journal_replay
+
+grants (runtime roles):
+- role_migration_owner: DELETE
+- role_migration_owner: INSERT
+- role_migration_owner: MAINTAIN
+- role_migration_owner: REFERENCES
+- role_migration_owner: SELECT
+- role_migration_owner: TRIGGER
+- role_migration_owner: TRUNCATE
+- role_migration_owner: UPDATE
+
+foreign keys (outgoing):
+
+read by:
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+- (no process): `maintenance::tests::restore_erasure`
 
 executed by:
 
@@ -4053,6 +4082,7 @@ written by:
 
 executed by:
 - (no process): `gateway::tests::mcp_forget`
+- (no process): `maintenance::tests::restore_erasure`
 - (no process): `private-worker::tests::distill_hop_e2e`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
@@ -5033,6 +5063,26 @@ executed by:
 - process(humaux-private-worker): `adapters::quota_repo`
 - process(humaux-public-worker): `adapters::quota_repo`
 - process(humaux-retrieval-worker): `adapters::quota_repo`
+
+### `control.replay_erasure_journal`
+- kind: function (SECURITY DEFINER)
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0332_erasure_journal_replay
+
+grants (runtime roles):
+- role_maintenance: EXECUTE
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+- (no process): `maintenance::tests::restore_erasure`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
 
 ### `control.repositories`
 - kind: table
@@ -10547,6 +10597,38 @@ written by:
 
 executed by:
 
+### `private.clear_evidence_erasure_payload`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0332_erasure_journal_replay
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+
+### `private.clear_memory_erasure_payload`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0332_erasure_journal_replay
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+
 ### `private.code_active_snapshots`
 - kind: table
 - owner: role_migration_owner
@@ -11583,6 +11665,7 @@ written by:
 
 executed by:
 - (no process): `gateway::tests::mcp_forget`
+- (no process): `maintenance::tests::restore_erasure`
 
 ### `private.distill_output_live`
 - kind: function (SECURITY DEFINER)
@@ -11719,6 +11802,38 @@ written by:
 executed by:
 - (no process): `maintenance::tests::restore_erasure`
 
+### `private.erasure_replay_candidates`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0332_erasure_journal_replay
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+
+### `private.erasure_replay_scratch`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0332_erasure_journal_replay
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+
 ### `private.event_identity`
 - kind: table
 - owner: role_migration_owner
@@ -11815,6 +11930,7 @@ read by:
 - (no process): `adapters::tests::note_put`
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::mcp_gateway`
+- (no process): `maintenance::tests::restore_erasure`
 - process(cargo-xtask): `adapters::contribution_reasoner`
 - process(cargo-xtask): `adapters::distill_repo`
 - process(cargo-xtask): `adapters::postgres`
@@ -11884,6 +12000,7 @@ written by:
 - (no process): `consolidation-worker::tests::derived_dispatch_e2e`
 - (no process): `consolidation-worker::tests::run_once_e2e`
 - (no process): `maintenance::tests::partitions`
+- (no process): `maintenance::tests::restore_erasure`
 - (no process): `private-worker::tests::derived_dispatch_e2e`
 - (no process): `private-worker::tests::distill_hop_e2e`
 - process(cargo-xtask): `adapters::consolidate_repo`
@@ -12092,6 +12209,7 @@ read by:
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::oauth_flow`
 - (no process): `gateway::tests::read_decoupling`
+- (no process): `maintenance::tests::restore_erasure`
 - (no process): `private-worker::tests::m29_attribution_e2e`
 - process(cargo-xtask): `adapters::attribution_repo`
 - process(cargo-xtask): `adapters::consolidation_reasoner`
@@ -14010,12 +14128,14 @@ foreign keys (outgoing):
 
 read by:
 - (no process): `gateway::tests::mcp_forget`
+- (no process): `maintenance::tests::restore_erasure`
 - (no process): `private-worker::tests::distill_hop_e2e`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
 - (no process): `gateway::tests::mcp_forget`
+- (no process): `maintenance::tests::restore_erasure`
 
 executed by:
 
@@ -14763,6 +14883,22 @@ foreign keys (outgoing):
 - fk: from_entity_id -> private.entities (NOT NULL)
 - fk: tenant_id -> control.tenants (NOT NULL)
 - fk: to_entity_id -> private.entities (NOT NULL)
+
+read by:
+
+written by:
+
+executed by:
+
+### `private.replay_erasure_memory`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0332_erasure_journal_replay
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
 
 read by:
 

@@ -126,6 +126,16 @@ generation, unknown inventory or any legacy v1 confirmation keeps startup closed
 and the 0323 manifest digest under ADR-0092 D-C. Replay the covered tail after `erasure_journal_upto` and the exported nonterminal requests through the real
 request-scoped purge door, then verify the live census before reopening.
 
+DR-01b-2a adds the maintenance-only scratch replay door
+`control.replay_erasure_journal(jsonb)`. The trusted restore control plane stages both checkpoints and the complete
+confirmation inventory in an owner-only table excluded from C7. Confirmed requests and live purge receipts in
+the restored snapshot must agree with the validated backup prefix. The door reconstructs the exact typed targets
+and the original manifest, uses the same physical clear operations as live purge, and performs a final census in the
+same transaction. Historical confirmation actors and consumed tokens are unnecessary on this path. Unsupported
+TENANT scope, unprovable target identity, unproved external copies and version gaps without independent evidence
+keep the restore closed. Identity and email cutover, swap, all-generation pruning and the second receipt require
+their own proofs before opening service.
+
 For issue #73, DR-01b must prove restored suppression of both retired key identities and retirement of any
 restored exact COMMITTED/CONSUMED pairs under ADR-0092 D-C. The knowledge export excludes
 `control.operation_receipts` and `control.usage_reservations`. Their absence from a restored export therefore
