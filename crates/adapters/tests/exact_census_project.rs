@@ -659,6 +659,29 @@ fn g_m14_6_formal_reuse_requires_active_approved_scope_and_readability() {
     );
 }
 
+fn seed_reuse_qualifiers(admin: &mut Client, w: &World) -> (MemoryId, MemoryId) {
+    let rust_only = one_reuse(admin, w);
+    let exclusions = one_reuse(admin, w);
+    for (id, qualifiers) in [
+        (
+            rust_only,
+            serde_json::json!({"implementation_languages":["Rust"],"exclusions":[]}),
+        ),
+        (
+            exclusions,
+            serde_json::json!({"implementation_languages":[],"exclusions":["requires-specific-domain"]}),
+        ),
+    ] {
+        admin
+            .execute(
+                "UPDATE private.memory_applicability SET qualifiers=$1 WHERE memory_id=$2",
+                &[&qualifiers, &id.0],
+            )
+            .expect("seed owner-approved qualifier");
+    }
+    (rust_only, exclusions)
+}
+
 #[test]
 fn g_m14_7_formal_reuse_checks_transitive_taint_and_qualifiers() {
     run_db_fixture::<CensusFixture, _>(
@@ -692,25 +715,7 @@ fn g_m14_7_formal_reuse_checks_transitive_taint_and_qualifiers() {
                 )
                 .expect("place an affect only on the transitive source");
 
-            let rust_only = one_reuse(&mut admin, &w);
-            let exclusions = one_reuse(&mut admin, &w);
-            for (id, qualifiers) in [
-                (
-                    rust_only,
-                    serde_json::json!({"implementation_languages":["Rust"],"exclusions":[]}),
-                ),
-                (
-                    exclusions,
-                    serde_json::json!({"implementation_languages":[],"exclusions":["requires-specific-domain"]}),
-                ),
-            ] {
-                admin
-                    .execute(
-                        "UPDATE private.memory_applicability SET qualifiers=$1 WHERE memory_id=$2",
-                        &[&qualifiers, &id.0],
-                    )
-                    .expect("seed owner-approved qualifier");
-            }
+            let (rust_only, exclusions) = seed_reuse_qualifiers(&mut admin, &w);
 
             let port = PostgresContinuityReadPort::new(Arc::new(pool));
             let read = |language| {
