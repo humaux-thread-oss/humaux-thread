@@ -330,6 +330,8 @@ host_env env GEMINI_CLI_HOME="$sandbox/home" \
 
 每次使用隔离 HOME、合成 key 和随机回环端口，拒绝非回环出站。ZCode 与 Antigravity 各用独立录制器、开工计划和 `--startup-receipts "$sandbox/evidence/hooks.jsonl"`。首包中的帧及摘要用于核对形状，开工绑定仍为 `UNKNOWN`。
 
+运行 Antigravity 1.5.24 的两轮工具场景时，在录制器的场景 JSON 中设置 `"host": "H-04"`。该构建的 Gemini SSE 次轮工具结果位于 `model` content 中，录制器仍核对工具名称、调用 ID 和对象结果。首包开工段仍按登记的 `user` 位置核对。
+
 | 宿主 | 模型配置及启动 | Hook 与复核 |
 |---|---|---|
 | H-10 ZCode App 4.0.0 内置 CLI 0.18.0 | 用 `ZCODE_PERSONAL_PROVIDER_CONFIG_FILE` 加载个人 provider。设置 `config.api.type=openai-chat-completions`、`config.api.baseUrl=$model_origin/v1`、合成 API key 与 `defaultModelSelection`。将 App 的 `Resources/config/provider/zcode-builtin.json` 复制到沙箱，并将 `ZCODE_BUILTIN_PROVIDER_CONFIG_FILE` 指向副本。执行 `node "$zcode_resources/glm/zcode.cjs" --mode plan --prompt "$synthetic_prompt"`。 | 在沙箱 `~/.zcode/cli/config.json` 的 `hooks.events.SessionStart` 注册同步 `process` Hook，启动适配器返回 `hookSpecificOutput.additionalContext`。首个 Chat 请求见证为 user 消息中的 `<system-reminder>` 开工段。实发 `x-session-id` 与 Hook ID 去掉 `sess_` 后一致，launch、序号及代次尚缺关联。 |
