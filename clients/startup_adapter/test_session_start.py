@@ -48,6 +48,8 @@ class HookTransport(unittest.TestCase):
         cls.base.write_bytes(BASE)
 
     def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
         self.server = HTTPServer(("127.0.0.1", 0), StartupHandler)
         self.addCleanup(self.server.server_close)
         self.worker = Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01})
@@ -80,6 +82,7 @@ class HookTransport(unittest.TestCase):
             "supplemental_tokens": 300, "query": "synthetic", "cwd": str(self.root),
             "crypto_tool": str(self.crypto), "trust_key": str(self.trust_key),
             "profile": str(self.profile), "contract_sha256": CONTRACT,
+            "receipt_path": str(Path(work.name) / "hooks.jsonl"),
         }
         self.event = {"hook_event_name": "SessionStart", "session_id": str(uuid4()),
                       "source": "startup", "cwd": str(self.root)}
@@ -88,11 +91,17 @@ class HookTransport(unittest.TestCase):
         for host in ("H-01", "H-02"):
             with self.subTest(host=host):
                 self.server.calls.clear()
-                wire, receipt = session_start(self.event, {**self.plan, "host": host}, "dummy-key")
+                plan = {**self.plan, "host": host}
+                wire, receipt = session_start(self.event, plan, "dummy-key")
                 self.assertIn("nonce-b8d31", json.loads(wire)["hookSpecificOutput"]["additionalContext"])
                 self.assertEqual(receipt["hook_output_sha256"], digest(wire))
                 self.assertEqual(receipt["sequence"], 37)
                 self.assertEqual(receipt["base_sha256"], digest(BASE))
+                self.assertEqual([message["operation"] for _, _, message in self.server.calls],
+                                 ["begin", "read"])
+                end = {**self.event, "hook_event_name": "SessionEnd"}
+                wire, receipt = session_start(end, plan, "dummy-key")
+                self.assertEqual((wire, receipt["status"]), (None, "retired"))
                 for path, auth, _ in self.server.calls:
                     self.assertEqual((path, auth), ("/startup/v1/legacy", "Bearer dummy-key"))
                 calls = [arguments for _, _, arguments in self.server.calls]
@@ -115,13 +124,23 @@ class HookTransport(unittest.TestCase):
         self.assertEqual((wire, receipt["status"]), (None, "base_unestablished"))
         self.assertEqual(self.server.calls, [])
 
-    def test_retirement_rechecks_oauth_before_emission(self):
-        self.server.blocked = "retire"
+    def test_read_revocation_refuses_emission(self):
+        self.server.blocked = "read"
         wire, receipt = session_start(self.event, self.plan, "dummy-key")
         self.assertEqual((wire, receipt["status"], receipt["http_status"]), (None, "http_refused", 401))
         self.assertEqual([message["operation"] for _, _, message in self.server.calls],
-                         ["begin", "read", "retire"])
+                         ["begin", "read"])
         self.assertNotIn("nonce-b8d31", json.dumps(receipt))
+
+    def test_session_end_ignores_unrelated_and_already_retired_sessions(self):
+        session_start(self.event, self.plan, "dummy-key")
+        end = {**self.event, "hook_event_name": "SessionEnd"}
+        other = {**end, "session_id": str(uuid4())}
+        self.assertEqual(session_start(other, self.plan, "dummy-key")[1]["status"], "no_registration")
+        self.assertEqual(session_start(end, self.plan, "dummy-key")[1]["status"], "retired")
+        self.assertEqual(session_start(end, self.plan, "dummy-key")[1]["status"], "no_registration")
+        self.assertEqual([message["operation"] for _, _, message in self.server.calls],
+                         ["begin", "read", "retire"])
 
     def test_mismatched_read_receipt_refuses_publication(self):
         self.server.responses["read"]["receipt"]["sequence"] = 38

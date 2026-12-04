@@ -211,10 +211,11 @@ class RecorderTest(unittest.TestCase):
             "status": "event_omitted", "hook_finished_unix_ns": 2,
         }
         revoked = {**resume, "source": "startup", "status": "http_refused", "http_status": 401}
+        retired = {"hook_event_name": "SessionEnd", "status": "retired", "hook_finished_unix_ns": 3}
         cases = [
             ([clean], [item], "observed"),
             ([clean], [{**item, "role": "user"}], "mismatch"),
-            ([clean, resume], [item], "resume_no_reinjection"),
+            ([clean, retired, resume], [item], "resume_no_reinjection"),
             ([clean, resume], [item, item], "unexpected_frame"),
             ([revoked], [], "withheld"),
         ]

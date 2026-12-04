@@ -58,7 +58,8 @@ def startup_frames(request, host):
 def startup_delivery(receipts, request, received_at):
     try:
         rows = [json.loads(line) for line in receipts.read_bytes().splitlines()]
-        prior = [row for row in rows if row["hook_finished_unix_ns"] <= received_at]
+        prior = [row for row in rows if row.get("hook_event_name", "SessionStart") == "SessionStart"
+                 and row["hook_finished_unix_ns"] <= received_at]
         hook = prior[-1]
         frames = list(startup_frames(request, hook["host"]))
         hook_status, source = hook["status"], hook["source"]

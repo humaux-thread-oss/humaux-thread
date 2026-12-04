@@ -72,25 +72,35 @@ activate rollback > "$sandbox/evidence/rollback.json"
 activate inspect > "$sandbox/evidence/active.json"
 ```
 
-在沙箱的配置目录注册同一绝对路径的 `SessionStart` command。Claude Code 和 Qwen 写 `settings.json`，Codex 写 `hooks.json`。用宿主原生信任界面审核命令，在新开和恢复各读一份实际事件。
+在沙箱写入下例的 `SessionStart` 和 `SessionEnd`。Claude Code 写 `$sandbox/config/settings.json`，Codex 写 `$sandbox/config/hooks.json`。用宿主原生信任界面批准这两个命令。Qwen 的 S-H2 模板另按本节末尾的约束验证。
 
 ```json
 {
   "hooks": {
     "SessionStart": [
-      {"hooks": [{"type": "command", "command": "/绝对路径/host-e2e.XXXXXXXX/codex/session-start"}]}
+      {"hooks": [{"type": "command", "command": "/绝对路径/host-e2e.XXXXXXXX/codex/session-hook"}]}
+    ],
+    "SessionEnd": [
+      {"hooks": [{"type": "command", "command": "/绝对路径/host-e2e.XXXXXXXX/codex/session-hook", "timeout": 3}]}
     ]
   }
 }
 ```
 
-注册的 command 以绝对路径运行：
+把启动器保存到示例中的绝对路径并执行 `chmod 700`。无登录模式也使用这份启动器。
 
 ```sh
+#!/bin/sh
 exec python3 -B /绝对路径/clients/startup_adapter/session_start.py --plan /绝对路径/sandbox/startup-plan.json
 ```
 
-启动器在同一合成 workspace 的 OAuth grant 下显式调用现有 `coordinate.task_claim`。该 grant 要有 `coordination:manage`、协调角色和 `context:read`。把返回的 run ID 和 fencing token 写入沙箱的启动计划。每个新的逻辑开工由启动器生成独立 UUID。用户提示和工作目录只供核对。将同一 OAuth access token 从隔离宿主凭证存储传给 Hook 进程的 `HUMAUX_STARTUP_OAUTH_BEARER` 环境变量，省略 `Bearer` 前缀。证据只记录授予范围及摘要。
+启动宿主前，用同一合成 workspace 的 OAuth grant 走 MCP `tools/call` 认领待办任务。该 grant 要有 `coordination:manage`、协调角色和 `context:read`。使用与 startup HTTP 路由配对的 MCP audience。例如 `/mcp/legacy` 配 `/startup/v1/legacy`。
+
+```json
+{"name":"coordinate","arguments":{"action":"task_claim","task_id":"待办任务 UUID"}}
+```
+
+从成功的结构化回执取 `task_run_id` 和 `fencing_token`。用该任务、合成 workspace 和新生成的独立会话 UUID 填写启动计划，保存到本轮私有沙箱并执行 `chmod 600`。整个会话保留该计划，恢复沿用原计划。把同一 OAuth access token 从隔离凭证存储传入宿主和 Hook 进程的 `HUMAUX_STARTUP_OAUTH_BEARER`，省略 `Bearer` 前缀。证据只记录授予范围及摘要。
 
 ```json
 {
@@ -118,7 +128,7 @@ exec python3 -B /绝对路径/clients/startup_adapter/session_start.py --plan /�
 }
 ```
 
-`base_path` 取同一 grant、workspace、任务的普通 Context 路径原始字节。确认基础路径已建立且 Mandatory/Pinned 可用后才设 `base_status` 为 `established`。按宿主输入的剩余补充预算填写 `supplemental_tokens`。预算未知保留 0，走显式核验。普通 Context 继续由宿主基础路径消费。Hook 只为新开请求登记、读取一次并复核退场，成功才输出 S-H2 补充段。恢复、压缩及清除事件保留事件回执。诊断写 stderr。H-01 使用对应的 host 编号和 OAuth profile，实际宿主验收由主控安排。
+`base_path` 取同一 grant、workspace、任务的普通 Context 路径原始字节。确认基础路径已建立且 Mandatory/Pinned 可用后才设 `base_status` 为 `established`。按宿主输入的剩余补充预算填写 `supplemental_tokens`。预算未知保留 0，走显式核验。普通 Context 继续由宿主基础路径消费。新会话登记并读取一次，成功且未过期才输出 S-H2 补充段。恢复、压缩及清除的启动事件只写事件回执。`SessionEnd` 读取本会话的私有登记状态并调用 `retire`，成功后清除该状态。会话未正常结束时由服务端租约限制读位有效期。诊断写 stderr。H-01 使用对应的 host 编号和 OAuth profile，实际宿主验收由主控安排。
 
 rig 基础配置的语义召回关闭。标准 MCP、OAuth 和 Hook 握手可照常验证。要观测真实 reference，须先准备可许可的合成检索夹具，并确认 HTTP `read` 返回 `included`。语义召回不可用时保留 `HOLD`。Qwen 此轮 S-H2 模板返回 `budget_unknown`，走规则与显式入口。
 
@@ -126,7 +136,7 @@ rig 基础配置的语义召回关闭。标准 MCP、OAuth 和 Hook 握手可照
 
 ## 无登录宿主模式
 
-模型后端默认用回环录制端点，使用合成数据和假 key，模型费用为零。MCP 仍按上文走本地合成 workspace 的授权；模型账号和 rig 的 OAuth 是两条路径。需要实模行为对照时另报模型预算，等批准后单独运行。
+模型后端默认用回环录制端点，使用合成数据和假 key，模型费用为零。先按上节在隔离目录安装 SessionStart 和 SessionEnd、认领任务及创建启动计划。MCP 仍走本地合成 workspace 的授权。需要实模行为对照时另报模型预算，等批准后单独运行。
 
 每个宿主、表面和对照使用新的沙箱目录和录制进程。复制示例场景到本轮沙箱，填入已授权的 MCP 工具在模型请求目录中的准确 wire name 和参数。示例调用 `context` 的 `assemble`，按当前 MCP 合同在需要时加入本轮合成 `workspace_id`。Codex Responses 的命名空间工具用 `<namespace>__<function>` 填写，例如 `mcp__humaux__context`。录制器依据首请求目录核对，回复分别携带 `namespace` 和子函数名。第一条生成请求须已暴露该工具，否则返回 422，并保留首条请求供排查。移除 `tool` 可做不调用工具的反事实对照。
 
