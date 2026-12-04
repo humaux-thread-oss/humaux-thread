@@ -60,15 +60,33 @@ def census(rows, maps):
         if file in maps:
             line = maps[file].get(line)
         if line is not None:
-            positions[(file, line, span["column"], profile, row["kind"])][verdict, reason] += 1
+            position = (file, line, span["column"], profile, row["owner"], row["kind"], row["spelling"])
+            positions[position][(*definitions, verdict, reason)] += 1
     return positions, denies, allows
+
+
+def position_changed(before, after):
+    if before == after:
+        return False
+    totals = []
+    by_definition = []
+    for counts in (before, after):
+        total = Counter()
+        definitions = defaultdict(Counter)
+        for (declared, selected, verdict, reason), count in counts.items():
+            total[verdict, reason] += count
+            definitions[declared, selected][verdict, reason] += count
+        totals.append(total)
+        by_definition.append(definitions)
+    old, new = by_definition
+    return totals[0] != totals[1] or any(old[key] != new[key] for key in old.keys() & new.keys())
 
 
 def delta(base_rows, head_rows, maps):
     old, old_denies, old_allows = census(base_rows, maps)
     new, new_denies, new_allows = census(head_rows, {})
     aligned = old.keys() & new.keys()
-    changed = sorted(key for key in aligned if old[key] != new[key])
+    changed = sorted(key for key in aligned if position_changed(old[key], new[key]))
     unexpected = sorted(key for key in old.keys() ^ new.keys() if key[0] not in maps)
     added_allows = new_allows - old_allows
     added_denies, removed_denies = new_denies - old_denies, old_denies - new_denies
@@ -154,14 +172,18 @@ def controls(evidence):
                    "verdict": "ALLOW", "reason": "same-file-role"}
     deny = {**clean_allow, "span": {**span, "line": 2}, "declared": other, "selected": other,
             "verdict": "DENY", "reason": "direct-layer-direction"}
-    base = [clean_allow, deny, deny]
+    local_alt = {**local, "path": "demo::local_alt"}
+    hold = {**clean_allow, "declared": local_alt, "selected": local_alt,
+            "verdict": "H", "reason": "unproved-facade-route"}
+    base = [clean_allow, hold, deny, deny]
     clean = {"base": base, "head": base}
     faults = {
         "cross-file-allow": ([*base, {**clean_allow, "span": {**span, "line": 3},
                                       "declared": other, "reason": "qualified-application-port"}],
                              "H2 new cross-file ALLOW"),
-        "deny-multiset": ([clean_allow, deny], "H2 DENY multiset changed"),
-        "position-verdict": ([{**clean_allow, "verdict": "H", "reason": "unproved-facade-route"},
+        "deny-multiset": ([clean_allow, hold, deny], "H2 DENY multiset changed"),
+        "position-verdict": ([{**clean_allow, "verdict": hold["verdict"], "reason": hold["reason"]},
+                              {**hold, "verdict": clean_allow["verdict"], "reason": clean_allow["reason"]},
                               deny, deny], "H2 aligned position verdict changed"),
     }
     evidence.mkdir(parents=True, exist_ok=True)
