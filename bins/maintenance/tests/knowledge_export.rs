@@ -1320,6 +1320,7 @@ assert_completion '1|t'
 const RESTRICTED_ARCHIVE_TAIL: &str = r#"
 
 psql -Xqv ON_ERROR_STOP=1 <<'SQL'
+BEGIN;
 SELECT tenant_id AS tenant FROM control.tenants WHERE name='synthetic-a' \gset
 INSERT INTO private.evidence_objects(evidence_id, tenant_id, evidence_kind, payload_sha256,
     data_class, origin_class, visibility_class, visibility_user_id, reasoning_domain_id)
@@ -1332,6 +1333,7 @@ VALUES ('aaaaaaaa-5000-4000-8000-000000000003', :'tenant', 'NOTE', '{"title":"er
     'WORKSPACE_SHARED','aaaaaaaa-2000-4000-8000-000000000001','ProjectConstraint',0.9,'active',now(),'SOURCE_REPORTED');
 INSERT INTO private.memory_evidence(memory_id,evidence_id,role,grounding_mode)
 VALUES ('aaaaaaaa-5000-4000-8000-000000000003','aaaaaaaa-4000-4000-8000-000000000003','PRIMARY','SNAPSHOT');
+COMMIT;
 SQL
 capture_publication
 psql -Xqv ON_ERROR_STOP=1 <<'SQL'
