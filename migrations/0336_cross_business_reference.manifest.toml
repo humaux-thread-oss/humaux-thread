@@ -1,0 +1,28 @@
+migration_id = "0336_cross_business_reference"
+class = "EXPAND_CONTRACT"
+precheck = """
+SELECT to_regclass('private.cross_business_pair_policy') IS NULL
+   AND to_regclass('private.project_facets') IS NOT NULL
+   AND to_regclass('private.memory_applicability') IS NOT NULL
+   AND to_regprocedure('private.memory_in_project(uuid,uuid,uuid)') IS NOT NULL
+   AS precheck_ok
+"""
+postcheck = """
+SELECT (SELECT relrowsecurity AND relforcerowsecurity
+               AND pg_get_userbyid(relowner) = 'role_migration_owner'
+        FROM pg_class WHERE oid = 'private.cross_business_pair_policy'::regclass)
+   AND NOT has_table_privilege('role_gateway','private.cross_business_pair_policy','SELECT,INSERT,UPDATE,DELETE')
+   AND NOT has_table_privilege('role_private_worker','private.cross_business_pair_policy','SELECT,INSERT,UPDATE,DELETE')
+   AND (SELECT count(*) = 2
+        FROM pg_proc
+        WHERE oid IN (
+          to_regprocedure('private.set_cross_business_pair_policy(uuid,uuid,uuid,text,integer,uuid,uuid,boolean)'),
+          to_regprocedure('private.cross_business_reference_sources(uuid,uuid,uuid,uuid,uuid[],uuid[],boolean)')
+        ) AND prosecdef AND pg_get_userbyid(proowner) = 'role_migration_owner'
+          AND proconfig @> ARRAY['search_path=pg_catalog']
+          AND NOT has_function_privilege('public', oid, 'EXECUTE')
+          AND has_function_privilege('role_gateway', oid, 'EXECUTE'))
+   AS postcheck_ok
+"""
+rollback_or_forward_fix = "Forward fix after deployment. Preserve all committed pair policies across releases."
+backup_restore_requirement = "Standard pre-deploy snapshot. Additive table and functions, with no rewrite of existing rows."

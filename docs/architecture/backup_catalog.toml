@@ -973,6 +973,11 @@ class = "KNOWLEDGE"
 owner = "M06"
 basis = "M06:46; D1"
 
+["private.cross_business_pair_policy"]
+class = "KNOWLEDGE"
+owner = "M11"
+basis = "created-in 0336_cross_business_reference; ADR-0096 and M23 D5 preserve committed opt-outs on restore"
+
 ["private.curation_candidate_targets"]
 class = "EXCLUDED"
 owner = "M15"
