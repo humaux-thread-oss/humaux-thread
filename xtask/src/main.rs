@@ -1,5 +1,5 @@
 //! `xtask::main` — cargo xtask entry point: dispatches every gate subcommand.
-//! Depends-on: crates=[humaux-telemetry]; services=[]; env=[CARGO_BIN_NAME, CARGO_PKG_VERSION, HUMAUX_BUILD_GIT_SHA, HUMAUX_BUILD_TIME]; modules=[humaux-telemetry, public-pool::vocab::model, xtask::architecture_check, xtask::benchset_declaration, xtask::card_version, xtask::config_check, xtask::contract_impact, xtask::dep_map, xtask::direction_table, xtask::dod_check, xtask::e2e_onboard, xtask::e2e_seed, xtask::gate_registry, xtask::gate_truth, xtask::known_red, xtask::load, xtask::load_open, xtask::mechanism_registry, xtask::member, xtask::metrics_registry, xtask::migrate, xtask::migration_rehearsal, xtask::phase, xtask::projection_serve, xtask::r4_fault_manifest, xtask::rls_check, xtask::schedule_register, xtask::serial_lane, xtask::soak, xtask::threshold_shape, xtask::vocab_check]
+//! Depends-on: crates=[humaux-telemetry, ring, serde_json]; services=[]; env=[CARGO_BIN_NAME, CARGO_PKG_VERSION, HUMAUX_BUILD_GIT_SHA, HUMAUX_BUILD_TIME]; modules=[humaux-telemetry, public-pool::vocab::model, xtask::architecture_check, xtask::benchset_declaration, xtask::card_version, xtask::config_check, xtask::contract_impact, xtask::dep_map, xtask::direction_table, xtask::dod_check, xtask::e2e_onboard, xtask::e2e_seed, xtask::gate_registry, xtask::gate_truth, xtask::known_red, xtask::load, xtask::load_open, xtask::mechanism_registry, xtask::member, xtask::metrics_registry, xtask::migrate, xtask::migration_rehearsal, xtask::phase, xtask::projection_serve, xtask::r4_fault_manifest, xtask::rls_check, xtask::schedule_register, xtask::serial_lane, xtask::soak, xtask::threshold_shape, xtask::vocab_check]
 //! Called-by: [process(cargo-xtask)]
 //! Invariants: [unknown subcommand exits 2 with the usage string; `--version` is the shared telemetry line (first token `xtask`); every subcommand module is registered in both mod list and dispatch match]
 //! Spec: Baseline §78; ADR-0051
@@ -63,6 +63,7 @@ fn main() -> std::process::ExitCode {
         Some("migration-rehearsal") => migration_rehearsal::run(&args[2..]),
         Some("metrics-registry") => metrics_registry::run(&args[2..]),
         Some("contract-impact") => contract_impact::run(&args[2..]),
+        Some("mcp-contract-lock") => contract_impact::run_mcp_contract_lock(&args[2..]),
         Some("config-check") => config_check::run(&args[2..]),
         Some("rls-check") => rls_check::run(&args[2..]),
         Some("schedule-register") => schedule_register::run(&args[2..]),
@@ -87,12 +88,67 @@ fn main() -> std::process::ExitCode {
         Some("known-red") => known_red::run(&args[2..]),
         Some("dep-map") => dep_map::run(&args[2..]),
         Some("deploy-env") => dep_map::run_deploy_env(&args[2..]),
+        Some("startup-adapter-crypto") => match startup_adapter_crypto(&args[2..]) {
+            Ok(()) => 0,
+            Err(message) => {
+                eprintln!("{message}");
+                1
+            }
+        },
         _ => {
             eprintln!(
-                "usage: cargo xtask <vocab-check|architecture-check|mechanism-registry|migration-rehearsal|metrics-registry|contract-impact|config-check|rls-check|schedule-register|threshold-shape|benchset-declaration|gate-registry|dod-check|phase-check|r4-fault-manifest|direction-table|card-version|migrate|e2e-seed|e2e-onboard|member|projection-serve|serial-lane|soak|load|load-open|gate-truth|known-red|dep-map|deploy-env>"
+                "usage: cargo xtask <vocab-check|architecture-check|mechanism-registry|migration-rehearsal|metrics-registry|contract-impact|mcp-contract-lock|config-check|rls-check|schedule-register|threshold-shape|benchset-declaration|gate-registry|dod-check|phase-check|r4-fault-manifest|direction-table|card-version|migrate|e2e-seed|e2e-onboard|member|projection-serve|serial-lane|soak|load|load-open|gate-truth|known-red|dep-map|deploy-env|startup-adapter-crypto>"
             );
             2
         }
     };
     std::process::ExitCode::from(u8::try_from(code).unwrap_or(1))
+}
+
+fn startup_adapter_crypto(args: &[String]) -> Result<(), &'static str> {
+    use std::io::{Read, Write};
+
+    use ring::rand::SystemRandom;
+    use ring::signature::{ED25519, Ed25519KeyPair, KeyPair, UnparsedPublicKey};
+
+    let [command] = args else {
+        return Err("expected test-sign or verify");
+    };
+    let mut input = Vec::new();
+    let mut stdin = std::io::stdin().lock();
+    match command.as_str() {
+        "test-sign" => {
+            let secret = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new())
+                .map_err(|_| "test key generation failed")?;
+            let key = Ed25519KeyPair::from_pkcs8(secret.as_ref())
+                .map_err(|_| "test key construction failed")?;
+            let mut stdout = std::io::stdout().lock();
+            stdout
+                .write_all(key.public_key().as_ref())
+                .and_then(|()| stdout.flush())
+                .map_err(|_| "could not send test public key")?;
+            stdin
+                .read_to_end(&mut input)
+                .map_err(|_| "could not read test messages")?;
+            let messages: Vec<String> =
+                serde_json::from_slice(&input).map_err(|_| "invalid test messages")?;
+            for message in messages {
+                stdout
+                    .write_all(key.sign(message.as_bytes()).as_ref())
+                    .map_err(|_| "could not send test signature")?;
+            }
+            Ok(())
+        }
+        "verify" => {
+            stdin
+                .read_to_end(&mut input)
+                .map_err(|_| "could not read signature input")?;
+            let (key, remaining) = input.split_at_checked(32).ok_or("missing public key")?;
+            let (signature, message) = remaining.split_at_checked(64).ok_or("missing signature")?;
+            UnparsedPublicKey::new(&ED25519, key)
+                .verify(message, signature)
+                .map_err(|_| "Ed25519 signature rejected")
+        }
+        _ => Err("expected test-sign or verify"),
+    }
 }

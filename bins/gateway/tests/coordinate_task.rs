@@ -2,7 +2,9 @@
 //!   `task_heartbeat` / `task_complete` / `task_fail` through the real MCP surface against real PostgreSQL.
 //! Depends-on: crates=[axum, humaux-adapters, humaux-contracts, humaux-domain, humaux-protocol, humaux-testkit,
 //!   serde_json, tokio, uuid]; services=[HTTP(gateway), PostgreSQL(owner)
-//!   r=[control.quota_windows, coord.task_runs, coord.tasks] w=[control.api_keys, coord.task_runs],
+//!   r=[control.quota_windows, coord.canvas_elements, coord.canvases, coord.handoffs, coord.leases, coord.locks,
+//!   coord.task_runs, coord.tasks, coord.workspace_unfiled_projects]
+//!   w=[control.api_keys, control.workspace_memberships, coord.task_runs],
 //!   PostgreSQL(role_gateway)]; env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::postgres, gateway::limiter,
 //!   adapters::tests::support::operation_receipt_fixture, contracts::retrieval_config, domain::context,
 //!   domain::dataclass, domain::identity, gateway::context, gateway::bootstrap, gateway::guard, gateway::mcp_application,
@@ -34,7 +36,7 @@ use humaux_protocol::{
     mcp::{McpAdapter, McpHttpConfig},
     mcp_catalog::CanonicalCatalog,
 };
-use humaux_testkit::run_db_fixture;
+use humaux_testkit::{DbIntegrationFixture, run_db_fixture};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -48,6 +50,7 @@ mod operation_receipt_fixture;
 
 use operation_receipt_fixture::{
     Fixture, Handle, SYNTHETIC_CREDENTIAL_PEPPER, SyntheticCredentialScopes,
+    SyntheticServiceCredential,
 };
 
 const HOST: &str = "mcp.test";
@@ -204,22 +207,14 @@ async fn call_coordinate(address: SocketAddr, bearer: &str, arguments: Value) ->
 /// The gateway under test plus the credential that reaches it.
 struct Rig {
     address: SocketAddr,
-    bearer: String,
+    credential: SyntheticServiceCredential,
     _server: tokio::task::JoinHandle<()>,
 }
 
 impl Rig {
     fn new(handle: &mut Handle) -> Self {
-        let prefix = format!("ct{}", &Uuid::now_v7().simple().to_string()[..12]);
-        let wire = format!("{prefix}.{}", "c".repeat(32));
-        let credential = handle.seed_synthetic_service_credential_and_window(
-            SyntheticCredentialScopes::RememberWrite,
-            &prefix,
-            &wire,
-            &compute_api_key_hash(SYNTHETIC_CREDENTIAL_PEPPER, &wire),
-            400,
-        );
-        // The fixture's closed scope sets carry no coordination scope; the owner swaps in the one this tool needs.
+        let credential = Self::seed_credential(handle, SyntheticCredentialScopes::RememberWrite);
+        handle.seed_current_entitlement_and_window(400);
         let updated = handle
             .admin
             .execute(
@@ -227,20 +222,43 @@ impl Rig {
                 &[&credential.api_key_id],
             )
             .expect("owner grants the coordination scope");
-        assert_eq!(updated, 1, "exactly the fixture credential is re-scoped");
+        assert_eq!(updated, 1);
         let application = application(handle);
         let (address, server) = handle.rt.block_on(start(application));
         Self {
             address,
-            bearer: credential.bearer,
+            credential,
             _server: server,
         }
     }
 
+    fn seed_credential(
+        handle: &mut Handle,
+        scopes: SyntheticCredentialScopes,
+    ) -> SyntheticServiceCredential {
+        let prefix = format!("ct{}", &Uuid::now_v7().simple().to_string()[..12]);
+        let wire = format!("{prefix}.{}", "c".repeat(32));
+        handle.seed_synthetic_service_credential(
+            scopes,
+            &prefix,
+            &wire,
+            &compute_api_key_hash(SYNTHETIC_CREDENTIAL_PEPPER, &wire),
+        )
+    }
+
     fn call(&self, handle: &Handle, arguments: Value) -> (u16, Value) {
+        self.call_as(handle, &self.credential, arguments)
+    }
+
+    fn call_as(
+        &self,
+        handle: &Handle,
+        credential: &SyntheticServiceCredential,
+        arguments: Value,
+    ) -> (u16, Value) {
         handle
             .rt
-            .block_on(call_coordinate(self.address, &self.bearer, arguments))
+            .block_on(call_coordinate(self.address, &credential.bearer, arguments))
     }
 }
 
@@ -265,6 +283,20 @@ fn assert_refused(response: &(u16, Value), code: &str, label: &str) {
     );
     assert_eq!(
         result["structuredContent"]["code"], code,
+        "{label}: {}",
+        response.1
+    );
+}
+
+#[track_caller]
+fn assert_forbidden(response: &(u16, Value), label: &str) {
+    assert_eq!(
+        response.1["error"]["code"], -32002,
+        "{label}: {}",
+        response.1
+    );
+    assert_eq!(
+        response.1["error"]["data"]["code"], "FORBIDDEN",
         "{label}: {}",
         response.1
     );
@@ -374,6 +406,206 @@ fn run_outcome(handle: &mut Handle, run: Uuid) -> (bool, Option<String>) {
         )
         .expect("owner reads the run");
     (row.get(0), row.get(1))
+}
+
+fn coordination_rows(handle: &mut Handle) -> Vec<String> {
+    handle.admin.query(
+        "SELECT to_jsonb(t)::text FROM coord.tasks t WHERE tenant_id=$1
+         UNION ALL SELECT to_jsonb(r)::text FROM coord.task_runs r WHERE tenant_id=$1
+         UNION ALL SELECT to_jsonb(l)::text FROM coord.leases l WHERE tenant_id=$1
+         UNION ALL SELECT to_jsonb(l)::text FROM coord.locks l WHERE tenant_id=$1
+         UNION ALL SELECT to_jsonb(c)::text FROM coord.canvases c WHERE tenant_id=$1
+         UNION ALL SELECT to_jsonb(e)::text FROM coord.canvas_elements e
+           JOIN coord.canvases c USING (canvas_id) WHERE c.tenant_id=$1
+         UNION ALL SELECT to_jsonb(h)::text FROM coord.handoffs h WHERE tenant_id=$1
+         UNION ALL SELECT to_jsonb(p)::text FROM coord.workspace_unfiled_projects p WHERE tenant_id=$1
+         ORDER BY 1",
+        &[&handle.tenant_id],
+    ).expect("owner reads isolated coordination rows").into_iter().map(|row| row.get(0)).collect()
+}
+
+fn other_workspace_for_same_principal(handle: &mut Handle, rig: &Rig) {
+    let workspace = handle.seed_workspace();
+    handle
+        .admin
+        .execute(
+            "INSERT INTO control.workspace_memberships(tenant_id,workspace_id,user_id,role,state)
+         VALUES($1,$2,$3,'MEMBER','ACTIVE')",
+            &[&handle.tenant_id, &workspace, &handle.user_id],
+        )
+        .expect("grant access to the second fixture workspace");
+    handle
+        .admin
+        .execute(
+            "UPDATE control.api_keys SET workspace_id=$1 WHERE api_key_id=$2",
+            &[&workspace, &rig.credential.api_key_id],
+        )
+        .expect("narrow the same principal to the second workspace");
+}
+
+#[test]
+fn hook_s_m5_coordinate_scope_matrix() {
+    run_db_fixture::<Fixture, _>("hook_s_m5_scope_matrix", |mut handle| {
+        let rig = Rig::new(&mut handle);
+        let read_only = Rig::seed_credential(&mut handle, SyntheticCredentialScopes::ContextRead);
+        let agent_or_verifier = Rig::seed_credential(
+            &mut handle,
+            SyntheticCredentialScopes::RememberWriteAndContextRead,
+        );
+        let task = submit(&rig, &handle, "scope matrix", "scope matrix task");
+        let run = claim(&rig, &handle, task);
+        let before = coordination_rows(&mut handle);
+        let bmo = consumed(&mut handle);
+        let declared_only = [
+            json!({"action":"task_block","task_id":task,"summary":"block"}),
+            json!({"action":"task_resume","task_id":task}),
+            json!({"action":"task_cancel","task_id":task}),
+            json!({"action":"handoff","task_id":task,"summary":"handoff"}),
+            json!({"action":"lock_acquire","resource":"matrix"}),
+            json!({"action":"lock_release","resource":"matrix"}),
+            json!({"action":"canvas_get","workspace_id":handle.workspace_id}),
+            json!({"action":"canvas_update","operations":[{"kind":"add","id":Uuid::new_v4()}]}),
+        ];
+        let wired = [
+            json!({"action":"task_submit","title":"unauthorized","description":"matrix"}),
+            json!({"action":"task_claim","task_id":task}),
+            json!({"action":"task_heartbeat","task_id":task,"task_run_id":run.run,"fencing_token":run.token}),
+            json!({"action":"task_complete","task_id":task,"task_run_id":run.run,"fencing_token":run.token,"summary":"complete"}),
+            json!({"action":"task_fail","task_id":task,"task_run_id":run.run,"fencing_token":run.token,"summary":"fail"}),
+        ];
+        for arguments in wired.iter().chain(&declared_only) {
+            let action = arguments["action"].as_str().expect("action");
+            for (role, credential) in [
+                ("read_only", &read_only),
+                ("agent/verifier", &agent_or_verifier),
+            ] {
+                assert_forbidden(
+                    &rig.call_as(&handle, credential, arguments.clone()),
+                    &format!("{action}: {role}"),
+                );
+            }
+        }
+        for arguments in declared_only {
+            let action = arguments["action"].as_str().expect("action").to_owned();
+            assert_refused(
+                &rig.call(&handle, arguments),
+                "DEPENDENCY_UNAVAILABLE",
+                &action,
+            );
+            assert_eq!(coordination_rows(&mut handle), before, "{action}");
+            assert_eq!(consumed(&mut handle), bmo, "{action}");
+        }
+        let other_workspace = handle.seed_workspace();
+        assert_forbidden(
+            &rig.call(
+                &handle,
+                json!({"action":"canvas_get","workspace_id":other_workspace}),
+            ),
+            "canvas_get with an out-of-scope workspace",
+        );
+        assert_eq!(coordination_rows(&mut handle), before);
+        assert_eq!(consumed(&mut handle), bmo);
+    });
+}
+
+#[test]
+fn hook_s_m5_coordinate_cross_tenant_refusals() {
+    run_db_fixture::<Fixture, _>("hook_s_m5_cross_tenant", |mut handle| {
+        let mut other = Fixture::isolate().expect("second isolated tenant");
+        let rig = Rig::new(&mut handle);
+        let other_rig = Rig::new(&mut other);
+        let ready = submit(&rig, &handle, "ready task", "fixture tenant only");
+        let running = submit(&rig, &handle, "running task", "fixture tenant only");
+        let run = claim(&rig, &handle, running);
+        let before = coordination_rows(&mut handle);
+        let other_before = coordination_rows(&mut other);
+        let other_bmo = consumed(&mut other);
+        for arguments in [
+            json!({"action":"task_claim","task_id":ready}),
+            json!({"action":"task_heartbeat","task_id":running,"task_run_id":run.run,"fencing_token":run.token}),
+            json!({"action":"task_complete","task_id":running,"task_run_id":run.run,"fencing_token":run.token,"summary":"complete"}),
+            json!({"action":"task_fail","task_id":running,"task_run_id":run.run,"fencing_token":run.token,"summary":"fail"}),
+        ] {
+            let action = arguments["action"].as_str().expect("action").to_owned();
+            assert_refused(
+                &rig.call_as(&handle, &other_rig.credential, arguments),
+                "NOT_FOUND",
+                &format!("{action}: across tenants"),
+            );
+        }
+        assert_forbidden(
+            &rig.call_as(
+                &handle,
+                &other_rig.credential,
+                json!({"action":"canvas_get","workspace_id":handle.workspace_id}),
+            ),
+            "canvas_get across tenants",
+        );
+        assert_eq!(coordination_rows(&mut handle), before);
+        assert_eq!(coordination_rows(&mut other), other_before);
+        assert_eq!(consumed(&mut other), other_bmo);
+    });
+}
+
+#[test]
+fn hook_s_m5_claim_refuses_task_outside_bound_workspace() {
+    run_db_fixture::<Fixture, _>("hook_s_m5_workspace_claim", |mut handle| {
+        let rig = Rig::new(&mut handle);
+        let task = submit(
+            &rig,
+            &handle,
+            "workspace one",
+            "a task confined to workspace one",
+        );
+        other_workspace_for_same_principal(&mut handle, &rig);
+        let before = coordination_rows(&mut handle);
+        let bmo = consumed(&mut handle);
+        assert_refused(
+            &rig.call(&handle, json!({"action":"task_claim","task_id":task})),
+            "NOT_FOUND",
+            "task_claim outside the credential's bound workspace",
+        );
+        assert_eq!(coordination_rows(&mut handle), before);
+        assert_eq!(consumed(&mut handle), bmo);
+    });
+}
+
+#[test]
+fn hook_s_m5_run_writes_refuse_task_outside_bound_workspace() {
+    run_db_fixture::<Fixture, _>("hook_s_m5_workspace_run", |mut handle| {
+        let rig = Rig::new(&mut handle);
+        let task = submit(
+            &rig,
+            &handle,
+            "workspace one",
+            "a task confined to workspace one",
+        );
+        let run = claim(&rig, &handle, task);
+        other_workspace_for_same_principal(&mut handle, &rig);
+        let before = coordination_rows(&mut handle);
+        let bmo = consumed(&mut handle);
+        let results = [
+            heartbeat(&rig, &handle, task, run.run, run.token),
+            close(
+                &rig,
+                &handle,
+                "task_complete",
+                task,
+                run.run,
+                run.token,
+                "complete",
+            ),
+            close(&rig, &handle, "task_fail", task, run.run, run.token, "fail"),
+        ];
+        for (action, response) in ["task_heartbeat", "task_complete", "task_fail"]
+            .iter()
+            .zip(&results)
+        {
+            assert_refused(response, "NOT_FOUND", action);
+        }
+        assert_eq!(coordination_rows(&mut handle), before);
+        assert_eq!(consumed(&mut handle), bmo);
+    });
 }
 
 // ----------------------------------------------------------------------------------------------

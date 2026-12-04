@@ -1,5 +1,5 @@
 //! `gateway::tests::mcp_gateway` — Native MCP -> Gateway actual PostgreSQL acceptance.
-//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-infra-cell, humaux-local-secret-scan, humaux-projection, humaux-protocol, humaux-retrieval, humaux-retrieval-provider, humaux-retrieval-worker, humaux-telemetry, humaux-testkit, postgres, serde_json, sha2, time, tokio, uuid]; services=[PostgreSQL(owner) r=[coord.tasks] w=[coord.tasks] x=[coord.change_task_customer_binding], PostgreSQL(role_consolidation_worker), PostgreSQL(role_gateway) r=[control.audit_events, control.quota_windows, control.usage_reservations, control.users, ops.commit_seq_seq, ops.retrieval_query_log, private.continuity_facet_memory_links, private.continuity_facet_slots, private.continuity_facet_versions, private.curation_candidates, private.events, private.evidence_affects, private.evidence_sources, private.evidence_subjects, private.identity_note_materializations, private.memory_applicability, private.note_heads, private.subject_keys, private.task_binding_grants, public.humaux_test_restore_fault_, public.humaux_test_supersede_fault_] w=[control.api_keys, control.confirm_tokens, control.memberships, control.operation_receipts, control.private_reasoning_domains, control.tenants, control.workspace_memberships, control.workspaces, coord.task_runs, coord.tasks, coord.workspace_unfiled_projects, ops.memory_lifecycle_events, ops.outbox, ops.selection_snapshots, private.context_bindings, private.continuity_projects, private.distill_candidates, private.evidence_edges, private.evidence_objects, private.evidence_projects, private.evidence_subjects, private.evidence_task_runs, private.memory_affects, private.memory_consolidation_inputs, private.memory_consolidation_runs, private.memory_evidence, private.memory_project_revocations, private.memory_projects, private.memory_records, private.memory_subject_presence, private.memory_subjects, private.project_facets, private.project_subject_relations, private.subject_roles, private.subjects, projection.embedding_fingerprints, projection.private_memory_points, projection.rebuild_runs, projection.stream_checkpoints, projection.stream_log, projection.tenant_placements] x=[control.bump_user_security_epoch, control.onboard_workspace, control.set_workspace_membership, projection.rebuild_close, projection.rebuild_open], PostgreSQL(role_maintenance), PostgreSQL(role_retrieval_worker), Qdrant(*), UDS(retrieval-worker), UDS(serve), subprocess(humaux-gateway), subprocess(kill), HTTP(gateway)]; env=[CARGO_BIN_EXE_humaux-gateway, CARGO_PKG_VERSION, HUMAUX_BUILD_GIT_SHA, HUMAUX_BUILD_TIME, HUMAUX_GATEWAY_ADMISSION_BODY_READ_TIMEOUT_MS, HUMAUX_GATEWAY_ADMISSION_CONCURRENCY, HUMAUX_GATEWAY_ADMISSION_MAX_WAIT_MS, HUMAUX_GATEWAY_ADMISSION_PER_KEY_LIMIT, HUMAUX_GATEWAY_ADMISSION_QUEUE_DEPTH, HUMAUX_GATEWAY_ALLOWED_HOSTS, HUMAUX_GATEWAY_ALLOWED_ORIGINS, HUMAUX_GATEWAY_BIND_ADDR, HUMAUX_GATEWAY_CONFIRM_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_CONTEXT_MANDATORY_TOKENS, HUMAUX_GATEWAY_CONTEXT_TOTAL_TOKENS, HUMAUX_GATEWAY_CREDENTIAL_PEPPER_HEX, HUMAUX_GATEWAY_DEPLOYMENT, HUMAUX_GATEWAY_ENUMERATION_MANIFEST_CAP, HUMAUX_GATEWAY_ENUMERATION_TTL_SECONDS, HUMAUX_GATEWAY_FINALIZE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_GLOBAL_DENYLIST, HUMAUX_GATEWAY_GLOBAL_EMERGENCY_ALLOWLIST, HUMAUX_GATEWAY_HANDLER_TIMEOUT_SECONDS, HUMAUX_GATEWAY_MAX_FORWARDED_HOPS, HUMAUX_GATEWAY_MAX_REQUEST_BODY_BYTES, HUMAUX_GATEWAY_MCP_LEGACY_ENABLED, HUMAUX_GATEWAY_METRICS_ADDR, HUMAUX_GATEWAY_MOOD_HALF_LIFE_SECONDS, HUMAUX_GATEWAY_PG_ACQUIRE_TIMEOUT_MS, HUMAUX_GATEWAY_PG_DSN, HUMAUX_GATEWAY_PG_IDLE_IN_TRANSACTION_TIMEOUT_MS, HUMAUX_GATEWAY_PG_IDLE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_PG_MAX_LIFETIME_SECONDS, HUMAUX_GATEWAY_PG_POOL_MAX_CONNECTIONS, HUMAUX_GATEWAY_PG_POOL_MIN_CONNECTIONS, HUMAUX_GATEWAY_PG_STATEMENT_TIMEOUT_MS, HUMAUX_GATEWAY_PROJECTION_LAG_SECONDS, HUMAUX_GATEWAY_RATE_LOCK_TIMEOUT_MS, HUMAUX_GATEWAY_RATE_PREAUTH_IPV6_PREFIX_BITS, HUMAUX_GATEWAY_READINESS_REFRESH_SECONDS, HUMAUX_GATEWAY_REMEMBER_DATA_CLASS, HUMAUX_GATEWAY_REMEMBER_DOMAIN, HUMAUX_GATEWAY_REMEMBER_EVENT_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_VERSION, HUMAUX_GATEWAY_REMEMBER_REASONING_DOMAIN_ID, HUMAUX_GATEWAY_REMEMBER_SCOPE_KIND, HUMAUX_GATEWAY_REMEMBER_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_REMEMBER_VISIBILITY_CLASS, HUMAUX_GATEWAY_REPLAY_TTL_SECONDS, HUMAUX_GATEWAY_RESERVATION_TTL_SECONDS, HUMAUX_GATEWAY_RETRIEVAL_PROFILE_TOP_K, HUMAUX_GATEWAY_TOKEN_HMAC_KEY, HUMAUX_GATEWAY_TRUSTED_PROXY_CIDRS, HUMAUX_GATEWAY_UNDO_WINDOW_SECONDS, HUMAUX_GATEWAY_UNKNOWN, HUMAUX_RETRIEVAL_WORKER_PG_DSN, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_GITLEAKS_SHA256, HUMAUX_TEST_GITLEAKS_VERSION, HUMAUX_TEST_PG_DSN, HUMAUX_TEST_QDRANT_PORT]; modules=[adapters::confirm_token_repo, adapters::consolidate_repo, adapters::context_repo, adapters::continuity_repo, adapters::coord_repo, adapters::forget_repo, adapters::grep_repo, adapters::membership_repo, adapters::operation_receipt, adapters::postgres, adapters::qdrant, adapters::remember, adapters::retrieve, adapters::subject_repo, adapters::tests::support::operation_receipt_fixture, application::recall_read, application::retrieval_embedding_port, contracts::retrieval_config, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::memory, domain::selection, domain::subject, gateway::bootstrap, gateway::context, gateway::guard, gateway::limiter, gateway::mcp_application, gateway::recall, gateway::remember, gateway::retrieval_embedding_client, gateway::tests::support::guard_limiter, humaux-local-secret-scan, humaux-telemetry, humaux-testkit, infra-cell::permit, infra-cell::resource, infra-cell::transport, projection::card, projection::stream, protocol::edge, protocol::mcp, protocol::mcp_catalog, retrieval-provider::adapters, retrieval-provider::contract, retrieval-worker::rpc, retrieval::request, retrieval::rerank, telemetry::degrade, telemetry::metrics, testkit::tests::pair::projection_lag_terminal]
+//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-infra-cell, humaux-local-secret-scan, humaux-projection, humaux-protocol, humaux-retrieval, humaux-retrieval-provider, humaux-retrieval-worker, humaux-telemetry, humaux-testkit, postgres, serde_json, sha2, time, tokio, uuid]; services=[PostgreSQL(owner) r=[coord.tasks] w=[control.oauth_client_registrations, control.oauth_grants, control.oauth_refresh_tokens, coord.tasks] x=[control.oauth_grant_revoke, coord.change_task_customer_binding], PostgreSQL(role_consolidation_worker), PostgreSQL(role_gateway) r=[control.audit_events, control.quota_windows, control.usage_reservations, control.users, ops.commit_seq_seq, ops.retrieval_query_log, private.continuity_facet_memory_links, private.continuity_facet_slots, private.continuity_facet_versions, private.curation_candidates, private.events, private.evidence_affects, private.evidence_sources, private.evidence_subjects, private.identity_note_materializations, private.memory_applicability, private.note_heads, private.subject_keys, private.task_binding_grants, public.humaux_test_restore_fault_, public.humaux_test_supersede_fault_] w=[control.api_keys, control.confirm_tokens, control.memberships, control.operation_receipts, control.private_reasoning_domains, control.tenants, control.workspace_memberships, control.workspaces, coord.startup_read_slots, coord.task_runs, coord.tasks, coord.workspace_unfiled_projects, ops.memory_lifecycle_events, ops.outbox, ops.selection_snapshots, private.context_bindings, private.continuity_projects, private.distill_candidates, private.evidence_edges, private.evidence_objects, private.evidence_projects, private.evidence_subjects, private.evidence_task_runs, private.memory_affects, private.memory_consolidation_inputs, private.memory_consolidation_runs, private.memory_evidence, private.memory_project_revocations, private.memory_projects, private.memory_records, private.memory_subject_presence, private.memory_subjects, private.project_facets, private.project_subject_relations, private.subject_roles, private.subjects, projection.embedding_fingerprints, projection.private_memory_points, projection.rebuild_runs, projection.stream_checkpoints, projection.stream_log, projection.tenant_placements] x=[control.bump_user_security_epoch, control.onboard_workspace, control.set_workspace_membership, projection.rebuild_close, projection.rebuild_open], PostgreSQL(role_maintenance), PostgreSQL(role_retrieval_worker), Qdrant(*), UDS(retrieval-worker), UDS(serve), subprocess(humaux-gateway), subprocess(kill), HTTP(gateway)]; env=[CARGO_BIN_EXE_humaux-gateway, CARGO_PKG_VERSION, HUMAUX_BUILD_GIT_SHA, HUMAUX_BUILD_TIME, HUMAUX_GATEWAY_ADMISSION_BODY_READ_TIMEOUT_MS, HUMAUX_GATEWAY_ADMISSION_CONCURRENCY, HUMAUX_GATEWAY_ADMISSION_MAX_WAIT_MS, HUMAUX_GATEWAY_ADMISSION_PER_KEY_LIMIT, HUMAUX_GATEWAY_ADMISSION_QUEUE_DEPTH, HUMAUX_GATEWAY_ALLOWED_HOSTS, HUMAUX_GATEWAY_ALLOWED_ORIGINS, HUMAUX_GATEWAY_BIND_ADDR, HUMAUX_GATEWAY_CONFIRM_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_CONTEXT_MANDATORY_TOKENS, HUMAUX_GATEWAY_CONTEXT_TOTAL_TOKENS, HUMAUX_GATEWAY_CREDENTIAL_PEPPER_HEX, HUMAUX_GATEWAY_DEPLOYMENT, HUMAUX_GATEWAY_ENUMERATION_MANIFEST_CAP, HUMAUX_GATEWAY_ENUMERATION_TTL_SECONDS, HUMAUX_GATEWAY_FINALIZE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_GLOBAL_DENYLIST, HUMAUX_GATEWAY_GLOBAL_EMERGENCY_ALLOWLIST, HUMAUX_GATEWAY_HANDLER_TIMEOUT_SECONDS, HUMAUX_GATEWAY_MAX_FORWARDED_HOPS, HUMAUX_GATEWAY_MAX_REQUEST_BODY_BYTES, HUMAUX_GATEWAY_MCP_LEGACY_ENABLED, HUMAUX_GATEWAY_METRICS_ADDR, HUMAUX_GATEWAY_MOOD_HALF_LIFE_SECONDS, HUMAUX_GATEWAY_PG_ACQUIRE_TIMEOUT_MS, HUMAUX_GATEWAY_PG_DSN, HUMAUX_GATEWAY_PG_IDLE_IN_TRANSACTION_TIMEOUT_MS, HUMAUX_GATEWAY_PG_IDLE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_PG_MAX_LIFETIME_SECONDS, HUMAUX_GATEWAY_PG_POOL_MAX_CONNECTIONS, HUMAUX_GATEWAY_PG_POOL_MIN_CONNECTIONS, HUMAUX_GATEWAY_PG_STATEMENT_TIMEOUT_MS, HUMAUX_GATEWAY_PROJECTION_LAG_SECONDS, HUMAUX_GATEWAY_RATE_LOCK_TIMEOUT_MS, HUMAUX_GATEWAY_RATE_PREAUTH_IPV6_PREFIX_BITS, HUMAUX_GATEWAY_READINESS_REFRESH_SECONDS, HUMAUX_GATEWAY_REMEMBER_DATA_CLASS, HUMAUX_GATEWAY_REMEMBER_DOMAIN, HUMAUX_GATEWAY_REMEMBER_EVENT_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_VERSION, HUMAUX_GATEWAY_REMEMBER_REASONING_DOMAIN_ID, HUMAUX_GATEWAY_REMEMBER_SCOPE_KIND, HUMAUX_GATEWAY_REMEMBER_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_REMEMBER_VISIBILITY_CLASS, HUMAUX_GATEWAY_REPLAY_TTL_SECONDS, HUMAUX_GATEWAY_RESERVATION_TTL_SECONDS, HUMAUX_GATEWAY_RETRIEVAL_PROFILE_TOP_K, HUMAUX_GATEWAY_TOKEN_HMAC_KEY, HUMAUX_GATEWAY_TRUSTED_PROXY_CIDRS, HUMAUX_GATEWAY_UNDO_WINDOW_SECONDS, HUMAUX_GATEWAY_UNKNOWN, HUMAUX_RETRIEVAL_WORKER_PG_DSN, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_GITLEAKS_SHA256, HUMAUX_TEST_GITLEAKS_VERSION, HUMAUX_TEST_PG_DSN, HUMAUX_TEST_QDRANT_PORT]; modules=[adapters::confirm_token_repo, adapters::consolidate_repo, adapters::context_repo, adapters::continuity_repo, adapters::coord_repo, adapters::forget_repo, adapters::grep_repo, adapters::membership_repo, adapters::oauth_repo, adapters::operation_receipt, adapters::postgres, adapters::qdrant, adapters::remember, adapters::retrieve, adapters::subject_repo, adapters::tests::support::operation_receipt_fixture, application::api_key, application::auth, application::bearer, application::coordination, application::oauth, application::recall_read, application::retrieval_embedding_port, application::signed_token, contracts::retrieval_config, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::memory, domain::selection, domain::subject, gateway::bootstrap, gateway::context, gateway::guard, gateway::limiter, gateway::mcp_application, gateway::recall, gateway::remember, gateway::retrieval_embedding_client, gateway::tests::support::guard_limiter, humaux-local-secret-scan, humaux-telemetry, humaux-testkit, infra-cell::permit, infra-cell::resource, infra-cell::transport, projection::card, projection::stream, protocol::edge, protocol::mcp, protocol::mcp_catalog, retrieval-provider::adapters, retrieval-provider::contract, retrieval-worker::rpc, retrieval::request, retrieval::rerank, telemetry::degrade, telemetry::metrics, testkit::tests::pair::projection_lag_terminal]
 //! Called-by: [cargo-test]
 //! Invariants: [each test wires its own PostgreSQL/Qdrant/UDS fixtures and gateway subprocess; no test depends on state left by another test]
 //! Spec: Baseline §33.10; §34.0.1; ADR-0030; ADR-0031; ADR-0054; ADR-0056
@@ -54,7 +54,7 @@ use humaux_gateway::{
     bootstrap::build_gateway_guard,
     context::ContextBootstrap,
     guard::{GatewayGuard, GuardRatePolicies, GuardSettings, TenantNetworkPolicy},
-    mcp_application::GatewayMcpApplication,
+    mcp_application::{GatewayMcpApplication, StartupRead, StartupReadOutcome, TrustedKickoff},
     recall::{SemanticRecallRuntime, SemanticRecallVersions},
     remember::{ProcessFamily, RememberEventKind, RememberPolicy},
 };
@@ -68,7 +68,10 @@ use humaux_projection::card::EgressDisposition;
 use humaux_projection::stream::StreamKey;
 use humaux_protocol::{
     edge::{TrustedProxyConfig, compute_api_key_hash},
-    mcp::{McpAdapter, McpHttpConfig, ToolName},
+    mcp::{
+        McpAdapter, McpApplication, McpHttpConfig, McpHttpContext, McpOperation, McpToolArguments,
+        ToolName, ToolOutput,
+    },
     mcp_catalog::CanonicalCatalog,
 };
 use humaux_retrieval_provider::{
@@ -750,6 +753,15 @@ fn seed_semantic_projection_ledger_row(handle: &mut Handle, seq: i64) {
 }
 
 fn seed_ledger_row(handle: &mut Handle, seq: i64, evidence: Option<Uuid>) {
+    seed_context_ticket(handle, seq, evidence, None);
+}
+
+fn seed_context_ticket(
+    handle: &mut Handle,
+    seq: i64,
+    evidence: Option<Uuid>,
+    pending_age_secs: Option<i64>,
+) {
     let commit_seq: i64 = handle
         .admin
         .query_one("SELECT nextval('ops.commit_seq_seq')", &[])
@@ -759,23 +771,57 @@ fn seed_ledger_row(handle: &mut Handle, seq: i64, evidence: Option<Uuid>) {
         .admin
         .execute(
             "INSERT INTO projection.stream_log \
-               (tenant_id,scope_kind,scope_id,domain,projection_kind,projection_version, \
-                stream_seq,commit_seq,state,settled_at) \
-             VALUES($1,'workspace',$2,'knowledge','ingest','v1',$3,$4,'DONE',clock_timestamp())",
-            &[&handle.tenant_id, &handle.workspace_id, &seq, &commit_seq],
+                   (tenant_id,scope_kind,scope_id,domain,projection_kind,projection_version, \
+                    stream_seq,commit_seq,state,issued_at,settled_at) \
+                 VALUES($1,'workspace',$2,'knowledge','ingest','v1',$3,$4, \
+                   CASE WHEN $5::bigint IS NULL THEN 'DONE' ELSE 'ISSUED' END, \
+                   clock_timestamp() - coalesce($5, 0) * interval '1 second', \
+                   CASE WHEN $5 IS NULL THEN clock_timestamp() END)",
+            &[
+                &handle.tenant_id,
+                &handle.workspace_id,
+                &seq,
+                &commit_seq,
+                &pending_age_secs,
+            ],
         )
-        .expect("owner seeds the semantic fixture's settled ledger row");
+        .expect("owner seeds the semantic fixture's ledger row");
     if let Some(evidence_id) = evidence {
+        let status = if pending_age_secs.is_some() {
+            "PENDING"
+        } else {
+            "DONE"
+        };
         handle
             .admin
             .execute(
                 "INSERT INTO ops.outbox (tenant_id, commit_seq, stream_seq, event_type, evidence_id, status) \
-                 VALUES ($1, $2, $3, 'EVIDENCE_ACCEPTED', $4, 'DONE')",
-                &[&handle.tenant_id, &commit_seq, &seq, &evidence_id],
+                 VALUES ($1, $2, $3, 'EVIDENCE_ACCEPTED', $4, $5)",
+                &[&handle.tenant_id, &commit_seq, &seq, &evidence_id, &status],
             )
             .expect("owner links the ledger row to its Evidence");
     }
     set_semantic_issued_highwater(handle, seq);
+}
+
+fn seed_neutral_context_evidence(handle: &mut Handle, workspace: Uuid) -> Uuid {
+    handle
+        .admin
+        .query_one(
+            "INSERT INTO private.evidence_objects
+         (tenant_id,evidence_kind,payload_sha256,data_class,origin_class,visibility_class,
+          visibility_workspace_id,reasoning_domain_id)
+         VALUES($1,'EVENT',$2,'INTERNAL','DirectUserInput','WORKSPACE_SHARED',$3,$4)
+         RETURNING evidence_id",
+            &[
+                &handle.tenant_id,
+                &vec![3_u8; 32],
+                &workspace,
+                &handle.reasoning_domain_id,
+            ],
+        )
+        .expect("seed workspace-specific neutral Evidence")
+        .get(0)
 }
 
 /// Removes one seeded ledger row again (and lowers the highwater with it), so a leg that forced
@@ -973,20 +1019,28 @@ async fn start(application: GatewayMcpApplication) -> (SocketAddr, tokio::task::
 }
 
 async fn start_mcp(
-    application: GatewayMcpApplication,
+    application: impl McpApplication + 'static,
     legacy: bool,
+) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+    start_mcp_with_issuer(application, legacy, None).await
+}
+
+async fn start_mcp_with_issuer(
+    application: impl McpApplication + 'static,
+    legacy: bool,
+    issuer: Option<&str>,
 ) -> (SocketAddr, tokio::task::JoinHandle<()>) {
     let catalog = CanonicalCatalog::load()
         .expect("catalog")
         .trusted_catalog()
         .expect("trusted catalog");
-    let adapter = McpAdapter::new(
-        Arc::new(application),
-        catalog,
-        McpHttpConfig::new(vec![HOST.into()], vec![ORIGIN.into()], 64 * 1024)
-            .expect("explicit listener configuration")
-            .with_legacy_enabled(legacy),
-    );
+    let mut config = McpHttpConfig::new(vec![HOST.into()], vec![ORIGIN.into()], 64 * 1024)
+        .expect("explicit listener configuration")
+        .with_legacy_enabled(legacy);
+    if let Some(issuer) = issuer {
+        config = config.with_oauth_issuer(issuer.to_owned());
+    }
+    let adapter = McpAdapter::new(Arc::new(application), catalog, config);
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind loopback");
@@ -1002,6 +1056,48 @@ async fn start_mcp(
         .expect("serve loopback MCP");
     });
     (address, server)
+}
+
+struct StartupLauncherFixture {
+    gateway: Arc<GatewayMcpApplication>,
+    kickoff: Arc<std::sync::Mutex<Arc<TrustedKickoff>>>,
+    replies: tokio::sync::mpsc::UnboundedSender<StartupRead>,
+}
+
+#[async_trait::async_trait]
+impl McpApplication for StartupLauncherFixture {
+    async fn check_access(
+        &self,
+        context: &McpHttpContext,
+        operation: McpOperation,
+    ) -> Result<(), ErrorCode> {
+        self.gateway.check_access(context, operation).await
+    }
+
+    async fn invoke(
+        &self,
+        context: &McpHttpContext,
+        tool: ToolName,
+        arguments: McpToolArguments<'_>,
+    ) -> Result<ToolOutput, ErrorCode> {
+        assert_eq!(tool, ToolName::Context);
+        let kickoff = self.kickoff.lock().unwrap().clone();
+        let read = self
+            .gateway
+            .read_startup(context, arguments, &kickoff)
+            .await?;
+        let structured_content = json!({
+            "reference_json": read.reference_json,
+            "reference_clipped": read.reference_clipped,
+            "receipt": read.receipt,
+        });
+        self.replies.send(read).map_err(|_| ErrorCode::Internal)?;
+        Ok(ToolOutput {
+            text: structured_content.to_string(),
+            structured_content,
+            is_error: false,
+        })
+    }
 }
 
 async fn raw_request(address: SocketAddr, headers: &[(&str, &str)], body: &str) -> (u16, Value) {
@@ -2158,9 +2254,13 @@ fn native_gateway_semantic_recall_real_qdrant_pg_and_ryw_acceptance() {
                     Duration::from_secs(30),
                 ),
             );
+            let headless_barrier = Arc::new(CandidateQueryBarrier::default());
             let semantic = SemanticRecallRuntime::new(
                 embedding_port.clone(),
-                transport.clone(),
+                Arc::new(ObservedRecallIndex {
+                    transport: transport.clone(),
+                    barrier: headless_barrier.clone(),
+                }),
                 registry.clone(),
                 SemanticRecallVersions {
                     embedding_version: "embed-v1".to_owned(),
@@ -2170,7 +2270,21 @@ fn native_gateway_semantic_recall_real_qdrant_pg_and_ryw_acceptance() {
                 None,
             )
             .expect("trusted semantic runtime");
-            let app = application(&handle, runtime).with_semantic_recall(semantic);
+            let pool = Arc::new(runtime);
+            let oauth_keys = Arc::new(
+                humaux_application::signed_token::TokenKeys::new(vec![21; 32], None)
+                    .expect("test OAuth keys"),
+            );
+            let request_guard = build_gateway_guard(pool.clone(), guard_settings())
+                .expect("explicit guard")
+                .with_oauth_issuer(ORIGIN.to_owned(), oauth_keys.clone());
+            let app = application_with_guard(
+                &handle,
+                Arc::new(request_guard),
+                pool.clone(),
+                ContextBudget::new(2_048, 1_024).expect("trusted budget"),
+            )
+            .with_semantic_recall(semantic);
             let query = "operation receipt scoped context";
             let workspace_id = handle.workspace_id;
             let tenant_id = handle.tenant_id;
@@ -2212,7 +2326,18 @@ fn native_gateway_semantic_recall_real_qdrant_pg_and_ryw_acceptance() {
                 .await
                 .expect("real Qdrant semantic points");
 
-                let (address, server) = start(app).await;
+                let (address, server) = start_mcp_with_issuer(app, false, Some(ORIGIN)).await;
+                assert_headless_pat(
+                    &mut handle,
+                    address,
+                    &headless_barrier,
+                    query,
+                    first.memory_id,
+                )
+                .await;
+                assert_oauth_read_revocation(
+                    &mut handle, &pool, &oauth_keys, address, &headless_barrier, query,
+                ).await;
                 let (status, unauthenticated) = recall_call(
                     address,
                     None,
@@ -2819,7 +2944,8 @@ fn native_gateway_semantic_recall_real_qdrant_pg_and_ryw_acceptance() {
                 // eligible`), which is precisely the reading §23.3④ says must make the whole
                 // envelope cannot_establish. Work in flight is not "processed", and reporting
                 // it as such is the "填数充数" that section forbids.
-                tokio::task::block_in_place(|| {
+                let pending_evidence = tokio::task::block_in_place(|| {
+                    let pending_evidence = seed_neutral_context_evidence(&mut handle, workspace_id);
                     let commit_seq: i64 = handle
                         .admin
                         .query_one("SELECT nextval('ops.commit_seq_seq')", &[])
@@ -2835,6 +2961,11 @@ fn native_gateway_semantic_recall_real_qdrant_pg_and_ryw_acceptance() {
                             &[&handle.tenant_id, &handle.workspace_id, &commit_seq],
                         )
                         .expect("owner issues one not-yet-settled ticket");
+                    handle.admin.execute(
+                        "INSERT INTO ops.outbox (tenant_id, commit_seq, stream_seq, event_type, evidence_id)
+                         VALUES ($1,$2,4,'EVIDENCE_ACCEPTED',$3)",
+                        &[&handle.tenant_id, &commit_seq, &pending_evidence],
+                    ).expect("owner anchors the in-flight ticket to neutral Evidence");
                     handle
                         .admin
                         .execute(
@@ -2845,6 +2976,7 @@ fn native_gateway_semantic_recall_real_qdrant_pg_and_ryw_acceptance() {
                             &[&handle.tenant_id, &handle.workspace_id],
                         )
                         .expect("owner admits the in-flight ticket");
+                    pending_evidence
                 });
                 let (status, inflight) = enumerate_call(
                     address,
@@ -2956,6 +3088,10 @@ fn native_gateway_semantic_recall_real_qdrant_pg_and_ryw_acceptance() {
                             &[&handle.tenant_id, &handle.workspace_id],
                         )
                         .expect("owner withdraws the in-flight ticket");
+                    handle.admin.execute(
+                        "DELETE FROM ops.outbox WHERE tenant_id=$1 AND evidence_id=$2",
+                        &[&handle.tenant_id, &pending_evidence],
+                    ).expect("owner withdraws the in-flight Evidence anchor");
                     handle
                         .admin
                         .execute(
@@ -3459,6 +3595,296 @@ struct CandidateQueryBarrier {
     release: tokio::sync::Notify,
 }
 
+async fn issue_recall_test_grant(
+    handle: &Handle,
+    pool: &RuntimeDbPool,
+    keys: &humaux_application::signed_token::TokenKeys,
+) -> (Uuid, String, String) {
+    issue_recall_test_grant_for(handle, pool, keys, "/mcp").await
+}
+
+async fn issue_recall_test_grant_for(
+    handle: &Handle,
+    pool: &RuntimeDbPool,
+    keys: &humaux_application::signed_token::TokenKeys,
+    path: &str,
+) -> (Uuid, String, String) {
+    use humaux_adapters::oauth_repo::{self, ClientKind, GrantIssue, SecretHash};
+    use humaux_application::oauth::{ACCESS_TOKEN_LABEL, AccessTerms, access_token_payload};
+
+    let client_id = Uuid::new_v4().to_string();
+    let resource = format!("{ORIGIN}{path}");
+    let scopes = vec!["context:read".to_owned()];
+    let ttl = Duration::from_secs(300);
+    let mut transaction = oauth_repo::begin(pool)
+        .await
+        .expect("OAuth fixture transaction");
+    assert!(
+        transaction
+            .register_client(
+                &client_id,
+                ClientKind::Static,
+                &["https://fixture.example/callback".into()],
+                &json!({}),
+                None,
+            )
+            .await
+            .expect("register test client")
+    );
+    let grant = transaction
+        .issue_grant(&GrantIssue {
+            user_id: UserId(handle.user_id),
+            tenant_id: TenantId(handle.tenant_id),
+            workspace_id: Some(WorkspaceId(handle.workspace_id)),
+            client_id: &client_id,
+            resource: &resource,
+            scopes: &scopes,
+            refresh_hash: &SecretHash::of_secret(&Uuid::new_v4().to_string()),
+            refresh_ttl: ttl,
+            grant_max_ttl: ttl,
+        })
+        .await
+        .expect("grant door")
+        .expect("OAuth consent grant");
+    transaction.commit().await.expect("commit test grant");
+    let bearer = format!(
+        "Bearer {}",
+        keys.sign(
+            &ACCESS_TOKEN_LABEL,
+            &access_token_payload(&AccessTerms {
+                grant_id: grant.grant_id,
+                client_id: client_id.clone(),
+                resource,
+                scopes,
+                expires_at: grant.grant_max_expires_at,
+            })
+        )
+    );
+    (grant.grant_id, client_id, bearer)
+}
+
+fn remove_fixture_oauth_grant(handle: &mut Handle, grant_id: Uuid, client_id: &str) {
+    // dep: PostgreSQL(owner) — remove only the disposable grant and its keys.
+    for sql in [
+        "DELETE FROM control.oauth_refresh_tokens WHERE grant_id=$1",
+        "DELETE FROM control.oauth_grants WHERE grant_id=$1",
+    ] {
+        handle.admin.execute(sql, &[&grant_id]).unwrap();
+    }
+    handle
+        .admin
+        .execute(
+            "DELETE FROM control.oauth_client_registrations WHERE client_id=$1",
+            &[&client_id],
+        )
+        .unwrap();
+}
+
+async fn revoke_fixture_oauth_grant(pool: &RuntimeDbPool, grant_id: Uuid) {
+    use humaux_adapters::oauth_repo::{self, RevokeReason};
+    let mut txn = oauth_repo::begin(pool)
+        .await
+        .expect("revocation transaction");
+    assert!(
+        txn.revoke_grant(grant_id, RevokeReason::UserRequest)
+            .await
+            .expect("RFC 7009 grant door")
+    );
+    txn.commit()
+        .await
+        .expect("commit revocation before delivery");
+}
+
+async fn assert_oauth_read_revocation(
+    handle: &mut Handle,
+    pool: &RuntimeDbPool,
+    keys: &humaux_application::signed_token::TokenKeys,
+    address: SocketAddr,
+    barrier: &CandidateQueryBarrier,
+    query: &str,
+) {
+    let (grant_id, client_id, bearer) = issue_recall_test_grant(handle, pool, keys).await;
+    let args = json!({"query":query,"workspace_id":handle.workspace_id,"mode":"semantic"});
+    let before = tokio::task::block_in_place(|| read_window_counts(handle));
+    let (status, positive) = recall_call(address, Some(&bearer), args.clone()).await;
+    assert_eq!(status, 200, "live OAuth grant can read");
+    assert!(!returned_memory_ids(assert_tool_response(&positive, ToolName::Recall)).is_empty());
+    let (status, response) = barrier
+        .recall_during(
+            address,
+            &bearer,
+            args.clone(),
+            revoke_fixture_oauth_grant(pool, grant_id),
+        )
+        .await;
+    let (next, _) = recall_call(address, Some(&bearer), args).await;
+    let after = tokio::task::block_in_place(|| {
+        let after = read_window_counts(handle);
+        remove_fixture_oauth_grant(handle, grant_id, &client_id);
+        after
+    });
+    assert_eq!(
+        status, 401,
+        "a revoked OAuth grant cannot deliver a buffered candidate batch"
+    );
+    assert_eq!(response["error"]["data"]["code"], "UNAUTHORIZED");
+    assert_eq!(next, 401, "the next OAuth read is refused at entry");
+    assert_eq!(
+        after,
+        (before.0, before.1 + 1),
+        "only the live read is charged"
+    );
+}
+
+async fn assert_headless_pat(
+    handle: &mut Handle,
+    address: SocketAddr,
+    barrier: &CandidateQueryBarrier,
+    query: &str,
+    memory: Uuid,
+) {
+    let workspace = handle.workspace_id;
+    let prefix = format!("headless{}", &Uuid::now_v7().simple().to_string()[..12]);
+    let wire = format!(
+        "{prefix}.{}",
+        hex::encode(b"sm2-test-only-secret-canary-value!!")
+    );
+    let (credential, other_workspace, before) = tokio::task::block_in_place(|| {
+        let credential = handle.seed_synthetic_service_credential(
+            SyntheticCredentialScopes::ContextRead,
+            &prefix,
+            &wire,
+            &compute_api_key_hash(SYNTHETIC_CREDENTIAL_PEPPER, &wire),
+        );
+        let other_workspace = handle.seed_workspace();
+        handle.admin.execute(
+            "INSERT INTO control.workspace_memberships(tenant_id,workspace_id,user_id,role,state)
+             VALUES($1,$2,$3,'MEMBER','ACTIVE')",
+            &[&handle.tenant_id, &other_workspace, &handle.user_id],
+        ).expect("the granting user is also a member of the second workspace");
+        (credential, other_workspace, read_window_counts(handle))
+    });
+    let bearer = &credential.bearer;
+    let args = json!({"query":query,"workspace_id":workspace,"mode":"semantic"});
+
+    let (status, response) = recall_call(address, Some(bearer), args.clone()).await;
+    assert_eq!(status, 200, "headless PAT reads its granted workspace");
+    assert!(
+        returned_memory_ids(assert_tool_response(&response, ToolName::Recall))
+            .contains(&memory.to_string())
+    );
+    assert_eq!(
+        tokio::task::block_in_place(|| read_window_counts(handle)),
+        (before.0, before.1 + 1),
+        "one successful recall consumes one BMO"
+    );
+
+    let (status, response) = recall_call(
+        address,
+        Some(bearer),
+        json!({"query":query,"workspace_id":other_workspace,"mode":"semantic"}),
+    )
+    .await;
+    assert_eq!(
+        status, 403,
+        "the PAT cannot use the grantor's other workspace"
+    );
+    assert_eq!(response["error"]["data"]["code"], "FORBIDDEN");
+
+    let (status, _) = raw_request(
+        address,
+        &tool_call_headers("remember", bearer),
+        &rpc(
+            1,
+            "tools/call",
+            call_params(
+                "remember",
+                json!({
+                    "action":"put", "workspace_id":workspace, "content":"headless write refusal",
+                    "idempotency_key":"hook-s-m2-read-only"
+                }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(status, 403, "the headless PAT cannot write");
+
+    let (status, response) = barrier
+        .recall_during(address, bearer, args.clone(), async {
+            tokio::task::block_in_place(|| handle.revoke_service_credential(&credential));
+        })
+        .await;
+    assert_eq!(
+        status, 401,
+        "revocation fences an admitted read after the real Qdrant query"
+    );
+    assert_eq!(response["error"]["data"]["code"], "UNAUTHORIZED");
+    let (status, _) = recall_call(address, Some(bearer), args.clone()).await;
+    assert_eq!(status, 401, "the next request uses current authorization");
+
+    assert_headless_membership_revocation(handle, address, barrier, args, &prefix).await;
+
+    tokio::task::block_in_place(|| {
+        assert_eq!(read_window_counts(handle), (before.0, before.1 + 1));
+        let row = handle.admin.query_one(
+            "SELECT count(*) FILTER (WHERE action='MCP_REQUEST_FINISHED' AND result='UNAUTHORIZED'
+                     AND resource_id='recall.search' AND actor_id=$2::uuid::text),
+                    coalesce(bool_or(strpos(to_jsonb(a)::text, split_part($3, '.', 2))>0), false)
+             FROM control.audit_events a WHERE tenant_id=$1",
+            &[&handle.tenant_id, &credential.api_key_id, &wire],
+        ).expect("read the headless audit receipts");
+        assert_eq!(row.get::<_, i64>(0), 1);
+        assert!(
+            !row.get::<_, bool>(1),
+            "audit must contain no credential wire value"
+        );
+    });
+}
+
+async fn assert_headless_membership_revocation(
+    handle: &mut Handle,
+    address: SocketAddr,
+    barrier: &CandidateQueryBarrier,
+    args: Value,
+    prefix: &str,
+) {
+    let workspace = handle.workspace_id;
+    let grant_key = tokio::task::block_in_place(|| {
+        let prefix = format!("{prefix}grant");
+        let wire = format!("{prefix}.{}", "s".repeat(32));
+        handle.seed_synthetic_service_credential(
+            SyntheticCredentialScopes::ContextRead,
+            &prefix,
+            &wire,
+            &compute_api_key_hash(SYNTHETIC_CREDENTIAL_PEPPER, &wire),
+        )
+    });
+    let mut change_membership = |state: &str| {
+        tokio::task::block_in_place(|| {
+            assert_eq!(
+                handle
+                    .admin
+                    .execute(
+                        "UPDATE control.workspace_memberships SET state=$4
+                 WHERE tenant_id=$1 AND workspace_id=$2 AND user_id=$3",
+                        &[&handle.tenant_id, &workspace, &handle.user_id, &state],
+                    )
+                    .expect("change the isolated workspace membership"),
+                1
+            );
+        });
+    };
+    let (status, _) = barrier
+        .recall_during(address, &grant_key.bearer, args.clone(), async {
+            change_membership("SUSPENDED");
+        })
+        .await;
+    assert_eq!(status, 403, "an in-flight read loses its workspace grant");
+    let (status, _) = recall_call(address, Some(&grant_key.bearer), args).await;
+    assert_eq!(status, 403, "the next request loses its workspace grant");
+    change_membership("ACTIVE");
+}
+
 impl CandidateQueryBarrier {
     async fn recall_during(
         &self,
@@ -3876,11 +4302,21 @@ async fn context_wire_coverage(
             assert!(result.get("recent_evidence").is_none(), "{result}");
             let completeness = &result["content"]["completeness"];
             if serving {
+                assert_eq!(
+                    completeness["class"], "cannot_establish",
+                    "an issued Context ticket with its Evidence anchor removed cannot establish completeness: {result}"
+                );
+                assert_eq!(
+                    result["content"]["pipeline"]["projection"]["current"], false,
+                    "an unanchored Context ticket leaves projection currency unproven: {result}"
+                );
                 assert!(
                     completeness["degradations"]
                         .as_array()
                         .unwrap()
                         .contains(&json!("PROJECTION_LAG"))
+                        || completeness["reason"] == "ledger_not_closed",
+                    "expected lag or independently broken A1 for the original unanchored ticket: {result}"
                 );
             } else {
                 assert_eq!(completeness["reason"], "no_serving_projection", "{result}");
@@ -4624,9 +5060,21 @@ fn recall_fixture_app(
             "true".to_owned(),
         );
     }
+    let guard = probe
+        .and_then(|probe| probe.oauth_keys.as_ref())
+        .map_or_else(
+            || guard(pool.clone()),
+            |keys| {
+                Arc::new(
+                    build_gateway_guard(pool.clone(), guard_settings())
+                        .unwrap()
+                        .with_oauth_issuer(ORIGIN.to_owned(), keys.clone()),
+                )
+            },
+        );
     application_for_family(
         handle,
-        guard(pool.clone()),
+        guard,
         app_pool,
         ContextBudget::new(2_048, 1_024).expect("trusted budget"),
         &profile,
@@ -4654,6 +5102,7 @@ struct RecallFailureProbe {
     sparse: AtomicUsize,
     stall_dense: AtomicBool,
     pause_after_dense: std::sync::Mutex<Option<Arc<(tokio::sync::Notify, tokio::sync::Notify)>>>,
+    oauth_keys: Option<Arc<humaux_application::signed_token::TokenKeys>>,
 }
 
 #[derive(Clone, Copy)]
@@ -4697,6 +5146,7 @@ impl RecallFailureProbe {
             sparse: AtomicUsize::new(0),
             stall_dense: AtomicBool::new(false),
             pause_after_dense: std::sync::Mutex::new(None),
+            oauth_keys: None,
         }
     }
 
@@ -7390,6 +7840,7 @@ fn finish_recall_project_fixture(handle: &mut Handle, run: std::thread::Result<(
         .batch_execute("SET LOCAL session_replication_role = replica")
         .unwrap();
     for sql in [
+        "DELETE FROM coord.startup_read_slots WHERE tenant_id=$1",
         "DELETE FROM private.evidence_edges WHERE child_evidence_id IN
          (SELECT evidence_id FROM private.evidence_objects WHERE tenant_id=$1)",
         "DELETE FROM private.memory_project_revocations WHERE tenant_id=$1",
@@ -7466,6 +7917,2248 @@ fn seed_startup_customer_scope(handle: &mut Handle, points: &[RecallPoint]) -> [
         link_memory_subject(handle, points[index].record.memory_id, own);
     }
     [own, foreign, alias]
+}
+
+#[test]
+#[ignore = "lane(a:request_guard) requires isolated PostgreSQL, the pinned scanner and disposable Qdrant"]
+fn context_startup_host_http() {
+    exercise_host_startup_http(HostStartupCase::Wire);
+}
+
+#[test]
+#[ignore = "lane(a:request_guard) requires isolated PostgreSQL, the pinned scanner and disposable Qdrant"]
+fn context_startup_host_http_late_binding() {
+    exercise_host_startup_http(HostStartupCase::Binding);
+}
+
+#[test]
+#[ignore = "lane(a:request_guard) requires isolated PostgreSQL, the pinned scanner and disposable Qdrant"]
+fn context_startup_host_http_late_revocation() {
+    exercise_host_startup_http(HostStartupCase::Revocation);
+}
+
+#[test]
+#[ignore = "lane(a:request_guard) requires isolated PostgreSQL, the pinned scanner and disposable Qdrant"]
+fn context_startup_host_http_retire_during_revocation() {
+    exercise_host_startup_http(HostStartupCase::Retire);
+}
+
+#[test]
+#[ignore = "lane(a:request_guard) requires isolated PostgreSQL, the pinned scanner and disposable Qdrant"]
+fn context_startup_host_http_late_fence() {
+    exercise_host_startup_http(HostStartupCase::Fence);
+}
+
+#[derive(Clone, Copy)]
+enum HostStartupCase {
+    Wire,
+    Binding,
+    Fence,
+    Revocation,
+    Retire,
+}
+
+fn exercise_host_startup_http(case: HostStartupCase) {
+    run_db_fixture::<Fixture, _>("hook_h1c_http_other_tenant", |mut other| {
+        other.seed_current_entitlement_and_window(32);
+        run_db_fixture::<Fixture, _>("hook_h1c_http", |mut handle| {
+            let keys = Arc::new(
+                humaux_application::signed_token::TokenKeys::new(vec![63; 32], None).unwrap(),
+            );
+            let probe = Arc::new(RecallFailureProbe {
+                dense: G8DenseFault::Healthy,
+                enable_sparse: Some(false),
+                oauth_keys: Some(keys.clone()),
+                ..RecallFailureProbe::new(false)
+            });
+            let mut harness = recall_harness_with(&mut handle, "h1c_http", Some(probe.clone()));
+            let ([project, ..], task, points) = seed_recall_project_fixture_with_types(
+                &mut handle,
+                REUSE_R3_QUERY,
+                |i| json!({"key_claim": REUSE_R3_LABELS[i]}),
+                &["LESSON"; 4],
+            );
+            let second_workspace = handle.seed_workspace();
+            let runtime = handle.rt.handle().clone();
+            let pool = runtime.block_on(handle.fresh_runtime()).unwrap();
+            let grants = runtime.block_on(async {
+                [
+                    issue_recall_test_grant(&handle, &pool, &keys).await,
+                    issue_recall_test_grant(&handle, &pool, &keys).await,
+                    issue_recall_test_grant_for(&handle, &pool, &keys, "/mcp/legacy").await,
+                    issue_recall_test_grant(&other, &pool, &keys).await,
+                ]
+            });
+            let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                runtime.block_on(run_host_startup_http(
+                    &mut handle,
+                    (second_workspace, other.workspace_id),
+                    &mut harness,
+                    &pool,
+                    &grants,
+                    (project, task, &probe, case),
+                    &points,
+                ));
+            }));
+            runtime.block_on(delete_semantic_collection(
+                &harness.transport,
+                &harness.registry,
+                &harness.collection,
+            ));
+            for (grant, client, _) in &grants[..3] {
+                remove_fixture_oauth_grant(&mut handle, *grant, client);
+            }
+            remove_fixture_oauth_grant(&mut other, grants[3].0, &grants[3].1);
+            finish_recall_project_fixture(&mut handle, run);
+        });
+    });
+}
+
+async fn run_host_startup_http(
+    handle: &mut Handle,
+    workspaces: (Uuid, Uuid),
+    harness: &mut RecallHarness,
+    pool: &RuntimeDbPool,
+    [owner, stranger, legacy, foreign]: &[(Uuid, String, String); 4],
+    (project, task, probe, case): (Uuid, Uuid, &RecallFailureProbe, HostStartupCase),
+    points: &[RecallPoint],
+) {
+    create_semantic_collection(&harness.transport, &harness.registry, &harness.collection).await;
+    upsert_recall_points(harness, handle, points).await;
+    let kickoff = tokio::task::block_in_place(|| {
+        startup_fixture_kickoff(handle, PrincipalId(owner.0), project, task)
+    });
+    let claimed = humaux_adapters::coord_repo::claim(
+        pool,
+        &kickoff.authorization,
+        TaskId(task),
+        Duration::from_secs(120),
+    )
+    .await
+    .unwrap();
+    let (address, server) = serve_host_startup(Arc::new(harness.app.take().unwrap())).await;
+    let begin = json!({
+        "operation":"begin", "supplemental_tokens":300,
+        "claim": {
+            "workspace_id": handle.workspace_id, "session_id": kickoff.session_id,
+            "task_run_id": claimed.task_run_id.0, "fencing_token": claimed.fencing_token.0
+        }
+    });
+    if !matches!(case, HostStartupCase::Wire) {
+        check_startup_http_late_authority(
+            handle,
+            pool,
+            probe,
+            (address, &owner.2),
+            begin,
+            (case, project, task, points[0].record.evidence_id),
+        )
+        .await;
+        stop_server(server).await.unwrap();
+        return;
+    }
+    check_startup_http_claim_denials(handle, address, &owner.2, &stranger.2, &begin, workspaces.0)
+        .await;
+    check_host_startup_wire(
+        address,
+        [
+            &owner.2,
+            &stranger.2,
+            &legacy.2,
+            &foreign.2,
+            &harness.bearer,
+        ],
+        &begin,
+        workspaces.1,
+    )
+    .await;
+    check_startup_http_run_lifecycle(
+        handle,
+        pool,
+        &kickoff.authorization,
+        claimed,
+        (address, &owner.2),
+        &begin,
+    )
+    .await;
+    check_startup_http_revocation(handle, pool, &kickoff, (address, &owner.2), begin).await;
+    stop_server(server).await.unwrap();
+}
+
+async fn check_startup_http_late_authority(
+    handle: &mut Handle,
+    pool: &RuntimeDbPool,
+    probe: &RecallFailureProbe,
+    (address, bearer): (SocketAddr, &str),
+    begin: Value,
+    (case, project, task, evidence): (HostStartupCase, Uuid, Uuid, Uuid),
+) {
+    let session: Uuid = serde_json::from_value(begin["claim"]["session_id"].clone()).unwrap();
+    let (status, registration) = startup_http_exchange(address, bearer, &begin).await;
+    assert_eq!(status, 200, "live authority registers first");
+    let retire = matches!(case, HostStartupCase::Retire);
+    let mut request = json!({
+        "operation": if retire {"retire"} else {"read"},
+        "claim": begin["claim"],
+        "registration": registration,
+    });
+    let pause = Arc::new((tokio::sync::Notify::new(), tokio::sync::Notify::new()));
+    if !retire {
+        request["query"] = json!(REUSE_R3_QUERY);
+        *probe.pause_after_dense.lock().unwrap() = Some(pause.clone());
+    }
+    let customer = matches!(case, HostStartupCase::Binding).then(|| {
+        tokio::task::block_in_place(|| seed_startup_customer(handle, "late startup binding"))
+    });
+    let blocker = tokio::task::block_in_place(|| {
+        if retire {
+            lock_host_startup_row(handle, true, session)
+        } else {
+            0
+        }
+    });
+    let bearer = bearer.to_owned();
+    let pending =
+        tokio::spawn(async move { startup_http_exchange(address, &bearer, &request).await });
+    let blocker = if retire {
+        blocker
+    } else {
+        tokio::time::timeout(Duration::from_secs(5), pause.0.notified())
+            .await
+            .expect("registered read consumed its slot and reached Qdrant");
+        assert_eq!(
+            startup_http_slot_state(handle, session),
+            Some((true, false))
+        );
+        let pid = tokio::task::block_in_place(|| lock_host_startup_row(handle, false, task));
+        pause.1.notify_one();
+        pid
+    };
+    tokio::task::block_in_place(|| {
+        let mut observer = handle.owner_client().unwrap();
+        wait_for_gateway_blocked_by(&mut observer, blocker)
+    })
+    .expect("admitted startup reached the held PostgreSQL row");
+
+    let expected = if matches!(case, HostStartupCase::Fence) {
+        tokio::task::block_in_place(|| {
+            handle
+                .admin
+                .execute(
+                    "UPDATE coord.tasks SET fencing_seq = fencing_seq + 1 WHERE task_id=$1",
+                    &[&task],
+                )
+                .unwrap()
+        });
+        403
+    } else if let Some(customer) = customer {
+        tokio::task::block_in_place(|| {
+            change_startup_fixture_binding_in_txn(
+                &mut handle.admin,
+                (handle.tenant_id, handle.workspace_id),
+                (task, project),
+                Some(customer),
+                &[customer],
+                evidence,
+            )
+        });
+        403
+    } else {
+        let principal = tokio::task::block_in_place(|| {
+            handle.admin.query_one(
+            "SELECT principal_id FROM coord.startup_read_slots WHERE tenant_id=$1 AND session_id=$2",
+            &[&handle.tenant_id, &session],
+        ).unwrap().get(0)
+        });
+        revoke_fixture_oauth_grant(pool, principal).await;
+        401
+    };
+    unlock_startup_slot(handle);
+    let (status, body) = tokio::time::timeout(Duration::from_secs(5), pending)
+        .await
+        .expect("request completes when the row is released")
+        .unwrap();
+    assert_eq!(
+        startup_http_slot_state(handle, session),
+        Some((!retire, false)),
+        "failed publication spends its read and failed retirement preserves its slot"
+    );
+    assert_eq!(
+        status, expected,
+        "authority changed before publication: {body}"
+    );
+    assert!(
+        body.get("reference_json").is_none() && body.get("receipt").is_none(),
+        "authority changed before publication: {body}"
+    );
+}
+
+fn lock_host_startup_row(handle: &mut Handle, retire: bool, id: Uuid) -> i32 {
+    handle.admin.batch_execute("BEGIN").unwrap();
+    if retire {
+        handle
+            .admin
+            .query_one(
+                "SELECT 1 FROM coord.startup_read_slots WHERE session_id=$1 FOR UPDATE",
+                &[&id],
+            )
+            .unwrap();
+    } else {
+        handle
+            .admin
+            .query_one(
+                "SELECT 1 FROM coord.tasks WHERE task_id=$1 FOR UPDATE",
+                &[&id],
+            )
+            .unwrap();
+    }
+    handle
+        .admin
+        .query_one("SELECT pg_backend_pid()", &[])
+        .unwrap()
+        .get(0)
+}
+
+async fn check_startup_http_claim_denials(
+    handle: &mut Handle,
+    address: SocketAddr,
+    owner: &str,
+    stranger: &str,
+    begin: &Value,
+    other_workspace: Uuid,
+) {
+    let raw = |bearer, input: Value| async move {
+        try_raw_response_at(
+            address,
+            "/startup/v1",
+            &[("Authorization", bearer)],
+            &input.to_string(),
+        )
+        .await
+        .unwrap()
+    };
+    let mut unknown = begin.clone();
+    unknown["claim"]["task_run_id"] = json!(Uuid::new_v4());
+    let mut displaced = begin.clone();
+    displaced["claim"]["workspace_id"] = json!(other_workspace);
+    let lock: Value =
+        serde_json::from_str(include_str!("../../../contracts/mcp/contract-lock.json")).unwrap();
+    let denial = &lock["host_startup"]["authorization_denial"];
+    let forbidden = (
+        u16::try_from(denial["status"].as_u64().unwrap()).unwrap(),
+        denial["body"].to_string(),
+    );
+    assert_eq!(
+        raw(stranger, begin.clone()).await,
+        forbidden,
+        "other owner's live run"
+    );
+    assert_eq!(
+        raw(stranger, unknown).await,
+        forbidden,
+        "unknown run is byte identical"
+    );
+    assert_eq!(
+        raw(stranger, displaced).await,
+        forbidden,
+        "other same-tenant workspace is byte identical"
+    );
+
+    let mut forged = begin.clone();
+    let session = Uuid::new_v4();
+    forged["claim"]["session_id"] = json!(session);
+    forged["claim"]["fencing_token"] = json!(begin["claim"]["fencing_token"].as_i64().unwrap() + 1);
+    let denied = raw(owner, forged).await;
+    assert_eq!(
+        startup_http_slot_state(handle, session),
+        None,
+        "a cryptographically valid OAuth caller with a forged fence may not register a slot"
+    );
+    assert_eq!(denied, forbidden, "forged begin receives the same denial");
+}
+
+#[test]
+#[ignore = "lane(a:request_guard) requires isolated PostgreSQL, the pinned scanner and disposable Qdrant"]
+fn context_startup_oauth_recheck_matches_guard() {
+    run_db_fixture::<Fixture, _>("hook_h1c_oauth_equivalence", |mut handle| {
+        let keys = humaux_application::signed_token::TokenKeys::new(vec![63; 32], None).unwrap();
+        let other_workspace = WorkspaceId(handle.seed_workspace());
+        let runtime = handle.rt.handle().clone();
+        let pool = runtime.block_on(handle.fresh_runtime()).unwrap();
+        let grants = runtime.block_on(check_startup_oauth_equivalence(
+            &handle,
+            &pool,
+            &keys,
+            other_workspace,
+        ));
+        for (grant, client, _) in &grants {
+            remove_fixture_oauth_grant(&mut handle, *grant, client);
+        }
+    });
+}
+
+#[test]
+#[ignore = "lane(a:request_guard) requires isolated PostgreSQL"]
+fn context_startup_oauth_recheck_uses_one_snapshot() {
+    run_db_fixture::<Fixture, _>("h1c_oauth_snapshot", |mut handle| {
+        let keys =
+            Arc::new(humaux_application::signed_token::TokenKeys::new(vec![63; 32], None).unwrap());
+        let runtime = handle.rt.handle().clone();
+        let pool = Arc::new(runtime.block_on(handle.fresh_runtime()).unwrap());
+        let (grant, client, bearer) =
+            runtime.block_on(issue_recall_test_grant(&handle, &pool, &keys));
+        let token = bearer.strip_prefix("Bearer ").unwrap();
+        let workspace = WorkspaceId(handle.workspace_id);
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let scope = runtime
+                .block_on(guard_oauth_verdict(&pool, &keys, token, workspace))
+                .unwrap();
+            let set_membership = "UPDATE control.workspace_memberships SET state=$1
+                 WHERE tenant_id=$2 AND workspace_id=$3 AND user_id=$4";
+            let tenant = handle.tenant_id;
+            let user = handle.user_id;
+            assert_eq!(
+                handle
+                    .admin
+                    .execute(
+                        set_membership,
+                        &[&"SUSPENDED", &tenant, &workspace.0, &user]
+                    )
+                    .unwrap(),
+                1
+            );
+            assert_eq!(
+                runtime.block_on(in_txn_oauth_verdict(&pool, &keys, token, &scope, workspace)),
+                Err(ErrorCode::Forbidden),
+                "before the commit: active grant with suspended workspace"
+            );
+
+            let mut observer = handle.owner_client().unwrap();
+            let mut writer = handle.admin.transaction().unwrap();
+            writer
+                .batch_execute("LOCK TABLE control.workspace_memberships IN ACCESS EXCLUSIVE MODE")
+                .unwrap();
+            let blocker = writer
+                .query_one("SELECT pg_backend_pid()", &[])
+                .unwrap()
+                .get(0);
+            let pending = runtime.spawn({
+                let (pool, keys, token, scope) =
+                    (pool.clone(), keys.clone(), token.to_owned(), scope.clone());
+                async move { in_txn_oauth_verdict(&pool, &keys, &token, &scope, workspace).await }
+            });
+            wait_for_gateway_blocked_by(&mut observer, blocker)
+                .expect("final recheck reached the held workspace table");
+            assert_eq!(
+                writer
+                    .execute(set_membership, &[&"ACTIVE", &tenant, &workspace.0, &user])
+                    .unwrap(),
+                1
+            );
+            assert!(
+                writer
+                    .query_one(
+                        "SELECT control.oauth_grant_revoke($1, 'USER_REQUEST')",
+                        &[&grant]
+                    )
+                    .unwrap()
+                    .get::<_, bool>(0)
+            );
+            writer.commit().unwrap();
+
+            let during = runtime.block_on(async {
+                tokio::time::timeout(Duration::from_secs(5), pending)
+                    .await
+                    .unwrap()
+                    .unwrap()
+            });
+            let after =
+                runtime.block_on(in_txn_oauth_verdict(&pool, &keys, token, &scope, workspace));
+            assert_eq!(
+                after,
+                Err(ErrorCode::Unauthorized),
+                "after the commit: revoked grant with active workspace"
+            );
+            assert!(
+                matches!(during, Err(ErrorCode::Forbidden | ErrorCode::Unauthorized)),
+                "one snapshot must deny; only a pre-commit grant mixed with post-commit membership admits: {during:?}"
+            );
+        }));
+        remove_fixture_oauth_grant(&mut handle, grant, &client);
+        if let Err(panic) = run {
+            std::panic::resume_unwind(panic);
+        }
+    });
+}
+
+async fn check_startup_oauth_equivalence(
+    handle: &Handle,
+    pool: &RuntimeDbPool,
+    keys: &humaux_application::signed_token::TokenKeys,
+    other_workspace: WorkspaceId,
+) -> [(Uuid, String, String); 3] {
+    use humaux_application::oauth::{ACCESS_TOKEN_LABEL, AccessTerms, access_token_payload};
+    let workspace = WorkspaceId(handle.workspace_id);
+    let token = |bearer: &str| bearer.strip_prefix("Bearer ").unwrap().to_owned();
+    let live = issue_recall_test_grant(handle, pool, keys).await;
+    let revoked = issue_recall_test_grant(handle, pool, keys).await;
+    let legacy = issue_recall_test_grant_for(handle, pool, keys, "/mcp/legacy").await;
+    let live_scope = guard_oauth_verdict(pool, keys, &token(&live.2), workspace)
+        .await
+        .unwrap();
+    let revoked_scope = guard_oauth_verdict(pool, keys, &token(&revoked.2), workspace)
+        .await
+        .unwrap();
+    assert_eq!(
+        in_txn_oauth_verdict(pool, keys, &token(&live.2), &live_scope, workspace).await,
+        Ok(()),
+        "both paths admit the live grant"
+    );
+    revoke_fixture_oauth_grant(pool, revoked.0).await;
+    let expired = keys.sign(
+        &ACCESS_TOKEN_LABEL,
+        &access_token_payload(&AccessTerms {
+            grant_id: live.0,
+            client_id: live.1.clone(),
+            resource: format!("{ORIGIN}/mcp"),
+            scopes: vec!["context:read".to_owned()],
+            expires_at: time::OffsetDateTime::now_utc() - Duration::from_secs(1),
+        }),
+    );
+    for (name, bearer, scope, workspace) in [
+        ("revoked", token(&revoked.2), &revoked_scope, workspace),
+        ("expired", expired, &live_scope, workspace),
+        ("wrong audience", token(&legacy.2), &live_scope, workspace),
+        (
+            "wrong workspace",
+            token(&live.2),
+            &live_scope,
+            other_workspace,
+        ),
+    ] {
+        let expected = guard_oauth_verdict(pool, keys, &bearer, workspace)
+            .await
+            .map(|_| ());
+        assert!(expected.is_err(), "{name}: the Guard refuses");
+        assert_eq!(
+            in_txn_oauth_verdict(pool, keys, &bearer, scope, workspace).await,
+            expected,
+            "{name}: the in-transaction recheck gives the Guard verdict"
+        );
+    }
+    [live, revoked, legacy]
+}
+
+async fn guard_oauth_verdict(
+    pool: &RuntimeDbPool,
+    keys: &humaux_application::signed_token::TokenKeys,
+    token: &str,
+    workspace: WorkspaceId,
+) -> Result<AuthorizationScope, ErrorCode> {
+    let now = time::OffsetDateTime::now_utc();
+    let access = humaux_application::bearer::VerifiedAccess::verify(
+        keys,
+        token,
+        &format!("{ORIGIN}/mcp"),
+        now,
+    )?;
+    humaux_application::auth::authenticate_oauth_access(pool, pool, access, now)
+        .await?
+        .authorize(
+            humaux_application::api_key::CredentialScope::ContextRead,
+            Some(workspace),
+        )
+}
+
+async fn in_txn_oauth_verdict(
+    pool: &RuntimeDbPool,
+    keys: &humaux_application::signed_token::TokenKeys,
+    token: &str,
+    scope: &AuthorizationScope,
+    workspace: WorkspaceId,
+) -> Result<(), ErrorCode> {
+    let resource = format!("{ORIGIN}/mcp");
+    let mut txn = humaux_adapters::oauth_repo::begin(pool).await?;
+    txn.recheck_startup_access(scope, workspace, &|at| {
+        humaux_application::bearer::VerifiedAccess::verify(keys, token, &resource, at)
+    })
+    .await
+    .map(|_| ())
+}
+
+fn startup_http_slot_state(handle: &mut Handle, session: Uuid) -> Option<(bool, bool)> {
+    tokio::task::block_in_place(|| {
+        handle.admin.query_opt(
+            "SELECT consumed, retired FROM coord.startup_read_slots WHERE tenant_id=$1 AND session_id=$2",
+            &[&handle.tenant_id, &session],
+        ).unwrap().map(|row| (row.get(0), row.get(1)))
+    })
+}
+
+async fn check_startup_http_revocation(
+    handle: &mut Handle,
+    pool: &RuntimeDbPool,
+    kickoff: &TrustedKickoff,
+    (address, bearer): (SocketAddr, &str),
+    mut begin: Value,
+) {
+    let task = tokio::task::block_in_place(|| {
+        TaskId(
+            handle
+                .admin
+                .query_one(
+                    "INSERT INTO coord.tasks (tenant_id, project_id, title)
+             VALUES ($1, $2, 'live revocation control') RETURNING task_id",
+                    &[&handle.tenant_id, &kickoff.project_id],
+                )
+                .unwrap()
+                .get(0),
+        )
+    });
+    let run = humaux_adapters::coord_repo::claim(
+        pool,
+        &kickoff.authorization,
+        task,
+        Duration::from_secs(120),
+    )
+    .await
+    .unwrap();
+    begin["claim"]["session_id"] = json!(Uuid::new_v4());
+    begin["claim"]["task_run_id"] = json!(run.task_run_id.0);
+    begin["claim"]["fencing_token"] = json!(run.fencing_token.0);
+    let (status, registration) = startup_http_exchange(address, bearer, &begin).await;
+    assert_eq!(status, 200, "live revocation control: {registration}");
+    revoke_fixture_oauth_grant(pool, kickoff.authorization.principal().0).await;
+    let read = json!({
+        "operation":"read","claim":begin["claim"],"registration":registration,"query":REUSE_R3_QUERY
+    });
+    assert_startup_http_denied(address, bearer, &read, 401, "revoked OAuth on live run").await;
+}
+
+async fn serve_host_startup(
+    app: Arc<GatewayMcpApplication>,
+) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+    let config = McpHttpConfig::new(vec![HOST.into()], vec![ORIGIN.into()], 64 * 1024)
+        .unwrap()
+        .with_oauth_issuer(ORIGIN.into())
+        .with_legacy_enabled(true)
+        .with_host_startup(app.host_startup_handler());
+    let catalog = CanonicalCatalog::load().unwrap().trusted_catalog().unwrap();
+    let adapter = McpAdapter::new(app, catalog, config);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            adapter
+                .router()
+                .into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+    (address, server)
+}
+
+async fn check_host_startup_wire(
+    address: SocketAddr,
+    [owner, stranger, legacy, foreign, service]: [&str; 5],
+    begin: &Value,
+    other_workspace: Uuid,
+) {
+    let contract: Value =
+        serde_json::from_str(include_str!("../../../contracts/mcp/contract-lock.json")).unwrap();
+    let contract = &contract["host_startup"];
+    let claim = &begin["claim"];
+    assert_startup_wire_keys(claim, &contract["claim_fields"]);
+    assert_startup_wire_keys(begin, &contract["request_fields"]["begin"]);
+    let registration = startup_http_exchange(address, owner, begin).await;
+    assert_eq!(
+        registration.0, 200,
+        "startup registration: {}",
+        registration.1
+    );
+    assert_startup_wire_keys(&registration.1, &contract["response_fields"]["begin"]);
+    assert_startup_http_denied(
+        address,
+        stranger,
+        begin,
+        403,
+        "other principal registration",
+    )
+    .await;
+    let read = json!({"operation":"read","claim":claim,"registration":registration.1,"query":REUSE_R3_QUERY});
+    let retire = json!({"operation":"retire","claim":claim,"registration":registration.1});
+    assert_startup_wire_keys(&read, &contract["request_fields"]["read"]);
+    assert_startup_wire_keys(&retire, &contract["request_fields"]["retire"]);
+
+    let mut forged = read.clone();
+    forged["claim"]["fencing_token"] = json!(claim["fencing_token"].as_i64().unwrap() + 1);
+    assert_startup_http_denied(address, owner, &forged, 403, "forged fence").await;
+    assert_startup_http_denied(address, stranger, &read, 403, "other principal").await;
+    let mut displaced = read.clone();
+    displaced["claim"]["workspace_id"] = json!(other_workspace);
+    assert_startup_http_denied(address, owner, &displaced, 403, "other workspace").await;
+    assert_startup_http_denied(address, foreign, &displaced, 403, "other tenant").await;
+    assert_startup_http_denied(address, legacy, &read, 401, "wrong audience").await;
+    assert_startup_http_denied(address, service, &read, 401, "service credential").await;
+    let mut wrong_session = retire.clone();
+    wrong_session["claim"]["session_id"] = json!(Uuid::new_v4());
+    assert_startup_http_denied(
+        address,
+        owner,
+        &wrong_session,
+        403,
+        "unregistered retirement",
+    )
+    .await;
+    let mut wrong_budget = retire.clone();
+    wrong_budget["registration"]["supplemental_tokens"] = json!(1);
+    assert_startup_http_denied(address, owner, &wrong_budget, 403, "altered registration").await;
+
+    let (status, package) = startup_http_exchange(address, owner, &read).await;
+    assert_eq!(status, 200, "startup read: {package}");
+    assert_startup_wire_keys(&package, &contract["response_fields"]["read"]);
+    assert_eq!(package["receipt"]["sequence"], registration.1["sequence"]);
+    assert_eq!(package["receipt"]["outcome"], "included", "{package}");
+    let reference = package["reference_json"].as_str().unwrap();
+    assert_eq!(
+        package["receipt"]["package_sha256"],
+        payload_sha256(reference.as_bytes()).to_hex()
+    );
+    assert_eq!(package["read_slot_sha256"].as_str().unwrap().len(), 64);
+    assert_startup_http_denied(address, owner, &read, 403, "duplicate read").await;
+    let (status, retired) = startup_http_exchange(address, owner, &retire).await;
+    assert_eq!(status, 200);
+    assert_startup_wire_keys(&retired, &contract["response_fields"]["retire"]);
+    assert_eq!(retired["retired"], true);
+    assert_startup_http_denied(address, owner, begin, 403, "replayed begin").await;
+
+    let mut next = begin.clone();
+    next["claim"]["session_id"] = json!(Uuid::new_v4());
+    let (status, registration) = startup_http_exchange(address, owner, &next).await;
+    assert_eq!(status, 200);
+    let mut late = read;
+    late["claim"] = next["claim"].clone();
+    late["registration"] = registration;
+    let mut retire = late.clone();
+    retire["operation"] = json!("retire");
+    retire.as_object_mut().unwrap().remove("query");
+    assert_eq!(startup_http_exchange(address, owner, &retire).await.0, 200);
+    assert_startup_http_denied(address, owner, &late, 403, "late unspent read").await;
+}
+
+async fn check_startup_http_run_lifecycle(
+    handle: &mut Handle,
+    pool: &RuntimeDbPool,
+    scope: &AuthorizationScope,
+    claim: humaux_application::coordination::ClaimedTaskRun,
+    (address, owner): (SocketAddr, &str),
+    begin: &Value,
+) {
+    use humaux_adapters::coord_repo;
+    tokio::task::block_in_place(|| {
+        handle.admin.execute(
+            "UPDATE coord.task_runs SET lease_expires_at=clock_timestamp() WHERE task_run_id=$1",
+            &[&claim.task_run_id.0],
+        ).unwrap();
+    });
+    let mut fresh = begin.clone();
+    fresh["claim"]["session_id"] = json!(Uuid::new_v4());
+    assert_startup_http_denied(address, owner, &fresh, 403, "expired run").await;
+    let task = coord_repo::task_of_run(pool, scope, claim.task_run_id)
+        .await
+        .unwrap();
+    let replacement = coord_repo::claim(pool, scope, task, Duration::from_secs(120))
+        .await
+        .unwrap();
+    assert_startup_http_denied(address, owner, &fresh, 403, "reclaimed run").await;
+    fresh["claim"]["task_run_id"] = json!(replacement.task_run_id.0);
+    fresh["claim"]["fencing_token"] = json!(replacement.fencing_token.0);
+    assert_eq!(startup_http_exchange(address, owner, &fresh).await.0, 200);
+    coord_repo::complete(
+        pool,
+        scope,
+        replacement.task_run_id,
+        replacement.fencing_token,
+        "test done",
+    )
+    .await
+    .unwrap();
+    assert_startup_http_denied(address, owner, &fresh, 403, "finished run").await;
+}
+
+async fn startup_http_exchange(address: SocketAddr, bearer: &str, input: &Value) -> (u16, Value) {
+    try_raw_request_at(
+        address,
+        "/startup/v1",
+        &[("Authorization", bearer)],
+        &input.to_string(),
+    )
+    .await
+    .unwrap()
+}
+
+async fn assert_startup_http_denied(
+    address: SocketAddr,
+    bearer: &str,
+    input: &Value,
+    status: u16,
+    scenario: &str,
+) {
+    let (actual, body) = startup_http_exchange(address, bearer, input).await;
+    assert_eq!(actual, status, "{scenario}: {body}");
+    if status == 403 {
+        assert_eq!(body, json!({"error": "FORBIDDEN"}), "{scenario}");
+    }
+    assert!(
+        body.get("reference_json").is_none() && body.get("receipt").is_none(),
+        "{scenario}: {body}"
+    );
+}
+
+fn assert_startup_wire_keys(value: &Value, keys: &Value) {
+    let actual = value.as_object().unwrap();
+    let expected = keys.as_array().unwrap();
+    assert_eq!(actual.len(), expected.len());
+    assert!(
+        expected
+            .iter()
+            .all(|name| actual.contains_key(name.as_str().unwrap()))
+    );
+}
+
+#[test]
+#[ignore = "lane(a:request_guard) requires isolated PostgreSQL, the pinned scanner and disposable Qdrant"]
+fn context_startup_trusted_read_receipt() {
+    run_db_fixture::<Fixture, _>("hook_s_h1a", |mut handle| {
+        let probe = Arc::new(RecallFailureProbe {
+            dense: G8DenseFault::Healthy,
+            enable_sparse: Some(false),
+            ..RecallFailureProbe::new(false)
+        });
+        let mut harness = recall_harness_with(&mut handle, "hook_h1a", Some(probe.clone()));
+        let labels = REUSE_R3_LABELS;
+        let ([project, other, ..], task_id, points) = seed_recall_project_fixture_with_types(
+            &mut handle,
+            REUSE_R3_QUERY,
+            |i| json!({"key_claim": labels[i]}),
+            &[
+                "LESSON", "STATE", "LESSON", "LESSON", "LESSON", "LESSON", "LESSON", "LESSON",
+            ],
+        );
+        let [customer, _, alias] = seed_startup_customer_scope(&mut handle, &points);
+        let workspace_id = WorkspaceId(handle.workspace_id);
+        let correct = startup_fixture_kickoff(&mut handle, harness.principal_id, project, task_id);
+        let launcher = Arc::new(std::sync::Mutex::new(correct.clone()));
+        let (replies, mut reads) = tokio::sync::mpsc::unbounded_channel();
+        let runtime = handle.rt.handle().clone();
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            runtime.block_on(async {
+                create_semantic_collection(
+                    &harness.transport,
+                    &harness.registry,
+                    &harness.collection,
+                )
+                .await;
+                upsert_customer_points(&handle, &harness, &points, [customer, alias]).await;
+                let gateway = Arc::new(harness.app.take().unwrap());
+                gateway.begin_startup(&correct).await.unwrap();
+                let (address, server) = start_mcp(
+                    StartupLauncherFixture {
+                        gateway: gateway.clone(),
+                        kickoff: launcher.clone(),
+                        replies,
+                    },
+                    false,
+                )
+                .await;
+                let client = ContextWire {
+                    address,
+                    bearer: &harness.bearer,
+                    legacy: false,
+                };
+                let args = json!({"workspace_id": workspace_id.0, "task_id": task_id,
+                    "reference": {"project_id": project, "query": REUSE_R3_QUERY}});
+                let read = check_concurrent_startup_slot(client, &args, &mut reads).await;
+                assert_startup_read_receipt(read, &correct, &harness.bearer, customer);
+                check_startup_read_refusals(
+                    client,
+                    args.clone(),
+                    other,
+                    &launcher,
+                    &correct,
+                    &probe,
+                    &mut reads,
+                )
+                .await;
+                let fresh_session = registered_session(&gateway, &correct).await;
+                let entry_stale = registered_session(&gateway, &correct).await;
+                *launcher.lock().unwrap() = Arc::new(fresh_session);
+                let stale = startup_read_after_dense(client, args.clone(), &probe, || {
+                    change_startup_fixture_binding(
+                        &mut handle,
+                        task_id,
+                        project,
+                        Some(customer),
+                        &[customer],
+                        points[0].record.evidence_id,
+                    );
+                })
+                .await;
+                assert_eq!(stale["error"]["data"]["code"], "FORBIDDEN", "{stale}");
+                assert!(
+                    reads.try_recv().is_err(),
+                    "in-flight old binding reached delivery"
+                );
+                check_entry_stale_binding(
+                    client,
+                    args,
+                    &mut handle,
+                    &launcher,
+                    entry_stale,
+                    &probe,
+                    &mut reads,
+                )
+                .await;
+                stop_server(server).await.expect("server shutdown");
+            })
+        }));
+        runtime.block_on(delete_semantic_collection(
+            &harness.transport,
+            &harness.registry,
+            &harness.collection,
+        ));
+        finish_recall_project_fixture(&mut handle, run);
+    });
+}
+
+async fn registered_session(
+    gateway: &GatewayMcpApplication,
+    kickoff: &TrustedKickoff,
+) -> TrustedKickoff {
+    let fresh = TrustedKickoff {
+        session_id: Uuid::now_v7(),
+        ..kickoff.clone()
+    };
+    gateway.begin_startup(&fresh).await.unwrap();
+    fresh
+}
+
+async fn check_entry_stale_binding(
+    client: ContextWire<'_>,
+    args: Value,
+    handle: &mut Handle,
+    launcher: &std::sync::Mutex<Arc<TrustedKickoff>>,
+    stale: TrustedKickoff,
+    probe: &RecallFailureProbe,
+    reads: &mut tokio::sync::mpsc::UnboundedReceiver<StartupRead>,
+) {
+    let row = startup_slot_row(handle, &stale).expect("registered stale-binding control");
+    assert!(!row.0);
+    *launcher.lock().unwrap() = Arc::new(stale.clone());
+    let before = probe.calls.load(Ordering::SeqCst);
+    let (_, denied) = client
+        .request("tools/call", call_params("context", args))
+        .await;
+    assert_eq!(
+        startup_slot_row(handle, &stale),
+        Some(row),
+        "stale binding consumed its slot before the entry check"
+    );
+    assert_review_startup_denied(&denied, "FORBIDDEN", "stale binding at entry", reads);
+    assert_eq!(probe.calls.load(Ordering::SeqCst), before);
+}
+
+async fn check_concurrent_startup_slot(
+    client: ContextWire<'_>,
+    args: &Value,
+    reads: &mut tokio::sync::mpsc::UnboundedReceiver<StartupRead>,
+) -> StartupRead {
+    let ((_, first), (_, second)) = tokio::join!(
+        client.request("tools/call", call_params("context", args.clone())),
+        client.request("tools/call", call_params("context", args.clone())),
+    );
+    assert_eq!(
+        [&first, &second]
+            .iter()
+            .filter(|reply| reply.get("result").is_some())
+            .count(),
+        1,
+        "exactly one concurrent startup must claim: {first}, {second}"
+    );
+    assert!(
+        [first, second]
+            .iter()
+            .any(|reply| reply["error"]["data"]["code"] == "FORBIDDEN"),
+        "the other concurrent startup must be denied"
+    );
+    let read = reads.try_recv().expect("trusted read returned a receipt");
+    let (_, duplicate) = client
+        .request("tools/call", call_params("context", args.clone()))
+        .await;
+    assert_eq!(
+        duplicate["error"]["data"]["code"], "FORBIDDEN",
+        "duplicate startup reached the read path: {duplicate}"
+    );
+    assert!(
+        reads.try_recv().is_err(),
+        "duplicate startup issued a receipt"
+    );
+
+    read
+}
+
+#[test]
+#[ignore = "lane(a:request_guard) requires isolated PostgreSQL, the pinned scanner and disposable Qdrant"]
+fn context_startup_trusted_slot_lifecycle() {
+    run_db_fixture::<Fixture, _>("hook_h1b_slots", |mut handle| {
+        let probe = Arc::new(RecallFailureProbe {
+            dense: G8DenseFault::Healthy,
+            enable_sparse: Some(false),
+            ..RecallFailureProbe::new(false)
+        });
+        let mut harness = recall_harness_with(&mut handle, "h1b_slots", Some(probe.clone()));
+        let ([project, next_project, ..], task, points) = seed_recall_project_fixture_with_types(
+            &mut handle,
+            REUSE_R3_QUERY,
+            |i| json!({"key_claim": REUSE_R3_LABELS[i]}),
+            &["LESSON"; 4],
+        );
+        let next_task: Uuid = handle
+            .admin
+            .query_one(
+                "INSERT INTO coord.tasks (tenant_id, title, project_id)
+             VALUES ($1, 'next task', $2) RETURNING task_id",
+                &[&handle.tenant_id, &next_project],
+            )
+            .unwrap()
+            .get(0);
+        let kickoff = startup_fixture_kickoff(&mut handle, harness.principal_id, project, task);
+        let next =
+            startup_fixture_kickoff(&mut handle, harness.principal_id, next_project, next_task);
+        let fixture = StartupSlotFixture {
+            gateway: Arc::new(harness.app.take().unwrap()),
+            current: Arc::new(std::sync::Mutex::new(kickoff.clone())),
+            probe,
+            workspace: handle.workspace_id,
+        };
+        let runtime = handle.rt.handle().clone();
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            runtime.block_on(async {
+                create_semantic_collection(
+                    &harness.transport,
+                    &harness.registry,
+                    &harness.collection,
+                )
+                .await;
+                fixture
+                    .check(&mut handle, &harness, &kickoff, &next, &points)
+                    .await;
+            })
+        }));
+        runtime.block_on(delete_semantic_collection(
+            &harness.transport,
+            &harness.registry,
+            &harness.collection,
+        ));
+        finish_recall_project_fixture(&mut handle, run);
+    });
+}
+
+struct StartupSlotFixture {
+    gateway: Arc<GatewayMcpApplication>,
+    current: Arc<std::sync::Mutex<Arc<TrustedKickoff>>>,
+    probe: Arc<RecallFailureProbe>,
+    workspace: Uuid,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum StartupOmissionCase {
+    NoHits,
+    FullClip,
+    BlankQuery,
+    Timeout,
+}
+
+impl StartupSlotFixture {
+    async fn check(
+        &self,
+        handle: &mut Handle,
+        harness: &RecallHarness,
+        kickoff: &TrustedKickoff,
+        next: &TrustedKickoff,
+        points: &[RecallPoint],
+    ) {
+        let bearer = &harness.bearer;
+        let (replies, mut reads) = tokio::sync::mpsc::unbounded_channel();
+        let (address, server) = start_mcp(
+            StartupLauncherFixture {
+                gateway: self.gateway.clone(),
+                kickoff: self.current.clone(),
+                replies,
+            },
+            false,
+        )
+        .await;
+        let client = ContextWire {
+            address,
+            bearer,
+            legacy: false,
+        };
+        let args = self.args(kickoff);
+        let (_, denied) = client
+            .request("tools/call", call_params("context", args.clone()))
+            .await;
+        assert_review_startup_denied(
+            &denied,
+            "FORBIDDEN",
+            "cold launcher missing PG proof",
+            &mut reads,
+        );
+        assert_eq!(self.probe.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(startup_slot_row(handle, kickoff), None);
+
+        self.check_disabled(handle, client, kickoff, &mut reads)
+            .await;
+        self.check_omission(client, kickoff, &mut reads, StartupOmissionCase::NoHits)
+            .await;
+        upsert_recall_points(harness, handle, points).await;
+        self.check_retire_before_registration(client, kickoff, next, &mut reads)
+            .await;
+        for case in [
+            StartupOmissionCase::FullClip,
+            StartupOmissionCase::BlankQuery,
+            StartupOmissionCase::Timeout,
+        ] {
+            self.check_omission(client, kickoff, &mut reads, case).await;
+        }
+        self.check_expired(handle, client, kickoff, &mut reads)
+            .await;
+        self.check_expired_before_publication(handle, client, kickoff, &mut reads)
+            .await;
+        self.check_entry_target(handle, client, kickoff, next, &mut reads)
+            .await;
+
+        let before = self.probe.calls.load(Ordering::SeqCst);
+        self.gateway.begin_startup(kickoff).await.unwrap();
+        *self.current.lock().unwrap() = Arc::new(TrustedKickoff {
+            context_generation: kickoff.context_generation + 1,
+            ..kickoff.clone()
+        });
+        let (_, denied) = client
+            .request("tools/call", call_params("context", args.clone()))
+            .await;
+        assert_review_startup_denied(&denied, "FORBIDDEN", "changed generation", &mut reads);
+        assert!(!startup_slot_row(handle, kickoff).unwrap().0);
+        assert_eq!(self.probe.calls.load(Ordering::SeqCst), before);
+        *self.current.lock().unwrap() = Arc::new(kickoff.clone());
+        self.retire_in_flight(handle, client, args.clone(), kickoff, &mut reads)
+            .await;
+        self.check_late_retired_slot(handle, client, kickoff, &mut reads)
+            .await;
+        assert_eq!(
+            self.gateway.begin_startup(kickoff).await,
+            Err(ErrorCode::Forbidden)
+        );
+
+        let next = TrustedKickoff {
+            session_id: kickoff.session_id,
+            sequence: kickoff.sequence.checked_add(1).unwrap(),
+            ..next.clone()
+        };
+        self.gateway.begin_startup(&next).await.unwrap();
+        *self.current.lock().unwrap() = Arc::new(next.clone());
+        client
+            .request("tools/call", call_params("context", self.args(&next)))
+            .await;
+        let read = reads
+            .try_recv()
+            .expect("trusted next project has a read receipt");
+        assert_eq!(read.receipt.sequence, next.sequence);
+        let (consumed, digest) = startup_slot_row(handle, &next).expect("persisted next sequence");
+        assert!(consumed);
+        assert_eq!(
+            kickoff_slot_sha256(&next),
+            digest,
+            "fixture slot digest drifted"
+        );
+        assert_eq!(read.read_slot_sha256.as_deref(), Some(digest.as_str()));
+        stop_server(server).await.expect("server shutdown");
+        self.check_restarted_app(handle, bearer, &next).await;
+    }
+
+    async fn check_retire_before_registration(
+        &self,
+        client: ContextWire<'_>,
+        kickoff: &TrustedKickoff,
+        next: &TrustedKickoff,
+        reads: &mut tokio::sync::mpsc::UnboundedReceiver<StartupRead>,
+    ) {
+        for has_lower_row in [false, true] {
+            let retired = TrustedKickoff {
+                session_id: Uuid::now_v7(),
+                ..kickoff.clone()
+            };
+            let lower = TrustedKickoff {
+                sequence: std::num::NonZeroU64::MIN,
+                ..retired.clone()
+            };
+            if has_lower_row {
+                self.gateway.begin_startup(&lower).await.unwrap();
+            }
+            self.gateway.retire_startup(&retired).await.unwrap();
+            assert_eq!(
+                self.gateway.begin_startup(&retired).await,
+                Err(ErrorCode::Forbidden),
+                "retirement must fence late registration (lower row: {has_lower_row})"
+            );
+            assert_eq!(
+                self.gateway.begin_startup(&lower).await,
+                Err(ErrorCode::Forbidden),
+                "retirement must fence lower sequences (lower row: {has_lower_row})"
+            );
+            let before = self.probe.calls.load(Ordering::SeqCst);
+            for old in [&retired, &lower] {
+                *self.current.lock().unwrap() = Arc::new(old.clone());
+                let (_, denied) = client
+                    .request("tools/call", call_params("context", self.args(old)))
+                    .await;
+                assert_review_startup_denied(&denied, "FORBIDDEN", "fenced startup", reads);
+            }
+            assert_eq!(self.probe.calls.load(Ordering::SeqCst), before);
+
+            let next = TrustedKickoff {
+                session_id: retired.session_id,
+                sequence: retired.sequence.checked_add(1).unwrap(),
+                ..next.clone()
+            };
+            self.gateway.begin_startup(&next).await.unwrap();
+            self.gateway.retire_startup(&retired).await.unwrap();
+            *self.current.lock().unwrap() = Arc::new(next.clone());
+            client
+                .request("tools/call", call_params("context", self.args(&next)))
+                .await;
+            let read = reads.try_recv().expect("later trusted kickoff can consume");
+            assert_eq!(read.receipt.sequence, next.sequence);
+            assert!(read.read_slot_sha256.is_some());
+        }
+    }
+
+    async fn check_late_retired_slot(
+        &self,
+        handle: &mut Handle,
+        client: ContextWire<'_>,
+        kickoff: &TrustedKickoff,
+        reads: &mut tokio::sync::mpsc::UnboundedReceiver<StartupRead>,
+    ) {
+        let unspent = TrustedKickoff {
+            session_id: Uuid::now_v7(),
+            ..kickoff.clone()
+        };
+        self.gateway.begin_startup(&unspent).await.unwrap();
+        let row = startup_slot_row(handle, &unspent).expect("registered late-read control");
+        assert!(!row.0);
+        self.gateway.retire_startup(&unspent).await.unwrap();
+        assert_eq!(startup_slot_row(handle, &unspent), Some(row.clone()));
+        *self.current.lock().unwrap() = Arc::new(unspent.clone());
+        let before = self.probe.calls.load(Ordering::SeqCst);
+        let (_, late) = client
+            .request("tools/call", call_params("context", self.args(&unspent)))
+            .await;
+        assert_eq!(
+            startup_slot_row(handle, &unspent),
+            Some(row),
+            "retired slot must remain unspent even if publication later rejects"
+        );
+        assert_review_startup_denied(&late, "FORBIDDEN", "late old project", reads);
+        assert_eq!(self.probe.calls.load(Ordering::SeqCst), before);
+    }
+
+    async fn check_restarted_app(
+        &self,
+        handle: &mut Handle,
+        bearer: &str,
+        kickoff: &TrustedKickoff,
+    ) {
+        let pool = handle
+            .fresh_runtime()
+            .await
+            .expect("fresh PostgreSQL connections");
+        let (replies, mut reads) = tokio::sync::mpsc::unbounded_channel();
+        let (address, server) = start_mcp(
+            StartupLauncherFixture {
+                gateway: Arc::new(application(handle, pool)),
+                kickoff: self.current.clone(),
+                replies,
+            },
+            false,
+        )
+        .await;
+        let client = ContextWire {
+            address,
+            bearer,
+            legacy: false,
+        };
+        let (_, spent) = client
+            .request("tools/call", call_params("context", self.args(kickoff)))
+            .await;
+        assert_review_startup_denied(
+            &spent,
+            "FORBIDDEN",
+            "restarted gateway cannot replay",
+            &mut reads,
+        );
+        let unproved = TrustedKickoff {
+            session_id: Uuid::now_v7(),
+            ..kickoff.clone()
+        };
+        *self.current.lock().unwrap() = Arc::new(unproved.clone());
+        let (_, unknown) = client
+            .request("tools/call", call_params("context", self.args(&unproved)))
+            .await;
+        assert_review_startup_denied(&unknown, "FORBIDDEN", "restart missing proof", &mut reads);
+        assert_eq!(startup_slot_row(handle, &unproved), None);
+        stop_server(server).await.expect("server shutdown");
+    }
+
+    async fn retire_in_flight(
+        &self,
+        handle: &mut Handle,
+        client: ContextWire<'_>,
+        args: Value,
+        kickoff: &TrustedKickoff,
+        reads: &mut tokio::sync::mpsc::UnboundedReceiver<StartupRead>,
+    ) {
+        let pause = Arc::new((tokio::sync::Notify::new(), tokio::sync::Notify::new()));
+        *self.probe.pause_after_dense.lock().unwrap() = Some(pause.clone());
+        let ((_, denied), ()) = tokio::join!(
+            client.request("tools/call", call_params("context", args)),
+            async {
+                tokio::time::timeout(Duration::from_secs(5), pause.0.notified())
+                    .await
+                    .expect("old project read is in flight");
+                assert!(
+                    startup_slot_row(handle, kickoff).unwrap().0,
+                    "PG consumption is already committed during recall"
+                );
+                self.gateway.retire_startup(kickoff).await.unwrap();
+                pause.1.notify_one();
+            }
+        );
+        assert_review_startup_denied(
+            &denied,
+            "FORBIDDEN",
+            "project switched during recall",
+            reads,
+        );
+    }
+
+    async fn check_disabled(
+        &self,
+        handle: &mut Handle,
+        client: ContextWire<'_>,
+        kickoff: &TrustedKickoff,
+        reads: &mut tokio::sync::mpsc::UnboundedReceiver<StartupRead>,
+    ) {
+        for (enabled, tokens, limit, outcome) in [
+            (
+                false,
+                kickoff.supplemental_tokens,
+                None,
+                StartupReadOutcome::NotRequested,
+            ),
+            (true, 0, None, StartupReadOutcome::NoBudget),
+            (
+                true,
+                kickoff.supplemental_tokens,
+                Some("max_bytes"),
+                StartupReadOutcome::NoBudget,
+            ),
+            (
+                true,
+                kickoff.supplemental_tokens,
+                Some("max_items"),
+                StartupReadOutcome::NoBudget,
+            ),
+        ] {
+            let suppressed = TrustedKickoff {
+                session_id: Uuid::now_v7(),
+                supplemental_enabled: enabled,
+                supplemental_tokens: tokens,
+                ..kickoff.clone()
+            };
+            self.gateway.begin_startup(&suppressed).await.unwrap();
+            *self.current.lock().unwrap() = Arc::new(suppressed.clone());
+            let mut args = self.args(&suppressed);
+            if let Some(limit) = limit {
+                args["reference"][limit] = json!(0);
+            }
+            client
+                .request("tools/call", call_params("context", args))
+                .await;
+            let read = reads.try_recv().expect("budget or disable receipt");
+            assert_eq!(read.receipt.outcome, outcome);
+            assert!(read.reference_json.is_none() && read.read_slot_sha256.is_none());
+            assert!(!startup_slot_row(handle, &suppressed).unwrap().0);
+        }
+        assert_eq!(
+            self.probe.calls.load(Ordering::SeqCst),
+            0,
+            "disabled and zero budget make no recall"
+        );
+    }
+
+    async fn check_omission(
+        &self,
+        client: ContextWire<'_>,
+        kickoff: &TrustedKickoff,
+        reads: &mut tokio::sync::mpsc::UnboundedReceiver<StartupRead>,
+        case: StartupOmissionCase,
+    ) {
+        let attempt = registered_session(&self.gateway, kickoff).await;
+        *self.current.lock().unwrap() = Arc::new(attempt.clone());
+        let mut args = self.args(&attempt);
+        let clipped = matches!(case, StartupOmissionCase::FullClip);
+        let blank = matches!(case, StartupOmissionCase::BlankQuery);
+        let stall = matches!(case, StartupOmissionCase::Timeout);
+        if clipped {
+            args["reference"]["max_bytes"] = json!(64);
+        }
+        if blank {
+            args["reference"]["query"] = json!(" ");
+        }
+        let before = self.probe.calls.load(Ordering::SeqCst);
+        self.probe.stall_dense.store(stall, Ordering::SeqCst);
+        let (status, response) = client
+            .request("tools/call", call_params("context", args))
+            .await;
+        self.probe.stall_dense.store(false, Ordering::SeqCst);
+        assert_eq!(status, 200, "{case:?}: {response}");
+        assert_eq!(
+            self.probe.calls.load(Ordering::SeqCst) > before,
+            !blank,
+            "{case:?}: retrieval worker admission"
+        );
+        let wire = &response["result"]["structuredContent"];
+        assert_eq!(
+            wire["reference_clipped"], clipped,
+            "{case:?}: trusted wire clipping flag"
+        );
+        assert_eq!(wire.get("reference_json"), Some(&Value::Null), "{case:?}");
+        assert_eq!(wire["receipt"]["outcome"], "omitted", "{case:?}");
+        assert_eq!(
+            wire.get("receipt")
+                .and_then(|receipt| receipt.get("package_sha256")),
+            Some(&Value::Null),
+            "{case:?}"
+        );
+        assert_eq!(
+            wire["receipt"]["supplemental_tokens"], attempt.supplemental_tokens,
+            "{case:?}: receipt budget"
+        );
+        let omitted = reads.try_recv().expect("trusted omission receipt");
+        assert_eq!(
+            wire["receipt"]["request_id"],
+            json!(omitted.receipt.request_id)
+        );
+        assert_eq!(omitted.receipt.outcome, StartupReadOutcome::Omitted);
+        assert_eq!(omitted.reference_clipped, clipped, "{case:?}");
+        assert!(omitted.reference_json.is_none() && omitted.read_slot_sha256.is_some());
+        let (_, denied) = client
+            .request("tools/call", call_params("context", self.args(&attempt)))
+            .await;
+        assert_review_startup_denied(&denied, "FORBIDDEN", "omitted slot spent", reads);
+    }
+
+    async fn check_expired(
+        &self,
+        handle: &mut Handle,
+        client: ContextWire<'_>,
+        kickoff: &TrustedKickoff,
+        reads: &mut tokio::sync::mpsc::UnboundedReceiver<StartupRead>,
+    ) {
+        let ttl = Duration::from_secs(2);
+        let before = self.probe.calls.load(Ordering::SeqCst);
+        for wait_for_lock in [false, true] {
+            let expiring = TrustedKickoff {
+                session_id: Uuid::now_v7(),
+                expires_at: time::OffsetDateTime::now_utc() + ttl,
+                ..kickoff.clone()
+            };
+            self.gateway.begin_startup(&expiring).await.unwrap();
+            let row = startup_slot_row(handle, &expiring).expect("registered expiry control");
+            assert!(!row.0);
+            if !wait_for_lock {
+                sleep_past_expiry(&expiring).await;
+            }
+            lock_startup_slot(handle, &expiring);
+            *self.current.lock().unwrap() = Arc::new(expiring.clone());
+            let request =
+                client.request("tools/call", call_params("context", self.args(&expiring)));
+            let (reply, ()) = tokio::join!(tokio::time::timeout(ttl * 2, request), async {
+                if wait_for_lock {
+                    wait_for_startup_slot_waiter(handle).await;
+                    assert!(
+                        time::OffsetDateTime::now_utc() < expiring.expires_at,
+                        "the read reached the PG coordinator lock before expiry"
+                    );
+                    sleep_past_expiry(&expiring).await;
+                    unlock_startup_slot(handle);
+                }
+            });
+            if !wait_for_lock {
+                unlock_startup_slot(handle);
+            }
+            let (_, denied) = reply.expect("expired kickoff was rejected without waiting on PG");
+            assert_eq!(
+                startup_slot_row(handle, &expiring),
+                Some(row),
+                "expired slot was consumed (judged after the PG lock wait: {wait_for_lock})"
+            );
+            assert_review_startup_denied(&denied, "FORBIDDEN", "expired kickoff", reads);
+        }
+        assert_eq!(self.probe.calls.load(Ordering::SeqCst), before);
+    }
+
+    async fn check_expired_before_publication(
+        &self,
+        handle: &mut Handle,
+        client: ContextWire<'_>,
+        kickoff: &TrustedKickoff,
+        reads: &mut tokio::sync::mpsc::UnboundedReceiver<StartupRead>,
+    ) {
+        let expiring = TrustedKickoff {
+            session_id: Uuid::now_v7(),
+            expires_at: time::OffsetDateTime::now_utc() + Duration::from_secs(2),
+            ..kickoff.clone()
+        };
+        self.gateway.begin_startup(&expiring).await.unwrap();
+        outlive_startup_slot(handle, &expiring);
+        *self.current.lock().unwrap() = Arc::new(expiring.clone());
+        let before = self.probe.calls.load(Ordering::SeqCst);
+        let denied = startup_read_after_dense(client, self.args(&expiring), &self.probe, || {
+            let left = expiring.expires_at - time::OffsetDateTime::now_utc();
+            std::thread::sleep(
+                Duration::try_from(left).unwrap_or_default() + Duration::from_millis(200),
+            );
+        })
+        .await;
+        assert!(
+            self.probe.calls.load(Ordering::SeqCst) > before,
+            "the publication expiry fixture must reach recall"
+        );
+        assert!(
+            startup_slot_row(handle, &expiring).unwrap().0,
+            "the slot was claimed while the kickoff was valid"
+        );
+        assert_review_startup_denied(&denied, "FORBIDDEN", "expired before publication", reads);
+    }
+
+    async fn check_entry_target(
+        &self,
+        handle: &mut Handle,
+        client: ContextWire<'_>,
+        kickoff: &TrustedKickoff,
+        next: &TrustedKickoff,
+        reads: &mut tokio::sync::mpsc::UnboundedReceiver<StartupRead>,
+    ) {
+        let before = self.probe.calls.load(Ordering::SeqCst);
+        for wrong_task in [true, false] {
+            let fresh = TrustedKickoff {
+                session_id: Uuid::now_v7(),
+                ..kickoff.clone()
+            };
+            self.gateway.begin_startup(&fresh).await.unwrap();
+            let row = startup_slot_row(handle, &fresh).expect("registered target control");
+            assert!(!row.0);
+            *self.current.lock().unwrap() = Arc::new(fresh.clone());
+            let mut args = self.args(&fresh);
+            if wrong_task {
+                args["task_id"] = json!(next.task.task_id);
+            } else {
+                args["reference"]["project_id"] = json!(next.project_id);
+            }
+            let (_, denied) = client
+                .request("tools/call", call_params("context", args))
+                .await;
+            assert_eq!(
+                startup_slot_row(handle, &fresh),
+                Some(row),
+                "entry target mismatch consumed its slot (wrong task: {wrong_task})"
+            );
+            assert_review_startup_denied(&denied, "FORBIDDEN", "entry target mismatch", reads);
+        }
+        assert_eq!(self.probe.calls.load(Ordering::SeqCst), before);
+    }
+
+    fn args(&self, kickoff: &TrustedKickoff) -> Value {
+        json!({"workspace_id": self.workspace, "task_id": kickoff.task.task_id,
+            "reference": {"project_id": kickoff.project_id, "query": REUSE_R3_QUERY}})
+    }
+}
+
+fn startup_slot_row(handle: &mut Handle, kickoff: &TrustedKickoff) -> Option<(bool, String)> {
+    tokio::task::block_in_place(|| {
+        handle.admin.query_opt(
+            "SELECT consumed, encode(kickoff_sha256, 'hex') FROM coord.startup_read_slots
+             WHERE tenant_id=$1 AND principal_id=$2 AND session_id=$3 AND sequence=$4::text::numeric",
+            &[&handle.tenant_id, &kickoff.authorization.principal().0, &kickoff.session_id, &kickoff.sequence.to_string()],
+        ).unwrap().map(|row| (row.get(0), row.get(1)))
+    })
+}
+
+fn lock_startup_slot(handle: &mut Handle, kickoff: &TrustedKickoff) {
+    tokio::task::block_in_place(|| {
+        handle.admin.batch_execute("BEGIN").unwrap();
+        handle
+            .admin
+            .query_one(
+                "SELECT 1 FROM coord.startup_read_slots WHERE session_id=$1 FOR UPDATE",
+                &[&kickoff.session_id],
+            )
+            .unwrap();
+    });
+}
+
+fn outlive_startup_slot(handle: &mut Handle, kickoff: &TrustedKickoff) {
+    tokio::task::block_in_place(|| {
+        handle
+            .admin
+            .execute(
+                "UPDATE coord.startup_read_slots SET expires_at = expires_at + interval '1 minute'
+                 WHERE session_id=$1",
+                &[&kickoff.session_id],
+            )
+            .unwrap();
+    });
+}
+
+fn unlock_startup_slot(handle: &mut Handle) {
+    tokio::task::block_in_place(|| handle.admin.batch_execute("COMMIT").unwrap());
+}
+
+async fn wait_for_startup_slot_waiter(handle: &mut Handle) {
+    for _ in 0..200 {
+        let waiters: i64 = tokio::task::block_in_place(|| {
+            handle
+                .admin
+                .query_one(
+                    "SELECT count(*) FROM pg_locks
+                     WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))",
+                    &[],
+                )
+                .unwrap()
+                .get(0)
+        });
+        if waiters > 0 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    panic!("the startup read never waited on the PG coordinator row");
+}
+
+async fn sleep_past_expiry(kickoff: &TrustedKickoff) {
+    let left = kickoff.expires_at - time::OffsetDateTime::now_utc();
+    tokio::time::sleep(Duration::try_from(left).unwrap_or_default() + Duration::from_millis(200))
+        .await;
+}
+
+fn kickoff_slot_sha256(kickoff: &TrustedKickoff) -> String {
+    let scope = &kickoff.authorization;
+    let digest = json!([
+        scope.tenant_id().0,
+        scope.principal().0,
+        scope.user_id().map(|id| id.0),
+        kickoff.authorization_epoch,
+        kickoff.workspace_id.0,
+        kickoff.project_id,
+        kickoff.task.task_id,
+        kickoff.task.project_version,
+        kickoff.task.binding_version,
+        kickoff.session_id,
+        kickoff.sequence,
+        kickoff.context_generation,
+        kickoff.expires_at.unix_timestamp_nanos().to_string(),
+        kickoff.supplemental_enabled,
+        kickoff.supplemental_tokens,
+    ]);
+    hex::encode(payload_sha256(digest.to_string().as_bytes()).as_bytes())
+}
+
+fn register_requester_slot(handle: &mut Handle, principal: PrincipalId, kickoff: &TrustedKickoff) {
+    handle
+        .admin
+        .execute(
+            "INSERT INTO coord.startup_read_slots
+                (tenant_id, principal_id, session_id, sequence, kickoff_sha256, expires_at)
+             VALUES ($1, $2, $3, $4::text::numeric, decode($5, 'hex'), now() + interval '1 minute')",
+            &[
+                &handle.tenant_id,
+                &principal.0,
+                &kickoff.session_id,
+                &kickoff.sequence.to_string(),
+                &kickoff_slot_sha256(kickoff),
+            ],
+        )
+        .unwrap();
+}
+
+fn startup_fixture_kickoff(
+    handle: &mut Handle,
+    principal: PrincipalId,
+    project: Uuid,
+    task_id: Uuid,
+) -> Arc<TrustedKickoff> {
+    let task_versions = handle
+        .admin
+        .query_one(
+            "SELECT task_project_version, customer_binding_version FROM coord.tasks WHERE task_id=$1",
+            &[&task_id],
+        )
+        .expect("read the PostgreSQL kickoff versions");
+    let workspace_id = WorkspaceId(handle.workspace_id);
+    let authorization = AuthorizationScope::new(
+        TenantId(handle.tenant_id),
+        principal,
+        Some(UserId(handle.user_id)),
+        BoundedSet::new([workspace_id]).unwrap(),
+    );
+    Arc::new(TrustedKickoff {
+        authorization,
+        authorization_epoch: 0,
+        workspace_id,
+        project_id: project,
+        task: humaux_application::recall_read::StartupTaskVersion {
+            task_id,
+            project_version: task_versions.get(0),
+            binding_version: task_versions.get(1),
+        },
+        session_id: Uuid::now_v7(),
+        sequence: std::num::NonZeroU64::new(7).unwrap(),
+        context_generation: 3,
+        expires_at: time::OffsetDateTime::now_utc() + Duration::from_secs(120),
+        supplemental_tokens: 300,
+        supplemental_enabled: true,
+    })
+}
+
+#[derive(Clone, Copy)]
+enum StartupReviewCase {
+    BoundCustomer,
+    ConflictingCustomer,
+    WrongTenant,
+    WrongPrincipal,
+    WireKickoff,
+    RevokedInFlight,
+}
+
+impl StartupReviewCase {
+    fn entry_error(
+        self,
+        handle: &Handle,
+        principal: PrincipalId,
+        args: &mut Value,
+    ) -> &'static str {
+        if matches!(self, StartupReviewCase::WireKickoff) {
+            args["kickoff"] = json!({
+                "tenant_id": handle.tenant_id, "principal_id": principal.0,
+                "session_id": Uuid::now_v7(), "sequence": 7, "context_generation": 3,
+            });
+            "INVALID_INPUT"
+        } else {
+            "FORBIDDEN"
+        }
+    }
+}
+
+#[test]
+#[ignore = "lane(a:request_guard) requires isolated PostgreSQL, the pinned scanner and disposable Qdrant"]
+fn context_startup_trusted_review_bound_customer() {
+    run_startup_review_case("bound_customer", StartupReviewCase::BoundCustomer);
+}
+
+#[test]
+#[ignore = "lane(a:request_guard) requires isolated PostgreSQL, the pinned scanner and disposable Qdrant"]
+fn context_startup_trusted_review_conflicting_customer() {
+    run_startup_review_case(
+        "conflicting_customer",
+        StartupReviewCase::ConflictingCustomer,
+    );
+}
+
+#[test]
+#[ignore = "lane(a:request_guard) requires isolated PostgreSQL, the pinned scanner and disposable Qdrant"]
+fn context_startup_trusted_review_wrong_tenant() {
+    run_startup_review_case("wrong_tenant", StartupReviewCase::WrongTenant);
+}
+
+#[test]
+#[ignore = "lane(a:request_guard) requires isolated PostgreSQL, the pinned scanner and disposable Qdrant"]
+fn context_startup_trusted_review_wrong_principal() {
+    run_startup_review_case("wrong_principal", StartupReviewCase::WrongPrincipal);
+}
+
+#[test]
+#[ignore = "lane(a:request_guard) requires isolated PostgreSQL, the pinned scanner and disposable Qdrant"]
+fn context_startup_trusted_review_wire_kickoff() {
+    run_startup_review_case("wire_kickoff", StartupReviewCase::WireKickoff);
+}
+
+#[test]
+#[ignore = "lane(a:request_guard) requires isolated PostgreSQL, the pinned scanner and disposable Qdrant"]
+fn context_startup_trusted_review_revoked_in_flight() {
+    run_startup_review_case("revoked_in_flight", StartupReviewCase::RevokedInFlight);
+}
+
+const STARTUP_REVIEW_LABELS: [&str; 4] = [
+    "Current customer startup marker",
+    "Foreign customer startup marker",
+    "Mixed customer startup marker",
+    "Neutral startup marker",
+];
+
+fn run_startup_review_case(tag: &str, case: StartupReviewCase) {
+    run_db_fixture::<Fixture, _>(tag, |mut handle| {
+        let probe = Arc::new(RecallFailureProbe {
+            dense: G8DenseFault::Healthy,
+            enable_sparse: Some(false),
+            ..RecallFailureProbe::new(false)
+        });
+        let mut harness = recall_harness_with(&mut handle, tag, Some(probe.clone()));
+        let ([project, ..], task, points) = seed_recall_project_fixture_with_types(
+            &mut handle,
+            REUSE_R3_QUERY,
+            |i| json!({"key_claim": STARTUP_REVIEW_LABELS[i]}),
+            &["LESSON"; 4],
+        );
+        let [current, foreign] = seed_startup_review_binding(&mut handle, task, project, &points);
+        let kickoff =
+            startup_review_kickoff(&mut handle, harness.principal_id, project, task, case);
+        let subject = match case {
+            StartupReviewCase::ConflictingCustomer => foreign,
+            _ => current,
+        };
+        let mut args = json!({"workspace_id": handle.workspace_id, "task_id": task,
+            "reference": {"project_id": project, "query": REUSE_R3_QUERY, "subject_ids": [subject]}});
+        let entry_error = case.entry_error(&handle, harness.principal_id, &mut args);
+        let (replies, mut reads) = tokio::sync::mpsc::unbounded_channel();
+        let runtime = handle.rt.handle().clone();
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            runtime.block_on(async {
+                create_semantic_collection(
+                    &harness.transport,
+                    &harness.registry,
+                    &harness.collection,
+                )
+                .await;
+                upsert_recall_points(&harness, &handle, &points).await;
+                let gateway = Arc::new(harness.app.take().unwrap());
+                if matches!(
+                    case,
+                    StartupReviewCase::BoundCustomer
+                        | StartupReviewCase::ConflictingCustomer
+                        | StartupReviewCase::RevokedInFlight
+                ) {
+                    gateway.begin_startup(&kickoff).await.unwrap();
+                }
+                let (address, server) = start_mcp(
+                    StartupLauncherFixture {
+                        gateway,
+                        kickoff: Arc::new(std::sync::Mutex::new(kickoff)),
+                        replies,
+                    },
+                    false,
+                )
+                .await;
+                let client = ContextWire {
+                    address,
+                    bearer: &harness.bearer,
+                    legacy: false,
+                };
+                match case {
+                    StartupReviewCase::BoundCustomer => {
+                        check_review_bound_customer(client, args, &points, &probe, &mut reads)
+                            .await;
+                    }
+                    StartupReviewCase::ConflictingCustomer => {
+                        check_review_conflicting_customer(client, args, &probe, &mut reads).await;
+                    }
+                    StartupReviewCase::RevokedInFlight => {
+                        check_review_startup_revocation(
+                            client,
+                            args,
+                            &mut handle,
+                            &harness,
+                            &probe,
+                            &mut reads,
+                        )
+                        .await;
+                    }
+                    _ => {
+                        let (_, denied) = client
+                            .request("tools/call", call_params("context", args))
+                            .await;
+                        assert_requester_slot_unspent(&mut handle, harness.principal_id, case, tag);
+                        assert_review_startup_denied(&denied, entry_error, tag, &mut reads);
+                        assert_eq!(
+                            probe.calls.load(Ordering::SeqCst),
+                            0,
+                            "{tag} reached ranking"
+                        );
+                    }
+                }
+                stop_server(server).await.expect("server shutdown");
+            })
+        }));
+        runtime.block_on(delete_semantic_collection(
+            &harness.transport,
+            &harness.registry,
+            &harness.collection,
+        ));
+        finish_recall_project_fixture(&mut handle, run);
+    });
+}
+
+fn seed_startup_review_binding(
+    handle: &mut Handle,
+    task: Uuid,
+    project: Uuid,
+    points: &[RecallPoint],
+) -> [Uuid; 2] {
+    let current = seed_startup_customer(handle, "R57 current customer");
+    let foreign = seed_startup_customer(handle, "R57 foreign customer");
+    for (index, subject) in [(0, current), (1, foreign), (2, current), (2, foreign)] {
+        link_memory_subject(handle, points[index].record.memory_id, subject);
+        declare_fixture_evidence(handle, points[index].record.evidence_id, subject);
+    }
+    change_startup_fixture_binding(
+        handle,
+        task,
+        project,
+        Some(current),
+        &[current],
+        points[3].record.evidence_id,
+    );
+    [current, foreign]
+}
+
+fn startup_review_kickoff(
+    handle: &mut Handle,
+    principal: PrincipalId,
+    project: Uuid,
+    task: Uuid,
+    case: StartupReviewCase,
+) -> Arc<TrustedKickoff> {
+    let kickoff = startup_fixture_kickoff(handle, principal, project, task);
+    let (tenant, principal) = match case {
+        StartupReviewCase::WrongTenant => (TenantId(Uuid::now_v7()), principal),
+        StartupReviewCase::WrongPrincipal => {
+            (TenantId(handle.tenant_id), PrincipalId(Uuid::now_v7()))
+        }
+        _ => return kickoff,
+    };
+    let wrong = Arc::new(TrustedKickoff {
+        authorization: AuthorizationScope::new(
+            tenant,
+            principal,
+            kickoff.authorization.user_id(),
+            BoundedSet::new([kickoff.workspace_id]).unwrap(),
+        ),
+        ..kickoff.as_ref().clone()
+    });
+    register_requester_slot(handle, kickoff.authorization.principal(), &wrong);
+    wrong
+}
+
+fn assert_requester_slot_unspent(
+    handle: &mut Handle,
+    principal: PrincipalId,
+    case: StartupReviewCase,
+    tag: &str,
+) {
+    let registered = matches!(
+        case,
+        StartupReviewCase::WrongTenant | StartupReviewCase::WrongPrincipal
+    );
+    let counts: (i64, i64) = tokio::task::block_in_place(|| {
+        let row = handle
+            .admin
+            .query_one(
+                "SELECT count(*), count(*) FILTER (WHERE consumed) FROM coord.startup_read_slots
+                 WHERE tenant_id=$1 AND principal_id=$2",
+                &[&handle.tenant_id, &principal.0],
+            )
+            .unwrap();
+        (row.get(0), row.get(1))
+    });
+    assert_eq!(
+        counts,
+        (i64::from(registered), 0),
+        "{tag} consumed the requester's slot"
+    );
+}
+
+async fn check_review_bound_customer(
+    client: ContextWire<'_>,
+    args: Value,
+    points: &[RecallPoint],
+    probe: &RecallFailureProbe,
+    reads: &mut tokio::sync::mpsc::UnboundedReceiver<StartupRead>,
+) {
+    let (_, accepted) = client
+        .request("tools/call", call_params("context", args))
+        .await;
+    assert!(
+        accepted.get("result").is_some(),
+        "bound customer response: {accepted}"
+    );
+    let read = reads.try_recv().expect("bound customer read receipt");
+    assert_eq!(read.receipt.outcome, StartupReadOutcome::Included);
+    let package = read
+        .reference_json
+        .expect("bound customer reference package");
+    assert!(
+        package.contains(STARTUP_REVIEW_LABELS[0]),
+        "pure current customer was omitted"
+    );
+    for index in [1, 2] {
+        assert!(
+            !package.contains(STARTUP_REVIEW_LABELS[index]),
+            "ineligible marker {index}"
+        );
+        assert!(
+            !package.contains(&points[index].record.memory_id.to_string()),
+            "ineligible memory {index}"
+        );
+        assert!(
+            !package.contains(&points[index].record.evidence_id.to_string()),
+            "ineligible evidence {index}"
+        );
+    }
+    assert!(
+        probe.calls.load(Ordering::SeqCst) > 0,
+        "bound customer positive control must reach ranking"
+    );
+}
+
+async fn check_review_conflicting_customer(
+    client: ContextWire<'_>,
+    args: Value,
+    probe: &RecallFailureProbe,
+    reads: &mut tokio::sync::mpsc::UnboundedReceiver<StartupRead>,
+) {
+    client
+        .request("tools/call", call_params("context", args))
+        .await;
+    let conflict = reads
+        .try_recv()
+        .expect("conflicting declaration omission receipt");
+    assert_eq!(conflict.receipt.outcome, StartupReadOutcome::Omitted);
+    assert!(conflict.reference_json.is_none() && conflict.receipt.package_sha256.is_none());
+    assert_eq!(
+        probe.calls.load(Ordering::SeqCst),
+        0,
+        "foreign declaration reached ranking"
+    );
+}
+
+async fn check_review_startup_revocation(
+    client: ContextWire<'_>,
+    args: Value,
+    handle: &mut Handle,
+    harness: &RecallHarness,
+    probe: &RecallFailureProbe,
+    reads: &mut tokio::sync::mpsc::UnboundedReceiver<StartupRead>,
+) {
+    let credential = SyntheticServiceCredential {
+        api_key_id: harness.principal_id.0,
+        bearer: harness.bearer.clone(),
+    };
+    let denied = startup_read_after_dense(client, args.clone(), probe, || {
+        handle.revoke_service_credential(&credential);
+    })
+    .await;
+    assert_review_startup_denied(&denied, "UNAUTHORIZED", "revoked_in_flight", reads);
+    let attempted = probe.calls.load(Ordering::SeqCst);
+    assert!(
+        attempted > 0,
+        "in-flight revocation fixture must reach ranking"
+    );
+    let (_, denied) = client
+        .request("tools/call", call_params("context", args))
+        .await;
+    assert_review_startup_denied(&denied, "UNAUTHORIZED", "revoked_at_entry", reads);
+    assert_eq!(
+        probe.calls.load(Ordering::SeqCst),
+        attempted,
+        "revoked_at_entry reached ranking"
+    );
+}
+
+fn assert_review_startup_denied(
+    response: &Value,
+    code: &str,
+    label: &str,
+    reads: &mut tokio::sync::mpsc::UnboundedReceiver<StartupRead>,
+) {
+    assert_eq!(
+        response["error"]["data"]["code"], code,
+        "{label}: {response}"
+    );
+    assert!(
+        response.get("result").is_none(),
+        "{label} returned a package on wire"
+    );
+    let read = reads.try_recv();
+    assert!(
+        !matches!(
+            &read,
+            Ok(StartupRead {
+                reference_json: Some(_),
+                ..
+            })
+        ),
+        "{label} returned a package to the launcher"
+    );
+    assert!(read.is_err(), "{label} returned a read receipt");
+}
+
+async fn startup_read_after_dense(
+    client: ContextWire<'_>,
+    args: Value,
+    probe: &RecallFailureProbe,
+    change: impl FnOnce(),
+) -> Value {
+    let pause = Arc::new((tokio::sync::Notify::new(), tokio::sync::Notify::new()));
+    *probe.pause_after_dense.lock().unwrap() = Some(pause.clone());
+    let ((_, response), ()) = tokio::join!(
+        client.request("tools/call", call_params("context", args)),
+        async {
+            tokio::time::timeout(Duration::from_secs(5), pause.0.notified())
+                .await
+                .expect("in-flight startup reached Qdrant");
+            tokio::task::block_in_place(change);
+            pause.1.notify_one();
+        }
+    );
+    response
+}
+
+fn assert_startup_read_receipt(
+    read: StartupRead,
+    kickoff: &TrustedKickoff,
+    bearer: &str,
+    customer: Uuid,
+) {
+    assert_eq!(read.receipt.outcome, StartupReadOutcome::Included);
+    assert_eq!(read.receipt.authorization_epoch, 0);
+    assert_eq!(read.receipt.sequence.get(), 7);
+    assert_eq!(read.receipt.context_generation, 3);
+    let bytes = read.reference_json.expect("serialized R3 package");
+    assert_eq!(
+        read.receipt.package_sha256,
+        Some(payload_sha256(bytes.as_bytes()).to_hex())
+    );
+    let package: Value = serde_json::from_str(&bytes).unwrap();
+    assert_eq!(package.as_object().unwrap().len(), 1);
+    assert!(
+        bytes.contains(REUSE_R3_LABELS[0]),
+        "R3 retrieval canary must survive"
+    );
+    assert!(
+        !bytes.contains(REUSE_R3_LABELS[2]) && !bytes.contains(REUSE_R3_LABELS[7]),
+        "foreign customer canaries"
+    );
+    let receipt = serde_json::to_string(&read.receipt).unwrap();
+    for restricted in [
+        bearer,
+        &kickoff.task.task_id.to_string(),
+        &kickoff.project_id.to_string(),
+        &customer.to_string(),
+        &kickoff.session_id.to_string(),
+        REUSE_R3_LABELS[0],
+    ] {
+        assert!(
+            !receipt.contains(restricted),
+            "receipt contains restricted fixture data"
+        );
+    }
+}
+
+async fn check_startup_read_refusals(
+    client: ContextWire<'_>,
+    args: Value,
+    other: Uuid,
+    launcher: &std::sync::Mutex<Arc<TrustedKickoff>>,
+    correct: &TrustedKickoff,
+    probe: &RecallFailureProbe,
+    reads: &mut tokio::sync::mpsc::UnboundedReceiver<StartupRead>,
+) {
+    let attempted = probe.calls.load(Ordering::SeqCst);
+    assert!(
+        attempted > 0,
+        "the positive control must reach real R3 ranking"
+    );
+    let mut wrong_project = args.clone();
+    wrong_project["reference"]["project_id"] = json!(other);
+    let (_, denied) = client
+        .request("tools/call", call_params("context", wrong_project))
+        .await;
+    assert_eq!(denied["error"]["data"]["code"], "FORBIDDEN", "{denied}");
+    for (label, kickoff) in [
+        (
+            "authorization_epoch",
+            TrustedKickoff {
+                authorization_epoch: 1,
+                ..correct.clone()
+            },
+        ),
+        (
+            "binding_version",
+            TrustedKickoff {
+                task: humaux_application::recall_read::StartupTaskVersion {
+                    binding_version: 1,
+                    ..correct.task
+                },
+                ..correct.clone()
+            },
+        ),
+        (
+            "expired",
+            TrustedKickoff {
+                expires_at: time::OffsetDateTime::UNIX_EPOCH,
+                ..correct.clone()
+            },
+        ),
+    ] {
+        *launcher.lock().unwrap() = Arc::new(kickoff);
+        let (_, denied) = client
+            .request("tools/call", call_params("context", args.clone()))
+            .await;
+        assert_eq!(
+            denied["error"]["data"]["code"], "FORBIDDEN",
+            "{label}: {denied}"
+        );
+        assert!(reads.try_recv().is_err(), "{label} published a receipt");
+        assert_eq!(
+            probe.calls.load(Ordering::SeqCst),
+            attempted,
+            "{label} reached ranking"
+        );
+    }
+    *launcher.lock().unwrap() = Arc::new(TrustedKickoff {
+        supplemental_tokens: 0,
+        ..correct.clone()
+    });
+    client
+        .request("tools/call", call_params("context", args.clone()))
+        .await;
+    let omitted = reads.try_recv().expect("zero-budget terminal receipt");
+    assert_eq!(omitted.receipt.outcome, StartupReadOutcome::NoBudget);
+    assert!(omitted.reference_json.is_none() && omitted.receipt.package_sha256.is_none());
+    assert_eq!(probe.calls.load(Ordering::SeqCst), attempted);
 }
 
 #[test]
@@ -7659,6 +10352,87 @@ async fn check_startup_reference(
     assert_same_startup_base(base, ordinary);
 }
 
+#[test]
+#[ignore = "lane(a:request_guard) requires isolated PostgreSQL, the pinned scanner and disposable Qdrant"]
+fn r61_context_reference_revocation_withholds_the_entire_response() {
+    run_db_fixture::<Fixture, _>("r61_context_reference_revocation", |mut handle| {
+        let probe = Arc::new(RecallFailureProbe {
+            dense: G8DenseFault::Healthy,
+            enable_sparse: Some(false),
+            ..RecallFailureProbe::new(false)
+        });
+        let mut harness = recall_harness_with(&mut handle, "r61_context", Some(probe.clone()));
+        let prefix = format!("r61ref{}", Uuid::now_v7().simple());
+        let wire = format!("{prefix}.{}", "j".repeat(32));
+        let credential = handle.seed_synthetic_service_credential(
+            SyntheticCredentialScopes::ContextRead,
+            &prefix,
+            &wire,
+            &compute_api_key_hash(SYNTHETIC_CREDENTIAL_PEPPER, &wire),
+        );
+        let (_, task, points) = seed_recall_project_fixture_with_types(
+            &mut handle,
+            REUSE_R3_QUERY,
+            |i| json!({"key_claim": format!("R61 reference fixture {i}")}),
+            &["LESSON"; 5],
+        );
+        handle
+            .admin
+            .execute(
+                "UPDATE coord.tasks SET title=$2 WHERE task_id=$1",
+                &[&task, &REUSE_R3_QUERY],
+            )
+            .unwrap();
+        let runtime = handle.rt.handle().clone();
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            runtime.block_on(async {
+                create_semantic_collection(
+                    &harness.transport,
+                    &harness.registry,
+                    &harness.collection,
+                )
+                .await;
+                upsert_recall_points(&harness, &handle, &points).await;
+                let (address, server) = start(harness.app.take().unwrap()).await;
+                let client = ContextWire {
+                    address,
+                    bearer: &credential.bearer,
+                    legacy: false,
+                };
+                let args =
+                    json!({"workspace_id":handle.workspace_id,"task_id":task,"reference":{}});
+                let control = startup_call(client, args.clone()).await;
+                assert!(
+                    control["reference"]["items"]
+                        .as_array()
+                        .is_some_and(|items| !items.is_empty())
+                );
+                let revoked = startup_read_after_dense(client, args, &probe, || {
+                    handle.revoke_service_credential(&credential);
+                })
+                .await;
+                stop_server(server)
+                    .await
+                    .expect("stop isolated Context listener");
+                assert_eq!(
+                    revoked["error"]["data"]["code"], "UNAUTHORIZED",
+                    "PAT withdrawn during Context reference read"
+                );
+                assert!(
+                    revoked.get("result").is_none(),
+                    "Context and references must both be withheld"
+                );
+            })
+        }));
+        runtime.block_on(delete_semantic_collection(
+            &harness.transport,
+            &harness.registry,
+            &harness.collection,
+        ));
+        finish_recall_project_fixture(&mut handle, run);
+    });
+}
+
 fn seed_startup_authority_lanes(handle: &mut Handle) -> [Uuid; 2] {
     let mandatory = handle.seed_workspace_visible_context_record();
     let pinned = handle.seed_workspace_visible_context_record();
@@ -7767,8 +10541,10 @@ async fn check_startup_ryw(
         ]
         .map(|(receipt, label)| seed_startup_overlay_memory(handle, receipt, label, own))
     });
+    let pending_customer =
+        remember_startup_receipt(client, workspace, 63, "R3 customer temporary", vec![own]).await;
     let pending =
-        remember_startup_receipt(client, workspace, 63, "R3 still temporary", vec![own]).await;
+        remember_startup_receipt(client, workspace, 64, "R3 still temporary", vec![]).await;
     let wire = RecallProjectWire {
         address: client.address,
         bearer: client.bearer,
@@ -7797,7 +10573,13 @@ async fn check_startup_ryw(
             "processing_state": "ISSUED",
             "payload": "R3 still temporary"
         }]),
-        "existing Context uses the valid receipt for pending unlinked Evidence"
+        "customer-free Context uses the valid receipt for eligible pending Evidence"
+    );
+    let serialized = base.to_string();
+    assert!(!serialized.contains("R3 customer temporary"), "{base}");
+    assert!(
+        !serialized.contains(pending_customer["evidence_id"].as_str().unwrap()),
+        "{base}"
     );
     let mut opted_in = ordinary;
     opted_in["reference"] = json!({"query":REUSE_R3_QUERY,"project_id":current});
@@ -7822,6 +10604,434 @@ async fn check_startup_ryw(
         );
     }
     assert_same_startup_base(&base, with_reference);
+}
+
+#[test]
+#[ignore = "lane(a:request_guard) requires isolated PostgreSQL, the pinned scanner and disposable Qdrant"]
+fn context_counts_only_qualified_customer_projection() {
+    run_db_fixture::<Fixture, _>("context_customer_index_counts", |mut handle| {
+        let mut harness = recall_harness(&mut handle, "context_customer_counts");
+        let ([project, ..], task, points) = seed_recall_project_fixture_with_types(
+            &mut handle,
+            REUSE_R3_QUERY,
+            |i| json!({"key_claim": format!("projection count fixture {i}")}),
+            &["LESSON"; 4],
+        );
+        let own = seed_startup_customer(&mut handle, "Index current customer");
+        let foreign = seed_startup_customer(&mut handle, "Index other customer");
+        declare_fixture_evidence(&mut handle, points[0].record.evidence_id, own);
+        declare_fixture_evidence(&mut handle, points[1].record.evidence_id, foreign);
+        link_memory_subject(&mut handle, points[2].record.memory_id, own);
+        declare_fixture_evidence(&mut handle, points[2].record.evidence_id, foreign);
+        change_startup_fixture_binding(
+            &mut handle,
+            task,
+            project,
+            Some(own),
+            &[own],
+            points[0].record.evidence_id,
+        );
+        seed_ledger_row(&mut handle, 1, Some(points[0].record.evidence_id));
+        let runtime = handle.rt.handle().clone();
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            runtime.block_on(async {
+                create_semantic_collection(
+                    &harness.transport,
+                    &harness.registry,
+                    &harness.collection,
+                )
+                .await;
+                upsert_recall_points(&harness, &handle, &points[..1]).await;
+                let (address, server) = start(harness.app.take().unwrap()).await;
+                let wire = ContextWire {
+                    address,
+                    bearer: &harness.bearer,
+                    legacy: false,
+                };
+                check_context_customer_counts(&mut handle, wire, &harness, task, &points).await;
+                stop_server(server).await.expect("server shutdown");
+            });
+        }));
+        runtime.block_on(delete_semantic_collection(
+            &harness.transport,
+            &harness.registry,
+            &harness.collection,
+        ));
+        finish_recall_project_fixture(&mut handle, run);
+    });
+}
+
+async fn check_context_customer_counts(
+    handle: &mut Handle,
+    wire: ContextWire<'_>,
+    harness: &RecallHarness,
+    task: Uuid,
+    points: &[RecallPoint],
+) {
+    let args = json!({"workspace_id": handle.workspace_id, "task_id": task});
+    let before = startup_call(wire, args.clone()).await;
+    let projection = &before["content"]["pipeline"]["projection"];
+    for field in [
+        "expected",
+        "done",
+        "points_expected",
+        "points_settled",
+        "visible",
+    ] {
+        assert_eq!(
+            projection[field], 1,
+            "pure current customer: {field}: {projection}"
+        );
+    }
+    assert_eq!(projection["completeness_ratio"], 1.0, "{projection}");
+    assert_eq!(projection["current"], true, "{projection}");
+
+    let unbound_args = json!({"workspace_id": handle.workspace_id});
+    let unbound_before = startup_call(wire, unbound_args.clone()).await;
+    tokio::task::block_in_place(|| {
+        for point in &points[1..3] {
+            seed_ledger_row(handle, point.seq, Some(point.record.evidence_id));
+        }
+    });
+    upsert_recall_points(harness, handle, &points[1..3]).await;
+    let after = startup_call(wire, args.clone()).await;
+    assert_eq!(
+        after["content"]["pipeline"]["projection"]["visible"], projection["visible"],
+        "foreign and mixed Qdrant points must contribute zero"
+    );
+    for block in ["pipeline", "completeness"] {
+        assert_eq!(
+            after["content"][block], before["content"][block],
+            "foreign and mixed material changed {block}"
+        );
+    }
+    tokio::task::block_in_place(|| set_semantic_issued_highwater(handle, 4));
+    let broken = startup_call(wire, args.clone()).await;
+    assert_eq!(
+        broken["content"]["completeness"]["reason"], "ledger_not_closed",
+        "A1 detects four issued and three present even in a customer scope"
+    );
+    let mut expected = after["content"]["pipeline"].clone();
+    expected["projection"]["completeness_ratio"] = Value::Null;
+    expected["projection"]["current"] = json!(false);
+    assert_eq!(
+        broken["content"]["pipeline"], expected,
+        "A1 failure exposes only the status, with no whole-stream ticket counts"
+    );
+    tokio::task::block_in_place(|| set_semantic_issued_highwater(handle, 3));
+
+    let unbound_after = startup_call(wire, unbound_args.clone()).await;
+    for block in ["pipeline", "completeness"] {
+        assert_eq!(
+            unbound_after["content"][block], unbound_before["content"][block],
+            "customer-free mode changed {block}"
+        );
+    }
+    tokio::task::block_in_place(|| {
+        seed_ledger_row(handle, points[3].seq, Some(points[3].record.evidence_id))
+    });
+    upsert_recall_points(harness, handle, &points[3..]).await;
+    let neutral = startup_call(wire, unbound_args.clone()).await;
+    let projection = &neutral["content"]["pipeline"]["projection"];
+    for field in [
+        "expected",
+        "done",
+        "points_expected",
+        "points_settled",
+        "visible",
+    ] {
+        assert_eq!(
+            projection[field], 1,
+            "customer-free material: {field}: {projection}"
+        );
+    }
+    assert_eq!(projection["completeness_ratio"], 1.0, "{projection}");
+
+    let customer = startup_call(wire, args.clone()).await;
+    check_context_unverified_ticket(
+        handle,
+        wire,
+        [(args, customer), (unbound_args, neutral)],
+        points[1].record.evidence_id,
+    )
+    .await;
+}
+
+async fn check_context_unverified_ticket(
+    handle: &mut Handle,
+    wire: ContextWire<'_>,
+    requests: [(Value, Value); 2],
+    foreign_evidence: Uuid,
+) {
+    tokio::task::block_in_place(|| {
+        seed_ledger_row(handle, 5, None);
+        seed_context_ticket(handle, 6, Some(foreign_evidence), Some(300));
+    });
+    for (args, baseline) in &requests {
+        let excluded = startup_call(wire, args.clone()).await;
+        for block in ["pipeline", "completeness"] {
+            assert_eq!(excluded["content"][block], baseline["content"][block]);
+        }
+    }
+
+    tokio::task::block_in_place(|| {
+        let evidence = seed_neutral_context_evidence(handle, handle.workspace_id);
+        handle.admin.execute(
+            "UPDATE private.evidence_objects SET origin_class='UserConfirmed' WHERE evidence_id=$1",
+            &[&evidence],
+        ).expect("leave a confirmed Evidence anchor without provable lineage");
+        seed_context_ticket(handle, 7, Some(evidence), Some(0));
+    });
+    for (args, baseline) in requests {
+        let pending = startup_call(wire, args).await;
+        let completeness = &pending["content"]["completeness"];
+        assert_eq!(completeness["class"], "cannot_establish", "{pending}");
+        assert_eq!(completeness["reason"], "ledger_not_closed", "{pending}");
+        let mut expected = baseline["content"]["pipeline"].clone();
+        expected["projection"]["completeness_ratio"] = Value::Null;
+        expected["projection"]["current"] = json!(false);
+        assert_eq!(pending["content"]["pipeline"], expected, "{pending}");
+        for field in ["candidate_count", "known_lower_bound"] {
+            assert_eq!(
+                completeness[field],
+                baseline["content"]["completeness"][field]
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "lane(a:request_guard) requires isolated PostgreSQL and the pinned scanner"]
+fn context_r65_verified_neutral_ticket_uses_projection_lag() {
+    run_db_fixture::<Fixture, _>("r65_verified_neutral_lag", |mut handle| {
+        let mut harness = recall_harness(&mut handle, "r65_verified_neutral_lag");
+        let workspace = handle.workspace_id;
+        let evidence = seed_neutral_context_evidence(&mut handle, workspace);
+        seed_context_ticket(&mut handle, 1, Some(evidence), Some(300));
+        let runtime = handle.rt.handle().clone();
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            runtime.block_on(async {
+                create_semantic_collection(
+                    &harness.transport,
+                    &harness.registry,
+                    &harness.collection,
+                )
+                .await;
+                let (address, server) = start(harness.app.take().unwrap()).await;
+                let wire = ContextWire {
+                    address,
+                    bearer: &harness.bearer,
+                    legacy: false,
+                };
+                let reply = startup_call(wire, json!({"workspace_id": workspace})).await;
+                let projection = &reply["content"]["pipeline"]["projection"];
+                assert_eq!(projection["expected"], 1, "{reply}");
+                assert_eq!(projection["pending"], 1, "{reply}");
+                assert_eq!(
+                    reply["content"]["completeness"]["reason"], "projection_lag",
+                    "{reply}"
+                );
+                assert!(
+                    reply["content"]["completeness"]["degradations"]
+                        .as_array()
+                        .unwrap()
+                        .contains(&json!("PROJECTION_LAG")),
+                    "{reply}"
+                );
+                stop_server(server).await.expect("server shutdown");
+            });
+        }));
+        runtime.block_on(delete_semantic_collection(
+            &harness.transport,
+            &harness.registry,
+            &harness.collection,
+        ));
+        finish_recall_project_fixture(&mut handle, run);
+    });
+}
+
+#[test]
+#[ignore = "lane(a:request_guard) requires isolated PostgreSQL and disposable Qdrant"]
+fn context_r65_private_pending_ticket_is_invisible_to_another_reader() {
+    run_db_fixture::<Fixture, _>("r65_reader_private_pending", |mut handle| {
+        let mut harness = recall_harness(&mut handle, "r65_reader_private_pending");
+        let reader = handle.seed_peer_user();
+        let prefix = format!("r65y{}", &Uuid::now_v7().simple().to_string()[..12]);
+        let secret = format!("{prefix}.{}", "y".repeat(32));
+        let credential = handle.seed_synthetic_service_credential(
+            SyntheticCredentialScopes::ContextRead,
+            &prefix,
+            &secret,
+            &compute_api_key_hash(SYNTHETIC_CREDENTIAL_PEPPER, &secret),
+        );
+        bind_credential_to_user(&mut handle, &credential, reader, 0);
+        let workspace = handle.workspace_id;
+        let runtime = handle.rt.handle().clone();
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            runtime.block_on(async {
+                create_semantic_collection(
+                    &harness.transport,
+                    &harness.registry,
+                    &harness.collection,
+                )
+                .await;
+                let (address, server) = start(harness.app.take().unwrap()).await;
+                let owner = ContextWire {
+                    address,
+                    bearer: &harness.bearer,
+                    legacy: false,
+                };
+                let reader = ContextWire {
+                    bearer: &credential.bearer,
+                    ..owner
+                };
+                assert_reader_ignores_private_pending_ticket(owner, reader, workspace).await;
+                stop_server(server).await.expect("server shutdown");
+            });
+        }));
+        runtime.block_on(delete_semantic_collection(
+            &harness.transport,
+            &harness.registry,
+            &harness.collection,
+        ));
+        finish_recall_project_fixture(&mut handle, run);
+    });
+}
+
+async fn assert_reader_ignores_private_pending_ticket(
+    owner: ContextWire<'_>,
+    reader: ContextWire<'_>,
+    workspace: Uuid,
+) {
+    let args = json!({"workspace_id": workspace});
+    let before = startup_call(reader, args.clone()).await;
+    let projection = &before["content"]["pipeline"]["projection"];
+    assert_eq!(projection["current"], true, "{before}");
+    assert_eq!(projection["expected"], 0, "{before}");
+
+    let (status, response) = owner
+        .request(
+            "tools/call",
+            call_params(
+                "remember",
+                json!({
+                    "action": "put", "content": "Context private pending fixture",
+                    "idempotency_key": Uuid::now_v7(), "workspace_id": workspace,
+                    "visibility_class": "USER_PRIVATE", "data_class": "PRIVATE",
+                }),
+            ),
+        )
+        .await;
+    assert_eq!(status, 200, "{response}");
+    let receipt = assert_tool_response(&response, ToolName::Remember);
+    assert!(receipt["consistency_token"].is_string(), "{receipt}");
+    let owner_reply = startup_call(owner, args.clone()).await;
+    let projection = &owner_reply["content"]["pipeline"]["projection"];
+    assert_eq!(projection["expected"], 1, "{owner_reply}");
+    assert_eq!(projection["pending"], 1, "{owner_reply}");
+
+    let after = startup_call(reader, args).await;
+    for reply in [&before, &after] {
+        let handoff = &reply["handoff"];
+        assert!(
+            handoff["context_snapshot_seq"]
+                .as_i64()
+                .is_some_and(|seq| seq >= 0),
+            "{reply}"
+        );
+        let digest = handoff["snapshot_token_sha256"]
+            .as_str()
+            .expect("snapshot digest");
+        assert!(
+            digest.len() == 64
+                && digest
+                    .bytes()
+                    .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()),
+            "{reply}"
+        );
+    }
+    assert_same_startup_base(&before, after);
+}
+
+fn with_context_diagnostics_fixture(
+    name: &str,
+    check: impl for<'a> AsyncFnOnce(&'a mut Handle, ContextWire<'a>),
+) {
+    run_db_fixture::<Fixture, _>(name, |mut handle| {
+        let prefix = format!("r65{}", &Uuid::now_v7().simple().to_string()[..12]);
+        let bearer = format!("{prefix}.{}", "a".repeat(32));
+        let credential = handle.seed_synthetic_service_credential_and_window(
+            SyntheticCredentialScopes::RememberWriteAndContextRead,
+            &prefix,
+            &bearer,
+            &compute_api_key_hash(SYNTHETIC_CREDENTIAL_PEPPER, &bearer),
+            16,
+        );
+        let runtime = handle.rt.handle().clone();
+        runtime.block_on(async {
+            let app = application(&handle, handle.fresh_runtime().await.unwrap());
+            let (address, server) = start(app).await;
+            let wire = ContextWire {
+                address,
+                bearer: &credential.bearer,
+                legacy: false,
+            };
+            check(&mut handle, wire).await;
+            stop_server(server).await.expect("server shutdown");
+        });
+    });
+}
+
+#[test]
+#[ignore = "lane(a:request_guard) requires isolated PostgreSQL and the pinned scanner"]
+fn context_r65_unrelated_customer_registration_keeps_diagnostics() {
+    with_context_diagnostics_fixture("r65_role_independent", async |handle, wire| {
+        let args = json!({"workspace_id": handle.workspace_id});
+        tokio::task::block_in_place(|| seed_ledger_row(handle, 1, None));
+        let before = startup_call(wire, args.clone()).await;
+        tokio::task::block_in_place(|| {
+            let elsewhere = handle.seed_workspace();
+            let evidence = seed_neutral_context_evidence(handle, elsewhere);
+            let customer = seed_startup_customer(handle, "First customer in another workspace");
+            declare_fixture_evidence(handle, evidence, customer);
+        });
+        let after = startup_call(wire, args).await;
+        for block in ["pipeline", "completeness"] {
+            assert_eq!(
+                after["content"][block], before["content"][block],
+                "another workspace's first customer changed {block}"
+            );
+        }
+        assert_eq!(
+            before["content"]["pipeline"]["projection"]["expected"], 0,
+            "an unanchored ticket cannot be proved neutral"
+        );
+    });
+}
+
+#[test]
+#[ignore = "lane(a:request_guard) requires isolated PostgreSQL and the pinned scanner"]
+fn context_r65_neutral_missing_ticket_breaks_a1() {
+    with_context_diagnostics_fixture("r65_neutral_a1", async |handle, wire| {
+        let workspace = handle.workspace_id;
+        tokio::task::block_in_place(|| {
+            for seq in 1..=3 {
+                let evidence = seed_neutral_context_evidence(handle, workspace);
+                seed_ledger_row(handle, seq, Some(evidence));
+            }
+            set_semantic_issued_highwater(handle, 4);
+        });
+        let reply = startup_call(wire, json!({"workspace_id": workspace})).await;
+        assert_eq!(
+            reply["content"]["completeness"]["reason"], "ledger_not_closed",
+            "the neutral stream issued four tickets and three remain"
+        );
+        assert_eq!(
+            reply["content"]["pipeline"]["projection"]["expected"], 3,
+            "wire expected counts the three qualified tickets"
+        );
+        assert_eq!(reply["content"]["pipeline"]["projection"]["done"], 3);
+    });
 }
 
 #[test]
@@ -7878,7 +11088,7 @@ fn context_strict_recent_uses_confirmed_task_customer() {
                     coord_repo::claim(&pool, &owner, TaskId(tasks[1]), Duration::from_secs(300))
                         .await
                         .unwrap();
-                check_recent_task_customer(
+                let receipt = check_recent_task_customer(
                     &mut handle,
                     wire,
                     project,
@@ -7889,6 +11099,15 @@ fn context_strict_recent_uses_confirmed_task_customer() {
                         (first.task_run_id.0, first.fencing_token.0),
                         (second.task_run_id.0, second.fencing_token.0),
                     ],
+                )
+                .await;
+                check_context_protected_customer(
+                    &mut handle,
+                    wire,
+                    project,
+                    tasks[0],
+                    customers,
+                    &receipt,
                 )
                 .await;
                 stop_server(server).await.expect("server shutdown");
@@ -7933,7 +11152,7 @@ async fn check_recent_task_customer(
     mandatory: Uuid,
     [own, other]: [Uuid; 2],
     [same_run, other_run]: [(Uuid, i64); 2],
-) {
+) -> Value {
     let workspace = handle.workspace_id;
     let allowed =
         put_recent_task_evidence(wire, workspace, same_run, "B2 own recent", &[own]).await;
@@ -7949,6 +11168,11 @@ async fn check_recent_task_customer(
     let mixed = "B2 same task mixed body";
     let linked = "B2 evidence with a linked record";
     let other_task = put_recent_task_evidence(wire, workspace, other_run, task_only, &[own]).await;
+    let args = |receipt: &Value| {
+        json!({"workspace_id":workspace, "task_id":task,
+        "consistency_token":receipt["consistency_token"]})
+    };
+    let before = startup_call(wire, args(&allowed_link)).await;
     let foreign_customer = put_recent_task_evidence(
         wire,
         workspace,
@@ -7965,6 +11189,7 @@ async fn check_recent_task_customer(
         &[own, other],
     )
     .await;
+    assert_strict_count_isolation(&before, &startup_call(wire, args(&allowed_link)).await);
     let linked_evidence = put_recent_task_evidence(wire, workspace, same_run, linked, &[own]).await;
     let foreign_id = tokio::task::block_in_place(|| {
         let id = seed_startup_overlay_memory(
@@ -7979,25 +11204,8 @@ async fn check_recent_task_customer(
         ).unwrap();
         id
     });
-    let args = |receipt: &Value| {
-        json!({"workspace_id":workspace, "task_id":task,
-        "consistency_token":receipt["consistency_token"]})
-    };
     let base = startup_call(wire, args(&allowed_link)).await;
-    assert_eq!(
-        base["recent_evidence"],
-        json!([{
-            "evidence_id": allowed["evidence_id"], "processing_state": "ISSUED", "payload": "B2 own recent"
-        }])
-    );
-    assert_eq!(
-        base["handoff"]["mandatory"][0]["memory_id"],
-        json!(mandatory)
-    );
-    assert_eq!(base["content"]["items"][0]["memory_id"], json!(mandatory));
-    assert_eq!(base["content"]["items"][1]["memory_id"], json!(allowed_id));
-    assert_eq!(base["content"]["completeness"]["returned"], 2);
-    assert_eq!(base["content"]["completeness"]["truncated"], false);
+    assert_recent_own_rows(&base, allowed_evidence, mandatory, allowed_id);
     for (case, receipt, body) in [
         ("other-task", &other_task, task_only),
         ("same-task-other-customer", &foreign_customer, foreign),
@@ -8032,6 +11240,225 @@ async fn check_recent_task_customer(
         mandatory,
     )
     .await;
+    allowed_link
+}
+
+fn assert_strict_count_isolation(before: &Value, after: &Value) {
+    for block in ["pipeline", "completeness"] {
+        assert_eq!(
+            after["content"][block], before["content"][block],
+            "foreign and mixed tickets changed strict-receipt {block}"
+        );
+    }
+    assert!(after["content"]["pipeline"]["projection"]["visible"].is_null());
+}
+
+fn assert_recent_own_rows(base: &Value, allowed_evidence: Uuid, mandatory: Uuid, allowed_id: Uuid) {
+    assert_eq!(
+        base["recent_evidence"],
+        json!([{
+            "evidence_id": allowed_evidence, "processing_state": "ISSUED", "payload": "B2 own recent"
+        }])
+    );
+    let mandatory_id = &base["handoff"]["mandatory"][0]["memory_id"];
+    assert_eq!(mandatory_id, &json!(mandatory));
+    assert_eq!(base["content"]["items"][0]["memory_id"], json!(mandatory));
+    assert_eq!(base["content"]["items"][1]["memory_id"], json!(allowed_id));
+    assert_eq!(base["content"]["completeness"]["returned"], 2);
+    assert_eq!(base["content"]["completeness"]["truncated"], false);
+}
+
+async fn check_context_protected_customer(
+    handle: &mut Handle,
+    wire: ContextWire<'_>,
+    project: Uuid,
+    task: Uuid,
+    [own, other]: [Uuid; 2],
+    receipt: &Value,
+) {
+    let workspace = handle.workspace_id;
+    let args = json!({"workspace_id": workspace, "task_id": task});
+    let mut strict = args.clone();
+    strict["consistency_token"] = receipt["consistency_token"].clone();
+    let evidence_id = serde_json::from_value(receipt["evidence_id"].clone()).unwrap();
+    let (own_mandatory, own_pinned) = tokio::task::block_in_place(|| {
+        set_fixture_serving(handle, true);
+        change_startup_fixture_binding(handle, task, project, Some(own), &[own], evidence_id);
+        let mandatory = handle.seed_workspace_visible_context_record_with_content(
+            &json!({"title":"A own mandatory"}),
+        );
+        let pinned = handle
+            .seed_workspace_visible_context_record_with_content(&json!({"title":"A own pinned"}));
+        link_memory_subject(handle, mandatory.memory_id, own);
+        link_memory_subject(handle, pinned.memory_id, own);
+        pin_customer_fixture(handle, &pinned);
+        (mandatory.memory_id, pinned.memory_id)
+    });
+    let before = startup_call(wire, args.clone()).await;
+    let strict_before = startup_call(wire, strict.clone()).await;
+    for base in [&before, &strict_before] {
+        assert_eq!(base["handoff"]["counts"]["pinned_expected"], 1, "{base}");
+        let serialized = base.to_string();
+        for id in [own_mandatory, own_pinned] {
+            assert!(
+                serialized.contains(&id.to_string()),
+                "own bound Memory: {base}"
+            );
+        }
+        assert!(serialized.contains("A own mandatory"), "{base}");
+        assert!(serialized.contains("A own pinned"), "{base}");
+    }
+    let excluded = tokio::task::block_in_place(|| {
+        let foreign = handle.seed_workspace_visible_context_record_with_content(
+            &json!({"title":"A foreign title","summary":"A foreign summary","body":"A foreign body"}),
+        );
+        declare_fixture_evidence(handle, foreign.evidence_id, other);
+        let mixed = handle.seed_workspace_visible_context_record_with_content(
+            &json!({"title":"A mixed title","summary":"A mixed summary","body":"A mixed body"}),
+        );
+        link_memory_subject(handle, mixed.memory_id, own);
+        declare_fixture_evidence(handle, mixed.evidence_id, other);
+        pin_customer_fixture(handle, &mixed);
+        [foreign.memory_id, mixed.memory_id]
+    });
+    let requests = [(&before, &args), (&strict_before, &strict)];
+    for (base, request) in requests {
+        let after = startup_call(wire, request.clone()).await;
+        let serialized = after.to_string();
+        for id in excluded {
+            assert!(
+                !serialized.contains(&id.to_string()),
+                "ineligible protected ID: {after}"
+            );
+        }
+        assert!(
+            !serialized.contains("A foreign"),
+            "foreign material: {after}"
+        );
+        assert!(!serialized.contains("A mixed"), "mixed material: {after}");
+        assert_same_startup_base(base, after);
+    }
+    let identities = [own, own_mandatory, excluded[0]];
+    check_context_secret_sources(handle, wire, requests, identities).await;
+    tokio::task::block_in_place(|| {
+        change_startup_fixture_binding(handle, task, project, None, &[], evidence_id);
+    });
+    let unbound = startup_call(wire, args.clone()).await;
+    let mut declared = args;
+    declared["reference"] = json!({"subject_ids":[own]});
+    assert_same_startup_base(&unbound, startup_call(wire, declared).await);
+    let serialized = unbound.to_string();
+    assert!(
+        serialized.contains("operation receipt scoped context"),
+        "{unbound}"
+    );
+    for id in [own_mandatory, own_pinned, excluded[0], excluded[1]] {
+        assert!(
+            !serialized.contains(&id.to_string()),
+            "unbound protected ID: {unbound}"
+        );
+    }
+}
+
+async fn check_context_secret_sources(
+    handle: &mut Handle,
+    wire: ContextWire<'_>,
+    requests: [(&Value, &Value); 2],
+    [customer, own, foreign]: [Uuid; 3],
+) {
+    tokio::task::block_in_place(|| add_context_secret_source(handle, foreign));
+    for (base, request) in requests {
+        assert_same_startup_base(base, startup_call(wire, request.clone()).await);
+    }
+    check_excluded_secret_pin(handle, wire, requests[0].1, customer).await;
+    tokio::task::block_in_place(|| add_context_secret_source(handle, own));
+    for (_, request) in requests {
+        let (status, response) = wire
+            .request("tools/call", call_params("context", request.clone()))
+            .await;
+        assert_eq!(status, 200, "{response}");
+        assert_tool_error(&response, "DEPENDENCY_UNAVAILABLE");
+    }
+}
+
+async fn check_excluded_secret_pin(
+    handle: &mut Handle,
+    wire: ContextWire<'_>,
+    request: &Value,
+    customer: Uuid,
+) {
+    let memory = tokio::task::block_in_place(|| {
+        let record = handle.seed_workspace_visible_context_record_with_content(
+            &json!({"title":"A low authority pinned"}),
+        );
+        pin_customer_fixture(handle, &record);
+        link_memory_subject(handle, record.memory_id, customer);
+        assert_eq!(handle.admin.execute(
+            "UPDATE private.memory_records SET authority_class = 'PrivateKnowledge' WHERE memory_id = $1",
+            &[&record.memory_id],
+        ).unwrap(), 1);
+        record.memory_id
+    });
+    let before = startup_call(wire, request.clone()).await;
+    assert_eq!(before["handoff"]["counts"]["pinned_expected"], 2);
+    assert_eq!(before["handoff"]["counts"]["pinned_excluded"], 2);
+    assert_eq!(before["handoff"]["counts"]["pinned_returned"], 0);
+    assert!(!before.to_string().contains(&memory.to_string()));
+
+    tokio::task::block_in_place(|| add_context_secret_source(handle, memory));
+    let (status, after) = wire
+        .request("tools/call", call_params("context", request.clone()))
+        .await;
+    assert_eq!(status, 200, "{after}");
+    assert_eq!(
+        after["result"]["isError"], false,
+        "low authority Pinned remains excluded: {after}"
+    );
+    assert_same_startup_base(
+        &before,
+        assert_tool_response(&after, ToolName::Context).clone(),
+    );
+}
+
+fn add_context_secret_source(handle: &mut Handle, memory: Uuid) {
+    let evidence: Uuid = handle
+        .admin
+        .query_one(
+            "INSERT INTO private.evidence_objects
+            (tenant_id, evidence_kind, payload_sha256, data_class, origin_class,
+             visibility_class, visibility_workspace_id, reasoning_domain_id)
+         VALUES($1,'EVENT',$2,'SECRET_MATERIAL','DirectUserInput','WORKSPACE_SHARED',$3,$4)
+         RETURNING evidence_id",
+            &[
+                &handle.tenant_id,
+                &vec![1_u8; 32],
+                &handle.workspace_id,
+                &handle.reasoning_domain_id,
+            ],
+        )
+        .unwrap()
+        .get(0);
+    handle
+        .admin
+        .execute(
+            "INSERT INTO private.memory_evidence (memory_id,evidence_id,role,grounding_mode)
+         VALUES($1,$2,'SUPPORTING','SNAPSHOT')",
+            &[&memory, &evidence],
+        )
+        .unwrap();
+}
+
+fn pin_customer_fixture(handle: &mut Handle, record: &ScopedContextRecord) {
+    assert_eq!(
+        handle
+            .admin
+            .execute(
+                "UPDATE private.context_bindings SET mode = 'PINNED' WHERE context_binding_id = $1",
+                &[&record.binding_id],
+            )
+            .unwrap(),
+        1
+    );
 }
 
 async fn assert_recent_after_revocation(
@@ -8503,9 +11930,28 @@ fn change_startup_fixture_binding(
 ) {
     // dep: PostgreSQL(owner) — set the confirmed binding of this disposable task fixture.
     let mut txn = handle.admin.transaction().unwrap();
+    change_startup_fixture_binding_in_txn(
+        &mut txn,
+        (handle.tenant_id, handle.workspace_id),
+        (task, project),
+        customer,
+        identities,
+        evidence,
+    );
+    txn.commit().unwrap();
+}
+
+fn change_startup_fixture_binding_in_txn(
+    txn: &mut impl postgres::GenericClient,
+    (tenant, workspace): (Uuid, Uuid),
+    (task, project): (Uuid, Uuid),
+    customer: Option<Uuid>,
+    identities: &[Uuid],
+    evidence: Uuid,
+) {
     txn.execute(
         "SELECT set_config('humaux.tenant_id', $1, true)",
-        &[&handle.tenant_id.to_string()],
+        &[&tenant.to_string()],
     )
     .unwrap();
     let task_row = txn.query_one("SELECT task_project_version, customer_binding_version FROM coord.tasks WHERE task_id=$1", &[&task]).unwrap();
@@ -8514,10 +11960,10 @@ fn change_startup_fixture_binding(
         .query_one(
             "SELECT coord.change_task_customer_binding($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
             &[
-                &handle.tenant_id,
+                &tenant,
                 &task,
                 &project,
-                &vec![handle.workspace_id],
+                &vec![workspace],
                 &project_version,
                 &binding_version,
                 &customer,
@@ -8529,7 +11975,6 @@ fn change_startup_fixture_binding(
         .unwrap()
         .get(0);
     assert_eq!(new_version, binding_version + 1);
-    txn.commit().unwrap();
 }
 
 async fn startup_after_dense_change(
@@ -11597,6 +15042,209 @@ fn assert_local_read_final_metric_after_settlement(
                 "accepted output emits once"
             );
         });
+    });
+}
+
+#[test]
+fn r61_revoke_during_pg_settlement_keeps_bmo_and_one_refused_finish() {
+    run_db_fixture::<Fixture, _>("r61_settlement_revocation", |mut handle| {
+        let prefix = format!("r61bmo{}", Uuid::now_v7().simple());
+        let wire = format!("{prefix}.{}", "k".repeat(32));
+        let credential = handle.seed_synthetic_service_credential_and_window(
+            SyntheticCredentialScopes::ContextRead,
+            &prefix,
+            &wire,
+            &compute_api_key_hash(SYNTHETIC_CREDENTIAL_PEPPER, &wire),
+            4,
+        );
+        let memory = handle.seed_workspace_visible_context_record();
+        handle
+            .admin
+            .batch_execute("ANALYZE private.memory_records")
+            .unwrap();
+        let runtime_handle = handle.rt.handle().clone();
+        let runtime = runtime_handle.block_on(handle.fresh_runtime()).unwrap();
+        let app = application(&handle, runtime);
+        runtime_handle.block_on(async {
+            let (address, server) = start(app).await;
+            let (response, reservation) = revoke_at_read_settlement(
+                &mut handle,
+                address,
+                &credential.bearer,
+                memory.memory_id,
+                async |handle| {
+                    tokio::task::block_in_place(|| handle.revoke_service_credential(&credential));
+                },
+            )
+            .await;
+            stop_server(server).await.unwrap();
+            assert_settlement_publication_refused(&mut handle, response, reservation);
+        });
+    });
+}
+
+#[test]
+fn hook_s_m4_oauth_revoke_during_pg_settlement() {
+    run_db_fixture::<Fixture, _>("S-M4 publication revocation", |mut handle| {
+        handle.seed_current_entitlement_and_window(4);
+        let memory = handle.seed_workspace_visible_context_record();
+        let runtime = handle.rt.handle().clone();
+        runtime.block_on(async {
+            let pool = Arc::new(handle.fresh_runtime().await.expect("gateway runtime"));
+            let keys = Arc::new(
+                humaux_application::signed_token::TokenKeys::new(vec![21; 32], None)
+                    .expect("test OAuth keys"),
+            );
+            let guard = build_gateway_guard(pool.clone(), guard_settings())
+                .expect("explicit guard")
+                .with_oauth_issuer(ORIGIN.to_owned(), keys.clone());
+            let app = application_with_guard(
+                &handle,
+                Arc::new(guard),
+                pool.clone(),
+                ContextBudget::new(2_048, 1_024).expect("trusted budget"),
+            );
+            let (grant_id, client_id, bearer) =
+                issue_recall_test_grant(&handle, &pool, &keys).await;
+            let (address, server) = start_mcp_with_issuer(app, false, Some(ORIGIN)).await;
+            let (response, reservation) = revoke_at_read_settlement(
+                &mut handle,
+                address,
+                &bearer,
+                memory.memory_id,
+                async |_| {
+                    revoke_fixture_oauth_grant(&pool, grant_id).await;
+                },
+            )
+            .await;
+            stop_server(server).await.unwrap();
+            tokio::task::block_in_place(|| {
+                remove_fixture_oauth_grant(&mut handle, grant_id, &client_id)
+            });
+            assert_settlement_publication_refused(&mut handle, response, reservation);
+        });
+    });
+}
+
+async fn revoke_at_read_settlement(
+    handle: &mut Handle,
+    address: SocketAddr,
+    bearer: &str,
+    memory_id: Uuid,
+    revoke: impl AsyncFnOnce(&mut Handle),
+) -> ((u16, Value), Uuid) {
+    let tenant = handle.tenant_id;
+    let (mut blocker, mut reader, pid) = tokio::task::block_in_place(|| {
+        // dep: PostgreSQL(role_gateway) — hold the fixture reservation with the actual gateway login.
+        let mut blocker = postgres::Client::connect(
+            &handle.gateway_application_dsn("r61-settlement-revocation"),
+            postgres::NoTls,
+        )
+        .unwrap();
+        let pid: i32 = blocker
+            .query_one("SELECT pg_backend_pid()", &[])
+            .unwrap()
+            .get(0);
+        (blocker, handle.owner_client().unwrap(), pid)
+    });
+    let (mut read_lock, mut settlement_lock) = tokio::task::block_in_place(|| {
+        let mut read_lock = reader.transaction().unwrap();
+        read_lock
+            .batch_execute("LOCK TABLE private.memory_records IN ACCESS EXCLUSIVE MODE")
+            .unwrap();
+        let mut settlement_lock = blocker.transaction().unwrap();
+        settlement_lock
+            .query_one(
+                "SELECT set_config('humaux.tenant_id',$1,true)",
+                &[&tenant.to_string()],
+            )
+            .unwrap();
+        (read_lock, settlement_lock)
+    });
+    let bearer = bearer.to_owned();
+    let body = rpc(
+        1,
+        "tools/call",
+        call_params("memory", json!({"action":"get","memory_id":memory_id})),
+    );
+    let request = tokio::spawn(async move {
+        raw_request(address, &tool_call_headers("memory", &bearer), &body).await
+    });
+    let reservation = tokio::task::block_in_place(|| {
+        let reservation = reserved_read_at_read_barrier(&mut read_lock, tenant, "memory.get")
+            .expect("handler blocked with its reservation already committed");
+        settlement_lock
+            .query_one(
+                "SELECT reservation_id FROM control.usage_reservations
+             WHERE tenant_id=$1 AND reservation_id=$2 FOR UPDATE",
+                &[&tenant, &reservation],
+            )
+            .expect("hold the exact request's settlement row");
+        read_lock.rollback().unwrap();
+        wait_for_gateway_blocked_by(&mut handle.admin, pid)
+            .expect("post-handler authorization passed and settlement is blocked");
+        reservation
+    });
+    revoke(handle).await;
+    tokio::task::block_in_place(|| settlement_lock.rollback().unwrap());
+    tokio::task::block_in_place(|| drop((blocker, reader)));
+    (request.await.unwrap(), reservation)
+}
+
+fn assert_settlement_publication_refused(
+    handle: &mut Handle,
+    (status, response): (u16, Value),
+    reservation: Uuid,
+) {
+    assert_eq!(
+        status, 401,
+        "withdrawal during settlement must suppress the output"
+    );
+    assert_eq!(response["error"]["data"]["code"], "UNAUTHORIZED");
+    assert!(response.get("result").is_none());
+    tokio::task::block_in_place(|| {
+        assert_eq!(
+            read_window_counts(handle),
+            (0, 1),
+            "the committed BMO is retained once"
+        );
+        let audits = handle
+            .admin
+            .query(
+                "SELECT a.action,a.result FROM control.audit_events a
+             JOIN control.usage_reservations r
+               ON a.tenant_id=r.tenant_id AND a.request_id=r.request_id::text
+             WHERE r.tenant_id=$1 AND r.reservation_id=$2
+               AND a.action IN ('MCP_REQUEST_FINISHED','MCP_REQUEST_DENIED','MCP_QUOTA_CONSUMED')
+             ORDER BY a.action",
+                &[&handle.tenant_id, &reservation],
+            )
+            .unwrap()
+            .into_iter()
+            .map(|row| (row.get::<_, String>(0), row.get::<_, String>(1)))
+            .collect::<Vec<_>>();
+        let finished = audits
+            .iter()
+            .filter(|(action, _)| action == "MCP_REQUEST_FINISHED")
+            .map(|(_, result)| result.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            finished,
+            ["UNAUTHORIZED"],
+            "the one FINISHED must reflect publication refusal"
+        );
+        assert_eq!(
+            audits
+                .iter()
+                .filter(|(action, _)| action == "MCP_QUOTA_CONSUMED")
+                .count(),
+            1
+        );
+        assert!(
+            !audits
+                .iter()
+                .any(|(action, _)| action == "MCP_REQUEST_DENIED")
+        );
     });
 }
 

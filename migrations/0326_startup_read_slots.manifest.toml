@@ -1,0 +1,24 @@
+migration_id = "0326_startup_read_slots"
+class = "EXPAND_CONTRACT"
+
+precheck = """
+SELECT to_regclass('coord.startup_read_slots') IS NULL AS precheck_ok
+"""
+
+postcheck = """
+SELECT relrowsecurity AND relforcerowsecurity AND relowner = 'role_migration_owner'::regrole
+   AND EXISTS (SELECT 1 FROM pg_policy WHERE polrelid = c.oid AND polname = 'tenant_isolation')
+   AND has_table_privilege('role_gateway', c.oid, 'SELECT')
+   AND has_table_privilege('role_gateway', c.oid, 'INSERT')
+   AND has_table_privilege('role_gateway', c.oid, 'UPDATE')
+   AND NOT EXISTS (
+        SELECT FROM aclexplode(c.relacl) a
+        WHERE a.grantee NOT IN (c.relowner, 'role_gateway'::regrole)
+           OR (a.grantee = 'role_gateway'::regrole
+               AND (a.privilege_type NOT IN ('SELECT', 'INSERT', 'UPDATE') OR a.is_grantable))
+   ) AS postcheck_ok
+FROM pg_class c WHERE c.oid = 'coord.startup_read_slots'::regclass
+"""
+
+rollback_or_forward_fix = "Revert the executable and retain slot state so that reopening the feature cannot reset consumed sequences."
+backup_restore_requirement = "Preserve the startup read slots with the coordination state. Missing proof after restore requires explicit verification."

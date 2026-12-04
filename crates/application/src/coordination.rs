@@ -9,7 +9,7 @@ use humaux_domain::{
     coordination::{FencingToken, TaskRunId},
     error::ErrorCode,
     identity::AuthorizationScope,
-    ids::TaskId,
+    ids::{TaskId, WorkspaceId},
 };
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -157,6 +157,74 @@ pub trait TaskCoordinationPort: Send + Sync {
         scope: &AuthorizationScope,
         run: TaskRunId,
     ) -> Result<TaskId, ErrorCode>;
+}
+
+pub struct StartupReadSlot {
+    pub session_id: Uuid,
+    pub sequence: std::num::NonZeroU64,
+    pub kickoff_sha256: [u8; 32],
+    pub expires_at: OffsetDateTime,
+}
+
+pub struct RegisteredStartupSlot<'a> {
+    pub slot: &'a StartupReadSlot,
+    pub workspace: WorkspaceId,
+    pub run: TaskRunId,
+    pub fence: FencingToken,
+    pub versions: (i64, i64),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum StartupSlotEnd {
+    Publish,
+    Retire,
+}
+
+pub type StartupOAuthVerifier<'a, A> =
+    dyn Fn(OffsetDateTime) -> Result<A, ErrorCode> + Send + Sync + 'a;
+
+#[async_trait::async_trait]
+pub trait StartupReadSlotPort: Send + Sync {
+    type Access;
+
+    async fn startup_run(
+        &self,
+        scope: &AuthorizationScope,
+        run: TaskRunId,
+        fence: FencingToken,
+    ) -> Result<(TaskId, OffsetDateTime, OffsetDateTime), ErrorCode>;
+
+    async fn begin_startup_slot(
+        &self,
+        scope: &AuthorizationScope,
+        slot: &StartupReadSlot,
+    ) -> Result<(), ErrorCode>;
+
+    async fn consume_startup_slot(
+        &self,
+        scope: &AuthorizationScope,
+        slot: &StartupReadSlot,
+    ) -> Result<(), ErrorCode>;
+
+    async fn recheck_startup_slot(
+        &self,
+        scope: &AuthorizationScope,
+        slot: &StartupReadSlot,
+    ) -> Result<(), ErrorCode>;
+
+    async fn retire_startup_slot(
+        &self,
+        scope: &AuthorizationScope,
+        slot: &StartupReadSlot,
+    ) -> Result<(), ErrorCode>;
+
+    async fn finish_registered_startup_slot(
+        &self,
+        scope: &AuthorizationScope,
+        registered: RegisteredStartupSlot<'_>,
+        end: StartupSlotEnd,
+        verify_access: &StartupOAuthVerifier<'_, Self::Access>,
+    ) -> Result<(), ErrorCode>;
 }
 
 /// ADR-0078 Q10: the task/run pair is checked before the write; the run's task ID is immutable.

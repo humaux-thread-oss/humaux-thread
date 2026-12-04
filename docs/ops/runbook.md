@@ -563,6 +563,12 @@ file, as O2 does. A re-run with the same `--name` writes nothing, prints `"outco
 key is revoked (`apikey revoke --tenant <id> --key-name <name>`) and a new one issued (`apikey issue --tenant
 --user --workspace --scopes --key-name <new name>`).
 
+For unattended Hook/MCP reads (ADR-0142 S-M2), use `apikey issue` with the granting user's
+`--tenant`, `--user`, `--workspace`, `--scopes context:read`, and a fresh `--key-name`.
+The user must hold active tenant and workspace memberships. Store the issued bearer in the approved
+runner's secret store and send it only in the authorization header. Revoke it through `apikey revoke`
+when the runner no longer needs access. Ordinary MCP accounting applies.
+
 `--period-end` is the end of the tenant's **first** period only (the period starts at the onboarding second). From
 then on `maintenance-serve`'s `quota_renewal` task (§5.1, ADR-0072) renews every ACTIVE tenant: from
 `QUOTA_RENEWAL_LEAD_SECONDS` (14 days) before the end it stages the next period on the snapshot and issues its quota

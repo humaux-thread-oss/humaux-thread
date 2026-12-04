@@ -46,7 +46,6 @@ type AffectRead<'a> = (&'a AffectReadFilter, AffectMatchReadPort);
 
 pub(crate) struct CustomerContext {
     excluded_subjects: Vec<Uuid>,
-    has_customer: bool,
     require_complete_closure: bool,
 }
 
@@ -239,7 +238,6 @@ impl CustomerContext {
                         .then_some(row.id)
                 })
                 .collect(),
-            has_customer: head.is_some(),
             require_complete_closure: false,
         }
     }
@@ -251,12 +249,51 @@ impl CustomerContext {
         ids: &[Uuid],
         memory: bool,
     ) -> Result<HashSet<Uuid>, ErrorCode> {
+        self.qualify(txn, tenant, ids, memory, true).await
+    }
+
+    pub(crate) async fn eligible_context_lane(
+        &self,
+        txn: &mut Txn<'_>,
+        tenant: Uuid,
+        ids: &[Uuid],
+    ) -> Result<HashSet<Uuid>, ErrorCode> {
+        self.qualify(txn, tenant, ids, true, false).await
+    }
+
+    async fn qualify(
+        &self,
+        txn: &mut Txn<'_>,
+        tenant: Uuid,
+        ids: &[Uuid],
+        memory: bool,
+        check_sources: bool,
+    ) -> Result<HashSet<Uuid>, ErrorCode> {
         if ids.is_empty() {
             return Ok(HashSet::new());
         }
+        let closure = self.read_closure(txn, tenant, ids, memory).await?;
+        if self.require_complete_closure && closure.iter().any(|(_, _, verified, _)| !verified) {
+            return Err(ErrorCode::Forbidden);
+        }
+        Ok(closure
+            .into_iter()
+            .filter_map(|(root, customer, _, source)| {
+                (customer && (!check_sources || source)).then_some(root)
+            })
+            .collect())
+    }
+
+    pub(crate) async fn read_closure(
+        &self,
+        txn: &mut Txn<'_>,
+        tenant: Uuid,
+        ids: &[Uuid],
+        memory: bool,
+    ) -> Result<Vec<(Uuid, bool, bool, bool)>, ErrorCode> {
         // The lifecycle log retains correction edges even when the predecessor is hidden by RLS.
         // Independent rollup rows are not projection candidates on this route.
-        let closure = sqlx::query_as::<_, (Uuid, bool, bool)>(
+        sqlx::query_as::<_, (Uuid, bool, bool, bool)>(
             r#"
             WITH RECURSIVE roots(id) AS (SELECT unnest($2::uuid[])), seeds(root, is_memory, id) AS (
                 SELECT id, $3::boolean, id FROM roots
@@ -305,8 +342,9 @@ impl CustomerContext {
                 ) parent(is_memory, id)
             )
             SELECT c.root,
-                   bool_and(node.verified AND node.allowed),
-                   bool_and(node.verified)
+                   bool_and(node.verified AND node.customer_allowed),
+                   bool_and(node.verified),
+                   bool_and(node.source_allowed)
             FROM closure c
             LEFT JOIN private.memory_records m ON c.is_memory AND m.tenant_id = $1 AND m.memory_id = c.id
             LEFT JOIN private.evidence_objects e ON NOT c.is_memory AND e.tenant_id = $1 AND e.evidence_id = c.id
@@ -319,10 +357,10 @@ impl CustomerContext {
                     NOT EXISTS (SELECT 1 FROM private.memory_subjects s
                                 WHERE s.tenant_id = $1 AND s.memory_id = c.id AND s.subject_id = ANY($4))
                 ELSE
-                    e.data_class <> 'SECRET_MATERIAL'
-                    AND NOT EXISTS (SELECT 1 FROM private.evidence_subjects s
+                    NOT EXISTS (SELECT 1 FROM private.evidence_subjects s
                                     WHERE s.tenant_id = $1 AND s.evidence_id = c.id AND s.subject_id = ANY($4))
-                END AS allowed
+                END AS customer_allowed,
+                (c.is_memory OR COALESCE(e.data_class <> 'SECRET_MATERIAL', false)) AS source_allowed
             ) node
             GROUP BY c.root
             "#,
@@ -333,14 +371,7 @@ impl CustomerContext {
         .bind(&self.excluded_subjects)
         .fetch_all(&mut **txn)
         .await
-        .map_err(|_| ErrorCode::DependencyUnavailable)?;
-        if self.require_complete_closure && closure.iter().any(|(_, _, verified)| !verified) {
-            return Err(ErrorCode::Forbidden);
-        }
-        Ok(closure
-            .into_iter()
-            .filter_map(|(root, allowed, _)| allowed.then_some(root))
-            .collect())
+        .map_err(|_| ErrorCode::DependencyUnavailable)
     }
 }
 
@@ -888,25 +919,30 @@ const OVERLAY_SQL: &str = r#"
         ORDER BY sl.stream_seq, ob.evidence_id
         "#;
 
-async fn recent_customer_in_txn(
+pub(crate) async fn context_customer_in_txn(
     txn: &mut Txn<'_>,
     authorization: &AuthorizationScope,
-    task: TaskId,
-) -> Result<Option<CustomerContext>, ErrorCode> {
-    let binding = startup_customer_in_txn(
-        txn,
-        authorization,
-        RecallProjectContext {
-            task_id: Some(task.0),
-            project_id: None,
-        },
-        &[],
-    )
-    .await?;
-    Ok(binding.and_then(|(_, _, mut customer)| {
+    task: Option<TaskId>,
+) -> Result<CustomerContext, ErrorCode> {
+    // ADR-0141: only a current M18 binding opens customer scope. Ineligible roots
+    // are omitted individually so they cannot displace verified Context material.
+    if let Some(task) = task
+        && let Some((_, _, mut customer)) = startup_customer_in_txn(
+            txn,
+            authorization,
+            RecallProjectContext {
+                task_id: Some(task.0),
+                project_id: None,
+            },
+            &[],
+        )
+        .await?
+    {
         customer.require_complete_closure = false;
-        customer.has_customer.then_some(customer)
-    }))
+        return Ok(customer);
+    }
+    let identities = customer_identities_in_txn(txn, authorization.tenant_id().0).await?;
+    Ok(CustomerContext::for_head(&identities, None))
 }
 
 /// Re-checks the RYW overlay under the caller's RLS snapshot. `subject_ids` (§6.1.3 / ADR-0029
@@ -927,17 +963,8 @@ async fn load_overlay(
     if input.is_empty() {
         return Ok(Vec::new());
     }
-    let recent_customer = if let OverlayScope::Context(Some(task)) = scope {
-        let Some(customer) = recent_customer_in_txn(txn, authorization, task).await? else {
-            return Ok(Vec::new());
-        };
-        Some(customer)
-    } else {
-        None
-    };
-
     let mut requested = dedup(input.iter().map(|item| (item.stream_seq, item.evidence_id)));
-    if let Some(customer) = customer.or(recent_customer.as_ref()) {
+    if let Some(customer) = customer {
         let evidence_ids = dedup(requested.iter().map(|(_, id)| *id));
         let qualified = customer
             .eligible(txn, authorization.tenant_id().0, &evidence_ids, false)
@@ -1185,15 +1212,14 @@ pub(crate) async fn materialize_final_bodies_in_txn(
     .await
 }
 
-/// ADR-0138: recheck strict Context bodies through the existing RYW final gate.
-pub(crate) async fn materialize_context_overlay_in_txn(
+pub(crate) async fn materialize_context_bodies_in_txn(
     txn: &mut Txn<'_>,
     authorization: &AuthorizationScope,
     expected_family: &StreamFamily,
     verified_key: &StreamKey,
     memory_ids: &[Uuid],
     overlay: &[OverlayCandidate],
-    task_id: Option<TaskId>,
+    (task_id, customer): (Option<TaskId>, &CustomerContext),
 ) -> Result<MaterializedBodies, ErrorCode> {
     materialize_final_bodies_gated_in_txn(
         txn,
@@ -1206,7 +1232,7 @@ pub(crate) async fn materialize_context_overlay_in_txn(
         &[],
         None,
         OverlayScope::Context(task_id),
-        None,
+        Some(customer),
     )
     .await
 }

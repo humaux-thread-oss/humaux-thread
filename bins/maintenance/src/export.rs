@@ -1,0 +1,855 @@
+//! `maintenance::export` — one-shot knowledge export rehearsal (DR-01a).
+//! Depends-on: crates=[humaux-testkit, postgres, serde_json, toml, uuid]; services=[PostgreSQL(owner) r=[ops.schema_migrations, control.partition_registry, staging.contribution_candidates] x=[control.partition_create_month],
+//!   subprocess(pg_dump), subprocess(pg_restore), subprocess(pg_ctl), subprocess(initdb), subprocess(humaux-maintenance), subprocess(sha256sum), subprocess(df)];
+//!   env=[HUMAUX_TEST_PG_DSN, LC_ALL, PATH, PGCONNECT_TIMEOUT, PGDATABASE, PGHOST, PGPORT, PGUSER, TZ]; modules=[maintenance::export::restricted, maintenance::main]
+//! Called-by: [maintenance::export::restricted, maintenance::main]
+//! Invariants: [source is explicitly synthetic and socket-only; scratch schema is rebuilt from the embedded migrations; candidate is never published]
+//! Spec: ADR-0121 D-B, D-F, D-I
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output as ChildOutput};
+use std::time::Duration;
+
+use postgres::{Client, Config, GenericClient, IsolationLevel, NoTls};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use crate::{Args, Failure, Output, Result};
+
+mod restricted;
+
+const CATALOG: &str = include_str!("../../../docs/architecture/backup_catalog.toml");
+const DATABASE_MARKER: &str = "humaux-dr-01a-synthetic";
+const PG_VERSION: i32 = 190000;
+const MIB: i64 = 1024 * 1024;
+
+fn fail(message: impl Into<String>) -> Failure {
+    Failure::Infra(message.into())
+}
+
+fn checked(command: &mut Command, stage: &str) -> Result<ChildOutput> {
+    let output = command
+        .output()
+        .map_err(|_| fail(format!("{stage}: cannot execute")))?;
+    if !output.status.success() {
+        return Err(fail(format!("{stage}: exit {}", output.status)));
+    }
+    Ok(output)
+}
+
+fn tool(name: &str) -> Command {
+    // dep: subprocess(df) — preflight the candidate and scratch storage.
+    // dep: subprocess(sha256sum) — hash sealed candidate files.
+    // dep: subprocess(initdb) — initialize a private scratch instance.
+    // dep: subprocess(pg_ctl) — own the scratch postmaster lifetime.
+    // dep: subprocess(humaux-maintenance) — apply the embedded migrations on scratch.
+    // dep: subprocess(pg_restore) — check the TOC and restore into scratch.
+    // dep: subprocess(pg_dump) — export fixture rows and the scratch schema.
+    let mut cmd = Command::new(name);
+    cmd.env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("LC_ALL", "C")
+        .env("TZ", "UTC");
+    cmd
+}
+
+fn pg_tool(name: &str, socket: &Path, database: &str) -> Command {
+    let mut cmd = tool(name);
+    cmd.env("PGHOST", socket)
+        .env("PGDATABASE", database)
+        .env("PGUSER", "postgres")
+        .env("PGPORT", "5432")
+        .env("PGCONNECT_TIMEOUT", "5");
+    cmd
+}
+
+fn connect(socket: &Path, database: &str) -> Result<Client> {
+    Config::new()
+        .host_path(socket)
+        .user("postgres")
+        .dbname(database)
+        .connect_timeout(Duration::from_secs(5))
+        .connect(NoTls)
+        .map_err(|_| fail("cannot connect to the isolated PostgreSQL socket"))
+}
+
+fn private_dir(path: &Path) -> Result<()> {
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(path)
+        .map_err(|_| fail("cannot create private directory"))
+}
+
+fn existing_private_dir(path: &Path) -> Result<PathBuf> {
+    let path = path.canonicalize().map_err(|_| fail("directory missing"))?;
+    let meta = fs::metadata(&path).map_err(|_| fail("cannot read directory metadata"))?;
+    if !meta.is_dir() || meta.permissions().mode() & 0o077 != 0 {
+        return Err(fail("expected a private directory (0700)"));
+    }
+    Ok(path)
+}
+
+fn synthetic_source(socket: &Path, database: &str) -> Result<Client> {
+    if !database
+        .strip_prefix("humaux_thread_ci_")
+        .is_some_and(identifier)
+        || !fs::symlink_metadata(socket.join(".s.PGSQL.5432"))
+            .is_ok_and(|meta| meta.file_type().is_socket())
+    {
+        return Err(fail(
+            "isolated source socket and disposable database required",
+        ));
+    }
+    let mut client = connect(socket, database)?;
+    let row = client.query_one(
+        "SELECT current_database(), current_setting('listen_addresses'),          current_setting('server_version_num')::int, r.rolsuper,          shobj_description(d.oid, 'pg_database')          FROM pg_database d CROSS JOIN pg_roles r          WHERE d.datname=current_database() AND r.rolname=current_user", &[],
+    ).map_err(|_| fail("cannot inspect source identity"))?;
+    if row.get::<_, String>(0) != database
+        || !row.get::<_, String>(1).is_empty()
+        || row.get::<_, i32>(2) != PG_VERSION
+        || !row.get::<_, bool>(3)
+        || row.get::<_, Option<String>>(4).as_deref() != Some(DATABASE_MARKER)
+    {
+        return Err(fail(
+            "source must be explicitly marked synthetic, socket-only PG19.0 and connected as superuser",
+        ));
+    }
+    Ok(client)
+}
+
+fn identifier(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+fn qualified(name: &str) -> bool {
+    name.split_once('.')
+        .is_some_and(|(schema, table)| identifier(schema) && identifier(table))
+}
+
+fn catalog() -> Result<BTreeMap<String, Vec<String>>> {
+    const CREDENTIAL_TABLES: &[&str] = &[
+        "api_keys",
+        "credential_pepper_state",
+        "email_challenges",
+        "email_change_requests",
+        "oauth_authorization_codes",
+        "oauth_client_registrations",
+        "oauth_grants",
+        "oauth_refresh_tokens",
+        "password_credentials",
+        "password_reset_challenges",
+        "recovery_codes",
+        "sessions",
+        "team_invitations",
+    ];
+    let rows: toml::Table =
+        toml::from_str(CATALOG).map_err(|_| fail("invalid embedded backup catalog"))?;
+    if CREDENTIAL_TABLES.iter().any(|table| {
+        rows.get(&format!("control.{table}"))
+            .and_then(|entry| entry.get("class"))
+            .and_then(toml::Value::as_str)
+            != Some("EXCLUDED")
+    }) {
+        return Err(fail(
+            "ordinary catalog admits a restricted or excluded credential relation",
+        ));
+    }
+    let mut knowledge = BTreeMap::new();
+    for (name, row) in rows {
+        if !qualified(&name) {
+            return Err(fail("invalid backup catalog table name"));
+        }
+        match row.get("class").and_then(toml::Value::as_str) {
+            Some("EXCLUDED") => {}
+            Some("KNOWLEDGE") => {
+                let mut columns = Vec::new();
+                if let Some(value) = row.get("set_null") {
+                    for col in value
+                        .as_array()
+                        .ok_or_else(|| fail("invalid set_null list"))?
+                    {
+                        let col = col
+                            .as_str()
+                            .filter(|col| identifier(col))
+                            .ok_or_else(|| fail("invalid set_null column"))?;
+                        columns.push(col.to_owned());
+                    }
+                }
+                knowledge.insert(name, columns);
+            }
+            _ => return Err(fail("unknown backup catalog classification")),
+        }
+    }
+    Ok(knowledge)
+}
+
+fn counts(
+    db: &mut impl GenericClient,
+    tables: &BTreeMap<String, Vec<String>>,
+) -> Result<BTreeMap<String, i64>> {
+    tables
+        .keys()
+        .map(|name| {
+            db.query_one(&format!("SELECT count(*) FROM {name}"), &[])
+                .map(|row| (name.clone(), row.get(0)))
+                .map_err(|_| fail(format!("cannot count {name}")))
+        })
+        .collect()
+}
+
+fn sha256(path: &Path) -> Result<String> {
+    let file = fs::File::open(path).map_err(|_| fail("cannot open export file"))?;
+    let output = checked(tool("sha256sum").stdin(file), "sha256sum")?;
+    let digest = std::str::from_utf8(&output.stdout)
+        .ok()
+        .and_then(|s| s.split_whitespace().next())
+        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or_else(|| fail("invalid SHA-256 output"))?;
+    Ok(digest.to_owned())
+}
+
+fn admit_disk(source: &mut impl GenericClient, root: &Path) -> Result<()> {
+    let bytes: i64 = source
+        .query_one("SELECT pg_database_size(current_database())", &[])
+        .map_err(|_| fail("cannot estimate fixture disk usage"))?
+        .get(0);
+    if !(1..=128 * MIB).contains(&bytes) {
+        return Err(fail("DR-01a supports synthetic fixtures up to 128 MiB"));
+    }
+    // This floor applies even when candidate and scratch share one filesystem.
+    let required = 3 * bytes + 256 * MIB;
+    for path in [root, Path::new("/tmp")] {
+        let output = checked(
+            tool("df").args(["-Pk", "--"]).arg(path),
+            "fixture disk headroom",
+        )?;
+        let available_kib: i64 = std::str::from_utf8(&output.stdout)
+            .ok()
+            .and_then(|s| s.lines().nth(1))
+            .and_then(|line| line.split_whitespace().nth(3))
+            .and_then(|value| value.parse().ok())
+            .ok_or_else(|| fail("cannot read fixture disk headroom"))?;
+        if available_kib < required / 1024 {
+            return Err(fail(
+                "insufficient disk headroom for dump and scratch PostgreSQL",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn inventory(dump: &Path) -> Result<BTreeMap<String, (u64, String)>> {
+    let mut files = BTreeMap::new();
+    for entry in fs::read_dir(dump).map_err(|_| fail("cannot enumerate dump"))? {
+        let entry = entry.map_err(|_| fail("cannot read dump entry"))?;
+        let name = entry
+            .file_name()
+            .into_string()
+            .map_err(|_| fail("non-UTF8 dump filename"))?;
+        let meta =
+            fs::symlink_metadata(entry.path()).map_err(|_| fail("cannot inspect dump entry"))?;
+        if !meta.is_file()
+            || !(name == "toc.dat"
+                || name
+                    .strip_suffix(".dat.zst")
+                    .or_else(|| name.strip_suffix(".dat"))
+                    .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())))
+        {
+            return Err(fail("unexpected dump file"));
+        }
+        files.insert(name, (meta.len(), sha256(&entry.path())?));
+    }
+    if !files.contains_key("toc.dat") {
+        return Err(fail("dump has no toc.dat"));
+    }
+    Ok(files)
+}
+
+#[derive(Default)]
+struct TocScope {
+    tables: BTreeSet<String>,
+    owned_sequences: BTreeSet<String>,
+}
+
+fn toc_scope(
+    db: &mut impl GenericClient,
+    tables: &BTreeMap<String, Vec<String>>,
+) -> Result<TocScope> {
+    let mut scope = TocScope::default();
+    for name in tables.keys() {
+        let rows = db
+            .query(
+                "WITH RECURSIVE tree(oid) AS (
+                 SELECT $1::text::regclass::oid
+                 UNION SELECT i.inhrelid FROM pg_inherits i JOIN tree ON i.inhparent=tree.oid
+             ),
+             relations(oid, is_sequence) AS (
+                 SELECT c.oid, false FROM tree JOIN pg_class c USING (oid) WHERE c.relkind='r'
+                 UNION
+                 SELECT seq.oid, true FROM tree
+                   JOIN pg_depend dep ON dep.refobjid=tree.oid
+                   JOIN pg_class seq ON seq.oid=dep.objid AND seq.relkind='S'
+                 WHERE dep.classid='pg_class'::regclass AND dep.refclassid='pg_class'::regclass
+                   AND dep.refobjsubid>0 AND dep.deptype IN ('a','i')
+             )
+             SELECT n.nspname || '.' || c.relname, is_sequence
+             FROM relations JOIN pg_class c USING (oid)
+             JOIN pg_namespace n ON n.oid=c.relnamespace",
+                &[name],
+            )
+            .map_err(|_| fail(format!("cannot inspect data relations of {name}")))?;
+        for row in rows {
+            let relation = row.get::<_, String>(0);
+            if row.get::<_, bool>(1) {
+                scope.owned_sequences.insert(relation);
+            } else {
+                scope.tables.insert(relation);
+            }
+        }
+    }
+    Ok(scope)
+}
+
+fn check_toc(dump: &Path, expected: &TocScope) -> Result<()> {
+    let output = checked(
+        tool("pg_restore").arg("--list").arg(dump),
+        "pg_restore --list",
+    )?;
+    let toc = std::str::from_utf8(&output.stdout).map_err(|_| fail("invalid dump TOC"))?;
+    let mut tables = BTreeSet::new();
+    let mut sequences = BTreeSet::new();
+    for line in toc
+        .lines()
+        .filter(|line| !line.starts_with(';') && !line.trim().is_empty())
+    {
+        let fields: Vec<_> = line.split_whitespace().collect();
+        match fields.as_slice() {
+            [_, _, _, "TABLE", "DATA", schema, table, _] => {
+                if !tables.insert(format!("{schema}.{table}")) {
+                    return Err(fail("duplicate data relation in dump TOC"));
+                }
+            }
+            [_, _, _, "SEQUENCE", "SET", schema, sequence, _] => {
+                let name = format!("{schema}.{sequence}");
+                if !expected.owned_sequences.contains(&name) || !sequences.insert(name) {
+                    return Err(fail("dump TOC includes an unexpected sequence"));
+                }
+            }
+            _ => return Err(fail("dump TOC includes an unsupported entry")),
+        }
+    }
+    if tables != expected.tables {
+        return Err(fail("dump TOC differs from catalog data relations"));
+    }
+    Ok(())
+}
+
+fn catalog_digest(root: &Path) -> Result<String> {
+    let path = root.join("catalog.toml");
+    fs::write(&path, CATALOG).map_err(|_| fail("cannot write effective backup catalog"))?;
+    sha256(&path)
+}
+
+struct Directory(PathBuf);
+
+struct Candidate {
+    path: PathBuf,
+    keep: bool,
+}
+
+impl Drop for Candidate {
+    fn drop(&mut self) {
+        if !self.keep && fs::remove_dir_all(&self.path).is_err() {
+            eprintln!("DR-01a failed candidate cleanup failed");
+        }
+    }
+}
+
+impl Drop for Directory {
+    fn drop(&mut self) {
+        if !self.0.join("data/postmaster.pid").exists() && fs::remove_dir_all(&self.0).is_err() {
+            eprintln!("DR-01a temporary directory cleanup failed");
+        }
+    }
+}
+
+pub(crate) fn publish() -> Output {
+    Output {
+        refused: true,
+        ..Output::ok(
+            json!({"outcome":"HOLD","reason":"B7/M19-9 erasure replay and cutover proof pending"}),
+        )
+    }
+}
+
+pub(crate) fn run(args: &Args) -> Result<Output> {
+    let socket = existing_private_dir(Path::new(&args.required("--socket")?))?;
+    let root = existing_private_dir(Path::new(&args.required("--output-root")?))?;
+    let database = args.required("--database")?;
+    let mut source = synthetic_source(&socket, &database)?;
+    let tables = catalog()?;
+    admit_disk(&mut source, &root)?;
+    let generation = Uuid::new_v4();
+    let candidate = root.join(format!("{generation}-candidate"));
+    let authority = if args.0.iter().any(|arg| arg == "--restricted-authority") {
+        Some(restricted::ExportAuthority::acquire(
+            &args.required("--restricted-authority")?,
+            &root,
+        )?)
+    } else {
+        None
+    };
+    private_dir(&candidate)?;
+    let cleanup = Candidate {
+        path: candidate.clone(),
+        keep: false,
+    };
+    let dump = candidate.join("dump");
+
+    // dep: PostgreSQL(owner) — hold counts and dump under the same exported snapshot.
+    let mut txn = source
+        .build_transaction()
+        .isolation_level(IsolationLevel::RepeatableRead)
+        .read_only(authority.is_none())
+        .start()
+        .map_err(|_| fail("cannot start snapshot transaction"))?;
+    if let Some(authority) = &authority {
+        authority.lock_epoch(&mut txn)?;
+    }
+    let snapshot: String = txn
+        .query_one("SELECT pg_export_snapshot()", &[])
+        .map_err(|_| fail("cannot export snapshot"))?
+        .get(0);
+    let versions = migrations(&mut txn)?;
+    let expected = counts(&mut txn, &tables)?;
+    let toc = toc_scope(&mut txn, &tables)?;
+    txn.batch_execute("SET LOCAL timezone = 'UTC'")
+        .map_err(|_| fail("cannot set the partition inventory timezone"))?;
+    let months = partition_months(&mut txn)?;
+    let projection = authority
+        .as_ref()
+        .map(|authority| authority.capture(&mut txn))
+        .transpose()?;
+    let mut pg_dump = pg_tool("pg_dump", &socket, &database);
+    pg_dump
+        .args([
+            "--format=directory",
+            "--compress=zstd:3",
+            "--data-only",
+            "--no-large-objects",
+            "--strict-names",
+            "--no-password",
+        ])
+        .arg(format!("--snapshot={snapshot}"))
+        .arg("--file")
+        .arg(&dump);
+    for name in tables.keys() {
+        pg_dump.arg(format!("--table-and-children={name}"));
+    }
+    checked(&mut pg_dump, "pg_dump")?;
+    let files = inventory(&dump)?;
+    check_toc(&dump, &toc)?;
+    if inventory(&dump)? != files {
+        return Err(fail("export digest or size differs"));
+    }
+    let mut manifest = json!({
+        "format": if authority.is_some() {"humaux-knowledge-candidate/2"} else {"humaux-knowledge-candidate/1"},
+        "publication": "HOLD",
+        "pg_version": PG_VERSION,
+        "schema_version": versions.last().map(|(version, _)| version),
+        "catalog_sha256": catalog_digest(&candidate)?,
+        "tables": expected,
+        "partition_months": months,
+        "files": manifest_files(&files),
+    });
+    if let Some((authority, projection)) = authority.zip(projection) {
+        manifest["migrations"] = json!(versions);
+        let descriptor = authority.seal(projection, generation, &manifest, &candidate)?;
+        manifest["restricted"] = json!(descriptor);
+        txn.commit()
+            .map_err(|_| fail("cannot close snapshot transaction"))?;
+        return finish_candidate(cleanup, &manifest, "RESTRICTED_SEALED");
+    }
+    txn.commit()
+        .map_err(|_| fail("cannot close snapshot transaction"))?;
+    scratch_check(&dump, &versions, &months, &tables, &expected, None)?;
+    if inventory(&dump)? != files {
+        return Err(fail("export changed during the scratch check"));
+    }
+    finish_candidate(cleanup, &manifest, "SCRATCH_CHECKED")
+}
+
+fn manifest_files(files: &BTreeMap<String, (u64, String)>) -> Vec<Value> {
+    files.iter().map(|(path, (bytes, sha256))|
+        json!({"path":format!("dump/{path}"),"bytes":bytes,"sha256":sha256})).collect()
+}
+
+fn finish_candidate(mut cleanup: Candidate, manifest: &Value, outcome: &str) -> Result<Output> {
+    let candidate = &cleanup.path;
+    let path = candidate.join("manifest.json");
+    fs::write(&path, manifest.to_string()).map_err(|_| fail("cannot write candidate manifest"))?;
+    let manifest_sha256 = sha256(&path)?;
+    cleanup.keep = true;
+    Ok(Output::ok(json!({"outcome":outcome,"publication":"HOLD",
+        "candidate":candidate,"manifest_sha256":manifest_sha256})))
+}
+
+pub(crate) fn verify_restricted(args: &Args) -> Result<Output> {
+    let path = PathBuf::from(args.required("--candidate")?);
+    let candidate = existing_private_dir(&path)?;
+    if path != candidate {
+        return Err(fail("expected an absolute candidate path without symlinks"));
+    }
+    let generation = candidate
+        .file_name()
+        .and_then(|s| s.to_str())
+        .and_then(|s| s.strip_suffix("-candidate"))
+        .and_then(|s| s.parse::<Uuid>().ok())
+        .filter(|id| !id.is_nil())
+        .ok_or_else(|| fail("invalid selected candidate generation"))?;
+    let mut manifest: Value = serde_json::from_slice(
+        &fs::read(candidate.join("manifest.json"))
+            .map_err(|_| fail("cannot read candidate manifest"))?,
+    )
+    .map_err(|_| fail("invalid candidate manifest"))?;
+    let descriptor = manifest
+        .as_object_mut()
+        .and_then(|m| m.remove("restricted"))
+        .ok_or_else(|| fail("missing restricted envelope descriptor"))?;
+    let descriptor = serde_json::from_value(descriptor)
+        .map_err(|_| fail("invalid restricted envelope descriptor"))?;
+    if manifest["format"] != "humaux-knowledge-candidate/2"
+        || manifest["pg_version"] != PG_VERSION
+        || manifest["publication"] != "HOLD"
+    {
+        return Err(fail("unsupported restricted candidate format"));
+    }
+    let admission = restricted::open(
+        &args.required("--restricted-authority")?,
+        &candidate,
+        generation,
+        &manifest,
+        descriptor,
+    )?;
+    let catalog_path = candidate.join("catalog.toml");
+    if fs::read(&catalog_path).ok().as_deref() != Some(CATALOG.as_bytes())
+        || manifest["catalog_sha256"] != sha256(&catalog_path)?
+    {
+        return Err(fail("candidate catalog differs from the release"));
+    }
+    let tables = catalog()?;
+    let versions = serde_json::from_value::<Vec<(String, String)>>(manifest["migrations"].clone())
+        .map_err(|_| fail("invalid candidate migrations"))?;
+    let months =
+        serde_json::from_value::<Vec<(String, String)>>(manifest["partition_months"].clone())
+            .map_err(|_| fail("invalid candidate partitions"))?;
+    let expected = serde_json::from_value(manifest["tables"].clone())
+        .map_err(|_| fail("invalid candidate counts"))?;
+    let dump = candidate.join("dump");
+    let files = inventory(&dump)?;
+    if manifest["files"] != json!(manifest_files(&files)) {
+        return Err(fail("ordinary dump differs from authenticated manifest"));
+    }
+    scratch_check(
+        &dump,
+        &versions,
+        &months,
+        &tables,
+        &expected,
+        Some(admission),
+    )?;
+    if inventory(&dump)? != files {
+        return Err(fail("ordinary dump changed during the scratch check"));
+    }
+    Ok(Output::ok(
+        json!({"outcome":"RESTRICTED_SCRATCH_CHECKED", "publication":"HOLD"}),
+    ))
+}
+
+fn migrations(db: &mut impl GenericClient) -> Result<Vec<(String, String)>> {
+    db.query(
+        "SELECT migration_id, checksum FROM ops.schema_migrations ORDER BY migration_id",
+        &[],
+    )
+    .map(|rows| rows.into_iter().map(|r| (r.get(0), r.get(1))).collect())
+    .map_err(|_| fail("cannot read schema migration identity"))
+}
+
+fn partition_months(db: &mut impl GenericClient) -> Result<Vec<(String, String)>> {
+    db.query("SELECT table_key, lower_bound::text FROM control.partition_registry         WHERE state='ATTACHED' AND lower_bound IS NOT NULL ORDER BY table_key, lower_bound", &[])
+        .map(|rows| rows.into_iter().map(|r| (r.get(0), r.get(1))).collect())
+        .map_err(|_| fail("cannot read partition months"))
+}
+
+fn scratch_check(
+    dump: &Path,
+    versions: &[(String, String)],
+    months: &[(String, String)],
+    tables: &BTreeMap<String, Vec<String>>,
+    expected: &BTreeMap<String, i64>,
+    credential: Option<restricted::Admission>,
+) -> Result<()> {
+    let path = Path::new("/tmp").join(format!("hxdr-{}", Uuid::new_v4()));
+    private_dir(&path)?;
+    let root = Directory(path);
+    let data = root.0.join("data");
+    checked(
+        tool("initdb").arg("-D").arg(&data).args([
+            "--username=postgres",
+            "--auth=trust",
+            "--locale-provider=libc",
+            "--lc-collate=en_US.utf8",
+            "--lc-ctype=en_US.utf8",
+        ]),
+        "scratch initdb",
+    )?;
+    let scratch = Scratch { root, data };
+    checked(
+        tool("pg_ctl")
+            .arg("-D")
+            .arg(&scratch.data)
+            .arg("-l")
+            .arg(scratch.root.0.join("postgres.log"))
+            .arg("-o")
+            .arg(format!(
+                "-h '' -k {} -c timezone=UTC",
+                scratch.root.0.display()
+            ))
+            .args(["-w", "-t", "25", "start"]),
+        "scratch pg_ctl start",
+    )?;
+    let socket = &scratch.root.0;
+    let mut db = prepare_scratch_schema(socket, versions, months)?;
+    if credential.is_some() {
+        check_toc(dump, &toc_scope(&mut db, tables)?)?;
+        db.batch_execute(
+            "COMMENT ON DATABASE humaux_thread_ci_candidate IS 'humaux-dr-01b-scratch'",
+        )
+        .map_err(|_| fail("cannot attest disposable credential scratch"))?;
+    }
+    checked(
+        pg_tool("pg_restore", socket, "humaux_thread_ci_candidate")
+            .args([
+                "--dbname=humaux_thread_ci_candidate",
+                "--no-password",
+                "--data-only",
+                "--disable-triggers",
+                "--exit-on-error",
+                "--single-transaction",
+            ])
+            .arg(dump),
+        "scratch pg_restore",
+    )?;
+    apply_set_null(&mut db, tables)?;
+    audit_foreign_keys(&mut db, tables)?;
+    if &counts(&mut db, tables)? != expected {
+        return Err(fail("scratch counts differ from exported snapshot"));
+    }
+    if let Some(credential) = credential {
+        credential.import(&mut db)?;
+    }
+    Ok(())
+}
+
+fn apply_set_null(db: &mut Client, tables: &BTreeMap<String, Vec<String>>) -> Result<()> {
+    for (table, columns) in tables {
+        if columns.is_empty() {
+            continue;
+        }
+        let assignments = columns
+            .iter()
+            .map(|col| format!("{col}=NULL"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let populated = columns
+            .iter()
+            .map(|col| format!("{col} IS NOT NULL"))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        db.batch_execute(&format!(
+            "UPDATE {table} SET {assignments} WHERE {populated}"
+        ))
+        .map_err(|_| fail(format!("scratch set_null failed for {table}")))?;
+    }
+    Ok(())
+}
+
+fn prepare_scratch_schema(
+    socket: &Path,
+    versions: &[(String, String)],
+    months: &[(String, String)],
+) -> Result<Client> {
+    let mut db = connect(socket, "postgres")?;
+    if db
+        .query_one("SELECT current_setting('server_version_num')::int", &[])
+        .map_err(|_| fail("cannot check scratch version"))?
+        .get::<_, i32>(0)
+        != PG_VERSION
+    {
+        return Err(fail("scratch differs from source PostgreSQL version"));
+    }
+    let binary =
+        std::env::current_exe().map_err(|_| fail("cannot resolve maintenance executable"))?;
+    let mut migrate = pg_tool(
+        binary
+            .to_str()
+            .ok_or_else(|| fail("invalid maintenance path"))?,
+        socket,
+        "postgres",
+    );
+    migrate
+        .args(["migrate", "--dev-placeholder-roles", "--dsn"])
+        .arg(format!(
+            "host={} user=postgres dbname=postgres",
+            socket.display()
+        ));
+    checked(&mut migrate, "scratch migrate")?;
+    if migrations(&mut db)? != versions {
+        return Err(fail("scratch migration checksums differ from source"));
+    }
+    for (key, month) in months {
+        db.query_one(
+            "SELECT control.partition_create_month($1, $2::text::timestamptz)",
+            &[key, month],
+        )
+        .map_err(|_| fail("cannot reproduce source partition month"))?;
+    }
+    let schema = socket.join("schema.dump");
+    checked(
+        pg_tool("pg_dump", socket, "postgres")
+            .args([
+                "--schema-only",
+                "--format=custom",
+                "--no-password",
+                "--file",
+            ])
+            .arg(&schema),
+        "dump migrated scratch schema",
+    )?;
+    // The seeded migration database is the schema authority.
+    db.batch_execute("CREATE DATABASE humaux_thread_ci_candidate")
+        .map_err(|_| fail("cannot create empty scratch destination"))?;
+    let db = connect(socket, "humaux_thread_ci_candidate")?;
+    checked(
+        pg_tool("pg_restore", socket, "humaux_thread_ci_candidate")
+            .args([
+                "--dbname=humaux_thread_ci_candidate",
+                "--schema-only",
+                "--no-password",
+                "--exit-on-error",
+                "--single-transaction",
+            ])
+            .arg(&schema),
+        "restore migrated scratch schema",
+    )?;
+    Ok(db)
+}
+
+struct Scratch {
+    root: Directory,
+    data: PathBuf,
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        if self.data.join("postmaster.pid").exists()
+            && checked(
+                tool("pg_ctl").arg("-D").arg(&self.data).args([
+                    "-w",
+                    "-t",
+                    "25",
+                    "-m",
+                    "immediate",
+                    "stop",
+                ]),
+                "scratch pg_ctl stop",
+            )
+            .is_err()
+        {
+            eprintln!("DR-01a scratch postmaster did not stop cleanly");
+        }
+    }
+}
+
+fn audit_foreign_keys(db: &mut Client, tables: &BTreeMap<String, Vec<String>>) -> Result<()> {
+    let names: Vec<_> = tables.keys().cloned().collect();
+    let constraints = db.query(
+        "SELECT c.conname::text, format('%I.%I', sn.nspname, s.relname), format('%I.%I', pn.nspname, p.relname),          string_agg(format('src.%I = dst.%I', sa.attname, pa.attname), ' AND '),          string_agg(format('src.%I IS NOT NULL', sa.attname),            CASE WHEN c.confmatchtype='f' THEN ' OR ' ELSE ' AND ' END)          FROM pg_constraint c JOIN pg_class s ON s.oid=c.conrelid JOIN pg_namespace sn ON sn.oid=s.relnamespace          JOIN pg_class p ON p.oid=c.confrelid JOIN pg_namespace pn ON pn.oid=p.relnamespace          CROSS JOIN LATERAL unnest(c.conkey,c.confkey) AS keys(src,dst)          JOIN pg_attribute sa ON sa.attrelid=s.oid AND sa.attnum=keys.src          JOIN pg_attribute pa ON pa.attrelid=p.oid AND pa.attnum=keys.dst          WHERE c.contype='f' AND (sn.nspname || '.' || s.relname)=ANY($1)          GROUP BY c.oid, c.conname, c.confmatchtype, sn.nspname, s.relname, pn.nspname, p.relname", &[&names],
+    ).map_err(|_| fail("cannot inspect scratch foreign keys"))?;
+    for row in constraints {
+        let name: String = row.get(0);
+        let src: String = row.get(1);
+        let dst: String = row.get(2);
+        let join: String = row.get(3);
+        let populated: String = row.get(4);
+        let sql = format!(
+            "SELECT EXISTS (SELECT 1 FROM {src} src WHERE ({populated})                            AND NOT EXISTS (SELECT 1 FROM {dst} dst WHERE {join}))"
+        );
+        if db
+            .query_one(&sql, &[])
+            .map_err(|_| fail(format!("cannot audit scratch FK {name}")))?
+            .get(0)
+        {
+            return Err(fail(format!("scratch orphan violates {name}")));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::apply_set_null;
+    use std::collections::BTreeMap;
+
+    use humaux_testkit::{ExternalDep, disposable::require_disposable, skip_or_fail};
+    use postgres::{Client, NoTls};
+
+    #[test]
+    fn set_null_clears_the_real_candidate_tuple_in_one_update() {
+        let Ok(dsn) = std::env::var("HUMAUX_TEST_PG_DSN") else {
+            skip_or_fail(
+                "set_null_clears_the_real_candidate_tuple_in_one_update",
+                "HUMAUX_TEST_PG_DSN",
+                ExternalDep::Postgres,
+            );
+            return;
+        };
+        // dep: PostgreSQL(owner) — read the production CHECK from the disposable PG schema.
+        let mut db = Client::connect(&dsn, NoTls).expect("connect to disposable PG");
+        require_disposable(&mut db).expect("disposable PG guard");
+        let constraint: String = db
+            .query_one(
+                "SELECT pg_get_constraintdef(oid) FROM pg_constraint
+             WHERE conname='contribution_candidates_reasoning_binding_pair'
+               AND conrelid='staging.contribution_candidates'::regclass",
+                &[],
+            )
+            .expect("migrated candidate CHECK")
+            .get(0);
+        db.batch_execute(&format!(
+            "CREATE TEMP TABLE r42_candidate (
+                binding_id uuid, binding_version bigint, model_call_id uuid, {constraint}
+             );
+             INSERT INTO r42_candidate VALUES (uuidv7(), 1, uuidv7());"
+        ))
+        .expect("fixture admits the all-present tuple");
+        let tables = BTreeMap::from([(
+            "r42_candidate".to_owned(),
+            ["binding_id", "binding_version", "model_call_id"]
+                .map(str::to_owned)
+                .to_vec(),
+        )]);
+        apply_set_null(&mut db, &tables).unwrap_or_else(|_| {
+            panic!("R42 original candidate CHECK refused a partially cleared tuple")
+        });
+        let cleared: bool = db.query_one(
+            "SELECT binding_id IS NULL AND binding_version IS NULL AND model_call_id IS NULL FROM r42_candidate", &[],
+        ).expect("read candidate tuple").get(0);
+        assert!(cleared, "all three route fields must be cleared");
+    }
+}

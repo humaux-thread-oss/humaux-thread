@@ -385,6 +385,9 @@ pub async fn link_key(
     Ok(row)
 }
 
+pub type SubjectStoreFactory = for<'a> fn(&'a RuntimeDbPool) -> PostgresSubjectStore<'a>;
+pub const SUBJECT_STORE_FACTORY: SubjectStoreFactory = |pool| PostgresSubjectStore::new(pool);
+
 /// PG implementation of the §6.1.3 subject registry boundary (ADR-0130).
 pub struct PostgresSubjectStore<'a> {
     pool: &'a RuntimeDbPool,

@@ -1082,7 +1082,12 @@ async fn revoke(
     if client.is_empty() || token.is_empty() {
         return refusal(OAuthReason::CLIENT_UNKNOWN);
     }
-    match state.ports.exchange.revoke_refresh(client, token).await {
+    match state
+        .ports
+        .exchange
+        .revoke_token(&state.config.keys, client, token)
+        .await
+    {
         Ok(()) => StatusCode::OK.into_response(),
         Err(code) => server_failure(code),
     }
@@ -1095,6 +1100,9 @@ async fn token(
     let params = Params(form.map_or_else(|_| vec![], |Form(values)| values));
     let result = match params.get("grant_type") {
         Some("refresh_token") => {
+            let Ok(resource) = params.single("resource") else {
+                return refusal(OAuthReason::REFRESH_RESOURCE_MISMATCH);
+            };
             state
                 .ports
                 .exchange
@@ -1102,13 +1110,17 @@ async fn token(
                     &state.config.policy(),
                     RefreshRequest {
                         client_id: params.get("client_id").unwrap_or_default(),
-                        resource: params.get("resource"),
+                        resource,
                     },
                     params.get("refresh_token"),
                 )
                 .await
         }
         _ => {
+            // RFC 8707 §2.2: each token here is usable at exactly one resource.
+            if params.single("resource").is_err() {
+                return refusal(OAuthReason::CODE_RESOURCE_MISMATCH);
+            }
             state
                 .ports
                 .exchange

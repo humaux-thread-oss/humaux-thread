@@ -1,5 +1,5 @@
 //! `application::oauth_exchange` — M02 token exchange use cases and transactional credential store port.
-//! Depends-on: crates=[async-trait, hex, humaux-domain, rand, serde_json, sha2, time, uuid]; services=[]; env=[]; modules=[application::cimd, application::oauth, application::session, domain::error, domain::identity, domain::ids]
+//! Depends-on: crates=[async-trait, hex, humaux-domain, rand, serde_json, sha2, time, uuid]; services=[]; env=[]; modules=[application::cimd, application::oauth, application::session, application::signed_token, domain::error, domain::identity, domain::ids]
 //! Called-by: [adapters::entitlement_repo, adapters::oauth_repo, application::api_key, application::auth, application::bearer, gateway::bootstrap, gateway::oauth_http, tests]
 //! Invariants: [precheck before consume; spent codes and revoking refusals commit; refresh checks the live policy and groups of its exact grant before committing]
 //! Spec: ADR-0130; ADR-0137; §73.5; §78.1; M02 D3/D4.
@@ -12,6 +12,7 @@ use crate::oauth::{
     ValidatedClientId,
 };
 use crate::session::{SessionPolicy, VerifiedSession};
+use crate::signed_token::TokenKeys;
 use humaux_domain::{
     error::ErrorCode,
     identity::{AuthorizationScope, BoundedSet, PrincipalId},
@@ -350,8 +351,31 @@ impl OAuthExchange {
         txn.lookup_client(client_id).await
     }
 
-    pub async fn revoke_refresh(&self, client: &str, token: &str) -> Result<(), ErrorCode> {
-        revoke_refresh(self.store.as_ref(), client, token).await
+    /// RFC 7009 §2.1: the token type hint is advisory.
+    pub async fn revoke_token(
+        &self,
+        keys: &TokenKeys,
+        client: &str,
+        token: &str,
+    ) -> Result<(), ErrorCode> {
+        let mut txn = self.store.begin_exchange().await?;
+        let access = keys
+            .verify(&oauth::ACCESS_TOKEN_LABEL, token)
+            .ok()
+            .and_then(|payload| oauth::parse_access_token_payload(&payload));
+        let grant = match access {
+            Some(access) => (access.client_id == client
+                && access.expires_at > OffsetDateTime::now_utc())
+            .then_some(access.grant_id),
+            None => {
+                txn.refresh_grant(&SecretHash::of_secret(token), client)
+                    .await?
+            }
+        };
+        if let Some(grant) = grant {
+            txn.revoke_grant(grant, RevokeReason::UserRequest).await?;
+        }
+        txn.commit().await
     }
 
     pub async fn exchange_code(
@@ -563,22 +587,6 @@ pub async fn persist_consent_code(
     Ok(Some(code))
 }
 
-/// Revoke a refresh token and its grant, with no observable difference for an unknown token.
-pub async fn revoke_refresh(
-    store: &(impl ExchangeStore + ?Sized),
-    client: &str,
-    token: &str,
-) -> Result<(), ErrorCode> {
-    let mut txn = store.begin_exchange().await?;
-    if let Some(grant) = txn
-        .refresh_grant(&SecretHash::of_secret(token), client)
-        .await?
-    {
-        txn.revoke_grant(grant, RevokeReason::UserRequest).await?;
-    }
-    txn.commit().await
-}
-
 async fn spent(
     txn: Box<dyn ExchangeTransaction>,
     reason: OAuthReason,
@@ -711,8 +719,10 @@ pub async fn refresh_token(
         .await?,
     );
     let grant = match fact {
-        RotationFact::Rotated { grant_id, .. } => txn.lookup_grant(grant_id).await?,
-        _ => None,
+        RotationFact::Rotated { grant_id, .. } | RotationFact::ReuseDetected { grant_id, .. } => {
+            txn.lookup_grant(grant_id).await?
+        }
+        RotationFact::Rejected => None,
     };
     let view = grant.as_ref().map(GrantRecord::view);
     let now = OffsetDateTime::now_utc();

@@ -145,6 +145,29 @@ owner = "M05"
 basis = "map:202; D1 principle"
 reason = "tenant flag whose default is deny; a restore falls back to the safe default and the tenant re-opts in"
 
+["control.erasure_ledger"]
+class = "KNOWLEDGE"
+owner = "M19"
+basis = "ADR-0092 D-F; ADR-0121 D-E"
+
+["control.erasure_journal_v2"]
+class = "EXCLUDED"
+owner = "M19"
+basis = "ADR-0092 D-F; ADR-0121 D-E"
+reason = "authoritative replay journal independently retained and authenticated against backup and cutover checkpoints"
+
+["control.erasure_journal_v2_head"]
+class = "EXCLUDED"
+owner = "M19"
+basis = "ADR-0092 D-F; ADR-0121 D-E"
+reason = "source-side committed checkpoint, pinned independently of the artifact on restore"
+
+["control.erasure_replay_checkpoint"]
+class = "EXCLUDED"
+owner = "M19"
+basis = "ADR-0092 D-C; ADR-0121 D-E"
+reason = "scratch-only restore verification state seeded independently of the C7 candidate"
+
 ["control.email_challenges"]
 class = "EXCLUDED"
 owner = "M02"
@@ -536,6 +559,11 @@ class = "EXCLUDED"
 owner = "M18"
 basis = "M18:156; D1"
 reason = "ephemeral coordination state (D1)"
+
+["coord.startup_read_slots"]
+class = "KNOWLEDGE"
+owner = "M18"
+basis = "ADR-0142 H2; consumed startup sequences must survive restore"
 
 ["coord.task_customer_bindings"]
 class = "KNOWLEDGE"
@@ -1090,6 +1118,11 @@ basis = "M07:47; D1"
 class = "KNOWLEDGE"
 owner = "M06"
 basis = "M06:46; D1"
+
+["private.memory_version_anchors"]
+class = "KNOWLEDGE"
+owner = "M19"
+basis = "ADR-0092 D-A; irreversible version gap and FK closure for memory_records.superseded_by"
 
 ["private.note_heads"]
 class = "KNOWLEDGE"

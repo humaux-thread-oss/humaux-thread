@@ -1,0 +1,23 @@
+name: Host E2E artifact
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  artifact:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build Linux ARM64 release binaries
+        run: bash deploy/host-e2e/build-artifact.sh "$RUNNER_TEMP/host-e2e-artifact"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: host-e2e-linux-arm64-${{ github.sha }}
+          path: ${{ runner.temp }}/host-e2e-artifact/
+          retention-days: 3
+          if-no-files-found: error

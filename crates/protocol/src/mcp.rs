@@ -1,7 +1,7 @@
 //! `protocol::mcp` — Native MCP codec and shared stateless HTTP/application boundary.
 //! Depends-on: crates=[async-trait, axum, humaux-domain, rmcp, serde, serde_json, uuid]; services=[]; env=[];
 //!   modules=[domain::error, protocol::error_map, protocol::mcp_catalog, protocol::mcp_legacy, protocol::mcp_profile]
-//! Called-by: [gateway::bootstrap, gateway::guard, gateway::mcp_application, gateway::recall, protocol::mcp_catalog, protocol::mcp_legacy, protocol::mcp_profile, tests]
+//! Called-by: [gateway::bootstrap, gateway::guard, gateway::mcp_application, gateway::recall, protocol::mcp_catalog, protocol::mcp_legacy, protocol::mcp_profile, tests, xtask::contract_impact]
 //! Invariants: [Retry-After is restricted to limiter capacity refusals (§67.2; ADR-0100)]
 //! Spec: Baseline §33, §67.2; ADR-0100, ADR-0125 D1
 //!
@@ -33,7 +33,7 @@ use axum::{
     },
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{any_service, get},
+    routing::{MethodRouter, any_service, get},
 };
 use humaux_domain::error::ErrorCode;
 use rmcp::{
@@ -60,6 +60,25 @@ use crate::{
 
 const NATIVE_PROTOCOL: ProtocolVersion = ProtocolVersion::V_2026_07_28;
 const RESOURCE_METADATA_ROOT: &str = "/.well-known/oauth-protected-resource";
+pub const HOST_STARTUP_NATIVE: &str = "/startup/v1";
+pub const HOST_STARTUP_LEGACY: &str = "/startup/v1/legacy";
+
+pub fn host_startup_response(result: Result<Value, ErrorCode>) -> Response {
+    let (status, value) = match result {
+        Ok(value) => (StatusCode::OK, value),
+        Err(code) => (
+            StatusCode::from_u16(error_map::lookup(code).http_status)
+                .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+            json!({"error": code.as_str()}),
+        ),
+    };
+    (
+        status,
+        [(CONTENT_TYPE, "application/json")],
+        value.to_string(),
+    )
+        .into_response()
+}
 
 /// Exact audience and discovery path for each MCP transport.
 #[derive(Clone, Copy)]
@@ -220,6 +239,7 @@ pub struct McpHttpContext {
     forwarded: Option<String>,
     raw_arguments: Option<Arc<RawValue>>,
     capacity_denied: Arc<AtomicBool>,
+    request_key_retired: Arc<AtomicBool>,
     expected_resource: Option<Arc<str>>,
     insufficient_scope: Arc<OnceLock<&'static str>>,
 }
@@ -228,6 +248,15 @@ impl McpHttpContext {
     /// Mark a limiter capacity refusal for the §67.2 / ADR-0100 transport retry hint.
     pub fn mark_capacity_denied(&self) {
         self.capacity_denied.store(true, Ordering::Release);
+    }
+
+    pub fn mark_request_key_retired(&self) -> ErrorCode {
+        self.request_key_retired.store(true, Ordering::Release);
+        ErrorCode::Conflict
+    }
+
+    pub fn request_key_retired(&self) -> bool {
+        self.request_key_retired.load(Ordering::Acquire)
     }
 
     pub fn request_id(&self) -> Uuid {
@@ -278,6 +307,13 @@ pub struct McpToolArguments<'a> {
 }
 
 impl<'a> McpToolArguments<'a> {
+    pub fn from_local_json(decoded: &'a JsonObject, raw_json: &'a RawValue) -> Self {
+        Self {
+            decoded,
+            raw_json: Some(raw_json),
+        }
+    }
+
     pub fn decoded(&self) -> &'a JsonObject {
         self.decoded
     }
@@ -333,6 +369,7 @@ pub struct McpHttpConfig {
     max_request_body_bytes: usize,
     oauth_issuer: Option<String>,
     legacy_enabled: bool,
+    startup: Option<MethodRouter>,
 }
 
 impl McpHttpConfig {
@@ -350,6 +387,7 @@ impl McpHttpConfig {
             max_request_body_bytes,
             oauth_issuer: None,
             legacy_enabled: false,
+            startup: None,
         })
     }
 
@@ -364,6 +402,12 @@ impl McpHttpConfig {
     #[must_use]
     pub fn with_legacy_enabled(mut self, enabled: bool) -> Self {
         self.legacy_enabled = enabled;
+        self
+    }
+
+    #[must_use]
+    pub fn with_host_startup(mut self, handler: MethodRouter) -> Self {
+        self.startup = Some(handler);
         self
     }
 
@@ -401,6 +445,42 @@ impl McpAdapter {
         }
     }
 
+    fn startup_router(&self) -> Router {
+        if let Some(handler) = &self.config.startup
+            && self.config.oauth_issuer.is_some()
+        {
+            let startup = self.host_startup_route(
+                HOST_STARTUP_NATIVE,
+                McpResourceRoute::Native,
+                handler.clone(),
+            );
+            if self.config.legacy_enabled {
+                return startup.merge(self.host_startup_route(
+                    HOST_STARTUP_LEGACY,
+                    McpResourceRoute::Legacy,
+                    handler.clone(),
+                ));
+            }
+            return startup;
+        }
+        Router::new()
+    }
+
+    fn host_startup_route(
+        &self,
+        path: &str,
+        audience: McpResourceRoute,
+        handler: MethodRouter,
+    ) -> Router {
+        let config = BoundaryConfig {
+            startup: true,
+            ..self.boundary(audience)
+        };
+        Router::new()
+            .route(path, handler)
+            .route_layer(middleware::from_fn_with_state(config, startup_boundary))
+    }
+
     /// Mounts native MCP and, when enabled, the independent legacy resource.
     pub fn router(&self) -> Router {
         let state = self.handler_state();
@@ -420,7 +500,9 @@ impl McpAdapter {
                 self.boundary(route),
                 request_boundary,
             ));
-        let router = self.with_metadata(router, route);
+        let router = self
+            .with_metadata(router, route)
+            .merge(self.startup_router());
         if self.config.legacy_enabled {
             router.merge(self.legacy_router())
         } else {
@@ -477,6 +559,7 @@ impl McpAdapter {
             allowed_origins: self.config.allowed_origins.clone(),
             max_request_body_bytes: self.config.max_request_body_bytes,
             legacy,
+            startup: false,
             expected_resource: issuer.map(|issuer| Arc::from(route.resource(issuer))),
             metadata_url: issuer.map(|issuer| format!("{issuer}{}", route.metadata_path())),
         }
@@ -496,6 +579,7 @@ struct BoundaryConfig {
     allowed_origins: Vec<String>,
     max_request_body_bytes: usize,
     legacy: bool,
+    startup: bool,
     expected_resource: Option<Arc<str>>,
     metadata_url: Option<String>,
 }
@@ -507,6 +591,7 @@ pub(crate) struct McpRequestState {
     request_id: Uuid,
     raw_arguments: Option<Arc<RawValue>>,
     capacity_denied: Arc<AtomicBool>,
+    request_key_retired: Arc<AtomicBool>,
     http_status: Arc<AtomicU16>,
     expected_resource: Option<Arc<str>>,
     insufficient_scope: Arc<OnceLock<&'static str>>,
@@ -522,13 +607,22 @@ struct RawJsonRpcParams {
     arguments: Option<Box<RawValue>>,
 }
 
+async fn startup_boundary(config: State<BoundaryConfig>, request: Request, next: Next) -> Response {
+    let mut response = request_boundary(config, request, next).await;
+    response.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store"),
+    );
+    response
+}
+
 async fn request_boundary(
     State(config): State<BoundaryConfig>,
     request: Request,
     next: Next,
 ) -> Response {
     let is_head = request.method() == axum::http::Method::HEAD;
-    if !is_head && request.method() != axum::http::Method::POST {
+    if request.method() != axum::http::Method::POST && (!is_head || config.startup) {
         return (StatusCode::METHOD_NOT_ALLOWED, [("allow", "POST")]).into_response();
     }
     if has_ambiguous_header(request.headers()) {
@@ -536,6 +630,7 @@ async fn request_boundary(
     }
     if !is_head
         && !config.legacy
+        && !config.startup
         && request
             .headers()
             .get("mcp-protocol-version")
@@ -560,15 +655,16 @@ async fn request_boundary(
     let status = Arc::new(AtomicU16::new(StatusCode::OK.as_u16()));
     let capacity_denied = Arc::new(AtomicBool::new(false));
     let insufficient_scope = Arc::new(OnceLock::new());
-    let mut request_state = McpRequestState {
+    let request_state = McpRequestState {
         request_id: Uuid::now_v7(),
         raw_arguments: None,
         http_status: status.clone(),
         capacity_denied: capacity_denied.clone(),
+        request_key_retired: Arc::new(AtomicBool::new(false)),
         expected_resource: config.expected_resource.clone(),
         insufficient_scope: insufficient_scope.clone(),
     };
-    let mut context = match http_context(&parts, &request_state) {
+    let context = match http_context(&parts, &request_state) {
         Ok(context) => context,
         Err(_) => return StatusCode::BAD_REQUEST.into_response(),
     };
@@ -580,33 +676,18 @@ async fn request_boundary(
     if let Some(response) = boundary_access_response(&config, &context, is_head, has_bearer).await {
         return response;
     }
-    if config.legacy {
-        let message = match mcp_legacy::decode(&parts.headers, &bytes) {
-            Ok(message) => message,
-            Err(status) => return status.into_response(),
-        };
-        parts.extensions.insert(message);
-    }
-    let raw_request = serde_json::from_slice::<RawJsonRpcRequest>(&bytes);
-    if config.legacy && raw_request.is_err() {
-        return StatusCode::BAD_REQUEST.into_response();
-    }
-    request_state.raw_arguments = raw_request
-        .ok()
-        .and_then(|request| request.params.and_then(|params| params.arguments))
-        .map(Arc::from);
-    if !config.legacy && !has_required_native_metadata(&bytes) {
-        return StatusCode::BAD_REQUEST.into_response();
-    }
-    if config.legacy {
-        context.raw_arguments = request_state.raw_arguments.clone();
+    if config.startup {
         parts.extensions.insert(context);
+    } else if let Err(status) =
+        attach_rpc_payload(&mut parts, &bytes, context, request_state, config.legacy)
+    {
+        return status.into_response();
     }
-    parts.extensions.insert(request_state);
     let mut response = next
         .run(Request::from_parts(parts, Body::from(bytes)))
         .await;
-    if let Ok(status) = StatusCode::from_u16(status.load(Ordering::Acquire))
+    if !config.startup
+        && let Ok(status) = StatusCode::from_u16(status.load(Ordering::Acquire))
         && (!config.legacy || status != StatusCode::OK)
     {
         *response.status_mut() = status;
@@ -617,6 +698,34 @@ async fn request_boundary(
         has_bearer,
         insufficient_scope.get().copied(),
     )
+}
+
+fn attach_rpc_payload(
+    parts: &mut Parts,
+    bytes: &[u8],
+    mut context: McpHttpContext,
+    mut state: McpRequestState,
+    legacy: bool,
+) -> Result<(), StatusCode> {
+    if legacy {
+        parts
+            .extensions
+            .insert(mcp_legacy::decode(&parts.headers, bytes)?);
+    }
+    let raw = serde_json::from_slice::<RawJsonRpcRequest>(bytes);
+    if legacy && raw.is_err() || !legacy && !has_required_native_metadata(bytes) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    state.raw_arguments = raw
+        .ok()
+        .and_then(|request| request.params.and_then(|params| params.arguments))
+        .map(Arc::from);
+    if legacy {
+        context.raw_arguments = state.raw_arguments.clone();
+        parts.extensions.insert(context);
+    }
+    parts.extensions.insert(state);
+    Ok(())
 }
 
 async fn boundary_access_response(
@@ -836,6 +945,7 @@ fn http_context(parts: &Parts, state: &McpRequestState) -> Result<McpHttpContext
         forwarded: single_header(&parts.headers, "forwarded")?,
         raw_arguments: state.raw_arguments.clone(),
         capacity_denied: state.capacity_denied.clone(),
+        request_key_retired: state.request_key_retired.clone(),
         expected_resource: state.expected_resource.clone(),
         insufficient_scope: state.insufficient_scope.clone(),
     })
@@ -939,6 +1049,19 @@ impl HandlerState {
                     CallToolResult::success(blocks)
                 };
                 result.structured_content = Some(output.structured_content);
+                Ok(result)
+            }
+            Err(ErrorCode::Conflict) if state.request_key_retired.load(Ordering::Acquire) => {
+                const MESSAGE: &str = "Request key retired.";
+                state.http_status.store(
+                    error_map::lookup(ErrorCode::Conflict).http_status,
+                    Ordering::Release,
+                );
+                let mut result = CallToolResult::error(vec![ContentBlock::text(MESSAGE)]);
+                result.structured_content = Some(serde_json::json!({
+                    "code": ErrorCode::Conflict.as_str(),
+                    "message": MESSAGE,
+                }));
                 Ok(result)
             }
             Err(code) => match error_map::lookup(code).mcp_error {

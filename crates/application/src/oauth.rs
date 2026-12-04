@@ -1070,24 +1070,32 @@ pub fn decide_refresh(
         RotationFact::ReuseDetected {
             grant_id,
             family_id,
-        } => {
-            return deny(
-                OAuthReason::REFRESH_REUSED,
-                Some(Revocation {
-                    grant_id,
-                    family_id: Some(family_id),
-                    cause: RevokeCause::RefreshReuse,
-                }),
-            );
-        }
+        } => (grant_id, family_id, None),
         RotationFact::Rotated {
             grant_id,
             family_id,
             expires_at,
-        } => (grant_id, family_id, expires_at),
+        } => (grant_id, family_id, Some(expires_at)),
     };
     let Some(grant) = grant else {
         return deny(OAuthReason::GRANT_CLOSED, None);
+    };
+    // RFC 9700 §4.14.2: check both bindings before allowing a replay to close the grant.
+    if request.client_id != grant.client_id {
+        return deny(OAuthReason::REFRESH_CLIENT_MISMATCH, None);
+    }
+    if request.resource.is_some_and(|r| r != grant.resource) {
+        return deny(OAuthReason::REFRESH_RESOURCE_MISMATCH, None);
+    }
+    let Some(expires_at) = expires_at else {
+        return deny(
+            OAuthReason::REFRESH_REUSED,
+            Some(Revocation {
+                grant_id,
+                family_id: Some(family_id),
+                cause: RevokeCause::RefreshReuse,
+            }),
+        );
     };
     if let Err(failure) = check_grant(grant, now) {
         let revoke = failure.revoke.map(|cause| Revocation {
@@ -1100,9 +1108,6 @@ pub fn decide_refresh(
             revoke,
         };
     }
-    if request.client_id != grant.client_id {
-        return deny(OAuthReason::REFRESH_CLIENT_MISMATCH, None);
-    }
     if !policy.allows_resource(grant.resource) {
         return deny(
             OAuthReason::RESOURCE_UNKNOWN,
@@ -1112,9 +1117,6 @@ pub fn decide_refresh(
                 cause: RevokeCause::ResourceDisabled,
             }),
         );
-    }
-    if request.resource.is_some_and(|r| r != grant.resource) {
-        return deny(OAuthReason::REFRESH_RESOURCE_MISMATCH, None);
     }
     RefreshDecision::Issue {
         family_id,
@@ -1759,26 +1761,19 @@ mod tests {
             grant_id: id(10),
             family_id: id(11),
         };
-        // The grant row is irrelevant to the verdict: reuse revokes even when the grant looks healthy.
-        for grant_row in [Some(grant(&scopes)), None] {
-            assert_eq!(
-                decide_refresh(
-                    fact,
-                    grant_row.as_ref(),
-                    &refresh_request(),
-                    at(1),
-                    &fx.policy()
-                ),
-                RefreshDecision::Deny {
-                    refusal: OAuthRefusal::of(OAuthReason::REFRESH_REUSED),
-                    revoke: Some(Revocation {
-                        grant_id: id(10),
-                        family_id: Some(id(11)),
-                        cause: RevokeCause::RefreshReuse,
-                    }),
-                }
-            );
-        }
+        let mut grant = grant(&scopes);
+        grant.revoked_at = Some(at(1));
+        assert_eq!(
+            decide_refresh(fact, Some(&grant), &refresh_request(), at(1), &fx.policy()),
+            RefreshDecision::Deny {
+                refusal: OAuthRefusal::of(OAuthReason::REFRESH_REUSED),
+                revoke: Some(Revocation {
+                    grant_id: id(10),
+                    family_id: Some(id(11)),
+                    cause: RevokeCause::RefreshReuse,
+                }),
+            }
+        );
     }
 
     #[test]

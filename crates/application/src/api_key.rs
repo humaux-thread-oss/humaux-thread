@@ -1,6 +1,6 @@
 //! `application::api_key` — API credential validation policy (§73.5; ADR-0059 D-H).
 //! Depends-on: crates=[hmac, humaux-domain, sha2, async-trait, time]; services=[]; env=[]; modules=[application::bearer, application::oauth_exchange, domain::network, domain::error, domain::identity, domain::ids]
-//! Called-by: [tests, adapters::credential_repo, application::auth, gateway::auth, gateway::route_cache]
+//! Called-by: [tests, adapters::credential_repo, adapters::oauth_repo, application::auth, gateway::auth, gateway::route_cache]
 //! Invariants: [caller-supplied clock and peppers; current pepper precedes previous]
 //! Spec: §73.5; ADR-0130
 
@@ -331,6 +331,14 @@ impl VerifiedCredential {
     /// to this value; routing must not widen a workspace-bound key to its tenant.
     pub fn bound_workspace_id(&self) -> Option<WorkspaceId> {
         self.workspace_id
+    }
+
+    pub fn workspace_read_only_pat(&self) -> Option<WorkspaceId> {
+        self.workspace_id.filter(|_| {
+            self.authorization.user_id().is_some()
+                && self.scopes.len() == 1
+                && self.scopes.contains(&CredentialScope::ContextRead)
+        })
     }
 
     /// Authorizes one operation and only narrows the database-derived scope.

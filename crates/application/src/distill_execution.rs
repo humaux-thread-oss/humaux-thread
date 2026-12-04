@@ -1,5 +1,5 @@
 //! `application::distill_execution` — Claimed-job Distill use case (§16.1.1; ADR-0058; ADR-0130 D2/D7a).
-//! Depends-on: crates=[async-trait, humaux-domain, rand, serde_json, time, uuid]; services=[]; env=[]; modules=[application::consolidate, domain::affect, domain::authority, domain::error, domain::memory]
+//! Depends-on: crates=[async-trait, humaux-domain, rand, serde_json, time, unicode-normalization, uuid]; services=[]; env=[]; modules=[application::consolidate, domain::affect, domain::authority, domain::error, domain::memory]
 //! Called-by: [adapters::derived_job_lease, adapters::distill_reasoner, adapters::distill_repo, adapters::jobs, private-worker::bootstrap, private-worker::distill, private-worker::main, private-worker::route_providers, tests]
 //! Invariants: [provider attempts are admitted before sending; result persistence owns one fenced transaction]
 //! Spec: §16.1.1; ADR-0058; ADR-0130
@@ -1244,8 +1244,12 @@ async fn write_leg<R: DistillPorts>(
     }
 }
 
-/// Existing Distill value projection (§10.1 / §16.1.1).
+/// Canonical Distill content for publication and selective erasure retries (ADR-0092 D-A).
 pub fn memory_content(text: &str) -> Value {
+    use unicode_normalization::UnicodeNormalization;
+
+    let normalized = text.nfc().collect::<String>();
+    let text = normalized.split_whitespace().collect::<Vec<_>>().join(" ");
     serde_json::json!({
         "title": text.chars().take(80).collect::<String>(),
         "key_claim": text,

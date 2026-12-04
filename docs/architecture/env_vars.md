@@ -84,8 +84,10 @@ modules:
 - `maintenance::tests::backup`
 - `maintenance::tests::drill`
 - `maintenance::tests::exit_codes`
+- `maintenance::tests::knowledge_export`
 - `maintenance::tests::onboarding`
 - `maintenance::tests::reasoning_routes`
+- `maintenance::tests::restore_erasure`
 - `maintenance::tests::support::containers`
 - `maintenance::tests::support::throwaway`
 
@@ -217,6 +219,7 @@ modules:
 - `maintenance::tests::support::throwaway`
 - `projection::tests::no_handwritten_filter_scan`
 - `protocol::edge`
+- `protocol::tests::mcp_http`
 - `protocol::tests::note_kind_contract`
 - `retrieval-provider::tests::contract_tests`
 - `retrieval::tests::planner_predicate_eval`
@@ -242,6 +245,7 @@ modules:
 - `xtask::schedule_register`
 - `xtask::serial_lane`
 - `xtask::soak`
+- `xtask::tests::version`
 - `xtask::threshold_shape`
 
 ### `CARGO_PKG_NAME`
@@ -374,6 +378,7 @@ modules:
 - registry: raw
 
 kind:
+- child
 - runtime
 
 processes:
@@ -383,6 +388,37 @@ modules:
 - `xtask::architecture_check`
 - `xtask::contract_impact`
 - `xtask::schedule_register`
+- `xtask::tests::version`
+
+### `GITHUB_EVENT_NAME`
+- witness: literal
+- registry: raw
+
+kind:
+- child
+- runtime
+
+processes:
+- process(cargo-xtask)
+
+modules:
+- `xtask::contract_impact`
+- `xtask::tests::version`
+
+### `GITHUB_EVENT_PATH`
+- witness: literal
+- registry: raw
+
+kind:
+- child
+- runtime
+
+processes:
+- process(cargo-xtask)
+
+modules:
+- `xtask::contract_impact`
+- `xtask::tests::version`
 
 ### `GITLEAKS_CONFIG`
 - witness: literal
@@ -1202,6 +1238,21 @@ processes:
 
 modules:
 - `maintenance::tests::drill`
+
+### `HUMAUX_ERASURE_JOURNAL_DIR`
+- witness: literal
+- registry: raw
+
+kind:
+- child
+- runtime
+
+processes:
+- process(humaux-maintenance)
+
+modules:
+- `maintenance::serve`
+- `maintenance::tests::restore_erasure`
 
 ### `HUMAUX_GATEWAY_A`
 - witness: literal
@@ -2284,6 +2335,7 @@ modules:
 - `adapters::tests::support::g8031_snapshot_fixture`
 - `adapters::tests::support::operation_receipt_fixture`
 - `gateway::bootstrap`
+- `gateway::tests::mcp_forget`
 - `gateway::tests::mcp_gateway`
 - `gateway::tests::ops_listener`
 - `gateway::tests::query_embedding_rpc`
@@ -2293,6 +2345,7 @@ modules:
 - `gateway::tests::singleton`
 - `maintenance::deploy_check`
 - `maintenance::rls_check`
+- `maintenance::tests::restore_erasure`
 - `xtask::dep_map`
 - `xtask::e2e_onboard`
 - `xtask::serial_lane`
@@ -2409,6 +2462,7 @@ modules:
 - `gateway::bootstrap`
 - `gateway::tests::mcp_gateway`
 - `maintenance::serve`
+- `maintenance::tests::restore_erasure`
 - `maintenance::tests::serve`
 - `maintenance::tests::support::throwaway`
 - `xtask::e2e_onboard`
@@ -3521,6 +3575,7 @@ modules:
 - registry: raw
 
 kind:
+- child
 - runtime
 
 processes:
@@ -3528,6 +3583,7 @@ processes:
 
 modules:
 - `maintenance::serve`
+- `maintenance::tests::restore_erasure`
 - `maintenance::tests::serve`
 - `maintenance::tests::support::throwaway`
 
@@ -3536,6 +3592,7 @@ modules:
 - registry: raw
 
 kind:
+- child
 - runtime
 
 processes:
@@ -3543,6 +3600,7 @@ processes:
 
 modules:
 - `maintenance::serve`
+- `maintenance::tests::restore_erasure`
 - `maintenance::tests::serve`
 - `maintenance::tests::support::throwaway`
 
@@ -3629,6 +3687,7 @@ modules:
 - `adapters::tests::retrieve_read_your_writes`
 - `adapters::tests::support::a2_fixture`
 - `adapters::tests::support::operation_receipt_fixture`
+- `gateway::tests::mcp_forget`
 - `maintenance::backup`
 - `maintenance::bootstrap`
 - `maintenance::deploy_check`
@@ -3646,6 +3705,7 @@ modules:
 - `maintenance::tests::onboarding`
 - `maintenance::tests::reasoning_routes`
 - `maintenance::tests::rebuild_cli`
+- `maintenance::tests::restore_erasure`
 - `maintenance::tests::support::containers`
 - `maintenance::tests::support::throwaway`
 - `public-pool::tests::mechanism_observation`
@@ -3795,6 +3855,7 @@ processes:
 
 modules:
 - `maintenance::serve`
+- `maintenance::tests::restore_erasure`
 - `maintenance::tests::serve`
 - `maintenance::tests::support::throwaway`
 
@@ -3836,6 +3897,7 @@ processes:
 
 modules:
 - `maintenance::serve`
+- `maintenance::tests::restore_erasure`
 - `maintenance::tests::serve`
 - `maintenance::tests::support::throwaway`
 
@@ -3894,6 +3956,7 @@ processes:
 
 modules:
 - `maintenance::serve`
+- `maintenance::tests::restore_erasure`
 - `maintenance::tests::serve`
 - `maintenance::tests::support::throwaway`
 
@@ -3909,6 +3972,7 @@ processes:
 
 modules:
 - `maintenance::serve`
+- `maintenance::tests::restore_erasure`
 - `maintenance::tests::serve`
 - `maintenance::tests::support::throwaway`
 
@@ -3950,6 +4014,7 @@ processes:
 
 modules:
 - `maintenance::serve`
+- `maintenance::tests::restore_erasure`
 - `maintenance::tests::serve`
 - `maintenance::tests::support::throwaway`
 
@@ -4064,6 +4129,7 @@ processes:
 
 modules:
 - `maintenance::serve`
+- `maintenance::tests::restore_erasure`
 - `maintenance::tests::serve`
 - `maintenance::tests::support::throwaway`
 
@@ -4092,6 +4158,7 @@ processes:
 
 modules:
 - `maintenance::serve`
+- `maintenance::tests::restore_erasure`
 - `maintenance::tests::serve`
 - `maintenance::tests::support::throwaway`
 
@@ -4133,6 +4200,7 @@ processes:
 
 modules:
 - `maintenance::serve`
+- `maintenance::tests::restore_erasure`
 - `maintenance::tests::serve`
 - `maintenance::tests::support::throwaway`
 
@@ -4174,6 +4242,7 @@ processes:
 
 modules:
 - `maintenance::serve`
+- `maintenance::tests::restore_erasure`
 - `maintenance::tests::serve`
 - `maintenance::tests::support::throwaway`
 
@@ -4241,6 +4310,7 @@ processes:
 
 modules:
 - `maintenance::serve`
+- `maintenance::tests::restore_erasure`
 - `maintenance::tests::serve`
 - `maintenance::tests::support::throwaway`
 
@@ -4610,6 +4680,7 @@ processes:
 
 modules:
 - `maintenance::serve`
+- `maintenance::tests::restore_erasure`
 - `maintenance::tests::serve`
 - `maintenance::tests::support::throwaway`
 - `private-worker::main`
@@ -6318,6 +6389,18 @@ processes:
 modules:
 - `xtask::dep_map`
 
+### `HUMAUX_SEC01_FIXTURE`
+- witness: literal
+- registry: raw
+
+kind:
+- runtime
+
+processes:
+
+modules:
+- `maintenance::tests::restore_erasure`
+
 ### `HUMAUX_SERIAL_LANE_WARM_SECS`
 - witness: literal
 - registry: raw
@@ -6659,12 +6742,14 @@ modules:
 - `gateway::tests::service_credentials`
 - `gateway::tests::singleton`
 - `maintenance::bootstrap`
+- `maintenance::export`
 - `maintenance::rls_check`
 - `maintenance::switch_visible`
 - `maintenance::tests::billing_legacy_migration`
 - `maintenance::tests::billing_slot_migration`
 - `maintenance::tests::onboarding`
 - `maintenance::tests::reasoning_routes`
+- `maintenance::tests::restore_erasure`
 - `maintenance::tests::roles_hygiene`
 - `maintenance::tests::support::throwaway`
 - `maintenance::throwaway`
@@ -6772,6 +6857,30 @@ processes:
 modules:
 - `adapters::tests::contribution_scan`
 
+### `HUMAUX_TEST_S_M3_LEAK`
+- witness: literal
+- registry: raw
+
+kind:
+- runtime
+
+processes:
+
+modules:
+- `gateway::tests::oauth_flow`
+
+### `HUMAUX_TEST_S_M3_SECRETS`
+- witness: literal
+- registry: raw
+
+kind:
+- runtime
+
+processes:
+
+modules:
+- `gateway::tests::oauth_flow`
+
 ### `HUMAUX_W2_V4_DIAGNOSTIC`
 - witness: literal
 - registry: raw
@@ -6847,6 +6956,19 @@ processes:
 
 modules:
 - `xtask::dep_map`
+
+### `LC_ALL`
+- witness: literal
+- registry: raw
+
+kind:
+- child
+
+processes:
+- process(humaux-maintenance)
+
+modules:
+- `maintenance::export`
 
 ### `MINIMAX_API_KEY`
 - witness: literal
@@ -6963,12 +7085,80 @@ kind:
 
 processes:
 - process(cargo-xtask)
+- process(humaux-maintenance)
 
 modules:
+- `maintenance::export`
 - `maintenance::tests::backup`
 - `maintenance::tests::drill`
 - `maintenance::tests::measure`
 - `xtask::e2e_onboard`
+- `xtask::tests::version`
+
+### `PGCONNECT_TIMEOUT`
+- witness: literal
+- registry: raw
+
+kind:
+- child
+
+processes:
+- process(humaux-maintenance)
+
+modules:
+- `maintenance::export`
+
+### `PGDATABASE`
+- witness: literal
+- registry: raw
+
+kind:
+- child
+
+processes:
+- process(humaux-maintenance)
+
+modules:
+- `maintenance::export`
+
+### `PGHOST`
+- witness: literal
+- registry: raw
+
+kind:
+- child
+
+processes:
+- process(humaux-maintenance)
+
+modules:
+- `maintenance::export`
+
+### `PGPORT`
+- witness: literal
+- registry: raw
+
+kind:
+- child
+
+processes:
+- process(humaux-maintenance)
+
+modules:
+- `maintenance::export`
+
+### `PGUSER`
+- witness: literal
+- registry: raw
+
+kind:
+- child
+
+processes:
+- process(humaux-maintenance)
+
+modules:
+- `maintenance::export`
 
 ### `PILOT_BRIDGE_STDIO`
 - witness: literal
@@ -7022,6 +7212,19 @@ processes:
 
 modules:
 - `xtask::tests::experiment_workflow`
+
+### `TZ`
+- witness: literal
+- registry: raw
+
+kind:
+- child
+
+processes:
+- process(humaux-maintenance)
+
+modules:
+- `maintenance::export`
 
 ### `no_proxy`
 - witness: literal

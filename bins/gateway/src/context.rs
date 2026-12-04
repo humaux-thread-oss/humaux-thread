@@ -113,6 +113,7 @@ impl ContextBootstrap {
                     key,
                     serving_version,
                     ledger,
+                    context_index: None,
                 },
             )
             .await
@@ -252,13 +253,8 @@ pub async fn assemble<T>(
     let workspace = requested_workspace.ok_or(ErrorCode::DependencyUnavailable)?;
     let authorization = authorization.narrow(workspace)?;
     let strict = consistency_token.is_some();
-    let unserved = if strict {
-        UnservedLedger::Skip
-    } else {
-        UnservedLedger::Read
-    };
     let (family, stream, state) = bootstrap
-        .provisioned_request_stream(&reads, &authorization, workspace, unserved)
+        .provisioned_request_stream(&reads, &authorization, workspace, UnservedLedger::Skip)
         .await?;
     let scope = Scope {
         tenant_id: authorization.tenant_id(),
@@ -286,17 +282,20 @@ pub async fn assemble<T>(
             consistency_token,
         })
         .await?;
-    // ADR-0053 D-E: an initialised key whose family has no serving version answers the
-    // B-shaped explicit read (same snapshot's handoff, no items), never DEPENDENCY_UNAVAILABLE.
-    if let (None, Some((ledger, pipeline))) = (&state.serving, &state.unserved) {
+    let context_index = materialized.index.as_ref();
+    let serving = match context_index {
+        Some(index) => index.serving_version.as_deref(),
+        None => state.serving.as_deref(),
+    };
+    if !strict && serving.is_none() {
         eprintln!("humaux-gateway: context no_serving_projection");
-        let (evidence, knowledge) = pipeline.blocks();
+        let (evidence, knowledge) = materialized.pipeline.blocks();
         let handoff = materialized.handoff;
         return no_serving_projection_envelope(
             &request,
             &bootstrap.binary_build,
             vec!["mandatory".to_owned(), "pinned".to_owned()],
-            ledger,
+            &materialized.ledger,
             evidence,
             knowledge,
             |content| {
@@ -309,25 +308,30 @@ pub async fn assemble<T>(
             },
         );
     }
-    let visible = if strict {
-        None
-    } else {
-        bootstrap
-            .visible_index_count(
-                &reads,
-                &authorization,
-                &stream,
-                state.serving.as_deref(),
-                &materialized.ledger,
-            )
-            .await
+    let visible = match (&bootstrap.index, context_index) {
+        (Some(runtime), Some(context_index)) => {
+            runtime
+                .visible_index_count(
+                    &reads,
+                    VisibleIndexRead {
+                        authorization: &authorization,
+                        key: &stream,
+                        serving_version: serving,
+                        ledger: &materialized.ledger,
+                        context_index: Some(context_index),
+                    },
+                )
+                .await
+        }
+        _ => None,
     };
+    let no_serving = serving.is_none();
     into_result(
         materialized,
         &request,
         &bootstrap.binary_build,
         visible,
-        state.serving.is_none(),
+        no_serving,
         bootstrap.projection_lag,
         accept,
     )
@@ -415,24 +419,12 @@ fn into_result<T>(
         ledger,
         pipeline: counts,
         grounding,
+        ..
     } = materialized;
     let freshness = bodies.freshness_summary();
     let recent_evidence = bodies.recent_evidence.into_iter().map(Into::into).collect();
     let items = context_items(bodies.items, &bodies.freshness)?;
     let returned = u32::try_from(items.len()).map_err(|_| ErrorCode::Internal)?;
-    // §23.3④ (ADR-0041 D-H): read from `projection.stream_log` for this request's full
-    // six-column `StreamKey`, in the same RR snapshot as the manifest, the bodies and the
-    // ledger — never the number of Context items or of returned stream rows, which §23.3④
-    // names ("禁止填 `0`、返回条数、`issued_highwater` 或其他块的值充数"). This route's
-    // `PlannerDecision::Class(_)` classifies as `SemanticBounded`, so these counts carry no
-    // census with them and cannot reach §22.0's exact invariant.
-    //
-    // They do not move this route's class today, and that is not this block's fault: §22.4's
-    // lane trigger is checked inside `classify()` before `planner_output` is read, and
-    // `lane_status` below is `Failed` on every deployment because
-    // `context_repo::fetch_frozen_in_txn` cannot resolve two of §25's five selectors yet. What
-    // these counts do is make the two blocks true instead of unknown, and take `count_unknown`
-    // out of the reason chain — see ADR-0041 D-H.
     let (evidence, knowledge) = counts.blocks();
     let (mandatory, pinned, lane_status) = selector_reports(&handoff, &outcome);
     let lanes = vec!["mandatory".to_owned(), "pinned".to_owned()];

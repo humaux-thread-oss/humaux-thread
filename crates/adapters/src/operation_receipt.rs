@@ -70,7 +70,7 @@ pub const TENANT_SHARED_WRITER_ROLES: [&str; 2] = ["OWNER", "ADMIN"];
 
 /// Application-owned receipt contract (§34.0.1 / §58).
 pub use humaux_application::remember::{
-    AtomicRememberRequest, AtomicRememberResult, Dedupe, SourcedPutError,
+    AtomicRememberRequest, AtomicRememberResult, Dedupe, ReceiptWriteError, SourcedPutError,
 };
 
 /// ADR-0067 D-J: a `memory.note_put` replacement's own inputs, on top of a create's request and [`NoteIntake`].
@@ -99,10 +99,10 @@ struct ReceiptRefs {
     commit_seq: i64,
 }
 
-/// Internal result of [`atomically_with_source`]; only a sourced put can end in the second arm.
 enum Settled {
     Outcome(NoteReplaceOutcome),
     SourceVersionConflict,
+    Retired,
 }
 
 fn db_error(error: sqlx::Error) -> ErrorCode {
@@ -272,7 +272,9 @@ pub async fn remember_for_task_run_atomically(
     task_run: Option<(TaskRunId, FencingToken)>,
     project: Option<ProjectId>,
 ) -> Result<AtomicRememberResult, ErrorCode> {
-    stored(atomically((pool, quota), auth, request, None, None, task_run, project).await?)
+    remember_with_receipt(pool, quota, auth, request, task_run, project, None)
+        .await
+        .map_err(|error| error.into_sourced().code)
 }
 
 /// The PG note-create port binds the same attribution ladder as note replacement (ADR-0067).
@@ -305,16 +307,16 @@ impl humaux_application::remember::NoteStore for PostgresNoteStore<'_> {
         authorization: &AuthorizationScope,
         request: AtomicRememberRequest,
         note: NoteIntake,
-    ) -> Result<AtomicRememberResult, ErrorCode> {
-        note_put_atomically(
-            self.pool,
-            self.quota,
+    ) -> Result<AtomicRememberResult, ReceiptWriteError> {
+        let outcome = note_with_receipt(
+            (self.pool, self.quota),
             authorization,
             request,
-            note,
-            self.attribution,
+            (note, self.attribution),
+            None,
         )
-        .await
+        .await?;
+        Ok(stored(outcome)?)
     }
 
     async fn replace(
@@ -325,7 +327,7 @@ impl humaux_application::remember::NoteStore for PostgresNoteStore<'_> {
         note_id: Uuid,
         supersedes: Uuid,
         confirmation: Option<humaux_application::lifecycle_execution::LifecycleConfirmation>,
-    ) -> Result<NoteReplaceOutcome, ErrorCode> {
+    ) -> Result<NoteReplaceOutcome, ReceiptWriteError> {
         let claim = confirmation.map(|binding| ConfirmationClaim {
             op: binding.op,
             target_id: binding.target_id,
@@ -333,18 +335,16 @@ impl humaux_application::remember::NoteStore for PostgresNoteStore<'_> {
             nonce_sha256: binding.nonce_sha256,
             request_sha256: binding.request_sha256,
         });
-        note_replace_atomically(
-            self.pool,
-            self.quota,
+        note_with_receipt(
+            (self.pool, self.quota),
             authorization,
             request,
-            note,
-            NoteReplaceRequest {
+            (note, self.attribution),
+            Some(NoteReplaceRequest {
                 note_id,
                 supersedes,
                 claim,
-            },
-            self.attribution,
+            }),
         )
         .await
     }
@@ -362,18 +362,10 @@ pub async fn note_put_atomically(
     note: NoteIntake,
     attribution: &dyn MemoryAttribution,
 ) -> Result<AtomicRememberResult, ErrorCode> {
-    stored(
-        atomically(
-            (pool, quota),
-            auth,
-            request,
-            Some((note, attribution)),
-            None,
-            None,
-            None,
-        )
-        .await?,
-    )
+    let outcome = note_with_receipt((pool, quota), auth, request, (note, attribution), None)
+        .await
+        .map_err(|error| error.into_sourced().code)?;
+    stored(outcome)
 }
 
 /// ADR-0067 D-J `memory.note_put` with `note_id` + `supersedes`: [`note_put_atomically`]'s transaction, with the
@@ -393,16 +385,15 @@ pub async fn note_replace_atomically(
     replace: NoteReplaceRequest,
     attribution: &dyn MemoryAttribution,
 ) -> Result<NoteReplaceOutcome, ErrorCode> {
-    atomically(
+    note_with_receipt(
         (pool, quota),
         auth,
         request,
-        Some((note, attribution)),
+        (note, attribution),
         Some(replace),
-        None,
-        None,
     )
     .await
+    .map_err(|error| error.into_sourced().code)
 }
 
 /// ADR-0098 D1: `remember.put` for Evidence relayed from an external object, with [`remember_atomically`]'s receipt /
@@ -427,23 +418,38 @@ pub async fn remember_sourced_atomically(
     request: AtomicRememberRequest,
     source: &SourceIdentity,
 ) -> Result<AtomicRememberResult, SourcedPutError> {
+    remember_with_receipt(pool, quota, auth, request, None, None, Some(source))
+        .await
+        .map_err(ReceiptWriteError::into_sourced)
+}
+
+pub(super) async fn remember_with_receipt(
+    pool: &RuntimeDbPool,
+    quota: &dyn QuotaReservationPort,
+    auth: &AuthorizationScope,
+    request: AtomicRememberRequest,
+    task_run: Option<(TaskRunId, FencingToken)>,
+    project: Option<ProjectId>,
+    source: Option<&SourceIdentity>,
+) -> Result<AtomicRememberResult, ReceiptWriteError> {
     match atomically_with_source(
         (pool, quota),
         auth,
         request,
         None,
         None,
-        None,
-        None,
-        Some(source),
+        task_run,
+        project,
+        source,
     )
     .await?
     {
         Settled::Outcome(outcome) => Ok(stored(outcome)?),
-        Settled::SourceVersionConflict => Err(SourcedPutError {
+        Settled::Retired => Err(ReceiptWriteError::Retired),
+        Settled::SourceVersionConflict => Err(ReceiptWriteError::Refused(SourcedPutError {
             code: ErrorCode::Conflict,
             conflict_reason: Some(ConflictReason::SOURCE_VERSION_CONFLICT),
-        }),
+        })),
     }
 }
 
@@ -564,21 +570,19 @@ async fn lock_note_head(
     Ok(true)
 }
 
-/// The unsourced transaction: [`atomically_with_source`] with no source identity, which cannot end in a conflict.
-async fn atomically(
+async fn note_with_receipt(
     ports: (&RuntimeDbPool, &dyn QuotaReservationPort),
     auth: &AuthorizationScope,
     request: AtomicRememberRequest,
-    note: Option<(NoteIntake, &dyn MemoryAttribution)>,
+    note: (NoteIntake, &dyn MemoryAttribution),
     replace: Option<NoteReplaceRequest>,
-    task_run: Option<(TaskRunId, FencingToken)>,
-    project: Option<ProjectId>,
-) -> Result<NoteReplaceOutcome, ErrorCode> {
-    match atomically_with_source(ports, auth, request, note, replace, task_run, project, None)
+) -> Result<NoteReplaceOutcome, ReceiptWriteError> {
+    match atomically_with_source(ports, auth, request, Some(note), replace, None, None, None)
         .await?
     {
         Settled::Outcome(outcome) => Ok(outcome),
-        Settled::SourceVersionConflict => Err(ErrorCode::Internal),
+        Settled::Retired => Err(ReceiptWriteError::Retired),
+        Settled::SourceVersionConflict => Err(ErrorCode::Internal.into()),
     }
 }
 
@@ -618,7 +622,10 @@ async fn atomically_with_source(
         time::Duration::try_from(request.replay_ttl).map_err(|_| ErrorCode::InvalidInput)?;
     // dep: PostgreSQL(any) — opens a PostgreSQL transaction
     let mut txn = pool.pool().begin().await.map_err(db_error)?;
-    let prior = lock_and_find_receipt(&mut txn, &auth, &request, operation).await?;
+    let prior = match lock_and_read_receipt(&mut txn, &auth, &request, operation).await? {
+        ReceiptRead::Active(prior) => prior,
+        ReceiptRead::Retired => return Ok(Settled::Retired),
+    };
     // §34.0.1: a committed key answers its stored outcome and never re-runs the write, so a replay does not re-verify
     // a task run: the carrier row was written under a lease `verify_task_run` passed in that original transaction, and
     // ADR-0078 T04 ("a write after lease expiry does not inherit") judges the write, not a later retry of its key. A
@@ -1031,12 +1038,75 @@ async fn tenant_shared_write_allowed(
 /// `CONFLICT`, and two concurrent same-key writes on different streams never serialize on each
 /// other. `scope_kind`/`scope_id` come from the validated command (they equal the routed
 /// workspace by `validate`'s TenantBoundary check).
-async fn lock_and_find_receipt(
+async fn lock_and_read_receipt(
     txn: &mut Txn<'_>,
     auth: &AuthorizationScope,
     request: &AtomicRememberRequest,
     operation: &str,
-) -> Result<Option<PgRow>, ErrorCode> {
+) -> Result<ReceiptRead, ErrorCode> {
+    let key = ReceiptKey {
+        scope_kind: &request.command.scope_kind,
+        scope_id: request.command.scope_id,
+        operation,
+        idempotency_key: &request.idempotency_key,
+    };
+    if lock_and_check_retired(txn, auth, key).await? {
+        return Ok(ReceiptRead::Retired);
+    }
+    find_receipt(txn, auth, request, operation)
+        .await
+        .map(ReceiptRead::Active)
+}
+
+enum ReceiptRead {
+    Active(Option<PgRow>),
+    Retired,
+}
+
+struct ReceiptKey<'a> {
+    scope_kind: &'a str,
+    scope_id: Uuid,
+    operation: &'a str,
+    idempotency_key: &'a str,
+}
+
+#[async_trait::async_trait]
+impl humaux_application::remember::ReceiptRateAdmission for RuntimeDbPool {
+    async fn rate_if_receipt_active(
+        &self,
+        auth: &AuthorizationScope,
+        workspace: Option<WorkspaceId>,
+        operation: &str,
+        idempotency_key: &str,
+        debit: &(dyn Fn() -> Result<(), ErrorCode> + Sync),
+    ) -> Result<bool, ErrorCode> {
+        if !valid_key(idempotency_key) {
+            return Err(ErrorCode::InvalidInput);
+        }
+        let (scope_kind, scope_id) =
+            workspace.map_or(("tenant", auth.tenant_id().0), |w| ("workspace", w.0));
+        let key = ReceiptKey {
+            scope_kind,
+            scope_id,
+            operation,
+            idempotency_key,
+        };
+        // dep: PostgreSQL(any) — ADR-0092 D-C: hold the active key through the post-authentication debit.
+        let mut txn = self.pool().begin().await.map_err(db_error)?;
+        if lock_and_check_retired(&mut txn, auth, key).await? {
+            return Ok(true);
+        }
+        debit()?;
+        txn.rollback().await.map_err(db_error)?;
+        Ok(false)
+    }
+}
+
+async fn lock_and_check_retired(
+    txn: &mut Txn<'_>,
+    auth: &AuthorizationScope,
+    key: ReceiptKey<'_>,
+) -> Result<bool, ErrorCode> {
     sqlx::query(
         "SELECT set_config('humaux.tenant_id',$1,true), set_config('humaux.user_id',$2,true)",
     )
@@ -1050,18 +1120,35 @@ async fn lock_and_find_receipt(
     .execute(&mut **txn)
     .await
     .map_err(db_error)?;
-    let key = format!(
-        "operation-receipt:{}:{}:{}:{}:{operation}:{}",
+    let lock = format!(
+        "operation-receipt:{}:{}:{}:{}:{}:{}",
         auth.tenant_id().0,
         auth.principal().0,
-        request.command.scope_kind,
-        request.command.scope_id,
-        request.idempotency_key
+        key.scope_kind,
+        key.scope_id,
+        key.operation,
+        key.idempotency_key
     );
-    if !advisory_xact_lock(txn, &key, LockWait::Try).await? {
+    let locked = advisory_xact_lock(txn, &lock, LockWait::Try).await?;
+    let retired = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT FROM control.operation_receipts
+         WHERE tenant_id=$1 AND principal_id=$2 AND scope_kind=$3 AND scope_id=$4
+           AND operation=$5 AND idempotency_key=$6 AND fingerprint_retired_by IS NOT NULL)",
+    )
+    .bind(auth.tenant_id().0)
+    .bind(auth.principal().0)
+    .bind(key.scope_kind)
+    .bind(key.scope_id)
+    .bind(key.operation)
+    .bind(key.idempotency_key)
+    .fetch_one(&mut **txn)
+    .await
+    .map_err(db_error)?;
+    // ADR-0092 D-C: a committed retirement is immutable even when another session holds the key lock.
+    if !locked && !retired {
         return Err(ErrorCode::Conflict);
     }
-    find_receipt(txn, auth, request, operation).await
+    Ok(retired)
 }
 
 /// Whether [`advisory_xact_lock`] gives up at once or waits for the holder to finish.
@@ -1119,7 +1206,7 @@ async fn find_receipt(
     sqlx::query(
         "SELECT *, clock_timestamp() AS observed_at FROM control.operation_receipts \
          WHERE tenant_id=$1 AND principal_id=$2 AND scope_kind=$3 AND scope_id=$4 \
-           AND operation=$5 AND idempotency_key=$6",
+           AND operation=$5 AND idempotency_key=$6 AND fingerprint_retired_by IS NULL",
     )
     .bind(auth.tenant_id().0)
     .bind(auth.principal().0)

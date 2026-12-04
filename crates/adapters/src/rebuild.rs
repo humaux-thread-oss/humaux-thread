@@ -1875,6 +1875,103 @@ pub fn drill_closed_deps(
     })
 }
 
+pub struct RecoveryProjection<'a> {
+    deps: RebuildDeps<'a>,
+    shared: SharedProjectionDeps,
+    cfg: projection_worker::PassConfig,
+    issue_batch: i32,
+    pass_pause: Duration,
+}
+
+type RecoveryProjectionConstructor = for<'a> fn(
+    RebuildDeps<'a>,
+    SharedProjectionDeps,
+    projection_worker::PassConfig,
+    i32,
+    Duration,
+) -> RecoveryProjection<'a>;
+
+impl humaux_application::projection_maintenance::ProjectionRecoveryFactory for MaintenanceDbPool {
+    type Constructor = RecoveryProjectionConstructor;
+}
+
+pub const DRILL_PROJECTION_FACTORY: RecoveryProjectionConstructor = recovery_projection;
+
+fn recovery_projection(
+    deps: RebuildDeps<'_>,
+    shared: SharedProjectionDeps,
+    cfg: projection_worker::PassConfig,
+    issue_batch: i32,
+    pass_pause: Duration,
+) -> RecoveryProjection<'_> {
+    RecoveryProjection {
+        deps,
+        shared,
+        cfg,
+        issue_batch,
+        pass_pause,
+    }
+}
+
+#[async_trait::async_trait(?Send)]
+impl humaux_application::projection_maintenance::ProjectionRecoveryPort for RecoveryProjection<'_> {
+    type Error = ProvisioningError;
+    type Stream = Stream;
+    type Run = Run;
+    type Report = Report;
+
+    async fn streams(&self, tenant: Uuid) -> Result<Vec<Stream>> {
+        streams(self.deps.maintenance, tenant, None).await
+    }
+
+    async fn precheck(&self, stream: &Stream) -> Result<std::result::Result<i64, Value>> {
+        precheck(&self.deps, stream, None).await
+    }
+
+    async fn open(&self, stream: &Stream) -> Result<Run> {
+        open_run(&self.deps, stream).await
+    }
+
+    async fn ensure_collection(&self, stream: &Stream) -> Result<()> {
+        retrieval_provisioning::ensure_collection(
+            self.deps.qdrant,
+            &stream.collection,
+            self.deps.worker.dimension,
+        )
+        .await
+        .map(|_| ())
+    }
+
+    async fn issue(&self, stream: &Stream, run: &Run) -> Result<i64> {
+        issue_tickets(&self.deps, stream, run, self.issue_batch, true).await
+    }
+
+    async fn wait(&self, stream: &Stream, run: &Run, timeout: Duration) -> Result<bool> {
+        wait_drill_generation(
+            &self.deps,
+            stream,
+            run,
+            &self.shared,
+            &self.cfg,
+            timeout,
+            self.pass_pause,
+        )
+        .await
+    }
+
+    async fn verify_run(&self, stream: &Stream, run: &Run) -> Result<(Report, u64)> {
+        verify_run(&self.deps, stream, run, true).await
+    }
+
+    async fn verify_stream(&self, stream: &Stream, run: &Run) -> Result<Report> {
+        verify_stream(&self.deps, stream, Some(run.run_id), true).await
+    }
+
+    async fn close(&self, stream: &Stream, run: &Run, report: &Report) -> Result<()> {
+        close_run(&self.deps, stream, run, report).await
+    }
+}
+
 /// Assemble the projection maintenance port; all adapter DTOs remain private to this wiring.
 /// # Errors
 /// Preserves Qdrant setup and worker-label binding failures.

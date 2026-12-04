@@ -6,9 +6,8 @@
 //!   destroys only its own labelled resources and writes the receipt (source) and the evidence file. `restore pitr`
 //!   restores into a given project (the real restore) and quarantines the worker roles; its target is the end of the
 //!   archive, a time, or (ADR-0066 D-H, the rollback) a named set's own consistency point (`--type=immediate`).
-//! Depends-on: crates=[humaux-adapters, humaux-application, rand, serde_json, time, tokio, uuid];
-//!   services=[PostgreSQL(role_maintenance), PostgreSQL(role_gateway), PostgreSQL(role_retrieval_worker),
-//!   PostgreSQL(owner) r=[ops.jobs, ops.model_call_ledger, ops.schema_migrations, projection.stream_log],
+//! Depends-on: crates=[humaux-application, rand, serde_json, time, tokio, uuid];
+//!   services=[PostgreSQL(owner) r=[ops.jobs, ops.model_call_ledger, ops.schema_migrations, projection.stream_log],
 //!   subprocess(docker)];
 //!   env=[HUMAUX_DRILL_ID, HUMAUX_DRILL_PG_LISTEN_ADDRESSES, HUMAUX_MAINTENANCE_BACKUP_COMPOSE_FILE, HUMAUX_MAINTENANCE_BACKUP_PROJECT,
 //!   HUMAUX_MAINTENANCE_DRILL_COMPOSE_FILE, HUMAUX_MAINTENANCE_DRILL_MIN_FREE_MEMORY_BYTES,
@@ -16,7 +15,7 @@
 //!   HUMAUX_MAINTENANCE_QDRANT_PORT, HUMAUX_MAINTENANCE_RESTORE_MIN_FREE_DISK_BYTES, HUMAUX_MIGRATOR_PG_DSN,
 //!   HUMAUX_PG_LISTEN_ADDRESSES, HUMAUX_PG_REPO_DIR, HUMAUX_RETRIEVAL_WORKER_GITLEAKS_BIN, HUMAUX_RETRIEVAL_WORKER_GITLEAKS_SHA256,
 //!   HUMAUX_RETRIEVAL_WORKER_GITLEAKS_VERSION];
-//!   modules=[adapters::postgres, application::knowledge_backup, application::knowledge_backup::drill_projection, maintenance::backup, maintenance::bootstrap,
+//!   modules=[application::knowledge_backup, application::knowledge_backup::drill_projection, maintenance::backup, maintenance::bootstrap,
 //!   maintenance::main]
 //! Called-by: [maintenance::main]
 //! Invariants: [every refusal (exit 3) happens before any project exists; the drill mounts exactly one thing it did
@@ -45,7 +44,8 @@ use std::time::{Duration, Instant};
 
 use humaux_application::knowledge_backup::drill_projection::{self, DrillWorkerFingerprint};
 use humaux_application::knowledge_backup::{
-    self, DrillEvidencePort, DrillReceipt, DrillTenantCatalog, TenantFacts, VerifiedSet,
+    self, DrillEvidencePort, DrillPoolConnector, DrillReceipt, DrillTenantCatalog, TenantFacts,
+    VerifiedSet,
 };
 use serde_json::{Map, Value, json};
 use time::format_description::well_known::Rfc3339;
@@ -554,7 +554,10 @@ fn destroy_stale() -> Result<Output> {
 
 /// `restore drill --evidence <file> [--drill-id <uuid>]` | `restore drill --destroy-stale` (ADR-0064 D-L).
 #[allow(clippy::too_many_lines)] // one ordered list of step-0 refusals (D-L): the order is the contract
-pub(crate) async fn drill(args: &Args) -> Result<Output> {
+pub(crate) async fn drill(
+    args: &Args,
+    connector: impl DrillPoolConnector<Pools = RestoredDrill>,
+) -> Result<Output> {
     if args.0.iter().any(|a| a == "--destroy-stale") {
         return destroy_stale();
     }
@@ -650,6 +653,7 @@ pub(crate) async fn drill(args: &Args) -> Result<Output> {
     }
 
     let mut d = Drill {
+        connector,
         id,
         project,
         mounts,
@@ -701,7 +705,8 @@ async fn restore_bytes(pg: &Pg, source: &DrillSource, set: &VerifiedSet) -> Resu
 }
 
 /// One drill in progress: what it restores, where, and what it found so far.
-struct Drill {
+struct Drill<C> {
+    connector: C,
     id: Uuid,
     project: Project,
     mounts: Mounts,
@@ -717,7 +722,7 @@ struct Drill {
     phases: Map<String, Value>,
 }
 
-impl Drill {
+impl<C: DrillPoolConnector<Pools = RestoredDrill>> Drill<C> {
     fn phase(&mut self, name: &str, since: Instant) {
         self.phases
             .insert(name.to_owned(), json!(since.elapsed().as_secs_f64()));
@@ -913,7 +918,6 @@ impl Drill {
         Ok(())
     }
 
-    // §48.1 pins the four disposable restore connections to this assembly point.
     async fn connect(&self, passwords: &BTreeMap<&str, String>) -> Step<(RestoredDrill, u16)> {
         let pg_port = self.project.port("*", "pg", "5432")?;
         let qdrant_port = self.project.port("*", "qdrant", "6333")?;
@@ -936,37 +940,11 @@ impl Drill {
             configured_qdrant,
             qdrant_addr,
         )?;
-        let dsn = |role: &str| format!("postgres://{role}:{}@{pg_addr}/{db}", passwords[role]);
-        let started = Instant::now();
-        let maintenance = loop {
-            // dep: PostgreSQL(role_maintenance) — ADR-0064 D-M neutralised credentials.
-            match humaux_adapters::postgres::MaintenanceDbPool::connect(&dsn("role_maintenance"))
-                .await
-            {
-                Ok(pool) => break pool,
-                Err(e) if started.elapsed() >= self.timeout => {
-                    return Err(format!("infra:drill role_maintenance: {e}"));
-                }
-                Err(_) => tokio::time::sleep(POLL).await,
-            }
-        };
-        // dep: PostgreSQL(role_gateway) — ADR-0064 D-N(f).
-        let gateway = humaux_adapters::postgres::RuntimeDbPool::connect(&dsn("role_gateway"))
-            .await
-            .map_err(|e| format!("infra:drill role_gateway: {e}"))?;
-        let retrieval_dsn = dsn("role_retrieval_worker");
-        // dep: PostgreSQL(role_retrieval_worker) — ADR-0064 D-N(f), D-N(g).
-        let reader = humaux_adapters::postgres::RetrievalWorkerDbPool::connect(&retrieval_dsn)
-            .await
-            .map_err(|e| format!("infra:drill role_retrieval_worker: {e}"))?;
-        // dep: PostgreSQL(role_retrieval_worker) — ADR-0064 D-N(g).
-        let pass = humaux_adapters::postgres::RetrievalWorkerDbPool::connect(&retrieval_dsn)
-            .await
-            .map_err(|e| format!("infra:drill role_retrieval_worker: {e}"))?;
-        Ok((
-            RestoredDrill::new(maintenance, gateway, reader, pass),
-            qdrant_port,
-        ))
+        let restored = self
+            .connector
+            .connect(&pg_addr, &db, passwords, self.timeout, POLL)
+            .await?;
+        Ok((restored, qdrant_port))
     }
 
     /// D-N (a): the restored set's manifest pulled back now equals the label's identity.

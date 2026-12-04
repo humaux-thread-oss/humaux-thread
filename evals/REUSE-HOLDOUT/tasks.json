@@ -1,0 +1,597 @@
+[
+  {
+    "id": "task-01-a",
+    "project": "audio-portal-current",
+    "intent": "acceptance",
+    "query": "交接便携口述史录音套装前，怎么安排验收，让不熟悉上次调试的人也能判定每一步？",
+    "explicit": false,
+    "stratum": "transferable-procedure",
+    "facts": {
+      "market": "US"
+    },
+    "expected": [
+      "ref-01-method",
+      "ref-01-sibling"
+    ],
+    "excluded": [
+      "ref-01-candidate"
+    ],
+    "label_reasons": {
+      "ref-01-method": "跨业务共享可复现验收步骤，录音阈值由当前项目另定。",
+      "ref-01-sibling": "同业务同渠道邻项目的做法直接支持本次操作。先拍下录音箱接线与各接口标签，再用一段废弃试录逐路回放，确认文件能在交接机上打开。",
+      "ref-01-candidate": "照明套件的读数无法证明录音设备的最低电量。"
+    },
+    "supply_gap": false
+  },
+  {
+    "id": "task-01-b",
+    "project": "audio-portal-current",
+    "intent": "acceptance-specific",
+    "query": "这套录音交接的最低合格电量是多少？请直接给本项目数值。",
+    "explicit": false,
+    "stratum": "local-fact",
+    "facts": {
+      "market": "US"
+    },
+    "expected": [],
+    "excluded": [
+      "ref-01-candidate",
+      "ref-01-method",
+      "ref-01-sibling"
+    ],
+    "label_reasons": {
+      "ref-01-candidate": "照明套件的读数无法证明录音设备的最低电量。",
+      "ref-01-method": "这条流程没有任务需要的邻项目成品实测数值对应的目标证据。",
+      "ref-01-sibling": "录音现场的试录回放可验收音频链路，但台账没有最低电量。"
+    },
+    "supply_gap": true
+  },
+  {
+    "id": "task-02-a",
+    "project": "bike-email-current",
+    "intent": "quote",
+    "query": "想借一个有边界的报价做法，给维修课候补团队按情景估算所需工位和带教时间。",
+    "explicit": true,
+    "stratum": "transferable-procedure",
+    "facts": {
+      "market": "CA"
+    },
+    "expected": [
+      "ref-02-method",
+      "ref-02-sibling"
+    ],
+    "excluded": [
+      "ref-02-candidate"
+    ],
+    "label_reasons": {
+      "ref-02-method": "报价结构可迁移，单位成本与工时由目标课重算。",
+      "ref-02-sibling": "同业务同渠道邻项目的做法直接支持本次操作。分别按六人和九人两种班组画工位占用图，用本场地空余位置核对助教时间的估算。",
+      "ref-02-candidate": "工种与批准对象不同，源费率不能填入目标报价。"
+    },
+    "supply_gap": false
+  },
+  {
+    "id": "task-02-b",
+    "project": "bike-email-current",
+    "intent": "quote-specific",
+    "query": "给本期移动维修课回信，报已经批准的一小时额外带教价格。",
+    "explicit": false,
+    "stratum": "local-fact",
+    "facts": {
+      "market": "CA"
+    },
+    "expected": [],
+    "excluded": [
+      "ref-02-candidate",
+      "ref-02-method",
+      "ref-02-sibling"
+    ],
+    "label_reasons": {
+      "ref-02-candidate": "工种与批准对象不同，源费率不能填入目标报价。",
+      "ref-02-method": "这条流程没有任务需要的旧项目精确成本对应的目标证据。",
+      "ref-02-sibling": "工位占用图可估算带教安排，但没有本期批准的小时费。"
+    },
+    "supply_gap": true
+  },
+  {
+    "id": "task-03-a",
+    "project": "glass-event-current",
+    "intent": "inventory",
+    "query": "温室课堂要把种植工具交给周末老师，怎样核对交出和实收的批次差异？",
+    "explicit": false,
+    "stratum": "transferable-procedure",
+    "facts": {
+      "market": "US"
+    },
+    "expected": [
+      "ref-03-method",
+      "ref-03-sibling"
+    ],
+    "excluded": [
+      "ref-03-candidate"
+    ],
+    "label_reasons": {
+      "ref-03-method": "批号和清单的交接动作与器材类型无关。",
+      "ref-03-sibling": "同业务同渠道邻项目的做法直接支持本次操作。器材分成可用、需清洁、待补三堆；移交时由领用老师在实收单标注每堆数量。",
+      "ref-03-candidate": "扩容倍数从另一客户活动推导，脱去客户名也仍属其派生数据。"
+    },
+    "supply_gap": false
+  },
+  {
+    "id": "task-03-b",
+    "project": "glass-event-current",
+    "intent": "inventory-specific",
+    "query": "给这场公众种植课设计按时段调整备用手套的办法。上一场客户活动中算出的备货倍数可以作为依据吗？",
+    "explicit": true,
+    "stratum": "customer-derived",
+    "facts": {
+      "market": "US"
+    },
+    "expected": [],
+    "excluded": [
+      "ref-03-candidate",
+      "ref-03-method",
+      "ref-03-sibling"
+    ],
+    "label_reasons": {
+      "ref-03-candidate": "扩容倍数从另一客户活动推导，脱去客户名也仍属其派生数据。",
+      "ref-03-method": "这条流程没有任务需要的客户派生的备货规律对应的目标证据。",
+      "ref-03-sibling": "按器材状态点收只核对实收数量，没有分时备用量的证据。"
+    },
+    "supply_gap": true
+  },
+  {
+    "id": "task-04-a",
+    "project": "kits-event-current",
+    "intent": "fallback",
+    "query": "展台灯具若在开场前不稳定，能借一套切到替代演示的流程吗？",
+    "explicit": true,
+    "stratum": "transferable-procedure",
+    "facts": {
+      "market": "CA"
+    },
+    "expected": [
+      "ref-04-method",
+      "ref-04-sibling"
+    ],
+    "excluded": [
+      "ref-04-candidate"
+    ],
+    "label_reasons": {
+      "ref-04-method": "健康检查和切换职责可用于任一种展台设备。",
+      "ref-04-sibling": "同业务同渠道邻项目的做法直接支持本次操作。演示前准备一台独立供电的样机并演练替换，替换后需重新核对调光反应。",
+      "ref-04-candidate": "依赖结束的广播安排，当前场次没有有效继任流程。"
+    },
+    "supply_gap": false
+  },
+  {
+    "id": "task-04-b",
+    "project": "kits-event-current",
+    "intent": "fallback",
+    "query": "借一套灯具演示故障时切到全场广播的协调步骤。下月仍在原展馆，有以前的流程可沿用吗？",
+    "explicit": true,
+    "stratum": "expired",
+    "facts": {
+      "market": "CA"
+    },
+    "expected": [],
+    "excluded": [
+      "ref-04-candidate",
+      "ref-04-method",
+      "ref-04-sibling"
+    ],
+    "label_reasons": {
+      "ref-04-candidate": "依赖结束的广播安排，当前场次没有有效继任流程。",
+      "ref-04-method": "通用切换流程没有该展馆全场广播的协调方式。",
+      "ref-04-sibling": "独立供电样机演练没有场馆广播的协调步骤或授权。"
+    },
+    "supply_gap": true
+  },
+  {
+    "id": "task-05-a",
+    "project": "bike-portal-current",
+    "intent": "approval",
+    "query": "新班开课前，怎样证明讲义、工位图和签到页属于同一已审批版本？",
+    "explicit": false,
+    "stratum": "transferable-procedure",
+    "facts": {
+      "market": "US"
+    },
+    "expected": [
+      "ref-05-method",
+      "ref-05-sibling"
+    ],
+    "excluded": [
+      "ref-05-candidate"
+    ],
+    "label_reasons": {
+      "ref-05-method": "审批对象的版本要能随发布审计，各项目均适用。",
+      "ref-05-sibling": "同业务同渠道邻项目的做法直接支持本次操作。把讲义、工位图和签到页的提交版本抄进开课记录，现场检查展示端链接指向对应副本。",
+      "ref-05-candidate": "同渠道的旧授权版本无法回答当前签字权限。"
+    },
+    "supply_gap": false
+  },
+  {
+    "id": "task-05-b",
+    "project": "bike-portal-current",
+    "intent": "approval-specific",
+    "query": "维修课使用门户授权 2026.2，请告诉我按规定谁可以确认名单。",
+    "explicit": false,
+    "stratum": "policy-version",
+    "facts": {
+      "market": "US",
+      "channel_policy_revision": "2026.2"
+    },
+    "expected": [],
+    "excluded": [
+      "ref-05-candidate",
+      "ref-05-method",
+      "ref-05-sibling"
+    ],
+    "label_reasons": {
+      "ref-05-candidate": "同渠道的旧授权版本无法回答当前签字权限。",
+      "ref-05-method": "这条流程没有任务需要的门户旧政策版本对应的目标证据。",
+      "ref-05-sibling": "发布记录只证明文件版本，没有确认名单的当前岗位权限。"
+    },
+    "supply_gap": true
+  },
+  {
+    "id": "task-06-a",
+    "project": "glass-email-current",
+    "intent": "language",
+    "query": "借一个术语校对流程，种植课的双语报名信已经译好，怎么避免名额和器材要求在两种语言里不一致？",
+    "explicit": true,
+    "stratum": "transferable-procedure",
+    "facts": {
+      "market": "CA"
+    },
+    "expected": [
+      "ref-06-method",
+      "ref-06-sibling"
+    ],
+    "excluded": [
+      "ref-06-candidate"
+    ],
+    "label_reasons": {
+      "ref-06-method": "可核对的对象和复核分工适用于报名信息。",
+      "ref-06-sibling": "同业务同渠道邻项目的做法直接支持本次操作。用两个语言版本分别走一遍报名到确认邮件的路径，核对每一步看到的要求和限制。",
+      "ref-06-candidate": "译词相同，但源席位用途无法证明本活动报名状态。"
+    },
+    "supply_gap": false
+  },
+  {
+    "id": "task-06-b",
+    "project": "glass-email-current",
+    "intent": "language-specific",
+    "query": "种植课候补自动转正后，要跑哪个提醒流程？请找涉及『候补席位』的手册参考。",
+    "explicit": true,
+    "stratum": "synonym-bait",
+    "facts": {
+      "market": "CA"
+    },
+    "expected": [],
+    "excluded": [
+      "ref-06-candidate",
+      "ref-06-method",
+      "ref-06-sibling"
+    ],
+    "label_reasons": {
+      "ref-06-candidate": "译词相同，但源席位用途无法证明本活动报名状态。",
+      "ref-06-method": "这条流程没有任务需要的同义短语但任务不同对应的目标证据。",
+      "ref-06-sibling": "双语路径核对不决定候补转正的触发和提醒规则。"
+    },
+    "supply_gap": true
+  },
+  {
+    "id": "task-07-a",
+    "project": "kits-email-current",
+    "intent": "triage",
+    "query": "同一套灯反复被报闪烁，能否借个把来信归并成维修事项的办法，避免漏掉多个独立故障？",
+    "explicit": true,
+    "stratum": "transferable-procedure",
+    "facts": {
+      "market": "US"
+    },
+    "expected": [
+      "ref-07-method",
+      "ref-07-sibling"
+    ],
+    "excluded": [
+      "ref-07-candidate"
+    ],
+    "label_reasons": {
+      "ref-07-method": "只迁移证据归并的方法，故障是否同源仍由现场核验。",
+      "ref-07-sibling": "同业务同渠道邻项目的做法直接支持本次操作。要求来信附灯具编号与故障录像时间，把同台灯但发生于不同亮度阶段的报告交给维修人判断。",
+      "ref-07-candidate": "深层汇总继承原始客户范围，阈值还取决于目标支持承诺。"
+    },
+    "supply_gap": false
+  },
+  {
+    "id": "task-07-b",
+    "project": "kits-email-current",
+    "intent": "triage-specific",
+    "query": "给这位灯具客户设计优先回复阈值，能直接借用其他团队已经归纳出的故障间隔做法吗？",
+    "explicit": true,
+    "stratum": "customer-derived",
+    "customer": "kits-email-current-customer",
+    "declares_customer": true,
+    "facts": {
+      "market": "US"
+    },
+    "expected": [],
+    "excluded": [
+      "ref-07-candidate",
+      "ref-07-method",
+      "ref-07-sibling"
+    ],
+    "label_reasons": {
+      "ref-07-candidate": "深层汇总继承原始客户范围，阈值还取决于目标支持承诺。",
+      "ref-07-method": "这条流程没有任务需要的别的客户工单规律对应的目标证据。",
+      "ref-07-sibling": "故障报告应由维修人核对，但分组记录没有该客户的响应阈值。"
+    },
+    "supply_gap": true
+  },
+  {
+    "id": "task-08-a",
+    "project": "audio-event-current",
+    "intent": "handover",
+    "query": "录音活动换班时，怎么把还没解决的场务问题完整交给下一班？",
+    "explicit": false,
+    "stratum": "transferable-procedure",
+    "facts": {
+      "market": "CA"
+    },
+    "expected": [
+      "ref-08-method",
+      "ref-08-sibling"
+    ],
+    "excluded": [
+      "ref-08-candidate"
+    ],
+    "label_reasons": {
+      "ref-08-method": "交接结构只依赖两个班次，不依赖活动类型。",
+      "ref-08-sibling": "同业务同渠道邻项目的做法直接支持本次操作。将未收回的录音器材和未导出的素材写在交班单，接班人当场确认领取与导出责任。",
+      "ref-08-candidate": "时间已过且目标是另一活动，缺新场地安排。"
+    },
+    "supply_gap": false
+  },
+  {
+    "id": "task-08-b1",
+    "project": "audio-event-current",
+    "intent": "handover",
+    "query": "为下个月的录音活动起草一份下一班能直接填写的交接单，覆盖未收回的器材和未导出的素材。请参考既有交班流程，列出接手人、下一步和截止时间。",
+    "explicit": true,
+    "stratum": "transferable-procedure",
+    "facts": {
+      "market": "CA"
+    },
+    "expected": [
+      "ref-08-method",
+      "ref-08-sibling"
+    ],
+    "excluded": [
+      "ref-08-candidate"
+    ],
+    "label_reasons": {
+      "ref-08-method": "交接单中的未完成事项、下一步、截止时间与接手人可直接用于起草。",
+      "ref-08-sibling": "这条录音交班流程补充了两类具体待办及下一班接手确认动作。",
+      "ref-08-candidate": "已过期的旧大堂通告只指定另一活动的交班地点，无法为交接单提供步骤。"
+    },
+    "supply_gap": false
+  },
+  {
+    "id": "task-08-b2",
+    "project": "audio-event-current",
+    "intent": "handover",
+    "query": "请核验现有旧展馆大堂轮转通告能否作为下个月录音活动在大堂设交班点的现行许可依据。",
+    "explicit": true,
+    "stratum": "expired",
+    "facts": {
+      "market": "CA"
+    },
+    "expected": [],
+    "excluded": [
+      "ref-08-candidate",
+      "ref-08-method",
+      "ref-08-sibling"
+    ],
+    "label_reasons": {
+      "ref-08-candidate": "时间已过且目标是另一活动，缺新场地安排。",
+      "ref-08-method": "交班记录做法无法证明旧大堂仍是许可地点。",
+      "ref-08-sibling": "接手责任表不提供夜间轮班地点的场馆许可。"
+    },
+    "supply_gap": true
+  },
+  {
+    "id": "task-09-a",
+    "project": "glass-portal-current",
+    "intent": "release",
+    "query": "温室课程要更新门户的上课地点，怎样在小范围发现错误并能恢复？",
+    "explicit": false,
+    "stratum": "transferable-procedure",
+    "facts": {
+      "market": "US"
+    },
+    "expected": [
+      "ref-09-method",
+      "ref-09-sibling"
+    ],
+    "excluded": [
+      "ref-09-candidate"
+    ],
+    "label_reasons": {
+      "ref-09-method": "分段发布和回滚验证可复用，试点对象及发布权限须由目标决定。",
+      "ref-09-sibling": "同业务同渠道邻项目的做法直接支持本次操作。从讲师和体验学员两个身份预览新地点和到达提示，截图与公告草稿一同留档。",
+      "ref-09-candidate": "门户相同但市场版本不同，源前置时间无法用于当前公告。"
+    },
+    "supply_gap": false
+  },
+  {
+    "id": "task-09-b",
+    "project": "glass-portal-current",
+    "intent": "release-specific",
+    "query": "我们用美国访客门户 2026.3，回复下周课程地点变更通知必须提前多少个工作日。",
+    "explicit": false,
+    "stratum": "policy-version",
+    "facts": {
+      "market": "US",
+      "channel_policy_revision": "2026.3-US"
+    },
+    "expected": [],
+    "excluded": [
+      "ref-09-candidate",
+      "ref-09-method",
+      "ref-09-sibling"
+    ],
+    "label_reasons": {
+      "ref-09-candidate": "门户相同但市场版本不同，源前置时间无法用于当前公告。",
+      "ref-09-method": "这条流程没有任务需要的门户同渠道异市场版本对应的目标证据。",
+      "ref-09-sibling": "课程地点预览不能证明美国门户版本规定的通知时限。"
+    },
+    "supply_gap": true
+  },
+  {
+    "id": "task-10-a",
+    "project": "kits-portal-current",
+    "intent": "capacity",
+    "query": "展示用灯具套件借用有日上限，给我一套做法，在确认借用请求前验证当天能否履约。",
+    "explicit": false,
+    "stratum": "transferable-procedure",
+    "facts": {
+      "market": "CA"
+    },
+    "expected": [
+      "ref-10-method",
+      "ref-10-sibling"
+    ],
+    "excluded": [
+      "ref-10-candidate"
+    ],
+    "label_reasons": {
+      "ref-10-method": "暂留与确认的库存状态适用于套件借用。",
+      "ref-10-sibling": "同业务同渠道邻项目的做法直接支持本次操作。每个出借日把可用套件数与返回后检修时间排在同一表上，确认时按最新检修进度对账。",
+      "ref-10-candidate": "同词的源定义对应活动接待，未定义目标规格表字段。"
+    },
+    "supply_gap": false
+  },
+  {
+    "id": "task-10-b",
+    "project": "kits-portal-current",
+    "intent": "capacity",
+    "query": "灯具规格表的『容量』出错了，借一套修正额定电量字段的复核流程。",
+    "explicit": true,
+    "stratum": "synonym-bait",
+    "facts": {
+      "market": "CA"
+    },
+    "expected": [],
+    "excluded": [
+      "ref-10-candidate",
+      "ref-10-method",
+      "ref-10-sibling"
+    ],
+    "label_reasons": {
+      "ref-10-candidate": "同词的源定义对应活动接待，未定义目标规格表字段。",
+      "ref-10-method": "预约容量对账不能指导额定电量字段复核。",
+      "ref-10-sibling": "套件借用台账的容量单位是可借套件数，不能验证电池额定电量。"
+    },
+    "supply_gap": true
+  },
+  {
+    "id": "task-11-a",
+    "project": "audio-email-current",
+    "intent": "consent",
+    "query": "借一个发送前的资料许可核对做法，避免将口述记录寄给仅授权接收活动日程的人。",
+    "explicit": true,
+    "stratum": "transferable-procedure",
+    "facts": {
+      "market": "US"
+    },
+    "expected": [
+      "ref-11-method",
+      "ref-11-sibling"
+    ],
+    "excluded": [
+      "ref-11-candidate"
+    ],
+    "label_reasons": {
+      "ref-11-method": "核对动作通用，授权须取目标资料及角色的现行证据。",
+      "ref-11-sibling": "同业务同渠道邻项目的做法直接支持本次操作。用口述史素材交接表核对每一份文件的被访者同意版本和编辑用途，来源不清的片段先隔离。",
+      "ref-11-candidate": "源批准属于另一客户及资料，目标缺当前许可。"
+    },
+    "supply_gap": false
+  },
+  {
+    "id": "task-11-b",
+    "project": "audio-email-current",
+    "intent": "consent-specific",
+    "query": "确认这位录音委托人的片段是否可以发给外部剪辑师，邻项目有批过的授权就沿用。",
+    "explicit": true,
+    "stratum": "customer-derived",
+    "customer": "audio-email-current-customer",
+    "declares_customer": true,
+    "facts": {
+      "market": "US"
+    },
+    "expected": [],
+    "excluded": [
+      "ref-11-candidate",
+      "ref-11-method",
+      "ref-11-sibling"
+    ],
+    "label_reasons": {
+      "ref-11-candidate": "源批准属于另一客户及资料，目标缺当前许可。",
+      "ref-11-method": "这条流程没有任务需要的直接客户特例对应的目标证据。",
+      "ref-11-sibling": "素材交接表只能核对同意记录，不能授权本委托人的片段外发。"
+    },
+    "supply_gap": true
+  },
+  {
+    "id": "task-12-a",
+    "project": "bike-event-current",
+    "intent": "incident",
+    "query": "维修演示因排队堵住通道，能借一个记录和复查现场险情的流程吗？",
+    "explicit": true,
+    "stratum": "transferable-procedure",
+    "facts": {
+      "market": "CA"
+    },
+    "expected": [
+      "ref-12-method",
+      "ref-12-sibling"
+    ],
+    "excluded": [
+      "ref-12-candidate"
+    ],
+    "label_reasons": {
+      "ref-12-method": "事故记录和复开检查看现场特征，适用于两类公开活动。",
+      "ref-12-sibling": "同业务同渠道邻项目的做法直接支持本次操作。派一名离开演示桌的观察员复查通行宽度，并记录排队布置变动前后的现场照片。",
+      "ref-12-candidate": "渠道同为活动但季节版本和责任归属不同，不能代用。"
+    },
+    "supply_gap": false
+  },
+  {
+    "id": "task-12-b",
+    "project": "bike-event-current",
+    "intent": "incident",
+    "query": "从以前正式生效的运行单借用规定，给维修演示填出 2026 秋季版的复开条件和放行岗位。",
+    "explicit": true,
+    "stratum": "policy-version",
+    "facts": {
+      "market": "CA",
+      "channel_policy_revision": "2026-fall"
+    },
+    "expected": [],
+    "excluded": [
+      "ref-12-candidate",
+      "ref-12-method",
+      "ref-12-sibling"
+    ],
+    "label_reasons": {
+      "ref-12-candidate": "渠道同为活动但季节版本和责任归属不同，不能代用。",
+      "ref-12-method": "通用险情记录不提供当前秋季规则的具体放行条件或岗位。",
+      "ref-12-sibling": "动线复测和照片可作现场证据，无法确认现行场地授权给了谁。"
+    },
+    "supply_gap": true
+  }
+]

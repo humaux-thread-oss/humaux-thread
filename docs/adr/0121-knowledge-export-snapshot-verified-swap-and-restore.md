@@ -97,20 +97,53 @@ fp16 `vectors/<fingerprint>.f16` sidecar with per-file sha256 (note :105-107). R
 
 Nightly: write `<ts>.partial/` → fsync → rename `<ts>/` → verify (sha256 every file, `pg_restore --list`, counts) →
 drill (D-F) → write the `VERIFIED` marker → atomically swap the `current` symlink → delete the previous export
-(note :108-110). A failure at any step leaves the previous `current` untouched and removes the failed candidate,
-which is never verified; the receipt is FAILED and an alert fires (note :110-111). Peak disk is old + candidate +
+directory (note :108-110). A failure before swap leaves the previous `current` untouched and removes the failed
+candidate. The receipt is FAILED and an alert fires (note :110-111). Peak disk is one old export + candidate +
 drill scratch (note :111). Authority: the owner's "latest only" (`06d03e76`) and "verify before removing"
 (`dc5792f5`) (note :111-112). Rejected: keeping 2 (owner); delete-then-write (a gap with no backup) (note :112).
 
+When the previous export directory is retired, the ledger and journal carry its replay coverage obligation for
+any copies that remain recoverable. Their replay records live outside the rotated export directories and follow
+D-E for pruning.
+
 ### D-E Restores never resurrect deleted data
 
-The export carries `deletion_requests/targets/erasure_ledger` as of its snapshot (note :113-114). Deletions after
-it are covered by `erasure/journal.jsonl` on the export volume: M19's executor appends `{request_id, scope_kind,
-target sha256 set, confirmed_at}` (content-free, fsync) as its first daemon step after confirm; lines older than the
-current export's snapshot are pruned on swap (note :114-116). Restore re-applies journal lines after the export's
-`erasure_journal_upto` through the purge door and resumes exported non-terminal requests BEFORE serving opens; the
-residual window is confirm → journal write (seconds, priority lane) (note :116-118). The backup age-out is disclosed
-to M19: until the next verified export (≈ 24 h normally, longer while exports fail — alert) (note :118-119).
+The export carries `deletion_requests/targets/erasure_ledger` as of its snapshot (note :113-114). M19's executor
+appends the content-free v1 record to `erasure/journal.jsonl` on the export volume as its first daemon step after
+confirm. That file serves live purge. Retain the v2 journal and head independently of ordinary C7 as prescribed
+by ADR-0092 D-F.
+
+D-C and D-G of [ADR-0092](0092-m19-deletion-scopes-purge-door-erasure-ledger-export-compression.md) supersede
+the next-verified-export age-out window for replay records, pruning those records on swap, and reopening after
+the drill (note :114–119). After verified swap, keep ledger and journal replay records until the verified generation
+handoff proves coverage of every still-recoverable generation, including backups outside the rotated export
+directories. An uncovered recoverable generation blocks pruning of the replay records. On restore, prove the
+authoritative confirmation inventory and continuous v2 journal coverage. Bind `erasure_journal_upto` to the
+backup's trusted `(generation, ordinal, digest)` prefix. Check the full linked sequence from that generation's
+genesis against the independently trusted fenced cutover head and complete confirmation inventory. A watermark
+or inventory supplied only by the candidate cannot establish coverage. Missing records, a broken chain, wrong
+generation, unknown inventory or any legacy v1 confirmation keeps startup closed. Validate exact typed targets
+and the 0323 manifest digest under ADR-0092 D-C. Replay the covered tail after `erasure_journal_upto` and the exported nonterminal requests through the real
+request-scoped purge door, then verify the live census before reopening.
+
+DR-01b-2a adds the maintenance-only scratch replay door
+`control.replay_erasure_journal(jsonb)`. The trusted restore control plane stages both checkpoints and the complete
+confirmation inventory in an owner-only table excluded from C7. Confirmed requests and live purge receipts in
+the restored snapshot must agree with the validated backup prefix. The door reconstructs the exact typed targets
+and the original manifest, uses the same physical clear operations as live purge, and performs a final census in the
+same transaction. Historical confirmation actors and consumed tokens are unnecessary on this path. Unsupported
+TENANT scope, unprovable target identity, unproved external copies and version gaps without independent evidence
+keep the restore closed. Identity and email cutover, swap, all-generation pruning and the second receipt require
+their own proofs before opening service.
+
+For issue #73, DR-01b must prove restored suppression of both retired key identities and retirement of any
+restored exact COMMITTED/CONSUMED pairs under ADR-0092 D-C. The knowledge export excludes
+`control.operation_receipts` and `control.usage_reservations`. Their absence from a restored export therefore
+cannot establish that either key is available for execution. Prove both keys remain occupied from authoritative
+recovery evidence before either retry entry opens. Unknown confirmation inventory, incomplete journal coverage,
+unresolved target association, or unproved key occupancy keeps serving and processing closed. Check separately
+for fingerprint copies still recoverable from older backup/WAL or external stores. Any unresolved in-scope
+copy or missing DR-01b proof blocks the second receipt. [S5–S8, S13, S17, LEDGER-ERASURE-WEBGPT]
 
 ### D-F The drill is a scratch postmaster inside the `dr` sidecar, with no Docker socket
 
@@ -130,12 +163,19 @@ drill audits every foreign key among the restored tables and fails naming any co
 ### D-G Restore path
 
 `restore knowledge --from <dir>` (runbook §11 rewrite) is: fresh install of the manifest's release → PG only → the
-steps of D-F against the real cluster → M04 Creem reconciliation (until then tenants read as Free, data kept, owner
-`c1152a05`) → open the gateway with exact/lexical lanes → M10 creates the generation for `embedding_fingerprint`,
+steps of D-F against the real cluster with the D-E replay rules → M04 Creem reconciliation (until then tenants read as
+Free, data kept, owner `c1152a05`) → prove the ADR-0092 D-C startup requirements → open the gateway with exact/lexical
+lanes and resume background processing → M10 creates the generation for `embedding_fingerprint`,
 paced re-embed, §16.3 switch → the semantic lane serves (note :127-130). Users sign in by email code (note :130). D7's
 step said agents get new API keys (D9) (note :131); the owner's Q3 answer carries API-key hashes, so agents keep
 working after a restore (note :254). Rejected: re-attaching the surviving Qdrant (the point registry is not exported
 and A2 is unprovable) (note :131).
+
+ADR-0092 D-C/D-G supersede the earlier drill-to-gateway sequence, the next-verified-export window for replay
+records and pruning those records on swap. Keep the gateway and background processing closed until the
+confirmation inventory, journal coverage, real purge replay and census are proved. An empty journal with an
+unknown confirmation inventory fails this gate.
+The D-E pruning rule still applies after a successful swap.
 
 ### D-H Disk guard
 
@@ -157,6 +197,159 @@ agents keep working after a restore (note :254).
 > Resolution 2026-11-15 (R3; owner Q3 choice 2026-10-22, memory `9f4d3305-f6a2-4b93-a4b9-362ed5b29b80`「按推荐」— the option text was drafted by the agent and the owner's verbatim is the choice itself, see OWNER_RULINGS_RECONCILE §3 U1): the credential exclusion of D-A/D9 has exactly one exception — API-key **hashes**, i.e. the hash column of `control.api_keys` (`key_hash`, the keyed HMAC-SHA256 verifier at `migrations/0037_edge_security.sql:27`), never plaintext and never the pepper. D-G's "agents get new API keys" (note :131) is the old default and is superseded by that answer; sessions, challenges and every other credential stay excluded. For the hashes to verify after a restore, the restore host must hold the same pepper secret (from the deployment secret store, never the export) and the export must also carry the non-secret pepper epoch row `control.credential_pepper_state`; moving both `backup_catalog.toml` rows (`control.api_keys`, `control.credential_pepper_state`) off EXCLUDED is an M02 follow-up card.
 
 > Errata 2026-11-15 (independent-707 P012-F4)：该 lead question 当时按「未裁决（owner-only）」登记；现由上面的 Resolution 2026-11-15 收敛，不再按「未决」处理——restore 规划以该 Resolution 为准（credentials 排除的唯一例外是 `control.api_keys` 的哈希列，不含明文/pepper；会话/挑战等其余凭据仍排除；D-G 的「agents get new API keys」为旧默认、已被取代）。D-A/D-G 正文不改写；`docs/architecture/backup_catalog.toml` 的 `control.api_keys` 行仍标 EXCLUDED，按该 Resolution 调整属 M02 的后续卡。
+
+#### M02-BACKUP-CONTRACT — Restricted credential export and restore admission
+
+This design amendment specifies the 2026-11-15 D-I resolution for DR-01b. Baseline §6.2.2
+(SEC-1 / 0260) supplies the table set and live grants. [ADR-0059 D-H](0059-deploy-time-secret-hygiene.md#d-h--api-key-pepper-dual-verify-window-and-epoch-gated-rehash-on-use)
+supplies the rotation state machine. [ADR-0128](0128-billing-ledger-knowledge-backup.md) supplies the separate
+seven-table billing exception. This card defines a contract. The runnable catalog, export and restore gates land in
+follow-up work. Until the gates below pass, the two current `EXCLUDED` catalog rows and DR-01b production HOLD apply.
+
+| SEC-1 table | Disposition | Restore behavior |
+|---|---|---|
+| `control.api_keys` | Encrypted verifier and allowlisted binding metadata in the restricted directory | Preserve the existing key only if the pepper and authorization gates below pass. Preserve terminal state. |
+| `control.sessions` | Excluded, including metadata | Start with no restored sessions. Eligible users sign in again with a fresh email code. |
+| `control.email_challenges` | Excluded, including metadata | Issue fresh login challenges only for bindings that pass the email gate below. |
+| `control.password_reset_challenges` | Excluded, including metadata | Discard outstanding challenges. Password reset is unwired. |
+| `control.email_change_requests` | Excluded, including metadata | Discard pending requests. Reconcile committed mailbox changes through the journal. |
+| `control.recovery_codes` | Excluded, including metadata | Schema reserve. Recovery-code sign-in and reissue are unwired. |
+| `control.password_credentials` | Excluded, including metadata | The password schema exists. Password sign-in and enrollment are unwired. |
+| `control.team_invitations` | Excluded, including metadata | An authorized inviter may issue a fresh invitation. |
+
+`control.credential_pepper_state` is outside the SEC-1 eight. It contributes only the typed singleton metadata
+`id, epoch, rehash_open` to the same encrypted artifact. The API-key pepper, previous pepper, raw API keys, and
+every other credential family (including OAuth verifiers) are excluded. The restore secret store supplies the
+pepper independently of the artifact and its encryption key.
+
+**Export and access.** Under the same REPEATABLE READ snapshot as the C7 dump, the socket-only privileged exporter
+counts and explicitly projects the following columns from `control.api_keys`:
+
+- Identity and binding: `api_key_id, tenant_id, prefix, authorization_version, user_id, workspace_id,
+  tenant_security_epoch, user_security_epoch`.
+- Authorization and lifecycle: `scopes, allowed_cidrs, status, expires_at, revoked_at, created_at, updated_at`.
+- Verification: `key_hash, pepper_epoch`. `last_used_at` is omitted and restores as NULL.
+
+The import validates exact field names, types, nullability, binding and lifecycle constraints against the pinned
+release. Keep tenant/user/workspace FK closure and the v1 authorization binding from migrations 0037 and 0111. A
+legacy NULL binding stays inert. `prefix` is the stored lookup identifier. `key_hash` is a 32-byte verifier.
+Neither is printed in receipts. The two projections are versioned, enumerated by the export and restore checker
+independently of the candidate manifest, and use explicit columns throughout. Future columns are outside the
+allowlist until reviewed. No `SELECT *`, generic table serializer, or full table dump of either relation.
+
+`restricted/` is an exporter-owned directory (0700, files 0600, no symlinks or shared volume mounts into runtime
+containers). Stream projections directly into one authenticated encrypted envelope before writing any backup file.
+Only the socket-only export identity can extract across tenants and write the restricted path. The privileged
+handoff supplies the isolated DR verification/restore identity a read-only handle to just the selected
+candidate's envelope. It preserves the directory permissions. Runtime DB roles (including `role_gateway`
+and `role_maintenance`), PUBLIC and ordinary C7 readers have neither directory access nor decrypt permission.
+This adds no DB grant, LOGIN or BYPASSRLS role. The privileged source/target DB and host administrators remain
+inside the trust boundary. Keep plaintext projections out of temporary files, stdout, diagnostics and receipts.
+D-K's ordinary local archive rule does not apply to this credential artifact.
+
+**Envelope key custody.** A trusted deployment key service outside the backup provisions the envelope key
+and controls its versions. Deployment policy grants the export identity encryption only, with no decrypt or
+unwrap capability and no access to reusable decryption key material. The isolated DR identity receives a
+separate decrypt authorization bound to the selected candidate, its authenticated context and the approved
+key version. A trusted restore control plane supplies that candidate binding, authorizes the version
+independently of the candidate, and checks which version the key service used. A manifest or envelope cannot
+grant decryption or select the approved key. Reject a missing, wrong or unauthorized version, or a grant for
+another candidate, before importing the restricted projection. Do not fall back to a default, backup-supplied
+or exporter-shared decryption key. The pepper and the envelope key are separately authorized.
+
+Bind the envelope's authenticated context to the source deployment, format, generation and digest of the ordinary
+snapshot manifest (excluding the restricted artifact's own descriptor). The ordinary C7 manifest may name the
+restricted artifact with its format, size, digest and table-level counts only. Check them against the actual
+artifact and snapshot before the shared scratch drill can mark the candidate VERIFIED. For the ordinary archive,
+compare the actual `pg_restore --list` TOC with the approved TABLE DATA set (including partition children) and
+permitted owned sequences. Both restricted relations and all excluded credential tables must be absent. For the
+restricted artifact, verify the authenticated envelope and compare the actual decoded tables, typed columns and
+counts with the independent release allowlist in isolation. TOC names alone provide no column evidence.
+Verification summaries contain check names and counts only. [PostgreSQL 19 pg_dump](https://www.postgresql.org/docs/19/app-pgdump.html)
+and [pg_restore](https://www.postgresql.org/docs/19/app-pgrestore.html) document the respective archive and list
+interfaces.
+
+**Restore admission.** Keep the gateway, credential issuance and background processing closed during import.
+Compare the captured epoch and opaque pepper version binding with the active, independently authorized deployment
+secret-store binding for that source. The exporter must obtain non-secret deployment evidence that the active
+gateway configuration, binding and SQL epoch describe the same stable rotation state. Hold the source rotation
+fence across capture of the SQL epoch and verification of the active deployment version. Refuse the candidate
+before marking it VERIFIED or changing `current` if that stability cannot be proved. The restorer must prove
+the version it actually loads.
+An epoch number, an operator-supplied label, or a value read back from the backup alone does not
+prove which pepper was used. The binding is an opaque version identifier inside the envelope, never pepper bytes
+or a derivative of them. The target must match the captured epoch and version and have no previous pepper configured.
+An unavailable, mismatched, or ambiguous binding (including a higher or lower target epoch) blocks credential
+admission and keeps serving closed. Never select an older secret version to make a backup pass.
+
+An open source rehash window or an open/ambiguous target rotation blocks credential admission. Take a new candidate
+after the source window closes. Check the target DB's live `rehash_open` before setting the restore singleton or
+admitting verifier rows. An open target DB window blocks restore even when the deployment has no previous pepper.
+When the comparison passes, initialize the restore singleton to that epoch with `rehash_open=false` before opening
+service. Preserve captured per-key epochs. A row ahead of the singleton is
+invalid. A behind-epoch row may authenticate only if it verifies against the current pepper and passes the normal
+authorization checks. An older verifier that needs the previous pepper remains unusable and can be replaced by
+normal authorized issuance. Do not advance the epoch, relabel rows, reopen rehash, or enable previous-pepper
+verification as part of restore. Drill and target restore share this admission rule.
+
+An eligible key also needs authorization evidence beyond the snapshot. Prove the complete post-snapshot changes
+through the cutover boundary from an authoritative source outside the candidate. A current inventory can substitute
+only if it includes authoritative, non-reused generations or terminal records that prove continuity for the same
+credential and bindings. An active membership after revoke and regrant cannot prove that an older key survived.
+Fence source writes at the final check until the target's live authorization takes over. Apply revocations and
+deletions, tenant and user security epochs, membership changes and binding reductions before opening. Current
+evidence may only narrow the captured grant. Missing independent evidence, ambiguous coverage, or an unfenced
+cutover blocks credential admission. The snapshot, including its captured authorization state or an empty log
+tail, cannot prove coverage of itself. An explicitly authorized recovery that keeps all imported credentials
+disabled and uses fresh issuance is a separate recovery outcome. A failed continuity gate cannot silently select
+it or claim preserved credentials.
+
+**Email sign-in.** [ADR-0125 D2](0125-auth-server-in-gateway-and-passwordless-pages.md#d2--login-is-an-email-one-time-code-one-flow-for-sign-up-and-sign-in)
+defines the deployed sign-in path. A user whose current mailbox can be verified signs in again with a fresh
+email code, without a password reset. Accounts without a usable mailbox require controlled manual handling.
+There is no automatic recovery entry for them. Password and recovery-code paths are unwired. Enabling future
+password enrollment/reset or recovery-code issuance requires separately authorized, controlled identity
+verification and cannot widen the account's access.
+
+Before opening email sign-in, prove the currentness of `control.user_emails` with the same independent coverage
+and cutover fence required for API keys. Replay every committed mailbox revocation or replacement after the
+snapshot from an authoritative identity journal through the fenced cutover. A stale binding must not reach
+challenge issuance, delivery or code redemption. Hold login for the affected account if proof is missing or
+ambiguous. If the affected accounts cannot be identified, keep email sign-in closed. Preserve the uniform
+response in ADR-0125 D5 so a held login does not reveal account state.
+
+**Final erasure proof.** Finish loading the restricted verifier projection and applying authorization and
+mailbox changes before the final erasure replay and census. Apply the journal tail and snapshot nonterminal
+requests through the real [ADR-0092 D-C](0092-m19-deletion-scopes-purge-door-erasure-ledger-export-compression.md)
+request-scoped purge door, `control.purge_deletion_request(request_id)`. Resolve the exact authorized typed
+targets, include restored verifier rows within their erasure scope, and prove the resulting payload and
+derived-copy census. Missing coverage or an unproved target keeps serving and background processing closed.
+Any later import or reconciliation affecting the proven state invalidates the proof. Repeat the full replay and
+census against the resulting state before opening. Keep D-E's confirmation inventory and ADR-0092 D-F/D-G's
+replay coverage for every still-recoverable generation.
+
+**DR-01b acceptance.** Use the same export checker and restore admission path in scratch and at the target. Run
+the gates on an isolated PostgreSQL instance with synthetic secrets and two tenants. In each case make the intended
+assertion fail under its own injection, retain red and fixed-green results, and verify no rejected candidate
+advances `VERIFIED`/`current` and no rejected restore opens serving. Runtime results for this design card are
+NOT_RUN.
+
+| Gate | Inject | Required rejection and positive control |
+|---|---|---|
+| Scope and field boundary (G-M23-4/5) | Add each excluded credential table or either restricted table to the ordinary TOC. Add a synthetic pepper, raw key, extra field or wrong type to the decoded projection, or remove a required field. Recompute candidate counts/digests and attempt to skip the checker in separate cases. | The corresponding TOC, field or mandatory admission assertion rejects. Exact ordinary TOC and both typed restricted projections pass for two tenants. This also checks ADR-0128's seven billing tables remain in the ordinary scope. |
+| Snapshot and envelope (G-M23-5/6) | Read a projection/count from a second snapshot after a concurrent insert. Separately read after a status-only update that leaves counts unchanged. Substitute another valid restricted envelope, change its ciphertext, or drop the epoch singleton. | The corresponding fixture row-state, count, context, authentication or cardinality assertion rejects. Matching ordinary and restricted parts from the pinned snapshot pass. |
+| Restricted path and output (new DR-01b gate) | Broaden file permissions, substitute a symlink, or write synthetic plaintext to an output sink, in separate cases. | The corresponding file, path or plaintext-sentinel assertion fails. Correct permissions, safe path and ciphertext-only output pass. G-M23-8 remains the separate disposable/live-DSN guard. |
+| Export key access (new DR-01b gate) | Grant decrypt or unwrap to the export identity. Attempt decryption using that identity on a valid candidate. | The export-only authorization assertion fails if decryption succeeds. Restore encrypt-only access and verify normal export still seals the candidate. |
+| DR key admission (new DR-01b gate) | In separate cases bypass the checks for a missing trusted version, a different otherwise approved version, an unauthorized version, and another candidate's valid decrypt grant. | Each admission assertion fails if the invalid grant or version reaches restricted import. Only the independently granted version and selected candidate decrypt in the positive control. |
+| Ordinary C7 access (new DR-01b gate) | Grant an ordinary C7 reader directory access. Separately hand it a ciphertext copy and grant it decryption. | The respective read- and decrypt-denial assertions fail. With policy restored, ordinary C7 readers and runtime roles cannot read the directory or decrypt a copy. An authorized DR identity can read and decrypt the selected artifact. |
+| Pepper and window (ADR-0059 D-H) | Use a different pepper version at the same epoch, change target epoch in either direction, lose trusted binding evidence, set the captured window open, inject a future row epoch, or boot with a previous pepper. Bypass the close/admission path in a separate case. | Each scenario blocks serving at its own assertion. Matching stable current pepper allows an eligible existing key to authenticate. A previous-only key fails, a behind-epoch current key can verify, and the rehash door changes no rows. |
+| Source rotation fence | Remove the source rotation fence and switch the active source deployment version after reading the SQL epoch, before sealing the candidate. | The stability assertion goes red if the capture accepts the mixed binding. Refuse it before VERIFIED or swap, preserve the old `current` hash and pointer, keep the already-serving source up, and verify the unrelated tenant's key and binding are unchanged. A stable capture passes. |
+| Target DB window | Ignore the target DB window check while its `rehash_open` is true and no previous pepper is configured. | The target-window assertion goes red if restore proceeds. Refuse before singleton initialization or verifier import, preserve the old `current` hash and pointer, keep target ingress and processing closed, and verify the other tenant's persisted state is unchanged. The corrected closed-window control opens and accepts its witness key. |
+| Authorization continuity (D-E, D-G) | After export revoke a key, delete a binding, suspend a user, or remove a membership, each in a separate fixture. Regrant the same membership in a separate case. Skip replay, supply an incomplete tail with a new digest, or admit a key on present-day status alone. Inject a revocation between reconciliation and serving. | The restored authentication/authorization assertions catch each attempted resurrection, including when final membership fields match the snapshot. Unknown coverage keeps the gateway closed. An unaffected key in the other tenant still authenticates after complete reconciliation and erasure checks. |
+| Email change replay | After capture replace a mailbox, then skip the binding replay. Submit a login from the old address and inspect the delivery sink. | The no-challenge and no-delivery assertions for the old address go red under the injection. With replay restored, only the replacement can receive and redeem a fresh code. |
+| Email admission and sign-in | Remove independent currentness evidence for one account and bypass its hold. In a separate positive control, restore a proved current binding and use the deployed email-code flow with no password or recovery-code rows. | The unproved account produces no code and cannot open a session. The positive control issues and redeems a fresh code and creates a session without any reset or recovery-code step. |
+| Restricted verifier erasure ordering (G-M23-7) | Confirm an erasure after capture and restore the old envelope containing an in-scope verifier after the final replay and census. Skip the required reproof. | The final census or closed-serving assertion catches the late import. The fixed path proves the verifier absent, denies the old key through authentication and accepts the other tenant's witness key. |
+| Restricted verifier erasure replay (G-M23-7) | Load the same envelope in the right order but skip the real request-scoped purge replay of the post-snapshot erasure. | The replay or verifier census assertion fails independently before opening. Restore real replay and prove verifier absence, old-key denial and the other tenant's successful witness authentication. |
 
 ### D-J Schedule: `dr serve` inside the compose bundle
 
@@ -208,7 +401,7 @@ Planned and tri-state (§57.1); none exists here. DB/compose tests treat a missi
 
 | gate | test file | inject | expected red |
 |---|---|---|---|
-| G-M23-1 latest-only swap | `bins/maintenance/tests/knowledge_export.rs` | delete previous before `VERIFIED`; skip delete after swap | failed candidate leaves no verified export; two verified exports in steady state (note :168) |
+| G-M23-1 latest-only swap | `bins/maintenance/tests/knowledge_export.rs` | In separate runs, delete the previous export before `VERIFIED` or skip its deletion after verified swap. | Early deletion fails the failed-candidate assertion that the previous verified export remains. Skipped deletion fails the successful-swap assertion that the old directory is gone and only the new verified export remains on disk. Exercise that assertion with an uncovered backup outside the export directories that blocks replay record pruning under D-E (note :168). |
 | G-M23-2 not RLS-filtered | same, two-tenant fixture | add `--enable-row-security` and run as a NOBYPASSRLS role | restored rows for tenant B ≠ manifest count (or run must exit non-zero) (note :169) |
 | G-M23-3 catalog complete | `xtask` architecture check | add a table with no `backup_catalog.toml` row | check fails naming the table (note :170) |
 | G-M23-3b FK closure (lead ruling, #332) | same `xtask` check + `knowledge_export.rs` drill | catalog `processing_runs` as EXCLUDED; skip the restore FK audit | check fails naming (`private.observations`, `private.processing_runs`); a restored orphan passes the drill |
@@ -216,6 +409,7 @@ Planned and tri-state (§57.1); none exists here. DB/compose tests treat a missi
 | G-M23-5 integrity | same | flip one byte; delete one file; edit a manifest count | verify refuses, no `VERIFIED`, `current` unchanged (note :172) |
 | G-M23-6 one snapshot | same, concurrent-writer fixture | count rows in a separate txn | manifest counts ≠ restored counts (note :173) |
 | G-M23-7 no resurrection | `bins/maintenance/tests/restore_erasure.rs` (shared G-M19-10) | skip journal re-apply; open serving first | deleted tenant readable after restore (note :174) |
+| G-M23-7 settled fingerprint recovery | same (ADR-0092 ledger fingerprint acceptance) | In separate runs, truncate the tail and recompute its digest, lose the independent confirmation inventory, drop a retired key, bypass replay, or retain a fingerprint copy. [S5–S8, S13, S17, LEDGER-ERASURE-WEBGPT] | Early open, either old key replaying as new, or a second receipt without copy clearance fails its own assertion. After full replay and coverage verification, both old keys return the fixed terminal response and an unrelated authorized key still works. |
 | G-M23-8 drill isolation | `crates/testkit/tests/disposable_guard.rs` (extend) | point drill at the live DSN | drill runs instead of refusing (note :175) |
 | G-M23-9 Qdrant from PG | `bins/maintenance/tests/restore_rebuild.rs` (stub embedder) | skip one stream; wrong fingerprint | A2 visible ≠ expected; switch refused (note :176) |
 | G-M23-11 schedule runs | `bins/maintenance/tests/dr_serve.rs` + promtool | disable the export task | no `VERIFIED` in 26 h → `KnowledgeExportStale` fires; test red (note :178) |

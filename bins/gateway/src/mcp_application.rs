@@ -1,5 +1,5 @@
 //! `gateway::mcp_application` — Gateway implementation of the native MCP application port.
-//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-protocol, humaux-telemetry, humaux-testkit, postgres, serde, serde_json, time, tokio, uuid]; services=[PostgreSQL(role_gateway) r=[private.memory_records] w=[control.w2_test_request_intervals] x=[private.publish_continuity_facet, private.register_continuity_project], HTTP(gateway)]; env=[HUMAUX_CONTINUITY_DIRECT_PREAUTH_SAME_KEY, HUMAUX_CONTINUITY_W2_BARRIER_RUN_ID, HUMAUX_CONTINUITY_W2_BARRIER_SIDE]; modules=[application::confirm, application::continuity, application::coordination, application::distill, application::lifecycle_execution, application::recall_read, application::remember, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::coordination, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::note, domain::source, domain::subject, gateway::bootstrap, gateway::context, gateway::continuity, gateway::guard, gateway::memory, gateway::recall, gateway::remember, protocol::mcp, protocol::mcp_catalog, telemetry::metrics]
+//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-protocol, humaux-retrieval, humaux-telemetry, humaux-testkit, postgres, serde, serde_json, time, tokio, uuid]; services=[PostgreSQL(role_gateway) r=[private.memory_records] w=[control.w2_test_request_intervals] x=[private.publish_continuity_facet, private.register_continuity_project], HTTP(gateway)]; env=[HUMAUX_CONTINUITY_DIRECT_PREAUTH_SAME_KEY, HUMAUX_CONTINUITY_W2_BARRIER_RUN_ID, HUMAUX_CONTINUITY_W2_BARRIER_SIDE]; modules=[application::bearer, application::confirm, application::continuity, application::coordination, application::distill, application::lifecycle_execution, application::recall_read, application::remember, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::coordination, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::note, domain::source, domain::subject, gateway::bootstrap, gateway::context, gateway::continuity, gateway::guard, gateway::memory, gateway::recall, gateway::remember, protocol::mcp, protocol::mcp_catalog, retrieval::envelope, telemetry::metrics]
 //! Called-by: [gateway::bootstrap, tests]
 //! Invariants: [no path mints and accepts in one call; the canonical catalog validates wire arguments before dispatch runs; a valid contract with no local implementation is denied by GatewayGuard, never silently no-op'd]
 //! Spec: Baseline §33.10; §34.0.1; §78.1; ADR-0030; ADR-0031
@@ -10,18 +10,29 @@
 //! than becoming a successful no-op.
 
 use std::{
+    num::NonZeroU64,
     sync::{
-        Arc,
+        Arc, LazyLock,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
 };
 
 use async_trait::async_trait;
+use axum::{
+    Extension, Json,
+    extract::State,
+    response::Response,
+    routing::{MethodRouter, post},
+};
+use humaux_application::bearer::VerifiedAccess;
 use humaux_application::confirm::ConfirmationNotePort;
 use humaux_application::continuity::ContinuityEvidenceSource;
 use humaux_application::continuity::ContinuityMemorySource;
-use humaux_application::coordination::{TaskCoordinationPort, require_run_task};
+use humaux_application::coordination::{
+    RegisteredStartupSlot, StartupReadSlot, StartupReadSlotPort, StartupSlotEnd,
+    TaskCoordinationPort, require_run_task,
+};
 use humaux_application::distill::ConfirmOutcome;
 use humaux_application::distill::RejectOutcome;
 use humaux_application::lifecycle_execution::{
@@ -31,6 +42,9 @@ use humaux_application::recall_read::Lifecycle;
 use humaux_application::recall_read::MemoryEnumerationParams;
 use humaux_application::recall_read::MemoryGetTarget;
 use humaux_application::recall_read::NoteEnumerationFilter;
+use humaux_application::recall_read::{
+    RecallProjectContext, StartupReferenceTarget, StartupTaskVersion, resolve_startup_reference,
+};
 use humaux_application::remember::{
     AtomicRememberRequest, NoteIntake, NoteReplaceOutcome, json_has_nul, parse_affects,
     parse_filter, parse_mood, parse_subject_declaration, put_note, remember as accept_remember,
@@ -47,7 +61,7 @@ use humaux_domain::{
     dataclass::DataClass,
     error::ErrorCode,
     evidence::payload_sha256,
-    identity::VisibilityClass,
+    identity::{AuthorizationScope, VisibilityClass},
     ids::{TaskId, WorkspaceId},
     note::{
         NoteBody, NoteKind, authorize_note, note_title, parse_requested_authority,
@@ -60,11 +74,15 @@ use humaux_domain::{
     },
 };
 use humaux_protocol::{
-    mcp::{McpApplication, McpHttpContext, McpOperation, McpToolArguments, ToolName, ToolOutput},
+    mcp::{
+        McpApplication, McpHttpContext, McpOperation, McpToolArguments, ToolName, ToolOutput,
+        host_startup_response,
+    },
     mcp_catalog::{CanonicalCatalog, OperationDescriptor},
 };
+use humaux_retrieval::envelope::PendingEnvelope;
 use humaux_telemetry::metrics::record_final_classification;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json, value::RawValue};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
@@ -85,7 +103,7 @@ use crate::{
     continuity,
     guard::{
         AtomicRememberOp, AuthorizedRequest, ConfirmGate, ConfirmedOutcome, ConfirmedWrite,
-        GatewayGuard, PreMint,
+        GatewayGuard, PreMint, ReadPublication,
     },
     memory,
     recall::{self, RecallSearchRequest, SemanticRecallRuntime},
@@ -172,6 +190,266 @@ pub struct GatewayMcpApplication {
     task_coordination: Option<(Arc<dyn TaskCoordinationPort>, Duration)>,
     #[cfg(test)]
     trusted_continuity_scope: Option<humaux_domain::identity::AuthorizationScope>,
+}
+
+/// ADR-0142 H2: constructed from live server authority or supplied by the trusted in-process launcher.
+#[derive(Clone)]
+pub struct TrustedKickoff {
+    pub authorization: AuthorizationScope,
+    pub authorization_epoch: i64,
+    pub workspace_id: WorkspaceId,
+    pub project_id: Uuid,
+    pub task: StartupTaskVersion,
+    pub session_id: Uuid,
+    pub sequence: NonZeroU64,
+    pub context_generation: u64,
+    pub expires_at: OffsetDateTime,
+    pub supplemental_tokens: u32,
+    pub supplemental_enabled: bool,
+}
+
+#[derive(Serialize)]
+pub struct StartupRead {
+    /// Exact wire-independent R3 package bytes for the adapter's delivery witness.
+    pub reference_json: Option<String>,
+    pub receipt: StartupReadReceipt,
+    pub read_slot_sha256: Option<String>,
+    pub reference_clipped: bool,
+}
+
+#[derive(Serialize)]
+pub struct StartupReadReceipt {
+    pub request_id: Uuid,
+    pub scope_sha256: String,
+    pub authorization_epoch: i64,
+    pub project_version: i64,
+    pub binding_version: i64,
+    pub session_sha256: String,
+    pub sequence: NonZeroU64,
+    pub context_generation: u64,
+    pub package_version: u32,
+    pub package_sha256: Option<String>,
+    pub supplemental_tokens: u32,
+    pub outcome: StartupReadOutcome,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StartupReadOutcome {
+    Included,
+    NotRequested,
+    NoBudget,
+    Omitted,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HostStartupClaim {
+    workspace_id: Uuid,
+    session_id: Uuid,
+    task_run_id: Uuid,
+    fencing_token: i64,
+}
+
+impl HostStartupClaim {
+    fn read_slot(&self, kickoff: &TrustedKickoff) -> StartupReadSlot {
+        let mut slot = kickoff.read_slot();
+        let inputs = [
+            slot.kickoff_sha256.as_slice(),
+            self.task_run_id.as_bytes(),
+            &self.fencing_token.to_be_bytes(),
+        ];
+        slot.kickoff_sha256 = *payload_sha256(&inputs.concat()).as_bytes();
+        slot
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct HostStartupRegistration {
+    task_id: Uuid,
+    sequence: NonZeroU64,
+    expires_at: String,
+    supplemental_tokens: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
+enum HostStartupRequest {
+    Begin {
+        claim: HostStartupClaim,
+        supplemental_tokens: u32,
+    },
+    Read {
+        claim: HostStartupClaim,
+        registration: HostStartupRegistration,
+        query: String,
+    },
+    Retire {
+        claim: HostStartupClaim,
+        registration: HostStartupRegistration,
+    },
+}
+
+#[derive(Clone, Copy)]
+enum StartupAuthority<'a> {
+    Local(&'a TrustedKickoff),
+    Host(&'a HostStartupClaim, &'a HostStartupRegistration),
+}
+
+fn startup_transport_budget() -> u32 {
+    static MAX_TOKENS: LazyLock<u32> = LazyLock::new(|| {
+        let policy: Value =
+            serde_json::from_str(include_str!("../../../config/startup_reference.json"))
+                .expect("ADR-0142 checked-in startup budget");
+        policy["max_tokens"]
+            .as_u64()
+            .and_then(|value| value.try_into().ok())
+            .expect("startup max_tokens must be a u32")
+    });
+    *MAX_TOKENS
+}
+
+async fn host_startup_http(
+    State(app): State<Arc<GatewayMcpApplication>>,
+    Extension(context): Extension<McpHttpContext>,
+    Json(input): Json<HostStartupRequest>,
+) -> Response {
+    let result = app.host_startup(&context, input).await.map_err(|cause| {
+        if matches!(
+            cause,
+            ErrorCode::NotFound
+                | ErrorCode::Forbidden
+                | ErrorCode::TenantBoundary
+                | ErrorCode::Conflict
+        ) {
+            eprintln!("humaux-gateway: host startup refused ({cause})");
+            ErrorCode::Forbidden
+        } else {
+            cause
+        }
+    });
+    host_startup_response(result)
+}
+
+impl StartupReadOutcome {
+    fn attempted(self) -> bool {
+        matches!(self, Self::Included | Self::Omitted)
+    }
+}
+
+impl TrustedKickoff {
+    fn read_slot(&self) -> StartupReadSlot {
+        let digest = json!([
+            self.authorization.tenant_id().0,
+            self.authorization.principal().0,
+            self.authorization.user_id().map(|id| id.0),
+            self.authorization_epoch,
+            self.workspace_id.0,
+            self.project_id,
+            self.task.task_id,
+            self.task.project_version,
+            self.task.binding_version,
+            self.session_id,
+            self.sequence,
+            self.context_generation,
+            self.expires_at.unix_timestamp_nanos().to_string(),
+            self.supplemental_enabled,
+            self.supplemental_tokens,
+        ]);
+        StartupReadSlot {
+            session_id: self.session_id,
+            sequence: self.sequence,
+            kickoff_sha256: *payload_sha256(digest.to_string().as_bytes()).as_bytes(),
+            expires_at: self.expires_at,
+        }
+    }
+
+    fn check_expiry(&self) -> Result<(), ErrorCode> {
+        if self.expires_at <= OffsetDateTime::now_utc() {
+            return Err(ErrorCode::Forbidden);
+        }
+        Ok(())
+    }
+
+    fn check_route(&self, request: &AuthorizedRequest) -> Result<(), ErrorCode> {
+        self.check_expiry()?;
+        if request.workspace_id() != Some(self.workspace_id)
+            || request.authorization() != &self.authorization
+            || request.authorization_epoch() != self.authorization_epoch
+            || self.session_id.is_nil()
+        {
+            return Err(ErrorCode::Forbidden);
+        }
+        Ok(())
+    }
+
+    async fn check_target(
+        &self,
+        reads: &crate::bootstrap::ContextRecallReadWiring,
+        authorization: &AuthorizationScope,
+    ) -> Result<StartupReferenceTarget, ErrorCode> {
+        let expected = StartupReferenceTarget {
+            project_id: self.project_id,
+            task: Some(self.task),
+        };
+        let current = resolve_startup_reference(
+            &reads.hydration(),
+            authorization,
+            self.workspace_id,
+            expected.project_context(),
+            &[],
+        )
+        .await?;
+        if current.map(|(target, _)| target) != Some(expected) {
+            return Err(ErrorCode::Forbidden);
+        }
+        Ok(expected)
+    }
+    fn receipt(
+        &self,
+        request: &AuthorizedRequest,
+        required_scope: &str,
+        supplemental_tokens: u32,
+        read_slot_sha256: Option<String>,
+        section: Option<recall::StartupReferenceSection>,
+        outcome: StartupReadOutcome,
+    ) -> StartupRead {
+        let scope = request.authorization();
+        let scope_bytes = json!([
+            scope.tenant_id().0,
+            scope.principal().0,
+            scope.user_id().map(|id| id.0),
+            self.workspace_id.0,
+            required_scope
+        ])
+        .to_string();
+        let reference_clipped = section.as_ref().is_some_and(|section| section.clipped);
+        let section = section
+            .and_then(|section| section.content)
+            .map(|content| json!({"reference": content}).to_string());
+        StartupRead {
+            receipt: StartupReadReceipt {
+                request_id: request.request_id(),
+                scope_sha256: payload_sha256(scope_bytes.as_bytes()).to_hex(),
+                authorization_epoch: request.authorization_epoch(),
+                project_version: self.task.project_version,
+                binding_version: self.task.binding_version,
+                session_sha256: payload_sha256(self.session_id.as_bytes()).to_hex(),
+                sequence: self.sequence,
+                context_generation: self.context_generation,
+                package_version: 1,
+                package_sha256: section
+                    .as_ref()
+                    .map(|bytes| payload_sha256(bytes.as_bytes()).to_hex()),
+                supplemental_tokens,
+                outcome,
+            },
+            reference_json: section,
+            read_slot_sha256,
+            reference_clipped,
+        }
+    }
 }
 
 impl GatewayMcpApplication {
@@ -522,9 +800,7 @@ impl GatewayMcpApplication {
                     )
                 },
                 async move |authorization, request| {
-                    put_note(&self.note_store.create(), authorization, request, wire.note)
-                        .await
-                        .map_err(Into::into)
+                    put_note(&self.note_store.create(), authorization, request, wire.note).await
                 },
             )
             .await
@@ -610,19 +886,30 @@ impl GatewayMcpApplication {
                     .unwrap_or_else(|| json!([])),
             )
             .map_err(|_| ErrorCode::InvalidInput)?;
-            let (token, expires, request_id, preview) = self
+            match self
                 .guard
-                .run_confirmed_write_prepared(context, operation, ttl, move |request| {
-                    memory::forget_prepare(request, bootstrap, memory_id, evidence_ids)
-                })
-                .await?;
-            json!({"confirmation_required": true, "confirm_token": token.encode(),
-                "operation": operation.operation_key(), "target": {"deletion_request_id": request_id},
-                "expires_at": rfc3339(expires)?, "preview": preview})
+                .run_confirmed_write_prepared(
+                    context,
+                    operation,
+                    ttl,
+                    memory_id.is_none(),
+                    move |request| {
+                        memory::forget_prepare(request, bootstrap, memory_id, evidence_ids)
+                    },
+                )
+                .await?
+            {
+                Some((token, expires, request_id, preview)) => json!({
+                    "confirmation_required": true, "confirm_token": token.encode(),
+                    "operation": operation.operation_key(), "target": {"deletion_request_id": request_id},
+                    "expires_at": rfc3339(expires)?, "preview": preview
+                }),
+                None => json!({"status":"HOLD", "scope":"evidence_closure"}),
+            }
         };
         self.catalog.validate_output(ToolName::Memory, &result)?;
         let mut rendered = output(result)?;
-        if roots {
+        if rendered.structured_content["confirmation_required"] == true {
             rendered.text = format!(
                 "{} memories, {} evidence; not restorable. Next call: {}",
                 rendered.structured_content["preview"]["memory_count"],
@@ -717,6 +1004,7 @@ impl GatewayMcpApplication {
                         Err(ErrorCode::Forbidden)
                     } else {
                         leg.run(
+                            context,
                             pre.request,
                             pre.finished_audit,
                             pre.reservation_ttl,
@@ -742,6 +1030,7 @@ impl GatewayMcpApplication {
                     } else {
                         commit_leg
                             .run(
+                                context,
                                 write.request,
                                 write.finished_audit,
                                 write.reservation_ttl,
@@ -852,16 +1141,33 @@ impl GatewayMcpApplication {
         let reads = self.context_recall_reads.clone();
         let bootstrap = self.context_bootstrap.clone();
         let catalog = self.catalog.clone();
-        let (pending, startup) = self
+        let publication = reference.map(|reference| {
+            let publish: ReadPublication<'_, PendingEnvelope<(ToolOutput, u32)>> =
+                Box::new(move |request, pending| {
+                    Box::pin(pending.prepare(move |(base, remaining)| async move {
+                        let packaged = self
+                            .append_startup_reference(
+                                base,
+                                request,
+                                requested_task,
+                                reference,
+                                remaining,
+                            )
+                            .await;
+                        (packaged, remaining)
+                    }))
+                });
+            publish
+        });
+        let pending = self
             .guard
-            .run_local_read(
+            .run_local_read_with_publication(
                 context,
                 operation,
                 requested_workspace,
                 raw_arguments,
                 move |request| async move {
-                    let startup = reference.map(|reference| (request.clone(), reference));
-                    let pending = context::assemble(
+                    context::assemble(
                         reads,
                         request.authorization().clone(),
                         request.workspace_id(),
@@ -876,20 +1182,403 @@ impl GatewayMcpApplication {
                             Ok((output(value)?, remaining))
                         },
                     )
+                    .await
+                },
+                publication,
+            )
+            .await?;
+        Ok(pending.finish(record_final_classification).0)
+    }
+
+    fn startup_slots(&self) -> &dyn StartupReadSlotPort<Access = VerifiedAccess> {
+        self.context_recall_reads.pool.as_ref()
+    }
+
+    pub fn host_startup_handler(self: &Arc<Self>) -> MethodRouter {
+        post(host_startup_http).with_state(self.clone())
+    }
+
+    async fn host_startup(
+        &self,
+        context: &McpHttpContext,
+        input: HostStartupRequest,
+    ) -> Result<Value, ErrorCode> {
+        if context
+            .authorization()
+            .is_none_or(|header| header.contains('.'))
+        {
+            return Err(ErrorCode::Unauthorized);
+        }
+        let (claim, registration, budget) = match input {
+            HostStartupRequest::Read {
+                claim,
+                registration,
+                query,
+            } => {
+                if query.trim().is_empty() {
+                    return Err(ErrorCode::InvalidInput);
+                }
+                let args = json!({
+                    "workspace_id": claim.workspace_id,
+                    "task_id": registration.task_id,
+                    "reference": {"query": query}
+                });
+                let raw =
+                    RawValue::from_string(args.to_string()).map_err(|_| ErrorCode::Internal)?;
+                let args = args.as_object().ok_or(ErrorCode::Internal)?;
+                let read = self
+                    .read_startup_with(
+                        context,
+                        McpToolArguments::from_local_json(args, &raw),
+                        StartupAuthority::Host(&claim, &registration),
+                    )
                     .await?;
-                    Ok((pending, startup))
+                return serde_json::to_value(read).map_err(|_| ErrorCode::Internal);
+            }
+            HostStartupRequest::Begin {
+                claim,
+                supplemental_tokens,
+            } => (claim, None, supplemental_tokens),
+            HostStartupRequest::Retire {
+                claim,
+                registration,
+            } => {
+                let budget = registration.supplemental_tokens;
+                (claim, Some(registration), budget)
+            }
+        };
+        let workspace = WorkspaceId(claim.workspace_id);
+        let args = json!({"workspace_id": workspace.0});
+        let operation = &self.catalog.validate(ToolName::Context, &args)?;
+        self.guard
+            .run_local_read(
+                context,
+                operation,
+                Some(workspace),
+                &args.to_string(),
+                |request| async move {
+                    let kickoff = self
+                        .host_kickoff(&request, &claim, registration.as_ref(), budget)
+                        .await?;
+                    if registration.is_some() {
+                        self.finish_host_startup_slot(
+                            context,
+                            &kickoff,
+                            &claim,
+                            &claim.read_slot(&kickoff),
+                            StartupSlotEnd::Retire,
+                        )
+                        .await?;
+                        return Ok(json!({"retired": true}));
+                    }
+                    self.begin_startup_with_slot(&kickoff, &claim.read_slot(&kickoff))
+                        .await?;
+                    self.check_host_run(&request, &claim).await?;
+                    let result = serde_json::to_value(HostStartupRegistration {
+                        task_id: kickoff.task.task_id,
+                        sequence: kickoff.sequence,
+                        expires_at: kickoff
+                            .expires_at
+                            .format(&Rfc3339)
+                            .map_err(|_| ErrorCode::Internal)?,
+                        supplemental_tokens: kickoff.supplemental_tokens,
+                    })
+                    .map_err(|_| ErrorCode::Internal)?;
+                    self.guard
+                        .recheck_read_scope(context, operation, &request)
+                        .await?;
+                    Ok(result)
+                },
+            )
+            .await
+    }
+
+    async fn finish_host_startup_slot(
+        &self,
+        context: &McpHttpContext,
+        kickoff: &TrustedKickoff,
+        claim: &HostStartupClaim,
+        slot: &StartupReadSlot,
+        end: StartupSlotEnd,
+    ) -> Result<(), ErrorCode> {
+        let oauth = self.guard.startup_oauth_proof(context)?;
+        self.startup_slots()
+            .finish_registered_startup_slot(
+                &kickoff.authorization,
+                RegisteredStartupSlot {
+                    slot,
+                    workspace: kickoff.workspace_id,
+                    run: TaskRunId(claim.task_run_id),
+                    fence: FencingToken(claim.fencing_token),
+                    versions: (kickoff.task.project_version, kickoff.task.binding_version),
+                },
+                end,
+                &|checked_at| oauth.verify(checked_at),
+            )
+            .await
+    }
+
+    async fn check_host_run(
+        &self,
+        request: &AuthorizedRequest,
+        claim: &HostStartupClaim,
+    ) -> Result<(TaskId, OffsetDateTime, OffsetDateTime), ErrorCode> {
+        self.startup_slots()
+            .startup_run(
+                request.authorization(),
+                TaskRunId(claim.task_run_id),
+                FencingToken(claim.fencing_token),
+            )
+            .await
+    }
+
+    async fn host_kickoff(
+        &self,
+        request: &AuthorizedRequest,
+        claim: &HostStartupClaim,
+        registration: Option<&HostStartupRegistration>,
+        budget: u32,
+    ) -> Result<TrustedKickoff, ErrorCode> {
+        if budget == 0 || budget > startup_transport_budget() {
+            return Err(ErrorCode::InvalidInput);
+        }
+        if claim.session_id.is_nil() {
+            return Err(ErrorCode::Forbidden);
+        }
+        let (task, started, deadline) = self.check_host_run(request, claim).await?;
+        let sequence = u64::try_from(started.unix_timestamp_nanos() / 1_000)
+            .ok()
+            .and_then(NonZeroU64::new)
+            .ok_or(ErrorCode::Internal)?;
+        let expires_at = if let Some(registered) = registration {
+            let expires = OffsetDateTime::parse(&registered.expires_at, &Rfc3339)
+                .map_err(|_| ErrorCode::Forbidden)?;
+            if registered.task_id != task.0 || registered.sequence != sequence || expires > deadline
+            {
+                return Err(ErrorCode::Forbidden);
+            }
+            expires
+        } else {
+            deadline
+        };
+        let workspace_id = WorkspaceId(claim.workspace_id);
+        let target = resolve_startup_reference(
+            &self.context_recall_reads.hydration(),
+            request.authorization(),
+            workspace_id,
+            RecallProjectContext {
+                project_id: None,
+                task_id: Some(task.0),
+            },
+            &[],
+        )
+        .await?
+        .ok_or(ErrorCode::Forbidden)?
+        .0;
+        let kickoff = TrustedKickoff {
+            authorization: request.authorization().clone(),
+            authorization_epoch: request.authorization_epoch(),
+            workspace_id,
+            project_id: target.project_id,
+            task: target.task.ok_or(ErrorCode::Forbidden)?,
+            session_id: claim.session_id,
+            sequence,
+            context_generation: 0,
+            expires_at,
+            supplemental_tokens: budget,
+            supplemental_enabled: true,
+        };
+        kickoff.check_route(request)?;
+        Ok(kickoff)
+    }
+
+    pub async fn begin_startup(&self, kickoff: &TrustedKickoff) -> Result<(), ErrorCode> {
+        self.begin_startup_with_slot(kickoff, &kickoff.read_slot())
+            .await
+    }
+
+    async fn begin_startup_with_slot(
+        &self,
+        kickoff: &TrustedKickoff,
+        slot: &StartupReadSlot,
+    ) -> Result<(), ErrorCode> {
+        kickoff.check_expiry()?;
+        if kickoff.authorization.narrow(kickoff.workspace_id)? != kickoff.authorization
+            || kickoff.session_id.is_nil()
+        {
+            return Err(ErrorCode::Forbidden);
+        }
+        kickoff
+            .check_target(&self.context_recall_reads, &kickoff.authorization)
+            .await?;
+        self.startup_slots()
+            .begin_startup_slot(&kickoff.authorization, slot)
+            .await
+    }
+
+    pub async fn retire_startup(&self, kickoff: &TrustedKickoff) -> Result<(), ErrorCode> {
+        self.startup_slots()
+            .retire_startup_slot(&kickoff.authorization, &kickoff.read_slot())
+            .await
+    }
+
+    pub async fn read_startup(
+        &self,
+        context: &McpHttpContext,
+        arguments: McpToolArguments<'_>,
+        kickoff: &TrustedKickoff,
+    ) -> Result<StartupRead, ErrorCode> {
+        self.read_startup_with(context, arguments, StartupAuthority::Local(kickoff))
+            .await
+    }
+
+    async fn read_startup_with(
+        &self,
+        context: &McpHttpContext,
+        arguments: McpToolArguments<'_>,
+        authority: StartupAuthority<'_>,
+    ) -> Result<StartupRead, ErrorCode> {
+        let (operation, raw_arguments, value) = self.validated(ToolName::Context, arguments)?;
+        if value.as_object().is_none_or(|fields| {
+            fields
+                .keys()
+                .any(|key| !matches!(key.as_str(), "workspace_id" | "task_id" | "reference"))
+        }) {
+            return Err(ErrorCode::InvalidInput);
+        }
+        let workspace = workspace(&value)?;
+        let task = value
+            .get("task_id")
+            .and_then(Value::as_str)
+            .and_then(|id| Uuid::parse_str(id).ok());
+        let reference: Option<recall::StartupReference> = value
+            .get("reference")
+            .map(|value| serde_json::from_value(value.clone()).map_err(|_| ErrorCode::InvalidInput))
+            .transpose()?;
+        let reference_project = reference
+            .as_ref()
+            .and_then(|reference| reference.project_id);
+        let reads = &self.context_recall_reads;
+        let (request, target, kickoff) = self
+            .guard
+            .run_local_read(
+                context,
+                &operation,
+                workspace,
+                &raw_arguments,
+                |request| async move {
+                    let kickoff = match authority {
+                        StartupAuthority::Local(kickoff) => kickoff.clone(),
+                        StartupAuthority::Host(claim, registration) => {
+                            self.host_kickoff(
+                                &request,
+                                claim,
+                                Some(registration),
+                                registration.supplemental_tokens,
+                            )
+                            .await?
+                        }
+                    };
+                    kickoff.check_route(&request)?;
+                    if workspace != Some(kickoff.workspace_id)
+                        || task != Some(kickoff.task.task_id)
+                        || reference_project.is_some_and(|project| project != kickoff.project_id)
+                    {
+                        return Err(ErrorCode::Forbidden);
+                    }
+                    let target = kickoff.check_target(reads, request.authorization()).await?;
+                    Ok((request, target, kickoff))
                 },
             )
             .await?;
-        // Failed output validation, quota settlement or audit drops the pending result.
-        // Only the accepted result may publish its final completeness metric.
-        let (base, remaining) = pending.finish(record_final_classification);
-        let Some((request, reference)) = startup else {
-            return Ok(base);
+
+        let supplemental_tokens = kickoff.supplemental_tokens;
+        let slot = match authority {
+            StartupAuthority::Local(_) => kickoff.read_slot(),
+            StartupAuthority::Host(claim, _) => claim.read_slot(&kickoff),
         };
-        Ok(self
-            .append_startup_reference(base, request, requested_task, reference, remaining)
-            .await)
+        let (section, outcome) = self
+            .recall_startup(&request, &kickoff, &slot, reference, target)
+            .await?;
+        match authority {
+            StartupAuthority::Local(_) => {
+                self.guard
+                    .recheck_read_scope(context, &operation, &request)
+                    .await?;
+                kickoff.check_target(reads, request.authorization()).await?;
+                kickoff.check_expiry()?;
+                if outcome.attempted() {
+                    self.startup_slots()
+                        .recheck_startup_slot(request.authorization(), &slot)
+                        .await?;
+                }
+            }
+            StartupAuthority::Host(claim, _) => {
+                kickoff.check_target(reads, request.authorization()).await?;
+                self.finish_host_startup_slot(
+                    context,
+                    &kickoff,
+                    claim,
+                    &slot,
+                    StartupSlotEnd::Publish,
+                )
+                .await?;
+            }
+        }
+        let read_slot_sha256 = outcome
+            .attempted()
+            .then(|| hex::encode(slot.kickoff_sha256));
+        Ok(kickoff.receipt(
+            &request,
+            operation.required_scope(),
+            supplemental_tokens,
+            read_slot_sha256,
+            section,
+            outcome,
+        ))
+    }
+
+    async fn recall_startup(
+        &self,
+        request: &AuthorizedRequest,
+        kickoff: &TrustedKickoff,
+        slot: &StartupReadSlot,
+        reference: Option<recall::StartupReference>,
+        target: StartupReferenceTarget,
+    ) -> Result<(Option<recall::StartupReferenceSection>, StartupReadOutcome), ErrorCode> {
+        let result = match (kickoff.supplemental_enabled, reference) {
+            (false, _) | (_, None) => (None, StartupReadOutcome::NotRequested),
+            (_, Some(reference)) if kickoff.supplemental_tokens == 0 || reference.zero_budget() => {
+                (None, StartupReadOutcome::NoBudget)
+            }
+            (true, Some(reference)) => {
+                self.startup_slots()
+                    .consume_startup_slot(request.authorization(), slot)
+                    .await?;
+                match recall::startup_reference(
+                    self.context_recall_reads.clone(),
+                    self.semantic_recall.clone(),
+                    self.catalog.clone(),
+                    request,
+                    self.context_bootstrap.clone(),
+                    recall::StartupReferenceRequest {
+                        reference,
+                        task_id: Some(kickoff.task.task_id),
+                        remaining_tokens: kickoff.supplemental_tokens,
+                        expected_target: Some(target),
+                    },
+                )
+                .await
+                {
+                    Ok(section) if section.content.is_some() => {
+                        (Some(section), StartupReadOutcome::Included)
+                    }
+                    Ok(section) => (Some(section), StartupReadOutcome::Omitted),
+                    Err(_) => (None, StartupReadOutcome::Omitted),
+                }
+            }
+        };
+        Ok(result)
     }
 
     async fn append_startup_reference(
@@ -910,13 +1599,17 @@ impl GatewayMcpApplication {
                 reference,
                 task_id: task.map(|task| task.0),
                 remaining_tokens: remaining,
+                expected_target: None,
             },
         )
         .await;
         let reason = match section {
-            Ok(section) => {
+            Ok(recall::StartupReferenceSection {
+                content: Some(content),
+                ..
+            }) => {
                 let mut value = base.structured_content.clone();
-                value["reference"] = section;
+                value["reference"] = content;
                 if let Ok(augmented) = self
                     .catalog
                     .validate_output(ToolName::Context, &value)
@@ -926,6 +1619,7 @@ impl GatewayMcpApplication {
                 }
                 "reference_invalid"
             }
+            Ok(_) => "reference_budget",
             Err(reason) => reason,
         };
         match reason {
@@ -2812,6 +3506,7 @@ impl NoteReplaceLeg {
     /// classification is the deployment default, which the adapter replaces with the head's (D-J: no scope input).
     async fn run(
         self,
+        context: &McpHttpContext,
         request: AuthorizedRequest,
         finished_audit: AuditEvent,
         reservation_ttl: Duration,
@@ -2861,6 +3556,7 @@ impl NoteReplaceLeg {
             claim,
         )
         .await
+        .map_err(|error| GatewayGuard::receipt_write_error(context, error).code)
     }
 }
 
@@ -3995,7 +4691,7 @@ mod tests {
                 let prefix = format!("ct{}", Uuid::now_v7().simple());
                 let wire = format!("{prefix}.{}", "d".repeat(32));
                 let credential = handle.seed_synthetic_service_credential_and_window(
-                    SyntheticCredentialScopes::ContextRead,
+                    SyntheticCredentialScopes::RememberWriteAndContextRead,
                     &prefix,
                     &wire,
                     &compute_api_key_hash(SYNTHETIC_CREDENTIAL_PEPPER, &wire),

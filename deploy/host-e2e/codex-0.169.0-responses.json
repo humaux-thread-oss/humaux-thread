@@ -1,0 +1,46 @@
+{
+  "model": "host-recorder",
+  "stream": true,
+  "store": false,
+  "tool_choice": "auto",
+  "parallel_tool_calls": true,
+  "input": [
+    {
+      "type": "message",
+      "id": "msg_01a22baf-4767-7a01-9e20-3b69f9df251b",
+      "role": "user",
+      "content": [
+        {
+          "type": "input_text",
+          "text": "Use the fixture context tool with action assemble."
+        }
+      ]
+    }
+  ],
+  "tools": [
+    {
+      "type": "namespace",
+      "name": "mcp__humaux",
+      "description": "Tools in the mcp__humaux namespace.",
+      "tools": [
+        {
+          "type": "function",
+          "name": "context",
+          "description": "Read synthetic context.",
+          "strict": false,
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "action": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "action"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

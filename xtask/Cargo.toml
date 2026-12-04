@@ -23,7 +23,7 @@ humaux-adapters = { path = "../crates/adapters" }
 # why: async runtime for the ops subcommands that call async adapters; used-by: [tests, xtask::e2e_seed, xtask::mechanism_registry, xtask::soak]
 tokio = { version = "1", features = ["rt-multi-thread"] }
 # Parsing `cargo metadata` output for dependency-rule checks (§78.3) and gate reports.
-# why: parse cargo metadata / gate report JSON; used-by: [tests, xtask::architecture_check, xtask::e2e_onboard, xtask::soak]
+# why: parse cargo metadata / gate report JSON; used-by: [tests, xtask::architecture_check, xtask::contract_impact, xtask::e2e_onboard, xtask::main, xtask::soak]
 serde_json = "1"
 # Phase 1: migration runner (migrate.rs) + live-DB enumerations (rls_check.rs, §48.2).
 # why: direct Postgres client for migrations, rehearsal and RLS/grant enumeration; used-by: [tests, xtask::dep_map, xtask::e2e_onboard, xtask::e2e_seed, xtask::load, xtask::migration_rehearsal, xtask::serial_lane, xtask::soak]
@@ -40,7 +40,7 @@ humaux-projection = { path = "../crates/projection" }
 # why: reuse compute_api_key_hash instead of re-deriving the keyed hash; used-by: [xtask::e2e_seed]
 humaux-protocol = { path = "../crates/protocol" }
 # e2e-seed.rs: TenantId/UserId/WorkspaceId newtypes for quota_repo::issue_window's signature.
-# why: typed ids shared with adapters::quota_repo::issue_window's signature; used-by: [xtask::architecture_check, xtask::e2e_onboard, xtask::e2e_seed, xtask::soak]
+# why: typed ids shared with adapters::quota_repo::issue_window's signature; used-by: [xtask::architecture_check, xtask::contract_impact, xtask::e2e_onboard, xtask::e2e_seed, xtask::soak]
 humaux-domain = { path = "../crates/domain" }
 # e2e-seed.rs: 32-char alphanumeric secret generation (getrandom-backed, workspace's existing line).
 # why: getrandom-backed secret generation for seeded API keys; used-by: [xtask::e2e_seed]
@@ -67,6 +67,9 @@ humaux-telemetry = { path = "../crates/telemetry" }
 syn = { version = "=2.0.119", default-features = false, features = ["full", "parsing", "visit"] }
 # why: source line diagnostics and opaque macro token groups; used-by: [xtask::architecture_check]
 proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
+
+# why: ADR-0142 test signing and adapter verification; used-by: [xtask::main]
+ring = "=0.17.14"
 
 [dev-dependencies]
 # why: the throwaway-database guard (test-support feature) the lane and seed tests share with the moved migrate tests; used-by: [tests]

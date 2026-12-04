@@ -1,7 +1,7 @@
 //! `application::forget` — T4.8: §37 `DeletionPlan` step order, deletion state machine, and `DeletionGraph`
 //!   provenance closure.
 //! Depends-on: crates=[async-trait, humaux-domain, sha2, uuid]; services=[]; env=[]; modules=[domain::confirm, domain::error, domain::identity]
-//! Called-by: [adapters::forget_repo, gateway::bootstrap, gateway::memory, tests]
+//! Called-by: [adapters::forget_repo, gateway::bootstrap, gateway::memory, maintenance::erasure_journal, tests]
 //! Invariants: [a manifest hash is a function of the SET of (kind, id) targets only: order- and duplicate-insensitive, and
 //!   one target more or less changes it; an ImpactPreview is built only from already-visibility-filtered inputs, so a
 //!   count or a title of an unreadable object cannot be expressed]
@@ -12,10 +12,160 @@
 //! ADR-0092 D-C amends §37.2: `adapters::forget_repo::tombstone` and the 0278 deletion accept door are the two
 //! tombstone exits. This pure module owns scope and manifest encodings, never database writes.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ErasureRecord {
+    pub request_id: Uuid,
+    pub scope: DeletionScopeKind,
+    pub target_sha256: Vec<String>,
+    pub confirmed_at_micros: i64,
+}
+
+#[async_trait::async_trait]
+pub trait ErasureJournalStore: Sync {
+    type Error: std::error::Error + Send + Sync + 'static;
+
+    async fn pending_erasure_records(
+        &self,
+        tenant: Uuid,
+        limit: i32,
+    ) -> Result<Vec<ErasureRecord>, Self::Error>;
+    async fn erasure_receipts_covered(
+        &self,
+        journal: &[ErasureRecord],
+    ) -> Result<bool, Self::Error>;
+    async fn record_durable_erasure(
+        &self,
+        tenant: Uuid,
+        record: &ErasureRecord,
+    ) -> Result<(), Self::Error>;
+}
+
+impl ErasureRecord {
+    pub fn valid(&self) -> bool {
+        !self.request_id.is_nil()
+            && !self.target_sha256.is_empty()
+            && self.target_sha256.windows(2).all(|pair| pair[0] < pair[1])
+            && self.target_sha256.iter().all(|hash| {
+                hash.len() == 64
+                    && hash
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            })
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct ErasureWatermark {
+    pub records: usize,
+    pub digest: [u8; 32],
+}
+
+fn index_erasure(records: &[ErasureRecord]) -> Option<BTreeMap<Uuid, &ErasureRecord>> {
+    let mut indexed = BTreeMap::new();
+    for record in records {
+        if !record.valid() || indexed.insert(record.request_id, record).is_some() {
+            return None;
+        }
+    }
+    Some(indexed)
+}
+
+fn journal_digest(records: &[ErasureRecord]) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    hash.update(b"humaux.erasure-journal.v1\0");
+    for record in records {
+        hash.update(record.request_id.as_bytes());
+        hash.update(record.scope.as_db_str().as_bytes());
+        hash.update([0]);
+        hash.update(record.confirmed_at_micros.to_be_bytes());
+        hash.update(record.target_sha256.len().to_string());
+        hash.update([0]);
+        for target in &record.target_sha256 {
+            hash.update(target.as_bytes());
+        }
+    }
+    hash.finalize().into()
+}
+
+/// ADR-0121 D-E: use receipts from the dump's PostgreSQL snapshot and the same journal generation.
+/// A verified swap must hand off a compatible receipt inventory before pruning that generation.
+pub fn erasure_watermark(
+    journal: &[ErasureRecord],
+    snapshot_receipts: &[ErasureRecord],
+) -> Option<ErasureWatermark> {
+    let indexed = index_erasure(journal)?;
+    let receipts = index_erasure(snapshot_receipts)?;
+    if receipts
+        .iter()
+        .any(|(id, receipt)| indexed.get(id) != Some(receipt))
+    {
+        return None;
+    }
+    let records = journal
+        .iter()
+        .take_while(|record| receipts.contains_key(&record.request_id))
+        .count();
+    Some(ErasureWatermark {
+        records,
+        digest: journal_digest(&journal[..records]),
+    })
+}
+
+#[test]
+fn erasure_watermark_rejects_missing_complete_receipted_tail() {
+    let records = [1, 2].map(|id| ErasureRecord {
+        request_id: Uuid::from_u128(id),
+        scope: DeletionScopeKind::Memory,
+        target_sha256: vec!["01".repeat(32)],
+        confirmed_at_micros: i64::try_from(id).unwrap(),
+    });
+    assert_eq!(erasure_watermark(&records, &records).unwrap().records, 2);
+    assert!(
+        erasure_watermark(&records[..1], &records).is_none(),
+        "same-generation watermark cannot retreat across a receipted line"
+    );
+}
+
+/// The caller must supply an authoritative confirmation inventory as of its fenced cutover.
+/// A journal or its last entry alone cannot certify the confirm-to-fsync window.
+pub fn erasure_replay_plan<'a>(
+    journal: &'a [ErasureRecord],
+    watermark: &ErasureWatermark,
+    confirmed: Option<&[ErasureRecord]>,
+    snapshot_nonterminal: &'a [ErasureRecord],
+) -> Option<Vec<&'a ErasureRecord>> {
+    let journal_index = index_erasure(journal)?;
+    let confirmed = index_erasure(confirmed?)?;
+    let resumed = index_erasure(snapshot_nonterminal)?;
+    let prefix = journal.get(..watermark.records)?;
+    if journal_digest(prefix) != watermark.digest
+        || journal_index
+            .iter()
+            .any(|(id, item)| confirmed.get(id) != Some(item))
+        || confirmed
+            .iter()
+            .any(|(id, item)| journal_index.get(id).or_else(|| resumed.get(id)) != Some(item))
+        || resumed
+            .iter()
+            .any(|(id, item)| confirmed.get(id) != Some(item))
+    {
+        return None;
+    }
+    let tail = &journal[watermark.records..];
+    let scheduled: BTreeSet<_> = tail.iter().map(|record| record.request_id).collect();
+    let mut plan: Vec<_> = tail.iter().collect();
+    plan.extend(
+        snapshot_nonterminal
+            .iter()
+            .filter(|record| !scheduled.contains(&record.request_id)),
+    );
+    Some(plan)
+}
 
 /// §37 `DeletionPlan`'s eight steps, in the frozen order — tombstone first, not last
 /// (§37: "旧顺序（第 4 步删 point、第 8 步才写 tombstone）...作废"). The ordinal doubling as
