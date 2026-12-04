@@ -1343,10 +1343,7 @@ INSERT INTO private.memory_evidence(memory_id,evidence_id,role,grounding_mode)
 VALUES ('aaaaaaaa-5000-4000-8000-000000000003','aaaaaaaa-4000-4000-8000-000000000003','PRIMARY','SNAPSHOT');
 COMMIT;
 SQL
-older=$(basename "$selected" -candidate)
-cp -a "$root/cutover-auth" "$root/authorities/$older"
-cp -a "$root/cutover-key-service" "$root/authorities/$older-key"
-ln -sfn "$root/authorities/$older-key/open" "$root/authorities/$older/open"
+stale_tail_current=$selected
 capture_publication
 psql -Xqv ON_ERROR_STOP=1 <<'SQL'
 BEGIN;
@@ -1384,6 +1381,8 @@ tail_record=$(psql -XAtc "
     SELECT to_jsonb(j) FROM control.erasure_journal_v2 j
     WHERE j.generation = '$archived_generation' AND j.record_no = 3")
 test -n "$tail_record"
+rm -rf "$stale_tail_current"
+recovery_epoch reuse
 require_output '"removed":0' recover_with_archive --prune-replay
 assert_online_journal 1
 test "$(psql -XAtc 'SELECT to_jsonb(j) FROM control.erasure_journal_v2 j')" = "$tail_record"
