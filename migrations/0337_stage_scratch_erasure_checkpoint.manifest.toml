@@ -1,0 +1,22 @@
+migration_id = "0337_stage_scratch_erasure_checkpoint"
+class = "EXPAND_CONTRACT"
+
+precheck = """
+SELECT to_regclass('control.erasure_replay_checkpoint') IS NOT NULL
+   AND to_regprocedure('private.erasure_replay_scratch()') IS NOT NULL
+   AND to_regprocedure('control.stage_scratch_erasure_checkpoint(uuid,bigint,bytea,uuid,bigint,bytea,uuid[])') IS NULL
+   AS precheck_ok
+"""
+
+postcheck = """
+SELECT EXISTS (
+    SELECT FROM pg_proc p
+     WHERE p.oid = 'control.stage_scratch_erasure_checkpoint(uuid,bigint,bytea,uuid,bigint,bytea,uuid[])'::regprocedure
+       AND p.proowner = 'role_migration_owner'::regrole AND NOT p.prosecdef
+       AND p.proconfig @> ARRAY['search_path=pg_catalog']
+       AND NOT EXISTS (SELECT FROM aclexplode(p.proacl) a WHERE a.grantee <> p.proowner)
+) AS postcheck_ok
+"""
+
+rollback_or_forward_fix = "Keep scratch publish and restore closed. Fix the checkpoint staging door forward."
+backup_restore_requirement = "Load the release schema in scratch and stage independent pins before replay. C7 excludes all staged checkpoints."

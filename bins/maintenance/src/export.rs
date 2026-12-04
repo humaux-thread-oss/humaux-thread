@@ -1,13 +1,14 @@
 //! `maintenance::export` — one-shot knowledge export rehearsal (DR-01a).
-//! Depends-on: crates=[humaux-testkit, postgres, serde_json, toml, uuid]; services=[PostgreSQL(owner) r=[ops.schema_migrations, control.partition_registry, staging.contribution_candidates] x=[control.partition_create_month, control.scratch_apply_identity, control.scratch_identity_checkpoint, control.scratch_identity_cutover],
-//!   subprocess(pg_dump), subprocess(pg_restore), subprocess(pg_ctl), subprocess(initdb), subprocess(humaux-maintenance), subprocess(sha256sum), subprocess(df)];
+//! Depends-on: crates=[humaux-testkit, postgres, serde_json, toml, uuid]; services=[PostgreSQL(owner) r=[ops.schema_migrations, control.partition_registry, staging.contribution_candidates, control.deletion_requests, control.erasure_journal_v2, control.erasure_journal_v2_head] x=[control.partition_create_month, control.scratch_apply_identity, control.scratch_identity_checkpoint, control.scratch_identity_cutover, control.stage_scratch_erasure_checkpoint],
+//!   PostgreSQL(role_maintenance) x=[control.replay_erasure_journal], subprocess(pg_dump), subprocess(pg_restore), subprocess(pg_ctl), subprocess(initdb), subprocess(humaux-maintenance), subprocess(sha256sum), subprocess(df)];
 //!   env=[HUMAUX_TEST_PG_DSN, LC_ALL, PATH, PGCONNECT_TIMEOUT, PGDATABASE, PGHOST, PGPORT, PGUSER, TZ]; modules=[maintenance::export::restricted, maintenance::main]
 //! Called-by: [maintenance::export::restricted, maintenance::main]
-//! Invariants: [source is explicitly synthetic and socket-only; scratch schema is rebuilt from the embedded migrations; candidate is never published]
-//! Spec: ADR-0121 D-B, D-F, D-I
+//! Invariants: [source is explicitly synthetic and socket-only; scratch schema is rebuilt from the embedded migrations; publication follows fenced replay]
+//! Spec: ADR-0121 D-D, D-E, D-F, D-I
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, PermissionsExt};
+use std::fs::{self, File, OpenOptions};
+use std::io::{ErrorKind, Write};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output as ChildOutput};
 use std::time::Duration;
@@ -378,13 +379,138 @@ impl Drop for Directory {
     }
 }
 
-pub(crate) fn publish() -> Output {
+fn hold(reason: impl Into<String>) -> Output {
     Output {
         refused: true,
-        ..Output::ok(
-            json!({"outcome":"HOLD","reason":"B7/M19-9 erasure replay and cutover proof pending"}),
-        )
+        ..Output::ok(json!({"outcome":"HOLD","reason":reason.into()}))
     }
+}
+
+fn selected_generation(path: &Path) -> Option<Uuid> {
+    let name = path.to_str()?.strip_suffix("-candidate")?;
+    let id = name.parse::<Uuid>().ok()?;
+    (!id.is_nil() && id.to_string() == name).then_some(id)
+}
+
+fn current(root: &Path) -> Result<Option<Uuid>> {
+    match fs::read_link(root.join("current")) {
+        Ok(target) => selected_generation(&target)
+            .map(Some)
+            .ok_or_else(|| fail("invalid scratch current pointer")),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(fail("invalid scratch current pointer")),
+    }
+}
+
+pub(crate) fn publish(args: &Args, restore: bool) -> Result<Output> {
+    let result = publish_checked(args, restore);
+    match result {
+        Err(Failure::Infra(reason) | Failure::Usage(reason)) => Ok(hold(reason)),
+        other => other,
+    }
+}
+
+fn publish_checked(args: &Args, restore: bool) -> Result<Output> {
+    if !restore && args.0.len() == 2 {
+        return Ok(hold(
+            "B7/M19-9: independent manifest pin and source cutover proof required",
+        ));
+    }
+    let root = existing_private_dir(Path::new(&args.required("--output-root")?))?;
+    let lock = File::open(&root).map_err(|_| fail("cannot open scratch export root"))?;
+    lock.try_lock()
+        .map_err(|_| fail("scratch publication is busy"))?;
+    let path = PathBuf::from(args.required(if restore { "--from" } else { "--candidate" })?);
+    let generation = path
+        .file_name()
+        .and_then(|name| selected_generation(Path::new(name)))
+        .filter(|_| path.parent() == Some(root.as_path()))
+        .ok_or_else(|| fail("expected a generation directly inside the scratch export root"))?;
+    let active = current(&root)?;
+    if restore && active != Some(generation) {
+        return Err(fail("scratch restore requires the current generation"));
+    }
+    if existing_private_dir(&path)? != path {
+        return Err(fail("invalid scratch candidate path"));
+    }
+    let marker = path.join("VERIFIED");
+    let pin = if restore || active == Some(generation) {
+        fs::read_to_string(&marker).map_err(|_| fail("current generation lacks a VERIFIED pin"))?
+    } else {
+        args.required("--manifest-pin")?
+    };
+    if sha256(&path.join("manifest.json"))? != pin {
+        return Err(fail("independent manifest pin differs"));
+    }
+    let mut source =
+        open_identity_source(args)?.ok_or_else(|| fail("missing fenced cutover source"))?;
+    let mut fence = source
+        .transaction()
+        .map_err(|_| fail("cannot fence erasure confirmations"))?;
+    let replay = Replay::capture(&mut fence)?;
+    let manifest = check_restricted(args, &path, Some(&mut fence), Some(&replay))?;
+    if sha256(&path.join("manifest.json"))? != pin {
+        return Err(fail(
+            "independently pinned manifest changed during scratch replay",
+        ));
+    }
+    if !restore && active != Some(generation) {
+        let predecessor: Option<Uuid> =
+            serde_json::from_value(manifest["scratch_predecessor"].clone())
+                .map_err(|_| fail("invalid scratch publication predecessor"))?;
+        if predecessor != active {
+            return Err(fail("scratch publication predecessor changed"));
+        }
+        mark_verified(&path, &marker, &pin)?;
+        let next = root.join(format!(".current-{generation}"));
+        if !fs::read_link(&next)
+            .is_ok_and(|target| Some(target.as_path()) == path.file_name().map(Path::new))
+        {
+            symlink(path.file_name().unwrap(), &next)
+                .map_err(|_| fail("cannot stage scratch current pointer"))?;
+        }
+        fs::rename(&next, root.join("current"))
+            .map_err(|_| fail("cannot switch scratch current pointer"))?;
+    }
+    lock.sync_all()
+        .map_err(|_| fail("cannot sync scratch current pointer"))?;
+    Ok(Output::ok(json!({
+        "outcome":if restore {"SCRATCH_RESTORED"} else {"SCRATCH_PUBLISHED"},
+        "generation":generation, "erasure_replay":"ERASURE_REPLAY_VERIFIED"
+    })))
+}
+
+fn sync_path(path: &Path) -> Result<()> {
+    File::open(path)
+        .and_then(|file| file.sync_all())
+        .map_err(|_| fail("cannot sync scratch export"))
+}
+
+fn mark_verified(path: &Path, marker: &Path, pin: &str) -> Result<()> {
+    for name in inventory(&path.join("dump"))?.keys() {
+        sync_path(&path.join("dump").join(name))?;
+    }
+    for name in [
+        "manifest.json",
+        "catalog.toml",
+        "restricted/credentials.enc",
+        "dump",
+        "restricted",
+    ] {
+        sync_path(&path.join(name))?;
+    }
+    let temporary = path.join(format!(".verified-{}", Uuid::new_v4()));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&temporary)
+        .map_err(|_| fail("cannot stage scratch VERIFIED pin"))?;
+    file.write_all(pin.as_bytes())
+        .and_then(|_| file.sync_all())
+        .map_err(|_| fail("cannot sync scratch VERIFIED pin"))?;
+    fs::rename(&temporary, marker).map_err(|_| fail("cannot install scratch VERIFIED pin"))?;
+    sync_path(path)
 }
 
 pub(crate) fn run(args: &Args) -> Result<Output> {
@@ -394,16 +520,41 @@ pub(crate) fn run(args: &Args) -> Result<Output> {
     let mut source = synthetic_source(&socket, &database)?;
     let tables = catalog()?;
     admit_disk(&mut source, &root)?;
+    let authority = args
+        .0
+        .iter()
+        .any(|arg| arg == "--restricted-authority")
+        .then(|| {
+            restricted::ExportAuthority::acquire(&args.required("--restricted-authority")?, &root)
+        })
+        .transpose()?;
+    let publication = args.0.iter().any(|arg| arg == "--scratch-publication");
+    if publication && authority.is_none() {
+        return Err(fail("scratch publication requires restricted authority"));
+    }
+    let predecessor = publication.then(|| current(&root)).transpose()?;
+    export_snapshot(
+        &socket,
+        &root,
+        &database,
+        &mut source,
+        &tables,
+        authority,
+        predecessor,
+    )
+}
+
+fn export_snapshot(
+    socket: &Path,
+    root: &Path,
+    database: &str,
+    source: &mut Client,
+    tables: &BTreeMap<String, Vec<String>>,
+    authority: Option<restricted::ExportAuthority>,
+    predecessor: Option<Option<Uuid>>,
+) -> Result<Output> {
     let generation = Uuid::new_v4();
     let candidate = root.join(format!("{generation}-candidate"));
-    let authority = if args.0.iter().any(|arg| arg == "--restricted-authority") {
-        Some(restricted::ExportAuthority::acquire(
-            &args.required("--restricted-authority")?,
-            &root,
-        )?)
-    } else {
-        None
-    };
     private_dir(&candidate)?;
     let cleanup = Candidate {
         path: candidate.clone(),
@@ -425,13 +576,16 @@ pub(crate) fn run(args: &Args) -> Result<Output> {
             capture_identity_checkpoint(&mut txn)
         })
         .transpose()?;
+    let erasure_checkpoint = predecessor
+        .map(|prior| journal_head(&mut txn).map(|head| (prior, head)))
+        .transpose()?;
     let snapshot: String = txn
         .query_one("SELECT pg_export_snapshot()", &[])
         .map_err(|_| fail("cannot export snapshot"))?
         .get(0);
     let versions = migrations(&mut txn)?;
-    let expected = counts(&mut txn, &tables)?;
-    let toc = toc_scope(&mut txn, &tables)?;
+    let expected = counts(&mut txn, tables)?;
+    let toc = toc_scope(&mut txn, tables)?;
     txn.batch_execute("SET LOCAL timezone = 'UTC'")
         .map_err(|_| fail("cannot set the partition inventory timezone"))?;
     let months = partition_months(&mut txn)?;
@@ -439,23 +593,7 @@ pub(crate) fn run(args: &Args) -> Result<Output> {
         .as_ref()
         .map(|authority| authority.capture(&mut txn))
         .transpose()?;
-    let mut pg_dump = pg_tool("pg_dump", &socket, &database);
-    pg_dump
-        .args([
-            "--format=directory",
-            "--compress=zstd:3",
-            "--data-only",
-            "--no-large-objects",
-            "--strict-names",
-            "--no-password",
-        ])
-        .arg(format!("--snapshot={snapshot}"))
-        .arg("--file")
-        .arg(&dump);
-    for name in tables.keys() {
-        pg_dump.arg(format!("--table-and-children={name}"));
-    }
-    checked(&mut pg_dump, "pg_dump")?;
+    dump_snapshot(socket, database, &dump, &snapshot, tables)?;
     let files = inventory(&dump)?;
     check_toc(&dump, &toc)?;
     if inventory(&dump)? != files {
@@ -474,6 +612,11 @@ pub(crate) fn run(args: &Args) -> Result<Output> {
     if let Some((authority, projection)) = authority.zip(projection) {
         manifest["migrations"] = json!(versions);
         manifest["identity_checkpoint"] = json!(identity_checkpoint);
+        if let Some((predecessor, checkpoint)) = erasure_checkpoint {
+            manifest["erasure_checkpoint"] = json!(checkpoint);
+            manifest["scratch_predecessor"] = json!(predecessor);
+            manifest["scratch_export_root"] = json!(root);
+        }
         let descriptor = authority.seal(projection, generation, &manifest, &candidate)?;
         manifest["restricted"] = json!(descriptor);
         txn.commit()
@@ -482,11 +625,45 @@ pub(crate) fn run(args: &Args) -> Result<Output> {
     }
     txn.commit()
         .map_err(|_| fail("cannot close snapshot transaction"))?;
-    scratch_check(&dump, &versions, &months, &tables, &expected, None, None)?;
+    scratch_check(
+        &dump,
+        &versions,
+        &months,
+        tables,
+        &expected,
+        None,
+        (None, None),
+    )?;
     if inventory(&dump)? != files {
         return Err(fail("export changed during the scratch check"));
     }
     finish_candidate(cleanup, &manifest, "SCRATCH_CHECKED")
+}
+
+fn dump_snapshot(
+    socket: &Path,
+    database: &str,
+    dump: &Path,
+    snapshot: &str,
+    tables: &BTreeMap<String, Vec<String>>,
+) -> Result<()> {
+    let mut pg_dump = pg_tool("pg_dump", socket, database);
+    pg_dump
+        .args([
+            "--format=directory",
+            "--compress=zstd:3",
+            "--data-only",
+            "--no-large-objects",
+            "--strict-names",
+            "--no-password",
+        ])
+        .arg(format!("--snapshot={snapshot}"))
+        .arg("--file")
+        .arg(dump);
+    for name in tables.keys() {
+        pg_dump.arg(format!("--table-and-children={name}"));
+    }
+    checked(&mut pg_dump, "pg_dump").map(|_| ())
 }
 
 fn capture_identity_checkpoint(txn: &mut Transaction<'_>) -> Result<(Uuid, i64)> {
@@ -516,22 +693,138 @@ fn finish_candidate(mut cleanup: Candidate, manifest: &Value, outcome: &str) -> 
 
 pub(crate) fn verify_restricted(args: &Args) -> Result<Output> {
     let path = PathBuf::from(args.required("--candidate")?);
-    let candidate = existing_private_dir(&path)?;
+    let mut source = open_identity_source(args)?;
+    let mut fence = source
+        .as_mut()
+        .map(Client::transaction)
+        .transpose()
+        .map_err(|_| fail("cannot fence the source identity journal"))?;
+    let manifest = check_restricted(args, &path, fence.as_mut(), None)?;
+    Ok(Output::ok(json!({
+        "outcome":"RESTRICTED_SCRATCH_CHECKED", "publication":"HOLD",
+        "identity_cutover":manifest["identity_cutover"]
+    })))
+}
+
+type JournalHead = (Uuid, i64, Vec<u8>);
+
+fn journal_head(db: &mut impl GenericClient) -> Result<JournalHead> {
+    let row = db.query_one(
+        "SELECT generation, record_no, record_sha256 FROM control.erasure_journal_v2_head WHERE singleton",
+        &[],
+    ).map_err(|_| fail("missing authoritative erasure journal checkpoint"))?;
+    Ok((row.get(0), row.get(1), row.get(2)))
+}
+
+struct Replay {
+    cutover: JournalHead,
+    confirmations: Vec<Uuid>,
+    records: Value,
+}
+
+impl Replay {
+    fn capture(source: &mut Transaction<'_>) -> Result<Self> {
+        // ADR-0121 D-E: fence both confirming writes and the independently read request inventory.
+        source.batch_execute(
+            "LOCK TABLE control.deletion_requests, control.erasure_journal_v2_head IN SHARE MODE NOWAIT"
+        ).map_err(|_| fail("cannot fence erasure confirmations"))?;
+        let cutover = journal_head(source)?;
+        let inventory = source.query_one(
+            "SELECT COALESCE(array_agg(deletion_request_id ORDER BY deletion_request_id), ARRAY[]::uuid[]),
+                    COALESCE(bool_or(scope_kind = 'EVIDENCE_CLOSURE'), false)
+             FROM control.deletion_requests WHERE logical_deleted_at IS NOT NULL",
+            &[],
+        ).map_err(|_| fail("missing authoritative confirmation inventory"))?;
+        if inventory.get::<_, bool>(1) {
+            return Err(fail(
+                "retired key occupancy is unproved for EVIDENCE_CLOSURE",
+            ));
+        }
+        let records = source
+            .query_one(
+                "SELECT COALESCE(jsonb_agg(to_jsonb(j) ORDER BY record_no), '[]'::jsonb)
+             FROM control.erasure_journal_v2 j",
+                &[],
+            )
+            .map_err(|_| fail("missing authoritative erasure journal records"))?
+            .get(0);
+        Ok(Self {
+            cutover,
+            confirmations: inventory.get(0),
+            records,
+        })
+    }
+
+    fn apply(&self, db: &mut Client, backup: &JournalHead) -> Result<()> {
+        let mut txn = db
+            .transaction()
+            .map_err(|_| fail("cannot start scratch erasure replay"))?;
+        txn.query_one(
+            "SELECT control.stage_scratch_erasure_checkpoint($1, $2, $3, $4, $5, $6, $7)",
+            &[
+                &backup.0,
+                &backup.1,
+                &backup.2,
+                &self.cutover.0,
+                &self.cutover.1,
+                &self.cutover.2,
+                &self.confirmations,
+            ],
+        )
+        .map_err(|_| fail("cannot stage independent scratch erasure checkpoints"))?;
+        // dep: PostgreSQL(role_maintenance) — ADR-0121 D-E replays with the production door's role.
+        txn.batch_execute("SET LOCAL ROLE role_maintenance")
+            .map_err(|_| fail("cannot assume scratch maintenance role"))?;
+        let row = txn
+            .query_one(
+                "SELECT control.replay_erasure_journal($1)",
+                &[&self.records],
+            )
+            .map_err(|error| match error.as_db_error().map(|e| e.message()) {
+                Some("ERASURE_REPLAY_JOURNAL_UNPROVED") => {
+                    fail("journal chain or confirmation inventory is unproved")
+                }
+                Some("ERASURE_REPLAY_SNAPSHOT_UNPROVED") => {
+                    fail("snapshot erasure confirmations or ledger are unproved")
+                }
+                Some("ERASURE_REPLAY_TARGET_UNPROVED") => {
+                    fail("erasure replay target binding is unproved")
+                }
+                Some("ERASURE_REPLAY_CENSUS_UNPROVED") => fail("erasure replay census is unproved"),
+                _ => fail("scratch erasure replay refused"),
+            })?;
+        if row.get::<_, String>(0) != "ERASURE_REPLAY_VERIFIED" {
+            return Err(fail("missing successful erasure replay proof"));
+        }
+        txn.commit()
+            .map_err(|_| fail("cannot commit scratch erasure replay"))
+    }
+}
+
+fn check_restricted(
+    args: &Args,
+    path: &Path,
+    fence: Option<&mut Transaction<'_>>,
+    replay: Option<&Replay>,
+) -> Result<Value> {
+    let candidate = existing_private_dir(path)?;
     if path != candidate {
         return Err(fail("expected an absolute candidate path without symlinks"));
     }
     let generation = candidate
         .file_name()
-        .and_then(|s| s.to_str())
-        .and_then(|s| s.strip_suffix("-candidate"))
-        .and_then(|s| s.parse::<Uuid>().ok())
-        .filter(|id| !id.is_nil())
+        .and_then(|name| selected_generation(Path::new(name)))
         .ok_or_else(|| fail("invalid selected candidate generation"))?;
     let mut manifest: Value = serde_json::from_slice(
         &fs::read(candidate.join("manifest.json"))
             .map_err(|_| fail("cannot read candidate manifest"))?,
     )
     .map_err(|_| fail("invalid candidate manifest"))?;
+    if replay.is_none() && manifest.get("erasure_checkpoint").is_some() {
+        return Err(fail(
+            "scratch publication candidates require pinned publication or current-only restore",
+        ));
+    }
     let descriptor = manifest
         .as_object_mut()
         .and_then(|m| m.remove("restricted"))
@@ -570,28 +863,12 @@ pub(crate) fn verify_restricted(args: &Args) -> Result<Output> {
     if manifest["files"] != json!(manifest_files(&files)) {
         return Err(fail("ordinary dump differs from authenticated manifest"));
     }
-    let mut identity_source = open_identity_source(args)?;
-    let mut identity_fence = identity_source
-        .as_mut()
-        .map(Client::transaction)
-        .transpose()
-        .map_err(|_| fail("cannot fence the source identity journal"))?;
-    let identity = if let Some(fence) = identity_fence.as_mut() {
-        let (generation, revision): (Uuid, i64) =
-            serde_json::from_value(manifest["identity_checkpoint"].clone())
-                .map_err(|_| fail("missing authenticated identity checkpoint"))?;
-        Some(
-            fence
-                .query_one(
-                    "SELECT control.scratch_identity_cutover($1, $2)",
-                    &[&generation, &revision],
-                )
-                .map_err(|_| fail("cannot prove fenced identity journal coverage"))?
-                .get::<_, Value>(0),
-        )
-    } else {
-        None
-    };
+    let replay = replay
+        .map(|proof| publication_backup(&candidate, &manifest).map(|backup| (proof, backup)))
+        .transpose()?;
+    let identity = fence
+        .map(|fence| identity_delta(fence, &manifest))
+        .transpose()?;
     scratch_check(
         &dump,
         &versions,
@@ -599,15 +876,43 @@ pub(crate) fn verify_restricted(args: &Args) -> Result<Output> {
         &tables,
         &expected,
         Some(admission),
-        identity.as_ref(),
+        (identity.as_ref(), replay.as_ref()),
     )?;
     if inventory(&dump)? != files {
         return Err(fail("ordinary dump changed during the scratch check"));
     }
-    Ok(Output::ok(
-        json!({"outcome":"RESTRICTED_SCRATCH_CHECKED", "publication":"HOLD",
-            "identity_cutover": if identity.is_some() {"SCRATCH_RECONCILED"} else {"HOLD"}}),
-    ))
+    manifest["identity_cutover"] = json!(if identity.is_some() {
+        "SCRATCH_RECONCILED"
+    } else {
+        "HOLD"
+    });
+    Ok(manifest)
+}
+
+fn publication_backup(candidate: &Path, manifest: &Value) -> Result<JournalHead> {
+    if manifest["scratch_export_root"] != json!(candidate.parent()) {
+        return Err(fail(
+            "candidate is outside its authenticated scratch export root",
+        ));
+    }
+    if manifest.get("scratch_predecessor").is_none() {
+        return Err(fail("missing scratch publication predecessor proof"));
+    }
+    serde_json::from_value(manifest["erasure_checkpoint"].clone())
+        .map_err(|_| fail("missing authenticated backup erasure checkpoint"))
+}
+
+fn identity_delta(fence: &mut Transaction<'_>, manifest: &Value) -> Result<Value> {
+    let (generation, revision): (Uuid, i64) =
+        serde_json::from_value(manifest["identity_checkpoint"].clone())
+            .map_err(|_| fail("missing authenticated identity checkpoint"))?;
+    fence
+        .query_one(
+            "SELECT control.scratch_identity_cutover($1, $2)",
+            &[&generation, &revision],
+        )
+        .map(|row| row.get(0))
+        .map_err(|_| fail("cannot prove fenced identity journal coverage"))
 }
 
 fn open_identity_source(args: &Args) -> Result<Option<Client>> {
@@ -644,7 +949,7 @@ fn scratch_check(
     tables: &BTreeMap<String, Vec<String>>,
     expected: &BTreeMap<String, i64>,
     credential: Option<restricted::Admission>,
-    identity: Option<&Value>,
+    cutover: (Option<&Value>, Option<&(&Replay, JournalHead)>),
 ) -> Result<()> {
     let path = Path::new("/tmp").join(format!("hxdr-{}", Uuid::new_v4()));
     private_dir(&path)?;
@@ -705,7 +1010,7 @@ fn scratch_check(
     if let Some(credential) = credential {
         credential.import(&mut db)?;
     }
-    if let Some(identity) = identity {
+    if let Some(identity) = cutover.0 {
         let mut txn = db
             .transaction()
             .map_err(|_| fail("cannot start scratch identity reconciliation"))?;
@@ -719,6 +1024,9 @@ fn scratch_check(
             .map_err(|_| fail("scratch identity reconciliation refused"))?;
         txn.commit()
             .map_err(|_| fail("cannot commit scratch identity reconciliation"))?;
+    }
+    if let Some((replay, backup)) = cutover.1 {
+        replay.apply(&mut db, backup)?;
     }
     Ok(())
 }
