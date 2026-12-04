@@ -238,7 +238,7 @@ fn d25_semantic_recall_startup() {
             .expect("fixture database")
             .get(0);
         assert!(is_disposable(&database), "D25 needs disposable PostgreSQL");
-        let prefix = format!("d25{}", &Uuid::now_v7().simple().to_string()[..12]);
+        let prefix = format!("d25{}", &Uuid::new_v4().simple().to_string()[..12]);
         let wire = format!("{prefix}.{}", "d".repeat(32));
         let credential = handle.seed_synthetic_service_credential_and_window(
             SyntheticCredentialScopes::ContextRead,

@@ -236,7 +236,7 @@ impl Rig {
         handle: &mut Handle,
         scopes: SyntheticCredentialScopes,
     ) -> SyntheticServiceCredential {
-        let prefix = format!("ct{}", &Uuid::now_v7().simple().to_string()[..12]);
+        let prefix = format!("ct{}", &Uuid::new_v4().simple().to_string()[..12]);
         let wire = format!("{prefix}.{}", "c".repeat(32));
         handle.seed_synthetic_service_credential(
             scopes,

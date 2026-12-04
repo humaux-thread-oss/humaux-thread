@@ -743,7 +743,7 @@ struct Pair {
 fn seed_pair(handle: &mut Handle, tag: &str, family: Family) -> Pair {
     let workspace_id = handle.seed_workspace();
     let own = std::mem::replace(&mut handle.workspace_id, workspace_id);
-    let prefix = format!("{tag}{}", &Uuid::now_v7().simple().to_string()[..12]);
+    let prefix = format!("{tag}{}", &Uuid::new_v4().simple().to_string()[..12]);
     let wire = format!("{prefix}.{}", tag.repeat(32));
     let credential = handle.seed_synthetic_service_credential(
         SyntheticCredentialScopes::RememberWriteAndContextRead,
@@ -902,7 +902,7 @@ fn memory_get_over_mcp_reports_the_frontier_and_makes_no_qdrant_request() {
 /// user and workspace, and the tenant's current quota window (a read is metered). Returns the `Authorization` header
 /// value.
 fn seed_mcp_credential(h: &mut DoorHandle) -> String {
-    let prefix = format!("d{}", &Uuid::now_v7().simple().to_string()[..12]);
+    let prefix = format!("d{}", &Uuid::new_v4().simple().to_string()[..12]);
     let wire = format!("{prefix}.{}", "d".repeat(32));
     let key_hash = compute_api_key_hash(SYNTHETIC_CREDENTIAL_PEPPER, &wire);
     h.admin

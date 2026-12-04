@@ -354,7 +354,7 @@ struct Pair {
 fn seed_pair(handle: &mut Handle, tag: &str, family: Family, with_memory: bool) -> Pair {
     let workspace_id = handle.seed_workspace();
     let own = std::mem::replace(&mut handle.workspace_id, workspace_id);
-    let prefix = format!("{tag}{}", &Uuid::now_v7().simple().to_string()[..12]);
+    let prefix = format!("{tag}{}", &Uuid::new_v4().simple().to_string()[..12]);
     let wire = format!("{prefix}.{}", tag.repeat(32));
     let credential = handle.seed_synthetic_service_credential(
         SyntheticCredentialScopes::RememberWriteAndContextRead,
