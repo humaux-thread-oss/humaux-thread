@@ -2110,7 +2110,6 @@ read by:
 
 written by:
 - (no process): `maintenance::tests::restore_erasure`
-- process(humaux-maintenance): `maintenance::export`
 
 executed by:
 
@@ -5781,6 +5780,24 @@ executed by:
 - (no process): `private-worker::tests::m29_attribution_e2e`
 - process(cargo-xtask): `adapters::provisioning`
 - process(humaux-maintenance): `adapters::provisioning`
+
+### `control.stage_scratch_erasure_checkpoint`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0337_stage_scratch_erasure_checkpoint
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+- (no process): `maintenance::tests::knowledge_export`
+- process(humaux-maintenance): `maintenance::export`
 
 ### `control.subscription_events`
 - kind: table

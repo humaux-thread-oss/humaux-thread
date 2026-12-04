@@ -3827,12 +3827,12 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `control.partition_registry`
 - reads `ops.schema_migrations`
 - reads `staging.contribution_candidates`
-- writes `control.erasure_replay_checkpoint`
 - executes `control.partition_create_month`
 - executes `control.replay_erasure_journal`
 - executes `control.scratch_apply_identity`
 - executes `control.scratch_identity_checkpoint`
 - executes `control.scratch_identity_cutover`
+- executes `control.stage_scratch_erasure_checkpoint`
 - env `HUMAUX_TEST_PG_DSN`
 - env `LC_ALL`
 - env `PATH`
@@ -7108,7 +7108,6 @@ read by:
 
 written by:
 - (no process): `maintenance::tests::restore_erasure`
-- process(humaux-maintenance): `maintenance::export`
 
 executed by:
 
@@ -8650,6 +8649,15 @@ executed by:
 - (no process): `private-worker::tests::m29_attribution_e2e`
 - process(cargo-xtask): `adapters::provisioning`
 - process(humaux-maintenance): `adapters::provisioning`
+
+### `control.stage_scratch_erasure_checkpoint`
+read by:
+
+written by:
+
+executed by:
+- (no process): `maintenance::tests::knowledge_export`
+- process(humaux-maintenance): `maintenance::export`
 
 ### `control.subscription_events`
 read by:
