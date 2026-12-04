@@ -8612,7 +8612,7 @@ fn experience_lookup_internal_http_checks_scope_lease_and_disclosure() {
                 runtime.block_on(exercise_lookup_internal_http(
                     &mut handle,
                     &mut harness,
-                    &scope_denied.bearer,
+                    &scope_denied,
                     task,
                     (target_business, source_business, &points[0].record),
                 ));
@@ -8633,6 +8633,7 @@ fn seed_lookup_source(
     source: Uuid,
     record: &ScopedContextRecord,
 ) -> [Uuid; 2] {
+    let decision_evidence = seed_neutral_context_evidence(handle, handle.workspace_id);
     let [target_business, source_business] = ["Lookup destination", "Lookup source"].map(|name| {
         handle
             .admin
@@ -8653,7 +8654,7 @@ fn seed_lookup_source(
                 &[&handle.tenant_id, &project],
             )
             .unwrap();
-        seed_startup_serves(handle, project, business, record.evidence_id);
+        seed_startup_serves(handle, project, business, decision_evidence);
     }
     // dep: PostgreSQL(owner) — seed an approved decision for the synthetic source.
     handle.owner_client().unwrap().execute(
@@ -8661,7 +8662,7 @@ fn seed_lookup_source(
          (tenant_id,memory_id,scope,channel_key,qualifiers,status,assignment_method,decision_evidence_id)
          VALUES ($1,$2,'CHANNEL_GENERIC','marketplace','{\"implementation_languages\":[],\"exclusions\":[]}',
                  'APPROVED','OWNER_CONSOLE',$3)",
-        &[&handle.tenant_id, &record.memory_id, &record.evidence_id],
+        &[&handle.tenant_id, &record.memory_id, &decision_evidence],
     ).unwrap();
     [target_business, source_business]
 }
@@ -8669,7 +8670,7 @@ fn seed_lookup_source(
 async fn exercise_lookup_internal_http(
     handle: &mut Handle,
     harness: &mut RecallHarness,
-    scope_denied: &str,
+    scope_denied: &SyntheticServiceCredential,
     task: Uuid,
     (target_business, source_business, record): (Uuid, Uuid, &ScopedContextRecord),
 ) {
@@ -8684,11 +8685,7 @@ async fn exercise_lookup_internal_http(
         (400, json!({"error":"INVALID_INPUT"})),
         "wrong action must fail validation"
     );
-    assert_eq!(
-        startup_http_exchange(address, scope_denied, &args).await,
-        (403, json!({"error":"FORBIDDEN"})),
-        "credential without context:read"
-    );
+    assert_lookup_scope_denied(handle, &pool, address, scope_denied, &args).await;
     assert_eq!(
         startup_http_exchange(address, &harness.bearer, &args).await,
         (403, json!({"error":"FORBIDDEN"})),
@@ -8776,6 +8773,32 @@ async fn exercise_lookup_internal_http(
         "foreign customer on evidence suppresses the whole item"
     );
     stop_server(server).await.unwrap();
+}
+
+async fn assert_lookup_scope_denied(
+    handle: &mut Handle,
+    pool: &RuntimeDbPool,
+    address: SocketAddr,
+    credential: &SyntheticServiceCredential,
+    args: &Value,
+) {
+    let task = tokio::task::block_in_place(|| seed_task(handle, "Lookup scope control"));
+    let auth = AuthorizationScope::new(
+        TenantId(handle.tenant_id),
+        PrincipalId(credential.api_key_id),
+        Some(UserId(handle.user_id)),
+        BoundedSet::new([WorkspaceId(handle.workspace_id)]).unwrap(),
+    );
+    humaux_adapters::coord_repo::claim(pool, &auth, TaskId(task), Duration::from_secs(120))
+        .await
+        .unwrap();
+    let mut scoped_args = args.clone();
+    scoped_args["task_id"] = json!(task);
+    assert_eq!(
+        startup_http_exchange(address, &credential.bearer, &scoped_args).await,
+        (403, json!({"error":"FORBIDDEN"})),
+        "a live lease cannot replace context:read"
+    );
 }
 
 async fn serve_internal_lookup(

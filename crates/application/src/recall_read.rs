@@ -544,6 +544,10 @@ pub async fn lookup_indexed_cross_business_references(
     lookup: &CrossBusinessLookup<'_>,
     search: CrossBusinessIndexSearch<'_>,
 ) -> Result<Vec<CrossBusinessReference>, ErrorCode> {
+    if !(1..=RETRIEVAL_CANDIDATE_CAP).contains(&search.candidate_depth) {
+        return Err(ErrorCode::DependencyUnavailable);
+    }
+    lookup.authorization.narrow(lookup.workspace)?;
     let Some(batch) = reader
         .qualify_indexed_references(lookup, &search.route)
         .await?
