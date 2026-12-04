@@ -300,7 +300,7 @@ host_env env GEMINI_CLI_HOME="$sandbox/home" \
 
 ## 首请求消费见证
 
-启动适配器和录制器共用 `config/startup_hosts.json`。原生行登记事件入口、Hook 输出、模型协议及输入字段。降级行登记实际模式。可选 `bind` 记录提供一种关联来源及其开工段位置。请求头来源用 `bind.bind_header`，由 H-03 Gemini CLI 0.38.2（Gemini API key 模式）与 H-11 CodeBuddy Code CLI 2.189.0（Chat Completions）启用。原生会话来源预留 `bind.session_field`，值为实际出站字段名（如 `prompt_cache_key`）。原生字段仍需实测证明能绑定本次 launch、会话、开工序号和代次。
+启动适配器和录制器共用 `config/startup_hosts.json`。原生与扩展行登记事件入口、Hook 输出、模型协议及输入字段。降级行登记实际模式。可选 `bind` 记录提供一种关联来源及其开工段位置。请求头来源用 `bind.bind_header`，由 H-03 Gemini CLI 0.38.2（Gemini API key 模式）与 H-11 CodeBuddy Code CLI 2.189.0（Chat Completions）启用。原生会话来源预留 `bind.session_field`，值为实际出站字段名（如 `prompt_cache_key`）。原生字段仍需实测证明能绑定本次 launch、会话、开工序号和代次。
 
 为这两种宿主使用上方 `--launch` 入口和已经限制外网的独立沙箱。录制器在同一私有沙箱以 `--startup-receipts "$sandbox/evidence/hooks.jsonl" --bind-host H-03` 启动，CodeBuddy 改用 `H-11`。每次 launch 使用新的计划路径、开工 UUID、回执路径和录制器，计划权限为 0600，回执目录权限为 0700。启动器验证模型环境中的回环 URL，覆盖同名自定义头环境变量，并将本次签发摘要写到回执旁。Hook 校验签发后才登记成功读取的原生会话、开工序号与代次。录制器仅保留头摘要、正文摘要及结构化判定。此模式不保存原始正文。
 
@@ -308,6 +308,23 @@ host_env env GEMINI_CLI_HOME="$sandbox/home" \
 2. 每轮冻结新的不可猜合成标记和任务/见证 ID，分别运行干净开工、恢复及替换标记的反事实对照。记录运行构建、配置摘要、授权目标、启动事件、read slot/package 摘要、Hook stdout 摘要和时序。
 3. 启动录制器时传 `--startup-receipts "$sandbox/evidence/hooks.jsonl"`。H-03/H-11 的头绑定模式每次 launch 仅给第一条业务请求写判定。首条失败、缺证或不匹配时均占用首位。独立录制回执须显示 `observed` 才能签收，恢复不补记首投。Codex 的 `prompt_cache_key` 必须与 Hook 会话摘要一致，匹配的开工序号只接受一次。Codex 恢复保留同一会话的 Hook JSONL 和 `.observed`，应得到 `resume_no_reinjection`。缺少可核关联的宿主保留 `UNKNOWN`。
 4. 在模型端点接收首个生成请求时散列原始请求字节，并从解析后的模型输入字段定位标记、角色与消息序号。回执绑定同一 session/见证 ID、请求序号、SHA-256 和标记匹配，记录预期的恢复/去重结果。保存必要的合成片段，从回执和日志剔除授权头和 cookie。只收到 Hook ACK 或只在后续请求找到标记时，首请求消费是 `UNKNOWN`。回环端点见证记录宿主投递，§69 实模行为另验。
+
+### H-08 OpenCode CLI 2.4.4 扩展
+
+1. 执行 `opencode --version`，核对 `v2.4.4` 和已审阅的本仓 checkout。插件使用该构建内置的 `@opencode/plugin` 2.4.4 V2 server context API。保持 `clients/startup_adapter/opencode` 与同 checkout 的 Python 适配器相邻。
+2. 在隔离配置 `opencode.json` 的 `plugins` 数组加入 `"/绝对路径/clients/startup_adapter/opencode"`。确认该条路径指向已审阅的插件目录，并在适用的 `policies` 中只允许该路径的 `plugin.use`。CLI standalone 会自动加载获准的本地插件。启动前由操作者确认路径和策略；默认加载没有交互式信任确认。
+3. 照上文创建私有启动计划，设置 `host=H-08`、`host_build=2.4.4` 与新的开工 UUID、回执路径。计划文件设为 0600，回执父目录设为 0700。使用名为 `local` 的 OpenAI Chat Completions provider，把 `settings.baseURL` 指向受控回环的 `/v1` 并使用合成 key。限制非回环出站。由已授权的启动器提供 `HUMAUX_STARTUP_OAUTH_BEARER`，从计划的 `cwd` 执行：
+
+   ```sh
+   OPENCODE_CONFIG="$sandbox/opencode.json" \
+     HUMAUX_OPENCODE_STARTUP_PLAN="$sandbox/startup-plan.json" \
+     opencode --standalone run --model local/host-recorder "$synthetic_prompt"
+   ```
+
+4. 检查首个业务请求的 system 字符串和 Hook 回执。独立标题请求不含开工段。恢复时沿用原计划和私有回执目录，追加 `--continue`，确认无开工段。正常退出后对照 `retired` 回执。读位经撤权拒绝时只能看到 `http_refused`，业务请求不带开工段。保留 `.extension-started` 标记直至本轮清理，防止失败或退场后重新投递。当前录制器可记录帧所在角色和摘要，H-08 首请求关联仍为 `UNKNOWN`，ADR-0142 扩展签收为 `HOLD`。
+5. 卸载时先结束 standalone 进程，再从 `plugins` 删除该路径及其专用允许规则，清除启动计划环境变量。确认重新启动没有 H-08 Hook 回执。归档脱敏证据后按下文清理专用状态。
+
+钉版接口：[OpenCode V2 server hooks](https://opencode.ai/docs/build/plugins/server/) · [插件安装](https://opencode.ai/docs/build/plugins/) · [插件策略](https://opencode.ai/docs/policies/)。
 
 ### ZCode、Antigravity 与 Grok Build 的免登录回环接法
 

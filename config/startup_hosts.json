@@ -48,6 +48,17 @@
     "mode": "explicit",
     "bind_candidate": {"session_field": "x-grok-session-id"}
   },
+  "H-08": {
+    "mode": "extension",
+    "host_build": "2.4.4",
+    "events": {"start": "SessionStart", "end": "SessionEnd"},
+    "output": {"container": "hookSpecificOutput", "event": "hookEventName", "context": "additionalContext"},
+    "witness": {
+      "protocol": "/v1/chat/completions",
+      "messages": "messages", "parts": "content", "text_type": "text",
+      "role": "system", "string_content": true, "record_unbound_frames": true
+    }
+  },
   "H-10": {
     "events": {"start": "SessionStart"},
     "output": {"container": "hookSpecificOutput", "event": "hookEventName", "context": "additionalContext"},

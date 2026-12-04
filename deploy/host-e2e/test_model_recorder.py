@@ -617,6 +617,21 @@ class AdditionalHostRecorderTest(unittest.TestCase):
         delivery = self.record("H-07", CHAT, request, {"X-Grok-Session-Id": "synthetic-session"})
         self.assertEqual(delivery, {"status": "unknown_hook"})
 
+    def test_opencode_native_header_cannot_bind_system_frame(self):
+        host = HOSTS["H-08"]
+        self.assertEqual(host["mode"], "extension")
+        self.assertNotIn("bind", host)
+        request = {"model": "host-recorder", "messages": [
+            {"role": "system", "content": "base\n" + self.frame},
+            {"role": "user", "content": "task"},
+        ]}
+        delivery = self.record("H-08", CHAT, request, {"X-Opencode-Session-Id": "synthetic-session"})
+        self.assertEqual(delivery, {
+            "status": "unknown_hook", "host": "H-08", "reason": "unbound_session_sequence",
+            "frames": [{"message": 0, "part": 0, "role": "system",
+                        "sha256": hashlib.sha256(self.frame.encode()).hexdigest()}],
+        })
+
     def test_new_hosts_reject_wrong_session_wrong_sequence_and_duplicate(self):
         hosts = (
             ("H-10", CHAT, self.zcode_request, "X-Session-ID"),

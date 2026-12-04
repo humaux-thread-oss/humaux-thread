@@ -1,4 +1,4 @@
-"""ADR-0142 startup and retirement bridge for registered native hooks."""
+"""ADR-0142 startup and retirement bridge for registered host hooks."""
 
 import argparse
 from datetime import datetime, timezone
@@ -105,6 +105,7 @@ def post(endpoint, bearer, body, *, timeout=5):
 def session_start(event, plan, bearer):
     host = plan["host"]
     registration = HOSTS.get(host, {})
+    mode = registration.get("mode", "native")
     events = registration.get("events", {})
     fields = registration.get("input")
     kind = event.get(fields["event"] if fields else "hook_event_name")
@@ -114,7 +115,7 @@ def session_start(event, plan, bearer):
     if not isinstance(session, str) or not session:
         raise Refused("missing host session")
     receipt = {
-        "mode": "native",
+        "mode": mode,
         **launch_identity(plan),
         "host_session_sha256": digest(session.encode()),
         "hook_event_name": kind,
@@ -124,10 +125,21 @@ def session_start(event, plan, bearer):
     if header is not None:
         receipt.update(hook_binding(plan, header))
     state = Path(plan["receipt_path"] + ".registration-" + receipt["host_session_sha256"])
+    if mode == "extension":
+        receipts = Path(plan["receipt_path"])
+        directory = receipts.parent.stat()
+        if (plan["host_build"] != registration["host_build"] or not receipts.is_absolute()
+                or directory.st_uid != os.getuid() or directory.st_mode & 0o077):
+            raise Refused("extension requires a pinned host and private receipt directory")
     if kind == events["start"]:
         receipt["source"] = event.get("source", "startup") if fields else event["source"]
         if receipt["source"] != "startup" or (fields and state.exists()):
             return None, {**receipt, "status": "event_omitted"}
+        if mode == "extension":
+            try:
+                write_private_json(plan["receipt_path"] + ".extension-started", launch_identity(plan))
+            except FileExistsError:
+                return None, {**receipt, "status": "event_omitted"}
     binding = digest(encode([host, plan["endpoint"], plan["claim"]]))
     try:
         if kind == events.get("end"):
@@ -253,6 +265,7 @@ def write_receipt(path, receipt):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--plan", type=Path, required=True)
+    parser.add_argument("--host")
     parser.add_argument("--launch", nargs=argparse.REMAINDER, metavar="COMMAND")
     args = parser.parse_args()
     try:
@@ -262,11 +275,16 @@ def main():
             plan = private_json(args.plan)
             os.chdir(plan["cwd"])
             os.execvpe(args.launch[0], args.launch, launch_environment(plan, os.environ))
-        with args.plan.open("rb") as plan_file:
-            info = os.fstat(plan_file.fileno())
-            if info.st_uid != os.getuid() or info.st_mode & 0o022:
-                raise Refused("untrusted launcher plan")
-            plan = json.load(plan_file)
+        if args.host is not None:
+            plan = private_json(args.plan)
+            if plan["host"] != args.host:
+                raise Refused("host differs from launcher")
+        else:
+            with args.plan.open("rb") as plan_file:
+                info = os.fstat(plan_file.fileno())
+                if info.st_uid != os.getuid() or info.st_mode & 0o022:
+                    raise Refused("untrusted launcher plan")
+                plan = json.load(plan_file)
         event = json.load(sys.stdin)
         wire, receipt = session_start(event, plan, os.environ.get("HUMAUX_STARTUP_OAUTH_BEARER"))
         write_receipt(plan["receipt_path"], receipt)
