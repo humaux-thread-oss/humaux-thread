@@ -1610,6 +1610,8 @@ files = [
 kind = "support"
 legacy_m = ["M23"]
 owned_tables = [
+  "control.dr_identity_head",
+  "control.dr_identity_journal",
   "ops.backup_receipts",
   "ops.backup_sets",
   "ops.restore_drills",

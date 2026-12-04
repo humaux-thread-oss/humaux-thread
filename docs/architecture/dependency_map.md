@@ -798,6 +798,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `control.credential_pepper_state`
 - reads `control.deletion_requests`
 - reads `control.deletion_targets`
+- reads `control.dr_identity_head`
+- reads `control.dr_identity_journal`
 - reads `control.email_challenges`
 - reads `control.email_change_requests`
 - reads `control.entitlement_grants`
@@ -3823,6 +3825,9 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `ops.schema_migrations`
 - reads `staging.contribution_candidates`
 - executes `control.partition_create_month`
+- executes `control.scratch_apply_identity`
+- executes `control.scratch_identity_checkpoint`
+- executes `control.scratch_identity_cutover`
 - env `HUMAUX_TEST_PG_DSN`
 - env `LC_ALL`
 - env `PATH`
@@ -3933,6 +3938,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `control.credential_pepper_state`
 - reads `control.deletion_requests`
 - reads `control.deletion_targets`
+- reads `control.dr_identity_head`
+- reads `control.dr_identity_journal`
 - reads `control.email_challenges`
 - reads `control.email_change_requests`
 - reads `control.entitlement_grants`
@@ -6875,6 +6882,26 @@ written by:
 
 executed by:
 
+### `control.dr_identity_head`
+read by:
+- (no process): `maintenance::tests::knowledge_export`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+
+executed by:
+
+### `control.dr_identity_journal`
+read by:
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+- (no process): `maintenance::tests::knowledge_export`
+
+executed by:
+
 ### `control.egress_policies`
 read by:
 - process(humaux-retrieval-worker): `adapters::egress_policy`
@@ -6889,6 +6916,7 @@ executed by:
 read by:
 - (no process): `adapters::tests::auth_contract`
 - (no process): `adapters::tests::credential_grants`
+- (no process): `maintenance::tests::knowledge_export`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
@@ -7286,6 +7314,7 @@ written by:
 - (no process): `gateway::tests::oauth_chooser`
 - (no process): `gateway::tests::oauth_flow`
 - (no process): `gateway::tests::service_credentials`
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::restore_erasure`
 - (no process): `private-worker::tests::derived_dispatch_e2e`
 - (no process): `private-worker::tests::distill_hop_e2e`
@@ -8482,6 +8511,33 @@ executed by:
 - process(humaux-maintenance): `adapters::provisioning`
 - process(humaux-maintenance): `maintenance::rls_check`
 
+### `control.scratch_apply_identity`
+read by:
+
+written by:
+
+executed by:
+- (no process): `maintenance::tests::knowledge_export`
+- process(humaux-maintenance): `maintenance::export`
+
+### `control.scratch_identity_checkpoint`
+read by:
+
+written by:
+
+executed by:
+- (no process): `maintenance::tests::knowledge_export`
+- process(humaux-maintenance): `maintenance::export`
+
+### `control.scratch_identity_cutover`
+read by:
+
+written by:
+
+executed by:
+- (no process): `maintenance::tests::knowledge_export`
+- process(humaux-maintenance): `maintenance::export`
+
 ### `control.session_issue`
 read by:
 
@@ -8859,6 +8915,7 @@ written by:
 - (no process): `adapters::tests::login_challenge`
 - (no process): `gateway::tests::auth_pages`
 - (no process): `gateway::tests::oauth_flow`
+- (no process): `maintenance::tests::knowledge_export`
 - process(cargo-xtask): `xtask::e2e_seed`
 
 executed by:
@@ -8963,6 +9020,7 @@ written by:
 - (no process): `gateway::tests::oauth_chooser`
 - (no process): `gateway::tests::oauth_flow`
 - (no process): `gateway::tests::service_credentials`
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::partitions`
 - (no process): `maintenance::tests::restore_erasure`
 - (no process): `maintenance::tests::serve`
@@ -9020,6 +9078,7 @@ written by:
 - (no process): `gateway::tests::oauth_chooser`
 - (no process): `gateway::tests::oauth_flow`
 - (no process): `gateway::tests::service_credentials`
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::restore_erasure`
 - (no process): `private-worker::tests::distill_hop_e2e`
 
@@ -9076,6 +9135,7 @@ written by:
 - (no process): `gateway::tests::oauth_flow`
 - (no process): `gateway::tests::read_decoupling`
 - (no process): `gateway::tests::service_credentials`
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::onboarding`
 - (no process): `maintenance::tests::restore_erasure`
 - (no process): `maintenance::tests::serve`
@@ -9803,6 +9863,7 @@ executed by:
 ### `ops.email_outbox`
 read by:
 - (no process): `gateway::tests::oauth_flow`
+- (no process): `maintenance::tests::knowledge_export`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
@@ -15349,6 +15410,7 @@ executed by:
 - `maintenance::migrate`
 - `maintenance::rls_check`
 - `maintenance::tests::i4_scan`
+- `maintenance::tests::knowledge_export`
 - `maintenance::tests::onboarding`
 - `maintenance::tests::partitions`
 - `maintenance::tests::restore_erasure`
@@ -19934,6 +19996,7 @@ modules naming it:
 - `maintenance::serve`
 - `maintenance::switch_visible`
 - `maintenance::tests::backup`
+- `maintenance::tests::knowledge_export`
 - `maintenance::tests::restore_erasure`
 - `maintenance::tests::serve`
 - `tests`
@@ -19954,6 +20017,7 @@ modules naming it:
 - `maintenance::tests::backup`
 - `maintenance::tests::billing_legacy_migration`
 - `maintenance::tests::drill`
+- `maintenance::tests::knowledge_export`
 - `maintenance::tests::measure`
 - `maintenance::tests::partitions`
 - `maintenance::tests::restore_erasure`
@@ -20018,6 +20082,7 @@ modules naming it:
 - `maintenance::switch_visible`
 - `maintenance::tests::backup`
 - `maintenance::tests::billing_legacy_migration`
+- `maintenance::tests::knowledge_export`
 - `maintenance::tests::measure`
 - `maintenance::tests::partitions`
 - `maintenance::tests::restore_erasure`
@@ -20143,6 +20208,7 @@ modules naming it:
 - `maintenance::tests::billing_legacy_migration`
 - `maintenance::tests::billing_slot_migration`
 - `maintenance::tests::drill`
+- `maintenance::tests::knowledge_export`
 - `maintenance::tests::measure`
 - `maintenance::tests::onboarding`
 - `maintenance::tests::partition_pg_facts`
@@ -21446,6 +21512,7 @@ default run:
 db-bound (default run): no
 
 services (computed):
+- PostgreSQL
 - subprocess
 
 default run:

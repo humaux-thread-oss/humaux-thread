@@ -1,5 +1,5 @@
 //! `maintenance::export` — one-shot knowledge export rehearsal (DR-01a).
-//! Depends-on: crates=[humaux-testkit, postgres, serde_json, toml, uuid]; services=[PostgreSQL(owner) r=[ops.schema_migrations, control.partition_registry, staging.contribution_candidates] x=[control.partition_create_month],
+//! Depends-on: crates=[humaux-testkit, postgres, serde_json, toml, uuid]; services=[PostgreSQL(owner) r=[ops.schema_migrations, control.partition_registry, staging.contribution_candidates] x=[control.partition_create_month, control.scratch_apply_identity, control.scratch_identity_checkpoint, control.scratch_identity_cutover],
 //!   subprocess(pg_dump), subprocess(pg_restore), subprocess(pg_ctl), subprocess(initdb), subprocess(humaux-maintenance), subprocess(sha256sum), subprocess(df)];
 //!   env=[HUMAUX_TEST_PG_DSN, LC_ALL, PATH, PGCONNECT_TIMEOUT, PGDATABASE, PGHOST, PGPORT, PGUSER, TZ]; modules=[maintenance::export::restricted, maintenance::main]
 //! Called-by: [maintenance::export::restricted, maintenance::main]
@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output as ChildOutput};
 use std::time::Duration;
 
-use postgres::{Client, Config, GenericClient, IsolationLevel, NoTls};
+use postgres::{Client, Config, GenericClient, IsolationLevel, NoTls, Transaction};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -418,9 +418,13 @@ pub(crate) fn run(args: &Args) -> Result<Output> {
         .read_only(authority.is_none())
         .start()
         .map_err(|_| fail("cannot start snapshot transaction"))?;
-    if let Some(authority) = &authority {
-        authority.lock_epoch(&mut txn)?;
-    }
+    let identity_checkpoint = authority
+        .as_ref()
+        .map(|authority| {
+            authority.lock_epoch(&mut txn)?;
+            capture_identity_checkpoint(&mut txn)
+        })
+        .transpose()?;
     let snapshot: String = txn
         .query_one("SELECT pg_export_snapshot()", &[])
         .map_err(|_| fail("cannot export snapshot"))?
@@ -469,6 +473,7 @@ pub(crate) fn run(args: &Args) -> Result<Output> {
     });
     if let Some((authority, projection)) = authority.zip(projection) {
         manifest["migrations"] = json!(versions);
+        manifest["identity_checkpoint"] = json!(identity_checkpoint);
         let descriptor = authority.seal(projection, generation, &manifest, &candidate)?;
         manifest["restricted"] = json!(descriptor);
         txn.commit()
@@ -477,11 +482,21 @@ pub(crate) fn run(args: &Args) -> Result<Output> {
     }
     txn.commit()
         .map_err(|_| fail("cannot close snapshot transaction"))?;
-    scratch_check(&dump, &versions, &months, &tables, &expected, None)?;
+    scratch_check(&dump, &versions, &months, &tables, &expected, None, None)?;
     if inventory(&dump)? != files {
         return Err(fail("export changed during the scratch check"));
     }
     finish_candidate(cleanup, &manifest, "SCRATCH_CHECKED")
+}
+
+fn capture_identity_checkpoint(txn: &mut Transaction<'_>) -> Result<(Uuid, i64)> {
+    let checkpoint = txn
+        .query_one(
+            "SELECT generation, record_no FROM control.scratch_identity_checkpoint()",
+            &[],
+        )
+        .map_err(|_| fail("cannot capture the source identity journal checkpoint"))?;
+    Ok((checkpoint.get(0), checkpoint.get(1)))
 }
 
 fn manifest_files(files: &BTreeMap<String, (u64, String)>) -> Vec<Value> {
@@ -555,6 +570,28 @@ pub(crate) fn verify_restricted(args: &Args) -> Result<Output> {
     if manifest["files"] != json!(manifest_files(&files)) {
         return Err(fail("ordinary dump differs from authenticated manifest"));
     }
+    let mut identity_source = open_identity_source(args)?;
+    let mut identity_fence = identity_source
+        .as_mut()
+        .map(Client::transaction)
+        .transpose()
+        .map_err(|_| fail("cannot fence the source identity journal"))?;
+    let identity = if let Some(fence) = identity_fence.as_mut() {
+        let (generation, revision): (Uuid, i64) =
+            serde_json::from_value(manifest["identity_checkpoint"].clone())
+                .map_err(|_| fail("missing authenticated identity checkpoint"))?;
+        Some(
+            fence
+                .query_one(
+                    "SELECT control.scratch_identity_cutover($1, $2)",
+                    &[&generation, &revision],
+                )
+                .map_err(|_| fail("cannot prove fenced identity journal coverage"))?
+                .get::<_, Value>(0),
+        )
+    } else {
+        None
+    };
     scratch_check(
         &dump,
         &versions,
@@ -562,13 +599,27 @@ pub(crate) fn verify_restricted(args: &Args) -> Result<Output> {
         &tables,
         &expected,
         Some(admission),
+        identity.as_ref(),
     )?;
     if inventory(&dump)? != files {
         return Err(fail("ordinary dump changed during the scratch check"));
     }
     Ok(Output::ok(
-        json!({"outcome":"RESTRICTED_SCRATCH_CHECKED", "publication":"HOLD"}),
+        json!({"outcome":"RESTRICTED_SCRATCH_CHECKED", "publication":"HOLD",
+            "identity_cutover": if identity.is_some() {"SCRATCH_RECONCILED"} else {"HOLD"}}),
     ))
+}
+
+fn open_identity_source(args: &Args) -> Result<Option<Client>> {
+    if !args
+        .0
+        .iter()
+        .any(|arg| arg == "--identity-source-socket" || arg == "--identity-source-database")
+    {
+        return Ok(None);
+    }
+    let socket = existing_private_dir(Path::new(&args.required("--identity-source-socket")?))?;
+    synthetic_source(&socket, &args.required("--identity-source-database")?).map(Some)
 }
 
 fn migrations(db: &mut impl GenericClient) -> Result<Vec<(String, String)>> {
@@ -593,6 +644,7 @@ fn scratch_check(
     tables: &BTreeMap<String, Vec<String>>,
     expected: &BTreeMap<String, i64>,
     credential: Option<restricted::Admission>,
+    identity: Option<&Value>,
 ) -> Result<()> {
     let path = Path::new("/tmp").join(format!("hxdr-{}", Uuid::new_v4()));
     private_dir(&path)?;
@@ -652,6 +704,21 @@ fn scratch_check(
     }
     if let Some(credential) = credential {
         credential.import(&mut db)?;
+    }
+    if let Some(identity) = identity {
+        let mut txn = db
+            .transaction()
+            .map_err(|_| fail("cannot start scratch identity reconciliation"))?;
+        txn.batch_execute(
+            "SET LOCAL log_min_messages TO panic;
+             SET LOCAL log_min_error_statement TO panic;
+             SET LOCAL log_statement TO none",
+        )
+        .map_err(|_| fail("cannot protect scratch identity diagnostics"))?;
+        txn.query_one("SELECT control.scratch_apply_identity($1)", &[identity])
+            .map_err(|_| fail("scratch identity reconciliation refused"))?;
+        txn.commit()
+            .map_err(|_| fail("cannot commit scratch identity reconciliation"))?;
     }
     Ok(())
 }
