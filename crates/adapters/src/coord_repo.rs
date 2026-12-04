@@ -1,6 +1,6 @@
 //! `adapters::coord_repo` — M18 task-run lifecycle: submit, claim, heartbeat, complete, fail, `task_of_run`, and the
 //!   `verify_task_run` / `recheck_run_live_in_txn` ports (§30.1 state, §30.2 lease and fencing token).
-//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, sqlx]; services=[PostgreSQL(any) w=[coord.startup_read_slots, coord.task_runs, coord.tasks] x=[private.declared_project_visible]]; env=[]; modules=[adapters::context_repo, adapters::coord_task_repo, adapters::postgres, application::coordination, domain::coordination, domain::error, domain::identity, domain::ids]
+//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, sqlx]; services=[PostgreSQL(any) w=[coord.startup_read_slots, coord.task_runs, coord.tasks] x=[private.declared_project_visible]]; env=[]; modules=[adapters::context_repo, adapters::coord_task_repo, adapters::oauth_repo, adapters::postgres, application::bearer, application::coordination, domain::coordination, domain::error, domain::identity, domain::ids]
 //! Called-by: [adapters::evidence_repo, adapters::operation_receipt, tests]
 //! Invariants: [lease_owner is always AuthorizationScope::principal, never a caller-supplied value; every lease time
 //!   is read and compared on the DB clock (clock_timestamp()), never the application clock; claim, heartbeat,
@@ -39,8 +39,10 @@
 
 use std::time::Duration;
 
+use humaux_application::bearer::VerifiedAccess;
 use humaux_application::coordination::{
-    StartupReadSlot, StartupReadSlotPort, TaskCoordinationPort,
+    RegisteredStartupSlot, StartupOAuthVerifier, StartupReadSlot, StartupReadSlotPort,
+    StartupSlotEnd, TaskCoordinationPort,
 };
 use humaux_domain::coordination::{FencingToken, TaskRunId, TaskState};
 use humaux_domain::error::ErrorCode;
@@ -51,8 +53,8 @@ use sqlx::types::Uuid;
 use sqlx::types::time::OffsetDateTime;
 
 use crate::context_repo::set_authorization_local;
-use crate::coord_task_repo;
 use crate::postgres::RuntimeDbPool;
+use crate::{coord_task_repo, oauth_repo};
 
 type Txn<'c> = sqlx::Transaction<'c, sqlx::Postgres>;
 
@@ -72,6 +74,8 @@ async fn begin_startup_slot_txn(
 
 #[async_trait::async_trait]
 impl StartupReadSlotPort for RuntimeDbPool {
+    type Access = VerifiedAccess;
+
     async fn begin_startup_slot(
         &self,
         scope: &AuthorizationScope,
@@ -191,6 +195,101 @@ impl StartupReadSlotPort for RuntimeDbPool {
         .execute(&mut *txn)
         .await
         .map_err(db)?;
+        txn.commit().await.map_err(db)
+    }
+
+    async fn startup_run(
+        &self,
+        scope: &AuthorizationScope,
+        run: TaskRunId,
+        fence: FencingToken,
+    ) -> Result<(TaskId, OffsetDateTime, OffsetDateTime), ErrorCode> {
+        let mut txn = begin_startup_slot_txn(self, scope).await?;
+        let proof = verify_task_run(&mut txn, scope, run, fence).await?;
+        let (started_at, lease_expires_at) = sqlx::query_as(
+            "SELECT started_at, lease_expires_at FROM coord.task_runs
+             WHERE tenant_id = $1 AND task_run_id = $2",
+        )
+        .bind(scope.tenant_id().0)
+        .bind(run.0)
+        .fetch_one(&mut *txn)
+        .await
+        .map_err(db)?;
+        txn.commit().await.map_err(db)?;
+        Ok((proof.task_id(), started_at, lease_expires_at))
+    }
+
+    async fn finish_registered_startup_slot(
+        &self,
+        scope: &AuthorizationScope,
+        registered: RegisteredStartupSlot<'_>,
+        end: StartupSlotEnd,
+        verify_access: &StartupOAuthVerifier<'_, VerifiedAccess>,
+    ) -> Result<(), ErrorCode> {
+        let mut txn = begin_startup_slot_txn(self, scope).await?;
+        let slot = registered.slot;
+        sqlx::query(
+            "SELECT 1 FROM coord.startup_read_slots
+             WHERE tenant_id = $1 AND principal_id = $2 AND session_id = $3 FOR UPDATE",
+        )
+        .bind(scope.tenant_id().0)
+        .bind(scope.principal().0)
+        .bind(slot.session_id)
+        .fetch_optional(&mut *txn)
+        .await
+        .map_err(db)?
+        .ok_or(ErrorCode::Forbidden)?;
+        let proof = verify_task_run(&mut txn, scope, registered.run, registered.fence).await?;
+        let retire = end == StartupSlotEnd::Retire;
+        let (slot_expiry, run_expiry): (OffsetDateTime, OffsetDateTime) = sqlx::query_as(
+            "SELECT s.expires_at, r.lease_expires_at
+             FROM coord.startup_read_slots s
+             JOIN coord.tasks t ON t.tenant_id = s.tenant_id AND t.task_id = $6
+             JOIN coord.task_runs r ON r.tenant_id = t.tenant_id AND r.task_id = t.task_id
+             WHERE s.tenant_id = $1 AND s.principal_id = $2 AND s.session_id = $3
+               AND s.sequence = $4::text::numeric AND s.kickoff_sha256 = $5
+               AND NOT s.retired AND (s.consumed OR $9)
+               AND t.task_project_version = $7 AND t.customer_binding_version = $8
+               AND r.task_run_id = $10",
+        )
+        .bind(scope.tenant_id().0)
+        .bind(scope.principal().0)
+        .bind(slot.session_id)
+        .bind(slot.sequence.to_string())
+        .bind(slot.kickoff_sha256.as_slice())
+        .bind(proof.task_id().0)
+        .bind(registered.versions.0)
+        .bind(registered.versions.1)
+        .bind(retire)
+        .bind(registered.run.0)
+        .fetch_optional(&mut *txn)
+        .await
+        .map_err(db)?
+        .ok_or(ErrorCode::Forbidden)?;
+        let deadline = slot_expiry.min(run_expiry).min(slot.expires_at);
+        // R85 / issue #66: linearization point; the run and slot rows stay locked until commit.
+        let checked_at = oauth_repo::recheck_startup_access(
+            &mut txn,
+            scope,
+            registered.workspace,
+            verify_access,
+        )
+        .await?;
+        if deadline <= checked_at {
+            return Err(ErrorCode::Forbidden);
+        }
+        if retire {
+            sqlx::query(
+                "UPDATE coord.startup_read_slots SET retired = true
+                 WHERE tenant_id = $1 AND principal_id = $2 AND session_id = $3",
+            )
+            .bind(scope.tenant_id().0)
+            .bind(scope.principal().0)
+            .bind(slot.session_id)
+            .execute(&mut *txn)
+            .await
+            .map_err(db)?;
+        }
         txn.commit().await.map_err(db)
     }
 }

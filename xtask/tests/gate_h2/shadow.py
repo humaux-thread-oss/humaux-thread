@@ -19,11 +19,11 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 NIGHTLY = "+nightly-2026-11-23"
 STABLE = "+1.100.0"
-# ADR-0139 callable snapshot from PR #89 candidate 941a9f0a (native artifact 15823134721).
+# ADR-0139 callable snapshot from PR #85 candidate 147e60ac (native artifact 15824232124).
 BASELINE = {
-    "rows": 96461,
-    "before": "c56d2347afa29f08a9d0d65f24d0b90e56742fb379e6615b92380e9daf0f6c4c",
-    "after": "dc65cf60a782e1b82df63113998128e0b389ec01eac6b4ca0ad55d4a93c2b185",
+    "rows": 97153,
+    "before": "323cf96aad9825c7c3826c70ec04f311ab1e1873a9736abf0f22f31ec4a28b05",
+    "after": "3b6280fe64325c63ef158fc99cc2a553abfe5066d32c633a236279a97274f9bb",
     "registrations": [
         ["bins/admin/src/mechanism.rs","mechanism::connect_pool","humaux-admin/bin []","body.s3.c0.n1","call"],
         ["bins/consolidation-worker/src/bootstrap.rs","bootstrap::connect_pool","humaux-consolidation-worker/bin []","body.s3.c0.n1","call"],
@@ -66,16 +66,16 @@ H3D_FIXTURE_PORTS = {"h3d_fixture::outbound::resource": "h3d_fixture::applicatio
 # Exact production positions from DENY-REG-A's h3-admission-audit.tsv and H2 artifact 15184848790.
 H3C_SITES = {
     "007": ("bins/gateway/src/bootstrap.rs", "bootstrap::GatewayBootstrap::build", "humaux_gateway/lib []", "body.s3.c0.n1", 608, 20),
-    "027": ("bins/gateway/src/bootstrap.rs", "bootstrap::passwordless_login_port", "humaux_gateway/lib []", "body.s1.c0.n1", 2618, 15),
-    "028": ("bins/gateway/src/bootstrap.rs", "bootstrap::passwordless_login_port", "humaux_gateway/lib []", "body.s1.c0.n2", 2619, 17),
+    "027": ("bins/gateway/src/bootstrap.rs", "bootstrap::passwordless_login_port", "humaux_gateway/lib []", "body.s1.c0.n1", 2608, 15),
+    "028": ("bins/gateway/src/bootstrap.rs", "bootstrap::passwordless_login_port", "humaux_gateway/lib []", "body.s1.c0.n2", 2609, 17),
     "050": ("bins/maintenance/src/member.rs", "member::run_inner", "humaux_maintenance/lib []", "body.s12.s1.c1.n1", 113, 20),
     "055": ("bins/maintenance/src/roles.rs", "roles::deploy_check", "humaux-maintenance/bin []", "body.s8.s2.c0.n1", 198, 24),
     "056": ("bins/maintenance/src/roles.rs", "roles::rotate", "humaux-maintenance/bin []", "body.s8.c0.n1", 113, 16),
     "068": ("bins/private-worker/src/route_providers.rs", "route_providers::RouteProviders::provider_for", "humaux_private_worker/lib []", "body.s9.c0.n3", 435, 17),
     "077": ("bins/gateway/src/bootstrap.rs", "bootstrap::GatewayBootstrap::build", "humaux_gateway/lib []", "body.s2.c0.n1", 601, 9),
-    "078": ("bins/gateway/src/bootstrap.rs", "bootstrap::NoteStoreFactory::create", "humaux_gateway/lib []", "body.s1.c0.n2", 2708, 13),
-    "079": ("bins/gateway/src/bootstrap.rs", "bootstrap::RememberStoreFactory::create", "humaux_gateway/lib []", "body.s1.c0.n2", 2697, 72),
-    "080": ("bins/gateway/src/bootstrap.rs", "bootstrap::lifecycle_store", "humaux_gateway/lib []", "body.s1.c0.n2", 2950, 9),
+    "078": ("bins/gateway/src/bootstrap.rs", "bootstrap::NoteStoreFactory::create", "humaux_gateway/lib []", "body.s1.c0.n2", 2698, 13),
+    "079": ("bins/gateway/src/bootstrap.rs", "bootstrap::RememberStoreFactory::create", "humaux_gateway/lib []", "body.s1.c0.n2", 2687, 72),
+    "080": ("bins/gateway/src/bootstrap.rs", "bootstrap::lifecycle_store", "humaux_gateway/lib []", "body.s1.c0.n2", 2940, 9),
     "085": ("bins/maintenance/src/bootstrap.rs", "bootstrap::MaintenanceGuard::audit_redrive", "humaux-maintenance/bin []", "body.s2.c0.n1", 153, 9),
     "086": ("bins/maintenance/src/bootstrap.rs", "bootstrap::MaintenanceGuard::audit_retention", "humaux-maintenance/bin []", "body.s1.c0.n1", 167, 9),
     "087": ("bins/maintenance/src/bootstrap.rs", "bootstrap::MaintenanceGuard::install_tenant", "humaux-maintenance/bin []", "body.s1.c0.n1", 126, 9),

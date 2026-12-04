@@ -3,8 +3,8 @@
 //!   runtime role holds any privilege on the four tables, so every read goes through a door too.
 //!   The chooser settings door (0312) checks live tenant-admin authority and returns a committed row version.
 //!   The chooser read door (0313) returns the policy/group subset and holds shared locks through consent and refresh commits.
-//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, serde_json, sqlx, time]; services=[PostgreSQL(any) r=[control.memberships, control.tenants, control.users] x=[control.oauth_client_lookup, control.oauth_client_register, control.oauth_code_consume, control.oauth_code_issue, control.oauth_dcr_register, control.oauth_grant_issue, control.oauth_grant_lookup, control.oauth_grant_revoke, control.oauth_chooser_identity_targets, control.oauth_chooser_lock_memberships, control.oauth_refresh_family_revoke, control.oauth_refresh_grant, control.oauth_refresh_rotate, control.read_mcp_chooser_decisions, control.write_mcp_chooser_settings]]; env=[]; modules=[adapters::postgres, adapters::request_guard_repo, adapters::session_repo, application::auth, application::cimd, application::oauth, application::oauth_exchange, application::read_quota, application::session, domain::error, domain::identity, domain::ids]
-//! Called-by: [gateway::bootstrap, tests]
+//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, serde_json, sqlx, time]; services=[PostgreSQL(any) r=[control.memberships, control.tenants, control.users, control.workspace_memberships] x=[control.oauth_client_lookup, control.oauth_client_register, control.oauth_code_consume, control.oauth_code_issue, control.oauth_dcr_register, control.oauth_grant_issue, control.oauth_grant_lookup, control.oauth_grant_revoke, control.oauth_chooser_identity_targets, control.oauth_chooser_lock_memberships, control.oauth_refresh_family_revoke, control.oauth_refresh_grant, control.oauth_refresh_rotate, control.read_mcp_chooser_decisions, control.write_mcp_chooser_settings]]; env=[]; modules=[adapters::postgres, adapters::request_guard_repo, adapters::session_repo, application::api_key, application::auth, application::bearer, application::cimd, application::oauth, application::oauth_exchange, application::read_quota, application::session, domain::error, domain::identity, domain::ids]
+//! Called-by: [adapters::coord_repo, gateway::bootstrap, tests]
 //! Invariants: [only hashes reach the OAuth persistence doors; SecretHash Debug is redacted;
 //!   consume and rotate are single conditional statements inside the doors, so of two concurrent exchanges of one secret
 //!   at most one succeeds; a reused refresh token revokes its family and grant and the transaction still commits; a
@@ -44,6 +44,157 @@ pub use humaux_application::oauth_exchange::{
     ClientKind, ClientRecord, CodeIssue, ConsumedCode, GrantIssue, GrantRecord, GrantStatus,
     IssuedGrant, RefreshTokenStatus, RevokeReason, RotateOutcome, SecretHash,
 };
+
+type Txn<'c> = sqlx::Transaction<'c, sqlx::Postgres>;
+
+async fn grant_in(txn: &mut Txn<'_>, grant_id: Uuid) -> Result<Option<GrantRecord>, ErrorCode> {
+    let row = sqlx::query(
+        "SELECT out_user_id, out_tenant_id, out_workspace_id, out_client_id, out_resource, out_scopes, out_status, \
+                out_issued_at, out_grant_max_expires_at, out_revoked_at, out_user_epoch_snapshot, \
+                out_tenant_epoch_snapshot, out_live_user_epoch, out_live_tenant_epoch \
+         FROM control.oauth_grant_lookup($1)",
+    )
+    .bind(grant_id)
+    // dep: PostgreSQL(any) — calls the oauth_grant_lookup door
+    .fetch_optional(&mut **txn)
+    .await
+    .map_err(db_failure)?;
+    row.as_ref()
+        .map(grant_from_row)
+        .transpose()
+        .map_err(db_failure)
+}
+
+fn grant_from_row(row: &sqlx::postgres::PgRow) -> Result<GrantRecord, sqlx::Error> {
+    let status: String = row.try_get("out_status")?;
+    Ok(GrantRecord {
+        user_id: UserId(row.try_get("out_user_id")?),
+        tenant_id: TenantId(row.try_get("out_tenant_id")?),
+        workspace_id: row
+            .try_get::<Option<Uuid>, _>("out_workspace_id")?
+            .map(WorkspaceId),
+        client_id: row.try_get("out_client_id")?,
+        resource: row.try_get("out_resource")?,
+        scopes: row.try_get("out_scopes")?,
+        status: GrantStatus::from_db_str(&status),
+        issued_at: row.try_get("out_issued_at")?,
+        grant_max_expires_at: row.try_get("out_grant_max_expires_at")?,
+        revoked_at: row.try_get("out_revoked_at")?,
+        user_epoch_snapshot: row.try_get("out_user_epoch_snapshot")?,
+        tenant_epoch_snapshot: row.try_get("out_tenant_epoch_snapshot")?,
+        live_user_epoch: row.try_get("out_live_user_epoch")?,
+        live_tenant_epoch: row.try_get("out_live_tenant_epoch")?,
+    })
+}
+
+async fn subject_active_in(txn: &mut Txn<'_>, grant: &GrantRecord) -> Result<bool, ErrorCode> {
+    request_guard_repo::set_authorized_ids_local(txn, grant.tenant_id, Some(grant.user_id)).await?;
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM control.memberships m \
+         JOIN control.users u USING(user_id) JOIN control.tenants t USING(tenant_id) \
+         WHERE m.tenant_id=$1 AND m.user_id=$2 AND m.state='ACTIVE' \
+           AND u.state='ACTIVE' AND t.state='ACTIVE')",
+    )
+    .bind(grant.tenant_id.0)
+    .bind(grant.user_id.0)
+    // dep: PostgreSQL(any) — read the live, tenant-scoped grant subject
+    .fetch_one(&mut **txn)
+    .await
+    .map_err(db_failure)
+}
+
+struct StartupFacts {
+    grant: GrantRecord,
+    subject_active: bool,
+    workspaces: Vec<Uuid>,
+    checked_at: OffsetDateTime,
+}
+
+/// R85 / issue #66: one statement, so the grant, subject and workspace facts share one snapshot.
+async fn startup_facts_in(
+    txn: &mut Txn<'_>,
+    grant_id: Uuid,
+    limit: i64,
+) -> Result<Option<StartupFacts>, ErrorCode> {
+    let row = sqlx::query(
+        "SELECT g.out_user_id, g.out_tenant_id, g.out_workspace_id, g.out_client_id, g.out_resource, \
+                g.out_scopes, g.out_status, g.out_issued_at, g.out_grant_max_expires_at, g.out_revoked_at, \
+                g.out_user_epoch_snapshot, g.out_tenant_epoch_snapshot, g.out_live_user_epoch, \
+                g.out_live_tenant_epoch, \
+                EXISTS(SELECT 1 FROM control.memberships m \
+                       JOIN control.users u USING(user_id) JOIN control.tenants t USING(tenant_id) \
+                       WHERE m.tenant_id = g.out_tenant_id AND m.user_id = g.out_user_id \
+                         AND m.state = 'ACTIVE' AND u.state = 'ACTIVE' AND t.state = 'ACTIVE') \
+                  AS subject_active, \
+                ARRAY(SELECT w.workspace_id FROM control.workspace_memberships w \
+                      WHERE w.tenant_id = g.out_tenant_id AND w.user_id = g.out_user_id \
+                        AND w.state = 'ACTIVE' \
+                      ORDER BY w.workspace_id LIMIT $2) AS live_workspaces, \
+                clock_timestamp() AS checked_at \
+         FROM control.oauth_grant_lookup($1) AS g",
+    )
+    .bind(grant_id)
+    .bind(limit)
+    // dep: PostgreSQL(any) — one snapshot over the grant, its subject and its workspace ceiling
+    .fetch_optional(&mut **txn)
+    .await
+    .map_err(db_failure)?;
+    row.map(|row| -> Result<StartupFacts, sqlx::Error> {
+        Ok(StartupFacts {
+            grant: grant_from_row(&row)?,
+            subject_active: row.try_get("subject_active")?,
+            workspaces: row.try_get("live_workspaces")?,
+            checked_at: row.try_get("checked_at")?,
+        })
+    })
+    .transpose()
+    .map_err(db_failure)
+}
+
+/// R85 / issue #66: the Guard's grant, subject and workspace checks, read on the caller's transaction.
+pub async fn recheck_startup_access(
+    txn: &mut Txn<'_>,
+    scope: &AuthorizationScope,
+    workspace: WorkspaceId,
+    verify_access: &(
+         dyn Fn(OffsetDateTime) -> Result<humaux_application::bearer::VerifiedAccess, ErrorCode>
+             + Send
+             + Sync
+             + '_
+     ),
+) -> Result<OffsetDateTime, ErrorCode> {
+    // The workspace read is RLS-scoped to the authenticated subject; a grant never changes its
+    // tenant or user, so seeding both from the scope leaves the three facts on one snapshot.
+    request_guard_repo::set_authorized_ids_local(txn, scope.tenant_id(), scope.user_id()).await?;
+    let limit = (BoundedSet::<WorkspaceId>::MAX_LEN + 1) as i64;
+    let Some(facts) = startup_facts_in(txn, scope.principal().0, limit).await? else {
+        return Err(ErrorCode::Unauthorized);
+    };
+    if !facts.subject_active {
+        return Err(ErrorCode::Unauthorized);
+    }
+    if facts.workspaces.len() as i64 >= limit {
+        return Err(ErrorCode::InvalidInput);
+    }
+    let access = verify_access(facts.checked_at)?;
+    if access.grant_id() != scope.principal().0 {
+        return Err(ErrorCode::Unauthorized);
+    }
+    let current = humaux_application::api_key::VerifiedCredential::from_oauth(
+        access,
+        facts.grant,
+        facts.workspaces.into_iter().map(WorkspaceId).collect(),
+        facts.checked_at,
+    )?;
+    if current.authorize(
+        humaux_application::api_key::CredentialScope::ContextRead,
+        Some(workspace),
+    )? != *scope
+    {
+        return Err(ErrorCode::Forbidden);
+    }
+    Ok(facts.checked_at)
+}
 
 /// SQLSTATE of a CHECK violation: the caller sent a value the closed columns or the metadata bound refuse.
 const CHECK_VIOLATION: &str = "23514";
@@ -501,62 +652,27 @@ impl OAuthTxn {
 
     /// The grant and the live epochs, or `None` for an unknown grant.
     pub async fn lookup_grant(&mut self, grant_id: Uuid) -> Result<Option<GrantRecord>, ErrorCode> {
-        let row = sqlx::query(
-            "SELECT out_user_id, out_tenant_id, out_workspace_id, out_client_id, out_resource, out_scopes, out_status, \
-                    out_issued_at, out_grant_max_expires_at, out_revoked_at, out_user_epoch_snapshot, \
-                    out_tenant_epoch_snapshot, out_live_user_epoch, out_live_tenant_epoch \
-             FROM control.oauth_grant_lookup($1)",
-        )
-        .bind(grant_id)
-        // dep: PostgreSQL(any) — calls the oauth_grant_lookup door
-        .fetch_optional(&mut *self.txn)
-        .await
-        .map_err(db_failure)?;
-        row.map(|row| -> Result<GrantRecord, sqlx::Error> {
-            let status: String = row.try_get("out_status")?;
-            Ok(GrantRecord {
-                user_id: UserId(row.try_get("out_user_id")?),
-                tenant_id: TenantId(row.try_get("out_tenant_id")?),
-                workspace_id: row
-                    .try_get::<Option<Uuid>, _>("out_workspace_id")?
-                    .map(WorkspaceId),
-                client_id: row.try_get("out_client_id")?,
-                resource: row.try_get("out_resource")?,
-                scopes: row.try_get("out_scopes")?,
-                status: GrantStatus::from_db_str(&status),
-                issued_at: row.try_get("out_issued_at")?,
-                grant_max_expires_at: row.try_get("out_grant_max_expires_at")?,
-                revoked_at: row.try_get("out_revoked_at")?,
-                user_epoch_snapshot: row.try_get("out_user_epoch_snapshot")?,
-                tenant_epoch_snapshot: row.try_get("out_tenant_epoch_snapshot")?,
-                live_user_epoch: row.try_get("out_live_user_epoch")?,
-                live_tenant_epoch: row.try_get("out_live_tenant_epoch")?,
-            })
-        })
-        .transpose()
-        .map_err(db_failure)
+        grant_in(&mut self.txn, grant_id).await
+    }
+
+    /// [`recheck_startup_access`] on this transaction.
+    pub async fn recheck_startup_access(
+        &mut self,
+        scope: &AuthorizationScope,
+        workspace: WorkspaceId,
+        verify_access: &(
+             dyn Fn(OffsetDateTime) -> Result<humaux_application::bearer::VerifiedAccess, ErrorCode>
+                 + Send
+                 + Sync
+                 + '_
+         ),
+    ) -> Result<OffsetDateTime, ErrorCode> {
+        recheck_startup_access(&mut self.txn, scope, workspace, verify_access).await
     }
 
     /// Resolve the grant's live tenant and account membership under role_gateway's tenant scope.
     pub async fn subject_is_active(&mut self, grant: &GrantRecord) -> Result<bool, ErrorCode> {
-        request_guard_repo::set_authorized_ids_local(
-            &mut self.txn,
-            grant.tenant_id,
-            Some(grant.user_id),
-        )
-        .await?;
-        sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM control.memberships m \
-             JOIN control.users u USING(user_id) JOIN control.tenants t USING(tenant_id) \
-             WHERE m.tenant_id=$1 AND m.user_id=$2 AND m.state='ACTIVE' \
-               AND u.state='ACTIVE' AND t.state='ACTIVE')",
-        )
-        .bind(grant.tenant_id.0)
-        .bind(grant.user_id.0)
-        // dep: PostgreSQL(any) — read the live, tenant-scoped grant subject
-        .fetch_one(&mut *self.txn)
-        .await
-        .map_err(db_failure)
+        subject_active_in(&mut self.txn, grant).await
     }
 
     /// Revokes a grant and every ACTIVE refresh token of it; `true` only for the call that closed an ACTIVE grant.

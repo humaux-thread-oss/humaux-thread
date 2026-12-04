@@ -1,5 +1,5 @@
 //! `gateway::tests::mcp_gateway` — Native MCP -> Gateway actual PostgreSQL acceptance.
-//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-infra-cell, humaux-local-secret-scan, humaux-projection, humaux-protocol, humaux-retrieval, humaux-retrieval-provider, humaux-retrieval-worker, humaux-telemetry, humaux-testkit, postgres, serde_json, sha2, time, tokio, uuid]; services=[PostgreSQL(owner) r=[coord.tasks] w=[control.oauth_client_registrations, control.oauth_grants, control.oauth_refresh_tokens, coord.tasks] x=[coord.change_task_customer_binding], PostgreSQL(role_consolidation_worker), PostgreSQL(role_gateway) r=[control.audit_events, control.quota_windows, control.usage_reservations, control.users, ops.commit_seq_seq, ops.retrieval_query_log, private.continuity_facet_memory_links, private.continuity_facet_slots, private.continuity_facet_versions, private.curation_candidates, private.events, private.evidence_affects, private.evidence_sources, private.evidence_subjects, private.identity_note_materializations, private.memory_applicability, private.note_heads, private.subject_keys, private.task_binding_grants, public.humaux_test_restore_fault_, public.humaux_test_supersede_fault_] w=[control.api_keys, control.confirm_tokens, control.memberships, control.operation_receipts, control.private_reasoning_domains, control.tenants, control.workspace_memberships, control.workspaces, coord.startup_read_slots, coord.task_runs, coord.tasks, coord.workspace_unfiled_projects, ops.memory_lifecycle_events, ops.outbox, ops.selection_snapshots, private.context_bindings, private.continuity_projects, private.distill_candidates, private.evidence_edges, private.evidence_objects, private.evidence_projects, private.evidence_subjects, private.evidence_task_runs, private.memory_affects, private.memory_consolidation_inputs, private.memory_consolidation_runs, private.memory_evidence, private.memory_project_revocations, private.memory_projects, private.memory_records, private.memory_subject_presence, private.memory_subjects, private.project_facets, private.project_subject_relations, private.subject_roles, private.subjects, projection.embedding_fingerprints, projection.private_memory_points, projection.rebuild_runs, projection.stream_checkpoints, projection.stream_log, projection.tenant_placements] x=[control.bump_user_security_epoch, control.onboard_workspace, control.set_workspace_membership, projection.rebuild_close, projection.rebuild_open], PostgreSQL(role_maintenance), PostgreSQL(role_retrieval_worker), Qdrant(*), UDS(retrieval-worker), UDS(serve), subprocess(humaux-gateway), subprocess(kill), HTTP(gateway)]; env=[CARGO_BIN_EXE_humaux-gateway, CARGO_PKG_VERSION, HUMAUX_BUILD_GIT_SHA, HUMAUX_BUILD_TIME, HUMAUX_GATEWAY_ADMISSION_BODY_READ_TIMEOUT_MS, HUMAUX_GATEWAY_ADMISSION_CONCURRENCY, HUMAUX_GATEWAY_ADMISSION_MAX_WAIT_MS, HUMAUX_GATEWAY_ADMISSION_PER_KEY_LIMIT, HUMAUX_GATEWAY_ADMISSION_QUEUE_DEPTH, HUMAUX_GATEWAY_ALLOWED_HOSTS, HUMAUX_GATEWAY_ALLOWED_ORIGINS, HUMAUX_GATEWAY_BIND_ADDR, HUMAUX_GATEWAY_CONFIRM_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_CONTEXT_MANDATORY_TOKENS, HUMAUX_GATEWAY_CONTEXT_TOTAL_TOKENS, HUMAUX_GATEWAY_CREDENTIAL_PEPPER_HEX, HUMAUX_GATEWAY_DEPLOYMENT, HUMAUX_GATEWAY_ENUMERATION_MANIFEST_CAP, HUMAUX_GATEWAY_ENUMERATION_TTL_SECONDS, HUMAUX_GATEWAY_FINALIZE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_GLOBAL_DENYLIST, HUMAUX_GATEWAY_GLOBAL_EMERGENCY_ALLOWLIST, HUMAUX_GATEWAY_HANDLER_TIMEOUT_SECONDS, HUMAUX_GATEWAY_MAX_FORWARDED_HOPS, HUMAUX_GATEWAY_MAX_REQUEST_BODY_BYTES, HUMAUX_GATEWAY_MCP_LEGACY_ENABLED, HUMAUX_GATEWAY_METRICS_ADDR, HUMAUX_GATEWAY_MOOD_HALF_LIFE_SECONDS, HUMAUX_GATEWAY_PG_ACQUIRE_TIMEOUT_MS, HUMAUX_GATEWAY_PG_DSN, HUMAUX_GATEWAY_PG_IDLE_IN_TRANSACTION_TIMEOUT_MS, HUMAUX_GATEWAY_PG_IDLE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_PG_MAX_LIFETIME_SECONDS, HUMAUX_GATEWAY_PG_POOL_MAX_CONNECTIONS, HUMAUX_GATEWAY_PG_POOL_MIN_CONNECTIONS, HUMAUX_GATEWAY_PG_STATEMENT_TIMEOUT_MS, HUMAUX_GATEWAY_PROJECTION_LAG_SECONDS, HUMAUX_GATEWAY_RATE_LOCK_TIMEOUT_MS, HUMAUX_GATEWAY_RATE_PREAUTH_IPV6_PREFIX_BITS, HUMAUX_GATEWAY_READINESS_REFRESH_SECONDS, HUMAUX_GATEWAY_REMEMBER_DATA_CLASS, HUMAUX_GATEWAY_REMEMBER_DOMAIN, HUMAUX_GATEWAY_REMEMBER_EVENT_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_VERSION, HUMAUX_GATEWAY_REMEMBER_REASONING_DOMAIN_ID, HUMAUX_GATEWAY_REMEMBER_SCOPE_KIND, HUMAUX_GATEWAY_REMEMBER_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_REMEMBER_VISIBILITY_CLASS, HUMAUX_GATEWAY_REPLAY_TTL_SECONDS, HUMAUX_GATEWAY_RESERVATION_TTL_SECONDS, HUMAUX_GATEWAY_RETRIEVAL_PROFILE_TOP_K, HUMAUX_GATEWAY_TOKEN_HMAC_KEY, HUMAUX_GATEWAY_TRUSTED_PROXY_CIDRS, HUMAUX_GATEWAY_UNDO_WINDOW_SECONDS, HUMAUX_GATEWAY_UNKNOWN, HUMAUX_RETRIEVAL_WORKER_PG_DSN, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_GITLEAKS_SHA256, HUMAUX_TEST_GITLEAKS_VERSION, HUMAUX_TEST_PG_DSN, HUMAUX_TEST_QDRANT_PORT]; modules=[adapters::confirm_token_repo, adapters::consolidate_repo, adapters::context_repo, adapters::continuity_repo, adapters::coord_repo, adapters::forget_repo, adapters::grep_repo, adapters::membership_repo, adapters::oauth_repo, adapters::operation_receipt, adapters::postgres, adapters::qdrant, adapters::remember, adapters::retrieve, adapters::subject_repo, adapters::tests::support::operation_receipt_fixture, application::oauth, application::recall_read, application::retrieval_embedding_port, application::signed_token, contracts::retrieval_config, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::memory, domain::selection, domain::subject, gateway::bootstrap, gateway::context, gateway::guard, gateway::limiter, gateway::mcp_application, gateway::recall, gateway::remember, gateway::retrieval_embedding_client, gateway::tests::support::guard_limiter, humaux-local-secret-scan, humaux-telemetry, humaux-testkit, infra-cell::permit, infra-cell::resource, infra-cell::transport, projection::card, projection::stream, protocol::edge, protocol::mcp, protocol::mcp_catalog, retrieval-provider::adapters, retrieval-provider::contract, retrieval-worker::rpc, retrieval::request, retrieval::rerank, telemetry::degrade, telemetry::metrics, testkit::tests::pair::projection_lag_terminal]
+//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-infra-cell, humaux-local-secret-scan, humaux-projection, humaux-protocol, humaux-retrieval, humaux-retrieval-provider, humaux-retrieval-worker, humaux-telemetry, humaux-testkit, postgres, serde_json, sha2, time, tokio, uuid]; services=[PostgreSQL(owner) r=[coord.tasks] w=[control.oauth_client_registrations, control.oauth_grants, control.oauth_refresh_tokens, coord.tasks] x=[control.oauth_grant_revoke, coord.change_task_customer_binding], PostgreSQL(role_consolidation_worker), PostgreSQL(role_gateway) r=[control.audit_events, control.quota_windows, control.usage_reservations, control.users, ops.commit_seq_seq, ops.retrieval_query_log, private.continuity_facet_memory_links, private.continuity_facet_slots, private.continuity_facet_versions, private.curation_candidates, private.events, private.evidence_affects, private.evidence_sources, private.evidence_subjects, private.identity_note_materializations, private.memory_applicability, private.note_heads, private.subject_keys, private.task_binding_grants, public.humaux_test_restore_fault_, public.humaux_test_supersede_fault_] w=[control.api_keys, control.confirm_tokens, control.memberships, control.operation_receipts, control.private_reasoning_domains, control.tenants, control.workspace_memberships, control.workspaces, coord.startup_read_slots, coord.task_runs, coord.tasks, coord.workspace_unfiled_projects, ops.memory_lifecycle_events, ops.outbox, ops.selection_snapshots, private.context_bindings, private.continuity_projects, private.distill_candidates, private.evidence_edges, private.evidence_objects, private.evidence_projects, private.evidence_subjects, private.evidence_task_runs, private.memory_affects, private.memory_consolidation_inputs, private.memory_consolidation_runs, private.memory_evidence, private.memory_project_revocations, private.memory_projects, private.memory_records, private.memory_subject_presence, private.memory_subjects, private.project_facets, private.project_subject_relations, private.subject_roles, private.subjects, projection.embedding_fingerprints, projection.private_memory_points, projection.rebuild_runs, projection.stream_checkpoints, projection.stream_log, projection.tenant_placements] x=[control.bump_user_security_epoch, control.onboard_workspace, control.set_workspace_membership, projection.rebuild_close, projection.rebuild_open], PostgreSQL(role_maintenance), PostgreSQL(role_retrieval_worker), Qdrant(*), UDS(retrieval-worker), UDS(serve), subprocess(humaux-gateway), subprocess(kill), HTTP(gateway)]; env=[CARGO_BIN_EXE_humaux-gateway, CARGO_PKG_VERSION, HUMAUX_BUILD_GIT_SHA, HUMAUX_BUILD_TIME, HUMAUX_GATEWAY_ADMISSION_BODY_READ_TIMEOUT_MS, HUMAUX_GATEWAY_ADMISSION_CONCURRENCY, HUMAUX_GATEWAY_ADMISSION_MAX_WAIT_MS, HUMAUX_GATEWAY_ADMISSION_PER_KEY_LIMIT, HUMAUX_GATEWAY_ADMISSION_QUEUE_DEPTH, HUMAUX_GATEWAY_ALLOWED_HOSTS, HUMAUX_GATEWAY_ALLOWED_ORIGINS, HUMAUX_GATEWAY_BIND_ADDR, HUMAUX_GATEWAY_CONFIRM_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_CONTEXT_MANDATORY_TOKENS, HUMAUX_GATEWAY_CONTEXT_TOTAL_TOKENS, HUMAUX_GATEWAY_CREDENTIAL_PEPPER_HEX, HUMAUX_GATEWAY_DEPLOYMENT, HUMAUX_GATEWAY_ENUMERATION_MANIFEST_CAP, HUMAUX_GATEWAY_ENUMERATION_TTL_SECONDS, HUMAUX_GATEWAY_FINALIZE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_GLOBAL_DENYLIST, HUMAUX_GATEWAY_GLOBAL_EMERGENCY_ALLOWLIST, HUMAUX_GATEWAY_HANDLER_TIMEOUT_SECONDS, HUMAUX_GATEWAY_MAX_FORWARDED_HOPS, HUMAUX_GATEWAY_MAX_REQUEST_BODY_BYTES, HUMAUX_GATEWAY_MCP_LEGACY_ENABLED, HUMAUX_GATEWAY_METRICS_ADDR, HUMAUX_GATEWAY_MOOD_HALF_LIFE_SECONDS, HUMAUX_GATEWAY_PG_ACQUIRE_TIMEOUT_MS, HUMAUX_GATEWAY_PG_DSN, HUMAUX_GATEWAY_PG_IDLE_IN_TRANSACTION_TIMEOUT_MS, HUMAUX_GATEWAY_PG_IDLE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_PG_MAX_LIFETIME_SECONDS, HUMAUX_GATEWAY_PG_POOL_MAX_CONNECTIONS, HUMAUX_GATEWAY_PG_POOL_MIN_CONNECTIONS, HUMAUX_GATEWAY_PG_STATEMENT_TIMEOUT_MS, HUMAUX_GATEWAY_PROJECTION_LAG_SECONDS, HUMAUX_GATEWAY_RATE_LOCK_TIMEOUT_MS, HUMAUX_GATEWAY_RATE_PREAUTH_IPV6_PREFIX_BITS, HUMAUX_GATEWAY_READINESS_REFRESH_SECONDS, HUMAUX_GATEWAY_REMEMBER_DATA_CLASS, HUMAUX_GATEWAY_REMEMBER_DOMAIN, HUMAUX_GATEWAY_REMEMBER_EVENT_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_VERSION, HUMAUX_GATEWAY_REMEMBER_REASONING_DOMAIN_ID, HUMAUX_GATEWAY_REMEMBER_SCOPE_KIND, HUMAUX_GATEWAY_REMEMBER_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_REMEMBER_VISIBILITY_CLASS, HUMAUX_GATEWAY_REPLAY_TTL_SECONDS, HUMAUX_GATEWAY_RESERVATION_TTL_SECONDS, HUMAUX_GATEWAY_RETRIEVAL_PROFILE_TOP_K, HUMAUX_GATEWAY_TOKEN_HMAC_KEY, HUMAUX_GATEWAY_TRUSTED_PROXY_CIDRS, HUMAUX_GATEWAY_UNDO_WINDOW_SECONDS, HUMAUX_GATEWAY_UNKNOWN, HUMAUX_RETRIEVAL_WORKER_PG_DSN, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_GITLEAKS_SHA256, HUMAUX_TEST_GITLEAKS_VERSION, HUMAUX_TEST_PG_DSN, HUMAUX_TEST_QDRANT_PORT]; modules=[adapters::confirm_token_repo, adapters::consolidate_repo, adapters::context_repo, adapters::continuity_repo, adapters::coord_repo, adapters::forget_repo, adapters::grep_repo, adapters::membership_repo, adapters::oauth_repo, adapters::operation_receipt, adapters::postgres, adapters::qdrant, adapters::remember, adapters::retrieve, adapters::subject_repo, adapters::tests::support::operation_receipt_fixture, application::api_key, application::auth, application::bearer, application::coordination, application::oauth, application::recall_read, application::retrieval_embedding_port, application::signed_token, contracts::retrieval_config, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::memory, domain::selection, domain::subject, gateway::bootstrap, gateway::context, gateway::guard, gateway::limiter, gateway::mcp_application, gateway::recall, gateway::remember, gateway::retrieval_embedding_client, gateway::tests::support::guard_limiter, humaux-local-secret-scan, humaux-telemetry, humaux-testkit, infra-cell::permit, infra-cell::resource, infra-cell::transport, projection::card, projection::stream, protocol::edge, protocol::mcp, protocol::mcp_catalog, retrieval-provider::adapters, retrieval-provider::contract, retrieval-worker::rpc, retrieval::request, retrieval::rerank, telemetry::degrade, telemetry::metrics, testkit::tests::pair::projection_lag_terminal]
 //! Called-by: [cargo-test]
 //! Invariants: [each test wires its own PostgreSQL/Qdrant/UDS fixtures and gateway subprocess; no test depends on state left by another test]
 //! Spec: Baseline §33.10; §34.0.1; ADR-0030; ADR-0031; ADR-0054; ADR-0056
@@ -3600,11 +3600,20 @@ async fn issue_recall_test_grant(
     pool: &RuntimeDbPool,
     keys: &humaux_application::signed_token::TokenKeys,
 ) -> (Uuid, String, String) {
+    issue_recall_test_grant_for(handle, pool, keys, "/mcp").await
+}
+
+async fn issue_recall_test_grant_for(
+    handle: &Handle,
+    pool: &RuntimeDbPool,
+    keys: &humaux_application::signed_token::TokenKeys,
+    path: &str,
+) -> (Uuid, String, String) {
     use humaux_adapters::oauth_repo::{self, ClientKind, GrantIssue, SecretHash};
     use humaux_application::oauth::{ACCESS_TOKEN_LABEL, AccessTerms, access_token_payload};
 
     let client_id = Uuid::new_v4().to_string();
-    let resource = format!("{ORIGIN}/mcp");
+    let resource = format!("{ORIGIN}{path}");
     let scopes = vec!["context:read".to_owned()];
     let ttl = Duration::from_secs(300);
     let mut transaction = oauth_repo::begin(pool)
@@ -5051,9 +5060,21 @@ fn recall_fixture_app(
             "true".to_owned(),
         );
     }
+    let guard = probe
+        .and_then(|probe| probe.oauth_keys.as_ref())
+        .map_or_else(
+            || guard(pool.clone()),
+            |keys| {
+                Arc::new(
+                    build_gateway_guard(pool.clone(), guard_settings())
+                        .unwrap()
+                        .with_oauth_issuer(ORIGIN.to_owned(), keys.clone()),
+                )
+            },
+        );
     application_for_family(
         handle,
-        guard(pool.clone()),
+        guard,
         app_pool,
         ContextBudget::new(2_048, 1_024).expect("trusted budget"),
         &profile,
@@ -5081,6 +5102,7 @@ struct RecallFailureProbe {
     sparse: AtomicUsize,
     stall_dense: AtomicBool,
     pause_after_dense: std::sync::Mutex<Option<Arc<(tokio::sync::Notify, tokio::sync::Notify)>>>,
+    oauth_keys: Option<Arc<humaux_application::signed_token::TokenKeys>>,
 }
 
 #[derive(Clone, Copy)]
@@ -5124,6 +5146,7 @@ impl RecallFailureProbe {
             sparse: AtomicUsize::new(0),
             stall_dense: AtomicBool::new(false),
             pause_after_dense: std::sync::Mutex::new(None),
+            oauth_keys: None,
         }
     }
 
@@ -7894,6 +7917,815 @@ fn seed_startup_customer_scope(handle: &mut Handle, points: &[RecallPoint]) -> [
         link_memory_subject(handle, points[index].record.memory_id, own);
     }
     [own, foreign, alias]
+}
+
+#[test]
+#[ignore = "lane(a:request_guard) requires isolated PostgreSQL, the pinned scanner and disposable Qdrant"]
+fn context_startup_host_http() {
+    exercise_host_startup_http(HostStartupCase::Wire);
+}
+
+#[test]
+#[ignore = "lane(a:request_guard) requires isolated PostgreSQL, the pinned scanner and disposable Qdrant"]
+fn context_startup_host_http_late_binding() {
+    exercise_host_startup_http(HostStartupCase::Binding);
+}
+
+#[test]
+#[ignore = "lane(a:request_guard) requires isolated PostgreSQL, the pinned scanner and disposable Qdrant"]
+fn context_startup_host_http_late_revocation() {
+    exercise_host_startup_http(HostStartupCase::Revocation);
+}
+
+#[test]
+#[ignore = "lane(a:request_guard) requires isolated PostgreSQL, the pinned scanner and disposable Qdrant"]
+fn context_startup_host_http_retire_during_revocation() {
+    exercise_host_startup_http(HostStartupCase::Retire);
+}
+
+#[test]
+#[ignore = "lane(a:request_guard) requires isolated PostgreSQL, the pinned scanner and disposable Qdrant"]
+fn context_startup_host_http_late_fence() {
+    exercise_host_startup_http(HostStartupCase::Fence);
+}
+
+#[derive(Clone, Copy)]
+enum HostStartupCase {
+    Wire,
+    Binding,
+    Fence,
+    Revocation,
+    Retire,
+}
+
+fn exercise_host_startup_http(case: HostStartupCase) {
+    run_db_fixture::<Fixture, _>("hook_h1c_http_other_tenant", |mut other| {
+        other.seed_current_entitlement_and_window(32);
+        run_db_fixture::<Fixture, _>("hook_h1c_http", |mut handle| {
+            let keys = Arc::new(
+                humaux_application::signed_token::TokenKeys::new(vec![63; 32], None).unwrap(),
+            );
+            let probe = Arc::new(RecallFailureProbe {
+                dense: G8DenseFault::Healthy,
+                enable_sparse: Some(false),
+                oauth_keys: Some(keys.clone()),
+                ..RecallFailureProbe::new(false)
+            });
+            let mut harness = recall_harness_with(&mut handle, "h1c_http", Some(probe.clone()));
+            let ([project, ..], task, points) = seed_recall_project_fixture_with_types(
+                &mut handle,
+                REUSE_R3_QUERY,
+                |i| json!({"key_claim": REUSE_R3_LABELS[i]}),
+                &["LESSON"; 4],
+            );
+            let second_workspace = handle.seed_workspace();
+            let runtime = handle.rt.handle().clone();
+            let pool = runtime.block_on(handle.fresh_runtime()).unwrap();
+            let grants = runtime.block_on(async {
+                [
+                    issue_recall_test_grant(&handle, &pool, &keys).await,
+                    issue_recall_test_grant(&handle, &pool, &keys).await,
+                    issue_recall_test_grant_for(&handle, &pool, &keys, "/mcp/legacy").await,
+                    issue_recall_test_grant(&other, &pool, &keys).await,
+                ]
+            });
+            let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                runtime.block_on(run_host_startup_http(
+                    &mut handle,
+                    (second_workspace, other.workspace_id),
+                    &mut harness,
+                    &pool,
+                    &grants,
+                    (project, task, &probe, case),
+                    &points,
+                ));
+            }));
+            runtime.block_on(delete_semantic_collection(
+                &harness.transport,
+                &harness.registry,
+                &harness.collection,
+            ));
+            for (grant, client, _) in &grants[..3] {
+                remove_fixture_oauth_grant(&mut handle, *grant, client);
+            }
+            remove_fixture_oauth_grant(&mut other, grants[3].0, &grants[3].1);
+            finish_recall_project_fixture(&mut handle, run);
+        });
+    });
+}
+
+async fn run_host_startup_http(
+    handle: &mut Handle,
+    workspaces: (Uuid, Uuid),
+    harness: &mut RecallHarness,
+    pool: &RuntimeDbPool,
+    [owner, stranger, legacy, foreign]: &[(Uuid, String, String); 4],
+    (project, task, probe, case): (Uuid, Uuid, &RecallFailureProbe, HostStartupCase),
+    points: &[RecallPoint],
+) {
+    create_semantic_collection(&harness.transport, &harness.registry, &harness.collection).await;
+    upsert_recall_points(harness, handle, points).await;
+    let kickoff = tokio::task::block_in_place(|| {
+        startup_fixture_kickoff(handle, PrincipalId(owner.0), project, task)
+    });
+    let claimed = humaux_adapters::coord_repo::claim(
+        pool,
+        &kickoff.authorization,
+        TaskId(task),
+        Duration::from_secs(120),
+    )
+    .await
+    .unwrap();
+    let (address, server) = serve_host_startup(Arc::new(harness.app.take().unwrap())).await;
+    let begin = json!({
+        "operation":"begin", "supplemental_tokens":300,
+        "claim": {
+            "workspace_id": handle.workspace_id, "session_id": kickoff.session_id,
+            "task_run_id": claimed.task_run_id.0, "fencing_token": claimed.fencing_token.0
+        }
+    });
+    if !matches!(case, HostStartupCase::Wire) {
+        check_startup_http_late_authority(
+            handle,
+            pool,
+            probe,
+            (address, &owner.2),
+            begin,
+            (case, project, task, points[0].record.evidence_id),
+        )
+        .await;
+        stop_server(server).await.unwrap();
+        return;
+    }
+    check_startup_http_claim_denials(handle, address, &owner.2, &stranger.2, &begin, workspaces.0)
+        .await;
+    check_host_startup_wire(
+        address,
+        [
+            &owner.2,
+            &stranger.2,
+            &legacy.2,
+            &foreign.2,
+            &harness.bearer,
+        ],
+        &begin,
+        workspaces.1,
+    )
+    .await;
+    check_startup_http_run_lifecycle(
+        handle,
+        pool,
+        &kickoff.authorization,
+        claimed,
+        (address, &owner.2),
+        &begin,
+    )
+    .await;
+    check_startup_http_revocation(handle, pool, &kickoff, (address, &owner.2), begin).await;
+    stop_server(server).await.unwrap();
+}
+
+async fn check_startup_http_late_authority(
+    handle: &mut Handle,
+    pool: &RuntimeDbPool,
+    probe: &RecallFailureProbe,
+    (address, bearer): (SocketAddr, &str),
+    begin: Value,
+    (case, project, task, evidence): (HostStartupCase, Uuid, Uuid, Uuid),
+) {
+    let session: Uuid = serde_json::from_value(begin["claim"]["session_id"].clone()).unwrap();
+    let (status, registration) = startup_http_exchange(address, bearer, &begin).await;
+    assert_eq!(status, 200, "live authority registers first");
+    let retire = matches!(case, HostStartupCase::Retire);
+    let mut request = json!({
+        "operation": if retire {"retire"} else {"read"},
+        "claim": begin["claim"],
+        "registration": registration,
+    });
+    let pause = Arc::new((tokio::sync::Notify::new(), tokio::sync::Notify::new()));
+    if !retire {
+        request["query"] = json!(REUSE_R3_QUERY);
+        *probe.pause_after_dense.lock().unwrap() = Some(pause.clone());
+    }
+    let customer = matches!(case, HostStartupCase::Binding).then(|| {
+        tokio::task::block_in_place(|| seed_startup_customer(handle, "late startup binding"))
+    });
+    let blocker = tokio::task::block_in_place(|| {
+        if retire {
+            lock_host_startup_row(handle, true, session)
+        } else {
+            0
+        }
+    });
+    let bearer = bearer.to_owned();
+    let pending =
+        tokio::spawn(async move { startup_http_exchange(address, &bearer, &request).await });
+    let blocker = if retire {
+        blocker
+    } else {
+        tokio::time::timeout(Duration::from_secs(5), pause.0.notified())
+            .await
+            .expect("registered read consumed its slot and reached Qdrant");
+        assert_eq!(
+            startup_http_slot_state(handle, session),
+            Some((true, false))
+        );
+        let pid = tokio::task::block_in_place(|| lock_host_startup_row(handle, false, task));
+        pause.1.notify_one();
+        pid
+    };
+    tokio::task::block_in_place(|| {
+        let mut observer = handle.owner_client().unwrap();
+        wait_for_gateway_blocked_by(&mut observer, blocker)
+    })
+    .expect("admitted startup reached the held PostgreSQL row");
+
+    let expected = if matches!(case, HostStartupCase::Fence) {
+        tokio::task::block_in_place(|| {
+            handle
+                .admin
+                .execute(
+                    "UPDATE coord.tasks SET fencing_seq = fencing_seq + 1 WHERE task_id=$1",
+                    &[&task],
+                )
+                .unwrap()
+        });
+        403
+    } else if let Some(customer) = customer {
+        tokio::task::block_in_place(|| {
+            change_startup_fixture_binding_in_txn(
+                &mut handle.admin,
+                (handle.tenant_id, handle.workspace_id),
+                (task, project),
+                Some(customer),
+                &[customer],
+                evidence,
+            )
+        });
+        403
+    } else {
+        let principal = tokio::task::block_in_place(|| {
+            handle.admin.query_one(
+            "SELECT principal_id FROM coord.startup_read_slots WHERE tenant_id=$1 AND session_id=$2",
+            &[&handle.tenant_id, &session],
+        ).unwrap().get(0)
+        });
+        revoke_fixture_oauth_grant(pool, principal).await;
+        401
+    };
+    unlock_startup_slot(handle);
+    let (status, body) = tokio::time::timeout(Duration::from_secs(5), pending)
+        .await
+        .expect("request completes when the row is released")
+        .unwrap();
+    assert_eq!(
+        startup_http_slot_state(handle, session),
+        Some((!retire, false)),
+        "failed publication spends its read and failed retirement preserves its slot"
+    );
+    assert_eq!(
+        status, expected,
+        "authority changed before publication: {body}"
+    );
+    assert!(
+        body.get("reference_json").is_none() && body.get("receipt").is_none(),
+        "authority changed before publication: {body}"
+    );
+}
+
+fn lock_host_startup_row(handle: &mut Handle, retire: bool, id: Uuid) -> i32 {
+    handle.admin.batch_execute("BEGIN").unwrap();
+    if retire {
+        handle
+            .admin
+            .query_one(
+                "SELECT 1 FROM coord.startup_read_slots WHERE session_id=$1 FOR UPDATE",
+                &[&id],
+            )
+            .unwrap();
+    } else {
+        handle
+            .admin
+            .query_one(
+                "SELECT 1 FROM coord.tasks WHERE task_id=$1 FOR UPDATE",
+                &[&id],
+            )
+            .unwrap();
+    }
+    handle
+        .admin
+        .query_one("SELECT pg_backend_pid()", &[])
+        .unwrap()
+        .get(0)
+}
+
+async fn check_startup_http_claim_denials(
+    handle: &mut Handle,
+    address: SocketAddr,
+    owner: &str,
+    stranger: &str,
+    begin: &Value,
+    other_workspace: Uuid,
+) {
+    let raw = |bearer, input: Value| async move {
+        try_raw_response_at(
+            address,
+            "/startup/v1",
+            &[("Authorization", bearer)],
+            &input.to_string(),
+        )
+        .await
+        .unwrap()
+    };
+    let mut unknown = begin.clone();
+    unknown["claim"]["task_run_id"] = json!(Uuid::new_v4());
+    let mut displaced = begin.clone();
+    displaced["claim"]["workspace_id"] = json!(other_workspace);
+    let lock: Value =
+        serde_json::from_str(include_str!("../../../contracts/mcp/contract-lock.json")).unwrap();
+    let denial = &lock["host_startup"]["authorization_denial"];
+    let forbidden = (
+        u16::try_from(denial["status"].as_u64().unwrap()).unwrap(),
+        denial["body"].to_string(),
+    );
+    assert_eq!(
+        raw(stranger, begin.clone()).await,
+        forbidden,
+        "other owner's live run"
+    );
+    assert_eq!(
+        raw(stranger, unknown).await,
+        forbidden,
+        "unknown run is byte identical"
+    );
+    assert_eq!(
+        raw(stranger, displaced).await,
+        forbidden,
+        "other same-tenant workspace is byte identical"
+    );
+
+    let mut forged = begin.clone();
+    let session = Uuid::new_v4();
+    forged["claim"]["session_id"] = json!(session);
+    forged["claim"]["fencing_token"] = json!(begin["claim"]["fencing_token"].as_i64().unwrap() + 1);
+    let denied = raw(owner, forged).await;
+    assert_eq!(
+        startup_http_slot_state(handle, session),
+        None,
+        "a cryptographically valid OAuth caller with a forged fence may not register a slot"
+    );
+    assert_eq!(denied, forbidden, "forged begin receives the same denial");
+}
+
+#[test]
+#[ignore = "lane(a:request_guard) requires isolated PostgreSQL, the pinned scanner and disposable Qdrant"]
+fn context_startup_oauth_recheck_matches_guard() {
+    run_db_fixture::<Fixture, _>("hook_h1c_oauth_equivalence", |mut handle| {
+        let keys = humaux_application::signed_token::TokenKeys::new(vec![63; 32], None).unwrap();
+        let other_workspace = WorkspaceId(handle.seed_workspace());
+        let runtime = handle.rt.handle().clone();
+        let pool = runtime.block_on(handle.fresh_runtime()).unwrap();
+        let grants = runtime.block_on(check_startup_oauth_equivalence(
+            &handle,
+            &pool,
+            &keys,
+            other_workspace,
+        ));
+        for (grant, client, _) in &grants {
+            remove_fixture_oauth_grant(&mut handle, *grant, client);
+        }
+    });
+}
+
+#[test]
+#[ignore = "lane(a:request_guard) requires isolated PostgreSQL"]
+fn context_startup_oauth_recheck_uses_one_snapshot() {
+    run_db_fixture::<Fixture, _>("h1c_oauth_snapshot", |mut handle| {
+        let keys =
+            Arc::new(humaux_application::signed_token::TokenKeys::new(vec![63; 32], None).unwrap());
+        let runtime = handle.rt.handle().clone();
+        let pool = Arc::new(runtime.block_on(handle.fresh_runtime()).unwrap());
+        let (grant, client, bearer) =
+            runtime.block_on(issue_recall_test_grant(&handle, &pool, &keys));
+        let token = bearer.strip_prefix("Bearer ").unwrap();
+        let workspace = WorkspaceId(handle.workspace_id);
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let scope = runtime
+                .block_on(guard_oauth_verdict(&pool, &keys, token, workspace))
+                .unwrap();
+            let set_membership = "UPDATE control.workspace_memberships SET state=$1
+                 WHERE tenant_id=$2 AND workspace_id=$3 AND user_id=$4";
+            let tenant = handle.tenant_id;
+            let user = handle.user_id;
+            assert_eq!(
+                handle
+                    .admin
+                    .execute(
+                        set_membership,
+                        &[&"SUSPENDED", &tenant, &workspace.0, &user]
+                    )
+                    .unwrap(),
+                1
+            );
+            assert_eq!(
+                runtime.block_on(in_txn_oauth_verdict(&pool, &keys, token, &scope, workspace)),
+                Err(ErrorCode::Forbidden),
+                "before the commit: active grant with suspended workspace"
+            );
+
+            let mut observer = handle.owner_client().unwrap();
+            let mut writer = handle.admin.transaction().unwrap();
+            writer
+                .batch_execute("LOCK TABLE control.workspace_memberships IN ACCESS EXCLUSIVE MODE")
+                .unwrap();
+            let blocker = writer
+                .query_one("SELECT pg_backend_pid()", &[])
+                .unwrap()
+                .get(0);
+            let pending = runtime.spawn({
+                let (pool, keys, token, scope) =
+                    (pool.clone(), keys.clone(), token.to_owned(), scope.clone());
+                async move { in_txn_oauth_verdict(&pool, &keys, &token, &scope, workspace).await }
+            });
+            wait_for_gateway_blocked_by(&mut observer, blocker)
+                .expect("final recheck reached the held workspace table");
+            assert_eq!(
+                writer
+                    .execute(set_membership, &[&"ACTIVE", &tenant, &workspace.0, &user])
+                    .unwrap(),
+                1
+            );
+            assert!(
+                writer
+                    .query_one(
+                        "SELECT control.oauth_grant_revoke($1, 'USER_REQUEST')",
+                        &[&grant]
+                    )
+                    .unwrap()
+                    .get::<_, bool>(0)
+            );
+            writer.commit().unwrap();
+
+            let during = runtime.block_on(async {
+                tokio::time::timeout(Duration::from_secs(5), pending)
+                    .await
+                    .unwrap()
+                    .unwrap()
+            });
+            let after =
+                runtime.block_on(in_txn_oauth_verdict(&pool, &keys, token, &scope, workspace));
+            assert_eq!(
+                after,
+                Err(ErrorCode::Unauthorized),
+                "after the commit: revoked grant with active workspace"
+            );
+            assert!(
+                matches!(during, Err(ErrorCode::Forbidden | ErrorCode::Unauthorized)),
+                "one snapshot must deny; only a pre-commit grant mixed with post-commit membership admits: {during:?}"
+            );
+        }));
+        remove_fixture_oauth_grant(&mut handle, grant, &client);
+        if let Err(panic) = run {
+            std::panic::resume_unwind(panic);
+        }
+    });
+}
+
+async fn check_startup_oauth_equivalence(
+    handle: &Handle,
+    pool: &RuntimeDbPool,
+    keys: &humaux_application::signed_token::TokenKeys,
+    other_workspace: WorkspaceId,
+) -> [(Uuid, String, String); 3] {
+    use humaux_application::oauth::{ACCESS_TOKEN_LABEL, AccessTerms, access_token_payload};
+    let workspace = WorkspaceId(handle.workspace_id);
+    let token = |bearer: &str| bearer.strip_prefix("Bearer ").unwrap().to_owned();
+    let live = issue_recall_test_grant(handle, pool, keys).await;
+    let revoked = issue_recall_test_grant(handle, pool, keys).await;
+    let legacy = issue_recall_test_grant_for(handle, pool, keys, "/mcp/legacy").await;
+    let live_scope = guard_oauth_verdict(pool, keys, &token(&live.2), workspace)
+        .await
+        .unwrap();
+    let revoked_scope = guard_oauth_verdict(pool, keys, &token(&revoked.2), workspace)
+        .await
+        .unwrap();
+    assert_eq!(
+        in_txn_oauth_verdict(pool, keys, &token(&live.2), &live_scope, workspace).await,
+        Ok(()),
+        "both paths admit the live grant"
+    );
+    revoke_fixture_oauth_grant(pool, revoked.0).await;
+    let expired = keys.sign(
+        &ACCESS_TOKEN_LABEL,
+        &access_token_payload(&AccessTerms {
+            grant_id: live.0,
+            client_id: live.1.clone(),
+            resource: format!("{ORIGIN}/mcp"),
+            scopes: vec!["context:read".to_owned()],
+            expires_at: time::OffsetDateTime::now_utc() - Duration::from_secs(1),
+        }),
+    );
+    for (name, bearer, scope, workspace) in [
+        ("revoked", token(&revoked.2), &revoked_scope, workspace),
+        ("expired", expired, &live_scope, workspace),
+        ("wrong audience", token(&legacy.2), &live_scope, workspace),
+        (
+            "wrong workspace",
+            token(&live.2),
+            &live_scope,
+            other_workspace,
+        ),
+    ] {
+        let expected = guard_oauth_verdict(pool, keys, &bearer, workspace)
+            .await
+            .map(|_| ());
+        assert!(expected.is_err(), "{name}: the Guard refuses");
+        assert_eq!(
+            in_txn_oauth_verdict(pool, keys, &bearer, scope, workspace).await,
+            expected,
+            "{name}: the in-transaction recheck gives the Guard verdict"
+        );
+    }
+    [live, revoked, legacy]
+}
+
+async fn guard_oauth_verdict(
+    pool: &RuntimeDbPool,
+    keys: &humaux_application::signed_token::TokenKeys,
+    token: &str,
+    workspace: WorkspaceId,
+) -> Result<AuthorizationScope, ErrorCode> {
+    let now = time::OffsetDateTime::now_utc();
+    let access = humaux_application::bearer::VerifiedAccess::verify(
+        keys,
+        token,
+        &format!("{ORIGIN}/mcp"),
+        now,
+    )?;
+    humaux_application::auth::authenticate_oauth_access(pool, pool, access, now)
+        .await?
+        .authorize(
+            humaux_application::api_key::CredentialScope::ContextRead,
+            Some(workspace),
+        )
+}
+
+async fn in_txn_oauth_verdict(
+    pool: &RuntimeDbPool,
+    keys: &humaux_application::signed_token::TokenKeys,
+    token: &str,
+    scope: &AuthorizationScope,
+    workspace: WorkspaceId,
+) -> Result<(), ErrorCode> {
+    let resource = format!("{ORIGIN}/mcp");
+    let mut txn = humaux_adapters::oauth_repo::begin(pool).await?;
+    txn.recheck_startup_access(scope, workspace, &|at| {
+        humaux_application::bearer::VerifiedAccess::verify(keys, token, &resource, at)
+    })
+    .await
+    .map(|_| ())
+}
+
+fn startup_http_slot_state(handle: &mut Handle, session: Uuid) -> Option<(bool, bool)> {
+    tokio::task::block_in_place(|| {
+        handle.admin.query_opt(
+            "SELECT consumed, retired FROM coord.startup_read_slots WHERE tenant_id=$1 AND session_id=$2",
+            &[&handle.tenant_id, &session],
+        ).unwrap().map(|row| (row.get(0), row.get(1)))
+    })
+}
+
+async fn check_startup_http_revocation(
+    handle: &mut Handle,
+    pool: &RuntimeDbPool,
+    kickoff: &TrustedKickoff,
+    (address, bearer): (SocketAddr, &str),
+    mut begin: Value,
+) {
+    let task = tokio::task::block_in_place(|| {
+        TaskId(
+            handle
+                .admin
+                .query_one(
+                    "INSERT INTO coord.tasks (tenant_id, project_id, title)
+             VALUES ($1, $2, 'live revocation control') RETURNING task_id",
+                    &[&handle.tenant_id, &kickoff.project_id],
+                )
+                .unwrap()
+                .get(0),
+        )
+    });
+    let run = humaux_adapters::coord_repo::claim(
+        pool,
+        &kickoff.authorization,
+        task,
+        Duration::from_secs(120),
+    )
+    .await
+    .unwrap();
+    begin["claim"]["session_id"] = json!(Uuid::new_v4());
+    begin["claim"]["task_run_id"] = json!(run.task_run_id.0);
+    begin["claim"]["fencing_token"] = json!(run.fencing_token.0);
+    let (status, registration) = startup_http_exchange(address, bearer, &begin).await;
+    assert_eq!(status, 200, "live revocation control: {registration}");
+    revoke_fixture_oauth_grant(pool, kickoff.authorization.principal().0).await;
+    let read = json!({
+        "operation":"read","claim":begin["claim"],"registration":registration,"query":REUSE_R3_QUERY
+    });
+    assert_startup_http_denied(address, bearer, &read, 401, "revoked OAuth on live run").await;
+}
+
+async fn serve_host_startup(
+    app: Arc<GatewayMcpApplication>,
+) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+    let config = McpHttpConfig::new(vec![HOST.into()], vec![ORIGIN.into()], 64 * 1024)
+        .unwrap()
+        .with_oauth_issuer(ORIGIN.into())
+        .with_legacy_enabled(true)
+        .with_host_startup(app.host_startup_handler());
+    let catalog = CanonicalCatalog::load().unwrap().trusted_catalog().unwrap();
+    let adapter = McpAdapter::new(app, catalog, config);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            adapter
+                .router()
+                .into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+    (address, server)
+}
+
+async fn check_host_startup_wire(
+    address: SocketAddr,
+    [owner, stranger, legacy, foreign, service]: [&str; 5],
+    begin: &Value,
+    other_workspace: Uuid,
+) {
+    let contract: Value =
+        serde_json::from_str(include_str!("../../../contracts/mcp/contract-lock.json")).unwrap();
+    let contract = &contract["host_startup"];
+    let claim = &begin["claim"];
+    assert_startup_wire_keys(claim, &contract["claim_fields"]);
+    assert_startup_wire_keys(begin, &contract["request_fields"]["begin"]);
+    let registration = startup_http_exchange(address, owner, begin).await;
+    assert_eq!(
+        registration.0, 200,
+        "startup registration: {}",
+        registration.1
+    );
+    assert_startup_wire_keys(&registration.1, &contract["response_fields"]["begin"]);
+    assert_startup_http_denied(
+        address,
+        stranger,
+        begin,
+        403,
+        "other principal registration",
+    )
+    .await;
+    let read = json!({"operation":"read","claim":claim,"registration":registration.1,"query":REUSE_R3_QUERY});
+    let retire = json!({"operation":"retire","claim":claim,"registration":registration.1});
+    assert_startup_wire_keys(&read, &contract["request_fields"]["read"]);
+    assert_startup_wire_keys(&retire, &contract["request_fields"]["retire"]);
+
+    let mut forged = read.clone();
+    forged["claim"]["fencing_token"] = json!(claim["fencing_token"].as_i64().unwrap() + 1);
+    assert_startup_http_denied(address, owner, &forged, 403, "forged fence").await;
+    assert_startup_http_denied(address, stranger, &read, 403, "other principal").await;
+    let mut displaced = read.clone();
+    displaced["claim"]["workspace_id"] = json!(other_workspace);
+    assert_startup_http_denied(address, owner, &displaced, 403, "other workspace").await;
+    assert_startup_http_denied(address, foreign, &displaced, 403, "other tenant").await;
+    assert_startup_http_denied(address, legacy, &read, 401, "wrong audience").await;
+    assert_startup_http_denied(address, service, &read, 401, "service credential").await;
+    let mut wrong_session = retire.clone();
+    wrong_session["claim"]["session_id"] = json!(Uuid::new_v4());
+    assert_startup_http_denied(
+        address,
+        owner,
+        &wrong_session,
+        403,
+        "unregistered retirement",
+    )
+    .await;
+    let mut wrong_budget = retire.clone();
+    wrong_budget["registration"]["supplemental_tokens"] = json!(1);
+    assert_startup_http_denied(address, owner, &wrong_budget, 403, "altered registration").await;
+
+    let (status, package) = startup_http_exchange(address, owner, &read).await;
+    assert_eq!(status, 200, "startup read: {package}");
+    assert_startup_wire_keys(&package, &contract["response_fields"]["read"]);
+    assert_eq!(package["receipt"]["sequence"], registration.1["sequence"]);
+    assert_eq!(package["receipt"]["outcome"], "included", "{package}");
+    let reference = package["reference_json"].as_str().unwrap();
+    assert_eq!(
+        package["receipt"]["package_sha256"],
+        payload_sha256(reference.as_bytes()).to_hex()
+    );
+    assert_eq!(package["read_slot_sha256"].as_str().unwrap().len(), 64);
+    assert_startup_http_denied(address, owner, &read, 403, "duplicate read").await;
+    let (status, retired) = startup_http_exchange(address, owner, &retire).await;
+    assert_eq!(status, 200);
+    assert_startup_wire_keys(&retired, &contract["response_fields"]["retire"]);
+    assert_eq!(retired["retired"], true);
+    assert_startup_http_denied(address, owner, begin, 403, "replayed begin").await;
+
+    let mut next = begin.clone();
+    next["claim"]["session_id"] = json!(Uuid::new_v4());
+    let (status, registration) = startup_http_exchange(address, owner, &next).await;
+    assert_eq!(status, 200);
+    let mut late = read;
+    late["claim"] = next["claim"].clone();
+    late["registration"] = registration;
+    let mut retire = late.clone();
+    retire["operation"] = json!("retire");
+    retire.as_object_mut().unwrap().remove("query");
+    assert_eq!(startup_http_exchange(address, owner, &retire).await.0, 200);
+    assert_startup_http_denied(address, owner, &late, 403, "late unspent read").await;
+}
+
+async fn check_startup_http_run_lifecycle(
+    handle: &mut Handle,
+    pool: &RuntimeDbPool,
+    scope: &AuthorizationScope,
+    claim: humaux_application::coordination::ClaimedTaskRun,
+    (address, owner): (SocketAddr, &str),
+    begin: &Value,
+) {
+    use humaux_adapters::coord_repo;
+    tokio::task::block_in_place(|| {
+        handle.admin.execute(
+            "UPDATE coord.task_runs SET lease_expires_at=clock_timestamp() WHERE task_run_id=$1",
+            &[&claim.task_run_id.0],
+        ).unwrap();
+    });
+    let mut fresh = begin.clone();
+    fresh["claim"]["session_id"] = json!(Uuid::new_v4());
+    assert_startup_http_denied(address, owner, &fresh, 403, "expired run").await;
+    let task = coord_repo::task_of_run(pool, scope, claim.task_run_id)
+        .await
+        .unwrap();
+    let replacement = coord_repo::claim(pool, scope, task, Duration::from_secs(120))
+        .await
+        .unwrap();
+    assert_startup_http_denied(address, owner, &fresh, 403, "reclaimed run").await;
+    fresh["claim"]["task_run_id"] = json!(replacement.task_run_id.0);
+    fresh["claim"]["fencing_token"] = json!(replacement.fencing_token.0);
+    assert_eq!(startup_http_exchange(address, owner, &fresh).await.0, 200);
+    coord_repo::complete(
+        pool,
+        scope,
+        replacement.task_run_id,
+        replacement.fencing_token,
+        "test done",
+    )
+    .await
+    .unwrap();
+    assert_startup_http_denied(address, owner, &fresh, 403, "finished run").await;
+}
+
+async fn startup_http_exchange(address: SocketAddr, bearer: &str, input: &Value) -> (u16, Value) {
+    try_raw_request_at(
+        address,
+        "/startup/v1",
+        &[("Authorization", bearer)],
+        &input.to_string(),
+    )
+    .await
+    .unwrap()
+}
+
+async fn assert_startup_http_denied(
+    address: SocketAddr,
+    bearer: &str,
+    input: &Value,
+    status: u16,
+    scenario: &str,
+) {
+    let (actual, body) = startup_http_exchange(address, bearer, input).await;
+    assert_eq!(actual, status, "{scenario}: {body}");
+    if status == 403 {
+        assert_eq!(body, json!({"error": "FORBIDDEN"}), "{scenario}");
+    }
+    assert!(
+        body.get("reference_json").is_none() && body.get("receipt").is_none(),
+        "{scenario}: {body}"
+    );
+}
+
+fn assert_startup_wire_keys(value: &Value, keys: &Value) {
+    let actual = value.as_object().unwrap();
+    let expected = keys.as_array().unwrap();
+    assert_eq!(actual.len(), expected.len());
+    assert!(
+        expected
+            .iter()
+            .all(|name| actual.contains_key(name.as_str().unwrap()))
+    );
 }
 
 #[test]
@@ -11098,9 +11930,28 @@ fn change_startup_fixture_binding(
 ) {
     // dep: PostgreSQL(owner) — set the confirmed binding of this disposable task fixture.
     let mut txn = handle.admin.transaction().unwrap();
+    change_startup_fixture_binding_in_txn(
+        &mut txn,
+        (handle.tenant_id, handle.workspace_id),
+        (task, project),
+        customer,
+        identities,
+        evidence,
+    );
+    txn.commit().unwrap();
+}
+
+fn change_startup_fixture_binding_in_txn(
+    txn: &mut impl postgres::GenericClient,
+    (tenant, workspace): (Uuid, Uuid),
+    (task, project): (Uuid, Uuid),
+    customer: Option<Uuid>,
+    identities: &[Uuid],
+    evidence: Uuid,
+) {
     txn.execute(
         "SELECT set_config('humaux.tenant_id', $1, true)",
-        &[&handle.tenant_id.to_string()],
+        &[&tenant.to_string()],
     )
     .unwrap();
     let task_row = txn.query_one("SELECT task_project_version, customer_binding_version FROM coord.tasks WHERE task_id=$1", &[&task]).unwrap();
@@ -11109,10 +11960,10 @@ fn change_startup_fixture_binding(
         .query_one(
             "SELECT coord.change_task_customer_binding($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
             &[
-                &handle.tenant_id,
+                &tenant,
                 &task,
                 &project,
-                &vec![handle.workspace_id],
+                &vec![workspace],
                 &project_version,
                 &binding_version,
                 &customer,
@@ -11124,7 +11975,6 @@ fn change_startup_fixture_binding(
         .unwrap()
         .get(0);
     assert_eq!(new_version, binding_version + 1);
-    txn.commit().unwrap();
 }
 
 async fn startup_after_dense_change(
