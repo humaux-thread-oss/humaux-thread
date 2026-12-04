@@ -20,9 +20,11 @@
   "H-03": {
     "events": {"start": "SessionStart", "end": "SessionEnd"},
     "output": {"container": "hookSpecificOutput", "event": "hookEventName", "context": "additionalContext"},
-    "bind_header": {
-      "name": "X-Humaux-Launch", "env": "GEMINI_CLI_CUSTOM_HEADERS",
-      "origin_env": "GOOGLE_GEMINI_BASE_URL", "origin_path": "",
+    "bind": {
+      "bind_header": {
+        "name": "X-Humaux-Launch", "env": "GEMINI_CLI_CUSTOM_HEADERS",
+        "origin_env": "GOOGLE_GEMINI_BASE_URL", "origin_path": ""
+      },
       "wrapper": "hook_context", "position": {"field": "contents", "message": 0, "part": 0, "role": "user"}
     },
     "witness": {
@@ -35,9 +37,11 @@
     "events": {"start": "SessionStart", "end": "SessionEnd"},
     "cwd_env": "CODEBUDDY_PROJECT_DIR",
     "output": {"container": "hookSpecificOutput", "event": "hookEventName", "context": "additionalContext"},
-    "bind_header": {
-      "name": "X-Humaux-Launch", "env": "CODEBUDDY_CUSTOM_HEADERS",
-      "origin_env": "CODEBUDDY_BASE_URL", "origin_path": "/v1",
+    "bind": {
+      "bind_header": {
+        "name": "X-Humaux-Launch", "env": "CODEBUDDY_CUSTOM_HEADERS",
+        "origin_env": "CODEBUDDY_BASE_URL", "origin_path": "/v1"
+      },
       "wrapper": "system-reminder data-role=\"hook\"",
       "position": {"field": "messages", "message": 1, "part": 0, "role": "user"},
       "auxiliary_system_sha256": [

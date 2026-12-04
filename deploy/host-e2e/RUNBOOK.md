@@ -300,7 +300,7 @@ host_env env GEMINI_CLI_HOME="$sandbox/home" \
 
 ## 首请求消费见证
 
-启动适配器和录制器共用 `config/startup_hosts.json`。每个宿主 ID 的登记行包含原生事件入口、Hook 输出字段、模型协议及输入字段。H-03 Gemini CLI 0.38.2（Gemini API key 模式）与 H-11 CodeBuddy Code CLI 2.189.0（Chat Completions）登记了 `bind_header`。
+启动适配器和录制器共用 `config/startup_hosts.json`。每个宿主 ID 的登记行包含原生事件入口、Hook 输出字段、模型协议及输入字段。可选 `bind` 记录提供一种关联来源及其开工段位置。请求头来源用 `bind.bind_header`，由 H-03 Gemini CLI 0.38.2（Gemini API key 模式）与 H-11 CodeBuddy Code CLI 2.189.0（Chat Completions）启用。原生会话来源预留 `bind.session_field`，值为实际出站字段名（如 `prompt_cache_key`）。原生字段仍需实测证明能绑定本次 launch、会话、开工序号和代次。
 
 为这两种宿主使用上方 `--launch` 入口和已经限制外网的独立沙箱。录制器在同一私有沙箱以 `--startup-receipts "$sandbox/evidence/hooks.jsonl" --bind-host H-03` 启动，CodeBuddy 改用 `H-11`。每次 launch 使用新的计划路径、开工 UUID、回执路径和录制器，计划权限为 0600，回执目录权限为 0700。启动器验证模型环境中的回环 URL，覆盖同名自定义头环境变量，并将本次签发摘要写到回执旁。Hook 校验签发后才登记成功读取的原生会话、开工序号与代次。录制器仅保留头摘要、正文摘要及结构化判定。此模式不保存原始正文。
 

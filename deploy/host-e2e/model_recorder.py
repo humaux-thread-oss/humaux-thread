@@ -22,7 +22,9 @@ GEMINI_STREAM = re.compile(r"/v1beta/models/[a-zA-Z0-9_.-]+:streamGenerateConten
 MAX_BODY = 32 * 1024 * 1024
 CREDENTIAL_HEADERS = {"authorization", "proxy-authorization", "x-api-key", "api-key", "x-goog-api-key", "cookie"}
 HOSTS = json.loads((Path(__file__).resolve().parents[2] / "config/startup_hosts.json").read_bytes())
-BIND_HEADERS = {row["bind_header"]["name"].lower() for row in HOSTS.values() if "bind_header" in row}
+HEADER_BINDINGS = {host: spec["bind"] for host, spec in HOSTS.items()
+                   if "bind_header" in spec.get("bind", {})}
+BIND_HEADERS = {bind["bind_header"]["name"].lower() for bind in HEADER_BINDINGS.values()}
 REFERENCE_FRAME = re.compile(r"\n<humaux-reference-data>\n.*?\n</humaux-reference-data>\n", re.S)
 ESCAPED_REFERENCE_FRAME = re.compile(r"\n&lt;humaux-reference-data&gt;\n[^\n]*\n&lt;/humaux-reference-data&gt;\n")
 BIND_FRAME = re.compile(r"(?:<humaux-reference-data>\n[^\n]*\n</humaux-reference-data>"
@@ -109,7 +111,7 @@ def unbound_delivery(host, witness, request):
 
 
 def binding_frames(request, spec):
-    witness, bind = spec["witness"], spec["bind_header"]
+    witness, bind = spec["witness"], spec["bind"]
     field = witness["messages"]
     messages = request.get(field)
     if not isinstance(messages, list):
@@ -181,7 +183,7 @@ def bind_delivery(receipts, host, request, received, header_digests):
         candidates = list(binding_frames(request, spec))
         frames = [frame for frame, _ in candidates]
         delivery = {**hook, "status": "mismatch", "hook_status": hook["status"], "frames": frames}
-        expected = {**spec["bind_header"]["position"], "sha256": hook["bind_frame_sha256"]}
+        expected = {**spec["bind"]["position"], "sha256": hook["bind_frame_sha256"]}
         if candidates == [(expected, True)]:
             marker = observation_path(receipts, session, hook["sequence"])
             marker.touch(mode=0o600, exist_ok=False)
@@ -455,7 +457,7 @@ class Recorder(HTTPServer):
     def __init__(self, port, evidence, scenario, startup_receipts=None, *, bind_host=None):
         if bind_host is not None:
             info = startup_receipts.parent.stat() if startup_receipts is not None else None
-            if (not HOSTS.get(bind_host, {}).get("bind_header") or info is None
+            if (bind_host not in HEADER_BINDINGS or info is None
                     or info.st_uid != os.getuid() or info.st_mode & 0o077):
                 raise ValueError("binding requires a registered host and private receipt directory")
         super().__init__(("127.0.0.1", port), Handler)
@@ -511,7 +513,7 @@ class Handler(BaseHTTPRequestHandler):
                         if name.lower() not in CREDENTIAL_HEADERS | BIND_HEADERS],
         }
         if self.server.bind_host is not None:
-            name = HOSTS[self.server.bind_host]["bind_header"]["name"]
+            name = HEADER_BINDINGS[self.server.bind_host]["bind_header"]["name"]
             headers = [hashlib.sha256(value.encode("latin-1")).hexdigest()
                        for value in self.headers.get_all(name, [])]
             metadata["bind_header_sha256"] = headers
@@ -587,7 +589,7 @@ class Handler(BaseHTTPRequestHandler):
             self.reply({"input_tokens": 8})
             return
         if binding:
-            hashes = HOSTS[bind_host]["bind_header"].get("auxiliary_system_sha256")
+            hashes = HEADER_BINDINGS[bind_host].get("auxiliary_system_sha256")
             if binding_auxiliary(request, hashes):
                 self.record(raw, None, request)
                 stream = request.get("stream") is True
@@ -649,7 +651,7 @@ def main():
     parser.add_argument("--scenario", type=Path, required=True)
     parser.add_argument("--evidence", type=Path, required=True)
     parser.add_argument("--startup-receipts", type=Path)
-    parser.add_argument("--bind-host", choices=[host for host, spec in HOSTS.items() if "bind_header" in spec])
+    parser.add_argument("--bind-host", choices=HEADER_BINDINGS)
     args = parser.parse_args()
     os.umask(0o077)
     with Recorder(args.port, args.evidence, read_scenario(args.scenario), args.startup_receipts,

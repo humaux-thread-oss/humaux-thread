@@ -617,7 +617,7 @@ class HeaderBindingTest(unittest.TestCase):
         task = {"model": "fixture", "messages": [{"role": "system", "content": "system"},
                 {"role": "user", "content": [{"type": "text", "text": self.chat_frame},
                                              {"type": "text", "text": "task"}]}]}
-        with patch.dict(HOSTS["H-11"]["bind_header"], auxiliary_system_sha256=[
+        with patch.dict(HOSTS["H-11"]["bind"], auxiliary_system_sha256=[
             self.sha(json.dumps(title, ensure_ascii=False)),
         ]):
             background, business = self.record(aux, task, path=CHAT)

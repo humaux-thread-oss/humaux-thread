@@ -45,7 +45,7 @@ def launch_identity(plan):
 
 
 def launch_environment(plan, inherited):
-    binding = HOSTS[plan["host"]].get("bind_header")
+    binding = HOSTS[plan["host"]].get("bind", {}).get("bind_header")
     if binding is None:
         return inherited
     endpoint = urlsplit(inherited.get(binding["origin_env"], ""))
@@ -116,7 +116,8 @@ def session_start(event, plan, bearer):
         "host_session_sha256": digest(event["session_id"].encode()),
         "hook_event_name": kind,
     }
-    header = registration.get("bind_header")
+    bind = registration.get("bind", {})
+    header = bind.get("bind_header")
     if header is not None:
         receipt.update(hook_binding(plan, header))
     if kind == registration["events"]["start"]:
@@ -140,7 +141,7 @@ def session_start(event, plan, bearer):
         if registration["witness"].get("escape_angles"):
             receipt["bind_frame_sha256"] = details["model_template_sha256"]
         else:
-            wrapper = header["wrapper"]
+            wrapper = bind["wrapper"]
             frame = f"<{wrapper}>{text.strip()}</{wrapper.split()[0]}>"
             receipt["bind_frame_sha256"] = digest(frame.encode())
     return wire, {**receipt, **details}
