@@ -461,49 +461,13 @@ fn publish_checked(args: &Args, restore: bool) -> Result<Output> {
             "independently pinned manifest changed during scratch replay",
         ));
     }
-    let prune = args.0.iter().any(|word| word == "--prune-replay");
-    let complete = replay.completion;
-    if prune || complete.is_some() {
-        let recovery = &replay.recovery;
-        if !restore || active != Some(generation) || recovery.checkpoint.is_null() {
+    if args.0.iter().any(|word| word == "--prune-replay") || replay.completion.is_some() {
+        if !restore || replay.recovery.checkpoint.is_null() {
             return Err(fail(
-                "pruning requires a VERIFIED current candidate and an authenticated archive",
+                "completion and pruning require a VERIFIED current candidate and an authenticated archive",
             ));
         }
-        let sources = existing_private_dir(Path::new(&args.required("--recovery-source-root")?))?;
-        let source_lock =
-            File::open(&sources).map_err(|_| fail("cannot fence recovery sources"))?;
-        source_lock
-            .try_lock_shared()
-            .map_err(|_| fail("recovery source registration is changing"))?;
-        recovery.prove_all(&root, &sources, generation, &mut fence)?;
-        for older in recovery.other_artifacts(generation)? {
-            let candidate = root.join(format!("{older}-candidate"));
-            let candidate_args = replay_artifact_args(args, older)?;
-            let candidate_manifest = load_manifest(&candidate)?;
-            let digest = sha256(&candidate.join("manifest.json"))?;
-            recovery.admit_candidate(
-                older,
-                &digest,
-                &publication_backup(&candidate, &candidate_manifest)?,
-            )?;
-            check_restricted(&candidate_args, &candidate, Some(&mut fence), Some(&replay))?;
-            if sha256(&candidate.join("manifest.json"))? != digest {
-                return Err(fail(
-                    "supported recovery artifact changed during scratch replay",
-                ));
-            }
-        }
-        recovery.prove_all(&root, &sources, generation, &mut fence)?;
-        let result = if let Some(request) = complete {
-            replay.complete(&mut fence, request)?
-        } else {
-            json!({"outcome":"SCRATCH_PRUNED","removed":replay.prune(&mut fence)?})
-        };
-        fence
-            .commit()
-            .map_err(|_| fail("cannot commit bounded scratch pruning"))?;
-        return Ok(Output::ok(result));
+        return finish_recovery(args, &root, generation, &replay, fence);
     }
     if !restore && active != Some(generation) {
         let predecessor: Option<Uuid> =
@@ -529,6 +493,49 @@ fn publish_checked(args: &Args, restore: bool) -> Result<Output> {
         "outcome":if restore {"SCRATCH_RESTORED"} else {"SCRATCH_PUBLISHED"},
         "generation":generation, "erasure_replay":"ERASURE_REPLAY_VERIFIED"
     })))
+}
+
+fn finish_recovery(
+    args: &Args,
+    root: &Path,
+    generation: Uuid,
+    replay: &Replay,
+    mut fence: Transaction<'_>,
+) -> Result<Output> {
+    let recovery = &replay.recovery;
+    let sources = existing_private_dir(Path::new(&args.required("--recovery-source-root")?))?;
+    let source_lock = File::open(&sources).map_err(|_| fail("cannot fence recovery sources"))?;
+    source_lock
+        .try_lock_shared()
+        .map_err(|_| fail("recovery source registration is changing"))?;
+    recovery.prove_all(root, &sources, generation, &mut fence)?;
+    for older in recovery.other_artifacts(generation)? {
+        let candidate = root.join(format!("{older}-candidate"));
+        let candidate_args = replay_artifact_args(args, older)?;
+        let candidate_manifest = load_manifest(&candidate)?;
+        let digest = sha256(&candidate.join("manifest.json"))?;
+        recovery.admit_candidate(
+            older,
+            &digest,
+            &publication_backup(&candidate, &candidate_manifest)?,
+        )?;
+        check_restricted(&candidate_args, &candidate, Some(&mut fence), Some(replay))?;
+        if sha256(&candidate.join("manifest.json"))? != digest {
+            return Err(fail(
+                "supported recovery artifact changed during scratch replay",
+            ));
+        }
+    }
+    recovery.prove_all(root, &sources, generation, &mut fence)?;
+    let result = if let Some(request) = replay.completion {
+        replay.complete(&mut fence, request)?
+    } else {
+        json!({"outcome":"SCRATCH_PRUNED","removed":replay.prune(&mut fence)?})
+    };
+    fence
+        .commit()
+        .map_err(|_| fail("cannot commit scratch recovery action"))?;
+    Ok(Output::ok(result))
 }
 
 fn replay_artifact_args(args: &Args, generation: Uuid) -> Result<Args> {

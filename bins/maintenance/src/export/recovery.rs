@@ -86,60 +86,8 @@ impl Recovery {
                 "signed cutover head, inventory epoch or confirmations differ",
             ));
         }
-        if inventory.get("archive_digest").is_some_and(Value::is_null) {
-            return Ok(Self {
-                checkpoint: Value::Null,
-                records: json!([]),
-                ledger: Value::Null,
-                inventory,
-                inventory_digest,
-                registry,
-                signer: m19,
-                _fence: fence,
-            });
-        }
-        let checkpoint = verified_document(
-            &registry.join("checkpoint.cms"),
-            &backup,
-            "independent archive checkpoint missing",
-            "archive checkpoint signature refused",
-        )?;
-        if checkpoint["format"] != "humaux-erasure-archive/1"
-            || checkpoint["deployment"] != inventory["deployment"]
-            || checkpoint["epoch"] != inventory["epoch"]
-            || checkpoint["generation"] != json!(head.0)
-            || checkpoint["digest"] != inventory["archive_digest"]
-            || checkpoint["cutover_sha256"] != inventory["cutover_sha256"]
-        {
-            return Err(fail("archive checkpoint differs from the fenced inventory"));
-        }
-        let archive = registry.join("archive.cms");
-        let segment = verified_document(
-            &archive,
-            &m19,
-            "independent archive segment missing",
-            "archive segment signature refused",
-        )?;
-        if checkpoint["digest"] != sha256(&archive)? {
-            return Err(fail("archive segment digest differs from the checkpoint"));
-        }
-        let records = segment["records"].clone();
-        let ledger = segment["ledger"].clone();
-        if segment["format"] != "humaux-erasure-segment/1"
-            || segment["deployment"] != inventory["deployment"]
-            || segment["generation"] != json!(head.0)
-            || !records.as_array().is_some_and(|rows| {
-                u64::try_from(rows.len()).ok() == checkpoint["through"].as_u64()
-                    && rows
-                        .last()
-                        .is_some_and(|row| row["record_sha256"] == checkpoint["head"])
-            })
-            || !ledger.is_array()
-        {
-            return Err(fail(
-                "archive interval, ledger replay proof or next-link anchor missing",
-            ));
-        }
+        let (checkpoint, records, ledger) =
+            read_archive(&registry, &backup, &m19, head, &inventory)?;
         Ok(Self {
             checkpoint,
             ledger,
@@ -368,4 +316,59 @@ impl Recovery {
         }
         Ok(())
     }
+}
+
+fn read_archive(
+    registry: &Path,
+    backup: &Path,
+    m19: &Path,
+    head: &JournalHead,
+    inventory: &Value,
+) -> Result<(Value, Value, Value)> {
+    if inventory.get("archive_digest").is_some_and(Value::is_null) {
+        return Ok((Value::Null, json!([]), Value::Null));
+    }
+    let checkpoint = verified_document(
+        &registry.join("checkpoint.cms"),
+        backup,
+        "independent archive checkpoint missing",
+        "archive checkpoint signature refused",
+    )?;
+    if checkpoint["format"] != "humaux-erasure-archive/1"
+        || checkpoint["deployment"] != inventory["deployment"]
+        || checkpoint["epoch"] != inventory["epoch"]
+        || checkpoint["generation"] != json!(head.0)
+        || checkpoint["digest"] != inventory["archive_digest"]
+        || checkpoint["cutover_sha256"] != inventory["cutover_sha256"]
+    {
+        return Err(fail("archive checkpoint differs from the fenced inventory"));
+    }
+    let archive = registry.join("archive.cms");
+    let segment = verified_document(
+        &archive,
+        m19,
+        "independent archive segment missing",
+        "archive segment signature refused",
+    )?;
+    if checkpoint["digest"] != sha256(&archive)? {
+        return Err(fail("archive segment digest differs from the checkpoint"));
+    }
+    let records = segment["records"].clone();
+    let ledger = segment["ledger"].clone();
+    if segment["format"] != "humaux-erasure-segment/1"
+        || segment["deployment"] != inventory["deployment"]
+        || segment["generation"] != json!(head.0)
+        || !records.as_array().is_some_and(|rows| {
+            u64::try_from(rows.len()).ok() == checkpoint["through"].as_u64()
+                && rows
+                    .last()
+                    .is_some_and(|row| row["record_sha256"] == checkpoint["head"])
+        })
+        || !ledger.is_array()
+    {
+        return Err(fail(
+            "archive interval, ledger replay proof or next-link anchor missing",
+        ));
+    }
+    Ok((checkpoint, records, ledger))
 }

@@ -999,6 +999,23 @@ written by:
 executed by:
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 
+### `control.complete_scratch_erasure`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0339_erasure_completion_receipts
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+- process(humaux-maintenance): `maintenance::export`
+
 ### `control.confirm_tokens`
 - kind: table
 - owner: role_migration_owner
@@ -1946,6 +1963,34 @@ written by:
 
 executed by:
 
+### `control.erasure_complete_receipts`
+- kind: table
+- owner: role_migration_owner
+- RLS: yes
+- FORCE: yes
+- created in: 0339_erasure_completion_receipts
+
+grants (runtime roles):
+- role_migration_owner: DELETE
+- role_migration_owner: INSERT
+- role_migration_owner: MAINTAIN
+- role_migration_owner: REFERENCES
+- role_migration_owner: SELECT
+- role_migration_owner: TRIGGER
+- role_migration_owner: TRUNCATE
+- role_migration_owner: UPDATE
+
+foreign keys (outgoing):
+
+read by:
+- (no process): `maintenance::tests::knowledge_export`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+
+executed by:
+
 ### `control.erasure_journal_covers`
 - kind: function (SECURITY DEFINER)
 - owner: role_migration_owner
@@ -1999,6 +2044,7 @@ read by:
 written by:
 
 executed by:
+- (no process): `maintenance::tests::knowledge_export`
 - process(humaux-gateway): `adapters::forget_repo`
 
 ### `control.erasure_journal_v2`
@@ -2084,8 +2130,10 @@ foreign keys (outgoing):
 
 read by:
 - (no process): `gateway::tests::mcp_forget`
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::restore_erasure`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::export::recovery`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
@@ -4179,6 +4227,23 @@ written by:
 
 executed by:
 
+### `control.prune_scratch_erasure_journal`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0339_erasure_completion_receipts
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+- process(humaux-maintenance): `maintenance::export`
+
 ### `control.public_moderator_grants`
 - kind: table
 - owner: role_migration_owner
@@ -4256,6 +4321,7 @@ written by:
 
 executed by:
 - (no process): `gateway::tests::mcp_forget`
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::restore_erasure`
 - (no process): `private-worker::tests::distill_hop_e2e`
 - process(cargo-xtask): `maintenance::rls_check`
@@ -5655,6 +5721,23 @@ written by:
 
 executed by:
 - (no process): `maintenance::tests::knowledge_export`
+- process(humaux-maintenance): `maintenance::export`
+
+### `control.scratch_erasure_copy_clear`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0339_erasure_completion_receipts
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
 - process(humaux-maintenance): `maintenance::export`
 
 ### `control.scratch_identity_append`
@@ -7736,6 +7819,7 @@ read by:
 - (no process): `maintenance::tests::backup`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `adapters::maintenance_repo`
+- process(humaux-maintenance): `maintenance::export::recovery`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
@@ -15491,6 +15575,22 @@ written by:
 executed by:
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
+
+### `private.require_erasure_complete_receipt`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0339_erasure_completion_receipts
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
 
 ### `private.reserve_contribution_a`
 - kind: function (SECURITY DEFINER)

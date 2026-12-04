@@ -860,8 +860,12 @@ recovery_epoch() {
     ) 8<"$root/sources" 9<"$root/registry"
 }
 capture_publication() {
-    runuser -u postgres -- /maintenance backup export --socket "$PGHOST" --database "$PGDATABASE" \
-        --output-root "$root/publication" --restricted-authority "$root/export-auth" --scratch-publication +        > "$root/publication-receipt"
+    if ! runuser -u postgres -- /maintenance backup export --socket "$PGHOST" --database "$PGDATABASE" \
+        --output-root "$root/publication" --restricted-authority "$root/export-auth" --scratch-publication \
+        > "$root/publication-receipt"; then
+        cat "$root/publication-receipt" >&2
+        return 1
+    fi
     selected=$(perl -MJSON::PP -0777 -ne 'print decode_json($_)->{candidate}' "$root/publication-receipt")
     pin=$(perl -MJSON::PP -0777 -ne 'print decode_json($_)->{manifest_sha256}' "$root/publication-receipt")
     grant_publication "$selected"
@@ -1171,7 +1175,9 @@ recover_with_archive() {
         --recovery-source-root "$root/sources" --recovery-authorities "$root/authorities" "$@"
 }
 assert_online_journal() {
-    test "$(psql -XAtc 'SELECT count(*) FROM control.erasure_journal_v2')" = "$1"
+    local actual
+    actual=$(psql -XAtc 'SELECT count(*) FROM control.erasure_journal_v2')
+    test "$actual" = "$1" || { printf 'expected %s online records, got %s\n' "$1" "$actual" >&2; return 1; }
 }
 recover_with_archive | grep -Fq '"outcome":"SCRATCH_RESTORED"'
 test "$(cat "$root/handoff/erasure-witness")" = '0|1'
@@ -1231,10 +1237,10 @@ test "$(cat "$root/handoff/retirement-witness")" = '1|1|1'
 recover_with_archive --prune-replay | grep -Fq '"removed":0'
 assert_online_journal 0
 
-request=$(psql -XAtc "SELECT deletion_request_id FROM control.deletion_requests WHERE scope_kind='MEMORY' AND logical_deleted_at IS NOT NULL")
-manifest=$(psql -XAtc "SELECT encode(manifest_hash,'hex') FROM control.deletion_requests WHERE deletion_request_id='$request'")
+completion_request=$(psql -XAtc "SELECT deletion_request_id FROM control.deletion_requests WHERE scope_kind='MEMORY' AND logical_deleted_at IS NOT NULL")
+manifest=$(psql -XAtc "SELECT encode(manifest_hash,'hex') FROM control.deletion_requests WHERE deletion_request_id='$completion_request'")
 refuse 'EFFECTIVE_COPY_CLEARANCE: a supported snapshot contains authorized payload' \
-    recover_with_archive --complete-erasure "$request"
+    recover_with_archive --complete-erasure "$completion_request"
 stale_current=$selected
 capture_publication
 recovery_epoch reuse
@@ -1251,32 +1257,34 @@ sign_completion_witness() {
         my ($kind,$request,$manifest,$inventory)=@ARGV;
         print encode_json({format=>"humaux-erasure-completion-witness/1",kind=>$kind,
             request=>$request,manifest_sha256=>$manifest,inventory_digest=>$inventory});
-    ' "$kind" "$request" "$manifest" "$inventory_digest" > "$root/signer/completion"
-    sign_recovery cutover "$root/signer/completion" "$registry/$request-$kind.cms"
+    ' "$kind" "$completion_request" "$manifest" "$inventory_digest" > "$root/signer/completion"
+    sign_recovery cutover "$root/signer/completion" "$registry/$completion_request-$kind.cms"
 }
 assert_completion() {
-    test "$(psql -XAtc "SELECT (SELECT count(*) FROM control.erasure_complete_receipts WHERE request_id='$request'),
-       (SELECT state='COMPLETED' FROM control.deletion_requests WHERE deletion_request_id='$request')")" = "$1"
+    local actual
+    actual=$(psql -XAtc "SELECT (SELECT count(*) FROM control.erasure_complete_receipts WHERE request_id='$completion_request'),
+       (SELECT state='COMPLETED' FROM control.deletion_requests WHERE deletion_request_id='$completion_request')")
+    test "$actual" = "$1" || { printf 'expected completion %s, got %s\n' "$1" "$actual" >&2; return 1; }
 }
-require_output '"missing":["EFFECTIVE_COPY_CLEARANCE","OLD_WORK_FENCE"]' recover_with_archive --complete-erasure "$request"
+require_output '"missing":["EFFECTIVE_COPY_CLEARANCE","OLD_WORK_FENCE"]' recover_with_archive --complete-erasure "$completion_request"
 assert_completion '0|f'
 sign_completion_witness work-drain
-require_output '"missing":["EFFECTIVE_COPY_CLEARANCE"]' recover_with_archive --complete-erasure "$request"
+require_output '"missing":["EFFECTIVE_COPY_CLEARANCE"]' recover_with_archive --complete-erasure "$completion_request"
 assert_completion '0|f'
 sign_completion_witness copy-clearance
-mv "$registry/$request-work-drain.cms" "$root/signer/withheld-drain"
-require_output '"missing":["OLD_WORK_FENCE"]' recover_with_archive --complete-erasure "$request"
+mv "$registry/$completion_request-work-drain.cms" "$root/signer/withheld-drain"
+require_output '"missing":["OLD_WORK_FENCE"]' recover_with_archive --complete-erasure "$completion_request"
 assert_completion '0|f'
-mv "$root/signer/withheld-drain" "$registry/$request-work-drain.cms"
-psql -Xqv ON_ERROR_STOP=1 -c "COPY (SELECT * FROM control.erasure_ledger WHERE request_id='$request') TO STDOUT" > "$root/saved-ledger"
-psql -Xqv ON_ERROR_STOP=1 -c "DELETE FROM control.erasure_ledger WHERE request_id='$request'"
-require_output '"missing":["DURABLE_JOURNAL"]' recover_with_archive --complete-erasure "$request"
+mv "$root/signer/withheld-drain" "$registry/$completion_request-work-drain.cms"
+psql -Xqv ON_ERROR_STOP=1 -c "COPY (SELECT * FROM control.erasure_ledger WHERE request_id='$completion_request') TO STDOUT" > "$root/saved-ledger"
+psql -Xqv ON_ERROR_STOP=1 -c "DELETE FROM control.erasure_ledger WHERE request_id='$completion_request'"
+require_output '"missing":["DURABLE_JOURNAL"]' recover_with_archive --complete-erasure "$completion_request"
 assert_completion '0|f'
 psql -Xqv ON_ERROR_STOP=1 -c 'COPY control.erasure_ledger FROM STDIN' < "$root/saved-ledger"
 psql -Xqv ON_ERROR_STOP=1 -c "COPY (SELECT * FROM ops.deletion_plan_steps
-  WHERE deletion_request_id='$request' AND step='AUTHORITY_ROWS') TO STDOUT" > "$root/saved-step"
-psql -Xqv ON_ERROR_STOP=1 -c "DELETE FROM ops.deletion_plan_steps WHERE deletion_request_id='$request' AND step='AUTHORITY_ROWS'"
-require_output '"missing":["PHYSICAL_PURGE"]' recover_with_archive --complete-erasure "$request"
+  WHERE deletion_request_id='$completion_request' AND step='AUTHORITY_ROWS') TO STDOUT" > "$root/saved-step"
+psql -Xqv ON_ERROR_STOP=1 -c "DELETE FROM ops.deletion_plan_steps WHERE deletion_request_id='$completion_request' AND step='AUTHORITY_ROWS'"
+require_output '"missing":["PHYSICAL_PURGE"]' recover_with_archive --complete-erasure "$completion_request"
 assert_completion '0|f'
 psql -Xqv ON_ERROR_STOP=1 -c 'COPY ops.deletion_plan_steps FROM STDIN' < "$root/saved-step"
 psql -Xqv ON_ERROR_STOP=1 <<'SQL'
@@ -1289,21 +1297,21 @@ SELECT 'aaaaaaaa-5000-4000-8000-000000000001', tenant_id, 'NOTE', '{"title":"inj
 FROM control.tenants WHERE name='synthetic-a';
 COMMIT;
 SQL
-require_output '"missing":["LIVE_CENSUS"]' recover_with_archive --complete-erasure "$request"
+require_output '"missing":["LIVE_CENSUS"]' recover_with_archive --complete-erasure "$completion_request"
 assert_completion '0|f'
 psql -Xqv ON_ERROR_STOP=1 -c "SET session_replication_role=replica;
     DELETE FROM private.memory_records WHERE memory_id='aaaaaaaa-5000-4000-8000-000000000001'"
 psql -Xqv ON_ERROR_STOP=1 -c "
 CREATE TRIGGER b2_interrupt BEFORE UPDATE ON control.deletion_requests
 FOR EACH ROW WHEN (NEW.state='COMPLETED') EXECUTE FUNCTION private.b2_interrupt()"
-refuse 'B2_INJECTED_INTERRUPTION' recover_with_archive --complete-erasure "$request"
+refuse 'B2_INJECTED_INTERRUPTION' recover_with_archive --complete-erasure "$completion_request"
 assert_completion '0|f'
 psql -Xqv ON_ERROR_STOP=1 -c '
     DROP TRIGGER b2_interrupt ON control.deletion_requests;
     DROP FUNCTION private.b2_interrupt()'
-require_output '"outcome":"erasure-complete"' recover_with_archive --complete-erasure "$request"
+require_output '"outcome":"erasure-complete"' recover_with_archive --complete-erasure "$completion_request"
 assert_completion '1|t'
-require_output '"outcome":"erasure-complete"' recover_with_archive --complete-erasure "$request"
+require_output '"outcome":"erasure-complete"' recover_with_archive --complete-erasure "$completion_request"
 assert_completion '1|t'
 
 psql -Xqv ON_ERROR_STOP=1 <<'SQL'
