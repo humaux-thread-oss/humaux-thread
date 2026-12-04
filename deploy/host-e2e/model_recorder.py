@@ -55,12 +55,24 @@ def startup_frames(request, host):
                 }
 
 
+def observation_path(receipts, session, sequence):
+    if type(sequence) is not int or not 0 < sequence < 2**64:
+        raise ValueError("missing startup sequence")
+    return receipts.with_name(f"{receipts.name}.{session}.{sequence}.observed")
+
+
 def startup_delivery(receipts, request, received_at):
     try:
         rows = [json.loads(line) for line in receipts.read_bytes().splitlines()]
         prior = [row for row in rows if row.get("hook_event_name", "SessionStart") == "SessionStart"
                  and row["hook_finished_unix_ns"] <= received_at]
         hook = prior[-1]
+        cache_key = request.get("prompt_cache_key")
+        if hook["host"] != "H-02" or not isinstance(cache_key, str) or not cache_key:
+            return {"status": "unknown_hook"}
+        session = hashlib.sha256(cache_key.encode()).hexdigest()
+        if session != hook["host_session_sha256"]:
+            return {"status": "unknown_hook"}
         frames = list(startup_frames(request, hook["host"]))
         hook_status, source = hook["status"], hook["source"]
     except (OSError, ValueError, KeyError, IndexError, TypeError):
@@ -71,21 +83,36 @@ def startup_delivery(receipts, request, received_at):
     observed = {key: hook[key] for key in keys if key in hook}
     observed["hook_status"] = hook_status
     expected = hook.get("additional_context_sha256")
-    if expected is not None:
-        matches = [frame for frame in frames if frame["sha256"] == expected]
-        return {**observed, "status": "observed" if len(matches) == len(frames) == 1 else "mismatch",
-                "frames": frames}
-    previous = {
-        row["additional_context_sha256"] for row in prior[:-1]
-        if row.get("host_session_sha256") == hook["host_session_sha256"]
-        and row.get("additional_context_sha256") is not None
-    }
-    if source == "resume" and len(frames) <= 1 and all(
-        frame["sha256"] in previous for frame in frames
-    ):
-        status = "resume_no_reinjection"
-    else:
-        status = "withheld" if not frames else "unexpected_frame"
+    previous = [row for row in prior[:-1] if row.get("host_session_sha256") == session
+                and row.get("source") == "startup" and row.get("additional_context_sha256") is not None]
+    try:
+        if expected is not None:
+            sequence = hook.get("sequence")
+            if source != "startup" or any(row["additional_context_sha256"] == expected
+                                          and row.get("sequence") != sequence for row in previous):
+                return {"status": "unknown_hook"}
+            marker = observation_path(receipts, session, sequence)
+            status = "mismatch"
+            if len(frames) == 1 and frames[0]["sha256"] == expected:
+                try:
+                    marker.touch(mode=0o600, exist_ok=False)
+                    status = "observed"
+                except FileExistsError:
+                    status = "reused_hook"
+        elif source == "resume":
+            original = previous[-1]
+            sequence = original.get("sequence")
+            if (original["launch_sha256"] != hook["launch_sha256"]
+                    or not observation_path(receipts, session, sequence).is_file()):
+                return {"status": "unknown_hook"}
+            observed["previous_sequence"] = sequence
+            status = ("resume_no_reinjection" if len(frames) <= 1 and all(
+                frame["sha256"] == original["additional_context_sha256"] for frame in frames
+            ) else "unexpected_frame")
+        else:
+            status = "withheld" if not frames else "unexpected_frame"
+    except (OSError, ValueError, KeyError, IndexError):
+        return {"status": "unknown_hook"}
     return {**observed, "status": status, "frames": frames}
 
 
