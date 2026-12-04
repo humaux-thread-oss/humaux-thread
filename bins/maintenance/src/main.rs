@@ -114,10 +114,10 @@ backup verify-restricted --candidate DIR --restricted-authority DIR \
   [--identity-source-socket DIR --identity-source-database DB] | \
 backup retirement-cutover --identity-source-socket DIR --identity-source-database DB | \
 backup publish --candidate DIR --output-root DIR --restricted-authority DIR --manifest-pin SHA256 \
-  --identity-source-socket DIR --identity-source-database DB --recovery-registry DIR --recovery-epoch N \
+  --identity-source-socket DIR --identity-source-database DB --recovery-registry DIR --recovery-deployment ID --recovery-epoch N \
   --inventory-signer CERT --cutover-signer CERT [--retirement-registry DIR --retirement-signer CERT] | \
 restore knowledge --from DIR --output-root DIR --restricted-authority DIR \
-  --identity-source-socket DIR --identity-source-database DB --recovery-registry DIR --recovery-epoch N \
+  --identity-source-socket DIR --identity-source-database DB --recovery-registry DIR --recovery-deployment ID --recovery-epoch N \
   --inventory-signer CERT --cutover-signer CERT [--retirement-registry DIR --retirement-signer CERT] \
   [--prune-replay | --complete-erasure ID] [--recovery-source-root DIR --recovery-authorities DIR] | \
 restore drill --evidence FILE [--drill-id ID] | restore drill --destroy-stale | \

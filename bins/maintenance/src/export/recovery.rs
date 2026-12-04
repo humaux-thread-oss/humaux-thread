@@ -1,5 +1,5 @@
 //! Recovery registry admission for the disposable DR-01b scratch path.
-//! Depends-on: crates=[postgres, serde_json, uuid]; services=[fs(recovery registry)]; env=[]; modules=[maintenance::export, maintenance::export::retirement]
+//! Depends-on: crates=[postgres, serde_json, uuid]; services=[fs(recovery registry), PostgreSQL(owner) r=[control.erasure_ledger, ops.backup_sets]]; env=[]; modules=[maintenance::export, maintenance::export::retirement]
 //! Called-by: [maintenance::export]
 
 use std::collections::BTreeMap;
@@ -36,6 +36,7 @@ impl Recovery {
         let backup = signer_pin(args, "--inventory-signer", root, &registry)?;
         let m19 = signer_pin(args, "--cutover-signer", root, &registry)?;
         let epoch: u64 = args.parsed("--recovery-epoch")?;
+        let deployment: Uuid = args.parsed("--recovery-deployment")?;
         if sha256(&backup)? == sha256(&m19)? {
             return Err(fail("inventory and cutover require separate issuers"));
         }
@@ -59,8 +60,9 @@ impl Recovery {
             "generation inventory signature refused",
         )?;
         let inventory_digest = sha256(&inventory_path)?;
+        let cutover_path = registry.join("cutover.cms");
         let cutover = verified_document(
-            &registry.join("cutover.cms"),
+            &cutover_path,
             &m19,
             "independent cutover confirmation inventory missing",
             "cutover signature refused",
@@ -74,12 +76,11 @@ impl Recovery {
                     "head": head,
                     "confirmations": confirmations,
                 })
-            || inventory["deployment"]
-                .as_str()
-                .and_then(|v| Uuid::parse_str(v).ok())
-                .is_none()
+            || deployment.is_nil()
+            || inventory["deployment"] != json!(deployment)
             || epoch == 0
             || inventory["epoch"] != epoch
+            || inventory["cutover_sha256"] != sha256(&cutover_path)?
         {
             return Err(fail(
                 "signed cutover head, inventory epoch or confirmations differ",
@@ -108,6 +109,7 @@ impl Recovery {
             || checkpoint["epoch"] != inventory["epoch"]
             || checkpoint["generation"] != json!(head.0)
             || checkpoint["digest"] != inventory["archive_digest"]
+            || checkpoint["cutover_sha256"] != inventory["cutover_sha256"]
         {
             return Err(fail("archive checkpoint differs from the fenced inventory"));
         }
@@ -197,14 +199,12 @@ impl Recovery {
 
     pub(super) fn prove_all(
         &self,
-        args: &Args,
         root: &Path,
+        witness_root: &Path,
         current: Uuid,
         source: &mut Transaction<'_>,
     ) -> Result<()> {
-        let witness_root =
-            existing_private_dir(Path::new(&args.required("--recovery-source-root")?))?;
-        if witness_root.starts_with(root) || root.starts_with(&witness_root) {
+        if witness_root.starts_with(root) || root.starts_with(witness_root) {
             return Err(fail(
                 "recovery source inventory must be independent of the export",
             ));
@@ -215,12 +215,18 @@ impl Recovery {
             ));
         }
         let mut observed = BTreeMap::new();
+        let mut cursors = BTreeMap::new();
         for (name, path) in [
             ("exports", root.to_path_buf()),
             ("retained", witness_root.join("retained")),
             ("pgbackrest", witness_root.join("pgbackrest")),
             ("wal", witness_root.join("wal")),
         ] {
+            let cursor = std::fs::read_to_string(witness_root.join("cursors").join(name))
+                .ok()
+                .and_then(|value| value.trim().parse::<u64>().ok())
+                .ok_or_else(|| fail(format!("recovery source {name} cursor unavailable")))?;
+            cursors.insert(name, cursor);
             let entries = std::fs::read_dir(&path)
                 .map_err(|_| fail(format!("recovery source {name} unavailable")))?;
             let mut artifacts = BTreeMap::new();
@@ -237,13 +243,17 @@ impl Recovery {
                 {
                     existing_private_dir(&path)?;
                     artifacts.insert(id, sha256(&path.join("manifest.json"))?);
-                } else if name == "retained" {
-                    return Err(fail("outside copy has no recognized identity"));
+                } else if name != "exports"
+                    || path.file_name().and_then(|name| name.to_str()) != Some("current")
+                {
+                    return Err(fail("recoverable copy has no recognized identity"));
                 }
             }
             observed.insert(name, artifacts);
         }
-        if self.inventory["source_cursors"] != json!(observed) {
+        if self.inventory["sources"] != json!(observed)
+            || self.inventory["source_cursors"] != json!(cursors)
+        {
             return Err(fail("recovery source cursor or artifact inventory differs"));
         }
         let artifacts = self.artifacts()?;
@@ -260,6 +270,9 @@ impl Recovery {
         {
             return Err(fail("registered recovery artifact is missing"));
         }
+        source
+            .batch_execute("LOCK TABLE ops.backup_sets IN SHARE MODE NOWAIT")
+            .map_err(|_| fail("cannot fence physical backup registrations"))?;
         let physical = source.query_one(
             "SELECT current_setting('archive_mode') <> 'off' OR EXISTS (SELECT FROM ops.backup_sets)",
             &[],
@@ -340,12 +353,14 @@ impl Recovery {
         let row = db
             .query_one(
                 "SELECT NOT EXISTS (
-                SELECT FROM control.erasure_ledger l WHERE NOT EXISTS (
+                SELECT FROM control.erasure_ledger l
+                JOIN jsonb_populate_recordset(NULL::control.erasure_journal_v2, $2) r ON r.request_id = l.request_id
+                WHERE NOT EXISTS (
                     SELECT FROM jsonb_populate_recordset(NULL::control.erasure_ledger, $1) a
                      WHERE a = l
                 )
             )",
-                &[archived],
+                &[archived, &self.records],
             )
             .map_err(|_| fail("cannot compare snapshot ledger to independent replay proof"))?;
         if !row.get::<_, bool>(0) {

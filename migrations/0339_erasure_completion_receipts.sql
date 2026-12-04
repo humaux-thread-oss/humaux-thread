@@ -54,7 +54,8 @@ DECLARE
     v_removed bigint;
 BEGIN
     IF current_user <> 'role_migration_owner'
-       OR current_database() NOT LIKE 'humaux_thread_ci_%'
+       OR NOT starts_with(current_database(), 'humaux_thread_ci_')
+       OR NOT EXISTS (SELECT FROM pg_roles WHERE rolname = session_user AND rolsuper)
        OR current_setting('listen_addresses') <> '' OR inet_server_addr() IS NOT NULL
        OR NOT EXISTS (SELECT FROM pg_database d WHERE d.datname = current_database()
                       AND shobj_description(d.oid, 'pg_database') = 'humaux-dr-01a-synthetic')
@@ -109,7 +110,8 @@ DECLARE
     v_receipt control.erasure_complete_receipts%ROWTYPE;
 BEGIN
     IF current_user <> 'role_migration_owner'
-       OR current_database() NOT LIKE 'humaux_thread_ci_%'
+       OR NOT starts_with(current_database(), 'humaux_thread_ci_')
+       OR NOT EXISTS (SELECT FROM pg_roles WHERE rolname = session_user AND rolsuper)
        OR current_setting('listen_addresses') <> '' OR inet_server_addr() IS NOT NULL
        OR NOT EXISTS (SELECT FROM pg_database d WHERE d.datname = current_database()
                       AND shobj_description(d.oid, 'pg_database') = 'humaux-dr-01a-synthetic') THEN
@@ -192,6 +194,44 @@ END;
 $$;
 ALTER FUNCTION control.complete_scratch_erasure(uuid,jsonb,uuid[],bytea,bytea,bytea) OWNER TO role_migration_owner;
 REVOKE ALL ON FUNCTION control.complete_scratch_erasure(uuid,jsonb,uuid[],bytea,bytea,bytea) FROM PUBLIC;
+
+CREATE FUNCTION control.scratch_erasure_copy_clear(p_request uuid, p_typed jsonb)
+RETURNS boolean LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog
+SET humaux.tenant_id = ''
+AS $$
+DECLARE
+    v_tenant uuid;
+    v_roots uuid[];
+BEGIN
+    IF NOT private.erasure_replay_scratch() OR jsonb_typeof(p_typed) IS DISTINCT FROM 'array' THEN
+        RETURN false;
+    END IF;
+    FOR v_tenant IN SELECT tenant_id FROM control.tenants LOOP
+        PERFORM set_config('humaux.tenant_id', v_tenant::text, true);
+        IF EXISTS (
+            SELECT FROM private.memory_records m WHERE m.tenant_id = v_tenant
+              AND p_typed @> jsonb_build_array(jsonb_build_object('kind','MEMORY','sha256',
+                    private.erasure_journal_v2_target_hash('MEMORY', m.memory_id)))
+        ) THEN
+            RETURN false;
+        END IF;
+        SELECT ARRAY(
+            SELECT e.evidence_id FROM private.evidence_objects e WHERE e.tenant_id = v_tenant
+              AND p_typed @> jsonb_build_array(jsonb_build_object('kind','EVIDENCE','sha256',
+                    private.erasure_journal_v2_target_hash('EVIDENCE', e.evidence_id)))
+        ) INTO v_roots;
+        IF cardinality(v_roots) > 0 AND NOT EXISTS (
+            SELECT FROM private.evidence_closure_pg_census(v_tenant, p_request, v_roots)
+             WHERE payload_cleared AND NOT request_fingerprint_pending
+        ) THEN
+            RETURN false;
+        END IF;
+    END LOOP;
+    RETURN true;
+END;
+$$;
+ALTER FUNCTION control.scratch_erasure_copy_clear(uuid,jsonb) OWNER TO role_migration_owner;
+REVOKE ALL ON FUNCTION control.scratch_erasure_copy_clear(uuid,jsonb) FROM PUBLIC;
 
 CREATE TRIGGER require_erasure_complete_insert
 BEFORE INSERT ON control.deletion_requests

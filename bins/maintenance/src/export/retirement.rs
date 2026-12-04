@@ -1,6 +1,6 @@
 //! `maintenance::export::retirement` — scratch authority and sealed G2 retirement evidence.
 //! Depends-on: crates=[libc, postgres, serde_json]; services=[fs(retirement registry), PostgreSQL(owner) r=[control.audit_events, control.deletion_requests, control.deletion_targets, control.erasure_retirement_proofs, control.operation_receipts, control.usage_reservations, ops.outbox] x=[control.stage_scratch_retirements], PostgreSQL(role_migration_owner), subprocess(openssl)]; env=[]; modules=[maintenance::export, maintenance::main]
-//! Called-by: [maintenance::export]
+//! Called-by: [maintenance::export, maintenance::export::recovery]
 //! Invariants: [scratch credentials and independently pinned signer; the ack binds the complete fenced set]
 //! Spec: ADR-0121 D-E.1 G2
 

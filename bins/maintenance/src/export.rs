@@ -1,8 +1,8 @@
 //! `maintenance::export` — one-shot knowledge export rehearsal (DR-01a).
-//! Depends-on: crates=[humaux-testkit, postgres, serde_json, toml, uuid]; services=[PostgreSQL(owner) r=[ops.schema_migrations, control.partition_registry, staging.contribution_candidates, control.deletion_requests, control.erasure_journal_v2, control.erasure_journal_v2_head] x=[control.partition_create_month, control.scratch_apply_identity, control.scratch_identity_checkpoint, control.scratch_identity_cutover, control.stage_scratch_erasure_checkpoint],
+//! Depends-on: crates=[humaux-testkit, postgres, serde_json, toml, uuid]; services=[PostgreSQL(owner) r=[ops.schema_migrations, control.partition_registry, staging.contribution_candidates, control.deletion_requests, control.erasure_journal_v2, control.erasure_journal_v2_head] x=[control.partition_create_month, control.scratch_apply_identity, control.scratch_identity_checkpoint, control.scratch_identity_cutover, control.stage_scratch_erasure_checkpoint], PostgreSQL(role_migration_owner) x=[control.complete_scratch_erasure, control.prune_scratch_erasure_journal, control.scratch_erasure_copy_clear],
 //!   PostgreSQL(role_maintenance) x=[control.replay_erasure_journal], subprocess(pg_dump), subprocess(pg_restore), subprocess(pg_ctl), subprocess(initdb), subprocess(humaux-maintenance), subprocess(sha256sum), subprocess(df)];
-//!   env=[HUMAUX_TEST_PG_DSN, LC_ALL, PATH, PGCONNECT_TIMEOUT, PGDATABASE, PGHOST, PGPORT, PGUSER, TZ]; modules=[maintenance::export::restricted, maintenance::export::retirement, maintenance::main]
-//! Called-by: [maintenance::export::restricted, maintenance::export::retirement, maintenance::main]
+//!   env=[HUMAUX_TEST_PG_DSN, LC_ALL, PATH, PGCONNECT_TIMEOUT, PGDATABASE, PGHOST, PGPORT, PGUSER, TZ]; modules=[maintenance::export::recovery, maintenance::export::restricted, maintenance::export::retirement, maintenance::main]
+//! Called-by: [maintenance::export::recovery, maintenance::export::restricted, maintenance::export::retirement, maintenance::main]
 //! Invariants: [source is explicitly synthetic and socket-only; scratch schema is rebuilt from the embedded migrations; publication follows fenced replay]
 //! Spec: ADR-0121 D-D, D-E, D-F, D-I
 use std::collections::{BTreeMap, BTreeSet};
@@ -462,7 +462,7 @@ fn publish_checked(args: &Args, restore: bool) -> Result<Output> {
         ));
     }
     let prune = args.0.iter().any(|word| word == "--prune-replay");
-    let complete = args.get("--complete-erasure");
+    let complete = replay.completion;
     if prune || complete.is_some() {
         let recovery = &replay.recovery;
         if !restore || active != Some(generation) || recovery.checkpoint.is_null() {
@@ -470,7 +470,13 @@ fn publish_checked(args: &Args, restore: bool) -> Result<Output> {
                 "pruning requires a VERIFIED current candidate and an authenticated archive",
             ));
         }
-        recovery.prove_all(args, &root, generation, &mut fence)?;
+        let sources = existing_private_dir(Path::new(&args.required("--recovery-source-root")?))?;
+        let source_lock =
+            File::open(&sources).map_err(|_| fail("cannot fence recovery sources"))?;
+        source_lock
+            .try_lock_shared()
+            .map_err(|_| fail("recovery source registration is changing"))?;
+        recovery.prove_all(&root, &sources, generation, &mut fence)?;
         for older in recovery.other_artifacts(generation)? {
             let candidate = root.join(format!("{older}-candidate"));
             let candidate_args = replay_artifact_args(args, older)?;
@@ -488,10 +494,8 @@ fn publish_checked(args: &Args, restore: bool) -> Result<Output> {
                 ));
             }
         }
-        recovery.prove_all(args, &root, generation, &mut fence)?;
+        recovery.prove_all(&root, &sources, generation, &mut fence)?;
         let result = if let Some(request) = complete {
-            let request = Uuid::parse_str(&request)
-                .map_err(|_| fail("invalid completion request identity"))?;
             replay.complete(&mut fence, request)?
         } else {
             json!({"outcome":"SCRATCH_PRUNED","removed":replay.prune(&mut fence)?})
@@ -800,6 +804,7 @@ struct Replay {
     records: Value,
     retirements: Option<Value>,
     recovery: recovery::Recovery,
+    completion: Option<Uuid>,
 }
 
 fn confirmation_fence(source: &mut Transaction<'_>) -> Result<()> {
@@ -849,12 +854,18 @@ impl Replay {
         let confirmations = inventory.get::<_, Vec<Uuid>>(0);
         let recovery = recovery::Recovery::read(args, root, &cutover, &confirmations)?;
         let records = recovery.reconstruct(online)?;
+        let completion = args
+            .get("--complete-erasure")
+            .map(|request| Uuid::parse_str(&request))
+            .transpose()
+            .map_err(|_| fail("invalid completion request identity"))?;
         Ok(Self {
             cutover,
             confirmations,
             records,
             retirements,
             recovery,
+            completion,
         })
     }
 
@@ -862,6 +873,31 @@ impl Replay {
         let mut txn = db
             .transaction()
             .map_err(|_| fail("cannot start scratch erasure replay"))?;
+        if let Some(request) = self.completion {
+            let targets = self
+                .records
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|row| row["request_id"] == json!(request))
+                .map(|row| &row["typed_targets"])
+                .ok_or_else(|| fail("DURABLE_JOURNAL: request is absent from the fenced chain"))?;
+            txn.batch_execute("SET LOCAL ROLE role_migration_owner")
+                .map_err(|_| fail("cannot assume scratch census owner"))?;
+            let row = txn
+                .query_one(
+                    "SELECT control.scratch_erasure_copy_clear($1,$2)",
+                    &[&request, targets],
+                )
+                .map_err(|_| fail("EFFECTIVE_COPY_CLEARANCE: scratch census unavailable"))?;
+            if !row.get::<_, bool>(0) {
+                return Err(fail(
+                    "EFFECTIVE_COPY_CLEARANCE: a supported snapshot contains authorized payload",
+                ));
+            }
+            txn.batch_execute("RESET ROLE")
+                .map_err(|_| fail("cannot leave scratch census role"))?;
+        }
         txn.query_one(
             "SELECT control.stage_scratch_erasure_checkpoint($1, $2, $3, $4, $5, $6, $7)",
             &[
@@ -949,7 +985,9 @@ impl Replay {
         ).map_err(|_| fail("cannot inspect frozen completion request"))?
             .ok_or_else(|| fail("completion request is absent"))?;
         let tenant: String = row.get(0);
-        let manifest: String = row.get(1);
+        let manifest = row
+            .get::<_, Option<String>>(1)
+            .ok_or_else(|| fail("COMMITTED_CONFIRMATION: frozen manifest absent"))?;
         let restore = recovery.inventory_digest();
         let clearance = recovery.completion_witness(request, &manifest, "copy-clearance")?;
         let drain = recovery.completion_witness(request, &manifest, "work-drain")?;
