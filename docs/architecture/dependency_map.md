@@ -9536,6 +9536,7 @@ written by:
 - (no process): `adapters::tests::coord_task_run`
 - (no process): `adapters::tests::evidence_task_runs`
 - (no process): `adapters::tests::memory_attribution`
+- (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::support::g8031_snapshot_fixture`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `gateway::tests::coordinate_task`
@@ -9871,6 +9872,7 @@ read by:
 - (no process): `adapters::tests::outbox_batch_remember`
 - (no process): `adapters::tests::phase9_exact_assessed_storage_binding`
 - (no process): `adapters::tests::private_projection_registry`
+- (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::projection_lag`
 - (no process): `adapters::tests::projection_worker`
 - (no process): `adapters::tests::rebuild`
@@ -10601,6 +10603,7 @@ written by:
 - (no process): `adapters::tests::outbox_batch_remember`
 - (no process): `adapters::tests::phase9_exact_assessed_storage_binding`
 - (no process): `adapters::tests::private_projection_registry`
+- (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::projection_claim`
 - (no process): `adapters::tests::projection_lag`
 - (no process): `adapters::tests::projection_worker`
@@ -11941,6 +11944,7 @@ read by:
 - (no process): `adapters::tests::note_history`
 - (no process): `adapters::tests::note_put`
 - (no process): `adapters::tests::note_reads`
+- (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::support::continuity_0137_cleanup`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `gateway::tests::mcp_forget`
@@ -14189,6 +14193,7 @@ written by:
 - (no process): `adapters::tests::outbox_batch_remember`
 - (no process): `adapters::tests::private_projection_registry`
 - (no process): `adapters::tests::processing_status`
+- (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::projection_claim`
 - (no process): `adapters::tests::projection_lag`
 - (no process): `adapters::tests::projection_worker`
@@ -14336,6 +14341,7 @@ written by:
 - (no process): `adapters::tests::outbox_batch_remember`
 - (no process): `adapters::tests::private_projection_registry`
 - (no process): `adapters::tests::processing_status`
+- (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::projection_claim`
 - (no process): `adapters::tests::projection_lag`
 - (no process): `adapters::tests::projection_worker`

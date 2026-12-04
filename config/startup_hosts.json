@@ -64,6 +64,21 @@
     "host_build": "2.4.4",
     "events": {"start": "SessionStart", "end": "SessionEnd"},
     "output": {"container": "hookSpecificOutput", "event": "hookEventName", "context": "additionalContext"},
+    "bind": {
+      "host_build": "2.4.4",
+      "bind_header": {
+        "name": "X-Humaux-H08-Launch", "provider_env": "OPENCODE_CONFIG", "origin_path": "/v1"
+      },
+      "frame_at_end": true,
+      "position": {"field": "messages", "message": 0, "part": 0, "role": "system"},
+      "auxiliary_system_sha256": [
+        "be50c3e28a5634a4931f2e9df93c10cc9d9f522ae07d08d3edb9e3f25e359ec4"
+      ],
+      "auxiliary_user_wrapper": [
+        "Here is the first message of the conversation:\n\n<message>\n",
+        "\n</message>\n\nReply with only the title."
+      ]
+    },
     "witness": {
       "protocol": "/v1/chat/completions",
       "messages": "messages", "parts": "content", "text_type": "text",
@@ -112,6 +127,14 @@
   "H-12": {
     "events": {"start": "SessionStart", "end": "SessionEnd"},
     "output": {"container": "hookSpecificOutput", "event": "hookEventName", "context": "additionalContext"},
+    "bind": {
+      "host_build": "2.9.0",
+      "bind_header": {
+        "name": "X-Humaux-H12-Launch", "provider_env": "KIMI_CODE_HOME", "origin_path": "/v1"
+      },
+      "prefix": "<hook_result hook_event=\"SessionStart\">\n", "suffix": "\n</hook_result>",
+      "position": {"field": "messages", "message": 2, "part": 0, "role": "user"}
+    },
     "witness": {
       "protocol": "/v1/chat/completions",
       "messages": "messages", "parts": "content", "text_type": "text",

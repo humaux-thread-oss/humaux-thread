@@ -2,7 +2,7 @@
 //!   binaries that issue or verify tokens through the production entry points.
 //! Depends-on: crates=[humaux-adapters]; services=[]; env=[]; modules=[adapters::retrieve]
 //! Called-by: [adapters::tests::evidence_sources, adapters::tests::outbox_batch_remember,
-//!   adapters::tests::private_projection_registry, adapters::tests::projection_claim, adapters::tests::projection_worker,
+//!   adapters::tests::private_projection_registry, adapters::tests::project_tree, adapters::tests::projection_claim, adapters::tests::projection_worker,
 //!   adapters::tests::recall_envelope_g23, adapters::tests::retrieve_read_your_writes,
 //!   adapters::tests::support::governance_ops, adapters::tests::support::operation_receipt_fixture]
 //! Invariants: [the key is generated at run time, never a literal, and never printed; the first install in a process
