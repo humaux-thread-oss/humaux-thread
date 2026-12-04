@@ -130,7 +130,7 @@ exec python3 -B /绝对路径/clients/startup_adapter/session_start.py --plan /�
 
 `base_path` 取同一 grant、workspace、任务的普通 Context 路径原始字节。确认基础路径已建立且 Mandatory/Pinned 可用后才设 `base_status` 为 `established`。按宿主输入的剩余补充预算填写 `supplemental_tokens`。预算未知保留 0，走显式核验。普通 Context 继续由宿主基础路径消费。新会话登记并读取一次，成功且未过期才输出 S-H2 补充段。恢复、压缩及清除的启动事件只写事件回执。`SessionEnd` 读取本会话的私有登记状态并调用 `retire`，成功后清除该状态。会话未正常结束时由服务端租约限制读位有效期。诊断写 stderr。H-01 使用对应的 host 编号和 OAuth profile，实际宿主验收由主控安排。
 
-rig 基础配置的语义召回关闭。标准 MCP、OAuth 和 Hook 握手可照常验证。要观测真实 reference，须先准备可许可的合成检索夹具，并确认 HTTP `read` 返回 `included`。语义召回不可用时保留 `HOLD`。Qwen 此轮 S-H2 模板返回 `budget_unknown`，走规则与显式入口。
+rig 默认关闭语义召回。验证补充包时，用新 rig 目录和本节对应构建执行 `bash "$rig" up "$rig_root" --startup-fixture`。该选项为合成 workspace 创建一个项目、待办任务和参考条目，经现有网关本地 embedding RPC 和 Qdrant 查询。fixture 的 Unix socket 只为该租户和随机合成查询返回固定向量，没有 provider 凭证。以 `$rig_root/startup-fixture/seed.json` 的 `task` 认领任务，以 `marker` 填启动计划的 `query`。保持启动计划与该次授权绑定。确认首次读回执为 `included` 且首请求含该 marker，再做恢复和撤权。语义召回不可用时保留 `HOLD`。Qwen 此轮 S-H2 模板返回 `budget_unknown`，走规则与显式入口。
 
 厂家配置参考：[Claude Code hooks](https://code.claude.com/docs/en/hooks)、[Codex hooks](https://developers.openai.com/codex/hooks)、[Qwen hooks](https://qwenlm.github.io/qwen-code-docs/en/users/features/hooks/) 和 [Qwen 环境变量](https://qwenlm.github.io/qwen-code-docs/en/users/configuration/settings/)。
 
