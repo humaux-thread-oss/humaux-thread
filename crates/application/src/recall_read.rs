@@ -438,7 +438,7 @@ pub struct CrossBusinessTaskLease {
 
 pub struct CrossBusinessIndexRoute<'a> {
     pub family: &'a StreamFamily,
-    pub projection_version: &'a str,
+    pub projection_version: Option<&'a str>,
     pub embedding_version: &'a str,
     pub consistency_token: Option<&'a str>,
 }
@@ -544,16 +544,28 @@ pub async fn lookup_indexed_cross_business_references(
     lookup: &CrossBusinessLookup<'_>,
     search: CrossBusinessIndexSearch<'_>,
 ) -> Result<Vec<CrossBusinessReference>, ErrorCode> {
-    if !(1..=RETRIEVAL_CANDIDATE_CAP).contains(&search.candidate_depth) {
-        return Err(ErrorCode::DependencyUnavailable);
-    }
-    let authorization = lookup.authorization.narrow(lookup.workspace)?;
     let Some(batch) = reader
         .qualify_indexed_references(lookup, &search.route)
         .await?
     else {
         return Ok(Vec::new());
     };
+    rank_indexed_cross_business_references(reader, index, async_support, lookup, search, batch)
+        .await
+}
+
+pub async fn rank_indexed_cross_business_references(
+    reader: &dyn CrossBusinessReferenceReadPort,
+    index: &dyn RecallCandidateIndexPort,
+    async_support: &dyn RecallAsyncSupport,
+    lookup: &CrossBusinessLookup<'_>,
+    search: CrossBusinessIndexSearch<'_>,
+    batch: CrossBusinessIndexedCandidates,
+) -> Result<Vec<CrossBusinessReference>, ErrorCode> {
+    if !(1..=RETRIEVAL_CANDIDATE_CAP).contains(&search.candidate_depth) {
+        return Err(ErrorCode::DependencyUnavailable);
+    }
+    let authorization = lookup.authorization.narrow(lookup.workspace)?;
     if batch.point_to_memory.is_empty() {
         return reader
             .read_ranked_indexed_references(lookup, &search.route, &batch, &[])
@@ -565,7 +577,10 @@ pub async fn lookup_indexed_cross_business_references(
     let query = index.build_candidate_query(RecallCandidateSearchRequest {
         authorization: &authorization,
         placement: search.placement,
-        projection_version: search.route.projection_version,
+        projection_version: search
+            .route
+            .projection_version
+            .ok_or(ErrorCode::DependencyUnavailable)?,
         embedding_version: search.route.embedding_version,
         limit: search.candidate_depth,
         subject_ids: &[],

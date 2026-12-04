@@ -116,7 +116,7 @@ const TOOL_SET: [ToolName; 8] = [
     ToolName::Coordinate,
 ];
 
-/// The only tool names the native MCP endpoint can expose.
+/// Tool identities. `TOOL_SET` selects the currently registered identities.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ToolName {
     Remember,
@@ -127,6 +127,7 @@ pub enum ToolName {
     Artifact,
     Code,
     Coordinate,
+    ExperienceLookup,
 }
 
 impl ToolName {
@@ -140,6 +141,7 @@ impl ToolName {
             Self::Artifact => "artifact",
             Self::Code => "code",
             Self::Coordinate => "coordinate",
+            Self::ExperienceLookup => "experience_lookup",
         }
     }
 

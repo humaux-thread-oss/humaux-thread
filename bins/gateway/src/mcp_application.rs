@@ -1,5 +1,5 @@
 //! `gateway::mcp_application` — Gateway implementation of the native MCP application port.
-//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-protocol, humaux-retrieval, humaux-telemetry, humaux-testkit, postgres, serde, serde_json, time, tokio, uuid]; services=[PostgreSQL(role_gateway) r=[private.memory_records] w=[control.w2_test_request_intervals] x=[private.publish_continuity_facet, private.register_continuity_project], HTTP(gateway)]; env=[HUMAUX_CONTINUITY_DIRECT_PREAUTH_SAME_KEY, HUMAUX_CONTINUITY_W2_BARRIER_RUN_ID, HUMAUX_CONTINUITY_W2_BARRIER_SIDE]; modules=[application::bearer, application::confirm, application::continuity, application::coordination, application::distill, application::lifecycle_execution, application::recall_read, application::remember, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::coordination, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::note, domain::source, domain::subject, gateway::bootstrap, gateway::context, gateway::continuity, gateway::guard, gateway::memory, gateway::recall, gateway::remember, protocol::mcp, protocol::mcp_catalog, retrieval::envelope, telemetry::metrics]
+//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-protocol, humaux-retrieval, humaux-telemetry, humaux-testkit, postgres, serde, serde_json, time, tokio, uuid]; services=[PostgreSQL(role_gateway) r=[private.memory_records] w=[control.w2_test_request_intervals] x=[private.publish_continuity_facet, private.register_continuity_project], HTTP(gateway)]; env=[HUMAUX_CONTINUITY_DIRECT_PREAUTH_SAME_KEY, HUMAUX_CONTINUITY_W2_BARRIER_RUN_ID, HUMAUX_CONTINUITY_W2_BARRIER_SIDE]; modules=[application::bearer, application::confirm, application::continuity, application::coordination, application::distill, application::lifecycle_execution, application::recall_read, application::remember, contracts::retrieval_config, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::coordination, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::note, domain::source, domain::subject, gateway::bootstrap, gateway::context, gateway::continuity, gateway::guard, gateway::memory, gateway::recall, gateway::remember, protocol::mcp, protocol::mcp_catalog, retrieval::envelope, telemetry::metrics]
 //! Called-by: [gateway::bootstrap, tests]
 //! Invariants: [no path mints and accepts in one call; the canonical catalog validates wire arguments before dispatch runs; a valid contract with no local implementation is denied by GatewayGuard, never silently no-op'd]
 //! Spec: Baseline §33.10; §34.0.1; §78.1; ADR-0030; ADR-0031
@@ -43,13 +43,15 @@ use humaux_application::recall_read::MemoryEnumerationParams;
 use humaux_application::recall_read::MemoryGetTarget;
 use humaux_application::recall_read::NoteEnumerationFilter;
 use humaux_application::recall_read::{
-    RecallProjectContext, StartupReferenceTarget, StartupTaskVersion, resolve_startup_reference,
+    CrossBusinessReference, RecallProjectContext, StartupReferenceTarget, StartupTaskVersion,
+    budget_experience_lookup, resolve_startup_reference,
 };
 use humaux_application::remember::{
     AtomicRememberRequest, NoteIntake, NoteReplaceOutcome, json_has_nul, parse_affects,
     parse_filter, parse_mood, parse_subject_declaration, put_note, remember as accept_remember,
     replace_note,
 };
+use humaux_contracts::retrieval_config::ExperienceLookupBudget;
 use humaux_domain::{
     affect::{AffectWriteOp, MoodHalfLife},
     audit::AuditEvent,
@@ -78,7 +80,7 @@ use humaux_protocol::{
         McpApplication, McpHttpContext, McpOperation, McpToolArguments, ToolName, ToolOutput,
         host_startup_response,
     },
-    mcp_catalog::{CanonicalCatalog, OperationDescriptor},
+    mcp_catalog::{CanonicalCatalog, OperationDescriptor, validate_experience_lookup_output},
 };
 use humaux_retrieval::envelope::PendingEnvelope;
 use humaux_telemetry::metrics::record_final_classification;
@@ -3004,6 +3006,67 @@ impl GatewayMcpApplication {
         output(value)
     }
 
+    /// Internal entry for ADR-0096. The public MCP catalogs still omit this tool.
+    pub async fn experience_lookup(
+        &self,
+        context: &McpHttpContext,
+        arguments: McpToolArguments<'_>,
+        budget: &ExperienceLookupBudget,
+        measure_tokens: impl FnMut(&[u8]) -> Option<u32> + Send,
+    ) -> Result<ToolOutput, ErrorCode> {
+        let raw_arguments = arguments.raw_json().ok_or(ErrorCode::InvalidInput)?;
+        let value = Value::Object(arguments.decoded().clone());
+        let operation = OperationDescriptor::validate_disabled_experience_lookup(&value)?;
+        let input: recall::ExperienceLookupInput =
+            serde_json::from_value(value).map_err(|_| ErrorCode::InvalidInput)?;
+        let workspace = WorkspaceId(input.workspace_id);
+        let task = input.task_id;
+        self.guard
+            .run_retrieval_read(
+                context,
+                &operation,
+                Some(workspace),
+                raw_arguments,
+                |request| async move {
+                    let runtime = self
+                        .semantic_recall
+                        .as_ref()
+                        .ok_or(ErrorCode::DependencyUnavailable)?;
+                    let charge_attempt = || {
+                        self.guard.rate_experience_lookup(
+                            context,
+                            request.authorization().tenant_id().0,
+                            task,
+                        )
+                    };
+                    let references = recall::experience_lookup(
+                        &self.context_recall_reads,
+                        runtime,
+                        &self.context_bootstrap,
+                        &request,
+                        input,
+                        budget,
+                        charge_attempt,
+                    )
+                    .await?;
+                    let items = references
+                        .into_iter()
+                        .map(experience_lookup_item)
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let value = budget_experience_lookup(
+                        budget,
+                        &items,
+                        budget.max_items(),
+                        budget.max_tokens(),
+                        measure_tokens,
+                    )?;
+                    validate_experience_lookup_output(&value)?;
+                    output(value)
+                },
+            )
+            .await
+    }
+
     async fn recall_search(
         &self,
         context: &McpHttpContext,
@@ -3844,6 +3907,24 @@ fn note_enumeration_filter(value: &Value) -> Result<NoteEnumerationFilter, Error
 
 fn rfc3339(at: OffsetDateTime) -> Result<String, ErrorCode> {
     at.format(&Rfc3339).map_err(|_| ErrorCode::Internal)
+}
+
+fn experience_lookup_item(reference: CrossBusinessReference) -> Result<Value, ErrorCode> {
+    let recorded_at = reference
+        .recorded_at
+        .format(&Rfc3339)
+        .map_err(|_| ErrorCode::Internal)?;
+    let mut source = json!({"label": "其他项目·未核验"});
+    if let Some(name) = reference.source_business {
+        source["business_name"] = json!(name);
+    }
+    Ok(json!({
+        "excerpt": reference.excerpt,
+        "recorded_at": recorded_at,
+        "source": source,
+        "verification": reference.verification,
+        "prerequisites": "前提未知",
+    }))
 }
 
 fn output(structured_content: Value) -> Result<ToolOutput, ErrorCode> {

@@ -15,7 +15,7 @@ humaux-adapters = { path = "../../crates/adapters" }
 humaux-application = { path = "../../crates/application" }
 # why: compose the guarded OAuth metadata transport behind the identity fetch port; used-by: [gateway::bootstrap]
 humaux-infra-egress = { path = "../../crates/infra-egress" }
-# why: config/feature/mechanism registries and contract types; used-by: [gateway::bootstrap, gateway::mcp_application, tests]
+# why: config/feature/mechanism registries and contract types; used-by: [gateway::bootstrap, gateway::mcp_application, gateway::recall, tests]
 humaux-contracts = { path = "../../crates/contracts" }
 # why: domain ids, errors and value types shared across layers; used-by: [gateway::auth, gateway::bootstrap, gateway::context, gateway::continuity, gateway::guard, gateway::mcp_application, gateway::memory, gateway::recall, gateway::remember, gateway::retrieval_embedding_client, tests]
 humaux-domain = { path = "../../crates/domain" }

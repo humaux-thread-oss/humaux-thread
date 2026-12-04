@@ -1226,7 +1226,7 @@ mod cross_business_reference {
             CrossBusinessIndexSearch {
                 route: CrossBusinessIndexRoute {
                     family: &family,
-                    projection_version: "v1",
+                    projection_version: Some("v1"),
                     embedding_version: "embed-v1",
                     consistency_token,
                 },
@@ -1339,7 +1339,7 @@ mod cross_business_reference {
                 );
                 let route = CrossBusinessIndexRoute {
                     family: &family,
-                    projection_version: "v1",
+                    projection_version: Some("v1"),
                     embedding_version: "embed-v1",
                     consistency_token: None,
                 };
@@ -1462,6 +1462,35 @@ mod cross_business_reference {
                     search_indexed(&runtime, &pool, &w, &lookup, &index, Some(&token)).unwrap_err(),
                     ErrorCode::ProjectionLag,
                     "an eligible write in the authenticated overlay is absent from the candidate batch"
+                );
+                let family = StreamFamily::new(
+                    TenantId(w.tenant),
+                    "workspace",
+                    w.workspace,
+                    "knowledge",
+                    "ingest",
+                );
+                let unserved = CrossBusinessIndexRoute {
+                    family: &family,
+                    projection_version: None,
+                    embedding_version: "embed-v1",
+                    consistency_token: Some(&token),
+                };
+                let unserved_batch = runtime
+                    .block_on(pool.qualify_indexed_references(&lookup, &unserved))
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(
+                    runtime
+                        .block_on(pool.read_ranked_indexed_references(
+                            &lookup,
+                            &unserved,
+                            &unserved_batch,
+                            &[]
+                        ))
+                        .unwrap_err(),
+                    ErrorCode::ProjectionLag,
+                    "a missing serving version cannot hide an unranked eligible write"
                 );
                 register_point(&mut owner, &w, w.unrelated, w.unrelated);
                 index.advance_checkpoint = Some((db.dsn(), w.tenant));
