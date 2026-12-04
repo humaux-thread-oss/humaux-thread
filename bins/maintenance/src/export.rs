@@ -1,5 +1,5 @@
 //! `maintenance::export` — one-shot knowledge export rehearsal (DR-01a).
-//! Depends-on: crates=[humaux-testkit, postgres, serde_json, toml, uuid]; services=[PostgreSQL(owner) r=[ops.schema_migrations, control.partition_registry, staging.contribution_candidates, control.deletion_requests, control.erasure_journal_v2, control.erasure_journal_v2_head] w=[control.erasure_replay_checkpoint] x=[control.partition_create_month, control.scratch_apply_identity, control.scratch_identity_checkpoint, control.scratch_identity_cutover],
+//! Depends-on: crates=[humaux-testkit, postgres, serde_json, toml, uuid]; services=[PostgreSQL(owner) r=[ops.schema_migrations, control.partition_registry, staging.contribution_candidates, control.deletion_requests, control.erasure_journal_v2, control.erasure_journal_v2_head] x=[control.partition_create_month, control.scratch_apply_identity, control.scratch_identity_checkpoint, control.scratch_identity_cutover, control.stage_scratch_erasure_checkpoint],
 //!   PostgreSQL(role_maintenance) x=[control.replay_erasure_journal], subprocess(pg_dump), subprocess(pg_restore), subprocess(pg_ctl), subprocess(initdb), subprocess(humaux-maintenance), subprocess(sha256sum), subprocess(df)];
 //!   env=[HUMAUX_TEST_PG_DSN, LC_ALL, PATH, PGCONNECT_TIMEOUT, PGDATABASE, PGHOST, PGPORT, PGUSER, TZ]; modules=[maintenance::export::restricted, maintenance::main]
 //! Called-by: [maintenance::export::restricted, maintenance::main]
@@ -759,11 +759,8 @@ impl Replay {
         let mut txn = db
             .transaction()
             .map_err(|_| fail("cannot start scratch erasure replay"))?;
-        txn.execute(
-            "INSERT INTO control.erasure_replay_checkpoint
-                (singleton, backup_generation, backup_record_no, backup_sha256,
-                 cutover_generation, cutover_record_no, cutover_sha256, confirmations)
-             VALUES (true, $1, $2, $3, $4, $5, $6, $7)",
+        txn.query_one(
+            "SELECT control.stage_scratch_erasure_checkpoint($1, $2, $3, $4, $5, $6, $7)",
             &[
                 &backup.0,
                 &backup.1,

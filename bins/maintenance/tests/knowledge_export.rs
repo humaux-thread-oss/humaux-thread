@@ -1,7 +1,7 @@
 //! `maintenance::tests::knowledge_export` — validate a logical export with a fresh, networkless PG19 fixture.
 //! Depends-on: crates=[humaux-adapters, humaux-application, postgres, tokio, uuid]; services=[PostgreSQL(owner) r=[control.deletion_requests, control.dr_identity_head, control.email_challenges, control.erasure_journal_v2, control.sessions, control.tenants, ops.email_outbox, private.conversations, private.memory_records, private.messages]
 //!   w=[control.api_keys, control.confirm_tokens, control.credential_pepper_state, control.dr_identity_journal, control.erasure_journal_v2, control.memberships, control.private_reasoning_domains, control.tenants, control.user_emails, control.users, control.workspace_memberships, control.workspaces, private.conversations, private.evidence_objects, private.memory_evidence, private.memory_records, private.messages]
-//!   x=[control.import_scratch_credential_projection, control.scratch_apply_identity, control.scratch_identity_checkpoint, control.scratch_identity_cutover], PostgreSQL(role_gateway) x=[control.deletion_request_accept, control.deletion_request_freeze], subprocess(docker)];
+//!   x=[control.import_scratch_credential_projection, control.scratch_apply_identity, control.scratch_identity_checkpoint, control.scratch_identity_cutover, control.stage_scratch_erasure_checkpoint], PostgreSQL(role_gateway) x=[control.deletion_request_accept, control.deletion_request_freeze], subprocess(docker)];
 //!   env=[CARGO_BIN_EXE_humaux-maintenance]; modules=[adapters::email, adapters::login_repo, adapters::postgres, application::auth, application::login]
 //! Called-by: [cargo-test]
 //! Invariants: [the test uses only synthetic data and an ephemeral networkless container]
@@ -726,6 +726,8 @@ test "$(cat "$root/output/current/VERIFIED")" = synthetic-previous
 test "$(find "$root/output" -name VERIFIED)" = "$root/output/previous/VERIFIED"
 printf 'publication: old current pointer and marker preserved\n'
 
+refuse 'ERASURE_REPLAY_REQUIRES_SCRATCH' psql -Xqv ON_ERROR_STOP=1 -c \
+    "SELECT control.stage_scratch_erasure_checkpoint(NULL, NULL, NULL, NULL, NULL, NULL, ARRAY[]::uuid[])"
 psql -Xqv ON_ERROR_STOP=1 <<'SQL'
 UPDATE control.credential_pepper_state SET rehash_open=false WHERE id;
 UPDATE control.tenants SET state='ACTIVE' WHERE name='synthetic-a';
