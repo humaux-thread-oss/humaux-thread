@@ -1,7 +1,7 @@
 //! `adapters::read_gate` — the one home of the final read gate: the all-backing-evidence closure (`readable_memory_ids`) and the
 //!   `memory.get` / `memory.enumerate` materializers that read only through it.
-//! Depends-on: crates=[humaux-domain, sqlx]; services=[PostgreSQL(any) r=[private.evidence_objects, private.memory_evidence, private.memory_records]]; env=[]; modules=[domain::error, domain::identity, domain::ids]
-//! Called-by: [adapters::context_repo, adapters::continuity_read, adapters::contribution_entry_repo, adapters::exact_census, adapters::forget_repo, adapters::memory_governance_repo, adapters::operation_receipt, adapters::read_materialize]
+//! Depends-on: crates=[humaux-domain, sqlx]; services=[PostgreSQL(any) r=[ops.memory_lifecycle_events, private.distill_candidates, private.evidence_affects, private.evidence_edges, private.evidence_objects, private.memory_affects, private.memory_evidence, private.memory_records]]; env=[]; modules=[domain::error, domain::identity, domain::ids]
+//! Called-by: [adapters::applicability_repo, adapters::context_repo, adapters::continuity_read, adapters::contribution_entry_repo, adapters::exact_census, adapters::forget_repo, adapters::memory_governance_repo, adapters::operation_receipt, adapters::read_materialize]
 //! Invariants: [a Memory is readable only when all six conjuncts hold: (1) tenant, the Memory row and each Evidence
 //!   row are read under the caller's tenant_id and RLS (§6.1.1); (2) visibility, `identity::can_read` over the
 //!   Memory's own descriptor (§6.1.1); (3) lifecycle selection, one bound `Lifecycle` (ADR-0067 D-J2); (4) subject
@@ -160,4 +160,104 @@ pub(crate) fn visibility_from_row(
         user_id,
         workspace_id,
     })
+}
+
+// ADR-0096 D-D and the startup closure read traverse the same backing edges.
+pub(crate) const BACKING_CLOSURE_SQL: &str = r#"
+WITH RECURSIVE roots(id) AS (SELECT unnest($2::uuid[])), seeds(root, is_memory, id) AS (
+    SELECT id, $3::boolean, id FROM roots
+    UNION ALL
+    SELECT roots.id, true, m.memory_id
+    FROM roots JOIN private.memory_evidence me ON me.evidence_id = roots.id
+    JOIN private.memory_records m ON m.memory_id = me.memory_id
+    WHERE NOT $3 AND m.tenant_id = $1 AND m.status = 'active'
+), closure(root, is_memory, id) AS (
+    SELECT * FROM seeds
+    UNION
+    SELECT c.root, parent.is_memory, parent.id
+    FROM closure c
+    CROSS JOIN LATERAL (
+        SELECT false, me.evidence_id FROM private.memory_evidence me
+        WHERE c.is_memory AND me.memory_id = c.id
+        UNION ALL
+        SELECT true, e.memory_id FROM ops.memory_lifecycle_events e
+        WHERE c.is_memory AND e.tenant_id = $1 AND e.replacement_memory_id = c.id
+          AND e.op = 'SUPERSEDE' AND e.reason_code = 'USER_CORRECTION'
+        UNION ALL
+        SELECT true, m.note_id FROM private.memory_records m
+        WHERE c.is_memory AND m.tenant_id = $1 AND m.memory_id = c.id
+          AND m.note_id <> c.id
+        UNION ALL
+        SELECT true, predecessor.memory_id FROM private.memory_records current_version
+        JOIN private.memory_records predecessor ON predecessor.superseded_by = current_version.memory_id
+          AND predecessor.tenant_id = $1 AND predecessor.note_id = current_version.note_id
+        WHERE c.is_memory AND current_version.tenant_id = $1 AND current_version.memory_id = c.id
+        UNION ALL
+        SELECT false, e.parent_evidence_id FROM private.evidence_edges e
+        WHERE NOT c.is_memory AND e.child_evidence_id = c.id
+        UNION ALL
+        SELECT false, source.source_evidence_id
+        FROM private.evidence_objects confirmed
+        LEFT JOIN LATERAL (
+            SELECT candidate.source_evidence_id
+            FROM private.memory_evidence link
+            JOIN private.distill_candidates candidate
+              ON candidate.tenant_id = $1 AND candidate.confirmed_memory_id = link.memory_id
+             AND candidate.state = 'CONFIRMED'
+            WHERE link.evidence_id = confirmed.evidence_id AND link.role = 'PRIMARY'
+        ) source ON true
+        WHERE NOT c.is_memory AND confirmed.tenant_id = $1
+          AND confirmed.evidence_id = c.id AND confirmed.origin_class = 'UserConfirmed'
+    ) parent(is_memory, id)
+)
+"#;
+
+pub(crate) async fn safe_reuse_memory_ids(
+    txn: &mut Txn<'_>,
+    authorization: &impl ReadAuthorization,
+    ids: &[Uuid],
+) -> Result<HashSet<Uuid>, ErrorCode> {
+    if ids.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let sql = format!(
+        r#"
+        {BACKING_CLOSURE_SQL}
+        SELECT c.root,
+               COALESCE(m.visibility_class, e.visibility_class) AS visibility_class,
+               COALESCE(m.visibility_user_id, e.visibility_user_id) AS visibility_user_id,
+               COALESCE(m.visibility_workspace_id, e.visibility_workspace_id) AS visibility_workspace_id,
+               CASE WHEN c.is_memory THEN
+                   m.memory_id IS NOT NULL
+                   AND EXISTS (SELECT 1 FROM private.memory_evidence me WHERE me.memory_id = c.id)
+                   AND NOT EXISTS (SELECT 1 FROM private.memory_affects a
+                                   WHERE a.tenant_id = $1 AND a.memory_id = c.id)
+               ELSE
+                   COALESCE(e.data_class IN ('PUBLIC', 'INTERNAL', 'PRIVATE'), false)
+                   AND NOT EXISTS (SELECT 1 FROM private.evidence_affects a
+                                   WHERE a.tenant_id = $1 AND a.evidence_id = c.id)
+               END AS safe
+        FROM closure c
+        LEFT JOIN private.memory_records m
+          ON c.is_memory AND m.tenant_id = $1 AND m.memory_id = c.id
+        LEFT JOIN private.evidence_objects e
+          ON NOT c.is_memory AND e.tenant_id = $1 AND e.evidence_id = c.id
+        "#,
+    );
+    let rows = sqlx::query(&sql)
+        .bind(authorization.read_gate_scope().tenant_id().0)
+        .bind(ids)
+        .bind(true)
+        .fetch_all(&mut **txn)
+        .await
+        .map_err(|_| ErrorCode::DependencyUnavailable)?;
+    let mut safe: HashSet<_> = ids.iter().copied().collect();
+    for row in rows {
+        if !row.get::<bool, _>("safe")
+            || !visibility_readable(authorization, &visibility_from_row(&row)?)
+        {
+            safe.remove(&row.get::<Uuid, _>("root"));
+        }
+    }
+    Ok(safe)
 }
