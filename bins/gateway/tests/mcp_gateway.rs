@@ -8297,6 +8297,100 @@ fn context_startup_oauth_recheck_matches_guard() {
     });
 }
 
+#[test]
+#[ignore = "lane(a:request_guard) requires isolated PostgreSQL"]
+fn context_startup_oauth_recheck_uses_one_snapshot() {
+    run_db_fixture::<Fixture, _>("h1c_oauth_snapshot", |mut handle| {
+        let keys =
+            Arc::new(humaux_application::signed_token::TokenKeys::new(vec![63; 32], None).unwrap());
+        let runtime = handle.rt.handle().clone();
+        let pool = runtime.block_on(handle.fresh_runtime()).unwrap();
+        let (grant, client, bearer) =
+            runtime.block_on(issue_recall_test_grant(&handle, &pool, &keys));
+        let token = bearer.strip_prefix("Bearer ").unwrap();
+        let workspace = WorkspaceId(handle.workspace_id);
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let scope = runtime
+                .block_on(guard_oauth_verdict(&pool, &keys, token, workspace))
+                .unwrap();
+            let set_membership = "UPDATE control.workspace_memberships SET state=$1
+                 WHERE tenant_id=$2 AND workspace_id=$3 AND user_id=$4";
+            let tenant = handle.tenant_id;
+            let user = handle.user_id;
+            assert_eq!(
+                handle
+                    .admin
+                    .execute(
+                        set_membership,
+                        &[&"SUSPENDED", &tenant, &workspace.0, &user]
+                    )
+                    .unwrap(),
+                1
+            );
+            assert_eq!(
+                runtime.block_on(in_txn_oauth_verdict(&pool, &keys, token, &scope, workspace)),
+                Err(ErrorCode::Forbidden),
+                "before the commit: active grant with suspended workspace"
+            );
+
+            let mut observer = handle.owner_client().unwrap();
+            let mut writer = handle.admin.transaction().unwrap();
+            writer
+                .batch_execute("LOCK TABLE control.workspace_memberships IN ACCESS EXCLUSIVE MODE")
+                .unwrap();
+            let blocker = writer
+                .query_one("SELECT pg_backend_pid()", &[])
+                .unwrap()
+                .get(0);
+            let pending = runtime.spawn({
+                let (pool, keys, token, scope) =
+                    (pool.clone(), keys.clone(), token.to_owned(), scope.clone());
+                async move { in_txn_oauth_verdict(&pool, &keys, &token, &scope, workspace).await }
+            });
+            wait_for_gateway_blocked_by(&mut observer, blocker)
+                .expect("final recheck reached the held workspace table");
+            assert_eq!(
+                writer
+                    .execute(set_membership, &[&"ACTIVE", &tenant, &workspace.0, &user])
+                    .unwrap(),
+                1
+            );
+            assert!(
+                writer
+                    .query_one(
+                        "SELECT control.oauth_grant_revoke($1, 'USER_REQUEST')",
+                        &[&grant]
+                    )
+                    .unwrap()
+                    .get::<_, bool>(0)
+            );
+            writer.commit().unwrap();
+
+            let during = runtime.block_on(async {
+                tokio::time::timeout(Duration::from_secs(5), pending)
+                    .await
+                    .unwrap()
+                    .unwrap()
+            });
+            let after =
+                runtime.block_on(in_txn_oauth_verdict(&pool, &keys, token, &scope, workspace));
+            assert_eq!(
+                after,
+                Err(ErrorCode::Unauthorized),
+                "after the commit: revoked grant with active workspace"
+            );
+            assert!(
+                matches!(during, Err(ErrorCode::Forbidden | ErrorCode::Unauthorized)),
+                "one snapshot must deny; only a pre-commit grant mixed with post-commit membership admits: {during:?}"
+            );
+        }));
+        remove_fixture_oauth_grant(&mut handle, grant, &client);
+        if let Err(panic) = run {
+            std::panic::resume_unwind(panic);
+        }
+    });
+}
+
 async fn check_startup_oauth_equivalence(
     handle: &Handle,
     pool: &RuntimeDbPool,
