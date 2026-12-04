@@ -3118,15 +3118,16 @@ fn assert_owner_completion_boundary(h: &mut Handle, request: Uuid, pending: bool
             "UPDATE control.deletion_requests SET state=$2,completed_at=clock_timestamp() WHERE deletion_request_id=$1",
             &[&request,&state],
         );
-        if pending {
+        if pending || state == "COMPLETED" {
             let denial = outcome
                 .as_ref()
                 .err()
                 .and_then(postgres::Error::as_db_error);
+            let detail = (!pending).then_some("SECOND_RECEIPT_PROOF_MISSING");
             assert_eq!(
                 denial.map(|e| (e.code().code(), e.message(), e.detail())),
-                Some(("23514", "deletion request cannot be completed", None)),
-                "pending census must reject actual owner UPDATE to {state}"
+                Some(("23514", "deletion request cannot be completed", detail)),
+                "owner UPDATE to {state} must honor fingerprint and second-receipt proofs"
             );
         } else {
             assert_eq!(
