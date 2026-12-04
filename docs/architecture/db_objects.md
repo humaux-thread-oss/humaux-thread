@@ -2015,6 +2015,7 @@ read by:
 
 written by:
 - (no process): `gateway::tests::mcp_forget`
+- (no process): `maintenance::tests::restore_erasure`
 
 executed by:
 

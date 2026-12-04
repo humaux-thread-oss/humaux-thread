@@ -1142,6 +1142,12 @@ fn scratch_client(root: &Path, role: &str) -> postgres::Client {
     .unwrap()
 }
 
+fn sync_backup_receipt(path: &Path, source: &Fixture, owner: &mut postgres::Client) {
+    write_pre_synced_record(path, &pending(source)[0]);
+    assert!(sweep_journal(path));
+    assert_eq!(ledger_count(owner), 1);
+}
+
 fn purge_replay_source(path: &Path, source: &Fixture, claims: &[&ConfirmationClaim]) {
     assert!(sweep_journal(path));
     // dep: PostgreSQL(role_maintenance) — use the live historical purge before restoring the older snapshot.
@@ -1334,7 +1340,7 @@ fn replay_checkpoint(owner: &mut postgres::Client) -> Json {
         .get(0)
 }
 
-fn assert_late_replay_rollback(
+fn assert_late_rollback(
     owner: &mut postgres::Client,
     replay: &mut postgres::Client,
     records: &Json,
@@ -1410,9 +1416,7 @@ fn erasure_pg19_replay_v2_inner() {
         prefix_memory,
     );
     accept(&source, &prefix);
-    write_pre_synced_record(Path::new(&path), &pending(&source)[0]);
-    assert!(sweep_journal(Path::new(&path)));
-    assert_eq!(ledger_count(&mut owner), 1);
+    sync_backup_receipt(Path::new(&path), &source, &mut owner);
     let backup = journal_head(&mut owner);
     write_replay_snapshot(&dump);
 
@@ -1468,7 +1472,7 @@ fn erasure_pg19_replay_v2_inner() {
     );
 
     assert_snapshot_receipt_conflict(&mut scratch, &mut replay, &records, ids[0]);
-    assert_late_replay_rollback(
+    assert_late_rollback(
         &mut scratch,
         &mut replay,
         &records,
