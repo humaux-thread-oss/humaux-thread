@@ -1,17 +1,17 @@
 //! `adapters::read_materialize` — Final PostgreSQL body materialization after authorization and token-ledger
 //!   validation.
-//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, humaux-projection, humaux-retrieval, serde_json, sha2, sqlx, time]; services=[PostgreSQL(role_gateway) r=[coord.task_customer_bindings, coord.task_runs, coord.tasks, coord.workspace_unfiled_projects, ops.jobs, ops.outbox, private.events, private.evidence_objects, private.evidence_subjects, private.evidence_task_runs, private.identity_note_materializations, private.memory_evidence, private.memory_records, private.memory_subjects, private.note_heads, private.memory_text_v, private.project_subject_relations, private.subject_relations, private.subject_roles, private.subjects, projection.stream_log] x=[private.cross_business_reference_sources, private.declared_project_visible, private.memory_in_project, private.read_project_rollup]]; env=[]; modules=[adapters::context_repo, adapters::postgres, adapters::read_gate, adapters::retrieve, adapters::selection_repo, adapters::stream_repo, application::recall_read, domain::affect_read, domain::authority, domain::error, domain::identity, domain::ids, domain::memory, domain::note, domain::selection, domain::subject, projection::serving, projection::stream, retrieval::completeness, retrieval::envelope, retrieval::signals]
+//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, humaux-projection, humaux-retrieval, serde_json, sha2, sqlx, time]; services=[PostgreSQL(role_gateway) r=[coord.task_customer_bindings, coord.task_runs, coord.tasks, coord.workspace_unfiled_projects, ops.jobs, ops.outbox, private.events, private.evidence_objects, private.evidence_subjects, private.evidence_task_runs, private.identity_note_materializations, private.memory_evidence, private.memory_records, private.memory_subjects, private.note_heads, private.memory_text_v, private.project_subject_relations, private.subject_relations, private.subject_roles, private.subjects, projection.stream_log] x=[private.cross_business_reference_sources, private.declared_project_visible, private.memory_in_project, private.read_project_rollup]]; env=[]; modules=[adapters::context_repo, adapters::postgres, adapters::private_projection_registry, adapters::read_gate, adapters::retrieve, adapters::selection_repo, adapters::stream_repo, application::recall_read, domain::affect_read, domain::authority, domain::error, domain::identity, domain::ids, domain::memory, domain::note, domain::selection, domain::subject, projection::serving, projection::stream, retrieval::completeness, retrieval::envelope, retrieval::signals]
 //! Called-by: [adapters::affect_repo, adapters::applicability_repo, adapters::context_repo, adapters::continuity_read, adapters::exact_census, adapters::grep_repo, adapters::operation_receipt, adapters::retrieve, gateway::bootstrap, tests]
 //! Invariants: [read-only on role_gateway under RLS; an invisible or unknown source is NotFound/Forbidden, never
 //!   partially materialized; a PG error is DependencyUnavailable; the recall/context entry points take no
 //!   [`Lifecycle`] and always run [`Lifecycle::CURRENT`] (ADR-0067 D-J2)]
 //! Spec: §9; §21.5; §23.3; ADR-0067 D-J2; ADR-0111 D-A/D-C/D-D
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use humaux_application::recall_read::{
-    CrossBusinessCandidates, CrossBusinessLookup, CrossBusinessReference,
-    CrossBusinessReferenceReadPort,
+    CrossBusinessCandidates, CrossBusinessIndexRoute, CrossBusinessIndexedCandidates,
+    CrossBusinessLookup, CrossBusinessReference, CrossBusinessReferenceReadPort,
 };
 use humaux_domain::affect_read::AffectReadFilter;
 use humaux_domain::authority::MemoryId;
@@ -31,6 +31,7 @@ use sqlx::types::time::OffsetDateTime;
 
 use crate::context_repo::{set_authorization_local, visibility_from_row};
 use crate::postgres::RuntimeDbPool;
+use crate::private_projection_registry::read_private_memory_points_in_txn;
 use crate::read_gate::{
     BACKING_CLOSURE_SQL, ReadAuthorization, readable_memory_ids, visibility_readable,
 };
@@ -143,6 +144,16 @@ pub(crate) async fn startup_customer_in_txn(
     context: RecallProjectContext,
     declared_subjects: &[SubjectId],
 ) -> Result<Option<(StartupReferenceTarget, Option<String>, CustomerContext)>, ErrorCode> {
+    resolve_startup_customer_in_txn(txn, authorization, context, declared_subjects, None).await
+}
+
+async fn resolve_startup_customer_in_txn(
+    txn: &mut Txn<'_>,
+    authorization: &AuthorizationScope,
+    context: RecallProjectContext,
+    declared_subjects: &[SubjectId],
+    missing_target: Option<ErrorCode>,
+) -> Result<Option<(StartupReferenceTarget, Option<String>, CustomerContext)>, ErrorCode> {
     let tenant = authorization.tenant_id().0;
     let workspaces: Vec<_> = authorization
         .allowed_workspace_ids()
@@ -152,15 +163,15 @@ pub(crate) async fn startup_customer_in_txn(
     let row = sqlx::query(
         r#"
         SELECT target.project_id, t.title, t.task_project_version, t.customer_binding_version,
-               b.customer_subject_id, b.identity_subject_ids, b.customer_role_subject_ids
+               b.customer_subject_id, b.identity_subject_ids, b.customer_role_subject_ids,
+               (b.task_id IS NULL OR (b.confirmed_project_id = target.project_id
+                                    AND b.binding_version = t.customer_binding_version)) IS TRUE AS binding_current
         FROM (SELECT $2::uuid AS task_id, $3::uuid AS project_id) request
         LEFT JOIN coord.tasks t ON t.tenant_id = $1 AND t.task_id = request.task_id
         LEFT JOIN coord.task_customer_bindings b ON b.tenant_id = t.tenant_id AND b.task_id = t.task_id
         CROSS JOIN LATERAL (SELECT COALESCE(t.project_id, request.project_id) AS project_id) target
         WHERE (request.task_id IS NULL OR t.project_id IS NOT NULL)
           AND (request.project_id IS NULL OR request.project_id = target.project_id)
-          AND (b.task_id IS NULL OR (b.confirmed_project_id = target.project_id
-                                  AND b.binding_version = t.customer_binding_version))
           AND private.declared_project_visible($1, target.project_id, $4)
           AND NOT EXISTS (SELECT 1 FROM coord.workspace_unfiled_projects u
                           WHERE u.tenant_id = $1 AND u.project_id = target.project_id)
@@ -174,8 +185,11 @@ pub(crate) async fn startup_customer_in_txn(
     .await
     .map_err(|_| ErrorCode::DependencyUnavailable)?;
     let Some(row) = row else {
-        return Ok(None);
+        return missing_target.map_or(Ok(None), Err);
     };
+    if !row.get::<bool, _>("binding_current") {
+        return Ok(None);
+    }
     let binding = StartupBindingRow {
         target: StartupReferenceTarget {
             project_id: row.get("project_id"),
@@ -426,7 +440,7 @@ async fn cross_business_lookup_target(
         return Err(ErrorCode::Forbidden);
     }
     set_authorization_local(txn, &authorization).await?;
-    let resolved = startup_customer_in_txn(
+    let resolved = resolve_startup_customer_in_txn(
         txn,
         &authorization,
         RecallProjectContext {
@@ -434,6 +448,7 @@ async fn cross_business_lookup_target(
             task_id: Some(lookup.task_id),
         },
         lookup.declared_subjects,
+        Some(ErrorCode::Forbidden),
     )
     .await?;
     Ok(resolved.map(|(target, _, customer)| (authorization, target, customer)))
@@ -500,6 +515,48 @@ impl RuntimeDbPool {
 
 #[async_trait::async_trait]
 impl CrossBusinessReferenceReadPort for RuntimeDbPool {
+    async fn qualify_indexed_references(
+        &self,
+        lookup: &CrossBusinessLookup<'_>,
+        route: &CrossBusinessIndexRoute<'_>,
+    ) -> Result<Option<CrossBusinessIndexedCandidates>, ErrorCode> {
+        let mut txn = self.begin_cross_business_read().await?;
+        let Some(target) = cross_business_lookup_target(&mut txn, lookup).await? else {
+            return Ok(None);
+        };
+        let points = read_private_memory_points_in_txn(
+            &mut txn,
+            &target.0,
+            route.family,
+            route.projection_version,
+            route.embedding_version,
+            None,
+        )
+        .await
+        .map_err(|_| ErrorCode::DependencyUnavailable)?;
+        let ids: Vec<_> = points
+            .iter()
+            .map(|point| point.memory_id.0)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let sources = cross_business_sources_in_txn(&mut txn, lookup, &target, &ids, &[]).await?;
+        txn.commit()
+            .await
+            .map_err(|_| ErrorCode::DependencyUnavailable)?;
+        Ok(Some(CrossBusinessIndexedCandidates {
+            point_to_memory: points
+                .into_iter()
+                .filter(|point| sources.contains_key(&point.memory_id.0))
+                .map(|point| (point.point_id.as_uuid(), point.memory_id.0))
+                .collect(),
+            candidates: CrossBusinessCandidates {
+                target: target.1,
+                eligible_ids: sources.into_keys().collect(),
+            },
+        }))
+    }
+
     async fn qualify_before_ranking(
         &self,
         lookup: &CrossBusinessLookup<'_>,

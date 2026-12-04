@@ -1,5 +1,5 @@
 //! `adapters::tests::project_tree` — M18 project-move gates (G-M18-4, G-M18-5) and the 0281 channel-facet preservation proof, on the exact doors and the Rust adapter.
-//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-projection, humaux-testkit, postgres, serde_json, sqlx, tokio, toml, uuid]; services=[PostgreSQL(owner) r=[control.audit_events, private.continuity_projects, private.memory_applicability, private.memory_records, private.project_facets] w=[control.api_keys, control.memberships, control.private_reasoning_domains, control.sessions, control.tenants, control.users, control.workspace_memberships, control.workspaces, coord.task_customer_bindings, coord.tasks, private.continuity_projects, private.cross_business_pair_policy, private.evidence_objects, private.memory_applicability, private.memory_evidence, private.memory_projects, private.memory_records, private.memory_subjects, private.project_facets, private.project_subject_relations, private.subject_roles, private.subjects, projection.private_memory_points], PostgreSQL(role_gateway) x=[private.project_ancestors, private.project_move, private.project_subtree, private.read_project_rollup, private.set_cross_business_pair_policy, private.set_project_channel]]; env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::affect_repo, adapters::attribution_repo, adapters::coord_tree_repo, adapters::memory_repo, adapters::postgres, adapters::retrieve, adapters::tests::support::project_tree_fixture, adapters::tests::support::throwaway_db, application::recall_read, domain::continuity, domain::error, domain::identity, domain::ids, domain::project_tree, humaux-testkit, projection::serving]
+//! Depends-on: crates=[async-trait, humaux-adapters, humaux-application, humaux-domain, humaux-projection, humaux-retrieval, humaux-testkit, postgres, serde_json, sqlx, tokio, toml, uuid]; services=[PostgreSQL(owner) r=[control.audit_events, private.continuity_projects, private.memory_applicability, private.memory_records, private.project_facets] w=[control.api_keys, control.memberships, control.private_reasoning_domains, control.sessions, control.tenants, control.users, control.workspace_memberships, control.workspaces, coord.task_customer_bindings, coord.tasks, private.continuity_projects, private.cross_business_pair_policy, private.evidence_objects, private.memory_applicability, private.memory_evidence, private.memory_projects, private.memory_records, private.memory_subjects, private.project_facets, private.project_subject_relations, private.subject_roles, private.subjects, projection.private_memory_points], PostgreSQL(role_gateway) x=[private.project_ancestors, private.project_move, private.project_subtree, private.read_project_rollup, private.set_cross_business_pair_policy, private.set_project_channel]]; env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::affect_repo, adapters::attribution_repo, adapters::coord_tree_repo, adapters::memory_repo, adapters::postgres, adapters::retrieve, adapters::tests::support::project_tree_fixture, adapters::tests::support::throwaway_db, application::recall_read, application::retrieve, domain::continuity, domain::error, domain::identity, domain::ids, domain::project_tree, humaux-testkit, projection::dense, projection::serving, retrieval::request]
 //! Called-by: [cargo-test]
 //! Invariants: [§80.1 exact counts/sets; lock witnesses fix concurrency ordering; missing inputs fail]
 //! Spec: Baseline §30; §46.1; §78.2; §79.2; §80.1; ADR-0101
@@ -420,16 +420,30 @@ mod cross_business_reference {
     use humaux_adapters::postgres::RuntimeDbPool;
     use humaux_adapters::retrieve::RecallStoreFactory;
     use humaux_application::recall_read::{
-        CrossBusinessCandidates, CrossBusinessLookup, CrossBusinessReferenceReadPort,
-        RecallHydrationReadPort, RecallProjectContext,
+        BoxFuture, CrossBusinessCandidates, CrossBusinessIndexRoute, CrossBusinessIndexSearch,
+        CrossBusinessLookup, CrossBusinessReference, CrossBusinessReferenceReadPort,
+        DenseLegFailure, PreparedCandidateQuery, PreparedDenseQuery, RecallAsyncSupport,
+        RecallCandidate, RecallCandidateIndexPort, RecallCandidateSearchRequest, RecallDiagnostic,
+        RecallHydrationReadPort, RecallIndexPermit, RecallPlacement, RecallPoint,
+        RecallProjectContext, RecallQueryLogJob, RecallQueryLogPort, RerankAnswer,
+        SparseLegFailure, VisibleIndexRead, lookup_indexed_cross_business_references,
     };
+    use humaux_application::retrieve::prepare_request;
     use humaux_domain::{
+        error::ErrorCode,
         identity::{AuthorizationScope, BoundedSet, PrincipalId},
         ids::{TenantId, UserId, WorkspaceId},
     };
-    use humaux_projection::serving::StreamFamily;
+    use humaux_projection::{dense::DenseQueryFilter, serving::StreamFamily};
+    use humaux_retrieval::request::{RetrievalIntent, resolve_registered_retrieval_profile};
     use humaux_testkit::{DbFixtureSkipReason, DbIntegrationFixture, run_db_fixture};
     use postgres::{Client, NoTls, error::SqlState};
+    use sqlx::Connection;
+    use std::{
+        collections::{BTreeMap, BTreeSet},
+        sync::{Arc, Mutex},
+        time::Duration,
+    };
     use uuid::Uuid;
 
     use super::throwaway_db;
@@ -909,12 +923,7 @@ mod cross_business_reference {
             task_id: Some(w.b.task),
         };
         for id in [w.a_practice, w.b_practice] {
-            owner.execute("INSERT INTO projection.private_memory_points
-                (point_id,tenant_id,scope_kind,scope_id,domain,projection_kind,projection_version,embedding_version,memory_id,source_updated_at,body_sha256)
-                SELECT $1,$2,'workspace',$3,'knowledge','ingest','v1','embed-v1',memory_id,
-                       updated_at,sha256(convert_to(content::text,'UTF8'))
-                FROM private.memory_records WHERE tenant_id=$2 AND memory_id=$1",
-                &[&id,&w.tenant,&w.workspace]).unwrap();
+            register_point(owner, w, id, id);
         }
         let hydration = (RecallStoreFactory::POSTGRES_QDRANT.hydration)(
             pool,
@@ -947,6 +956,290 @@ mod cross_business_reference {
             automatic,
             [w.b_practice],
             "automatic candidate gate keeps same business and excludes cross-business even before opt-out"
+        );
+    }
+
+    fn register_point(owner: &mut Client, world: &World, point: Uuid, memory: Uuid) {
+        owner.execute("INSERT INTO projection.private_memory_points
+            (point_id,tenant_id,scope_kind,scope_id,domain,projection_kind,projection_version,embedding_version,memory_id,source_updated_at,body_sha256)
+            SELECT $1,$2,'workspace',$3,'knowledge','ingest','v1','embed-v1',memory_id,
+                   updated_at,sha256(convert_to(content::text,'UTF8'))
+            FROM private.memory_records WHERE tenant_id=$2 AND memory_id=$4",
+            &[&point,&world.tenant,&world.workspace,&memory]).unwrap();
+    }
+
+    struct RankedIndex {
+        order: [Uuid; 3],
+        published_policy: Option<(String, Uuid)>,
+        dense_hits: Mutex<Vec<RecallPoint>>,
+        sparse_hits: Mutex<Vec<RecallPoint>>,
+    }
+
+    #[derive(Clone)]
+    struct IndexQuery {
+        limit: u32,
+        points: Option<Vec<Uuid>>,
+    }
+
+    impl RankedIndex {
+        fn rank(&self, query: &IndexQuery) -> Vec<RecallCandidate> {
+            self.order
+                .iter()
+                .copied()
+                .filter(|id| {
+                    query
+                        .points
+                        .as_ref()
+                        .is_none_or(|points| points.contains(id))
+                })
+                .take(query.limit as usize)
+                .map(|point| RecallCandidate {
+                    point_id: RecallPoint::Uuid(point),
+                    memory_id: None,
+                    score: 1.0,
+                })
+                .collect()
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl RecallCandidateIndexPort for RankedIndex {
+        fn build_candidate_query(
+            &self,
+            request: RecallCandidateSearchRequest<'_>,
+        ) -> Result<PreparedCandidateQuery, ErrorCode> {
+            Ok(PreparedCandidateQuery::new(IndexQuery {
+                limit: request.limit,
+                points: request.startup_point_ids.map(<[_]>::to_vec),
+            }))
+        }
+
+        fn build_dense_query(
+            &self,
+            query: &PreparedCandidateQuery,
+            _: Vec<f32>,
+        ) -> Result<PreparedDenseQuery, ErrorCode> {
+            Ok(PreparedDenseQuery::new(
+                query.downcast_ref::<IndexQuery>().unwrap().clone(),
+            ))
+        }
+
+        fn authorize_index_access(&self) -> Result<RecallIndexPermit, ErrorCode> {
+            Ok(RecallIndexPermit::new(()))
+        }
+
+        async fn search_dense(
+            &self,
+            _: &RecallIndexPermit,
+            query: &PreparedDenseQuery,
+            _: bool,
+        ) -> Result<Vec<RecallCandidate>, DenseLegFailure> {
+            let ranked = self.rank(query.downcast_ref().unwrap());
+            *self.dense_hits.lock().unwrap() = ranked.iter().map(|hit| hit.point_id).collect();
+            Ok(ranked)
+        }
+
+        async fn search_sparse(
+            &self,
+            _: &RecallIndexPermit,
+            query: &PreparedCandidateQuery,
+            _: &str,
+            _: &DenseQueryFilter,
+        ) -> Result<Vec<RecallCandidate>, &'static str> {
+            let ranked = self.rank(query.downcast_ref().unwrap());
+            *self.sparse_hits.lock().unwrap() = ranked.iter().map(|hit| hit.point_id).collect();
+            if let Some((dsn, session)) = &self.published_policy {
+                // dep: PostgreSQL(owner) — commit opt-out between candidate and final snapshots.
+                let mut db = sqlx::PgConnection::connect(dsn).await.unwrap();
+                let change = sqlx::query(
+                    "UPDATE private.cross_business_pair_policy SET opted_out = true WHERE owner_session_id = $1",
+                )
+                .bind(session)
+                .execute(&mut db)
+                .await
+                .unwrap();
+                assert_eq!(change.rows_affected(), 1, "one pair policy was changed");
+            }
+            Ok(ranked)
+        }
+
+        async fn visible_index_count(
+            &self,
+            _: &RecallIndexPermit,
+            _: &RecallPlacement,
+            _: VisibleIndexRead<'_>,
+        ) -> Option<u64> {
+            unreachable!()
+        }
+
+        async fn startup_visible_count(
+            &self,
+            _: &RecallIndexPermit,
+            _: &PreparedCandidateQuery,
+            _: &[Uuid],
+        ) -> Option<u64> {
+            unreachable!()
+        }
+    }
+
+    struct IndexedLookupAsync;
+
+    #[async_trait::async_trait]
+    impl RecallAsyncSupport for IndexedLookupAsync {
+        async fn run_candidate_legs(
+            &self,
+            dense: BoxFuture<'_, Result<Vec<RecallCandidate>, DenseLegFailure>>,
+            sparse: Option<(
+                Duration,
+                BoxFuture<'_, Result<Vec<RecallCandidate>, &'static str>>,
+            )>,
+        ) -> (
+            Result<Vec<RecallCandidate>, DenseLegFailure>,
+            Option<(Result<Vec<RecallCandidate>, SparseLegFailure>, Duration)>,
+        ) {
+            let (budget, sparse) = sparse.unwrap();
+            let dense = dense.await;
+            let sparse = sparse.await.map_err(SparseLegFailure::Class);
+            (dense, Some((sparse, budget)))
+        }
+
+        async fn timeout_rerank(
+            &self,
+            _: Duration,
+            _: BoxFuture<'_, RerankAnswer>,
+        ) -> Option<RerankAnswer> {
+            unreachable!()
+        }
+
+        fn spawn_query_log(&self, _: Uuid, _: Arc<dyn RecallQueryLogPort>, _: RecallQueryLogJob) {
+            unreachable!()
+        }
+
+        fn record_diagnostic(&self, _: RecallDiagnostic<'_>) {
+            unreachable!()
+        }
+    }
+
+    fn search_indexed(
+        runtime: &tokio::runtime::Runtime,
+        pool: &RuntimeDbPool,
+        world: &World,
+        lookup: &CrossBusinessLookup<'_>,
+        index: &RankedIndex,
+    ) -> Result<Vec<CrossBusinessReference>, ErrorCode> {
+        let profile = resolve_registered_retrieval_profile(&BTreeMap::new()).unwrap();
+        let intent = RetrievalIntent::new(
+            "practice".to_owned(),
+            Vec::new(),
+            BTreeSet::new(),
+            BTreeSet::new(),
+        )
+        .unwrap();
+        let request = prepare_request(intent, &profile).unwrap();
+        let family = StreamFamily::new(
+            TenantId(world.tenant),
+            "workspace",
+            world.workspace,
+            "knowledge",
+            "ingest",
+        );
+        runtime.block_on(lookup_indexed_cross_business_references(
+            pool,
+            index,
+            &IndexedLookupAsync,
+            lookup,
+            CrossBusinessIndexSearch {
+                route: CrossBusinessIndexRoute {
+                    family: &family,
+                    projection_version: "v1",
+                    embedding_version: "embed-v1",
+                },
+                placement: &RecallPlacement::new(()),
+                profile: &profile,
+                candidate_depth: 1,
+                query: request.trusted_query().unwrap(),
+                embedding: vec![1.0],
+                tombstoned_seqs: Vec::new(),
+                text_processing_allowed: true,
+            },
+        ))
+    }
+
+    #[test]
+    fn adr_0096_indexed_lookup_filters_before_top_k_and_rereads_opt_out() {
+        run_db_fixture::<Fixture, _>(
+            "adr_0096_indexed_lookup_filters_before_top_k_and_rereads_opt_out",
+            |db| {
+                // dep: PostgreSQL(owner) — independent committed candidate and policy fixtures.
+                let mut owner = Client::connect(&db.dsn(), NoTls).unwrap();
+                let w = World::seed(&mut owner);
+                let [decoy, allowed, other] = std::array::from_fn(|_| Uuid::now_v7());
+                register_point(&mut owner, &w, decoy, w.decoy);
+                register_point(&mut owner, &w, allowed, w.a_practice);
+                register_point(&mut owner, &w, other, w.unrelated);
+                let separator = if db.dsn().contains('?') { '&' } else { '?' };
+                let dsn = format!("{}{separator}options=-c%20role%3Drole_gateway", db.dsn());
+                // dep: PostgreSQL(role_gateway) — the same pool used by the production reader.
+                let runtime = tokio::runtime::Runtime::new().unwrap();
+                let pool = runtime.block_on(RuntimeDbPool::connect(&dsn)).unwrap();
+                let auth = AuthorizationScope::new(
+                    TenantId(w.tenant),
+                    PrincipalId(w.credential),
+                    Some(UserId(w.owner)),
+                    BoundedSet::new([WorkspaceId(w.workspace)]).unwrap(),
+                );
+                let lookup = CrossBusinessLookup {
+                    authorization: &auth,
+                    workspace: WorkspaceId(w.workspace),
+                    task_id: w.b.task,
+                    declared_subjects: &[],
+                };
+                let mut index = RankedIndex {
+                    order: [decoy, allowed, other],
+                    published_policy: None,
+                    dense_hits: Mutex::new(Vec::new()),
+                    sparse_hits: Mutex::new(Vec::new()),
+                };
+                let result = search_indexed(&runtime, &pool, &w, &lookup, &index).unwrap();
+                assert_eq!(
+                    *index.dense_hits.lock().unwrap(),
+                    [RecallPoint::Uuid(allowed)],
+                    "dense Top-1 ranks only eligible UUIDs"
+                );
+                assert_eq!(
+                    *index.sparse_hits.lock().unwrap(),
+                    [RecallPoint::Uuid(allowed)],
+                    "sparse Top-1 ranks only eligible UUIDs"
+                );
+                assert_eq!(result.len(), 1, "eligible point survives both Top-1 legs");
+                assert_eq!(result[0].excerpt, "verified practice A");
+                assert_eq!(result[0].source_business, "Hearing aids");
+                assert_eq!(result[0].verification, "未核验");
+
+                let missing = CrossBusinessLookup {
+                    task_id: Uuid::now_v7(),
+                    ..lookup
+                };
+                assert_eq!(
+                    search_indexed(&runtime, &pool, &w, &missing, &index).unwrap_err(),
+                    ErrorCode::Forbidden,
+                    "unknown task cannot look like an authorized empty result"
+                );
+                // dep: PostgreSQL(role_gateway) — install the verified policy before ranking.
+                let mut gateway = Client::connect(&dsn, NoTls).unwrap();
+                w.set_policy(&mut gateway, w.session, &"a".repeat(64), false)
+                    .unwrap();
+                index.published_policy = Some((db.dsn(), w.session));
+                let revoked = search_indexed(&runtime, &pool, &w, &lookup, &index).unwrap();
+                assert!(
+                    revoked.is_empty(),
+                    "committed opt-out before final read removes the selected row"
+                );
+
+                index.published_policy = None;
+                let after_opt_out = search_indexed(&runtime, &pool, &w, &lookup, &index).unwrap();
+                assert_eq!(after_opt_out[0].excerpt, "verified practice C");
+            },
         );
     }
 }

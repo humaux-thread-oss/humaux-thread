@@ -16573,6 +16573,7 @@ modules naming it:
 - `adapters::tests::forget_confirm`
 - `adapters::tests::freshness`
 - `adapters::tests::g80_31_handoff`
+- `adapters::tests::project_tree`
 - `adapters::tests::projection_lag`
 - `adapters::tests::recall_envelope_g23`
 - `adapters::tests::retrieval_query_sources`
@@ -16872,6 +16873,7 @@ modules naming it:
 - `adapters::tests::minimax_live_smoke`
 - `adapters::tests::phase9_exact_assessed_storage_binding`
 - `adapters::tests::phase9_independence_attestation`
+- `adapters::tests::project_tree`
 - `adapters::tests::projection_claim`
 - `adapters::tests::projection_worker`
 - `adapters::tests::qdrant_contract`

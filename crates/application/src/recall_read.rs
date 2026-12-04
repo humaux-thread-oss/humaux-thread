@@ -28,7 +28,9 @@ use humaux_retrieval::{
     envelope::{FrontierBlock, FrontierPipelineBlock},
     handoff::Handoff,
     planner::QueryClass,
-    request::{RegisteredRetrievalProfile, RetrievalIntent, RetrievalRequest},
+    request::{
+        RegisteredRetrievalProfile, RetrievalIntent, RetrievalRequest, TrustedRetrievalQuery,
+    },
     rerank::{
         Executor, ModelIdentity, RerankFailure, Settlement, degradations, not_run, settle,
         unavailable,
@@ -425,6 +427,28 @@ pub struct CrossBusinessCandidates {
     pub eligible_ids: HashSet<Uuid>,
 }
 
+pub struct CrossBusinessIndexRoute<'a> {
+    pub family: &'a StreamFamily,
+    pub projection_version: &'a str,
+    pub embedding_version: &'a str,
+}
+
+pub struct CrossBusinessIndexedCandidates {
+    pub candidates: CrossBusinessCandidates,
+    pub point_to_memory: BTreeMap<Uuid, Uuid>,
+}
+
+pub struct CrossBusinessIndexSearch<'a> {
+    pub route: CrossBusinessIndexRoute<'a>,
+    pub placement: &'a RecallPlacement,
+    pub profile: &'a RegisteredRetrievalProfile,
+    pub candidate_depth: u32,
+    pub query: TrustedRetrievalQuery<'a>,
+    pub embedding: Vec<f32>,
+    pub tombstoned_seqs: Vec<i64>,
+    pub text_processing_allowed: bool,
+}
+
 #[derive(Debug)]
 pub struct CrossBusinessReference {
     pub excerpt: String,
@@ -435,6 +459,12 @@ pub struct CrossBusinessReference {
 
 #[async_trait]
 pub trait CrossBusinessReferenceReadPort: Send + Sync {
+    async fn qualify_indexed_references(
+        &self,
+        lookup: &CrossBusinessLookup<'_>,
+        route: &CrossBusinessIndexRoute<'_>,
+    ) -> Result<Option<CrossBusinessIndexedCandidates>, ErrorCode>;
+
     /// Pass the full candidate universe before either index leg ranks or truncates it.
     /// `legacy_ids` comes from the earlier explicit-lookup contract, never from tool arguments.
     async fn qualify_before_ranking(
@@ -453,6 +483,94 @@ pub trait CrossBusinessReferenceReadPort: Send + Sync {
         ranked_ids: &[Uuid],
         legacy_ids: &[Uuid],
     ) -> Result<Vec<CrossBusinessReference>, ErrorCode>;
+}
+
+/// ADR-0096 #104. The indexed path serves the third reference class. Strict overlays and
+/// legacy-only references have separate publication requirements.
+pub async fn lookup_indexed_cross_business_references(
+    reader: &dyn CrossBusinessReferenceReadPort,
+    index: &dyn RecallCandidateIndexPort,
+    async_support: &dyn RecallAsyncSupport,
+    lookup: &CrossBusinessLookup<'_>,
+    search: CrossBusinessIndexSearch<'_>,
+) -> Result<Vec<CrossBusinessReference>, ErrorCode> {
+    if !(1..=RETRIEVAL_CANDIDATE_CAP).contains(&search.candidate_depth) {
+        return Err(ErrorCode::DependencyUnavailable);
+    }
+    let authorization = lookup.authorization.narrow(lookup.workspace)?;
+    let Some(batch) = reader
+        .qualify_indexed_references(lookup, &search.route)
+        .await?
+    else {
+        return Ok(Vec::new());
+    };
+    if batch.point_to_memory.is_empty() {
+        return Ok(Vec::new());
+    }
+    let corpus = sparse_corpus_filter(true, search.text_processing_allowed, &authorization)
+        .ok_or(ErrorCode::DependencyUnavailable)?;
+    let point_ids: Vec<_> = batch.point_to_memory.keys().copied().collect();
+    let query = index.build_candidate_query(RecallCandidateSearchRequest {
+        authorization: &authorization,
+        placement: search.placement,
+        projection_version: search.route.projection_version,
+        embedding_version: search.route.embedding_version,
+        limit: search.candidate_depth,
+        subject_ids: &[],
+        affect: None,
+        workspace_id: lookup.workspace,
+        tombstoned_seqs: search.tombstoned_seqs,
+        startup_point_ids: Some(&point_ids),
+    })?;
+    let dense = index.build_dense_query(&query, search.embedding)?;
+    let permit = index.authorize_index_access()?;
+    let (dense, sparse) = async_support
+        .run_candidate_legs(
+            Box::pin(index.search_dense(&permit, &dense, true)),
+            Some((
+                Duration::from_millis(u64::from(search.profile.sparse_timeout_ms())),
+                Box::pin(index.search_sparse(&permit, &query, search.query.text(), &corpus)),
+            )),
+        )
+        .await;
+    let dense = dense.map_err(|failure| match failure {
+        DenseLegFailure::WriteDenied => ErrorCode::Forbidden,
+        DenseLegFailure::Unavailable { .. } => ErrorCode::DependencyUnavailable,
+    })?;
+    let (sparse, _) = sparse.ok_or(ErrorCode::DependencyUnavailable)?;
+    let sparse = sparse.map_err(|_| ErrorCode::DependencyUnavailable)?;
+
+    let resolve_leg = |mut leg: Vec<RecallCandidate>| {
+        let mut seen = HashSet::new();
+        leg.retain_mut(|hit| {
+            let RecallPoint::Uuid(point) = hit.point_id else {
+                return false;
+            };
+            let Some(&memory) = batch.point_to_memory.get(&point) else {
+                return false;
+            };
+            if hit.memory_id.is_some_and(|id| id != memory) || !seen.insert(memory) {
+                return false;
+            }
+            hit.memory_id = Some(memory);
+            true
+        });
+        leg
+    };
+    let dense = resolve_leg(dense);
+    let sparse = resolve_leg(sparse);
+    let ranked: Vec<_> = fuse_rrf(
+        [&dense, &sparse],
+        search.profile.rrf_k(),
+        true,
+        search.candidate_depth as usize,
+    )
+    .into_iter()
+    .filter_map(|hit| hit.memory_id)
+    .collect();
+    reader
+        .read_ranked_references(lookup, &batch.candidates, &ranked, &[])
+        .await
 }
 
 #[derive(Debug, Clone, Copy)]
