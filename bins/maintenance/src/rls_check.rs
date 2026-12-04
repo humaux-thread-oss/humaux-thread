@@ -4978,6 +4978,7 @@ pub fn check_projection_claim_boundary(client: &mut impl GenericClient) -> GateR
 /// reissue, re-drive and quota renewal stays per tenant under the caller's GUC.
 const PURGE_DELETION_REQUEST_FN: &str = "control.purge_deletion_request(uuid)";
 const RETIRE_FINGERPRINT_FN: &str = "private.purge_evidence_closure(uuid)";
+const REPLAY_ERASURE_JOURNAL_FN: &str = "control.replay_erasure_journal(jsonb)";
 
 const MAINTENANCE_DOOR_FUNCTIONS: [&str; 6] = [
     "control.maintenance_tenant_page(uuid,integer)",
@@ -4985,7 +4986,7 @@ const MAINTENANCE_DOOR_FUNCTIONS: [&str; 6] = [
     "ops.auto_redrive_schema_failed(uuid,interval,integer)",
     "control.renew_quota_period(uuid,text,interval,interval,integer)",
     PURGE_DELETION_REQUEST_FN,
-    "control.replay_erasure_journal(jsonb)",
+    REPLAY_ERASURE_JOURNAL_FN,
 ];
 
 /// ADR-0123 D3 / 0287: the report-only I4 authority scan, the daemon's AUTHORITY_I4 door. Its pinned `search_path` carries
@@ -5048,6 +5049,7 @@ pub fn check_maintenance_doors(client: &mut impl GenericClient) -> GateResult {
     }
     for (function, executors) in [
         (PURGE_DELETION_REQUEST_FN, ONBOARDING_EXECUTORS),
+        (REPLAY_ERASURE_JOURNAL_FN, ONBOARDING_EXECUTORS),
         (RETIRE_FINGERPRINT_FN, &[][..]),
     ] {
         check_exact_execute_grants(client, &mut problems, function, executors);
@@ -8151,6 +8153,10 @@ mod tests {
             (
                 "ALTER FUNCTION ops.i4_authority_scan() RESET search_path",
                 "search_path=pg_catalog, pg_temp",
+            ),
+            (
+                "GRANT EXECUTE ON FUNCTION control.replay_erasure_journal(jsonb) TO role_maintenance WITH GRANT OPTION",
+                "control.replay_erasure_journal(jsonb)/role_maintenance: unexpected EXECUTE grant (grantable=true)",
             ),
         ] {
             txn.batch_execute("SAVEPOINT door_fault")

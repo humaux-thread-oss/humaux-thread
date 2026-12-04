@@ -1059,7 +1059,7 @@ fn assert_derivation_anchor(client: &mut postgres::Client, memory: Uuid, identit
 }
 
 fn replay_witnesses(client: &mut postgres::Client, ids: &[Uuid]) -> Json {
-    // dep: PostgreSQL(owner) — compare the complete same- and other-tenant witness rows.
+    // dep: PostgreSQL(owner)
     client.query_one(
         "SELECT jsonb_agg(to_jsonb(m) ORDER BY memory_id) FROM private.memory_records m WHERE memory_id=ANY($1)",
         &[&ids],
@@ -1102,7 +1102,7 @@ fn run_replay_fixture_tool(mut command: Command) {
 }
 
 fn open_replay_scratch(root: &Path, dump: &Path) -> postgres::Client {
-    // dep: subprocess(pg_ctl) — restart the disposable cluster with only its local socket.
+    // dep: subprocess(pg_ctl)
     let mut restart = Command::new("pg_ctl");
     restart
         .arg("-D")
@@ -1112,7 +1112,7 @@ fn open_replay_scratch(root: &Path, dump: &Path) -> postgres::Client {
         .args(["-w", "-m", "fast", "restart", "-o"])
         .arg(format!("-h '' -k {}", root.display()));
     run_replay_fixture_tool(restart);
-    // dep: subprocess(pg_restore) — load the older snapshot into a fresh scratch database.
+    // dep: subprocess(pg_restore)
     let mut restore = Command::new("pg_restore");
     restore
         .arg("--host")
@@ -1130,7 +1130,7 @@ fn open_replay_scratch(root: &Path, dump: &Path) -> postgres::Client {
 }
 
 fn scratch_client(root: &Path, role: &str) -> postgres::Client {
-    // dep: PostgreSQL(owner) — local socket scratch connection.
+    // dep: PostgreSQL(owner)
     postgres::Client::connect(
         &format!(
             "host={} user={} dbname=humaux_thread_ci_candidate",
@@ -1143,7 +1143,6 @@ fn scratch_client(root: &Path, role: &str) -> postgres::Client {
 }
 
 fn purge_replay_source(path: &Path, source: &Fixture, claims: &[&ConfirmationClaim]) {
-    write_pre_synced_record(path, &pending(source)[0]);
     assert!(sweep_journal(path));
     // dep: PostgreSQL(role_maintenance) — use the live historical purge before restoring the older snapshot.
     let mut maintenance = postgres::Client::connect(
@@ -1224,6 +1223,13 @@ fn assert_replay_refusals(
         "not_applicable: control.replay_erasure_journal(TENANT)"
     );
     let mut legacy = records.clone();
+    legacy[1]["target_sha256"] = serde_json::json!([]);
+    let mixed_version = replay_sql(replay, &legacy).unwrap_err();
+    assert_eq!(
+        mixed_version.as_db_error().unwrap().message(),
+        UNPROVED,
+        "v1 target field is rejected even in an otherwise authentic v2 record"
+    );
     legacy[1] = serde_json::json!({"scope_kind":"EVIDENCE_CLOSURE","target_sha256":[]});
     let obsolete = replay_sql(replay, &legacy).unwrap_err();
     assert_eq!(
@@ -1265,6 +1271,111 @@ fn check_scratch_admission(root: &Path, records: &Json) -> postgres::Client {
     replay
 }
 
+fn assert_unmatched_replay_target(
+    scratch: &mut postgres::Client,
+    replay: &mut postgres::Client,
+    backup: &JournalHead,
+    extended_head: &JournalHead,
+    confirmations: &[Uuid],
+    extended: &Json,
+) {
+    stage_checkpoint(scratch, backup, extended_head, confirmations);
+    let missing = replay_sql(replay, extended).unwrap_err();
+    assert_eq!(
+        missing.as_db_error().unwrap().message(),
+        "ERASURE_REPLAY_TARGET_UNPROVED",
+        "no hash fallback"
+    );
+}
+
+fn assert_snapshot_receipt_conflict(
+    scratch: &mut postgres::Client,
+    replay: &mut postgres::Client,
+    records: &Json,
+    prefix: Uuid,
+) {
+    // dep: PostgreSQL(owner)
+    let original: Vec<String> = scratch
+        .query_one(
+            "SELECT target_sha256 FROM control.erasure_ledger WHERE request_id=$1",
+            &[&prefix],
+        )
+        .unwrap()
+        .get(0);
+    let changed = scratch.execute(
+        "UPDATE control.erasure_ledger SET target_sha256=ARRAY[encode(sha256(uuid_send($2)), 'hex')]
+         WHERE request_id=$1",
+        &[&prefix, &Uuid::new_v4()],
+    ).unwrap();
+    assert_eq!(changed, 1);
+    let refusal =
+        replay_sql(replay, records).expect_err("conflicting snapshot receipt was accepted");
+    assert_eq!(
+        refusal.as_db_error().unwrap().message(),
+        "ERASURE_REPLAY_SNAPSHOT_UNPROVED"
+    );
+    scratch
+        .execute(
+            "UPDATE control.erasure_ledger SET target_sha256=$2 WHERE request_id=$1",
+            &[&prefix, &original],
+        )
+        .unwrap();
+    println!("PG19 backup receipt target conflict refused");
+}
+
+fn replay_checkpoint(owner: &mut postgres::Client) -> Json {
+    // dep: PostgreSQL(owner)
+    owner
+        .query_one(
+            "SELECT to_jsonb(c) FROM control.erasure_replay_checkpoint c WHERE singleton",
+            &[],
+        )
+        .unwrap()
+        .get(0)
+}
+
+fn assert_late_replay_rollback(
+    owner: &mut postgres::Client,
+    replay: &mut postgres::Client,
+    records: &Json,
+    memories: &[Uuid; 3],
+    evidence: Uuid,
+) {
+    // dep: PostgreSQL(owner)
+    let before = replay_witnesses(owner, memories);
+    let checkpoint = replay_checkpoint(owner);
+    owner.batch_execute(&format!(
+        "CREATE FUNCTION private.r86_replay_refuse_late() RETURNS trigger
+            LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+         BEGIN
+             IF EXISTS (SELECT FROM private.memory_records WHERE memory_id = TG_ARGV[0]::uuid)
+                OR NOT EXISTS (SELECT FROM control.erasure_replay_checkpoint WHERE active_targets IS NOT NULL) THEN
+                 RAISE EXCEPTION 'R86_REPLAY_DID_NOT_REACH_POST_WRITE';
+             END IF;
+             RAISE EXCEPTION 'R86_REFUSED_AFTER_TARGET_WRITE';
+         END;
+         $$;
+         CREATE TRIGGER r86_replay_refuse_late BEFORE UPDATE ON private.evidence_objects FOR EACH ROW
+             WHEN (OLD.evidence_id = '{evidence}' AND OLD.payload_sha256 IS NOT NULL AND NEW.payload_sha256 IS NULL)
+             EXECUTE FUNCTION private.r86_replay_refuse_late('{}');",
+        memories[2],
+    )).unwrap();
+    let refusal = replay_sql(replay, records).unwrap_err();
+    assert_eq!(
+        refusal.as_db_error().unwrap().message(),
+        "R86_REFUSED_AFTER_TARGET_WRITE"
+    );
+    assert_eq!(replay_witnesses(owner, memories), before);
+    assert_eq!(replay_checkpoint(owner), checkpoint);
+    owner
+        .batch_execute(
+            "DROP TRIGGER r86_replay_refuse_late ON private.evidence_objects;
+         DROP FUNCTION private.r86_replay_refuse_late()",
+        )
+        .unwrap();
+    println!("PG19 first record written before later refusal, rows and checkpoint rolled back");
+}
+
 #[test]
 #[ignore = "lane(c) called by isolated_erasure_pg19_replay_v2 in networkless PG19"]
 fn erasure_pg19_replay_v2_inner() {
@@ -1299,6 +1410,9 @@ fn erasure_pg19_replay_v2_inner() {
         prefix_memory,
     );
     accept(&source, &prefix);
+    write_pre_synced_record(Path::new(&path), &pending(&source)[0]);
+    assert!(sweep_journal(Path::new(&path)));
+    assert_eq!(ledger_count(&mut owner), 1);
     let backup = journal_head(&mut owner);
     write_replay_snapshot(&dump);
 
@@ -1327,17 +1441,13 @@ fn erasure_pg19_replay_v2_inner() {
     let mut replay = check_scratch_admission(root, &records);
     assert_eq!(replay_witnesses(&mut scratch, &witness_ids), witnesses);
 
-    stage_checkpoint(
+    assert_unmatched_replay_target(
         &mut scratch,
+        &mut replay,
         &backup,
         &extended_head,
         &[ids[0], ids[1], ids[2], absent.target_id],
-    );
-    let missing = replay_sql(&mut replay, &extended).unwrap_err();
-    assert_eq!(
-        missing.as_db_error().unwrap().message(),
-        "ERASURE_REPLAY_TARGET_UNPROVED",
-        "no hash fallback"
+        &extended,
     );
     assert_replay_refusals(
         &mut scratch,
@@ -1355,6 +1465,15 @@ fn erasure_pg19_replay_v2_inner() {
             .len(),
         3,
         "refused journals changed the restored targets"
+    );
+
+    assert_snapshot_receipt_conflict(&mut scratch, &mut replay, &records, ids[0]);
+    assert_late_replay_rollback(
+        &mut scratch,
+        &mut replay,
+        &records,
+        &erased_memories,
+        evidence,
     );
 
     for _ in 0..2 {

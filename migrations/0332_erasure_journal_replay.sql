@@ -763,6 +763,17 @@ BEGIN
             RAISE EXCEPTION 'ERASURE_REPLAY_TARGET_UNPROVED' USING ERRCODE = '55000';
         END IF;
     END LOOP;
+    IF EXISTS (
+        SELECT FROM control.erasure_ledger l
+         WHERE l.target_sha256 IS DISTINCT FROM ARRAY(
+            SELECT DISTINCT encode(sha256(uuid_send((t->>'id')::uuid)), 'hex')
+              FROM jsonb_array_elements(v_plan) p CROSS JOIN LATERAL jsonb_array_elements(p->'targets') t
+             WHERE (p->>'request')::uuid = l.request_id
+             ORDER BY 1
+         )
+    ) THEN
+        RAISE EXCEPTION 'ERASURE_REPLAY_SNAPSHOT_UNPROVED' USING ERRCODE = '55000';
+    END IF;
 
     FOR v_item IN SELECT value FROM jsonb_array_elements(v_plan) WHERE value->>'apply' = 'true' LOOP
         v_tenant := (v_item->>'tenant')::uuid;
