@@ -661,7 +661,34 @@ class HeaderBindingTest(unittest.TestCase):
         self.assertEqual(first["startup_delivery"]["status"], "mismatch")
 
     def test_late_hook_receipt_is_rejected(self):
-        self.register(hook_finished_unix_ns=time.time_ns() + 50_000_000_000)
+        received = time.time_ns()
+        self.register(hook_finished_unix_ns=received + 1, bind_expires_unix_ns=received + 2)
+        with patch("model_recorder.time.time_ns", return_value=received):
+            first, = self.record(self.gemini())
+        self.assertEqual(first["startup_delivery"]["status"], "unknown_hook")
+
+    def test_request_after_bind_expiry_is_rejected(self):
+        received = time.time_ns()
+        self.register(hook_finished_unix_ns=received - 2, bind_expires_unix_ns=received - 1)
+        with patch("model_recorder.time.time_ns", return_value=received):
+            first, = self.record(self.gemini())
+        self.assertEqual(first["startup_delivery"]["status"], "unknown_hook")
+
+    def test_duplicate_hook_registration_is_rejected(self):
+        self.register()
+        hook = self.receipts.read_text()
+        with self.receipts.open("a") as receipts:
+            receipts.write(hook)
+        first, = self.record(self.gemini())
+        self.assertEqual(first["startup_delivery"]["status"], "unknown_hook")
+
+    def test_nonzero_context_generation_is_rejected(self):
+        self.register(context_generation=1)
+        first, = self.record(self.gemini())
+        self.assertEqual(first["startup_delivery"]["status"], "unknown_hook")
+
+    def test_noninteger_context_generation_is_rejected(self):
+        self.register(context_generation=False)
         first, = self.record(self.gemini())
         self.assertEqual(first["startup_delivery"]["status"], "unknown_hook")
 
