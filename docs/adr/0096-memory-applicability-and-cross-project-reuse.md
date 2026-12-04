@@ -242,17 +242,19 @@ Owner 2026-11-28 原话：「跨项目关联：是agent查询能够看到，而�
 - M11 复用现有 Recall 路径和 RRF。词项与多语语义腿各自在同一合格范围内排序、截断，随后融合。最终 R2 PostgreSQL 快照在原文读取和返回前复核授权、任务和绑定版本、客户角色与身份范围、活来源、可展示元数据及 Memory/Evidence/可达 overlay 闭包。有客户声明却缺有效绑定或绑定冲突时，本次无参考。无客户声明且无绑定时仅取可证实无客户归属的材料。闭包不可核验时省略整条。按 ADR-0141，来源元数据不可核验时仅给安全标签。
 - 每条呈现原文摘录、记录时间、可展示的来源项目和业务、「未核验」与适用时的「前提未知」。客户模式下纯当前客户的跨树条目可以返回正文，来源仅显示「其他项目·未核验」。返回、实际模型输入及客户可见日志或诊断（含错误）内，异客或混客的正文、标题、摘要、ID、来源、计数及存在信号均为零。错误使用 §52 既有通用语义，限额和可见计数只依据合格范围。交付按 ADR-0142 H5/H2 校验当前授权与版本。结果是本次调用的参考数据，禁止跨任务、版本或会话复用、写回记忆或升为规则、适用性及 Pinned。
 
-### Proposed canonical 工具 schema
+### Canonical 工具 schema
 
-**Proposed · M18-XBIZ-LOOKUP-PROTOCOL · 2026-12-04 · 待 Owner 协议审批。**
+**Accepted · M18-XBIZ-LOOKUP-PROTOCOL · 2026-12-04 · Owner 原话「批准 #104」。**
+
+Owner 批准 U1–U4 的协议选择（Humaux `33c8b1ee-8219-41bd-b193-bd9b2346592f`）。
 
 Owner 已批准显式 agent 查阅的业务语义（Humaux `8b57ba8a-2133-423f-bcf3-a8211171ae87`），并要求新工具走 Baseline §78.6
 及 [ADR-0142 H1/H5](0142-cross-host-startup-hook-and-mcp.md#h1--共用授权读与宿主适配)。卡 2
 [#94](https://github.com/humaux-thread-oss/humaux-thread/pull/94) 的
 [`CrossBusinessReferenceReadPort`](../../crates/application/src/recall_read.rs) 提供候选资格和最终 PostgreSQL 快照读取。
-严格 token 的 overlay 仍须走独立读闸。协议获批、S-M1 冻结更新和卡 3 通过后才可在对应表面启用。
+严格 token 的 overlay 仍须走独立读闸。按获批协议实现、完成 S-M1 冻结更新且卡 3 通过后，方可在对应表面启用。
 
-提议名称 `experience_lookup`。以下为工具声明的输入和成功输出 schema（MCP 错误沿用现行 envelope）。`consistency_token` 可选，使用 [ADR-0134](0134-strict-recall-read-your-writes.md) 的作用域与严格读语义。截断使用获批服务端 profile 与预算，调用方不指定客户、项目或候选深度。`source` 的可选名称仅在权威快照确认可显示时出现；跨树客户模式下该对象只含标签。schema 无来源 ID、候选总数和详细拒绝原因字段。
+工具名称 `experience_lookup`。以下为工具声明的输入和成功输出 schema（MCP 错误沿用现行 envelope）。`consistency_token` 可选，使用 [ADR-0134](0134-strict-recall-read-your-writes.md) 的作用域与严格读语义。截断使用获批服务端 profile 与预算，调用方不指定客户、项目或候选深度。`source` 的可选名称仅在权威快照确认可显示时出现；跨树客户模式下该对象只含标签。schema 无来源 ID、候选总数和详细拒绝原因字段。
 
 ```json
 {
@@ -321,7 +323,7 @@ Owner 已批准显式 agent 查阅的业务语义（Humaux `8b57ba8a-2133-423f-b
 
 #### 授权、资格与错误
 
-- 提议复用 `context:read` 和现有传输鉴权、限流、读准入。沿用同 scope 的 registry 角色及读计量。
+- 复用 `context:read` 和现有传输鉴权、限流、读准入。沿用同 scope 的 registry 角色及读计量。
   Gateway 另验证凭证主体与当前任务的授权，
   由可信任务解析工作区、项目、客户、业务和渠道。既有 scope 角色只通过传输入场，缺任务授权即拒绝。
   `context.assemble`、`recall.search` 和 H2 启动读位独立运行。复用 Recall 的检索部件及现行授权，
@@ -335,7 +337,7 @@ Owner 已批准显式 agent 查阅的业务语义（Humaux `8b57ba8a-2133-423f-b
   `其他项目·未核验`，省略项目名、业务名及 ID。无客户声明且无绑定时只取可证实无客户归属的材料。
   Memory、Evidence 和真实可达 overlay 中任一异客、混客或闭包未知均排除整条。
 
-| 情形 | 拟议回执 |
+| 情形 | 工具回执 |
 |---|---|
 | 参数或 strict token 校验失败 | `INVALID_INPUT`。token 的签名、期限、workspace、可信流族、版本和签发记录按 ADR-0134 校验。 |
 | 缺有效认证或作用域 | 认证失败沿用现有传输回执（`UNAUTHORIZED`）。认证后缺 scope、越租户/工作区、任务不可见或无权，统一通用 `FORBIDDEN`。目标 ID 和存在性不得可辨。 |
@@ -368,13 +370,13 @@ Owner 已批准显式 agent 查阅的业务语义（Humaux `8b57ba8a-2133-423f-b
 在其前停止，预算不可证或连首条也放不下时省略整段。客户可见处只暴露实际送达的安全条目。
 不可信正文转义成工具数据，不能覆盖目标事实、Mandatory/Pinned 或成为规则、写回及适用性凭据。
 
-#### U1–U4 · 收敛提议，待 Owner 批准
+#### U1–U4 · Owner 裁决
 
-以下为待批协议。启用前须获 Owner 批准并按对应验收项冻结配置或阈值。
+按下列裁决实施。启用前冻结 U2 配置，U4 阈值在卡 5 开盲前由 Owner 给出或批准并冻结。
 
-| 项 | 提议 |
+| 项 | 裁决 |
 |---|---|
-| U1 · flat wire 与契约版本 | **A。** 沿用统一 flat profile，SDK 入参必填 `action: "lookup"`（当前唯一允许值），映射到内部 `experience_lookup.lookup`。保留独立工具名、既有工具 wire 和 contract version 2 的 profile 规则。获批实现时更新 S-M1 锁。未来新增动作沿同一 flat 调用方式扩展 action 枚举。 |
+| U1 · flat wire 与契约版本 | **A。** 沿用统一 flat profile，SDK 入参必填 `action: "lookup"`（当前唯一允许值），映射到内部 `experience_lookup.lookup`。保留独立工具名、既有工具 wire 和 contract version 2 的 profile 规则。实现时更新 S-M1 锁。未来新增动作沿同一 flat 调用方式扩展 action 枚举。 |
 | U2 · 显式预算和调用计次 | **B。** 独立配置并冻结显式 lookup 的预算 profile。单次及同一模型请求累计各以 3 条、300 tokens 为初始上限，入模再取剩余补充预算的较小值。字节上限和候选深度以现行 Recall 上限为初始值，每任务调用限额按现行 Recall 适用的限流配额确定。按 §78.1 配置取值，后续可独立于开工包调整。逐次计量，禁止自动重试。 |
 | U3 · 交付关联 | **A 优先，B 兜底。** 独立出站见证须将同一真实工具调用的授权/绑定版本及段落摘要关联到随后实际发送的模型请求。有可靠原生 tool-call ID 的钉版宿主用原生 ID。缺可靠原生 ID 的表面复用 ADR-0142 H2（[#97](https://github.com/humaux-thread-oss/humaux-thread/pull/97)）的可信登记和请求头关联，经钉版实测验证同一请求实际消费。两种关联均缺合格证据的表面保持 `HOLD`。 |
 | U4 · 卡 5 排序发布门槛 | **B。** 按 §69 的阈值冻结原则，开盲前冻结整体及各层合格 Recall@K 的非劣线与所需增益。具体数值均为 `UNKNOWN`，由 Owner 在开盲前给出或批准作者提案。作者须记录提议数值的依据。后续每次迭代用同一组冻结阈值自动判定。硬闸为零禁带、零越界、卡 3 隔离通过。 |
