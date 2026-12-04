@@ -582,7 +582,7 @@ impl<Authorization: ContinuityReadAuthorization> ContinuityReadPort
         let mut tx = begin_read(&self.pool, authorization).await?;
         let eligibility = applicability_repo::read_eligibility(
             &mut tx,
-            authorization.read_gate_scope(),
+            authorization,
             target,
             implementation_language,
         )

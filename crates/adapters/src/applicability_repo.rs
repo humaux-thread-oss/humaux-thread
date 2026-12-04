@@ -1,5 +1,5 @@
 //! `adapters::applicability_repo` — formal reuse eligibility and evidenced applicability decisions.
-//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, serde_json, sqlx, uuid]; services=[PostgreSQL(any) r=[private.memory_applicability, private.memory_records, private.project_subject_relations, private.subjects] x=[private.decide_memory_applicability, private.memory_in_project, private.project_ancestors, private.propose_memory_applicability, private.read_project_rollup]]; env=[]; modules=[adapters::postgres, adapters::read_gate, adapters::read_materialize, application::continuity, domain::applicability, domain::authority, domain::continuity, domain::error, domain::identity, domain::ids]
+//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, serde_json, sqlx, uuid]; services=[PostgreSQL(any) r=[private.memory_applicability, private.memory_records, private.project_subject_relations, private.subjects] x=[private.decide_memory_applicability, private.memory_in_project, private.project_ancestors, private.propose_memory_applicability, private.read_project_rollup]]; env=[]; modules=[adapters::postgres, adapters::read_gate, adapters::read_materialize, application::continuity, domain::applicability, domain::authority, domain::continuity, domain::error, domain::ids]
 //! Called-by: [adapters::continuity_authorization, adapters::continuity_read, tests]
 //! Invariants: [writes authenticate through 0188 inside the SQL door; proposals never approve; console is fail-closed]
 //! Spec: Baseline §6.1.1; §78.2; ADR-0096 D-A/D-B.1
@@ -14,14 +14,14 @@ use humaux_domain::{
     authority::MemoryId,
     continuity::ProjectId,
     error::ErrorCode,
-    identity::AuthorizationScope,
     ids::WorkspaceId,
 };
 use sqlx::types::time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
-    postgres::RuntimeDbPool, read_gate::safe_reuse_memory_ids,
+    postgres::RuntimeDbPool,
+    read_gate::{ReadAuthorization, safe_reuse_memory_ids},
     read_materialize::final_memory_ids_in_txn,
 };
 
@@ -29,13 +29,18 @@ const MAX_ELIGIBLE_IDS: usize = 1_024;
 
 pub(crate) async fn read_eligibility(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    auth: &AuthorizationScope,
+    auth: &impl ReadAuthorization,
     target: ProjectId,
     implementation_language: Option<&str>,
 ) -> Result<ReuseEligibility, ErrorCode> {
     let db_unavailable = |_| ErrorCode::DependencyUnavailable;
-    let tenant = auth.tenant_id().0;
-    let workspaces: Vec<_> = auth.allowed_workspace_ids().iter().map(|id| id.0).collect();
+    let scope = auth.read_gate_scope();
+    let tenant = scope.tenant_id().0;
+    let workspaces: Vec<_> = scope
+        .allowed_workspace_ids()
+        .iter()
+        .map(|id| id.0)
+        .collect();
     let channel: Option<String> = sqlx::query_scalar(
         "SELECT project #>> '{children,0,channel_key}' \
          FROM (SELECT private.read_project_rollup($1,$2,'PROJECT',$3) AS project) target \

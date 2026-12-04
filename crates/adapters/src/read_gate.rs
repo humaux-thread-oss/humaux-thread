@@ -214,7 +214,7 @@ WITH RECURSIVE roots(id) AS (SELECT unnest($2::uuid[])), seeds(root, is_memory, 
 
 pub(crate) async fn safe_reuse_memory_ids(
     txn: &mut Txn<'_>,
-    authorization: &AuthorizationScope,
+    authorization: &impl ReadAuthorization,
     ids: &[Uuid],
 ) -> Result<HashSet<Uuid>, ErrorCode> {
     if ids.is_empty() {
@@ -245,7 +245,7 @@ pub(crate) async fn safe_reuse_memory_ids(
         "#,
     );
     let rows = sqlx::query(&sql)
-        .bind(authorization.tenant_id().0)
+        .bind(authorization.read_gate_scope().tenant_id().0)
         .bind(ids)
         .bind(true)
         .fetch_all(&mut **txn)
