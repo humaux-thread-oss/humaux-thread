@@ -1,0 +1,61 @@
+{
+  "type": "object",
+  "required": [
+    "items"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "excerpt",
+          "recorded_at",
+          "source",
+          "verification"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "excerpt": {
+            "type": "string",
+            "minLength": 1
+          },
+          "recorded_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "verification": {
+            "const": "未核验"
+          },
+          "prerequisites": {
+            "const": "前提未知"
+          },
+          "source": {
+            "type": "object",
+            "required": [
+              "label"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "label": {
+                "enum": [
+                  "同树·未核验",
+                  "其他项目·未核验"
+                ]
+              },
+              "project_name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "business_name": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

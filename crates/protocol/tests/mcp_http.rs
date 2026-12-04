@@ -22,7 +22,7 @@ use humaux_protocol::mcp::{
 use humaux_protocol::mcp_catalog::CanonicalCatalog;
 use rmcp::{
     model::{CallToolRequestParams, ClientConfig, ProtocolVersion},
-    service::{ClientLifecycleMode, ClientServiceExt},
+    service::{ClientLifecycleMode, ClientServiceExt, ServiceError},
     transport::StreamableHttpClientTransport,
 };
 use serde_json::{Map, Value, json};
@@ -807,6 +807,7 @@ fn phase15_canonical_schema_fingerprints() {
         .as_array()
         .unwrap()
         .iter()
+        .chain(manifest["disabled_tools"].as_array().into_iter().flatten())
         .flat_map(|tool| {
             [
                 tool["input_schema"].as_str(),
@@ -825,6 +826,58 @@ fn phase15_canonical_schema_fingerprints() {
         contract_lock()["canonical_schema_sha256"],
         "Phase 15 canonical schema drift"
     );
+}
+
+fn experience_lookup_arguments() -> Value {
+    json!({
+        "action": "lookup",
+        "workspace_id": "01900000-0000-7000-8000-000000000001",
+        "task_id": "01900000-0000-7000-8000-000000000002",
+        "query": "approved fixture"
+    })
+}
+
+#[test]
+fn experience_lookup_frozen_schema_rejects_missing_and_wrong_action() {
+    let schema: Value = serde_json::from_str(include_str!(
+        "../../../contracts/mcp/experience_lookup.schema.json"
+    ))
+    .unwrap();
+    let valid = experience_lookup_arguments();
+    assert!(jsonschema::is_valid(&schema, &valid));
+    let mut missing = valid.clone();
+    missing.as_object_mut().unwrap().remove("action");
+    assert!(
+        !jsonschema::is_valid(&schema, &missing),
+        "action is required"
+    );
+    let mut wrong = valid;
+    wrong["action"] = json!("search");
+    assert!(
+        !jsonschema::is_valid(&schema, &wrong),
+        "lookup is the only action"
+    );
+}
+
+#[test]
+fn experience_lookup_frozen_schema_has_no_source_identifier_or_candidate_counts() {
+    let schema: Value = serde_json::from_str(include_str!(
+        "../../../contracts/mcp/experience_lookup.output.schema.json"
+    ))
+    .unwrap();
+    let allowed = json!({"items":[{
+        "excerpt": "Synthetic text",
+        "recorded_at": "2026-12-04T12:00:00Z",
+        "verification": "未核验",
+        "source": {"label": "其他项目·未核验"}
+    }]});
+    assert!(jsonschema::is_valid(&schema, &allowed));
+    let mut id = allowed.clone();
+    id["items"][0]["source"]["project_id"] = experience_lookup_arguments()["workspace_id"].clone();
+    assert!(!jsonschema::is_valid(&schema, &id));
+    let mut count = allowed;
+    count["candidate_count"] = json!(2);
+    assert!(!jsonschema::is_valid(&schema, &count));
 }
 
 #[tokio::test]
@@ -879,6 +932,21 @@ async fn check_sdk_profile(
     assert_eq!(peer.protocol_version, version);
     assert!(peer.capabilities.tools.is_some());
     let mut tools = client.list_all_tools().await.expect("SDK tools/list");
+    assert!(
+        tools.iter().all(|tool| tool.name != "experience_lookup"),
+        "{path} advertised experience_lookup before activation"
+    );
+    let lookup = client
+        .call_tool(
+            CallToolRequestParams::new("experience_lookup")
+                .with_arguments(experience_lookup_arguments().as_object().unwrap().clone()),
+        )
+        .await;
+    assert!(
+        matches!(lookup, Err(ServiceError::McpError(ref error)) if error.code == rmcp::model::ErrorCode::METHOD_NOT_FOUND),
+        "{path} unexpected result for an unregistered lookup: {lookup:?}"
+    );
+    assert!(app.invocations.lock().unwrap().is_empty());
     tools.sort_by(|left, right| left.name.cmp(&right.name));
     let mut advertised = json!(tools);
     advertised.sort_all_objects();
