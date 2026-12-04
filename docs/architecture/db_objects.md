@@ -570,10 +570,12 @@ read by:
 - (no process): `private-worker::tests::derived_dispatch_e2e`
 - process(cargo-xtask): `xtask::e2e_onboard`
 - process(cargo-xtask): `xtask::e2e_seed`
+- process(humaux-maintenance): `maintenance::export::retirement`
 
 written by:
 - (no process): `adapters::tests::membership_lifecycle`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::partitions`
 
 executed by:
@@ -1550,6 +1552,7 @@ read by:
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::forget_repo`
 - process(humaux-maintenance): `maintenance::export`
+- process(humaux-maintenance): `maintenance::export::retirement`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
@@ -1589,6 +1592,7 @@ read by:
 - (no process): `gateway::tests::mcp_forget`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::forget_repo`
+- process(humaux-maintenance): `maintenance::export::retirement`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
@@ -2138,8 +2142,10 @@ grants (runtime roles):
 foreign keys (outgoing):
 
 read by:
+- (no process): `gateway::tests::mcp_forget`
 - (no process): `maintenance::tests::knowledge_export`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::export::retirement`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
@@ -3376,6 +3382,7 @@ read by:
 - (no process): `maintenance::tests::knowledge_export`
 - (no process): `private-worker::tests::m29_attribution_e2e`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::export::retirement`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
@@ -5066,6 +5073,7 @@ read by:
 - process(humaux-retrieval-worker): `adapters::operation_receipt`
 
 written by:
+- (no process): `gateway::tests::mcp_forget`
 
 executed by:
 
@@ -5103,6 +5111,7 @@ read by:
 - process(humaux-retrieval-worker): `adapters::quota_repo`
 
 written by:
+- (no process): `gateway::tests::mcp_forget`
 
 executed by:
 
@@ -5926,6 +5935,7 @@ written by:
 
 executed by:
 - (no process): `maintenance::tests::knowledge_export`
+- process(humaux-maintenance): `maintenance::export::retirement`
 
 ### `control.subscription_events`
 - kind: table
@@ -6402,6 +6412,7 @@ read by:
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `maintenance::tests::knowledge_export`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::export::retirement`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
@@ -9580,6 +9591,7 @@ read by:
 - process(humaux-maintenance): `adapters::remember`
 - process(humaux-maintenance): `adapters::retrieve`
 - process(humaux-maintenance): `adapters::stream_repo`
+- process(humaux-maintenance): `maintenance::export::retirement`
 - process(humaux-maintenance): `maintenance::rls_check`
 - process(humaux-private-worker): `adapters::context_repo`
 - process(humaux-private-worker): `adapters::distill_repo`

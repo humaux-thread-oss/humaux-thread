@@ -3897,7 +3897,18 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `subprocess(sha256sum)`
 
 #### `maintenance::export::retirement`
-- (no header)
+- reads `control.audit_events`
+- reads `control.deletion_requests`
+- reads `control.deletion_targets`
+- reads `control.erasure_retirement_proofs`
+- reads `control.operation_receipts`
+- reads `control.usage_reservations`
+- reads `ops.outbox`
+- executes `control.stage_scratch_retirements`
+- service `fs(retirement registry)`
+- service `PostgreSQL(owner)`
+- service `PostgreSQL(role_migration_owner)`
+- service `subprocess(openssl)`
 
 #### `maintenance::health_serve`
 - executes `ops.health_snapshot`
@@ -6497,10 +6508,12 @@ read by:
 - (no process): `private-worker::tests::derived_dispatch_e2e`
 - process(cargo-xtask): `xtask::e2e_onboard`
 - process(cargo-xtask): `xtask::e2e_seed`
+- process(humaux-maintenance): `maintenance::export::retirement`
 
 written by:
 - (no process): `adapters::tests::membership_lifecycle`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::partitions`
 
 executed by:
@@ -6920,6 +6933,7 @@ read by:
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::forget_repo`
 - process(humaux-maintenance): `maintenance::export`
+- process(humaux-maintenance): `maintenance::export::retirement`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
@@ -6937,6 +6951,7 @@ read by:
 - (no process): `gateway::tests::mcp_forget`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::forget_repo`
+- process(humaux-maintenance): `maintenance::export::retirement`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
@@ -7171,8 +7186,10 @@ executed by:
 
 ### `control.erasure_retirement_proofs`
 read by:
+- (no process): `gateway::tests::mcp_forget`
 - (no process): `maintenance::tests::knowledge_export`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::export::retirement`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
@@ -7736,6 +7753,7 @@ read by:
 - (no process): `maintenance::tests::knowledge_export`
 - (no process): `private-worker::tests::m29_attribution_e2e`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::export::retirement`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
@@ -8443,6 +8461,7 @@ read by:
 - process(humaux-retrieval-worker): `adapters::operation_receipt`
 
 written by:
+- (no process): `gateway::tests::mcp_forget`
 
 executed by:
 
@@ -8461,6 +8480,7 @@ read by:
 - process(humaux-retrieval-worker): `adapters::quota_repo`
 
 written by:
+- (no process): `gateway::tests::mcp_forget`
 
 executed by:
 
@@ -8774,6 +8794,7 @@ written by:
 
 executed by:
 - (no process): `maintenance::tests::knowledge_export`
+- process(humaux-maintenance): `maintenance::export::retirement`
 
 ### `control.subscription_events`
 read by:
@@ -9029,6 +9050,7 @@ read by:
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `maintenance::tests::knowledge_export`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::export::retirement`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
@@ -10484,6 +10506,7 @@ read by:
 - process(humaux-maintenance): `adapters::remember`
 - process(humaux-maintenance): `adapters::retrieve`
 - process(humaux-maintenance): `adapters::stream_repo`
+- process(humaux-maintenance): `maintenance::export::retirement`
 - process(humaux-maintenance): `maintenance::rls_check`
 - process(humaux-private-worker): `adapters::context_repo`
 - process(humaux-private-worker): `adapters::distill_repo`
@@ -15455,6 +15478,7 @@ executed by:
 - `maintenance::drill`
 - `maintenance::export`
 - `maintenance::export::restricted`
+- `maintenance::export::retirement`
 - `maintenance::retention`
 - `maintenance::roles`
 - `maintenance::switch_visible`
@@ -15754,6 +15778,7 @@ executed by:
 - `adapters::tests::serving_repo`
 - `gateway::tests::mcp_forget`
 - `gateway::tests::service_credentials`
+- `maintenance::export::retirement`
 - `maintenance::tests::knowledge_export`
 - `maintenance::tests::partition_pg_facts`
 - `maintenance::tests::partitions`
@@ -15949,6 +15974,9 @@ executed by:
 ### `fs(restricted envelope)`
 - `maintenance::export::restricted`
 
+### `fs(retirement registry)`
+- `maintenance::export::retirement`
+
 ### `fs(statvfs of the DR paths)`
 - `maintenance::serve`
 
@@ -16088,6 +16116,9 @@ executed by:
 
 ### `subprocess(oauth_flow)`
 - `gateway::tests::oauth_flow`
+
+### `subprocess(openssl)`
+- `maintenance::export::retirement`
 
 ### `subprocess(pg_ctl)`
 - `maintenance::export`
