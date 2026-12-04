@@ -728,12 +728,14 @@ printf 'publication: old current pointer and marker preserved\n'
 
 psql -Xqv ON_ERROR_STOP=1 <<'SQL'
 UPDATE control.credential_pepper_state SET rehash_open=false WHERE id;
+UPDATE control.tenants SET state='ACTIVE' WHERE name='synthetic-a';
 INSERT INTO control.api_keys(api_key_id, tenant_id, prefix, key_hash, status, scopes,
     authorization_version, user_id, workspace_id, tenant_security_epoch, user_security_epoch)
-SELECT 'aaaaaaaa-3000-4000-8000-000000000001', tenant_id, 'synthetic-publisher',
+SELECT 'aaaaaaaa-3000-4000-8000-000000000001', t.tenant_id, 'synthetic-publisher',
     decode(repeat('cd',32),'hex'), 'ACTIVE', ARRAY['memory:write'], 1,
-    'aaaaaaaa-0000-4000-8000-000000000001', 'aaaaaaaa-2000-4000-8000-000000000001', 0, 0
-FROM control.tenants WHERE name='synthetic-a';
+    u.user_id, 'aaaaaaaa-2000-4000-8000-000000000001', t.security_epoch, u.security_epoch
+FROM control.tenants t CROSS JOIN control.users u
+WHERE t.name='synthetic-a' AND u.user_id='aaaaaaaa-0000-4000-8000-000000000001';
 UPDATE control.workspace_memberships SET state='ACTIVE'
 WHERE workspace_id='aaaaaaaa-2000-4000-8000-000000000001';
 INSERT INTO control.private_reasoning_domains(reasoning_domain_id,tenant_id,name)
