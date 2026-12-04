@@ -9736,6 +9736,7 @@ read by:
 written by:
 - (no process): `adapters::tests::rebuild`
 - (no process): `maintenance::tests::drill`
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::serve`
 - process(humaux-maintenance): `adapters::knowledge_backup_repo`
 
