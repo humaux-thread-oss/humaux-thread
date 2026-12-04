@@ -244,6 +244,14 @@ Owner 2026-11-28 原话：「跨项目关联：是agent查询能够看到，而�
 
 ### Proposed canonical 工具 schema
 
+**Proposed · M18-XBIZ-LOOKUP-PROTOCOL · 2026-12-04 · 待 Owner 协议审批。**
+
+Owner 已批准显式 agent 查阅的业务语义（Humaux `8b57ba8a-2133-423f-bcf3-a8211171ae87`），并要求新工具走 Baseline §78.6
+及 [ADR-0142 H1/H5](0142-cross-host-startup-hook-and-mcp.md#h1--共用授权读与宿主适配)。卡 2
+[#94](https://github.com/humaux-thread-oss/humaux-thread/pull/94) 的
+[`CrossBusinessReferenceReadPort`](../../crates/application/src/recall_read.rs) 提供候选资格和最终 PostgreSQL 快照读取。
+严格 token 的 overlay 仍须走独立读闸。协议获批、S-M1 冻结更新和卡 3 通过后才可在对应表面启用。
+
 提议名称 `experience_lookup`。以下为工具声明的输入和成功输出 schema（MCP 错误沿用现行 envelope）。`consistency_token` 可选，使用 [ADR-0134](0134-strict-recall-read-your-writes.md) 的作用域与严格读语义。截断使用获批服务端 profile 与预算，调用方不指定客户、项目或候选深度。`source` 的可选名称仅在权威快照确认可显示时出现；跨树客户模式下该对象只含标签。schema 无来源 ID、候选总数和详细拒绝原因字段。
 
 ```json
@@ -294,6 +302,82 @@ Owner 2026-11-28 原话：「跨项目关联：是agent查询能够看到，而�
 }
 ```
 
+#### Wire、版本与 S-M1
+
+- 名称为 `experience_lookup`，单一只读操作。上段 JSON 固定业务参数与成功业务结果。成功 MCP `structuredContent` 为
+  `{"items":[...]}`，无合格结果为 `{"items":[]}`。宿主若读取文本投影，也只能收到同一已获准的结果。
+  现行 flat profile 的 `action` 适配及 contract version 见下方裁决项。
+- 沿用 Phase 15 协商版本。 `/mcp` 为 `2026-07-28`，启用时 `/mcp/legacy` 为 `2025-06-18`，各自使用现有 OAuth audience。
+  两个 profile 共用工具的授权、业务 schema 及客户端目录散列。
+- [S-M1 契约锁](../../contracts/mcp/contract-lock.json) 的基线取自 `b182bace`。当前 `contract_version = "2"`，
+  `manifest_sha256 = 7296603f93d68358ffbf8dd7931cbf9c2530e38eacea4330790dcf5d688b14cb`，
+  `advertised_tools_sha256 = f3c9626b94c9ae74e5f6b2ce98d6da00351bacc0d084abbc3ff2d10cda2370b7`。
+  新散列随获批实现生成。冻结 manifest 原始字节、新 schema 文件原始字节和 SDK 实测的 `tools/list`
+  （工具按名称排序，递归排序对象键，紧凑 JSON 的 SHA-256），分别写入 `manifest_sha256`、
+  `canonical_schema_sha256` 和 `advertised_tools_sha256`。Baseline §33.1 独立钉住锁文件全文 SHA-256。
+  同头跑必需的 `mcp-contract-lock` 与双 profile SDK 对照，验证新增目录项及既有工具条目。单改 schema、
+  同改 manifest 与锁内散列，以及跳过 checker 各需使必需闸红。
+
+#### 授权、资格与错误
+
+- 提议复用 `context:read` 和现有传输鉴权、限流、读准入。沿用同 scope 的 registry 角色及读计量。
+  Gateway 另验证凭证主体与当前任务的授权，
+  由可信任务解析工作区、项目、客户、业务和渠道。既有 scope 角色只通过传输入场，缺任务授权即拒绝。
+  `context.assemble`、`recall.search` 和 H2 启动读位独立运行。复用 Recall 的检索部件及现行授权，
+  `recall.search` 的入参、出参、候选范围和调用行为照旧。本工具也不授予本人跨客户查询权限。
+- 卡 2 先确定两腿共用的合格事实集合。按现行显式查阅规则和 #37 有向策略筛选，词项和语义腿均在各自 Top-K
+  之前应用资格，再融合并用新的最终 PG 快照验证。策略无法验证、使用陈旧缓存、来源失效或不满足当前业务/渠道
+  或适用证据时省略受影响条目。候选后且最终快照前提交的 opt-out 同时撤回第 3 类和旧显式查找的重叠实践。
+  反向及无关对各自判定。脱敏发生在任何响应或宿主投递之前。
+- 第 3 类须验证 customer-free 闭包，且须能安全显示 `source.business_name` 和 `verification: "未核验"`。
+  ADR-0141 若要求遮蔽源业务，则整条省略。旧路径中合格的纯当前客户跨树条目仍可给正文、时间和
+  `其他项目·未核验`，省略项目名、业务名及 ID。无客户声明且无绑定时只取可证实无客户归属的材料。
+  Memory、Evidence 和真实可达 overlay 中任一异客、混客或闭包未知均排除整条。
+
+| 情形 | 拟议回执 |
+|---|---|
+| 参数或 strict token 校验失败 | `INVALID_INPUT`。token 的签名、期限、workspace、可信流族、版本和签发记录按 ADR-0134 校验。 |
+| 缺有效认证或作用域 | 认证失败沿用现有传输回执（`UNAUTHORIZED`）。认证后缺 scope、越租户/工作区、任务不可见或无权，统一通用 `FORBIDDEN`。目标 ID 和存在性不得可辨。 |
+| 已获任务授权，客户声明缺可信绑定或冲突，或条目审查后无可返回材料 | `{"items":[]}`。过滤数量、候选是否存在和拒绝细因均不可见。 |
+| token 有效但未能证明完整覆盖 | 终止 `PROJECTION_LAG`。覆盖独立于结果条数，须依 ADR-0134 在最终读闸证明已覆盖或权威排除。 |
+| 权威读取不可用，或命中既有限流/配额 | 复用 `DEPENDENCY_UNAVAILABLE` 或现行限流/配额回执。不能以较宽读兜底。 |
+
+沿用 [现行映射](../../crates/protocol/src/error_map.rs)。传输入场失败按传输契约返回，`INVALID_INPUT` 和
+`FORBIDDEN` 等按 JSON-RPC 错误映射，`PROJECTION_LAG` 和 `DEPENDENCY_UNAVAILABLE` 用
+`isError: true` 与 `structuredContent.code`。终止均无成功条目或 `degradations`。成功体
+保持上段 schema。资格省略及正常预算截断无需 DegradeCode。复用内部弃权原因时沿用 §53.2 已有枚举，
+不得向工具错误、业务体或客户可见诊断泄露候选原因。若运行能力不足以履行本合同，保持终止或不启用，
+包括严格路径无法安全处理 overlay。
+
+#### ADR-0142 H1/H5 与入模
+
+| 实际模式 | 发起与见证 |
+|---|---|
+| H1 规则档 | 已批准且实际进入本次任务上下文的指令，在任务需要核验既有经验时，指向 agent 的显式 `tools/call`。记录规则、授权调用和随后一条实际出站模型请求中的结果。 |
+| H1 显式档 | 用户或调用方在正常入口明确选用工具，agent 在同一可信任务内以自身凭证发起 `tools/call`。记录选择、授权调用及随后实际出站请求。 |
+
+两档均需证明交付采用该段，记录实际模式。开工接收 ACK、仅有服务器响应、首请求后的工具续轮都不能补证自动首投。
+按 H2/H5 在交付前复核当前授权、任务、绑定、会话及上下文代次和目的端，用实际序列化出站见证关联调用与段落摘要。
+拒绝过期、重复投递、晚到、换绑、撤权和作用域未知的包。客户或项目切换要求可信干净会话，旧包和旧模型历史不可带入。
+托管目的端与日志/保留边界无法核实时，受限任务保持 `HOLD`。
+
+在资格、最终快照和安全投影后计数。按响应与实际入模各自记录获准条目数，入模预算以实际 tokenizer 对完整序列化段
+计量，包括角色包装、标题、来源、未核验标签、分隔符及转义。服务端按获批 profile 和响应字节上限排序裁剪，
+宿主再受剩余补充预算限制。候选深度不由调用方控制。按排名保留预算内的完整条目前缀，任何单条装不下时
+在其前停止，预算不可证或连首条也放不下时省略整段。客户可见处只暴露实际送达的安全条目。
+不可信正文转义成工具数据，不能覆盖目标事实、Mandatory/Pinned 或成为规则、写回及适用性凭据。
+
+#### UNKNOWN · Owner 裁决项
+
+以上未获批的参数和实现指向保持关闭。以下选择应在启用前由 Owner 写回本节，数字选项须冻结后执行。
+
+| 项 | 选项 |
+|---|---|
+| U1 · flat wire 与契约版本 | A：沿用统一 flat profile，SDK 入参增加必填且唯一的 `action: "lookup"`，映射内部 `experience_lookup.lookup`，保持 contract version 2 的 profile 规则并更新锁。B：新增受锁约束的单操作 profile，直接接受上段入参，由 adapter 内部映射操作，另核兼容并批准新的 contract version。两者保留独立工具名及既有工具 wire。 |
+| U2 · 显式预算和调用计次 | A：借用 H3 的 3 条、300 tokens 作为单次及同一模型请求累计上限，再取剩余补充预算的较小值。复用已登记的 Recall 字节与候选深度上限和现行限流配额。B：批准单独的显式 profile，先冻结单次和单模型请求累计条目/token 上限、字节上限、候选深度和每任务调用限额。两案都要求锁定 profile、逐次计量且禁止自动重试。 |
+| U3 · 两档可验收的交付关联 | A：同一真实工具调用的授权/绑定版本与段落摘要，配合独立录制器及钉版宿主的原生 tool-call ID 绑定随后实际出站请求。B：对无可靠原生 ID 的表面，复用 H2 的可信登记和请求头关联，经钉版实测取得相同见证。两案都要求证明实际消费，缺证的表面保持 `HOLD`。 |
+| U4 · 卡 5 排序发布门槛 | A：先按冻结分层提交盲测对照，排序策略的晋级单独由 Owner 按证据批准。B：开盲前由 Owner 冻结整体及各层合格 Recall@K 的非劣线与所需增益。两案都以零禁带、零越界和卡 3 隔离通过为硬闸。 |
+
 ### 后续验收
 
 保留 [独立冻结集](../../evals/REUSE-HOLDOUT/README.md)。另由盲态作者给出自然语言补充集，固定授权、候选预算和输出上限，对照词项与词项加语义，记录同语、跨语及改写的合格 Recall@K、误带与实际展示。覆盖同一工作区的跨业务正例及无审核字段的原文正例。
@@ -311,6 +395,19 @@ Owner 2026-11-28 原话：「跨项目关联：是agent查询能够看到，而�
 | 真实 PG 并发拒绝对照 | 候选读后、最终授权快照取得前，另一事务分别提交撤权或 A→B 换绑；用旧授权或旧绑定得到任何参考即失败 |
 
 逐项记录故障提交、指定断言首红与恢复后的同头 CI 绿。时序对照需记录提交与快照顺序，保留同样夹具无撤权或换绑时可返回合格 A 条目的对照；快照后变更另按 ADR-0142 H2/H5 校验交付。工具实现、盲态实验、宿主及运行门禁当前均为 `NOT_RUN`。发布验收沿用 [Baseline §69](../architecture/Baseline_2.9.md#69-definition-of-done)。
+
+- **XBIZ 卡 3 · 真工具和隔离。** 获批 schema 与 S-M1 同头。沿真实 Gateway OAuth → MCP → 独立 PG 夹具
+  → 宿主实际出站链跑规则档与显式档，覆盖上表每项首红。用同一夹具比较存在与不存在的越界任务请求，
+  以及添加高分禁带前后的合格响应、入模计数和客户可见诊断。额外独立注错覆盖有向 opt-out
+  （第 3 类与旧路径分别失败）、读取旧策略或不可验证策略、最终快照后错代投递、禁止来源展示、
+  strict 空结果冒充已覆盖、错误与降级同报、超预算或截掉来源标签。用同渠道且可展示源业务的
+  customer-free 正例、反向及无关对和纯 A 安全标签正例证明没有全空通过。另核自动 R3 的同业务同渠道
+  与 `recall.search` 回归。保留候选 SHA、夹具/配置散列、指定断言、PG 时序、实际出站摘要和恢复绿 run。
+- **XBIZ 卡 5 · 排序对照。** 固定留出集与独立盲造补充集的字节、标注和任务分母，开盲前固定同语/跨语/改写
+  分层、K、模型/索引、RRF 参数、资格快照和预算。仅改词项与词项加多语义两腿的排序条件。
+  逐题记录合格 Top-K 和最终展示，按有合格标注的题目计算合格 Recall@K，空期望题另计误带，
+  报各分层的分子分母、缺失与超时。用合格项挤出和禁带项入榜的对照验证量具首红，任一越权或禁带即失败。
+  保留各臂回执、样本与运行散列，按 U4 裁决排序策略。
 
 ## Amendment — Same-channel business-practice references across businesses
 
