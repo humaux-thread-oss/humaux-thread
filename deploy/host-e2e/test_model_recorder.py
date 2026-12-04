@@ -385,15 +385,20 @@ class GeminiRecorderTest(unittest.TestCase):
 
     def startup_request(self, *, session="synthetic-session", sequence=37, duplicate=False):
         frame = '\n<humaux-reference-data>\n{"items":[]}\n</humaux-reference-data>\n'
-        sha = hashlib.sha256(frame.encode()).hexdigest()
+        model_text = '<hook_context>\n&lt;humaux-reference-data&gt;\n{"items":[]}\n&lt;/humaux-reference-data&gt;\n</hook_context>'
+        sha = hashlib.sha256(model_text.encode()).hexdigest()
         self.receipts.write_text(json.dumps({
             "host": "H-03", "source": "startup", "status": "included", "sequence": 37,
             "host_session_sha256": hashlib.sha256(b"synthetic-session").hexdigest(),
-            "hook_finished_unix_ns": 1, "additional_context_sha256": sha,
+            "hook_finished_unix_ns": 1, "additional_context_sha256": hashlib.sha256(frame.encode()).hexdigest(),
+            "model_template_sha256": sha,
         }) + "\n")
-        context = {"text": f"<hook_context>{frame}</hook_context>"}
+        context = {"text": model_text}
         request = {**self.request, "prompt_cache_key": session, "sequence": sequence,
-                   "contents": [{"role": "user", "parts": [{"text": frame}, context]}]}
+                   "contents": [{"role": "user", "parts": [
+                       {"text": f"<hook_context>{frame}</hook_context>"},
+                       {"text": model_text + "\n\nsynthetic prompt"},
+                   ]}]}
         if duplicate:
             request["systemInstruction"] = {"parts": [{"text": "system"}, context]}
         return request, sha

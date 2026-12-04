@@ -49,7 +49,8 @@ def hook_frames(host, text):
             {"type": "input_text", "text": text},
         ]})
     elif host == "H-03":
-        model = f"<hook_context>{text}</hook_context>".encode()
+        escaped = text.replace("<", "&lt;").replace(">", "&gt;")
+        model = f"<hook_context>{escaped}</hook_context>".encode()
     else:
         raise Refused("unsupported startup host")
     return wire, model

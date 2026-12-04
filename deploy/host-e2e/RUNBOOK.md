@@ -249,7 +249,7 @@ host_env env GEMINI_CLI_HOME="$sandbox/home" \
   "$gemini_bin" --model gemini-2.5-flash --prompt "$synthetic_prompt" </dev/null
 ```
 
-录制器接收 `/v1beta/models/{model}:streamGenerateContent?alt=sse`。核对首轮 `tools[].functionDeclarations` 中的场景工具，以及次轮实际回传的 `functionResponse` 名称、ID 和对象结果。开工回执中的 `frames` 保留 `systemInstruction.parts` 和 `contents[].parts` 中 Hook 包裹段的位置与散列。即使散列匹配，只要请求缺乏独立的会话与开工序号绑定，`startup_delivery` 就保持 `unknown_hook`（`UNKNOWN`），且不创建 `.observed`。另核对退出时同会话的 `SessionEnd` 回执。
+录制器接收 `/v1beta/models/{model}:streamGenerateContent?alt=sse`。核对首轮 `tools[].functionDeclarations` 中的场景工具，以及次轮实际回传的 `functionResponse` 名称、ID 和对象结果。开工回执中的 `frames` 保留 `systemInstruction.parts` 和 `contents[].parts` 中 Hook 包裹段的位置。和 Hook 的 `model_template_sha256` 对照时，散列覆盖包含 Gemini 转义后的开工段及外层 `<hook_context>` 的实际文本。即使散列匹配，只要请求缺乏独立的会话与开工序号绑定，`startup_delivery` 就保持 `unknown_hook`（`UNKNOWN`），且不创建 `.observed`。另核对退出时同会话的 `SessionEnd` 回执。
 
 钉版参考：[Gemini CLI 配置](https://github.com/google-gemini/gemini-cli/blob/v0.38.2/docs/reference/configuration.md) · [Gemini CLI Hooks](https://github.com/google-gemini/gemini-cli/blob/v0.38.2/docs/hooks/reference.md)。
 

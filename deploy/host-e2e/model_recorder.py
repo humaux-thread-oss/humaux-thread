@@ -20,6 +20,9 @@ GEMINI_STREAM = re.compile(r"/v1beta/models/[a-zA-Z0-9_.-]+:streamGenerateConten
 MAX_BODY = 32 * 1024 * 1024
 CREDENTIAL_HEADERS = {"authorization", "proxy-authorization", "x-api-key", "api-key", "x-goog-api-key", "cookie"}
 REFERENCE_FRAME = re.compile(r"\n<humaux-reference-data>\n.*?\n</humaux-reference-data>\n", re.S)
+GEMINI_REFERENCE_FRAME = re.compile(
+    r"<hook_context>\n&lt;humaux-reference-data&gt;\n[^\n]*\n&lt;/humaux-reference-data&gt;\n</hook_context>"
+)
 
 
 def gemini_parts(content):
@@ -35,17 +38,14 @@ def gemini_startup_frames(request):
             ({"field": "contents", "message": index, "role": content.get("role")}, content)
             for index, content in enumerate(contents) if isinstance(content, dict)
         )
-    prefix, suffix = "<hook_context>", "</hook_context>"
     for position, content in positions:
         for index, part in enumerate(gemini_parts(content)):
             value = part.get("text") if isinstance(part, dict) else None
             if not isinstance(value, str):
                 continue
-            for match in REFERENCE_FRAME.finditer(value):
-                if (value[max(0, match.start() - len(prefix)):match.start()] == prefix
-                        and value.startswith(suffix, match.end())):
-                    yield {**position, "part": index,
-                           "sha256": hashlib.sha256(match.group().encode()).hexdigest()}
+            for match in GEMINI_REFERENCE_FRAME.finditer(value):
+                yield {**position, "part": index,
+                       "sha256": hashlib.sha256(match.group().encode()).hexdigest()}
 
 
 def startup_frames(request, host):

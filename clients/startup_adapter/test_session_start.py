@@ -102,8 +102,10 @@ class HookTransport(unittest.TestCase):
                                  ["begin", "read"])
                 if host == "H-03":
                     self.assertEqual(receipt["additional_context_sha256"], digest(context.encode()))
-                    self.assertEqual(receipt["model_template_sha256"],
-                                     digest(f"<hook_context>{context}</hook_context>".encode()))
+                    escaped = context.replace("<", "&lt;").replace(">", "&gt;")
+                    self.assertEqual(receipt["model_template_sha256"], digest(
+                        f"<hook_context>{escaped}</hook_context>".encode(),
+                    ))
                 end = {**self.event, "hook_event_name": "SessionEnd"}
                 wire, retired = session_start(end, plan, "dummy-key")
                 self.assertEqual((wire, retired["status"]), (None, "retired"))
@@ -163,4 +165,5 @@ class GeminiHookFrames(unittest.TestCase):
         self.assertEqual(json.loads(wire), {"hookSpecificOutput": {
             "hookEventName": "SessionStart", "additionalContext": context,
         }})
-        self.assertEqual(model, f"<hook_context>{context}</hook_context>".encode())
+        self.assertEqual(model, b"<hook_context>\n&lt;humaux-reference-data&gt;\n{}\n"
+                                b"&lt;/humaux-reference-data&gt;\n</hook_context>")
