@@ -1797,6 +1797,7 @@ const NAMED_NO_NON_OWNER_GRANTS: &[&str] = &[
     "control.erasure_journal_v2_head",
     "control.erasure_replay_checkpoint",
     "control.erasure_retirement_proofs",
+    "control.erasure_complete_receipts",
     "control.erasure_ledger",
     "private.memory_version_anchors",
     "private.cross_business_pair_policy",

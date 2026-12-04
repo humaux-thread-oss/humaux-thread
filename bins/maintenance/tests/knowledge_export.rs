@@ -766,6 +766,85 @@ SELECT memory_id,evidence_id,'PRIMARY','SNAPSHOT' FROM memories CROSS JOIN evide
 SQL
 mkdir -m 700 "$root/publication"
 chown postgres "$root/publication"
+mkdir -m 700 "$root/retirement-registry" "$root/registry" "$root/signer" "$root/authorities" "$root/sources"
+mkdir -m 700 "$root/sources/retained" "$root/sources/pgbackrest" "$root/sources/wal"
+chown -R postgres "$root/retirement-registry" "$root/registry" "$root/authorities" "$root/sources"
+for issuer in m19 cutover backup unrelated; do
+    openssl req -x509 -newkey rsa:2048 -noenc -days 1 -subj "/CN=$issuer" \
+        -out "$root/$issuer.crt" -keyout "$root/signer/$issuer.key" >/dev/null 2>&1
+    chmod 644 "$root/$issuer.crt"
+done
+epoch=0
+deployment=aaaaaaaa-1000-4000-8000-000000000001
+sign_recovery() {
+    local issuer=$1 input=$2 output=$3
+    openssl cms -sign -binary -nodetach -in "$input" -outform DER \
+        -signer "$root/$issuer.crt" -inkey "$root/signer/$issuer.key" -out "$root/signer/sealed"
+    install -o postgres -m 600 "$root/signer/sealed" "$output"
+    sync "$output"
+}
+recovery_epoch() {
+    local archive=${1:-no} archive_digest=""
+    epoch=$((epoch+1))
+    registry="$root/registry/$epoch"
+    install -o postgres -m 700 -d "$registry"
+    psql -XAtqv ON_ERROR_STOP=1 -c "
+        SELECT jsonb_build_object(
+            'head',jsonb_build_array(h.generation,h.record_no,ARRAY(
+                SELECT get_byte(h.record_sha256,n) FROM generate_series(0,31) n)),
+            'head_hex',h.record_sha256,
+            'confirmations',COALESCE((SELECT jsonb_agg(deletion_request_id ORDER BY deletion_request_id)
+                FROM control.deletion_requests WHERE logical_deleted_at IS NOT NULL),'[]'::jsonb),
+            'records',COALESCE((SELECT jsonb_agg(j ORDER BY record_no) FROM control.erasure_journal_v2 j),'[]'::jsonb),
+            'ledger',COALESCE((SELECT jsonb_agg(l ORDER BY request_id) FROM control.erasure_ledger l),'[]'::jsonb)
+        ) FROM control.erasure_journal_v2_head h" > "$root/signer/source"
+    perl -MJSON::PP -0777 -e '
+        my ($deployment,$epoch)=splice @ARGV,0,2; my $s=decode_json(<>);
+        print encode_json({format=>"humaux-erasure-cutover/1",deployment=>$deployment,epoch=>0+$epoch,
+            head=>$s->{head},confirmations=>$s->{confirmations}});
+    ' "$deployment" "$epoch" "$root/signer/source" > "$root/signer/cutover"
+    sign_recovery cutover "$root/signer/cutover" "$registry/cutover.cms"
+    if [ "$archive" = yes ]; then
+        perl -MJSON::PP -0777 -e '
+            my ($deployment)=splice @ARGV,0,1; my $s=decode_json(<>);
+            print encode_json({format=>"humaux-erasure-segment/1",deployment=>$deployment,generation=>$s->{head}[0],
+                records=>$s->{records},ledger=>$s->{ledger}});
+        ' "$deployment" "$root/signer/source" > "$root/signer/archive"
+        sign_recovery cutover "$root/signer/archive" "$registry/archive.cms"
+        archive_digest=$(sha256sum "$registry/archive.cms" | cut -d' ' -f1)
+        perl -MJSON::PP -0777 -e '
+            my ($deployment,$epoch,$digest)=splice @ARGV,0,3; my $s=decode_json(<>);
+            print encode_json({format=>"humaux-erasure-archive/1",deployment=>$deployment,epoch=>0+$epoch,
+                digest=>$digest,generation=>$s->{head}[0],through=>$s->{head}[1],head=>$s->{head_hex}});
+        ' "$deployment" "$epoch" "$archive_digest" "$root/signer/source" > "$root/signer/checkpoint"
+        sign_recovery backup "$root/signer/checkpoint" "$registry/checkpoint.cms"
+    fi
+    perl -MJSON::PP -MDigest::SHA -e '
+        my ($root,$deployment,$epoch,$archive)=@ARGV;
+        my $sources={exports=>{},retained=>{},pgbackrest=>{},wal=>{}};
+        my @artifacts;
+        for my $candidate (glob("$root/publication/*-candidate")) {
+            my ($id)=$candidate=~m{/([^/]+)-candidate$};
+            open my $f,"<","$candidate/manifest.json" or die $!;
+            local $/; my $json=<$f>; my $digest=Digest::SHA::sha256_hex($json);
+            $sources->{exports}{$id}=$digest;
+            push @artifacts,{id=>$id,digest=>$digest,backup=>decode_json($json)->{erasure_checkpoint},
+                disposition=>"supported"};
+        }
+        my $active=readlink "$root/publication/current";
+        $active=~s/-candidate$// if defined $active;
+        print encode_json({format=>"humaux-recovery-inventory/1",deployment=>$deployment,epoch=>0+$epoch,
+            archive_digest=>$archive||undef,active=>$active,artifacts=>\@artifacts,source_cursors=>$sources});
+    ' "$root" "$deployment" "$epoch" "$archive_digest" > "$root/signer/inventory"
+    sign_recovery backup "$root/signer/inventory" "$registry/inventory.cms"
+    sync -f "$registry"
+    (
+        flock -x 9
+        printf '%s\n' "$epoch" > "$root/registry/.epoch"
+        mv "$root/registry/.epoch" "$root/registry/epoch"
+        sync -f "$root/registry"
+    ) 9<"$root/registry"
+}
 capture_publication() {
     runuser -u postgres -- /maintenance backup export --socket "$PGHOST" --database "$PGDATABASE" \
         --output-root "$root/publication" --restricted-authority "$root/export-auth" --scratch-publication +        > "$root/publication-receipt"
@@ -782,7 +861,9 @@ grant_publication() {
 handoff() {
     runuser -u postgres -- /maintenance "$@" --output-root "$root/publication" \
         --restricted-authority "$root/cutover-auth" \
-        --identity-source-socket "$PGHOST" --identity-source-database "$PGDATABASE"
+        --identity-source-socket "$PGHOST" --identity-source-database "$PGDATABASE" \
+        --recovery-registry "$root/registry" --recovery-epoch "$epoch" \
+        --inventory-signer "$root/backup.crt" --cutover-signer "$root/cutover.crt"
 }
 publish() {
     handoff backup publish --candidate "$selected" --manifest-pin "$pin"
@@ -790,6 +871,7 @@ publish() {
 capture_publication
 previous=$selected
 previous_pin=$pin
+recovery_epoch
 publish | grep -Fq '"outcome":"SCRATCH_PUBLISHED"'
 capture_publication
 refuse 'missing required flag --manifest-pin' handoff backup publish --candidate "$selected"
@@ -817,6 +899,7 @@ SELECT control.deletion_request_accept(:'request',decode(repeat('ab',32),'hex'),
    decode(:'digest','hex'),'aaaaaaaa-2000-4000-8000-000000000001','aaaaaaaa-3000-4000-8000-000000000001');
 COMMIT;
 SQL
+recovery_epoch
 psql -Xqv ON_ERROR_STOP=1 -c 'COPY control.erasure_journal_v2 TO STDOUT' > "$root/saved-replay"
 psql -Xqv ON_ERROR_STOP=1 -c 'DELETE FROM control.erasure_journal_v2'
 refuse 'journal chain or confirmation inventory is unproved' publish
@@ -857,15 +940,6 @@ PATH="$root/bin:$PATH" handoff restore knowledge --from "$selected" | grep -Fq '
 test "$(cat "$root/handoff/erasure-witness")" = '0|1'
 test "$(psql -XAtc 'SELECT count(*) FROM control.erasure_journal_v2')" = 1
 
-# ADR-0121 D-E.1: the test signer has separate custody from the restore process.
-mkdir -m 700 "$root/retirement-registry" "$root/signer"
-chown postgres "$root/retirement-registry"
-for issuer in m19 unrelated; do
-    openssl req -x509 -newkey rsa:2048 -noenc -days 1 -subj "/CN=$issuer" \
-        -out "$root/$issuer.crt" -keyout "$root/signer/$issuer.key" >/dev/null 2>&1
-    chmod 644 "$root/$issuer.crt"
-    runuser -u postgres -- test -r "$root/$issuer.crt"
-done
 # Present an independently recoverable cutover after the candidate, with a settled pair
 # excluded from C7. The gateway fixture exercises the original retirement transaction.
 psql -Xqv ON_ERROR_STOP=1 <<'SQL'
@@ -933,6 +1007,7 @@ SELECT :'tenant',:'principal','workspace',:'scope','remember.put','synthetic-ret
   FROM control.deletion_requests WHERE deletion_request_id=:'deletion';
 COMMIT;
 SQL
+recovery_epoch
 capture_ack() {
     runuser -u postgres -- /maintenance backup retirement-cutover \
         --identity-source-socket "$PGHOST" --identity-source-database "$PGDATABASE"
@@ -1040,12 +1115,115 @@ test "$(PGDATABASE=humaux_thread_ci_candidate psql -XAtc \
 dropdb humaux_thread_ci_candidate
 "#;
 
+const RESTRICTED_ARCHIVE: &str = r#"
+older=$(basename "$previous" -candidate)
+grant_publication "$previous"
+cp -a "$root/cutover-auth" "$root/authorities/$older"
+cp -a "$root/cutover-key-service" "$root/authorities/$older-key"
+ln -sfn "$root/authorities/$older-key/open" "$root/authorities/$older/open"
+grant_publication "$selected"
+psql -Xqv ON_ERROR_STOP=1 <<'SQL'
+BEGIN;
+SELECT deletion_request_id AS request, tenant_id AS tenant, logical_deleted_at AS confirmed,
+       encode(sha256(uuid_send(scope_id)), 'hex') AS target
+  FROM control.deletion_requests WHERE scope_kind='MEMORY' AND logical_deleted_at IS NOT NULL \gset
+SELECT set_config('humaux.tenant_id', :'tenant', true);
+SET LOCAL ROLE role_maintenance;
+SELECT control.erasure_journal_record(:'request','MEMORY',ARRAY[:'target'],:'confirmed');
+SELECT control.purge_deletion_request(:'request') = 'PG_PURGED' AS purged \gset
+\if :purged
+COMMIT;
+\else
+\quit 1
+\endif
+SQL
+recovery_epoch yes
+recover_with_archive() {
+    PATH="$root/bin:$PATH" handoff restore knowledge --from "$selected" \
+        --retirement-registry "$root/retirement-registry" --retirement-signer "$root/m19.crt" \
+        --recovery-source-root "$root/sources" --recovery-authorities "$root/authorities" "$@"
+}
+assert_online_journal() {
+    test "$(psql -XAtc 'SELECT count(*) FROM control.erasure_journal_v2')" = "$1"
+}
+recover_with_archive | grep -Fq '"outcome":"SCRATCH_RESTORED"'
+test "$(cat "$root/handoff/erasure-witness")" = '0|1'
+assert_online_journal 2
+
+mv "$registry/inventory.cms" "$root/signer/saved-inventory"
+refuse 'independent generation inventory missing' recover_with_archive --prune-replay
+sign_recovery unrelated "$root/signer/inventory" "$registry/inventory.cms"
+refuse 'generation inventory signature refused' recover_with_archive --prune-replay
+mv "$root/signer/saved-inventory" "$registry/inventory.cms"
+mv "$registry/cutover.cms" "$root/signer/saved-cutover"
+perl -MJSON::PP -0777 -ne '$v=decode_json($_); pop @{$v->{confirmations}}; print encode_json($v)' \
+    "$root/signer/cutover" > "$root/signer/mutated-cutover"
+sign_recovery cutover "$root/signer/mutated-cutover" "$registry/cutover.cms"
+refuse 'signed cutover head, inventory epoch or confirmations differ' recover_with_archive --prune-replay
+mv "$root/signer/saved-cutover" "$registry/cutover.cms"
+mv "$root/sources/retained" "$root/retained-offline"
+refuse 'recovery source retained unavailable' recover_with_archive --prune-replay
+mv "$root/retained-offline" "$root/sources/retained"
+cp -a "$previous" "$root/sources/retained/$(basename "$previous")"
+refuse 'recovery source cursor or artifact inventory differs' recover_with_archive --prune-replay
+mv "$root/sources/retained/$(basename "$previous")" "$root/unregistered-copy"
+touch "$root/sources/wal/unproved-timeline"
+refuse 'WAL and physical generation coverage unproved' recover_with_archive --prune-replay
+mv "$root/sources/wal/unproved-timeline" "$root/unproved-timeline"
+assert_online_journal 2
+recover_with_archive --prune-replay | grep -Fq '"removed":2'
+assert_online_journal 0
+recover_with_archive | grep -Fq '"outcome":"SCRATCH_RESTORED"'
+test "$(cat "$root/handoff/erasure-witness")" = '0|1'
+test "$(cat "$root/handoff/retirement-witness")" = '1|1|1'
+recover_with_archive --prune-replay | grep -Fq '"removed":0'
+assert_online_journal 0
+
+request=$(psql -XAtc "SELECT deletion_request_id FROM control.deletion_requests WHERE scope_kind='MEMORY' AND logical_deleted_at IS NOT NULL")
+manifest=$(psql -XAtc "SELECT encode(manifest_hash,'hex') FROM control.deletion_requests WHERE deletion_request_id='$request'")
+inventory_digest=$(sha256sum "$registry/inventory.cms" | cut -d' ' -f1)
+sign_completion_witness() {
+    local kind=$1
+    perl -MJSON::PP -e '
+        my ($kind,$request,$manifest,$inventory)=@ARGV;
+        print encode_json({format=>"humaux-erasure-completion-witness/1",kind=>$kind,
+            request=>$request,manifest_sha256=>$manifest,inventory_digest=>$inventory});
+    ' "$kind" "$request" "$manifest" "$inventory_digest" > "$root/signer/completion"
+    sign_recovery cutover "$root/signer/completion" "$registry/$request-$kind.cms"
+}
+assert_completion() {
+    test "$(psql -XAtc "SELECT (SELECT count(*) FROM control.erasure_complete_receipts WHERE request_id='$request'),
+       (SELECT state='COMPLETED' FROM control.deletion_requests WHERE deletion_request_id='$request')")" = "$1"
+}
+recover_with_archive --complete-erasure "$request" | grep -Fq '"missing":["EFFECTIVE_COPY_CLEARANCE","OLD_WORK_FENCE"]'
+assert_completion '0|f'
+sign_completion_witness work-drain
+recover_with_archive --complete-erasure "$request" | grep -Fq '"missing":["EFFECTIVE_COPY_CLEARANCE"]'
+assert_completion '0|f'
+sign_completion_witness copy-clearance
+mv "$registry/$request-work-drain.cms" "$root/signer/withheld-drain"
+recover_with_archive --complete-erasure "$request" | grep -Fq '"missing":["OLD_WORK_FENCE"]'
+assert_completion '0|f'
+mv "$root/signer/withheld-drain" "$registry/$request-work-drain.cms"
+recover_with_archive --complete-erasure "$request" | grep -Fq '"outcome":"erasure-complete"'
+assert_completion '1|t'
+recover_with_archive --complete-erasure "$request" | grep -Fq '"outcome":"erasure-complete"'
+assert_completion '1|t'
+
+"#;
+
 #[test]
 fn restricted_credentials_are_sealed_and_checked_in_separate_identities() {
     let binary = env!("CARGO_BIN_EXE_humaux-maintenance");
     let stage = std::env::temp_dir().join(format!("humaux-dr01b-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir(&stage).expect("create disposable handoff directory");
-    let script = [RESTRICTED, RESTRICTED_RECONCILE, RESTRICTED_REPLAY].concat();
+    let script = [
+        RESTRICTED,
+        RESTRICTED_RECONCILE,
+        RESTRICTED_REPLAY,
+        RESTRICTED_ARCHIVE,
+    ]
+    .concat();
     // dep: subprocess(docker) — source, custody, C7 reader and DR run as distinct Unix identities.
     let output = Command::new("docker")
         .args([

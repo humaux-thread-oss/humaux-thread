@@ -19,6 +19,7 @@ use uuid::Uuid;
 
 use crate::{Args, Failure, Output, Result};
 
+mod recovery;
 mod restricted;
 mod retirement;
 
@@ -449,11 +450,56 @@ fn publish_checked(args: &Args, restore: bool) -> Result<Output> {
         .transaction()
         .map_err(|_| fail("cannot fence erasure confirmations"))?;
     let replay = Replay::capture(&mut fence, args, &root)?;
+    replay.recovery.admit_candidate(
+        generation,
+        &pin,
+        &publication_backup(&path, &load_manifest(&path)?)?,
+    )?;
     let manifest = check_restricted(args, &path, Some(&mut fence), Some(&replay))?;
     if sha256(&path.join("manifest.json"))? != pin {
         return Err(fail(
             "independently pinned manifest changed during scratch replay",
         ));
+    }
+    let prune = args.0.iter().any(|word| word == "--prune-replay");
+    let complete = args.get("--complete-erasure");
+    if prune || complete.is_some() {
+        let recovery = &replay.recovery;
+        if !restore || active != Some(generation) || recovery.checkpoint.is_null() {
+            return Err(fail(
+                "pruning requires a VERIFIED current candidate and an authenticated archive",
+            ));
+        }
+        recovery.prove_all(args, &root, generation, &mut fence)?;
+        for older in recovery.other_artifacts(generation)? {
+            let candidate = root.join(format!("{older}-candidate"));
+            let candidate_args = replay_artifact_args(args, older)?;
+            let candidate_manifest = load_manifest(&candidate)?;
+            let digest = sha256(&candidate.join("manifest.json"))?;
+            recovery.admit_candidate(
+                older,
+                &digest,
+                &publication_backup(&candidate, &candidate_manifest)?,
+            )?;
+            check_restricted(&candidate_args, &candidate, Some(&mut fence), Some(&replay))?;
+            if sha256(&candidate.join("manifest.json"))? != digest {
+                return Err(fail(
+                    "supported recovery artifact changed during scratch replay",
+                ));
+            }
+        }
+        recovery.prove_all(args, &root, generation, &mut fence)?;
+        let result = if let Some(request) = complete {
+            let request = Uuid::parse_str(&request)
+                .map_err(|_| fail("invalid completion request identity"))?;
+            replay.complete(&mut fence, request)?
+        } else {
+            json!({"outcome":"SCRATCH_PRUNED","removed":replay.prune(&mut fence)?})
+        };
+        fence
+            .commit()
+            .map_err(|_| fail("cannot commit bounded scratch pruning"))?;
+        return Ok(Output::ok(result));
     }
     if !restore && active != Some(generation) {
         let predecessor: Option<Uuid> =
@@ -479,6 +525,29 @@ fn publish_checked(args: &Args, restore: bool) -> Result<Output> {
         "outcome":if restore {"SCRATCH_RESTORED"} else {"SCRATCH_PUBLISHED"},
         "generation":generation, "erasure_replay":"ERASURE_REPLAY_VERIFIED"
     })))
+}
+
+fn replay_artifact_args(args: &Args, generation: Uuid) -> Result<Args> {
+    let mut artifact_args = args.0.clone();
+    let flag = artifact_args
+        .iter()
+        .position(|arg| arg == "--restricted-authority")
+        .ok_or_else(|| fail("restricted restore authority missing"))?;
+    let grants = args.required("--recovery-authorities")?;
+    artifact_args[flag + 1] = Path::new(&grants)
+        .join(generation.to_string())
+        .to_str()
+        .ok_or_else(|| fail("invalid supported generation authority path"))?
+        .to_owned();
+    Ok(Args(artifact_args))
+}
+
+fn load_manifest(path: &Path) -> Result<Value> {
+    serde_json::from_slice(
+        &fs::read(path.join("manifest.json"))
+            .map_err(|_| fail("cannot read candidate manifest"))?,
+    )
+    .map_err(|_| fail("invalid candidate manifest"))
 }
 
 fn sync_path(path: &Path) -> Result<()> {
@@ -533,6 +602,14 @@ pub(crate) fn run(args: &Args) -> Result<Output> {
     if publication && authority.is_none() {
         return Err(fail("scratch publication requires restricted authority"));
     }
+    let _publication_lock = if publication {
+        let lock = File::open(&root).map_err(|_| fail("cannot open scratch export root"))?;
+        lock.try_lock()
+            .map_err(|_| fail("scratch publication is busy"))?;
+        Some(lock)
+    } else {
+        None
+    };
     let predecessor = publication.then(|| current(&root)).transpose()?;
     export_snapshot(
         &socket,
@@ -722,6 +799,7 @@ struct Replay {
     confirmations: Vec<Uuid>,
     records: Value,
     retirements: Option<Value>,
+    recovery: recovery::Recovery,
 }
 
 fn confirmation_fence(source: &mut Transaction<'_>) -> Result<()> {
@@ -760,7 +838,7 @@ impl Replay {
         } else {
             None
         };
-        let records = source
+        let online = source
             .query_one(
                 "SELECT COALESCE(jsonb_agg(to_jsonb(j) ORDER BY record_no), '[]'::jsonb)
              FROM control.erasure_journal_v2 j",
@@ -768,11 +846,15 @@ impl Replay {
             )
             .map_err(|_| fail("missing authoritative erasure journal records"))?
             .get(0);
+        let confirmations = inventory.get::<_, Vec<Uuid>>(0);
+        let recovery = recovery::Recovery::read(args, root, &cutover, &confirmations)?;
+        let records = recovery.reconstruct(online)?;
         Ok(Self {
             cutover,
-            confirmations: inventory.get(0),
+            confirmations,
             records,
             retirements,
+            recovery,
         })
     }
 
@@ -820,8 +902,82 @@ impl Replay {
         if row.get::<_, String>(0) != "ERASURE_REPLAY_VERIFIED" {
             return Err(fail("missing successful erasure replay proof"));
         }
+        txn.batch_execute("RESET ROLE")
+            .map_err(|_| fail("cannot leave scratch replay role"))?;
+        self.recovery.prove_snapshot_ledger(&mut txn)?;
         txn.commit()
             .map_err(|_| fail("cannot commit scratch erasure replay"))
+    }
+
+    fn prune(&self, txn: &mut Transaction<'_>) -> Result<i64> {
+        let recovery = &self.recovery;
+        let through = recovery.checkpoint["through"]
+            .as_i64()
+            .ok_or_else(|| fail("invalid pruning ordinal"))?;
+        let head = recovery.checkpoint["head"]
+            .as_str()
+            .ok_or_else(|| fail("invalid checkpoint digest"))?;
+        txn.batch_execute("SET LOCAL ROLE role_migration_owner")
+            .map_err(|_| fail("cannot assume scratch pruning owner"))?;
+        txn.query_one(
+            "SELECT control.prune_scratch_erasure_journal($1,$2,$3,$4,$5::text::bytea,$6)",
+            &[
+                &self.records,
+                &self.confirmations,
+                &self.cutover.0,
+                &through,
+                &head,
+                &recovery.ledger,
+            ],
+        )
+        .map(|row| row.get(0))
+        .map_err(|error| {
+            fail(format!(
+                "scratch pruning refused: {}",
+                error
+                    .as_db_error()
+                    .map_or("transaction failed", postgres::error::DbError::message)
+            ))
+        })
+    }
+
+    fn complete(&self, txn: &mut Transaction<'_>, request: Uuid) -> Result<Value> {
+        let recovery = &self.recovery;
+        let row = txn.query_opt(
+            "SELECT tenant_id::text, encode(manifest_hash,'hex') FROM control.deletion_requests WHERE deletion_request_id=$1",
+            &[&request],
+        ).map_err(|_| fail("cannot inspect frozen completion request"))?
+            .ok_or_else(|| fail("completion request is absent"))?;
+        let tenant: String = row.get(0);
+        let manifest: String = row.get(1);
+        let restore = recovery.inventory_digest();
+        let clearance = recovery.completion_witness(request, &manifest, "copy-clearance")?;
+        let drain = recovery.completion_witness(request, &manifest, "work-drain")?;
+        txn.batch_execute("SET LOCAL ROLE role_migration_owner")
+            .map_err(|_| fail("cannot assume scratch completion owner"))?;
+        txn.query_one("SELECT set_config('humaux.tenant_id',$1,true)", &[&tenant])
+            .map_err(|_| fail("cannot select completion tenant"))?;
+        txn.query_one(
+            "SELECT control.complete_scratch_erasure($1,$2,$3,
+                decode($4,'hex'),decode($5,'hex'),decode($6,'hex'))",
+            &[
+                &request,
+                &self.records,
+                &self.confirmations,
+                &restore,
+                &clearance,
+                &drain,
+            ],
+        )
+        .map(|row| row.get(0))
+        .map_err(|error| {
+            fail(format!(
+                "scratch completion refused: {}",
+                error
+                    .as_db_error()
+                    .map_or("transaction failed", postgres::error::DbError::message)
+            ))
+        })
     }
 }
 

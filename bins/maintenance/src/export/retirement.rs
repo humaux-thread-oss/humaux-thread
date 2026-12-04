@@ -89,24 +89,39 @@ pub(super) fn capture(source: &mut Transaction<'_>, cutover: &JournalHead) -> Re
 
 pub(super) fn admit(args: &Args, output_root: &Path, expected: &Value) -> Result<Value> {
     let registry = existing_private_dir(Path::new(&args.required("--retirement-registry")?))?;
-    let signer = independent_file(&args.required("--retirement-signer")?, output_root)?;
-    if registry.starts_with(output_root) || signer.starts_with(&registry) {
-        return Err(fail(
-            "retirement registry and signer must be independently pinned",
-        ));
-    }
+    let signer = signer_pin(args, "--retirement-signer", output_root, &registry)?;
     let filename = format!(
         "{}-{}-{}.cms",
         expected["cutover"][0].as_str().unwrap_or_default(),
         expected["cutover"][1],
         expected["retirement_upto"]
     );
-    // dep: fs(retirement registry) — ADR-0121 D-E.1 keeps the sealed acknowledgment outside the export.
+    let signed = verified_document(
+        &registry.join(filename),
+        &signer,
+        "fenced retirement acknowledgment missing",
+        "retirement evidence signature refused",
+    )?;
+    if &signed != expected {
+        return Err(fail(
+            "signed retirement acknowledgment differs from the fenced cutover",
+        ));
+    }
+    Ok(signed["proofs"].clone())
+}
+
+pub(super) fn verified_document(
+    path: &Path,
+    signer: &Path,
+    unavailable: &str,
+    invalid_signature: &str,
+) -> Result<Value> {
+    // dep: fs(retirement registry) — ADR-0121 D-E.1 keeps sealed evidence outside the export.
     let sealed = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(registry.join(filename))
-        .map_err(|_| fail("fenced retirement acknowledgment missing"))?;
+        .open(path)
+        .map_err(|_| fail(unavailable))?;
     let meta = sealed
         .metadata()
         .map_err(|_| fail("cannot inspect retirement acknowledgment"))?;
@@ -128,16 +143,24 @@ pub(super) fn admit(args: &Args, output_root: &Path, expected: &Value) -> Result
             ])
             .arg(signer)
             .stdin(Stdio::from(sealed)),
-        "retirement evidence signature refused",
+        invalid_signature,
     )?;
-    let signed: Value = serde_json::from_slice(&verified.stdout)
-        .map_err(|_| fail("invalid retirement acknowledgment"))?;
-    if &signed != expected {
+    serde_json::from_slice(&verified.stdout).map_err(|_| fail("invalid signed recovery evidence"))
+}
+
+pub(super) fn signer_pin(
+    args: &Args,
+    flag: &str,
+    output_root: &Path,
+    registry: &Path,
+) -> Result<PathBuf> {
+    let signer = independent_file(&args.required(flag)?, output_root)?;
+    if registry.starts_with(output_root) || signer.starts_with(registry) {
         return Err(fail(
-            "signed retirement acknowledgment differs from the fenced cutover",
+            "recovery registry and signer must be independently pinned",
         ));
     }
-    Ok(signed["proofs"].clone())
+    Ok(signer)
 }
 
 fn independent_file(path: &str, output_root: &Path) -> Result<PathBuf> {

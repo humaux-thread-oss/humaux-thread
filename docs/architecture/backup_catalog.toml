@@ -157,6 +157,11 @@ owner = "M23"
 basis = "ADR-0121 D-I"
 reason = "synthetic identity changes are read from the authority outside the candidate"
 
+["control.erasure_complete_receipts"]
+class = "KNOWLEDGE"
+owner = "M19"
+basis = "ADR-0092 D-B"
+
 ["control.erasure_ledger"]
 class = "KNOWLEDGE"
 owner = "M19"
