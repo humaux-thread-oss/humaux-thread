@@ -39,6 +39,7 @@
     "output": {"steps": "injectSteps", "context": "userMessage"},
     "witness": {
       "protocol": "gemini-sse", "messages": "contents", "parts": "parts", "role": "user",
+      "function_response_role": "model",
       "prefix": "<USER_REQUEST>\n", "suffix": "\n</USER_REQUEST>",
       "model_tail": "\n<ADDITIONAL_METADATA>\nThe current local time is: 0000-00-00T00:00:00+00:00.\n</ADDITIONAL_METADATA>",
       "record_unbound_frames": true

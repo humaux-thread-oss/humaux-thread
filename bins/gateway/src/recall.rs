@@ -586,6 +586,26 @@ pub(crate) struct StartupReferenceRequest {
     pub task_id: Option<Uuid>,
     pub remaining_tokens: u32,
     pub expected_target: Option<StartupReferenceTarget>,
+    pub host_transport: bool,
+}
+
+impl StartupReferenceRequest {
+    fn limits(&self) -> (usize, usize, Option<usize>) {
+        let max_items = startup_budget_policy().max_items;
+        let item_limit = self.reference.max_items.unwrap_or(max_items).min(max_items);
+        let mut byte_limit = self
+            .reference
+            .max_bytes
+            .unwrap_or(STARTUP_MAX_BYTES)
+            .min(STARTUP_MAX_BYTES);
+        if self.expected_target.is_none() {
+            byte_limit = byte_limit.min(self.remaining_tokens.saturating_mul(4) as usize);
+        }
+        let host_limit = self
+            .host_transport
+            .then_some(self.remaining_tokens as usize);
+        (item_limit, byte_limit, host_limit)
+    }
 }
 
 pub(crate) async fn startup_reference(
@@ -596,21 +616,13 @@ pub(crate) async fn startup_reference(
     bootstrap: ContextBootstrap,
     input: StartupReferenceRequest,
 ) -> Result<StartupReferenceSection, &'static str> {
+    let (item_limit, byte_limit, host_limit) = input.limits();
     let StartupReferenceRequest {
         reference: requested,
         task_id,
-        remaining_tokens,
         expected_target,
+        ..
     } = input;
-    let max_items = startup_budget_policy().max_items;
-    let item_limit = requested.max_items.unwrap_or(max_items).min(max_items);
-    let mut byte_limit = requested
-        .max_bytes
-        .unwrap_or(STARTUP_MAX_BYTES)
-        .min(STARTUP_MAX_BYTES);
-    if expected_target.is_none() {
-        byte_limit = byte_limit.min(remaining_tokens.saturating_mul(4) as usize);
-    }
     let section = json!({"title": "参考", "items": []});
     let framing_bytes = json!({"reference": &section}).to_string().len();
     if item_limit == 0 || byte_limit <= framing_bytes {
@@ -691,7 +703,93 @@ pub(crate) async fn startup_reference(
     })
     .await
     .map_err(|_| "reference_timeout")??;
-    render_startup_items(recalled, section, framing_bytes, item_limit, byte_limit)
+    render_startup_items(
+        recalled,
+        section,
+        framing_bytes,
+        item_limit,
+        byte_limit,
+        host_limit,
+    )
+}
+
+fn startup_frames_fit(title: &Value, items: &[Value], limit: usize) -> bool {
+    static HOSTS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
+        serde_json::from_str(include_str!("../../../config/startup_hosts.json"))
+            .expect("ADR-0142 checked-in startup hosts")
+    });
+    let data = json!({"items": items, "title": title})
+        .to_string()
+        .replace('<', "\\u003c")
+        .replace('>', "\\u003e")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029");
+    let text = format!("\n<humaux-reference-data>\n{data}\n</humaux-reference-data>\n");
+    let adapter_expansion = items.iter().map(adapter_float_expansion).sum();
+    let limit = limit.saturating_sub(adapter_expansion);
+
+    // ADR-0142 H3: use the same UTF-8 upper bound as the adapter for both frames.
+    HOSTS
+        .as_object()
+        .expect("startup host map")
+        .values()
+        .filter(|host| host.get("output").is_some())
+        .all(|host| {
+            let output = &host["output"];
+            let context = output["context"].as_str().expect("startup output context");
+            let wire = if let Some(steps) = output["steps"].as_str() {
+                json!({ steps: [{ context: text }] })
+            } else {
+                let container = output["container"]
+                    .as_str()
+                    .expect("startup output container");
+                let event = output["event"].as_str().expect("startup output event");
+                json!({ container: { event: host["events"]["start"], context: text } })
+            };
+            if wire.to_string().len() + 1 > limit {
+                return false;
+            }
+
+            let witness = &host["witness"];
+            let rendered = if witness["escape_angles"] == true {
+                text.replace('<', "&lt;").replace('>', "&gt;")
+            } else {
+                text.clone()
+            };
+            let model_bytes = if let Some(prefix) = witness["prefix"].as_str() {
+                let suffix = witness["suffix"].as_str().expect("startup frame suffix");
+                prefix.len()
+                    + rendered.len()
+                    + suffix.len()
+                    + witness["model_tail"].as_str().unwrap_or_default().len()
+            } else if let Some(wrapper) = witness["wrapper"].as_str() {
+                let padding = witness["padding"].as_str().unwrap_or_default();
+                wrapper.len() * 2 + padding.len() * 2 + rendered.len() + 5
+            } else {
+                let parts = witness["parts"].as_str().expect("startup model parts");
+                let mut message = json!({
+                    "role": witness["role"].as_str().unwrap_or("developer"),
+                    parts: [{"type": witness["text_type"], "text": rendered}],
+                });
+                if let Some(kind) = witness.get("message_type") {
+                    message["type"] = kind.clone();
+                }
+                message.to_string().len()
+            };
+            model_bytes <= limit
+        })
+}
+
+fn adapter_float_expansion(value: &Value) -> usize {
+    match value {
+        Value::Array(items) => items.iter().map(adapter_float_expansion).sum(),
+        Value::Object(fields) => fields.values().map(adapter_float_expansion).sum(),
+        // ADR-0142 H3: Python reserializes floats, up to 24 bytes for signed binary64.
+        Value::Number(number) if number.is_f64() => {
+            24_usize.saturating_sub(number.to_string().len())
+        }
+        _ => 0,
+    }
 }
 
 fn render_startup_items(
@@ -700,9 +798,11 @@ fn render_startup_items(
     framing_bytes: usize,
     item_limit: usize,
     byte_limit: usize,
+    host_limit: Option<usize>,
 ) -> Result<StartupReferenceSection, &'static str> {
     let mut bytes = framing_bytes;
     let mut budget_clipped = false;
+    let title = section["title"].clone();
     let items = section["items"]
         .as_array_mut()
         .ok_or("reference_recall_unavailable")?;
@@ -746,6 +846,11 @@ fn render_startup_items(
             continue;
         }
         items.push(item);
+        if host_limit.is_some_and(|limit| !startup_frames_fit(&title, items, limit)) {
+            items.pop();
+            budget_clipped = true;
+            continue;
+        }
         bytes = next;
     }
     let content = (!items.is_empty()).then_some(section);
@@ -782,6 +887,7 @@ mod tests {
             framing_bytes,
             max_items,
             framing_bytes + 1,
+            None,
         )
         .expect("full clipping keeps its receipt");
         assert!(clipped.clipped);
@@ -793,10 +899,49 @@ mod tests {
                 framing_bytes,
                 max_items,
                 framing_bytes + 1,
+                None,
             )
             .err(),
             Some("reference_no_hits")
         );
+    }
+
+    #[test]
+    fn startup_host_budget_selects_whole_items_with_wrappers() {
+        let section = json!({"title": "参考", "items": []});
+        let framing_bytes = json!({"reference": &section}).to_string().len();
+        let oversized =
+            json!({"kind": "memory", "content": format!("{}{}", "\"".repeat(3), "x".repeat(37))});
+        let fitting = json!({"kind": "memory", "content": "x".repeat(31)});
+        let render = |items| {
+            render_startup_items(
+                json!({"items": items}),
+                section.clone(),
+                framing_bytes,
+                3,
+                STARTUP_MAX_BYTES,
+                Some(300),
+            )
+            .unwrap()
+        };
+        let result = render(vec![oversized.clone(), fitting]);
+        assert_eq!(
+            result.content.unwrap()["items"][0]["content"],
+            "x".repeat(31)
+        );
+        assert!(result.clipped);
+        let result = render(vec![oversized]);
+        assert!(result.clipped);
+        assert!(result.content.is_none());
+    }
+
+    #[test]
+    fn startup_host_budget_covers_adapter_float_serialization() {
+        let items = [json!({
+            "content": [1e-7, "x".repeat(24)],
+            "sources": [{"label": "未归属·未核验"}],
+        })];
+        assert!(!startup_frames_fit(&json!("参考"), &items, 300));
     }
 
     const HASH: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
