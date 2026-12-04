@@ -1,6 +1,6 @@
 //! `maintenance::tests::knowledge_export` — validate a logical export with a fresh, networkless PG19 fixture.
 //! Depends-on: crates=[humaux-adapters, humaux-application, postgres, tokio, uuid]; services=[PostgreSQL(owner) r=[control.deletion_requests, control.dr_identity_head, control.erasure_journal_v2_head, control.recovered_operation_keys, control.recovered_usage_keys, control.email_challenges, control.erasure_journal_v2, control.erasure_retirement_proofs, control.operation_receipts, control.usage_reservations, control.sessions, control.tenants, ops.email_outbox, private.conversations, private.memory_records, private.messages]
-//!   w=[control.api_keys, control.audit_events, control.confirm_tokens, control.credential_pepper_state, control.deletion_requests, control.deletion_targets, control.dr_identity_journal, control.erasure_journal_v2, control.erasure_journal_v2_head, control.erasure_retirement_proofs, control.memberships, control.operation_receipts, control.private_reasoning_domains, control.tenants, control.usage_reservations, control.user_emails, control.users, control.workspace_memberships, control.workspaces, ops.outbox, private.conversations, private.evidence_objects, private.memory_evidence, private.memory_records, private.messages]
+//!   w=[control.api_keys, control.audit_events, control.confirm_tokens, control.credential_pepper_state, control.deletion_requests, control.deletion_targets, control.dr_identity_journal, control.erasure_journal_v2, control.erasure_journal_v2_head, control.erasure_retirement_proofs, control.memberships, control.operation_receipts, control.private_reasoning_domains, control.quota_windows, control.tenants, control.usage_reservations, control.user_emails, control.users, control.workspace_memberships, control.workspaces, ops.outbox, private.conversations, private.evidence_objects, private.memory_evidence, private.memory_records, private.messages]
 //!   x=[control.import_scratch_credential_projection, control.scratch_apply_identity, control.scratch_identity_checkpoint, control.scratch_identity_cutover, control.stage_scratch_erasure_checkpoint, control.stage_scratch_retirements, private.erasure_journal_v2_record_hash, private.erasure_journal_v2_target_hash], PostgreSQL(role_migration_owner) x=[control.stage_scratch_retirements], PostgreSQL(role_maintenance) x=[control.replay_erasure_journal], PostgreSQL(role_gateway) x=[control.deletion_request_accept, control.deletion_request_freeze], subprocess(docker)];
 //!   env=[CARGO_BIN_EXE_humaux-maintenance]; modules=[adapters::email, adapters::login_repo, adapters::postgres, application::auth, application::login]
 //! Called-by: [cargo-test]
@@ -904,17 +904,25 @@ WITH record AS (
 )
 UPDATE control.erasure_journal_v2_head h SET record_no=a.record_no,record_sha256=a.record_sha256
   FROM appended a WHERE h.singleton;
+INSERT INTO control.quota_windows
+    (tenant_id,entitlement_key,window_start,window_end,hard_limit,consumed)
+VALUES (:'tenant','bmo',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP+interval '1 hour',5,1);
 INSERT INTO control.usage_reservations
     (tenant_id,principal_id,request_id,reservation_id,operation,entitlement_key,window_start,units,status,
      expires_at,finished_at,fingerprint_retired_by)
 VALUES (:'tenant',:'principal',:'usage',:'reservation','remember.put','bmo',CURRENT_TIMESTAMP,1,'CONSUMED',
         CURRENT_TIMESTAMP+interval '1 hour',CURRENT_TIMESTAMP,:'event');
+SET LOCAL session_replication_role = origin;
+INSERT INTO control.audit_events (tenant_id,actor_id,actor_type,action,resource_type,resource_id,result,request_id)
+VALUES (:'tenant',:'principal','agent','MCP_REQUEST_FINISHED','operation','remember.put','OK',:'usage')
+RETURNING audit_event_id AS original_audit \gset
+SET LOCAL session_replication_role = replica;
 INSERT INTO control.operation_receipts
     (tenant_id,principal_id,scope_kind,scope_id,workspace_id,operation,idempotency_key,request_id,reservation_id,
      domain,projection_kind,projection_version,stream_seq,commit_seq,audit_event_id,replay_expires_at,
      fingerprint_retired_by)
 VALUES (:'tenant',:'principal','workspace',:'scope',:'scope','remember.put','synthetic-retired-key',:'usage',
-        :'reservation','scratch','memory','1',1,1,uuidv7(),CURRENT_TIMESTAMP+interval '1 hour',:'event');
+        :'reservation','scratch','memory','1',1,1,:'original_audit',CURRENT_TIMESTAMP+interval '1 hour',:'event');
 INSERT INTO control.audit_events (audit_event_id,tenant_id,actor_type,action,resource_type,result,request_id)
 VALUES (:'event',:'tenant','system','REQUEST_FINGERPRINT_RETIRED','deletion_request','OK',:'deletion');
 INSERT INTO control.erasure_retirement_proofs
@@ -1002,6 +1010,7 @@ SELECT jsonb_agg(to_jsonb(j) ORDER BY j.record_no) AS records FROM control.erasu
 const RESTRICTED_RECONCILE: &str = r#"
 SET LOCAL ROLE role_migration_owner;
 SELECT control.stage_scratch_retirements(:'proofs', :'records');
+SELECT control.stage_scratch_retirements(:'proofs', :'records');
 "#;
 
 // dep: PostgreSQL(role_maintenance) — the original unmodified 0332 replay door.
@@ -1025,6 +1034,9 @@ test "$(PGDATABASE=humaux_thread_ci_candidate psql -XAtc \
        WHERE r.request_fingerprint IS NULL AND u.request_fingerprint IS NULL
          AND r.fingerprint_retired_by=p.retirement_event AND u.fingerprint_retired_by=p.retirement_event
          AND r.evidence_id IS NULL AND (u.units,u.window_start,u.finished_at)=(p.units,p.window_start,p.finished_at)")" = 1
+test "$(PGDATABASE=humaux_thread_ci_candidate psql -XAtc \
+    "SELECT (SELECT count(*) FROM control.audit_events WHERE action='REQUEST_FINGERPRINT_RETIRED'),
+            (SELECT consumed FROM control.quota_windows WHERE entitlement_key='bmo')")" = '1|1'
 dropdb humaux_thread_ci_candidate
 "#;
 
