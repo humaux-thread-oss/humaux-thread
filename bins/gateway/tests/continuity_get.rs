@@ -669,7 +669,7 @@ fn native_gateway_preserves_raw_workspace_non_disclosure_and_validates_output() 
             let wrong_tenant_workspace = Uuid::now_v7();
             let mut owned = NativeOwnedRows::default();
             let run_result = panic::catch_unwind(AssertUnwindSafe(|| {
-                let prefix = format!("ct{}", &Uuid::now_v7().simple().to_string()[..12]);
+                let prefix = format!("ct{}", &Uuid::new_v4().simple().to_string()[..12]);
                 let wire = format!("{prefix}.{}", "d".repeat(32));
                 let credential = handle.seed_synthetic_service_credential_and_window(
                     SyntheticCredentialScopes::ContextRead,
@@ -731,7 +731,7 @@ fn native_gateway_preserves_raw_workspace_non_disclosure_and_validates_output() 
                     )
                     .unwrap();
 
-                let unbound_prefix = format!("cu{}", &Uuid::now_v7().simple().to_string()[..12]);
+                let unbound_prefix = format!("cu{}", &Uuid::new_v4().simple().to_string()[..12]);
                 let unbound_wire = format!("{unbound_prefix}.{}", "e".repeat(32));
                 let unbound = handle.seed_synthetic_service_credential(
                     SyntheticCredentialScopes::ContextRead,

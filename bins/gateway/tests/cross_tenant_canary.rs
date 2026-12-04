@@ -485,7 +485,7 @@ fn seed_own(handle: &mut Handle) -> Own {
             &[&handle.tenant_id, &handle.workspace_id],
         )
         .expect("owner seeds the caller's family checkpoint");
-    let prefix = format!("xt{}", &Uuid::now_v7().simple().to_string()[..12]);
+    let prefix = format!("xt{}", &Uuid::new_v4().simple().to_string()[..12]);
     let wire = format!("{prefix}.{}", "c".repeat(32));
     let credential = handle.seed_synthetic_service_credential_and_window(
         SyntheticCredentialScopes::ContextRead,

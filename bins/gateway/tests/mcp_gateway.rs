@@ -2081,7 +2081,7 @@ fn native_mcp_gateway_real_auth_atomic_replay_and_fail_closed_acceptance() {
         "native_mcp_gateway_real_auth_atomic_replay_and_fail_closed_acceptance",
         |mut handle| {
             handle.assert_gateway_login();
-            let prefix = format!("mcp{}", &Uuid::now_v7().simple().to_string()[..12]);
+            let prefix = format!("mcp{}", &Uuid::new_v4().simple().to_string()[..12]);
             let wire = format!("{prefix}.{}", "a".repeat(32));
             let credential = handle.seed_synthetic_service_credential_and_window(
                 SyntheticCredentialScopes::RememberWriteAndContextRead,
@@ -2147,7 +2147,7 @@ fn native_gateway_semantic_recall_real_qdrant_pg_and_ryw_acceptance() {
                 owner: handle.owner_client().expect("semantic cleanup owner"),
                 tenant_id: handle.tenant_id,
             };
-            let prefix = format!("recall{}", &Uuid::now_v7().simple().to_string()[..12]);
+            let prefix = format!("recall{}", &Uuid::new_v4().simple().to_string()[..12]);
             let wire = format!("{prefix}.{}", "r".repeat(32));
             let credential = handle.seed_synthetic_service_credential_and_window(
                 SyntheticCredentialScopes::RememberWriteAndContextRead,
@@ -3744,7 +3744,7 @@ async fn assert_headless_pat(
     memory: Uuid,
 ) {
     let workspace = handle.workspace_id;
-    let prefix = format!("headless{}", &Uuid::now_v7().simple().to_string()[..12]);
+    let prefix = format!("headless{}", &Uuid::new_v4().simple().to_string()[..12]);
     let wire = format!(
         "{prefix}.{}",
         hex::encode(b"sm2-test-only-secret-canary-value!!")
@@ -4166,7 +4166,7 @@ impl humaux_application::retrieval_embedding_port::RetrievalEmbeddingPort for Co
 fn strict_context_mcp_catalog_and_error_shapes_on_both_routes() {
     run_db_fixture::<Fixture, _>("ADR-0138 Context on both MCP routes", |mut handle| {
         handle.assert_gateway_login();
-        let prefix = format!("ctx{}", &Uuid::now_v7().simple().to_string()[..12]);
+        let prefix = format!("ctx{}", &Uuid::new_v4().simple().to_string()[..12]);
         let secret = format!("{prefix}.{}", "r".repeat(32));
         let credential = handle.seed_synthetic_service_credential_and_window(
             SyntheticCredentialScopes::RememberWriteAndContextRead,
@@ -4437,7 +4437,7 @@ fn recall_with_a_consistency_token_answers_and_a_caller_chosen_limit_is_refused(
                 owner: handle.owner_client().expect("semantic cleanup owner"),
                 tenant_id: handle.tenant_id,
             };
-            let prefix = format!("ryw{}", &Uuid::now_v7().simple().to_string()[..12]);
+            let prefix = format!("ryw{}", &Uuid::new_v4().simple().to_string()[..12]);
             let wire = format!("{prefix}.{}", "r".repeat(32));
             let credential = handle.seed_synthetic_service_credential_and_window(
                 SyntheticCredentialScopes::RememberWriteAndContextRead,
@@ -4917,7 +4917,7 @@ fn recall_harness_with_lanes(
     probe: Option<Arc<RecallFailureProbe>>,
     rerank: Option<humaux_application::recall_read::RerankLane>,
 ) -> RecallHarness {
-    let prefix = format!("c30{}", &Uuid::now_v7().simple().to_string()[..12]);
+    let prefix = format!("c30{}", &Uuid::new_v4().simple().to_string()[..12]);
     let wire = format!("{prefix}.{}", "c".repeat(32));
     let credential = handle.seed_synthetic_service_credential_and_window(
         SyntheticCredentialScopes::RememberWriteAndContextRead,
@@ -10856,7 +10856,7 @@ fn context_r65_private_pending_ticket_is_invisible_to_another_reader() {
     run_db_fixture::<Fixture, _>("r65_reader_private_pending", |mut handle| {
         let mut harness = recall_harness(&mut handle, "r65_reader_private_pending");
         let reader = handle.seed_peer_user();
-        let prefix = format!("r65y{}", &Uuid::now_v7().simple().to_string()[..12]);
+        let prefix = format!("r65y{}", &Uuid::new_v4().simple().to_string()[..12]);
         let secret = format!("{prefix}.{}", "y".repeat(32));
         let credential = handle.seed_synthetic_service_credential(
             SyntheticCredentialScopes::ContextRead,
@@ -10958,7 +10958,7 @@ fn with_context_diagnostics_fixture(
     check: impl for<'a> AsyncFnOnce(&'a mut Handle, ContextWire<'a>),
 ) {
     run_db_fixture::<Fixture, _>(name, |mut handle| {
-        let prefix = format!("r65{}", &Uuid::now_v7().simple().to_string()[..12]);
+        let prefix = format!("r65{}", &Uuid::new_v4().simple().to_string()[..12]);
         let bearer = format!("{prefix}.{}", "a".repeat(32));
         let credential = handle.seed_synthetic_service_credential_and_window(
             SyntheticCredentialScopes::RememberWriteAndContextRead,
@@ -11038,7 +11038,7 @@ fn context_r65_neutral_missing_ticket_breaks_a1() {
 #[ignore = "lane(a:request_guard) requires isolated PostgreSQL and the pinned scanner"]
 fn context_strict_recent_uses_confirmed_task_customer() {
     run_db_fixture::<Fixture, _>("adr0141_recent_customer", |mut handle| {
-        let prefix = format!("b2{}", &Uuid::now_v7().simple().to_string()[..12]);
+        let prefix = format!("b2{}", &Uuid::new_v4().simple().to_string()[..12]);
         let bearer = format!("{prefix}.{}", "b".repeat(32));
         let credential = handle.seed_synthetic_service_credential_and_window(
             SyntheticCredentialScopes::RememberWriteAndContextRead,
@@ -14075,7 +14075,7 @@ fn native_mcp_context_preserves_governance_on_overflow_and_rejects_unimplemented
     run_db_fixture::<Fixture, _>(
         "native_mcp_context_preserves_governance_on_overflow_and_rejects_unimplemented_routes",
         |mut handle| {
-            let prefix = format!("ctx{}", &Uuid::now_v7().simple().to_string()[..12]);
+            let prefix = format!("ctx{}", &Uuid::new_v4().simple().to_string()[..12]);
             let wire = format!("{prefix}.{}", "d".repeat(32));
             let credential = handle.seed_synthetic_service_credential_and_window(
                 SyntheticCredentialScopes::RememberWriteAndContextRead,
@@ -14431,7 +14431,7 @@ fn native_mcp_memory_get_authorization_and_lifecycle_matrix() {
                 "native_mcp_memory_get_authorization_and_lifecycle_matrix",
                 |mut handle| {
                     handle.assert_gateway_login();
-                    let prefix = format!("mget{}", &Uuid::now_v7().simple().to_string()[..12]);
+                    let prefix = format!("mget{}", &Uuid::new_v4().simple().to_string()[..12]);
                     let wire = format!("{prefix}.{}", "f".repeat(32));
                     let credential = handle.seed_synthetic_service_credential_and_window(
                         SyntheticCredentialScopes::ContextRead,
@@ -14609,7 +14609,7 @@ fn with_single_read_quota(name: &str, test: impl FnOnce(&mut Handle, &str)) {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     run_db_fixture::<Fixture, _>(name, |mut handle| {
-        let prefix = format!("quota{}", &Uuid::now_v7().simple().to_string()[..12]);
+        let prefix = format!("quota{}", &Uuid::new_v4().simple().to_string()[..12]);
         let wire = format!("{prefix}.{}", "e".repeat(32));
         let credential = handle.seed_synthetic_service_credential_and_window(
             SyntheticCredentialScopes::RememberWriteAndContextRead,
@@ -14845,7 +14845,7 @@ fn assert_local_read_final_metric_after_settlement(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     run_db_fixture::<Fixture, _>(operation, |mut handle| {
-        let prefix = format!("settle{}", &Uuid::now_v7().simple().to_string()[..12]);
+        let prefix = format!("settle{}", &Uuid::new_v4().simple().to_string()[..12]);
         let wire = format!("{prefix}.{}", "e".repeat(32));
         let credential = handle.seed_synthetic_service_credential_and_window(
             SyntheticCredentialScopes::RememberWriteAndContextRead,
@@ -15314,7 +15314,7 @@ fn native_mcp_gateway_commit_ack_loss_is_unknown_and_replays_the_committed_recei
         "native_mcp_gateway_commit_ack_loss_is_unknown_and_replays_the_committed_receipt",
         |mut handle| {
             handle.assert_gateway_login();
-            let prefix = format!("ack{}", &Uuid::now_v7().simple().to_string()[..12]);
+            let prefix = format!("ack{}", &Uuid::new_v4().simple().to_string()[..12]);
             let wire = format!("{prefix}.{}", "b".repeat(32));
             let credential = handle.seed_synthetic_service_credential_and_window(
                 SyntheticCredentialScopes::RememberWrite,
@@ -15760,7 +15760,7 @@ fn assert_binary_rejects_before_listening(config: GatewayProcessConfig) {
 fn legacy_mount_binary_uses_runtime_flag() {
     run_db_fixture::<Fixture, _>("M26 legacy binary flag", |mut handle| {
         handle.assert_gateway_login();
-        let prefix = format!("proc{}", &Uuid::now_v7().simple().to_string()[..12]);
+        let prefix = format!("proc{}", &Uuid::new_v4().simple().to_string()[..12]);
         let wire = format!("{prefix}.{}", "c".repeat(32));
         let credential = handle.seed_synthetic_service_credential_and_window(
             SyntheticCredentialScopes::RememberWriteAndContextRead,
@@ -15840,7 +15840,7 @@ fn gateway_binary_real_bootstrap_mcp_interaction_and_sigterm_acceptance() {
         "gateway_binary_real_bootstrap_mcp_interaction_and_sigterm_acceptance",
         |mut handle| {
             handle.assert_gateway_login();
-            let prefix = format!("proc{}", &Uuid::now_v7().simple().to_string()[..12]);
+            let prefix = format!("proc{}", &Uuid::new_v4().simple().to_string()[..12]);
             let wire = format!("{prefix}.{}", "c".repeat(32));
             let credential = handle.seed_synthetic_service_credential_and_window(
                 SyntheticCredentialScopes::RememberWriteAndContextRead,
@@ -15998,7 +15998,7 @@ fn wiring_remember_credential(
     handle: &mut Handle,
     scopes: SyntheticCredentialScopes,
 ) -> SyntheticServiceCredential {
-    let prefix = format!("wire{}", &Uuid::now_v7().simple().to_string()[..12]);
+    let prefix = format!("wire{}", &Uuid::new_v4().simple().to_string()[..12]);
     let wire = format!("{prefix}.{}", "c".repeat(32));
     handle.seed_synthetic_service_credential(
         scopes,
@@ -17672,7 +17672,7 @@ fn native_mcp_memory_supersede_confirm_gate_acceptance() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     run_db_fixture::<Fixture, _>("native_mcp_memory_supersede_confirm_gate", |mut handle| {
         handle.assert_gateway_login();
-        let prefix = format!("msup{}", &Uuid::now_v7().simple().to_string()[..12]);
+        let prefix = format!("msup{}", &Uuid::new_v4().simple().to_string()[..12]);
         let wire = format!("{prefix}.{}", "e".repeat(32));
         let credential = handle.seed_synthetic_service_credential_and_window(
             SyntheticCredentialScopes::RememberWriteAndContextRead,
@@ -17682,7 +17682,7 @@ fn native_mcp_memory_supersede_confirm_gate_acceptance() {
             64,
         );
         let peer_user = handle.seed_peer_user();
-        let peer_prefix = format!("mpee{}", &Uuid::now_v7().simple().to_string()[..12]);
+        let peer_prefix = format!("mpee{}", &Uuid::new_v4().simple().to_string()[..12]);
         let peer_wire = format!("{peer_prefix}.{}", "d".repeat(32));
         let peer = handle.seed_synthetic_service_credential(
             SyntheticCredentialScopes::RememberWriteAndContextRead,
@@ -18220,7 +18220,7 @@ fn native_mcp_memory_correct_writes_new_version_and_never_edits_evidence() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     run_db_fixture::<Fixture, _>("native_mcp_memory_correct", |mut handle| {
         handle.assert_gateway_login();
-        let prefix = format!("mcor{}", &Uuid::now_v7().simple().to_string()[..12]);
+        let prefix = format!("mcor{}", &Uuid::new_v4().simple().to_string()[..12]);
         let wire = format!("{prefix}.{}", "c".repeat(32));
         let credential = handle.seed_synthetic_service_credential_and_window(
             SyntheticCredentialScopes::RememberWriteAndContextRead,
@@ -18609,7 +18609,7 @@ fn native_mcp_memory_confirm_promotes_candidate_to_user_confirmed_evidence() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     run_db_fixture::<Fixture, _>("native_mcp_memory_confirm", |mut handle| {
         handle.assert_gateway_login();
-        let prefix = format!("mcfm{}", &Uuid::now_v7().simple().to_string()[..12]);
+        let prefix = format!("mcfm{}", &Uuid::new_v4().simple().to_string()[..12]);
         let wire = format!("{prefix}.{}", "c".repeat(32));
         let credential = handle.seed_synthetic_service_credential_and_window(
             SyntheticCredentialScopes::RememberWriteAndContextRead,
@@ -18843,7 +18843,7 @@ fn native_mcp_memory_reject_and_enumerate_candidates() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     run_db_fixture::<Fixture, _>("native_mcp_memory_reject", |mut handle| {
         handle.assert_gateway_login();
-        let prefix = format!("mcrj{}", &Uuid::now_v7().simple().to_string()[..12]);
+        let prefix = format!("mcrj{}", &Uuid::new_v4().simple().to_string()[..12]);
         let wire = format!("{prefix}.{}", "c".repeat(32));
         let credential = handle.seed_synthetic_service_credential_and_window(
             SyntheticCredentialScopes::RememberWriteAndContextRead,
@@ -19065,7 +19065,7 @@ fn native_mcp_memory_archive_confirm_gate_acceptance() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     run_db_fixture::<Fixture, _>("native_mcp_memory_archive_confirm_gate", |mut handle| {
         handle.assert_gateway_login();
-        let prefix = format!("marc{}", &Uuid::now_v7().simple().to_string()[..12]);
+        let prefix = format!("marc{}", &Uuid::new_v4().simple().to_string()[..12]);
         let wire = format!("{prefix}.{}", "a".repeat(32));
         let credential = handle.seed_synthetic_service_credential_and_window(
             SyntheticCredentialScopes::RememberWriteAndContextRead,
@@ -19229,7 +19229,7 @@ fn native_mcp_memory_unarchive_undoes_archive_not_intervening_supersede() {
         "native_mcp_memory_unarchive_undoes_archive",
         |mut handle| {
             handle.assert_gateway_login();
-            let prefix = format!("muar{}", &Uuid::now_v7().simple().to_string()[..12]);
+            let prefix = format!("muar{}", &Uuid::new_v4().simple().to_string()[..12]);
             let wire = format!("{prefix}.{}", "b".repeat(32));
             let credential = handle.seed_synthetic_service_credential_and_window(
                 SyntheticCredentialScopes::RememberWriteAndContextRead,
@@ -19309,7 +19309,7 @@ fn native_mcp_memory_restore_confirm_gate_acceptance() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     run_db_fixture::<Fixture, _>("native_mcp_memory_restore_confirm_gate", |mut handle| {
         handle.assert_gateway_login();
-        let prefix = format!("mres{}", &Uuid::now_v7().simple().to_string()[..12]);
+        let prefix = format!("mres{}", &Uuid::new_v4().simple().to_string()[..12]);
         let wire = format!("{prefix}.{}", "f".repeat(32));
         let credential = handle.seed_synthetic_service_credential_and_window(
             SyntheticCredentialScopes::RememberWriteAndContextRead,
@@ -19776,7 +19776,7 @@ fn native_mcp_memory_pin_unpin_confirm_gate_acceptance() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     run_db_fixture::<Fixture, _>("native_mcp_memory_pin_unpin_confirm_gate", |mut handle| {
         handle.assert_gateway_login();
-        let prefix = format!("mpin{}", &Uuid::now_v7().simple().to_string()[..12]);
+        let prefix = format!("mpin{}", &Uuid::new_v4().simple().to_string()[..12]);
         let wire = format!("{prefix}.{}", "f".repeat(32));
         let credential = handle.seed_synthetic_service_credential_and_window(
             SyntheticCredentialScopes::RememberWriteAndContextRead,
@@ -20500,7 +20500,7 @@ fn native_mcp_memory_bind_task_and_facet_selector_exact_sets_acceptance() {
         |mut handle| {
             handle.assert_gateway_login();
             let dsn = std::env::var("HUMAUX_TEST_PG_DSN").expect("fixture ran, so the DSN is set");
-            let prefix = format!("mbind{}", &Uuid::now_v7().simple().to_string()[..11]);
+            let prefix = format!("mbind{}", &Uuid::new_v4().simple().to_string()[..11]);
             let wire = format!("{prefix}.{}", "e".repeat(32));
             let credential = handle.seed_synthetic_service_credential_and_window(
                 SyntheticCredentialScopes::RememberWriteAndContextRead,
@@ -21139,7 +21139,7 @@ fn binding_is_active(handle: &mut Handle, binding_id: Uuid) -> bool {
 fn native_mcp_memory_bind_replacement_is_scoped_to_the_authorized_binding() {
     run_db_fixture::<Fixture, _>("native_mcp_memory_bind_replacement_scope", |mut handle| {
         handle.assert_gateway_login();
-        let prefix = format!("mrepl{}", &Uuid::now_v7().simple().to_string()[..11]);
+        let prefix = format!("mrepl{}", &Uuid::new_v4().simple().to_string()[..11]);
         let wire = format!("{prefix}.{}", "e".repeat(32));
         let credential = handle.seed_synthetic_service_credential_and_window(
             SyntheticCredentialScopes::RememberWriteAndContextRead,
@@ -21501,7 +21501,7 @@ fn native_mcp_subject_registry_declaration_and_linkage_acceptance() {
     // zero" is proven through a second real MCP surface, never through owner SQL.
     run_db_fixture::<Fixture, _>("native_mcp_subjects_foreign", |mut foreign| {
         foreign.assert_gateway_login();
-        let fprefix = format!("mcsf{}", &Uuid::now_v7().simple().to_string()[..12]);
+        let fprefix = format!("mcsf{}", &Uuid::new_v4().simple().to_string()[..12]);
         let fwire = format!("{fprefix}.{}", "d".repeat(32));
         let foreign_credential = foreign.seed_synthetic_service_credential_and_window(
             SyntheticCredentialScopes::RememberWriteAndContextRead,
@@ -21528,7 +21528,7 @@ fn native_mcp_subject_registry_declaration_and_linkage_acceptance() {
 
         run_db_fixture::<Fixture, _>("native_mcp_subjects", |mut handle| {
             handle.assert_gateway_login();
-            let prefix = format!("mcsj{}", &Uuid::now_v7().simple().to_string()[..12]);
+            let prefix = format!("mcsj{}", &Uuid::new_v4().simple().to_string()[..12]);
             let wire = format!("{prefix}.{}", "c".repeat(32));
             let credential = handle.seed_synthetic_service_credential_and_window(
                 SyntheticCredentialScopes::RememberWriteAndContextRead,
@@ -21987,7 +21987,7 @@ fn native_mcp_affect_annotation_governance_acceptance() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     run_db_fixture::<Fixture, _>("native_mcp_affects", |mut handle| {
         handle.assert_gateway_login();
-        let prefix = format!("mcaf{}", &Uuid::now_v7().simple().to_string()[..12]);
+        let prefix = format!("mcaf{}", &Uuid::new_v4().simple().to_string()[..12]);
         let wire = format!("{prefix}.{}", "e".repeat(32));
         let credential = handle.seed_synthetic_service_credential_and_window(
             SyntheticCredentialScopes::RememberWriteAndContextRead,
@@ -22468,7 +22468,7 @@ fn seed_pair(
     tag: &str,
     provisioned: bool,
 ) -> (StreamPair, Uuid, humaux_adapters::qdrant::IndexablePayload) {
-    let prefix = format!("{tag}{}", &Uuid::now_v7().simple().to_string()[..12]);
+    let prefix = format!("{tag}{}", &Uuid::new_v4().simple().to_string()[..12]);
     let wire = format!("{prefix}.{}", tag.repeat(32));
     let credential = handle.seed_synthetic_service_credential(
         SyntheticCredentialScopes::RememberWriteAndContextRead,
@@ -22779,7 +22779,7 @@ fn native_mcp_one_process_serves_three_stream_pairs_per_request() {
                         workspace_id: f_workspace,
                     };
                     let unbound = {
-                        let prefix = format!("u{}", &Uuid::now_v7().simple().to_string()[..12]);
+                        let prefix = format!("u{}", &Uuid::new_v4().simple().to_string()[..12]);
                         let wire = format!("{prefix}.{}", "u".repeat(32));
                         let credential = handle.seed_synthetic_service_credential(
                             SyntheticCredentialScopes::RememberWriteAndContextRead,
@@ -23696,7 +23696,7 @@ fn native_mcp_one_process_serves_three_stream_pairs_per_request() {
 fn native_mcp_remember_put_p50_speed_record() {
     run_db_fixture::<Fixture, _>("native_mcp_remember_put_p50_speed_record", |mut handle| {
         handle.assert_gateway_login();
-        let prefix = format!("p50{}", &Uuid::now_v7().simple().to_string()[..12]);
+        let prefix = format!("p50{}", &Uuid::new_v4().simple().to_string()[..12]);
         let wire = format!("{prefix}.{}", "e".repeat(32));
         let credential = handle.seed_synthetic_service_credential_and_window(
             SyntheticCredentialScopes::RememberWrite,
@@ -23893,7 +23893,7 @@ fn native_mcp_remember_put_per_call_visibility_and_per_request_stream() {
             // Pair C: another tenant with its own workspace, credential and reasoning domain,
             // served by the process built on tenant A below (same nesting as the ADR-0031
             // three-pair gate).
-            let prefix_c = format!("vcc{}", &Uuid::now_v7().simple().to_string()[..12]);
+            let prefix_c = format!("vcc{}", &Uuid::new_v4().simple().to_string()[..12]);
             let wire_c = format!("{prefix_c}.{}", "c".repeat(32));
             let credential_c = tenant_c.seed_synthetic_service_credential_and_window(
                 SyntheticCredentialScopes::RememberWrite,
@@ -23909,7 +23909,7 @@ fn native_mcp_remember_put_per_call_visibility_and_per_request_stream() {
                     assert_ne!(handle.tenant_id, tenant_c.tenant_id);
                     assert_ne!(handle.reasoning_domain_id, tenant_c.reasoning_domain_id);
                     handle.assert_gateway_login();
-                    let prefix_a = format!("vca{}", &Uuid::now_v7().simple().to_string()[..12]);
+                    let prefix_a = format!("vca{}", &Uuid::new_v4().simple().to_string()[..12]);
                     let wire_a = format!("{prefix_a}.{}", "a".repeat(32));
                     let credential_a = handle.seed_synthetic_service_credential_and_window(
                         SyntheticCredentialScopes::RememberWrite,
@@ -23921,7 +23921,7 @@ fn native_mcp_remember_put_per_call_visibility_and_per_request_stream() {
                     let workspace_a = handle.workspace_id;
                     // Pair B: the SAME tenant, a second workspace, its own credential bound to it.
                     let workspace_b = handle.seed_workspace();
-                    let prefix_b = format!("vcb{}", &Uuid::now_v7().simple().to_string()[..12]);
+                    let prefix_b = format!("vcb{}", &Uuid::new_v4().simple().to_string()[..12]);
                     let wire_b = format!("{prefix_b}.{}", "b".repeat(32));
                     let credential_b = with_workspace(&mut handle, workspace_b, |handle| {
                         handle.seed_synthetic_service_credential(
@@ -24477,7 +24477,7 @@ fn native_mcp_membership_suspend_rejects_bearer_on_next_request_and_last_owner_p
         |mut handle| {
             handle.assert_gateway_login();
             // Quota window for the tenant (the peer's calls draw on it too).
-            let prefix = format!("mown{}", &Uuid::now_v7().simple().to_string()[..12]);
+            let prefix = format!("mown{}", &Uuid::new_v4().simple().to_string()[..12]);
             let wire = format!("{prefix}.{}", "a".repeat(32));
             let _owner_credential = handle.seed_synthetic_service_credential_and_window(
                 SyntheticCredentialScopes::ContextRead,
@@ -24487,7 +24487,7 @@ fn native_mcp_membership_suspend_rejects_bearer_on_next_request_and_last_owner_p
                 64,
             );
             let peer_user = handle.seed_peer_user();
-            let peer_prefix = format!("mpe1{}", &Uuid::now_v7().simple().to_string()[..12]);
+            let peer_prefix = format!("mpe1{}", &Uuid::new_v4().simple().to_string()[..12]);
             let peer_wire = format!("{peer_prefix}.{}", "b".repeat(32));
             let peer = handle.seed_synthetic_service_credential(
                 SyntheticCredentialScopes::ContextRead,
@@ -24574,7 +24574,7 @@ fn native_mcp_membership_suspend_rejects_bearer_on_next_request_and_last_owner_p
                 );
                 let fresh = tokio::task::block_in_place(|| {
                     let fresh_prefix =
-                        format!("mpe2{}", &Uuid::now_v7().simple().to_string()[..12]);
+                        format!("mpe2{}", &Uuid::new_v4().simple().to_string()[..12]);
                     let fresh_wire = format!("{fresh_prefix}.{}", "c".repeat(32));
                     let fresh = handle.seed_synthetic_service_credential(
                         SyntheticCredentialScopes::ContextRead,
@@ -24904,7 +24904,7 @@ fn native_mcp_workspace_membership_scope() {
             // The multi-workspace human: an ACTIVE member of the tenant (§6.3), never
             // the fixture owner (its credentials keep the single-workspace shape).
             let peer_user = handle.seed_peer_user();
-            let bound_prefix = format!("mwb{}", &Uuid::now_v7().simple().to_string()[..12]);
+            let bound_prefix = format!("mwb{}", &Uuid::new_v4().simple().to_string()[..12]);
             let bound_wire = format!("{bound_prefix}.{}", "g".repeat(32));
             let bound = handle.seed_synthetic_service_credential_and_window(
                 SyntheticCredentialScopes::ContextRead,
@@ -24914,7 +24914,7 @@ fn native_mcp_workspace_membership_scope() {
                 128,
             );
             bind_credential_to_user(&mut handle, &bound, peer_user, 0);
-            let unbound_prefix = format!("mwu{}", &Uuid::now_v7().simple().to_string()[..12]);
+            let unbound_prefix = format!("mwu{}", &Uuid::new_v4().simple().to_string()[..12]);
             let unbound_wire = format!("{unbound_prefix}.{}", "h".repeat(32));
             let unbound = handle.seed_synthetic_service_credential(
                 SyntheticCredentialScopes::ContextRead,
@@ -25191,7 +25191,7 @@ fn every_text_storing_write_refuses_u0000_at_ingress() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     run_db_fixture::<Fixture, _>("native_mcp_nul_ingress", |mut handle| {
         handle.assert_gateway_login();
-        let prefix = format!("mcnu{}", &Uuid::now_v7().simple().to_string()[..12]);
+        let prefix = format!("mcnu{}", &Uuid::new_v4().simple().to_string()[..12]);
         let wire = format!("{prefix}.{}", "n".repeat(32));
         let credential = handle.seed_synthetic_service_credential_and_window(
             SyntheticCredentialScopes::RememberWriteAndContextRead,
@@ -25360,7 +25360,7 @@ fn native_mcp_memory_note_put_is_listed_called_refused_and_remember_put_is_uncha
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     run_db_fixture::<Fixture, _>("native_mcp_memory_note_put", |mut handle| {
         handle.assert_gateway_login();
-        let prefix = format!("note{}", &Uuid::now_v7().simple().to_string()[..12]);
+        let prefix = format!("note{}", &Uuid::new_v4().simple().to_string()[..12]);
         let wire = format!("{prefix}.{}", "n".repeat(32));
         let credential = handle.seed_synthetic_service_credential_and_window(
             SyntheticCredentialScopes::RememberWriteAndContextRead,
@@ -25660,7 +25660,7 @@ fn native_mcp_remember_put_task_run_is_verified_on_the_wire() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     run_db_fixture::<Fixture, _>("native_mcp_remember_put_task_run", |mut handle| {
         handle.assert_gateway_login();
-        let prefix = format!("t04c{}", &Uuid::now_v7().simple().to_string()[..12]);
+        let prefix = format!("t04c{}", &Uuid::new_v4().simple().to_string()[..12]);
         let wire = format!("{prefix}.{}", "t".repeat(32));
         let credential = handle.seed_synthetic_service_credential_and_window(
             SyntheticCredentialScopes::RememberWrite,
@@ -25857,7 +25857,7 @@ fn native_mcp_remember_put_declared_project_is_resolved_on_the_wire() {
                 |mut handle| {
                     handle.assert_gateway_login();
                     assert_ne!(handle.tenant_id, foreign.tenant_id);
-                    let prefix = format!("t06c{}", &Uuid::now_v7().simple().to_string()[..12]);
+                    let prefix = format!("t06c{}", &Uuid::new_v4().simple().to_string()[..12]);
                     let wire = format!("{prefix}.{}", "p".repeat(32));
                     let credential = handle.seed_synthetic_service_credential_and_window(
                         SyntheticCredentialScopes::RememberWrite,
@@ -25890,7 +25890,7 @@ fn native_mcp_remember_put_declared_project_is_resolved_on_the_wire() {
                     // The positive control at the end puts to `second`, so its stream pair is provisioned too.
                     provision_stream_pair(&handle, second);
                     let unbound_prefix =
-                        format!("t06u{}", &Uuid::now_v7().simple().to_string()[..12]);
+                        format!("t06u{}", &Uuid::new_v4().simple().to_string()[..12]);
                     let unbound_wire = format!("{unbound_prefix}.{}", "q".repeat(32));
                     let unbound = handle.seed_synthetic_service_credential(
                         SyntheticCredentialScopes::RememberWrite,
@@ -26111,7 +26111,7 @@ fn native_mcp_memory_note_put_replaces_through_the_confirm_gate_and_correct_refu
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     run_db_fixture::<Fixture, _>("native_mcp_note_replace", |mut handle| {
         handle.assert_gateway_login();
-        let prefix = format!("nrep{}", &Uuid::now_v7().simple().to_string()[..12]);
+        let prefix = format!("nrep{}", &Uuid::new_v4().simple().to_string()[..12]);
         let wire = format!("{prefix}.{}", "q".repeat(32));
         let credential = handle.seed_synthetic_service_credential_and_window(
             SyntheticCredentialScopes::RememberWriteAndContextRead,
@@ -26373,7 +26373,7 @@ fn native_mcp_note_history_lists_versions_and_gets_by_note_id() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     run_db_fixture::<Fixture, _>("native_mcp_note_history", |mut handle| {
         handle.assert_gateway_login();
-        let prefix = format!("nhis{}", &Uuid::now_v7().simple().to_string()[..12]);
+        let prefix = format!("nhis{}", &Uuid::new_v4().simple().to_string()[..12]);
         let wire = format!("{prefix}.{}", "h".repeat(32));
         let credential = handle.seed_synthetic_service_credential_and_window(
             SyntheticCredentialScopes::RememberWriteAndContextRead,
@@ -26615,7 +26615,7 @@ fn native_mcp_note_reads_filter_by_kind_refuse_project_and_get_history() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     run_db_fixture::<Fixture, _>("native_mcp_note_reads", |mut handle| {
         handle.assert_gateway_login();
-        let prefix = format!("nread{}", &Uuid::now_v7().simple().to_string()[..12]);
+        let prefix = format!("nread{}", &Uuid::new_v4().simple().to_string()[..12]);
         let wire = format!("{prefix}.{}", "r".repeat(32));
         let credential = handle.seed_synthetic_service_credential_and_window(
             SyntheticCredentialScopes::RememberWriteAndContextRead,
@@ -27482,7 +27482,7 @@ fn native_mcp_sourced_put_source_version_conflict() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     run_db_fixture::<Fixture, _>("native_mcp_sourced_conflict", |mut handle| {
         handle.assert_gateway_login();
-        let prefix = format!("m06{}", &Uuid::now_v7().simple().to_string()[..12]);
+        let prefix = format!("m06{}", &Uuid::new_v4().simple().to_string()[..12]);
         let wire = format!("{prefix}.{}", "s".repeat(32));
         let credential = handle.seed_synthetic_service_credential_and_window(
             SyntheticCredentialScopes::RememberWrite,
