@@ -300,7 +300,7 @@ host_env env GEMINI_CLI_HOME="$sandbox/home" \
 
 ## 首请求消费见证
 
-启动适配器和录制器共用 `config/startup_hosts.json`。每个宿主 ID 的登记行包含原生事件入口、Hook 输出字段、模型协议及输入字段。可选 `bind` 记录提供一种关联来源及其开工段位置。请求头来源用 `bind.bind_header`，由 H-03 Gemini CLI 0.38.2（Gemini API key 模式）与 H-11 CodeBuddy Code CLI 2.189.0（Chat Completions）启用。原生会话来源预留 `bind.session_field`，值为实际出站字段名（如 `prompt_cache_key`）。原生字段仍需实测证明能绑定本次 launch、会话、开工序号和代次。
+启动适配器和录制器共用 `config/startup_hosts.json`。原生行登记事件入口、Hook 输出、模型协议及输入字段。降级行登记实际模式。可选 `bind` 记录提供一种关联来源及其开工段位置。请求头来源用 `bind.bind_header`，由 H-03 Gemini CLI 0.38.2（Gemini API key 模式）与 H-11 CodeBuddy Code CLI 2.189.0（Chat Completions）启用。原生会话来源预留 `bind.session_field`，值为实际出站字段名（如 `prompt_cache_key`）。原生字段仍需实测证明能绑定本次 launch、会话、开工序号和代次。
 
 为这两种宿主使用上方 `--launch` 入口和已经限制外网的独立沙箱。录制器在同一私有沙箱以 `--startup-receipts "$sandbox/evidence/hooks.jsonl" --bind-host H-03` 启动，CodeBuddy 改用 `H-11`。每次 launch 使用新的计划路径、开工 UUID、回执路径和录制器，计划权限为 0600，回执目录权限为 0700。启动器验证模型环境中的回环 URL，覆盖同名自定义头环境变量，并将本次签发摘要写到回执旁。Hook 校验签发后才登记成功读取的原生会话、开工序号与代次。录制器仅保留头摘要、正文摘要及结构化判定。此模式不保存原始正文。
 
@@ -308,6 +308,18 @@ host_env env GEMINI_CLI_HOME="$sandbox/home" \
 2. 每轮冻结新的不可猜合成标记和任务/见证 ID，分别运行干净开工、恢复及替换标记的反事实对照。记录运行构建、配置摘要、授权目标、启动事件、read slot/package 摘要、Hook stdout 摘要和时序。
 3. 启动录制器时传 `--startup-receipts "$sandbox/evidence/hooks.jsonl"`。H-03/H-11 的头绑定模式每次 launch 仅给第一条业务请求写判定。首条失败、缺证或不匹配时均占用首位。独立录制回执须显示 `observed` 才能签收，恢复不补记首投。Codex 的 `prompt_cache_key` 必须与 Hook 会话摘要一致，匹配的开工序号只接受一次。Codex 恢复保留同一会话的 Hook JSONL 和 `.observed`，应得到 `resume_no_reinjection`。缺少可核关联的宿主保留 `UNKNOWN`。
 4. 在模型端点接收首个生成请求时散列原始请求字节，并从解析后的模型输入字段定位标记、角色与消息序号。回执绑定同一 session/见证 ID、请求序号、SHA-256 和标记匹配，记录预期的恢复/去重结果。保存必要的合成片段，从回执和日志剔除授权头和 cookie。只收到 Hook ACK 或只在后续请求找到标记时，首请求消费是 `UNKNOWN`。回环端点见证记录宿主投递，§69 实模行为另验。
+
+### ZCode、Antigravity 与 Grok Build 的免登录回环接法
+
+每次使用隔离 HOME、合成 key 和随机回环端口，拒绝非回环出站。ZCode 与 Antigravity 各用独立录制器、开工计划和 `--startup-receipts "$sandbox/evidence/hooks.jsonl"`。首包中的帧及摘要用于核对形状，开工绑定仍为 `UNKNOWN`。
+
+| 宿主 | 模型配置及启动 | Hook 与复核 |
+|---|---|---|
+| H-10 ZCode App 4.0.0 内置 CLI 0.18.0 | 用 `ZCODE_PERSONAL_PROVIDER_CONFIG_FILE` 加载个人 provider。设置 `config.api.type=openai-chat-completions`、`config.api.baseUrl=$model_origin/v1`、合成 API key 与 `defaultModelSelection`。将 App 的 `Resources/config/provider/zcode-builtin.json` 复制到沙箱，并将 `ZCODE_BUILTIN_PROVIDER_CONFIG_FILE` 指向副本。执行 `node "$zcode_resources/glm/zcode.cjs" --mode plan --prompt "$synthetic_prompt"`。 | 在沙箱 `~/.zcode/cli/config.json` 的 `hooks.events.SessionStart` 注册同步 `process` Hook，启动适配器返回 `hookSpecificOutput.additionalContext`。首个 Chat 请求见证为 user 消息中的 `<system-reminder>` 开工段。实发 `x-session-id` 与 Hook ID 去掉 `sess_` 后一致，launch、序号及代次尚缺关联。 |
+| H-04 Antigravity `agy` 1.5.24 | 沙箱 `~/.gemini/antigravity-cli/settings.json` 设 `{"modelProvider":"gemini"}`。导出合成 `GEMINI_API_KEY`，将 `GOOGLE_GEMINI_BASE_URL` 设为裸回环 origin。执行 `agy --mode plan --model gemini-3.8-flash --print "$synthetic_prompt"`。 | 在 `~/.gemini/config/hooks.json` 的命名组内注册 `SessionStart` 命令。适配器以 `conversationId` 写 Hook 回执，stdout 为 `injectSteps[].userMessage`。对照 Gemini SSE 首包的 user `contents[].parts[].text` 中 `<USER_REQUEST>` 帧。用原 HOME、原计划及 `--resume "$conversation_id"` 恢复，检查原帧在历史中只出现一次。 `PreInvocation` 的探针可以记录事件，适配器入口仅配置给 `SessionStart`。 |
+| H-07 Grok Build CLI 2.0.9 | 沙箱 `$GROK_HOME/config.toml` 设 `[models] default = "host-recorder"`，在 `[model.host-recorder]` 设置 `model = "host-recorder"`、`base_url = "$model_origin/v1"`、`api_backend = "chat_completions"`、`env_key = "FIXTURE_PROVIDER_KEY"`，环境变量用合成值。将 Unix bind/listen/connect 许可限于此臂的 `$GROK_HOME`、`$TMPDIR`。在一次性可信项目执行 `grok --trust --model host-recorder --session-id "$session_id" -p "$synthetic_prompt"`。 | 登记为显式档，首包可核原生 `x-grok-session-id` 候选。适配器没有原生开工事件及绑定入口。按 ADR-0142 H1 另行取显式选择、真实授权调用及工具结果进模型的回执。 |
+
+钉版参考：[ZCode 4.0.0 配置](https://github.com/zai-org/ZCode/blob/v4.0.0/apps/zcode-cli/docs/usage/03-config.md) · [ZCode Hooks](https://zcode.z.ai/en/docs/hooks) · [Antigravity CLI Hooks](https://antigravity.google/docs/hooks?tab=cli) · [Grok Build CLI 配置](https://docs.grok.com/build/settings/reference)。
 
 ## 停止和清理
 

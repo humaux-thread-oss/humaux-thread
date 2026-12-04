@@ -65,7 +65,7 @@ def startup_frames(request, witness):
         yield from escaped_startup_frames(request, witness)
         return
     messages = request.get(witness["messages"])
-    part_key, text_type = witness["parts"], witness["text_type"]
+    part_key, text_type = witness["parts"], witness.get("text_type")
     system = request.get(witness.get("system"))
     if isinstance(messages, list) and system:
         messages = [{"role": "system", part_key: system}, *messages]
@@ -79,13 +79,18 @@ def startup_frames(request, witness):
         if isinstance(content, str) and witness.get("string_content"):
             content = [{"type": text_type, "text": content}]
         for part, block in enumerate(content if isinstance(content, list) else []):
-            if not isinstance(block, dict) or block.get("type") != text_type:
+            if not isinstance(block, dict) or (text_type is not None and block.get("type") != text_type):
                 continue
             text = block.get("text")
             if not isinstance(text, str):
                 continue
             for match in REFERENCE_FRAME.finditer(text):
                 frame = match.group()
+                if prefix := witness.get("prefix"):
+                    if match.start() != len(prefix) or not text.startswith(prefix):
+                        continue
+                    if not text.startswith(witness["suffix"], match.end()):
+                        continue
                 if wrapper := witness.get("wrapper"):
                     padding = witness.get("padding", "")
                     if f"<{wrapper}>{padding}{frame}{padding}</{wrapper}>" not in text:
@@ -211,8 +216,10 @@ def unique_fields(pairs):
 
 
 def startup_delivery(receipts, request, received_at, *, protocol=None):
+    if not isinstance(request, dict):
+        return {"status": "unknown_hook"}
     candidates = [(host, spec["witness"]) for host, spec in HOSTS.items()
-                  if spec["witness"]["protocol"] == protocol]
+                  if "witness" in spec and spec["witness"]["protocol"] == protocol]
     if len(candidates) == 1:
         (host, witness), = candidates
         if witness.get("record_unbound_frames"):
