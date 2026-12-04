@@ -20,16 +20,18 @@ async fn experience_lookup_attempts_share_the_task_limit_and_leave_recall_credit
     let limiter = Limiter::new(policies, [32; 5]).unwrap();
     let [tenant, task, another_task, credential_a, credential_b] =
         std::array::from_fn(|_| Uuid::now_v7());
-    let lookup = Subject::ExperienceLookupTask(tenant, task);
-    for credential in [credential_a, credential_b] {
-        limiter
-            .check(&[Subject::Credential(tenant, credential), lookup.clone()])
-            .unwrap();
-    }
-    let third = limiter.check(&[Subject::Credential(tenant, credential_b), lookup]);
+    let attempt = |credential| {
+        limiter.check(&[
+            Subject::Credential(tenant, credential),
+            Subject::experience_lookup_task(tenant, task),
+        ])
+    };
+    assert_eq!(attempt(credential_a), Ok(()));
+    assert_eq!(attempt(credential_b), Ok(()));
+    let third = attempt(credential_b);
     assert_eq!(third.unwrap_err().code, ErrorCode::RateLimited);
     assert_eq!(
-        limiter.check(&[Subject::ExperienceLookupTask(tenant, another_task)]),
+        limiter.check(&[Subject::experience_lookup_task(tenant, another_task)]),
         Ok(())
     );
     assert_eq!(
