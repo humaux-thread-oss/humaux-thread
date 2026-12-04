@@ -414,6 +414,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.subject_roles`
 - reads `private.subjects`
 - reads `projection.stream_log`
+- executes `private.cross_business_reference_sources`
 - executes `private.declared_project_visible`
 - executes `private.memory_in_project`
 - executes `private.read_project_rollup`
@@ -905,6 +906,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.contribution_execution_future_probe`
 - reads `private.contribution_execution_sources`
 - reads `private.contribution_executions`
+- reads `private.cross_business_pair_policy`
 - reads `private.curation_candidate_targets`
 - reads `private.curation_candidates`
 - reads `private.distill_candidates`
@@ -2335,6 +2337,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.subject_roles`
 - reads `private.subjects`
 - reads `projection.stream_log`
+- executes `private.cross_business_reference_sources`
 - executes `private.declared_project_visible`
 - executes `private.memory_in_project`
 - executes `private.read_project_rollup`
@@ -3400,6 +3403,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.subject_roles`
 - reads `private.subjects`
 - reads `projection.stream_log`
+- executes `private.cross_business_reference_sources`
 - executes `private.declared_project_visible`
 - executes `private.memory_in_project`
 - executes `private.read_project_rollup`
@@ -4040,6 +4044,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.contribution_execution_future_probe`
 - reads `private.contribution_execution_sources`
 - reads `private.contribution_executions`
+- reads `private.cross_business_pair_policy`
 - reads `private.curation_candidate_targets`
 - reads `private.curation_candidates`
 - reads `private.distill_candidates`
@@ -4783,6 +4788,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.subject_roles`
 - reads `private.subjects`
 - reads `projection.stream_log`
+- executes `private.cross_business_reference_sources`
 - executes `private.declared_project_visible`
 - executes `private.memory_in_project`
 - executes `private.read_project_rollup`
@@ -5737,6 +5743,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.subject_roles`
 - reads `private.subjects`
 - reads `projection.stream_log`
+- executes `private.cross_business_reference_sources`
 - executes `private.declared_project_visible`
 - executes `private.memory_in_project`
 - executes `private.read_project_rollup`
@@ -6296,6 +6303,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::applicability`
+- (no process): `adapters::tests::cross_business_reference`
 - (no process): `adapters::tests::forget_confirm`
 - (no process): `adapters::tests::health_snapshot`
 - (no process): `adapters::tests::relation_kernel`
@@ -7248,6 +7256,7 @@ written by:
 - (no process): `adapters::tests::code_rls`
 - (no process): `adapters::tests::continuity_publish`
 - (no process): `adapters::tests::contribution_pipeline`
+- (no process): `adapters::tests::cross_business_reference`
 - (no process): `adapters::tests::evidence_sources`
 - (no process): `adapters::tests::exact_census_project`
 - (no process): `adapters::tests::exact_completeness_eval`
@@ -7826,6 +7835,7 @@ written by:
 - (no process): `adapters::tests::contribution_reasoner`
 - (no process): `adapters::tests::contribution_repo`
 - (no process): `adapters::tests::contribution_self_principal_authority_0133`
+- (no process): `adapters::tests::cross_business_reference`
 - (no process): `adapters::tests::disclosure_ledger`
 - (no process): `adapters::tests::enumerate_scale`
 - (no process): `adapters::tests::evidence_sources`
@@ -8550,6 +8560,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::console_session`
+- (no process): `adapters::tests::cross_business_reference`
 - (no process): `gateway::tests::auth_pages`
 - (no process): `gateway::tests::oauth_chooser`
 - (no process): `gateway::tests::oauth_flow`
@@ -8690,6 +8701,7 @@ written by:
 - (no process): `adapters::tests::coord_rls`
 - (no process): `adapters::tests::coord_task_run`
 - (no process): `adapters::tests::cost_repo`
+- (no process): `adapters::tests::cross_business_reference`
 - (no process): `adapters::tests::disclosure_ledger`
 - (no process): `adapters::tests::distill_dispatch_v2`
 - (no process): `adapters::tests::entitlement_projector`
@@ -8917,6 +8929,7 @@ written by:
 - (no process): `adapters::tests::continuity_publish`
 - (no process): `adapters::tests::contribution_eligibility`
 - (no process): `adapters::tests::contribution_pipeline`
+- (no process): `adapters::tests::cross_business_reference`
 - (no process): `adapters::tests::email_outbox`
 - (no process): `adapters::tests::evidence_sources`
 - (no process): `adapters::tests::exact_census_project`
@@ -9004,6 +9017,7 @@ written by:
 - (no process): `adapters::tests::code_rls`
 - (no process): `adapters::tests::continuity_publish`
 - (no process): `adapters::tests::contribution_self_principal_authority_0133`
+- (no process): `adapters::tests::cross_business_reference`
 - (no process): `adapters::tests::exact_census_project`
 - (no process): `adapters::tests::exact_completeness_eval`
 - (no process): `adapters::tests::forget_preview`
@@ -9046,6 +9060,7 @@ written by:
 - (no process): `adapters::tests::contribution_self_principal_authority_0133`
 - (no process): `adapters::tests::coord_rls`
 - (no process): `adapters::tests::coord_task_run`
+- (no process): `adapters::tests::cross_business_reference`
 - (no process): `adapters::tests::enumerate_scale`
 - (no process): `adapters::tests::exact_census_project`
 - (no process): `adapters::tests::exact_completeness_eval`
@@ -9230,6 +9245,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::coord_task_project`
+- (no process): `adapters::tests::cross_business_reference`
 
 executed by:
 
@@ -9296,6 +9312,7 @@ read by:
 written by:
 - (no process): `adapters::tests::coord_task_project`
 - (no process): `adapters::tests::coord_task_run`
+- (no process): `adapters::tests::cross_business_reference`
 - (no process): `adapters::tests::relation_kernel`
 - (no process): `adapters::tests::support::g8031_snapshot_fixture`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
@@ -11137,6 +11154,7 @@ read by:
 written by:
 - (no process): `adapters::tests::coord_rls`
 - (no process): `adapters::tests::coord_task_project`
+- (no process): `adapters::tests::cross_business_reference`
 - (no process): `adapters::tests::exact_census_project`
 - (no process): `adapters::tests::memory_attribution`
 - (no process): `adapters::tests::memory_in_project`
@@ -11251,6 +11269,28 @@ written by:
 - process(cargo-xtask): `xtask::e2e_seed`
 
 executed by:
+
+### `private.cross_business_pair_policy`
+read by:
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+- (no process): `adapters::tests::cross_business_reference`
+
+executed by:
+
+### `private.cross_business_reference_sources`
+read by:
+
+written by:
+
+executed by:
+- process(cargo-xtask): `adapters::read_materialize`
+- process(humaux-gateway): `adapters::read_materialize`
+- process(humaux-maintenance): `adapters::read_materialize`
+- process(humaux-private-worker): `adapters::read_materialize`
+- process(humaux-retrieval-worker): `adapters::read_materialize`
 
 ### `private.curation_candidate_targets`
 read by:
@@ -11697,6 +11737,7 @@ written by:
 - (no process): `adapters::tests::contribution_repo`
 - (no process): `adapters::tests::contribution_self_principal_authority_0133`
 - (no process): `adapters::tests::coord_task_project`
+- (no process): `adapters::tests::cross_business_reference`
 - (no process): `adapters::tests::dedup`
 - (no process): `adapters::tests::disclosure_ledger`
 - (no process): `adapters::tests::distill_dispatch_v2`
@@ -12111,6 +12152,7 @@ executed by:
 ### `private.memory_applicability`
 read by:
 - (no process): `adapters::tests::applicability`
+- (no process): `adapters::tests::cross_business_reference`
 - (no process): `adapters::tests::facet_contract`
 - (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `maintenance::rls_check`
@@ -12119,6 +12161,7 @@ read by:
 written by:
 - (no process): `adapters::tests::applicability`
 - (no process): `adapters::tests::contribution_eligibility`
+- (no process): `adapters::tests::cross_business_reference`
 
 executed by:
 
@@ -12283,6 +12326,7 @@ written by:
 - (no process): `adapters::tests::contribution_repo`
 - (no process): `adapters::tests::contribution_self_principal_authority_0133`
 - (no process): `adapters::tests::coord_task_project`
+- (no process): `adapters::tests::cross_business_reference`
 - (no process): `adapters::tests::dedup`
 - (no process): `adapters::tests::enumerate_scale`
 - (no process): `adapters::tests::exact_census_project`
@@ -12390,6 +12434,7 @@ read by:
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
+- (no process): `adapters::tests::cross_business_reference`
 - (no process): `adapters::tests::exact_census_project`
 - (no process): `adapters::tests::memory_attribution`
 - (no process): `adapters::tests::memory_in_project`
@@ -12437,6 +12482,7 @@ read by:
 - (no process): `adapters::tests::contribution_execution_0131`
 - (no process): `adapters::tests::contribution_execution_disclosure_sources_0131`
 - (no process): `adapters::tests::contribution_policy_lifecycle_0132`
+- (no process): `adapters::tests::cross_business_reference`
 - (no process): `adapters::tests::dedup`
 - (no process): `adapters::tests::enumerate_scale`
 - (no process): `adapters::tests::evidence_task_runs`
@@ -12761,6 +12807,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::contribution_eligibility`
+- (no process): `adapters::tests::cross_business_reference`
 - (no process): `adapters::tests::note_reads`
 - (no process): `adapters::tests::projection_worker`
 - (no process): `gateway::tests::mcp_gateway`
@@ -12898,6 +12945,7 @@ read by:
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
+- (no process): `adapters::tests::cross_business_reference`
 - (no process): `gateway::tests::mcp_gateway`
 
 executed by:
@@ -12929,6 +12977,7 @@ read by:
 - process(humaux-retrieval-worker): `adapters::relation_repo`
 
 written by:
+- (no process): `adapters::tests::cross_business_reference`
 - (no process): `adapters::tests::project_rollup`
 - (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `adapters::relation_repo`
@@ -13241,6 +13290,14 @@ executed by:
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
+### `private.set_cross_business_pair_policy`
+read by:
+
+written by:
+
+executed by:
+- (no process): `adapters::tests::cross_business_reference`
+
 ### `private.set_project_channel`
 read by:
 
@@ -13351,6 +13408,7 @@ read by:
 written by:
 - (no process): `adapters::tests::contribution_eligibility`
 - (no process): `adapters::tests::coord_task_project`
+- (no process): `adapters::tests::cross_business_reference`
 - (no process): `adapters::tests::subject_registry_rls`
 - (no process): `adapters::tests::support::g8031_snapshot_fixture`
 - (no process): `gateway::tests::mcp_gateway`
@@ -13379,6 +13437,7 @@ written by:
 - (no process): `adapters::tests::applicability`
 - (no process): `adapters::tests::contribution_eligibility`
 - (no process): `adapters::tests::coord_task_project`
+- (no process): `adapters::tests::cross_business_reference`
 - (no process): `adapters::tests::forget_preview`
 - (no process): `adapters::tests::memory_affects`
 - (no process): `adapters::tests::memory_attribution`
@@ -13604,6 +13663,7 @@ read by:
 - process(humaux-retrieval-worker): `adapters::projection_worker`
 
 written by:
+- (no process): `adapters::tests::cross_business_reference`
 - (no process): `adapters::tests::forget_race`
 - (no process): `adapters::tests::private_projection_registry`
 - (no process): `adapters::tests::projection_claim`
@@ -15084,6 +15144,7 @@ executed by:
 - `adapters::tests::coord_rls`
 - `adapters::tests::coord_task_project`
 - `adapters::tests::cost_repo`
+- `adapters::tests::cross_business_reference`
 - `adapters::tests::dedup`
 - `adapters::tests::distill_dispatch_v2`
 - `adapters::tests::entitlement_projector`
@@ -15266,6 +15327,7 @@ executed by:
 - `adapters::tests::coord_rls`
 - `adapters::tests::coord_task_project`
 - `adapters::tests::coord_task_run`
+- `adapters::tests::cross_business_reference`
 - `adapters::tests::dedup`
 - `adapters::tests::distill_dispatch_v2`
 - `adapters::tests::email_outbox`
@@ -16131,6 +16193,7 @@ modules naming it:
 - `adapters::tests::coord_task_project`
 - `adapters::tests::coord_task_run`
 - `adapters::tests::cost_repo`
+- `adapters::tests::cross_business_reference`
 - `adapters::tests::dedup`
 - `adapters::tests::disclosure_ledger`
 - `adapters::tests::entitlement_projector`
@@ -16358,6 +16421,7 @@ modules naming it:
 - `adapters::tests::contribution_pipeline`
 - `adapters::tests::contribution_policy_lifecycle_0132`
 - `adapters::tests::contribution_reasoner`
+- `adapters::tests::cross_business_reference`
 - `adapters::tests::entitlement_projector`
 - `adapters::tests::enumerate_scale`
 - `adapters::tests::forget_confirm`
@@ -16415,6 +16479,7 @@ modules naming it:
 - `adapters::stream_repo`
 - `adapters::tests::auth_scope_rls`
 - `adapters::tests::contribution_eligibility`
+- `adapters::tests::cross_business_reference`
 - `adapters::tests::enumerate_scale`
 - `adapters::tests::exact_census_project`
 - `adapters::tests::exact_completeness_eval`
@@ -16845,6 +16910,7 @@ modules naming it:
 - `adapters::tests::contribution_self_principal_authority_0133`
 - `adapters::tests::coord_rls`
 - `adapters::tests::core_never_auto`
+- `adapters::tests::cross_business_reference`
 - `adapters::tests::dedup`
 - `adapters::tests::entitlement_projector`
 - `adapters::tests::exact_census_project`
@@ -16942,6 +17008,7 @@ modules naming it:
 - `adapters::tests::coord_task_run`
 - `adapters::tests::core_never_auto`
 - `adapters::tests::cost_repo`
+- `adapters::tests::cross_business_reference`
 - `adapters::tests::dedup`
 - `adapters::tests::disclosure_ledger`
 - `adapters::tests::distill_dispatch_v2`
@@ -17083,6 +17150,7 @@ modules naming it:
 - `adapters::tests::coord_task_run`
 - `adapters::tests::core_never_auto`
 - `adapters::tests::credential_grants`
+- `adapters::tests::cross_business_reference`
 - `adapters::tests::disclosure_ledger`
 - `adapters::tests::distill_dispatch_v2`
 - `adapters::tests::email_outbox`
@@ -17241,6 +17309,7 @@ modules naming it:
 - `adapters::tests::contribution_self_principal_authority_0133`
 - `adapters::tests::coord_rls`
 - `adapters::tests::core_never_auto`
+- `adapters::tests::cross_business_reference`
 - `adapters::tests::dedup`
 - `adapters::tests::entitlement_projector`
 - `adapters::tests::exact_census_project`
@@ -17318,6 +17387,7 @@ modules naming it:
 - `adapters::tests::core_never_auto`
 - `adapters::tests::cost_repo`
 - `adapters::tests::credential_grants`
+- `adapters::tests::cross_business_reference`
 - `adapters::tests::dedup`
 - `adapters::tests::disclosure_ledger`
 - `adapters::tests::distill_dispatch_v2`
@@ -17439,6 +17509,7 @@ modules naming it:
 - `adapters::tests::coord_task_run`
 - `adapters::tests::core_never_auto`
 - `adapters::tests::cost_repo`
+- `adapters::tests::cross_business_reference`
 - `adapters::tests::disclosure_ledger`
 - `adapters::tests::distill_dispatch_v2`
 - `adapters::tests::email_outbox`
@@ -22051,6 +22122,15 @@ default run:
 - PostgreSQL
 
 ### `crates/adapters/tests/credential_grants.rs`
+db-bound (default run): yes
+
+services (computed):
+- PostgreSQL
+
+default run:
+- PostgreSQL
+
+### `crates/adapters/tests/cross_business_reference.rs`
 db-bound (default run): yes
 
 services (computed):
