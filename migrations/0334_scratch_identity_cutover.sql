@@ -165,7 +165,7 @@ BEGIN
               AND NOT EXISTS (
                   SELECT FROM control.workspace_memberships w
                   LEFT JOIN latest_workspace l USING (tenant_id, workspace_id, user_id)
-                  WHERE w.user_id = u.user_id AND w.state = 'ACTIVE'
+                  WHERE w.user_id = u.user_id
                     AND l.current_row IS DISTINCT FROM to_jsonb(w)
               )
         ), mailboxes AS (

@@ -214,7 +214,6 @@ export PGHOST="$root/source" PGUSER=postgres PGDATABASE=humaux_thread_ci_dr01b
 runuser -u postgres -- initdb -D "$root/source/data" --auth=trust --locale-provider=libc --lc-collate=en_US.utf8 --lc-ctype=en_US.utf8 >/dev/null
 runuser -u postgres -- pg_ctl -D "$root/source/data" -l "$root/source/log" -o "-h '' -k $PGHOST" -w start >/dev/null
 createdb "$PGDATABASE"
-psql -v ON_ERROR_STOP=1 -c "COMMENT ON DATABASE humaux_thread_ci_dr01b IS 'humaux-dr-01a-synthetic'"
 /maintenance migrate --dev-placeholder-roles --dsn "host=$PGHOST user=postgres dbname=$PGDATABASE"
 psql -v ON_ERROR_STOP=1 <<'SQL'
 WITH tenants AS (
@@ -223,6 +222,23 @@ WITH tenants AS (
 INSERT INTO control.api_keys(tenant_id, prefix, key_hash, authorization_version, tenant_security_epoch, status)
 SELECT tenant_id, name || '-verifier-witness', decode(repeat('af',32), 'hex'), 1, 0, 'ACTIVE'
 FROM tenants;
+INSERT INTO control.users(user_id, state) VALUES
+    ('aaaaaaaa-0000-4000-8000-000000000001', 'ACTIVE'),
+    ('bbbbbbbb-0000-4000-8000-000000000002', 'ACTIVE');
+INSERT INTO control.user_emails(user_id, original_email, canonical_email, verified_at)
+VALUES ('bbbbbbbb-0000-4000-8000-000000000002', 'cli-held@example.invalid', 'cli-held@example.invalid', now());
+COMMENT ON DATABASE humaux_thread_ci_dr01b IS 'humaux-dr-01a-synthetic';
+INSERT INTO control.user_emails(user_id, original_email, canonical_email, verified_at)
+VALUES ('aaaaaaaa-0000-4000-8000-000000000001', 'cli-old@example.invalid', 'cli-old@example.invalid', now());
+INSERT INTO control.memberships(tenant_id, user_id, role, state)
+SELECT tenant_id, 'aaaaaaaa-0000-4000-8000-000000000001', 'OWNER', 'ACTIVE'
+FROM control.tenants WHERE name = 'synthetic-a';
+INSERT INTO control.workspaces(tenant_id, workspace_id, name)
+SELECT tenant_id, 'aaaaaaaa-2000-4000-8000-000000000001', 'cli workspace'
+FROM control.tenants WHERE name = 'synthetic-a';
+INSERT INTO control.workspace_memberships(tenant_id, workspace_id, user_id, role)
+SELECT tenant_id, workspace_id, 'aaaaaaaa-0000-4000-8000-000000000001', 'OWNER'
+FROM control.workspaces WHERE workspace_id = 'aaaaaaaa-2000-4000-8000-000000000001';
 SQL
 version=11111111-1111-4111-8111-111111111111
 other=22222222-2222-4222-8222-222222222222
@@ -617,10 +633,67 @@ cp -a "$root/dr-auth" "$root/cutover-auth"
 cp -a "$root/key-service" "$root/cutover-key-service"
 ln -sfn "$root/cutover-key-service/open" "$root/cutover-auth/open"
 chown -R postgres "$root/cutover-auth" "$root/cutover-key-service"
-runuser -u postgres -- /maintenance backup verify-restricted \
-    --candidate "$original" --restricted-authority "$root/cutover-auth" \
-    --identity-source-socket "$PGHOST" --identity-source-database "$PGDATABASE" > "$root/cutover"
+psql -v ON_ERROR_STOP=1 <<'SQL'
+UPDATE control.user_emails SET original_email='cli-new@example.invalid', canonical_email='cli-new@example.invalid'
+WHERE canonical_email='cli-old@example.invalid';
+UPDATE control.workspace_memberships SET state='REMOVED'
+WHERE workspace_id='aaaaaaaa-2000-4000-8000-000000000001';
+SQL
+verify_cutover() {
+    runuser -u postgres -- /maintenance backup verify-restricted \
+        --candidate "$original" --restricted-authority "$root/cutover-auth" \
+        --identity-source-socket "$PGHOST" --identity-source-database "$PGDATABASE"
+}
+cat > "$root/bin/identity-state" <<'SH'
+#!/bin/bash
+exec psql -XAt -v ON_ERROR_STOP=1 -c '
+    SELECT jsonb_build_array(
+        (SELECT jsonb_agg(h ORDER BY singleton) FROM control.dr_identity_head h),
+        (SELECT jsonb_agg(e ORDER BY user_email_id) FROM control.user_emails e),
+        (SELECT jsonb_agg(w ORDER BY tenant_id, workspace_id, user_id) FROM control.workspace_memberships w));'
+SH
+cat > "$root/bin/pg_ctl" <<'SH'
+#!/bin/bash
+set -euo pipefail
+root=${0%/bin/*}
+if [ "${!#}" = stop ]; then
+    export PGHOST=${2%/data} PGUSER=postgres PGDATABASE=humaux_thread_ci_candidate
+    if [ -f "$root/handoff/identity-before" ]; then
+        "$root/bin/identity-state" > "$root/handoff/identity-after"
+    else
+        psql -XAt -v ON_ERROR_STOP=1 -c "
+            SELECT canonical_email FROM control.user_emails ORDER BY canonical_email;
+            SELECT unreconciled_users FROM control.dr_identity_head WHERE singleton;
+            SELECT state FROM control.workspace_memberships WHERE workspace_id='aaaaaaaa-2000-4000-8000-000000000001';
+        " > "$root/handoff/identity-reconciled"
+    fi
+fi
+exec /usr/lib/postgresql/19/bin/pg_ctl "$@"
+SH
+chmod 755 "$root/bin/identity-state" "$root/bin/pg_ctl"
+chown postgres "$root/handoff"
+PATH="$root/bin:$PATH" verify_cutover > "$root/cutover"
 grep -q '"identity_cutover":"SCRATCH_RECONCILED"' "$root/cutover"
+cmp <(printf '%s\n' 'cli-new@example.invalid' '{bbbbbbbb-0000-4000-8000-000000000002}' 'REMOVED') \
+    "$root/handoff/identity-reconciled"
+cat > "$root/bin/pg_restore" <<'SH'
+#!/bin/bash
+set -euo pipefail
+/usr/lib/postgresql/19/bin/pg_restore "$@"
+case " $* " in
+    *" --data-only "*)
+        root=${0%/bin/*}
+        psql -Xq -v ON_ERROR_STOP=1 -c "ALTER TABLE control.workspace_memberships ADD CONSTRAINT fixture_workspace_stays_active
+            CHECK (workspace_id <> 'aaaaaaaa-2000-4000-8000-000000000001' OR state = 'ACTIVE')"
+        "$root/bin/identity-state" > "$root/handoff/identity-before"
+        ;;
+esac
+SH
+chmod 755 "$root/bin/pg_restore"
+PATH="$root/bin:$PATH" refuse 'scratch identity reconciliation refused' verify_cutover
+test -s "$root/handoff/identity-before"
+cmp "$root/handoff/identity-before" "$root/handoff/identity-after"
+rm "$root/bin/pg_restore" "$root/bin/pg_ctl"
 mkdir -m 755 "$root/drift" "$root/toc"
 cat > "$root/drift/pg_dump" <<SH
 #!/bin/bash
@@ -746,12 +819,23 @@ psql -qXv ON_ERROR_STOP=1 <<'SQL'
 INSERT INTO control.users(user_id, state) VALUES ('cccccccc-0000-4000-8000-000000000003', 'ACTIVE');
 INSERT INTO control.user_emails(user_id, original_email, canonical_email, verified_at)
 VALUES ('cccccccc-0000-4000-8000-000000000003', 'held@example.invalid', 'held@example.invalid', now());
+INSERT INTO control.users(user_id, state) VALUES ('dddddddd-0000-4000-8000-000000000004', 'ACTIVE');
+INSERT INTO control.tenants(tenant_id, name, state)
+VALUES ('dddddddd-1000-4000-8000-000000000004', 'synthetic-suspended', 'ACTIVE');
+INSERT INTO control.memberships(tenant_id, user_id, role, state)
+VALUES ('dddddddd-1000-4000-8000-000000000004', 'dddddddd-0000-4000-8000-000000000004', 'OWNER', 'ACTIVE');
+INSERT INTO control.workspaces(tenant_id, workspace_id, name)
+VALUES ('dddddddd-1000-4000-8000-000000000004', 'dddddddd-2000-4000-8000-000000000004', 'unproved');
+INSERT INTO control.workspace_memberships(tenant_id, workspace_id, user_id, role, state)
+VALUES ('dddddddd-1000-4000-8000-000000000004', 'dddddddd-2000-4000-8000-000000000004',
+        'dddddddd-0000-4000-8000-000000000004', 'OWNER', 'SUSPENDED');
 COMMENT ON DATABASE humaux_thread_ci_identity IS 'humaux-dr-01a-synthetic';
 INSERT INTO control.users(user_id, state) VALUES
     ('aaaaaaaa-0000-4000-8000-000000000001', 'ACTIVE'), ('bbbbbbbb-0000-4000-8000-000000000002', 'ACTIVE');
 INSERT INTO control.user_emails(user_id, original_email, canonical_email, verified_at) VALUES
     ('aaaaaaaa-0000-4000-8000-000000000001', 'old@example.invalid', 'old@example.invalid', now()),
-    ('bbbbbbbb-0000-4000-8000-000000000002', 'other@example.invalid', 'other@example.invalid', now());
+    ('bbbbbbbb-0000-4000-8000-000000000002', 'other@example.invalid', 'other@example.invalid', now()),
+    ('dddddddd-0000-4000-8000-000000000004', 'suspended@example.invalid', 'suspended@example.invalid', now());
 INSERT INTO control.tenants(tenant_id, name, state) VALUES
     ('aaaaaaaa-1000-4000-8000-000000000001', 'synthetic-a', 'ACTIVE'),
     ('bbbbbbbb-1000-4000-8000-000000000002', 'synthetic-b', 'ACTIVE');
@@ -763,7 +847,8 @@ INSERT INTO control.workspaces(tenant_id, workspace_id, name) VALUES
     ('aaaaaaaa-1000-4000-8000-000000000001', 'aaaaaaaa-2000-4000-8000-000000000002', 'regranted'),
     ('bbbbbbbb-1000-4000-8000-000000000002', 'bbbbbbbb-2000-4000-8000-000000000002', 'unrelated');
 INSERT INTO control.workspace_memberships(tenant_id, workspace_id, user_id, role)
-SELECT w.tenant_id, w.workspace_id, m.user_id, 'OWNER' FROM control.workspaces w JOIN control.memberships m USING (tenant_id);
+SELECT w.tenant_id, w.workspace_id, m.user_id, 'OWNER' FROM control.workspaces w JOIN control.memberships m USING (tenant_id)
+WHERE w.name <> 'unproved';
 SQL
 read -r generation revision < <(psql -AtXv ON_ERROR_STOP=1 -F ' ' -c 'SELECT * FROM control.scratch_identity_checkpoint()')
 pg_dump -Fc --exclude-table-data=control.dr_identity_head --exclude-table-data=control.dr_identity_journal -f "$root/snapshot"
@@ -792,7 +877,6 @@ cat > apply.sql <<'SQL'
 SELECT control.scratch_apply_identity(:'evidence');
 \echo IDENTITY_APPLIED
 SQL
-# Keep the source transaction open across target admission, including the write probe.
 psql -qAtXv ON_ERROR_STOP=1 -v generation="$generation" -v revision="$revision" <<'SQL'
 BEGIN;
 \o evidence.json
@@ -817,8 +901,8 @@ BEGIN
         RAISE EXCEPTION 'R2B unrelated workspace was revoked';
     END IF;
     IF (SELECT unreconciled_users FROM control.dr_identity_head WHERE singleton)
-        IS DISTINCT FROM ARRAY['cccccccc-0000-4000-8000-000000000003'::uuid] THEN
-        RAISE EXCEPTION 'R2B scratch hold must mark only the account without proof';
+        IS DISTINCT FROM ARRAY['cccccccc-0000-4000-8000-000000000003'::uuid, 'dddddddd-0000-4000-8000-000000000004'::uuid] THEN
+        RAISE EXCEPTION 'R2B scratch hold must mark missing mailbox and non-active membership proof';
     END IF;
 END;
 $$;
@@ -923,6 +1007,11 @@ fn scratch_login_journal_witness() {
             0,
         ),
         (
+            "suspended@example.invalid",
+            "dddddddd-0000-4000-8000-000000000004",
+            0,
+        ),
+        (
             "new@example.invalid",
             "aaaaaaaa-0000-4000-8000-000000000001",
             1,
@@ -945,6 +1034,7 @@ fn assert_reconciled_login(
     user: &str,
     expected_rows: usize,
 ) {
+    let user_id = uuid::Uuid::parse_str(user).unwrap();
     let receipt = rt
         .block_on(login.start(mailbox))
         .expect("uniform login response");
@@ -969,7 +1059,7 @@ fn assert_reconciled_login(
         let count: i64 = owner
             .query_one(
                 "SELECT count(*) FROM control.email_challenges WHERE user_id = $1",
-                &[&uuid::Uuid::parse_str(user).unwrap()],
+                &[&user_id],
             )
             .unwrap()
             .get(0);
@@ -999,13 +1089,17 @@ fn assert_reconciled_login(
                 .is_some(),
             "{mailbox}"
         );
-        let count: i64 = owner
-            .query_one(
-                "SELECT count(*) FROM control.sessions WHERE user_id = $1",
-                &[&uuid::Uuid::parse_str(user).unwrap()],
-            )
-            .unwrap()
-            .get(0);
-        assert_eq!(count, 1, "DR-01b-2b fresh session for {mailbox}");
     }
+    let count: i64 = owner
+        .query_one(
+            "SELECT count(*) FROM control.sessions WHERE user_id = $1",
+            &[&user_id],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(
+        count,
+        i64::try_from(expected_rows).unwrap(),
+        "DR-01b-2b session count for {mailbox}"
+    );
 }
