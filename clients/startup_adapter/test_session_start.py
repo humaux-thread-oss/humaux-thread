@@ -167,3 +167,24 @@ class GeminiHookFrames(unittest.TestCase):
         }})
         self.assertEqual(model, b"<hook_context>\n&lt;humaux-reference-data&gt;\n{}\n"
                                 b"&lt;/humaux-reference-data&gt;\n</hook_context>")
+
+
+class ChatHookFrames(unittest.TestCase):
+    def assert_native_hook(self, host):
+        context = "\n<humaux-reference-data>\n{}\n</humaux-reference-data>\n"
+        wire, model = hook_frames(host, context)
+        self.assertEqual(json.loads(wire), {"hookSpecificOutput": {
+            "hookEventName": "SessionStart", "additionalContext": context,
+        }})
+        self.assertEqual(json.loads(model), {
+            "role": "developer", "content": [{"type": "text", "text": context}],
+        })
+
+    def test_qwen_native_hook_output(self):
+        self.assert_native_hook("H-14")
+
+    def test_codebuddy_native_hook_output(self):
+        self.assert_native_hook("H-11")
+
+    def test_kimi_native_hook_output(self):
+        self.assert_native_hook("H-12")
