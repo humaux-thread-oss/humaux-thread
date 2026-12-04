@@ -720,7 +720,7 @@ mod cross_business_reference {
             .unwrap();
         owner.execute("INSERT INTO coord.task_customer_bindings
             (tenant_id,task_id,confirmed_project_id,customer_subject_id,identity_subject_ids,customer_role_subject_ids,authorization_evidence_id,confirmation_method,binding_version)
-            VALUES ($1,$2,$3,$4,ARRAY[$4],ARRAY[$4],$5,'OWNER_CONSOLE',1)",
+            VALUES ($1,$2,$3,$4::uuid,ARRAY[$4::uuid],ARRAY[$4::uuid],$5,'OWNER_CONSOLE',1)",
             &[&w.tenant,&task,&w.b.project,&customer,&evidence]).unwrap();
         assert!(
             rt.block_on(pool.read_ranked_references(&lookup, &candidates, &ids, &[]))
