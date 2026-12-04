@@ -542,6 +542,107 @@ class ChatStartupRecorderTest(unittest.TestCase):
         self.assert_unbound("H-12")
 
 
+class AdditionalHostRecorderTest(unittest.TestCase):
+    frame = '\n<humaux-reference-data>\n{"items":[]}\n</humaux-reference-data>\n'
+
+    def record(self, host, path, request, headers=None):
+        with TemporaryDirectory() as root:
+            evidence = Path(root) / "model"
+            receipts = Path(root) / "hooks.jsonl"
+            receipts.write_text(json.dumps({
+                "host": host, "hook_event_name": "SessionStart", "source": "startup",
+                "status": "included", "sequence": 37, "hook_finished_unix_ns": 1,
+                "host_session_sha256": hashlib.sha256(b"synthetic-session").hexdigest(),
+                "additional_context_sha256": hashlib.sha256(self.frame.encode()).hexdigest(),
+            }) + "\n")
+            with Recorder(0, evidence, {"text": "synthetic reply"}, receipts) as server:
+                thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+                thread.start()
+                try:
+                    body, status, _, data = post(server, path, request, headers)
+                    self.assertEqual(status, 200, data)
+                    _, status, _, data = post(server, path, request, headers)
+                    self.assertEqual(status, 200, data)
+                finally:
+                    server.shutdown()
+                    thread.join()
+            first = json.loads((evidence / "0001.json").read_text())
+            second = json.loads((evidence / "0002.json").read_text())
+            self.assertEqual(first["body_sha256"], hashlib.sha256(body).hexdigest())
+            self.assertNotIn("startup_delivery", second)
+            self.assertFalse(list(receipts.parent.glob("*.observed")))
+            return first["startup_delivery"]
+
+    def zcode_request(self, duplicate, sequence):
+        text = f"<system-reminder>\nSessionStart hook additional context: \n#1\n{self.frame}\n</system-reminder>"
+        message = {"role": "user", "content": text}
+        return {"model": "host-recorder", "sequence": sequence, "messages": [
+            {"role": "system", "content": "base"}, message, {"role": "user", "content": "task"},
+            *([message] if duplicate else []),
+        ]}
+
+    def antigravity_request(self, duplicate, sequence):
+        text = (f"<USER_REQUEST>\n{self.frame}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\n"
+                "The current local time is: 2026-12-04T08:25:14-08:00.\n</ADDITIONAL_METADATA>")
+        message = {"role": "user", "parts": [{"text": text}]}
+        return {"sequence": sequence, "contents": [
+            {"role": "user", "parts": [{"text": "base"}]}, message,
+            *([message] if duplicate else []),
+        ]}
+
+    def test_zcode_first_chat_witness(self):
+        request = self.zcode_request(False, 37)
+        delivery = self.record("H-10", CHAT, request, {"X-Session-ID": "synthetic-session"})
+        self.assertEqual(delivery.get("frames"), [{
+            "message": 1, "part": 0, "role": "user",
+            "sha256": hashlib.sha256(self.frame.encode()).hexdigest(),
+        }])
+        self.assertEqual(delivery["status"], "unknown_hook")
+
+    def test_antigravity_first_gemini_witness(self):
+        request = self.antigravity_request(False, 37)
+        delivery = self.record("H-04", GEMINI_PATH, request)
+        self.assertEqual(delivery.get("frames"), [{
+            "message": 1, "part": 0, "role": "user",
+            "sha256": hashlib.sha256(self.frame.encode()).hexdigest(),
+        }])
+        self.assertEqual(delivery["status"], "unknown_hook")
+
+    def test_grok_explicit_registration_ignores_native_witness(self):
+        self.assertEqual(HOSTS.get("H-07", {}).get("mode"), "explicit")
+        self.assertEqual(HOSTS["H-07"]["bind_candidate"], {"session_field": "x-grok-session-id"})
+        for key in ("events", "output", "witness", "bind"):
+            self.assertNotIn(key, HOSTS["H-07"])
+        request = self.zcode_request(False, 37)
+        delivery = self.record("H-07", CHAT, request, {"X-Grok-Session-Id": "synthetic-session"})
+        self.assertEqual(delivery, {"status": "unknown_hook"})
+
+    def test_new_hosts_reject_wrong_session_wrong_sequence_and_duplicate(self):
+        hosts = (
+            ("H-10", CHAT, self.zcode_request, "X-Session-ID"),
+            ("H-04", GEMINI_PATH, self.antigravity_request, "X-Session-ID"),
+            ("H-07", CHAT, self.zcode_request, "X-Grok-Session-Id"),
+        )
+        for host, path, request_factory, session_header in hosts:
+            for label, session, sequence, duplicate in (
+                ("wrong session", "other-session", 37, False),
+                ("wrong sequence", "synthetic-session", 38, False),
+                ("duplicate frame", "synthetic-session", 37, True),
+            ):
+                with self.subTest(host=host, case=label):
+                    request = request_factory(duplicate, sequence)
+                    request["prompt_cache_key"] = session
+                    delivery = self.record(host, path, request, {session_header: session})
+                    self.assertEqual(delivery["status"], "unknown_hook")
+                    self.assertNotIn("sequence", delivery)
+                    if host == "H-07":
+                        self.assertEqual(delivery, {"status": "unknown_hook"})
+                    else:
+                        self.assertEqual(delivery["reason"],
+                                         "duplicate_frame" if duplicate else "unbound_session_sequence")
+                        self.assertEqual(len(delivery["frames"]), 2 if duplicate else 1)
+
+
 class HeaderBindingTest(unittest.TestCase):
     def setUp(self):
         work = TemporaryDirectory()
