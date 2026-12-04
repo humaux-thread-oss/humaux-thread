@@ -21,6 +21,7 @@
     "method": "POST",
     "media_type": "application/json",
     "scope": "context:read",
+    "authorization_denial": {"status": 403, "body": {"error": "FORBIDDEN"}},
     "profiles": {
       "/startup/v1": "/mcp",
       "/startup/v1/legacy": "/mcp/legacy"

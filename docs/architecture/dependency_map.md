@@ -265,6 +265,28 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - writes `private.note_heads`
 - service `PostgreSQL(any)`
 
+#### `adapters::oauth_repo`
+- reads `control.memberships`
+- reads `control.tenants`
+- reads `control.users`
+- reads `control.workspace_memberships`
+- executes `control.oauth_chooser_identity_targets`
+- executes `control.oauth_chooser_lock_memberships`
+- executes `control.oauth_client_lookup`
+- executes `control.oauth_client_register`
+- executes `control.oauth_code_consume`
+- executes `control.oauth_code_issue`
+- executes `control.oauth_dcr_register`
+- executes `control.oauth_grant_issue`
+- executes `control.oauth_grant_lookup`
+- executes `control.oauth_grant_revoke`
+- executes `control.oauth_refresh_family_revoke`
+- executes `control.oauth_refresh_grant`
+- executes `control.oauth_refresh_rotate`
+- executes `control.read_mcp_chooser_decisions`
+- executes `control.write_mcp_chooser_settings`
+- service `PostgreSQL(any)`
+
 #### `adapters::operation_receipt`
 - reads `control.memberships`
 - reads `control.tenants`
@@ -465,6 +487,14 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(role_gateway)`
 - service `PostgreSQL(role_maintenance)`
 
+#### `adapters::session_repo`
+- executes `control.oauth_chooser_session_facts`
+- executes `control.session_issue`
+- executes `control.session_lookup`
+- executes `control.session_revoke`
+- executes `control.session_touch`
+- service `PostgreSQL(any)`
+
 #### `adapters::stream_repo`
 - reads `ops.commit_seq_seq`
 - reads `ops.jobs`
@@ -543,6 +573,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `application::knowledge_backup::drill_projection`
 
 #### `application::lifecycle_execution`
+
+#### `application::login`
 
 #### `application::mechanism_observation`
 
@@ -772,6 +804,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `control.erasure_journal_v2`
 - reads `control.erasure_journal_v2_head`
 - reads `control.erasure_ledger`
+- reads `control.erasure_replay_checkpoint`
 - reads `control.mcp_connection_policies`
 - reads `control.mcp_connection_rules`
 - reads `control.mcp_group_members`
@@ -1009,6 +1042,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - executes `control.register_reasoning_profile`
 - executes `control.reject_partition_key_update`
 - executes `control.renew_quota_period`
+- executes `control.replay_erasure_journal`
 - executes `control.resolve_user_reasoning_admission`
 - executes `control.retention_policy_approve`
 - executes `control.revoke_api_key`
@@ -2182,6 +2216,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `control.memberships`
 - reads `control.tenants`
 - reads `control.users`
+- reads `control.workspace_memberships`
 - executes `control.oauth_chooser_identity_targets`
 - executes `control.oauth_chooser_lock_memberships`
 - executes `control.oauth_client_lookup`
@@ -3194,6 +3229,28 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - writes `private.note_heads`
 - service `PostgreSQL(any)`
 
+#### `adapters::oauth_repo`
+- reads `control.memberships`
+- reads `control.tenants`
+- reads `control.users`
+- reads `control.workspace_memberships`
+- executes `control.oauth_chooser_identity_targets`
+- executes `control.oauth_chooser_lock_memberships`
+- executes `control.oauth_client_lookup`
+- executes `control.oauth_client_register`
+- executes `control.oauth_code_consume`
+- executes `control.oauth_code_issue`
+- executes `control.oauth_dcr_register`
+- executes `control.oauth_grant_issue`
+- executes `control.oauth_grant_lookup`
+- executes `control.oauth_grant_revoke`
+- executes `control.oauth_refresh_family_revoke`
+- executes `control.oauth_refresh_grant`
+- executes `control.oauth_refresh_rotate`
+- executes `control.read_mcp_chooser_decisions`
+- executes `control.write_mcp_chooser_settings`
+- service `PostgreSQL(any)`
+
 #### `adapters::operation_receipt`
 - reads `control.memberships`
 - reads `control.tenants`
@@ -3452,6 +3509,14 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(role_gateway)`
 - service `PostgreSQL(role_maintenance)`
 
+#### `adapters::session_repo`
+- executes `control.oauth_chooser_session_facts`
+- executes `control.session_issue`
+- executes `control.session_lookup`
+- executes `control.session_revoke`
+- executes `control.session_touch`
+- service `PostgreSQL(any)`
+
 #### `adapters::stream_repo`
 - reads `ops.commit_seq_seq`
 - reads `ops.jobs`
@@ -3532,6 +3597,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `application::knowledge_backup::drill_projection`
 
 #### `application::lifecycle_execution`
+
+#### `application::login`
 
 #### `application::membership_admin`
 
@@ -3872,6 +3939,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `control.erasure_journal_v2`
 - reads `control.erasure_journal_v2_head`
 - reads `control.erasure_ledger`
+- reads `control.erasure_replay_checkpoint`
 - reads `control.mcp_connection_policies`
 - reads `control.mcp_connection_rules`
 - reads `control.mcp_group_members`
@@ -4109,6 +4177,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - executes `control.register_reasoning_profile`
 - executes `control.reject_partition_key_update`
 - executes `control.renew_quota_period`
+- executes `control.replay_erasure_journal`
 - executes `control.resolve_user_reasoning_admission`
 - executes `control.retention_policy_approve`
 - executes `control.revoke_api_key`
@@ -4587,6 +4656,28 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - writes `private.note_heads`
 - service `PostgreSQL(any)`
 
+#### `adapters::oauth_repo`
+- reads `control.memberships`
+- reads `control.tenants`
+- reads `control.users`
+- reads `control.workspace_memberships`
+- executes `control.oauth_chooser_identity_targets`
+- executes `control.oauth_chooser_lock_memberships`
+- executes `control.oauth_client_lookup`
+- executes `control.oauth_client_register`
+- executes `control.oauth_code_consume`
+- executes `control.oauth_code_issue`
+- executes `control.oauth_dcr_register`
+- executes `control.oauth_grant_issue`
+- executes `control.oauth_grant_lookup`
+- executes `control.oauth_grant_revoke`
+- executes `control.oauth_refresh_family_revoke`
+- executes `control.oauth_refresh_grant`
+- executes `control.oauth_refresh_rotate`
+- executes `control.read_mcp_chooser_decisions`
+- executes `control.write_mcp_chooser_settings`
+- service `PostgreSQL(any)`
+
 #### `adapters::operation_receipt`
 - reads `control.memberships`
 - reads `control.tenants`
@@ -4758,6 +4849,14 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(role_gateway)`
 - service `PostgreSQL(role_maintenance)`
 
+#### `adapters::session_repo`
+- executes `control.oauth_chooser_session_facts`
+- executes `control.session_issue`
+- executes `control.session_lookup`
+- executes `control.session_revoke`
+- executes `control.session_touch`
+- service `PostgreSQL(any)`
+
 #### `adapters::stream_repo`
 - reads `ops.commit_seq_seq`
 - reads `ops.jobs`
@@ -4834,6 +4933,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `application::knowledge_backup::drill_projection`
 
 #### `application::lifecycle_execution`
+
+#### `application::login`
 
 #### `application::membership_admin`
 
@@ -5487,6 +5588,28 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - writes `private.note_heads`
 - service `PostgreSQL(any)`
 
+#### `adapters::oauth_repo`
+- reads `control.memberships`
+- reads `control.tenants`
+- reads `control.users`
+- reads `control.workspace_memberships`
+- executes `control.oauth_chooser_identity_targets`
+- executes `control.oauth_chooser_lock_memberships`
+- executes `control.oauth_client_lookup`
+- executes `control.oauth_client_register`
+- executes `control.oauth_code_consume`
+- executes `control.oauth_code_issue`
+- executes `control.oauth_dcr_register`
+- executes `control.oauth_grant_issue`
+- executes `control.oauth_grant_lookup`
+- executes `control.oauth_grant_revoke`
+- executes `control.oauth_refresh_family_revoke`
+- executes `control.oauth_refresh_grant`
+- executes `control.oauth_refresh_rotate`
+- executes `control.read_mcp_chooser_decisions`
+- executes `control.write_mcp_chooser_settings`
+- service `PostgreSQL(any)`
+
 #### `adapters::operation_receipt`
 - reads `control.memberships`
 - reads `control.tenants`
@@ -5686,6 +5809,14 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(role_gateway)`
 - service `PostgreSQL(role_maintenance)`
 
+#### `adapters::session_repo`
+- executes `control.oauth_chooser_session_facts`
+- executes `control.session_issue`
+- executes `control.session_lookup`
+- executes `control.session_revoke`
+- executes `control.session_touch`
+- service `PostgreSQL(any)`
+
 #### `adapters::stream_repo`
 - reads `ops.commit_seq_seq`
 - reads `ops.jobs`
@@ -5762,6 +5893,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `application::knowledge_backup::drill_projection`
 
 #### `application::lifecycle_execution`
+
+#### `application::login`
 
 #### `application::membership_admin`
 
@@ -6921,6 +7054,17 @@ read by:
 
 written by:
 - (no process): `gateway::tests::mcp_forget`
+- (no process): `maintenance::tests::restore_erasure`
+
+executed by:
+
+### `control.erasure_replay_checkpoint`
+read by:
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+- (no process): `maintenance::tests::restore_erasure`
 
 executed by:
 
@@ -7065,6 +7209,7 @@ read by:
 - process(cargo-xtask): `adapters::contribution_entry_repo`
 - process(cargo-xtask): `adapters::contribution_reasoner`
 - process(cargo-xtask): `adapters::distill_repo`
+- process(cargo-xtask): `adapters::oauth_repo`
 - process(cargo-xtask): `adapters::operation_receipt`
 - process(cargo-xtask): `adapters::provisioning`
 - process(cargo-xtask): `maintenance::rls_check`
@@ -7080,6 +7225,7 @@ read by:
 - process(humaux-maintenance): `adapters::contribution_entry_repo`
 - process(humaux-maintenance): `adapters::contribution_reasoner`
 - process(humaux-maintenance): `adapters::distill_repo`
+- process(humaux-maintenance): `adapters::oauth_repo`
 - process(humaux-maintenance): `adapters::operation_receipt`
 - process(humaux-maintenance): `adapters::provisioning`
 - process(humaux-maintenance): `maintenance::rls_check`
@@ -7087,12 +7233,14 @@ read by:
 - process(humaux-private-worker): `adapters::contribution_entry_repo`
 - process(humaux-private-worker): `adapters::contribution_reasoner`
 - process(humaux-private-worker): `adapters::distill_repo`
+- process(humaux-private-worker): `adapters::oauth_repo`
 - process(humaux-private-worker): `adapters::operation_receipt`
 - process(humaux-public-worker): `public-pool::public_repo`
 - process(humaux-retrieval-worker): `adapters::consolidation_reasoner`
 - process(humaux-retrieval-worker): `adapters::contribution_entry_repo`
 - process(humaux-retrieval-worker): `adapters::contribution_reasoner`
 - process(humaux-retrieval-worker): `adapters::distill_repo`
+- process(humaux-retrieval-worker): `adapters::oauth_repo`
 - process(humaux-retrieval-worker): `adapters::operation_receipt`
 
 written by:
@@ -7170,7 +7318,11 @@ read by:
 written by:
 
 executed by:
+- process(cargo-xtask): `adapters::oauth_repo`
 - process(humaux-gateway): `adapters::oauth_repo`
+- process(humaux-maintenance): `adapters::oauth_repo`
+- process(humaux-private-worker): `adapters::oauth_repo`
+- process(humaux-retrieval-worker): `adapters::oauth_repo`
 
 ### `control.oauth_chooser_lock_memberships`
 read by:
@@ -7179,7 +7331,11 @@ written by:
 
 executed by:
 - (no process): `gateway::tests::oauth_chooser`
+- process(cargo-xtask): `adapters::oauth_repo`
 - process(humaux-gateway): `adapters::oauth_repo`
+- process(humaux-maintenance): `adapters::oauth_repo`
+- process(humaux-private-worker): `adapters::oauth_repo`
+- process(humaux-retrieval-worker): `adapters::oauth_repo`
 
 ### `control.oauth_chooser_session_facts`
 read by:
@@ -7188,7 +7344,11 @@ written by:
 
 executed by:
 - (no process): `gateway::tests::oauth_chooser`
+- process(cargo-xtask): `adapters::session_repo`
 - process(humaux-gateway): `adapters::session_repo`
+- process(humaux-maintenance): `adapters::session_repo`
+- process(humaux-private-worker): `adapters::session_repo`
+- process(humaux-retrieval-worker): `adapters::session_repo`
 
 ### `control.oauth_client_lookup`
 read by:
@@ -7196,9 +7356,13 @@ read by:
 written by:
 
 executed by:
+- process(cargo-xtask): `adapters::oauth_repo`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::oauth_repo`
+- process(humaux-maintenance): `adapters::oauth_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::oauth_repo`
+- process(humaux-retrieval-worker): `adapters::oauth_repo`
 
 ### `control.oauth_client_register`
 read by:
@@ -7206,9 +7370,13 @@ read by:
 written by:
 
 executed by:
+- process(cargo-xtask): `adapters::oauth_repo`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::oauth_repo`
+- process(humaux-maintenance): `adapters::oauth_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::oauth_repo`
+- process(humaux-retrieval-worker): `adapters::oauth_repo`
 
 ### `control.oauth_client_registrations`
 read by:
@@ -7233,9 +7401,13 @@ written by:
 
 executed by:
 - (no process): `adapters::tests::oauth_persistence`
+- process(cargo-xtask): `adapters::oauth_repo`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::oauth_repo`
+- process(humaux-maintenance): `adapters::oauth_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::oauth_repo`
+- process(humaux-retrieval-worker): `adapters::oauth_repo`
 
 ### `control.oauth_code_issue`
 read by:
@@ -7243,9 +7415,13 @@ read by:
 written by:
 
 executed by:
+- process(cargo-xtask): `adapters::oauth_repo`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::oauth_repo`
+- process(humaux-maintenance): `adapters::oauth_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::oauth_repo`
+- process(humaux-retrieval-worker): `adapters::oauth_repo`
 
 ### `control.oauth_consent_entitlement_lock`
 read by:
@@ -7265,9 +7441,13 @@ read by:
 written by:
 
 executed by:
+- process(cargo-xtask): `adapters::oauth_repo`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::oauth_repo`
+- process(humaux-maintenance): `adapters::oauth_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::oauth_repo`
+- process(humaux-retrieval-worker): `adapters::oauth_repo`
 
 ### `control.oauth_grant_issue`
 read by:
@@ -7275,9 +7455,13 @@ read by:
 written by:
 
 executed by:
+- process(cargo-xtask): `adapters::oauth_repo`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::oauth_repo`
+- process(humaux-maintenance): `adapters::oauth_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::oauth_repo`
+- process(humaux-retrieval-worker): `adapters::oauth_repo`
 
 ### `control.oauth_grant_lookup`
 read by:
@@ -7285,9 +7469,13 @@ read by:
 written by:
 
 executed by:
+- process(cargo-xtask): `adapters::oauth_repo`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::oauth_repo`
+- process(humaux-maintenance): `adapters::oauth_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::oauth_repo`
+- process(humaux-retrieval-worker): `adapters::oauth_repo`
 
 ### `control.oauth_grant_revoke`
 read by:
@@ -7295,10 +7483,15 @@ read by:
 written by:
 
 executed by:
+- (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::service_credentials`
+- process(cargo-xtask): `adapters::oauth_repo`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::oauth_repo`
+- process(humaux-maintenance): `adapters::oauth_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::oauth_repo`
+- process(humaux-retrieval-worker): `adapters::oauth_repo`
 
 ### `control.oauth_grants`
 read by:
@@ -7323,9 +7516,13 @@ read by:
 written by:
 
 executed by:
+- process(cargo-xtask): `adapters::oauth_repo`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::oauth_repo`
+- process(humaux-maintenance): `adapters::oauth_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::oauth_repo`
+- process(humaux-retrieval-worker): `adapters::oauth_repo`
 
 ### `control.oauth_refresh_grant`
 read by:
@@ -7333,7 +7530,11 @@ read by:
 written by:
 
 executed by:
+- process(cargo-xtask): `adapters::oauth_repo`
 - process(humaux-gateway): `adapters::oauth_repo`
+- process(humaux-maintenance): `adapters::oauth_repo`
+- process(humaux-private-worker): `adapters::oauth_repo`
+- process(humaux-retrieval-worker): `adapters::oauth_repo`
 
 ### `control.oauth_refresh_rotate`
 read by:
@@ -7341,9 +7542,13 @@ read by:
 written by:
 
 executed by:
+- process(cargo-xtask): `adapters::oauth_repo`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::oauth_repo`
+- process(humaux-maintenance): `adapters::oauth_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::oauth_repo`
+- process(humaux-retrieval-worker): `adapters::oauth_repo`
 
 ### `control.oauth_refresh_tokens`
 read by:
@@ -7822,6 +8027,7 @@ written by:
 
 executed by:
 - (no process): `gateway::tests::mcp_forget`
+- (no process): `maintenance::tests::restore_erasure`
 - (no process): `private-worker::tests::distill_hop_e2e`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
@@ -7866,7 +8072,11 @@ written by:
 
 executed by:
 - (no process): `adapters::tests::mcp_chooser_read`
+- process(cargo-xtask): `adapters::oauth_repo`
 - process(humaux-gateway): `adapters::oauth_repo`
+- process(humaux-maintenance): `adapters::oauth_repo`
+- process(humaux-private-worker): `adapters::oauth_repo`
+- process(humaux-retrieval-worker): `adapters::oauth_repo`
 
 ### `control.reap_quota_reservations`
 read by:
@@ -8150,6 +8360,16 @@ executed by:
 - process(humaux-public-worker): `adapters::quota_repo`
 - process(humaux-retrieval-worker): `adapters::quota_repo`
 
+### `control.replay_erasure_journal`
+read by:
+
+written by:
+
+executed by:
+- (no process): `maintenance::tests::restore_erasure`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
 ### `control.repositories`
 read by:
 - (no process): `adapters::tests::facet_contract`
@@ -8270,9 +8490,13 @@ written by:
 executed by:
 - (no process): `adapters::tests::console_session`
 - (no process): `gateway::tests::auth_pages`
+- process(cargo-xtask): `adapters::session_repo`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::session_repo`
+- process(humaux-maintenance): `adapters::session_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::session_repo`
+- process(humaux-retrieval-worker): `adapters::session_repo`
 
 ### `control.session_lookup`
 read by:
@@ -8280,9 +8504,13 @@ read by:
 written by:
 
 executed by:
+- process(cargo-xtask): `adapters::session_repo`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::session_repo`
+- process(humaux-maintenance): `adapters::session_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::session_repo`
+- process(humaux-retrieval-worker): `adapters::session_repo`
 
 ### `control.session_revoke`
 read by:
@@ -8290,9 +8518,13 @@ read by:
 written by:
 
 executed by:
+- process(cargo-xtask): `adapters::session_repo`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::session_repo`
+- process(humaux-maintenance): `adapters::session_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::session_repo`
+- process(humaux-retrieval-worker): `adapters::session_repo`
 
 ### `control.session_touch`
 read by:
@@ -8300,9 +8532,13 @@ read by:
 written by:
 
 executed by:
+- process(cargo-xtask): `adapters::session_repo`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::session_repo`
+- process(humaux-maintenance): `adapters::session_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::session_repo`
+- process(humaux-retrieval-worker): `adapters::session_repo`
 
 ### `control.sessions`
 read by:
@@ -8411,6 +8647,7 @@ read by:
 - process(cargo-xtask): `adapters::consolidation_reasoner`
 - process(cargo-xtask): `adapters::contribution_entry_repo`
 - process(cargo-xtask): `adapters::contribution_reasoner`
+- process(cargo-xtask): `adapters::oauth_repo`
 - process(cargo-xtask): `adapters::operation_receipt`
 - process(cargo-xtask): `adapters::provisioning`
 - process(cargo-xtask): `xtask::e2e_onboard`
@@ -8422,15 +8659,18 @@ read by:
 - process(humaux-maintenance): `adapters::consolidation_reasoner`
 - process(humaux-maintenance): `adapters::contribution_entry_repo`
 - process(humaux-maintenance): `adapters::contribution_reasoner`
+- process(humaux-maintenance): `adapters::oauth_repo`
 - process(humaux-maintenance): `adapters::operation_receipt`
 - process(humaux-maintenance): `adapters::provisioning`
 - process(humaux-private-worker): `adapters::consolidation_reasoner`
 - process(humaux-private-worker): `adapters::contribution_entry_repo`
 - process(humaux-private-worker): `adapters::contribution_reasoner`
+- process(humaux-private-worker): `adapters::oauth_repo`
 - process(humaux-private-worker): `adapters::operation_receipt`
 - process(humaux-retrieval-worker): `adapters::consolidation_reasoner`
 - process(humaux-retrieval-worker): `adapters::contribution_entry_repo`
 - process(humaux-retrieval-worker): `adapters::contribution_reasoner`
+- process(humaux-retrieval-worker): `adapters::oauth_repo`
 - process(humaux-retrieval-worker): `adapters::operation_receipt`
 
 written by:
@@ -8642,6 +8882,7 @@ read by:
 - process(cargo-xtask): `adapters::contribution_entry_repo`
 - process(cargo-xtask): `adapters::contribution_reasoner`
 - process(cargo-xtask): `adapters::membership_repo`
+- process(cargo-xtask): `adapters::oauth_repo`
 - process(cargo-xtask): `adapters::operation_receipt`
 - process(cargo-xtask): `xtask::e2e_onboard`
 - process(humaux-gateway): `adapters::consolidation_reasoner`
@@ -8653,15 +8894,18 @@ read by:
 - process(humaux-maintenance): `adapters::contribution_entry_repo`
 - process(humaux-maintenance): `adapters::contribution_reasoner`
 - process(humaux-maintenance): `adapters::membership_repo`
+- process(humaux-maintenance): `adapters::oauth_repo`
 - process(humaux-maintenance): `adapters::operation_receipt`
 - process(humaux-private-worker): `adapters::consolidation_reasoner`
 - process(humaux-private-worker): `adapters::contribution_entry_repo`
 - process(humaux-private-worker): `adapters::contribution_reasoner`
+- process(humaux-private-worker): `adapters::oauth_repo`
 - process(humaux-private-worker): `adapters::operation_receipt`
 - process(humaux-public-worker): `public-pool::public_repo`
 - process(humaux-retrieval-worker): `adapters::consolidation_reasoner`
 - process(humaux-retrieval-worker): `adapters::contribution_entry_repo`
 - process(humaux-retrieval-worker): `adapters::contribution_reasoner`
+- process(humaux-retrieval-worker): `adapters::oauth_repo`
 - process(humaux-retrieval-worker): `adapters::operation_receipt`
 
 written by:
@@ -8744,11 +8988,16 @@ executed by:
 ### `control.workspace_memberships`
 read by:
 - (no process): `maintenance::tests::onboarding`
+- process(cargo-xtask): `adapters::oauth_repo`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(cargo-xtask): `xtask::e2e_onboard`
 - process(cargo-xtask): `xtask::e2e_seed`
 - process(humaux-gateway): `adapters::credential_repo`
+- process(humaux-gateway): `adapters::oauth_repo`
+- process(humaux-maintenance): `adapters::oauth_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::oauth_repo`
+- process(humaux-retrieval-worker): `adapters::oauth_repo`
 
 written by:
 - (no process): `adapters::tests::auth_scope_rls`
@@ -8859,7 +9108,11 @@ executed by:
 - (no process): `adapters::tests::mcp_chooser_read`
 - (no process): `adapters::tests::mcp_chooser_storage`
 - (no process): `gateway::tests::oauth_chooser`
+- process(cargo-xtask): `adapters::oauth_repo`
 - process(humaux-gateway): `adapters::oauth_repo`
+- process(humaux-maintenance): `adapters::oauth_repo`
+- process(humaux-private-worker): `adapters::oauth_repo`
+- process(humaux-retrieval-worker): `adapters::oauth_repo`
 
 ### `coord.canvas_elements`
 read by:
@@ -11108,6 +11361,7 @@ written by:
 
 executed by:
 - (no process): `gateway::tests::mcp_forget`
+- (no process): `maintenance::tests::restore_erasure`
 
 ### `private.distill_output_live`
 read by:
@@ -11184,6 +11438,7 @@ read by:
 - (no process): `adapters::tests::note_put`
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::mcp_gateway`
+- (no process): `maintenance::tests::restore_erasure`
 - process(cargo-xtask): `adapters::contribution_reasoner`
 - process(cargo-xtask): `adapters::distill_repo`
 - process(cargo-xtask): `adapters::postgres`
@@ -11253,6 +11508,7 @@ written by:
 - (no process): `consolidation-worker::tests::derived_dispatch_e2e`
 - (no process): `consolidation-worker::tests::run_once_e2e`
 - (no process): `maintenance::tests::partitions`
+- (no process): `maintenance::tests::restore_erasure`
 - (no process): `private-worker::tests::derived_dispatch_e2e`
 - (no process): `private-worker::tests::distill_hop_e2e`
 - process(cargo-xtask): `adapters::consolidate_repo`
@@ -11352,6 +11608,7 @@ read by:
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::oauth_flow`
 - (no process): `gateway::tests::read_decoupling`
+- (no process): `maintenance::tests::restore_erasure`
 - (no process): `private-worker::tests::m29_attribution_e2e`
 - process(cargo-xtask): `adapters::attribution_repo`
 - process(cargo-xtask): `adapters::consolidation_reasoner`
@@ -12534,12 +12791,14 @@ executed by:
 ### `private.memory_version_anchors`
 read by:
 - (no process): `gateway::tests::mcp_forget`
+- (no process): `maintenance::tests::restore_erasure`
 - (no process): `private-worker::tests::distill_hop_e2e`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
 - (no process): `gateway::tests::mcp_forget`
+- (no process): `maintenance::tests::restore_erasure`
 
 executed by:
 
@@ -12770,6 +13029,14 @@ executed by:
 - (no process): `gateway::tests::mcp_forget`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
+
+### `private.r86_replay_refuse_late`
+read by:
+
+written by:
+
+executed by:
+- (no process): `maintenance::tests::restore_erasure`
 
 ### `private.read_continuity_project_storage_v1`
 read by:
@@ -15528,12 +15795,15 @@ executed by:
 
 ### `subprocess(pg_ctl)`
 - `maintenance::export`
+- `maintenance::tests::restore_erasure`
 
 ### `subprocess(pg_dump)`
 - `maintenance::export`
+- `maintenance::tests::restore_erasure`
 
 ### `subprocess(pg_restore)`
 - `maintenance::export`
+- `maintenance::tests::restore_erasure`
 
 ### `subprocess(ps)`
 - `maintenance::throwaway`

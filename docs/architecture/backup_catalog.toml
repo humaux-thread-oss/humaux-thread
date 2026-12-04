@@ -162,6 +162,12 @@ owner = "M19"
 basis = "ADR-0092 D-F; ADR-0121 D-E"
 reason = "source-side committed checkpoint, pinned independently of the artifact on restore"
 
+["control.erasure_replay_checkpoint"]
+class = "EXCLUDED"
+owner = "M19"
+basis = "ADR-0092 D-C; ADR-0121 D-E"
+reason = "scratch-only restore verification state seeded independently of the C7 candidate"
+
 ["control.email_challenges"]
 class = "EXCLUDED"
 owner = "M02"

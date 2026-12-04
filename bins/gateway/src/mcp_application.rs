@@ -1,5 +1,5 @@
 //! `gateway::mcp_application` — Gateway implementation of the native MCP application port.
-//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-protocol, humaux-retrieval, humaux-telemetry, humaux-testkit, postgres, serde, serde_json, time, tokio, uuid]; services=[PostgreSQL(role_gateway) r=[private.memory_records] w=[control.w2_test_request_intervals] x=[private.publish_continuity_facet, private.register_continuity_project], HTTP(gateway)]; env=[HUMAUX_CONTINUITY_DIRECT_PREAUTH_SAME_KEY, HUMAUX_CONTINUITY_W2_BARRIER_RUN_ID, HUMAUX_CONTINUITY_W2_BARRIER_SIDE]; modules=[application::confirm, application::continuity, application::coordination, application::distill, application::lifecycle_execution, application::recall_read, application::remember, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::coordination, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::note, domain::source, domain::subject, gateway::bootstrap, gateway::context, gateway::continuity, gateway::guard, gateway::memory, gateway::recall, gateway::remember, protocol::mcp, protocol::mcp_catalog, retrieval::envelope, telemetry::metrics]
+//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-protocol, humaux-retrieval, humaux-telemetry, humaux-testkit, postgres, serde, serde_json, time, tokio, uuid]; services=[PostgreSQL(role_gateway) r=[private.memory_records] w=[control.w2_test_request_intervals] x=[private.publish_continuity_facet, private.register_continuity_project], HTTP(gateway)]; env=[HUMAUX_CONTINUITY_DIRECT_PREAUTH_SAME_KEY, HUMAUX_CONTINUITY_W2_BARRIER_RUN_ID, HUMAUX_CONTINUITY_W2_BARRIER_SIDE]; modules=[application::bearer, application::confirm, application::continuity, application::coordination, application::distill, application::lifecycle_execution, application::recall_read, application::remember, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::coordination, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::note, domain::source, domain::subject, gateway::bootstrap, gateway::context, gateway::continuity, gateway::guard, gateway::memory, gateway::recall, gateway::remember, protocol::mcp, protocol::mcp_catalog, retrieval::envelope, telemetry::metrics]
 //! Called-by: [gateway::bootstrap, tests]
 //! Invariants: [no path mints and accepts in one call; the canonical catalog validates wire arguments before dispatch runs; a valid contract with no local implementation is denied by GatewayGuard, never silently no-op'd]
 //! Spec: Baseline §33.10; §34.0.1; §78.1; ADR-0030; ADR-0031
@@ -25,11 +25,13 @@ use axum::{
     response::Response,
     routing::{MethodRouter, post},
 };
+use humaux_application::bearer::VerifiedAccess;
 use humaux_application::confirm::ConfirmationNotePort;
 use humaux_application::continuity::ContinuityEvidenceSource;
 use humaux_application::continuity::ContinuityMemorySource;
 use humaux_application::coordination::{
-    StartupReadSlot, StartupReadSlotPort, TaskCoordinationPort, require_run_task,
+    RegisteredStartupSlot, StartupReadSlot, StartupReadSlotPort, StartupSlotEnd,
+    TaskCoordinationPort, require_run_task,
 };
 use humaux_application::distill::ConfirmOutcome;
 use humaux_application::distill::RejectOutcome;
@@ -313,7 +315,21 @@ async fn host_startup_http(
     Extension(context): Extension<McpHttpContext>,
     Json(input): Json<HostStartupRequest>,
 ) -> Response {
-    host_startup_response(app.host_startup(&context, input).await)
+    let result = app.host_startup(&context, input).await.map_err(|cause| {
+        if matches!(
+            cause,
+            ErrorCode::NotFound
+                | ErrorCode::Forbidden
+                | ErrorCode::TenantBoundary
+                | ErrorCode::Conflict
+        ) {
+            eprintln!("humaux-gateway: host startup refused ({cause})");
+            ErrorCode::Forbidden
+        } else {
+            cause
+        }
+    });
+    host_startup_response(result)
 }
 
 impl StartupReadOutcome {
@@ -1174,7 +1190,7 @@ impl GatewayMcpApplication {
         Ok(pending.finish(record_final_classification).0)
     }
 
-    fn startup_slots(&self) -> &dyn StartupReadSlotPort {
+    fn startup_slots(&self) -> &dyn StartupReadSlotPort<Access = VerifiedAccess> {
         self.context_recall_reads.pool.as_ref()
     }
 
@@ -1244,37 +1260,60 @@ impl GatewayMcpApplication {
                     let kickoff = self
                         .host_kickoff(&request, &claim, registration.as_ref(), budget)
                         .await?;
-                    let result = if registration.is_some() {
-                        self.startup_slots()
-                            .retire_registered_startup_slot(
-                                &kickoff.authorization,
-                                &claim.read_slot(&kickoff),
-                                TaskRunId(claim.task_run_id),
-                                FencingToken(claim.fencing_token),
-                                (kickoff.task.project_version, kickoff.task.binding_version),
-                            )
-                            .await?;
-                        json!({"retired": true})
-                    } else {
-                        self.begin_startup_with_slot(&kickoff, &claim.read_slot(&kickoff))
-                            .await?;
-                        self.check_host_run(&request, &claim).await?;
-                        serde_json::to_value(HostStartupRegistration {
-                            task_id: kickoff.task.task_id,
-                            sequence: kickoff.sequence,
-                            expires_at: kickoff
-                                .expires_at
-                                .format(&Rfc3339)
-                                .map_err(|_| ErrorCode::Internal)?,
-                            supplemental_tokens: kickoff.supplemental_tokens,
-                        })
-                        .map_err(|_| ErrorCode::Internal)?
-                    };
+                    if registration.is_some() {
+                        self.finish_host_startup_slot(
+                            context,
+                            &kickoff,
+                            &claim,
+                            &claim.read_slot(&kickoff),
+                            StartupSlotEnd::Retire,
+                        )
+                        .await?;
+                        return Ok(json!({"retired": true}));
+                    }
+                    self.begin_startup_with_slot(&kickoff, &claim.read_slot(&kickoff))
+                        .await?;
+                    self.check_host_run(&request, &claim).await?;
+                    let result = serde_json::to_value(HostStartupRegistration {
+                        task_id: kickoff.task.task_id,
+                        sequence: kickoff.sequence,
+                        expires_at: kickoff
+                            .expires_at
+                            .format(&Rfc3339)
+                            .map_err(|_| ErrorCode::Internal)?,
+                        supplemental_tokens: kickoff.supplemental_tokens,
+                    })
+                    .map_err(|_| ErrorCode::Internal)?;
                     self.guard
                         .recheck_read_scope(context, operation, &request)
                         .await?;
                     Ok(result)
                 },
+            )
+            .await
+    }
+
+    async fn finish_host_startup_slot(
+        &self,
+        context: &McpHttpContext,
+        kickoff: &TrustedKickoff,
+        claim: &HostStartupClaim,
+        slot: &StartupReadSlot,
+        end: StartupSlotEnd,
+    ) -> Result<(), ErrorCode> {
+        let oauth = self.guard.startup_oauth_proof(context)?;
+        self.startup_slots()
+            .finish_registered_startup_slot(
+                &kickoff.authorization,
+                RegisteredStartupSlot {
+                    slot,
+                    workspace: kickoff.workspace_id,
+                    run: TaskRunId(claim.task_run_id),
+                    fence: FencingToken(claim.fencing_token),
+                    versions: (kickoff.task.project_version, kickoff.task.binding_version),
+                },
+                end,
+                &|checked_at| oauth.verify(checked_at),
             )
             .await
     }
@@ -1300,8 +1339,11 @@ impl GatewayMcpApplication {
         registration: Option<&HostStartupRegistration>,
         budget: u32,
     ) -> Result<TrustedKickoff, ErrorCode> {
-        if claim.session_id.is_nil() || budget == 0 || budget > startup_transport_budget() {
+        if budget == 0 || budget > startup_transport_budget() {
             return Err(ErrorCode::InvalidInput);
+        }
+        if claim.session_id.is_nil() {
+            return Err(ErrorCode::Forbidden);
         }
         let (task, started, deadline) = self.check_host_run(request, claim).await?;
         let sequence = u64::try_from(started.unix_timestamp_nanos() / 1_000)
@@ -1310,7 +1352,7 @@ impl GatewayMcpApplication {
             .ok_or(ErrorCode::Internal)?;
         let expires_at = if let Some(registered) = registration {
             let expires = OffsetDateTime::parse(&registered.expires_at, &Rfc3339)
-                .map_err(|_| ErrorCode::InvalidInput)?;
+                .map_err(|_| ErrorCode::Forbidden)?;
             if registered.task_id != task.0 || registered.sequence != sequence || expires > deadline
             {
                 return Err(ErrorCode::Forbidden);
@@ -1458,22 +1500,34 @@ impl GatewayMcpApplication {
         let (section, outcome) = self
             .recall_startup(&request, &kickoff, &slot, reference, target)
             .await?;
-        self.guard
-            .recheck_read_scope(context, &operation, &request)
-            .await?;
-        kickoff.check_target(reads, request.authorization()).await?;
-        kickoff.check_expiry()?;
-        if let StartupAuthority::Host(claim, _) = authority {
-            self.check_host_run(&request, claim).await?;
-        }
-        let read_slot_sha256 = if outcome.attempted() {
-            self.startup_slots()
-                .recheck_startup_slot(request.authorization(), &slot)
+        match authority {
+            StartupAuthority::Local(_) => {
+                self.guard
+                    .recheck_read_scope(context, &operation, &request)
+                    .await?;
+                kickoff.check_target(reads, request.authorization()).await?;
+                kickoff.check_expiry()?;
+                if outcome.attempted() {
+                    self.startup_slots()
+                        .recheck_startup_slot(request.authorization(), &slot)
+                        .await?;
+                }
+            }
+            StartupAuthority::Host(claim, _) => {
+                kickoff.check_target(reads, request.authorization()).await?;
+                self.finish_host_startup_slot(
+                    context,
+                    &kickoff,
+                    claim,
+                    &slot,
+                    StartupSlotEnd::Publish,
+                )
                 .await?;
-            Some(hex::encode(slot.kickoff_sha256))
-        } else {
-            None
-        };
+            }
+        }
+        let read_slot_sha256 = outcome
+            .attempted()
+            .then(|| hex::encode(slot.kickoff_sha256));
         Ok(kickoff.receipt(
             &request,
             operation.required_scope(),

@@ -1,11 +1,12 @@
 //! `gateway::guard` — §83: one business admission path for every canonical MCP operation.
-//! Depends-on: crates=[async-trait, hex, humaux-application, humaux-domain, humaux-protocol, humaux-telemetry, serde, serde_json, sha2, time, tokio, uuid]; services=[]; env=[]; modules=[application::signed_token, application::read_quota, application::independent_audit, application::lifecycle_execution, application::remember, application::supersede, domain::affect, domain::audit, domain::confirm, domain::error, domain::identity, domain::ids, domain::selection, domain::subject, gateway::auth, gateway::bootstrap, gateway::limiter, gateway::route_cache, protocol::edge, protocol::mcp, protocol::mcp_catalog, telemetry::admission, telemetry::cache, telemetry::metrics]
+//! Depends-on: crates=[async-trait, hex, humaux-application, humaux-domain, humaux-protocol, humaux-telemetry, serde, serde_json, sha2, time, tokio, uuid]; services=[]; env=[]; modules=[application::signed_token, application::bearer, application::read_quota, application::independent_audit, application::lifecycle_execution, application::remember, application::supersede, domain::affect, domain::audit, domain::confirm, domain::error, domain::identity, domain::ids, domain::selection, domain::subject, gateway::auth, gateway::bootstrap, gateway::limiter, gateway::route_cache, protocol::edge, protocol::mcp, protocol::mcp_catalog, telemetry::admission, telemetry::cache, telemetry::metrics]
 //! Called-by: [gateway::admission, gateway::auth_pages, gateway::billing_webhook, gateway::bootstrap, gateway::main, gateway::mcp_application, gateway::memory, gateway::oauth_http, gateway::recall, gateway::status, tests]
 //! Invariants: [no path mints and accepts in one call; transport owns HTTP validation only; this layer is the sole place that authenticates, authorizes and admits a request, so an operation that bypasses it is a bug, not a variant path]
 //! Spec: Baseline §83; §52.1; ADR-0018; ADR-0028; ADR-0030; ADR-0054; ADR-0065 D-D; ADR-0125
 //!
 //! Transport owns HTTP validation; this layer owns authentication through finalization.
 
+use humaux_application::bearer::VerifiedAccess;
 use humaux_application::independent_audit::{
     AuditIdentity, IndependentAuditStore, record_independent_audit,
 };
@@ -99,6 +100,18 @@ pub struct AuthorizedRequest {
     authorization_filter: Option<WorkspaceId>,
     workspace_id: Option<WorkspaceId>,
     request_id: Uuid,
+}
+
+pub(crate) struct StartupOAuthProof<'a> {
+    keys: &'a TokenKeys,
+    token: &'a str,
+    resource: &'a str,
+}
+
+impl StartupOAuthProof<'_> {
+    pub(crate) fn verify(&self, checked_at: OffsetDateTime) -> Result<VerifiedAccess, ErrorCode> {
+        VerifiedAccess::verify(self.keys, self.token, self.resource, checked_at)
+    }
 }
 
 impl AuthorizedRequest {
@@ -594,12 +607,16 @@ impl GatewayGuard {
         let raw = parse_bearer_header(header)?;
         // Service credentials have a dot separator. oauth-at@1 is hex and never contains one.
         if !raw.contains('.') {
-            let (_, keys) = self.oauth_issuer.as_ref().ok_or(ErrorCode::Unauthorized)?;
-            let resource = context.expected_resource().ok_or(ErrorCode::Unauthorized)?;
+            let oauth = self.oauth_proof(raw, context)?;
             return self
                 .ports
                 .credentials
-                .authenticate_access_token(keys, raw, resource, OffsetDateTime::now_utc())
+                .authenticate_access_token(
+                    oauth.keys,
+                    oauth.token,
+                    oauth.resource,
+                    OffsetDateTime::now_utc(),
+                )
                 .await;
         }
         let now = SystemTime::now();
@@ -626,6 +643,28 @@ impl GatewayGuard {
             }
         }
         Ok(credential)
+    }
+
+    pub(crate) fn startup_oauth_proof<'a>(
+        &'a self,
+        context: &'a McpHttpContext,
+    ) -> Result<StartupOAuthProof<'a>, ErrorCode> {
+        let token = parse_bearer_header(context.authorization().ok_or(ErrorCode::Unauthorized)?)?;
+        self.oauth_proof(token, context)
+    }
+
+    fn oauth_proof<'a>(
+        &'a self,
+        token: &'a str,
+        context: &'a impl OAuthRequestContext,
+    ) -> Result<StartupOAuthProof<'a>, ErrorCode> {
+        let (_, keys) = self.oauth_issuer.as_ref().ok_or(ErrorCode::Unauthorized)?;
+        let resource = context.expected_resource().ok_or(ErrorCode::Unauthorized)?;
+        Ok(StartupOAuthProof {
+            keys,
+            token,
+            resource,
+        })
     }
 
     /// Narrow the verified bearer and preserve the distinction between scope and workspace refusals.

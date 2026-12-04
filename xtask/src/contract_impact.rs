@@ -649,6 +649,9 @@ fn verify_mcp_lock(spec: &str, root: &Path) -> Result<(), String> {
     if startup["method"] != "POST"
         || startup["media_type"] != "application/json"
         || startup["scope"] != "context:read"
+        || startup["authorization_denial"]
+            != serde_json::json!({"status": 403, "body": {"error": "FORBIDDEN"}})
+        || startup["response_fields"]["retire"] != serde_json::json!(["retired"])
         || startup["profiles"]
             != serde_json::json!({
                 HOST_STARTUP_NATIVE: "/mcp",
