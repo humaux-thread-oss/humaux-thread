@@ -464,5 +464,81 @@ class GeminiRecorderTest(unittest.TestCase):
         self.assert_unbound(request, "duplicate_frame")
 
 
+class ChatStartupRecorderTest(unittest.TestCase):
+    def record_first(self, host, *, session="synthetic-session", sequence=37, duplicate=False):
+        frame = '\n<humaux-reference-data>\n{"items":[]}\n</humaux-reference-data>\n'
+        sha = hashlib.sha256(frame.encode()).hexdigest()
+        messages = [{"role": "system", "content": frame}, {"role": "user", "content": "synthetic prompt"}]
+        if duplicate:
+            messages.append({"role": "user", "content": [
+                {"type": "text", "text": "fixture prefix"}, {"type": "text", "text": frame},
+            ]})
+        request = {"model": "host-recorder", "messages": messages,
+                   "prompt_cache_key": session, "sequence": sequence}
+        with TemporaryDirectory() as root:
+            evidence = Path(root) / "model"
+            receipts = Path(root) / "hooks.jsonl"
+            receipts.write_text(json.dumps({
+                "host": host, "hook_event_name": "SessionStart", "source": "startup", "status": "included",
+                "sequence": 37, "host_session_sha256": hashlib.sha256(b"synthetic-session").hexdigest(),
+                "hook_finished_unix_ns": 1, "additional_context_sha256": sha,
+            }) + "\n")
+            with Recorder(0, evidence, {"text": "synthetic reply"}, receipts) as server:
+                thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+                thread.start()
+                try:
+                    raw, status, _, data = post(server, CHAT, request)
+                    self.assertEqual(status, 200, data)
+                finally:
+                    server.shutdown()
+                    thread.join()
+            archive = json.loads((evidence / "0001.json").read_text())
+            self.assertEqual((archive["target"], archive["turn"]), ("/v1/chat/completions", 1))
+            self.assertEqual(archive["body_sha256"], hashlib.sha256(raw).hexdigest())
+            delivery = archive["startup_delivery"]
+            self.assertNotIn("sequence", delivery)
+            self.assertFalse(list(receipts.parent.glob("*.observed")))
+        return delivery, sha
+
+    def assert_first_witness(self, host):
+        delivery, sha = self.record_first(host)
+        self.assertEqual(delivery.get("frames"), [
+            {"message": 0, "part": 0, "role": "system", "sha256": sha},
+        ])
+        self.assertEqual((delivery["status"], delivery["host"], delivery["reason"]),
+                         ("unknown_hook", host, "unbound_session_sequence"))
+
+    def assert_unbound(self, host):
+        for label, changes, reason, positions in (
+            ("wrong session", {"session": "other-session"}, "unbound_session_sequence", [(0, 0)]),
+            ("wrong sequence", {"sequence": 38}, "unbound_session_sequence", [(0, 0)]),
+            ("duplicate frame", {"duplicate": True}, "duplicate_frame", [(0, 0), (2, 1)]),
+        ):
+            with self.subTest(case=label):
+                delivery, sha = self.record_first(host, **changes)
+                self.assertEqual((delivery["status"], delivery["host"], delivery["reason"]),
+                                 ("unknown_hook", host, reason))
+                self.assertEqual([(frame["message"], frame["part"]) for frame in delivery["frames"]], positions)
+                self.assertTrue(all(frame["sha256"] == sha for frame in delivery["frames"]))
+
+    def test_qwen_first_chat_witness(self):
+        self.assert_first_witness("H-14")
+
+    def test_codebuddy_first_chat_witness(self):
+        self.assert_first_witness("H-11")
+
+    def test_kimi_first_chat_witness(self):
+        self.assert_first_witness("H-12")
+
+    def test_qwen_unbound_chat(self):
+        self.assert_unbound("H-14")
+
+    def test_codebuddy_unbound_chat(self):
+        self.assert_unbound("H-11")
+
+    def test_kimi_unbound_chat(self):
+        self.assert_unbound("H-12")
+
+
 if __name__ == "__main__":
     unittest.main()

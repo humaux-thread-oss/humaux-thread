@@ -53,9 +53,12 @@ def hook_frames(host, text):
         padding = witness.get("padding", "")
         model = f"<{wrapper}>{padding}{text}{padding}</{wrapper}>".encode()
     else:
-        model = encode({"type": witness["message_type"], "role": witness["role"], witness["parts"]: [
+        message = {"role": witness.get("role", "developer"), witness["parts"]: [
             {"type": witness["text_type"], "text": text},
-        ]})
+        ]}
+        if "message_type" in witness:
+            message["type"] = witness["message_type"]
+        model = encode(message)
     return wire, model
 
 

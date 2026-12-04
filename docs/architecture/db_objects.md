@@ -296,7 +296,6 @@ written by:
 - (no process): `adapters::tests::applicability`
 - (no process): `adapters::tests::forget_confirm`
 - (no process): `adapters::tests::health_snapshot`
-- (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::relation_kernel`
 - (no process): `adapters::tests::support::governance_ops`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
@@ -2553,7 +2552,6 @@ written by:
 - (no process): `adapters::tests::private_projection_registry`
 - (no process): `adapters::tests::project_continuity_0136`
 - (no process): `adapters::tests::project_continuity_read_0137`
-- (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::projection_worker`
 - (no process): `adapters::tests::quota_and_rate`
 - (no process): `adapters::tests::reasoning_route_foundation`
@@ -3778,7 +3776,6 @@ written by:
 - (no process): `adapters::tests::project_continuity_0136`
 - (no process): `adapters::tests::project_continuity_read_0137`
 - (no process): `adapters::tests::project_rollup`
-- (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::projection_claim`
 - (no process): `adapters::tests::projection_lag`
 - (no process): `adapters::tests::projection_worker`
@@ -5726,7 +5723,6 @@ read by:
 
 written by:
 - (no process): `adapters::tests::console_session`
-- (no process): `adapters::tests::project_tree`
 - (no process): `gateway::tests::auth_pages`
 - (no process): `gateway::tests::oauth_chooser`
 - (no process): `gateway::tests::oauth_flow`
@@ -6068,7 +6064,6 @@ written by:
 - (no process): `adapters::tests::project_continuity_0136`
 - (no process): `adapters::tests::project_continuity_read_0137`
 - (no process): `adapters::tests::project_rollup`
-- (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::projection_claim`
 - (no process): `adapters::tests::projection_lag`
 - (no process): `adapters::tests::projection_worker`
@@ -6447,7 +6442,6 @@ written by:
 - (no process): `adapters::tests::private_projection_registry`
 - (no process): `adapters::tests::project_continuity_0136`
 - (no process): `adapters::tests::project_continuity_read_0137`
-- (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::projection_worker`
 - (no process): `adapters::tests::quota_and_rate`
 - (no process): `adapters::tests::reasoning_route_foundation`
@@ -6573,7 +6567,6 @@ written by:
 - (no process): `adapters::tests::forget_preview`
 - (no process): `adapters::tests::mandatory_context_lane`
 - (no process): `adapters::tests::project_continuity_0136`
-- (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::projection_worker`
 - (no process): `adapters::tests::support::continuity_0137_fixture`
 - (no process): `adapters::tests::support::g8031_snapshot_fixture`
@@ -6650,7 +6643,6 @@ written by:
 - (no process): `adapters::tests::project_continuity_0136`
 - (no process): `adapters::tests::project_continuity_read_0137`
 - (no process): `adapters::tests::project_rollup`
-- (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::projection_worker`
 - (no process): `adapters::tests::relation_kernel`
 - (no process): `adapters::tests::retrieval_query_sources`
@@ -7089,7 +7081,6 @@ read by:
 
 written by:
 - (no process): `adapters::tests::coord_task_project`
-- (no process): `adapters::tests::project_tree`
 
 executed by:
 
@@ -7204,7 +7195,6 @@ read by:
 written by:
 - (no process): `adapters::tests::coord_task_project`
 - (no process): `adapters::tests::coord_task_run`
-- (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::relation_kernel`
 - (no process): `adapters::tests::support::g8031_snapshot_fixture`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
@@ -9109,17 +9099,17 @@ read by:
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `private-worker::tests::distill_hop_e2e`
 - process(cargo-xtask): `adapters::memory_governance_repo`
-- process(cargo-xtask): `adapters::read_materialize`
+- process(cargo-xtask): `adapters::read_gate`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::memory_governance_repo`
-- process(humaux-gateway): `adapters::read_materialize`
+- process(humaux-gateway): `adapters::read_gate`
 - process(humaux-maintenance): `adapters::memory_governance_repo`
-- process(humaux-maintenance): `adapters::read_materialize`
+- process(humaux-maintenance): `adapters::read_gate`
 - process(humaux-maintenance): `maintenance::rls_check`
 - process(humaux-private-worker): `adapters::memory_governance_repo`
-- process(humaux-private-worker): `adapters::read_materialize`
+- process(humaux-private-worker): `adapters::read_gate`
 - process(humaux-retrieval-worker): `adapters::memory_governance_repo`
-- process(humaux-retrieval-worker): `adapters::read_materialize`
+- process(humaux-retrieval-worker): `adapters::read_gate`
 
 written by:
 - (no process): `adapters::tests::forget_confirm`
@@ -11696,59 +11686,6 @@ written by:
 
 executed by:
 
-### `private.cross_business_pair_policy`
-- kind: table
-- owner: role_migration_owner
-- RLS: yes
-- FORCE: yes
-- created in: 0336_cross_business_reference
-
-grants (runtime roles):
-- role_migration_owner: DELETE
-- role_migration_owner: INSERT
-- role_migration_owner: MAINTAIN
-- role_migration_owner: REFERENCES
-- role_migration_owner: SELECT
-- role_migration_owner: TRIGGER
-- role_migration_owner: TRUNCATE
-- role_migration_owner: UPDATE
-
-foreign keys (outgoing):
-- fk: tenant_id -> control.tenants (NOT NULL)
-- fk: tenant_id, source_business_id -> private.subjects (NOT NULL)
-- fk: tenant_id, target_business_id -> private.subjects (NOT NULL)
-
-read by:
-- process(cargo-xtask): `maintenance::rls_check`
-- process(humaux-maintenance): `maintenance::rls_check`
-
-written by:
-- (no process): `adapters::tests::project_tree`
-
-executed by:
-
-### `private.cross_business_reference_sources`
-- kind: function (SECURITY DEFINER)
-- owner: role_migration_owner
-- RLS: —
-- FORCE: —
-- created in: 0336_cross_business_reference
-
-grants (runtime roles):
-- role_gateway: EXECUTE
-- role_migration_owner: EXECUTE
-
-read by:
-
-written by:
-
-executed by:
-- process(cargo-xtask): `adapters::read_materialize`
-- process(humaux-gateway): `adapters::read_materialize`
-- process(humaux-maintenance): `adapters::read_materialize`
-- process(humaux-private-worker): `adapters::read_materialize`
-- process(humaux-retrieval-worker): `adapters::read_materialize`
-
 ### `private.curation_candidate_targets`
 - kind: table
 - owner: role_migration_owner
@@ -11867,7 +11804,7 @@ read by:
 written by:
 
 executed by:
-- (no process): `adapters::applicability_repo`
+- process(humaux-gateway): `adapters::applicability_repo`
 
 ### `private.declared_project_visible`
 - kind: function (SECURITY DEFINER)
@@ -11940,13 +11877,13 @@ foreign keys (outgoing):
 read by:
 - (no process): `adapters::tests::note_put`
 - (no process): `private-worker::tests::distill_hop_e2e`
-- process(cargo-xtask): `adapters::read_materialize`
+- process(cargo-xtask): `adapters::read_gate`
 - process(cargo-xtask): `maintenance::rls_check`
-- process(humaux-gateway): `adapters::read_materialize`
-- process(humaux-maintenance): `adapters::read_materialize`
+- process(humaux-gateway): `adapters::read_gate`
+- process(humaux-maintenance): `adapters::read_gate`
 - process(humaux-maintenance): `maintenance::rls_check`
-- process(humaux-private-worker): `adapters::read_materialize`
-- process(humaux-retrieval-worker): `adapters::read_materialize`
+- process(humaux-private-worker): `adapters::read_gate`
+- process(humaux-retrieval-worker): `adapters::read_gate`
 
 written by:
 - (no process): `adapters::tests::memory_attribution`
@@ -12359,15 +12296,21 @@ foreign keys (outgoing):
 read by:
 - (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `adapters::distill_repo`
+- process(cargo-xtask): `adapters::read_gate`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::distill_repo`
+- process(humaux-gateway): `adapters::read_gate`
 - process(humaux-maintenance): `adapters::distill_repo`
+- process(humaux-maintenance): `adapters::read_gate`
 - process(humaux-maintenance): `maintenance::rls_check`
 - process(humaux-private-worker): `adapters::distill_repo`
+- process(humaux-private-worker): `adapters::read_gate`
 - process(humaux-retrieval-worker): `adapters::distill_repo`
+- process(humaux-retrieval-worker): `adapters::read_gate`
 
 written by:
 - (no process): `adapters::tests::contribution_eligibility`
+- (no process): `adapters::tests::exact_census_project`
 - (no process): `adapters::tests::memory_affects`
 - (no process): `private-worker::tests::distill_hop_e2e`
 - process(cargo-xtask): `adapters::affect_repo`
@@ -12461,13 +12404,14 @@ foreign keys (outgoing):
 - fk: parent_evidence_id -> private.evidence_objects (NOT NULL)
 
 read by:
-- process(cargo-xtask): `adapters::read_materialize`
-- process(humaux-gateway): `adapters::read_materialize`
-- process(humaux-maintenance): `adapters::read_materialize`
-- process(humaux-private-worker): `adapters::read_materialize`
-- process(humaux-retrieval-worker): `adapters::read_materialize`
+- process(cargo-xtask): `adapters::read_gate`
+- process(humaux-gateway): `adapters::read_gate`
+- process(humaux-maintenance): `adapters::read_gate`
+- process(humaux-private-worker): `adapters::read_gate`
+- process(humaux-retrieval-worker): `adapters::read_gate`
 
 written by:
+- (no process): `adapters::tests::exact_census_project`
 - (no process): `adapters::tests::forget_preview`
 - (no process): `gateway::tests::mcp_gateway`
 
@@ -12640,7 +12584,6 @@ written by:
 - (no process): `adapters::tests::project_continuity_read_0137`
 - (no process): `adapters::tests::project_continuity_read_0137_acceptance`
 - (no process): `adapters::tests::project_rollup`
-- (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::projection_claim`
 - (no process): `adapters::tests::projection_lag`
 - (no process): `adapters::tests::projection_worker`
@@ -13273,11 +13216,17 @@ foreign keys (outgoing):
 read by:
 - (no process): `private-worker::tests::derived_dispatch_e2e`
 - (no process): `private-worker::tests::distill_hop_e2e`
+- process(cargo-xtask): `adapters::read_gate`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-gateway): `adapters::read_gate`
+- process(humaux-maintenance): `adapters::read_gate`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::read_gate`
+- process(humaux-retrieval-worker): `adapters::read_gate`
 
 written by:
 - (no process): `adapters::tests::contribution_eligibility`
+- (no process): `adapters::tests::exact_census_project`
 - (no process): `adapters::tests::memory_affects`
 - (no process): `adapters::tests::projection_worker`
 - (no process): `gateway::tests::mcp_gateway`
@@ -13333,15 +13282,15 @@ foreign keys (outgoing):
 read by:
 - (no process): `adapters::tests::applicability`
 - (no process): `adapters::tests::facet_contract`
-- (no process): `adapters::tests::project_tree`
 - (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-gateway): `adapters::applicability_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
 - (no process): `adapters::tests::applicability`
 - (no process): `adapters::tests::contribution_eligibility`
-- (no process): `adapters::tests::project_tree`
+- (no process): `adapters::tests::exact_census_project`
 
 executed by:
 
@@ -13602,7 +13551,6 @@ written by:
 - (no process): `adapters::tests::project_continuity_0136`
 - (no process): `adapters::tests::project_continuity_read_0137`
 - (no process): `adapters::tests::project_continuity_read_0137_acceptance`
-- (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::projection_claim`
 - (no process): `adapters::tests::projection_lag`
 - (no process): `adapters::tests::projection_worker`
@@ -13666,6 +13614,7 @@ executed by:
 - process(cargo-xtask): `adapters::exact_census`
 - process(cargo-xtask): `adapters::read_materialize`
 - process(cargo-xtask): `xtask::architecture_check`
+- process(humaux-gateway): `adapters::applicability_repo`
 - process(humaux-gateway): `adapters::exact_census`
 - process(humaux-gateway): `adapters::read_materialize`
 - process(humaux-maintenance): `adapters::exact_census`
@@ -13752,7 +13701,6 @@ written by:
 - (no process): `adapters::tests::exact_census_project`
 - (no process): `adapters::tests::memory_attribution`
 - (no process): `adapters::tests::memory_in_project`
-- (no process): `adapters::tests::project_tree`
 - (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `adapters::attribution_repo`
 - process(cargo-xtask): `xtask::architecture_check`
@@ -13862,7 +13810,6 @@ read by:
 - (no process): `adapters::tests::hot_path_indexes`
 - (no process): `adapters::tests::memory_attribution`
 - (no process): `adapters::tests::note_replace`
-- (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::support::continuity_0137_cleanup`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `gateway::tests::continuity_get`
@@ -13895,6 +13842,7 @@ read by:
 - process(humaux-admin): `adapters::postgres`
 - process(humaux-consolidation-worker): `adapters::postgres`
 - process(humaux-gateway): `adapters::affect_repo`
+- process(humaux-gateway): `adapters::applicability_repo`
 - process(humaux-gateway): `adapters::consolidation_reasoner`
 - process(humaux-gateway): `adapters::context_repo`
 - process(humaux-gateway): `adapters::continuity_read`
@@ -14000,7 +13948,6 @@ written by:
 - (no process): `adapters::tests::project_continuity_0136`
 - (no process): `adapters::tests::project_continuity_read_0137`
 - (no process): `adapters::tests::project_continuity_read_0137_acceptance`
-- (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::projection_claim`
 - (no process): `adapters::tests::projection_lag`
 - (no process): `adapters::tests::projection_worker`
@@ -14362,7 +14309,6 @@ read by:
 written by:
 - (no process): `adapters::tests::contribution_eligibility`
 - (no process): `adapters::tests::note_reads`
-- (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::projection_worker`
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::semantic_recall_wiring`
@@ -14657,6 +14603,7 @@ executed by:
 - (no process): `adapters::tests::coord_rls`
 - (no process): `adapters::tests::project_tree`
 - process(cargo-xtask): `adapters::attribution_repo`
+- process(humaux-gateway): `adapters::applicability_repo`
 - process(humaux-gateway): `adapters::attribution_repo`
 - process(humaux-maintenance): `adapters::attribution_repo`
 - process(humaux-private-worker): `adapters::attribution_repo`
@@ -14688,7 +14635,7 @@ read by:
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
-- (no process): `adapters::tests::project_tree`
+- (no process): `adapters::tests::exact_census_project`
 - (no process): `gateway::tests::mcp_gateway`
 
 executed by:
@@ -14743,6 +14690,7 @@ read by:
 - process(cargo-xtask): `adapters::read_materialize`
 - process(cargo-xtask): `adapters::relation_repo`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-gateway): `adapters::applicability_repo`
 - process(humaux-gateway): `adapters::read_materialize`
 - process(humaux-gateway): `adapters::relation_repo`
 - process(humaux-maintenance): `adapters::read_materialize`
@@ -14754,8 +14702,8 @@ read by:
 - process(humaux-retrieval-worker): `adapters::relation_repo`
 
 written by:
+- (no process): `adapters::tests::exact_census_project`
 - (no process): `adapters::tests::project_rollup`
-- (no process): `adapters::tests::project_tree`
 - (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `adapters::relation_repo`
 - process(humaux-gateway): `adapters::relation_repo`
@@ -14879,8 +14827,8 @@ read by:
 written by:
 
 executed by:
-- (no process): `adapters::applicability_repo`
 - (no process): `adapters::tests::applicability`
+- process(humaux-gateway): `adapters::applicability_repo`
 
 ### `private.publish_continuity_facet`
 - kind: function (SECURITY DEFINER)
@@ -14978,6 +14926,7 @@ executed by:
 - (no process): `adapters::tests::project_tree`
 - process(cargo-xtask): `adapters::attribution_repo`
 - process(cargo-xtask): `adapters::read_materialize`
+- process(humaux-gateway): `adapters::applicability_repo`
 - process(humaux-gateway): `adapters::attribution_repo`
 - process(humaux-gateway): `adapters::read_materialize`
 - process(humaux-maintenance): `adapters::attribution_repo`
@@ -15432,24 +15381,6 @@ executed by:
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
-### `private.set_cross_business_pair_policy`
-- kind: function (SECURITY DEFINER)
-- owner: role_migration_owner
-- RLS: —
-- FORCE: —
-- created in: 0336_cross_business_reference
-
-grants (runtime roles):
-- role_gateway: EXECUTE
-- role_migration_owner: EXECUTE
-
-read by:
-
-written by:
-
-executed by:
-- (no process): `adapters::tests::project_tree`
-
 ### `private.set_project_channel`
 - kind: function (SECURITY DEFINER)
 - owner: role_migration_owner
@@ -15647,7 +15578,6 @@ read by:
 written by:
 - (no process): `adapters::tests::contribution_eligibility`
 - (no process): `adapters::tests::coord_task_project`
-- (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::subject_registry_rls`
 - (no process): `adapters::tests::support::g8031_snapshot_fixture`
 - (no process): `gateway::tests::mcp_gateway`
@@ -15692,6 +15622,7 @@ read by:
 - process(cargo-xtask): `adapters::read_materialize`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(cargo-xtask): `xtask::architecture_check`
+- process(humaux-gateway): `adapters::applicability_repo`
 - process(humaux-gateway): `adapters::read_materialize`
 - process(humaux-maintenance): `adapters::read_materialize`
 - process(humaux-maintenance): `maintenance::rls_check`
@@ -15702,13 +15633,13 @@ written by:
 - (no process): `adapters::tests::applicability`
 - (no process): `adapters::tests::contribution_eligibility`
 - (no process): `adapters::tests::coord_task_project`
+- (no process): `adapters::tests::exact_census_project`
 - (no process): `adapters::tests::forget_preview`
 - (no process): `adapters::tests::memory_affects`
 - (no process): `adapters::tests::memory_attribution`
 - (no process): `adapters::tests::memory_subjects_link`
 - (no process): `adapters::tests::note_reads`
 - (no process): `adapters::tests::project_rollup`
-- (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::projection_worker`
 - (no process): `adapters::tests::relation_kernel`
 - (no process): `adapters::tests::subject_registry_rls`
@@ -16259,7 +16190,6 @@ read by:
 written by:
 - (no process): `adapters::tests::forget_race`
 - (no process): `adapters::tests::private_projection_registry`
-- (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::projection_claim`
 - (no process): `adapters::tests::projection_worker`
 - (no process): `adapters::tests::rebuild`

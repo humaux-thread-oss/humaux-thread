@@ -40,7 +40,9 @@
 //!
 //! Read-only: this suite creates nothing and deletes nothing. Three-state per §79.2.
 
-use humaux_domain::applicability::{ApplicabilityScope, ApplicabilityStatus, AssignmentMethod};
+use humaux_domain::applicability::{
+    ApplicabilityProjectScope, ApplicabilityScope, ApplicabilityStatus, AssignmentMethod,
+};
 use humaux_domain::billing::{BillingProviderId, InboxStatus, PaymentKind, SubscriptionState};
 use humaux_domain::code::{
     EdgeKind, EvidenceLevel, RepositoryProvider, SnapshotKind, SnapshotState, SymbolKind,
@@ -412,15 +414,21 @@ fn assert_same_closed_set(what: &str, literals: &[String], wires: &[&str]) {
     );
 }
 
-/// G-M14-11 / §78.2: all three applicability vocabularies equal their live CHECK lists in both directions.
+/// G-M14-11 / §78.2: applicability vocabularies equal their live CHECK lists in both directions.
 #[test]
 fn g_m14_11_applicability_closed_sets_equal_db_checks() {
     let Some(mut client) = client() else { return };
     let scopes = ApplicabilityScope::ALL.map(ApplicabilityScope::wire);
+    let project_scopes = ApplicabilityProjectScope::ALL.map(ApplicabilityProjectScope::wire);
     let statuses = ApplicabilityStatus::ALL.map(ApplicabilityStatus::wire);
     let methods = AssignmentMethod::ALL.map(AssignmentMethod::wire);
     for (constraint, wires, count) in [
         ("memory_applicability_scope_check", scopes.as_slice(), 3),
+        (
+            "memory_applicability_project_scope_check",
+            project_scopes.as_slice(),
+            2,
+        ),
         ("memory_applicability_status_check", statuses.as_slice(), 3),
         ("memory_applicability_method_check", methods.as_slice(), 2),
     ] {
@@ -440,6 +448,10 @@ fn g_m14_11_applicability_closed_sets_equal_db_checks() {
             let round_trip = match constraint {
                 "memory_applicability_scope_check" => {
                     ApplicabilityScope::parse_wire(&label).map(ApplicabilityScope::wire)
+                }
+                "memory_applicability_project_scope_check" => {
+                    ApplicabilityProjectScope::parse_wire(&label)
+                        .map(ApplicabilityProjectScope::wire)
                 }
                 "memory_applicability_status_check" => {
                     ApplicabilityStatus::parse_wire(&label).map(ApplicabilityStatus::wire)
