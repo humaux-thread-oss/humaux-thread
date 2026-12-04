@@ -302,6 +302,8 @@ host_env env GEMINI_CLI_HOME="$sandbox/home" \
 
 启动适配器和录制器共用 `config/startup_hosts.json`。原生与扩展行登记事件入口、Hook 输出、模型协议及输入字段。降级行登记实际模式。可选 `bind` 记录提供一种关联来源及其开工段位置。请求头来源用 `bind.bind_header`，登记 H-03 Gemini CLI 0.38.2（Gemini API key）、H-04 Antigravity CLI 1.5.24（Enterprise Gateway）、H-10 ZCode App 4.0.0 内置 CLI 0.18.0（个人 Chat Completions provider）、H-11 CodeBuddy Code CLI 2.189.0（Chat Completions）。原生会话来源预留 `bind.session_field`，值为实际出站字段名（如 `prompt_cache_key`）。原生字段仍需实测证明能绑定本次 launch、会话、开工序号和代次。
 
+实测首包中的开工段均为 `user`。H-03 与 H-04 位于 `contents[1].parts[0]`，H-10 位于 `messages[1].content` 字符串（块索引 0），H-11 位于 `messages[1].content[1]`。散列相同的段落在其他位置时判为 `mismatch`。
+
 使用上方 `--launch` 入口和已经限制外网的独立沙箱。录制器在同一私有沙箱以 `--startup-receipts "$sandbox/evidence/hooks.jsonl" --bind-host "$host"` 启动。每次 launch 使用新的计划路径、开工 UUID、回执路径和录制器，计划权限为 0600，回执目录权限为 0700。启动器验证模型配置中的回环 URL，覆盖同名自定义头，并将本次签发摘要写到回执旁。Hook 校验签发后才登记成功读取的原生会话、开工序号与代次。录制器仅保留头摘要、正文摘要及结构化判定。此模式不保存原始正文。
 
 1. 在沙箱配置中把该宿主的模型 profile 指到受控回环模型端点，使用一次性合成 key。先验证该构建确实把请求送到回环端点。按上节启动录制器，分别用 Messages、Responses、Chat Completions 或 Gemini SSE 采集相应宿主的首轮。如果宿主无法锁定回环端点，本轮停在 `HOLD`。
