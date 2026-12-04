@@ -3,6 +3,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 from threading import Thread
 import unittest
@@ -195,6 +196,54 @@ class HookTransport(unittest.TestCase):
         self.assertEqual([message["operation"] for _, _, message in self.server.calls],
                          ["begin", "read"])
         self.assertNotIn("nonce-b8d31", json.dumps(receipt))
+
+    def run_opencode(self, session_id="ses_fixture", *, resume=False, cleanup=False):
+        plan_path = Path(self.plan["receipt_path"]).with_suffix(".plan")
+        plan_path.write_bytes(encode({**self.plan, "host": "H-08", "host_build": "2.4.4"}))
+        plan_path.chmod(0o600)
+        fixture = Path(__file__).with_name("opencode_fixture.mjs")
+        result = subprocess.run(
+            ["node", str(fixture), session_id, str(int(resume)), str(int(cleanup))],
+            cwd=self.root, check=True, capture_output=True, timeout=30,
+            env={**os.environ, "HUMAUX_OPENCODE_STARTUP_PLAN": str(plan_path),
+                 "HUMAUX_STARTUP_OAUTH_BEARER": "dummy-key"},
+        )
+        receipts = Path(self.plan["receipt_path"])
+        rows = [json.loads(line) for line in receipts.read_text().splitlines()] if receipts.exists() else []
+        return json.loads(result.stdout), rows
+
+    def test_opencode_outputs_exact_system_frame_and_retires(self):
+        frames, rows = self.run_opencode(cleanup=True)
+        self.assertEqual([frame["type"] for frame in frames], ["text"])
+        self.assertEqual(digest(frames[0]["text"].encode()), rows[0]["additional_context_sha256"])
+        self.assertEqual((rows[0]["mode"], rows[0]["status"]), ("extension", "included"))
+        self.assertIn("nonce-b8d31", frames[0]["text"])
+        self.assertEqual((rows[-1]["status"], rows[-1]["host_session_sha256"]),
+                         ("retired", rows[0]["host_session_sha256"]))
+        self.assertEqual([message["operation"] for _, _, message in self.server.calls],
+                         ["begin", "read", "retire"])
+
+    def test_opencode_resume_does_not_inject_again(self):
+        self.run_opencode(cleanup=True)
+        self.server.calls.clear()
+        frames, rows = self.run_opencode()
+        self.assertEqual(frames, [])
+        self.assertEqual(rows[-1]["status"], "event_omitted")
+        self.assertEqual(self.server.calls, [])
+
+    def test_opencode_existing_transcript_with_fresh_plan_is_omitted(self):
+        frames, rows = self.run_opencode(resume=True)
+        self.assertEqual(frames, [])
+        self.assertEqual(rows[-1]["status"], "event_omitted")
+        self.assertEqual(self.server.calls, [])
+
+    def test_opencode_revocation_does_not_inject(self):
+        self.server.blocked = "read"
+        frames, rows = self.run_opencode()
+        self.assertEqual(frames, [])
+        self.assertEqual((rows[-1]["status"], rows[-1]["http_status"]), ("http_refused", 401))
+        self.assertEqual([message["operation"] for _, _, message in self.server.calls],
+                         ["begin", "read"])
 
     def test_session_end_ignores_unrelated_and_already_retired_sessions(self):
         session_start(self.event, self.plan, "dummy-key")

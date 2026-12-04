@@ -1,0 +1,5 @@
+{
+  "name": "humaux-startup-opencode",
+  "private": true,
+  "exports": "./index.mjs"
+}
