@@ -13,6 +13,7 @@ from model_recorder import CHAT, MESSAGES, RESPONSES, Recorder, read_scenario, s
 SCENARIO = Path(__file__).with_name("model-scenario.json")
 CODEX_REQUEST = Path(__file__).with_name("codex-0.169.0-responses.json")
 RESULT = "synthetic context result"
+GEMINI_PATH = "/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse"
 
 
 def post(server, path, request):
@@ -21,7 +22,8 @@ def post(server, path, request):
     try:
         client.request("POST", path, raw, {
             "Content-Type": "application/json", "aUtHoRiZaTiOn": "Bearer fixture",
-            "X-Api-Key": "fixture", "Cookie": "fixture", "X-fixture": "preserved",
+            "X-Api-Key": "fixture", "X-Goog-Api-Key": "fixture", "Cookie": "fixture",
+            "X-fixture": "preserved",
         })
         reply = client.getresponse()
         status, media, data = reply.status, reply.getheader("Content-Type"), reply.read()
@@ -270,6 +272,170 @@ class RecorderTest(unittest.TestCase):
             with self.subTest(path=path):
                 with self.assertRaisesRegex(AssertionError, "missing second model request with tool result"):
                     self.exchange(path, True, scenario)
+
+
+class GeminiRecorderTest(unittest.TestCase):
+    def setUp(self):
+        work = TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.evidence = Path(work.name) / "model"
+        self.receipts = Path(work.name) / "hooks.jsonl"
+        self.scenario = read_scenario(SCENARIO)
+        self.server = Recorder(0, self.evidence, self.scenario, self.receipts)
+        self.addCleanup(self.server.server_close)
+        thread = Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01})
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(self.server.shutdown)
+        self.tool = self.scenario["tool"]
+        self.request = {
+            "contents": [{"role": "user", "parts": [{"text": "synthetic prompt"}]}],
+            "tools": [{"functionDeclarations": [{"name": self.tool["name"]}]}],
+        }
+
+    def first_call(self):
+        _, status, media, data = post(self.server, GEMINI_PATH, self.request)
+        self.assertEqual(status, 200, data)
+        self.assertEqual(media, "text/event-stream")
+        (event,) = data.decode().removesuffix("\n\n").split("\n\n")
+        self.assertTrue(event.startswith("data: "))
+        (candidate,) = json.loads(event[6:])["candidates"]
+        self.assertEqual(candidate["content"]["role"], "model")
+        self.assertEqual(candidate["finishReason"], "STOP")
+        return candidate["content"]["parts"][0]["functionCall"]
+
+    def follow_up(self, call, **changes):
+        result = {"name": call["name"], "id": call["id"], "response": {"result": RESULT}}
+        return {**self.request, "contents": [
+            *self.request["contents"],
+            {"role": "model", "parts": [{"functionCall": call}]},
+            {"role": "user", "parts": [{"functionResponse": {**result, **changes}}]},
+        ]}
+
+    def test_gemini_sse_tool(self):
+        call = self.first_call()
+        self.assertEqual(call["name"], self.tool["name"])
+        self.assertEqual(call["args"], self.tool["arguments"])
+
+    def test_gemini_only_observed_sse_route(self):
+        route = GEMINI_PATH.split(":")[0]
+        for suffix in (":generateContent", ":countTokens", ":streamGenerateContent",
+                       ":streamGenerateContent?alt=sse&alt=json"):
+            with self.subTest(suffix=suffix):
+                _, status, _, _ = post(self.server, route + suffix, self.request)
+                self.assertEqual(status, 404)
+
+    def test_gemini_missing_catalog_tool(self):
+        request = {**self.request, "tools": [
+            {"name": self.tool["name"], "functionDeclarations": [{"name": "different_tool"}]},
+        ]}
+        _, status, _, _ = post(self.server, GEMINI_PATH, request)
+        self.assertEqual(status, 422)
+        self.assertTrue((self.evidence / "0001.body").is_file())
+
+    def test_gemini_function_response(self):
+        call = self.first_call()
+        raw, status, media, data = post(self.server, GEMINI_PATH, self.follow_up(call))
+        self.assertEqual(status, 200, data)
+        self.assertEqual(media, "text/event-stream")
+        final = json.loads(data.decode().strip()[6:])["candidates"][0]["content"]["parts"]
+        self.assertEqual(final, [{"text": self.scenario["text"]}])
+        self.assertEqual((self.evidence / "0002.body").read_bytes(), raw)
+        self.assertEqual(json.loads(raw)["contents"][-1]["parts"][0]["functionResponse"]["response"],
+                         {"result": RESULT})
+
+    def test_gemini_rejects_missing_function_response(self):
+        self.first_call()
+        _, status, _, _ = post(self.server, GEMINI_PATH, self.request)
+        self.assertEqual(status, 422)
+
+    def test_gemini_rejects_wrong_function_response_name(self):
+        call = self.first_call()
+        _, status, _, _ = post(self.server, GEMINI_PATH, self.follow_up(call, name="wrong_tool"))
+        self.assertEqual(status, 422)
+
+    def test_gemini_rejects_wrong_function_response_id(self):
+        call = self.first_call()
+        _, status, _, _ = post(self.server, GEMINI_PATH, self.follow_up(call, id="wrong-id"))
+        self.assertEqual(status, 422)
+
+    def test_gemini_rejects_nonobject_function_response(self):
+        call = self.first_call()
+        _, status, _, _ = post(self.server, GEMINI_PATH, self.follow_up(call, response=RESULT))
+        self.assertEqual(status, 422)
+
+    def test_gemini_rejects_duplicate_function_response(self):
+        request = self.follow_up(self.first_call())
+        parts = request["contents"][-1]["parts"]
+        parts.append(parts[0])
+        _, status, _, _ = post(self.server, GEMINI_PATH, request)
+        self.assertEqual(status, 422)
+
+    def test_gemini_rejects_function_response_in_model_role(self):
+        request = self.follow_up(self.first_call())
+        request["contents"][-1]["role"] = "model"
+        _, status, _, _ = post(self.server, GEMINI_PATH, request)
+        self.assertEqual(status, 422)
+
+    def test_gemini_rejects_function_response_in_earlier_content(self):
+        request = self.follow_up(self.first_call())
+        request["contents"].append(self.request["contents"][0])
+        _, status, _, _ = post(self.server, GEMINI_PATH, request)
+        self.assertEqual(status, 422)
+
+    def startup_request(self, *, session="synthetic-session", sequence=37, duplicate=False):
+        frame = '\n<humaux-reference-data>\n{"items":[]}\n</humaux-reference-data>\n'
+        sha = hashlib.sha256(frame.encode()).hexdigest()
+        self.receipts.write_text(json.dumps({
+            "host": "H-03", "source": "startup", "status": "included", "sequence": 37,
+            "host_session_sha256": hashlib.sha256(b"synthetic-session").hexdigest(),
+            "hook_finished_unix_ns": 1, "additional_context_sha256": sha,
+        }) + "\n")
+        context = {"text": f"<hook_context>{frame}</hook_context>"}
+        request = {**self.request, "prompt_cache_key": session, "sequence": sequence,
+                   "contents": [{"role": "user", "parts": [{"text": frame}, context]}]}
+        if duplicate:
+            request["systemInstruction"] = {"parts": [{"text": "system"}, context]}
+        return request, sha
+
+    def test_gemini_startup_locations_and_redaction(self):
+        request, sha = self.startup_request(duplicate=True)
+        request["contents"].insert(0, {"role": "model", "parts": [{"text": "prior"}]})
+        raw, status, _, data = post(self.server, GEMINI_PATH + "&key=synthetic-secret", request)
+        self.assertEqual(status, 200, data)
+        archive = json.loads((self.evidence / "0001.json").read_text())
+        self.assertEqual(archive["target"], GEMINI_PATH)
+        self.assertNotIn("x-goog-api-key", {key.lower() for key, _ in archive["headers"]})
+        self.assertEqual(archive["body_sha256"], hashlib.sha256(raw).hexdigest())
+        self.assertEqual(archive["startup_delivery"]["frames"], [
+            {"field": "systemInstruction", "part": 1, "role": "system", "sha256": sha},
+            {"field": "contents", "message": 1, "part": 1, "role": "user", "sha256": sha},
+        ])
+
+    def assert_unbound(self, request, expected_reason):
+        _, status, _, data = post(self.server, GEMINI_PATH, request)
+        self.assertEqual(status, 200, data)
+        delivery = json.loads((self.evidence / "0001.json").read_text())["startup_delivery"]
+        self.assertEqual(delivery["status"], "unknown_hook")
+        self.assertEqual(delivery["reason"], expected_reason)
+        self.assertNotIn("sequence", delivery)
+        self.assertFalse(list(self.receipts.parent.glob("*.observed")))
+
+    def test_gemini_startup_matching_synthetic_fields_remain_unknown(self):
+        request, _ = self.startup_request()
+        self.assert_unbound(request, "unbound_session_sequence")
+
+    def test_gemini_startup_wrong_session(self):
+        request, _ = self.startup_request(session="other-session")
+        self.assert_unbound(request, "unbound_session_sequence")
+
+    def test_gemini_startup_wrong_sequence(self):
+        request, _ = self.startup_request(sequence=38)
+        self.assert_unbound(request, "unbound_session_sequence")
+
+    def test_gemini_startup_duplicate_frame(self):
+        request, _ = self.startup_request(duplicate=True)
+        self.assert_unbound(request, "duplicate_frame")
 
 
 if __name__ == "__main__":

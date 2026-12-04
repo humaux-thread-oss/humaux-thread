@@ -1,4 +1,4 @@
-"""ADR-0142 SessionStart bridge for H-01 and H-02."""
+"""ADR-0142 startup and retirement bridge for H-01 through H-03."""
 
 import argparse
 from datetime import datetime, timezone
@@ -44,7 +44,7 @@ def post(endpoint, bearer, body, *, timeout=5):
 def session_start(event, plan, bearer):
     host = plan["host"]
     kind = event["hook_event_name"]
-    if host not in {"H-01", "H-02"} or kind not in {"SessionStart", "SessionEnd"}:
+    if host not in {"H-01", "H-02", "H-03"} or kind not in {"SessionStart", "SessionEnd"}:
         raise Refused("unsupported session event")
     if not event["session_id"]:
         raise Refused("missing host session")

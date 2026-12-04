@@ -48,6 +48,8 @@ def hook_frames(host, text):
         model = encode({"type": "message", "role": "developer", "content": [
             {"type": "input_text", "text": text},
         ]})
+    elif host == "H-03":
+        model = f"<hook_context>{text}</hook_context>".encode()
     else:
         raise Refused("unsupported startup host")
     return wire, model
@@ -77,7 +79,7 @@ def compose(base, base_status, reference, read_receipt, *, server_clipped, polic
     if token_limit <= 0:
         receipt["status"] = "no_budget"
         return base, None, receipt
-    if host not in {"H-01", "H-02"}:
+    if host not in {"H-01", "H-02", "H-03"}:
         receipt["status"] = "budget_unknown"
         return base, None, receipt
 

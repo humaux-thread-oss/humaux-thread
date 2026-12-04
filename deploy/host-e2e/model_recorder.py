@@ -8,19 +8,50 @@ import os
 from pathlib import Path
 import re
 import time
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
+from uuid import uuid4
 
 
 MESSAGES = "/v1/messages"
 RESPONSES = "/v1/responses"
 CHAT = "/v1/chat/completions"
 COUNT_TOKENS = MESSAGES + "/count_tokens"
+GEMINI_STREAM = re.compile(r"/v1beta/models/[a-zA-Z0-9_.-]+:streamGenerateContent")
 MAX_BODY = 32 * 1024 * 1024
-CREDENTIAL_HEADERS = {"authorization", "proxy-authorization", "x-api-key", "api-key", "cookie"}
+CREDENTIAL_HEADERS = {"authorization", "proxy-authorization", "x-api-key", "api-key", "x-goog-api-key", "cookie"}
 REFERENCE_FRAME = re.compile(r"\n<humaux-reference-data>\n.*?\n</humaux-reference-data>\n", re.S)
 
 
+def gemini_parts(content):
+    parts = content.get("parts") if isinstance(content, dict) else None
+    return parts if isinstance(parts, list) else []
+
+
+def gemini_startup_frames(request):
+    contents = request.get("contents")
+    positions = [({"field": "systemInstruction", "role": "system"}, request.get("systemInstruction"))]
+    if isinstance(contents, list):
+        positions.extend(
+            ({"field": "contents", "message": index, "role": content.get("role")}, content)
+            for index, content in enumerate(contents) if isinstance(content, dict)
+        )
+    prefix, suffix = "<hook_context>", "</hook_context>"
+    for position, content in positions:
+        for index, part in enumerate(gemini_parts(content)):
+            value = part.get("text") if isinstance(part, dict) else None
+            if not isinstance(value, str):
+                continue
+            for match in REFERENCE_FRAME.finditer(value):
+                if (value[max(0, match.start() - len(prefix)):match.start()] == prefix
+                        and value.startswith(suffix, match.end())):
+                    yield {**position, "part": index,
+                           "sha256": hashlib.sha256(match.group().encode()).hexdigest()}
+
+
 def startup_frames(request, host):
+    if host == "H-03":
+        yield from gemini_startup_frames(request)
+        return
     if host == "H-02":
         messages = request.get("input")
         text_type = "input_text"
@@ -61,7 +92,11 @@ def observation_path(receipts, session, sequence):
     return receipts.with_name(f"{receipts.name}.{session}.{sequence}.observed")
 
 
-def startup_delivery(receipts, request, received_at):
+def startup_delivery(receipts, request, received_at, *, gemini=False):
+    if gemini:
+        frames = list(startup_frames(request, "H-03"))
+        return {"status": "unknown_hook", "host": "H-03", "frames": frames,
+                "reason": "duplicate_frame" if len(frames) > 1 else "unbound_session_sequence"}
     try:
         rows = [json.loads(line) for line in receipts.read_bytes().splitlines()]
         prior = [row for row in rows if row.get("hook_event_name", "SessionStart") == "SessionStart"
@@ -225,11 +260,41 @@ def responses(model, text, tool, stream, turn):
 REPLIES = {MESSAGES: messages, CHAT: chat, RESPONSES: responses}
 
 
-def match_tool(path, catalog, tool):
+def gemini_reply(part):
+    return [{"candidates": [{
+        "content": {"role": "model", "parts": [part]},
+        "finishReason": "STOP",
+    }]}]
+
+
+def gemini_function_response(request, call):
+    contents = request.get("contents")
+    if call is None or not isinstance(contents, list) or not contents:
+        return False
+    last = contents[-1]
+    if not isinstance(last, dict) or last.get("role") != "user":
+        return False
+    responses = [part["functionResponse"] for part in gemini_parts(last)
+                 if isinstance(part, dict) and "functionResponse" in part]
+    if len(responses) != 1 or not isinstance(responses[0], dict):
+        return False
+    response = responses[0]
+    return (response.get("name") == call["name"] and response.get("id") == call["id"]
+            and isinstance(response.get("response"), dict))
+
+
+def match_tool(path, catalog, tool, *, gemini=False):
     if not isinstance(catalog, list):
         return None
     for entry in catalog:
         if not isinstance(entry, dict):
+            continue
+        if gemini:
+            functions = entry.get("functionDeclarations")
+            if isinstance(functions, list) and any(
+                isinstance(fn, dict) and fn.get("name") == tool["name"] for fn in functions
+            ):
+                return tool
             continue
         if path == RESPONSES and entry.get("type") == "namespace":
             namespace = entry.get("name")
@@ -272,6 +337,7 @@ class Recorder(HTTPServer):
         self.startup_receipts = startup_receipts
         self.requests = 0
         self.turns = 0
+        self.gemini_call = None
 
     def get_request(self):
         connection, address = super().get_request()
@@ -291,20 +357,29 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def record(self, raw, turn, request=None):
+    def record(self, raw, turn, request=None, *, gemini=False):
         received = time.time_ns()
         self.server.requests += 1
         stem = f"{self.server.requests:04}"
         (self.server.evidence / f"{stem}.body").write_bytes(raw)
+        target = urlsplit(self.path)
+        query = parse_qs(target.query, keep_blank_values=True)
+        archived_target = target.path
+        if gemini:
+            archived_target += "?alt=sse"
+        elif target.path == COUNT_TOKENS and query.get("beta") == ["true"]:
+            archived_target += "?beta=true"
         metadata = {
-            "request_id": stem, "method": self.command, "target": self.path,
+            "request_id": stem, "method": self.command, "target": archived_target,
             "turn": turn, "received_unix_ns": received,
             "body_sha256": hashlib.sha256(raw).hexdigest(),
             "headers": [(name, value) for name, value in self.headers.raw_items()
                         if name.lower() not in CREDENTIAL_HEADERS],
         }
         if turn == 1 and self.server.startup_receipts is not None:
-            metadata["startup_delivery"] = startup_delivery(self.server.startup_receipts, request, received)
+            metadata["startup_delivery"] = startup_delivery(
+                self.server.startup_receipts, request, received, gemini=gemini,
+            )
         (self.server.evidence / f"{stem}.json").write_text(
             json.dumps(metadata, indent=2) + "\n", encoding="utf-8",
         )
@@ -317,8 +392,11 @@ class Handler(BaseHTTPRequestHandler):
         self.reply({"object": "list", "data": [{"object": "model", "id": "host-recorder"}]})
 
     def do_POST(self):
-        path = urlsplit(self.path).path
-        if path not in REPLIES and path != COUNT_TOKENS:
+        target = urlsplit(self.path)
+        path = target.path
+        gemini = (GEMINI_STREAM.fullmatch(path) is not None
+                  and parse_qs(target.query, keep_blank_values=True).get("alt") == ["sse"])
+        if not gemini and path not in REPLIES and path != COUNT_TOKENS:
             self.send_error(404)
             return
         lengths = self.headers.get_all("Content-Length", [])
@@ -337,9 +415,9 @@ class Handler(BaseHTTPRequestHandler):
             request = json.loads(raw)
         except (ValueError, UnicodeError):
             request = None
-        if not isinstance(request, dict) or not isinstance(request.get("model"), str):
-            self.record(raw, None)
-            self.send_error(400, "Expected a JSON object with a model")
+        if not isinstance(request, dict) or not (gemini or isinstance(request.get("model"), str)):
+            self.record(raw, None, gemini=gemini)
+            self.send_error(400, "Expected a JSON object" if gemini else "Expected a JSON object with a model")
             return
         if path == COUNT_TOKENS:
             self.record(raw, None)
@@ -347,14 +425,25 @@ class Handler(BaseHTTPRequestHandler):
             return
         self.server.turns += 1
         turn = self.server.turns
-        self.record(raw, turn, request)
+        self.record(raw, turn, request, gemini=gemini)
         scenario = self.server.scenario
         tool = scenario.get("tool") if turn == 1 else None
         if tool:
-            tool = match_tool(path, request.get("tools"), tool)
+            tool = match_tool(path, request.get("tools"), tool, gemini=gemini)
             if tool is None:
                 self.send_error(422, "Scenario tool missing from first model request")
                 return
+        if gemini:
+            if turn == 2 and scenario.get("tool") and not gemini_function_response(request, self.server.gemini_call):
+                self.send_error(422, "Second Gemini request missing the matching functionResponse")
+                return
+            if tool:
+                call = {"id": uuid4().hex, "name": tool["name"], "args": tool["arguments"]}
+                self.reply(gemini_reply({"functionCall": call}), stream=True)
+                self.server.gemini_call = call
+            else:
+                self.reply(gemini_reply({"text": scenario["text"]}), stream=True)
+            return
         stream = request.get("stream") is True
         self.reply(REPLIES[path](request["model"], scenario["text"], tool, stream, turn), stream)
 
