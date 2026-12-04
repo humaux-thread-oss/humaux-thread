@@ -17,9 +17,7 @@
 
 use std::{sync::Arc, time::Duration};
 
-use humaux_application::api_key::{CredentialScope, VerifiedCredential};
 use humaux_application::auth::OAuthGrantStore;
-use humaux_application::bearer::VerifiedAccess;
 use humaux_application::cimd::CimdClient;
 use humaux_application::oauth::{
     AllowedSubset, ConsentSubject, ConsentTarget, OAuthPolicy, ValidatedAuthorize,
@@ -40,6 +38,12 @@ use sqlx::types::Uuid;
 use time::OffsetDateTime;
 
 use crate::{postgres::RuntimeDbPool, request_guard_repo, session_repo};
+
+// Compatibility exports for existing persistence callers; vocabulary belongs to identity's application port.
+pub use humaux_application::oauth_exchange::{
+    ClientKind, ClientRecord, CodeIssue, ConsumedCode, GrantIssue, GrantRecord, GrantStatus,
+    IssuedGrant, RefreshTokenStatus, RevokeReason, RotateOutcome, SecretHash,
+};
 
 type Txn<'c> = sqlx::Transaction<'c, sqlx::Postgres>;
 
@@ -102,7 +106,10 @@ pub async fn recheck_startup_access(
     scope: &AuthorizationScope,
     workspace: WorkspaceId,
     verify_access: &(
-         dyn Fn(OffsetDateTime) -> Result<VerifiedAccess, ErrorCode> + Send + Sync + '_
+         dyn Fn(OffsetDateTime) -> Result<humaux_application::bearer::VerifiedAccess, ErrorCode>
+             + Send
+             + Sync
+             + '_
      ),
 ) -> Result<OffsetDateTime, ErrorCode> {
     let grant = grant_in(txn, scope.principal().0)
@@ -131,23 +138,21 @@ pub async fn recheck_startup_access(
     if access.grant_id() != scope.principal().0 {
         return Err(ErrorCode::Unauthorized);
     }
-    let current = VerifiedCredential::from_oauth(
+    let current = humaux_application::api_key::VerifiedCredential::from_oauth(
         access,
         grant,
         workspaces.into_iter().map(WorkspaceId).collect(),
         checked_at,
     )?;
-    if current.authorize(CredentialScope::ContextRead, Some(workspace))? != *scope {
+    if current.authorize(
+        humaux_application::api_key::CredentialScope::ContextRead,
+        Some(workspace),
+    )? != *scope
+    {
         return Err(ErrorCode::Forbidden);
     }
     Ok(checked_at)
 }
-
-// Compatibility exports for existing persistence callers; vocabulary belongs to identity's application port.
-pub use humaux_application::oauth_exchange::{
-    ClientKind, ClientRecord, CodeIssue, ConsumedCode, GrantIssue, GrantRecord, GrantStatus,
-    IssuedGrant, RefreshTokenStatus, RevokeReason, RotateOutcome, SecretHash,
-};
 
 /// SQLSTATE of a CHECK violation: the caller sent a value the closed columns or the metadata bound refuse.
 const CHECK_VIOLATION: &str = "23514";
@@ -614,7 +619,10 @@ impl OAuthTxn {
         scope: &AuthorizationScope,
         workspace: WorkspaceId,
         verify_access: &(
-             dyn Fn(OffsetDateTime) -> Result<VerifiedAccess, ErrorCode> + Send + Sync + '_
+             dyn Fn(OffsetDateTime) -> Result<humaux_application::bearer::VerifiedAccess, ErrorCode>
+                 + Send
+                 + Sync
+                 + '_
          ),
     ) -> Result<OffsetDateTime, ErrorCode> {
         recheck_startup_access(&mut self.txn, scope, workspace, verify_access).await

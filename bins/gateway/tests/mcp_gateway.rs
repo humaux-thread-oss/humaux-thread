@@ -8285,12 +8285,15 @@ fn context_startup_oauth_recheck_matches_guard() {
         let other_workspace = WorkspaceId(handle.seed_workspace());
         let runtime = handle.rt.handle().clone();
         let pool = runtime.block_on(handle.fresh_runtime()).unwrap();
-        runtime.block_on(check_startup_oauth_equivalence(
+        let grants = runtime.block_on(check_startup_oauth_equivalence(
             &handle,
             &pool,
             &keys,
             other_workspace,
         ));
+        for (grant, client, _) in &grants {
+            remove_fixture_oauth_grant(&mut handle, *grant, client);
+        }
     });
 }
 
@@ -8299,7 +8302,7 @@ async fn check_startup_oauth_equivalence(
     pool: &RuntimeDbPool,
     keys: &humaux_application::signed_token::TokenKeys,
     other_workspace: WorkspaceId,
-) {
+) -> [(Uuid, String, String); 3] {
     use humaux_application::oauth::{ACCESS_TOKEN_LABEL, AccessTerms, access_token_payload};
     let workspace = WorkspaceId(handle.workspace_id);
     let token = |bearer: &str| bearer.strip_prefix("Bearer ").unwrap().to_owned();
@@ -8349,6 +8352,7 @@ async fn check_startup_oauth_equivalence(
             "{name}: the in-transaction recheck gives the Guard verdict"
         );
     }
+    [live, revoked, legacy]
 }
 
 async fn guard_oauth_verdict(

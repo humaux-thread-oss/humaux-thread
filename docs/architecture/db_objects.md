@@ -2414,6 +2414,7 @@ read by:
 - process(cargo-xtask): `adapters::contribution_entry_repo`
 - process(cargo-xtask): `adapters::contribution_reasoner`
 - process(cargo-xtask): `adapters::distill_repo`
+- process(cargo-xtask): `adapters::oauth_repo`
 - process(cargo-xtask): `adapters::operation_receipt`
 - process(cargo-xtask): `adapters::provisioning`
 - process(cargo-xtask): `maintenance::rls_check`
@@ -2429,6 +2430,7 @@ read by:
 - process(humaux-maintenance): `adapters::contribution_entry_repo`
 - process(humaux-maintenance): `adapters::contribution_reasoner`
 - process(humaux-maintenance): `adapters::distill_repo`
+- process(humaux-maintenance): `adapters::oauth_repo`
 - process(humaux-maintenance): `adapters::operation_receipt`
 - process(humaux-maintenance): `adapters::provisioning`
 - process(humaux-maintenance): `maintenance::rls_check`
@@ -2436,12 +2438,14 @@ read by:
 - process(humaux-private-worker): `adapters::contribution_entry_repo`
 - process(humaux-private-worker): `adapters::contribution_reasoner`
 - process(humaux-private-worker): `adapters::distill_repo`
+- process(humaux-private-worker): `adapters::oauth_repo`
 - process(humaux-private-worker): `adapters::operation_receipt`
 - process(humaux-public-worker): `public-pool::public_repo`
 - process(humaux-retrieval-worker): `adapters::consolidation_reasoner`
 - process(humaux-retrieval-worker): `adapters::contribution_entry_repo`
 - process(humaux-retrieval-worker): `adapters::contribution_reasoner`
 - process(humaux-retrieval-worker): `adapters::distill_repo`
+- process(humaux-retrieval-worker): `adapters::oauth_repo`
 - process(humaux-retrieval-worker): `adapters::operation_receipt`
 
 written by:
@@ -2665,7 +2669,11 @@ read by:
 written by:
 
 executed by:
+- process(cargo-xtask): `adapters::oauth_repo`
 - process(humaux-gateway): `adapters::oauth_repo`
+- process(humaux-maintenance): `adapters::oauth_repo`
+- process(humaux-private-worker): `adapters::oauth_repo`
+- process(humaux-retrieval-worker): `adapters::oauth_repo`
 
 ### `control.oauth_chooser_lock_memberships`
 - kind: function (SECURITY DEFINER)
@@ -2684,7 +2692,11 @@ written by:
 
 executed by:
 - (no process): `gateway::tests::oauth_chooser`
+- process(cargo-xtask): `adapters::oauth_repo`
 - process(humaux-gateway): `adapters::oauth_repo`
+- process(humaux-maintenance): `adapters::oauth_repo`
+- process(humaux-private-worker): `adapters::oauth_repo`
+- process(humaux-retrieval-worker): `adapters::oauth_repo`
 
 ### `control.oauth_chooser_session_facts`
 - kind: function (SECURITY DEFINER)
@@ -2703,7 +2715,11 @@ written by:
 
 executed by:
 - (no process): `gateway::tests::oauth_chooser`
+- process(cargo-xtask): `adapters::session_repo`
 - process(humaux-gateway): `adapters::session_repo`
+- process(humaux-maintenance): `adapters::session_repo`
+- process(humaux-private-worker): `adapters::session_repo`
+- process(humaux-retrieval-worker): `adapters::session_repo`
 
 ### `control.oauth_client_lookup`
 - kind: function (SECURITY DEFINER)
@@ -2721,9 +2737,13 @@ read by:
 written by:
 
 executed by:
+- process(cargo-xtask): `adapters::oauth_repo`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::oauth_repo`
+- process(humaux-maintenance): `adapters::oauth_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::oauth_repo`
+- process(humaux-retrieval-worker): `adapters::oauth_repo`
 
 ### `control.oauth_client_register`
 - kind: function (SECURITY DEFINER)
@@ -2741,9 +2761,13 @@ read by:
 written by:
 
 executed by:
+- process(cargo-xtask): `adapters::oauth_repo`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::oauth_repo`
+- process(humaux-maintenance): `adapters::oauth_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::oauth_repo`
+- process(humaux-retrieval-worker): `adapters::oauth_repo`
 
 ### `control.oauth_client_registrations`
 - kind: table
@@ -2796,9 +2820,13 @@ written by:
 
 executed by:
 - (no process): `adapters::tests::oauth_persistence`
+- process(cargo-xtask): `adapters::oauth_repo`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::oauth_repo`
+- process(humaux-maintenance): `adapters::oauth_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::oauth_repo`
+- process(humaux-retrieval-worker): `adapters::oauth_repo`
 
 ### `control.oauth_code_issue`
 - kind: function (SECURITY DEFINER)
@@ -2816,9 +2844,13 @@ read by:
 written by:
 
 executed by:
+- process(cargo-xtask): `adapters::oauth_repo`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::oauth_repo`
+- process(humaux-maintenance): `adapters::oauth_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::oauth_repo`
+- process(humaux-retrieval-worker): `adapters::oauth_repo`
 
 ### `control.oauth_consent_entitlement_lock`
 - kind: function (SECURITY DEFINER)
@@ -2875,9 +2907,13 @@ read by:
 written by:
 
 executed by:
+- process(cargo-xtask): `adapters::oauth_repo`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::oauth_repo`
+- process(humaux-maintenance): `adapters::oauth_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::oauth_repo`
+- process(humaux-retrieval-worker): `adapters::oauth_repo`
 
 ### `control.oauth_grant_issue`
 - kind: function (SECURITY DEFINER)
@@ -2895,9 +2931,13 @@ read by:
 written by:
 
 executed by:
+- process(cargo-xtask): `adapters::oauth_repo`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::oauth_repo`
+- process(humaux-maintenance): `adapters::oauth_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::oauth_repo`
+- process(humaux-retrieval-worker): `adapters::oauth_repo`
 
 ### `control.oauth_grant_lookup`
 - kind: function (SECURITY DEFINER)
@@ -2915,9 +2955,13 @@ read by:
 written by:
 
 executed by:
+- process(cargo-xtask): `adapters::oauth_repo`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::oauth_repo`
+- process(humaux-maintenance): `adapters::oauth_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::oauth_repo`
+- process(humaux-retrieval-worker): `adapters::oauth_repo`
 
 ### `control.oauth_grant_revoke`
 - kind: function (SECURITY DEFINER)
@@ -2936,9 +2980,13 @@ written by:
 
 executed by:
 - (no process): `gateway::tests::service_credentials`
+- process(cargo-xtask): `adapters::oauth_repo`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::oauth_repo`
+- process(humaux-maintenance): `adapters::oauth_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::oauth_repo`
+- process(humaux-retrieval-worker): `adapters::oauth_repo`
 
 ### `control.oauth_grants`
 - kind: table
@@ -2995,9 +3043,13 @@ read by:
 written by:
 
 executed by:
+- process(cargo-xtask): `adapters::oauth_repo`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::oauth_repo`
+- process(humaux-maintenance): `adapters::oauth_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::oauth_repo`
+- process(humaux-retrieval-worker): `adapters::oauth_repo`
 
 ### `control.oauth_refresh_grant`
 - kind: function (SECURITY DEFINER)
@@ -3015,7 +3067,11 @@ read by:
 written by:
 
 executed by:
+- process(cargo-xtask): `adapters::oauth_repo`
 - process(humaux-gateway): `adapters::oauth_repo`
+- process(humaux-maintenance): `adapters::oauth_repo`
+- process(humaux-private-worker): `adapters::oauth_repo`
+- process(humaux-retrieval-worker): `adapters::oauth_repo`
 
 ### `control.oauth_refresh_rotate`
 - kind: function (SECURITY DEFINER)
@@ -3033,9 +3089,13 @@ read by:
 written by:
 
 executed by:
+- process(cargo-xtask): `adapters::oauth_repo`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::oauth_repo`
+- process(humaux-maintenance): `adapters::oauth_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::oauth_repo`
+- process(humaux-retrieval-worker): `adapters::oauth_repo`
 
 ### `control.oauth_refresh_tokens`
 - kind: table
@@ -4146,7 +4206,11 @@ written by:
 
 executed by:
 - (no process): `adapters::tests::mcp_chooser_read`
+- process(cargo-xtask): `adapters::oauth_repo`
 - process(humaux-gateway): `adapters::oauth_repo`
+- process(humaux-maintenance): `adapters::oauth_repo`
+- process(humaux-private-worker): `adapters::oauth_repo`
+- process(humaux-retrieval-worker): `adapters::oauth_repo`
 
 ### `control.reap_quota_reservations`
 - kind: function (SECURITY DEFINER)
@@ -5353,9 +5417,13 @@ written by:
 executed by:
 - (no process): `adapters::tests::console_session`
 - (no process): `gateway::tests::auth_pages`
+- process(cargo-xtask): `adapters::session_repo`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::session_repo`
+- process(humaux-maintenance): `adapters::session_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::session_repo`
+- process(humaux-retrieval-worker): `adapters::session_repo`
 
 ### `control.session_lookup`
 - kind: function (SECURITY DEFINER)
@@ -5373,9 +5441,13 @@ read by:
 written by:
 
 executed by:
+- process(cargo-xtask): `adapters::session_repo`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::session_repo`
+- process(humaux-maintenance): `adapters::session_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::session_repo`
+- process(humaux-retrieval-worker): `adapters::session_repo`
 
 ### `control.session_revoke`
 - kind: function (SECURITY DEFINER)
@@ -5393,9 +5465,13 @@ read by:
 written by:
 
 executed by:
+- process(cargo-xtask): `adapters::session_repo`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::session_repo`
+- process(humaux-maintenance): `adapters::session_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::session_repo`
+- process(humaux-retrieval-worker): `adapters::session_repo`
 
 ### `control.session_touch`
 - kind: function (SECURITY DEFINER)
@@ -5413,9 +5489,13 @@ read by:
 written by:
 
 executed by:
+- process(cargo-xtask): `adapters::session_repo`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::session_repo`
+- process(humaux-maintenance): `adapters::session_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::session_repo`
+- process(humaux-retrieval-worker): `adapters::session_repo`
 
 ### `control.sessions`
 - kind: table
@@ -5710,6 +5790,7 @@ read by:
 - process(cargo-xtask): `adapters::consolidation_reasoner`
 - process(cargo-xtask): `adapters::contribution_entry_repo`
 - process(cargo-xtask): `adapters::contribution_reasoner`
+- process(cargo-xtask): `adapters::oauth_repo`
 - process(cargo-xtask): `adapters::operation_receipt`
 - process(cargo-xtask): `adapters::provisioning`
 - process(cargo-xtask): `xtask::e2e_onboard`
@@ -5721,15 +5802,18 @@ read by:
 - process(humaux-maintenance): `adapters::consolidation_reasoner`
 - process(humaux-maintenance): `adapters::contribution_entry_repo`
 - process(humaux-maintenance): `adapters::contribution_reasoner`
+- process(humaux-maintenance): `adapters::oauth_repo`
 - process(humaux-maintenance): `adapters::operation_receipt`
 - process(humaux-maintenance): `adapters::provisioning`
 - process(humaux-private-worker): `adapters::consolidation_reasoner`
 - process(humaux-private-worker): `adapters::contribution_entry_repo`
 - process(humaux-private-worker): `adapters::contribution_reasoner`
+- process(humaux-private-worker): `adapters::oauth_repo`
 - process(humaux-private-worker): `adapters::operation_receipt`
 - process(humaux-retrieval-worker): `adapters::consolidation_reasoner`
 - process(humaux-retrieval-worker): `adapters::contribution_entry_repo`
 - process(humaux-retrieval-worker): `adapters::contribution_reasoner`
+- process(humaux-retrieval-worker): `adapters::oauth_repo`
 - process(humaux-retrieval-worker): `adapters::operation_receipt`
 
 written by:
@@ -6109,6 +6193,7 @@ read by:
 - process(cargo-xtask): `adapters::contribution_entry_repo`
 - process(cargo-xtask): `adapters::contribution_reasoner`
 - process(cargo-xtask): `adapters::membership_repo`
+- process(cargo-xtask): `adapters::oauth_repo`
 - process(cargo-xtask): `adapters::operation_receipt`
 - process(cargo-xtask): `xtask::e2e_onboard`
 - process(humaux-gateway): `adapters::consolidation_reasoner`
@@ -6120,15 +6205,18 @@ read by:
 - process(humaux-maintenance): `adapters::contribution_entry_repo`
 - process(humaux-maintenance): `adapters::contribution_reasoner`
 - process(humaux-maintenance): `adapters::membership_repo`
+- process(humaux-maintenance): `adapters::oauth_repo`
 - process(humaux-maintenance): `adapters::operation_receipt`
 - process(humaux-private-worker): `adapters::consolidation_reasoner`
 - process(humaux-private-worker): `adapters::contribution_entry_repo`
 - process(humaux-private-worker): `adapters::contribution_reasoner`
+- process(humaux-private-worker): `adapters::oauth_repo`
 - process(humaux-private-worker): `adapters::operation_receipt`
 - process(humaux-public-worker): `public-pool::public_repo`
 - process(humaux-retrieval-worker): `adapters::consolidation_reasoner`
 - process(humaux-retrieval-worker): `adapters::contribution_entry_repo`
 - process(humaux-retrieval-worker): `adapters::contribution_reasoner`
+- process(humaux-retrieval-worker): `adapters::oauth_repo`
 - process(humaux-retrieval-worker): `adapters::operation_receipt`
 
 written by:
@@ -6261,11 +6349,16 @@ foreign keys (outgoing):
 
 read by:
 - (no process): `maintenance::tests::onboarding`
+- process(cargo-xtask): `adapters::oauth_repo`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(cargo-xtask): `xtask::e2e_onboard`
 - process(cargo-xtask): `xtask::e2e_seed`
 - process(humaux-gateway): `adapters::credential_repo`
+- process(humaux-gateway): `adapters::oauth_repo`
+- process(humaux-maintenance): `adapters::oauth_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::oauth_repo`
+- process(humaux-retrieval-worker): `adapters::oauth_repo`
 
 written by:
 - (no process): `adapters::tests::auth_scope_rls`
@@ -6421,7 +6514,11 @@ executed by:
 - (no process): `adapters::tests::mcp_chooser_read`
 - (no process): `adapters::tests::mcp_chooser_storage`
 - (no process): `gateway::tests::oauth_chooser`
+- process(cargo-xtask): `adapters::oauth_repo`
 - process(humaux-gateway): `adapters::oauth_repo`
+- process(humaux-maintenance): `adapters::oauth_repo`
+- process(humaux-private-worker): `adapters::oauth_repo`
+- process(humaux-retrieval-worker): `adapters::oauth_repo`
 
 ### `coord.canvas_elements`
 - kind: table
