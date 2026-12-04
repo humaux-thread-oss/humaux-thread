@@ -256,7 +256,7 @@ struct Rig {
 
 impl Rig {
     fn new(handle: &mut Handle) -> Self {
-        let prefix = format!("ct{}", &Uuid::now_v7().simple().to_string()[..12]);
+        let prefix = format!("ct{}", &Uuid::new_v4().simple().to_string()[..12]);
         let wire = format!("{prefix}.{}", "c".repeat(32));
         let credential = handle.seed_synthetic_service_credential_and_window(
             SyntheticCredentialScopes::RememberWrite,
@@ -633,7 +633,7 @@ fn evidence_closure_rejects_a_token_frozen_by_a_different_principal() {
                 prepare(&rig, &h, json!({"action":"forget","evidence_ids":[root]}));
             let before = (counts(&mut h), footprint(&mut h));
 
-            let prefix = format!("ct{}", &Uuid::now_v7().simple().to_string()[..12]);
+            let prefix = format!("ct{}", &Uuid::new_v4().simple().to_string()[..12]);
             let wire = format!("{prefix}.{}", "d".repeat(32));
             let next = h.seed_synthetic_service_credential(
                 SyntheticCredentialScopes::RememberWriteAndContextRead,

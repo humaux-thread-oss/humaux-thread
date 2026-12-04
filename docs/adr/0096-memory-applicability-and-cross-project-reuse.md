@@ -311,3 +311,34 @@ Owner 2026-11-28 原话：「跨项目关联：是agent查询能够看到，而�
 | 真实 PG 并发拒绝对照 | 候选读后、最终授权快照取得前，另一事务分别提交撤权或 A→B 换绑；用旧授权或旧绑定得到任何参考即失败 |
 
 逐项记录故障提交、指定断言首红与恢复后的同头 CI 绿。时序对照需记录提交与快照顺序，保留同样夹具无撤权或换绑时可返回合格 A 条目的对照；快照后变更另按 ADR-0142 H2/H5 校验交付。工具实现、盲态实验、宿主及运行门禁当前均为 `NOT_RUN`。发布验收沿用 [Baseline §69](../architecture/Baseline_2.9.md#69-definition-of-done)。
+
+## Amendment — Same-channel business-practice references across businesses
+
+**Accepted · M18-ADR0096-XBIZ · 2026-12-04 · Owner 原话「批准 #37，同步冲突后按 ADR 实现」**
+
+Owner 2026-12-04 批准（Humaux `885bf0ef-4c79-41ff-84f0-541471bf695b`）。This amendment concerns row 3
+business practices from the Owner-confirmed reuse model (Humaux `5ff1b480-9e43-4329-a593-5aed3d2b9aac`).
+
+| Entry | Applicability of this amendment |
+|---|---|
+| Automatic R3 task-start reference | Cross-business practices are excluded. Automatic business-practice references require the same business and channel. |
+| Agent-initiated lookup during a task | A same-channel cross-business practice can qualify as a row 3 reference through the accepted explicit lookup and its authorization, protocol and read gates. |
+
+- Within the same user's authorized private workspace, both projects must resolve to a single verified business and the
+  same verified channel. The practice needs evidence of relevance and applicability to the target. An absent, conflicting
+  or unverifiable relationship, channel or source assignment excludes the reference. Similarity ranks eligible references.
+- An eligible pair permits references by default, subject to a verified Owner opt-out for the ordered **source business →
+  target business** pair across its projects and matching channels. The reverse and other pairs are evaluated independently.
+  Only a verified Owner action can change pair policy. An unverifiable current policy excludes the affected reference.
+- Use the final PostgreSQL read snapshot to verify the predicate, pair policy, live source and permitted metadata.
+  Eligibility must precede candidate truncation, materialization and reranking. Preserve M08, RLS and the task/customer
+  binding and Memory/Evidence/reachable overlay closure required by [ADR-0141](0141-task-customer-reference-binding.md).
+  The practice and its closure must be verifiably customer-free, including in a task with a valid customer binding.
+- Render the verified source business and **未核验** with the permitted attribution. Omit the row 3 reference if the
+  source business cannot safely be shown under ADR-0141 and the explicit lookup's display rules. References are read-only
+  context. Target facts, Mandatory/Pinned, formal applicability and rule promotion retain their existing authority.
+
+**UNKNOWN.** The authority that distinguishes an overlapping row 3 practice from an ordinary explicit-lookup experience,
+including how pair policy applies to an excerpt already eligible under the earlier lookup contract, is unspecified. The
+earlier accepted lookup contract governs that case. The implementation card must resolve the overlap before enabling the
+new row 3 reference behavior. Implementation, runtime acceptance and mutation receipts are `NOT_RUN`.

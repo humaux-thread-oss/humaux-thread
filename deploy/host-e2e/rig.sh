@@ -23,9 +23,12 @@ if [[ "$mode" == init && $# == 1 ]]; then
   printf '%s\n' "$root"
   exit
 fi
-usage='usage: rig.sh init | {up,smoke,code,down,clean} ROOT | crypto ROOT {test-sign,verify}'
+usage='usage: rig.sh init | up ROOT [--startup-fixture] | {smoke,code,down,clean} ROOT | crypto ROOT {test-sign,verify}'
+startup_fixture=false
 if [[ "$mode" == crypto ]]; then
   [[ $# == 3 && ( "$3" == test-sign || "$3" == verify ) ]] || fail "$usage"
+elif [[ "$mode" == up && $# == 3 && "$3" == --startup-fixture ]]; then
+  startup_fixture=true
 else
   [[ $# == 2 ]] || fail "$usage"
 fi
@@ -46,10 +49,14 @@ endpoint=$("${engine[@]}" context inspect --format '{{.Endpoints.docker.Host}}')
 envfile="$root/rig.env"
 export RIG_ROOT="$root"
 export RIG_GATEWAY_IP=127.0.0.1
+compose_files=(-f deploy/host-e2e/compose.yml)
+if [[ "$startup_fixture" == true || -d "$root/startup-fixture" ]]; then
+  compose_files+=(-f deploy/host-e2e/startup-fixture.compose.yml)
+fi
 compose() {
   env -u RIG_PG_PASSWORD -u RIG_PEPPER -u RIG_TOKEN_KEY -u RIG_AUTH_KEY -u RIG_CODE_PEPPER \
     -u RIG_DOMAIN "${engine[@]}" compose --env-file "$envfile" \
-    -p "$(printf '%s' "$name" | tr '[:upper:].' '[:lower:]-')" -f deploy/host-e2e/compose.yml "$@"
+    -p "$(printf '%s' "$name" | tr '[:upper:].' '[:lower:]-')" "${compose_files[@]}" "$@"
 }
 query() {
   compose exec -T postgres psql -U postgres -d humaux_thread_host_e2e -XAt -v ON_ERROR_STOP=1 -c "$1"
@@ -58,6 +65,7 @@ uuid() { [[ "$1" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 
 case "$mode" in
   up)
+    [[ "$startup_fixture" == true || ! -d "$root/startup-fixture" ]] || fail 'Use --startup-fixture for this rig'
     test "$("${engine[@]}" info --format '{{.Architecture}}')" = aarch64
     sha=$(git rev-parse HEAD)
     [[ "$(cat "$root/artifact/SOURCE_SHA")" == "$sha" ]] || fail 'Artifact SHA differs from checkout HEAD'
@@ -100,6 +108,23 @@ case "$mode" in
       printf 'RIG_DOMAIN=%s\n' "$domain" >> "$envfile"
       printf '%s\n' "$workspace" > "$root/workspace"
     fi
+    if [[ "$startup_fixture" == true ]]; then
+      fixture="$root/startup-fixture"
+      if [[ ! -f "$fixture/seed.json" ]]; then
+        [[ ! -e "$fixture" ]] || fail 'Interrupted startup fixture seed. Use a fresh rig directory'
+        mkdir -m 0755 "$fixture"
+        workspace=$(cat "$root/workspace")
+        domain=$(sed -n 's/^RIG_DOMAIN=//p' "$envfile")
+        uuid "$workspace" && uuid "$domain" || fail 'Unexpected startup fixture IDs'
+        compose exec -T postgres psql -U postgres -d humaux_thread_host_e2e -XqAt -v ON_ERROR_STOP=1 \
+          -v workspace="$workspace" -v reasoning_domain="$domain" \
+          < deploy/host-e2e/startup-fixture.sql > "$root/startup-seed.json"
+        chmod 0444 "$root/startup-seed.json"
+        mv "$root/startup-seed.json" "$fixture/seed.json"
+      fi
+      [[ ! -L "$fixture" && ! -L "$fixture/seed.json" ]] || fail 'Invalid startup fixture directory'
+      compose up --wait --wait-timeout 35 startup-fixture
+    fi
     pg=$(compose ps -q postgres)
     ip=$("${engine[@]}" inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$pg")
     [[ "$ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail 'Missing isolated network address'
@@ -129,7 +154,7 @@ case "$mode" in
   crypto) compose run --rm -T --no-deps tool startup-adapter-crypto "$3" ;;
   down) compose down ;;
   clean)
-    compose down
+    compose down --volumes
     rm -rf -- "$root"
     ;;
   *) fail "$usage" ;;

@@ -7,7 +7,7 @@ from threading import Thread
 import unittest
 from uuid import uuid4
 
-from model_recorder import CHAT, MESSAGES, RESPONSES, Recorder, read_scenario
+from model_recorder import CHAT, MESSAGES, RESPONSES, Recorder, read_scenario, startup_delivery
 
 
 SCENARIO = Path(__file__).with_name("model-scenario.json")
@@ -196,6 +196,72 @@ class RecorderTest(unittest.TestCase):
         for stream in (False, True):
             with self.subTest(stream=stream):
                 self.exchange(RESPONSES, stream, read_scenario(SCENARIO), codex_namespace=True)
+
+    def test_startup_delivery_uses_first_effective_input(self):
+        frame = '\n<humaux-reference-data>\n{"items":[{"content":"synthetic-e3"}]}\n</humaux-reference-data>\n'
+        item = {"type": "message", "role": "developer",
+                "content": [{"type": "input_text", "text": frame}]}
+        session = "0194f207-f27e-7170-8b42-777000000001"
+        session_hash = hashlib.sha256(session.encode()).hexdigest()
+        clean = {
+            "host": "H-02", "host_session_sha256": session_hash, "source": "startup",
+            "launch_sha256": hashlib.sha256(b"launch").hexdigest(),
+            "status": "included", "hook_finished_unix_ns": 1, "sequence": 37,
+            "additional_context_sha256": hashlib.sha256(frame.encode()).hexdigest(),
+        }
+        resume = {
+            "host": "H-02", "host_session_sha256": session_hash, "source": "resume",
+            "launch_sha256": clean["launch_sha256"],
+            "status": "event_omitted", "hook_finished_unix_ns": 2,
+        }
+        revoked = {**resume, "source": "startup", "status": "http_refused", "http_status": 401}
+        retired = {"hook_event_name": "SessionEnd", "status": "retired", "hook_finished_unix_ns": 3}
+        cases = [
+            ("clean", [clean], [item], session, "observed"),
+            ("wrong role", [clean], [{**item, "role": "user"}], session, "mismatch"),
+            ("wrong session", [clean], [item], "other-session", "unknown_hook"),
+            ("missing session", [clean], [item], None, "unknown_hook"),
+            ("no history", [resume], [], session, "unknown_hook"),
+            ("foreign history", [{**clean, "host_session_sha256": "other"}, resume], [], session, "unknown_hook"),
+            ("unobserved history", [clean, resume], [], session, "unknown_hook"),
+            ("missing sequence", [{**clean, "sequence": None}], [item], session, "unknown_hook"),
+            ("ambiguous sequence", [clean, {**clean, "sequence": 38}], [item], session, "unknown_hook"),
+            ("resume", [clean, retired, resume], [item], session, "resume_no_reinjection"),
+            ("duplicate frame", [clean, resume], [item, item], session, "unexpected_frame"),
+            ("revoked", [revoked], [], session, "withheld"),
+        ]
+        for label, hooks, input_items, request_session, expected in cases:
+            with self.subTest(case=label), TemporaryDirectory() as root:
+                receipts = Path(root) / "hooks.jsonl"
+                request = {"model": "host-recorder", "input": input_items, "metadata": {"hook_ack": frame}}
+                if request_session is not None:
+                    request["prompt_cache_key"] = request_session
+                if label in ("resume", "duplicate frame"):
+                    receipts.write_text(json.dumps(clean) + "\n")
+                    delivery = startup_delivery(receipts, {**request, "input": [item]}, 1)
+                    self.assertEqual(delivery["status"], "observed")
+                receipts.write_text("".join(json.dumps(event) + "\n" for event in hooks))
+                evidence = Path(root) / "requests"
+                with Recorder(0, evidence, {"text": "done"}, receipts) as server:
+                    thread = Thread(target=server.serve_forever)
+                    thread.start()
+                    try:
+                        raw, status, _, _ = post(server, RESPONSES, request)
+                        self.assertEqual(status, 200)
+                        _, status, _, _ = post(server, RESPONSES, {**request, "input": [item]})
+                        self.assertEqual(status, 200)
+                    finally:
+                        server.shutdown()
+                        thread.join()
+                first = json.loads((evidence / "0001.json").read_text())
+                self.assertEqual(first["request_id"], "0001")
+                self.assertEqual(first["startup_delivery"]["status"], expected)
+                self.assertEqual(first["body_sha256"], hashlib.sha256(raw).hexdigest())
+                second = json.loads((evidence / "0002.json").read_text())
+                self.assertNotIn("startup_delivery", second)
+                if label == "clean":
+                    self.assertEqual(first["startup_delivery"]["sequence"], 37)
+                    self.assertEqual(startup_delivery(receipts, request, 5)["status"], "reused_hook")
 
     def test_omitting_tool_call_fails_second_turn_evidence(self):
         scenario = read_scenario(SCENARIO)
