@@ -1,6 +1,7 @@
 //! `maintenance::export::retirement` — scratch authority and sealed G2 retirement evidence.
-//! Depends-on: crates=[postgres, serde_json]; services=[PostgreSQL(owner) r=[control.deletion_requests, control.deletion_targets, control.erasure_retirement_proofs, control.operation_receipts, control.usage_reservations, ops.outbox] x=[control.stage_scratch_retirements], PostgreSQL(role_migration_owner), subprocess(openssl)]; modules=[maintenance::export]
+//! Depends-on: crates=[libc, postgres, serde_json]; services=[fs(retirement registry), PostgreSQL(owner) r=[control.audit_events, control.deletion_requests, control.deletion_targets, control.erasure_retirement_proofs, control.operation_receipts, control.usage_reservations, ops.outbox] x=[control.stage_scratch_retirements], PostgreSQL(role_migration_owner), subprocess(openssl)]; env=[]; modules=[maintenance::export, maintenance::main]
 //! Called-by: [maintenance::export]
+//! Invariants: [scratch credentials and independently pinned signer; the ack binds the complete fenced set]
 //! Spec: ADR-0121 D-E.1 G2
 
 use std::fs::{self, OpenOptions};
@@ -19,7 +20,8 @@ pub(super) fn capture(source: &mut Transaction<'_>, cutover: &JournalHead) -> Re
         .batch_execute(
             "SET LOCAL TIME ZONE 'UTC';
          SET LOCAL bytea_output = 'hex';
-         LOCK TABLE control.erasure_retirement_proofs IN SHARE MODE NOWAIT",
+         LOCK TABLE control.operation_receipts, control.usage_reservations,
+                    control.erasure_retirement_proofs IN SHARE MODE NOWAIT",
         )
         .map_err(|_| fail("cannot fence committed retirements"))?;
     let row = source.query_one(
@@ -48,6 +50,14 @@ pub(super) fn capture(source: &mut Transaction<'_>, cutover: &JournalHead) -> Re
                          WHERE (p.reservation_id,p.tenant_id,p.retirement_event) =
                                (u.reservation_id,u.tenant_id,u.fingerprint_retired_by)
                      )
+                ) OR EXISTS (
+                    SELECT FROM control.audit_events a
+                     WHERE a.action='REQUEST_FINGERPRINT_RETIRED' AND a.result='OK'
+                       AND NOT EXISTS (
+                           SELECT FROM control.erasure_retirement_proofs p
+                           WHERE (p.tenant_id,p.retirement_event,p.deletion_request::text) =
+                                 (a.tenant_id,a.audit_event_id,a.request_id)
+                       )
                 ) OR EXISTS (
                     SELECT FROM control.erasure_retirement_proofs p
                      WHERE NOT EXISTS (

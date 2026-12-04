@@ -1,6 +1,6 @@
 //! `maintenance::tests::knowledge_export` — validate a logical export with a fresh, networkless PG19 fixture.
 //! Depends-on: crates=[humaux-adapters, humaux-application, postgres, tokio, uuid]; services=[PostgreSQL(owner) r=[control.deletion_requests, control.dr_identity_head, control.erasure_journal_v2_head, control.recovered_operation_keys, control.recovered_usage_keys, control.email_challenges, control.erasure_journal_v2, control.erasure_retirement_proofs, control.operation_receipts, control.usage_reservations, control.sessions, control.tenants, ops.email_outbox, private.conversations, private.memory_records, private.messages]
-//!   w=[control.api_keys, control.confirm_tokens, control.credential_pepper_state, control.deletion_requests, control.deletion_targets, control.dr_identity_journal, control.erasure_journal_v2, control.erasure_journal_v2_head, control.erasure_retirement_proofs, control.memberships, control.operation_receipts, control.private_reasoning_domains, control.tenants, control.usage_reservations, control.user_emails, control.users, control.workspace_memberships, control.workspaces, ops.outbox, private.conversations, private.evidence_objects, private.memory_evidence, private.memory_records, private.messages]
+//!   w=[control.api_keys, control.audit_events, control.confirm_tokens, control.credential_pepper_state, control.deletion_requests, control.deletion_targets, control.dr_identity_journal, control.erasure_journal_v2, control.erasure_journal_v2_head, control.erasure_retirement_proofs, control.memberships, control.operation_receipts, control.private_reasoning_domains, control.tenants, control.usage_reservations, control.user_emails, control.users, control.workspace_memberships, control.workspaces, ops.outbox, private.conversations, private.evidence_objects, private.memory_evidence, private.memory_records, private.messages]
 //!   x=[control.import_scratch_credential_projection, control.scratch_apply_identity, control.scratch_identity_checkpoint, control.scratch_identity_cutover, control.stage_scratch_erasure_checkpoint, control.stage_scratch_retirements, private.erasure_journal_v2_record_hash, private.erasure_journal_v2_target_hash], PostgreSQL(role_migration_owner) x=[control.stage_scratch_retirements], PostgreSQL(role_maintenance) x=[control.replay_erasure_journal], PostgreSQL(role_gateway) x=[control.deletion_request_accept, control.deletion_request_freeze], subprocess(docker)];
 //!   env=[CARGO_BIN_EXE_humaux-maintenance]; modules=[adapters::email, adapters::login_repo, adapters::postgres, application::auth, application::login]
 //! Called-by: [cargo-test]
@@ -913,6 +913,8 @@ INSERT INTO control.operation_receipts
      fingerprint_retired_by)
 VALUES (:'tenant',:'principal','workspace',:'scope',:'scope','remember.put','synthetic-retired-key',:'usage',
         :'reservation','scratch','memory','1',1,1,uuidv7(),CURRENT_TIMESTAMP+interval '1 hour',:'event');
+INSERT INTO control.audit_events (audit_event_id,tenant_id,actor_type,action,resource_type,result,request_id)
+VALUES (:'event',:'tenant','system','REQUEST_FINGERPRINT_RETIRED','deletion_request','OK',:'deletion');
 INSERT INTO control.erasure_retirement_proofs
     (tenant_id,principal_id,scope_kind,scope_id,operation,idempotency_key,request_id,reservation_id,
      retirement_event,deletion_request,manifest_hash,evidence_id,entitlement_key,window_start,units,finished_at)
@@ -958,6 +960,7 @@ for fault in stale-counter stale-cutover incomplete-set extra-fingerprint tenant
         print encode_json($v);
     ' "$root/signer/ack" > "$root/signer/mutated"
     seal_ack m19 mutated
+    printf 'G2 proof fault: %s\n' "$fault"
     refuse 'signed retirement acknowledgment differs from the fenced cutover' restore_with_ack
 done
 seal_ack m19 ack
@@ -975,6 +978,8 @@ UPDATE control.operation_receipts r SET request_fingerprint=repeat('a',64), fing
     evidence_id=p.evidence_id FROM control.erasure_retirement_proofs p
     WHERE p.reservation_id=r.reservation_id;
 UPDATE control.usage_reservations SET request_fingerprint=repeat('a',64), fingerprint_retired_by=NULL;
+DELETE FROM control.audit_events a USING control.erasure_retirement_proofs p
+ WHERE (a.tenant_id,a.audit_event_id)=(p.tenant_id,p.retirement_event);
 INSERT INTO ops.outbox (tenant_id,commit_seq,stream_seq,event_type,evidence_id,status)
     SELECT tenant_id,1,1,'EVIDENCE_ACCEPTED',evidence_id,'DONE' FROM control.erasure_retirement_proofs;
 COMMIT;
@@ -989,8 +994,16 @@ SELECT control.stage_scratch_erasure_checkpoint(h.generation,h.record_no,h.recor
     FROM control.erasure_journal_v2_head h;
 SELECT jsonb_agg(to_jsonb(p) ORDER BY p.ordinal) AS proofs FROM control.erasure_retirement_proofs p \gset
 SELECT jsonb_agg(to_jsonb(j) ORDER BY j.record_no) AS records FROM control.erasure_journal_v2 j \gset
+"#;
+
+// dep: PostgreSQL(role_migration_owner) — apply the signed pair after validating the same cutover.
+const RESTRICTED_RECONCILE: &str = r#"
 SET LOCAL ROLE role_migration_owner;
 SELECT control.stage_scratch_retirements(:'proofs', :'records');
+"#;
+
+// dep: PostgreSQL(role_maintenance) — the original unmodified 0332 replay door.
+const RESTRICTED_REPLAY: &str = r#"
 SET LOCAL ROLE role_maintenance;
 SELECT control.replay_erasure_journal(:'records');
 COMMIT;
@@ -1018,6 +1031,7 @@ fn restricted_credentials_are_sealed_and_checked_in_separate_identities() {
     let binary = env!("CARGO_BIN_EXE_humaux-maintenance");
     let stage = std::env::temp_dir().join(format!("humaux-dr01b-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir(&stage).expect("create disposable handoff directory");
+    let script = [RESTRICTED, RESTRICTED_RECONCILE, RESTRICTED_REPLAY].concat();
     // dep: subprocess(docker) — source, custody, C7 reader and DR run as distinct Unix identities.
     let output = Command::new("docker")
         .args([
@@ -1045,7 +1059,7 @@ fn restricted_credentials_are_sealed_and_checked_in_separate_identities() {
             "bash",
             PG19,
             "-euc",
-            RESTRICTED,
+            &script,
         ])
         .output();
     std::fs::remove_dir_all(&stage).expect("clean disposable handoff directory");

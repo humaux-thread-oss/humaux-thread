@@ -53,16 +53,18 @@ ALTER TABLE control.erasure_retirement_proofs FORCE ROW LEVEL SECURITY;
 ALTER TABLE control.recovered_operation_keys FORCE ROW LEVEL SECURITY;
 ALTER TABLE control.recovered_usage_keys FORCE ROW LEVEL SECURITY;
 
-CREATE POLICY erasure_retirement_proofs_owner ON control.erasure_retirement_proofs
-    TO role_migration_owner USING (true) WITH CHECK (true);
-CREATE POLICY recovered_operation_keys_owner ON control.recovered_operation_keys
-    TO role_migration_owner USING (true) WITH CHECK (true);
-CREATE POLICY recovered_usage_keys_owner ON control.recovered_usage_keys
-    TO role_migration_owner USING (true) WITH CHECK (true);
-CREATE POLICY recovered_operation_keys_read ON control.recovered_operation_keys FOR SELECT
-    TO role_gateway USING (tenant_id = NULLIF(current_setting('humaux.tenant_id', true), '')::uuid);
-CREATE POLICY recovered_usage_keys_read ON control.recovered_usage_keys FOR SELECT
-    TO role_gateway USING (tenant_id = NULLIF(current_setting('humaux.tenant_id', true), '')::uuid);
+CREATE POLICY erasure_retirement_proofs_tenant ON control.erasure_retirement_proofs
+    TO role_migration_owner
+    USING (tenant_id = NULLIF(current_setting('humaux.tenant_id', true), '')::uuid)
+    WITH CHECK (tenant_id = NULLIF(current_setting('humaux.tenant_id', true), '')::uuid);
+CREATE POLICY recovered_operation_keys_tenant ON control.recovered_operation_keys
+    TO role_migration_owner, role_gateway
+    USING (tenant_id = NULLIF(current_setting('humaux.tenant_id', true), '')::uuid)
+    WITH CHECK (tenant_id = NULLIF(current_setting('humaux.tenant_id', true), '')::uuid);
+CREATE POLICY recovered_usage_keys_tenant ON control.recovered_usage_keys
+    TO role_migration_owner, role_gateway
+    USING (tenant_id = NULLIF(current_setting('humaux.tenant_id', true), '')::uuid)
+    WITH CHECK (tenant_id = NULLIF(current_setting('humaux.tenant_id', true), '')::uuid);
 REVOKE ALL ON control.erasure_retirement_proofs, control.recovered_operation_keys,
     control.recovered_usage_keys FROM PUBLIC, role_gateway, role_maintenance, role_private_worker,
     role_consolidation_worker, role_public_worker, role_retrieval_worker, role_batch_issuer,
