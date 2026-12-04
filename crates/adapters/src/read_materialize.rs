@@ -12,6 +12,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use humaux_application::recall_read::{
     CrossBusinessCandidates, CrossBusinessIndexRoute, CrossBusinessIndexedCandidates,
     CrossBusinessLookup, CrossBusinessReference, CrossBusinessReferenceReadPort,
+    RecallServingFrontier,
 };
 use humaux_domain::affect_read::AffectReadFilter;
 use humaux_domain::authority::MemoryId;
@@ -35,7 +36,7 @@ use crate::private_projection_registry::read_private_memory_points_in_txn;
 use crate::read_gate::{
     BACKING_CLOSURE_SQL, ReadAuthorization, readable_memory_ids, visibility_readable,
 };
-use crate::retrieve::{OverlayCandidate, lookup_overlay_in_txn, validate_lookup_token_in_txn};
+use crate::retrieve::{OverlayCandidate, lookup_overlay_in_txn, read_lookup_frontier_in_txn};
 
 type Txn<'c> = sqlx::Transaction<'c, sqlx::Postgres>;
 
@@ -543,10 +544,19 @@ impl CrossBusinessReferenceReadPort for RuntimeDbPool {
     ) -> Result<Option<CrossBusinessIndexedCandidates>, ErrorCode> {
         let mut txn = self.begin_cross_business_read().await?;
         let target = cross_business_lookup_target(&mut txn, lookup).await?;
-        if let Some(token) = route.consistency_token {
+        let frontier = if let Some(token) = route.consistency_token {
             let authorization = lookup.authorization.narrow(lookup.workspace)?;
-            validate_lookup_token_in_txn(&mut txn, token, &authorization, route.family).await?;
-        }
+            read_lookup_frontier_in_txn(
+                &mut txn,
+                token,
+                &authorization,
+                route.family,
+                route.projection_version,
+            )
+            .await?
+        } else {
+            None
+        };
         let Some(target) = target else {
             if route.consistency_token.is_some() {
                 return Err(ErrorCode::ProjectionLag);
@@ -574,6 +584,7 @@ impl CrossBusinessReferenceReadPort for RuntimeDbPool {
             .await
             .map_err(|_| ErrorCode::DependencyUnavailable)?;
         Ok(Some(CrossBusinessIndexedCandidates {
+            frontier,
             point_to_memory: points
                 .into_iter()
                 .filter(|point| sources.contains_key(&point.memory_id.0))
@@ -623,10 +634,17 @@ impl CrossBusinessReferenceReadPort for RuntimeDbPool {
         &self,
         lookup: &CrossBusinessLookup<'_>,
         route: &CrossBusinessIndexRoute<'_>,
-        candidates: &CrossBusinessCandidates,
+        batch: &CrossBusinessIndexedCandidates,
         ranked_ids: &[Uuid],
     ) -> Result<Vec<CrossBusinessReference>, ErrorCode> {
-        self.read_cross_business_ranked(lookup, candidates, ranked_ids, &[], Some(route))
+        let strict = route.consistency_token.map(|token| {
+            let frontier = batch
+                .frontier
+                .clone()
+                .filter(|_| !batch.point_to_memory.is_empty());
+            (token, route.family, frontier)
+        });
+        self.read_cross_business_ranked(lookup, &batch.candidates, ranked_ids, &[], strict)
             .await
     }
 }
@@ -638,10 +656,9 @@ impl RuntimeDbPool {
         candidates: &CrossBusinessCandidates,
         ranked_ids: &[Uuid],
         legacy_ids: &[Uuid],
-        route: Option<&CrossBusinessIndexRoute<'_>>,
+        strict: Option<(&str, &StreamFamily, Option<RecallServingFrontier>)>,
     ) -> Result<Vec<CrossBusinessReference>, ErrorCode> {
         let mut txn = self.begin_cross_business_read().await?;
-        let strict = route.and_then(|route| Some((route.consistency_token?, route.family)));
         let Some(target) = cross_business_lookup_target(&mut txn, lookup)
             .await?
             .filter(|current| current.1 == candidates.target)
@@ -657,8 +674,9 @@ impl RuntimeDbPool {
             .collect();
         let mut sources =
             cross_business_sources_in_txn(&mut txn, lookup, &target, &ranked, legacy_ids).await?;
-        if let Some((token, family)) = strict {
-            let overlay = lookup_overlay_in_txn(&mut txn, token, &target.0, family).await?;
+        if let Some((token, family, frontier)) = strict {
+            let overlay =
+                lookup_overlay_in_txn(&mut txn, token, &target.0, family, frontier).await?;
             let tenant = target.0.tenant_id().0;
             let evidence = dedup(overlay.iter().map(|entry| entry.evidence_id));
             let eligible_evidence =

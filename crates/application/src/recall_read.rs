@@ -437,6 +437,7 @@ pub struct CrossBusinessIndexRoute<'a> {
 pub struct CrossBusinessIndexedCandidates {
     pub candidates: CrossBusinessCandidates,
     pub point_to_memory: BTreeMap<Uuid, Uuid>,
+    pub frontier: Option<RecallServingFrontier>,
 }
 
 pub struct CrossBusinessIndexSearch<'a> {
@@ -489,7 +490,7 @@ pub trait CrossBusinessReferenceReadPort: Send + Sync {
         &self,
         lookup: &CrossBusinessLookup<'_>,
         route: &CrossBusinessIndexRoute<'_>,
-        candidates: &CrossBusinessCandidates,
+        batch: &CrossBusinessIndexedCandidates,
         ranked_ids: &[Uuid],
     ) -> Result<Vec<CrossBusinessReference>, ErrorCode>;
 }
@@ -514,7 +515,7 @@ pub async fn lookup_indexed_cross_business_references(
     };
     if batch.point_to_memory.is_empty() {
         return reader
-            .read_ranked_indexed_references(lookup, &search.route, &batch.candidates, &[])
+            .read_ranked_indexed_references(lookup, &search.route, &batch, &[])
             .await;
     }
     let corpus = sparse_corpus_filter(true, search.text_processing_allowed, &authorization)
@@ -579,7 +580,7 @@ pub async fn lookup_indexed_cross_business_references(
     .filter_map(|hit| hit.memory_id)
     .collect();
     reader
-        .read_ranked_indexed_references(lookup, &search.route, &batch.candidates, &ranked)
+        .read_ranked_indexed_references(lookup, &search.route, &batch, &ranked)
         .await
 }
 

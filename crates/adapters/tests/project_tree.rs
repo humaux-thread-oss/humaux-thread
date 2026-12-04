@@ -995,6 +995,7 @@ mod cross_business_reference {
     struct RankedIndex {
         order: [Uuid; 3],
         published_policy: Option<(String, Uuid)>,
+        advance_checkpoint: Option<(String, Uuid)>,
         dense_hits: Mutex<Vec<RecallPoint>>,
         sparse_hits: Mutex<Vec<RecallPoint>>,
     }
@@ -1083,6 +1084,19 @@ mod cross_business_reference {
                 .await
                 .unwrap();
                 assert_eq!(change.rows_affected(), 1, "one pair policy was changed");
+            }
+            if let Some((dsn, tenant)) = &self.advance_checkpoint {
+                // dep: PostgreSQL(owner) — publish the checkpoint after both candidate legs.
+                let mut db = sqlx::PgConnection::connect(dsn).await.unwrap();
+                let changed = sqlx::query(
+                    "UPDATE projection.stream_checkpoints SET projection_highwater=1
+                       WHERE tenant_id=$1 AND serving",
+                )
+                .bind(tenant)
+                .execute(&mut db)
+                .await
+                .unwrap();
+                assert_eq!(changed.rows_affected(), 1);
             }
             Ok(ranked)
         }
@@ -1214,8 +1228,8 @@ mod cross_business_reference {
         .unwrap();
         tx.execute(
             "INSERT INTO projection.stream_checkpoints
-               (tenant_id,scope_kind,scope_id,domain,projection_kind,projection_version)
-             VALUES ($1,'workspace',$2,'knowledge','ingest','v1')",
+               (tenant_id,scope_kind,scope_id,domain,projection_kind,projection_version,serving)
+             VALUES ($1,'workspace',$2,'knowledge','ingest','v1',true)",
             &[&world.tenant, &world.workspace],
         )
         .unwrap();
@@ -1280,9 +1294,10 @@ mod cross_business_reference {
                     task_id: w.b.task,
                     declared_subjects: &[],
                 };
-                let index = RankedIndex {
+                let mut index = RankedIndex {
                     order: [w.a_practice, w.decoy, w.unrelated],
                     published_policy: None,
+                    advance_checkpoint: None,
                     dense_hits: Mutex::new(Vec::new()),
                     sparse_hits: Mutex::new(Vec::new()),
                 };
@@ -1297,11 +1312,30 @@ mod cross_business_reference {
                     ErrorCode::ProjectionLag,
                     "an eligible write in the authenticated overlay is absent from the candidate batch"
                 );
+                register_point(&mut owner, &w, w.unrelated, w.unrelated);
+                index.advance_checkpoint = Some((db.dsn(), w.tenant));
+                assert_eq!(
+                    search_indexed(&runtime, &pool, &w, &lookup, &index, Some(&token)).unwrap_err(),
+                    ErrorCode::ProjectionLag,
+                    "the later checkpoint cannot certify a batch that missed the eligible write"
+                );
+                assert_eq!(
+                    *index.sparse_hits.lock().unwrap(),
+                    [RecallPoint::Uuid(w.unrelated)],
+                    "the old batch contains only the other eligible practice"
+                );
                 register_point(&mut owner, &w, w.a_practice, w.a_practice);
+                index.advance_checkpoint = None;
                 let results =
                     search_indexed(&runtime, &pool, &w, &lookup, &index, Some(&token)).unwrap();
                 assert_eq!(results[0].excerpt, "verified practice A");
 
+                owner
+                    .execute(
+                        "UPDATE projection.stream_checkpoints SET projection_highwater=0 WHERE tenant_id=$1",
+                        &[&w.tenant],
+                    )
+                    .unwrap();
                 owner
                     .execute(
                         "DELETE FROM ops.outbox WHERE tenant_id=$1 AND stream_seq=1",
@@ -1349,6 +1383,7 @@ mod cross_business_reference {
                 let mut index = RankedIndex {
                     order: [decoy, allowed, other],
                     published_policy: None,
+                    advance_checkpoint: None,
                     dense_hits: Mutex::new(Vec::new()),
                     sparse_hits: Mutex::new(Vec::new()),
                 };
