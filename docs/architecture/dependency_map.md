@@ -804,6 +804,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `control.erasure_journal_v2`
 - reads `control.erasure_journal_v2_head`
 - reads `control.erasure_ledger`
+- reads `control.erasure_replay_checkpoint`
 - reads `control.mcp_connection_policies`
 - reads `control.mcp_connection_rules`
 - reads `control.mcp_group_members`
@@ -1041,6 +1042,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - executes `control.register_reasoning_profile`
 - executes `control.reject_partition_key_update`
 - executes `control.renew_quota_period`
+- executes `control.replay_erasure_journal`
 - executes `control.resolve_user_reasoning_admission`
 - executes `control.retention_policy_approve`
 - executes `control.revoke_api_key`
@@ -3937,6 +3939,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `control.erasure_journal_v2`
 - reads `control.erasure_journal_v2_head`
 - reads `control.erasure_ledger`
+- reads `control.erasure_replay_checkpoint`
 - reads `control.mcp_connection_policies`
 - reads `control.mcp_connection_rules`
 - reads `control.mcp_group_members`
@@ -4174,6 +4177,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - executes `control.register_reasoning_profile`
 - executes `control.reject_partition_key_update`
 - executes `control.renew_quota_period`
+- executes `control.replay_erasure_journal`
 - executes `control.resolve_user_reasoning_admission`
 - executes `control.retention_policy_approve`
 - executes `control.revoke_api_key`
@@ -7050,6 +7054,17 @@ read by:
 
 written by:
 - (no process): `gateway::tests::mcp_forget`
+- (no process): `maintenance::tests::restore_erasure`
+
+executed by:
+
+### `control.erasure_replay_checkpoint`
+read by:
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+- (no process): `maintenance::tests::restore_erasure`
 
 executed by:
 
@@ -8012,6 +8027,7 @@ written by:
 
 executed by:
 - (no process): `gateway::tests::mcp_forget`
+- (no process): `maintenance::tests::restore_erasure`
 - (no process): `private-worker::tests::distill_hop_e2e`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
@@ -8343,6 +8359,16 @@ executed by:
 - process(humaux-private-worker): `adapters::quota_repo`
 - process(humaux-public-worker): `adapters::quota_repo`
 - process(humaux-retrieval-worker): `adapters::quota_repo`
+
+### `control.replay_erasure_journal`
+read by:
+
+written by:
+
+executed by:
+- (no process): `maintenance::tests::restore_erasure`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
 
 ### `control.repositories`
 read by:
@@ -11335,6 +11361,7 @@ written by:
 
 executed by:
 - (no process): `gateway::tests::mcp_forget`
+- (no process): `maintenance::tests::restore_erasure`
 
 ### `private.distill_output_live`
 read by:
@@ -11411,6 +11438,7 @@ read by:
 - (no process): `adapters::tests::note_put`
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::mcp_gateway`
+- (no process): `maintenance::tests::restore_erasure`
 - process(cargo-xtask): `adapters::contribution_reasoner`
 - process(cargo-xtask): `adapters::distill_repo`
 - process(cargo-xtask): `adapters::postgres`
@@ -11480,6 +11508,7 @@ written by:
 - (no process): `consolidation-worker::tests::derived_dispatch_e2e`
 - (no process): `consolidation-worker::tests::run_once_e2e`
 - (no process): `maintenance::tests::partitions`
+- (no process): `maintenance::tests::restore_erasure`
 - (no process): `private-worker::tests::derived_dispatch_e2e`
 - (no process): `private-worker::tests::distill_hop_e2e`
 - process(cargo-xtask): `adapters::consolidate_repo`
@@ -11579,6 +11608,7 @@ read by:
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::oauth_flow`
 - (no process): `gateway::tests::read_decoupling`
+- (no process): `maintenance::tests::restore_erasure`
 - (no process): `private-worker::tests::m29_attribution_e2e`
 - process(cargo-xtask): `adapters::attribution_repo`
 - process(cargo-xtask): `adapters::consolidation_reasoner`
@@ -12761,12 +12791,14 @@ executed by:
 ### `private.memory_version_anchors`
 read by:
 - (no process): `gateway::tests::mcp_forget`
+- (no process): `maintenance::tests::restore_erasure`
 - (no process): `private-worker::tests::distill_hop_e2e`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
 - (no process): `gateway::tests::mcp_forget`
+- (no process): `maintenance::tests::restore_erasure`
 
 executed by:
 
@@ -12997,6 +13029,14 @@ executed by:
 - (no process): `gateway::tests::mcp_forget`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
+
+### `private.r86_replay_refuse_late`
+read by:
+
+written by:
+
+executed by:
+- (no process): `maintenance::tests::restore_erasure`
 
 ### `private.read_continuity_project_storage_v1`
 read by:
@@ -15755,12 +15795,15 @@ executed by:
 
 ### `subprocess(pg_ctl)`
 - `maintenance::export`
+- `maintenance::tests::restore_erasure`
 
 ### `subprocess(pg_dump)`
 - `maintenance::export`
+- `maintenance::tests::restore_erasure`
 
 ### `subprocess(pg_restore)`
 - `maintenance::export`
+- `maintenance::tests::restore_erasure`
 
 ### `subprocess(ps)`
 - `maintenance::throwaway`
