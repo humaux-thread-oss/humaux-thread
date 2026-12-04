@@ -1,4 +1,4 @@
-"""ADR-0142 startup and retirement bridge for H-01 through H-03."""
+"""ADR-0142 startup and retirement bridge for registered native hooks."""
 
 import argparse
 from datetime import datetime, timezone
@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from uuid import UUID
 
-from package import HOSTS, POLICY_PATH, Refused, active_profile, compose, digest, encode
+from package import HOSTS, POLICY_PATH, Refused, active_profile, compose, digest, encode, hook_text
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -104,30 +104,33 @@ def post(endpoint, bearer, body, *, timeout=5):
 
 def session_start(event, plan, bearer):
     host = plan["host"]
-    kind = event["hook_event_name"]
-    registration = HOSTS.get(host)
-    if registration is None or kind not in registration["events"].values():
+    registration = HOSTS.get(host, {})
+    events = registration.get("events", {})
+    fields = registration.get("input")
+    kind = event.get(fields["event"] if fields else "hook_event_name")
+    if kind not in events.values():
         raise Refused("unsupported session event")
-    if not event["session_id"]:
+    session = event.get(fields["session"] if fields else "session_id")
+    if not isinstance(session, str) or not session:
         raise Refused("missing host session")
     receipt = {
         "mode": "native",
         **launch_identity(plan),
-        "host_session_sha256": digest(event["session_id"].encode()),
+        "host_session_sha256": digest(session.encode()),
         "hook_event_name": kind,
     }
     bind = registration.get("bind", {})
     header = bind.get("bind_header")
     if header is not None:
         receipt.update(hook_binding(plan, header))
-    if kind == registration["events"]["start"]:
-        receipt["source"] = event["source"]
-        if event["source"] != "startup":
-            return None, {**receipt, "status": "event_omitted"}
     state = Path(plan["receipt_path"] + ".registration-" + receipt["host_session_sha256"])
+    if kind == events["start"]:
+        receipt["source"] = event.get("source", "startup") if fields else event["source"]
+        if receipt["source"] != "startup" or (fields and state.exists()):
+            return None, {**receipt, "status": "event_omitted"}
     binding = digest(encode([host, plan["endpoint"], plan["claim"]]))
     try:
-        if kind == registration["events"]["end"]:
+        if kind == events.get("end"):
             status = retire(plan, bearer, state, binding)
             return None, {**receipt, "status": status}
         wire, details = start(event, plan, bearer, state, binding, receipt["launch_sha256"],
@@ -136,8 +139,7 @@ def session_start(event, plan, bearer):
         error.close()
         return None, {**receipt, "status": "http_refused", "http_status": error.code}
     if wire is not None and "bind_header_sha256" in receipt:
-        output = registration["output"]
-        text = json.loads(wire)[output["container"]][output["context"]]
+        text = hook_text(host, wire)
         if registration["witness"].get("escape_angles"):
             receipt["bind_frame_sha256"] = details["model_template_sha256"]
         else:
@@ -213,8 +215,7 @@ def read_package(plan, bearer, base, policy, budget, launch_sha256, state, bindi
         result.update(context_generation=read_receipt["context_generation"],
                       bind_expires_unix_ns=int(expiry.timestamp() * 1_000_000_000))
     if wire is not None:
-        output = HOSTS[plan["host"]]["output"]
-        text = json.loads(wire)[output["container"]][output["context"]]
+        text = hook_text(plan["host"], wire)
         result["additional_context_sha256"] = digest(text.encode())
     return wire, result
 

@@ -33,6 +33,30 @@
       "wrapper": "hook_context", "escape_angles": true, "record_unbound_frames": true
     }
   },
+  "H-04": {
+    "events": {"start": "SessionStart"},
+    "input": {"event": "hookEventName", "session": "conversationId"},
+    "output": {"steps": "injectSteps", "context": "userMessage"},
+    "witness": {
+      "protocol": "gemini-sse", "messages": "contents", "parts": "parts", "role": "user",
+      "prefix": "<USER_REQUEST>\n", "suffix": "\n</USER_REQUEST>",
+      "model_tail": "\n<ADDITIONAL_METADATA>\nThe current local time is: 0000-00-00T00:00:00+00:00.\n</ADDITIONAL_METADATA>",
+      "record_unbound_frames": true
+    }
+  },
+  "H-07": {
+    "mode": "explicit",
+    "bind_candidate": {"session_field": "x-grok-session-id"}
+  },
+  "H-10": {
+    "events": {"start": "SessionStart"},
+    "output": {"container": "hookSpecificOutput", "event": "hookEventName", "context": "additionalContext"},
+    "witness": {
+      "protocol": "/v1/chat/completions", "messages": "messages", "parts": "content", "text_type": "text",
+      "role": "user", "prefix": "<system-reminder>\nSessionStart hook additional context: \n#1\n",
+      "suffix": "\n</system-reminder>", "string_content": true, "record_unbound_frames": true
+    }
+  },
   "H-11": {
     "events": {"start": "SessionStart", "end": "SessionEnd"},
     "cwd_env": "CODEBUDDY_PROJECT_DIR",

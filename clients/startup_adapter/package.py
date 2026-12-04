@@ -40,16 +40,21 @@ def reference_text(title, items):
 
 
 def hook_frames(host, text):
-    registration = HOSTS.get(host)
-    if registration is None:
+    registration = HOSTS.get(host, {})
+    if "output" not in registration:
         raise Refused("unsupported startup host")
     output, witness = registration["output"], registration["witness"]
-    wire = encode({output["container"]: {
-        output["event"]: registration["events"]["start"], output["context"]: text,
-    }}) + b"\n"
+    if steps := output.get("steps"):
+        wire = encode({steps: [{output["context"]: text}]}) + b"\n"
+    else:
+        wire = encode({output["container"]: {
+            output["event"]: registration["events"]["start"], output["context"]: text,
+        }}) + b"\n"
     if witness.get("escape_angles"):
         text = text.replace("<", "&lt;").replace(">", "&gt;")
-    if wrapper := witness.get("wrapper"):
+    if "prefix" in witness:
+        model = (witness["prefix"] + text + witness["suffix"] + witness.get("model_tail", "")).encode()
+    elif wrapper := witness.get("wrapper"):
         padding = witness.get("padding", "")
         model = f"<{wrapper}>{padding}{text}{padding}</{wrapper}>".encode()
     else:
@@ -60,6 +65,15 @@ def hook_frames(host, text):
             message["type"] = witness["message_type"]
         model = encode(message)
     return wire, model
+
+
+def hook_text(host, wire):
+    output = HOSTS[host]["output"]
+    payload = json.loads(wire)
+    if steps := output.get("steps"):
+        (step,) = payload[steps]
+        return step[output["context"]]
+    return payload[output["container"]][output["context"]]
 
 
 def compose(base, base_status, reference, read_receipt, *, server_clipped, policy, host):
@@ -86,7 +100,7 @@ def compose(base, base_status, reference, read_receipt, *, server_clipped, polic
     if token_limit <= 0:
         receipt["status"] = "no_budget"
         return base, None, receipt
-    if host not in HOSTS:
+    if "output" not in HOSTS.get(host, {}):
         receipt["status"] = "budget_unknown"
         return base, None, receipt
 

@@ -120,6 +120,19 @@ class HookTransport(unittest.TestCase):
                 self.assertEqual(calls[2]["registration"], calls[1]["registration"])
                 self.assertEqual(calls[0]["claim"], self.plan["claim"])
 
+    def test_antigravity_receipt_matches_native_context(self):
+        plan = {**self.plan, "host": "H-04"}
+        event = {"hookEventName": "SessionStart", "conversationId": str(uuid4()), "cwd": str(self.root)}
+        wire, receipt = session_start(event, plan, "dummy-key")
+        context = json.loads(wire)["injectSteps"][0]["userMessage"]
+        self.assertIn("nonce-b8d31", context)
+        self.assertEqual(receipt["additional_context_sha256"], digest(context.encode()))
+        self.assertEqual(receipt["sequence"], 37)
+        self.assertEqual([message["operation"] for _, _, message in self.server.calls], ["begin", "read"])
+        wire, resumed = session_start(event, plan, "dummy-key")
+        self.assertEqual((wire, resumed["status"]), (None, "event_omitted"))
+        self.assertEqual([message["operation"] for _, _, message in self.server.calls], ["begin", "read"])
+
     def test_codebuddy_missing_cwd_uses_registered_environment(self):
         del self.event["cwd"]
         plan = {**self.plan, "host": "H-11"}
@@ -246,6 +259,30 @@ class GeminiHookFrames(unittest.TestCase):
         self.assertEqual(model, b"<hook_context>\n&lt;humaux-reference-data&gt;\n{}\n"
                                 b"&lt;/humaux-reference-data&gt;\n</hook_context>")
 
+    def test_antigravity_native_hook_output(self):
+        context = "\n<humaux-reference-data>\n{}\n</humaux-reference-data>\n"
+        wire, model = hook_frames("H-04", context)
+        self.assertEqual(json.loads(wire), {"injectSteps": [{"userMessage": context}]})
+        self.assertTrue(model.startswith(f"<USER_REQUEST>\n{context}\n</USER_REQUEST>".encode()))
+
+    def test_antigravity_resume_and_pre_invocation_do_not_read(self):
+        with tempfile.TemporaryDirectory() as root:
+            conversation = str(uuid4())
+            plan = {"host": "H-04", "host_build": "1.5.24", "endpoint": "unused",
+                    "claim": {"session_id": str(uuid4())},
+                    "receipt_path": str(Path(root) / "hooks.jsonl")}
+            event = {"hookEventName": "SessionStart", "conversationId": conversation}
+            with patch("session_start.start", return_value=(None, {"status": "no_hits"})) as start:
+                _, receipt = session_start(event, plan, None)
+                self.assertEqual(receipt["host_session_sha256"], digest(conversation.encode()))
+                self.assertEqual(receipt["source"], "startup")
+                Path(plan["receipt_path"] + ".registration-" + digest(conversation.encode())).touch()
+                wire, resumed = session_start(event, plan, None)
+                self.assertEqual((wire, resumed["status"]), (None, "event_omitted"))
+                with self.assertRaisesRegex(Refused, "unsupported session event"):
+                    session_start({**event, "hookEventName": "PreInvocation"}, plan, None)
+                start.assert_called_once()
+
 
 class ChatHookFrames(unittest.TestCase):
     def assert_native_hook(self, host):
@@ -266,3 +303,18 @@ class ChatHookFrames(unittest.TestCase):
 
     def test_kimi_native_hook_output(self):
         self.assert_native_hook("H-12")
+
+    def test_zcode_native_hook_output(self):
+        context = "\n<humaux-reference-data>\n{}\n</humaux-reference-data>\n"
+        wire, model = hook_frames("H-10", context)
+        self.assertEqual(json.loads(wire), {"hookSpecificOutput": {
+            "hookEventName": "SessionStart", "additionalContext": context,
+        }})
+        self.assertEqual(model.decode(), "<system-reminder>\nSessionStart hook additional context: "
+                                         f"\n#1\n{context}\n</system-reminder>")
+
+    def test_grok_explicit_mode_refuses_native_hook_output(self):
+        with self.assertRaisesRegex(Refused, "unsupported startup host"):
+            hook_frames("H-07", "synthetic context")
+        with self.assertRaisesRegex(Refused, "unsupported session event"):
+            session_start({"hook_event_name": "SessionStart"}, {"host": "H-07"}, None)
