@@ -150,9 +150,10 @@ jobs:
       - name: Verify host model recorder over loopback
         run: |
           docker run --rm --network none --read-only --tmpfs /tmp \
-            --mount "type=bind,src=$PWD/deploy/host-e2e,dst=/host-e2e,readonly" \
+            --mount "type=bind,src=$PWD/deploy/host-e2e,dst=/repo/deploy/host-e2e,readonly" \
+            --mount "type=bind,src=$PWD/config/startup_hosts.json,dst=/repo/config/startup_hosts.json,readonly" \
             python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7 \
-            python -B -m unittest discover -v -s /host-e2e
+            python -B -m unittest discover -v -s /repo/deploy/host-e2e
 
       - name: Verify startup adapter framing and signed lifecycle
         run: |
