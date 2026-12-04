@@ -2,7 +2,7 @@ migration_id = "0336_cross_business_reference"
 class = "EXPAND_CONTRACT"
 precheck = """
 SELECT to_regclass('private.cross_business_pair_policy') IS NULL
-   AND to_regclass('private.project_channels') IS NOT NULL
+   AND to_regclass('private.project_facets') IS NOT NULL
    AND to_regclass('private.memory_applicability') IS NOT NULL
    AND to_regprocedure('private.memory_in_project(uuid,uuid,uuid)') IS NOT NULL
    AS precheck_ok

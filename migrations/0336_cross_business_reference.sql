@@ -101,9 +101,10 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog AS $$
     WHERE m.tenant_id = p_tenant AND m.memory_id = ANY(p_candidates) AND m.memory_type = 'PROCEDURE'
   ), projects AS MATERIALIZED (
     SELECT p.project_id, p.workspace_id, p.lifecycle_state,
-           c.channel_key
+           c.value AS channel_key
     FROM private.continuity_projects p
-    LEFT JOIN private.project_channels c USING (tenant_id, project_id)
+    LEFT JOIN private.project_facets c ON c.tenant_id = p.tenant_id AND c.project_id = p.project_id
+      AND c.kind = 'CHANNEL'
     WHERE p.tenant_id = p_tenant AND EXISTS (SELECT 1 FROM candidates)
   ), links AS MATERIALIZED (
     SELECT c.memory_id, p.project_id FROM candidates c CROSS JOIN projects p
