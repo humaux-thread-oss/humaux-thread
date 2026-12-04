@@ -772,6 +772,7 @@ impl Replay {
             ],
         )
         .map_err(|_| fail("cannot stage independent scratch erasure checkpoints"))?;
+        // dep: PostgreSQL(role_maintenance) — ADR-0121 D-E replays with the production door's role.
         txn.batch_execute("SET LOCAL ROLE role_maintenance")
             .map_err(|_| fail("cannot assume scratch maintenance role"))?;
         let row = txn

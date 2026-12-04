@@ -200,6 +200,7 @@ grep -q 'B7' "$root/publish-out"
 assert_previous
 "#;
 
+// dep: PostgreSQL(role_gateway) — confirm the synthetic request under its original scope.
 const RESTRICTED: &str = r#"
 root=$(mktemp -d /tmp/dr01b.XXXXXX)
 chmod 755 "$root"
@@ -815,14 +816,14 @@ SET LOCAL ROLE role_gateway;
 SELECT control.deletion_request_accept(:'request',decode(repeat('ab',32),'hex'),'memory.forget',
    decode(:'digest','hex'),'aaaaaaaa-2000-4000-8000-000000000001','aaaaaaaa-3000-4000-8000-000000000001');
 COMMIT;
-CREATE TABLE public.scratch_saved_replay AS TABLE control.erasure_journal_v2;
-DELETE FROM control.erasure_journal_v2;
 SQL
+psql -Xqv ON_ERROR_STOP=1 -c 'COPY control.erasure_journal_v2 TO STDOUT' > "$root/saved-replay"
+psql -Xqv ON_ERROR_STOP=1 -c 'DELETE FROM control.erasure_journal_v2'
 refuse 'journal chain or confirmation inventory is unproved' publish
 test "$(readlink "$root/publication/current")" = "$(basename "$previous")"
 test ! -e "$selected/VERIFIED"
 test "$(cat "$previous/VERIFIED")" = "$previous_pin"
-psql -Xqv ON_ERROR_STOP=1 -c 'INSERT INTO control.erasure_journal_v2 SELECT * FROM public.scratch_saved_replay'
+psql -Xqv ON_ERROR_STOP=1 -c 'COPY control.erasure_journal_v2 FROM STDIN' < "$root/saved-replay"
 cat > "$root/bin/pg_ctl" <<'SH'
 #!/bin/bash
 set -e
