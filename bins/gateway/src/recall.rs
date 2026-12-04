@@ -589,6 +589,25 @@ pub(crate) struct StartupReferenceRequest {
     pub host_transport: bool,
 }
 
+impl StartupReferenceRequest {
+    fn limits(&self) -> (usize, usize, Option<usize>) {
+        let max_items = startup_budget_policy().max_items;
+        let item_limit = self.reference.max_items.unwrap_or(max_items).min(max_items);
+        let mut byte_limit = self
+            .reference
+            .max_bytes
+            .unwrap_or(STARTUP_MAX_BYTES)
+            .min(STARTUP_MAX_BYTES);
+        if self.expected_target.is_none() {
+            byte_limit = byte_limit.min(self.remaining_tokens.saturating_mul(4) as usize);
+        }
+        let host_limit = self
+            .host_transport
+            .then_some(self.remaining_tokens as usize);
+        (item_limit, byte_limit, host_limit)
+    }
+}
+
 pub(crate) async fn startup_reference(
     reads: ContextRecallReadWiring,
     runtime: Option<Arc<SemanticRecallRuntime>>,
@@ -597,22 +616,13 @@ pub(crate) async fn startup_reference(
     bootstrap: ContextBootstrap,
     input: StartupReferenceRequest,
 ) -> Result<StartupReferenceSection, &'static str> {
+    let (item_limit, byte_limit, host_limit) = input.limits();
     let StartupReferenceRequest {
         reference: requested,
         task_id,
-        remaining_tokens,
         expected_target,
-        host_transport,
+        ..
     } = input;
-    let max_items = startup_budget_policy().max_items;
-    let item_limit = requested.max_items.unwrap_or(max_items).min(max_items);
-    let mut byte_limit = requested
-        .max_bytes
-        .unwrap_or(STARTUP_MAX_BYTES)
-        .min(STARTUP_MAX_BYTES);
-    if expected_target.is_none() {
-        byte_limit = byte_limit.min(remaining_tokens.saturating_mul(4) as usize);
-    }
     let section = json!({"title": "参考", "items": []});
     let framing_bytes = json!({"reference": &section}).to_string().len();
     if item_limit == 0 || byte_limit <= framing_bytes {
@@ -693,7 +703,6 @@ pub(crate) async fn startup_reference(
     })
     .await
     .map_err(|_| "reference_timeout")??;
-    let host_limit = host_transport.then_some(remaining_tokens as usize);
     render_startup_items(
         recalled,
         section,

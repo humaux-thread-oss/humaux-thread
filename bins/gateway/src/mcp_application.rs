@@ -1439,14 +1439,7 @@ impl GatewayMcpApplication {
         authority: StartupAuthority<'_>,
     ) -> Result<StartupRead, ErrorCode> {
         let (operation, raw_arguments, value) = self.validated(ToolName::Context, arguments)?;
-        if value.as_object().is_none_or(|fields| {
-            fields
-                .keys()
-                .any(|key| !matches!(key.as_str(), "workspace_id" | "task_id" | "reference"))
-        }) {
-            return Err(ErrorCode::InvalidInput);
-        }
-        let workspace = workspace(&value)?;
+        let workspace = startup_read_workspace(&value)?;
         let task = value
             .get("task_id")
             .and_then(Value::as_str)
@@ -3671,6 +3664,17 @@ impl RememberPutWire {
             project_id: raw.project_id.map(ProjectId),
         })
     }
+}
+
+fn startup_read_workspace(value: &Value) -> Result<Option<WorkspaceId>, ErrorCode> {
+    if value.as_object().is_none_or(|fields| {
+        fields
+            .keys()
+            .any(|key| !matches!(key.as_str(), "workspace_id" | "task_id" | "reference"))
+    }) {
+        return Err(ErrorCode::InvalidInput);
+    }
+    workspace(value)
 }
 
 fn workspace(value: &Value) -> Result<Option<WorkspaceId>, ErrorCode> {
