@@ -204,6 +204,9 @@ impl Recovery {
         {
             return Err(fail("recovery source cursor or artifact inventory differs"));
         }
+        if !observed["retained"].is_empty() {
+            return Err(fail("outside recoverable copy lacks a verified replay path"));
+        }
         let artifacts = self.artifacts()?;
         for (id, digest) in observed.values().flatten() {
             if !artifacts.get(id).is_some_and(|artifact| {
