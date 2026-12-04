@@ -1225,6 +1225,7 @@ mod cross_business_reference {
                     ErrorCode::Forbidden,
                     "unknown task cannot look like an authorized empty result"
                 );
+                // dep: PostgreSQL(role_gateway) — install the verified policy before ranking.
                 let mut gateway = Client::connect(&dsn, NoTls).unwrap();
                 w.set_policy(&mut gateway, w.session, &"a".repeat(64), false)
                     .unwrap();
