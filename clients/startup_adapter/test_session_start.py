@@ -10,7 +10,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from package import Refused, activate, digest, encode, hook_frames, publish_test
-from session_start import session_start
+from session_start import launch_environment, session_start, write_receipt
 from test_adapter import BASE, CONTRACT, item, read_input
 
 
@@ -198,6 +198,42 @@ class HookTransport(unittest.TestCase):
         with self.assertRaisesRegex(Refused, "read receipt differs"):
             session_start(self.event, self.plan, "dummy-key")
         self.assertEqual(len(self.server.calls), 2)
+
+    def test_launcher_and_hook_register_both_hosts(self):
+        for host, env_name, origin_name, path in (
+            ("H-03", "GEMINI_CLI_CUSTOM_HEADERS", "GOOGLE_GEMINI_BASE_URL", ""),
+            ("H-11", "CODEBUDDY_CUSTOM_HEADERS", "CODEBUDDY_BASE_URL", "/v1"),
+        ):
+            with self.subTest(host=host):
+                receipt_path = self.plan["receipt_path"] + host
+                plan = {**self.plan, "host": host, "receipt_path": receipt_path}
+                inherited = {origin_name: f"http://127.0.0.1:8123{path}", env_name: "X-Humaux-Launch: user supplied"}
+                env = launch_environment(plan, inherited)
+                token = env[env_name].split(": ", 1)[1]
+                self.assertRegex(token, r"^[0-9a-f]{32}$")
+                issued_file = Path(receipt_path + ".launch")
+                issued = json.loads(issued_file.read_bytes())
+                with patch.dict(os.environ, inherited, clear=True):
+                    with self.assertRaisesRegex(Refused, "launcher header"):
+                        session_start(self.event, plan, "dummy-key")
+                with patch.dict(os.environ, env, clear=True):
+                    wire, receipt = session_start(self.event, plan, "dummy-key")
+                    write_receipt(receipt_path, receipt)
+                registered = Path(receipt_path + ".binding")
+                hook = json.loads(registered.read_bytes())
+                self.assertEqual(hook, json.loads(Path(receipt_path).read_bytes()))
+                self.assertEqual(hook["bind_header_sha256"], issued["bind_header_sha256"])
+                self.assertEqual(hook["bind_header_sha256"], digest(token.encode()))
+                self.assertEqual(hook["host_session_sha256"], digest(self.event["session_id"].encode()))
+                self.assertEqual((hook["sequence"], hook["context_generation"]), (37, 0))
+                self.assertNotIn(token, registered.read_text() + issued_file.read_text())
+                context = json.loads(wire)["hookSpecificOutput"]["additionalContext"]
+                if host == "H-03":
+                    escaped = context.replace("<", "&lt;").replace(">", "&gt;")
+                    frame = f"<hook_context>{escaped}</hook_context>"
+                else:
+                    frame = f'<system-reminder data-role="hook">{context.strip()}</system-reminder>'
+                self.assertEqual(hook["bind_frame_sha256"], digest(frame.encode()))
 
 
 class GeminiHookFrames(unittest.TestCase):

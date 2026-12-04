@@ -5,6 +5,9 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import re
+import secrets
+import stat
 import sys
 import time
 from urllib.error import HTTPError
@@ -18,6 +21,64 @@ from package import HOSTS, POLICY_PATH, Refused, active_profile, compose, digest
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, *_args, **_kwargs):
         return None
+
+
+def private_json(path):
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as source:
+        info = os.fstat(source.fileno())
+        if info.st_uid != os.getuid() or not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077:
+            raise Refused("untrusted startup file")
+        return json.load(source)
+
+
+def write_private_json(path, value):
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    with os.fdopen(os.open(path, flags, 0o600), "wb") as output:
+        output.write(encode(value) + b"\n")
+
+
+def launch_identity(plan):
+    return {
+        "host": plan["host"], "host_build": plan["host_build"],
+        "launch_sha256": digest(UUID(plan["claim"]["session_id"]).bytes),
+    }
+
+
+def launch_environment(plan, inherited):
+    binding = HOSTS[plan["host"]].get("bind_header")
+    if binding is None:
+        return inherited
+    endpoint = urlsplit(inherited.get(binding["origin_env"], ""))
+    if (endpoint.scheme != "http" or endpoint.hostname != "127.0.0.1" or not endpoint.port
+            or endpoint.netloc != f"127.0.0.1:{endpoint.port}" or endpoint.path != binding["origin_path"]
+            or endpoint.query or endpoint.fragment):
+        raise Refused("binding requires an isolated loopback model endpoint")
+    receipts = Path(plan["receipt_path"])
+    directory = receipts.parent.stat()
+    if (not receipts.is_absolute() or directory.st_uid != os.getuid() or directory.st_mode & 0o077
+            or receipts.exists()):
+        raise Refused("binding requires a fresh private receipt path")
+    token = secrets.token_hex(16)
+    write_private_json(plan["receipt_path"] + ".launch", {
+        **launch_identity(plan), "bind_header_sha256": digest(token.encode()),
+    })
+    return {**inherited, binding["env"]: f'{binding["name"]}: {token}'}
+
+
+def hook_binding(plan, binding):
+    try:
+        issued = private_json(plan["receipt_path"] + ".launch")
+    except FileNotFoundError:
+        return {}
+    prefix = binding["name"] + ": "
+    value = os.environ.get(binding["env"], "")
+    token = value.removeprefix(prefix)
+    if not value.startswith(prefix) or not re.fullmatch(r"[0-9a-f]{32}", token):
+        raise Refused("missing launcher header")
+    correlation = {"bind_header_sha256": digest(token.encode())}
+    if issued != {**launch_identity(plan), **correlation}:
+        raise Refused("header differs from launcher")
+    return correlation
 
 
 def post(endpoint, bearer, body, *, timeout=5):
@@ -51,12 +112,13 @@ def session_start(event, plan, bearer):
         raise Refused("missing host session")
     receipt = {
         "mode": "native",
-        "host": host,
-        "host_build": plan["host_build"],
+        **launch_identity(plan),
         "host_session_sha256": digest(event["session_id"].encode()),
-        "launch_sha256": digest(UUID(plan["claim"]["session_id"]).bytes),
         "hook_event_name": kind,
     }
+    header = registration.get("bind_header")
+    if header is not None:
+        receipt.update(hook_binding(plan, header))
     if kind == registration["events"]["start"]:
         receipt["source"] = event["source"]
         if event["source"] != "startup":
@@ -67,14 +129,24 @@ def session_start(event, plan, bearer):
         if kind == registration["events"]["end"]:
             status = retire(plan, bearer, state, binding)
             return None, {**receipt, "status": status}
-        wire, details = start(event, plan, bearer, state, binding, receipt["launch_sha256"])
+        wire, details = start(event, plan, bearer, state, binding, receipt["launch_sha256"],
+                             header_bound="bind_header_sha256" in receipt)
     except HTTPError as error:
         error.close()
         return None, {**receipt, "status": "http_refused", "http_status": error.code}
+    if wire is not None and "bind_header_sha256" in receipt:
+        output = registration["output"]
+        text = json.loads(wire)[output["container"]][output["context"]]
+        if registration["witness"].get("escape_angles"):
+            receipt["bind_frame_sha256"] = details["model_template_sha256"]
+        else:
+            wrapper = header["wrapper"]
+            frame = f"<{wrapper}>{text.strip()}</{wrapper.split()[0]}>"
+            receipt["bind_frame_sha256"] = digest(frame.encode())
     return wire, {**receipt, **details}
 
 
-def start(event, plan, bearer, state, binding, launch_sha256):
+def start(event, plan, bearer, state, binding, launch_sha256, *, header_bound):
     cwd = event.get("cwd")
     if "cwd" not in event:
         cwd_env = HOSTS[plan["host"]].get("cwd_env")
@@ -97,11 +169,13 @@ def start(event, plan, bearer, state, binding, launch_sha256):
     )
     if active is None or not bearer:
         raise Refused("missing startup authority")
-    wire, details = read_package(plan, bearer, base, policy, budget, launch_sha256, state, binding)
+    wire, details = read_package(
+        plan, bearer, base, policy, budget, launch_sha256, state, binding, header_bound=header_bound,
+    )
     return wire, {**details, "profile_sha256": active["artifact_sha256"]}
 
 
-def read_package(plan, bearer, base, policy, budget, launch_sha256, state, binding):
+def read_package(plan, bearer, base, policy, budget, launch_sha256, state, binding, *, header_bound):
     def call(operation, **fields):
         return post(plan["endpoint"], bearer, {"operation": operation, "claim": plan["claim"], **fields})
 
@@ -134,6 +208,9 @@ def read_package(plan, bearer, base, policy, budget, launch_sha256, state, bindi
         read_request_id=read_receipt["request_id"], sequence=read_receipt["sequence"],
         package_sha256=read_receipt["package_sha256"], read_slot_sha256=package["read_slot_sha256"],
     )
+    if header_bound and wire is not None:
+        result.update(context_generation=read_receipt["context_generation"],
+                      bind_expires_unix_ns=int(expiry.timestamp() * 1_000_000_000))
     if wire is not None:
         output = HOSTS[plan["host"]]["output"]
         text = json.loads(wire)[output["container"]][output["context"]]
@@ -163,16 +240,26 @@ def retire(plan, bearer, state, binding):
 
 
 def write_receipt(path, receipt):
+    receipt = {**receipt, "hook_finished_unix_ns": time.time_ns()}
+    if "bind_frame_sha256" in receipt:
+        write_private_json(path + ".binding", receipt)
     flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW
     with os.fdopen(os.open(path, flags, 0o600), "ab") as output:
-        output.write(encode({**receipt, "hook_finished_unix_ns": time.time_ns()}) + b"\n")
+        output.write(encode(receipt) + b"\n")
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--plan", type=Path, required=True)
+    parser.add_argument("--launch", nargs=argparse.REMAINDER, metavar="COMMAND")
     args = parser.parse_args()
     try:
+        if args.launch is not None:
+            if not args.launch:
+                parser.error("--launch requires a host command")
+            plan = private_json(args.plan)
+            os.chdir(plan["cwd"])
+            os.execvpe(args.launch[0], args.launch, launch_environment(plan, os.environ))
         with args.plan.open("rb") as plan_file:
             info = os.fstat(plan_file.fileno())
             if info.st_uid != os.getuid() or info.st_mode & 0o022:
@@ -182,6 +269,8 @@ def main():
         wire, receipt = session_start(event, plan, os.environ.get("HUMAUX_STARTUP_OAUTH_BEARER"))
         write_receipt(plan["receipt_path"], receipt)
     except (KeyError, TypeError, ValueError, OSError, OverflowError):
+        if args.launch is not None:
+            raise SystemExit("Humaux host launch refused") from None
         print("Humaux session hook refused", file=sys.stderr)
         return
     if wire is not None:

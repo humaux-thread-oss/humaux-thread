@@ -4,7 +4,9 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
+import time
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
 from model_recorder import CHAT, HOSTS, MESSAGES, RESPONSES, Recorder, read_scenario, startup_delivery, startup_frames
@@ -16,14 +18,14 @@ RESULT = "synthetic context result"
 GEMINI_PATH = "/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse"
 
 
-def post(server, path, request):
+def post(server, path, request, headers=None):
     raw = (json.dumps(request, indent=2) + "\n").encode()
     client = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
     try:
         client.request("POST", path, raw, {
             "Content-Type": "application/json", "aUtHoRiZaTiOn": "Bearer fixture",
             "X-Api-Key": "fixture", "X-Goog-Api-Key": "fixture", "Cookie": "fixture",
-            "X-fixture": "preserved",
+            "X-fixture": "preserved", **(headers or {}),
         })
         reply = client.getresponse()
         status, media, data = reply.status, reply.getheader("Content-Type"), reply.read()
@@ -538,6 +540,135 @@ class ChatStartupRecorderTest(unittest.TestCase):
 
     def test_kimi_unbound_chat(self):
         self.assert_unbound("H-12")
+
+
+class HeaderBindingTest(unittest.TestCase):
+    def setUp(self):
+        work = TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.receipts = Path(work.name) / "hooks.jsonl"
+        self.evidence = Path(work.name) / "model"
+        self.token = uuid4().hex
+        self.header = "X-Humaux-Launch"
+        self.header_sha = self.sha(self.token)
+        self.session = self.sha("native-session")
+        self.launch = {"host": "H-03", "host_build": "fixture", "launch_sha256": self.sha("launch"),
+                       "bind_header_sha256": self.header_sha}
+        self.gemini_frame = ("<hook_context>\n&lt;humaux-reference-data&gt;\n{}\n"
+                             "&lt;/humaux-reference-data&gt;\n</hook_context>")
+        self.chat_frame = ('<system-reminder data-role="hook"><humaux-reference-data>\n{}\n'
+                           '</humaux-reference-data></system-reminder>')
+
+    @staticmethod
+    def sha(value):
+        return hashlib.sha256(value.encode()).hexdigest()
+
+    def write(self, suffix, value):
+        path = self.receipts.with_name(self.receipts.name + suffix)
+        path.touch(mode=0o600)
+        path.write_text(json.dumps(value) + "\n")
+
+    def register(self, *, issued=True, cross_session=False, **changes):
+        if issued:
+            self.write(".launch", self.launch)
+        hook = {**self.launch, "hook_event_name": "SessionStart", "source": "startup", "status": "included",
+                "host_session_sha256": self.session, "sequence": 37, "context_generation": 0,
+                "bind_frame_sha256": self.sha(self.gemini_frame if self.launch["host"] == "H-03" else self.chat_frame),
+                "hook_finished_unix_ns": time.time_ns(), "bind_expires_unix_ns": time.time_ns() + 60_000_000_000,
+                **changes}
+        self.write(".binding", hook)
+        if cross_session:
+            hook = {**hook, "host_session_sha256": self.sha("other-native-session")}
+        self.write("", hook)
+
+    def gemini(self, text=None, *, role="user"):
+        return {"contents": [{"role": role, "parts": [{"text": self.gemini_frame if text is None else text}]}]}
+
+    def record(self, *requests, token=None, path=GEMINI_PATH):
+        with Recorder(0, self.evidence, {"text": "synthetic"}, self.receipts,
+                      bind_host=self.launch["host"]) as server:
+            worker = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+            worker.start()
+            try:
+                for request in requests:
+                    _, status, _, reply = post(server, path, request, {self.header: token or self.token})
+                    self.assertEqual(status, 200, reply)
+            finally:
+                server.shutdown()
+                worker.join()
+        return [json.loads(path.read_bytes()) for path in sorted(self.evidence.glob("*.json"))]
+
+    def test_gemini_issued_first_request_is_observed_and_header_is_hashed(self):
+        self.register()
+        first, = self.record(self.gemini(self.gemini_frame + "\n\ntask"))
+        self.assertEqual(first["startup_delivery"]["status"], "observed")
+        self.assertEqual(first["startup_delivery"]["host_session_sha256"], self.session)
+        self.assertEqual(first["startup_delivery"]["sequence"], 37)
+        self.assertEqual(first["startup_delivery"]["context_generation"], 0)
+        self.assertEqual(first["bind_header_sha256"], [self.header_sha])
+        self.assertNotIn(self.token, json.dumps(first))
+        self.assertFalse(list(self.evidence.glob("*.body")))
+
+    def test_codebuddy_bound_after_pinned_auxiliary(self):
+        self.launch["host"] = "H-11"
+        self.register()
+        title = {"role": "system", "content": "synthetic title classifier"}
+        aux = {"model": "fixture", "messages": [title, {"role": "user", "content": "<session>task</session>"}]}
+        task = {"model": "fixture", "messages": [{"role": "system", "content": "system"},
+                {"role": "user", "content": [{"type": "text", "text": self.chat_frame},
+                                             {"type": "text", "text": "task"}]}]}
+        with patch.dict(HOSTS["H-11"]["bind_header"], auxiliary_system_sha256=[
+            self.sha(json.dumps(title, ensure_ascii=False)),
+        ]):
+            background, business = self.record(aux, task, path=CHAT)
+        self.assertIsNone(background["turn"])
+        self.assertEqual(business["startup_delivery"]["status"], "observed")
+
+    def test_wrong_launch_identifier_is_rejected(self):
+        self.register()
+        first, = self.record(self.gemini(), token=uuid4().hex)
+        self.assertEqual(first["startup_delivery"]["status"], "unknown_hook")
+
+    def test_cross_session_receipt_is_rejected(self):
+        self.register(cross_session=True)
+        first, = self.record(self.gemini())
+        self.assertEqual(first["startup_delivery"]["status"], "unknown_hook")
+
+    def test_frame_only_on_second_request_cannot_bind(self):
+        self.register()
+        first, second = self.record(self.gemini("task"), self.gemini())
+        self.assertEqual(first["startup_delivery"]["status"], "mismatch")
+        self.assertNotIn("startup_delivery", second)
+
+    def test_duplicate_frame_in_first_request_is_rejected(self):
+        self.register()
+        first, = self.record(self.gemini(self.gemini_frame + "\n\n" + self.gemini_frame))
+        self.assertEqual(first["startup_delivery"]["status"], "mismatch")
+
+    def test_correct_frame_in_wrong_role_is_rejected(self):
+        self.register()
+        first, = self.record(self.gemini(role="model"))
+        self.assertEqual(first["startup_delivery"]["status"], "mismatch")
+
+    def test_correct_frame_in_wrong_position_is_rejected(self):
+        self.register()
+        first, = self.record(self.gemini("prefix\n" + self.gemini_frame))
+        self.assertEqual(first["startup_delivery"]["status"], "mismatch")
+
+    def test_frame_with_wrong_digest_is_rejected(self):
+        self.register()
+        first, = self.record(self.gemini(self.gemini_frame.replace("{}", '{"items":[]}')))
+        self.assertEqual(first["startup_delivery"]["status"], "mismatch")
+
+    def test_late_hook_receipt_is_rejected(self):
+        self.register(hook_finished_unix_ns=time.time_ns() + 50_000_000_000)
+        first, = self.record(self.gemini())
+        self.assertEqual(first["startup_delivery"]["status"], "unknown_hook")
+
+    def test_user_header_without_issuance_is_rejected(self):
+        self.register(issued=False)
+        first, = self.record(self.gemini())
+        self.assertEqual(first["startup_delivery"]["status"], "unknown_hook")
 
 
 if __name__ == "__main__":
