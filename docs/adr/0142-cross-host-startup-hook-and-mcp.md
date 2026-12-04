@@ -38,6 +38,8 @@
 
    首个业务请求是此次 launch 针对此次任务的第一条、实际发往模型生成端点且携带任务输入以生成、推理或选择工具的出站请求，按发送顺序判定。只有按该构建的端点及请求形态证明与任务生成无关的健康检查、模型发现、独立计数或后台请求可排除。无法排除的先行请求使首请求证据不足。第一条业务请求即使失败或超时仍占首位，后续重试、工具续轮及恢复历史均不能补证。拒收缺失或有歧义的关联、重放、串线、旧代或已退场关联，以及首请求缺段、错角色、错位置或摘要失配。ACK 只证明收到，正文标记、时距及最近 Hook 不能替代首请求证据。拒收或证据缺失时按 H1 记录自动交付和降级状态。客户正文、凭证和受限标识不进入共享诊断记录。
 
+   可信模型请求前 Hook 亦可作为关联候选。按钉版核验 Gemini `BeforeModel` 或 Codex `PreModelRequest` 的会话及尝试覆盖。只有 Hook 侧请求能独立计算完整最终请求的字节摘要，且与录制器的实际出站摘要逐次唯一匹配并绑定登记关系时，才可采纳。须对照缺发、重试及同内容并发，确保相同摘要不会串线。只见结构化投影、文本子集或缺失序列化字段时保持缺证，仍按 H1 降级。 [Gemini CLI 0.38.2 Hook 契约](https://github.com/google-gemini/gemini-cli/blob/v0.38.2/docs/hooks/reference.md#beforemodel) · [Codex Hook 契约](https://learn.chatgpt.com/docs/hooks#premodelrequest)
+
 ### 宿主开工 HTTP 传输（HOOK-S-H1c）
 
 宿主使用 `POST /startup/v1` 及当前 `/mcp` audience 的 OAuth bearer。启用 legacy profile 时，`POST /startup/v1/legacy` 接收 `/mcp/legacy` audience。两条路由都要求 `context:read`，复用网关入站、Host/Origin、限流和实时授权。请求与响应字段由 [S-M1 契约锁](../../contracts/mcp/contract-lock.json) 的 `host_startup` 固定，Canon 锚在 Baseline §33.1。路由接受 JSON，响应带 `Cache-Control: no-store`。现有 MCP 工具目录、schema 和 OAuth 发现地址照常使用。
@@ -88,6 +90,8 @@
 | 辅助请求 | 把任务生成标为辅助，或拿辅助请求的字段代证 | 按钉版协议识别辅助流量，保留实际首条业务请求及其独立见证 |
 | 恢复历史 | 以旧历史同段或旧代字段冒充新投，恢复时重投旧包 | 识别历史来源，恢复及压缩均零重投且不恢复读位。需新断言时走获准显式路径 |
 
+对同一有效首投夹具，逐一注入错误标识、跨会话回执、延到第二个请求才出现的段落、首请求重复段落、错误角色及晚到回执。每个反例都须单独拒收且不能由后续请求补证。每次恢复仅凭正确会话下及时关联、角色与位置正确且恰好出现一次的完整首请求段落通过。
+
 本 ADR 不修改现行 §69 DOD-015、§68.3 切换门或既有 `known_red`。任务型替代待 EVAL-69 在规范源处冻结、实现并签收，当前宿主与实模回执为 `NOT_RUN`，发布为 `HOLD`。
 
 ## 推迟项与重新评估条件
@@ -124,9 +128,9 @@
 | Hook 卡 / 宿主 | MCP 卡及本行验证 | Hook 路径及本行验证 |
 |---|---|---|
 | H-01 Claude Code CLI / IDE / Code Desktop 本机 | 基线，CLI、扩展和桌面的配置与授权各取证 | 原生 `SessionStart.additionalContext`，新开与恢复分验，各表面绑定各自首输入 |
-| H-02 Codex CLI / IDE / ChatGPT Desktop 本地 Codex | 基线，CLI OAuth 回调与 UI 设置独验 | 原生 `SessionStart.additionalContext`，验 Hook trust 和恢复，CLI/IDE/桌面独取首输入 |
+| H-02 Codex CLI / IDE / ChatGPT Desktop 本地 Codex | 基线，CLI OAuth 回调与 UI 设置独验 | 原生 `SessionStart.additionalContext`，验 Hook trust 和恢复，CLI/IDE/桌面独取首输入。在支持的钉版另验 `PreModelRequest` 摘要候选 |
 | H-14 Qwen Code | 基线，互动渐进发现和非互动连接分别取证 | 原生 `SessionStart.additionalContext`，验工具加载时序及同构建、同 provider 的 `extraHeaders` 实发候选。缺关联走规则或显式档 |
-| H-03 Gemini CLI | 基线，钉 CLI 构建及账号资格 | 原生 `SessionStart.additionalContext`，验 `GEMINI_CLI_CUSTOM_HEADERS` 实发候选，新开及恢复各验。缺关联走规则或显式档，迁移入口归 H-04 |
+| H-03 Gemini CLI | 基线，钉 CLI 构建及账号资格 | 原生 `SessionStart.additionalContext`，分验 `GEMINI_CLI_CUSTOM_HEADERS` 实发及 `BeforeModel` 摘要候选，新开及恢复各验。缺关联走规则或显式档，迁移入口归 H-04 |
 | H-04 Google Antigravity CLI | M-04，CLI 配置与 OAuth profile | 原生 `SessionStart.injectSteps`，resume 与 `PreInvocation` 不重复占位 |
 | H-05 Google Antigravity IDE | 共 M-04，IDE 回调与授权独验 | 原生 `SessionStart.injectSteps`，取 IDE 信任、首输入及恢复见证 |
 | H-06 Google Antigravity App | 共 M-04，验 App transport、授权和独立数据目录 | 原生 `SessionStart.injectSteps`，App 首输入及恢复独验 |
