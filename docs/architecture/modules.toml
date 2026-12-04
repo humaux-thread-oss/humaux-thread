@@ -1015,6 +1015,7 @@ owned_tables = [
   "control.erasure_journal_v2_head",
   "control.erasure_replay_checkpoint",
   "control.erasure_retirement_proofs",
+  "control.erasure_complete_receipts",
   "control.erasure_ledger",
   "control.partition_registry",
   "control.retention_policies",
@@ -1606,6 +1607,7 @@ may_depend_on = [
 id = "knowledge_backup"
 files = [
   "bins/maintenance/src/export.rs",
+  "bins/maintenance/src/export/recovery.rs",
   "bins/maintenance/src/export/restricted.rs",
   "bins/maintenance/src/export/retirement.rs",
   "crates/adapters/src/knowledge_backup_repo.rs",

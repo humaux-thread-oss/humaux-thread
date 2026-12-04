@@ -126,12 +126,16 @@ def binding_frames(request, spec):
     if system:
         positions.append((system, None, request.get(system)))
     escaped = witness.get("escape_angles")
-    if "wrapper" in bind:
+    frame_at_end = bind.get("frame_at_end", False)
+    if frame_at_end:
+        prefix = suffix = "\n"
+    elif "wrapper" in bind:
         wrapper = bind["wrapper"]
         prefix = f"<{wrapper}>" + ("\n" if escaped else "")
         suffix = ("\n" if escaped else "") + f"</{wrapper.split()[0]}>"
     else:
-        prefix, suffix = witness["prefix"] + "\n", "\n" + witness["suffix"]
+        carrier = bind if "prefix" in bind else witness
+        prefix, suffix = carrier["prefix"] + "\n", "\n" + carrier["suffix"]
     tail_pattern = bind.get("tail_pattern")
     text_type = witness.get("text_type")
     for name, index, message in positions:
@@ -145,6 +149,7 @@ def binding_frames(request, spec):
             if not isinstance(value, str):
                 continue
             for match in BIND_FRAME.finditer(value):
+                start = match.start() - len(prefix) if frame_at_end else 0
                 end = match.end() + len(suffix)
                 role = "system" if name == system else message.get("role")
                 position = {"field": name, "message": index, "part": part,
@@ -153,9 +158,10 @@ def binding_frames(request, spec):
                 typed_text = escaped or block.get("type") == text_type
                 valid_tail = (re.fullmatch(tail_pattern, tail) is not None if tail_pattern is not None
                               else not tail or escaped and tail.startswith("\n\n"))
-                complete = (typed_text and match.start() == len(prefix) and value.startswith(prefix)
+                complete = (typed_text and start >= 0 and match.start() == start + len(prefix)
+                            and value.startswith(prefix, start)
                             and value.startswith(suffix, match.end()) and valid_tail)
-                frame = value[:end] if complete else match.group()
+                frame = value[start:end] if complete else match.group()
                 yield {**position, "sha256": hashlib.sha256(frame.encode()).hexdigest()}, complete
 
 
@@ -207,12 +213,16 @@ def bind_delivery(receipts, host, request, received, header_digests):
         return unknown
 
 
-def binding_auxiliary(request, hashes):
+def binding_auxiliary(request, hashes, wrapper=None):
     messages = request.get("messages")
     if (not hashes or request.get("tools") or not isinstance(messages, list) or len(messages) != 2
             or any(not isinstance(row, dict) for row in messages)
             or [row.get("role") for row in messages] != ["system", "user"]):
         return False
+    if wrapper is not None:
+        user = messages[1].get("content")
+        if not isinstance(user, str) or not user.startswith(wrapper[0]) or not user.endswith(wrapper[1]):
+            return False
     system = json.dumps(messages[0], ensure_ascii=False).encode()
     return hashlib.sha256(system).hexdigest() in hashes
 
@@ -605,8 +615,8 @@ class Handler(BaseHTTPRequestHandler):
             self.reply({"input_tokens": 8})
             return
         if binding:
-            hashes = HEADER_BINDINGS[bind_host].get("auxiliary_system_sha256")
-            if binding_auxiliary(request, hashes):
+            spec = HEADER_BINDINGS[bind_host]
+            if binding_auxiliary(request, spec.get("auxiliary_system_sha256"), spec.get("auxiliary_user_wrapper")):
                 self.record(raw, None, request)
                 stream = request.get("stream") is True
                 self.reply(chat(request["model"], self.server.scenario["text"], None, stream, 0), stream)

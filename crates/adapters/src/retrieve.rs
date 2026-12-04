@@ -1524,6 +1524,57 @@ async fn strict_recall_overlay(
     pg_delta_overlay_in_txn(txn, authorization, key, lower, claims.stream_seq).await
 }
 
+pub(crate) async fn read_lookup_frontier_in_txn(
+    txn: &mut Txn<'_>,
+    token: &str,
+    authorization: &AuthorizationScope,
+    family: &StreamFamily,
+    projection_version: &str,
+) -> Result<Option<RecallServingFrontier>, ErrorCode> {
+    async {
+        let (_, scope, key) = read_issued_token(txn, token, authorization, family).await?;
+        let serving = private_read_projection_selector_in_txn(txn, &scope, family).await?;
+        if serving.as_deref() != Some(projection_version)
+            || key.projection_version != projection_version
+        {
+            return Ok::<_, RetrieveError>(None);
+        }
+        let highwater = serving_projection_highwater_in_txn(txn, &key).await?;
+        let contiguous_done_prefix = contiguous_done_prefix_in_txn(txn, &key).await?;
+        Ok(Some(RecallServingFrontier {
+            key,
+            highwater,
+            contiguous_done_prefix,
+        }))
+    }
+    .await
+    .map_err(|error| HydrateRefusal::from(error).error_code())
+}
+
+pub(crate) async fn lookup_overlay_in_txn(
+    txn: &mut Txn<'_>,
+    token: &str,
+    authorization: &AuthorizationScope,
+    family: &StreamFamily,
+    frontier: Option<RecallServingFrontier>,
+) -> Result<Vec<OverlayCandidate>, ErrorCode> {
+    async {
+        let (claims, scope, key) = read_issued_token(txn, token, authorization, family).await?;
+        let serving = if frontier.is_some() {
+            let serving = private_read_projection_selector_in_txn(txn, &scope, family).await?;
+            if serving.as_deref() != Some(key.projection_version.as_str()) {
+                return Err(RetrieveError::ProjectionLag);
+            }
+            serving
+        } else {
+            None
+        };
+        strict_recall_overlay(txn, &scope, &key, &claims, serving.as_deref(), frontier).await
+    }
+    .await
+    .map_err(|error| HydrateRefusal::from(error).error_code())
+}
+
 /// ADR-0138 Context has no candidate query that can certify a prefix.
 pub(crate) async fn prove_context_write_in_txn(
     txn: &mut Txn<'_>,

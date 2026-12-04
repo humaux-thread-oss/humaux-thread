@@ -634,7 +634,7 @@ class AdditionalHostRecorderTest(unittest.TestCase):
     def test_opencode_native_header_cannot_bind_system_frame(self):
         host = HOSTS["H-08"]
         self.assertEqual(host["mode"], "extension")
-        self.assertNotIn("bind", host)
+        self.assertNotIn("session_field", host["bind"])
         request = {"model": "host-recorder", "messages": [
             {"role": "system", "content": "base\n" + self.frame},
             {"role": "user", "content": "task"},
@@ -785,6 +785,27 @@ class HeaderBindingTest(unittest.TestCase):
             {"role": "user", "content": "task"},
         ]}, self.sha(frame)
 
+    def kimi_binding(self):
+        self.launch.update(host="H-12", host_build="2.9.0")
+        self.header = "X-Humaux-H12-Launch"
+        frame = ('<hook_result hook_event="SessionStart">\n'
+                 '\n<humaux-reference-data>\n{}\n</humaux-reference-data>\n\n</hook_result>')
+        return CHAT, {"model": "fixture", "messages": [
+            {"role": "system", "content": "instructions"},
+            {"role": "user", "content": "initial context"},
+            {"role": "user", "content": frame},
+            {"role": "user", "content": "task"},
+        ]}, self.sha(frame)
+
+    def opencode_binding(self):
+        self.launch.update(host="H-08", host_build="2.4.4")
+        self.header = "X-Humaux-H08-Launch"
+        frame = "\n<humaux-reference-data>\n{}\n</humaux-reference-data>\n"
+        return CHAT, {"model": "fixture", "messages": [
+            {"role": "system", "content": "instructions\n" + frame},
+            {"role": "user", "content": "task"},
+        ]}, self.sha(frame)
+
     def assert_observed_launch(self, first):
         delivery = first["startup_delivery"]
         self.assertEqual(delivery["status"], "observed")
@@ -805,6 +826,26 @@ class HeaderBindingTest(unittest.TestCase):
         self.register(bind_frame_sha256=frame_sha)
         first, = self.record(request, path=path)
         self.assert_observed_launch(first)
+
+    def test_kimi_provider_issued_first_request_is_observed(self):
+        path, request, frame_sha = self.kimi_binding()
+        self.register(bind_frame_sha256=frame_sha)
+        first, = self.record(request, path=path)
+        self.assert_observed_launch(first)
+
+    def test_opencode_provider_issued_first_business_request_is_observed(self):
+        path, request, frame_sha = self.opencode_binding()
+        self.register(bind_frame_sha256=frame_sha)
+        title = {"role": "system", "content": "synthetic OpenCode title generation"}
+        title_prompt = ("Here is the first message of the conversation:\n\n<message>\ntask"
+                        "\n</message>\n\nReply with only the title.")
+        aux = {"model": "fixture", "messages": [title, {"role": "user", "content": title_prompt}]}
+        with patch.dict(HOSTS["H-08"].get("bind", {}), auxiliary_system_sha256=[
+            self.sha(json.dumps(title, ensure_ascii=False)),
+        ]):
+            background, business = self.record(aux, request, path=path)
+        self.assertIsNone(background["turn"])
+        self.assert_observed_launch(business)
 
     def test_matching_digest_one_index_away_is_mismatch(self):
         cases = (("H-03", self.gemini_binding, "message"), ("H-04", self.antigravity_binding, "message"),
@@ -844,6 +885,18 @@ class HeaderBindingTest(unittest.TestCase):
 
     def test_zcode_provider_rejects_user_header_without_issuance(self):
         self.assert_unobserved_launch(self.zcode_binding, issued=False)
+
+    def test_kimi_provider_rejects_wrong_identifier(self):
+        self.assert_unobserved_launch(self.kimi_binding, issued=True)
+
+    def test_kimi_provider_rejects_user_header_without_issuance(self):
+        self.assert_unobserved_launch(self.kimi_binding, issued=False)
+
+    def test_opencode_provider_rejects_wrong_identifier(self):
+        self.assert_unobserved_launch(self.opencode_binding, issued=True)
+
+    def test_opencode_provider_rejects_user_header_without_issuance(self):
+        self.assert_unobserved_launch(self.opencode_binding, issued=False)
 
     def test_wrong_launch_identifier_is_rejected(self):
         self.register()

@@ -1,0 +1,23 @@
+migration_id = "0339_erasure_completion_receipts"
+class = "EXPAND_CONTRACT"
+
+precheck = """
+SELECT to_regclass('control.erasure_retirement_proofs') IS NOT NULL
+   AND to_regclass('control.erasure_complete_receipts') IS NULL AS precheck_ok
+"""
+
+postcheck = """
+SELECT EXISTS (
+    SELECT FROM pg_class c WHERE c.oid = 'control.erasure_complete_receipts'::regclass
+      AND c.relowner = 'role_migration_owner'::regrole AND c.relrowsecurity AND c.relforcerowsecurity
+)
+AND EXISTS (
+    SELECT FROM pg_trigger t WHERE t.tgrelid = 'control.deletion_requests'::regclass
+      AND t.tgname = 'require_erasure_complete_receipt' AND t.tgenabled = 'O'
+)
+AND NOT has_table_privilege('role_gateway','control.erasure_complete_receipts','INSERT,UPDATE,DELETE')
+AS postcheck_ok
+"""
+
+rollback_or_forward_fix = "Keep the first receipt and restore admission fail-closed. Preserve any independently archived replay evidence."
+backup_restore_requirement = "Restore content-free complete receipts with deletion requests. Independently retain signed checkpoint evidence."

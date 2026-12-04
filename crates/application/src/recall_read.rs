@@ -13,6 +13,7 @@ use humaux_domain::{
     authority::MemoryId,
     context::budget_views::ContextBudgetLimits,
     error::ErrorCode,
+    identity::PrincipalId,
     ids::{Scope, TenantId, WorkspaceId},
     note::NoteKind,
 };
@@ -424,18 +425,28 @@ pub struct CrossBusinessLookup<'a> {
 
 pub struct CrossBusinessCandidates {
     pub target: StartupReferenceTarget,
+    pub task_lease: CrossBusinessTaskLease,
     pub eligible_ids: HashSet<Uuid>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct CrossBusinessTaskLease {
+    pub principal: PrincipalId,
+    pub run_id: Uuid,
+    pub fencing_token: i64,
 }
 
 pub struct CrossBusinessIndexRoute<'a> {
     pub family: &'a StreamFamily,
     pub projection_version: &'a str,
     pub embedding_version: &'a str,
+    pub consistency_token: Option<&'a str>,
 }
 
 pub struct CrossBusinessIndexedCandidates {
     pub candidates: CrossBusinessCandidates,
     pub point_to_memory: BTreeMap<Uuid, Uuid>,
+    pub frontier: Option<RecallServingFrontier>,
 }
 
 pub struct CrossBusinessIndexSearch<'a> {
@@ -453,7 +464,7 @@ pub struct CrossBusinessIndexSearch<'a> {
 pub struct CrossBusinessReference {
     pub excerpt: String,
     pub recorded_at: OffsetDateTime,
-    pub source_business: String,
+    pub source_business: Option<String>,
     pub verification: &'static str,
 }
 
@@ -515,10 +526,17 @@ pub trait CrossBusinessReferenceReadPort: Send + Sync {
         ranked_ids: &[Uuid],
         legacy_ids: &[Uuid],
     ) -> Result<Vec<CrossBusinessReference>, ErrorCode>;
+
+    async fn read_ranked_indexed_references(
+        &self,
+        lookup: &CrossBusinessLookup<'_>,
+        route: &CrossBusinessIndexRoute<'_>,
+        batch: &CrossBusinessIndexedCandidates,
+        ranked_ids: &[Uuid],
+    ) -> Result<Vec<CrossBusinessReference>, ErrorCode>;
 }
 
-/// ADR-0096 #104. The indexed path serves the third reference class. Strict overlays and
-/// legacy-only references have separate publication requirements.
+/// ADR-0096 #104. The indexed path serves the third reference class.
 pub async fn lookup_indexed_cross_business_references(
     reader: &dyn CrossBusinessReferenceReadPort,
     index: &dyn RecallCandidateIndexPort,
@@ -537,7 +555,9 @@ pub async fn lookup_indexed_cross_business_references(
         return Ok(Vec::new());
     };
     if batch.point_to_memory.is_empty() {
-        return Ok(Vec::new());
+        return reader
+            .read_ranked_indexed_references(lookup, &search.route, &batch, &[])
+            .await;
     }
     let corpus = sparse_corpus_filter(true, search.text_processing_allowed, &authorization)
         .ok_or(ErrorCode::DependencyUnavailable)?;
@@ -601,7 +621,7 @@ pub async fn lookup_indexed_cross_business_references(
     .filter_map(|hit| hit.memory_id)
     .collect();
     reader
-        .read_ranked_references(lookup, &batch.candidates, &ranked, &[])
+        .read_ranked_indexed_references(lookup, &search.route, &batch, &ranked)
         .await
 }
 
