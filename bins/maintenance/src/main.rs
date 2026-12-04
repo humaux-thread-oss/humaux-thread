@@ -110,7 +110,8 @@ readyz serve|health-serve | \
 projection rebuild|verify|backfill-memory-id (--tenant ID [--workspace ID] | --all) | \
 backup check|run|verify [--label SET]|status | \
 backup export --socket DIR --database DB --output-root DIR [--restricted-authority DIR] | \
-backup verify-restricted --candidate DIR --restricted-authority DIR | backup publish | \
+backup verify-restricted --candidate DIR --restricted-authority DIR \
+  [--identity-source-socket DIR --identity-source-database DB] | backup publish | \
 restore drill --evidence FILE [--drill-id ID] | restore drill --destroy-stale | \
 restore pitr --compose-file FILE --project P (--target end | --target-time TS | --target-backup LABEL) --evidence FILE | \
 migrate [--migrations-dir DIR] [--dsn URL] [--through ID] [--allow-live-sessions] | rls-check [--spec PATH] [--dsn URL] | \

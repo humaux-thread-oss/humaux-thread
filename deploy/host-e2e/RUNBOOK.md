@@ -25,7 +25,7 @@ PG19、Qdrant、网关及 private RPC worker 共享一个本地容器网络命�
 
 ## 隔离宿主和安装 S-H2 签名 profile
 
-每种宿主每种表面建独立目录。以下以 Codex 为例，`host` 可改为 `claude` 或 `qwen`。记录实际宿主 build，也记录启动前后的配置摘要。CLI 从干净工作目录启动，IDE/桌面要用独立实例重新证明生效的配置路径。
+每种宿主每种表面建独立目录。以下以 Codex 为例，`host` 可改为 `claude`、`qwen` 或 `gemini`。记录实际宿主 build，也记录启动前后的配置摘要。CLI 从干净工作目录启动，IDE/桌面要用独立实例重新证明生效的配置路径。
 
 ```sh
 repo_root=$(pwd -P)
@@ -203,13 +203,61 @@ approval_mode = "approve"
 
 沿用上节的白名单环境和全新 HOME、XDG、宿主配置及运行目录，从 `$sandbox/cwd` 启动。只用已安装、钉版的可执行文件，沙箱内只配置本地模型和合成 MCP。不要复制现有账号文件、`.env`、项目配置或连接器。验证宿主时在仅允许回环的测试环境运行。CLI 配置未被 IDE 或桌面实际读取、或宿主不能锁定回环时，该表面保持 `HOLD`。
 
-`*.body` 保存原始 HTTP 请求体字节，配对的 `*.json` 保存请求目标、时点、SHA-256、保留的头和生成序号。Authorization、代理授权、API key 和 Cookie 头不保存。原始正文只允许合成材料，归档前再核对内容和可见范围。目录查询和 token 计数的生成序号为 null。用 `turn: 1` 对照同次 Hook 的标记在实际输入字段的位置，`turn: 2` 对照同一 tool call ID 和 MCP 结果。只有看到工具调用回执才能确认真实 MCP 执行。容器的参考对照验证录制和协议，真实宿主 Hook、授权 MCP 及 §69 实模另按 ADR-0142 验收。
+`*.body` 保存原始 HTTP 请求体字节，配对的 `*.json` 保存请求目标、时点、SHA-256、保留的头和生成序号。Authorization、代理授权、API key（含 `x-goog-api-key`）和 Cookie 头不保存。查询仅保留协议所需的已知值。原始正文只允许合成材料，归档前再核对内容和可见范围。目录查询和 token 计数的生成序号为 null。用 `turn: 1` 对照同次 Hook 的标记在实际输入字段的位置，`turn: 2` 对照同一 tool call ID 和 MCP 结果。只有看到工具调用回执才能确认真实 MCP 执行。容器的参考对照验证录制和协议，真实宿主 Hook、授权 MCP 及 §69 实模另按 ADR-0142 验收。
 
 厂家配置参考：[Codex model providers](https://developers.openai.com/codex/config-reference) · [Qwen OpenAI-compatible provider](https://qwenlm.github.io/qwen-code-docs/en/users/configuration/model-providers/) · [Anthropic Messages streaming](https://platform.claude.com/docs/en/build-with-claude/streaming)。
 
+### Gemini CLI 0.38.2（H-03）
+
+在 `$sandbox/home/.gemini/settings.json` 设置以下配置，并合入本轮沙箱的 `SessionStart`、`SessionEnd` 与合成 MCP 配置。两种 Hook 沿用上节的命令格式，启动计划设 `"host": "H-03"`。Gemini 的 Hook 超时以毫秒计，`SessionEnd` 用 `"timeout": 3000`。
+
+```json
+{
+  "security": {"auth": {"selectedType": "gemini-api-key"}},
+  "privacy": {"usageStatisticsEnabled": false},
+  "general": {"enableAutoUpdate": false, "enableAutoUpdateNotification": false, "maxAttempts": 1}
+}
+```
+
+按 HOST-H03 预检，把以下 macOS Seatbelt 配置保存为 `$sandbox/gemini.sb`，将三个路径改为本机真实用户目录的绝对路径。运行前确认 `127.0.0.1` 的 TCP 和 mDNSResponder socket 可连接，`127.0.0.2` 及测试网 IPv4/IPv6 的 TCP、UDP 均被拒；偏离则保留 `HOLD`。
+
+```scheme
+(version 1)
+(allow default)
+(deny network*)
+(allow network-outbound (remote tcp4 "localhost:*"))
+(allow network-inbound (local tcp4 "localhost:*"))
+(deny mach-lookup)
+(deny file-read* file-write*
+  (subpath "/Users/真实用户/.gemini")
+  (subpath "/Users/真实用户/.config/gcloud")
+  (subpath "/Users/真实用户/Library/Keychains"))
+(allow network-outbound (remote unix-socket (path "/private/var/run/mDNSResponder")))
+```
+
+给录制器指定本轮 `--startup-receipts`。使用 loopback 的 `model_origin`，末尾不加 `/v1beta`。启动前记录 `gemini_bin` 的已安装绝对路径和构建摘要。
+
+```sh
+printf '{}\n' > "$sandbox/config/gemini-system-defaults.json"
+printf '{}\n' > "$sandbox/config/gemini-system-settings.json"
+host_env env GEMINI_CLI_HOME="$sandbox/home" \
+  GEMINI_CLI_SYSTEM_DEFAULTS_PATH="$sandbox/config/gemini-system-defaults.json" \
+  GEMINI_CLI_SYSTEM_SETTINGS_PATH="$sandbox/config/gemini-system-settings.json" \
+  GEMINI_API_KEY=synthetic-host-recorder GEMINI_TELEMETRY_ENABLED=false \
+  GOOGLE_GEMINI_BASE_URL="$model_origin" \
+  /usr/bin/sandbox-exec -f "$sandbox/gemini.sb" \
+  "$gemini_bin" --model gemini-2.5-flash --prompt "$synthetic_prompt" </dev/null
+```
+
+录制器接收 `/v1beta/models/{model}:streamGenerateContent?alt=sse`。核对首轮 `tools[].functionDeclarations` 中的场景工具，以及次轮实际回传的 `functionResponse` 名称、ID 和对象结果。开工回执中的 `frames` 保留 `systemInstruction.parts` 和 `contents[].parts` 中 Hook 包裹段的位置。和 Hook 的 `model_template_sha256` 对照时，散列覆盖包含 Gemini 转义后的开工段及外层 `<hook_context>` 的实际文本。即使散列匹配，只要请求缺乏独立的会话与开工序号绑定，`startup_delivery` 就保持 `unknown_hook`（`UNKNOWN`），且不创建 `.observed`。另核对退出时同会话的 `SessionEnd` 回执。
+
+钉版参考：[Gemini CLI 配置](https://github.com/google-gemini/gemini-cli/blob/v0.38.2/docs/reference/configuration.md) · [Gemini CLI Hooks](https://github.com/google-gemini/gemini-cli/blob/v0.38.2/docs/hooks/reference.md)。
+
 ## 首请求消费见证
 
-1. 在沙箱配置中把该宿主的模型 profile 指到受控回环模型端点，使用一次性合成 key。先验证该构建确实把请求送到回环端点。按上节启动录制器，分别用 Messages、Responses 或 Chat Completions 采集相应宿主的首轮。如果宿主无法锁定回环端点，本轮停在 `HOLD`。
+启动适配器和录制器共用 `config/startup_hosts.json`。每个宿主 ID 的登记行包含原生事件入口、Hook 输出字段、模型协议及输入字段。缺少可信会话绑定的宿主可记录候选位置，消费状态仍为 `UNKNOWN`。
+
+1. 在沙箱配置中把该宿主的模型 profile 指到受控回环模型端点，使用一次性合成 key。先验证该构建确实把请求送到回环端点。按上节启动录制器，分别用 Messages、Responses、Chat Completions 或 Gemini SSE 采集相应宿主的首轮。如果宿主无法锁定回环端点，本轮停在 `HOLD`。
 2. 每轮冻结新的不可猜合成标记和任务/见证 ID，分别运行干净开工、恢复及替换标记的反事实对照。记录运行构建、配置摘要、授权目标、启动事件、read slot/package 摘要、Hook stdout 摘要和时序。
 3. 启动录制器时传 `--startup-receipts "$sandbox/evidence/hooks.jsonl"`。每个对照用全新录制目录和进程。恢复时沿用同一会话的 Hook JSONL 及其旁边的 `.observed` 标记。录制器仅为 `turn: 1` 生成 `startup_delivery`。Codex 的 `prompt_cache_key` 必须与 Hook 会话摘要一致，匹配的开工序号只接受一次。首次应为 `observed`，恢复应为 `resume_no_reinjection`，独立撤权的干净会话应为 `withheld` 且保留 HTTP 401。保留 `unknown_hook`、`mismatch` 或 `reused_hook`。缺少可核请求会话字段的宿主保留 `UNKNOWN`。
 4. 在模型端点接收首个生成请求时散列原始请求字节，并从解析后的模型输入字段定位标记、角色与消息序号。回执绑定同一 session/见证 ID、请求序号、SHA-256 和标记匹配，记录预期的恢复/去重结果。保存必要的合成片段，从回执和日志剔除授权头和 cookie。只收到 Hook ACK 或只在后续请求找到标记时，首请求消费是 `UNKNOWN`。回环端点见证记录宿主投递，§69 实模行为另验。

@@ -1,0 +1,29 @@
+{
+  "H-01": {
+    "events": {"start": "SessionStart", "end": "SessionEnd"},
+    "output": {"container": "hookSpecificOutput", "event": "hookEventName", "context": "additionalContext"},
+    "witness": {
+      "protocol": "/v1/messages",
+      "messages": "messages", "system": "system", "parts": "content", "text_type": "text",
+      "wrapper": "system-reminder", "padding": "\n", "string_content": true
+    }
+  },
+  "H-02": {
+    "events": {"start": "SessionStart", "end": "SessionEnd"},
+    "output": {"container": "hookSpecificOutput", "event": "hookEventName", "context": "additionalContext"},
+    "witness": {
+      "protocol": "/v1/responses",
+      "messages": "input", "parts": "content", "text_type": "input_text",
+      "role": "developer", "message_type": "message", "session_key": "prompt_cache_key"
+    }
+  },
+  "H-03": {
+    "events": {"start": "SessionStart", "end": "SessionEnd"},
+    "output": {"container": "hookSpecificOutput", "event": "hookEventName", "context": "additionalContext"},
+    "witness": {
+      "protocol": "gemini-sse",
+      "messages": "contents", "system": "systemInstruction", "parts": "parts",
+      "wrapper": "hook_context", "escape_angles": true, "record_unbound_frames": true
+    }
+  }
+}
