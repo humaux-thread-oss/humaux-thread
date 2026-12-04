@@ -1,13 +1,13 @@
 //! `adapters::tests::exact_census_project` — M13-7 / G-M13-8: the EXACT census narrowed to a project counts and returns
 //!   only the memories with a live link to it, on both faces of one snapshot, and a revoked or absent link is outside
 //!   the project universe.
-//! Depends-on: crates=[humaux-adapters, humaux-domain, humaux-projection, humaux-retrieval, humaux-testkit, postgres,
+//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-projection, humaux-retrieval, humaux-testkit, postgres,
 //!   serde_json, tokio, uuid]; services=[PostgreSQL(owner) r=[control.retrieval_predicates]
 //!   w=[control.memberships, control.private_reasoning_domains, control.tenants, control.users,
-//!   control.workspace_memberships, control.workspaces, private.continuity_projects, private.events,
-//!   private.evidence_objects, private.memory_evidence, private.memory_project_revocations, private.memory_projects,
-//!   private.memory_records], PostgreSQL(role_gateway)]; env=[HUMAUX_TEST_PG_DSN];
-//!   modules=[adapters::exact_census, adapters::postgres, adapters::tests::support::throwaway_db, domain::continuity,
+//!   control.workspace_memberships, control.workspaces, private.continuity_projects, private.events, private.evidence_affects, private.evidence_edges,
+//!   private.evidence_objects, private.memory_affects, private.memory_applicability, private.memory_evidence, private.memory_project_revocations, private.memory_projects,
+//!   private.memory_records, private.project_facets, private.project_subject_relations, private.subjects], PostgreSQL(role_gateway)]; env=[HUMAUX_TEST_PG_DSN];
+//!   modules=[adapters::continuity_read, adapters::exact_census, adapters::postgres, adapters::tests::support::throwaway_db, application::continuity, domain::authority, domain::continuity, domain::error,
 //!   domain::identity, domain::ids, humaux-testkit, projection::stream, retrieval::predicate_registry]
 //! Called-by: [cargo-test]
 //! Invariants: [runs in its own throwaway database because the attribution rows are immutable and cannot be cleaned
@@ -27,9 +27,15 @@
 //!
 //! Skip contract (§79.2): no DSN / unreachable => visible SKIP.
 
+use std::sync::Arc;
+
+use humaux_adapters::continuity_read::PostgresContinuityReadPort;
 use humaux_adapters::exact_census::{exact_enumerate, exact_enumerate_in_project};
 use humaux_adapters::postgres::RuntimeDbPool;
+use humaux_application::continuity::ContinuityReadPort;
+use humaux_domain::authority::MemoryId;
 use humaux_domain::continuity::ProjectId;
+use humaux_domain::error::ErrorCode;
 use humaux_domain::identity::{AuthorizationScope, BoundedSet, PrincipalId};
 use humaux_domain::ids::{TenantId, UserId, WorkspaceId};
 use humaux_projection::stream::StreamKey;
@@ -393,6 +399,435 @@ fn g_m13_8_census_counts_live_project_links_on_both_faces() {
                 census(&h, &w, Some(foreign.p1)),
                 (0, vec![]),
                 "(e) a project of another tenant is invisible to this tenant's session"
+            );
+        },
+    );
+}
+
+fn reuse_seed(
+    admin: &mut Client,
+    w: &World,
+    status: &str,
+    approval: &str,
+    count: i64,
+    age_days: i32,
+) -> Vec<MemoryId> {
+    admin
+        .query(
+            "WITH memories AS (
+                 INSERT INTO private.memory_records
+                   (tenant_id,memory_type,content,visibility_class,visibility_workspace_id,
+                    authority_class,confidence,status,asserted_at)
+                 SELECT $1,'REJECTION','{}','WORKSPACE_SHARED',$2,'ProjectDecision',0.9,$3,
+                        now()-make_interval(days=>$4) FROM generate_series(1,$5::bigint)
+                 RETURNING memory_id
+             ), backing AS (
+                 INSERT INTO private.memory_evidence(memory_id,evidence_id,role,grounding_mode)
+                 SELECT memory_id,$6,'PRIMARY','SNAPSHOT' FROM memories
+             )
+             INSERT INTO private.memory_applicability
+               (tenant_id,memory_id,scope,qualifiers,status,assignment_method,decision_evidence_id)
+             SELECT $1,memory_id,'UNIVERSAL','{\"implementation_languages\":[],\"exclusions\":[]}',
+                    $7::text, CASE WHEN $7 <> 'PROPOSED' THEN 'AGENT_ON_OWNER_CHAT' END,
+                    CASE WHEN $7 <> 'PROPOSED' THEN $6 END
+             FROM memories RETURNING memory_id",
+            &[
+                &w.tenant,
+                &w.workspace,
+                &status,
+                &age_days,
+                &count,
+                &w.decision,
+                &approval,
+            ],
+        )
+        .expect("seed memories, backing and applicability atomically")
+        .into_iter()
+        .map(|row| MemoryId(row.get(0)))
+        .collect()
+}
+
+fn one_reuse(admin: &mut Client, w: &World) -> MemoryId {
+    reuse_seed(admin, w, "active", "APPROVED", 1, 0)[0]
+}
+
+fn set_channel_scope(admin: &mut Client, id: MemoryId, channel: &str) {
+    admin.execute(
+        "UPDATE private.memory_applicability SET scope='CHANNEL_GENERIC',channel_key=$1 WHERE memory_id=$2",
+        &[&channel, &id.0],
+    ).expect("seed approved channel scope");
+}
+
+fn seed_reuse_subtree(admin: &mut Client, w: &World) -> (Uuid, MemoryId, MemoryId) {
+    let root = project(admin, w.tenant, w.workspace);
+    let descendant = one_reuse(admin, w);
+    let outside = one_reuse(admin, w);
+    admin
+        .execute(
+            "UPDATE private.continuity_projects SET parent_id=$1 WHERE project_id=$2",
+            &[&root, &w.p1],
+        )
+        .expect("target is in the chosen subtree");
+    link(admin, w, descendant.0, root);
+    link(admin, w, outside.0, w.p2);
+    admin.execute(
+        "UPDATE private.memory_applicability SET project_scope='SUBTREE' WHERE memory_id=ANY($1)",
+        &[&vec![descendant.0, outside.0]],
+    ).expect("seed approved subtree scope");
+    (root, descendant, outside)
+}
+
+fn seed_reuse_brand_scope(admin: &mut Client, w: &World) -> (MemoryId, MemoryId) {
+    let brands: Vec<Uuid> = admin
+        .query(
+            "INSERT INTO private.subjects(tenant_id,kind,display_name)
+         VALUES($1,'BRAND','fixture matching'),($1,'BRAND','fixture other') RETURNING subject_id",
+            &[&w.tenant],
+        )
+        .expect("seed brands")
+        .into_iter()
+        .map(|row| row.get(0))
+        .collect();
+    admin
+        .execute(
+            "INSERT INTO private.project_subject_relations
+            (tenant_id,relation_id,revision,src_id,dst_id,relation_kind,valid,decided_by,
+             factual_evidence_ids,authorization_evidence_id)
+         VALUES($1,uuidv7(),1,$2,$3,'SERVES','{[2020-01-01,)}','rule:fixture@1','{}',$4)",
+            &[&w.tenant, &w.p1, &brands[0], &w.decision],
+        )
+        .expect("seed verified brand relation");
+    let matching_brand = one_reuse(admin, w);
+    let wrong_brand = one_reuse(admin, w);
+    for (memory, brand) in [matching_brand, wrong_brand].into_iter().zip(brands) {
+        admin.execute(
+            "UPDATE private.memory_applicability SET scope='PRODUCT_SPECIFIC',product_subject_id=$1 WHERE memory_id=$2",
+            &[&brand, &memory.0],
+        ).expect("seed approved brand scope");
+    }
+    (matching_brand, wrong_brand)
+}
+
+fn seed_hidden_backing(admin: &mut Client, w: &World, other_user: Uuid) -> MemoryId {
+    let hidden_backing = one_reuse(admin, w);
+    let hidden: Uuid = admin.query_one(
+        "INSERT INTO private.evidence_objects
+           (tenant_id,evidence_kind,payload_sha256,data_class,origin_class,visibility_class,
+            visibility_user_id,reasoning_domain_id)
+         VALUES($1,'EVENT',decode(repeat('ac',32),'hex'),'INTERNAL','DirectUserInput','USER_PRIVATE',$2,$3)
+         RETURNING evidence_id",
+        &[&w.tenant,&other_user,&w.domain],
+    ).expect("seed hidden Evidence in the reader's tenant").get(0);
+    admin
+        .execute(
+            "INSERT INTO private.memory_evidence(memory_id,evidence_id,role,grounding_mode)
+         VALUES($1,$2,'SUPPORTING','SNAPSHOT')",
+            &[&hidden_backing.0, &hidden],
+        )
+        .expect("link a second, hidden source");
+    hidden_backing
+}
+
+fn seed_backing_parent(admin: &mut Client, w: &World, id: MemoryId, data_class: &str) -> Uuid {
+    let (direct, parent): (Uuid, Uuid) = {
+        let mut txn = admin.transaction().expect("begin evidence seed");
+        let direct = insert_evidence(&mut txn, w.tenant, w.domain);
+        let parent: Uuid = txn.query_one(
+            "INSERT INTO private.evidence_objects
+               (tenant_id,evidence_kind,payload_sha256,data_class,origin_class,
+                visibility_class,reasoning_domain_id)
+             VALUES($1,'EVENT',decode(repeat('ad',32),'hex'),$2,'DirectUserInput','TENANT_SHARED',$3)
+             RETURNING evidence_id",
+            &[&w.tenant,&data_class,&w.domain],
+        ).expect("seed ancestor Evidence").get(0);
+        txn.execute(
+            "INSERT INTO private.evidence_edges(child_evidence_id,parent_evidence_id,relation)
+             VALUES($1,$2,'DERIVED_FROM')",
+            &[&direct, &parent],
+        )
+        .expect("link ancestor to an otherwise clean direct source");
+        txn.commit().expect("commit evidence seed");
+        (direct, parent)
+    };
+    admin
+        .execute(
+            "INSERT INTO private.memory_evidence(memory_id,evidence_id,role,grounding_mode)
+         VALUES($1,$2,'SUPPORTING','SNAPSHOT')",
+            &[&id.0, &direct],
+        )
+        .expect("link direct Evidence to tested memory");
+    parent
+}
+
+#[test]
+fn g_m14_6_formal_reuse_requires_active_approved_scope_and_readability() {
+    run_db_fixture::<CensusFixture, _>(
+        "g_m14_6_formal_reuse_requires_active_approved_scope_and_readability",
+        |Handle {
+             rt,
+             pool,
+             mut admin,
+             _db,
+             ..
+         }| {
+            let w = seed_world(&mut admin, "reuse eligibility");
+            let matching = one_reuse(&mut admin, &w);
+            let inactive = reuse_seed(&mut admin, &w, "revoked", "APPROVED", 1, 0)[0];
+            let proposed = reuse_seed(&mut admin, &w, "active", "PROPOSED", 1, 0)[0];
+            let rejected = reuse_seed(&mut admin, &w, "active", "REJECTED", 1, 0)[0];
+            let wrong_channel = one_reuse(&mut admin, &w);
+            set_channel_scope(&mut admin, matching, "dtc");
+            set_channel_scope(&mut admin, wrong_channel, "alibaba");
+            admin.execute(
+                "INSERT INTO private.project_facets(tenant_id,project_id,kind,value) VALUES($1,$2,'CHANNEL','dtc')",
+                &[&w.tenant,&w.p1],
+            ).expect("seed target channel");
+
+            let (root, descendant, outside) = seed_reuse_subtree(&mut admin, &w);
+            let (matching_brand, wrong_brand) = seed_reuse_brand_scope(&mut admin, &w);
+            let other = seed_world(&mut admin, "reuse foreign tenant");
+            let hidden_backing = seed_hidden_backing(&mut admin, &w, other.user);
+            let foreign = one_reuse(&mut admin, &other);
+
+            let port = PostgresContinuityReadPort::new(Arc::new(pool));
+            let read = || {
+                rt.block_on(port.read_reuse_eligibility(&authorization(&w), ProjectId(w.p1), None))
+                    .expect("formal eligibility for visible target")
+            };
+            let result = read();
+            assert!(
+                result.eligible.contains(&matching),
+                "active approved row on the target channel qualifies"
+            );
+            assert!(
+                !result.eligible.contains(&inactive),
+                "revoked memory is not active"
+            );
+            assert!(
+                !result.eligible.contains(&proposed),
+                "proposal is not approval"
+            );
+            assert!(
+                !result.eligible.contains(&rejected),
+                "rejected approval never qualifies"
+            );
+            assert!(
+                !result.eligible.contains(&wrong_channel),
+                "wrong channel is outside the approved scope"
+            );
+            assert!(
+                result.eligible.contains(&descendant),
+                "live ancestor attribution proves target subtree membership"
+            );
+            assert!(
+                !result.eligible.contains(&outside),
+                "other tree is outside the approved subtree"
+            );
+            assert!(
+                result.eligible.contains(&matching_brand),
+                "verified brand relation matches"
+            );
+            assert!(
+                !result.eligible.contains(&wrong_brand),
+                "another brand is outside the approved scope"
+            );
+            assert!(
+                !result.eligible.contains(&hidden_backing),
+                "every backing Evidence row must be readable"
+            );
+            assert!(
+                !result.eligible.contains(&foreign),
+                "the other tenant is outside RLS"
+            );
+            assert_eq!(result.eligible.len(), 3);
+            assert!(result.needs_revalidation.is_empty());
+            assert_eq!(
+                rt.block_on(port.read_reuse_eligibility(
+                    &authorization(&w),
+                    ProjectId(other.p1),
+                    None
+                )),
+                Err(ErrorCode::NotFound),
+            );
+
+            revoke(&mut admin, &w, descendant.0, root);
+            assert!(
+                !read().eligible.contains(&descendant),
+                "revoked attribution cannot anchor a subtree"
+            );
+        },
+    );
+}
+
+#[test]
+fn g_m14_7_formal_reuse_checks_transitive_taint_and_qualifiers() {
+    run_db_fixture::<CensusFixture, _>(
+        "g_m14_7_formal_reuse_checks_transitive_taint_and_qualifiers",
+        |Handle {
+             rt,
+             pool,
+             mut admin,
+             _db,
+             ..
+         }| {
+            let w = seed_world(&mut admin, "reuse closure");
+            let clean = one_reuse(&mut admin, &w);
+            let annotated = one_reuse(&mut admin, &w);
+            let indirect = one_reuse(&mut admin, &w);
+            let sensitive = one_reuse(&mut admin, &w);
+            admin.execute(
+                "INSERT INTO private.memory_affects
+                    (tenant_id,memory_id,affect_kind,intensity_bp,confidence_bp,evidence_id,observed_at)
+                 VALUES($1,$2,'EMOTION',2000,9000,$3,now())",
+                &[&w.tenant,&annotated.0,&w.decision],
+            ).expect("annotate the memory itself");
+            let evidence = seed_backing_parent(&mut admin, &w, indirect, "INTERNAL");
+            seed_backing_parent(&mut admin, &w, sensitive, "SENSITIVE");
+            admin
+                .execute(
+                    "INSERT INTO private.evidence_affects
+                   (tenant_id,evidence_id,affect_kind,intensity_bp,confidence_bp,observed_at)
+                 VALUES($1,$2,'EMOTION',2000,9000,now())",
+                    &[&w.tenant, &evidence],
+                )
+                .expect("place an affect only on the transitive source");
+
+            let rust_only = one_reuse(&mut admin, &w);
+            let exclusions = one_reuse(&mut admin, &w);
+            for (id, qualifiers) in [
+                (
+                    rust_only,
+                    serde_json::json!({"implementation_languages":["Rust"],"exclusions":[]}),
+                ),
+                (
+                    exclusions,
+                    serde_json::json!({"implementation_languages":[],"exclusions":["requires-specific-domain"]}),
+                ),
+            ] {
+                admin
+                    .execute(
+                        "UPDATE private.memory_applicability SET qualifiers=$1 WHERE memory_id=$2",
+                        &[&qualifiers, &id.0],
+                    )
+                    .expect("seed owner-approved qualifier");
+            }
+
+            let port = PostgresContinuityReadPort::new(Arc::new(pool));
+            let read = |language| {
+                rt.block_on(port.read_reuse_eligibility(
+                    &authorization(&w),
+                    ProjectId(w.p1),
+                    language,
+                ))
+                .expect("formal eligibility")
+            };
+            let unknown = read(None);
+            assert!(
+                unknown.eligible.contains(&clean),
+                "safe, language-independent closure qualifies"
+            );
+            assert!(
+                !unknown.eligible.contains(&annotated),
+                "memory affect excludes the root"
+            );
+            assert!(
+                !unknown.eligible.contains(&indirect),
+                "an affect on an indirect source taints the closure"
+            );
+            assert!(
+                !unknown.eligible.contains(&sensitive),
+                "a sensitive indirect source taints the closure"
+            );
+            assert!(
+                !unknown.eligible.contains(&rust_only),
+                "unknown target language must not qualify"
+            );
+            assert!(
+                unknown.needs_revalidation.contains(&rust_only),
+                "unknown language requires revalidation"
+            );
+            assert!(
+                !unknown.eligible.contains(&exclusions),
+                "unresolved exclusion must not qualify"
+            );
+            assert!(
+                unknown.needs_revalidation.contains(&exclusions),
+                "unresolved exclusion requires revalidation"
+            );
+            assert_eq!(unknown.eligible, vec![clean]);
+            assert_eq!(unknown.needs_revalidation.len(), 2);
+
+            let matching = read(Some("Rust"));
+            assert!(
+                matching.eligible.contains(&rust_only),
+                "known matching language qualifies"
+            );
+            assert!(!matching.needs_revalidation.contains(&rust_only));
+            let mismatching = read(Some("Python"));
+            assert!(
+                !mismatching.eligible.contains(&rust_only),
+                "known mismatch fails eligibility"
+            );
+            assert!(
+                !mismatching.needs_revalidation.contains(&rust_only),
+                "known mismatch is determinate"
+            );
+        },
+    );
+}
+
+#[test]
+fn g_m14_6_formal_reuse_filters_before_the_1024_cap() {
+    run_db_fixture::<CensusFixture, _>(
+        "g_m14_6_formal_reuse_filters_before_the_1024_cap",
+        |Handle {
+             rt,
+             pool,
+             mut admin,
+             _db,
+             ..
+         }| {
+            let w = seed_world(&mut admin, "reuse cap");
+            let older = reuse_seed(&mut admin, &w, "active", "APPROVED", 1, 1)[0];
+            let newer_unapproved = reuse_seed(&mut admin, &w, "active", "PROPOSED", 1024, 0);
+            let port = PostgresContinuityReadPort::new(Arc::new(pool));
+            let read = || {
+                rt.block_on(port.read_reuse_eligibility(&authorization(&w), ProjectId(w.p1), None))
+                    .expect("formal eligibility at cap")
+            };
+
+            let result = read();
+            assert!(
+                result.eligible.contains(&older),
+                "1024 newer ineligible rows cannot displace the older eligible row"
+            );
+            assert_eq!(result.eligible, vec![older]);
+            assert!(!result.needs_more_specific_target);
+
+            admin.execute(
+                "UPDATE private.memory_applicability
+                 SET status='APPROVED',assignment_method='AGENT_ON_OWNER_CHAT',decision_evidence_id=$2
+                 WHERE memory_id=ANY($1)",
+                &[&newer_unapproved.iter().take(1023).map(|id| id.0).collect::<Vec<_>>(), &w.decision],
+            ).expect("approve exactly 1023 newer rows");
+            let at_cap = read();
+            assert_eq!(at_cap.eligible.len(), 1024);
+            assert_eq!(
+                at_cap.eligible.last(),
+                Some(&older),
+                "recency applies after eligibility"
+            );
+            assert!(!at_cap.needs_more_specific_target);
+
+            let _ = one_reuse(&mut admin, &w);
+            let overflow = read();
+            assert!(
+                overflow.needs_more_specific_target,
+                "1025 genuinely eligible rows require narrowing"
+            );
+            assert!(
+                overflow.eligible.is_empty(),
+                "overflow must not hand a partial set to ranking"
             );
         },
     );

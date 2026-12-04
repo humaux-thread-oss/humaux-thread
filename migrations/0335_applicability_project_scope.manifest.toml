@@ -1,0 +1,29 @@
+migration_id = "0335_applicability_project_scope"
+class = "EXPAND_CONTRACT"
+
+precheck = """
+SELECT to_regclass('private.memory_applicability') IS NOT NULL
+   AND NOT EXISTS (SELECT FROM information_schema.columns
+       WHERE table_schema = 'private' AND table_name = 'memory_applicability'
+         AND column_name = 'project_scope') AS precheck_ok
+"""
+
+postcheck = """
+SELECT EXISTS (
+    SELECT FROM pg_attribute a JOIN pg_attrdef d
+      ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+    WHERE a.attrelid = 'private.memory_applicability'::regclass
+      AND a.attname = 'project_scope' AND a.attnotnull AND a.atttypid = 'text'::regtype
+      AND pg_get_expr(d.adbin, d.adrelid) = '''EXACT''::text'
+) AND EXISTS (
+    SELECT FROM pg_constraint c
+    WHERE c.conrelid = 'private.memory_applicability'::regclass
+      AND c.conname = 'memory_applicability_project_scope_check'
+      AND c.contype = 'c' AND c.convalidated
+      AND pg_get_expr(c.conbin, c.conrelid) =
+        '(project_scope = ANY (ARRAY[''EXACT''::text, ''SUBTREE''::text]))'
+) AS postcheck_ok
+"""
+
+rollback_or_forward_fix = "Roll back the reader before forward-fixing the additive scope column. Preserve existing applicability approvals."
+backup_restore_requirement = "Standard §46 restore checkpoint before the migration."

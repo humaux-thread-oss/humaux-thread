@@ -1,7 +1,7 @@
 //! `adapters::read_materialize` — Final PostgreSQL body materialization after authorization and token-ledger
 //!   validation.
-//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, humaux-projection, humaux-retrieval, serde_json, sha2, sqlx, time]; services=[PostgreSQL(role_gateway) r=[coord.task_customer_bindings, coord.task_runs, coord.tasks, coord.workspace_unfiled_projects, ops.jobs, ops.memory_lifecycle_events, ops.outbox, private.distill_candidates, private.events, private.evidence_edges, private.evidence_objects, private.evidence_subjects, private.evidence_task_runs, private.identity_note_materializations, private.memory_evidence, private.memory_records, private.memory_subjects, private.note_heads, private.memory_text_v, private.project_subject_relations, private.subject_relations, private.subject_roles, private.subjects, projection.stream_log] x=[private.declared_project_visible, private.memory_in_project, private.read_project_rollup]]; env=[]; modules=[adapters::context_repo, adapters::postgres, adapters::read_gate, adapters::retrieve, adapters::selection_repo, adapters::stream_repo, application::recall_read, domain::affect_read, domain::authority, domain::error, domain::identity, domain::ids, domain::memory, domain::note, domain::selection, domain::subject, projection::serving, projection::stream, retrieval::completeness, retrieval::envelope, retrieval::signals]
-//! Called-by: [adapters::affect_repo, adapters::context_repo, adapters::continuity_read, adapters::exact_census, adapters::grep_repo, adapters::operation_receipt, adapters::retrieve, gateway::bootstrap, tests]
+//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, humaux-projection, humaux-retrieval, serde_json, sha2, sqlx, time]; services=[PostgreSQL(role_gateway) r=[coord.task_customer_bindings, coord.task_runs, coord.tasks, coord.workspace_unfiled_projects, ops.jobs, ops.outbox, private.events, private.evidence_objects, private.evidence_subjects, private.evidence_task_runs, private.identity_note_materializations, private.memory_evidence, private.memory_records, private.memory_subjects, private.note_heads, private.memory_text_v, private.project_subject_relations, private.subject_relations, private.subject_roles, private.subjects, projection.stream_log] x=[private.declared_project_visible, private.memory_in_project, private.read_project_rollup]]; env=[]; modules=[adapters::context_repo, adapters::postgres, adapters::read_gate, adapters::retrieve, adapters::selection_repo, adapters::stream_repo, application::recall_read, domain::affect_read, domain::authority, domain::error, domain::identity, domain::ids, domain::memory, domain::note, domain::selection, domain::subject, projection::serving, projection::stream, retrieval::completeness, retrieval::envelope, retrieval::signals]
+//! Called-by: [adapters::affect_repo, adapters::applicability_repo, adapters::context_repo, adapters::continuity_read, adapters::exact_census, adapters::grep_repo, adapters::operation_receipt, adapters::retrieve, gateway::bootstrap, tests]
 //! Invariants: [read-only on role_gateway under RLS; an invisible or unknown source is NotFound/Forbidden, never
 //!   partially materialized; a PG error is DependencyUnavailable; the recall/context entry points take no
 //!   [`Lifecycle`] and always run [`Lifecycle::CURRENT`] (ADR-0067 D-J2)]
@@ -27,7 +27,9 @@ use sqlx::types::time::OffsetDateTime;
 
 use crate::context_repo::{set_authorization_local, visibility_from_row};
 use crate::postgres::RuntimeDbPool;
-use crate::read_gate::{ReadAuthorization, readable_memory_ids, visibility_readable};
+use crate::read_gate::{
+    BACKING_CLOSURE_SQL, ReadAuthorization, readable_memory_ids, visibility_readable,
+};
 use crate::retrieve::OverlayCandidate;
 
 type Txn<'c> = sqlx::Transaction<'c, sqlx::Postgres>;
@@ -293,54 +295,9 @@ impl CustomerContext {
     ) -> Result<Vec<(Uuid, bool, bool, bool)>, ErrorCode> {
         // The lifecycle log retains correction edges even when the predecessor is hidden by RLS.
         // Independent rollup rows are not projection candidates on this route.
-        sqlx::query_as::<_, (Uuid, bool, bool, bool)>(
+        let sql = format!(
             r#"
-            WITH RECURSIVE roots(id) AS (SELECT unnest($2::uuid[])), seeds(root, is_memory, id) AS (
-                SELECT id, $3::boolean, id FROM roots
-                UNION ALL
-                SELECT roots.id, true, m.memory_id
-                FROM roots JOIN private.memory_evidence me ON me.evidence_id = roots.id
-                JOIN private.memory_records m ON m.memory_id = me.memory_id
-                WHERE NOT $3 AND m.tenant_id = $1 AND m.status = 'active'
-            ), closure(root, is_memory, id) AS (
-                SELECT * FROM seeds
-                UNION
-                SELECT c.root, parent.is_memory, parent.id
-                FROM closure c
-                CROSS JOIN LATERAL (
-                    SELECT false, me.evidence_id FROM private.memory_evidence me
-                    WHERE c.is_memory AND me.memory_id = c.id
-                    UNION ALL
-                    SELECT true, e.memory_id FROM ops.memory_lifecycle_events e
-                    WHERE c.is_memory AND e.tenant_id = $1 AND e.replacement_memory_id = c.id
-                      AND e.op = 'SUPERSEDE' AND e.reason_code = 'USER_CORRECTION'
-                    UNION ALL
-                    SELECT true, m.note_id FROM private.memory_records m
-                    WHERE c.is_memory AND m.tenant_id = $1 AND m.memory_id = c.id
-                      AND m.note_id <> c.id
-                    UNION ALL
-                    SELECT true, predecessor.memory_id FROM private.memory_records current_version
-                    JOIN private.memory_records predecessor ON predecessor.superseded_by = current_version.memory_id
-                      AND predecessor.tenant_id = $1 AND predecessor.note_id = current_version.note_id
-                    WHERE c.is_memory AND current_version.tenant_id = $1 AND current_version.memory_id = c.id
-                    UNION ALL
-                    SELECT false, e.parent_evidence_id FROM private.evidence_edges e
-                    WHERE NOT c.is_memory AND e.child_evidence_id = c.id
-                    UNION ALL
-                    SELECT false, source.source_evidence_id
-                    FROM private.evidence_objects confirmed
-                    LEFT JOIN LATERAL (
-                        SELECT candidate.source_evidence_id
-                        FROM private.memory_evidence link
-                        JOIN private.distill_candidates candidate
-                          ON candidate.tenant_id = $1 AND candidate.confirmed_memory_id = link.memory_id
-                         AND candidate.state = 'CONFIRMED'
-                        WHERE link.evidence_id = confirmed.evidence_id AND link.role = 'PRIMARY'
-                    ) source ON true
-                    WHERE NOT c.is_memory AND confirmed.tenant_id = $1
-                      AND confirmed.evidence_id = c.id AND confirmed.origin_class = 'UserConfirmed'
-                ) parent(is_memory, id)
-            )
+            {BACKING_CLOSURE_SQL}
             SELECT c.root,
                    bool_and(node.verified AND node.customer_allowed),
                    bool_and(node.verified),
@@ -364,14 +321,15 @@ impl CustomerContext {
             ) node
             GROUP BY c.root
             "#,
-        )
-        .bind(tenant)
-        .bind(ids)
-        .bind(memory)
-        .bind(&self.excluded_subjects)
-        .fetch_all(&mut **txn)
-        .await
-        .map_err(|_| ErrorCode::DependencyUnavailable)
+        );
+        sqlx::query_as::<_, (Uuid, bool, bool, bool)>(&sql)
+            .bind(tenant)
+            .bind(ids)
+            .bind(memory)
+            .bind(&self.excluded_subjects)
+            .fetch_all(&mut **txn)
+            .await
+            .map_err(|_| ErrorCode::DependencyUnavailable)
     }
 }
 

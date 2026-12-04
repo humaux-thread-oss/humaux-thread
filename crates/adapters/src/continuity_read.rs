@@ -1,5 +1,5 @@
 //! `adapters::continuity_read` — Project Continuity W2 PostgreSQL reader.
-//! Depends-on: crates=[async-trait, hex, humaux-application, humaux-domain, humaux-retrieval, sha2, sqlx, uuid]; services=[PostgreSQL(any) r=[ops.outbox, private.evidence_objects, private.memory_evidence, private.memory_records, projection.stream_log] x=[private.read_continuity_project_storage_v1]]; env=[]; modules=[adapters::context_repo, adapters::postgres, adapters::read_gate, adapters::read_materialize, application::continuity, domain::context, domain::continuity, domain::error, domain::grounding, domain::ids, retrieval::handoff]
+//! Depends-on: crates=[async-trait, hex, humaux-application, humaux-domain, humaux-retrieval, sha2, sqlx, uuid]; services=[PostgreSQL(any) r=[ops.outbox, private.evidence_objects, private.memory_evidence, private.memory_records, projection.stream_log] x=[private.read_continuity_project_storage_v1]]; env=[]; modules=[adapters::applicability_repo, adapters::context_repo, adapters::postgres, adapters::read_gate, adapters::read_materialize, application::continuity, domain::context, domain::continuity, domain::error, domain::grounding, domain::ids, retrieval::handoff]
 //! Called-by: [adapters::continuity_authorization, gateway::bootstrap, tests]
 //! Invariants: [the whole read is one REPEATABLE READ READ ONLY gateway transaction; only an authorized parent
 //!   installs the workspace; an incomplete read is CannotEstablishCompleteness, an unauthorized one NotFound]
@@ -13,7 +13,8 @@ use std::{collections::HashMap, marker::PhantomData, str::FromStr, sync::Arc};
 
 use humaux_application::continuity::{
     ClosedContinuitySnapshot, ClosedFrozenReads, ContinuityReadPort, DiagnosticCode,
-    SourceFacetInput, SourceFacetState, VerifiedCurrentFacet, W2_FORCED_UNAVAILABLE,
+    ReuseEligibility, SourceFacetInput, SourceFacetState, VerifiedCurrentFacet,
+    W2_FORCED_UNAVAILABLE,
 };
 use humaux_domain::{
     context::ContextBudget,
@@ -30,6 +31,7 @@ use sqlx::{Postgres, Row, Transaction, postgres::PgRow};
 use uuid::Uuid;
 
 use crate::{
+    applicability_repo,
     context_repo::{fetch_frozen_in_txn, visibility_from_row},
     postgres::RuntimeDbPool,
     read_gate::{ReadAuthorization, visibility_readable},
@@ -484,18 +486,7 @@ impl<Authorization: ContinuityReadAuthorization> ContinuityReadPort
         requested_workspace: Option<WorkspaceId>,
         budget: ContextBudget,
     ) -> Result<ClosedContinuitySnapshot, ErrorCode> {
-        let mut tx = self
-            .pool
-            .pool()
-            // dep: PostgreSQL(any) — opens a PostgreSQL transaction
-            .begin()
-            .await
-            .map_err(|_| ErrorCode::DependencyUnavailable)?;
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-            .execute(&mut *tx)
-            .await
-            .map_err(|_| ErrorCode::DependencyUnavailable)?;
-        install_lookup_context(&mut tx, authorization).await?;
+        let mut tx = begin_read(&self.pool, authorization).await?;
         let raw = read_raw_slots(&mut tx, authorization, project_id, requested_workspace).await?;
         if raw.is_empty() {
             return Err(ErrorCode::NotFound);
@@ -581,6 +572,44 @@ impl<Authorization: ContinuityReadAuthorization> ContinuityReadPort
             handoff,
         })
     }
+
+    async fn read_reuse_eligibility(
+        &self,
+        authorization: &Self::Authorization,
+        target: ProjectId,
+        implementation_language: Option<&str>,
+    ) -> Result<ReuseEligibility, ErrorCode> {
+        let mut tx = begin_read(&self.pool, authorization).await?;
+        let eligibility = applicability_repo::read_eligibility(
+            &mut tx,
+            authorization.read_gate_scope(),
+            target,
+            implementation_language,
+        )
+        .await?;
+        tx.commit()
+            .await
+            .map_err(|_| ErrorCode::DependencyUnavailable)?;
+        Ok(eligibility)
+    }
+}
+
+async fn begin_read<'a>(
+    pool: &'a RuntimeDbPool,
+    authorization: &impl ContinuityReadAuthorization,
+) -> Result<Txn<'a>, ErrorCode> {
+    let mut tx = pool
+        .pool()
+        // dep: PostgreSQL(any) — opens a PostgreSQL transaction
+        .begin()
+        .await
+        .map_err(|_| ErrorCode::DependencyUnavailable)?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| ErrorCode::DependencyUnavailable)?;
+    install_lookup_context(&mut tx, authorization).await?;
+    Ok(tx)
 }
 
 #[cfg(test)]
