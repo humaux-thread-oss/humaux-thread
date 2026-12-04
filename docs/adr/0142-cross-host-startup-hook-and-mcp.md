@@ -1,6 +1,7 @@
 # ADR-0142 — 跨宿主开工 Hook 与 MCP 接入
 
-- Status: Proposed (2026-12-04)。Owner 已选「请求头绑定+降级兜底」，本次修订正文待 Owner 审批。原版于 2026-11-28 获批（「批 0142」）。执行卡 `M27-HOOK-ADR`（编排卡 `HOOK-ADR`），修订卡 `M01-5-ADR0142-BIND`。基线 `ffd253f7`。
+- Status: Accepted (2026-12-04)。Owner 已选「请求头绑定+降级兜底」。原版于 2026-11-28 获批（「批 0142」）。执行卡 `M27-HOOK-ADR`（编排卡 `HOOK-ADR`），修订卡 `M01-5-ADR0142-BIND`。基线 `ffd253f7`。
+- Owner 2026-12-04 批准（Humaux `305537ea-386d-462a-9b87-e6cbd7f6dfc9`）。Owner 原话「批准 #97」。
 - 需求源为 2026-11-28 Owner 原话。Humaux `179a1562-a295-47cd-bf50-7552e8729013` 确认完整首发及任务型 §69，`1b45d9e2-ef85-445b-bc76-4534fe03df22` 要求 Hook 与 MCP 都覆盖主流厂家，`fbef7dc0-5f2e-42d7-9902-dfdf6925e5a4` 选方案 B 并允许单列降级通过，`6bc714cb-f3b8-4279-b9dd-e02d23106d07` 指定不确定的设计问题走网页 GPT。厂家能力仍须用官方契约和钉版实测证明。
 - 现行契约见 [Baseline §33](../architecture/Baseline_2.9.md#33-mcp-2026-07-28-与跨平台兼容层)、[§57 Phase 15](../architecture/Baseline_2.9.md#phase-15--mcp-ga--oauth--cross-platform)、[§69](../architecture/Baseline_2.9.md#69-definition-of-done)、[ADR-0093](0093-brief-stable-prefix-and-tail.md)、[ADR-0096 R3](0096-memory-applicability-and-cross-project-reuse.md#amendment--r3-automatic-references-at-task-start) 和 [ADR-0141](0141-task-customer-reference-binding.md)。
 
