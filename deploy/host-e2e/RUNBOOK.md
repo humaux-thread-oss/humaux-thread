@@ -246,7 +246,7 @@ host_env env KIMI_CODE_HOME="$sandbox/home/.kimi-code" KIMI_CODE_WATCH=false \
   kimi --model recorder --prompt "$synthetic_prompt"
 ```
 
-首个生成请求应走 `POST /v1/chat/completions`。CodeBuddy 按下节启用 `--bind-host H-11`，录制器只跳过请求形态与已钉系统消息摘要均匹配的辅助流量。Qwen 和 Kimi 仍只记录候选段，绑定保持 `unknown_hook`（`UNKNOWN`）。实际预算未测时，计划中保留 `supplemental_tokens: 0`。
+首个生成请求应走 `POST /v1/chat/completions`。CodeBuddy 和 Kimi 分别使用 `--bind-host H-11` 和 `--bind-host H-12`。启动 Kimi 时，以权限为 0600 的 `$KIMI_CODE_HOME/config.toml` 作为模板，只配置一个 `openai` provider。在该 provider 表中加入 `custom_headers = { "X-Humaux-H12-Launch" = "" }`。使用 `session_start.py --launch` 签发每次开工的头值和私有 Kimi 配置目录。Qwen 继续记录候选段，绑定为 `UNKNOWN`。实际预算未测时，计划中保留 `supplemental_tokens: 0`。
 
 厂家配置参考见 [Qwen Hooks](https://qwenlm.github.io/qwen-code-docs/en/users/features/hooks/)、[CodeBuddy Hooks](https://www.codebuddy.ai/docs/cli/hooks) 和 [Kimi Hooks](https://github.com/MoonshotAI/kimi-code/blob/827dc5f507be6660e63b772b3d28fa64bbedfea2/docs/en/customization/hooks.md)。
 
@@ -300,9 +300,9 @@ host_env env GEMINI_CLI_HOME="$sandbox/home" \
 
 ## 首请求消费见证
 
-启动适配器和录制器共用 `config/startup_hosts.json`。原生与扩展行登记事件入口、Hook 输出、模型协议及输入字段。降级行登记实际模式。可选 `bind` 记录提供一种关联来源及其开工段位置。请求头来源用 `bind.bind_header`，登记 H-03 Gemini CLI 0.38.2（Gemini API key）、H-04 Antigravity CLI 1.5.24（Enterprise Gateway）、H-10 ZCode App 4.0.0 内置 CLI 0.18.0（个人 Chat Completions provider）、H-11 CodeBuddy Code CLI 2.189.0（Chat Completions）。原生会话来源预留 `bind.session_field`，值为实际出站字段名（如 `prompt_cache_key`）。原生字段仍需实测证明能绑定本次 launch、会话、开工序号和代次。
+启动适配器和录制器共用 `config/startup_hosts.json`。原生与扩展行登记事件入口、Hook 输出、模型协议及输入字段。降级行登记实际模式。可选 `bind` 记录提供一种关联来源及其开工段位置。请求头来源用 `bind.bind_header`，登记 Gemini H-03、Antigravity H-04、OpenCode H-08、ZCode H-10、CodeBuddy H-11 和 Kimi H-12。原生会话来源预留 `bind.session_field`，值为实际出站字段名（如 `prompt_cache_key`）。原生字段仍需实测证明能绑定本次 launch、会话、开工序号和代次。
 
-实测首包中的开工段均为 `user`。H-03 与 H-04 位于 `contents[1].parts[0]`，H-10 位于 `messages[1].content` 字符串（块索引 0），H-11 位于 `messages[1].content[1]`。散列相同的段落在其他位置时判为 `mismatch`。
+H-03 与 H-04 的开工段在 `contents[1].parts[0]`，H-10、H-11 和 H-12 的开工段分别位于 `messages[1].content`、`messages[1].content[1]` 和 `messages[2].content`，角色均为 `user`。H-08 的开工段位于 `messages[0].content` 的 `system` 字符串末尾。散列相同的段落在其他位置时判为 `mismatch`。
 
 使用上方 `--launch` 入口和已经限制外网的独立沙箱。录制器在同一私有沙箱以 `--startup-receipts "$sandbox/evidence/hooks.jsonl" --bind-host "$host"` 启动。每次 launch 使用新的计划路径、开工 UUID、回执路径和录制器，计划权限为 0600，回执目录权限为 0700。启动器验证模型配置中的回环 URL，覆盖同名自定义头，并将本次签发摘要写到回执旁。Hook 校验签发后才登记成功读取的原生会话、开工序号与代次。录制器仅保留头摘要、正文摘要及结构化判定。此模式不保存原始正文。
 
@@ -320,10 +320,12 @@ host_env env GEMINI_CLI_HOME="$sandbox/home" \
    ```sh
    OPENCODE_CONFIG="$sandbox/opencode.json" \
      HUMAUX_OPENCODE_STARTUP_PLAN="$sandbox/startup-plan.json" \
-     opencode --standalone run --model local/host-recorder "$synthetic_prompt"
+     python3 -B "$repo_root/clients/startup_adapter/session_start.py" \
+       --plan "$sandbox/startup-plan.json" --launch \
+       opencode --standalone run --model local/host-recorder "$synthetic_prompt"
    ```
 
-4. 检查首个业务请求的 system 字符串和 Hook 回执。独立标题请求不含开工段。恢复时沿用原计划和私有回执目录，追加 `--continue`，确认无开工段。正常退出后对照 `retired` 回执。读位经撤权拒绝时只能看到 `http_refused`，业务请求不带开工段。保留 `.extension-started` 标记直至本轮清理，防止失败或退场后重新投递。当前录制器可记录帧所在角色和摘要，H-08 首请求关联仍为 `UNKNOWN`，ADR-0142 扩展签收为 `HOLD`。
+4. 使用 `--bind-host H-08` 检查首个业务请求的 system 字符串和 Hook 回执。录制器依据钉定构建实测的两消息结构、system 摘要和 user 模板排除独立标题请求。恢复检查使用同一私有配置和原计划直接运行宿主并追加 `--continue`，确认无开工段。正常退出后对照 `retired` 回执。读位经撤权拒绝时只能看到 `http_refused`，业务请求不带开工段。保留 `.extension-started` 标记直至本轮清理，防止失败或退场后重新投递。
 5. 卸载时先结束 standalone 进程，再从 `plugins` 删除该路径及其专用允许规则，清除启动计划环境变量。确认重新启动没有 H-08 Hook 回执。归档脱敏证据后按下文清理专用状态。
 
 钉版接口：[OpenCode V2 server hooks](https://opencode.ai/docs/build/plugins/server/) · [插件安装](https://opencode.ai/docs/build/plugins/) · [插件策略](https://opencode.ai/docs/policies/)。

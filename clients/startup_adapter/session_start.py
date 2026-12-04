@@ -10,6 +10,7 @@ import secrets
 import stat
 import sys
 import time
+import tomllib
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
@@ -23,12 +24,16 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def private_json(path):
+def private_bytes(path):
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as source:
         info = os.fstat(source.fileno())
         if info.st_uid != os.getuid() or not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077:
             raise Refused("untrusted startup file")
-        return json.load(source)
+        return source.read()
+
+
+def private_json(path):
+    return json.loads(private_bytes(path))
 
 
 def write_private_json(path, value):
@@ -54,8 +59,48 @@ def zcode_chat_api(provider):
     return matches[0]
 
 
+def provider_headers(host, config):
+    if host == "H-12":
+        (provider_id,) = config["providers"]
+        provider = config["providers"][provider_id]
+        if (provider["type"] != "openai"
+                or any(model["provider"] != provider_id for model in config["models"].values())):
+            raise Refused("binding requires the isolated Kimi Chat Completions provider")
+        return provider, "custom_headers", provider["base_url"]
+    if host == "H-08":
+        (provider_id,) = config["providers"]
+        provider = config["providers"][provider_id]
+        if (provider_id != "local" or provider["package"] != "@opencode/ai/providers/openai-compatible"
+                or any(not config[key].startswith("local/") for key in ("model", "small_model"))):
+            raise Refused("binding requires the isolated OpenCode Chat Completions provider")
+        return provider, "headers", provider["settings"]["baseURL"]
+    api = zcode_chat_api(config)
+    return api, "headers", api["baseUrl"]
+
+
+def provider_config(host, location):
+    if host != "H-12":
+        return private_json(location), None
+    raw = private_bytes(Path(location) / "config.toml").decode()
+    return tomllib.loads(raw), raw
+
+
+def write_provider_config(path, config, raw, name, token):
+    if raw is None:
+        write_private_json(path, config)
+        return
+    match = rf'("{re.escape(name)}"[ \t]*=[ \t]*)"[a-zA-Z0-9_-]*"'
+    changed, count = re.subn(match, lambda field: field[1] + f'"{token}"', raw)
+    if count != 1 or tomllib.loads(changed) != config:
+        raise Refused("Kimi configuration requires one inline launch header")
+    path.mkdir(mode=0o700)
+    with os.fdopen(os.open(path / "config.toml", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as out:
+        out.write(changed.encode())
+
+
 def launch_environment(plan, inherited):
-    bind = HOSTS[plan["host"]].get("bind", {})
+    host = plan["host"]
+    bind = HOSTS[host].get("bind", {})
     binding = bind.get("bind_header")
     if binding is None:
         return inherited
@@ -63,9 +108,8 @@ def launch_environment(plan, inherited):
         raise Refused("binding requires a pinned host build")
     provider_env = binding.get("provider_env")
     if provider_env is not None:
-        provider = private_json(inherited[provider_env])
-        api = zcode_chat_api(provider)
-        origin = api["baseUrl"]
+        config, raw = provider_config(host, inherited[provider_env])
+        api, headers_key, origin = provider_headers(host, config)
     else:
         origin = inherited.get(binding["origin_env"], "")
     endpoint = urlsplit(origin)
@@ -82,14 +126,14 @@ def launch_environment(plan, inherited):
     token = secrets.token_hex(16)
     name = binding["name"]
     if provider_env is not None:
-        headers = api.get("headers", {})
+        headers = api.get(headers_key, {})
         if not isinstance(headers, dict):
             raise Refused("invalid provider headers")
-        api["headers"] = {key: value for key, value in headers.items() if key.lower() != name.lower()}
-        api["headers"][name] = token
-        launch_config = str(receipts) + ".provider.json"
-        write_private_json(launch_config, provider)
-        launch_env = {provider_env: launch_config}
+        api[headers_key] = {key: value for key, value in headers.items() if key.lower() != name.lower()}
+        api[headers_key][name] = token
+        launch_config = Path(str(receipts) + (".kimi" if raw is not None else ".provider.json"))
+        write_provider_config(launch_config, config, raw, name, token)
+        launch_env = {provider_env: str(launch_config)}
     else:
         launch_env = {binding["env"]: f"{name}: {token}"}
     write_private_json(plan["receipt_path"] + ".launch", {
@@ -104,10 +148,13 @@ def hook_binding(plan, binding):
     except FileNotFoundError:
         return {}
     if provider_env := binding.get("provider_env"):
-        launch_config = plan["receipt_path"] + ".provider.json"
+        host = plan["host"]
+        launch_config = plan["receipt_path"] + (".kimi" if host == "H-12" else ".provider.json")
         if os.environ.get(provider_env) != launch_config:
             raise Refused("missing launcher provider config")
-        token = zcode_chat_api(private_json(launch_config))["headers"][binding["name"]]
+        config, _ = provider_config(host, launch_config)
+        api, headers_key, _ = provider_headers(host, config)
+        token = api[headers_key][binding["name"]]
     else:
         prefix = binding["name"] + ": "
         value = os.environ.get(binding["env"], "")
@@ -194,6 +241,10 @@ def session_start(event, plan, bearer):
         witness = registration["witness"]
         if witness.get("escape_angles"):
             frame_sha = details["model_template_sha256"]
+        elif bind.get("frame_at_end"):
+            frame_sha = digest(text.encode())
+        elif "prefix" in bind:
+            frame_sha = digest((bind["prefix"] + text + bind["suffix"]).encode())
         elif "prefix" in witness:
             frame_sha = digest((witness["prefix"] + text + witness["suffix"]).encode())
         else:
