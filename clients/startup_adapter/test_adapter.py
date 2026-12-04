@@ -6,7 +6,7 @@ import sys
 import tempfile
 import unittest
 
-from package import POLICY_PATH, compose, compose_active, digest, encode, hook_frames, reference_text
+from package import HOSTS, POLICY_PATH, compose, compose_active, digest, encode, hook_frames, reference_text
 
 HERE = Path(__file__).resolve().parent
 CONTRACT = digest((HERE.parents[1] / "contracts/mcp/contract-lock.json").read_bytes())
@@ -108,6 +108,24 @@ class CompositionTest(unittest.TestCase):
         _, _, receipt = self.render([item("short")], clipped=True)
         self.assertEqual(receipt["status"], "clipped")
         self.assertTrue(receipt["server_clipped"])
+
+    def test_gateway_host_budget_fixture_fits_every_hook(self):
+        # The gateway regression uses these whole items and the unfiled source.
+        fitting = {"content": "x" * 31, "sources": [{"label": "未归属·未核验"}]}
+        oversized = {**fitting, "content": '"' * 3 + "x" * 37}
+        for host, registration in HOSTS.items():
+            if "output" not in registration:
+                continue
+            with self.subTest(host=host):
+                base, wire, receipt = self.render([fitting], host=host, clipped=True)
+                self.assertEqual((base, receipt["status"]), (BASE, "clipped"))
+                self.assertIsNotNone(wire)
+                self.assertLessEqual(receipt["token_upper_bound"], 300)
+        self.assertEqual(self.render([fitting], host="H-04")[2]["token_upper_bound"], 300)
+        text = reference_text(TITLE, [oversized])
+        self.assertEqual(max(map(len, hook_frames("H-03", text))), 287)
+        self.assertEqual(max(map(len, hook_frames("H-04", text))), 312)
+        self.assertEqual(self.render([oversized], host="H-04")[2]["status"], "no_fit")
 
     def test_full_upstream_clip_still_delivers_only_the_original(self):
         base, wire, receipt = self.render(None, clipped=True, outcome="omitted")

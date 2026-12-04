@@ -403,12 +403,12 @@ def gemini_reply(part):
     }]}]
 
 
-def gemini_function_response(request, call):
+def gemini_function_response(request, call, role="user"):
     contents = request.get("contents")
     if call is None or not isinstance(contents, list) or not contents:
         return False
     last = contents[-1]
-    if not isinstance(last, dict) or last.get("role") != "user":
+    if not isinstance(last, dict) or last.get("role") != role:
         return False
     responses = [part["functionResponse"] for part in gemini_parts(last)
                  if isinstance(part, dict) and "functionResponse" in part]
@@ -615,9 +615,12 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_error(422, "Scenario tool missing from first model request")
                 return
         if gemini:
-            if turn == 2 and scenario.get("tool") and not gemini_function_response(request, self.server.gemini_call):
-                self.send_error(422, "Second Gemini request missing the matching functionResponse")
-                return
+            if turn == 2 and scenario.get("tool"):
+                witness = HOSTS.get(scenario.get("host"), {}).get("witness", {})
+                role = witness.get("function_response_role", "user")
+                if not gemini_function_response(request, self.server.gemini_call, role):
+                    self.send_error(422, "Second Gemini request missing the matching functionResponse")
+                    return
             if tool:
                 call = {"id": uuid4().hex, "name": tool["name"], "args": tool["arguments"]}
                 self.reply(gemini_reply({"functionCall": call}), stream=True)
@@ -642,6 +645,8 @@ def read_scenario(path):
     scenario = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(scenario, dict) or not isinstance(scenario.get("text"), str):
         raise ValueError("Scenario requires a text string")
+    if "host" in scenario and (not isinstance(scenario["host"], str) or scenario["host"] not in HOSTS):
+        raise ValueError("Scenario host must be registered")
     tool = scenario.get("tool")
     if tool is not None and (
         not isinstance(tool, dict) or not isinstance(tool.get("name"), str)

@@ -1498,7 +1498,14 @@ impl GatewayMcpApplication {
             StartupAuthority::Host(claim, _) => claim.read_slot(&kickoff),
         };
         let (section, outcome) = self
-            .recall_startup(&request, &kickoff, &slot, reference, target)
+            .recall_startup(
+                &request,
+                &kickoff,
+                &slot,
+                reference,
+                target,
+                matches!(authority, StartupAuthority::Host(..)),
+            )
             .await?;
         match authority {
             StartupAuthority::Local(_) => {
@@ -1545,6 +1552,7 @@ impl GatewayMcpApplication {
         slot: &StartupReadSlot,
         reference: Option<recall::StartupReference>,
         target: StartupReferenceTarget,
+        host_transport: bool,
     ) -> Result<(Option<recall::StartupReferenceSection>, StartupReadOutcome), ErrorCode> {
         let result = match (kickoff.supplemental_enabled, reference) {
             (false, _) | (_, None) => (None, StartupReadOutcome::NotRequested),
@@ -1566,6 +1574,7 @@ impl GatewayMcpApplication {
                         task_id: Some(kickoff.task.task_id),
                         remaining_tokens: kickoff.supplemental_tokens,
                         expected_target: Some(target),
+                        host_transport,
                     },
                 )
                 .await
@@ -1600,6 +1609,7 @@ impl GatewayMcpApplication {
                 task_id: task.map(|task| task.0),
                 remaining_tokens: remaining,
                 expected_target: None,
+                host_transport: false,
             },
         )
         .await;
