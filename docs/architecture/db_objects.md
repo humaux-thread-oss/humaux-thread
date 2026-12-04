@@ -5941,6 +5941,7 @@ written by:
 - (no process): `adapters::tests::console_session`
 - (no process): `adapters::tests::project_tree`
 - (no process): `gateway::tests::auth_pages`
+- (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::oauth_chooser`
 - (no process): `gateway::tests::oauth_flow`
 
@@ -12000,6 +12001,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::project_tree`
+- (no process): `gateway::tests::mcp_gateway`
 
 executed by:
 
@@ -13637,6 +13639,7 @@ written by:
 - (no process): `adapters::tests::contribution_eligibility`
 - (no process): `adapters::tests::exact_census_project`
 - (no process): `adapters::tests::project_tree`
+- (no process): `gateway::tests::mcp_gateway`
 
 executed by:
 
