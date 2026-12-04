@@ -2498,6 +2498,126 @@ fn concurrent_retired_retries_have_identical_wire_body() {
     );
 }
 
+#[test]
+fn retirement_proof_is_atomic_and_recovered_keys_close_real_retry_entries() {
+    run_db_fixture::<Fixture, _>(
+        "retirement_proof_is_atomic_and_recovered_keys_close_real_retry_entries",
+        |mut h| {
+            pg19(&mut h);
+            let rig = Rig::new(&mut h);
+            let (args, request, reservation) = prepare_retry_retirement(&mut h, &rig);
+            let settled = ledger_settlement(&mut h, reservation);
+            let tenant = h.tenant_id;
+            let mut maintenance = purge_connection("HUMAUX_MAINTENANCE_PG_DSN");
+            let mut rollback = maintenance.transaction().unwrap();
+            set_purge_tenant(&mut rollback, tenant).unwrap();
+            assert_eq!(
+                rollback
+                    .query_one("SELECT control.purge_deletion_request($1)", &[&request])
+                    .unwrap()
+                    .get::<_, String>(0),
+                "PG_PURGED"
+            );
+            assert_eq!(retirement_proofs(&mut h, reservation), json!([]));
+            rollback.rollback().unwrap();
+            assert_eq!(retirement_proofs(&mut h, reservation), json!([]));
+            assert_eq!(ledger_settlement(&mut h, reservation), settled);
+
+            assert_eq!(
+                purge(&mut maintenance, tenant, request).unwrap(),
+                "PG_PURGED"
+            );
+            let proofs = retirement_proofs(&mut h, reservation);
+            assert_eq!(proofs.as_array().unwrap().len(), 1);
+            let proof = &proofs[0];
+            assert_eq!(proof["deletion_request"], json!(request));
+            assert_eq!(proof["principal_id"], json!(rig.principal_id));
+            assert_eq!(proof["scope_id"], json!(h.workspace_id));
+            assert_eq!(proof["idempotency_key"], args["idempotency_key"]);
+            assert_eq!(proof["units"], settled[1]["units"]);
+            assert_eq!(proof["finished_at"], settled[1]["finished_at"]);
+            assert!(proof.get("request_fingerprint").is_none());
+            assert_eq!(ledger_settlement(&mut h, reservation), settled);
+            assert_eq!(
+                purge(&mut maintenance, tenant, request).unwrap(),
+                "PG_ALREADY_PURGED"
+            );
+            assert_eq!(retirement_proofs(&mut h, reservation), proofs);
+            assert_recovered_retry(&mut h, &rig, args, reservation, proof);
+        },
+    );
+}
+
+fn retirement_proofs(h: &mut Handle, reservation: Uuid) -> Value {
+    h.admin
+        .query_one(
+            "SELECT COALESCE(jsonb_agg(to_jsonb(p)), '[]'::jsonb)
+             FROM control.erasure_retirement_proofs p WHERE reservation_id=$1",
+            &[&reservation],
+        )
+        .unwrap()
+        .get(0)
+}
+
+fn assert_recovered_retry(
+    h: &mut Handle,
+    rig: &Rig,
+    mut args: Value,
+    reservation: Uuid,
+    proof: &Value,
+) {
+    let usage_key: Uuid = serde_json::from_value(proof["request_id"].clone()).unwrap();
+    let mut fixture = h.admin.transaction().unwrap();
+    fixture.execute(
+        "INSERT INTO control.recovered_operation_keys
+         SELECT tenant_id, principal_id, scope_kind, scope_id, operation, idempotency_key, retirement_event
+           FROM control.erasure_retirement_proofs WHERE reservation_id=$1",
+        &[&reservation],
+    ).unwrap();
+    fixture.execute(
+        "INSERT INTO control.recovered_usage_keys
+         SELECT tenant_id, request_id, principal_id, operation, scope_kind, scope_id, reservation_id, retirement_event
+           FROM control.erasure_retirement_proofs WHERE reservation_id=$1",
+        &[&reservation],
+    ).unwrap();
+    // ADR-0121 D-E.1: reproduce the absence of the C7-excluded tables for this test pair.
+    assert_eq!(
+        fixture
+            .execute(
+                "DELETE FROM control.operation_receipts WHERE reservation_id=$1",
+                &[&reservation],
+            )
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        fixture
+            .execute(
+                "DELETE FROM control.usage_reservations WHERE reservation_id=$1",
+                &[&reservation],
+            )
+            .unwrap(),
+        1
+    );
+    fixture.commit().unwrap();
+
+    let footprint = ordinary_retry_footprint(h, rig.principal_id);
+    assert_retired_wire(&h.rt.block_on(call_tool(
+        rig.address,
+        &rig.bearer,
+        "remember",
+        args.clone(),
+    )));
+    assert_retired_reserve(h, rig, usage_key, &"c".repeat(64));
+    assert_eq!(ordinary_retry_footprint(h, rig.principal_id), footprint);
+
+    args["idempotency_key"] = json!(Uuid::now_v7());
+    let next =
+        h.rt.block_on(call_tool(rig.address, &rig.bearer, "remember", args));
+    assert_eq!(next.0, 200);
+    assert!(structured(&next).get("evidence_id").is_some());
+}
+
 fn assert_closed_retirement_marker(
     h: &mut Handle,
     maintenance: &mut postgres::Client,

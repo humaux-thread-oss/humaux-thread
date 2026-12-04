@@ -1,5 +1,5 @@
 //! `adapters::quota_repo` — §72.2.1: durable, tenant-bound quota reservations.
-//! Depends-on: crates=[humaux-application, humaux-domain, sqlx, time, uuid]; services=[PostgreSQL(any) w=[control.quota_windows,
+//! Depends-on: crates=[humaux-application, humaux-domain, sqlx, time, uuid]; services=[PostgreSQL(any) r=[control.recovered_usage_keys] w=[control.quota_windows,
 //!   control.usage_reservations] x=[control.issue_quota_window,
 //!   control.reap_quota_reservations, control.renew_quota_period], PostgreSQL(role_gateway),
 //!   PostgreSQL(role_maintenance)]; env=[];
@@ -235,6 +235,31 @@ async fn existing_reservation(
     operation: &str,
     request_fingerprint: &str,
 ) -> Result<Option<ReservationStatus>, ErrorCode> {
+    let workspaces: Vec<_> = auth
+        .allowed_workspace_ids()
+        .iter()
+        .map(|workspace| workspace.0)
+        .collect();
+    let recovered = sqlx::query_scalar::<_, bool>(
+        "SELECT principal_id=$3 AND operation=$4
+                  AND (scope_kind='tenant' AND scope_id=$1 OR scope_kind='workspace' AND scope_id=ANY($5))
+         FROM control.recovered_usage_keys WHERE tenant_id=$1 AND request_id=$2",
+    )
+    .bind(auth.tenant_id().0)
+    .bind(request_id)
+    .bind(auth.principal().0)
+    .bind(operation)
+    .bind(workspaces)
+    .fetch_optional(&mut **txn)
+    .await
+    .map_err(db_error)?;
+    if let Some(authorized) = recovered {
+        return if authorized {
+            Ok(Some(ReservationStatus::FingerprintRetired))
+        } else {
+            Err(ErrorCode::Conflict)
+        };
+    }
     if let Some(row) = sqlx::query(
         "SELECT fingerprint_retired_by IS NOT NULL AS retired, status FROM control.usage_reservations \
          WHERE tenant_id = $1 AND request_id = $2 AND principal_id = $3 AND operation = $4 FOR UPDATE")

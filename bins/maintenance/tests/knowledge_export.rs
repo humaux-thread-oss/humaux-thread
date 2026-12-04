@@ -1,7 +1,7 @@
 //! `maintenance::tests::knowledge_export` — validate a logical export with a fresh, networkless PG19 fixture.
-//! Depends-on: crates=[humaux-adapters, humaux-application, postgres, tokio, uuid]; services=[PostgreSQL(owner) r=[control.deletion_requests, control.dr_identity_head, control.email_challenges, control.erasure_journal_v2, control.sessions, control.tenants, ops.email_outbox, private.conversations, private.memory_records, private.messages]
-//!   w=[control.api_keys, control.confirm_tokens, control.credential_pepper_state, control.dr_identity_journal, control.erasure_journal_v2, control.memberships, control.private_reasoning_domains, control.tenants, control.user_emails, control.users, control.workspace_memberships, control.workspaces, private.conversations, private.evidence_objects, private.memory_evidence, private.memory_records, private.messages]
-//!   x=[control.import_scratch_credential_projection, control.scratch_apply_identity, control.scratch_identity_checkpoint, control.scratch_identity_cutover, control.stage_scratch_erasure_checkpoint], PostgreSQL(role_gateway) x=[control.deletion_request_accept, control.deletion_request_freeze], subprocess(docker)];
+//! Depends-on: crates=[humaux-adapters, humaux-application, postgres, tokio, uuid]; services=[PostgreSQL(owner) r=[control.deletion_requests, control.dr_identity_head, control.erasure_journal_v2_head, control.recovered_operation_keys, control.recovered_usage_keys, control.email_challenges, control.erasure_journal_v2, control.erasure_retirement_proofs, control.operation_receipts, control.usage_reservations, control.sessions, control.tenants, ops.email_outbox, private.conversations, private.memory_records, private.messages]
+//!   w=[control.api_keys, control.confirm_tokens, control.credential_pepper_state, control.deletion_requests, control.deletion_targets, control.dr_identity_journal, control.erasure_journal_v2, control.erasure_journal_v2_head, control.erasure_retirement_proofs, control.memberships, control.operation_receipts, control.private_reasoning_domains, control.tenants, control.usage_reservations, control.user_emails, control.users, control.workspace_memberships, control.workspaces, ops.outbox, private.conversations, private.evidence_objects, private.memory_evidence, private.memory_records, private.messages]
+//!   x=[control.import_scratch_credential_projection, control.scratch_apply_identity, control.scratch_identity_checkpoint, control.scratch_identity_cutover, control.stage_scratch_erasure_checkpoint, control.stage_scratch_retirements, private.erasure_journal_v2_record_hash, private.erasure_journal_v2_target_hash], PostgreSQL(role_migration_owner) x=[control.stage_scratch_retirements], PostgreSQL(role_maintenance) x=[control.replay_erasure_journal], PostgreSQL(role_gateway) x=[control.deletion_request_accept, control.deletion_request_freeze], subprocess(docker)];
 //!   env=[CARGO_BIN_EXE_humaux-maintenance]; modules=[adapters::email, adapters::login_repo, adapters::postgres, application::auth, application::login]
 //! Called-by: [cargo-test]
 //! Invariants: [the test uses only synthetic data and an ephemeral networkless container]
@@ -834,6 +834,13 @@ if [ "${!#}" = stop ]; then
                    WHERE memory_id='aaaaaaaa-5000-4000-8000-000000000001'),
                (SELECT count(*) FROM control.tenants WHERE name='synthetic-b');" \
         > "${0%/bin/pg_ctl}/handoff/erasure-witness"
+    PGHOST=${2%/data} PGUSER=postgres PGDATABASE=humaux_thread_ci_candidate \
+        psql -XAtv ON_ERROR_STOP=1 -c "
+        SELECT (SELECT count(*) FROM control.recovered_operation_keys),
+               (SELECT count(*) FROM control.recovered_usage_keys),
+               (SELECT count(*) FROM private.evidence_objects
+                  WHERE evidence_id='aaaaaaaa-4000-4000-8000-000000000001' AND payload_sha256 IS NULL);" \
+        > "${0%/bin/pg_ctl}/handoff/retirement-witness"
 fi
 exec /usr/lib/postgresql/19/bin/pg_ctl "$@"
 SH
@@ -849,6 +856,161 @@ grant_publication "$selected"
 PATH="$root/bin:$PATH" handoff restore knowledge --from "$selected" | grep -Fq '"outcome":"SCRATCH_RESTORED"'
 test "$(cat "$root/handoff/erasure-witness")" = '0|1'
 test "$(psql -XAtc 'SELECT count(*) FROM control.erasure_journal_v2')" = 1
+
+# ADR-0121 D-E.1: the test signer has separate custody from the restore process.
+mkdir -m 700 "$root/retirement-registry" "$root/signer"
+chown postgres "$root/retirement-registry"
+for issuer in m19 unrelated; do
+    openssl req -x509 -newkey rsa:2048 -noenc -days 1 -subj "/CN=$issuer" \
+        -out "$root/$issuer.crt" -keyout "$root/signer/$issuer.key" >/dev/null 2>&1
+done
+# Present an independently recoverable cutover after the candidate, with a settled pair
+# excluded from C7. The gateway fixture exercises the original retirement transaction.
+psql -Xqv ON_ERROR_STOP=1 <<'SQL'
+BEGIN;
+SET LOCAL session_replication_role = replica;
+SELECT tenant_id AS tenant FROM control.tenants WHERE name='synthetic-a' \gset
+SELECT 'aaaaaaaa-4000-4000-8000-000000000001'::uuid AS evidence,
+       'aaaaaaaa-6000-4000-8000-000000000001'::uuid AS deletion,
+       'aaaaaaaa-6100-4000-8000-000000000001'::uuid AS usage,
+       'aaaaaaaa-6200-4000-8000-000000000001'::uuid AS reservation,
+       'aaaaaaaa-6300-4000-8000-000000000001'::uuid AS event,
+       'aaaaaaaa-6400-4000-8000-000000000001'::uuid AS principal,
+       'aaaaaaaa-2000-4000-8000-000000000001'::uuid AS scope \gset
+INSERT INTO control.deletion_requests
+    (deletion_request_id,tenant_id,scope_kind,scope_id,requested_by,manifest_hash,confirm_token_id,logical_deleted_at)
+VALUES (:'deletion',:'tenant','EVIDENCE_CLOSURE',:'evidence','aaaaaaaa-0000-4000-8000-000000000001',
+    sha256(convert_to('humaux.deletion.manifest.v1'||chr(10)||'EVIDENCE','UTF8')
+            || decode('00','hex') || uuid_send(:'evidence')),uuidv7(),CURRENT_TIMESTAMP);
+INSERT INTO control.deletion_targets (tenant_id,request_id,kind,id)
+VALUES (:'tenant',:'deletion','EVIDENCE',:'evidence');
+WITH record AS (
+    SELECT h.generation, h.record_no+1 AS record_no, h.record_sha256 AS previous_sha256,
+           NULL::bytea AS record_sha256, d.deletion_request_id AS request_id, d.scope_kind,
+           (extract(epoch FROM d.logical_deleted_at)*1000000)::bigint AS confirmed_at_micros,
+           d.manifest_hash AS manifest_sha256,
+           jsonb_build_array(jsonb_build_object('kind','EVIDENCE',
+               'sha256',private.erasure_journal_v2_target_hash('EVIDENCE',:'evidence'))) AS typed_targets
+      FROM control.erasure_journal_v2_head h CROSS JOIN control.deletion_requests d
+     WHERE h.singleton AND d.deletion_request_id=:'deletion'
+), appended AS (
+    INSERT INTO control.erasure_journal_v2
+    SELECT generation,record_no,previous_sha256,
+           private.erasure_journal_v2_record_hash(jsonb_populate_record(NULL::control.erasure_journal_v2,to_jsonb(r))),
+           request_id,scope_kind,confirmed_at_micros,manifest_sha256,typed_targets
+      FROM record r RETURNING record_no,record_sha256
+)
+UPDATE control.erasure_journal_v2_head h SET record_no=a.record_no,record_sha256=a.record_sha256
+  FROM appended a WHERE h.singleton;
+INSERT INTO control.usage_reservations
+    (tenant_id,principal_id,request_id,reservation_id,operation,entitlement_key,window_start,units,status,
+     expires_at,finished_at,fingerprint_retired_by)
+VALUES (:'tenant',:'principal',:'usage',:'reservation','remember.put','bmo',CURRENT_TIMESTAMP,1,'CONSUMED',
+        CURRENT_TIMESTAMP+interval '1 hour',CURRENT_TIMESTAMP,:'event');
+INSERT INTO control.operation_receipts
+    (tenant_id,principal_id,scope_kind,scope_id,workspace_id,operation,idempotency_key,request_id,reservation_id,
+     domain,projection_kind,projection_version,stream_seq,commit_seq,audit_event_id,replay_expires_at,
+     fingerprint_retired_by)
+VALUES (:'tenant',:'principal','workspace',:'scope',:'scope','remember.put','synthetic-retired-key',:'usage',
+        :'reservation','scratch','memory','1',1,1,uuidv7(),CURRENT_TIMESTAMP+interval '1 hour',:'event');
+INSERT INTO control.erasure_retirement_proofs
+    (tenant_id,principal_id,scope_kind,scope_id,operation,idempotency_key,request_id,reservation_id,
+     retirement_event,deletion_request,manifest_hash,evidence_id,entitlement_key,window_start,units,finished_at)
+SELECT :'tenant',:'principal','workspace',:'scope','remember.put','synthetic-retired-key',:'usage',:'reservation',
+       :'event',:'deletion',manifest_hash,:'evidence','bmo',CURRENT_TIMESTAMP,1,CURRENT_TIMESTAMP
+  FROM control.deletion_requests WHERE deletion_request_id=:'deletion';
+COMMIT;
+SQL
+capture_ack() {
+    runuser -u postgres -- /maintenance backup retirement-cutover \
+        --identity-source-socket "$PGHOST" --identity-source-database "$PGDATABASE"
+}
+capture_ack > "$root/signer/ack"
+ack_path=$(perl -MJSON::PP -0777 -ne '$a=decode_json($_);
+    print join("-", @{$a->{cutover}}[0,1], $a->{retirement_upto}) . ".cms"' "$root/signer/ack")
+seal_ack() {
+    local issuer=$1 input=$2
+    openssl cms -sign -binary -nodetach -in "$root/signer/$input" -outform DER \
+        -signer "$root/$issuer.crt" -inkey "$root/signer/$issuer.key" -out "$root/signer/sealed"
+    install -o postgres -m 600 "$root/signer/sealed" "$root/retirement-registry/.staged"
+    sync "$root/retirement-registry/.staged"
+    mv "$root/retirement-registry/.staged" "$root/retirement-registry/$ack_path"
+    sync -f "$root/retirement-registry"
+}
+restore_with_ack() {
+    handoff restore knowledge --from "$selected" --retirement-registry "$root/retirement-registry" \
+        --retirement-signer "$root/m19.crt"
+}
+refuse 'fenced retirement acknowledgment missing' restore_with_ack
+seal_ack unrelated ack
+refuse 'retirement evidence signature refused' restore_with_ack
+for fault in stale-counter stale-cutover incomplete-set extra-fingerprint tenant scope missing-key split-pair; do
+    FAULT="$fault" perl -MJSON::PP -0777 -ne '
+        $v=decode_json($_); $fault=$ENV{FAULT};
+        if ($fault eq "stale-counter") {$v->{retirement_upto}--;}
+        if ($fault eq "stale-cutover") {$v->{cutover}[1]--;}
+        if ($fault eq "incomplete-set") {$v->{proofs}=[];}
+        if ($fault eq "extra-fingerprint") {$v->{proofs}[0]{request_fingerprint}="obsolete";}
+        if ($fault eq "tenant") {$v->{proofs}[0]{tenant_id}="aaaaaaaa-6500-4000-8000-000000000001";}
+        if ($fault eq "scope") {$v->{proofs}[0]{scope_id}="aaaaaaaa-6500-4000-8000-000000000001";}
+        if ($fault eq "missing-key") {delete $v->{proofs}[0]{idempotency_key};}
+        if ($fault eq "split-pair") {delete $v->{proofs}[0]{request_id};}
+        print encode_json($v);
+    ' "$root/signer/ack" > "$root/signer/mutated"
+    seal_ack m19 mutated
+    refuse 'signed retirement acknowledgment differs from the fenced cutover' restore_with_ack
+done
+seal_ack m19 ack
+PATH="$root/bin:$PATH" restore_with_ack | grep -Fq '"outcome":"SCRATCH_RESTORED"'
+test "$(cat "$root/handoff/erasure-witness")" = '0|1'
+test "$(cat "$root/handoff/retirement-witness")" = '1|1|1'
+printf 'G2 signed retired-key barriers and erased anchor survived scratch restore\n'
+
+createdb --template "$PGDATABASE" humaux_thread_ci_candidate
+PGDATABASE=humaux_thread_ci_candidate psql -Xqv ON_ERROR_STOP=1 <<'SQL'
+COMMENT ON DATABASE humaux_thread_ci_candidate IS 'humaux-dr-01b-scratch';
+BEGIN;
+SET LOCAL session_replication_role = replica;
+UPDATE control.operation_receipts r SET request_fingerprint=repeat('a',64), fingerprint_retired_by=NULL,
+    evidence_id=p.evidence_id FROM control.erasure_retirement_proofs p
+    WHERE p.reservation_id=r.reservation_id;
+UPDATE control.usage_reservations SET request_fingerprint=repeat('a',64), fingerprint_retired_by=NULL;
+INSERT INTO ops.outbox (tenant_id,commit_seq,stream_seq,event_type,evidence_id,status)
+    SELECT tenant_id,1,1,'EVIDENCE_ACCEPTED',evidence_id,'DONE' FROM control.erasure_retirement_proofs;
+COMMIT;
+SQL
+legacy_reconcile() {
+    PGDATABASE=humaux_thread_ci_candidate psql -XAtqv ON_ERROR_STOP=1 <<'SQL'
+BEGIN;
+SET LOCAL TIME ZONE 'UTC';
+SELECT control.stage_scratch_erasure_checkpoint(h.generation,h.record_no,h.record_sha256,
+       h.generation,h.record_no,h.record_sha256,
+       ARRAY(SELECT request_id FROM control.erasure_journal_v2 ORDER BY request_id))
+    FROM control.erasure_journal_v2_head h;
+SELECT jsonb_agg(to_jsonb(p) ORDER BY p.ordinal) AS proofs FROM control.erasure_retirement_proofs p \gset
+SELECT jsonb_agg(to_jsonb(j) ORDER BY j.record_no) AS records FROM control.erasure_journal_v2 j \gset
+SET LOCAL ROLE role_migration_owner;
+SELECT control.stage_scratch_retirements(:'proofs', :'records');
+SET LOCAL ROLE role_maintenance;
+SELECT control.replay_erasure_journal(:'records');
+COMMIT;
+SQL
+}
+PGDATABASE=humaux_thread_ci_candidate psql -Xqv ON_ERROR_STOP=1 -c \
+    "SET session_replication_role=replica; UPDATE control.usage_reservations SET units=2"
+refuse 'ERASURE_RETIREMENT_SETTLEMENT_UNPROVED' legacy_reconcile
+test "$(PGDATABASE=humaux_thread_ci_candidate psql -XAtc \
+    "SELECT count(*) FROM control.operation_receipts WHERE request_fingerprint IS NOT NULL")" = 1
+PGDATABASE=humaux_thread_ci_candidate psql -Xqv ON_ERROR_STOP=1 -c \
+    "SET session_replication_role=replica; UPDATE control.usage_reservations SET units=1"
+legacy_reconcile | grep -Fxq 'ERASURE_REPLAY_VERIFIED'
+test "$(PGDATABASE=humaux_thread_ci_candidate psql -XAtc \
+    "SELECT count(*) FROM control.operation_receipts r JOIN control.usage_reservations u USING (reservation_id)
+       JOIN control.erasure_retirement_proofs p USING (reservation_id)
+       WHERE r.request_fingerprint IS NULL AND u.request_fingerprint IS NULL
+         AND r.fingerprint_retired_by=p.retirement_event AND u.fingerprint_retired_by=p.retirement_event
+         AND r.evidence_id IS NULL AND (u.units,u.window_start,u.finished_at)=(p.units,p.window_start,p.finished_at)")" = 1
+dropdb humaux_thread_ci_candidate
 "#;
 
 #[test]
