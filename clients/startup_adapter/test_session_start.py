@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 from threading import Thread
 import unittest
@@ -357,6 +358,61 @@ class GatewayAndProviderLaunch(unittest.TestCase):
         self.assert_hook_binding(event, env, token,
                                  "<system-reminder>\nSessionStart hook additional context: \n#1\n",
                                  "\n</system-reminder>")
+
+    @unittest.skipIf(sys.version_info < (3, 11), "Kimi binding uses the standard TOML parser")
+    def test_kimi_launcher_replaces_user_header_in_private_config(self):
+        import tomllib
+
+        self.plan.update(host="H-12", host_build="2.9.0")
+        event = {"hook_event_name": "SessionStart", "session_id": str(uuid4()), "source": "startup"}
+        source = self.root / "config.toml"
+        source.touch(mode=0o600)
+        config = ('[providers.fixture]\ntype="openai"\nbase_url="http://127.0.0.1:8123/v1"\n'
+                  'custom_headers = { "X-Humaux-H12-Launch" = "user-value", "X-Fixture" = "preserved" }\n'
+                  '[models.fixture]\nprovider="fixture"\n')
+        source.write_text(config.replace("127.0.0.1", "example.invalid"))
+        inherited = {"KIMI_CODE_HOME": str(self.root)}
+        with self.assertRaisesRegex(Refused, "isolated loopback"):
+            launch_environment(self.plan, inherited)
+        source.write_text(config)
+        with patch("session_start.tomllib", None), self.assertRaisesRegex(Refused, "Python 3.11"):
+            launch_environment(self.plan, inherited)
+        env = launch_environment(self.plan, inherited)
+        launched = Path(env["KIMI_CODE_HOME"]) / "config.toml"
+        self.assertEqual(source.read_text(), config)
+        self.assertEqual(launched.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(launched.parent.stat().st_mode & 0o777, 0o700)
+        headers = tomllib.loads(launched.read_text())["providers"]["fixture"]["custom_headers"]
+        token = headers["X-Humaux-H12-Launch"]
+        self.assertRegex(token, r"^[0-9a-f]{32}$")
+        self.assertEqual(headers, {"X-Humaux-H12-Launch": token, "X-Fixture": "preserved"})
+        with patch.dict(os.environ, inherited, clear=True), self.assertRaisesRegex(Refused, "missing launcher provider"):
+            session_start(event, self.plan, None)
+        self.assert_hook_binding(event, env, token, '<hook_result hook_event="SessionStart">\n', "\n</hook_result>")
+
+    def test_opencode_launcher_replaces_user_header_in_private_config(self):
+        self.plan.update(host="H-08", host_build="2.4.4")
+        event = {"hook_event_name": "SessionStart", "session_id": str(uuid4()), "source": "startup"}
+        source = self.root / "opencode.json"
+        source.touch(mode=0o600)
+        provider = {"package": "@opencode/ai/providers/openai-compatible",
+                    "settings": {"baseURL": "http://127.0.0.1:8123/v1"},
+                    "headers": {"x-humaux-h08-launch": "user-value", "X-Fixture": "preserved"}}
+        config = {"model": "local/fixture", "small_model": "local/fixture", "providers": {"local": provider}}
+        source.write_bytes(encode(config))
+        inherited = {"OPENCODE_CONFIG": str(source), "OPENCODE_CONFIG_PROJECT_DISABLE": "0"}
+        env = launch_environment(self.plan, inherited)
+        self.assertEqual(env.get("OPENCODE_CONFIG_PROJECT_DISABLE"), "1")
+        launched = Path(env["OPENCODE_CONFIG"])
+        self.assertEqual(source.read_bytes(), encode(config))
+        self.assertEqual(launched.stat().st_mode & 0o777, 0o600)
+        headers = json.loads(launched.read_bytes())["providers"]["local"]["headers"]
+        token = headers["X-Humaux-H08-Launch"]
+        self.assertRegex(token, r"^[0-9a-f]{32}$")
+        self.assertEqual(headers, {"X-Humaux-H08-Launch": token, "X-Fixture": "preserved"})
+        with patch.dict(os.environ, inherited, clear=True), self.assertRaisesRegex(Refused, "missing launcher provider"):
+            session_start(event, self.plan, None)
+        self.assert_hook_binding(event, env, token, "", "")
 
 
 class GeminiHookFrames(unittest.TestCase):
