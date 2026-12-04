@@ -1,6 +1,6 @@
 //! `adapters::operation_receipt` — §34.0.1 local `remember.put`: one transaction for business, BMO, audit, and
 //!   receipt.
-//! Depends-on: crates=[async-trait, hex, humaux-application, humaux-domain, sqlx, time, uuid]; services=[PostgreSQL(any) r=[control.memberships, control.tenants, control.users, private.evidence_objects, private.memory_evidence, private.memory_records, private.note_heads, projection.stream_log] w=[control.operation_receipts]]; env=[]; modules=[adapters::confirm_token_repo, adapters::coord_repo, adapters::memory_governance_repo, adapters::memory_repo, adapters::note_repo, adapters::postgres, adapters::quota_reservation_port, adapters::read_gate, adapters::read_materialize, adapters::remember, adapters::request_guard_repo, adapters::retrieve, application::lifecycle_execution, application::remember, domain::audit, domain::authority, domain::confirm, domain::continuity, domain::coordination, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::note, domain::source]
+//! Depends-on: crates=[async-trait, hex, humaux-application, humaux-domain, sqlx, time, uuid]; services=[PostgreSQL(any) r=[control.memberships, control.recovered_operation_keys, control.tenants, control.users, private.evidence_objects, private.memory_evidence, private.memory_records, private.note_heads, projection.stream_log] w=[control.operation_receipts]]; env=[]; modules=[adapters::confirm_token_repo, adapters::coord_repo, adapters::memory_governance_repo, adapters::memory_repo, adapters::note_repo, adapters::postgres, adapters::quota_reservation_port, adapters::read_gate, adapters::read_materialize, adapters::remember, adapters::request_guard_repo, adapters::retrieve, application::lifecycle_execution, application::remember, domain::audit, domain::authority, domain::confirm, domain::continuity, domain::coordination, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::note, domain::source]
 //! Called-by: [adapters::remember, gateway::bootstrap, tests]
 //! Invariants: [receipts are written in the operation's own transaction; a failed COMMIT response is an unknown
 //!   outcome, never permission to repeat the write; tenant/visibility failures are TenantBoundary/NotFound; a note
@@ -1133,7 +1133,10 @@ async fn lock_and_check_retired(
     let retired = sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS (SELECT FROM control.operation_receipts
          WHERE tenant_id=$1 AND principal_id=$2 AND scope_kind=$3 AND scope_id=$4
-           AND operation=$5 AND idempotency_key=$6 AND fingerprint_retired_by IS NOT NULL)",
+           AND operation=$5 AND idempotency_key=$6 AND fingerprint_retired_by IS NOT NULL
+         UNION ALL SELECT FROM control.recovered_operation_keys
+         WHERE tenant_id=$1 AND principal_id=$2 AND scope_kind=$3 AND scope_id=$4
+           AND operation=$5 AND idempotency_key=$6)",
     )
     .bind(auth.tenant_id().0)
     .bind(auth.principal().0)

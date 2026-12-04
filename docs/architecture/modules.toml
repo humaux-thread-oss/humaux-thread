@@ -617,6 +617,7 @@ legacy_m = ["M06", "M07"]
 owned_tables = [
   "control.confirm_tokens",
   "control.operation_receipts",
+  "control.recovered_operation_keys",
   "ops.memory_lifecycle_events",
   "private.context_bindings",
   "private.conversations",
@@ -869,6 +870,7 @@ owned_tables = [
   "control.subscription_events",
   "control.subscriptions",
   "control.usage_reservations",
+  "control.recovered_usage_keys",
   "ops.tenant_cost_events",
 ]
 may_depend_on = [
@@ -1012,6 +1014,7 @@ owned_tables = [
   "control.erasure_journal_v2",
   "control.erasure_journal_v2_head",
   "control.erasure_replay_checkpoint",
+  "control.erasure_retirement_proofs",
   "control.erasure_ledger",
   "control.partition_registry",
   "control.retention_policies",
@@ -1604,6 +1607,7 @@ id = "knowledge_backup"
 files = [
   "bins/maintenance/src/export.rs",
   "bins/maintenance/src/export/restricted.rs",
+  "bins/maintenance/src/export/retirement.rs",
   "crates/adapters/src/knowledge_backup_repo.rs",
   "crates/application/src/knowledge_backup.rs",
   "crates/application/src/knowledge_backup/drill_projection.rs",
