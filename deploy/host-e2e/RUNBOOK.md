@@ -255,6 +255,8 @@ host_env env GEMINI_CLI_HOME="$sandbox/home" \
 
 ## 首请求消费见证
 
+启动适配器和录制器共用 `config/startup_hosts.json`。每个宿主 ID 的登记行包含原生事件入口、Hook 输出字段、模型协议及输入字段。缺少可信会话绑定的宿主可记录候选位置，消费状态仍为 `UNKNOWN`。
+
 1. 在沙箱配置中把该宿主的模型 profile 指到受控回环模型端点，使用一次性合成 key。先验证该构建确实把请求送到回环端点。按上节启动录制器，分别用 Messages、Responses、Chat Completions 或 Gemini SSE 采集相应宿主的首轮。如果宿主无法锁定回环端点，本轮停在 `HOLD`。
 2. 每轮冻结新的不可猜合成标记和任务/见证 ID，分别运行干净开工、恢复及替换标记的反事实对照。记录运行构建、配置摘要、授权目标、启动事件、read slot/package 摘要、Hook stdout 摘要和时序。
 3. 启动录制器时传 `--startup-receipts "$sandbox/evidence/hooks.jsonl"`。每个对照用全新录制目录和进程。恢复时沿用同一会话的 Hook JSONL 及其旁边的 `.observed` 标记。录制器仅为 `turn: 1` 生成 `startup_delivery`。Codex 的 `prompt_cache_key` 必须与 Hook 会话摘要一致，匹配的开工序号只接受一次。首次应为 `observed`，恢复应为 `resume_no_reinjection`，独立撤权的干净会话应为 `withheld` 且保留 HTTP 401。保留 `unknown_hook`、`mismatch` 或 `reused_hook`。缺少可核请求会话字段的宿主保留 `UNKNOWN`。

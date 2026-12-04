@@ -16,13 +16,13 @@ MESSAGES = "/v1/messages"
 RESPONSES = "/v1/responses"
 CHAT = "/v1/chat/completions"
 COUNT_TOKENS = MESSAGES + "/count_tokens"
+GEMINI = "gemini-sse"
 GEMINI_STREAM = re.compile(r"/v1beta/models/[a-zA-Z0-9_.-]+:streamGenerateContent")
 MAX_BODY = 32 * 1024 * 1024
 CREDENTIAL_HEADERS = {"authorization", "proxy-authorization", "x-api-key", "api-key", "x-goog-api-key", "cookie"}
+HOSTS = json.loads((Path(__file__).resolve().parents[2] / "config/startup_hosts.json").read_bytes())
 REFERENCE_FRAME = re.compile(r"\n<humaux-reference-data>\n.*?\n</humaux-reference-data>\n", re.S)
-GEMINI_REFERENCE_FRAME = re.compile(
-    r"<hook_context>\n&lt;humaux-reference-data&gt;\n[^\n]*\n&lt;/humaux-reference-data&gt;\n</hook_context>"
-)
+ESCAPED_REFERENCE_FRAME = re.compile(r"\n&lt;humaux-reference-data&gt;\n[^\n]*\n&lt;/humaux-reference-data&gt;\n")
 
 
 def gemini_parts(content):
@@ -30,46 +30,48 @@ def gemini_parts(content):
     return parts if isinstance(parts, list) else []
 
 
-def gemini_startup_frames(request):
-    contents = request.get("contents")
-    positions = [({"field": "systemInstruction", "role": "system"}, request.get("systemInstruction"))]
+def escaped_startup_frames(request, witness):
+    system, messages, parts = (witness[key] for key in ("system", "messages", "parts"))
+    contents = request.get(messages)
+    positions = [({"field": system, "role": "system"}, request.get(system))]
     if isinstance(contents, list):
         positions.extend(
-            ({"field": "contents", "message": index, "role": content.get("role")}, content)
+            ({"field": messages, "message": index, "role": content.get("role")}, content)
             for index, content in enumerate(contents) if isinstance(content, dict)
         )
+    tag = witness["wrapper"]
+    prefix, suffix = f"<{tag}>", f"</{tag}>"
     for position, content in positions:
-        for index, part in enumerate(gemini_parts(content)):
+        blocks = content.get(parts) if isinstance(content, dict) else None
+        for index, part in enumerate(blocks if isinstance(blocks, list) else []):
             value = part.get("text") if isinstance(part, dict) else None
             if not isinstance(value, str):
                 continue
-            for match in GEMINI_REFERENCE_FRAME.finditer(value):
-                yield {**position, "part": index,
-                       "sha256": hashlib.sha256(match.group().encode()).hexdigest()}
+            for match in ESCAPED_REFERENCE_FRAME.finditer(value):
+                start = match.start() - len(prefix)
+                if start >= 0 and value.startswith(prefix, start) and value.startswith(suffix, match.end()):
+                    frame = value[start:match.end() + len(suffix)]
+                    yield {**position, "part": index, "sha256": hashlib.sha256(frame.encode()).hexdigest()}
 
 
-def startup_frames(request, host):
-    if host == "H-03":
-        yield from gemini_startup_frames(request)
+def startup_frames(request, witness):
+    if witness.get("escape_angles"):
+        yield from escaped_startup_frames(request, witness)
         return
-    if host == "H-02":
-        messages = request.get("input")
-        text_type = "input_text"
-    elif host == "H-01":
-        messages = request.get("messages")
-        text_type = "text"
-        if isinstance(messages, list) and request.get("system"):
-            messages = [{"role": "system", "content": request["system"]}, *messages]
-    else:
-        return
+    messages = request.get(witness["messages"])
+    part_key, text_type = witness["parts"], witness["text_type"]
+    system = request.get(witness.get("system"))
+    if isinstance(messages, list) and system:
+        messages = [{"role": "system", part_key: system}, *messages]
     for index, message in enumerate(messages if isinstance(messages, list) else []):
         if not isinstance(message, dict):
             continue
-        role, content = message.get("role"), message.get("content")
-        if host == "H-02" and (role != "developer" or message.get("type") != "message"):
+        role, content = message.get("role"), message.get(part_key)
+        if (("role" in witness and role != witness["role"])
+                or ("message_type" in witness and message.get("type") != witness["message_type"])):
             continue
-        if isinstance(content, str) and host == "H-01":
-            content = [{"type": "text", "text": content}]
+        if isinstance(content, str) and witness.get("string_content"):
+            content = [{"type": text_type, "text": content}]
         for part, block in enumerate(content if isinstance(content, list) else []):
             if not isinstance(block, dict) or block.get("type") != text_type:
                 continue
@@ -78,8 +80,10 @@ def startup_frames(request, host):
                 continue
             for match in REFERENCE_FRAME.finditer(text):
                 frame = match.group()
-                if host == "H-01" and f"<system-reminder>\n{frame}\n</system-reminder>" not in text:
-                    continue
+                if wrapper := witness.get("wrapper"):
+                    padding = witness.get("padding", "")
+                    if f"<{wrapper}>{padding}{frame}{padding}</{wrapper}>" not in text:
+                        continue
                 yield {
                     "message": index, "part": part, "role": role,
                     "sha256": hashlib.sha256(frame.encode()).hexdigest(),
@@ -92,23 +96,42 @@ def observation_path(receipts, session, sequence):
     return receipts.with_name(f"{receipts.name}.{session}.{sequence}.observed")
 
 
-def startup_delivery(receipts, request, received_at, *, gemini=False):
-    if gemini:
-        frames = list(startup_frames(request, "H-03"))
-        return {"status": "unknown_hook", "host": "H-03", "frames": frames,
-                "reason": "duplicate_frame" if len(frames) > 1 else "unbound_session_sequence"}
+def unbound_delivery(host, witness, request):
+    if not witness.get("record_unbound_frames"):
+        return {"status": "unknown_hook"}
+    frames = list(startup_frames(request, witness))
+    return {"status": "unknown_hook", "host": host, "frames": frames,
+            "reason": "duplicate_frame" if len(frames) > 1 else "unbound_session_sequence"}
+
+
+def startup_delivery(receipts, request, received_at, *, protocol=None):
+    candidates = [(host, spec["witness"]) for host, spec in HOSTS.items()
+                  if spec["witness"]["protocol"] == protocol]
+    if len(candidates) == 1:
+        (host, witness), = candidates
+        if witness.get("record_unbound_frames"):
+            return unbound_delivery(host, witness, request)
     try:
         rows = [json.loads(line) for line in receipts.read_bytes().splitlines()]
-        prior = [row for row in rows if row.get("hook_event_name", "SessionStart") == "SessionStart"
-                 and row["hook_finished_unix_ns"] <= received_at]
+        prior = []
+        for row in rows:
+            start = HOSTS.get(row.get("host"), {}).get("events", {}).get("start", "SessionStart")
+            if row.get("hook_event_name", start) == start and row["hook_finished_unix_ns"] <= received_at:
+                prior.append(row)
         hook = prior[-1]
-        cache_key = request.get("prompt_cache_key")
-        if hook["host"] != "H-02" or not isinstance(cache_key, str) or not cache_key:
+        witness = HOSTS[hook["host"]]["witness"]
+        if protocol is not None and witness["protocol"] != protocol:
+            return {"status": "unknown_hook"}
+        session_key = witness.get("session_key")
+        if session_key is None:
+            return unbound_delivery(hook["host"], witness, request)
+        cache_key = request.get(session_key)
+        if not isinstance(cache_key, str) or not cache_key:
             return {"status": "unknown_hook"}
         session = hashlib.sha256(cache_key.encode()).hexdigest()
         if session != hook["host_session_sha256"]:
             return {"status": "unknown_hook"}
-        frames = list(startup_frames(request, hook["host"]))
+        frames = list(startup_frames(request, witness))
         hook_status, source = hook["status"], hook["source"]
     except (OSError, ValueError, KeyError, IndexError, TypeError):
         return {"status": "unknown_hook"}
@@ -378,7 +401,7 @@ class Handler(BaseHTTPRequestHandler):
         }
         if turn == 1 and self.server.startup_receipts is not None:
             metadata["startup_delivery"] = startup_delivery(
-                self.server.startup_receipts, request, received, gemini=gemini,
+                self.server.startup_receipts, request, received, protocol=GEMINI if gemini else target.path,
             )
         (self.server.evidence / f"{stem}.json").write_text(
             json.dumps(metadata, indent=2) + "\n", encoding="utf-8",

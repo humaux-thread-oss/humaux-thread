@@ -7,7 +7,7 @@ from threading import Thread
 import unittest
 from uuid import uuid4
 
-from model_recorder import CHAT, MESSAGES, RESPONSES, Recorder, read_scenario, startup_delivery
+from model_recorder import CHAT, HOSTS, MESSAGES, RESPONSES, Recorder, read_scenario, startup_delivery, startup_frames
 
 
 SCENARIO = Path(__file__).with_name("model-scenario.json")
@@ -264,6 +264,27 @@ class RecorderTest(unittest.TestCase):
                 if label == "clean":
                     self.assertEqual(first["startup_delivery"]["sequence"], 37)
                     self.assertEqual(startup_delivery(receipts, request, 5)["status"], "reused_hook")
+                    self.assertEqual(startup_delivery(receipts, request, 5, protocol=CHAT)["status"],
+                                     "unknown_hook")
+
+    def test_messages_registered_witness_does_not_bind_without_session(self):
+        frame = '\n<humaux-reference-data>\n{"items":[]}\n</humaux-reference-data>\n'
+        sha = hashlib.sha256(frame.encode()).hexdigest()
+        request = {"messages": [], "system": [{"type": "text",
+                   "text": f"<system-reminder>\n{frame}\n</system-reminder>"}],
+                   "prompt_cache_key": "synthetic-session"}
+        self.assertEqual(list(startup_frames(request, HOSTS["H-01"]["witness"])), [
+            {"message": 0, "part": 0, "role": "system", "sha256": sha},
+        ])
+        with TemporaryDirectory() as root:
+            receipts = Path(root) / "hooks.jsonl"
+            receipts.write_text(json.dumps({
+                "host": "H-01", "source": "startup", "status": "included", "sequence": 37,
+                "host_session_sha256": hashlib.sha256(b"synthetic-session").hexdigest(),
+                "hook_finished_unix_ns": 1, "additional_context_sha256": sha,
+            }) + "\n")
+            self.assertEqual(startup_delivery(receipts, request, 5, protocol=MESSAGES),
+                             {"status": "unknown_hook"})
 
     def test_omitting_tool_call_fails_second_turn_evidence(self):
         scenario = read_scenario(SCENARIO)

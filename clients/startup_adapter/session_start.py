@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from uuid import UUID
 
-from package import POLICY_PATH, Refused, active_profile, compose, digest, encode
+from package import HOSTS, POLICY_PATH, Refused, active_profile, compose, digest, encode
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -44,7 +44,8 @@ def post(endpoint, bearer, body, *, timeout=5):
 def session_start(event, plan, bearer):
     host = plan["host"]
     kind = event["hook_event_name"]
-    if host not in {"H-01", "H-02", "H-03"} or kind not in {"SessionStart", "SessionEnd"}:
+    registration = HOSTS.get(host)
+    if registration is None or kind not in registration["events"].values():
         raise Refused("unsupported session event")
     if not event["session_id"]:
         raise Refused("missing host session")
@@ -56,14 +57,14 @@ def session_start(event, plan, bearer):
         "launch_sha256": digest(UUID(plan["claim"]["session_id"]).bytes),
         "hook_event_name": kind,
     }
-    if kind == "SessionStart":
+    if kind == registration["events"]["start"]:
         receipt["source"] = event["source"]
-    if kind == "SessionStart" and event["source"] != "startup":
-        return None, {**receipt, "status": "event_omitted"}
+        if event["source"] != "startup":
+            return None, {**receipt, "status": "event_omitted"}
     state = Path(plan["receipt_path"] + ".registration-" + receipt["host_session_sha256"])
     binding = digest(encode([host, plan["endpoint"], plan["claim"]]))
     try:
-        if kind == "SessionEnd":
+        if kind == registration["events"]["end"]:
             status = retire(plan, bearer, state, binding)
             return None, {**receipt, "status": status}
         wire, details = start(event, plan, bearer, state, binding, receipt["launch_sha256"])
@@ -127,7 +128,8 @@ def read_package(plan, bearer, base, policy, budget, launch_sha256, state, bindi
         package_sha256=read_receipt["package_sha256"], read_slot_sha256=package["read_slot_sha256"],
     )
     if wire is not None:
-        text = json.loads(wire)["hookSpecificOutput"]["additionalContext"]
+        output = HOSTS[plan["host"]]["output"]
+        text = json.loads(wire)[output["container"]][output["context"]]
         result["additional_context_sha256"] = digest(text.encode())
     return wire, result
 
