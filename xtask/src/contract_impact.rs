@@ -1,5 +1,5 @@
 //! `xtask::contract_impact` — G80-42 contract-impact-check: contract-changed blocks run their mandatory checkers.
-//! Depends-on: crates=[humaux-domain, serde_json]; services=[subprocess(git)]; env=[CARGO_MANIFEST_DIR, CI, GITHUB_ACTIONS, GITHUB_EVENT_NAME, GITHUB_EVENT_PATH]; modules=[domain::evidence]
+//! Depends-on: crates=[humaux-domain, humaux-protocol, serde_json]; services=[subprocess(git)]; env=[CARGO_MANIFEST_DIR, CI, GITHUB_ACTIONS, GITHUB_EVENT_NAME, GITHUB_EVENT_PATH]; modules=[domain::evidence, protocol::mcp]
 //! Called-by: [xtask::main]
 //! Invariants: [canonical block ids and the block→checker map are parsed live from spec §80.3, never hardcoded here]
 //! Spec: Baseline §80.3; §80.1
@@ -20,6 +20,7 @@ use std::path::Path;
 use std::process::Command;
 
 use humaux_domain::evidence::payload_sha256;
+use humaux_protocol::mcp::{HOST_STARTUP_LEGACY, HOST_STARTUP_NATIVE};
 use serde_json::Value;
 
 /// spec 唯一真源；cwd 假定为 repo root（`cargo xtask` 惯例，同 config_check.rs），
@@ -644,6 +645,21 @@ fn verify_mcp_lock(spec: &str, root: &Path) -> Result<(), String> {
     let lock = check("contract-lock.json", expected).map_err(|e| format!("§33.1 Canon: {e}"))?;
     let lock: Value = serde_json::from_slice(&lock)
         .map_err(|e| format!("contract-lock.json is not valid JSON: {e}"))?;
+    let startup = &lock["host_startup"];
+    if startup["method"] != "POST"
+        || startup["media_type"] != "application/json"
+        || startup["scope"] != "context:read"
+        || startup["authorization_denial"]
+            != serde_json::json!({"status": 403, "body": {"error": "FORBIDDEN"}})
+        || startup["response_fields"]["retire"] != serde_json::json!(["retired"])
+        || startup["profiles"]
+            != serde_json::json!({
+                HOST_STARTUP_NATIVE: "/mcp",
+                HOST_STARTUP_LEGACY: "/mcp/legacy",
+            })
+    {
+        return Err("host_startup transport or OAuth audience differs from Canon".to_owned());
+    }
     let manifest = lock["manifest_sha256"]
         .as_str()
         .ok_or("contract-lock.json lacks manifest_sha256")?;

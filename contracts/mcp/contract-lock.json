@@ -16,5 +16,26 @@
     "recall.schema.json": "7303532ede93c433fb58a6bd6d05d03e355d4b148b306a3c4110c926a4a2eafa",
     "remember.schema.json": "797effec604b0334a272dffb857963d449761c306aec1e309298c70d960d6783"
   },
-  "advertised_tools_sha256": "f3c9626b94c9ae74e5f6b2ce98d6da00351bacc0d084abbc3ff2d10cda2370b7"
+  "advertised_tools_sha256": "f3c9626b94c9ae74e5f6b2ce98d6da00351bacc0d084abbc3ff2d10cda2370b7",
+  "host_startup": {
+    "method": "POST",
+    "media_type": "application/json",
+    "scope": "context:read",
+    "authorization_denial": {"status": 403, "body": {"error": "FORBIDDEN"}},
+    "profiles": {
+      "/startup/v1": "/mcp",
+      "/startup/v1/legacy": "/mcp/legacy"
+    },
+    "claim_fields": ["workspace_id", "session_id", "task_run_id", "fencing_token"],
+    "request_fields": {
+      "begin": ["operation", "claim", "supplemental_tokens"],
+      "read": ["operation", "claim", "registration", "query"],
+      "retire": ["operation", "claim", "registration"]
+    },
+    "response_fields": {
+      "begin": ["task_id", "sequence", "expires_at", "supplemental_tokens"],
+      "read": ["reference_json", "receipt", "read_slot_sha256", "reference_clipped"],
+      "retire": ["retired"]
+    }
+  }
 }

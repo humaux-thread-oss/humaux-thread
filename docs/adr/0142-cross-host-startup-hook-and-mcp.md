@@ -35,6 +35,20 @@
 3. 首次在已证入模点拉取。恢复核当前上下文及关联是否有效，压缩使旧的入模见证失效。中途对新断言用显式核验，恢复和压缩都不重投旧包。交付前复核会话、序号、上下文代次、当前作用域和授权版本。拒收迟到、错代、错绑、撤权或版本失配的包。禁止跨任务、版本或会话复用已渲染参考。
 4. 服务端读回执关联请求、认证范围和授权/绑定版本、开工序号与代次、包版本和内容摘要、预算、结果状态。适配器的交付见证另关联宿主构建、序列化包摘要、实际模型请求标识和时点、模式与结果。用实际发送的模型输入或能核验其字节与边界的见证绑定两段记录。ACK 只证明收到。能取得包但无法观测首输入时，自动交付记 `UNKNOWN`。客户正文、凭证和受限标识不进入共享诊断记录。
 
+### 宿主开工 HTTP 传输（HOOK-S-H1c）
+
+宿主使用 `POST /startup/v1` 及当前 `/mcp` audience 的 OAuth bearer。启用 legacy profile 时，`POST /startup/v1/legacy` 接收 `/mcp/legacy` audience。两条路由都要求 `context:read`，复用网关入站、Host/Origin、限流和实时授权。请求与响应字段由 [S-M1 契约锁](../../contracts/mcp/contract-lock.json) 的 `host_startup` 固定，Canon 锚在 Baseline §33.1。路由接受 JSON，响应带 `Cache-Control: no-store`。现有 MCP 工具目录、schema 和 OAuth 发现地址照常使用。
+
+启动器先在同一 OAuth grant 下显式调用 `coordinate.task_claim`，取得 `task_run_id` 和 `fencing_token`，并生成绑定这一次宿主开工的非空会话 UUID。认领须获得既有 `coordination:manage` scope 和协调角色。三种操作都提交含 workspace、会话、run、fence 的 `claim`。Gateway 用实时 coord 证明派生任务，复核当前 tenant、主体、workspace、项目及客户绑定版本。宿主事件、提示和工作目录只供启动器核对。
+
+| `operation` | 操作与响应 |
+|---|---|
+| `begin` | 提交剩余补充预算，必须在当前策略的 1 到 `max_tokens` 之间。按已验证运行的登记时点生成开工序号，同会话的同序号只能登记一次。返回任务、序号、登记时租约到期 RFC 3339 时间和补充预算。 |
+| `read` | 原样回传 `begin` 的 `registration` 并提供查询。服务端在检索前原子领取对应读位，检索结束后复核 OAuth、run、绑定、到期和读位。成功返回 reference 原始 JSON 字符串或 null、读回执、读位摘要和裁剪状态。普通 Context 与 Mandatory/Pinned 继续走现有基础路径，适配器须有基础路径的建立证据才能投递补充段。 |
+| `retire` | 回传同一 `registration`，精确匹配已登记的未退场读位后退场，返回 `retired: true`。同序号的晚到读取及重登记都被拒绝。 |
+
+读位摘要绑定 OAuth 主体、已验证的 run 和 fence、workspace、会话、序号、项目与绑定版本及登记预算。领位后发生超时、到期、撤权、run 结束或重领，均不得返回包或恢复读位。 OAuth 验证通过后，未知或他人 run、跨 workspace、失效证明和读位拒绝统一返回 HTTP 403 与固定正文 `{"error":"FORBIDDEN"}`。认证失败和限流保持各自回执。恢复和压缩时跳过自动登记与读取。切换客户或项目仍须满足 H5 的干净会话条件。
+
 ## H3 · 内容顺序、预算与信任
 
 保留 ADR-0093 稳定前缀、固定段落和同快照保证，普通开工 Context 及 Mandatory/Pinned 优先。可变证据按当前适用的 Owner 根决定和纠正、任务范围和风险、带候选版本与分母的进度、补充参考的顺序取舍。每条把状态、时效、作用域和获准的根来源绑定在同一记录。裁剪时保留整条的范围和回执语义，局部绿与全局 `UNKNOWN` 同时呈现。摘要仅能证明摘要自身，过期和未核内容要标明状态。
