@@ -1,5 +1,5 @@
 //! `maintenance::tests::restore_erasure` — PG19 confirmation, journal and replay contract.
-//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-testkit, postgres, serde_json, sqlx, tokio, uuid]; services=[subprocess(docker), subprocess(humaux-maintenance), subprocess(pg_dump), subprocess(pg_restore), subprocess(pg_ctl), PostgreSQL(owner) r=[control.erasure_journal_v2, control.erasure_journal_v2_head, control.erasure_ledger, private.evidence_objects, private.events, private.memory_records, private.memory_version_anchors] w=[control.api_keys, control.confirm_tokens, control.erasure_replay_checkpoint, control.memberships, control.private_reasoning_domains, control.tenants, control.users, control.workspace_memberships, control.workspaces, private.evidence_objects, private.events, private.memory_evidence, private.memory_records, private.memory_version_anchors] x=[private.distill_output_identity, private.erasure_journal_v2_target_hash, private.verify_erasure_journal_v2], PostgreSQL(role_gateway), PostgreSQL(role_maintenance) x=[control.erasure_journal_covers, control.purge_deletion_request, control.replay_erasure_journal], fs(disposable journal)]; env=[CARGO_BIN_EXE_humaux-maintenance, HUMAUX_ERASURE_JOURNAL_DIR, HUMAUX_GATEWAY_PG_DSN,
+//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-testkit, postgres, serde_json, sqlx, tokio, uuid]; services=[subprocess(docker), subprocess(humaux-maintenance), subprocess(pg_dump), subprocess(pg_restore), subprocess(pg_ctl), PostgreSQL(owner) r=[control.erasure_journal_v2, control.erasure_journal_v2_head, control.erasure_ledger, private.evidence_objects, private.events, private.memory_records, private.memory_version_anchors] w=[control.api_keys, control.confirm_tokens, control.erasure_ledger, control.erasure_replay_checkpoint, control.memberships, control.private_reasoning_domains, control.tenants, control.users, control.workspace_memberships, control.workspaces, private.evidence_objects, private.events, private.memory_evidence, private.memory_records, private.memory_version_anchors] x=[private.distill_output_identity, private.erasure_journal_v2_target_hash, private.r86_replay_refuse_late, private.verify_erasure_journal_v2], PostgreSQL(role_gateway), PostgreSQL(role_maintenance) x=[control.erasure_journal_covers, control.purge_deletion_request, control.replay_erasure_journal], fs(disposable journal)]; env=[CARGO_BIN_EXE_humaux-maintenance, HUMAUX_ERASURE_JOURNAL_DIR, HUMAUX_GATEWAY_PG_DSN,
 //!   HUMAUX_GATEWAY_PROJECTION_LAG_SECONDS, HUMAUX_MAINTENANCE_DR_PGDATA_FS_PATH, HUMAUX_MAINTENANCE_DR_REPO_FS_PATH,
 //!   HUMAUX_MAINTENANCE_PG_DSN, HUMAUX_MAINTENANCE_SERVE_CONFIRM_TOKENS_CONSUMED_RETENTION_SECONDS, HUMAUX_MAINTENANCE_SERVE_CYCLE_SECONDS,
 //!   HUMAUX_MAINTENANCE_SERVE_JOBS_DEAD_RETENTION_SECONDS, HUMAUX_MAINTENANCE_SERVE_JOBS_DONE_RETENTION_SECONDS, HUMAUX_MAINTENANCE_SERVE_LOST_AFTER_SECONDS,
@@ -1059,7 +1059,7 @@ fn assert_derivation_anchor(client: &mut postgres::Client, memory: Uuid, identit
 }
 
 fn replay_witnesses(client: &mut postgres::Client, ids: &[Uuid]) -> Json {
-    // dep: PostgreSQL(owner)
+    // dep: PostgreSQL(owner) — compare the complete same- and other-tenant witness rows.
     client.query_one(
         "SELECT jsonb_agg(to_jsonb(m) ORDER BY memory_id) FROM private.memory_records m WHERE memory_id=ANY($1)",
         &[&ids],
@@ -1102,7 +1102,7 @@ fn run_replay_fixture_tool(mut command: Command) {
 }
 
 fn open_replay_scratch(root: &Path, dump: &Path) -> postgres::Client {
-    // dep: subprocess(pg_ctl)
+    // dep: subprocess(pg_ctl) — restart the disposable cluster with only its local socket.
     let mut restart = Command::new("pg_ctl");
     restart
         .arg("-D")
@@ -1112,7 +1112,7 @@ fn open_replay_scratch(root: &Path, dump: &Path) -> postgres::Client {
         .args(["-w", "-m", "fast", "restart", "-o"])
         .arg(format!("-h '' -k {}", root.display()));
     run_replay_fixture_tool(restart);
-    // dep: subprocess(pg_restore)
+    // dep: subprocess(pg_restore) — load the older snapshot into a fresh scratch database.
     let mut restore = Command::new("pg_restore");
     restore
         .arg("--host")
@@ -1130,7 +1130,7 @@ fn open_replay_scratch(root: &Path, dump: &Path) -> postgres::Client {
 }
 
 fn scratch_client(root: &Path, role: &str) -> postgres::Client {
-    // dep: PostgreSQL(owner)
+    // dep: PostgreSQL(owner) — local socket scratch connection.
     postgres::Client::connect(
         &format!(
             "host={} user={} dbname=humaux_thread_ci_candidate",
@@ -1294,7 +1294,7 @@ fn assert_snapshot_receipt_conflict(
     records: &Json,
     prefix: Uuid,
 ) {
-    // dep: PostgreSQL(owner)
+    // dep: PostgreSQL(owner) — only the restored backup receipt's target set diverges.
     let original: Vec<String> = scratch
         .query_one(
             "SELECT target_sha256 FROM control.erasure_ledger WHERE request_id=$1",
@@ -1324,7 +1324,7 @@ fn assert_snapshot_receipt_conflict(
 }
 
 fn replay_checkpoint(owner: &mut postgres::Client) -> Json {
-    // dep: PostgreSQL(owner)
+    // dep: PostgreSQL(owner) — the checkpoint is owner-only under FORCE RLS.
     owner
         .query_one(
             "SELECT to_jsonb(c) FROM control.erasure_replay_checkpoint c WHERE singleton",
@@ -1341,7 +1341,7 @@ fn assert_late_replay_rollback(
     memories: &[Uuid; 3],
     evidence: Uuid,
 ) {
-    // dep: PostgreSQL(owner)
+    // dep: PostgreSQL(owner) — scratch-only trigger refuses after the first record is erased.
     let before = replay_witnesses(owner, memories);
     let checkpoint = replay_checkpoint(owner);
     owner.batch_execute(&format!(
