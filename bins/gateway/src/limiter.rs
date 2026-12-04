@@ -64,11 +64,16 @@ pub enum Subject {
     User(Uuid, Uuid),
     /// The account is the tenant in the single-owner deployment (ADR-0100).
     Account(Uuid),
-    /// Tenant, credential and server-classified operation.
+    /// Tenant, rate subject and server-classified operation.
     Operation(Uuid, Uuid, String),
 }
 
 impl Subject {
+    /// Charges an already-authorized lookup task under the Recall operation-tier policy.
+    pub fn experience_lookup_task(tenant: Uuid, task: Uuid) -> Self {
+        Self::Operation(tenant, task, "experience_lookup.task".to_owned())
+    }
+
     /// ADR-0065 W-10: canonical IPv4, /128 local IPv6, registered prefix otherwise (§73.3).
     pub fn ip(ip: IpAddr, bits: u8) -> Result<Self, ErrorCode> {
         if !(1..=128).contains(&bits) {

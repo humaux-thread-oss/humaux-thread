@@ -14,6 +14,37 @@ fn policy(burst: i64, refill: i64) -> RatePolicy {
 }
 
 #[tokio::test(start_paused = true)]
+async fn experience_lookup_attempts_share_the_task_limit_and_leave_recall_credit() {
+    let mut policies = [policy(8, 8); 5];
+    policies[4] = policy(2, 2);
+    let limiter = Limiter::new(policies, [32; 5]).unwrap();
+    let [tenant, task, another_task, credential_a, credential_b] =
+        std::array::from_fn(|_| Uuid::now_v7());
+    let attempt = |credential| {
+        limiter.check(&[
+            Subject::Credential(tenant, credential),
+            Subject::experience_lookup_task(tenant, task),
+        ])
+    };
+    assert_eq!(attempt(credential_a), Ok(()));
+    assert_eq!(attempt(credential_b), Ok(()));
+    let third = attempt(credential_b);
+    assert_eq!(third.unwrap_err().code, ErrorCode::RateLimited);
+    assert_eq!(
+        limiter.check(&[Subject::experience_lookup_task(tenant, another_task)]),
+        Ok(())
+    );
+    assert_eq!(
+        limiter.check(&[Subject::Operation(
+            tenant,
+            credential_a,
+            "recall.search".to_owned()
+        )]),
+        Ok(())
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn g_m03_1_eighty_keys_share_exact_account_burst() {
     let mut policies = [policy(1000, 1000); 5];
     policies[3] = policy(128, 20);

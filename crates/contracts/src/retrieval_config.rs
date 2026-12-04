@@ -49,6 +49,71 @@ pub const RERANK_THREADS: &str = "retrieval.profile.rerank_threads";
 /// computes `cand_k` with it and the bounds below derive from it, so they cannot drift apart.
 pub const RETRIEVAL_CANDIDATE_CAP: u32 = 200;
 
+const LOOKUP_ITEMS: &str = "experience_lookup.budget.max_items";
+const LOOKUP_TOKENS: &str = "experience_lookup.budget.max_tokens";
+const LOOKUP_BYTES: &str = "experience_lookup.budget.max_bytes";
+const LOOKUP_DEPTH: &str = "experience_lookup.budget.candidate_depth";
+
+/// ADR-0096 U2. The host applies the same item and token ceilings to the whole model request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExperienceLookupBudget {
+    max_items: u32,
+    max_tokens: u32,
+    max_bytes: u32,
+    candidate_depth: u32,
+}
+
+pub fn experience_lookup_budget_registry() -> Vec<ConfigEntry> {
+    [
+        (LOOKUP_ITEMS, "3".to_owned()),
+        (LOOKUP_TOKENS, "300".to_owned()),
+        (LOOKUP_BYTES, "24576".to_owned()),
+        (LOOKUP_DEPTH, RETRIEVAL_CANDIDATE_CAP.to_string()),
+    ]
+    .into_iter()
+    .map(|(name, default)| {
+        let mut entry = entry(name, "u32", &default);
+        entry.owner_module = "M18".to_owned();
+        entry
+    })
+    .collect()
+}
+
+impl ExperienceLookupBudget {
+    pub fn resolve(raw: &BTreeMap<String, String>) -> Result<Self, ConfigResolveError> {
+        let effective = resolve_effective_config(&experience_lookup_budget_registry(), raw)?;
+        let positive = |key: &str, max| {
+            parse_in(&effective[key], 1, max).ok_or_else(|| ConfigResolveError {
+                entry_name: key.to_owned(),
+                reason: format!("must be in 1..={max}"),
+            })
+        };
+        let candidate_depth = positive(LOOKUP_DEPTH, RETRIEVAL_CANDIDATE_CAP)?;
+        Ok(Self {
+            max_items: positive(LOOKUP_ITEMS, candidate_depth)?,
+            max_tokens: positive(LOOKUP_TOKENS, u32::MAX)?,
+            max_bytes: positive(LOOKUP_BYTES, u32::MAX)?,
+            candidate_depth,
+        })
+    }
+
+    pub fn max_items(&self) -> u32 {
+        self.max_items
+    }
+
+    pub fn max_tokens(&self) -> u32 {
+        self.max_tokens
+    }
+
+    pub fn max_bytes(&self) -> u32 {
+        self.max_bytes
+    }
+
+    pub fn candidate_depth(&self) -> u32 {
+        self.candidate_depth
+    }
+}
+
 // Bounds, checked when the registry loads (ADR-0083 D-D). The defaults sit inside every range.
 /// Below 1 `cand_k < top_k`: the pool could not hold the answer, breaking §23.3 `candidate_count >= returned`.
 const CAND_MULTIPLIER_MIN: u32 = 1;
