@@ -122,32 +122,39 @@ def binding_frames(request, spec):
     if not isinstance(messages, list):
         messages = []
     positions = [(field, index, message) for index, message in enumerate(messages)]
-    if system := witness.get("system"):
+    system = bind.get("system", witness.get("system"))
+    if system:
         positions.append((system, None, request.get(system)))
-    wrapper = bind["wrapper"]
     escaped = witness.get("escape_angles")
-    prefix = f"<{wrapper}>" + ("\n" if escaped else "")
-    suffix = ("\n" if escaped else "") + f"</{wrapper.split()[0]}>"
+    if "wrapper" in bind:
+        wrapper = bind["wrapper"]
+        prefix = f"<{wrapper}>" + ("\n" if escaped else "")
+        suffix = ("\n" if escaped else "") + f"</{wrapper.split()[0]}>"
+    else:
+        prefix, suffix = witness["prefix"] + "\n", "\n" + witness["suffix"]
+    tail_pattern = bind.get("tail_pattern")
+    text_type = witness.get("text_type")
     for name, index, message in positions:
         if not isinstance(message, dict):
             continue
         blocks = message.get(witness["parts"])
         if isinstance(blocks, str) and witness.get("string_content"):
-            blocks = [{"type": witness["text_type"], "text": blocks}]
+            blocks = [{"type": text_type, "text": blocks}]
         for part, block in enumerate(blocks if isinstance(blocks, list) else []):
             value = block.get("text") if isinstance(block, dict) else None
             if not isinstance(value, str):
                 continue
             for match in BIND_FRAME.finditer(value):
                 end = match.end() + len(suffix)
-                role = "system" if name == witness.get("system") else message.get("role")
+                role = "system" if name == system else message.get("role")
                 position = {"field": name, "message": index, "part": part,
                             "role": role if role in ("system", "user", "developer", "assistant", "model", "tool") else None}
                 tail = value[end:]
-                typed_text = escaped or block.get("type") == witness["text_type"]
+                typed_text = escaped or block.get("type") == text_type
+                valid_tail = (re.fullmatch(tail_pattern, tail) is not None if tail_pattern is not None
+                              else not tail or escaped and tail.startswith("\n\n"))
                 complete = (typed_text and match.start() == len(prefix) and value.startswith(prefix)
-                            and value.startswith(suffix, match.end())
-                            and (not tail or escaped and tail.startswith("\n\n")))
+                            and value.startswith(suffix, match.end()) and valid_tail)
                 frame = value[:end] if complete else match.group()
                 yield {**position, "sha256": hashlib.sha256(frame.encode()).hexdigest()}, complete
 
@@ -173,6 +180,8 @@ def bind_delivery(receipts, host, request, received, header_digests):
                 or any(launch[key] != hook[key] for key in keys)):
             return unknown
         spec = HOSTS[host]
+        if launch["host_build"] != spec["bind"].get("host_build", launch["host_build"]):
+            return unknown
         start = spec["events"]["start"]
         session = hook["host_session_sha256"]
         if (not re.fullmatch(r"[0-9a-f]{64}", session)

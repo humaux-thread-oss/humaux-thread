@@ -25,7 +25,7 @@
         "name": "X-Humaux-Launch", "env": "GEMINI_CLI_CUSTOM_HEADERS",
         "origin_env": "GOOGLE_GEMINI_BASE_URL", "origin_path": ""
       },
-      "wrapper": "hook_context", "position": {"field": "contents", "message": 0, "part": 0, "role": "user"}
+      "wrapper": "hook_context", "position": {"field": "contents", "message": 1, "part": 0, "role": "user"}
     },
     "witness": {
       "protocol": "gemini-sse",
@@ -37,6 +37,16 @@
     "events": {"start": "SessionStart"},
     "input": {"event": "hookEventName", "session": "conversationId"},
     "output": {"steps": "injectSteps", "context": "userMessage"},
+    "bind": {
+      "host_build": "1.5.24",
+      "bind_header": {
+        "name": "X-Host-H04-Probe", "env": "AGY_LLM_GATEWAY_HEADERS",
+        "origin_env": "AGY_LLM_GATEWAY_URL", "origin_path": "", "origin_schemes": ["http", "https"]
+      },
+      "position": {"field": "contents", "message": 1, "part": 0, "role": "user"},
+      "system": "systemInstruction",
+      "tail_pattern": "\\n<ADDITIONAL_METADATA>\\nThe current local time is: [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:Z|[+-][0-9]{2}:[0-9]{2})\\.\\n</ADDITIONAL_METADATA>"
+    },
     "witness": {
       "protocol": "gemini-sse", "messages": "contents", "parts": "parts", "role": "user",
       "function_response_role": "model",
@@ -63,6 +73,14 @@
   "H-10": {
     "events": {"start": "SessionStart"},
     "output": {"container": "hookSpecificOutput", "event": "hookEventName", "context": "additionalContext"},
+    "bind": {
+      "host_build": "ZCode CLI 0.18.0",
+      "bind_header": {
+        "name": "X-Humaux-H10-Candidate", "provider_env": "ZCODE_PERSONAL_PROVIDER_CONFIG_FILE",
+        "origin_path": "/v1"
+      },
+      "position": {"field": "messages", "message": 1, "part": 0, "role": "user"}
+    },
     "witness": {
       "protocol": "/v1/chat/completions", "messages": "messages", "parts": "content", "text_type": "text",
       "role": "user", "prefix": "<system-reminder>\nSessionStart hook additional context: \n#1\n",
@@ -79,7 +97,7 @@
         "origin_env": "CODEBUDDY_BASE_URL", "origin_path": "/v1"
       },
       "wrapper": "system-reminder data-role=\"hook\"",
-      "position": {"field": "messages", "message": 1, "part": 0, "role": "user"},
+      "position": {"field": "messages", "message": 1, "part": 1, "role": "user"},
       "auxiliary_system_sha256": [
         "802b7bdea3a6feedd71b45d0b6755cefd10a6b99a13615c69d25670635739697",
         "70e9c4be202a5f397bb44967acb05384665d351d9bedc96023aeb8bd3f86d31d"

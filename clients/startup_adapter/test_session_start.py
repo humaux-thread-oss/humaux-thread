@@ -298,6 +298,67 @@ class HookTransport(unittest.TestCase):
                 self.assertEqual(hook["bind_frame_sha256"], digest(frame.encode()))
 
 
+class GatewayAndProviderLaunch(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.root = Path(work.name)
+        self.plan = {"host": "H-04", "host_build": "1.5.24", "endpoint": "unused",
+                     "claim": {"session_id": str(uuid4())}, "receipt_path": str(self.root / "hooks.jsonl")}
+
+    def assert_hook_binding(self, event, env, token, prefix, suffix):
+        text = "\n<humaux-reference-data>\n{}\n</humaux-reference-data>\n"
+        wire, _ = hook_frames(self.plan["host"], text)
+        with patch.dict(os.environ, env, clear=True), patch("session_start.start", return_value=(wire, {})) as start:
+            _, receipt = session_start(event, self.plan, None)
+        self.assertTrue(start.call_args.kwargs["header_bound"])
+        self.assertEqual(receipt["bind_header_sha256"], digest(token.encode()))
+        self.assertEqual(receipt["bind_frame_sha256"], digest((prefix + text + suffix).encode()))
+
+    def test_antigravity_gateway_launcher_replaces_user_header(self):
+        event = {"hookEventName": "SessionStart", "conversationId": str(uuid4())}
+        inherited = {"AGY_LLM_GATEWAY_URL": "https://127.0.0.1:8123",
+                     "AGY_LLM_GATEWAY_HEADERS": "X-Host-H04-Probe: " + "a" * 32}
+        with self.assertRaisesRegex(Refused, "isolated loopback"):
+            launch_environment(self.plan, {**inherited, "AGY_LLM_GATEWAY_URL": "https://example.invalid:8123"})
+        env = launch_environment(self.plan, inherited)
+        self.assertNotEqual(env["AGY_LLM_GATEWAY_HEADERS"], inherited["AGY_LLM_GATEWAY_HEADERS"])
+        token = env["AGY_LLM_GATEWAY_HEADERS"].removeprefix("X-Host-H04-Probe: ")
+        self.assertRegex(token, r"^[0-9a-f]{32}$")
+        with patch.dict(os.environ, inherited, clear=True), self.assertRaisesRegex(Refused, "differs from launcher"):
+            session_start(event, self.plan, None)
+        self.assert_hook_binding(event, env, token, "<USER_REQUEST>\n", "\n</USER_REQUEST>")
+
+    def test_zcode_launcher_replaces_user_header_in_private_provider_copy(self):
+        self.plan.update(host="H-10", host_build="ZCode CLI 0.18.0")
+        event = {"hook_event_name": "SessionStart", "session_id": str(uuid4()), "source": "startup"}
+        source = self.root / "provider.json"
+        source.touch(mode=0o600)
+        api = {"type": "openai-chat-completions", "baseUrl": "http://127.0.0.1:8123/v1",
+               "headers": {"x-humaux-h10-candidate": "a" * 32, "X-Fixture": "preserved"}}
+        provider = {"config": {"defaultModelSelection": {"providerId": "fixture"},
+                               "providerConfigRules": {"providerRules": [
+                                   {"providerId": "fixture", "config": {"api": api}},
+                               ]}}}
+        env_name = "ZCODE_PERSONAL_PROVIDER_CONFIG_FILE"
+        inherited = {env_name: str(source)}
+        source.write_bytes(encode(provider))
+        env = launch_environment(self.plan, inherited)
+        launched = Path(env[env_name])
+        self.assertNotEqual(launched, source)
+        self.assertEqual(source.read_bytes(), encode(provider))
+        self.assertEqual(launched.stat().st_mode & 0o777, 0o600)
+        headers = json.loads(launched.read_bytes())["config"]["providerConfigRules"]["providerRules"][0]["config"]["api"]["headers"]
+        token = headers["X-Humaux-H10-Candidate"]
+        self.assertRegex(token, r"^[0-9a-f]{32}$")
+        self.assertEqual(headers, {"X-Humaux-H10-Candidate": token, "X-Fixture": "preserved"})
+        with patch.dict(os.environ, inherited, clear=True), self.assertRaisesRegex(Refused, "missing launcher provider"):
+            session_start(event, self.plan, None)
+        self.assert_hook_binding(event, env, token,
+                                 "<system-reminder>\nSessionStart hook additional context: \n#1\n",
+                                 "\n</system-reminder>")
+
+
 class GeminiHookFrames(unittest.TestCase):
     def test_gemini_native_hook_output(self):
         context = "\n<humaux-reference-data>\n{}\n</humaux-reference-data>\n"
