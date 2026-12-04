@@ -246,7 +246,7 @@ host_env env KIMI_CODE_HOME="$sandbox/home/.kimi-code" KIMI_CODE_WATCH=false \
   kimi --model recorder --prompt "$synthetic_prompt"
 ```
 
-首个生成请求应走 `POST /v1/chat/completions`。CodeBuddy 和 Kimi 分别使用 `--bind-host H-11` 和 `--bind-host H-12`。启动 Kimi 时，以权限为 0600 的 `$KIMI_CODE_HOME/config.toml` 作为模板，只配置一个 `openai` provider。在该 provider 表中加入 `custom_headers = { "X-Humaux-H12-Launch" = "" }`。使用 `session_start.py --launch` 签发每次开工的头值和私有 Kimi 配置目录。Qwen 继续记录候选段，绑定为 `UNKNOWN`。实际预算未测时，计划中保留 `supplemental_tokens: 0`。
+首个生成请求应走 `POST /v1/chat/completions`。CodeBuddy 和 Kimi 分别使用 `--bind-host H-11` 和 `--bind-host H-12`。Kimi 请求头绑定使用 Python 3.11 或更新版本。以权限为 0600 的 `$KIMI_CODE_HOME/config.toml` 作为模板，只配置一个 `openai` provider。在该 provider 表中加入 `custom_headers = { "X-Humaux-H12-Launch" = "" }`。使用 `session_start.py --launch` 签发每次开工的头值和私有 Kimi 配置目录。Qwen 继续记录候选段，绑定为 `UNKNOWN`。实际预算未测时，计划中保留 `supplemental_tokens: 0`。
 
 厂家配置参考见 [Qwen Hooks](https://qwenlm.github.io/qwen-code-docs/en/users/features/hooks/)、[CodeBuddy Hooks](https://www.codebuddy.ai/docs/cli/hooks) 和 [Kimi Hooks](https://github.com/MoonshotAI/kimi-code/blob/827dc5f507be6660e63b772b3d28fa64bbedfea2/docs/en/customization/hooks.md)。
 

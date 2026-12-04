@@ -4,8 +4,8 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
-import tomllib
 from threading import Thread
 import unittest
 from unittest.mock import patch
@@ -359,7 +359,10 @@ class GatewayAndProviderLaunch(unittest.TestCase):
                                  "<system-reminder>\nSessionStart hook additional context: \n#1\n",
                                  "\n</system-reminder>")
 
+    @unittest.skipIf(sys.version_info < (3, 11), "Kimi binding uses the standard TOML parser")
     def test_kimi_launcher_replaces_user_header_in_private_config(self):
+        import tomllib
+
         self.plan.update(host="H-12", host_build="2.9.0")
         event = {"hook_event_name": "SessionStart", "session_id": str(uuid4()), "source": "startup"}
         source = self.root / "config.toml"
@@ -372,6 +375,8 @@ class GatewayAndProviderLaunch(unittest.TestCase):
         with self.assertRaisesRegex(Refused, "isolated loopback"):
             launch_environment(self.plan, inherited)
         source.write_text(config)
+        with patch("session_start.tomllib", None), self.assertRaisesRegex(Refused, "Python 3.11"):
+            launch_environment(self.plan, inherited)
         env = launch_environment(self.plan, inherited)
         launched = Path(env["KIMI_CODE_HOME"]) / "config.toml"
         self.assertEqual(source.read_text(), config)

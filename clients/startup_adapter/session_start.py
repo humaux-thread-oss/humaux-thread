@@ -10,11 +10,15 @@ import secrets
 import stat
 import sys
 import time
-import tomllib
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from uuid import UUID
+
+try:
+    import tomllib
+except ModuleNotFoundError:
+    tomllib = None
 
 from package import HOSTS, POLICY_PATH, Refused, active_profile, compose, digest, encode, hook_text
 
@@ -81,6 +85,8 @@ def provider_headers(host, config):
 def provider_config(host, location):
     if host != "H-12":
         return private_json(location), None
+    if tomllib is None:
+        raise Refused("Kimi launch header binding requires Python 3.11 or newer")
     raw = private_bytes(Path(location) / "config.toml").decode()
     return tomllib.loads(raw), raw
 
