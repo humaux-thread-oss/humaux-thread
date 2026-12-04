@@ -13,6 +13,7 @@ import tempfile
 
 
 POLICY_PATH = Path(__file__).resolve().parents[2] / "config/startup_reference.json"
+HOSTS = json.loads(POLICY_PATH.with_name("startup_hosts.json").read_bytes())
 PACKAGE_FORMAT = "humaux-host-adapter-v2"
 PROFILE = "session-start-json-v1"
 
@@ -39,17 +40,22 @@ def reference_text(title, items):
 
 
 def hook_frames(host, text):
-    wire = encode({"hookSpecificOutput": {
-        "hookEventName": "SessionStart", "additionalContext": text,
-    }}) + b"\n"
-    if host == "H-01":
-        model = f"<system-reminder>\n{text}\n</system-reminder>".encode()
-    elif host == "H-02":
-        model = encode({"type": "message", "role": "developer", "content": [
-            {"type": "input_text", "text": text},
-        ]})
-    else:
+    registration = HOSTS.get(host)
+    if registration is None:
         raise Refused("unsupported startup host")
+    output, witness = registration["output"], registration["witness"]
+    wire = encode({output["container"]: {
+        output["event"]: registration["events"]["start"], output["context"]: text,
+    }}) + b"\n"
+    if witness.get("escape_angles"):
+        text = text.replace("<", "&lt;").replace(">", "&gt;")
+    if wrapper := witness.get("wrapper"):
+        padding = witness.get("padding", "")
+        model = f"<{wrapper}>{padding}{text}{padding}</{wrapper}>".encode()
+    else:
+        model = encode({"type": witness["message_type"], "role": witness["role"], witness["parts"]: [
+            {"type": witness["text_type"], "text": text},
+        ]})
     return wire, model
 
 
@@ -77,7 +83,7 @@ def compose(base, base_status, reference, read_receipt, *, server_clipped, polic
     if token_limit <= 0:
         receipt["status"] = "no_budget"
         return base, None, receipt
-    if host not in {"H-01", "H-02"}:
+    if host not in HOSTS:
         receipt["status"] = "budget_unknown"
         return base, None, receipt
 

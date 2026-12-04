@@ -145,6 +145,18 @@ owner = "M05"
 basis = "map:202; D1 principle"
 reason = "tenant flag whose default is deny; a restore falls back to the safe default and the tenant re-opts in"
 
+["control.dr_identity_head"]
+class = "EXCLUDED"
+owner = "M23"
+basis = "ADR-0121 D-I"
+reason = "authoritative cutover checkpoint in the separately fenced synthetic source"
+
+["control.dr_identity_journal"]
+class = "EXCLUDED"
+owner = "M23"
+basis = "ADR-0121 D-I"
+reason = "synthetic identity changes are read from the authority outside the candidate"
+
 ["control.erasure_ledger"]
 class = "KNOWLEDGE"
 owner = "M19"

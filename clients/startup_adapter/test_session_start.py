@@ -8,7 +8,7 @@ from threading import Thread
 import unittest
 from uuid import uuid4
 
-from package import Refused, activate, digest, encode, publish_test
+from package import Refused, activate, digest, encode, hook_frames, publish_test
 from session_start import session_start
 from test_adapter import BASE, CONTRACT, item, read_input
 
@@ -88,20 +88,29 @@ class HookTransport(unittest.TestCase):
                       "source": "startup", "cwd": str(self.root)}
 
     def test_startup_http_and_registration_binding(self):
-        for host in ("H-01", "H-02"):
+        for host in ("H-01", "H-02", "H-03"):
             with self.subTest(host=host):
                 self.server.calls.clear()
                 plan = {**self.plan, "host": host}
                 wire, receipt = session_start(self.event, plan, "dummy-key")
-                self.assertIn("nonce-b8d31", json.loads(wire)["hookSpecificOutput"]["additionalContext"])
+                context = json.loads(wire)["hookSpecificOutput"]["additionalContext"]
+                self.assertIn("nonce-b8d31", context)
                 self.assertEqual(receipt["hook_output_sha256"], digest(wire))
                 self.assertEqual(receipt["sequence"], 37)
                 self.assertEqual(receipt["base_sha256"], digest(BASE))
                 self.assertEqual([message["operation"] for _, _, message in self.server.calls],
                                  ["begin", "read"])
+                if host == "H-03":
+                    self.assertEqual(receipt["additional_context_sha256"], digest(context.encode()))
+                    escaped = context.replace("<", "&lt;").replace(">", "&gt;")
+                    self.assertEqual(receipt["model_template_sha256"], digest(
+                        f"<hook_context>{escaped}</hook_context>".encode(),
+                    ))
                 end = {**self.event, "hook_event_name": "SessionEnd"}
-                wire, receipt = session_start(end, plan, "dummy-key")
-                self.assertEqual((wire, receipt["status"]), (None, "retired"))
+                wire, retired = session_start(end, plan, "dummy-key")
+                self.assertEqual((wire, retired["status"]), (None, "retired"))
+                self.assertEqual(retired["hook_event_name"], "SessionEnd")
+                self.assertEqual(retired["host_session_sha256"], receipt["host_session_sha256"])
                 for path, auth, _ in self.server.calls:
                     self.assertEqual((path, auth), ("/startup/v1/legacy", "Bearer dummy-key"))
                 calls = [arguments for _, _, arguments in self.server.calls]
@@ -147,3 +156,14 @@ class HookTransport(unittest.TestCase):
         with self.assertRaisesRegex(Refused, "read receipt differs"):
             session_start(self.event, self.plan, "dummy-key")
         self.assertEqual(len(self.server.calls), 2)
+
+
+class GeminiHookFrames(unittest.TestCase):
+    def test_gemini_native_hook_output(self):
+        context = "\n<humaux-reference-data>\n{}\n</humaux-reference-data>\n"
+        wire, model = hook_frames("H-03", context)
+        self.assertEqual(json.loads(wire), {"hookSpecificOutput": {
+            "hookEventName": "SessionStart", "additionalContext": context,
+        }})
+        self.assertEqual(model, b"<hook_context>\n&lt;humaux-reference-data&gt;\n{}\n"
+                                b"&lt;/humaux-reference-data&gt;\n</hook_context>")

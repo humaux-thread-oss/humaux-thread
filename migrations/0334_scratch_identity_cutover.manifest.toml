@@ -1,0 +1,16 @@
+migration_id = "0334_scratch_identity_cutover"
+class = "EXPAND_CONTRACT"
+
+precheck = """
+SELECT to_regclass('control.dr_identity_journal') IS NULL AS precheck_ok
+"""
+
+postcheck = """
+SELECT count(*) = 2 AND bool_and(relrowsecurity AND relforcerowsecurity
+    AND relowner = 'role_migration_owner'::regrole) AS postcheck_ok
+FROM pg_class
+WHERE oid IN ('control.dr_identity_head'::regclass, 'control.dr_identity_journal'::regclass)
+"""
+
+rollback_or_forward_fix = "Disable the synthetic scratch cutover command. Remove scratch journal triggers and functions in a forward migration."
+backup_restore_requirement = "Rebuild both owner-only journal relations from the release. Identity evidence comes from the separate fenced source, outside the candidate archive."
