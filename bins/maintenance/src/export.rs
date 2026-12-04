@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output as ChildOutput};
 use std::time::Duration;
 
-use postgres::{Client, Config, GenericClient, IsolationLevel, NoTls};
+use postgres::{Client, Config, GenericClient, IsolationLevel, NoTls, Transaction};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -418,20 +418,13 @@ pub(crate) fn run(args: &Args) -> Result<Output> {
         .read_only(authority.is_none())
         .start()
         .map_err(|_| fail("cannot start snapshot transaction"))?;
-    if let Some(authority) = &authority {
-        authority.lock_epoch(&mut txn)?;
-    }
-    let identity_checkpoint = if authority.is_some() {
-        let checkpoint = txn
-            .query_one(
-                "SELECT generation, record_no FROM control.scratch_identity_checkpoint()",
-                &[],
-            )
-            .map_err(|_| fail("cannot capture the source identity journal checkpoint"))?;
-        Some((checkpoint.get::<_, Uuid>(0), checkpoint.get::<_, i64>(1)))
-    } else {
-        None
-    };
+    let identity_checkpoint = authority
+        .as_ref()
+        .map(|authority| {
+            authority.lock_epoch(&mut txn)?;
+            capture_identity_checkpoint(&mut txn)
+        })
+        .transpose()?;
     let snapshot: String = txn
         .query_one("SELECT pg_export_snapshot()", &[])
         .map_err(|_| fail("cannot export snapshot"))?
@@ -494,6 +487,16 @@ pub(crate) fn run(args: &Args) -> Result<Output> {
         return Err(fail("export changed during the scratch check"));
     }
     finish_candidate(cleanup, &manifest, "SCRATCH_CHECKED")
+}
+
+fn capture_identity_checkpoint(txn: &mut Transaction<'_>) -> Result<(Uuid, i64)> {
+    let checkpoint = txn
+        .query_one(
+            "SELECT generation, record_no FROM control.scratch_identity_checkpoint()",
+            &[],
+        )
+        .map_err(|_| fail("cannot capture the source identity journal checkpoint"))?;
+    Ok((checkpoint.get(0), checkpoint.get(1)))
 }
 
 fn manifest_files(files: &BTreeMap<String, (u64, String)>) -> Vec<Value> {
@@ -567,19 +570,7 @@ pub(crate) fn verify_restricted(args: &Args) -> Result<Output> {
     if manifest["files"] != json!(manifest_files(&files)) {
         return Err(fail("ordinary dump differs from authenticated manifest"));
     }
-    let mut identity_source = if args
-        .0
-        .iter()
-        .any(|arg| arg == "--identity-source-socket" || arg == "--identity-source-database")
-    {
-        let socket = existing_private_dir(Path::new(&args.required("--identity-source-socket")?))?;
-        Some(synthetic_source(
-            &socket,
-            &args.required("--identity-source-database")?,
-        )?)
-    } else {
-        None
-    };
+    let mut identity_source = open_identity_source(args)?;
     let mut identity_fence = identity_source
         .as_mut()
         .map(Client::transaction)
@@ -617,6 +608,18 @@ pub(crate) fn verify_restricted(args: &Args) -> Result<Output> {
         json!({"outcome":"RESTRICTED_SCRATCH_CHECKED", "publication":"HOLD",
             "identity_cutover": if identity.is_some() {"SCRATCH_RECONCILED"} else {"HOLD"}}),
     ))
+}
+
+fn open_identity_source(args: &Args) -> Result<Option<Client>> {
+    if !args
+        .0
+        .iter()
+        .any(|arg| arg == "--identity-source-socket" || arg == "--identity-source-database")
+    {
+        return Ok(None);
+    }
+    let socket = existing_private_dir(Path::new(&args.required("--identity-source-socket")?))?;
+    synthetic_source(&socket, &args.required("--identity-source-database")?).map(Some)
 }
 
 fn migrations(db: &mut impl GenericClient) -> Result<Vec<(String, String)>> {
