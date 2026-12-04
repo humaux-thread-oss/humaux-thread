@@ -338,7 +338,7 @@ business practices from the Owner-confirmed reuse model (Humaux `5ff1b480-9e43-4
   source business cannot safely be shown under ADR-0141 and the explicit lookup's display rules. References are read-only
   context. Target facts, Mandatory/Pinned, formal applicability and rule promotion retain their existing authority.
 
-**UNKNOWN.** The authority that distinguishes an overlapping row 3 practice from an ordinary explicit-lookup experience,
-including how pair policy applies to an excerpt already eligible under the earlier lookup contract, is unspecified. The
-earlier accepted lookup contract governs that case. The implementation card must resolve the overlap before enabling the
-new row 3 reference behavior. Implementation, runtime acceptance and mutation receipts are `NOT_RUN`.
+**Owner decision · 2026-12-04** (Humaux `fb43eca7-bf3a-4a78-a433-527f14a66634`). An opt-out for the ordered
+**source business → target business** pair excludes every source-business practice from references returned in the target
+business's tasks, including excerpts that already qualified under the earlier explicit-lookup contract
+(`ac6cbdec` / `bed214ad`). Evaluate the reverse pair and unrelated pairs independently.

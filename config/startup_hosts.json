@@ -20,6 +20,13 @@
   "H-03": {
     "events": {"start": "SessionStart", "end": "SessionEnd"},
     "output": {"container": "hookSpecificOutput", "event": "hookEventName", "context": "additionalContext"},
+    "bind": {
+      "bind_header": {
+        "name": "X-Humaux-Launch", "env": "GEMINI_CLI_CUSTOM_HEADERS",
+        "origin_env": "GOOGLE_GEMINI_BASE_URL", "origin_path": ""
+      },
+      "wrapper": "hook_context", "position": {"field": "contents", "message": 0, "part": 0, "role": "user"}
+    },
     "witness": {
       "protocol": "gemini-sse",
       "messages": "contents", "system": "systemInstruction", "parts": "parts",
@@ -30,6 +37,18 @@
     "events": {"start": "SessionStart", "end": "SessionEnd"},
     "cwd_env": "CODEBUDDY_PROJECT_DIR",
     "output": {"container": "hookSpecificOutput", "event": "hookEventName", "context": "additionalContext"},
+    "bind": {
+      "bind_header": {
+        "name": "X-Humaux-Launch", "env": "CODEBUDDY_CUSTOM_HEADERS",
+        "origin_env": "CODEBUDDY_BASE_URL", "origin_path": "/v1"
+      },
+      "wrapper": "system-reminder data-role=\"hook\"",
+      "position": {"field": "messages", "message": 1, "part": 0, "role": "user"},
+      "auxiliary_system_sha256": [
+        "802b7bdea3a6feedd71b45d0b6755cefd10a6b99a13615c69d25670635739697",
+        "70e9c4be202a5f397bb44967acb05384665d351d9bedc96023aeb8bd3f86d31d"
+      ]
+    },
     "witness": {
       "protocol": "/v1/chat/completions",
       "messages": "messages", "parts": "content", "text_type": "text",

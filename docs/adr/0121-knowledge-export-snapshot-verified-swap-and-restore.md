@@ -3,6 +3,7 @@
 - Status: Accepted (2026-10-23). Card M23-1 (docs only, wave F, module M23). Content authority: module design note M23
   v2, §3 (C7 v2, C-M23-0, C-M23-4), §7 D1–D11, §9 and §13. This ADR records those decisions and re-decides none of
   them, except the labelled lead ruling on issue #332 (D-A, D-F). No code, migration, gate or deployment lands with it.
+- DR-01b-2c amendment status: **Accepted** (Owner 2026-12-04 批准). See D-E.1.
 - Supersedes in scope: ADR-0064 (note :192). One pointer line is added to ADR-0064; its text is not rewritten.
 - Amends: Baseline §44 (backup/DR) and §66 (automatic operation); the C7 recovery contract shared with M10 (note :46,
   :192). The M10 note's ADR-M10-b has no real ADR id in this tree; the C7 amendment is recorded here only.
@@ -144,6 +145,122 @@ recovery evidence before either retry entry opens. Unknown confirmation inventor
 unresolved target association, or unproved key occupancy keeps serving and processing closed. Check separately
 for fingerprint copies still recoverable from older backup/WAL or external stores. Any unresolved in-scope
 copy or missing DR-01b proof blocks the second receipt. [S5–S8, S13, S17, LEDGER-ERASURE-WEBGPT]
+
+#### D-E.1 DR-01b-2c evidence and pruning contract (Accepted)
+
+This amendment specifies the proofs required before DR-01b-2c-b can prune replay records. The
+requirements below apply in addition to D-E.
+[PR #96](https://github.com/humaux-thread-oss/humaux-thread/pull/96) is the 2c-a handoff for scratch replay and logical
+export retirement. A directory retired from `current` can still contain a recoverable copy.
+
+**Generation and confirmation authority.** The restore control plane must read an authenticated inventory from
+the independent recovery registry in G1 before accepting any candidate. The inventory binds the deployment and
+fence epoch, each artifact's immutable identity and digest, its backup-time journal tuple `(generation, ordinal, digest)`,
+and the fenced cutover tuple and complete confirmation inventory for its journal lineage. Capture each backup
+tuple with its snapshot and authenticate the cutover tuple and exact confirmation set at the source fence. Bind
+all of them to the inventory version. Evidence must survive loss of the primary, rotation of the export and pruning
+of the journal. A candidate's manifest, a post-prune scan of the journal or a fresh hash of a shortened chain
+cannot supply this authority. A known empty confirmation set is valid only when the independent evidence proves it.
+
+**G1 — inventory entry point, storage and issuer.** Restore reads the append-only recovery registry in a
+separately recoverable control-plane store. The backup control plane signs the generation inventory from
+mandatory producer registrations. The M19 confirmation authority independently signs the fenced cutover
+confirmation set and journal head.
+
+**Proving all-generation coverage.** Start from an approved closed set of creation, copy, archive and import entry
+points, including legacy pgBackRest and WAL under ADR-0064, retired exports and retained copies outside the rotated
+directory. Reconcile the authoritative inventory with each source's fenced enumeration, including continuation
+pages, versions and source watermarks. For physical recovery, enumerate each base backup and reachable timeline and
+WAL interval (including forks and dependencies) and prove coverage for the entire recoverable range, with exact
+partitioning at relevant proof boundaries. A confirmed baseline reconciliation is required for pre-registry copies.
+Subsequent writes, copies and imports must register before becoming recoverable. Close this race with a fence
+through activation or a compare-and-swap on the sealed epoch and source cursors that rejects concurrent changes.
+
+Require exact reconciliation by artifact identity and digest, plus exactly one proved disposition for every
+recoverable generation or range at the fence. A still-supported restore path must have the chain, prefix, replay and
+occupancy proofs in this section. A retired path must have independent proof that none of its copies or dependent
+recovery paths can still restore it. Track quarantined but recoverable copies as coverage obligations and keep
+them closed to serving. Missing sources, incomplete enumeration, conflicting dispositions, stale fences or an
+unproved WAL range mean coverage is unknown. Preserve the replay evidence and refuse pruning. The same rule applies
+when the configured archive or a copied generation cannot be reached. A latest-export count only describes D-D.
+
+**Retired-key authority.** Independently recover the exact operation receipt key from migration 0158
+(`tenant_id, principal_id, scope_kind, scope_id, operation, idempotency_key`) and the usage redispatch key from
+migration 0113 (`tenant_id, request_id`, bound to the reservation, principal, scope and operation at retry
+authorization). Bind the pair to the retirement event, authorized deletion request and frozen-target provenance
+under ADR-0092 D-C, with terminal COMMITTED/CONSUMED status and reconciliation of the approved settlement facts.
+Capture the atomic pair transition from the M19 retirement authority and prove exact, complete coverage through
+the fenced cutover. Preserve permanent occupancy on both retry entries even if no ledger rows exist in C7. Evidence
+may carry only the fields needed to prove occupancy, authorization, exact linkage and settlement. It cannot carry
+the old request fingerprint, a derivative of it, old response data or erased payload. Replay must reconcile an
+exact pre-retirement pair within the same fenced admission. An absent, mismatched or half-retired pair without
+independent proof keeps the restore closed. Install or prove both barriers before either retry path can run, with
+the fixed authorized conflict and authorization before lookup as required by ADR-0092.
+
+**G2 — occupancy storage and issuer.** The M19 retirement owner records a minimal proof in the retirement
+transaction. The dedicated M19 evidence signer publishes it to an independent, separately recoverable registry.
+Readiness requires a fenced high-water acknowledgment covering every committed retirement through cutover.
+
+**Pruning checkpoint.** Before freeing any journal or ledger replay record, prove the full prior chain and
+confirmation set against the independent cutover head, validate the active `VERIFIED` snapshot against its actual
+prefix, prove all-generation coverage, and recover both retired-key barriers. Prove that any record still needed to
+resolve a target, replay a nonterminal request, compare a ledger row or complete a census remains usable. Record the
+deployment, journal generation, covered ordinal interval and digest, prior checkpoint and next-link binding, inventory
+epoch and artifact digests, confirmation and occupancy proof references, and the exact replay material eligible to
+prune. The approved recovery evidence issuer attests the checkpoint under G1 and G3. Verify durable readback and a
+scratch restore using only inputs available after pruning before activating the checkpoint.
+Publish the evidence and checkpoint before removing their old inputs. Fence activation against changes to `current`,
+the source heads and the inventory. Before activation, failure leaves the old path usable. After activation, a retry
+can finish the same bounded cleanup against the same checkpoint. Any later rollback must preserve proof back to the
+prior restore state and must never advance a pointer to missing evidence.
+
+At baseline `2c4b0b719c4572fe124554652bb524664ad8aecd`, migration 0331:129–174 requires a non-null complete
+confirmation list, exactly the cutover ordinal's worth of records and confirmations, and continuous genesis-to-head
+verification. A checkpoint digest plus a suffix fails the current verifier. Migration 0332:710–731 separately
+matches snapshot confirmations (request, scope, timestamp and manifest digest) and ledger entries (request, scope,
+timestamp) to records at or before the trusted backup ordinal. It also checks exact targets, ledger target hashes,
+the replay plan and final census (0332:734–830). Keep those checks for the latest export and every supported restore,
+including a snapshot whose prefix falls inside a pruned interval. A forged prefix proof or a row found only after
+the backup ordinal must still fail. New confirmations after the checkpoint extend the same independently anchored
+history. The restored state still goes through request-scoped purge and census before opening.
+
+**G3 — checkpoint representation and pruning scope.** Independently archive the exact content-free
+genesis-to-checkpoint records and required ledger replay proof. Bind and verify archive segments and the retained
+suffix. Reconstruct the full inputs for the unchanged 0331 and 0332 verifiers. Prune only redundant online copies.
+Archive availability remains a restore dependency.
+
+**2c-b acceptance (G-M23-7 / G-M19-10).** In the existing real PostgreSQL scratch coverage, run a positive
+pre/post-prune restore of the latest verified export and a subsequent export with a new journal tail. Exercise
+an earlier recoverable generation or PITR range outside export rotation as an explicit obligation. Verify both
+G1 signatures and the G2 signed retirement proofs and fenced acknowledgment. For each post-prune restore,
+use the independent archive and retained suffix to reconstruct the complete inputs and run the unchanged 0331
+and 0332 verifiers. Include a backup prefix inside the archived interval. Verify cleanup removes only
+redundant online copies. Check prefix, typed replay and census, deny both retired keys without side effects,
+and accept an unrelated authorized key. Reconcile settlement and prove replay and cleanup are idempotent after
+restarting. Inject faults one at a time and capture the named first RED assertion, then restore the path and
+capture GREEN on the candidate SHA.
+
+| Injection | Required failing assertion (protection expected on the unmodified path) |
+|---|---|
+| Drop a source, an outside copy or a needed WAL interval. Advance a source cursor during handoff. | Inventory equality, range coverage or fence freshness prevents pruning even after verified swap. |
+| Remove the independent inventory, substitute one signed by the wrong issuer, or replace the M19-signed cutover confirmation set or head. | The G1 authority and fence checks refuse activation and restore. |
+| Remove an archive segment or ledger replay proof, splice an older checkpoint, or truncate and rehash the chain. | Archive binding or complete input verification refuses activation and restore. |
+| Remove a snapshot confirmation's prefix member, change its manifest, move a ledger member past the backup ordinal, or alter its target hashes. | The corresponding 0332 confirmation, ledger or target check keeps startup closed. |
+| Skip the replay of a post-snapshot erasure or an exported nonterminal request. | The real replay/census assertion catches surviving content and prevents opening. |
+| Remove or stale the G2 acknowledgment, substitute an unauthorized signer, or leave a committed retirement beyond the acknowledged high-water mark. | The signed proof and fence checks prevent readiness. |
+| Omit either retired key, substitute its tenant/scope, split a pair, or include an old fingerprint in the independent proof. | Exact proof and settlement checks reject the input or the retry gate detects re-execution. Neither retry entry opens and denied calls disclose no occupancy. |
+| Interrupt before activation and again after activation but before cleanup. Retry the same handoff. | The recovery assertions catch a dangling pointer, incomplete proof, double effects or access to an unverified generation. |
+| Omit each ADR-0092 D-B completion proof in turn, retain an old in-flight output, or leave a recoverable fingerprint copy outside rotation. | ADR-0092 D-B blocks `COMPLETED` and the second receipt. |
+
+**First-party references (checked 2026-12-04).**
+
+- PostgreSQL 19 describes a physical recovery path as a base backup plus continuous WAL and timeline history.
+  A logical dump supplies a different kind of restore. Its `pg_verifybackup` verifies a single base backup and
+  needed WAL, with test restores still required. [PITR](https://www.postgresql.org/docs/19/continuous-archiving.html),
+  [pg_verifybackup](https://www.postgresql.org/docs/19/app-pgverifybackup.html).
+- NIST SP 800-88 Rev. 2 (September 2025), §4.5, distinguishes verifying the execution of sanitization from
+  validating that it was effective. This distinction informs retirement proof and copy-clearance evidence.
+  [Guidelines for Media Sanitization](https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-88r2.pdf).
 
 ### D-F The drill is a scratch postmaster inside the `dr` sidecar, with no Docker socket
 

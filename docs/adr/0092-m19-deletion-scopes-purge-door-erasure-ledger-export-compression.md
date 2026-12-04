@@ -6,6 +6,7 @@
 - Erasure amendment status: Accepted (2026-11-28, M19-ERASURE-ADR). Owner: 「擦除设计的两项决定。你决定就行」.
   Under that delegation the lead accepted the same-ID, content-free anchor in D-C and the two receipts in D-B.
   E1–E4 of the ERASURE-WEBGPT research informed the amendment. Implementation and production enablement remain gated.
+- DR-01b-2c amendment status: **Accepted** (Owner 2026-12-04 批准). See D-B and ADR-0121 D-E.1.
 - Ledger fingerprint amendment (2026-11-29, M19-LEDGER-ERASURE-ADR, issue #73): the owner delegated the erasure
   design to the lead. Research references S1–S18 below are entries in `LEDGER-ERASURE-WEBGPT/SOURCES.tsv`
   (L1–L3 in `REPORT.md`, SHA-256 `140dee951a880ba282ee8f0f8e2f5f290d68877cc73b5276de512e02702fe2df`).
@@ -91,6 +92,29 @@ coverage, including durable key occupancy on restore. Missing any proof keeps th
 require independently retained journal and confirmation evidence. Total primary loss can still lose evidence that
 was durable on the primary. Uncertainty about a legacy confirmation or missing independent v2 coverage keeps
 serving and processing closed. [S6, S7, S16, S18]
+
+**DR-01b-2c second receipt (Accepted).** Issue `erasure-complete` and enter `COMPLETED` only when all of the
+following proofs bind to the same authorized request and frozen manifest at a current completion fence:
+
+1. The committed confirm and durable journal receipt agree on the request, scope and targets. For v2 scopes,
+   the independently retained confirmation inventory and chain prove the confirmation through the fenced head.
+   The v1 live purge prerequisite in D-F still applies where required.
+2. The request-scoped purge cleared the authorized payload and all in-scope copies. For each applicable
+   fingerprint pair, prove atomic retirement and unchanged approved settlement. Establish clearance of old tuple
+   versions, backup/WAL copies and external copies containing the fingerprint by their applicable proof.
+3. The live census proves the required absence and allowed retention under D-C or D-E. Drain outstanding old
+   work or prove the generation fence rejects old commits and outputs, including downstream publications.
+4. The ADR-0121 D-E.1 fenced inventory proves all-generation restore coverage. Each supported path proves
+   its backup prefix, replays the required erasures and verifies the resulting census. For fingerprint retirement,
+   it independently recovers durable occupancy for both exact retry keys before admission. Keep strict-read anchor
+   obligations under D-G. Restore coverage and effective copy clearance are separate proofs. A successful scratch
+   replay or logical export retirement alone leaves clearance of the underlying copies open.
+
+If any proof is missing, stale or contradictory, retain the first receipt's “accepted, hidden in the live database”
+claim. Keep completion pending and use `EXTERNAL_PENDING` or `PARTIAL_CANNOT_ERASE` when the corresponding D-E
+state applies. Suppress the second receipt and leave `COMPLETED` unset. Re-evaluate every required proof after
+resolving the missing work. If recovery proof is missing, ADR-0121 D-E separately keeps restore serving and
+background processing closed. This amendment establishes no new wire status and grants no TENANT replay authority.
 
 Rejected: facade auto-confirm (owner); a single call for an author's own memory; a cooling-off period for accounts
 (owner: immediate).

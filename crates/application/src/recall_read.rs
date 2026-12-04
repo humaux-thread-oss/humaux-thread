@@ -412,6 +412,49 @@ impl StartupReferenceTarget {
     }
 }
 
+/// ADR-0096. Only the internal explicit-lookup coordinator supplies these candidates.
+pub struct CrossBusinessLookup<'a> {
+    pub authorization: &'a AuthorizationScope,
+    pub workspace: WorkspaceId,
+    pub task_id: Uuid,
+    pub declared_subjects: &'a [SubjectId],
+}
+
+pub struct CrossBusinessCandidates {
+    pub target: StartupReferenceTarget,
+    pub eligible_ids: HashSet<Uuid>,
+}
+
+#[derive(Debug)]
+pub struct CrossBusinessReference {
+    pub excerpt: String,
+    pub recorded_at: OffsetDateTime,
+    pub source_business: String,
+    pub verification: &'static str,
+}
+
+#[async_trait]
+pub trait CrossBusinessReferenceReadPort: Send + Sync {
+    /// Pass the full candidate universe before either index leg ranks or truncates it.
+    /// `legacy_ids` comes from the earlier explicit-lookup contract, never from tool arguments.
+    async fn qualify_before_ranking(
+        &self,
+        lookup: &CrossBusinessLookup<'_>,
+        memory_ids: &[Uuid],
+        legacy_ids: &[Uuid],
+    ) -> Result<Option<CrossBusinessCandidates>, ErrorCode>;
+
+    /// Open a new snapshot. Prior eligibility and ranking convey no read authorization.
+    /// Only durable Memories enter this port. Strict overlay delivery has its own read gate.
+    async fn read_ranked_references(
+        &self,
+        lookup: &CrossBusinessLookup<'_>,
+        candidates: &CrossBusinessCandidates,
+        ranked_ids: &[Uuid],
+        legacy_ids: &[Uuid],
+    ) -> Result<Vec<CrossBusinessReference>, ErrorCode>;
+}
+
 #[derive(Debug, Clone, Copy)]
 pub enum RecallProjectRelation {
     Same,

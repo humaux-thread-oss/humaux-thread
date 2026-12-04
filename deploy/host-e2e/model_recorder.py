@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import time
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
@@ -21,8 +22,13 @@ GEMINI_STREAM = re.compile(r"/v1beta/models/[a-zA-Z0-9_.-]+:streamGenerateConten
 MAX_BODY = 32 * 1024 * 1024
 CREDENTIAL_HEADERS = {"authorization", "proxy-authorization", "x-api-key", "api-key", "x-goog-api-key", "cookie"}
 HOSTS = json.loads((Path(__file__).resolve().parents[2] / "config/startup_hosts.json").read_bytes())
+HEADER_BINDINGS = {host: spec["bind"] for host, spec in HOSTS.items()
+                   if "bind_header" in spec.get("bind", {})}
+BIND_HEADERS = {bind["bind_header"]["name"].lower() for bind in HEADER_BINDINGS.values()}
 REFERENCE_FRAME = re.compile(r"\n<humaux-reference-data>\n.*?\n</humaux-reference-data>\n", re.S)
 ESCAPED_REFERENCE_FRAME = re.compile(r"\n&lt;humaux-reference-data&gt;\n[^\n]*\n&lt;/humaux-reference-data&gt;\n")
+BIND_FRAME = re.compile(r"(?:<humaux-reference-data>\n[^\n]*\n</humaux-reference-data>"
+                        r"|&lt;humaux-reference-data&gt;\n[^\n]*\n&lt;/humaux-reference-data&gt;)")
 
 
 def gemini_parts(content):
@@ -102,6 +108,106 @@ def unbound_delivery(host, witness, request):
     frames = list(startup_frames(request, witness))
     return {"status": "unknown_hook", "host": host, "frames": frames,
             "reason": "duplicate_frame" if len(frames) > 1 else "unbound_session_sequence"}
+
+
+def binding_frames(request, spec):
+    witness, bind = spec["witness"], spec["bind"]
+    field = witness["messages"]
+    messages = request.get(field)
+    if not isinstance(messages, list):
+        messages = []
+    positions = [(field, index, message) for index, message in enumerate(messages)]
+    if system := witness.get("system"):
+        positions.append((system, None, request.get(system)))
+    wrapper = bind["wrapper"]
+    escaped = witness.get("escape_angles")
+    prefix = f"<{wrapper}>" + ("\n" if escaped else "")
+    suffix = ("\n" if escaped else "") + f"</{wrapper.split()[0]}>"
+    for name, index, message in positions:
+        if not isinstance(message, dict):
+            continue
+        blocks = message.get(witness["parts"])
+        if isinstance(blocks, str) and witness.get("string_content"):
+            blocks = [{"type": witness["text_type"], "text": blocks}]
+        for part, block in enumerate(blocks if isinstance(blocks, list) else []):
+            value = block.get("text") if isinstance(block, dict) else None
+            if not isinstance(value, str):
+                continue
+            for match in BIND_FRAME.finditer(value):
+                end = match.end() + len(suffix)
+                role = "system" if name == witness.get("system") else message.get("role")
+                position = {"field": name, "message": index, "part": part,
+                            "role": role if role in ("system", "user", "developer", "assistant", "model", "tool") else None}
+                tail = value[end:]
+                typed_text = escaped or block.get("type") == witness["text_type"]
+                complete = (typed_text and match.start() == len(prefix) and value.startswith(prefix)
+                            and value.startswith(suffix, match.end())
+                            and (not tail or escaped and tail.startswith("\n\n")))
+                frame = value[:end] if complete else match.group()
+                yield {**position, "sha256": hashlib.sha256(frame.encode()).hexdigest()}, complete
+
+
+def private_rows(path):
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as source:
+        info = os.fstat(source.fileno())
+        if info.st_uid != os.getuid() or not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077:
+            raise ValueError("untrusted binding file")
+        return [json.loads(line) for line in source]
+
+
+def bind_delivery(receipts, host, request, received, header_digests):
+    unknown = {"status": "unknown_hook", "host": host}
+    if not isinstance(request, dict) or len(header_digests) != 1:
+        return unknown
+    try:
+        (hook,) = private_rows(str(receipts) + ".binding")
+        (launch,) = private_rows(str(receipts) + ".launch")
+        rows = private_rows(receipts)
+        keys = ("host", "host_build", "launch_sha256", "bind_header_sha256")
+        if (launch["host"] != host or header_digests != [launch["bind_header_sha256"]]
+                or any(launch[key] != hook[key] for key in keys)):
+            return unknown
+        spec = HOSTS[host]
+        start = spec["events"]["start"]
+        session = hook["host_session_sha256"]
+        if (not re.fullmatch(r"[0-9a-f]{64}", session)
+                or hook["hook_event_name"] != start or hook["source"] != "startup"
+                or hook["status"] not in {"included", "clipped"}
+                or type(hook["context_generation"]) is not int or hook["context_generation"] != 0
+                or not hook["hook_finished_unix_ns"] < received < hook["bind_expires_unix_ns"]):
+            return unknown
+        registered = [row for row in rows if row.get("launch_sha256") == launch["launch_sha256"]
+                      and row["hook_finished_unix_ns"] < received]
+        if registered != [hook]:
+            return unknown
+        candidates = list(binding_frames(request, spec))
+        frames = [frame for frame, _ in candidates]
+        delivery = {**hook, "status": "mismatch", "hook_status": hook["status"], "frames": frames}
+        expected = {**spec["bind"]["position"], "sha256": hook["bind_frame_sha256"]}
+        if candidates == [(expected, True)]:
+            marker = observation_path(receipts, session, hook["sequence"])
+            marker.touch(mode=0o600, exist_ok=False)
+            delivery["status"] = "observed"
+        return delivery
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return unknown
+
+
+def binding_auxiliary(request, hashes):
+    messages = request.get("messages")
+    if (not hashes or request.get("tools") or not isinstance(messages, list) or len(messages) != 2
+            or any(not isinstance(row, dict) for row in messages)
+            or [row.get("role") for row in messages] != ["system", "user"]):
+        return False
+    system = json.dumps(messages[0], ensure_ascii=False).encode()
+    return hashlib.sha256(system).hexdigest() in hashes
+
+
+def unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("ambiguous model request")
+    return fields
 
 
 def startup_delivery(receipts, request, received_at, *, protocol=None):
@@ -348,7 +454,12 @@ def encode_stream(events):
 
 
 class Recorder(HTTPServer):
-    def __init__(self, port, evidence, scenario, startup_receipts=None):
+    def __init__(self, port, evidence, scenario, startup_receipts=None, *, bind_host=None):
+        if bind_host is not None:
+            info = startup_receipts.parent.stat() if startup_receipts is not None else None
+            if (bind_host not in HEADER_BINDINGS or info is None
+                    or info.st_uid != os.getuid() or info.st_mode & 0o077):
+                raise ValueError("binding requires a registered host and private receipt directory")
         super().__init__(("127.0.0.1", port), Handler)
         try:
             evidence.mkdir(mode=0o700)
@@ -358,6 +469,7 @@ class Recorder(HTTPServer):
         self.evidence = evidence
         self.scenario = scenario
         self.startup_receipts = startup_receipts
+        self.bind_host = bind_host
         self.requests = 0
         self.turns = 0
         self.gemini_call = None
@@ -381,10 +493,11 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def record(self, raw, turn, request=None, *, gemini=False):
-        received = time.time_ns()
+        received = getattr(self, "binding_received", None) or time.time_ns()
         self.server.requests += 1
         stem = f"{self.server.requests:04}"
-        (self.server.evidence / f"{stem}.body").write_bytes(raw)
+        if self.server.bind_host is None:
+            (self.server.evidence / f"{stem}.body").write_bytes(raw)
         target = urlsplit(self.path)
         query = parse_qs(target.query, keep_blank_values=True)
         archived_target = target.path
@@ -397,9 +510,18 @@ class Handler(BaseHTTPRequestHandler):
             "turn": turn, "received_unix_ns": received,
             "body_sha256": hashlib.sha256(raw).hexdigest(),
             "headers": [(name, value) for name, value in self.headers.raw_items()
-                        if name.lower() not in CREDENTIAL_HEADERS],
+                        if name.lower() not in CREDENTIAL_HEADERS | BIND_HEADERS],
         }
-        if turn == 1 and self.server.startup_receipts is not None:
+        if self.server.bind_host is not None:
+            name = HEADER_BINDINGS[self.server.bind_host]["bind_header"]["name"]
+            headers = [hashlib.sha256(value.encode("latin-1")).hexdigest()
+                       for value in self.headers.get_all(name, [])]
+            metadata["bind_header_sha256"] = headers
+            if getattr(self, "binding_first", False):
+                metadata["startup_delivery"] = bind_delivery(
+                    self.server.startup_receipts, self.server.bind_host, request, received, headers,
+                )
+        elif turn == 1 and self.server.startup_receipts is not None:
             metadata["startup_delivery"] = startup_delivery(
                 self.server.startup_receipts, request, received, protocol=GEMINI if gemini else target.path,
             )
@@ -422,33 +544,62 @@ class Handler(BaseHTTPRequestHandler):
         if not gemini and path not in REPLIES and path != COUNT_TOKENS:
             self.send_error(404)
             return
+        bind_host = self.server.bind_host
+        binding = bind_host is not None and HOSTS[bind_host]["witness"]["protocol"] == (
+            GEMINI if gemini else path
+        )
+        if binding:
+            self.binding_received = time.time_ns()
         lengths = self.headers.get_all("Content-Length", [])
         if self.headers.get("Transfer-Encoding") or len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,9}", lengths[0]):
+            if binding:
+                self.claim_first(gemini)
             self.send_error(400, "Expected a single Content-Length")
             return
         length = int(lengths[0])
         if length > MAX_BODY:
+            if binding:
+                self.claim_first(gemini)
             self.send_error(413)
             return
-        raw = self.rfile.read(length)
+        try:
+            raw = self.rfile.read(length)
+        except OSError:
+            if binding:
+                self.claim_first(gemini)
+            return
         if len(raw) != length:
+            if binding:
+                self.claim_first(gemini, raw)
             self.send_error(400, "Incomplete request body")
             return
         try:
-            request = json.loads(raw)
+            request = json.loads(raw, object_pairs_hook=unique_fields if binding else None)
         except (ValueError, UnicodeError):
             request = None
         if not isinstance(request, dict) or not (gemini or isinstance(request.get("model"), str)):
-            self.record(raw, None, gemini=gemini)
+            if binding:
+                self.claim_first(gemini, raw)
+            else:
+                self.record(raw, None, gemini=gemini)
             self.send_error(400, "Expected a JSON object" if gemini else "Expected a JSON object with a model")
             return
         if path == COUNT_TOKENS:
             self.record(raw, None)
             self.reply({"input_tokens": 8})
             return
+        if binding:
+            hashes = HEADER_BINDINGS[bind_host].get("auxiliary_system_sha256")
+            if binding_auxiliary(request, hashes):
+                self.record(raw, None, request)
+                stream = request.get("stream") is True
+                self.reply(chat(request["model"], self.server.scenario["text"], None, stream, 0), stream)
+                return
+            self.claim_first(gemini, raw, request)
         self.server.turns += 1
         turn = self.server.turns
-        self.record(raw, turn, request, gemini=gemini)
+        if not binding:
+            self.record(raw, turn, request, gemini=gemini)
         scenario = self.server.scenario
         tool = scenario.get("tool") if turn == 1 else None
         if tool:
@@ -469,6 +620,15 @@ class Handler(BaseHTTPRequestHandler):
             return
         stream = request.get("stream") is True
         self.reply(REPLIES[path](request["model"], scenario["text"], tool, stream, turn), stream)
+
+    def claim_first(self, gemini, raw=b"", request=None):
+        path = self.server.startup_receipts
+        try:
+            path.with_name(path.name + ".first-request").touch(mode=0o600, exist_ok=False)
+            self.binding_first = True
+        except OSError:
+            self.binding_first = False
+        self.record(raw, self.server.turns + 1 if request is not None else None, request, gemini=gemini)
 
 
 def read_scenario(path):
@@ -491,9 +651,11 @@ def main():
     parser.add_argument("--scenario", type=Path, required=True)
     parser.add_argument("--evidence", type=Path, required=True)
     parser.add_argument("--startup-receipts", type=Path)
+    parser.add_argument("--bind-host", choices=HEADER_BINDINGS)
     args = parser.parse_args()
     os.umask(0o077)
-    with Recorder(args.port, args.evidence, read_scenario(args.scenario), args.startup_receipts) as server:
+    with Recorder(args.port, args.evidence, read_scenario(args.scenario), args.startup_receipts,
+                  bind_host=args.bind_host) as server:
         print(f"http://127.0.0.1:{server.server_port}", flush=True)
         try:
             server.serve_forever()

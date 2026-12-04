@@ -220,7 +220,8 @@ approval_mode = "approve"
 host_env env CODEBUDDY_BASE_URL="$model_origin/v1" CODEBUDDY_API_KEY=synthetic-key \
   CODEBUDDY_MODEL=host-recorder CODEBUDDY_SMALL_FAST_MODEL=host-recorder \
   CODEBUDDY_BIG_SLOW_MODEL=host-recorder DISABLE_TELEMETRY=1 DISABLE_AUTOUPDATER=1 \
-  DISABLE_ERROR_REPORTING=1 codebuddy -p "$synthetic_prompt"
+  DISABLE_ERROR_REPORTING=1 python3 -B "$repo_root/clients/startup_adapter/session_start.py" \
+    --plan "$sandbox/startup-plan.json" --launch codebuddy -p "$synthetic_prompt"
 ```
 
 将以下 Kimi 配置写入 `$sandbox/home/.kimi-code/config.toml`，用本轮 `model_origin` 替换示例地址的端口并加入 Hook 规则。
@@ -245,7 +246,7 @@ host_env env KIMI_CODE_HOME="$sandbox/home/.kimi-code" KIMI_CODE_WATCH=false \
   kimi --model recorder --prompt "$synthetic_prompt"
 ```
 
-首个生成请求应走 `POST /v1/chat/completions`。录制器从 `messages[].content` 字符串或 `messages[].content[]` 的 `type: "text"` 块记录开工候选段的消息序号、块序号、角色和摘要。三个宿主都尚无经验证的请求会话和开工序号绑定。即使找到唯一候选段，`startup_delivery.status` 也保持 `unknown_hook`（`UNKNOWN`），重复段记为 `duplicate_frame`，两种情况均不写 `.observed`。合成测试的消息角色及适配器的 Chat 预算模板只用于测试与估算。真实首包中的角色、包装和时序保持 `UNKNOWN`，实际预算未测时计划中保留 `supplemental_tokens: 0`。
+首个生成请求应走 `POST /v1/chat/completions`。CodeBuddy 按下节启用 `--bind-host H-11`，录制器只跳过请求形态与已钉系统消息摘要均匹配的辅助流量。Qwen 和 Kimi 仍只记录候选段，绑定保持 `unknown_hook`（`UNKNOWN`）。实际预算未测时，计划中保留 `supplemental_tokens: 0`。
 
 厂家配置参考见 [Qwen Hooks](https://qwenlm.github.io/qwen-code-docs/en/users/features/hooks/)、[CodeBuddy Hooks](https://www.codebuddy.ai/docs/cli/hooks) 和 [Kimi Hooks](https://github.com/MoonshotAI/kimi-code/blob/827dc5f507be6660e63b772b3d28fa64bbedfea2/docs/en/customization/hooks.md)。
 
@@ -277,7 +278,7 @@ host_env env KIMI_CODE_HOME="$sandbox/home/.kimi-code" KIMI_CODE_WATCH=false \
 (allow network-outbound (remote unix-socket (path "/private/var/run/mDNSResponder")))
 ```
 
-给录制器指定本轮 `--startup-receipts`。使用 loopback 的 `model_origin`，末尾不加 `/v1beta`。启动前记录 `gemini_bin` 的已安装绝对路径和构建摘要。
+给录制器指定本轮 `--startup-receipts` 和 `--bind-host H-03`。使用 loopback 的 `model_origin`，末尾不加 `/v1beta`。启动前记录 `gemini_bin` 的已安装绝对路径和构建摘要。
 
 ```sh
 printf '{}\n' > "$sandbox/config/gemini-system-defaults.json"
@@ -288,6 +289,8 @@ host_env env GEMINI_CLI_HOME="$sandbox/home" \
   GEMINI_API_KEY=synthetic-host-recorder GEMINI_TELEMETRY_ENABLED=false \
   GOOGLE_GEMINI_BASE_URL="$model_origin" \
   /usr/bin/sandbox-exec -f "$sandbox/gemini.sb" \
+  python3 -B "$repo_root/clients/startup_adapter/session_start.py" \
+  --plan "$sandbox/startup-plan.json" --launch \
   "$gemini_bin" --model gemini-2.5-flash --prompt "$synthetic_prompt" </dev/null
 ```
 
@@ -297,11 +300,13 @@ host_env env GEMINI_CLI_HOME="$sandbox/home" \
 
 ## 首请求消费见证
 
-启动适配器和录制器共用 `config/startup_hosts.json`。每个宿主 ID 的登记行包含原生事件入口、Hook 输出字段、模型协议及输入字段。缺少可信会话绑定的宿主可记录候选位置，消费状态仍为 `UNKNOWN`。
+启动适配器和录制器共用 `config/startup_hosts.json`。每个宿主 ID 的登记行包含原生事件入口、Hook 输出字段、模型协议及输入字段。可选 `bind` 记录提供一种关联来源及其开工段位置。请求头来源用 `bind.bind_header`，由 H-03 Gemini CLI 0.38.2（Gemini API key 模式）与 H-11 CodeBuddy Code CLI 2.189.0（Chat Completions）启用。原生会话来源预留 `bind.session_field`，值为实际出站字段名（如 `prompt_cache_key`）。原生字段仍需实测证明能绑定本次 launch、会话、开工序号和代次。
+
+为这两种宿主使用上方 `--launch` 入口和已经限制外网的独立沙箱。录制器在同一私有沙箱以 `--startup-receipts "$sandbox/evidence/hooks.jsonl" --bind-host H-03` 启动，CodeBuddy 改用 `H-11`。每次 launch 使用新的计划路径、开工 UUID、回执路径和录制器，计划权限为 0600，回执目录权限为 0700。启动器验证模型环境中的回环 URL，覆盖同名自定义头环境变量，并将本次签发摘要写到回执旁。Hook 校验签发后才登记成功读取的原生会话、开工序号与代次。录制器仅保留头摘要、正文摘要及结构化判定。此模式不保存原始正文。
 
 1. 在沙箱配置中把该宿主的模型 profile 指到受控回环模型端点，使用一次性合成 key。先验证该构建确实把请求送到回环端点。按上节启动录制器，分别用 Messages、Responses、Chat Completions 或 Gemini SSE 采集相应宿主的首轮。如果宿主无法锁定回环端点，本轮停在 `HOLD`。
 2. 每轮冻结新的不可猜合成标记和任务/见证 ID，分别运行干净开工、恢复及替换标记的反事实对照。记录运行构建、配置摘要、授权目标、启动事件、read slot/package 摘要、Hook stdout 摘要和时序。
-3. 启动录制器时传 `--startup-receipts "$sandbox/evidence/hooks.jsonl"`。每个对照用全新录制目录和进程。恢复时沿用同一会话的 Hook JSONL 及其旁边的 `.observed` 标记。录制器仅为 `turn: 1` 生成 `startup_delivery`。Codex 的 `prompt_cache_key` 必须与 Hook 会话摘要一致，匹配的开工序号只接受一次。首次应为 `observed`，恢复应为 `resume_no_reinjection`，独立撤权的干净会话应为 `withheld` 且保留 HTTP 401。保留 `unknown_hook`、`mismatch` 或 `reused_hook`。缺少可核请求会话字段的宿主保留 `UNKNOWN`。
+3. 启动录制器时传 `--startup-receipts "$sandbox/evidence/hooks.jsonl"`。H-03/H-11 的头绑定模式每次 launch 仅给第一条业务请求写判定。首条失败、缺证或不匹配时均占用首位。独立录制回执须显示 `observed` 才能签收，恢复不补记首投。Codex 的 `prompt_cache_key` 必须与 Hook 会话摘要一致，匹配的开工序号只接受一次。Codex 恢复保留同一会话的 Hook JSONL 和 `.observed`，应得到 `resume_no_reinjection`。缺少可核关联的宿主保留 `UNKNOWN`。
 4. 在模型端点接收首个生成请求时散列原始请求字节，并从解析后的模型输入字段定位标记、角色与消息序号。回执绑定同一 session/见证 ID、请求序号、SHA-256 和标记匹配，记录预期的恢复/去重结果。保存必要的合成片段，从回执和日志剔除授权头和 cookie。只收到 Hook ACK 或只在后续请求找到标记时，首请求消费是 `UNKNOWN`。回环端点见证记录宿主投递，§69 实模行为另验。
 
 ## 停止和清理
