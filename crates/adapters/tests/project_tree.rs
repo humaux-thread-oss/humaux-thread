@@ -423,12 +423,12 @@ mod cross_business_reference {
     use humaux_adapters::retrieve::RecallStoreFactory;
     use humaux_application::recall_read::{
         BoxFuture, CrossBusinessCandidates, CrossBusinessIndexRoute, CrossBusinessIndexSearch,
-        CrossBusinessLookup, CrossBusinessReference, CrossBusinessReferenceReadPort,
-        DenseLegFailure, PreparedCandidateQuery, PreparedDenseQuery, RecallAsyncSupport,
-        RecallCandidate, RecallCandidateIndexPort, RecallCandidateSearchRequest, RecallDiagnostic,
-        RecallHydrationReadPort, RecallIndexPermit, RecallPlacement, RecallPoint,
-        RecallProjectContext, RecallQueryLogJob, RecallQueryLogPort, RerankAnswer,
-        SparseLegFailure, VisibleIndexRead, lookup_indexed_cross_business_references,
+        CrossBusinessIndexedCandidates, CrossBusinessLookup, CrossBusinessReference,
+        CrossBusinessReferenceReadPort, DenseLegFailure, PreparedCandidateQuery,
+        PreparedDenseQuery, RecallAsyncSupport, RecallCandidate, RecallCandidateIndexPort,
+        RecallCandidateSearchRequest, RecallDiagnostic, RecallHydrationReadPort, RecallIndexPermit,
+        RecallPlacement, RecallPoint, RecallProjectContext, RecallQueryLogJob, RecallQueryLogPort,
+        RerankAnswer, SparseLegFailure, VisibleIndexRead, lookup_indexed_cross_business_references,
     };
     use humaux_application::retrieve::prepare_request;
     use humaux_domain::{
@@ -643,6 +643,15 @@ mod cross_business_reference {
             ).unwrap().get(0);
             tx.commit().unwrap();
             run
+        }
+
+        fn close_lookup_lease(&self, db: &mut Client) {
+            db.execute(
+                "UPDATE coord.task_runs SET finished_at=clock_timestamp()
+                  WHERE tenant_id=$1 AND task_id=$2 AND finished_at IS NULL",
+                &[&self.tenant, &self.b.task],
+            )
+            .unwrap();
         }
 
         fn set_policy(
@@ -1365,31 +1374,14 @@ mod cross_business_reference {
                 );
                 let second = qualify().unwrap().unwrap();
 
-                let close = |db: &mut Client| {
-                    db.execute("UPDATE coord.task_runs SET finished_at=clock_timestamp() WHERE task_id=$1 AND finished_at IS NULL", &[&w.b.task]).unwrap();
-                };
-                close(&mut owner);
-                assert_eq!(qualify().err(), Some(ErrorCode::Forbidden), "no open lease");
+                w.close_lookup_lease(&mut owner);
                 assert_eq!(
                     read(&second).unwrap_err(),
                     ErrorCode::Forbidden,
                     "a closed lease cannot complete hydration"
                 );
 
-                w.open_lookup_lease(&mut owner, w.b.task, Uuid::now_v7(), 3, 3600);
-                assert_eq!(
-                    qualify().err(),
-                    Some(ErrorCode::Forbidden),
-                    "lease belongs to another principal"
-                );
-                close(&mut owner);
-                w.open_lookup_lease(&mut owner, w.b.task, w.credential, 4, -1);
-                assert_eq!(
-                    qualify().err(),
-                    Some(ErrorCode::Forbidden),
-                    "caller owns an expired lease"
-                );
-                close(&mut owner);
+                assert_disallowed_candidate_leases(&mut owner, &w, qualify);
                 w.open_lookup_lease(&mut owner, w.b.task, w.credential, 5, 3600);
                 assert_eq!(
                     read(&second).unwrap_err(),
@@ -1403,6 +1395,28 @@ mod cross_business_reference {
                 );
             },
         );
+    }
+
+    fn assert_disallowed_candidate_leases(
+        owner: &mut Client,
+        w: &World,
+        qualify: impl Fn() -> Result<Option<CrossBusinessIndexedCandidates>, ErrorCode>,
+    ) {
+        assert_eq!(qualify().err(), Some(ErrorCode::Forbidden), "no open lease");
+        w.open_lookup_lease(owner, w.b.task, Uuid::now_v7(), 3, 3600);
+        assert_eq!(
+            qualify().err(),
+            Some(ErrorCode::Forbidden),
+            "lease belongs to another principal"
+        );
+        w.close_lookup_lease(owner);
+        w.open_lookup_lease(owner, w.b.task, w.credential, 4, -1);
+        assert_eq!(
+            qualify().err(),
+            Some(ErrorCode::Forbidden),
+            "caller owns an expired lease"
+        );
+        w.close_lookup_lease(owner);
     }
 
     #[test]
