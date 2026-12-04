@@ -35,7 +35,7 @@ use crate::private_projection_registry::read_private_memory_points_in_txn;
 use crate::read_gate::{
     BACKING_CLOSURE_SQL, ReadAuthorization, readable_memory_ids, visibility_readable,
 };
-use crate::retrieve::OverlayCandidate;
+use crate::retrieve::{OverlayCandidate, lookup_overlay_in_txn, validate_lookup_token_in_txn};
 
 type Txn<'c> = sqlx::Transaction<'c, sqlx::Postgres>;
 
@@ -460,9 +460,12 @@ async fn cross_business_sources_in_txn(
     target: &(AuthorizationScope, StartupReferenceTarget, CustomerContext),
     ids: &[Uuid],
     legacy_ids: &[Uuid],
-) -> Result<HashMap<Uuid, String>, ErrorCode> {
+) -> Result<HashMap<Uuid, Option<String>>, ErrorCode> {
     let (authorization, task, customer) = target;
     let tenant = authorization.tenant_id().0;
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
     let readable = final_memory_ids_in_txn(txn, authorization, ids).await?;
     let customer_free = if customer.bound_customer {
         Some(CustomerContext::for_head(
@@ -472,29 +475,47 @@ async fn cross_business_sources_in_txn(
     } else {
         None
     };
-    let closure = customer_free.as_ref().unwrap_or(customer);
-    let eligible: Vec<_> = closure
-        .read_closure(txn, tenant, &readable, true)
-        .await?
-        .into_iter()
-        .filter_map(|(id, allowed, verified, visible)| {
-            (allowed && verified && visible).then_some(id)
-        })
-        .collect();
-    let rows = sqlx::query_as::<_, (Uuid, String)>(
-        "SELECT memory_id, business_name FROM private.cross_business_reference_sources($1,$2,$3,$4,$5,$6,$7)",
+    let legacy: HashSet<_> = legacy_ids.iter().copied().collect();
+    let (durable, old): (Vec<_>, Vec<_>) =
+        readable.into_iter().partition(|id| !legacy.contains(id));
+    let customer_free = customer_free.as_ref().unwrap_or(customer);
+    let durable = cross_business_closure_in_txn(txn, customer_free, tenant, &durable, true).await?;
+    let old = cross_business_closure_in_txn(txn, customer, tenant, &old, true).await?;
+    let rows = sqlx::query_as::<_, (Uuid, Option<String>)>(
+        "SELECT memory_id, business_name
+           FROM private.cross_business_reference_sources($1,$2,$3,$4,$5,'{}'::uuid[],$7)
+         UNION ALL
+         SELECT memory_id, NULL::text
+           FROM private.cross_business_reference_sources($1,$2,$3,$4,$6,$6,false)",
     )
     .bind(tenant)
     .bind(authorization.principal().0)
     .bind(lookup.workspace.0)
     .bind(task.project_id)
-    .bind(eligible)
-    .bind(legacy_ids)
+    .bind(durable.into_iter().collect::<Vec<_>>())
+    .bind(old.into_iter().collect::<Vec<_>>())
     .bind(customer.bound_customer)
     .fetch_all(&mut **txn)
     .await
     .map_err(|_| ErrorCode::DependencyUnavailable)?;
     Ok(rows.into_iter().collect())
+}
+
+async fn cross_business_closure_in_txn(
+    txn: &mut Txn<'_>,
+    customer: &CustomerContext,
+    tenant: Uuid,
+    ids: &[Uuid],
+    memory: bool,
+) -> Result<HashSet<Uuid>, ErrorCode> {
+    Ok(customer
+        .read_closure(txn, tenant, ids, memory)
+        .await?
+        .into_iter()
+        .filter_map(|(id, allowed, verified, visible)| {
+            (allowed && verified && visible).then_some(id)
+        })
+        .collect())
 }
 
 impl RuntimeDbPool {
@@ -521,7 +542,15 @@ impl CrossBusinessReferenceReadPort for RuntimeDbPool {
         route: &CrossBusinessIndexRoute<'_>,
     ) -> Result<Option<CrossBusinessIndexedCandidates>, ErrorCode> {
         let mut txn = self.begin_cross_business_read().await?;
-        let Some(target) = cross_business_lookup_target(&mut txn, lookup).await? else {
+        let target = cross_business_lookup_target(&mut txn, lookup).await?;
+        if let Some(token) = route.consistency_token {
+            let authorization = lookup.authorization.narrow(lookup.workspace)?;
+            validate_lookup_token_in_txn(&mut txn, token, &authorization, route.family).await?;
+        }
+        let Some(target) = target else {
+            if route.consistency_token.is_some() {
+                return Err(ErrorCode::ProjectionLag);
+            }
             return Ok(None);
         };
         let points = read_private_memory_points_in_txn(
@@ -586,11 +615,40 @@ impl CrossBusinessReferenceReadPort for RuntimeDbPool {
         ranked_ids: &[Uuid],
         legacy_ids: &[Uuid],
     ) -> Result<Vec<CrossBusinessReference>, ErrorCode> {
+        self.read_cross_business_ranked(lookup, candidates, ranked_ids, legacy_ids, None)
+            .await
+    }
+
+    async fn read_ranked_indexed_references(
+        &self,
+        lookup: &CrossBusinessLookup<'_>,
+        route: &CrossBusinessIndexRoute<'_>,
+        candidates: &CrossBusinessCandidates,
+        ranked_ids: &[Uuid],
+    ) -> Result<Vec<CrossBusinessReference>, ErrorCode> {
+        self.read_cross_business_ranked(lookup, candidates, ranked_ids, &[], Some(route))
+            .await
+    }
+}
+
+impl RuntimeDbPool {
+    async fn read_cross_business_ranked(
+        &self,
+        lookup: &CrossBusinessLookup<'_>,
+        candidates: &CrossBusinessCandidates,
+        ranked_ids: &[Uuid],
+        legacy_ids: &[Uuid],
+        route: Option<&CrossBusinessIndexRoute<'_>>,
+    ) -> Result<Vec<CrossBusinessReference>, ErrorCode> {
         let mut txn = self.begin_cross_business_read().await?;
+        let strict = route.and_then(|route| Some((route.consistency_token?, route.family)));
         let Some(target) = cross_business_lookup_target(&mut txn, lookup)
             .await?
             .filter(|current| current.1 == candidates.target)
         else {
+            if strict.is_some() {
+                return Err(ErrorCode::ProjectionLag);
+            }
             return Ok(Vec::new());
         };
         let ranked: Vec<_> = dedup(ranked_ids.iter().copied())
@@ -599,6 +657,28 @@ impl CrossBusinessReferenceReadPort for RuntimeDbPool {
             .collect();
         let mut sources =
             cross_business_sources_in_txn(&mut txn, lookup, &target, &ranked, legacy_ids).await?;
+        if let Some((token, family)) = strict {
+            let overlay = lookup_overlay_in_txn(&mut txn, token, &target.0, family).await?;
+            let tenant = target.0.tenant_id().0;
+            let evidence = dedup(overlay.iter().map(|entry| entry.evidence_id));
+            let eligible_evidence =
+                cross_business_closure_in_txn(&mut txn, &target.2, tenant, &evidence, false)
+                    .await?;
+            let uncovered = dedup(
+                overlay
+                    .into_iter()
+                    .filter(|entry| eligible_evidence.contains(&entry.evidence_id))
+                    .flat_map(|entry| entry.memory_ids)
+                    .filter(|id| !sources.contains_key(id)),
+            );
+            // ADR-0134: an unranked eligible write cannot be certified by a later index read.
+            if !cross_business_sources_in_txn(&mut txn, lookup, &target, &uncovered, legacy_ids)
+                .await?
+                .is_empty()
+            {
+                return Err(ErrorCode::ProjectionLag);
+            }
+        }
         let ids: Vec<_> = sources.keys().copied().collect();
         let mut texts: HashMap<_, _> = sqlx::query_as::<_, (Uuid, String, OffsetDateTime)>(
             "SELECT m.memory_id, t.body, m.created_at

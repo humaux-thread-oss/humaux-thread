@@ -1,5 +1,5 @@
 //! `adapters::tests::project_tree` — M18 project-move gates (G-M18-4, G-M18-5) and the 0281 channel-facet preservation proof, on the exact doors and the Rust adapter.
-//! Depends-on: crates=[async-trait, humaux-adapters, humaux-application, humaux-domain, humaux-projection, humaux-retrieval, humaux-testkit, postgres, serde_json, sqlx, tokio, toml, uuid]; services=[PostgreSQL(owner) r=[control.audit_events, private.continuity_projects, private.memory_applicability, private.memory_records, private.project_facets] w=[control.api_keys, control.memberships, control.private_reasoning_domains, control.sessions, control.tenants, control.users, control.workspace_memberships, control.workspaces, coord.task_customer_bindings, coord.tasks, private.continuity_projects, private.cross_business_pair_policy, private.evidence_objects, private.memory_applicability, private.memory_evidence, private.memory_projects, private.memory_records, private.memory_subjects, private.project_facets, private.project_subject_relations, private.subject_roles, private.subjects, projection.private_memory_points], PostgreSQL(role_gateway) x=[private.project_ancestors, private.project_move, private.project_subtree, private.read_project_rollup, private.set_cross_business_pair_policy, private.set_project_channel]]; env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::affect_repo, adapters::attribution_repo, adapters::coord_tree_repo, adapters::memory_repo, adapters::postgres, adapters::retrieve, adapters::tests::support::project_tree_fixture, adapters::tests::support::throwaway_db, application::recall_read, application::retrieve, domain::continuity, domain::error, domain::identity, domain::ids, domain::project_tree, humaux-testkit, projection::dense, projection::serving, retrieval::request]
+//! Depends-on: crates=[async-trait, humaux-adapters, humaux-application, humaux-domain, humaux-projection, humaux-retrieval, humaux-testkit, postgres, serde_json, sqlx, tokio, toml, uuid]; services=[PostgreSQL(owner) r=[control.audit_events, ops.commit_seq_seq, private.evidence_objects, private.continuity_projects, private.memory_applicability, private.memory_records, private.project_facets] w=[control.api_keys, control.memberships, control.private_reasoning_domains, control.sessions, control.tenants, control.users, control.workspace_memberships, control.workspaces, coord.task_customer_bindings, coord.tasks, ops.outbox, private.continuity_projects, private.cross_business_pair_policy, private.evidence_objects, private.memory_applicability, private.memory_evidence, private.memory_projects, private.memory_records, private.memory_subjects, private.project_facets, private.project_subject_relations, private.subject_roles, private.subjects, projection.private_memory_points, projection.stream_checkpoints, projection.stream_log], PostgreSQL(role_gateway) x=[private.project_ancestors, private.project_move, private.project_subtree, private.read_project_rollup, private.set_cross_business_pair_policy, private.set_project_channel]]; env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::affect_repo, adapters::attribution_repo, adapters::coord_tree_repo, adapters::memory_repo, adapters::postgres, adapters::retrieve, adapters::tests::support::project_tree_fixture, adapters::tests::support::throwaway_db, adapters::tests::support::token_keys, application::recall_read, application::retrieve, domain::continuity, domain::error, domain::identity, domain::ids, domain::project_tree, humaux-testkit, projection::dense, projection::serving, retrieval::request]
 //! Called-by: [cargo-test]
 //! Invariants: [§80.1 exact counts/sets; lock witnesses fix concurrency ordering; missing inputs fail]
 //! Spec: Baseline §30; §46.1; §78.2; §79.2; §80.1; ADR-0101
@@ -19,6 +19,8 @@ mod project_tree_fixture;
 #[path = "support/throwaway_db.rs"]
 #[allow(dead_code)]
 mod throwaway_db;
+#[path = "support/token_keys.rs"]
+mod token_keys;
 
 #[test]
 fn g_m18_5_depth_boundary() {
@@ -532,6 +534,7 @@ mod cross_business_reference {
         owner: Uuid,
         credential: Uuid,
         session: Uuid,
+        evidence: Uuid,
         a: Business,
         b: Business,
         a_practice: Uuid,
@@ -605,6 +608,7 @@ mod cross_business_reference {
                 owner,
                 credential,
                 session,
+                evidence,
                 a,
                 b,
                 a_practice,
@@ -750,6 +754,25 @@ mod cross_business_reference {
             bound.eligible_ids.is_empty(),
             "bound unrelated tree cannot expose the verified source-business name"
         );
+        owner.execute("INSERT INTO private.memory_subjects (tenant_id,memory_id,subject_id,relation,source_kind,confidence_bp) VALUES ($1,$2,$3,'ABOUT','DECLARED',10000)", &[&w.tenant, &w.overlap, &customer]).unwrap();
+        let legacy_ids = [w.overlap];
+        let legacy_candidates = rt
+            .block_on(pool.qualify_before_ranking(&lookup, &legacy_ids, &legacy_ids))
+            .unwrap()
+            .unwrap();
+        let legacy = rt
+            .block_on(pool.read_ranked_references(
+                &lookup,
+                &legacy_candidates,
+                &legacy_ids,
+                &legacy_ids,
+            ))
+            .unwrap();
+        assert_eq!(legacy[0].excerpt, "old lookup practice");
+        assert_eq!(
+            legacy[0].source_business, None,
+            "customer-bound legacy source name stays masked"
+        );
     }
 
     fn assert_candidate_and_reference(
@@ -792,7 +815,7 @@ mod cross_business_reference {
             "same-channel practice and the existing-contract overlap are both readable"
         );
         assert_eq!(allowed[0].excerpt, "verified practice A");
-        assert_eq!(allowed[0].source_business, "Hearing aids");
+        assert_eq!(allowed[0].source_business.as_deref(), Some("Hearing aids"));
         assert_eq!(allowed[0].verification, "未核验");
         assert_eq!(allowed[1].excerpt, "old lookup practice");
 
@@ -849,7 +872,8 @@ mod cross_business_reference {
             .block_on(pool.read_ranked_references(&reverse, &reversed, &[w.b_practice], &[]))
             .unwrap();
         assert_eq!(
-            reversed[0].source_business, "Fragrance",
+            reversed[0].source_business.as_deref(),
+            Some("Fragrance"),
             "reverse pair keeps its default"
         );
         let unrelated = rt
@@ -1126,6 +1150,7 @@ mod cross_business_reference {
         world: &World,
         lookup: &CrossBusinessLookup<'_>,
         index: &RankedIndex,
+        consistency_token: Option<&str>,
     ) -> Result<Vec<CrossBusinessReference>, ErrorCode> {
         let profile = resolve_registered_retrieval_profile(&BTreeMap::new()).unwrap();
         let intent = RetrievalIntent::new(
@@ -1153,6 +1178,7 @@ mod cross_business_reference {
                     family: &family,
                     projection_version: "v1",
                     embedding_version: "embed-v1",
+                    consistency_token,
                 },
                 placement: &RecallPlacement::new(()),
                 profile: &profile,
@@ -1163,6 +1189,132 @@ mod cross_business_reference {
                 text_processing_allowed: true,
             },
         ))
+    }
+
+    fn issue_lookup_token(owner: &mut Client, world: &World) -> String {
+        use humaux_adapters::retrieve::{TokenClaims, issue_consistency_token};
+
+        super::token_keys::install();
+        let evidence = Uuid::now_v7();
+        let mut tx = owner.transaction().unwrap();
+        tx.execute(
+            "INSERT INTO private.evidence_objects
+               (tenant_id,evidence_id,evidence_kind,payload_sha256,data_class,origin_class,visibility_class,reasoning_domain_id)
+             SELECT tenant_id,$1,evidence_kind,sha256('strict lookup'::bytea),data_class,
+                    origin_class,visibility_class,reasoning_domain_id
+               FROM private.evidence_objects WHERE tenant_id=$2 AND evidence_id=$3",
+            &[&evidence, &world.tenant, &world.evidence],
+        )
+        .unwrap();
+        tx.execute(
+            "INSERT INTO private.memory_evidence (memory_id,evidence_id,role,grounding_mode)
+             VALUES ($1,$2,'SUPPORTING','SNAPSHOT')",
+            &[&world.a_practice, &evidence],
+        )
+        .unwrap();
+        tx.execute(
+            "INSERT INTO projection.stream_checkpoints
+               (tenant_id,scope_kind,scope_id,domain,projection_kind,projection_version)
+             VALUES ($1,'workspace',$2,'knowledge','ingest','v1')",
+            &[&world.tenant, &world.workspace],
+        )
+        .unwrap();
+        let commit_seq: i64 = tx
+            .query_one("SELECT nextval('ops.commit_seq_seq')", &[])
+            .unwrap()
+            .get(0);
+        tx.execute(
+            "INSERT INTO projection.stream_log
+               (tenant_id,scope_kind,scope_id,domain,projection_kind,projection_version,stream_seq,commit_seq,state)
+             VALUES ($1,'workspace',$2,'knowledge','ingest','v1',1,$3,'ISSUED')",
+            &[&world.tenant, &world.workspace, &commit_seq],
+        )
+        .unwrap();
+        tx.execute(
+            "INSERT INTO ops.outbox (tenant_id,commit_seq,stream_seq,event_type,evidence_id)
+             VALUES ($1,$2,1,'EVIDENCE_ACCEPTED',$3)",
+            &[&world.tenant, &commit_seq, &evidence],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        let issued_at = sqlx::types::time::OffsetDateTime::now_utc();
+        issue_consistency_token(&TokenClaims {
+            tenant_id: world.tenant,
+            workspace_id: Some(world.workspace),
+            scope_kind: "workspace".to_owned(),
+            scope_id: world.workspace,
+            domain: "knowledge".to_owned(),
+            projection_kind: "ingest".to_owned(),
+            projection_version: "v1".to_owned(),
+            commit_seq,
+            stream_seq: 1,
+            issued_at,
+            expires_at: issued_at + Duration::from_secs(300),
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn adr_0096_strict_lookup_checks_ticket_and_rejects_unranked_eligible_write() {
+        run_db_fixture::<Fixture, _>(
+            "adr_0096_strict_lookup_checks_ticket_and_rejects_unranked_eligible_write",
+            |db| {
+                // dep: PostgreSQL(owner) — seed token ticket independently of the reader's role.
+                let mut owner = Client::connect(&db.dsn(), NoTls).unwrap();
+                let w = World::seed(&mut owner);
+                let token = issue_lookup_token(&mut owner, &w);
+                let separator = if db.dsn().contains('?') { '&' } else { '?' };
+                let dsn = format!("{}{separator}options=-c%20role%3Drole_gateway", db.dsn());
+                let runtime = tokio::runtime::Runtime::new().unwrap();
+                // dep: PostgreSQL(role_gateway) — lookup and overlay under the gateway's RLS.
+                let pool = runtime.block_on(RuntimeDbPool::connect(&dsn)).unwrap();
+                let auth = AuthorizationScope::new(
+                    TenantId(w.tenant),
+                    PrincipalId(w.credential),
+                    Some(UserId(w.owner)),
+                    BoundedSet::new([WorkspaceId(w.workspace)]).unwrap(),
+                );
+                let lookup = CrossBusinessLookup {
+                    authorization: &auth,
+                    workspace: WorkspaceId(w.workspace),
+                    task_id: w.b.task,
+                    declared_subjects: &[],
+                };
+                let index = RankedIndex {
+                    order: [w.a_practice, w.decoy, w.unrelated],
+                    published_policy: None,
+                    dense_hits: Mutex::new(Vec::new()),
+                    sparse_hits: Mutex::new(Vec::new()),
+                };
+                assert_eq!(
+                    search_indexed(&runtime, &pool, &w, &lookup, &index, Some("invalid"))
+                        .unwrap_err(),
+                    ErrorCode::InvalidInput,
+                    "empty index cannot bypass token validation"
+                );
+                assert_eq!(
+                    search_indexed(&runtime, &pool, &w, &lookup, &index, Some(&token)).unwrap_err(),
+                    ErrorCode::ProjectionLag,
+                    "an eligible write in the authenticated overlay is absent from the candidate batch"
+                );
+                register_point(&mut owner, &w, w.a_practice, w.a_practice);
+                let results =
+                    search_indexed(&runtime, &pool, &w, &lookup, &index, Some(&token)).unwrap();
+                assert_eq!(results[0].excerpt, "verified practice A");
+
+                owner
+                    .execute(
+                        "DELETE FROM ops.outbox WHERE tenant_id=$1 AND stream_seq=1",
+                        &[&w.tenant],
+                    )
+                    .unwrap();
+                assert_eq!(
+                    search_indexed(&runtime, &pool, &w, &lookup, &index, Some(&token)).unwrap_err(),
+                    ErrorCode::ProjectionLag,
+                    "a matching ranked result cannot replace the exact token interval proof"
+                );
+            },
+        );
     }
 
     #[test]
@@ -1200,7 +1352,7 @@ mod cross_business_reference {
                     dense_hits: Mutex::new(Vec::new()),
                     sparse_hits: Mutex::new(Vec::new()),
                 };
-                let result = search_indexed(&runtime, &pool, &w, &lookup, &index).unwrap();
+                let result = search_indexed(&runtime, &pool, &w, &lookup, &index, None).unwrap();
                 assert_eq!(
                     *index.dense_hits.lock().unwrap(),
                     [RecallPoint::Uuid(allowed)],
@@ -1213,7 +1365,7 @@ mod cross_business_reference {
                 );
                 assert_eq!(result.len(), 1, "eligible point survives both Top-1 legs");
                 assert_eq!(result[0].excerpt, "verified practice A");
-                assert_eq!(result[0].source_business, "Hearing aids");
+                assert_eq!(result[0].source_business.as_deref(), Some("Hearing aids"));
                 assert_eq!(result[0].verification, "未核验");
 
                 let missing = CrossBusinessLookup {
@@ -1221,7 +1373,7 @@ mod cross_business_reference {
                     ..lookup
                 };
                 assert_eq!(
-                    search_indexed(&runtime, &pool, &w, &missing, &index).unwrap_err(),
+                    search_indexed(&runtime, &pool, &w, &missing, &index, None).unwrap_err(),
                     ErrorCode::Forbidden,
                     "unknown task cannot look like an authorized empty result"
                 );
@@ -1230,14 +1382,15 @@ mod cross_business_reference {
                 w.set_policy(&mut gateway, w.session, &"a".repeat(64), false)
                     .unwrap();
                 index.published_policy = Some((db.dsn(), w.session));
-                let revoked = search_indexed(&runtime, &pool, &w, &lookup, &index).unwrap();
+                let revoked = search_indexed(&runtime, &pool, &w, &lookup, &index, None).unwrap();
                 assert!(
                     revoked.is_empty(),
                     "committed opt-out before final read removes the selected row"
                 );
 
                 index.published_policy = None;
-                let after_opt_out = search_indexed(&runtime, &pool, &w, &lookup, &index).unwrap();
+                let after_opt_out =
+                    search_indexed(&runtime, &pool, &w, &lookup, &index, None).unwrap();
                 assert_eq!(after_opt_out[0].excerpt, "verified practice C");
             },
         );

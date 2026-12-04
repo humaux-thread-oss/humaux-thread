@@ -1524,6 +1524,32 @@ async fn strict_recall_overlay(
     pg_delta_overlay_in_txn(txn, authorization, key, lower, claims.stream_seq).await
 }
 
+pub(crate) async fn validate_lookup_token_in_txn(
+    txn: &mut Txn<'_>,
+    token: &str,
+    authorization: &AuthorizationScope,
+    family: &StreamFamily,
+) -> Result<(), ErrorCode> {
+    read_issued_token(txn, token, authorization, family)
+        .await
+        .map(|_| ())
+        .map_err(|error| HydrateRefusal::from(error).error_code())
+}
+
+pub(crate) async fn lookup_overlay_in_txn(
+    txn: &mut Txn<'_>,
+    token: &str,
+    authorization: &AuthorizationScope,
+    family: &StreamFamily,
+) -> Result<Vec<OverlayCandidate>, ErrorCode> {
+    async {
+        let (claims, scope, key) = read_issued_token(txn, token, authorization, family).await?;
+        strict_recall_overlay(txn, &scope, &key, &claims, None, None).await
+    }
+    .await
+    .map_err(|error| HydrateRefusal::from(error).error_code())
+}
+
 /// ADR-0138 Context has no candidate query that can certify a prefix.
 pub(crate) async fn prove_context_write_in_txn(
     txn: &mut Txn<'_>,
