@@ -114,15 +114,15 @@ impl Recovery {
             return Err(fail("archive checkpoint differs from the fenced inventory"));
         }
         let archive = registry.join("archive.cms");
-        if checkpoint["digest"] != sha256(&archive)? {
-            return Err(fail("archive segment digest differs from the checkpoint"));
-        }
         let segment = verified_document(
             &archive,
             &m19,
             "independent archive segment missing",
             "archive segment signature refused",
         )?;
+        if checkpoint["digest"] != sha256(&archive)? {
+            return Err(fail("archive segment digest differs from the checkpoint"));
+        }
         let records = segment["records"].clone();
         let ledger = segment["ledger"].clone();
         if segment["format"] != "humaux-erasure-segment/1"

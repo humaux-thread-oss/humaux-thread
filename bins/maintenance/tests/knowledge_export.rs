@@ -1188,6 +1188,15 @@ perl -MJSON::PP -0777 -ne '$v=decode_json($_); pop @{$v->{confirmations}}; print
 sign_recovery cutover "$root/signer/mutated-cutover" "$registry/cutover.cms"
 refuse 'signed cutover head, inventory epoch or confirmations differ' recover_with_archive --prune-replay
 mv "$root/signer/saved-cutover" "$registry/cutover.cms"
+mv "$registry/archive.cms" "$root/signer/withheld-archive"
+refuse 'independent archive segment missing' recover_with_archive --prune-replay
+mv "$root/signer/withheld-archive" "$registry/archive.cms"
+mv "$registry/checkpoint.cms" "$root/signer/saved-checkpoint"
+perl -MJSON::PP -0777 -ne '$v=decode_json($_); $v->{epoch}--; print encode_json($v)' \
+    "$root/signer/checkpoint" > "$root/signer/older-checkpoint"
+sign_recovery backup "$root/signer/older-checkpoint" "$registry/checkpoint.cms"
+refuse 'archive checkpoint differs from the fenced inventory' recover_with_archive --prune-replay
+mv "$root/signer/saved-checkpoint" "$registry/checkpoint.cms"
 mv "$root/sources/retained" "$root/retained-offline"
 refuse 'recovery source retained unavailable' recover_with_archive --prune-replay
 mv "$root/retained-offline" "$root/sources/retained"
@@ -1201,7 +1210,20 @@ touch "$root/sources/wal/unproved-timeline"
 refuse 'WAL and physical generation coverage unproved' recover_with_archive --prune-replay
 rm "$root/sources/wal/unproved-timeline"
 assert_online_journal 2
-recover_with_archive --prune-replay | grep -Fq '"removed":2'
+psql -Xqv ON_ERROR_STOP=1 <<'SQL'
+CREATE FUNCTION private.b2_interrupt() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE EXCEPTION 'B2_INJECTED_INTERRUPTION';
+END;
+$$;
+CREATE TRIGGER b2_interrupt BEFORE DELETE ON control.erasure_journal_v2
+FOR EACH ROW EXECUTE FUNCTION private.b2_interrupt();
+SQL
+refuse 'B2_INJECTED_INTERRUPTION' recover_with_archive --prune-replay
+assert_online_journal 2
+test "$(readlink "$root/publication/current")" = "$(basename "$selected")"
+psql -Xqv ON_ERROR_STOP=1 -c 'DROP TRIGGER b2_interrupt ON control.erasure_journal_v2'
+require_output '"removed":2' recover_with_archive --prune-replay
 assert_online_journal 0
 recover_with_archive | grep -Fq '"outcome":"SCRATCH_RESTORED"'
 test "$(cat "$root/handoff/erasure-witness")" = '0|1'
@@ -1236,19 +1258,52 @@ assert_completion() {
     test "$(psql -XAtc "SELECT (SELECT count(*) FROM control.erasure_complete_receipts WHERE request_id='$request'),
        (SELECT state='COMPLETED' FROM control.deletion_requests WHERE deletion_request_id='$request')")" = "$1"
 }
-recover_with_archive --complete-erasure "$request" | grep -Fq '"missing":["EFFECTIVE_COPY_CLEARANCE","OLD_WORK_FENCE"]'
+require_output '"missing":["EFFECTIVE_COPY_CLEARANCE","OLD_WORK_FENCE"]' recover_with_archive --complete-erasure "$request"
 assert_completion '0|f'
 sign_completion_witness work-drain
-recover_with_archive --complete-erasure "$request" | grep -Fq '"missing":["EFFECTIVE_COPY_CLEARANCE"]'
+require_output '"missing":["EFFECTIVE_COPY_CLEARANCE"]' recover_with_archive --complete-erasure "$request"
 assert_completion '0|f'
 sign_completion_witness copy-clearance
 mv "$registry/$request-work-drain.cms" "$root/signer/withheld-drain"
-recover_with_archive --complete-erasure "$request" | grep -Fq '"missing":["OLD_WORK_FENCE"]'
+require_output '"missing":["OLD_WORK_FENCE"]' recover_with_archive --complete-erasure "$request"
 assert_completion '0|f'
 mv "$root/signer/withheld-drain" "$registry/$request-work-drain.cms"
-recover_with_archive --complete-erasure "$request" | grep -Fq '"outcome":"erasure-complete"'
+psql -Xqv ON_ERROR_STOP=1 -c "COPY (SELECT * FROM control.erasure_ledger WHERE request_id='$request') TO STDOUT" > "$root/saved-ledger"
+psql -Xqv ON_ERROR_STOP=1 -c "DELETE FROM control.erasure_ledger WHERE request_id='$request'"
+require_output '"missing":["DURABLE_JOURNAL"]' recover_with_archive --complete-erasure "$request"
+assert_completion '0|f'
+psql -Xqv ON_ERROR_STOP=1 -c 'COPY control.erasure_ledger FROM STDIN' < "$root/saved-ledger"
+psql -Xqv ON_ERROR_STOP=1 -c "COPY (SELECT * FROM ops.deletion_plan_steps
+  WHERE deletion_request_id='$request' AND step='AUTHORITY_ROWS') TO STDOUT" > "$root/saved-step"
+psql -Xqv ON_ERROR_STOP=1 -c "DELETE FROM ops.deletion_plan_steps WHERE deletion_request_id='$request' AND step='AUTHORITY_ROWS'"
+require_output '"missing":["PHYSICAL_PURGE"]' recover_with_archive --complete-erasure "$request"
+assert_completion '0|f'
+psql -Xqv ON_ERROR_STOP=1 -c 'COPY ops.deletion_plan_steps FROM STDIN' < "$root/saved-step"
+psql -Xqv ON_ERROR_STOP=1 <<'SQL'
+BEGIN;
+SET LOCAL session_replication_role = replica;
+INSERT INTO private.memory_records(memory_id, tenant_id, memory_type, content,
+    visibility_class, visibility_workspace_id, authority_class, confidence, status, asserted_at, epistemic_status)
+SELECT 'aaaaaaaa-5000-4000-8000-000000000001', tenant_id, 'NOTE', '{"title":"injected surviving copy"}',
+    'WORKSPACE_SHARED', 'aaaaaaaa-2000-4000-8000-000000000001', 'ProjectConstraint', 0.9, 'revoked', now(), 'SOURCE_REPORTED'
+FROM control.tenants WHERE name='synthetic-a';
+COMMIT;
+SQL
+require_output '"missing":["LIVE_CENSUS"]' recover_with_archive --complete-erasure "$request"
+assert_completion '0|f'
+psql -Xqv ON_ERROR_STOP=1 -c "SET session_replication_role=replica;
+    DELETE FROM private.memory_records WHERE memory_id='aaaaaaaa-5000-4000-8000-000000000001'"
+psql -Xqv ON_ERROR_STOP=1 -c "
+CREATE TRIGGER b2_interrupt BEFORE UPDATE ON control.deletion_requests
+FOR EACH ROW WHEN (NEW.state='COMPLETED') EXECUTE FUNCTION private.b2_interrupt()"
+refuse 'B2_INJECTED_INTERRUPTION' recover_with_archive --complete-erasure "$request"
+assert_completion '0|f'
+psql -Xqv ON_ERROR_STOP=1 -c '
+    DROP TRIGGER b2_interrupt ON control.deletion_requests;
+    DROP FUNCTION private.b2_interrupt()'
+require_output '"outcome":"erasure-complete"' recover_with_archive --complete-erasure "$request"
 assert_completion '1|t'
-recover_with_archive --complete-erasure "$request" | grep -Fq '"outcome":"erasure-complete"'
+require_output '"outcome":"erasure-complete"' recover_with_archive --complete-erasure "$request"
 assert_completion '1|t'
 
 psql -Xqv ON_ERROR_STOP=1 <<'SQL'
