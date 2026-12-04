@@ -863,6 +863,8 @@ chown postgres "$root/retirement-registry"
 for issuer in m19 unrelated; do
     openssl req -x509 -newkey rsa:2048 -noenc -days 1 -subj "/CN=$issuer" \
         -out "$root/$issuer.crt" -keyout "$root/signer/$issuer.key" >/dev/null 2>&1
+    chmod 644 "$root/$issuer.crt"
+    runuser -u postgres -- test -r "$root/$issuer.crt"
 done
 # Present an independently recoverable cutover after the candidate, with a settled pair
 # excluded from C7. The gateway fixture exercises the original retirement transaction.
