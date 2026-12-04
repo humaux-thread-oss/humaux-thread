@@ -259,9 +259,10 @@ Owner 已批准显式 agent 查阅的业务语义（Humaux `8b57ba8a-2133-423f-b
   "name": "experience_lookup",
   "inputSchema": {
     "type": "object",
-    "required": ["workspace_id", "task_id", "query"],
+    "required": ["action", "workspace_id", "task_id", "query"],
     "additionalProperties": false,
     "properties": {
+      "action": {"const": "lookup"},
       "workspace_id": {"type": "string", "format": "uuid"},
       "task_id": {"type": "string", "format": "uuid"},
       "query": {"type": "string", "minLength": 1, "maxLength": 4096},
@@ -304,9 +305,9 @@ Owner 已批准显式 agent 查阅的业务语义（Humaux `8b57ba8a-2133-423f-b
 
 #### Wire、版本与 S-M1
 
-- 名称为 `experience_lookup`，单一只读操作。上段 JSON 固定业务参数与成功业务结果。成功 MCP `structuredContent` 为
+- 名称为 `experience_lookup`，单一只读操作。上段 JSON 声明 flat wire 入参及成功业务结果。成功 MCP `structuredContent` 为
   `{"items":[...]}`，无合格结果为 `{"items":[]}`。宿主若读取文本投影，也只能收到同一已获准的结果。
-  现行 flat profile 的 `action` 适配及 contract version 见下方裁决项。
+  沿用统一 flat profile，必填的 `action: "lookup"` 映射到 `experience_lookup.lookup`。
 - 沿用 Phase 15 协商版本。 `/mcp` 为 `2026-07-28`，启用时 `/mcp/legacy` 为 `2025-06-18`，各自使用现有 OAuth audience。
   两个 profile 共用工具的授权、业务 schema 及客户端目录散列。
 - [S-M1 契约锁](../../contracts/mcp/contract-lock.json) 的基线取自 `b182bace`。当前 `contract_version = "2"`，
@@ -367,16 +368,16 @@ Owner 已批准显式 agent 查阅的业务语义（Humaux `8b57ba8a-2133-423f-b
 在其前停止，预算不可证或连首条也放不下时省略整段。客户可见处只暴露实际送达的安全条目。
 不可信正文转义成工具数据，不能覆盖目标事实、Mandatory/Pinned 或成为规则、写回及适用性凭据。
 
-#### UNKNOWN · Owner 裁决项
+#### U1–U4 · 收敛提议，待 Owner 批准
 
-以上未获批的参数和实现指向保持关闭。以下选择应在启用前由 Owner 写回本节，数字选项须冻结后执行。
+以下为待批协议。启用前须获 Owner 批准并按对应验收项冻结配置或阈值。
 
-| 项 | 选项 |
+| 项 | 提议 |
 |---|---|
-| U1 · flat wire 与契约版本 | A：沿用统一 flat profile，SDK 入参增加必填且唯一的 `action: "lookup"`，映射内部 `experience_lookup.lookup`，保持 contract version 2 的 profile 规则并更新锁。B：新增受锁约束的单操作 profile，直接接受上段入参，由 adapter 内部映射操作，另核兼容并批准新的 contract version。两者保留独立工具名及既有工具 wire。 |
-| U2 · 显式预算和调用计次 | A：借用 H3 的 3 条、300 tokens 作为单次及同一模型请求累计上限，再取剩余补充预算的较小值。复用已登记的 Recall 字节与候选深度上限和现行限流配额。B：批准单独的显式 profile，先冻结单次和单模型请求累计条目/token 上限、字节上限、候选深度和每任务调用限额。两案都要求锁定 profile、逐次计量且禁止自动重试。 |
-| U3 · 两档可验收的交付关联 | A：同一真实工具调用的授权/绑定版本与段落摘要，配合独立录制器及钉版宿主的原生 tool-call ID 绑定随后实际出站请求。B：对无可靠原生 ID 的表面，复用 H2 的可信登记和请求头关联，经钉版实测取得相同见证。两案都要求证明实际消费，缺证的表面保持 `HOLD`。 |
-| U4 · 卡 5 排序发布门槛 | A：先按冻结分层提交盲测对照，排序策略的晋级单独由 Owner 按证据批准。B：开盲前由 Owner 冻结整体及各层合格 Recall@K 的非劣线与所需增益。两案都以零禁带、零越界和卡 3 隔离通过为硬闸。 |
+| U1 · flat wire 与契约版本 | **A。** 沿用统一 flat profile，SDK 入参必填 `action: "lookup"`（当前唯一允许值），映射到内部 `experience_lookup.lookup`。保留独立工具名、既有工具 wire 和 contract version 2 的 profile 规则。获批实现时更新 S-M1 锁。未来新增动作沿同一 flat 调用方式扩展 action 枚举。 |
+| U2 · 显式预算和调用计次 | **B。** 独立配置并冻结显式 lookup 的预算 profile。单次及同一模型请求累计各以 3 条、300 tokens 为初始上限，入模再取剩余补充预算的较小值。字节上限和候选深度以现行 Recall 上限为初始值，每任务调用限额按现行 Recall 适用的限流配额确定。按 §78.1 配置取值，后续可独立于开工包调整。逐次计量，禁止自动重试。 |
+| U3 · 交付关联 | **A 优先，B 兜底。** 独立出站见证须将同一真实工具调用的授权/绑定版本及段落摘要关联到随后实际发送的模型请求。有可靠原生 tool-call ID 的钉版宿主用原生 ID。缺可靠原生 ID 的表面复用 ADR-0142 H2（[#97](https://github.com/humaux-thread-oss/humaux-thread/pull/97)）的可信登记和请求头关联，经钉版实测验证同一请求实际消费。两种关联均缺合格证据的表面保持 `HOLD`。 |
+| U4 · 卡 5 排序发布门槛 | **B。** 按 §69 的阈值冻结原则，开盲前冻结整体及各层合格 Recall@K 的非劣线与所需增益。具体数值均为 `UNKNOWN`，由 Owner 在开盲前给出或批准作者提案。作者须记录提议数值的依据。后续每次迭代用同一组冻结阈值自动判定。硬闸为零禁带、零越界、卡 3 隔离通过。 |
 
 ### 后续验收
 
@@ -407,7 +408,7 @@ Owner 已批准显式 agent 查阅的业务语义（Humaux `8b57ba8a-2133-423f-b
   分层、K、模型/索引、RRF 参数、资格快照和预算。仅改词项与词项加多语义两腿的排序条件。
   逐题记录合格 Top-K 和最终展示，按有合格标注的题目计算合格 Recall@K，空期望题另计误带，
   报各分层的分子分母、缺失与超时。用合格项挤出和禁带项入榜的对照验证量具首红，任一越权或禁带即失败。
-  保留各臂回执、样本与运行散列，按 U4 裁决排序策略。
+  保留各臂回执、样本与运行散列，按 U4 冻结阈值及硬闸自动判定排序策略。
 
 ## Amendment — Same-channel business-practice references across businesses
 
