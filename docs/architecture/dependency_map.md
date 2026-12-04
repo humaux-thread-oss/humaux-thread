@@ -6310,9 +6310,9 @@ read by:
 
 written by:
 - (no process): `adapters::tests::applicability`
-- (no process): `adapters::tests::cross_business_reference`
 - (no process): `adapters::tests::forget_confirm`
 - (no process): `adapters::tests::health_snapshot`
+- (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::relation_kernel`
 - (no process): `adapters::tests::support::governance_ops`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
@@ -7284,7 +7284,6 @@ written by:
 - (no process): `adapters::tests::code_rls`
 - (no process): `adapters::tests::continuity_publish`
 - (no process): `adapters::tests::contribution_pipeline`
-- (no process): `adapters::tests::cross_business_reference`
 - (no process): `adapters::tests::evidence_sources`
 - (no process): `adapters::tests::exact_census_project`
 - (no process): `adapters::tests::exact_completeness_eval`
@@ -7298,6 +7297,7 @@ written by:
 - (no process): `adapters::tests::private_projection_registry`
 - (no process): `adapters::tests::project_continuity_0136`
 - (no process): `adapters::tests::project_continuity_read_0137`
+- (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::projection_worker`
 - (no process): `adapters::tests::quota_and_rate`
 - (no process): `adapters::tests::reasoning_route_foundation`
@@ -7864,7 +7864,6 @@ written by:
 - (no process): `adapters::tests::contribution_reasoner`
 - (no process): `adapters::tests::contribution_repo`
 - (no process): `adapters::tests::contribution_self_principal_authority_0133`
-- (no process): `adapters::tests::cross_business_reference`
 - (no process): `adapters::tests::disclosure_ledger`
 - (no process): `adapters::tests::enumerate_scale`
 - (no process): `adapters::tests::evidence_sources`
@@ -7887,6 +7886,7 @@ written by:
 - (no process): `adapters::tests::project_continuity_0136`
 - (no process): `adapters::tests::project_continuity_read_0137`
 - (no process): `adapters::tests::project_rollup`
+- (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::projection_claim`
 - (no process): `adapters::tests::projection_lag`
 - (no process): `adapters::tests::projection_worker`
@@ -8616,7 +8616,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::console_session`
-- (no process): `adapters::tests::cross_business_reference`
+- (no process): `adapters::tests::project_tree`
 - (no process): `gateway::tests::auth_pages`
 - (no process): `gateway::tests::oauth_chooser`
 - (no process): `gateway::tests::oauth_flow`
@@ -8757,7 +8757,6 @@ written by:
 - (no process): `adapters::tests::coord_rls`
 - (no process): `adapters::tests::coord_task_run`
 - (no process): `adapters::tests::cost_repo`
-- (no process): `adapters::tests::cross_business_reference`
 - (no process): `adapters::tests::disclosure_ledger`
 - (no process): `adapters::tests::distill_dispatch_v2`
 - (no process): `adapters::tests::entitlement_projector`
@@ -8794,6 +8793,7 @@ written by:
 - (no process): `adapters::tests::project_continuity_0136`
 - (no process): `adapters::tests::project_continuity_read_0137`
 - (no process): `adapters::tests::project_rollup`
+- (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::projection_claim`
 - (no process): `adapters::tests::projection_lag`
 - (no process): `adapters::tests::projection_worker`
@@ -8986,7 +8986,6 @@ written by:
 - (no process): `adapters::tests::continuity_publish`
 - (no process): `adapters::tests::contribution_eligibility`
 - (no process): `adapters::tests::contribution_pipeline`
-- (no process): `adapters::tests::cross_business_reference`
 - (no process): `adapters::tests::email_outbox`
 - (no process): `adapters::tests::evidence_sources`
 - (no process): `adapters::tests::exact_census_project`
@@ -9005,6 +9004,7 @@ written by:
 - (no process): `adapters::tests::private_projection_registry`
 - (no process): `adapters::tests::project_continuity_0136`
 - (no process): `adapters::tests::project_continuity_read_0137`
+- (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::projection_worker`
 - (no process): `adapters::tests::quota_and_rate`
 - (no process): `adapters::tests::reasoning_route_foundation`
@@ -9075,12 +9075,12 @@ written by:
 - (no process): `adapters::tests::code_rls`
 - (no process): `adapters::tests::continuity_publish`
 - (no process): `adapters::tests::contribution_self_principal_authority_0133`
-- (no process): `adapters::tests::cross_business_reference`
 - (no process): `adapters::tests::exact_census_project`
 - (no process): `adapters::tests::exact_completeness_eval`
 - (no process): `adapters::tests::forget_preview`
 - (no process): `adapters::tests::mandatory_context_lane`
 - (no process): `adapters::tests::project_continuity_0136`
+- (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::projection_worker`
 - (no process): `adapters::tests::support::continuity_0137_fixture`
 - (no process): `adapters::tests::support::g8031_snapshot_fixture`
@@ -9119,7 +9119,6 @@ written by:
 - (no process): `adapters::tests::contribution_self_principal_authority_0133`
 - (no process): `adapters::tests::coord_rls`
 - (no process): `adapters::tests::coord_task_run`
-- (no process): `adapters::tests::cross_business_reference`
 - (no process): `adapters::tests::enumerate_scale`
 - (no process): `adapters::tests::exact_census_project`
 - (no process): `adapters::tests::exact_completeness_eval`
@@ -9133,6 +9132,7 @@ written by:
 - (no process): `adapters::tests::project_continuity_0136`
 - (no process): `adapters::tests::project_continuity_read_0137`
 - (no process): `adapters::tests::project_rollup`
+- (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::projection_worker`
 - (no process): `adapters::tests::relation_kernel`
 - (no process): `adapters::tests::retrieval_query_sources`
@@ -9305,7 +9305,7 @@ read by:
 
 written by:
 - (no process): `adapters::tests::coord_task_project`
-- (no process): `adapters::tests::cross_business_reference`
+- (no process): `adapters::tests::project_tree`
 
 executed by:
 
@@ -9372,7 +9372,7 @@ read by:
 written by:
 - (no process): `adapters::tests::coord_task_project`
 - (no process): `adapters::tests::coord_task_run`
-- (no process): `adapters::tests::cross_business_reference`
+- (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::relation_kernel`
 - (no process): `adapters::tests::support::g8031_snapshot_fixture`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
@@ -11215,7 +11215,6 @@ read by:
 written by:
 - (no process): `adapters::tests::coord_rls`
 - (no process): `adapters::tests::coord_task_project`
-- (no process): `adapters::tests::cross_business_reference`
 - (no process): `adapters::tests::exact_census_project`
 - (no process): `adapters::tests::memory_attribution`
 - (no process): `adapters::tests::memory_in_project`
@@ -11337,7 +11336,7 @@ read by:
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
-- (no process): `adapters::tests::cross_business_reference`
+- (no process): `adapters::tests::project_tree`
 
 executed by:
 
@@ -11798,7 +11797,6 @@ written by:
 - (no process): `adapters::tests::contribution_repo`
 - (no process): `adapters::tests::contribution_self_principal_authority_0133`
 - (no process): `adapters::tests::coord_task_project`
-- (no process): `adapters::tests::cross_business_reference`
 - (no process): `adapters::tests::dedup`
 - (no process): `adapters::tests::disclosure_ledger`
 - (no process): `adapters::tests::distill_dispatch_v2`
@@ -11831,6 +11829,7 @@ written by:
 - (no process): `adapters::tests::project_continuity_read_0137`
 - (no process): `adapters::tests::project_continuity_read_0137_acceptance`
 - (no process): `adapters::tests::project_rollup`
+- (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::projection_claim`
 - (no process): `adapters::tests::projection_lag`
 - (no process): `adapters::tests::projection_worker`
@@ -12213,8 +12212,8 @@ executed by:
 ### `private.memory_applicability`
 read by:
 - (no process): `adapters::tests::applicability`
-- (no process): `adapters::tests::cross_business_reference`
 - (no process): `adapters::tests::facet_contract`
+- (no process): `adapters::tests::project_tree`
 - (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
@@ -12222,7 +12221,7 @@ read by:
 written by:
 - (no process): `adapters::tests::applicability`
 - (no process): `adapters::tests::contribution_eligibility`
-- (no process): `adapters::tests::cross_business_reference`
+- (no process): `adapters::tests::project_tree`
 
 executed by:
 
@@ -12387,7 +12386,6 @@ written by:
 - (no process): `adapters::tests::contribution_repo`
 - (no process): `adapters::tests::contribution_self_principal_authority_0133`
 - (no process): `adapters::tests::coord_task_project`
-- (no process): `adapters::tests::cross_business_reference`
 - (no process): `adapters::tests::dedup`
 - (no process): `adapters::tests::enumerate_scale`
 - (no process): `adapters::tests::exact_census_project`
@@ -12407,6 +12405,7 @@ written by:
 - (no process): `adapters::tests::project_continuity_0136`
 - (no process): `adapters::tests::project_continuity_read_0137`
 - (no process): `adapters::tests::project_continuity_read_0137_acceptance`
+- (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::projection_claim`
 - (no process): `adapters::tests::projection_lag`
 - (no process): `adapters::tests::projection_worker`
@@ -12495,10 +12494,10 @@ read by:
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
-- (no process): `adapters::tests::cross_business_reference`
 - (no process): `adapters::tests::exact_census_project`
 - (no process): `adapters::tests::memory_attribution`
 - (no process): `adapters::tests::memory_in_project`
+- (no process): `adapters::tests::project_tree`
 - (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `adapters::attribution_repo`
 - process(cargo-xtask): `xtask::architecture_check`
@@ -12543,7 +12542,6 @@ read by:
 - (no process): `adapters::tests::contribution_execution_0131`
 - (no process): `adapters::tests::contribution_execution_disclosure_sources_0131`
 - (no process): `adapters::tests::contribution_policy_lifecycle_0132`
-- (no process): `adapters::tests::cross_business_reference`
 - (no process): `adapters::tests::dedup`
 - (no process): `adapters::tests::enumerate_scale`
 - (no process): `adapters::tests::evidence_task_runs`
@@ -12553,6 +12551,7 @@ read by:
 - (no process): `adapters::tests::hot_path_indexes`
 - (no process): `adapters::tests::memory_attribution`
 - (no process): `adapters::tests::note_replace`
+- (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::support::continuity_0137_cleanup`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `gateway::tests::continuity_get`
@@ -12690,6 +12689,7 @@ written by:
 - (no process): `adapters::tests::project_continuity_0136`
 - (no process): `adapters::tests::project_continuity_read_0137`
 - (no process): `adapters::tests::project_continuity_read_0137_acceptance`
+- (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::projection_claim`
 - (no process): `adapters::tests::projection_lag`
 - (no process): `adapters::tests::projection_worker`
@@ -12868,8 +12868,8 @@ read by:
 
 written by:
 - (no process): `adapters::tests::contribution_eligibility`
-- (no process): `adapters::tests::cross_business_reference`
 - (no process): `adapters::tests::note_reads`
+- (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::projection_worker`
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::semantic_recall_wiring`
@@ -13006,7 +13006,7 @@ read by:
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
-- (no process): `adapters::tests::cross_business_reference`
+- (no process): `adapters::tests::project_tree`
 - (no process): `gateway::tests::mcp_gateway`
 
 executed by:
@@ -13038,8 +13038,8 @@ read by:
 - process(humaux-retrieval-worker): `adapters::relation_repo`
 
 written by:
-- (no process): `adapters::tests::cross_business_reference`
 - (no process): `adapters::tests::project_rollup`
+- (no process): `adapters::tests::project_tree`
 - (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `adapters::relation_repo`
 - process(humaux-gateway): `adapters::relation_repo`
@@ -13357,7 +13357,7 @@ read by:
 written by:
 
 executed by:
-- (no process): `adapters::tests::cross_business_reference`
+- (no process): `adapters::tests::project_tree`
 
 ### `private.set_project_channel`
 read by:
@@ -13469,7 +13469,7 @@ read by:
 written by:
 - (no process): `adapters::tests::contribution_eligibility`
 - (no process): `adapters::tests::coord_task_project`
-- (no process): `adapters::tests::cross_business_reference`
+- (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::subject_registry_rls`
 - (no process): `adapters::tests::support::g8031_snapshot_fixture`
 - (no process): `gateway::tests::mcp_gateway`
@@ -13498,13 +13498,13 @@ written by:
 - (no process): `adapters::tests::applicability`
 - (no process): `adapters::tests::contribution_eligibility`
 - (no process): `adapters::tests::coord_task_project`
-- (no process): `adapters::tests::cross_business_reference`
 - (no process): `adapters::tests::forget_preview`
 - (no process): `adapters::tests::memory_affects`
 - (no process): `adapters::tests::memory_attribution`
 - (no process): `adapters::tests::memory_subjects_link`
 - (no process): `adapters::tests::note_reads`
 - (no process): `adapters::tests::project_rollup`
+- (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::projection_worker`
 - (no process): `adapters::tests::relation_kernel`
 - (no process): `adapters::tests::subject_registry_rls`
@@ -13724,9 +13724,9 @@ read by:
 - process(humaux-retrieval-worker): `adapters::projection_worker`
 
 written by:
-- (no process): `adapters::tests::cross_business_reference`
 - (no process): `adapters::tests::forget_race`
 - (no process): `adapters::tests::private_projection_registry`
+- (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::projection_claim`
 - (no process): `adapters::tests::projection_worker`
 - (no process): `adapters::tests::rebuild`
@@ -15205,7 +15205,6 @@ executed by:
 - `adapters::tests::coord_rls`
 - `adapters::tests::coord_task_project`
 - `adapters::tests::cost_repo`
-- `adapters::tests::cross_business_reference`
 - `adapters::tests::dedup`
 - `adapters::tests::distill_dispatch_v2`
 - `adapters::tests::entitlement_projector`
@@ -15388,7 +15387,6 @@ executed by:
 - `adapters::tests::coord_rls`
 - `adapters::tests::coord_task_project`
 - `adapters::tests::coord_task_run`
-- `adapters::tests::cross_business_reference`
 - `adapters::tests::dedup`
 - `adapters::tests::distill_dispatch_v2`
 - `adapters::tests::email_outbox`
@@ -16255,7 +16253,6 @@ modules naming it:
 - `adapters::tests::coord_task_project`
 - `adapters::tests::coord_task_run`
 - `adapters::tests::cost_repo`
-- `adapters::tests::cross_business_reference`
 - `adapters::tests::dedup`
 - `adapters::tests::disclosure_ledger`
 - `adapters::tests::entitlement_projector`
@@ -16483,7 +16480,6 @@ modules naming it:
 - `adapters::tests::contribution_pipeline`
 - `adapters::tests::contribution_policy_lifecycle_0132`
 - `adapters::tests::contribution_reasoner`
-- `adapters::tests::cross_business_reference`
 - `adapters::tests::entitlement_projector`
 - `adapters::tests::enumerate_scale`
 - `adapters::tests::forget_confirm`
@@ -16503,6 +16499,7 @@ modules naming it:
 - `adapters::tests::private_projection_registry`
 - `adapters::tests::processing_status`
 - `adapters::tests::project_continuity_read_0137`
+- `adapters::tests::project_tree`
 - `adapters::tests::read_gate_closure`
 - `adapters::tests::reasoning_route_runtime`
 - `adapters::tests::rebuild`
@@ -16541,7 +16538,6 @@ modules naming it:
 - `adapters::stream_repo`
 - `adapters::tests::auth_scope_rls`
 - `adapters::tests::contribution_eligibility`
-- `adapters::tests::cross_business_reference`
 - `adapters::tests::enumerate_scale`
 - `adapters::tests::exact_census_project`
 - `adapters::tests::exact_completeness_eval`
@@ -16561,6 +16557,7 @@ modules naming it:
 - `adapters::tests::private_projection_registry`
 - `adapters::tests::processing_runs_fingerprint_rerun`
 - `adapters::tests::processing_status`
+- `adapters::tests::project_tree`
 - `adapters::tests::projection_claim`
 - `adapters::tests::projection_lag`
 - `adapters::tests::projection_worker`
@@ -16972,7 +16969,6 @@ modules naming it:
 - `adapters::tests::contribution_self_principal_authority_0133`
 - `adapters::tests::coord_rls`
 - `adapters::tests::core_never_auto`
-- `adapters::tests::cross_business_reference`
 - `adapters::tests::dedup`
 - `adapters::tests::entitlement_projector`
 - `adapters::tests::exact_census_project`
@@ -17070,7 +17066,6 @@ modules naming it:
 - `adapters::tests::coord_task_run`
 - `adapters::tests::core_never_auto`
 - `adapters::tests::cost_repo`
-- `adapters::tests::cross_business_reference`
 - `adapters::tests::dedup`
 - `adapters::tests::disclosure_ledger`
 - `adapters::tests::distill_dispatch_v2`
@@ -17212,7 +17207,6 @@ modules naming it:
 - `adapters::tests::coord_task_run`
 - `adapters::tests::core_never_auto`
 - `adapters::tests::credential_grants`
-- `adapters::tests::cross_business_reference`
 - `adapters::tests::disclosure_ledger`
 - `adapters::tests::distill_dispatch_v2`
 - `adapters::tests::email_outbox`
@@ -17371,7 +17365,6 @@ modules naming it:
 - `adapters::tests::contribution_self_principal_authority_0133`
 - `adapters::tests::coord_rls`
 - `adapters::tests::core_never_auto`
-- `adapters::tests::cross_business_reference`
 - `adapters::tests::dedup`
 - `adapters::tests::entitlement_projector`
 - `adapters::tests::exact_census_project`
@@ -17449,7 +17442,6 @@ modules naming it:
 - `adapters::tests::core_never_auto`
 - `adapters::tests::cost_repo`
 - `adapters::tests::credential_grants`
-- `adapters::tests::cross_business_reference`
 - `adapters::tests::dedup`
 - `adapters::tests::disclosure_ledger`
 - `adapters::tests::distill_dispatch_v2`
@@ -17504,6 +17496,7 @@ modules naming it:
 - `adapters::tests::processing_status`
 - `adapters::tests::project_continuity_0136`
 - `adapters::tests::project_continuity_read_0137`
+- `adapters::tests::project_tree`
 - `adapters::tests::projection_claim`
 - `adapters::tests::projection_lag`
 - `adapters::tests::projection_worker`
@@ -17571,7 +17564,6 @@ modules naming it:
 - `adapters::tests::coord_task_run`
 - `adapters::tests::core_never_auto`
 - `adapters::tests::cost_repo`
-- `adapters::tests::cross_business_reference`
 - `adapters::tests::disclosure_ledger`
 - `adapters::tests::distill_dispatch_v2`
 - `adapters::tests::email_outbox`
@@ -22189,15 +22181,6 @@ default run:
 - PostgreSQL
 
 ### `crates/adapters/tests/credential_grants.rs`
-db-bound (default run): yes
-
-services (computed):
-- PostgreSQL
-
-default run:
-- PostgreSQL
-
-### `crates/adapters/tests/cross_business_reference.rs`
 db-bound (default run): yes
 
 services (computed):
