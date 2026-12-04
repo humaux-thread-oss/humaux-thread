@@ -1,6 +1,7 @@
 //! `maintenance::tests::knowledge_export` — validate a logical export with a fresh, networkless PG19 fixture.
-//! Depends-on: crates=[humaux-adapters, humaux-application, postgres, tokio, uuid]; services=[PostgreSQL(owner) r=[control.email_challenges, control.sessions, control.tenants, ops.email_outbox, private.conversations, private.messages]
-//!   w=[control.tenants, control.api_keys, control.credential_pepper_state, private.conversations, private.messages] x=[control.import_scratch_credential_projection], PostgreSQL(role_gateway), subprocess(docker)];
+//! Depends-on: crates=[humaux-adapters, humaux-application, postgres, tokio, uuid]; services=[PostgreSQL(owner) r=[control.dr_identity_head, control.email_challenges, control.sessions, control.tenants, ops.email_outbox, private.conversations, private.messages]
+//!   w=[control.api_keys, control.credential_pepper_state, control.dr_identity_journal, control.memberships, control.tenants, control.user_emails, control.users, control.workspace_memberships, control.workspaces, private.conversations, private.messages]
+//!   x=[control.import_scratch_credential_projection, control.scratch_apply_identity, control.scratch_identity_checkpoint, control.scratch_identity_cutover], PostgreSQL(role_gateway), subprocess(docker)];
 //!   env=[CARGO_BIN_EXE_humaux-maintenance]; modules=[adapters::email, adapters::login_repo, adapters::postgres, application::auth, application::login]
 //! Called-by: [cargo-test]
 //! Invariants: [the test uses only synthetic data and an ephemeral networkless container]
@@ -765,7 +766,7 @@ INSERT INTO control.workspace_memberships(tenant_id, workspace_id, user_id, role
 SELECT w.tenant_id, w.workspace_id, m.user_id, 'OWNER' FROM control.workspaces w JOIN control.memberships m USING (tenant_id);
 SQL
 read -r generation revision < <(psql -AtXv ON_ERROR_STOP=1 -F ' ' -c 'SELECT * FROM control.scratch_identity_checkpoint()')
-pg_dump -Fc --exclude-table-data='control.dr_identity_*' -f "$root/snapshot"
+pg_dump -Fc --exclude-table-data=control.dr_identity_head --exclude-table-data=control.dr_identity_journal -f "$root/snapshot"
 pg_restore -e -d humaux_thread_ci_candidate "$root/snapshot"
 psql -qXv ON_ERROR_STOP=1 <<'SQL'
 BEGIN;
@@ -888,11 +889,11 @@ fn scratch_login_journal_witness() {
         .unwrap()
         .get(0);
     assert_eq!(marker.as_deref(), Some("humaux-dr-01b-scratch"));
-    // dep: PostgreSQL(role_gateway) — issue and redeem using the production adapter under the runtime role.
     let rt = tokio::runtime::Runtime::new().unwrap();
     let dsn = format!(
         "postgresql://postgres@localhost/humaux_thread_ci_candidate?host={socket}&options=-c%20role%3Drole_gateway"
     );
+    // dep: PostgreSQL(role_gateway) — issue and redeem under the runtime role.
     let gateway = rt
         .block_on(RuntimeDbPool::connect(&dsn))
         .expect("scratch gateway connection");

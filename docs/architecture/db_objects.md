@@ -1613,6 +1613,7 @@ grants (runtime roles):
 foreign keys (outgoing):
 
 read by:
+- (no process): `maintenance::tests::knowledge_export`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
@@ -1644,6 +1645,7 @@ read by:
 - process(humaux-maintenance): `maintenance::rls_check`
 
 written by:
+- (no process): `maintenance::tests::knowledge_export`
 
 executed by:
 
@@ -2571,6 +2573,7 @@ written by:
 - (no process): `gateway::tests::oauth_chooser`
 - (no process): `gateway::tests::oauth_flow`
 - (no process): `gateway::tests::service_credentials`
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::restore_erasure`
 - (no process): `private-worker::tests::derived_dispatch_e2e`
 - (no process): `private-worker::tests::distill_hop_e2e`
@@ -5455,6 +5458,7 @@ read by:
 written by:
 
 executed by:
+- (no process): `maintenance::tests::knowledge_export`
 - process(humaux-maintenance): `maintenance::export`
 
 ### `control.scratch_identity_append`
@@ -5488,6 +5492,7 @@ read by:
 written by:
 
 executed by:
+- (no process): `maintenance::tests::knowledge_export`
 - process(humaux-maintenance): `maintenance::export`
 
 ### `control.scratch_identity_cutover`
@@ -5505,6 +5510,7 @@ read by:
 written by:
 
 executed by:
+- (no process): `maintenance::tests::knowledge_export`
 - process(humaux-maintenance): `maintenance::export`
 
 ### `control.scratch_identity_guard`
@@ -6207,6 +6213,7 @@ written by:
 - (no process): `adapters::tests::login_challenge`
 - (no process): `gateway::tests::auth_pages`
 - (no process): `gateway::tests::oauth_flow`
+- (no process): `maintenance::tests::knowledge_export`
 - process(cargo-xtask): `xtask::e2e_seed`
 
 executed by:
@@ -6374,6 +6381,7 @@ written by:
 - (no process): `gateway::tests::oauth_chooser`
 - (no process): `gateway::tests::oauth_flow`
 - (no process): `gateway::tests::service_credentials`
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::partitions`
 - (no process): `maintenance::tests::restore_erasure`
 - (no process): `maintenance::tests::serve`
@@ -6476,6 +6484,7 @@ written by:
 - (no process): `gateway::tests::oauth_chooser`
 - (no process): `gateway::tests::oauth_flow`
 - (no process): `gateway::tests::service_credentials`
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::restore_erasure`
 - (no process): `private-worker::tests::distill_hop_e2e`
 
@@ -6557,6 +6566,7 @@ written by:
 - (no process): `gateway::tests::oauth_flow`
 - (no process): `gateway::tests::read_decoupling`
 - (no process): `gateway::tests::service_credentials`
+- (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::onboarding`
 - (no process): `maintenance::tests::restore_erasure`
 - (no process): `maintenance::tests::serve`
