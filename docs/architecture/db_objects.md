@@ -2979,6 +2979,7 @@ read by:
 written by:
 
 executed by:
+- (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::service_credentials`
 - process(cargo-xtask): `adapters::oauth_repo`
 - process(cargo-xtask): `maintenance::rls_check`
