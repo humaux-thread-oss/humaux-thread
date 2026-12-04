@@ -28,6 +28,7 @@
   },
   "H-11": {
     "events": {"start": "SessionStart", "end": "SessionEnd"},
+    "cwd_env": "CODEBUDDY_PROJECT_DIR",
     "output": {"container": "hookSpecificOutput", "event": "hookEventName", "context": "additionalContext"},
     "witness": {
       "protocol": "/v1/chat/completions",
