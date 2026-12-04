@@ -787,6 +787,10 @@ previous=$selected
 previous_pin=$pin
 publish | grep -Fq '"outcome":"SCRATCH_PUBLISHED"'
 capture_publication
+refuse 'missing required flag --manifest-pin' handoff backup publish --candidate "$selected"
+refuse 'independent manifest pin differs' handoff backup publish --candidate "$selected" --manifest-pin untrusted
+test ! -e "$selected/VERIFIED"
+test "$(readlink "$root/publication/current")" = "$(basename "$previous")"
 psql -Xqv ON_ERROR_STOP=1 <<'SQL'
 BEGIN;
 SELECT tenant_id AS tenant FROM control.tenants WHERE name='synthetic-a' \gset
@@ -835,6 +839,7 @@ test "$(readlink "$root/publication/current")" = "$(basename "$selected")"
 test -d "$previous"
 grant_publication "$previous"
 refuse 'scratch restore requires the current generation' handoff restore knowledge --from "$previous"
+refuse 'scratch publication predecessor changed' handoff backup publish --candidate "$previous" --manifest-pin "$previous_pin"
 grant_publication "$selected"
 PATH="$root/bin:$PATH" handoff restore knowledge --from "$selected" | grep -Fq '"outcome":"SCRATCH_RESTORED"'
 test "$(cat "$root/handoff/erasure-witness")" = '0|1'
