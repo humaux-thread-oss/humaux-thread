@@ -8756,11 +8756,22 @@ async fn exercise_registered_lookup_profiles(
         let mut wrong = args.clone();
         wrong["action"] = json!("search");
         assert_context_rpc_failure(lookup_wire_call(wire, &wrong).await, "INVALID_INPUT");
+        let mut legacy_ids = args.clone();
+        legacy_ids["legacy_ids"] = json!([Uuid::now_v7()]);
+        assert_context_rpc_failure(lookup_wire_call(wire, &legacy_ids).await, "INVALID_INPUT");
         let (_, first) = lookup_wire_items(wire, &args).await;
         assert_eq!(first["items"].as_array().unwrap().len(), 1, "{first}");
         assert_eq!(
             first["items"][0]["source"],
-            json!({"business_name":"Lookup source", "label":"其他项目·未核验"})
+            json!({"business_name":"Lookup source", "project_name":"another", "label":"其他项目·未核验"})
+        );
+        assert_eq!(first["items"][0]["verification"], "未核验");
+        assert_eq!(first["items"][0]["prerequisites"], "前提未知");
+        assert!(
+            first["items"][0]["excerpt"]
+                .as_str()
+                .unwrap()
+                .starts_with("来源上下文 · 渠道：marketplace\n")
         );
         let debit = lookup_fixture_token_bound(&first);
         assert!(2 * debit <= LOOKUP_WIRE_TOKEN_LIMIT && 3 * debit > LOOKUP_WIRE_TOKEN_LIMIT);
@@ -8827,7 +8838,7 @@ async fn exercise_lookup_internal_http(
     assert_eq!(status, 200, "authorized lookup: {hit}");
     assert_eq!(
         hit["items"][0]["source"],
-        json!({"business_name":"Lookup source", "label":"其他项目·未核验"})
+        json!({"business_name":"Lookup source", "project_name":"another", "label":"其他项目·未核验"})
     );
     assert!(
         hit["items"][0]["excerpt"]

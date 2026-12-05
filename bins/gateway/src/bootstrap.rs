@@ -3078,6 +3078,15 @@ impl ContextRecallReadWiring {
         (self.recall_stores.route)(&self.pool)
     }
 
+    pub(crate) fn experience_reader(
+        &self,
+    ) -> impl humaux_application::recall_read::CrossBusinessReferenceReadPort + '_ {
+        humaux_adapters::read_materialize::PostgresExperienceReader::new(
+            &self.pool,
+            humaux_adapters::attribution_repo::EXPERIENCE_SOURCE_READER,
+        )
+    }
+
     pub fn hydration(
         &self,
     ) -> impl humaux_application::recall_read::RecallHydrationReadPort<
