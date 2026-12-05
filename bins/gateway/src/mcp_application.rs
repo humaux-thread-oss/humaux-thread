@@ -4064,6 +4064,9 @@ fn experience_lookup_item(reference: CrossBusinessReference) -> Result<Value, Er
         .format(&Rfc3339)
         .map_err(|_| ErrorCode::Internal)?;
     let mut source = json!({"label": "其他项目·未核验"});
+    if let Some(name) = reference.source_project {
+        source["project_name"] = json!(name);
+    }
     if let Some(name) = reference.source_business {
         source["business_name"] = json!(name);
     }

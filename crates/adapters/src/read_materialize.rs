@@ -1,7 +1,7 @@
 //! `adapters::read_materialize` — Final PostgreSQL body materialization after authorization and token-ledger
 //!   validation.
-//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, humaux-projection, humaux-retrieval, serde_json, sha2, sqlx, time]; services=[PostgreSQL(role_gateway) r=[coord.task_customer_bindings, coord.task_runs, coord.tasks, coord.workspace_unfiled_projects, ops.jobs, ops.outbox, private.events, private.evidence_objects, private.evidence_subjects, private.evidence_task_runs, private.identity_note_materializations, private.memory_evidence, private.memory_records, private.memory_subjects, private.note_heads, private.memory_text_v, private.project_subject_relations, private.subject_relations, private.subject_roles, private.subjects, projection.stream_log] x=[private.cross_business_reference_sources, private.declared_project_visible, private.memory_in_project, private.read_project_rollup]]; env=[]; modules=[adapters::context_repo, adapters::postgres, adapters::private_projection_registry, adapters::read_gate, adapters::retrieve, adapters::selection_repo, adapters::stream_repo, application::recall_read, domain::affect_read, domain::authority, domain::error, domain::identity, domain::ids, domain::memory, domain::note, domain::selection, domain::subject, projection::serving, projection::stream, retrieval::completeness, retrieval::envelope, retrieval::signals]
-//! Called-by: [adapters::affect_repo, adapters::applicability_repo, adapters::context_repo, adapters::continuity_read, adapters::exact_census, adapters::grep_repo, adapters::operation_receipt, adapters::retrieve, gateway::bootstrap, tests]
+//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, humaux-projection, humaux-retrieval, serde_json, sha2, sqlx, time]; services=[PostgreSQL(role_gateway) r=[coord.task_customer_bindings, coord.task_runs, coord.tasks, coord.workspace_unfiled_projects, ops.jobs, ops.outbox, private.events, private.evidence_objects, private.evidence_subjects, private.evidence_task_runs, private.identity_note_materializations, private.memory_evidence, private.memory_records, private.memory_subjects, private.note_heads, private.memory_text_v, private.project_subject_relations, private.subject_relations, private.subject_roles, private.subjects, projection.stream_log] x=[private.explicit_experience_sources, private.declared_project_visible, private.memory_in_project, private.read_project_rollup]]; env=[]; modules=[adapters::context_repo, adapters::postgres, adapters::private_projection_registry, adapters::read_gate, adapters::retrieve, adapters::selection_repo, adapters::stream_repo, application::recall_read, domain::affect_read, domain::authority, domain::error, domain::identity, domain::ids, domain::memory, domain::note, domain::selection, domain::subject, projection::serving, projection::stream, retrieval::completeness, retrieval::envelope, retrieval::signals]
+//! Called-by: [adapters::affect_repo, adapters::applicability_repo, adapters::attribution_repo, adapters::context_repo, adapters::continuity_read, adapters::exact_census, adapters::grep_repo, adapters::operation_receipt, adapters::retrieve, gateway::bootstrap, tests]
 //! Invariants: [read-only on role_gateway under RLS; an invisible or unknown source is NotFound/Forbidden, never
 //!   partially materialized; a PG error is DependencyUnavailable; the recall/context entry points take no
 //!   [`Lifecycle`] and always run [`Lifecycle::CURRENT`] (ADR-0067 D-J2)]
@@ -55,7 +55,6 @@ type AffectRead<'a> = (&'a AffectReadFilter, AffectMatchReadPort);
 pub(crate) struct CustomerContext {
     excluded_subjects: Vec<Uuid>,
     require_complete_closure: bool,
-    bound_customer: bool,
 }
 
 struct SubjectIdentity {
@@ -261,7 +260,6 @@ impl CustomerContext {
                 })
                 .collect(),
             require_complete_closure: false,
-            bound_customer: head.is_some(),
         }
     }
 
@@ -497,51 +495,72 @@ async fn cross_business_sources_in_txn(
     lookup: &CrossBusinessLookup<'_>,
     target: &CrossBusinessReadTarget,
     ids: &[Uuid],
-    legacy_ids: &[Uuid],
-) -> Result<HashMap<Uuid, Option<String>>, ErrorCode> {
-    let CrossBusinessReadTarget {
-        authorization,
-        task,
-        customer,
-        ..
-    } = target;
-    let tenant = authorization.tenant_id().0;
+) -> Result<HashMap<Uuid, bool>, ErrorCode> {
     if ids.is_empty() {
         return Ok(HashMap::new());
     }
-    let readable = final_memory_ids_in_txn(txn, authorization, ids).await?;
-    let customer_free = if customer.bound_customer {
-        Some(CustomerContext::for_head(
-            &customer_identities_in_txn(txn, tenant).await?,
-            None,
-        ))
-    } else {
-        None
-    };
-    let legacy: HashSet<_> = legacy_ids.iter().copied().collect();
-    let (durable, old): (Vec<_>, Vec<_>) =
-        readable.into_iter().partition(|id| !legacy.contains(id));
-    let customer_free = customer_free.as_ref().unwrap_or(customer);
-    let durable = cross_business_closure_in_txn(txn, customer_free, tenant, &durable, true).await?;
-    let old = cross_business_closure_in_txn(txn, customer, tenant, &old, true).await?;
-    let rows = sqlx::query_as::<_, (Uuid, Option<String>)>(
-        "SELECT memory_id, business_name
-           FROM private.cross_business_reference_sources($1,$2,$3,$4,$5,'{}'::uuid[],$7)
-         UNION ALL
-         SELECT memory_id, NULL::text
-           FROM private.cross_business_reference_sources($1,$2,$3,$4,$6,$6,false)",
+    let readable = final_memory_ids_in_txn(txn, &target.authorization, ids).await?;
+    let declared: Vec<_> = lookup
+        .declared_subjects
+        .iter()
+        .map(|subject| subject.0)
+        .collect();
+    let rows = sqlx::query_as::<_, (Uuid, bool)>(
+        "SELECT memory_id, mask_source
+           FROM private.explicit_experience_sources($1,$2,$3,$4,$5,$6,$7,$8)",
     )
-    .bind(tenant)
-    .bind(authorization.principal().0)
+    .bind(target.authorization.tenant_id().0)
+    .bind(target.lease.principal.0)
     .bind(lookup.workspace.0)
-    .bind(task.project_id)
-    .bind(durable.into_iter().collect::<Vec<_>>())
-    .bind(old.into_iter().collect::<Vec<_>>())
-    .bind(customer.bound_customer)
+    .bind(lookup.task_id)
+    .bind(target.lease.run_id)
+    .bind(target.lease.fencing_token)
+    .bind(declared)
+    .bind(readable)
     .fetch_all(&mut **txn)
     .await
     .map_err(|_| ErrorCode::DependencyUnavailable)?;
     Ok(rows.into_iter().collect())
+}
+
+pub(crate) struct ExperienceSource {
+    pub(crate) project: Option<String>,
+    pub(crate) business: Option<String>,
+    pub(crate) channel: Option<String>,
+    pub(crate) technical: bool,
+}
+
+type ReadExperienceSources = for<'a, 'tx> fn(
+    &'a mut Txn<'tx>,
+    &'a AuthorizationScope,
+    WorkspaceId,
+    &'a [Uuid],
+) -> humaux_application::recall_read::BoxFuture<
+    'a,
+    Result<HashMap<Uuid, ExperienceSource>, sqlx::Error>,
+>;
+
+#[derive(Clone, Copy)]
+pub struct ExperienceSourceReader(pub(crate) ReadExperienceSources);
+
+pub type ExperienceReaderFactory =
+    for<'a> fn(&'a RuntimeDbPool, ExperienceSourceReader) -> PostgresExperienceReader<'a>;
+
+pub struct PostgresExperienceReader<'a> {
+    pool: &'a RuntimeDbPool,
+    source_reader: ExperienceSourceReader,
+}
+
+impl<'a> PostgresExperienceReader<'a> {
+    pub const FACTORY: ExperienceReaderFactory =
+        |pool, source_reader| PostgresExperienceReader::new(pool, source_reader);
+
+    pub fn new(pool: &'a RuntimeDbPool, source_reader: ExperienceSourceReader) -> Self {
+        Self {
+            pool,
+            source_reader,
+        }
+    }
 }
 
 async fn cross_business_closure_in_txn(
@@ -578,13 +597,13 @@ impl RuntimeDbPool {
 }
 
 #[async_trait::async_trait]
-impl CrossBusinessReferenceReadPort for RuntimeDbPool {
+impl CrossBusinessReferenceReadPort for PostgresExperienceReader<'_> {
     async fn qualify_indexed_references(
         &self,
         lookup: &CrossBusinessLookup<'_>,
         route: &CrossBusinessIndexRoute<'_>,
     ) -> Result<Option<CrossBusinessIndexedCandidates>, ErrorCode> {
-        let mut txn = self.begin_cross_business_read().await?;
+        let mut txn = self.pool.begin_cross_business_read().await?;
         let target = cross_business_lookup_target(&mut txn, lookup, None).await?;
         let frontier = if let Some(token) = route.consistency_token {
             let authorization = lookup.authorization.narrow(lookup.workspace)?;
@@ -625,7 +644,7 @@ impl CrossBusinessReferenceReadPort for RuntimeDbPool {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        let sources = cross_business_sources_in_txn(&mut txn, lookup, &target, &ids, &[]).await?;
+        let sources = cross_business_sources_in_txn(&mut txn, lookup, &target, &ids).await?;
         txn.commit()
             .await
             .map_err(|_| ErrorCode::DependencyUnavailable)?;
@@ -648,15 +667,12 @@ impl CrossBusinessReferenceReadPort for RuntimeDbPool {
         &self,
         lookup: &CrossBusinessLookup<'_>,
         memory_ids: &[Uuid],
-        legacy_ids: &[Uuid],
     ) -> Result<Option<CrossBusinessCandidates>, ErrorCode> {
-        let mut txn = self.begin_cross_business_read().await?;
+        let mut txn = self.pool.begin_cross_business_read().await?;
         let Some(target) = cross_business_lookup_target(&mut txn, lookup, None).await? else {
             return Ok(None);
         };
-        let sources =
-            cross_business_sources_in_txn(&mut txn, lookup, &target, memory_ids, legacy_ids)
-                .await?;
+        let sources = cross_business_sources_in_txn(&mut txn, lookup, &target, memory_ids).await?;
         txn.commit()
             .await
             .map_err(|_| ErrorCode::DependencyUnavailable)?;
@@ -672,9 +688,8 @@ impl CrossBusinessReferenceReadPort for RuntimeDbPool {
         lookup: &CrossBusinessLookup<'_>,
         candidates: &CrossBusinessCandidates,
         ranked_ids: &[Uuid],
-        legacy_ids: &[Uuid],
     ) -> Result<Vec<CrossBusinessReference>, ErrorCode> {
-        self.read_cross_business_ranked(lookup, candidates, ranked_ids, legacy_ids, None)
+        self.read_cross_business_ranked(lookup, candidates, ranked_ids, None)
             .await
     }
 
@@ -692,21 +707,20 @@ impl CrossBusinessReferenceReadPort for RuntimeDbPool {
                 .filter(|_| !batch.point_to_memory.is_empty());
             (token, route.family, frontier)
         });
-        self.read_cross_business_ranked(lookup, &batch.candidates, ranked_ids, &[], strict)
+        self.read_cross_business_ranked(lookup, &batch.candidates, ranked_ids, strict)
             .await
     }
 }
 
-impl RuntimeDbPool {
+impl PostgresExperienceReader<'_> {
     async fn read_cross_business_ranked(
         &self,
         lookup: &CrossBusinessLookup<'_>,
         candidates: &CrossBusinessCandidates,
         ranked_ids: &[Uuid],
-        legacy_ids: &[Uuid],
         strict: Option<(&str, &StreamFamily, Option<RecallServingFrontier>)>,
     ) -> Result<Vec<CrossBusinessReference>, ErrorCode> {
-        let mut txn = self.begin_cross_business_read().await?;
+        let mut txn = self.pool.begin_cross_business_read().await?;
         let Some(target) =
             cross_business_lookup_target(&mut txn, lookup, Some(candidates.task_lease))
                 .await?
@@ -721,8 +735,7 @@ impl RuntimeDbPool {
             .into_iter()
             .filter(|id| candidates.eligible_ids.contains(id))
             .collect();
-        let mut sources =
-            cross_business_sources_in_txn(&mut txn, lookup, &target, &ranked, legacy_ids).await?;
+        let sources = cross_business_sources_in_txn(&mut txn, lookup, &target, &ranked).await?;
         if let Some((token, family, frontier)) = strict {
             let overlay =
                 lookup_overlay_in_txn(&mut txn, token, &target.authorization, family, frontier)
@@ -740,13 +753,25 @@ impl RuntimeDbPool {
                     .filter(|id| !sources.contains_key(id)),
             );
             // ADR-0134: an unranked eligible write cannot be certified by a later index read.
-            if !cross_business_sources_in_txn(&mut txn, lookup, &target, &uncovered, legacy_ids)
+            if !cross_business_sources_in_txn(&mut txn, lookup, &target, &uncovered)
                 .await?
                 .is_empty()
             {
                 return Err(ErrorCode::ProjectionLag);
             }
         }
+        let displayable: Vec<_> = sources
+            .iter()
+            .filter_map(|(&id, &mask_source)| (!mask_source).then_some(id))
+            .collect();
+        let mut display = (self.source_reader.0)(
+            &mut txn,
+            &target.authorization,
+            lookup.workspace,
+            &displayable,
+        )
+        .await
+        .map_err(|_| ErrorCode::DependencyUnavailable)?;
         let ids: Vec<_> = sources.keys().copied().collect();
         let mut texts: HashMap<_, _> = sqlx::query_as::<_, (Uuid, String, OffsetDateTime)>(
             "SELECT m.memory_id, t.body, m.created_at
@@ -767,11 +792,26 @@ impl RuntimeDbPool {
         Ok(ranked
             .into_iter()
             .filter_map(|id| {
-                let source_business = sources.remove(&id)?;
-                let (excerpt, recorded_at) = texts.remove(&id)?;
+                let (mut excerpt, recorded_at) = texts.remove(&id)?;
+                let (mut source_project, mut source_business) = (None, None);
+                if let Some(source) = display.remove(&id) {
+                    source_project = source.project;
+                    source_business = source.business;
+                    let mut context = Vec::new();
+                    if let Some(channel) = source.channel {
+                        context.push(format!("渠道：{channel}"));
+                    }
+                    if source.technical {
+                        context.push("领域：技术".to_owned());
+                    }
+                    if !context.is_empty() {
+                        excerpt = format!("来源上下文 · {}\n{excerpt}", context.join(" · "));
+                    }
+                }
                 Some(CrossBusinessReference {
                     excerpt,
                     recorded_at,
+                    source_project,
                     source_business,
                     verification: "未核验",
                 })
