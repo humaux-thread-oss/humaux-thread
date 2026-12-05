@@ -2,7 +2,7 @@
 //! Depends-on: crates=[humaux-testkit, postgres, serde_json, toml, uuid]; services=[PostgreSQL(owner) r=[ops.schema_migrations, control.partition_registry, staging.contribution_candidates, control.deletion_requests, control.erasure_journal_v2, control.erasure_journal_v2_head] x=[control.partition_create_month, control.scratch_apply_identity, control.scratch_identity_checkpoint, control.scratch_identity_cutover, control.stage_scratch_erasure_checkpoint], PostgreSQL(role_migration_owner) x=[control.complete_scratch_erasure, control.prune_scratch_erasure_journal, control.scratch_erasure_copy_clear],
 //!   PostgreSQL(role_maintenance) x=[control.replay_erasure_journal], subprocess(pg_dump), subprocess(pg_restore), subprocess(pg_ctl), subprocess(initdb), subprocess(humaux-maintenance), subprocess(sha256sum), subprocess(df)];
 //!   env=[HUMAUX_TEST_PG_DSN, LC_ALL, PATH, PGCONNECT_TIMEOUT, PGDATABASE, PGHOST, PGPORT, PGUSER, TZ]; modules=[maintenance::export::recovery, maintenance::export::restricted, maintenance::export::retirement, maintenance::main]
-//! Called-by: [maintenance::export::recovery, maintenance::export::restricted, maintenance::export::retirement, maintenance::main]
+//! Called-by: [maintenance::dr_serve, maintenance::export::recovery, maintenance::export::restricted, maintenance::export::retirement, maintenance::main]
 //! Invariants: [source is explicitly synthetic and socket-only; scratch schema is rebuilt from the embedded migrations; publication follows fenced replay]
 //! Spec: ADR-0121 D-D, D-E, D-F, D-I
 use std::collections::{BTreeMap, BTreeSet};

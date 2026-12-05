@@ -1532,6 +1532,7 @@ files = [
   "crates/testkit/tests/metrics/data_disclosures_reserved_unfinalized.rs",
   "crates/testkit/tests/metrics/degrade_total.rs",
   "crates/testkit/tests/metrics/dns_pin_deferred_total.rs",
+  "crates/testkit/tests/metrics/dr_running_drift.rs",
   "crates/testkit/tests/metrics/host_cpu_busy_ratio.rs",
   "crates/testkit/tests/metrics/host_memory_available_bytes.rs",
   "crates/testkit/tests/metrics/host_pressure_ratio.rs",
@@ -1540,6 +1541,8 @@ files = [
   "crates/testkit/tests/metrics/jobs_pending.rs",
   "crates/testkit/tests/metrics/jobs_processing.rs",
   "crates/testkit/tests/metrics/jobs_waiting_key.rs",
+  "crates/testkit/tests/metrics/knowledge_export_failed.rs",
+  "crates/testkit/tests/metrics/knowledge_export_last_verified_timestamp_seconds.rs",
   "crates/testkit/tests/metrics/maintenance_task_rows_total.rs",
   "crates/testkit/tests/metrics/maintenance_task_runs_total.rs",
   "crates/testkit/tests/metrics/oldest_pending_age_seconds.rs",
@@ -1911,6 +1914,10 @@ contexts = ["data_rights", "job_execution", "knowledge_backup"]
 
 [[shared_file]]
 path = "bins/maintenance/src/rebuild_cli.rs"
+contexts = ["data_rights", "job_execution", "knowledge_backup"]
+
+[[shared_file]]
+path = "bins/maintenance/src/dr_serve.rs"
 contexts = ["data_rights", "job_execution", "knowledge_backup"]
 
 [[shared_file]]

@@ -136,6 +136,53 @@ tests:
         alertname: BackupFailure
         exp_alerts: []
 
+  - interval: 1m
+    input_series:
+      - series: 'knowledge_export_last_verified_timestamp_seconds'
+        values: '0x1600'
+      - series: 'knowledge_export_failed'
+        values: '1x1600'
+      - series: 'dr_running_drift'
+        values: '1x1600'
+    alert_rule_test:
+      - eval_time: 26h
+        alertname: KnowledgeExportStale
+        exp_alerts: []
+      - eval_time: 26h1m
+        alertname: KnowledgeExportStale
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+      - eval_time: 26h1m
+        alertname: KnowledgeExportFailed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+      - eval_time: 26h1m
+        alertname: DRRunningDrift
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+
+  - interval: 1m
+    input_series:
+      - series: 'knowledge_export_last_verified_timestamp_seconds'
+        values: '0+60x1600'
+      - series: 'knowledge_export_failed'
+        values: '0x1600'
+      - series: 'dr_running_drift'
+        values: '0x1600'
+    alert_rule_test:
+      - eval_time: 26h1m
+        alertname: KnowledgeExportStale
+        exp_alerts: []
+      - eval_time: 26h1m
+        alertname: KnowledgeExportFailed
+        exp_alerts: []
+      - eval_time: 26h1m
+        alertname: DRRunningDrift
+        exp_alerts: []
+
   # health silent: the sampler's three gauges are present.
   - interval: 1m
     input_series:
