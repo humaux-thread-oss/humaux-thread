@@ -6,7 +6,7 @@
 //!   private.memory_records, projection.card_profile_policies, projection.rebuild_tickets, projection.stream_checkpoints,
 //!   projection.stream_log]];
 //!   env=[CARGO_MANIFEST_DIR];
-//!   modules=[adapters::context_repo, adapters::placement_repo, adapters::postgres, adapters::private_projection_registry, adapters::qdrant, adapters::read_materialize, adapters::retrieval_query_log, adapters::serving_repo, adapters::stream_repo, application::projection_maintenance, application::recall_read, application::signed_token, contracts::retrieval_config, domain::affect_read, domain::error, domain::identity, domain::ids, domain::subject, infra-cell::permit, infra-cell::resource, infra-cell::transport, projection::dense, projection::serving, projection::stream, retrieval::completeness, retrieval::envelope]
+//!   modules=[adapters::context_repo, adapters::evidence_repo, adapters::placement_repo, adapters::postgres, adapters::private_projection_registry, adapters::qdrant, adapters::read_materialize, adapters::retrieval_query_log, adapters::serving_repo, adapters::stream_repo, application::projection_maintenance, application::recall_read, application::signed_token, contracts::retrieval_config, domain::affect_read, domain::error, domain::identity, domain::ids, domain::subject, infra-cell::permit, infra-cell::resource, infra-cell::transport, projection::dense, projection::serving, projection::stream, retrieval::completeness, retrieval::envelope]
 //! Called-by: [adapters::attribution_repo, adapters::context_repo, adapters::distill_repo, adapters::memory_governance_repo, adapters::memory_repo, adapters::operation_receipt, adapters::read_materialize, adapters::remember, adapters::retrieval_provisioning, adapters::stream_repo, gateway::bootstrap, maintenance::bootstrap, tests, xtask::projection_serve, xtask::soak]
 //! Invariants: [read-your-writes on role_gateway: an expired token, cross-tenant/workspace scope or a changed serving
 //!   projection is a typed RetrieveError, never a stale answer passed off as caught up; the read-route visible count
@@ -78,6 +78,7 @@ use humaux_retrieval::completeness::LedgerClosure;
 use humaux_retrieval::envelope::GroundingBlock;
 
 use crate::context_repo::stream_pipeline_counts_in_txn;
+use crate::evidence_repo::refused_recall_sources_in_txn;
 use crate::placement_repo::tenant_placement;
 use crate::postgres::RuntimeDbPool;
 use crate::private_projection_registry::{
@@ -1319,7 +1320,7 @@ async fn materialize_private_read_serving_in_txn(
         } else {
             None
         };
-    let (memory_ids, point_slots) = resolve_ranked_memories_in_txn(
+    let (memory_ids, mut point_slots) = resolve_ranked_memories_in_txn(
         txn,
         authorization,
         family,
@@ -1329,7 +1330,7 @@ async fn materialize_private_read_serving_in_txn(
         startup_point_ids.as_deref(),
     )
     .await?;
-    let bodies = materialize_final_bodies_about_in_txn(
+    let mut bodies = materialize_final_bodies_about_in_txn(
         txn,
         authorization,
         family,
@@ -1346,6 +1347,43 @@ async fn materialize_private_read_serving_in_txn(
     )
     .await
     .map_err(RetrieveError::FinalMaterialization)?;
+    let mut materialized_memories = Vec::new();
+    let mut materialized_evidence = Vec::new();
+    for item in &bodies.items {
+        match item {
+            MaterializedItem::Memory { memory_id, .. } => materialized_memories.push(*memory_id),
+            MaterializedItem::TemporaryEvidence { evidence_id, .. }
+            | MaterializedItem::ArtifactUnavailable { evidence_id, .. } => {
+                materialized_evidence.push(*evidence_id);
+            }
+        }
+    }
+    let refused = refused_recall_sources_in_txn(
+        txn,
+        authorization,
+        (overlay_key.scope_kind == "workspace").then_some(overlay_key.scope_id),
+        &materialized_memories,
+        &materialized_evidence,
+    )
+    .await?;
+    bodies.items.retain_mut(|item| match item {
+        MaterializedItem::Memory { memory_id, .. } => !refused.contains(memory_id),
+        MaterializedItem::TemporaryEvidence {
+            evidence_id,
+            linked_memory_ids,
+            ..
+        }
+        | MaterializedItem::ArtifactUnavailable {
+            evidence_id,
+            linked_memory_ids,
+            ..
+        } => {
+            linked_memory_ids.retain(|id| !refused.contains(id));
+            !refused.contains(evidence_id)
+        }
+    });
+    bodies.freshness.retain(|id, _| !refused.contains(id));
+    point_slots.retain(|id, _| !refused.contains(id));
     let key = projection_version.map_or(overlay_key, |version| family.with_version(version));
     Ok((
         bodies,

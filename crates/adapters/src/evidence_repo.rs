@@ -1,7 +1,7 @@
 //! `adapters::evidence_repo` — the sole `INSERT INTO private.evidence_objects` door (M07 D9, gate G-M07-1): one `evidence_kind = 'EVENT'`
 //!   identity row, written in the caller's transaction.
-//! Depends-on: crates=[humaux-domain, serde_json, sqlx]; services=[PostgreSQL(any) w=[private.events, private.evidence_objects, private.evidence_sources, private.evidence_task_runs]]; env=[CARGO_MANIFEST_DIR]; modules=[adapters::coord_repo, domain::dataclass, domain::evidence, domain::identity, domain::ids, domain::source]
-//! Called-by: [adapters::context_repo, adapters::coord_task_repo, adapters::remember]
+//! Depends-on: crates=[humaux-domain, serde_json, sqlx]; services=[PostgreSQL(any) w=[private.events, private.evidence_objects, private.evidence_sources, private.evidence_task_runs], PostgreSQL(role_gateway) r=[ops.outbox, private.events, private.evidence_edges, private.evidence_objects, private.memory_evidence, projection.stream_log]]; env=[CARGO_MANIFEST_DIR]; modules=[adapters::coord_repo, domain::dataclass, domain::evidence, domain::identity, domain::ids, domain::source]
+//! Called-by: [adapters::context_repo, adapters::coord_task_repo, adapters::remember, adapters::retrieve]
 //! Invariants: [every non-test Evidence INSERT in the workspace is this one statement (xtask architecture-check G-M07-1, counted `== 1`); the
 //!   statement runs inside the caller's transaction and never commits, so a caller's rollback discards the row; `evidence_id` and `created_at`
 //!   are the table's own defaults, never bound; the digest comes from an `EvidencePayloadSha256`, so no caller can hand in bytes that
@@ -10,18 +10,80 @@
 //! Spec: Baseline §8.1; §10.1; §34.2; ADR-0046
 //!
 //! Callers
-//! pass what they already resolved ([`NewEvidence`]); this module decides nothing about visibility, authority or reasoning domain.
+//! pass what they already resolved ([`NewEvidence`]). Recall reads explicit Evidence edges in the caller's hydrate snapshot.
 
 use sqlx::types::Uuid;
 use sqlx::types::time::OffsetDateTime;
+use std::collections::HashSet;
 
 use humaux_domain::dataclass::DataClass;
 use humaux_domain::evidence::{EvidenceOriginClass, EvidencePayloadSha256};
-use humaux_domain::identity::VisibilityClass;
+use humaux_domain::identity::{AuthorizationScope, VisibilityClass};
 use humaux_domain::ids::TenantId;
 use humaux_domain::source::SourceIdentity;
 
 use crate::coord_repo::VerifiedTaskRun;
+
+/// Roots rejected by the explicit Evidence lineage of already materialized Recall items.
+pub(crate) async fn refused_recall_sources_in_txn(
+    txn: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    authorization: &AuthorizationScope,
+    workspace: Option<Uuid>,
+    memory_ids: &[Uuid],
+    evidence_ids: &[Uuid],
+) -> Result<HashSet<Uuid>, sqlx::Error> {
+    if memory_ids.is_empty() && evidence_ids.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let workspaces: Vec<_> = authorization
+        .allowed_workspace_ids()
+        .iter()
+        .map(|allowed| allowed.0)
+        .filter(|allowed| workspace.is_none_or(|workspace| workspace == *allowed))
+        .collect();
+    // RLS hides inaccessible Evidence; keeping its ID from the child edge lets the left
+    // join reject that branch. Track cycles and never treat a truncated lineage as a root.
+    let refused = sqlx::query_scalar(
+        r#"
+        WITH RECURSIVE lineage(item_id, evidence_id, ancestor) AS (
+            (SELECT id, id, false FROM unnest($3::uuid[]) AS roots(id)
+             UNION
+             SELECT me.memory_id, me.evidence_id, false FROM private.memory_evidence me
+             WHERE me.memory_id = ANY($2))
+            UNION ALL
+            SELECT lineage.item_id, edge.parent_evidence_id, true
+            FROM lineage
+            JOIN private.evidence_edges edge ON edge.child_evidence_id = lineage.evidence_id
+        ) CYCLE evidence_id SET is_cycle USING path
+        SELECT DISTINCT lineage.item_id
+        FROM lineage
+        LEFT JOIN private.evidence_objects evidence
+          ON evidence.evidence_id = lineage.evidence_id AND evidence.tenant_id = $1
+        WHERE lineage.is_cycle
+           OR evidence.payload_sha256 IS NULL
+           OR evidence.data_class = 'SECRET_MATERIAL'
+           OR (evidence.visibility_class = 'WORKSPACE_SHARED'
+               AND NOT (evidence.visibility_workspace_id = ANY($4)))
+           OR (lineage.ancestor AND evidence.evidence_kind = 'EVENT' AND NOT EXISTS (
+               SELECT 1 FROM private.events event WHERE event.event_id = lineage.evidence_id
+           ))
+           OR EXISTS (
+               SELECT 1 FROM ops.outbox ob
+               JOIN projection.stream_log sl
+                 ON sl.tenant_id = ob.tenant_id AND sl.commit_seq = ob.commit_seq
+               WHERE ob.tenant_id = $1 AND ob.evidence_id = lineage.evidence_id
+                 AND sl.state = 'TOMBSTONED'
+           )
+        "#,
+    )
+    .bind(authorization.tenant_id().0)
+    .bind(memory_ids)
+    .bind(evidence_ids)
+    .bind(workspaces)
+    .fetch_all(&mut **txn)
+    .await?;
+    Ok(refused.into_iter().collect())
+}
 
 /// How the row's `occurred_at` is stamped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
