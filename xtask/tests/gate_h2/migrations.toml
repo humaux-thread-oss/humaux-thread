@@ -46,3 +46,10 @@ target_kind = "exact-registration"
 reason = "ADR-0139 U3: Build closed recovery inputs from the single-use restored pool and pinned scanner."
 old = { site = ["bins/maintenance/src/bootstrap.rs", "bootstrap::DrillTarget::closed_pass", "humaux-maintenance/bin []", "body.s2.c0.n1", "call"], symbol = "humaux_adapters::rebuild::drill_closed_deps", definition = "crates/adapters/src/rebuild.rs", facades = [] }
 new = { site = ["bins/maintenance/src/bootstrap.rs", "bootstrap::DrillTarget::closed_pass", "humaux-maintenance/bin []", "body.s2.c0.n1", "call"], symbol = "humaux_adapters::rebuild::drill_recovery_inputs", definition = "crates/adapters/src/rebuild.rs", facades = [] }
+
+[[migration]]
+card = "M01-5-D18-A / H2-105"
+target_kind = "same-file-role"
+reason = "ADR-0139 places contribution execution wiring in crates/adapters/src/contribution_reasoner.rs, owned by the outbound adapters layer. The runner binds the original inference and scanner capabilities to the bounded application use case."
+old = { site = ["bins/private-worker/src/bootstrap.rs", "bootstrap::ContributionExecutionRunner::run_once", "humaux_private_worker/lib []", "body.s1.c0.n1", "call"], symbol = "humaux_adapters::contribution_reasoner::contribution_execution_io", definition = "crates/adapters/src/contribution_reasoner.rs", facades = [] }
+new = { site = ["crates/adapters/src/contribution_reasoner.rs", "contribution_reasoner::ContributionExecutionRunner::run_once", "humaux_adapters/lib [cloud-raw-pool]", "body.s1.c0.n1", "call"], symbol = "humaux_adapters::contribution_reasoner::contribution_execution_io", definition = "crates/adapters/src/contribution_reasoner.rs", facades = [] }
