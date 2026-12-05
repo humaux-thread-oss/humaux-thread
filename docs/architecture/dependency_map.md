@@ -23,11 +23,16 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.evidence_projects`
 - reads `private.evidence_task_runs`
 - reads `private.memory_projects_live`
+- reads `private.memory_records`
+- reads `private.project_subject_relations`
 - reads `private.project_task_relations`
+- reads `private.subject_relations`
+- reads `private.subjects`
 - writes `private.evidence_projects`
 - writes `private.memory_projects`
 - executes `private.declared_project_visible`
 - executes `private.project_ancestors`
+- executes `private.read_continuity_project_storage_v1`
 - executes `private.read_project_rollup`
 - service `PostgreSQL(any)`
 
@@ -408,6 +413,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.evidence_subjects`
 - reads `private.evidence_task_runs`
 - reads `private.identity_note_materializations`
+- reads `private.memory_applicability`
 - reads `private.memory_evidence`
 - reads `private.memory_records`
 - reads `private.memory_subjects`
@@ -418,9 +424,10 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.subject_roles`
 - reads `private.subjects`
 - reads `projection.stream_log`
-- executes `private.cross_business_reference_sources`
 - executes `private.declared_project_visible`
+- executes `private.explicit_experience_sources`
 - executes `private.memory_in_project`
+- executes `private.project_ancestors`
 - executes `private.read_project_rollup`
 - service `PostgreSQL(role_gateway)`
 
@@ -1951,11 +1958,16 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.evidence_projects`
 - reads `private.evidence_task_runs`
 - reads `private.memory_projects_live`
+- reads `private.memory_records`
+- reads `private.project_subject_relations`
 - reads `private.project_task_relations`
+- reads `private.subject_relations`
+- reads `private.subjects`
 - writes `private.evidence_projects`
 - writes `private.memory_projects`
 - executes `private.declared_project_visible`
 - executes `private.project_ancestors`
+- executes `private.read_continuity_project_storage_v1`
 - executes `private.read_project_rollup`
 - service `PostgreSQL(any)`
 
@@ -2357,6 +2369,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.evidence_subjects`
 - reads `private.evidence_task_runs`
 - reads `private.identity_note_materializations`
+- reads `private.memory_applicability`
 - reads `private.memory_evidence`
 - reads `private.memory_records`
 - reads `private.memory_subjects`
@@ -2367,9 +2380,10 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.subject_roles`
 - reads `private.subjects`
 - reads `projection.stream_log`
-- executes `private.cross_business_reference_sources`
 - executes `private.declared_project_visible`
+- executes `private.explicit_experience_sources`
 - executes `private.memory_in_project`
+- executes `private.project_ancestors`
 - executes `private.read_project_rollup`
 - service `PostgreSQL(role_gateway)`
 
@@ -2990,11 +3004,16 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.evidence_projects`
 - reads `private.evidence_task_runs`
 - reads `private.memory_projects_live`
+- reads `private.memory_records`
+- reads `private.project_subject_relations`
 - reads `private.project_task_relations`
+- reads `private.subject_relations`
+- reads `private.subjects`
 - writes `private.evidence_projects`
 - writes `private.memory_projects`
 - executes `private.declared_project_visible`
 - executes `private.project_ancestors`
+- executes `private.read_continuity_project_storage_v1`
 - executes `private.read_project_rollup`
 - service `PostgreSQL(any)`
 
@@ -3431,6 +3450,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.evidence_subjects`
 - reads `private.evidence_task_runs`
 - reads `private.identity_note_materializations`
+- reads `private.memory_applicability`
 - reads `private.memory_evidence`
 - reads `private.memory_records`
 - reads `private.memory_subjects`
@@ -3441,9 +3461,10 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.subject_roles`
 - reads `private.subjects`
 - reads `projection.stream_log`
-- executes `private.cross_business_reference_sources`
 - executes `private.declared_project_visible`
+- executes `private.explicit_experience_sources`
 - executes `private.memory_in_project`
+- executes `private.project_ancestors`
 - executes `private.read_project_rollup`
 - service `PostgreSQL(role_gateway)`
 
@@ -4513,11 +4534,16 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.evidence_projects`
 - reads `private.evidence_task_runs`
 - reads `private.memory_projects_live`
+- reads `private.memory_records`
+- reads `private.project_subject_relations`
 - reads `private.project_task_relations`
+- reads `private.subject_relations`
+- reads `private.subjects`
 - writes `private.evidence_projects`
 - writes `private.memory_projects`
 - executes `private.declared_project_visible`
 - executes `private.project_ancestors`
+- executes `private.read_continuity_project_storage_v1`
 - executes `private.read_project_rollup`
 - service `PostgreSQL(any)`
 
@@ -4865,6 +4891,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.evidence_subjects`
 - reads `private.evidence_task_runs`
 - reads `private.identity_note_materializations`
+- reads `private.memory_applicability`
 - reads `private.memory_evidence`
 - reads `private.memory_records`
 - reads `private.memory_subjects`
@@ -4875,9 +4902,10 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.subject_roles`
 - reads `private.subjects`
 - reads `projection.stream_log`
-- executes `private.cross_business_reference_sources`
 - executes `private.declared_project_visible`
+- executes `private.explicit_experience_sources`
 - executes `private.memory_in_project`
+- executes `private.project_ancestors`
 - executes `private.read_project_rollup`
 - service `PostgreSQL(role_gateway)`
 
@@ -5461,11 +5489,16 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.evidence_projects`
 - reads `private.evidence_task_runs`
 - reads `private.memory_projects_live`
+- reads `private.memory_records`
+- reads `private.project_subject_relations`
 - reads `private.project_task_relations`
+- reads `private.subject_relations`
+- reads `private.subjects`
 - writes `private.evidence_projects`
 - writes `private.memory_projects`
 - executes `private.declared_project_visible`
 - executes `private.project_ancestors`
+- executes `private.read_continuity_project_storage_v1`
 - executes `private.read_project_rollup`
 - service `PostgreSQL(any)`
 
@@ -5826,6 +5859,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.evidence_subjects`
 - reads `private.evidence_task_runs`
 - reads `private.identity_note_materializations`
+- reads `private.memory_applicability`
 - reads `private.memory_evidence`
 - reads `private.memory_records`
 - reads `private.memory_subjects`
@@ -5836,9 +5870,10 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.subject_roles`
 - reads `private.subjects`
 - reads `projection.stream_log`
-- executes `private.cross_business_reference_sources`
 - executes `private.declared_project_visible`
+- executes `private.explicit_experience_sources`
 - executes `private.memory_in_project`
+- executes `private.project_ancestors`
 - executes `private.read_project_rollup`
 - service `PostgreSQL(role_gateway)`
 
@@ -11427,6 +11462,7 @@ written by:
 - (no process): `adapters::tests::project_continuity_read_0137`
 - (no process): `adapters::tests::project_continuity_read_0137_acceptance`
 - (no process): `adapters::tests::project_rollup`
+- (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `gateway::tests::continuity_get`
 
@@ -11588,18 +11624,6 @@ written by:
 - (no process): `gateway::tests::mcp_gateway`
 
 executed by:
-
-### `private.cross_business_reference_sources`
-read by:
-
-written by:
-
-executed by:
-- process(cargo-xtask): `adapters::read_materialize`
-- process(humaux-gateway): `adapters::read_materialize`
-- process(humaux-maintenance): `adapters::read_materialize`
-- process(humaux-private-worker): `adapters::read_materialize`
-- process(humaux-retrieval-worker): `adapters::read_materialize`
 
 ### `private.curation_candidate_targets`
 read by:
@@ -12287,6 +12311,11 @@ written by:
 
 executed by:
 - (no process): `adapters::tests::project_tree`
+- process(cargo-xtask): `adapters::read_materialize`
+- process(humaux-gateway): `adapters::read_materialize`
+- process(humaux-maintenance): `adapters::read_materialize`
+- process(humaux-private-worker): `adapters::read_materialize`
+- process(humaux-retrieval-worker): `adapters::read_materialize`
 
 ### `private.guard_erased_evidence_anchor`
 read by:
@@ -12512,9 +12541,14 @@ read by:
 - (no process): `adapters::tests::facet_contract`
 - (no process): `adapters::tests::project_tree`
 - (no process): `gateway::tests::mcp_gateway`
+- process(cargo-xtask): `adapters::read_materialize`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::applicability_repo`
+- process(humaux-gateway): `adapters::read_materialize`
+- process(humaux-maintenance): `adapters::read_materialize`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::read_materialize`
+- process(humaux-retrieval-worker): `adapters::read_materialize`
 
 written by:
 - (no process): `adapters::tests::applicability`
@@ -12872,6 +12906,7 @@ read by:
 - (no process): `public-pool::tests::mechanism_observation`
 - (no process): `testkit::tests::metrics::retrieval_completeness_total`
 - process(cargo-xtask): `adapters::affect_repo`
+- process(cargo-xtask): `adapters::attribution_repo`
 - process(cargo-xtask): `adapters::consolidation_reasoner`
 - process(cargo-xtask): `adapters::context_repo`
 - process(cargo-xtask): `adapters::contribution_entry_repo`
@@ -12891,6 +12926,7 @@ read by:
 - process(humaux-consolidation-worker): `adapters::postgres`
 - process(humaux-gateway): `adapters::affect_repo`
 - process(humaux-gateway): `adapters::applicability_repo`
+- process(humaux-gateway): `adapters::attribution_repo`
 - process(humaux-gateway): `adapters::consolidation_reasoner`
 - process(humaux-gateway): `adapters::context_repo`
 - process(humaux-gateway): `adapters::continuity_read`
@@ -12910,6 +12946,7 @@ read by:
 - process(humaux-gateway): `domain::context`
 - process(humaux-gateway): `gateway::mcp_application`
 - process(humaux-maintenance): `adapters::affect_repo`
+- process(humaux-maintenance): `adapters::attribution_repo`
 - process(humaux-maintenance): `adapters::consolidation_reasoner`
 - process(humaux-maintenance): `adapters::context_repo`
 - process(humaux-maintenance): `adapters::contribution_entry_repo`
@@ -12929,6 +12966,7 @@ read by:
 - process(humaux-maintenance): `domain::context`
 - process(humaux-maintenance): `maintenance::rls_check`
 - process(humaux-private-worker): `adapters::affect_repo`
+- process(humaux-private-worker): `adapters::attribution_repo`
 - process(humaux-private-worker): `adapters::consolidation_reasoner`
 - process(humaux-private-worker): `adapters::context_repo`
 - process(humaux-private-worker): `adapters::contribution_entry_repo`
@@ -12945,6 +12983,7 @@ read by:
 - process(humaux-private-worker): `domain::context`
 - process(humaux-public-worker): `adapters::postgres`
 - process(humaux-retrieval-worker): `adapters::affect_repo`
+- process(humaux-retrieval-worker): `adapters::attribution_repo`
 - process(humaux-retrieval-worker): `adapters::consolidation_reasoner`
 - process(humaux-retrieval-worker): `adapters::context_repo`
 - process(humaux-retrieval-worker): `adapters::contribution_entry_repo`
@@ -13303,11 +13342,16 @@ executed by:
 - (no process): `adapters::tests::coord_rls`
 - (no process): `adapters::tests::project_tree`
 - process(cargo-xtask): `adapters::attribution_repo`
+- process(cargo-xtask): `adapters::read_materialize`
 - process(humaux-gateway): `adapters::applicability_repo`
 - process(humaux-gateway): `adapters::attribution_repo`
+- process(humaux-gateway): `adapters::read_materialize`
 - process(humaux-maintenance): `adapters::attribution_repo`
+- process(humaux-maintenance): `adapters::read_materialize`
 - process(humaux-private-worker): `adapters::attribution_repo`
+- process(humaux-private-worker): `adapters::read_materialize`
 - process(humaux-retrieval-worker): `adapters::attribution_repo`
+- process(humaux-retrieval-worker): `adapters::read_materialize`
 
 ### `private.project_facets`
 read by:
@@ -13335,17 +13379,22 @@ executed by:
 ### `private.project_subject_relations`
 read by:
 - (no process): `adapters::tests::relation_kernel`
+- process(cargo-xtask): `adapters::attribution_repo`
 - process(cargo-xtask): `adapters::read_materialize`
 - process(cargo-xtask): `adapters::relation_repo`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-gateway): `adapters::applicability_repo`
+- process(humaux-gateway): `adapters::attribution_repo`
 - process(humaux-gateway): `adapters::read_materialize`
 - process(humaux-gateway): `adapters::relation_repo`
+- process(humaux-maintenance): `adapters::attribution_repo`
 - process(humaux-maintenance): `adapters::read_materialize`
 - process(humaux-maintenance): `adapters::relation_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::attribution_repo`
 - process(humaux-private-worker): `adapters::read_materialize`
 - process(humaux-private-worker): `adapters::relation_repo`
+- process(humaux-retrieval-worker): `adapters::attribution_repo`
 - process(humaux-retrieval-worker): `adapters::read_materialize`
 - process(humaux-retrieval-worker): `adapters::relation_repo`
 
@@ -13434,6 +13483,7 @@ executed by:
 - (no process): `adapters::tests::continuity_publish`
 - (no process): `adapters::tests::project_continuity_0136`
 - (no process): `adapters::tests::project_continuity_read_0137`
+- (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::support::continuity_0137_fixture`
 - (no process): `gateway::tests::continuity_get`
 - (no process): `gateway::tests::cross_tenant_canary`
@@ -13471,13 +13521,18 @@ written by:
 
 executed by:
 - (no process): `adapters::tests::project_continuity_read_0137_acceptance`
+- process(cargo-xtask): `adapters::attribution_repo`
 - process(cargo-xtask): `maintenance::migrate`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(cargo-xtask): `xtask::architecture_check`
+- process(humaux-gateway): `adapters::attribution_repo`
 - process(humaux-gateway): `adapters::continuity_read`
 - process(humaux-gateway): `adapters::continuity_repo`
+- process(humaux-maintenance): `adapters::attribution_repo`
 - process(humaux-maintenance): `maintenance::migrate`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::attribution_repo`
+- process(humaux-retrieval-worker): `adapters::attribution_repo`
 
 ### `private.read_project_rollup`
 read by:
@@ -13746,16 +13801,21 @@ executed by:
 ### `private.subject_relations`
 read by:
 - (no process): `adapters::tests::relation_kernel`
+- process(cargo-xtask): `adapters::attribution_repo`
 - process(cargo-xtask): `adapters::read_materialize`
 - process(cargo-xtask): `adapters::relation_repo`
 - process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-gateway): `adapters::attribution_repo`
 - process(humaux-gateway): `adapters::read_materialize`
 - process(humaux-gateway): `adapters::relation_repo`
+- process(humaux-maintenance): `adapters::attribution_repo`
 - process(humaux-maintenance): `adapters::read_materialize`
 - process(humaux-maintenance): `adapters::relation_repo`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::attribution_repo`
 - process(humaux-private-worker): `adapters::read_materialize`
 - process(humaux-private-worker): `adapters::relation_repo`
+- process(humaux-retrieval-worker): `adapters::attribution_repo`
 - process(humaux-retrieval-worker): `adapters::read_materialize`
 - process(humaux-retrieval-worker): `adapters::relation_repo`
 
@@ -13799,14 +13859,19 @@ executed by:
 
 ### `private.subjects`
 read by:
+- process(cargo-xtask): `adapters::attribution_repo`
 - process(cargo-xtask): `adapters::read_materialize`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(cargo-xtask): `xtask::architecture_check`
 - process(humaux-gateway): `adapters::applicability_repo`
+- process(humaux-gateway): `adapters::attribution_repo`
 - process(humaux-gateway): `adapters::read_materialize`
+- process(humaux-maintenance): `adapters::attribution_repo`
 - process(humaux-maintenance): `adapters::read_materialize`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-private-worker): `adapters::attribution_repo`
 - process(humaux-private-worker): `adapters::read_materialize`
+- process(humaux-retrieval-worker): `adapters::attribution_repo`
 - process(humaux-retrieval-worker): `adapters::read_materialize`
 
 written by:
@@ -23860,9 +23925,9 @@ default run:
 - `bins/admin/src/probe.rs:11` [table-undeclared] (file) — the table names here are probe names, refusal text and scan-scope labels; the
 - `bins/admin/tests/probes.rs:20` [table-undeclared] (file) — public.* names are the refusal objects the probes must name; no SQL reads them
 - `bins/consolidation-worker/Cargo.toml:82` [cargo-usedby] (line) — no code in this crate imports axum; referenced only in a
-- `bins/gateway/src/bootstrap.rs:4709` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
-- `bins/gateway/src/bootstrap.rs:4714` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
-- `bins/gateway/src/bootstrap.rs:4719` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
+- `bins/gateway/src/bootstrap.rs:4720` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
+- `bins/gateway/src/bootstrap.rs:4725` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
+- `bins/gateway/src/bootstrap.rs:4730` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
 - `bins/maintenance/src/deploy_check.rs:18` [env-undeclared] (file) — the HUMAUX_* names here are checked in values files, compose documents and container
 - `crates/adapters/src/email/test_double.rs:7` [table-undeclared] (file) — panic message text names ops.email_outbox for diagnostics only, no DB access here
 - `crates/adapters/tests/contribution_execution_repo.rs:38` [table-write] (line) — static source-text guard; no DB connection

@@ -1,5 +1,5 @@
 //! `adapters::tests::project_tree` — M18 project-move gates (G-M18-4, G-M18-5) and the 0281 channel-facet preservation proof, on the exact doors and the Rust adapter.
-//! Depends-on: crates=[async-trait, humaux-adapters, humaux-application, humaux-domain, humaux-projection, humaux-retrieval, humaux-testkit, postgres, serde_json, sqlx, tokio, toml, uuid]; services=[PostgreSQL(owner) r=[control.audit_events, coord.task_runs, ops.commit_seq_seq, private.evidence_objects, private.continuity_projects, private.memory_applicability, private.memory_records, private.project_facets] w=[control.api_keys, control.memberships, control.private_reasoning_domains, control.sessions, control.tenants, control.users, control.workspace_memberships, control.workspaces, coord.task_customer_bindings, coord.task_runs, coord.tasks, ops.outbox, private.continuity_projects, private.cross_business_pair_policy, private.evidence_edges, private.evidence_objects, private.evidence_subjects, private.memory_applicability, private.memory_evidence, private.memory_projects, private.memory_records, private.memory_subjects, private.project_facets, private.project_subject_relations, private.subject_roles, private.subjects, projection.private_memory_points, projection.stream_checkpoints, projection.stream_log], PostgreSQL(role_gateway) x=[private.explicit_experience_sources, private.project_ancestors, private.project_move, private.project_subtree, private.read_project_rollup, private.set_cross_business_pair_policy, private.set_project_channel]]; env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::affect_repo, adapters::attribution_repo, adapters::coord_tree_repo, adapters::memory_repo, adapters::postgres, adapters::retrieve, adapters::tests::support::project_tree_fixture, adapters::tests::support::throwaway_db, adapters::tests::support::token_keys, application::recall_read, application::retrieve, domain::continuity, domain::error, domain::identity, domain::ids, domain::project_tree, humaux-testkit, projection::dense, projection::serving, retrieval::request]
+//! Depends-on: crates=[async-trait, humaux-adapters, humaux-application, humaux-domain, humaux-projection, humaux-retrieval, humaux-testkit, postgres, serde_json, sqlx, tokio, toml, uuid]; services=[PostgreSQL(owner) r=[control.audit_events, coord.task_runs, ops.commit_seq_seq, private.evidence_objects, private.continuity_projects, private.memory_applicability, private.memory_records, private.project_facets] w=[control.api_keys, control.memberships, control.private_reasoning_domains, control.sessions, control.tenants, control.users, control.workspace_memberships, control.workspaces, coord.task_customer_bindings, coord.task_runs, coord.tasks, ops.outbox, private.continuity_facet_slots, private.continuity_projects, private.cross_business_pair_policy, private.evidence_edges, private.evidence_objects, private.evidence_subjects, private.memory_applicability, private.memory_evidence, private.memory_projects, private.memory_records, private.memory_subjects, private.project_facets, private.project_subject_relations, private.subject_roles, private.subjects, projection.private_memory_points, projection.stream_checkpoints, projection.stream_log], PostgreSQL(role_gateway) x=[private.explicit_experience_sources, private.project_ancestors, private.project_move, private.project_subtree, private.publish_continuity_facet, private.read_project_rollup, private.set_cross_business_pair_policy, private.set_project_channel]]; env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::affect_repo, adapters::attribution_repo, adapters::coord_tree_repo, adapters::memory_repo, adapters::postgres, adapters::read_materialize, adapters::retrieve, adapters::tests::support::project_tree_fixture, adapters::tests::support::throwaway_db, adapters::tests::support::token_keys, application::recall_read, application::retrieve, domain::continuity, domain::error, domain::identity, domain::ids, domain::project_tree, humaux-testkit, projection::dense, projection::serving, retrieval::request]
 //! Called-by: [cargo-test]
 //! Invariants: [§80.1 exact counts/sets; lock witnesses fix concurrency ordering; missing inputs fail]
 //! Spec: Baseline §30; §46.1; §78.2; §79.2; §80.1; ADR-0101
@@ -417,9 +417,10 @@ fn channel_backfill_and_head_robust_manifest() {
 
 mod cross_business_reference {
     use humaux_adapters::affect_repo::RECALL_AFFECT_READER;
-    use humaux_adapters::attribution_repo::RECALL_PROJECT_READER;
+    use humaux_adapters::attribution_repo::{EXPERIENCE_SOURCE_READER, RECALL_PROJECT_READER};
     use humaux_adapters::memory_repo::CANONICAL_TEXT_READER;
     use humaux_adapters::postgres::RuntimeDbPool;
+    use humaux_adapters::read_materialize::PostgresExperienceReader;
     use humaux_adapters::retrieve::RecallStoreFactory;
     use humaux_application::recall_read::{
         BoxFuture, CrossBusinessCandidates, CrossBusinessIndexRoute, CrossBusinessIndexSearch,
@@ -442,7 +443,7 @@ mod cross_business_reference {
     use postgres::{Client, NoTls, error::SqlState};
     use sqlx::Connection;
     use std::{
-        collections::{BTreeMap, BTreeSet},
+        collections::{BTreeMap, BTreeSet, HashSet},
         sync::{Arc, Mutex},
         time::Duration,
     };
@@ -1100,24 +1101,45 @@ mod cross_business_reference {
                 task_id: w.b.task,
                 declared_subjects: &[],
             };
-            let candidates = assert_candidate_and_reference(&rt, &pool, &w, &forward);
-            assert_startup_excludes_cross_business(&rt, &pool, &mut owner, &w, &auth);
-            assert_customer_boundaries(&rt, &pool, &mut owner, &w, &auth);
+            assert_startup_requires_matching_approval(&rt, &pool, &mut owner, &w, &forward);
+            let fixtures = seed_explicit_experience(&mut owner, &w);
+            owner.execute(
+                "INSERT INTO private.continuity_facet_slots (tenant_id,workspace_id,project_id,facet_kind)
+                 VALUES ($1,$2,$3,'CODE')",
+                &[&w.tenant, &w.workspace, &w.a.project],
+            ).unwrap();
+            publish_technical_facet(&mut gateway, &w, fixtures.reference);
+            let reader = PostgresExperienceReader::new(&pool, EXPERIENCE_SOURCE_READER);
+            let candidates = assert_candidate_and_reference(&rt, &reader, &w, &forward, &fixtures);
             assert_direction_and_stale_snapshot(
                 &rt,
-                &pool,
+                &reader,
                 &w,
                 &forward,
                 &mut gateway,
-                &candidates,
+                (&candidates, &fixtures),
             );
-            assert_unverifiable_and_revoked(&rt, &pool, &w, &forward, &mut gateway, &mut owner);
+            w.set_policy(&mut gateway, w.session, &"a".repeat(64), false)
+                .unwrap();
+            tombstone_explicit_source(&mut owner, &w, fixtures.parent);
+            let ranked = [fixtures.reference, fixtures.lesson];
+            let result = rt
+                .block_on(reader.read_ranked_references(&forward, &candidates, &ranked))
+                .unwrap();
+            assert_eq!(
+                result.len(),
+                1,
+                "erasure of an ancestor after candidate snapshot removes the derived reference"
+            );
+            assert!(result[0].excerpt.ends_with("unapproved lesson"));
+            assert_customer_boundaries(&rt, &reader, &mut owner, &w, &auth);
+            assert_unverifiable_and_revoked(&rt, &reader, &w, &forward, &mut gateway, &mut owner);
         });
     }
 
     fn assert_customer_boundaries(
         rt: &tokio::runtime::Runtime,
-        pool: &RuntimeDbPool,
+        pool: &PostgresExperienceReader<'_>,
         owner: &mut Client,
         w: &World,
         auth: &AuthorizationScope,
@@ -1149,7 +1171,7 @@ mod cross_business_reference {
         };
         let ids = [contaminated, w.a_practice];
         let candidates = rt
-            .block_on(pool.qualify_before_ranking(&lookup, &ids, &[]))
+            .block_on(pool.qualify_before_ranking(&lookup, &ids))
             .unwrap()
             .unwrap();
         assert!(
@@ -1168,135 +1190,171 @@ mod cross_business_reference {
             VALUES ($1,$2,$3,$4::uuid,ARRAY[$4::uuid],ARRAY[$4::uuid],$5,'OWNER_CONSOLE',1)",
             &[&w.tenant,&task,&w.b.project,&customer,&evidence]).unwrap();
         assert!(
-            rt.block_on(pool.read_ranked_references(&lookup, &candidates, &ids, &[]))
+            rt.block_on(pool.read_ranked_references(&lookup, &candidates, &ids))
                 .unwrap()
                 .is_empty(),
             "binding changed before final snapshot"
         );
+        let other = Uuid::now_v7();
+        owner.execute("INSERT INTO private.subjects (tenant_id,subject_id,kind,display_name) VALUES ($1,$2,'PERSON','Foreign customer')", &[&w.tenant, &other]).unwrap();
+        owner.execute("INSERT INTO private.subject_roles (tenant_id,subject_id,role) VALUES ($1,$2,'CUSTOMER')", &[&w.tenant, &other]).unwrap();
+        let tag = |owner: &mut Client, memory, subject| {
+            owner.execute("INSERT INTO private.memory_subjects (tenant_id,memory_id,subject_id,relation,source_kind,confidence_bp) VALUES ($1,$2,$3,'ABOUT','DECLARED',10000)", &[&w.tenant, &memory, &subject]).unwrap();
+        };
+        let ids = [w.overlap, w.decoy, contaminated];
+        let stale = rt
+            .block_on(pool.qualify_before_ranking(&lookup, &ids))
+            .unwrap()
+            .unwrap();
+        assert_eq!(stale.eligible_ids, HashSet::from(ids));
+        tag(owner, w.overlap, other);
+        tag(owner, w.decoy, customer);
+        tag(owner, w.decoy, other);
         let bound = rt
-            .block_on(pool.qualify_before_ranking(&lookup, &ids, &[]))
+            .block_on(pool.qualify_before_ranking(&lookup, &ids))
             .unwrap()
             .unwrap();
-        assert!(
-            bound.eligible_ids.is_empty(),
-            "bound unrelated tree cannot expose the verified source-business name"
-        );
-        owner.execute("INSERT INTO private.memory_subjects (tenant_id,memory_id,subject_id,relation,source_kind,confidence_bp) VALUES ($1,$2,$3,'ABOUT','DECLARED',10000)", &[&w.tenant, &w.overlap, &customer]).unwrap();
-        let legacy_ids = [w.overlap];
-        let legacy_candidates = rt
-            .block_on(pool.qualify_before_ranking(&lookup, &legacy_ids, &legacy_ids))
-            .unwrap()
-            .unwrap();
-        let legacy = rt
-            .block_on(pool.read_ranked_references(
-                &lookup,
-                &legacy_candidates,
-                &legacy_ids,
-                &legacy_ids,
-            ))
-            .unwrap();
-        assert_eq!(legacy[0].excerpt, "old lookup practice");
         assert_eq!(
-            legacy[0].source_business, None,
-            "customer-bound legacy source name stays masked"
+            bound.eligible_ids,
+            HashSet::from([contaminated]),
+            "foreign and mixed customers cannot rank"
         );
+        let results = rt
+            .block_on(pool.read_ranked_references(&lookup, &stale, &ids))
+            .unwrap();
+        assert_eq!(
+            results.len(),
+            1,
+            "foreign and mixed customers cannot materialize"
+        );
+        assert_eq!(results[0].excerpt, "customer-bearing practice");
+        assert_eq!(results[0].source_business, None);
+        assert_eq!(results[0].source_project, None);
+    }
+
+    fn publish_technical_facet(gateway: &mut Client, w: &World, memory: Uuid) {
+        let mut tx = gateway.transaction().unwrap();
+        tx.query_one(
+            "SELECT set_config('humaux.tenant_id',$1,true),set_config('humaux.workspace_id',$2,true),
+                    set_config('humaux.principal_id',$3,true),set_config('humaux.user_id',$4,true)",
+            &[&w.tenant.to_string(), &w.workspace.to_string(), &w.credential.to_string(), &w.owner.to_string()],
+        ).unwrap();
+        tx.query_one(
+            "SELECT facet_version_id FROM private.publish_continuity_facet(
+                 $1,$2,$3,$4,$5,'CODE',0,'CURRENT','{}',
+                 ARRAY[$6::uuid], ARRAY[(SELECT sha256(convert_to(content::text,'UTF8'))
+                                       FROM private.memory_records WHERE tenant_id=$1 AND memory_id=$6)],
+                 ARRAY[]::uuid[], ARRAY[]::bytea[])",
+            &[&w.tenant, &w.workspace, &w.a.project, &w.credential, &w.owner, &memory],
+        ).unwrap();
+        tx.commit().unwrap();
     }
 
     fn assert_candidate_and_reference(
         rt: &tokio::runtime::Runtime,
-        pool: &RuntimeDbPool,
+        pool: &PostgresExperienceReader<'_>,
         w: &World,
         forward: &CrossBusinessLookup<'_>,
+        fixtures: &ExperienceFixtures,
     ) -> CrossBusinessCandidates {
-        let legacy = [w.overlap];
-        let ids = [w.decoy, w.a_practice, w.overlap];
+        let ids = [
+            w.a_practice,
+            w.overlap,
+            fixtures.lesson,
+            fixtures.reference,
+            fixtures.same_business,
+            fixtures.current,
+        ];
         let candidates = rt
-            .block_on(pool.qualify_before_ranking(forward, &ids, &legacy))
+            .block_on(pool.qualify_before_ranking(forward, &ids))
             .unwrap()
             .unwrap();
-        assert!(
-            !candidates.eligible_ids.contains(&w.decoy),
-            "PG gate precedes both ranking caps"
-        );
-        let capped: Vec<_> = ids
-            .into_iter()
-            .filter(|id| candidates.eligible_ids.contains(id))
-            .take(1)
-            .collect();
         assert_eq!(
-            capped,
-            [w.a_practice],
-            "higher-ranked unproved decoy cannot consume cap"
+            candidates.eligible_ids,
+            HashSet::from([
+                w.a_practice,
+                w.overlap,
+                fixtures.lesson,
+                fixtures.reference,
+                fixtures.same_business
+            ])
         );
         let allowed = rt
-            .block_on(pool.read_ranked_references(
-                forward,
-                &candidates,
-                &[w.a_practice, w.overlap],
-                &legacy,
-            ))
+            .block_on(pool.read_ranked_references(forward, &candidates, &ids))
             .unwrap();
+        let claims: Vec<_> = allowed
+            .iter()
+            .map(|row| row.excerpt.lines().last().unwrap())
+            .collect();
         assert_eq!(
-            allowed.len(),
-            2,
-            "same-channel practice and the existing-contract overlap are both readable"
+            claims,
+            [
+                "verified practice A",
+                "old lookup practice",
+                "unapproved lesson",
+                "unapproved technical reference",
+                "unapproved same business"
+            ]
         );
-        assert_eq!(allowed[0].excerpt, "verified practice A");
-        assert_eq!(allowed[0].source_business.as_deref(), Some("Hearing aids"));
-        assert_eq!(allowed[0].verification, "未核验");
-        assert_eq!(allowed[1].excerpt, "old lookup practice");
-
+        assert_eq!(
+            allowed[1].excerpt,
+            "来源上下文 · 渠道：marketplace\nold lookup practice"
+        );
+        assert_eq!(allowed[1].source_project.as_deref(), Some("Hearing aids"));
+        assert_eq!(allowed[1].source_business.as_deref(), Some("Hearing aids"));
+        assert_eq!(allowed[1].verification, "未核验");
+        assert_eq!(
+            allowed[3].excerpt,
+            "来源上下文 · 渠道：marketplace · 领域：技术\nunapproved technical reference"
+        );
         candidates
     }
 
     fn assert_direction_and_stale_snapshot(
         rt: &tokio::runtime::Runtime,
-        pool: &RuntimeDbPool,
+        pool: &PostgresExperienceReader<'_>,
         w: &World,
         forward: &CrossBusinessLookup<'_>,
         gateway: &mut Client,
-        candidates: &CrossBusinessCandidates,
+        (candidates, fixtures): (&CrossBusinessCandidates, &ExperienceFixtures),
     ) {
         let reverse = CrossBusinessLookup {
             task_id: w.a.task,
             ..*forward
         };
-        let legacy = [w.overlap];
-        let ids = [w.decoy, w.a_practice, w.overlap];
+        let ids = [
+            w.a_practice,
+            w.overlap,
+            fixtures.lesson,
+            fixtures.reference,
+            fixtures.same_business,
+        ];
         w.set_policy(gateway, w.session, &"a".repeat(64), true)
             .unwrap();
-        let final_row3 = rt
-            .block_on(pool.read_ranked_references(forward, candidates, &[w.a_practice], &legacy))
+        let fresh = rt
+            .block_on(pool.read_ranked_references(forward, candidates, &ids))
             .unwrap();
-        assert!(
-            final_row3.is_empty(),
-            "final snapshot rejects previously eligible row after committed opt-out"
+        assert_eq!(
+            fresh.len(),
+            1,
+            "final snapshot removes all four cross-business rows after opt-out"
         );
-        let final_legacy = rt
-            .block_on(pool.read_ranked_references(forward, candidates, &legacy, &legacy))
-            .unwrap();
-        assert!(
-            final_legacy.is_empty(),
-            "final snapshot rejects the earlier-contract overlap"
-        );
+        assert_eq!(fresh[0].excerpt, "unapproved same business");
         let blocked = rt
-            .block_on(pool.qualify_before_ranking(forward, &ids, &legacy))
+            .block_on(pool.qualify_before_ranking(forward, &ids))
             .unwrap()
             .unwrap();
-        assert!(
-            !blocked.eligible_ids.contains(&w.overlap),
-            "earlier-contract overlap is filtered before either ranking cap"
-        );
-        assert!(
-            blocked.eligible_ids.is_empty(),
-            "forward opt-out filters both lanes"
+        assert_eq!(
+            blocked.eligible_ids,
+            HashSet::from([fixtures.same_business]),
+            "opt-out excludes cross-business rows before either ranking leg"
         );
         let reversed = rt
-            .block_on(pool.qualify_before_ranking(&reverse, &[w.b_practice], &[]))
+            .block_on(pool.qualify_before_ranking(&reverse, &[w.b_practice]))
             .unwrap()
             .unwrap();
         let reversed = rt
-            .block_on(pool.read_ranked_references(&reverse, &reversed, &[w.b_practice], &[]))
+            .block_on(pool.read_ranked_references(&reverse, &reversed, &[w.b_practice]))
             .unwrap();
         assert_eq!(
             reversed[0].source_business.as_deref(),
@@ -1304,7 +1362,7 @@ mod cross_business_reference {
             "reverse pair keeps its default"
         );
         let unrelated = rt
-            .block_on(pool.qualify_before_ranking(forward, &[w.unrelated], &[]))
+            .block_on(pool.qualify_before_ranking(forward, &[w.unrelated]))
             .unwrap()
             .unwrap();
         assert!(
@@ -1315,18 +1373,17 @@ mod cross_business_reference {
 
     fn assert_unverifiable_and_revoked(
         rt: &tokio::runtime::Runtime,
-        pool: &RuntimeDbPool,
+        pool: &PostgresExperienceReader<'_>,
         w: &World,
         forward: &CrossBusinessLookup<'_>,
         gateway: &mut Client,
         owner: &mut Client,
     ) {
-        let legacy = [w.overlap];
         let ids = [w.decoy, w.a_practice, w.overlap];
         w.set_policy(gateway, w.session, &"a".repeat(64), false)
             .unwrap();
         let open = rt
-            .block_on(pool.qualify_before_ranking(forward, &ids, &legacy))
+            .block_on(pool.qualify_before_ranking(forward, &ids))
             .unwrap()
             .unwrap();
         assert!(
@@ -1336,7 +1393,7 @@ mod cross_business_reference {
         owner.execute("UPDATE private.cross_business_pair_policy SET owner_session_id = $2 WHERE tenant_id = $1",
                 &[&w.tenant, &Uuid::now_v7()]).unwrap();
         let unverifiable = rt
-            .block_on(pool.qualify_before_ranking(forward, &ids, &legacy))
+            .block_on(pool.qualify_before_ranking(forward, &ids))
             .unwrap()
             .unwrap();
         assert!(
@@ -1344,7 +1401,7 @@ mod cross_business_reference {
             "unverifiable allow cannot take the missing-pair default"
         );
         assert!(
-            rt.block_on(pool.read_ranked_references(forward, &open, &ids, &legacy))
+            rt.block_on(pool.read_ranked_references(forward, &open, &ids))
                 .unwrap()
                 .is_empty(),
             "policy provenance lost before final snapshot is fail-closed"
@@ -1352,30 +1409,86 @@ mod cross_business_reference {
 
         w.set_policy(gateway, w.session, &"a".repeat(64), false)
             .unwrap();
+        owner
+            .execute(
+                "UPDATE control.api_keys SET scopes='{remember:write}' WHERE api_key_id=$1",
+                &[&w.credential],
+            )
+            .unwrap();
+        assert!(
+            rt.block_on(pool.read_ranked_references(forward, &open, &ids))
+                .unwrap()
+                .is_empty(),
+            "fresh snapshot rechecks context:read on the live credential"
+        );
+        owner
+            .execute(
+                "UPDATE control.api_keys SET scopes='{context:read}' WHERE api_key_id=$1",
+                &[&w.credential],
+            )
+            .unwrap();
         owner.execute("UPDATE control.workspace_memberships SET state='SUSPENDED' WHERE tenant_id=$1 AND user_id=$2",
                 &[&w.tenant,&w.owner]).unwrap();
         assert!(
-            rt.block_on(pool.read_ranked_references(forward, &open, &ids, &legacy))
+            rt.block_on(pool.read_ranked_references(forward, &open, &ids))
                 .unwrap()
                 .is_empty(),
             "fresh snapshot rechecks live workspace authorization"
         );
     }
 
-    fn assert_startup_excludes_cross_business(
+    fn assert_startup_requires_matching_approval(
         rt: &tokio::runtime::Runtime,
         pool: &RuntimeDbPool,
         owner: &mut Client,
         w: &World,
-        auth: &AuthorizationScope,
+        lookup: &CrossBusinessLookup<'_>,
     ) {
+        let auth = lookup.authorization;
+        let local = practice(
+            owner,
+            w.tenant,
+            w.b.project,
+            w.evidence,
+            "local practice",
+            false,
+        );
+        let wrong_channel = practice(
+            owner,
+            w.tenant,
+            w.a.project,
+            w.evidence,
+            "other channel approval",
+            true,
+        );
+        owner
+            .execute(
+                "UPDATE private.memory_applicability SET channel_key='marketplace' WHERE memory_id=$1",
+                &[&wrong_channel],
+            )
+            .unwrap();
         let project = RecallProjectContext {
             project_id: None,
             task_id: Some(w.b.task),
         };
-        for id in [w.a_practice, w.b_practice] {
+        for id in [w.decoy, w.a_practice, local, wrong_channel] {
             register_point(owner, w, id, id);
         }
+        let reader = PostgresExperienceReader::new(pool, EXPERIENCE_SOURCE_READER);
+        let ranked = [w.decoy];
+        let explicit = rt
+            .block_on(reader.qualify_before_ranking(lookup, &ranked))
+            .unwrap()
+            .unwrap();
+        let explicit = rt
+            .block_on(reader.read_ranked_references(lookup, &explicit, &ranked))
+            .unwrap();
+        assert!(
+            explicit
+                .iter()
+                .any(|hit| hit.excerpt.ends_with("unproved practice")),
+            "explicit lookup admits the unapproved practice: {explicit:?}"
+        );
         let hydration = (RecallStoreFactory::POSTGRES_QDRANT.hydration)(
             pool,
             RECALL_AFFECT_READER,
@@ -1403,11 +1516,23 @@ mod cross_business_reference {
                 &[],
             ))
             .unwrap();
-        assert_eq!(
-            automatic,
-            [w.b_practice],
-            "automatic candidate gate keeps same business and excludes cross-business even before opt-out"
+        assert!(
+            !automatic.contains(&w.decoy),
+            "R3 excludes that same unapproved practice"
         );
+        assert!(
+            automatic.contains(&local),
+            "R3 admits same business and channel without approval"
+        );
+        assert!(
+            automatic.contains(&w.a_practice),
+            "R3 admits the cross-business practice approved for the target channel"
+        );
+        assert!(
+            !automatic.contains(&wrong_channel),
+            "R3 excludes approval for another channel"
+        );
+        assert_eq!(automatic.len(), 2, "R3 returns each eligible point once");
     }
 
     fn register_point(owner: &mut Client, world: &World, point: Uuid, memory: Uuid) {
@@ -1587,7 +1712,7 @@ mod cross_business_reference {
 
     fn search_indexed(
         runtime: &tokio::runtime::Runtime,
-        pool: &RuntimeDbPool,
+        pool: &PostgresExperienceReader<'_>,
         world: &World,
         lookup: &CrossBusinessLookup<'_>,
         index: &RankedIndex,
@@ -1709,6 +1834,7 @@ mod cross_business_reference {
                 let runtime = tokio::runtime::Runtime::new().unwrap();
                 // dep: PostgreSQL(role_gateway) — exercise the production lookup adapter under RLS.
                 let pool = runtime.block_on(RuntimeDbPool::connect(&dsn)).unwrap();
+                let pool = PostgresExperienceReader::new(&pool, EXPERIENCE_SOURCE_READER);
                 let auth = AuthorizationScope::new(
                     TenantId(w.tenant),
                     PrincipalId(w.credential),
@@ -1744,7 +1870,11 @@ mod cross_business_reference {
                     ))
                 };
                 let first = qualify().unwrap().unwrap();
-                assert_eq!(read(&first).unwrap()[0].excerpt, "verified practice A");
+                assert!(
+                    read(&first).unwrap()[0]
+                        .excerpt
+                        .ends_with("\nverified practice A")
+                );
 
                 owner
                     .execute(
@@ -1782,7 +1912,7 @@ mod cross_business_reference {
                 let replacement = qualify().unwrap().unwrap();
                 assert_eq!(
                     read(&replacement).unwrap()[0].excerpt,
-                    "verified practice A"
+                    "来源上下文 · 渠道：dtc\nverified practice A"
                 );
             },
         );
@@ -1824,6 +1954,7 @@ mod cross_business_reference {
                 let runtime = tokio::runtime::Runtime::new().unwrap();
                 // dep: PostgreSQL(role_gateway) — lookup and overlay under the gateway's RLS.
                 let pool = runtime.block_on(RuntimeDbPool::connect(&dsn)).unwrap();
+                let pool = PostgresExperienceReader::new(&pool, EXPERIENCE_SOURCE_READER);
                 let auth = AuthorizationScope::new(
                     TenantId(w.tenant),
                     PrincipalId(w.credential),
@@ -1871,7 +2002,7 @@ mod cross_business_reference {
                 index.advance_checkpoint = None;
                 let results =
                     search_indexed(&runtime, &pool, &w, &lookup, &index, Some(&token)).unwrap();
-                assert_eq!(results[0].excerpt, "verified practice A");
+                assert!(results[0].excerpt.ends_with("\nverified practice A"));
 
                 owner
                     .execute(
@@ -1896,7 +2027,7 @@ mod cross_business_reference {
 
     fn assert_unserved_strict_lookup(
         runtime: &tokio::runtime::Runtime,
-        pool: &RuntimeDbPool,
+        pool: &PostgresExperienceReader<'_>,
         lookup: &CrossBusinessLookup<'_>,
         token: &str,
     ) {
@@ -1940,7 +2071,8 @@ mod cross_business_reference {
                 let mut owner = Client::connect(&db.dsn(), NoTls).unwrap();
                 let w = World::seed(&mut owner);
                 let [decoy, allowed, other] = std::array::from_fn(|_| Uuid::now_v7());
-                register_point(&mut owner, &w, decoy, w.decoy);
+                let fixtures = seed_explicit_experience(&mut owner, &w);
+                register_point(&mut owner, &w, decoy, fixtures.current);
                 register_point(&mut owner, &w, allowed, w.a_practice);
                 register_point(&mut owner, &w, other, w.unrelated);
                 let separator = if db.dsn().contains('?') { '&' } else { '?' };
@@ -1948,6 +2080,7 @@ mod cross_business_reference {
                 // dep: PostgreSQL(role_gateway) — the same pool used by the production reader.
                 let runtime = tokio::runtime::Runtime::new().unwrap();
                 let pool = runtime.block_on(RuntimeDbPool::connect(&dsn)).unwrap();
+                let pool = PostgresExperienceReader::new(&pool, EXPERIENCE_SOURCE_READER);
                 let auth = AuthorizationScope::new(
                     TenantId(w.tenant),
                     PrincipalId(w.credential),
@@ -1979,7 +2112,10 @@ mod cross_business_reference {
                     "sparse Top-1 ranks only eligible UUIDs"
                 );
                 assert_eq!(result.len(), 1, "eligible point survives both Top-1 legs");
-                assert_eq!(result[0].excerpt, "verified practice A");
+                assert_eq!(
+                    result[0].excerpt,
+                    "来源上下文 · 渠道：marketplace\nverified practice A"
+                );
                 assert_eq!(result[0].source_business.as_deref(), Some("Hearing aids"));
                 assert_eq!(result[0].verification, "未核验");
 
@@ -2006,7 +2142,7 @@ mod cross_business_reference {
                 index.published_policy = None;
                 let after_opt_out =
                     search_indexed(&runtime, &pool, &w, &lookup, &index, None).unwrap();
-                assert_eq!(after_opt_out[0].excerpt, "verified practice C");
+                assert!(after_opt_out[0].excerpt.ends_with("\nverified practice C"));
             },
         );
     }

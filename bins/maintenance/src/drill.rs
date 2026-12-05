@@ -54,7 +54,7 @@ use uuid::Uuid;
 
 use crate::backup::{self, NOT_OFFSITE_NOTICE, Pg, REPO_CLASS, STANZA};
 use crate::bootstrap::{self, DrillSource, RestoredDrill};
-use crate::{Args, Failure, Output, Result, env, env_parsed};
+use crate::{Args, ConnectMaintenancePool, Failure, Output, Result, env, env_parsed};
 
 const COMPOSE_FILE: &str = "HUMAUX_MAINTENANCE_DRILL_COMPOSE_FILE";
 const MIN_FREE_MEMORY: &str = "HUMAUX_MAINTENANCE_DRILL_MIN_FREE_MEMORY_BYTES";
@@ -557,6 +557,7 @@ fn destroy_stale() -> Result<Output> {
 pub(crate) async fn drill(
     args: &Args,
     connector: impl DrillPoolConnector<Pools = RestoredDrill>,
+    maintenance_pool: &impl ConnectMaintenancePool,
 ) -> Result<Output> {
     if args.0.iter().any(|a| a == "--destroy-stale") {
         return destroy_stale();
@@ -578,7 +579,7 @@ pub(crate) async fn drill(
             ),
         ));
     }
-    let source = bootstrap::drill_source().await?;
+    let source = bootstrap::drill_source(maintenance_pool).await?;
     let Some(set) = source
         .evidence()
         .newest_verified_set()
