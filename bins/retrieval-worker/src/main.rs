@@ -417,10 +417,7 @@ async fn readyz(connector: &impl ConnectRetrievalPool) -> Result<(), Outcome> {
 
 /// `--run-once` (`resident == false`: one pass, then exit — nothing claimable exits 0) and
 /// `--serve` (the same pass every poll interval until SIGTERM/SIGINT). ADR-0052 D-F.
-async fn projection_mode(
-    resident: bool,
-    factories: WorkerFactories<impl ConnectRetrievalPool>,
-) -> Result<(), Outcome> {
+async fn projection_mode(resident: bool, factories: WorkerFactories) -> Result<(), Outcome> {
     // ADR-0061 D-B: only the resident mode is scraped; a one-shot `--run-once` opens no listener.
     let _ops = if resident {
         Some(ops_listener(SERVE_METRICS_ADDR, "serve")?)
@@ -498,8 +495,8 @@ fn pass_line(o: &PassOutcome) -> String {
     )
 }
 
-struct WorkerRuntime<C> {
-    factories: WorkerFactories<C>,
+struct WorkerRuntime {
+    factories: WorkerFactories,
     dsn: String,
     dimension: u32,
     embedding_version: String,
@@ -511,7 +508,7 @@ struct WorkerRuntime<C> {
 }
 
 #[async_trait::async_trait]
-impl<C: ConnectRetrievalPool> ProjectionRuntimePort for WorkerRuntime<C> {
+impl ProjectionRuntimePort for WorkerRuntime {
     async fn connect(&self) -> Result<(Arc<dyn ProjectionWorkerPort>, FingerprintInputs), String> {
         let dsn = &self.dsn;
         // dep: PostgreSQL(role_retrieval_worker) — the projection runner's claim/settle pool
@@ -722,10 +719,10 @@ fn egress_processor_id() -> Result<ProcessorId, String> {
     Ok(ProcessorId(id))
 }
 
-struct WorkerFactories<C> {
+struct WorkerFactories {
     projection: <RetrievalWorkerDbPool as humaux_application::projection_execution::ProjectionWorkerFactory>::Constructor,
     embedding: provider_adapters::WorkerEmbeddingProviderFactory,
-    pool: C,
+    pool: RetrievalPoolConnector,
 }
 
 type EmbeddingBuild = (u32, provider_adapters::WorkerEmbeddingProviderFactory);
