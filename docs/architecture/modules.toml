@@ -262,7 +262,48 @@ profile = "humaux-maintenance/bin []"
 kind = "wiring-item"
 basis = "ADR-0139 U3; construct drill target"
 targets = [
+  { symbol = "humaux_adapters::retrieval_provisioning::drill_qdrant_face", definition = "crates/adapters/src/retrieval_provisioning.rs", facades = [], sites = ["body.s1.c0.n2:call"] },
   { symbol = "humaux_adapters::rebuild::WorkerLabel", definition = "crates/adapters/src/rebuild.rs", facades = ["humaux-maintenance@bin::bootstrap::WorkerLabel@bins/maintenance/src/bootstrap.rs"], sites = ["signature.c0.n1:type"] },
+]
+
+[[direction_wiring]]
+file = "bins/maintenance/src/bootstrap.rs"
+item = "bootstrap::Qdrant::activation_port"
+profile = "humaux-maintenance/bin []"
+kind = "wiring-item"
+basis = "ADR-0139 U3; Bind activation to the owner pool and the same provisioning face."
+targets = [
+  { symbol = "humaux_adapters::retrieval_provisioning::workspace_activation_port", definition = "crates/adapters/src/retrieval_provisioning.rs", facades = [], sites = ["body.s1.c0.n1:call"] },
+]
+
+[[direction_wiring]]
+file = "bins/maintenance/src/bootstrap.rs"
+item = "bootstrap::qdrant"
+profile = "humaux-maintenance/bin []"
+kind = "wiring-item"
+basis = "ADR-0139 U3; Construct the provisioning face using the operator host, port and CIDR."
+targets = [
+  { symbol = "humaux_adapters::retrieval_provisioning::provisioning_qdrant_face", definition = "crates/adapters/src/retrieval_provisioning.rs", facades = [], sites = ["body.s1.c0.n1:call"] },
+]
+
+[[direction_wiring]]
+file = "bins/maintenance/src/bootstrap.rs"
+item = "bootstrap::reasoning_routes"
+profile = "humaux-maintenance/bin []"
+kind = "wiring-item"
+basis = "ADR-0139 U3; Inject the reasoning route port bound to the owner pool."
+targets = [
+  { symbol = "humaux_adapters::reasoning_route_onboarding::operator_route_port", definition = "crates/adapters/src/reasoning_route_onboarding.rs", facades = [], sites = ["body.s1.c0.n1:call"] },
+]
+
+[[direction_wiring]]
+file = "bins/maintenance/src/bootstrap.rs"
+item = "bootstrap::DrillTarget::closed_pass"
+profile = "humaux-maintenance/bin []"
+kind = "wiring-item"
+basis = "ADR-0139 U3; Build closed recovery inputs from the single-use restored pool and pinned scanner."
+targets = [
+  { symbol = "humaux_adapters::rebuild::drill_recovery_inputs", definition = "crates/adapters/src/rebuild.rs", facades = [], sites = ["body.s2.c0.n1:call"] },
 ]
 
 [[direction_wiring]]

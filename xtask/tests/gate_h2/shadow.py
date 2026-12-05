@@ -30,9 +30,14 @@ BASELINE = {
         ["bins/gateway/src/bootstrap.rs","bootstrap::build_semantic_recall_runtime","humaux_gateway/lib []","body.s6.c0.n2","call"],
         ["bins/gateway/src/bootstrap.rs","bootstrap::build_semantic_recall_runtime","humaux_gateway/lib []","body.s7.s1.c1.n3","call"],
         ["bins/gateway/src/bootstrap.rs","bootstrap::build_semantic_recall_runtime","humaux_gateway/lib []","body.s9.c0.n2","call"],
+        ["bins/maintenance/src/bootstrap.rs","bootstrap::DrillTarget::closed_pass","humaux-maintenance/bin []","body.s2.c0.n1","call"],
+        ["bins/maintenance/src/bootstrap.rs","bootstrap::Qdrant::activation_port","humaux-maintenance/bin []","body.s1.c0.n1","call"],
+        ["bins/maintenance/src/bootstrap.rs","bootstrap::drill_target","humaux-maintenance/bin []","body.s1.c0.n2","call"],
         ["bins/maintenance/src/bootstrap.rs","bootstrap::drill_tenant_catalog","humaux-maintenance/bin []","body.s1.c0.n1","call"],
         ["bins/maintenance/src/bootstrap.rs","bootstrap::maintenance_serve","humaux-maintenance/bin []","body.s1.c0.n1","call"],
         ["bins/maintenance/src/bootstrap.rs","bootstrap::partition_retention","humaux-maintenance/bin []","body.s1.c0.n1","call"],
+        ["bins/maintenance/src/bootstrap.rs","bootstrap::qdrant","humaux-maintenance/bin []","body.s1.c0.n1","call"],
+        ["bins/maintenance/src/bootstrap.rs","bootstrap::reasoning_routes","humaux-maintenance/bin []","body.s1.c0.n1","call"],
         ["bins/maintenance/src/rebuild_cli.rs","rebuild_cli::wiring","humaux-maintenance/bin []","body.s3.c0.n2","call"],
         ["bins/maintenance/src/serve.rs","serve::connect_pool","humaux-maintenance/bin []","body.s3.c0.n1","call"],
         ["bins/private-worker/src/bootstrap.rs","bootstrap::dns_resolver","humaux_private_worker/lib []","body.s1.c0.n1","call"],
@@ -510,6 +515,26 @@ def legacy_use(symbol, row, site, kind, assemblies):
     return symbol == "humaux_adapters::postgres::load_pool_settings"
 
 
+def maintenance_factory_use(row, key):
+    file, item, profile, _, kind = key
+    if (file, profile, kind) != ("bins/maintenance/src/bootstrap.rs", "humaux-maintenance/bin []", "call"):
+        return False
+    native = row["native"]
+    if native[24] != "-":
+        return False
+    match item, row["registration_symbol"]:
+        case "bootstrap::Qdrant::activation_port", "humaux_adapters::retrieval_provisioning::workspace_activation_port":
+            return native[30] == native[0] and native[35] == "humaux_application::operator_provisioning::WorkspaceActivationPort"
+        case "bootstrap::reasoning_routes", "humaux_adapters::reasoning_route_onboarding::operator_route_port":
+            return native[30] == native[0] and native[35] == "humaux_application::reasoning_route_admin::ReasoningRoutePort"
+        case ("bootstrap::qdrant", "humaux_adapters::retrieval_provisioning::provisioning_qdrant_face") | (
+                "bootstrap::drill_target", "humaux_adapters::retrieval_provisioning::drill_qdrant_face"):
+            return native[59] == "core::result::Result<humaux_adapters::retrieval_provisioning::QdrantFace>"
+        case "bootstrap::DrillTarget::closed_pass", "humaux_adapters::rebuild::drill_recovery_inputs":
+            return native[59] == "core::result::Result<humaux_adapters::rebuild::ClosedDeps>"
+    return False
+
+
 def certify(row, site, registrations, assemblies, h3d=None):
     policy_site = h4_policy_site(site)
     if not registrations:
@@ -526,7 +551,9 @@ def certify(row, site, registrations, assemblies, h3d=None):
                        and proof["chain"][0] == h3d_location(row))
         guard_factory = (symbol in H3C_FACTORY_TYPES and site["usage"][0]
                          and entry["kind"] == "WiringItem" and all(h3c_checks(row).values()))
-        legal_use = (guard_factory or legacy_use(symbol, row, site, entry["kind"], assemblies)
+        maintenance_factory = (entry["kind"] == "WiringItem" and site["usage"][0]
+                               and maintenance_factory_use(row, site["key"]))
+        legal_use = (guard_factory or maintenance_factory or legacy_use(symbol, row, site, entry["kind"], assemblies)
                      or native_use(row, site, entry["kind"]) or async_serve)
         if policy_site:
             policy, sink = policy_site
