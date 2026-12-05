@@ -589,7 +589,7 @@ impl GatewayBootstrap {
                 Ok((key, value))
             })
             .collect::<Result<BTreeMap<_, _>, BootstrapError>>()?;
-        Self::from_raw(raw)
+        Self::from_raw(raw).and_then(Self::check_listener_profile)
     }
 
     /// Connects the checked `role_gateway` pool, then constructs the existing
@@ -620,7 +620,7 @@ impl GatewayBootstrap {
         let invalid_catalog =
             |_| BootstrapError::new("canonical MCP catalog", "invalid embedded contract");
         let catalog = CanonicalCatalog::load().map_err(invalid_catalog)?;
-        let advertised = catalog.trusted_catalog().map_err(invalid_catalog)?;
+        let advertised = listener_catalog(&catalog).map_err(invalid_catalog)?;
         let positive_duration = |key| move |_| BootstrapError::new(key, "must be positive seconds");
         let mut application = GatewayMcpApplication::new_wired(
             catalog,
@@ -3120,6 +3120,37 @@ impl humaux_application::recall_read::ContextAssemblyReadPort for ContextRecallR
         )
         .await
     }
+}
+
+impl GatewayBootstrap {
+    fn check_listener_profile(self) -> Result<Self, BootstrapError> {
+        #[cfg(feature = "host-e2e-lookup")]
+        {
+            let issuer = self.oauth_http.as_ref().map(|oauth| oauth.issuer.as_str());
+            let db = self
+                .pg_dsn
+                .rsplit_once('@')
+                .map(|(_, destination)| destination);
+            if issuer != Some("http://127.0.0.1:18171")
+                || db != Some("127.0.0.1:5432/humaux_thread_host_e2e")
+            {
+                return Err(BootstrapError::new(
+                    "host-e2e-lookup",
+                    "requires the isolated Host E2E rig",
+                ));
+            }
+        }
+        Ok(self)
+    }
+}
+
+fn listener_catalog(
+    catalog: &CanonicalCatalog,
+) -> Result<humaux_protocol::mcp::TrustedMcpCatalog, ErrorCode> {
+    let advertised = catalog.trusted_catalog()?;
+    #[cfg(feature = "host-e2e-lookup")]
+    let advertised = advertised.with_lookup_witness()?;
+    Ok(advertised)
 }
 
 #[cfg(test)]

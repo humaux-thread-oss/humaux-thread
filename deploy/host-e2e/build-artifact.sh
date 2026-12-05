@@ -24,7 +24,10 @@ docker run --rm --platform linux/arm64 --memory 12g --memory-swap 12g --cpus 4 \
   -v "$stage/source:/src:ro" -v "$stage/target:/target" -v "$stage/bin:/out" -w /src \
   "$builder" sh -ec 'cargo build --release --locked --jobs 2 --target-dir /target \
     -p humaux-gateway -p humaux-private-worker -p xtask
-    cp /target/release/humaux-gateway /target/release/humaux-private-worker /target/release/xtask /out/'
+    cp /target/release/humaux-gateway /target/release/humaux-private-worker /target/release/xtask /out/
+    cargo build --release --locked --jobs 2 --target-dir /target \
+      -p humaux-gateway --features host-e2e-lookup
+    cp /target/release/humaux-gateway /out/humaux-gateway-lookup-witness'
 
 for binary in "$stage/bin/"*; do
   test "$(od -An -tx1 -j18 -N2 "$binary" | tr -d ' \n')" = b700

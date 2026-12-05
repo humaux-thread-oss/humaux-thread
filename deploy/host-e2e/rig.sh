@@ -23,12 +23,14 @@ if [[ "$mode" == init && $# == 1 ]]; then
   printf '%s\n' "$root"
   exit
 fi
-usage='usage: rig.sh init | up ROOT [--startup-fixture] | {smoke,code,down,clean} ROOT | crypto ROOT {test-sign,verify}'
+usage='usage: rig.sh init | up ROOT [--startup-fixture|--lookup-witness] | {smoke,code,lookup-receipts,down,clean} ROOT | crypto ROOT {test-sign,verify}'
 startup_fixture=false
+lookup_witness=false
 if [[ "$mode" == crypto ]]; then
   [[ $# == 3 && ( "$3" == test-sign || "$3" == verify ) ]] || fail "$usage"
-elif [[ "$mode" == up && $# == 3 && "$3" == --startup-fixture ]]; then
+elif [[ "$mode" == up && $# == 3 && ( "$3" == --startup-fixture || "$3" == --lookup-witness ) ]]; then
   startup_fixture=true
+  if [[ "$3" == --lookup-witness ]]; then lookup_witness=true; fi
 else
   [[ $# == 2 ]] || fail "$usage"
 fi
@@ -53,6 +55,17 @@ compose_files=(-f deploy/host-e2e/compose.yml)
 if [[ "$startup_fixture" == true || -d "$root/startup-fixture" ]]; then
   compose_files+=(-f deploy/host-e2e/startup-fixture.compose.yml)
 fi
+if [[ "$lookup_witness" == true || -f "$root/lookup-witness" ]]; then
+  overlay="$root/lookup-witness.compose.yml"
+  [[ ! -L "$overlay" ]] || fail 'Invalid lookup witness overlay'
+  cat > "$overlay" <<'YAML'
+services:
+  gateway:
+    tmpfs:
+      - /lookup-witness:uid=10101,gid=10101,mode=0700
+YAML
+  compose_files+=(-f "$overlay")
+fi
 compose() {
   env -u RIG_PG_PASSWORD -u RIG_PEPPER -u RIG_TOKEN_KEY -u RIG_AUTH_KEY -u RIG_CODE_PEPPER \
     -u RIG_DOMAIN "${engine[@]}" compose --env-file "$envfile" \
@@ -66,6 +79,12 @@ uuid() { [[ "$1" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 case "$mode" in
   up)
     [[ "$startup_fixture" == true || ! -d "$root/startup-fixture" ]] || fail 'Use --startup-fixture for this rig'
+    [[ ! -e "$root/lookup-witness" || "$lookup_witness" == true ]] || fail 'Use --lookup-witness for this rig'
+    if [[ "$lookup_witness" == true ]]; then
+      [[ -e "$root/lookup-witness" || ! -e "$root/seed.started" ]] || fail 'Use a fresh rig for lookup'
+      python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 18171))'
+      touch "$root/lookup-witness"
+    fi
     test "$("${engine[@]}" info --format '{{.Architecture}}')" = aarch64
     sha=$(git rev-parse HEAD)
     [[ "$(cat "$root/artifact/SOURCE_SHA")" == "$sha" ]] || fail 'Artifact SHA differs from checkout HEAD'
@@ -77,7 +96,11 @@ case "$mode" in
     mkdir -p "$root/bin"
     for binary in humaux-gateway humaux-private-worker xtask; do
       file=$(mktemp "$root/bin/.binary.XXXXXXXX")
-      tar -xOzf "$archive" "bin/$binary" > "$file"
+      archived_binary=$binary
+      if [[ "$lookup_witness" == true && "$binary" == humaux-gateway ]]; then
+        archived_binary=humaux-gateway-lookup-witness
+      fi
+      tar -xOzf "$archive" "bin/$archived_binary" > "$file"
       [[ "$(od -An -tx1 -j18 -N2 "$file" | tr -d ' \n')" == b700 ]] || fail "Invalid ARM64 binary: $binary"
       chmod 0755 "$file"
       [[ ! -d "$root/bin/$binary" ]] || fail "Invalid binary path: $binary"
@@ -117,13 +140,22 @@ case "$mode" in
         domain=$(sed -n 's/^RIG_DOMAIN=//p' "$envfile")
         uuid "$workspace" && uuid "$domain" || fail 'Unexpected startup fixture IDs'
         compose exec -T postgres psql -U postgres -d humaux_thread_host_e2e -XqAt -v ON_ERROR_STOP=1 \
-          -v workspace="$workspace" -v reasoning_domain="$domain" \
+          -v workspace="$workspace" -v reasoning_domain="$domain" -v lookup="$lookup_witness" \
           < deploy/host-e2e/startup-fixture.sql > "$root/startup-seed.json"
         chmod 0444 "$root/startup-seed.json"
         mv "$root/startup-seed.json" "$fixture/seed.json"
       fi
       [[ ! -L "$fixture" && ! -L "$fixture/seed.json" ]] || fail 'Invalid startup fixture directory'
       compose up --wait --wait-timeout 35 startup-fixture
+      if [[ "$lookup_witness" == true && ! -f "$fixture/sparse-coverage.json" ]]; then
+        sparse_count=$(compose exec -T startup-fixture python -B - --seed-sparse \
+          < deploy/host-e2e/lookup_witness.py)
+        [[ "$sparse_count" == 2 ]] || fail 'Expected both fixture points to have BM25 vectors'
+        compose exec -T postgres psql -U postgres -d humaux_thread_host_e2e -XqAt -v ON_ERROR_STOP=1 \
+          -v workspace="$(cat "$root/workspace")" -v finish_sparse=1 -v sparse_count="$sparse_count" \
+          < deploy/host-e2e/startup-fixture.sql > "$root/sparse-coverage.json"
+        mv "$root/sparse-coverage.json" "$fixture/sparse-coverage.json"
+      fi
     fi
     pg=$(compose ps -q postgres)
     ip=$("${engine[@]}" inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$pg")
@@ -150,6 +182,31 @@ case "$mode" in
     uuid "$user" || fail 'Invalid synthetic user ID'
     query "SELECT payload->>'code' FROM ops.email_outbox WHERE user_id='$user'
       ORDER BY created_at DESC LIMIT 1"
+    ;;
+  lookup-receipts)
+    [[ -f "$root/lookup-witness" ]] || fail 'Requires the lookup witness rig'
+    gateway=$(compose ps -q gateway)
+    [[ "$gateway" =~ ^[0-9a-f]{12,64}$ ]] || fail 'Lookup gateway is unavailable'
+    fixture=$(compose ps -q startup-fixture)
+    [[ "$fixture" =~ ^[0-9a-f]{12,64}$ ]] || fail 'Lookup fixture is unavailable'
+    reader=$("${engine[@]}" inspect --format '{{.Image}}' "$fixture")
+    [[ "$reader" =~ ^sha256:[0-9a-f]{64}$ ]] || fail 'Lookup receipt reader image is unavailable'
+    # Docker cp cannot export tmpfs. The Gateway UID can read its mounted receipts via /proc.
+    "${engine[@]}" run --rm --pull=never --read-only --network none --pid "container:$gateway" \
+      --user 10101:10101 --cap-drop ALL --security-opt no-new-privileges=true -i "$reader" python -B - <<'PY'
+import json
+from pathlib import Path
+import stat
+from uuid import UUID
+
+for path in sorted(Path("/proc/1/root/lookup-witness").iterdir()):
+    if path.suffix != ".json" or str(UUID(path.stem)) != path.stem or not stat.S_ISREG(path.lstat().st_mode):
+        raise ValueError("Unexpected lookup receipt file")
+    receipt = json.loads(path.read_bytes())
+    if receipt["request_id"] != path.stem:
+        raise ValueError("Lookup receipt identifier differs")
+    print(json.dumps(receipt))
+PY
     ;;
   crypto) compose run --rm -T --no-deps tool startup-adapter-crypto "$3" ;;
   down) compose down ;;
