@@ -1641,7 +1641,9 @@ use crate::{
 use humaux_application::contribution_execution::{
     AssessmentCompletion, AssessmentCompletionEvidence, AssessmentCompletionValue,
     CandidateCompletionEvidence, ContributionDispatchResult, ContributionExecutionFailure,
-    ContributionExecutionPort, ContributionExecutionView, ContributionResponseView,
+    ContributionExecutionPort, ContributionExecutionRunnerConfig, ContributionExecutionUseCase,
+    ContributionExecutionView, ContributionJobLease as ContributionJobLeasePort,
+    ContributionResponseView, ContributionRouteHealth, ContributionRunOnceReport,
     CoverageCompletion, CoverageCompletionValue, ReservationDecision, SuccessfulCoverageReceipt,
 };
 impl ContributionExecutionView for ContributionExecutionRead {
@@ -1660,6 +1662,46 @@ impl ContributionResponseView for DispatchedContributionCall {
         self.binding()
     }
 }
+/// Wires contribution execution I/O to the bounded application use case.
+pub struct ContributionExecutionRunner<'a, 'provider, H, E> {
+    pool: &'a PrivateWorkerDbPool,
+    reasoner: &'a ContributionReasoner<'provider>,
+    scanner: &'a ContributionScanner,
+    config: ContributionExecutionRunnerConfig,
+    health: H,
+    error: std::marker::PhantomData<fn() -> E>,
+}
+impl<'a, 'provider, H, E> ContributionExecutionRunner<'a, 'provider, H, E>
+where
+    H: ContributionRouteHealth + From<&'a PrivateWorkerDbPool>,
+    E: From<<PrivateWorkerDbPool as ContributionJobLeasePort>::Error>
+        + From<ErrorCode>
+        + From<ContributionExecutionFailure<ContributionExecutionRepoError>>,
+{
+    pub fn new(
+        pool: &'a PrivateWorkerDbPool,
+        reasoner: &'a ContributionReasoner<'provider>,
+        scanner: &'a ContributionScanner,
+        config: ContributionExecutionRunnerConfig,
+    ) -> Result<Self, ErrorCode> {
+        config.validate()?;
+        Ok(Self {
+            pool,
+            reasoner,
+            scanner,
+            config,
+            health: H::from(pool),
+            error: std::marker::PhantomData,
+        })
+    }
+    pub async fn run_once(&self, tenant_id: Uuid) -> Result<ContributionRunOnceReport, E> {
+        let io = contribution_execution_io(self.pool, self.reasoner, self.scanner);
+        ContributionExecutionUseCase::new(&io, &self.health, self.config.clone())?
+            .run_once(self.pool, tenant_id)
+            .await
+    }
+}
+
 /// Production I/O wiring for the application-owned bounded contribution use case (ADR-0130 D2).
 pub struct ContributionExecutionIo<'a, 'provider> {
     pool: &'a PrivateWorkerDbPool,
@@ -1965,8 +2007,7 @@ impl ContributionExecutionPort for ContributionExecutionIo<'_, '_> {
     }
 }
 
-/// Wires sealed adapter capabilities without exporting their concrete wrapper to the worker.
-pub fn contribution_execution_io<'a, 'provider>(
+fn contribution_execution_io<'a, 'provider>(
     pool: &'a PrivateWorkerDbPool,
     reasoner: &'a ContributionReasoner<'provider>,
     scanner: &'a ContributionScanner,
