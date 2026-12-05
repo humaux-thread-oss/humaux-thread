@@ -386,7 +386,7 @@ fn q04_census_missing_object() {
     q04_census(
         "q04_census_missing_object",
         &Q04_STREAMS[..1],
-        CensusFault::None,
+        CensusFault::MissingObject,
     );
 }
 
@@ -395,7 +395,7 @@ fn q04_census_mixed_generation() {
     q04_census(
         "q04_census_mixed_generation",
         &Q04_STREAMS[1..2],
-        CensusFault::None,
+        CensusFault::MixedGeneration,
     );
 }
 
@@ -404,7 +404,7 @@ fn q04_census_same_count_wrong_locator() {
     q04_census(
         "q04_census_same_count_wrong_locator",
         &Q04_STREAMS[2..],
-        CensusFault::None,
+        CensusFault::WrongLocator,
     );
 }
 
