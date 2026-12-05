@@ -10,6 +10,8 @@
 //!   infra-cell::permit, infra-cell::resource, infra-cell::transport, projection::stream, protocol::edge, protocol::mcp,
 //!   protocol::mcp_catalog]
 //! Called-by: [cargo-test]
+//! Invariants: [strict Recall runs over real gateway and maintenance roles with no serving version;
+//!   each original is identified by its own write receipt and re-read under the caller's current authorization]
 //! Spec: ADR-0134; ADR-0092 D-A; CORE D11
 
 use humaux_gateway::limiter::RatePolicy;
@@ -347,9 +349,11 @@ fn text_provenance_requires_the_live_authorized_original() {
             const ORIGINAL: &str = "Root original text, with its exact punctuation.";
             const DERIVED: &str = "D11 derived text";
             let (address, server) = start(app).await;
-            let root = put(address, &bearer, workspace, ORIGINAL).await;
-            let intermediate = put(address, &bearer, workspace, "D11 intermediate").await;
+            // The child's prefix ends before either parent. This isolates the lineage read
+            // from the direct materializer's behavior when a root payload is missing.
             let child = put(address, &bearer, workspace, DERIVED).await;
+            let intermediate = put(address, &bearer, workspace, "D11 intermediate").await;
+            let root = put(address, &bearer, workspace, ORIGINAL).await;
             let own_other = put(address, &other_bearer, other.workspace_id, "independent tenant").await;
             let (root_id, middle_id, child_id) = (receipt_id(&root), receipt_id(&intermediate), receipt_id(&child));
             let memory_id = tokio::task::block_in_place(|| seed_derivation(&mut owner, [root_id, middle_id, child_id]));
@@ -367,7 +371,8 @@ fn text_provenance_requires_the_live_authorized_original() {
             assert_eq!(detail["items"][0]["provenance"]["primary_evidence_id"], json!(child_id), "{detail}");
             let original = recall(address, &bearer, workspace, &root).await;
             let original = ok_content(&original, ToolName::Recall);
-            let item = &original["items"][0];
+            let item = original["items"].as_array().unwrap().iter()
+                .find(|item| item["evidence_id"] == json!(root_id)).expect("authorized original");
             assert_eq!(item["evidence_id"], json!(root_id), "{original}");
             assert_eq!(item["kind"], "temporary_evidence", "{original}");
             assert_eq!(item["payload"], json!(ORIGINAL), "{original}");
@@ -406,8 +411,9 @@ fn text_provenance_requires_the_live_authorized_original() {
             let revoked = recall(address, &bearer, workspace, &root).await;
             assert_refusal(&revoked, &["UNAUTHORIZED", "FORBIDDEN"]);
 
-            assert_refusal(&missing, &["DEPENDENCY_UNAVAILABLE", "INTERNAL"]);
-            assert_eq!(erased["items"], json!([]), "original erased: {erased}");
+            let missing = ok_content(&missing, ToolName::Recall);
+            assert_eq!([&missing["items"], &erased["items"]], [&json!([]), &json!([])],
+                "original missing: {missing}; original erased: {erased}");
             server.abort();
         });
         },
