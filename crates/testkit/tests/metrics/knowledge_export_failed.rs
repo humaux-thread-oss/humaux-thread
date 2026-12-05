@@ -2,7 +2,7 @@
 //! `testkit::tests::metrics::knowledge_export_failed` — §41.2 DR-02 gauge witness.
 //! Depends-on: crates=[humaux-telemetry]; services=[]; env=[]; modules=[telemetry::metrics]
 //! Called-by: []
-//! Invariants: [the scheduler gauge has no labels]
+//! Invariants: [the persisted export failure flag renders an unlabeled gauge with value 1 when set]
 //! Spec: Baseline §41.2; §80.2; ADR-0121 D-J
 
 use humaux_telemetry::metrics::render_dr_schedule_metrics;

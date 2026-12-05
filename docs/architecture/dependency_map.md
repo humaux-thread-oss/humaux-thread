@@ -19285,6 +19285,7 @@ modules naming it:
 - `testkit::tests::metrics::data_disclosures_reserved_unfinalized`
 - `testkit::tests::metrics::degrade_total`
 - `testkit::tests::metrics::dns_pin_deferred_total`
+- `testkit::tests::metrics::dr_running_drift`
 - `testkit::tests::metrics::host_cpu_busy_ratio`
 - `testkit::tests::metrics::host_memory_available_bytes`
 - `testkit::tests::metrics::host_pressure_ratio`
@@ -19293,6 +19294,8 @@ modules naming it:
 - `testkit::tests::metrics::jobs_pending`
 - `testkit::tests::metrics::jobs_processing`
 - `testkit::tests::metrics::jobs_waiting_key`
+- `testkit::tests::metrics::knowledge_export_failed`
+- `testkit::tests::metrics::knowledge_export_last_verified_timestamp_seconds`
 - `testkit::tests::metrics::maintenance_task_rows_total`
 - `testkit::tests::metrics::maintenance_task_runs_total`
 - `testkit::tests::metrics::oldest_pending_age_seconds`
