@@ -302,7 +302,7 @@ fn uuid_flag(args: &Args, flag: &str) -> Result<Uuid> {
 }
 
 async fn pool(connector: &impl ConnectMaintenancePool) -> Result<MaintenanceDbPool> {
-    let dsn = env(MAINTENANCE_PG_DSN)?;
+    let dsn = env("DATABASE_URL").or_else(|_| env(MAINTENANCE_PG_DSN))?;
     // dep: PostgreSQL(role_maintenance) — the operator-write pool (§4.2)
     connector
         .cli(&dsn)

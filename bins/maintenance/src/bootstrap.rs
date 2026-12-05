@@ -56,7 +56,13 @@ pub(super) async fn connect_health_snapshot(
 ) -> Result<impl HealthSnapshotPort> {
     let dsn = crate::resident::with_statement_timeout(&env(MAINTENANCE_PG_DSN)?, interval);
     let pool = connector.health_snapshot(&dsn).await;
-    pool.map_err(|e| crate::Failure::Infra(format!("connect {MAINTENANCE_PG_DSN}: {e}")))
+    pool.map_err(|e| {
+        let source = match e {
+            humaux_adapters::postgres::PoolInitError::Connect(_) => "health connector",
+            _ => MAINTENANCE_PG_DSN,
+        };
+        crate::Failure::Infra(format!("connect {source}: {e}"))
+    })
 }
 
 pub(super) fn maintenance_serve(pool: &MaintenanceDbPool) -> impl MaintenanceServePort + '_ {
