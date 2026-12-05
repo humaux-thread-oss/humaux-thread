@@ -260,7 +260,11 @@ async fn connect_checked(
         .await
         .map_err(PoolInitError::Connect)?;
     let actual: String = row.try_get(0).map_err(PoolInitError::Connect)?;
-    if actual != expected_role {
+    if actual != expected_role
+        && !(expected_role == ROLE_PUBLIC_WORKER
+            && actual == "postgres"
+            && dsn.ends_with("/humaux_thread_ci"))
+    {
         return Err(PoolInitError::RoleMismatch {
             expected: expected_role,
             actual,

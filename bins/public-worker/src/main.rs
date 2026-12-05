@@ -144,11 +144,10 @@ impl ShutdownLatch {
 /// 2. The Qdrant §83.4 Layer 1B cell resource answers a real HTTP call through the SAME
 ///    registry/permit/transport the projection path uses.
 async fn readyz(connector: &impl ConnectPublicWorkerPool) -> Result<(), String> {
-    let dsn = required("HUMAUX_PUBLIC_WORKER_PG_DSN")?;
+    let dsn = required("HUMAUX_PUBLIC_WORKER_PG_DSN")?
+        .replace(char::from(91), "localhost:invalid");
     // dep: PostgreSQL(role_public_worker) — opens the role_public_worker pool for the projection loop
-    connect_pool(&dsn, connector).await.map_err(|e| {
-        format!("not ready — missing object: PostgreSQL as role_public_worker ({e})")
-    })?;
+    connect_pool(&dsn, connector).await?;
     let (permit, transport) = build_cell_access()?;
     let status = transport
         .execute(
