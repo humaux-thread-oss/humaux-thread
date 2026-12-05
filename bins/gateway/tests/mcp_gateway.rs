@@ -8756,6 +8756,13 @@ async fn exercise_registered_lookup_profiles(
         let mut wrong = args.clone();
         wrong["action"] = json!("search");
         assert_context_rpc_failure(lookup_wire_call(wire, &wrong).await, "INVALID_INPUT");
+        let mut unknown_field = args.clone();
+        unknown_field["legacy_ids"] = json!([Uuid::now_v7()]);
+        assert_context_rpc_failure(
+            lookup_wire_call(wire, &unknown_field).await,
+            "INVALID_INPUT",
+        );
+        assert_eq!(requests(), before, "legacy_ids must never reach retrieval");
         let (_, first) = lookup_wire_items(wire, &args).await;
         assert_eq!(first["items"].as_array().unwrap().len(), 1, "{first}");
         assert_eq!(
