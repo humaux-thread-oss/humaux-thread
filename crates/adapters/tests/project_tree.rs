@@ -1,5 +1,5 @@
 //! `adapters::tests::project_tree` — M18 project-move gates (G-M18-4, G-M18-5) and the 0281 channel-facet preservation proof, on the exact doors and the Rust adapter.
-//! Depends-on: crates=[async-trait, humaux-adapters, humaux-application, humaux-domain, humaux-projection, humaux-retrieval, humaux-testkit, postgres, serde_json, sqlx, tokio, toml, uuid]; services=[PostgreSQL(owner) r=[control.audit_events, ops.commit_seq_seq, private.evidence_objects, private.continuity_projects, private.memory_applicability, private.memory_records, private.project_facets] w=[control.api_keys, control.memberships, control.private_reasoning_domains, control.sessions, control.tenants, control.users, control.workspace_memberships, control.workspaces, coord.task_customer_bindings, coord.task_runs, coord.tasks, ops.outbox, private.continuity_projects, private.cross_business_pair_policy, private.evidence_objects, private.memory_applicability, private.memory_evidence, private.memory_projects, private.memory_records, private.memory_subjects, private.project_facets, private.project_subject_relations, private.subject_roles, private.subjects, projection.private_memory_points, projection.stream_checkpoints, projection.stream_log], PostgreSQL(role_gateway) x=[private.project_ancestors, private.project_move, private.project_subtree, private.read_project_rollup, private.set_cross_business_pair_policy, private.set_project_channel]]; env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::affect_repo, adapters::attribution_repo, adapters::coord_tree_repo, adapters::memory_repo, adapters::postgres, adapters::retrieve, adapters::tests::support::project_tree_fixture, adapters::tests::support::throwaway_db, adapters::tests::support::token_keys, application::recall_read, application::retrieve, domain::continuity, domain::error, domain::identity, domain::ids, domain::project_tree, humaux-testkit, projection::dense, projection::serving, retrieval::request]
+//! Depends-on: crates=[async-trait, humaux-adapters, humaux-application, humaux-domain, humaux-projection, humaux-retrieval, humaux-testkit, postgres, serde_json, sqlx, tokio, toml, uuid]; services=[PostgreSQL(owner) r=[control.audit_events, coord.task_runs, ops.commit_seq_seq, private.evidence_objects, private.continuity_projects, private.memory_applicability, private.memory_records, private.project_facets] w=[control.api_keys, control.memberships, control.private_reasoning_domains, control.sessions, control.tenants, control.users, control.workspace_memberships, control.workspaces, coord.task_customer_bindings, coord.task_runs, coord.tasks, ops.outbox, private.continuity_projects, private.cross_business_pair_policy, private.evidence_edges, private.evidence_objects, private.evidence_subjects, private.memory_applicability, private.memory_evidence, private.memory_projects, private.memory_records, private.memory_subjects, private.project_facets, private.project_subject_relations, private.subject_roles, private.subjects, projection.private_memory_points, projection.stream_checkpoints, projection.stream_log], PostgreSQL(role_gateway) x=[private.explicit_experience_sources, private.project_ancestors, private.project_move, private.project_subtree, private.read_project_rollup, private.set_cross_business_pair_policy, private.set_project_channel]]; env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::affect_repo, adapters::attribution_repo, adapters::coord_tree_repo, adapters::memory_repo, adapters::postgres, adapters::retrieve, adapters::tests::support::project_tree_fixture, adapters::tests::support::throwaway_db, adapters::tests::support::token_keys, application::recall_read, application::retrieve, domain::continuity, domain::error, domain::identity, domain::ids, domain::project_tree, humaux-testkit, projection::dense, projection::serving, retrieval::request]
 //! Called-by: [cargo-test]
 //! Invariants: [§80.1 exact counts/sets; lock witnesses fix concurrency ordering; missing inputs fail]
 //! Spec: Baseline §30; §46.1; §78.2; §79.2; §80.1; ADR-0101
@@ -501,12 +501,24 @@ mod cross_business_reference {
         text: &str,
         approved: bool,
     ) -> Uuid {
+        experience(db, tenant, project, evidence, text, "PROCEDURE", approved)
+    }
+
+    fn experience(
+        db: &mut Client,
+        tenant: Uuid,
+        project: Uuid,
+        evidence: Uuid,
+        text: &str,
+        memory_type: &str,
+        approved: bool,
+    ) -> Uuid {
         let id = Uuid::now_v7();
         let mut tx = db.transaction().unwrap();
         tx.execute("INSERT INTO private.memory_records
             (tenant_id,memory_id,memory_type,content,visibility_class,authority_class,confidence,status,asserted_at)
-            VALUES ($1,$2,'PROCEDURE',jsonb_build_object('key_claim',$3::text),'TENANT_SHARED','PrivateKnowledge',0.9,'active',now())",
-            &[&tenant, &id, &text]).unwrap();
+            VALUES ($1,$2,$4,jsonb_build_object('key_claim',$3::text),'TENANT_SHARED','PrivateKnowledge',0.9,'active',now())",
+            &[&tenant, &id, &text, &memory_type]).unwrap();
         tx.execute("INSERT INTO private.memory_evidence (memory_id,evidence_id,role,grounding_mode) VALUES ($1,$2,'PRIMARY','SNAPSHOT')", &[&id, &evidence]).unwrap();
         tx.execute(
             "INSERT INTO private.memory_projects
@@ -523,6 +535,385 @@ mod cross_business_reference {
         }
         tx.commit().unwrap();
         id
+    }
+
+    #[test]
+    fn adr_0096_explicit_experience_sql_qualification() {
+        run_db_fixture::<Fixture, _>("adr_0096_explicit_experience_sql_qualification", |db| {
+            // dep: PostgreSQL(owner) — synthetic provenance, task state, and committed tombstones.
+            let mut owner = Client::connect(&db.dsn(), NoTls).unwrap();
+            let w = World::seed(&mut owner);
+            let lease = |owner: &mut Client, task| -> Uuid {
+                owner.query_one(
+                    "SELECT task_run_id FROM coord.task_runs WHERE tenant_id=$1 AND task_id=$2 AND finished_at IS NULL",
+                    &[&w.tenant, &task],
+                ).unwrap().get(0)
+            };
+            let forward_run = lease(&mut owner, w.b.task);
+            let reverse_run = lease(&mut owner, w.a.task);
+            let fixtures = seed_explicit_experience(&mut owner, &w);
+            let separator = if db.dsn().contains('?') { '&' } else { '?' };
+            let dsn = format!("{}{separator}options=-c%20role%3Drole_gateway", db.dsn());
+            // dep: PostgreSQL(role_gateway) — F1 uses the same runtime principal as F2.
+            let mut gateway = Client::connect(&dsn, NoTls).unwrap();
+            gateway.query_one(
+                "SELECT set_config('humaux.tenant_id',$1,false),set_config('humaux.user_id',$2,false)",
+                &[&w.tenant.to_string(), &w.owner.to_string()],
+            ).unwrap();
+            let query = ExperienceQuery {
+                world: &w,
+                forward_run,
+                reverse_run,
+            };
+            let customer = Uuid::now_v7();
+            assert_explicit_scope(&mut gateway, &query, &fixtures, customer);
+            assert_explicit_customer_and_erasure(
+                &mut owner,
+                &mut gateway,
+                &query,
+                &fixtures,
+                customer,
+            );
+        });
+    }
+
+    struct ExperienceFixtures {
+        parent: Uuid,
+        lesson: Uuid,
+        reference: Uuid,
+        same_business: Uuid,
+        current: Uuid,
+        external_practice: Uuid,
+        restricted: Uuid,
+    }
+
+    fn seed_explicit_experience(owner: &mut Client, w: &World) -> ExperienceFixtures {
+        let [parent, child, same_business_project, other_workspace] =
+            std::array::from_fn(|_| Uuid::now_v7());
+        seed_explicit_backing(owner, w, parent, child);
+        owner
+            .execute(
+                "INSERT INTO private.continuity_projects (tenant_id,workspace_id,project_id,title)
+                 VALUES ($1,$2,$3,'same business source')",
+                &[&w.tenant, &w.workspace, &same_business_project],
+            )
+            .unwrap();
+        owner.execute(
+                "INSERT INTO private.project_subject_relations
+                    (tenant_id,relation_id,revision,src_id,dst_id,relation_kind,valid,decided_by,factual_evidence_ids,authorization_evidence_id)
+                 VALUES ($1,uuidv7(),1,$2,$3,'SERVES','{[2020-01-01,)}','rule:fixture@1','{}',$4)",
+                &[&w.tenant, &same_business_project, &w.b.subject, &w.evidence],
+            ).unwrap();
+        owner.execute(
+                "UPDATE private.project_facets SET value='marketplace' WHERE tenant_id=$1 AND project_id=$2 AND kind='CHANNEL'",
+                &[&w.tenant, &w.a.project],
+            ).unwrap();
+        let lesson = experience(
+            owner,
+            w.tenant,
+            w.a.project,
+            w.evidence,
+            "unapproved lesson",
+            "LESSON",
+            false,
+        );
+        let reference = experience(
+            owner,
+            w.tenant,
+            w.a.project,
+            child,
+            "unapproved technical reference",
+            "REFERENCE",
+            false,
+        );
+        let same_business = practice(
+            owner,
+            w.tenant,
+            same_business_project,
+            w.evidence,
+            "unapproved same business",
+            false,
+        );
+        let current = practice(
+            owner,
+            w.tenant,
+            w.b.project,
+            w.evidence,
+            "current project",
+            false,
+        );
+        owner.execute(
+                "INSERT INTO control.workspaces (tenant_id,workspace_id,name) VALUES ($1,$2,'another workspace')",
+                &[&w.tenant, &other_workspace],
+            ).unwrap();
+        let external = business(owner, w.tenant, other_workspace, w.evidence, "external");
+        let external_practice = practice(
+            owner,
+            w.tenant,
+            external.project,
+            w.evidence,
+            "outside workspace",
+            false,
+        );
+        let restricted = practice(
+            owner,
+            w.tenant,
+            w.a.project,
+            w.evidence,
+            "restricted memory",
+            false,
+        );
+        owner.execute(
+                "UPDATE private.memory_records SET visibility_class='WORKSPACE_SHARED',visibility_workspace_id=$1 WHERE memory_id=$2",
+                &[&other_workspace, &restricted],
+            ).unwrap();
+        ExperienceFixtures {
+            parent,
+            lesson,
+            reference,
+            same_business,
+            current,
+            external_practice,
+            restricted,
+        }
+    }
+
+    fn seed_explicit_backing(owner: &mut Client, w: &World, parent: Uuid, child: Uuid) {
+        for evidence in [parent, child] {
+            owner.execute(
+                    "INSERT INTO private.evidence_objects
+                        (tenant_id,evidence_id,evidence_kind,payload_sha256,data_class,origin_class,visibility_class,reasoning_domain_id)
+                     SELECT tenant_id,$1,evidence_kind,sha256($1::uuid::text::bytea),data_class,
+                            origin_class,visibility_class,reasoning_domain_id
+                     FROM private.evidence_objects WHERE tenant_id=$2 AND evidence_id=$3",
+                    &[&evidence, &w.tenant, &w.evidence],
+                ).unwrap();
+        }
+        owner
+            .execute(
+                "INSERT INTO private.evidence_edges (child_evidence_id,parent_evidence_id,relation)
+                 VALUES ($1,$2,'DERIVED_FROM')",
+                &[&child, &parent],
+            )
+            .unwrap();
+    }
+
+    struct ExperienceQuery<'a> {
+        world: &'a World,
+        forward_run: Uuid,
+        reverse_run: Uuid,
+    }
+
+    impl ExperienceQuery<'_> {
+        fn read(
+            &self,
+            gateway: &mut Client,
+            task: Uuid,
+            run: Uuid,
+            fence: i64,
+            declared: &[Uuid],
+            ids: &[Uuid],
+        ) -> BTreeMap<Uuid, bool> {
+            let w = self.world;
+            gateway.query(
+                    "SELECT memory_id,mask_source FROM private.explicit_experience_sources($1,$2,$3,$4,$5,$6,$7,$8)",
+                    &[&w.tenant, &w.credential, &w.workspace, &task, &run, &fence, &declared, &ids],
+                ).unwrap().into_iter().map(|row| (row.get::<_, Uuid>(0), row.get::<_, bool>(1))).collect::<BTreeMap<_, _>>()
+        }
+    }
+
+    fn assert_explicit_scope(
+        gateway: &mut Client,
+        query: &ExperienceQuery<'_>,
+        fixtures: &ExperienceFixtures,
+        customer: Uuid,
+    ) {
+        let w = query.world;
+        let ExperienceFixtures {
+            lesson,
+            reference,
+            same_business,
+            ..
+        } = *fixtures;
+        let forward_run = query.forward_run;
+        let reverse_run = query.reverse_run;
+        let ids = [
+            w.decoy,
+            lesson,
+            reference,
+            same_business,
+            fixtures.current,
+            w.unrelated,
+            fixtures.external_practice,
+            fixtures.restricted,
+        ];
+        let forward = |gateway: &mut Client, ids: &[Uuid]| {
+            query.read(gateway, w.b.task, forward_run, 1, &[], ids)
+        };
+        let visible = forward(gateway, &ids);
+        assert_eq!(
+            visible.get(&w.decoy),
+            Some(&false),
+            "unapproved cross-business practice"
+        );
+        assert_eq!(
+            visible.get(&lesson),
+            Some(&false),
+            "unapproved cross-business lesson"
+        );
+        assert_eq!(
+            visible.get(&reference),
+            Some(&false),
+            "unapproved cross-business technical reference"
+        );
+        assert_eq!(
+            visible.get(&same_business),
+            Some(&false),
+            "unapproved same-business source in another project"
+        );
+        assert!(
+            !visible.contains_key(&fixtures.current),
+            "current project is ineligible"
+        );
+        assert!(
+            !visible.contains_key(&fixtures.external_practice),
+            "source project lies outside the authorized workspace"
+        );
+        assert!(
+            !visible.contains_key(&fixtures.restricted),
+            "M08 retains memory visibility under the definer"
+        );
+        assert!(
+            query
+                .read(gateway, w.b.task, forward_run, 0_i64, &[], &ids)
+                .is_empty(),
+            "stale requested fence"
+        );
+        assert!(
+            query
+                .read(gateway, w.b.task, forward_run, 1_i64, &[customer], &ids)
+                .is_empty(),
+            "customer declaration requires a binding"
+        );
+
+        w.set_policy(gateway, w.session, &"a".repeat(64), true)
+            .unwrap();
+        assert_eq!(
+            forward(gateway, &ids),
+            BTreeMap::from([(same_business, false), (w.unrelated, false)]),
+            "forward opt-out covers every type and leaves independent directions eligible"
+        );
+        assert_eq!(
+            query.read(gateway, w.a.task, reverse_run, 1_i64, &[], &[w.b_practice]),
+            BTreeMap::from([(w.b_practice, false)]),
+            "reverse direction defaults to allow"
+        );
+        w.set_policy(gateway, w.session, &"a".repeat(64), false)
+            .unwrap();
+    }
+
+    fn assert_explicit_customer_and_erasure(
+        owner: &mut Client,
+        gateway: &mut Client,
+        query: &ExperienceQuery<'_>,
+        fixtures: &ExperienceFixtures,
+        customer: Uuid,
+    ) {
+        let w = query.world;
+        let ExperienceFixtures {
+            parent,
+            lesson,
+            reference,
+            ..
+        } = *fixtures;
+        let forward_run = query.forward_run;
+        let other_customer = Uuid::now_v7();
+        for subject in [customer, other_customer] {
+            owner.execute(
+                    "INSERT INTO private.subjects (tenant_id,subject_id,kind,display_name) VALUES ($1,$2,'PERSON','synthetic')",
+                    &[&w.tenant, &subject],
+                ).unwrap();
+            owner.execute(
+                    "INSERT INTO private.subject_roles (tenant_id,subject_id,role) VALUES ($1,$2,'CUSTOMER')",
+                    &[&w.tenant, &subject],
+                ).unwrap();
+        }
+        owner.execute(
+                "UPDATE coord.tasks SET customer_binding_version=1 WHERE tenant_id=$1 AND task_id=$2",
+                &[&w.tenant, &w.b.task],
+            ).unwrap();
+        owner.execute(
+                "INSERT INTO coord.task_customer_bindings
+                    (tenant_id,task_id,confirmed_project_id,customer_subject_id,identity_subject_ids,customer_role_subject_ids,authorization_evidence_id,confirmation_method,binding_version)
+                 VALUES ($1,$2,$3,$4::uuid,ARRAY[$4::uuid],ARRAY[$4::uuid],$5,'OWNER_CONSOLE',1)",
+                &[&w.tenant, &w.b.task, &w.b.project, &customer, &w.evidence],
+            ).unwrap();
+        let tag = |owner: &mut Client, subject| {
+            owner.execute(
+                    "INSERT INTO private.evidence_subjects (tenant_id,evidence_id,subject_id,source_kind)
+                     VALUES ($1,$2,$3,'DECLARED')",
+                    &[&w.tenant, &parent, &subject],
+                ).unwrap();
+        };
+        let lookup = |gateway: &mut Client| {
+            query.read(
+                gateway,
+                w.b.task,
+                forward_run,
+                1_i64,
+                &[customer],
+                &[reference, lesson],
+            )
+        };
+        tag(owner, other_customer);
+        assert_eq!(
+            lookup(gateway),
+            BTreeMap::from([(lesson, false)]),
+            "foreign customer on a backing ancestor"
+        );
+        tag(owner, customer);
+        assert_eq!(
+            lookup(gateway),
+            BTreeMap::from([(lesson, false)]),
+            "mixed customer closure"
+        );
+        owner.execute(
+                "DELETE FROM private.evidence_subjects WHERE tenant_id=$1 AND evidence_id=$2 AND subject_id=$3",
+                &[&w.tenant, &parent, &other_customer],
+            ).unwrap();
+        assert_eq!(
+            lookup(gateway).get(&reference),
+            Some(&true),
+            "current customer-only source is eligible and masked"
+        );
+
+        tombstone_explicit_source(owner, w, parent);
+        assert_eq!(
+            lookup(gateway),
+            BTreeMap::from([(lesson, false)]),
+            "tombstoned ancestor cannot return through a live derived row"
+        );
+    }
+
+    fn tombstone_explicit_source(owner: &mut Client, w: &World, parent: Uuid) {
+        let mut tx = owner.transaction().unwrap();
+        let commit_seq: i64 = tx
+            .query_one("SELECT nextval('ops.commit_seq_seq')", &[])
+            .unwrap()
+            .get(0);
+        tx.execute(
+                "INSERT INTO projection.stream_log
+                    (tenant_id,scope_kind,scope_id,domain,projection_kind,projection_version,stream_seq,commit_seq,state,settled_at)
+                 VALUES ($1,'workspace',$2,'knowledge','ingest','v1',1,$3,'TOMBSTONED',now())",
+                &[&w.tenant, &w.workspace, &commit_seq],
+            ).unwrap();
+        tx.execute(
+            "INSERT INTO ops.outbox (tenant_id,commit_seq,stream_seq,event_type,evidence_id)
+                 VALUES ($1,$2,1,'EVIDENCE_ACCEPTED',$3)",
+            &[&w.tenant, &commit_seq, &parent],
+        )
+        .unwrap();
+        tx.commit().unwrap();
     }
 
     const SET_POLICY: &str =
