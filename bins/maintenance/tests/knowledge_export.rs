@@ -1,5 +1,5 @@
 //! `maintenance::tests::knowledge_export` — validate a logical export with a fresh, networkless PG19 fixture.
-//! Depends-on: crates=[humaux-adapters, humaux-application, postgres, tokio, uuid]; services=[PostgreSQL(owner) r=[control.deletion_requests, control.erasure_complete_receipts, control.erasure_ledger, control.dr_identity_head, control.erasure_journal_v2_head, control.recovered_operation_keys, control.recovered_usage_keys, control.email_challenges, control.erasure_journal_v2, control.erasure_retirement_proofs, control.operation_receipts, control.usage_reservations, control.sessions, control.tenants, ops.email_outbox, private.conversations, private.memory_records, private.messages]
+//! Depends-on: crates=[humaux-adapters, humaux-application, postgres, serde_json, tokio, uuid]; services=[PostgreSQL(owner) r=[control.deletion_requests, control.erasure_complete_receipts, control.erasure_ledger, control.dr_identity_head, control.erasure_journal_v2_head, control.recovered_operation_keys, control.recovered_usage_keys, control.email_challenges, control.erasure_journal_v2, control.erasure_retirement_proofs, control.operation_receipts, control.usage_reservations, control.sessions, control.tenants, ops.email_outbox, private.conversations, private.memory_records, private.messages]
 //!   w=[control.api_keys, control.audit_events, control.confirm_tokens, control.credential_pepper_state, control.deletion_requests, control.deletion_targets, control.dr_identity_journal, control.erasure_journal_v2, control.erasure_journal_v2_head, control.erasure_ledger, control.erasure_retirement_proofs, control.memberships, control.operation_receipts, control.private_reasoning_domains, control.quota_windows, control.tenants, control.usage_reservations, control.user_emails, control.users, control.workspace_memberships, control.workspaces, ops.backup_sets, ops.deletion_plan_steps, ops.outbox, private.conversations, private.evidence_objects, private.memory_evidence, private.memory_records, private.messages]
 //!   x=[control.import_scratch_credential_projection, control.scratch_apply_identity, control.scratch_identity_checkpoint, control.scratch_identity_cutover, control.stage_scratch_erasure_checkpoint, control.stage_scratch_retirements, private.b2_interrupt, private.erasure_journal_v2_record_hash, private.erasure_journal_v2_target_hash], PostgreSQL(role_migration_owner) x=[control.stage_scratch_retirements], PostgreSQL(role_maintenance) x=[control.erasure_journal_record, control.purge_deletion_request, control.replay_erasure_journal], PostgreSQL(role_gateway) x=[control.deletion_request_accept, control.deletion_request_freeze], subprocess(docker)];
 //!   env=[CARGO_BIN_EXE_humaux-maintenance]; modules=[adapters::email, adapters::login_repo, adapters::postgres, application::auth, application::login]
@@ -785,8 +785,9 @@ sign_recovery() {
 }
 recovery_epoch() {
     local archive=${1:-no} archive_digest="" cutover_digest
+    local exports=${2:-"$root/publication"} registry_root=${3:-"$root/registry"}
     epoch=$((epoch+1))
-    registry="$root/registry/$epoch"
+    registry="$registry_root/$epoch"
     install -o postgres -m 700 -d "$registry"
     psql -XAtqv ON_ERROR_STOP=1 -c "
         SELECT jsonb_build_object(
@@ -826,10 +827,10 @@ recovery_epoch() {
         sign_recovery backup "$root/signer/checkpoint" "$registry/checkpoint.cms"
     fi
     perl -MJSON::PP -MDigest::SHA -e '
-        my ($root,$deployment,$epoch,$archive,$cutover)=@ARGV;
+        my ($exports,$deployment,$epoch,$archive,$cutover)=@ARGV;
         my $sources={exports=>{},retained=>{},pgbackrest=>{},wal=>{}};
         my @artifacts;
-        for my $candidate (glob("$root/publication/*-candidate")) {
+        for my $candidate (glob("$exports/*-candidate")) {
             my ($id)=$candidate=~m{/([^/]+)-candidate$};
             open my $f,"<","$candidate/manifest.json" or die $!;
             local $/; my $json=<$f>; my $digest=Digest::SHA::sha256_hex($json);
@@ -837,13 +838,13 @@ recovery_epoch() {
             push @artifacts,{id=>$id,digest=>$digest,backup=>decode_json($json)->{erasure_checkpoint},
                 disposition=>"supported"};
         }
-        my $active=readlink "$root/publication/current";
+        my $active=readlink "$exports/current";
         $active=~s/-candidate$// if defined $active;
         print encode_json({format=>"humaux-recovery-inventory/1",deployment=>$deployment,epoch=>0+$epoch,
             archive_digest=>$archive||undef,cutover_sha256=>$cutover,
             active=>$active,artifacts=>\@artifacts,sources=>$sources,
             source_cursors=>{map { $_ => 0+$epoch } keys %$sources}});
-    ' "$root" "$deployment" "$epoch" "$archive_digest" "$cutover_digest" > "$root/signer/inventory"
+    ' "$exports" "$deployment" "$epoch" "$archive_digest" "$cutover_digest" > "$root/signer/inventory"
     sign_recovery backup "$root/signer/inventory" "$registry/inventory.cms"
     sync -f "$registry"
     (
@@ -853,11 +854,11 @@ recovery_epoch() {
             printf '%s\n' "$epoch" > "$root/sources/cursors/$producer"
             chown postgres "$root/sources/cursors/$producer"
         done
-        printf '%s\n' "$epoch" > "$root/registry/.epoch"
-        chown postgres "$root/registry/.epoch"
-        mv "$root/registry/.epoch" "$root/registry/epoch"
-        sync -f "$root/registry"
-    ) 8<"$root/sources" 9<"$root/registry"
+        printf '%s\n' "$epoch" > "$registry_root/.epoch"
+        chown postgres "$registry_root/.epoch"
+        mv "$registry_root/.epoch" "$registry_root/epoch"
+        sync -f "$registry_root"
+    ) 8<"$root/sources" 9<"$registry_root"
 }
 capture_publication() {
     if ! runuser -u postgres -- /maintenance backup export --socket "$PGHOST" --database "$PGDATABASE" \
@@ -895,6 +896,161 @@ require_output() {
         return 1
     fi
 }
+
+(
+    umask 022
+    dr_failures=0
+    dr_assert() {
+        local name=$1
+        shift
+        if "$@"; then
+            printf 'DR-02 PASS %s\n' "$name"
+        else
+            printf 'DR-02 FAIL %s\n' "$name" >&2
+            dr_failures=$((dr_failures+1))
+        fi
+    }
+    dr_clock() {
+        printf '%s\n' "$1" > "$scenario/clock.next"
+        mv "$scenario/clock.next" "$scenario/clock"
+    }
+    dr_inspect() {
+        local name=$1 mounts=$2
+        local project="humaux-dr02-$name"
+        cat > "$scenario/compose.json" <<JSON
+{"name":"$project","services":{"dr-serve":{"image":"humaux-maintenance:fixture","user":"999:999",
+ "mem_limit":1048576,"memswap_limit":1048576,"cpus":1,"pids_limit":32}}}
+JSON
+        cat > "$scenario/running.json" <<JSON
+{"project":"$project","release":"synthetic-dr02-fixture","observed_at":88200,"containers":[{
+ "RestartCount":0,"State":{"Status":"running","Health":{"Status":"healthy"}},
+ "Config":{"User":"999:999","Env":[],"Labels":{"com.docker.compose.service":"dr-serve","com.docker.compose.project":"$project"}},
+ "HostConfig":{"PortBindings":null,"Memory":1048576,"MemorySwap":1048576,"NanoCpus":1000000000,"PidsLimit":32,
+ "ReadonlyRootfs":true,"Privileged":false,"CapDrop":["ALL"],"CapAdd":null,"Binds":null,
+ "SecurityOpt":["no-new-privileges:true"],"RestartPolicy":{"Name":"unless-stopped"}},"Mounts":$mounts}]}
+JSON
+    }
+    dr_prepare() {
+        scenario="$root/dr02-$1"
+        mkdir -m 755 "$scenario"
+        install -o postgres -m 700 -d "$scenario/export" "$scenario/registry"
+        install -m 755 -d "$scenario/approvals"
+        cat > "$scenario/config.json" <<JSON
+{"socket":"$PGHOST","database":"$PGDATABASE","output_root":"$scenario/export",
+ "export_authority":"$root/export-auth","publish_authority":"$root/cutover-auth",
+ "approvals":"$scenario/approvals","recovery_registry":"$scenario/registry",
+ "recovery_deployment":"$deployment","inventory_signer":"$root/backup.crt","cutover_signer":"$root/cutover.crt",
+ "project":"humaux-dr02-$1","release":"synthetic-dr02-fixture",
+ "compose_json":"$scenario/compose.json","running_evidence":"$scenario/running.json"}
+JSON
+        dr_clock "$2"
+    }
+    dr_start() {
+        setpriv --reuid=postgres --regid=postgres --init-groups /maintenance dr serve \
+            --config "$scenario/config.json" --scratch-clock "$scenario/clock" > "$scenario/$1" 2>&1 &
+        dr_pid=$!
+    }
+    dr_wait() {
+        local pid=$1 log=$2 pattern=$3
+        local end=$((SECONDS+180))
+        until grep -Eq "$pattern" "$log"; do
+            if ! kill -0 "$pid" 2>/dev/null || (( SECONDS >= end )); then
+                cat "$log" >&2
+                printf 'DR-02 timed out waiting for %s\n' "$pattern" >&2
+                return 1
+            fi
+            sleep 0.1
+        done
+    }
+    dr_prepare schedule 88199
+    dr_inspect schedule '[]'
+    dr_start first
+    dr_wait "$dr_pid" "$scenario/first" '"stage":"tick","unix_seconds":88199'
+    dr_assert schedule_before_0030_no_export test ! -e "$scenario/export/.dr-serve/state.json"
+    dr_clock 88200
+    dr_wait "$dr_pid" "$scenario/first" '"exit":0,"stage":"export"'
+    dr_assert schedule_at_0030_sealed grep -Fq '"stage":"export","unix_seconds":88200' "$scenario/first"
+    dr_assert drift_healthy grep -Fq '"detail":{"outcome":"PASS"},"exit":0,"stage":"deploy-check --running"' "$scenario/first"
+    dr_wait "$dr_pid" "$scenario/first" 'independent_approval_missing_or_mismatched'
+    dr_clock 181801
+    dr_wait "$dr_pid" "$scenario/first" '"stage":"tick","unix_seconds":181801'
+    dr_assert missing_approval_no_current test ! -L "$scenario/export/current"
+    dr_assert missing_approval_no_verified test -z "$(find "$scenario/export" -name VERIFIED)"
+    dr_assert missing_approval_watermark_unchanged perl -MJSON::PP -0777 -ne 'exit !(decode_json($_)->{last_verified}==0)' "$scenario/export/.dr-serve/state.json"
+    kill -TERM "$dr_pid"
+    wait "$dr_pid"
+    cat "$scenario/first"
+
+    dr_prepare mutex 88200
+    dr_inspect mutex '[{"Source":"/var/run/docker.sock"}]'
+    mkdir "$scenario/bin"
+    mkfifo -m 666 "$scenario/release-dump"
+    chmod 777 "$scenario/bin"
+    cat > "$scenario/bin/pg_dump" <<'SH'
+#!/bin/bash
+set -e
+scenario=${0%/bin/pg_dump}
+if [[ " $* " == *" --format=directory "* ]]; then
+    touch "$scenario/bin/dump-started"
+    read -r gate < "$scenario/release-dump"
+fi
+exec /usr/lib/postgresql/19/bin/pg_dump "$@"
+SH
+    chmod 755 "$scenario/bin/pg_dump"
+    PATH="$scenario/bin:$PATH" dr_start first
+    first=$dr_pid
+    end=$((SECONDS+30))
+    until [ -e "$scenario/bin/dump-started" ]; do
+        if ! kill -0 "$first" 2>/dev/null || (( SECONDS >= end )); then
+            cat "$scenario/first" >&2
+            exit 1
+        fi
+        sleep 0.1
+    done
+    dr_start second
+    dr_wait "$dr_pid" "$scenario/second" '"stage":"tick"'
+    dr_assert mutex_second_busy grep -Fq '"outcome":"BUSY"' "$scenario/second"
+    kill -TERM "$dr_pid"
+    wait "$dr_pid"
+    printf 'go\n' > "$scenario/release-dump"
+    dr_wait "$first" "$scenario/first" '"exit":0,"stage":"export"'
+    kill -TERM "$first"
+    wait "$first"
+    dr_assert mutex_first_only_candidate test "$(find "$scenario/export" -name manifest.json | wc -l)" -eq 1
+    dr_assert drift_socket_refused grep -Fq '"outcome":"DRIFT","reasons":["docker_socket_bind:dr-serve"]},"exit":3' "$scenario/first"
+    cat "$scenario/first" "$scenario/second"
+
+    dr_prepare restart 88200
+    dr_start first
+    dr_wait "$dr_pid" "$scenario/first" 'independent_approval_missing_or_mismatched'
+    dr_assert drift_missing_unknown grep -Fq '"admission":"HOLD","outcome":"UNKNOWN"},"exit":3' "$scenario/first"
+    kill -KILL "$dr_pid"
+    status=0
+    wait "$dr_pid" || status=$?
+    dr_assert restart_process_was_killed test "$status" -eq 137
+    selected=$(find "$scenario/export" -mindepth 1 -maxdepth 1 -name '*-candidate')
+    pin=$(sha256sum "$selected/manifest.json" | cut -d' ' -f1)
+    grant_publication "$selected"
+    recovery_epoch no "$scenario/export" "$scenario/registry"
+    generation=$(basename "$selected" -candidate)
+    printf '{"manifest_sha256":"%s","recovery_epoch":%s}\n' "$pin" "$epoch" > "$scenario/approvals/$generation.json"
+    dr_start resumed
+    dr_wait "$dr_pid" "$scenario/resumed" '"stage":"tick"'
+    dr_assert restart_published_same_candidate grep -Fq '"outcome":"SCRATCH_PUBLISHED"' "$scenario/resumed"
+    dr_assert restart_current test "$(readlink "$scenario/export/current" || true)" = "$(basename "$selected")"
+    dr_assert restart_pin test "$(cat "$selected/VERIFIED" 2>/dev/null || true)" = "$pin"
+    kill -TERM "$dr_pid"
+    wait "$dr_pid"
+    dr_start after_commit
+    dr_wait "$dr_pid" "$scenario/after_commit" '"stage":"tick"'
+    kill -TERM "$dr_pid"
+    wait "$dr_pid"
+    dr_assert restart_same_slot_no_duplicate test "$(find "$scenario/export" -name manifest.json | wc -l)" -eq 1
+    dr_assert restart_verified_watermark perl -MJSON::PP -0777 -ne 'exit !(decode_json($_)->{last_verified}>0)' "$scenario/export/.dr-serve/state.json"
+    cat "$scenario/first" "$scenario/resumed" "$scenario/after_commit"
+    test "$dr_failures" -eq 0
+)
+
 capture_publication
 previous=$selected
 previous_pin=$pin
@@ -1392,8 +1548,19 @@ test "$(psql -XAtc 'SELECT to_jsonb(j) FROM control.erasure_journal_v2 j')" = "$
 #[test]
 fn restricted_credentials_are_sealed_and_checked_in_separate_identities() {
     let binary = env!("CARGO_BIN_EXE_humaux-maintenance");
-    let stage = std::env::temp_dir().join(format!("humaux-dr01b-{}", uuid::Uuid::new_v4()));
+    let project = format!("humaux-dr02-{}", uuid::Uuid::new_v4());
+    let stage = std::env::temp_dir().join(&project);
     std::fs::create_dir(&stage).expect("create disposable handoff directory");
+    let compose_file = stage.join("compose.json");
+    let compose = serde_json::json!({"services":{"scratch":{
+        "image":PG19, "entrypoint":["bash"], "network_mode":"none", "mem_limit":"1536m", "user":"root",
+        "volumes":[
+            {"type":"bind","source":binary,"target":"/maintenance","read_only":true},
+            {"type":"bind","source":stage,"target":"/r82-admin/stage"},
+            {"type":"bind","source":stage,"target":"/r82-read/stage","read_only":true}
+        ]
+    }}});
+    std::fs::write(&compose_file, compose.to_string()).expect("write isolated Compose fixture");
     let script = [
         RESTRICTED,
         RESTRICTED_RECONCILE,
@@ -1402,35 +1569,11 @@ fn restricted_credentials_are_sealed_and_checked_in_separate_identities() {
         RESTRICTED_ARCHIVE_TAIL,
     ]
     .concat();
-    // dep: subprocess(docker) — source, custody, C7 reader and DR run as distinct Unix identities.
+    // dep: subprocess(docker) — ADR-0121 D-J: the fixture project has no network or Docker socket.
     let output = Command::new("docker")
-        .args([
-            "run",
-            "--rm",
-            "--network",
-            "none",
-            "--memory",
-            "1536m",
-            "--user",
-            "root",
-            "--mount",
-            &format!("type=bind,source={binary},target=/maintenance,readonly"),
-            "--mount",
-            &format!(
-                "type=bind,source={},target=/r82-admin/stage",
-                stage.display()
-            ),
-            "--mount",
-            &format!(
-                "type=bind,source={},target=/r82-read/stage,readonly",
-                stage.display()
-            ),
-            "--entrypoint",
-            "bash",
-            PG19,
-            "-euc",
-            &script,
-        ])
+        .args(["compose", "--project-name", &project, "-f"])
+        .arg(compose_file)
+        .args(["run", "--rm", "--no-deps", "-T", "scratch", "-euc", &script])
         .output();
     std::fs::remove_dir_all(&stage).expect("clean disposable handoff directory");
     let output = output.expect("Docker required for isolated PG19 restricted validation");
@@ -1440,7 +1583,18 @@ fn restricted_credentials_are_sealed_and_checked_in_separate_identities() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr),
     );
-    print!("{}", String::from_utf8_lossy(&output.stdout));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    {
+        use std::io::Write as _;
+        let mut log = std::io::stdout().lock();
+        for line in stdout.lines().filter(|line| {
+            line.starts_with("DR-02 PASS ")
+                || (line.starts_with("{\"detail\":") && line.contains("\"unix_seconds\":"))
+        }) {
+            writeln!(log, "{line}").expect("record isolated DR-02 evidence in CI");
+        }
+    }
+    print!("{stdout}");
 }
 
 #[test]

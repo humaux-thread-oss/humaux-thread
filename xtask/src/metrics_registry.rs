@@ -8,7 +8,7 @@
 //! `--check` run the default mode silently, E6): no mode flag = D1–D6; `--check` = D1–D8;
 //! `--exposition <process>=<file>` (repeatable) = the D7 parser over live scrapes (EX);
 //! `--strict` also counts not_applicable. D7 runs `cargo run -p humaux-<process> -- --metrics-families`
-//! for the six process keys in [`PROCESSES`] (`maintenance-serve` adds `--serve`, ADR-0062 D-S); D8 scans `deploy/prometheus/*.rules.yml`.
+//! for [`PROCESSES`], with the corresponding subcommand for each maintenance mode. D8 scans `deploy/prometheus/*.rules.yml`.
 //!
 //! xtask `metrics-registry` — G80-6 `metrics-registry-check`：Registry(R) / Code(C) /
 //! Witness(W) 三方证伪（§80.2 全文）。R 解析 §41.2 注册表；C 静态扫 `crates/**/src/**/*.rs`
@@ -41,17 +41,17 @@ const RULES_SUFFIX: &str = ".rules.yml";
 const USAGE: &str =
     "usage: cargo xtask metrics-registry [--check] [--strict] [--exposition <process>=<file>]...";
 
-/// The processes that serve `/metrics` (ADR-0061 D-B). The cargo package and bin of each is
-/// `humaux-<process>`; the key is also the `--exposition` process name. `maintenance-serve` is
-/// `humaux-maintenance --serve` (ADR-0062 D-S): a second resident mode of that binary whose families
-/// differ from `health serve`'s, read with `--serve --metrics-families`.
-const PROCESSES: [&str; 6] = [
+/// The processes that serve `/metrics` (ADR-0061 D-B). Each key is also an `--exposition` name.
+/// The maintenance keys select `health serve`, `--serve` (ADR-0062 D-S) or `dr serve`
+/// (ADR-0121 D-J) in the same binary.
+const PROCESSES: [&str; 7] = [
     "gateway",
     "retrieval-worker",
     "private-worker",
     "consolidation-worker",
     "maintenance",
     "maintenance-serve",
+    "maintenance-dr-serve",
 ];
 
 /// ADR-0061 D-H D8(c): rule-referenced families no process exports yet, each with the card
@@ -421,7 +421,7 @@ fn is_ident_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
 
-/// 一行里所有 `SCREAMING_IDENT.inc(`/`.observe(`/`.set(` 调用，取出 ident 并转小写
+/// 一行里所有 `SCREAMING_IDENT.inc(`/`.observe(`/`.set(`/`.write_scalar(` 调用，取出 ident 并转小写
 /// （R2/R4 的落地：family 名与它的 static 名字只差大小写，是本仓库当前唯一的真实约定，
 /// 见 `crates/telemetry/src/degrade.rs` 的 `DEGRADE_TOTAL`）。任务卡「按注册名匹配调用点
 /// 计数」在这里体现为：先通用抽取调用点名字，再按名字分组计数/比对 R——不是反过来只对
@@ -432,7 +432,7 @@ fn find_screaming_calls_in_line(line: &str) -> Vec<String> {
         // whole-line comment (注错1: `// DEGRADE_TOTAL.inc();`) carries no real emit.
         return out;
     }
-    for pat in [".inc(", ".observe(", ".set("] {
+    for pat in [".inc(", ".observe(", ".set(", ".write_scalar("] {
         let bytes = line.as_bytes();
         let mut start = 0;
         while let Some(pos) = line[start..].find(pat) {
@@ -1218,7 +1218,7 @@ fn registry_index(registry: &[RegistryEntry]) -> BTreeMap<&str, &RegistryEntry> 
     registry.iter().map(|r| (r.family.as_str(), r)).collect()
 }
 
-/// D7: the union of what the six process keys export is registered, kind- and label-exact.
+/// D7: the union of what the registered process keys export is registered, kind- and label-exact.
 /// `outputs` is `(process, its --metrics-families stdout or the run error)`. A process that
 /// cannot be built or run is a fail naming it: it is in-tree, so there is no not_applicable.
 /// Returns the check and the exported family union (D8(c) input): a family counts as exported
@@ -1276,9 +1276,9 @@ fn check_d7(
 /// (ADR-0061 D-C): cargo rebuilds from the current tree, so neither a stale binary nor a
 /// hand list can disagree with what `/metrics` serves.
 fn metrics_families_output(process: &str) -> Result<String, String> {
-    // ADR-0062 D-S: the one process key that names a mode, not a binary.
     let (bin, mode): (&str, &[&str]) = match process {
         "maintenance-serve" => ("maintenance", &["--serve"]),
+        "maintenance-dr-serve" => ("maintenance", &["dr", "serve"]),
         other => (other, &[]),
     };
     let pkg = format!("humaux-{bin}");

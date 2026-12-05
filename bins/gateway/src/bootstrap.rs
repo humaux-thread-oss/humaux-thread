@@ -3020,6 +3020,7 @@ struct RecallHydrationReaders {
     affect: humaux_adapters::read_materialize::AffectMatchReadPort,
     texts: humaux_adapters::retrieve::MemoryTextReadPort,
     projects: humaux_adapters::retrieve::ProjectAttributionReadPort,
+    experience: humaux_adapters::read_materialize::ExperienceReaderFactory,
 }
 
 #[derive(Clone)]
@@ -3040,6 +3041,7 @@ impl ContextRecallReadWiring {
                 affect: humaux_adapters::affect_repo::RECALL_AFFECT_READER,
                 texts: humaux_adapters::memory_repo::CANONICAL_TEXT_READER,
                 projects: humaux_adapters::attribution_repo::RECALL_PROJECT_READER,
+                experience: humaux_adapters::read_materialize::PostgresExperienceReader::FACTORY,
             },
         }
     }
@@ -3081,7 +3083,7 @@ impl ContextRecallReadWiring {
     pub(crate) fn experience_reader(
         &self,
     ) -> impl humaux_application::recall_read::CrossBusinessReferenceReadPort + '_ {
-        humaux_adapters::read_materialize::PostgresExperienceReader::new(
+        (self.hydration_readers.experience)(
             &self.pool,
             humaux_adapters::attribution_repo::EXPERIENCE_SOURCE_READER,
         )

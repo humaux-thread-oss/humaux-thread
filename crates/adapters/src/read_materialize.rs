@@ -543,12 +543,18 @@ type ReadExperienceSources = for<'a, 'tx> fn(
 #[derive(Clone, Copy)]
 pub struct ExperienceSourceReader(pub(crate) ReadExperienceSources);
 
+pub type ExperienceReaderFactory =
+    for<'a> fn(&'a RuntimeDbPool, ExperienceSourceReader) -> PostgresExperienceReader<'a>;
+
 pub struct PostgresExperienceReader<'a> {
     pool: &'a RuntimeDbPool,
     source_reader: ExperienceSourceReader,
 }
 
 impl<'a> PostgresExperienceReader<'a> {
+    pub const FACTORY: ExperienceReaderFactory =
+        |pool, source_reader| PostgresExperienceReader::new(pool, source_reader);
+
     pub fn new(pool: &'a RuntimeDbPool, source_reader: ExperienceSourceReader) -> Self {
         Self {
             pool,
