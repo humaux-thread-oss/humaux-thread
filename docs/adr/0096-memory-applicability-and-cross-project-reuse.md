@@ -353,7 +353,7 @@ Owner 已批准显式 agent 查阅的业务语义（Humaux `8b57ba8a-2133-423f-b
 
 沿用 [现行映射](../../crates/protocol/src/error_map.rs)。传输入场失败按传输契约返回，`INVALID_INPUT` 和
 `FORBIDDEN` 等按 JSON-RPC 错误映射，`PROJECTION_LAG` 和 `DEPENDENCY_UNAVAILABLE` 用
-`isError: true` 与 `structuredContent.code`。终止均无成功条目或 `degradations`。成功体
+`isError: true` 和唯一一个 text content 块载明对外错误码，省略 `structuredContent`。终止均无成功条目或 `degradations`。成功体
 保持上段 schema。资格省略及正常预算截断无需 DegradeCode。复用内部弃权原因时沿用 §53.2 已有枚举，
 不得向工具错误、业务体或客户可见诊断泄露候选原因。若运行能力不足以履行本合同，保持终止或不启用，
 包括严格路径无法安全处理 overlay。
@@ -383,7 +383,7 @@ Owner 已批准显式 agent 查阅的业务语义（Humaux `8b57ba8a-2133-423f-b
 | 项 | 裁决 |
 |---|---|
 | U1 · flat wire 与契约版本 | **A。** 沿用统一 flat profile，SDK 入参必填 `action: "lookup"`（当前唯一允许值），映射到内部 `experience_lookup.lookup`。保留独立工具名、既有工具 wire 和 contract version 2 的 profile 规则。实现时更新 S-M1 锁。未来新增动作沿同一 flat 调用方式扩展 action 枚举。 |
-| U2 · 显式预算和调用计次 | **B。** 独立配置并冻结显式 lookup 的预算 profile。单次及同一模型请求累计各以 3 条、300 tokens 为初始上限，入模再取剩余补充预算的较小值。字节上限和候选深度以现行 Recall 上限为初始值，每任务调用限额按现行 Recall 适用的限流配额确定。按 §78.1 配置取值，后续可独立于开工包调整。逐次计量，禁止自动重试。 |
+| U2 · 显式预算和调用计次 | **B。** 独立配置并冻结显式 lookup 的预算 profile。单次及同一模型请求累计各以 3 条、1024 计量单位为上限（Owner 2026-12-04 裁决，Humaux `6c9f78a5-e30a-41bd-9c9c-3b88165a5315`），入模再取剩余补充预算的较小值。字节上限和候选深度以现行 Recall 上限为初始值，每任务调用限额按现行 Recall 适用的限流配额确定。按 §78.1 配置取值，后续可独立于开工包调整。服务端逐次鉴权、计量，禁止服务端自动重试。 |
 | U3 · 交付关联 | **A 优先，B 兜底。** 独立出站见证须将同一真实工具调用的授权/绑定版本及段落摘要关联到随后实际发送的模型请求。有可靠原生 tool-call ID 的钉版宿主用原生 ID。缺可靠原生 ID 的表面复用 ADR-0142 H2（[#97](https://github.com/humaux-thread-oss/humaux-thread/pull/97)）的可信登记和请求头关联，经钉版实测验证同一请求实际消费。两种关联均缺合格证据的表面保持 `HOLD`。 |
 | U4 · 卡 5 排序发布门槛 | **B。** 按 §69 的阈值冻结原则，开盲前冻结整体及各层合格 Recall@K 的非劣线与所需增益。具体数值均为 `UNKNOWN`，由 Owner 在开盲前给出或批准作者提案。作者须记录提议数值的依据。后续每次迭代用同一组冻结阈值自动判定。硬闸为零禁带、零越界、卡 3 隔离通过。 |
 

@@ -44,7 +44,7 @@ pub enum McpError {
     },
     /// Post-dispatch failure → `CallToolResult { isError: true, .. }`.
     ToolError {
-        /// Domain code carried in the structured content (`ErrorCode::as_str()`).
+        /// Public domain code (`ErrorCode::as_str()`).
         code: &'static str,
     },
 }
