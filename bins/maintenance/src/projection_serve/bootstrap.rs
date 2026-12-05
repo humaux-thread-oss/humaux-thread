@@ -15,7 +15,10 @@ pub(super) async fn connect(
     connector
         .projection_serve(dsn)
         .await
-        .map_err(|e| format!("maintenance pool: {e:?}"))
+        .map_err(|e| match e {
+            humaux_adapters::postgres::PoolInitError::Connect(_) => format!("projection connector: {e:?}"),
+            _ => format!("maintenance pool: {e:?}"),
+        })
 }
 
 #[cfg(test)]

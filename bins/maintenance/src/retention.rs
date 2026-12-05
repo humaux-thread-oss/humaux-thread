@@ -40,9 +40,9 @@ async fn executor(connector: &impl ConnectMaintenancePool) -> Result<RetentionEx
         .await
         .map_err(|e| match e {
             PoolInitError::RoleMismatch { .. } => {
-                Failure::Usage(format!("connect {MIGRATOR_DSN}: {e}"))
+                Failure::Infra(format!("connect {MIGRATOR_DSN}: {e}"))
             }
-            PoolInitError::Connect(_) => Failure::Infra(format!("connect {MIGRATOR_DSN}: {e}")),
+            PoolInitError::Connect(_) => Failure::Usage(format!("connect {MIGRATOR_DSN}: {e}")),
         })
 }
 
