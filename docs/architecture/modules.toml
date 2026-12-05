@@ -28,7 +28,7 @@ profile = "humaux-admin/bin []"
 kind = "wiring-item"
 basis = "ADR-0139 U3; GATE-CENSUS d143/c38; role-scoped pool initialization"
 targets = [
-  { symbol = "humaux_adapters::postgres::AdminDbPool", definition = "crates/adapters/src/postgres.rs", facades = [], sites = ["signature.c0.n3:type"] },
+  { symbol = "humaux_adapters::postgres::AdminDbPool", definition = "crates/adapters/src/postgres.rs", facades = [], sites = ["signature.c0.n4:type"] },
   { symbol = "humaux_adapters::postgres::load_pool_settings", definition = "crates/adapters/src/postgres.rs", facades = [], sites = ["body.s3.c0.n1:call"] },
 ]
 
