@@ -216,7 +216,6 @@ struct ManifestTool {
     input_schema: String,
     output_schema: Option<String>,
     output_schema_pointer: Option<String>,
-    schema_operation: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -309,12 +308,22 @@ impl CanonicalCatalog {
         {
             return Err(ErrorCode::InvalidInput);
         }
-        let operations = registry_from_manifest(&manifest)?;
+        let source = json_document(raw_manifest)?;
+        let declarations = source["tools"].as_array().ok_or(ErrorCode::InvalidInput)?;
+        if declarations.len() != manifest.tools.len() {
+            return Err(ErrorCode::InvalidInput);
+        }
+        let schemas = manifest
+            .tools
+            .iter()
+            .zip(declarations)
+            .map(|(tool, declaration)| input_document(tool, declaration.get("schema_operation")))
+            .collect::<Result<Vec<_>, _>>()?;
+        let operations = registry_from_manifest(&manifest, &schemas)?;
         let budget_cap_bytes = manifest.budget_cap_bytes;
         let mut tools = BTreeMap::new();
-        for item in manifest.tools {
+        for (item, mut schema) in manifest.tools.into_iter().zip(schemas) {
             let tool = ToolName::parse(&item.name).ok_or(ErrorCode::InvalidInput)?;
-            let mut schema = input_document(&item)?;
             reject_external_references(&schema)?;
             let root_validator = validator_for(&schema)?;
             let operations = operations_from_schema(&schema)?;
@@ -372,11 +381,13 @@ impl CanonicalCatalog {
     }
 }
 
-fn registry_from_manifest(manifest: &Manifest) -> Result<BTreeMap<String, Operation>, ErrorCode> {
+fn registry_from_manifest(
+    manifest: &Manifest,
+    schemas: &[Value],
+) -> Result<BTreeMap<String, Operation>, ErrorCode> {
     let mut expected = BTreeMap::new();
-    for tool in &manifest.tools {
-        let schema = input_document(tool)?;
-        let branches = operation_branches(&schema)?;
+    for (tool, schema) in manifest.tools.iter().zip(schemas) {
+        let branches = operation_branches(schema)?;
         for (index, branch) in branches.iter().enumerate() {
             let key = branch["x-humaux-operation"]["operation_key"]
                 .as_str()
@@ -385,7 +396,7 @@ fn registry_from_manifest(manifest: &Manifest) -> Result<BTreeMap<String, Operat
             let scope: Scope =
                 serde_json::from_value(branch["x-humaux-operation"]["required_scope"].clone())
                     .map_err(|_| ErrorCode::InvalidInput)?;
-            let input = if tool.schema_operation.is_some() {
+            let input = if schema.get("x-humaux-operation").is_some() {
                 tool.input_schema.clone()
             } else {
                 format!("{}#/oneOf/{index}", tool.input_schema)
@@ -490,10 +501,10 @@ fn schema_source(name: &str) -> Option<&'static str> {
     }
 }
 
-fn input_document(tool: &ManifestTool) -> Result<Value, ErrorCode> {
+fn input_document(tool: &ManifestTool, metadata: Option<&Value>) -> Result<Value, ErrorCode> {
     let mut schema =
         json_document(schema_source(&tool.input_schema).ok_or(ErrorCode::InvalidInput)?)?;
-    if let Some(metadata) = &tool.schema_operation {
+    if let Some(metadata) = metadata {
         if schema["type"] != "object"
             || schema.get("oneOf").is_some()
             || schema.get("x-humaux-operation").is_some()
