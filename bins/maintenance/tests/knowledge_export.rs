@@ -971,8 +971,11 @@ JSON
     dr_assert schedule_at_0030_sealed grep -Fq '"stage":"export","unix_seconds":88200' "$scenario/first"
     dr_assert drift_healthy grep -Fq '"detail":{"outcome":"PASS"},"exit":0,"stage":"deploy-check --running"' "$scenario/first"
     dr_wait "$dr_pid" "$scenario/first" 'independent_approval_missing_or_mismatched'
+    dr_clock 181801
+    dr_wait "$dr_pid" "$scenario/first" '"stage":"tick","unix_seconds":181801'
     dr_assert missing_approval_no_current test ! -L "$scenario/export/current"
     dr_assert missing_approval_no_verified test -z "$(find "$scenario/export" -name VERIFIED)"
+    dr_assert missing_approval_watermark_unchanged perl -MJSON::PP -0777 -ne 'exit !(decode_json($_)->{last_verified}==0)' "$scenario/export/.dr-serve/state.json"
     kill -TERM "$dr_pid"
     wait "$dr_pid"
     cat "$scenario/first"
@@ -1544,8 +1547,19 @@ test "$(psql -XAtc 'SELECT to_jsonb(j) FROM control.erasure_journal_v2 j')" = "$
 #[test]
 fn restricted_credentials_are_sealed_and_checked_in_separate_identities() {
     let binary = env!("CARGO_BIN_EXE_humaux-maintenance");
-    let stage = std::env::temp_dir().join(format!("humaux-dr01b-{}", uuid::Uuid::new_v4()));
+    let project = format!("humaux-dr02-{}", uuid::Uuid::new_v4());
+    let stage = std::env::temp_dir().join(&project);
     std::fs::create_dir(&stage).expect("create disposable handoff directory");
+    let compose_file = stage.join("compose.json");
+    let compose = serde_json::json!({"services":{"scratch":{
+        "image":PG19, "entrypoint":["bash"], "network_mode":"none", "mem_limit":"1536m", "user":"root",
+        "volumes":[
+            {"type":"bind","source":binary,"target":"/maintenance","read_only":true},
+            {"type":"bind","source":stage,"target":"/r82-admin/stage"},
+            {"type":"bind","source":stage,"target":"/r82-read/stage","read_only":true}
+        ]
+    }}});
+    std::fs::write(&compose_file, compose.to_string()).expect("write isolated Compose fixture");
     let script = [
         RESTRICTED,
         RESTRICTED_RECONCILE,
@@ -1554,35 +1568,11 @@ fn restricted_credentials_are_sealed_and_checked_in_separate_identities() {
         RESTRICTED_ARCHIVE_TAIL,
     ]
     .concat();
-    // dep: subprocess(docker) — source, custody, C7 reader and DR run as distinct Unix identities.
+    // dep: subprocess(docker) — ADR-0121 D-J: the fixture project has no network or Docker socket.
     let output = Command::new("docker")
-        .args([
-            "run",
-            "--rm",
-            "--network",
-            "none",
-            "--memory",
-            "1536m",
-            "--user",
-            "root",
-            "--mount",
-            &format!("type=bind,source={binary},target=/maintenance,readonly"),
-            "--mount",
-            &format!(
-                "type=bind,source={},target=/r82-admin/stage",
-                stage.display()
-            ),
-            "--mount",
-            &format!(
-                "type=bind,source={},target=/r82-read/stage,readonly",
-                stage.display()
-            ),
-            "--entrypoint",
-            "bash",
-            PG19,
-            "-euc",
-            &script,
-        ])
+        .args(["compose", "--project-name", &project, "-f"])
+        .arg(compose_file)
+        .args(["run", "--rm", "--no-deps", "-T", "scratch", "-euc", &script])
         .output();
     std::fs::remove_dir_all(&stage).expect("clean disposable handoff directory");
     let output = output.expect("Docker required for isolated PG19 restricted validation");

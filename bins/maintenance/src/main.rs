@@ -21,7 +21,7 @@
 //!   maintenance::projection_serve, maintenance::rebuild_cli, maintenance::retention, maintenance::rls_check,
 //!   maintenance::roles, maintenance::serve, protocol::edge]
 //! Called-by: [process(humaux-maintenance)]
-//! Invariants: [every subcommand but `health serve` and `--serve` is one-shot; one JSON receipt on stdout per run
+//! Invariants: [every subcommand but `health serve`, `dr serve` and `--serve` is one-shot; one JSON receipt on stdout per run
 //!   (the library subcommands keep the line output they had in xtask, ADR-0066 D-Q); exit 0 created/existing, 3 refused, 2 usage, 1
 //!   infrastructure (PostgreSQL/Qdrant down); the wire key and generated role passwords are printed once on stdout
 //!   before the receipt, never on stderr or in a receipt; no flag or env var has a literal default; `--version` and
