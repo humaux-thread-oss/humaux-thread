@@ -26,7 +26,7 @@ use humaux_application::projection_maintenance::{
 };
 use serde_json::{Value, json};
 
-use crate::{Args, Failure, Output, Result, env, env_parsed, pool};
+use crate::{Args, ConnectMaintenancePool, Failure, Output, Result, env, env_parsed, pool};
 
 /// The worker's label, read under its own name (ADR-0064 D-E step 1).
 const WORKER_LABEL: &str = "HUMAUX_RETRIEVAL_WORKER_EMBEDDING_VERSION";
@@ -54,8 +54,10 @@ fn scope(args: &Args) -> Result<Scope> {
     }
 }
 
-async fn wiring() -> Result<impl ProjectionMaintenancePort<Error: Into<crate::ProvisioningError>>> {
-    let maintenance = pool().await?;
+async fn wiring(
+    connector: &impl ConnectMaintenancePool,
+) -> Result<impl ProjectionMaintenancePort<Error: Into<crate::ProvisioningError>>> {
+    let maintenance = pool(connector).await?;
     // dep: PostgreSQL(role_retrieval_worker) — the projector-view reads of the verifier
     let reader = RetrievalWorkerDbPool::connect(&env(WORKER_DSN)?)
         .await
@@ -93,7 +95,10 @@ fn receipt(command: &str, outcomes: Vec<StreamOutcome>) -> Output {
 
 /// `projection rebuild (--tenant <uuid> [--workspace <uuid>] | --all) --batch <n> --wait-seconds <n>
 /// [--allow-reembed <max_points>]` (ADR-0064 D-E).
-pub(crate) async fn rebuild(args: &Args) -> Result<Output> {
+pub(crate) async fn rebuild(
+    args: &Args,
+    connector: &impl ConnectMaintenancePool,
+) -> Result<Output> {
     let scope = scope(args)?;
     let batch: i32 = args.parsed("--batch")?;
     let wait = Duration::from_secs(args.parsed("--wait-seconds")?);
@@ -104,7 +109,7 @@ pub(crate) async fn rebuild(args: &Args) -> Result<Output> {
         Some(_) => Some(args.parsed("--allow-reembed")?),
         None => None,
     };
-    let wiring = wiring().await?;
+    let wiring = wiring(connector).await?;
     let pump = || -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
         Box::pin(tokio::time::sleep(POLL))
     };
@@ -123,9 +128,9 @@ pub(crate) async fn rebuild(args: &Args) -> Result<Output> {
 }
 
 /// `projection verify (--tenant <uuid> [--workspace <uuid>] | --all)` (ADR-0064 D-F, read-only).
-pub(crate) async fn verify(args: &Args) -> Result<Output> {
+pub(crate) async fn verify(args: &Args, connector: &impl ConnectMaintenancePool) -> Result<Output> {
     let scope = scope(args)?;
-    let wiring = wiring().await?;
+    let wiring = wiring(connector).await?;
     let mut outcomes = Vec::new();
     for stream in rebuild::streams(&wiring, &scope).await? {
         outcomes.push(rebuild::verify(&wiring, &stream).await?);
@@ -137,9 +142,12 @@ pub(crate) async fn verify(args: &Args) -> Result<Output> {
 /// registry's `memory_id` on every registered point of each stream. Exit 0 when no stream has a stray, 3 when any
 /// has (named in its object, left unpatched) or when the scope matched no stream (nothing was backfilled, so the
 /// switch gate must not read it as done), 1 on an error.
-pub(crate) async fn backfill_memory_id(args: &Args) -> Result<Output> {
+pub(crate) async fn backfill_memory_id(
+    args: &Args,
+    connector: &impl ConnectMaintenancePool,
+) -> Result<Output> {
     let scope = scope(args)?;
-    let wiring = wiring().await?;
+    let wiring = wiring(connector).await?;
     let mut streams = Vec::new();
     let mut strays = 0;
     for stream in rebuild::streams(&wiring, &scope).await? {

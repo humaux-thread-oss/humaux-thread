@@ -2393,6 +2393,18 @@ mod tests {
             consolidation_factory_site.to_owned(),
             pool_site_count(consolidation_factory),
         );
+        let (_, maintenance_factory) = include_str!("../../../crates/adapters/src/postgres.rs")
+            .split_once("impl ConnectMaintenancePool for MaintenancePoolConnector {")
+            .expect("maintenance pool implementation");
+        let (maintenance_factory, _) = maintenance_factory
+            .split_once("\n}\n")
+            .expect("end of maintenance pool implementation");
+        let maintenance_factory_site =
+            "../crates/adapters/src/postgres.rs::MaintenancePoolConnector";
+        sites.insert(
+            maintenance_factory_site.to_owned(),
+            pool_site_count(maintenance_factory),
+        );
         assert_eq!(
             sites,
             BTreeMap::from(
@@ -2404,10 +2416,9 @@ mod tests {
                     (consolidation_factory_site, 1),
                     ("gateway/src/bootstrap.rs", 2),
                     ("gateway/src/mcp_application.rs", 3),
-                    ("maintenance/src/bootstrap.rs", 1),
+                    (maintenance_factory_site, 2),
                     ("maintenance/src/deploy_check.rs", 8),
                     (drill_factory_site, 4),
-                    ("maintenance/src/main.rs", 1),
                     ("maintenance/src/member.rs", 1),
                     ("maintenance/src/projection_serve/bootstrap.rs", 1),
                     ("maintenance/src/rebuild_cli.rs", 1),
