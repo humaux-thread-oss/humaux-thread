@@ -461,6 +461,11 @@ mod cross_business_reference {
         }
     }
 
+    fn gateway_dsn(owner_dsn: &str) -> String {
+        let separator = if owner_dsn.contains('?') { '&' } else { '?' };
+        format!("{owner_dsn}{separator}options=-c%20role%3Drole_gateway")
+    }
+
     struct Business {
         subject: Uuid,
         project: Uuid,
@@ -1014,6 +1019,15 @@ mod cross_business_reference {
             world
         }
 
+        fn authorization(&self) -> AuthorizationScope {
+            AuthorizationScope::new(
+                TenantId(self.tenant),
+                PrincipalId(self.credential),
+                Some(UserId(self.owner)),
+                BoundedSet::new([WorkspaceId(self.workspace)]).unwrap(),
+            )
+        }
+
         fn open_lookup_lease(
             &self,
             db: &mut Client,
@@ -1074,8 +1088,7 @@ mod cross_business_reference {
             // dep: PostgreSQL(owner) — seed and modify synthetic rows across committed snapshots.
             let mut owner = Client::connect(&db.dsn(), NoTls).unwrap();
             let w = World::seed(&mut owner);
-            let separator = if db.dsn().contains('?') { '&' } else { '?' };
-            let dsn = format!("{}{separator}options=-c%20role%3Drole_gateway", db.dsn());
+            let dsn = gateway_dsn(&db.dsn());
             // dep: PostgreSQL(role_gateway) — the runtime role must prove an Owner session for the write.
             let mut gateway = Client::connect(&dsn, NoTls).unwrap();
             assert_eq!(
@@ -1089,12 +1102,7 @@ mod cross_business_reference {
             let rt = tokio::runtime::Runtime::new().unwrap();
             // dep: PostgreSQL(role_gateway) — exercise the production runtime adapter under RLS.
             let pool = rt.block_on(RuntimeDbPool::connect(&dsn)).unwrap();
-            let auth = AuthorizationScope::new(
-                TenantId(w.tenant),
-                PrincipalId(w.credential),
-                Some(UserId(w.owner)),
-                BoundedSet::new([WorkspaceId(w.workspace)]).unwrap(),
-            );
+            let auth = w.authorization();
             let forward = CrossBusinessLookup {
                 authorization: &auth,
                 workspace: WorkspaceId(w.workspace),
@@ -1135,6 +1143,56 @@ mod cross_business_reference {
             assert_customer_boundaries(&rt, &reader, &mut owner, &w, &auth);
             assert_unverifiable_and_revoked(&rt, &reader, &w, &forward, &mut gateway, &mut owner);
         });
+    }
+
+    #[test]
+    fn adr_0096_multiple_source_projects_hide_project_name() {
+        run_db_fixture::<Fixture, _>(
+            "adr_0096_multiple_source_projects_hide_project_name",
+            |db| {
+                let dsn = gateway_dsn(&db.dsn());
+                let mut owner = Client::connect(&db.dsn(), NoTls).unwrap();
+                let w = World::seed(&mut owner);
+                let rt = tokio::runtime::Runtime::new().unwrap();
+                let pool = rt.block_on(RuntimeDbPool::connect(&dsn)).unwrap();
+                let auth = w.authorization();
+                let lookup = CrossBusinessLookup {
+                    authorization: &auth,
+                    workspace: WorkspaceId(w.workspace),
+                    task_id: w.b.task,
+                    declared_subjects: &[],
+                };
+                let reader = PostgresExperienceReader::new(&pool, EXPERIENCE_SOURCE_READER);
+                let ids = [w.unrelated];
+                let read = || {
+                    let candidates = rt
+                        .block_on(reader.qualify_before_ranking(&lookup, &ids))
+                        .unwrap()
+                        .unwrap();
+                    rt.block_on(reader.read_ranked_references(&lookup, &candidates, &ids))
+                        .unwrap()
+                };
+                let single_source = read();
+                assert_eq!(single_source.len(), 1);
+                assert_eq!(
+                    single_source[0].source_project.as_deref(),
+                    Some("Stationery")
+                );
+                owner.execute(
+                    "INSERT INTO private.memory_projects
+                     (tenant_id,memory_id,project_id,relation,source_kind,rule_id_ver,decision_evidence_id)
+                     VALUES ($1,$2,$3,'ATTRIBUTED_TO','DECLARED','declared@1',$4)",
+                    &[&w.tenant, &w.unrelated, &w.a.project, &w.evidence],
+                ).unwrap();
+                let multiple_sources = read();
+                assert_eq!(multiple_sources.len(), 1, "both sources remain eligible");
+                assert_eq!(
+                    multiple_sources[0].source_project, None,
+                    "multiple eligible source projects must not supply a project name"
+                );
+                assert!(multiple_sources[0].excerpt.ends_with("verified practice C"));
+            },
+        );
     }
 
     fn assert_customer_boundaries(
@@ -1467,11 +1525,22 @@ mod cross_business_reference {
                 &[&wrong_channel],
             )
             .unwrap();
-        let project = RecallProjectContext {
-            project_id: None,
-            task_id: Some(w.b.task),
-        };
-        for id in [w.decoy, w.a_practice, local, wrong_channel] {
+        let qualified = practice(
+            owner,
+            w.tenant,
+            w.a.project,
+            w.evidence,
+            "qualified approval",
+            true,
+        );
+        owner
+            .execute(
+                "UPDATE private.memory_applicability SET qualifiers=
+                '{\"implementation_languages\":[\"rust\"],\"exclusions\":[]}' WHERE memory_id=$1",
+                &[&qualified],
+            )
+            .unwrap();
+        for id in [w.decoy, w.a_practice, local, wrong_channel, qualified] {
             register_point(owner, w, id, id);
         }
         let reader = PostgresExperienceReader::new(pool, EXPERIENCE_SOURCE_READER);
@@ -1489,33 +1558,7 @@ mod cross_business_reference {
                 .any(|hit| hit.excerpt.ends_with("unproved practice")),
             "explicit lookup admits the unapproved practice: {explicit:?}"
         );
-        let hydration = (RecallStoreFactory::POSTGRES_QDRANT.hydration)(
-            pool,
-            RECALL_AFFECT_READER,
-            CANONICAL_TEXT_READER,
-            RECALL_PROJECT_READER,
-        );
-        let family = StreamFamily::new(
-            TenantId(w.tenant),
-            "workspace",
-            w.workspace,
-            "knowledge",
-            "ingest",
-        );
-        let (target, _) = rt
-            .block_on(hydration.startup_reference_target(auth, project, &[]))
-            .unwrap()
-            .unwrap();
-        let automatic = rt
-            .block_on(hydration.startup_candidate_points(
-                auth,
-                &family,
-                "v1",
-                "embed-v1",
-                target,
-                &[],
-            ))
-            .unwrap();
+        let automatic = startup_points(rt, pool, auth, w, w.b.task);
         assert!(
             !automatic.contains(&w.decoy),
             "R3 excludes that same unapproved practice"
@@ -1532,7 +1575,149 @@ mod cross_business_reference {
             !automatic.contains(&wrong_channel),
             "R3 excludes approval for another channel"
         );
+        assert!(
+            !automatic.contains(&qualified),
+            "R3 excludes approval with unevaluated qualifiers"
+        );
         assert_eq!(automatic.len(), 2, "R3 returns each eligible point once");
+    }
+
+    #[test]
+    fn adr_0096_startup_requires_the_exact_live_decision_evidence() {
+        run_db_fixture::<Fixture, _>(
+            "adr_0096_startup_requires_the_exact_live_decision_evidence",
+            |db| {
+                let dsn = gateway_dsn(&db.dsn());
+                let mut owner = Client::connect(&db.dsn(), NoTls).unwrap();
+                let w = World::seed(&mut owner);
+                let proof = Uuid::now_v7();
+                owner.execute(
+                    "INSERT INTO private.evidence_objects
+                        (tenant_id,evidence_id,evidence_kind,payload_sha256,data_class,origin_class,visibility_class,reasoning_domain_id)
+                     SELECT tenant_id,$1,evidence_kind,sha256($1::uuid::text::bytea),data_class,
+                            origin_class,visibility_class,reasoning_domain_id
+                     FROM private.evidence_objects WHERE tenant_id=$2 AND evidence_id=$3",
+                    &[&proof, &w.tenant, &w.evidence],
+                ).unwrap();
+                owner.execute(
+                    "UPDATE private.memory_applicability SET decision_evidence_id=$1 WHERE memory_id=$2",
+                    &[&proof, &w.a_practice],
+                ).unwrap();
+                register_point(&mut owner, &w, w.a_practice, w.a_practice);
+                register_point(&mut owner, &w, w.unrelated, w.unrelated);
+                let rt = tokio::runtime::Runtime::new().unwrap();
+                let pool = rt.block_on(RuntimeDbPool::connect(&dsn)).unwrap();
+                let auth = w.authorization();
+                let read = || startup_points(&rt, &pool, &auth, &w, w.b.task);
+                assert!(
+                    read().contains(&w.a_practice),
+                    "the exact decision evidence is live"
+                );
+                tombstone_explicit_source(&mut owner, &w, proof);
+                let automatic = read();
+                assert!(
+                    !automatic.contains(&w.a_practice),
+                    "unrelated live evidence cannot satisfy the exact tombstoned decision binding"
+                );
+                assert!(
+                    automatic.contains(&w.unrelated),
+                    "a separately approved practice remains eligible"
+                );
+            },
+        );
+    }
+
+    #[test]
+    fn adr_0096_startup_channel_approval_uses_the_target_child_project() {
+        run_db_fixture::<Fixture, _>(
+            "adr_0096_startup_channel_approval_uses_the_target_child_project",
+            |db| {
+                let dsn = gateway_dsn(&db.dsn());
+                let mut owner = Client::connect(&db.dsn(), NoTls).unwrap();
+                let w = World::seed(&mut owner);
+                let first = business(&mut owner, w.tenant, w.workspace, w.evidence, "First child");
+                let second = business(
+                    &mut owner,
+                    w.tenant,
+                    w.workspace,
+                    w.evidence,
+                    "Second child",
+                );
+                let children = [first.project, second.project].to_vec();
+                owner.execute(
+                    "UPDATE private.continuity_projects SET parent_id=$1 WHERE project_id=ANY($2)",
+                    &[&w.b.project, &children],
+                ).unwrap();
+                owner.execute(
+                    "UPDATE private.project_facets SET value='marketplace' WHERE project_id=$1 AND kind='CHANNEL'",
+                    &[&second.project],
+                ).unwrap();
+                register_point(&mut owner, &w, w.a_practice, w.a_practice);
+                let rt = tokio::runtime::Runtime::new().unwrap();
+                let pool = rt.block_on(RuntimeDbPool::connect(&dsn)).unwrap();
+                let auth = w.authorization();
+                let read = |task| startup_points(&rt, &pool, &auth, &w, task);
+                assert!(
+                    !read(second.task).contains(&w.a_practice),
+                    "a DTC approval cannot use the sibling or parent's DTC channel"
+                );
+                assert!(
+                    read(first.task).contains(&w.a_practice),
+                    "approval matches the DTC child"
+                );
+                owner.execute(
+                    "UPDATE private.memory_applicability SET channel_key='marketplace' WHERE memory_id=$1",
+                    &[&w.a_practice],
+                ).unwrap();
+                assert!(
+                    read(second.task).contains(&w.a_practice),
+                    "approval matches the marketplace child"
+                );
+                assert!(
+                    !read(first.task).contains(&w.a_practice),
+                    "marketplace approval excludes the DTC child"
+                );
+            },
+        );
+    }
+
+    fn startup_points(
+        rt: &tokio::runtime::Runtime,
+        pool: &RuntimeDbPool,
+        auth: &AuthorizationScope,
+        w: &World,
+        task: Uuid,
+    ) -> Vec<Uuid> {
+        let hydration = (RecallStoreFactory::POSTGRES_QDRANT.hydration)(
+            pool,
+            RECALL_AFFECT_READER,
+            CANONICAL_TEXT_READER,
+            RECALL_PROJECT_READER,
+        );
+        let family = StreamFamily::new(
+            TenantId(w.tenant),
+            "workspace",
+            w.workspace,
+            "knowledge",
+            "ingest",
+        );
+        let project = RecallProjectContext {
+            project_id: None,
+            task_id: Some(task),
+        };
+        let (target, _) = rt
+            .block_on(hydration.startup_reference_target(auth, project, &[]))
+            .unwrap()
+            .unwrap();
+        rt.block_on(hydration.startup_candidate_points(
+            auth,
+            &family,
+            "v1",
+            "embed-v1",
+            target,
+            &[],
+        ))
+        .unwrap()
     }
 
     fn register_point(owner: &mut Client, world: &World, point: Uuid, memory: Uuid) {
