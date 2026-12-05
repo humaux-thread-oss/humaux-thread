@@ -825,9 +825,9 @@ async fn run(args: Args, connector: &impl ConnectMaintenancePool) -> Result<Outp
         },
         ["roles", "rotate"] => roles::rotate(&args).await,
         ["deploy-check", ..] => roles::deploy_check(&args).await,
-        ["retention", "approve"] => retention::approve(&args).await,
-        ["retention", "create-partitions"] => retention::create_partitions(&args).await,
-        ["retention", "execute"] => retention::execute(&args).await,
+        ["retention", "approve"] => retention::approve(&args, connector).await,
+        ["retention", "create-partitions"] => retention::create_partitions(&args, connector).await,
+        ["retention", "execute"] => retention::execute(&args, connector).await,
         // ADR-0066 D-D: a resident mode's first line names the build it runs.
         ["dr", "serve"] => {
             eprintln!("{}", start_line(BIN, "dr-serve", VERSION, GIT_SHA));
@@ -839,9 +839,9 @@ async fn run(args: Args, connector: &impl ConnectMaintenancePool) -> Result<Outp
         }
         ["--serve"] => {
             eprintln!("{}", start_line(BIN, "serve", VERSION, GIT_SHA));
-            serve::serve().await
+            serve::serve(connector).await
         }
-        ["sweep", "once"] => serve::sweep_once(&args).await,
+        ["sweep", "once"] => serve::sweep_once(&args, connector).await,
         ["projection", "rebuild"] => rebuild_cli::rebuild(&args, connector).await,
         ["projection", "verify"] => rebuild_cli::verify(&args, connector).await,
         ["projection", "backfill-memory-id"] => {

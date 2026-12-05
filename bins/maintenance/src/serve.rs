@@ -8,7 +8,7 @@
 //!   AUTHORITY_I4 task (ADR-0123 D3, §65) is the report-only §59.1 I4 scan: one statement appends the owner definer's count to
 //!   `ops.repair_findings`, then `authority_i4_violations` is set once. INGEST_TICKETS calls the M09 owner door
 //!   to expire due ISSUED tickets without shrinking expected (§15.6, ADR-0123 D4).
-//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-telemetry, libc, serde_json, tokio, uuid];
+//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-telemetry, humaux-testkit, libc, serde_json, tokio, uuid];
 //!   services=[PostgreSQL(role_maintenance), fs(statvfs of the DR paths)]; env=[CARGO_PKG_VERSION, HUMAUX_ERASURE_JOURNAL_DIR,
 //!   HUMAUX_GATEWAY_PROJECTION_LAG_SECONDS, HUMAUX_MAINTENANCE_DR_PGDATA_FS_PATH, HUMAUX_MAINTENANCE_DR_REPO_FS_PATH,
 //!   HUMAUX_MAINTENANCE_PG_DSN, HUMAUX_MAINTENANCE_PG_POOL_MAX_CONNECTIONS, HUMAUX_MAINTENANCE_SERVE_AUTHORITY_I4_EVERY_SECONDS,
@@ -29,7 +29,7 @@
 //!   HUMAUX_MAINTENANCE_SERVE_REDRIVE_LIMIT, HUMAUX_MAINTENANCE_SERVE_REISSUE_COOLDOWN_SECONDS, HUMAUX_MAINTENANCE_SERVE_REISSUE_EVERY_SECONDS,
 //!   HUMAUX_MAINTENANCE_SERVE_REISSUE_LIMIT, HUMAUX_MAINTENANCE_SERVE_SNAPSHOTS_EVERY_SECONDS,
 //!   HUMAUX_MAINTENANCE_SERVE_SNAPSHOTS_LIMIT,
-//!   HUMAUX_MAINTENANCE_SERVE_TENANTS_PER_RUN, HUMAUX_PRIVATE_WORKER_DISTILL_BUDGET_WINDOW_SECS];
+//!   HUMAUX_MAINTENANCE_SERVE_TENANTS_PER_RUN, HUMAUX_PRIVATE_WORKER_DISTILL_BUDGET_WINDOW_SECS, HUMAUX_TEST_PG_DSN];
 //!   modules=[adapters::postgres,
 //!   application::confirm, application::projection_maintenance, application::provider_budget, application::read_quota, application::scheduler, domain::error, domain::ids, telemetry::dr,
 //!   telemetry::metrics, maintenance::bootstrap, maintenance::erasure_journal, maintenance::main, maintenance::resident]
@@ -63,7 +63,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
-use humaux_adapters::postgres::MaintenanceDbPool;
+use humaux_adapters::postgres::{ConnectMaintenancePool, MaintenanceDbPool};
 use humaux_application::confirm::ConfirmationSweepPort;
 use humaux_application::projection_maintenance::TicketSweepPort;
 use humaux_application::provider_budget::ProviderBudgetSweepPort;
@@ -1035,7 +1035,11 @@ fn status(shared: &Shared, cycle: Duration, started: SystemTime) -> String {
 }
 
 // §48.1 / ADR-0061 D-D: the cycle remains the sole server-side statement bound.
-async fn connect_pool(dsn: &str, cycle: Duration) -> Result<MaintenanceDbPool> {
+async fn connect_pool(
+    dsn: &str,
+    cycle: Duration,
+    connector: &impl ConnectMaintenancePool,
+) -> Result<MaintenanceDbPool> {
     let raw = std::env::var("HUMAUX_MAINTENANCE_PG_POOL_MAX_CONNECTIONS");
     let raw = match raw {
         Ok(value) => Some(value),
@@ -1049,8 +1053,8 @@ async fn connect_pool(dsn: &str, cycle: Duration) -> Result<MaintenanceDbPool> {
     let mut settings =
         humaux_adapters::postgres::load_pool_settings(raw.as_deref()).map_err(Failure::Infra)?;
     settings.statement_timeout = cycle;
-    // dep: PostgreSQL(role_maintenance) — sized pool with the existing cycle-derived startup timeout
-    MaintenanceDbPool::connect_with(dsn, &settings)
+    connector
+        .resident(dsn, &settings)
         .await
         .map_err(|e| Failure::Infra(format!("connect {PG_DSN}: {e}")))
 }
@@ -1151,7 +1155,7 @@ async fn erasure_tick(
 }
 
 /// `--serve`: runs cycles until SIGTERM / SIGINT, serving readiness and the last cycle on the ops listener.
-pub(crate) async fn serve() -> Result<Output> {
+pub(crate) async fn serve(connector: &impl ConnectMaintenancePool) -> Result<Output> {
     resident::refuse_owner_credentials()?;
     let started = SystemTime::now();
     let addr = resident::ops_addr(METRICS_ADDR)?;
@@ -1160,7 +1164,7 @@ pub(crate) async fn serve() -> Result<Output> {
     let dsn = env(PG_DSN)?;
     let mut latch = Latch::install()?;
     // dep: PostgreSQL(role_maintenance) — the daemon's pool; every statement bounded by CYCLE_SECONDS
-    let pool = Arc::new(connect_pool(&dsn, cfg.cycle).await?);
+    let pool = Arc::new(connect_pool(&dsn, cfg.cycle, connector).await?);
     let serve = crate::bootstrap::maintenance_serve(&pool);
     let tickets = crate::bootstrap::ticket_sweep(&pool);
     let quota = crate::bootstrap::quota_sweep(&pool);
@@ -1269,14 +1273,17 @@ fn finish_serve_cycle(
 /// ADR-0062 D-Q: `sweep once`, the manual override and test seam. Every task runs over one tenant page from the
 /// start of the rotation, cadence ignored, under the same cycle budget; one receipt with the per-task counts. A
 /// failed call makes the run exit 1 with the receipt still printed.
-pub(crate) async fn sweep_once(args: &Args) -> Result<Output> {
+pub(crate) async fn sweep_once(
+    args: &Args,
+    connector: &impl ConnectMaintenancePool,
+) -> Result<Output> {
     // §77: every writing subcommand names its operator; the REDRIVE audit row (ADR-0062 D-P) takes these fields.
     let admin = Admin::from(args)?;
     let cfg = Config::read(Mode::Once)?;
     let dsn = env(PG_DSN)?;
     let latch = Latch::install()?;
     // dep: PostgreSQL(role_maintenance) — the one-shot pool; every statement bounded by CYCLE_SECONDS
-    let pool = connect_pool(&dsn, cfg.cycle).await?;
+    let pool = connect_pool(&dsn, cfg.cycle, connector).await?;
     let serve = crate::bootstrap::maintenance_serve(&pool);
     let tickets = crate::bootstrap::ticket_sweep(&pool);
     let quota = crate::bootstrap::quota_sweep(&pool);
@@ -1320,6 +1327,55 @@ pub(crate) async fn sweep_once(args: &Args) -> Result<Output> {
 
 #[cfg(test)]
 mod tests {
+    use super::connect_pool as connect;
+
+    #[tokio::test]
+    async fn resident_maps_malformed_pool_dsn() {
+        let error = connect(
+            "postgres://role_maintenance@127.0.0.1:bad/test",
+            super::Duration::from_secs(1),
+            &humaux_adapters::postgres::MaintenancePoolConnector {},
+        )
+        .await
+        .err()
+        .expect("malformed DSN");
+        let super::Failure::Infra(message) = error else {
+            panic!("malformed resident DSN must be an infrastructure error");
+        };
+        assert!(
+            message.starts_with("connect HUMAUX_MAINTENANCE_PG_DSN:")
+                && message.contains("invalid port number"),
+            "{message}"
+        );
+    }
+
+    #[tokio::test]
+    async fn resident_rejects_wrong_pool_role() {
+        let Ok(dsn) = std::env::var("HUMAUX_TEST_PG_DSN") else {
+            humaux_testkit::skip_or_fail(
+                "resident_rejects_wrong_pool_role",
+                "missing object: HUMAUX_TEST_PG_DSN",
+                humaux_testkit::ExternalDep::Postgres,
+            );
+            return;
+        };
+        let error = connect(
+            &dsn,
+            super::Duration::from_secs(1),
+            &humaux_adapters::postgres::MaintenancePoolConnector {},
+        )
+        .await
+        .err()
+        .expect("owner DSN must be rejected");
+        let super::Failure::Infra(message) = error else {
+            panic!("resident role mismatch must be an infrastructure error");
+        };
+        assert!(
+            message.starts_with("connect HUMAUX_MAINTENANCE_PG_DSN: §6.2.3 role mismatch: expected current_user = \"role_maintenance\""),
+            "{message}"
+        );
+    }
+
     #[tokio::test]
     async fn erasure_page_timeout_preserves_progress_and_retries_suffix() {
         use super::{Uuid, drain_erasure_page};
