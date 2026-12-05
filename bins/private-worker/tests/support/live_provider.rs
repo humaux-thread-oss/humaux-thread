@@ -7,7 +7,7 @@
 //!   HUMAUX_LIVE_P2_REQUEST_EXTRAS, HUMAUX_REQUIRE_SECOND_PROVIDER, HUMAUX_LIVE_PROVIDER, NVIDIA_API_KEY,
 //!   NVIDIA_CHAT_URL, NVIDIA_MODEL, NVIDIA_CALL_LIMIT, NVIDIA_AUDIT]; modules=[adapters::byok, adapters::byok::ssrf]
 //! Called-by: [consolidation-worker::tests::consolidation_hop_e2e, private-worker::tests::derived_dispatch_e2e, private-worker::tests::distill_hop_e2e,
-//!   private-worker::tests::m29_attribution_e2e, private-worker::tests::support::live_minimax]
+//!   private-worker::tests::distill_semantic_atomicity, private-worker::tests::m29_attribution_e2e, private-worker::tests::support::live_minimax]
 //! Invariants: [no vendor name, endpoint or model literal for the second provider (ADR-0060 research amendment 5);
 //!   a key is read only from the variable a profile names and never printed; with
 //!   HUMAUX_REQUIRE_SECOND_PROVIDER=1 a missing variable panics, it is never a skip]

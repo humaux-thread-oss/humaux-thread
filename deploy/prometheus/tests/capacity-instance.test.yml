@@ -1,0 +1,49 @@
+rule_files:
+  - ../alerts.rules.yml
+evaluation_interval: 1m
+fuzzy_compare: true
+
+tests:
+  - name: Same instance matches across scrape jobs
+    interval: 1m
+    input_series:
+      - series: 'host_cpu_busy_ratio{instance="a",job="cpu",mode="health-serve"}'
+        values: '0.9+0x7'
+      - series: 'host_pressure_ratio{instance="a",job="psi",mode="health-serve",resource="cpu",kind="some"}'
+        values: '0.3+0x7'
+      - series: 'tenants_active_7d{instance="a",job="tenant",mode="health-serve"}'
+        values: '90+0x7'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: CapacityCpuBusyCritical
+        exp_alerts:
+          - exp_labels:
+              instance: a
+              job: cpu
+              mode: health-serve
+              resource: cpu
+              severity: critical
+    promql_expr_test:
+      - expr: capacity:additional_users
+        eval_time: 6m
+        exp_samples:
+          - labels: capacity:additional_users
+            value: -30
+
+  - name: Other instances cannot corroborate CPU or provide tenant demand
+    interval: 1m
+    input_series:
+      - series: 'host_cpu_busy_ratio{instance="a",job="cpu",mode="health-serve"}'
+        values: '0.9+0x7'
+      - series: 'host_pressure_ratio{instance="b",job="psi",mode="health-serve",resource="cpu",kind="some"}'
+        values: '0.3+0x7'
+      - series: 'tenants_active_7d{instance="c",job="tenant",mode="health-serve"}'
+        values: '90+0x7'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: CapacityCpuBusyCritical
+        exp_alerts: []
+    promql_expr_test:
+      - expr: capacity:additional_users
+        eval_time: 6m
+        exp_samples: []

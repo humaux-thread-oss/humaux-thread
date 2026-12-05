@@ -1,10 +1,9 @@
 //! `adapters::tests::memory_evidence_grounding` — T-card integration test for
 //!   `migrations/0100_memory_evidence_grounding.sql` — §8.8's two per-edge columns on `private.memory_evidence`,
 //!   against a real Postgres.
-//! Depends-on: crates=[humaux-domain, humaux-testkit, postgres, uuid]; services=[PostgreSQL(owner)
+//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-projection, humaux-retrieval, humaux-testkit, postgres, tokio, uuid]; services=[PostgreSQL(owner)
 //!   w=[control.private_reasoning_domains, control.tenants, ops.jobs, private.events, private.evidence_objects,
-//!   private.memory_evidence, private.memory_records]]; env=[HUMAUX_TEST_PG_DSN]; modules=[domain::grounding,
-//!   humaux-testkit]
+//!   private.memory_evidence, private.memory_records], PostgreSQL(role_gateway)]; env=[HUMAUX_TEST_PG_DSN, HUMAUX_ROLE_PASSWORD_GATEWAY]; modules=[adapters::postgres, application::recall_read, domain::authority, domain::error, domain::grounding, domain::identity, domain::ids, humaux-testkit, projection::serving, retrieval::envelope]
 //! Called-by: [cargo-test]
 //! Invariants: [a default-written memory_evidence edge reads back LIVE with no version and derives RECHECK_REQUIRED,
 //!   never CURRENT; the DB CHECK literals equal the Rust closed set (§78.2); an isolation setup failure is a fixture
@@ -29,11 +28,21 @@
 //! Three-state skip (§79.2): no DSN, unreachable DB, or migration 0100 not applied each print
 //! a visible SKIP naming the missing object — none of them passes silently.
 
-use humaux_domain::grounding::{
-    EdgeOutcome, GroundingEdge, GroundingInputs, GroundingMode, GroundingStateKind,
-    GroundingVersionToken, derive_grounding_state,
+use humaux_adapters::postgres::RuntimeDbPool;
+use humaux_application::recall_read::{MemoryGetTarget, materialize_memory_get_frontier_target};
+use humaux_domain::{
+    authority::MemoryId,
+    error::ErrorCode,
+    grounding::{
+        EdgeOutcome, GroundingEdge, GroundingInputs, GroundingMode, GroundingStateKind,
+        GroundingVersionToken, derive_grounding_state,
+    },
+    identity::{AuthorizationScope, BoundedSet, PrincipalId},
+    ids::{Scope, TenantId},
 };
-use humaux_testkit::{DbFixtureSkipReason, DbIntegrationFixture, run_db_fixture};
+use humaux_projection::serving::StreamFamily;
+use humaux_retrieval::envelope::GroundingBlock;
+use humaux_testkit::{DbFixtureSkipReason, DbIntegrationFixture, role_login_dsn, run_db_fixture};
 use postgres::{Client, NoTls};
 use uuid::Uuid;
 
@@ -361,6 +370,207 @@ fn unknown_mode_is_rejected_while_a_known_one_inserts_without_a_version() {
                 GroundingStateKind::Current,
                 "a SNAPSHOT edge is excluded from the derivation however far its source moved"
             );
+        },
+    );
+}
+
+fn ordinary_get(handle: &Handle) -> Result<GroundingBlock, ErrorCode> {
+    let dsn = std::env::var("HUMAUX_TEST_PG_DSN").expect("fixture DSN");
+    let gateway_dsn = role_login_dsn(&dsn, "role_gateway", |name| std::env::var(name).ok())
+        .expect("fixture gateway role password");
+    let tenant_id = TenantId(handle.tenant_id);
+    let authorization = AuthorizationScope::new(
+        tenant_id,
+        PrincipalId::new(),
+        None,
+        BoundedSet::new([]).expect("empty workspace grants"),
+    );
+    let scope = Scope {
+        tenant_id,
+        user_id: None,
+        workspace_id: None,
+        repository_id: None,
+        task_id: None,
+        run_id: None,
+        agent_id: None,
+    };
+    let family = StreamFamily::new(
+        tenant_id,
+        "tenant",
+        handle.tenant_id,
+        "private_reasoning",
+        "context",
+    );
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("fixture runtime")
+        .block_on(async {
+            // dep: PostgreSQL(role_gateway) — opens the runtime pool used by memory.get
+            let pool = RuntimeDbPool::connect(&gateway_dsn)
+                .await
+                .expect("real gateway login");
+            materialize_memory_get_frontier_target(
+                &pool,
+                &authorization,
+                &scope,
+                &family,
+                &family.with_version("fixture-v1"),
+                MemoryGetTarget::Memory(MemoryId(handle.memory_id)),
+                false,
+            )
+            .await
+            .map(|read| read.grounding)
+        })
+}
+
+fn set_edge(handle: &mut Handle, mode: GroundingMode, recorded: Option<&str>) {
+    assert_eq!(
+        handle
+            .admin
+            .execute(
+                "UPDATE private.memory_evidence SET grounding_mode = $3, recorded_version = $4
+                 WHERE memory_id = $1 AND evidence_id = $2 AND role = 'PRIMARY'",
+                &[
+                    &handle.memory_id,
+                    &handle.evidence_id,
+                    &wire(mode),
+                    &recorded
+                ],
+            )
+            .expect("update this fixture's persisted edge"),
+        1
+    );
+}
+
+#[test]
+fn d06_versioned_live_after_source_change_is_not_current_on_ordinary_get() {
+    run_db_fixture::<MemoryEvidenceGroundingFixture, _>(
+        "d06_versioned_live_after_source_change_is_not_current_on_ordinary_get",
+        |mut handle| {
+            set_edge(&mut handle, GroundingMode::Live, Some("v1"));
+            handle
+                .admin
+                .batch_execute(
+                    "CREATE TEMP TABLE d06_source_revision (version text NOT NULL);
+                     INSERT INTO d06_source_revision VALUES ('v1');",
+                )
+                .expect("seed the synthetic source separately from its recorded version");
+            let compare = |handle: &mut Handle| {
+                let version: String = handle
+                    .admin
+                    .query_one("SELECT version FROM d06_source_revision", &[])
+                    .expect("read the synthetic source revision")
+                    .get(0);
+                let edge = read_edge(
+                    handle,
+                    "PRIMARY",
+                    EdgeOutcome::Resolved(GroundingVersionToken::new(version)),
+                );
+                derive_grounding_state(GroundingInputs::Edges(&[edge])).kind()
+            };
+            assert_eq!(compare(&mut handle), GroundingStateKind::Current);
+            let not_judged = GroundingBlock {
+                not_judged: 1,
+                ..GroundingBlock::tally([])
+            };
+            assert_eq!(ordinary_get(&handle), Ok(not_judged));
+
+            assert_eq!(
+                handle
+                    .admin
+                    .execute("UPDATE d06_source_revision SET version = 'v2'", &[])
+                    .expect("advance only the source"),
+                1
+            );
+            assert_eq!(
+                ordinary_get(&handle),
+                Ok(not_judged),
+                "changed versioned LIVE must not become CURRENT on ordinary read"
+            );
+            assert_eq!(
+                compare(&mut handle),
+                GroundingStateKind::RecheckRequired,
+                "the resolved source revision must be compared against the recorded one"
+            );
+
+            set_edge(&mut handle, GroundingMode::Live, Some("v2"));
+            assert_eq!(compare(&mut handle), GroundingStateKind::Current);
+            assert_eq!(ordinary_get(&handle), Ok(not_judged));
+        },
+    );
+}
+
+#[test]
+fn d06_immutable_edge_stays_current_on_ordinary_get() {
+    run_db_fixture::<MemoryEvidenceGroundingFixture, _>(
+        "d06_immutable_edge_stays_current_on_ordinary_get",
+        |mut handle| {
+            set_edge(&mut handle, GroundingMode::Immutable, None);
+            assert_eq!(
+                ordinary_get(&handle),
+                Ok(GroundingBlock {
+                    current: 1,
+                    ..GroundingBlock::tally([])
+                }),
+                "IMMUTABLE backing is CURRENT without a recorded version"
+            );
+            set_edge(&mut handle, GroundingMode::Live, None);
+            assert_eq!(ordinary_get(&handle).expect("LIVE read").current, 0);
+        },
+    );
+}
+
+#[test]
+fn d06_unversioned_live_revokes_current_truth_on_ordinary_get() {
+    run_db_fixture::<MemoryEvidenceGroundingFixture, _>(
+        "d06_unversioned_live_revokes_current_truth_on_ordinary_get",
+        |mut handle| {
+            assert_eq!(
+                ordinary_get(&handle),
+                Ok(GroundingBlock {
+                    recheck_required: 1,
+                    revokes_current_truth_assumption: 1,
+                    ..GroundingBlock::tally([])
+                }),
+                "unversioned LIVE must revoke the current-truth assumption on ordinary read"
+            );
+            set_edge(&mut handle, GroundingMode::Immutable, None);
+            let original = ordinary_get(&handle).expect("IMMUTABLE read");
+            assert_eq!(original.revokes_current_truth_assumption, 0);
+        },
+    );
+}
+
+#[test]
+fn d06_withdrawn_backing_evidence_is_not_returned_on_ordinary_get() {
+    run_db_fixture::<MemoryEvidenceGroundingFixture, _>(
+        "d06_withdrawn_backing_evidence_is_not_returned_on_ordinary_get",
+        |mut handle| {
+            set_edge(&mut handle, GroundingMode::Immutable, None);
+            assert_eq!(ordinary_get(&handle).expect("readable backing").current, 1);
+
+            let set_class = |handle: &mut Handle, class: &str| {
+                assert_eq!(
+                    handle
+                        .admin
+                        .execute(
+                            "UPDATE private.evidence_objects SET data_class = $2
+                             WHERE tenant_id = $1 AND evidence_id = $3",
+                            &[&handle.tenant_id, &class, &handle.evidence_id],
+                        )
+                        .expect("change only this fixture's evidence eligibility"),
+                    1
+                );
+            };
+            set_class(&mut handle, "SECRET_MATERIAL");
+            assert_eq!(
+                ordinary_get(&handle),
+                Err(ErrorCode::NotFound),
+                "withdrawn backing must suppress the otherwise readable IMMUTABLE Memory"
+            );
+            set_class(&mut handle, "INTERNAL");
+            assert_eq!(ordinary_get(&handle).expect("restored backing").current, 1);
         },
     );
 }

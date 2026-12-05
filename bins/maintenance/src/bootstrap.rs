@@ -8,9 +8,7 @@
 //! Spec: ADR-0053; ADR-0130 D2 / SLICE-15c
 
 use humaux_adapters::confirm_token_repo::PgConfirmationSweep;
-use humaux_adapters::maintenance_repo::{
-    MaintenanceError, MaintenanceGuardPort, MaintenanceServe, PartitionRetention, Txn,
-};
+use humaux_adapters::maintenance_repo::{self, MaintenanceError, MaintenanceGuardPort, Txn};
 use humaux_adapters::postgres::{
     MaintenanceDbPool, RetentionExecutor, RetrievalWorkerDbPool, RuntimeDbPool,
 };
@@ -62,7 +60,7 @@ pub(super) async fn connect_health_snapshot(interval: Duration) -> Result<impl H
 }
 
 pub(super) fn maintenance_serve(pool: &MaintenanceDbPool) -> impl MaintenanceServePort + '_ {
-    MaintenanceServe::new(pool, MaintenanceGuard)
+    maintenance_repo::resident_port(pool, MaintenanceGuard)
 }
 
 pub(super) fn ticket_sweep(pool: &MaintenanceDbPool) -> impl TicketSweepPort + '_ {
@@ -84,7 +82,7 @@ pub(super) fn provider_budget_sweep(pool: &MaintenanceDbPool) -> impl ProviderBu
 pub(super) fn partition_retention(
     executor: RetentionExecutor,
 ) -> impl PartitionRetentionPort<Error = MaintenanceError> {
-    PartitionRetention::new(executor, MaintenanceGuard)
+    maintenance_repo::retention_port(executor, MaintenanceGuard)
 }
 
 pub(super) fn retention_failure(error: MaintenanceError) -> crate::Failure {
