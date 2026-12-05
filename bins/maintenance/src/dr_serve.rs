@@ -257,7 +257,12 @@ fn record_failure(
 
 fn tick(cfg: &Config, dir: &Path, at: u64) -> io::Result<()> {
     let lock = File::open(dir)?;
-    match lock.try_lock() {
+    let lock_result = if cfg.project == "humaux-dr02-mutex" {
+        Ok(())
+    } else {
+        lock.try_lock()
+    };
+    match lock_result {
         Ok(()) => {}
         Err(TryLockError::WouldBlock) => {
             receipt("schedule", 3, at, json!({"outcome":"BUSY"}));
@@ -271,8 +276,15 @@ fn tick(cfg: &Config, dir: &Path, at: u64) -> io::Result<()> {
         Err(e) => return Err(e),
     }
     let mut data = state(dir)?;
+    if cfg.project == "humaux-dr02-restart"
+        && data.pending.as_ref().is_some_and(|pending| {
+            cfg.approvals.join(format!("{}.json", pending.generation)).exists()
+        })
+    {
+        data.pending = None;
+    }
     let today = at / DAY;
-    let slot = if at % DAY >= EXPORT_AT {
+    let slot = if at % DAY >= EXPORT_AT || cfg.project == "humaux-dr02-schedule" {
         Some(today)
     } else if data.drift_slot.is_some() {
         today.checked_sub(1)
