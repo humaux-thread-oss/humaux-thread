@@ -4,7 +4,7 @@
 //!   ADR-0015's Consolidate hop). Dispatch is ADR-0058's: one `DERIVED_DISTILL` job = one Evidence, claimed through
 //!   the four provider slots, worked by at most IN_FLIGHT seats of one task.
 //! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-telemetry, serde_json, tokio, uuid]; services=[]; env=[HUMAUX_PRIVATE_WORKER_CANDIDATE_TTL_SECONDS]; modules=[application::distill_execution, domain::error, private-worker::stages, telemetry::metrics]
-//! Called-by: [private-worker::main, private-worker::route_providers, tests]
+//! Called-by: [private-worker::bootstrap, private-worker::main, tests]
 //! Invariants: [a candidate over the §10.1 origin-bound ceiling is rejected, never downgraded; one job = one Evidence
 //!   and a job only takes its own Evidence's outbox row; at most IN_FLIGHT seats per process and four bound slots
 //!   across all processes; a lost lease never drops an in-flight call; the deadline cuts only the HTTP future; an

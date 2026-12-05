@@ -11,6 +11,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import time
 import tomllib
 
@@ -810,11 +811,16 @@ def location(row):
 
 
 def first_red(evidence, name, checker, clean, fault, expected, script=__file__):
-    clean_text = json.dumps(clean, indent=2, sort_keys=True).splitlines(keepends=True)
-    fault_text = json.dumps(fault, indent=2, sort_keys=True).splitlines(keepends=True)
-    (evidence / f"{name}.patch").write_text("".join(
-        unified_diff(clean_text, fault_text, fromfile="clean.json", tofile="fault.json")
-    ))
+    with TemporaryDirectory(dir=evidence) as work:
+        dump(Path(work) / "clean.json", clean)
+        dump(Path(work) / "fault.json", fault)
+        patch = subprocess.run(
+            ["git", "diff", "--no-index", "--no-prefix", "--no-color", "--no-ext-diff", "--no-textconv",
+             "--text", "--diff-algorithm=myers", "--unified=3", "--", "clean.json", "fault.json"],
+            cwd=work, capture_output=True, text=True,
+        )
+        assert patch.returncode in (0, 1) and not patch.stderr, patch.stderr
+    (evidence / f"{name}.patch").write_text(patch.stdout)
     raw = json.dumps(fault)
     cmd = [sys.executable, "-B", str(Path(script).resolve()), checker]
     result = subprocess.run(cmd, input=raw, text=True, capture_output=True)
