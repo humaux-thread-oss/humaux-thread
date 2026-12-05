@@ -8727,7 +8727,7 @@ async fn exercise_lookup_internal_http(
         let mut owner = handle.owner_client().unwrap();
         owner.execute(
             "INSERT INTO control.sessions (session_id,user_id,session_epoch,expires_at,token_hash)
-             VALUES ($1,$2,0,now()+interval '1 hour',sha256($1::text::bytea))",
+             VALUES ($1,$2,0,now()+interval '1 hour',sha256($1::uuid::text::bytea))",
             &[&session, &handle.user_id],
         ).unwrap();
         owner.execute(
