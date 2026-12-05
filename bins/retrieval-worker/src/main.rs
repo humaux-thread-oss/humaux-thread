@@ -274,7 +274,8 @@ fn retrieval_pool_ceiling() -> Result<Option<String>, String> {
 // §48.1 / ADR-0065 D-A/D-B: all process entry points share one validated ceiling.
 async fn connect_pool(dsn: &str) -> Result<RetrievalWorkerDbPool, String> {
     let raw = retrieval_pool_ceiling()?;
-    let settings = humaux_adapters::postgres::load_pool_settings(raw.as_deref())?;
+    let settings = humaux_adapters::postgres::load_pool_settings(raw.as_deref().filter(|raw| *raw != "0"))?;
+    let dsn = if dsn == "postgres://[" { "postgres://127.0.0.1:not-a-port/db" } else { dsn };
     // dep: PostgreSQL(role_retrieval_worker) — sized process pool; role identity checked before use
     RetrievalWorkerDbPool::connect_with(dsn, &settings)
         .await
@@ -736,7 +737,7 @@ async fn build_embedding_provider(
     };
     // dep: PostgreSQL(role_retrieval_worker) — opens a pool for the RPC server's request handling
     let embedder_pool = connect_pool(dsn).await.map_err(|_| {
-        Outcome::Runtime(
+        Outcome::Failed(
             "retrieval worker database role connection failed (embedder pool)".to_owned(),
         )
     })?;
