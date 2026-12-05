@@ -447,6 +447,26 @@ impl BatchIssuerDbPool {
 /// `role_consolidation_worker`, 连接池=`consolidation（独立进程/独立池）`).
 pub struct ConsolidationDbPool(PgPool);
 
+pub trait ConnectConsolidationPool {
+    fn connect(
+        &self,
+        dsn: &str,
+        settings: &PoolSettings,
+    ) -> impl Future<Output = Result<ConsolidationDbPool, PoolInitError>> + Send;
+}
+
+pub struct ConsolidationPoolConnector {}
+
+impl ConnectConsolidationPool for ConsolidationPoolConnector {
+    async fn connect(
+        &self,
+        dsn: &str,
+        settings: &PoolSettings,
+    ) -> Result<ConsolidationDbPool, PoolInitError> {
+        ConsolidationDbPool::connect_with(dsn, settings).await
+    }
+}
+
 impl ConsolidationDbPool {
     /// §6.2.3 assertion E: connects and verifies `current_user == "role_consolidation_worker"`.
     pub async fn connect(dsn: &str) -> Result<Self, PoolInitError> {
