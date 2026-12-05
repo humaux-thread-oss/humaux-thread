@@ -83,9 +83,10 @@ REVOKE ALL ON FUNCTION ops.settle_disabled_distill_outbox()
   FROM PUBLIC, role_gateway, role_private_worker, role_consolidation_worker, role_public_worker,
        role_retrieval_worker, role_batch_issuer, role_maintenance, role_admin;
 
-CREATE TRIGGER disabled_distill_outbox_settled
+-- PostgreSQL runs the identity-note BEFORE trigger first by name (ADR-0067).
+CREATE TRIGGER policy_distill_outbox_settled
   BEFORE INSERT ON ops.outbox FOR EACH ROW
-  WHEN (NEW.event_type = 'EVIDENCE_ACCEPTED')
+  WHEN (NEW.event_type = 'EVIDENCE_ACCEPTED' AND NEW.status = 'PENDING')
   EXECUTE FUNCTION ops.settle_disabled_distill_outbox();
 
 CREATE OR REPLACE FUNCTION ops.enqueue_derived_distill_work()

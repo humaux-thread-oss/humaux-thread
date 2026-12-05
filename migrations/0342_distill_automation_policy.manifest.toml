@@ -19,7 +19,7 @@ SELECT EXISTS (
 )
 AND EXISTS (
   SELECT 1 FROM pg_trigger
-  WHERE tgrelid = 'ops.outbox'::regclass AND tgname = 'disabled_distill_outbox_settled'
+  WHERE tgrelid = 'ops.outbox'::regclass AND tgname = 'policy_distill_outbox_settled'
     AND tgfoid = to_regprocedure('ops.settle_disabled_distill_outbox()') AND tgenabled = 'O'
 ) AS postcheck_ok
 """

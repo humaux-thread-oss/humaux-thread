@@ -184,6 +184,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - writes `private.distill_candidates`
 - writes `private.processing_runs`
 - executes `control.current_reasoning_route_binding`
+- executes `control.distill_policy_disabled`
 - executes `private.distill_output_live`
 - executes `private.lock_publish_source`
 - env `CARGO_MANIFEST_DIR`
@@ -2149,6 +2150,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - writes `private.distill_candidates`
 - writes `private.processing_runs`
 - executes `control.current_reasoning_route_binding`
+- executes `control.distill_policy_disabled`
 - executes `private.distill_output_live`
 - executes `private.lock_publish_source`
 - env `CARGO_MANIFEST_DIR`
@@ -3165,6 +3167,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - writes `private.distill_candidates`
 - writes `private.processing_runs`
 - executes `control.current_reasoning_route_binding`
+- executes `control.distill_policy_disabled`
 - executes `private.distill_output_live`
 - executes `private.lock_publish_source`
 - env `CARGO_MANIFEST_DIR`
@@ -4696,6 +4699,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - writes `private.distill_candidates`
 - writes `private.processing_runs`
 - executes `control.current_reasoning_route_binding`
+- executes `control.distill_policy_disabled`
 - executes `private.distill_output_live`
 - executes `private.lock_publish_source`
 - env `CARGO_MANIFEST_DIR`
@@ -5651,6 +5655,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - writes `private.distill_candidates`
 - writes `private.processing_runs`
 - executes `control.current_reasoning_route_binding`
+- executes `control.distill_policy_disabled`
 - executes `private.distill_output_live`
 - executes `private.lock_publish_source`
 - env `CARGO_MANIFEST_DIR`
@@ -7034,6 +7039,19 @@ written by:
 
 executed by:
 
+### `control.distill_policy_disabled`
+read by:
+
+written by:
+
+executed by:
+- (no process): `adapters::tests::reasoning_route_health_admission`
+- process(cargo-xtask): `adapters::distill_repo`
+- process(humaux-gateway): `adapters::distill_repo`
+- process(humaux-maintenance): `adapters::distill_repo`
+- process(humaux-private-worker): `adapters::distill_repo`
+- process(humaux-retrieval-worker): `adapters::distill_repo`
+
 ### `control.dr_identity_head`
 read by:
 - (no process): `maintenance::tests::knowledge_export`
@@ -7511,6 +7529,15 @@ written by:
 - process(cargo-xtask): `adapters::membership_repo`
 - process(humaux-maintenance): `adapters::membership_repo`
 - process(humaux-retrieval-worker): `retrieval-provider::adapters`
+
+executed by:
+
+### `control.memory_automation_policies`
+read by:
+
+written by:
+- (no process): `adapters::tests::reasoning_route_health_admission`
+- (no process): `private-worker::tests::distill_hop_e2e`
 
 executed by:
 
@@ -8419,6 +8446,7 @@ written by:
 - (no process): `consolidation-worker::tests::consolidation_hop_e2e`
 - (no process): `consolidation-worker::tests::derived_dispatch_e2e`
 - (no process): `private-worker::tests::derived_dispatch_e2e`
+- (no process): `private-worker::tests::distill_hop_e2e`
 - (no process): `private-worker::tests::support::distill_lane`
 - process(cargo-xtask): `xtask::e2e_seed`
 
