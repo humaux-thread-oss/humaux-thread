@@ -228,7 +228,10 @@ fn pool_connection_rejects_invalid_ceiling_before_parsing_dsn() {
         60,
     );
     assert_eq!(code, Some(2), "{stderr}");
-    assert!(stderr.contains("invalid PG_POOL_MAX_CONNECTIONS"), "{stderr}");
+    assert!(
+        stderr.contains("invalid PG_POOL_MAX_CONNECTIONS"),
+        "{stderr}"
+    );
 }
 
 #[test]
