@@ -15696,6 +15696,7 @@ executed by:
 - `adapters::tests::mcp_chooser_storage`
 - `adapters::tests::memory_affects`
 - `adapters::tests::memory_attribution`
+- `adapters::tests::memory_evidence_grounding`
 - `adapters::tests::memory_in_project`
 - `adapters::tests::memory_subjects_link`
 - `adapters::tests::note_history`
@@ -16666,6 +16667,7 @@ modules naming it:
 - `adapters::tests::forget_confirm`
 - `adapters::tests::freshness`
 - `adapters::tests::g80_31_handoff`
+- `adapters::tests::memory_evidence_grounding`
 - `adapters::tests::project_tree`
 - `adapters::tests::projection_lag`
 - `adapters::tests::recall_envelope_g23`
@@ -16792,6 +16794,7 @@ modules naming it:
 - `adapters::tests::login_challenge`
 - `adapters::tests::mcp_chooser_read`
 - `adapters::tests::memory_affects`
+- `adapters::tests::memory_evidence_grounding`
 - `adapters::tests::model_call_ledger`
 - `adapters::tests::note_history`
 - `adapters::tests::note_reads`
@@ -16850,6 +16853,7 @@ modules naming it:
 - `adapters::tests::g80_31_handoff`
 - `adapters::tests::governance_quota`
 - `adapters::tests::ledger_frontier`
+- `adapters::tests::memory_evidence_grounding`
 - `adapters::tests::note_chunk_count_parity`
 - `adapters::tests::note_history`
 - `adapters::tests::note_reads`
@@ -17399,6 +17403,7 @@ modules naming it:
 - `adapters::tests::membership_lifecycle`
 - `adapters::tests::memory_affects`
 - `adapters::tests::memory_attribution`
+- `adapters::tests::memory_evidence_grounding`
 - `adapters::tests::minimax_live_smoke`
 - `adapters::tests::model_call_ledger`
 - `adapters::tests::note_history`
@@ -17889,6 +17894,7 @@ modules naming it:
 - `adapters::tests::mandatory_context_lane`
 - `adapters::tests::mcp_chooser_read`
 - `adapters::tests::mcp_chooser_storage`
+- `adapters::tests::memory_evidence_grounding`
 - `adapters::tests::minimax_live_smoke`
 - `adapters::tests::model_call_ledger`
 - `adapters::tests::note_put`
