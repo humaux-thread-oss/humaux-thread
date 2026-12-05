@@ -53,3 +53,10 @@ target_kind = "same-file-role"
 reason = "ADR-0139 places contribution execution wiring in crates/adapters/src/contribution_reasoner.rs, owned by the outbound adapters layer. The runner binds the original inference and scanner capabilities to the bounded application use case."
 old = { site = ["bins/private-worker/src/bootstrap.rs", "bootstrap::ContributionExecutionRunner::run_once", "humaux_private_worker/lib []", "body.s1.c0.n1", "call"], symbol = "humaux_adapters::contribution_reasoner::contribution_execution_io", definition = "crates/adapters/src/contribution_reasoner.rs", facades = [] }
 new = { site = ["crates/adapters/src/contribution_reasoner.rs", "contribution_reasoner::ContributionExecutionRunner::run_once", "humaux_adapters/lib [cloud-raw-pool]", "body.s1.c0.n1", "call"], symbol = "humaux_adapters::contribution_reasoner::contribution_execution_io", definition = "crates/adapters/src/contribution_reasoner.rs", facades = [] }
+
+[[migration]]
+card = "M01-5-D27-CONSOL / H2-002"
+target_kind = "same-file-role"
+reason = "ADR-0139 U3: inject the original role-checked pool connector into the consolidation process modes."
+old = { site = ["bins/consolidation-worker/src/bootstrap.rs", "bootstrap::connect_pool", "humaux-consolidation-worker/bin []", "body.s4.c0.n1", "call"], symbol = "humaux_adapters::postgres::ConsolidationDbPool::connect_with", definition = "crates/adapters/src/postgres.rs", facades = [] }
+new = { site = ["crates/adapters/src/postgres.rs", "postgres::ConsolidationPoolConnector::connect", "humaux_adapters/lib [cloud-raw-pool]", "body.s1.c0.n1", "call"], symbol = "humaux_adapters::postgres::ConsolidationDbPool::connect_with", definition = "crates/adapters/src/postgres.rs", facades = [] }
