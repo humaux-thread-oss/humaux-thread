@@ -55,6 +55,17 @@ compose_files=(-f deploy/host-e2e/compose.yml)
 if [[ "$startup_fixture" == true || -d "$root/startup-fixture" ]]; then
   compose_files+=(-f deploy/host-e2e/startup-fixture.compose.yml)
 fi
+if [[ "$lookup_witness" == true || -f "$root/lookup-witness" ]]; then
+  overlay="$root/lookup-witness.compose.yml"
+  [[ ! -L "$overlay" ]] || fail 'Invalid lookup witness overlay'
+  cat > "$overlay" <<'YAML'
+services:
+  gateway:
+    tmpfs:
+      - /lookup-witness:uid=10101,gid=10101,mode=0700
+YAML
+  compose_files+=(-f "$overlay")
+fi
 compose() {
   env -u RIG_PG_PASSWORD -u RIG_PEPPER -u RIG_TOKEN_KEY -u RIG_AUTH_KEY -u RIG_CODE_PEPPER \
     -u RIG_DOMAIN "${engine[@]}" compose --env-file "$envfile" \
@@ -136,6 +147,15 @@ case "$mode" in
       fi
       [[ ! -L "$fixture" && ! -L "$fixture/seed.json" ]] || fail 'Invalid startup fixture directory'
       compose up --wait --wait-timeout 35 startup-fixture
+      if [[ "$lookup_witness" == true && ! -f "$fixture/sparse-coverage.json" ]]; then
+        sparse_count=$(compose exec -T startup-fixture python -B - --seed-sparse \
+          < deploy/host-e2e/lookup_witness.py)
+        [[ "$sparse_count" == 2 ]] || fail 'Expected both fixture points to have BM25 vectors'
+        compose exec -T postgres psql -U postgres -d humaux_thread_host_e2e -XqAt -v ON_ERROR_STOP=1 \
+          -v workspace="$(cat "$root/workspace")" -v finish_sparse=1 -v sparse_count="$sparse_count" \
+          < deploy/host-e2e/startup-fixture.sql > "$root/sparse-coverage.json"
+        mv "$root/sparse-coverage.json" "$fixture/sparse-coverage.json"
+      fi
     fi
     pg=$(compose ps -q postgres)
     ip=$("${engine[@]}" inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$pg")
@@ -165,7 +185,9 @@ case "$mode" in
     ;;
   lookup-receipts)
     [[ -f "$root/lookup-witness" ]] || fail 'Requires the lookup witness rig'
-    compose logs --no-color gateway | sed -n 's/^.*host_lookup_publication //p'
+    gateway=$(compose ps -q gateway)
+    [[ "$gateway" =~ ^[0-9a-f]{12,64}$ ]] || fail 'Lookup gateway is unavailable'
+    "${engine[@]}" cp "$gateway:/lookup-witness/." - | tar -xO
     ;;
   crypto) compose run --rm -T --no-deps tool startup-adapter-crypto "$3" ;;
   down) compose down ;;

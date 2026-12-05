@@ -6,6 +6,8 @@ from importlib.metadata import version
 import json
 from pathlib import Path
 import re
+import sys
+from urllib.request import ProxyHandler, Request, build_opener
 
 
 EXPECTED_TOKENIZER = "0.0.8"
@@ -35,6 +37,55 @@ def result_texts(payload):
             yield block["text"]
 
 
+def codex_result(payload):
+    match = (re.fullmatch(r"Wall time: [0-9]+\.[0-9]{4} seconds\nOutput:\n([^\r\n]+)", payload)
+             if isinstance(payload, str) else None)
+    require(match is not None, "Unrecognized Codex tool result wrapper")
+    return match.group(1)
+
+
+def seed_sparse_index():
+    fixture = load_record(Path("/seed.json"))
+    client = build_opener(ProxyHandler({}))
+    points_url = "http://127.0.0.1:6333/collections/startup_fixture/points"
+
+    def qdrant(path, body, method="POST"):
+        request = Request(points_url + path, json.dumps(body).encode(),
+                          {"Content-Type": "application/json"}, method=method)
+        with client.open(request, timeout=5) as response:
+            reply = json.load(response)
+        require(reply["status"] == "ok", "Synthetic Qdrant request failed")
+        return reply["result"]
+
+    (lesson,) = qdrant("", {"ids": [fixture["point"]], "with_payload": True, "with_vector": True})
+    require(lesson["payload"]["memory_id"] == fixture["memory"], "Unexpected starting fixture point")
+    dense = lesson["vector"]
+    if isinstance(dense, dict):
+        dense = dense.get("")
+    require(isinstance(dense, list) and len(dense) == 4, "Starting point has no dense vector")
+    specs = [
+        (fixture["point"], fixture["memory"], "LESSON", fixture["marker"]),
+        (fixture["procedure_point"], fixture["procedure_memory"], "PROCEDURE",
+         fixture["marker"] + " synthetic procedure"),
+    ]
+    qdrant("?wait=true", {"points": [
+        {"id": point, "vector": {"": dense, "bm25": {
+            "text": text, "model": "qdrant/bm25", "options": {"tokenizer": "multilingual"},
+        }}, "payload": {**lesson["payload"], "memory_id": memory, "memory_type": kind}}
+        for point, memory, kind, text in specs
+    ]}, method="PUT")
+    expected = {point: (memory, kind) for point, memory, kind, _ in specs}
+    rows = qdrant("", {"ids": list(expected), "with_payload": True, "with_vector": True})
+    observed = {row["id"]: (row["payload"]["memory_id"], row["payload"]["memory_type"]) for row in rows}
+    require(observed == expected and len(rows) == len(expected), "Unexpected BM25 fixture point set")
+    for row in rows:
+        sparse = row["vector"]["bm25"]
+        require(bool(sparse["indices"]) and len(sparse["indices"]) == len(sparse["values"]),
+                "Fixture point has no observed sparse vector")
+    require(qdrant("/count", {"exact": True})["count"] == len(expected), "Unexpected index strays")
+    print(len(rows))
+
+
 def load_record(path):
     return json.loads(path.read_bytes())
 
@@ -58,6 +109,7 @@ def correlate(evidence, publication):
         require(first["target"] == second["target"] == "/v1/responses", "Unexpected native protocol")
         require(frame.get("call_id") == call["call_id"], "Native tool call identifier differs")
         payload = frame["output"]
+        candidates = [codex_result(payload)]
     else:
         require(mode == "header", "Unknown lookup correlation")
         require(first["target"] == second["target"] == "/v1/chat/completions", "Unexpected header protocol")
@@ -67,7 +119,8 @@ def correlate(evidence, publication):
                 and second["received_unix_ns"] < binding["bind_expires_unix_ns"],
                 "Delivery request does not match the live registered H2 launch")
         payload = frame["content"]
-    matched = [value for value in result_texts(payload) if sha(value) == publication["result_sha256"]]
+        candidates = result_texts(payload)
+    matched = [value for value in candidates if sha(value) == publication["result_sha256"]]
     require(len(matched) == 1, "Tool role must contain the exact Gateway result once")
     require(bool(json.loads(matched[0])["items"]), "The result must contain eligible experience")
     return call, second, binding, payload
@@ -99,13 +152,15 @@ def run(args):
     require(re.fullmatch(r"[0-9a-f]{40}", source), "Missing artifact source SHA")
     records = [json.loads(line) for line in args.gateway_receipts.read_text().splitlines()]
     (publication,) = [row for row in records if row["task"] == args.task]
+    bound = publication["server_token_bound"]
+    require(type(bound) is int and bound > 0 and publication["items"] > 0,
+            "Gateway witness requires a positive debit")
     call, request, binding, payload = correlate(args.evidence, publication)
     mode = request["lookup_witness"]["mode"]
     if binding is not None:
         require(binding["host_build"] == args.host_build, "Pinned host build differs")
     tokens, frame_digest = count_tokens(call["wire_name"], payload)
-    bound = publication["server_token_bound"]
-    passed = 0 < bound <= tokens
+    passed = bound <= tokens
     print(json.dumps({
         "status": "observed" if passed else "hold_token_ratio",
         "host_build": args.host_build,
@@ -128,6 +183,9 @@ def run(args):
 
 
 def main():
+    if sys.argv[1:] == ["--seed-sparse"]:
+        seed_sparse_index()
+        return 0
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--artifact", type=Path, required=True)
     parser.add_argument("--evidence", type=Path, required=True)
@@ -138,7 +196,7 @@ def main():
     try:
         return run(args)
     except (ImportError, OSError, RuntimeError, ValueError, KeyError, TypeError) as error:
-        print(json.dumps({"status": "hold_missing_witness", "reason": str(error)}))
+        print(json.dumps({"status": "UNKNOWN", "gate": "HOLD", "reason": str(error)}))
         return 1
 
 

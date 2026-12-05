@@ -3104,11 +3104,8 @@ impl GatewayMcpApplication {
         validate_experience_lookup_output(&pending.value)?;
         let output = output(pending.value)?;
         #[cfg(feature = "host-e2e-lookup")]
-        if let Some(mut witness) = pending.witness {
-            use sha2::{Digest, Sha256};
-            witness["result_sha256"] = json!(hex::encode(Sha256::digest(output.text.as_bytes())));
-            witness["published_unix_ns"] = json!(OffsetDateTime::now_utc().unix_timestamp_nanos());
-            eprintln!("host_lookup_publication {witness}");
+        if let Some(witness) = pending.witness {
+            write_lookup_witness(context.request_id(), witness, &output.text)?;
         }
         Ok(output)
     }
@@ -3994,6 +3991,23 @@ impl PendingLookupPublication {
             }));
         }
     }
+}
+
+#[cfg(feature = "host-e2e-lookup")]
+fn write_lookup_witness(request: Uuid, mut witness: Value, text: &str) -> Result<(), ErrorCode> {
+    use sha2::{Digest, Sha256};
+    use std::{fs::OpenOptions, io::Write};
+
+    witness["result_sha256"] = json!(hex::encode(Sha256::digest(text.as_bytes())));
+    witness["published_unix_ns"] = json!(OffsetDateTime::now_utc().unix_timestamp_nanos());
+    let mut receipt = serde_json::to_vec(&witness).map_err(|_| ErrorCode::Internal)?;
+    receipt.push(b'\n');
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(format!("/lookup-witness/{request}.json"))
+        .and_then(|mut file| file.write_all(&receipt))
+        .map_err(|_| ErrorCode::DependencyUnavailable)
 }
 
 fn lookup_token_bound(bytes: &[u8], budget: &ExperienceLookupBudget) -> Option<u32> {
