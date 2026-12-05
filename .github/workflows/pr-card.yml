@@ -34,3 +34,27 @@ jobs:
               sys.exit("fail: expected M\d{2}(-[A-Za-z0-9]+)+ in PR title (e.g. M24-REVIEW-BINDING), or no-card: prefix with a documentation/infrastructure reason in the body")
           PYTHON
 
+  mutation-receipts:
+    name: Mutation receipts (report only)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exercise receipt controls
+        run: python3 -B .github/scripts/test_mutation_receipts.py
+      - name: Compare receipt with this PR head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          python3 -B .github/scripts/mutation_receipts.py "$PR_HEAD" <<< "$PR_BODY"
+
