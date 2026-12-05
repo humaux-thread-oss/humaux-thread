@@ -1,6 +1,6 @@
 //! `consolidation-worker::tests::exit_codes` — the process command line of `humaux-consolidation-worker` (ADR-0066 D-D / D-N): no argument and an unknown
 //!   argument are usage (exit 2), `--version` follows the burned-in sha, and `--serve` prints the start line first.
-//! Depends-on: crates=[humaux-telemetry, humaux-testkit]; services=[subprocess(humaux-consolidation-worker)];
+//! Depends-on: crates=[humaux-telemetry, humaux-testkit]; services=[PostgreSQL(owner), subprocess(humaux-consolidation-worker)];
 //!   env=[CARGO_BIN_EXE_humaux-consolidation-worker, CARGO_PKG_VERSION, HUMAUX_BUILD_GIT_SHA, HUMAUX_BUILD_TIME, HUMAUX_CONSOLIDATION_WORKER_BATCH, HUMAUX_CONSOLIDATION_WORKER_CALL_TTL_SECS, HUMAUX_CONSOLIDATION_WORKER_DIAL_TIMEOUT_SECS, HUMAUX_CONSOLIDATION_WORKER_LEASE_SECS, HUMAUX_CONSOLIDATION_WORKER_MAX_ATTEMPTS, HUMAUX_CONSOLIDATION_WORKER_MAX_INPUTS, HUMAUX_CONSOLIDATION_WORKER_PG_DSN, HUMAUX_CONSOLIDATION_WORKER_POLL_INTERVAL_SECS, HUMAUX_CONSOLIDATION_WORKER_RPC_SERVER_UID, HUMAUX_CONSOLIDATION_WORKER_RPC_SOCKET_PATH, HUMAUX_CONSOLIDATION_WORKER_SERVE_METRICS_ADDR, HUMAUX_TEST_PG_DSN]; modules=[humaux-telemetry, testkit::reaped]
 //! Called-by: [cargo-test]
 //! Invariants: [each spawn clears the environment and closes stdin; connection modes run under a 60 s deadline with Reaped; the real PostgreSQL fixture only checks role identity]
@@ -169,6 +169,7 @@ fn pool_connection_rejects_malformed_dsn() {
 }
 
 #[test]
+#[ignore = "lane(a:shared_db) requires a PostgreSQL DSN for a different role"]
 fn pool_connection_rejects_wrong_postgres_role_before_rpc() {
     let Ok(dsn) = std::env::var("HUMAUX_TEST_PG_DSN") else {
         return humaux_testkit::skip_or_fail(
