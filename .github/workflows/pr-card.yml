@@ -61,3 +61,25 @@ jobs:
             printf '```\n'
           } >> "$GITHUB_STEP_SUMMARY"
 
+  mutation-receipts:
+    name: Mutation receipts (report only)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exercise receipt controls
+        run: python3 -B .github/scripts/test_mutation_receipts.py
+      - name: Compare receipt with this PR head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          python3 -B .github/scripts/mutation_receipts.py "$PR_HEAD" <<< "$PR_BODY"
