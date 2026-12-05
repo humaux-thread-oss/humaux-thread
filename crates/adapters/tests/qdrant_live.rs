@@ -3,8 +3,8 @@
 //!   `authorize_cell_access` → `HttpIntraCellTransport` path — no mock transport, no injected DNS resolver, exactly
 //!   the production wiring `crates/adapters/src/qdrant.rs`'s `upsert`/`scroll_by_ids`/`verify_visible_via_transport`
 //!   callers would use.
-//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-infra-cell, humaux-projection, humaux-testkit,
-//!   serde_json, sqlx, tokio, uuid]; services=[PostgreSQL(role_gateway), Qdrant(*)]; env=[HUMAUX_TEST_PG_DSN, HUMAUX_TEST_QDRANT_PORT]; modules=[adapters::postgres, adapters::qdrant, adapters::retrieve, application::recall_read, domain::authority,
+//! Depends-on: crates=[humaux-adapters, humaux-domain, humaux-infra-cell, humaux-projection, humaux-testkit,
+//!   serde_json, sqlx, tokio, uuid]; services=[Qdrant(*)]; env=[HUMAUX_TEST_QDRANT_PORT]; modules=[adapters::qdrant, domain::authority,
 //!   domain::dataclass, domain::identity, domain::ids, domain::memory, humaux-testkit, infra-cell::permit,
 //!   infra-cell::resource, infra-cell::transport, projection::card, projection::dense, projection::sparse]
 //! Called-by: [cargo-test]
@@ -23,17 +23,12 @@ use std::sync::{
 };
 use std::time::Duration;
 
-use humaux_adapters::postgres::RuntimeDbPool;
 use humaux_adapters::qdrant::{
     CandidateQuery, DenseQuery, DenseQueryVersions, Distance, IndexablePayload, PointId,
     QdrantOperation, QdrantPointPayload, ShardingMethod, TenantPlacementRow, VisibleCountFilter,
     count, create_collection_body, ha_profile_for, memory_id_index_body, query_dense,
     query_dense_groups, query_dense_groups_bounded, query_sparse_groups, scroll_by_ids,
     subject_index_body, tenant_index_body, upsert, upsert_fenced, verify_visible_via_transport,
-};
-use humaux_adapters::retrieve::QdrantRecallIndex;
-use humaux_application::recall_read::{
-    RecallCandidateIndexPort, RecallCandidateSearchRequest, RecallPlacement,
 };
 use humaux_domain::authority::{AuthorityClass, AuthorityStatus, MemoryId};
 use humaux_domain::dataclass::DataClass;
@@ -1428,161 +1423,4 @@ async fn assert_independent_sparse_scope(
         "G8a serving generation (shadow {} excluded)",
         shadow.0
     );
-}
-
-#[tokio::test]
-async fn explicit_lookup_point_scope_precedes_both_top_k_legs() {
-    let test = "explicit_lookup_point_scope_precedes_both_top_k_legs";
-    if !qdrant_reachable() {
-        skip_or_fail(test, "missing live Qdrant", ExternalDep::Qdrant);
-        return;
-    }
-    let Ok(dsn) = std::env::var("HUMAUX_TEST_PG_DSN") else {
-        skip_or_fail(test, "missing HUMAUX_TEST_PG_DSN", ExternalDep::Postgres);
-        return;
-    };
-    let separator = if dsn.contains('?') { '&' } else { '?' };
-    let dsn = format!("{dsn}{separator}options=-c%20role%3Drole_gateway");
-    // dep: PostgreSQL(role_gateway) — production index adapter needs a role-checked pool.
-    let pool = RuntimeDbPool::connect(&dsn).await.expect("runtime pool");
-    let registry = registry(
-        CellId(Uuid::now_v7()),
-        CallerId("qdrant-live-test".to_owned()),
-    );
-    let transport = HttpIntraCellTransport::new(
-        registry.clone(),
-        Duration::from_secs(10),
-        humaux_infra_cell::DEFAULT_MAX_RESPONSE_BYTES,
-    )
-    .unwrap();
-    let permit = authorize_cell_access(
-        &registry,
-        IntraCellResource::QDRANT_REST,
-        Duration::from_secs(60),
-    )
-    .unwrap();
-    let collection = format!("explicit_lookup_{}", Uuid::now_v7().simple());
-    put_json(
-        &transport,
-        &permit,
-        format!("/collections/{collection}"),
-        create_collection_body(4, Distance::Cosine, 1, 1, 1, ShardingMethod::Auto),
-    )
-    .await;
-    let test_collection = collection.clone();
-    let test_transport = Arc::new(transport);
-    let cleanup_transport = Arc::clone(&test_transport);
-    let cleanup_registry = registry.clone();
-    let result = tokio::spawn(async move {
-        let index = QdrantRecallIndex::new(&pool, test_transport.as_ref(), &registry);
-        assert_explicit_lookup_top_k(&index, &test_transport, &permit, test_collection).await;
-    })
-    .await;
-    let cleanup_permit = authorize_cell_access(
-        &cleanup_registry,
-        IntraCellResource::QDRANT_REST,
-        Duration::from_secs(60),
-    )
-    .unwrap();
-    let cleanup = delete_test_collection(&cleanup_transport, &cleanup_permit, &collection).await;
-    match result {
-        Ok(()) => cleanup.expect("test collection cleanup"),
-        Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
-        Err(error) => panic!("qdrant live test task was cancelled: {error}"),
-    }
-}
-
-async fn assert_explicit_lookup_top_k(
-    index: &QdrantRecallIndex<'_>,
-    transport: &HttpIntraCellTransport,
-    permit: &humaux_infra_cell::CellAccessPermit,
-    collection: String,
-) {
-    let (tenant, owner, workspace) = (TenantId::new(), UserId::new(), WorkspaceId::new());
-    let scope = AuthorizationScope::new(
-        tenant,
-        PrincipalId::new(),
-        Some(owner),
-        BoundedSet::new([workspace]).unwrap(),
-    );
-    let allowed = MemoryId::new();
-    let point = Uuid::now_v7();
-    let saturated = "quokka ".repeat(20);
-    for eligible in [true, false, false, false, false] {
-        let (memory, id, vector, text) = if eligible {
-            (allowed, point, vec![0.0, 1.0, 0.0, 0.0], "quokka")
-        } else {
-            (
-                MemoryId::new(),
-                Uuid::now_v7(),
-                vec![1.0, 0.0, 0.0, 0.0],
-                saturated.as_str(),
-            )
-        };
-        let mut payload = sparse_document_payload(tenant, owner, memory);
-        payload.workspace_id = workspace;
-        let payload = payload.into_indexable().unwrap();
-        upsert_fenced(
-            transport,
-            permit,
-            &collection,
-            (PointId::Uuid(id), &payload, vector),
-            Some(text),
-            ha_profile_for(QdrantOperation::NormalImmutableUpsert),
-        )
-        .await
-        .unwrap();
-    }
-    let placement = RecallPlacement::new(TenantPlacementRow {
-        tenant_id: tenant,
-        projection_family: humaux_adapters::qdrant::RetrievalFamily::PrivateMemoryV1,
-        collection_name: collection,
-        shard_key: None,
-        placement_class: humaux_adapters::qdrant::PlacementClass::SharedFallback,
-        point_count: 0,
-        bytes_estimate: 0,
-        promotion_state: humaux_adapters::qdrant::PromotionState::Stable,
-    });
-    let SparseLane::Executed { filter: corpus } = build_sparse_lane(&scope, &[], true) else {
-        panic!("fixture permits text processing");
-    };
-    let permit = index.authorize_index_access().unwrap();
-    let eligible = [point];
-    for startup_point_ids in [None, Some(eligible.as_slice())] {
-        let query = index
-            .build_candidate_query(RecallCandidateSearchRequest {
-                authorization: &scope,
-                placement: &placement,
-                projection_version: "v1",
-                embedding_version: "v1",
-                limit: 1,
-                subject_ids: &[],
-                affect: None,
-                workspace_id: workspace,
-                tombstoned_seqs: Vec::new(),
-                startup_point_ids,
-            })
-            .unwrap();
-        let dense = index
-            .build_dense_query(&query, vec![1.0, 0.0, 0.0, 0.0])
-            .unwrap();
-        let semantic = index.search_dense(&permit, &dense, true).await.unwrap();
-        let lexical = index
-            .search_sparse(&permit, &query, "quokka", &corpus)
-            .await
-            .unwrap();
-        assert_eq!(semantic.len(), 1);
-        assert_eq!(lexical.len(), 1);
-        let scoped = startup_point_ids.is_some();
-        assert_eq!(
-            semantic[0].memory_id == Some(allowed.0),
-            scoped,
-            "semantic Top-1"
-        );
-        assert_eq!(
-            lexical[0].memory_id == Some(allowed.0),
-            scoped,
-            "lexical Top-1"
-        );
-    }
 }

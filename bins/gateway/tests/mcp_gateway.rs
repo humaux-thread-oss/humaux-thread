@@ -1,5 +1,5 @@
 //! `gateway::tests::mcp_gateway` — Native MCP -> Gateway actual PostgreSQL acceptance.
-//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-infra-cell, humaux-local-secret-scan, humaux-projection, humaux-protocol, humaux-retrieval, humaux-retrieval-provider, humaux-retrieval-worker, humaux-telemetry, humaux-testkit, postgres, serde_json, sha2, time, tokio, uuid]; services=[PostgreSQL(owner) r=[coord.tasks] w=[control.oauth_client_registrations, control.oauth_grants, control.oauth_refresh_tokens, control.sessions, coord.tasks, private.cross_business_pair_policy, private.memory_applicability] x=[control.oauth_grant_revoke, coord.change_task_customer_binding], PostgreSQL(role_consolidation_worker), PostgreSQL(role_gateway) r=[control.audit_events, control.quota_windows, control.usage_reservations, control.users, coord.task_runs, coord.tasks, ops.commit_seq_seq, ops.retrieval_query_log, private.continuity_facet_memory_links, private.continuity_facet_slots, private.continuity_facet_versions, private.curation_candidates, private.events, private.evidence_affects, private.evidence_sources, private.evidence_subjects, private.identity_note_materializations, private.memory_applicability, private.note_heads, private.subject_keys, private.task_binding_grants, public.humaux_test_restore_fault_, public.humaux_test_supersede_fault_] w=[control.api_keys, control.confirm_tokens, control.memberships, control.operation_receipts, control.private_reasoning_domains, control.tenants, control.workspace_memberships, control.workspaces, coord.startup_read_slots, coord.task_runs, coord.tasks, coord.workspace_unfiled_projects, ops.memory_lifecycle_events, ops.outbox, ops.selection_snapshots, private.context_bindings, private.continuity_projects, private.distill_candidates, private.evidence_edges, private.evidence_objects, private.evidence_projects, private.evidence_subjects, private.evidence_task_runs, private.memory_affects, private.memory_consolidation_inputs, private.memory_consolidation_runs, private.memory_evidence, private.memory_project_revocations, private.memory_projects, private.memory_records, private.memory_subject_presence, private.memory_subjects, private.project_facets, private.project_subject_relations, private.subject_roles, private.subjects, projection.embedding_fingerprints, projection.private_memory_points, projection.rebuild_runs, projection.stream_checkpoints, projection.stream_log, projection.tenant_placements] x=[control.bump_user_security_epoch, control.onboard_workspace, control.set_workspace_membership, projection.rebuild_close, projection.rebuild_open], PostgreSQL(role_maintenance), PostgreSQL(role_retrieval_worker), Qdrant(*), UDS(retrieval-worker), UDS(serve), subprocess(humaux-gateway), subprocess(kill), HTTP(gateway)]; env=[CARGO_BIN_EXE_humaux-gateway, CARGO_PKG_VERSION, HUMAUX_BUILD_GIT_SHA, HUMAUX_BUILD_TIME, HUMAUX_GATEWAY_ADMISSION_BODY_READ_TIMEOUT_MS, HUMAUX_GATEWAY_ADMISSION_CONCURRENCY, HUMAUX_GATEWAY_ADMISSION_MAX_WAIT_MS, HUMAUX_GATEWAY_ADMISSION_PER_KEY_LIMIT, HUMAUX_GATEWAY_ADMISSION_QUEUE_DEPTH, HUMAUX_GATEWAY_ALLOWED_HOSTS, HUMAUX_GATEWAY_ALLOWED_ORIGINS, HUMAUX_GATEWAY_BIND_ADDR, HUMAUX_GATEWAY_CONFIRM_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_CONTEXT_MANDATORY_TOKENS, HUMAUX_GATEWAY_CONTEXT_TOTAL_TOKENS, HUMAUX_GATEWAY_CREDENTIAL_PEPPER_HEX, HUMAUX_GATEWAY_DEPLOYMENT, HUMAUX_GATEWAY_ENUMERATION_MANIFEST_CAP, HUMAUX_GATEWAY_ENUMERATION_TTL_SECONDS, HUMAUX_GATEWAY_FINALIZE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_GLOBAL_DENYLIST, HUMAUX_GATEWAY_GLOBAL_EMERGENCY_ALLOWLIST, HUMAUX_GATEWAY_HANDLER_TIMEOUT_SECONDS, HUMAUX_GATEWAY_MAX_FORWARDED_HOPS, HUMAUX_GATEWAY_MAX_REQUEST_BODY_BYTES, HUMAUX_GATEWAY_MCP_LEGACY_ENABLED, HUMAUX_GATEWAY_METRICS_ADDR, HUMAUX_GATEWAY_MOOD_HALF_LIFE_SECONDS, HUMAUX_GATEWAY_PG_ACQUIRE_TIMEOUT_MS, HUMAUX_GATEWAY_PG_DSN, HUMAUX_GATEWAY_PG_IDLE_IN_TRANSACTION_TIMEOUT_MS, HUMAUX_GATEWAY_PG_IDLE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_PG_MAX_LIFETIME_SECONDS, HUMAUX_GATEWAY_PG_POOL_MAX_CONNECTIONS, HUMAUX_GATEWAY_PG_POOL_MIN_CONNECTIONS, HUMAUX_GATEWAY_PG_STATEMENT_TIMEOUT_MS, HUMAUX_GATEWAY_PROJECTION_LAG_SECONDS, HUMAUX_GATEWAY_RATE_LOCK_TIMEOUT_MS, HUMAUX_GATEWAY_RATE_PREAUTH_IPV6_PREFIX_BITS, HUMAUX_GATEWAY_READINESS_REFRESH_SECONDS, HUMAUX_GATEWAY_REMEMBER_DATA_CLASS, HUMAUX_GATEWAY_REMEMBER_DOMAIN, HUMAUX_GATEWAY_REMEMBER_EVENT_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_VERSION, HUMAUX_GATEWAY_REMEMBER_REASONING_DOMAIN_ID, HUMAUX_GATEWAY_REMEMBER_SCOPE_KIND, HUMAUX_GATEWAY_REMEMBER_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_REMEMBER_VISIBILITY_CLASS, HUMAUX_GATEWAY_REPLAY_TTL_SECONDS, HUMAUX_GATEWAY_RESERVATION_TTL_SECONDS, HUMAUX_GATEWAY_RETRIEVAL_PROFILE_TOP_K, HUMAUX_GATEWAY_TOKEN_HMAC_KEY, HUMAUX_GATEWAY_TRUSTED_PROXY_CIDRS, HUMAUX_GATEWAY_UNDO_WINDOW_SECONDS, HUMAUX_GATEWAY_UNKNOWN, HUMAUX_RETRIEVAL_WORKER_PG_DSN, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_GITLEAKS_SHA256, HUMAUX_TEST_GITLEAKS_VERSION, HUMAUX_TEST_PG_DSN, HUMAUX_TEST_QDRANT_PORT]; modules=[adapters::confirm_token_repo, adapters::consolidate_repo, adapters::context_repo, adapters::continuity_repo, adapters::coord_repo, adapters::forget_repo, adapters::grep_repo, adapters::membership_repo, adapters::oauth_repo, adapters::operation_receipt, adapters::postgres, adapters::qdrant, adapters::remember, adapters::retrieve, adapters::subject_repo, adapters::tests::support::operation_receipt_fixture, application::api_key, application::auth, application::bearer, application::coordination, application::oauth, application::recall_read, application::retrieval_embedding_port, application::signed_token, contracts::retrieval_config, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::memory, domain::selection, domain::subject, gateway::bootstrap, gateway::context, gateway::guard, gateway::limiter, gateway::mcp_application, gateway::recall, gateway::remember, gateway::retrieval_embedding_client, gateway::tests::support::guard_limiter, humaux-local-secret-scan, humaux-telemetry, humaux-testkit, infra-cell::permit, infra-cell::resource, infra-cell::transport, projection::card, projection::stream, protocol::edge, protocol::mcp, protocol::mcp_catalog, retrieval-provider::adapters, retrieval-provider::contract, retrieval-worker::rpc, retrieval::request, retrieval::rerank, telemetry::degrade, telemetry::metrics, testkit::tests::pair::projection_lag_terminal]
+//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-infra-cell, humaux-local-secret-scan, humaux-projection, humaux-protocol, humaux-retrieval, humaux-retrieval-provider, humaux-retrieval-worker, humaux-telemetry, humaux-testkit, postgres, serde_json, sha2, time, tokio, uuid]; services=[PostgreSQL(owner) r=[coord.tasks] w=[control.oauth_client_registrations, control.oauth_grants, control.oauth_refresh_tokens, control.sessions, coord.tasks, private.cross_business_pair_policy] x=[control.oauth_grant_revoke, coord.change_task_customer_binding], PostgreSQL(role_consolidation_worker), PostgreSQL(role_gateway) r=[control.audit_events, control.quota_windows, control.usage_reservations, control.users, coord.task_runs, coord.tasks, ops.commit_seq_seq, ops.retrieval_query_log, private.continuity_facet_memory_links, private.continuity_facet_slots, private.continuity_facet_versions, private.curation_candidates, private.events, private.evidence_affects, private.evidence_sources, private.evidence_subjects, private.identity_note_materializations, private.memory_applicability, private.note_heads, private.subject_keys, private.task_binding_grants, public.humaux_test_restore_fault_, public.humaux_test_supersede_fault_] w=[control.api_keys, control.confirm_tokens, control.memberships, control.operation_receipts, control.private_reasoning_domains, control.tenants, control.workspace_memberships, control.workspaces, coord.startup_read_slots, coord.task_runs, coord.tasks, coord.workspace_unfiled_projects, ops.memory_lifecycle_events, ops.outbox, ops.selection_snapshots, private.context_bindings, private.continuity_projects, private.distill_candidates, private.evidence_edges, private.evidence_objects, private.evidence_projects, private.evidence_subjects, private.evidence_task_runs, private.memory_affects, private.memory_consolidation_inputs, private.memory_consolidation_runs, private.memory_evidence, private.memory_project_revocations, private.memory_projects, private.memory_records, private.memory_subject_presence, private.memory_subjects, private.project_facets, private.project_subject_relations, private.subject_roles, private.subjects, projection.embedding_fingerprints, projection.private_memory_points, projection.rebuild_runs, projection.stream_checkpoints, projection.stream_log, projection.tenant_placements] x=[control.bump_user_security_epoch, control.onboard_workspace, control.set_workspace_membership, projection.rebuild_close, projection.rebuild_open], PostgreSQL(role_maintenance), PostgreSQL(role_retrieval_worker), Qdrant(*), UDS(retrieval-worker), UDS(serve), subprocess(humaux-gateway), subprocess(kill), HTTP(gateway)]; env=[CARGO_BIN_EXE_humaux-gateway, CARGO_PKG_VERSION, HUMAUX_BUILD_GIT_SHA, HUMAUX_BUILD_TIME, HUMAUX_GATEWAY_ADMISSION_BODY_READ_TIMEOUT_MS, HUMAUX_GATEWAY_ADMISSION_CONCURRENCY, HUMAUX_GATEWAY_ADMISSION_MAX_WAIT_MS, HUMAUX_GATEWAY_ADMISSION_PER_KEY_LIMIT, HUMAUX_GATEWAY_ADMISSION_QUEUE_DEPTH, HUMAUX_GATEWAY_ALLOWED_HOSTS, HUMAUX_GATEWAY_ALLOWED_ORIGINS, HUMAUX_GATEWAY_BIND_ADDR, HUMAUX_GATEWAY_CONFIRM_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_CONTEXT_MANDATORY_TOKENS, HUMAUX_GATEWAY_CONTEXT_TOTAL_TOKENS, HUMAUX_GATEWAY_CREDENTIAL_PEPPER_HEX, HUMAUX_GATEWAY_DEPLOYMENT, HUMAUX_GATEWAY_ENUMERATION_MANIFEST_CAP, HUMAUX_GATEWAY_ENUMERATION_TTL_SECONDS, HUMAUX_GATEWAY_FINALIZE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_GLOBAL_DENYLIST, HUMAUX_GATEWAY_GLOBAL_EMERGENCY_ALLOWLIST, HUMAUX_GATEWAY_HANDLER_TIMEOUT_SECONDS, HUMAUX_GATEWAY_MAX_FORWARDED_HOPS, HUMAUX_GATEWAY_MAX_REQUEST_BODY_BYTES, HUMAUX_GATEWAY_MCP_LEGACY_ENABLED, HUMAUX_GATEWAY_METRICS_ADDR, HUMAUX_GATEWAY_MOOD_HALF_LIFE_SECONDS, HUMAUX_GATEWAY_PG_ACQUIRE_TIMEOUT_MS, HUMAUX_GATEWAY_PG_DSN, HUMAUX_GATEWAY_PG_IDLE_IN_TRANSACTION_TIMEOUT_MS, HUMAUX_GATEWAY_PG_IDLE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_PG_MAX_LIFETIME_SECONDS, HUMAUX_GATEWAY_PG_POOL_MAX_CONNECTIONS, HUMAUX_GATEWAY_PG_POOL_MIN_CONNECTIONS, HUMAUX_GATEWAY_PG_STATEMENT_TIMEOUT_MS, HUMAUX_GATEWAY_PROJECTION_LAG_SECONDS, HUMAUX_GATEWAY_RATE_LOCK_TIMEOUT_MS, HUMAUX_GATEWAY_RATE_PREAUTH_IPV6_PREFIX_BITS, HUMAUX_GATEWAY_READINESS_REFRESH_SECONDS, HUMAUX_GATEWAY_REMEMBER_DATA_CLASS, HUMAUX_GATEWAY_REMEMBER_DOMAIN, HUMAUX_GATEWAY_REMEMBER_EVENT_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_VERSION, HUMAUX_GATEWAY_REMEMBER_REASONING_DOMAIN_ID, HUMAUX_GATEWAY_REMEMBER_SCOPE_KIND, HUMAUX_GATEWAY_REMEMBER_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_REMEMBER_VISIBILITY_CLASS, HUMAUX_GATEWAY_REPLAY_TTL_SECONDS, HUMAUX_GATEWAY_RESERVATION_TTL_SECONDS, HUMAUX_GATEWAY_RETRIEVAL_PROFILE_TOP_K, HUMAUX_GATEWAY_TOKEN_HMAC_KEY, HUMAUX_GATEWAY_TRUSTED_PROXY_CIDRS, HUMAUX_GATEWAY_UNDO_WINDOW_SECONDS, HUMAUX_GATEWAY_UNKNOWN, HUMAUX_RETRIEVAL_WORKER_PG_DSN, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_GITLEAKS_SHA256, HUMAUX_TEST_GITLEAKS_VERSION, HUMAUX_TEST_PG_DSN, HUMAUX_TEST_QDRANT_PORT]; modules=[adapters::attribution_repo, adapters::confirm_token_repo, adapters::consolidate_repo, adapters::context_repo, adapters::continuity_repo, adapters::coord_repo, adapters::forget_repo, adapters::grep_repo, adapters::membership_repo, adapters::oauth_repo, adapters::operation_receipt, adapters::postgres, adapters::qdrant, adapters::read_materialize, adapters::remember, adapters::retrieve, adapters::subject_repo, adapters::tests::support::operation_receipt_fixture, application::api_key, application::auth, application::bearer, application::coordination, application::oauth, application::recall_read, application::retrieval_embedding_port, application::signed_token, contracts::retrieval_config, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::memory, domain::selection, domain::subject, gateway::bootstrap, gateway::context, gateway::guard, gateway::limiter, gateway::mcp_application, gateway::recall, gateway::remember, gateway::retrieval_embedding_client, gateway::tests::support::guard_limiter, humaux-local-secret-scan, humaux-telemetry, humaux-testkit, infra-cell::permit, infra-cell::resource, infra-cell::transport, projection::card, projection::serving, projection::sparse, projection::stream, protocol::edge, protocol::mcp, protocol::mcp_catalog, retrieval-provider::adapters, retrieval-provider::contract, retrieval-worker::rpc, retrieval::request, retrieval::rerank, telemetry::degrade, telemetry::metrics, testkit::tests::pair::projection_lag_terminal]
 //! Called-by: [cargo-test]
 //! Invariants: [each test wires its own PostgreSQL/Qdrant/UDS fixtures and gateway subprocess; no test depends on state left by another test]
 //! Spec: Baseline §33.10; §34.0.1; ADR-0030; ADR-0031; ADR-0054; ADR-0056
@@ -5787,6 +5787,16 @@ fn seed_g8_projection_point(
     harness: &RecallHarness,
     memory: &ScopedContextRecord,
 ) {
+    seed_g8_lookup_signal(handle, harness, memory, G8_QUERY, semantic_vector(G8_QUERY));
+}
+
+fn seed_g8_lookup_signal(
+    handle: &mut Handle,
+    harness: &RecallHarness,
+    memory: &ScopedContextRecord,
+    text: &str,
+    vector: Vec<f32>,
+) {
     let point = Uuid::now_v7();
     let embedding = handle.tenant_id.to_string();
     handle
@@ -5827,8 +5837,8 @@ fn seed_g8_projection_point(
             harness.transport.as_ref(),
             &permit,
             &harness.collection,
-            (PointId::Uuid(point), &payload, semantic_vector(G8_QUERY)),
-            Some(G8_QUERY),
+            (PointId::Uuid(point), &payload, vector),
+            Some(text),
             ha_profile_for(QdrantOperation::NormalImmutableUpsert),
         )
         .await
@@ -8595,10 +8605,10 @@ fn experience_lookup_wire_checks_scope_lease_budget_and_disclosure() {
                 &mut handle,
                 G8_QUERY,
                 |_| json!({"key_claim": format!("{G8_QUERY} synthetic fixture for cumulative lookup budget")}),
-                &["PROCEDURE"],
+                &["PROCEDURE", "NOTE", "NOTE", "NOTE", "NOTE"],
             );
             let [target_business, source_business] =
-                seed_lookup_source(&mut handle, target, source, &points[0].record);
+                seed_lookup_source(&mut handle, target, source);
             seed_g8_coverage(&mut handle);
             let scope_denied =
                 wiring_remember_credential(&mut handle, SyntheticCredentialScopes::RememberWrite);
@@ -8609,7 +8619,22 @@ fn experience_lookup_wire_checks_scope_lease_budget_and_disclosure() {
                 &harness.collection,
             ));
             let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                seed_g8_projection_point(&mut handle, &harness, &points[0].record);
+                seed_g8_lookup_signal(
+                    &mut handle,
+                    &harness,
+                    &points[0].record,
+                    "ossuary",
+                    vec![1.0, 0.0, 0.0, 0.0],
+                );
+                for decoy in &points[1..] {
+                    seed_g8_lookup_signal(
+                        &mut handle,
+                        &harness,
+                        &decoy.record,
+                        &format!("{G8_QUERY} ").repeat(16),
+                        semantic_vector(G8_QUERY),
+                    );
+                }
                 runtime.block_on(exercise_lookup_internal_http(
                     &mut handle,
                     &mut harness,
@@ -8629,12 +8654,7 @@ fn experience_lookup_wire_checks_scope_lease_budget_and_disclosure() {
     );
 }
 
-fn seed_lookup_source(
-    handle: &mut Handle,
-    target: Uuid,
-    source: Uuid,
-    record: &ScopedContextRecord,
-) -> [Uuid; 2] {
+fn seed_lookup_source(handle: &mut Handle, target: Uuid, source: Uuid) -> [Uuid; 2] {
     let decision_evidence = seed_neutral_context_evidence(handle, handle.workspace_id);
     let [target_business, source_business] = ["Lookup destination", "Lookup source"].map(|name| {
         handle
@@ -8647,25 +8667,20 @@ fn seed_lookup_source(
             .unwrap()
             .get::<_, Uuid>(0)
     });
-    for (project, business) in [(target, target_business), (source, source_business)] {
+    for (project, business, channel) in [
+        (target, target_business, "dtc"),
+        (source, source_business, "marketplace"),
+    ] {
         handle
             .admin
             .execute(
                 "INSERT INTO private.project_facets(tenant_id, project_id, kind, value)
-             VALUES ($1,$2,'CHANNEL','marketplace')",
-                &[&handle.tenant_id, &project],
+             VALUES ($1,$2,'CHANNEL',$3)",
+                &[&handle.tenant_id, &project, &channel],
             )
             .unwrap();
         seed_startup_serves(handle, project, business, decision_evidence);
     }
-    // dep: PostgreSQL(owner) — seed an approved decision for the synthetic source.
-    handle.owner_client().unwrap().execute(
-        "INSERT INTO private.memory_applicability
-         (tenant_id,memory_id,scope,channel_key,qualifiers,status,assignment_method,decision_evidence_id)
-         VALUES ($1,$2,'CHANNEL_GENERIC','marketplace','{\"implementation_languages\":[],\"exclusions\":[]}',
-                 'APPROVED','OWNER_CONSOLE',$3)",
-        &[&handle.tenant_id, &record.memory_id, &decision_evidence],
-    ).unwrap();
     [target_business, source_business]
 }
 
@@ -8788,6 +8803,113 @@ async fn exercise_registered_lookup_profiles(
     }
 }
 
+async fn assert_lookup_qdrant_top_k(
+    handle: &mut Handle,
+    harness: &RecallHarness,
+    pool: &RuntimeDbPool,
+    auth: &AuthorizationScope,
+    project: Uuid,
+    memory: Uuid,
+) {
+    use humaux_adapters::{
+        attribution_repo::EXPERIENCE_SOURCE_READER,
+        read_materialize::PostgresExperienceReader,
+        retrieve::{PostgresRecallRouteStore, QdrantRecallIndex},
+    };
+    use humaux_application::recall_read::{
+        CrossBusinessIndexRoute, CrossBusinessLookup, CrossBusinessReferenceReadPort,
+        RecallCandidateIndexPort, RecallCandidateSearchRequest, RecallRoutePort,
+    };
+    use humaux_projection::{
+        serving::StreamFamily,
+        sparse::{SparseLane, build_sparse_lane},
+    };
+
+    let task = lookup_wire_task(handle, project);
+    let workspace = WorkspaceId(handle.workspace_id);
+    coord_repo::claim(pool, auth, TaskId(task), Duration::from_secs(120))
+        .await
+        .unwrap();
+    let lookup = CrossBusinessLookup {
+        authorization: auth,
+        workspace,
+        task_id: task,
+        declared_subjects: &[],
+    };
+    let family = StreamFamily::new(
+        auth.tenant_id(),
+        "workspace",
+        workspace.0,
+        "private_memory",
+        "PRIVATE_MEMORY",
+    );
+    let embedding_version = handle.tenant_id.to_string();
+    let route = CrossBusinessIndexRoute {
+        family: &family,
+        projection_version: Some("v1"),
+        embedding_version: &embedding_version,
+        consistency_token: None,
+    };
+    let batch = PostgresExperienceReader::new(pool, EXPERIENCE_SOURCE_READER)
+        .qualify_indexed_references(&lookup, &route)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        batch.point_to_memory.values().copied().collect::<Vec<_>>(),
+        [memory],
+        "only the unapproved source qualifies in PG"
+    );
+    let points: Vec<_> = batch.point_to_memory.keys().copied().collect();
+    let placement = PostgresRecallRouteStore::new(pool)
+        .private_memory_placement(auth.tenant_id())
+        .await
+        .unwrap()
+        .unwrap();
+    let index = QdrantRecallIndex::new(pool, harness.transport.as_ref(), &harness.registry);
+    let permit = index.authorize_index_access().unwrap();
+    let SparseLane::Executed { filter: corpus } = build_sparse_lane(auth, &[], true) else {
+        panic!("fixture permits lexical retrieval");
+    };
+    for startup_point_ids in [None, Some(points.as_slice())] {
+        let query = index
+            .build_candidate_query(RecallCandidateSearchRequest {
+                authorization: auth,
+                placement: &placement,
+                projection_version: "v1",
+                embedding_version: &embedding_version,
+                limit: 1,
+                subject_ids: &[],
+                affect: None,
+                workspace_id: workspace,
+                tombstoned_seqs: vec![],
+                startup_point_ids,
+            })
+            .unwrap();
+        let dense = index
+            .build_dense_query(&query, semantic_vector(G8_QUERY))
+            .unwrap();
+        let semantic = index.search_dense(&permit, &dense, true).await.unwrap();
+        let lexical = index
+            .search_sparse(&permit, &query, G8_QUERY, &corpus)
+            .await
+            .unwrap();
+        assert_eq!(semantic.len(), 1);
+        assert_eq!(lexical.len(), 1);
+        let scoped = startup_point_ids.is_some();
+        assert_eq!(
+            semantic[0].memory_id == Some(memory),
+            scoped,
+            "semantic Top-1 with PG-eligible IDs"
+        );
+        assert_eq!(
+            lexical[0].memory_id == Some(memory),
+            scoped,
+            "lexical Top-1 with PG-eligible IDs"
+        );
+    }
+}
+
 async fn exercise_lookup_internal_http(
     handle: &mut Handle,
     harness: &mut RecallHarness,
@@ -8805,6 +8927,7 @@ async fn exercise_lookup_internal_http(
         Some(UserId(handle.user_id)),
         BoundedSet::new([WorkspaceId(handle.workspace_id)]).unwrap(),
     );
+    assert_lookup_qdrant_top_k(handle, harness, &pool, &auth, target, record.memory_id).await;
     exercise_registered_lookup_profiles(
         handle,
         &pool,
