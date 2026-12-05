@@ -243,11 +243,7 @@ fn pool_readiness_rejects_wrong_postgres_role() {
             humaux_testkit::ExternalDep::Postgres,
         );
     };
-    let (code, stderr) = run_bounded(
-        &["--readyz"],
-        &[("HUMAUX_PRIVATE_WORKER_PG_DSN", &dsn)],
-        60,
-    );
+    let (code, stderr) = run_bounded(&["--readyz"], &[("HUMAUX_PRIVATE_WORKER_PG_DSN", &dsn)], 60);
     assert_eq!(code, Some(2), "{stderr}");
     assert!(
         stderr.contains("PostgreSQL as role_private_worker (§6.2.3 role mismatch: expected current_user = \"role_private_worker\", got "),
