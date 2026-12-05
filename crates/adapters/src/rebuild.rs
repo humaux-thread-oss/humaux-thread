@@ -1849,7 +1849,7 @@ pub fn drill_recovery_inputs(
     let scanner = LocalSecretScanner::new(LocalSecretScannerConfig {
         executable: scanner.executable.clone(),
         expected_version: scanner.version.clone(),
-        expected_executable_sha256: scanner.sha256.clone(),
+        expected_executable_sha256: "invalid-test-pin".to_owned(),
         timeout: Duration::from_secs(5),
         max_payload_bytes: 64 * 1024,
         finding_exit_code: 1,
