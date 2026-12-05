@@ -1,9 +1,9 @@
 //! `retrieval-worker::tests::exit_codes` — the process command line of `humaux-retrieval-worker` (ADR-0066 D-D / D-N): no argument and an unknown argument
 //!   are usage (exit 2), `--version` follows the burned-in sha, and `--serve` prints the start line first.
 //! Depends-on: crates=[humaux-telemetry, humaux-testkit]; services=[subprocess(humaux-retrieval-worker)];
-//!   env=[CARGO_BIN_EXE_humaux-retrieval-worker, CARGO_PKG_VERSION, HUMAUX_BUILD_GIT_SHA, HUMAUX_BUILD_TIME, HUMAUX_RETRIEVAL_WORKER_DIMENSION, HUMAUX_RETRIEVAL_WORKER_EMBEDDING_MAX_BATCH_ITEMS, HUMAUX_RETRIEVAL_WORKER_EMBEDDING_MODEL, HUMAUX_RETRIEVAL_WORKER_GATEWAY_UID, HUMAUX_RETRIEVAL_WORKER_MAX_INPUT_TOKENS, HUMAUX_RETRIEVAL_WORKER_MODEL_REVISION, HUMAUX_RETRIEVAL_WORKER_PG_DSN, HUMAUX_RETRIEVAL_WORKER_RPC_SOCKET_PATH, HUMAUX_RETRIEVAL_WORKER_SERVE_METRICS_ADDR, HUMAUX_RETRIEVAL_WORKER_SERVE_RPC_METRICS_ADDR]; modules=[humaux-telemetry, testkit::reaped]
+//!   env=[CARGO_BIN_EXE_humaux-retrieval-worker, CARGO_PKG_VERSION, HUMAUX_BUILD_GIT_SHA, HUMAUX_BUILD_TIME, HUMAUX_RETRIEVAL_WORKER_DIMENSION, HUMAUX_RETRIEVAL_WORKER_EMBEDDING_MAX_BATCH_ITEMS, HUMAUX_RETRIEVAL_WORKER_EMBEDDING_MODEL, HUMAUX_RETRIEVAL_WORKER_GATEWAY_UID, HUMAUX_RETRIEVAL_WORKER_MAX_INPUT_TOKENS, HUMAUX_RETRIEVAL_WORKER_MODEL_REVISION, HUMAUX_RETRIEVAL_WORKER_PG_DSN, HUMAUX_RETRIEVAL_WORKER_PG_POOL_MAX_CONNECTIONS, HUMAUX_RETRIEVAL_WORKER_RPC_SOCKET_PATH, HUMAUX_RETRIEVAL_WORKER_SERVE_METRICS_ADDR, HUMAUX_RETRIEVAL_WORKER_SERVE_RPC_METRICS_ADDR, HUMAUX_TEST_PG_DSN]; modules=[humaux-telemetry, humaux-testkit, testkit::reaped]
 //! Called-by: [cargo-test]
-//! Invariants: [every humaux-retrieval-worker spawn runs with a cleared environment and closed stdin and exits on its own (the one mode that connects dials a loopback listener that drops every connection, under a 60 s deadline, owned by a Reaped); nothing is written outside the process]
+//! Invariants: [each spawn clears the environment and closes stdin; every connection case runs under a 60 s deadline; the real PostgreSQL fixture only checks role identity]
 //! Spec: ADR-0037; ADR-0066 D-D; ADR-0066 D-N
 
 use std::process::{Command, Output, Stdio};
@@ -110,7 +110,12 @@ fn serve_rpc_against_dead_database(tag: &str, batch_cap: Option<&str>) -> (Optio
     if let Some(value) = batch_cap {
         env.push((BATCH_CAP, value));
     }
-    run_bounded(&["--serve-rpc"], &env, 60)
+    let (code, stderr) = run_bounded(&["--serve-rpc"], &env, 60);
+    assert!(
+        !std::path::Path::new(&sock).exists() && !stderr.contains("RPC listening on"),
+        "RPC bound its socket before rejecting pool configuration: {stderr}"
+    );
+    (code, stderr)
 }
 
 fn text(bytes: &[u8]) -> String {
@@ -195,10 +200,60 @@ fn resident_start_line_comes_first() {
 fn resident_runtime_failure_exits_1() {
     let (code, stderr) = serve_rpc_against_dead_database("runtime", Some("10"));
     assert!(
-        stderr.contains("database role connection failed"),
+        stderr.contains("database role connection failed (embedder pool)"),
         "{stderr}"
     );
     assert_eq!(code, Some(1), "{stderr}");
+}
+
+#[test]
+fn pool_connection_rejects_malformed_dsn() {
+    let (code, stderr) = run_bounded(
+        &["--readyz"],
+        &[("HUMAUX_RETRIEVAL_WORKER_PG_DSN", "postgres://[")],
+        60,
+    );
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(stderr.contains("invalid IPv6 address"), "{stderr}");
+}
+
+#[test]
+fn pool_connection_rejects_invalid_ceiling_before_parsing_dsn() {
+    let (code, stderr) = run_bounded(
+        &["--readyz"],
+        &[
+            ("HUMAUX_RETRIEVAL_WORKER_PG_DSN", "postgres://["),
+            ("HUMAUX_RETRIEVAL_WORKER_PG_POOL_MAX_CONNECTIONS", "0"),
+        ],
+        60,
+    );
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(
+        stderr.contains("invalid PG_POOL_MAX_CONNECTIONS"),
+        "{stderr}"
+    );
+}
+
+#[test]
+#[ignore = "lane(a:shared_db) verifies the owner fixture is rejected by the retrieval pool"]
+fn pool_connection_rejects_wrong_postgres_role() {
+    let Ok(dsn) = std::env::var("HUMAUX_TEST_PG_DSN") else {
+        return humaux_testkit::skip_or_fail(
+            "pool_connection_rejects_wrong_postgres_role",
+            "missing HUMAUX_TEST_PG_DSN",
+            humaux_testkit::ExternalDep::Postgres,
+        );
+    };
+    let (code, stderr) = run_bounded(
+        &["--readyz"],
+        &[("HUMAUX_RETRIEVAL_WORKER_PG_DSN", &dsn)],
+        60,
+    );
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(
+        stderr.contains("role mismatch: expected current_user = \"role_retrieval_worker\", got "),
+        "{stderr}"
+    );
 }
 
 /// `--run-once` / `--serve` against a dead database with the embedding descriptor set: the projection modes, the only
