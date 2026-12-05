@@ -1151,9 +1151,11 @@ mod cross_business_reference {
             "adr_0096_multiple_source_projects_hide_project_name",
             |db| {
                 let dsn = gateway_dsn(&db.dsn());
+                // dep: PostgreSQL(owner) — add synthetic attributions in the isolated database.
                 let mut owner = Client::connect(&db.dsn(), NoTls).unwrap();
                 let w = World::seed(&mut owner);
                 let rt = tokio::runtime::Runtime::new().unwrap();
+                // dep: PostgreSQL(role_gateway) — production attribution read under RLS.
                 let pool = rt.block_on(RuntimeDbPool::connect(&dsn)).unwrap();
                 let auth = w.authorization();
                 let lookup = CrossBusinessLookup {
@@ -1588,6 +1590,7 @@ mod cross_business_reference {
             "adr_0096_startup_requires_the_exact_live_decision_evidence",
             |db| {
                 let dsn = gateway_dsn(&db.dsn());
+                // dep: PostgreSQL(owner) — seed and retire the isolated decision evidence.
                 let mut owner = Client::connect(&db.dsn(), NoTls).unwrap();
                 let w = World::seed(&mut owner);
                 let proof = Uuid::now_v7();
@@ -1606,6 +1609,7 @@ mod cross_business_reference {
                 register_point(&mut owner, &w, w.a_practice, w.a_practice);
                 register_point(&mut owner, &w, w.unrelated, w.unrelated);
                 let rt = tokio::runtime::Runtime::new().unwrap();
+                // dep: PostgreSQL(role_gateway) — production R3 qualification under RLS.
                 let pool = rt.block_on(RuntimeDbPool::connect(&dsn)).unwrap();
                 let auth = w.authorization();
                 let read = || startup_points(&rt, &pool, &auth, &w, w.b.task);
@@ -1633,6 +1637,7 @@ mod cross_business_reference {
             "adr_0096_startup_channel_approval_uses_the_target_child_project",
             |db| {
                 let dsn = gateway_dsn(&db.dsn());
+                // dep: PostgreSQL(owner) — seed the isolated project tree and approvals.
                 let mut owner = Client::connect(&db.dsn(), NoTls).unwrap();
                 let w = World::seed(&mut owner);
                 let first = business(&mut owner, w.tenant, w.workspace, w.evidence, "First child");
@@ -1654,6 +1659,7 @@ mod cross_business_reference {
                 ).unwrap();
                 register_point(&mut owner, &w, w.a_practice, w.a_practice);
                 let rt = tokio::runtime::Runtime::new().unwrap();
+                // dep: PostgreSQL(role_gateway) — production R3 qualification under RLS.
                 let pool = rt.block_on(RuntimeDbPool::connect(&dsn)).unwrap();
                 let auth = w.authorization();
                 let read = |task| startup_points(&rt, &pool, &auth, &w, task);
