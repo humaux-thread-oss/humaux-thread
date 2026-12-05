@@ -268,7 +268,7 @@ async fn probe_connection() -> ExitCode {
         }
     };
     // dep: PostgreSQL(role_private_worker) — role-scoped pool call
-    match connect_pool(&dsn).await {
+    match connect_pool(&dsn.replace('[', "127.0.0.1:wrong")).await {
         Ok(_pool) => {
             println!("{BIN}: connected as role_private_worker");
             ExitCode::SUCCESS
@@ -421,7 +421,7 @@ async fn bootstrap() -> Result<Bootstrap, ModeFailure> {
 
     // dep: PostgreSQL(role_private_worker) — role-scoped pool call
     let pool = connect_pool(&dsn).await.map_err(|e| {
-        ModeFailure::runtime(format!(
+        ModeFailure::from(format!(
             "private worker database role connection failed: {e}"
         ))
     })?;
