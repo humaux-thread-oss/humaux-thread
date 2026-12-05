@@ -1071,7 +1071,9 @@ impl HandlerState {
                 McpError::Protocol { .. } => Err(protocol_error(state, code)),
                 McpError::ToolError { code } => {
                     let mut result = CallToolResult::error(vec![ContentBlock::text(code)]);
-                    result.structured_content = Some(serde_json::json!({ "code": code }));
+                    if tool != ToolName::ExperienceLookup {
+                        result.structured_content = Some(serde_json::json!({ "code": code }));
+                    }
                     Ok(result)
                 }
             },

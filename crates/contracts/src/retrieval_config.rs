@@ -68,7 +68,7 @@ pub struct ExperienceLookupBudget {
 pub fn experience_lookup_budget_registry() -> Vec<ConfigEntry> {
     [
         (LOOKUP_ITEMS, "3".to_owned()),
-        (LOOKUP_TOKENS, "300".to_owned()),
+        (LOOKUP_TOKENS, "1024".to_owned()),
         (LOOKUP_BYTES, "24576".to_owned()),
         (LOOKUP_DEPTH, RETRIEVAL_CANDIDATE_CAP.to_string()),
         (LOOKUP_MARGIN, "32".to_owned()),
