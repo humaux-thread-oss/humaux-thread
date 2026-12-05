@@ -2424,7 +2424,7 @@ mod tests {
         assert_eq!(
             public_sites,
             BTreeMap::from([
-                ("public-worker/src/main.rs".to_owned(), 2),
+                ("public-worker/src/main.rs".to_owned(), 3),
                 (public_factory_site.to_owned(), 1),
             ]),
             "public worker pool topology changed"
