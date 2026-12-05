@@ -728,7 +728,7 @@ impl DashscopeEmbeddingProvider {
         texts: &[&str],
         estimated_input_tokens: u64,
         card_sources: &[DisclosureSource],
-    ) -> Result<PreparedEmbeddingDispatch, ErrorCode> {
+    ) -> Result<(PreparedEmbeddingDispatch, EmbeddingAdmission<'_>), ErrorCode> {
         humaux_adapters::egress_policy::authorize_retrieval(&self.pool, tenant_id).await?;
         let dispatch_payload = match query_call {
             Some((_, queries)) => EmbeddingDispatchPayload::Query(
@@ -758,6 +758,19 @@ impl DashscopeEmbeddingProvider {
             dispatch_payload.payload(),
             EGRESS_PERMIT_TTL,
         )?;
+        let admitted = self.circuit.admit().inspect_err(|_| {
+            metrics::record_provider_call(
+                metrics::Provider::DashScope,
+                admission::RetrievalPurpose::Embedding,
+                metrics_region(&self.region),
+                metrics::CIRCUIT_OPEN_RESULT_LABEL,
+                0,
+                0,
+                metrics::Currency::Cny,
+                0.0,
+            );
+        })?;
+        admission_gate(estimated_input_tokens, admitted.health)?;
         let reservation = model_call_ledger::reserve_call(
             &self.pool,
             &model_call_ledger::ReserveCall {
@@ -818,13 +831,16 @@ impl DashscopeEmbeddingProvider {
                 return Err(ErrorCode::Internal);
             }
         };
-        Ok(PreparedEmbeddingDispatch {
-            payload: dispatch_payload.into_payload(),
-            permit,
-            disclosure_id,
-            model_call_id: reservation.model_call_id,
-            provider_budget_reservation_id,
-        })
+        Ok((
+            PreparedEmbeddingDispatch {
+                payload: dispatch_payload.into_payload(),
+                permit,
+                disclosure_id,
+                model_call_id: reservation.model_call_id,
+                provider_budget_reservation_id,
+            },
+            admitted,
+        ))
     }
 
     /// The full §7.3/§7.4/§19 sequence for one real call: pre-flight validate → policy/health
@@ -868,21 +884,7 @@ impl DashscopeEmbeddingProvider {
         let estimated_input_tokens: u64 = texts.iter().map(|t| t.chars().count() as u64).sum();
 
         let region_label = metrics_region(&self.region);
-        let admitted = self.circuit.admit().inspect_err(|_| {
-            metrics::record_provider_call(
-                metrics::Provider::DashScope,
-                admission::RetrievalPurpose::Embedding,
-                region_label,
-                metrics::CIRCUIT_OPEN_RESULT_LABEL,
-                0,
-                0,
-                metrics::Currency::Cny,
-                0.0,
-            );
-        })?;
-        admission_gate(estimated_input_tokens, admitted.health)?;
-
-        let dispatch = self
+        let (dispatch, admitted) = self
             .prepare_embedding_dispatch(
                 tenant_id,
                 dimension,
@@ -2518,7 +2520,7 @@ mod tests {
             let queries = [sealed_query_fixture("mark failure query")];
             let texts: Vec<&str> = queries.iter().map(SealedRetrievalQuery::as_str).collect();
             let estimated_tokens = texts.iter().map(|text| text.chars().count() as u64).sum();
-            let dispatch = handle
+            let (dispatch, admitted) = handle
                 .rt
                 .block_on(provider.prepare_embedding_dispatch(
                     TenantId(handle.tenant_id),
@@ -2550,7 +2552,7 @@ mod tests {
                 dispatch.provider_budget_reservation_id,
                 metrics_region("cn-hangzhou"),
                 estimated_tokens,
-                &provider.circuit.admit().unwrap(),
+                &admitted,
             ));
             assert_eq!(result, Err(ErrorCode::Conflict));
             assert_eq!(transport.calls.load(Ordering::SeqCst), 0);
@@ -2590,6 +2592,16 @@ mod tests {
                 .expect("read isolated model ledger")
                 .get(0);
             assert_eq!(recorded, 2, "open circuit must not reserve a provider call");
+
+            let set_egress = |handle: &mut QueryProviderHandle, allowed| {
+                handle.admin.execute(
+                    "UPDATE control.egress_policies SET private_retrieval_external_allowed=$2 WHERE tenant_id=$1",
+                    &[&handle.tenant_id, &allowed],
+                ).expect("set isolated tenant egress policy");
+            };
+            set_egress(&mut handle, false);
+            assert_eq!(call(&handle), Err(ErrorCode::Forbidden));
+            set_egress(&mut handle, true);
 
             provider.circuit.expire_backoff_for_test();
             let in_flight = provider.circuit.admit().expect("one half-open admission");
