@@ -1,9 +1,9 @@
 //! `admin::tests::exit_codes` — the process command line of `humaux-admin` (ADR-0066 D-D / D-N): no argument and an unknown argument are
 //!   usage (exit 2); `version` and `--version` print the same line, which follows the sha build.rs burned in.
 //! Depends-on: crates=[humaux-telemetry]; services=[subprocess(humaux-admin)];
-//!   env=[CARGO_BIN_EXE_humaux-admin, CARGO_PKG_VERSION, HUMAUX_BUILD_GIT_SHA, HUMAUX_BUILD_TIME]; modules=[humaux-telemetry]
+//!   env=[CARGO_BIN_EXE_humaux-admin, CARGO_PKG_VERSION, HUMAUX_ADMIN_PG_DSN, HUMAUX_BUILD_GIT_SHA, HUMAUX_BUILD_TIME]; modules=[humaux-telemetry]
 //! Called-by: [cargo-test]
-//! Invariants: [every humaux-admin spawn runs with a cleared environment and closed stdin and exits on its own (no mode reached here can connect or serve); nothing is written outside the process]
+//! Invariants: [every spawn runs with a cleared environment and closed stdin; DB modes use an invalid DSN]
 //! Spec: ADR-0037; ADR-0066 D-D; ADR-0066 D-N
 
 use std::process::{Command, Output, Stdio};
@@ -12,8 +12,7 @@ use humaux_telemetry::version_line;
 
 const BIN: &str = env!("CARGO_BIN_EXE_humaux-admin");
 
-/// The binary with exactly `args` and `env` (everything else cleared, stdin closed). Every mode exercised here
-/// exits on its own within milliseconds: none has the configuration it would need to connect or serve.
+/// The binary with exactly `args` and `env` (everything else cleared, stdin closed).
 fn run(args: &[&str], env: &[(&str, &str)]) -> Output {
     // dep: subprocess(humaux-admin) — the binary under test
     Command::new(BIN)
@@ -89,5 +88,43 @@ fn version_subcommand_is_the_version_flag() {
     assert_eq!(
         (sub.status.code(), text(&sub.stdout), text(&sub.stderr)),
         (flag.status.code(), text(&flag.stdout), text(&flag.stderr))
+    );
+}
+
+fn assert_admin_pool_connection_error(command: [&str; 2], message: &str) {
+    let out = run(
+        &[
+            command[0],
+            command[1],
+            "--deployment",
+            "00000000-0000-0000-0000-000000000001",
+            "--cell",
+            "00000000-0000-0000-0000-000000000002",
+        ],
+        &[("HUMAUX_ADMIN_PG_DSN", "not-a-postgres-dsn")],
+    );
+    assert_eq!(
+        (
+            out.status.code(),
+            out.stdout.as_slice(),
+            text(&out.stderr).as_str()
+        ),
+        (Some(1), &[][..], message),
+    );
+}
+
+#[test]
+fn admin_pool_mechanism_status_connection_error() {
+    assert_admin_pool_connection_error(
+        ["mechanism", "status"],
+        "mechanism status: cannot_establish — cannot connect as read-only role_admin\n",
+    );
+}
+
+#[test]
+fn admin_pool_targeted_render_connection_error() {
+    assert_admin_pool_connection_error(
+        ["render", "mechanism-registry"],
+        "render mechanism-registry: cannot_establish — cannot connect as read-only role_admin\n",
     );
 }
