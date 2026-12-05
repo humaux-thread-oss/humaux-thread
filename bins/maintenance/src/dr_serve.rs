@@ -379,6 +379,7 @@ pub(crate) async fn serve(args: &Args) -> Result<Output> {
             let metrics_dir = dir.clone();
             let status_dir = dir.clone();
             let started = SystemTime::now();
+            // dep: HTTP(loopback) — expose the isolated DR-02 metrics and status.
             resident::listen(
                 "dr serve metrics_addr",
                 addr,
