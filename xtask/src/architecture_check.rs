@@ -6415,11 +6415,30 @@ fn direction_h3d_report(
     Ok(combined.into())
 }
 
+fn direction_h3c_guard_factory(row: &serde_json::Value) -> Option<(bool, bool)> {
+    let wrapper = match row["registration_symbol"].as_str()? {
+        "humaux_adapters::maintenance_repo::resident_port" => "MaintenanceServe",
+        "humaux_adapters::maintenance_repo::retention_port" => "PartitionRetention",
+        _ => return None,
+    };
+    let native = &row["native"];
+    let shape = format!(
+        "humaux_adapters::maintenance_repo::{wrapper}<humaux_maintenance::bootstrap::MaintenanceGuard>"
+    );
+    Some((
+        native[59] == shape,
+        native[30] == native[0] && native[36] == "humaux_application",
+    ))
+}
+
 fn direction_h3c_checks(
     root: &Path,
     row: &serde_json::Value,
     roles: &toml::Value,
 ) -> serde_json::Value {
+    if let Some((guard, port)) = direction_h3c_guard_factory(row) {
+        return serde_json::json!({"concrete_guard": guard, "application_port": port});
+    }
     let field = |index: usize| row["native"][index].as_str().unwrap_or("-");
     let symbol = row["registration_symbol"].as_str().unwrap_or("");
     let shape = field(59);
@@ -6500,18 +6519,6 @@ fn direction_h3c_checks(
                 && field(21) == "humaux_adapters::maintenance_repo::MaintenanceGuardPort",
             "mutable_argument": field(43) == "true" && !symbol.ends_with("::require_retention_admin"),
         }),
-        "humaux_adapters::maintenance_repo::resident_port"
-        | "humaux_adapters::maintenance_repo::retention_port" => {
-            let wrapper = if symbol.ends_with("::resident_port") {
-                "MaintenanceServe"
-            } else {
-                "PartitionRetention"
-            };
-            serde_json::json!({
-                "concrete_guard": shape == format!("humaux_adapters::maintenance_repo::{wrapper}<humaux_maintenance::bootstrap::MaintenanceGuard>"),
-                "application_port": field(30) == field(0) && field(36) == "humaux_application",
-            })
-        }
         _ => serde_json::json!({}),
     }
 }
@@ -6908,15 +6915,7 @@ fn direction_h2_apply(
                 kind == DirectionRegistration::WiringItem && (wiring || deferred) && startup;
             let guard_factory = kind == DirectionRegistration::WiringItem
                 && wiring
-                && matches!(
-                    entry.symbol.as_str(),
-                    "humaux_adapters::maintenance_repo::resident_port"
-                        | "humaux_adapters::maintenance_repo::retention_port"
-                )
-                && {
-                    let facts = direction_h3c_checks(root, compiler, roles);
-                    facts["concrete_guard"] == true && facts["application_port"] == true
-                };
+                && direction_h3c_guard_factory(compiler) == Some((true, true));
             legacy
                 || async_serve
                 || guard_factory
