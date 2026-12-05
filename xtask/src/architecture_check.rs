@@ -6500,11 +6500,18 @@ fn direction_h3c_checks(
                 && field(21) == "humaux_adapters::maintenance_repo::MaintenanceGuardPort",
             "mutable_argument": field(43) == "true" && !symbol.ends_with("::require_retention_admin"),
         }),
-        "humaux_adapters::maintenance_repo::MaintenanceServe::new"
-        | "humaux_adapters::maintenance_repo::PartitionRetention::new" => serde_json::json!({
-            "concrete_guard": symbol.strip_suffix("::new").is_some_and(|wrapper| shape == format!("{wrapper}<humaux_maintenance::bootstrap::MaintenanceGuard>")),
-            "application_port": field(30) == field(0) && field(36) == "humaux_application",
-        }),
+        "humaux_adapters::maintenance_repo::resident_port"
+        | "humaux_adapters::maintenance_repo::retention_port" => {
+            let wrapper = if symbol.ends_with("::resident_port") {
+                "MaintenanceServe"
+            } else {
+                "PartitionRetention"
+            };
+            serde_json::json!({
+                "concrete_guard": shape == format!("humaux_adapters::maintenance_repo::{wrapper}<humaux_maintenance::bootstrap::MaintenanceGuard>"),
+                "application_port": field(30) == field(0) && field(36) == "humaux_application",
+            })
+        }
         _ => serde_json::json!({}),
     }
 }
@@ -6899,8 +6906,20 @@ fn direction_h2_apply(
         } else {
             let async_serve =
                 kind == DirectionRegistration::WiringItem && (wiring || deferred) && startup;
+            let guard_factory = kind == DirectionRegistration::WiringItem
+                && wiring
+                && matches!(
+                    entry.symbol.as_str(),
+                    "humaux_adapters::maintenance_repo::resident_port"
+                        | "humaux_adapters::maintenance_repo::retention_port"
+                )
+                && {
+                    let facts = direction_h3c_checks(root, compiler, roles);
+                    facts["concrete_guard"] == true && facts["application_port"] == true
+                };
             legacy
                 || async_serve
+                || guard_factory
                 || direction_h2_native_use(
                     root,
                     compiler,
