@@ -1,7 +1,7 @@
 //! `gateway::tests::recall_provenance` — D11 Recall through real MCP credentials and PostgreSQL text originals.
 //! Depends-on: crates=[async-trait, axum, humaux-adapters, humaux-application, humaux-contracts, humaux-domain,
 //!   humaux-infra-cell, humaux-projection, humaux-protocol, humaux-testkit, serde_json, tokio, uuid];
-//!   services=[HTTP(gateway), PostgreSQL(owner) w=[control.api_keys, private.evidence_edges, private.events,
+//!   services=[HTTP(gateway), PostgreSQL(owner) w=[control.api_keys, control.private_reasoning_domains, private.evidence_edges, private.events,
 //!   private.memory_evidence, projection.stream_checkpoints, projection.tenant_placements], PostgreSQL(role_gateway),
 //!   PostgreSQL(role_maintenance)]; env=[]; modules=[adapters::forget_repo, adapters::postgres, adapters::retrieve,
 //!   adapters::tests::support::operation_receipt_fixture, application::retrieval_embedding_port, contracts::retrieval_config,
@@ -230,7 +230,10 @@ async fn tool_call(address: SocketAddr, tool: &str, bearer: &str, arguments: Val
 /// The tool succeeded; its structured content satisfies the advertised schema.
 fn ok_content(response: &Value, tool: ToolName) -> Value {
     let result = &response["result"];
-    assert_ne!(result["isError"], true, "expected success: {response}");
+    assert_ne!(
+        result["isError"], true,
+        "expected {tool:?} success: {response}"
+    );
     let value = result["structuredContent"].clone();
     CanonicalCatalog::load()
         .expect("catalog")
@@ -340,6 +343,17 @@ fn text_provenance_requires_the_live_authorized_original() {
         "text_provenance_requires_the_live_authorized_original",
         |mut owner| {
             let mut other = Fixture::isolate().expect("second real fixture tenant");
+            assert_eq!(
+                other
+                    .admin
+                    .execute(
+                        "UPDATE control.private_reasoning_domains SET owner_user_id=$1
+                 WHERE reasoning_domain_id=$2 AND tenant_id=$3",
+                        &[&other.user_id, &other.reasoning_domain_id, &other.tenant_id],
+                    )
+                    .unwrap(),
+                1
+            );
             let bearer = provision(&mut owner);
             let other_bearer = provision(&mut other);
             let app = gateway(&owner);
