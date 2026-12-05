@@ -1201,10 +1201,15 @@ mod cross_business_reference {
         let tag = |owner: &mut Client, memory, subject| {
             owner.execute("INSERT INTO private.memory_subjects (tenant_id,memory_id,subject_id,relation,source_kind,confidence_bp) VALUES ($1,$2,$3,'ABOUT','DECLARED',10000)", &[&w.tenant, &memory, &subject]).unwrap();
         };
+        let ids = [w.overlap, w.decoy, contaminated];
+        let stale = rt
+            .block_on(pool.qualify_before_ranking(&lookup, &ids))
+            .unwrap()
+            .unwrap();
+        assert_eq!(stale.eligible_ids, HashSet::from(ids));
         tag(owner, w.overlap, other);
         tag(owner, w.decoy, customer);
         tag(owner, w.decoy, other);
-        let ids = [w.overlap, w.decoy, contaminated];
         let bound = rt
             .block_on(pool.qualify_before_ranking(&lookup, &ids))
             .unwrap()
@@ -1215,7 +1220,7 @@ mod cross_business_reference {
             "foreign and mixed customers cannot rank"
         );
         let results = rt
-            .block_on(pool.read_ranked_references(&lookup, &bound, &ids))
+            .block_on(pool.read_ranked_references(&lookup, &stale, &ids))
             .unwrap();
         assert_eq!(
             results.len(),
@@ -1403,6 +1408,24 @@ mod cross_business_reference {
         );
 
         w.set_policy(gateway, w.session, &"a".repeat(64), false)
+            .unwrap();
+        owner
+            .execute(
+                "UPDATE control.api_keys SET scopes='{remember:write}' WHERE api_key_id=$1",
+                &[&w.credential],
+            )
+            .unwrap();
+        assert!(
+            rt.block_on(pool.read_ranked_references(forward, &open, &ids))
+                .unwrap()
+                .is_empty(),
+            "fresh snapshot rechecks context:read on the live credential"
+        );
+        owner
+            .execute(
+                "UPDATE control.api_keys SET scopes='{context:read}' WHERE api_key_id=$1",
+                &[&w.credential],
+            )
             .unwrap();
         owner.execute("UPDATE control.workspace_memberships SET state='SUSPENDED' WHERE tenant_id=$1 AND user_id=$2",
                 &[&w.tenant,&w.owner]).unwrap();
