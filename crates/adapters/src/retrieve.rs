@@ -2,11 +2,11 @@
 //!   delta overlay `recall`/`context` fall back to when serving Qdrant has not yet caught up to a token's write
 //!   (T3.8).
 //! Depends-on: crates=[async-trait, hex, hmac, humaux-application, humaux-contracts, humaux-domain, humaux-infra-cell, humaux-projection, humaux-retrieval, sha2, sqlx];
-//!   services=[PostgreSQL(role_gateway) r=[ops.outbox, private.evidence_objects, private.memory_evidence,
+//!   services=[PostgreSQL(role_gateway) r=[ops.outbox, private.events, private.evidence_edges, private.evidence_objects, private.memory_evidence,
 //!   private.memory_records, projection.card_profile_policies, projection.rebuild_tickets, projection.stream_checkpoints,
 //!   projection.stream_log]];
 //!   env=[CARGO_MANIFEST_DIR];
-//!   modules=[adapters::context_repo, adapters::evidence_repo, adapters::placement_repo, adapters::postgres, adapters::private_projection_registry, adapters::qdrant, adapters::read_materialize, adapters::retrieval_query_log, adapters::serving_repo, adapters::stream_repo, application::projection_maintenance, application::recall_read, application::signed_token, contracts::retrieval_config, domain::affect_read, domain::error, domain::identity, domain::ids, domain::subject, infra-cell::permit, infra-cell::resource, infra-cell::transport, projection::dense, projection::serving, projection::stream, retrieval::completeness, retrieval::envelope]
+//!   modules=[adapters::context_repo, adapters::placement_repo, adapters::postgres, adapters::private_projection_registry, adapters::qdrant, adapters::read_materialize, adapters::retrieval_query_log, adapters::serving_repo, adapters::stream_repo, application::projection_maintenance, application::recall_read, application::signed_token, contracts::retrieval_config, domain::affect_read, domain::error, domain::identity, domain::ids, domain::subject, infra-cell::permit, infra-cell::resource, infra-cell::transport, projection::dense, projection::serving, projection::stream, retrieval::completeness, retrieval::envelope]
 //! Called-by: [adapters::attribution_repo, adapters::context_repo, adapters::distill_repo, adapters::memory_governance_repo, adapters::memory_repo, adapters::operation_receipt, adapters::read_materialize, adapters::remember, adapters::retrieval_provisioning, adapters::stream_repo, gateway::bootstrap, maintenance::bootstrap, tests, xtask::projection_serve, xtask::soak]
 //! Invariants: [read-your-writes on role_gateway: an expired token, cross-tenant/workspace scope or a changed serving
 //!   projection is a typed RetrieveError, never a stale answer passed off as caught up; the read-route visible count
@@ -78,7 +78,6 @@ use humaux_retrieval::completeness::LedgerClosure;
 use humaux_retrieval::envelope::GroundingBlock;
 
 use crate::context_repo::stream_pipeline_counts_in_txn;
-use crate::evidence_repo::refused_recall_sources_in_txn;
 use crate::placement_repo::tenant_placement;
 use crate::postgres::RuntimeDbPool;
 use crate::private_projection_registry::{
@@ -1404,6 +1403,69 @@ async fn gate_recall_sources_in_txn(
     bodies.freshness.retain(|id, _| !refused.contains(id));
     point_slots.retain(|id, _| !refused.contains(id));
     Ok(())
+}
+
+/// Roots rejected by the explicit Evidence lineage of already materialized Recall items.
+async fn refused_recall_sources_in_txn(
+    txn: &mut Txn<'_>,
+    authorization: &AuthorizationScope,
+    workspace: Option<Uuid>,
+    memory_ids: &[Uuid],
+    evidence_ids: &[Uuid],
+) -> Result<HashSet<Uuid>, sqlx::Error> {
+    if memory_ids.is_empty() && evidence_ids.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let workspaces: Vec<_> = authorization
+        .allowed_workspace_ids()
+        .iter()
+        .map(|allowed| allowed.0)
+        .filter(|allowed| workspace.is_none_or(|workspace| workspace == *allowed))
+        .collect();
+    // RLS hides inaccessible Evidence; keeping its ID from the child edge lets the left
+    // join reject that branch. Track cycles and never treat a truncated lineage as a root.
+    let refused = sqlx::query_scalar(
+        r#"
+        WITH RECURSIVE seeds(item_id, evidence_id) AS (
+            SELECT id, id FROM unnest($3::uuid[]) AS roots(id)
+            UNION
+            SELECT me.memory_id, me.evidence_id FROM private.memory_evidence me
+            WHERE me.memory_id = ANY($2)
+        ), lineage(item_id, evidence_id, ancestor) AS (
+            SELECT item_id, evidence_id, false FROM seeds
+            UNION ALL
+            SELECT lineage.item_id, edge.parent_evidence_id, true
+            FROM lineage
+            JOIN private.evidence_edges edge ON edge.child_evidence_id = lineage.evidence_id
+        ) CYCLE evidence_id SET is_cycle USING path
+        SELECT DISTINCT lineage.item_id
+        FROM lineage
+        LEFT JOIN private.evidence_objects evidence
+          ON evidence.evidence_id = lineage.evidence_id AND evidence.tenant_id = $1
+        WHERE lineage.is_cycle
+           OR evidence.payload_sha256 IS NULL
+           OR evidence.data_class = 'SECRET_MATERIAL'
+           OR (evidence.visibility_class = 'WORKSPACE_SHARED'
+               AND NOT (evidence.visibility_workspace_id = ANY($4)))
+           OR (lineage.ancestor AND evidence.evidence_kind = 'EVENT' AND NOT EXISTS (
+               SELECT 1 FROM private.events event WHERE event.event_id = lineage.evidence_id
+           ))
+           OR EXISTS (
+               SELECT 1 FROM ops.outbox ob
+               JOIN projection.stream_log sl
+                 ON sl.tenant_id = ob.tenant_id AND sl.commit_seq = ob.commit_seq
+               WHERE ob.tenant_id = $1 AND ob.evidence_id = lineage.evidence_id
+                 AND sl.state = 'TOMBSTONED'
+           )
+        "#,
+    )
+    .bind(authorization.tenant_id().0)
+    .bind(memory_ids)
+    .bind(evidence_ids)
+    .bind(workspaces)
+    .fetch_all(&mut **txn)
+    .await?;
+    Ok(refused.into_iter().collect())
 }
 
 async fn resolve_ranked_memories_in_txn(
