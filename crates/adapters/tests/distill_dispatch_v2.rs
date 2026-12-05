@@ -5,19 +5,22 @@
 //! Depends-on: crates=[humaux-adapters, humaux-testkit, postgres, sqlx, tokio];
 //!   services=[PostgreSQL(owner) r=[control.processor_models, control.reasoning_profiles,
 //!   control.user_reasoning_profiles, ops.claim_derived_work_v2, ops.commit_seq_seq, ops.distill_calls,
-//!   ops.distill_tenant_scheduler, ops.provider_arbiters] w=[control.reasoning_route_bindings, control.tenants,
+//!   ops.distill_tenant_scheduler, ops.provider_arbiters] w=[control.memberships, control.private_reasoning_domains,
+//!   control.reasoning_route_bindings, control.tenants, control.users, control.workspace_memberships, control.workspaces,
 //!   ops.distill_calls, ops.distill_tenant_scheduler, ops.jobs, ops.outbox, ops.provider_slots,
-//!   private.evidence_objects] x=[ops.admit_distill_budget, ops.begin_call, ops.claim_derived_work,
-//!   ops.claim_derived_work_v2, ops.finish_derived_work_v2],
-//!   PostgreSQL(role_private_worker), PostgreSQL(role_consolidation_worker), PostgreSQL(role_gateway)];
-//!   env=[CARGO_MANIFEST_DIR, HUMAUX_TEST_PG_DSN]; modules=[adapters::byok, adapters::jobs, adapters::postgres, humaux-testkit, testkit::fixture_purge]
+//!   private.evidence_objects, private.observations, private.processing_runs] x=[ops.admit_distill_budget,
+//!   ops.begin_call, ops.claim_derived_work, ops.claim_derived_work_v2, ops.finish_derived_work_v2],
+//!   PostgreSQL(role_private_worker) r=[private.observations], PostgreSQL(role_consolidation_worker),
+//!   PostgreSQL(role_gateway) r=[private.observations], PostgreSQL(role_maintenance) x=[control.set_workspace_membership]];
+//!   env=[CARGO_MANIFEST_DIR, HUMAUX_TEST_PG_DSN]; modules=[adapters::byok, adapters::jobs, adapters::postgres,
+//!   humaux-testkit, testkit::disposable, testkit::fixture_purge]
 //! Called-by: [cargo-test]
 //! Invariants: [every scenario ends with I-SLOT (each PROCESSING distill job with a dispatch_state holds exactly one
 //!   slot bound to its own generation); scheduler rows of tenants this file did not create are row-locked for the
 //!   whole test, so the cross-tenant claim only ever serves this file's tenants; a fixture unbinds its jobs' slots and
 //!   then purges each of its tenants through the fixture purge (printed on failure); T19's replica-mode shapes live in
 //!   one rolled-back transaction; a missing DB is a fixture error under HUMAUX_REQUIRE_DB=1, never a silent pass]
-//! Spec: Baseline §31; §61; §67.2; §11; §79.2; ADR-0058; ADR-0060 D-F
+//! Spec: Baseline §6.1.1; §31; §61; §67.2; §11; §79.2; ADR-0058; ADR-0060 D-F
 //!
 //! Each test names, in its doc, the fault that turns it red (ADR-0058 records the red→green runs).
 
@@ -29,8 +32,8 @@ use humaux_adapters::jobs::{
     DistillLease, JobsError,
 };
 use humaux_adapters::postgres::PrivateWorkerDbPool;
-use humaux_testkit::fixture_purge::purge_tenant_fixture_sql;
 use humaux_testkit::{DbFixtureSkipReason, DbIntegrationFixture, run_db_fixture};
+use humaux_testkit::{disposable::require_disposable, fixture_purge::purge_tenant_fixture_sql};
 use postgres::{Client, NoTls};
 use sqlx::types::Uuid;
 
@@ -326,6 +329,175 @@ impl Handle {
 fn run(name: &str, body: impl FnOnce(Handle)) {
     let _guard = SERIAL_GUARD.lock().unwrap_or_else(|e| e.into_inner());
     run_db_fixture::<Fixture, _>(name, body);
+}
+
+struct ObservationFixture;
+
+impl DbIntegrationFixture for ObservationFixture {
+    type Handle = Client;
+
+    fn isolate() -> Result<Client, DbFixtureSkipReason> {
+        let dsn =
+            std::env::var("HUMAUX_TEST_PG_DSN").map_err(|_| DbFixtureSkipReason::NoDatabaseUrl)?;
+        // dep: PostgreSQL(owner) — the tenant and its synthetic sources share one rollback-only transaction.
+        let mut client = Client::connect(&dsn, NoTls)
+            .map_err(|error| DbFixtureSkipReason::ConnectFailed(error.to_string()))?;
+        require_disposable(&mut client).map_err(DbFixtureSkipReason::IsolationSetupFailed)?;
+        Ok(client)
+    }
+}
+
+struct ObservationScope {
+    tenant: Uuid,
+    owner: Uuid,
+    peer: Uuid,
+    workspace: Uuid,
+    observation: Uuid,
+}
+
+fn seed_observation(txn: &mut postgres::Transaction<'_>, visibility: &str) -> ObservationScope {
+    let tenant = Uuid::new_v4();
+    let owner = Uuid::new_v4();
+    let peer = Uuid::new_v4();
+    let workspace = Uuid::new_v4();
+    let other_workspace = Uuid::new_v4();
+    txn.execute(
+        "INSERT INTO control.tenants(tenant_id, name, state) VALUES ($1, 'D08-A synthetic', 'ACTIVE')",
+        &[&tenant],
+    )
+    .expect("seed tenant");
+    txn.execute(
+        "INSERT INTO control.users(user_id, state) VALUES ($1, 'ACTIVE'), ($2, 'ACTIVE')",
+        &[&owner, &peer],
+    )
+    .expect("seed users");
+    txn.execute(
+        "INSERT INTO control.memberships(tenant_id, user_id, role, state)
+         VALUES ($1, $2, 'member', 'ACTIVE'), ($1, $3, 'member', 'ACTIVE')",
+        &[&tenant, &owner, &peer],
+    )
+    .expect("seed tenant memberships");
+    txn.execute(
+        "INSERT INTO control.workspaces(workspace_id, tenant_id, name)
+         VALUES ($1, $3, 'source'), ($2, $3, 'other')",
+        &[&workspace, &other_workspace, &tenant],
+    )
+    .expect("seed workspaces");
+    txn.execute(
+        "INSERT INTO control.workspace_memberships(tenant_id, workspace_id, user_id, role)
+         VALUES ($1, $2, $3, 'MEMBER'), ($1, $4, $5, 'MEMBER')",
+        &[&tenant, &workspace, &owner, &other_workspace, &peer],
+    )
+    .expect("seed disjoint workspace memberships");
+    let observation = txn
+        .query_one(
+            "WITH domain AS (
+                 INSERT INTO control.private_reasoning_domains(tenant_id, name, owner_user_id)
+                 VALUES ($1, 'D08-A synthetic', $2) RETURNING reasoning_domain_id
+             ), source AS (
+                 INSERT INTO private.evidence_objects
+                     (tenant_id, evidence_kind, payload_sha256, data_class, origin_class,
+                      visibility_class, visibility_user_id, visibility_workspace_id, reasoning_domain_id)
+                 SELECT $1, 'EVENT', sha256('D08-A source'::bytea), 'INTERNAL', 'DirectUserInput',
+                        $3, CASE WHEN $3 = 'USER_PRIVATE' THEN $2::uuid END,
+                        CASE WHEN $3 = 'WORKSPACE_SHARED' THEN $4::uuid END, reasoning_domain_id
+                 FROM domain RETURNING evidence_id, payload_sha256
+             ), run AS (
+                 INSERT INTO private.processing_runs
+                     (tenant_id, evidence_id, processor_kind, processor_version, model_provider, model_id,
+                      model_revision, prompt_version, prompt_hash, parser_version,
+                      evidence_payload_sha256, source_hash, context_snapshot_seq)
+                 SELECT $1, evidence_id, 'distill', '1', 'synthetic', 'synthetic', '1', '1', 'fixture',
+                        '1', ARRAY[payload_sha256], sha256('D08-A run'::bytea), 0
+                 FROM source RETURNING evidence_id, processing_run_id
+             )
+             INSERT INTO private.observations(tenant_id, evidence_id, processing_run_id, processor, model, content)
+             SELECT $1, evidence_id, processing_run_id, 'distill', 'synthetic', '{\"fixture\":true}'::jsonb
+             FROM run RETURNING observation_id",
+            &[&tenant, &owner, &visibility, &workspace],
+        )
+        .expect("seed source, run and observation")
+        .get(0);
+    ObservationScope {
+        tenant,
+        owner,
+        peer,
+        workspace,
+        observation,
+    }
+}
+
+impl ObservationScope {
+    fn reads(&self, txn: &mut postgres::Transaction<'_>, actor: Uuid) -> [i64; 2] {
+        txn.query_one(
+            "SELECT set_config('humaux.tenant_id', $1, true), set_config('humaux.user_id', $2, true)",
+            &[&self.tenant.to_string(), &actor.to_string()],
+        )
+        .expect("bind test subject");
+        ["role_gateway", "role_private_worker"].map(|role| {
+            txn.batch_execute(&format!("SET LOCAL ROLE {role}"))
+                .expect("use runtime permissions");
+            let count = txn
+                .query_one(
+                    "SELECT count(*) FROM private.observations WHERE observation_id = $1",
+                    &[&self.observation],
+                )
+                .expect("read observation under RLS")
+                .get(0);
+            txn.batch_execute("RESET ROLE")
+                .expect("restore fixture owner");
+            count
+        })
+    }
+}
+
+#[test]
+fn d08_observation_denies_other_user() {
+    run_db_fixture::<ObservationFixture, _>("d08_observation_denies_other_user", |mut client| {
+        let mut txn = client.transaction().expect("begin fixture");
+        let scope = seed_observation(&mut txn, "USER_PRIVATE");
+        assert_eq!(scope.reads(&mut txn, scope.owner), [1, 1]);
+        assert_eq!(scope.reads(&mut txn, scope.peer), [0, 0], "other user");
+    });
+}
+
+#[test]
+fn d08_observation_denies_other_workspace() {
+    run_db_fixture::<ObservationFixture, _>(
+        "d08_observation_denies_other_workspace",
+        |mut client| {
+            let mut txn = client.transaction().expect("begin fixture");
+            let scope = seed_observation(&mut txn, "WORKSPACE_SHARED");
+            assert_eq!(scope.reads(&mut txn, scope.owner), [1, 1]);
+            assert_eq!(scope.reads(&mut txn, scope.peer), [0, 0], "other workspace");
+        },
+    );
+}
+
+#[test]
+fn d08_observation_denies_revoked_source_access() {
+    run_db_fixture::<ObservationFixture, _>(
+        "d08_observation_denies_revoked_source_access",
+        |mut client| {
+            let mut txn = client.transaction().expect("begin fixture");
+            let scope = seed_observation(&mut txn, "WORKSPACE_SHARED");
+            assert_eq!(scope.reads(&mut txn, scope.owner), [1, 1]);
+            txn.batch_execute("SET LOCAL ROLE role_maintenance")
+                .expect("use membership writer role");
+            txn.query_one(
+                "SELECT control.set_workspace_membership($1, $2, $3, 'MEMBER', 'REMOVED')",
+                &[&scope.tenant, &scope.workspace, &scope.owner],
+            )
+            .expect("revoke membership in the source workspace");
+            txn.batch_execute("RESET ROLE")
+                .expect("restore fixture owner");
+            assert_eq!(
+                scope.reads(&mut txn, scope.owner),
+                [0, 0],
+                "revoked source access"
+            );
+        },
+    );
 }
 
 /// T1 — fault: `attempt = j.attempt + 1` in the claim UPDATE.
