@@ -119,7 +119,14 @@ def correlate(evidence, publication):
                 and second["received_unix_ns"] < binding["bind_expires_unix_ns"],
                 "Delivery request does not match the live registered H2 launch")
         payload = frame["content"]
-        candidates = result_texts(payload)
+        if binding["host"] == "H-12":
+            require(binding["host_build"] == "2.9.0", "Unrecognized Kimi host build")
+            match = (re.fullmatch(r"Wall time: [0-9]+\.[0-9]{3} seconds\n([^\r\n]+)", payload)
+                     if isinstance(payload, str) else None)
+            require(match is not None, "Unrecognized Kimi tool result wrapper")
+            candidates = [match.group(1)]
+        else:
+            candidates = result_texts(payload)
     matched = [value for value in candidates if sha(value) == publication["result_sha256"]]
     require(len(matched) == 1, "Tool role must contain the exact Gateway result once")
     require(bool(json.loads(matched[0])["items"]), "The result must contain eligible experience")
@@ -160,7 +167,7 @@ def run(args):
     if binding is not None:
         require(binding["host_build"] == args.host_build, "Pinned host build differs")
     tokens, frame_digest = count_tokens(call["wire_name"], payload)
-    passed = bound <= tokens
+    passed = tokens <= bound
     print(json.dumps({
         "status": "observed" if passed else "hold_token_ratio",
         "host_build": args.host_build,

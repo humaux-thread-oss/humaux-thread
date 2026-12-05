@@ -187,7 +187,26 @@ case "$mode" in
     [[ -f "$root/lookup-witness" ]] || fail 'Requires the lookup witness rig'
     gateway=$(compose ps -q gateway)
     [[ "$gateway" =~ ^[0-9a-f]{12,64}$ ]] || fail 'Lookup gateway is unavailable'
-    "${engine[@]}" cp "$gateway:/lookup-witness/." - | tar -xO
+    fixture=$(compose ps -q startup-fixture)
+    [[ "$fixture" =~ ^[0-9a-f]{12,64}$ ]] || fail 'Lookup fixture is unavailable'
+    reader=$("${engine[@]}" inspect --format '{{.Image}}' "$fixture")
+    [[ "$reader" =~ ^sha256:[0-9a-f]{64}$ ]] || fail 'Lookup receipt reader image is unavailable'
+    # Docker cp cannot export tmpfs. The Gateway UID can read its mounted receipts via /proc.
+    "${engine[@]}" run --rm --pull=never --read-only --network none --pid "container:$gateway" \
+      --user 10101:10101 --cap-drop ALL --security-opt no-new-privileges=true -i "$reader" python -B - <<'PY'
+import json
+from pathlib import Path
+import stat
+from uuid import UUID
+
+for path in sorted(Path("/proc/1/root/lookup-witness").iterdir()):
+    if path.suffix != ".json" or str(UUID(path.stem)) != path.stem or not stat.S_ISREG(path.lstat().st_mode):
+        raise ValueError("Unexpected lookup receipt file")
+    receipt = json.loads(path.read_bytes())
+    if receipt["request_id"] != path.stem:
+        raise ValueError("Lookup receipt identifier differs")
+    print(json.dumps(receipt))
+PY
     ;;
   crypto) compose run --rm -T --no-deps tool startup-adapter-crypto "$3" ;;
   down) compose down ;;

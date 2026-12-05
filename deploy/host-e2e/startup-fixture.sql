@@ -62,7 +62,8 @@ VALUES (:'tenant_id', :'evidence', 'EVENT', sha256(convert_to(:'marker', 'UTF8')
 INSERT INTO private.memory_records
     (tenant_id, memory_id, memory_type, content, visibility_class, visibility_workspace_id,
      authority_class, confidence, status, asserted_at)
-VALUES (:'tenant_id', :'memory', 'LESSON', jsonb_build_object('key_claim', :'marker'),
+VALUES (:'tenant_id', :'memory', 'LESSON',
+        jsonb_build_object('key_claim', CASE WHEN :'lookup'::boolean THEN left(:'marker', 1) ELSE :'marker' END),
         'WORKSPACE_SHARED', :'workspace', 'PrivateKnowledge', 0.9, 'active', clock_timestamp());
 
 INSERT INTO private.memory_evidence (memory_id, evidence_id, role, grounding_mode)
