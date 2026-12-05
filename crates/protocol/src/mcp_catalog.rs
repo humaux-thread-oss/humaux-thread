@@ -11,10 +11,7 @@
 //! `Operation::input_branch` and `Operation::tool_name` are the read-only accessors `protocol::mcp_profile`
 //! uses to derive the flat tool profile (M26 D3); they add no second source for any schema.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::LazyLock,
-};
+use std::collections::{BTreeMap, BTreeSet};
 
 use humaux_domain::{
     confirm::{ConfirmWire, DestructiveOp},
@@ -24,7 +21,7 @@ use jsonschema::Validator;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use crate::mcp::{McpToolSchema, ToolName, TrustedMcpCatalog};
+use crate::mcp::{McpToolSchema, TOOL_SET, ToolName, TrustedMcpCatalog};
 
 const MANIFEST: &str = include_str!("../../../contracts/mcp/manifest.json");
 const OUTPUT_SCHEMA: &str = include_str!("../../../contracts/mcp/output.schema.json");
@@ -105,16 +102,16 @@ pub struct Operation {
 impl Operation {
     /// The wire tool this operation belongs to (§33.1).
     pub fn tool_name(&self) -> Result<ToolName, ErrorCode> {
-        parse_tool(&self.tool).ok_or(ErrorCode::InvalidInput)
+        ToolName::parse(&self.tool).ok_or(ErrorCode::InvalidInput)
     }
 
-    /// Resolves [`Self::input_schema`] (`<file>#/oneOf/<n>`) to its branch index and JSON. Registry load
-    /// already proved the pointer shape and that the index equals the manifest position (§33.1; M26 D2).
+    /// Resolves the manifest's standalone input or a branch of its canonical schema.
     pub fn input_branch(&self) -> Result<(usize, Value), ErrorCode> {
-        let (file, pointer) = self
-            .input_schema
-            .split_once('#')
-            .ok_or(ErrorCode::InvalidInput)?;
+        let Some((file, pointer)) = self.input_schema.split_once('#') else {
+            let document =
+                json_document(schema_source(&self.input_schema).ok_or(ErrorCode::InvalidInput)?)?;
+            return Ok((0, document));
+        };
         let index = pointer
             .strip_prefix("/oneOf/")
             .and_then(|index| index.parse::<usize>().ok())
@@ -159,28 +156,6 @@ pub struct OperationDescriptor {
 }
 
 impl OperationDescriptor {
-    pub fn validate_disabled_experience_lookup(arguments: &Value) -> Result<Self, ErrorCode> {
-        static INPUT: LazyLock<Validator> = LazyLock::new(|| {
-            validator_for(
-                &serde_json::from_str(include_str!(
-                    "../../../contracts/mcp/experience_lookup.schema.json"
-                ))
-                .expect("frozen experience_lookup input JSON"),
-            )
-            .expect("frozen experience_lookup input schema")
-        });
-        if !INPUT.is_valid(arguments) {
-            return Err(ErrorCode::InvalidInput);
-        }
-        Ok(Self {
-            tool: ToolName::ExperienceLookup,
-            operation_key: "experience_lookup.lookup".to_owned(),
-            required_scope: "context:read".to_owned(),
-            feature_key: FEATURE_KEY.to_owned(),
-            meter_kind: MeterKind::Ordinary,
-        })
-    }
-
     pub const fn tool(&self) -> ToolName {
         self.tool
     }
@@ -200,22 +175,6 @@ impl OperationDescriptor {
     pub const fn meter_kind(&self) -> MeterKind {
         self.meter_kind
     }
-}
-
-pub fn validate_experience_lookup_output(output: &Value) -> Result<(), ErrorCode> {
-    static OUTPUT: LazyLock<Validator> = LazyLock::new(|| {
-        validator_for(
-            &serde_json::from_str(include_str!(
-                "../../../contracts/mcp/experience_lookup.output.schema.json"
-            ))
-            .expect("frozen experience_lookup output JSON"),
-        )
-        .expect("frozen experience_lookup output schema")
-    });
-    OUTPUT
-        .is_valid(output)
-        .then_some(())
-        .ok_or(ErrorCode::Internal)
 }
 
 /// Loaded once by bootstrap; every schema, action, scope, and meter value is
@@ -290,9 +249,11 @@ impl CanonicalCatalog {
     pub fn trusted_catalog(&self) -> Result<TrustedMcpCatalog, ErrorCode> {
         let tools = self.tools.values().map(|entry| {
             let mut tool = entry.advertised.clone();
-            tool.input_schema = object_schema(
-                crate::mcp_profile::flat_profile(tool.name).map_err(|error| error.code())?,
-            )?;
+            if tool.input_schema.contains_key("oneOf") {
+                tool.input_schema = object_schema(
+                    crate::mcp_profile::flat_profile(tool.name).map_err(|error| error.code())?,
+                )?;
+            }
             Ok(tool)
         });
         TrustedMcpCatalog::new(tools.collect::<Result<Vec<_>, ErrorCode>>()?)
@@ -343,20 +304,32 @@ impl CanonicalCatalog {
         if manifest.contract_version != "2"
             || manifest.protocol_version != "2026-07-28"
             || manifest.shared_output_schema != "output.schema.json"
-            || manifest.tools.len() != 8
+            || manifest.tools.len() != TOOL_SET.len()
         {
             return Err(ErrorCode::InvalidInput);
         }
-        let operations = registry_from_manifest(&manifest)?;
+        let source = json_document(raw_manifest)?;
+        let declarations = source["tools"].as_array().ok_or(ErrorCode::InvalidInput)?;
+        if declarations.len() != manifest.tools.len() {
+            return Err(ErrorCode::InvalidInput);
+        }
+        let schemas = manifest
+            .tools
+            .iter()
+            .zip(declarations)
+            .map(|(tool, declaration)| input_document(tool, declaration.get("schema_operation")))
+            .collect::<Result<Vec<_>, _>>()?;
+        let operations = registry_from_manifest(&manifest, &schemas)?;
         let budget_cap_bytes = manifest.budget_cap_bytes;
         let mut tools = BTreeMap::new();
-        for item in manifest.tools {
-            let tool = parse_tool(&item.name).ok_or(ErrorCode::InvalidInput)?;
-            let source = schema_source(&item.input_schema).ok_or(ErrorCode::InvalidInput)?;
-            let schema = json_document(source)?;
+        for (item, mut schema) in manifest.tools.into_iter().zip(schemas) {
+            let tool = ToolName::parse(&item.name).ok_or(ErrorCode::InvalidInput)?;
             reject_external_references(&schema)?;
             let root_validator = validator_for(&schema)?;
             let operations = operations_from_schema(&schema)?;
+            if let Some(fields) = schema.as_object_mut() {
+                fields.remove("x-humaux-operation");
+            }
             let output_source = match item.output_schema.as_deref() {
                 None => OUTPUT_SCHEMA,
                 Some(name) => schema_source(name).ok_or(ErrorCode::InvalidInput)?,
@@ -397,7 +370,7 @@ impl CanonicalCatalog {
                 return Err(ErrorCode::InvalidInput);
             }
         }
-        if tools.len() != 8 {
+        if tools.len() != TOOL_SET.len() {
             return Err(ErrorCode::InvalidInput);
         }
         Ok(Self {
@@ -408,12 +381,13 @@ impl CanonicalCatalog {
     }
 }
 
-fn registry_from_manifest(manifest: &Manifest) -> Result<BTreeMap<String, Operation>, ErrorCode> {
+fn registry_from_manifest(
+    manifest: &Manifest,
+    schemas: &[Value],
+) -> Result<BTreeMap<String, Operation>, ErrorCode> {
     let mut expected = BTreeMap::new();
-    for tool in &manifest.tools {
-        let schema =
-            json_document(schema_source(&tool.input_schema).ok_or(ErrorCode::InvalidInput)?)?;
-        let branches = schema["oneOf"].as_array().ok_or(ErrorCode::InvalidInput)?;
+    for (tool, schema) in manifest.tools.iter().zip(schemas) {
+        let branches = operation_branches(schema)?;
         for (index, branch) in branches.iter().enumerate() {
             let key = branch["x-humaux-operation"]["operation_key"]
                 .as_str()
@@ -422,7 +396,11 @@ fn registry_from_manifest(manifest: &Manifest) -> Result<BTreeMap<String, Operat
             let scope: Scope =
                 serde_json::from_value(branch["x-humaux-operation"]["required_scope"].clone())
                     .map_err(|_| ErrorCode::InvalidInput)?;
-            let input = format!("{}#/oneOf/{index}", tool.input_schema);
+            let input = if schema.get("x-humaux-operation").is_some() {
+                tool.input_schema.clone()
+            } else {
+                format!("{}#/oneOf/{index}", tool.input_schema)
+            };
             let output = format!(
                 "{}{}",
                 tool.output_schema
@@ -484,20 +462,6 @@ pub fn trusted_catalog() -> Result<TrustedMcpCatalog, ErrorCode> {
     CanonicalCatalog::load()?.trusted_catalog()
 }
 
-fn parse_tool(value: &str) -> Option<ToolName> {
-    match value {
-        "remember" => Some(ToolName::Remember),
-        "recall" => Some(ToolName::Recall),
-        "memory" => Some(ToolName::Memory),
-        "context" => Some(ToolName::Context),
-        "continuity" => Some(ToolName::Continuity),
-        "artifact" => Some(ToolName::Artifact),
-        "code" => Some(ToolName::Code),
-        "coordinate" => Some(ToolName::Coordinate),
-        _ => None,
-    }
-}
-
 fn schema_source(name: &str) -> Option<&'static str> {
     match name {
         "remember.schema.json" => Some(include_str!("../../../contracts/mcp/remember.schema.json")),
@@ -527,8 +491,29 @@ fn schema_source(name: &str) -> Option<&'static str> {
         "coordinate.output.schema.json" => Some(include_str!(
             "../../../contracts/mcp/coordinate.output.schema.json"
         )),
+        "experience_lookup.schema.json" => Some(include_str!(
+            "../../../contracts/mcp/experience_lookup.schema.json"
+        )),
+        "experience_lookup.output.schema.json" => Some(include_str!(
+            "../../../contracts/mcp/experience_lookup.output.schema.json"
+        )),
         _ => None,
     }
+}
+
+fn input_document(tool: &ManifestTool, metadata: Option<&Value>) -> Result<Value, ErrorCode> {
+    let mut schema =
+        json_document(schema_source(&tool.input_schema).ok_or(ErrorCode::InvalidInput)?)?;
+    if let Some(metadata) = metadata {
+        if schema["type"] != "object"
+            || schema.get("oneOf").is_some()
+            || schema.get("x-humaux-operation").is_some()
+        {
+            return Err(ErrorCode::InvalidInput);
+        }
+        schema["x-humaux-operation"] = metadata.clone();
+    }
+    Ok(schema)
 }
 
 fn json_document(source: &str) -> Result<Value, ErrorCode> {
@@ -547,12 +532,20 @@ pub(crate) fn validator_for(schema: &Value) -> Result<Validator, ErrorCode> {
         .map_err(|_| ErrorCode::InvalidInput)
 }
 
-fn operations_from_schema(schema: &Value) -> Result<Vec<SchemaOperation>, ErrorCode> {
-    let branches = schema
+fn operation_branches(schema: &Value) -> Result<&[Value], ErrorCode> {
+    if schema.get("x-humaux-operation").is_some() {
+        return Ok(std::slice::from_ref(schema));
+    }
+    schema
         .get("oneOf")
         .and_then(Value::as_array)
         .filter(|branches| !branches.is_empty())
-        .ok_or(ErrorCode::InvalidInput)?;
+        .map(Vec::as_slice)
+        .ok_or(ErrorCode::InvalidInput)
+}
+
+fn operations_from_schema(schema: &Value) -> Result<Vec<SchemaOperation>, ErrorCode> {
+    let branches = operation_branches(schema)?;
     let mut keys = BTreeSet::new();
     let mut operations = Vec::with_capacity(branches.len());
     for branch in branches {
@@ -703,7 +696,7 @@ mod tests {
                     .map(|op| op.metadata.operation_key.clone())
             })
             .collect();
-        assert_eq!(catalog.operations().len(), 54);
+        assert_eq!(catalog.operations().len(), 55);
         assert_eq!(
             catalog
                 .operations()
@@ -900,9 +893,9 @@ mod tests {
     }
 
     #[test]
-    fn canonical_eight_are_unique_and_derived_from_schema_metadata() {
+    fn canonical_tools_are_unique_and_derived_from_schema_metadata() {
         let catalog = CanonicalCatalog::load().expect("closed canonical catalog");
-        assert_eq!(catalog.tools.len(), 8);
+        assert_eq!(catalog.tools.len(), 9);
         let descriptor = catalog
             .validate(ToolName::Remember, &json!({"operation":"begin_batch","client_batch_id":"018d32a7-0000-7000-8000-000000000001","declared_count":2}))
             .expect("valid begin_batch");

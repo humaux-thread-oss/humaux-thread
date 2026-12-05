@@ -16274,7 +16274,7 @@ fn w2_continuity_contract_from(
         );
     }
     for needle in [
-        "SUPPORTED_OPERATION_KEYS: [&str; 29]",
+        "SUPPORTED_OPERATION_KEYS: [&str; 30]",
         "\"continuity.get\" =>",
         "\"continuity.publish\" =>",
     ] {
@@ -16740,13 +16740,21 @@ fn catalog_operation_scopes(
         let schema = read_contract(dir, file)?;
         let operations = schema["oneOf"]
             .as_array()
-            .ok_or_else(|| CatalogDefect::Malformed(format!("contracts/mcp/{file}#/oneOf")))?;
-        for branch in operations {
-            let metadata = &branch["x-humaux-operation"];
+            .map(|branches| {
+                branches
+                    .iter()
+                    .map(|branch| &branch["x-humaux-operation"])
+                    .collect::<Vec<_>>()
+            })
+            .or_else(|| {
+                (schema["type"] == "object" && schema.get("oneOf").is_none())
+                    .then(|| tool.get("schema_operation").map(|metadata| vec![metadata]))
+                    .flatten()
+            })
+            .ok_or_else(|| CatalogDefect::Malformed(format!("contracts/mcp/{file} operations")))?;
+        for metadata in operations {
             let key = metadata["operation_key"].as_str().ok_or_else(|| {
-                CatalogDefect::Malformed(format!(
-                    "contracts/mcp/{file}#/oneOf/*/x-humaux-operation"
-                ))
+                CatalogDefect::Malformed(format!("contracts/mcp/{file} operation metadata"))
             })?;
             if scopes
                 .insert(key.to_string(), metadata["required_scope"].clone())
@@ -24044,7 +24052,7 @@ runs:
             (5, "WorkspaceAdmission::PreserveContinuityFilter => None"),
             (5, "operation.operation_key() != \"continuity.get\""),
             (6, "catalog.validate_output(ToolName::Continuity, &value)"),
-            (6, "SUPPORTED_OPERATION_KEYS: [&str; 29]"),
+            (6, "SUPPORTED_OPERATION_KEYS: [&str; 30]"),
             (6, "\"continuity.get\" =>"),
             (6, "\"continuity.publish\" =>"),
         ] {
@@ -24164,7 +24172,7 @@ async fn bypass(
         )
         .unwrap();
         let keys = catalog_operation_keys(&root).unwrap();
-        assert_eq!(keys.len(), 54);
+        assert_eq!(keys.len(), 55);
         let scopes = catalog_operation_scopes(
             &root.join("contracts/mcp"),
             manifest["tools"].as_array().unwrap(),
@@ -24344,8 +24352,8 @@ async fn bypass(
         let shrunk = dispatch
             .replace("    DestructiveOp::MemoryConfirm.operation_key(),\n", "")
             .replace(
+                "SUPPORTED_OPERATION_KEYS: [&str; 30]",
                 "SUPPORTED_OPERATION_KEYS: [&str; 29]",
-                "SUPPORTED_OPERATION_KEYS: [&str; 28]",
             );
         assert!(
             matches!(
@@ -24357,8 +24365,8 @@ async fn bypass(
 
         // (2) the array's declared length stops matching its entries.
         let miscounted = dispatch.replace(
-            "SUPPORTED_OPERATION_KEYS: [&str; 29]",
             "SUPPORTED_OPERATION_KEYS: [&str; 30]",
+            "SUPPORTED_OPERATION_KEYS: [&str; 31]",
         );
         assert!(
             matches!(

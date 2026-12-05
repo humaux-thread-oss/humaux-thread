@@ -10,10 +10,8 @@
     {"name":"continuity","title":"Continuity","description":"Read project development continuity.","input_schema":"continuity.schema.json","output_schema":"continuity.output.schema.json"},
     {"name":"artifact","title":"Artifact","description":"Manage document and image assets.","input_schema":"artifact.schema.json"},
     {"name":"code","title":"Code","description":"Manage and query code knowledge.","input_schema":"code.schema.json"},
-    {"name":"coordinate","title":"Coordinate","description":"Coordinate tasks, leases, locks, and canvas state.","input_schema":"coordinate.schema.json","output_schema":"coordinate.output.schema.json"}
-  ],
-  "disabled_tools": [
-    {"name":"experience_lookup","input_schema":"experience_lookup.schema.json","output_schema":"experience_lookup.output.schema.json"}
+    {"name":"coordinate","title":"Coordinate","description":"Coordinate tasks, leases, locks, and canvas state.","input_schema":"coordinate.schema.json","output_schema":"coordinate.output.schema.json"},
+    {"name":"experience_lookup","title":"Experience Lookup","description":"Look up relevant experience from other projects during the current task.","input_schema":"experience_lookup.schema.json","output_schema":"experience_lookup.output.schema.json","schema_operation":{"operation_key":"experience_lookup.lookup","required_scope":"context:read","feature_key":"mcp.billable_operations.per_period","meter_kind":"ordinary1"}}
   ],
   "budget_cap_bytes": 49152,
   "operations": [
@@ -22,6 +20,7 @@
     {"op":"remember.begin_batch","tool":"remember","action":"begin_batch","owner_module":"M06","edition":"core","scope":"memory:write","roles":["agent","coordinator","verifier"],"effect":"write","input_schema":"remember.schema.json#/oneOf/2","output_schema":"output.schema.json","budget_bytes":24576,"relay_critical":false},
     {"op":"remember.batch_status","tool":"remember","action":"batch_status","owner_module":"M06","edition":"core","scope":"memory:write","roles":["agent","coordinator","verifier"],"effect":"read","input_schema":"remember.schema.json#/oneOf/3","output_schema":"output.schema.json","budget_bytes":24576,"relay_critical":false},
     {"op":"recall.search","tool":"recall","action":"search","owner_module":"M11","edition":"core","scope":"context:read","roles":["read_only","agent","coordinator","verifier"],"effect":"read","input_schema":"recall.schema.json#/oneOf/0","output_schema":"recall.output.schema.json","budget_bytes":24576,"relay_critical":false},
+    {"op":"experience_lookup.lookup","tool":"experience_lookup","action":"lookup","owner_module":"M18","edition":"core","scope":"context:read","roles":["read_only","agent","coordinator","verifier"],"effect":"read","input_schema":"experience_lookup.schema.json","output_schema":"experience_lookup.output.schema.json","budget_bytes":24576,"relay_critical":false},
     {"op":"memory.get","tool":"memory","action":"get","owner_module":"M07","edition":"core","scope":"context:read","roles":["read_only","agent","coordinator","verifier"],"effect":"read","input_schema":"memory.schema.json#/oneOf/0","output_schema":"memory.output.schema.json","budget_bytes":24576,"relay_critical":false},
     {"op":"memory.enumerate","tool":"memory","action":"enumerate","owner_module":"M13","edition":"core","scope":"context:read","roles":["read_only","agent","coordinator","verifier"],"effect":"read","input_schema":"memory.schema.json#/oneOf/1","output_schema":"memory.output.schema.json","budget_bytes":24576,"relay_critical":false},
     {"op":"memory.correct","tool":"memory","action":"correct","owner_module":"M07","edition":"core","scope":"memory:write","roles":["agent","coordinator","verifier"],"effect":"destructive","input_schema":"memory.schema.json#/oneOf/2","output_schema":"memory.output.schema.json","budget_bytes":8192,"relay_critical":false},

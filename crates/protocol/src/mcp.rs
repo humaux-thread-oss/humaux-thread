@@ -105,7 +105,7 @@ impl McpResourceRoute {
     }
 }
 
-const TOOL_SET: [ToolName; 8] = [
+pub(crate) const TOOL_SET: [ToolName; 9] = [
     ToolName::Remember,
     ToolName::Recall,
     ToolName::Memory,
@@ -114,6 +114,7 @@ const TOOL_SET: [ToolName; 8] = [
     ToolName::Artifact,
     ToolName::Code,
     ToolName::Coordinate,
+    ToolName::ExperienceLookup,
 ];
 
 /// Tool identities. `TOOL_SET` selects the currently registered identities.
@@ -145,7 +146,7 @@ impl ToolName {
         }
     }
 
-    fn parse(value: &str) -> Option<Self> {
+    pub(crate) fn parse(value: &str) -> Option<Self> {
         TOOL_SET.into_iter().find(|tool| tool.as_str() == value)
     }
 }
@@ -187,7 +188,7 @@ pub struct TrustedMcpCatalog {
 impl TrustedMcpCatalog {
     /// Rejects partial, duplicate, or non-closed catalogs before the listener
     /// exists, so a caller cannot accidentally publish an implementation-sized
-    /// subset of the canonical eight-tool surface.
+    /// subset of the canonical tool surface.
     pub fn new(items: impl IntoIterator<Item = McpToolSchema>) -> Result<Self, ErrorCode> {
         let mut tools = BTreeMap::new();
         for item in items {
@@ -204,34 +205,6 @@ impl TrustedMcpCatalog {
         Ok(Self { tools })
     }
 
-    #[cfg(feature = "host-e2e-lookup")]
-    pub fn with_lookup_witness(mut self) -> Result<Self, ErrorCode> {
-        let schema = |raw| serde_json::from_str(raw).map_err(|_| ErrorCode::InvalidInput);
-        let tool = McpToolSchema {
-            name: ToolName::ExperienceLookup,
-            title: None,
-            description: "Look up relevant experience from other projects.".to_owned(),
-            input_schema: schema(include_str!(
-                "../../../contracts/mcp/experience_lookup.schema.json"
-            ))?,
-            output_schema: Some(schema(include_str!(
-                "../../../contracts/mcp/experience_lookup.output.schema.json"
-            ))?),
-        };
-        self.tools.insert(tool.name, tool);
-        Ok(self)
-    }
-
-    fn resolve(&self, value: &str) -> Option<ToolName> {
-        #[cfg(feature = "host-e2e-lookup")]
-        if value == ToolName::ExperienceLookup.as_str()
-            && self.tools.contains_key(&ToolName::ExperienceLookup)
-        {
-            return Some(ToolName::ExperienceLookup);
-        }
-        ToolName::parse(value)
-    }
-
     fn tool(&self, name: ToolName) -> Option<Tool> {
         self.tools.get(&name).map(McpToolSchema::as_rmcp_tool)
     }
@@ -239,7 +212,6 @@ impl TrustedMcpCatalog {
     fn all_tools(&self) -> Vec<Tool> {
         TOOL_SET
             .into_iter()
-            .chain(self.resolve(ToolName::ExperienceLookup.as_str()))
             .filter_map(|name| self.tool(name))
             .collect()
     }
@@ -1029,10 +1001,7 @@ impl ServerHandler for NativeMcpHandler {
     }
 
     fn get_tool(&self, name: &str) -> Option<Tool> {
-        self.state
-            .catalog
-            .resolve(name)
-            .and_then(|name| self.state.catalog.tool(name))
+        ToolName::parse(name).and_then(|name| self.state.catalog.tool(name))
     }
 
     async fn call_tool(
@@ -1055,9 +1024,7 @@ impl HandlerState {
         context: &McpHttpContext,
         state: &McpRequestState,
     ) -> Result<CallToolResult, ErrorData> {
-        let tool = self
-            .catalog
-            .resolve(&request.name)
+        let tool = ToolName::parse(&request.name)
             .ok_or_else(ErrorData::method_not_found::<rmcp::model::CallToolRequestMethod>)?;
         let profile_input = Value::Object(request.arguments.unwrap_or_default());
         let raw_json = context
@@ -1067,13 +1034,9 @@ impl HandlerState {
                 serde_json::from_str::<Value>(raw.get()).is_ok_and(|raw| raw == profile_input)
             })
             .ok_or_else(|| protocol_error(state, ErrorCode::InvalidInput))?;
-        let decoded = if cfg!(feature = "host-e2e-lookup") && tool == ToolName::ExperienceLookup {
-            profile_input
-        } else {
-            crate::mcp_profile::validate(tool, &profile_input)
-                .map_err(|error| protocol_error(state, error.code()))?
-                .args
-        };
+        let decoded = crate::mcp_profile::validate(tool, &profile_input)
+            .map_err(|error| protocol_error(state, error.code()))?
+            .args;
         let arguments = McpToolArguments {
             decoded: decoded
                 .as_object()
