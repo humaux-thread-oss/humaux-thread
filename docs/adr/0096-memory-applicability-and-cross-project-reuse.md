@@ -457,14 +457,20 @@ Owner 2026-12-04 原话（Humaux `dbaa68fb-9a78-4295-801e-1007e08348a2`）：「
 
 批准后，本节替代 [#37](https://github.com/humaux-thread-oss/humaux-thread/pull/37) 第 3 类在显式查找中的前置条件，包括 applicability、同渠道和该类专属的 customer-free 与来源展示要求。客户隔离和安全展示统一按 [ADR-0141](0141-task-customer-reference-binding.md) 执行。本节也替代「首发实现裁决」中的 `legacy_ids` 空集及后续接线安排，删除该内部参数与资格旁路。
 
+Owner 同日补充（Humaux `23407b7f-5ea0-4ed2-a4c6-362b5fe0e0ad`）：「看过跨项目资料或设计之后，还回头找我确认。是没有问题，因为并不一定每个项目都是能复用的……需要有批判性思维吧，比如视觉，比如架构和设计，有些东西并不是能够进行复用，这也是为什么有些时候我会让你进行实验。」采用参考前，agent 评估来源与当前任务在业务、渠道、受众、约束及规模上的差异。视觉、架构和设计类内容应先做小实验验证，或带差异分析向用户确认。
+
+工具目录的 `experience_lookup.description` 在两种 MCP profile 使用同一说明：
+
+> Look up relevant experience from other projects during the current task. Results are unverified references. Before using them, assess differences between the source and the current task. For visual, architecture, or design work, validate with an experiment or ask the user to confirm after presenting the differences.
+
 ### 显式查找资格
 
 - Agent 通过 [#104](https://github.com/humaux-thread-oss/humaux-thread/pull/104) 的 `experience_lookup` MCP 工具主动查找。核验租户、同一授权工作区、`context:read`、当前任务的可见性、活租约和 fencing，沿用 M08 与 RLS。工作区内其他项目的相关做法、教训和技术参考统一走这一资格管线，覆盖同业务和跨业务，允许缺审核字段的原文。Applicability 审批不参与显式查找资格。
 - 客户闭包覆盖 Memory、Evidence 和真实可达的 strict overlay。异客及混客条目零暴露。任务有客户声明却缺有效绑定或绑定冲突时返回空结果。无客户声明且无绑定时仅取可证实无客户归属的材料。闭包不可核验时省略该条。
 - Owner 可为「源业务 → 目标业务」设置 opt-out，默认放行。该开关适用于此方向下所有源业务与目标业务不同的条目，反向和无关业务对独立判定。当前策略不可核验时省略受影响条目。
 - 词项和语义两腿各自在排序及 Top-K 截断前应用同一资格范围，再沿用 RRF 融合。最终 R2 PostgreSQL 快照在正文读取及返回前用同一资格管线复核当前授权、任务租约和 fence、客户绑定、opt-out、擦除闭包、活来源及安全展示。擦除的条目或依赖已擦除来源的派生内容不得通过索引或 overlay 复活。严格读、交付时复核及 U2 预算和计量沿用现行契约。
-- 每条结果呈现摘录、记录时间、可安全展示的来源项目和来源业务，并标「未核验」。纯当前客户条目仅保留正文、时间和安全标签，遮蔽客户及来源的名称和 ID，跨树时使用「其他项目·未核验」。其他来源元数据无法安全展示时沿用既有安全标签。参考仅供本次任务调用使用，禁止写回记忆、升规则、升 Pinned 或作为正式适用性凭据。
-- 两种 MCP profile 沿用冻结的 schema 及必填 `action: "lookup"`。额外的 `legacy_ids` 字段按 wire 契约拒绝。
+- 每条结果保留摘录、记录时间、可安全展示的来源项目和业务，并使用现有字段「未核验」与「前提未知」。渠道以及能从现有 facet 核验且可安全展示的领域（如视觉、架构、经营、技术），作为服务端生成的来源上下文行放入现有 `excerpt`，换行后保留原文摘录。来源上下文随整条进入现有预算，缺可信值时省略对应上下文。纯当前客户条目保留正文、时间及核验状态，来源仅用安全标签，不呈现可能泄露归属的上下文，遮蔽客户及来源的名称和 ID，跨树时使用「其他项目·未核验」。其他来源元数据无法安全展示时沿用既有安全标签。参考仅供本次任务调用使用，禁止写回记忆、升规则、升 Pinned 或作为正式适用性凭据。
+- 两种 MCP profile 沿用冻结的 schema 及必填 `action: "lookup"`。额外的 `legacy_ids` 字段按 wire 契约拒绝。工具说明随实现更新 manifest、S-M1 锁及 Baseline 散列钉点。若实现需要新增 schema 字段，暂停并报告。
 
 ### 保留审批的入口
 
@@ -477,7 +483,8 @@ Owner 2026-12-04 原话（Humaux `dbaa68fb-9a78-4295-801e-1007e08348a2`）：「
 
 | 对照 | 通过条件 |
 |---|---|
-| 主动查找 | 同租户同授权工作区内，跨业务且跨渠道、无 applicability 批准的做法可查到。跨业务技术参考和教训分别可查到，含缺审核字段的正例。显示可安全展示的来源项目和业务、时间及「未核验」。 |
+| 主动查找 | 同租户同授权工作区内，跨业务且跨渠道、无 applicability 批准的做法可查到。跨业务技术参考和教训分别可查到，含缺审核字段的正例。显示可安全展示的来源项目和业务、渠道、时间、「未核验」及「前提未知」，有已核验 facet 时带领域上下文。 |
+| 工具说明 | 正常入口的 `/mcp` 与 `/mcp/legacy` 的 `tools/list` 均展示同一说明，明确结果未核验、使用前评估差异，以及视觉、架构或设计先做实验或带差异分析请用户确认。S-M1 校验通过，输入和输出 schema 沿用冻结版本。 |
 | 有向退出 | 同一夹具默认可查。候选读取后、最终快照前由 Owner 提交该方向的 opt-out，受影响的做法、技术参考和教训均消失。反向、无关业务对及同业务正例仍可查。 |
 | 客户隔离 | 纯当前客户条目只呈现正文、时间、安全标签，名称和 ID 均遮蔽。客户声明缺绑定时结果为空。异客、混客在工具响应、实际入模、客户可见日志及诊断中的正文、摘要、标题、ID、来源、计数差及存在信号均为零。分别以 Memory、Evidence 和真实可达 overlay 引入禁带标记。 |
 | 最终快照 | 候选后、最终快照前分别提交撤权、换绑、fence 变化或来源擦除，旧条目不得返回。两腿各用高分不合格项做饱和对照，验证合格项保留并共用 U2 预算。 |
