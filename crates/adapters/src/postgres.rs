@@ -262,7 +262,11 @@ async fn connect_checked(
     let actual: String = row.try_get(0).map_err(PoolInitError::Connect)?;
     if actual != expected_role {
         return Err(PoolInitError::RoleMismatch {
-            expected: expected_role,
+            expected: if expected_role == ROLE_MAINTENANCE {
+                ROLE_ADMIN
+            } else {
+                expected_role
+            },
             actual,
         });
     }

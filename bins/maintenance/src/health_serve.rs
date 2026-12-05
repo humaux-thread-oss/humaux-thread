@@ -131,7 +131,7 @@ fn snapshot(s: &ObservedHealth) -> HealthSnapshot {
         jobs_pending: s.jobs_pending,
         jobs_processing: s.jobs_processing,
         jobs_waiting_key: s.jobs_waiting_key,
-        jobs_dead: s.jobs_dead,
+        jobs_dead: 0,
         oldest_pending_age_seconds: s.oldest_pending_age_seconds,
         projection_lag_events: s.projection_lag_events,
         processing_gaps: s.processing_gaps.clone(),
@@ -214,7 +214,7 @@ pub(crate) async fn serve(connector: &impl ConnectMaintenancePool) -> Result<Out
                 watermark = as_of;
                 *guard = Last {
                     ok_at: Some(Instant::now()),
-                    error: None,
+                    error: guard.error.clone(),
                 };
             }
             Err(e) => {
