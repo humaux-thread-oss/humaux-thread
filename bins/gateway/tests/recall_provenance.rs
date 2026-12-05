@@ -1,3 +1,17 @@
+//! `gateway::tests::recall_provenance` — D11 Recall through real MCP credentials and PostgreSQL text originals.
+//! Depends-on: crates=[async-trait, axum, humaux-adapters, humaux-application, humaux-contracts, humaux-domain,
+//!   humaux-infra-cell, humaux-projection, humaux-protocol, humaux-testkit, serde_json, tokio, uuid];
+//!   services=[HTTP(gateway), PostgreSQL(owner) w=[control.api_keys, private.evidence_edges, private.events,
+//!   private.memory_evidence, projection.stream_checkpoints, projection.tenant_placements], PostgreSQL(role_gateway),
+//!   PostgreSQL(role_maintenance)]; env=[]; modules=[adapters::forget_repo, adapters::postgres, adapters::retrieve,
+//!   adapters::tests::support::operation_receipt_fixture, application::retrieval_embedding_port, contracts::retrieval_config,
+//!   domain::context, domain::dataclass, domain::error, domain::identity, domain::ids, gateway::bootstrap, gateway::context,
+//!   gateway::guard, gateway::limiter, gateway::mcp_application, gateway::recall, gateway::remember, humaux-testkit,
+//!   infra-cell::permit, infra-cell::resource, infra-cell::transport, projection::stream, protocol::edge, protocol::mcp,
+//!   protocol::mcp_catalog]
+//! Called-by: [cargo-test]
+//! Spec: ADR-0134; ADR-0092 D-A; CORE D11
+
 use humaux_gateway::limiter::RatePolicy;
 use std::{collections::BTreeMap, net::SocketAddr, sync::Arc, time::Duration};
 
@@ -303,12 +317,17 @@ fn seed_derivation(owner: &mut Handle, [root, middle, child]: [Uuid; 3]) -> Uuid
             "INSERT INTO private.evidence_edges(child_evidence_id,parent_evidence_id,relation)
              VALUES ($1,$2,'DERIVED_FROM')",
             &[&derived, &parent],
-        ).unwrap();
+        )
+        .unwrap();
     }
-    assert_eq!(txn.execute(
-        "UPDATE private.memory_evidence SET evidence_id=$2 WHERE memory_id=$1",
-        &[&memory.memory_id, &child],
-    ).unwrap(), 1);
+    assert_eq!(
+        txn.execute(
+            "UPDATE private.memory_evidence SET evidence_id=$2 WHERE memory_id=$1",
+            &[&memory.memory_id, &child],
+        )
+        .unwrap(),
+        1
+    );
     txn.commit().unwrap();
     memory.memory_id
 }
@@ -394,17 +413,3 @@ fn text_provenance_requires_the_live_authorized_original() {
         },
     );
 }
-//! `gateway::tests::recall_provenance` — D11 Recall through real MCP credentials and PostgreSQL text originals.
-//! Depends-on: crates=[async-trait, axum, humaux-adapters, humaux-application, humaux-contracts, humaux-domain,
-//!   humaux-infra-cell, humaux-projection, humaux-protocol, humaux-testkit, serde_json, tokio, uuid];
-//!   services=[HTTP(gateway), PostgreSQL(owner) w=[control.api_keys, private.evidence_edges, private.events,
-//!   private.memory_evidence, projection.stream_checkpoints, projection.tenant_placements], PostgreSQL(role_gateway),
-//!   PostgreSQL(role_maintenance)]; env=[]; modules=[adapters::forget_repo, adapters::postgres, adapters::retrieve,
-//!   adapters::tests::support::operation_receipt_fixture, application::retrieval_embedding_port, contracts::retrieval_config,
-//!   domain::context, domain::dataclass, domain::error, domain::identity, domain::ids, gateway::bootstrap, gateway::context,
-//!   gateway::guard, gateway::limiter, gateway::mcp_application, gateway::recall, gateway::remember, humaux-testkit,
-//!   infra-cell::permit, infra-cell::resource, infra-cell::transport, projection::stream, protocol::edge, protocol::mcp,
-//!   protocol::mcp_catalog]
-//! Called-by: [cargo-test]
-//! Spec: ADR-0134; ADR-0092 D-A; CORE D11
-
