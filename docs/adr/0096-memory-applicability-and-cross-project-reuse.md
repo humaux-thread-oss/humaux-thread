@@ -448,3 +448,46 @@ business practices from the Owner-confirmed reuse model (Humaux `5ff1b480-9e43-4
 **source business → target business** pair excludes every source-business practice from references returned in the target
 business's tasks, including excerpts that already qualified under the earlier explicit-lookup contract
 (`ac6cbdec` / `bed214ad`). Evaluate the reverse pair and unrelated pairs independently.
+
+## 修订 · 融合任务内显式查找资格
+
+**Proposed · M18-XBIZ-FUSION-ADR · 待 Owner 审批。**
+
+Owner 2026-12-04 要求融合旧显式查找与第 3 类参考（Humaux `8364a9e6-5972-482f-9129-c8abeeedc262`）。本提案承接上文「资格与读取」、[#37](https://github.com/humaux-thread-oss/humaux-thread/pull/37) 和 [#104](https://github.com/humaux-thread-oss/humaux-thread/pull/104)。批准后，本节替代「首发实现裁决」中的 `legacy_ids` 空集及后续上游接线安排。任务活租约与 fencing 复核、自动 R3 的同业务同渠道约束及原启用门禁继续适用。
+
+### 同一管线内逐条判定
+
+取消 `legacy_ids` 及内部传参。服务端在同租户、同授权工作区的合格范围内，依同一快照中的条目属性、源项目及当前任务事实逐条判定类别和资格。最终 R2 PostgreSQL 快照在读取原文和返回前重新分类并复核当前授权、任务和绑定版本、客户角色与身份范围、活来源及 Memory、Evidence 和真实可达 overlay 闭包。沿用 M08、RLS、ADR-0141 与严格读门禁。
+
+| 类别 | 资格 | 安全展示 |
+|---|---|---|
+| A · 跨项目经验 | 同租户、同授权工作区内其他项目的相关经验。包括同业务其他项目的经验、符合 U-F1/U-F2 的技术参考与教训，以及客户模式下的纯当前客户跨树条目。冷启动允许无审核字段。 | 使用「同树·未核验」或「其他项目·未核验」及经复核可展示的来源。纯当前客户跨树条目可给原文和时间，`source` 只含「其他项目·未核验」，省略名称和 ID。 |
+| B · 跨业务经营实践（第 3 类） | 源业务与目标业务不同且条目属于经营实践。按 #37 核验两项目的业务归属、同一已验证渠道、面向目标已审批的 applicability 及 customer-free 闭包。有向 opt-out 适用。 | 显示已核验的 `source.business_name` 和「未核验」。源业务无法安全展示时省略整条。 |
+
+跨业务经营实践只能进入 B。B 的审批、渠道、闭包或展示资格未通过时省略整条，禁止回落到 A。分类所需事实不可核验时，省略受影响条目。沿用 Owner 的重叠裁定（Humaux `fb43eca7-bf3a-4a78-a433-527f14a66634`），本提案对 A、B 中所有源业务与目标业务不同的条目应用同一有向 opt-out。策略按「源业务 → 目标业务」读取，反向和无关业务对独立判定。策略不可核验时省略受影响条目，在候选读取后、最终快照前生效的退出须在最终复核中生效。
+
+词项与语义两路分别在各自的 Top-K 前应用同一个 `A ∪ B` 合格集，排序后沿用 RRF 融合，最终快照按条目所属类别复核。U2 的预算、候选深度、限流与计量由两类共用，按融合后的安全结果及实际入模统一核算。
+
+工具沿用 #104 的 `experience_lookup` flat profile 和必填 `action: "lookup"`，两种 MCP profile 共用现有输入与输出 schema。类别如须在展示中体现，仅用现有 `source` 和 `source.label` 的字段及允许值。若实施发现必须更改 schema，暂停并提交新的协议裁决。
+
+### 待 Owner 裁决
+
+| 项 | 选项一（提案默认） | 选项二 |
+|---|---|---|
+| U-F1 · 经营实践类型集合 · `UNKNOWN` | `PROCEDURE`，以及带业务或渠道 facet 的 `LESSON` / `REJECTION`。`FIX` 和技术类归入非经营实践。 | 将集合限于 `PROCEDURE`。带业务或渠道 facet 的 `LESSON` / `REJECTION` 也按 U-F2 决定显式查找资格。 |
+| U-F2 · 跨业务教训与技术参考 · `UNKNOWN` | 非经营实践的技术参考与教训可以按 A 的条件进入。带业务或渠道 facet 的教训依 U-F1 默认方案归入 B。 | A 的跨业务条目只接收可证实为非经营实践的技术参考。跨业务教训须符合 U-F1 的经营实践定义并通过 B，否则省略。 |
+
+Owner 审批时一并确认两项。两种选项均以 U-F1 确定的经营实践专属 B 为前提。
+
+### 验收 gate
+
+在现有卡 3 的真实 MCP、隔离 PostgreSQL 与宿主实际出站链中运行以下对照。卡 5 沿用 U4，按已获批分类固定合格标注。每项保留候选 SHA、合成夹具及配置散列、指定断言、所涉快照顺序、独立注错的首红与恢复后的同头 CI。当前实施验收为 `NOT_RUN`。
+
+| 对照 | 通过条件 |
+|---|---|
+| A 正例 | 同业务其他项目的相关经验、跨业务技术参考、纯当前客户跨树经验各有正例。至少一个冷启动正例缺审核字段。纯当前客户条目保留正文、时间和安全标签，来源名称与 ID 均不出现。 |
+| B 正例和审批反例 | 同一已验证渠道、已审批 applicability、customer-free 且可显示源业务的跨业务经营实践返回源业务和「未核验」。在同一夹具撤去审批，条目既不进入 B，也不经 A 返回。 |
+| 两类共用有向 opt-out | 同一源→目标业务对分别放入可返回的 A 技术参考和 B 经营实践。候选读取后、最终快照前提交退出，两条均消失。反向及无关业务对的合格正例仍返回。 |
+| 排序与预算 | 两腿分别用高分不合格项饱和候选窗，验证各自 Top-K 保留合格项，违规项不入榜。混合 A/B 的结果按一份 U2 预算截断并逐调用计量。 |
+| Wire 拒绝 | 承接已关闭的 [#118](https://github.com/humaux-thread-oss/humaux-thread/pull/118)。含额外非空 `legacy_ids` UUID 数组的报文由冻结的输入 schema 在 `/mcp` 和 `/mcp/legacy` 拒绝为 `INVALID_INPUT`，词项及语义调用计数均无增量。同租约合法请求须返回合格条目。 |
+| 异客和混客零暴露 | 在 Memory、Evidence、真实可达 overlay 分别放入仅由对应闭包引入的标记。工具响应、实际模型输入、客户可见日志和诊断（含错误）中的正文、摘要、标题、ID、来源和存在信号均为零。加入高分禁带前后的可见计数及合格结果一致。 |
