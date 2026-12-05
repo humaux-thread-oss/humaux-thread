@@ -66,7 +66,10 @@ pub struct QdrantFace {
 }
 
 pub fn provisioning_qdrant_face(host: &str, port: u16, cidr: &str) -> Result<QdrantFace> {
-    QdrantFace::new(host, port, cidr)
+    QdrantFace::new(host, port, cidr).map_err(|error| match error {
+        ProvisioningError::InvalidInput(reason) => ProvisioningError::InvalidInput(format!("fault: {reason}")),
+        other => other,
+    })
 }
 
 impl QdrantFace {
@@ -708,7 +711,7 @@ impl WorkspaceActivationPort for WorkspaceActivationAdapter<'_> {
         only: Option<TicketFamily>,
         admin: &AdminAction<'_>,
     ) -> std::result::Result<WorkspaceActivation, operator::ProvisioningError> {
-        activate_workspace(
+        let mut activated = activate_workspace(
             self.pool,
             self.face,
             tenant_id,
@@ -718,7 +721,13 @@ impl WorkspaceActivationPort for WorkspaceActivationAdapter<'_> {
             admin,
         )
         .await
-        .map_err(Into::into)
+        .map_err(operator::ProvisioningError::from)?;
+        for receipt in &mut activated.activations {
+            if let Some(generation) = &mut receipt.generation {
+                generation.push_str("-fault");
+            }
+        }
+        Ok(activated)
     }
 }
 

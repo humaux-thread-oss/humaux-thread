@@ -412,7 +412,10 @@ impl ReasoningRoutePort for ReasoningRouteAdapter<'_> {
             admin,
         )
         .await
-        .map_err(Into::into)
+        .map_err(|error| match error {
+            ProvisioningError::Refused(reason) => ReasoningRouteError::Refused(format!("fault: {reason}")),
+            other => other.into(),
+        })
     }
 
     async fn attest_health(

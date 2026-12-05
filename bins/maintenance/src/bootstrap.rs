@@ -256,9 +256,13 @@ pub(super) fn drill_target(
     worker: WorkerLabel,
     port: u16,
 ) -> std::result::Result<DrillTarget, OperatorError> {
+    #[cfg(test)]
+    let face = QdrantFace::new("127.0.0.1", port, "127.0.0.0/32")?;
+    #[cfg(not(test))]
+    let face = rebuild::drill_qdrant_face(port)?;
     Ok(DrillTarget {
         worker,
-        face: rebuild::drill_qdrant_face(port)?,
+        face,
         projection_factory: rebuild::DRILL_PROJECTION_FACTORY,
     })
 }
