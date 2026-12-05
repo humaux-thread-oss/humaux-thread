@@ -6747,6 +6747,7 @@ modules:
 - `maintenance::bootstrap`
 - `maintenance::export`
 - `maintenance::rls_check`
+- `maintenance::serve`
 - `maintenance::switch_visible`
 - `maintenance::tests::billing_legacy_migration`
 - `maintenance::tests::billing_slot_migration`
