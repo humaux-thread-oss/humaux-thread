@@ -1,6 +1,6 @@
 //! `private-worker::tests::contribution_execution_runner` — Real-PostgreSQL R4-C worker coverage with an in-process
 //!   recording provider.
-//! Depends-on: crates=[async-trait, humaux-adapters, humaux-application, humaux-domain, humaux-testkit, postgres, serde_json, sha2, uuid]; services=[PostgreSQL(owner) r=[ops.contribution_execution_job_links, ops.reasoning_account_health_observations, private.contribution_executions, staging.contribution_candidates] w=[ops.jobs]]; env=[HUMAUX_TEST_PG_DSN];
+//! Depends-on: crates=[async-trait, humaux-adapters, humaux-application, humaux-domain, humaux-testkit, postgres, serde_json, sha2, uuid]; services=[PostgreSQL(owner) r=[ops.contribution_execution_job_links, ops.model_call_ledger, ops.reasoning_account_health_observations, private.contribution_executions, staging.contribution_candidates] w=[ops.jobs]]; env=[HUMAUX_TEST_PG_DSN];
 //!   modules=[adapters::byok, adapters::contribution_entry_repo, adapters::contribution_execution_repo,
 //!   adapters::contribution_reasoner, adapters::contribution_scan, adapters::disclosure, adapters::jobs,
 //!   adapters::reasoning_route_admission, adapters::tests::support::contribution_fixture, application::contribute,
@@ -66,6 +66,7 @@ static SERIAL: Mutex<()> = Mutex::new(());
 /// Twice the fixture's one-hour attestation, so every answered call is "near expiry" and renews
 /// (ruling E3 (b): renewal when less than half of this is left).
 const HEALTH_RENEW_SECS: i64 = 7200;
+const OUTPUT_TOKEN_BUDGET: u32 = 128;
 static SCANNER_SEQUENCE: AtomicUsize = AtomicUsize::new(0);
 
 /// Env probe only; the skip goes through `humaux_testkit::skip_or_fail`, which turns a
@@ -83,11 +84,19 @@ enum ProviderStep {
     KeyRejected,
 }
 
+struct RecordedCall {
+    tenant_id: Uuid,
+    model_call_id: Uuid,
+    user_prompt: String,
+    max_output_tokens: u32,
+}
+
 struct RecordingProvider {
     descriptor: ReasoningProviderDescriptor,
     endpoint_ref: String,
     steps: Mutex<VecDeque<ProviderStep>>,
     calls: AtomicUsize,
+    recorded: Mutex<Vec<RecordedCall>>,
 }
 
 impl RecordingProvider {
@@ -107,6 +116,7 @@ impl RecordingProvider {
             endpoint_ref: "https://reasoning.invalid/v1/chat/completions".into(),
             steps: Mutex::new(steps.into_iter().collect()),
             calls: AtomicUsize::new(0),
+            recorded: Mutex::new(Vec::new()),
         }
     }
 
@@ -137,6 +147,15 @@ impl UserReasoningProvider for RecordingProvider {
         let wire = structured_request_body(&self.descriptor, &request);
         let wire_sha256: [u8; 32] = Sha256::digest(&wire).into();
         assert_eq!(context.egress_permit().payload_sha256(), wire_sha256);
+        self.recorded
+            .lock()
+            .expect("recorded dispatch")
+            .push(RecordedCall {
+                tenant_id: context.tenant_id().0,
+                model_call_id: Uuid::parse_str(context.trace_id()).expect("model call trace"),
+                user_prompt: request.user_prompt,
+                max_output_tokens: request.max_output_tokens,
+            });
         self.calls.fetch_add(1, Ordering::SeqCst);
         let step = self
             .steps
@@ -242,7 +261,7 @@ fn reasoner_config() -> ContributionReasonerConfig {
         deletion_capability: DeletionCapability::Unknown,
         system_prompt: "validated static contribution prompt".into(),
         json_schema: r#"{"type":"object"}"#.into(),
-        max_output_tokens: 128,
+        max_output_tokens: OUTPUT_TOKEN_BUDGET,
     }
 }
 
@@ -492,6 +511,66 @@ fn runner_closes_dispatch_replay_scan_terminal_and_late_completion_paths() {
             }
         );
         assert_eq!(provider.calls(), 2);
+        let calls = provider.recorded.lock().expect("recorded dispatches");
+        let ledger = reconnected_admin()
+            .query_one(
+                "SELECT a.model_call_id, a.request_id, a.status, b.model_call_id, b.request_id, b.status
+                 FROM private.contribution_executions e
+                 JOIN ops.model_call_ledger a ON a.tenant_id=e.tenant_id AND a.model_call_id=e.coverage_model_call_id
+                 JOIN ops.model_call_ledger b ON b.tenant_id=e.tenant_id AND b.model_call_id=e.assessment_model_call_id
+                 WHERE e.tenant_id=$1 AND e.execution_id=$2",
+                &[&fixture.auth.tenant_id().0, &enqueued.execution_id.as_uuid()],
+            )
+            .expect("settled call ledger for the claimed execution");
+        for (stage, call, slot, request_id) in [
+            (
+                "coverage",
+                &calls[0],
+                0,
+                enqueued.logical_call_ids.coverage().0,
+            ),
+            (
+                "assessment",
+                &calls[1],
+                3,
+                enqueued.logical_call_ids.assessment().0,
+            ),
+        ] {
+            assert_eq!(call.tenant_id, fixture.auth.tenant_id().0, "{stage} tenant");
+            let prompt: serde_json::Value =
+                serde_json::from_str(&call.user_prompt).expect("structured input");
+            let fragments = prompt["private_material"]
+                .as_array()
+                .expect("private material");
+            assert_eq!(fragments.len(), 1, "{stage} private input count");
+            let source: serde_json::Value =
+                serde_json::from_str(fragments[0].as_str().expect("memory content"))
+                    .expect("frozen memory input");
+            assert_eq!(
+                source,
+                serde_json::json!({"text":"private fixture detail"}),
+                "{stage} private input"
+            );
+            assert_eq!(
+                call.max_output_tokens, OUTPUT_TOKEN_BUDGET,
+                "{stage} output token budget"
+            );
+            assert_eq!(
+                call.model_call_id,
+                ledger.get::<_, Uuid>(slot),
+                "{stage} model call"
+            );
+            assert_eq!(
+                request_id,
+                ledger.get::<_, Uuid>(slot + 1),
+                "{stage} execution request"
+            );
+            assert_eq!(
+                ledger.get::<_, String>(slot + 2),
+                "SUCCEEDED",
+                "{stage} settle"
+            );
+        }
         assert_eq!(
             state_and_job(enqueued.execution_id.as_uuid(), enqueued.job_id),
             ("DONE".into(), "DONE".into(), None)

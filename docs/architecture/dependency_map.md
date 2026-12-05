@@ -10479,6 +10479,7 @@ read by:
 - (no process): `adapters::tests::provider_budget`
 - (no process): `adapters::tests::reasoning_route_runtime`
 - (no process): `consolidation-worker::tests::consolidation_hop_e2e`
+- (no process): `private-worker::tests::contribution_execution_runner`
 - (no process): `private-worker::tests::derived_dispatch_e2e`
 - (no process): `private-worker::tests::distill_hop_e2e`
 - (no process): `private-worker::tests::m29_attribution_e2e`
