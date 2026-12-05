@@ -3914,6 +3914,7 @@ written by:
 - (no process): `maintenance::tests::retention`
 - (no process): `private-worker::tests::derived_dispatch_e2e`
 - (no process): `private-worker::tests::distill_hop_e2e`
+- (no process): `private-worker::tests::distill_semantic_atomicity`
 - (no process): `private-worker::tests::m29_attribution_e2e`
 - (no process): `retrieval-provider::tests::dashscope_live_smoke`
 - process(cargo-xtask): `adapters::consolidate_repo`
@@ -6374,6 +6375,7 @@ written by:
 - (no process): `maintenance::tests::serve`
 - (no process): `private-worker::tests::derived_dispatch_e2e`
 - (no process): `private-worker::tests::distill_hop_e2e`
+- (no process): `private-worker::tests::distill_semantic_atomicity`
 - (no process): `private-worker::tests::m29_attribution_e2e`
 - (no process): `public-pool::tests::notice`
 - (no process): `retrieval-provider::tests::dashscope_live_smoke`
@@ -9157,6 +9159,7 @@ written by:
 - (no process): `private-worker::tests::contribution_execution_runner`
 - (no process): `private-worker::tests::derived_dispatch_e2e`
 - (no process): `private-worker::tests::distill_hop_e2e`
+- (no process): `private-worker::tests::distill_semantic_atomicity`
 - (no process): `private-worker::tests::m29_attribution_e2e`
 - (no process): `private-worker::tests::support::double_spend`
 - (no process): `public-pool::tests::public_runtime`
@@ -9650,6 +9653,7 @@ read by:
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::read_decoupling`
 - (no process): `maintenance::tests::retention`
+- (no process): `private-worker::tests::distill_semantic_atomicity`
 - (no process): `public-pool::tests::public_runtime`
 - (no process): `public-pool::tests::public_trust`
 - process(cargo-xtask): `adapters::context_repo`
@@ -9863,6 +9867,7 @@ written by:
 - (no process): `adapters::tests::distill_dispatch_v2`
 - (no process): `private-worker::tests::derived_dispatch_e2e`
 - (no process): `private-worker::tests::distill_hop_e2e`
+- (no process): `private-worker::tests::distill_semantic_atomicity`
 - (no process): `private-worker::tests::m29_attribution_e2e`
 - (no process): `private-worker::tests::support::dispatch_fence`
 
@@ -12809,6 +12814,7 @@ read by:
 - (no process): `gateway::tests::oauth_flow`
 - (no process): `gateway::tests::read_decoupling`
 - (no process): `maintenance::tests::restore_erasure`
+- (no process): `private-worker::tests::distill_semantic_atomicity`
 - (no process): `private-worker::tests::m29_attribution_e2e`
 - process(cargo-xtask): `adapters::attribution_repo`
 - process(cargo-xtask): `adapters::consolidation_reasoner`
@@ -13291,6 +13297,7 @@ read by:
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::mcp_gateway`
+- (no process): `private-worker::tests::distill_semantic_atomicity`
 - process(cargo-xtask): `adapters::distill_repo`
 - process(cargo-xtask): `adapters::note_repo`
 - process(cargo-xtask): `adapters::read_materialize`
@@ -13800,6 +13807,7 @@ read by:
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `private-worker::tests::distill_hop_e2e`
+- (no process): `private-worker::tests::distill_semantic_atomicity`
 - (no process): `private-worker::tests::m29_attribution_e2e`
 - process(cargo-xtask): `adapters::affect_repo`
 - process(cargo-xtask): `adapters::consolidation_reasoner`
@@ -14175,6 +14183,7 @@ read by:
 - (no process): `maintenance::tests::restore_erasure`
 - (no process): `private-worker::tests::derived_dispatch_e2e`
 - (no process): `private-worker::tests::distill_hop_e2e`
+- (no process): `private-worker::tests::distill_semantic_atomicity`
 - (no process): `private-worker::tests::m29_attribution_e2e`
 - (no process): `public-pool::tests::mechanism_observation`
 - (no process): `testkit::tests::metrics::retrieval_completeness_total`
@@ -14752,6 +14761,7 @@ read by:
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `maintenance::tests::restore_erasure`
 - (no process): `private-worker::tests::distill_hop_e2e`
+- (no process): `private-worker::tests::distill_semantic_atomicity`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
@@ -16592,6 +16602,7 @@ foreign keys (outgoing):
 read by:
 - (no process): `adapters::tests::note_chunk_count_parity`
 - (no process): `maintenance::tests::measure`
+- (no process): `private-worker::tests::distill_semantic_atomicity`
 - process(cargo-xtask): `xtask::e2e_onboard`
 - process(cargo-xtask): `xtask::soak`
 - process(humaux-maintenance): `adapters::maintenance_repo`
@@ -17153,6 +17164,7 @@ read by:
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `maintenance::tests::drill`
 - (no process): `maintenance::tests::measure`
+- (no process): `private-worker::tests::distill_semantic_atomicity`
 - process(cargo-xtask): `adapters::context_repo`
 - process(cargo-xtask): `adapters::distill_repo`
 - process(cargo-xtask): `adapters::exact_census`

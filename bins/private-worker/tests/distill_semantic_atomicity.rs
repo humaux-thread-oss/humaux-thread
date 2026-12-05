@@ -1,4 +1,16 @@
-//! CORE D09, #69 and ADR-0067 D-E/F: semantic fan-out is atomic; identity notes keep their body.
+//! `private-worker::tests::distill_semantic_atomicity` — CORE D09 PostgreSQL verification of atomic multi-fact publication and verbatim note intake.
+//! Depends-on: crates=[async-trait, hex, humaux-adapters, humaux-domain, humaux-testkit, postgres, serde_json, sha2, sqlx, time, uuid];
+//!   services=[PostgreSQL(owner) r=[ops.outbox, private.evidence_objects, private.identity_note_materializations, private.memory_evidence,
+//!   private.memory_records, private.memory_version_anchors, projection.private_memory_points, projection.stream_log]
+//!   w=[control.private_reasoning_domains, control.tenants, ops.jobs, ops.provider_slots], PostgreSQL(role_private_worker)];
+//!   env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::attribution_repo, adapters::distill_reasoner, adapters::distill_repo, adapters::memory_repo,
+//!   adapters::note_repo, adapters::operation_receipt, adapters::postgres, adapters::remember, adapters::tests::support::operation_receipt_fixture,
+//!   domain::audit, domain::evidence, domain::ids, domain::note, humaux-testkit, private-worker::bootstrap, private-worker::distill,
+//!   private-worker::tests::support::dispatch_fence, private-worker::tests::support::distill_lane, private-worker::tests::support::live_minimax,
+//!   private-worker::tests::support::live_provider, testkit::disposable, testkit::fixture_purge]
+//! Called-by: [cargo-test]
+//! Invariants: [disposable PostgreSQL only, key-free provider, a failed second write leaves the source ticket held, contracted notes do not enter inference]
+//! Spec: Baseline §8.5; ADR-0058; ADR-0067; ADR-0092
 
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
@@ -16,6 +28,7 @@ use humaux_domain::evidence::{EvidenceOriginClass, payload_sha256};
 use humaux_domain::ids::{TenantId, WorkspaceId};
 use humaux_domain::note::{DEFAULT_AUTHORITY, NoteBody, NoteKind, note_title};
 use humaux_private_worker::distill::{self, DistillDispatchReport};
+use humaux_testkit::fixture_purge::purge_tenant_fixture_sql;
 use humaux_testkit::{
     DbFixtureSkipReason, DbIntegrationFixture, disposable::require_disposable, run_db_fixture,
 };
@@ -55,6 +68,7 @@ impl DbIntegrationFixture for DisposableFixture {
     fn isolate() -> Result<Handle, DbFixtureSkipReason> {
         let dsn =
             std::env::var("HUMAUX_TEST_PG_DSN").map_err(|_| DbFixtureSkipReason::NoDatabaseUrl)?;
+        // dep: PostgreSQL(owner) — verify the fixture target before creating tenant rows
         let mut admin = postgres::Client::connect(&dsn, postgres::NoTls)
             .map_err(|e| DbFixtureSkipReason::IsolationSetupFailed(e.to_string()))?;
         require_disposable(&mut admin).map_err(DbFixtureSkipReason::IsolationSetupFailed)?;
@@ -125,9 +139,48 @@ fn request(
     }
 }
 
-fn seed_lane(h: &mut Handle) -> (postgres::Client, PrivateWorkerDbPool) {
+struct PurgeLane {
+    admin: postgres::Client,
+    tenant: Uuid,
+}
+
+impl Drop for PurgeLane {
+    fn drop(&mut self) {
+        let result = (|| {
+            self.admin.execute(
+                "UPDATE ops.provider_slots SET job_id=NULL, claim_generation=NULL, bound_until=NULL
+                  WHERE job_id IN (SELECT job_id FROM ops.jobs WHERE tenant_id=$1)",
+                &[&self.tenant],
+            ).map_err(|err| err.to_string())?;
+            let sql = purge_tenant_fixture_sql(&self.tenant.to_string())?;
+            self.admin
+                .batch_execute(&sql)
+                .map_err(|err| err.to_string())
+        })();
+        if let Err(err) = result {
+            eprintln!("D09 fixture purge failed for {}: {err}", self.tenant);
+        }
+    }
+}
+
+fn seed_lane(h: &mut Handle) -> (postgres::Client, PrivateWorkerDbPool, PurgeLane) {
     let dsn = std::env::var("HUMAUX_TEST_PG_DSN").unwrap();
     let fence = dispatch_fence::open(&mut h.admin, &dsn).unwrap();
+    h.admin
+        .execute(
+            "UPDATE control.tenants SET name=$2 WHERE tenant_id=$1",
+            &[&h.tenant_id, &format!("e2e-fixture d09 {}", h.tenant_id)],
+        )
+        .unwrap();
+    let purge = PurgeLane {
+        // dep: PostgreSQL(owner) — fixture teardown must survive assertion failures
+        admin: postgres::Client::connect(&dsn, postgres::NoTls).unwrap(),
+        tenant: h.tenant_id,
+    };
+    h.admin.execute(
+        "UPDATE control.private_reasoning_domains SET owner_user_id=$2 WHERE reasoning_domain_id=$1",
+        &[&h.reasoning_domain_id, &h.user_id],
+    ).unwrap();
     h.seed_current_entitlement_and_window(8);
     distill_lane::seed_admission_lane(
         &mut h.admin,
@@ -140,7 +193,9 @@ fn seed_lane(h: &mut Handle) -> (postgres::Client, PrivateWorkerDbPool) {
     let dsn = distill_lane::dsn_as_role(&dsn, "role_private_worker");
     (
         fence,
+        // dep: PostgreSQL(role_private_worker) — exercise the #69 signer under its runtime role
         h.rt.block_on(PrivateWorkerDbPool::connect(&dsn)).unwrap(),
+        purge,
     )
 }
 
@@ -306,9 +361,9 @@ fn remember(h: &Handle) -> Uuid {
 }
 
 #[test]
-fn semantic_multi_fact_commits_both_outputs() {
+fn d09_semantic_multi_fact_commits_both_outputs() {
     run_db_fixture::<DisposableFixture, _>("d09_semantic_multi_fact", |mut h| {
-        let (_fence, pool) = seed_lane(&mut h);
+        let (_fence, pool, _purge) = seed_lane(&mut h);
         let evidence = remember(&h);
         let (report, calls) = dispatch(&h, &pool, AttributionLadder, &FACTS);
         assert_semantic_outputs(&mut h, evidence);
@@ -317,9 +372,9 @@ fn semantic_multi_fact_commits_both_outputs() {
 }
 
 #[test]
-fn semantic_second_write_rolls_back_then_retries_as_one_commit() {
+fn d09_semantic_second_write_rolls_back_then_retries_as_one_commit() {
     run_db_fixture::<DisposableFixture, _>("d09_semantic_atomicity", |mut h| {
-        let (_fence, pool) = seed_lane(&mut h);
+        let (_fence, pool, _purge) = seed_lane(&mut h);
         let evidence = remember(&h);
         let before = footprint(&mut h);
         assert_eq!(
@@ -362,7 +417,7 @@ fn semantic_second_write_rolls_back_then_retries_as_one_commit() {
                 .execute(
                     "UPDATE ops.jobs SET next_retry_at=clock_timestamp()
               WHERE tenant_id=$1 AND payload->>'evidence_id'=$2 AND job_type='DERIVED_DISTILL'
-                AND status='RETRY_WAIT' AND last_error_class='WORKER_DB_ERROR'",
+                AND status='PENDING' AND attempt=1 AND last_error_class='WORKER_DB_ERROR'",
                     &[&h.tenant_id, &evidence.to_string()],
                 )
                 .unwrap(),
@@ -416,9 +471,9 @@ fn assert_verbatim(row: &Row, id: Uuid) {
 }
 
 #[test]
-fn verbatim_note_preserves_bytes_and_refuses_a_stray_distill_job() {
+fn d09_verbatim_note_preserves_bytes_and_refuses_a_stray_distill_job() {
     run_db_fixture::<DisposableFixture, _>("d09_verbatim_exception", |mut h| {
-        let (_fence, pool) = seed_lane(&mut h);
+        let (_fence, pool, _purge) = seed_lane(&mut h);
         let body = NoteBody::new(SOURCE).unwrap();
         let note =
             h.rt.block_on(operation_receipt::note_put_atomically(
