@@ -192,12 +192,19 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(role_gateway)`
 
 #### `adapters::evidence_repo`
+- reads `ops.outbox`
+- reads `private.events`
+- reads `private.evidence_edges`
+- reads `private.evidence_objects`
+- reads `private.memory_evidence`
+- reads `projection.stream_log`
 - writes `private.events`
 - writes `private.evidence_objects`
 - writes `private.evidence_sources`
 - writes `private.evidence_task_runs`
 - env `CARGO_MANIFEST_DIR`
 - service `PostgreSQL(any)`
+- service `PostgreSQL(role_gateway)`
 
 #### `adapters::exact_census`
 - reads `ops.outbox`
@@ -2150,12 +2157,19 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(any)`
 
 #### `adapters::evidence_repo`
+- reads `ops.outbox`
+- reads `private.events`
+- reads `private.evidence_edges`
+- reads `private.evidence_objects`
+- reads `private.memory_evidence`
+- reads `projection.stream_log`
 - writes `private.events`
 - writes `private.evidence_objects`
 - writes `private.evidence_sources`
 - writes `private.evidence_task_runs`
 - env `CARGO_MANIFEST_DIR`
 - service `PostgreSQL(any)`
+- service `PostgreSQL(role_gateway)`
 
 #### `adapters::exact_census`
 - reads `ops.outbox`
@@ -3155,12 +3169,19 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(role_gateway)`
 
 #### `adapters::evidence_repo`
+- reads `ops.outbox`
+- reads `private.events`
+- reads `private.evidence_edges`
+- reads `private.evidence_objects`
+- reads `private.memory_evidence`
+- reads `projection.stream_log`
 - writes `private.events`
 - writes `private.evidence_objects`
 - writes `private.evidence_sources`
 - writes `private.evidence_task_runs`
 - env `CARGO_MANIFEST_DIR`
 - service `PostgreSQL(any)`
+- service `PostgreSQL(role_gateway)`
 
 #### `adapters::exact_census`
 - reads `ops.outbox`
@@ -4666,12 +4687,19 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(any)`
 
 #### `adapters::evidence_repo`
+- reads `ops.outbox`
+- reads `private.events`
+- reads `private.evidence_edges`
+- reads `private.evidence_objects`
+- reads `private.memory_evidence`
+- reads `projection.stream_log`
 - writes `private.events`
 - writes `private.evidence_objects`
 - writes `private.evidence_sources`
 - writes `private.evidence_task_runs`
 - env `CARGO_MANIFEST_DIR`
 - service `PostgreSQL(any)`
+- service `PostgreSQL(role_gateway)`
 
 #### `adapters::exact_census`
 - reads `ops.outbox`
@@ -5617,12 +5645,19 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(role_retrieval_worker)`
 
 #### `adapters::evidence_repo`
+- reads `ops.outbox`
+- reads `private.events`
+- reads `private.evidence_edges`
+- reads `private.evidence_objects`
+- reads `private.memory_evidence`
+- reads `projection.stream_log`
 - writes `private.events`
 - writes `private.evidence_objects`
 - writes `private.evidence_sources`
 - writes `private.evidence_task_runs`
 - env `CARGO_MANIFEST_DIR`
 - service `PostgreSQL(any)`
+- service `PostgreSQL(role_gateway)`
 
 #### `adapters::exact_census`
 - reads `ops.outbox`
@@ -6397,6 +6432,7 @@ written by:
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::memory_get_frontier`
+- (no process): `gateway::tests::recall_provenance`
 - (no process): `gateway::tests::service_credentials`
 - (no process): `maintenance::tests::health_serve`
 - (no process): `maintenance::tests::knowledge_export`
@@ -8047,6 +8083,7 @@ written by:
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::memory_get_frontier`
 - (no process): `gateway::tests::oauth_flow`
+- (no process): `gateway::tests::recall_provenance`
 - (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::partitions`
 - (no process): `maintenance::tests::restore_erasure`
@@ -10537,6 +10574,7 @@ read by:
 - (no process): `public-pool::tests::public_trust`
 - process(cargo-xtask): `adapters::context_repo`
 - process(cargo-xtask): `adapters::distill_repo`
+- process(cargo-xtask): `adapters::evidence_repo`
 - process(cargo-xtask): `adapters::exact_census`
 - process(cargo-xtask): `adapters::memory_governance_repo`
 - process(cargo-xtask): `adapters::note_repo`
@@ -10550,6 +10588,7 @@ read by:
 - process(humaux-gateway): `adapters::context_repo`
 - process(humaux-gateway): `adapters::continuity_read`
 - process(humaux-gateway): `adapters::distill_repo`
+- process(humaux-gateway): `adapters::evidence_repo`
 - process(humaux-gateway): `adapters::exact_census`
 - process(humaux-gateway): `adapters::memory_governance_repo`
 - process(humaux-gateway): `adapters::note_repo`
@@ -10559,6 +10598,7 @@ read by:
 - process(humaux-gateway): `adapters::stream_repo`
 - process(humaux-maintenance): `adapters::context_repo`
 - process(humaux-maintenance): `adapters::distill_repo`
+- process(humaux-maintenance): `adapters::evidence_repo`
 - process(humaux-maintenance): `adapters::exact_census`
 - process(humaux-maintenance): `adapters::memory_governance_repo`
 - process(humaux-maintenance): `adapters::note_repo`
@@ -10571,6 +10611,7 @@ read by:
 - process(humaux-maintenance): `maintenance::rls_check`
 - process(humaux-private-worker): `adapters::context_repo`
 - process(humaux-private-worker): `adapters::distill_repo`
+- process(humaux-private-worker): `adapters::evidence_repo`
 - process(humaux-private-worker): `adapters::exact_census`
 - process(humaux-private-worker): `adapters::memory_governance_repo`
 - process(humaux-private-worker): `adapters::note_repo`
@@ -10580,6 +10621,7 @@ read by:
 - process(humaux-private-worker): `adapters::stream_repo`
 - process(humaux-retrieval-worker): `adapters::context_repo`
 - process(humaux-retrieval-worker): `adapters::distill_repo`
+- process(humaux-retrieval-worker): `adapters::evidence_repo`
 - process(humaux-retrieval-worker): `adapters::exact_census`
 - process(humaux-retrieval-worker): `adapters::memory_governance_repo`
 - process(humaux-retrieval-worker): `adapters::note_repo`
@@ -11778,6 +11820,7 @@ read by:
 - (no process): `maintenance::tests::restore_erasure`
 - process(cargo-xtask): `adapters::contribution_reasoner`
 - process(cargo-xtask): `adapters::distill_repo`
+- process(cargo-xtask): `adapters::evidence_repo`
 - process(cargo-xtask): `adapters::postgres`
 - process(cargo-xtask): `adapters::read_materialize`
 - process(cargo-xtask): `maintenance::rls_check`
@@ -11785,20 +11828,24 @@ read by:
 - process(humaux-consolidation-worker): `adapters::postgres`
 - process(humaux-gateway): `adapters::contribution_reasoner`
 - process(humaux-gateway): `adapters::distill_repo`
+- process(humaux-gateway): `adapters::evidence_repo`
 - process(humaux-gateway): `adapters::postgres`
 - process(humaux-gateway): `adapters::read_materialize`
 - process(humaux-maintenance): `adapters::contribution_reasoner`
 - process(humaux-maintenance): `adapters::distill_repo`
+- process(humaux-maintenance): `adapters::evidence_repo`
 - process(humaux-maintenance): `adapters::postgres`
 - process(humaux-maintenance): `adapters::read_materialize`
 - process(humaux-maintenance): `maintenance::rls_check`
 - process(humaux-private-worker): `adapters::contribution_reasoner`
 - process(humaux-private-worker): `adapters::distill_repo`
+- process(humaux-private-worker): `adapters::evidence_repo`
 - process(humaux-private-worker): `adapters::postgres`
 - process(humaux-private-worker): `adapters::read_materialize`
 - process(humaux-public-worker): `adapters::postgres`
 - process(humaux-retrieval-worker): `adapters::contribution_reasoner`
 - process(humaux-retrieval-worker): `adapters::distill_repo`
+- process(humaux-retrieval-worker): `adapters::evidence_repo`
 - process(humaux-retrieval-worker): `adapters::postgres`
 - process(humaux-retrieval-worker): `adapters::read_materialize`
 
@@ -11844,6 +11891,7 @@ written by:
 - (no process): `consolidation-worker::tests::consolidation_hop_e2e`
 - (no process): `consolidation-worker::tests::derived_dispatch_e2e`
 - (no process): `consolidation-worker::tests::run_once_e2e`
+- (no process): `gateway::tests::recall_provenance`
 - (no process): `maintenance::tests::partitions`
 - (no process): `maintenance::tests::restore_erasure`
 - (no process): `private-worker::tests::derived_dispatch_e2e`
@@ -11922,16 +11970,22 @@ executed by:
 
 ### `private.evidence_edges`
 read by:
+- process(cargo-xtask): `adapters::evidence_repo`
 - process(cargo-xtask): `adapters::read_gate`
+- process(humaux-gateway): `adapters::evidence_repo`
 - process(humaux-gateway): `adapters::read_gate`
+- process(humaux-maintenance): `adapters::evidence_repo`
 - process(humaux-maintenance): `adapters::read_gate`
+- process(humaux-private-worker): `adapters::evidence_repo`
 - process(humaux-private-worker): `adapters::read_gate`
+- process(humaux-retrieval-worker): `adapters::evidence_repo`
 - process(humaux-retrieval-worker): `adapters::read_gate`
 
 written by:
 - (no process): `adapters::tests::exact_census_project`
 - (no process): `adapters::tests::forget_preview`
 - (no process): `gateway::tests::mcp_gateway`
+- (no process): `gateway::tests::recall_provenance`
 
 executed by:
 
@@ -11961,6 +12015,7 @@ read by:
 - process(cargo-xtask): `adapters::contribution_entry_repo`
 - process(cargo-xtask): `adapters::contribution_reasoner`
 - process(cargo-xtask): `adapters::distill_repo`
+- process(cargo-xtask): `adapters::evidence_repo`
 - process(cargo-xtask): `adapters::exact_census`
 - process(cargo-xtask): `adapters::memory_governance_repo`
 - process(cargo-xtask): `adapters::note_repo`
@@ -11977,6 +12032,7 @@ read by:
 - process(humaux-gateway): `adapters::contribution_entry_repo`
 - process(humaux-gateway): `adapters::contribution_reasoner`
 - process(humaux-gateway): `adapters::distill_repo`
+- process(humaux-gateway): `adapters::evidence_repo`
 - process(humaux-gateway): `adapters::exact_census`
 - process(humaux-gateway): `adapters::forget_repo`
 - process(humaux-gateway): `adapters::memory_governance_repo`
@@ -11991,6 +12047,7 @@ read by:
 - process(humaux-maintenance): `adapters::contribution_entry_repo`
 - process(humaux-maintenance): `adapters::contribution_reasoner`
 - process(humaux-maintenance): `adapters::distill_repo`
+- process(humaux-maintenance): `adapters::evidence_repo`
 - process(humaux-maintenance): `adapters::exact_census`
 - process(humaux-maintenance): `adapters::maintenance_repo`
 - process(humaux-maintenance): `adapters::memory_governance_repo`
@@ -12008,6 +12065,7 @@ read by:
 - process(humaux-private-worker): `adapters::contribution_entry_repo`
 - process(humaux-private-worker): `adapters::contribution_reasoner`
 - process(humaux-private-worker): `adapters::distill_repo`
+- process(humaux-private-worker): `adapters::evidence_repo`
 - process(humaux-private-worker): `adapters::exact_census`
 - process(humaux-private-worker): `adapters::memory_governance_repo`
 - process(humaux-private-worker): `adapters::note_repo`
@@ -12021,6 +12079,7 @@ read by:
 - process(humaux-retrieval-worker): `adapters::contribution_entry_repo`
 - process(humaux-retrieval-worker): `adapters::contribution_reasoner`
 - process(humaux-retrieval-worker): `adapters::distill_repo`
+- process(humaux-retrieval-worker): `adapters::evidence_repo`
 - process(humaux-retrieval-worker): `adapters::exact_census`
 - process(humaux-retrieval-worker): `adapters::memory_governance_repo`
 - process(humaux-retrieval-worker): `adapters::note_repo`
@@ -12565,6 +12624,7 @@ read by:
 - process(cargo-xtask): `adapters::context_repo`
 - process(cargo-xtask): `adapters::contribution_entry_repo`
 - process(cargo-xtask): `adapters::contribution_reasoner`
+- process(cargo-xtask): `adapters::evidence_repo`
 - process(cargo-xtask): `adapters::exact_census`
 - process(cargo-xtask): `adapters::memory_governance_repo`
 - process(cargo-xtask): `adapters::operation_receipt`
@@ -12581,6 +12641,7 @@ read by:
 - process(humaux-gateway): `adapters::continuity_read`
 - process(humaux-gateway): `adapters::contribution_entry_repo`
 - process(humaux-gateway): `adapters::contribution_reasoner`
+- process(humaux-gateway): `adapters::evidence_repo`
 - process(humaux-gateway): `adapters::exact_census`
 - process(humaux-gateway): `adapters::forget_repo`
 - process(humaux-gateway): `adapters::memory_governance_repo`
@@ -12594,6 +12655,7 @@ read by:
 - process(humaux-maintenance): `adapters::context_repo`
 - process(humaux-maintenance): `adapters::contribution_entry_repo`
 - process(humaux-maintenance): `adapters::contribution_reasoner`
+- process(humaux-maintenance): `adapters::evidence_repo`
 - process(humaux-maintenance): `adapters::exact_census`
 - process(humaux-maintenance): `adapters::memory_governance_repo`
 - process(humaux-maintenance): `adapters::operation_receipt`
@@ -12609,6 +12671,7 @@ read by:
 - process(humaux-private-worker): `adapters::context_repo`
 - process(humaux-private-worker): `adapters::contribution_entry_repo`
 - process(humaux-private-worker): `adapters::contribution_reasoner`
+- process(humaux-private-worker): `adapters::evidence_repo`
 - process(humaux-private-worker): `adapters::exact_census`
 - process(humaux-private-worker): `adapters::memory_governance_repo`
 - process(humaux-private-worker): `adapters::operation_receipt`
@@ -12622,6 +12685,7 @@ read by:
 - process(humaux-retrieval-worker): `adapters::context_repo`
 - process(humaux-retrieval-worker): `adapters::contribution_entry_repo`
 - process(humaux-retrieval-worker): `adapters::contribution_reasoner`
+- process(humaux-retrieval-worker): `adapters::evidence_repo`
 - process(humaux-retrieval-worker): `adapters::exact_census`
 - process(humaux-retrieval-worker): `adapters::memory_governance_repo`
 - process(humaux-retrieval-worker): `adapters::operation_receipt`
@@ -12684,6 +12748,7 @@ written by:
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::memory_get_frontier`
+- (no process): `gateway::tests::recall_provenance`
 - (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::restore_erasure`
 - (no process): `private-worker::tests::distill_hop_e2e`
@@ -14219,6 +14284,7 @@ written by:
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::memory_get_frontier`
 - (no process): `gateway::tests::read_decoupling`
+- (no process): `gateway::tests::recall_provenance`
 - (no process): `gateway::tests::semantic_recall_wiring`
 - (no process): `maintenance::tests::drill`
 - (no process): `maintenance::tests::measure`
@@ -14266,6 +14332,7 @@ read by:
 - (no process): `maintenance::tests::measure`
 - process(cargo-xtask): `adapters::context_repo`
 - process(cargo-xtask): `adapters::distill_repo`
+- process(cargo-xtask): `adapters::evidence_repo`
 - process(cargo-xtask): `adapters::exact_census`
 - process(cargo-xtask): `adapters::memory_governance_repo`
 - process(cargo-xtask): `adapters::note_repo`
@@ -14282,6 +14349,7 @@ read by:
 - process(humaux-gateway): `adapters::context_repo`
 - process(humaux-gateway): `adapters::continuity_read`
 - process(humaux-gateway): `adapters::distill_repo`
+- process(humaux-gateway): `adapters::evidence_repo`
 - process(humaux-gateway): `adapters::exact_census`
 - process(humaux-gateway): `adapters::forget_repo`
 - process(humaux-gateway): `adapters::memory_governance_repo`
@@ -14293,6 +14361,7 @@ read by:
 - process(humaux-gateway): `adapters::retrieve`
 - process(humaux-maintenance): `adapters::context_repo`
 - process(humaux-maintenance): `adapters::distill_repo`
+- process(humaux-maintenance): `adapters::evidence_repo`
 - process(humaux-maintenance): `adapters::exact_census`
 - process(humaux-maintenance): `adapters::maintenance_repo`
 - process(humaux-maintenance): `adapters::memory_governance_repo`
@@ -14308,6 +14377,7 @@ read by:
 - process(humaux-maintenance): `maintenance::switch_visible`
 - process(humaux-private-worker): `adapters::context_repo`
 - process(humaux-private-worker): `adapters::distill_repo`
+- process(humaux-private-worker): `adapters::evidence_repo`
 - process(humaux-private-worker): `adapters::exact_census`
 - process(humaux-private-worker): `adapters::memory_governance_repo`
 - process(humaux-private-worker): `adapters::note_repo`
@@ -14319,6 +14389,7 @@ read by:
 - process(humaux-public-worker): `adapters::postgres`
 - process(humaux-retrieval-worker): `adapters::context_repo`
 - process(humaux-retrieval-worker): `adapters::distill_repo`
+- process(humaux-retrieval-worker): `adapters::evidence_repo`
 - process(humaux-retrieval-worker): `adapters::exact_census`
 - process(humaux-retrieval-worker): `adapters::memory_governance_repo`
 - process(humaux-retrieval-worker): `adapters::note_repo`
@@ -14479,6 +14550,7 @@ written by:
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::memory_get_frontier`
 - (no process): `gateway::tests::read_decoupling`
+- (no process): `gateway::tests::recall_provenance`
 - (no process): `gateway::tests::semantic_recall_wiring`
 - (no process): `maintenance::tests::drill`
 - (no process): `maintenance::tests::measure`
@@ -15236,6 +15308,7 @@ executed by:
 - `gateway::tests::mcp_gateway`
 - `gateway::tests::memory_get_frontier`
 - `gateway::tests::read_decoupling`
+- `gateway::tests::recall_provenance`
 - `gateway::tests::route_cache`
 - `gateway::tests::support::semantic_recall_startup`
 - `xtask::e2e_onboard`
@@ -15546,6 +15619,7 @@ executed by:
 - `gateway::tests::oauth_chooser`
 - `gateway::tests::ops_listener`
 - `gateway::tests::read_decoupling`
+- `gateway::tests::recall_provenance`
 - `gateway::tests::semantic_recall_wiring`
 - `gateway::tests::singleton`
 - `gateway::tests::support::semantic_recall_startup`
@@ -15631,6 +15705,7 @@ executed by:
 - `adapters::coord_task_repo`
 - `adapters::coord_tree_repo`
 - `adapters::entitlement_repo`
+- `adapters::evidence_repo`
 - `adapters::grep_repo`
 - `adapters::maintenance_repo`
 - `adapters::postgres`
@@ -15735,6 +15810,7 @@ executed by:
 - `gateway::tests::ops_listener`
 - `gateway::tests::query_embedding_rpc`
 - `gateway::tests::recall_embedding_cache`
+- `gateway::tests::recall_provenance`
 - `gateway::tests::semantic_recall_wiring`
 - `gateway::tests::service_credentials`
 - `gateway::tests::singleton`
@@ -15807,6 +15883,7 @@ executed by:
 - `gateway::tests::mcp_forget`
 - `gateway::tests::mcp_gateway`
 - `gateway::tests::memory_get_frontier`
+- `gateway::tests::recall_provenance`
 - `gateway::tests::semantic_recall_wiring`
 - `gateway::tests::service_credentials`
 - `maintenance::bootstrap`
@@ -19754,6 +19831,7 @@ modules naming it:
 - `gateway::tests::query_embedding_rpc`
 - `gateway::tests::read_decoupling`
 - `gateway::tests::recall_embedding_cache`
+- `gateway::tests::recall_provenance`
 - `gateway::tests::route_cache`
 - `gateway::tests::semantic_recall_wiring`
 - `gateway::tests::service_credentials`
@@ -19792,6 +19870,7 @@ modules naming it:
 - `gateway::tests::query_embedding_rpc`
 - `gateway::tests::read_decoupling`
 - `gateway::tests::recall_embedding_cache`
+- `gateway::tests::recall_provenance`
 - `gateway::tests::route_cache`
 - `gateway::tests::semantic_recall_wiring`
 - `gateway::tests::service_credentials`
@@ -19819,6 +19898,7 @@ modules naming it:
 - `gateway::tests::memory_get_frontier`
 - `gateway::tests::oauth_flow`
 - `gateway::tests::read_decoupling`
+- `gateway::tests::recall_provenance`
 - `gateway::tests::semantic_recall_wiring`
 - `tests`
 
@@ -19857,6 +19937,7 @@ modules naming it:
 - `gateway::tests::query_embedding_rpc`
 - `gateway::tests::read_decoupling`
 - `gateway::tests::recall_embedding_cache`
+- `gateway::tests::recall_provenance`
 - `gateway::tests::route_cache`
 - `gateway::tests::semantic_recall_wiring`
 - `gateway::tests::service_credentials`
@@ -19885,6 +19966,7 @@ modules naming it:
 - `gateway::tests::memory_get_frontier`
 - `gateway::tests::oauth_flow`
 - `gateway::tests::read_decoupling`
+- `gateway::tests::recall_provenance`
 - `gateway::tests::route_cache`
 - `gateway::tests::semantic_recall_wiring`
 - `gateway::tests::service_credentials`
@@ -19902,6 +19984,7 @@ modules naming it:
 - `gateway::tests::cross_tenant_canary`
 - `gateway::tests::mcp_gateway`
 - `gateway::tests::memory_get_frontier`
+- `gateway::tests::recall_provenance`
 - `gateway::tests::semantic_recall_wiring`
 - `tests`
 
@@ -19945,6 +20028,7 @@ modules naming it:
 - `gateway::tests::query_embedding_rpc`
 - `gateway::tests::read_decoupling`
 - `gateway::tests::recall_embedding_cache`
+- `gateway::tests::recall_provenance`
 - `gateway::tests::semantic_recall_wiring`
 - `tests`
 
@@ -19985,6 +20069,7 @@ modules naming it:
 - `gateway::tests::query_embedding_rpc`
 - `gateway::tests::read_decoupling`
 - `gateway::tests::recall_embedding_cache`
+- `gateway::tests::recall_provenance`
 - `gateway::tests::route_cache`
 - `gateway::tests::semantic_recall_wiring`
 - `tests`
@@ -20013,6 +20098,7 @@ modules naming it:
 - `gateway::tests::query_embedding_rpc`
 - `gateway::tests::read_decoupling`
 - `gateway::tests::recall_embedding_cache`
+- `gateway::tests::recall_provenance`
 - `gateway::tests::route_cache`
 - `gateway::tests::semantic_recall_wiring`
 - `gateway::tests::support::semantic_recall_startup`
@@ -20064,6 +20150,7 @@ modules naming it:
 - `gateway::tests::query_embedding_rpc`
 - `gateway::tests::read_decoupling`
 - `gateway::tests::recall_embedding_cache`
+- `gateway::tests::recall_provenance`
 - `gateway::tests::semantic_recall_wiring`
 - `gateway::tests::support::guard_limiter`
 - `gateway::tests::support::semantic_recall_startup`
@@ -20148,6 +20235,7 @@ modules naming it:
 - `gateway::tests::query_embedding_rpc`
 - `gateway::tests::read_decoupling`
 - `gateway::tests::recall_embedding_cache`
+- `gateway::tests::recall_provenance`
 - `gateway::tests::route_cache`
 - `gateway::tests::semantic_recall_wiring`
 - `gateway::tests::service_credentials`
@@ -20189,6 +20277,7 @@ modules naming it:
 - `gateway::tests::query_embedding_rpc`
 - `gateway::tests::read_decoupling`
 - `gateway::tests::recall_embedding_cache`
+- `gateway::tests::recall_provenance`
 - `gateway::tests::route_cache`
 - `gateway::tests::semantic_recall_wiring`
 - `gateway::tests::singleton`
@@ -20240,6 +20329,7 @@ modules naming it:
 - `gateway::tests::query_embedding_rpc`
 - `gateway::tests::read_decoupling`
 - `gateway::tests::recall_embedding_cache`
+- `gateway::tests::recall_provenance`
 - `gateway::tests::route_cache`
 - `gateway::tests::semantic_recall_wiring`
 - `gateway::tests::service_credentials`
@@ -20265,6 +20355,7 @@ modules naming it:
 - `gateway::tests::oauth_flow`
 - `gateway::tests::ops_listener`
 - `gateway::tests::read_decoupling`
+- `gateway::tests::recall_provenance`
 - `gateway::tests::route_cache`
 - `gateway::tests::semantic_recall_wiring`
 - `gateway::tests::service_credentials`
@@ -21749,6 +21840,15 @@ services (computed):
 default run:
 - PostgreSQL
 - UDS
+
+### `bins/gateway/tests/recall_provenance.rs`
+db-bound (default run): yes
+
+services (computed):
+- PostgreSQL
+
+default run:
+- PostgreSQL
 
 ### `bins/gateway/tests/route_cache.rs`
 db-bound (default run): yes
