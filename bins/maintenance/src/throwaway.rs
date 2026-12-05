@@ -2,7 +2,7 @@
 //!   `HUMAUX_TEST_PG_DSN` cluster, serialized by one process-wide cluster-DDL lock.
 //! Depends-on: crates=[humaux-testkit, postgres]; services=[PostgreSQL(any), subprocess(ps)]; env=[HUMAUX_TEST_PG_DSN];
 //!   modules=[humaux-testkit]
-//! Called-by: [maintenance::migrate, maintenance::rls_check, xtask::e2e_seed, xtask::serial_lane]
+//! Called-by: [maintenance::migrate, maintenance::projection_serve::bootstrap, maintenance::rls_check, xtask::e2e_seed, xtask::serial_lane]
 //! Invariants: [every database is created and dropped `WITH (FORCE)` by one guard that holds `CLUSTER_DDL` for its whole
 //!   life; a dead pid's leftover of the same purpose is dropped on the next create; a missing DSN goes through
 //!   `skip_or_fail` (red under `HUMAUX_REQUIRE_DB=1`)]
