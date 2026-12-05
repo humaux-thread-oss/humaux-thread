@@ -3,7 +3,7 @@
 //! Depends-on: crates=[humaux-domain]; services=[HTTP(loopback), subprocess(current_exe)]; env=[]; modules=[domain::error, domain::vocab, telemetry::degrade]
 //! Called-by: [admin::cell_resources, admin::ops_status, consolidation-worker::bootstrap, gateway::bootstrap,
 //!   gateway::guard, gateway::main, gateway::mcp_application, gateway::status, humaux-telemetry,
-//!   maintenance::health_serve, maintenance::resident, maintenance::serve, private-worker::bootstrap, private-worker::distill, private-worker::main, retrieval-worker::main,
+//!   maintenance::dr_serve, maintenance::health_serve, maintenance::resident, maintenance::serve, private-worker::bootstrap, private-worker::distill, private-worker::main, retrieval-worker::main,
 //!   telemetry::admission, telemetry::cache, telemetry::dr, telemetry::health, telemetry::host, tests]
 //! Invariants: [every exported family is a `families::*` const and nowhere else; label values are `&'static str`
 //!   from a closed enum; the listener refuses a non-loopback address and names the config key]
@@ -63,6 +63,12 @@ pub struct Family {
     pub kind: Kind,
     /// §41.2 label keys, in render order.
     pub labels: &'static [&'static str],
+}
+
+impl Family {
+    fn write_scalar(&self, out: &mut String, value: f64) {
+        write_family(out, self, &[(&[], value)]);
+    }
 }
 
 /// Every family this workspace exports, one const per family (ADR-0061 D-A: the only family table;
@@ -383,6 +389,27 @@ pub mod families {
     pub const AUTHORITY_I4_VIOLATIONS: Family = f(
         "authority_i4_violations",
         "Memory records violating the §59.1 I4 status/superseded_by biconditional at the last successful scan.",
+        Kind::Gauge,
+        &[],
+    );
+    /// ADR-0121 D-J: `knowledge_export_last_verified_timestamp_seconds`.
+    pub const KNOWLEDGE_EXPORT_LAST_VERIFIED_TIMESTAMP_SECONDS: Family = f(
+        "knowledge_export_last_verified_timestamp_seconds",
+        "Timestamp of the last verified knowledge export (0: never).",
+        Kind::Gauge,
+        &[],
+    );
+    /// ADR-0121 D-J: `knowledge_export_failed`.
+    pub const KNOWLEDGE_EXPORT_FAILED: Family = f(
+        "knowledge_export_failed",
+        "Whether the last knowledge export attempt failed.",
+        Kind::Gauge,
+        &[],
+    );
+    /// ADR-0121 D-J: `dr_running_drift`.
+    pub const DR_RUNNING_DRIFT: Family = f(
+        "dr_running_drift",
+        "Whether fresh running evidence records deployment drift.",
         Kind::Gauge,
         &[],
     );
@@ -907,6 +934,25 @@ pub fn write_family(out: &mut String, f: &Family, samples: &[(&[&'static str], f
     for (values, value) in samples {
         write_sample(out, f.name, "", f.labels, values, None, *value);
     }
+}
+
+/// Renders the isolated DR-02 scheduler gauges from one state read (ADR-0121 D-J).
+pub fn render_dr_schedule_metrics(
+    last_verified: u64,
+    export_failed: bool,
+    running_drift: Option<bool>,
+) -> String {
+    use families::{
+        DR_RUNNING_DRIFT, KNOWLEDGE_EXPORT_FAILED, KNOWLEDGE_EXPORT_LAST_VERIFIED_TIMESTAMP_SECONDS,
+    };
+
+    let mut out = String::new();
+    KNOWLEDGE_EXPORT_LAST_VERIFIED_TIMESTAMP_SECONDS.write_scalar(&mut out, last_verified as f64);
+    KNOWLEDGE_EXPORT_FAILED.write_scalar(&mut out, f64::from(u8::from(export_failed)));
+    if let Some(drift) = running_drift {
+        DR_RUNNING_DRIFT.write_scalar(&mut out, f64::from(u8::from(drift)));
+    }
+    out
 }
 
 /// A single-label family seeded over a closed value set: one sample per value, in order

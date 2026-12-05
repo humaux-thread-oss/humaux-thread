@@ -1950,3 +1950,41 @@ them in R5 on an empty database. The conversion of a long-lived database with da
 once by the main line with a dump, a copy rehearsal and counts compared) is recorded in ADR-0063; its rollback is a
 restore of the pre-conversion dump into a fresh database. Since 0231 a leaf is identified by its name and bounds,
 verified against the catalog, never by a stored OID, so a logical restore runs retention without a rebind step.
+## Isolated knowledge backup scheduler (DR-02)
+
+`humaux-maintenance dr serve --config FILE` runs the DR-01 scratch doors against a
+disposable PostgreSQL 19.0 database. Use a `humaux_thread_ci_*` database marked
+`humaux-dr-01a-synthetic`, a private Unix socket directory, a private export
+directory, and independently provisioned synthetic authorities. The scheduler
+refuses the migrator credential. Its container needs the DR-01 PostgreSQL tools,
+an isolated network namespace, and no Docker socket.
+
+The JSON config contains `socket`, `database`, `output_root`, `export_authority`,
+`publish_authority`, `approvals`, `recovery_registry`, `recovery_deployment`,
+`inventory_signer`, `cutover_signer`, `compose_json`, `running_evidence`, `project`
+and `release`. Use a `humaux-dr02-*` project. Mount the approval and runtime
+evidence inputs read-only. An optional loopback `metrics_addr`, such as
+`127.0.0.1:19109`, serves the isolated metrics and status.
+
+At 00:30 UTC the scheduler captures one candidate, persists its generation under
+`output_root/.dr-serve`, and waits for the independent handoff
+`approvals/<generation>.json`. The handoff contains `manifest_sha256` and
+`recovery_epoch`. The independently signed registry and candidate-specific
+decrypt grant must cover that generation before the existing publication door
+can update `VERIFIED` and `current`. A missing or mismatched handoff emits HOLD.
+For a source with confirmed evidence-closure requests, configure `retirement`
+with the DR-01 `registry` and `signer` paths. The signed retirement proof remains
+required by the publication door.
+Keep the schedule directory on the same volume across restarts. Its directory
+lock serializes residents across the same export root. A restart resumes the
+pending generation and skips a completed window. The last verified metric uses
+the published marker timestamp.
+
+The daily drift check expects normalized Compose JSON and a separately supplied
+redacted runtime record with `project`, `release`, `observed_at` (Unix seconds)
+and `containers` (the inspect fields used by `deploy-check --running`). Preserve
+the required field shapes and attest dev-only environment entries as empty or
+`1`. Evidence older than one hour, absent evidence, and mismatched identity emit
+UNKNOWN/HOLD. Observed drift emits the existing check's reason codes. The alert
+rules are tested in isolation. The production schedule, collector admission,
+notification routing, and retirement of the old cron and WAL are pending.

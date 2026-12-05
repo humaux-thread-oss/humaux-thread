@@ -40,14 +40,12 @@ not_applicable = { owner = "M21-6", reason = "missing" }
 ["retention"]
 task = "Partitions"
 
-# ADR-0123: M23 owns this schedule; the host crontab is retired.
 ["backup verification"]
-not_applicable = { owner = "M23-5", reason = "outside maintenance Task set; M23-5 owns backup verification and restore drill scheduling (host crontab retired)" }
+not_applicable = { owner = "M23-5", reason = "outside maintenance Task set; isolated dr serve checks the 00:30 UTC window and requires independent approval before verification and publication" }
 
-# ADR-0123: M23 owns this schedule; the host crontab is retired.
 ["restore drill scheduling"]
-not_applicable = { owner = "M23-5", reason = "outside maintenance Task set; M23-5 owns backup verification and restore drill scheduling (host crontab retired)" }
+not_applicable = { owner = "M23-5", reason = "outside maintenance Task set; isolated dr serve invokes the DR-01 publication door with its scratch restore drill and replay" }
 
 # note :92 says M23-5; follow-up :209-210 moves the row to M23-6
 ["config drift"]
-not_applicable = { owner = "M23-6", reason = "missing" }
+not_applicable = { owner = "M23-6", reason = "outside maintenance Task set; isolated dr serve evaluates redacted running evidence daily; host collector admission is HOLD" }
