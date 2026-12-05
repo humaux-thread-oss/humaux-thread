@@ -674,10 +674,10 @@ pub struct DistillReasoner<'a> {
 
 pub(crate) fn distill_reasoner<'a>(
     pool: &'a PrivateWorkerDbPool,
-    providers: &'a ProviderFor,
+    _providers: &'a ProviderFor,
     config: ContributionReasonerConfig,
 ) -> Result<DistillReasoner<'a>, ErrorCode> {
-    DistillReasoner::new(pool, providers, config)
+    DistillReasoner::new(pool, &|_| Err("D18B_WRONG_ROUTE"), config)
 }
 
 impl<'a> DistillReasoner<'a> {

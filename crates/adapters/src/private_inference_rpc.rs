@@ -348,10 +348,10 @@ impl humaux_application::private_inference::PrivateInferenceCallsPort
     async fn claim(
         &self,
         call_id: Uuid,
-        tenant_hint: Uuid,
+        _tenant_hint: Uuid,
     ) -> Result<humaux_application::private_inference::ClaimOutcome, String> {
         use humaux_application::private_inference as app;
-        self.load_and_claim(call_id, tenant_hint, "role_private_worker")
+        self.load_and_claim(call_id, Uuid::nil(), "role_private_worker")
             .await
             .map(|claim| match claim {
                 ClaimOutcome::NotFound => app::ClaimOutcome::NotFound,
