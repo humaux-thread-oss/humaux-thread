@@ -19060,6 +19060,14 @@ why: worker query embedding port
 modules naming it:
 - `retrieval-provider::adapters`
 
+### humaux-retrieval-provider → `humaux-contracts` (normal)
+why: embedding model registration and live smoke credential configuration
+
+modules naming it:
+- `retrieval-provider::adapters`
+- `retrieval-provider::tests::dashscope_live_smoke`
+- `tests`
+
 ### humaux-retrieval-provider → `async-trait` (normal)
 why: object-safe async provider traits (EmbeddingProvider/RerankProvider)
 
@@ -19124,13 +19132,6 @@ why: async executor to drive #[async_trait] provider methods from #[test] fns
 modules naming it:
 - `retrieval-provider::adapters`
 - `retrieval-provider::tests::contract_tests`
-- `retrieval-provider::tests::dashscope_live_smoke`
-- `tests`
-
-### humaux-retrieval-provider → `humaux-contracts` (dev)
-why: config_registry::read_env_var for the DASHSCOPE_API_KEY key-present gate
-
-modules naming it:
 - `retrieval-provider::tests::dashscope_live_smoke`
 - `tests`
 
