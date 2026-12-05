@@ -27,8 +27,7 @@ pub(crate) async fn connect_pool(
     };
     let settings = humaux_adapters::postgres::load_pool_settings(raw.as_deref())?;
     // dep: PostgreSQL(role_admin) — sized read-only pool; role identity checked before use
-    let connect = factory(dsn, &settings);
-    connect.await.map_err(|e| e.to_string())
+    factory(dsn, &settings).await.map_err(|e| e.to_string())
 }
 
 /// §1.14: the canonical mechanism registry lives in the specification.
