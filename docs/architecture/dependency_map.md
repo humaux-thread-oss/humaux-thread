@@ -15561,6 +15561,7 @@ executed by:
 - `admin::tests::probes`
 - `billing-worker::tests::process`
 - `consolidation-worker::tests::consolidation_hop_e2e`
+- `consolidation-worker::tests::exit_codes`
 - `gateway::tests::billing_webhook`
 - `gateway::tests::coordinate_task`
 - `gateway::tests::cross_tenant_canary`
@@ -21578,6 +21579,7 @@ default run:
 db-bound (default run): no
 
 services (computed):
+- PostgreSQL
 - subprocess
 
 default run:
