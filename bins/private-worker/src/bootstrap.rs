@@ -1,6 +1,6 @@
 //! `private-worker::bootstrap` — Adapter construction and direct delegation for consumer ports (ADR-0130 D2).
-//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-telemetry, uuid]; services=[PostgreSQL(role_private_worker)]; env=[]; modules=[adapters::attribution_repo, adapters::byok::ssrf, adapters::consolidation_reasoner, adapters::contribution_execution_repo, adapters::contribution_reasoner, adapters::disclosure, adapters::distill_repo, adapters::jobs, adapters::postgres, adapters::private_inference_rpc, adapters::structured_reasoning, application::consolidate, application::contribution_execution, application::distill_execution, application::private_inference, application::private_reasoning, domain::authority, domain::error, humaux-private-worker, private-worker::route_providers, telemetry::metrics]
-//! Called-by: [private-worker::inference_rpc, private-worker::main, private-worker::route_providers, tests]
+//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-telemetry, uuid]; services=[PostgreSQL(role_private_worker)]; env=[]; modules=[adapters::attribution_repo, adapters::byok::ssrf, adapters::consolidation_reasoner, adapters::contribution_execution_repo, adapters::contribution_reasoner, adapters::disclosure, adapters::distill_repo, adapters::jobs, adapters::postgres, adapters::private_inference_rpc, adapters::structured_reasoning, application::consolidate, application::contribution_execution, application::distill_execution, application::private_inference, application::private_reasoning, domain::authority, domain::error, humaux-private-worker, private-worker::distill, private-worker::route_providers, telemetry::metrics]
+//! Called-by: [private-worker::inference_rpc, private-worker::main, tests]
 //! Invariants: [no processing loop or business decisions; health observation is best effort and never changes settlement]
 //! Spec: ADR-0130 D2; ADR-0060 E3
 
@@ -15,9 +15,10 @@ use humaux_adapters::{
     contribution_execution_repo::ContributionExecutionRepoError,
     contribution_reasoner::ClaimedContributionAdapter,
     disclosure::DeletionCapability,
+    distill_repo::{DistillRuntime, DistillRuntimeFactory},
     jobs::JobsError,
     postgres::PrivateWorkerDbPool,
-    private_inference_rpc::PrivateWorkerInferenceCalls,
+    private_inference_rpc::{PRIVATE_INFERENCE_CALLS_FACTORY, PrivateInferenceCallsFactory},
     structured_reasoning::{ContributionReasonerConfig, ProviderFor, ReasoningAdmissionLocator},
 };
 use humaux_application::consolidate::{
@@ -35,7 +36,7 @@ use humaux_application::private_reasoning::{
 use humaux_domain::{authority::AuthorityClass, error::ErrorCode};
 use humaux_telemetry::metrics::private_worker_counters;
 
-use crate::route_providers::{self, RouteProviders};
+use crate::route_providers::RouteProviders;
 use uuid::Uuid;
 
 /// Failure of a bounded contribution run, preserving the claim and execution error classes.
@@ -177,6 +178,8 @@ pub fn admitted_providers(routes: RouteProviders) -> Box<ProviderFor> {
 /// Shared private inference resources for the RPC and Distill modes.
 pub struct InferenceRuntime {
     calls: Arc<PrivateWorkerDbPool>,
+    calls_factory: PrivateInferenceCallsFactory,
+    distill_factory: DistillRuntimeFactory<humaux_adapters::attribution_repo::AttributionLadder>,
     config: Arc<ContributionReasonerConfig>,
     /// ADR-0060 D-E: resolve the admitted route without any provider identity from the wire.
     pub providers: Arc<ProviderFor>,
@@ -208,6 +211,8 @@ impl InferenceRuntime {
         });
         Self {
             calls,
+            calls_factory: PRIVATE_INFERENCE_CALLS_FACTORY,
+            distill_factory: DistillRuntime::FACTORY,
             config,
             providers,
             health_renew_seconds,
@@ -216,12 +221,10 @@ impl InferenceRuntime {
         }
     }
 
-    /// Claim and finish through the application lifecycle port.
     pub(crate) fn calls(&self) -> impl PrivateInferenceCallsPort + '_ {
-        PrivateWorkerInferenceCalls::new(&self.calls)
+        (self.calls_factory)(&self.calls)
     }
 
-    /// Bind the Distill process to its outbound capabilities.
     pub fn distill_runtime<'a>(
         &'a self,
         dispatch: &'a DistillDispatchConfig,
@@ -232,11 +235,16 @@ impl InferenceRuntime {
         >,
         ErrorCode,
     > {
-        route_providers::distill_runtime(
+        (self.distill_factory)(
             &self.calls,
             &*self.providers,
             clone_config(&self.config),
             dispatch,
+            humaux_adapters::attribution_repo::AttributionLadder,
+            crate::distill::candidate_ttl_seconds,
+            |pool, tenant, call, rejected, seconds| {
+                Box::pin(observe_route_health(pool, tenant, call, rejected, seconds))
+            },
         )
     }
 }

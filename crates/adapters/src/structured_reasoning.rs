@@ -1,6 +1,6 @@
 //! `adapters::structured_reasoning` — Route admission contract and execution helpers for private structured provider calls.
 //! Depends-on: crates=[humaux-application, humaux-domain, serde_json, sqlx, uuid]; services=[]; env=[]; modules=[adapters::byok, adapters::disclosure, adapters::model_call_ledger, application::private_reasoning, domain::egress, domain::error, domain::ids, domain::ledger, domain::reasoning_types]
-//! Called-by: [adapters::consolidation_reasoner, adapters::contribution_entry_repo, adapters::contribution_reasoner, adapters::distill_reasoner, adapters::reasoning_route_admission, private-worker::bootstrap, private-worker::route_providers]
+//! Called-by: [adapters::consolidation_reasoner, adapters::contribution_entry_repo, adapters::contribution_reasoner, adapters::distill_reasoner, adapters::distill_repo, adapters::reasoning_route_admission, private-worker::bootstrap, private-worker::route_providers]
 //! Invariants: [only a matching admitted profile may dispatch; failure lines carry static classes]
 //! Spec: §11.2; §11.8; ADR-0060 D-B
 

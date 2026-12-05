@@ -1,8 +1,8 @@
 //! `adapters::distill_repo` — SQL half of the Distill hop (ADR-0016), through [`PrivateWorkerDbPool`] only: take the
 //!   one `EVIDENCE_ACCEPTED` outbox row of a claimed `DERIVED_DISTILL` job (ADR-0058), load that Evidence, record the
 //!   §16.1.1 processing run, insert the authorized memories, settle the job and its outbox row together.
-//! Depends-on: crates=[async-trait, hex, humaux-application, humaux-domain, humaux-projection, serde_json, sha2, sqlx, time]; services=[PostgreSQL(any) r=[control.memberships, ops.jobs, ops.outbox, private.events, private.evidence_affects, private.evidence_objects, private.identity_note_materializations, projection.stream_log] w=[private.distill_candidates, private.processing_runs] x=[control.current_reasoning_route_binding, private.distill_output_live, private.lock_publish_source]]; env=[CARGO_MANIFEST_DIR]; modules=[adapters::affect_repo, adapters::confirm_token_repo, adapters::derived_job_lease, adapters::distill_reasoner, adapters::memory_repo, adapters::outbox_repo, adapters::postgres, adapters::quota_repo, adapters::remember, adapters::request_guard_repo, adapters::retrieve, adapters::stream_repo, adapters::subject_repo, application::confirm, application::consolidate, application::distill, application::distill_execution, application::private_reasoning, domain::audit, domain::authority, domain::confirm, domain::error, domain::evidence, domain::identity, domain::ids, domain::memory, domain::policy, domain::subject, projection::fingerprint, projection::stream]
-//! Called-by: [adapters::context_repo, adapters::distill_reasoner, adapters::jobs, gateway::bootstrap, private-worker::bootstrap, private-worker::route_providers, tests]
+//! Depends-on: crates=[async-trait, hex, humaux-application, humaux-domain, humaux-projection, serde_json, sha2, sqlx, time]; services=[PostgreSQL(any) r=[control.memberships, ops.jobs, ops.outbox, private.events, private.evidence_affects, private.evidence_objects, private.identity_note_materializations, projection.stream_log] w=[private.distill_candidates, private.processing_runs] x=[control.current_reasoning_route_binding, private.distill_output_live, private.lock_publish_source]]; env=[CARGO_MANIFEST_DIR]; modules=[adapters::affect_repo, adapters::confirm_token_repo, adapters::derived_job_lease, adapters::distill_reasoner, adapters::memory_repo, adapters::outbox_repo, adapters::postgres, adapters::quota_repo, adapters::reasoning_route_admission, adapters::remember, adapters::request_guard_repo, adapters::retrieve, adapters::stream_repo, adapters::structured_reasoning, adapters::subject_repo, application::confirm, application::consolidate, application::distill, application::distill_execution, application::private_reasoning, domain::audit, domain::authority, domain::confirm, domain::error, domain::evidence, domain::identity, domain::ids, domain::memory, domain::policy, domain::subject, projection::fingerprint, projection::stream]
+//! Called-by: [adapters::context_repo, adapters::distill_reasoner, adapters::jobs, gateway::bootstrap, private-worker::bootstrap, tests]
 //! Invariants: [memories, run completion, the job settle and the outbox flip commit in ONE transaction whose first
 //!   statement is the job's generation-fenced finish (ADR-0058 D-E), so a superseded worker's inserts roll back; a job
 //!   only ever takes the outbox row of its own Evidence; every read runs under role_private_worker grants + RLS with the acting
@@ -1536,7 +1536,38 @@ pub type DistillHealthObserver =
         bool,
         i64,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'p>>;
-/// Concrete Distill capabilities assembled only by bins and test fixtures.
+
+pub type DistillRuntimeFactory<A> = for<'a> fn(
+    &'a PrivateWorkerDbPool,
+    &'a crate::reasoning_route_admission::ProviderFor,
+    crate::structured_reasoning::ContributionReasonerConfig,
+    &'a execution::DistillDispatchConfig,
+    A,
+    fn() -> Result<i64, ErrorCode>,
+    DistillHealthObserver,
+) -> Result<DistillRuntime<'a, A>, ErrorCode>;
+
+fn distill_runtime<'a, A: memory_repo::MemoryAttribution + Copy>(
+    pool: &'a PrivateWorkerDbPool,
+    providers: &'a crate::reasoning_route_admission::ProviderFor,
+    config: crate::structured_reasoning::ContributionReasonerConfig,
+    dispatch: &'a execution::DistillDispatchConfig,
+    attribution: A,
+    candidate_ttl: fn() -> Result<i64, ErrorCode>,
+    health_observer: DistillHealthObserver,
+) -> Result<DistillRuntime<'a, A>, ErrorCode> {
+    let reasoner = crate::distill_reasoner::distill_reasoner(pool, providers, config)?;
+    Ok(DistillRuntime::new(
+        pool,
+        reasoner,
+        dispatch,
+        attribution,
+        candidate_ttl,
+        health_observer,
+    ))
+}
+
+/// Distill capabilities for the claimed-job dispatcher.
 pub struct DistillRuntime<'a, A> {
     pub(crate) pool: &'a PrivateWorkerDbPool,
     pub(crate) reasoner: crate::distill_reasoner::DistillReasoner<'a>,
@@ -1546,6 +1577,8 @@ pub struct DistillRuntime<'a, A> {
     pub(crate) health_observer: DistillHealthObserver,
 }
 impl<'a, A: memory_repo::MemoryAttribution + Copy> DistillRuntime<'a, A> {
+    pub const FACTORY: DistillRuntimeFactory<A> = distill_runtime;
+
     /// Bind the existing provider instance, pool and same-transaction attribution hook.
     pub fn new(
         pool: &'a PrivateWorkerDbPool,
