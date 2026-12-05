@@ -38,7 +38,7 @@ groups:
           severity: critical
 
       - alert: KnowledgeExportStale
-        expr: time() - knowledge_export_last_verified_timestamp_seconds > 93600
+        expr: time() - knowledge_export_last_verified_timestamp_seconds > (26 * 60 * 60)
         labels:
           severity: critical
 
