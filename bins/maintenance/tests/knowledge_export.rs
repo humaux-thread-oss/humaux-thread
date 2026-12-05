@@ -898,6 +898,7 @@ require_output() {
 }
 
 (
+    umask 022
     dr_failures=0
     dr_assert() {
         local name=$1

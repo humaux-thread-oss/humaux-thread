@@ -34,11 +34,19 @@ struct Config {
     recovery_deployment: Uuid,
     inventory_signer: String,
     cutover_signer: String,
+    retirement: Option<RetirementAuthority>,
     compose_json: PathBuf,
     running_evidence: PathBuf,
     project: String,
     release: String,
     metrics_addr: Option<SocketAddr>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RetirementAuthority {
+    registry: String,
+    signer: String,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -144,37 +152,43 @@ fn capture(cfg: &Config, slot: u64) -> Result<Pending> {
 }
 
 fn publish(cfg: &Config, pending: &Pending, approval: &Approval) -> Result<Output> {
-    export::publish(
-        &args(&[
-            "backup",
-            "publish",
-            "--output-root",
-            &cfg.output_root.to_string_lossy(),
-            "--candidate",
-            &cfg.output_root
-                .join(format!("{}-candidate", pending.generation))
-                .to_string_lossy(),
-            "--manifest-pin",
-            &approval.manifest_sha256,
-            "--restricted-authority",
-            &cfg.publish_authority,
-            "--identity-source-socket",
-            &cfg.socket,
-            "--identity-source-database",
-            &cfg.database,
-            "--recovery-registry",
-            &cfg.recovery_registry,
-            "--recovery-deployment",
-            &cfg.recovery_deployment.to_string(),
-            "--recovery-epoch",
-            &approval.recovery_epoch.to_string(),
-            "--inventory-signer",
-            &cfg.inventory_signer,
-            "--cutover-signer",
-            &cfg.cutover_signer,
-        ]),
-        false,
-    )
+    let mut publish = args(&[
+        "backup",
+        "publish",
+        "--output-root",
+        &cfg.output_root.to_string_lossy(),
+        "--candidate",
+        &cfg.output_root
+            .join(format!("{}-candidate", pending.generation))
+            .to_string_lossy(),
+        "--manifest-pin",
+        &approval.manifest_sha256,
+        "--restricted-authority",
+        &cfg.publish_authority,
+        "--identity-source-socket",
+        &cfg.socket,
+        "--identity-source-database",
+        &cfg.database,
+        "--recovery-registry",
+        &cfg.recovery_registry,
+        "--recovery-deployment",
+        &cfg.recovery_deployment.to_string(),
+        "--recovery-epoch",
+        &approval.recovery_epoch.to_string(),
+        "--inventory-signer",
+        &cfg.inventory_signer,
+        "--cutover-signer",
+        &cfg.cutover_signer,
+    ]);
+    if let Some(authority) = &cfg.retirement {
+        publish.0.extend([
+            "--retirement-registry".to_owned(),
+            authority.registry.clone(),
+            "--retirement-signer".to_owned(),
+            authority.signer.clone(),
+        ]);
+    }
+    export::publish(&publish, false)
 }
 
 fn export_due(

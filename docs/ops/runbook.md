@@ -1972,6 +1972,9 @@ At 00:30 UTC the scheduler captures one candidate, persists its generation under
 `recovery_epoch`. The independently signed registry and candidate-specific
 decrypt grant must cover that generation before the existing publication door
 can update `VERIFIED` and `current`. A missing or mismatched handoff emits HOLD.
+For a source with confirmed evidence-closure requests, configure `retirement`
+with the DR-01 `registry` and `signer` paths. The signed retirement proof remains
+required by the publication door.
 Keep the schedule directory on the same volume across restarts. Its directory
 lock serializes residents across the same export root. A restart resumes the
 pending generation and skips a completed window. The last verified metric uses
