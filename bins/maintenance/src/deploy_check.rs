@@ -2358,7 +2358,19 @@ mod tests {
         ] {
             pool_sites(&root, &root.join(process).join("src"), &mut sites);
         }
-        let (_, drill_factory) = include_str!("../../../crates/adapters/src/postgres.rs")
+        let postgres = include_str!("../../../crates/adapters/src/postgres.rs");
+        let (_, admin_factory) = postgres
+            .split_once("fn admin_pool<")
+            .expect("admin pool factory");
+        let (admin_factory, _) = admin_factory
+            .split_once("\n}\n")
+            .expect("end of admin pool factory");
+        let admin_factory_site = "../crates/adapters/src/postgres.rs::admin_pool";
+        sites.insert(
+            admin_factory_site.to_owned(),
+            pool_site_count(admin_factory),
+        );
+        let (_, drill_factory) = postgres
             .split_once("DrillPoolConnector for PgDrillPoolConnector")
             .expect("restore drill pool implementation");
         let (drill_factory, _) = drill_factory
@@ -2385,7 +2397,8 @@ mod tests {
             sites,
             BTreeMap::from(
                 [
-                    ("admin/src/mechanism.rs", 3),
+                    (admin_factory_site, 1),
+                    ("admin/src/mechanism.rs", 2),
                     ("admin/src/probe.rs", 1),
                     ("consolidation-worker/src/bootstrap.rs", 4),
                     (consolidation_factory_site, 1),

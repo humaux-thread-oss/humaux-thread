@@ -1,5 +1,5 @@
 //! `admin::probe` — `humaux-admin q <name>`: the §4.4 instant probe catalog (8 Readings, 3 typed refusals).
-//! Depends-on: crates=[humaux-application, humaux-domain, serde_json, sha2, time, tokio]; services=[PostgreSQL(role_admin)
+//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, serde_json, sha2, time, tokio]; services=[PostgreSQL(role_admin)
 //!   x=[ops.admin_probe_snapshot]]; env=[CARGO_PKG_NAME, CARGO_PKG_VERSION, HUMAUX_ADMIN_PG_DSN,
 //!   HUMAUX_BUILD_GIT_SHA, HUMAUX_BUILD_TIME]; modules=[application::health, admin::mechanism, admin::cell_resources,
 //!   admin::ops_status, admin::tls_expiry]
@@ -223,7 +223,7 @@ fn missing_object(name: &str) -> String {
 }
 
 /// One `ops.admin_probe_snapshot()` read as `role_admin` (`HUMAUX_ADMIN_PG_DSN`).
-fn admin_sample() -> Result<AdminProbeSample, String> {
+fn admin_sample(factory: crate::mechanism::AdminPoolFactory) -> Result<AdminProbeSample, String> {
     let dsn = std::env::var("HUMAUX_ADMIN_PG_DSN").map_err(|_| {
         "HUMAUX_ADMIN_PG_DSN (a role_admin login; required for this probe)".to_owned()
     })?;
@@ -233,7 +233,7 @@ fn admin_sample() -> Result<AdminProbeSample, String> {
         .map_err(|e| format!("a tokio runtime: {e}"))?;
     runtime.block_on(async {
         // dep: PostgreSQL(role_admin) — opens the read-only role_admin pool
-        let pool = crate::mechanism::connect_pool(&dsn)
+        let pool = crate::mechanism::connect_pool(&dsn, factory)
             .await
             .map_err(|e| format!("PostgreSQL as role_admin (HUMAUX_ADMIN_PG_DSN): {e}"))?;
         // dep: PostgreSQL(role_admin) — ops.admin_probe_snapshot(), the 0210 aggregate definer, via application::health
@@ -296,10 +296,10 @@ fn from_admin_sample(name: &str, s: &AdminProbeSample) -> ProbeOutcome {
 }
 
 /// One probe's result. `cell.resources` renders its own envelope and is dispatched in [`run`].
-pub(crate) fn outcome(name: &str) -> ProbeOutcome {
+pub(crate) fn outcome(name: &str, factory: crate::mechanism::AdminPoolFactory) -> ProbeOutcome {
     match name {
         "deploy.binary" => deploy_binary(),
-        "stream.watermark" | "outbox.backlog" | "jobs.stuck" => match admin_sample() {
+        "stream.watermark" | "outbox.backlog" | "jobs.stuck" => match admin_sample(factory) {
             Ok(sample) => from_admin_sample(name, &sample),
             Err(missing) => ProbeOutcome::MissingObject(missing),
         },
@@ -342,7 +342,7 @@ fn render(name: &str, outcome: ProbeOutcome) -> i32 {
 }
 
 /// Runs one probe; returns the process exit code (0 Reading, 1 MissingObject, 2 usage).
-pub fn run(name: &str, args: &[String]) -> i32 {
+pub fn run(name: &str, args: &[String], factory: crate::mechanism::AdminPoolFactory) -> i32 {
     // ADR-0061 D-J: the `--arg k=v` slot takes no key in this catalog version, so any argument is a usage error.
     if let Some(arg) = args.first() {
         eprintln!(
@@ -362,12 +362,13 @@ pub fn run(name: &str, args: &[String]) -> i32 {
     if name == "cell.resources" {
         return crate::cell_resources::run();
     }
-    render(name, outcome(name))
+    render(name, outcome(name, factory))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use humaux_adapters::postgres::ADMIN_POOL_FACTORY;
 
     /// §4.4 坑5: an empty denominator is never a Reading. Fault: let [`reading`] build a Reading at
     /// `scanned_n == 0` ⇒ red.
@@ -560,7 +561,14 @@ mod tests {
     /// The `--arg` slot takes no key yet: any argument is a usage error (exit 2), not a silently ignored flag.
     #[test]
     fn an_argument_is_a_usage_error() {
-        assert_eq!(run("deploy.binary", &["--arg".into(), "k=v".into()]), 2);
+        assert_eq!(
+            run(
+                "deploy.binary",
+                &["--arg".into(), "k=v".into()],
+                ADMIN_POOL_FACTORY
+            ),
+            2
+        );
     }
 
     /// placeholder-detection：未接线的探针**必须**点名它缺的对象，不许悄悄变成一个读数。
@@ -573,7 +581,7 @@ mod tests {
             if WIRED_PROBES.contains(&name) {
                 continue;
             }
-            let ProbeOutcome::MissingObject(reason) = outcome(name) else {
+            let ProbeOutcome::MissingObject(reason) = outcome(name, ADMIN_POOL_FACTORY) else {
                 panic!(
                     "{name} 未在 WIRED_PROBES 中却给出了读数——够不到的对象不许压成读数（§4.4 坑5）"
                 );
@@ -597,7 +605,7 @@ mod tests {
     /// 目录外的名字是「不在目录里」这一种失败，不是读数。
     #[test]
     fn a_name_outside_the_catalog_never_renders_an_envelope() {
-        assert_ne!(run("not.a.probe", &[]), 0);
+        assert_ne!(run("not.a.probe", &[], ADMIN_POOL_FACTORY), 0);
     }
 
     /// `deploy.binary` 的 `Reading` 臂——`WIRED_PROBES` 让两条目录级测试跳过它，此前它一行
@@ -647,7 +655,7 @@ mod tests {
     fn this_build_burned_in_a_sha_when_it_had_a_checkout_to_read() {
         match (
             option_env!("HUMAUX_BUILD_GIT_SHA"),
-            outcome("deploy.binary"),
+            outcome("deploy.binary", ADMIN_POOL_FACTORY),
         ) {
             (Some(sha), ProbeOutcome::Reading { detail, .. }) if !sha.trim().is_empty() => {
                 assert_eq!(detail["git_sha"], sha);
