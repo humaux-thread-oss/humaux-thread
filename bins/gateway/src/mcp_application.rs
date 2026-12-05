@@ -1,5 +1,5 @@
 //! `gateway::mcp_application` — Gateway implementation of the native MCP application port.
-//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-protocol, humaux-retrieval, humaux-telemetry, humaux-testkit, postgres, serde, serde_json, time, tokio, uuid]; services=[PostgreSQL(role_gateway) r=[private.memory_records] w=[control.w2_test_request_intervals] x=[private.publish_continuity_facet, private.register_continuity_project], HTTP(gateway)]; env=[HUMAUX_CONTINUITY_DIRECT_PREAUTH_SAME_KEY, HUMAUX_CONTINUITY_W2_BARRIER_RUN_ID, HUMAUX_CONTINUITY_W2_BARRIER_SIDE]; modules=[application::bearer, application::confirm, application::continuity, application::coordination, application::distill, application::lifecycle_execution, application::recall_read, application::remember, contracts::retrieval_config, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::coordination, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::note, domain::source, domain::subject, gateway::bootstrap, gateway::context, gateway::continuity, gateway::guard, gateway::memory, gateway::recall, gateway::remember, protocol::mcp, protocol::mcp_catalog, retrieval::envelope, telemetry::metrics]
+//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-protocol, humaux-retrieval, humaux-telemetry, humaux-testkit, postgres, serde, serde_json, sha2, time, tokio, uuid]; services=[PostgreSQL(role_gateway) r=[private.memory_records] w=[control.w2_test_request_intervals] x=[private.publish_continuity_facet, private.register_continuity_project], HTTP(gateway)]; env=[HUMAUX_CONTINUITY_DIRECT_PREAUTH_SAME_KEY, HUMAUX_CONTINUITY_W2_BARRIER_RUN_ID, HUMAUX_CONTINUITY_W2_BARRIER_SIDE]; modules=[application::bearer, application::confirm, application::continuity, application::coordination, application::distill, application::lifecycle_execution, application::recall_read, application::remember, contracts::retrieval_config, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::coordination, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::note, domain::source, domain::subject, gateway::bootstrap, gateway::context, gateway::continuity, gateway::guard, gateway::memory, gateway::recall, gateway::remember, protocol::mcp, protocol::mcp_catalog, retrieval::envelope, telemetry::metrics]
 //! Called-by: [gateway::bootstrap, tests]
 //! Invariants: [no path mints and accepts in one call; the canonical catalog validates wire arguments before dispatch runs; a valid contract with no local implementation is denied by GatewayGuard, never silently no-op'd]
 //! Spec: Baseline §33.10; §34.0.1; §78.1; ADR-0030; ADR-0031
@@ -3043,6 +3043,8 @@ impl GatewayMcpApplication {
                             )
                             .await?;
                         occurrences.truncate(debit.items as usize);
+                        #[cfg(feature = "host-e2e-lookup")]
+                        pending.record_witness(&request, &claim, debit);
                     }
                     Ok(pending)
                 })
@@ -3089,6 +3091,8 @@ impl GatewayMcpApplication {
                     Ok(PendingLookupPublication {
                         claim,
                         value: json!({"items": items}),
+                        #[cfg(feature = "host-e2e-lookup")]
+                        witness: None,
                     })
                 },
                 Some(publish),
@@ -3098,7 +3102,15 @@ impl GatewayMcpApplication {
             return Err(ErrorCode::DependencyUnavailable);
         }
         validate_experience_lookup_output(&pending.value)?;
-        output(pending.value)
+        let output = output(pending.value)?;
+        #[cfg(feature = "host-e2e-lookup")]
+        if let Some(mut witness) = pending.witness {
+            use sha2::{Digest, Sha256};
+            witness["result_sha256"] = json!(hex::encode(Sha256::digest(output.text.as_bytes())));
+            witness["published_unix_ns"] = json!(OffsetDateTime::now_utc().unix_timestamp_nanos());
+            eprintln!("host_lookup_publication {witness}");
+        }
+        Ok(output)
     }
 
     async fn recall_search(
@@ -3228,6 +3240,15 @@ impl McpApplication for GatewayMcpApplication {
         tool: ToolName,
         arguments: McpToolArguments<'_>,
     ) -> Result<ToolOutput, ErrorCode> {
+        #[cfg(feature = "host-e2e-lookup")]
+        if tool == ToolName::ExperienceLookup {
+            let budget = ExperienceLookupBudget::resolve(&std::collections::BTreeMap::from([(
+                "experience_lookup.budget.max_tokens".to_owned(),
+                "1024".to_owned(),
+            )]))
+            .map_err(|_| ErrorCode::Internal)?;
+            return self.experience_lookup(context, arguments, &budget).await;
+        }
         let (operation, raw_arguments, value) = self.validated(tool, arguments)?;
         match operation.operation_key() {
             "remember.put" => {
@@ -3947,6 +3968,32 @@ fn rfc3339(at: OffsetDateTime) -> Result<String, ErrorCode> {
 struct PendingLookupPublication {
     claim: Option<LookupPublicationClaim>,
     value: Value,
+    #[cfg(feature = "host-e2e-lookup")]
+    witness: Option<Value>,
+}
+
+#[cfg(feature = "host-e2e-lookup")]
+impl PendingLookupPublication {
+    fn record_witness(
+        &mut self,
+        request: &AuthorizedRequest,
+        claim: &LookupPublicationClaim,
+        usage: LookupUsage,
+    ) {
+        if usage.items != 0 {
+            self.witness = Some(json!({
+                "request_id": request.request_id(),
+                "task": claim.task.0,
+                "task_run": claim.run.0,
+                "fence": claim.fence.0,
+                "authorization_epoch": request.authorization_epoch(),
+                "project_version": claim.project_version,
+                "binding_version": claim.binding_version,
+                "server_token_bound": usage.tokens,
+                "items": usage.items,
+            }));
+        }
+    }
 }
 
 fn lookup_token_bound(bytes: &[u8], budget: &ExperienceLookupBudget) -> Option<u32> {

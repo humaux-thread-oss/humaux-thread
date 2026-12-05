@@ -234,6 +234,18 @@ def unique_fields(pairs):
     return fields
 
 
+def lookup_tool_frames(request, path, mode):
+    if mode == "native" and path == RESPONSES:
+        field, key, value = "input", "type", "function_call_output"
+    elif mode == "header" and path == CHAT:
+        field, key, value = "messages", "role", "tool"
+    else:
+        return []
+    frames = request.get(field)
+    return [frame for frame in frames
+            if isinstance(frame, dict) and frame.get(key) == value] if isinstance(frames, list) else []
+
+
 def startup_delivery(receipts, request, received_at, *, protocol=None):
     if not isinstance(request, dict):
         return {"status": "unknown_hook"}
@@ -342,7 +354,7 @@ def chat(model, text, tool, stream, turn):
     deltas = [{"role": "assistant"}, {"content": text}]
     finish = "stop"
     if tool:
-        call = {"id": f"call_{turn}", "type": "function", "function": {
+        call = {"id": tool.get("call_id", f"call_{turn}"), "type": "function", "function": {
             "name": tool["name"], "arguments": json.dumps(tool["arguments"]),
         }}
         message.update(content=None, tool_calls=[call])
@@ -370,7 +382,8 @@ def responses(model, text, tool, stream, turn):
             "status": "completed", "content": [part]}
     if tool:
         item = {"id": f"fc_{turn}", "type": "function_call", "status": "completed",
-                "call_id": f"call_{turn}", "name": tool["name"], "arguments": json.dumps(tool["arguments"])}
+                "call_id": tool.get("call_id", f"call_{turn}"),
+                "name": tool["name"], "arguments": json.dumps(tool["arguments"])}
         if "namespace" in tool:
             item["namespace"] = tool["namespace"]
     response = {
@@ -481,6 +494,9 @@ def encode_stream(events):
 
 class Recorder(HTTPServer):
     def __init__(self, port, evidence, scenario, startup_receipts=None, *, bind_host=None):
+        lookup = scenario.get("lookup_witness")
+        if (lookup == "header" and bind_host is None) or (lookup == "native" and bind_host is not None):
+            raise ValueError("Lookup witness mode does not match the recorder binding")
         if bind_host is not None:
             info = startup_receipts.parent.stat() if startup_receipts is not None else None
             if (bind_host not in HEADER_BINDINGS or info is None
@@ -538,6 +554,13 @@ class Handler(BaseHTTPRequestHandler):
             "headers": [(name, value) for name, value in self.headers.raw_items()
                         if name.lower() not in CREDENTIAL_HEADERS | BIND_HEADERS],
         }
+        lookup = self.server.scenario.get("lookup_witness")
+        if lookup and turn is not None and request is not None and request.get("model") == "gpt-oss-20b":
+            metadata["lookup_witness"] = {
+                "mode": lookup,
+                "model": request["model"],
+                "frames": lookup_tool_frames(request, target.path, lookup),
+            }
         if self.server.bind_host is not None:
             name = HEADER_BINDINGS[self.server.bind_host]["bind_header"]["name"]
             headers = [hashlib.sha256(value.encode("latin-1")).hexdigest()
@@ -633,6 +656,15 @@ class Handler(BaseHTTPRequestHandler):
             if tool is None:
                 self.send_error(422, "Scenario tool missing from first model request")
                 return
+            if scenario.get("lookup_witness"):
+                if request["model"] != "gpt-oss-20b":
+                    self.send_error(422, "Lookup witness model differs")
+                    return
+                call = {"call_id": f"call_{uuid4().hex}", "wire_name": scenario["tool"]["name"]}
+                (self.server.evidence / "lookup-call.json").write_text(
+                    json.dumps(call) + "\n", encoding="utf-8",
+                )
+                tool = {**tool, "call_id": call["call_id"]}
         if gemini:
             if turn == 2 and scenario.get("tool"):
                 witness = HOSTS.get(scenario.get("host"), {}).get("witness", {})
@@ -673,6 +705,11 @@ def read_scenario(path):
         or not isinstance(tool.get("arguments"), dict)
     ):
         raise ValueError("Scenario tool requires a wire name and an arguments object")
+    if "lookup_witness" in scenario and (
+        scenario["lookup_witness"] not in ("native", "header")
+        or tool is None or not tool["name"].endswith("experience_lookup")
+    ):
+        raise ValueError("Lookup witness requires a native or header scenario for experience_lookup")
     return scenario
 
 

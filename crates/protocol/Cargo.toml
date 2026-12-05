@@ -11,6 +11,9 @@ edition = "core"
 [lints]
 workspace = true
 
+[features]
+host-e2e-lookup = []
+
 [dependencies]
 # why: domain ErrorCode/DegradeCode mapping and error types; used-by: [protocol::error_map, protocol::mcp, protocol::mcp_catalog, protocol::page, tests]
 humaux-domain = { version = "0.1.0", path = "../domain" }

@@ -596,6 +596,8 @@ impl GatewayBootstrap {
     /// Guard/application/adapter chain. No caller can inject an alternate pool
     /// or a per-request write policy.
     pub async fn build(self) -> Result<GatewayRuntime, BootstrapError> {
+        #[cfg(feature = "host-e2e-lookup")]
+        self.require_lookup_witness_rig()?;
         declare_stages();
         // ADR-0059 D-G: the one production install, before the pool, the guard and the listener.
         install_token_keys(self.token_keys).map_err(|_| {
@@ -621,6 +623,8 @@ impl GatewayBootstrap {
             |_| BootstrapError::new("canonical MCP catalog", "invalid embedded contract");
         let catalog = CanonicalCatalog::load().map_err(invalid_catalog)?;
         let advertised = catalog.trusted_catalog().map_err(invalid_catalog)?;
+        #[cfg(feature = "host-e2e-lookup")]
+        let advertised = advertised.with_lookup_witness().map_err(invalid_catalog)?;
         let positive_duration = |key| move |_| BootstrapError::new(key, "must be positive seconds");
         let mut application = GatewayMcpApplication::new_wired(
             catalog,
@@ -688,6 +692,24 @@ impl GatewayBootstrap {
             oauth_http: self.oauth_http,
             billing_webhook: self.billing_webhook,
         })
+    }
+
+    #[cfg(feature = "host-e2e-lookup")]
+    fn require_lookup_witness_rig(&self) -> Result<(), BootstrapError> {
+        let issuer = self.oauth_http.as_ref().map(|oauth| oauth.issuer.as_str());
+        let db = self
+            .pg_dsn
+            .rsplit_once('@')
+            .map(|(_, destination)| destination);
+        if issuer != Some("http://127.0.0.1:18171")
+            || db != Some("127.0.0.1:5432/humaux_thread_host_e2e")
+        {
+            return Err(BootstrapError::new(
+                "host-e2e-lookup",
+                "requires the isolated Host E2E rig",
+            ));
+        }
+        Ok(())
     }
 
     fn from_raw(raw: BTreeMap<String, String>) -> Result<Self, BootstrapError> {

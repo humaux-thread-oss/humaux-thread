@@ -8,6 +8,9 @@ publish.workspace = true
 [package.metadata.humaux]
 edition = "core"
 
+[features]
+host-e2e-lookup = ["humaux-protocol/host-e2e-lookup"]
+
 [dependencies]
 # why: typed PG pools, repositories and wire adapters this package drives; used-by: [gateway::auth, gateway::bootstrap, gateway::mcp_application, gateway::retrieval_embedding_client, tests]
 humaux-adapters = { path = "../../crates/adapters" }
@@ -41,7 +44,7 @@ axum = "0.8"
 serde = { version = "1", features = ["derive"] }
 # why: JSON payloads and envelopes; used-by: [gateway::context, gateway::mcp_application, gateway::memory, gateway::recall, gateway::remember, gateway::rerank_client, gateway::retrieval_embedding_client, tests]
 serde_json = { version = "1", features = ["raw_value"] }
-# why: sha256 digests for hashes, fingerprints and scope_hash; used-by: [gateway::guard, gateway::retrieval_embedding_client, tests]
+# why: sha256 digests for hashes, fingerprints and scope_hash; used-by: [gateway::guard, gateway::mcp_application, gateway::retrieval_embedding_client, tests]
 sha2 = "0.10"
 # why: hex encoding of digests and tokens; used-by: [gateway::bootstrap, gateway::guard, gateway::mcp_application, gateway::memory, tests]
 hex = "0.4"
