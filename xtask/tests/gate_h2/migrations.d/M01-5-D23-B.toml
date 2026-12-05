@@ -1,0 +1,34 @@
+[[migration]]
+card = "M01-5-D23-B / H2-037"
+target_kind = "exact-registration"
+reason = "ADR-0139 U3: Bind activation to the owner pool and the same provisioning face."
+old = { site = ["bins/maintenance/src/bootstrap.rs", "bootstrap::Qdrant::activation_port", "humaux-maintenance/bin []", "body.s1.c0.n1", "call"], symbol = "humaux_adapters::retrieval_provisioning::WorkspaceActivationAdapter::new", definition = "crates/adapters/src/retrieval_provisioning.rs", facades = [] }
+new = { site = ["bins/maintenance/src/bootstrap.rs", "bootstrap::Qdrant::activation_port", "humaux-maintenance/bin []", "body.s1.c0.n1", "call"], symbol = "humaux_adapters::retrieval_provisioning::workspace_activation_port", definition = "crates/adapters/src/retrieval_provisioning.rs", facades = [] }
+
+[[migration]]
+card = "M01-5-D23-B / H2-040"
+target_kind = "exact-registration"
+reason = "ADR-0139 U3: Construct the drill face with the fixed loopback and host mask."
+old = { site = ["bins/maintenance/src/bootstrap.rs", "bootstrap::drill_target", "humaux-maintenance/bin []", "body.s1.c0.n2", "call"], symbol = "humaux_adapters::retrieval_provisioning::QdrantFace::new", definition = "crates/adapters/src/retrieval_provisioning.rs", facades = [] }
+new = { site = ["bins/maintenance/src/bootstrap.rs", "bootstrap::drill_target", "humaux-maintenance/bin []", "body.s1.c0.n2", "call"], symbol = "humaux_adapters::rebuild::drill_qdrant_face", definition = "crates/adapters/src/rebuild.rs", facades = [] }
+
+[[migration]]
+card = "M01-5-D23-B / H2-043"
+target_kind = "exact-registration"
+reason = "ADR-0139 U3: Construct the provisioning face using the operator host, port and CIDR."
+old = { site = ["bins/maintenance/src/bootstrap.rs", "bootstrap::qdrant", "humaux-maintenance/bin []", "body.s1.c0.n1", "call"], symbol = "humaux_adapters::retrieval_provisioning::QdrantFace::new", definition = "crates/adapters/src/retrieval_provisioning.rs", facades = [] }
+new = { site = ["bins/maintenance/src/bootstrap.rs", "bootstrap::qdrant", "humaux-maintenance/bin []", "body.s1.c0.n1", "call"], symbol = "humaux_adapters::retrieval_provisioning::provisioning_qdrant_face", definition = "crates/adapters/src/retrieval_provisioning.rs", facades = [] }
+
+[[migration]]
+card = "M01-5-D23-B / H2-044"
+target_kind = "exact-registration"
+reason = "ADR-0139 U3: Inject the reasoning route port bound to the owner pool."
+old = { site = ["bins/maintenance/src/bootstrap.rs", "bootstrap::reasoning_routes", "humaux-maintenance/bin []", "body.s1.c0.n1", "call"], symbol = "humaux_adapters::reasoning_route_onboarding::ReasoningRouteAdapter::new", definition = "crates/adapters/src/reasoning_route_onboarding.rs", facades = [] }
+new = { site = ["bins/maintenance/src/bootstrap.rs", "bootstrap::reasoning_routes", "humaux-maintenance/bin []", "body.s1.c0.n1", "call"], symbol = "humaux_adapters::reasoning_route_onboarding::operator_route_port", definition = "crates/adapters/src/reasoning_route_onboarding.rs", facades = [] }
+
+[[migration]]
+card = "M01-5-D23-B / H2-084"
+target_kind = "exact-registration"
+reason = "ADR-0139 U3: Build closed recovery inputs from the single-use restored pool and pinned scanner."
+old = { site = ["bins/maintenance/src/bootstrap.rs", "bootstrap::DrillTarget::closed_pass", "humaux-maintenance/bin []", "body.s2.c0.n1", "call"], symbol = "humaux_adapters::rebuild::drill_closed_deps", definition = "crates/adapters/src/rebuild.rs", facades = [] }
+new = { site = ["bins/maintenance/src/bootstrap.rs", "bootstrap::DrillTarget::closed_pass", "humaux-maintenance/bin []", "body.s2.c0.n1", "call"], symbol = "humaux_adapters::rebuild::drill_recovery_inputs", definition = "crates/adapters/src/rebuild.rs", facades = [] }

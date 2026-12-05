@@ -468,6 +468,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `adapters::retrieve`
 - reads `ops.outbox`
+- reads `private.events`
+- reads `private.evidence_edges`
 - reads `private.evidence_objects`
 - reads `private.memory_evidence`
 - reads `private.memory_records`
@@ -2412,6 +2414,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `adapters::retrieve`
 - reads `ops.outbox`
+- reads `private.events`
+- reads `private.evidence_edges`
 - reads `private.evidence_objects`
 - reads `private.memory_evidence`
 - reads `private.memory_records`
@@ -3515,6 +3519,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `adapters::retrieve`
 - reads `ops.outbox`
+- reads `private.events`
+- reads `private.evidence_edges`
 - reads `private.evidence_objects`
 - reads `private.memory_evidence`
 - reads `private.memory_records`
@@ -4909,6 +4915,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `adapters::retrieve`
 - reads `ops.outbox`
+- reads `private.events`
+- reads `private.evidence_edges`
 - reads `private.evidence_objects`
 - reads `private.memory_evidence`
 - reads `private.memory_records`
@@ -5874,6 +5882,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `adapters::retrieve`
 - reads `ops.outbox`
+- reads `private.events`
+- reads `private.evidence_edges`
 - reads `private.evidence_objects`
 - reads `private.memory_evidence`
 - reads `private.memory_records`
@@ -6396,6 +6406,7 @@ written by:
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::memory_get_frontier`
+- (no process): `gateway::tests::recall_provenance`
 - (no process): `gateway::tests::service_credentials`
 - (no process): `maintenance::tests::health_serve`
 - (no process): `maintenance::tests::knowledge_export`
@@ -8046,6 +8057,7 @@ written by:
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::memory_get_frontier`
 - (no process): `gateway::tests::oauth_flow`
+- (no process): `gateway::tests::recall_provenance`
 - (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::partitions`
 - (no process): `maintenance::tests::restore_erasure`
@@ -11786,6 +11798,7 @@ read by:
 - process(cargo-xtask): `adapters::distill_repo`
 - process(cargo-xtask): `adapters::postgres`
 - process(cargo-xtask): `adapters::read_materialize`
+- process(cargo-xtask): `adapters::retrieve`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-admin): `adapters::postgres`
 - process(humaux-consolidation-worker): `adapters::postgres`
@@ -11793,20 +11806,24 @@ read by:
 - process(humaux-gateway): `adapters::distill_repo`
 - process(humaux-gateway): `adapters::postgres`
 - process(humaux-gateway): `adapters::read_materialize`
+- process(humaux-gateway): `adapters::retrieve`
 - process(humaux-maintenance): `adapters::contribution_reasoner`
 - process(humaux-maintenance): `adapters::distill_repo`
 - process(humaux-maintenance): `adapters::postgres`
 - process(humaux-maintenance): `adapters::read_materialize`
+- process(humaux-maintenance): `adapters::retrieve`
 - process(humaux-maintenance): `maintenance::rls_check`
 - process(humaux-private-worker): `adapters::contribution_reasoner`
 - process(humaux-private-worker): `adapters::distill_repo`
 - process(humaux-private-worker): `adapters::postgres`
 - process(humaux-private-worker): `adapters::read_materialize`
+- process(humaux-private-worker): `adapters::retrieve`
 - process(humaux-public-worker): `adapters::postgres`
 - process(humaux-retrieval-worker): `adapters::contribution_reasoner`
 - process(humaux-retrieval-worker): `adapters::distill_repo`
 - process(humaux-retrieval-worker): `adapters::postgres`
 - process(humaux-retrieval-worker): `adapters::read_materialize`
+- process(humaux-retrieval-worker): `adapters::retrieve`
 
 written by:
 - (no process): `adapters::tests::consolidate_snapshot`
@@ -11850,6 +11867,7 @@ written by:
 - (no process): `consolidation-worker::tests::consolidation_hop_e2e`
 - (no process): `consolidation-worker::tests::derived_dispatch_e2e`
 - (no process): `consolidation-worker::tests::run_once_e2e`
+- (no process): `gateway::tests::recall_provenance`
 - (no process): `maintenance::tests::partitions`
 - (no process): `maintenance::tests::restore_erasure`
 - (no process): `private-worker::tests::derived_dispatch_e2e`
@@ -11929,16 +11947,22 @@ executed by:
 ### `private.evidence_edges`
 read by:
 - process(cargo-xtask): `adapters::read_gate`
+- process(cargo-xtask): `adapters::retrieve`
 - process(humaux-gateway): `adapters::read_gate`
+- process(humaux-gateway): `adapters::retrieve`
 - process(humaux-maintenance): `adapters::read_gate`
+- process(humaux-maintenance): `adapters::retrieve`
 - process(humaux-private-worker): `adapters::read_gate`
+- process(humaux-private-worker): `adapters::retrieve`
 - process(humaux-retrieval-worker): `adapters::read_gate`
+- process(humaux-retrieval-worker): `adapters::retrieve`
 
 written by:
 - (no process): `adapters::tests::exact_census_project`
 - (no process): `adapters::tests::forget_preview`
 - (no process): `adapters::tests::project_tree`
 - (no process): `gateway::tests::mcp_gateway`
+- (no process): `gateway::tests::recall_provenance`
 
 executed by:
 
@@ -12703,6 +12727,7 @@ written by:
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::memory_get_frontier`
+- (no process): `gateway::tests::recall_provenance`
 - (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::restore_erasure`
 - (no process): `private-worker::tests::distill_hop_e2e`
@@ -14241,6 +14266,7 @@ written by:
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::memory_get_frontier`
 - (no process): `gateway::tests::read_decoupling`
+- (no process): `gateway::tests::recall_provenance`
 - (no process): `gateway::tests::semantic_recall_wiring`
 - (no process): `maintenance::tests::drill`
 - (no process): `maintenance::tests::measure`
@@ -14502,6 +14528,7 @@ written by:
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::memory_get_frontier`
 - (no process): `gateway::tests::read_decoupling`
+- (no process): `gateway::tests::recall_provenance`
 - (no process): `gateway::tests::semantic_recall_wiring`
 - (no process): `maintenance::tests::drill`
 - (no process): `maintenance::tests::measure`
@@ -15259,6 +15286,7 @@ executed by:
 - `gateway::tests::mcp_gateway`
 - `gateway::tests::memory_get_frontier`
 - `gateway::tests::read_decoupling`
+- `gateway::tests::recall_provenance`
 - `gateway::tests::route_cache`
 - `gateway::tests::support::semantic_recall_startup`
 - `xtask::e2e_onboard`
@@ -15569,6 +15597,7 @@ executed by:
 - `gateway::tests::oauth_chooser`
 - `gateway::tests::ops_listener`
 - `gateway::tests::read_decoupling`
+- `gateway::tests::recall_provenance`
 - `gateway::tests::semantic_recall_wiring`
 - `gateway::tests::singleton`
 - `gateway::tests::support::semantic_recall_startup`
@@ -15760,6 +15789,7 @@ executed by:
 - `gateway::tests::ops_listener`
 - `gateway::tests::query_embedding_rpc`
 - `gateway::tests::recall_embedding_cache`
+- `gateway::tests::recall_provenance`
 - `gateway::tests::semantic_recall_wiring`
 - `gateway::tests::service_credentials`
 - `gateway::tests::singleton`
@@ -15832,6 +15862,7 @@ executed by:
 - `gateway::tests::mcp_forget`
 - `gateway::tests::mcp_gateway`
 - `gateway::tests::memory_get_frontier`
+- `gateway::tests::recall_provenance`
 - `gateway::tests::semantic_recall_wiring`
 - `gateway::tests::service_credentials`
 - `maintenance::bootstrap`
@@ -19784,6 +19815,7 @@ modules naming it:
 - `gateway::tests::query_embedding_rpc`
 - `gateway::tests::read_decoupling`
 - `gateway::tests::recall_embedding_cache`
+- `gateway::tests::recall_provenance`
 - `gateway::tests::route_cache`
 - `gateway::tests::semantic_recall_wiring`
 - `gateway::tests::service_credentials`
@@ -19822,6 +19854,7 @@ modules naming it:
 - `gateway::tests::query_embedding_rpc`
 - `gateway::tests::read_decoupling`
 - `gateway::tests::recall_embedding_cache`
+- `gateway::tests::recall_provenance`
 - `gateway::tests::route_cache`
 - `gateway::tests::semantic_recall_wiring`
 - `gateway::tests::service_credentials`
@@ -19849,6 +19882,7 @@ modules naming it:
 - `gateway::tests::memory_get_frontier`
 - `gateway::tests::oauth_flow`
 - `gateway::tests::read_decoupling`
+- `gateway::tests::recall_provenance`
 - `gateway::tests::semantic_recall_wiring`
 - `tests`
 
@@ -19887,6 +19921,7 @@ modules naming it:
 - `gateway::tests::query_embedding_rpc`
 - `gateway::tests::read_decoupling`
 - `gateway::tests::recall_embedding_cache`
+- `gateway::tests::recall_provenance`
 - `gateway::tests::route_cache`
 - `gateway::tests::semantic_recall_wiring`
 - `gateway::tests::service_credentials`
@@ -19915,6 +19950,7 @@ modules naming it:
 - `gateway::tests::memory_get_frontier`
 - `gateway::tests::oauth_flow`
 - `gateway::tests::read_decoupling`
+- `gateway::tests::recall_provenance`
 - `gateway::tests::route_cache`
 - `gateway::tests::semantic_recall_wiring`
 - `gateway::tests::service_credentials`
@@ -19932,6 +19968,7 @@ modules naming it:
 - `gateway::tests::cross_tenant_canary`
 - `gateway::tests::mcp_gateway`
 - `gateway::tests::memory_get_frontier`
+- `gateway::tests::recall_provenance`
 - `gateway::tests::semantic_recall_wiring`
 - `tests`
 
@@ -19975,6 +20012,7 @@ modules naming it:
 - `gateway::tests::query_embedding_rpc`
 - `gateway::tests::read_decoupling`
 - `gateway::tests::recall_embedding_cache`
+- `gateway::tests::recall_provenance`
 - `gateway::tests::semantic_recall_wiring`
 - `tests`
 
@@ -20015,6 +20053,7 @@ modules naming it:
 - `gateway::tests::query_embedding_rpc`
 - `gateway::tests::read_decoupling`
 - `gateway::tests::recall_embedding_cache`
+- `gateway::tests::recall_provenance`
 - `gateway::tests::route_cache`
 - `gateway::tests::semantic_recall_wiring`
 - `tests`
@@ -20043,6 +20082,7 @@ modules naming it:
 - `gateway::tests::query_embedding_rpc`
 - `gateway::tests::read_decoupling`
 - `gateway::tests::recall_embedding_cache`
+- `gateway::tests::recall_provenance`
 - `gateway::tests::route_cache`
 - `gateway::tests::semantic_recall_wiring`
 - `gateway::tests::support::semantic_recall_startup`
@@ -20094,6 +20134,7 @@ modules naming it:
 - `gateway::tests::query_embedding_rpc`
 - `gateway::tests::read_decoupling`
 - `gateway::tests::recall_embedding_cache`
+- `gateway::tests::recall_provenance`
 - `gateway::tests::semantic_recall_wiring`
 - `gateway::tests::support::guard_limiter`
 - `gateway::tests::support::semantic_recall_startup`
@@ -20178,6 +20219,7 @@ modules naming it:
 - `gateway::tests::query_embedding_rpc`
 - `gateway::tests::read_decoupling`
 - `gateway::tests::recall_embedding_cache`
+- `gateway::tests::recall_provenance`
 - `gateway::tests::route_cache`
 - `gateway::tests::semantic_recall_wiring`
 - `gateway::tests::service_credentials`
@@ -20219,6 +20261,7 @@ modules naming it:
 - `gateway::tests::query_embedding_rpc`
 - `gateway::tests::read_decoupling`
 - `gateway::tests::recall_embedding_cache`
+- `gateway::tests::recall_provenance`
 - `gateway::tests::route_cache`
 - `gateway::tests::semantic_recall_wiring`
 - `gateway::tests::singleton`
@@ -20270,6 +20313,7 @@ modules naming it:
 - `gateway::tests::query_embedding_rpc`
 - `gateway::tests::read_decoupling`
 - `gateway::tests::recall_embedding_cache`
+- `gateway::tests::recall_provenance`
 - `gateway::tests::route_cache`
 - `gateway::tests::semantic_recall_wiring`
 - `gateway::tests::service_credentials`
@@ -20295,6 +20339,7 @@ modules naming it:
 - `gateway::tests::oauth_flow`
 - `gateway::tests::ops_listener`
 - `gateway::tests::read_decoupling`
+- `gateway::tests::recall_provenance`
 - `gateway::tests::route_cache`
 - `gateway::tests::semantic_recall_wiring`
 - `gateway::tests::service_credentials`
@@ -21792,6 +21837,15 @@ services (computed):
 default run:
 - PostgreSQL
 - UDS
+
+### `bins/gateway/tests/recall_provenance.rs`
+db-bound (default run): yes
+
+services (computed):
+- PostgreSQL
+
+default run:
+- PostgreSQL
 
 ### `bins/gateway/tests/route_cache.rs`
 db-bound (default run): yes
