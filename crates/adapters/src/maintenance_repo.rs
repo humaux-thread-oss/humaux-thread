@@ -167,11 +167,17 @@ pub struct MaintenanceServe<'a, G> {
     guard: G,
 }
 
+impl<'a, G: MaintenanceGuardPort> MaintenanceServe<'a, G> {
+    pub fn new(pool: &'a MaintenanceDbPool, guard: G) -> Self {
+        Self { pool, guard }
+    }
+}
+
 pub fn resident_port<G: MaintenanceGuardPort>(
     pool: &MaintenanceDbPool,
     guard: G,
 ) -> MaintenanceServe<'_, G> {
-    MaintenanceServe { pool, guard }
+    MaintenanceServe::new(pool, guard)
 }
 
 /// One-shot retention adapter holding the checked superuser executor and its guard.
