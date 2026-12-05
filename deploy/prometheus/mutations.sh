@@ -56,6 +56,9 @@ core_mcp|alerts.rules.yml|absent(humaux_mcp_requests_total)|absent(vector(1))|Co
 lag|alerts.rules.yml|for: 10m|for: 0m|ProjectionLagExceedsSLO
 dead|alerts.rules.yml|delta(jobs_dead[15m]) > 0|delta(jobs_dead[15m]) > 2|QueueDeadLetterIncrease
 backup|alerts.rules.yml|93600|187200|BackupFailure
+knowledge_export_stale|alerts.rules.yml|knowledge_export_last_verified_timestamp_seconds > (26 * 60 * 60)|knowledge_export_last_verified_timestamp_seconds > (27 * 60 * 60)|KnowledgeExportStale
+knowledge_export_failed|alerts.rules.yml|knowledge_export_failed == 1|knowledge_export_failed == 2|KnowledgeExportFailed
+dr_running_drift|alerts.rules.yml|dr_running_drift == 1|dr_running_drift == 2|DRRunningDrift
 health|alerts.rules.yml|absent(data_disclosures_reserved_unfinalized)|absent(vector(1))|HealthGaugesAbsent
 health_dead|alerts.rules.yml|absent(jobs_dead)|absent(vector(1))|HealthGaugesAbsent
 health_lag|alerts.rules.yml|absent(projection_lag_events)|absent(vector(1))|HealthGaugesAbsent
