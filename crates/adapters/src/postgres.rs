@@ -848,6 +848,26 @@ impl MaintenanceDbPool {
 /// `role_public_worker`'s independent public-contribution worker pool (§6.2.1).
 pub struct PublicWorkerDbPool(PgPool);
 
+pub trait ConnectPublicWorkerPool {
+    fn connect(
+        &self,
+        dsn: &str,
+        settings: &PoolSettings,
+    ) -> impl Future<Output = Result<PublicWorkerDbPool, PoolInitError>> + Send;
+}
+
+pub struct PublicWorkerPoolConnector {}
+
+impl ConnectPublicWorkerPool for PublicWorkerPoolConnector {
+    async fn connect(
+        &self,
+        dsn: &str,
+        settings: &PoolSettings,
+    ) -> Result<PublicWorkerDbPool, PoolInitError> {
+        PublicWorkerDbPool::connect_with(dsn, settings).await
+    }
+}
+
 impl PublicWorkerDbPool {
     /// §6.2.3 assertion E: connects and verifies `current_user == "role_public_worker"`.
     pub async fn connect(dsn: &str) -> Result<Self, PoolInitError> {
