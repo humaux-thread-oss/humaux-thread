@@ -2066,6 +2066,10 @@ path = "bins/private-worker/tests/distill_hop_e2e.rs"
 contexts = ["knowledge_curation", "provider_execution"]
 
 [[shared_file]]
+path = "bins/private-worker/tests/distill_semantic_atomicity.rs"
+contexts = ["knowledge_curation", "provider_execution"]
+
+[[shared_file]]
 path = "bins/private-worker/tests/exit_codes.rs"
 contexts = ["knowledge_curation", "provider_execution"]
 
