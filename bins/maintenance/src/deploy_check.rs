@@ -5,7 +5,7 @@
 //!   against the build's release manifest plus the checkout-tree comparison, review fix 9), `--running`
 //!   (`docker inspect` of the running project against the compose values) and `--secrets-readable` (names only).
 //! Depends-on: crates=[humaux-application, serde_json]; services=[subprocess(docker), fs(env_file of the compose document)]; env=[]; modules=[application::signed_token]
-//! Called-by: [maintenance::main, xtask::dep_map]
+//! Called-by: [maintenance::dr_serve, maintenance::main, xtask::dep_map]
 //! Invariants: [every check reports ALL its failing reasons, never just the first; a reason carries names (service,
 //!   key, file, target) and never a value; a compose document with a resolved secret value is refused
 //!   `resolved_env_input` (exit 2) before any other parsing; any failing reason ⇒ exit 3; a missing input of a
@@ -24,6 +24,7 @@
 //! R-2), never only against what an image says about itself (RF-1).
 
 use std::collections::BTreeMap;
+use std::fs;
 use std::io::Read as _;
 use std::path::Path;
 use std::process::Command;
@@ -1813,6 +1814,106 @@ pub fn running_reasons(doc: &Value, inspect: &Value) -> Vec<String> {
         }
     }
     reasons
+}
+
+/// ADR-0121 D-J: the operator's read-only handoff, already stripped of secret values.
+pub fn running_evidence(
+    compose: &Path,
+    evidence: &Path,
+    project: &str,
+    release: &str,
+    now: u64,
+) -> (u8, Value) {
+    let read = |path: &Path| -> Option<Value> {
+        let file = fs::File::open(path).ok()?;
+        serde_json::from_reader(file).ok()
+    };
+    let unknown = || {
+        (
+            3,
+            serde_json::json!({"outcome":"UNKNOWN","admission":"HOLD"}),
+        )
+    };
+    let (Some(doc), Some(record)) = (read(compose), read(evidence)) else {
+        return unknown();
+    };
+    let Some(containers) = record["containers"].as_array() else {
+        return unknown();
+    };
+    if doc["name"].as_str() != Some(project)
+        || !services(&doc).any(|(_, svc)| is_humaux(svc) && svc.get("profiles").is_none())
+        || record["project"].as_str() != Some(project)
+        || record["release"].as_str() != Some(release)
+        || !record["observed_at"]
+            .as_u64()
+            .and_then(|time| now.checked_sub(time))
+            .is_some_and(|age| age <= 3600)
+        || !containers
+            .iter()
+            .all(|c| complete_running_record(c, project, &doc))
+    {
+        return unknown();
+    }
+    let reasons = running_reasons(&doc, &record["containers"]);
+    if reasons.is_empty() {
+        (0, serde_json::json!({"outcome":"PASS"}))
+    } else {
+        (3, serde_json::json!({"outcome":"DRIFT","reasons":reasons}))
+    }
+}
+
+fn complete_running_record(c: &Value, project: &str, doc: &Value) -> bool {
+    let Some(service) = c
+        .pointer("/Config/Labels/com.docker.compose.service")
+        .and_then(Value::as_str)
+    else {
+        return false;
+    };
+    if c.pointer("/Config/Labels/com.docker.compose.project")
+        .and_then(Value::as_str)
+        != Some(project)
+        || !c["RestartCount"].is_number()
+        || !c["State"]["Status"].is_string()
+        || !c["HostConfig"]
+            .get("PortBindings")
+            .is_some_and(|v| v.is_null() || v.is_object())
+        || !c["Config"]["Env"].as_array().is_some_and(|entries| {
+            entries.iter().all(|entry| {
+                entry
+                    .as_str()
+                    .and_then(|entry| entry.split_once('='))
+                    .is_some_and(|(key, value)| {
+                        DEV_ONLY_KEYS.contains(&key) && matches!(value, "" | "1")
+                    })
+            })
+        })
+    {
+        return false;
+    }
+    let svc = &doc["services"][service];
+    if !is_humaux(svc) || svc.get("profiles").is_some() {
+        return !svc.is_null();
+    }
+    let host = &c["HostConfig"];
+    ["Memory", "MemorySwap", "NanoCpus", "PidsLimit"]
+        .iter()
+        .all(|key| host[*key].is_number())
+        && ["ReadonlyRootfs", "Privileged"]
+            .iter()
+            .all(|key| host[*key].is_boolean())
+        && ["CapDrop", "CapAdd", "SecurityOpt", "Binds"]
+            .iter()
+            .all(|key| {
+                host.get(*key).is_some_and(|v| {
+                    v.is_null() || v.as_array().is_some_and(|a| a.iter().all(Value::is_string))
+                })
+            })
+        && host["RestartPolicy"]["Name"].is_string()
+        && c["Config"]["User"].is_string()
+        && c["State"]["Health"]["Status"].is_string()
+        && c["Mounts"]
+            .as_array()
+            .is_some_and(|mounts| mounts.iter().all(|m| m["Source"].is_string()))
 }
 
 fn running_check(project: &str, doc: &Value) -> Result<Vec<String>, String> {

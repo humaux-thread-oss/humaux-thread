@@ -17,7 +17,7 @@
 //!   modules=[adapters::postgres, application::membership_admin, application::operator_provisioning,
 //!   application::read_quota, application::reasoning_route_admin, application::role_rotation, domain::identity, domain::ids,
 //!   domain::ticket_family, humaux-telemetry, maintenance::backup, maintenance::bootstrap, maintenance::deploy_check,
-//!   maintenance::drill, maintenance::export, maintenance::health_serve, maintenance::member, maintenance::migrate,
+//!   maintenance::dr_serve, maintenance::drill, maintenance::export, maintenance::health_serve, maintenance::member, maintenance::migrate,
 //!   maintenance::projection_serve, maintenance::rebuild_cli, maintenance::retention, maintenance::rls_check,
 //!   maintenance::roles, maintenance::serve, protocol::edge]
 //! Called-by: [process(humaux-maintenance)]
@@ -60,6 +60,7 @@
 
 mod backup;
 mod bootstrap;
+mod dr_serve;
 mod drill;
 mod erasure_journal;
 mod export;
@@ -105,7 +106,7 @@ jobs requeue-dead --tenant ID (--job ID | --error-class CLASS) | \
 reasoning register|bind|attest-health|profile-state|status --tenant ID | \
 roles rotate --roles-sql PATH [--role ROLE]... [--create-missing] | deploy-check --roles-sql PATH | \
 retention approve|create-partitions|execute | \
-health serve | --serve | --serve --metrics-families | sweep once | --metrics-families | --version | \
+health serve | dr serve --config FILE | --serve | --serve --metrics-families | sweep once | --metrics-families | --version | \
 readyz serve|health-serve | \
 projection rebuild|verify|backfill-memory-id (--tenant ID [--workspace ID] | --all) | \
 backup check|run|verify [--label SET]|status | \
@@ -811,6 +812,10 @@ async fn run(args: Args) -> Result<Output> {
         ["retention", "create-partitions"] => retention::create_partitions(&args).await,
         ["retention", "execute"] => retention::execute(&args).await,
         // ADR-0066 D-D: a resident mode's first line names the build it runs.
+        ["dr", "serve"] => {
+            eprintln!("{}", start_line(BIN, "dr-serve", VERSION, GIT_SHA));
+            dr_serve::serve(&args).await
+        }
         ["health", "serve"] => {
             eprintln!("{}", start_line(BIN, "health-serve", VERSION, GIT_SHA));
             health_serve::serve().await
