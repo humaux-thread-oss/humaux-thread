@@ -451,7 +451,9 @@ business's tasks, including excerpts that already qualified under the earlier ex
 
 ## 修订 · 显式查找不设审批
 
-**Proposed · M18-XBIZ-FUSION-ADR · 待 Owner 批准本修订。**
+**Accepted · M18-XBIZ-FUSION-ADR · 2026-12-05.**
+
+Owner 2026-12-05 批准本修订，原话「批准 #120」。
 
 Owner 2026-12-04 原话（Humaux `dbaa68fb-9a78-4295-801e-1007e08348a2`）：「这要审批那要审批这会影响效率和主观能动性，比如你就算看了跨项目的资料，你都会回来问我，或者我让你看了之前的设计，你还是要回过头来找我确认。所以为什么一定要做这么多限制呢？」参考 MindMem 的按当前上下文主动召回、由状态追溯到原始经历的做法，由 agent 按任务需要发起查找并判断如何使用参考。见 [MindMem §3，arXiv:2611.16223v4（2026-12-02）](https://arxiv.org/html/2611.16223v4#S3)。
 
