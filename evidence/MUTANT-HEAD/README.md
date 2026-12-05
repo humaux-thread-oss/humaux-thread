@@ -1,6 +1,6 @@
 # 注错回执 head 绑定试点
 
-`PR card / Mutation receipts (report only)` 在 PR 打开、更新或编辑时检查正文的 `mutation-receipts` 块。逐条输出 `PASS` 或 `REJECT` 到 Actions summary。无块时输出 `NOT_APPLICABLE`；检查任务允许失败，PR 按既有门禁处理。
+`PR card / Mutation receipts (report only)` 在 PR 打开、更新或编辑时检查正文的 `mutation-receipts` 块。逐条输出 `PASS`、`REJECT` 或 `UNVERIFIED` 到 Actions summary。无块时输出 `NOT_APPLICABLE`；检查任务允许失败，PR 按既有门禁处理。
 
 ## 回执
 
@@ -36,9 +36,9 @@ shasum -a 256 mutation.patch
 git rev-parse "$MUTANT_HEAD^{tree}"
 ```
 
-检查器先对照 PR 事件的 `pull_request.head.sha`，然后核验父提交、patch 字节与 tree，再读取同仓库 Actions 当前 attempt 的 `targeted cargo test` 原始日志。日志必须给出实际 checkout、同一入口、正确的退出码，以及第一个 panic 的测试、位置和诊断。恢复绿必须列出这个测试的 `ok`。PR 正文中的命令只用于字符串比对。
+检查器先对照 PR 事件的 `pull_request.head.sha`，然后核验父提交、patch 字节与 tree，再读取同仓库 Actions 当前 attempt 的 `targeted cargo test` 回执工件。本地命令读取该 job 的原始日志。两种入口都要求实际 checkout、同一测试入口、正确的退出码，以及第一个 panic 的测试、位置和诊断。恢复绿必须列出这个测试的 `ok`。PR 正文中的命令只用于字符串比对。
 
-试点支持普通 Rust `targeted cargo test`。合跑时可登记整次运行的第一个具名首红，后续断言原始日志仍供人工复核。Promtool、H2 等不同日志格式沿用原有人工验收；过期日志或取不到变异提交时报告会指出需重取的回执。复核仍须确认 patch 的语义以及预期断言本身是否正确。
+试点支持普通 Rust `targeted cargo test`。合跑时可登记整次运行的第一个具名首红，后续断言原始日志仍供人工复核。Promtool、H2 等不同日志格式沿用原有人工验收。旧 `targeted.yml` 没有回执工件，CI 会报告 `UNVERIFIED`；用本卡或更新版本的 `targeted.yml` 重取。复核仍须确认 patch 的语义以及预期断言本身是否正确。
 
 ## 度量
 

@@ -3,11 +3,13 @@
 import argparse
 from functools import cache
 from hashlib import sha256
+from io import BytesIO
 import json
 import os
 import re
 import subprocess
 import sys
+from zipfile import BadZipFile, ZipFile
 
 
 OID = r"[0-9a-f]{40}"
@@ -17,6 +19,10 @@ FENCE = re.compile(r"^\x60{3}mutation-receipts[ \t]*\r?\n(.*?)^\x60{3}[ \t]*\r?$
 
 
 class EvidenceError(ValueError):
+    pass
+
+
+class EvidenceUnavailable(ValueError):
     pass
 
 
@@ -48,7 +54,27 @@ def mutation(clean, mutant):
 
 
 def api(endpoint):
-    return command("gh", "api", f"repos/{{owner}}/{{repo}}/actions/{endpoint}")
+    repo = os.getenv("GITHUB_REPOSITORY", "{owner}/{repo}")
+    try:
+        return command("gh", "api", f"repos/{repo}/actions/{endpoint}")
+    except (EvidenceError, OSError, subprocess.TimeoutExpired) as error:
+        raise EvidenceUnavailable(f"cannot read Actions {endpoint}: {error}") from error
+
+
+def receipt_log(run_id, attempt, job_id):
+    if not os.getenv("GITHUB_ACTIONS"):
+        return api(f"jobs/{job_id}/logs")
+    artifacts = json.loads(api(f"runs/{run_id}/artifacts"))["artifacts"]
+    matches = [item for item in artifacts
+               if item["name"] == f"targeted-cargo-receipt-{attempt}" and not item["expired"]]
+    if len(matches) != 1:
+        raise EvidenceUnavailable(f"run {run_id} attempt {attempt} needs one targeted cargo receipt artifact")
+    artifact, = matches
+    try:
+        with ZipFile(BytesIO(api(f"artifacts/{artifact['id']}/zip"))) as archive:
+            return archive.read("targeted-receipt.log")
+    except (BadZipFile, KeyError) as error:
+        raise EvidenceUnavailable(f"artifact {artifact['id']} lacks a readable targeted-receipt.log") from error
 
 
 @cache
@@ -68,7 +94,7 @@ def targeted_log(run_id, conclusion):
     ), f"run {run_id} did not reach the cargo test {conclusion}")
     # targeted.yml can dispatch on main while inputs.ref selects another commit.
     # The checked-out ref in the job log is the one that actually ran.
-    return [TIMESTAMP.sub("", line) for line in api(f"jobs/{job['id']}/logs").decode(
+    return [TIMESTAMP.sub("", line) for line in receipt_log(run_id, run["run_attempt"], job["id"]).decode(
         "utf-8", errors="replace"
     ).splitlines()]
 
@@ -121,6 +147,8 @@ def check(receipt, head):
                 f"expected first panic {test} at {location}; observed {first and first[1]!r}")
         require(lines[first[0] + 1:first[0] + 2] == [message],
                 f"first panic at {location} emitted a different diagnostic")
+    except EvidenceUnavailable:
+        raise
     except (ValueError, KeyError, subprocess.TimeoutExpired) as error:
         raise EvidenceError(f"recheck first red run {red}: {error}") from error
 
@@ -128,6 +156,8 @@ def check(receipt, head):
     try:
         lines = test_output(targeted_log(green, "success"), head, entry, 0)
         require(f"test {test} ... ok" in lines, f"{test} must pass after restoration")
+    except EvidenceUnavailable:
+        raise
     except (ValueError, KeyError, subprocess.TimeoutExpired) as error:
         raise EvidenceError(f"recheck restored green run {green}: {error}") from error
 
@@ -148,12 +178,14 @@ def report(body, head):
             continue
         try:
             check(receipt, head)
+        except EvidenceUnavailable as error:
+            messages.append(f"UNVERIFIED {name} — {str(error)!r}")
         except (ValueError, KeyError, TypeError, OSError, subprocess.TimeoutExpired) as error:
             messages.append(f"REJECT {name} — {str(error)!r}")
         else:
             messages.append(f"PASS {name} — first red {receipt['red_run_id']}, "
                             f"restored green {receipt['restored_green_run_id']}")
-    return messages, any(line.startswith("REJECT") for line in messages)
+    return messages, any(not line.startswith("PASS") for line in messages)
 
 
 def main():

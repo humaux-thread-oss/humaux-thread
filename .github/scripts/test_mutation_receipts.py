@@ -1,11 +1,13 @@
 from contextlib import chdir
 from hashlib import sha256
+from io import BytesIO
 import json
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
+from zipfile import ZipFile
 
-from mutation_receipts import command, report
+from mutation_receipts import EvidenceUnavailable, command, receipt_log, report
 
 
 class ReceiptControls(unittest.TestCase):
@@ -71,6 +73,23 @@ class ReceiptControls(unittest.TestCase):
         lines, rejected = report("Ordinary PR", "a" * 40)
         self.assertFalse(rejected)
         self.assertIn("NOT_APPLICABLE", lines[0])
+
+    def test_current_attempt_artifact(self):
+        stream = BytesIO()
+        with ZipFile(stream, "w") as artifact:
+            artifact.writestr("targeted-receipt.log", "raw output\n")
+        listing = {"artifacts": [
+            {"id": 12, "name": "targeted-cargo-receipt-1", "expired": False},
+            {"id": 13, "name": "targeted-cargo-receipt-2", "expired": False},
+        ]}
+        with patch.dict("os.environ", {"GITHUB_ACTIONS": "true"}):
+            with patch("mutation_receipts.api",
+                       side_effect=[json.dumps(listing).encode(), stream.getvalue()]) as api:
+                self.assertEqual(receipt_log(4, 2, 99), b"raw output\n")
+                api.assert_called_with("artifacts/13/zip")
+            with patch("mutation_receipts.api", return_value=json.dumps(listing).encode()):
+                with self.assertRaisesRegex(EvidenceUnavailable, "attempt 3"):
+                    receipt_log(4, 3, 99)
 
 
 if __name__ == "__main__":
