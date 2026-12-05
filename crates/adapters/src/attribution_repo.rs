@@ -4,7 +4,7 @@
 //! Depends-on: crates=[async-trait, humaux-application, humaux-domain, sqlx]; services=[PostgreSQL(any) r=[coord.task_runs, coord.tasks, coord.workspace_unfiled_projects,
 //!   private.evidence_objects, private.evidence_projects, private.evidence_task_runs, private.memory_projects_live, private.memory_records,
 //!   private.project_subject_relations, private.project_task_relations, private.subject_relations, private.subjects] w=[private.evidence_projects, private.memory_projects] x=[private.declared_project_visible, private.project_ancestors, private.read_continuity_project_storage_v1, private.read_project_rollup]]; env=[]; modules=[adapters::memory_repo, adapters::read_materialize, adapters::retrieve, application::recall_read,
-//!   domain::attribution, domain::authority, domain::continuity, domain::error, domain::identity, domain::ids, domain::relation]
+//!   domain::attribution, domain::authority, domain::continuity, domain::identity, domain::ids, domain::relation]
 //! Called-by: [adapters::remember, gateway::bootstrap, private-worker::bootstrap, private-worker::route_providers, tests]
 //! Invariants: [runs only through the door's single port call, in the caller's transaction, under the caller's role
 //!   and RLS; every row is deterministic (N09 R1) and carries its rule and decision Evidence (N09 R6); no rung holding
@@ -21,7 +21,6 @@
 //! Rollups are not Memories: they live in `private.memory_rollups`, never reach the door, and stay unattributed in the
 //! first slice. A3' (`correction@1`) is the M29 supersede trigger's (T06b), not this port's.
 
-use humaux_domain::error::ErrorCode;
 use humaux_domain::ids::WorkspaceId;
 
 use crate::read_materialize::{ExperienceSource, ExperienceSourceReader};
@@ -372,14 +371,12 @@ async fn experience_source_display(
     scope: &AuthorizationScope,
     workspace: WorkspaceId,
     ids: &[Uuid],
-) -> Result<HashMap<Uuid, ExperienceSource>, ErrorCode> {
+) -> Result<HashMap<Uuid, ExperienceSource>, sqlx::Error> {
     if ids.is_empty() {
         return Ok(HashMap::new());
     }
     let tenant = scope.tenant_id().0;
-    let live = read_live(txn, tenant, ids)
-        .await
-        .map_err(|_| ErrorCode::DependencyUnavailable)?;
+    let live = read_live(txn, tenant, ids).await?;
     let (memories, projects): (Vec<_>, Vec<_>) = live
         .into_iter()
         .map(|(memory, project, ..)| (memory, project))
@@ -390,8 +387,7 @@ async fn experience_source_display(
     .bind(Uuid::nil().to_string())
     .bind(scope.principal().0.to_string())
     .execute(&mut **txn)
-    .await
-    .map_err(|_| ErrorCode::DependencyUnavailable)?;
+    .await?;
     let rows = sqlx::query_as::<_, (Uuid, Option<String>, Option<String>, Option<String>, bool)>(
         EXPERIENCE_SOURCE_DISPLAY,
     )
@@ -402,8 +398,7 @@ async fn experience_source_display(
     .bind(scope.principal().0)
     .bind(scope.user_id().map(|user| user.0))
     .fetch_all(&mut **txn)
-    .await
-    .map_err(|_| ErrorCode::DependencyUnavailable)?;
+    .await?;
     Ok(rows
         .into_iter()
         .map(|(id, project, business, channel, technical)| {

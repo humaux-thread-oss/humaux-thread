@@ -1,7 +1,7 @@
 //! `adapters::read_materialize` — Final PostgreSQL body materialization after authorization and token-ledger
 //!   validation.
 //! Depends-on: crates=[async-trait, humaux-application, humaux-domain, humaux-projection, humaux-retrieval, serde_json, sha2, sqlx, time]; services=[PostgreSQL(role_gateway) r=[coord.task_customer_bindings, coord.task_runs, coord.tasks, coord.workspace_unfiled_projects, ops.jobs, ops.outbox, private.events, private.evidence_objects, private.evidence_subjects, private.evidence_task_runs, private.identity_note_materializations, private.memory_evidence, private.memory_records, private.memory_subjects, private.note_heads, private.memory_text_v, private.project_subject_relations, private.subject_relations, private.subject_roles, private.subjects, projection.stream_log] x=[private.explicit_experience_sources, private.declared_project_visible, private.memory_in_project, private.read_project_rollup]]; env=[]; modules=[adapters::context_repo, adapters::postgres, adapters::private_projection_registry, adapters::read_gate, adapters::retrieve, adapters::selection_repo, adapters::stream_repo, application::recall_read, domain::affect_read, domain::authority, domain::error, domain::identity, domain::ids, domain::memory, domain::note, domain::selection, domain::subject, projection::serving, projection::stream, retrieval::completeness, retrieval::envelope, retrieval::signals]
-//! Called-by: [adapters::affect_repo, adapters::applicability_repo, adapters::context_repo, adapters::continuity_read, adapters::exact_census, adapters::grep_repo, adapters::operation_receipt, adapters::retrieve, gateway::bootstrap, tests]
+//! Called-by: [adapters::affect_repo, adapters::applicability_repo, adapters::attribution_repo, adapters::context_repo, adapters::continuity_read, adapters::exact_census, adapters::grep_repo, adapters::operation_receipt, adapters::retrieve, gateway::bootstrap, tests]
 //! Invariants: [read-only on role_gateway under RLS; an invisible or unknown source is NotFound/Forbidden, never
 //!   partially materialized; a PG error is DependencyUnavailable; the recall/context entry points take no
 //!   [`Lifecycle`] and always run [`Lifecycle::CURRENT`] (ADR-0067 D-J2)]
@@ -537,7 +537,7 @@ type ReadExperienceSources = for<'a, 'tx> fn(
     &'a [Uuid],
 ) -> humaux_application::recall_read::BoxFuture<
     'a,
-    Result<HashMap<Uuid, ExperienceSource>, ErrorCode>,
+    Result<HashMap<Uuid, ExperienceSource>, sqlx::Error>,
 >;
 
 #[derive(Clone, Copy)]
@@ -764,7 +764,8 @@ impl PostgresExperienceReader<'_> {
             lookup.workspace,
             &displayable,
         )
-        .await?;
+        .await
+        .map_err(|_| ErrorCode::DependencyUnavailable)?;
         let ids: Vec<_> = sources.keys().copied().collect();
         let mut texts: HashMap<_, _> = sqlx::query_as::<_, (Uuid, String, OffsetDateTime)>(
             "SELECT m.memory_id, t.body, m.created_at

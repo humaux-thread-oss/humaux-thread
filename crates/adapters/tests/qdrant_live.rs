@@ -4,7 +4,7 @@
 //!   the production wiring `crates/adapters/src/qdrant.rs`'s `upsert`/`scroll_by_ids`/`verify_visible_via_transport`
 //!   callers would use.
 //! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-infra-cell, humaux-projection, humaux-testkit,
-//!   serde_json, sqlx, tokio, uuid]; services=[Qdrant(*)]; env=[HUMAUX_TEST_PG_DSN, HUMAUX_TEST_QDRANT_PORT]; modules=[adapters::postgres, adapters::qdrant, adapters::retrieve, application::recall_read, domain::authority,
+//!   serde_json, sqlx, tokio, uuid]; services=[PostgreSQL(role_gateway), Qdrant(*)]; env=[HUMAUX_TEST_PG_DSN, HUMAUX_TEST_QDRANT_PORT]; modules=[adapters::postgres, adapters::qdrant, adapters::retrieve, application::recall_read, domain::authority,
 //!   domain::dataclass, domain::identity, domain::ids, domain::memory, humaux-testkit, infra-cell::permit,
 //!   infra-cell::resource, infra-cell::transport, projection::card, projection::dense, projection::sparse]
 //! Called-by: [cargo-test]
@@ -1443,6 +1443,7 @@ async fn explicit_lookup_point_scope_precedes_both_top_k_legs() {
     };
     let separator = if dsn.contains('?') { '&' } else { '?' };
     let dsn = format!("{dsn}{separator}options=-c%20role%3Drole_gateway");
+    // dep: PostgreSQL(role_gateway) — production index adapter needs a role-checked pool.
     let pool = RuntimeDbPool::connect(&dsn).await.expect("runtime pool");
     let registry = registry(
         CellId(Uuid::now_v7()),
