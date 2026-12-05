@@ -1,5 +1,5 @@
 {
-  "manifest_sha256": "4a0ed87192e3ca1d9a561ea4687a8c492070125645c4c20d01ddae7660601bd1",
+  "manifest_sha256": "c272788247d7100ed970484de67ec98444ecec817db46fee7b39356acfc6f033",
   "canonical_schema_sha256": {
     "artifact.schema.json": "5724f9c9bee6ea906f8bc77ddc4c4c0aabf7413f8a60a48ed251f08f6cff2bcc",
     "code.schema.json": "829a114f4b123e898745c9c1bd85d02a6e20309120de6419af0f4599cbc8a1bd",
@@ -18,7 +18,7 @@
     "recall.schema.json": "7303532ede93c433fb58a6bd6d05d03e355d4b148b306a3c4110c926a4a2eafa",
     "remember.schema.json": "797effec604b0334a272dffb857963d449761c306aec1e309298c70d960d6783"
   },
-  "advertised_tools_sha256": "6fa12f67b92fb6c7ab3c2aecbd90acad3c173076507ce70cdd82b762015e1d63",
+  "advertised_tools_sha256": "fa7a37af47b0781c9d06bb52bc8185726768493688051c718e7369c6076e0d18",
   "host_startup": {
     "method": "POST",
     "media_type": "application/json",
