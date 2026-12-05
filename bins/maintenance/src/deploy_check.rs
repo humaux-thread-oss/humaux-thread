@@ -2405,6 +2405,17 @@ mod tests {
             maintenance_factory_site.to_owned(),
             pool_site_count(maintenance_factory),
         );
+        let (_, private_factory) = postgres
+            .split_once("impl ConnectPrivateWorkerPool for PrivateWorkerPoolConnector {")
+            .expect("private worker pool implementation");
+        let (private_factory, _) = private_factory
+            .split_once("\n}\n")
+            .expect("end of private worker pool implementation");
+        let private_factory_site = "../crates/adapters/src/postgres.rs::PrivateWorkerPoolConnector";
+        sites.insert(
+            private_factory_site.to_owned(),
+            pool_site_count(private_factory),
+        );
         assert_eq!(
             sites,
             BTreeMap::from(
@@ -2424,13 +2435,15 @@ mod tests {
                     ("maintenance/src/rebuild_cli.rs", 1),
                     ("maintenance/src/roles.rs", 2),
                     ("maintenance/src/serve.rs", 4),
-                    ("private-worker/src/main.rs", 5),
+                    ("private-worker/src/main.rs", 4),
+                    (private_factory_site, 1),
                     ("retrieval-worker/src/main.rs", 7),
                 ]
                 .map(|(path, count)| (path.to_owned(), count))
             ),
             "deployed pool topology changed"
         );
+        assert_eq!(sites.values().sum::<usize>(), 49, "pool site total changed");
     }
 
     #[test]
