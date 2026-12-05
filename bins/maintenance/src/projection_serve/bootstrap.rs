@@ -1,5 +1,5 @@
 //! `maintenance::projection_serve::bootstrap` — Binds the library CLI's projection serve port (ADR-0139 U3).
-//! Depends-on: crates=[humaux-adapters, humaux-application]; services=[PostgreSQL(role_maintenance)]; env=[]; modules=[adapters::postgres, application::projection_maintenance]
+//! Depends-on: crates=[humaux-adapters, humaux-application, tokio]; services=[PostgreSQL(role_maintenance)]; env=[]; modules=[adapters::postgres, application::projection_maintenance]
 //! Called-by: [maintenance::projection_serve]
 //! Invariants: [uses the caller's maintenance DSN and the role-checked pool]
 //! Spec: Baseline §6.2.2; ADR-0139 U3
@@ -11,6 +11,7 @@ pub(super) async fn connect(
     dsn: &str,
     connector: &impl ConnectMaintenancePool,
 ) -> Result<impl ProjectionServePort, String> {
+    // dep: PostgreSQL(role_maintenance) — §6.2.2 serving switch identity
     connector
         .projection_serve(dsn)
         .await
@@ -30,8 +31,10 @@ mod tests {
         )
         .await;
         let error = result.err().expect("malformed DSN");
-        assert!(error.starts_with("maintenance pool: Connect("), "{error}");
-        assert!(error.contains("invalid port number"), "{error}");
+        assert_eq!(
+            error,
+            "maintenance pool: Connect(Configuration(InvalidPort))"
+        );
     }
 
     #[tokio::test]

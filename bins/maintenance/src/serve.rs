@@ -8,7 +8,7 @@
 //!   AUTHORITY_I4 task (ADR-0123 D3, §65) is the report-only §59.1 I4 scan: one statement appends the owner definer's count to
 //!   `ops.repair_findings`, then `authority_i4_violations` is set once. INGEST_TICKETS calls the M09 owner door
 //!   to expire due ISSUED tickets without shrinking expected (§15.6, ADR-0123 D4).
-//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-telemetry, libc, serde_json, tokio, uuid];
+//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-telemetry, humaux-testkit, libc, serde_json, tokio, uuid];
 //!   services=[PostgreSQL(role_maintenance), fs(statvfs of the DR paths)]; env=[CARGO_PKG_VERSION, HUMAUX_ERASURE_JOURNAL_DIR,
 //!   HUMAUX_GATEWAY_PROJECTION_LAG_SECONDS, HUMAUX_MAINTENANCE_DR_PGDATA_FS_PATH, HUMAUX_MAINTENANCE_DR_REPO_FS_PATH,
 //!   HUMAUX_MAINTENANCE_PG_DSN, HUMAUX_MAINTENANCE_PG_POOL_MAX_CONNECTIONS, HUMAUX_MAINTENANCE_SERVE_AUTHORITY_I4_EVERY_SECONDS,
@@ -29,7 +29,7 @@
 //!   HUMAUX_MAINTENANCE_SERVE_REDRIVE_LIMIT, HUMAUX_MAINTENANCE_SERVE_REISSUE_COOLDOWN_SECONDS, HUMAUX_MAINTENANCE_SERVE_REISSUE_EVERY_SECONDS,
 //!   HUMAUX_MAINTENANCE_SERVE_REISSUE_LIMIT, HUMAUX_MAINTENANCE_SERVE_SNAPSHOTS_EVERY_SECONDS,
 //!   HUMAUX_MAINTENANCE_SERVE_SNAPSHOTS_LIMIT,
-//!   HUMAUX_MAINTENANCE_SERVE_TENANTS_PER_RUN, HUMAUX_PRIVATE_WORKER_DISTILL_BUDGET_WINDOW_SECS];
+//!   HUMAUX_MAINTENANCE_SERVE_TENANTS_PER_RUN, HUMAUX_PRIVATE_WORKER_DISTILL_BUDGET_WINDOW_SECS, HUMAUX_TEST_PG_DSN];
 //!   modules=[adapters::postgres,
 //!   application::confirm, application::projection_maintenance, application::provider_budget, application::read_quota, application::scheduler, domain::error, domain::ids, telemetry::dr,
 //!   telemetry::metrics, maintenance::bootstrap, maintenance::erasure_journal, maintenance::main, maintenance::resident]
@@ -1327,9 +1327,11 @@ pub(crate) async fn sweep_once(
 
 #[cfg(test)]
 mod tests {
+    use super::connect_pool as connect;
+
     #[tokio::test]
     async fn resident_maps_malformed_pool_dsn() {
-        let error = super::connect_pool(
+        let error = connect(
             "postgres://role_maintenance@127.0.0.1:bad/test",
             super::Duration::from_secs(1),
             &humaux_adapters::postgres::MaintenancePoolConnector {},
@@ -1357,7 +1359,7 @@ mod tests {
             );
             return;
         };
-        let error = super::connect_pool(
+        let error = connect(
             &dsn,
             super::Duration::from_secs(1),
             &humaux_adapters::postgres::MaintenancePoolConnector {},

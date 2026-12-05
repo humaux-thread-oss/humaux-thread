@@ -34,6 +34,7 @@ const MIGRATOR_DSN: &str = "HUMAUX_MIGRATOR_PG_DSN";
 /// non-superuser) is a configuration refusal, exit 2; an unreachable database is infrastructure, exit 1.
 async fn executor(connector: &impl ConnectMaintenancePool) -> Result<RetentionExecutor> {
     let dsn = env(MIGRATOR_DSN)?;
+    // dep: PostgreSQL(owner) — ADR-0063 D-H one-shot SUPERUSER executor
     connector
         .retention_executor(&dsn)
         .await
