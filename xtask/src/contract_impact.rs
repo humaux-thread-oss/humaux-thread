@@ -1496,7 +1496,7 @@ CONTINUITY_AUTHORITY | G80-46,mcp-contract-lock,continuity-authority-live
             .position(|l| *l == "      - name: cargo xtask metrics-registry")
             .expect("the real metrics-registry step is in ci.yml");
         let len = lines[at..].iter().position(|l| l.is_empty()).unwrap();
-        assert!(lines[at..at + len].contains(&"        run: cargo xtask metrics-registry"));
+        assert!(lines[at..at + len].contains(&"        run: cargo xtask metrics-registry --check"));
         let without = [&lines[..at], &lines[at + len..]].concat().join("\n");
         assert!(
             without.contains("cargo xtask metrics-registry > /dev/null"),

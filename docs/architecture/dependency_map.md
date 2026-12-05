@@ -3834,6 +3834,9 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `subprocess(docker)`
 - service `fs(env_file of the compose document)`
 
+#### `maintenance::dr_serve`
+- service `HTTP(loopback)`
+
 #### `maintenance::drill`
 - reads `ops.jobs`
 - reads `ops.model_call_ledger`
@@ -15324,6 +15327,7 @@ executed by:
 - `infra-egress::resolver`
 - `infra-network::http`
 - `maintenance::bootstrap`
+- `maintenance::dr_serve`
 - `maintenance::health_serve`
 - `maintenance::main`
 - `maintenance::resident`
@@ -19344,6 +19348,7 @@ modules naming it:
 - `testkit::tests::metrics::data_disclosures_reserved_unfinalized`
 - `testkit::tests::metrics::degrade_total`
 - `testkit::tests::metrics::dns_pin_deferred_total`
+- `testkit::tests::metrics::dr_running_drift`
 - `testkit::tests::metrics::host_cpu_busy_ratio`
 - `testkit::tests::metrics::host_memory_available_bytes`
 - `testkit::tests::metrics::host_pressure_ratio`
@@ -19352,6 +19357,8 @@ modules naming it:
 - `testkit::tests::metrics::jobs_pending`
 - `testkit::tests::metrics::jobs_processing`
 - `testkit::tests::metrics::jobs_waiting_key`
+- `testkit::tests::metrics::knowledge_export_failed`
+- `testkit::tests::metrics::knowledge_export_last_verified_timestamp_seconds`
 - `testkit::tests::metrics::maintenance_task_rows_total`
 - `testkit::tests::metrics::maintenance_task_runs_total`
 - `testkit::tests::metrics::oldest_pending_age_seconds`
@@ -20490,6 +20497,7 @@ modules naming it:
 why: the §41.2 health families and loopback ops listener (ADR-0061 D-B, D-D), and the /status enum witness (ADR-0140 G8c)
 
 modules naming it:
+- `maintenance::dr_serve`
 - `maintenance::health_serve`
 - `maintenance::main`
 - `maintenance::resident`
@@ -20504,6 +20512,7 @@ why: async runtime for the sqlx pool and the Qdrant transport; signal/time/macro
 
 modules naming it:
 - `maintenance::bootstrap`
+- `maintenance::dr_serve`
 - `maintenance::drill`
 - `maintenance::erasure_journal`
 - `maintenance::health_serve`
@@ -20542,6 +20551,7 @@ modules naming it:
 - `maintenance::backup`
 - `maintenance::bootstrap`
 - `maintenance::deploy_check`
+- `maintenance::dr_serve`
 - `maintenance::drill`
 - `maintenance::erasure_journal`
 - `maintenance::export`
@@ -20560,6 +20570,7 @@ modules naming it:
 - `maintenance::tests::billing_legacy_migration`
 - `maintenance::tests::drill`
 - `maintenance::tests::health_serve`
+- `maintenance::tests::knowledge_export`
 - `maintenance::tests::measure`
 - `maintenance::tests::onboarding`
 - `maintenance::tests::partitions`
@@ -20575,6 +20586,7 @@ modules naming it:
 why: the Serialize bound of the receipt-to-JSON helper
 
 modules naming it:
+- `maintenance::dr_serve`
 - `maintenance::erasure_journal`
 - `maintenance::export::restricted`
 - `maintenance::main`
@@ -20584,6 +20596,7 @@ why: tenant/user/workspace id parsing and maintenance-issued IDs
 
 modules naming it:
 - `maintenance::bootstrap`
+- `maintenance::dr_serve`
 - `maintenance::drill`
 - `maintenance::erasure_journal`
 - `maintenance::export`
@@ -20736,6 +20749,7 @@ modules naming it:
 - `maintenance::backup`
 - `maintenance::bootstrap`
 - `maintenance::deploy_check`
+- `maintenance::dr_serve`
 - `maintenance::drill`
 - `maintenance::erasure_journal`
 - `maintenance::export`
@@ -20754,6 +20768,7 @@ modules naming it:
 - `maintenance::tests::billing_legacy_migration`
 - `maintenance::tests::drill`
 - `maintenance::tests::health_serve`
+- `maintenance::tests::knowledge_export`
 - `maintenance::tests::measure`
 - `maintenance::tests::onboarding`
 - `maintenance::tests::partitions`
@@ -20770,6 +20785,7 @@ why: fixture ids
 
 modules naming it:
 - `maintenance::bootstrap`
+- `maintenance::dr_serve`
 - `maintenance::drill`
 - `maintenance::erasure_journal`
 - `maintenance::export`

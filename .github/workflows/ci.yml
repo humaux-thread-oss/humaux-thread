@@ -270,7 +270,7 @@ jobs:
 
       - name: cargo xtask metrics-registry
         if: ${{ !cancelled() }}
-        run: cargo xtask metrics-registry
+        run: cargo xtask metrics-registry --check
 
       - name: cargo xtask gate-registry
         if: ${{ !cancelled() }}
