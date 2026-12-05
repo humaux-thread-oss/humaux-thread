@@ -850,8 +850,8 @@ mod cross_business_reference {
             ).unwrap();
         let tag = |owner: &mut Client, subject| {
             owner.execute(
-                    "INSERT INTO private.evidence_subjects (tenant_id,evidence_id,subject_id,relation,source_kind,confidence_bp)
-                     VALUES ($1,$2,$3,'ABOUT','DECLARED',10000)",
+                    "INSERT INTO private.evidence_subjects (tenant_id,evidence_id,subject_id,source_kind)
+                     VALUES ($1,$2,$3,'DECLARED')",
                     &[&w.tenant, &parent, &subject],
                 ).unwrap();
         };
