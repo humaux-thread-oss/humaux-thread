@@ -15709,6 +15709,7 @@ executed by:
 - `private-worker::tests::support::distill_lane`
 - `private-worker::tests::support::double_spend`
 - `public-pool::tests::support::public_anonymous_seam`
+- `public-worker::tests::readyz_probe`
 - `retrieval-provider::adapters`
 - `retrieval-provider::tests::dashscope_live_smoke`
 - `retrieval-provider::tests::router_rls_integration`
@@ -22289,10 +22290,12 @@ default run:
 db-bound (default run): yes
 
 services (computed):
+- PostgreSQL
 - Qdrant
 - subprocess
 
 default run:
+- PostgreSQL
 - Qdrant
 - subprocess
 
