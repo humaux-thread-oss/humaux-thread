@@ -1,5 +1,5 @@
 //! `private-worker::bootstrap` — Adapter construction and direct delegation for consumer ports (ADR-0130 D2).
-//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-telemetry, uuid]; services=[PostgreSQL(role_private_worker)]; env=[]; modules=[adapters::attribution_repo, adapters::byok::ssrf, adapters::consolidation_reasoner, adapters::contribution_reasoner, adapters::disclosure, adapters::distill_repo, adapters::postgres, adapters::private_inference_rpc, adapters::structured_reasoning, application::consolidate, application::contribution_execution, application::distill_execution, application::private_inference, application::private_reasoning, domain::authority, domain::error, humaux-private-worker, private-worker::route_providers, telemetry::metrics]
+//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-telemetry, uuid]; services=[PostgreSQL(role_private_worker)]; env=[]; modules=[adapters::attribution_repo, adapters::byok::ssrf, adapters::consolidation_reasoner, adapters::contribution_execution_repo, adapters::contribution_reasoner, adapters::disclosure, adapters::distill_repo, adapters::jobs, adapters::postgres, adapters::private_inference_rpc, adapters::structured_reasoning, application::consolidate, application::contribution_execution, application::distill_execution, application::private_inference, application::private_reasoning, domain::authority, domain::error, humaux-private-worker, private-worker::route_providers, telemetry::metrics]
 //! Called-by: [private-worker::inference_rpc, private-worker::main, private-worker::route_providers, tests]
 //! Invariants: [no processing loop or business decisions; health observation is best effort and never changes settlement]
 //! Spec: ADR-0130 D2; ADR-0060 E3
@@ -12,8 +12,10 @@ use std::{
 use humaux_adapters::{
     byok::ssrf,
     consolidation_reasoner::{ClaimedConsolidationAdapter, consolidation_prompt_contract},
+    contribution_execution_repo::ContributionExecutionRepoError,
     contribution_reasoner::ClaimedContributionAdapter,
     disclosure::DeletionCapability,
+    jobs::JobsError,
     postgres::PrivateWorkerDbPool,
     private_inference_rpc::PrivateWorkerInferenceCalls,
     structured_reasoning::{ContributionReasonerConfig, ProviderFor, ReasoningAdmissionLocator},
@@ -22,7 +24,9 @@ use humaux_application::consolidate::{
     ClaimedConsolidationPort, ClaimedReasoningPort, ConsolidationInference, PrivateReasoningError,
     PrivateReasoningResult, SealedPrivateReasoningRequest,
 };
-use humaux_application::contribution_execution::ContributionRouteHealth;
+use humaux_application::contribution_execution::{
+    ContributionExecutionFailure, ContributionRouteHealth,
+};
 use humaux_application::distill_execution::DistillDispatchConfig;
 use humaux_application::private_inference::PrivateInferenceCallsPort;
 use humaux_application::private_reasoning::{
@@ -34,13 +38,67 @@ use humaux_telemetry::metrics::private_worker_counters;
 use crate::route_providers::{self, RouteProviders};
 use uuid::Uuid;
 
-pub use humaux_adapters::contribution_reasoner::ContributionExecutionRunnerError;
+/// Failure of a bounded contribution run, preserving the claim and execution error classes.
+#[derive(Debug)]
+pub enum ContributionExecutionRunnerError {
+    Jobs(JobsError),
+    Repository(ContributionExecutionRepoError),
+    Domain(ErrorCode),
+    InvalidClaim(&'static str),
+    Invariant(&'static str),
+}
+
+impl std::fmt::Display for ContributionExecutionRunnerError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Jobs(error) => write!(f, "contribution claim failed: {error}"),
+            Self::Repository(error) => write!(f, "contribution repository failed: {error}"),
+            Self::Domain(error) => write!(f, "contribution contract failed: {error}"),
+            Self::InvalidClaim(message) => write!(f, "invalid contribution claim: {message}"),
+            Self::Invariant(message) => write!(f, "contribution invariant failed: {message}"),
+        }
+    }
+}
+
+impl std::error::Error for ContributionExecutionRunnerError {}
+
+impl From<JobsError> for ContributionExecutionRunnerError {
+    fn from(value: JobsError) -> Self {
+        Self::Jobs(value)
+    }
+}
+
+impl From<ContributionExecutionRepoError> for ContributionExecutionRunnerError {
+    fn from(value: ContributionExecutionRepoError) -> Self {
+        Self::Repository(value)
+    }
+}
+
+impl From<ErrorCode> for ContributionExecutionRunnerError {
+    fn from(value: ErrorCode) -> Self {
+        Self::Domain(value)
+    }
+}
+
+impl From<ContributionExecutionFailure<ContributionExecutionRepoError>>
+    for ContributionExecutionRunnerError
+{
+    fn from(failure: ContributionExecutionFailure<ContributionExecutionRepoError>) -> Self {
+        match failure {
+            ContributionExecutionFailure::Port(error) => Self::Repository(error),
+            ContributionExecutionFailure::Domain(error) => Self::Domain(error),
+            ContributionExecutionFailure::InvalidClaim(message) => Self::InvalidClaim(message),
+            ContributionExecutionFailure::Invariant(message) => Self::Invariant(message),
+        }
+    }
+}
 
 pub type ContributionExecutionRunner<'a, 'provider> =
     humaux_adapters::contribution_reasoner::ContributionExecutionRunner<
         'a,
         'provider,
         ContributionExecutionHealth<'a>,
+        ContributionExecutionRunnerError,
     >;
 
 #[doc(hidden)]
