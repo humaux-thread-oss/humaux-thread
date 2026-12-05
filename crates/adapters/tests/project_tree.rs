@@ -605,7 +605,7 @@ mod cross_business_reference {
                 &[&w.tenant, &same_business_project, &w.b.subject, &w.evidence],
             ).unwrap();
         owner.execute(
-                "DELETE FROM private.project_facets WHERE tenant_id=$1 AND project_id=$2 AND kind='CHANNEL'",
+                "UPDATE private.project_facets SET value='marketplace' WHERE tenant_id=$1 AND project_id=$2 AND kind='CHANNEL'",
                 &[&w.tenant, &w.a.project],
             ).unwrap();
         let lesson = experience(
