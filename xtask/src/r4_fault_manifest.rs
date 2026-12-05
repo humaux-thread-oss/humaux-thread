@@ -864,7 +864,6 @@ mod tests {
             // dep: subprocess(cargo) — run the existing §11.2.5.1 fixtures on the targeted runner.
             let result = Command::new("cargo")
                 .current_dir(workspace_root())
-                .env("CARGO_TERM_COLOR", "never")
                 .args([
                     "test",
                     "--locked",
@@ -891,6 +890,11 @@ mod tests {
             capture.push_str(&stdout);
         }
         capture.push_str(&format!("TARGETED RESULT exit=0 ref={head}\n"));
+        assert_eq!(
+            verify_capture(VALID, &head, &capture, &sha256(capture.as_bytes())),
+            Ok(()),
+            "unmodified R4 observations must agree with the consumer"
+        );
         capture_controls(&capture, &head);
     }
 }
