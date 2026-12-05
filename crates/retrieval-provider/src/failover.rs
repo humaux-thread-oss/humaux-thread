@@ -34,7 +34,6 @@ pub(crate) struct EmbeddingCircuit {
     state: Mutex<CircuitState>,
 }
 
-#[derive(Default)]
 struct CircuitState {
     registry: ProviderHealthRegistry,
     generation: u64,
@@ -52,7 +51,11 @@ impl EmbeddingCircuit {
     pub(crate) fn new(key: HealthKey) -> Self {
         Self {
             key,
-            state: Mutex::new(CircuitState::default()),
+            state: Mutex::new(CircuitState {
+                registry: ProviderHealthRegistry::new(),
+                generation: 0,
+                probing: false,
+            }),
         }
     }
 

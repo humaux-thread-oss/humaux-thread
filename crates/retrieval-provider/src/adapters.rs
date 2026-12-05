@@ -375,11 +375,17 @@ struct DashscopeUsage {
 
 #[derive(Deserialize)]
 struct DashscopeEmbeddingResponse {
-    #[serde(default = "embedding_response_version")]
-    schema_version: u16,
     data: Vec<DashscopeEmbeddingItem>,
     #[serde(default)]
     usage: DashscopeUsage,
+}
+
+#[derive(Deserialize)]
+struct VersionedDashscopeEmbeddingResponse {
+    #[serde(default = "embedding_response_version")]
+    schema_version: u16,
+    #[serde(flatten)]
+    body: DashscopeEmbeddingResponse,
 }
 
 // Unversioned DashScope responses use the v1 shape. Explicit versions must match it.
@@ -550,13 +556,14 @@ fn parse_embedding_response(
     dimension: u32,
     estimated_input_tokens: u64,
 ) -> Result<EmbeddingBatch, ErrorCode> {
-    let parsed: DashscopeEmbeddingResponse =
+    let parsed: VersionedDashscopeEmbeddingResponse =
         serde_json::from_slice(response_bytes).map_err(|_| ErrorCode::ProviderPermanent)?;
-    if parsed.schema_version != embedding_response_version() || parsed.data.len() != texts_len {
+    if parsed.schema_version != embedding_response_version() || parsed.body.data.len() != texts_len
+    {
         return Err(ErrorCode::ProviderPermanent);
     }
     let mut slots: Vec<Option<Vec<f32>>> = vec![None; texts_len];
-    for item in parsed.data {
+    for item in parsed.body.data {
         if item.embedding.len() != dimension as usize {
             return Err(ErrorCode::ProviderPermanent);
         }
@@ -571,8 +578,8 @@ fn parse_embedding_response(
         .into_iter()
         .collect::<Option<Vec<_>>>()
         .ok_or(ErrorCode::ProviderPermanent)?;
-    let input_tokens = if parsed.usage.total_tokens > 0 {
-        parsed.usage.total_tokens
+    let input_tokens = if parsed.body.usage.total_tokens > 0 {
+        parsed.body.usage.total_tokens
     } else {
         estimated_input_tokens
     };
