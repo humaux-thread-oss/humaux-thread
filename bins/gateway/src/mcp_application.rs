@@ -30,8 +30,8 @@ use humaux_application::confirm::ConfirmationNotePort;
 use humaux_application::continuity::ContinuityEvidenceSource;
 use humaux_application::continuity::ContinuityMemorySource;
 use humaux_application::coordination::{
-    RegisteredStartupSlot, StartupReadSlot, StartupReadSlotPort, StartupSlotEnd,
-    TaskCoordinationPort, require_run_task,
+    LookupPublicationClaim, LookupPublicationPort, LookupUsage, RegisteredStartupSlot,
+    StartupReadSlot, StartupReadSlotPort, StartupSlotEnd, TaskCoordinationPort, require_run_task,
 };
 use humaux_application::distill::ConfirmOutcome;
 use humaux_application::distill::RejectOutcome;
@@ -1146,18 +1146,22 @@ impl GatewayMcpApplication {
         let publication = reference.map(|reference| {
             let publish: ReadPublication<'_, PendingEnvelope<(ToolOutput, u32)>> =
                 Box::new(move |request, pending| {
-                    Box::pin(pending.prepare(move |(base, remaining)| async move {
-                        let packaged = self
-                            .append_startup_reference(
-                                base,
-                                request,
-                                requested_task,
-                                reference,
-                                remaining,
-                            )
-                            .await;
-                        (packaged, remaining)
-                    }))
+                    Box::pin(async move {
+                        Ok(pending
+                            .prepare(move |(base, remaining)| async move {
+                                let packaged = self
+                                    .append_startup_reference(
+                                        base,
+                                        request,
+                                        requested_task,
+                                        reference,
+                                        remaining,
+                                    )
+                                    .await;
+                                (packaged, remaining)
+                            })
+                            .await)
+                    })
                 });
             publish
         });
@@ -3012,7 +3016,6 @@ impl GatewayMcpApplication {
         context: &McpHttpContext,
         arguments: McpToolArguments<'_>,
         budget: &ExperienceLookupBudget,
-        measure_tokens: impl FnMut(&[u8]) -> Option<u32> + Send,
     ) -> Result<ToolOutput, ErrorCode> {
         let raw_arguments = arguments.raw_json().ok_or(ErrorCode::InvalidInput)?;
         let value = Value::Object(arguments.decoded().clone());
@@ -3021,7 +3024,34 @@ impl GatewayMcpApplication {
             serde_json::from_value(value).map_err(|_| ErrorCode::InvalidInput)?;
         let workspace = WorkspaceId(input.workspace_id);
         let task = input.task_id;
-        self.guard
+        let publish: ReadPublication<'_, PendingLookupPublication> =
+            Box::new(move |request, mut pending| {
+                Box::pin(async move {
+                    if let Some(claim) = pending.claim.take() {
+                        let occurrences = pending.value["items"]
+                            .as_array_mut()
+                            .ok_or(ErrorCode::Internal)?;
+                        let ledger: &dyn LookupPublicationPort =
+                            self.context_recall_reads.pool.as_ref();
+                        let allowance = LookupUsage {
+                            items: budget.max_items(),
+                            tokens: budget.max_tokens(),
+                        };
+                        let debit = ledger
+                            .debit_lookup_publication(
+                                request.authorization(),
+                                &claim,
+                                allowance,
+                                &|remaining| select_lookup_usage(budget, occurrences, remaining),
+                            )
+                            .await?;
+                        occurrences.truncate(debit.items as usize);
+                    }
+                    Ok(pending)
+                })
+            });
+        let pending = self
+            .guard
             .run_retrieval_read(
                 context,
                 &operation,
@@ -3039,7 +3069,7 @@ impl GatewayMcpApplication {
                             task,
                         )
                     };
-                    let references = recall::experience_lookup(
+                    let read = recall::experience_lookup(
                         &self.context_recall_reads,
                         runtime,
                         &self.context_bootstrap,
@@ -3049,22 +3079,29 @@ impl GatewayMcpApplication {
                         charge_attempt,
                     )
                     .await?;
-                    let items = references
-                        .into_iter()
-                        .map(experience_lookup_item)
-                        .collect::<Result<Vec<_>, _>>()?;
-                    let value = budget_experience_lookup(
-                        budget,
-                        &items,
-                        budget.max_items(),
-                        budget.max_tokens(),
-                        measure_tokens,
-                    )?;
-                    validate_experience_lookup_output(&value)?;
-                    output(value)
+                    let (claim, items) = match read {
+                        Some((claim, references)) => (
+                            Some(claim),
+                            references
+                                .into_iter()
+                                .map(experience_lookup_item)
+                                .collect::<Result<Vec<_>, _>>()?,
+                        ),
+                        None => (None, Vec::new()),
+                    };
+                    Ok(PendingLookupPublication {
+                        claim,
+                        value: json!({"items": items}),
+                    })
                 },
+                Some(publish),
             )
-            .await
+            .await?;
+        if pending.claim.is_some() {
+            return Err(ErrorCode::DependencyUnavailable);
+        }
+        validate_experience_lookup_output(&pending.value)?;
+        output(pending.value)
     }
 
     async fn recall_search(
@@ -3161,6 +3198,7 @@ impl GatewayMcpApplication {
                     )
                     .await
                 },
+                None,
             )
             .await?;
         Ok(pending.finish(record_final_classification))
@@ -3907,6 +3945,41 @@ fn note_enumeration_filter(value: &Value) -> Result<NoteEnumerationFilter, Error
 
 fn rfc3339(at: OffsetDateTime) -> Result<String, ErrorCode> {
     at.format(&Rfc3339).map_err(|_| ErrorCode::Internal)
+}
+
+struct PendingLookupPublication {
+    claim: Option<LookupPublicationClaim>,
+    value: Value,
+}
+
+fn lookup_token_bound(bytes: &[u8], budget: &ExperienceLookupBudget) -> Option<u32> {
+    let content = std::str::from_utf8(bytes).ok()?;
+    let frame =
+        json!({"role": "tool", "name": ToolName::ExperienceLookup.as_str(), "content": content});
+    u32::try_from(serde_json::to_vec(&frame).ok()?.len())
+        .ok()?
+        .checked_add(budget.token_margin())
+}
+
+fn select_lookup_usage(
+    budget: &ExperienceLookupBudget,
+    items: &[Value],
+    remaining: LookupUsage,
+) -> Result<LookupUsage, ErrorCode> {
+    let value =
+        budget_experience_lookup(budget, items, remaining.items, remaining.tokens, |bytes| {
+            lookup_token_bound(bytes, budget)
+        })?;
+    let count = value["items"].as_array().ok_or(ErrorCode::Internal)?.len();
+    if count == 0 {
+        return Ok(LookupUsage::default());
+    }
+    let bytes = serde_json::to_vec(&value).map_err(|_| ErrorCode::Internal)?;
+    let tokens = lookup_token_bound(&bytes, budget).ok_or(ErrorCode::Internal)?;
+    Ok(LookupUsage {
+        items: count as u32,
+        tokens,
+    })
 }
 
 fn experience_lookup_item(reference: CrossBusinessReference) -> Result<Value, ErrorCode> {
