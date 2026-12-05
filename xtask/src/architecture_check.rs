@@ -6989,10 +6989,7 @@ fn direction_h2_maintenance_factory(key: &[&str; 5], compiler: &serde_json::Valu
             "bootstrap::qdrant",
             "humaux_adapters::retrieval_provisioning::provisioning_qdrant_face",
         )
-        | (
-            "bootstrap::drill_target",
-            "humaux_adapters::retrieval_provisioning::drill_qdrant_face",
-        ) => {
+        | ("bootstrap::drill_target", "humaux_adapters::rebuild::drill_qdrant_face") => {
             native[59]
                 == "core::result::Result<humaux_adapters::retrieval_provisioning::QdrantFace>"
         }

@@ -258,7 +258,7 @@ pub(super) fn drill_target(
 ) -> std::result::Result<DrillTarget, OperatorError> {
     Ok(DrillTarget {
         worker,
-        face: retrieval_provisioning::drill_qdrant_face(port)?,
+        face: rebuild::drill_qdrant_face(port)?,
         projection_factory: rebuild::DRILL_PROJECTION_FACTORY,
     })
 }

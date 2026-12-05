@@ -1797,6 +1797,13 @@ impl QdrantFace {
     }
 }
 
+const DRILL_QDRANT_HOST: &str = "127.0.0.1";
+const DRILL_QDRANT_CIDR: &str = "127.0.0.1/32";
+
+pub fn drill_qdrant_face(port: u16) -> Result<QdrantFace> {
+    QdrantFace::new(DRILL_QDRANT_HOST, port, DRILL_QDRANT_CIDR)
+}
+
 /// The pinned gitleaks binary the projector's scanner checks (the retrieval worker's three keys, read by the caller
 /// under the worker's own names).
 pub struct ScannerPin {
@@ -1826,11 +1833,11 @@ pub fn drill_recovery_inputs(
     entries.insert(
         IntraCellResource::QDRANT_REST,
         ResourceEntry::new(
-            "127.0.0.1",
+            DRILL_QDRANT_HOST,
             qdrant_port,
             cell,
             vec![
-                "127.0.0.1/32"
+                DRILL_QDRANT_CIDR
                     .parse()
                     .map_err(|_| ProvisioningError::InvalidInput("loopback cidr".to_owned()))?,
             ],

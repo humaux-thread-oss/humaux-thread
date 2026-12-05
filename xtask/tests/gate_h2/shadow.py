@@ -528,7 +528,7 @@ def maintenance_factory_use(row, key):
         case "bootstrap::reasoning_routes", "humaux_adapters::reasoning_route_onboarding::operator_route_port":
             return native[30] == native[0] and native[35] == "humaux_application::reasoning_route_admin::ReasoningRoutePort"
         case ("bootstrap::qdrant", "humaux_adapters::retrieval_provisioning::provisioning_qdrant_face") | (
-                "bootstrap::drill_target", "humaux_adapters::retrieval_provisioning::drill_qdrant_face"):
+                "bootstrap::drill_target", "humaux_adapters::rebuild::drill_qdrant_face"):
             return native[59] == "core::result::Result<humaux_adapters::retrieval_provisioning::QdrantFace>"
         case "bootstrap::DrillTarget::closed_pass", "humaux_adapters::rebuild::drill_recovery_inputs":
             return native[59] == "core::result::Result<humaux_adapters::rebuild::ClosedDeps>"

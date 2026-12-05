@@ -262,7 +262,7 @@ profile = "humaux-maintenance/bin []"
 kind = "wiring-item"
 basis = "ADR-0139 U3; construct drill target"
 targets = [
-  { symbol = "humaux_adapters::retrieval_provisioning::drill_qdrant_face", definition = "crates/adapters/src/retrieval_provisioning.rs", facades = [], sites = ["body.s1.c0.n2:call"] },
+  { symbol = "humaux_adapters::rebuild::drill_qdrant_face", definition = "crates/adapters/src/rebuild.rs", facades = [], sites = ["body.s1.c0.n2:call"] },
   { symbol = "humaux_adapters::rebuild::WorkerLabel", definition = "crates/adapters/src/rebuild.rs", facades = ["humaux-maintenance@bin::bootstrap::WorkerLabel@bins/maintenance/src/bootstrap.rs"], sites = ["signature.c0.n1:type"] },
 ]
 

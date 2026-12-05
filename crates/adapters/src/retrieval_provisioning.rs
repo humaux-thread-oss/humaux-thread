@@ -69,10 +69,6 @@ pub fn provisioning_qdrant_face(host: &str, port: u16, cidr: &str) -> Result<Qdr
     QdrantFace::new(host, port, cidr)
 }
 
-pub fn drill_qdrant_face(port: u16) -> Result<QdrantFace> {
-    QdrantFace::new("127.0.0.1", port, "127.0.0.1/32")
-}
-
 impl QdrantFace {
     /// `host`/`port` of the same-Cell Qdrant and the private CIDR its address must resolve into
     /// (§83.4 判据3).

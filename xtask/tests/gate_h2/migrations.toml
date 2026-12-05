@@ -24,7 +24,7 @@ card = "M01-5-D23-B / H2-040"
 target_kind = "exact-registration"
 reason = "ADR-0139 U3: Construct the drill face with the fixed loopback and host mask."
 old = { site = ["bins/maintenance/src/bootstrap.rs", "bootstrap::drill_target", "humaux-maintenance/bin []", "body.s1.c0.n2", "call"], symbol = "humaux_adapters::retrieval_provisioning::QdrantFace::new", definition = "crates/adapters/src/retrieval_provisioning.rs", facades = [] }
-new = { site = ["bins/maintenance/src/bootstrap.rs", "bootstrap::drill_target", "humaux-maintenance/bin []", "body.s1.c0.n2", "call"], symbol = "humaux_adapters::retrieval_provisioning::drill_qdrant_face", definition = "crates/adapters/src/retrieval_provisioning.rs", facades = [] }
+new = { site = ["bins/maintenance/src/bootstrap.rs", "bootstrap::drill_target", "humaux-maintenance/bin []", "body.s1.c0.n2", "call"], symbol = "humaux_adapters::rebuild::drill_qdrant_face", definition = "crates/adapters/src/rebuild.rs", facades = [] }
 
 [[migration]]
 card = "M01-5-D23-B / H2-043"
