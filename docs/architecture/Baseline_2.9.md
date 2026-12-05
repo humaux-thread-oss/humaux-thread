@@ -143,8 +143,8 @@ Evidence -> Observation -> Memory/Knowledge -> Context Product -> Retrieval Proj
 **本版当时的三条裁决（记录；执行形态各以落点章为准，本章不复述判据）**：
 
 1. 实现语言只有 Rust，不引入 Go。**取消 §4 的 Python document-worker**，文档解析归 Rust worker。→ 现行落点 **§4.1**（裁决正文）· **§4.3**（解析沙箱边界）· **§58**（workspace）。
-2. 旧数据只保留 **L0 原始证据 + Object Store 原件**，派生层（L1+ 切片、嵌入、图边）全丢，用新系统重新蒸馏。依据：同一次 `memory_store` 先落 L0/human，40 秒后蒸馏出多条 L1/agent，标题逐条对应 L0 正文各小节 ⇒ **L0 是全集**。→ 现行落点 **§68.3**（割接步骤与对账）· **§49**（ID 策略与旧公式退役）。
-3. 重蒸馏产生全新 `memory_id`，历史 198 题的 `expected_memory_id` 随之失效。旧量具的改锚对照只作历史记录；现行任务夹具的内容锚见 **§55.2**，割接核验见 **§68.3 步骤 0**。
+2. 当时观察到同一次 `memory_store` 先落 L0/human，之后蒸馏出对应的 L1/agent。**§68.2** 定义授权 L0 与关联原件的重跑范围，**§68.3** 定义重跑和收据，**§49** 定义 ID 策略与旧公式退役。
+3. 重蒸馏产生全新 `memory_id`，历史 198 题的 `expected_memory_id` 随之失效。旧量具的改锚对照只作历史记录；现行任务夹具的内容锚见 **§55.2**，夹具核验见 **§68.3 步骤 0**。
 
 ## 1.1 冻结阻塞项 A1–A6
 
@@ -240,7 +240,7 @@ processing_input_fingerprint =
 **修法**：`expected` 只能来自**上游发放的凭据**（口径详见 §23）：
 
 - 票在写入开始**之前**发放：调用方 `begin_batch(scope, client_batch_id, declared_count = N)`，服务端在**独立事务**里一次性 `INSERT N 行 ingest_tickets` 并 COMMIT，`expected` = 该批票数，一经发放不可回缩；此后每条 `remember(batch_id)` 在自己的事务里只 UPDATE 兑票 —— 该事务内没有任何 SQL 能增加票数（runtime role 对 `ingest_tickets` 只有 SELECT / UPDATE），恒等式复发是被权限拦住的，不靠纪律；
-- 批量导入 / 迁移 / 重放不是第三条路径：重放器本身就是调用方，走同一个 `begin_batch`，`declared_count` 取 census 行数，`expected_source` 仍是 `ticket`。**census 只是 `declared_count` 的取数方式与事后对账口径（§68.3 步骤 5 ①），不定义 `expected`** —— 拿它当分母，那条三数互证当场退化成两数；
+- 批量导入 / 迁移 / 重放不是第三条路径：重放器本身就是调用方，走同一个 `begin_batch`，`declared_count` 取 census 行数，`expected_source` 仍是 `ticket`。**census 只是 `declared_count` 的取数方式与本批独立核验口径（§68.3 步骤 5①），不定义 `expected`** —— 拿它当分母，那条三数互证当场退化成两数；
 - **没有票的场景（单条同步写）输出 `null`** —— 恒等值就是装饰列，不许输出。
 
 ### 1.2.3 §7 的三域隔离必须显式建模 Retrieval Egress
@@ -303,7 +303,7 @@ source_hash               <- 计算时必须包含上面两项
 **坑6 判据会腐烂**
 实测：旧 golden 冻着 Python 实现的 bug —— 判据把错误行为固化成了期望值。取消 Python worker 后这批 golden 全部作废。
 落点：§55。golden 必须标注**产生它的实现版本**；跨实现迁移时重生成，且在旧实现上双跑校准（同 A3 的 `|Δ| ≤ 2 题`）。
-当时提出的对策 → 现行落点 **§55**（凡与旧实现存在**有意分歧**的判据必须登记 `intentional_divergence(reason, since)` 并附退役闸，无人登记的分歧一律按回归处理）· **§49** + **§68**（旧 uuid5/hash 公式的 golden test 全层退役、Evidence 层也不保留；迁移正确性改由 §68.3 步骤 5③ 的 `payload_sha256` 逐字节比对判定）。旧提案的单字段 `generated_by` 不再单独落地：2.4 以 §55.3.1 `BenchmarkManifest(source_version / fixture_sha256 / profile_fingerprint policy / frozen_by)` 取代。新 golden/benchmark artifact 没有 manifest 即 `NOT_DECLARED`，不再保留一个孤立的 generated_by 规则。
+当时提出的对策 → 现行落点 **§55**（凡与旧实现存在**有意分歧**的判据必须登记 `intentional_divergence(reason, since)` 并附退役闸，无人登记的分歧一律按回归处理）· **§49** + **§68**（旧 uuid5/hash 公式的 golden test 全层退役、Evidence 层也不保留；输入字节完整性由 §68.3 步骤 5③ 按冻结清单核验 `payload_sha256`）。旧提案的单字段 `generated_by` 不再单独落地：2.4 以 §55.3.1 `BenchmarkManifest(source_version / fixture_sha256 / profile_fingerprint policy / frozen_by)` 取代。新 golden/benchmark artifact 没有 manifest 即 `NOT_DECLARED`，不再保留一个孤立的 generated_by 规则。
 
 **坑7 属性测量冒充机制归因**
 实测：35 道题分了桶，桶名是机制名，但做过**反事实实验**（关掉该机制看题掉不掉）的只有 2/35。
@@ -1904,7 +1904,7 @@ TEXT/EVENT  -> 实际持久化的原始 payload bytes
 ARTIFACT    -> 原始上传 bytes
 ```
 
-**不 trim、不做 Unicode NFC/NFKC、不改换行、不转码。** 这样 §48 / §68 的逐字节迁移对账与 Evidence identity 使用同一把尺子。
+**不 trim、不做 Unicode NFC/NFKC、不改换行、不转码。** 这样 §48 / §68 的输入字节校验与 Evidence identity 使用同一把尺子。
 
 如果未来需要“语义去重”或“规范化文本相等”能力，另建可重建派生字段：
 
@@ -4251,7 +4251,7 @@ source_hash = H(evidence_payload_sha256[] ‖ processor/model/prompt/parser vers
 model_id / model_revision / status
 ```
 
-`evidence_payload_sha256[]` 是新增且不可省：全量重蒸馏产生**全新 memory_id**（§49），没有内容锚就无法判断新旧两代 projection 是否指向同一份证据，§68 的 diff validation 会失去可比对象。它取自 `private.evidence_objects.payload_sha256`，经 `private.memory_evidence` 反查（见 §8/§48）；benchmark 夹具同理改为按内容锚定（evidence sha256 + 内容谓词），不再依赖 `expected_memory_id`。`context_snapshot_seq` 纳入 `source_hash`：蒸馏不是 evidence 的纯函数（§11 correction checks 要读已有 Memory，§36 用户 correct 写回 Evidence），这三元组定义的是 processing input fingerprint，不是外部 LLM 的 deterministic replay guarantee。
+`evidence_payload_sha256[]` 是新增且不可省：全量重蒸馏产生**全新 memory_id**（§49），没有内容锚就无法判断新旧两代 projection 是否指向同一份证据，§68 的输入内容校验会失去内容锚。它取自 `private.evidence_objects.payload_sha256`，经 `private.memory_evidence` 反查（见 §8/§48）；benchmark 夹具同理改为按内容锚定（evidence sha256 + 内容谓词），不再依赖 `expected_memory_id`。`context_snapshot_seq` 纳入 `source_hash`：蒸馏不是 evidence 的纯函数（§11 correction checks 要读已有 Memory，§36 用户 correct 写回 Evidence），这三元组定义的是 processing input fingerprint，不是外部 LLM 的 deterministic replay guarantee。
 ### 16.1.1 Processing Input Fingerprint / Output Digest
 
 `source_hash` 重命名语义为 **processing input fingerprint**：
@@ -4329,7 +4329,7 @@ AND task_recall(shadow, target_profile) == PASS   -- 唯一质量判据见 §69 
 
 三条全真才允许切换，任一为假直接拒绝，不存在“人工判断可以上”的分支。
 
-**首次激活的范围（ADR-0017）**：仅在 family 尚无 serving 行时，保留既有首次激活分支。提交前仍须 `shadow.open_gaps == 0`，已知质量 `FAIL` 一律拒绝。该分支不能产生 DOD-015 通过回执，也不授权 §68 割接。非首次晋升须三条全真，`INCONCLUSIVE`、`cannot_establish` 或不匹配候选 SHA/profile 的回执均拒绝。
+**首次激活的范围（ADR-0017）**：仅在 family 尚无 serving 行时，保留既有首次激活分支。提交前仍须 `shadow.open_gaps == 0`，已知质量 `FAIL` 一律拒绝。该分支不能产生 DOD-015 通过回执，也不授权 §68 的生产重跑。非首次晋升须三条全真，`INCONCLUSIVE`、`cannot_establish` 或不匹配候选 SHA/profile 的回执均拒绝。
 
 当前 `crates/projection/src/serving.rs::evaluate_switch` 仍消费 `ContinuationVerdict`。旧 CLI 省略 `--continuation` 时默认 `CannotEstablish`，非首次请求被拒；显式 `--continuation pass` 会构造旧 `Pass`，其他条件满足即可通过旧 evaluator。这个参数和旧判定均不能作为 §69 或正式晋升凭据。迁移卡须接入 §69 新门的同候选有效回执，保留首次例外、非首次拒绝和故障正反例。当前缺少新接线及真实证据，§69 的质量读数为 `cannot_establish`。
 
@@ -9399,7 +9399,7 @@ replay_expires_at 仅表示允许重建正常结果的期限，来自显式服�
 | 调用形态 | 票 | `expected_source` | `expected` |
 |---|---|---|---|
 | 先 `remember(operation="begin_batch", declared_count=N)`，再 N 次 `remember(operation="put", batch_id=...)` | 销票 | `ticket` | `count(tickets)` |
-| 迁移 / 批量导入 / 重放 | **同样走 `begin_batch`**，`declared_count` = census 行数（§68.3 步骤 2） | `ticket` | 同上 |
+| 迁移 / 批量导入 / 重放 | **同样走 `begin_batch`**，`declared_count` = census 行数（§68.0、§68.3 步骤 2） | `ticket` | 同上 |
 | 单条同步写，不带 `batch_id` | 不销票 | `none` | `null` |
 
 不带 `batch_id` 的调用方**行为一字不变**，一行代码都不用改；`ticket_ordinal` / `batch_remaining` 输出 `null`。
@@ -9464,7 +9464,7 @@ pub struct RuntimeDbPool(/* private */ PgPool);     // 构造时校验 current_u
 
 在写入开始**之前**调用，独立事务（事务 A，§60）。
 
-入参（本例即 §68.3 步骤 4 的 private 通道发票，取归类端点 a = 470 ⇒ `N_priv` = 4557 + 470 = 5027）：
+入参（§68.3 步骤 2 的合成批次发票，冻结清单含 5027 条 L0）：
 
 ```json
 {
@@ -9485,7 +9485,7 @@ pub struct RuntimeDbPool(/* private */ PgPool);     // 构造时校验 current_u
 }
 ```
 
-**private 通道的 `declared_count` 是 `N_priv`（取值域 `[4557, 5027]`，§68.2），不是 L0 总数 11805。** L0/knowledge 走 §12.4 公池通道，不产生 `private.events` 行也就无票可销（§68.3 ①），票数上界只到 `N_priv ≤ 5027`；把 11805 填进来，发出的票必然销不完。本例此前的取值是 §68.2 冻结作废的那个旧总数（11805 − 470，漏掉待归类的那 470 条），按该节裁决，任何步骤里再出现一律按对账失败处理。
+**重放批次的 `declared_count` 取冻结清单中该批的 L0 条数（§68.0、§68.3）。** 关联原件单独核验，不计入 L0 票数。
 
 | 字段 | 冻结语义 |
 |---|---|
@@ -10720,8 +10720,8 @@ ALTER TABLE projection.stream_checkpoints DROP COLUMN open_gap_count;
 **① 的构造约束（拓扑，不是纪律）**：`payload_sha256` 是 §68.0 拒绝 importer 的四条理由之一，但上面那段 DDL 只约束「非空」，不约束**这串字节是谁按什么口径算的**。按 §80.1 的冻结（散在正文里没登记进闸表的 CI 承诺一律视为未实施），光有 `bytea NOT NULL` 时这条理由等于不存在。照 §55.1 已经做对的那套处方补齐：
 
 - 计算收敛成 domain 层**唯一函数** `evidence::payload_sha256(bytes: &[u8]) -> EvidencePayloadSha256`，返回 newtype；字段私有，无 `pub` 构造器，无 `From<Vec<u8>>` / `Default`；
-- **写入 / 重放（§68.1）/ 割接对账（§68.3 步骤 5 ③）/ repair（§65）四条路都必须经它**，`private.evidence_objects.payload_sha256` 只接受 `EvidencePayloadSha256`，不接受裸 `Vec<u8>`；
-- 口径写死在函数体内：对**原始字节**做 SHA-256，不 trim、不做 Unicode 规范化、不转码。换口径就得换函数签名，编译期可见 —— 否则 §68.3 那次逐字节抽样对账比的是两套口径，比出的差异指不出是数据错还是口径错；
+- **写入 / 重放（§68.1）/ 输入校验（§68.3 步骤 5③）/ repair（§65）四条路都必须经它**，`private.evidence_objects.payload_sha256` 只接受 `EvidencePayloadSha256`，不接受裸 `Vec<u8>`；
+- 口径写死在函数体内：对**原始字节**做 SHA-256，不 trim、不做 Unicode 规范化、不转码。换口径就得换函数签名，编译期可见 —— §68.3 按同一原始字节口径核对冻结清单；
 - `architecture-check` 断言：全 workspace 内构造 `EvidencePayloadSha256` 的位置**恰好 1 处**（就是该函数体内那一处），`bins/*` / `evals/*` / migration 工具出现第二处即失败。断言写成【命中数 == 1】而不是【<= 1】—— 函数体内那一处就是本 check 的正对照，写成【<= 1】时 matcher 自己写错（0 命中）也绿，又是一道恒真闸（§59.1 G59-3 同款）；
 - 注错 a：把 newtype 字段改成 `pub` 并在 `evals/` 里直接构造一次 ⇒ 命中数 1→2 ⇒ 红。注错 b：把 matcher 的类型名改成一个不存在的名字 ⇒ 命中数 1→0 ⇒ 红。
 
@@ -10924,7 +10924,7 @@ Nothing is silently rewritten —— because nothing is rewritten.
 
 **本章冻结：旧 ID 公式的 golden test 一律退役，§68 不得保留。** Evidence 层同样不留。
 
-理由不是"用不上"，是"留着就是错的"：重放只复现旧**内容**，不复现旧**公式**。Evidence 层的正确性判据是 `payload_sha256` 与旧库逐字节一致（§68.3 步骤 5③），不是 id 相等。把 uuid5/hash 公式的输出锚成期望值，等于把产生它的旧实现连同其 bug 一起冻成判据 —— 坑 6「判据会腐烂」原样复发（§1、§55）。旧 id 的唯一合法残留是 `source.legacy_id` 这一个可查字段，它不参与任何断言。
+理由不是"用不上"，是"留着就是错的"：重放只复现旧**内容**，不复现旧**公式**。Evidence 的输入字节完整性按冻结清单核验 `payload_sha256`（§68.3 步骤 5③）。把 uuid5/hash 公式的输出锚成期望值，等于把产生它的旧实现连同其 bug 一起冻成判据 —— 坑 6「判据会腐烂」原样复发（§1、§55）。旧 id 的唯一合法残留是 `source.legacy_id` 这一个可查字段，它不参与任何断言。
 
 退役动作：按 §55 登记一次 `intentional_divergence(reason="ID 公式换代，重放不复现旧公式", since=<版本>)`，登记后删除测试文件。CI 里再出现以 uuid5/hash 公式输出为期望值的用例，按坑 6 拒收，不是评审意见。
 
@@ -11416,7 +11416,7 @@ evidence-version evolution / self-correction set
 
 ## 55.2 任务夹具按内容锚定
 
-重蒸馏会重新分配 `memory_id`（§49）。任务验收固定合成种子与判据字节，原始 memory ID 在每轮作用域内解析。§68.3 步骤 0 查验 manifest 哈希、固定分母与判据绑定，步骤 7 用 §69 判任务质量。历史 198 题的新旧锚对照仅留作旧量具的溯源记录。
+重蒸馏会重新分配 `memory_id`（§49）。任务验收固定合成种子与判据字节，原始 memory ID 在每轮作用域内解析。§68.3 步骤 0 查验 manifest 哈希、固定分母与判据绑定。任务质量由 §69 DOD-015 独立验收。历史 198 题的新旧锚对照仅留作旧量具的溯源记录。
 
 ## 55.3 每个集合必须声明固定分母与判定深度
 
@@ -11960,13 +11960,9 @@ Gemini CLI
 
 的 smoke + contract matrix。Client 差异只能进入 Protocol Compatibility Layer。
 
-## Phase 16 — Migration / Cutover
+## Phase 16 — L0 重跑
 
-唯一迁移形式是**走新系统前门重放旧 L0**。**步骤 0–9 与每步判据以 §68.3 为准，本节不复制第二份。**
-
-此前这里留着一份 10 行摘要：§68.3 后来改掉了步骤 0 的判据、拆开了步骤 5 的对账、把步骤 7 的判定整体交给 §69，而摘要一条都没跟上。复制一份的代价就是每次 §68.3 改动都在这里静默留下一条过期口径 —— 本节因此只留指针，不留副本。
-
-无 importer crate；影子写最长 14 天（上限与回滚路径见 §68.4）。
+演练、上线后执行与收据均引用 §68.3、§68.4。
 
 ## Phase 17 — Enterprise / Scale Evolution（非 GA 阻塞）
 
@@ -12025,12 +12021,12 @@ Phase 0 的出场判据见其 **Gate** 行，本表只替它列「本期起必�
 | 13 | 恶意/benign threat corpus 在 ARM64/x86_64 Linux 跑完；每个 ThreatKind 双向夹具齐全；常驻 worker 存活。 | `G80-36` |
 | 14 | `/live` `/ready` `/status` 三态可分（各有一条只把其中一态打红的注入）；一次 restore drill 从零恢复并通过全量 `payload_sha256` 比对。注错：停 Alertmanager 5 min 而外部 healthchecks 端点不告警 ⇒ `G80-18` 的 §42.1 watchdog 红 | `G80-6` `G80-17.D3` `G80-18` `G80-20` · §46 `container scan` `deploy smoke` |
 | 15 | 7 个客户端的 smoke + contract matrix 全绿，且 tool contract hash 在 7 个客户端逐字相同；差异只出现在 Protocol Compatibility Layer。注错：在任一 profile 目录放第二份 tool schema ⇒ `G80-11` 计数 1→2 ⇒ 红 | — |
-| 16 | §68.3 cutover 判据 + 所有本次 schema migration 按 class 完成 rehearsal。§68.3 按完整步骤执行，含步骤 6 投影追平；任务质量见 §69 DOD-015。 | `G80-19` `G80-37` |
+| 16 | §68.3 的合成重跑及收据演练，所有本次 schema migration 按 class 完成 rehearsal。上线后的生产重跑见 §68.4，任务质量见 §69 DOD-015。 | `G80-19` `G80-37` |
 | 17 | 非 GA 阻塞，不设整期总闸。逐项按 §50.1 `config/features.toml` 判：`ConfigOnly` 走 contract/e2e + entitlement；`DenominatorGated` 再要求引用机制的 live Observation=ACTIVE。Phase 表不定义第三套 activation 语义。注错：删 `scim` contract test 或把 `multi_cell` mechanism_ref 改错 ⇒ G50-1 红 | — |
 
 `G80-17` 按子项分期：`D2`（Bootstrap Deferred Manifest 与 §1.14 `BootstrapDeferredSpec` 的 key 集精确相等）Phase 0 起必过；`D3`（8 个 `syn_*` 合成分母测试存在、未被 `#[ignore]`、且绿）Phase 14 起必过 —— 8 个里 `syn_two_tenant_jobs` 要 `ops.jobs`、`syn_collection_promotion` 要 Qdrant、`syn_two_nodes` 要 kind 双节点，最晚的那个落在 Phase 14；在此之前整族按第 2 条输出 `not_applicable` 并打印还缺哪几个夹具。
 
-**本表和 §69 会不会打架**：不会，因为两者判的不是一件事 —— 本表判「东西在不在、线接没接对」，§69 判「够不够 GA」。同一期里两者可以一个绿一个不可勾（Phase 16 就是典型：§68.3 步骤 7 放行割接，§69 同一读数下仍判 NOT GA）。真正要防的是有人把本表某一行读成「这条 DoD 已经过了」—— 所以第 1 条冻结了本表不得复制 §69 条目，本表任何一格都不构成勾选依据。
+**本表和 §69 会不会打架**：不会，因为两者判的不是一件事 —— 本表判「东西在不在、线接没接对」，§69 判「够不够 GA」。同一期里两者可以一个绿一个不可勾（Phase 16 的合成重跑收据归 §68.3，任务质量归 §69 DOD-015）。真正要防的是有人把本表某一行读成「这条 DoD 已经过了」—— 所以第 1 条冻结了本表不得复制 §69 条目，本表任何一格都不构成勾选依据。
 
 ---
 
@@ -12913,168 +12909,57 @@ Phase 1 不需要实现，但数据模型不能把 tenant 隐式绑定单一数�
 
 ---
 
-# 68. Migration from Current Humaux
+# 68. L0 全量重跑
 
-**迁移不是数据搬迁，是把旧系统的 L0 按原样再存一遍。**
+**Proposed，待 Owner 审批。** 首发范围沿用 Owner 2026-11-28 原话「首发版本:完整版本」。同一条原话明确「旧公共池去向：不需要迁移,因为新知识记忆数据库上线l0全部重新跑,公共知识有新的规范设计」（Humaux `179a1562-a295-47cd-bf50-7552e8729013`）。以下定义新库的重跑范围和收据。上线前演练使用合成输入，真实全量在新库上线且取得 Owner 对本次执行的授权后开始。
 
-旧库的 L0 本来就是一次次 `memory_store` 调用的原始记录（实测确证：同一次调用先落 L0/human，40 秒后蒸馏出多条 L1/agent，标题逐条对应 L0 正文各小节 ⇒ **L0 是全集**）。因此迁移的形式是**重放**：把每条 L0 通过新系统的 `remember()` 前门送进去，派生层由新系统自己的管线产生。
+## 68.0 前门与票据
 
-## 68.0 为什么是重放，不是 importer
+L0 经新系统 `remember()` 前门写入。直接灌 `private.events` 会绕过凭据（§15.6）、`payload_sha256` 构造器（§48.0①）、同事务 outbox、`stream_seq` 分配（§15.1）和 `data_class` 判定（§7）。
 
-直接往 `private.events` 灌行会**绕过新系统自己定义的每一条不变量**：`ingest_ticket` 发放（§15.6）、`payload_sha256` 构造器（§48.0①）、outbox 同事务、`stream_seq` 分配（§15.1）、`data_class` 判定（§7）、写入纪律。那样造出来的行是**系统自己永远造不出来的行**——它们从第一天起就是例外，而例外会让后续每一条 gate 失去判别力。
-
-重放的收益是三条，都不是「省事」：
-
-| | 收益 |
-|---|---|
-| 1 | **迁移即冒烟测试**。11805 次真实写入跑完（§68.2 冻结的 L0 总数：private 通道 `N_priv` 次 `remember()` + 公池通道 `N_pub` 次提交），「迁移成功」与「写入路径正确」是同一个断言。importer 路径下这两件事互不证明 |
-| 2 | **不需要 legacy id 映射**。重放自然产生新 id，这本来就是 §49 对 Memory 层的裁决；Evidence 层的旧 id 作为**幂等键**传入，不作为主键 |
-| 3 | **凭据制的 `expected` 外生**。重放器就是调用方：写入开始之前先 `begin_batch(scope, client_batch_id, declared_count = census 行数)` 一次性发票（§15.6.2 / §34.2），`expected_source = ticket`，`expected` 在发票事务提交那一刻冻结、不随实际写入回缩。census 是 `declared_count` 的取数方式与步骤 5 的对账口径（§68.3），**不是** `expected` 的定义式 —— 分母仍来自票，不来自被测对象；census 一旦被拿去定义 expected，步骤 5 ① 的三数互证就退化成两数（§15.4） |
+重放器按授权 scope 分批。写入前由调用方以冻结清单中的本批 L0 条数作 `declared_count` 调用 `begin_batch`（§15.6.2 / §34.2）。`expected_source = ticket`，`expected` 由发票事务提交的票行数冻结。清单条数独立于票据和重放器计数，用于 §68.3 步骤 5① 的核对。新库按 §49 生成新主键。
 
 ## 68.1 重放契约
 
-```text
-每条 L0 → remember(
-    content            = 旧 content 原文（字节不变）
-    kind / workspace   = 旧 metadata 映射（见 68.2）
-    occurred_at        = 旧 created_at        ← 不是重放时刻
-    source             = { type: "migration", legacy_id: <旧 memory_id> }
-    idempotency_key    = <旧 memory_id>
-)
-```
+- L0 的 `content` 保持原始字节，按冻结清单映射 scope 和来源元数据。`occurred_at` 保留源 `created_at`，重新观察的时间记为 `observed_at`。按源时间和更正依赖重放，先写被更正的输入。
+- 沿用 §49 的 `source.legacy_id` 和以旧 `memory_id` 为逻辑幂等键。续跑沿用同一输入、scope、批次及条目幂等身份。按 §34 处理票据状态，绑定原始请求，保留已写入结果。
+- 已授权关联原件经 `artifact` 上传入口按内容寻址，保留与对应 L0 的关系。L0 与原件走正常授权、quota、调度及 outbox。
 
-四条硬规则：
+## 68.2 冻结授权输入
 
-- **`idempotency_key` = 旧 `memory_id`。** 重放可中断可续跑，重复调用不产生第二条。这是整个迁移唯一需要旧 id 的地方。
-- **按旧 `created_at` 升序重放。** 更正链有因果序：一条 supersede 必须晚于它所取代的东西入库，否则新系统会在处理 supersede 时找不到目标。
-- **`occurred_at` 用旧时间，不用重放时刻**（§9：它是 freshness 唯一输入）。重放时刻记在 `observed_at`，两者之差就是这批数据的"迁移龄"，可查可解释。
-- **不给重放开专用通道。** 走正常 quota、正常调度、正常 outbox。重放压垮系统说明容量模型错了，这是要在迁移期发现的，不是要绕过的。
+重跑覆盖本次获授权的全部原始 L0 及其获授权关联原件，目标是新库。清单固定来源版本、源身份、scope、授权引用、L0 与原件关联、各输入原始字节的 SHA-256 和批次归属，并记录清单摘要及两类条数。核验身份、权限、来源和原件可取得性。来源缺失、归属不明、授权缺口单列并保留在收据中，完成判定前须解释和处置，禁止以缩减清单消掉缺口。
 
-原件（Object Store）同理：通过 `artifact` 上传 API 重放，content-addressed 天然去重，不做 bucket 对拷。
+真实源及原件清单、数量和旧分类映射为 **UNKNOWN**。选项是由 Owner 确认经验证的源、归类与授权，或将未决项列为阻断生产重跑的缺口。历史 census 的条数仅供溯源。
 
-## 68.2 旧库分布与去向
+## 68.3 演练、重跑与收据（G80-19）
 
-```text
-重放        L0/human 4355 · L0/agent 170 · L0/document 32     → remember()
-重放(公池)  L0/knowledge 6778                                  → public source 通道（§12.4）
-先归类再判  (空)/human 470   ← source_type 缺失是"没扫到"不是"没有"；
-                              归类清零前不得开始重放，否则这 470 条会被默认值静默吞掉
-不迁移      L1/agent 7475 · L2/doc_summary 1007 · DOC 1013     → 由重放后的蒸馏重新产生
-另论        STATE 194 → 由重放后的 state 合成产生；LEDGER 78 → ops.model_call_ledger 冷存
-```
+0. 校验 §69 合成任务 manifest 的种子、任务、判据哈希与固定分母。判据改一字节或任务换序时须拒绝夹具。按 §46.1 完成各 schema class 演练（G80-37），并在合成输入上演练本节的重跑和收据检查。任务质量由 §69 DOD-015 独立验收。
+1. 冻结并校验 §68.2 清单与目标版本。生产全量的执行前提见 §68.4。
+2. 按冻结清单分批，发票并记录批次身份、预期条数和进度。
+3. 经 §68.1 的前门处理 L0 和关联原件，逐项记录结果。遇缺源、权限问题或失败时保留缺口，解决后按同一幂等身份续跑。
+4. 为每批收集票据、客户端重放结果、新库终态、蒸馏及投影进度。收据绑定目标 SHA、目标库和输入清单摘要，并能据此找回原始输入和逐项结果。
+5. 检查下列收据条件。任一不成立，重跑保持未完成，回执指出受影响的输入或批次。
 
-**470 条的去向（本节冻结，覆盖此前一切按 11335 条算总数的表述）：** 归类只补 `source_type`，不改 layer、不删条目 ⇒ 470 条全部落进上面已有的两个通道之一，一条都不会消失。
+| 收据条件 | 拒绝示例 |
+|---|---|
+| ① 每批分别取数，已销票数 = 重放器成功的唯一 L0 条数 = 冻结清单的 L0 条数。每条 L0 在新库对应唯一写入结果，关联原件逐项核对成功及其 L0 关系。 | 中断后少销一票、重复写入，或漏掉一个原件关系。 |
+| ② 清单各输入都有可解释的处置和终态。重放范围内无未解决的 `FAILED` / `LOST`（§15.2）、缺源或权限缺口。 | 断掉一条 outbox 事件，或漏报一条缺源输入。 |
+| ③ 按冻结清单逐项核验源与新库终态的输入身份和原始字节 SHA-256。L0 用 §48.0 的 `payload_sha256` 口径，原件用其字节摘要。保留可定位的差异清单。 | 改一字节或换原件但保持数量，收据仍须拒绝。 |
+| ④ 本次输入的蒸馏与投影均追平。按相关流核对记录的批次水位和已处理前缀（§15.4）。 | 消费端停在批次水位之前。 |
 
-| 归类结果 | 落入通道 | 计入 |
-|---|---|---|
-| `human` / `agent` / `document` | private 通道 → `remember()` | `N_priv` |
-| `knowledge` | 公池通道 → `public.sources`（§12.4） | `N_pub` |
+G80-19 的 Release 证据取合成演练收据。真实全量另取同一条件的上线后收据，记录清单、逐批进度、缺口处置、输入 hash 与终态。两类收据标明各自运行环境。
 
-```text
-a + b   = 470                       a = 归成 human/agent/document 的条数，b = 归成 knowledge 的条数
-N_priv  = 4355 + 170 + 32 + a = 4557 + a      取值域 [4557, 5027]
-N_pub   = 6778 + b                            取值域 [6778, 7248]
-N_priv + N_pub = 11805                        恒等，与 a / b 怎么分无关
-```
+## 68.4 上线后授权与失效处理
 
-`a` / `b` 由 §68.3 步骤 1 产生、步骤 2 的 census 冻结，此后不得再改。**L0 总数是 11805，不是 11335**：11335 = 11805 − 470，正是把步骤 1 要求归类清零的那 470 条漏掉的结果；任何步骤里再出现 11335 一律按对账失败处理。
+对真实数据执行全量重跑前，须取得新库上线回执和 Owner 对本次源清单、目标和执行范围的授权。运行中按 §23 如实反映未追平范围。失败留缺口并按 §68.3 续跑。
 
-`STATE` / `LEDGER` 不重放：它们是派生物，新系统会从重放后的 Evidence 重新合成。旧值只留一份冷备用于人工比对，不进权威表。
+旧服务、端点和留存的处置为 **UNKNOWN**。选项是保持当前配置，或由 Owner 另定只读保留及后续退役方案。旧双写、切流和回滚窗口条文由本节的上线后执行条件取代。部署回滚按发布规范单独验收。
 
-## 68.3 步骤
+## 68.5 不迁移的对象
 
-```text
-0  校验 §69 task_recall manifest：合成种子、任务、判据哈希与固定分母精确匹配。
-   按相同归档重算；单改一个判据字节或调换题目应红。不匹配时停止本流程。
-   此步只验证夹具一致性，证据不能用于判定步骤 7。无须运行旧生产逐题对照。
-1  归类 (空)/human 470 条，直到 source_type 缺失数 = 0；归类结果拆成 a（human/agent/
-   document）与 b（knowledge），a + b = 470（§68.2）
-2  census：按 source_type × layer 出行数，冻结 N_priv = 4557 + a、N_pub = 6778 + b、
-   N_priv + N_pub = 11805。census 是 private 通道 declared_count 的取数方式，也是步骤 5
-   的第三方对账口径；expected 的定义式仍是发票事务里的票行数，不是 census（§15.6）
-3  T0 切换：MCP 端点指向新系统（见 68.4）
-4  重放：按 created_at 升序，把 11805 条 L0（N_priv 条走 remember()、N_pub 条走公池 §12.4）
-   + 1041 个原件送进 remember() / artifact()。private 通道在第一条写入之前先
-   begin_batch(scope, client_batch_id, declared_count = N_priv) 一次性发票（§15.6 / §34）
-5  对账四条，全部成立才继续（① 按通道拆开，禁止跨通道凑成一条等式）：
-     ①a private 通道：redeemed_tickets == 重放器 private 侧成功计数 == census.N_priv
-     ①b 公池通道：    public.sources 新增行数 == 重放器公池侧成功计数 == census.N_pub
-     ②  stream_log 无 FAILED / LOST（§15.2）
-     ③  全量 11805 条重算 payload_sha256 与旧库逐字节比对，mismatch 数 == 0，并输出
-         mismatch 的 legacy_id 清单（不抽样，理由与成本估算见下）
-6  等蒸馏与投影追平：stream_log 的 contiguous_done_prefix == issued_highwater（§15.4）
-7  检查同候选 §69 task_recall 的准入回执；本步不另设阈值。
-     FAIL                            ⇒ 走 §68.4 T2 前回滚路径，不进步骤 8
-     PASS                            ⇒ 质量项满足，仍须 Owner 放行才可执行步骤 8
-     INCONCLUSIVE / cannot_establish ⇒ 不得自动进步骤 8；保持影子写，留存缺口和当次逐题证据，
-         交 Owner 在 §68.4 窗口内裁决。证据齐备但 INCONCLUSIVE 经 Owner 显式允许才可继续，
-         此裁决不产生 DOD-015 PASS。缺回执或准入时，继续补证或回滚。
-8  旧系统 read-only
-9  观察窗口结束后下线旧栈
-```
-
-**① 为什么必须按通道拆（本节冻结，覆盖此前「redeemed_tickets == 重放条数 == census 行数」的单条写法）：** `ingest_tickets` 是 `private.*` 表，`redeemed_event_id` 外键指向 `private.events`；L0/knowledge 走 §12.4 的 `public.sources` 通道，根本不产生 `private.events` 行，也就无票可销。票数上界只到 `N_priv ≤ 5027`，让它去等 11805 的 census 行数是**恒不可能成立**的等式 —— 一条永远红的闸和一条恒真的闸（坑 1，分母内生）一样不产生信息，只会被人绕过或注释掉。
-
-**用 §68.2 的实际数字验算**（取归类的两个端点，中间取值线性成立）：
-
-| | a = 470 / b = 0 | a = 0 / b = 470 |
-|---|---|---|
-| `N_priv` = 4557 + a | 5027 | 4557 |
-| `N_pub` = 6778 + b | 6778 | 7248 |
-| ①a 三数 | 5027 == 5027 == 5027 ✅ | 4557 == 4557 == 4557 ✅ |
-| ①b 三数 | 6778 == 6778 == 6778 ✅ | 7248 == 7248 == 7248 ✅ |
-| `N_priv + N_pub` | 11805 ✅ | 11805 ✅ |
-| 旧写法的单条 ① | 5027 == 11805 ❌ | 4557 == 11805 ❌ |
-
-四条**分别取数**：票据来自 `ingest_tickets`、公池行数来自 `public.sources`、两个成功计数来自重放器自己的客户端计数、状态来自 `stream_log`、哈希来自**全量重算**（11805 条，见下）。任一对不上即停止，不允许取其中两条当近似（§15.4 的三数互证同款纪律）。
-
-**四条都能观察到失败**（注入 → 哪个数变 → 变成什么）：
-
-| 注入的故障 | 哪个数变 | 从 → 到 |
-|---|---|---|
-| 重放到第 3000 条 kill 重放器且不续跑 | ①a 的 `redeemed_tickets` | `N_priv` → `2999`；票行数仍 `N_priv`、census 不动 ⇒ ①a 红 |
-| 步骤 1 只归类 470 条里的 400 条就开跑 | 步骤 1 的 `source_type` 缺失数、`a + b` | `0` → `70`、`470` → `400` ⇒ 步骤 1 不放行，重放不得开始 |
-| 公池提交时吞掉 1 条 knowledge | ①b 的 `public.sources` 新增行数 | `N_pub` → `N_pub − 1` ⇒ ①b 红 |
-| 把 1 条 knowledge 误路由进 private 通道 | 该条撞 `BATCH_EXHAUSTED` 被拒（票只发了 `N_priv` 张，§34），公池少 1 条 | ①b `N_pub` → `N_pub − 1` 红；①a 仍绿 ⇒ 直接指出错在公池侧。合成一条总数等式只会看到 11805 → 11804，指不出哪一侧 |
-| 事件写完后从 `outbox_event` 删 1 行 | ② 的 `stream_log` 状态 | 出现 `LOST` ⇒ ② 红；①a/①b **不变且必须不变**（丢事件不等于没持久化） |
-| 重放某 1 条时把 content 做了 NFC 归一化（等价于改掉 1 个字节） | ③ 的 mismatch 数 | `0` → `1`，并报出该条 `legacy_id` ⇒ ③ 红；①a/①b/② **全绿且必须全绿**（条数没少、票已销、无 `LOST`）⇒ 内容损坏只有 ③ 看得见。这一行此前空缺：注入表四条里没有一条打到 ③，「四条都能观察到失败」是空头承诺 |
-
-**③ 为什么必须全量，不是抽样（本节冻结，覆盖此前「抽样 200 条」的写法）：** 抽样是这四条里唯一一条**明知有损**的判据，而它省下的成本相对整个割接可以忽略。
-
-检出率算式（无放回抽样，N = 11805、样本 n、损坏 k 条）：
-
-```text
-P(检出) = 1 - C(N-k, n) / C(N, n) ≈ 1 - (1 - n/N)^k
-
-n=200, k=1     -> 200/11805 = 1.7%          单条损坏基本看不见
-n=200, P≥95%   -> k ≥ 176 条                 要坏掉 176 条这条闸才算靠谱
-k=1,   P≥95%   -> n ≥ 0.95×N = 11215 条      想在 k=1 上有 95%，样本就已经是全量
-```
-
-第三行是结论：**「保留抽样但把 n 调大」这条路在 k=1 上不存在** —— 达标所需的 n 已经等于全量，所以只剩全量一个选项。
-
-成本估算（上界，取数方式随之钉死）：`content` 平均字节数由步骤 2 的 census 顺带出 `sum(octet_length(content))`，写进 census 报告；即便按 **10 KB/条** 的宽松上界估，11805 条也只有 **≈ 115 MB**。ARM 带 crypto 扩展的 SHA-256 单核约 1–2 GB/s ⇒ 哈希本身 **< 1 秒**，瓶颈是新旧两侧各一次顺序全表扫（各 ~115 MB），在 §1 的 4 核 ARM 24GB 单机上是**分钟级以内**。对照步骤 4：那是 11805 次穿过完整管线（蒸馏 + embedding + outbox）的真实写入，量级高出几个数量级。**抽样省下的是割接总成本的不到 1%，买回来的是 1.7% 的检出率** —— 这笔交易不成立。实测耗时随 census 一起记录；若真跑出与上界估算差一个数量级，先修估算再谈，不许倒回抽样。
-
-## 68.4 割接窗口期的写入去哪
-
-owner 每天都在写，重放不是分钟级，旧系统不能长期只读。
-
-```text
-T0  MCP 端点切到新系统 = 唯一写入口。新写入 → 新系统（权威），
-    并异步影子写旧系统 L0（只为回滚，旧系统不再蒸馏）
-T1  历史重放（步骤 4–6）在 T0 之后跑，只处理 created_at < T0 的旧 L0
-T2  §68.3 步骤 7 满足放行条件并获 Owner 确认 → 停影子写，旧系统 read-only
-```
-
-- **窗口期读走新系统。** 重放未完成必须在 envelope 里表达成 `knowledge.eligible > knowledge.processed`（§23），进度是 stream_log 上的一段区间，不是一个布尔；**禁止静默少召回**。
-- **回滚路径。** T2 之前任意时刻回滚 = 端点切回旧系统 + 丢弃新系统派生层；影子写保证旧系统 L0 在窗口期无缺口。
-- **窗口上限 14 天。** 到期按 §68.3 步骤 7 的证据约束裁决；缺放行证据时回滚。双写期每条 evidence 有两个权威，时间越长越难对拍。
-
-## 68.5 不迁移的东西
-
-旧死代码 / 空壳 / 装饰列不迁移成 V2 能力（判据见 §9.1 `column_vitality`）。
-
-**旧 uuid5/hash 公式的 golden test 全层退役，Evidence 层也不保留**（服从 §49 本章冻结；本节此前"保留为 Evidence 层 migration golden test"的表述作废）。保留它是错的：重放只复现旧内容不复现旧公式，Evidence 的迁移正确性由 §68.3 步骤 5③ 的 `payload_sha256` 逐字节比对判定；再拿旧公式当期望值，就是把旧实现的 bug 冻结成判据 —— 坑 6「判据会腐烂」原样复发。旧 id 只以 `source.legacy_id` 留痕（§49），不进任何断言。
+- 旧公共池对象、旧派生（含旧投影和图边）及旧向量不迁。新系统从本次授权输入生成派生。新公有知识经现行独立入口完成授权、匿名化、权利校验与撤回（§12.4、§70.5）。
+- 旧 `STATE` / `LEDGER` 不进入重跑。旧快照的长期留存为 **UNKNOWN**，选项是沿用已批准的保留策略，或另报冷存及期限供 Owner 审批。
+- 旧死代码、空壳和装饰列的能力裁决见 §9.1。旧 uuid5/hash 公式的 golden test 按 §49 退役，旧 ID 仅作溯源及幂等用途。内容收据按 §68.3 步骤 5③ 核验。
 
 ---
 
@@ -16059,7 +15944,7 @@ reproducible/versioned build
 SBOM
 artifact signature/provenance
 migration rehearsal
-割接对账四条（G80-19，§68.3 步骤 5）；任务质量放行另见 §68.3 步骤 7 与 §69
+L0 重跑合成演练收据（G80-19，§68.3）；任务质量见 §69 DOD-015
 release smoke
 rollback plan
 ```
@@ -16106,7 +15991,7 @@ rollback plan
 | G80-16 `benchset-declaration-check` | PR | §69 | 同左 |
 | G80-17 DEFERRED 防豁免 | PR | §69#D2 · §69#D3 | 同左 |
 | G80-18 `alert-rule-check` | PR（表达式静态校验）· Nightly（注错重跑） | §42 · §53.5#INV-1 · §53.5#INV-2 · §53.5#INV-3 · §53.5#INV-4 | 同左 |
-| G80-19 割接对账四条（步骤 5） | Release（migration rehearsal） | §68.3 | 同左 |
+| G80-19 L0 重跑收据 | Release（合成重跑演练） | §68.3 | 同左 |
 | G80-20 部署产物备份清单 | PR | §67.4 | §80.1.1 |
 | G80-22 `payload_sha256` 构造点收敛（口径 card 21 放宽：同一模块内哈希器 + 读回共两处） | PR | §48.0 | 同左 |
 | G80-23 `gate-anchor-check` | PR | §80.1.2 | 同左 |
