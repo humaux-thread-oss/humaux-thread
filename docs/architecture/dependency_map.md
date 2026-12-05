@@ -19392,7 +19392,10 @@ modules naming it:
 why: typed PG pools, repositories and wire adapters this package drives
 
 modules naming it:
+- `admin::main`
 - `admin::mechanism`
+- `admin::probe`
+- `tests`
 
 ### humaux-admin → `humaux-application` (normal)
 why: admin probe and mechanism observation read ports
