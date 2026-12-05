@@ -1,6 +1,6 @@
 //! `adapters::contribution_reasoner` — §12.1.1 production bridge from a sealed contribution request to
 //!   USER_REASONING.
-//! Depends-on: crates=[async-trait, hex, humaux-application, humaux-domain, serde_json, sha2, sqlx, uuid]; services=[PostgreSQL(any) r=[control.memberships, control.private_reasoning_domains, control.tenants, control.users, private.events, private.evidence_objects, private.memory_evidence, private.memory_records] x=[ops.lock_contribution_inputs, public.phase9_public_coverage_for_probe]]; env=[]; modules=[adapters::byok, adapters::contribution_entry_repo, adapters::contribution_execution_repo, adapters::contribution_scan, adapters::disclosure, adapters::model_call_ledger, adapters::postgres, adapters::structured_reasoning, application::consolidate, application::contribute, application::contribution_execution, application::private_reasoning, application::remember, domain::dataclass, domain::egress, domain::error, domain::evidence, domain::ids, domain::ledger, domain::public]
+//! Depends-on: crates=[async-trait, hex, humaux-application, humaux-domain, serde_json, sha2, sqlx, uuid]; services=[PostgreSQL(any) r=[control.memberships, control.private_reasoning_domains, control.tenants, control.users, private.events, private.evidence_objects, private.memory_evidence, private.memory_records] x=[ops.lock_contribution_inputs, public.phase9_public_coverage_for_probe]]; env=[]; modules=[adapters::byok, adapters::contribution_entry_repo, adapters::contribution_execution_repo, adapters::contribution_scan, adapters::disclosure, adapters::jobs, adapters::model_call_ledger, adapters::postgres, adapters::structured_reasoning, application::consolidate, application::contribute, application::contribution_execution, application::private_reasoning, application::remember, domain::dataclass, domain::egress, domain::error, domain::evidence, domain::ids, domain::ledger, domain::public]
 //! Called-by: [adapters::consolidation_reasoner, adapters::contribution_execution_ingress, adapters::distill_reasoner, private-worker::bootstrap, tests]
 //! Invariants: [private-worker only: source identifiers are reloaded and validated under the authenticated scope
 //!   before any outbound body is built; callers cannot inject private text; an existing reservation or failed
@@ -1637,12 +1637,15 @@ impl PublicCoveragePort for ContributionReasoner<'_> {
 use crate::{
     contribution_execution_repo::{ContributionExecutionRepo, ContributionJobLease},
     contribution_scan::{ContributionScanOutcome, ContributionScanner},
+    jobs::JobsError,
 };
 use humaux_application::contribution_execution::{
     AssessmentCompletion, AssessmentCompletionEvidence, AssessmentCompletionValue,
     CandidateCompletionEvidence, ContributionDispatchResult, ContributionExecutionFailure,
-    ContributionExecutionPort, ContributionExecutionView, ContributionResponseView,
-    CoverageCompletion, CoverageCompletionValue, ReservationDecision, SuccessfulCoverageReceipt,
+    ContributionExecutionPort, ContributionExecutionRunnerConfig, ContributionExecutionUseCase,
+    ContributionExecutionView, ContributionResponseView, ContributionRouteHealth,
+    ContributionRunOnceReport, CoverageCompletion, CoverageCompletionValue, ReservationDecision,
+    SuccessfulCoverageReceipt,
 };
 impl ContributionExecutionView for ContributionExecutionRead {
     fn tenant_id(&self) -> Uuid {
@@ -1660,6 +1663,99 @@ impl ContributionResponseView for DispatchedContributionCall {
         self.binding()
     }
 }
+/// Failure of a bounded contribution run, preserving the claim and execution error classes.
+#[derive(Debug)]
+pub enum ContributionExecutionRunnerError {
+    Jobs(JobsError),
+    Repository(ContributionExecutionRepoError),
+    Domain(ErrorCode),
+    InvalidClaim(&'static str),
+    Invariant(&'static str),
+}
+
+impl std::fmt::Display for ContributionExecutionRunnerError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Jobs(error) => write!(f, "contribution claim failed: {error}"),
+            Self::Repository(error) => write!(f, "contribution repository failed: {error}"),
+            Self::Domain(error) => write!(f, "contribution contract failed: {error}"),
+            Self::InvalidClaim(message) => write!(f, "invalid contribution claim: {message}"),
+            Self::Invariant(message) => write!(f, "contribution invariant failed: {message}"),
+        }
+    }
+}
+
+impl std::error::Error for ContributionExecutionRunnerError {}
+
+impl From<JobsError> for ContributionExecutionRunnerError {
+    fn from(value: JobsError) -> Self {
+        Self::Jobs(value)
+    }
+}
+
+impl From<ContributionExecutionRepoError> for ContributionExecutionRunnerError {
+    fn from(value: ContributionExecutionRepoError) -> Self {
+        Self::Repository(value)
+    }
+}
+
+impl From<ErrorCode> for ContributionExecutionRunnerError {
+    fn from(value: ErrorCode) -> Self {
+        Self::Domain(value)
+    }
+}
+
+impl From<ContributionExecutionFailure<ContributionExecutionRepoError>>
+    for ContributionExecutionRunnerError
+{
+    fn from(failure: ContributionExecutionFailure<ContributionExecutionRepoError>) -> Self {
+        match failure {
+            ContributionExecutionFailure::Port(error) => Self::Repository(error),
+            ContributionExecutionFailure::Domain(error) => Self::Domain(error),
+            ContributionExecutionFailure::InvalidClaim(message) => Self::InvalidClaim(message),
+            ContributionExecutionFailure::Invariant(message) => Self::Invariant(message),
+        }
+    }
+}
+
+/// Wires contribution execution I/O to the bounded application use case.
+pub struct ContributionExecutionRunner<'a, 'provider, H> {
+    pool: &'a PrivateWorkerDbPool,
+    reasoner: &'a ContributionReasoner<'provider>,
+    scanner: &'a ContributionScanner,
+    config: ContributionExecutionRunnerConfig,
+    health: H,
+}
+impl<'a, 'provider, H> ContributionExecutionRunner<'a, 'provider, H>
+where
+    H: ContributionRouteHealth + From<&'a PrivateWorkerDbPool>,
+{
+    pub fn new(
+        pool: &'a PrivateWorkerDbPool,
+        reasoner: &'a ContributionReasoner<'provider>,
+        scanner: &'a ContributionScanner,
+        config: ContributionExecutionRunnerConfig,
+    ) -> Result<Self, ErrorCode> {
+        config.validate()?;
+        Ok(Self {
+            pool,
+            reasoner,
+            scanner,
+            config,
+            health: H::from(pool),
+        })
+    }
+    pub async fn run_once(
+        &self,
+        tenant_id: Uuid,
+    ) -> Result<ContributionRunOnceReport, ContributionExecutionRunnerError> {
+        let io = contribution_execution_io(self.pool, self.reasoner, self.scanner);
+        ContributionExecutionUseCase::new(&io, &self.health, self.config.clone())?
+            .run_once(self.pool, tenant_id)
+            .await
+    }
+}
+
 /// Production I/O wiring for the application-owned bounded contribution use case (ADR-0130 D2).
 pub struct ContributionExecutionIo<'a, 'provider> {
     pool: &'a PrivateWorkerDbPool,
@@ -1965,8 +2061,7 @@ impl ContributionExecutionPort for ContributionExecutionIo<'_, '_> {
     }
 }
 
-/// Wires sealed adapter capabilities without exporting their concrete wrapper to the worker.
-pub fn contribution_execution_io<'a, 'provider>(
+fn contribution_execution_io<'a, 'provider>(
     pool: &'a PrivateWorkerDbPool,
     reasoner: &'a ContributionReasoner<'provider>,
     scanner: &'a ContributionScanner,
