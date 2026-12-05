@@ -1,18 +1,4 @@
 [[migration]]
-card = "M01-5-D23-A / H2-041"
-target_kind = "exact-registration"
-reason = "ADR-0139 U3: bind the role-checked maintenance pool and original guard through the resident factory."
-old = { site = ["bins/maintenance/src/bootstrap.rs", "bootstrap::maintenance_serve", "humaux-maintenance/bin []", "body.s1.c0.n1", "call"], symbol = "humaux_adapters::maintenance_repo::MaintenanceServe::new", definition = "crates/adapters/src/maintenance_repo.rs", facades = [] }
-new = { site = ["bins/maintenance/src/bootstrap.rs", "bootstrap::maintenance_serve", "humaux-maintenance/bin []", "body.s1.c0.n1", "call"], symbol = "humaux_adapters::maintenance_repo::resident_port", definition = "crates/adapters/src/maintenance_repo.rs", facades = [] }
-
-[[migration]]
-card = "M01-5-D23-A / H2-042"
-target_kind = "exact-registration"
-reason = "ADR-0139 U3: bind the role-checked retention executor and original guard through the retention factory."
-old = { site = ["bins/maintenance/src/bootstrap.rs", "bootstrap::partition_retention", "humaux-maintenance/bin []", "body.s1.c0.n1", "call"], symbol = "humaux_adapters::maintenance_repo::PartitionRetention::new", definition = "crates/adapters/src/maintenance_repo.rs", facades = [] }
-new = { site = ["bins/maintenance/src/bootstrap.rs", "bootstrap::partition_retention", "humaux-maintenance/bin []", "body.s1.c0.n1", "call"], symbol = "humaux_adapters::maintenance_repo::retention_port", definition = "crates/adapters/src/maintenance_repo.rs", facades = [] }
-
-[[migration]]
 card = "M01-5-D23-B / H2-037"
 target_kind = "exact-registration"
 reason = "ADR-0139 U3: Bind activation to the owner pool and the same provisioning face."
@@ -46,17 +32,3 @@ target_kind = "exact-registration"
 reason = "ADR-0139 U3: Build closed recovery inputs from the single-use restored pool and pinned scanner."
 old = { site = ["bins/maintenance/src/bootstrap.rs", "bootstrap::DrillTarget::closed_pass", "humaux-maintenance/bin []", "body.s2.c0.n1", "call"], symbol = "humaux_adapters::rebuild::drill_closed_deps", definition = "crates/adapters/src/rebuild.rs", facades = [] }
 new = { site = ["bins/maintenance/src/bootstrap.rs", "bootstrap::DrillTarget::closed_pass", "humaux-maintenance/bin []", "body.s2.c0.n1", "call"], symbol = "humaux_adapters::rebuild::drill_recovery_inputs", definition = "crates/adapters/src/rebuild.rs", facades = [] }
-
-[[migration]]
-card = "M01-5-D18-A / H2-105"
-target_kind = "same-file-role"
-reason = "ADR-0139 places contribution execution wiring in crates/adapters/src/contribution_reasoner.rs, owned by the outbound adapters layer. The runner binds the original inference and scanner capabilities to the bounded application use case."
-old = { site = ["bins/private-worker/src/bootstrap.rs", "bootstrap::ContributionExecutionRunner::run_once", "humaux_private_worker/lib []", "body.s1.c0.n1", "call"], symbol = "humaux_adapters::contribution_reasoner::contribution_execution_io", definition = "crates/adapters/src/contribution_reasoner.rs", facades = [] }
-new = { site = ["crates/adapters/src/contribution_reasoner.rs", "contribution_reasoner::ContributionExecutionRunner::run_once", "humaux_adapters/lib [cloud-raw-pool]", "body.s1.c0.n1", "call"], symbol = "humaux_adapters::contribution_reasoner::contribution_execution_io", definition = "crates/adapters/src/contribution_reasoner.rs", facades = [] }
-
-[[migration]]
-card = "M01-5-D27-ADMIN / H2-001"
-target_kind = "same-file-role"
-reason = "ADR-0139 U3: inject the sized, role-checked admin pool factory at the CLI entry point."
-old = { site = ["bins/admin/src/mechanism.rs", "mechanism::connect_pool", "humaux-admin/bin []", "body.s4.c0.n1", "call"], symbol = "humaux_adapters::postgres::AdminDbPool::connect_with", definition = "crates/adapters/src/postgres.rs", facades = [] }
-new = { site = ["crates/adapters/src/postgres.rs", "postgres::admin_pool", "humaux_adapters/lib [cloud-raw-pool]", "body.s1.c0.n1", "call"], symbol = "humaux_adapters::postgres::AdminDbPool::connect_with", definition = "crates/adapters/src/postgres.rs", facades = [] }
