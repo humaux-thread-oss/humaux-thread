@@ -73,7 +73,9 @@ mod serve;
 
 use std::process::ExitCode;
 
-use humaux_adapters::postgres::MaintenanceDbPool;
+use humaux_adapters::postgres::{
+    ConnectMaintenancePool, MaintenanceDbPool, MaintenancePoolConnector,
+};
 use humaux_application::membership_admin::AdminAction;
 use humaux_application::operator_provisioning::{
     self as provisioning, NewApiKey, ProvisioningError, ProvisioningPort, ReasoningCapability,
@@ -99,6 +101,7 @@ use uuid::Uuid;
 const BIN: &str = "humaux-maintenance";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const GIT_SHA: Option<&str> = option_env!("HUMAUX_BUILD_GIT_SHA");
+const MAINTENANCE_PG_DSN: &str = "HUMAUX_MAINTENANCE_PG_DSN";
 
 const USAGE: &str = "usage: humaux-maintenance <deploy-init | onboard tenant|workspace|user | \
 apikey issue|revoke | apikey pepper-epoch advance|close | placement ensure | collection ensure | activate | status | \
@@ -298,12 +301,13 @@ fn uuid_flag(args: &Args, flag: &str) -> Result<Uuid> {
     args.parsed::<Uuid>(flag)
 }
 
-async fn pool() -> Result<MaintenanceDbPool> {
-    let dsn = env("HUMAUX_MAINTENANCE_PG_DSN")?;
+async fn pool(connector: &impl ConnectMaintenancePool) -> Result<MaintenanceDbPool> {
+    let dsn = env(MAINTENANCE_PG_DSN)?;
     // dep: PostgreSQL(role_maintenance) — the operator-write pool (§4.2)
-    MaintenanceDbPool::connect(&dsn)
+    connector
+        .cli(&dsn)
         .await
-        .map_err(|e| Failure::Infra(format!("connect HUMAUX_MAINTENANCE_PG_DSN: {e}")))
+        .map_err(|e| Failure::Infra(format!("connect {MAINTENANCE_PG_DSN}: {e}")))
 }
 
 fn to_json<T: serde::Serialize>(value: &T) -> Result<Value> {
@@ -350,20 +354,20 @@ impl Output {
     }
 }
 
-async fn deploy_init(args: &Args) -> Result<Output> {
+async fn deploy_init(args: &Args, connector: &impl ConnectMaintenancePool) -> Result<Output> {
     let admin = Admin::from(args)?;
     let provider = args.required("--provider")?;
     let region = args.required("--region")?;
     let tpm: i64 = args.parsed("--tpm")?;
     let rpm: i64 = args.parsed("--rpm")?;
-    let pool = pool().await?;
+    let pool = pool(connector).await?;
     let receipt = pool
         .deploy_init(&provider, &region, tpm, rpm, &admin.action())
         .await?;
     Ok(Output::ok(to_json(&receipt)?))
 }
 
-async fn onboard_tenant(args: &Args) -> Result<Output> {
+async fn onboard_tenant(args: &Args, connector: &impl ConnectMaintenancePool) -> Result<Output> {
     let admin = Admin::from(args)?;
     let name = args.required("--name")?;
     let owner_email = args.required("--owner-email")?;
@@ -385,7 +389,7 @@ async fn onboard_tenant(args: &Args) -> Result<Output> {
     let tenant_rpm: i64 = args.parsed("--tenant-rpm")?;
     let pepper = pepper()?;
     let qdrant = bootstrap::qdrant()?;
-    let pool = pool().await?;
+    let pool = pool(connector).await?;
 
     let started = std::time::Instant::now();
     let request = TenantRequest {
@@ -442,13 +446,13 @@ async fn onboard_tenant(args: &Args) -> Result<Output> {
     Ok(output)
 }
 
-async fn onboard_workspace(args: &Args) -> Result<Output> {
+async fn onboard_workspace(args: &Args, connector: &impl ConnectMaintenancePool) -> Result<Output> {
     let admin = Admin::from(args)?;
     let tenant_id = uuid_flag(args, "--tenant")?;
     let name = args.required("--name")?;
     let owner = uuid_flag(args, "--owner")?;
     let qdrant = bootstrap::qdrant()?;
-    let pool = pool().await?;
+    let pool = pool(connector).await?;
     let workspace = pool
         .onboard_workspace(tenant_id, &name, owner, &admin.action())
         .await?;
@@ -474,7 +478,7 @@ async fn onboard_workspace(args: &Args) -> Result<Output> {
     Ok(Output::activation(receipt, &activation))
 }
 
-async fn onboard_user(args: &Args) -> Result<Output> {
+async fn onboard_user(args: &Args, connector: &impl ConnectMaintenancePool) -> Result<Output> {
     let admin = Admin::from(args)?;
     let tenant_id = uuid_flag(args, "--tenant")?;
     let email = args.required("--email")?;
@@ -484,14 +488,14 @@ async fn onboard_user(args: &Args) -> Result<Output> {
         Some(_) => Some(uuid_flag(args, "--workspace")?),
         None => None,
     };
-    let pool = pool().await?;
+    let pool = pool(connector).await?;
     let receipt = pool
         .onboard_user(tenant_id, &email, role, workspace, &admin.action())
         .await?;
     Ok(Output::ok(to_json(&receipt)?))
 }
 
-async fn apikey_issue(args: &Args) -> Result<Output> {
+async fn apikey_issue(args: &Args, connector: &impl ConnectMaintenancePool) -> Result<Output> {
     let admin = Admin::from(args)?;
     let tenant_id = uuid_flag(args, "--tenant")?;
     let user_id = uuid_flag(args, "--user")?;
@@ -499,7 +503,7 @@ async fn apikey_issue(args: &Args) -> Result<Output> {
     let scopes = scopes(args)?;
     let key_name = args.required("--key-name")?;
     let pepper = pepper()?;
-    let pool = pool().await?;
+    let pool = pool(connector).await?;
     let (key, wire) = mint(&pepper, tenant_id, &key_name);
     let receipt = provisioning::issue_api_key(
         &pool,
@@ -521,11 +525,11 @@ async fn apikey_issue(args: &Args) -> Result<Output> {
     Ok(output)
 }
 
-async fn apikey_revoke(args: &Args) -> Result<Output> {
+async fn apikey_revoke(args: &Args, connector: &impl ConnectMaintenancePool) -> Result<Output> {
     let admin = Admin::from(args)?;
     let tenant_id = uuid_flag(args, "--tenant")?;
     let key_name = args.required("--key-name")?;
-    let pool = pool().await?;
+    let pool = pool(connector).await?;
     let prefix = api_key_prefix(tenant_id, &key_name);
     let receipt = pool
         .revoke_api_key(tenant_id, &prefix, &admin.action())
@@ -533,11 +537,11 @@ async fn apikey_revoke(args: &Args) -> Result<Output> {
     Ok(Output::ok(to_json(&receipt)?))
 }
 
-async fn placement_ensure(args: &Args) -> Result<Output> {
+async fn placement_ensure(args: &Args, connector: &impl ConnectMaintenancePool) -> Result<Output> {
     let admin = Admin::from(args)?;
     let tenant_id = uuid_flag(args, "--tenant")?;
     let collection = env("HUMAUX_MAINTENANCE_PRIVATE_MEMORY_COLLECTION")?;
-    let pool = pool().await?;
+    let pool = pool(connector).await?;
     let placements = pool
         .ensure_placement(tenant_id, &collection, &admin.action())
         .await?;
@@ -566,7 +570,7 @@ async fn collection_ensure() -> Result<Output> {
     Ok(Output::ok(receipt))
 }
 
-async fn activate(args: &Args) -> Result<Output> {
+async fn activate(args: &Args, connector: &impl ConnectMaintenancePool) -> Result<Output> {
     let admin = Admin::from(args)?;
     let tenant_id = uuid_flag(args, "--tenant")?;
     let workspace_id = uuid_flag(args, "--workspace")?;
@@ -588,7 +592,7 @@ async fn activate(args: &Args) -> Result<Output> {
         }
     };
     let qdrant = bootstrap::qdrant()?;
-    let pool = pool().await?;
+    let pool = pool(connector).await?;
     let activation = provisioning::activate_workspace(
         &qdrant.activation_port(&pool),
         tenant_id,
@@ -613,7 +617,7 @@ async fn activate(args: &Args) -> Result<Output> {
 /// ADR-0058 R4: re-arms DEAD distill jobs (one `--job`, or every DEAD job of the tenant with one
 /// exact `--error-class`) and prints the re-armed jobs in the receipt, and in class mode the
 /// matching DEAD jobs it skipped with the reason (ADR-0058 ruling 2026-10-02 20:30, 0200).
-async fn jobs_requeue_dead(args: &Args) -> Result<Output> {
+async fn jobs_requeue_dead(args: &Args, connector: &impl ConnectMaintenancePool) -> Result<Output> {
     let admin = Admin::from(args)?;
     let tenant_id = uuid_flag(args, "--tenant")?;
     let class = args.get("--error-class");
@@ -626,15 +630,19 @@ async fn jobs_requeue_dead(args: &Args) -> Result<Output> {
             ));
         }
     };
-    let pool = pool().await?;
+    let pool = pool(connector).await?;
     let receipt =
         provisioning::requeue_dead_distill(&pool, tenant_id, target, &admin.action()).await?;
     Ok(Output::ok(to_json(&receipt)?))
 }
 
-async fn apikey_pepper_epoch(args: &Args, open: bool) -> Result<Output> {
+async fn apikey_pepper_epoch(
+    args: &Args,
+    open: bool,
+    connector: &impl ConnectMaintenancePool,
+) -> Result<Output> {
     let admin = Admin::from(args)?;
-    let pool = pool().await?;
+    let pool = pool(connector).await?;
     let epoch = pool.set_pepper_window(open).await?;
     // ADR-0059 L3: cluster-wide epoch changes use receipt-only audit.
     Ok(Output::ok(json!({
@@ -648,9 +656,9 @@ async fn apikey_pepper_epoch(args: &Args, open: bool) -> Result<Output> {
     })))
 }
 
-async fn status(args: &Args) -> Result<Output> {
+async fn status(args: &Args, connector: &impl ConnectMaintenancePool) -> Result<Output> {
     let tenant_id = uuid_flag(args, "--tenant")?;
-    let pool = pool().await?;
+    let pool = pool(connector).await?;
     Ok(Output::ok(pool.status(tenant_id).await?))
 }
 
@@ -665,7 +673,10 @@ fn profile_flags(args: &Args) -> Result<(Uuid, i64)> {
 /// `reasoning register` (ADR-0060 D-H 1): one Profile@version with its catalog row, vendor account,
 /// endpoint and credential reference. Every provider-shaped value is a flag (§78.1: no default);
 /// `--request-extras` is required too (pass `{}` for none), so no vendor field is ever implied.
-async fn reasoning_register(args: &Args) -> Result<Output> {
+async fn reasoning_register(
+    args: &Args,
+    connector: &impl ConnectMaintenancePool,
+) -> Result<Output> {
     let admin = Admin::from(args)?;
     let capabilities = args
         .required("--capabilities")?
@@ -708,7 +719,7 @@ async fn reasoning_register(args: &Args) -> Result<Output> {
         credential_ref: optional_uuid("--credential-ref")?,
         successor_of: optional_uuid("--successor-of")?,
     };
-    let pool = pool().await?;
+    let pool = pool(connector).await?;
     let receipt = routes::register_profile(
         &bootstrap::reasoning_routes(&pool),
         &request,
@@ -720,7 +731,7 @@ async fn reasoning_register(args: &Args) -> Result<Output> {
 
 /// `reasoning bind` (ADR-0060 D-H 2): the R2 projection of one (domain, purpose) onto one
 /// Profile@version; a rebind writes the successor Binding@version.
-async fn reasoning_bind(args: &Args) -> Result<Output> {
+async fn reasoning_bind(args: &Args, connector: &impl ConnectMaintenancePool) -> Result<Output> {
     let admin = Admin::from(args)?;
     let purpose_text = args.required("--purpose")?;
     let purpose = parse_purpose(&purpose_text).ok_or_else(|| {
@@ -728,7 +739,7 @@ async fn reasoning_bind(args: &Args) -> Result<Output> {
             "--purpose: {purpose_text:?} is not a §11.2.3 purpose"
         ))
     })?;
-    let pool = pool().await?;
+    let pool = pool(connector).await?;
     let receipt = bootstrap::reasoning_routes(&pool)
         .bind_domain(
             uuid_flag(args, "--tenant")?,
@@ -742,9 +753,12 @@ async fn reasoning_bind(args: &Args) -> Result<Output> {
 }
 
 /// `reasoning attest-health` (ADR-0060 D-H 3, ruling E3 (a)): `--valid-for-secs` has no default.
-async fn reasoning_attest_health(args: &Args) -> Result<Output> {
+async fn reasoning_attest_health(
+    args: &Args,
+    connector: &impl ConnectMaintenancePool,
+) -> Result<Output> {
     let admin = Admin::from(args)?;
-    let pool = pool().await?;
+    let pool = pool(connector).await?;
     let receipt = bootstrap::reasoning_routes(&pool)
         .attest_health(
             uuid_flag(args, "--tenant")?,
@@ -757,9 +771,12 @@ async fn reasoning_attest_health(args: &Args) -> Result<Output> {
 }
 
 /// `reasoning profile-state --enabled true|false` (ADR-0060 D-H 4).
-async fn reasoning_profile_state(args: &Args) -> Result<Output> {
+async fn reasoning_profile_state(
+    args: &Args,
+    connector: &impl ConnectMaintenancePool,
+) -> Result<Output> {
     let admin = Admin::from(args)?;
-    let pool = pool().await?;
+    let pool = pool(connector).await?;
     let receipt = bootstrap::reasoning_routes(&pool)
         .set_profile_enabled(
             uuid_flag(args, "--tenant")?,
@@ -772,9 +789,9 @@ async fn reasoning_profile_state(args: &Args) -> Result<Output> {
 }
 
 /// `reasoning status --tenant` (ruling E3 (c)): read-only.
-async fn reasoning_status(args: &Args) -> Result<Output> {
+async fn reasoning_status(args: &Args, connector: &impl ConnectMaintenancePool) -> Result<Output> {
     let tenant_id = uuid_flag(args, "--tenant")?;
-    let pool = pool().await?;
+    let pool = pool(connector).await?;
     Ok(Output::ok(
         bootstrap::reasoning_routes(&pool)
             .route_status(tenant_id)
@@ -782,28 +799,28 @@ async fn reasoning_status(args: &Args) -> Result<Output> {
     ))
 }
 
-async fn run(args: Args) -> Result<Output> {
+async fn run(args: Args, connector: &impl ConnectMaintenancePool) -> Result<Output> {
     let words: Vec<&str> = args.0.iter().take(2).map(String::as_str).collect();
     match words.as_slice() {
-        ["deploy-init", ..] => deploy_init(&args).await,
-        ["onboard", "tenant"] => onboard_tenant(&args).await,
-        ["onboard", "workspace"] => onboard_workspace(&args).await,
-        ["onboard", "user"] => onboard_user(&args).await,
-        ["apikey", "issue"] => apikey_issue(&args).await,
-        ["apikey", "revoke"] => apikey_revoke(&args).await,
-        ["placement", "ensure"] => placement_ensure(&args).await,
+        ["deploy-init", ..] => deploy_init(&args, connector).await,
+        ["onboard", "tenant"] => onboard_tenant(&args, connector).await,
+        ["onboard", "workspace"] => onboard_workspace(&args, connector).await,
+        ["onboard", "user"] => onboard_user(&args, connector).await,
+        ["apikey", "issue"] => apikey_issue(&args, connector).await,
+        ["apikey", "revoke"] => apikey_revoke(&args, connector).await,
+        ["placement", "ensure"] => placement_ensure(&args, connector).await,
         ["collection", "ensure"] => collection_ensure().await,
-        ["activate", ..] => activate(&args).await,
-        ["status", ..] => status(&args).await,
-        ["jobs", "requeue-dead"] => jobs_requeue_dead(&args).await,
-        ["reasoning", "register"] => reasoning_register(&args).await,
-        ["reasoning", "bind"] => reasoning_bind(&args).await,
-        ["reasoning", "attest-health"] => reasoning_attest_health(&args).await,
-        ["reasoning", "profile-state"] => reasoning_profile_state(&args).await,
-        ["reasoning", "status"] => reasoning_status(&args).await,
+        ["activate", ..] => activate(&args, connector).await,
+        ["status", ..] => status(&args, connector).await,
+        ["jobs", "requeue-dead"] => jobs_requeue_dead(&args, connector).await,
+        ["reasoning", "register"] => reasoning_register(&args, connector).await,
+        ["reasoning", "bind"] => reasoning_bind(&args, connector).await,
+        ["reasoning", "attest-health"] => reasoning_attest_health(&args, connector).await,
+        ["reasoning", "profile-state"] => reasoning_profile_state(&args, connector).await,
+        ["reasoning", "status"] => reasoning_status(&args, connector).await,
         ["apikey", "pepper-epoch"] => match args.0.get(2).map(String::as_str) {
-            Some("advance") => apikey_pepper_epoch(&args, true).await,
-            Some("close") => apikey_pepper_epoch(&args, false).await,
+            Some("advance") => apikey_pepper_epoch(&args, true, connector).await,
+            Some("close") => apikey_pepper_epoch(&args, false, connector).await,
             _ => Err(Failure::Usage(USAGE.to_owned())),
         },
         ["roles", "rotate"] => roles::rotate(&args).await,
@@ -818,20 +835,22 @@ async fn run(args: Args) -> Result<Output> {
         }
         ["health", "serve"] => {
             eprintln!("{}", start_line(BIN, "health-serve", VERSION, GIT_SHA));
-            health_serve::serve().await
+            health_serve::serve(connector).await
         }
         ["--serve"] => {
             eprintln!("{}", start_line(BIN, "serve", VERSION, GIT_SHA));
             serve::serve().await
         }
         ["sweep", "once"] => serve::sweep_once(&args).await,
-        ["projection", "rebuild"] => rebuild_cli::rebuild(&args).await,
-        ["projection", "verify"] => rebuild_cli::verify(&args).await,
-        ["projection", "backfill-memory-id"] => rebuild_cli::backfill_memory_id(&args).await,
+        ["projection", "rebuild"] => rebuild_cli::rebuild(&args, connector).await,
+        ["projection", "verify"] => rebuild_cli::verify(&args, connector).await,
+        ["projection", "backfill-memory-id"] => {
+            rebuild_cli::backfill_memory_id(&args, connector).await
+        }
         ["backup", "check"] => backup::check(&args).await,
-        ["backup", "run"] => backup::run(&args).await,
-        ["backup", "verify"] => backup::verify(&args).await,
-        ["backup", "status"] => backup::status(&args).await,
+        ["backup", "run"] => backup::run(&args, connector).await,
+        ["backup", "verify"] => backup::verify(&args, connector).await,
+        ["backup", "status"] => backup::status(&args, connector).await,
         ["backup", "export"] => tokio::task::spawn_blocking(move || export::run(&args))
             .await
             .map_err(|_| Failure::Infra("knowledge export worker failed".to_owned()))?,
@@ -851,7 +870,9 @@ async fn run(args: Args) -> Result<Output> {
                 .await
                 .map_err(|_| Failure::Infra("scratch admission worker failed".to_owned()))?
         }
-        ["restore", "drill"] => drill::drill(&args, bootstrap::drill_pool_connector()).await,
+        ["restore", "drill"] => {
+            drill::drill(&args, bootstrap::drill_pool_connector(), connector).await
+        }
         ["restore", "pitr"] => drill::pitr(&args).await,
         _ => Err(Failure::Usage(USAGE.to_owned())),
     }
@@ -909,7 +930,7 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    match runtime.block_on(run(args)) {
+    match runtime.block_on(run(args, &MaintenancePoolConnector {})) {
         Ok(output) => {
             println!("{}", output.render());
             ExitCode::from(match (output.refused, output.failed) {
