@@ -1,7 +1,7 @@
 //! `private-worker::route_providers` — the one production source of provider instances: one
 //!   `OpenAiCompatibleProvider` per admitted Profile@version, built from the route, behind the deployment's
 //!   deny-only credential map, recipient ↔ host list and region list (ADR-0060 D-B, D-C, D-J, D-L).
-//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, serde_json, sha2, time, tokio, uuid]; services=[HTTP(provider endpoint), PostgreSQL(role_private_worker)]; env=[HUMAUX_PRIVATE_WORKER_CREDENTIALS, HUMAUX_PRIVATE_WORKER_EGRESS_RECIPIENTS, HUMAUX_PRIVATE_WORKER_REGIONS]; modules=[adapters::byok, adapters::byok::ssrf, adapters::distill_reasoner, adapters::structured_reasoning, application::private_reasoning]
+//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, serde_json, sha2, time, tokio, uuid]; services=[HTTP(provider endpoint)]; env=[HUMAUX_PRIVATE_WORKER_CREDENTIALS, HUMAUX_PRIVATE_WORKER_EGRESS_RECIPIENTS, HUMAUX_PRIVATE_WORKER_REGIONS]; modules=[adapters::byok, adapters::byok::ssrf, adapters::structured_reasoning, application::private_reasoning]
 //! Called-by: [private-worker::bootstrap, private-worker::main, tests]
 //! Invariants: [an instance is built only from an admitted locator and only after its credential reference is mapped,
 //!   its recipient names the host it dials and its region is allowed — no DNS lookup or client build before that;
