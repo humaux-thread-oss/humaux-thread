@@ -144,6 +144,74 @@ fn projection_rebuild_requires_every_flag_and_prints_one_object_per_stream() {
     );
 }
 
+#[test]
+fn projection_rebuild_rejects_wrong_reader_role() {
+    let Some(db) = throwaway::db(
+        "projection_rebuild_rejects_wrong_reader_role",
+        "c37_cli_role",
+    ) else {
+        return;
+    };
+    let out = run(
+        &[
+            "projection",
+            "rebuild",
+            "--all",
+            "--batch",
+            "10",
+            "--wait-seconds",
+            "5",
+        ],
+        &[
+            ("HUMAUX_MAINTENANCE_PG_DSN", db.maintenance_dsn.clone()),
+            ("HUMAUX_RETRIEVAL_WORKER_PG_DSN", db.maintenance_dsn.clone()),
+        ],
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("connect HUMAUX_RETRIEVAL_WORKER_PG_DSN: §6.2.3 role mismatch: expected current_user = \"role_retrieval_worker\", got \"role_maintenance\""),
+        "{stderr}"
+    );
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(out.stdout.is_empty());
+}
+
+#[test]
+fn projection_rebuild_maps_malformed_reader_dsn() {
+    let Some(db) = throwaway::db(
+        "projection_rebuild_maps_malformed_reader_dsn",
+        "c37_cli_dsn",
+    ) else {
+        return;
+    };
+    let out = run(
+        &[
+            "projection",
+            "rebuild",
+            "--all",
+            "--batch",
+            "10",
+            "--wait-seconds",
+            "5",
+        ],
+        &[
+            ("HUMAUX_MAINTENANCE_PG_DSN", db.maintenance_dsn.clone()),
+            (
+                "HUMAUX_RETRIEVAL_WORKER_PG_DSN",
+                "postgres://role_retrieval_worker@127.0.0.1:bad/test".to_owned(),
+            ),
+        ],
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("connect HUMAUX_RETRIEVAL_WORKER_PG_DSN:")
+            && stderr.contains("invalid port number"),
+        "{stderr}"
+    );
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(out.stdout.is_empty());
+}
+
 /// The environment of one `humaux-maintenance` run against `db` and `qdrant` under `label`.
 fn cli_env(
     db: &throwaway::Db,
