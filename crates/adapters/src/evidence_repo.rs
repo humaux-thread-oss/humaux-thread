@@ -45,11 +45,13 @@ pub(crate) async fn refused_recall_sources_in_txn(
     // join reject that branch. Track cycles and never treat a truncated lineage as a root.
     let refused = sqlx::query_scalar(
         r#"
-        WITH RECURSIVE lineage(item_id, evidence_id, ancestor) AS (
-            (SELECT id, id, false FROM unnest($3::uuid[]) AS roots(id)
-             UNION
-             SELECT me.memory_id, me.evidence_id, false FROM private.memory_evidence me
-             WHERE me.memory_id = ANY($2))
+        WITH RECURSIVE seeds(item_id, evidence_id) AS (
+            SELECT id, id FROM unnest($3::uuid[]) AS roots(id)
+            UNION
+            SELECT me.memory_id, me.evidence_id FROM private.memory_evidence me
+            WHERE me.memory_id = ANY($2)
+        ), lineage(item_id, evidence_id, ancestor) AS (
+            SELECT item_id, evidence_id, false FROM seeds
             UNION ALL
             SELECT lineage.item_id, edge.parent_evidence_id, true
             FROM lineage
