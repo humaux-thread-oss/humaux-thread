@@ -15637,6 +15637,7 @@ executed by:
 - `admin::tests::probes`
 - `billing-worker::tests::process`
 - `consolidation-worker::tests::consolidation_hop_e2e`
+- `consolidation-worker::tests::exit_codes`
 - `gateway::tests::billing_webhook`
 - `gateway::tests::coordinate_task`
 - `gateway::tests::cross_tenant_canary`
@@ -19437,7 +19438,10 @@ modules naming it:
 why: typed PG pools, repositories and wire adapters this package drives
 
 modules naming it:
+- `admin::main`
 - `admin::mechanism`
+- `admin::probe`
+- `tests`
 
 ### humaux-admin → `humaux-application` (normal)
 why: admin probe and mechanism observation read ports
@@ -21683,6 +21687,7 @@ default run:
 db-bound (default run): no
 
 services (computed):
+- PostgreSQL
 - subprocess
 
 default run:

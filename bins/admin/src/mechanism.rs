@@ -12,9 +12,12 @@
 use humaux_application::mechanism_observation::{MechanismObservationPort, RuntimeObservations};
 use humaux_contracts::mechanism_registry::{MechanismSpec, parse_registry, parse_target_args};
 
+pub(crate) use humaux_adapters::postgres::AdminPoolFactory;
+
 /// §48.1 / ADR-0065 D-A/D-B: admin observations use the configured process ceiling.
 pub(crate) async fn connect_pool(
     dsn: &str,
+    factory: AdminPoolFactory,
 ) -> Result<humaux_adapters::postgres::AdminDbPool, String> {
     let raw = std::env::var("HUMAUX_ADMIN_PG_POOL_MAX_CONNECTIONS");
     let raw = match raw {
@@ -24,8 +27,7 @@ pub(crate) async fn connect_pool(
     };
     let settings = humaux_adapters::postgres::load_pool_settings(raw.as_deref())?;
     // dep: PostgreSQL(role_admin) — sized read-only pool; role identity checked before use
-    let connect = humaux_adapters::postgres::AdminDbPool::connect_with(dsn, &settings);
-    connect.await.map_err(|e| e.to_string())
+    factory(dsn, &settings).await.map_err(|e| e.to_string())
 }
 
 /// §1.14: the canonical mechanism registry lives in the specification.
@@ -35,7 +37,10 @@ pub const SPEC_PATH: &str = concat!(
 );
 
 /// §1.14: observations must match the canonical mechanism registry and explicit target.
-pub fn read(args: &[String]) -> Result<(Vec<MechanismSpec>, RuntimeObservations), String> {
+pub fn read(
+    args: &[String],
+    factory: AdminPoolFactory,
+) -> Result<(Vec<MechanismSpec>, RuntimeObservations), String> {
     let target = parse_target_args(args)?;
     let text = std::fs::read_to_string(SPEC_PATH)
         .map_err(|_| "cannot read canonical mechanism registry")?;
@@ -47,7 +52,7 @@ pub fn read(args: &[String]) -> Result<(Vec<MechanismSpec>, RuntimeObservations)
         .map_err(|_| "cannot start database runtime")?;
     let observations = runtime.block_on(async {
         // dep: PostgreSQL(role_admin) — opens the role_admin pool for the mechanism registry query
-        let pool = connect_pool(&dsn)
+        let pool = connect_pool(&dsn, factory)
             .await
             .map_err(|_| "cannot connect as read-only role_admin")?;
         pool.runtime_observations(&target)
@@ -58,8 +63,8 @@ pub fn read(args: &[String]) -> Result<(Vec<MechanismSpec>, RuntimeObservations)
 }
 
 /// §4.4: missing observation evidence refuses a successful status receipt.
-pub fn status(args: &[String]) -> i32 {
-    match read(args) {
+pub fn status(args: &[String], factory: AdminPoolFactory) -> i32 {
+    match read(args, factory) {
         Ok((specs, observations)) => {
             println!("{}", observations.render_json(&specs));
             i32::from(observations.cannot_establish(&specs))

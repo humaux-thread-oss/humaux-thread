@@ -21,7 +21,7 @@ workspace = true
 # `reqwest`'s types only transitively, through `humaux-infra-cell`'s own re-export.
 # why: same-Cell transport and CellAccessPermit for Qdrant/UDS calls, and its response cap; used-by: [admin::cell_resources, admin::ops_status]
 humaux-infra-cell = { path = "../../crates/infra-cell" }
-# why: typed PG pools, repositories and wire adapters this package drives; used-by: [admin::mechanism]
+# why: typed PG pools, repositories and wire adapters this package drives; used-by: [admin::main, admin::mechanism, admin::probe, tests]
 humaux-adapters = { path = "../../crates/adapters" }
 # why: admin probe and mechanism observation read ports; used-by: [admin::mechanism, admin::probe]
 humaux-application = { path = "../../crates/application" }
