@@ -1,6 +1,6 @@
 //! `retrieval-provider::adapters` — T7.1: §19 "dashscope" and "custom" adapter slots (spec's own
 //!   `retrieval-provider/` tree, line ~3483) plus the Contract Tests' test double.
-//! Depends-on: crates=[async-trait, humaux-adapters, humaux-application, humaux-domain, humaux-infra-egress, humaux-local-secret-scan,
+//! Depends-on: crates=[async-trait, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-infra-egress, humaux-local-secret-scan,
 //!   humaux-projection, humaux-retrieval, humaux-testkit, postgres, serde, serde_json, tokio, uuid];
 //!   services=[PostgreSQL(any) r=[ops.data_disclosure_sources, ops.data_disclosures, ops.model_call_ledger,
 //!   ops.retrieval_provider_budget_allocations, ops.retrieval_provider_budget_reservations,
@@ -10,7 +10,7 @@
 //!   PostgreSQL(role_retrieval_worker), DashScope];
 //!   env=[HUMAUX_RETRIEVAL_WORKER_PG_DSN, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_GITLEAKS_SHA256,
 //!   HUMAUX_TEST_GITLEAKS_VERSION, HUMAUX_TEST_PG_DSN]; modules=[adapters::disclosure, adapters::model_call_ledger,
-//!   adapters::egress_policy, adapters::postgres, adapters::provider_budget, adapters::retrieval_query_reservation, application::query_embedding_execution, domain::dataclass,
+//!   adapters::egress_policy, adapters::postgres, adapters::provider_budget, adapters::retrieval_query_reservation, application::query_embedding_execution, contracts::retrieval_config, domain::dataclass,
 //!   domain::egress, domain::error, domain::identity, domain::ids, domain::ledger, infra-egress::http, retrieval-provider::admission,
 //!   retrieval-provider::contract, retrieval-provider::failover, retrieval-provider::health, retrieval-provider::metrics]
 //! Called-by: [retrieval-worker::main, tests]
@@ -46,6 +46,7 @@ use humaux_adapters::retrieval_query_reservation;
 use humaux_application::query_embedding_execution::{
     ClaimedRegistration, EmbeddedQuery, WorkerQueryEmbeddingProvider,
 };
+use humaux_contracts::retrieval_config::DASHSCOPE_EMBEDDING_MODELS;
 use humaux_domain::dataclass::DataClass;
 use humaux_domain::egress::{
     self, AuthorizedEgressPayload, ExternalCall, PrivateDataPurpose, ProcessorId,
@@ -422,8 +423,8 @@ fn metrics_region(region: &str) -> metrics::Region {
 
 /// §19's in-process policy/health admission input. The authoritative four-tier sliding-window
 /// TPM/RPM budget is enforced separately by `provider_budget::reserve_provider_budget` after
-/// the model-call ledger reservation and before disclosure provenance. This placeholder remains
-/// Its in-process budget ceilings are non-binding and the plan is permissive.
+/// the model-call ledger reservation and before disclosure provenance. The in-process budget
+/// ceilings are non-binding and the plan is permissive.
 fn unconstrained_admission_state() -> (admission::AdmissionBudgets, admission::PlanEntitlement) {
     let unlimited_tier = admission::TierBudget {
         tpm_limit: u64::MAX,
@@ -488,9 +489,10 @@ pub const DASHSCOPE_PROVIDER_ID: &str = "dashscope";
 
 /// The registered bootstrap adapter/model pair (Baseline §19, migration 0095).
 pub fn validate_embedding_provider_model(provider: &str, model: &str) -> Result<(), ErrorCode> {
-    match (provider, model) {
-        (DASHSCOPE_PROVIDER_ID, "text-embedding-v4") => Ok(()),
-        _ => Err(ErrorCode::InvalidInput),
+    if provider == DASHSCOPE_PROVIDER_ID && DASHSCOPE_EMBEDDING_MODELS.contains(&model) {
+        Ok(())
+    } else {
+        Err(ErrorCode::InvalidInput)
     }
 }
 
@@ -612,7 +614,8 @@ impl EmbeddingDispatchPayload<'_> {
     }
 }
 
-struct PreparedEmbeddingDispatch {
+struct PreparedEmbeddingDispatch<'a> {
+    admission: EmbeddingAdmission<'a>,
     payload: AuthorizedEgressPayload,
     permit: egress::EgressPermit,
     disclosure_id: uuid::Uuid,
@@ -627,7 +630,8 @@ impl DashscopeEmbeddingProvider {
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::Internal`] if the underlying `HttpExternalCall` fails to build (TLS-backend
+    /// [`ErrorCode::InvalidInput`] for an unregistered model. [`ErrorCode::Internal`] if the
+    /// underlying `HttpExternalCall` fails to build (TLS-backend
     /// init failure only, per that type's own doc — a process-startup-time condition, not a
     /// per-call one). Collapsed to `ErrorCode` rather than propagating `reqwest::Error` so this
     /// crate does not need a direct `humaux-infra-network`/`reqwest` dependency just to name
@@ -715,6 +719,26 @@ impl DashscopeEmbeddingProvider {
         }
     }
 
+    fn admit_embedding_call(
+        &self,
+        estimated_input_tokens: u64,
+    ) -> Result<EmbeddingAdmission<'_>, ErrorCode> {
+        let admitted = self.circuit.admit().inspect_err(|_| {
+            metrics::record_provider_call(
+                metrics::Provider::DashScope,
+                admission::RetrievalPurpose::Embedding,
+                metrics_region(&self.region),
+                metrics::CIRCUIT_OPEN_RESULT_LABEL,
+                0,
+                0,
+                metrics::Currency::Cny,
+                0.0,
+            );
+        })?;
+        admission_gate(estimated_input_tokens, admitted.health)?;
+        Ok(admitted)
+    }
+
     #[allow(
         clippy::too_many_arguments,
         reason = "the §7.4 card sources ride the same prepare path as the query call (one provider pipeline, no second egress)"
@@ -728,7 +752,7 @@ impl DashscopeEmbeddingProvider {
         texts: &[&str],
         estimated_input_tokens: u64,
         card_sources: &[DisclosureSource],
-    ) -> Result<(PreparedEmbeddingDispatch, EmbeddingAdmission<'_>), ErrorCode> {
+    ) -> Result<PreparedEmbeddingDispatch<'_>, ErrorCode> {
         humaux_adapters::egress_policy::authorize_retrieval(&self.pool, tenant_id).await?;
         let dispatch_payload = match query_call {
             Some((_, queries)) => EmbeddingDispatchPayload::Query(
@@ -758,19 +782,7 @@ impl DashscopeEmbeddingProvider {
             dispatch_payload.payload(),
             EGRESS_PERMIT_TTL,
         )?;
-        let admitted = self.circuit.admit().inspect_err(|_| {
-            metrics::record_provider_call(
-                metrics::Provider::DashScope,
-                admission::RetrievalPurpose::Embedding,
-                metrics_region(&self.region),
-                metrics::CIRCUIT_OPEN_RESULT_LABEL,
-                0,
-                0,
-                metrics::Currency::Cny,
-                0.0,
-            );
-        })?;
-        admission_gate(estimated_input_tokens, admitted.health)?;
+        let admission = self.admit_embedding_call(estimated_input_tokens)?;
         let reservation = model_call_ledger::reserve_call(
             &self.pool,
             &model_call_ledger::ReserveCall {
@@ -831,16 +843,14 @@ impl DashscopeEmbeddingProvider {
                 return Err(ErrorCode::Internal);
             }
         };
-        Ok((
-            PreparedEmbeddingDispatch {
-                payload: dispatch_payload.into_payload(),
-                permit,
-                disclosure_id,
-                model_call_id: reservation.model_call_id,
-                provider_budget_reservation_id,
-            },
-            admitted,
-        ))
+        Ok(PreparedEmbeddingDispatch {
+            admission,
+            payload: dispatch_payload.into_payload(),
+            permit,
+            disclosure_id,
+            model_call_id: reservation.model_call_id,
+            provider_budget_reservation_id,
+        })
     }
 
     /// The full §7.3/§7.4/§19 sequence for one real call: pre-flight validate → policy/health
@@ -884,7 +894,7 @@ impl DashscopeEmbeddingProvider {
         let estimated_input_tokens: u64 = texts.iter().map(|t| t.chars().count() as u64).sum();
 
         let region_label = metrics_region(&self.region);
-        let (dispatch, admitted) = self
+        let dispatch = self
             .prepare_embedding_dispatch(
                 tenant_id,
                 dimension,
@@ -906,7 +916,7 @@ impl DashscopeEmbeddingProvider {
                 dispatch.provider_budget_reservation_id,
                 region_label,
                 estimated_input_tokens,
-                &admitted,
+                &dispatch.admission,
             )
             .await?;
 
@@ -919,7 +929,7 @@ impl DashscopeEmbeddingProvider {
             dimension,
             estimated_input_tokens,
         );
-        admitted.observe(
+        dispatch.admission.observe(
             if batch_result.is_ok() {
                 ProviderCallOutcome::Success
             } else {
@@ -2520,7 +2530,7 @@ mod tests {
             let queries = [sealed_query_fixture("mark failure query")];
             let texts: Vec<&str> = queries.iter().map(SealedRetrievalQuery::as_str).collect();
             let estimated_tokens = texts.iter().map(|text| text.chars().count() as u64).sum();
-            let (dispatch, admitted) = handle
+            let dispatch = handle
                 .rt
                 .block_on(provider.prepare_embedding_dispatch(
                     TenantId(handle.tenant_id),
@@ -2552,7 +2562,7 @@ mod tests {
                 dispatch.provider_budget_reservation_id,
                 metrics_region("cn-hangzhou"),
                 estimated_tokens,
-                &admitted,
+                &dispatch.admission,
             ));
             assert_eq!(result, Err(ErrorCode::Conflict));
             assert_eq!(transport.calls.load(Ordering::SeqCst), 0);
