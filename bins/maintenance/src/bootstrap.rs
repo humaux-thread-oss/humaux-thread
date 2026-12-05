@@ -10,8 +10,7 @@
 use humaux_adapters::confirm_token_repo::PgConfirmationSweep;
 use humaux_adapters::maintenance_repo::{self, MaintenanceError, MaintenanceGuardPort, Txn};
 use humaux_adapters::postgres::{
-    ConnectMaintenancePool, MaintenanceDbPool, RetentionExecutor, RetrievalWorkerDbPool,
-    RuntimeDbPool,
+    MaintenanceDbPool, RetentionExecutor, RetrievalWorkerDbPool, RuntimeDbPool,
 };
 use humaux_adapters::projection_worker::{PassConfig, SharedProjectionDeps};
 use humaux_adapters::provider_budget::PgProviderBudgetSweep;
@@ -49,19 +48,15 @@ use uuid::Uuid;
 use humaux_application::reasoning_route_admin::ReasoningRoutePort;
 use serde_json::Value;
 
-use crate::{Result, env, env_parsed};
+use crate::{ConnectMaintenancePool, MAINTENANCE_PG_DSN, Result, env, env_parsed};
 
 pub(super) async fn connect_health_snapshot(
     interval: Duration,
     connector: &impl ConnectMaintenancePool,
 ) -> Result<impl HealthSnapshotPort> {
-    const PG_DSN: &str = "HUMAUX_MAINTENANCE_PG_DSN";
-    let dsn = crate::resident::with_statement_timeout(&env(PG_DSN)?, interval);
-    // dep: PostgreSQL(role_maintenance) — ADR-0061 D-D requires a session statement_timeout.
-    connector
-        .health_snapshot(&dsn)
-        .await
-        .map_err(|e| crate::Failure::Infra(format!("connect {PG_DSN}: {e}")))
+    let dsn = crate::resident::with_statement_timeout(&env(MAINTENANCE_PG_DSN)?, interval);
+    let pool = connector.health_snapshot(&dsn).await;
+    pool.map_err(|e| crate::Failure::Infra(format!("connect {MAINTENANCE_PG_DSN}: {e}")))
 }
 
 pub(super) fn maintenance_serve(pool: &MaintenanceDbPool) -> impl MaintenanceServePort + '_ {

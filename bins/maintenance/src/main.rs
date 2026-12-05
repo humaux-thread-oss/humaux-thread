@@ -101,6 +101,7 @@ use uuid::Uuid;
 const BIN: &str = "humaux-maintenance";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const GIT_SHA: Option<&str> = option_env!("HUMAUX_BUILD_GIT_SHA");
+const MAINTENANCE_PG_DSN: &str = "HUMAUX_MAINTENANCE_PG_DSN";
 
 const USAGE: &str = "usage: humaux-maintenance <deploy-init | onboard tenant|workspace|user | \
 apikey issue|revoke | apikey pepper-epoch advance|close | placement ensure | collection ensure | activate | status | \
@@ -301,12 +302,12 @@ fn uuid_flag(args: &Args, flag: &str) -> Result<Uuid> {
 }
 
 async fn pool(connector: &impl ConnectMaintenancePool) -> Result<MaintenanceDbPool> {
-    let dsn = env("HUMAUX_MAINTENANCE_PG_DSN")?;
+    let dsn = env(MAINTENANCE_PG_DSN)?;
     // dep: PostgreSQL(role_maintenance) — the operator-write pool (§4.2)
     connector
         .cli(&dsn)
         .await
-        .map_err(|e| Failure::Infra(format!("connect HUMAUX_MAINTENANCE_PG_DSN: {e}")))
+        .map_err(|e| Failure::Infra(format!("connect {MAINTENANCE_PG_DSN}: {e}")))
 }
 
 fn to_json<T: serde::Serialize>(value: &T) -> Result<Value> {
