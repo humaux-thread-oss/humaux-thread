@@ -1532,6 +1532,7 @@ mod cross_business_reference {
             !automatic.contains(&wrong_channel),
             "R3 excludes approval for another channel"
         );
+        assert_eq!(automatic.len(), 2, "R3 returns each eligible point once");
     }
 
     fn register_point(owner: &mut Client, world: &World, point: Uuid, memory: Uuid) {
