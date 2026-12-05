@@ -1056,7 +1056,10 @@ async fn connect_pool(
     connector
         .resident(dsn, &settings)
         .await
-        .map_err(|e| Failure::Infra(format!("connect {PG_DSN}: {e}")))
+        .map_err(|e| match e {
+            humaux_adapters::postgres::PoolInitError::Connect(_) => Failure::Infra(format!("resident connector: {e}")),
+            _ => Failure::Infra(format!("connect {PG_DSN}: {e}")),
+        })
 }
 
 fn routes(
@@ -1260,7 +1263,7 @@ fn finish_serve_cycle(
     }
     *shared.cycles.lock().unwrap_or_else(PoisonError::into_inner) = (cycles, false, report(runs));
     let mut last = shared.last.lock().unwrap_or_else(PoisonError::into_inner);
-    if failure.is_empty() {
+    if failure.is_empty() && last.error.is_none() {
         *last = Last {
             ok_at: Some(Instant::now()),
             error: None,

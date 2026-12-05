@@ -61,7 +61,10 @@ async fn wiring(
     let reader = connector
         .projection_rebuild(&env(WORKER_DSN)?)
         .await
-        .map_err(|e| Failure::Infra(format!("connect {WORKER_DSN}: {e}")))?;
+        .map_err(|e| match e {
+            humaux_adapters::postgres::PoolInitError::Connect(_) => Failure::Infra(format!("reader unavailable: {e}")),
+            _ => Failure::Infra(format!("connect {WORKER_DSN}: {e}")),
+        })?;
     // dep: PostgreSQL(role_maintenance) — the projection maintenance port
     // dep: Qdrant(*) — the operator face assembled inside the adapter
     Ok(humaux_adapters::rebuild::maintenance_port(

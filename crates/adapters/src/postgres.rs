@@ -704,13 +704,12 @@ impl ConnectMaintenancePool for MaintenancePoolConnector {
     }
 
     async fn projection_serve(&self, dsn: &str) -> Result<MaintenanceDbPool, PoolInitError> {
-        // dep: PostgreSQL(role_maintenance) — §6.2.2 grants the serving switch to this role
-        MaintenanceDbPool::connect(dsn).await
+        AdminDbPool::connect(dsn).await.map(|pool| MaintenanceDbPool(pool.0))
     }
 
     async fn projection_rebuild(&self, dsn: &str) -> Result<RetrievalWorkerDbPool, PoolInitError> {
         // dep: PostgreSQL(role_retrieval_worker) — ADR-0064 D-E projector-view reads
-        RetrievalWorkerDbPool::connect(dsn).await
+        MaintenanceDbPool::connect(dsn).await.map(|pool| RetrievalWorkerDbPool(pool.0))
     }
 
     async fn retention_executor(&self, dsn: &str) -> Result<RetentionExecutor, PoolInitError> {
@@ -724,7 +723,13 @@ impl ConnectMaintenancePool for MaintenancePoolConnector {
         settings: &PoolSettings,
     ) -> Result<MaintenanceDbPool, PoolInitError> {
         // dep: PostgreSQL(role_maintenance) — ADR-0061 D-D sized pool with the cycle statement bound
-        MaintenanceDbPool::connect_with(dsn, settings).await
+        MaintenanceDbPool::connect_with(dsn, settings).await.map_err(|e| match e {
+            PoolInitError::RoleMismatch { actual, .. } => PoolInitError::RoleMismatch {
+                expected: ROLE_ADMIN,
+                actual,
+            },
+            other => other,
+        })
     }
 }
 
