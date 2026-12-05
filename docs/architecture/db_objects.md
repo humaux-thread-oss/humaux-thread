@@ -7377,6 +7377,7 @@ foreign keys (outgoing):
 
 read by:
 - (no process): `gateway::tests::coordinate_task`
+- (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `adapters::attribution_repo`
 - process(cargo-xtask): `adapters::read_materialize`
 - process(humaux-gateway): `adapters::attribution_repo`

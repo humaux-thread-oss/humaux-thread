@@ -1,5 +1,5 @@
 //! `gateway::recall` — Native authenticated semantic recall HTTP/MCP adapter boundary (ADR-0130).
-//! Depends-on: crates=[async-trait, humaux-application, humaux-contracts, humaux-domain, humaux-infra-cell, humaux-projection, humaux-protocol, humaux-retrieval, serde, serde_json, time, tokio, uuid]; services=[]; env=[]; modules=[application::affect, application::recall_read, application::retrieval_embedding_port, application::retrieve, contracts::retrieval_config, domain::affect, domain::error, domain::identity, domain::ids, domain::subject, gateway::bootstrap, gateway::context, gateway::guard, infra-cell::resource, infra-cell::transport, projection::stream, protocol::mcp, protocol::mcp_catalog, retrieval::envelope]
+//! Depends-on: crates=[async-trait, humaux-application, humaux-contracts, humaux-domain, humaux-infra-cell, humaux-projection, humaux-protocol, humaux-retrieval, serde, serde_json, time, tokio, uuid]; services=[]; env=[]; modules=[application::affect, application::coordination, application::recall_read, application::retrieval_embedding_port, application::retrieve, contracts::retrieval_config, domain::affect, domain::coordination, domain::error, domain::identity, domain::ids, domain::subject, gateway::bootstrap, gateway::context, gateway::guard, infra-cell::resource, infra-cell::transport, projection::stream, protocol::mcp, protocol::mcp_catalog, retrieval::envelope]
 //! Called-by: [gateway::bootstrap, gateway::context, gateway::mcp_application, tests]
 //! Invariants: [this module owns only HTTP/MCP input/output mapping, late mood rerank composition, and async runtime primitives; all semantic recall orchestration, RRF, degrade sequencing, and single-gate hydration flow through application::recall_read::search_recall]
 //! Spec: Baseline §17.3; §17.6; §19.1; §23.3; §33; §48.1; §55.1; §78.1; ADR-0029; ADR-0031; ADR-0055; ADR-0056; ADR-0081; ADR-0083; ADR-0084; ADR-0130
@@ -12,13 +12,15 @@ use std::{
 
 use async_trait::async_trait;
 use humaux_application::affect::{AffectStore, affects_for_memories, observed, rerank_by_mood};
+use humaux_application::coordination::LookupPublicationClaim;
 use humaux_application::recall_read::{
-    BoxFuture, ContextProjectionReadPort, CrossBusinessIndexRoute, CrossBusinessIndexSearch,
-    CrossBusinessLookup, CrossBusinessReference, CrossBusinessReferenceReadPort, DenseLegFailure,
-    LateMemoryRerankPort, MaterializedItem, RecallAsyncSupport, RecallDiagnostic,
-    RecallProjectContext, RecallQueryLogJob, RecallQueryLogPort, RecallReadState, RecallRoutePort,
-    RerankAnswer, RerankLane, SearchRecallConfig, SearchRecallInput, SearchRecallPorts,
-    SparseLegFailure, StartupRecall, StartupReferenceTarget, UnservedLedger, VisibleIndexRead,
+    BoxFuture, ContextProjectionReadPort, CrossBusinessCandidates, CrossBusinessIndexRoute,
+    CrossBusinessIndexSearch, CrossBusinessLookup, CrossBusinessReference,
+    CrossBusinessReferenceReadPort, DenseLegFailure, LateMemoryRerankPort, MaterializedItem,
+    RecallAsyncSupport, RecallDiagnostic, RecallProjectContext, RecallQueryLogJob,
+    RecallQueryLogPort, RecallReadState, RecallRoutePort, RerankAnswer, RerankLane,
+    SearchRecallConfig, SearchRecallInput, SearchRecallPorts, SparseLegFailure, StartupRecall,
+    StartupReferenceTarget, UnservedLedger, VisibleIndexRead,
     rank_indexed_cross_business_references, resolve_startup_reference, search_recall,
     visible_index_count,
 };
@@ -29,9 +31,10 @@ use humaux_application::retrieve::{RetrievalIntent, prepare_request};
 use humaux_contracts::retrieval_config::ExperienceLookupBudget;
 use humaux_domain::{
     affect::{AffectFilter, MoodPoint},
+    coordination::{FencingToken, TaskRunId},
     error::ErrorCode,
     identity::AuthorizationScope,
-    ids::{TenantId, WorkspaceId},
+    ids::{TaskId, TenantId, WorkspaceId},
     subject::SubjectId,
 };
 use humaux_infra_cell::{IntraCellHttpTransport, IntraCellResourceRegistry};
@@ -886,7 +889,7 @@ pub(crate) async fn experience_lookup(
     input: ExperienceLookupInput,
     budget: &ExperienceLookupBudget,
     charge_attempt: impl FnOnce() -> Result<(), ErrorCode>,
-) -> Result<Vec<CrossBusinessReference>, ErrorCode> {
+) -> Result<Option<(LookupPublicationClaim, Vec<CrossBusinessReference>)>, ErrorCode> {
     let workspace = WorkspaceId(input.workspace_id);
     let authorization = request.authorization();
     let lookup = CrossBusinessLookup {
@@ -913,12 +916,14 @@ pub(crate) async fn experience_lookup(
         return Err(ErrorCode::DependencyUnavailable);
     }
     let Some(batch) = batch else {
-        return Ok(Vec::new());
+        return Ok(None);
     };
+    let publication = lookup_publication_claim(&batch.candidates)?;
     if batch.point_to_memory.is_empty() {
-        return reader
+        let references = reader
             .read_ranked_indexed_references(&lookup, &route, &batch, &[])
-            .await;
+            .await?;
+        return Ok(Some((publication, references)));
     }
     let profile = &bootstrap.profile;
     let intent = RetrievalIntent::new(input.query, Vec::new(), BTreeSet::new(), BTreeSet::new())
@@ -961,7 +966,7 @@ pub(crate) async fn experience_lookup(
         log_gate: Arc::clone(log_gate),
         log_deadline: *log_deadline,
     };
-    rank_indexed_cross_business_references(
+    let references = rank_indexed_cross_business_references(
         reader,
         &reads.index(runtime.qdrant.as_ref(), &runtime.cell_registry),
         &support,
@@ -978,7 +983,22 @@ pub(crate) async fn experience_lookup(
         },
         batch,
     )
-    .await
+    .await?;
+    Ok(Some((publication, references)))
+}
+
+fn lookup_publication_claim(
+    candidates: &CrossBusinessCandidates,
+) -> Result<LookupPublicationClaim, ErrorCode> {
+    let task = candidates.target.task.ok_or(ErrorCode::Internal)?;
+    Ok(LookupPublicationClaim {
+        task: TaskId(task.task_id),
+        run: TaskRunId(candidates.task_lease.run_id),
+        fence: FencingToken(candidates.task_lease.fencing_token),
+        project: candidates.target.project_id,
+        project_version: task.project_version,
+        binding_version: task.binding_version,
+    })
 }
 
 async fn embed_experience_lookup(

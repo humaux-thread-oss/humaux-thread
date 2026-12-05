@@ -41,8 +41,9 @@ use std::time::Duration;
 
 use humaux_application::bearer::VerifiedAccess;
 use humaux_application::coordination::{
-    RegisteredStartupSlot, StartupOAuthVerifier, StartupReadSlot, StartupReadSlotPort,
-    StartupSlotEnd, TaskCoordinationPort,
+    LookupDebit, LookupPublicationClaim, LookupPublicationPort, LookupUsage, RegisteredStartupSlot,
+    StartupOAuthVerifier, StartupReadSlot, StartupReadSlotPort, StartupSlotEnd,
+    TaskCoordinationPort,
 };
 use humaux_domain::coordination::{FencingToken, TaskRunId, TaskState};
 use humaux_domain::error::ErrorCode;
@@ -351,6 +352,88 @@ async fn begin(
     let mut txn = pool.pool().begin().await.map_err(db)?;
     set_authorization_local(&mut txn, scope).await?;
     Ok(txn)
+}
+
+#[async_trait::async_trait]
+impl LookupPublicationPort for RuntimeDbPool {
+    async fn debit_lookup_publication(
+        &self,
+        scope: &AuthorizationScope,
+        claim: &LookupPublicationClaim,
+        limit: LookupUsage,
+        select_prefix: &LookupDebit<'_>,
+    ) -> Result<LookupUsage, ErrorCode> {
+        let mut txn = begin(self, scope).await?;
+        let proof = verify_task_run(&mut txn, scope, claim.run, claim.fence)
+            .await
+            .map_err(lookup_publication_error)?;
+        if proof.task_id() != claim.task {
+            return Err(ErrorCode::Forbidden);
+        }
+        let (items, tokens): (i64, i64) = sqlx::query_as(
+            "SELECT r.lookup_published_items, r.lookup_published_token_bound
+             FROM coord.task_runs r JOIN coord.tasks t USING (tenant_id, task_id)
+             WHERE r.tenant_id = $1 AND r.task_run_id = $2 AND r.fencing_token = $3
+               AND t.project_id = $4 AND t.task_project_version = $5 AND t.customer_binding_version = $6
+             FOR UPDATE OF r",
+        )
+        .bind(scope.tenant_id().0)
+        .bind(claim.run.0)
+        .bind(claim.fence.0)
+        .bind(claim.project)
+        .bind(claim.project_version)
+        .bind(claim.binding_version)
+        .fetch_optional(&mut *txn)
+        .await
+        .map_err(db)?
+        .ok_or(ErrorCode::Forbidden)?;
+        let remaining = LookupUsage {
+            items: limit
+                .items
+                .saturating_sub(u32::try_from(items).map_err(|_| ErrorCode::Internal)?),
+            tokens: limit
+                .tokens
+                .saturating_sub(u32::try_from(tokens).map_err(|_| ErrorCode::Internal)?),
+        };
+        let debit = select_prefix(remaining)?;
+        if debit.items > remaining.items
+            || debit.tokens > remaining.tokens
+            || (debit.items == 0) != (debit.tokens == 0)
+        {
+            return Err(ErrorCode::Internal);
+        }
+        if debit.items != 0 {
+            let updated = sqlx::query(
+                "UPDATE coord.task_runs
+                 SET lookup_published_items = lookup_published_items + $4,
+                     lookup_published_token_bound = lookup_published_token_bound + $5
+                 WHERE tenant_id = $1 AND task_run_id = $2 AND fencing_token = $3",
+            )
+            .bind(scope.tenant_id().0)
+            .bind(claim.run.0)
+            .bind(claim.fence.0)
+            .bind(i64::from(debit.items))
+            .bind(i64::from(debit.tokens))
+            .execute(&mut *txn)
+            .await
+            .map_err(db)?;
+            if updated.rows_affected() != 1 {
+                return Err(ErrorCode::Forbidden);
+            }
+        }
+        recheck_run_live_in_txn(&mut txn, scope, claim.run, claim.fence)
+            .await
+            .map_err(lookup_publication_error)?;
+        txn.commit().await.map_err(db)?;
+        Ok(debit)
+    }
+}
+
+fn lookup_publication_error(code: ErrorCode) -> ErrorCode {
+    match code {
+        ErrorCode::NotFound | ErrorCode::Conflict => ErrorCode::Forbidden,
+        _ => code,
+    }
 }
 
 /// Inserts a task in `SUBMITTED` (§30.1) under the scope's tenant, carrying the wire's `description`

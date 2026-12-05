@@ -1,0 +1,20 @@
+migration_id = "0340_lookup_publication_budget"
+class = "EXPAND_CONTRACT"
+
+precheck = """
+SELECT to_regclass('coord.task_runs') IS NOT NULL
+   AND NOT EXISTS (
+       SELECT FROM pg_attribute WHERE attrelid = 'coord.task_runs'::regclass
+       AND attname IN ('lookup_published_items', 'lookup_published_token_bound') AND NOT attisdropped
+   ) AS precheck_ok
+"""
+
+postcheck = """
+SELECT count(*) = 2 AND bool_and(attnotnull AND atthasdef AND atttypid = 'bigint'::regtype)
+    AS postcheck_ok
+FROM pg_attribute WHERE attrelid = 'coord.task_runs'::regclass AND NOT attisdropped
+  AND attname IN ('lookup_published_items', 'lookup_published_token_bound')
+"""
+
+rollback_or_forward_fix = "Revert the executable and preserve the debit columns so rolling forward does not replenish a live run."
+backup_restore_requirement = "Preserve counters with the existing task run record and fence."

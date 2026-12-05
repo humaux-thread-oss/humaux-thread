@@ -53,14 +53,16 @@ const LOOKUP_ITEMS: &str = "experience_lookup.budget.max_items";
 const LOOKUP_TOKENS: &str = "experience_lookup.budget.max_tokens";
 const LOOKUP_BYTES: &str = "experience_lookup.budget.max_bytes";
 const LOOKUP_DEPTH: &str = "experience_lookup.budget.candidate_depth";
+const LOOKUP_MARGIN: &str = "experience_lookup.budget.token_margin";
 
-/// ADR-0096 U2. The host applies the same item and token ceilings to the whole model request.
+/// ADR-0096 U2. The gateway applies these ceilings to each response and the fenced run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExperienceLookupBudget {
     max_items: u32,
     max_tokens: u32,
     max_bytes: u32,
     candidate_depth: u32,
+    token_margin: u32,
 }
 
 pub fn experience_lookup_budget_registry() -> Vec<ConfigEntry> {
@@ -69,6 +71,7 @@ pub fn experience_lookup_budget_registry() -> Vec<ConfigEntry> {
         (LOOKUP_TOKENS, "300".to_owned()),
         (LOOKUP_BYTES, "24576".to_owned()),
         (LOOKUP_DEPTH, RETRIEVAL_CANDIDATE_CAP.to_string()),
+        (LOOKUP_MARGIN, "32".to_owned()),
     ]
     .into_iter()
     .map(|(name, default)| {
@@ -94,6 +97,7 @@ impl ExperienceLookupBudget {
             max_tokens: positive(LOOKUP_TOKENS, u32::MAX)?,
             max_bytes: positive(LOOKUP_BYTES, u32::MAX)?,
             candidate_depth,
+            token_margin: positive(LOOKUP_MARGIN, u32::MAX)?,
         })
     }
 
@@ -111,6 +115,10 @@ impl ExperienceLookupBudget {
 
     pub fn candidate_depth(&self) -> u32 {
         self.candidate_depth
+    }
+
+    pub fn token_margin(&self) -> u32 {
+        self.token_margin
     }
 }
 

@@ -369,7 +369,10 @@ struct ReadCompletion<'a, R> {
 }
 
 pub(crate) type ReadPublication<'a, T> = Box<
-    dyn FnOnce(AuthorizedRequest, T) -> std::pin::Pin<Box<dyn Future<Output = T> + Send + 'a>>
+    dyn FnOnce(
+            AuthorizedRequest,
+            T,
+        ) -> std::pin::Pin<Box<dyn Future<Output = Result<T, ErrorCode>> + Send + 'a>>
         + Send
         + 'a,
 >;
@@ -1081,6 +1084,7 @@ impl GatewayGuard {
         requested_workspace: Option<WorkspaceId>,
         raw_arguments: &str,
         handler: F,
+        publication: Option<ReadPublication<'_, T>>,
     ) -> Result<T, ErrorCode>
     where
         F: FnOnce(AuthorizedRequest) -> Fut,
@@ -1101,8 +1105,15 @@ impl GatewayGuard {
                     )
                     .await;
             }
-            self.read_admitted(context, operation, raw_arguments, &admitted, handler, None)
-                .await
+            self.read_admitted(
+                context,
+                operation,
+                raw_arguments,
+                &admitted,
+                handler,
+                publication,
+            )
+            .await
         }
         .await;
         self.record_request(operation, &result);
@@ -1862,7 +1873,7 @@ impl GatewayGuard {
         let Some(publish) = publication else {
             return Ok(value);
         };
-        let value = publish(admitted.request.clone(), value).await;
+        let value = publish(admitted.request.clone(), value).await?;
         tokio::time::timeout(
             self.settings.finalize_timeout,
             self.recheck_read_scope(context, operation, &admitted.request),

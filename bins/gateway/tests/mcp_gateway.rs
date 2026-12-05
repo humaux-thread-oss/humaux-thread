@@ -1,5 +1,5 @@
 //! `gateway::tests::mcp_gateway` — Native MCP -> Gateway actual PostgreSQL acceptance.
-//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-infra-cell, humaux-local-secret-scan, humaux-projection, humaux-protocol, humaux-retrieval, humaux-retrieval-provider, humaux-retrieval-worker, humaux-telemetry, humaux-testkit, postgres, serde_json, sha2, time, tokio, uuid]; services=[PostgreSQL(owner) r=[coord.tasks] w=[control.oauth_client_registrations, control.oauth_grants, control.oauth_refresh_tokens, control.sessions, coord.tasks, private.cross_business_pair_policy, private.memory_applicability] x=[control.oauth_grant_revoke, coord.change_task_customer_binding], PostgreSQL(role_consolidation_worker), PostgreSQL(role_gateway) r=[control.audit_events, control.quota_windows, control.usage_reservations, control.users, ops.commit_seq_seq, ops.retrieval_query_log, private.continuity_facet_memory_links, private.continuity_facet_slots, private.continuity_facet_versions, private.curation_candidates, private.events, private.evidence_affects, private.evidence_sources, private.evidence_subjects, private.identity_note_materializations, private.memory_applicability, private.note_heads, private.subject_keys, private.task_binding_grants, public.humaux_test_restore_fault_, public.humaux_test_supersede_fault_] w=[control.api_keys, control.confirm_tokens, control.memberships, control.operation_receipts, control.private_reasoning_domains, control.tenants, control.workspace_memberships, control.workspaces, coord.startup_read_slots, coord.task_runs, coord.tasks, coord.workspace_unfiled_projects, ops.memory_lifecycle_events, ops.outbox, ops.selection_snapshots, private.context_bindings, private.continuity_projects, private.distill_candidates, private.evidence_edges, private.evidence_objects, private.evidence_projects, private.evidence_subjects, private.evidence_task_runs, private.memory_affects, private.memory_consolidation_inputs, private.memory_consolidation_runs, private.memory_evidence, private.memory_project_revocations, private.memory_projects, private.memory_records, private.memory_subject_presence, private.memory_subjects, private.project_facets, private.project_subject_relations, private.subject_roles, private.subjects, projection.embedding_fingerprints, projection.private_memory_points, projection.rebuild_runs, projection.stream_checkpoints, projection.stream_log, projection.tenant_placements] x=[control.bump_user_security_epoch, control.onboard_workspace, control.set_workspace_membership, projection.rebuild_close, projection.rebuild_open], PostgreSQL(role_maintenance), PostgreSQL(role_retrieval_worker), Qdrant(*), UDS(retrieval-worker), UDS(serve), subprocess(humaux-gateway), subprocess(kill), HTTP(gateway)]; env=[CARGO_BIN_EXE_humaux-gateway, CARGO_PKG_VERSION, HUMAUX_BUILD_GIT_SHA, HUMAUX_BUILD_TIME, HUMAUX_GATEWAY_ADMISSION_BODY_READ_TIMEOUT_MS, HUMAUX_GATEWAY_ADMISSION_CONCURRENCY, HUMAUX_GATEWAY_ADMISSION_MAX_WAIT_MS, HUMAUX_GATEWAY_ADMISSION_PER_KEY_LIMIT, HUMAUX_GATEWAY_ADMISSION_QUEUE_DEPTH, HUMAUX_GATEWAY_ALLOWED_HOSTS, HUMAUX_GATEWAY_ALLOWED_ORIGINS, HUMAUX_GATEWAY_BIND_ADDR, HUMAUX_GATEWAY_CONFIRM_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_CONTEXT_MANDATORY_TOKENS, HUMAUX_GATEWAY_CONTEXT_TOTAL_TOKENS, HUMAUX_GATEWAY_CREDENTIAL_PEPPER_HEX, HUMAUX_GATEWAY_DEPLOYMENT, HUMAUX_GATEWAY_ENUMERATION_MANIFEST_CAP, HUMAUX_GATEWAY_ENUMERATION_TTL_SECONDS, HUMAUX_GATEWAY_FINALIZE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_GLOBAL_DENYLIST, HUMAUX_GATEWAY_GLOBAL_EMERGENCY_ALLOWLIST, HUMAUX_GATEWAY_HANDLER_TIMEOUT_SECONDS, HUMAUX_GATEWAY_MAX_FORWARDED_HOPS, HUMAUX_GATEWAY_MAX_REQUEST_BODY_BYTES, HUMAUX_GATEWAY_MCP_LEGACY_ENABLED, HUMAUX_GATEWAY_METRICS_ADDR, HUMAUX_GATEWAY_MOOD_HALF_LIFE_SECONDS, HUMAUX_GATEWAY_PG_ACQUIRE_TIMEOUT_MS, HUMAUX_GATEWAY_PG_DSN, HUMAUX_GATEWAY_PG_IDLE_IN_TRANSACTION_TIMEOUT_MS, HUMAUX_GATEWAY_PG_IDLE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_PG_MAX_LIFETIME_SECONDS, HUMAUX_GATEWAY_PG_POOL_MAX_CONNECTIONS, HUMAUX_GATEWAY_PG_POOL_MIN_CONNECTIONS, HUMAUX_GATEWAY_PG_STATEMENT_TIMEOUT_MS, HUMAUX_GATEWAY_PROJECTION_LAG_SECONDS, HUMAUX_GATEWAY_RATE_LOCK_TIMEOUT_MS, HUMAUX_GATEWAY_RATE_PREAUTH_IPV6_PREFIX_BITS, HUMAUX_GATEWAY_READINESS_REFRESH_SECONDS, HUMAUX_GATEWAY_REMEMBER_DATA_CLASS, HUMAUX_GATEWAY_REMEMBER_DOMAIN, HUMAUX_GATEWAY_REMEMBER_EVENT_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_VERSION, HUMAUX_GATEWAY_REMEMBER_REASONING_DOMAIN_ID, HUMAUX_GATEWAY_REMEMBER_SCOPE_KIND, HUMAUX_GATEWAY_REMEMBER_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_REMEMBER_VISIBILITY_CLASS, HUMAUX_GATEWAY_REPLAY_TTL_SECONDS, HUMAUX_GATEWAY_RESERVATION_TTL_SECONDS, HUMAUX_GATEWAY_RETRIEVAL_PROFILE_TOP_K, HUMAUX_GATEWAY_TOKEN_HMAC_KEY, HUMAUX_GATEWAY_TRUSTED_PROXY_CIDRS, HUMAUX_GATEWAY_UNDO_WINDOW_SECONDS, HUMAUX_GATEWAY_UNKNOWN, HUMAUX_RETRIEVAL_WORKER_PG_DSN, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_GITLEAKS_SHA256, HUMAUX_TEST_GITLEAKS_VERSION, HUMAUX_TEST_PG_DSN, HUMAUX_TEST_QDRANT_PORT]; modules=[adapters::confirm_token_repo, adapters::consolidate_repo, adapters::context_repo, adapters::continuity_repo, adapters::coord_repo, adapters::forget_repo, adapters::grep_repo, adapters::membership_repo, adapters::oauth_repo, adapters::operation_receipt, adapters::postgres, adapters::qdrant, adapters::remember, adapters::retrieve, adapters::subject_repo, adapters::tests::support::operation_receipt_fixture, application::api_key, application::auth, application::bearer, application::coordination, application::oauth, application::recall_read, application::retrieval_embedding_port, application::signed_token, contracts::retrieval_config, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::memory, domain::selection, domain::subject, gateway::bootstrap, gateway::context, gateway::guard, gateway::limiter, gateway::mcp_application, gateway::recall, gateway::remember, gateway::retrieval_embedding_client, gateway::tests::support::guard_limiter, humaux-local-secret-scan, humaux-telemetry, humaux-testkit, infra-cell::permit, infra-cell::resource, infra-cell::transport, projection::card, projection::stream, protocol::edge, protocol::mcp, protocol::mcp_catalog, retrieval-provider::adapters, retrieval-provider::contract, retrieval-worker::rpc, retrieval::request, retrieval::rerank, telemetry::degrade, telemetry::metrics, testkit::tests::pair::projection_lag_terminal]
+//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-infra-cell, humaux-local-secret-scan, humaux-projection, humaux-protocol, humaux-retrieval, humaux-retrieval-provider, humaux-retrieval-worker, humaux-telemetry, humaux-testkit, postgres, serde_json, sha2, time, tokio, uuid]; services=[PostgreSQL(owner) r=[coord.tasks] w=[control.oauth_client_registrations, control.oauth_grants, control.oauth_refresh_tokens, control.sessions, coord.tasks, private.cross_business_pair_policy, private.memory_applicability] x=[control.oauth_grant_revoke, coord.change_task_customer_binding], PostgreSQL(role_consolidation_worker), PostgreSQL(role_gateway) r=[control.audit_events, control.quota_windows, control.usage_reservations, control.users, coord.task_runs, coord.tasks, ops.commit_seq_seq, ops.retrieval_query_log, private.continuity_facet_memory_links, private.continuity_facet_slots, private.continuity_facet_versions, private.curation_candidates, private.events, private.evidence_affects, private.evidence_sources, private.evidence_subjects, private.identity_note_materializations, private.memory_applicability, private.note_heads, private.subject_keys, private.task_binding_grants, public.humaux_test_restore_fault_, public.humaux_test_supersede_fault_] w=[control.api_keys, control.confirm_tokens, control.memberships, control.operation_receipts, control.private_reasoning_domains, control.tenants, control.workspace_memberships, control.workspaces, coord.startup_read_slots, coord.task_runs, coord.tasks, coord.workspace_unfiled_projects, ops.memory_lifecycle_events, ops.outbox, ops.selection_snapshots, private.context_bindings, private.continuity_projects, private.distill_candidates, private.evidence_edges, private.evidence_objects, private.evidence_projects, private.evidence_subjects, private.evidence_task_runs, private.memory_affects, private.memory_consolidation_inputs, private.memory_consolidation_runs, private.memory_evidence, private.memory_project_revocations, private.memory_projects, private.memory_records, private.memory_subject_presence, private.memory_subjects, private.project_facets, private.project_subject_relations, private.subject_roles, private.subjects, projection.embedding_fingerprints, projection.private_memory_points, projection.rebuild_runs, projection.stream_checkpoints, projection.stream_log, projection.tenant_placements] x=[control.bump_user_security_epoch, control.onboard_workspace, control.set_workspace_membership, projection.rebuild_close, projection.rebuild_open], PostgreSQL(role_maintenance), PostgreSQL(role_retrieval_worker), Qdrant(*), UDS(retrieval-worker), UDS(serve), subprocess(humaux-gateway), subprocess(kill), HTTP(gateway)]; env=[CARGO_BIN_EXE_humaux-gateway, CARGO_PKG_VERSION, HUMAUX_BUILD_GIT_SHA, HUMAUX_BUILD_TIME, HUMAUX_GATEWAY_ADMISSION_BODY_READ_TIMEOUT_MS, HUMAUX_GATEWAY_ADMISSION_CONCURRENCY, HUMAUX_GATEWAY_ADMISSION_MAX_WAIT_MS, HUMAUX_GATEWAY_ADMISSION_PER_KEY_LIMIT, HUMAUX_GATEWAY_ADMISSION_QUEUE_DEPTH, HUMAUX_GATEWAY_ALLOWED_HOSTS, HUMAUX_GATEWAY_ALLOWED_ORIGINS, HUMAUX_GATEWAY_BIND_ADDR, HUMAUX_GATEWAY_CONFIRM_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_CONTEXT_MANDATORY_TOKENS, HUMAUX_GATEWAY_CONTEXT_TOTAL_TOKENS, HUMAUX_GATEWAY_CREDENTIAL_PEPPER_HEX, HUMAUX_GATEWAY_DEPLOYMENT, HUMAUX_GATEWAY_ENUMERATION_MANIFEST_CAP, HUMAUX_GATEWAY_ENUMERATION_TTL_SECONDS, HUMAUX_GATEWAY_FINALIZE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_GLOBAL_DENYLIST, HUMAUX_GATEWAY_GLOBAL_EMERGENCY_ALLOWLIST, HUMAUX_GATEWAY_HANDLER_TIMEOUT_SECONDS, HUMAUX_GATEWAY_MAX_FORWARDED_HOPS, HUMAUX_GATEWAY_MAX_REQUEST_BODY_BYTES, HUMAUX_GATEWAY_MCP_LEGACY_ENABLED, HUMAUX_GATEWAY_METRICS_ADDR, HUMAUX_GATEWAY_MOOD_HALF_LIFE_SECONDS, HUMAUX_GATEWAY_PG_ACQUIRE_TIMEOUT_MS, HUMAUX_GATEWAY_PG_DSN, HUMAUX_GATEWAY_PG_IDLE_IN_TRANSACTION_TIMEOUT_MS, HUMAUX_GATEWAY_PG_IDLE_TIMEOUT_SECONDS, HUMAUX_GATEWAY_PG_MAX_LIFETIME_SECONDS, HUMAUX_GATEWAY_PG_POOL_MAX_CONNECTIONS, HUMAUX_GATEWAY_PG_POOL_MIN_CONNECTIONS, HUMAUX_GATEWAY_PG_STATEMENT_TIMEOUT_MS, HUMAUX_GATEWAY_PROJECTION_LAG_SECONDS, HUMAUX_GATEWAY_RATE_LOCK_TIMEOUT_MS, HUMAUX_GATEWAY_RATE_PREAUTH_IPV6_PREFIX_BITS, HUMAUX_GATEWAY_READINESS_REFRESH_SECONDS, HUMAUX_GATEWAY_REMEMBER_DATA_CLASS, HUMAUX_GATEWAY_REMEMBER_DOMAIN, HUMAUX_GATEWAY_REMEMBER_EVENT_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_KIND, HUMAUX_GATEWAY_REMEMBER_PROJECTION_VERSION, HUMAUX_GATEWAY_REMEMBER_REASONING_DOMAIN_ID, HUMAUX_GATEWAY_REMEMBER_SCOPE_KIND, HUMAUX_GATEWAY_REMEMBER_TOKEN_TTL_SECONDS, HUMAUX_GATEWAY_REMEMBER_VISIBILITY_CLASS, HUMAUX_GATEWAY_REPLAY_TTL_SECONDS, HUMAUX_GATEWAY_RESERVATION_TTL_SECONDS, HUMAUX_GATEWAY_RETRIEVAL_PROFILE_TOP_K, HUMAUX_GATEWAY_TOKEN_HMAC_KEY, HUMAUX_GATEWAY_TRUSTED_PROXY_CIDRS, HUMAUX_GATEWAY_UNDO_WINDOW_SECONDS, HUMAUX_GATEWAY_UNKNOWN, HUMAUX_RETRIEVAL_WORKER_PG_DSN, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_GITLEAKS_SHA256, HUMAUX_TEST_GITLEAKS_VERSION, HUMAUX_TEST_PG_DSN, HUMAUX_TEST_QDRANT_PORT]; modules=[adapters::confirm_token_repo, adapters::consolidate_repo, adapters::context_repo, adapters::continuity_repo, adapters::coord_repo, adapters::forget_repo, adapters::grep_repo, adapters::membership_repo, adapters::oauth_repo, adapters::operation_receipt, adapters::postgres, adapters::qdrant, adapters::remember, adapters::retrieve, adapters::subject_repo, adapters::tests::support::operation_receipt_fixture, application::api_key, application::auth, application::bearer, application::coordination, application::oauth, application::recall_read, application::retrieval_embedding_port, application::signed_token, contracts::retrieval_config, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::memory, domain::selection, domain::subject, gateway::bootstrap, gateway::context, gateway::guard, gateway::limiter, gateway::mcp_application, gateway::recall, gateway::remember, gateway::retrieval_embedding_client, gateway::tests::support::guard_limiter, humaux-local-secret-scan, humaux-telemetry, humaux-testkit, infra-cell::permit, infra-cell::resource, infra-cell::transport, projection::card, projection::stream, protocol::edge, protocol::mcp, protocol::mcp_catalog, retrieval-provider::adapters, retrieval-provider::contract, retrieval-worker::rpc, retrieval::request, retrieval::rerank, telemetry::degrade, telemetry::metrics, testkit::tests::pair::projection_lag_terminal]
 //! Called-by: [cargo-test]
 //! Invariants: [each test wires its own PostgreSQL/Qdrant/UDS fixtures and gateway subprocess; no test depends on state left by another test]
 //! Spec: Baseline §33.10; §34.0.1; ADR-0030; ADR-0031; ADR-0054; ADR-0056
@@ -8676,7 +8676,7 @@ async fn exercise_lookup_internal_http(
 ) {
     let pool = handle.fresh_runtime().await.unwrap();
     let app = Arc::new(harness.app.take().unwrap());
-    let (address, server, tokens) = serve_internal_lookup(app).await;
+    let (address, server, limits) = serve_internal_lookup(app).await;
     let args = json!({"action":"lookup", "workspace_id":handle.workspace_id, "task_id":task, "query":G8_QUERY});
     let mut wrong_action = args.clone();
     wrong_action["action"] = json!("search");
@@ -8697,10 +8697,19 @@ async fn exercise_lookup_internal_http(
         Some(UserId(handle.user_id)),
         BoundedSet::new([WorkspaceId(handle.workspace_id)]).unwrap(),
     );
-    humaux_adapters::coord_repo::claim(&pool, &auth, TaskId(task), Duration::from_secs(120))
-        .await
-        .unwrap();
+    let claimed =
+        humaux_adapters::coord_repo::claim(&pool, &auth, TaskId(task), Duration::from_secs(120))
+            .await
+            .unwrap();
+    assert_lookup_publication_refuses_stale_binding(handle, &pool, &auth, task, &claimed).await;
     let call = || startup_http_exchange(address, &harness.bearer, &args);
+    limits.tokens.store(1, Ordering::SeqCst);
+    assert_eq!(
+        call().await,
+        (200, json!({"items":[]})),
+        "reject a single response that cannot fit the U2 bound"
+    );
+    limits.tokens.store(1024, Ordering::SeqCst);
     let (status, hit) = call().await;
     assert_eq!(status, 200, "authorized lookup: {hit}");
     assert_eq!(
@@ -8713,14 +8722,120 @@ async fn exercise_lookup_internal_http(
             .unwrap()
             .contains(G8_QUERY)
     );
-    tokens.store(301, Ordering::SeqCst);
+    assert_lookup_opt_out(handle, source_business, target_business, call).await;
+    let bound = lookup_fixture_token_bound(&hit);
+    limits.tokens.store(2 * bound, Ordering::SeqCst);
+    let (first, second) = tokio::join!(call(), call());
+    let empty = (200, json!({"items": []}));
+    let restored = (200, hit.clone());
+    assert!(
+        (first == empty && second == restored) || (first == restored && second == empty),
+        "exactly one concurrent publication may use the remaining fenced token budget: {first:?} {second:?}"
+    );
+    limits.tokens.store(4096, Ordering::SeqCst);
+    limits.items.store(2, Ordering::SeqCst);
+    assert_eq!(call().await, empty, "the fenced item budget remains spent");
+    assert_lookup_persisted_charge(handle, claimed.task_run_id.0, bound);
+    limits.items.store(3, Ordering::SeqCst);
+    tokio::task::block_in_place(|| {
+        let foreign = seed_startup_customer(handle, "Lookup foreign customer");
+        declare_fixture_evidence(handle, record.evidence_id, foreign);
+    });
     assert_eq!(
         call().await,
         (200, json!({"items":[]})),
-        "measure the whole prefix before delivery"
+        "foreign customer on evidence suppresses the whole item"
     );
-    tokens.store(50, Ordering::SeqCst);
+    stop_server(server).await.unwrap();
+}
 
+fn lookup_fixture_token_bound(hit: &Value) -> u32 {
+    let content = serde_json::to_string(hit).unwrap();
+    let frame = json!({"role":"tool", "name":"experience_lookup", "content":content});
+    u32::try_from(serde_json::to_vec(&frame).unwrap().len()).unwrap() + 32
+}
+
+fn assert_lookup_persisted_charge(handle: &mut Handle, run: Uuid, bound: u32) {
+    let row = tokio::task::block_in_place(|| {
+        handle
+            .admin
+            .query_one(
+                "SELECT lookup_published_items, lookup_published_token_bound
+         FROM coord.task_runs WHERE tenant_id=$1 AND task_run_id=$2",
+                &[&handle.tenant_id, &run],
+            )
+            .unwrap()
+    });
+    assert_eq!(
+        row.get::<_, i64>(0),
+        2,
+        "only the delivered hits debit the run"
+    );
+    assert_eq!(
+        row.get::<_, i64>(1),
+        2 * i64::from(bound),
+        "the durable debit includes JSON escaping, tool wrapper and margin"
+    );
+}
+
+async fn assert_lookup_publication_refuses_stale_binding(
+    handle: &mut Handle,
+    pool: &RuntimeDbPool,
+    auth: &AuthorizationScope,
+    task: Uuid,
+    claimed: &humaux_application::coordination::ClaimedTaskRun,
+) {
+    use humaux_application::coordination::{
+        LookupPublicationClaim, LookupPublicationPort, LookupUsage,
+    };
+    let row = tokio::task::block_in_place(|| {
+        handle
+            .admin
+            .query_one(
+                "SELECT project_id, task_project_version, customer_binding_version
+         FROM coord.tasks WHERE tenant_id=$1 AND task_id=$2",
+                &[&handle.tenant_id, &task],
+            )
+            .unwrap()
+    });
+    let claim = LookupPublicationClaim {
+        task: TaskId(task),
+        run: claimed.task_run_id,
+        fence: claimed.fencing_token,
+        project: row.get(0),
+        project_version: row.get(1),
+        binding_version: row.get::<_, i64>(2) + 1,
+    };
+    let denied = pool
+        .debit_lookup_publication(
+            auth,
+            &claim,
+            LookupUsage {
+                items: 3,
+                tokens: 300,
+            },
+            &|_| {
+                Ok(LookupUsage {
+                    items: 1,
+                    tokens: 1,
+                })
+            },
+        )
+        .await;
+    assert!(
+        matches!(denied, Err(ErrorCode::Forbidden)),
+        "stale binding at publication must forbid the debit"
+    );
+}
+
+async fn assert_lookup_opt_out<Fut>(
+    handle: &mut Handle,
+    source_business: Uuid,
+    target_business: Uuid,
+    call: impl FnOnce() -> Fut,
+) where
+    Fut: std::future::Future<Output = (u16, Value)>,
+{
     let session = Uuid::now_v7();
     tokio::task::block_in_place(|| {
         // dep: PostgreSQL(owner) — publish the policy only in the disposable fixture.
@@ -8758,21 +8873,6 @@ async fn exercise_lookup_internal_http(
             )
             .unwrap();
     });
-    assert_eq!(
-        call().await,
-        (200, hit),
-        "the same point becomes visible when the synthetic opt-out is removed"
-    );
-    tokio::task::block_in_place(|| {
-        let foreign = seed_startup_customer(handle, "Lookup foreign customer");
-        declare_fixture_evidence(handle, record.evidence_id, foreign);
-    });
-    assert_eq!(
-        call().await,
-        (200, json!({"items":[]})),
-        "foreign customer on evidence suppresses the whole item"
-    );
-    stop_server(server).await.unwrap();
 }
 
 async fn assert_lookup_scope_denied(
@@ -8801,29 +8901,46 @@ async fn assert_lookup_scope_denied(
     );
 }
 
+struct LookupTestLimits {
+    tokens: std::sync::atomic::AtomicU32,
+    items: std::sync::atomic::AtomicU32,
+}
+
 async fn serve_internal_lookup(
     app: Arc<GatewayMcpApplication>,
 ) -> (
     SocketAddr,
     tokio::task::JoinHandle<()>,
-    Arc<std::sync::atomic::AtomicU32>,
+    Arc<LookupTestLimits>,
 ) {
-    let tokens = Arc::new(std::sync::atomic::AtomicU32::new(50));
+    let limits = Arc::new(LookupTestLimits {
+        tokens: std::sync::atomic::AtomicU32::new(1024),
+        items: std::sync::atomic::AtomicU32::new(3),
+    });
     let handler = axum::routing::post({
         let app = app.clone();
-        let tokens = tokens.clone();
-        let budget =
-            humaux_contracts::retrieval_config::ExperienceLookupBudget::resolve(&BTreeMap::new())
-                .unwrap();
+        let limits = limits.clone();
         move |axum::Extension(context): axum::Extension<McpHttpContext>,
               axum::Json(args): axum::Json<serde_json::Map<String, Value>>| async move {
+            let budget = humaux_contracts::retrieval_config::ExperienceLookupBudget::resolve(
+                &BTreeMap::from([
+                    (
+                        "experience_lookup.budget.max_tokens".to_owned(),
+                        limits.tokens.load(Ordering::SeqCst).to_string(),
+                    ),
+                    (
+                        "experience_lookup.budget.max_items".to_owned(),
+                        limits.items.load(Ordering::SeqCst).to_string(),
+                    ),
+                ]),
+            )
+            .unwrap();
             let raw = serde_json::value::to_raw_value(&args).unwrap();
             let output = app
                 .experience_lookup(
                     &context,
                     McpToolArguments::from_local_json(&args, &raw),
                     &budget,
-                    |_| Some(tokens.load(Ordering::SeqCst)),
                 )
                 .await;
             humaux_protocol::mcp::host_startup_response(
@@ -8832,7 +8949,7 @@ async fn serve_internal_lookup(
         }
     });
     let (address, server) = serve_fixture_host_http(app, handler).await;
-    (address, server, tokens)
+    (address, server, limits)
 }
 
 async fn check_host_startup_wire(
