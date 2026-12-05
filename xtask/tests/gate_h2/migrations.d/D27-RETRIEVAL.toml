@@ -1,0 +1,6 @@
+[[migration]]
+card = "M01-5-D27-RETRIEVAL / H2-074"
+target_kind = "same-file-role"
+reason = "ADR-0139 U3: inject the original role-checked pool connector into the retrieval process modes."
+old = { site = ["bins/retrieval-worker/src/main.rs", "connect_pool", "humaux-retrieval-worker/bin []", "body.s3.c0.n1", "call"], symbol = "humaux_adapters::postgres::RetrievalWorkerDbPool::connect_with", definition = "crates/adapters/src/postgres.rs", facades = [] }
+new = { site = ["crates/adapters/src/postgres.rs", "postgres::RetrievalPoolConnector::connect", "humaux_adapters/lib [cloud-raw-pool]", "body.s1.c0.n1", "call"], symbol = "humaux_adapters::postgres::RetrievalWorkerDbPool::connect_with", definition = "crates/adapters/src/postgres.rs", facades = [] }
