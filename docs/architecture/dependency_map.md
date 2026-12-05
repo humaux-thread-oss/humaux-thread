@@ -4440,6 +4440,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - env `HUMAUX_MAINTENANCE_SERVE_SNAPSHOTS_LIMIT`
 - env `HUMAUX_MAINTENANCE_SERVE_TENANTS_PER_RUN`
 - env `HUMAUX_PRIVATE_WORKER_DISTILL_BUDGET_WINDOW_SECS`
+- env `HUMAUX_TEST_PG_DSN`
 - service `PostgreSQL(role_maintenance)`
 - service `fs(statvfs of the DR paths)`
 
@@ -20514,6 +20515,7 @@ modules naming it:
 - `maintenance::bootstrap`
 - `maintenance::main`
 - `maintenance::member`
+- `maintenance::projection_serve`
 - `maintenance::projection_serve::bootstrap`
 - `maintenance::rebuild_cli`
 - `maintenance::retention`
@@ -20584,6 +20586,7 @@ modules naming it:
 - `maintenance::main`
 - `maintenance::member`
 - `maintenance::projection_serve`
+- `maintenance::projection_serve::bootstrap`
 - `maintenance::rebuild_cli`
 - `maintenance::resident`
 - `maintenance::serve`
@@ -20768,6 +20771,7 @@ modules naming it:
 - `maintenance::export`
 - `maintenance::migrate`
 - `maintenance::rls_check`
+- `maintenance::serve`
 - `maintenance::switch_visible`
 - `maintenance::tests::onboarding`
 - `maintenance::tests::partitions`
@@ -20796,6 +20800,7 @@ modules naming it:
 - `maintenance::export`
 - `maintenance::migrate`
 - `maintenance::rls_check`
+- `maintenance::serve`
 - `maintenance::switch_visible`
 - `maintenance::tests::onboarding`
 - `maintenance::tests::partitions`

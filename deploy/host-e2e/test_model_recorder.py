@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
+from lookup_witness import codex_result
 from model_recorder import CHAT, HOSTS, MESSAGES, RESPONSES, Recorder, read_scenario, startup_delivery, startup_frames
 
 
@@ -16,6 +17,16 @@ SCENARIO = Path(__file__).with_name("model-scenario.json")
 CODEX_REQUEST = Path(__file__).with_name("codex-0.169.0-responses.json")
 RESULT = "synthetic context result"
 GEMINI_PATH = "/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse"
+
+
+class LookupWitnessTests(unittest.TestCase):
+    def test_codex_result_preserves_tool_text_across_observed_wrappers(self):
+        body = '{"items":[{"verification":"未核验"}]}'
+        for heading in ("", "Output:\n"):
+            with self.subTest(heading=heading):
+                self.assertEqual(codex_result(f"Wall time: 0.0885 seconds\n{heading}{body}"), body)
+        with self.assertRaisesRegex(ValueError, "Unrecognized Codex tool result wrapper"):
+            codex_result(f"Wall time: 0.0885 seconds\n{body}\nextra")
 
 
 def post(server, path, request, headers=None):

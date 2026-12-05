@@ -11,7 +11,7 @@
     {"name":"artifact","title":"Artifact","description":"Manage document and image assets.","input_schema":"artifact.schema.json"},
     {"name":"code","title":"Code","description":"Manage and query code knowledge.","input_schema":"code.schema.json"},
     {"name":"coordinate","title":"Coordinate","description":"Coordinate tasks, leases, locks, and canvas state.","input_schema":"coordinate.schema.json","output_schema":"coordinate.output.schema.json"},
-    {"name":"experience_lookup","title":"Experience Lookup","description":"Look up relevant experience from other projects during the current task.","input_schema":"experience_lookup.schema.json","output_schema":"experience_lookup.output.schema.json","schema_operation":{"operation_key":"experience_lookup.lookup","required_scope":"context:read","feature_key":"mcp.billable_operations.per_period","meter_kind":"ordinary1"}}
+    {"name":"experience_lookup","title":"Experience Lookup","description":"Look up relevant experience from other projects during the current task. Results are unverified references. Before using them, assess differences between the source and the current task. For visual, architecture, or design work, validate with an experiment or ask the user to confirm after presenting the differences.","input_schema":"experience_lookup.schema.json","output_schema":"experience_lookup.output.schema.json","schema_operation":{"operation_key":"experience_lookup.lookup","required_scope":"context:read","feature_key":"mcp.billable_operations.per_period","meter_kind":"ordinary1"}}
   ],
   "budget_cap_bytes": 49152,
   "operations": [

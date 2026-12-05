@@ -2405,6 +2405,7 @@ mod tests {
             maintenance_factory_site.to_owned(),
             pool_site_count(maintenance_factory),
         );
+        assert_retention_executor_pool_topology(maintenance_factory);
         let (_, retrieval_factory) = postgres
             .split_once("impl ConnectRetrievalPool for RetrievalPoolConnector {")
             .expect("retrieval pool implementation");
@@ -2427,14 +2428,12 @@ mod tests {
                     (consolidation_factory_site, 1),
                     ("gateway/src/bootstrap.rs", 2),
                     ("gateway/src/mcp_application.rs", 3),
-                    (maintenance_factory_site, 2),
+                    (maintenance_factory_site, 5),
                     ("maintenance/src/deploy_check.rs", 8),
                     (drill_factory_site, 4),
                     ("maintenance/src/member.rs", 1),
-                    ("maintenance/src/projection_serve/bootstrap.rs", 1),
-                    ("maintenance/src/rebuild_cli.rs", 1),
                     ("maintenance/src/roles.rs", 2),
-                    ("maintenance/src/serve.rs", 4),
+                    ("maintenance/src/serve.rs", 3),
                     ("private-worker/src/main.rs", 5),
                     ("retrieval-worker/src/main.rs", 6),
                     (retrieval_factory_site, 1),
@@ -2444,6 +2443,20 @@ mod tests {
             "deployed pool topology changed"
         );
         assert_public_worker_pool_topology(&root, sites.values().sum());
+    }
+
+    fn assert_retention_executor_pool_topology(maintenance_factory: &str) {
+        let retention_connect = "RetentionExecutor::connect(";
+        assert_eq!(
+            (
+                include_str!("retention.rs")
+                    .matches(retention_connect)
+                    .count(),
+                maintenance_factory.matches(retention_connect).count(),
+            ),
+            (0, 1),
+            "one-shot retention executor topology changed"
+        );
     }
 
     fn assert_public_worker_pool_topology(root: &Path, deployed_site_count: usize) {

@@ -20,17 +20,16 @@
 
 use std::time::Duration;
 
-use humaux_adapters::postgres::RetrievalWorkerDbPool;
+use humaux_adapters::postgres::ConnectMaintenancePool;
 use humaux_application::projection_maintenance::{
     self as rebuild, ProjectionMaintenancePort, RebuildOptions, Scope, StreamOutcome, Verdict,
 };
 use serde_json::{Value, json};
 
-use crate::{Args, ConnectMaintenancePool, Failure, Output, Result, env, env_parsed, pool};
+use crate::{Args, Failure, Output, Result, env, env_parsed, pool};
 
 /// The worker's label, read under its own name (ADR-0064 D-E step 1).
 const WORKER_LABEL: &str = "HUMAUX_RETRIEVAL_WORKER_EMBEDDING_VERSION";
-/// The projector's DSN, read under its own name (module doc).
 const WORKER_DSN: &str = "HUMAUX_RETRIEVAL_WORKER_PG_DSN";
 
 /// ADR-0064 D-E step 5: the poll step inside the operator's `--wait-seconds` bound while the resident retrieval
@@ -58,8 +57,9 @@ async fn wiring(
     connector: &impl ConnectMaintenancePool,
 ) -> Result<impl ProjectionMaintenancePort<Error: Into<crate::ProvisioningError>>> {
     let maintenance = pool(connector).await?;
-    // dep: PostgreSQL(role_retrieval_worker) — the projector-view reads of the verifier
-    let reader = RetrievalWorkerDbPool::connect(&env(WORKER_DSN)?)
+    // dep: PostgreSQL(role_retrieval_worker) — ADR-0064 D-E projector-view reads
+    let reader = connector
+        .projection_rebuild(&env(WORKER_DSN)?)
         .await
         .map_err(|e| Failure::Infra(format!("connect {WORKER_DSN}: {e}")))?;
     // dep: PostgreSQL(role_maintenance) — the projection maintenance port
