@@ -24,7 +24,7 @@ closed_set! { as_str, parse, slice;
         /// A2 (deferred): a trusted external key that matches one project (N09 R1 ②).
         ExternalKey => "EXTERNAL_KEY",
         /// A3 / A3': inherited from an already-formal relation under a registered rule (N09 R1 ③).
-        Inherited => "INHERITED",
+        Inherited => "MUTANT_HEAD_CONTROL",
     }
 }
 
