@@ -6913,12 +6913,12 @@ fn direction_h2_apply(
         } else {
             let async_serve =
                 kind == DirectionRegistration::WiringItem && (wiring || deferred) && startup;
-            let guard_factory = kind == DirectionRegistration::WiringItem
+            let maintenance_factory = kind == DirectionRegistration::WiringItem
                 && wiring
-                && direction_h3c_guard_factory(compiler) == Some((true, true));
+                && direction_h2_maintenance_factory(&key, compiler);
             legacy
                 || async_serve
-                || guard_factory
+                || maintenance_factory
                 || direction_h2_native_use(
                     root,
                     compiler,
@@ -6948,6 +6948,56 @@ fn direction_h2_apply(
             "unproved-associated-call",
         ));
         println!("compiler-decision\t{row}");
+    }
+}
+
+fn direction_h2_maintenance_factory(key: &[&str; 5], compiler: &serde_json::Value) -> bool {
+    if let Some((guard, port)) = direction_h3c_guard_factory(compiler) {
+        return guard && port;
+    }
+    let [
+        "bins/maintenance/src/bootstrap.rs",
+        item,
+        "humaux-maintenance/bin []",
+        _,
+        "call",
+    ] = *key
+    else {
+        return false;
+    };
+    let native = &compiler["native"];
+    if native[24] != "-" {
+        return false;
+    }
+    match (item, compiler["registration_symbol"].as_str().unwrap_or("")) {
+        (
+            "bootstrap::Qdrant::activation_port",
+            "humaux_adapters::retrieval_provisioning::workspace_activation_port",
+        ) => {
+            native[30] == native[0]
+                && native[35]
+                    == "humaux_application::operator_provisioning::WorkspaceActivationPort"
+        }
+        (
+            "bootstrap::reasoning_routes",
+            "humaux_adapters::reasoning_route_onboarding::operator_route_port",
+        ) => {
+            native[30] == native[0]
+                && native[35] == "humaux_application::reasoning_route_admin::ReasoningRoutePort"
+        }
+        (
+            "bootstrap::qdrant",
+            "humaux_adapters::retrieval_provisioning::provisioning_qdrant_face",
+        )
+        | ("bootstrap::drill_target", "humaux_adapters::rebuild::drill_qdrant_face") => {
+            native[59]
+                == "core::result::Result<humaux_adapters::retrieval_provisioning::QdrantFace>"
+        }
+        (
+            "bootstrap::DrillTarget::closed_pass",
+            "humaux_adapters::rebuild::drill_recovery_inputs",
+        ) => native[59] == "core::result::Result<humaux_adapters::rebuild::ClosedDeps>",
+        _ => false,
     }
 }
 

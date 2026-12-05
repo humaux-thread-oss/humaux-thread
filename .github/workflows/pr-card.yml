@@ -34,6 +34,33 @@ jobs:
               sys.exit("fail: expected M\d{2}(-[A-Za-z0-9]+)+ in PR title (e.g. M24-REVIEW-BINDING), or no-card: prefix with a documentation/infrastructure reason in the body")
           PYTHON
 
+  write-set-report:
+    name: Write-set exemptions (report only)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check classifier fixtures
+        run: python3 -B -m unittest discover -s .github/scripts -p test_pr_write_set.py -v
+      - name: Report the net diff against the card
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 -B .github/scripts/pr_write_set.py "$PR_BASE" "$PR_HEAD" > "$RUNNER_TEMP/write-set.json"
+          cat "$RUNNER_TEMP/write-set.json"
+          {
+            printf '### Write-set exemptions (report only)\n\n```json\n'
+            cat "$RUNNER_TEMP/write-set.json"
+            printf '```\n'
+          } >> "$GITHUB_STEP_SUMMARY"
+
   mutation-receipts:
     name: Mutation receipts (report only)
     runs-on: ubuntu-24.04
@@ -56,4 +83,3 @@ jobs:
           PR_BODY: ${{ github.event.pull_request.body }}
         run: |
           python3 -B .github/scripts/mutation_receipts.py "$PR_HEAD" <<< "$PR_BODY"
-
