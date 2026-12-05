@@ -406,6 +406,7 @@ fn ordinary_get(handle: &Handle) -> Result<GroundingBlock, ErrorCode> {
         .build()
         .expect("fixture runtime")
         .block_on(async {
+            // dep: PostgreSQL(role_gateway)
             let pool = RuntimeDbPool::connect(&gateway_dsn)
                 .await
                 .expect("real gateway login");
