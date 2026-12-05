@@ -1471,19 +1471,37 @@ fn resolve_family<'a>(
     })
 }
 
+fn scrape_grouping_labels(spec: &str) -> Vec<&str> {
+    spec.split_once("\n# 42. Alerting\n")
+        .and_then(|(_, tail)| tail.split("\n# ").next())
+        .and_then(|section| {
+            section
+                .lines()
+                .find_map(|line| line.strip_prefix("- 抓取层分组标签："))
+        })
+        .map_or_else(Vec::new, backtick_contents)
+}
+
 /// D8 over `rules` = `(file name, content)` of every `*.rules.yml`:
 /// (a) every identifier is a §41.2 family or a §42 ① third-party family;
 /// (b) every matcher key is a label of its family, and every grouping key a label of some
-///     family in the same expression (§42 ④);
+///     family in the same expression or a §42 ④ scrape label on an application expression;
 /// (c) every referenced family is exported (D7), unless [`NOT_YET_PRODUCED`] names its
 ///     producer card (not_applicable); a listed family that is exported fails as stale;
 /// (d) no rule file or no `expr:` is a fail (sentinel).
 fn check_d8(
+    spec: &str,
     registry: &[RegistryEntry],
     rules: &[(String, String)],
     exported: &BTreeSet<String>,
 ) -> DCheck {
-    check_d8_with(registry, rules, exported, NOT_YET_PRODUCED)
+    check_d8_with(
+        registry,
+        rules,
+        exported,
+        &scrape_grouping_labels(spec),
+        NOT_YET_PRODUCED,
+    )
 }
 
 /// [`check_d8`] against an explicit allowlist (the unit tests pin the not_applicable and stale paths with a fixture
@@ -1492,10 +1510,14 @@ fn check_d8_with(
     registry: &[RegistryEntry],
     rules: &[(String, String)],
     exported: &BTreeSet<String>,
+    scrape_labels: &[&str],
     not_yet_produced: &[(&str, &str)],
 ) -> DCheck {
     let index = registry_index(registry);
     let mut problems = Vec::new();
+    if scrape_labels.is_empty() {
+        problems.push("no scrape grouping labels registered in §42 ④".to_string());
+    }
     let mut referenced: BTreeMap<String, String> = BTreeMap::new();
     let mut exprs = 0usize;
     for (file, content) in rules {
@@ -1503,6 +1525,7 @@ fn check_d8_with(
             exprs += 1;
             let (idents, grouping) = expr_refs(&expr);
             let mut expr_labels = BTreeSet::new();
+            let mut has_app_family = false;
             for (ident, keys) in &idents {
                 if THIRD_PARTY_PREFIXES.iter().any(|p| ident.starts_with(p)) {
                     continue;
@@ -1511,6 +1534,7 @@ fn check_d8_with(
                     problems.push(format!("{file}: `{ident}` is not a §41.2 family (§41.4②)"));
                     continue;
                 };
+                has_app_family = true;
                 let mut allowed = r.labels.clone();
                 if bucket {
                     allowed.insert("le".to_string());
@@ -1526,9 +1550,12 @@ fn check_d8_with(
                     .entry(r.family.clone())
                     .or_insert_with(|| file.clone());
             }
-            for k in grouping.difference(&expr_labels) {
+            for k in grouping
+                .difference(&expr_labels)
+                .filter(|k| !has_app_family || !scrape_labels.contains(&k.as_str()))
+            {
                 problems.push(format!(
-                    "{file}: grouping key `{k}` is not a §41.2 label of any family in `{expr}` (§42 ④)"
+                    "{file}: grouping key `{k}` has no registered label source in `{expr}` (§42 ④)"
                 ));
             }
         }
@@ -1794,6 +1821,7 @@ pub fn run(args: &[String]) -> i32 {
         let (d7, exported) = check_d7(&registry, &outputs);
         checks.push(d7);
         checks.push(check_d8(
+            &spec,
             &registry,
             &read_rule_files(Path::new(RULES_DIR)),
             &exported,
@@ -2182,6 +2210,15 @@ pub fn gateway_respond() {
         parse_registry(&fs::read_to_string(spec_path()).expect("spec must be readable"))
     }
 
+    fn check_d8(
+        registry: &[RegistryEntry],
+        rules: &[(String, String)],
+        exported: &BTreeSet<String>,
+    ) -> DCheck {
+        let spec = fs::read_to_string(spec_path()).expect("spec must be readable");
+        super::check_d8(&spec, registry, rules, exported)
+    }
+
     /// The frozen INV-1..4 file only (§42 freeze ③: byte-identical), so later rule files do
     /// not move these assertions.
     fn real_rules() -> Vec<(String, String)> {
@@ -2420,6 +2457,69 @@ pub fn gateway_respond() {
     }
 
     #[test]
+    fn d8_capacity_rules_keep_registered_scrape_grouping() {
+        let alerts = fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("..")
+                .join(RULES_DIR)
+                .join("alerts.rules.yml"),
+        )
+        .unwrap();
+        let registry = real_registry();
+        let exported = registry.iter().map(|row| row.family.clone()).collect();
+        let mut failures = Vec::new();
+        for (kind, name) in [
+            ("record", "capacity:additional_users"),
+            ("alert", "CapacityCpuBusyCritical"),
+        ] {
+            let (_, tail) = alerts.split_once(&format!("- {kind}: {name}\n")).unwrap();
+            let exprs = rule_exprs(tail);
+            let expr = &exprs[0];
+            for key in ["instnace", "replica"] {
+                let mutation = expr.replace("instance", key);
+                assert_ne!(&mutation, expr, "{name}: mutation did not apply");
+                let red = check_d8(&registry, &rule(&mutation), &exported);
+                assert_eq!(red.status, GateStatus::Fail, "{name}: {}", red.detail);
+                assert!(
+                    red.detail.contains(&format!("grouping key `{key}`")),
+                    "{name}: {}",
+                    red.detail
+                );
+            }
+            let green = check_d8(&registry, &rule(expr), &exported);
+            if green.status != GateStatus::Pass {
+                failures.push(format!("{name}: {}", green.detail));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn d8_reads_scrape_labels_from_section_42_for_grouping_only() {
+        let spec = fs::read_to_string(spec_path()).expect("spec must be readable");
+        let registry = parse_registry(&spec);
+        let mut exported = all_exported();
+        exported.insert("projection_lag_events".into());
+        let rules = rule("max by (instance, job, mode) (projection_lag_events)");
+        let green = super::check_d8(&spec, &registry, &rules, &exported);
+        assert_eq!(green.status, GateStatus::Pass, "{}", green.detail);
+
+        let spec_without_list = spec.replace("- 抓取层分组标签：", "- 注错：");
+        let red = super::check_d8(&spec_without_list, &registry, &rules, &exported);
+        assert_eq!(red.status, GateStatus::Fail);
+        assert!(red.detail.contains("no scrape grouping labels registered"));
+
+        let matcher = rule(r#"projection_lag_events{instance="a"}"#);
+        let red = super::check_d8(&spec, &registry, &matcher, &exported);
+        assert_eq!(red.status, GateStatus::Fail);
+        assert!(
+            red.detail.contains("`instance` is not a §41.2 label"),
+            "{}",
+            red.detail
+        );
+    }
+
+    #[test]
     fn expr_refs_reads_matchers_grouping_and_skips_functions() {
         let (idents, grouping) = expr_refs(
             "sum by (code) (rate(degrade_total{code=~\"Egress.*\"}[24h] offset 5m)) / ignoring(code) group_left sum(rate(degrade_total[24h])) > 0.4 and absent(vector(1))",
@@ -2490,8 +2590,10 @@ pub fn gateway_respond() {
             "card 37 exports the last allowlisted family: {NOT_YET_PRODUCED:?}"
         );
         let registry = real_registry();
+        let spec = fs::read_to_string(spec_path()).expect("spec must be readable");
+        let scrape_labels = scrape_grouping_labels(&spec);
         let backup = rule("time() - backup_last_success_timestamp_seconds > 93600");
-        let na = check_d8_with(&registry, &backup, &all_exported(), FIXTURE);
+        let na = check_d8_with(&registry, &backup, &all_exported(), &scrape_labels, FIXTURE);
         assert_eq!(na.status, GateStatus::NotApplicable, "{}", na.detail);
         assert!(
             na.na_families
@@ -2509,6 +2611,7 @@ pub fn gateway_respond() {
             &registry,
             &rule("delta(jobs_dead[15m]) > 0"),
             &all_exported(),
+            &scrape_labels,
             FIXTURE,
         );
         assert_eq!(unlisted.status, GateStatus::Fail, "{}", unlisted.detail);
@@ -2521,7 +2624,7 @@ pub fn gateway_respond() {
 
         let mut exported = all_exported();
         exported.insert("backup_last_success_timestamp_seconds".into());
-        let stale = check_d8_with(&registry, &real_rules(), &exported, FIXTURE);
+        let stale = check_d8_with(&registry, &real_rules(), &exported, &scrape_labels, FIXTURE);
         assert_eq!(stale.status, GateStatus::Fail);
         assert!(
             stale.detail.contains(

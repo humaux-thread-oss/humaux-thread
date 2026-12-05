@@ -7,9 +7,13 @@ import json
 from pathlib import Path
 import re
 import sys
+import tomllib
 from zipfile import ZipFile
 
-from shadow import dump, first_red, output, row_hashes
+from shadow import compiler_identity, dump, first_red, output, row_hashes
+
+
+MIGRATIONS = "xtask/tests/gate_h2/migrations.toml"
 
 
 def git(*args):
@@ -82,7 +86,85 @@ def position_changed(before, after):
     return totals[0] != totals[1] or any(old[key] != new[key] for key in old.keys() & new.keys())
 
 
-def delta(base_rows, head_rows, maps):
+def migration_declarations(document):
+    assert not document.keys() - {"migration"}, "H2 unknown migration declaration fields"
+    declarations = document.get("migration", [])
+    assert isinstance(declarations, list), "H2 migration declarations must be an array of tables"
+    seen = {"old": set(), "new": set()}
+    for item in declarations:
+        assert set(item) == {"card", "reason", "old", "new", "target_kind"}, "H2 incomplete migration declaration"
+        assert item["target_kind"] in {"exact-registration", "same-file-role"}, "H2 unknown migration target kind"
+        assert all(isinstance(item[k], str) and item[k].strip() for k in ("card", "reason")), (
+            "H2 migration needs a card and reason"
+        )
+        for side, keys in seen.items():
+            key = item[side]
+            assert set(key) == {"site", "symbol", "definition", "facades"}, "H2 incomplete migration key"
+            assert (len(key["site"]) == 5 and key["site"][4] == "call"
+                    and all(isinstance(value, str) and value for value in key["site"])
+                    and isinstance(key["symbol"], str) and "::" in key["symbol"]
+                    and isinstance(key["definition"], str) and key["definition"].endswith(".rs")
+                    and isinstance(key["facades"], list)
+                    and all(isinstance(value, str) and value for value in key["facades"])), (
+                "H2 malformed migration key"
+            )
+            site = tuple(key["site"])
+            assert site not in keys, "H2 duplicate migration endpoint"
+            keys.add(site)
+    return declarations
+
+
+def migrated_receipts(base_rows, head_rows, migrations):
+    sites = {tuple(item[side]["site"]) for item in migrations for side in ("old", "new")}
+    positions = []
+    for rows in (base_rows, head_rows):
+        matches = defaultdict(list)
+        for row in rows:
+            site = tuple(row.get("observer_key") or ())
+            if site in sites:
+                matches[site].append(row)
+        positions.append(matches)
+    for item in migrations:
+        pair = []
+        for side, matches, opposite in zip(("old", "new"), positions, reversed(positions)):
+            key = item[side]
+            site = tuple(key["site"])
+            receipts = matches[site]
+            assert len(receipts) == 1, f"H2 migration needs one {side} receipt: {item['card']} {site}"
+            row, = receipts
+            identity = (key["symbol"], key["definition"], key["facades"])
+            assert (not row["from_expansion"] and row["kind"] == "call"
+                    and row["declared"] == row["selected"]
+                    and compiler_identity(row, {"key": site}) == identity), (
+                f"H2 migration receipt does not match {side} key: {item['card']} {site}"
+            )
+            assert not any(compiler_identity(other, {"key": site}) == identity for other in opposite[site]), (
+                f"H2 declared migration did not occur: {item['card']} {site}"
+            )
+            if side == "old":
+                assert (row["verdict"], row["reason"]) == ("DENY", "direct-layer-direction"), (
+                    f"H2 migration needs a direct DENY: {item['card']} {site}"
+                )
+            else:
+                assert (row["verdict"], row["reason"]) == ("ALLOW", item["target_kind"]), (
+                    f"H2 migration target kind mismatch: {item['card']} {site}"
+                )
+            if side == "new" and item["target_kind"] == "exact-registration":
+                registration = row.get("registration") or {}
+                assert all(registration.get(k) == key[k] for k in ("symbol", "definition", "facades")) and (
+                    registration.get("key") == key["site"]
+                ), f"H2 migration needs a matching registration: {item['card']} {site}"
+            if side == "new" and item["target_kind"] == "same-file-role":
+                assert (row["span"]["file"] == key["definition"]
+                        and row["source_role"] == row["target_role"] == "outbound"
+                        and row.get("registration") is None), (
+                    f"H2 migration same-file factory mismatch: {item['card']} {site}"
+                )
+            pair.append(row)
+        yield item, pair
+
+
+def delta(base_rows, head_rows, maps, migrations=()):
     old, old_denies, old_allows = census(base_rows, maps)
     new, new_denies, new_allows = census(head_rows, {})
     aligned = old.keys() & new.keys()
@@ -90,6 +172,16 @@ def delta(base_rows, head_rows, maps):
     unexpected = sorted(key for key in old.keys() ^ new.keys() if key[0] not in maps)
     added_allows = new_allows - old_allows
     added_denies, removed_denies = new_denies - old_denies, old_denies - new_denies
+    admitted = []
+    for item, (before, after) in migrated_receipts(base_rows, head_rows, migrations):
+        _, expected_denies, _ = census([before], {})
+        _, _, expected_allows = census([after], {})
+        assert expected_denies and bool(expected_allows) == (item["target_kind"] == "exact-registration") and not (
+            expected_denies - removed_denies or expected_allows - added_allows
+        ), f"H2 declared migration did not occur: {item['card']} {item['old']['site']}"
+        removed_denies -= expected_denies
+        added_allows -= expected_allows
+        admitted.append({**item, "before": before["span"], "after": after["span"]})
     return {
         "rows": [len(base_rows), len(head_rows)],
         "aligned_positions": len(aligned),
@@ -98,6 +190,7 @@ def delta(base_rows, head_rows, maps):
         "deny_removed": removed_denies.total(),
         "changed_verdict_positions": len(changed),
         "unexpected_positions_in_unchanged_files": len(unexpected),
+        "migrations": admitted,
         "examples": {
             "added_cross_file_allow": list(added_allows.items())[:10],
             "deny_added": list(added_denies.items())[:10],
@@ -115,6 +208,45 @@ def check(report):
     assert not (report["deny_added"] or report["deny_removed"]), "H2 DENY multiset changed"
     assert not report["changed_verdict_positions"], "H2 aligned position verdict changed"
     assert not report["unexpected_positions_in_unchanged_files"], "H2 positions drifted in unchanged files"
+
+
+def verify_delta(payload):
+    migrations = migration_declarations(payload.get("declarations", {}))
+    maps = {file: {int(old): new for old, new in lines.items()}
+            for file, lines in payload.get("maps", {}).items()}
+    check(delta(payload["base"], payload["head"], maps, migrations))
+
+
+def migration_controls(evidence, base_rows, head_rows, maps, migrations):
+    files = {item[side]["site"][0] for item in migrations for side in ("old", "new")}
+    clean = {
+        "base": [row for row in base_rows if (row["span"] or row["expansion_span"] or {}).get("file") in files],
+        "head": [row for row in head_rows if (row["span"] or row["expansion_span"] or {}).get("file") in files],
+        "maps": {file: maps[file] for file in files if file in maps},
+        "declarations": {"migration": migrations},
+    }
+    entry, *rest = migrations
+    new = entry["new"]
+    wrong = {**entry, "new": {**new, "symbol": new["symbol"] + "_wrong"}}
+    exact = entry["target_kind"] == "exact-registration"
+    wrong_kind = {**entry, "target_kind": "same-file-role" if exact else "exact-registration"}
+    nonexistent = lambda key: {**key, "site": [*key["site"][:3], "body.s999999.c0.n1", "call"]}
+    stale = {**entry, "old": nonexistent(entry["old"]), "new": nonexistent(new)}
+    extra_target = {**entry, "new": nonexistent(new)}
+    without_receipt = {**clean, "head": [row for row in clean["head"] if row.get("observer_key") != new["site"]]}
+    faults = {
+        "missing-declaration": (clean, rest, "H2 new cross-file ALLOW" if exact else "H2 DENY multiset changed"),
+        "wrong-pair": (clean, [wrong, *rest], "H2 migration receipt does not match new key"),
+        "wrong-target-kind": (clean, [wrong_kind, *rest], "H2 migration target kind mismatch"),
+        "stale-declaration": (clean, [*migrations, stale], "H2 migration needs one old receipt"),
+        "undeclared-removal": (without_receipt, rest, "H2 DENY multiset changed"),
+        "one-to-many": (clean, [*migrations, extra_target], "H2 duplicate migration endpoint"),
+    }
+    for name, (payload, declarations, expected) in faults.items():
+        first_red(evidence, f"migration-{name}", "verify-delta", clean,
+                  {**payload, "declarations": {"migration": declarations}}, expected, __file__)
+        verify_delta(clean)
+        print(f"RESTORED GREEN migration-{name} EXIT=0", flush=True)
 
 
 def receipt(open_file, phase):
@@ -136,6 +268,14 @@ def receipt(open_file, phase):
 def compare(base_zip, evidence, base, head):
     assert re.fullmatch(r"[0-9a-f]{40}", base) and re.fullmatch(r"[0-9a-f]{40}", head)
     assert git("rev-parse", "HEAD").strip() == head, "H2 checkout is not the candidate"
+    def declarations(revision):
+        if not git("ls-tree", revision, "--", MIGRATIONS):
+            return []
+        return migration_declarations(tomllib.loads(git("show", f"{revision}:{MIGRATIONS}")))
+
+    previous, declared = declarations(base), declarations(head)
+    assert all(item in declared for item in previous), "H2 prior migration declaration altered"
+    migrations = [item for item in declared if item not in previous]
     read_head = lambda name: (evidence / name).read_bytes()
     with ZipFile(base_zip) as artifact:
         old_pin, new_pin = (json.loads(read("pin.json")) for read in (artifact.read, read_head))
@@ -145,20 +285,25 @@ def compare(base_zip, evidence, base, head):
         release_changed = git("diff", "--name-only", base, head, "--", "bins", "crates", "Cargo.toml",
                               "Cargo.lock", "deploy/release", ".cargo", "docs/architecture/modules.toml",
                               "rust-toolchain.toml")
-        snapshots = {}
+        snapshots, admitted = {}, {}
         for phase in ("cold", "warm"):
             old_snapshot, old_rows = receipt(artifact.open, phase)
             new_snapshot, new_rows = receipt(lambda name: (evidence / name).open("rb"), phase)
-            report = delta(old_rows, new_rows, maps)
-            del old_rows, new_rows
+            report = delta(old_rows, new_rows, maps, migrations)
             dump(evidence / f"{phase}-main-delta.json", {"base": base, "head": head, **report})
             check(report)
+            if phase == "cold" and migrations:
+                migration_controls(evidence, old_rows, new_rows, maps, migrations)
+            del old_rows, new_rows
             if not release_changed:
                 assert old_snapshot == new_snapshot, "H2 snapshot drift without release input changes"
             snapshots[phase] = old_snapshot, new_snapshot
+            admitted[phase] = report["migrations"]
             print(f"H2 {phase} vs {base}: rows={report['rows']} aligned={report['aligned_positions']} "
-                  "new cross-file ALLOW=0 DENY differences=0 verdict changes=0", flush=True)
+                  f"migrations={len(report['migrations'])} "
+                  "residual new cross-file ALLOW=0 DENY differences=0 verdict changes=0", flush=True)
         assert snapshots["cold"] == snapshots["warm"], "H2 cold/warm snapshot mismatch"
+        assert admitted["cold"] == admitted["warm"], "H2 cold/warm migration receipt mismatch"
 
 
 def controls(evidence):
@@ -196,8 +341,7 @@ def controls(evidence):
 if __name__ == "__main__":
     command, *args = sys.argv[1:]
     if command == "verify-delta":
-        payload = json.load(sys.stdin)
-        check(delta(payload["base"], payload["head"], {}))
+        verify_delta(json.load(sys.stdin))
     elif command == "controls":
         controls(Path(args[0]))
     else:

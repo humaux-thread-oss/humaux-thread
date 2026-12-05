@@ -15687,6 +15687,7 @@ executed by:
 - `adapters::tests::mcp_chooser_storage`
 - `adapters::tests::memory_affects`
 - `adapters::tests::memory_attribution`
+- `adapters::tests::memory_evidence_grounding`
 - `adapters::tests::memory_in_project`
 - `adapters::tests::memory_subjects_link`
 - `adapters::tests::note_history`
@@ -16656,6 +16657,7 @@ modules naming it:
 - `adapters::tests::forget_confirm`
 - `adapters::tests::freshness`
 - `adapters::tests::g80_31_handoff`
+- `adapters::tests::memory_evidence_grounding`
 - `adapters::tests::project_tree`
 - `adapters::tests::projection_lag`
 - `adapters::tests::recall_envelope_g23`
@@ -16782,6 +16784,7 @@ modules naming it:
 - `adapters::tests::login_challenge`
 - `adapters::tests::mcp_chooser_read`
 - `adapters::tests::memory_affects`
+- `adapters::tests::memory_evidence_grounding`
 - `adapters::tests::model_call_ledger`
 - `adapters::tests::note_history`
 - `adapters::tests::note_reads`
@@ -16840,6 +16843,7 @@ modules naming it:
 - `adapters::tests::g80_31_handoff`
 - `adapters::tests::governance_quota`
 - `adapters::tests::ledger_frontier`
+- `adapters::tests::memory_evidence_grounding`
 - `adapters::tests::note_chunk_count_parity`
 - `adapters::tests::note_history`
 - `adapters::tests::note_reads`
@@ -17389,6 +17393,7 @@ modules naming it:
 - `adapters::tests::membership_lifecycle`
 - `adapters::tests::memory_affects`
 - `adapters::tests::memory_attribution`
+- `adapters::tests::memory_evidence_grounding`
 - `adapters::tests::minimax_live_smoke`
 - `adapters::tests::model_call_ledger`
 - `adapters::tests::note_history`
@@ -17879,6 +17884,7 @@ modules naming it:
 - `adapters::tests::mandatory_context_lane`
 - `adapters::tests::mcp_chooser_read`
 - `adapters::tests::mcp_chooser_storage`
+- `adapters::tests::memory_evidence_grounding`
 - `adapters::tests::minimax_live_smoke`
 - `adapters::tests::model_call_ledger`
 - `adapters::tests::note_put`
@@ -23747,9 +23753,9 @@ default run:
 - `bins/admin/src/probe.rs:11` [table-undeclared] (file) — the table names here are probe names, refusal text and scan-scope labels; the
 - `bins/admin/tests/probes.rs:20` [table-undeclared] (file) — public.* names are the refusal objects the probes must name; no SQL reads them
 - `bins/consolidation-worker/Cargo.toml:82` [cargo-usedby] (line) — no code in this crate imports axum; referenced only in a
-- `bins/gateway/src/bootstrap.rs:4728` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
-- `bins/gateway/src/bootstrap.rs:4733` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
-- `bins/gateway/src/bootstrap.rs:4738` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
+- `bins/gateway/src/bootstrap.rs:4709` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
+- `bins/gateway/src/bootstrap.rs:4714` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
+- `bins/gateway/src/bootstrap.rs:4719` [env-undeclared] (line) — a values-file key compared as data; the gateway never reads it
 - `bins/maintenance/src/deploy_check.rs:18` [env-undeclared] (file) — the HUMAUX_* names here are checked in values files, compose documents and container
 - `crates/adapters/src/email/test_double.rs:7` [table-undeclared] (file) — panic message text names ops.email_outbox for diagnostics only, no DB access here
 - `crates/adapters/tests/contribution_execution_repo.rs:38` [table-write] (line) — static source-text guard; no DB connection
