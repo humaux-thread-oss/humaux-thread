@@ -7380,6 +7380,7 @@ foreign keys (outgoing):
 - fk: tenant_id -> control.tenants (NOT NULL)
 
 read by:
+- (no process): `adapters::tests::project_tree`
 - (no process): `gateway::tests::coordinate_task`
 - (no process): `gateway::tests::mcp_gateway`
 - process(cargo-xtask): `adapters::attribution_repo`
@@ -12775,6 +12776,7 @@ read by:
 written by:
 - (no process): `adapters::tests::exact_census_project`
 - (no process): `adapters::tests::forget_preview`
+- (no process): `adapters::tests::project_tree`
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::recall_provenance`
 
@@ -13158,6 +13160,7 @@ written by:
 - (no process): `adapters::tests::contribution_eligibility`
 - (no process): `adapters::tests::forget_preview`
 - (no process): `adapters::tests::memory_subjects_link`
+- (no process): `adapters::tests::project_tree`
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::semantic_recall_wiring`
 - (no process): `private-worker::tests::distill_hop_e2e`
@@ -13221,6 +13224,24 @@ written by:
 - process(humaux-retrieval-worker): `adapters::evidence_repo`
 
 executed by:
+
+### `private.explicit_experience_sources`
+- kind: function (SECURITY DEFINER)
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0341_explicit_experience_sources
+
+grants (runtime roles):
+- role_gateway: EXECUTE
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+- (no process): `adapters::tests::project_tree`
 
 ### `private.guard_erased_evidence_anchor`
 - kind: function
