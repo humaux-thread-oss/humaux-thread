@@ -6731,6 +6731,7 @@ modules:
 - `admin::tests::probes`
 - `consolidation-worker::tests::consolidation_hop_e2e`
 - `consolidation-worker::tests::derived_dispatch_e2e`
+- `consolidation-worker::tests::exit_codes`
 - `consolidation-worker::tests::run_once_e2e`
 - `gateway::tests::auth_pages`
 - `gateway::tests::billing_webhook`

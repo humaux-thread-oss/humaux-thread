@@ -2381,6 +2381,18 @@ mod tests {
             drill_factory_site.to_owned(),
             pool_site_count(drill_factory),
         );
+        let (_, consolidation_factory) = include_str!("../../../crates/adapters/src/postgres.rs")
+            .split_once("impl ConnectConsolidationPool for ConsolidationPoolConnector {")
+            .expect("consolidation pool implementation");
+        let (consolidation_factory, _) = consolidation_factory
+            .split_once("\n}\n")
+            .expect("end of consolidation pool implementation");
+        let consolidation_factory_site =
+            "../crates/adapters/src/postgres.rs::ConsolidationPoolConnector";
+        sites.insert(
+            consolidation_factory_site.to_owned(),
+            pool_site_count(consolidation_factory),
+        );
         assert_eq!(
             sites,
             BTreeMap::from(
@@ -2388,7 +2400,8 @@ mod tests {
                     (admin_factory_site, 1),
                     ("admin/src/mechanism.rs", 2),
                     ("admin/src/probe.rs", 1),
-                    ("consolidation-worker/src/bootstrap.rs", 5),
+                    ("consolidation-worker/src/bootstrap.rs", 4),
+                    (consolidation_factory_site, 1),
                     ("gateway/src/bootstrap.rs", 2),
                     ("gateway/src/mcp_application.rs", 3),
                     ("maintenance/src/bootstrap.rs", 1),
