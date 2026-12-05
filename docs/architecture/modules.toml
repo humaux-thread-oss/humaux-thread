@@ -490,20 +490,6 @@ targets = [
 ]
 
 [[direction_wiring]]
-file = "bins/private-worker/src/route_providers.rs"
-item = "route_providers::distill_runtime"
-profile = "humaux_private_worker/lib []"
-kind = "wiring-item"
-basis = "ADR-0139 U3; assemble distill outbound capabilities"
-targets = [
-  { symbol = "humaux_adapters::attribution_repo::AttributionLadder", definition = "crates/adapters/src/attribution_repo.rs", facades = [], sites = ["signature.c0.n7:type"] },
-  { symbol = "humaux_adapters::distill_repo::DistillRuntime", definition = "crates/adapters/src/distill_repo.rs", facades = [], sites = ["signature.c0.n6:type"] },
-  { symbol = "humaux_adapters::postgres::PrivateWorkerDbPool", definition = "crates/adapters/src/postgres.rs", facades = ["humaux_private_worker::route_providers::PrivateWorkerDbPool@bins/private-worker/src/route_providers.rs"], sites = ["signature.c0.n1:type"] },
-  { symbol = "humaux_adapters::structured_reasoning::ContributionReasonerConfig", definition = "crates/adapters/src/structured_reasoning.rs", facades = [], sites = ["signature.c0.n3:type"] },
-  { symbol = "humaux_adapters::structured_reasoning::ProviderFor", definition = "crates/adapters/src/structured_reasoning.rs", facades = [], sites = ["signature.c0.n2:type"] },
-]
-
-[[direction_wiring]]
 file = "bins/public-worker/src/main.rs"
 item = "connect_pool"
 profile = "humaux-public-worker/bin []"
