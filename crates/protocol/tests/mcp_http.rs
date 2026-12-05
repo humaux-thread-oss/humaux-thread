@@ -949,6 +949,16 @@ async fn check_sdk_profile(
         .find(|tool| tool.name == "experience_lookup")
         .expect("experience_lookup listed by the registered profile");
     assert_eq!(
+        lookup_tool.description.as_deref(),
+        Some(concat!(
+            "Look up relevant experience from other projects during the current task. ",
+            "Results are unverified references. Before using them, assess differences between ",
+            "the source and the current task. For visual, architecture, or design work, ",
+            "validate with an experiment or ask the user to confirm after presenting the differences."
+        )),
+        "{path} ADR-0096 assessment guidance"
+    );
+    assert_eq!(
         lookup_tool.input_schema["properties"]["action"]["const"],
         "lookup"
     );
@@ -1040,6 +1050,14 @@ async fn check_sdk_lookup(
             "{path} invalid lookup action reached dispatch"
         );
     }
+    assert!(app.invocations.lock().unwrap().is_empty());
+    let mut obsolete = lookup_input.clone();
+    obsolete["legacy_ids"] = json!(["01900000-0000-7000-8000-000000000003"]);
+    assert!(
+        matches!(lookup_call(&obsolete).await, Err(ServiceError::McpError(ref error))
+            if error.code == rmcp::model::ErrorCode::INVALID_PARAMS),
+        "{path} must reject obsolete candidate IDs"
+    );
     assert!(app.invocations.lock().unwrap().is_empty());
     let lookup = lookup_call(&lookup_input)
         .await

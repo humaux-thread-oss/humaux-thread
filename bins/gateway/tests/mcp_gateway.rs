@@ -8693,7 +8693,13 @@ async fn lookup_wire_items(wire: ContextWire<'_>, args: &Value) -> (u16, Value) 
     let (status, response) = lookup_wire_call(wire, args).await;
     assert_eq!(status, 200, "{response}");
     assert_eq!(response["result"]["isError"], false, "{response}");
-    (status, response["result"]["structuredContent"].clone())
+    let items = &response["result"]["structuredContent"];
+    assert_eq!(
+        response["result"]["content"],
+        json!([{"type":"text", "text":items.to_string()}]),
+        "lookup text and structured wire projections must agree"
+    );
+    (status, items.clone())
 }
 
 fn lookup_wire_task(handle: &mut Handle, project: Uuid) -> Uuid {
@@ -8718,9 +8724,12 @@ async fn exercise_registered_lookup_profiles(
     (address, bearer): (SocketAddr, &str),
     scope_denied: &SyntheticServiceCredential,
     auth: &AuthorizationScope,
-    [target, target_business, source_business]: [Uuid; 3],
+    (target, target_business, source_business, record): (Uuid, Uuid, Uuid, &ScopedContextRecord),
     probe: &RecallFailureProbe,
 ) {
+    let before_state = lookup_formal_state(handle, record.memory_id);
+    let recorded_at = before_state["recorded_at"].as_str().unwrap();
+    assert!(before_state["applicability"].is_null());
     let workspace_id = handle.workspace_id;
     let arguments = |task| {
         json!({
@@ -8772,22 +8781,17 @@ async fn exercise_registered_lookup_profiles(
         wrong["action"] = json!("search");
         assert_context_rpc_failure(lookup_wire_call(wire, &wrong).await, "INVALID_INPUT");
         let mut legacy_ids = args.clone();
-        legacy_ids["legacy_ids"] = json!([Uuid::now_v7()]);
+        legacy_ids["legacy_ids"] = json!([record.memory_id]);
+        let before_rejected = requests();
         assert_context_rpc_failure(lookup_wire_call(wire, &legacy_ids).await, "INVALID_INPUT");
-        let (_, first) = lookup_wire_items(wire, &args).await;
-        assert_eq!(first["items"].as_array().unwrap().len(), 1, "{first}");
         assert_eq!(
-            first["items"][0]["source"],
-            json!({"business_name":"Lookup source", "project_name":"another", "label":"其他项目·未核验"})
+            requests(),
+            before_rejected,
+            "legacy={legacy}: obsolete IDs must stop before either retrieval leg"
         );
-        assert_eq!(first["items"][0]["verification"], "未核验");
-        assert_eq!(first["items"][0]["prerequisites"], "前提未知");
-        assert!(
-            first["items"][0]["excerpt"]
-                .as_str()
-                .unwrap()
-                .starts_with("来源上下文 · 渠道：marketplace\n")
-        );
+        let (_, first) = lookup_wire_items(wire, &args).await;
+        assert_lookup_disclosure(&first, recorded_at);
+        assert_lookup_r3_excludes_practice(wire, workspace_id, target, task).await;
         let debit = lookup_fixture_token_bound(&first);
         assert!(2 * debit <= LOOKUP_WIRE_TOKEN_LIMIT && 3 * debit > LOOKUP_WIRE_TOKEN_LIMIT);
         assert_lookup_opt_out(handle, source_business, target_business, || {
@@ -8801,6 +8805,76 @@ async fn exercise_registered_lookup_profiles(
             "the live profile clips on the cumulative token budget"
         );
     }
+    assert_eq!(
+        lookup_formal_state(handle, record.memory_id),
+        before_state,
+        "lookup leaves Memory, rule, Pinned and applicability state intact"
+    );
+}
+
+fn assert_lookup_disclosure(first: &Value, recorded_at: &str) {
+    assert_eq!(first["items"].as_array().unwrap().len(), 1, "{first}");
+    assert_eq!(
+        first["items"][0]["source"],
+        json!({"business_name":"Lookup source", "project_name":"another", "label":"其他项目·未核验"})
+    );
+    assert_eq!(first["items"][0]["verification"], "未核验");
+    assert_eq!(first["items"][0]["prerequisites"], "前提未知");
+    assert_eq!(
+        first["items"][0]["recorded_at"], recorded_at,
+        "use the Memory creation timestamp"
+    );
+    assert!(
+        first["items"][0]["excerpt"]
+            .as_str()
+            .unwrap()
+            .contains("synthetic fixture for cumulative lookup budget")
+    );
+    assert!(
+        first["items"][0]["excerpt"]
+            .as_str()
+            .unwrap()
+            .starts_with("来源上下文 · 渠道：marketplace\n")
+    );
+}
+
+async fn assert_lookup_r3_excludes_practice(
+    wire: ContextWire<'_>,
+    workspace_id: Uuid,
+    target: Uuid,
+    task: Uuid,
+) {
+    let first_r3 = startup_call(
+        wire,
+        json!({
+            "workspace_id":workspace_id, "task_id":task,
+            "reference":{"project_id":target, "query":G8_QUERY}
+        }),
+    )
+    .await;
+    assert!(
+        !first_r3
+            .to_string()
+            .contains("synthetic fixture for cumulative lookup budget"),
+        "legacy={}: the practice returned above is absent from unapproved R3: {first_r3}",
+        wire.legacy,
+    );
+}
+
+fn lookup_formal_state(handle: &mut Handle, memory: Uuid) -> Value {
+    tokio::task::block_in_place(|| {
+        handle.admin.query_one(
+            "SELECT jsonb_build_object(
+                'recorded_at', to_char(m.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS') ||
+                    rtrim(rtrim(to_char(m.created_at AT TIME ZONE 'UTC', '.US'), '0'), '.') || 'Z',
+                'memory', to_jsonb(m),
+                'memory_authorities', (SELECT jsonb_agg(jsonb_build_array(r.memory_id,r.memory_type,r.authority_class,r.status) ORDER BY r.memory_id) FROM private.memory_records r WHERE r.tenant_id=m.tenant_id),
+                'bindings', (SELECT jsonb_agg(to_jsonb(b) ORDER BY b.context_binding_id) FROM private.context_bindings b WHERE b.tenant_id=m.tenant_id),
+                'applicability', (SELECT jsonb_agg(to_jsonb(a) ORDER BY a.memory_id) FROM private.memory_applicability a WHERE a.tenant_id=m.tenant_id))
+             FROM private.memory_records m WHERE m.tenant_id=$1 AND m.memory_id=$2",
+            &[&handle.tenant_id, &memory],
+        ).unwrap().get(0)
+    })
 }
 
 async fn assert_lookup_qdrant_top_k(
@@ -8934,7 +9008,7 @@ async fn exercise_lookup_internal_http(
         (address, &harness.bearer),
         scope_denied,
         &auth,
-        [target, target_business, source_business],
+        (target, target_business, source_business, record),
         probe,
     )
     .await;
@@ -8984,43 +9058,81 @@ async fn exercise_lookup_internal_http(
     assert_eq!(call().await, empty, "the fenced item budget remains spent");
     assert_lookup_persisted_charge(handle, claimed.task_run_id.0, bound);
     limits.items.store(3, Ordering::SeqCst);
-    tokio::task::block_in_place(|| {
-        let foreign = seed_startup_customer(handle, "Lookup foreign customer");
-        declare_fixture_evidence(handle, record.evidence_id, foreign);
-    });
     let wire = ContextWire {
         address,
         bearer: &harness.bearer,
         legacy: false,
     };
-    assert_lookup_foreign_wire(handle, &pool, &auth, target, wire, args.clone()).await;
+    assert_lookup_customer_wire(handle, &pool, &auth, target, wire, &args, (record, &hit)).await;
     assert_eq!(
         call().await,
         (200, json!({"items":[]})),
-        "foreign customer on evidence suppresses the whole item"
+        "customer-bound practice must leave the unbound task's result empty"
     );
     stop_server(server).await.unwrap();
 }
 
-async fn assert_lookup_foreign_wire(
+async fn assert_lookup_customer_wire(
     handle: &mut Handle,
     pool: &RuntimeDbPool,
     auth: &AuthorizationScope,
     target: Uuid,
     wire: ContextWire<'_>,
-    mut args: Value,
+    args: &Value,
+    (record, clear): (&ScopedContextRecord, &Value),
 ) {
-    let foreign_task = lookup_wire_task(handle, target);
-    humaux_adapters::coord_repo::claim(pool, auth, TaskId(foreign_task), Duration::from_secs(120))
-        .await
-        .unwrap();
-    args["task_id"] = json!(foreign_task);
+    let [current, foreign] = tokio::task::block_in_place(|| {
+        let current = seed_startup_customer(handle, "Lookup current customer");
+        let foreign = seed_startup_customer(handle, "Lookup foreign customer");
+        link_memory_subject(handle, record.memory_id, current);
+        [current, foreign]
+    });
+    let mut masked = clear.clone();
+    let item = &mut masked["items"][0];
+    let (_, original) = item["excerpt"].as_str().unwrap().split_once('\n').unwrap();
+    item["excerpt"] = json!(original);
+    item["source"] = json!({"label":"其他项目·未核验"});
+    let mut arm = Vec::new();
+    for customer in [current, foreign] {
+        let task = lookup_wire_task(handle, target);
+        tokio::task::block_in_place(|| {
+            let evidence = seed_neutral_context_evidence(handle, handle.workspace_id);
+            change_startup_fixture_binding(
+                handle,
+                task,
+                target,
+                Some(customer),
+                &[customer],
+                evidence,
+            );
+        });
+        coord_repo::claim(pool, auth, TaskId(task), Duration::from_secs(120))
+            .await
+            .unwrap();
+        let mut args = args.clone();
+        args["task_id"] = json!(task);
+        arm.push(args);
+    }
+    let absent = (200, json!({"items":[]}));
     for legacy in [false, true] {
         let wire = ContextWire { legacy, ..wire };
         assert_eq!(
-            lookup_wire_items(wire, &args).await,
-            (200, json!({"items":[]})),
-            "the live profile suppresses foreign evidence"
+            lookup_wire_items(wire, &arm[0]).await,
+            (200, masked.clone()),
+            "legacy={legacy}: current-customer body and time survive with a safe source label"
+        );
+        assert_eq!(
+            lookup_wire_items(wire, &arm[1]).await,
+            absent,
+            "legacy={legacy}: foreign Memory has no content, identity or count"
+        );
+    }
+    tokio::task::block_in_place(|| declare_fixture_evidence(handle, record.evidence_id, foreign));
+    for legacy in [false, true] {
+        assert_eq!(
+            lookup_wire_items(ContextWire { legacy, ..wire }, &arm[0]).await,
+            absent,
+            "legacy={legacy}: mixed Evidence and Memory have no content, identity or count"
         );
     }
 }

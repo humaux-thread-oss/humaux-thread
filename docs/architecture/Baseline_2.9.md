@@ -7460,7 +7460,7 @@ experience_lookup
 
 Tool name、input/output JSON Schema 有 contract lock + fingerprint，不为 OpenAI/Claude/Qwen/Cursor 分叉业务 schema。`memory` 聚合 get/enumerate/correct/supersede/pin/archive；`coordinate` 聚合 task/lease/lock/canvas/handoff；`code` 聚合 repository/index/search/impact。
 
-- `mcp_contract_lock_sha256` = `ff8884a89ee583a0ec7f3256c910aa194698a28a5e5d8d99a48036322d60c6f1`
+- `mcp_contract_lock_sha256` = `4a7947d0068adc370d2eacd2c55e46cd90ee73bd406e5c6250d1fc60d4152420`
 
 必需 CI 的 `mcp-contract-lock` 先验证 `contracts/mcp/contract-lock.json` 全文的 SHA-256，再验证其中固定的 manifest 和 schema 源文件，以及 ADR-0142 H2 的宿主开工 HTTP 路径和 OAuth audience 对应关系。两个 MCP HTTP profile 的 SDK 验收使用同一份经过冻结的工具清单散列。更新冻结值须符合 §78.6。
 
