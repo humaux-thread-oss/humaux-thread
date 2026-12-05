@@ -1583,7 +1583,18 @@ fn restricted_credentials_are_sealed_and_checked_in_separate_identities() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr),
     );
-    print!("{}", String::from_utf8_lossy(&output.stdout));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    {
+        use std::io::Write as _;
+        let mut log = std::io::stdout().lock();
+        for line in stdout.lines().filter(|line| {
+            line.starts_with("DR-02 PASS ")
+                || (line.starts_with("{\"detail\":") && line.contains("\"unix_seconds\":"))
+        }) {
+            writeln!(log, "{line}").expect("record isolated DR-02 evidence in CI");
+        }
+    }
+    print!("{stdout}");
 }
 
 #[test]
