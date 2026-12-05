@@ -1,0 +1,6 @@
+[[migration]]
+card = "M01-5-D18-A / H2-105"
+target_kind = "same-file-role"
+reason = "ADR-0139 places contribution execution wiring in crates/adapters/src/contribution_reasoner.rs, owned by the outbound adapters layer. The runner binds the original inference and scanner capabilities to the bounded application use case."
+old = { site = ["bins/private-worker/src/bootstrap.rs", "bootstrap::ContributionExecutionRunner::run_once", "humaux_private_worker/lib []", "body.s1.c0.n1", "call"], symbol = "humaux_adapters::contribution_reasoner::contribution_execution_io", definition = "crates/adapters/src/contribution_reasoner.rs", facades = [] }
+new = { site = ["crates/adapters/src/contribution_reasoner.rs", "contribution_reasoner::ContributionExecutionRunner::run_once", "humaux_adapters/lib [cloud-raw-pool]", "body.s1.c0.n1", "call"], symbol = "humaux_adapters::contribution_reasoner::contribution_execution_io", definition = "crates/adapters/src/contribution_reasoner.rs", facades = [] }
