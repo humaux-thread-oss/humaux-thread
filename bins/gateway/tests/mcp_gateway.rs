@@ -8604,7 +8604,14 @@ fn experience_lookup_wire_checks_scope_lease_budget_and_disclosure() {
             let ([target, source, ..], task, points) = seed_recall_project_fixture_with_types(
                 &mut handle,
                 G8_QUERY,
-                |_| json!({"key_claim": format!("{G8_QUERY} synthetic fixture for cumulative lookup budget")}),
+                |i| {
+                    let body = if i == 0 {
+                        format!("{G8_QUERY} synthetic fixture for cumulative lookup budget")
+                    } else {
+                        format!("{G8_QUERY} non-practice control {i}")
+                    };
+                    json!({"key_claim": body})
+                },
                 &["PROCEDURE", "NOTE", "NOTE", "NOTE", "NOTE"],
             );
             let [target_business, source_business] =
@@ -8791,7 +8798,8 @@ async fn exercise_registered_lookup_profiles(
         );
         let (_, first) = lookup_wire_items(wire, &args).await;
         assert_lookup_disclosure(&first, recorded_at);
-        assert_lookup_r3_excludes_practice(wire, workspace_id, target, task).await;
+        assert_lookup_r3_excludes_practice(wire, workspace_id, target, task, record.memory_id)
+            .await;
         let debit = lookup_fixture_token_bound(&first);
         assert!(2 * debit <= LOOKUP_WIRE_TOKEN_LIMIT && 3 * debit > LOOKUP_WIRE_TOKEN_LIMIT);
         assert_lookup_opt_out(handle, source_business, target_business, || {
@@ -8843,6 +8851,7 @@ async fn assert_lookup_r3_excludes_practice(
     workspace_id: Uuid,
     target: Uuid,
     task: Uuid,
+    memory: Uuid,
 ) {
     let first_r3 = startup_call(
         wire,
@@ -8852,10 +8861,10 @@ async fn assert_lookup_r3_excludes_practice(
         }),
     )
     .await;
+    let serialized = first_r3.to_string();
     assert!(
-        !first_r3
-            .to_string()
-            .contains("synthetic fixture for cumulative lookup budget"),
+        !serialized.contains(&memory.to_string())
+            && !serialized.contains("synthetic fixture for cumulative lookup budget"),
         "legacy={}: the practice returned above is absent from unapproved R3: {first_r3}",
         wire.legacy,
     );
