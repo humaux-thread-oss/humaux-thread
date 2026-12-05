@@ -672,6 +672,14 @@ pub struct DistillReasoner<'a> {
     config: ContributionReasonerConfig,
 }
 
+pub(crate) fn distill_reasoner<'a>(
+    pool: &'a PrivateWorkerDbPool,
+    providers: &'a ProviderFor,
+    config: ContributionReasonerConfig,
+) -> Result<DistillReasoner<'a>, ErrorCode> {
+    DistillReasoner::new(pool, providers, config)
+}
+
 impl<'a> DistillReasoner<'a> {
     /// Only `permit_ttl` / `deletion_capability` of the config are used: prompt, schema and output
     /// budget come from [`distill_prompt_contract`], never from deployment config; the provider

@@ -5,7 +5,7 @@
 //!   private.evidence_objects, private.evidence_projects, private.evidence_task_runs, private.memory_projects_live,
 //!   private.project_task_relations] w=[private.evidence_projects, private.memory_projects] x=[private.declared_project_visible, private.project_ancestors, private.read_project_rollup]]; env=[]; modules=[adapters::memory_repo, adapters::retrieve, application::recall_read,
 //!   domain::attribution, domain::authority, domain::continuity, domain::identity, domain::ids, domain::relation]
-//! Called-by: [adapters::remember, gateway::bootstrap, private-worker::bootstrap, private-worker::route_providers, tests]
+//! Called-by: [adapters::remember, gateway::bootstrap, private-worker::bootstrap, tests]
 //! Invariants: [runs only through the door's single port call, in the caller's transaction, under the caller's role
 //!   and RLS; every row is deterministic (N09 R1) and carries its rule and decision Evidence (N09 R6); no rung holding
 //!   writes nothing, never a default or a most-recent guess (N09 R3); imports no provider, inference, embedding or

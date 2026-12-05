@@ -18,3 +18,24 @@ target_kind = "same-file-role"
 reason = "ADR-0139 places contribution execution wiring in crates/adapters/src/contribution_reasoner.rs, owned by the outbound adapters layer. The runner binds the original inference and scanner capabilities to the bounded application use case."
 old = { site = ["bins/private-worker/src/bootstrap.rs", "bootstrap::ContributionExecutionRunner::run_once", "humaux_private_worker/lib []", "body.s1.c0.n1", "call"], symbol = "humaux_adapters::contribution_reasoner::contribution_execution_io", definition = "crates/adapters/src/contribution_reasoner.rs", facades = [] }
 new = { site = ["crates/adapters/src/contribution_reasoner.rs", "contribution_reasoner::ContributionExecutionRunner::run_once", "humaux_adapters/lib [cloud-raw-pool]", "body.s1.c0.n1", "call"], symbol = "humaux_adapters::contribution_reasoner::contribution_execution_io", definition = "crates/adapters/src/contribution_reasoner.rs", facades = [] }
+
+[[migration]]
+card = "M01-5-D18-B / H2-058"
+target_kind = "same-file-role"
+reason = "ADR-0139: the startup-injected RPC factory builds the claim and finish port beside its role-scoped PostgreSQL implementation."
+old = { site = ["bins/private-worker/src/bootstrap.rs", "bootstrap::InferenceRuntime::calls", "humaux_private_worker/lib []", "body.s1.c0.n1", "call"], symbol = "humaux_adapters::private_inference_rpc::PrivateWorkerInferenceCalls::new", definition = "crates/adapters/src/private_inference_rpc.rs", facades = [] }
+new = { site = ["crates/adapters/src/private_inference_rpc.rs", "private_inference_rpc::private_inference_calls", "humaux_adapters/lib [cloud-raw-pool]", "body.s1.c0.n1", "call"], symbol = "humaux_adapters::private_inference_rpc::PrivateWorkerInferenceCalls::new", definition = "crates/adapters/src/private_inference_rpc.rs", facades = [] }
+
+[[migration]]
+card = "M01-5-D18-B / H2-069"
+target_kind = "same-file-role"
+reason = "ADR-0139: the outbound reasoner factory binds the original validated configuration and admitted provider callback before runtime construction."
+old = { site = ["bins/private-worker/src/route_providers.rs", "route_providers::distill_runtime", "humaux_private_worker/lib []", "body.s1.c0.n1", "call"], symbol = "humaux_adapters::distill_reasoner::DistillReasoner::new", definition = "crates/adapters/src/distill_reasoner.rs", facades = [] }
+new = { site = ["crates/adapters/src/distill_reasoner.rs", "distill_reasoner::distill_reasoner", "humaux_adapters/lib [cloud-raw-pool]", "body.s1.c0.n1", "call"], symbol = "humaux_adapters::distill_reasoner::DistillReasoner::new", definition = "crates/adapters/src/distill_reasoner.rs", facades = [] }
+
+[[migration]]
+card = "M01-5-D18-B / H2-070"
+target_kind = "same-file-role"
+reason = "ADR-0139: the startup-injected Distill factory binds deployment budget, repository and settlement hooks beside the adapter runtime."
+old = { site = ["bins/private-worker/src/route_providers.rs", "route_providers::distill_runtime", "humaux_private_worker/lib []", "body.s2.c0.n2", "call"], symbol = "humaux_adapters::distill_repo::DistillRuntime::new", definition = "crates/adapters/src/distill_repo.rs", facades = [] }
+new = { site = ["crates/adapters/src/distill_repo.rs", "distill_repo::distill_runtime", "humaux_adapters/lib [cloud-raw-pool]", "body.s2.c0.n2", "call"], symbol = "humaux_adapters::distill_repo::DistillRuntime::new", definition = "crates/adapters/src/distill_repo.rs", facades = [] }

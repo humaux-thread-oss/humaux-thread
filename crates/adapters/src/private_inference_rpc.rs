@@ -195,6 +195,14 @@ pub struct PrivateWorkerInferenceCalls<'a> {
     pool: &'a PrivateWorkerDbPool,
 }
 
+pub type PrivateInferenceCallsFactory =
+    for<'a> fn(&'a PrivateWorkerDbPool) -> PrivateWorkerInferenceCalls<'a>;
+pub const PRIVATE_INFERENCE_CALLS_FACTORY: PrivateInferenceCallsFactory = private_inference_calls;
+
+fn private_inference_calls(pool: &PrivateWorkerDbPool) -> PrivateWorkerInferenceCalls<'_> {
+    PrivateWorkerInferenceCalls::new(pool)
+}
+
 impl<'a> PrivateWorkerInferenceCalls<'a> {
     pub fn new(pool: &'a PrivateWorkerDbPool) -> Self {
         Self { pool }
