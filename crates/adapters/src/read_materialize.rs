@@ -1,6 +1,6 @@
 //! `adapters::read_materialize` — Final PostgreSQL body materialization after authorization and token-ledger
 //!   validation.
-//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, humaux-projection, humaux-retrieval, serde_json, sha2, sqlx, time]; services=[PostgreSQL(role_gateway) r=[coord.task_customer_bindings, coord.task_runs, coord.tasks, coord.workspace_unfiled_projects, ops.jobs, ops.outbox, private.events, private.evidence_objects, private.evidence_subjects, private.evidence_task_runs, private.identity_note_materializations, private.memory_evidence, private.memory_records, private.memory_subjects, private.note_heads, private.memory_text_v, private.project_subject_relations, private.subject_relations, private.subject_roles, private.subjects, projection.stream_log] x=[private.explicit_experience_sources, private.declared_project_visible, private.memory_in_project, private.read_project_rollup]]; env=[]; modules=[adapters::context_repo, adapters::postgres, adapters::private_projection_registry, adapters::read_gate, adapters::retrieve, adapters::selection_repo, adapters::stream_repo, application::recall_read, domain::affect_read, domain::authority, domain::error, domain::identity, domain::ids, domain::memory, domain::note, domain::selection, domain::subject, projection::serving, projection::stream, retrieval::completeness, retrieval::envelope, retrieval::signals]
+//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, humaux-projection, humaux-retrieval, serde_json, sha2, sqlx, time]; services=[PostgreSQL(role_gateway) r=[coord.task_customer_bindings, coord.task_runs, coord.tasks, coord.workspace_unfiled_projects, ops.jobs, ops.outbox, private.events, private.evidence_objects, private.evidence_subjects, private.evidence_task_runs, private.identity_note_materializations, private.memory_applicability, private.memory_evidence, private.memory_records, private.memory_subjects, private.note_heads, private.memory_text_v, private.project_subject_relations, private.subject_relations, private.subject_roles, private.subjects, projection.stream_log] x=[private.explicit_experience_sources, private.declared_project_visible, private.memory_in_project, private.project_ancestors, private.read_project_rollup]]; env=[]; modules=[adapters::context_repo, adapters::postgres, adapters::private_projection_registry, adapters::read_gate, adapters::retrieve, adapters::selection_repo, adapters::stream_repo, application::recall_read, domain::affect_read, domain::authority, domain::error, domain::identity, domain::ids, domain::memory, domain::note, domain::selection, domain::subject, projection::serving, projection::stream, retrieval::completeness, retrieval::envelope, retrieval::signals]
 //! Called-by: [adapters::affect_repo, adapters::applicability_repo, adapters::attribution_repo, adapters::context_repo, adapters::continuity_read, adapters::exact_census, adapters::grep_repo, adapters::operation_receipt, adapters::retrieve, gateway::bootstrap, tests]
 //! Invariants: [read-only on role_gateway under RLS; an invisible or unknown source is NotFound/Forbidden, never
 //!   partially materialized; a PG error is DependencyUnavailable; the recall/context entry points take no
@@ -405,19 +405,51 @@ pub(crate) async fn startup_reference_ids_in_txn(
                    array_agg(p.business_id) AS business_ids
             FROM project_business p WHERE p.business_id IS NOT NULL
             GROUP BY p.project_id
+        ), target_subjects AS (
+            SELECT DISTINCT ON (relation_id) relation_kind, dst_id, valid
+            FROM private.project_subject_relations
+            WHERE tenant_id = $1 AND src_id = $3
+            ORDER BY relation_id, revision DESC
         )
         SELECT m.memory_id FROM private.memory_records m CROSS JOIN target
         WHERE m.tenant_id = $1 AND m.memory_id = ANY($2)
           AND (
               m.memory_type IN ('LESSON', 'REJECTION') OR m.note_kind = 'fix'
-              OR (m.memory_type = 'PROCEDURE' AND EXISTS (
+              OR (m.memory_type = 'PROCEDURE' AND (EXISTS (
                   SELECT 1 FROM project_match source
                   JOIN project_match current_project ON current_project.project_id = target.project_id
                   WHERE source.channel_key = current_project.channel_key
                     AND cardinality(source.business_ids) = 1
                     AND source.business_ids = current_project.business_ids
                     AND private.memory_in_project($1, m.memory_id, source.project_id)
-              ))
+              ) OR EXISTS (
+                  SELECT 1 FROM private.memory_applicability ap
+                  JOIN private.evidence_objects proof ON proof.tenant_id = ap.tenant_id
+                    AND proof.evidence_id = ap.decision_evidence_id
+                  WHERE ap.tenant_id = $1 AND ap.memory_id = m.memory_id AND ap.status = 'APPROVED'
+                    AND ap.qualifiers = '{"implementation_languages":[],"exclusions":[]}'::jsonb
+                    AND (ap.scope = 'UNIVERSAL'
+                      OR (ap.scope = 'CHANNEL_GENERIC' AND ap.channel_key =
+                          (private.read_project_rollup($1, $3, 'PROJECT', $4) #>> '{children,0,channel_key}'))
+                      OR (ap.scope = 'PRODUCT_SPECIFIC' AND EXISTS (
+                          SELECT 1 FROM target_subjects r
+                          JOIN private.subjects s ON s.tenant_id = $1 AND s.subject_id = r.dst_id
+                          WHERE r.dst_id = ap.product_subject_id AND r.valid @> now()
+                            AND r.relation_kind IN ('TARGETS', 'SERVES')
+                            AND s.kind IN ('PRODUCT', 'BRAND') AND s.merged_into IS NULL
+                      )))
+                    AND (ap.project_scope = 'EXACT' OR (ap.project_scope = 'SUBTREE' AND EXISTS (
+                        SELECT 1 FROM private.project_ancestors($1, $3, $4) ancestor
+                        WHERE private.memory_in_project($1, m.memory_id, ancestor.project_id)
+                    )))
+                    AND proof.data_class <> 'SECRET_MATERIAL'
+                    AND NOT EXISTS (
+                        SELECT 1 FROM ops.outbox ob JOIN projection.stream_log sl
+                          ON sl.tenant_id = ob.tenant_id AND sl.commit_seq = ob.commit_seq
+                        WHERE ob.tenant_id = $1 AND ob.evidence_id = proof.evidence_id
+                          AND sl.state = 'TOMBSTONED'
+                    )
+              )))
           )
         "#,
     )

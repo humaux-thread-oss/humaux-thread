@@ -1101,7 +1101,7 @@ mod cross_business_reference {
                 task_id: w.b.task,
                 declared_subjects: &[],
             };
-            assert_startup_excludes_cross_business(&rt, &pool, &mut owner, &w, &auth);
+            assert_startup_requires_matching_approval(&rt, &pool, &mut owner, &w, &forward);
             let fixtures = seed_explicit_experience(&mut owner, &w);
             owner.execute(
                 "INSERT INTO private.continuity_facet_slots (tenant_id,workspace_id,project_id,facet_kind)
@@ -1437,20 +1437,58 @@ mod cross_business_reference {
         );
     }
 
-    fn assert_startup_excludes_cross_business(
+    fn assert_startup_requires_matching_approval(
         rt: &tokio::runtime::Runtime,
         pool: &RuntimeDbPool,
         owner: &mut Client,
         w: &World,
-        auth: &AuthorizationScope,
+        lookup: &CrossBusinessLookup<'_>,
     ) {
+        let auth = lookup.authorization;
+        let local = practice(
+            owner,
+            w.tenant,
+            w.b.project,
+            w.evidence,
+            "local practice",
+            false,
+        );
+        let wrong_channel = practice(
+            owner,
+            w.tenant,
+            w.a.project,
+            w.evidence,
+            "other channel approval",
+            true,
+        );
+        owner
+            .execute(
+                "UPDATE private.memory_applicability SET channel_key='marketplace' WHERE memory_id=$1",
+                &[&wrong_channel],
+            )
+            .unwrap();
         let project = RecallProjectContext {
             project_id: None,
             task_id: Some(w.b.task),
         };
-        for id in [w.a_practice, w.b_practice] {
+        for id in [w.decoy, w.a_practice, local, wrong_channel] {
             register_point(owner, w, id, id);
         }
+        let reader = PostgresExperienceReader::new(pool, EXPERIENCE_SOURCE_READER);
+        let ranked = [w.decoy];
+        let explicit = rt
+            .block_on(reader.qualify_before_ranking(lookup, &ranked))
+            .unwrap()
+            .unwrap();
+        let explicit = rt
+            .block_on(reader.read_ranked_references(lookup, &explicit, &ranked))
+            .unwrap();
+        assert!(
+            explicit
+                .iter()
+                .any(|hit| hit.excerpt.ends_with("unproved practice")),
+            "explicit lookup admits the unapproved practice: {explicit:?}"
+        );
         let hydration = (RecallStoreFactory::POSTGRES_QDRANT.hydration)(
             pool,
             RECALL_AFFECT_READER,
@@ -1478,10 +1516,21 @@ mod cross_business_reference {
                 &[],
             ))
             .unwrap();
-        assert_eq!(
-            automatic,
-            [w.b_practice],
-            "automatic candidate gate keeps same business and excludes cross-business even before opt-out"
+        assert!(
+            !automatic.contains(&w.decoy),
+            "R3 excludes that same unapproved practice"
+        );
+        assert!(
+            automatic.contains(&local),
+            "R3 admits same business and channel without approval"
+        );
+        assert!(
+            automatic.contains(&w.a_practice),
+            "R3 admits the cross-business practice approved for the target channel"
+        );
+        assert!(
+            !automatic.contains(&wrong_channel),
+            "R3 excludes approval for another channel"
         );
     }
 
