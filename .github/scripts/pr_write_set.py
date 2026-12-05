@@ -245,10 +245,12 @@ def main():
     if not all(re.fullmatch(r"[a-f0-9]{40}", revision) for revision in (args.base, args.head)):
         parser.error("base and head must be full Git commit SHAs")
     event = os.environ.get("GITHUB_EVENT_PATH")
-    body = (json.loads(Path(event).read_text())["pull_request"]["body"] or "") if event else ""
-    card = args.card.read_text() if args.card else body
+    if args.card:
+        body = args.card.read_text()
+    else:
+        body = (json.loads(Path(event).read_text())["pull_request"]["body"] or "") if event else ""
     base = git("merge-base", args.base, args.head).decode().strip()
-    result = classify(base, args.head, args.base, whitelist(card), evidence_block(body or card))
+    result = classify(base, args.head, args.base, whitelist(body), evidence_block(body))
     print(json.dumps(result, ensure_ascii=True, indent=2))
 
 

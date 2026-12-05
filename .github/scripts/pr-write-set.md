@@ -72,7 +72,10 @@ and then passed against the restored implementation (exit 0).
 | `test_header_in_unapproved_directory` | Remove the approved metadata directory check | 1 → 0 |
 
 The other fixtures include a pure header change and an H2 three-value change
-with matching receipts, both reported exempt.
+with matching receipts, both reported exempt. The
+`test_header_only` fixture with an inherited `GITHUB_EVENT_PATH` reproduced
+the first native failure. It passed after the explicit `--card` input took
+precedence. `test_workflow_event_body` covers the workflow's event input.
 
 ## Baseline and follow-up
 

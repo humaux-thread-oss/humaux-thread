@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -49,7 +50,7 @@ class WriteSetTest(unittest.TestCase):
     def shadow(self, rows, digit):
         return f'BASELINE = {{\n    "rows": {rows},\n    "before": "{digit * 64}",\n    "after": "{digit * 64}",\n    "registrations": [],\n}}\n'
 
-    def report(self, *, with_h2=True, evidence=None, card=CARD):
+    def report(self, *, with_h2=True, evidence=None, card=CARD, workflow=False):
         head = self.commit()
         evidence = evidence or {}
         if with_h2:
@@ -58,9 +59,13 @@ class WriteSetTest(unittest.TestCase):
             evidence.setdefault("h2", {"cold": receipt, "warm": receipt})
         body = self.root / ".git/body.md"
         body.write_text(card + "\n## Evidence\n\n```write-set-evidence\n" + json.dumps(evidence) + "\n```\n")
+        event = self.root / ".git/event.json"
+        event.write_text(json.dumps({"pull_request": {"body": body.read_text() if workflow else "Other PR"}}))
+        command = ["python3", str(SCRIPT), self.base, head]
+        if not workflow:
+            command.extend(("--card", str(body)))
         output = subprocess.check_output(
-            ["python3", str(SCRIPT), self.base, head, "--card", str(body)],
-            cwd=self.root, text=True,
+            command, cwd=self.root, text=True, env={**os.environ, "GITHUB_EVENT_PATH": str(event)},
         )
         return json.loads(output)
 
@@ -70,6 +75,10 @@ class WriteSetTest(unittest.TestCase):
         self.assertTrue(result["outside_write_set"])
         self.assertTrue(result["all_outside_exempt"])
         self.assertEqual(result["files"][0]["hunks"][0]["category"], "header-metadata")
+
+    def test_workflow_event_body(self):
+        self.write(RUST, HEADER.format("a, b") + "pub fn run() {}\n")
+        self.assertTrue(self.report(workflow=True)["all_outside_exempt"])
 
     def test_header_and_logic(self):
         self.write(RUST, HEADER.format("a, b") + "pub fn run() -> u8 { 1 }\n")
