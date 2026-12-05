@@ -167,11 +167,8 @@ pub struct MaintenanceServe<'a, G> {
     guard: G,
 }
 
-impl<'a, G: MaintenanceGuardPort> MaintenanceServe<'a, G> {
-    /// Link the daemon operations to their §77 guard.
-    pub fn new(pool: &'a MaintenanceDbPool, guard: G) -> Self {
-        Self { pool, guard }
-    }
+pub fn resident_port<G: MaintenanceGuardPort>(pool: &MaintenanceDbPool, guard: G) -> MaintenanceServe<'_, G> {
+    MaintenanceServe { pool, guard }
 }
 
 /// One-shot retention adapter holding the checked superuser executor and its guard.
@@ -180,11 +177,8 @@ pub struct PartitionRetention<G> {
     guard: G,
 }
 
-impl<G: MaintenanceGuardPort> PartitionRetention<G> {
-    /// Link the retention operations to their §77 guard.
-    pub fn new(executor: RetentionExecutor, guard: G) -> Self {
-        Self { executor, guard }
-    }
+pub fn retention_port<G: MaintenanceGuardPort>(executor: RetentionExecutor, guard: G) -> PartitionRetention<G> {
+    PartitionRetention { executor, guard }
 }
 
 pub fn drill_tenant_catalog<E: From<sqlx::Error> + std::fmt::Display + 'static>(
