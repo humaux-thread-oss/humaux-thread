@@ -1892,7 +1892,8 @@ fn complete_running_record(c: &Value, project: &str, doc: &Value) -> bool {
     }
     let svc = &doc["services"][service];
     if !is_humaux(svc) || svc.get("profiles").is_some() {
-        return !svc.is_null();
+        return !svc.is_null()
+            && (svc.get("healthcheck").is_none() || c["State"]["Health"]["Status"].is_string());
     }
     let host = &c["HostConfig"];
     ["Memory", "MemorySwap", "NanoCpus", "PidsLimit"]

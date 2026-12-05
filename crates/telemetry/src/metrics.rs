@@ -3,7 +3,7 @@
 //! Depends-on: crates=[humaux-domain]; services=[HTTP(loopback), subprocess(current_exe)]; env=[]; modules=[domain::error, domain::vocab, telemetry::degrade]
 //! Called-by: [admin::cell_resources, admin::ops_status, consolidation-worker::bootstrap, gateway::bootstrap,
 //!   gateway::guard, gateway::main, gateway::mcp_application, gateway::status, humaux-telemetry,
-//!   maintenance::health_serve, maintenance::resident, maintenance::serve, private-worker::bootstrap, private-worker::distill, private-worker::main, retrieval-worker::main,
+//!   maintenance::dr_serve, maintenance::health_serve, maintenance::resident, maintenance::serve, private-worker::bootstrap, private-worker::distill, private-worker::main, retrieval-worker::main,
 //!   telemetry::admission, telemetry::cache, telemetry::dr, telemetry::health, telemetry::host, tests]
 //! Invariants: [every exported family is a `families::*` const and nowhere else; label values are `&'static str`
 //!   from a closed enum; the listener refuses a non-loopback address and names the config key]

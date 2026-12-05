@@ -1,7 +1,9 @@
-//! Isolated ADR-0121 D-J scheduler for the DR-01 scratch publication doors.
-//! Depends-on: crates=[humaux-telemetry, serde, serde_json, tokio, uuid]; services=[HTTP(loopback)];
-//!   modules=[maintenance::deploy_check, maintenance::export, maintenance::main, maintenance::resident]
+//! `maintenance::dr_serve` — schedule the DR-01 scratch publication doors.
+//! Depends-on: crates=[humaux-telemetry, serde, serde_json, tokio, uuid]; services=[HTTP(loopback)]; env=[];
+//!   modules=[maintenance::deploy_check, maintenance::export, maintenance::main, maintenance::resident, telemetry::metrics]
 //! Called-by: [maintenance::main]
+//! Invariants: [one scheduler per export root; a pending candidate survives restart; only DR-01 installs VERIFIED]
+//! Spec: ADR-0121 D-J
 
 use std::fs::{self, File, TryLockError};
 use std::io::{self, Write};
@@ -11,12 +13,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use humaux_maintenance::deploy_check;
 use humaux_telemetry::metrics::Routes;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::{Args, Failure, Output, Result, deploy_check, export, resident};
+use crate::{Args, Failure, Output, Result, export, resident};
 
 const DAY: u64 = 86_400;
 const EXPORT_AT: u64 = 30 * 60;
@@ -338,14 +341,20 @@ fn schedule_dir(cfg: &Config) -> io::Result<PathBuf> {
 
 fn metrics(dir: &Path) -> std::result::Result<String, String> {
     let data = state(dir).map_err(|e| format!("DR schedule state: {e}"))?;
-    Ok(format!(
+    let mut body = format!(
         "# TYPE knowledge_export_last_verified_timestamp_seconds gauge\nknowledge_export_last_verified_timestamp_seconds {}\n\
-         # TYPE knowledge_export_failed gauge\nknowledge_export_failed {}\n\
-         # TYPE dr_running_drift gauge\ndr_running_drift {}\n",
+         # TYPE knowledge_export_failed gauge\nknowledge_export_failed {}\n",
         data.last_verified,
         u8::from(data.export_failed),
-        u8::from(data.drift_outcome.as_deref() == Some("DRIFT")),
-    ))
+    );
+    if let Some(outcome @ ("PASS" | "DRIFT")) = data.drift_outcome.as_deref() {
+        body.push_str(if outcome == "PASS" {
+            "# TYPE dr_running_drift gauge\ndr_running_drift 0\n"
+        } else {
+            "# TYPE dr_running_drift gauge\ndr_running_drift 1\n"
+        });
+    }
+    Ok(body)
 }
 
 pub(crate) async fn serve(args: &Args) -> Result<Output> {
