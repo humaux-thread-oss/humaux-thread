@@ -192,19 +192,12 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(role_gateway)`
 
 #### `adapters::evidence_repo`
-- reads `ops.outbox`
-- reads `private.events`
-- reads `private.evidence_edges`
-- reads `private.evidence_objects`
-- reads `private.memory_evidence`
-- reads `projection.stream_log`
 - writes `private.events`
 - writes `private.evidence_objects`
 - writes `private.evidence_sources`
 - writes `private.evidence_task_runs`
 - env `CARGO_MANIFEST_DIR`
 - service `PostgreSQL(any)`
-- service `PostgreSQL(role_gateway)`
 
 #### `adapters::exact_census`
 - reads `ops.outbox`
@@ -475,6 +468,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `adapters::retrieve`
 - reads `ops.outbox`
+- reads `private.events`
+- reads `private.evidence_edges`
 - reads `private.evidence_objects`
 - reads `private.memory_evidence`
 - reads `private.memory_records`
@@ -2157,19 +2152,12 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(any)`
 
 #### `adapters::evidence_repo`
-- reads `ops.outbox`
-- reads `private.events`
-- reads `private.evidence_edges`
-- reads `private.evidence_objects`
-- reads `private.memory_evidence`
-- reads `projection.stream_log`
 - writes `private.events`
 - writes `private.evidence_objects`
 - writes `private.evidence_sources`
 - writes `private.evidence_task_runs`
 - env `CARGO_MANIFEST_DIR`
 - service `PostgreSQL(any)`
-- service `PostgreSQL(role_gateway)`
 
 #### `adapters::exact_census`
 - reads `ops.outbox`
@@ -2426,6 +2414,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `adapters::retrieve`
 - reads `ops.outbox`
+- reads `private.events`
+- reads `private.evidence_edges`
 - reads `private.evidence_objects`
 - reads `private.memory_evidence`
 - reads `private.memory_records`
@@ -3169,19 +3159,12 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(role_gateway)`
 
 #### `adapters::evidence_repo`
-- reads `ops.outbox`
-- reads `private.events`
-- reads `private.evidence_edges`
-- reads `private.evidence_objects`
-- reads `private.memory_evidence`
-- reads `projection.stream_log`
 - writes `private.events`
 - writes `private.evidence_objects`
 - writes `private.evidence_sources`
 - writes `private.evidence_task_runs`
 - env `CARGO_MANIFEST_DIR`
 - service `PostgreSQL(any)`
-- service `PostgreSQL(role_gateway)`
 
 #### `adapters::exact_census`
 - reads `ops.outbox`
@@ -3536,6 +3519,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `adapters::retrieve`
 - reads `ops.outbox`
+- reads `private.events`
+- reads `private.evidence_edges`
 - reads `private.evidence_objects`
 - reads `private.memory_evidence`
 - reads `private.memory_records`
@@ -4687,19 +4672,12 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(any)`
 
 #### `adapters::evidence_repo`
-- reads `ops.outbox`
-- reads `private.events`
-- reads `private.evidence_edges`
-- reads `private.evidence_objects`
-- reads `private.memory_evidence`
-- reads `projection.stream_log`
 - writes `private.events`
 - writes `private.evidence_objects`
 - writes `private.evidence_sources`
 - writes `private.evidence_task_runs`
 - env `CARGO_MANIFEST_DIR`
 - service `PostgreSQL(any)`
-- service `PostgreSQL(role_gateway)`
 
 #### `adapters::exact_census`
 - reads `ops.outbox`
@@ -4937,6 +4915,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `adapters::retrieve`
 - reads `ops.outbox`
+- reads `private.events`
+- reads `private.evidence_edges`
 - reads `private.evidence_objects`
 - reads `private.memory_evidence`
 - reads `private.memory_records`
@@ -5645,19 +5625,12 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(role_retrieval_worker)`
 
 #### `adapters::evidence_repo`
-- reads `ops.outbox`
-- reads `private.events`
-- reads `private.evidence_edges`
-- reads `private.evidence_objects`
-- reads `private.memory_evidence`
-- reads `projection.stream_log`
 - writes `private.events`
 - writes `private.evidence_objects`
 - writes `private.evidence_sources`
 - writes `private.evidence_task_runs`
 - env `CARGO_MANIFEST_DIR`
 - service `PostgreSQL(any)`
-- service `PostgreSQL(role_gateway)`
 
 #### `adapters::exact_census`
 - reads `ops.outbox`
@@ -5910,6 +5883,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `adapters::retrieve`
 - reads `ops.outbox`
+- reads `private.events`
+- reads `private.evidence_edges`
 - reads `private.evidence_objects`
 - reads `private.memory_evidence`
 - reads `private.memory_records`
@@ -10574,7 +10549,6 @@ read by:
 - (no process): `public-pool::tests::public_trust`
 - process(cargo-xtask): `adapters::context_repo`
 - process(cargo-xtask): `adapters::distill_repo`
-- process(cargo-xtask): `adapters::evidence_repo`
 - process(cargo-xtask): `adapters::exact_census`
 - process(cargo-xtask): `adapters::memory_governance_repo`
 - process(cargo-xtask): `adapters::note_repo`
@@ -10588,7 +10562,6 @@ read by:
 - process(humaux-gateway): `adapters::context_repo`
 - process(humaux-gateway): `adapters::continuity_read`
 - process(humaux-gateway): `adapters::distill_repo`
-- process(humaux-gateway): `adapters::evidence_repo`
 - process(humaux-gateway): `adapters::exact_census`
 - process(humaux-gateway): `adapters::memory_governance_repo`
 - process(humaux-gateway): `adapters::note_repo`
@@ -10598,7 +10571,6 @@ read by:
 - process(humaux-gateway): `adapters::stream_repo`
 - process(humaux-maintenance): `adapters::context_repo`
 - process(humaux-maintenance): `adapters::distill_repo`
-- process(humaux-maintenance): `adapters::evidence_repo`
 - process(humaux-maintenance): `adapters::exact_census`
 - process(humaux-maintenance): `adapters::memory_governance_repo`
 - process(humaux-maintenance): `adapters::note_repo`
@@ -10611,7 +10583,6 @@ read by:
 - process(humaux-maintenance): `maintenance::rls_check`
 - process(humaux-private-worker): `adapters::context_repo`
 - process(humaux-private-worker): `adapters::distill_repo`
-- process(humaux-private-worker): `adapters::evidence_repo`
 - process(humaux-private-worker): `adapters::exact_census`
 - process(humaux-private-worker): `adapters::memory_governance_repo`
 - process(humaux-private-worker): `adapters::note_repo`
@@ -10621,7 +10592,6 @@ read by:
 - process(humaux-private-worker): `adapters::stream_repo`
 - process(humaux-retrieval-worker): `adapters::context_repo`
 - process(humaux-retrieval-worker): `adapters::distill_repo`
-- process(humaux-retrieval-worker): `adapters::evidence_repo`
 - process(humaux-retrieval-worker): `adapters::exact_census`
 - process(humaux-retrieval-worker): `adapters::memory_governance_repo`
 - process(humaux-retrieval-worker): `adapters::note_repo`
@@ -11820,34 +11790,34 @@ read by:
 - (no process): `maintenance::tests::restore_erasure`
 - process(cargo-xtask): `adapters::contribution_reasoner`
 - process(cargo-xtask): `adapters::distill_repo`
-- process(cargo-xtask): `adapters::evidence_repo`
 - process(cargo-xtask): `adapters::postgres`
 - process(cargo-xtask): `adapters::read_materialize`
+- process(cargo-xtask): `adapters::retrieve`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-admin): `adapters::postgres`
 - process(humaux-consolidation-worker): `adapters::postgres`
 - process(humaux-gateway): `adapters::contribution_reasoner`
 - process(humaux-gateway): `adapters::distill_repo`
-- process(humaux-gateway): `adapters::evidence_repo`
 - process(humaux-gateway): `adapters::postgres`
 - process(humaux-gateway): `adapters::read_materialize`
+- process(humaux-gateway): `adapters::retrieve`
 - process(humaux-maintenance): `adapters::contribution_reasoner`
 - process(humaux-maintenance): `adapters::distill_repo`
-- process(humaux-maintenance): `adapters::evidence_repo`
 - process(humaux-maintenance): `adapters::postgres`
 - process(humaux-maintenance): `adapters::read_materialize`
+- process(humaux-maintenance): `adapters::retrieve`
 - process(humaux-maintenance): `maintenance::rls_check`
 - process(humaux-private-worker): `adapters::contribution_reasoner`
 - process(humaux-private-worker): `adapters::distill_repo`
-- process(humaux-private-worker): `adapters::evidence_repo`
 - process(humaux-private-worker): `adapters::postgres`
 - process(humaux-private-worker): `adapters::read_materialize`
+- process(humaux-private-worker): `adapters::retrieve`
 - process(humaux-public-worker): `adapters::postgres`
 - process(humaux-retrieval-worker): `adapters::contribution_reasoner`
 - process(humaux-retrieval-worker): `adapters::distill_repo`
-- process(humaux-retrieval-worker): `adapters::evidence_repo`
 - process(humaux-retrieval-worker): `adapters::postgres`
 - process(humaux-retrieval-worker): `adapters::read_materialize`
+- process(humaux-retrieval-worker): `adapters::retrieve`
 
 written by:
 - (no process): `adapters::tests::consolidate_snapshot`
@@ -11970,16 +11940,16 @@ executed by:
 
 ### `private.evidence_edges`
 read by:
-- process(cargo-xtask): `adapters::evidence_repo`
 - process(cargo-xtask): `adapters::read_gate`
-- process(humaux-gateway): `adapters::evidence_repo`
+- process(cargo-xtask): `adapters::retrieve`
 - process(humaux-gateway): `adapters::read_gate`
-- process(humaux-maintenance): `adapters::evidence_repo`
+- process(humaux-gateway): `adapters::retrieve`
 - process(humaux-maintenance): `adapters::read_gate`
-- process(humaux-private-worker): `adapters::evidence_repo`
+- process(humaux-maintenance): `adapters::retrieve`
 - process(humaux-private-worker): `adapters::read_gate`
-- process(humaux-retrieval-worker): `adapters::evidence_repo`
+- process(humaux-private-worker): `adapters::retrieve`
 - process(humaux-retrieval-worker): `adapters::read_gate`
+- process(humaux-retrieval-worker): `adapters::retrieve`
 
 written by:
 - (no process): `adapters::tests::exact_census_project`
@@ -12015,7 +11985,6 @@ read by:
 - process(cargo-xtask): `adapters::contribution_entry_repo`
 - process(cargo-xtask): `adapters::contribution_reasoner`
 - process(cargo-xtask): `adapters::distill_repo`
-- process(cargo-xtask): `adapters::evidence_repo`
 - process(cargo-xtask): `adapters::exact_census`
 - process(cargo-xtask): `adapters::memory_governance_repo`
 - process(cargo-xtask): `adapters::note_repo`
@@ -12032,7 +12001,6 @@ read by:
 - process(humaux-gateway): `adapters::contribution_entry_repo`
 - process(humaux-gateway): `adapters::contribution_reasoner`
 - process(humaux-gateway): `adapters::distill_repo`
-- process(humaux-gateway): `adapters::evidence_repo`
 - process(humaux-gateway): `adapters::exact_census`
 - process(humaux-gateway): `adapters::forget_repo`
 - process(humaux-gateway): `adapters::memory_governance_repo`
@@ -12047,7 +12015,6 @@ read by:
 - process(humaux-maintenance): `adapters::contribution_entry_repo`
 - process(humaux-maintenance): `adapters::contribution_reasoner`
 - process(humaux-maintenance): `adapters::distill_repo`
-- process(humaux-maintenance): `adapters::evidence_repo`
 - process(humaux-maintenance): `adapters::exact_census`
 - process(humaux-maintenance): `adapters::maintenance_repo`
 - process(humaux-maintenance): `adapters::memory_governance_repo`
@@ -12065,7 +12032,6 @@ read by:
 - process(humaux-private-worker): `adapters::contribution_entry_repo`
 - process(humaux-private-worker): `adapters::contribution_reasoner`
 - process(humaux-private-worker): `adapters::distill_repo`
-- process(humaux-private-worker): `adapters::evidence_repo`
 - process(humaux-private-worker): `adapters::exact_census`
 - process(humaux-private-worker): `adapters::memory_governance_repo`
 - process(humaux-private-worker): `adapters::note_repo`
@@ -12079,7 +12045,6 @@ read by:
 - process(humaux-retrieval-worker): `adapters::contribution_entry_repo`
 - process(humaux-retrieval-worker): `adapters::contribution_reasoner`
 - process(humaux-retrieval-worker): `adapters::distill_repo`
-- process(humaux-retrieval-worker): `adapters::evidence_repo`
 - process(humaux-retrieval-worker): `adapters::exact_census`
 - process(humaux-retrieval-worker): `adapters::memory_governance_repo`
 - process(humaux-retrieval-worker): `adapters::note_repo`
@@ -12624,7 +12589,6 @@ read by:
 - process(cargo-xtask): `adapters::context_repo`
 - process(cargo-xtask): `adapters::contribution_entry_repo`
 - process(cargo-xtask): `adapters::contribution_reasoner`
-- process(cargo-xtask): `adapters::evidence_repo`
 - process(cargo-xtask): `adapters::exact_census`
 - process(cargo-xtask): `adapters::memory_governance_repo`
 - process(cargo-xtask): `adapters::operation_receipt`
@@ -12641,7 +12605,6 @@ read by:
 - process(humaux-gateway): `adapters::continuity_read`
 - process(humaux-gateway): `adapters::contribution_entry_repo`
 - process(humaux-gateway): `adapters::contribution_reasoner`
-- process(humaux-gateway): `adapters::evidence_repo`
 - process(humaux-gateway): `adapters::exact_census`
 - process(humaux-gateway): `adapters::forget_repo`
 - process(humaux-gateway): `adapters::memory_governance_repo`
@@ -12655,7 +12618,6 @@ read by:
 - process(humaux-maintenance): `adapters::context_repo`
 - process(humaux-maintenance): `adapters::contribution_entry_repo`
 - process(humaux-maintenance): `adapters::contribution_reasoner`
-- process(humaux-maintenance): `adapters::evidence_repo`
 - process(humaux-maintenance): `adapters::exact_census`
 - process(humaux-maintenance): `adapters::memory_governance_repo`
 - process(humaux-maintenance): `adapters::operation_receipt`
@@ -12671,7 +12633,6 @@ read by:
 - process(humaux-private-worker): `adapters::context_repo`
 - process(humaux-private-worker): `adapters::contribution_entry_repo`
 - process(humaux-private-worker): `adapters::contribution_reasoner`
-- process(humaux-private-worker): `adapters::evidence_repo`
 - process(humaux-private-worker): `adapters::exact_census`
 - process(humaux-private-worker): `adapters::memory_governance_repo`
 - process(humaux-private-worker): `adapters::operation_receipt`
@@ -12685,7 +12646,6 @@ read by:
 - process(humaux-retrieval-worker): `adapters::context_repo`
 - process(humaux-retrieval-worker): `adapters::contribution_entry_repo`
 - process(humaux-retrieval-worker): `adapters::contribution_reasoner`
-- process(humaux-retrieval-worker): `adapters::evidence_repo`
 - process(humaux-retrieval-worker): `adapters::exact_census`
 - process(humaux-retrieval-worker): `adapters::memory_governance_repo`
 - process(humaux-retrieval-worker): `adapters::operation_receipt`
@@ -14332,7 +14292,6 @@ read by:
 - (no process): `maintenance::tests::measure`
 - process(cargo-xtask): `adapters::context_repo`
 - process(cargo-xtask): `adapters::distill_repo`
-- process(cargo-xtask): `adapters::evidence_repo`
 - process(cargo-xtask): `adapters::exact_census`
 - process(cargo-xtask): `adapters::memory_governance_repo`
 - process(cargo-xtask): `adapters::note_repo`
@@ -14349,7 +14308,6 @@ read by:
 - process(humaux-gateway): `adapters::context_repo`
 - process(humaux-gateway): `adapters::continuity_read`
 - process(humaux-gateway): `adapters::distill_repo`
-- process(humaux-gateway): `adapters::evidence_repo`
 - process(humaux-gateway): `adapters::exact_census`
 - process(humaux-gateway): `adapters::forget_repo`
 - process(humaux-gateway): `adapters::memory_governance_repo`
@@ -14361,7 +14319,6 @@ read by:
 - process(humaux-gateway): `adapters::retrieve`
 - process(humaux-maintenance): `adapters::context_repo`
 - process(humaux-maintenance): `adapters::distill_repo`
-- process(humaux-maintenance): `adapters::evidence_repo`
 - process(humaux-maintenance): `adapters::exact_census`
 - process(humaux-maintenance): `adapters::maintenance_repo`
 - process(humaux-maintenance): `adapters::memory_governance_repo`
@@ -14377,7 +14334,6 @@ read by:
 - process(humaux-maintenance): `maintenance::switch_visible`
 - process(humaux-private-worker): `adapters::context_repo`
 - process(humaux-private-worker): `adapters::distill_repo`
-- process(humaux-private-worker): `adapters::evidence_repo`
 - process(humaux-private-worker): `adapters::exact_census`
 - process(humaux-private-worker): `adapters::memory_governance_repo`
 - process(humaux-private-worker): `adapters::note_repo`
@@ -14389,7 +14345,6 @@ read by:
 - process(humaux-public-worker): `adapters::postgres`
 - process(humaux-retrieval-worker): `adapters::context_repo`
 - process(humaux-retrieval-worker): `adapters::distill_repo`
-- process(humaux-retrieval-worker): `adapters::evidence_repo`
 - process(humaux-retrieval-worker): `adapters::exact_census`
 - process(humaux-retrieval-worker): `adapters::memory_governance_repo`
 - process(humaux-retrieval-worker): `adapters::note_repo`
@@ -15705,7 +15660,6 @@ executed by:
 - `adapters::coord_task_repo`
 - `adapters::coord_tree_repo`
 - `adapters::entitlement_repo`
-- `adapters::evidence_repo`
 - `adapters::grep_repo`
 - `adapters::maintenance_repo`
 - `adapters::postgres`
