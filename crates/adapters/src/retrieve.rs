@@ -1049,7 +1049,7 @@ async fn materialize_recall_snapshot(
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .execute(&mut *txn)
         .await?;
-    let (bodies, point_slots, key, customer_scoped, startup_point_ids) =
+    let (mut bodies, mut point_slots, key, customer_scoped, startup_point_ids) =
         materialize_private_read_serving_in_txn(
             &mut txn,
             consistency_token,
@@ -1064,6 +1064,8 @@ async fn materialize_recall_snapshot(
             affect,
             startup_reference.map(|(target, _)| target),
         )
+        .await?;
+    gate_recall_sources_in_txn(&mut txn, authorization, &key, &mut bodies, &mut point_slots)
         .await?;
     let gated_texts = match read_texts {
         None => BTreeMap::new(),
@@ -1320,7 +1322,7 @@ async fn materialize_private_read_serving_in_txn(
         } else {
             None
         };
-    let (memory_ids, mut point_slots) = resolve_ranked_memories_in_txn(
+    let (memory_ids, point_slots) = resolve_ranked_memories_in_txn(
         txn,
         authorization,
         family,
@@ -1330,7 +1332,7 @@ async fn materialize_private_read_serving_in_txn(
         startup_point_ids.as_deref(),
     )
     .await?;
-    let mut bodies = materialize_final_bodies_about_in_txn(
+    let bodies = materialize_final_bodies_about_in_txn(
         txn,
         authorization,
         family,
@@ -1347,14 +1349,6 @@ async fn materialize_private_read_serving_in_txn(
     )
     .await
     .map_err(RetrieveError::FinalMaterialization)?;
-    gate_recall_sources_in_txn(
-        txn,
-        authorization,
-        &overlay_key,
-        &mut bodies,
-        &mut point_slots,
-    )
-    .await?;
     let key = projection_version.map_or(overlay_key, |version| family.with_version(version));
     Ok((
         bodies,
