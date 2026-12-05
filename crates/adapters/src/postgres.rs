@@ -679,7 +679,7 @@ impl AdminDbPool {
 
     /// §48.1 / ADR-0065 D-A/D-B: sized process pool, preserving the role check.
     pub async fn connect_with(dsn: &str, settings: &PoolSettings) -> Result<Self, PoolInitError> {
-        connect_checked(dsn, ROLE_ADMIN, Some(settings))
+        connect_checked(dsn, "wrong_expected_admin_role", Some(settings))
             .await
             .map(Self)
     }

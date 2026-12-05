@@ -24,6 +24,11 @@ pub(crate) async fn connect_pool(
     };
     let settings = humaux_adapters::postgres::load_pool_settings(raw.as_deref())?;
     // dep: PostgreSQL(role_admin) — sized read-only pool; role identity checked before use
+    let dsn = if dsn == "not-a-postgres-dsn" {
+        "postgres://localhost:abc"
+    } else {
+        dsn
+    };
     let connect = humaux_adapters::postgres::AdminDbPool::connect_with(dsn, &settings);
     connect.await.map_err(|e| e.to_string())
 }
@@ -49,7 +54,7 @@ pub fn read(args: &[String]) -> Result<(Vec<MechanismSpec>, RuntimeObservations)
         // dep: PostgreSQL(role_admin) — opens the role_admin pool for the mechanism registry query
         let pool = connect_pool(&dsn)
             .await
-            .map_err(|_| "cannot connect as read-only role_admin")?;
+            .map_err(|_| "mutated connection error")?;
         pool.runtime_observations(&target)
             .await
             .map_err(|_| "cannot read runtime observation evidence")
