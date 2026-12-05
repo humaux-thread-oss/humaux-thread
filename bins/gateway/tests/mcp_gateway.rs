@@ -8732,7 +8732,7 @@ async fn exercise_lookup_internal_http(
         (first == empty && second == restored) || (first == restored && second == empty),
         "exactly one concurrent publication may use the remaining fenced token budget: {first:?} {second:?}"
     );
-    limits.tokens.store(1024, Ordering::SeqCst);
+    limits.tokens.store(4096, Ordering::SeqCst);
     limits.items.store(2, Ordering::SeqCst);
     assert_eq!(call().await, empty, "the fenced item budget remains spent");
     assert_lookup_persisted_charge(handle, claimed.task_run_id.0, bound);

@@ -1146,22 +1146,19 @@ impl GatewayMcpApplication {
         let publication = reference.map(|reference| {
             let publish: ReadPublication<'_, PendingEnvelope<(ToolOutput, u32)>> =
                 Box::new(move |request, pending| {
-                    Box::pin(async move {
-                        Ok(pending
-                            .prepare(move |(base, remaining)| async move {
-                                let packaged = self
-                                    .append_startup_reference(
-                                        base,
-                                        request,
-                                        requested_task,
-                                        reference,
-                                        remaining,
-                                    )
-                                    .await;
-                                (packaged, remaining)
-                            })
-                            .await)
-                    })
+                    let package = move |(base, remaining)| async move {
+                        let packaged = self
+                            .append_startup_reference(
+                                base,
+                                request,
+                                requested_task,
+                                reference,
+                                remaining,
+                            )
+                            .await;
+                        (packaged, remaining)
+                    };
+                    Box::pin(async move { Ok(pending.prepare(package).await) })
                 });
             publish
         });
