@@ -38,7 +38,7 @@ def result_texts(payload):
 
 
 def codex_result(payload):
-    match = (re.fullmatch(r"Wall time: [0-9]+\.[0-9]{4} seconds\nOutput:\n([^\r\n]+)", payload)
+    match = (re.fullmatch(r"Wall time: [0-9]+\.[0-9]{4} seconds\n(?:Output:\n)?([^\r\n]+)", payload)
              if isinstance(payload, str) else None)
     require(match is not None, "Unrecognized Codex tool result wrapper")
     return match.group(1)
