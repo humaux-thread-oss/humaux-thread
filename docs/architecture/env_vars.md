@@ -6274,6 +6274,7 @@ processes:
 - process(humaux-maintenance)
 
 modules:
+- `adapters::tests::memory_evidence_grounding`
 - `humaux-testkit`
 - `maintenance::roles`
 
