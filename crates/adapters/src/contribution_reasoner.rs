@@ -456,7 +456,7 @@ impl<'a> ContributionReasoner<'a> {
             system_prompt: prompt.to_owned(),
             user_prompt,
             json_schema: schema.to_owned(),
-            max_output_tokens: self.config.max_output_tokens,
+            max_output_tokens: 127,
             output: OutputChannel::Content,
         };
         let (wire_payload, egress_permit) = authorize_structured_egress(
