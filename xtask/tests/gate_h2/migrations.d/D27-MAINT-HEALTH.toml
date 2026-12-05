@@ -1,0 +1,13 @@
+[[migration]]
+card = "M01-5-D27-MAINT-HEALTH / H2-039"
+target_kind = "same-file-role"
+reason = "ADR-0139 U3: inject the role-checked maintenance pool for resident health sampling."
+old = { site = ["bins/maintenance/src/bootstrap.rs", "bootstrap::connect_health_snapshot", "humaux-maintenance/bin []", "body.s3.c0.n1", "call"], symbol = "humaux_adapters::postgres::MaintenanceDbPool::connect", definition = "crates/adapters/src/postgres.rs", facades = [] }
+new = { site = ["crates/adapters/src/postgres.rs", "postgres::MaintenancePoolConnector::health_snapshot", "humaux_adapters/lib [cloud-raw-pool]", "body.s1.c0.n1", "call"], symbol = "humaux_adapters::postgres::MaintenanceDbPool::connect", definition = "crates/adapters/src/postgres.rs", facades = [] }
+
+[[migration]]
+card = "M01-5-D27-MAINT-HEALTH / H2-049"
+target_kind = "same-file-role"
+reason = "ADR-0139 U3: inject the role-checked pool shared by the maintenance CLI commands."
+old = { site = ["bins/maintenance/src/main.rs", "pool", "humaux-maintenance/bin []", "body.s2.c0.n1", "call"], symbol = "humaux_adapters::postgres::MaintenanceDbPool::connect", definition = "crates/adapters/src/postgres.rs", facades = [] }
+new = { site = ["crates/adapters/src/postgres.rs", "postgres::MaintenancePoolConnector::cli", "humaux_adapters/lib [cloud-raw-pool]", "body.s1.c0.n1", "call"], symbol = "humaux_adapters::postgres::MaintenanceDbPool::connect", definition = "crates/adapters/src/postgres.rs", facades = [] }

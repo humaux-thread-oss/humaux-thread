@@ -369,7 +369,7 @@ profile = "humaux-maintenance/bin []"
 kind = "wiring-item"
 basis = "ADR-0139 U3; initialize maintenance CLI pool"
 targets = [
-  { symbol = "humaux_adapters::postgres::MaintenanceDbPool", definition = "crates/adapters/src/postgres.rs", facades = ["humaux-maintenance@bin::MaintenanceDbPool@bins/maintenance/src/main.rs"], sites = ["signature.c0.n2:type"] },
+  { symbol = "humaux_adapters::postgres::MaintenanceDbPool", definition = "crates/adapters/src/postgres.rs", facades = ["humaux-maintenance@bin::MaintenanceDbPool@bins/maintenance/src/main.rs"], sites = ["signature.c0.n3:type"] },
 ]
 
 [[direction_wiring]]

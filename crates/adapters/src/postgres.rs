@@ -657,6 +657,30 @@ impl RetrievalWorkerDbPool {
 /// never handed to a request-path handler.
 pub struct MaintenanceDbPool(PgPool);
 
+pub trait ConnectMaintenancePool {
+    fn health_snapshot(
+        &self,
+        dsn: &str,
+    ) -> impl Future<Output = Result<MaintenanceDbPool, PoolInitError>> + Send;
+
+    fn cli(
+        &self,
+        dsn: &str,
+    ) -> impl Future<Output = Result<MaintenanceDbPool, PoolInitError>> + Send;
+}
+
+pub struct MaintenancePoolConnector {}
+
+impl ConnectMaintenancePool for MaintenancePoolConnector {
+    async fn health_snapshot(&self, dsn: &str) -> Result<MaintenanceDbPool, PoolInitError> {
+        MaintenanceDbPool::connect(dsn).await
+    }
+
+    async fn cli(&self, dsn: &str) -> Result<MaintenanceDbPool, PoolInitError> {
+        MaintenanceDbPool::connect(dsn).await
+    }
+}
+
 struct DrillRead<'a, F> {
     pool: &'a MaintenanceDbPool,
     read: F,
