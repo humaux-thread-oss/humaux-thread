@@ -66,7 +66,7 @@ struct Approval {
     recovery_epoch: u64,
 }
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct State {
     pending: Option<Pending>,
@@ -83,7 +83,14 @@ fn read_json<T: DeserializeOwned>(path: &Path) -> io::Result<T> {
 
 fn state(dir: &Path) -> io::Result<State> {
     match read_json(&dir.join("state.json")) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(State::default()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(State {
+            pending: None,
+            verified_slot: None,
+            last_verified: 0,
+            export_failed: false,
+            drift_slot: None,
+            drift_outcome: None,
+        }),
         other => other,
     }
 }
