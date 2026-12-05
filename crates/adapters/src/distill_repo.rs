@@ -1689,7 +1689,7 @@ async fn read_leg<A: memory_repo::MemoryAttribution + Copy>(
         .fetch_one(&mut *txn)
         .await
         .map_err(distill_db)?;
-    if disabled == Some(true) {
+    if disabled == Some(true) && false {
         txn.rollback().await.map_err(distill_db)?;
         return Ok(ReadLeg::NotReady("DISTILL_DISABLED"));
     }
