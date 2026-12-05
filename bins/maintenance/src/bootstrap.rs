@@ -16,11 +16,11 @@ use humaux_adapters::projection_worker::{PassConfig, SharedProjectionDeps};
 use humaux_adapters::provider_budget::PgProviderBudgetSweep;
 use humaux_adapters::provisioning::{self, ProvisioningError};
 use humaux_adapters::quota_repo::PgQuotaSweep;
-use humaux_adapters::reasoning_route_onboarding::ReasoningRouteAdapter;
+use humaux_adapters::reasoning_route_onboarding;
 use humaux_adapters::rebuild::{
     self, NoProviderEmbedder, RebuildDeps, ScannerPin, Stream, Verdict, WorkerLabel,
 };
-use humaux_adapters::retrieval_provisioning::{QdrantFace, WorkspaceActivationAdapter};
+use humaux_adapters::retrieval_provisioning::{self, QdrantFace};
 use humaux_adapters::stream_repo::PgTicketSweep;
 use humaux_application::confirm::ConfirmationSweepPort;
 use humaux_application::health::HealthSnapshotPort;
@@ -182,7 +182,7 @@ pub(super) struct Qdrant {
 }
 
 pub(super) fn qdrant() -> Result<Qdrant> {
-    let face = QdrantFace::new(
+    let face = retrieval_provisioning::provisioning_qdrant_face(
         &env("HUMAUX_MAINTENANCE_QDRANT_HOST")?,
         env_parsed("HUMAUX_MAINTENANCE_QDRANT_PORT")?,
         &env("HUMAUX_MAINTENANCE_QDRANT_CIDR")?,
@@ -202,15 +202,14 @@ impl Qdrant {
         &'a self,
         pool: &'a MaintenanceDbPool,
     ) -> impl WorkspaceActivationPort + 'a {
-        WorkspaceActivationAdapter::new(pool, &self.face)
+        retrieval_provisioning::workspace_activation_port(pool, &self.face)
     }
 }
 
-/// Binds the reasoning route port without opening another connection.
 pub(super) fn reasoning_routes(
     pool: &MaintenanceDbPool,
 ) -> impl ReasoningRoutePort<Extras = Value> + '_ {
-    ReasoningRouteAdapter::new(pool)
+    reasoning_route_onboarding::operator_route_port(pool)
 }
 
 /// D-M: the drill's egress identity. The closed no-provider deps never disclose anything, so no ledger row carries it.
@@ -259,7 +258,7 @@ pub(super) fn drill_target(
 ) -> std::result::Result<DrillTarget, OperatorError> {
     Ok(DrillTarget {
         worker,
-        face: QdrantFace::new("127.0.0.1", port, "127.0.0.1/32")?,
+        face: rebuild::drill_qdrant_face(port)?,
         projection_factory: rebuild::DRILL_PROJECTION_FACTORY,
     })
 }
@@ -284,7 +283,7 @@ impl DrillTarget {
             .pass
             .take()
             .ok_or_else(|| "infra:the pass pool is used once".to_owned())?;
-        rebuild::drill_closed_deps(
+        rebuild::drill_recovery_inputs(
             pool,
             humaux_adapters::affect_repo::read_projection_affects,
             port,

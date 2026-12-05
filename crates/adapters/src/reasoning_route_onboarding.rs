@@ -373,14 +373,12 @@ impl From<ProvisioningError> for ReasoningRouteError {
     }
 }
 
-/// PostgreSQL implementation of the operator reasoning route port.
-pub struct ReasoningRouteAdapter<'a>(&'a MaintenanceDbPool);
+struct ReasoningRouteAdapter<'a>(&'a MaintenanceDbPool);
 
-impl<'a> ReasoningRouteAdapter<'a> {
-    /// Binds an already connected maintenance pool.
-    pub fn new(pool: &'a MaintenanceDbPool) -> Self {
-        Self(pool)
-    }
+pub fn operator_route_port(
+    pool: &MaintenanceDbPool,
+) -> impl ReasoningRoutePort<Extras = Value> + '_ {
+    ReasoningRouteAdapter(pool)
 }
 
 #[async_trait::async_trait]

@@ -19,7 +19,7 @@
 //!   verify_stream never deletes, upserts or writes; orphans are deleted only when, in one snapshot after the
 //!   scroll, no ticket of the stream at or below H2 is in flight, and only ids absent from that snapshot's registry,
 //!   fenced at H2; a fingerprint other than the worker label's refuses before any write; NoProviderEmbedder can
-//!   only refuse and count, and drill_projection_deps takes no embedder; drill_closed_deps can reach only the
+//!   only refuse and count, and drill_projection_deps takes no embedder; drill_recovery_inputs can reach only the
 //!   drill's own Qdrant on 127.0.0.1; with require_stored_vector (the drill) only generation tickets count as in
 //!   flight for the stream-quiescence verdict, restored non-generation tickets being frozen quarantine state;
 //!   backfill_memory_ids writes only the memory_id payload key, only on points with a registry row (live or
@@ -1797,6 +1797,13 @@ impl QdrantFace {
     }
 }
 
+const DRILL_QDRANT_HOST: &str = "127.0.0.1";
+const DRILL_QDRANT_CIDR: &str = "127.0.0.1/32";
+
+pub fn drill_qdrant_face(port: u16) -> Result<QdrantFace> {
+    QdrantFace::new(DRILL_QDRANT_HOST, port, DRILL_QDRANT_CIDR)
+}
+
 /// The pinned gitleaks binary the projector's scanner checks (the retrieval worker's three keys, read by the caller
 /// under the worker's own names).
 pub struct ScannerPin {
@@ -1810,7 +1817,7 @@ pub struct ScannerPin {
 /// that can reach nothing else, and the pinned scanner (the retrieval worker's literals: 5 s, 64 KiB, exit 1). The
 /// stored-vector path never seals a card, so the scanner is held, not called.
 #[allow(clippy::too_many_arguments)]
-pub fn drill_closed_deps(
+pub fn drill_recovery_inputs(
     pool: RetrievalWorkerDbPool,
     read_affects: ProjectionAffectReadPort,
     qdrant_port: u16,
@@ -1826,11 +1833,11 @@ pub fn drill_closed_deps(
     entries.insert(
         IntraCellResource::QDRANT_REST,
         ResourceEntry::new(
-            "127.0.0.1",
+            DRILL_QDRANT_HOST,
             qdrant_port,
             cell,
             vec![
-                "127.0.0.1/32"
+                DRILL_QDRANT_CIDR
                     .parse()
                     .map_err(|_| ProvisioningError::InvalidInput("loopback cidr".to_owned()))?,
             ],
