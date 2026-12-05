@@ -12,7 +12,7 @@
 //!   HUMAUX_TEST_GITLEAKS_VERSION, HUMAUX_TEST_PG_DSN]; modules=[adapters::disclosure, adapters::model_call_ledger,
 //!   adapters::egress_policy, adapters::postgres, adapters::provider_budget, adapters::retrieval_query_reservation, application::query_embedding_execution, domain::dataclass,
 //!   domain::egress, domain::error, domain::identity, domain::ids, domain::ledger, infra-egress::http, retrieval-provider::admission,
-//!   retrieval-provider::contract, retrieval-provider::metrics]
+//!   retrieval-provider::contract, retrieval-provider::failover, retrieval-provider::health, retrieval-provider::metrics]
 //! Called-by: [retrieval-worker::main, tests]
 //! Invariants: [the only module naming DashScope wire shapes (§19 gate); every call reserves budget/ledger first and
 //!   a refused reservation is CostBudgetExceeded with no dispatch; provider failures map to
@@ -59,10 +59,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::admission;
 use crate::contract::{
-    EmbeddingBatch, EmbeddingModelDescriptor, EmbeddingProvider, RerankBatch,
+    EmbeddingBatch, EmbeddingModelDescriptor, EmbeddingProvider, ProviderId, RegionId, RerankBatch,
     RerankModelDescriptor, RerankProvider, RerankedItem, RetrievalQueryCallContext,
     SealedRetrievalCard, SealedRetrievalQuery, validate_embedding_batch, validate_rerank_batch,
 };
+use crate::failover::{EmbeddingAdmission, EmbeddingCircuit};
+use crate::health::{HealthKey, HealthState, ProviderCallOutcome};
 use crate::metrics;
 
 #[async_trait::async_trait]
@@ -372,11 +374,17 @@ struct DashscopeUsage {
 
 #[derive(Deserialize)]
 struct DashscopeEmbeddingResponse {
+    #[serde(default = "embedding_response_version")]
+    schema_version: u16,
     data: Vec<DashscopeEmbeddingItem>,
     #[serde(default)]
     usage: DashscopeUsage,
 }
 
+// Unversioned DashScope responses use the v1 shape. Explicit versions must match it.
+const fn embedding_response_version() -> u16 {
+    1
+}
 /// §19 "dashscope" adapter slot: the real `EmbeddingProvider` backed by Alibaba Cloud
 /// DashScope's compatible-mode embeddings endpoint, via `infra-egress`'s `HttpExternalCall`
 /// (module doc: never a self-built client, §83.4/ADR-0003).
@@ -415,10 +423,7 @@ fn metrics_region(region: &str) -> metrics::Region {
 /// §19's in-process policy/health admission input. The authoritative four-tier sliding-window
 /// TPM/RPM budget is enforced separately by `provider_budget::reserve_provider_budget` after
 /// the model-call ledger reservation and before disclosure provenance. This placeholder remains
-/// only for policy entitlement, provider-health and future queue/shed decisions: those inputs do
-/// not yet have a real config source, so every ceiling is non-binding and the plan is permissive.
-/// // ponytail: replace this policy/health placeholder only when a real entitlement or circuit-
-/// // breaker caller exists; do not duplicate the DB-backed budget already enforced below.
+/// Its in-process budget ceilings are non-binding and the plan is permissive.
 fn unconstrained_admission_state() -> (admission::AdmissionBudgets, admission::PlanEntitlement) {
     let unlimited_tier = admission::TierBudget {
         tpm_limit: u64::MAX,
@@ -448,15 +453,13 @@ fn unconstrained_admission_state() -> (admission::AdmissionBudgets, admission::P
 /// admission control" — runs the real [`admission::decide`] and maps its five-state output
 /// onto the caller-facing [`ErrorCode`]. See [`unconstrained_admission_state`]'s doc for the
 /// boundary between this policy/health decision and the authoritative persistent budget.
-fn admission_gate(estimated_input_tokens: u64) -> Result<(), ErrorCode> {
+fn admission_gate(estimated_input_tokens: u64, health: HealthState) -> Result<(), ErrorCode> {
     let (budgets, plan) = unconstrained_admission_state();
     let request = admission::AdmissionRequest {
         estimated_input_tokens,
         tenant_priority: admission::TenantPriority::Normal,
         plan_entitlement: plan,
-        // `retrieval-provider::health`'s circuit breaker is not wired to this call site yet
-        // (separate module, not this task's file) — always `Healthy` until it is.
-        provider_health: admission::ProviderHealthState::Healthy,
+        provider_health: health.into(),
         deadline: None,
     };
     match admission::decide(&request, &budgets) {
@@ -483,6 +486,14 @@ fn admission_gate(estimated_input_tokens: u64) -> Result<(), ErrorCode> {
 /// migration 0088) and worker configuration use for this adapter. §78.2: one spelling, here.
 pub const DASHSCOPE_PROVIDER_ID: &str = "dashscope";
 
+/// The registered bootstrap adapter/model pair (Baseline §19, migration 0095).
+pub fn validate_embedding_provider_model(provider: &str, model: &str) -> Result<(), ErrorCode> {
+    match (provider, model) {
+        (DASHSCOPE_PROVIDER_ID, "text-embedding-v4") => Ok(()),
+        _ => Err(ErrorCode::InvalidInput),
+    }
+}
+
 /// §19 Provider Plane Architecture Gate 3/7 ("Only retrieval-provider/adapters may import
 /// provider client"): binaries select an embedding provider by id (config / route table,
 /// §78.1) and receive a trait object; the concrete client type never leaves this module.
@@ -495,12 +506,10 @@ pub fn embedding_provider_for(
     region: impl Into<String>,
     source: DisclosureSource,
 ) -> Result<Arc<dyn EmbeddingProvider>, ErrorCode> {
-    match provider_id {
-        DASHSCOPE_PROVIDER_ID => Ok(Arc::new(DashscopeEmbeddingProvider::new(
-            pool, processor, model, region, source,
-        )?)),
-        _ => Err(ErrorCode::InvalidInput),
-    }
+    validate_embedding_provider_model(provider_id, &model.model_id.0)?;
+    Ok(Arc::new(DashscopeEmbeddingProvider::new(
+        pool, processor, model, region, source,
+    )?))
 }
 
 pub type WorkerEmbeddingProviderFactory = fn(
@@ -541,7 +550,7 @@ fn parse_embedding_response(
 ) -> Result<EmbeddingBatch, ErrorCode> {
     let parsed: DashscopeEmbeddingResponse =
         serde_json::from_slice(response_bytes).map_err(|_| ErrorCode::ProviderPermanent)?;
-    if parsed.data.len() != texts_len {
+    if parsed.schema_version != embedding_response_version() || parsed.data.len() != texts_len {
         return Err(ErrorCode::ProviderPermanent);
     }
     let mut slots: Vec<Option<Vec<f32>>> = vec![None; texts_len];
@@ -573,6 +582,7 @@ fn parse_embedding_response(
 }
 
 pub struct DashscopeEmbeddingProvider {
+    circuit: EmbeddingCircuit,
     transport: Arc<dyn ExternalCall>,
     pool: RetrievalWorkerDbPool,
     processor: ProcessorId,
@@ -629,6 +639,7 @@ impl DashscopeEmbeddingProvider {
         region: impl Into<String>,
         source: DisclosureSource,
     ) -> Result<Self, ErrorCode> {
+        validate_embedding_provider_model(DASHSCOPE_PROVIDER_ID, &model.model_id.0)?;
         let transport = HttpExternalCall::new(
             DASHSCOPE_EMBEDDINGS_ENDPOINT,
             processor,
@@ -640,18 +651,17 @@ impl DashscopeEmbeddingProvider {
             map_dashscope_status,
         )
         .map_err(|_| ErrorCode::Internal)?;
-        Ok(Self {
-            transport: Arc::new(transport),
+        Ok(Self::with_transport(
+            Arc::new(transport),
             pool,
             processor,
             model,
-            region: region.into(),
+            region,
             source,
-        })
+        ))
     }
 
-    #[cfg(test)]
-    fn with_test_transport(
+    fn with_transport(
         transport: Arc<dyn ExternalCall>,
         pool: RetrievalWorkerDbPool,
         processor: ProcessorId,
@@ -659,12 +669,18 @@ impl DashscopeEmbeddingProvider {
         region: impl Into<String>,
         source: DisclosureSource,
     ) -> Self {
+        let region = region.into();
         Self {
+            circuit: EmbeddingCircuit::new(HealthKey {
+                provider_id: ProviderId(DASHSCOPE_PROVIDER_ID.to_owned()),
+                model_id: model.model_id.clone(),
+                region_id: RegionId(region.clone()),
+            }),
             transport,
             pool,
             processor,
             model,
-            region: region.into(),
+            region,
             source,
         }
     }
@@ -851,9 +867,20 @@ impl DashscopeEmbeddingProvider {
         // token count for every exit branch below that never gets a provider-reported number.
         let estimated_input_tokens: u64 = texts.iter().map(|t| t.chars().count() as u64).sum();
 
-        // §19 Provider Plane Architecture Gate check 6/7: "Every call participates in provider
-        // admission control".
-        admission_gate(estimated_input_tokens)?;
+        let region_label = metrics_region(&self.region);
+        let admitted = self.circuit.admit().inspect_err(|_| {
+            metrics::record_provider_call(
+                metrics::Provider::DashScope,
+                admission::RetrievalPurpose::Embedding,
+                region_label,
+                metrics::CIRCUIT_OPEN_RESULT_LABEL,
+                0,
+                0,
+                metrics::Currency::Cny,
+                0.0,
+            );
+        })?;
+        admission_gate(estimated_input_tokens, admitted.health)?;
 
         let dispatch = self
             .prepare_embedding_dispatch(
@@ -867,7 +894,6 @@ impl DashscopeEmbeddingProvider {
             )
             .await?;
 
-        let region_label = metrics_region(&self.region);
         let (response_bytes, latency) = self
             .call_and_finalize_disclosure(
                 tenant_id,
@@ -878,6 +904,7 @@ impl DashscopeEmbeddingProvider {
                 dispatch.provider_budget_reservation_id,
                 region_label,
                 estimated_input_tokens,
+                &admitted,
             )
             .await?;
 
@@ -889,6 +916,14 @@ impl DashscopeEmbeddingProvider {
             texts.len(),
             dimension,
             estimated_input_tokens,
+        );
+        admitted.observe(
+            if batch_result.is_ok() {
+                ProviderCallOutcome::Success
+            } else {
+                ProviderCallOutcome::MalformedResponse
+            }
+            .health_state(),
         );
 
         // §41.2 result-label altitude: a malformed/short/duplicate provider *content* problem
@@ -940,6 +975,7 @@ impl DashscopeEmbeddingProvider {
         provider_budget_reservation_id: uuid::Uuid,
         region_label: metrics::Region,
         estimated_input_tokens: u64,
+        admitted: &EmbeddingAdmission<'_>,
     ) -> Result<(Vec<u8>, Duration), ErrorCode> {
         if let Err(err) = provider_budget::mark_provider_budget_dispatched(
             &self.pool,
@@ -1012,11 +1048,15 @@ impl DashscopeEmbeddingProvider {
                 // content-only failures `embed` itself handles, which health.rs's own doc
                 // buckets as "ok"). `Internal`/`Forbidden` are handled in the arm above and
                 // never reach this match.
-                let result_label = match err {
-                    ErrorCode::ProviderRateLimited => "http_429",
-                    ErrorCode::WaitingKey | ErrorCode::Unauthorized => "http_401",
-                    ErrorCode::ProviderTransient => "timeout",
-                    ErrorCode::ProviderPermanent => "http_5xx",
+                let (result_label, outcome) = match err {
+                    ErrorCode::ProviderRateLimited => ("http_429", ProviderCallOutcome::Http429),
+                    ErrorCode::WaitingKey | ErrorCode::Unauthorized => {
+                        ("http_401", ProviderCallOutcome::Http401)
+                    }
+                    ErrorCode::ProviderTransient => ("timeout", ProviderCallOutcome::Timeout),
+                    ErrorCode::ProviderPermanent => {
+                        ("http_5xx", ProviderCallOutcome::MalformedResponse)
+                    }
                     other => {
                         debug_assert!(
                             false,
@@ -1024,9 +1064,10 @@ impl DashscopeEmbeddingProvider {
                              match: {other:?} — add an explicit arm rather than folding it \
                              into a guess"
                         );
-                        "http_5xx"
+                        ("http_5xx", ProviderCallOutcome::MalformedResponse)
                     }
                 };
+                admitted.observe(outcome.health_state());
                 // §19.1 `ModelCallLedger.input_tokens`: "provider-reported when available,
                 // this crate's own char-count estimate otherwise" — a rate-limit/401/5xx/
                 // timeout response carries no provider-reported `usage` at all (there is no
@@ -1300,6 +1341,7 @@ mod tests {
         observed_sources_before_send: AtomicUsize,
         /// Answer every call with `data` in reverse input order (indices stay true).
         reverse_data: AtomicBool,
+        schema_version: Mutex<Option<u16>>,
         /// 1-based call number whose second item claims index 0 (a duplicate); 0 = never.
         duplicate_index_on_call: AtomicUsize,
     }
@@ -1319,6 +1361,7 @@ mod tests {
                 pre_send_probe: Mutex::new(None),
                 observed_sources_before_send: AtomicUsize::new(0),
                 reverse_data: AtomicBool::new(false),
+                schema_version: Mutex::new(None),
                 duplicate_index_on_call: AtomicUsize::new(0),
             }
         }
@@ -1407,11 +1450,14 @@ mod tests {
             if self.reverse_data.load(Ordering::SeqCst) {
                 data.reverse();
             }
-            serde_json::to_vec(&serde_json::json!({
+            let mut response = serde_json::json!({
                 "data": data,
                 "usage": {"total_tokens": input_len}
-            }))
-            .map_err(|_| ErrorCode::Internal)
+            });
+            if let Some(version) = *self.schema_version.lock().expect("schema version mutex") {
+                response["schema_version"] = serde_json::json!(version);
+            }
+            serde_json::to_vec(&response).map_err(|_| ErrorCode::Internal)
         }
     }
 
@@ -1649,7 +1695,7 @@ mod tests {
         handle: &mut QueryProviderHandle,
         transport: Arc<DeterministicEmbeddingTransport>,
     ) -> (DashscopeEmbeddingProvider, AuthorizationScope, WorkspaceId) {
-        let provider = DashscopeEmbeddingProvider::with_test_transport(
+        let provider = DashscopeEmbeddingProvider::with_transport(
             transport,
             handle.pool.take().expect("retrieval pool"),
             ProcessorId(uuid::Uuid::now_v7()),
@@ -2504,10 +2550,95 @@ mod tests {
                 dispatch.provider_budget_reservation_id,
                 metrics_region("cn-hangzhou"),
                 estimated_tokens,
+                &provider.circuit.admit().unwrap(),
             ));
             assert_eq!(result, Err(ErrorCode::Conflict));
             assert_eq!(transport.calls.load(Ordering::SeqCst), 0);
             assert_provider_budget_state(&mut handle, request_id, "RELEASED", false);
+        });
+    }
+
+    #[test]
+    fn q06_adapter_circuit_opens_probes_and_recovers() {
+        run_db_fixture::<QueryProviderFixture, _>("q06_adapter_circuit", |mut handle| {
+            let transport = Arc::new(DeterministicEmbeddingTransport::new());
+            let (provider, authorization, workspace) =
+                query_provider_and_authorization(&mut handle, transport.clone());
+            let queries = [sealed_query_fixture("circuit fixture")];
+            let call = |handle: &QueryProviderHandle| {
+                let (_, _, context) = trusted_query_context(&authorization, workspace);
+                handle
+                    .rt
+                    .block_on(provider.embed_queries(&context, 2, &queries))
+            };
+            assert!(call(&handle).is_ok());
+
+            transport.force_next_error(ErrorCode::ProviderTransient);
+            assert_eq!(call(&handle), Err(ErrorCode::ProviderTransient));
+            assert_eq!(call(&handle), Err(ErrorCode::ProviderTransient));
+            assert_eq!(
+                transport.calls.load(Ordering::SeqCst),
+                2,
+                "open circuit must not send"
+            );
+            let recorded: i64 = handle
+                .admin
+                .query_one(
+                    "SELECT count(*) FROM ops.model_call_ledger WHERE tenant_id=$1",
+                    &[&handle.tenant_id],
+                )
+                .expect("read isolated model ledger")
+                .get(0);
+            assert_eq!(recorded, 2, "open circuit must not reserve a provider call");
+
+            provider.circuit.expire_backoff_for_test();
+            let in_flight = provider.circuit.admit().expect("one half-open admission");
+            assert_eq!(call(&handle), Err(ErrorCode::ProviderTransient));
+            assert_eq!(transport.calls.load(Ordering::SeqCst), 2);
+            drop(in_flight);
+
+            transport.force_next_error(ErrorCode::ProviderRateLimited);
+            assert_eq!(call(&handle), Err(ErrorCode::ProviderRateLimited));
+            let retry = provider.circuit.admit().expect("next probe");
+            assert_eq!(
+                provider.circuit.admit().err(),
+                Some(ErrorCode::ProviderRateLimited)
+            );
+            drop(retry);
+            let recovered = call(&handle).expect("valid probe must recover the circuit");
+            assert_eq!(recovered.vectors, [text_vector("circuit fixture", 2)]);
+            let admissions = (provider.circuit.admit().unwrap(), provider.circuit.admit());
+            assert_eq!(admissions.0.health, HealthState::Healthy);
+            assert!(
+                admissions.1.is_ok(),
+                "recovered circuit allows concurrent admissions"
+            );
+            assert!(call(&handle).is_ok());
+            assert_eq!(transport.calls.load(Ordering::SeqCst), 5);
+        });
+    }
+
+    #[test]
+    fn q06_adapter_rejects_an_explicit_unknown_schema_version() {
+        run_db_fixture::<QueryProviderFixture, _>("q06_adapter_schema", |mut handle| {
+            let transport = Arc::new(DeterministicEmbeddingTransport::new());
+            let (provider, authorization, workspace) =
+                query_provider_and_authorization(&mut handle, transport.clone());
+            let queries = [sealed_query_fixture("schema fixture")];
+            for (version, valid) in [(None, true), (Some(1), true), (Some(2), false)] {
+                *transport.schema_version.lock().unwrap() = version;
+                let (request_id, _, context) = trusted_query_context(&authorization, workspace);
+                let result = handle
+                    .rt
+                    .block_on(provider.embed_queries(&context, 2, &queries));
+                if valid {
+                    assert_eq!(result.unwrap().vectors, [text_vector("schema fixture", 2)]);
+                } else {
+                    assert_eq!(result, Err(ErrorCode::ProviderPermanent));
+                    assert_provider_budget_state(&mut handle, request_id, "CONSUMED", true);
+                }
+            }
+            assert_eq!(transport.calls.load(Ordering::SeqCst), 3);
         });
     }
 
@@ -2615,9 +2746,9 @@ mod tests {
     /// call happens and does not panic across the full `u64` range the estimate can take.
     #[test]
     fn admission_gate_admits_under_the_unconstrained_placeholder_budgets() {
-        assert_eq!(admission_gate(0), Ok(()));
-        assert_eq!(admission_gate(1_000_000), Ok(()));
-        assert_eq!(admission_gate(u64::MAX), Ok(()));
+        assert_eq!(admission_gate(0, HealthState::Healthy), Ok(()));
+        assert_eq!(admission_gate(1_000_000, HealthState::Healthy), Ok(()));
+        assert_eq!(admission_gate(u64::MAX, HealthState::Healthy), Ok(()));
     }
 
     fn response_json(data: &str, usage: Option<u64>) -> Vec<u8> {

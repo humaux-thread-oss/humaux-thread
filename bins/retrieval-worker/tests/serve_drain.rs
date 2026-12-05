@@ -54,7 +54,7 @@ fn spawn_serve(gitleaks: [String; 3], stderr: std::fs::File) -> std::process::Ch
         .env("HUMAUX_RETRIEVAL_WORKER_PG_DSN", pg)
         .env(
             "HUMAUX_RETRIEVAL_WORKER_EMBEDDING_MODEL",
-            "serve-drain-model",
+            "text-embedding-v4",
         )
         .env("HUMAUX_RETRIEVAL_WORKER_MODEL_REVISION", "r1")
         .env("HUMAUX_RETRIEVAL_WORKER_DIMENSION", "4")
