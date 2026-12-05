@@ -514,6 +514,7 @@ processes:
 modules:
 - `admin::mechanism`
 - `admin::probe`
+- `admin::tests::exit_codes`
 - `admin::tests::probes`
 - `public-pool::tests::mechanism_observation`
 - `xtask::mechanism_registry`

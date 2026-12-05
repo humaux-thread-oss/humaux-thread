@@ -1,5 +1,5 @@
 //! `admin::probe` — `humaux-admin q <name>`: the §4.4 instant probe catalog (8 Readings, 3 typed refusals).
-//! Depends-on: crates=[humaux-application, humaux-domain, serde_json, sha2, time, tokio]; services=[PostgreSQL(role_admin)
+//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, serde_json, sha2, time, tokio]; services=[PostgreSQL(role_admin)
 //!   x=[ops.admin_probe_snapshot]]; env=[CARGO_PKG_NAME, CARGO_PKG_VERSION, HUMAUX_ADMIN_PG_DSN,
 //!   HUMAUX_BUILD_GIT_SHA, HUMAUX_BUILD_TIME]; modules=[application::health, admin::mechanism, admin::cell_resources,
 //!   admin::ops_status, admin::tls_expiry]
