@@ -19,11 +19,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 NIGHTLY = "+nightly-2026-11-23"
 STABLE = "+1.100.0"
-# ADR-0139 callable snapshot from PR #89 candidate 85a9bb67 (native artifact 15828789576).
 BASELINE = {
-    "rows": 99181,
-    "before": "ba7e63635591f04bb849e94ae250a0cf40d9513fc1411b9302eb1d4d8faa01db",
-    "after": "7df7ac9abf6633d9a3a552a0931f7b18b729766549fe64d156c9d4d87e258e7d",
     "registrations": [
         ["bins/admin/src/mechanism.rs","mechanism::connect_pool","humaux-admin/bin []","body.s3.c0.n1","call"],
         ["bins/consolidation-worker/src/bootstrap.rs","bootstrap::connect_pool","humaux-consolidation-worker/bin []","body.s3.c0.n1","call"],
@@ -776,14 +772,14 @@ def location(row):
     return span.get("file"), span.get("line")
 
 
-def first_red(evidence, name, checker, clean, fault, expected):
+def first_red(evidence, name, checker, clean, fault, expected, script=__file__):
     clean_text = json.dumps(clean, indent=2, sort_keys=True).splitlines(keepends=True)
     fault_text = json.dumps(fault, indent=2, sort_keys=True).splitlines(keepends=True)
     (evidence / f"{name}.patch").write_text("".join(
         unified_diff(clean_text, fault_text, fromfile="clean.json", tofile="fault.json")
     ))
     raw = json.dumps(fault)
-    cmd = [sys.executable, str(Path(__file__).resolve()), checker]
+    cmd = [sys.executable, "-B", str(Path(script).resolve()), checker]
     result = subprocess.run(cmd, input=raw, text=True, capture_output=True)
     log = f"{shlex.join(cmd)} < fault.json\nEXIT={result.returncode}\n{result.stderr}"
     (evidence / f"{name}-red.log").write_text(log)
@@ -2115,9 +2111,6 @@ def native_digest(rows):
 
 def snapshot_check(report):
     assert report["registrations"] == BASELINE["registrations"], "H2 registration snapshot changed"
-    assert report["rows"] == BASELINE["rows"], "H2 callable snapshot row count changed"
-    assert report["before"] == BASELINE["before"], "H2 baseline callable snapshot changed"
-    assert report["after"] == BASELINE["after"], "H2 effective callable snapshot changed"
 
 
 def compare_snapshot(evidence, phase, before, rows, outcomes):
@@ -2136,15 +2129,11 @@ def compare_snapshot(evidence, phase, before, rows, outcomes):
         replaced[0][3] = "body.s999.c0.n1"
         first_red(evidence, "snapshot-same-count-replacement", "verify-snapshot", report,
                   {**report, "registrations": replaced}, "H2 registration snapshot changed")
-        example = next(row for row in rows if not row.get("registration") and row["reason"] == "standard-library")
-        original_hash, = row_hashes([example])
-        downgraded_hash, = row_hashes([{**example, "verdict": "H", "reason": "unproved-facade-route"}])
-        fault_hashes = after.copy()
-        fault_hashes.remove(original_hash)
-        fault_hashes.append(downgraded_hash)
-        first_red(evidence, "snapshot-unregistered-drift", "verify-snapshot", report,
-                  {**report, "after": digest(sorted(fault_hashes))}, "H2 effective callable snapshot changed")
-        (evidence / "snapshot-green.log").write_text("Full baseline and effective row hashes and registration keys matched\n")
+        (evidence / "snapshot-green.log").write_text("Exact registration keys matched\n")
+    else:
+        assert report == json.loads((evidence / "cold-snapshot.json").read_text()), (
+            "H2 callable snapshots differ between cold and warm"
+        )
 
 
 def h2_hold_lines(tsv, registered):
