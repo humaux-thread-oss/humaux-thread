@@ -106,7 +106,7 @@ jobs requeue-dead --tenant ID (--job ID | --error-class CLASS) | \
 reasoning register|bind|attest-health|profile-state|status --tenant ID | \
 roles rotate --roles-sql PATH [--role ROLE]... [--create-missing] | deploy-check --roles-sql PATH | \
 retention approve|create-partitions|execute | \
-health serve | dr serve --config FILE | --serve | --serve --metrics-families | sweep once | --metrics-families | --version | \
+health serve | dr serve --config FILE | dr serve --metrics-families | --serve | --serve --metrics-families | sweep once | --metrics-families | --version | \
 readyz serve|health-serve | \
 projection rebuild|verify|backfill-memory-id (--tenant ID [--workspace ID] | --all) | \
 backup check|run|verify [--label SET]|status | \
@@ -867,6 +867,10 @@ fn main() -> ExitCode {
     // ADR-0062 D-S: `--serve` is a second resident mode with its own families; its zero state, also before config.
     if args.0 == ["--serve", "--metrics-families"] {
         print!("{}", serve::render_metrics());
+        return ExitCode::SUCCESS;
+    }
+    if args.0 == ["dr", "serve", "--metrics-families"] {
+        print!("{}", dr_serve::metrics_families());
         return ExitCode::SUCCESS;
     }
     // ADR-0066 D-D: no configuration read; the probes read only the probed mode's ops address and GET /metrics,

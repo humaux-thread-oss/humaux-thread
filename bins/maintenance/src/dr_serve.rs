@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use humaux_maintenance::deploy_check;
-use humaux_telemetry::metrics::Routes;
+use humaux_telemetry::metrics::{Routes, render_dr_schedule_metrics};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -348,20 +348,21 @@ fn schedule_dir(cfg: &Config) -> io::Result<PathBuf> {
 
 fn metrics(dir: &Path) -> std::result::Result<String, String> {
     let data = state(dir).map_err(|e| format!("DR schedule state: {e}"))?;
-    let mut body = format!(
-        "# TYPE knowledge_export_last_verified_timestamp_seconds gauge\nknowledge_export_last_verified_timestamp_seconds {}\n\
-         # TYPE knowledge_export_failed gauge\nknowledge_export_failed {}\n",
+    let running_drift = match data.drift_outcome.as_deref() {
+        Some("PASS") => Some(false),
+        Some("DRIFT") => Some(true),
+        _ => None,
+    };
+    Ok(render_dr_schedule_metrics(
         data.last_verified,
-        u8::from(data.export_failed),
-    );
-    if let Some(outcome @ ("PASS" | "DRIFT")) = data.drift_outcome.as_deref() {
-        body.push_str(if outcome == "PASS" {
-            "# TYPE dr_running_drift gauge\ndr_running_drift 0\n"
-        } else {
-            "# TYPE dr_running_drift gauge\ndr_running_drift 1\n"
-        });
-    }
-    Ok(body)
+        data.export_failed,
+        running_drift,
+    ))
+}
+
+pub(crate) fn metrics_families() -> String {
+    // D7 needs a sample for the conditional drift family. A live scrape uses the persisted outcome.
+    render_dr_schedule_metrics(0, false, Some(false))
 }
 
 pub(crate) async fn serve(args: &Args) -> Result<Output> {
