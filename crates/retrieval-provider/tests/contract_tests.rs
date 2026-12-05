@@ -32,7 +32,7 @@ use humaux_projection::card::{
     CardBudget, CardBuildOutcome, CardInput, EgressDisposition, build_card,
 };
 use humaux_retrieval::request::{RetrievalIntent, build_request};
-use humaux_retrieval_provider::adapters::TestDoubleProvider;
+use humaux_retrieval_provider::adapters::{TestDoubleProvider, validate_embedding_provider_model};
 use humaux_retrieval_provider::contract::{
     CalibrationProfileId, EmbeddingModelDescriptor, EmbeddingProvider, ModelId,
     RerankModelDescriptor, RerankProvider, RerankScoreSemantics, RetrievalQueryCallContext,
@@ -513,4 +513,21 @@ async fn forced_error_does_not_persist_past_one_call() {
 fn provider_error_mapping_has_a_real_http_status_half_too() {
     use humaux_retrieval_provider::adapters::map_dashscope_status;
     assert_eq!(map_dashscope_status(429), ErrorCode::ProviderRateLimited);
+}
+
+#[test]
+fn q06_embedding_ingress_accepts_only_a_registered_provider_model_pair() {
+    let model = embedding_model();
+    assert_eq!(
+        validate_embedding_provider_model("dashscope", &model.model_id.0),
+        Ok(())
+    );
+    assert_eq!(
+        validate_embedding_provider_model("dashscope", "unknown-embedding-model"),
+        Err(ErrorCode::InvalidInput)
+    );
+    assert_eq!(
+        validate_embedding_provider_model("unknown-provider", &model.model_id.0),
+        Err(ErrorCode::InvalidInput)
+    );
 }
