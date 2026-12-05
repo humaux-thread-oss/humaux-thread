@@ -459,157 +459,6 @@ pub async fn search(
     .await
 }
 
-#[derive(serde::Deserialize)]
-pub(crate) struct ExperienceLookupInput {
-    pub workspace_id: Uuid,
-    pub task_id: Uuid,
-    query: String,
-    consistency_token: Option<String>,
-}
-
-pub(crate) async fn experience_lookup(
-    reads: &ContextRecallReadWiring,
-    runtime: &SemanticRecallRuntime,
-    bootstrap: &ContextBootstrap,
-    request: &AuthorizedRequest,
-    input: ExperienceLookupInput,
-    budget: &ExperienceLookupBudget,
-    charge_attempt: impl FnOnce() -> Result<(), ErrorCode>,
-) -> Result<Vec<CrossBusinessReference>, ErrorCode> {
-    let workspace = WorkspaceId(input.workspace_id);
-    let authorization = request.authorization();
-    let lookup = CrossBusinessLookup {
-        authorization,
-        workspace,
-        task_id: input.task_id,
-        declared_subjects: &[],
-    };
-    let (family, key) = bootstrap.request_stream(authorization.tenant_id(), workspace);
-    let routes = reads.route();
-    let state = routes
-        .family_read_state(authorization, &key, UnservedLedger::Skip)
-        .await?;
-    let route = CrossBusinessIndexRoute {
-        family: &family,
-        projection_version: state.serving.as_deref(),
-        embedding_version: &runtime.embedding_version,
-        consistency_token: input.consistency_token.as_deref(),
-    };
-    let reader: &dyn CrossBusinessReferenceReadPort = reads.pool.as_ref();
-    let batch = reader.qualify_indexed_references(&lookup, &route).await?;
-    charge_attempt()?;
-    if route.projection_version.is_none() && route.consistency_token.is_none() {
-        return Err(ErrorCode::DependencyUnavailable);
-    }
-    let Some(batch) = batch else {
-        return Ok(Vec::new());
-    };
-    if batch.point_to_memory.is_empty() {
-        return reader
-            .read_ranked_indexed_references(&lookup, &route, &batch, &[])
-            .await;
-    }
-    let profile = &bootstrap.profile;
-    let intent = RetrievalIntent::new(input.query, Vec::new(), BTreeSet::new(), BTreeSet::new())
-        .map_err(|_| ErrorCode::InvalidInput)?;
-    let retrieval = prepare_request(intent, profile).map_err(|_| ErrorCode::Internal)?;
-    let query = retrieval.trusted_query().ok_or(ErrorCode::Internal)?;
-    let placement = routes
-        .private_memory_placement(authorization.tenant_id())
-        .await
-        .map_err(|_| ErrorCode::DependencyUnavailable)?
-        .ok_or(ErrorCode::DependencyUnavailable)?;
-    let version = route
-        .projection_version
-        .ok_or(ErrorCode::DependencyUnavailable)?;
-    let text_processing_allowed = (runtime.text_processing_allowed)(authorization.tenant_id());
-    if !profile.sparse_leg_enabled() || !text_processing_allowed {
-        return Err(ErrorCode::DependencyUnavailable);
-    }
-    let (tombstoned_seqs, sparse_ready) = routes
-        .tombstones_and_sparse_readiness(
-            authorization,
-            &family.with_version(version.to_owned()),
-            Some((&placement, &runtime.embedding_version)),
-        )
-        .await?;
-    if !sparse_ready {
-        return Err(ErrorCode::DependencyUnavailable);
-    }
-    let embedding = embed_experience_lookup(
-        runtime,
-        request,
-        input.workspace_id,
-        retrieval.profile_fingerprint_identity().as_str(),
-        query.text(),
-    )
-    .await?;
-    let log_port = reads.query_log();
-    let (log_gate, log_deadline) = runtime.query_log_gate(log_port.as_ref());
-    let support = GatewayRecallSupport {
-        log_gate: Arc::clone(log_gate),
-        log_deadline: *log_deadline,
-    };
-    rank_indexed_cross_business_references(
-        reader,
-        &reads.index(runtime.qdrant.as_ref(), &runtime.cell_registry),
-        &support,
-        &lookup,
-        CrossBusinessIndexSearch {
-            route,
-            placement: &placement,
-            profile,
-            candidate_depth: budget.candidate_depth(),
-            query,
-            embedding,
-            tombstoned_seqs,
-            text_processing_allowed,
-        },
-        batch,
-    )
-    .await
-}
-
-async fn embed_experience_lookup(
-    runtime: &SemanticRecallRuntime,
-    request: &AuthorizedRequest,
-    input_workspace: Uuid,
-    profile_fingerprint: &str,
-    query: &str,
-) -> Result<Vec<f32>, ErrorCode> {
-    let authorization = request.authorization();
-    let deadline_unix_ms = i64::try_from(
-        (SystemTime::now() + runtime.handler_timeout)
-            .duration_since(UNIX_EPOCH)
-            .map_err(|_| ErrorCode::Internal)?
-            .as_millis(),
-    )
-    .map_err(|_| ErrorCode::Internal)?;
-    match runtime
-        .port
-        .embed_query(RetrievalEmbeddingInput {
-            authorization,
-            workspace_id: WorkspaceId(input_workspace),
-            request_id: request.request_id(),
-            logical_call_id: request.request_id(),
-            attempt_no: 1,
-            profile_fingerprint,
-            dimension: runtime.dimension,
-            query,
-            deadline_unix_ms,
-        })
-        .await?
-    {
-        RetrievalEmbeddingOutcome::Embedded {
-            vector, dimension, ..
-        } if dimension == runtime.dimension && vector.len() == dimension as usize => Ok(vector),
-        RetrievalEmbeddingOutcome::Unavailable { reason } if reason == "SCAN_REJECTED" => {
-            Err(ErrorCode::Forbidden)
-        }
-        _ => Err(ErrorCode::DependencyUnavailable),
-    }
-}
-
 struct RecallReadRequest {
     input: RecallSearchRequest,
     project_context: Option<RecallProjectContext>,
@@ -1019,6 +868,157 @@ fn render_startup_items(
         content,
         clipped: budget_clipped,
     })
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct ExperienceLookupInput {
+    pub workspace_id: Uuid,
+    pub task_id: Uuid,
+    query: String,
+    consistency_token: Option<String>,
+}
+
+pub(crate) async fn experience_lookup(
+    reads: &ContextRecallReadWiring,
+    runtime: &SemanticRecallRuntime,
+    bootstrap: &ContextBootstrap,
+    request: &AuthorizedRequest,
+    input: ExperienceLookupInput,
+    budget: &ExperienceLookupBudget,
+    charge_attempt: impl FnOnce() -> Result<(), ErrorCode>,
+) -> Result<Vec<CrossBusinessReference>, ErrorCode> {
+    let workspace = WorkspaceId(input.workspace_id);
+    let authorization = request.authorization();
+    let lookup = CrossBusinessLookup {
+        authorization,
+        workspace,
+        task_id: input.task_id,
+        declared_subjects: &[],
+    };
+    let (family, key) = bootstrap.request_stream(authorization.tenant_id(), workspace);
+    let routes = reads.route();
+    let state = routes
+        .family_read_state(authorization, &key, UnservedLedger::Skip)
+        .await?;
+    let route = CrossBusinessIndexRoute {
+        family: &family,
+        projection_version: state.serving.as_deref(),
+        embedding_version: &runtime.embedding_version,
+        consistency_token: input.consistency_token.as_deref(),
+    };
+    let reader: &dyn CrossBusinessReferenceReadPort = reads.pool.as_ref();
+    let batch = reader.qualify_indexed_references(&lookup, &route).await?;
+    charge_attempt()?;
+    if route.projection_version.is_none() && route.consistency_token.is_none() {
+        return Err(ErrorCode::DependencyUnavailable);
+    }
+    let Some(batch) = batch else {
+        return Ok(Vec::new());
+    };
+    if batch.point_to_memory.is_empty() {
+        return reader
+            .read_ranked_indexed_references(&lookup, &route, &batch, &[])
+            .await;
+    }
+    let profile = &bootstrap.profile;
+    let intent = RetrievalIntent::new(input.query, Vec::new(), BTreeSet::new(), BTreeSet::new())
+        .map_err(|_| ErrorCode::InvalidInput)?;
+    let retrieval = prepare_request(intent, profile).map_err(|_| ErrorCode::Internal)?;
+    let query = retrieval.trusted_query().ok_or(ErrorCode::Internal)?;
+    let placement = routes
+        .private_memory_placement(authorization.tenant_id())
+        .await
+        .map_err(|_| ErrorCode::DependencyUnavailable)?
+        .ok_or(ErrorCode::DependencyUnavailable)?;
+    let version = route
+        .projection_version
+        .ok_or(ErrorCode::DependencyUnavailable)?;
+    let text_processing_allowed = (runtime.text_processing_allowed)(authorization.tenant_id());
+    if !profile.sparse_leg_enabled() || !text_processing_allowed {
+        return Err(ErrorCode::DependencyUnavailable);
+    }
+    let (tombstoned_seqs, sparse_ready) = routes
+        .tombstones_and_sparse_readiness(
+            authorization,
+            &family.with_version(version.to_owned()),
+            Some((&placement, &runtime.embedding_version)),
+        )
+        .await?;
+    if !sparse_ready {
+        return Err(ErrorCode::DependencyUnavailable);
+    }
+    let embedding = embed_experience_lookup(
+        runtime,
+        request,
+        input.workspace_id,
+        retrieval.profile_fingerprint_identity().as_str(),
+        query.text(),
+    )
+    .await?;
+    let log_port = reads.query_log();
+    let (log_gate, log_deadline) = runtime.query_log_gate(log_port.as_ref());
+    let support = GatewayRecallSupport {
+        log_gate: Arc::clone(log_gate),
+        log_deadline: *log_deadline,
+    };
+    rank_indexed_cross_business_references(
+        reader,
+        &reads.index(runtime.qdrant.as_ref(), &runtime.cell_registry),
+        &support,
+        &lookup,
+        CrossBusinessIndexSearch {
+            route,
+            placement: &placement,
+            profile,
+            candidate_depth: budget.candidate_depth(),
+            query,
+            embedding,
+            tombstoned_seqs,
+            text_processing_allowed,
+        },
+        batch,
+    )
+    .await
+}
+
+async fn embed_experience_lookup(
+    runtime: &SemanticRecallRuntime,
+    request: &AuthorizedRequest,
+    input_workspace: Uuid,
+    profile_fingerprint: &str,
+    query: &str,
+) -> Result<Vec<f32>, ErrorCode> {
+    let authorization = request.authorization();
+    let deadline_unix_ms = i64::try_from(
+        (SystemTime::now() + runtime.handler_timeout)
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| ErrorCode::Internal)?
+            .as_millis(),
+    )
+    .map_err(|_| ErrorCode::Internal)?;
+    match runtime
+        .port
+        .embed_query(RetrievalEmbeddingInput {
+            authorization,
+            workspace_id: WorkspaceId(input_workspace),
+            request_id: request.request_id(),
+            logical_call_id: request.request_id(),
+            attempt_no: 1,
+            profile_fingerprint,
+            dimension: runtime.dimension,
+            query,
+            deadline_unix_ms,
+        })
+        .await?
+    {
+        RetrievalEmbeddingOutcome::Embedded {
+            vector, dimension, ..
+        } if dimension == runtime.dimension && vector.len() == dimension as usize => Ok(vector),
+        RetrievalEmbeddingOutcome::Unavailable { reason } if reason == "SCAN_REJECTED" => {
+            Err(ErrorCode::Forbidden)
+        }
+        _ => Err(ErrorCode::DependencyUnavailable),
+    }
 }
 
 #[cfg(test)]
