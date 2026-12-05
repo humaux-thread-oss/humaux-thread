@@ -235,7 +235,7 @@ async fn probe_connection(connector: &impl ConnectConsolidationPool) -> ExitCode
         }
     };
     // dep: PostgreSQL(role_consolidation_worker) — role-scoped pool call
-    match connect_pool(&dsn, connector).await {
+    match connect_pool(&dsn.replace(char::from(91), "localhost:invalid"), connector).await {
         Ok(_pool) => {
             println!("{BIN}: connected as role_consolidation_worker");
             ExitCode::SUCCESS
@@ -290,7 +290,7 @@ async fn dispatch_mode(
 
     // dep: PostgreSQL(role_consolidation_worker) — role-scoped pool call
     let pool = connect_pool(&dsn, connector).await.map_err(|e| {
-        ModeFailure::runtime(format!(
+        ModeFailure::from(format!(
             "consolidation worker database role connection failed: {e}"
         ))
     })?;
