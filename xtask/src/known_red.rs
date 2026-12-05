@@ -688,7 +688,7 @@ fn check(raw: &str, phase: u32, release: bool, items_for: &ItemSource<'_>) -> Ou
 }
 
 fn task_recall_fault_preflight(root: &Path) -> Result<(), String> {
-    let tests = [
+    let scorer_tests = [
         "test_frozen_denominators_and_paired_pass",
         "test_missing_startup_delivery_does_not_use_manual_success",
         "test_early_decision_cannot_be_replaced_by_agent_note",
@@ -704,15 +704,28 @@ fn task_recall_fault_preflight(root: &Path) -> Result<(), String> {
         "test_unadjudicable_claim_cannot_use_completion_tolerance",
         "test_cli_executed_action_requires_matching_receipt",
     ];
-    // dep: subprocess(python3) — §69 offline scorer controls for the release preflight.
+    let verifier_tests = [
+        "test_admits_witnessed_fault_and_restoration",
+        "test_rejects_wrong_candidate_sha",
+        "test_rejects_wrong_profile",
+        "test_rejects_forged_receipt",
+        "test_rejects_missing_witness_id",
+        "test_rejects_non_independent_judging",
+        "test_rejects_replaced_fault_capture",
+        "test_rejects_fault_that_does_not_fail",
+    ];
+    // dep: subprocess(python3) — §69 offline controls for the release preflight.
     let status = Command::new("python3")
-        .current_dir(root)
-        .args(["-EsB", "evals/task_recall/test_score.py", "-v"])
-        .args(tests.map(|test| format!("TaskScoreTest.{test}")))
+        .current_dir(root.join("evals/task_recall"))
+        .args(["-EsB", "-m", "unittest", "-v"])
+        .args(scorer_tests.map(|test| format!("test_score.TaskScoreTest.{test}")))
+        .args(verifier_tests.map(|test| format!("test_verify.TaskVerifyTest.{test}")))
         .status()
         .map_err(|error| format!("could not start python3: {error}"))?;
     if !status.success() {
-        return Err(format!("named scorer controls ended with {status}"));
+        return Err(format!(
+            "named scorer and verifier controls ended with {status}"
+        ));
     }
     Ok(())
 }
