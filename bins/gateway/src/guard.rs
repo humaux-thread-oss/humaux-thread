@@ -149,7 +149,7 @@ const GUARD_FAMILIES: [&Family; 6] = [
 
 /// Every `ToolName` (protocol keeps its own list private); the exhaustive match in
 /// `tools_list_every_variant_once` makes a new variant a compile error until it is added here (§78.2).
-const TOOLS: [ToolName; 8] = [
+const TOOLS: [ToolName; 9] = [
     ToolName::Remember,
     ToolName::Recall,
     ToolName::Memory,
@@ -158,6 +158,7 @@ const TOOLS: [ToolName; 8] = [
     ToolName::Artifact,
     ToolName::Code,
     ToolName::Coordinate,
+    ToolName::ExperienceLookup,
 ];
 
 /// The closed value set of each label of `f`, in label order (ADR-0061 D-A seeding rule). The
@@ -820,6 +821,18 @@ impl GatewayGuard {
         self.rate(Some(context), &subjects)
     }
 
+    pub(crate) fn rate_experience_lookup(
+        &self,
+        context: &McpHttpContext,
+        tenant: Uuid,
+        task: Uuid,
+    ) -> Result<(), ErrorCode> {
+        self.rate(
+            Some(context),
+            &[Subject::experience_lookup_task(tenant, task)],
+        )
+    }
+
     /// Only local reads with no external provider cost can use this entry.
     /// The fixed dispatch table must not send writes or provider calls here.
     pub(crate) async fn run_local_read<T, F, Fut>(
@@ -1075,7 +1088,10 @@ impl GatewayGuard {
     {
         let result = async {
             let admitted = self.admit(context, operation, requested_workspace).await?;
-            if operation.operation_key() != "recall.search" {
+            if !matches!(
+                operation.operation_key(),
+                "recall.search" | "experience_lookup.lookup"
+            ) {
                 return self
                     .denied(
                         context,
@@ -2068,6 +2084,7 @@ mod tests {
             ToolName::Artifact => 5,
             ToolName::Code => 6,
             ToolName::Coordinate => 7,
+            ToolName::ExperienceLookup => 8,
         };
         for (i, tool) in TOOLS.iter().enumerate() {
             assert_eq!(slot(*tool), i, "{tool:?}");
@@ -2090,7 +2107,7 @@ mod tests {
         let mut out = String::new();
         GuardMetrics::default().render(&mut out);
         let expected = [
-            ("humaux_mcp_requests_total", 8 * (ErrorCode::ALL.len() + 1)),
+            ("humaux_mcp_requests_total", 9 * (ErrorCode::ALL.len() + 1)),
             ("mcp_auth_attempts_total", 4),
             ("mcp_authz_denied_total", ErrorCode::ALL.len()),
             ("mcp_quota_reservations_total", 2),

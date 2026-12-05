@@ -1529,10 +1529,13 @@ pub(crate) async fn read_lookup_frontier_in_txn(
     token: &str,
     authorization: &AuthorizationScope,
     family: &StreamFamily,
-    projection_version: &str,
+    projection_version: Option<&str>,
 ) -> Result<Option<RecallServingFrontier>, ErrorCode> {
     async {
         let (_, scope, key) = read_issued_token(txn, token, authorization, family).await?;
+        let Some(projection_version) = projection_version else {
+            return Ok(None);
+        };
         let serving = private_read_projection_selector_in_txn(txn, &scope, family).await?;
         if serving.as_deref() != Some(projection_version)
             || key.projection_version != projection_version

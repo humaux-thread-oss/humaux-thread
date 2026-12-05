@@ -605,16 +605,20 @@ impl CrossBusinessReferenceReadPort for RuntimeDbPool {
             }
             return Ok(None);
         };
-        let points = read_private_memory_points_in_txn(
-            &mut txn,
-            &target.authorization,
-            route.family,
-            route.projection_version,
-            route.embedding_version,
-            None,
-        )
-        .await
-        .map_err(|_| ErrorCode::DependencyUnavailable)?;
+        let points = if let Some(projection_version) = route.projection_version {
+            read_private_memory_points_in_txn(
+                &mut txn,
+                &target.authorization,
+                route.family,
+                projection_version,
+                route.embedding_version,
+                None,
+            )
+            .await
+            .map_err(|_| ErrorCode::DependencyUnavailable)?
+        } else {
+            Vec::new()
+        };
         let ids: Vec<_> = points
             .iter()
             .map(|point| point.memory_id.0)

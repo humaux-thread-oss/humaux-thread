@@ -11,7 +11,10 @@
 //! `Operation::input_branch` and `Operation::tool_name` are the read-only accessors `protocol::mcp_profile`
 //! uses to derive the flat tool profile (M26 D3); they add no second source for any schema.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::LazyLock,
+};
 
 use humaux_domain::{
     confirm::{ConfirmWire, DestructiveOp},
@@ -146,8 +149,7 @@ impl MeterKind {
     }
 }
 
-/// A catalog-authenticated operation. It cannot be deserialized or hand-built
-/// by callers: the only constructor is [`CanonicalCatalog::validate`].
+/// A schema-validated operation. Callers cannot construct it from unchecked metadata.
 pub struct OperationDescriptor {
     tool: ToolName,
     operation_key: String,
@@ -157,6 +159,28 @@ pub struct OperationDescriptor {
 }
 
 impl OperationDescriptor {
+    pub fn validate_disabled_experience_lookup(arguments: &Value) -> Result<Self, ErrorCode> {
+        static INPUT: LazyLock<Validator> = LazyLock::new(|| {
+            validator_for(
+                &serde_json::from_str(include_str!(
+                    "../../../contracts/mcp/experience_lookup.schema.json"
+                ))
+                .expect("frozen experience_lookup input JSON"),
+            )
+            .expect("frozen experience_lookup input schema")
+        });
+        if !INPUT.is_valid(arguments) {
+            return Err(ErrorCode::InvalidInput);
+        }
+        Ok(Self {
+            tool: ToolName::ExperienceLookup,
+            operation_key: "experience_lookup.lookup".to_owned(),
+            required_scope: "context:read".to_owned(),
+            feature_key: FEATURE_KEY.to_owned(),
+            meter_kind: MeterKind::Ordinary,
+        })
+    }
+
     pub const fn tool(&self) -> ToolName {
         self.tool
     }
@@ -176,6 +200,22 @@ impl OperationDescriptor {
     pub const fn meter_kind(&self) -> MeterKind {
         self.meter_kind
     }
+}
+
+pub fn validate_experience_lookup_output(output: &Value) -> Result<(), ErrorCode> {
+    static OUTPUT: LazyLock<Validator> = LazyLock::new(|| {
+        validator_for(
+            &serde_json::from_str(include_str!(
+                "../../../contracts/mcp/experience_lookup.output.schema.json"
+            ))
+            .expect("frozen experience_lookup output JSON"),
+        )
+        .expect("frozen experience_lookup output schema")
+    });
+    OUTPUT
+        .is_valid(output)
+        .then_some(())
+        .ok_or(ErrorCode::Internal)
 }
 
 /// Loaded once by bootstrap; every schema, action, scope, and meter value is
