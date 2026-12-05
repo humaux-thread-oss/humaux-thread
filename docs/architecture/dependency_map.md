@@ -8057,6 +8057,7 @@ written by:
 - (no process): `maintenance::tests::retention`
 - (no process): `private-worker::tests::derived_dispatch_e2e`
 - (no process): `private-worker::tests::distill_hop_e2e`
+- (no process): `private-worker::tests::distill_semantic_atomicity`
 - (no process): `private-worker::tests::m29_attribution_e2e`
 - (no process): `retrieval-provider::tests::dashscope_live_smoke`
 - process(cargo-xtask): `adapters::consolidate_repo`
@@ -9060,6 +9061,7 @@ written by:
 - (no process): `maintenance::tests::serve`
 - (no process): `private-worker::tests::derived_dispatch_e2e`
 - (no process): `private-worker::tests::distill_hop_e2e`
+- (no process): `private-worker::tests::distill_semantic_atomicity`
 - (no process): `private-worker::tests::m29_attribution_e2e`
 - (no process): `public-pool::tests::notice`
 - (no process): `retrieval-provider::tests::dashscope_live_smoke`
@@ -10321,6 +10323,7 @@ written by:
 - (no process): `private-worker::tests::contribution_execution_runner`
 - (no process): `private-worker::tests::derived_dispatch_e2e`
 - (no process): `private-worker::tests::distill_hop_e2e`
+- (no process): `private-worker::tests::distill_semantic_atomicity`
 - (no process): `private-worker::tests::m29_attribution_e2e`
 - (no process): `private-worker::tests::support::double_spend`
 - (no process): `public-pool::tests::public_runtime`
@@ -10537,6 +10540,7 @@ read by:
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::read_decoupling`
 - (no process): `maintenance::tests::retention`
+- (no process): `private-worker::tests::distill_semantic_atomicity`
 - (no process): `public-pool::tests::public_runtime`
 - (no process): `public-pool::tests::public_trust`
 - process(cargo-xtask): `adapters::context_repo`
@@ -10699,6 +10703,7 @@ written by:
 - (no process): `adapters::tests::distill_dispatch_v2`
 - (no process): `private-worker::tests::derived_dispatch_e2e`
 - (no process): `private-worker::tests::distill_hop_e2e`
+- (no process): `private-worker::tests::distill_semantic_atomicity`
 - (no process): `private-worker::tests::m29_attribution_e2e`
 - (no process): `private-worker::tests::support::dispatch_fence`
 
@@ -11958,6 +11963,7 @@ read by:
 - (no process): `gateway::tests::oauth_flow`
 - (no process): `gateway::tests::read_decoupling`
 - (no process): `maintenance::tests::restore_erasure`
+- (no process): `private-worker::tests::distill_semantic_atomicity`
 - (no process): `private-worker::tests::m29_attribution_e2e`
 - process(cargo-xtask): `adapters::attribution_repo`
 - process(cargo-xtask): `adapters::consolidation_reasoner`
@@ -12282,6 +12288,7 @@ read by:
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::mcp_gateway`
+- (no process): `private-worker::tests::distill_semantic_atomicity`
 - process(cargo-xtask): `adapters::distill_repo`
 - process(cargo-xtask): `adapters::note_repo`
 - process(cargo-xtask): `adapters::read_materialize`
@@ -12563,6 +12570,7 @@ read by:
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `private-worker::tests::distill_hop_e2e`
+- (no process): `private-worker::tests::distill_semantic_atomicity`
 - (no process): `private-worker::tests::m29_attribution_e2e`
 - process(cargo-xtask): `adapters::affect_repo`
 - process(cargo-xtask): `adapters::consolidation_reasoner`
@@ -12824,6 +12832,7 @@ read by:
 - (no process): `maintenance::tests::restore_erasure`
 - (no process): `private-worker::tests::derived_dispatch_e2e`
 - (no process): `private-worker::tests::distill_hop_e2e`
+- (no process): `private-worker::tests::distill_semantic_atomicity`
 - (no process): `private-worker::tests::m29_attribution_e2e`
 - (no process): `public-pool::tests::mechanism_observation`
 - (no process): `testkit::tests::metrics::retrieval_completeness_total`
@@ -13165,6 +13174,7 @@ read by:
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `maintenance::tests::restore_erasure`
 - (no process): `private-worker::tests::distill_hop_e2e`
+- (no process): `private-worker::tests::distill_semantic_atomicity`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 
@@ -13987,6 +13997,7 @@ executed by:
 read by:
 - (no process): `adapters::tests::note_chunk_count_parity`
 - (no process): `maintenance::tests::measure`
+- (no process): `private-worker::tests::distill_semantic_atomicity`
 - process(cargo-xtask): `xtask::e2e_onboard`
 - process(cargo-xtask): `xtask::soak`
 - process(humaux-maintenance): `adapters::maintenance_repo`
@@ -14268,6 +14279,7 @@ read by:
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `maintenance::tests::drill`
 - (no process): `maintenance::tests::measure`
+- (no process): `private-worker::tests::distill_semantic_atomicity`
 - process(cargo-xtask): `adapters::context_repo`
 - process(cargo-xtask): `adapters::distill_repo`
 - process(cargo-xtask): `adapters::exact_census`
@@ -15583,6 +15595,7 @@ executed by:
 - `private-worker::tests::contribution_execution_runner`
 - `private-worker::tests::derived_dispatch_e2e`
 - `private-worker::tests::distill_hop_e2e`
+- `private-worker::tests::distill_semantic_atomicity`
 - `private-worker::tests::m29_attribution_e2e`
 - `private-worker::tests::start_manual_contribution_command_0131`
 - `private-worker::tests::support::dispatch_fence`
@@ -15687,6 +15700,7 @@ executed by:
 - `adapters::tests::mcp_chooser_storage`
 - `adapters::tests::memory_affects`
 - `adapters::tests::memory_attribution`
+- `adapters::tests::memory_evidence_grounding`
 - `adapters::tests::memory_in_project`
 - `adapters::tests::memory_subjects_link`
 - `adapters::tests::note_history`
@@ -15900,6 +15914,7 @@ executed by:
 - `private-worker::route_providers`
 - `private-worker::tests::derived_dispatch_e2e`
 - `private-worker::tests::distill_hop_e2e`
+- `private-worker::tests::distill_semantic_atomicity`
 - `private-worker::tests::m29_attribution_e2e`
 - `private-worker::tests::support::claimed_registration`
 - `private-worker::tests::support::startup_metrics_witness`
@@ -16656,6 +16671,7 @@ modules naming it:
 - `adapters::tests::forget_confirm`
 - `adapters::tests::freshness`
 - `adapters::tests::g80_31_handoff`
+- `adapters::tests::memory_evidence_grounding`
 - `adapters::tests::project_tree`
 - `adapters::tests::projection_lag`
 - `adapters::tests::recall_envelope_g23`
@@ -16782,6 +16798,7 @@ modules naming it:
 - `adapters::tests::login_challenge`
 - `adapters::tests::mcp_chooser_read`
 - `adapters::tests::memory_affects`
+- `adapters::tests::memory_evidence_grounding`
 - `adapters::tests::model_call_ledger`
 - `adapters::tests::note_history`
 - `adapters::tests::note_reads`
@@ -16840,6 +16857,7 @@ modules naming it:
 - `adapters::tests::g80_31_handoff`
 - `adapters::tests::governance_quota`
 - `adapters::tests::ledger_frontier`
+- `adapters::tests::memory_evidence_grounding`
 - `adapters::tests::note_chunk_count_parity`
 - `adapters::tests::note_history`
 - `adapters::tests::note_reads`
@@ -17389,6 +17407,7 @@ modules naming it:
 - `adapters::tests::membership_lifecycle`
 - `adapters::tests::memory_affects`
 - `adapters::tests::memory_attribution`
+- `adapters::tests::memory_evidence_grounding`
 - `adapters::tests::minimax_live_smoke`
 - `adapters::tests::model_call_ledger`
 - `adapters::tests::note_history`
@@ -17879,6 +17898,7 @@ modules naming it:
 - `adapters::tests::mandatory_context_lane`
 - `adapters::tests::mcp_chooser_read`
 - `adapters::tests::mcp_chooser_storage`
+- `adapters::tests::memory_evidence_grounding`
 - `adapters::tests::minimax_live_smoke`
 - `adapters::tests::model_call_ledger`
 - `adapters::tests::note_put`
@@ -20772,6 +20792,7 @@ modules naming it:
 - `private-worker::tests::contribution_execution_runner`
 - `private-worker::tests::derived_dispatch_e2e`
 - `private-worker::tests::distill_hop_e2e`
+- `private-worker::tests::distill_semantic_atomicity`
 - `private-worker::tests::m29_attribution_e2e`
 - `private-worker::tests::start_manual_contribution_command_0131`
 - `private-worker::tests::support::claimed_registration`
@@ -20810,6 +20831,7 @@ modules naming it:
 - `private-worker::tests::contribution_execution_runner`
 - `private-worker::tests::derived_dispatch_e2e`
 - `private-worker::tests::distill_hop_e2e`
+- `private-worker::tests::distill_semantic_atomicity`
 - `private-worker::tests::m29_attribution_e2e`
 - `tests`
 
@@ -20862,6 +20884,7 @@ modules naming it:
 - `private-worker::tests::contribution_execution_runner`
 - `private-worker::tests::derived_dispatch_e2e`
 - `private-worker::tests::distill_hop_e2e`
+- `private-worker::tests::distill_semantic_atomicity`
 - `private-worker::tests::m29_attribution_e2e`
 - `private-worker::tests::support::distill_lane`
 - `private-worker::tests::support::live_minimax`
@@ -20875,6 +20898,7 @@ modules naming it:
 - `private-worker::route_providers`
 - `private-worker::tests::contribution_execution_runner`
 - `private-worker::tests::distill_hop_e2e`
+- `private-worker::tests::distill_semantic_atomicity`
 - `tests`
 
 ### humaux-private-worker → `hex` (normal)
@@ -20883,6 +20907,7 @@ why: hex dependency
 modules naming it:
 - `private-worker::inference_rpc`
 - `private-worker::tests::distill_hop_e2e`
+- `private-worker::tests::distill_semantic_atomicity`
 - `tests`
 
 ### humaux-private-worker → `tokio` (normal)
@@ -20916,6 +20941,7 @@ modules naming it:
 - `private-worker::tests::contribution_execution_runner`
 - `private-worker::tests::derived_dispatch_e2e`
 - `private-worker::tests::distill_hop_e2e`
+- `private-worker::tests::distill_semantic_atomicity`
 - `private-worker::tests::start_manual_contribution_command_0131`
 - `private-worker::tests::support::distill_lane`
 - `private-worker::tests::support::double_spend`
@@ -20929,6 +20955,7 @@ modules naming it:
 - `private-worker::tests::contribution_execution_runner`
 - `private-worker::tests::derived_dispatch_e2e`
 - `private-worker::tests::distill_hop_e2e`
+- `private-worker::tests::distill_semantic_atomicity`
 - `private-worker::tests::m29_attribution_e2e`
 - `private-worker::tests::support::claimed_registration`
 - `private-worker::tests::support::distill_lane`
@@ -20943,6 +20970,7 @@ modules naming it:
 - `private-worker::tests::contribution_execution_runner`
 - `private-worker::tests::derived_dispatch_e2e`
 - `private-worker::tests::distill_hop_e2e`
+- `private-worker::tests::distill_semantic_atomicity`
 - `private-worker::tests::m29_attribution_e2e`
 - `private-worker::tests::start_manual_contribution_command_0131`
 - `private-worker::tests::support::dispatch_fence`
@@ -20963,6 +20991,7 @@ modules naming it:
 - `private-worker::tests::contribution_execution_runner`
 - `private-worker::tests::derived_dispatch_e2e`
 - `private-worker::tests::distill_hop_e2e`
+- `private-worker::tests::distill_semantic_atomicity`
 - `private-worker::tests::start_manual_contribution_command_0131`
 - `private-worker::tests::support::distill_lane`
 - `private-worker::tests::support::double_spend`
@@ -20976,6 +21005,7 @@ modules naming it:
 - `private-worker::tests::contribution_execution_runner`
 - `private-worker::tests::derived_dispatch_e2e`
 - `private-worker::tests::distill_hop_e2e`
+- `private-worker::tests::distill_semantic_atomicity`
 - `private-worker::tests::exit_codes`
 - `private-worker::tests::m29_attribution_e2e`
 - `private-worker::tests::same_uid_boot`
@@ -21000,12 +21030,14 @@ modules naming it:
 - `private-worker::route_providers`
 - `private-worker::tests::contribution_execution_runner`
 - `private-worker::tests::distill_hop_e2e`
+- `private-worker::tests::distill_semantic_atomicity`
 - `tests`
 
 ### humaux-private-worker → `sqlx` (dev)
 why: sqlx Uuid, rows and role-switched transactions of the included adapters fixtures (same spec as humaux-adapters)
 
 modules naming it:
+- `private-worker::tests::distill_semantic_atomicity`
 - `private-worker::tests::m29_attribution_e2e`
 - `private-worker::tests::support::startup_metrics_witness`
 - `tests`
@@ -21030,6 +21062,7 @@ why: time dependency
 modules naming it:
 - `private-worker::route_providers`
 - `private-worker::tests::distill_hop_e2e`
+- `private-worker::tests::distill_semantic_atomicity`
 - `tests`
 
 ### humaux-public-worker → `humaux-application` (normal)
@@ -22045,6 +22078,17 @@ default run:
 - PostgreSQL
 - MiniMax
 - subprocess
+
+### `bins/private-worker/tests/distill_semantic_atomicity.rs`
+db-bound (default run): yes
+
+services (computed):
+- PostgreSQL
+- MiniMax
+
+default run:
+- PostgreSQL
+- MiniMax
 
 ### `bins/private-worker/tests/exit_codes.rs`
 db-bound (default run): no
