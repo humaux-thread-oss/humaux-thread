@@ -677,6 +677,32 @@ impl RetrievalWorkerDbPool {
 /// never handed to a request-path handler.
 pub struct MaintenanceDbPool(PgPool);
 
+pub trait ConnectMaintenancePool {
+    fn health_snapshot(
+        &self,
+        dsn: &str,
+    ) -> impl Future<Output = Result<MaintenanceDbPool, PoolInitError>> + Send;
+
+    fn cli(
+        &self,
+        dsn: &str,
+    ) -> impl Future<Output = Result<MaintenanceDbPool, PoolInitError>> + Send;
+}
+
+pub struct MaintenancePoolConnector {}
+
+impl ConnectMaintenancePool for MaintenancePoolConnector {
+    async fn health_snapshot(&self, dsn: &str) -> Result<MaintenanceDbPool, PoolInitError> {
+        // dep: PostgreSQL(role_maintenance) — ADR-0061 D-D health snapshot session
+        MaintenanceDbPool::connect(dsn).await
+    }
+
+    async fn cli(&self, dsn: &str) -> Result<MaintenanceDbPool, PoolInitError> {
+        // dep: PostgreSQL(role_maintenance) — §4.2 operator-write session
+        MaintenanceDbPool::connect(dsn).await
+    }
+}
+
 struct DrillRead<'a, F> {
     pool: &'a MaintenanceDbPool,
     read: F,
@@ -796,6 +822,26 @@ impl MaintenanceDbPool {
 
 /// `role_public_worker`'s independent public-contribution worker pool (§6.2.1).
 pub struct PublicWorkerDbPool(PgPool);
+
+pub trait ConnectPublicWorkerPool {
+    fn connect(
+        &self,
+        dsn: &str,
+        settings: &PoolSettings,
+    ) -> impl Future<Output = Result<PublicWorkerDbPool, PoolInitError>> + Send;
+}
+
+pub struct PublicWorkerPoolConnector {}
+
+impl ConnectPublicWorkerPool for PublicWorkerPoolConnector {
+    async fn connect(
+        &self,
+        dsn: &str,
+        settings: &PoolSettings,
+    ) -> Result<PublicWorkerDbPool, PoolInitError> {
+        PublicWorkerDbPool::connect_with(dsn, settings).await
+    }
+}
 
 impl PublicWorkerDbPool {
     /// §6.2.3 assertion E: connects and verifies `current_user == "role_public_worker"`.

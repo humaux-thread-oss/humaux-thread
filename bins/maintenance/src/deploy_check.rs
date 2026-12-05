@@ -2393,7 +2393,19 @@ mod tests {
             consolidation_factory_site.to_owned(),
             pool_site_count(consolidation_factory),
         );
-        let (_, retrieval_factory) = include_str!("../../../crates/adapters/src/postgres.rs")
+        let (_, maintenance_factory) = include_str!("../../../crates/adapters/src/postgres.rs")
+            .split_once("impl ConnectMaintenancePool for MaintenancePoolConnector {")
+            .expect("maintenance pool implementation");
+        let (maintenance_factory, _) = maintenance_factory
+            .split_once("\n}\n")
+            .expect("end of maintenance pool implementation");
+        let maintenance_factory_site =
+            "../crates/adapters/src/postgres.rs::MaintenancePoolConnector";
+        sites.insert(
+            maintenance_factory_site.to_owned(),
+            pool_site_count(maintenance_factory),
+        );
+        let (_, retrieval_factory) = postgres
             .split_once("impl ConnectRetrievalPool for RetrievalPoolConnector {")
             .expect("retrieval pool implementation");
         let (retrieval_factory, _) = retrieval_factory
@@ -2415,10 +2427,9 @@ mod tests {
                     (consolidation_factory_site, 1),
                     ("gateway/src/bootstrap.rs", 2),
                     ("gateway/src/mcp_application.rs", 3),
-                    ("maintenance/src/bootstrap.rs", 1),
+                    (maintenance_factory_site, 2),
                     ("maintenance/src/deploy_check.rs", 8),
                     (drill_factory_site, 4),
-                    ("maintenance/src/main.rs", 1),
                     ("maintenance/src/member.rs", 1),
                     ("maintenance/src/projection_serve/bootstrap.rs", 1),
                     ("maintenance/src/rebuild_cli.rs", 1),
@@ -2431,6 +2442,36 @@ mod tests {
                 .map(|(path, count)| (path.to_owned(), count))
             ),
             "deployed pool topology changed"
+        );
+        assert_public_worker_pool_topology(&root, sites.values().sum());
+    }
+
+    fn assert_public_worker_pool_topology(root: &Path, deployed_site_count: usize) {
+        let mut public_sites = BTreeMap::new();
+        pool_sites(root, &root.join("public-worker/src"), &mut public_sites);
+        let (_, public_factory) = include_str!("../../../crates/adapters/src/postgres.rs")
+            .split_once("impl ConnectPublicWorkerPool for PublicWorkerPoolConnector {")
+            .expect("public worker pool implementation");
+        let (public_factory, _) = public_factory
+            .split_once("\n}\n")
+            .expect("end of public worker pool implementation");
+        let public_factory_site = "../crates/adapters/src/postgres.rs::PublicWorkerPoolConnector";
+        public_sites.insert(
+            public_factory_site.to_owned(),
+            pool_site_count(public_factory),
+        );
+        assert_eq!(
+            public_sites,
+            BTreeMap::from([
+                ("public-worker/src/main.rs".to_owned(), 3),
+                (public_factory_site.to_owned(), 1),
+            ]),
+            "public worker pool topology changed"
+        );
+        assert_eq!(
+            deployed_site_count + public_sites.values().sum::<usize>(),
+            53,
+            "total binary pool topology changed"
         );
     }
 
