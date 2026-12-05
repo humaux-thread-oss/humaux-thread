@@ -22,7 +22,7 @@ use humaux_protocol::mcp::{
 use humaux_protocol::mcp_catalog::CanonicalCatalog;
 use rmcp::{
     model::{CallToolRequestParams, ClientConfig, ProtocolVersion},
-    service::{ClientLifecycleMode, ClientServiceExt, ServiceError},
+    service::{ClientLifecycleMode, ClientServiceExt, RoleClient, RunningService, ServiceError},
     transport::StreamableHttpClientTransport,
 };
 use serde_json::{Map, Value, json};
@@ -917,7 +917,6 @@ async fn phase15_official_sdk_legacy_profile() {
     .await;
 }
 
-#[allow(clippy::too_many_lines)]
 async fn check_sdk_profile(
     path: &str,
     version: ProtocolVersion,
@@ -953,49 +952,7 @@ async fn check_sdk_profile(
         lookup_tool.input_schema["properties"]["action"]["const"],
         "lookup"
     );
-    let unregistered = client
-        .call_tool(
-            CallToolRequestParams::new("unregistered_lookup")
-                .with_arguments(experience_lookup_arguments().as_object().unwrap().clone()),
-        )
-        .await;
-    assert!(
-        matches!(unregistered, Err(ServiceError::McpError(ref error)) if error.code == rmcp::model::ErrorCode::METHOD_NOT_FOUND),
-        "{path} unexpected result for an unregistered lookup: {unregistered:?}"
-    );
-    let lookup_input = experience_lookup_arguments();
-    let lookup_call = |input: &Value| {
-        client.call_tool(
-            CallToolRequestParams::new("experience_lookup")
-                .with_arguments(input.as_object().unwrap().clone()),
-        )
-    };
-    let mut wrong = lookup_input.clone();
-    wrong["action"] = json!("search");
-    let mut missing = lookup_input.clone();
-    missing.as_object_mut().unwrap().remove("action");
-    for rejected in [wrong, missing] {
-        assert!(
-            matches!(lookup_call(&rejected).await, Err(ServiceError::McpError(ref error))
-                if error.code == rmcp::model::ErrorCode::INVALID_PARAMS),
-            "{path} invalid lookup action reached dispatch"
-        );
-    }
-    assert!(app.invocations.lock().unwrap().is_empty());
-    let lookup = lookup_call(&lookup_input)
-        .await
-        .expect("SDK registered lookup");
-    assert_ne!(lookup.is_error, Some(true));
-    assert_eq!(lookup.structured_content, Some(json!({"items":[]})));
-    let invoked = std::mem::take(&mut *app.invocations.lock().unwrap());
-    let [(ToolName::ExperienceLookup, raw, decoded)] = invoked.as_slice() else {
-        panic!("expected one canonical lookup dispatch");
-    };
-    assert_eq!(serde_json::from_str::<Value>(raw).unwrap(), lookup_input);
-    assert_eq!(
-        serde_json::from_str::<Value>(decoded).unwrap(),
-        lookup_input
-    );
+    check_sdk_lookup(&client, path, &app).await;
     tools.sort_by(|left, right| left.name.cmp(&right.name));
     let mut advertised = json!(tools);
     advertised.sort_all_objects();
@@ -1048,6 +1005,56 @@ async fn check_sdk_profile(
     );
     client.cancel().await.expect("SDK shutdown");
     server.abort();
+}
+
+async fn check_sdk_lookup(
+    client: &RunningService<RoleClient, ClientConfig>,
+    path: &str,
+    app: &MockApplication,
+) {
+    let unregistered = client
+        .call_tool(
+            CallToolRequestParams::new("unregistered_lookup")
+                .with_arguments(experience_lookup_arguments().as_object().unwrap().clone()),
+        )
+        .await;
+    assert!(
+        matches!(unregistered, Err(ServiceError::McpError(ref error)) if error.code == rmcp::model::ErrorCode::METHOD_NOT_FOUND),
+        "{path} unexpected result for an unregistered lookup: {unregistered:?}"
+    );
+    let lookup_input = experience_lookup_arguments();
+    let lookup_call = |input: &Value| {
+        client.call_tool(
+            CallToolRequestParams::new("experience_lookup")
+                .with_arguments(input.as_object().unwrap().clone()),
+        )
+    };
+    let mut wrong = lookup_input.clone();
+    wrong["action"] = json!("search");
+    let mut missing = lookup_input.clone();
+    missing.as_object_mut().unwrap().remove("action");
+    for rejected in [wrong, missing] {
+        assert!(
+            matches!(lookup_call(&rejected).await, Err(ServiceError::McpError(ref error))
+                if error.code == rmcp::model::ErrorCode::INVALID_PARAMS),
+            "{path} invalid lookup action reached dispatch"
+        );
+    }
+    assert!(app.invocations.lock().unwrap().is_empty());
+    let lookup = lookup_call(&lookup_input)
+        .await
+        .expect("SDK registered lookup");
+    assert_ne!(lookup.is_error, Some(true));
+    assert_eq!(lookup.structured_content, Some(json!({"items":[]})));
+    let invoked = std::mem::take(&mut *app.invocations.lock().unwrap());
+    let [(ToolName::ExperienceLookup, raw, decoded)] = invoked.as_slice() else {
+        panic!("expected one canonical lookup dispatch");
+    };
+    assert_eq!(serde_json::from_str::<Value>(raw).unwrap(), lookup_input);
+    assert_eq!(
+        serde_json::from_str::<Value>(decoded).unwrap(),
+        lookup_input
+    );
 }
 
 #[tokio::test]

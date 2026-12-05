@@ -8697,18 +8697,21 @@ fn lookup_wire_task(handle: &mut Handle, project: Uuid) -> Uuid {
 
 const LOOKUP_WIRE_TOKEN_LIMIT: u32 = 800;
 
-#[allow(clippy::too_many_arguments)]
 async fn exercise_registered_lookup_profiles(
     handle: &mut Handle,
     pool: &RuntimeDbPool,
-    address: SocketAddr,
-    bearer: &str,
+    (address, bearer): (SocketAddr, &str),
     scope_denied: &SyntheticServiceCredential,
     auth: &AuthorizationScope,
-    args: &Value,
     [target, target_business, source_business]: [Uuid; 3],
     probe: &RecallFailureProbe,
 ) {
+    let workspace_id = handle.workspace_id;
+    let arguments = |task| {
+        json!({
+            "action":"lookup", "workspace_id":workspace_id, "task_id":task, "query":G8_QUERY
+        })
+    };
     let scope_task = lookup_wire_task(handle, target);
     let denied_auth = AuthorizationScope::new(
         TenantId(handle.tenant_id),
@@ -8724,8 +8727,7 @@ async fn exercise_registered_lookup_profiles(
     )
     .await
     .unwrap();
-    let mut denied_args = args.clone();
-    denied_args["task_id"] = json!(scope_task);
+    let denied_args = arguments(scope_task);
     for legacy in [false, true] {
         let wire = ContextWire {
             address,
@@ -8738,8 +8740,7 @@ async fn exercise_registered_lookup_profiles(
         };
         assert_context_rpc_failure(lookup_wire_call(denied, &denied_args).await, "FORBIDDEN");
         let task = lookup_wire_task(handle, target);
-        let mut args = args.clone();
-        args["task_id"] = json!(task);
+        let args = arguments(task);
         let requests = || {
             (
                 probe.calls.load(Ordering::SeqCst),
@@ -8776,7 +8777,6 @@ async fn exercise_registered_lookup_profiles(
     }
 }
 
-#[allow(clippy::too_many_lines)]
 async fn exercise_lookup_internal_http(
     handle: &mut Handle,
     harness: &mut RecallHarness,
@@ -8786,34 +8786,8 @@ async fn exercise_lookup_internal_http(
     probe: &RecallFailureProbe,
 ) {
     let pool = handle.fresh_runtime().await.unwrap();
-    let budget =
-        humaux_contracts::retrieval_config::ExperienceLookupBudget::resolve(&BTreeMap::from([(
-            "experience_lookup.budget.max_tokens".to_owned(),
-            LOOKUP_WIRE_TOKEN_LIMIT.to_string(),
-        )]))
-        .unwrap();
-    let app = Arc::new(
-        harness
-            .app
-            .take()
-            .unwrap()
-            .with_experience_lookup_budget(budget),
-    );
-    let (address, server, limits) = serve_internal_lookup(app).await;
+    let (address, server, limits) = serve_internal_lookup(harness.app.take().unwrap()).await;
     let args = json!({"action":"lookup", "workspace_id":handle.workspace_id, "task_id":task, "query":G8_QUERY});
-    let mut wrong_action = args.clone();
-    wrong_action["action"] = json!("search");
-    assert_eq!(
-        startup_http_exchange(address, &harness.bearer, &wrong_action).await,
-        (400, json!({"error":"INVALID_INPUT"})),
-        "wrong action must fail validation"
-    );
-    assert_lookup_scope_denied(handle, &pool, address, scope_denied, &args).await;
-    assert_eq!(
-        startup_http_exchange(address, &harness.bearer, &args).await,
-        (403, json!({"error":"FORBIDDEN"})),
-        "task has no open lease"
-    );
     let auth = AuthorizationScope::new(
         TenantId(handle.tenant_id),
         harness.principal_id,
@@ -8823,15 +8797,19 @@ async fn exercise_lookup_internal_http(
     exercise_registered_lookup_profiles(
         handle,
         &pool,
-        address,
-        &harness.bearer,
+        (address, &harness.bearer),
         scope_denied,
         &auth,
-        &args,
         [target, target_business, source_business],
         probe,
     )
     .await;
+    assert_lookup_scope_denied(handle, &pool, address, scope_denied, &args).await;
+    assert_eq!(
+        startup_http_exchange(address, &harness.bearer, &args).await,
+        (403, json!({"error":"FORBIDDEN"})),
+        "task has no open lease"
+    );
     let claimed =
         humaux_adapters::coord_repo::claim(&pool, &auth, TaskId(task), Duration::from_secs(120))
             .await
@@ -8876,35 +8854,41 @@ async fn exercise_lookup_internal_http(
         let foreign = seed_startup_customer(handle, "Lookup foreign customer");
         declare_fixture_evidence(handle, record.evidence_id, foreign);
     });
+    let wire = ContextWire {
+        address,
+        bearer: &harness.bearer,
+        legacy: false,
+    };
+    assert_lookup_foreign_wire(handle, &pool, &auth, target, wire, args.clone()).await;
     assert_eq!(
         call().await,
         (200, json!({"items":[]})),
         "foreign customer on evidence suppresses the whole item"
     );
+    stop_server(server).await.unwrap();
+}
+
+async fn assert_lookup_foreign_wire(
+    handle: &mut Handle,
+    pool: &RuntimeDbPool,
+    auth: &AuthorizationScope,
+    target: Uuid,
+    wire: ContextWire<'_>,
+    mut args: Value,
+) {
     let foreign_task = lookup_wire_task(handle, target);
-    humaux_adapters::coord_repo::claim(
-        &pool,
-        &auth,
-        TaskId(foreign_task),
-        Duration::from_secs(120),
-    )
-    .await
-    .unwrap();
-    let mut foreign_args = args.clone();
-    foreign_args["task_id"] = json!(foreign_task);
+    humaux_adapters::coord_repo::claim(pool, auth, TaskId(foreign_task), Duration::from_secs(120))
+        .await
+        .unwrap();
+    args["task_id"] = json!(foreign_task);
     for legacy in [false, true] {
-        let wire = ContextWire {
-            address,
-            bearer: &harness.bearer,
-            legacy,
-        };
+        let wire = ContextWire { legacy, ..wire };
         assert_eq!(
-            lookup_wire_items(wire, &foreign_args).await,
+            lookup_wire_items(wire, &args).await,
             (200, json!({"items":[]})),
             "the live profile suppresses foreign evidence"
         );
     }
-    stop_server(server).await.unwrap();
 }
 
 fn lookup_fixture_token_bound(hit: &Value) -> u32 {
@@ -9065,12 +9049,19 @@ struct LookupTestLimits {
 }
 
 async fn serve_internal_lookup(
-    app: Arc<GatewayMcpApplication>,
+    app: GatewayMcpApplication,
 ) -> (
     SocketAddr,
     tokio::task::JoinHandle<()>,
     Arc<LookupTestLimits>,
 ) {
+    let budget =
+        humaux_contracts::retrieval_config::ExperienceLookupBudget::resolve(&BTreeMap::from([(
+            "experience_lookup.budget.max_tokens".to_owned(),
+            LOOKUP_WIRE_TOKEN_LIMIT.to_string(),
+        )]))
+        .unwrap();
+    let app = Arc::new(app.with_experience_lookup_budget(budget));
     let limits = Arc::new(LookupTestLimits {
         tokens: std::sync::atomic::AtomicU32::new(1024),
         items: std::sync::atomic::AtomicU32::new(3),

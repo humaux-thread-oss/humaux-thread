@@ -106,8 +106,7 @@ use humaux_contracts::config_registry::{
     ConfigEntry, effective_config_fingerprint, gateway_limiter_registry, resolve_effective_config,
 };
 use humaux_contracts::retrieval_config::{
-    ExperienceLookupBudget, RERANK_TIMEOUT_MS, experience_lookup_budget_registry,
-    resolve_registered_retrieval_profile, retrieval_profile_registry,
+    RERANK_TIMEOUT_MS, resolve_registered_retrieval_profile, retrieval_profile_registry,
 };
 use humaux_domain::{
     audit::{AuditEvent, AuditEventId},
@@ -352,12 +351,11 @@ pub struct GatewayBootstrap {
     remember_policy: RememberPolicy,
     remember_event_kind: RememberEventKind,
     context_bootstrap: ContextBootstrap,
-    experience_lookup_budget: ExperienceLookupBudget,
+    experience_lookup_budget: humaux_contracts::retrieval_config::ExperienceLookupBudget,
     config_fingerprint: String,
     semantic_recall: Option<SemanticRecallConfig>,
-    /// Copied out of `guard` before it moves into [`build_gateway_guard`] (`build`) — the one
-    /// piece of guard config the semantic-recall wiring also needs, for the Qdrant transport's
-    /// own request timeout (never a literal, §78.1).
+    /// Copied from `guard` before it moves into the application. Semantic recall uses it
+    /// as the Qdrant request timeout (§78.1).
     handler_timeout: Duration,
     /// §33.10 rule 9 confirm-token lifetime (ADR-0018), `HUMAUX_GATEWAY_CONFIRM_TOKEN_TTL_SECONDS`.
     confirm_token_ttl: Duration,
@@ -619,8 +617,6 @@ impl GatewayBootstrap {
             self.guard,
             self.oauth_http.as_ref(),
         )?;
-        let invalid_catalog =
-            |_| BootstrapError::new("canonical MCP catalog", "invalid embedded contract");
         let catalog = CanonicalCatalog::load().map_err(invalid_catalog)?;
         let advertised = catalog.trusted_catalog().map_err(invalid_catalog)?;
         let positive_duration = |key| move |_| BootstrapError::new(key, "must be positive seconds");
@@ -704,20 +700,6 @@ impl GatewayBootstrap {
         let continuity_list_merge_attempts = validate_continuity_config(&effective)?;
         let remember_policy = parse_remember_policy(&effective)?;
         let context_bootstrap = parse_context_bootstrap(&effective, &remember_policy)?;
-        let lookup_config = experience_lookup_budget_registry()
-            .into_iter()
-            .map(|entry| {
-                let value = required(&effective, &retrieval_env_key(&entry.name))?.to_owned();
-                Ok((entry.name, value))
-            })
-            .collect::<Result<BTreeMap<_, _>, BootstrapError>>()?;
-        let experience_lookup_budget =
-            ExperienceLookupBudget::resolve(&lookup_config).map_err(|error| {
-                BootstrapError::new(
-                    retrieval_env_key(&error.entry_name),
-                    "invalid lookup budget",
-                )
-            })?;
         let guard = parse_guard(&effective)?;
         let handler_timeout = guard.handler_timeout;
         let pool_settings = parse_pool(&effective, guard.rates.lock_timeout, handler_timeout)?;
@@ -788,7 +770,7 @@ impl GatewayBootstrap {
             remember_policy,
             remember_event_kind: parse_remember_event_kind(&effective)?,
             context_bootstrap,
-            experience_lookup_budget,
+            experience_lookup_budget: lookup_budget(&effective)?,
             config_fingerprint: redacted_fingerprint(&registry, &effective),
             semantic_recall,
             handler_timeout,
@@ -2144,22 +2126,10 @@ pub fn registry() -> Vec<ConfigEntry> {
         ],
     ));
     entries.extend(humaux_contracts::config_registry::continuity_config_registry());
-    entries.extend(retrieval_profile_registry().into_iter().map(|mut entry| {
+    entries.extend(retrieval_settings_registry().into_iter().map(|mut entry| {
         entry.name = retrieval_env_key(&entry.name);
         entry
     }));
-    entries.extend(
-        experience_lookup_budget_registry()
-            .into_iter()
-            .map(|mut entry| {
-                #[cfg(feature = "host-e2e-lookup")]
-                if entry.name == "experience_lookup.budget.max_tokens" {
-                    entry.default = Some("1024".to_owned());
-                }
-                entry.name = retrieval_env_key(&entry.name);
-                entry
-            }),
-    );
     entries
 }
 
@@ -3172,6 +3142,52 @@ impl GatewayBootstrap {
         }
         Ok(self)
     }
+}
+
+fn invalid_catalog(_: ErrorCode) -> BootstrapError {
+    BootstrapError::new("canonical MCP catalog", "invalid embedded contract")
+}
+
+fn retrieval_settings_registry() -> Vec<ConfigEntry> {
+    let mut entries = retrieval_profile_registry();
+    entries.extend(
+        humaux_contracts::retrieval_config::experience_lookup_budget_registry()
+            .into_iter()
+            .map(|entry| {
+                if cfg!(feature = "host-e2e-lookup")
+                    && entry.name == "experience_lookup.budget.max_tokens"
+                {
+                    return ConfigEntry {
+                        default: Some("1024".to_owned()),
+                        ..entry
+                    };
+                }
+                entry
+            }),
+    );
+    entries
+}
+
+fn lookup_budget(
+    effective: &BTreeMap<String, String>,
+) -> Result<humaux_contracts::retrieval_config::ExperienceLookupBudget, BootstrapError> {
+    use humaux_contracts::retrieval_config::{
+        ExperienceLookupBudget, experience_lookup_budget_registry,
+    };
+
+    let configured = experience_lookup_budget_registry()
+        .into_iter()
+        .map(|entry| {
+            let value = required(effective, &retrieval_env_key(&entry.name))?.to_owned();
+            Ok((entry.name, value))
+        })
+        .collect::<Result<BTreeMap<_, _>, BootstrapError>>()?;
+    ExperienceLookupBudget::resolve(&configured).map_err(|error| {
+        BootstrapError::new(
+            retrieval_env_key(&error.entry_name),
+            "invalid lookup budget",
+        )
+    })
 }
 
 #[cfg(test)]
@@ -4461,7 +4477,7 @@ mod tests {
     #[test]
     fn lookup_budget_uses_registered_values() {
         let mut values = raw();
-        let key = "HUMAUX_GATEWAY_EXPERIENCE_LOOKUP_BUDGET_MAX_TOKENS";
+        let key = retrieval_env_key("experience_lookup.budget.max_tokens");
         let default = GatewayBootstrap::from_raw(values.clone()).unwrap();
         let expected = if cfg!(feature = "host-e2e-lookup") {
             1024
@@ -4472,11 +4488,11 @@ mod tests {
         assert_eq!(default.experience_lookup_budget.max_items(), 3);
         assert_eq!(default.experience_lookup_budget.token_margin(), 32);
 
-        values.insert(key.into(), "400".into());
+        values.insert(key.clone(), "400".into());
         let configured = GatewayBootstrap::from_raw(values.clone()).unwrap();
         assert_eq!(configured.experience_lookup_budget.max_tokens(), 400);
         assert_ne!(configured.config_fingerprint, default.config_fingerprint);
-        values.insert(key.into(), "0".into());
+        values.insert(key, "0".into());
         assert!(GatewayBootstrap::from_raw(values).is_err());
     }
 
