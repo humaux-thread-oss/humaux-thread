@@ -224,9 +224,10 @@ def classify(base, head, pr_base, allowed, evidence):
             if category in ("generated", "header-metadata", "h2-values") and not h2_ok:
                 reason = (reason + "; " if reason else "") + "missing, stale or nonzero H2 cold/warm delta receipt"
             entry = dict(old_line=left.start, new_line=right.start, category=category)
-            if outside is not False and (reason or outside is None):
-                review.append(dict(path=path, **entry, reason=reason if outside else
-                                   "card write set is missing or unsupported"))
+            if outside is None:
+                reason = "card write set is missing or unsupported" + (f"; {reason}" if reason else "")
+            if outside is not False and reason:
+                review.append(dict(path=path, **entry, reason=reason))
             entries.append(entry)
         files.append(dict(path=path, outside_write_set=outside, hunks=entries))
     outside = None if allowed is None else any(item["outside_write_set"] for item in files)
