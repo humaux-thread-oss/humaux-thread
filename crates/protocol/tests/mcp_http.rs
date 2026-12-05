@@ -112,10 +112,13 @@ impl McpApplication for MockApplication {
         ));
         Ok(ToolOutput {
             text: "\u{feff}line\r\n".to_owned(),
-            structured_content: self
-                .structured_output
-                .clone()
-                .unwrap_or_else(|| json!({"kind":"mock","ok":true})),
+            structured_content: if tool == ToolName::ExperienceLookup {
+                json!({"items":[]})
+            } else {
+                self.structured_output
+                    .clone()
+                    .unwrap_or_else(|| json!({"kind":"mock","ok":true}))
+            },
             is_error: false,
         })
     }
@@ -135,6 +138,7 @@ fn catalog_items() -> Vec<McpToolSchema> {
         ToolName::Artifact,
         ToolName::Code,
         ToolName::Coordinate,
+        ToolName::ExperienceLookup,
     ]
     .into_iter()
     .map(|name| McpToolSchema {
@@ -321,7 +325,7 @@ async fn native_list_and_call_keep_dual_output_raw_arguments_and_stateless_trans
         .unwrap_or_else(|error| panic!("list JSON-RPC response {error}: {body:?}"));
     assert_eq!(
         listed["result"]["tools"].as_array().expect("tools").len(),
-        8
+        9
     );
     assert!(body.contains("\"remember\""));
 
@@ -760,7 +764,7 @@ async fn legacy_qwen_get_probe_is_405() {
 
 fn assert_flat_tool_list(response: &Value) {
     let tools = response["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 8);
+    assert_eq!(tools.len(), 9);
     for tool in tools {
         let schema = &tool["inputSchema"];
         assert_eq!(schema["type"], "object", "{tool}");
@@ -771,7 +775,15 @@ fn assert_flat_tool_list(response: &Value) {
                 tool["name"]
             );
         }
-        assert_eq!(schema["required"], json!(["action"]), "{tool}");
+        if tool["name"] == "experience_lookup" {
+            assert_eq!(
+                schema["required"],
+                json!(["action", "workspace_id", "task_id", "query"]),
+                "{tool}"
+            );
+        } else {
+            assert_eq!(schema["required"], json!(["action"]), "{tool}");
+        }
     }
 }
 
@@ -905,6 +917,7 @@ async fn phase15_official_sdk_legacy_profile() {
     .await;
 }
 
+#[allow(clippy::too_many_lines)]
 async fn check_sdk_profile(
     path: &str,
     version: ProtocolVersion,
@@ -932,21 +945,57 @@ async fn check_sdk_profile(
     assert_eq!(peer.protocol_version, version);
     assert!(peer.capabilities.tools.is_some());
     let mut tools = client.list_all_tools().await.expect("SDK tools/list");
-    assert!(
-        tools.iter().all(|tool| tool.name != "experience_lookup"),
-        "{path} advertised experience_lookup before activation"
+    let lookup_tool = tools
+        .iter()
+        .find(|tool| tool.name == "experience_lookup")
+        .expect("experience_lookup listed by the registered profile");
+    assert_eq!(
+        lookup_tool.input_schema["properties"]["action"]["const"],
+        "lookup"
     );
-    let lookup = client
+    let unregistered = client
         .call_tool(
-            CallToolRequestParams::new("experience_lookup")
+            CallToolRequestParams::new("unregistered_lookup")
                 .with_arguments(experience_lookup_arguments().as_object().unwrap().clone()),
         )
         .await;
     assert!(
-        matches!(lookup, Err(ServiceError::McpError(ref error)) if error.code == rmcp::model::ErrorCode::METHOD_NOT_FOUND),
-        "{path} unexpected result for an unregistered lookup: {lookup:?}"
+        matches!(unregistered, Err(ServiceError::McpError(ref error)) if error.code == rmcp::model::ErrorCode::METHOD_NOT_FOUND),
+        "{path} unexpected result for an unregistered lookup: {unregistered:?}"
     );
+    let lookup_input = experience_lookup_arguments();
+    let lookup_call = |input: &Value| {
+        client.call_tool(
+            CallToolRequestParams::new("experience_lookup")
+                .with_arguments(input.as_object().unwrap().clone()),
+        )
+    };
+    let mut wrong = lookup_input.clone();
+    wrong["action"] = json!("search");
+    let mut missing = lookup_input.clone();
+    missing.as_object_mut().unwrap().remove("action");
+    for rejected in [wrong, missing] {
+        assert!(
+            matches!(lookup_call(&rejected).await, Err(ServiceError::McpError(ref error))
+                if error.code == rmcp::model::ErrorCode::INVALID_PARAMS),
+            "{path} invalid lookup action reached dispatch"
+        );
+    }
     assert!(app.invocations.lock().unwrap().is_empty());
+    let lookup = lookup_call(&lookup_input)
+        .await
+        .expect("SDK registered lookup");
+    assert_ne!(lookup.is_error, Some(true));
+    assert_eq!(lookup.structured_content, Some(json!({"items":[]})));
+    let invoked = std::mem::take(&mut *app.invocations.lock().unwrap());
+    let [(ToolName::ExperienceLookup, raw, decoded)] = invoked.as_slice() else {
+        panic!("expected one canonical lookup dispatch");
+    };
+    assert_eq!(serde_json::from_str::<Value>(raw).unwrap(), lookup_input);
+    assert_eq!(
+        serde_json::from_str::<Value>(decoded).unwrap(),
+        lookup_input
+    );
     tools.sort_by(|left, right| left.name.cmp(&right.name));
     let mut advertised = json!(tools);
     advertised.sort_all_objects();

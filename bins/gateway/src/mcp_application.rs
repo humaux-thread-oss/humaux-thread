@@ -80,7 +80,7 @@ use humaux_protocol::{
         McpApplication, McpHttpContext, McpOperation, McpToolArguments, ToolName, ToolOutput,
         host_startup_response,
     },
-    mcp_catalog::{CanonicalCatalog, OperationDescriptor, validate_experience_lookup_output},
+    mcp_catalog::{CanonicalCatalog, OperationDescriptor},
 };
 use humaux_retrieval::envelope::PendingEnvelope;
 use humaux_telemetry::metrics::record_final_classification;
@@ -128,10 +128,11 @@ use crate::{
 /// have had working dispatch arms since ADR-0025/ADR-0026, while this array still said 15 —
 /// nothing read it, so nothing noticed. The new gate also compares it against the `invoke`
 /// dispatch below, which is what makes that class of drift impossible to repeat.
-pub const SUPPORTED_OPERATION_KEYS: [&str; 29] = [
+pub const SUPPORTED_OPERATION_KEYS: [&str; 30] = [
     "remember.put",
     "memory.note_put",
     "recall.search",
+    "experience_lookup.lookup",
     "context.assemble",
     "memory.get",
     "memory.enumerate",
@@ -175,6 +176,7 @@ pub struct GatewayMcpApplication {
     context_bootstrap: ContextBootstrap,
     context_recall_reads: crate::bootstrap::ContextRecallReadWiring,
     semantic_recall: Option<Arc<SemanticRecallRuntime>>,
+    experience_lookup_budget: Option<ExperienceLookupBudget>,
     /// §33.10 rule 9 token lifetime (ADR-0018). `None` keeps every confirm-gated route
     /// failing closed through `reject_unsupported`.
     confirm_token_ttl: Option<Duration>,
@@ -483,6 +485,7 @@ impl GatewayMcpApplication {
             remember_event_kind,
             context_bootstrap,
             semantic_recall: None,
+            experience_lookup_budget: None,
             confirm_token_ttl: None,
             undo_window: None,
             mood_half_life: None,
@@ -496,6 +499,11 @@ impl GatewayMcpApplication {
     /// §50 / ADR-0094 D-D: installs the boot-validated list publication budget.
     pub fn with_continuity_list_merge_attempts(mut self, attempts: usize) -> Self {
         self.continuity_list_merge_attempts = Some(attempts);
+        self
+    }
+
+    pub fn with_experience_lookup_budget(mut self, budget: ExperienceLookupBudget) -> Self {
+        self.experience_lookup_budget = Some(budget);
         self
     }
 
@@ -3007,16 +3015,26 @@ impl GatewayMcpApplication {
         output(value)
     }
 
-    /// Internal entry for ADR-0096. The public MCP catalogs still omit this tool.
     pub async fn experience_lookup(
         &self,
         context: &McpHttpContext,
         arguments: McpToolArguments<'_>,
         budget: &ExperienceLookupBudget,
     ) -> Result<ToolOutput, ErrorCode> {
-        let raw_arguments = arguments.raw_json().ok_or(ErrorCode::InvalidInput)?;
-        let value = Value::Object(arguments.decoded().clone());
-        let operation = OperationDescriptor::validate_disabled_experience_lookup(&value)?;
+        let (operation, raw_arguments, value) =
+            self.validated(ToolName::ExperienceLookup, arguments)?;
+        self.lookup(context, &operation, &raw_arguments, value, budget)
+            .await
+    }
+
+    async fn lookup(
+        &self,
+        context: &McpHttpContext,
+        operation: &OperationDescriptor,
+        raw_arguments: &str,
+        value: Value,
+        budget: &ExperienceLookupBudget,
+    ) -> Result<ToolOutput, ErrorCode> {
         let input: recall::ExperienceLookupInput =
             serde_json::from_value(value).map_err(|_| ErrorCode::InvalidInput)?;
         let workspace = WorkspaceId(input.workspace_id);
@@ -3053,7 +3071,7 @@ impl GatewayMcpApplication {
             .guard
             .run_retrieval_read(
                 context,
-                &operation,
+                operation,
                 Some(workspace),
                 raw_arguments,
                 |request| async move {
@@ -3101,7 +3119,8 @@ impl GatewayMcpApplication {
         if pending.claim.is_some() {
             return Err(ErrorCode::DependencyUnavailable);
         }
-        validate_experience_lookup_output(&pending.value)?;
+        self.catalog
+            .validate_output(ToolName::ExperienceLookup, &pending.value)?;
         let output = output(pending.value)?;
         #[cfg(feature = "host-e2e-lookup")]
         if let Some(witness) = pending.witness {
@@ -3237,15 +3256,6 @@ impl McpApplication for GatewayMcpApplication {
         tool: ToolName,
         arguments: McpToolArguments<'_>,
     ) -> Result<ToolOutput, ErrorCode> {
-        #[cfg(feature = "host-e2e-lookup")]
-        if tool == ToolName::ExperienceLookup {
-            let budget = ExperienceLookupBudget::resolve(&std::collections::BTreeMap::from([(
-                "experience_lookup.budget.max_tokens".to_owned(),
-                "1024".to_owned(),
-            )]))
-            .map_err(|_| ErrorCode::Internal)?;
-            return self.experience_lookup(context, arguments, &budget).await;
-        }
         let (operation, raw_arguments, value) = self.validated(tool, arguments)?;
         match operation.operation_key() {
             "remember.put" => {
@@ -3262,6 +3272,14 @@ impl McpApplication for GatewayMcpApplication {
             }
             "recall.search" => {
                 self.recall_search(context, &operation, &raw_arguments, &value)
+                    .await
+            }
+            "experience_lookup.lookup" => {
+                let budget = self
+                    .experience_lookup_budget
+                    .as_ref()
+                    .ok_or(ErrorCode::DependencyUnavailable)?;
+                self.lookup(context, &operation, &raw_arguments, value, budget)
                     .await
             }
             "memory.get" => {
