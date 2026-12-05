@@ -2405,17 +2405,18 @@ mod tests {
             maintenance_factory_site.to_owned(),
             pool_site_count(maintenance_factory),
         );
-        let (_, private_factory) = postgres
-            .split_once("impl ConnectPrivateWorkerPool for PrivateWorkerPoolConnector {")
-            .expect("private worker pool implementation");
-        let (private_factory, _) = private_factory
+        let (_, retrieval_factory) = postgres
+            .split_once("impl ConnectRetrievalPool for RetrievalPoolConnector {")
+            .expect("retrieval pool implementation");
+        let (retrieval_factory, _) = retrieval_factory
             .split_once("\n}\n")
-            .expect("end of private worker pool implementation");
-        let private_factory_site = "../crates/adapters/src/postgres.rs::PrivateWorkerPoolConnector";
+            .expect("end of retrieval pool implementation");
+        let retrieval_factory_site = "../crates/adapters/src/postgres.rs::RetrievalPoolConnector";
         sites.insert(
-            private_factory_site.to_owned(),
-            pool_site_count(private_factory),
+            retrieval_factory_site.to_owned(),
+            pool_site_count(retrieval_factory),
         );
+        insert_private_worker_pool_site(postgres, &mut sites);
         assert_eq!(
             sites,
             BTreeMap::from(
@@ -2436,14 +2437,31 @@ mod tests {
                     ("maintenance/src/roles.rs", 2),
                     ("maintenance/src/serve.rs", 4),
                     ("private-worker/src/main.rs", 4),
-                    (private_factory_site, 1),
-                    ("retrieval-worker/src/main.rs", 7),
+                    (PRIVATE_WORKER_POOL_FACTORY_SITE, 1),
+                    ("retrieval-worker/src/main.rs", 6),
+                    (retrieval_factory_site, 1),
                 ]
                 .map(|(path, count)| (path.to_owned(), count))
             ),
             "deployed pool topology changed"
         );
         assert_public_worker_pool_topology(&root, sites.values().sum());
+    }
+
+    const PRIVATE_WORKER_POOL_FACTORY_SITE: &str =
+        "../crates/adapters/src/postgres.rs::PrivateWorkerPoolConnector";
+
+    fn insert_private_worker_pool_site(postgres: &str, sites: &mut BTreeMap<String, usize>) {
+        let (_, private_factory) = postgres
+            .split_once("impl ConnectPrivateWorkerPool for PrivateWorkerPoolConnector {")
+            .expect("private worker pool implementation");
+        let (private_factory, _) = private_factory
+            .split_once("\n}\n")
+            .expect("end of private worker pool implementation");
+        sites.insert(
+            PRIVATE_WORKER_POOL_FACTORY_SITE.to_owned(),
+            pool_site_count(private_factory),
+        );
     }
 
     fn assert_public_worker_pool_topology(root: &Path, deployed_site_count: usize) {
@@ -2491,18 +2509,18 @@ mod tests {
         assert_eq!(
             sites,
             [
-                "async fn connect_pool(dsn: &str) -> Result<RetrievalWorkerDbPool, String> {",
-                "connect_pool(&dsn).await.map_err(|e| {",
-                "let pool = connect_pool(dsn)",
-                "let embedder_pool = connect_pool(dsn).await.map_err(|_| {",
-                "let calls = connect_pool(&dsn).await.map_err(|_| {",
+                "async fn connect_pool(",
+                "connect_pool(&dsn, connector).await.map_err(|e| {",
+                "let pool = connect_pool(dsn, &self.factories.pool)",
+                "let embedder_pool = connect_pool(dsn, connector).await.map_err(|_| {",
+                "let calls = connect_pool(&dsn, connector).await.map_err(|_| {",
             ]
         );
         assert_eq!(
             source
                 .matches("RetrievalWorkerDbPool::connect_with(")
                 .count(),
-            1
+            0
         );
         assert_eq!(source.matches("RetrievalWorkerDbPool::connect(").count(), 0);
         assert_eq!(retained_pools("retrieval-worker"), 2);

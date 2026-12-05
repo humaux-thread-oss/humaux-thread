@@ -600,6 +600,26 @@ fn public_outbox_target(release: Uuid, anonymous: Option<(Uuid, Vec<u8>)>) -> Pu
 /// `MaintenanceDbPool` (whose transition set doesn't include this edge).
 pub struct RetrievalWorkerDbPool(PgPool);
 
+pub trait ConnectRetrievalPool: Send + Sync {
+    fn connect(
+        &self,
+        dsn: &str,
+        settings: &PoolSettings,
+    ) -> impl Future<Output = Result<RetrievalWorkerDbPool, PoolInitError>> + Send;
+}
+
+pub struct RetrievalPoolConnector {}
+
+impl ConnectRetrievalPool for RetrievalPoolConnector {
+    async fn connect(
+        &self,
+        dsn: &str,
+        settings: &PoolSettings,
+    ) -> Result<RetrievalWorkerDbPool, PoolInitError> {
+        RetrievalWorkerDbPool::connect_with(dsn, settings).await
+    }
+}
+
 pub struct RetrievalPostgresReadinessProbe {
     dsn: String,
     read_pool_ceiling: fn() -> Result<Option<String>, String>,
