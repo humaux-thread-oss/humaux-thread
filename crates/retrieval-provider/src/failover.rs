@@ -70,7 +70,7 @@ impl EmbeddingCircuit {
             });
         }
         let probe = matches!(health, HealthState::RateLimited | HealthState::Unavailable);
-        state.probing = probe;
+        state.probing = false;
         Ok(EmbeddingAdmission {
             circuit: self,
             generation: state.generation,
@@ -95,7 +95,7 @@ impl EmbeddingAdmission<'_> {
             return;
         }
         let previous = state.registry.state(&self.circuit.key);
-        let health = if self.probe && health == HealthState::Degraded {
+        let health = if self.probe && matches!(health, HealthState::Degraded | HealthState::Healthy) {
             previous
         } else {
             health

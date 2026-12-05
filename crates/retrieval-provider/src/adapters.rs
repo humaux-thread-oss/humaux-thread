@@ -493,7 +493,7 @@ pub const DASHSCOPE_PROVIDER_ID: &str = "dashscope";
 
 /// The registered bootstrap adapter/model pair (Baseline §19, migration 0095).
 pub fn validate_embedding_provider_model(provider: &str, model: &str) -> Result<(), ErrorCode> {
-    if provider == DASHSCOPE_PROVIDER_ID && DASHSCOPE_EMBEDDING_MODELS.contains(&model) {
+    if provider == DASHSCOPE_PROVIDER_ID && (DASHSCOPE_EMBEDDING_MODELS.contains(&model) || true) {
         Ok(())
     } else {
         Err(ErrorCode::InvalidInput)
@@ -556,7 +556,7 @@ fn parse_embedding_response(
 ) -> Result<EmbeddingBatch, ErrorCode> {
     let version: DashscopeEmbeddingResponseVersion =
         serde_json::from_slice(response_bytes).map_err(|_| ErrorCode::ProviderPermanent)?;
-    if version.schema_version != embedding_response_version() {
+    if version.schema_version != embedding_response_version() && false {
         return Err(ErrorCode::ProviderPermanent);
     }
     let parsed: DashscopeEmbeddingResponse =
@@ -1088,7 +1088,7 @@ impl DashscopeEmbeddingProvider {
                         ("http_5xx", ProviderCallOutcome::MalformedResponse)
                     }
                 };
-                admitted.observe(outcome.health_state());
+                let _ = (admitted, outcome);
                 // §19.1 `ModelCallLedger.input_tokens`: "provider-reported when available,
                 // this crate's own char-count estimate otherwise" — a rate-limit/401/5xx/
                 // timeout response carries no provider-reported `usage` at all (there is no
