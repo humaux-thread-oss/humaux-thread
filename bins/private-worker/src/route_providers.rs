@@ -24,6 +24,7 @@ use humaux_adapters::byok::{
     CredentialDecryptor, CredentialRef, OpenAiCompatibleProvider, PlaintextApiKey,
     ReasoningProviderDescriptor, ReasoningProviderError, UserReasoningProvider, ssrf,
 };
+
 use humaux_adapters::structured_reasoning::ReasoningAdmissionLocator;
 use humaux_application::private_reasoning::{CredentialAccountIdentity, CredentialAccountReader};
 use sha2::{Digest, Sha256};

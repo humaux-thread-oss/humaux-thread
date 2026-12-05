@@ -5226,7 +5226,6 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - env `HUMAUX_PRIVATE_WORKER_EGRESS_RECIPIENTS`
 - env `HUMAUX_PRIVATE_WORKER_REGIONS`
 - service `HTTP(provider endpoint)`
-- service `PostgreSQL(role_private_worker)`
 
 #### `private-worker::stages`
 
@@ -15919,7 +15918,6 @@ executed by:
 - `maintenance::tests::drill`
 - `private-worker::bootstrap`
 - `private-worker::main`
-- `private-worker::route_providers`
 - `private-worker::tests::derived_dispatch_e2e`
 - `private-worker::tests::distill_hop_e2e`
 - `private-worker::tests::distill_semantic_atomicity`
