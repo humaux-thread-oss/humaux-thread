@@ -2431,9 +2431,12 @@ mod tests {
             ),
             "deployed pool topology changed"
         );
+        assert_public_worker_pool_topology(&root, sites.values().sum());
+    }
 
+    fn assert_public_worker_pool_topology(root: &Path, deployed_site_count: usize) {
         let mut public_sites = BTreeMap::new();
-        pool_sites(&root, &root.join("public-worker/src"), &mut public_sites);
+        pool_sites(root, &root.join("public-worker/src"), &mut public_sites);
         let (_, public_factory) = include_str!("../../../crates/adapters/src/postgres.rs")
             .split_once("impl ConnectPublicWorkerPool for PublicWorkerPoolConnector {")
             .expect("public worker pool implementation");
@@ -2452,6 +2455,11 @@ mod tests {
                 (public_factory_site.to_owned(), 1),
             ]),
             "public worker pool topology changed"
+        );
+        assert_eq!(
+            deployed_site_count + public_sites.values().sum::<usize>(),
+            53,
+            "total binary pool topology changed"
         );
     }
 
