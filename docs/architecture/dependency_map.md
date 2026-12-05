@@ -22308,6 +22308,7 @@ default run:
 db-bound (default run): no
 
 services (computed):
+- PostgreSQL
 - subprocess
 
 default run:

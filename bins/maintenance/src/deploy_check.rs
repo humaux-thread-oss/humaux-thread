@@ -2405,16 +2405,17 @@ mod tests {
             maintenance_factory_site.to_owned(),
             pool_site_count(maintenance_factory),
         );
-        let retention_connect = "RetentionExecutor::connect(";
-        assert_eq!(
-            (
-                include_str!("retention.rs")
-                    .matches(retention_connect)
-                    .count(),
-                maintenance_factory.matches(retention_connect).count(),
-            ),
-            (0, 1),
-            "one-shot retention executor topology changed"
+        assert_retention_executor_pool_topology(maintenance_factory);
+        let (_, retrieval_factory) = postgres
+            .split_once("impl ConnectRetrievalPool for RetrievalPoolConnector {")
+            .expect("retrieval pool implementation");
+        let (retrieval_factory, _) = retrieval_factory
+            .split_once("\n}\n")
+            .expect("end of retrieval pool implementation");
+        let retrieval_factory_site = "../crates/adapters/src/postgres.rs::RetrievalPoolConnector";
+        sites.insert(
+            retrieval_factory_site.to_owned(),
+            pool_site_count(retrieval_factory),
         );
         assert_eq!(
             sites,
@@ -2434,13 +2435,28 @@ mod tests {
                     ("maintenance/src/roles.rs", 2),
                     ("maintenance/src/serve.rs", 3),
                     ("private-worker/src/main.rs", 5),
-                    ("retrieval-worker/src/main.rs", 7),
+                    ("retrieval-worker/src/main.rs", 6),
+                    (retrieval_factory_site, 1),
                 ]
                 .map(|(path, count)| (path.to_owned(), count))
             ),
             "deployed pool topology changed"
         );
         assert_public_worker_pool_topology(&root, sites.values().sum());
+    }
+
+    fn assert_retention_executor_pool_topology(maintenance_factory: &str) {
+        let retention_connect = "RetentionExecutor::connect(";
+        assert_eq!(
+            (
+                include_str!("retention.rs")
+                    .matches(retention_connect)
+                    .count(),
+                maintenance_factory.matches(retention_connect).count(),
+            ),
+            (0, 1),
+            "one-shot retention executor topology changed"
+        );
     }
 
     fn assert_public_worker_pool_topology(root: &Path, deployed_site_count: usize) {
@@ -2488,18 +2504,18 @@ mod tests {
         assert_eq!(
             sites,
             [
-                "async fn connect_pool(dsn: &str) -> Result<RetrievalWorkerDbPool, String> {",
-                "connect_pool(&dsn).await.map_err(|e| {",
-                "let pool = connect_pool(dsn)",
-                "let embedder_pool = connect_pool(dsn).await.map_err(|_| {",
-                "let calls = connect_pool(&dsn).await.map_err(|_| {",
+                "async fn connect_pool(",
+                "connect_pool(&dsn, connector).await.map_err(|e| {",
+                "let pool = connect_pool(dsn, &self.factories.pool)",
+                "let embedder_pool = connect_pool(dsn, connector).await.map_err(|_| {",
+                "let calls = connect_pool(&dsn, connector).await.map_err(|_| {",
             ]
         );
         assert_eq!(
             source
                 .matches("RetrievalWorkerDbPool::connect_with(")
                 .count(),
-            1
+            0
         );
         assert_eq!(source.matches("RetrievalWorkerDbPool::connect(").count(), 0);
         assert_eq!(retained_pools("retrieval-worker"), 2);
