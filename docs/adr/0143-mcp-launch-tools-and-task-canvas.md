@@ -3,7 +3,15 @@
 - Status: Accepted · 2026-12-05 · M01-5-MCP-ADR · Owner 于 2026-12-05 批准
 - 审批依据见 [Baseline §78.6](../architecture/Baseline_2.9.md#786-adr--rfc)。Owner 已批准把画布设计写入提案。正式接受本 ADR、完成接线和下述验收后，方可启用相应目录。
 
-## 一页结论
+## 首发范围修订（E2 试跑后）
+
+- **状态** Accepted · 2026-12-05。Owner 选择「首发不做画布，只保留任务核心+封存交接」（Humaux human `3847725c-103c-4b7b-99cf-9478b6eb0d37`）。本节取代下文的原首发目标和画布启用排期。
+- **首发目录**定为 **13 名、26 操作**。`coordinate_board.canvas_get` 和 `coordinate.canvas_update` 首发均不启用。任务核心（`task_submit`、`task_claim`、`task_heartbeat`、`task_complete`、`task_fail`、`handoff`、`record_acceptance`）仍属首发，`coordinate.handoff` 继续映射到 ADR-0109 的 `run_yield(HANDOFF)` 封存交接。
+- **试跑结果。** S3/S4 的 A、B、C 三臂续接各为 2/2，可能存在天花板效应。7 个 A/C 均可裁决的匹配组中，两臂各有 9 次偏离。C 的资料读取代理 token 中位数为 A 的 1.93 倍，超过冻结上限 1.50 倍。阶段层、主控历史和需求引用均未显示改变下一步动作的证据。正式 E2 维持 `HOLD`。
+- **重测条件。** 画布设计保留为下一版本候选。用持续更久、经历多次中断并跨多条车道的长线场景重测，增加「有无阶段层」和「只改领取人或主控」两组消融。其余事实保持一致，沿用 §4 的冻结口径，按同一候选版本重新验收。
+- **证据。** `skate/.orchestrator/cards/EXP/CANVAS-E2/REPORT.md`（SHA-256 `412dfe618c4715377442315a4d483ffa70b7f29f17218c45ca2ea07e75ac149e`），第二版 `FROZEN.sha256` 的 SHA-256 为 `6c4a06776221c8f3579f68ec34ea478a477b54ecb9b1223d505e460bf4b898b6`。
+
+## 一页结论（原方案）
 
 **候选目录有 14 个工具名、33 个操作。首发目标为 14 名、28 项，其中画布的 1 名、2 项须过实验闸。** 画布未过闸时，可启用子集为 **13 名、26 项**，仍须通过自身契约及产品验收。另有 5 个候选删除的可选操作。
 
