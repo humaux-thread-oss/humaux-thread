@@ -1347,6 +1347,31 @@ async fn materialize_private_read_serving_in_txn(
     )
     .await
     .map_err(RetrieveError::FinalMaterialization)?;
+    gate_recall_sources_in_txn(
+        txn,
+        authorization,
+        &overlay_key,
+        &mut bodies,
+        &mut point_slots,
+    )
+    .await?;
+    let key = projection_version.map_or(overlay_key, |version| family.with_version(version));
+    Ok((
+        bodies,
+        point_slots,
+        key,
+        customer.is_some(),
+        startup_point_ids,
+    ))
+}
+
+async fn gate_recall_sources_in_txn(
+    txn: &mut Txn<'_>,
+    authorization: &AuthorizationScope,
+    key: &StreamKey,
+    bodies: &mut MaterializedBodies,
+    point_slots: &mut PointSlots,
+) -> Result<(), RetrieveError> {
     let mut materialized_memories = Vec::new();
     let mut materialized_evidence = Vec::new();
     for item in &bodies.items {
@@ -1361,7 +1386,7 @@ async fn materialize_private_read_serving_in_txn(
     let refused = refused_recall_sources_in_txn(
         txn,
         authorization,
-        (overlay_key.scope_kind == "workspace").then_some(overlay_key.scope_id),
+        (key.scope_kind == "workspace").then_some(key.scope_id),
         &materialized_memories,
         &materialized_evidence,
     )
@@ -1384,14 +1409,7 @@ async fn materialize_private_read_serving_in_txn(
     });
     bodies.freshness.retain(|id, _| !refused.contains(id));
     point_slots.retain(|id, _| !refused.contains(id));
-    let key = projection_version.map_or(overlay_key, |version| family.with_version(version));
-    Ok((
-        bodies,
-        point_slots,
-        key,
-        customer.is_some(),
-        startup_point_ids,
-    ))
+    Ok(())
 }
 
 async fn resolve_ranked_memories_in_txn(
