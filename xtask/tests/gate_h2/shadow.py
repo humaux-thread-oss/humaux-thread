@@ -31,6 +31,8 @@ BASELINE = {
         ["bins/gateway/src/bootstrap.rs","bootstrap::build_semantic_recall_runtime","humaux_gateway/lib []","body.s7.s1.c1.n3","call"],
         ["bins/gateway/src/bootstrap.rs","bootstrap::build_semantic_recall_runtime","humaux_gateway/lib []","body.s9.c0.n2","call"],
         ["bins/maintenance/src/bootstrap.rs","bootstrap::drill_tenant_catalog","humaux-maintenance/bin []","body.s1.c0.n1","call"],
+        ["bins/maintenance/src/bootstrap.rs","bootstrap::maintenance_serve","humaux-maintenance/bin []","body.s1.c0.n1","call"],
+        ["bins/maintenance/src/bootstrap.rs","bootstrap::partition_retention","humaux-maintenance/bin []","body.s1.c0.n1","call"],
         ["bins/maintenance/src/rebuild_cli.rs","rebuild_cli::wiring","humaux-maintenance/bin []","body.s3.c0.n2","call"],
         ["bins/maintenance/src/serve.rs","serve::connect_pool","humaux-maintenance/bin []","body.s3.c0.n1","call"],
         ["bins/private-worker/src/bootstrap.rs","bootstrap::dns_resolver","humaux_private_worker/lib []","body.s1.c0.n1","call"],
@@ -72,15 +74,15 @@ H3C_SITES = {
     "078": ("bins/gateway/src/bootstrap.rs", "bootstrap::NoteStoreFactory::create", "humaux_gateway/lib []", "body.s1.c0.n2", 2698, 13),
     "079": ("bins/gateway/src/bootstrap.rs", "bootstrap::RememberStoreFactory::create", "humaux_gateway/lib []", "body.s1.c0.n2", 2687, 72),
     "080": ("bins/gateway/src/bootstrap.rs", "bootstrap::lifecycle_store", "humaux_gateway/lib []", "body.s1.c0.n2", 2940, 9),
-    "085": ("bins/maintenance/src/bootstrap.rs", "bootstrap::MaintenanceGuard::audit_redrive", "humaux-maintenance/bin []", "body.s2.c0.n1", 153, 9),
-    "086": ("bins/maintenance/src/bootstrap.rs", "bootstrap::MaintenanceGuard::audit_retention", "humaux-maintenance/bin []", "body.s1.c0.n1", 167, 9),
-    "087": ("bins/maintenance/src/bootstrap.rs", "bootstrap::MaintenanceGuard::install_tenant", "humaux-maintenance/bin []", "body.s1.c0.n1", 126, 9),
-    "088": ("bins/maintenance/src/bootstrap.rs", "bootstrap::MaintenanceGuard::require_retention_admin", "humaux-maintenance/bin []", "body.s1.c0.n1", 135, 9),
+    "085": ("bins/maintenance/src/bootstrap.rs", "bootstrap::MaintenanceGuard::audit_redrive", "humaux-maintenance/bin []", "body.s2.c0.n1", 151, 9),
+    "086": ("bins/maintenance/src/bootstrap.rs", "bootstrap::MaintenanceGuard::audit_retention", "humaux-maintenance/bin []", "body.s1.c0.n1", 165, 9),
+    "087": ("bins/maintenance/src/bootstrap.rs", "bootstrap::MaintenanceGuard::install_tenant", "humaux-maintenance/bin []", "body.s1.c0.n1", 124, 9),
+    "088": ("bins/maintenance/src/bootstrap.rs", "bootstrap::MaintenanceGuard::require_retention_admin", "humaux-maintenance/bin []", "body.s1.c0.n1", 133, 9),
     "099": ("bins/maintenance/src/roles.rs", "roles::deploy_check", "humaux-maintenance/bin []", "body.s2.c1.n1", 184, 25),
     "100": ("bins/maintenance/src/roles.rs", "roles::deploy_check", "humaux-maintenance/bin []", "body.s8.s1.c0.n1", 194, 25),
     "102": ("bins/maintenance/src/roles.rs", "roles::maintenance_dsn", "humaux-maintenance/bin []", "body.s4.s1.c0.n1", 160, 13),
-    "serve-assembly": ("bins/maintenance/src/bootstrap.rs", "bootstrap::maintenance_serve", "humaux-maintenance/bin []", "body.s1.c0.n1", 65, 5),
-    "retention-assembly": ("bins/maintenance/src/bootstrap.rs", "bootstrap::partition_retention", "humaux-maintenance/bin []", "body.s1.c0.n1", 87, 5),
+    "serve-assembly": ("bins/maintenance/src/bootstrap.rs", "bootstrap::maintenance_serve", "humaux-maintenance/bin []", "body.s1.c0.n1", 63, 5),
+    "retention-assembly": ("bins/maintenance/src/bootstrap.rs", "bootstrap::partition_retention", "humaux-maintenance/bin []", "body.s1.c0.n1", 85, 5),
 }
 H3C_TARGETS = dict(zip(H3C_SITES, (
     "postgres::RuntimeDbPool::connect_with",
@@ -93,8 +95,12 @@ H3C_TARGETS = dict(zip(H3C_SITES, (
     "provisioning::audit_maintenance_redrive", "provisioning::audit_retention_effect",
     "provisioning::install_maintenance_tenant", "provisioning::require_retention_admin",
     "role_hygiene::dsn_user", "role_hygiene::probe_options", "role_hygiene::role_dsn",
-    "maintenance_repo::MaintenanceServe::new", "maintenance_repo::PartitionRetention::new",
+    "maintenance_repo::resident_port", "maintenance_repo::retention_port",
 ), strict=True))
+H3C_FACTORY_TYPES = {
+    "humaux_adapters::maintenance_repo::resident_port": "humaux_adapters::maintenance_repo::MaintenanceServe",
+    "humaux_adapters::maintenance_repo::retention_port": "humaux_adapters::maintenance_repo::PartitionRetention",
+}
 POOL_FACTS = {"instantiated_pool", "propagates_error", "resource_sink", "single_connection_site"}
 ALLOWLIST_FACTS = {"allowlist_value", "allowlist_branch", "login_sink"}
 QUOTA_FACTS = {"quota_reference", "quota_constructor"}
@@ -499,6 +505,8 @@ def legacy_use(symbol, row, site, kind, assemblies):
         return symbol == "humaux_adapters::maintenance_repo::drill_tenant_catalog"
     if item == "rebuild_cli::wiring":
         return symbol == "humaux_adapters::rebuild::maintenance_port"
+    if item in {"bootstrap::maintenance_serve", "bootstrap::partition_retention"}:
+        return False
     return symbol == "humaux_adapters::postgres::load_pool_settings"
 
 
@@ -516,7 +524,9 @@ def certify(row, site, registrations, assemblies, h3d=None):
         async_serve = (entry["kind"] == "WiringItem" and (site["usage"][0] or site.get("deferred_wiring"))
                        and proof.get("application_port") and proof.get("chain")
                        and proof["chain"][0] == h3d_location(row))
-        legal_use = (legacy_use(symbol, row, site, entry["kind"], assemblies)
+        guard_factory = (symbol in H3C_FACTORY_TYPES and site["usage"][0]
+                         and entry["kind"] == "WiringItem" and all(h3c_checks(row).values()))
+        legal_use = (guard_factory or legacy_use(symbol, row, site, entry["kind"], assemblies)
                      or native_use(row, site, entry["kind"]) or async_serve)
         if policy_site:
             policy, sink = policy_site
@@ -1329,9 +1339,7 @@ def h3c_checks(row):
         return {"guard_impl": n[61] != "-" and n[65] != "-" and n[70] == "bootstrap::MaintenanceGuard"
                 and n[21] == "humaux_adapters::maintenance_repo::MaintenanceGuardPort",
                 "mutable_argument": n[43] == "true" and not symbol.endswith("::require_retention_admin")}
-    if symbol in {"humaux_adapters::maintenance_repo::MaintenanceServe::new",
-                  "humaux_adapters::maintenance_repo::PartitionRetention::new"}:
-        wrapper = symbol.removesuffix("::new")
+    if wrapper := H3C_FACTORY_TYPES.get(symbol):
         return {"concrete_guard": shape == f"{wrapper}<humaux_maintenance::bootstrap::MaintenanceGuard>",
                 "application_port": n[30] == n[0] and n[36] == "humaux_application"}
     return {}
@@ -1389,9 +1397,12 @@ def h3c_position(payload):
     file, owner, profile, ast, line, column = H3C_SITES[point]
     assert site and site.get("compiler"), f"H3C {point} missing native receipt"
     row = site["compiler"]
+    assembly = H3C_TARGETS[point].startswith("maintenance_repo::")
+    expected = ((row["verdict"], row["reason"]) == ("ALLOW", "exact-registration")
+                if assembly else verdict(row)[0] == "DENY")
     assert (site["key"] == [file, owner, profile, ast, "call"] and site["start"] == [line, column]
             and row["span"] == {"file": file, "line": line, "column": column}
-            and row["kind"] == "call" and verdict(row)[0] == "DENY" and not row["from_expansion"]), f"H3C {point} position changed"
+            and row["kind"] == "call" and expected and not row["from_expansion"]), f"H3C {point} position changed"
     assert row["registration_symbol"] == f"humaux_adapters::{H3C_TARGETS[point]}", f"H3C {point} definition changed"
     return row
 

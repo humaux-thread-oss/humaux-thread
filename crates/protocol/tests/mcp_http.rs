@@ -1055,6 +1055,24 @@ async fn check_sdk_lookup(
         serde_json::from_str::<Value>(decoded).unwrap(),
         lookup_input
     );
+
+    for code in [ErrorCode::ProjectionLag, ErrorCode::DependencyUnavailable] {
+        *app.invoke_denied.lock().unwrap() = Some(code);
+        let terminal = lookup_call(&lookup_input)
+            .await
+            .expect("SDK terminal lookup");
+        assert_eq!(terminal.is_error, Some(true), "{path} {code:?}");
+        assert_eq!(
+            terminal.structured_content, None,
+            "{path} terminal lookup must omit structuredContent: {code:?}"
+        );
+        assert_eq!(
+            json!(terminal.content),
+            json!([{"type":"text","text":code.as_str()}]),
+            "{path} terminal lookup must contain only the public error code"
+        );
+    }
+    *app.invoke_denied.lock().unwrap() = None;
 }
 
 #[tokio::test]

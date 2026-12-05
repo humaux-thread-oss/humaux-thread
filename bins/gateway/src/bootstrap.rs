@@ -3150,21 +3150,7 @@ fn invalid_catalog(_: ErrorCode) -> BootstrapError {
 
 fn retrieval_settings_registry() -> Vec<ConfigEntry> {
     let mut entries = retrieval_profile_registry();
-    entries.extend(
-        humaux_contracts::retrieval_config::experience_lookup_budget_registry()
-            .into_iter()
-            .map(|entry| {
-                if cfg!(feature = "host-e2e-lookup")
-                    && entry.name == "experience_lookup.budget.max_tokens"
-                {
-                    return ConfigEntry {
-                        default: Some("1024".to_owned()),
-                        ..entry
-                    };
-                }
-                entry
-            }),
-    );
+    entries.extend(humaux_contracts::retrieval_config::experience_lookup_budget_registry());
     entries
 }
 
@@ -4479,12 +4465,7 @@ mod tests {
         let mut values = raw();
         let key = retrieval_env_key("experience_lookup.budget.max_tokens");
         let default = GatewayBootstrap::from_raw(values.clone()).unwrap();
-        let expected = if cfg!(feature = "host-e2e-lookup") {
-            1024
-        } else {
-            300
-        };
-        assert_eq!(default.experience_lookup_budget.max_tokens(), expected);
+        assert_eq!(default.experience_lookup_budget.max_tokens(), 1024);
         assert_eq!(default.experience_lookup_budget.max_items(), 3);
         assert_eq!(default.experience_lookup_budget.token_margin(), 32);
 

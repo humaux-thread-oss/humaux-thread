@@ -8594,7 +8594,7 @@ fn experience_lookup_wire_checks_scope_lease_budget_and_disclosure() {
             let ([target, source, ..], task, points) = seed_recall_project_fixture_with_types(
                 &mut handle,
                 G8_QUERY,
-                |_| json!({"key_claim": G8_QUERY}),
+                |_| json!({"key_claim": format!("{G8_QUERY} synthetic fixture for cumulative lookup budget")}),
                 &["PROCEDURE"],
             );
             let [target_business, source_business] =
@@ -8695,7 +8695,7 @@ fn lookup_wire_task(handle: &mut Handle, project: Uuid) -> Uuid {
     })
 }
 
-const LOOKUP_WIRE_TOKEN_LIMIT: u32 = 800;
+const LOOKUP_WIRE_TOKEN_LIMIT: u32 = 1024;
 
 async fn exercise_registered_lookup_profiles(
     handle: &mut Handle,
@@ -9056,14 +9056,12 @@ async fn serve_internal_lookup(
     Arc<LookupTestLimits>,
 ) {
     let budget =
-        humaux_contracts::retrieval_config::ExperienceLookupBudget::resolve(&BTreeMap::from([(
-            "experience_lookup.budget.max_tokens".to_owned(),
-            LOOKUP_WIRE_TOKEN_LIMIT.to_string(),
-        )]))
-        .unwrap();
+        humaux_contracts::retrieval_config::ExperienceLookupBudget::resolve(&BTreeMap::new())
+            .unwrap();
+    assert_eq!(budget.max_tokens(), LOOKUP_WIRE_TOKEN_LIMIT);
     let app = Arc::new(app.with_experience_lookup_budget(budget));
     let limits = Arc::new(LookupTestLimits {
-        tokens: std::sync::atomic::AtomicU32::new(1024),
+        tokens: std::sync::atomic::AtomicU32::new(LOOKUP_WIRE_TOKEN_LIMIT),
         items: std::sync::atomic::AtomicU32::new(3),
     });
     let handler = axum::routing::post({

@@ -272,6 +272,7 @@ profile = "humaux-maintenance/bin []"
 kind = "wiring-item"
 basis = "ADR-0139 U3; build maintenance serve port"
 targets = [
+  { symbol = "humaux_adapters::maintenance_repo::resident_port", definition = "crates/adapters/src/maintenance_repo.rs", facades = [], sites = ["body.s1.c0.n1:call"] },
   { symbol = "humaux_adapters::postgres::MaintenanceDbPool", definition = "crates/adapters/src/postgres.rs", facades = ["humaux-maintenance@bin::bootstrap::MaintenanceDbPool@bins/maintenance/src/bootstrap.rs"], sites = ["signature.c0.n1:type"] },
 ]
 
@@ -282,6 +283,7 @@ profile = "humaux-maintenance/bin []"
 kind = "wiring-item"
 basis = "ADR-0139 U3; build partition retention port"
 targets = [
+  { symbol = "humaux_adapters::maintenance_repo::retention_port", definition = "crates/adapters/src/maintenance_repo.rs", facades = [], sites = ["body.s1.c0.n1:call"] },
   { symbol = "humaux_adapters::maintenance_repo::MaintenanceError", definition = "crates/adapters/src/maintenance_repo.rs", facades = ["humaux-maintenance@bin::bootstrap::MaintenanceError@bins/maintenance/src/bootstrap.rs"], sites = ["signature.c0.n3:type"] },
   { symbol = "humaux_adapters::postgres::RetentionExecutor", definition = "crates/adapters/src/postgres.rs", facades = ["humaux-maintenance@bin::bootstrap::RetentionExecutor@bins/maintenance/src/bootstrap.rs"], sites = ["signature.c0.n1:type"] },
 ]

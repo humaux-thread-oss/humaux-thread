@@ -9,7 +9,13 @@ python3 -B evals/task_recall/score.py capture.json > report.json
 
 Exit `0` means the synthetic capture met the frozen criteria. Exit `1` means a measured criterion failed. Exit `2` means the capture or frozen inputs could not establish the outcome. Archive `report.json` with the existing CI artifact mechanism when the collector is connected. The report pins the manifest, the exact capture bytes and the canonical report without its own digest. Replaying the same immutable capture produces identical report bytes. Reports contain synthetic case labels, findings, counts and configured surface names. They omit memory contents, observed identifiers, action targets and receipt bodies.
 
-`cargo xtask known-red` and its `--release` mode require the named offline scorer controls. The controls use synthetic observations and Python 3.11 or later. A missing test or a failing assertion stops the preflight. A passing preflight records scorer validation while the host and release criteria are evaluated separately.
+`cargo xtask known-red` and its `--release` mode require the named offline scorer and fault receipt controls. The controls use synthetic observations and Python 3.11 or later. A missing test or a failing assertion stops the preflight.
+
+## Witnessed fault receipts
+
+`verify_fault_receipt` accepts the original bytes of a receipt, an injected capture, and a restored capture. The release-side caller must supply the expected candidate SHA, host and profile and an authenticated witness ID and receipt digest from outside the submitted bundle. A digest calculated from an incoming receipt is insufficient as a trust anchor.
+
+The receipt binds the witness ID, producer and judge identities and families, frozen manifest digest and both capture digests. Producer and judge must differ in identity and family. The verifier recomputes both scores against the frozen suite and requires injected `FAIL` and restored `PASS` for the expected candidate, host and profile. The result records synthetic receipt acceptance and keeps the DOD-015 verdict at `cannot_establish`. Live witness sourcing and formal gate registration require the subsequent Canon and host admission work.
 
 ## Capture contract
 

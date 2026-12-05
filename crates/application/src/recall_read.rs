@@ -3575,17 +3575,20 @@ mod recall_tests {
         let fit = budget_experience_lookup(&budget, &items, 4, 500, |_| Some(299)).unwrap();
         assert_eq!(fit, json!({"items": &items[..3]}));
 
-        let measured = budget_experience_lookup(&budget, &items, 4, 500, |bytes| {
+        let measured = budget_experience_lookup(&budget, &items, 4, u32::MAX, |bytes| {
             let wire: Value = serde_json::from_slice(bytes).unwrap();
             assert_eq!(wire["items"][0]["source"]["label"], "其他项目·未核验");
             Some(if wire["items"].as_array().unwrap().len() == 1 {
-                300
+                1024
             } else {
-                301
+                1025
             })
         })
         .unwrap();
         assert_eq!(measured, json!({"items": &items[..1]}));
+        let over_limit =
+            budget_experience_lookup(&budget, &items, 4, u32::MAX, |_| Some(1025)).unwrap();
+        assert_eq!(over_limit, json!({"items": []}));
     }
 
     #[test]
