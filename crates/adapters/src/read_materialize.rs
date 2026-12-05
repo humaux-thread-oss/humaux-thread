@@ -352,22 +352,7 @@ impl CustomerContext {
     }
 }
 
-pub(crate) async fn startup_reference_ids_in_txn(
-    txn: &mut Txn<'_>,
-    authorization: &AuthorizationScope,
-    project_id: Uuid,
-    ids: &[Uuid],
-) -> Result<HashSet<Uuid>, sqlx::Error> {
-    if ids.is_empty() {
-        return Ok(HashSet::new());
-    }
-    let workspaces: Vec<_> = authorization
-        .allowed_workspace_ids()
-        .iter()
-        .map(|id| id.0)
-        .collect();
-    let qualified = sqlx::query_scalar(
-        r#"
+const STARTUP_REFERENCE_IDS_SQL: &str = r#"
         WITH target AS (
             SELECT $3::uuid AS project_id
             WHERE private.declared_project_visible($1, $3, $4)
@@ -451,14 +436,29 @@ pub(crate) async fn startup_reference_ids_in_txn(
                     )
               )))
           )
-        "#,
-    )
-    .bind(authorization.tenant_id().0)
-    .bind(ids)
-    .bind(project_id)
-    .bind(workspaces)
-    .fetch_all(&mut **txn)
-    .await?;
+        "#;
+
+pub(crate) async fn startup_reference_ids_in_txn(
+    txn: &mut Txn<'_>,
+    authorization: &AuthorizationScope,
+    project_id: Uuid,
+    ids: &[Uuid],
+) -> Result<HashSet<Uuid>, sqlx::Error> {
+    if ids.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let workspaces: Vec<_> = authorization
+        .allowed_workspace_ids()
+        .iter()
+        .map(|id| id.0)
+        .collect();
+    let qualified = sqlx::query_scalar(STARTUP_REFERENCE_IDS_SQL)
+        .bind(authorization.tenant_id().0)
+        .bind(ids)
+        .bind(project_id)
+        .bind(workspaces)
+        .fetch_all(&mut **txn)
+        .await?;
     Ok(qualified.into_iter().collect())
 }
 
