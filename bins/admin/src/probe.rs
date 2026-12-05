@@ -561,7 +561,14 @@ mod tests {
     /// The `--arg` slot takes no key yet: any argument is a usage error (exit 2), not a silently ignored flag.
     #[test]
     fn an_argument_is_a_usage_error() {
-        assert_eq!(run("deploy.binary", &["--arg".into(), "k=v".into()]), 2);
+        assert_eq!(
+            run(
+                "deploy.binary",
+                &["--arg".into(), "k=v".into()],
+                ADMIN_POOL_FACTORY
+            ),
+            2
+        );
     }
 
     /// placeholder-detection：未接线的探针**必须**点名它缺的对象，不许悄悄变成一个读数。
@@ -598,7 +605,7 @@ mod tests {
     /// 目录外的名字是「不在目录里」这一种失败，不是读数。
     #[test]
     fn a_name_outside_the_catalog_never_renders_an_envelope() {
-        assert_ne!(run("not.a.probe", &[]), 0);
+        assert_ne!(run("not.a.probe", &[], ADMIN_POOL_FACTORY), 0);
     }
 
     /// `deploy.binary` 的 `Reading` 臂——`WIRED_PROBES` 让两条目录级测试跳过它，此前它一行
