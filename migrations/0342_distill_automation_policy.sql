@@ -96,7 +96,7 @@ VOLATILE
 AS $$
 DECLARE domain_id uuid;
 BEGIN
-  IF NEW.evidence_id IS NULL OR NEW.distill_schedule_result = 'SKIP_DISABLED' THEN
+  IF NEW.evidence_id IS NULL THEN
     RETURN NULL;
   END IF;
   IF EXISTS (SELECT 1 FROM private.identity_note_materializations c
