@@ -770,8 +770,8 @@ async fn d07_periodic_census(
     resolve: impl AsyncFnMut(Uuid, Option<&GroundingVersionToken>) -> EdgeOutcome,
 ) -> GroundingCensus {
     let mut reader = open_d07_reader().await;
-    let mut txn = reader.begin().await.expect("begin scoped census");
     // dep: PostgreSQL(role_gateway) — hold one read snapshot across the §11.10 pages.
+    let mut txn = reader.begin().await.expect("begin scoped census");
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         .execute(&mut *txn)
         .await
@@ -1112,56 +1112,73 @@ fn d07_periodic_tick_deduplicates_replay_and_replicas() {
                 "cross-tick rescans keep the existing row"
             );
 
-            let changed_source = runtime.block_on(d07_replay_census(&scope, changing, "second"));
-            runtime
-                .block_on(d07_tick(&pool, &scope, 5, &changed_source))
-                .expect("new source version");
-            let new_source_jobs = d07_jobs(&mut handle);
-            assert_eq!(
-                new_source_jobs.len(),
-                2,
-                "a changed source set admits one new job"
-            );
-            let source_job = new_source_jobs
-                .iter()
-                .find(|row| row.0 != replayed[0].0)
-                .unwrap();
-            assert_ne!(
-                source_job.2["input_version_set_hash"],
-                replayed[0].2["input_version_set_hash"]
-            );
-            assert_eq!(
-                source_job.2["input_memory_version"],
-                replayed[0].2["input_memory_version"]
-            );
-            assert_eq!(handle.admin.execute(
+            d07_check_new_versions(&mut handle, &runtime, &pool, &scope, changing, &replayed[0]);
+        },
+    );
+}
+
+fn d07_check_new_versions(
+    handle: &mut Handle,
+    runtime: &tokio::runtime::Runtime,
+    pool: &RuntimeDbPool,
+    scope: &AuthorizationScope,
+    changing: Uuid,
+    replayed: &(Uuid, String, serde_json::Value),
+) {
+    let changed_source = runtime.block_on(d07_replay_census(scope, changing, "second"));
+    runtime
+        .block_on(d07_tick(pool, scope, 5, &changed_source))
+        .expect("new source version");
+    let new_source_jobs = d07_jobs(handle);
+    assert_eq!(
+        new_source_jobs.len(),
+        2,
+        "a changed source set admits one new job"
+    );
+    let source_job = new_source_jobs
+        .iter()
+        .find(|row| row.0 != replayed.0)
+        .unwrap();
+    assert_ne!(
+        source_job.2["input_version_set_hash"],
+        replayed.2["input_version_set_hash"]
+    );
+    assert_eq!(
+        source_job.2["input_memory_version"],
+        replayed.2["input_memory_version"]
+    );
+    assert_eq!(
+        handle
+            .admin
+            .execute(
                 "UPDATE private.memory_records SET updated_at = updated_at + interval '1 second'
                  WHERE tenant_id = $1 AND memory_id = $2",
-                &[&handle.tenant_id, &memory],
-            ).expect("advance this fixture's Memory version"), 1);
-            let changed_memory = runtime.block_on(d07_replay_census(&scope, changing, "second"));
-            runtime
-                .block_on(d07_tick(&pool, &scope, 6, &changed_memory))
-                .expect("new Memory version");
-            let new_memory_jobs = d07_jobs(&mut handle);
-            assert_eq!(
-                new_memory_jobs.len(),
-                3,
-                "a changed Memory version admits one new job"
-            );
-            let memory_job = new_memory_jobs
-                .iter()
-                .find(|row| !new_source_jobs.contains(row))
-                .unwrap();
-            assert_eq!(
-                memory_job.2["input_version_set_hash"],
-                source_job.2["input_version_set_hash"]
-            );
-            assert_ne!(
-                memory_job.2["input_memory_version"],
-                source_job.2["input_memory_version"]
-            );
-        },
+                &[&handle.tenant_id, &handle.memory_id],
+            )
+            .expect("advance this fixture's Memory version"),
+        1
+    );
+    let changed_memory = runtime.block_on(d07_replay_census(scope, changing, "second"));
+    runtime
+        .block_on(d07_tick(pool, scope, 6, &changed_memory))
+        .expect("new Memory version");
+    let new_memory_jobs = d07_jobs(handle);
+    assert_eq!(
+        new_memory_jobs.len(),
+        3,
+        "a changed Memory version admits one new job"
+    );
+    let memory_job = new_memory_jobs
+        .iter()
+        .find(|row| !new_source_jobs.contains(row))
+        .unwrap();
+    assert_eq!(
+        memory_job.2["input_version_set_hash"],
+        source_job.2["input_version_set_hash"]
+    );
+    assert_ne!(
+        memory_job.2["input_memory_version"],
+        source_job.2["input_memory_version"]
     );
 }
 
