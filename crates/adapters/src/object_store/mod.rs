@@ -7,13 +7,6 @@
 //!   grammar plus a mandatory trailing `/` and matches whole segments only; `temp_prefix` is the one constructor of
 //!   `tmp/<tenant>/<session>/`; a malformed key or prefix is an InvalidInput io error before any store is touched]
 //! Spec: Baseline §29; §78.2; ADR-0115
-//!
-//! ADR-0115 D-A keeps the original and every derived item of an upload session under one temp prefix of the fs
-//! implementation ([`fs::FsObjectStore`], D12); `delete_prefix` is how that prefix is purged. Keys and prefixes are
-//! parsed types, never raw strings (§78.2), so a path-escaping or ambiguous name cannot reach an implementation.
-//! Parse failures are `std::io::Error` of kind `InvalidInput`: this port has no `ErrorCode` return (the fs impl's error
-//! is `io::Error`), and §52 forbids a third error enum. Write-once is not a property of this port; it is the future
-//! WORM adapter's job (`adapters::audit_sink`).
 
 use std::io;
 
@@ -21,19 +14,14 @@ use uuid::Uuid;
 
 pub mod fs;
 
-/// Longest key in bytes, the S3 key limit, so a later S3 impl never rejects a key this module accepted.
+// The S3 key limit keeps accepted keys portable across adapters (ADR-0115 D12).
 const MAX_KEY_BYTES: usize = 1024;
-/// Longest single segment in bytes.
 const MAX_SEGMENT_BYTES: usize = 128;
 
-/// A validated object key: `/`-separated segments, each 1-128 chars of `[A-Za-z0-9._-]` starting alphanumeric, at most
-/// 1024 bytes in all (§78.2). `.`, `..`, dot-files, empty segments, a leading or trailing `/`, backslash and NUL are
-/// unrepresentable. Ordering is byte order of the key text, the order `list_prefix` returns.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ObjectKey(String);
 
 impl ObjectKey {
-    /// Parses `raw`; `InvalidInput` when it breaks the key grammar.
     pub fn parse(raw: &str) -> io::Result<Self> {
         if is_path(raw) {
             Ok(Self(raw.to_owned()))
@@ -42,19 +30,15 @@ impl ObjectKey {
         }
     }
 
-    /// The key text, as recorded in `AuditBatch::exported_object` and in locators.
     pub fn as_str(&self) -> &str {
         &self.0
     }
 }
 
-/// A validated key prefix: the key grammar plus a mandatory trailing `/`. It matches whole segments only, so
-/// `tmp/t/s1/` never matches `tmp/t/s10/x`. There is no empty prefix: no operation can address a whole store.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ObjectPrefix(String);
 
 impl ObjectPrefix {
-    /// Parses `raw`; `InvalidInput` when it breaks the key grammar or lacks the trailing `/`.
     pub fn parse(raw: &str) -> io::Result<Self> {
         match raw.strip_suffix('/') {
             Some(body) if is_path(body) => Ok(Self(raw.to_owned())),
@@ -62,21 +46,17 @@ impl ObjectPrefix {
         }
     }
 
-    /// The prefix text, always ending in `/`.
     pub fn as_str(&self) -> &str {
         &self.0
     }
 }
 
-/// What `head` reports about an object. Length only: anything more is a later card's contract change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ObjectMeta {
-    /// Object size in bytes.
     pub len: u64,
 }
 
-/// The temp prefix `tmp/<tenant>/<session>/` that holds an upload session's original and every derived item
-/// (ADR-0115 D-A, module note D1). The one constructor of this shape; uuids are hyphenated lower-case.
+/// Groups an upload's original and derived objects under one purgeable prefix (ADR-0115 D-A).
 pub fn temp_prefix(tenant_id: Uuid, session_id: Uuid) -> ObjectPrefix {
     ObjectPrefix(format!(
         "tmp/{}/{}/",
@@ -85,33 +65,26 @@ pub fn temp_prefix(tenant_id: Uuid, session_id: Uuid) -> ObjectPrefix {
     ))
 }
 
-/// Byte-store port (C-M17-2): the fs impl serves the single-node temp store, an S3 impl is deferred (D12).
-///
-/// Contract every implementation meets (`crates/adapters/tests/object_store_contract.rs`, G-M17-8): `put` creates or
-/// replaces and is atomic to readers; `get` and `head` of a missing key are `Ok(None)`; `delete` of a missing key is
-/// `Ok(())`; `delete_prefix` removes every object at any depth and returns the count, a missing prefix being `Ok(0)`;
-/// `list_prefix` returns every key at any depth, sorted, matching whole segments.
-// ponytail: sync std::fs port; async callers use spawn_blocking; upgrade = async port when the S3 impl lands (D12)
+/// Object storage contract covered by `object_store_contract.rs` (G-M17-8).
 pub trait ObjectStore {
-    /// Adapter-defined failure (the fs impl uses `std::io::Error`).
     type Error: std::error::Error;
 
-    /// Creates or replaces the object at `key`; a concurrent reader sees the old bytes or the new, never a mix.
+    /// Readers see complete objects during replacement (ADR-0115 D12, [`fs::FsObjectStore`]).
     fn put(&self, key: &ObjectKey, bytes: &[u8]) -> Result<(), Self::Error>;
 
-    /// The bytes at `key`, `None` when there is no such object.
+    /// A missing key returns `Ok(None)` (`case_missing`).
     fn get(&self, key: &ObjectKey) -> Result<Option<Vec<u8>>, Self::Error>;
 
-    /// The size of the object at `key`, `None` when there is no such object.
+    /// A missing key returns `Ok(None)` (`case_missing`).
     fn head(&self, key: &ObjectKey) -> Result<Option<ObjectMeta>, Self::Error>;
 
-    /// Removes the object at `key`; a missing key is `Ok(())`.
+    /// A missing key is a successful delete (`case_delete_idempotent`).
     fn delete(&self, key: &ObjectKey) -> Result<(), Self::Error>;
 
-    /// Removes every object at any depth under `prefix` and returns how many; a missing prefix is `Ok(0)`.
+    /// Includes nested keys and returns zero for a missing prefix (`case_delete_prefix_at_depth`).
     fn delete_prefix(&self, prefix: &ObjectPrefix) -> Result<u64, Self::Error>;
 
-    /// Every key at any depth under `prefix`, sorted; empty for a missing prefix.
+    /// Includes nested keys in byte order (`case_list_prefix_sorted_at_depth`).
     fn list_prefix(&self, prefix: &ObjectPrefix) -> Result<Vec<ObjectKey>, Self::Error>;
 }
 

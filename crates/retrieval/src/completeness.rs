@@ -7,57 +7,12 @@
 //!   is the only projection-lag comparison (ADR-0057 D-D/D-E); wire_labels supplies the final observer's closed labels]
 //! Spec: §22.4; §22.5; §59; §41.2; §25.3; §78.2; ADR-0057; ADR-0061 D-A; ADR-0061 D-C
 //!
-//! `classify()` is the sole constructor of [`CompletenessClass`]; final outcome emission is
-//! the sole increment point of `retrieval_completeness_total{class,reason}` (§22.5, §41.2).
-//! Its
-//! parameters are `planner_output` / `lane_status` / `census_result` / `ledger` /
-//! `mandatory_missing` / `lag_threshold` — §22.5's four plus the §25.3 Mandatory shortfall added by
-//! card 22c's review (an unmet obligation moves `completeness`, see
-//! [`CannotEstablishReason::MandatoryNotSatisfied`]) and the §22.4 projection-lag threshold
-//! (ADR-0057 D-E, which closes ADR-0047's parameter-count debt); this module reuses [`crate::planner::PlannerDecision`] for
-//! `planner_output` and [`crate::envelope::LaneStatus`] for `lane_status` rather than
-//! inventing second representations of either — only `CensusResult` is minted here, because
-//! no Authority-census type exists anywhere in the workspace yet (see its own doc for scope).
-//!
-//! Note: the exhaustiveness test at the bottom of this file pins variant *count and shape*,
-//! not the verbatim wire name of each variant. Verbatim string pinning is deferred to the
-//! §78.2 DB↔Rust contract-test card, not covered here.
-//!
-//! Spec adjudications (recorded here so a later wave does not flip them back):
-//! 1. Visibility: §59's code block writes `pub enum CompletenessClass`; §22.5 freezes it as
-//!    private, produced only by the sole constructor `classify()`. §22 is the home chapter
-//!    for the Completeness Contract, so per CLAUDE.md ("on conflict with spec, the spec's own
-//!    home chapter wins") §22.5 wins — `CompletenessClass` is `pub(crate)` here.
-//!    `FreshnessClass` has no such rule (§21.5 imposes no privacy constraint) and stays `pub`.
-//! 2. Shape: §22.5 freezes `CannotEstablish` as `CannotEstablish { reason: "ledger_not_closed" }`
-//!    — a reason field. §78.2 bans stringly-typed domain, so `reason` here is a closed enum
-//!    ([`CannotEstablishReason`]), not a loose `&'static str`.
-//! 3. G80-6 witness reachability: `classify()` must stay `pub(crate)` (adjudication 1), but
-//!    §80.1 G80-6's component witness harness runs from `crates/testkit` — a different crate —
-//!    and can only call `pub` entry points. [`classify_for_witness`] calls `classify()` verbatim
-//!    and returns only its wire label pair, never the `CompletenessClass` value (a `pub` fn
-//!    cannot name a `pub(crate)` return type anyway). It is label-only: the actual final metric
-//!    remains reachable solely through `envelope_outcome_block` after full Envelope validation.
-//! 4. `PlannerDecision::Class(_)` (every §20 wire class except `DirectGet`/`Enumerate`,
-//!    including `State` — §22.2 FACET_COMPLETE's natural source) maps to `SemanticBounded`,
-//!    not `FacetComplete`: the signature carries no `covered_facets` /
-//!    `required_facets` count, so claiming `FacetComplete` here would be an unproven
-//!    completeness claim (§22.0's "no verbal EXACT claim" invariant, generalized).
-//!    `FacetComplete` stays a real, constructible variant (exercised directly by this file's
-//!    own exhaustiveness test) — just not reachable through `classify()` until a later wave
-//!    threads facet-coverage counts into the signature.
-// ponytail: adjudication 4's gap — `classify()` never emits `FacetComplete` today. Upgrade
-// path: add a facet-coverage input (covered/required counts) to `classify()`'s signature and
-// give `PlannerDecision::Class(QueryClass::State)` its own arm once that lands.
+//! §22.5 reserves final completeness metric increments for validated envelope outcome assembly.
 
 use std::fmt;
 use std::time::Duration;
 
-/// Ledger's six fields (§22.5): produced by `ledger::close(repo, stream_key)` taking three
-/// independent reads (`stream_log_agg` / `count_open_gaps` / `contiguous_done_prefix`) and
-/// judging A1 on the spot. Callers cannot reach the fields, nor assemble a
-/// `LedgerClosure::Closed` themselves — that variant belongs to `ledger::close`'s output.
-/// The architecture-check for "field set is exactly these 6" is §23.1②.
+/// §22.5 requires independent ledger inputs and construction only through `ledger::close`.
 #[derive(Debug, Clone)]
 pub struct LedgerCounts {
     expected: u64,
@@ -68,32 +23,23 @@ pub struct LedgerCounts {
     pending: u64,
 }
 
-/// Completeness class, a closed set of 4 (§59; degrade direction per §22.5:
-/// `EXACT -> SemanticBounded` is not allowed — that transition does not exist in the enum).
-///
-/// `pub(crate)`: §22.5 freezes this as private, produced only by [`classify()`] — see the
-/// module-level spec-adjudication note above for why this overrides §59's `pub` code block.
+/// The §22.5 completeness contract reserves construction for [`classify`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CompletenessClass {
     /// Every fact in scope was verified present (§59).
     Exact,
-    /// Complete along every requested facet, though not exhaustively verified (§59).
-    // ponytail: not constructed by `classify()` yet (adjudication 4 above) — allow(dead_code)
-    // on this one variant only; remove once facet-coverage counts thread into the signature.
+    /// Coverage extends across each requested facet (§59).
+    // The classifier has no facet counts to establish the coverage required by §22.2.
     #[allow(dead_code)]
     FacetComplete,
-    /// Bounded by semantic/embedding recall, not a hard count (§59).
+    /// Bounds follow the semantic retrieval scope (§59).
     SemanticBounded,
-    /// Completeness could not be determined for this query (§59), with a reason (adjudication
-    /// 2 above) and never silent — a bare unit variant cannot express §22.4's "at least N, I
-    /// cannot prove this is all of it".
+    /// A failed completeness claim carries its reason alongside the known lower bound (§22.4).
     CannotEstablish { reason: CannotEstablishReason },
 }
 
 impl CompletenessClass {
-    /// §23.3 wire label pair (`class`, `reason`) — `reason` is `"none"` for every class except
-    /// `CannotEstablish`. This is the single place the counter's label strings and any future
-    /// JSON `class` string share a source, so the two cannot drift apart.
+    /// §23.3 shares these wire labels with the completeness counter.
     pub(crate) fn wire_labels(self) -> (&'static str, &'static str) {
         match self {
             Self::Exact => ("exact", "none"),
@@ -104,84 +50,32 @@ impl CompletenessClass {
     }
 }
 
-/// §22.4 `CANNOT_ESTABLISH` reason, a closed set (§78.2: no stringly-typed domain) covering
-/// exactly what `classify()`'s signature can observe: A1 broken, projection lag beyond the
-/// threshold (ADR-0057 D-E), Planner's own non-enumerable verdict, census failure, lane failure,
-/// and (card 22c) an unmet Mandatory obligation — plus the projection-side reasons only the
-/// envelope can observe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CannotEstablishReason {
-    /// A1 broken (§22.4/§23.1②): `done + open_gaps + pending != expected`.
     LedgerNotClosed,
-    /// §20.2 rule 4 / §22.4 "谓词不可枚举": the Planner itself returned `CannotEstablish` —
-    /// never re-classified as `SemanticBounded` (§20.2/§22.5 frozen).
+    /// A non-enumerable planner verdict stays `CannotEstablish` (§20.2 / §22.5).
     PredicateNotEnumerable,
-    /// §22.4 trigger 4: Authority census failed, or could not define an enumerable universe.
     CensusFailed,
-    /// §22.4 "lane 故障".
     LaneFailed,
-    /// §23.1②: A1 held but the Qdrant `visible` count could not be taken at all — a projection-
-    /// side cannot-establish `classify()`'s own signature (no `visible` input)
-    /// cannot see; only [`crate::envelope::assemble_completeness_class`] can observe it.
-    // ponytail: only constructed from that fn's own `#[cfg(test)]` callers today — no
-    // `application`-layer caller exists yet to assemble a full envelope in production (out of
-    // this crate's scope, see `envelope.rs`'s own module doc). `allow(dead_code)` on this one
-    // variant, same precedent as `CompletenessClass::FacetComplete` above; remove once a real
-    // caller reaches `assemble_completeness_class`.
+    // §23.1② A2 observes Qdrant visibility at envelope assembly.
     #[allow(dead_code)]
     IndexCountUnavailable,
-    /// §23.1② (ADR-0057 D-A): A2's `>` side exceeded `points_in_flight + points_unsettled` —
-    /// index holds points no ticket accounts for, untrustworthy on both sides. The label keeps
-    /// its pre-ADR-0057 spelling for wire stability. Same "projection-side, not visible to
-    /// `classify()`'s signature" reasoning, and the same test-only-caller ceiling, as
-    /// [`Self::IndexCountUnavailable`].
+    // ADR-0057 D-A keeps the existing wire label for A2 overcount at envelope assembly.
     #[allow(dead_code)]
     A2OvershootBeyondPending,
-    /// §25.5：Mandatory Context 自身超过硬上限。
-    ///
-    /// **这是唯一允许的结果**——§25.5 原文「禁止静默截掉后半段并仍声称 complete」。
-    /// 产出它的是 `domain::context::ContextBudget::reserve` 的 `Err` 臂，而
-    /// `MandatoryOverflow` 里**没有任何可返回的 Context**：截断不是不该做的操作，
-    /// 是那个臂里没有那个值可以返回。
+    /// §25.5 mandates `cannot_establish` when mandatory context alone exceeds the cap.
     MandatoryContextOverflow,
-    /// A required pipeline count is unavailable in the declared universe.
     CountUnknown,
-    /// Pipeline count blocks cannot be compared because their universes differ.
     CountScopeMismatch,
-    /// Known pipeline counts in one universe disagree.
     PipelineCountMismatch,
-    /// §22.4 / §25.3 (card 22c review debt): the Mandatory lane finished, but it did not
-    /// return everything it was obliged to return — `handoff.counts.mandatory_missing > 0`.
-    ///
-    /// An unmet **obligation** is not a weaker answer, it is an unestablished one: the caller
-    /// asked for context that §25.4 says must be present, and some of it is not. Before this
-    /// variant existed the shortfall was reported only as a number inside the handoff counts
-    /// while `completeness.class` still said `semantic_bounded` — i.e. the envelope claimed a
-    /// bounded-but-sound answer over a context it knew was short. §25.5 already refuses to
-    /// silently truncate Mandatory ([`Self::MandatoryContextOverflow`]); this is the same
-    /// refusal for the "lane ran and came back short" shape, which overflow cannot express.
+    /// §22.4 / §25.3: an unmet Mandatory obligation prevents a completeness claim.
     MandatoryNotSatisfied,
-    /// ADR-0053 D-E: the family's ledger key is initialised but no version of the family
-    /// serves yet (the onboarding PROVISIONING window, or a LEGACY pair never activated) —
-    /// the semantic lane has no index face to read. Produced only by
-    /// [`crate::envelope::no_serving_projection_envelope`] (recall/context, the optional
-    /// lanes); never mapped to get → NOT_FOUND or enumerate → a complete empty set.
+    /// Recall/context lacks a serving projection during provisioning or before legacy activation (ADR-0053 D-E).
     NoServingProjection,
-    /// §22.4 "projection lag 超过门槛" (ADR-0057 D-E): the oldest pending ticket of the stream is
-    /// older than the configured threshold — writes exist that the index does not reflect yet,
-    /// so the true count is not known. Same projection-side family as [`Self::LedgerNotClosed`].
     ProjectionLag,
 }
 
-/// §25.5 的唯一映射：Mandatory Context 溢出 ⇒ `cannot_establish`。
-///
-/// 「mandatory overflow 只能 `cannot_establish`，不能静默截断」这句话在类型上的落点。
-/// 收 [`humaux_domain::context::budget_views::MandatoryOverflow`] 而不是收一个 bool：那个类型只可能来自
-/// `ContextBudget::reserve` 的 `Err` 臂，所以**造不出一个"假装溢出"的调用**；而它里面
-/// 没有任何可返回的 Context，所以调用方在这条路径上也拿不到"截断后的前半段"。
-///
-/// 返回 [`CompletenessClass`] 而不是直接返回 reason：§25.5 要的是 class **和** reason
-/// 一起变，分开返回就给了「reason 记了但 class 还是 exact」这条静默通道。
+/// §25.5 maps mandatory overflow to `cannot_establish` with its reason and no partial context.
 #[must_use]
 pub(crate) const fn overflow_class(
     _overflow: &humaux_domain::context::budget_views::MandatoryOverflow,
@@ -211,23 +105,7 @@ impl CannotEstablishReason {
     }
 }
 
-/// §22.1 EXACT enumeration readout — the six-field structured block behind "必须结构化枚举".
-///
-/// Fields are private and [`ExactEnumeration::new`] is the sole constructor so the two §22.1
-/// derivation disciplines cannot be hand-picked around:
-///
-/// - `coverage` / `truncated` are **derived** accessors, not stored fields — the same
-///   "derived, not hand-picked" rule [`crate::envelope::RetrievalBlock`] applies to its own
-///   `truncated == (candidate_count > returned)` (§23.3). A stored `coverage` field would be
-///   a second representation of `returned / total` that only stays honest by discipline.
-/// - `new` rejects `returned + excluded_secret > total`: a readout claiming to have returned
-///   (or excluded) more rows than its own denominator holds is exactly the 分母内生 shape
-///   §22.1 forbids ("禁止用召回条数冒充 `total` —— 那是分母内生，永远得 1.0"). The reverse
-///   direction (`returned + excluded_secret < total`) is legal — that is what `truncated`
-///   reports.
-/// - `new` rejects a blank `predicate_id`: §22.0 freezes "`class=exact` 而 `predicate_id=null`
-///   是不变量违反" — an enumeration with no predicate id could never legally reach the wire,
-///   so it cannot be minted at all.
+/// §22.1 uses the authority count as the denominator and §22.0 requires predicate identity for EXACT.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExactEnumeration {
     predicate_id: String,
@@ -236,8 +114,7 @@ pub struct ExactEnumeration {
     excluded_secret: u64,
 }
 
-/// [`ExactEnumeration::new`] rejection — a §50-style construction-time fault (garbage readout
-/// refused at the door), not a §52 runtime `ErrorCode`.
+/// A construction-time fault (§50), outside the runtime `ErrorCode` set (§52).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExactEnumerationError(pub String);
 
@@ -250,7 +127,6 @@ impl fmt::Display for ExactEnumerationError {
 impl std::error::Error for ExactEnumerationError {}
 
 impl ExactEnumeration {
-    /// Sole constructor (see the type doc for the two invariants it enforces).
     pub fn new(
         predicate_id: impl Into<String>,
         total: u64,
@@ -294,14 +170,12 @@ impl ExactEnumeration {
         self.excluded_secret
     }
 
-    /// §22.1 `coverage` = `returned / total`, derived on read. `excluded_secret > 0` deducts
-    /// coverage by construction (the excluded rows stay in `total`, are absent from
-    /// `returned`) — "不许静默少给". Empty universe (`total == 0`) is vacuously complete.
+    /// §22.1 keeps secret rows in the denominator and treats an empty universe as complete.
     pub fn coverage(&self) -> f64 {
         if self.total == 0 {
             1.0
         } else {
-            // Precision note: exact only up to 2^53 rows, far beyond any real enumeration.
+            // §22.1 uses a floating ratio, with exact integer conversion through 2^53.
             #[allow(clippy::cast_precision_loss)]
             {
                 self.returned as f64 / self.total as f64
@@ -309,28 +183,12 @@ impl ExactEnumeration {
         }
     }
 
-    /// §22.1 `truncated`: rows that are neither returned nor accounted for as
-    /// `excluded_secret` — i.e. a caller-side cap cut the list. Secret exclusion alone does
-    /// NOT set this: those rows are named by `excluded_secret`, not silently dropped.
+    /// Only rows unaccounted for after explicit secret exclusions make this truncated (§22.1).
     pub fn truncated(&self) -> bool {
         self.returned + self.excluded_secret < self.total
     }
 }
 
-/// Readout `classify()` needs from Authority census (§22.4 trigger 4: "Authority
-/// census 本身失败或当前授权策略明确排除了一部分权威行且无法定义可枚举的 authorized
-/// universe"), now also the carrier of the §22.1 enumeration block when the census actually
-/// enumerated (T8 census wiring — the previous `pub ok: bool` placeholder let any caller
-/// claim a passing census without handing over what it counted).
-///
-/// Fields are private; the three constructors below are the closed set of shapes:
-/// `enumerated` (EXACT path — ok, with the §22.1 block), `ok_without_enumeration` (semantic
-/// path — census passed, nothing to enumerate), `failed`. The fourth combination (failed but
-/// carrying an enumeration) is unconstructible.
-///
-/// `pub`: `adapters` is this type's constructor (`exact_census`), same crate-boundary
-/// reasoning as `ledger::LedgerReads` below, and the G80-6 witness (adjudication 3) must be
-/// able to build one from `crates/testkit`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CensusResult {
     ok: bool,
@@ -338,8 +196,6 @@ pub struct CensusResult {
 }
 
 impl CensusResult {
-    /// Census ran and enumerated: the EXACT path (§22.1). The only way to attach an
-    /// enumeration — and it is inseparable from `ok`.
     pub fn enumerated(enumeration: ExactEnumeration) -> Self {
         Self {
             ok: true,
@@ -347,8 +203,7 @@ impl CensusResult {
         }
     }
 
-    /// Census passed with nothing to enumerate: the semantic path, where no §22.1 universe
-    /// was requested (a `SemanticBounded` answer never carries an enumeration block).
+    /// Semantic results carry no §22.1 enumeration block.
     pub fn ok_without_enumeration() -> Self {
         Self {
             ok: true,
@@ -356,7 +211,6 @@ impl CensusResult {
         }
     }
 
-    /// §22.4 trigger 4: census failed ⇒ `classify()` yields `CannotEstablish/CensusFailed`.
     pub fn failed() -> Self {
         Self {
             ok: false,
@@ -373,71 +227,42 @@ impl CensusResult {
     }
 }
 
-/// Freshness class, a closed set of 4 (§59).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FreshnessClass {
-    /// Within the fresh window (§59).
     Fresh,
-    /// Past fresh but not yet stale (§59).
     Aging,
-    /// Past the staleness threshold (§59).
     Stale,
-    /// Freshness could not be determined (§59).
     Unknown,
 }
 
-// ============================================================================
-// §22.5 — `ledger::close`: the sole constructor of `LedgerCounts` / `LedgerClosure`.
-// ============================================================================
-
-/// §22.4/§22.5 "ledger closed" outcome. Both variants still carry the six counts — a
-/// `Broken` ledger must still report what it saw (§22.4: `CANNOT_ESTABLISH` needs "at least N,
-/// I cannot prove this is all of it", not silence).
-///
-/// `pub`, unlike `LedgerCounts`/`CompletenessClass`: this is the opaque handle `adapters`
-/// passes across the crate boundary (obtained from [`ledger::close`], consumed by
-/// [`crate::envelope::build_projection_block`] and by [`classify`]) — its own two variants
-/// carry `LedgerCounts` by value, but `LedgerCounts`'s *fields* stay unreachable from outside
-/// this module (private + no external constructor), so exposing this enum does not reopen the
-/// sole-construction-point guarantee `ledger::close` exists to hold.
-///
-/// Each variant also carries the A2 point reading ([`ledger::ProjectionReads`], ADR-0057 D-A),
-/// read in the same snapshot as the six ticket counts; A1 never looks at it.
+/// Keep counts from the shared A1/A2 snapshot even when A1 breaks (§22.4, ADR-0057 D-A).
 #[derive(Debug, Clone)]
 pub enum LedgerClosure {
-    /// A1 held.
     Closed(LedgerCounts, ledger::ProjectionReads),
-    /// A1 broken.
     Broken(LedgerCounts, ledger::ProjectionReads),
 }
 
 impl LedgerClosure {
-    /// A1 (§23.1②): `true` iff `done + open_gaps + pending == expected` held.
     pub fn is_closed(&self) -> bool {
         matches!(self, Self::Closed(..))
     }
 
-    /// The six counts either way — a `Broken` closure is still required to report its known
-    /// lower bound (§22.4), never to withhold the numbers it did manage to read.
+    /// §22.4 requires the observed lower bound even when closure fails.
     pub fn counts(&self) -> &LedgerCounts {
         match self {
             Self::Closed(c, _) | Self::Broken(c, _) => c,
         }
     }
 
-    /// §23.1② A2's PostgreSQL side in the point unit (ADR-0057 D-A) — tickets stay A1's unit.
     pub fn points(&self) -> &ledger::ProjectionReads {
         match self {
             Self::Closed(_, p) | Self::Broken(_, p) => p,
         }
     }
 
-    /// §22.4 / §52.2 projection lag (ADR-0057 D-D): the oldest pending ticket of this stream is
-    /// strictly older than `threshold`. Nothing pending ⇒ never lagging.
+    /// ADR-0057 D-D treats an age equal to the threshold as within bounds.
     pub fn lagging(&self, threshold: Duration) -> bool {
-        // ADR-0057 D-D: the only lag comparison in the workspace; strict `>` so an age equal to
-        // the threshold is still within it.
         self.points()
             .oldest_pending_age_secs
             .is_some_and(|age| Duration::from_secs(age) > threshold)
@@ -445,14 +270,6 @@ impl LedgerClosure {
 }
 
 impl LedgerCounts {
-    // Read-only accessors, not `pub` fields: making the fields themselves `pub` (even just
-    // `pub(crate)`) would let any caller write a `LedgerCounts { .. }` struct literal, which
-    // is exactly the second construction point §22.5's "sole constructor" invariant (and its
-    // architecture-check, §23.1②) exists to forbid. Fields stay fully private (module +
-    // descendants only, i.e. `ledger::close` below) even though the *struct* itself is `pub`
-    // (needed so `LedgerClosure` — which cross-crate callers must be able to name — can hold
-    // one without tripping rustc's `private_interfaces` lint); every reader, in this crate or
-    // out, goes through these getters.
     pub fn expected(&self) -> u64 {
         self.expected
     }
@@ -473,83 +290,45 @@ impl LedgerCounts {
     }
 }
 
-/// §22.5's sole constructor of [`LedgerCounts`]/[`LedgerClosure`] — nested as a descendant
-/// module of `completeness` precisely so it (and only it) can see `LedgerCounts`'s private
-/// fields and legally write the one `LedgerCounts { .. }` struct literal in the workspace.
-/// `pub`: `adapters` (a later task, out of this crate) is the eventual caller that has
-/// actually run the independent PostgreSQL reads and needs to hand them in.
+/// §22.5 confines closure construction to this module while adapters perform the database reads.
 pub mod ledger {
     use super::{LedgerClosure, LedgerCounts};
 
-    /// The independently-fetched raw counts [`close`] judges A1 over. A plain, freely
-    /// constructible struct — same split `projection::stream::advance_prefix` already uses
-    /// (`StreamLedgerSnapshot` is a bare pub struct; the *judged output* is what stays
-    /// guarded). The actual PostgreSQL round trips (`stream_checkpoints.issued_highwater` /
-    /// `stream_log` state-filtered counts / the `processing_gaps` view, each a separate query
-    /// under one `SET LOCAL humaux.tenant_id`-scoped transaction) are `adapters`-layer work —
-    /// this crate holds no SQL (§3/§78.3, matching `projection::stream`'s own module doc) and
-    /// only judges the identity over numbers a caller already read independently.
+    /// §22.5 requires independent tenant-scoped PostgreSQL reads from one transaction.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
     pub struct LedgerReads {
-        /// `projection.stream_checkpoints.issued_highwater` — §23.1② table's
-        /// `projection.expected` (not `evidence.expected`, a different quantity, §23.1②).
+        /// `projection.stream_checkpoints.issued_highwater` is projection expected (§23.1②).
         pub expected: u64,
-        /// `count(state IN ('DONE','SKIPPED_BY_POLICY','TOMBSTONED','RETIRED_FAILED'))` — the
-        /// §15.2 SETTLED_OK union as 0167 widened it, not decomposed (§23.3 worked example:
-        /// `done 95 = 90 DONE + 3 TOMBSTONED + 2 SKIPPED_BY_POLICY`).
+        /// Count the complete `SETTLED_OK` union (§15.2, migration 0167).
         pub done: u64,
-        /// `count(state = 'TOMBSTONED')` — a subset already counted inside `done` above, also
-        /// reported standalone: §23.1②'s A2 and the `visible` overlay both need it on its own.
+        /// Tombstones already count as done and are reported separately for A2 (§23.1②).
         pub deleted: u64,
-        /// `count(state IN ('SKIPPED_BY_POLICY','RETIRED_FAILED'))` — subset of `done`,
-        /// reported standalone so A2 can credit it on its own left-hand term without it
-        /// inflating the denominator (§23.1②: "计入 A2 左边、不进分母"). 0167's audited
-        /// retirement joins this term rather than `deleted`: it is settled and can never become
-        /// visible (so A2 needs it here), but it is not a §37 deletion (so it must not leave the
-        /// denominator, and it has no bytes for the §65 purge job to chase).
+        /// Policy skips and audited retirements count as done and on A2's left, with the denominator unchanged (§23.1②, migration 0167).
         pub skipped: u64,
-        /// `count(*)` from the `projection.processing_gaps` view (`FAILED | LOST`, §15.1).
+        /// Count `FAILED` and `LOST` via `projection.processing_gaps` (§15.1).
         pub open_gaps: u64,
-        /// `count(state IN ('ISSUED','PROCESSING','WAITING_KEY','RETRY_WAIT'))`.
+        /// Count `ISSUED`, `PROCESSING`, `WAITING_KEY` and `RETRY_WAIT` (§15.1).
         pub pending: u64,
     }
 
-    /// §23.1② A2's PostgreSQL side, counted in memory points (ADR-0057 D-A/D-L): the four
-    /// readings `projection.stream_point_ledger` returns over the memories the stream's tickets
-    /// reach, under the caller's §6.1 visibility (the same predicate the Qdrant `visible` count
-    /// applies). Plain and freely constructible, like [`LedgerReads`]: only the judged
-    /// [`LedgerClosure`] is guarded.
+    /// A2 uses memory points from `projection.stream_point_ledger` under the same visibility predicate as Qdrant (ADR-0057 D-A/D-L, §6.1).
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
     pub struct ProjectionReads {
-        /// Live, indexable, not tombstoned — the universe that should eventually be visible;
-        /// the `completeness_ratio` denominator.
+        /// Live indexable points form the completeness ratio denominator (ADR-0057 D-A).
         pub points_expected: u64,
-        /// The above with no pending ticket and the latest ticket `DONE` — must be visible now
-        /// (A2's lower bound).
+        /// Points with no pending ticket and latest `DONE` form A2's visible lower bound (ADR-0057 D-A).
         pub points_settled: u64,
-        /// Not tombstoned with a pending ticket — may hold 0 or 1 point right now.
+        /// A pending ticket permits zero or one point to be visible (ADR-0057 D-A).
         pub points_in_flight: u64,
-        /// Not tombstoned, nothing pending, latest ticket `FAILED`/`LOST`/`RETIRED_FAILED` —
-        /// may hold 0 or 1 point until a later ticket acts on the memory (W5).
+        /// Latest `FAILED`, `LOST` or `RETIRED_FAILED` with no pending ticket permits zero or one visible point (ADR-0057 D-L).
         pub points_unsettled: u64,
-        /// ADR-0068 D-I: chunked notes that may still show a legacy point — a live legacy binding, or a retired one
-        /// while the note's latest ticket is not settled `DONE` (the completion step retires, deletes, then
-        /// settles). 0 or 1 point each, neither expected nor missing: it widens A2's closed band by exactly this
-        /// term and is kept out of the ratio.
+        /// Live legacy bindings and retired bindings before `DONE` widen the A2 band without changing the ratio (ADR-0068 D-I).
         pub points_retiring: u64,
-        /// ADR-0057 D-D: age in whole seconds (DB clock) of the stream's oldest
-        /// `ISSUED`/`PROCESSING`/`RETRY_WAIT` ticket, read in the same snapshot; `None` when
-        /// nothing is pending. Judged only by [`LedgerClosure::lagging`].
+        /// Whole seconds from the database clock for the oldest `ISSUED`, `PROCESSING` or `RETRY_WAIT` ticket in the snapshot (ADR-0057 D-D).
         pub oldest_pending_age_secs: Option<u64>,
     }
 
-    /// §22.5 `ledger::close`: judges §23.1② A1 (`done + open_gaps + pending == expected`) and
-    /// returns `Broken` — never panics, never silently clamps — when it does not hold. Does
-    /// **not** judge A2 (§22.4/§23.1②: "A2 只能在 envelope 层求值", `ledger::close` 不判 A2") —
-    /// this function has no `visible` input at all, by construction, so A2 cannot be judged
-    /// here even by accident. `retrieval_completeness_total{class,reason}`'s single increment
-    /// point (§22.5) lives in final Envelope outcome assembly, not here. `projection` (the A2
-    /// point reading, ADR-0057 D-A) rides along unjudged for the envelope's A2.
+    /// A2 belongs to the envelope because it needs the index visibility count (§22.5 / §23.1②).
     pub fn close(reads: LedgerReads, projection: ProjectionReads) -> LedgerClosure {
         let counts = LedgerCounts {
             expected: reads.expected,
@@ -559,8 +338,6 @@ pub mod ledger {
             open_gaps: reads.open_gaps,
             pending: reads.pending,
         };
-        // §22.5「A1 的算式全库只此一处」：算式在 `humaux_domain::ledger::a1_holds`，本处只做
-        // 三次独立取数与 fail-closed 分流（§78.3：domain 不碰 repo，取数留在这里）。
         if humaux_domain::ledger::a1_holds(
             reads.expected,
             reads.done,
@@ -595,8 +372,6 @@ pub mod ledger {
             assert_eq!(closure.counts().deleted(), 10);
         }
 
-        /// §22.4: `done + open_gaps + pending != expected` ⇒ `Broken`, still carrying the
-        /// counts it read (the "known lower bound" `CANNOT_ESTABLISH` must report).
         #[test]
         fn close_reports_broken_when_a1_identity_breaks() {
             let closure = close(
@@ -614,8 +389,7 @@ pub mod ledger {
             assert_eq!(closure.counts().done(), 90);
         }
 
-        /// §23.3 worked example verbatim: `95 + 1 + 2 == 98` ⇒ closed, and `done` stays the
-        /// union (95), not decomposed by this function.
+        /// §23.3's worked example uses the complete `done` union.
         #[test]
         fn close_matches_23_3_worked_example() {
             let closure = close(
@@ -669,23 +443,7 @@ pub(crate) fn take_requests_trace() -> Vec<(&'static str, &'static str)> {
     REQUESTS_TRACE.with(|trace| std::mem::take(&mut *trace.borrow_mut()))
 }
 
-// ============================================================================
-// §22.5 — `classify()`: the sole constructor of `CompletenessClass`.
-// ============================================================================
-
-/// §22.5's sole pure constructor of [`CompletenessClass`]. Final outcome assembly records the
-/// resulting class only after all later gates have passed.
-///
-/// Match order is the frozen degrade-direction table (§22.5): ledger closure is checked
-/// *before* `planner_output` is read at all — a broken ledger blocks every class, EXACT
-/// included (§22.4). Projection lag beyond `lag_threshold` comes right after it (ADR-0057 D-E:
-/// both say "the true count is not known" on the projection side). Census failure and lane failure are checked next (§22.4's other two
-/// `CANNOT_ESTABLISH` triggers this signature can observe), then `planner_output` decides
-/// between `Exact` (a `DirectGet`/`Enumerate` decision — both are fully-defined, enumerable
-/// sets) and the fallback `SemanticBounded` for everything else (adjudication 4 in this
-/// module's doc: `FacetComplete` is not reachable here yet). `PlannerDecision::CannotEstablish`
-/// is never re-classified — §20.2/§22.5 freeze "不降到 SEMANTIC_BOUNDED, 直接
-/// CANNOT_ESTABLISH".
+/// §22.5 checks ledger closure before the planner, so even an EXACT predicate cannot establish completeness over a broken ledger.
 pub(crate) fn classify(
     planner_output: &crate::planner::PlannerDecision,
     lane_status: crate::envelope::LaneStatus,
@@ -702,7 +460,6 @@ pub(crate) fn classify(
             reason: CannotEstablishReason::LedgerNotClosed,
         }
     } else if ledger.lagging(lag_threshold) {
-        // §22.4 (ADR-0057 D-E): projection lag beyond the threshold — after A1, before census.
         CompletenessClass::CannotEstablish {
             reason: CannotEstablishReason::ProjectionLag,
         }
@@ -715,10 +472,6 @@ pub(crate) fn classify(
             reason: CannotEstablishReason::LaneFailed,
         }
     } else if mandatory_missing > 0 {
-        // card 22c review debt: an unmet Mandatory obligation moves `completeness`, it is not
-        // just a count in the handoff. Placed **before** the planner leg on purpose — the
-        // planner's own verdict is about the predicate, and a sound predicate over a short
-        // Mandatory context is still an answer nobody can establish.
         CompletenessClass::CannotEstablish {
             reason: CannotEstablishReason::MandatoryNotSatisfied,
         }
@@ -735,12 +488,7 @@ pub(crate) fn classify(
     }
 }
 
-/// §80.1 G80-6 crate-external witness door (adjudication 3 above). `classify()` itself stays
-/// `pub(crate)` — this is not a second constructor, it calls `classify()` verbatim and hands
-/// back only the wire label pair the real call produced, never the `CompletenessClass` value
-/// (which a `pub` fn could not name outside this crate regardless). It is deliberately
-/// label-only: a component classifier has no provenance/pipeline/context inputs and must not
-/// increment the final result metric.
+/// §80.1 G80-6 exposes component labels without recording the final metric reserved for validated envelope assembly.
 pub fn classify_for_witness(
     planner_output: &crate::planner::PlannerDecision,
     lane_status: crate::envelope::LaneStatus,
@@ -766,7 +514,6 @@ mod tests {
     use crate::request::IntentKind;
     use humaux_telemetry::metrics::{render_retrieval, retrieval_completeness_total_count};
 
-    /// Each label pair returned by the classifier has its own seeded cell in the operations recorder.
     #[test]
     fn every_class_reason_pair_has_a_metric_cell() {
         let mut seen = std::collections::BTreeSet::new();
@@ -851,7 +598,6 @@ mod tests {
         )
     }
 
-    /// Every test that is not about lag runs with a threshold no fixture's age reaches.
     const LAG: Duration = Duration::from_secs(30);
 
     fn lagging_ledger(age_secs: u64, a1_holds: bool) -> LedgerClosure {
@@ -871,9 +617,7 @@ mod tests {
         )
     }
 
-    /// ADR-0057 D-E (test 7): the oldest pending ticket older than the threshold makes the class
-    /// `cannot_establish/projection_lag`, whatever the planner would have said. Fault: delete
-    /// the lag arm in `classify()` (the `Enumerate` case falls back to `Exact`).
+    /// ADR-0057 D-E fault: deleting the lag arm lets `Enumerate` claim `Exact`.
     #[test]
     fn classify_lag_beyond_threshold_is_cannot_establish_projection_lag() {
         for decision in [
@@ -899,7 +643,6 @@ mod tests {
             );
             assert_eq!(class.wire_labels(), ("cannot_establish", "projection_lag"));
         }
-        // Lag outranks census and lane: they describe this query, lag the whole stream.
         assert_eq!(
             classify(
                 &PlannerDecision::Class(QueryClass::Semantic),
@@ -915,7 +658,7 @@ mod tests {
         );
     }
 
-    /// ADR-0057 D-E (test 8): A1 broken outranks lag. Fault: move the lag arm before A1.
+    /// ADR-0057 D-E fault: moving the lag arm ahead of A1 masks a broken ledger.
     #[test]
     fn classify_ledger_not_closed_outranks_lag() {
         let class = classify(
@@ -934,8 +677,7 @@ mod tests {
         );
     }
 
-    /// ADR-0057 D-D (test 9): an age equal to the threshold, or nothing pending, is not lag.
-    /// Fault: `>=` instead of `>` in `LedgerClosure::lagging`.
+    /// ADR-0057 D-D fault: `>=` rejects a ledger at the allowed threshold.
     #[test]
     fn classify_lag_at_or_below_threshold_is_unchanged() {
         for ledger in [
@@ -973,7 +715,7 @@ mod tests {
         )
     }
 
-    /// DOD-007 (§69) is "≠", so the over-count side must refuse too, not only the short side.
+    /// DOD-007 (§69) requires refusal for overcounts as well as undercounts.
     fn over_counted_ledger() -> LedgerClosure {
         ledger::close(
             ledger::LedgerReads {
@@ -988,8 +730,6 @@ mod tests {
         )
     }
 
-    /// §22.5's frozen first branch: a broken ledger wins even when everything else (census,
-    /// lane, planner) looks fine — read *before* `planner_output`.
     #[test]
     fn broken_ledger_yields_cannot_establish_ledger_not_closed_ahead_of_everything_else() {
         for (label, closure) in [("short", broken_ledger()), ("over", over_counted_ledger())] {
@@ -1049,13 +789,7 @@ mod tests {
         );
     }
 
-    /// card 22c review debt: an unmet Mandatory obligation moves `completeness`, and it is
-    /// read **before** the planner leg — a planner verdict that would otherwise have said
-    /// `exact` or `semantic_bounded` does not get to speak over a short Mandatory context.
-    ///
-    /// Fault injection: delete the `mandatory_missing > 0` branch in `classify()` and both
-    /// halves go red (the `Enumerate` case falls back to `Exact`, the `Class` case to
-    /// `SemanticBounded`) — which is exactly the silent shape this branch exists to stop.
+    /// §25.3 fault: deleting the shortfall check lets both exact and semantic planner results pass.
     #[test]
     fn unmet_mandatory_obligation_yields_cannot_establish_ahead_of_the_planner_leg() {
         for decision in [
@@ -1084,7 +818,6 @@ mod tests {
                 ("cannot_establish", "mandatory_not_satisfied")
             );
         }
-        // The four §22.4 triggers still win: they describe a broken run, this one a short one.
         assert_eq!(
             classify(
                 &PlannerDecision::Class(QueryClass::Semantic),
@@ -1100,8 +833,6 @@ mod tests {
         );
     }
 
-    /// §20.2/§22.5 frozen: Planner's own `CannotEstablish` is never re-classified as
-    /// `SemanticBounded`.
     #[test]
     fn planner_cannot_establish_stays_cannot_establish_not_downgraded_to_semantic() {
         let class = classify(
@@ -1150,8 +881,6 @@ mod tests {
         assert_eq!(class, CompletenessClass::Exact);
     }
 
-    /// EXACT's error path in the type only has `CannotEstablish` — the enum has no
-    /// `Exact -> SemanticBounded` transition to write by mistake (§22.5).
     #[test]
     fn class_decision_falls_back_to_semantic_bounded_never_facet_complete() {
         let class = classify(
@@ -1165,8 +894,6 @@ mod tests {
         assert_eq!(class, CompletenessClass::SemanticBounded);
     }
 
-    /// The public component witness is label-only; final result metrics require the full
-    /// Envelope path, which checks provenance, pipeline/A2, and mandatory context first.
     #[test]
     fn classify_for_witness_is_label_only() {
         assert!(take_final_record_trace().is_empty());
@@ -1187,30 +914,21 @@ mod tests {
         assert!(take_final_record_trace().is_empty());
     }
 
-    /// §22.1 derivation: `coverage` and `truncated` are read off the constructor's inputs —
-    /// secret exclusion deducts coverage *without* setting `truncated` (those rows are named
-    /// by `excluded_secret`, not silently dropped), while a caller-side cap does set it.
     #[test]
     fn exact_enumeration_derives_coverage_and_truncated() {
-        // Full enumeration — §22.1's own example numbers.
         let full = ExactEnumeration::new("rejected_decisions_v1", 17, 17, 0).unwrap();
         assert!((full.coverage() - 1.0).abs() < f64::EPSILON);
         assert!(!full.truncated());
 
-        // Secret exclusion: 15 returned + 2 excluded == 17 accounted ⇒ coverage deducted,
-        // truncated stays false.
         let secret = ExactEnumeration::new("rejected_decisions_v1", 17, 15, 2).unwrap();
         assert!((secret.coverage() - 15.0 / 17.0).abs() < f64::EPSILON);
         assert!(!secret.truncated());
         assert_eq!(secret.excluded_secret(), 2);
 
-        // Caller cap: 10 returned + 0 excluded < 17 ⇒ truncated.
         let capped = ExactEnumeration::new("rejected_decisions_v1", 17, 10, 0).unwrap();
         assert!(capped.truncated());
     }
 
-    /// §22.1 fault, executable: "禁止用召回条数冒充 `total` —— 那是分母内生" — a readout
-    /// claiming more returned+excluded rows than its own denominator cannot be minted.
     #[test]
     fn fault_recall_count_cannot_overrun_the_denominator() {
         let err = ExactEnumeration::new("rejected_decisions_v1", 10, 11, 0).unwrap_err();
@@ -1221,16 +939,12 @@ mod tests {
         assert!(ExactEnumeration::new("rejected_decisions_v1", 10, 9, 2).is_err());
     }
 
-    /// §22.0 fault, executable at the *minting* layer: an enumeration with a blank
-    /// `predicate_id` could only ever surface as `class=exact` + `predicate_id=null` — the
-    /// frozen invariant violation — so it is unconstructible.
     #[test]
     fn fault_blank_predicate_id_is_unmintable() {
         assert!(ExactEnumeration::new("", 3, 3, 0).is_err());
         assert!(ExactEnumeration::new("   ", 3, 3, 0).is_err());
     }
 
-    /// §22.1 edge: an empty universe (`total == 0`) is vacuously complete, not 0/0 = NaN.
     #[test]
     fn empty_universe_is_vacuously_complete() {
         let e = ExactEnumeration::new("rejected_decisions_v1", 0, 0, 0).unwrap();
@@ -1238,8 +952,6 @@ mod tests {
         assert!(!e.truncated());
     }
 
-    /// The placeholder `pub ok: bool` let any caller claim a passing census bare-handed; the
-    /// closed constructor set pins ok-ness to what was actually handed over.
     #[test]
     fn census_result_constructors_pin_ok_to_content() {
         let e = ExactEnumeration::new("rejected_decisions_v1", 2, 2, 0).unwrap();
@@ -1256,14 +968,10 @@ mod tests {
         assert!(CensusResult::failed().enumeration().is_none());
     }
 
-    /// T-C3 (ADR-0061 D-A/D-C): the render parses as text exposition, each family has HELP and
-    /// TYPE, its label keys are exactly the §41.2 row's, and every closed combination is seeded:
-    /// 4 intents × 4 classes and the 16 reachable (class, reason) pairs.
     #[test]
     fn render_metrics_parses_with_the_registry_label_keys_and_seeds_every_cell() {
         let mut out = String::new();
         render_retrieval(&mut out);
-        // §41.2 rows, verbatim.
         let rows: [(&str, [&str; 2], usize); 2] = [
             (
                 "humaux_retrieval_requests_total",
