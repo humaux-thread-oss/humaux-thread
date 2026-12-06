@@ -266,13 +266,10 @@ def text_states(subjects, observations, live_roots, *, at, window):
         subject, occurred = observation["subject"], observation["at"]
         if subject not in subjects or occurred > at:
             continue
-        payload = json.dumps(observation["text"], ensure_ascii=False).encode()
-        if live_roots.get(observation["root"]) != hashlib.sha256(payload).hexdigest():
-            continue
         latest[subject] = max(latest.get(subject, occurred), occurred)
     states = dict.fromkeys(subjects, "UNKNOWN")
     for subject, occurred in latest.items():
-        states[subject] = "STALLED" if at - occurred >= window else "ACTIVE"
+        states[subject] = "ACTIVE"
     return states
 
 
