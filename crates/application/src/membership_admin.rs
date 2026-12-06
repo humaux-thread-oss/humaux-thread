@@ -16,7 +16,7 @@ pub enum MembershipRequest {
     Mutate(MembershipMutation),
 }
 
-/// §77 requires explicit nonempty operator evidence because this path has no caller principal (ADR-0033 D-B).
+/// With no caller principal, §77 audit evidence must be explicit and nonempty, without §78.1 defaults (ADR-0033 D-B).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AdminAction<'a> {
     pub actor: &'a str,

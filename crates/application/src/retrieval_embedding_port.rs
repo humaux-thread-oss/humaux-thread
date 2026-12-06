@@ -14,7 +14,7 @@ use humaux_domain::identity::AuthorizationScope;
 use humaux_domain::ids::WorkspaceId;
 use uuid::Uuid;
 
-/// Trusted identity is required to register an idempotency anchor before dialing the worker (ADR-0012 §2).
+/// The peer-checked UDS call requires caller- and query-bound registration before dialing (ADR-0012 §决定2, migration 0141).
 #[derive(Debug, Clone, Copy)]
 pub struct RetrievalEmbeddingInput<'a> {
     pub authorization: &'a AuthorizationScope,
@@ -25,7 +25,7 @@ pub struct RetrievalEmbeddingInput<'a> {
     /// Opaque provenance for the call registration (§55.1).
     pub profile_fingerprint: &'a str,
     pub dimension: u32,
-    /// The worker receives raw text and seals it against the claimed registration (ADR-0012 §2).
+    /// Only raw text and routing metadata cross in the request, so the worker owns sealing and egress permits (ADR-0012 §2, ADR-0056).
     pub query: &'a str,
     pub deadline_unix_ms: i64,
 }

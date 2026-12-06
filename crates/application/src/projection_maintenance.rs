@@ -95,6 +95,7 @@ pub struct VisibleStreamCandidate<'a> {
     pub tenant: TenantId,
     /// The workspace is the `scope_id` stamped on Qdrant points (ADR-0057 D-C).
     pub workspace: WorkspaceId,
+    /// Both counts use the collection registered for this tenant's placement (§17.3).
     pub collection: &'a str,
     pub candidate_version: &'a str,
     pub candidate_tombstoned: &'a [i64],

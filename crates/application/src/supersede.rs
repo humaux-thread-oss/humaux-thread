@@ -19,6 +19,7 @@ pub fn mint_confirm_token() -> ConfirmToken {
 }
 
 /// Only the adapter's row-locked `UPDATE ... WHERE status = 'active'` arbitrates target state (ADR-0018 D-C).
+/// A successor that is no longer active uses the existing `CONFLICT` code from the §52.1 closed set (ADR-0018 D-C).
 pub fn check_pair(
     target: MemoryId,
     successor: MemoryId,
