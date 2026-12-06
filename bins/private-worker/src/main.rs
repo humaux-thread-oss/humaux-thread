@@ -56,7 +56,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use humaux_adapters::postgres::PrivateWorkerDbPool;
+use humaux_adapters::postgres::{
+    ConnectPrivateWorkerPool, PrivateWorkerDbPool, PrivateWorkerPoolConnector,
+};
 use humaux_application::distill_execution::DistillCallBudget;
 use humaux_private_worker::bootstrap::{self, InferenceRuntime};
 use humaux_private_worker::distill::{self, DistillDispatchConfig};
@@ -191,7 +193,10 @@ fn pg_dsn() -> Result<String, String> {
 }
 
 // §48.1 / ADR-0065 D-A/D-B: all process entry points share one validated ceiling.
-async fn connect_pool(dsn: &str) -> Result<PrivateWorkerDbPool, String> {
+async fn connect_pool(
+    dsn: &str,
+    connector: &impl ConnectPrivateWorkerPool,
+) -> Result<PrivateWorkerDbPool, String> {
     let raw = std::env::var("HUMAUX_PRIVATE_WORKER_PG_POOL_MAX_CONNECTIONS");
     let raw = match raw {
         Ok(value) => Some(value),
@@ -200,7 +205,8 @@ async fn connect_pool(dsn: &str) -> Result<PrivateWorkerDbPool, String> {
     };
     let settings = humaux_adapters::postgres::load_pool_settings(raw.as_deref())?;
     // dep: PostgreSQL(role_private_worker) — sized process pool; role identity checked before use
-    PrivateWorkerDbPool::connect_with(dsn, &settings)
+    connector
+        .connect(dsn, &settings)
         .await
         .map_err(|e| e.to_string())
 }
@@ -268,7 +274,7 @@ async fn probe_connection() -> ExitCode {
         }
     };
     // dep: PostgreSQL(role_private_worker) — role-scoped pool call
-    match connect_pool(&dsn).await {
+    match connect_pool(&dsn, &PrivateWorkerPoolConnector {}).await {
         Ok(_pool) => {
             println!("{BIN}: connected as role_private_worker");
             ExitCode::SUCCESS
@@ -296,7 +302,7 @@ async fn probe_connection() -> ExitCode {
 async fn readyz() -> Result<(), String> {
     let dsn = pg_dsn()?;
     // dep: PostgreSQL(role_private_worker) — role-scoped pool call
-    connect_pool(&dsn)
+    connect_pool(&dsn, &PrivateWorkerPoolConnector {})
         .await
         .map_err(|e| format!("PostgreSQL as role_private_worker ({e})"))?;
     println!("humaux-private-worker: ready db=role_private_worker");
@@ -420,11 +426,13 @@ async fn bootstrap() -> Result<Bootstrap, ModeFailure> {
     )?))?;
 
     // dep: PostgreSQL(role_private_worker) — role-scoped pool call
-    let pool = connect_pool(&dsn).await.map_err(|e| {
-        ModeFailure::runtime(format!(
-            "private worker database role connection failed: {e}"
-        ))
-    })?;
+    let pool = connect_pool(&dsn, &PrivateWorkerPoolConnector {})
+        .await
+        .map_err(|e| {
+            ModeFailure::runtime(format!(
+                "private worker database role connection failed: {e}"
+            ))
+        })?;
     // ADR-0060 D-J: one secret serves one vendor account, or the worker does not start.
     for line in route_providers::verify_credential_accounts(&pool, &credentials).await? {
         eprintln!("humaux-private-worker: {line}");
