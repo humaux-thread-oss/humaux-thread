@@ -95,6 +95,7 @@ fn bind_family<'q>(query: PgQuery<'q>, family: &'q StreamFamily) -> PgQuery<'q> 
         .bind(&family.projection_kind)
 }
 
+// 供 recall_with_overlay；typed pool 是闭集，禁止隐式转换（§6.2.3）
 /// The family's active version or `None` before activation; recall routes through this lookup (§16.2, G80-4).
 pub async fn serving_version(
     pool: &RuntimeDbPool,
@@ -241,6 +242,7 @@ pub async fn family_read_state(
     })
 }
 
+// scope_kind/domain/projection_kind 只取闭集标识，保持锁键字段边界（§78.1 / §78.2）
 /// Delimit validated identity components so distinct family tuples cannot alias before hashing (§78.2).
 fn family_lock_key(family: &StreamFamily) -> String {
     format!(

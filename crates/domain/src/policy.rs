@@ -5,6 +5,7 @@
 //! Invariants: []
 //! Spec: Baseline §7.5; §8.7; §10.1; ADR-0046
 
+// G45-2 case E 的 BEHAVIOR_ELIGIBLE 须由 AuthorityPolicy 授权，Action 正控待 DOD-036（§45 / §7.5）
 use crate::authority::{
     AuthorityClass, AuthorityPolicy, AuthorizedAuthority, CandidateRejection, NonEmptyVec,
 };

@@ -102,6 +102,7 @@ impl EgressPermit {
     }
 }
 
+// 出站私有 payload 禁止 Clone，防二次持有泄露（§11 / §83.4）
 /// §7.3: Derive the digest from the payload bytes at construction to bind authorization to those bytes.
 pub struct AuthorizedEgressPayload {
     bytes: Vec<u8>,
@@ -163,6 +164,7 @@ pub enum OutboundPurpose {
     DEADMAN_HEALTHCHECK,
 }
 
+// `authorize` 对检索 purpose 上 SecretMaterial fail-closed（§7.5.1）
 /// §7.2 / §7.4: Callers must check tenant retrieval policy and reserve the disclosure record before sending.
 ///
 /// # Errors

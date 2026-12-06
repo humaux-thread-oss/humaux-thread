@@ -43,6 +43,7 @@ pub struct RetrievalCapabilities {
 pub struct EmbeddingModelDescriptor {
     pub model_id: ModelId,
     pub model_revision: String,
+    // embedding 维度由 Provider 配置声明，避免代码默认值掩盖维度迁移（§19 / §78.1）
     /// Requests use a supported dimension because a dimension change requires a Projection Migration (§19).
     pub dimension_options: Vec<u32>,
     pub max_input_tokens: u32,
