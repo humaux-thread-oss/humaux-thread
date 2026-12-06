@@ -16618,6 +16618,7 @@ modules naming it:
 - `adapters::tests::a2_point_identity`
 - `adapters::tests::billing_doors`
 - `adapters::tests::billing_slot_handover`
+- `adapters::tests::candidates`
 - `adapters::tests::confirm_token_retention`
 - `adapters::tests::console_session`
 - `adapters::tests::consolidate_snapshot`
