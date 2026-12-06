@@ -44,7 +44,7 @@ BEGIN
   RETURN (SELECT count(*) FROM ops.distill_calls c
           WHERE c.tenant_id = p_tenant_id
             AND c.begun_at > clock_timestamp() - make_interval(secs => p_window_seconds))
-         < p_max_calls;
+         <= p_max_calls;
 END;
 $$;
 
