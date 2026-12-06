@@ -1,6 +1,6 @@
 //! `private-worker::tests::contribution_execution_runner` — Real-PostgreSQL R4-C worker coverage with an in-process
 //!   recording provider.
-//! Depends-on: crates=[async-trait, humaux-adapters, humaux-application, humaux-domain, humaux-testkit, postgres, serde_json, sha2, uuid]; services=[PostgreSQL(owner) r=[ops.contribution_execution_job_links, ops.model_call_ledger, ops.reasoning_account_health_observations, private.contribution_executions, staging.contribution_candidates] w=[ops.jobs]]; env=[HUMAUX_TEST_PG_DSN];
+//! Depends-on: crates=[async-trait, humaux-adapters, humaux-application, humaux-domain, humaux-testkit, postgres, serde_json, sha2, uuid]; services=[PostgreSQL(owner) r=[ops.contribution_execution_job_links, ops.data_disclosures, ops.model_call_ledger, ops.reasoning_account_health_observations, private.contribution_executions, staging.contribution_candidates] w=[ops.jobs], subprocess(git)]; env=[CARGO_MANIFEST_DIR, HUMAUX_TEST_PG_DSN];
 //!   modules=[adapters::byok, adapters::contribution_entry_repo, adapters::contribution_execution_repo,
 //!   adapters::contribution_reasoner, adapters::contribution_scan, adapters::disclosure, adapters::jobs,
 //!   adapters::reasoning_route_admission, adapters::tests::support::contribution_fixture, application::contribute,
@@ -22,6 +22,7 @@ use std::{
     fs,
     os::unix::fs::PermissionsExt,
     path::PathBuf,
+    process::Command,
     sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -39,7 +40,9 @@ use humaux_adapters::{
         structured_request_body,
     },
     contribution_entry_repo::ContributionEntryRepo,
-    contribution_execution_repo::{ContributionExecutionRepo, ContributionJobLease},
+    contribution_execution_repo::{
+        ContributionExecutionRepo, ContributionJobLease, EnqueuedContributionExecution,
+    },
     contribution_reasoner::{
         ContributionReasoner, ContributionReasonerConfig, assessment_prompt_contract,
         coverage_prompt_contract,
@@ -265,10 +268,7 @@ fn reasoner_config() -> ContributionReasonerConfig {
     }
 }
 
-fn enqueue(
-    fixture: &ContributionFixture,
-    label: &str,
-) -> humaux_adapters::contribution_execution_repo::EnqueuedContributionExecution {
+fn enqueue(fixture: &ContributionFixture, label: &str) -> EnqueuedContributionExecution {
     let prepared = fixture
         .rt
         .block_on(prepare_assessed_input(
@@ -399,14 +399,66 @@ fn candidate_count(execution_id: Uuid) -> i64 {
         .get(0)
 }
 
-fn record_fault_evidence(
-    observed: &mut BTreeSet<String>,
-    gate_id: &str,
-    variant: &str,
-    case_id: &str,
+fn runner_observation(
+    enqueued: &EnqueuedContributionExecution,
     dispatch_before: usize,
     dispatch_after_first: usize,
-    dispatch_after_successor: usize,
+    provider: &RecordingProvider,
+) -> serde_json::Value {
+    let snapshot: serde_json::Value = reconnected_admin()
+        .query_one(
+            r#"
+        SELECT jsonb_build_object(
+          'execution_state', e.state::text,
+          'job_status', j.status,
+          'last_error_class', j.last_error_class,
+          'coverage_ledger_status', coverage_call.status,
+          'coverage_disclosure_outcome', coverage_disclosure.outcome,
+          'assessment_ledger_status', assessment_call.status,
+          'assessment_disclosure_outcome', assessment_disclosure.outcome,
+          'candidate_count', (
+            SELECT count(*)
+            FROM staging.contribution_candidates candidate
+            WHERE candidate.contribution_execution_id=e.execution_id
+          )
+        )
+        FROM private.contribution_executions e
+        JOIN ops.contribution_execution_job_links link USING(execution_id)
+        JOIN ops.jobs j USING(job_id)
+        LEFT JOIN ops.model_call_ledger coverage_call
+          ON coverage_call.tenant_id=e.tenant_id
+         AND coverage_call.model_call_id=e.coverage_model_call_id
+        LEFT JOIN ops.data_disclosures coverage_disclosure
+          ON coverage_disclosure.tenant_id=e.tenant_id
+         AND coverage_disclosure.disclosure_id=e.coverage_disclosure_id
+        LEFT JOIN ops.model_call_ledger assessment_call
+          ON assessment_call.tenant_id=e.tenant_id
+         AND assessment_call.model_call_id=e.assessment_model_call_id
+        LEFT JOIN ops.data_disclosures assessment_disclosure
+          ON assessment_disclosure.tenant_id=e.tenant_id
+         AND assessment_disclosure.disclosure_id=e.assessment_disclosure_id
+        WHERE e.execution_id=$1
+        "#,
+            &[&enqueued.execution_id.as_uuid()],
+        )
+        .expect("fresh runner snapshot")
+        .get(0);
+    let dispatch_after_successor = provider.calls();
+    serde_json::json!({
+        "observation": snapshot,
+        "dispatch_before": dispatch_before,
+        "dispatch_after_first": dispatch_after_first,
+        "dispatch_after_successor": dispatch_after_successor,
+        "dispatch_successor_delta": dispatch_after_successor - dispatch_after_first,
+    })
+}
+
+fn record_fault_evidence(
+    observed: &mut BTreeSet<String>,
+    (gate_id, variant): (&str, &str),
+    case_id: &str,
+    checkout_sha: &str,
+    mut readout: serde_json::Value,
 ) {
     let key = format!("{gate_id}/{variant}");
     assert!(
@@ -418,23 +470,16 @@ fn record_fault_evidence(
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect();
-    println!(
-        "R4_FAULT_EVIDENCE {}",
-        serde_json::json!({
-            "gate_id": gate_id,
-            "variant": variant,
-            "case_id": case_id,
-            "manifest_sha256": manifest_sha256,
-            "durable_observation_connection": "reconnected",
-            "provider": "recording",
-            "external_provider_calls": 0,
-            "phase10": false,
-            "dispatch_before": dispatch_before,
-            "dispatch_after_first": dispatch_after_first,
-            "dispatch_after_successor": dispatch_after_successor,
-            "dispatch_successor_delta": dispatch_after_successor - dispatch_after_first,
-        })
-    );
+    readout["gate_id"] = gate_id.into();
+    readout["variant"] = variant.into();
+    readout["case_id"] = case_id.into();
+    readout["checkout_sha"] = checkout_sha.into();
+    readout["manifest_sha256"] = manifest_sha256.into();
+    readout["durable_observation_connection"] = "reconnected".into();
+    readout["provider"] = "recording".into();
+    readout["external_provider_calls"] = 0.into();
+    readout["phase10"] = false.into();
+    println!("R4_FAULT_EVIDENCE {readout}");
 }
 
 #[test]
@@ -493,15 +538,28 @@ fn runner_closes_dispatch_replay_scan_terminal_and_late_completion_paths() {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut observed_fault_keys = BTreeSet::new();
+    // dep: subprocess(git) — §11.2.5.1 receipt checkout binding.
+    let checkout = Command::new("git")
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .expect("read runner evidence checkout SHA");
+    assert!(
+        checkout.status.success(),
+        "git rev-parse for runner evidence"
+    );
+    let checkout_sha = String::from_utf8(checkout.stdout).expect("checkout SHA encoding");
+    let checkout_sha = checkout_sha.trim();
 
     // Fresh A -> B -> candidate commit: exactly two authorized calls and one durable candidate.
-    {
+    let happy_observation = {
         let fixture = ContributionFixture::new();
         let enqueued = enqueue(&fixture, "happy");
         let provider = Arc::new(RecordingProvider::new([
             ProviderStep::Json(r#"{"probe":"general knowledge"}"#.into()),
             ProviderStep::Json(r#"{"novelty":"PASS","quality":"PASS","generality":"PASS","grounding":"PASS","candidate":"generalized candidate"}"#.into()),
         ]));
+        let dispatch_before = provider.calls();
         let (_scanner_file, scanner) = test_scanner();
         assert_eq!(
             run(&fixture, &provider, &scanner, 60.0).expect("happy runner"),
@@ -576,7 +634,8 @@ fn runner_closes_dispatch_replay_scan_terminal_and_late_completion_paths() {
             ("DONE".into(), "DONE".into(), None)
         );
         assert_eq!(candidate_count(enqueued.execution_id.as_uuid()), 1);
-    }
+        runner_observation(&enqueued, dispatch_before, provider.calls(), &provider)
+    };
 
     // R4-FG-04/BASE: reservation commits, the process dies before provider I/O, and a
     // successor observes A_RESERVED without receiving another dispatch permit. The same
@@ -585,6 +644,7 @@ fn runner_closes_dispatch_replay_scan_terminal_and_late_completion_paths() {
         let mut fixture = ContributionFixture::new();
         let enqueued = enqueue(&fixture, "a-reserve-crash");
         let provider = Arc::new(RecordingProvider::new([]));
+        let dispatch_before = provider.calls();
         reserve_a_without_dispatch(
             &fixture,
             &provider,
@@ -596,6 +656,7 @@ fn runner_closes_dispatch_replay_scan_terminal_and_late_completion_paths() {
             state_and_job(enqueued.execution_id.as_uuid(), enqueued.job_id),
             ("A_RESERVED".into(), "PROCESSING".into(), None)
         );
+        let dispatch_after_first = provider.calls();
         requeue_for_reconciliation(&mut fixture, enqueued.job_id);
         let (_scanner_file, scanner) = test_scanner();
         assert_eq!(
@@ -620,21 +681,17 @@ fn runner_closes_dispatch_replay_scan_terminal_and_late_completion_paths() {
         );
         record_fault_evidence(
             &mut observed_fault_keys,
-            "R4-FG-04",
-            "BASE",
+            ("R4-FG-04", "BASE"),
             "runner_a_reserve_crash_zero_dispatch",
-            0,
-            0,
-            0,
+            checkout_sha,
+            runner_observation(&enqueued, dispatch_before, dispatch_after_first, &provider),
         );
         record_fault_evidence(
             &mut observed_fault_keys,
-            "R4-FG-15",
-            "BASE",
+            ("R4-FG-15", "BASE"),
             "runner_reserved_successor_zero_redispatch",
-            0,
-            0,
-            0,
+            checkout_sha,
+            runner_observation(&enqueued, dispatch_before, dispatch_after_first, &provider),
         );
     }
 
@@ -648,6 +705,7 @@ fn runner_closes_dispatch_replay_scan_terminal_and_late_completion_paths() {
             ProviderStep::Json(r#"{"probe":"general knowledge"}"#.into()),
             ProviderStep::MayHaveReachedTimeout,
         ]));
+        let dispatch_before = provider.calls();
         let (_scanner_file, scanner) = test_scanner();
         assert_eq!(
             run(&fixture, &provider, &scanner, 60.0).expect("B timeout reconciliation"),
@@ -665,6 +723,7 @@ fn runner_closes_dispatch_replay_scan_terminal_and_late_completion_paths() {
                 Some("RECONCILIATION_REQUIRED".into())
             )
         );
+        let dispatch_after_first = provider.calls();
         requeue_for_reconciliation(&mut fixture, enqueued.job_id);
         assert_eq!(
             run(&fixture, &provider, &scanner, 60.0).expect("reserved successor"),
@@ -680,21 +739,17 @@ fn runner_closes_dispatch_replay_scan_terminal_and_late_completion_paths() {
         );
         record_fault_evidence(
             &mut observed_fault_keys,
-            "R4-FG-08",
-            "BASE",
+            ("R4-FG-08", "BASE"),
             "runner_b_reserve_timeout_zero_redispatch",
-            0,
-            2,
-            2,
+            checkout_sha,
+            runner_observation(&enqueued, dispatch_before, dispatch_after_first, &provider),
         );
         record_fault_evidence(
             &mut observed_fault_keys,
-            "R4-FG-18",
-            "TIMEOUT",
+            ("R4-FG-18", "TIMEOUT"),
             "runner_b_reserve_timeout_zero_redispatch",
-            0,
-            2,
-            2,
+            checkout_sha,
+            runner_observation(&enqueued, dispatch_before, dispatch_after_first, &provider),
         );
     }
 
@@ -707,6 +762,7 @@ fn runner_closes_dispatch_replay_scan_terminal_and_late_completion_paths() {
             ProviderStep::Json(r#"{"probe":"general knowledge"}"#.into()),
             ProviderStep::Json(r#"{"novelty":"PASS","quality":"FAIL","generality":"PASS","grounding":"PASS","candidate":"unused generalized candidate"}"#.into()),
         ]));
+        let dispatch_before = provider.calls();
         let (_scanner_file, scanner) = test_scanner();
         assert_eq!(
             run(&fixture, &provider, &scanner, 60.0).expect("B gate fail"),
@@ -723,12 +779,10 @@ fn runner_closes_dispatch_replay_scan_terminal_and_late_completion_paths() {
         assert_eq!(candidate_count(enqueued.execution_id.as_uuid()), 0);
         record_fault_evidence(
             &mut observed_fault_keys,
-            "R4-FG-18",
-            "B_GATE_FAIL",
+            ("R4-FG-18", "B_GATE_FAIL"),
             "runner_live_late_and_outcomes",
-            0,
-            2,
-            2,
+            checkout_sha,
+            runner_observation(&enqueued, dispatch_before, provider.calls(), &provider),
         );
     }
 
@@ -742,6 +796,7 @@ fn runner_closes_dispatch_replay_scan_terminal_and_late_completion_paths() {
             ProviderStep::Json(r#"{"probe":"general knowledge"}"#.into()),
             ProviderStep::Json(r#"{"novelty":"PASS","quality":"PASS","generality":"PASS","grounding":"PASS","candidate":"contact person@example.test"}"#.into()),
         ]));
+        let dispatch_before = provider.calls();
         let (_scanner_file, scanner) = test_scanner();
         assert_eq!(
             run(&fixture, &provider, &scanner, 60.0).expect("scanner rejection"),
@@ -758,12 +813,10 @@ fn runner_closes_dispatch_replay_scan_terminal_and_late_completion_paths() {
         assert_eq!(candidate_count(enqueued.execution_id.as_uuid()), 0);
         record_fault_evidence(
             &mut observed_fault_keys,
-            "R4-FG-18",
-            "SCAN_REJECT",
+            ("R4-FG-18", "SCAN_REJECT"),
             "runner_live_late_and_outcomes",
-            0,
-            2,
-            2,
+            checkout_sha,
+            runner_observation(&enqueued, dispatch_before, provider.calls(), &provider),
         );
     }
 
@@ -772,6 +825,7 @@ fn runner_closes_dispatch_replay_scan_terminal_and_late_completion_paths() {
         let fixture = ContributionFixture::new();
         let enqueued = enqueue(&fixture, "permanent");
         let provider = Arc::new(RecordingProvider::new([ProviderStep::Permanent]));
+        let dispatch_before = provider.calls();
         let (_scanner_file, scanner) = test_scanner();
         assert_eq!(
             run(&fixture, &provider, &scanner, 60.0).expect("terminal provider failure"),
@@ -792,12 +846,10 @@ fn runner_closes_dispatch_replay_scan_terminal_and_late_completion_paths() {
         assert_eq!(candidate_count(enqueued.execution_id.as_uuid()), 0);
         record_fault_evidence(
             &mut observed_fault_keys,
-            "R4-FG-18",
-            "PROVIDER_DEFINITE_FAILURE",
+            ("R4-FG-18", "PROVIDER_DEFINITE_FAILURE"),
             "runner_live_late_and_outcomes",
-            0,
-            1,
-            1,
+            checkout_sha,
+            runner_observation(&enqueued, dispatch_before, provider.calls(), &provider),
         );
     }
 
@@ -810,6 +862,7 @@ fn runner_closes_dispatch_replay_scan_terminal_and_late_completion_paths() {
             Duration::from_millis(2_500),
             r#"{"probe":"general knowledge"}"#.into(),
         )]));
+        let dispatch_before = provider.calls();
         let (_scanner_file, scanner) = test_scanner();
         assert_eq!(
             run(&fixture, &provider, &scanner, 2.0).expect("exact late A completion"),
@@ -825,12 +878,10 @@ fn runner_closes_dispatch_replay_scan_terminal_and_late_completion_paths() {
         );
         record_fault_evidence(
             &mut observed_fault_keys,
-            "R4-FG-13",
-            "BASE",
+            ("R4-FG-13", "BASE"),
             "runner_live_late_and_outcomes",
-            0,
-            1,
-            1,
+            checkout_sha,
+            runner_observation(&enqueued, dispatch_before, provider.calls(), &provider),
         );
     }
 
@@ -843,6 +894,7 @@ fn runner_closes_dispatch_replay_scan_terminal_and_late_completion_paths() {
         let provider = Arc::new(RecordingProvider::new([ProviderStep::Json(
             r#"{"probe":"general knowledge"}"#.into(),
         )]));
+        let dispatch_before = provider.calls();
         let (scanner_file, scanner) = test_scanner();
         fs::remove_file(&scanner_file.0).expect("inject scanner disappearance");
         assert_eq!(
@@ -861,6 +913,7 @@ fn runner_closes_dispatch_replay_scan_terminal_and_late_completion_paths() {
                 Some("RECONCILIATION_REQUIRED".into())
             )
         );
+        let dispatch_after_first = provider.calls();
         requeue_for_reconciliation(&mut fixture, enqueued.job_id);
         assert_eq!(
             run(&fixture, &provider, &scanner, 60.0).expect("A reserved successor"),
@@ -872,12 +925,10 @@ fn runner_closes_dispatch_replay_scan_terminal_and_late_completion_paths() {
         assert_eq!(provider.calls(), 1, "A response must never be replayed");
         record_fault_evidence(
             &mut observed_fault_keys,
-            "R4-FG-05",
-            "BASE",
+            ("R4-FG-05", "BASE"),
             "runner_a_response_before_commit_zero_redispatch",
-            0,
-            1,
-            1,
+            checkout_sha,
+            runner_observation(&enqueued, dispatch_before, dispatch_after_first, &provider),
         );
     }
 
@@ -894,6 +945,7 @@ fn runner_closes_dispatch_replay_scan_terminal_and_late_completion_paths() {
                 r#"{"novelty":"PASS","quality":"PASS","generality":"PASS","grounding":"PASS","candidate":"generalized candidate"}"#.into(),
             ),
         ]));
+        let dispatch_before = provider.calls();
         assert_eq!(
             run(&fixture, &provider, &scanner, 60.0).expect("B scanner unknown"),
             ContributionRunOnceReport::ReconciliationRequired {
@@ -910,6 +962,7 @@ fn runner_closes_dispatch_replay_scan_terminal_and_late_completion_paths() {
                 Some("RECONCILIATION_REQUIRED".into())
             )
         );
+        let dispatch_after_first = provider.calls();
         requeue_for_reconciliation(&mut fixture, enqueued.job_id);
         assert_eq!(
             run(&fixture, &provider, &scanner, 60.0).expect("B reserved successor"),
@@ -925,12 +978,10 @@ fn runner_closes_dispatch_replay_scan_terminal_and_late_completion_paths() {
         );
         record_fault_evidence(
             &mut observed_fault_keys,
-            "R4-FG-09",
-            "BASE",
+            ("R4-FG-09", "BASE"),
             "runner_b_scanner_unknown_zero_redispatch",
-            0,
-            2,
-            2,
+            checkout_sha,
+            runner_observation(&enqueued, dispatch_before, dispatch_after_first, &provider),
         );
     }
 
@@ -958,12 +1009,10 @@ fn runner_closes_dispatch_replay_scan_terminal_and_late_completion_paths() {
     // R4-FG-17's runner half; SQL supplies the atomic row-set proof.
     record_fault_evidence(
         &mut observed_fault_keys,
-        "R4-FG-17",
-        "BASE",
+        ("R4-FG-17", "BASE"),
         "runner_live_late_and_outcomes",
-        0,
-        2,
-        2,
+        checkout_sha,
+        happy_observation,
     );
     let expected_fault_keys = [
         "R4-FG-04/BASE",
