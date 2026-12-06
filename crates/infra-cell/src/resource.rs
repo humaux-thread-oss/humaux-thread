@@ -5,6 +5,8 @@
 //! Invariants: [a caller can name only an IntraCellResource variant (no raw URL escape hatch); the
 //!   host/port/CIDR/caller allowlist comes from the registry populated at bootstrap, never a literal here]
 //! Spec: Baseline §83.4; §78.1
+//!
+//! G80-3 enforces the closed resource registry so callers cannot turn a raw URL into a Cell resource.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -16,7 +18,7 @@ use crate::permit::{CallerId, CellId};
 #[allow(non_camel_case_types)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum IntraCellResource {
-    /// ADR-0003: self-hosted Qdrant REST is same-Cell infrastructure.
+    /// ADR-0003 and §7.0/§7.2 classify the self-hosted Qdrant REST endpoint (§17) as same-Cell infrastructure.
     QDRANT_REST,
 
     /// ADR-0012 and ADR-0084: retrieval RPC uses peer-credential-authenticated UDS under the same Cell permit.

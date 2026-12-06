@@ -13,6 +13,7 @@
 //!
 //! §19 DOD-028 limits the platform retrieval credential to embedding and rerank permits.
 //! §71.2 isolates billing credentials by instance and requires an explicit method, auth header and host allowlist.
+//! G80-3 confines raw HTTP client construction to infra-network so both egress layers share one factory.
 
 use std::fmt;
 use std::sync::Arc;
@@ -52,7 +53,7 @@ pub trait RetrievalCredentialSource: Send + Sync {
     async fn credential(&self) -> Result<EgressSecret, ErrorCode>;
 }
 
-/// §50.1 routes the dev/OSS credential read through the config registry; production uses the platform secret store.
+/// §50.1 and §78 route dev/OSS credential reads through the config registry. §7 puts production credentials behind the platform secret store.
 pub struct EnvCredentialSource {
     var_name: String,
 }
@@ -113,6 +114,7 @@ pub(crate) fn endpoint_scheme_is_allowed(endpoint: &str) -> bool {
     }
 }
 
+/// §78.1 makes these limits caller-configurable so request deadlines and response caps can follow deployment policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HttpEgressConfig {
     /// §7.4 requires a whole-request deadline so a stalled provider cannot leave a reservation open indefinitely.
@@ -130,20 +132,21 @@ impl Default for HttpEgressConfig {
     }
 }
 
-/// §7.4 binds the endpoint to the permit recipient; one-shot consumption belongs to the disclosure ledger.
+/// §7.4 binds the endpoint to the permit recipient so the §7.0 disclosure audit identifies the actual recipient.
+/// §7.3 assigns one-shot permit consumption to the disclosure ledger.
 pub struct HttpExternalCall {
     client: reqwest::Client,
     endpoint: String,
     processor: ProcessorId,
     config: HttpEgressConfig,
     credential_source: Arc<dyn RetrievalCredentialSource>,
-    /// §19.2 leaves status classification with the caller because the provider and key domain determine the error.
+    /// §19.2 preserves provider- and key-domain classifications so the §42 alerts can distinguish auth, rate-limit and outage outcomes.
     status_classifier: fn(u16) -> ErrorCode,
     request_policy: Option<(reqwest::Method, reqwest::header::HeaderName, Vec<String>)>,
 }
 
 impl HttpExternalCall {
-    /// ADR-0039 uses the pinned system resolver for these operator-configured endpoints; BYOK applies its own address policy.
+    /// ADR-0039 uses the pinned system resolver for operator endpoints. BYOK endpoints require the separate address policy in §11.4.
     ///
     /// # Errors
     /// Returns an endpoint scheme error or a client construction error.
@@ -264,7 +267,7 @@ impl ExternalCall for HttpExternalCall {
             .send()
             .await
             .map_err(|e| {
-                // §19.2: malformed local configuration must stay out of the transient retry path.
+                // §19.2 and §53 keep malformed local configuration out of the transient retry path.
                 if e.is_builder() {
                     ErrorCode::Internal
                 } else {

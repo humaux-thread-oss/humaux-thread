@@ -43,6 +43,7 @@ pub fn template_fingerprint() -> String {
 const MISSING_KEY_CLAIM_PLACEHOLDER: &str = "(no key claim recorded)";
 const MISSING_EVIDENCE_EXCERPT_PLACEHOLDER: &str = "(no evidence excerpt recorded)";
 
+/// §7.3 requires a permit for the actual outbound call even when §18.2 permits the card to be routed externally.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EgressDisposition {
     /// §18.4 still requires a policy-allowed route when the card itself allows egress.
@@ -81,6 +82,7 @@ impl CardStatus {
     }
 }
 
+// §8.5 freezes a closed wire set so an unhandled memory type cannot be persisted under a default label.
 const fn memory_type_wire(t: MemoryType) -> &'static str {
     match t {
         MemoryType::Fact => "FACT",
@@ -114,7 +116,7 @@ pub struct CardInput {
     pub evidence_excerpt: Option<String>,
 }
 
-/// §18.4 leaves the indexed text budget to the caller because its final length is benchmarked under §55.
+/// §78.1 keeps the indexed text budget configurable because §18.4 sets it from §55 benchmark evidence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CardBudget {
     pub max_chars: usize,
@@ -127,6 +129,29 @@ impl Default for CardBudget {
     }
 }
 
+/// §7.5 B seals the builder’s memory identity, classification and indexed text against mutation outside projection.
+/// ADR-0068 D-G allows note chunks to carry the bounded title prefix and requires their plan to exclude secret material.
+///
+/// ```compile_fail,E0616
+/// use humaux_projection::card::RetrievalCard;
+/// fn reassign_memory(card: &mut RetrievalCard) {
+///     card.memory_id.0 = Default::default();
+/// }
+/// ```
+///
+/// ```compile_fail,E0616
+/// use humaux_projection::card::RetrievalCard;
+/// fn reclassify(card: &mut RetrievalCard) {
+///     card.data_class = humaux_domain::dataclass::DataClass::Internal;
+/// }
+/// ```
+///
+/// ```compile_fail,E0616
+/// use humaux_projection::card::RetrievalCard;
+/// fn replace_text(card: &mut RetrievalCard) {
+///     card.card_text = String::new();
+/// }
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RetrievalCard {
     pub(super) schema_version: u32,
@@ -179,7 +204,7 @@ pub enum CardBuildOutcome {
     Card(Box<RetrievalCard>),
     /// §18.2 counts policy exclusions in `excluded_secret` coverage without registering a processing gap.
     ExcludedSecret,
-    /// §18.4 requires the caller to register a §15 processing gap for this outcome.
+    /// §18.4 requires a §15 processing gap so the caller marks the sequence failed for the §15.2 view.
     Unbuildable,
 }
 

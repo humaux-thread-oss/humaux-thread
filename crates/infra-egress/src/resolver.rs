@@ -15,6 +15,7 @@ use humaux_infra_network::http::{ClientConfig, build_client_with_resolver};
 use humaux_infra_network::reqwest;
 
 /// ADR-0039 puts address policy with the caller so BYOK policy can differ from operator endpoint policy.
+/// G80-3 keeps adapters outside infra-network, so the resolver contract uses only standard-library types.
 pub trait CheckedDnsResolve: Send + Sync {
     /// # Errors
     /// Returns the reason when resolution fails or policy rejects an address.
@@ -60,7 +61,7 @@ pub fn refusal_in_error_chain(err: &reqwest::Error) -> Option<EgressResolutionRe
     None
 }
 
-/// ADR-0039 balances DNS freshness against the cost of resolving every request.
+/// §78.1 and ADR-0039 make the pin lifetime configurable to balance DNS freshness against resolution cost.
 pub const DEFAULT_PIN_TTL: Duration = Duration::from_secs(60);
 
 // ADR-0039 revalidates cached answers after expiry so an earlier approval cannot persist indefinitely.

@@ -58,7 +58,7 @@ pub enum ContinuationVerdict {
     Fail,
     /// §69: neither PASS nor FAIL threshold is reached.
     Inconclusive,
-    /// §55.3/§69: benchmark declaration or measurement preconditions are missing.
+    /// §55.3/§55.4 and §69 require a declared and sufficiently resolved benchmark before a comparison can pass.
     CannotEstablish,
 }
 
@@ -66,7 +66,7 @@ pub enum ContinuationVerdict {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GenerationId(pub String);
 
-/// ADR-0053 permits initial activation without a read-back only with independently verified empty input and index.
+/// ADR-0053 D-D permits initial activation without a read-back only with independently verified empty input and index.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedEmpty {
     /// §15.1 requires the expected high-water mark to be read under the checkpoint row lock.
@@ -74,6 +74,7 @@ pub struct VerifiedEmpty {
     /// ADR-0053 requires a generation recheck before committing the activation.
     pub target_generation: GenerationId,
     pub probe_id: Uuid,
+    /// §80.1 requires the probe’s own count so an empty ledger alone cannot pass the empty-index check.
     pub probe_visible: u64,
 }
 
@@ -128,7 +129,7 @@ pub fn evaluate_switch(criteria: &SwitchCriteria) -> Result<(), Vec<SwitchReject
                 (Some((shadow_version, _)), Some((serving_version, _)))
                     if shadow_version == serving_version =>
                 {
-                    // §16.3 requires distinct versions so a count cannot be compared to itself.
+                    // §16.3 and G80-28 require distinct versions so a count cannot be compared to itself.
                     rejections.push(SwitchRejection::VisibleSameVersionDeclared);
                 }
                 (Some((_, shadow_count)), Some((_, serving_count)))

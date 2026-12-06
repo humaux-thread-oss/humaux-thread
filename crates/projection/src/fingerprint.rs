@@ -38,6 +38,7 @@ impl SourceHash {
     }
 }
 
+/// §48.0, §1.3 and G80-11 require one construction point so all consumers encode the same fingerprint axes.
 /// §16.1 requires a canonical evidence set, so order and repeated roles cannot change the digest.
 /// §16.1 input identity uses length prefixes and presence tags to distinguish field boundaries and absent versus empty values.
 pub fn source_hash(
@@ -266,6 +267,7 @@ mod tests {
         );
     }
 
+    // G16-4/G80-34 pins §80.1’s sensitivity check by proving that deleting the snapshot axis causes a collision.
     #[test]
     fn g16_4_injection_record_context_snapshot_seq_removed_from_encoding_is_insensitive() {
         fn source_hash_without_context_snapshot_seq(

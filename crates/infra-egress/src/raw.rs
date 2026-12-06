@@ -8,6 +8,7 @@
 //! Spec: Baseline §19; §11.1; §11.3; §83.4; ADR-0039; §11.4
 //!
 //! §11.1 and §11.3 keep credential injection and provider-specific status classification in the BYOK adapter.
+//! ADR-0003 and G80-3 keep raw HTTP client construction below the BYOK adapter boundary.
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -46,6 +47,7 @@ pub struct RawHttpPost {
 
 impl RawHttpPost {
     /// ADR-0039 uses the caller’s checked resolver for direct connections so address validation and dialing share the resolution.
+    /// §53 INV-3 requires a deadline so a stalled provider cannot indefinitely tie up a disclosure reservation.
     ///
     /// # Errors
     /// Returns [`RawSendError::Network`] if the client cannot be built.
@@ -77,6 +79,7 @@ impl RawHttpPost {
         body: Vec<u8>,
         max_response_bytes: usize,
     ) -> Result<RawOutcome, RawSendError> {
+        // §7.4 limits cleartext to parsed loopback destinations to protect the BYOK credential in transit.
         if !crate::http::endpoint_scheme_is_allowed(url) {
             return Err(RawSendError::NonHttpsEndpoint);
         }

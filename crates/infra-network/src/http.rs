@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-/// §78.1 leaves the request deadline to each caller’s disclosure watchdog or Cell SLO.
+/// §78.1 leaves the request deadline to the caller because external disclosure (§7.4) and Cell traffic have different deadlines.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClientConfig {
     /// Whole-request deadline covering connect, send and receive.
@@ -27,7 +27,7 @@ fn client_builder(config: ClientConfig) -> reqwest::ClientBuilder {
     }
 }
 
-/// ADR-0039 installs the checked resolver as the only resolver for direct connections while preserving TLS hostname verification.
+/// ADR-0039 installs the checked resolver for direct connections so §11.4 validates the address actually dialed while TLS verifies the hostname.
 ///
 /// # Errors
 /// Returns the underlying client initialization error.
