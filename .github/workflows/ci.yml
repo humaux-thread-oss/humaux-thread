@@ -137,6 +137,10 @@ jobs:
       # composite action so the `live` job below provisions its cluster the same way.
       - uses: ./.github/actions/setup
 
+      - name: Report column vitality (G80-7)
+        continue-on-error: true
+        run: cargo xtask column-vitality
+
       - name: Verify release archive contains the shared startup policy
         shell: bash
         run: |
