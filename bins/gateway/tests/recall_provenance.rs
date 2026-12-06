@@ -602,7 +602,7 @@ impl TextJourney {
         );
         assert_eq!(
             row.get::<_, Vec<Vec<u8>>>(8),
-            [revision.clone()],
+            std::slice::from_ref(&revision),
             "D11 processing run revision"
         );
         assert_eq!(
