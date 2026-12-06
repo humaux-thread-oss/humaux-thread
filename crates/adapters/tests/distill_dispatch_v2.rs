@@ -509,6 +509,28 @@ fn d08_observation_denies_other_workspace() {
 }
 
 #[test]
+fn d08_observation_denies_nonmember_without_membership_self_read() {
+    run_db_fixture::<ObservationFixture, _>(
+        "d08_observation_denies_nonmember_without_membership_self_read",
+        |mut client| {
+            let mut txn = client.transaction().expect("begin fixture");
+            txn.batch_execute(
+                "ALTER POLICY workspace_memberships_self_read ON control.workspace_memberships
+                 TO role_gateway",
+            )
+            .expect("isolate the Observation user check from worker membership self-read");
+            let scope = seed_observation(&mut txn, "WORKSPACE_SHARED");
+            assert_eq!(scope.reads(&mut txn, scope.owner), [1, 1]);
+            assert_eq!(
+                scope.reads(&mut txn, scope.peer),
+                [0, 0],
+                "another user's active membership must not grant source access"
+            );
+        },
+    );
+}
+
+#[test]
 fn d08_observation_denies_revoked_source_access() {
     run_db_fixture::<ObservationFixture, _>(
         "d08_observation_denies_revoked_source_access",
