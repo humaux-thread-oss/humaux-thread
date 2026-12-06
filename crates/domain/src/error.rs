@@ -104,6 +104,7 @@ pub const CONCEPT_PAIRS: [ConceptPair; 2] = [
 pub struct ConflictReason(pub u16);
 
 impl ConflictReason {
+    // 拒绝因配置 undo 窗口已过，非常量业务字面值（§78.1）
     pub const UNDO_WINDOW_EXPIRED: ConflictReason = ConflictReason(1001);
     pub const TARGET_NOT_CURRENT: ConflictReason = ConflictReason(1002);
     /// An ERASE is permanent (§37).

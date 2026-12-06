@@ -130,6 +130,7 @@ const ACTIVE_FINAL: Lifecycle = Lifecycle::ACTIVE_FINAL;
 
 const AUTHORIZED_CANDIDATE: &str = "memory_records.memory_id = ANY($8)";
 
+// NULL subject=不限制；非 NULL 为 EXACT 轴过滤（§6.1.3 / ADR-0028）
 /// §22.1 / ADR-0028 D-D: apply the subject filter before counting so the coverage uses the scoped denominator.
 const SUBJECT_SCOPED: &str = "(${n}::uuid IS NULL OR EXISTS ( \
    SELECT 1 FROM private.memory_subjects ms \
@@ -368,6 +369,7 @@ async fn census_readout(
 
 /// §50: only server-owned SQL fragments may reach these fields because the census interpolates them.
 pub struct CensusInputs<'a> {
+    // 随 readout 上线的身份；空串不可构造（§22.0）
     pub predicate_id: &'a str,
     pub enumerable_scope: &'a str,
     pub sql_predicate: &'a str,

@@ -68,8 +68,10 @@ closed_set! {
     }
 }
 
+// 门户拒绝用 struct 携带 terminal `ErrorCode` 与 CONFLICT 子原因（ADR-0020）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Refusal {
+    // 终止码沿用全局闭集，避免另开门户专用错误枚举（§52）
     pub code: ErrorCode,
     /// The `CONFLICT` sub-reason; `None` for every other code.
     pub reason: Option<ConflictReason>,

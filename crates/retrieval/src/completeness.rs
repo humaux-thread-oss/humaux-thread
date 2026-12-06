@@ -227,6 +227,7 @@ impl CensusResult {
     }
 }
 
+// `FreshnessClass` 无 §21.5 隐私隐藏规则，故保持 pub（§21.5）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FreshnessClass {
@@ -303,6 +304,7 @@ pub mod ledger {
         pub done: u64,
         /// Tombstones already count as done and are reported separately for A2 (§23.1②).
         pub deleted: u64,
+        // A2 单列不可见的已审计退休项；它不属于 §37 删除，仍计入分母（§37）
         /// Policy skips and audited retirements count as done and on A2's left, with the denominator unchanged (§23.1②, migration 0167).
         pub skipped: u64,
         /// Count `FAILED` and `LOST` via `projection.processing_gaps` (§15.1).
@@ -338,6 +340,7 @@ pub mod ledger {
             open_gaps: reads.open_gaps,
             pending: reads.pending,
         };
+        // 独立取数由适配器完成，fail-closed 分流留在 retrieval 层（§78.3）
         if humaux_domain::ledger::a1_holds(
             reads.expected,
             reads.done,

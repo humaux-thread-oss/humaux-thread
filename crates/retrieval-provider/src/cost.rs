@@ -17,6 +17,7 @@ pub struct UsageSnapshot {
     pub batch: bool,
 }
 
+// 费率只从 PricingVersion 取，确保账本可按历史价格快照复算（§19 / §78.1）
 /// §19 uses rates per million tokens and applies batch discounts only to input tokens.
 pub fn compute_cost(usage: &UsageSnapshot, price: &PricingVersion) -> f64 {
     let discount = if usage.batch {
