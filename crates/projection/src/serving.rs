@@ -4,25 +4,13 @@
 //! Invariants: [pure half of the serving switch: the three-criteria evaluator never reuses one query result for two
 //!   independent checks; the SQL and the role_maintenance-only UPDATE live in adapters::serving_repo]
 //! Spec: Baseline §6.2.2
-//!
-//! Same split as `projection::stream` / `adapters::stream_repo`: this module holds the pure
-//! (no-IO) half — the stream-family key and the three-criteria switch evaluator — so the
-//! "无裁量口" arithmetic is unit-testable without a database and cannot itself be tempted into
-//! reusing a query result across two supposedly-independent checks. The SQL (`serving_version`
-//! read, the atomic switch `UPDATE`) lives in `humaux_adapters::serving_repo` against
-//! `&RetrievalWorkerDbPool` / `&MaintenanceDbPool` (§6.2.2 grant matrix: only `role_maintenance`
-//! holds `UPDATE(serving, shadow)` on `projection.stream_checkpoints`).
 
 use humaux_domain::ids::TenantId;
 use uuid::Uuid;
 
 use crate::stream::StreamKey;
 
-/// §15.1's six-column key minus `projection_version` — the identity `ux_serving_one` (§16.2)
-/// constrains to at most one `serving = true` row: `(tenant_id, scope_kind, scope_id, domain,
-/// projection_kind)`. `projection_version` is deliberately excluded here — it is the column
-/// the family can hold *multiple* rows for (one `serving`, at most one `shadow`, and any
-/// number of retired non-serving rows kept as rollback targets, §16.3).
+/// §16.2: the family deliberately excludes the version because one serving row and its replacement share a family.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct StreamFamily {
     pub tenant_id: TenantId,
@@ -33,7 +21,6 @@ pub struct StreamFamily {
 }
 
 impl StreamFamily {
-    /// Builds a family from its five identity columns.
     pub fn new(
         tenant_id: TenantId,
         scope_kind: impl Into<String>,
@@ -50,10 +37,6 @@ impl StreamFamily {
         }
     }
 
-    /// Composes a full six-column [`StreamKey`] by attaching one `projection_version` to this
-    /// family — the one place the switch/serving-read call sites build a `StreamKey` from a
-    /// family + a version string, so that composition isn't hand-rolled differently at each
-    /// call site.
     pub fn with_version(&self, projection_version: impl Into<String>) -> StreamKey {
         StreamKey::new(
             self.tenant_id,
@@ -66,173 +49,75 @@ impl StreamFamily {
     }
 }
 
-/// §16.3 判据③'s benchmark comparison, in the shape the spec names verbatim: "判据形态取 §69
-/// Continuation Gate 的 FAIL 侧". Four states, not two — `Fail` is the only state that *proves*
-/// degradation; `Inconclusive` and `CannotEstablish` both mean "not proven", and per §69
-/// ("INCONCLUSIVE ... 不得表述为『不劣于基线』") neither may be read as license to switch.
-///
-/// **Current real value**: `continuation_198_v2`'s `frozen_by` / `baseline_min` are not yet
-/// written (§69 Benchmark 集合分母声明 table: `NOT_DECLARED`, missing `frozen_by`) — until that
-/// lands, no caller can honestly produce anything but [`ContinuationVerdict::CannotEstablish`]
-/// for this field. There is no stub "always Pass" path here; wiring the real `§55`/`§69`
-/// benchmark harness is out of this task's scope (T5.2/T5.3 only owns §16.2/§16.3's read
-/// routing and switch arithmetic).
+/// §69 distinguishes proven degradation from inconclusive or unavailable comparisons for the §16.3 switch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ContinuationVerdict {
-    /// `new_min >= baseline_min + Δ`, gate self-check passed (§69 `PASS`).
+    /// §69: `new_min >= baseline_min + Δ` and the gate self-check passes.
     Pass,
-    /// `baseline_min - new_min >= Δ` — proven degraded (§69 `FAIL`).
+    /// §69: `baseline_min - new_min >= Δ`.
     Fail,
-    /// Neither `PASS` nor `FAIL` condition reached — §69 `INCONCLUSIVE`, "不得勾选，不得表述为
-    /// 『不劣于基线』".
+    /// §69: neither PASS nor FAIL threshold is reached.
     Inconclusive,
-    /// Gate's own preconditions unmet (`baseline_min`/`frozen_by`/`spread_tol` missing, or
-    /// declaration `NOT_DECLARED` per §55.3) — §69 `cannot_establish`.
+    /// §55.3/§69: benchmark declaration or measurement preconditions are missing.
     CannotEstablish,
 }
 
-/// ADR-0053: an opaque physical-generation identity of the collection a family's points live
-/// in — `"<collection_name>@<sha256 hex of its canonical config subset>"`, taken by
-/// `adapters::provisioning` from `GET /collections/{c}`.
-// ponytail: a config digest stands in for a physical generation counter (a drop-and-recreate
-// with an identical config is not detected); card 37 replaces it with a
-// `tenant_placements.collection_generation` column.
+/// ADR-0053 ties an empty-index count to the physical collection generation so it cannot authorize a different generation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GenerationId(pub String);
 
-/// ADR-0053 D-D: the evidence that a family has no input at all and that the physical index
-/// holds nothing for it — the only way a family that never received a write can be activated.
-/// Every field is a fact the DB layer or the probe produced, never a caller declaration.
+/// ADR-0053 permits initial activation without a read-back only with independently verified empty input and index.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedEmpty {
-    /// The family's `issued_highwater`, read under the checkpoint row lock (§15.1 `expected`).
+    /// §15.1 requires the expected high-water mark to be read under the checkpoint row lock.
     pub initialized_head: u64,
-    /// The collection generation the probe counted against (re-read before commit).
+    /// ADR-0053 requires a generation recheck before committing the activation.
     pub target_generation: GenerationId,
-    /// The probe's identity, recorded on the activation receipt.
     pub probe_id: Uuid,
-    /// The probe's own count of points for the family in that generation. A criterion no input
-    /// can fail is not a criterion (§80.1), so the probe's number is judged here too.
     pub probe_visible: u64,
 }
 
-/// §16.3 criterion ①'s evidence for the candidate (shadow) side.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActivationEvidence {
-    /// §23.1②'s live `visible` count of the candidate version, tagged with the version it was
-    /// counted against (ADR-0040). `None` when the count could not be taken (§23.1②: never
-    /// backfilled).
+    /// §23.1② requires a live count tagged with the counted version and leaves unavailable counts absent.
     VisibleThrough(Option<(String, u64)>),
-    /// ADR-0053: the family is empty and first-activated by onboarding.
     VerifiedEmpty(VerifiedEmpty),
 }
 
-/// §16.3's three independently-taken inputs to [`evaluate_switch`]. None of these are computed
-/// by this module — that is the entire point of "无裁量口": the *inputs* come from real
-/// measurements (Qdrant `visible` counts per §23.1②, `projection.processing_gaps` per §15.1,
-/// the §69 Continuation Gate) taken by the caller, and this type only pins their shape so the
-/// evaluator can't quietly accept a partial or substituted set.
 #[derive(Debug, Clone)]
 pub struct SwitchCriteria {
-    /// Criterion ①'s evidence for the candidate side — one of two mutually exclusive forms
-    /// (ADR-0053: an empty family cannot be read back, so "visible = Some(0)" is not
-    /// expressible; the empty form is its own type). See [`ActivationEvidence`].
     pub shadow: ActivationEvidence,
-    /// Same computation as [`ActivationEvidence::VisibleThrough`], filtered by
-    /// `projection_version = <serving version>` instead — the spec's own warning is that this
-    /// and the shadow count must
-    /// differ **only** in that one filter, taken at the same instant (§16.3, §23.1②); this
-    /// type cannot enforce "same instant" across an IO boundary, but the version tag lets it
-    /// refuse a declared-but-not-actually-distinct pair, and lets the DB-layer caller
-    /// (`adapters::serving_repo::switch_projection_version`) cross-check the tag against the
-    /// real DB version before trusting the count at all.
+    /// §16.3 requires an independent count with the same filters and instant as the shadow count, except for the version.
     pub visible_serving: Option<(String, u64)>,
-    /// `count(*)` from `projection.processing_gaps` (§15.1's sole gap-count source) filtered to
-    /// the **shadow** version's full [`StreamKey`] — §16.3's second criterion,
-    /// `shadow.open_gaps == 0`.
-    /// §16.2 first activation (ADR-0017): the family has NO serving version yet, so there is
-    /// nothing to compare the shadow against — the shadow read-back and zero open gaps are the
-    /// whole criterion, and criterion ③'s comparison has no second operand either (see
-    /// [`evaluate_switch`]; a *proven* `Fail` still refuses). Derived by the DB layer from the
-    /// checkpoint rows, never declared by a caller.
+    /// ADR-0017 derives first activation from checkpoint rows because there is no serving baseline to compare against.
     pub first_activation: bool,
     pub shadow_open_gaps: u64,
-    /// §16.3's third criterion input — see [`ContinuationVerdict`]'s doc for why this is a
-    /// 4-state enum, not a bool.
     pub continuation: ContinuationVerdict,
 }
 
-/// One of §16.3's three criteria failed to hold. [`evaluate_switch`] collects every failing
-/// reason (not just the first) so a caller/log/test can see exactly which of the three "无裁量
-/// 口" gates blocked the switch — useful both for the G80-28 恒真闸 regression (below) and for
-/// an operator reading a rejected-switch log line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SwitchRejection {
-    /// Either side's `visible` count was unavailable (`None`), so criterion ① cannot be
-    /// evaluated at all — treated as a rejection, never silently skipped or backfilled.
     VisibleUnavailable,
-    /// Both counts were available but unequal — `visible(shadow) != visible(serving)`.
     VisibleMismatch,
-    /// Both sides declared the *same* `projection_version` — i.e. `visible_shadow` and
-    /// `visible_serving` were (mistakenly or maliciously) counted against one identical
-    /// version instead of the shadow/serving pair the spec requires. Comparing a count to
-    /// itself always holds, which is exactly the 恒真闸 (always-true gate) §16.3 warns about
-    /// — this rejects it at the type level rather than trusting equal counts alone.
     VisibleSameVersionDeclared,
-    /// A declared `visible_*` tag names a `projection_version` that does not match the DB's
-    /// actual shadow/serving version for this family at switch time (checked only by the
-    /// DB-layer caller, `adapters::serving_repo::switch_projection_version`, which is the only
-    /// place that can see "actual" — this pure evaluator never sets this variant itself).
+    /// ADR-0040 requires the switch transaction to verify measurement tags against actual checkpoint versions.
     VisibleVersionMismatch,
-    /// `shadow.open_gaps != 0`.
     OpenGaps,
-    /// ADR-0053: [`ActivationEvidence::VerifiedEmpty`] offered for a family that already has
-    /// (or declared) a serving version — emptiness only ever proves a first activation.
     EmptyEvidenceOffFirstActivation,
-    /// ADR-0053: [`ActivationEvidence::VerifiedEmpty`] whose `initialized_head` or
-    /// `probe_visible` is not zero.
     EmptyEvidenceNotEmpty,
-    /// The §69 Continuation Gate did not return `Pass` (§16.3's判据③: `Fail` proves
-    /// degradation; `Inconclusive` / `CannotEstablish` are both "not proven not-worse" and per
-    /// §69 must not be read as a pass — see [`ContinuationVerdict`]'s doc).
     BenchmarkNotPass,
 }
 
-/// §16.3's frozen judgement: "三条全真才允许切换，任一为假直接拒绝，不存在『人工判断可以上』的
-/// 分支". A pure function on already-taken measurements is itself the enforcement of "no
-/// discretion branch" — there is no parameter here through which a caller could override a
-/// failing criterion, and every one of the three is checked (never short-circuited), so a
-/// caller inspecting `Err` sees the complete failing set, not just the first.
-///
-/// §16.3 gate ("恒真闸检测", G80-28 per this task's card): injecting "shadow 少回填 1 个点"
-/// (`visible_shadow` one less than `visible_serving`, all else held equal) must flip criterion
-/// ① from held to failed and the overall result from `Ok` to `Err` — pinned by
-/// `evaluate_switch_flips_red_when_shadow_is_missing_one_point` below. An implementation that
-/// only checks e.g. `shadow_open_gaps` and `continuation` while ignoring the `visible` pair
-/// would stay `Ok` under that injection — that is exactly the "永远不会拒绝任何切换的闸" §16.3
-/// warns about, and the reason this function takes the two `visible_*` counts as separate
-/// fields rather than a pre-reduced `bool`.
-///
-/// **G80-28 status (honest, not "已过")**: the test below injects the shortfall by mutating
-/// `SwitchCriteria.shadow` (its `VisibleThrough` count) directly, one layer below where the real defect could occur
-/// (a `count()` query built without a `projection_version` filter). It is a genuine positive
-/// control for *this* pure function, but it cannot catch a future `visible` implementation
-/// that ignores the filter and still happens to return equal numbers by construction — G80-28
-/// proper is `not_applicable` until a real Qdrant-backed `visible` counter exists
-/// (`adapters::qdrant` is still the T0.x placeholder) and the injection point moves to "really
-/// delete one point from the shadow version in Qdrant".
+/// §16.3 requires every applicable criterion to pass without a manual override.
 pub fn evaluate_switch(criteria: &SwitchCriteria) -> Result<(), Vec<SwitchRejection>> {
     let mut rejections = Vec::new();
 
     match &criteria.shadow {
         ActivationEvidence::VerifiedEmpty(empty) => {
-            // ADR-0053 D-D: only the family's FIRST activation may rest on emptiness — once a
-            // version serves, "empty" says nothing about the next version (R-28: no re-switch
-            // after the first batch).
+            // ADR-0053: only a family’s initial activation can use emptiness as evidence.
             if !criteria.first_activation || criteria.visible_serving.is_some() {
                 rejections.push(SwitchRejection::EmptyEvidenceOffFirstActivation);
             }
-            // The DB-derived expected and the probe's own count must both be zero.
             if empty.initialized_head != 0 || empty.probe_visible != 0 {
                 rejections.push(SwitchRejection::EmptyEvidenceNotEmpty);
             }
@@ -243,9 +128,7 @@ pub fn evaluate_switch(criteria: &SwitchCriteria) -> Result<(), Vec<SwitchReject
                 (Some((shadow_version, _)), Some((serving_version, _)))
                     if shadow_version == serving_version =>
                 {
-                    // §23.1②/§16.3: a genuine comparison requires two *different* versions.
-                    // Equal counts here would always agree with themselves — the 恒真闸 shape —
-                    // so this is rejected before the counts are even looked at.
+                    // §16.3 requires distinct versions so a count cannot be compared to itself.
                     rejections.push(SwitchRejection::VisibleSameVersionDeclared);
                 }
                 (Some((_, shadow_count)), Some((_, serving_count)))
@@ -260,23 +143,7 @@ pub fn evaluate_switch(criteria: &SwitchCriteria) -> Result<(), Vec<SwitchReject
         rejections.push(SwitchRejection::OpenGaps);
     }
 
-    // §16.3 criterion ③ is a comparison — "benchmark(shadow) 未被证伪劣化于 benchmark(serving)"
-    // (Baseline_2.9.md:4046). ADR-0017 first activation: the family has no serving version, so
-    // there is no `benchmark(serving)` to compare against and no baseline the §69 gate could have
-    // been run on. That is the SAME missing second operand criterion ① is already exempted for
-    // ten lines above; leaving it in force meant `continuation_198_v2` (NOT_DECLARED, §69:12477 —
-    // "写入前 Continuation Gate 输出 cannot_establish") refused every fresh tenant's FIRST
-    // promotion forever, which is how soak25/26/27 reported `BenchmarkNotPass` on a first
-    // activation that had nothing to be worse than.
-    //
-    // A proven `Fail` still refuses even here, and that is not decoration: it is the injection
-    // that keeps this branch observable (`first_activation_still_refuses_a_proven_degradation`).
-    // A criterion no input can ever fail is not a criterion (§80.1).
-    //
-    // Everything OFF the first-activation path is untouched: with a serving version present the
-    // gate still requires `Pass`, so `Inconclusive` / `CannotEstablish` keep refusing exactly as
-    // §69 ("INCONCLUSIVE ... 不得表述为『不劣于基线』") and the earlier card that pinned this
-    // required.
+    // ADR-0017: first activation has no serving benchmark baseline, but proven degradation still blocks it.
     let benchmark_refused = if criteria.first_activation {
         criteria.continuation == ContinuationVerdict::Fail
     } else {
@@ -317,7 +184,6 @@ mod tests {
         }
     }
 
-    /// ADR-0053: a VerifiedEmpty first activation — no serving version, head 0, probe 0.
     fn verified_empty() -> SwitchCriteria {
         SwitchCriteria {
             shadow: ActivationEvidence::VerifiedEmpty(VerifiedEmpty {
@@ -345,7 +211,6 @@ mod tests {
         assert_eq!(evaluate_switch(&verified_empty()), Ok(()));
     }
 
-    /// Fault injection: accept VerifiedEmpty regardless of `first_activation` ⇒ this goes red.
     #[test]
     fn verified_empty_off_first_activation_is_refused() {
         let c = SwitchCriteria {
@@ -388,8 +253,6 @@ mod tests {
         assert_eq!(evaluate_switch(&c), Err(vec![SwitchRejection::OpenGaps]));
     }
 
-    /// A serving count next to VerifiedEmpty means a serving version exists: never a first
-    /// activation, whatever the caller claims.
     #[test]
     fn verified_empty_with_a_serving_count_is_refused() {
         let c = SwitchCriteria {
@@ -402,9 +265,6 @@ mod tests {
         );
     }
 
-    /// The pre-ADR-0053 first-activation rules, restated on the enum: a VisibleThrough read-back
-    /// without a serving version holds; no read-back or open gaps refuse; a proven benchmark
-    /// `Fail` refuses; everything off the first-activation path still needs a count pair.
     #[test]
     fn visible_through_first_activation_behaviour_is_unchanged() {
         let first = SwitchCriteria {
@@ -501,19 +361,11 @@ mod tests {
         assert_eq!(key.projection_version, "v2");
     }
 
-    /// Positive control: three criteria all true ⇒ `Ok(())`, no rejection reasons at all.
     #[test]
     fn evaluate_switch_ok_when_all_three_criteria_hold() {
         assert_eq!(evaluate_switch(&all_true()), Ok(()));
     }
 
-    /// §16.3 gate / G80-28 恒真闸检测: baseline has `visible_shadow == visible_serving`
-    /// (criterion ① holds, switch would be `Ok`). Inject "shadow 少回填 1 个点" — `visible_shadow`
-    /// drops by exactly one, everything else held bit-for-bit identical — and criterion ① must
-    /// flip from held to failed, flipping the overall result from `Ok` to `Err` containing
-    /// `VisibleMismatch`. An evaluator that (bug) ignores the `visible_*` pair would stay `Ok`
-    /// here — that non-observation is precisely the "恒真闸" this test exists to catch; if this
-    /// assertion is ever weakened to allow that, the injection stops being detectable.
     #[test]
     fn evaluate_switch_flips_red_when_shadow_is_missing_one_point() {
         let baseline = all_true();
@@ -540,10 +392,6 @@ mod tests {
         assert_eq!(result, Err(vec![SwitchRejection::VisibleMismatch]));
     }
 
-    /// §23.1②/§16.3 恒真闸 (second shape): both sides declared the *same* `projection_version`
-    /// — a caller (bug, or a hand-forged criteria) counting one version and reusing it for
-    /// both fields. Equal counts here would always pass criterion ① regardless of the actual
-    /// numbers — this must be rejected on the version tag alone, before comparing counts.
     #[test]
     fn evaluate_switch_rejects_when_both_sides_declare_the_same_version() {
         let c = SwitchCriteria {
@@ -578,17 +426,8 @@ mod tests {
         );
     }
 
-    /// ADR-0040 / card 18's folded debt, stated at this module's own boundary: the serve
-    /// switch's criterion ① is `VisibleUnavailable` **only** while a count is genuinely
-    /// missing. Feed the pair the two live §23.1② counts the ops path now takes
-    /// (`xtask::switch_visible` → `adapters::retrieve::visible_count_of_version`, the same
-    /// producer the three read routes use) — the candidate version on the shadow side, the
-    /// family's serving version on the other — and that reason must be gone, while §16.3's
-    /// other two criteria are judged exactly as before. Take either count away again and the
-    /// refusal must come back: §23.1②'s `visible: null` is never backfilled.
     #[test]
     fn a_taken_visible_count_clears_visible_unavailable_and_a_missing_one_restores_it() {
-        // A real promotion: candidate `v2` counted against serving `v1`, equal.
         let taken = SwitchCriteria {
             shadow: ActivationEvidence::VisibleThrough(Some(("v2".to_string(), 100))),
             visible_serving: Some(("v1".to_string(), 100)),
@@ -603,10 +442,6 @@ mod tests {
              (card 20) — criterion ① must not still report VisibleUnavailable"
         );
 
-        // ADR-0017 first activation: the candidate read-back alone is criterion ①, and with no
-        // serving version there is no benchmark to be worse than either — so this now holds
-        // outright. That is card 20's folded debt 2: the same criteria refused `BenchmarkNotPass`
-        // before, on a promotion that had no baseline in the first place.
         let first = SwitchCriteria {
             visible_serving: None,
             first_activation: true,
@@ -614,7 +449,6 @@ mod tests {
         };
         assert_eq!(evaluate_switch(&first), Ok(()));
 
-        // Either side missing on a non-first activation is still a refusal, both directions.
         for missing in [
             SwitchCriteria {
                 shadow: ActivationEvidence::VisibleThrough(None),
@@ -641,8 +475,6 @@ mod tests {
         assert_eq!(evaluate_switch(&c), Err(vec![SwitchRejection::OpenGaps]));
     }
 
-    /// §55.4/§69: threshold not yet frozen ⇒ `CannotEstablish` ⇒ criterion ③ must reject, not
-    /// pass — "该条输出 cannot_establish 并拒绝切换，不得当通过" (this task's own card text).
     #[test]
     fn evaluate_switch_rejects_when_benchmark_cannot_establish() {
         let mut c = all_true();
@@ -653,8 +485,6 @@ mod tests {
         );
     }
 
-    /// §69 "INCONCLUSIVE ... 不得表述为『不劣于基线』" — must reject exactly like
-    /// `CannotEstablish`, not be treated as a soft pass.
     #[test]
     fn evaluate_switch_rejects_when_benchmark_inconclusive() {
         let mut c = all_true();
@@ -665,12 +495,6 @@ mod tests {
         );
     }
 
-    /// Card 20 folded debt 2, the positive half: on a FIRST activation §69's undeclared baseline
-    /// (`CannotEstablish`) and an `Inconclusive` run are both "there is no baseline", not
-    /// "shadow is worse" — criterion ③ has no second operand, exactly like criterion ①. Before
-    /// this, `continuation_198_v2` being NOT_DECLARED (§69) made a fresh tenant's first promotion
-    /// unreachable by construction, and the soak reported `BenchmarkNotPass` on switches that had
-    /// in fact succeeded through `xtask projection-serve`'s own declared verdict.
     #[test]
     fn first_activation_needs_no_benchmark_because_there_is_no_baseline() {
         for verdict in [
@@ -688,9 +512,6 @@ mod tests {
         }
     }
 
-    /// …and the injection that keeps the exemption above from being a gate that can never fire:
-    /// a *proven* degradation (§69 `FAIL`) refuses a first activation too. If this ever goes
-    /// green, criterion ③ has stopped being a criterion on that path (§80.1).
     #[test]
     fn first_activation_still_refuses_a_proven_degradation() {
         let c = SwitchCriteria {
@@ -705,10 +526,6 @@ mod tests {
         );
     }
 
-    /// The exemption is scoped to the first activation and nothing else: with a serving version
-    /// present there IS a `benchmark(serving)`, so `CannotEstablish` and `Inconclusive` keep
-    /// refusing (the two tests above this one) — pinned here as one explicit pair so a future
-    /// widening of the `first_activation` branch cannot quietly take the normal path with it.
     #[test]
     fn a_real_promotion_still_requires_the_benchmark_to_pass() {
         for verdict in [
@@ -738,10 +555,6 @@ mod tests {
         );
     }
 
-    /// All three criteria false at once ⇒ every rejection reason present, not just the first
-    /// — §16.3 "任一为假直接拒绝" does not mean "stop checking after the first failure" for
-    /// this pure evaluator (the adapter layer never proceeds past a non-empty `Err` either
-    /// way, but the full reason set matters for operator-facing logs).
     #[test]
     fn evaluate_switch_reports_every_failing_criterion_at_once() {
         let c = SwitchCriteria {
