@@ -1,8 +1,8 @@
 //! `private-worker::tests::distill_semantic_atomicity` — CORE D09 PostgreSQL verification of atomic multi-fact publication and verbatim note intake.
 //! Depends-on: crates=[async-trait, hex, humaux-adapters, humaux-domain, humaux-testkit, postgres, serde_json, sha2, sqlx, time, uuid];
-//!   services=[PostgreSQL(owner) r=[ops.outbox, private.evidence_objects, private.identity_note_materializations, private.memory_evidence,
-//!   private.memory_records, private.memory_version_anchors, projection.private_memory_points, projection.stream_log]
-//!   w=[control.private_reasoning_domains, control.tenants, ops.jobs, ops.provider_slots], PostgreSQL(role_private_worker)];
+//!   services=[PostgreSQL(owner) r=[ops.outbox, private.distill_candidates, private.evidence_objects, private.identity_note_materializations, private.memory_evidence,
+//!   private.memory_records, private.memory_version_anchors, private.observations, private.processing_runs, projection.private_memory_points, projection.stream_log]
+//!   w=[control.private_reasoning_domains, control.tenants, ops.jobs, ops.provider_slots], PostgreSQL(role_gateway) r=[private.observations], PostgreSQL(role_private_worker)];
 //!   env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::attribution_repo, adapters::distill_reasoner, adapters::distill_repo, adapters::memory_repo,
 //!   adapters::note_repo, adapters::operation_receipt, adapters::postgres, adapters::remember, adapters::tests::support::operation_receipt_fixture,
 //!   domain::audit, domain::evidence, domain::ids, domain::note, humaux-testkit, private-worker::bootstrap, private-worker::distill,
@@ -20,7 +20,9 @@ use humaux_adapters::distill_reasoner::DistillReasoner;
 use humaux_adapters::distill_repo::DistillRuntime;
 use humaux_adapters::memory_repo::MemoryAttribution;
 use humaux_adapters::note_repo::NoteIntake;
-use humaux_adapters::operation_receipt::{self, AtomicRememberRequest, NOTE_OPERATION};
+use humaux_adapters::operation_receipt::{
+    self, AtomicRememberRequest, AtomicRememberResult, NOTE_OPERATION,
+};
 use humaux_adapters::postgres::{PrivateWorkerDbPool, commercial_write_quota};
 use humaux_adapters::remember::RememberCommand;
 use humaux_domain::audit::{AuditEvent, AuditEventId, AuditMetadata, McpAuditAction};
@@ -209,7 +211,16 @@ fn dispatch(
         "content": content, "memory_type": "Fact", "class": "PrivateKnowledge", "confidence": 0.9,
     })).collect();
     let response = json!({"memories": memories}).to_string();
-    let provider = distill_lane::FakeProvider::new(vec![&response]);
+    dispatch_replies(h, pool, attribution, vec![&response])
+}
+
+fn dispatch_replies(
+    h: &Handle,
+    pool: &PrivateWorkerDbPool,
+    attribution: impl MemoryAttribution + Copy,
+    replies: Vec<&str>,
+) -> (DistillDispatchReport, u32) {
+    let provider = distill_lane::FakeProvider::new(replies);
     let routes = distill_lane::routes(&provider);
     let config = distill_lane::dispatch_config("d09-worker", 30.0);
     let reasoner =
@@ -267,6 +278,7 @@ struct Footprint {
     live_identities: i64,
     anchors: i64,
     points: i64,
+    observations: i64,
 }
 
 fn footprint(h: &mut Handle) -> Footprint {
@@ -277,7 +289,8 @@ fn footprint(h: &mut Handle) -> Footprint {
                      ON e.evidence_id=me.evidence_id WHERE e.tenant_id=$1 AND me.role='PRIMARY'),
                 (SELECT count(*) FROM private.memory_version_anchors WHERE tenant_id=$1 AND live_derivation_identity IS NOT NULL),
                 (SELECT count(*) FROM private.memory_version_anchors WHERE tenant_id=$1),
-                (SELECT count(*) FROM projection.private_memory_points WHERE tenant_id=$1)",
+                (SELECT count(*) FROM projection.private_memory_points WHERE tenant_id=$1),
+                (SELECT count(*) FROM private.observations WHERE tenant_id=$1)",
         &[&h.tenant_id],
     ).unwrap();
     Footprint {
@@ -287,6 +300,7 @@ fn footprint(h: &mut Handle) -> Footprint {
         live_identities: row.get(3),
         anchors: row.get(4),
         points: row.get(5),
+        observations: row.get(6),
     }
 }
 
@@ -349,15 +363,248 @@ fn assert_semantic_outputs(h: &mut Handle, evidence: Uuid) {
 }
 
 fn remember(h: &Handle) -> Uuid {
+    remember_request(
+        h,
+        request(h, "remember.put", "USER_MESSAGE", json!({"text": SOURCE})),
+    )
+    .accepted
+    .evidence_id
+}
+
+fn remember_request(h: &Handle, request: AtomicRememberRequest) -> AtomicRememberResult {
     h.rt.block_on(operation_receipt::remember_atomically(
         &h.runtime,
         commercial_write_quota(),
         &h.auth,
-        request(h, "remember.put", "USER_MESSAGE", json!({"text": SOURCE})),
+        request,
     ))
     .unwrap()
-    .accepted
-    .evidence_id
+}
+
+struct ExpectedObservation {
+    evidence: Uuid,
+    revision: Vec<u8>,
+    raw: &'static str,
+    claim: &'static str,
+    put: AtomicRememberRequest,
+}
+
+fn assert_observation_closure(h: &mut Handle, expected: &[ExpectedObservation]) {
+    let rows = h.admin.query(
+        "SELECT o.evidence_id, o.source_revision, e.payload_sha256, r.evidence_payload_sha256,
+                l.recorded_version, o.raw_payload, o.payload_sha256, o.content,
+                m.content->>'key_claim', o.processor = r.processor_kind AND o.model = r.model_id
+                    AND r.processor_version <> '' AND r.prompt_version <> '' AND r.model_revision <> ''
+                    AND r.completed_at IS NOT NULL AND r.output_count = 1 AS complete_run,
+                r.output_digest, a.live_derivation_identity,
+                (SELECT count(*) FROM private.memory_evidence WHERE memory_id = m.memory_id)
+         FROM private.observations o
+         JOIN private.evidence_objects e USING (tenant_id, evidence_id)
+         JOIN private.processing_runs r USING (tenant_id, evidence_id, processing_run_id)
+         JOIN private.memory_records m USING (tenant_id, memory_id)
+         JOIN private.memory_evidence l USING (evidence_id, memory_id)
+         JOIN private.memory_version_anchors a USING (tenant_id, memory_id)
+         WHERE o.tenant_id=$1 AND l.role='PRIMARY' AND l.grounding_mode='IMMUTABLE'",
+        &[&h.tenant_id],
+    ).unwrap();
+    let mut actual_sources: Vec<Uuid> = rows.iter().map(|row| row.get(0)).collect();
+    let mut expected_sources: Vec<Uuid> = expected.iter().map(|entry| entry.evidence).collect();
+    actual_sources.sort_unstable();
+    expected_sources.sort_unstable();
+    assert_eq!(actual_sources, expected_sources, "D08 exact source closure");
+    for source in expected {
+        let ExpectedObservation {
+            evidence,
+            revision,
+            raw,
+            claim,
+            ..
+        } = source;
+        let row = rows
+            .iter()
+            .find(|r| r.get::<_, Uuid>(0) == *evidence)
+            .unwrap();
+        assert_eq!(
+            row.get::<_, Vec<u8>>(1),
+            *revision,
+            "D08 observation source revision"
+        );
+        assert_eq!(
+            row.get::<_, Vec<u8>>(2),
+            *revision,
+            "D08 Evidence payload SHA"
+        );
+        assert_eq!(
+            row.get::<_, Vec<Vec<u8>>>(3),
+            std::slice::from_ref(revision),
+            "D08 processing run basis"
+        );
+        assert_eq!(
+            row.get::<_, String>(4),
+            hex::encode(revision),
+            "D08 Memory recorded version"
+        );
+        assert_eq!(
+            row.get::<_, Vec<u8>>(5),
+            raw.as_bytes(),
+            "D08 observation original bytes"
+        );
+        assert_eq!(
+            row.get::<_, Vec<u8>>(6),
+            Sha256::digest(raw.as_bytes()).to_vec(),
+            "D08 observation payload SHA"
+        );
+        assert_eq!(
+            row.get::<_, serde_json::Value>(7),
+            serde_json::from_str::<serde_json::Value>(raw).unwrap()
+        );
+        assert_eq!(row.get::<_, String>(8), *claim);
+        assert!(
+            row.get::<_, bool>(9),
+            "D08 processor, model and prompt versions"
+        );
+        assert_eq!(
+            row.get::<_, Vec<u8>>(10),
+            Sha256::digest(format!("{{\"memories\":[{raw}]}}")).to_vec()
+        );
+        assert_eq!(row.get::<_, Vec<u8>>(11).len(), 32);
+        assert_eq!(row.get::<_, i64>(12), 1, "D08 exactly one primary source");
+    }
+}
+
+fn assert_observation_access(h: &mut Handle, peer: Uuid, expected_bytes: &[Vec<u8>]) {
+    let mut txn = h.admin.transaction().unwrap();
+    txn.batch_execute("SET LOCAL ROLE role_gateway").unwrap();
+    for actor in [h.user_id, peer] {
+        txn.query_one(
+            "SELECT set_config('humaux.tenant_id', $1, true), set_config('humaux.user_id', $2, true)",
+            &[&h.tenant_id.to_string(), &actor.to_string()],
+        ).unwrap();
+        let mut bytes: Vec<Vec<u8>> = txn
+            .query(
+                "SELECT raw_payload FROM private.observations WHERE tenant_id = $1",
+                &[&h.tenant_id],
+            )
+            .unwrap()
+            .iter()
+            .map(|row| row.get(0))
+            .collect();
+        bytes.sort_unstable();
+        if actor == peer {
+            assert!(
+                bytes.is_empty(),
+                "D08 another user cannot read the observation bytes"
+            );
+        } else {
+            assert_eq!(
+                bytes, expected_bytes,
+                "D08 source owner reads the original bytes"
+            );
+        }
+    }
+    txn.rollback().unwrap();
+}
+
+#[test]
+fn d08_distill_observations_pin_each_source_and_exact_candidate_bytes() {
+    run_db_fixture::<DisposableFixture, _>("d08_observation_payloads", |mut h| {
+        let (_fence, pool, _purge) = seed_lane(&mut h);
+        let peer = h.seed_peer_user();
+        let inputs = [
+            (
+                "D08 independent source A",
+                r#"{ "confidence":0.90, "content":"  Cafe\u0301 closes at six.  ", "memory_type":"Fact", "class":"PrivateKnowledge" }"#,
+                FIRST,
+            ),
+            (
+                "D08 independent source B",
+                r#"{"class":"PrivateKnowledge", "memory_type":"Fact", "content":"Runners use ARM64.", "confidence": 9e-1}"#,
+                "Runners use ARM64.",
+            ),
+        ];
+        let mut expected = Vec::new();
+        let mut dispatch_counts = Vec::new();
+        for (source, raw, claim) in inputs {
+            let payload = json!({"text": source});
+            let revision = Sha256::digest(serde_json::to_vec(&payload).unwrap()).to_vec();
+            let mut put = request(&h, "remember.put", "USER_MESSAGE", payload);
+            put.command.visibility_class = "USER_PRIVATE".into();
+            put.command.visibility_user_id = Some(h.user_id);
+            put.command.visibility_workspace_id = None;
+            let evidence = remember_request(&h, put.clone()).accepted.evidence_id;
+            let reply = format!("{{\"memories\":[{raw}]}}");
+            let (report, calls) = dispatch_replies(&h, &pool, AttributionLadder, vec![&reply]);
+            dispatch_counts.push((report.completed, report.memories, calls));
+            expected.push(ExpectedObservation {
+                evidence,
+                revision,
+                raw,
+                claim,
+                put,
+            });
+        }
+
+        assert_observation_closure(&mut h, &expected);
+        assert_eq!(dispatch_counts, [(1, 1, 1), (1, 1, 1)]);
+
+        let before_replay = footprint(&mut h);
+        assert_eq!(
+            (
+                before_replay.evidence,
+                before_replay.memories,
+                before_replay.observations
+            ),
+            (2, 2, 2)
+        );
+        for source in expected {
+            let replay = remember_request(&h, source.put);
+            assert!(replay.replayed);
+            assert_eq!(replay.accepted.evidence_id, source.evidence);
+        }
+        let (replay, calls) = dispatch_replies(&h, &pool, AttributionLadder, vec![]);
+        assert_eq!((replay.claimed, calls), (0, 0));
+        assert_eq!(
+            footprint(&mut h),
+            before_replay,
+            "D08 idempotent replay adds no rows"
+        );
+
+        let mut expected_bytes = inputs.map(|(_, raw, _)| raw.as_bytes().to_vec());
+        expected_bytes.sort_unstable();
+        assert_observation_access(&mut h, peer, &expected_bytes);
+    });
+}
+
+#[test]
+fn d08_rejected_observation_retains_bytes_under_source_visibility() {
+    run_db_fixture::<DisposableFixture, _>("d08_rejected_observation", |mut h| {
+        let (_fence, pool, _purge) = seed_lane(&mut h);
+        let peer = h.seed_peer_user();
+        let payload = json!({"text": "D08 independent refused source"});
+        let mut put = request(&h, "remember.put", "USER_MESSAGE", payload);
+        put.command.visibility_class = "USER_PRIVATE".into();
+        put.command.visibility_user_id = Some(h.user_id);
+        put.command.visibility_workspace_id = None;
+        let evidence = remember_request(&h, put).accepted.evidence_id;
+        let raw = r#"{ "memory_type": "Fact", "class": "UserCorrection", "content": "Too much authority", "confidence": 0.90 }"#;
+        let reply = format!("{{\"memories\":[{raw}]}}");
+        let (report, calls) = dispatch_replies(&h, &pool, AttributionLadder, vec![&reply]);
+        let row = h.admin.query_one(
+            "SELECT o.raw_payload, o.payload_sha256, o.memory_id FROM private.observations o
+             JOIN private.distill_candidates c ON c.tenant_id = o.tenant_id
+                AND c.source_evidence_id = o.evidence_id AND c.candidate_id = o.rejected_candidate_id
+             WHERE o.tenant_id = $1 AND o.evidence_id = $2 AND c.rejection_reason = 'origin_authority_ceiling'",
+            &[&h.tenant_id, &evidence],
+        ).expect("D08 observation retained with its rejected candidate");
+        assert_eq!(row.get::<_, Vec<u8>>(0), raw.as_bytes());
+        assert_eq!(row.get::<_, Vec<u8>>(1), Sha256::digest(raw).to_vec());
+        assert_eq!(row.get::<_, Option<Uuid>>(2), None);
+        assert_eq!(
+            (report.completed, report.memories, report.rejected, calls),
+            (1, 0, 1, 1)
+        );
+        assert_observation_access(&mut h, peer, &[raw.as_bytes().to_vec()]);
+    });
 }
 
 #[test]
@@ -385,7 +632,8 @@ fn d09_semantic_second_write_rolls_back_then_retries_as_one_commit() {
                 primary_links: 0,
                 live_identities: 0,
                 anchors: 0,
-                points: 0
+                points: 0,
+                observations: 0,
             }
         );
         let original_ticket = ticket(&mut h, evidence);
@@ -396,6 +644,11 @@ fn d09_semantic_second_write_rolls_back_then_retries_as_one_commit() {
 
         let written = Mutex::new(Vec::new());
         let (fault, calls) = dispatch(&h, &pool, FailSecond(&written), &FACTS);
+        assert_eq!(
+            footprint(&mut h).observations,
+            0,
+            "D08 failed write leaves no observations"
+        );
         assert_eq!(footprint(&mut h), before, "D09 second write rollback");
         assert_eq!(
             written.into_inner().unwrap().len(),
@@ -440,7 +693,8 @@ fn d09_semantic_second_write_rolls_back_then_retries_as_one_commit() {
                 primary_links: 2,
                 live_identities: 2,
                 anchors: 2,
-                points: 0
+                points: 0,
+                observations: 2,
             }
         );
         assert_eq!(
@@ -501,7 +755,8 @@ fn d09_verbatim_note_preserves_bytes_and_refuses_a_stray_distill_job() {
                 primary_links: 1,
                 live_identities: 0,
                 anchors: 1,
-                points: 0
+                points: 0,
+                observations: 0,
             }
         );
         let queued: i64 = h
