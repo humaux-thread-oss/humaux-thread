@@ -8025,6 +8025,7 @@ grants (runtime roles):
 foreign keys (outgoing):
 
 read by:
+- process(cargo-xtask): `xtask::column_vitality`
 - process(cargo-xtask): `xtask::gate_registry`
 
 written by:

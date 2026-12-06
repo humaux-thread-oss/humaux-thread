@@ -6791,6 +6791,7 @@ modules:
 - `retrieval-worker::tests::rpc_readyz`
 - `retrieval-worker::tests::same_uid_boot`
 - `testkit::tests::disposable_guard`
+- `xtask::column_vitality`
 - `xtask::dep_map`
 - `xtask::e2e_onboard`
 - `xtask::e2e_seed`

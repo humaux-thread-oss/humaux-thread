@@ -1313,6 +1313,11 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `xtask::card_version`
 - env `CARGO_MANIFEST_DIR`
 
+#### `xtask::column_vitality`
+- reads `ops.column_vitality`
+- env `HUMAUX_TEST_PG_DSN`
+- service `PostgreSQL(any)`
+
 #### `xtask::comment_check`
 - service `fs(CMT allowlist)`
 - service `subprocess(git)`
@@ -9988,6 +9993,7 @@ executed by:
 
 ### `ops.column_vitality`
 read by:
+- process(cargo-xtask): `xtask::column_vitality`
 - process(cargo-xtask): `xtask::gate_registry`
 
 written by:
@@ -15719,6 +15725,7 @@ executed by:
 - `testkit::fixture_purge`
 - `testkit::tests::disposable_guard`
 - `xtask::architecture_check`
+- `xtask::column_vitality`
 - `xtask::e2e_seed`
 - `xtask::gate_registry`
 - `xtask::load`
@@ -21673,6 +21680,7 @@ why: direct Postgres client for migrations, rehearsal and RLS/grant enumeration
 
 modules naming it:
 - `tests`
+- `xtask::column_vitality`
 - `xtask::dep_map`
 - `xtask::e2e_onboard`
 - `xtask::e2e_seed`
@@ -21745,6 +21753,7 @@ why: entitlement period timestamps for the onboarding library
 
 modules naming it:
 - `tests`
+- `xtask::column_vitality`
 - `xtask::e2e_seed`
 - `xtask::load`
 
