@@ -229,14 +229,17 @@ fn setup_db_for_domain(
         humaux_testkit::disposable::require_disposable(&mut admin)
             .expect("D01S requires disposable Postgres");
     }
-    let migrated: bool = admin
-        .query_one(
-            "SELECT to_regprocedure('control.current_reasoning_route_binding(uuid,text)') IS NOT NULL \
-                AND to_regprocedure('ops.claim_derived_work_v2(text,double precision,double precision)') IS NOT NULL",
-            &[],
-        )
-        .ok()?
-        .get(0);
+    let migrated: bool = match admin.query_one(
+        "SELECT to_regprocedure('control.current_reasoning_route_binding(uuid,text)') IS NOT NULL \
+            AND to_regprocedure('ops.claim_derived_work_v2(text,double precision,double precision)') IS NOT NULL",
+        &[],
+    ) {
+        Ok(row) => row.get(0),
+        Err(error) => {
+            skip_or_fail(test_name, &format!("migration lookup: {error}"), ExternalDep::Postgres);
+            return None;
+        }
+    };
     if !migrated {
         skip_or_fail(
             test_name,
@@ -4345,8 +4348,7 @@ fn d01_counts(f: &mut Fixture) -> Vec<i64> {
                (SELECT count(*) FROM ops.data_disclosures WHERE tenant_id=$1), \
                (SELECT count(*) FROM private.observations WHERE tenant_id=$1), \
                (SELECT count(*) FROM ops.private_inference_rpc_calls WHERE tenant_id=$1), \
-               (SELECT count(*) FROM private.distill_candidates dc JOIN private.evidence_objects e \
-                  ON e.evidence_id=dc.source_evidence_id WHERE e.tenant_id=$1), \
+               (SELECT count(*) FROM private.distill_candidates WHERE tenant_id=$1), \
                (SELECT count(*) FROM ops.provider_slots s JOIN ops.jobs j USING (job_id) WHERE j.tenant_id=$1)]",
             &[&f.tenant_id],
         )
