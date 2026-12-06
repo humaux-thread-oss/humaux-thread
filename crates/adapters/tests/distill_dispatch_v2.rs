@@ -435,6 +435,7 @@ impl ObservationScope {
         )
         .expect("bind test subject");
         ["role_gateway", "role_private_worker"].map(|role| {
+            // dep: PostgreSQL(owner) — switch the fixture transaction to the reader's role for RLS.
             txn.batch_execute(&format!("SET LOCAL ROLE {role}"))
                 .expect("use runtime permissions");
             let count = txn
@@ -482,6 +483,7 @@ fn d08_observation_denies_revoked_source_access() {
             let mut txn = client.transaction().expect("begin fixture");
             let scope = seed_observation(&mut txn, "WORKSPACE_SHARED");
             assert_eq!(scope.reads(&mut txn, scope.owner), [1, 1]);
+            // dep: PostgreSQL(role_maintenance) — use the membership writer's runtime grant.
             txn.batch_execute("SET LOCAL ROLE role_maintenance")
                 .expect("use membership writer role");
             txn.query_one(
