@@ -1,5 +1,5 @@
 //! `adapters::contribution_eligibility` — sole eligibility reader; applicability never a licence (ADR-0090 D-A, ADR-0096): the
-//!   thin wrapper over the migration 0286 predicate `private.contribution_eligibility` and the closed verdict set it returns.
+//!   migration 0286 owns the predicate.
 //! Depends-on: crates=[humaux-domain, sqlx]; services=[PostgreSQL(any) x=[private.contribution_eligibility]]; env=[];
 //!   modules=[domain::authority, domain::error, domain::ids]
 //! Called-by: [tests]
@@ -16,37 +16,28 @@
 use humaux_domain::{authority::MemoryId, error::ErrorCode, ids::TenantId};
 use sqlx::PgConnection;
 
-/// The answer of `private.contribution_eligibility`: the first failure of the fixed check order below, else `Eligible`
-/// (ADR-0090 D-A). The variants are declared in that order.
+/// ADR-0090 D-A: variants follow the SQL predicate's first-failure order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EligibilityVerdict {
-    /// No memory of this tenant carries the id; a memory of another tenant answers the same.
+    /// ADR-0090 D-A: absent and cross-tenant memories share one verdict to hide existence.
     NotFound,
-    /// The memory is not the live version: revoked, expired, superseded or archived.
     NotActive,
-    /// The note kind has no phase-1 unit type, or the memory is not a note.
     KindNotMapped,
-    /// No contribution notice is published.
     NoNotice,
-    /// The current notice's scope does not list the memory's unit type.
     CategoryNotInNotice,
-    /// The memory has no backing Evidence (an empty closure fails closed).
+    /// ADR-0090 D-A: an empty Evidence closure fails closed.
     NoEvidence,
-    /// Some closure Evidence is tombstoned (forgotten): the memory itself is not revoked, its source is gone.
     EvidenceDeleted,
-    /// Some closure Evidence is above INTERNAL, or its class cannot be read.
+    /// ADR-0090 D-A: class above INTERNAL or unknown in the caller's session.
     DataClass,
-    /// The memory or some closure Evidence carries an affect row.
     Affect,
-    /// The memory or some closure Evidence links, directly or through current OWNED_BY and PART_OF relations, to a person or
-    /// to a customer.
+    /// ADR-0090 D-A: includes current transitive `OWNED_BY` and `PART_OF` links to a person or customer.
     PersonOrCustomerLink,
     /// Every check passed; F1 authorisation and the admission rules still apply (M20-6, ADR-0090 D-C).
     Eligible,
 }
 
 impl EligibilityVerdict {
-    /// Every variant, in check order: the §78.2 contract-test surface.
     pub const ALL: [Self; 11] = [
         Self::NotFound,
         Self::NotActive,
@@ -61,7 +52,6 @@ impl EligibilityVerdict {
         Self::Eligible,
     ];
 
-    /// The text the SQL function returns, verbatim.
     #[must_use]
     pub const fn wire(self) -> &'static str {
         match self {
@@ -79,25 +69,14 @@ impl EligibilityVerdict {
         }
     }
 
-    /// Inverse of [`Self::wire`]; `None` outside the closed set, so an unknown string is never defaulted.
     #[must_use]
     pub fn parse_wire(wire: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|v| v.wire() == wire)
     }
 }
 
-/// ADR-0090 D-A: whether `memory` of `tenant` may enter the public pool's selection, judged over the M07 closure by the SQL
-/// predicate in the caller's open transaction. Private applicability is never read (ADR-0096 D-F). Closure Evidence the
-/// session cannot see is unknown and reads `DataClass`, so the sweep must run each candidate under its author's session.
-///
-/// Call it as `role_private_worker` only, the one role granted EXECUTE (migration 0286): the predicate reads the memory through
-/// the owner arm, which ignores the session's memory visibility, so a user-facing caller (`role_gateway`) would learn the
-/// state of memories it may not see (rv-394 P1) and is refused.
-///
-/// # Errors
-/// `Forbidden` when `tenant` is not the session tenant or the role may not execute the predicate; `DependencyUnavailable`
-/// when the connection fails; `Internal` for any other PostgreSQL refusal and for a verdict string outside
-/// [`EligibilityVerdict`].
+/// Migration 0286 grants EXECUTE only to `role_private_worker` because the owner arm bypasses session memory visibility.
+/// ADR-0090 D-A: run under the author's session because unreadable closure Evidence has unknown class.
 pub async fn contribution_eligibility(
     conn: &mut PgConnection,
     tenant: TenantId,
@@ -112,7 +91,6 @@ pub async fn contribution_eligibility(
     decode(&wire)
 }
 
-/// §52: a PostgreSQL failure as the existing terminal vocabulary.
 fn error_code(error: &sqlx::Error) -> ErrorCode {
     let Some(db) = error.as_database_error() else {
         return ErrorCode::DependencyUnavailable;
@@ -123,7 +101,6 @@ fn error_code(error: &sqlx::Error) -> ErrorCode {
     }
 }
 
-/// The fail-closed decode: a string outside the set is `Internal`, never a default verdict.
 fn decode(wire: &str) -> Result<EligibilityVerdict, ErrorCode> {
     EligibilityVerdict::parse_wire(wire).ok_or(ErrorCode::Internal)
 }
@@ -132,7 +109,6 @@ fn decode(wire: &str) -> Result<EligibilityVerdict, ErrorCode> {
 mod tests {
     use super::*;
 
-    /// §78.2 fail-closed decode: every verdict round-trips, and anything else, however close to `ELIGIBLE`, is `Internal`.
     #[test]
     fn an_unknown_verdict_string_is_internal_never_eligible() {
         for verdict in EligibilityVerdict::ALL {

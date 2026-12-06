@@ -182,7 +182,7 @@ async fn serve(bootstrap: GatewayBootstrap) -> Result<(), Box<dyn Error>> {
         },
     )?;
     let listener = tokio::net::TcpListener::bind(runtime.bind_addr()).await?;
-    // ADR-0125: the /auth/* pages, when the switch is on, join the MCP router so admission wraps both.
+    // ADR-0125: merge auth before admission so its pages share the MCP body and concurrency bounds.
     let mut mcp = runtime.adapter().router();
     if let Some(config) = runtime.take_auth_pages() {
         let login = runtime.passwordless_login(&config);
@@ -198,7 +198,6 @@ async fn serve(bootstrap: GatewayBootstrap) -> Result<(), Box<dyn Error>> {
             login,
         ));
     }
-    // ADR-0065 D-C: admission wraps the MCP router only; /livez and /readyz are merged outside it.
     let app = billing_webhook::compose(
         mcp,
         supervision_routes(readiness.clone()),
@@ -208,9 +207,7 @@ async fn serve(bootstrap: GatewayBootstrap) -> Result<(), Box<dyn Error>> {
         runtime.take_billing_webhook(),
     );
 
-    // Both handlers are installed before `axum::serve` exists: `tokio::signal::ctrl_c()` only
-    // registers SIGINT on the shutdown future's first poll (inside `serve`), so a Ctrl-C landing
-    // before that poll would hit SIGINT's default disposition and kill the process undrained.
+    // ADR-0065 D-C: install signal handlers before serving because `ctrl_c()` registers only on its first poll.
     #[cfg(unix)]
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     #[cfg(unix)]
@@ -223,18 +220,14 @@ async fn serve(bootstrap: GatewayBootstrap) -> Result<(), Box<dyn Error>> {
         }
         #[cfg(not(unix))]
         let _ = tokio::signal::ctrl_c().await;
-        // Readiness goes false FIRST, and the accept loop stays open for `DRAIN_ANNOUNCE_WINDOW`
-        // afterwards. Returning from this future is what stops axum accepting, so without the
-        // wait the two events are simultaneous and a supervisor that opens a new connection per
-        // poll (the k8s `readinessProbe.httpGet` this route is written for) could only ever get
-        // ECONNREFUSED — never the 503 that says "draining, do not restart me".
+        // ADR-0065 D-C: keep accepting during the drain window so a new probe connection can observe 503.
         readiness.stop_accepting();
         eprintln!(
             "humaux-gateway: signal received, /readyz now 503, accepting for {}s more",
             DRAIN_ANNOUNCE_WINDOW.as_secs()
         );
         tokio::time::sleep(DRAIN_ANNOUNCE_WINDOW).await;
-        // ADR-0061 D-B: metrics stay scrapable through the drain, so the drain itself is visible.
+        // ADR-0061 D-B: keep the ops listener up so metrics show the drain.
         drop(ops);
         eprintln!("humaux-gateway: drain window elapsed, closing the accept loop");
     };

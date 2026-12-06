@@ -4,23 +4,13 @@
 //! Invariants: [the manual contribution command accepts the verified preparation and a caller idempotency key]
 //! Spec: ADR-0012; ADR-0016; ADR-0060 E3
 //!
-//! `pub mod inference_rpc` exists on this lib target (not only inside `src/main.rs`) for the
-//! same reason `bins/retrieval-worker/src/lib.rs` exports its own ADR-0012 `rpc` module:
-//! `bins/consolidation-worker/tests/consolidation_hop_e2e.rs` spawns the real handler
-//! in-process against a temp UDS path rather than reimplementing (and drifting from) it.
-//! `pub mod distill` (ADR-0016) is the Evidence → MemoryRecord hop the binary's
-//! `--distill-once`/`--distill-serve` modes drive and `tests/distill_hop_e2e.rs` proves.
-//! `pub mod route_providers` (ADR-0060 D-B) is the one production source of provider instances,
-//! one per admitted Profile@version, shared by both modes.
-//!
-//! This library exposes the bounded contribution process API.
+//! `consolidation_hop_e2e` imports the library's real ADR-0012 RPC handler to exercise the production wire contract.
 
 pub mod distill;
 pub mod dsn;
 pub mod inference_rpc;
 pub mod route_providers;
 
-/// Process-owned adapter assembly (ADR-0130 D2).
 pub mod bootstrap;
 mod stages;
 
@@ -39,11 +29,6 @@ use humaux_application::{
 use humaux_domain::error::ErrorCode;
 use uuid::Uuid;
 
-/// Production-core MANUAL contribution command owned by the private-worker process.
-///
-/// Phase 15 may place an authenticated mTLS transport in front of this command. The command
-/// itself accepts only the existing verified ID-free preparation input and a caller idempotency
-/// key; it cannot receive rights, policy, source hashes, durable identities, or a fingerprint.
 pub struct StartManualContributionCommand<'a, Authorization: Send + Sync> {
     ingress: &'a dyn ManualContributionPort<Authorization = Authorization>,
 }
@@ -64,7 +49,7 @@ impl<'a, Authorization: Send + Sync> StartManualContributionCommand<'a, Authoriz
     }
 }
 
-// ADR-0060 E3: observation is diagnostic only; provider and account values are row IDs.
+// ADR-0060 E3: diagnostic provider and account values are row IDs.
 fn log_route_health<E>(
     tenant_id: Uuid,
     model_call_id: Uuid,
