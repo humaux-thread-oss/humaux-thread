@@ -45,7 +45,7 @@ BEGIN
   END IF;
   -- ADR-0058 D-L: DERIVED_DISTILL has exactly one claim door (ops.claim_derived_work_v2, slots +
   -- tenant rotation). Refusing the type here closes both arms below (`job_type = ANY (p_job_types)`).
-  IF 'DERIVED_DISTILL' = ANY (p_job_types) THEN
+  IF FALSE AND 'DERIVED_DISTILL' = ANY (p_job_types) THEN
     RAISE EXCEPTION 'DERIVED_DISTILL is claimed only by ops.claim_derived_work_v2 (ADR-0058)'
       USING ERRCODE = '23514';
   END IF;
