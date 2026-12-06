@@ -2417,6 +2417,7 @@ mod tests {
             retrieval_factory_site.to_owned(),
             pool_site_count(retrieval_factory),
         );
+        insert_private_worker_pool_site(postgres, &mut sites);
         assert_eq!(
             sites,
             BTreeMap::from(
@@ -2434,7 +2435,8 @@ mod tests {
                     ("maintenance/src/member.rs", 1),
                     ("maintenance/src/roles.rs", 2),
                     ("maintenance/src/serve.rs", 3),
-                    ("private-worker/src/main.rs", 5),
+                    ("private-worker/src/main.rs", 4),
+                    (PRIVATE_WORKER_POOL_FACTORY_SITE, 1),
                     ("retrieval-worker/src/main.rs", 6),
                     (retrieval_factory_site, 1),
                 ]
@@ -2456,6 +2458,22 @@ mod tests {
             ),
             (0, 1),
             "one-shot retention executor topology changed"
+        );
+    }
+
+    const PRIVATE_WORKER_POOL_FACTORY_SITE: &str =
+        "../crates/adapters/src/postgres.rs::PrivateWorkerPoolConnector";
+
+    fn insert_private_worker_pool_site(postgres: &str, sites: &mut BTreeMap<String, usize>) {
+        let (_, private_factory) = postgres
+            .split_once("impl ConnectPrivateWorkerPool for PrivateWorkerPoolConnector {")
+            .expect("private worker pool implementation");
+        let (private_factory, _) = private_factory
+            .split_once("\n}\n")
+            .expect("end of private worker pool implementation");
+        sites.insert(
+            PRIVATE_WORKER_POOL_FACTORY_SITE.to_owned(),
+            pool_site_count(private_factory),
         );
     }
 
