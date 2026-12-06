@@ -12898,6 +12898,7 @@ read by:
 - process(cargo-xtask): `adapters::evidence_repo`
 - process(cargo-xtask): `adapters::exact_census`
 - process(cargo-xtask): `adapters::memory_governance_repo`
+- process(cargo-xtask): `adapters::memory_repo`
 - process(cargo-xtask): `adapters::note_repo`
 - process(cargo-xtask): `adapters::operation_receipt`
 - process(cargo-xtask): `adapters::read_gate`
@@ -12916,6 +12917,7 @@ read by:
 - process(humaux-gateway): `adapters::exact_census`
 - process(humaux-gateway): `adapters::forget_repo`
 - process(humaux-gateway): `adapters::memory_governance_repo`
+- process(humaux-gateway): `adapters::memory_repo`
 - process(humaux-gateway): `adapters::note_repo`
 - process(humaux-gateway): `adapters::operation_receipt`
 - process(humaux-gateway): `adapters::read_gate`
@@ -12931,6 +12933,7 @@ read by:
 - process(humaux-maintenance): `adapters::exact_census`
 - process(humaux-maintenance): `adapters::maintenance_repo`
 - process(humaux-maintenance): `adapters::memory_governance_repo`
+- process(humaux-maintenance): `adapters::memory_repo`
 - process(humaux-maintenance): `adapters::note_repo`
 - process(humaux-maintenance): `adapters::operation_receipt`
 - process(humaux-maintenance): `adapters::projection_worker`
@@ -12948,6 +12951,7 @@ read by:
 - process(humaux-private-worker): `adapters::evidence_repo`
 - process(humaux-private-worker): `adapters::exact_census`
 - process(humaux-private-worker): `adapters::memory_governance_repo`
+- process(humaux-private-worker): `adapters::memory_repo`
 - process(humaux-private-worker): `adapters::note_repo`
 - process(humaux-private-worker): `adapters::operation_receipt`
 - process(humaux-private-worker): `adapters::read_gate`
@@ -12962,6 +12966,7 @@ read by:
 - process(humaux-retrieval-worker): `adapters::evidence_repo`
 - process(humaux-retrieval-worker): `adapters::exact_census`
 - process(humaux-retrieval-worker): `adapters::memory_governance_repo`
+- process(humaux-retrieval-worker): `adapters::memory_repo`
 - process(humaux-retrieval-worker): `adapters::note_repo`
 - process(humaux-retrieval-worker): `adapters::operation_receipt`
 - process(humaux-retrieval-worker): `adapters::projection_worker`
@@ -13925,6 +13930,7 @@ read by:
 - process(cargo-xtask): `adapters::evidence_repo`
 - process(cargo-xtask): `adapters::exact_census`
 - process(cargo-xtask): `adapters::memory_governance_repo`
+- process(cargo-xtask): `adapters::memory_repo`
 - process(cargo-xtask): `adapters::operation_receipt`
 - process(cargo-xtask): `adapters::postgres`
 - process(cargo-xtask): `adapters::read_gate`
@@ -13943,6 +13949,7 @@ read by:
 - process(humaux-gateway): `adapters::exact_census`
 - process(humaux-gateway): `adapters::forget_repo`
 - process(humaux-gateway): `adapters::memory_governance_repo`
+- process(humaux-gateway): `adapters::memory_repo`
 - process(humaux-gateway): `adapters::operation_receipt`
 - process(humaux-gateway): `adapters::postgres`
 - process(humaux-gateway): `adapters::read_gate`
@@ -13956,6 +13963,7 @@ read by:
 - process(humaux-maintenance): `adapters::evidence_repo`
 - process(humaux-maintenance): `adapters::exact_census`
 - process(humaux-maintenance): `adapters::memory_governance_repo`
+- process(humaux-maintenance): `adapters::memory_repo`
 - process(humaux-maintenance): `adapters::operation_receipt`
 - process(humaux-maintenance): `adapters::postgres`
 - process(humaux-maintenance): `adapters::projection_worker`
@@ -13972,6 +13980,7 @@ read by:
 - process(humaux-private-worker): `adapters::evidence_repo`
 - process(humaux-private-worker): `adapters::exact_census`
 - process(humaux-private-worker): `adapters::memory_governance_repo`
+- process(humaux-private-worker): `adapters::memory_repo`
 - process(humaux-private-worker): `adapters::operation_receipt`
 - process(humaux-private-worker): `adapters::postgres`
 - process(humaux-private-worker): `adapters::read_gate`
@@ -13986,6 +13995,7 @@ read by:
 - process(humaux-retrieval-worker): `adapters::evidence_repo`
 - process(humaux-retrieval-worker): `adapters::exact_census`
 - process(humaux-retrieval-worker): `adapters::memory_governance_repo`
+- process(humaux-retrieval-worker): `adapters::memory_repo`
 - process(humaux-retrieval-worker): `adapters::operation_receipt`
 - process(humaux-retrieval-worker): `adapters::postgres`
 - process(humaux-retrieval-worker): `adapters::projection_worker`
@@ -14310,6 +14320,7 @@ read by:
 - process(cargo-xtask): `adapters::contribution_entry_repo`
 - process(cargo-xtask): `adapters::contribution_reasoner`
 - process(cargo-xtask): `adapters::exact_census`
+- process(cargo-xtask): `adapters::memory_repo`
 - process(cargo-xtask): `adapters::note_repo`
 - process(cargo-xtask): `adapters::operation_receipt`
 - process(cargo-xtask): `adapters::postgres`
@@ -14333,6 +14344,7 @@ read by:
 - process(humaux-gateway): `adapters::exact_census`
 - process(humaux-gateway): `adapters::forget_repo`
 - process(humaux-gateway): `adapters::grep_repo`
+- process(humaux-gateway): `adapters::memory_repo`
 - process(humaux-gateway): `adapters::note_repo`
 - process(humaux-gateway): `adapters::operation_receipt`
 - process(humaux-gateway): `adapters::postgres`
@@ -14351,6 +14363,7 @@ read by:
 - process(humaux-maintenance): `adapters::contribution_reasoner`
 - process(humaux-maintenance): `adapters::exact_census`
 - process(humaux-maintenance): `adapters::maintenance_repo`
+- process(humaux-maintenance): `adapters::memory_repo`
 - process(humaux-maintenance): `adapters::note_repo`
 - process(humaux-maintenance): `adapters::operation_receipt`
 - process(humaux-maintenance): `adapters::postgres`
@@ -14370,6 +14383,7 @@ read by:
 - process(humaux-private-worker): `adapters::contribution_entry_repo`
 - process(humaux-private-worker): `adapters::contribution_reasoner`
 - process(humaux-private-worker): `adapters::exact_census`
+- process(humaux-private-worker): `adapters::memory_repo`
 - process(humaux-private-worker): `adapters::note_repo`
 - process(humaux-private-worker): `adapters::operation_receipt`
 - process(humaux-private-worker): `adapters::postgres`
@@ -14387,6 +14401,7 @@ read by:
 - process(humaux-retrieval-worker): `adapters::contribution_entry_repo`
 - process(humaux-retrieval-worker): `adapters::contribution_reasoner`
 - process(humaux-retrieval-worker): `adapters::exact_census`
+- process(humaux-retrieval-worker): `adapters::memory_repo`
 - process(humaux-retrieval-worker): `adapters::note_repo`
 - process(humaux-retrieval-worker): `adapters::operation_receipt`
 - process(humaux-retrieval-worker): `adapters::postgres`
