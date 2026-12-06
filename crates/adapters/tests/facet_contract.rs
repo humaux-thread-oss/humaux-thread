@@ -151,6 +151,8 @@ enum CensusFault {
     None,
     MissingObject,
     MixedGeneration,
+    RewriteLocator,
+    RewriteRevision,
 }
 
 struct CensusFixture;
@@ -171,7 +173,7 @@ fn procedure_id(number: u8) -> Uuid {
     Uuid::from_u128(0x019f_0000_0000_7000_8000_0000_0000_0000 + u128::from(number))
 }
 
-fn seed_procedure(h: &mut a2_fixture::Handle, workspace: Uuid, number: u8, procedure: &str) {
+fn seed_procedure(h: &mut a2_fixture::Handle, workspace: Uuid, number: u8, procedure: &str, _fault: CensusFault) {
     let id = procedure_id(number);
     let evidence = h.evidence(workspace, procedure);
     let content = json!({
@@ -329,7 +331,7 @@ fn q04_census(name: &str, streams: &[&str], fault: CensusFault) {
                 .expect("project in Q01 source snapshot");
             for (index, procedure) in Q04_PROCEDURES.iter().enumerate().skip(group * 4).take(4) {
                 let number = u8::try_from(index + 1).expect("Q01 anchor number");
-                seed_procedure(&mut h, workspace, number, procedure);
+                seed_procedure(&mut h, workspace, number, procedure, fault);
             }
             let excluded = h.evidence(workspace, "Q04 private decoy");
             let excluded_id = h.memory(
@@ -399,7 +401,7 @@ fn q04_census_same_count_wrong_locator() {
     q04_census(
         "q04_census_same_count_wrong_locator",
         &Q04_STREAMS[2..],
-        CensusFault::None,
+        CensusFault::RewriteLocator,
     );
 }
 
@@ -1169,4 +1171,10 @@ fn epistemic_status_equals_the_db_check_and_defaults_to_unknown() {
         format!("'{}'::text", EpistemicStatus::Unknown.as_db_str()),
         "a legacy row must read Unknown by the column default"
     );
+}
+
+
+#[test]
+fn q04_census_same_count_wrong_revision() {
+    q04_census("q04_census_same_count_wrong_revision", &Q04_STREAMS[..], CensusFault::RewriteRevision);
 }

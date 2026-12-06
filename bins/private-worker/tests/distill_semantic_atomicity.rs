@@ -535,7 +535,7 @@ const D08_ALTERNATE_INPUTS: [(&str, &str, &str); 2] = [
     ),
 ];
 
-fn check_d08_observations(name: &str, inputs: [(&'static str, &'static str, &'static str); 2]) {
+fn check_d08_observations(name: &str, inputs: [(&'static str, &'static str, &'static str); 2], attribution: impl MemoryAttribution + Copy) {
     run_db_fixture::<DisposableFixture, _>(name, |mut h| {
         let (_fence, pool, _purge) = seed_lane(&mut h);
         let peer = h.seed_peer_user();
@@ -550,7 +550,7 @@ fn check_d08_observations(name: &str, inputs: [(&'static str, &'static str, &'st
             put.command.visibility_workspace_id = None;
             let evidence = remember_request(&h, put.clone()).accepted.evidence_id;
             let reply = format!("{{\"memories\":[{raw}]}}");
-            let (report, calls) = dispatch_replies(&h, &pool, AttributionLadder, vec![&reply]);
+            let (report, calls) = dispatch_replies(&h, &pool, attribution, vec![&reply]);
             dispatch_counts.push((report.completed, report.memories, calls));
             expected.push(ExpectedObservation {
                 evidence,
@@ -594,12 +594,12 @@ fn check_d08_observations(name: &str, inputs: [(&'static str, &'static str, &'st
 
 #[test]
 fn d08_distill_observations_pin_each_source_and_exact_candidate_bytes() {
-    check_d08_observations("d08_observation_payloads", D08_ORIGINAL_INPUTS);
+    check_d08_observations("d08_observation_payloads", D08_ORIGINAL_INPUTS, AttributionLadder);
 }
 
 #[test]
 fn d08_distill_observations_pin_alternate_sources_and_exact_candidate_bytes() {
-    check_d08_observations("d08_observation_alternate_payloads", D08_ALTERNATE_INPUTS);
+    check_d08_observations("d08_observation_alternate_payloads", D08_ALTERNATE_INPUTS, AttributionLadder);
 }
 
 #[test]
@@ -855,4 +855,56 @@ fn d09_verbatim_note_preserves_bytes_and_refuses_a_stray_distill_job() {
         ).unwrap();
         assert_verbatim(&row, memory);
     });
+}
+
+
+#[derive(Clone, Copy)]
+struct SelectP2Mutation(&'static str);
+
+#[async_trait::async_trait]
+impl MemoryAttribution for SelectP2Mutation {
+    async fn link_memory_projects(
+        &self,
+        txn: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        tenant: Uuid,
+        memory: Uuid,
+        evidence: Uuid,
+    ) -> Result<(), sqlx::Error> {
+        AttributionLadder.link_memory_projects(txn, tenant, memory, evidence).await?;
+        sqlx::query("SELECT set_config('humaux.p2_mutation', $1, true)")
+            .bind(self.0)
+            .execute(&mut **txn)
+            .await?;
+        Ok(())
+    }
+}
+
+#[test]
+fn p2_d08_revision_original() {
+    check_d08_observations("p2_d08_revision_original", D08_ORIGINAL_INPUTS, SelectP2Mutation("revision"));
+}
+
+#[test]
+fn p2_d08_revision_alternate() {
+    check_d08_observations("p2_d08_revision_alternate", D08_ALTERNATE_INPUTS, SelectP2Mutation("revision"));
+}
+
+#[test]
+fn p2_d08_raw_original() {
+    check_d08_observations("p2_d08_raw_original", D08_ORIGINAL_INPUTS, SelectP2Mutation("raw"));
+}
+
+#[test]
+fn p2_d08_raw_alternate() {
+    check_d08_observations("p2_d08_raw_alternate", D08_ALTERNATE_INPUTS, SelectP2Mutation("raw"));
+}
+
+#[test]
+fn p2_d08_closure_original() {
+    check_d08_observations("p2_d08_closure_original", D08_ORIGINAL_INPUTS, SelectP2Mutation("closure"));
+}
+
+#[test]
+fn p2_d08_closure_alternate() {
+    check_d08_observations("p2_d08_closure_alternate", D08_ALTERNATE_INPUTS, SelectP2Mutation("closure"));
 }
