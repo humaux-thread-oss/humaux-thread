@@ -3475,6 +3475,7 @@ impl<'a> D02Case<'a> {
                'tokens',jsonb_build_array(l.input_tokens,l.output_tokens,l.billable_tokens), \
                'costs',jsonb_build_array(l.estimated_cost,l.actual_cost), \
                'disclosure',d.disclosure_id, 'outcome',d.outcome, 'finalized_at',d.finalized_at, \
+               'payload_sha256',encode(d.payload_sha256,'hex'), \
                'job',c.job_id, 'generation',c.claim_generation, 'attempt',c.attempt, 'begun_at',c.begun_at) \
              FROM ops.model_call_ledger l \
              LEFT JOIN ops.distill_calls c USING (tenant_id, model_call_id) \
@@ -3569,6 +3570,18 @@ impl<'a> D02Case<'a> {
             assert_eq!(send["model"], MINIMAX_MODEL);
             assert_eq!(send["tool"], "emit_distillation");
         }
+        assert!(
+            state
+                .sends
+                .iter()
+                .map(|send| &send["request_sha256"])
+                .eq(state
+                    .ledger
+                    .iter()
+                    .filter(|row| !row["attempt"].is_null())
+                    .map(|row| &row["payload_sha256"])),
+            "D02 every send must match the corresponding admitted disclosure"
+        );
         for (index, (row, (attempt, error))) in state.ledger.iter().zip(expected).enumerate() {
             assert_eq!(row["profile"], self.profile.to_string());
             assert_eq!(row["model"], MINIMAX_MODEL);
