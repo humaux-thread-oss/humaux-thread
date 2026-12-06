@@ -4,100 +4,61 @@
 //! Invariants: []
 //! Spec: Baseline §6.1.1; §6.1.3; §49; ADR-0027; ADR-0028
 //!
-//! Visibility (§6.1.1, [`crate::identity`]) answers "who may see this memory"; the Subject axis
-//! answers the orthogonal question "who is this memory *about*". The two never substitute for one
-//! another — a `TENANT_SHARED` memory can be about a customer, so can a `USER_PRIVATE` one.
-//!
-//! This module lands the registry-backed closed sets only — the three that map directly to a
-//! `text` CHECK column created by `migrations/0153_subject_registry_and_visibility_fn.sql` and are
-//! therefore §78.2-contract-testable against the live DB:
-//!
-//! | Rust                        | column                       | wire set              |
-//! |-----------------------------|------------------------------|-----------------------|
-//! | [`SubjectKind`]             | `private.subjects.kind`      | `PERSON`/`ORGANISATION`/`BUSINESS`/`BRAND`/`PRODUCT`/`WEBSITE` |
-//! | [`SubjectKeyKind`]          | `private.subject_keys.key_kind` | `CRM`              |
-//! | [`SubjectRole`]             | `private.subject_roles.role` | `CUSTOMER`            |
-//!
-//! Card 8 (ADR-0028, migration 0154) adds the linkage closed sets — the two `text` CHECK columns
-//! of `private.memory_subjects` — and the wire-side declaration a write may carry:
-//!
-//! | Rust                        | column                                 | wire set                          |
-//! |-----------------------------|----------------------------------------|-----------------------------------|
-//! | [`SubjectLinkRelation`]     | `private.memory_subjects.relation`     | `ABOUT`/`MENTIONS`                |
-//! | [`SubjectLinkSource`]       | `private.memory_subjects.source_kind`  | `DECLARED`/`EXTERNAL_KEY`/`INHERITED` |
-//!
-//! [`SubjectDeclaration`] is the explicit `subject_ids` / `subject_keys` argument of
-//! `remember.put` / `memory.confirm` / `memory.correct` (§6.1.3 resolution rules 1 and 2). The
-//! byte-span mention itself has no Rust type: it is computed and read in SQL only
-//! (`private.link_memory_subjects`), nothing in Rust constructs one.
+//! Visibility governs access independently of who a memory is about (ADR-0027, §6.1.1, §6.1.3).
+//! Mention byte offsets are computed in SQL against revision bytes (ADR-0028 D-B).
 
 use crate::error::ErrorCode;
 pub use crate::lifecycle_types::{SubjectId, SubjectKind};
 
-/// The role a subject plays (§6.1.3). Orthogonal to `ScopeKind`: `Customer` is a role a subject
-/// *is*, not a scope a memory is *filed under*. Frozen closed set. Wire form =
-/// `private.subject_roles.role`'s `text` CHECK.
+/// Subject roles are independent of memory scope (§6.1.3) and match the `private.subject_roles.role` CHECK (§78.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SubjectRole {
-    /// The subject is a customer.
     Customer,
 }
 
 impl SubjectRole {
-    /// All variants — the §78.2 contract-test and exhaustiveness surface.
     pub const ALL: [SubjectRole; 1] = [SubjectRole::Customer];
 
-    /// Wire string frozen on `private.subject_roles.role`.
     pub fn as_str(self) -> &'static str {
         match self {
             SubjectRole::Customer => "CUSTOMER",
         }
     }
 
-    /// Parse a wire string; unknown/lowercase input is `None`.
     pub fn parse(s: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|v| v.as_str() == s)
     }
 }
 
-/// The kind of an external-identity dedup key (§6.1.3). Frozen closed set (later cards extend).
-/// Wire form = `private.subject_keys.key_kind`'s `text` CHECK.
+/// The wire values match the `private.subject_keys.key_kind` CHECK (§78.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SubjectKeyKind {
-    /// A CRM external id.
     Crm,
 }
 
 impl SubjectKeyKind {
-    /// All variants — the §78.2 contract-test and exhaustiveness surface.
     pub const ALL: [SubjectKeyKind; 1] = [SubjectKeyKind::Crm];
 
-    /// Wire string frozen on `private.subject_keys.key_kind`.
     pub fn as_str(self) -> &'static str {
         match self {
             SubjectKeyKind::Crm => "CRM",
         }
     }
 
-    /// Parse a wire string; unknown/lowercase input is `None`.
     pub fn parse(s: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|v| v.as_str() == s)
     }
 }
 
-/// An external-identity dedup key (§6.1.3): a `(kind, value)` pair, tenant-scoped at the DB layer
-/// (`UNIQUE(tenant_id, key_kind, key_value)`, never globally unique). The `value` is opaque here
-/// (a CRM id, etc.); its meaning is `kind`'s.
+/// External keys are unique per tenant by `(tenant_id, key_kind, key_value)` (ADR-0027, §6.1.3).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SubjectKey {
-    /// The kind of external identity this key is.
     pub kind: SubjectKeyKind,
-    /// The external key value, verbatim.
     pub value: String,
 }
 
 impl SubjectKey {
-    /// Constructs a key. `value` must be non-empty (a blank external id is malformed input, §52.1).
+    /// An empty external id is invalid MCP input (§52.1).
     pub fn new(kind: SubjectKeyKind, value: impl Into<String>) -> Result<Self, ErrorCode> {
         let value = value.into();
         if value.is_empty() {
@@ -107,24 +68,17 @@ impl SubjectKey {
     }
 }
 
-/// How a memory relates to a subject (§6.1.3). Frozen closed set. Wire form =
-/// `private.memory_subjects.relation`'s `text` CHECK. Every deterministic rule of card 8 writes
-/// `About`; `Mentions` is reserved for a later extractor that finds a subject the memory is not
-/// primarily about.
+/// The wire values match the `private.memory_subjects.relation` CHECK (§78.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SubjectLinkRelation {
-    /// The memory is about the subject.
     About,
-    /// The memory merely mentions the subject.
     Mentions,
 }
 
 impl SubjectLinkRelation {
-    /// All variants — the §78.2 contract-test and exhaustiveness surface.
     pub const ALL: [SubjectLinkRelation; 2] =
         [SubjectLinkRelation::About, SubjectLinkRelation::Mentions];
 
-    /// Wire string frozen on `private.memory_subjects.relation`.
     pub fn as_str(self) -> &'static str {
         match self {
             SubjectLinkRelation::About => "ABOUT",
@@ -132,35 +86,28 @@ impl SubjectLinkRelation {
         }
     }
 
-    /// Parse a wire string; unknown/lowercase input is `None`.
     pub fn parse(s: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|v| v.as_str() == s)
     }
 }
 
-/// Which §6.1.3 resolution rule produced a memory↔subject link. Frozen closed set — the resolve
-/// order is deterministic and this is its audit trail (no `ModelExtracted`: nothing a model emits
-/// is trusted for linking). Wire form = `private.memory_subjects.source_kind`'s `text` CHECK.
+/// Deterministic resolution provenance excludes model output (ADR-0028 D-B, §6.1.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SubjectLinkSource {
-    /// Rule 1: an explicit `SubjectId` on the write.
     Declared,
-    /// Rule 2: an exact trusted external key resolved through `private.subject_keys`.
+    /// Only exact matches to trusted registry keys qualify (ADR-0028 D-B).
     ExternalKey,
-    /// Rule 3: inherited from the PRIMARY Evidence's declaration, a corrected predecessor, or a
-    /// rollup's source memories.
     Inherited,
 }
 
 impl SubjectLinkSource {
-    /// All variants — the §78.2 contract-test and exhaustiveness surface.
     pub const ALL: [SubjectLinkSource; 3] = [
         SubjectLinkSource::Declared,
         SubjectLinkSource::ExternalKey,
         SubjectLinkSource::Inherited,
     ];
 
-    /// Wire string frozen on `private.memory_subjects.source_kind`.
+    /// The wire values match the `private.memory_subjects.source_kind` CHECK (§78.2).
     pub fn as_str(self) -> &'static str {
         match self {
             SubjectLinkSource::Declared => "DECLARED",
@@ -169,18 +116,12 @@ impl SubjectLinkSource {
         }
     }
 
-    /// Parse a wire string; unknown/lowercase input is `None`.
     pub fn parse(s: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|v| v.as_str() == s)
     }
 }
 
-/// The two non-destructive registry writes the `memory` tool exposes (§6.1.3, ADR-0028 D-F,
-/// card 7 D-E1): `memory.subject_register` creates a subject (kind + display name + roles) under
-/// the request's authenticated tenant; `memory.subject_link_key` attaches an exact external key
-/// to a registered subject. Closed set, same shape as [`crate::confirm::DestructiveOp`] so the
-/// gateway dispatch and guard match on it instead of a second literal (§78.2). Neither is
-/// confirm-gated: nothing is deleted, superseded or made invisible by either.
+/// Registry writes are nondestructive and require no confirmation (ADR-0028 D-F, §6.1.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SubjectWriteOp {
     Register,
@@ -188,10 +129,9 @@ pub enum SubjectWriteOp {
 }
 
 impl SubjectWriteOp {
-    /// All variants — the exhaustiveness surface for dispatch tables.
     pub const ALL: [SubjectWriteOp; 2] = [SubjectWriteOp::Register, SubjectWriteOp::LinkKey];
 
-    /// The catalog `operation_key` (contracts/mcp/memory.schema.json `x-humaux-operation`).
+    /// Dispatch keys match the MCP catalog's `x-humaux-operation` values (§78.2).
     pub const fn operation_key(self) -> &'static str {
         match self {
             SubjectWriteOp::Register => "memory.subject_register",
@@ -199,30 +139,23 @@ impl SubjectWriteOp {
         }
     }
 
-    /// Inverse of [`Self::operation_key`]; any other key is `None`.
     pub fn parse_operation_key(key: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|op| op.operation_key() == key)
     }
 }
 
-/// An explicit subject declaration carried by a write (`remember.put` / `memory.confirm` /
-/// `memory.correct`): registered ids (rule 1) and/or exact external keys (rule 2). Resolution is
-/// the adapter's job under the caller's tenant RLS; an unknown id or key is `INVALID_INPUT`,
-/// never an auto-registration.
+/// Tenant-scoped resolution returns `INVALID_INPUT` for unknown ids or keys (ADR-0028 D-C, §6.1.3 rules 1–2).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SubjectDeclaration {
-    /// Rule 1 — explicit registered subject ids.
     pub ids: Vec<SubjectId>,
-    /// Rule 2 — exact trusted external keys.
     pub keys: Vec<SubjectKey>,
 }
 
 impl SubjectDeclaration {
-    /// Upper bound on ids + keys one write may declare — a bound on request shape, not a
-    /// business quota (a memory is about a handful of subjects; a longer list is malformed input).
+    /// This limit bounds the request shape (§52.1).
     pub const MAX_ENTRIES: usize = 16;
 
-    /// Builds a declaration, rejecting an over-long or duplicated one as `INVALID_INPUT` (§52.1).
+    /// Duplicate or oversized declarations are invalid MCP input (§52.1).
     pub fn new(ids: Vec<SubjectId>, keys: Vec<SubjectKey>) -> Result<Self, ErrorCode> {
         if ids.len() + keys.len() > Self::MAX_ENTRIES {
             return Err(ErrorCode::InvalidInput);
@@ -240,7 +173,7 @@ impl SubjectDeclaration {
         Ok(Self { ids, keys })
     }
 
-    /// `true` when the write declares nothing (rules 1/2 skipped; rule 3 still runs).
+    /// An empty declaration still permits inherited links (§6.1.3 rule 3).
     pub fn is_empty(&self) -> bool {
         self.ids.is_empty() && self.keys.is_empty()
     }

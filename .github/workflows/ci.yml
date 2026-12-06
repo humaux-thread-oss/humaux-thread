@@ -29,7 +29,7 @@ on:
         type: boolean
         default: false
 
-# Main pushes publish the H2 baseline for the next exact revision.
+# Main pushes publish H2 baselines for subsequent revisions.
 concurrency:
   group: ci-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.sha || github.ref }}
   cancel-in-progress: true
@@ -902,8 +902,10 @@ jobs:
             fi
           fi
           [[ "$base" =~ ^[a-f0-9]{40}$ ]]
-          git fetch --no-tags --depth=1 origin "$base"
+          git fetch --no-tags --depth=31 origin "$base"
           echo "sha=$base" >> "$GITHUB_OUTPUT"
+      - name: Test H2 baseline resolution
+        run: python3 -B -m unittest discover -s .github/scripts -p test_h2_base_resolve.py -v
       - name: Install the shadow compiler and stable observer toolchain
         run: |
           rustup toolchain install nightly-2026-11-23 --profile minimal -c rustc-dev
@@ -922,26 +924,9 @@ jobs:
         run: |
           evidence="$RUNNER_TEMP/h2-evidence"
           python3 -B xtask/tests/gate_h2/compare.py controls "$evidence"
-          repo="repos/$GITHUB_REPOSITORY/actions"
-          runs="$(gh api --method GET "$repo/workflows/ci.yml/runs" -f branch=main -f event=push \
-            -f head_sha="$H2_BASE" --jq '.workflow_runs[].id')"
-          for run in $runs; do
-            passed="$(gh api --paginate "$repo/runs/$run/jobs" --jq '
-              .jobs[] | select(.name == "ADR-0139 H2 compiler shadow" and .status == "completed") |
-              select(any(.steps[]; .name == "Run H2 fixture controls, unit census and syn comparison" and .conclusion == "success")) |
-              select(all(.steps[]; .name != "Compare H2 with the pinned main artifact" or .conclusion == "success")) | .id')"
-            [[ -n "$passed" ]] || continue
-            artifact="$(gh api --paginate "$repo/runs/$run/artifacts" --jq "
-              .artifacts[] | select(.name == \"direction-shadow-$H2_BASE\" and .expired == false) | .id")"
-            [[ "$artifact" =~ ^[0-9]+$ ]] || continue
-            gh api "$repo/artifacts/$artifact/zip" > "$RUNNER_TEMP/h2-base.zip"
-            echo "H2 main SHA $H2_BASE, CI run $run, artifact $artifact"
-            printf '{"head":"%s","run":%s,"artifact":%s}\n' "$H2_BASE" "$run" "$artifact" > "$evidence/main-artifact.json"
-            python3 -B xtask/tests/gate_h2/compare.py compare "$RUNNER_TEMP/h2-base.zip" "$evidence" "$H2_BASE" "$H2_HEAD"
-            exit 0
-          done
-          echo "::error::No successful native H2 artifact for main revision $H2_BASE"
-          exit 1
+          python3 -B .github/scripts/h2_base_resolve.py "$H2_BASE" "$evidence" "$RUNNER_TEMP/h2-base.zip"
+          actual_base="$(jq -er '.actual_sha' "$evidence/main-artifact.json")"
+          python3 -B xtask/tests/gate_h2/compare.py compare "$RUNNER_TEMP/h2-base.zip" "$evidence" "$actual_base" "$H2_HEAD"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

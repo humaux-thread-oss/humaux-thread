@@ -97,6 +97,12 @@ pub struct DueSchedule {
     pub payload: serde_json::Value,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct DueTick<'a> {
+    pub schedule_id: &'a str,
+    pub planned_at: OffsetDateTime,
+}
+
 /// Result of [`claim_lease`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LeaseOutcome {
@@ -149,7 +155,7 @@ async fn claim_lease(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     owner: &str,
     ttl_seconds: i64,
-    due: &DueSchedule,
+    tick: DueTick<'_>,
     key: &str,
 ) -> Result<LeaseOutcome, SchedulerError> {
     let result = sqlx::query(
@@ -157,8 +163,8 @@ async fn claim_lease(
              (schedule_id, planned_at, idempotency_key, leader_owner, lease_expires_at) \
          VALUES ($1, $2, $3, $4, now() + ($5 || ' seconds')::interval)",
     )
-    .bind(&due.schedule_id)
-    .bind(due.planned_at)
+    .bind(tick.schedule_id)
+    .bind(tick.planned_at)
     .bind(key)
     .bind(owner)
     .bind(ttl_seconds.to_string())
@@ -181,34 +187,23 @@ async fn claim_lease(
 /// the *same* `idempotency_key` and no lease claim at all, to prove the DB constraint alone
 /// (not leader election) is what keeps the count at exactly one.
 ///
-/// `SET LOCAL humaux.tenant_id` is required before this INSERT: `ops.jobs` has `FORCE ROW
-/// LEVEL SECURITY` (`migrations/0008_ops_core.sql` + `0012_rls.sql`) and `RuntimeDbPool`
-/// connects as `role_gateway`, a non-superuser/non-`BYPASSRLS` role, so the policy's `WITH
-/// CHECK` is enforced on every write.
 async fn insert_job_idempotent(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    due: &DueSchedule,
+    tenant_id: Uuid,
+    job_type: &str,
     key: &str,
+    payload: &serde_json::Value,
 ) -> Result<EnqueueOutcome, SchedulerError> {
-    // §6.1.1: not a bind parameter — Postgres `SET`/`SET LOCAL` are utility statements and do
-    // not accept placeholders over the extended query protocol. `due.tenant_id` is a `Uuid`
-    // (never free-form user text), so `Display`-formatting it into the statement carries no
-    // injection surface — same pattern `tests/auth_scope_rls.rs` already established for this
-    // exact GUC.
-    sqlx::query(&format!("SET LOCAL humaux.tenant_id = '{}'", due.tenant_id))
-        .execute(&mut **tx)
-        .await?;
-
     let row = sqlx::query(
         "INSERT INTO ops.jobs (tenant_id, job_type, idempotency_key, payload) \
          VALUES ($1, $2, $3, $4) \
          ON CONFLICT (idempotency_key) DO NOTHING \
          RETURNING job_id",
     )
-    .bind(due.tenant_id)
-    .bind(&due.job_type)
+    .bind(tenant_id)
+    .bind(job_type)
     .bind(key)
-    .bind(&due.payload)
+    .bind(payload)
     .fetch_optional(&mut **tx)
     .await?;
 
@@ -235,19 +230,54 @@ pub async fn claim_and_enqueue(
     ttl_seconds: i64,
     due: &DueSchedule,
 ) -> Result<Option<EnqueueOutcome>, SchedulerError> {
-    let key = idempotency_key(&due.schedule_id, due.planned_at);
-    // dep: PostgreSQL(role_gateway) — transaction entry for `claim_and_enqueue`
-    let mut tx = pool.pool().begin().await?;
+    let tick = DueTick {
+        schedule_id: &due.schedule_id,
+        planned_at: due.planned_at,
+    };
+    let key = idempotency_key(tick.schedule_id, tick.planned_at);
+    let outcomes = claim_and_enqueue_batch(
+        pool,
+        owner,
+        ttl_seconds,
+        tick,
+        due.tenant_id,
+        &due.job_type,
+        std::iter::once((key.as_str(), &due.payload)),
+    )
+    .await?;
+    Ok(outcomes.and_then(|mut rows| rows.pop()))
+}
 
-    let lease = claim_lease(&mut tx, owner, ttl_seconds, due, &key).await?;
+/// §32.1. A schedule ID identifies one authorized scope. A producer's work key
+/// may survive successive tick leases, so the database arbitrates both independently.
+pub async fn claim_and_enqueue_batch<'a>(
+    pool: &RuntimeDbPool,
+    owner: &str,
+    ttl_seconds: i64,
+    tick: DueTick<'_>,
+    tenant_id: Uuid,
+    job_type: &str,
+    jobs: impl IntoIterator<Item = (&'a str, &'a serde_json::Value)>,
+) -> Result<Option<Vec<EnqueueOutcome>>, SchedulerError> {
+    let lease_key = idempotency_key(tick.schedule_id, tick.planned_at);
+    // dep: PostgreSQL(role_gateway) — §32.1 atomic tick lease and queue writes.
+    let mut tx = pool.pool().begin().await?;
+    let lease = claim_lease(&mut tx, owner, ttl_seconds, tick, &lease_key).await?;
     if lease == LeaseOutcome::HeldByOther {
         tx.rollback().await?;
         return Ok(None);
     }
 
-    let outcome = insert_job_idempotent(&mut tx, due, &key).await?;
+    sqlx::query("SELECT set_config('humaux.tenant_id', $1, true)")
+        .bind(tenant_id.to_string())
+        .execute(&mut *tx)
+        .await?;
+    let mut outcomes = Vec::new();
+    for (key, payload) in jobs {
+        outcomes.push(insert_job_idempotent(&mut tx, tenant_id, job_type, key, payload).await?);
+    }
     tx.commit().await?;
-    Ok(Some(outcome))
+    Ok(Some(outcomes))
 }
 
 #[cfg(test)]
