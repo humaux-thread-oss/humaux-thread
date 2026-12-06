@@ -1,11 +1,14 @@
 //! `adapters::candidate_repo` — sole writer of curation_candidates; no formal reader (G-N09-2).
-//! Depends-on: crates=[humaux-application, humaux-domain, sqlx, uuid]; services=[PostgreSQL(any) r=[private.curation_candidate_targets, private.curation_candidates] x=[control.assert_write_scope, private.propose_curation_candidate, private.decide_curation_candidate]]; env=[]; modules=[adapters::confirm_token_repo, adapters::postgres, application::curation, domain::authority, domain::error, domain::identity, domain::knowledge]
+//! Depends-on: crates=[humaux-application, humaux-domain, sqlx, uuid]; services=[PostgreSQL(any) r=[private.curation_candidate_targets, private.curation_candidates] x=[control.assert_write_scope, private.propose_curation_candidate, private.decide_curation_candidate]]; env=[]; modules=[adapters::confirm_token_repo, adapters::memory_governance_repo, adapters::postgres, adapters::quota_reservation_port, application::curation, application::lifecycle_execution, domain::authority, domain::error, domain::identity, domain::knowledge]
 //! Called-by: [adapters::dedup_repo, tests]
-//! Invariants: [acceptance confirms a manifest only; STALE rolls back without writes; no M07 calls]
+//! Invariants: [standalone decision changes candidate state only; confirmed M07 write and revision CAS share one commit]
 //! Spec: Baseline §6.1.4; §11.6; §52; ADR-0113
 
-use humaux_application::curation::FrozenSelection;
 pub use humaux_application::curation::{CandidateFailure, TargetRevision};
+use humaux_application::{
+    curation::FrozenSelection,
+    lifecycle_execution::{SupersedeOutcome, SupersedeRequest, curation_supersede_sha256},
+};
 use humaux_domain::{
     authority::AuthorityStatus,
     error::ErrorCode,
@@ -15,7 +18,10 @@ use humaux_domain::{
 use sqlx::{Postgres, Row, Transaction, postgres::PgRow};
 use uuid::Uuid;
 
-use crate::{confirm_token_repo, postgres::RuntimeDbPool};
+use crate::{
+    confirm_token_repo, memory_governance_repo, postgres::RuntimeDbPool,
+    quota_reservation_port::QuotaReservationPort,
+};
 
 /// ADR-0113: a concrete proposal; target revisions are captured by the SQL door.
 pub struct Proposal {
@@ -204,15 +210,24 @@ pub async fn select_frozen(
     // dep: PostgreSQL(any) — candidate-only read with an in-transaction credential recheck
     let mut txn = pool.pool().begin().await.map_err(db_error)?;
     authorize(&mut txn, actual).await?;
+    let candidate = select_frozen_in_txn(&mut txn, id, selection).await?;
+    txn.commit().await.map_err(db_error)?;
+    Ok(candidate)
+}
+
+async fn select_frozen_in_txn(
+    txn: &mut Transaction<'_, Postgres>,
+    id: Uuid,
+    selection: &FrozenSelection<'_>,
+) -> Result<Candidate, CandidateFailure> {
     let row = sqlx::query("SELECT candidate_id,proposed_by,kind,state,payload_hash,score FROM private.curation_candidates WHERE candidate_id=$1 AND state='PROPOSED'")
         .bind(id)
-        .fetch_optional(&mut *txn)
+        .fetch_optional(&mut **txn)
         .await
         .map_err(db_error)?
         .ok_or_else(|| failure(ErrorCode::Forbidden, "candidate_unavailable"))?;
-    let candidate = candidate_from_row(&mut txn, row).await?;
+    let candidate = candidate_from_row(txn, row).await?;
     selection.verify_manifest(&candidate.targets, &candidate.payload_hash)?;
-    txn.commit().await.map_err(db_error)?;
     Ok(candidate)
 }
 
@@ -227,6 +242,27 @@ pub async fn decide(
     // dep: PostgreSQL(any) — SQL door owns locks, revision comparison and terminal-state refusal
     let mut txn = pool.pool().begin().await.map_err(db_error)?;
     let workspace = authorize(&mut txn, auth).await?;
+    let state = decide_in_txn(
+        &mut txn,
+        auth,
+        workspace,
+        candidate_id,
+        expected_payload_hash,
+        state,
+    )
+    .await?;
+    txn.commit().await.map_err(db_error)?;
+    Ok(state)
+}
+
+async fn decide_in_txn(
+    txn: &mut Transaction<'_, Postgres>,
+    auth: &AuthorizationScope,
+    workspace: Uuid,
+    candidate_id: Uuid,
+    expected_payload_hash: &[u8; 32],
+    state: CandidateState,
+) -> Result<CandidateState, CandidateFailure> {
     let state: String =
         sqlx::query_scalar("SELECT private.decide_curation_candidate($1,$2,$3,$4,$5)")
             .bind(auth.principal().0)
@@ -234,11 +270,70 @@ pub async fn decide(
             .bind(candidate_id)
             .bind(expected_payload_hash.as_slice())
             .bind(state.wire())
-            .fetch_one(&mut *txn)
+            .fetch_one(&mut **txn)
             .await
             .map_err(db_error)?;
-    let state = CandidateState::parse_wire(&state)
-        .ok_or_else(|| failure(ErrorCode::Internal, "candidate_state_invalid"))?;
-    txn.commit().await.map_err(db_error)?;
-    Ok(state)
+    CandidateState::parse_wire(&state)
+        .ok_or_else(|| failure(ErrorCode::Internal, "candidate_state_invalid"))
+}
+
+/// ADR-0113 D-C: apply one confirmed M07 command to the exact frozen operands.
+pub async fn supersede_frozen(
+    pool: &RuntimeDbPool,
+    quota: &dyn QuotaReservationPort,
+    actual: &AuthorizationScope,
+    selection: &FrozenSelection<'_>,
+    command: SupersedeRequest,
+) -> Result<SupersedeOutcome, CandidateFailure> {
+    let id = selection.authorize_execution(actual)?;
+    let request = memory_governance_repo::supersede_request(command)
+        .map_err(|code| failure(code, "candidate_lifecycle_refused"))?;
+    memory_governance_repo::validate(actual, &request)
+        .map_err(|code| failure(code, "candidate_lifecycle_refused"))?;
+    // dep: PostgreSQL(any) — the candidate CAS and M07 commit together
+    let mut txn = pool.pool().begin().await.map_err(db_error)?;
+    let workspace = authorize(&mut txn, actual).await?;
+    if request.stream.scope_kind != "workspace" || request.stream.scope_id != workspace {
+        return Err(failure(
+            ErrorCode::Forbidden,
+            "candidate_workspace_mismatch",
+        ));
+    }
+    let candidate = select_frozen_in_txn(&mut txn, id, selection).await?;
+    let mut operands = [request.target.0, request.successor.0];
+    operands.sort_unstable();
+    if !matches!(candidate.targets.as_slice(), [first, second] if [first.memory_id, second.memory_id] == operands)
+    {
+        return Err(failure(ErrorCode::Conflict, "candidate_operand_mismatch"));
+    }
+    let manifest = candidate
+        .payload_hash
+        .as_slice()
+        .try_into()
+        .map_err(|_| failure(ErrorCode::Internal, "candidate_digest_invalid"))?;
+    let expected =
+        curation_supersede_sha256(actual, id, request.target, request.successor, manifest);
+    if request.claim.request_sha256 != Some(expected) {
+        return Err(failure(
+            ErrorCode::Conflict,
+            "candidate_confirmation_mismatch",
+        ));
+    }
+
+    decide_in_txn(
+        &mut txn,
+        actual,
+        workspace,
+        id,
+        manifest,
+        CandidateState::Accepted,
+    )
+    .await?;
+    let outcome = memory_governance_repo::supersede_in_txn(&mut txn, quota, actual, request)
+        .await
+        .map_err(|code| failure(code, "candidate_lifecycle_refused"))?;
+    txn.commit()
+        .await
+        .map_err(|_| failure(ErrorCode::DependencyUnavailable, "candidate_dependency"))?;
+    Ok(outcome)
 }

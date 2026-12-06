@@ -554,6 +554,7 @@ foreign keys (outgoing):
 - fk: tenant_id -> control.tenants (NOT NULL)
 
 read by:
+- (no process): `adapters::tests::candidates`
 - (no process): `adapters::tests::evidence_sources_dedupe`
 - (no process): `adapters::tests::forget_confirm`
 - (no process): `adapters::tests::governance_quota`
@@ -4400,6 +4401,7 @@ foreign keys (outgoing):
 - fk: tenant_id -> control.tenants (NOT NULL)
 
 read by:
+- (no process): `adapters::tests::candidates`
 - (no process): `adapters::tests::evidence_task_runs`
 - (no process): `adapters::tests::governance_quota`
 - (no process): `adapters::tests::operation_receipts`
@@ -6519,6 +6521,7 @@ foreign keys (outgoing):
 - fk: tenant_id, entitlement_key, window_start -> control.quota_windows (NOT NULL)
 
 read by:
+- (no process): `adapters::tests::candidates`
 - (no process): `adapters::tests::evidence_sources_dedupe`
 - (no process): `adapters::tests::evidence_task_runs`
 - (no process): `adapters::tests::governance_quota`
@@ -9677,6 +9680,7 @@ foreign keys (outgoing):
 
 read by:
 - (no process): `adapters::context_repo::g8031_snapshot_tests`
+- (no process): `adapters::tests::candidates`
 - (no process): `adapters::tests::contribution_pipeline`
 - (no process): `adapters::tests::evidence_sources_dedupe`
 - (no process): `adapters::tests::hot_path_indexes`
@@ -12573,6 +12577,7 @@ foreign keys (outgoing):
 - fk: event_id -> private.evidence_objects (NOT NULL)
 
 read by:
+- (no process): `adapters::tests::candidates`
 - (no process): `adapters::tests::evidence_sources_dedupe`
 - (no process): `adapters::tests::note_put`
 - (no process): `gateway::tests::mcp_forget`
@@ -12610,6 +12615,7 @@ read by:
 - process(humaux-retrieval-worker): `adapters::retrieve`
 
 written by:
+- (no process): `adapters::tests::candidates`
 - (no process): `adapters::tests::consolidate_snapshot`
 - (no process): `adapters::tests::contribution_authorization`
 - (no process): `adapters::tests::contribution_pipeline`
@@ -13896,6 +13902,7 @@ foreign keys (outgoing):
 
 read by:
 - (no process): `adapters::dedup_repo`
+- (no process): `adapters::tests::candidates`
 - (no process): `adapters::tests::contribution_execution_disclosure_sources_0131`
 - (no process): `adapters::tests::evidence_task_runs`
 - (no process): `adapters::tests::freshness`
@@ -17305,6 +17312,7 @@ foreign keys (outgoing):
 
 read by:
 - (no process): `adapters::processing_status`
+- (no process): `adapters::tests::candidates`
 - (no process): `adapters::tests::evidence_sources_dedupe`
 - (no process): `adapters::tests::hot_path_indexes`
 - (no process): `adapters::tests::note_history`

@@ -6576,6 +6576,7 @@ executed by:
 
 ### `control.audit_events`
 read by:
+- (no process): `adapters::tests::candidates`
 - (no process): `adapters::tests::evidence_sources_dedupe`
 - (no process): `adapters::tests::forget_confirm`
 - (no process): `adapters::tests::governance_quota`
@@ -8313,6 +8314,7 @@ executed by:
 
 ### `control.quota_windows`
 read by:
+- (no process): `adapters::tests::candidates`
 - (no process): `adapters::tests::evidence_task_runs`
 - (no process): `adapters::tests::governance_quota`
 - (no process): `adapters::tests::operation_receipts`
@@ -9193,6 +9195,7 @@ executed by:
 
 ### `control.usage_reservations`
 read by:
+- (no process): `adapters::tests::candidates`
 - (no process): `adapters::tests::evidence_sources_dedupe`
 - (no process): `adapters::tests::evidence_task_runs`
 - (no process): `adapters::tests::governance_quota`
@@ -10628,6 +10631,7 @@ executed by:
 ### `ops.outbox`
 read by:
 - (no process): `adapters::context_repo::g8031_snapshot_tests`
+- (no process): `adapters::tests::candidates`
 - (no process): `adapters::tests::contribution_pipeline`
 - (no process): `adapters::tests::evidence_sources_dedupe`
 - (no process): `adapters::tests::hot_path_indexes`
@@ -11872,6 +11876,7 @@ executed by:
 
 ### `private.events`
 read by:
+- (no process): `adapters::tests::candidates`
 - (no process): `adapters::tests::evidence_sources_dedupe`
 - (no process): `adapters::tests::note_put`
 - (no process): `gateway::tests::mcp_forget`
@@ -11909,6 +11914,7 @@ read by:
 - process(humaux-retrieval-worker): `adapters::retrieve`
 
 written by:
+- (no process): `adapters::tests::candidates`
 - (no process): `adapters::tests::consolidate_snapshot`
 - (no process): `adapters::tests::contribution_authorization`
 - (no process): `adapters::tests::contribution_pipeline`
@@ -12690,6 +12696,7 @@ executed by:
 ### `private.memory_evidence`
 read by:
 - (no process): `adapters::dedup_repo`
+- (no process): `adapters::tests::candidates`
 - (no process): `adapters::tests::contribution_execution_disclosure_sources_0131`
 - (no process): `adapters::tests::evidence_task_runs`
 - (no process): `adapters::tests::freshness`
@@ -14450,6 +14457,7 @@ executed by:
 ### `projection.stream_log`
 read by:
 - (no process): `adapters::processing_status`
+- (no process): `adapters::tests::candidates`
 - (no process): `adapters::tests::evidence_sources_dedupe`
 - (no process): `adapters::tests::hot_path_indexes`
 - (no process): `adapters::tests::note_history`
@@ -15672,6 +15680,7 @@ executed by:
 - `adapters::tests::billing_doors`
 - `adapters::tests::billing_repo`
 - `adapters::tests::billing_slot_handover`
+- `adapters::tests::candidates`
 - `adapters::tests::code_rls`
 - `adapters::tests::code_schema`
 - `adapters::tests::continuity_publish`
@@ -18275,6 +18284,7 @@ modules naming it:
 - `application::contribute`
 - `application::contribution_execution`
 - `application::forget`
+- `application::lifecycle_execution`
 - `application::oauth`
 - `application::oauth_exchange`
 - `application::operator_provisioning`

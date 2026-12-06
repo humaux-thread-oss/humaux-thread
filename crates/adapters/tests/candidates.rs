@@ -1,16 +1,29 @@
 //! `adapters::tests::candidates` — G-M15-1/G-M15-2 selection, manifest CAS and isolation through role_gateway.
-//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-projection, humaux-testkit, postgres, serde_json, sha2, uuid]; services=[PostgreSQL(role_gateway) r=[private.curation_candidates, private.curation_candidate_targets, private.memory_records, ops.memory_lifecycle_events, control.confirm_tokens] w=[private.memory_records] x=[ops.append_memory_lifecycle, private.curation_transition_allowed]]; env=[]; modules=[adapters::candidate_repo, adapters::read_materialize, adapters::tests::support::operation_receipt_fixture, application::curation, application::recall_read, domain::authority, domain::error, domain::identity, domain::ids, domain::knowledge, humaux-testkit, projection::serving]
+//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-projection, humaux-testkit, postgres, serde_json, sha2, uuid]; services=[PostgreSQL(owner) r=[control.audit_events, control.quota_windows, control.usage_reservations, ops.outbox, private.memory_evidence, projection.stream_log] w=[private.events], PostgreSQL(role_gateway) r=[control.audit_events, private.events, private.memory_evidence, private.curation_candidates, private.curation_candidate_targets, private.memory_records, ops.memory_lifecycle_events, control.confirm_tokens] w=[private.memory_records] x=[ops.append_memory_lifecycle, private.curation_transition_allowed]]; env=[]; modules=[adapters::candidate_repo, adapters::confirm_token_repo, adapters::postgres, adapters::read_materialize, adapters::tests::support::operation_receipt_fixture, application::curation, application::lifecycle_execution, application::recall_read, domain::audit, domain::authority, domain::confirm, domain::error, domain::identity, domain::ids, domain::knowledge, humaux-testkit, projection::serving]
 //! Called-by: [cargo-test]
 //! Invariants: [exact counts and sets; owner only seeds fixture data; operations and observations use gateway login]
 //! Spec: Baseline §6.1.4; §11.6; §78.2; §79.2; ADR-0113
 
+use std::time::{Duration, SystemTime};
+
 use humaux_adapters::{
     candidate_repo::{self, CandidateFailure, Proposal, TargetRevision},
+    confirm_token_repo,
+    postgres::commercial_write_quota,
     read_materialize::materialize_final_bodies,
 };
-use humaux_application::{curation::FrozenSelection, recall_read::MaterializedItem};
+use humaux_application::{
+    curation::FrozenSelection,
+    lifecycle_execution::{
+        LifecycleAudit, LifecycleConfirmation, LifecycleStream, SupersedeOutcome, SupersedeRequest,
+        curation_supersede_sha256,
+    },
+    recall_read::MaterializedItem,
+};
 use humaux_domain::{
-    authority::AuthorityStatus,
+    audit::{AuditEvent, AuditEventId, AuditMetadata, McpAuditAction},
+    authority::{AuthorityStatus, MemoryId},
+    confirm::{DestructiveOp, RISK_TAG_CONFIRMATION_MINTED},
     error::ErrorCode,
     identity::{AuthorizationScope, BoundedSet, PrincipalId},
     ids::{TenantId, UserId, WorkspaceId},
@@ -26,7 +39,8 @@ use uuid::Uuid;
 #[path = "support/operation_receipt_fixture.rs"]
 mod operation_receipt_fixture;
 use operation_receipt_fixture::{
-    DOMAIN, Fixture, Handle, PROJECTION_KIND, PROJECTION_VERSION, SyntheticCredentialScopes,
+    DOMAIN, Fixture, Handle, PROJECTION_KIND, PROJECTION_VERSION, Residue,
+    SyntheticCredentialScopes, plain_memory, residue,
 };
 
 fn auth(handle: &mut Handle) -> AuthorizationScope {
@@ -292,6 +306,434 @@ fn archive_target(handle: &Handle, auth: &AuthorizationScope, target: Uuid) {
     ).expect("archive fixture and stamp its head atomically");
     assert_eq!(affected, 1);
     txn.commit().expect("commit changed target revision");
+}
+
+const SUPERSEDE: DestructiveOp = DestructiveOp::MemorySupersede;
+
+struct FrozenPair {
+    scope: AuthorizationScope,
+    id: Uuid,
+    target: MemoryId,
+    successor: MemoryId,
+    manifest: [u8; 32],
+}
+
+impl FrozenPair {
+    fn seed(h: &mut Handle) -> Self {
+        h.assert_gateway_login();
+        h.seed_current_entitlement_and_window(20);
+        let scope = auth(h);
+        let target = MemoryId(plain_memory(h));
+        let successor = MemoryId(plain_memory(h));
+        let manifest = Sha256::digest(
+            [
+                target.0.as_bytes().as_slice(),
+                successor.0.as_bytes().as_slice(),
+            ]
+            .concat(),
+        )
+        .into();
+        let id =
+            h.rt.block_on(candidate_repo::propose(
+                &h.runtime,
+                &scope,
+                &Proposal {
+                    payload_hash: manifest,
+                    ..proposal(vec![target.0, successor.0])
+                },
+            ))
+            .expect("propose the exact pair");
+        Self {
+            scope,
+            id,
+            target,
+            successor,
+            manifest,
+        }
+    }
+
+    fn approval(
+        &self,
+        h: &Handle,
+        [target, successor]: [MemoryId; 2],
+        digest: Option<[u8; 32]>,
+    ) -> (LifecycleConfirmation, Uuid) {
+        let nonce_sha256 = Sha256::digest(Uuid::new_v4().as_bytes()).into();
+        let mint = AuditEvent {
+            event_id: AuditEventId::new(),
+            ts: SystemTime::now(),
+            tenant_id: self.scope.tenant_id(),
+            actor_type: "SERVICE_CREDENTIAL".into(),
+            actor_id: self.scope.principal().0.to_string(),
+            action: McpAuditAction::McpRequestFinished.as_str().into(),
+            resource_type: "MCP_OPERATION".into(),
+            resource_id: SUPERSEDE.operation_key().into(),
+            result: "OK".into(),
+            request_id: Uuid::new_v4().to_string(),
+            trace_id: String::new(),
+            client_ip: "127.0.0.1".into(),
+            user_agent_hash: String::new(),
+            risk_tags: vec![RISK_TAG_CONFIRMATION_MINTED.into()],
+            before_fingerprint: None,
+            after_fingerprint: None,
+            metadata: AuditMetadata::new(),
+        };
+        h.rt.block_on(confirm_token_repo::mint_with_audit(
+            &h.runtime,
+            &self.scope,
+            SUPERSEDE,
+            target.0,
+            Some(successor.0),
+            Duration::from_secs(600),
+            nonce_sha256,
+            digest,
+            &mint,
+        ))
+        .expect("mock user approval through the real confirmation store");
+        (
+            LifecycleConfirmation {
+                op: SUPERSEDE,
+                target_id: target.0,
+                successor_id: Some(successor.0),
+                nonce_sha256,
+                request_sha256: digest,
+            },
+            mint.event_id.0,
+        )
+    }
+
+    fn approve_pair(&self, h: &Handle) -> (LifecycleConfirmation, Uuid) {
+        self.approval(
+            h,
+            [self.target, self.successor],
+            Some(curation_supersede_sha256(
+                &self.scope,
+                self.id,
+                self.target,
+                self.successor,
+                &self.manifest,
+            )),
+        )
+    }
+
+    fn command(&self, h: &Handle, claim: LifecycleConfirmation) -> SupersedeRequest {
+        let request_id = Uuid::new_v4();
+        SupersedeRequest {
+            request_id,
+            request_fingerprint: format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple()),
+            reservation_ttl: Duration::from_secs(30),
+            target: MemoryId(claim.target_id),
+            successor: MemoryId(claim.successor_id.expect("supersede successor")),
+            stream: LifecycleStream {
+                tenant_id: h.tenant_id,
+                scope_kind: "workspace".into(),
+                scope_id: h.workspace_id,
+                domain: DOMAIN.into(),
+                projection_kind: PROJECTION_KIND.into(),
+                projection_version: PROJECTION_VERSION.into(),
+            },
+            claim,
+            finished_audit: LifecycleAudit {
+                event_id: AuditEventId::new().0,
+                ts: SystemTime::now(),
+                tenant_id: h.tenant_id,
+                actor_type: "SERVICE_CREDENTIAL".into(),
+                actor_id: self.scope.principal().0.to_string(),
+                action: McpAuditAction::McpRequestFinished.as_str().into(),
+                resource_type: "MCP_OPERATION".into(),
+                resource_id: SUPERSEDE.operation_key().into(),
+                result: "OK".into(),
+                request_id: request_id.to_string(),
+                trace_id: String::new(),
+                client_ip: "127.0.0.1".into(),
+                user_agent_hash: String::new(),
+                risk_tags: Vec::new(),
+                before_fingerprint: None,
+                after_fingerprint: None,
+                metadata: Vec::new(),
+            },
+            undo_window: Duration::from_secs(600),
+        }
+    }
+
+    fn execute(
+        &self,
+        h: &Handle,
+        command: SupersedeRequest,
+    ) -> Result<SupersedeOutcome, CandidateFailure> {
+        let targets = [self.target, self.successor].map(|operand| TargetRevision {
+            memory_id: operand.0,
+            status: AuthorityStatus::Active,
+            lifecycle_head: None,
+        });
+        let frozen = FrozenSelection::new(&self.scope, self.id, targets.into(), self.manifest);
+        h.rt.block_on(candidate_repo::supersede_frozen(
+            &h.runtime,
+            commercial_write_quota(),
+            &self.scope,
+            &frozen,
+            command,
+        ))
+    }
+
+    fn state(&self, h: &Handle) -> (String, String) {
+        let mut client = h.gateway_client().expect("read through role_gateway");
+        let mut txn = session(&mut client, &self.scope, h.workspace_id);
+        let row = txn.query_one(
+            "SELECT m.status,c.state FROM private.memory_records m, private.curation_candidates c
+             WHERE m.memory_id=$1 AND c.candidate_id=$2", &[&self.target.0, &self.id],
+        ).expect("read the exact target and candidate");
+        (row.get(0), row.get(1))
+    }
+
+    fn durable_rows(&self, h: &mut Handle) -> (Vec<String>, Residue, Vec<i64>) {
+        let formal = snapshot(h, &self.scope, self.id);
+        let residue = residue(h);
+        let counters = h.admin.query_one(
+            "SELECT ARRAY[
+               (SELECT count(*) FROM control.audit_events WHERE tenant_id=$1),
+               (SELECT count(*) FROM control.usage_reservations WHERE tenant_id=$1),
+               (SELECT coalesce(sum(reserved),0)::bigint FROM control.quota_windows WHERE tenant_id=$1),
+               (SELECT coalesce(sum(consumed),0)::bigint FROM control.quota_windows WHERE tenant_id=$1),
+               (SELECT count(*) FROM ops.outbox WHERE tenant_id=$1),
+               (SELECT count(*) FROM projection.stream_log WHERE tenant_id=$1)
+             ]", &[&h.tenant_id],
+        ).expect("inspect isolated transactional residue").get(0);
+        (formal, residue, counters)
+    }
+}
+
+#[test]
+fn d13_m07_reads_same_audit_state_and_original() {
+    run_db_fixture::<Fixture, _>("d13_commit", |mut h| {
+        let pair = FrozenPair::seed(&mut h);
+        let original = "synthetic original\nwith an exact second line";
+        let evidence: Uuid = h
+            .admin
+            .query_one(
+                "INSERT INTO private.events (event_id,event_kind,payload)
+             SELECT evidence_id,'USER_MESSAGE',jsonb_build_object('content',$2::text)
+             FROM private.memory_evidence WHERE memory_id=$1 AND role='PRIMARY' RETURNING event_id",
+                &[&pair.target.0, &original],
+            )
+            .expect("owner seeds the original event body")
+            .get(0);
+        let (claim, _) = pair.approve_pair(&h);
+        let command = pair.command(&h, claim);
+        let audit_id = command.finished_audit.event_id;
+        let request_id = command.request_id.to_string();
+        let fingerprint = command.request_fingerprint.clone();
+        let outcome = pair.execute(&h, command).expect("real M07 supersede");
+        assert_eq!(pair.state(&h), ("superseded".into(), "ACCEPTED".into()));
+
+        let mut client = h.gateway_client().expect("new gateway readback");
+        let mut txn = session(&mut client, &pair.scope, h.workspace_id);
+        let audit = txn.query_opt(
+            "SELECT audit_event_id FROM control.audit_events WHERE tenant_id=$1 AND request_id=$2
+               AND actor_id=$3 AND action='MCP_REQUEST_FINISHED' AND resource_id=$4 AND result='OK'",
+            &[&h.tenant_id, &request_id, &pair.scope.principal().0.to_string(), &SUPERSEDE.operation_key()],
+        ).expect("read committed M07 audit").map(|row| row.get::<_, Uuid>(0));
+        assert_eq!(
+            audit,
+            Some(audit_id),
+            "D13 formal write requires its finished audit"
+        );
+        let row = txn.query_one(
+            "SELECT l.replacement_memory_id,l.stream_seq,l.commit_seq,e.event_id,e.payload->>'content'
+             FROM private.memory_records m
+             JOIN ops.memory_lifecycle_events l ON l.event_id=m.lifecycle_head_event_id
+             JOIN private.memory_evidence me ON me.memory_id=m.memory_id AND me.role='PRIMARY'
+             JOIN private.events e ON e.event_id=me.evidence_id
+             WHERE m.memory_id=$1 AND l.request_fingerprint=$2 AND l.actor_principal_id=$3",
+            &[&pair.target.0, &fingerprint, &pair.scope.principal().0],
+        ).expect("same M07 lifecycle and original source");
+        assert_eq!(row.get::<_, Uuid>(0), pair.successor.0);
+        assert_eq!(row.get::<_, i64>(1), outcome.stream_seq);
+        assert_eq!(row.get::<_, i64>(2), outcome.commit_seq);
+        assert_eq!(row.get::<_, Uuid>(3), evidence);
+        assert_eq!(row.get::<_, String>(4), original);
+
+        let family = StreamFamily::new(
+            TenantId(h.tenant_id),
+            "workspace",
+            h.workspace_id,
+            DOMAIN,
+            PROJECTION_KIND,
+        );
+        let bodies =
+            h.rt.block_on(materialize_final_bodies(
+                &h.runtime,
+                &pair.scope,
+                &family,
+                &family.with_version(PROJECTION_VERSION),
+                &[pair.target.0, pair.successor.0, pair.id],
+                &[],
+            ))
+            .expect("formal recall materializer");
+        assert!(
+            matches!(bodies.items.as_slice(), [MaterializedItem::Memory { memory_id, .. }] if *memory_id == pair.successor.0)
+        );
+    });
+}
+
+#[test]
+fn d13_unbound_confirmation_cannot_change_formal_state() {
+    run_db_fixture::<Fixture, _>("d13_wrong_confirm", |mut h| {
+        let pair = FrozenPair::seed(&mut h);
+        let (claim, _) = pair.approval(&h, [pair.target, pair.successor], None);
+        let before = pair.durable_rows(&mut h);
+        let result = pair.execute(&h, pair.command(&h, claim));
+        assert_eq!(pair.state(&h).0, "active", "D13 unconfirmed target changed");
+        assert_eq!(
+            result,
+            Err(CandidateFailure {
+                code: ErrorCode::Conflict,
+                reason: "candidate_confirmation_mismatch"
+            })
+        );
+        assert_eq!(pair.durable_rows(&mut h), before);
+    });
+}
+
+#[test]
+fn d13_request_operands_must_equal_frozen_candidate_targets() {
+    run_db_fixture::<Fixture, _>("d13_operand_binding", |mut h| {
+        let pair = FrozenPair::seed(&mut h);
+        let other_target = MemoryId(plain_memory(&mut h));
+        let other_successor = MemoryId(plain_memory(&mut h));
+        let memory_ids = [
+            pair.target.0,
+            pair.successor.0,
+            other_target.0,
+            other_successor.0,
+        ];
+        let memory_rows = |h: &Handle| -> Vec<String> {
+            let mut client = h.gateway_client().expect("read through role_gateway");
+            let mut txn = session(&mut client, &pair.scope, h.workspace_id);
+            txn.query_one(
+                "SELECT ARRAY(SELECT row_to_json(m)::text FROM private.memory_records m
+                 WHERE m.memory_id = ANY($1) ORDER BY m.memory_id)",
+                &[&&memory_ids[..]],
+            )
+            .expect("read all four operand rows")
+            .get(0)
+        };
+        let command = |h: &Handle, target, successor| {
+            let digest =
+                curation_supersede_sha256(&pair.scope, pair.id, target, successor, &pair.manifest);
+            let (claim, _) = pair.approval(h, [target, successor], Some(digest));
+            pair.command(h, claim)
+        };
+
+        let before_memories = memory_rows(&h);
+        assert_eq!(before_memories.len(), 4);
+        for (case, target, successor) in [
+            ("replaced target", other_target, pair.successor),
+            ("replaced successor", pair.target, other_successor),
+            ("replaced both operands", other_target, other_successor),
+        ] {
+            let request = command(&h, target, successor);
+            let before = pair.durable_rows(&mut h);
+            assert_eq!(
+                pair.execute(&h, request),
+                Err(CandidateFailure {
+                    code: ErrorCode::Conflict,
+                    reason: "candidate_operand_mismatch",
+                }),
+                "{case}"
+            );
+            assert_eq!(pair.durable_rows(&mut h), before, "{case}");
+            assert_eq!(memory_rows(&h), before_memories, "{case}");
+        }
+
+        let mut frozen_order = [pair.target, pair.successor];
+        frozen_order.sort_unstable_by_key(|operand| operand.0);
+        let [successor, target] = frozen_order;
+        let request = command(&h, target, successor);
+        let before = pair.durable_rows(&mut h);
+        pair.execute(&h, request)
+            .expect("same operands in reverse frozen order");
+        assert_eq!(pair.state(&h).1, "ACCEPTED");
+        let after = pair.durable_rows(&mut h);
+        assert_eq!(after.1.consumed_tokens, before.1.consumed_tokens + 1);
+        assert_eq!(after.1.lifecycle_events, before.1.lifecycle_events + 1);
+    });
+}
+
+#[test]
+fn d13_stale_revision_cannot_change_formal_state() {
+    run_db_fixture::<Fixture, _>("d13_stale_target", |mut h| {
+        let pair = FrozenPair::seed(&mut h);
+        let (claim, _) = pair.approve_pair(&h);
+        archive_target(&h, &pair.scope, pair.target.0);
+        let before = pair.durable_rows(&mut h);
+        let result = pair.execute(&h, pair.command(&h, claim));
+        assert_eq!(
+            pair.state(&h).0,
+            "active",
+            "D13 old target revision written"
+        );
+        assert_eq!(
+            result,
+            Err(CandidateFailure {
+                code: ErrorCode::Conflict,
+                reason: "candidate_stale_target"
+            })
+        );
+        assert_eq!(pair.durable_rows(&mut h), before);
+    });
+}
+
+#[test]
+fn d13_audit_failure_rolls_back_then_replay_leaves_no_residue() {
+    run_db_fixture::<Fixture, _>("d13_atomic_commit", |mut h| {
+        let pair = FrozenPair::seed(&mut h);
+        let (claim, mint_audit_id) = pair.approve_pair(&h);
+        let mut command = pair.command(&h, claim);
+        let nonce = command.claim.nonce_sha256;
+        let digest = command.claim.request_sha256;
+        let audit_id = command.finished_audit.event_id;
+        command.finished_audit.event_id = mint_audit_id;
+        let before = pair.durable_rows(&mut h);
+        let result = pair.execute(&h, command);
+        assert_eq!(
+            pair.state(&h),
+            ("active".into(), "PROPOSED".into()),
+            "D13 audit failure committed part of the write"
+        );
+        assert_eq!(
+            result,
+            Err(CandidateFailure {
+                code: ErrorCode::Conflict,
+                reason: "candidate_lifecycle_refused"
+            })
+        );
+        assert_eq!(pair.durable_rows(&mut h), before);
+
+        let same_token = || LifecycleConfirmation {
+            op: SUPERSEDE,
+            target_id: pair.target.0,
+            successor_id: Some(pair.successor.0),
+            nonce_sha256: nonce,
+            request_sha256: digest,
+        };
+        let mut retry = pair.command(&h, same_token());
+        retry.finished_audit.event_id = audit_id;
+        pair.execute(&h, retry)
+            .expect("confirmation survives audit rollback");
+        let committed = pair.durable_rows(&mut h);
+        assert_eq!(committed.1.consumed_tokens, before.1.consumed_tokens + 1);
+        assert_eq!(committed.1.lifecycle_events, before.1.lifecycle_events + 1);
+        let replay = pair.execute(&h, pair.command(&h, same_token()));
+        assert_eq!(
+            replay,
+            Err(CandidateFailure {
+                code: ErrorCode::Forbidden,
+                reason: "candidate_unavailable"
+            })
+        );
+        assert_eq!(pair.durable_rows(&mut h), committed);
+    });
 }
 
 fn stale(reason: &'static str) -> Result<CandidateState, CandidateFailure> {
