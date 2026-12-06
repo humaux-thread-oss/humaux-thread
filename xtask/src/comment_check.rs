@@ -4,7 +4,7 @@
 //! Invariants: [compares committed blobs at the merge base and head; reports legacy comment debt only when added; CMT preserves Rust tokens and machine comment witnesses]
 //! Spec: Baseline §57.1; §80.1; ADR-0051
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::ops::Range;
 use std::process::Command;
@@ -222,11 +222,15 @@ impl<'a> RustSource<'a> {
                 (!reason.starts_with(['!', '/']) && !reason.is_empty()).then_some(line)
             })
             .collect();
+        let standalone = self.comment_only();
         for suppression in &mut result {
             suppression.reason |= reasons
-                .range(suppression.first.saturating_sub(1)..=suppression.last)
+                .range(suppression.first..=suppression.last)
                 .next()
-                .is_some();
+                .is_some()
+                || suppression.first.checked_sub(1).is_some_and(|previous| {
+                    reasons.contains(&previous) && standalone.contains(&previous)
+                });
         }
         result
     }
@@ -466,17 +470,18 @@ fn report_counts(
     if !is_cmt {
         return;
     }
-    let candidates: BTreeSet<_> = before
+    let mut candidates = BTreeMap::<_, VecDeque<_>>::new();
+    for (line, text) in before
         .lines()
-        .filter(|(_, text)| !text.starts_with("//!"))
-        .map(|(_, text)| body(text))
-        .filter(|text| why(text))
-        .collect();
-    for (line, text) in after
-        .lines()
-        .filter(|(_, text)| candidates.contains(body(text)))
+        .filter(|(_, text)| !text.starts_with("//!") && why(text))
     {
-        println!("  retained Why candidate at {line}: {:?}", body(text));
+        candidates.entry(body(text)).or_default().push_back(line);
+    }
+    for (line, text) in after.lines() {
+        let text = body(text);
+        if let Some(original) = candidates.get_mut(text).and_then(VecDeque::pop_front) {
+            println!("  retained Why candidate at base:{original} -> head:{line}: {text:?}");
+        }
     }
 }
 
