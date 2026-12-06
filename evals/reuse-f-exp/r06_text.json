@@ -1,0 +1,88 @@
+{
+  "window": 10,
+  "subjects": [
+    "target",
+    "neighbor"
+  ],
+  "observations": {
+    "recent": {
+      "subject": "target",
+      "at": 90,
+      "root": "recent",
+      "text": "R06 target: packed café order at tick 90."
+    },
+    "earlier": {
+      "subject": "target",
+      "at": 60,
+      "root": "earlier",
+      "text": "R06 target: received café order at tick 60."
+    },
+    "neighbor": {
+      "subject": "neighbor",
+      "at": 95,
+      "root": "neighbor",
+      "text": "R06 neighbor: replenished stock at tick 95."
+    }
+  },
+  "receipts": {
+    "live": {
+      "recent": "78079cf32c60bc81cba604501cd43cfa1c70dc2c15b9bfdd1062f58563370e69",
+      "earlier": "64b3d32bf29d93c1f8aa4dc0a0c00e8a9f89513046e4b90b0627adf4fe678a4c",
+      "neighbor": "e95e4329458fb3b560db6d1eb2af2f58e98d41dc9947e27e670d629bd509d08b"
+    },
+    "wrong_scope": {
+      "earlier": "64b3d32bf29d93c1f8aa4dc0a0c00e8a9f89513046e4b90b0627adf4fe678a4c",
+      "neighbor": "e95e4329458fb3b560db6d1eb2af2f58e98d41dc9947e27e670d629bd509d08b"
+    },
+    "erased": {
+      "earlier": "64b3d32bf29d93c1f8aa4dc0a0c00e8a9f89513046e4b90b0627adf4fe678a4c",
+      "neighbor": "e95e4329458fb3b560db6d1eb2af2f58e98d41dc9947e27e670d629bd509d08b"
+    },
+    "missing": {
+      "earlier": "64b3d32bf29d93c1f8aa4dc0a0c00e8a9f89513046e4b90b0627adf4fe678a4c",
+      "neighbor": "e95e4329458fb3b560db6d1eb2af2f58e98d41dc9947e27e670d629bd509d08b"
+    }
+  },
+  "cases": {
+    "live": {
+      "receipt": "live",
+      "at": 99,
+      "arrival": ["recent", "neighbor"]
+    },
+    "wrong_scope": {
+      "receipt": "wrong_scope",
+      "at": 99,
+      "arrival": ["recent", "neighbor"]
+    },
+    "erased": {
+      "receipt": "erased",
+      "at": 99,
+      "arrival": ["recent", "neighbor"]
+    },
+    "missing": {
+      "receipt": "missing",
+      "at": 99,
+      "arrival": ["recent", "neighbor"]
+    },
+    "at_window": {
+      "receipt": "live",
+      "at": 100,
+      "arrival": ["recent", "neighbor"]
+    },
+    "past_window": {
+      "receipt": "live",
+      "at": 101,
+      "arrival": ["recent", "neighbor"]
+    },
+    "out_of_order": {
+      "receipt": "live",
+      "at": 99,
+      "arrival": ["recent", "neighbor", "earlier"]
+    },
+    "in_order": {
+      "receipt": "live",
+      "at": 99,
+      "arrival": ["earlier", "recent", "neighbor"]
+    }
+  }
+}

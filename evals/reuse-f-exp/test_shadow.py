@@ -1,4 +1,5 @@
 import copy
+import hashlib
 import json
 import subprocess
 import sys
@@ -120,6 +121,57 @@ class ShadowTest(unittest.TestCase):
         self.assertTrue(report["cases"]["F"]["T16"]["missed"])
         with self.assertRaisesRegex(ValueError, "F: frozen expectations mismatch"):
             shadow.verify(report, exact_f=True)
+
+
+class TextStateTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.frozen = (shadow.HERE / "r06_text.json").read_bytes()
+
+    def setUp(self):
+        self.dataset = json.loads(self.frozen)
+        self.states = shadow.replay_text(self.dataset)
+
+    def test_r06_frozen_input(self):
+        self.assertEqual(hashlib.sha256(self.frozen).hexdigest(),
+                         "c04e558efbedd0b20378b1b90dd1180d9dcd751aa99a664a8a771fd76e90a1a0")
+
+    def test_r06_live_before_window(self):
+        self.assertEqual(self.states["live"], {"target": "ACTIVE", "neighbor": "ACTIVE"})
+
+    def test_r06_wrong_scope(self):
+        self.assertEqual(self.states["wrong_scope"], {"target": "UNKNOWN", "neighbor": "ACTIVE"})
+
+    def test_r06_erased(self):
+        self.assertEqual(self.states["erased"], {"target": "UNKNOWN", "neighbor": "ACTIVE"})
+
+    def test_r06_missing(self):
+        self.assertEqual(self.states["missing"], {"target": "UNKNOWN", "neighbor": "ACTIVE"})
+
+    def test_r06_wrong_revision(self):
+        self.dataset["observations"]["recent"]["text"] += " altered"
+        self.assertEqual(shadow.replay_text(self.dataset)["live"], {"target": "UNKNOWN", "neighbor": "ACTIVE"})
+
+    def test_r06_at_window(self):
+        self.assertEqual(self.states["at_window"], {"target": "STALLED", "neighbor": "ACTIVE"})
+
+    def test_r06_past_window(self):
+        self.assertEqual(self.states["past_window"], {"target": "STALLED", "neighbor": "ACTIVE"})
+
+    def test_r06_out_of_order(self):
+        expected = {"target": "ACTIVE", "neighbor": "ACTIVE"}
+        self.assertEqual(self.states["out_of_order"], expected)
+        self.assertEqual(self.states["in_order"], expected)
+
+    def test_r06_report_only_emits_requested_states(self):
+        report = json.loads(subprocess.check_output([sys.executable, "-IB", str(shadow.HERE / "shadow.py")]))
+        self.assertEqual(report["r06_text"], self.states)
+        self.assertEqual(set(report["r06_text"]), {
+            "live", "wrong_scope", "erased", "missing", "at_window", "past_window", "out_of_order", "in_order",
+        })
+        for record in report["r06_text"].values():
+            self.assertEqual(set(record), {"target", "neighbor"})
+            self.assertLessEqual(set(record.values()), {"UNKNOWN", "ACTIVE", "STALLED"})
 
 
 if __name__ == "__main__":

@@ -7925,6 +7925,7 @@ written by:
 executed by:
 - (no process): `adapters::tests::distill_dispatch_v2`
 - (no process): `consolidation-worker::tests::derived_dispatch_e2e`
+- (no process): `private-worker::tests::distill_hop_e2e`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
 - process(humaux-private-worker): `adapters::jobs`
