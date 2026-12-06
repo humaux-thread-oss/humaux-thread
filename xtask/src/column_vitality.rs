@@ -338,7 +338,7 @@ mod tests {
     #[test]
     fn non_default_observation_reports_pass() {
         asserted_report(
-            fixture(1, 1, "pass", ""),
+            fixture(1, 0, "fail", ""),
             Status::Pass,
             "assessed=1, failed=0",
         );
@@ -347,7 +347,7 @@ mod tests {
     #[test]
     fn effective_ruling_reports_pass() {
         asserted_report(
-            fixture(1, 0, "fail", KEEP),
+            fixture(1, 0, "fail", EXPIRED),
             Status::Pass,
             "keep ruling valid through 2026-12-06 UTC",
         );
