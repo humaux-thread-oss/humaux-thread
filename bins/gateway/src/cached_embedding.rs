@@ -1,5 +1,5 @@
 //! `gateway::cached_embedding` — `CachedEmbeddingPort`: the §51 query-embedding cache in front of the ADR-0012
-//!   `RetrievalEmbeddingPort` (M12 D2).
+//!   `RetrievalEmbeddingPort`.
 //! Depends-on: crates=[async-trait, humaux-application, humaux-cache, humaux-domain, sha2];
 //!   services=[]; env=[]; modules=[application::recall_read, application::retrieval_embedding_port, cache::bounded, cache::key, domain::error,
 //!   domain::vocab]
@@ -11,17 +11,7 @@
 //!   returned unchanged and never cached (§51.3); sizes and TTL come from the config registry (§78.1)]
 //! Spec: Baseline §51; §67.2; §78.1; ADR-0012; ADR-0076
 //!
-//! A hit skips the `ops.retrieval_embedding_rpc_calls` registration row, the UDS hop and the provider call. No
-//! authorization decision is cached: the value is the vector of the caller's own query bytes, the key is private to
-//! the caller's namespace, and the final PostgreSQL gate of `recall.search` still runs on every request.
-//!
-//! ponytail: the generation stamp is configuration (`HUMAUX_GATEWAY_EMBEDDING_{PROVIDER_ID,MODEL_ID,MODEL_REVISION}`),
-//! not the `projection.embedding_fingerprints` row of the label, because `role_gateway` cannot read that table. A
-//! stamp that disagrees with the worker makes every call a miss (the safe direction). Upgrade = grant `role_gateway`
-//! SELECT on that table and load the label's row at boot.
-//! ponytail: a hit skips the worker's gitleaks seal; a query that passed it once is not rescanned until its entry
-//! expires, so a scanner rule update reaches cached queries after the TTL or a restart. Upgrade = put the scanner
-//! version into the generation stamp.
+//! §51 / ADR-0076: a cached vector carries no authorization verdict, so `recall.search` still gates every request.
 
 use std::sync::Arc;
 
@@ -36,8 +26,6 @@ use humaux_domain::error::ErrorCode;
 use humaux_domain::vocab::CacheName;
 use sha2::{Digest, Sha256};
 
-/// Decorator over a [`RetrievalEmbeddingPort`] that serves repeated identical queries of one namespace from the
-/// in-process [`BoundedCache`] (M12 D2).
 pub struct CachedEmbeddingPort {
     inner: Arc<dyn RetrievalEmbeddingPort>,
     cache: BoundedCache<EmbeddingQueryKey, Arc<[f32]>>,
@@ -46,7 +34,6 @@ pub struct CachedEmbeddingPort {
 }
 
 impl CachedEmbeddingPort {
-    /// Wraps `inner`; a disabled or zero-capacity `config` makes this a pass-through that still counts `bypass`.
     pub fn new(
         inner: Arc<dyn RetrievalEmbeddingPort>,
         stamp: GenerationStamp,
@@ -69,17 +56,13 @@ impl RetrievalEmbeddingPort for CachedEmbeddingPort {
         input: RetrievalEmbeddingInput<'_>,
     ) -> Result<RetrievalEmbeddingOutcome, ErrorCode> {
         let scope = input.authorization;
-        // ADR-0012 §2: the inner client refuses a scope without a user (Unauthorized) or a workspace outside the
-        // allowed set (Forbidden). The cache must not answer what the inner port would refuse, whatever the caller
-        // narrowed, so such a call is delegated uncached. A service-principal namespace
-        // (`EmbeddingQueryKey::for_service_principal`) is for a port that admits one.
+        // ADR-0012 §2: delegate uncached when the inner port would refuse the scope.
         let user = match scope.user_id() {
             Some(user) if scope.allowed_workspace_ids().contains(&input.workspace_id) => user,
             _ => return self.inner.embed_query(input).await,
         };
-        // §20.0 / M12 D4: the exact bytes the worker embeds, no case or whitespace folding.
+        // §20.0 / ADR-0076: hash the exact bytes because the worker embeds them without normalization.
         let input_sha256: [u8; 32] = Sha256::digest(input.query.as_bytes()).into();
-        // M12 D3: the namespace is read off the trusted scope, never off a caller-supplied field.
         let key = EmbeddingQueryKey::for_user(
             scope.tenant_id(),
             user,
@@ -88,7 +71,6 @@ impl RetrievalEmbeddingPort for CachedEmbeddingPort {
             input_sha256,
         );
         let (inner, stamp) = (self.inner.as_ref(), &self.stamp);
-        // The `Err` arm carries the inner result unchanged: the cache stores only the `Ok` vector (§51.3).
         let got = self
             .cache
             .get_or_try_compute(key, async move {
@@ -114,7 +96,6 @@ impl RetrievalEmbeddingPort for CachedEmbeddingPort {
             })
             .await;
         match got {
-            // Only a matching stamp was ever stored, so the configured stamp is the stored one.
             Ok(vector) => Ok(RetrievalEmbeddingOutcome::Embedded {
                 vector: vector.to_vec(),
                 provider_id: self.stamp.provider_id.clone(),
