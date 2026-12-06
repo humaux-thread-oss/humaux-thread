@@ -12,7 +12,8 @@
 //!   ops.reasoning_account_health_observations, ops.reasoning_provider_health_observations, private.events, private.evidence_affects, private.evidence_objects, private.evidence_subjects,
 //!   private.identity_note_materializations, private.memory_evidence, private.memory_records, private.subject_keys, private.subjects, projection.stream_checkpoints,
 //!   projection.stream_log, ops.jobs, ops.provider_slots] x=[control.current_reasoning_route_binding, control.purge_deletion_request,
-//!   ops.claim_derived_work_v2], PostgreSQL(role_private_worker), PostgreSQL(owner) r=[private.observations], PostgreSQL(role_maintenance),
+//!   ops.claim_derived_work_v2], PostgreSQL(role_private_worker) x=[ops.claim_derived_work, ops.claim_derived_work_v2],
+//!   PostgreSQL(role_consolidation_worker) x=[ops.claim_derived_work], PostgreSQL(owner) r=[private.observations], PostgreSQL(role_maintenance),
 //!   PostgreSQL(role_retrieval_worker), MiniMax, subprocess(gitleaks)]; env=[HUMAUX_MINIMAX_DNS_PINS,
 //!   HUMAUX_PRIVATE_WORKER_CANDIDATE_TTL_SECONDS, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_PG_DSN, MINIMAX_API_KEY];
 //!   modules=[adapters::affect_repo, adapters::byok, adapters::byok::ssrf, adapters::confirm_token_repo,
@@ -189,8 +190,16 @@ fn setup_db(test_name: &str) -> Option<Fixture> {
     setup_db_for(test_name, &descriptor())
 }
 
-#[allow(clippy::too_many_lines)]
 fn setup_db_for(test_name: &str, descriptor: &ReasoningProviderDescriptor) -> Option<Fixture> {
+    setup_db_for_domain(test_name, descriptor, None)
+}
+
+#[allow(clippy::too_many_lines)]
+fn setup_db_for_domain(
+    test_name: &str,
+    descriptor: &ReasoningProviderDescriptor,
+    domain: Option<Uuid>,
+) -> Option<Fixture> {
     let serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     // ADR-0026: the distill producer reads the candidate TTL from env (§78.1, no literal). Every
     // distill test that reaches a rejection needs it; set it here for all of them.
@@ -216,6 +225,10 @@ fn setup_db_for(test_name: &str, descriptor: &ReasoningProviderDescriptor) -> Op
         );
         return None;
     };
+    if domain.is_some() {
+        humaux_testkit::disposable::require_disposable(&mut admin)
+            .expect("D01S requires disposable Postgres");
+    }
     let migrated: bool = admin
         .query_one(
             "SELECT to_regprocedure('control.current_reasoning_route_binding(uuid,text)') IS NOT NULL \
@@ -267,9 +280,9 @@ fn setup_db_for(test_name: &str, descriptor: &ReasoningProviderDescriptor) -> Op
         .expect("membership");
     let reasoning_domain_id: Uuid = admin
         .query_one(
-            "INSERT INTO control.private_reasoning_domains (tenant_id, name, owner_user_id, status) \
-             VALUES ($1, $2, $3, 'ACTIVE') RETURNING reasoning_domain_id",
-            &[&tenant_id, &format!("{NAME} domain"), &user_id],
+            "INSERT INTO control.private_reasoning_domains (tenant_id, name, owner_user_id, status, reasoning_domain_id) \
+             VALUES ($1, $2, $3, 'ACTIVE', coalesce($4, uuidv7())) RETURNING reasoning_domain_id",
+            &[&tenant_id, &format!("{NAME} domain"), &user_id, &domain],
         )
         .expect("reasoning domain")
         .get(0);
@@ -323,7 +336,12 @@ fn seed_evidence(f: &mut Fixture, text: &str) -> (Uuid, i64, i64) {
 
 /// [`seed_evidence`] with another `origin_class` (the DB CHECK literal).
 fn seed_evidence_as(f: &mut Fixture, text: &str, origin_class: &str) -> (Uuid, i64, i64) {
-    seed_evidence_in_state(f, text, origin_class, "ISSUED", false)
+    seed_evidence_in_state(f, text, origin_class, "ISSUED", false, None)
+}
+
+struct FrozenEvidence {
+    id: Uuid,
+    occurred_at: &'static str,
 }
 
 // §37 / ADR-0092 D-C: a forgotten fixture starts terminal before its first dispatcher claim.
@@ -333,6 +351,7 @@ fn seed_evidence_in_state(
     origin_class: &str,
     state: &str,
     gateway_enqueue: bool,
+    frozen: Option<&FrozenEvidence>,
 ) -> (Uuid, i64, i64) {
     let payload = serde_json::json!({ "text": text });
     // `gateway::remember` hashes the request's raw JSON bytes without normalizing them
@@ -349,9 +368,9 @@ fn seed_evidence_in_state(
         .query_one(
             "INSERT INTO private.evidence_objects \
                (tenant_id, evidence_kind, payload_sha256, data_class, origin_class, \
-                origin_principal_id, visibility_class, visibility_workspace_id, reasoning_domain_id, occurred_at) \
+                origin_principal_id, visibility_class, visibility_workspace_id, reasoning_domain_id, occurred_at, evidence_id) \
              VALUES ($1, 'EVENT', decode($2, 'hex'), 'PRIVATE', $6, $3, \
-                     'WORKSPACE_SHARED', $4, $5, now()) \
+                     'WORKSPACE_SHARED', $4, $5, coalesce($7::text::timestamptz, now()), coalesce($8, uuidv7())) \
              RETURNING evidence_id",
             &[
                 &f.tenant_id,
@@ -360,6 +379,8 @@ fn seed_evidence_in_state(
                 &f.workspace_id,
                 &f.reasoning_domain_id,
                 &origin_class,
+                &frozen.map(|e| e.occurred_at),
+                &frozen.map(|e| e.id),
             ],
         )
         .expect("insert evidence")
@@ -4245,6 +4266,207 @@ fn d11_a_requeued_dead_evidence_is_projected_by_a_successor_ticket() {
 /// valid answer object (ADR-0058 R9).
 const TOOL_CHANNEL_CONTENT_ANSWER: &str = r#"{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"<think>one decision</think>{\"memories\":[{\"content\":\"Health endpoint before traffic.\",\"memory_type\":\"Decision\",\"class\":\"PrivateKnowledge\",\"confidence\":0.9}]}"}}],"usage":{"prompt_tokens":10,"completion_tokens":5},"base_resp":{"status_code":0,"status_msg":""}}"#;
 
+const D01_TEST: &str = "d01_shadow_single_writer_after_rollback";
+
+#[test]
+fn d01_shadow_single_writer_after_rollback() {
+    let domain = Uuid::new_v4();
+    let frozen = FrozenEvidence {
+        id: Uuid::new_v4(),
+        occurred_at: "2026-01-01T00:00:00Z",
+    };
+    let Some(direct) = setup_db_for_domain(D01_TEST, &descriptor(), Some(domain)) else {
+        return;
+    };
+    let rt = tokio::runtime::Runtime::new().expect("rt");
+    let expected = d01_run(direct, &rt, &frozen, false);
+    let replay = setup_db_for_domain(D01_TEST, &descriptor(), Some(domain))
+        .expect("second disposable fixture");
+    let actual = d01_run(replay, &rt, &frozen, true);
+    assert_eq!(actual, expected, "D01S current-v2 replay parity");
+}
+
+fn d01_check_claim_doors(f: &Fixture, job: Uuid, rollback: bool) {
+    for (role, sqlstate) in [
+        ("role_consolidation_worker", "23514"),
+        ("role_private_worker", "42501"),
+    ] {
+        let mut conn = Client::connect(&dsn_as_role(&f.dsn, role), NoTls).expect("runtime login");
+        let mut tx = conn.transaction().expect("v1 claim transaction");
+        let result = tx.query(
+            "SELECT job_id FROM ops.claim_derived_work(ARRAY['DERIVED_DISTILL'], 'd01-v1', 30, 1)",
+            &[],
+        );
+        let actual = result.as_ref().err().and_then(postgres::Error::as_db_error);
+        let claimed = result
+            .as_ref()
+            .ok()
+            .map(|rows| rows.iter().map(|r| r.get::<_, Uuid>(0)).collect::<Vec<_>>());
+        tx.rollback().expect("v1 probe rollback");
+        assert_eq!(
+            actual.map(|error| error.code().code()),
+            Some(sqlstate),
+            "D01S double-writer guard for {role}: job={job} claimed={claimed:?} error={actual:?}"
+        );
+        if role == "role_consolidation_worker" {
+            assert_eq!(
+                actual.expect("v1 refusal").message(),
+                "DERIVED_DISTILL is claimed only by ops.claim_derived_work_v2 (ADR-0058)"
+            );
+        }
+        println!("D01S double-writer guard: {role} SQLSTATE {sqlstate}");
+
+        if rollback && role == "role_private_worker" {
+            let mut tx = conn
+                .transaction()
+                .expect("provisional v2 claim transaction");
+            let claimed: Uuid = tx
+                .query_one(
+                    "SELECT job_id FROM ops.claim_derived_work_v2('d01-provisional', 30, 70)",
+                    &[],
+                )
+                .expect("provisional v2 claim")
+                .get(0);
+            assert_eq!(claimed, job);
+            tx.rollback().expect("provisional v2 claim rollback");
+        }
+    }
+}
+
+fn d01_counts(f: &mut Fixture) -> Vec<i64> {
+    f.admin
+        .query_one(
+            "SELECT ARRAY[ \
+               (SELECT count(*) FROM private.memory_records WHERE tenant_id=$1), \
+               (SELECT count(*) FROM private.processing_runs WHERE tenant_id=$1), \
+               (SELECT count(*) FROM ops.distill_calls WHERE tenant_id=$1), \
+               (SELECT count(*) FROM ops.model_call_ledger WHERE tenant_id=$1), \
+               (SELECT count(*) FROM ops.data_disclosures WHERE tenant_id=$1), \
+               (SELECT count(*) FROM ops.private_inference_rpc_calls WHERE tenant_id=$1), \
+               (SELECT count(*) FROM private.observations WHERE tenant_id=$1), \
+               (SELECT count(*) FROM ops.provider_slots s JOIN ops.jobs j USING (job_id) WHERE j.tenant_id=$1)]",
+            &[&f.tenant_id],
+        )
+        .expect("D01S per-tenant write counts")
+        .get(0)
+}
+
+fn d01_run(
+    mut f: Fixture,
+    rt: &tokio::runtime::Runtime,
+    frozen: &FrozenEvidence,
+    rollback: bool,
+) -> Json {
+    let (evidence, commit_seq, _) = seed_evidence_in_state(
+        &mut f,
+        EVIDENCE_TEXT,
+        "AuthenticatedAgent",
+        "ISSUED",
+        true,
+        Some(frozen),
+    );
+    assert_eq!(evidence, frozen.id);
+    let job = job_of(&mut f, evidence);
+    ready_now(&mut f, evidence);
+    let initial = job_state(&mut f, evidence);
+    assert_eq!(d01_counts(&mut f), [0; 8]);
+    d01_check_claim_doors(&f, job, rollback);
+    assert_eq!(
+        job_state(&mut f, evidence),
+        initial,
+        "claim rollback restores the pending job"
+    );
+    assert_eq!(
+        d01_counts(&mut f),
+        [0; 8],
+        "the claim probes persist no rows"
+    );
+
+    let (provider, sent) = scripted_provider(vec![TOOL_CHANNEL_CONTENT_ANSWER]);
+    let report = run_pass(rt, &f, &provider, "d01-current");
+    assert_eq!(
+        (report.claimed, report.completed, report.memories),
+        (1, 1, 1)
+    );
+    let terminal = job_state(&mut f, evidence);
+    assert_eq!(terminal, ("DONE".to_owned(), 1, 1, None));
+    assert_eq!(outbox_lease(&mut f, evidence), ("DONE".to_owned(), None));
+    assert_eq!(
+        d01_counts(&mut f),
+        [1, 1, 1, 1, 1, 0, 0, 0],
+        "unique commits and zero off-path writes"
+    );
+    assert_fingerprint_recomputes(&mut f, evidence);
+
+    let receipt = f.admin.query_one(
+        "SELECT jsonb_build_object( \
+             'input', jsonb_build_array(e.reasoning_domain_id, encode(e.payload_sha256,'hex'), e.occurred_at, \
+                 r.processor_kind,r.processor_version,r.model_provider,r.model_id,r.model_revision, \
+                 r.prompt_version,r.prompt_hash,r.parser_version,r.profile_version), \
+             'memory', jsonb_build_array(m.content,m.memory_type,m.authority_class,m.epistemic_status, \
+                 m.visibility_class,me.role,me.ordinal,me.grounding_mode,me.recorded_version), \
+             'output', jsonb_build_array(r.output_count,encode(r.output_digest,'hex')), \
+             'ledger', jsonb_build_array(l.purpose,l.model,l.binding_version,l.route_policy_version,l.profile_version, \
+                 l.billing_responsibility,l.status,l.input_tokens,l.output_tokens,l.billable_tokens, \
+                 l.estimated_cost,l.actual_cost,d.outcome,c.attempt,c.claim_generation)), \
+             encode(d.payload_sha256,'hex'), encode(r.source_hash,'hex'), r.context_snapshot_seq \
+         FROM private.evidence_objects e \
+         JOIN private.processing_runs r USING (tenant_id,evidence_id) \
+         JOIN private.memory_evidence me ON me.evidence_id=e.evidence_id \
+         JOIN private.memory_records m ON m.tenant_id=e.tenant_id AND m.memory_id=me.memory_id \
+         JOIN ops.distill_calls c ON c.tenant_id=e.tenant_id AND c.job_id=$2 \
+         JOIN ops.model_call_ledger l ON l.tenant_id=c.tenant_id AND l.model_call_id=c.model_call_id \
+         JOIN ops.data_disclosures d ON d.tenant_id=l.tenant_id AND d.model_call_id=l.model_call_id \
+         WHERE e.evidence_id=$1 AND r.completed_at IS NOT NULL AND d.finalized_at IS NOT NULL",
+        &[&evidence,&job],
+    ).expect("one completed Evidence→Memory→call receipt");
+    let mut snapshot: Json = receipt.get(0);
+    let disclosure_hash: String = receipt.get(1);
+    let source_hash: String = receipt.get(2);
+    assert_eq!(receipt.get::<_, i64>(3), commit_seq);
+    let send = sent.lock().expect("sent")[0].clone();
+    assert_eq!(send.url, MINIMAX_CHAT_URL);
+    assert_eq!(send.request_sha256, disclosure_hash);
+    assert_eq!(send.status, Some(200));
+    assert_eq!(
+        snapshot["memory"][0]["key_claim"],
+        "Health endpoint before traffic."
+    );
+    assert_eq!(snapshot["memory"][4], "WORKSPACE_SHARED");
+    assert_eq!(
+        snapshot["ledger"],
+        serde_json::json!([
+            "PRIVATE_DISTILL_TEXT",
+            MINIMAX_MODEL,
+            1,
+            1,
+            1,
+            "USER",
+            "SUCCEEDED",
+            10,
+            5,
+            10,
+            null,
+            null,
+            "SUCCESS",
+            1,
+            1
+        ])
+    );
+    snapshot["request_sha256"] = disclosure_hash.into();
+    snapshot["reply_sha256"] = hex::encode(Sha256::digest(TOOL_CHANNEL_CONTENT_ANSWER)).into();
+    let rerun = run_pass(rt, &f, &provider, "d01-rerun");
+    assert_eq!((rerun.claimed, rerun.completed, rerun.memories), (0, 0, 0));
+    assert_eq!(sent.lock().expect("sent").len(), 1);
+    assert_eq!(job_state(&mut f, evidence), terminal);
+    assert_eq!(outbox_lease(&mut f, evidence), ("DONE".to_owned(), None));
+    assert_eq!(d01_counts(&mut f), [1, 1, 1, 1, 1, 0, 0, 0]);
+    println!(
+        "D01S rollback={rollback} evidence={evidence} context_snapshot_seq={commit_seq} source_hash={source_hash} job={terminal:?} outbox=DONE rerun_sends=0 snapshot={snapshot}"
+    );
+    snapshot
+}
+
 fn d03_user_enabled(f: &mut Fixture, enabled: bool) {
     f.admin
         .execute(
@@ -4280,8 +4502,14 @@ fn d03_scheduler_does_not_enqueue_disabled_distill() {
     d03_assert_no_enqueue(&mut f, "operator disabled the profile");
 
     d03_profile_enabled(&mut f, true);
-    let (allowed, _, _) =
-        seed_evidence_in_state(&mut f, EVIDENCE_TEXT, "AuthenticatedAgent", "ISSUED", true);
+    let (allowed, _, _) = seed_evidence_in_state(
+        &mut f,
+        EVIDENCE_TEXT,
+        "AuthenticatedAgent",
+        "ISSUED",
+        true,
+        None,
+    );
     let job = job_of(&mut f, allowed);
     let rt = tokio::runtime::Runtime::new().expect("rt");
     let (provider, sent) = scripted_provider(vec![TOOL_CHANNEL_CONTENT_ANSWER]);
@@ -4299,7 +4527,7 @@ fn d03_scheduler_does_not_enqueue_disabled_distill() {
 
 fn d03_assert_no_enqueue(f: &mut Fixture, case: &str) {
     let (evidence, _, _) =
-        seed_evidence_in_state(f, EVIDENCE_TEXT, "AuthenticatedAgent", "ISSUED", true);
+        seed_evidence_in_state(f, EVIDENCE_TEXT, "AuthenticatedAgent", "ISSUED", true, None);
     let receipt = f.admin.query_one(
         "SELECT (SELECT count(*) FROM ops.jobs WHERE tenant_id = $2 AND job_type = 'DERIVED_DISTILL' \
                   AND payload->>'evidence_id' = $1::uuid::text), status, distill_schedule_result \
@@ -4330,7 +4558,7 @@ fn d03_assert_claimed_revocation(f: &mut Fixture, revoke_profile: bool) {
     use humaux_application::distill_execution::{Dispatcher, DistillJobPort, JobOutcome, work_job};
 
     let (evidence, _, _) =
-        seed_evidence_in_state(f, EVIDENCE_TEXT, "AuthenticatedAgent", "ISSUED", true);
+        seed_evidence_in_state(f, EVIDENCE_TEXT, "AuthenticatedAgent", "ISSUED", true, None);
     let job = job_of(f, evidence);
     let rt = tokio::runtime::Runtime::new().expect("rt");
     let (provider, sent) = scripted_provider(vec![TOOL_CHANNEL_CONTENT_ANSWER]);
@@ -4474,6 +4702,7 @@ fn forgotten_evidence_finishes_without_provider_call() {
         "AuthenticatedAgent",
         "TOMBSTONED",
         false,
+        None,
     );
     let provider = FakeProvider::new(vec![]);
     let rt = tokio::runtime::Runtime::new().expect("rt");
