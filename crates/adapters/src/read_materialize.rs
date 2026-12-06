@@ -410,12 +410,14 @@ const STARTUP_REFERENCE_IDS_SQL: &str = r#"
               ) OR EXISTS (
                   SELECT 1 FROM private.memory_applicability ap
                   JOIN private.evidence_objects proof ON proof.tenant_id = ap.tenant_id
-                    AND proof.evidence_id = ap.decision_evidence_id
                   WHERE ap.tenant_id = $1 AND ap.memory_id = m.memory_id AND ap.status = 'APPROVED'
                     AND ap.qualifiers = '{"implementation_languages":[],"exclusions":[]}'::jsonb
                     AND (ap.scope = 'UNIVERSAL'
                       OR (ap.scope = 'CHANNEL_GENERIC' AND ap.channel_key =
-                          (private.read_project_rollup($1, $3, 'PROJECT', $4) #>> '{children,0,channel_key}'))
+                          (private.read_project_rollup($1, COALESCE(
+                              (SELECT p.parent_id FROM private.project_ancestors($1, $3, $4) p
+                               WHERE p.project_id = $3), $3),
+                              'PROJECT', $4) #>> '{children,0,channel_key}'))
                       OR (ap.scope = 'PRODUCT_SPECIFIC' AND EXISTS (
                           SELECT 1 FROM target_subjects r
                           JOIN private.subjects s ON s.tenant_id = $1 AND s.subject_id = r.dst_id

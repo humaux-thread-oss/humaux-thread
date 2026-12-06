@@ -6,7 +6,7 @@
     "task_id",
     "query"
   ],
-  "additionalProperties": false,
+  "additionalProperties": true,
   "properties": {
     "action": {
       "const": "lookup"
