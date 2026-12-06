@@ -100,43 +100,8 @@ impl Fixture {
     }
 }
 
-#[test]
-fn comment_check_reports_injected_faults_and_recovered_fixtures() {
-    let fixture = Fixture::new();
-    let base = fixture.commit(GOOD);
-    let clean = GOOD
-        .replace(
-            "    /* This prose restates the code.\n       /* Nested explanation. */\n    */\n",
-            "",
-        )
-        .replace("//! Context for the fixture.", "//! Fixture context.");
-    let normal = fixture.commit(&clean);
-    fixture.expect(
-        "comment-only control",
-        &base,
-        &normal,
-        true,
-        0,
-        "deleted=4 added=1",
-    );
-    fixture.expect(
-        "retained Why",
-        &base,
-        &normal,
-        true,
-        0,
-        "retained Why candidate",
-    );
-    fixture.expect(
-        "unrelated PR",
-        &base,
-        &base,
-        false,
-        0,
-        "not_applicable: comment-check",
-    );
-
-    let cases = [
+fn fault_cases(clean: &str) -> [(&'static str, String, bool, &'static str); 7] {
+    [
         (
             "ordinary ponytail",
             clean.replace("    let _", "    // ponytail: temporary\n    let _"),
@@ -179,8 +144,46 @@ fn comment_check_reports_injected_faults_and_recovered_fixtures() {
             false,
             "expect(unused) has no reason",
         ),
-    ];
-    for (case, source, cmt, diagnosis) in cases {
+    ]
+}
+
+#[test]
+fn comment_check_reports_injected_faults_and_recovered_fixtures() {
+    let fixture = Fixture::new();
+    let base = fixture.commit(GOOD);
+    let clean = GOOD
+        .replace(
+            "    /* This prose restates the code.\n       /* Nested explanation. */\n    */\n",
+            "",
+        )
+        .replace("//! Context for the fixture.", "//! Fixture context.");
+    let normal = fixture.commit(&clean);
+    fixture.expect(
+        "comment-only control",
+        &base,
+        &normal,
+        true,
+        0,
+        "deleted=4 added=1",
+    );
+    fixture.expect(
+        "retained Why",
+        &base,
+        &normal,
+        true,
+        0,
+        "retained Why candidate",
+    );
+    fixture.expect(
+        "unrelated PR",
+        &base,
+        &base,
+        false,
+        0,
+        "not_applicable: comment-check",
+    );
+
+    for (case, source, cmt, diagnosis) in fault_cases(&clean) {
         let fault = fixture.commit(&source);
         println!(
             "{case} injection patch:\n{}",

@@ -145,6 +145,7 @@ kind:
 processes:
 
 modules:
+- `xtask::tests::comment_check`
 - `xtask::tests::version`
 
 ### `CARGO_BIN_NAME`
