@@ -107,7 +107,7 @@ impl Default for ChallengePolicy {
         }
     }
 }
-
+// Argon2id 成本、验证码限制和会话期限统一经 AuthConfig 调整，处理器沿用这组配置（§78.1 / §74.3）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AuthConfig {
     pub argon2: Argon2Config,
@@ -271,7 +271,7 @@ impl std::fmt::Debug for CodeHash {
         f.write_str("CodeHash(REDACTED)")
     }
 }
-
+// gateway 和 maintenance 角色仍可读验证码摘要，须用带 pepper 的 HMAC（§74.2 / §6.2.1 / §6.2.2）
 /// Key the digest so a DB reader cannot recover a low-entropy code without the pepper (§74.2).
 fn hmac_sha256_hex(pepper: &[u8], input: &str) -> String {
     let mut mac =
