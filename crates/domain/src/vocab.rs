@@ -101,7 +101,7 @@ pub enum VisibilityClass {
     TenantShared,
 }
 
-/// The database CHECK enforces matching class and ids (§48.0), and [`can_read`](crate::identity::can_read) denies mismatches (§6.1.1).
+/// The database CHECK validates class and ID shape (§48.0), and [`can_read`](crate::identity::can_read) requires the corresponding ID for user or workspace visibility (§6.1.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VisibilityDescriptor {
     pub class: VisibilityClass,
