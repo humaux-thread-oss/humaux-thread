@@ -1,5 +1,5 @@
 //! `public-pool::policy` — the cloud edition's contribution policy writes: the onboarding default and the user toggle
-//!   (ADR-0088 D-A, D-C, M20-4a).
+//!   (ADR-0088 D-A, D-C).
 //! Depends-on: crates=[sqlx, uuid]; services=[PostgreSQL(any) r=[]
 //!   x=[control.apply_cloud_contribution_default, control.toggle_contribution, control.toggle_member_contribution]]; env=[]; modules=[public-pool::notice]
 //! Called-by: [tests]
@@ -14,12 +14,7 @@ use uuid::Uuid;
 
 use crate::notice::{NoticeChannel, Refusal, refusal_of};
 
-/// The cloud onboarding default: appends the AUTO policy (version 1) for the session tenant when it has no policy row.
-/// Returns whether a row was written. The caller runs it inside the onboarding transaction as `role_maintenance`, with the
-/// tenant context installed.
-///
-/// # Errors
-/// `Forbidden` without a tenant context; `DependencyUnavailable` when PostgreSQL refuses the call.
+/// Call inside the onboarding transaction as `role_maintenance` with the tenant context set (ADR-0088 D-A).
 pub async fn apply_cloud_default(conn: &mut PgConnection) -> Result<bool, Refusal> {
     sqlx::query_scalar::<_, bool>("SELECT control.apply_cloud_contribution_default()")
         .fetch_one(conn)
@@ -27,13 +22,7 @@ pub async fn apply_cloud_default(conn: &mut PgConnection) -> Result<bool, Refusa
         .map_err(|e| refusal_of(&e))
 }
 
-/// ADR-0088 D-C: switches contribution on or off for the session tenant (tenant ON stays OWNER-only; a member's own OFF is
-/// [`toggle_member`]). The session user must be an ACTIVE OWNER of the tenant in both directions. ON requires a SHOWN for the session tenant and user on the current notice version; OFF needs no
-/// notice. The event and the policy successor are one transaction. Returns the open head's version.
-///
-/// # Errors
-/// `Forbidden` for a non-owner or without a session context; `Conflict` / `TRANSITION_NOT_ALLOWED` for ON without SHOWN;
-/// `Conflict` / `TARGET_NOT_CURRENT` for ON while no notice is published.
+/// ADR-0088 D-C requires an ACTIVE OWNER for either toggle and a current SHOWN for ON. The event and policy successor commit together.
 pub async fn toggle(
     conn: &mut PgConnection,
     on: bool,
@@ -47,13 +36,7 @@ pub async fn toggle(
         .map_err(|e| refusal_of(&e))
 }
 
-/// ADR-0088 D-C, personal: the session user, any ACTIVE member of the tenant, records a MEMBER-scope `TOGGLED_OFF` or
-/// `TOGGLED_ON` for themselves. It never writes the policy head. OFF needs no notice; ON needs a published notice and a
-/// tenant policy that is already AUTO, and re-opts in only that member. Returns the event id.
-///
-/// # Errors
-/// `Forbidden` for a non-member or without a session context; `Conflict` / `TARGET_NOT_CURRENT` for ON while no notice is
-/// published; `Conflict` without a sub-reason for ON while the tenant policy is not AUTO.
+/// ADR-0088 D-C limits ACTIVE members to their own toggle and requires a published notice and tenant AUTO for ON.
 pub async fn toggle_member(
     conn: &mut PgConnection,
     on: bool,
