@@ -421,7 +421,6 @@ mod tests {
         );
     }
 
-
     #[test]
     fn non_live_modes_never_make_a_memory_stale() {
         for mode in [GroundingMode::Snapshot, GroundingMode::Immutable] {
