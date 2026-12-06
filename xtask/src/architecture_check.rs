@@ -733,7 +733,7 @@ pub fn scan_outcome_fallback_violations(display_path: &str, source: &str) -> Vec
 
 // Private syntax implementation shared by rule1 and rule3 through the public scanner.
 mod outcome_fallback {
-    use super::{DEGRADE_HOME, HexRefs, hex_absolute, hex_imports, hex_test_attrs};
+    use super::{DEGRADE_HOME, HexRefs, hex_imports, hex_test_attrs};
     use syn::{
         ext::IdentExt,
         parse::Parser,
@@ -804,22 +804,18 @@ mod outcome_fallback {
         }
 
         fn items(&mut self, items: &[syn::Item]) {
-            if let Some(bindings) = &mut self.bindings {
-                for item in items {
-                    if let syn::Item::Use(item) = item
-                        && !hex_test_attrs(&item.attrs)
-                    {
-                        let mut imports = Vec::new();
-                        hex_imports(&item.tree, Vec::new(), &mut imports);
-                        for (name, path) in imports {
-                            let path = if item.leading_colon.is_some() {
-                                path
-                            } else {
-                                hex_absolute(&path, &bindings.scope, &bindings.aliases)
-                            };
-                            bindings.aliases.insert(name, path);
-                        }
-                    }
+            for item in items {
+                let (Some(bindings), syn::Item::Use(item)) = (&mut self.bindings, item) else {
+                    continue;
+                };
+                if hex_test_attrs(&item.attrs) {
+                    continue;
+                }
+                let mut imports = Vec::new();
+                hex_imports(&item.tree, Vec::new(), &mut imports);
+                for (name, path) in imports {
+                    let path = bindings.resolve_path(&path, item.leading_colon.is_some());
+                    bindings.aliases.insert(name, path);
                 }
             }
             for item in items {
@@ -885,11 +881,11 @@ mod outcome_fallback {
                 .bindings
                 .as_ref()
                 .map(|bindings| bindings.locals.clone());
-            if locals.is_some() {
-                for arg in &sig.inputs {
-                    if let syn::FnArg::Typed(arg) = arg {
-                        self.visit_pat(&arg.pat);
-                    }
+            for arg in &sig.inputs {
+                if let syn::FnArg::Typed(arg) = arg
+                    && locals.is_some()
+                {
+                    self.visit_pat(&arg.pat);
                 }
             }
             self.visit_block(block);
