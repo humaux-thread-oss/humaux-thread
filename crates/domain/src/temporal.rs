@@ -3,6 +3,8 @@
 //! Called-by: [tests]
 //! Invariants: []
 //! Spec: Baseline §9; §9.1
+//!
+//! A decorative-column failure requires a keep-or-drop ruling in `docs/decisions/columns.md` (§9.1).
 
 use std::time::SystemTime;
 
@@ -60,6 +62,7 @@ impl MemoryTimes {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct RankInstant(SystemTime);
 
+/// `occurred_at` is the sole ranking and `since`/`until` input (§9).
 pub fn rank_time(row: &MemoryTimes) -> RankInstant {
     RankInstant(row.occurred_at)
 }

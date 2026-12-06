@@ -4,13 +4,13 @@
 //! Invariants: []
 //! Spec: Baseline §6.1.1; §6.1.3; §49; ADR-0027; ADR-0028
 //!
-//! Visibility governs access independently of who a memory is about (ADR-0027, §6.1.3).
+//! Visibility governs access independently of who a memory is about (ADR-0027, §6.1.1, §6.1.3).
 //! Mention byte offsets are computed in SQL against revision bytes (ADR-0028 D-B).
 
 use crate::error::ErrorCode;
 pub use crate::lifecycle_types::{SubjectId, SubjectKind};
 
-/// The wire values match the `private.subject_roles.role` CHECK (§78.2).
+/// Subject roles are independent of memory scope (§6.1.3) and match the `private.subject_roles.role` CHECK (§78.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SubjectRole {
     Customer,
@@ -50,7 +50,7 @@ impl SubjectKeyKind {
     }
 }
 
-/// External keys are unique per tenant by `(tenant_id, key_kind, key_value)` (ADR-0027).
+/// External keys are unique per tenant by `(tenant_id, key_kind, key_value)` (ADR-0027, §6.1.3).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SubjectKey {
     pub kind: SubjectKeyKind,
@@ -58,6 +58,7 @@ pub struct SubjectKey {
 }
 
 impl SubjectKey {
+    /// An empty external id is invalid MCP input (§52.1).
     pub fn new(kind: SubjectKeyKind, value: impl Into<String>) -> Result<Self, ErrorCode> {
         let value = value.into();
         if value.is_empty() {
@@ -120,7 +121,7 @@ impl SubjectLinkSource {
     }
 }
 
-/// Registry writes bypass confirmation because they are nondestructive (ADR-0028 D-F).
+/// Registry writes are nondestructive and require no confirmation (ADR-0028 D-F, §6.1.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SubjectWriteOp {
     Register,
@@ -130,6 +131,7 @@ pub enum SubjectWriteOp {
 impl SubjectWriteOp {
     pub const ALL: [SubjectWriteOp; 2] = [SubjectWriteOp::Register, SubjectWriteOp::LinkKey];
 
+    /// Dispatch keys match the MCP catalog's `x-humaux-operation` values (§78.2).
     pub const fn operation_key(self) -> &'static str {
         match self {
             SubjectWriteOp::Register => "memory.subject_register",
@@ -142,7 +144,7 @@ impl SubjectWriteOp {
     }
 }
 
-/// Tenant-scoped resolution rejects unknown ids and keys instead of registering them (ADR-0028 D-C).
+/// Tenant-scoped resolution returns `INVALID_INPUT` for unknown ids or keys (ADR-0028 D-C, §6.1.3 rules 1–2).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SubjectDeclaration {
     pub ids: Vec<SubjectId>,
@@ -153,6 +155,7 @@ impl SubjectDeclaration {
     /// This limit bounds the request shape (§52.1).
     pub const MAX_ENTRIES: usize = 16;
 
+    /// Duplicate or oversized declarations are invalid MCP input (§52.1).
     pub fn new(ids: Vec<SubjectId>, keys: Vec<SubjectKey>) -> Result<Self, ErrorCode> {
         if ids.len() + keys.len() > Self::MAX_ENTRIES {
             return Err(ErrorCode::InvalidInput);

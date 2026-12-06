@@ -6,6 +6,7 @@
 
 use crate::ids::{UserId, WorkspaceId};
 
+/// Cache instance names are a closed set for the `cache` metrics label (§41.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CacheName {
     EmbedQuery,
@@ -67,7 +68,7 @@ impl EvictionCause {
     }
 }
 
-/// The retrieval `intent` labels form a closed metrics set to cap cardinality (ADR-0061 D-A).
+/// The `humaux_retrieval_requests_total` intent labels are closed to bound cardinality (§41.2, ADR-0061 D-A, ADR-0061 D-C).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IntentKind {
     Text,
@@ -109,11 +110,10 @@ pub struct VisibilityDescriptor {
     pub workspace_id: Option<WorkspaceId>,
 }
 
-/// This set follows the §12 moderation flow and includes withdrawal on release revocation (§13).
+/// Persisted moderation states represent quarantine and release withdrawal (§12, §13, DOD-053).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ModerationState {
     PublicStaging,
-    /// High-risk or new contributors may enter review (§12).
     UnderReview,
     Supported,
     Quarantined,
@@ -129,7 +129,7 @@ impl ModerationState {
         ModerationState::Revoked,
     ];
 
-    /// Wire values match the `moderation_state` database CHECK (§78.2).
+    /// Wire values match the `public.claims.moderation_state` CHECK (migration 0103, §78.2).
     pub const fn as_db_str(self) -> &'static str {
         match self {
             ModerationState::PublicStaging => "PUBLIC_STAGING",

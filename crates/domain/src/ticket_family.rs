@@ -4,7 +4,8 @@
 //! Invariants: []
 //! Spec: Baseline §3; §15.1; §16.2
 //!
-//! Issuers and consumers must use the same stream family triple to address the same stream (§15.1).
+//! A single source for the stream family triple keeps issuers and consumers on the same stream (§15.1, §78.1).
+//! Domain keeps ticket identity independent of deployment configuration and I/O (§3, §78.3).
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TicketFamily {
@@ -38,6 +39,7 @@ impl TicketFamily {
         format!("{}_{}", self.domain(), self.projection_version())
     }
 
+    /// Stream lookup fails closed for unknown triples (§78.2).
     pub fn from_triple(
         domain: &str,
         projection_kind: &str,
