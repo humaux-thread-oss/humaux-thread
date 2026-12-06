@@ -4267,6 +4267,7 @@ fn d11_a_requeued_dead_evidence_is_projected_by_a_successor_ticket() {
 const TOOL_CHANNEL_CONTENT_ANSWER: &str = r#"{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"<think>one decision</think>{\"memories\":[{\"content\":\"Health endpoint before traffic.\",\"memory_type\":\"Decision\",\"class\":\"PrivateKnowledge\",\"confidence\":0.9}]}"}}],"usage":{"prompt_tokens":10,"completion_tokens":5},"base_resp":{"status_code":0,"status_msg":""}}"#;
 
 const D01_TEST: &str = "d01_shadow_single_writer_after_rollback";
+const D01_COMMITTED: [i64; 9] = [1, 1, 1, 1, 1, 1, 0, 0, 0];
 
 #[test]
 fn d01_shadow_single_writer_after_rollback() {
@@ -4342,8 +4343,10 @@ fn d01_counts(f: &mut Fixture) -> Vec<i64> {
                (SELECT count(*) FROM ops.distill_calls WHERE tenant_id=$1), \
                (SELECT count(*) FROM ops.model_call_ledger WHERE tenant_id=$1), \
                (SELECT count(*) FROM ops.data_disclosures WHERE tenant_id=$1), \
-               (SELECT count(*) FROM ops.private_inference_rpc_calls WHERE tenant_id=$1), \
                (SELECT count(*) FROM private.observations WHERE tenant_id=$1), \
+               (SELECT count(*) FROM ops.private_inference_rpc_calls WHERE tenant_id=$1), \
+               (SELECT count(*) FROM private.distill_candidates dc JOIN private.evidence_objects e \
+                  ON e.evidence_id=dc.source_evidence_id WHERE e.tenant_id=$1), \
                (SELECT count(*) FROM ops.provider_slots s JOIN ops.jobs j USING (job_id) WHERE j.tenant_id=$1)]",
             &[&f.tenant_id],
         )
@@ -4369,7 +4372,7 @@ fn d01_run(
     let job = job_of(&mut f, evidence);
     ready_now(&mut f, evidence);
     let initial = job_state(&mut f, evidence);
-    assert_eq!(d01_counts(&mut f), [0; 8]);
+    assert_eq!(d01_counts(&mut f), [0; 9]);
     d01_check_claim_doors(&f, job, rollback);
     assert_eq!(
         job_state(&mut f, evidence),
@@ -4378,7 +4381,7 @@ fn d01_run(
     );
     assert_eq!(
         d01_counts(&mut f),
-        [0; 8],
+        [0; 9],
         "the claim probes persist no rows"
     );
 
@@ -4393,7 +4396,7 @@ fn d01_run(
     assert_eq!(outbox_lease(&mut f, evidence), ("DONE".to_owned(), None));
     assert_eq!(
         d01_counts(&mut f),
-        [1, 1, 1, 1, 1, 0, 0, 0],
+        D01_COMMITTED,
         "unique commits and zero off-path writes"
     );
     assert_fingerprint_recomputes(&mut f, evidence);
@@ -4405,7 +4408,7 @@ fn d01_run(
     assert_eq!(sent.lock().expect("sent").len(), 1);
     assert_eq!(job_state(&mut f, evidence), terminal);
     assert_eq!(outbox_lease(&mut f, evidence), ("DONE".to_owned(), None));
-    assert_eq!(d01_counts(&mut f), [1, 1, 1, 1, 1, 0, 0, 0]);
+    assert_eq!(d01_counts(&mut f), D01_COMMITTED);
     println!(
         "D01S rollback={rollback} evidence={evidence} job={terminal:?} outbox=DONE rerun_sends=0 snapshot={snapshot}"
     );
@@ -4426,6 +4429,7 @@ fn d01_receipt(
                  r.prompt_version,r.prompt_hash,r.parser_version,r.profile_version), \
              'memory', jsonb_build_array(m.content,m.memory_type,m.authority_class,m.epistemic_status, \
                  m.visibility_class,me.role,me.ordinal,me.grounding_mode,me.recorded_version), \
+             'observation', jsonb_build_array(o.content,encode(o.payload_sha256,'hex'),encode(o.source_revision,'hex')), \
              'output', jsonb_build_array(r.output_count,encode(r.output_digest,'hex')), \
              'ledger', jsonb_build_array(l.purpose,l.model,l.binding_version,l.route_policy_version,l.profile_version, \
                  l.billing_responsibility,l.status,l.input_tokens,l.output_tokens,l.billable_tokens, \
@@ -4435,6 +4439,8 @@ fn d01_receipt(
          JOIN private.processing_runs r USING (tenant_id,evidence_id) \
          JOIN private.memory_evidence me ON me.evidence_id=e.evidence_id \
          JOIN private.memory_records m ON m.tenant_id=e.tenant_id AND m.memory_id=me.memory_id \
+         JOIN private.observations o ON o.tenant_id=e.tenant_id AND o.evidence_id=e.evidence_id \
+             AND o.processing_run_id=r.processing_run_id AND o.memory_id=m.memory_id \
          JOIN ops.distill_calls c ON c.tenant_id=e.tenant_id AND c.job_id=$2 \
          JOIN ops.model_call_ledger l ON l.tenant_id=c.tenant_id AND l.model_call_id=c.model_call_id \
          JOIN ops.data_disclosures d ON d.tenant_id=l.tenant_id AND d.model_call_id=l.model_call_id \
@@ -4453,6 +4459,11 @@ fn d01_receipt(
         "Health endpoint before traffic."
     );
     assert_eq!(snapshot["memory"][4], "WORKSPACE_SHARED");
+    assert_eq!(
+        snapshot["observation"][0]["content"],
+        snapshot["memory"][0]["key_claim"]
+    );
+    assert_eq!(snapshot["observation"][2], snapshot["input"][1]);
     assert_eq!(
         snapshot["ledger"],
         serde_json::json!([
