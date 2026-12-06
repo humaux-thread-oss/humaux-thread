@@ -30,6 +30,10 @@ SELECT EXISTS (
       AND pg_get_expr(p.polqual, p.polrelid) LIKE '%humaux.tenant_id%'
       AND pg_get_expr(p.polqual, p.polrelid) LIKE '%private.visibility_allowed%'
       AND pg_get_expr(p.polqual, p.polrelid) LIKE '%control.workspace_memberships%'
+      AND strpos(
+          pg_get_expr(p.polqual, p.polrelid),
+          $expr$membership.user_id = (NULLIF(current_setting('humaux.user_id'::text, true), ''::text))::uuid$expr$
+      ) > 0
 ) AS postcheck_ok
 """
 
