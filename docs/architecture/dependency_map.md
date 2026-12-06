@@ -1313,6 +1313,11 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `xtask::card_version`
 - env `CARGO_MANIFEST_DIR`
 
+#### `xtask::column_vitality`
+- reads `ops.column_vitality`
+- env `HUMAUX_TEST_PG_DSN`
+- service `PostgreSQL(any)`
+
 #### `xtask::comment_check`
 - service `fs(CMT allowlist)`
 - service `subprocess(git)`
@@ -7533,6 +7538,7 @@ written by:
 - (no process): `adapters::tests::mcp_chooser_storage`
 - (no process): `adapters::tests::membership_lifecycle`
 - (no process): `adapters::tests::memory_affects`
+- (no process): `adapters::tests::memory_evidence_grounding`
 - (no process): `adapters::tests::memory_subjects_link`
 - (no process): `adapters::tests::private_projection_registry`
 - (no process): `adapters::tests::project_continuity_0136`
@@ -9339,6 +9345,7 @@ written by:
 - (no process): `adapters::tests::mcp_chooser_storage`
 - (no process): `adapters::tests::membership_lifecycle`
 - (no process): `adapters::tests::memory_affects`
+- (no process): `adapters::tests::memory_evidence_grounding`
 - (no process): `adapters::tests::memory_subjects_link`
 - (no process): `adapters::tests::oauth_persistence`
 - (no process): `adapters::tests::private_projection_registry`
@@ -9420,6 +9427,7 @@ written by:
 - (no process): `adapters::tests::exact_completeness_eval`
 - (no process): `adapters::tests::forget_preview`
 - (no process): `adapters::tests::mandatory_context_lane`
+- (no process): `adapters::tests::memory_evidence_grounding`
 - (no process): `adapters::tests::project_continuity_0136`
 - (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::projection_worker`
@@ -9470,6 +9478,7 @@ written by:
 - (no process): `adapters::tests::mcp_chooser_read`
 - (no process): `adapters::tests::mcp_chooser_storage`
 - (no process): `adapters::tests::memory_attribution`
+- (no process): `adapters::tests::memory_evidence_grounding`
 - (no process): `adapters::tests::memory_in_project`
 - (no process): `adapters::tests::project_continuity_0136`
 - (no process): `adapters::tests::project_continuity_read_0137`
@@ -9988,6 +9997,7 @@ executed by:
 
 ### `ops.column_vitality`
 read by:
+- process(cargo-xtask): `xtask::column_vitality`
 - process(cargo-xtask): `xtask::gate_registry`
 
 written by:
@@ -10383,6 +10393,7 @@ read by:
 - (no process): `adapters::tests::contribution_execution_ingress_0131`
 - (no process): `adapters::tests::contribution_policy_lifecycle_0132`
 - (no process): `adapters::tests::hot_path_indexes`
+- (no process): `adapters::tests::memory_evidence_grounding`
 - (no process): `adapters::tests::phase9_assessed_contract`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `maintenance::tests::retention`
@@ -11107,6 +11118,7 @@ read by:
 
 written by:
 - (no process): `adapters::scheduler`
+- (no process): `adapters::tests::memory_evidence_grounding`
 - (no process): `adapters::tests::scheduler_exactly_once`
 
 executed by:
@@ -15719,6 +15731,7 @@ executed by:
 - `testkit::fixture_purge`
 - `testkit::tests::disposable_guard`
 - `xtask::architecture_check`
+- `xtask::column_vitality`
 - `xtask::e2e_seed`
 - `xtask::gate_registry`
 - `xtask::load`
@@ -17354,6 +17367,7 @@ modules naming it:
 - `adapters::tests::mcp_chooser_storage`
 - `adapters::tests::membership_lifecycle`
 - `adapters::tests::memory_attribution`
+- `adapters::tests::memory_evidence_grounding`
 - `adapters::tests::memory_security_lifecycle_eval`
 - `adapters::tests::memory_subjects_link`
 - `adapters::tests::minimax_live_smoke`
@@ -17452,6 +17466,7 @@ modules naming it:
 - `adapters::distill_repo`
 - `adapters::maintenance_repo`
 - `adapters::mechanism_observation`
+- `adapters::memory_repo`
 - `adapters::private_projection_registry`
 - `adapters::projection_worker`
 - `adapters::read_materialize`
@@ -21673,6 +21688,7 @@ why: direct Postgres client for migrations, rehearsal and RLS/grant enumeration
 
 modules naming it:
 - `tests`
+- `xtask::column_vitality`
 - `xtask::dep_map`
 - `xtask::e2e_onboard`
 - `xtask::e2e_seed`
@@ -21745,6 +21761,7 @@ why: entitlement period timestamps for the onboarding library
 
 modules naming it:
 - `tests`
+- `xtask::column_vitality`
 - `xtask::e2e_seed`
 - `xtask::load`
 
@@ -24156,7 +24173,7 @@ default run:
 - `crates/adapters/tests/contribution_execution_repo.rs:41` [table-write] (line) — static source-text guard; no DB connection
 - `crates/adapters/tests/contribution_execution_repo.rs:42` [table-undeclared] (line) — static source-text guard; no DB connection
 - `crates/application/Cargo.toml:45` [cargo-usedby] (line) — declared but named by no module today; kept for the use-case error type (removal is a code change, out of card 26 scope)
-- `crates/application/src/auth.rs:555` [table-undeclared] (line) — names the table only in a panic message; no DB access here
+- `crates/application/src/auth.rs:403` [table-undeclared] (line) — names the table only in a panic message; no DB access here
 - `crates/application/src/continuity.rs:1443` [table-undeclared] (line) — selector metadata names the missing column; SQL runs in adapters
 - `crates/protocol/Cargo.toml:42` [cargo-usedby] (line) — declared but named by no module today; kept for the Axum server's transitive requirement (removal is a code change, out of card 26 scope)
 - `crates/public-pool/src/completeness.rs:379` [table-undeclared] (line) — §57.1 names the missing relation; no SQL reads it in this module

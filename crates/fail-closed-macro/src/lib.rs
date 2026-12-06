@@ -5,18 +5,11 @@
 //! Invariants: []
 //! Spec: Baseline §53.6
 //!
-//! This is §53.6's fail-closed
-//! generation source for `cargo xtask direction-table` (G80-9) — that gate reads workspace
-//! source text directly (like every other xtask gate in this repo; see
-//! `xtask/src/architecture_check.rs`), not this macro's expanded output, so the only thing
-//! this crate must guarantee is that the attribute cannot compile without a `threat`
-//! string: an annotation with no threat model would be a fail-closed function nobody could
-//! ever ask "closed against what?" — exactly what §53.6 forbids.
+//! §53.6 (G80-9): the direction-table gate reads the annotated source before macro expansion.
 
 use proc_macro::TokenStream;
 
-/// See module doc. Requires `threat = "..."`; returns the item unchanged when present, a
-/// `compile_error!` when the argument is missing or not a string literal.
+/// §53.6 requires a named threat model on every fail-closed function.
 #[proc_macro_attribute]
 pub fn fail_closed(attr: TokenStream, item: TokenStream) -> TokenStream {
     if has_threat_string(&attr.to_string()) {
@@ -30,13 +23,6 @@ pub fn fail_closed(attr: TokenStream, item: TokenStream) -> TokenStream {
     }
 }
 
-/// Pure string check, kept separate from [`fail_closed`] so it's unit-testable without a
-/// procedural-macro invocation context: `text` (the attribute argument list, stringified)
-/// must contain a word-bounded `threat`, then (modulo whitespace) `=`, then a `"`-opening
-/// string literal. Text-level rather than token-level, matching this repo's other
-/// source-scanning gates (e.g. `xtask/src/architecture_check.rs`'s many `find`-based
-/// scans) — no `syn`/`quote` dependency exists in this crate, and one line of pure text
-/// isn't a case for adding one.
 fn has_threat_string(text: &str) -> bool {
     let bytes = text.as_bytes();
     let mut start = 0usize;
@@ -87,7 +73,6 @@ mod tests {
 
     #[test]
     fn word_boundary_does_not_match_substring() {
-        // `other_threat = "x"` must not count as this fn's own `threat` key.
         assert!(!has_threat_string("other_threat = \"x\""));
     }
 }
