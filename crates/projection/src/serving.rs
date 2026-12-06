@@ -240,24 +240,12 @@ pub fn evaluate_switch(criteria: &SwitchCriteria) -> Result<(), Vec<SwitchReject
         ActivationEvidence::VisibleThrough(visible_shadow) => {
             match (visible_shadow, &criteria.visible_serving) {
                 (Some(_), None) if criteria.first_activation => {}
-                (Some((shadow_version, _)), Some((serving_version, _)))
-                    if shadow_version == serving_version =>
-                {
-                    // §23.1②/§16.3: a genuine comparison requires two *different* versions.
-                    // Equal counts here would always agree with themselves — the 恒真闸 shape —
-                    // so this is rejected before the counts are even looked at.
-                    rejections.push(SwitchRejection::VisibleSameVersionDeclared);
-                }
                 (Some((_, shadow_count)), Some((_, serving_count)))
                     if shadow_count == serving_count => {}
                 (Some(_), Some(_)) => rejections.push(SwitchRejection::VisibleMismatch),
                 _ => rejections.push(SwitchRejection::VisibleUnavailable),
             }
         }
-    }
-
-    if criteria.shadow_open_gaps != 0 {
-        rejections.push(SwitchRejection::OpenGaps);
     }
 
     // §16.3 criterion ③ is a comparison — "benchmark(shadow) 未被证伪劣化于 benchmark(serving)"

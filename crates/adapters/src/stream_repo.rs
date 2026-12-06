@@ -560,7 +560,8 @@ pub async fn advance_prefix(
     let mut txn = pool.pool().begin().await?;
     set_tenant_local(&mut txn, key.tenant_id.0).await?;
     let snapshot = fetch_snapshot_in_txn(&mut txn, key).await?;
-    let n = humaux_projection::stream::advance_prefix(snapshot)?;
+    humaux_projection::stream::advance_prefix(snapshot)?;
+    let n = snapshot.max_stream_seq;
 
     bind_key(
         sqlx::query(&format!(
