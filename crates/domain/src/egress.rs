@@ -1,4 +1,4 @@
-//! `domain::egress` — §7.3's `EgressPermit` unique-egress topology and §83.4's `OutboundPurpose` registry closure
+//! `domain::egress` — §7.3's `EgressPermit` unique-egress topology and §83.4's `OutboundPurpose` registry closure.
 //! Depends-on: crates=[async-trait, sha2, uuid]; services=[]; env=[]; modules=[domain::boundary, domain::dataclass, domain::error, domain::ids]
 //! Called-by: [adapters::byok, adapters::contribution_reasoner, adapters::disclosure, adapters::model_call_ledger, adapters::projection_worker, adapters::provider_budget, adapters::reasoning_route_admission, adapters::rebuild, adapters::retrieval_query_reservation, adapters::stream_repo, adapters::structured_reasoning, billing-worker::creem_egress, infra-egress::http, maintenance::bootstrap, retrieval-provider::adapters, retrieval-provider::admission, retrieval-provider::contract, retrieval-provider::failover, retrieval-worker::main, tests]
 //! Invariants: []
