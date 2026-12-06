@@ -487,6 +487,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.evidence_objects`
 - reads `private.memory_evidence`
 - reads `private.memory_records`
+- reads `private.observations`
 - reads `projection.card_profile_policies`
 - reads `projection.rebuild_tickets`
 - reads `projection.stream_checkpoints`
@@ -2450,6 +2451,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.evidence_objects`
 - reads `private.memory_evidence`
 - reads `private.memory_records`
+- reads `private.observations`
 - reads `projection.card_profile_policies`
 - reads `projection.rebuild_tickets`
 - reads `projection.stream_checkpoints`
@@ -3569,6 +3571,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.evidence_objects`
 - reads `private.memory_evidence`
 - reads `private.memory_records`
+- reads `private.observations`
 - reads `projection.card_profile_policies`
 - reads `projection.rebuild_tickets`
 - reads `projection.stream_checkpoints`
@@ -4983,6 +4986,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.evidence_objects`
 - reads `private.memory_evidence`
 - reads `private.memory_records`
+- reads `private.observations`
 - reads `projection.card_profile_policies`
 - reads `projection.rebuild_tickets`
 - reads `projection.stream_checkpoints`
@@ -5964,6 +5968,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `private.evidence_objects`
 - reads `private.memory_evidence`
 - reads `private.memory_records`
+- reads `private.observations`
 - reads `projection.card_profile_policies`
 - reads `projection.rebuild_tickets`
 - reads `projection.stream_checkpoints`
@@ -12053,6 +12058,7 @@ executed by:
 
 ### `private.evidence_edges`
 read by:
+- (no process): `gateway::tests::recall_provenance`
 - process(cargo-xtask): `adapters::read_gate`
 - process(cargo-xtask): `adapters::retrieve`
 - process(humaux-gateway): `adapters::read_gate`
@@ -12091,6 +12097,7 @@ read by:
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::oauth_flow`
 - (no process): `gateway::tests::read_decoupling`
+- (no process): `gateway::tests::recall_provenance`
 - (no process): `maintenance::tests::restore_erasure`
 - (no process): `private-worker::tests::distill_semantic_atomicity`
 - (no process): `private-worker::tests::m29_attribution_e2e`
@@ -12252,6 +12259,7 @@ written by:
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::memory_get_frontier`
 - (no process): `gateway::tests::oauth_flow`
+- (no process): `gateway::tests::recall_provenance`
 - (no process): `maintenance::tests::drill`
 - (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::onboarding`
@@ -12728,6 +12736,7 @@ read by:
 - (no process): `adapters::tests::support::continuity_0137_cleanup`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `gateway::tests::mcp_forget`
+- (no process): `gateway::tests::recall_provenance`
 - (no process): `private-worker::tests::distill_hop_e2e`
 - (no process): `private-worker::tests::distill_semantic_atomicity`
 - (no process): `private-worker::tests::m29_attribution_e2e`
@@ -13419,12 +13428,19 @@ executed by:
 ### `private.observations`
 read by:
 - (no process): `adapters::tests::distill_dispatch_v2`
+- (no process): `gateway::tests::recall_provenance`
 - (no process): `private-worker::tests::distill_hop_e2e`
 - (no process): `private-worker::tests::distill_semantic_atomicity`
+- process(cargo-xtask): `adapters::retrieve`
+- process(humaux-gateway): `adapters::retrieve`
+- process(humaux-maintenance): `adapters::retrieve`
+- process(humaux-private-worker): `adapters::retrieve`
+- process(humaux-retrieval-worker): `adapters::retrieve`
 
 written by:
 - (no process): `adapters::tests::distill_dispatch_v2`
 - (no process): `adapters::tests::processing_runs_fingerprint_rerun`
+- (no process): `gateway::tests::recall_provenance`
 - process(cargo-xtask): `adapters::evidence_repo`
 - process(humaux-gateway): `adapters::evidence_repo`
 - process(humaux-maintenance): `adapters::evidence_repo`
@@ -13435,6 +13451,7 @@ executed by:
 
 ### `private.processing_runs`
 read by:
+- (no process): `gateway::tests::recall_provenance`
 - (no process): `private-worker::tests::derived_dispatch_e2e`
 - (no process): `private-worker::tests::distill_hop_e2e`
 - (no process): `private-worker::tests::distill_semantic_atomicity`
@@ -13444,6 +13461,7 @@ written by:
 - (no process): `adapters::tests::forget_race`
 - (no process): `adapters::tests::processing_runs_fingerprint_rerun`
 - (no process): `adapters::tests::reasoning_route_runtime`
+- (no process): `gateway::tests::recall_provenance`
 - process(cargo-xtask): `adapters::distill_repo`
 - process(cargo-xtask): `xtask::architecture_check`
 - process(humaux-gateway): `adapters::distill_repo`
@@ -20390,6 +20408,7 @@ modules naming it:
 - `gateway::tests::continuity_get`
 - `gateway::tests::mcp_gateway`
 - `gateway::tests::query_embedding_rpc`
+- `gateway::tests::recall_provenance`
 - `gateway::tests::singleton`
 - `tests`
 
@@ -20403,6 +20422,7 @@ modules naming it:
 - `gateway::memory`
 - `gateway::tests::mcp_gateway`
 - `gateway::tests::oauth_flow`
+- `gateway::tests::recall_provenance`
 - `gateway::tests::support::semantic_recall_startup`
 - `tests`
 

@@ -3,7 +3,7 @@
 //!   (T3.8).
 //! Depends-on: crates=[async-trait, hex, hmac, humaux-application, humaux-contracts, humaux-domain, humaux-infra-cell, humaux-projection, humaux-retrieval, sha2, sqlx];
 //!   services=[PostgreSQL(role_gateway) r=[ops.outbox, private.events, private.evidence_edges, private.evidence_objects, private.memory_evidence,
-//!   private.memory_records, projection.card_profile_policies, projection.rebuild_tickets, projection.stream_checkpoints,
+//!   private.memory_records, private.observations, projection.card_profile_policies, projection.rebuild_tickets, projection.stream_checkpoints,
 //!   projection.stream_log]];
 //!   env=[CARGO_MANIFEST_DIR];
 //!   modules=[adapters::context_repo, adapters::placement_repo, adapters::postgres, adapters::private_projection_registry, adapters::qdrant, adapters::read_materialize, adapters::retrieval_query_log, adapters::serving_repo, adapters::stream_repo, application::projection_maintenance, application::recall_read, application::signed_token, contracts::retrieval_config, domain::affect_read, domain::error, domain::identity, domain::ids, domain::subject, infra-cell::permit, infra-cell::resource, infra-cell::transport, projection::dense, projection::serving, projection::stream, retrieval::completeness, retrieval::envelope]
@@ -1443,10 +1443,9 @@ async fn refused_recall_sources_in_txn(
         LEFT JOIN private.evidence_objects evidence
           ON evidence.evidence_id = lineage.evidence_id AND evidence.tenant_id = $1
         WHERE lineage.is_cycle
-           OR evidence.payload_sha256 IS NULL
+           OR NOT COALESCE(evidence.visibility_class <> 'WORKSPACE_SHARED'
+                           OR evidence.visibility_workspace_id = ANY($4), false)
            OR evidence.data_class = 'SECRET_MATERIAL'
-           OR (evidence.visibility_class = 'WORKSPACE_SHARED'
-               AND NOT (evidence.visibility_workspace_id = ANY($4)))
            OR (lineage.ancestor AND evidence.evidence_kind = 'EVENT' AND NOT EXISTS (
                SELECT 1 FROM private.events event WHERE event.event_id = lineage.evidence_id
            ))
@@ -1457,6 +1456,20 @@ async fn refused_recall_sources_in_txn(
                WHERE ob.tenant_id = $1 AND ob.evidence_id = lineage.evidence_id
                  AND sl.state = 'TOMBSTONED'
            )
+        UNION
+        SELECT observation.memory_id
+        FROM private.observations observation
+        JOIN private.evidence_objects source
+          ON source.tenant_id = observation.tenant_id AND source.evidence_id = observation.evidence_id
+        WHERE observation.tenant_id = $1 AND observation.memory_id = ANY($2)
+          AND source.evidence_kind = 'EVENT'
+          AND NOT EXISTS (
+              SELECT 1 FROM private.memory_evidence link
+              WHERE link.memory_id = observation.memory_id AND link.evidence_id = source.evidence_id
+                AND link.role = 'PRIMARY' AND link.grounding_mode = 'IMMUTABLE'
+                AND observation.source_revision = source.payload_sha256
+                AND link.recorded_version = encode(observation.source_revision, 'hex')
+          )
         "#,
     )
     .bind(authorization.tenant_id().0)
