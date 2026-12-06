@@ -509,7 +509,10 @@ jobs:
         with:
           name: nextest-junit-test-a
           overwrite: true
-          path: ${{ runner.temp }}/junit-a-*.xml
+          path: |
+            ${{ runner.temp }}/junit-a-*.xml
+            ${{ runner.temp }}/p2-test-nextest.json
+            ${{ runner.temp }}/p2-test-*-humaux-adapters-*
 
       # M24: every humaux_domain test binary must carry lld's `.comment` mark. Ubuntu's lld writes
       # "Linker: Ubuntu LLD 18.x", hence the vendor-tolerant pattern; GNU ld writes no "Linker:" line.

@@ -6749,6 +6749,7 @@ modules:
 - `gateway::tests::ops_listener`
 - `gateway::tests::service_credentials`
 - `gateway::tests::singleton`
+- `humaux-testkit`
 - `maintenance::bootstrap`
 - `maintenance::export`
 - `maintenance::rls_check`
@@ -7001,6 +7002,19 @@ modules:
 - `private-worker::tests::distill_hop_e2e`
 - `private-worker::tests::support::live_minimax`
 
+### `NEXTEST_RUN_ID`
+- witness: literal
+- registry: raw
+
+kind:
+- runtime
+
+processes:
+- process(cargo-xtask)
+
+modules:
+- `humaux-testkit`
+
 ### `NO_PROXY`
 - witness: literal
 - registry: raw
@@ -7213,6 +7227,7 @@ processes:
 - process(cargo-xtask)
 
 modules:
+- `humaux-testkit`
 - `xtask::architecture_check`
 
 ### `SUBCOMMAND`

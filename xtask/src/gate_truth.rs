@@ -143,18 +143,22 @@ fn nextest_fixture_evidence(receipt: &Value) -> Result<usize, String> {
             .iter()
             .filter(|case| case["binary"] == binary && case["name"] == name)
             .collect();
-        let witness = match matched.as_slice() {
-            [case] if case["passed"] == true => case["fixture"]
+        let reason = match matched.as_slice() {
+            [] => "case missing from native nextest report",
+            [case] if case["passed"].as_bool() != Some(true) => "case failed or was skipped",
+            [case] => match case["fixture"]
                 .as_str()
-                .and_then(|output| fixture_witness(output, &expected)),
-            _ => None,
+                .and_then(|text| fixture_witness(text, &expected))
+            {
+                Some((database, oid)) if databases.insert(database) && oids.insert(oid) => continue,
+                Some(_) => "fixture database name or PostgreSQL OID was reused",
+                None => "isolated PostgreSQL fixture receipt missing or wrong",
+            },
+            _ => "duplicate native nextest cases",
         };
-        match witness {
-            Some((database, oid)) if databases.insert(database) && oids.insert(oid) => {}
-            _ => failures.push(format!(
-                "{binary} {name}: expected one passing case with a distinct real PostgreSQL fixture ({expected}<pid>_<n>); use humaux_testkit::run_db_fixture with the per-test throwaway database"
-            )),
-        }
+        failures.push(format!(
+            "{binary} {name}: {reason}; run the registered test with humaux_testkit::run_db_fixture and its per-test throwaway database ({expected}<pid>_<n>)"
+        ));
     }
     if failures.is_empty() {
         Ok(PG_FIXTURE_CASES.len())

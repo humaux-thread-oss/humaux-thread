@@ -103,6 +103,10 @@ fn nextest_pg_receipt(test_name: &str) -> Option<(std::path::PathBuf, String, u3
     {
         return None;
     }
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if !args.iter().any(|arg| arg == test_name) || !args.iter().any(|arg| arg == "--exact") {
+        return None;
+    }
     let directory = std::env::var_os("RUNNER_TEMP")?;
     let executable = std::env::current_exe().ok()?;
     let stem = executable.file_stem()?.to_str()?;
