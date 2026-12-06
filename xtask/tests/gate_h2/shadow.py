@@ -2499,7 +2499,7 @@ def active_adr_evidence(evidence):
     for clause, check_bundle in bundles.items():
         try:
             check_bundle()
-        except (AssertionError, KeyError, OSError, TypeError, ValueError, AttributeError) as exc:
+        except (AssertionError, LookupError, OSError, TypeError, ValueError, AttributeError) as exc:
             report[clause] = {"status": "fail", "reason": f"Invalid acceptance evidence: {exc}; "
                               "recover the files from the same ADR-0139 H2 compiler shadow run"}
         else:
