@@ -16851,6 +16851,7 @@ modules naming it:
 - `adapters::billing_processor_repo`
 - `adapters::billing_repo`
 - `adapters::byok`
+- `adapters::candidate_repo`
 - `adapters::confirm_token_repo`
 - `adapters::consolidate_repo`
 - `adapters::consolidation_reasoner`
@@ -16913,6 +16914,7 @@ modules naming it:
 - `adapters::tests::auth_scope_rls`
 - `adapters::tests::billing_doors`
 - `adapters::tests::billing_slot_handover`
+- `adapters::tests::candidates`
 - `adapters::tests::console_session`
 - `adapters::tests::continuity_publish`
 - `adapters::tests::contribution_authorization`
@@ -16981,6 +16983,7 @@ modules naming it:
 - `adapters::serving_repo`
 - `adapters::stream_repo`
 - `adapters::tests::auth_scope_rls`
+- `adapters::tests::candidates`
 - `adapters::tests::contribution_eligibility`
 - `adapters::tests::enumerate_scale`
 - `adapters::tests::exact_census_project`
@@ -17312,6 +17315,7 @@ modules naming it:
 - `adapters::retrieval_query_source`
 - `adapters::retrieve`
 - `adapters::role_hygiene`
+- `adapters::tests::candidates`
 - `adapters::tests::confirm_token_retention`
 - `adapters::tests::consolidate_snapshot`
 - `adapters::tests::contribution_execution_repo_0131`
@@ -18099,6 +18103,7 @@ modules naming it:
 - `application::contribution_execution`
 - `application::coordination`
 - `application::correct`
+- `application::curation`
 - `application::distill`
 - `application::distill_execution`
 - `application::entitlement`
@@ -18332,6 +18337,7 @@ modules naming it:
 - `application::contribution_execution`
 - `application::coordination`
 - `application::correct`
+- `application::curation`
 - `application::distill`
 - `application::distill_execution`
 - `application::forget`

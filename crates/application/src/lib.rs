@@ -24,6 +24,7 @@ pub mod continuity;
 pub mod contribute;
 pub mod contribution_execution;
 pub mod correct;
+pub mod curation;
 pub mod distill;
 pub mod entitlement;
 pub mod forget;
