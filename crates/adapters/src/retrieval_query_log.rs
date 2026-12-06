@@ -8,33 +8,26 @@
 //!   neither log_id nor called_at, which the table mints (uuidv7, clock_timestamp)]
 //! Spec: Baseline §19.1, §48.1; ADR-0063; ADR-0081 D-A
 //!
-//! The pool, the tenant binding and the HMAC live in [`crate::retrieve`], next to the installed token-key set, so that
-//! key bytes never leave that module and this one stays a pure SQL leaf.
+//! HMAC signing stays in `retrieve` so token-key bytes never reach the SQL adapter (ADR-0081 D-A).
 
 use sqlx::types::Uuid;
 
-/// The counts one answered recall reports, in the units its envelope reports them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct QueryLogCounts {
-    /// The registered profile's candidate depth (`provenance.profile.cand_k`).
+    /// Registered profile depth (`provenance.profile.cand_k`, ADR-0081 D-A).
     pub cand_k: u32,
-    /// Candidates the dense lane returned (`completeness.candidate_count`); never above `cand_k`.
     pub candidates: u32,
     /// §23.1② live visible count; `None` when it could not be established.
     pub visible: Option<u64>,
-    /// Items in the answer (`completeness.returned`).
     pub returned: u32,
-    /// `provenance.stage_ms` as the answer carried it; `None` when the answer carried none.
     pub stage_ms: Option<serde_json::Value>,
 }
 
-/// A count as the table's `integer` column; a value above `i32::MAX` is a protocol error, not a clamp.
 fn int(n: impl TryInto<i32>) -> Result<i32, sqlx::Error> {
     n.try_into()
         .map_err(|_| sqlx::Error::Protocol("query log count exceeds i32".to_owned()))
 }
 
-/// Inserts one row for an answered recall inside the caller's tenant-bound transaction.
 pub async fn insert(
     txn: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     tenant_id: Uuid,
