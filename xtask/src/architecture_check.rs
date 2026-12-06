@@ -14262,6 +14262,631 @@ fn p2_arch_reports(root: &Path) -> [(&'static str, Verdict); 3] {
     ]
 }
 
+const ENUM_CONTRACTS: &str = "docs/architecture/enum_contracts.toml";
+const ENUM_CONTRACT_FLOOR: u32 = 344;
+const ENUM_CONTRACT_WITNESS: (&str, &str) = (
+    "0167_retired_failed_ticket.sql",
+    "projection.stream_log/stream_log_state_check",
+);
+
+enum EnumDdl {
+    Define(BTreeSet<String>),
+    Add(String),
+    Rename(String, String),
+    Drop,
+    Review(String),
+}
+
+fn enum_sql_tokens(mut sql: &str) -> Vec<&str> {
+    let mut tokens = Vec::new();
+    while let Some(first) = sql.trim_start().chars().next() {
+        sql = sql.trim_start();
+        if sql.starts_with("--") {
+            sql = sql.split_once('\n').map_or("", |(_, rest)| rest);
+            continue;
+        }
+        if let Some(rest) = sql.strip_prefix("/*") {
+            sql = enum_sql_skip_comment(rest);
+            continue;
+        }
+        if let Some((tag, rest)) = sql.strip_prefix('$').and_then(|s| s.split_once('$'))
+            && tag.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+            && let Some((_, tail)) = rest.split_once(&format!("${tag}$"))
+        {
+            tokens.push("<dollar-quoted SQL>");
+            sql = tail;
+            continue;
+        }
+        let end = match first {
+            '\'' | '"' => enum_sql_quote_end(sql, first),
+            c if c.is_ascii_alphanumeric() || c == '_' => sql
+                .find(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '$')
+                .unwrap_or(sql.len()),
+            _ => first.len_utf8(),
+        };
+        tokens.push(&sql[..end]);
+        sql = &sql[end..];
+    }
+    tokens
+}
+
+fn enum_sql_skip_comment(mut sql: &str) -> &str {
+    let mut depth = 1;
+    while let Some(at) = sql.find(['/', '*']) {
+        sql = &sql[at..];
+        if let Some(rest) = sql.strip_prefix("/*") {
+            depth += 1;
+            sql = rest;
+        } else if let Some(rest) = sql.strip_prefix("*/") {
+            depth -= 1;
+            if depth == 0 {
+                return rest;
+            }
+            sql = rest;
+        } else {
+            sql = &sql[1..];
+        }
+    }
+    ""
+}
+
+fn enum_sql_quote_end(sql: &str, quote: char) -> usize {
+    let mut rest = &sql[1..];
+    while let Some(end) = rest.find(quote) {
+        rest = &rest[end + 1..];
+        if let Some(tail) = rest.strip_prefix(quote) {
+            rest = tail;
+        } else {
+            return sql.len() - rest.len();
+        }
+    }
+    sql.len()
+}
+
+fn enum_sql_name(token: &str) -> String {
+    token
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .map_or_else(|| token.to_ascii_lowercase(), |s| s.replace("\"\"", "\""))
+}
+
+fn enum_sql_literal(token: &str) -> Option<String> {
+    Some(
+        token
+            .strip_prefix('\'')?
+            .strip_suffix('\'')?
+            .replace("''", "'"),
+    )
+}
+
+fn enum_sql_labels(tokens: &[&str]) -> Option<BTreeSet<String>> {
+    if tokens.len().is_multiple_of(2) || tokens.iter().skip(1).step_by(2).any(|t| *t != ",") {
+        return None;
+    }
+    tokens
+        .iter()
+        .step_by(2)
+        .map(|t| enum_sql_literal(t))
+        .collect()
+}
+
+fn enum_sql_group<'a>(
+    tokens: &'a [&'a str],
+    open: &str,
+    close: &str,
+) -> Option<(&'a [&'a str], &'a [&'a str])> {
+    let [head, rest @ ..] = tokens else {
+        return None;
+    };
+    if *head != open {
+        return None;
+    }
+    let mut depth = 1;
+    for (i, token) in rest.iter().enumerate() {
+        if *token == open {
+            depth += 1;
+        }
+        if *token == close {
+            depth -= 1;
+        }
+        if depth == 0 {
+            return Some((&rest[..i], &rest[i + 1..]));
+        }
+    }
+    None
+}
+
+fn enum_check_labels<'a>(tokens: &'a [&'a str]) -> Option<(&'a str, BTreeSet<String>)> {
+    let (expr, _) = enum_sql_group(tokens, "(", ")")?;
+    let (column, values) = match expr {
+        [column, op, values @ ..] if op.eq_ignore_ascii_case("in") => {
+            let (values, []) = enum_sql_group(values, "(", ")")? else {
+                return None;
+            };
+            (*column, values)
+        }
+        [column, "=", any, "(", array, values @ .., ")"]
+            if any.eq_ignore_ascii_case("any") && array.eq_ignore_ascii_case("array") =>
+        {
+            let (values, cast) = enum_sql_group(values, "[", "]")?;
+            if !matches!(cast, [] | [":", ":", "text" | "varchar", "[", "]"]) {
+                return None;
+            }
+            (*column, values)
+        }
+        _ => return None,
+    };
+    Some((column, enum_sql_labels(values)?))
+}
+
+fn enum_type_changes(object: String, verb: &str, tokens: &[&str]) -> Option<(String, EnumDdl)> {
+    let keywords: Vec<_> = tokens
+        .iter()
+        .map(|token| token.to_ascii_lowercase())
+        .collect();
+    let words: Vec<_> = keywords.iter().map(String::as_str).collect();
+    let action = match (verb, words.as_slice()) {
+        ("create", ["as", "enum", ..]) => enum_sql_group(&tokens[2..], "(", ")")
+            .and_then(|(values, _)| enum_sql_labels(values))
+            .map(EnumDdl::Define),
+        ("alter", ["add", "value", rest @ ..]) => {
+            let index = if rest.starts_with(&["if", "not", "exists"]) {
+                5
+            } else {
+                2
+            };
+            tokens
+                .get(index)
+                .and_then(|t| enum_sql_literal(t))
+                .map(EnumDdl::Add)
+        }
+        ("alter", ["rename", "value", _, "to", _]) => enum_sql_literal(tokens[2])
+            .zip(enum_sql_literal(tokens[4]))
+            .map(|(from, to)| EnumDdl::Rename(from, to)),
+        ("drop", _) => return Some((object, EnumDdl::Drop)),
+        _ => return None,
+    };
+    Some((
+        object,
+        action.unwrap_or_else(|| EnumDdl::Review("enum labels".into())),
+    ))
+}
+
+fn enum_statement(tokens: &[&str]) -> Vec<(String, EnumDdl)> {
+    let [verb, kind, name @ ..] = tokens else {
+        return Vec::new();
+    };
+    let mut name = name;
+    let verb = verb.to_ascii_lowercase();
+    let kind = kind.to_ascii_lowercase();
+    if !matches!(verb.as_str(), "create" | "alter" | "drop")
+        || !matches!(kind.as_str(), "table" | "type")
+    {
+        return Vec::new();
+    }
+    for prefix in [&["if", "not", "exists"][..], &["if", "exists"], &["only"]] {
+        if name
+            .iter()
+            .zip(prefix)
+            .all(|(t, k)| t.eq_ignore_ascii_case(k))
+            && name.len() >= prefix.len()
+        {
+            name = &name[prefix.len()..];
+        }
+    }
+    let (object, body) = match name {
+        [schema, ".", object, body @ ..] => (
+            format!("{}.{}", enum_sql_name(schema), enum_sql_name(object)),
+            body,
+        ),
+        [object, body @ ..] => (enum_sql_name(object), body),
+        [] => return Vec::new(),
+    };
+    if kind == "type" {
+        return enum_type_changes(object, &verb, body).into_iter().collect();
+    }
+    enum_table_checks(&object, body)
+}
+
+fn enum_table_checks(table: &str, tokens: &[&str]) -> Vec<(String, EnumDdl)> {
+    let mut out = Vec::new();
+    for (i, token) in tokens.iter().enumerate() {
+        if i >= 2
+            && tokens[i - 2].eq_ignore_ascii_case("drop")
+            && tokens[i - 1].eq_ignore_ascii_case("constraint")
+        {
+            let name = if token.eq_ignore_ascii_case("if") {
+                tokens.get(i + 2).unwrap_or(token)
+            } else {
+                token
+            };
+            out.push((format!("{table}/{}", enum_sql_name(name)), EnumDdl::Drop));
+        }
+        if !token.eq_ignore_ascii_case("check") || tokens.get(i + 1) != Some(&"(") {
+            continue;
+        }
+        let name = (i >= 2 && tokens[i - 2].eq_ignore_ascii_case("constraint"))
+            .then(|| enum_sql_name(tokens[i - 1]));
+        if let Some((column, labels)) = enum_check_labels(&tokens[i + 1..]) {
+            let name = name.unwrap_or_else(|| format!("@{}", enum_sql_name(column)));
+            out.push((format!("{table}/{name}"), EnumDdl::Define(labels)));
+        } else {
+            let predicate = enum_sql_group(&tokens[i + 1..], "(", ")").map_or(&[][..], |(p, _)| p);
+            let name = name.unwrap_or_else(|| format!("@CHECK#{}", i + 1));
+            let excerpt = predicate
+                .iter()
+                .take(12)
+                .copied()
+                .collect::<Vec<_>>()
+                .join(" ");
+            out.push((format!("{table}/{name}"), EnumDdl::Review(excerpt)));
+        }
+    }
+    out
+}
+
+fn enum_rust_file(root: &Path, path: &str, prefix: &str) -> Result<syn::File, String> {
+    if !path.starts_with(prefix)
+        || !path.ends_with(".rs")
+        || !Path::new(path)
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)))
+    {
+        return Err(format!(
+            "{path}: expected a repo-relative Rust source under {prefix}"
+        ));
+    }
+    let text = fs::read_to_string(root.join(path)).map_err(|error| format!("{path}: {error}"))?;
+    syn::parse_file(&text).map_err(|error| format!("{path}: {error}"))
+}
+
+fn enum_rust_variant(path: &syn::Path) -> Option<String> {
+    let mut parts = path.segments.iter();
+    let (owner, variant) = (parts.next()?, parts.next()?);
+    (owner.ident == "Self" && parts.next().is_none()).then(|| variant.ident.to_string())
+}
+
+fn enum_rust_mapping(method: &syn::ImplItemFn) -> Option<BTreeMap<String, String>> {
+    let [syn::Stmt::Expr(syn::Expr::Match(m), None)] = &method.block.stmts[..] else {
+        return None;
+    };
+    if !matches!(&*m.expr, syn::Expr::Path(p) if p.path.is_ident("self")) {
+        return None;
+    }
+    m.arms
+        .iter()
+        .map(|arm| {
+            let (syn::Pat::Path(pat), syn::Expr::Lit(value), None) =
+                (&arm.pat, &*arm.body, &arm.guard)
+            else {
+                return None;
+            };
+            let syn::Lit::Str(value) = &value.lit else {
+                return None;
+            };
+            Some((enum_rust_variant(&pat.path)?, value.value()))
+        })
+        .collect()
+}
+
+fn enum_rust_all(items: &[&syn::ImplItem]) -> Option<BTreeSet<String>> {
+    let all = items.iter().find_map(|item| match item {
+        syn::ImplItem::Const(item) if item.ident == "ALL" => Some(&item.expr),
+        _ => None,
+    })?;
+    let syn::Expr::Array(array) = all else {
+        return None;
+    };
+    array
+        .elems
+        .iter()
+        .map(|expr| match expr {
+            syn::Expr::Path(path) => enum_rust_variant(&path.path),
+            _ => None,
+        })
+        .collect()
+}
+
+fn enum_rust_values(root: &Path, entry: &str) -> Result<BTreeSet<String>, String> {
+    let mut parts = entry.rsplitn(3, "::");
+    let (Some(method), Some(name), Some(path)) = (parts.next(), parts.next(), parts.next()) else {
+        return Err(format!(
+            "{entry}: expected source.rs::Enum::db_label_method"
+        ));
+    };
+    let source = enum_rust_file(root, path, "crates/")?;
+    let variants: BTreeSet<_> = source
+        .items
+        .iter()
+        .find_map(|item| match item {
+            syn::Item::Enum(item) if item.ident == name => Some(item.variants.iter()),
+            _ => None,
+        })
+        .ok_or_else(|| format!("{path}: enum {name} was not found"))?
+        .map(|variant| variant.ident.to_string())
+        .collect();
+    let items: Vec<_> = source
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            syn::Item::Impl(item)
+                if item.trait_.is_none()
+                    && matches!(&*item.self_ty, syn::Type::Path(ty) if ty.path.is_ident(name)) =>
+            {
+                Some(&item.items)
+            }
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    let mapping = items
+        .iter()
+        .find_map(|item| match item {
+            syn::ImplItem::Fn(item) if item.sig.ident == method => enum_rust_mapping(item),
+            _ => None,
+        })
+        .ok_or_else(|| format!("{entry}: expected direct Self::Variant => \"DB_LABEL\" arms"))?;
+    if mapping.keys().cloned().collect::<BTreeSet<_>>() != variants
+        || enum_rust_all(&items).as_ref() != Some(&variants)
+    {
+        return Err(format!(
+            "{entry}: enum variants, db_label_method and ALL must cover the same variants"
+        ));
+    }
+    let values: BTreeSet<_> = mapping.into_values().collect();
+    if values.len() != variants.len() {
+        return Err(format!(
+            "{entry}: distinct enum variants must have distinct database labels"
+        ));
+    }
+    Ok(values)
+}
+
+fn enum_contract_fixture(root: &Path, fixture: &str) -> Result<(), String> {
+    let (path, name) = fixture
+        .rsplit_once("::")
+        .ok_or_else(|| format!("{fixture}: expected tests/file.rs::test_name"))?;
+    let source = enum_rust_file(root, path, "crates/adapters/tests/")?;
+    if source.items.iter().any(|item| {
+        matches!(item, syn::Item::Fn(f)
+            if f.sig.ident == name && f.attrs.iter().any(|a| a.path().is_ident("test"))
+            && !f.attrs.iter().any(|a| a.path().is_ident("ignore") || a.path().is_ident("cfg"))
+        )
+    }) {
+        Ok(())
+    } else {
+        Err(format!(
+            "{fixture}: named deployed pg_catalog #[test] was not found"
+        ))
+    }
+}
+
+#[derive(Default)]
+struct EnumMigrationSet {
+    sites: BTreeSet<String>,
+    values: Option<BTreeSet<String>>,
+    requires_review: bool,
+}
+
+impl EnumMigrationSet {
+    fn apply(&mut self, file: &str, object: &str, change: EnumDdl) -> Option<String> {
+        self.sites.insert(file.to_owned());
+        match change {
+            EnumDdl::Define(_) if object.contains("/@") && self.values.is_some() => {
+                self.requires_review = true;
+                return Some(
+                    "multiple unnamed closed-set CHECKs on this column; name the constraints"
+                        .into(),
+                );
+            }
+            EnumDdl::Define(values) => {
+                self.values = Some(values);
+                self.requires_review = false;
+            }
+            EnumDdl::Drop => {
+                self.values = None;
+                self.requires_review = false;
+            }
+            EnumDdl::Review(_) => {
+                self.values = None;
+                self.requires_review = true;
+            }
+            EnumDdl::Add(value) => {
+                if let Some(values) = &mut self.values {
+                    values.insert(value);
+                }
+            }
+            EnumDdl::Rename(from, to) => {
+                if let Some(values) = &mut self.values
+                    && values.remove(&from)
+                {
+                    values.insert(to);
+                } else {
+                    self.values = None;
+                }
+            }
+        }
+        None
+    }
+}
+
+fn enum_migration_sets(
+    root: &Path,
+    contracts: &toml::Table,
+) -> Result<(BTreeMap<String, EnumMigrationSet>, Vec<String>), String> {
+    let mut paths: Vec<_> = fs::read_dir(root.join("migrations"))
+        .and_then(|entries| entries.map(|e| e.map(|entry| entry.path())).collect())
+        .map_err(|error| format!("migrations/: {error}"))?;
+    paths.sort_unstable();
+    let mut sets = BTreeMap::<String, EnumMigrationSet>::new();
+    let mut review = Vec::new();
+    for path in paths
+        .iter()
+        .filter(|p| p.extension().is_some_and(|ext| ext == "sql"))
+    {
+        let number = m04_migration_number(path)
+            .ok_or_else(|| format!("{}: expected numbered SQL migration", display(root, path)))?;
+        let file = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or("migration file name")?;
+        let sql =
+            fs::read_to_string(path).map_err(|error| format!("migrations/{file}: {error}"))?;
+        for (object, change) in enum_sql_tokens(&sql)
+            .split(|t| *t == ";")
+            .flat_map(enum_statement)
+        {
+            let in_scope = number > ENUM_CONTRACT_FLOOR
+                || (file == ENUM_CONTRACT_WITNESS.0 && object == ENUM_CONTRACT_WITNESS.1)
+                || contracts
+                    .get(&object)
+                    .and_then(|entry| entry.get("migrations"))
+                    .and_then(toml::Value::as_array)
+                    .is_some_and(|sites| sites.iter().any(|site| site.as_str() == Some(file)));
+            if !in_scope {
+                continue;
+            }
+            match &change {
+                EnumDdl::Review(predicate) => {
+                    review.push(format!("migrations/{file} {object} ({predicate})"))
+                }
+                EnumDdl::Drop
+                    if !sets.contains_key(&object)
+                        && !contracts.contains_key(&object)
+                        && object != ENUM_CONTRACT_WITNESS.1 =>
+                {
+                    continue;
+                }
+                _ => {}
+            }
+            if !matches!(change, EnumDdl::Review(_))
+                || sets.contains_key(&object)
+                || contracts.contains_key(&object)
+            {
+                let set = sets.entry(object.clone()).or_default();
+                if let Some(reason) = set.apply(file, &object, change) {
+                    review.push(format!("migrations/{file} {object} ({reason})"));
+                }
+            }
+        }
+    }
+    Ok((sets, review))
+}
+
+fn enum_compare_registration(
+    root: &Path,
+    object: &str,
+    sql: &EnumMigrationSet,
+    entry: &toml::Value,
+) -> Result<(), String> {
+    let sites: BTreeSet<_> = entry
+        .get("migrations")
+        .and_then(toml::Value::as_array)
+        .and_then(|sites| {
+            sites
+                .iter()
+                .map(|site| site.as_str().map(str::to_owned))
+                .collect()
+        })
+        .ok_or("expected migrations = [\"numbered_name.sql\"]")?;
+    if sites != sql.sites {
+        return Err(format!(
+            "migration registration drift for {object}: unregistered SQL {:?}, stale entries {:?}; update {ENUM_CONTRACTS}",
+            sql.sites.difference(&sites).collect::<Vec<_>>(),
+            sites.difference(&sql.sites).collect::<Vec<_>>()
+        ));
+    }
+    let fixture = entry
+        .get("fixture")
+        .and_then(toml::Value::as_str)
+        .ok_or("missing named deployed pg_catalog fixture")?;
+    enum_contract_fixture(root, fixture)?;
+    if sql.requires_review {
+        return Ok(());
+    }
+    let rust = entry
+        .get("rust")
+        .and_then(toml::Value::as_str)
+        .ok_or("missing Rust enum binding")?;
+    let values = enum_rust_values(root, rust)?;
+    let expected = sql
+        .values
+        .as_ref()
+        .ok_or("migration does not leave a recognized active closed set; review the DDL")?;
+    if *expected != values {
+        return Err(format!(
+            "SQL-only {:?}; Rust-only {:?}; align migrations/{:?} with {rust}, then run {fixture}",
+            expected.difference(&values).collect::<Vec<_>>(),
+            values.difference(expected).collect::<Vec<_>>(),
+            sql.sites
+        ));
+    }
+    Ok(())
+}
+
+fn enum_contract_report(root: &Path) -> Result<Verdict, String> {
+    let source = fs::read_to_string(root.join(ENUM_CONTRACTS))
+        .map_err(|e| format!("{ENUM_CONTRACTS}: {e}"))?;
+    let parsed = source
+        .parse::<toml::Table>()
+        .map_err(|e| format!("{ENUM_CONTRACTS}: {e}"))?;
+    let empty = toml::Table::new();
+    let contracts = match parsed.get("contract") {
+        None => &empty,
+        Some(value) => value
+            .as_table()
+            .ok_or("expected [contract.<database object>] entries")?,
+    };
+    let (sets, review) = enum_migration_sets(root, contracts)?;
+    let mut errors = Vec::new();
+    if !sets
+        .get(ENUM_CONTRACT_WITNESS.1)
+        .is_some_and(|s| s.sites.contains(ENUM_CONTRACT_WITNESS.0))
+    {
+        errors.push(format!(
+            "migrations/{}: missing closed-set witness {}",
+            ENUM_CONTRACT_WITNESS.0, ENUM_CONTRACT_WITNESS.1
+        ));
+    }
+    for (object, sql) in &sets {
+        let result = match contracts.get(object) {
+            Some(entry) => enum_compare_registration(root, object, sql, entry),
+            None => Err(format!(
+                "missing registration for migrations {:?}; add [contract.{object:?}] and its named deployed pg_catalog fixture to {ENUM_CONTRACTS}",
+                sql.sites
+            )),
+        };
+        if let Err(error) = result {
+            errors.push(format!("{object}: {error}"));
+        }
+    }
+    for object in contracts
+        .keys()
+        .filter(|object| !sets.contains_key(*object))
+    {
+        errors.push(format!(
+            "{ENUM_CONTRACTS}: {object}: registered closed set has no migration witness"
+        ));
+    }
+    if !errors.is_empty() {
+        return Ok(Verdict::Fail(errors));
+    }
+    if !review.is_empty() {
+        return Ok(Verdict::NotApplicable(format!(
+            "classify CHECK/enum DDL manually before claiming §78.2 coverage: {}",
+            review.join("; ")
+        )));
+    }
+    Ok(Verdict::Pass)
+}
+
+fn p2_types_report(root: &Path) -> Verdict {
+    enum_contract_report(root).unwrap_or_else(|error| Verdict::Fail(vec![error]))
+}
+
+const P2_TYPES_REPORT: &str =
+    "TEXT-AUDIT P2-TYPES report-only (§78.2 migration / Rust closed sets)";
+
 // ============================================================================
 // §6.2.3 G80-40 static side — typed DB pool topology
 // ============================================================================
@@ -20002,6 +20627,7 @@ pub fn run(args: &[String]) -> i32 {
     for (name, verdict) in p2_arch_reports(&root) {
         report(name, &verdict);
     }
+    report(P2_TYPES_REPORT, &p2_types_report(&root));
     if had_fail { 1 } else { 0 }
 }
 
@@ -20025,6 +20651,141 @@ mod tests {
 
     use super::*;
     use std::collections::BTreeSet;
+
+    const ENUM_FIXTURE_RUST: &str = "crates/domain/src/status.rs";
+    const ENUM_FIXTURE_REGISTRY: &str = r#"
+[contract."projection.stream_log/stream_log_state_check"]
+migrations = ["0167_retired_failed_ticket.sql"]
+rust = "crates/domain/src/status.rs::State::as_db_str"
+fixture = "crates/adapters/tests/stream_repo.rs::catalog_contract"
+"#;
+    const ENUM_FIXTURE_SQL: &str = r"
+ALTER TABLE projection.stream_log
+  DROP CONSTRAINT stream_log_state_check,
+  ADD CONSTRAINT stream_log_state_check CHECK (state = ANY (ARRAY['OPEN','CLOSED']::text[]));
+";
+    const ENUM_FIXTURE_SOURCE: &str = r#"
+enum State { Open, Closed }
+impl State {
+    const ALL: [Self; 2] = [Self::Open, Self::Closed];
+    fn as_db_str(self) -> &'static str {
+        match self { Self::Open => "OPEN", Self::Closed => "CLOSED" }
+    }
+}
+"#;
+
+    fn p2_types_fixture(root: &Path) -> String {
+        let migration = format!("migrations/{}", ENUM_CONTRACT_WITNESS.0);
+        for (path, content) in [
+            (migration.as_str(), ENUM_FIXTURE_SQL),
+            (ENUM_FIXTURE_RUST, ENUM_FIXTURE_SOURCE),
+            (ENUM_CONTRACTS, ENUM_FIXTURE_REGISTRY),
+            (
+                "crates/adapters/tests/stream_repo.rs",
+                "#[test] fn catalog_contract() {}",
+            ),
+        ] {
+            m07_write(root, path, content);
+        }
+        migration
+    }
+
+    #[test]
+    fn p2_types_mutations_report_red_then_green() {
+        let root = fresh_tmp("p2-types");
+        let migration = p2_types_fixture(&root);
+        let cases = [
+            (
+                "SQL-only value",
+                &migration[..],
+                ENUM_FIXTURE_SQL.replace("'CLOSED'", "'CLOSED','PAUSED'"),
+                "SQL-only [\"PAUSED\"]; Rust-only []",
+            ),
+            (
+                "Rust-only value",
+                ENUM_FIXTURE_RUST,
+                ENUM_FIXTURE_SOURCE
+                    .replace("Open, Closed", "Open, Closed, Paused")
+                    .replace("[Self; 2]", "[Self; 3]")
+                    .replace(
+                        "Self::Open, Self::Closed",
+                        "Self::Open, Self::Closed, Self::Paused",
+                    )
+                    .replace(
+                        "Self::Closed => \"CLOSED\"",
+                        "Self::Closed => \"CLOSED\", Self::Paused => \"PAUSED\"",
+                    ),
+                "SQL-only []; Rust-only [\"PAUSED\"]",
+            ),
+            (
+                "remove registration",
+                ENUM_CONTRACTS,
+                String::new(),
+                "missing registration for migrations [\"0167_retired_failed_ticket.sql\"]",
+            ),
+        ];
+        assert_eq!(p2_types_report(&root), Verdict::Pass);
+        for (case, path, injected, expected) in cases {
+            let path_on_disk = root.join(path);
+            let original = fs::read_to_string(&path_on_disk).unwrap();
+            println!(
+                "P2-TYPES FIXTURE {}",
+                serde_json::json!({
+                    "case": case, "path": path, "original": original, "injected": injected
+                })
+            );
+            fs::write(&path_on_disk, injected).unwrap();
+            let verdict = p2_types_report(&root);
+            assert!(
+                matches!(&verdict, Verdict::Fail(lines) if lines.len() == 1 && lines[0].contains(expected)),
+                "{case}: {verdict:?}"
+            );
+            report(&format!("{P2_TYPES_REPORT} — injected {case}"), &verdict);
+            fs::write(path_on_disk, original).unwrap();
+            let restored = p2_types_report(&root);
+            assert_eq!(restored, Verdict::Pass, "{case}");
+            report(&format!("{P2_TYPES_REPORT} — withdrawn {case}"), &restored);
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn p2_types_detects_new_ddl_and_accepts_registered_migration() {
+        let root = fresh_tmp("p2-types-discovery");
+        p2_types_fixture(&root);
+        let migration = "0345_enum_fixture.sql";
+        let path = root.join("migrations").join(migration);
+        fs::write(&path, "CREATE TYPE contract.new_kind AS ENUM ('OPEN'); ALTER TYPE contract.new_kind ADD VALUE 'CLOSED';").unwrap();
+        assert!(matches!(p2_types_report(&root), Verdict::Fail(lines)
+            if lines.len() == 1 && lines[0].contains("contract.new_kind: missing registration")));
+        fs::write(&path, "ALTER TABLE projection.stream_log DROP CONSTRAINT stream_log_state_check, ADD CONSTRAINT stream_log_state_check CHECK (state IN ('CLOSED', 'OPEN'));").unwrap();
+        assert!(matches!(p2_types_report(&root), Verdict::Fail(lines)
+            if lines.len() == 1 && lines[0].contains("unregistered SQL [\"0345_enum_fixture.sql\"]")));
+        fs::write(
+            root.join(ENUM_CONTRACTS),
+            ENUM_FIXTURE_REGISTRY.replace(
+                "\"0167_retired_failed_ticket.sql\"",
+                &format!("\"0167_retired_failed_ticket.sql\", \"{migration}\""),
+            ),
+        )
+        .unwrap();
+        let verdict = p2_types_report(&root);
+        assert_eq!(verdict, Verdict::Pass);
+        report("P2-TYPES legal registered follow-up migration", &verdict);
+        fs::write(&path, "ALTER TABLE projection.stream_log ADD CHECK (state IN ('OPEN') OR retired_at IS NOT NULL);").unwrap();
+        fs::write(root.join(ENUM_CONTRACTS), ENUM_FIXTURE_REGISTRY).unwrap();
+        let verdict = p2_types_report(&root);
+        assert!(
+            matches!(&verdict, Verdict::NotApplicable(why) if why.contains(migration) && why.contains("classify CHECK"))
+        );
+        report("P2-TYPES compound CHECK", &verdict);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn p2_types_repository_observation() {
+        report(P2_TYPES_REPORT, &p2_types_report(&real_root()));
+    }
 
     const P2_ARCH_CANONICAL: &str =
         "pub fn abstain<T>(code: DegradeCode, fallback: T) -> Outcome<T> { todo!() }\n";
