@@ -1313,6 +1313,10 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `xtask::card_version`
 - env `CARGO_MANIFEST_DIR`
 
+#### `xtask::comment_check`
+- service `fs(CMT allowlist)`
+- service `subprocess(git)`
+
 #### `xtask::config_check`
 - env `CARGO_MANIFEST_DIR`
 
@@ -16318,6 +16322,9 @@ executed by:
 - `retrieval-worker::main`
 - `retrieval-worker::tests::rpc_readyz`
 
+### `fs(CMT allowlist)`
+- `xtask::comment_check`
+
 ### `fs(PEM certificate files)`
 - `admin::tls_expiry`
 
@@ -16391,9 +16398,11 @@ executed by:
 - `gateway::build`
 - `private-worker::tests::contribution_execution_runner`
 - `xtask::architecture_check`
+- `xtask::comment_check`
 - `xtask::contract_impact`
 - `xtask::dep_map`
 - `xtask::r4_fault_manifest`
+- `xtask::tests::comment_check`
 - `xtask::tests::version`
 - `xtask::vocab_check`
 
@@ -16540,6 +16549,7 @@ executed by:
 
 ### `subprocess(xtask)`
 - `xtask::e2e_onboard`
+- `xtask::tests::comment_check`
 - `xtask::tests::version`
 
 ## Cargo dependencies
@@ -21770,12 +21780,14 @@ why: §53.3 syntax-only Outcome fallback scan, reuse the workspace parser
 modules naming it:
 - `tests`
 - `xtask::architecture_check`
+- `xtask::comment_check`
 
 ### xtask → `proc-macro2` (normal)
 why: source line diagnostics and opaque macro token groups
 
 modules naming it:
 - `xtask::architecture_check`
+- `xtask::comment_check`
 
 ### xtask → `ring` (normal)
 why: ADR-0142 test signing and adapter verification
@@ -24081,6 +24093,15 @@ db-bound (default run): no
 services (computed):
 
 default run:
+
+### `xtask/tests/comment_check.rs`
+db-bound (default run): no
+
+services (computed):
+- subprocess
+
+default run:
+- subprocess
 
 ### `xtask/tests/experiment_workflow.rs`
 db-bound (default run): no
