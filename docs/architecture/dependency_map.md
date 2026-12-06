@@ -17360,6 +17360,8 @@ modules naming it:
 - `adapters::plan_repo`
 - `adapters::processing_status`
 - `adapters::project_rollup`
+- `adapters::tests::facet_contract`
+- `tests`
 
 ### humaux-adapters → `sha2` (normal)
 why: content fingerprint hashing
@@ -17392,6 +17394,7 @@ modules naming it:
 - `adapters::tests::contribution_reasoner`
 - `adapters::tests::core_never_auto`
 - `adapters::tests::exact_completeness_eval`
+- `adapters::tests::facet_contract`
 - `adapters::tests::memory_security_lifecycle_eval`
 - `adapters::tests::note_reads`
 - `adapters::tests::phase9_exact_assessed_storage_binding`
@@ -17424,6 +17427,7 @@ modules naming it:
 - `adapters::retrieve`
 - `adapters::tests::console_session`
 - `adapters::tests::evidence_sources_dedupe`
+- `adapters::tests::facet_contract`
 - `adapters::tests::note_history`
 - `adapters::tests::note_put`
 - `adapters::tests::note_reads`
