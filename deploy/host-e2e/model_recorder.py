@@ -514,6 +514,7 @@ class Recorder(HTTPServer):
         self.bind_host = bind_host
         self.requests = 0
         self.turns = 0
+        self.first_request_seen = False
         self.gemini_call = None
 
     def get_request(self):
@@ -535,7 +536,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def record(self, raw, turn, request=None, *, gemini=False):
-        received = getattr(self, "binding_received", None) or time.time_ns()
+        received = getattr(self, "startup_received", None) or time.time_ns()
         self.server.requests += 1
         stem = f"{self.server.requests:04}"
         if self.server.bind_host is None:
@@ -562,15 +563,18 @@ class Handler(BaseHTTPRequestHandler):
                 "frames": lookup_tool_frames(request, target.path, lookup),
             }
         if self.server.bind_host is not None:
-            name = HEADER_BINDINGS[self.server.bind_host]["bind_header"]["name"]
+            host = self.server.bind_host
+            name = HEADER_BINDINGS[host]["bind_header"]["name"]
             headers = [hashlib.sha256(value.encode("latin-1")).hexdigest()
                        for value in self.headers.get_all(name, [])]
             metadata["bind_header_sha256"] = headers
-            if getattr(self, "binding_first", False):
+            if getattr(self, "startup_first", False):
+                if HOSTS[host]["witness"]["protocol"] != (GEMINI if gemini else target.path):
+                    request = None
                 metadata["startup_delivery"] = bind_delivery(
-                    self.server.startup_receipts, self.server.bind_host, request, received, headers,
+                    self.server.startup_receipts, host, request, received, headers,
                 )
-        elif turn == 1 and self.server.startup_receipts is not None:
+        elif getattr(self, "startup_first", False):
             metadata["startup_delivery"] = startup_delivery(
                 self.server.startup_receipts, request, received, protocol=GEMINI if gemini else target.path,
             )
@@ -590,44 +594,47 @@ class Handler(BaseHTTPRequestHandler):
         path = target.path
         gemini = (GEMINI_STREAM.fullmatch(path) is not None
                   and parse_qs(target.query, keep_blank_values=True).get("alt") == ["sse"])
+        witness = self.server.startup_receipts is not None and path != COUNT_TOKENS
+        if witness:
+            self.startup_received = time.time_ns()
         if not gemini and path not in REPLIES and path != COUNT_TOKENS:
+            if witness:
+                self.claim_first(gemini)
             self.send_error(404)
             return
         bind_host = self.server.bind_host
         binding = bind_host is not None and HOSTS[bind_host]["witness"]["protocol"] == (
             GEMINI if gemini else path
         )
-        if binding:
-            self.binding_received = time.time_ns()
         lengths = self.headers.get_all("Content-Length", [])
         if self.headers.get("Transfer-Encoding") or len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,9}", lengths[0]):
-            if binding:
+            if witness:
                 self.claim_first(gemini)
             self.send_error(400, "Expected a single Content-Length")
             return
         length = int(lengths[0])
         if length > MAX_BODY:
-            if binding:
+            if witness:
                 self.claim_first(gemini)
             self.send_error(413)
             return
         try:
             raw = self.rfile.read(length)
         except OSError:
-            if binding:
+            if witness:
                 self.claim_first(gemini)
             return
         if len(raw) != length:
-            if binding:
+            if witness:
                 self.claim_first(gemini, raw)
             self.send_error(400, "Incomplete request body")
             return
         try:
-            request = json.loads(raw, object_pairs_hook=unique_fields if binding else None)
+            request = json.loads(raw, object_pairs_hook=unique_fields if witness else None)
         except (ValueError, UnicodeError):
             request = None
         if not isinstance(request, dict) or not (gemini or isinstance(request.get("model"), str)):
-            if binding:
+            if witness:
                 self.claim_first(gemini, raw)
             else:
                 self.record(raw, None, gemini=gemini)
@@ -644,10 +651,11 @@ class Handler(BaseHTTPRequestHandler):
                 stream = request.get("stream") is True
                 self.reply(chat(request["model"], self.server.scenario["text"], None, stream, 0), stream)
                 return
+        if witness:
             self.claim_first(gemini, raw, request)
         self.server.turns += 1
         turn = self.server.turns
-        if not binding:
+        if not witness:
             self.record(raw, turn, request, gemini=gemini)
         scenario = self.server.scenario
         tool = scenario.get("tool") if turn == 1 else None
@@ -683,12 +691,16 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(REPLIES[path](request["model"], scenario["text"], tool, stream, turn), stream)
 
     def claim_first(self, gemini, raw=b"", request=None):
-        path = self.server.startup_receipts
-        try:
-            path.with_name(path.name + ".first-request").touch(mode=0o600, exist_ok=False)
-            self.binding_first = True
-        except OSError:
-            self.binding_first = False
+        if self.server.bind_host is None:
+            self.startup_first = not self.server.first_request_seen
+            self.server.first_request_seen = True
+        else:
+            path = self.server.startup_receipts
+            try:
+                path.with_name(path.name + ".first-request").touch(mode=0o600, exist_ok=False)
+                self.startup_first = True
+            except OSError:
+                self.startup_first = False
         self.record(raw, self.server.turns + 1 if request is not None else None, request, gemini=gemini)
 
 
