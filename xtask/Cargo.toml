@@ -26,7 +26,7 @@ tokio = { version = "1", features = ["rt-multi-thread"] }
 # why: parse cargo metadata / gate report JSON; used-by: [tests, xtask::architecture_check, xtask::contract_impact, xtask::e2e_onboard, xtask::main, xtask::r4_fault_manifest, xtask::soak]
 serde_json = "1"
 # Phase 1: migration runner (migrate.rs) + live-DB enumerations (rls_check.rs, §48.2).
-# why: direct Postgres client for migrations, rehearsal and RLS/grant enumeration; used-by: [tests, xtask::dep_map, xtask::e2e_onboard, xtask::e2e_seed, xtask::load, xtask::migration_rehearsal, xtask::serial_lane, xtask::soak]
+# why: direct Postgres client for migrations, rehearsal and RLS/grant enumeration; used-by: [tests, xtask::column_vitality, xtask::dep_map, xtask::e2e_onboard, xtask::e2e_seed, xtask::load, xtask::migration_rehearsal, xtask::serial_lane, xtask::soak]
 postgres = { version = "0.19", features = ["with-uuid-1"] }
 # e2e-seed.rs: same Uuid type postgres::Client's with-uuid-1 feature binds against.
 # why: id type shared with postgres's with-uuid-1 binding; used-by: [tests, xtask::e2e_onboard, xtask::e2e_seed, xtask::soak]
@@ -52,7 +52,7 @@ rand = "0.9"
 humaux-maintenance = { path = "../bins/maintenance" }
 
 # Card 28: the seed's entitlement period (now .. now + 1 h) for provisioning::onboard_tenant.
-# why: entitlement period timestamps for the onboarding library; used-by: [xtask::e2e_seed]
+# why: entitlement period timestamps for the onboarding library; used-by: [xtask::column_vitality, xtask::e2e_seed]
 time = "0.3"
 # ADR-0050 D-D: the throwaway-DB migrate tests skip through `skip_or_fail(ExternalDep::Postgres)`
 # so `HUMAUX_REQUIRE_DB=1` turns a missing database into a red instead of a silent pass; ADR-0063
