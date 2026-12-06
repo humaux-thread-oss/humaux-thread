@@ -1,6 +1,6 @@
 //! `adapters::memory_repo` — the sole `INSERT INTO private.memory_records` door (M07 D9, gate G-M07-1): one authorized Memory plus its PRIMARY
 //!   `memory_evidence` link, written in the caller's transaction.
-//! Depends-on: crates=[async-trait, hex, humaux-application, humaux-domain, serde_json, sqlx]; services=[PostgreSQL(any) r=[private.memory_text_v] w=[private.memory_evidence, private.memory_records]]; env=[]; modules=[adapters::retrieve, adapters::subject_repo, application::recall_read, domain::authority, domain::evidence, domain::memory, domain::note]
+//! Depends-on: crates=[async-trait, hex, humaux-application, humaux-domain, serde_json, sqlx]; services=[PostgreSQL(any) r=[private.evidence_objects, private.memory_evidence, private.memory_records, private.memory_text_v] w=[private.memory_evidence, private.memory_records]]; env=[]; modules=[adapters::retrieve, adapters::subject_repo, application::recall_read, domain::authority, domain::evidence, domain::grounding, domain::memory, domain::note]
 //! Called-by: [adapters::attribution_repo, adapters::consolidate_repo, adapters::consolidation_reasoner, adapters::distill_reasoner, adapters::distill_repo, adapters::memory_governance_repo, adapters::note_repo, adapters::operation_receipt, adapters::remember, gateway::bootstrap, tests]
 //! Invariants: [every non-test Memory INSERT in the workspace is this one statement (xtask architecture-check G-M07-1, counted `== 1`); the
 //!   Memory row and its PRIMARY `memory_evidence` link are written together, because 0004's deferred `memory_records_requires_evidence` trigger
@@ -24,6 +24,7 @@
 
 use humaux_domain::authority::AuthorityClass;
 use humaux_domain::evidence::EvidenceOriginClass;
+use humaux_domain::grounding::GroundingVersionToken;
 use humaux_domain::memory::{EpistemicStatus, MemoryType};
 use humaux_domain::note::NoteKind;
 use serde_json::Value;
@@ -278,6 +279,65 @@ pub async fn memory_texts_in_txn(
             title,
             body,
         })
+        .collect())
+}
+
+pub enum LiveGroundingScan {
+    Source(Uuid),
+    Census,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct LiveGroundingEdge {
+    pub memory_id: Uuid,
+    pub evidence_id: Uuid,
+    pub role: String,
+    pub recorded_version: Option<GroundingVersionToken>,
+}
+
+/// §11.10 enumeration under the caller's RLS scope. The source lookup uses the
+/// evidence_id predicate covered by 0181. The census includes every visible LIVE edge
+/// in the tenant, including those with no recorded version.
+///
+/// # Errors
+/// Returns the query or row decoding error to the transaction owner.
+pub async fn live_grounding_edges_in_txn(
+    txn: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tenant_id: Uuid,
+    scan: LiveGroundingScan,
+) -> Result<Vec<LiveGroundingEdge>, sqlx::Error> {
+    let query = match scan {
+        LiveGroundingScan::Source(evidence_id) => sqlx::query_as(
+            "SELECT me.memory_id, me.evidence_id, me.role, me.recorded_version
+             FROM private.memory_evidence me
+             JOIN private.memory_records m ON m.memory_id = me.memory_id
+             JOIN private.evidence_objects e ON e.evidence_id = me.evidence_id AND e.tenant_id = m.tenant_id
+             WHERE m.tenant_id = $1 AND me.evidence_id = $2 AND me.grounding_mode = 'LIVE'
+             ORDER BY me.memory_id, me.evidence_id, me.role",
+        )
+        .bind(tenant_id)
+        .bind(evidence_id),
+        LiveGroundingScan::Census => sqlx::query_as(
+            "SELECT me.memory_id, me.evidence_id, me.role, me.recorded_version
+             FROM private.memory_evidence me
+             JOIN private.memory_records m ON m.memory_id = me.memory_id
+             JOIN private.evidence_objects e ON e.evidence_id = me.evidence_id AND e.tenant_id = m.tenant_id
+             WHERE m.tenant_id = $1 AND me.grounding_mode = 'LIVE'
+             ORDER BY me.memory_id, me.evidence_id, me.role",
+        )
+        .bind(tenant_id),
+    };
+    let rows: Vec<(Uuid, Uuid, String, Option<String>)> = query.fetch_all(&mut **txn).await?;
+    Ok(rows
+        .into_iter()
+        .map(
+            |(memory_id, evidence_id, role, recorded_version)| LiveGroundingEdge {
+                memory_id,
+                evidence_id,
+                role,
+                recorded_version: recorded_version.map(GroundingVersionToken::new),
+            },
+        )
         .collect())
 }
 

@@ -1,6 +1,6 @@
 //! `domain::grounding` — §8.8 Grounding Validity：把「证据变了」与「事实错了」分开。
 //! Depends-on: crates=[async-trait]; services=[]; env=[]; modules=[domain::evidence, domain::grounding_read]
-//! Called-by: [adapters::context_repo, adapters::continuity_read, application::continuity, domain::context, tests]
+//! Called-by: [adapters::context_repo, adapters::continuity_read, adapters::memory_repo, application::continuity, domain::context, tests]
 //! Invariants: []
 //! Spec: Baseline §3; §8.1; §8.8; ADR-0006
 //!
