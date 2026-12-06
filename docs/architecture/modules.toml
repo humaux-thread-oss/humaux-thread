@@ -1566,6 +1566,7 @@ files = [
   "xtask/src/architecture_check.rs",
   "xtask/src/benchset_declaration.rs",
   "xtask/src/card_version.rs",
+  "xtask/src/column_vitality.rs",
   "xtask/src/comment_check.rs",
   "xtask/src/config_check.rs",
   "xtask/src/contract_impact.rs",
