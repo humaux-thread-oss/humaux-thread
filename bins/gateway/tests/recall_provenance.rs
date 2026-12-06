@@ -343,7 +343,9 @@ fn seed_derivation(owner: &mut Handle, [root, middle, child]: [Uuid; 3], content
 fn text_provenance_requires_the_live_authorized_original() {
     run_db_fixture::<Fixture, _>(
         "text_provenance_requires_the_live_authorized_original",
-        |mut owner| {
+        |owner| {
+            let mut fixture = ProvenanceFixture(owner);
+            let owner = &mut fixture.0;
             let mut other = Fixture::isolate().expect("second real fixture tenant");
             assert_eq!(
                 other
@@ -356,9 +358,9 @@ fn text_provenance_requires_the_live_authorized_original() {
                     .unwrap(),
                 1
             );
-            let bearer = provision(&mut owner);
+            let bearer = provision(owner);
             let other_bearer = provision(&mut other);
-            let app = gateway(&owner);
+            let app = gateway(owner);
             let workspace = owner.workspace_id;
             let rt = owner.rt.handle().clone();
             rt.block_on(async {
@@ -372,7 +374,7 @@ fn text_provenance_requires_the_live_authorized_original() {
             let root = put(address, &bearer, workspace, ORIGINAL).await;
             let own_other = put(address, &other_bearer, other.workspace_id, "independent tenant").await;
             let (root_id, middle_id, child_id) = (receipt_id(&root), receipt_id(&intermediate), receipt_id(&child));
-            let memory_id = tokio::task::block_in_place(|| seed_derivation(&mut owner, [root_id, middle_id, child_id], &json!("Derived Memory")));
+            let memory_id = tokio::task::block_in_place(|| seed_derivation(owner, [root_id, middle_id, child_id], &json!("Derived Memory")));
             let positive = recall(address, &bearer, workspace, &child).await;
             let positive = ok_content(&positive, ToolName::Recall);
             assert_eq!(positive["completeness"]["candidate_count"], 0, "{positive}");
@@ -447,12 +449,14 @@ fn wire_sha(text: &str) -> Vec<u8> {
     Sha256::digest(serde_json::to_vec(text).unwrap()).to_vec()
 }
 
-struct ObservationFixture(Handle);
+struct ProvenanceFixture(Handle);
 
-impl Drop for ObservationFixture {
+impl Drop for ProvenanceFixture {
     fn drop(&mut self) {
         let owner = &mut self.0;
         for sql in [
+            "DELETE FROM private.evidence_edges WHERE child_evidence_id IN
+             (SELECT evidence_id FROM private.evidence_objects WHERE tenant_id=$1)",
             "DELETE FROM private.observations WHERE tenant_id=$1",
             "DELETE FROM private.processing_runs WHERE tenant_id=$1",
         ] {
@@ -716,7 +720,7 @@ fn d11_text_observation_refuses_the_wrong_source_revision() {
     run_db_fixture::<Fixture, _>(
         "d11_text_observation_refuses_the_wrong_source_revision",
         |owner| {
-            let mut fixture = ObservationFixture(owner);
+            let mut fixture = ProvenanceFixture(owner);
             let owner = &mut fixture.0;
             let bearer = provision(owner);
             let app = gateway(owner);
@@ -750,7 +754,7 @@ fn d11_text_observation_requires_each_authorized_hop_and_live_root() {
     run_db_fixture::<Fixture, _>(
         "d11_text_observation_requires_each_authorized_hop_and_live_root",
         |owner| {
-            let mut fixture = ObservationFixture(owner);
+            let mut fixture = ProvenanceFixture(owner);
             let owner = &mut fixture.0;
             let peer = owner.seed_peer_user();
             let bearer = provision(owner);
