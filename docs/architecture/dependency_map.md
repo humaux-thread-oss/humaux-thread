@@ -16048,6 +16048,7 @@ executed by:
 - `maintenance::tests::support::throwaway`
 - `private-worker::tests::derived_dispatch_e2e`
 - `private-worker::tests::distill_hop_e2e`
+- `private-worker::tests::distill_semantic_atomicity`
 - `public-pool::tests::mechanism_observation`
 - `public-pool::tests::notice`
 - `xtask::e2e_onboard`
