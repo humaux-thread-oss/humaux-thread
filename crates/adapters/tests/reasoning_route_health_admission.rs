@@ -260,6 +260,7 @@ fn resolve_count(db: &mut impl GenericClient, lane: &Lane) -> i64 {
 #[ignore = "lane(a:shared_db) requires isolated PostgreSQL migrated through 0342"]
 fn d03_automation_policy_is_scoped_to_domain_owner_and_tenant() {
     let mut purge = Purge::default();
+    // dep: PostgreSQL(owner) — disposable fixture setup
     let mut db = Client::connect(&dsn(), NoTls).expect("fixture owner connection");
     let lane = purge.lane(seed_lane(&mut db, "d03-policy", false, true, true));
     let mut tx = db.transaction().expect("begin policy case");
@@ -269,6 +270,7 @@ fn d03_automation_policy_is_scoped_to_domain_owner_and_tenant() {
         &[&lane.tenant.to_string(), &sentinel],
     )
     .expect("install headless scope");
+    // dep: PostgreSQL(role_private_worker) — default under the worker role
     tx.batch_execute("SET LOCAL ROLE role_private_worker")
         .expect("use worker role");
     let read = |tx: &mut postgres::Transaction<'_>| -> (Option<bool>, String) {
@@ -288,6 +290,7 @@ fn d03_automation_policy_is_scoped_to_domain_owner_and_tenant() {
         &[&lane.tenant, &lane.user],
     )
     .expect("disable owner automation");
+    // dep: PostgreSQL(role_private_worker) — policy read under the worker role
     tx.batch_execute("SET LOCAL ROLE role_private_worker")
         .expect("use worker role");
     assert_eq!(read(&mut tx), (Some(true), sentinel.clone()));

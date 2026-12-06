@@ -421,6 +421,7 @@ fn seed_evidence_in_state(
             &[&f.tenant_id.to_string(), &f.user_id.to_string()],
         )
         .expect("set gateway scope");
+        // dep: PostgreSQL(role_gateway) — normal outbox writer
         txn.batch_execute("SET LOCAL ROLE role_gateway")
             .expect("use the gateway outbox role");
     }
