@@ -10,7 +10,7 @@
 //!   ops.distill_calls, ops.distill_tenant_scheduler, ops.jobs, ops.outbox, ops.provider_slots,
 //!   private.evidence_objects, private.observations, private.processing_runs] x=[ops.admit_distill_budget,
 //!   ops.begin_call, ops.claim_derived_work, ops.claim_derived_work_v2, ops.finish_derived_work_v2],
-//!   PostgreSQL(role_private_worker) r=[private.observations], PostgreSQL(role_consolidation_worker),
+//!   PostgreSQL(role_private_worker) r=[private.observations] w=[private.observations], PostgreSQL(role_consolidation_worker),
 //!   PostgreSQL(role_gateway) r=[private.observations], PostgreSQL(role_maintenance) x=[control.set_workspace_membership]];
 //!   env=[CARGO_MANIFEST_DIR, HUMAUX_TEST_PG_DSN]; modules=[adapters::byok, adapters::jobs, adapters::postgres,
 //!   humaux-testkit, testkit::disposable, testkit::fixture_purge]
@@ -353,9 +353,17 @@ struct ObservationScope {
     peer: Uuid,
     workspace: Uuid,
     observation: Uuid,
+    evidence: Uuid,
+    processing_run: Uuid,
 }
 
 fn seed_observation(txn: &mut postgres::Transaction<'_>, visibility: &str) -> ObservationScope {
+    let scope = seed_observation_source(txn, visibility);
+    scope.insert(txn).expect("seed observation");
+    scope
+}
+
+fn seed_observation_source(txn: &mut postgres::Transaction<'_>, visibility: &str) -> ObservationScope {
     let tenant = Uuid::new_v4();
     let owner = Uuid::new_v4();
     let peer = Uuid::new_v4();
@@ -389,7 +397,7 @@ fn seed_observation(txn: &mut postgres::Transaction<'_>, visibility: &str) -> Ob
         &[&tenant, &workspace, &owner, &other_workspace, &peer],
     )
     .expect("seed disjoint workspace memberships");
-    let observation = txn
+    let run = txn
         .query_one(
             "WITH domain AS (
                  INSERT INTO control.private_reasoning_domains(tenant_id, name, owner_user_id)
@@ -402,32 +410,54 @@ fn seed_observation(txn: &mut postgres::Transaction<'_>, visibility: &str) -> Ob
                         $3, CASE WHEN $3 = 'USER_PRIVATE' THEN $2::uuid END,
                         CASE WHEN $3 = 'WORKSPACE_SHARED' THEN $4::uuid END, reasoning_domain_id
                  FROM domain RETURNING evidence_id, payload_sha256
-             ), run AS (
-                 INSERT INTO private.processing_runs
-                     (tenant_id, evidence_id, processor_kind, processor_version, model_provider, model_id,
-                      model_revision, prompt_version, prompt_hash, parser_version,
-                      evidence_payload_sha256, source_hash, context_snapshot_seq)
-                 SELECT $1, evidence_id, 'distill', '1', 'synthetic', 'synthetic', '1', '1', 'fixture',
-                        '1', ARRAY[payload_sha256], sha256('D08-A run'::bytea), 0
-                 FROM source RETURNING evidence_id, processing_run_id
              )
-             INSERT INTO private.observations(tenant_id, evidence_id, processing_run_id, processor, model, content)
-             SELECT $1, evidence_id, processing_run_id, 'distill', 'synthetic', '{\"fixture\":true}'::jsonb
-             FROM run RETURNING observation_id",
+             INSERT INTO private.processing_runs
+                 (tenant_id, evidence_id, processor_kind, processor_version, model_provider, model_id,
+                  model_revision, prompt_version, prompt_hash, parser_version,
+                  evidence_payload_sha256, source_hash, context_snapshot_seq)
+             SELECT $1, evidence_id, 'distill', '1', 'synthetic', 'synthetic', '1', '1', 'fixture',
+                    '1', ARRAY[payload_sha256], sha256('D08-A run'::bytea), 0
+             FROM source RETURNING evidence_id, processing_run_id",
             &[&tenant, &owner, &visibility, &workspace],
         )
-        .expect("seed source, run and observation")
-        .get(0);
+        .expect("seed source and distill processing run");
     ObservationScope {
         tenant,
         owner,
         peer,
         workspace,
-        observation,
+        observation: Uuid::new_v4(),
+        evidence: run.get(0),
+        processing_run: run.get(1),
     }
 }
 
 impl ObservationScope {
+    fn insert(&self, txn: &mut postgres::Transaction<'_>) -> Result<u64, postgres::Error> {
+        txn.execute(
+            "INSERT INTO private.observations
+                 (observation_id, tenant_id, evidence_id, processing_run_id, processor, model, content)
+             VALUES ($1, $2, $3, $4, 'distill', 'synthetic', '{\"fixture\":true}'::jsonb)",
+            &[
+                &self.observation,
+                &self.tenant,
+                &self.evidence,
+                &self.processing_run,
+            ],
+        )
+    }
+
+    fn use_distill_writer(&self, txn: &mut postgres::Transaction<'_>, actor: &str) {
+        txn.query_one(
+            "SELECT set_config('humaux.tenant_id', $1, true), set_config('humaux.user_id', $2, true)",
+            &[&self.tenant.to_string(), &actor],
+        )
+        .expect("bind distill writer context");
+        // dep: PostgreSQL(role_private_worker) — verify the INSERT with the distill writer's runtime grant.
+        txn.batch_execute("SET LOCAL ROLE role_private_worker")
+            .expect("use distill writer role");
+    }
+
     fn reads(&self, txn: &mut postgres::Transaction<'_>, actor: Uuid) -> [i64; 2] {
         txn.query_one(
             "SELECT set_config('humaux.tenant_id', $1, true), set_config('humaux.user_id', $2, true)",
@@ -498,6 +528,38 @@ fn d08_observation_denies_revoked_source_access() {
                 [0, 0],
                 "revoked source access"
             );
+        },
+    );
+}
+
+#[test]
+fn d08_observation_writes_without_user_context() {
+    run_db_fixture::<ObservationFixture, _>(
+        "d08_observation_writes_without_user_context",
+        |mut client| {
+            let mut txn = client.transaction().expect("begin fixture");
+            let scope = seed_observation_source(&mut txn, "USER_PRIVATE");
+            scope.use_distill_writer(&mut txn, "");
+            assert_eq!(scope.insert(&mut txn).expect("headless distill INSERT"), 1);
+            txn.batch_execute("RESET ROLE")
+                .expect("restore fixture owner");
+            assert_eq!(scope.reads(&mut txn, scope.owner), [1, 1]);
+        },
+    );
+}
+
+#[test]
+fn d08_observation_writes_workspace_shared_source() {
+    run_db_fixture::<ObservationFixture, _>(
+        "d08_observation_writes_workspace_shared_source",
+        |mut client| {
+            let mut txn = client.transaction().expect("begin fixture");
+            let scope = seed_observation_source(&mut txn, "WORKSPACE_SHARED");
+            scope.use_distill_writer(&mut txn, &scope.peer.to_string());
+            assert_eq!(scope.insert(&mut txn).expect("workspace distill INSERT"), 1);
+            txn.batch_execute("RESET ROLE")
+                .expect("restore fixture owner");
+            assert_eq!(scope.reads(&mut txn, scope.owner), [1, 1]);
         },
     );
 }
