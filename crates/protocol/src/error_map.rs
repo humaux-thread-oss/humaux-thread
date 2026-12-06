@@ -18,6 +18,7 @@ pub enum McpError {
         json_rpc_code: i32,
     },
     ToolError {
+        /// Tool failures expose the stable domain code in structured content (§52.1).
         code: &'static str,
     },
 }

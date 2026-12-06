@@ -56,9 +56,9 @@ pub struct EmbeddingModelDescriptor {
 /// §19 binds relevance thresholds to provider and calibration because score semantics can vary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RerankScoreSemantics {
-    /// Only relative ordering is meaningful for an uncalibrated logit.
+    /// Calibrated probability in `[0, 1]`.
     Probability,
-    /// Score is an uncalibrated raw logit — unbounded, only relative ordering is meaningful.
+    /// For uncalibrated logits, only relative ordering is meaningful.
     RawLogit,
     /// Score has been provider-normalized into `[0, 1]` without being a calibrated probability.
     Normalized01,
@@ -119,7 +119,6 @@ pub struct RerankBatch {
     pub items: Vec<RerankedItem>,
 }
 
-/// Client-side pre-flight check shared by every `EmbeddingProvider` implementation — run
 /// §19's zero-item rule requires callers to return an empty batch without a provider round trip.
 /// The preflight estimates tokens in Unicode scalars so multibyte UTF-8 text is counted by character (§19.1).
 pub fn validate_embedding_batch(

@@ -26,11 +26,15 @@ pub struct LedgerCounts {
 /// The §22.5 completeness contract reserves construction for [`classify`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CompletenessClass {
+    /// Every fact in scope was verified present (§59).
     Exact,
+    /// Coverage extends across each requested facet (§59).
     // The classifier has no facet counts to establish the coverage required by §22.2.
     #[allow(dead_code)]
     FacetComplete,
+    /// Bounds follow the semantic retrieval scope (§59).
     SemanticBounded,
+    /// A failed completeness claim carries its reason alongside the known lower bound (§22.4).
     CannotEstablish { reason: CannotEstablishReason },
 }
 
