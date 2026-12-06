@@ -363,7 +363,10 @@ fn seed_observation(txn: &mut postgres::Transaction<'_>, visibility: &str) -> Ob
     scope
 }
 
-fn seed_observation_source(txn: &mut postgres::Transaction<'_>, visibility: &str) -> ObservationScope {
+fn seed_observation_source(
+    txn: &mut postgres::Transaction<'_>,
+    visibility: &str,
+) -> ObservationScope {
     let tenant = Uuid::new_v4();
     let owner = Uuid::new_v4();
     let peer = Uuid::new_v4();
