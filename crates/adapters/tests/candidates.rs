@@ -289,7 +289,6 @@ fn formal_memories(
         Some(items.len() as u64),
         "{stage}: exact authorized census"
     );
-    println!("{stage}: total={total:?}, items={items:?}");
     items
 }
 
