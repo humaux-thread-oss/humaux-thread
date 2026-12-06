@@ -94,24 +94,21 @@
     "coordinate.handoff": {
       "v2": "coordinate.handoff",
       "scope": "coordination:manage",
-      "input_schema": null,
-      "output_schema": null,
-      "confirmation": null,
-      "meter": {
-        "operation_key": "coordinate.handoff",
-        "feature_key": "mcp.billable_operations.per_period",
-        "meter_kind": "ordinary1"
-      },
+      "input_schema": "PENDING_M26",
+      "output_schema": "PENDING_M26",
+      "confirmation": "PENDING_M26",
+      "meter": "PENDING_M26",
       "behavior": "run_yield(HANDOFF)"
     },
     "coordinate.record_acceptance": {
       "v2": null,
       "scope": "coordination:manage",
-      "input_schema": null,
-      "output_schema": null,
-      "confirmation": null,
-      "meter": null,
-      "behavior": "ADR-0106 D-D record_acceptance"
+      "input_schema": "PENDING_M26",
+      "output_schema": "PENDING_M26",
+      "confirmation": "PENDING_M26",
+      "meter": "PENDING_M26",
+      "behavior": "ADR-0106 D-D record_acceptance",
+      "verifier_authorization": "PENDING_M26"
     },
     "coordinate.task_claim": {
       "v2": "coordinate.task_claim",
@@ -373,6 +370,140 @@
       "code.submit_overlay": null,
       "code.symbol": null,
       "code.sync": null
+    }
+  },
+  "default_exposure": false,
+  "review_candidate": {
+    "memory.confirm": {
+      "confirmation": "memory.confirm",
+      "transaction": "confirm_candidate_atomically",
+      "meter": {
+        "operation_key": "memory.confirm",
+        "feature_key": "mcp.billable_operations.per_period",
+        "meter_kind": "ordinary1"
+      }
+    },
+    "memory.reject": {
+      "confirmation": "memory.reject",
+      "transaction": "reject_candidate_atomically",
+      "meter": {
+        "operation_key": "memory.reject",
+        "feature_key": "mcp.billable_operations.per_period",
+        "meter_kind": "ordinary1"
+      }
+    }
+  },
+  "retired": {
+    "artifact.list": {
+      "anchor": "docs/adr/0143-mcp-launch-tools-and-task-canvas.md#1-操作对账与兼容",
+      "locator": "Memory 管理 action",
+      "reason": "附件列表留在 v2"
+    },
+    "code.clear_overlay": {
+      "anchor": "docs/adr/0143-mcp-launch-tools-and-task-canvas.md#1-操作对账与兼容",
+      "locator": "M16 后置",
+      "reason": "M16 后置"
+    },
+    "code.impact": {
+      "anchor": "docs/adr/0143-mcp-launch-tools-and-task-canvas.md#1-操作对账与兼容",
+      "locator": "M16 后置",
+      "reason": "M16 后置"
+    },
+    "code.index": {
+      "anchor": "docs/adr/0143-mcp-launch-tools-and-task-canvas.md#1-操作对账与兼容",
+      "locator": "M16 后置",
+      "reason": "M16 后置"
+    },
+    "code.register_repository": {
+      "anchor": "docs/adr/0143-mcp-launch-tools-and-task-canvas.md#1-操作对账与兼容",
+      "locator": "M16 后置",
+      "reason": "M16 后置"
+    },
+    "code.search": {
+      "anchor": "docs/adr/0143-mcp-launch-tools-and-task-canvas.md#1-操作对账与兼容",
+      "locator": "M16 后置",
+      "reason": "M16 后置"
+    },
+    "code.status": {
+      "anchor": "docs/adr/0143-mcp-launch-tools-and-task-canvas.md#1-操作对账与兼容",
+      "locator": "M16 后置",
+      "reason": "M16 后置"
+    },
+    "code.submit_overlay": {
+      "anchor": "docs/adr/0143-mcp-launch-tools-and-task-canvas.md#1-操作对账与兼容",
+      "locator": "M16 后置",
+      "reason": "M16 后置"
+    },
+    "code.symbol": {
+      "anchor": "docs/adr/0143-mcp-launch-tools-and-task-canvas.md#1-操作对账与兼容",
+      "locator": "M16 后置",
+      "reason": "M16 后置"
+    },
+    "code.sync": {
+      "anchor": "docs/adr/0143-mcp-launch-tools-and-task-canvas.md#1-操作对账与兼容",
+      "locator": "M16 后置",
+      "reason": "ADR-0114 淘汰服务端 sync，保留 v2 声明"
+    },
+    "coordinate.lock_acquire": {
+      "anchor": "docs/adr/0143-mcp-launch-tools-and-task-canvas.md#1-操作对账与兼容",
+      "locator": "Memory 管理 action",
+      "reason": "锁随 ADR-0105 的 claim 和 fenced run 管理"
+    },
+    "coordinate.lock_release": {
+      "anchor": "docs/adr/0143-mcp-launch-tools-and-task-canvas.md#1-操作对账与兼容",
+      "locator": "Memory 管理 action",
+      "reason": "锁随 ADR-0105 的 claim 和 fenced run 管理",
+      "freeze": "PENDING_M26"
+    },
+    "memory.annotate_affect": {
+      "anchor": "docs/adr/0143-mcp-launch-tools-and-task-canvas.md#1-操作对账与兼容",
+      "locator": "Memory 管理 action",
+      "reason": "Memory 管理 action 留在 v2"
+    },
+    "memory.archive": {
+      "anchor": "docs/adr/0143-mcp-launch-tools-and-task-canvas.md#1-操作对账与兼容",
+      "locator": "Memory 管理 action",
+      "reason": "Memory 管理 action 留在 v2"
+    },
+    "memory.bind": {
+      "anchor": "docs/adr/0143-mcp-launch-tools-and-task-canvas.md#1-操作对账与兼容",
+      "locator": "Memory 管理 action",
+      "reason": "Memory 管理 action 留在 v2"
+    },
+    "memory.pin": {
+      "anchor": "docs/adr/0143-mcp-launch-tools-and-task-canvas.md#1-操作对账与兼容",
+      "locator": "Memory 管理 action",
+      "reason": "Memory 管理 action 留在 v2"
+    },
+    "memory.restore": {
+      "anchor": "docs/adr/0143-mcp-launch-tools-and-task-canvas.md#1-操作对账与兼容",
+      "locator": "Memory 管理 action",
+      "reason": "Memory 管理 action 留在 v2"
+    },
+    "memory.subject_link_key": {
+      "anchor": "docs/adr/0143-mcp-launch-tools-and-task-canvas.md#1-操作对账与兼容",
+      "locator": "Memory 管理 action",
+      "reason": "Memory 管理 action 留在 v2"
+    },
+    "memory.subject_register": {
+      "anchor": "docs/adr/0143-mcp-launch-tools-and-task-canvas.md#1-操作对账与兼容",
+      "locator": "Memory 管理 action",
+      "reason": "Memory 管理 action 留在 v2"
+    },
+    "memory.unarchive": {
+      "anchor": "docs/adr/0143-mcp-launch-tools-and-task-canvas.md#1-操作对账与兼容",
+      "locator": "Memory 管理 action",
+      "reason": "Memory 管理 action 留在 v2"
+    },
+    "memory.unbind": {
+      "anchor": "docs/adr/0143-mcp-launch-tools-and-task-canvas.md#1-操作对账与兼容",
+      "locator": "Memory 管理 action",
+      "reason": "Memory 管理 action 留在 v2"
+    },
+    "memory.unpin": {
+      "anchor": "docs/adr/0143-mcp-launch-tools-and-task-canvas.md#1-操作对账与兼容",
+      "locator": "Memory 管理 action",
+      "reason": "Memory 管理 action 留在 v2"
     }
   }
 }
