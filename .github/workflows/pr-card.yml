@@ -130,7 +130,11 @@ jobs:
             fi
             args=(--cmt-files "$RUNNER_TEMP/cmt.files")
           else
-            rust_diff=$(git diff --name-only --no-renames "$PR_BASE...$PR_HEAD" -- '*.rs')
+            if ! rust_diff=$(git diff --name-only --no-renames "$PR_BASE...$PR_HEAD" -- '*.rs'); then
+              printf 'fail: comment-check (cannot read the PR diff; fetch the base and head commits)\n' > "$report"
+              publish
+              exit 1
+            fi
             if [[ -z "$rust_diff" ]]; then
               printf 'not_applicable: comment-check (no Rust paths changed)\n' > "$report"
               publish
