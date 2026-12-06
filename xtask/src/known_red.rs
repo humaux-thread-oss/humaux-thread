@@ -1,5 +1,5 @@
 //! `xtask::known_red` — `cargo xtask known-red`: the ledger of gates that are due but still red, every row owned by a module card and forced out when its item passes.
-//! Depends-on: crates=[toml]; services=[subprocess(python3)]; env=[CARGO_MANIFEST_DIR]; modules=[xtask::architecture_check, xtask::benchset_declaration, xtask::dod_check, xtask::phase]
+//! Depends-on: crates=[toml]; services=[subprocess(python3)]; env=[CARGO_MANIFEST_DIR]; modules=[xtask::architecture_check, xtask::benchset_declaration, xtask::dod_check, xtask::phase, xtask::r4_fault_manifest]
 //! Called-by: [xtask::architecture_check, xtask::main]
 //! Invariants: [a failing item without a ledger row is red; a ledger row whose item no longer fails is red (the row must be deleted); a row without a module-card owner is red; --release turns every row without deferred_past_go_live red and lists every deferred row for owner sign-off; an unknown ledger section or key, and an unparsable --phase value, is rejected, never ignored]
 //! Spec: Baseline §78.1; §57.1; §69; §80.1.1; §46
@@ -732,8 +732,24 @@ fn task_recall_fault_preflight(root: &Path) -> Result<(), String> {
 
 /// `cargo xtask known-red [--release] [--phase N]`: 0 green, 1 red, 2 usage.
 pub fn run(args: &[String]) -> i32 {
+    if let [flag, capture, trusted_sha256] = args
+        && flag == "--r4-evidence"
+    {
+        return match crate::r4_fault_manifest::check_capture(Path::new(capture), trusted_sha256) {
+            Ok(()) => {
+                println!("known-red: R4 SQL and runner evidence passed");
+                0
+            }
+            Err(error) => {
+                eprintln!("known-red: RED {error}");
+                1
+            }
+        };
+    }
     let Some(release) = parse_args(args) else {
-        eprintln!("usage: cargo xtask known-red [--release] [--phase N]");
+        eprintln!(
+            "usage: cargo xtask known-red [--release] [--phase N]\n       cargo xtask known-red --r4-evidence <targeted-receipt.log> <trusted-sha256>"
+        );
         return 2;
     };
     if let Err(error) =

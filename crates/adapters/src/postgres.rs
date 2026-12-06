@@ -493,6 +493,26 @@ impl ConsolidationDbPool {
 /// `role_private_worker`'s worker pool (§6.2.1 row `role_private_worker`).
 pub struct PrivateWorkerDbPool(PgPool);
 
+pub trait ConnectPrivateWorkerPool {
+    fn connect(
+        &self,
+        dsn: &str,
+        settings: &PoolSettings,
+    ) -> impl Future<Output = Result<PrivateWorkerDbPool, PoolInitError>> + Send;
+}
+
+pub struct PrivateWorkerPoolConnector {}
+
+impl ConnectPrivateWorkerPool for PrivateWorkerPoolConnector {
+    async fn connect(
+        &self,
+        dsn: &str,
+        settings: &PoolSettings,
+    ) -> Result<PrivateWorkerDbPool, PoolInitError> {
+        PrivateWorkerDbPool::connect_with(dsn, settings).await
+    }
+}
+
 impl PrivateWorkerDbPool {
     /// §6.2.3 assertion E: connects and verifies `current_user == "role_private_worker"`.
     pub async fn connect(dsn: &str) -> Result<Self, PoolInitError> {

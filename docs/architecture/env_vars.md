@@ -217,6 +217,7 @@ modules:
 - `maintenance::tests::reasoning_routes`
 - `maintenance::tests::support::containers`
 - `maintenance::tests::support::throwaway`
+- `private-worker::tests::contribution_execution_runner`
 - `projection::tests::no_handwritten_filter_scan`
 - `protocol::edge`
 - `protocol::tests::mcp_http`
@@ -6468,9 +6469,11 @@ kind:
 - runtime
 
 processes:
+- process(cargo-xtask)
 
 modules:
 - `gateway::tests::cross_tenant_canary`
+- `xtask::r4_fault_manifest`
 
 ### `HUMAUX_TEST_GITLEAKS_BIN`
 - witness: literal
@@ -6762,6 +6765,7 @@ modules:
 - `private-worker::tests::derived_dispatch_e2e`
 - `private-worker::tests::distill_hop_e2e`
 - `private-worker::tests::distill_semantic_atomicity`
+- `private-worker::tests::exit_codes`
 - `private-worker::tests::m29_attribution_e2e`
 - `private-worker::tests::start_manual_contribution_command_0131`
 - `private-worker::tests::support::claimed_registration`

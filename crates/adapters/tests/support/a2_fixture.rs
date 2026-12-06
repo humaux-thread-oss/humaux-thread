@@ -15,7 +15,7 @@
 //!   humaux-local-secret-scan, humaux-testkit, infra-cell::permit, infra-cell::resource, infra-cell::transport,
 //!   projection::serving, retrieval-provider::adapters, retrieval-provider::contract, retrieval::completeness,
 //!   retrieval::envelope, telemetry::degrade]
-//! Called-by: [adapters::tests::a2_point_identity, adapters::tests::projection_lag, adapters::tests::rebuild,
+//! Called-by: [adapters::tests::a2_point_identity, adapters::tests::facet_contract, adapters::tests::projection_lag, adapters::tests::rebuild,
 //!   adapters::tests::switch_user_private, maintenance::tests::drill, maintenance::tests::measure]
 //! Invariants: [test-only, included by #[path]; both sides of A2 are the production producers
 //!   (stream_repo::fetch_ledger_closure through the 0189 definer, retrieve::visible_count_of_version); throwaway
