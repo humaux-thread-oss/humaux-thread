@@ -1,5 +1,5 @@
 //! `xtask::gate_truth` — `cargo xtask gate-truth <chain.log>`: a green chain means the DB tests ran (ADR-0050 D-C).
-//! Depends-on: crates=[]; services=[fs(chain log)]; env=[CARGO_MANIFEST_DIR]; modules=[xtask::dep_map]
+//! Depends-on: crates=[humaux-testkit, serde_json]; services=[fs(chain log)]; env=[CARGO_MANIFEST_DIR]; modules=[humaux-testkit, xtask::dep_map]
 //! Called-by: [xtask::main]
 //! Invariants: [read-only; an unreadable log, zero parsed results or an empty DB-bound set exit 1 (vacuous is
 //!   red, never green); only whole-binary skips are visible here — partial skips are caught by the chain's
@@ -42,6 +42,8 @@ use std::fs;
 use std::path::Path;
 
 use crate::dep_map::{self, Service};
+use humaux_testkit::PG_FIXTURE_CASES;
+use serde_json::Value;
 
 /// A DB-bound binary that passed tests faster than this did not touch a database. The
 /// fastest genuine DB binary on card 24 was `facet_contract` at 0.06 s.
@@ -61,6 +63,22 @@ fn floor_for(passed: u64) -> f64 {
 type BinResult = (String, u64, u64, f64);
 
 pub fn run(args: &[String]) -> i32 {
+    if let [flag, receipt] = args
+        && flag == "--nextest"
+    {
+        let report = fs::read_to_string(receipt)
+            .map_err(|error| format!("cannot read nextest receipt {receipt}: {error}"))
+            .and_then(|data| serde_json::from_str(&data).map_err(|error| error.to_string()))
+            .and_then(|data| nextest_fixture_evidence(&data));
+        match report {
+            Ok(0) => {
+                println!("gate-truth P2-TEST: not_applicable — no registered PostgreSQL cases")
+            }
+            Ok(count) => println!("gate-truth P2-TEST: pass — {count} nextest cases attested"),
+            Err(reason) => eprintln!("gate-truth P2-TEST: fail — {reason}"),
+        }
+        return 0;
+    }
     let Some(log) = args.first() else {
         eprintln!("usage: cargo xtask gate-truth <chain.log>");
         return 2;
@@ -108,6 +126,49 @@ pub fn run(args: &[String]) -> i32 {
         eprintln!("  {stem}: {passed} passed in {secs:.2}s");
     }
     0
+}
+
+fn nextest_fixture_evidence(receipt: &Value) -> Result<usize, String> {
+    let run = receipt["nextest_run"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .ok_or("missing native nextest run ID; use the test-a nextest JUnit receipt")?;
+    let cases = receipt["cases"].as_array().ok_or("missing nextest cases")?;
+    let mut databases = BTreeSet::new();
+    let mut oids = BTreeSet::new();
+    let mut failures = Vec::new();
+    for &(binary, name, prefix) in PG_FIXTURE_CASES {
+        let expected = format!("humaux_thread_{prefix}_");
+        let matched: Vec<_> = cases
+            .iter()
+            .filter(|case| case["binary"] == binary && case["name"] == name)
+            .collect();
+        let witness = match matched.as_slice() {
+            [case] if case["passed"] == true => case["fixture"]
+                .as_str()
+                .and_then(|output| fixture_witness(output, &expected)),
+            _ => None,
+        };
+        match witness {
+            Some((database, oid)) if databases.insert(database) && oids.insert(oid) => {}
+            _ => failures.push(format!(
+                "{binary} {name}: expected one passing case with a distinct real PostgreSQL fixture ({expected}<pid>_<n>); use humaux_testkit::run_db_fixture with the per-test throwaway database"
+            )),
+        }
+    }
+    if failures.is_empty() {
+        Ok(PG_FIXTURE_CASES.len())
+    } else {
+        Err(format!("nextest run {run}:\n  {}", failures.join("\n  ")))
+    }
+}
+
+fn fixture_witness<'a>(output: &'a str, expected: &str) -> Option<(&'a str, u32)> {
+    let (database, oid) = output.trim_end().split_once(' ')?;
+    let (pid, counter) = database.strip_prefix(expected)?.split_once('_')?;
+    let oid = oid.parse().ok()?;
+    (pid.parse::<u32>().ok()? > 0 && counter.parse::<u32>().is_ok() && oid > 0)
+        .then_some((database, oid))
 }
 
 /// Every `Running tests/<stem>.rs` paired with its next `test result:` line.
@@ -177,6 +238,40 @@ fn offenders(results: &[BinResult], db_bound: &BTreeSet<String>) -> Vec<BinResul
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn p2_test_nextest_fixture_evidence_red_green() {
+        let cases: Vec<Value> = PG_FIXTURE_CASES
+            .iter()
+            .enumerate()
+            .map(|(i, &(binary, name, prefix))| {
+                serde_json::json!({"binary": binary, "name": name, "passed": true,
+                "fixture": format!("humaux_thread_{prefix}_{}_0 {}\n", i + 1, i + 10)})
+            })
+            .collect();
+        let good = serde_json::json!({"nextest_run": "274c1ed5-aa90-4131-8a53-bad43acaadb0", "cases": cases});
+        for (case, field, value) in [
+            (0, "fixture", Value::Null),
+            (0, "fixture", serde_json::json!("humaux_thread_ci 42")),
+            (1, "fixture", good["cases"][0]["fixture"].clone()),
+            (
+                2,
+                "fixture",
+                serde_json::json!("humaux_thread_m04_doors_3_0 12"),
+            ),
+            (2, "passed", serde_json::json!(false)),
+        ] {
+            let mut red = good.clone();
+            red["cases"][case][field] = value;
+            let reason = nextest_fixture_evidence(&red).expect_err("fixture injection must fail");
+            assert!(reason.contains(PG_FIXTURE_CASES[case].1), "{reason}");
+            println!("gate-truth P2-TEST: fail — {reason}");
+            red["cases"][case][field] = good["cases"][case][field].clone();
+            assert_eq!(nextest_fixture_evidence(&red), Ok(PG_FIXTURE_CASES.len()));
+            println!("gate-truth P2-TEST: pass — restored attestation");
+        }
+        assert!(nextest_fixture_evidence(&serde_json::json!("test result: ok. 3 passed")).is_err());
+    }
 
     fn set(stems: &[&str]) -> BTreeSet<String> {
         stems.iter().map(|s| s.to_string()).collect()
