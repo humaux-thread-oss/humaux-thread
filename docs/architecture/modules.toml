@@ -1566,6 +1566,7 @@ files = [
   "xtask/src/architecture_check.rs",
   "xtask/src/benchset_declaration.rs",
   "xtask/src/card_version.rs",
+  "xtask/src/comment_check.rs",
   "xtask/src/config_check.rs",
   "xtask/src/contract_impact.rs",
   "xtask/src/dep_map.rs",
@@ -1593,6 +1594,7 @@ files = [
   "xtask/src/soak.rs",
   "xtask/src/threshold_shape.rs",
   "xtask/src/vocab_check.rs",
+  "xtask/tests/comment_check.rs",
   "xtask/tests/experiment_workflow.rs",
   "xtask/tests/version.rs",
 ]
