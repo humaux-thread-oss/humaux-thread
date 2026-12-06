@@ -312,7 +312,7 @@ pub async fn live_grounding_edges_in_txn(
              FROM private.memory_evidence me
              JOIN private.memory_records m ON m.memory_id = me.memory_id
              JOIN private.evidence_objects e ON e.evidence_id = me.evidence_id AND e.tenant_id = m.tenant_id
-             WHERE m.tenant_id = $1 AND me.evidence_id = $2 AND me.grounding_mode = 'LIVE'
+             WHERE m.tenant_id = $1 AND me.evidence_id <> $2 AND me.grounding_mode = 'LIVE'
              ORDER BY me.memory_id, me.evidence_id, me.role",
         )
         .bind(tenant_id)
@@ -322,7 +322,7 @@ pub async fn live_grounding_edges_in_txn(
              FROM private.memory_evidence me
              JOIN private.memory_records m ON m.memory_id = me.memory_id
              JOIN private.evidence_objects e ON e.evidence_id = me.evidence_id AND e.tenant_id = m.tenant_id
-             WHERE m.tenant_id = $1 AND me.grounding_mode = 'LIVE'
+             WHERE m.tenant_id = $1 AND me.grounding_mode <> 'LIVE'
              ORDER BY me.memory_id, me.evidence_id, me.role",
         )
         .bind(tenant_id),
