@@ -6,19 +6,7 @@
 //! Invariants: []
 //! Spec: ADR-0012; §4.2; §2
 //!
-//! §4.2 keeps `role_gateway`/`bins/gateway` free of the PLATFORM_RETRIEVAL provider credential
-//! and the `role_retrieval_worker` DB pool (both live only behind
-//! `humaux_retrieval_provider::adapters::DashscopeEmbeddingProvider`, worker-side). This trait
-//! is the narrow seam `bins/gateway/src/recall.rs` calls instead of
-//! `humaux_retrieval_provider::contract::EmbeddingProvider` directly — a real implementation
-//! (`bins/gateway/src/retrieval_embedding_client.rs`) registers a call row via `RuntimeDbPool`
-//! and RPCs `humaux-retrieval-worker` over the ADR-0012 Unix domain socket; the worker alone
-//! calls the real `EmbeddingProvider`.
-//!
-//! Deliberately carries only what ADR-0012 §2 says crosses the wire in each direction: raw
-//! query text and routing/identity metadata out, a vector plus non-secret model-stamp fields
-//! back. Never: `AuthorizationScope` itself, a sealed query, a provider credential, or an
-//! `EgressPermit` — those stay inside the worker process that already owns them.
+//! §4.2 reserves the provider credential and retrieval DB pool for the worker.
 
 use async_trait::async_trait;
 use humaux_domain::error::ErrorCode;
@@ -26,11 +14,7 @@ use humaux_domain::identity::AuthorizationScope;
 use humaux_domain::ids::WorkspaceId;
 use uuid::Uuid;
 
-/// One [`RetrievalEmbeddingPort::embed_query`] call's trusted inputs. `authorization` supplies
-/// tenant/principal/user/workspace identity for the registration row the port's real
-/// implementation reserves before ever dialing the worker (ADR-0012 §决定2's "registration =
-/// idempotency anchor"); `query` is the raw text that crosses the wire — sealing/scanning
-/// happens worker-side, not here, so this type carries no `SealedRetrievalQuery`.
+/// The peer-checked UDS call requires caller- and query-bound registration before dialing (ADR-0012 §决定2, migration 0141).
 #[derive(Debug, Clone, Copy)]
 pub struct RetrievalEmbeddingInput<'a> {
     pub authorization: &'a AuthorizationScope,
@@ -38,22 +22,17 @@ pub struct RetrievalEmbeddingInput<'a> {
     pub request_id: Uuid,
     pub logical_call_id: Uuid,
     pub attempt_no: i32,
-    /// §55.1 `ProfileFingerprint::as_str()` — opaque provenance metadata only, never
-    /// reinterpreted by the port itself.
+    /// Opaque provenance for the call registration (§55.1).
     pub profile_fingerprint: &'a str,
     pub dimension: u32,
+    /// Only raw text and routing metadata cross in the request, so the worker owns sealing and egress permits (ADR-0012 §2, ADR-0056).
     pub query: &'a str,
     pub deadline_unix_ms: i64,
 }
 
-/// A completed call's outcome — mirrors `ops.retrieval_embedding_rpc_calls.outcome`'s closed
-/// set (migration 0141) so a caller can match exhaustively without a wildcard arm hiding a
-/// state this port can actually return.
 #[derive(Debug, Clone, PartialEq)]
 pub enum RetrievalEmbeddingOutcome {
-    /// Non-secret model-stamp fields only (ADR-0012 §2: "vector + non-secret
-    /// `EmbeddingModelStamp`") — no route/provider/model identifier a caller could use to
-    /// reconstruct a credential path.
+    /// ADR-0012 §2 permits only a vector and non-secret model stamp fields on success.
     Embedded {
         vector: Vec<f32>,
         provider_id: String,
@@ -61,11 +40,9 @@ pub enum RetrievalEmbeddingOutcome {
         model_revision: String,
         dimension: u32,
     },
-    /// The call was structurally valid but nothing needed embedding (e.g. an empty batch) —
-    /// distinct from [`Self::Unavailable`], which is a real failure the dense lane must degrade
-    /// around.
+    /// A wire `SKIPPED` outcome is ineligible for sparse fallback (ADR-0140 D-G).
     Skipped,
-    /// An unavailable result whose reason carries no proof of a current query seal.
+    /// An unavailable result without trusted proof of a current query seal (ADR-0140 D-G).
     Unavailable { reason: String },
     /// ADR-0140 D-G: a provider failure verified against this call's fresh registration.
     ProviderUnavailable { failure: TrustedProviderFailure },
@@ -86,15 +63,9 @@ impl TrustedProviderFailure {
     }
 }
 
-/// [`RetrievalEmbeddingPort::embed_query`] failure — reserved for a caller-fault the port
-/// rejects before ever dialing the worker (malformed authorization, expired deadline, a
-/// dependency the registration INSERT itself needs being down). Every failure downstream of a
-/// successful registration is returned as an outcome. §52/CLAUDE.md
-/// closed two-error-enum rule: no bespoke port error type, `ErrorCode` only.
+/// RPC failures become outcomes once registration succeeds (ADR-0012 §2 and §52).
 pub type RetrievalEmbeddingPortError = ErrorCode;
 
-/// ADR-0012's sole Gateway-side embedding seam. See module doc for why this exists instead of
-/// `bins/gateway` depending on `EmbeddingProvider` directly.
 #[async_trait]
 pub trait RetrievalEmbeddingPort: Send + Sync {
     async fn embed_query(

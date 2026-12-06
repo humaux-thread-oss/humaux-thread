@@ -34,6 +34,32 @@ jobs:
               sys.exit("fail: expected M\d{2}(-[A-Za-z0-9]+)+ in PR title (e.g. M24-REVIEW-BINDING), or no-card: prefix with a documentation/infrastructure reason in the body")
           PYTHON
 
+  card-policy-report:
+    name: Card titles and commit subjects (report only)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Exercise title and commit controls
+        run: python3 -I -B .github/scripts/test_pr_card_policy.py -v
+      - name: Report card titles and commit subjects
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BRANCH: ${{ github.event.pull_request.head.ref }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          printf '### Card titles and commit subjects (report only)\n\n' >> "$GITHUB_STEP_SUMMARY"
+          python3 -I -B .github/scripts/pr_card_policy.py | tee -a "$GITHUB_STEP_SUMMARY"
+
   write-set-report:
     name: Write-set exemptions (report only)
     runs-on: ubuntu-24.04

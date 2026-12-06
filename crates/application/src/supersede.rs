@@ -5,12 +5,7 @@
 //! Invariants: []
 //! Spec: §36; ADR-0018
 //!
-//! Two things live here and nowhere else:
-//! - the RNG contract for a confirm token (D-A: 32 random bytes; the domain type has no RNG,
-//!   the adapter only ever sees the sha256);
-//! - the supersede pair rule (D-C): target and successor must be two different, visible,
-//!   `active` Memories. Visibility is the adapter's job (RLS + `can_read`); the status rule
-//!   is pure and unit-tested here.
+//! Visibility is checked by the adapter using the shared `can_read` rule (ADR-0018 D-C).
 
 use humaux_domain::{
     authority::{AuthorityStatus, MemoryId},
@@ -18,19 +13,13 @@ use humaux_domain::{
     error::ErrorCode,
 };
 
-/// Mints one fresh confirmation nonce (D-A: 32 bytes from the OS-seeded CSPRNG).
+/// The 32-byte CSPRNG nonce is persisted only as a hash (ADR-0018 D-A).
 pub fn mint_confirm_token() -> ConfirmToken {
     ConfirmToken::from_bytes(rand::random::<[u8; CONFIRM_TOKEN_BYTES]>())
 }
 
-/// D-C: `successor` must exist, be visible (checked by the caller), be `active` (not itself
-/// superseded/revoked/expired), and differ from `target`. A self-supersede is malformed
-/// input; a non-active successor is the existing `CONFLICT` (§52.1: no new variant).
-///
-/// The *target's* status is deliberately not an input: its only arbiter is the adapter's
-/// `UPDATE ... WHERE status = 'active'` (0 rows -> Conflict), which PostgreSQL re-evaluates
-/// under the row lock. A pre-read here would be a second, racy judge that shadows the real
-/// one (the double-supersede race window between SELECT and UPDATE).
+/// Only the adapter's row-locked `UPDATE ... WHERE status = 'active'` arbitrates target state (ADR-0018 D-C).
+/// A successor that is no longer active uses the existing `CONFLICT` code from the §52.1 closed set (ADR-0018 D-C).
 pub fn check_pair(
     target: MemoryId,
     successor: MemoryId,

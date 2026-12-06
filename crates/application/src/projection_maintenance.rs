@@ -32,124 +32,85 @@ pub trait TicketSweepPort: Send + Sync {
     ) -> Result<u64, (ErrorCode, String)>;
 }
 
-/// Operator-selected tenant/workspace scope.
 pub enum Scope {
-    /// One tenant, optionally narrowed to a workspace.
     One {
         tenant: Uuid,
         workspace: Option<Uuid>,
     },
-    /// Every tenant.
     All,
 }
 
-/// Stream identity and its placement collection.
 pub struct Stream {
-    /// Trusted projector stream key.
     pub key: StreamKey,
-    /// Placement collection.
     pub collection: String,
 }
 
-/// Closed rebuild verdict set (0233 CHECK).
+/// Matches the rebuild receipt CHECK in migration 0233 (ADR-0064 D-F).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
-    /// All comparisons hold.
     Equivalent,
-    /// A comparison failed.
     NotEquivalent,
-    /// Explicit re-embedding consent is required.
     ReEmbedRequired,
-    /// Completion cannot be established.
     CannotEstablish,
 }
 
-/// Per-stream operator receipt.
 pub struct StreamOutcome {
-    /// Verified verdict.
     pub verdict: Verdict,
-    /// Whether the operation was refused.
     pub refused: bool,
-    /// Original receipt, unchanged.
     pub receipt: Value,
 }
 
-/// Work performed while generation tickets settle.
 pub type Pump<'a> = dyn Fn() -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> + Sync + 'a;
 
 /// Explicit operator bounds, without defaults (§78.1).
 pub struct RebuildOptions<'p, 'a> {
-    /// Ticket batch size.
     pub batch: i32,
-    /// Maximum wait.
     pub wait: Duration,
     /// Explicit legacy re-embedding consent.
     pub allow_reembed: Option<u64>,
-    /// Stored-vector-only mode.
     pub require_stored_vector: bool,
-    /// Poll callback.
     pub pump: &'p Pump<'a>,
 }
 
-/// Backfill receipt and refusal count.
 pub struct BackfillReport {
-    /// Original receipt.
     pub json: Value,
-    /// Unregistered points, left untouched.
+    /// Points without a registration are left untouched (ADR-0068 D-I).
     pub strays: u64,
 }
 
-/// [`switch_projection_version`]'s result: either §16.3's three criteria all held and the
-/// atomic `UPDATE` committed, or at least one failed and the DB was never touched (§16.3 "任一
-/// 为假直接拒绝，不存在『人工判断可以上』的分支" — there is no partial-write state between
-/// these two, `Rejected` carries the complete failing-criteria set from `evaluate_switch`, not
-/// a per-criterion retry).
+/// §16.3 requires every criterion to hold before the serving switch can commit.
 #[must_use = "Rejected/TargetVersionMissing mean the switch did NOT happen — silently \
               discarding this hides a real switch failure behind an apparent success"]
 #[derive(Debug, PartialEq, Eq)]
 pub enum SwitchOutcome {
-    /// The atomic switch committed; `new_version` is now the family's sole `serving` row, the
-    /// previously-serving row is retired (`serving = false`, row still present as a rollback
-    /// target, §16.3).
+    /// The retired serving row is retained for rollback (§16.3).
     Switched,
-    /// At least one of §16.3's three criteria failed — carries every failing reason
-    /// (`humaux_projection::serving::SwitchRejection`), not just the first.
+    /// Returns every failed switch criterion (§16.3).
     Rejected(Vec<SwitchRejection>),
-    /// §16.3's three criteria all held, but `new_version` names no row in
-    /// `projection.stream_checkpoints` for this family (typo'd version, a shadow row that was
-    /// never created, or one deleted concurrently) — the clear-`UPDATE` of the previously
-    /// `serving` row is never committed in this case, so the family keeps its prior `serving`
-    /// row untouched rather than ending up with zero `serving` rows. Distinct from `Rejected`:
-    /// the criteria genuinely held, the target row just does not exist.
+    /// A missing target rolls back the switch to preserve the existing serving row (§16.3).
     TargetVersionMissing,
 }
 
-/// Candidate stream version inputs for the §16.3 ops visible count (ADR-0057 D-C).
 pub struct VisibleStreamCandidate<'a> {
-    /// The candidate family's tenant.
     pub tenant: TenantId,
-    /// The candidate family's workspace (`scope_id`) — the worker stamps it on every point.
+    /// The workspace is the `scope_id` stamped on Qdrant points (ADR-0057 D-C).
     pub workspace: WorkspaceId,
-    /// The tenant's §17.3 collection.
+    /// Both counts use the collection registered for this tenant's placement (§17.3).
     pub collection: &'a str,
-    /// The version being promoted — §16.3's `visible(shadow)` side.
     pub candidate_version: &'a str,
     pub candidate_tombstoned: &'a [i64],
-    /// The family's current `serving` version, or `None` for an ADR-0017 first activation
-    /// (nothing to compare against; `evaluate_switch` accepts a lone shadow read-back there).
+    /// `None` permits first activation using the candidate read-back alone (ADR-0017, §16.3).
     pub serving_version: Option<&'a str>,
     pub serving_tombstoned: &'a [i64],
 }
 
-/// §16.3 criterion ①'s `(visible_shadow, visible_serving)` pair, each side tagged with the
-/// `projection_version` it was counted against — the exact shape
-/// `projection::serving::SwitchCriteria` takes.
+/// §16.3 compares candidate and serving counts against their respective version tags.
 pub type VisiblePair = (Option<(String, u64)>, Option<(String, u64)>);
 
-/// Outbound port for the §16.3 visibility-free stream count (ADR-0057 D-C).
+/// Visibility-free counts are restricted to operator checks (ADR-0057 D-C).
 #[async_trait::async_trait]
 pub trait VisibleStreamCountPort: Send + Sync {
-    /// Count all non-tombstoned points for one stream version in Qdrant; `None` if unavailable or empty version.
+    /// Counts non-tombstoned Qdrant points, with `None` for an unavailable or empty version (ADR-0057 D-C).
     async fn count_stream_version(
         &self,
         collection: &str,
@@ -160,12 +121,10 @@ pub trait VisibleStreamCountPort: Send + Sync {
     ) -> Option<u64>;
 }
 
-/// Builds the outbound counter when the operator path needs live visibility.
 pub trait VisibleStreamCountFactory {
     fn connect(&self, host: &str, port: u16) -> Result<Box<dyn VisibleStreamCountPort>, String>;
 }
 
-/// §16.3 criterion ①'s two inputs, tagged with the version each was counted against.
 pub async fn visible_pair<P: VisibleStreamCountPort + ?Sized>(
     port: &P,
     c: &VisibleStreamCandidate<'_>,
@@ -190,16 +149,13 @@ pub async fn visible_pair<P: VisibleStreamCountPort + ?Sized>(
     (shadow, serving)
 }
 
-/// Outbound port for `projection-serve` (§15.2 audited retirement and §16.3 atomic switch).
 #[async_trait::async_trait]
 pub trait ProjectionServePort: Send + Sync {
-    /// Adapter error type.
     type Error: fmt::Display + fmt::Debug + Send;
 
-    /// §15.2 audited retirement (`FAILED -> RETIRED_FAILED`) for an error class on a stream key.
+    /// §15.2 requires audit on `FAILED -> RETIRED_FAILED`.
     async fn retire_failed(&self, key: &StreamKey, error_class: &str) -> Result<Vec<i64>, String>;
 
-    /// §16.3 non-discretionary atomic serving switch.
     async fn switch_projection_version(
         &self,
         family: &StreamFamily,
@@ -210,9 +166,6 @@ pub trait ProjectionServePort: Send + Sync {
     ) -> Result<SwitchOutcome, Self::Error>;
 }
 
-/// §15.2 audited retirement use case.
-/// # Errors
-/// Preserves adapter error message.
 pub async fn retire_failed<P: ProjectionServePort>(
     port: &P,
     key: &StreamKey,
@@ -221,9 +174,6 @@ pub async fn retire_failed<P: ProjectionServePort>(
     port.retire_failed(key, error_class).await
 }
 
-/// §16.3 non-discretionary serving switch use case.
-/// # Errors
-/// Preserves adapter errors.
 pub async fn switch_projection_version<P: ProjectionServePort>(
     port: &P,
     family: &StreamFamily,
@@ -242,22 +192,18 @@ pub async fn switch_projection_version<P: ProjectionServePort>(
     .await
 }
 
-/// Whole projection maintenance operations; SQL and transaction ownership stay in the adapter.
+/// The adapter owns rebuild SQL and generation transactions (ADR-0064 D-E/D-F).
 #[async_trait::async_trait]
 pub trait ProjectionMaintenancePort: Send + Sync {
-    /// Preserve the original operator error classification.
     type Error: Send;
-    /// Resolve the requested serving streams.
     async fn streams(&self, scope: &Scope) -> Result<Vec<Stream>, Self::Error>;
-    /// Rebuild one stream with the existing generation protocol.
     async fn rebuild(
         &self,
         stream: &Stream,
         options: &RebuildOptions<'_, '_>,
     ) -> Result<StreamOutcome, Self::Error>;
-    /// Compare PG and projection without writing.
+    /// Verification compares PostgreSQL and the projection without writing (ADR-0064 D-F).
     async fn verify(&self, stream: &Stream) -> Result<StreamOutcome, Self::Error>;
-    /// Backfill registered memory identifiers.
     async fn backfill(&self, stream: &Stream) -> Result<BackfillReport, Self::Error>;
 }
 
@@ -301,9 +247,6 @@ pub trait ProjectionRecoveryPort {
     ) -> Result<(), Self::Error>;
 }
 
-/// Resolve scope through the projection maintenance boundary.
-/// # Errors
-/// Preserves adapter errors.
 pub async fn streams<P: ProjectionMaintenancePort>(
     port: &P,
     scope: &Scope,
@@ -311,9 +254,6 @@ pub async fn streams<P: ProjectionMaintenancePort>(
     port.streams(scope).await
 }
 
-/// Rebuild one stream (ADR-0064 D-E).
-/// # Errors
-/// Preserves adapter errors.
 pub async fn rebuild<P: ProjectionMaintenancePort>(
     port: &P,
     stream: &Stream,
@@ -322,9 +262,6 @@ pub async fn rebuild<P: ProjectionMaintenancePort>(
     port.rebuild(stream, options).await
 }
 
-/// Verify one stream (ADR-0064 D-F).
-/// # Errors
-/// Preserves adapter errors.
 pub async fn verify<P: ProjectionMaintenancePort>(
     port: &P,
     stream: &Stream,
@@ -332,9 +269,6 @@ pub async fn verify<P: ProjectionMaintenancePort>(
     port.verify(stream).await
 }
 
-/// Backfill registered memory identifiers (ADR-0068).
-/// # Errors
-/// Preserves adapter errors.
 pub async fn backfill<P: ProjectionMaintenancePort>(
     port: &P,
     stream: &Stream,
