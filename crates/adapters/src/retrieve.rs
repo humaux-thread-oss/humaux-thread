@@ -1443,8 +1443,6 @@ async fn refused_recall_sources_in_txn(
         LEFT JOIN private.evidence_objects evidence
           ON evidence.evidence_id = lineage.evidence_id AND evidence.tenant_id = $1
         WHERE lineage.is_cycle
-           OR NOT COALESCE(evidence.visibility_class <> 'WORKSPACE_SHARED'
-                           OR evidence.visibility_workspace_id = ANY($4), false)
            OR evidence.data_class = 'SECRET_MATERIAL'
            OR (lineage.ancestor AND evidence.evidence_kind = 'EVENT' AND NOT EXISTS (
                SELECT 1 FROM private.events event WHERE event.event_id = lineage.evidence_id
@@ -1467,7 +1465,6 @@ async fn refused_recall_sources_in_txn(
               SELECT 1 FROM private.memory_evidence link
               WHERE link.memory_id = observation.memory_id AND link.evidence_id = source.evidence_id
                 AND link.role = 'PRIMARY' AND link.grounding_mode = 'IMMUTABLE'
-                AND observation.source_revision = source.payload_sha256
                 AND link.recorded_version = encode(observation.source_revision, 'hex')
           )
         "#,
