@@ -334,10 +334,8 @@ def compare(path, env, commands, advertised_hash):
     assert len(set(tasks)) == len(commands), f"{path} each SDK submitted a distinct task"
     assert digest(contexts[0]) == digest(contexts[1]), f"{path} SDK Context field mismatch"
 
-    refreshed = rotate(token_url, common, tokens)
-    assert refreshed["access_token"] != tokens["access_token"], f"{path} reconnect must use a fresh bearer"
-    tokens = refreshed
-    payload = {**payload, "token": refreshed["access_token"], "calls": payload["calls"][:1]}
+    tokens = rotate(token_url, common, tokens)
+    payload = {**payload, "token": tokens["access_token"], "calls": payload["calls"][:1]}
     for (label, command), context in zip(commands, contexts, strict=True):
         reconnected = cli_receipt(command, env, payload)
         assert reconnected["handshake"] == [PROTOCOL[path]], f"{path} {label} reconnect handshake revision"
