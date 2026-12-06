@@ -1,6 +1,6 @@
 //! `contracts::retrieval_config` — Typed retrieval-profile configuration (§50 / §55.6).
 //! Depends-on: crates=[]; services=[]; env=[]; modules=[contracts::config_registry]
-//! Called-by: [adapters::retrieve, application::recall_read, gateway::bootstrap, gateway::mcp_application, gateway::recall, retrieval-worker::rerank, retrieval-worker::rpc, retrieval::request, tests]
+//! Called-by: [adapters::retrieve, application::recall_read, gateway::bootstrap, gateway::mcp_application, gateway::recall, retrieval-provider::adapters, retrieval-worker::rerank, retrieval-worker::rpc, retrieval::request, tests]
 //! Invariants: [the six depth/fusion values (`top_k`, `cand_multiplier`, `leg_depth`, `rrf_k`, `sparse_leg_enabled`,
 //!   `sparse_timeout_ms`) and the five rerank values (`rerank_enabled`, `rerank_depth`, `rerank_max_len`, `rerank_timeout_ms`,
 //!   `rerank_threads`) are read here and nowhere else; each is bounds-checked when the registry loads]
@@ -48,6 +48,9 @@ pub const RERANK_THREADS: &str = "retrieval.profile.rerank_threads";
 /// §23.3 / §55.6: the most Memories the candidate pool (`cand_k`) can hold. The one definition: `retrieval::request`
 /// computes `cand_k` with it and the bounds below derive from it, so they cannot drift apart.
 pub const RETRIEVAL_CANDIDATE_CAP: u32 = 200;
+
+/// DashScope adapter model registration for the §19 bootstrap (migration 0095).
+pub const DASHSCOPE_EMBEDDING_MODELS: &[&str] = &["text-embedding-v4"];
 
 const LOOKUP_ITEMS: &str = "experience_lookup.budget.max_items";
 const LOOKUP_TOKENS: &str = "experience_lookup.budget.max_tokens";

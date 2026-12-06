@@ -48,6 +48,8 @@ humaux-infra-egress = { path = "../infra-egress" }
 humaux-adapters = { path = "../adapters" }
 # why: worker query embedding port; used-by: [retrieval-provider::adapters]
 humaux-application = { path = "../application" }
+# why: embedding model registration and live smoke credential configuration; used-by: [retrieval-provider::adapters, tests]
+humaux-contracts = { path = "../contracts" }
 # `EmbeddingProvider`/`RerankProvider` are `#[async_trait]` so a caller can hold
 # `Arc<dyn EmbeddingProvider>` — same macro already used by `humaux-domain::egress::ExternalCall`.
 # why: object-safe async provider traits (EmbeddingProvider/RerankProvider); used-by: [retrieval-provider::adapters, retrieval-provider::contract]
@@ -77,12 +79,6 @@ humaux-retrieval = { path = "../retrieval" }
 # Contract Tests (§19) drive the `#[async_trait]` methods from plain `#[test]` fns.
 # why: async executor to drive #[async_trait] provider methods from #[test] fns; used-by: [retrieval-provider::adapters, tests]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
-# `dashscope_live_smoke`'s state-1 (key-present) gate reads `DASHSCOPE_API_KEY` through the
-# same `config_registry::read_env_var` the production `EnvCredentialSource` uses (filters an
-# empty value), instead of a second, looser `std::env::var(..).is_ok()` predicate that could
-# drift from it (§79.2).
-# why: config_registry::read_env_var for the DASHSCOPE_API_KEY key-present gate; used-by: [tests]
-humaux-contracts = { path = "../contracts" }
 # T4.1's own trybuild pattern (`crates/domain/tests/egress_topology_ui.rs`) reused here for the
 # `SealedRetrievalQuery`/`SealedRetrievalCard` type-narrowing compile-fail proof (§1.2.3/§41.4).
 # why: compile-fail UI harness for sealed_type_gate_ui.rs; used-by: [tests]
