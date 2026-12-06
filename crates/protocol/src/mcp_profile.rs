@@ -409,6 +409,68 @@ mod tests {
         ActionSchema::new(ToolName::Memory, name, &branch).unwrap()
     }
 
+    fn lookup_arguments() -> Value {
+        json!({
+            "action": "lookup",
+            "workspace_id": "00000000-0000-4000-8000-000000000001",
+            "task_id": "00000000-0000-4000-8000-000000000002",
+            "query": "synthetic practice"
+        })
+    }
+
+    #[test]
+    fn c3_experience_lookup_reports_the_undeclared_field_at_profile_admission() {
+        let tool = ToolName::ExperienceLookup;
+        let mut input = lookup_arguments();
+        assert_eq!(validate(tool, &input).unwrap().args, input);
+        input["unrecognized_filter"] = json!(["synthetic value"]);
+        assert_eq!(
+            validate(tool, &input).map_err(|error| error.reason),
+            Err("experience_lookup.lookup: field `unrecognized_filter` is not accepted by this action".into())
+        );
+    }
+
+    #[test]
+    fn c3_experience_lookup_action_schema_rejects_the_undeclared_field() {
+        let profile = tool_profile(ToolName::ExperienceLookup).unwrap();
+        let lookup = profile
+            .actions
+            .iter()
+            .find(|action| action.action == "lookup")
+            .unwrap();
+        let mut input = lookup_arguments();
+        assert!(lookup.validator.is_valid(&input));
+        input["unrecognized_filter"] = json!(["synthetic value"]);
+        let error = lookup
+            .validator
+            .validate(&input)
+            .expect_err("action schema must reject the undeclared field");
+        assert!(
+            matches!(
+                error.kind(),
+                jsonschema::error::ValidationErrorKind::AdditionalProperties { unexpected }
+                    if unexpected == &["unrecognized_filter"]
+            ),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn c3_experience_lookup_catalog_rejects_the_undeclared_field() {
+        let tool = ToolName::ExperienceLookup;
+        let catalog = CanonicalCatalog::load().unwrap();
+        let mut input = lookup_arguments();
+        assert_eq!(
+            catalog.validate(tool, &input).unwrap().operation_key(),
+            "experience_lookup.lookup"
+        );
+        input["unrecognized_filter"] = json!(["synthetic value"]);
+        assert_eq!(
+            catalog.validate(tool, &input).err(),
+            Some(ErrorCode::InvalidInput)
+        );
+    }
+
     #[test]
     fn annotation_only_difference_merges_and_keeps_the_first_annotations() {
         let a = action(
