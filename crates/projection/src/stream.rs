@@ -35,7 +35,7 @@ impl RetrievalFamily {
         self.collection_name()
     }
 
-    /// Shares the §15.1 ticket identity across callers (`retrieval_family_matches_ticket_family`).
+    /// Shares the §15.1 ticket identity across placement callers to prevent hardcoded mappings (§17, §78.1).
     pub fn ticket_family(self) -> Option<TicketFamily> {
         match self {
             Self::PrivateMemoryV1 => Some(TicketFamily::PrivateMemory),
@@ -83,7 +83,7 @@ impl<P: TicketPlacement> ClaimFamily<P> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StreamSlaConfig {
-    /// §15.2 uses this cutoff to detect orphaned `ISSUED` tickets with no in-flight job.
+    /// The §15.2 orphan cutoff lives in config so patrol SQL uses the configured value (§78.1).
     pub stream_sla: Duration,
 }
 
@@ -140,12 +140,12 @@ impl StreamKey {
     }
 }
 
-/// §15.4 requires independent reads so ledger closure can expose drift between sources.
+/// §15.4 requires independent reads via the caller's typed DB pool (§6.2.3) so closure can expose drift.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StreamLedgerSnapshot {
     /// `stream_checkpoints.issued_highwater` (§15.4: `expected = issued_highwater`).
     pub expected: u64,
-    /// Counts §15.2 `SETTLED_OK`, including policy skips and audited retirements.
+    /// Counts §15.2 `SETTLED_OK`, including audited retirements from migration 0167.
     pub done: u64,
     /// `count(state IN PENDING)` — `ISSUED | PROCESSING | WAITING_KEY | RETRY_WAIT` (§15.2).
     pub pending: u64,
@@ -157,7 +157,7 @@ pub struct StreamLedgerSnapshot {
     pub contiguous_done_prefix: u64,
 }
 
-/// A ledger-closure violation leaves completeness unestablished (§15.4, §23.1②).
+/// Callers handle failed closure (§15.4, §23.1②) through §53 completeness and the §52 error split.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Inconsistent;
 

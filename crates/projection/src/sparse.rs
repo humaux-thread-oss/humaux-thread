@@ -9,10 +9,13 @@
 //!   other users' private term frequencies never affect ranking (§17.2, ADR-0083 D-A / V5); the policy skip is the one
 //!   branch that does not run the lane, and it has no fallback]
 //! Spec: Baseline §17.2; §6.1.1; §17.6; §3; §78.3; ADR-0083 D-A; D-E
+//!
+//! Adapter-owned Qdrant I/O keeps BM25 and corpus IDF outside this pure projection (§3, §78.3, ADR-0083 D-E).
 
 use crate::dense::{DenseQueryFilter, FieldMatch, build_dense_filter};
 use humaux_domain::identity::AuthorizationScope;
 
+/// §17.6 policy skips use lane status so §52 error codes retain their terminal and degradation roles.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SparseLane {
     Executed { filter: DenseQueryFilter },
@@ -28,6 +31,7 @@ impl SparseLane {
     }
 }
 
+/// §17.1 requires tenant and visibility predicates even when the caller supplies no query narrowing.
 pub fn build_sparse_lane(
     scope: &AuthorizationScope,
     narrow_by: &[FieldMatch],
