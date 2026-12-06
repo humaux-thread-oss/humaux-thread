@@ -1,10 +1,11 @@
-# Write-set exemption pilot
+# Exact PR write-set report
 
-The **Write-set exemptions (report only)** job in PR card compares the PR head
-with its merge base. It reports hunk categories, whether any changed paths fall
-outside the card, whether every outside hunk meets the pilot rules, and the paths
-and reasons requiring a decision. The existing PR execution card check runs
-separately. A report or its absence does not authorize changes.
+The **Exact write set and exemptions (report only)** job in PR card compares the
+PR head with its merge base. `pass` means the declared card scope and the
+available evidence satisfy the mechanical checks. `fail` lists the paths and
+corrections. `not_applicable` includes `HOLD` for cards whose exact allowlist has
+yet to be supplied. All three are advisory and exit zero. The PR execution
+card job continues to check titles separately.
 
 Orca execution cards are outside the Git checkout. Copy their exact
 repository-relative allowlist into the PR description as a standalone section.
@@ -16,50 +17,82 @@ For local runs, pass the same section from the original card with `--card`.
 - `migrations/0329_example.sql`
 ```
 
-Use a level-two heading `Write set` or `写集` and one exact path per bullet. Start
-the next section with a level-one or level-two heading. An unavailable or
-free-form list yields `null` (unknown) for both judgments. Existing cards can
-remain free-form while the pilot is collecting results.
+Use a level-two heading `Write set` or `写集` and one exact path per bullet. The
+net limit is 10 files after whole-file exemptions. Count each charged file once,
+even when it has several hunks. Each of `entry`, `application`, `outbound`,
+`test`, and `catalog` is limited to two charged files. `other` covers work outside
+those groups, such as CI or documentation. Give the card ID and the exact group
+assignments in a separate fenced block. Without an explicit group the report uses
+the repository's path conventions.
+
+```write-set-policy
+{"id":"M01-5-EXAMPLE","groups":{"crates/application/src/remember.rs":"application","migrations/0329_example.sql":"other"}}
+```
+
+For a CMT batch use the existing `cmt-files` block copied from the original batch
+`.files`. The report lists allowlisted paths left untouched. Main merge commits
+are checked against their first parent's net paths. Shared Rust header and ACL
+changes must retain both parents' entries.
 
 Add a fenced `write-set-evidence` JSON block under a separate heading for any
 applicable evidence:
 
-- `h2.cold` and `h2.warm` contain the native `*-main-delta.json` receipts from
-  `direction-shadow-<head>`. The pilot checks the PR base and head and integer
-  zeros for `added_cross_file_allow`, `deny_added`, `deny_removed` and
-  `changed_verdict_positions`. Include the run or artifact link in the PR so the
-  reviewer can corroborate the attachment. COMMON requires this evidence for
-  header metadata, generated output and legacy H2 three-value synchronization.
-  New main revisions no longer pin the three values in `shadow.py`.
-- `generated_patch_sha256` is the native patch SHA-256 for the two generated
-  documentation paths covered here. The report also gives the canonical net
-  diff SHA-256 for those paths (three context lines, seven-character short
-  indexes for text, Git binary patch format). If the native artifact covers
-  other paths or uses different patch formatting, use the report's mismatch
-  for manual comparison with the linked original artifact.
+- `ci_run` is the numeric native PR CI run for this exact head. When it is
+  available, re-run the advisory report by editing the PR description to include
+  the run ID. The workflow verifies the named H2 comparison step and reads the
+  native cold and warm deltas from `direction-shadow-<head>`. Both must bind the
+  current PR base and head and have zero new cross-file ALLOW, zero DENY changes
+  and zero verdict changes. For local verification, supply the downloaded native
+  artifact folder via `--native-dir`. A baseline fallback to another SHA remains
+  visible as `fail` for the exemption.
+- `generated_patch_sha256` binds the two generated documentation paths to the
+  canonical net diff shown by the report. The workflow also checks for a native
+  exact-head green `cargo xtask dep-map --check`. If changes touch the generator
+  or the CI workflow, obtain an independently verified patch digest through the
+  authority input below.
 - `registrations` maps a path to `{"table":"schema.table","reason":"..."}`.
   Supported shapes are one new TOML table entry in `backup_catalog.toml` or one
-  new `cell!` in the `rls_check.rs` matrix. The pilot checks for a matching
-  new `CREATE TABLE schema.table (` in an allowlisted migration.
-- `counts` maps a test file path to `{"line":123,"reason":"..."}`.
-  Give the head line and the operation/tool addition behind the one-line
-  increment. The pilot recognizes exact collection length assertions and the
-  `SUPPORTED_OPERATION_KEYS` assertion in Rust integration tests.
+  new single-line `cell!` in `rls_check.rs`. The latter must match the named
+  roles and privileges of the allowlisted migration. Use the same evidence
+  object with a reason for one new `shared_file` owner entry copied from a
+  same-directory test owner.
+- `env` maps a path to `{"key":"HUMAUX_EXAMPLE","source":"path/to/config.rs","reason":"..."}`.
+  Only an added empty default with a new key reference in an allowlisted Rust
+  source qualifies. The native deploy environment gate checks actual wiring.
+- `counts` maps a test path to `{"line":123,"source":"operations","reason":"..."}`.
+  The test delta must match an actual +1 addition to the canonical gateway
+  operation array or MCP manifest (`"tools"`).
 
-The pilot recognizes Rust `//! Depends-on:` and `//! Called-by:` inside the
-file header in `bins/`, `crates/` and `xtask/`. Every changed line of a hunk
-must be in those fields. A file outside the card requires a decision if any
-hunk requires one. Additional registry formats or assertion forms require
-manual review. The report validates attachment contents and patch identity
-against the net diff. Native CI and the linked artifacts establish provenance
-and actual correctness.
+For named exceptions, use `approved_paths` in the PR evidence to record each
+path and its reason. The separate coordinator input is a JSON object supplied
+through the repository variable `HUMAUX_WRITE_SET_AUTHORITY` or, locally,
+`--authority /path/to/coordinator-receipt.json`. It identifies `id`, `approval`
+(the decision reference), exact `base` and `head`, and optionally `limit`,
+`generated_patch_sha256` or a `paths` map. Each path entry gives `kind`, `group`
+and `patch_sha256`. `entry` allows a named wiring patch and charges its group.
+`owner` also requires `owner` from the base module catalog. `pool` requires
+the exact changed topology `keys` and a preserved total for the approved test
+patch. `normalize-reexport` applies to a named NORMALIZE over-limit exception.
+Compute an approved file's digest from the command below. An author-supplied
+approval or H2 JSON embedded in the PR body conveys no authority.
 
 ```sh
-python3 -B .github/scripts/pr_write_set.py <pr-base-sha> <pr-head-sha> --card /path/to/card.md
-python3 -B -m unittest discover -s .github/scripts -p test_pr_write_set.py -v
+python3 -I -B .github/scripts/pr_write_set.py <pr-base-sha> <pr-head-sha> --card /path/to/card.md
+python3 -I -B .github/scripts/test_pr_write_set.py -v
+git --literal-pathspecs -c core.abbrev=7 diff --no-ext-diff --no-textconv --no-color --no-renames --binary --diff-algorithm=myers --no-indent-heuristic --src-prefix=a/ --dst-prefix=b/ -U0 <merge-base> <head> -- <path> | shasum -a 256
 ```
 
-## Red and green controls
+## Current controls
+
+The same synthetic card has a permitted production change and an independent
+Rust metadata exemption. Inject an unlisted production change, an eleventh
+charged file, production code in the metadata hunk, a modified existing
+registry entry beside a new one, a count increment without a new operation, or
+a missing H2 head SHA. Each input reports `fail` with its reason and returns to
+`pass` when withdrawn. The fixture also checks named approvals, ACL and owner
+registration, generated-diff provenance and CMT paths.
+
+## Earlier pilot controls
 
 Each fault was injected separately into a temporary copy of the classifier.
 The named test first failed with `AssertionError: True is not false` (exit 1)

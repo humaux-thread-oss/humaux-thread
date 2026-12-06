@@ -1,0 +1,7 @@
+# Baseline §78.2. Use cargo xtask architecture-check for the migration report.
+# Register each migration that changes the closed set, including its first definition
+# in the report's scope. The named adapter test reads the deployed pg_catalog.
+[contract."projection.stream_log/stream_log_state_check"]
+migrations = ["0167_retired_failed_ticket.sql"]
+rust = "crates/application/src/recall_read.rs::ProcessingState::as_db_str"
+fixture = "crates/adapters/tests/stream_repo.rs::deployed_state_check_mirrors_processing_state_all"
