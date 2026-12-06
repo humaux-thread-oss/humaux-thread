@@ -3,7 +3,7 @@
 //!   (G-M04-14, migration 0262), the billing core's closed sets (G-M04-14, migration 0288), the M07 closed sets, note
 //!   kinds and epistemic status (G-M07-6, migration 0283), and the code-graph closed sets (G-M16-11, migrations 0284
 //!   and 0291).
-//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-projection, humaux-testkit, postgres, serde_json, uuid]; services=[PostgreSQL(any)
+//! Depends-on: crates=[hex, humaux-adapters, humaux-application, humaux-domain, humaux-projection, humaux-testkit, postgres, serde, serde_json, sha2, uuid]; services=[PostgreSQL(any)
 //!   r=[control.billing_customers, control.billing_inbox, control.billing_payments, control.plan_versions,
 //!   control.repositories, control.subscription_events, control.subscriptions, private.code_edges,
 //!   private.code_snapshots, private.code_symbols, private.context_bindings, private.memory_applicability, private.memory_records] x=[control.issue_quota_window],
@@ -75,6 +75,7 @@ use humaux_testkit::{
 };
 use postgres::{Client, NoTls};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
@@ -91,11 +92,11 @@ mod throwaway_db;
 const NAME: &str = "facet_contract";
 
 // CORE Q01 census-seed.json, frozen by Q01 ADJUDICATION.md.
-const Q04_STREAMS: [(&str, u8); 4] = [
-    ("q01:dtc:fragrance:seed", 1),
-    ("q01:dtc:hearing:seed", 5),
-    ("q01:alibaba-international:fragrance:seed", 9),
-    ("q01:alibaba-international:hearing:seed", 13),
+const Q04_STREAMS: [&str; 4] = [
+    "q01:dtc:fragrance:seed",
+    "q01:dtc:hearing:seed",
+    "q01:alibaba-international:fragrance:seed",
+    "q01:alibaba-international:hearing:seed",
 ];
 // CORE Q01 snapshot.json, independently transcribed by target anchor order.
 const Q04_SNAPSHOT_PROJECTS: [&str; 4] = [
@@ -124,12 +125,25 @@ const Q04_PROCEDURES: [&str; 16] = [
 ];
 const Q04_PROJECTION: &str = "v1";
 const Q04_EMBEDDING: &str = "embed-v1";
+const Q04_CENSUS_SHA256: &str = "dad242d0f3e8336b96dbc307aa9c774b0c51345e54c6646a87fdcd9b0cfa0812";
 
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Debug, Eq, Ord, PartialEq, PartialOrd, serde::Deserialize)]
 struct CensusObject {
     id: Uuid,
     revision: String,
     locator: String,
+}
+
+fn q04_expected_census() -> BTreeMap<String, [CensusObject; 4]> {
+    let bytes = include_bytes!("fixtures/q04_census.json");
+    assert_eq!(
+        hex::encode(Sha256::digest(bytes)),
+        Q04_CENSUS_SHA256,
+        "Q04 frozen census bytes (#135)"
+    );
+    let census: BTreeMap<_, _> = serde_json::from_slice(bytes).expect("Q04 frozen census");
+    assert_eq!(census.len(), Q04_STREAMS.len());
+    census
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -137,7 +151,6 @@ enum CensusFault {
     None,
     MissingObject,
     MixedGeneration,
-    WrongLocator,
 }
 
 struct CensusFixture;
@@ -158,13 +171,7 @@ fn procedure_id(number: u8) -> Uuid {
     Uuid::from_u128(0x019f_0000_0000_7000_8000_0000_0000_0000 + u128::from(number))
 }
 
-fn seed_procedure(
-    h: &mut a2_fixture::Handle,
-    workspace: Uuid,
-    number: u8,
-    procedure: &str,
-    locator_number: u8,
-) {
+fn seed_procedure(h: &mut a2_fixture::Handle, workspace: Uuid, number: u8, procedure: &str) {
     let id = procedure_id(number);
     let evidence = h.evidence(workspace, procedure);
     let content = json!({
@@ -172,7 +179,7 @@ fn seed_procedure(
         "key_claim": procedure,
         "evidence_excerpt": procedure,
         "source_revision": format!("synthetic-r1:q01-target-{number:02}"),
-        "source_locator": format!("fixture://synthetic-r1:q01-target-{locator_number:02}"),
+        "source_locator": format!("fixture://synthetic-r1:q01-target-{number:02}"),
     });
     // dep: PostgreSQL(owner) — write the synthetic procedure and its PRIMARY link atomically
     let mut txn = h.admin.transaction().expect("Q04 fixture transaction");
@@ -222,9 +229,8 @@ fn check_q04_stream(
     h: &a2_fixture::Handle,
     stream: &str,
     workspace: Uuid,
-    expected: &[CensusObject],
     fault: CensusFault,
-) {
+) -> Vec<CensusObject> {
     let deps = h.deps(workspace, h.transport.clone());
     let family: &StreamFamily = &deps.family;
     let auth = h.scope(workspace);
@@ -296,17 +302,12 @@ fn check_q04_stream(
         })
         .collect();
     actual.sort_unstable();
-    assert_eq!(
-        actual,
-        expected,
-        "Q04 {stream}: authorized id/revision/locator census, read={} expected={}",
-        actual.len(),
-        expected.len()
-    );
     println!("Q04 {stream} {workspace} {serving}: {actual:?}");
+    actual
 }
 
-fn q04_census(name: &str, streams: &[(&str, u8)], fault: CensusFault) {
+fn q04_census(name: &str, streams: &[&str], fault: CensusFault) {
+    let census = q04_expected_census();
     run_db_fixture::<CensusFixture, _>(name, |mut h| {
         // dep: PostgreSQL(owner) — seed the non-reader's private object owner
         let other_user: Uuid = h
@@ -318,18 +319,9 @@ fn q04_census(name: &str, streams: &[(&str, u8)], fault: CensusFault) {
             .expect("seed an unauthorized reader's private object owner")
             .get(0);
         let mut prepared = Vec::new();
-        for &(stream, first) in streams {
+        for &stream in streams {
             let workspace = h.workspace();
-            let expected: Vec<_> = (first..first + 4)
-                .map(|number| {
-                    let revision = format!("synthetic-r1:q01-target-{number:02}");
-                    CensusObject {
-                        id: procedure_id(number),
-                        locator: format!("fixture://{revision}"),
-                        revision,
-                    }
-                })
-                .collect();
+            let expected = &census[stream];
             let project = stream.strip_suffix(":seed").expect("Q01 stream key");
             let group = Q04_SNAPSHOT_PROJECTS
                 .iter()
@@ -337,12 +329,7 @@ fn q04_census(name: &str, streams: &[(&str, u8)], fault: CensusFault) {
                 .expect("project in Q01 source snapshot");
             for (index, procedure) in Q04_PROCEDURES.iter().enumerate().skip(group * 4).take(4) {
                 let number = u8::try_from(index + 1).expect("Q01 anchor number");
-                let locator_number = if fault == CensusFault::WrongLocator && index == group * 4 {
-                    number + 1
-                } else {
-                    number
-                };
-                seed_procedure(&mut h, workspace, number, procedure, locator_number);
+                seed_procedure(&mut h, workspace, number, procedure);
             }
             let excluded = h.evidence(workspace, "Q04 private decoy");
             let excluded_id = h.memory(
@@ -375,9 +362,17 @@ fn q04_census(name: &str, streams: &[(&str, u8)], fault: CensusFault) {
             }
             prepared.push((stream, workspace, expected));
         }
-        for (stream, workspace, expected) in prepared {
-            check_q04_stream(&h, stream, workspace, &expected, fault);
-        }
+        let mismatches: Vec<_> = prepared
+            .into_iter()
+            .filter_map(|(stream, workspace, expected)| {
+                let actual = check_q04_stream(&h, stream, workspace, fault);
+                (actual != expected.as_slice()).then_some((stream, actual, expected))
+            })
+            .collect();
+        assert!(
+            mismatches.is_empty(),
+            "Q04 authorized id/revision/locator census (stream, actual, expected): {mismatches:?}"
+        );
     });
 }
 
