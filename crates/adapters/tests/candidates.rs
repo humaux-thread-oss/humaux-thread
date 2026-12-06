@@ -1,16 +1,18 @@
 //! `adapters::tests::candidates` — G-M15-1/G-M15-2 selection, manifest CAS and isolation through role_gateway.
-//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-projection, humaux-testkit, postgres, serde_json, sha2, uuid]; services=[PostgreSQL(owner) r=[control.audit_events, control.quota_windows, control.usage_reservations, ops.outbox, private.memory_evidence, projection.stream_log] w=[private.events], PostgreSQL(role_gateway) r=[control.audit_events, private.events, private.memory_evidence, private.curation_candidates, private.curation_candidate_targets, private.memory_records, ops.memory_lifecycle_events, control.confirm_tokens] w=[private.memory_records] x=[ops.append_memory_lifecycle, private.curation_transition_allowed]]; env=[]; modules=[adapters::candidate_repo, adapters::confirm_token_repo, adapters::postgres, adapters::read_materialize, adapters::tests::support::operation_receipt_fixture, application::curation, application::lifecycle_execution, application::recall_read, domain::audit, domain::authority, domain::confirm, domain::error, domain::identity, domain::ids, domain::knowledge, humaux-testkit, projection::serving]
+//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-projection, humaux-testkit, postgres, serde_json, sha2, sqlx, uuid]; services=[PostgreSQL(owner) r=[control.audit_events, control.quota_windows, control.usage_reservations, ops.outbox, private.memory_evidence, projection.stream_log] w=[private.events], PostgreSQL(role_gateway) r=[control.audit_events, private.events, private.memory_evidence, private.curation_candidates, private.curation_candidate_targets, private.memory_records, ops.memory_lifecycle_events, control.confirm_tokens] w=[private.memory_records] x=[ops.append_memory_lifecycle, private.curation_transition_allowed]]; env=[]; modules=[adapters::candidate_repo, adapters::confirm_token_repo, adapters::postgres, adapters::tests::support::operation_receipt_fixture, application::curation, application::lifecycle_execution, application::recall_read, domain::audit, domain::authority, domain::confirm, domain::error, domain::identity, domain::ids, domain::knowledge, humaux-testkit, projection::serving]
 //! Called-by: [cargo-test]
 //! Invariants: [exact counts and sets; owner only seeds fixture data; operations and observations use gateway login]
 //! Spec: Baseline §6.1.4; §11.6; §78.2; §79.2; ADR-0113
 
-use std::time::{Duration, SystemTime};
+use std::{
+    collections::BTreeMap,
+    time::{Duration, SystemTime},
+};
 
 use humaux_adapters::{
     candidate_repo::{self, CandidateFailure, Proposal, TargetRevision},
     confirm_token_repo,
     postgres::commercial_write_quota,
-    read_materialize::materialize_final_bodies,
 };
 use humaux_application::{
     curation::FrozenSelection,
@@ -18,7 +20,7 @@ use humaux_application::{
         LifecycleAudit, LifecycleConfirmation, LifecycleStream, SupersedeOutcome, SupersedeRequest,
         curation_supersede_sha256,
     },
-    recall_read::MaterializedItem,
+    recall_read::{MaterializedItem, MemoryEnumerationParams, materialize_memory_enumeration},
 };
 use humaux_domain::{
     audit::{AuditEvent, AuditEventId, AuditMetadata, McpAuditAction},
@@ -26,13 +28,14 @@ use humaux_domain::{
     confirm::{DestructiveOp, RISK_TAG_CONFIRMATION_MINTED},
     error::ErrorCode,
     identity::{AuthorizationScope, BoundedSet, PrincipalId},
-    ids::{TenantId, UserId, WorkspaceId},
+    ids::{Scope, TenantId, UserId, WorkspaceId},
     knowledge::{CANDIDATE_TRANSITIONS, CandidateKind, CandidateState},
 };
 use humaux_projection::serving::StreamFamily;
 use humaux_testkit::run_db_fixture;
 use postgres::Transaction;
 use sha2::{Digest, Sha256};
+use sqlx::{Connection, PgConnection};
 use uuid::Uuid;
 
 #[allow(dead_code)]
@@ -82,13 +85,7 @@ fn seed_frozen_candidate(
     manifest: &[u8],
 ) -> (Uuid, TargetRevision) {
     let target = h.seed_workspace_visible_context_record().memory_id;
-    let proposal = Proposal {
-        payload_hash: Sha256::digest(manifest).into(),
-        ..proposal(vec![target])
-    };
-    let id =
-        h.rt.block_on(candidate_repo::propose(&h.runtime, admitted, &proposal))
-            .expect("propose frozen fixture");
+    let id = propose_frozen(h, admitted, vec![target], Sha256::digest(manifest).into());
     (
         id,
         TargetRevision {
@@ -97,6 +94,23 @@ fn seed_frozen_candidate(
             lifecycle_head: None,
         },
     )
+}
+
+fn propose_frozen(
+    h: &Handle,
+    admitted: &AuthorizationScope,
+    targets: Vec<Uuid>,
+    payload_hash: [u8; 32],
+) -> Uuid {
+    h.rt.block_on(candidate_repo::propose(
+        &h.runtime,
+        admitted,
+        &Proposal {
+            payload_hash,
+            ..proposal(targets)
+        },
+    ))
+    .expect("propose frozen fixture")
 }
 
 #[test]
@@ -194,7 +208,18 @@ fn d12_frozen_selection_leaves_formal_read_and_state_unchanged() {
     run_db_fixture::<Fixture, _>("d12_candidate_only", |mut h| {
         h.assert_gateway_login();
         let admitted = auth(&mut h);
-        let (id, target) = seed_frozen_candidate(&mut h, &admitted, MANIFEST);
+        let target = TargetRevision {
+            memory_id: h.seed_workspace_visible_context_record().memory_id,
+            status: AuthorityStatus::Active,
+            lifecycle_head: None,
+        };
+        let control = plain_memory(&mut h);
+        let before_propose = formal_memories(&h, &admitted, "D12 before propose");
+        assert_formal_ids(&before_propose, [target.memory_id, control]);
+        let mut client = h.gateway_client().expect("read through role_gateway");
+        assert_candidate_counts(&mut session(&mut client, &admitted, h.workspace_id), [0, 0]);
+
+        let id = propose_frozen(&h, &admitted, vec![target.memory_id], MANIFEST_SHA);
         let before = snapshot(&h, &admitted, id);
         let frozen = FrozenSelection::new(&admitted, id, vec![target], MANIFEST_SHA);
         let row =
@@ -207,29 +232,78 @@ fn d12_frozen_selection_leaves_formal_read_and_state_unchanged() {
         assert_eq!(row.targets, vec![target]);
         assert_eq!(row.payload_hash, MANIFEST_SHA);
         assert_eq!(snapshot(&h, &admitted, id), before);
-
-        let family = StreamFamily::new(
-            TenantId(h.tenant_id),
-            "workspace",
-            h.workspace_id,
-            DOMAIN,
-            PROJECTION_KIND,
+        assert_eq!(
+            formal_memories(&h, &admitted, "D12 after freeze"),
+            before_propose
         );
-        let bodies =
-            h.rt.block_on(materialize_final_bodies(
-                &h.runtime,
-                &admitted,
-                &family,
-                &family.with_version(PROJECTION_VERSION),
-                &[target.memory_id, id],
-                &[],
-            ))
-            .expect("formal recall materializer");
-        assert!(matches!(
-            bodies.items.as_slice(),
-            [MaterializedItem::Memory { memory_id, .. }] if *memory_id == target.memory_id
-        ));
     });
+}
+
+fn formal_memories(
+    h: &Handle,
+    admitted: &AuthorizationScope,
+    stage: &str,
+) -> Vec<MaterializedItem> {
+    let scope = Scope {
+        tenant_id: admitted.tenant_id(),
+        user_id: admitted.user_id(),
+        workspace_id: Some(WorkspaceId(h.workspace_id)),
+        repository_id: None,
+        task_id: None,
+        run_id: None,
+        agent_id: None,
+    };
+    let family = StreamFamily::new(
+        scope.tenant_id,
+        "workspace",
+        h.workspace_id,
+        DOMAIN,
+        PROJECTION_KIND,
+    );
+    let page =
+        h.rt.block_on(materialize_memory_enumeration(
+            &h.runtime,
+            admitted,
+            &scope,
+            &family,
+            &family.with_version(PROJECTION_VERSION),
+            MemoryEnumerationParams {
+                cursor: None,
+                page_size: 10,
+                ttl: Duration::from_secs(60),
+                manifest_cap: 10,
+                mac_key: Uuid::new_v4().as_bytes(),
+                subject_id: None,
+            },
+        ))
+        .unwrap_or_else(|error| panic!("{stage}: formal memory.enumerate: {error:?}"));
+    assert_eq!(page.next_cursor, None, "{stage}: fixture fits one page");
+    let total = page
+        .census
+        .as_ref()
+        .and_then(|c| c.census.enumeration())
+        .map(|c| c.total());
+    let items = page.memory.bodies.items;
+    assert_eq!(
+        total,
+        Some(items.len() as u64),
+        "{stage}: exact authorized census"
+    );
+    println!("{stage}: total={total:?}, items={items:?}");
+    items
+}
+
+fn assert_formal_ids<const N: usize>(items: &[MaterializedItem], mut expected: [Uuid; N]) {
+    let mut actual: Vec<_> = items
+        .iter()
+        .map(|item| match item {
+            MaterializedItem::Memory { memory_id, .. } => *memory_id,
+            other => panic!("unexpected formal item: {other:?}"),
+        })
+        .collect();
+    actual.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(actual, expected, "complete authorized Memory IDs");
 }
 
 fn session<'a>(
@@ -320,11 +394,25 @@ struct FrozenPair {
 
 impl FrozenPair {
     fn seed(h: &mut Handle) -> Self {
+        let (scope, target, successor) = Self::seed_operands(h);
+        Self::propose(h, scope, target, successor)
+    }
+
+    fn seed_operands(h: &mut Handle) -> (AuthorizationScope, MemoryId, MemoryId) {
         h.assert_gateway_login();
         h.seed_current_entitlement_and_window(20);
         let scope = auth(h);
         let target = MemoryId(plain_memory(h));
         let successor = MemoryId(plain_memory(h));
+        (scope, target, successor)
+    }
+
+    fn propose(
+        h: &Handle,
+        scope: AuthorizationScope,
+        target: MemoryId,
+        successor: MemoryId,
+    ) -> Self {
         let manifest = Sha256::digest(
             [
                 target.0.as_bytes().as_slice(),
@@ -333,16 +421,7 @@ impl FrozenPair {
             .concat(),
         )
         .into();
-        let id =
-            h.rt.block_on(candidate_repo::propose(
-                &h.runtime,
-                &scope,
-                &Proposal {
-                    payload_hash: manifest,
-                    ..proposal(vec![target.0, successor.0])
-                },
-            ))
-            .expect("propose the exact pair");
+        let id = propose_frozen(h, &scope, vec![target.0, successor.0], manifest);
         Self {
             scope,
             id,
@@ -461,19 +540,22 @@ impl FrozenPair {
         h: &Handle,
         command: SupersedeRequest,
     ) -> Result<SupersedeOutcome, CandidateFailure> {
+        h.rt.block_on(candidate_repo::supersede_frozen(
+            &h.runtime,
+            commercial_write_quota(),
+            &self.scope,
+            &self.frozen(),
+            command,
+        ))
+    }
+
+    fn frozen(&self) -> FrozenSelection<'_> {
         let targets = [self.target, self.successor].map(|operand| TargetRevision {
             memory_id: operand.0,
             status: AuthorityStatus::Active,
             lifecycle_head: None,
         });
-        let frozen = FrozenSelection::new(&self.scope, self.id, targets.into(), self.manifest);
-        h.rt.block_on(candidate_repo::supersede_frozen(
-            &h.runtime,
-            commercial_write_quota(),
-            &self.scope,
-            &frozen,
-            command,
-        ))
+        FrozenSelection::new(&self.scope, self.id, targets.into(), self.manifest)
     }
 
     fn state(&self, h: &Handle) -> (String, String) {
@@ -506,7 +588,8 @@ impl FrozenPair {
 #[test]
 fn d13_m07_reads_same_audit_state_and_original() {
     run_db_fixture::<Fixture, _>("d13_commit", |mut h| {
-        let pair = FrozenPair::seed(&mut h);
+        let (scope, target, successor) = FrozenPair::seed_operands(&mut h);
+        let control = plain_memory(&mut h);
         let original = "synthetic original\nwith an exact second line";
         let evidence: Uuid = h
             .admin
@@ -514,10 +597,33 @@ fn d13_m07_reads_same_audit_state_and_original() {
                 "INSERT INTO private.events (event_id,event_kind,payload)
              SELECT evidence_id,'USER_MESSAGE',jsonb_build_object('content',$2::text)
              FROM private.memory_evidence WHERE memory_id=$1 AND role='PRIMARY' RETURNING event_id",
-                &[&pair.target.0, &original],
+                &[&target.0, &original],
             )
             .expect("owner seeds the original event body")
             .get(0);
+        let before_propose = formal_memories(&h, &scope, "D13 before propose");
+        assert_formal_ids(&before_propose, [target.0, successor.0, control]);
+        let mut client = h.gateway_client().expect("read through role_gateway");
+        assert_candidate_counts(&mut session(&mut client, &scope, h.workspace_id), [0, 0]);
+
+        let pair = FrozenPair::propose(&h, scope, target, successor);
+        let selected =
+            h.rt.block_on(candidate_repo::select_frozen(
+                &h.runtime,
+                &pair.scope,
+                &pair.frozen(),
+            ))
+            .expect("select the actual frozen pair");
+        assert_eq!(
+            (selected.candidate_id, selected.state),
+            (pair.id, CandidateState::Proposed)
+        );
+        assert_eq!(pair.state(&h), ("active".into(), "PROPOSED".into()));
+        assert_eq!(
+            formal_memories(&h, &pair.scope, "D13 after freeze"),
+            before_propose
+        );
+
         let (claim, _) = pair.approve_pair(&h);
         let command = pair.command(&h, claim);
         let audit_id = command.finished_audit.event_id;
@@ -553,25 +659,13 @@ fn d13_m07_reads_same_audit_state_and_original() {
         assert_eq!(row.get::<_, Uuid>(3), evidence);
         assert_eq!(row.get::<_, String>(4), original);
 
-        let family = StreamFamily::new(
-            TenantId(h.tenant_id),
-            "workspace",
-            h.workspace_id,
-            DOMAIN,
-            PROJECTION_KIND,
-        );
-        let bodies =
-            h.rt.block_on(materialize_final_bodies(
-                &h.runtime,
-                &pair.scope,
-                &family,
-                &family.with_version(PROJECTION_VERSION),
-                &[pair.target.0, pair.successor.0, pair.id],
-                &[],
-            ))
-            .expect("formal recall materializer");
-        assert!(
-            matches!(bodies.items.as_slice(), [MaterializedItem::Memory { memory_id, .. }] if *memory_id == pair.successor.0)
+        let after_commit = formal_memories(&h, &pair.scope, "D13 after commit");
+        assert_formal_ids(&after_commit, [pair.successor.0, control]);
+        let mut expected = before_propose;
+        expected.retain(|item| !matches!(item, MaterializedItem::Memory { memory_id, .. } if *memory_id == pair.target.0));
+        assert_eq!(
+            after_commit, expected,
+            "D13 only supersession changes the formal set"
         );
     });
 }
@@ -689,12 +783,17 @@ fn d13_audit_failure_rolls_back_then_replay_leaves_no_residue() {
     run_db_fixture::<Fixture, _>("d13_atomic_commit", |mut h| {
         let pair = FrozenPair::seed(&mut h);
         let (claim, mint_audit_id) = pair.approve_pair(&h);
+        let (other_claim, _) = pair.approve_pair(&h);
         let mut command = pair.command(&h, claim);
         let nonce = command.claim.nonce_sha256;
         let digest = command.claim.request_sha256;
         let audit_id = command.finished_audit.event_id;
         command.finished_audit.event_id = mint_audit_id;
         let before = pair.durable_rows(&mut h);
+        let before_tokens = token_rows(&h, &pair.scope);
+        assert_eq!(before_tokens.len(), 2);
+        assert_eq!(before_tokens[&nonce].0, None);
+        assert_eq!(before_tokens[&other_claim.nonce_sha256].0, None);
         let result = pair.execute(&h, command);
         assert_eq!(
             pair.state(&h),
@@ -709,6 +808,11 @@ fn d13_audit_failure_rolls_back_then_replay_leaves_no_residue() {
             })
         );
         assert_eq!(pair.durable_rows(&mut h), before);
+        assert_eq!(
+            token_rows(&h, &pair.scope),
+            before_tokens,
+            "D13 audit rollback restores the original nonce"
+        );
 
         let same_token = || LifecycleConfirmation {
             op: SUPERSEDE,
@@ -724,6 +828,30 @@ fn d13_audit_failure_rolls_back_then_replay_leaves_no_residue() {
         let committed = pair.durable_rows(&mut h);
         assert_eq!(committed.1.consumed_tokens, before.1.consumed_tokens + 1);
         assert_eq!(committed.1.lifecycle_events, before.1.lifecycle_events + 1);
+        assert_eq!(pair.state(&h), ("superseded".into(), "ACCEPTED".into()));
+        let committed_tokens = token_rows(&h, &pair.scope);
+        assert!(
+            committed_tokens[&nonce].0.is_some(),
+            "D13 committed nonce has consumed_at"
+        );
+        let mut expected_tokens = before_tokens;
+        expected_tokens
+            .get_mut(&nonce)
+            .expect("original nonce")
+            .0
+            .clone_from(&committed_tokens[&nonce].0);
+        assert_eq!(
+            committed_tokens, expected_tokens,
+            "only the original nonce's consumed_at changes"
+        );
+
+        assert_direct_nonce_conflict(&h, &pair.scope, &same_token());
+        assert_eq!(token_rows(&h, &pair.scope), committed_tokens);
+        assert_eq!(pair.durable_rows(&mut h), committed);
+        println!(
+            "D13 nonce: two unconsumed before execution and after audit rollback; only original consumed on commit; direct retry Conflict, transaction usable, zero writes"
+        );
+
         let replay = pair.execute(&h, pair.command(&h, same_token()));
         assert_eq!(
             replay,
@@ -734,6 +862,72 @@ fn d13_audit_failure_rolls_back_then_replay_leaves_no_residue() {
         );
         assert_eq!(pair.durable_rows(&mut h), committed);
     });
+}
+
+fn assert_direct_nonce_conflict(
+    h: &Handle,
+    scope: &AuthorizationScope,
+    claim: &LifecycleConfirmation,
+) {
+    h.rt.block_on(async {
+        let mut connection = PgConnection::connect(&h.gateway_application_dsn("p2_r160_nonce"))
+            .await
+            .expect("connect actual gateway login");
+        let mut txn = connection
+            .begin()
+            .await
+            .expect("begin direct consume transaction");
+        let result = confirm_token_repo::consume_in_txn(
+            &mut txn,
+            scope,
+            &confirm_token_repo::ConfirmationClaim {
+                op: claim.op,
+                target_id: claim.target_id,
+                successor_id: claim.successor_id,
+                nonce_sha256: claim.nonce_sha256,
+                request_sha256: claim.request_sha256,
+            },
+        )
+        .await;
+        // ADR-0018: the owner trigger also maps to Conflict, but its SQL error aborts the transaction.
+        let transaction_usable = matches!(
+            sqlx::query_scalar::<_, bool>("SELECT true")
+                .fetch_one(&mut *txn)
+                .await,
+            Ok(true)
+        );
+        assert_eq!(
+            (result, transaction_usable),
+            (Err(ErrorCode::Conflict), true),
+            "D13 token retry must conflict without aborting the gateway transaction"
+        );
+        txn.commit().await.expect("commit the zero-write retry");
+    });
+}
+
+fn token_rows(
+    h: &Handle,
+    scope: &AuthorizationScope,
+) -> BTreeMap<[u8; 32], (Option<String>, serde_json::Value)> {
+    let mut client = h
+        .gateway_client()
+        .expect("read token rows through role_gateway");
+    let mut txn = session(&mut client, scope, h.workspace_id);
+    txn.query(
+        "SELECT nonce_sha256, consumed_at::text, to_jsonb(t) - 'consumed_at'
+         FROM control.confirm_tokens t WHERE tenant_id=$1",
+        &[&h.tenant_id],
+    )
+    .expect("read the full token rows")
+    .into_iter()
+    .map(|row| {
+        let nonce: Vec<u8> = row.get(0);
+        (
+            nonce.try_into().expect("32-byte nonce hash"),
+            (row.get(1), row.get(2)),
+        )
+    })
+    .collect()
 }
 
 fn stale(reason: &'static str) -> Result<CandidateState, CandidateFailure> {
