@@ -196,7 +196,7 @@ async fn insert_job_idempotent(
 ) -> Result<EnqueueOutcome, SchedulerError> {
     let row = sqlx::query(
         "INSERT INTO ops.jobs (tenant_id, job_type, idempotency_key, payload) \
-         VALUES ($1, $2, $3, $4) \
+         VALUES ($1, $2, $3 || chr(58) || uuidv7()::text, $4) \
          ON CONFLICT (idempotency_key) DO NOTHING \
          RETURNING job_id",
     )

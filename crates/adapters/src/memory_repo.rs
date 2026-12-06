@@ -475,7 +475,7 @@ impl GroundingCensus {
         }
         if matches!(
             state,
-            GroundingStateKind::RecheckRequired | GroundingStateKind::Unresolved
+            GroundingStateKind::Unresolved
         ) {
             let versions: Vec<_> = outcomes
                 .iter()
