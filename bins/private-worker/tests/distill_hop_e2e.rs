@@ -4398,6 +4398,27 @@ fn d01_run(
     );
     assert_fingerprint_recomputes(&mut f, evidence);
 
+    let send = sent.lock().expect("sent")[0].clone();
+    let snapshot = d01_receipt(&mut f, evidence, job, commit_seq, &send);
+    let rerun = run_pass(rt, &f, &provider, "d01-rerun");
+    assert_eq!((rerun.claimed, rerun.completed, rerun.memories), (0, 0, 0));
+    assert_eq!(sent.lock().expect("sent").len(), 1);
+    assert_eq!(job_state(&mut f, evidence), terminal);
+    assert_eq!(outbox_lease(&mut f, evidence), ("DONE".to_owned(), None));
+    assert_eq!(d01_counts(&mut f), [1, 1, 1, 1, 1, 0, 0, 0]);
+    println!(
+        "D01S rollback={rollback} evidence={evidence} job={terminal:?} outbox=DONE rerun_sends=0 snapshot={snapshot}"
+    );
+    snapshot
+}
+
+fn d01_receipt(
+    f: &mut Fixture,
+    evidence: Uuid,
+    job: Uuid,
+    commit_seq: i64,
+    send: &ScriptedSend,
+) -> Json {
     let receipt = f.admin.query_one(
         "SELECT jsonb_build_object( \
              'input', jsonb_build_array(e.reasoning_domain_id, encode(e.payload_sha256,'hex'), e.occurred_at, \
@@ -4418,13 +4439,12 @@ fn d01_run(
          JOIN ops.model_call_ledger l ON l.tenant_id=c.tenant_id AND l.model_call_id=c.model_call_id \
          JOIN ops.data_disclosures d ON d.tenant_id=l.tenant_id AND d.model_call_id=l.model_call_id \
          WHERE e.evidence_id=$1 AND r.completed_at IS NOT NULL AND d.finalized_at IS NOT NULL",
-        &[&evidence,&job],
+        &[&evidence, &job],
     ).expect("one completed Evidence→Memory→call receipt");
     let mut snapshot: Json = receipt.get(0);
     let disclosure_hash: String = receipt.get(1);
     let source_hash: String = receipt.get(2);
     assert_eq!(receipt.get::<_, i64>(3), commit_seq);
-    let send = sent.lock().expect("sent")[0].clone();
     assert_eq!(send.url, MINIMAX_CHAT_URL);
     assert_eq!(send.request_sha256, disclosure_hash);
     assert_eq!(send.status, Some(200));
@@ -4455,14 +4475,8 @@ fn d01_run(
     );
     snapshot["request_sha256"] = disclosure_hash.into();
     snapshot["reply_sha256"] = hex::encode(Sha256::digest(TOOL_CHANNEL_CONTENT_ANSWER)).into();
-    let rerun = run_pass(rt, &f, &provider, "d01-rerun");
-    assert_eq!((rerun.claimed, rerun.completed, rerun.memories), (0, 0, 0));
-    assert_eq!(sent.lock().expect("sent").len(), 1);
-    assert_eq!(job_state(&mut f, evidence), terminal);
-    assert_eq!(outbox_lease(&mut f, evidence), ("DONE".to_owned(), None));
-    assert_eq!(d01_counts(&mut f), [1, 1, 1, 1, 1, 0, 0, 0]);
     println!(
-        "D01S rollback={rollback} evidence={evidence} context_snapshot_seq={commit_seq} source_hash={source_hash} job={terminal:?} outbox=DONE rerun_sends=0 snapshot={snapshot}"
+        "D01S evidence={evidence} context_snapshot_seq={commit_seq} source_hash={source_hash}"
     );
     snapshot
 }
