@@ -12823,6 +12823,7 @@ written by:
 - (no process): `adapters::tests::support::contribution_fixture`
 - (no process): `adapters::tests::support::g8031_snapshot_fixture`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
+- (no process): `adapters::tests::switch_user_private`
 - (no process): `adapters::tests::task_grant_contract`
 - (no process): `adapters::tests::visible_index_count`
 - (no process): `consolidation-worker::tests::consolidation_hop_e2e`
@@ -13120,6 +13121,7 @@ written by:
 - (no process): `adapters::tests::support::contribution_fixture`
 - (no process): `adapters::tests::support::g8031_snapshot_fixture`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
+- (no process): `adapters::tests::switch_user_private`
 - (no process): `adapters::tests::task_grant_contract`
 - (no process): `adapters::tests::visible_index_count`
 - (no process): `consolidation-worker::tests::consolidation_hop_e2e`
@@ -14555,6 +14557,7 @@ written by:
 - (no process): `adapters::tests::support::continuity_0137_fixture`
 - (no process): `adapters::tests::support::g8031_snapshot_fixture`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
+- (no process): `adapters::tests::switch_user_private`
 - (no process): `adapters::tests::visible_index_count`
 - (no process): `consolidation-worker::tests::consolidation_hop_e2e`
 - (no process): `consolidation-worker::tests::run_once_e2e`
@@ -17021,6 +17024,7 @@ modules naming it:
 - `adapters::tests::support::continuity_0137_fixture`
 - `adapters::tests::support::contribution_fixture`
 - `adapters::tests::support::private_route`
+- `adapters::tests::switch_user_private`
 - `tests`
 
 ### humaux-adapters → `humaux-projection` (normal)
@@ -17312,6 +17316,7 @@ modules naming it:
 - `adapters::tests::support::g8031_snapshot_fixture`
 - `adapters::tests::support::governance_ops`
 - `adapters::tests::support::operation_receipt_fixture`
+- `adapters::tests::switch_user_private`
 - `adapters::tests::visible_index_count`
 - `tests`
 
@@ -17678,6 +17683,7 @@ modules naming it:
 - `adapters::tests::projection_lag`
 - `adapters::tests::recall_envelope_g23`
 - `adapters::tests::support::a2_fixture`
+- `adapters::tests::switch_user_private`
 - `adapters::tests::visible_index_count`
 - `tests`
 
@@ -23604,10 +23610,12 @@ db-bound (default run): yes
 services (computed):
 - PostgreSQL
 - Qdrant
+- subprocess
 
 default run:
 - PostgreSQL
 - Qdrant
+- subprocess
 
 ### `crates/adapters/tests/task_grant_contract.rs`
 db-bound (default run): yes

@@ -371,9 +371,24 @@ fn q05_census(h: &Handle, family: &StreamFamily, version: &str) {
             &hits,
         ))
         .expect("normal serving read");
-    let mut actual: Vec<_> = read
-        .bodies
-        .items
+    q05_assert_tuples(read.bodies.items, workspace, &serving);
+    let frontier =
+        h.rt.block_on(stream_repo::ledger_frontier(
+            &h.retrieval,
+            &family.with_version(&serving),
+        ))
+        .expect("read serving watermark")
+        .expect("serving checkpoint");
+    assert!(frontier.serving);
+    assert_eq!(
+        frontier.projection_hw, frontier.issued_hw,
+        "serving watermark aligned"
+    );
+    println!("Q05 serving frontier {serving}: {frontier:?}");
+}
+
+fn q05_assert_tuples(items: Vec<MaterializedItem>, workspace: Uuid, serving: &str) {
+    let mut actual: Vec<_> = items
         .into_iter()
         .map(|item| {
             let MaterializedItem::Memory { memory_id, content } = item else {
@@ -402,19 +417,6 @@ fn q05_census(h: &Handle, family: &StreamFamily, version: &str) {
         "Q05 exact authorized procedure census",
     );
     println!("Q05 census {workspace} {serving}: {actual:?}");
-    let frontier =
-        h.rt.block_on(stream_repo::ledger_frontier(
-            &h.retrieval,
-            &family.with_version(&serving),
-        ))
-        .expect("read serving watermark")
-        .expect("serving checkpoint");
-    assert!(frontier.serving);
-    assert_eq!(
-        frontier.projection_hw, frontier.issued_hw,
-        "serving watermark aligned"
-    );
-    println!("Q05 serving frontier {serving}: {frontier:?}");
 }
 
 fn q05_run(name: &str, scenario: impl FnOnce(&mut Handle, &StreamFamily, &[Uuid])) {
