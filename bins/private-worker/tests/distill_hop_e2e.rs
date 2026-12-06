@@ -3439,8 +3439,7 @@ impl<'a> D02Case<'a> {
         let mut config = dispatch_config("d02-single-route", 30.0);
         config.budget.window_seconds = 3600.0;
         let initial_budget = d02_budget_used(fixture, config.budget.window_seconds);
-        let initial_ledger =
-            usize::try_from(observe(fixture, evidence).ledger.rows).expect("ledger count");
+        let initial_ledger = usize::try_from(distill_ledger_count(fixture)).expect("ledger count");
         Self {
             fixture,
             rt,
@@ -3503,7 +3502,14 @@ impl<'a> D02Case<'a> {
             job: job_state(f, self.evidence),
             outbox: outbox_lease(f, self.evidence),
             retry_at: job_retry_epoch(f, self.job),
-            memories: observe(f, self.evidence).memories,
+            memories: f
+                .admin
+                .query_one(
+                    "SELECT count(*) FROM private.memory_evidence WHERE evidence_id = $1",
+                    &[&self.evidence],
+                )
+                .expect("D02 memory count")
+                .get(0),
             sends,
             budget_used: d02_budget_used(f, self.config.budget.window_seconds),
             ledger: ledger
@@ -3615,7 +3621,7 @@ fn d02_waiting_key(f: &mut Fixture, rt: &tokio::runtime::Runtime) {
     );
     let (prior, _) = case.pass("earlier-transient");
     assert_eq!(prior.job.1, 1);
-    case.assert_calls(&prior, &[408], &[(Some(1), Some("RETRY_WAIT"))], 0);
+    case.assert_calls(&prior, &[408], &[(Some(1), Some("PROVIDER_ERROR"))], 0);
     case.due();
     let before = database_epoch(case.fixture);
     let (parked, report) = case.pass("key-rejected");
@@ -3632,8 +3638,8 @@ fn d02_waiting_key(f: &mut Fixture, rt: &tokio::runtime::Runtime) {
     let after = database_epoch(case.fixture);
     assert!((before + 600.0..=after + 600.0).contains(&parked.retry_at));
     let failures = [
-        (Some(1), Some("RETRY_WAIT")),
-        (Some(2), Some("WAITING_KEY")),
+        (Some(1), Some("PROVIDER_ERROR")),
+        (Some(2), Some("PROVIDER_ERROR")),
     ];
     case.assert_calls(&parked, &[408, 401], &failures, 0);
     case.assert_idle(&parked);
@@ -3717,7 +3723,10 @@ fn d02_transient(f: &mut Fixture, rt: &tokio::runtime::Runtime, status: u16) {
     );
     assert_eq!(last.outbox, ("FAILED".to_owned(), None));
     assert_eq!(last.retry_at, due);
-    let calls = [(Some(1), Some("RETRY_WAIT")), (Some(2), Some("RETRY_WAIT"))];
+    let calls = [
+        (Some(1), Some("PROVIDER_ERROR")),
+        (Some(2), Some("PROVIDER_ERROR")),
+    ];
     case.assert_calls(&first, &[status], &calls[..1], 0);
     case.assert_calls(&last, &[status, status], &calls, 0);
     case.assert_idle(&last);
@@ -3754,7 +3763,7 @@ fn d02_schema(f: &mut Fixture, rt: &tokio::runtime::Runtime) {
     case.assert_calls(
         &dead,
         &[200, 200],
-        &[(Some(1), None), (Some(2), Some("FAILED_OUTPUT_SCHEMA"))],
+        &[(Some(1), None), (Some(2), Some("PROVIDER_ERROR"))],
         0,
     );
     case.assert_idle(&dead);
@@ -3772,7 +3781,7 @@ fn d02_budget(f: &mut Fixture, rt: &tokio::runtime::Runtime) {
     );
     case.config.budget.max_calls = i32::try_from(case.initial_budget + 1).expect("fixture budget");
     let (spent, _) = case.pass("last-available-call");
-    let transient = (Some(1), Some("RETRY_WAIT"));
+    let transient = (Some(1), Some("PROVIDER_ERROR"));
     case.assert_calls(&spent, &[408], &[transient], 0);
     case.due();
     let (denied, report) = case.pass("budget-refused");
@@ -4329,7 +4338,7 @@ fn d03_assert_claimed_revocation(f: &mut Fixture, revoke_profile: bool) {
         .expect("job due");
     assert_eq!(claim.job_id, job);
     assert_eq!(job_state(f, evidence).0, "PROCESSING");
-    let before = d03_ledger_count(f);
+    let before = distill_ledger_count(f);
     let (case, refusal) = if revoke_profile {
         d03_profile_enabled(f, false);
         (
@@ -4360,7 +4369,7 @@ fn d03_assert_claimed_revocation(f: &mut Fixture, revoke_profile: bool) {
         .expect("settle claimed work");
     let delta = (
         sent.lock().expect("sent").len(),
-        d03_ledger_count(f) - before,
+        distill_ledger_count(f) - before,
     );
     assert_eq!(
         delta,
@@ -4376,7 +4385,7 @@ fn d03_assert_claimed_revocation(f: &mut Fixture, revoke_profile: bool) {
     );
 }
 
-fn d03_ledger_count(f: &mut Fixture) -> i64 {
+fn distill_ledger_count(f: &mut Fixture) -> i64 {
     f.admin
         .query_one(
             "SELECT count(*) FROM ops.model_call_ledger WHERE tenant_id = $1",
