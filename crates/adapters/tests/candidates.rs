@@ -1,5 +1,5 @@
 //! `adapters::tests::candidates` — G-M15-1/G-M15-2 selection, manifest CAS and isolation through role_gateway.
-//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-projection, humaux-testkit, postgres, serde_json, sha2, uuid]; services=[PostgreSQL(owner) r=[control.audit_events, control.quota_windows, control.usage_reservations, ops.outbox, private.memory_evidence, projection.stream_log] w=[private.events], PostgreSQL(role_gateway) r=[control.audit_events, private.events, private.memory_evidence, private.curation_candidates, private.curation_candidate_targets, private.memory_records, ops.memory_lifecycle_events, control.confirm_tokens] w=[private.memory_records] x=[ops.append_memory_lifecycle, private.curation_transition_allowed]]; env=[]; modules=[adapters::candidate_repo, adapters::confirm_token_repo, adapters::postgres, adapters::read_materialize, adapters::tests::support::governance_ops, adapters::tests::support::operation_receipt_fixture, application::curation, application::lifecycle_execution, application::recall_read, domain::audit, domain::authority, domain::confirm, domain::error, domain::identity, domain::ids, domain::knowledge, humaux-testkit, projection::serving]
+//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-projection, humaux-testkit, postgres, serde_json, sha2, uuid]; services=[PostgreSQL(owner) r=[control.audit_events, control.quota_windows, control.usage_reservations, ops.outbox, private.memory_evidence, projection.stream_log] w=[private.events], PostgreSQL(role_gateway) r=[control.audit_events, private.events, private.memory_evidence, private.curation_candidates, private.curation_candidate_targets, private.memory_records, ops.memory_lifecycle_events, control.confirm_tokens] w=[private.memory_records] x=[ops.append_memory_lifecycle, private.curation_transition_allowed]]; env=[]; modules=[adapters::candidate_repo, adapters::confirm_token_repo, adapters::postgres, adapters::read_materialize, adapters::tests::support::operation_receipt_fixture, application::curation, application::lifecycle_execution, application::recall_read, domain::audit, domain::authority, domain::confirm, domain::error, domain::identity, domain::ids, domain::knowledge, humaux-testkit, projection::serving]
 //! Called-by: [cargo-test]
 //! Invariants: [exact counts and sets; owner only seeds fixture data; operations and observations use gateway login]
 //! Spec: Baseline §6.1.4; §11.6; §78.2; §79.2; ADR-0113
@@ -21,9 +21,9 @@ use humaux_application::{
     recall_read::MaterializedItem,
 };
 use humaux_domain::{
-    audit::{AuditEventId, McpAuditAction},
+    audit::{AuditEvent, AuditEventId, AuditMetadata, McpAuditAction},
     authority::{AuthorityStatus, MemoryId},
-    confirm::DestructiveOp,
+    confirm::{DestructiveOp, RISK_TAG_CONFIRMATION_MINTED},
     error::ErrorCode,
     identity::{AuthorizationScope, BoundedSet, PrincipalId},
     ids::{TenantId, UserId, WorkspaceId},
@@ -35,9 +35,6 @@ use postgres::Transaction;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-#[allow(dead_code)]
-#[path = "support/governance_ops.rs"]
-mod governance_ops;
 #[allow(dead_code)]
 #[path = "support/operation_receipt_fixture.rs"]
 mod operation_receipt_fixture;
@@ -357,7 +354,25 @@ impl FrozenPair {
 
     fn approval(&self, h: &Handle, digest: Option<[u8; 32]>) -> (LifecycleConfirmation, Uuid) {
         let nonce_sha256 = Sha256::digest(Uuid::new_v4().as_bytes()).into();
-        let mint = governance_ops::audit(&self.scope, SUPERSEDE, Uuid::new_v4(), true);
+        let mint = AuditEvent {
+            event_id: AuditEventId::new(),
+            ts: SystemTime::now(),
+            tenant_id: self.scope.tenant_id(),
+            actor_type: "SERVICE_CREDENTIAL".into(),
+            actor_id: self.scope.principal().0.to_string(),
+            action: McpAuditAction::McpRequestFinished.as_str().into(),
+            resource_type: "MCP_OPERATION".into(),
+            resource_id: SUPERSEDE.operation_key().into(),
+            result: "OK".into(),
+            request_id: Uuid::new_v4().to_string(),
+            trace_id: String::new(),
+            client_ip: "127.0.0.1".into(),
+            user_agent_hash: String::new(),
+            risk_tags: vec![RISK_TAG_CONFIRMATION_MINTED.into()],
+            before_fingerprint: None,
+            after_fingerprint: None,
+            metadata: AuditMetadata::new(),
+        };
         h.rt.block_on(confirm_token_repo::mint_with_audit(
             &h.runtime,
             &self.scope,
@@ -399,7 +414,7 @@ impl FrozenPair {
         let request_id = Uuid::new_v4();
         SupersedeRequest {
             request_id,
-            request_fingerprint: governance_ops::fingerprint(),
+            request_fingerprint: format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple()),
             reservation_ttl: Duration::from_secs(30),
             target: self.target,
             successor: self.successor,
