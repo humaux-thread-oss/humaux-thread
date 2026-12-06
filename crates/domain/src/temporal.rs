@@ -8,8 +8,6 @@
 
 use std::time::SystemTime;
 
-/// §9 makes the time fields crate-private so retrieval uses [`rank_time`] and [`visible_at`].
-///
 /// ```rust,compile_fail
 /// // §9: reading a `MemoryTimes` field from outside `humaux-domain` must not compile.
 /// let times = humaux_domain::temporal::MemoryTimes::new(

@@ -1400,8 +1400,8 @@ def h3c_positions(sites, rows):
         return [row["native"] for row in rows if row["kind"] == kind and row["spelling"] == spelling
                 and row["span"] == {"file": "bins/gateway/src/main.rs", "line": line, "column": column}
                 and not row["from_expansion"] and (row["selected"] or {}).get("path") == selected]
-    builds = startup("build", "method", 161, 33, "humaux_gateway::bootstrap::GatewayBootstrap::build")
-    listeners = startup("tokio::net::TcpListener::bind", "call", 184, 20, "tokio::net::TcpListener::bind")
+    builds = startup("build", "method", 116, 33, "humaux_gateway::bootstrap::GatewayBootstrap::build")
+    listeners = startup("tokio::net::TcpListener::bind", "call", 139, 20, "tokio::net::TcpListener::bind")
     install_checks["before_listener"] = (len(builds) == len(listeners) == 1 and
         builds[0][0] == listeners[0][0] and builds[0][88] == listeners[0][88] != "-"
         and int(builds[0][89]) < int(listeners[0][89]))

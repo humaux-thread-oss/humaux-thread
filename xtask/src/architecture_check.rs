@@ -6800,11 +6800,11 @@ fn direction_h3c_startup_facts(
         }
         let point = match (fields[5], fields[9], fields[19]) {
             (
-                "bins/gateway/src/main.rs:161:33",
+                "bins/gateway/src/main.rs:116:33",
                 "method",
                 "humaux_gateway::bootstrap::GatewayBootstrap::build",
             ) => "build",
-            ("bins/gateway/src/main.rs:184:20", "call", "tokio::net::TcpListener::bind") => {
+            ("bins/gateway/src/main.rs:139:20", "call", "tokio::net::TcpListener::bind") => {
                 "listener"
             }
             _ => continue,
