@@ -288,14 +288,14 @@ pub fn run(args: &[String]) -> i32 {
 mod tests {
     use super::*;
 
-    const KEY: &str = "private.synthetic_fixture.decorative";
-    const KEEP: &str = "| private.synthetic_fixture.decorative | keep | 2026-12-01 | 2026-12-06 | Derived at fixture activation |";
-    const EXPIRED: &str = "| private.synthetic_fixture.decorative | keep | 2026-12-01 | 2026-12-05 | Derived at fixture activation |";
+    const KEY: &str = "fixture.sample_table.decorative";
+    const KEEP: &str = "| fixture.sample_table.decorative | keep | 2026-12-01 | 2026-12-06 | Derived at fixture activation |";
+    const EXPIRED: &str = "| fixture.sample_table.decorative | keep | 2026-12-01 | 2026-12-05 | Derived at fixture activation |";
 
     fn fixture(total: i64, live: i64, verdict: &str, rows: &str) -> Report {
         let registry = format!("{HEADER}\n|---|---|---|---|---|\n{rows}");
         let observation = Observation {
-            table: "private.synthetic_fixture".into(),
+            table: "fixture.sample_table".into(),
             column: "decorative".into(),
             total,
             live,
