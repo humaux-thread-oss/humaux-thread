@@ -218,7 +218,7 @@ def v2_inventory(manifest, lock, baseline):
         inventory[key] = {
             **op,
             "confirmation": key if op["effect"] == "destructive" else None,
-            "meter": metadata,
+            "meter": {field: metadata[field] for field in ("operation_key", "feature_key", "meter_kind")},
             "gateway": "declared_only" if key in declared_only else "wired",
         }
     assert manifest["contract_version"] == "2" and len(tools) == 9 and len(inventory) == 55, "v2 9/55"
