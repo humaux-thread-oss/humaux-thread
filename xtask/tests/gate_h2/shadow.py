@@ -2434,6 +2434,85 @@ def required_w2():
         stream.write("verified=true\n")
 
 
+def active_adr_evidence(evidence):
+    def read(name):
+        value = (evidence / name).read_text().strip()
+        data = json.loads(value) if name.endswith(".json") else value
+        assert data, f"empty {name}"
+        return data
+
+    def phases(stem):
+        cold, warm = (read(f"{phase}-{stem}.json") for phase in ("cold", "warm"))
+        assert cold == warm, f"cold/warm {stem} evidence differs"
+        return warm
+
+    def w2():
+        bindings = read("w2-bindings.json")
+        assert set(bindings) == {"cold", "warm"} and bindings["cold"] == bindings["warm"], (
+            "W2 release bindings differ between cold and warm"
+        )
+        for edges in (bindings["warm"], read("w2-fixture-green.json")):
+            assert set(edges) == set(W2_BINDINGS) and all(len(rows) == 1 for rows in edges.values()), (
+                "W2 acceptance requires one compiler binding for each active edge"
+            )
+            assert all(all(row[key] for key in ("site", "owner", "target", "owner_id", "target_id"))
+                       for row, in edges.values()), "W2 binding lacks a native definition or source site"
+
+    def u2():
+        for phase in ("cold", "warm"):
+            coverage = read(f"{phase}-coverage.json")
+            assert coverage["planned"], f"empty {phase} release census"
+            coverage_check(coverage)
+        controls = read("production-controls.json")
+        assert real_controls([row for rows in controls.values() for row in rows]) == controls, (
+            "U2 production role controls differ from their compiler receipts"
+        )
+
+    def u3():
+        snapshot_check(phases("snapshot"))
+        read("proof-green.log")
+
+    def startup(stem, targets):
+        checks = phases(f"{stem}-checks")
+        assert checks.keys() == targets.keys() and all(
+            proof["chain"] and proof["application_port"] is True for proof in checks.values()
+        ), f"{stem} exact startup targets or application ports missing"
+        startup_registration_green(read(f"{stem}-registration-green.json"))
+
+    def h4():
+        methods = read("h4-methods-green.json")
+        assert methods.keys() == {"default", "generic", "override", "same-name"}, "H4 method cases missing"
+        for case in methods.values():
+            h4_method_checks(case)
+        h4_registration_green(read("h4-registration-green.json"))
+
+    bundles = {
+        "W2 injected reader and publisher": w2,
+        "U2 inbound and outbound callable roles": u2,
+        "U3 precise composition and outbound registrations": u3,
+        "H3C focused app ports and composition": lambda: h3c_requirements(phases("h3c-checks")),
+        "H3D gateway serve composition": lambda: startup("h3d", H3D_PORTS),
+        "H3E worker serve and distill composition": lambda: startup("h3e", H3E_TARGETS),
+        "H4 selected policy implementation": h4,
+    }
+    report = {}
+    for clause, check_bundle in bundles.items():
+        try:
+            check_bundle()
+        except (AssertionError, LookupError, OSError, TypeError, ValueError, AttributeError) as exc:
+            report[clause] = {"status": "fail", "reason": f"Invalid acceptance evidence: {exc}; "
+                              "recover the files from the same ADR-0139 H2 compiler shadow run"}
+        else:
+            report[clause] = {"status": "pass"}
+    for scope in ("full direction matrix for kernel and domain", "full application and port directions",
+                  "full projection and retrieval directions", "full technical support directions",
+                  "full protocol directions", "remaining inbound, outbound and composition paths",
+                  "H3C production PG 085–088", "H4 enforcement"):
+        report[scope] = {"status": "not_applicable", "state": "HOLD"}
+    return {"status": "fail" if any(item["status"] == "fail" for item in report.values()) else "pass",
+            "bundles": report}
+
+
 def main(evidence):
     assert os.environ.get("GITHUB_ACTIONS") == "true", "H2 requires its CI job"
     work = evidence.parent / "h2-work"
@@ -2555,6 +2634,7 @@ def main(evidence):
                      "registration_fixture": "h3e-registration-green.json"}
     report["i888"] = {key: native_observations["warm"][key] for key in ("before", "after")}
     report["i888"].update({"evidence": "i888-rust.json", "enforce": "HOLD", "new_allow": 0})
+    report["active_adr_evidence"] = active_adr_evidence(evidence)
     dump(evidence / "report.json", report)
     print(json.dumps(report, indent=2), flush=True)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
@@ -2588,6 +2668,8 @@ if __name__ == "__main__":
         i888_check(**json.load(sys.stdin))
     elif sys.argv[1] == "run-w2":
         required_w2()
+    elif sys.argv[1] == "audit-active":
+        print(json.dumps(active_adr_evidence(Path(sys.argv[2])), indent=2))
     else:
         assert sys.argv[1] == "run"
         main(Path(sys.argv[2]).resolve())

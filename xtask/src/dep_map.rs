@@ -1,7 +1,7 @@
 //! `xtask::dep_map` — `cargo xtask dep-map`: checks every module header, `// dep:` tag and Cargo `# why:` line against the code, and generates the three dependency maps plus the per-process env examples and the placeholder secret fixture (ADR-0066 D-T).
 //! Depends-on: crates=[humaux-maintenance, humaux-testkit, postgres, serde_json, toml]; services=[PostgreSQL(owner) r=[ops.schema_migrations], subprocess(docker), subprocess(git)];
 //!   env=[CARGO_MANIFEST_DIR, HUMAUX_TEST_PG_DSN]; modules=[humaux-testkit, maintenance::deploy_check, maintenance::rls_check]
-//! Called-by: [xtask::gate_truth, xtask::main]
+//! Called-by: [xtask::comment_check, xtask::gate_truth, xtask::main]
 //! Invariants: [reads the repo and the catalog only — the catalog inside a READ ONLY transaction that is rolled
 //!   back (`deploy-env` also runs the client-side `docker compose config`, which resolves no secret); HUMAUX_TEST_PG_DSN
 //!   unset or unreachable → exit 2 (db_objects.md cannot be checked, a skip is not a pass);
@@ -116,6 +116,7 @@ struct Comment {
     line: usize,
     kind: CommentKind,
     text: String,
+    bytes: std::ops::Range<usize>,
 }
 
 /// A string literal: `start` is the byte of its first token char (prefix included), `text`
@@ -224,6 +225,7 @@ fn lex(src: &str) -> Lexed {
                 line: line_of(i),
                 kind,
                 text: text.to_string(),
+                bytes: i..end,
             });
             blank(&mut m, i, end);
             i = end;
@@ -250,6 +252,7 @@ fn lex(src: &str) -> Lexed {
                 line: line_of(start),
                 kind: CommentKind::Block,
                 text: String::from_utf8_lossy(&b[start..i.min(b.len())]).into_owned(),
+                bytes: start..i.min(b.len()),
             });
             blank(&mut m, start, i);
             continue;
@@ -1596,6 +1599,73 @@ fn tags(text: &str, lex: &Lexed) -> Vec<Tag> {
             parsed: parse_tag(text.lines().nth(c.line - 1).unwrap_or("")),
         })
         .collect()
+}
+
+pub(crate) struct SourceComments {
+    pub(crate) ranges: Vec<(usize, std::ops::Range<usize>)>,
+    pub(crate) protected: Vec<(&'static str, String)>,
+}
+
+pub(crate) fn source_comments(source: &str) -> SourceComments {
+    let lex = lex(source);
+    let (header, _, _) = parse_header("", source);
+    let mut protected = Vec::new();
+    let mut preceding_field = false;
+    for (index, line) in source
+        .lines()
+        .skip(header.start_line.saturating_sub(1))
+        .map_while(|line| line.strip_prefix("//!"))
+        .enumerate()
+    {
+        if let Some(field) = FIELDS.into_iter().chain(["Box"]).find(|field| {
+            line.trim_start()
+                .strip_prefix(field)
+                .is_some_and(|v| v.starts_with(':'))
+        }) {
+            protected.push((field, line.trim().to_owned()));
+            preceding_field = true;
+        } else if index == 0 && !line.trim().is_empty() {
+            protected.push(("module title", line.trim().to_owned()));
+            preceding_field = true;
+        } else if preceding_field && line.starts_with("  ") && !line.trim().is_empty() {
+            if let Some((_, value)) = protected.last_mut() {
+                value.push(' ');
+                value.push_str(line.trim());
+            }
+        } else {
+            preceding_field = false;
+        }
+    }
+    if let Some((_, value)) = protected.iter_mut().find(|(name, _)| *name == "Invariants") {
+        let content = value.split_once(':').map_or("", |(_, body)| body.trim());
+        *value = if content.trim_matches(['[', ']', ' ']).is_empty() {
+            String::new()
+        } else {
+            String::from("present")
+        };
+    }
+    for comment in &lex.comments {
+        let text = comment.text.trim_start();
+        if comment.kind == CommentKind::Line && text.starts_with("dep:")
+            || matches!(comment.kind, CommentKind::Line | CommentKind::InnerDoc)
+                && text.starts_with("dep-map: allow ")
+        {
+            let name = if text.starts_with("dep:") {
+                "// dep:"
+            } else {
+                "dep-map exemption"
+            };
+            protected.push((name, text.trim_end().to_owned()));
+        }
+    }
+    SourceComments {
+        ranges: lex
+            .comments
+            .into_iter()
+            .map(|c| (c.line, c.bytes))
+            .collect(),
+        protected,
+    }
 }
 
 /// First line of the statement containing `line` (walk up while the previous code line

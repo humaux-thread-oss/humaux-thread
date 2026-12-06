@@ -5,49 +5,19 @@
 //! Called-by: [tests]
 //! Invariants: []
 //! Spec: §19; §3; §78.3; §19.1
-//!
-//! [`compute_cost`] is the one function that turns a measured/estimated usage
-//! snapshot plus a [`crate::pricing::PricingVersion`] into a cost number; every caller (the
-//! reserve-time estimate and the finalize-time actual in
-//! `crates/adapters/src/model_call_ledger.rs`) goes through it, so "estimated_cost" and
-//! "actual_cost" are never two different formulas that happen to agree by convention.
 
 use crate::pricing::PricingVersion;
 
-/// The subset of §19.1 ModelCallLedger's usage fields [`compute_cost`] needs. Used both for a
-/// pre-call *estimate* (reserve()) and the provider's actually-reported usage (finalize()) —
-/// same type, same formula, different numbers is exactly what "estimated vs actual" means
-/// here; there is no second `EstimatedUsage`/`ActualUsage` pair of types.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct UsageSnapshot {
-    /// §19 rerank formula: `query_tokens * document_count + sum(document_tokens)`; for a
-    /// single-input embedding call this is simply the input's own token count. Whichever
-    /// number is actually billed — not `input_tokens` when the two differ (§19.1 keeps both
-    /// as separate ModelCallLedger columns; only this one feeds cost).
+    /// §19.1 separates billable tokens from metered input because rerank bills the query once per document.
     pub billable_tokens: u64,
-    /// Generated/output tokens for a generative purpose (e.g. `query_rewrite`, widened onto
-    /// `model_call_ledger_purpose_known` by migrations/0094). Zero for a purely-embedding/
-    /// rerank call, which has no output-token dimension to bill. Feeds
-    /// `price.output_token_price` in [`compute_cost`] — a pricing row that sets that field
-    /// with this left at 0 legitimately bills 0 for the output component, same as any other
-    /// priced-but-unused dimension.
+    /// Generated output tokens are zero for embedding and rerank (§19.1).
     pub output_tokens: u64,
-    /// Whether this call used the provider's batch (discounted) price tier — §19's own
-    /// example: `text-embedding-v4 Batch ¥0.25` vs non-batch `¥0.5`.
     pub batch: bool,
 }
 
-/// §19 "费用计算：ModelCallLedger + PricingVersion". `price.input_token_price` and
-/// `price.output_token_price` are both per-1M-token rates (§19's own units — precondition on
-/// every `PricingVersion` this module is handed, not restated per call); `batch_discount`/
-/// `request_price`/`output_token_price` apply only when present — absent from `price` means
-/// "not part of this provider's price shape", not zero. `batch_discount` only ever discounts
-/// `input_token_price` (its own field doc): output tokens bill at the full
-/// `output_token_price` regardless of `usage.batch`, since §19 documents no batch tier for
-/// generative output pricing.
-///
-/// No literal price appears in this function's body (§19/§78.1 "价格禁止硬编码在 Rust") — every
-/// number that determines the result is a field read off `price`.
+/// §19 uses rates per million tokens and applies batch discounts only to input tokens.
 pub fn compute_cost(usage: &UsageSnapshot, price: &PricingVersion) -> f64 {
     let discount = if usage.batch {
         price.batch_discount.unwrap_or(0.0)
@@ -119,10 +89,6 @@ mod tests {
         assert_eq!(compute_cost(&batch, &p), 0.25);
     }
 
-    /// The major finding this fixes: `output_token_price` was a `PricingVersion` field
-    /// nothing in this function ever read, so a priced output-token dimension silently billed
-    /// 0 regardless of `usage.output_tokens`. Also pins that the batch discount — scoped to
-    /// `input_token_price` by its own field doc — never applies to the output-token term.
     #[test]
     fn output_token_price_bills_the_generated_tokens() {
         let p = PricingVersion {
@@ -137,7 +103,6 @@ mod tests {
         };
         assert_eq!(compute_cost(&usage, &p), 2.25);
 
-        // output_token_price absent from the pricing row ⇒ output tokens bill 0, not an error.
         let no_output_price = price(0.5);
         let same_usage = UsageSnapshot {
             billable_tokens: 0,
@@ -161,9 +126,6 @@ mod tests {
         assert_eq!(compute_cost(&usage, &p), 0.01);
     }
 
-    /// Estimated vs actual: the same `compute_cost` formula fed a smaller pre-call estimate
-    /// and a larger post-call actual usage produces two different, individually correct
-    /// numbers — not two different code paths.
     #[test]
     fn estimated_and_actual_usage_produce_independently_correct_costs() {
         let p = price(0.5);
@@ -182,12 +144,6 @@ mod tests {
         assert_ne!(compute_cost(&estimated, &p), compute_cost(&actual, &p));
     }
 
-    /// §19 core acceptance (paired with `pricing::resolve`'s own test of the same property):
-    /// once a `PricingVersion` is resolved for a historical call, feeding it the same usage
-    /// always yields the same cost — recomputing never drifts on its own. The "a later price
-    /// update doesn't change it" half lives in `pricing::resolve`'s test (this function has no
-    /// notion of "later" — that's `resolve`'s job); this test pins the other half of the same
-    /// invariant: this function itself is pure/deterministic given a snapshot.
     #[test]
     fn same_usage_and_pricing_snapshot_always_yields_the_same_cost() {
         let p = price(0.5);
