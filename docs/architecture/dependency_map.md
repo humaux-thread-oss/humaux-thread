@@ -10136,6 +10136,7 @@ read by:
 - (no process): `adapters::tests::distill_dispatch_v2`
 - (no process): `adapters::tests::note_put`
 - (no process): `private-worker::tests::derived_dispatch_e2e`
+- (no process): `private-worker::tests::distill_hop_e2e`
 - (no process): `private-worker::tests::support::double_spend`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
@@ -10144,6 +10145,7 @@ written by:
 - (no process): `adapters::tests::distill_dispatch_v2`
 - (no process): `adapters::tests::maintenance_doors`
 - (no process): `maintenance::tests::retention`
+- (no process): `private-worker::tests::distill_hop_e2e`
 - (no process): `private-worker::tests::support::double_spend`
 
 executed by:
@@ -10894,6 +10896,7 @@ written by:
 - (no process): `adapters::tests::support::private_route`
 - (no process): `consolidation-worker::tests::consolidation_hop_e2e`
 - (no process): `private-worker::tests::derived_dispatch_e2e`
+- (no process): `private-worker::tests::distill_hop_e2e`
 - (no process): `private-worker::tests::support::distill_lane`
 - process(cargo-xtask): `xtask::e2e_seed`
 
