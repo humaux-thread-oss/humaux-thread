@@ -634,8 +634,6 @@ pub fn classify_http_status(
         // §11.3 groups "timeout" with 5xx as transient, not permanent — 408 Request Timeout
         // and 425 Too Early are provider-side timing signals, not policy denials.
         408 | 425 => Some(ReasoningProviderError::RetryWait { retry_after }),
-        429 => Some(ReasoningProviderError::RetryWait { retry_after }),
-        500..=599 => Some(ReasoningProviderError::RetryWait { retry_after: None }),
         other => Some(ReasoningProviderError::ProviderPermanent {
             message: format!("unexpected status {other}"),
         }),

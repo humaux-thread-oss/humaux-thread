@@ -497,8 +497,7 @@ BEGIN
                              THEN coalesce(j.not_ready_since, v_now)
                              ELSE j.not_ready_since END,
       -- §11: WAITING_KEY = known blocked, never DEAD, no retry count.
-      attempt = CASE WHEN p_outcome = 'WAITING_KEY' THEN GREATEST(j.attempt - 1, 0)
-                     ELSE j.attempt END,
+      attempt = j.attempt,
       last_error_class = CASE WHEN p_outcome = 'DONE' THEN j.last_error_class
                               ELSE p_error_class END,
       dispatch_state = NULL,
