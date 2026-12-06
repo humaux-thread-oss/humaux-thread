@@ -428,7 +428,7 @@ fn assert_observation_closure(h: &mut Handle, expected: &[ExpectedObservation]) 
         assert_eq!(
             row.get::<_, Vec<u8>>(1),
             *revision,
-            "D08 observation source revision"
+            "D08 observation source revision for {evidence}"
         );
         assert_eq!(
             row.get::<_, Vec<u8>>(2),
@@ -448,7 +448,7 @@ fn assert_observation_closure(h: &mut Handle, expected: &[ExpectedObservation]) 
         assert_eq!(
             row.get::<_, Vec<u8>>(5),
             raw.as_bytes(),
-            "D08 observation original bytes"
+            "D08 observation original bytes for {evidence}"
         );
         assert_eq!(
             row.get::<_, Vec<u8>>(6),
@@ -509,28 +509,41 @@ fn assert_observation_access(h: &mut Handle, peer: Uuid, expected_bytes: &[Vec<u
     txn.rollback().unwrap();
 }
 
-#[test]
-fn d08_distill_observations_pin_each_source_and_exact_candidate_bytes() {
-    run_db_fixture::<DisposableFixture, _>("d08_observation_payloads", |mut h| {
+const D08_ORIGINAL_INPUTS: [(&str, &str, &str); 2] = [
+    (
+        r#"{"text":"D08 independent source A"}"#,
+        r#"{ "confidence":0.90, "content":"  Cafe\u0301 closes at six.  ", "memory_type":"Fact", "class":"PrivateKnowledge" }"#,
+        FIRST,
+    ),
+    (
+        r#"{"text":"D08 independent source B"}"#,
+        r#"{"class":"PrivateKnowledge", "memory_type":"Fact", "content":"Runners use ARM64.", "confidence": 9e-1}"#,
+        "Runners use ARM64.",
+    ),
+];
+
+const D08_ALTERNATE_INPUTS: [(&str, &str, &str); 2] = [
+    (
+        r#"{"text":"Evening handover moved to desk 7."}"#,
+        r#"{ "content":"The night team uses desk 7.", "confidence":9.0e-1, "class":"PrivateKnowledge", "memory_type":"Fact" }"#,
+        "The night team uses desk 7.",
+    ),
+    (
+        r#"{"text":"The Montréal office labels every sample batch."}"#,
+        r#"{"memory_type":"Fact", "confidence":0.900, "content":"Sample batches carry an ID.", "class":"PrivateKnowledge"}"#,
+        "Sample batches carry an ID.",
+    ),
+];
+
+fn check_d08_observations(name: &str, inputs: [(&'static str, &'static str, &'static str); 2]) {
+    run_db_fixture::<DisposableFixture, _>(name, |mut h| {
         let (_fence, pool, _purge) = seed_lane(&mut h);
         let peer = h.seed_peer_user();
-        let inputs = [
-            (
-                "D08 independent source A",
-                r#"{ "confidence":0.90, "content":"  Cafe\u0301 closes at six.  ", "memory_type":"Fact", "class":"PrivateKnowledge" }"#,
-                FIRST,
-            ),
-            (
-                "D08 independent source B",
-                r#"{"class":"PrivateKnowledge", "memory_type":"Fact", "content":"Runners use ARM64.", "confidence": 9e-1}"#,
-                "Runners use ARM64.",
-            ),
-        ];
         let mut expected = Vec::new();
         let mut dispatch_counts = Vec::new();
         for (source, raw, claim) in inputs {
-            let payload = json!({"text": source});
-            let revision = Sha256::digest(serde_json::to_vec(&payload).unwrap()).to_vec();
+            let payload = serde_json::from_str(source).expect("D08 fixture source JSON");
+            let revision = Sha256::digest(source.as_bytes()).to_vec();
             let mut put = request(&h, "remember.put", "USER_MESSAGE", payload);
             put.command.visibility_class = "USER_PRIVATE".into();
             put.command.visibility_user_id = Some(h.user_id);
@@ -577,6 +590,16 @@ fn d08_distill_observations_pin_each_source_and_exact_candidate_bytes() {
         expected_bytes.sort_unstable();
         assert_observation_access(&mut h, peer, &expected_bytes);
     });
+}
+
+#[test]
+fn d08_distill_observations_pin_each_source_and_exact_candidate_bytes() {
+    check_d08_observations("d08_observation_payloads", D08_ORIGINAL_INPUTS);
+}
+
+#[test]
+fn d08_distill_observations_pin_alternate_sources_and_exact_candidate_bytes() {
+    check_d08_observations("d08_observation_alternate_payloads", D08_ALTERNATE_INPUTS);
 }
 
 #[test]
