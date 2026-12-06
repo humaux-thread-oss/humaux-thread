@@ -9252,6 +9252,7 @@ written by:
 - (no process): `adapters::tests::evidence_sources`
 - (no process): `adapters::tests::exact_census_project`
 - (no process): `adapters::tests::exact_completeness_eval`
+- (no process): `adapters::tests::facet_contract`
 - (no process): `adapters::tests::forget_preview`
 - (no process): `adapters::tests::forget_repo`
 - (no process): `adapters::tests::login_challenge`
@@ -12726,6 +12727,7 @@ written by:
 - (no process): `adapters::tests::enumerate_scale`
 - (no process): `adapters::tests::exact_census_project`
 - (no process): `adapters::tests::exact_completeness_eval`
+- (no process): `adapters::tests::facet_contract`
 - (no process): `adapters::tests::forget_confirm`
 - (no process): `adapters::tests::forget_preview`
 - (no process): `adapters::tests::forget_race`
@@ -13016,6 +13018,7 @@ written by:
 - (no process): `adapters::tests::enumerate_scale`
 - (no process): `adapters::tests::exact_census_project`
 - (no process): `adapters::tests::exact_completeness_eval`
+- (no process): `adapters::tests::facet_contract`
 - (no process): `adapters::tests::forget_confirm`
 - (no process): `adapters::tests::forget_preview`
 - (no process): `adapters::tests::freshness`
@@ -14304,6 +14307,7 @@ written by:
 - (no process): `adapters::tests::contribution_eligibility`
 - (no process): `adapters::tests::enumerate_scale`
 - (no process): `adapters::tests::evidence_sources`
+- (no process): `adapters::tests::facet_contract`
 - (no process): `adapters::tests::forget_confirm`
 - (no process): `adapters::tests::forget_race`
 - (no process): `adapters::tests::forget_repo`
@@ -15602,6 +15606,7 @@ executed by:
 - `adapters::tests::evidence_sources_dedupe`
 - `adapters::tests::evidence_task_runs`
 - `adapters::tests::exact_census_project`
+- `adapters::tests::facet_contract`
 - `adapters::tests::forget_confirm`
 - `adapters::tests::forget_preview`
 - `adapters::tests::forget_race`
@@ -16100,6 +16105,7 @@ executed by:
 - `adapters::rebuild`
 - `adapters::retrieval_provisioning`
 - `adapters::tests::a2_point_identity`
+- `adapters::tests::facet_contract`
 - `adapters::tests::private_projection_registry`
 - `adapters::tests::projection_worker`
 - `adapters::tests::qdrant_live`
@@ -16900,6 +16906,7 @@ modules naming it:
 - `adapters::tests::entitlement_projector`
 - `adapters::tests::enumerate_scale`
 - `adapters::tests::exact_census_project`
+- `adapters::tests::facet_contract`
 - `adapters::tests::forget_confirm`
 - `adapters::tests::forget_preview`
 - `adapters::tests::forget_repo`
@@ -16960,6 +16967,7 @@ modules naming it:
 - `adapters::tests::enumerate_scale`
 - `adapters::tests::exact_census_project`
 - `adapters::tests::exact_completeness_eval`
+- `adapters::tests::facet_contract`
 - `adapters::tests::forget_confirm`
 - `adapters::tests::forget_race`
 - `adapters::tests::forget_repo`
@@ -17171,6 +17179,7 @@ modules naming it:
 - `adapters::tests::evidence_task_runs`
 - `adapters::tests::exact_census_project`
 - `adapters::tests::exact_completeness_eval`
+- `adapters::tests::facet_contract`
 - `adapters::tests::forget_confirm`
 - `adapters::tests::forget_race`
 - `adapters::tests::freshness`
@@ -17394,6 +17403,7 @@ modules naming it:
 - `adapters::tests::entitlement_projector`
 - `adapters::tests::exact_census_project`
 - `adapters::tests::exact_completeness_eval`
+- `adapters::tests::facet_contract`
 - `adapters::tests::g80_31_handoff`
 - `adapters::tests::ledger_append_only`
 - `adapters::tests::mandatory_context_lane`
@@ -17498,6 +17508,7 @@ modules naming it:
 - `adapters::tests::evidence_task_runs`
 - `adapters::tests::exact_census_project`
 - `adapters::tests::exact_completeness_eval`
+- `adapters::tests::facet_contract`
 - `adapters::tests::forget_confirm`
 - `adapters::tests::forget_preview`
 - `adapters::tests::forget_race`
@@ -17791,6 +17802,7 @@ modules naming it:
 - `adapters::tests::entitlement_projector`
 - `adapters::tests::exact_census_project`
 - `adapters::tests::exact_completeness_eval`
+- `adapters::tests::facet_contract`
 - `adapters::tests::g80_31_handoff`
 - `adapters::tests::ledger_append_only`
 - `adapters::tests::mandatory_context_lane`
@@ -22798,9 +22810,13 @@ db-bound (default run): yes
 
 services (computed):
 - PostgreSQL
+- Qdrant
+- subprocess
 
 default run:
 - PostgreSQL
+- Qdrant
+- subprocess
 
 ### `crates/adapters/tests/forget_confirm.rs`
 db-bound (default run): yes
