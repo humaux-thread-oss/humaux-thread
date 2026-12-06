@@ -2,7 +2,8 @@
 //! Depends-on: crates=[async-trait, hex, humaux-adapters, humaux-domain, humaux-testkit, postgres, serde_json, sha2, sqlx, time, uuid];
 //!   services=[PostgreSQL(owner) r=[ops.outbox, private.distill_candidates, private.evidence_objects, private.identity_note_materializations, private.memory_evidence,
 //!   private.memory_records, private.memory_version_anchors, private.observations, private.processing_runs, projection.private_memory_points, projection.stream_log]
-//!   w=[control.private_reasoning_domains, control.tenants, ops.jobs, ops.provider_slots, projection.stream_log], PostgreSQL(role_gateway) r=[private.observations], PostgreSQL(role_private_worker)];
+//!   w=[control.private_reasoning_domains, control.tenants, ops.jobs, ops.provider_slots], PostgreSQL(role_gateway) r=[private.observations],
+//!   PostgreSQL(role_maintenance) r=[ops.outbox, projection.stream_log] w=[projection.stream_log], PostgreSQL(role_private_worker)];
 //!   env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::attribution_repo, adapters::distill_reasoner, adapters::distill_repo, adapters::memory_repo,
 //!   adapters::note_repo, adapters::operation_receipt, adapters::postgres, adapters::remember, adapters::tests::support::operation_receipt_fixture,
 //!   domain::audit, domain::evidence, domain::ids, domain::note, humaux-testkit, private-worker::bootstrap, private-worker::distill,
@@ -609,6 +610,14 @@ fn d08_rejected_observation_retains_bytes_under_source_visibility() {
         assert_eq!(row.get::<_, Option<Uuid>>(2), None);
         assert_observation_access(&mut h, peer, &[raw.as_bytes().to_vec()]);
         let mut txn = h.admin.transaction().unwrap();
+        txn.query_one(
+            "SELECT set_config('humaux.tenant_id', $1, true)",
+            &[&h.tenant_id.to_string()],
+        )
+        .unwrap();
+        // dep: PostgreSQL(role_maintenance) — §37 tombstone transition in the disposable fixture.
+        txn.batch_execute("SET LOCAL ROLE role_maintenance")
+            .unwrap();
         assert_eq!(
             txn.execute(
                 "UPDATE projection.stream_log AS stream SET state = 'TOMBSTONED'
