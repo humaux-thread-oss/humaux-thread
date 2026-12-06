@@ -83,3 +83,70 @@ jobs:
           PR_BODY: ${{ github.event.pull_request.body }}
         run: |
           python3 -B .github/scripts/mutation_receipts.py "$PR_HEAD" <<< "$PR_BODY"
+
+  comment-report:
+    name: Rust comments (report only)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    continue-on-error: true
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Compare Rust comments against the PR merge base
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          CARGO_PROFILE_DEV_DEBUG: "0"
+        run: |
+          report="$RUNNER_TEMP/comment-report.txt"
+          publish() {
+            cat "$report"
+            {
+              printf '### Rust comments (report only)\n\n'
+              sed 's/^/    /' "$report"
+            } >> "$GITHUB_STEP_SUMMARY"
+          }
+
+          args=()
+          if [[ "$PR_TITLE" =~ ^no-card:\ docs\(src\):\ trim\ comments\ in\ .+\ batch\ B[0-9]+$ ]]; then
+            printf 'CMT allowlist declared in the PR body, an untrusted source.\n' > "$report"
+            if ! awk '
+              { sub(/\r$/, "") }
+              $0 == "```cmt-files" { if (++blocks != 1) exit 1; open = 1; next }
+              $0 == "```" && open { open = 0; next }
+              open { print }
+              END { if (blocks != 1 || open) exit 1 }
+            ' <<< "$PR_BODY" > "$RUNNER_TEMP/cmt.files"; then
+              printf 'fail: comment-check (copy the card Bxx.files into one fenced cmt-files block in the PR body)\n' >> "$report"
+              publish
+              exit 1
+            fi
+            args=(--cmt-files "$RUNNER_TEMP/cmt.files")
+          else
+            if ! rust_diff=$(git diff --name-only --no-renames "$PR_BASE...$PR_HEAD" -- '*.rs'); then
+              printf 'fail: comment-check (cannot read the PR diff; fetch the base and head commits)\n' > "$report"
+              publish
+              exit 1
+            fi
+            if [[ -z "$rust_diff" ]]; then
+              printf 'not_applicable: comment-check (no Rust paths changed)\n' > "$report"
+              publish
+              exit 0
+            fi
+          fi
+
+          status=0
+          cargo run --quiet --locked -p xtask -- comment-check "$PR_BASE" "$PR_HEAD" "${args[@]}" >> "$report" 2>&1 || status=$?
+          if ! grep -Eq '^(pass|fail|not_applicable): comment-check' "$report"; then
+            printf 'fail: comment-check (checker produced no result; inspect the build output)\n' >> "$report"
+            status=1
+          fi
+          publish
+          exit "$status"
