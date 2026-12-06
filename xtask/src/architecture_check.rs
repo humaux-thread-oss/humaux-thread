@@ -1113,7 +1113,18 @@ mod outcome_fallback {
 fn p2_arch_abstain(root: &Path) -> Verdict {
     let mut found = false;
     let mut findings = Vec::new();
-    for (path, source) in door_production_sources(root) {
+    for file in walk_files(root, &["rs"]) {
+        let path = display(root, &file);
+        if path == SELF_FILE || door_is_test_tree(&path) {
+            continue;
+        }
+        let source = match fs::read_to_string(file) {
+            Ok(source) => source,
+            Err(error) => {
+                findings.push(format!("{path}: {error}"));
+                continue;
+            }
+        };
         if path != DEGRADE_HOME && !source.contains("abstain") && !source.contains("Outcome") {
             continue;
         }
@@ -8747,7 +8758,7 @@ fn magic_literal_hits(path: &str, source: &str, plans: &BTreeSet<String>) -> Vec
     hits
 }
 
-fn magic_business_constant_hits(path: &str, source: &str) -> Result<Vec<(String, String)>, String> {
+fn magic_business_constant_hits(path: &str, source: &str) -> Result<Vec<String>, String> {
     use syn::visit::{self, Visit};
 
     #[derive(Default)]
@@ -8798,31 +8809,28 @@ fn magic_business_constant_hits(path: &str, source: &str) -> Result<Vec<(String,
         syn::parse_file(&magic_production(source)).map_err(|error| format!("{path}: {error}"))?;
     let mut constants = Constants::default();
     constants.visit_file(&file);
-    let mut counts = BTreeMap::new();
-    Ok(constants.0.into_iter().map(|(name, line)| {
-        let count = counts.entry(name.clone()).or_insert(0);
-        *count += 1;
-        (format!("{path}::{name}#{count}"), format!(
-            "{path}:line {line}: hard-coded {name}; read the Typed Config Registry / Policy at the application boundary"
-        ))
-    }).collect())
+    Ok(constants.0.into_iter().map(|(name, line)| format!(
+        "{path}:line {line}: hard-coded {name}; read the Typed Config Registry / Policy at the application boundary"
+    )).collect())
 }
 
 /// G-M01-11 (§78.1): strict input reads; a missing catalogue/source tree is a failure, never not_applicable.
 pub fn magic_literal_violations_at(root: &Path) -> Result<Vec<(String, String)>, String> {
-    magic_literal_violations(root, false)
-}
-
-fn magic_literal_violations(
-    root: &Path,
-    observe_business_constants: bool,
-) -> Result<Vec<(String, String)>, String> {
     let catalogue = fs::read_to_string(root.join(M04_CATALOGUE_FILE))
         .map_err(|e| format!("{M04_CATALOGUE_FILE}: {e}"))?;
     let plans = m04_catalogue_plan_keys(&catalogue)?;
     if plans.is_empty() {
         return Err(format!("{M04_CATALOGUE_FILE}: no plan keys"));
     }
+    scan_magic_sources(root, |path, source| {
+        Ok(magic_literal_hits(path, source, &plans))
+    })
+}
+
+fn scan_magic_sources<T>(
+    root: &Path,
+    scan: impl Fn(&str, &str) -> Result<Vec<T>, String>,
+) -> Result<Vec<T>, String> {
     let paths =
         m03_2_code_files(root, &root.join("crates")).map_err(|e| format!("crates/: {e}"))?;
     let mut scanned = 0;
@@ -8834,17 +8842,7 @@ fn magic_literal_violations(
         }
         let source = fs::read_to_string(&path).map_err(|e| format!("{disp}: {e}"))?;
         scanned += 1;
-        hits.extend(magic_literal_hits(&disp, &source, &plans));
-        if observe_business_constants
-            && matches!(
-                disp.split('/').nth(1),
-                Some("application" | "domain" | "retrieval")
-            )
-            && source.contains("const")
-            && (source.contains("TTL") || source.contains("MODEL"))
-        {
-            hits.extend(magic_business_constant_hits(&disp, &source)?);
-        }
+        hits.extend(scan(&disp, &source)?);
     }
     if scanned == 0 {
         return Err("crates/: no runtime Rust source scanned".into());
@@ -8854,11 +8852,7 @@ fn magic_literal_violations(
 
 /// G-M01-11 (§78.1); red record: red/m01-7-magic-literals-r1 adds a retrieval URL (PR body holds CI receipt).
 fn m01_7_magic_literal_ratchet(root: &Path) -> Verdict {
-    magic_literal_ratchet(root, false)
-}
-
-fn magic_literal_ratchet(root: &Path, observe_business_constants: bool) -> Verdict {
-    let reds = magic_literal_violations(root, observe_business_constants).and_then(|hits| {
+    let reds = magic_literal_violations_at(root).and_then(|hits| {
         let raw = fs::read_to_string(root.join(LINT_BASELINE_FILE))
             .map_err(|e| format!("{LINT_BASELINE_FILE}: {e}"))?;
         Ok(crate::known_red::magic_literal_reds(&raw, hits))
@@ -8866,6 +8860,25 @@ fn magic_literal_ratchet(root: &Path, observe_business_constants: bool) -> Verdi
     match reds {
         Ok(reds) if reds.is_empty() => Verdict::Pass,
         Ok(reds) => Verdict::Fail(reds),
+        Err(error) => Verdict::Fail(vec![error]),
+    }
+}
+
+fn p2_arch_business_constants(root: &Path) -> Verdict {
+    let findings = scan_magic_sources(root, |path, source| {
+        if matches!(
+            path.split('/').nth(1),
+            Some("application" | "domain" | "retrieval")
+        ) && source.contains("const")
+            && (source.contains("TTL") || source.contains("MODEL"))
+        {
+            magic_business_constant_hits(path, source)
+        } else {
+            Ok(Vec::new())
+        }
+    });
+    match findings {
+        Ok(hits) => verdict_from_violations(hits),
         Err(error) => Verdict::Fail(vec![error]),
     }
 }
@@ -14248,7 +14261,7 @@ fn p2_arch_reports(root: &Path) -> [(&'static str, Verdict); 3] {
         ),
         (
             "TEXT-AUDIT P2-ARCH report-only (§78.1 explicit business TTL and model constants)",
-            magic_literal_ratchet(root, true),
+            p2_arch_business_constants(root),
         ),
     ]
 }
@@ -20032,6 +20045,10 @@ mod tests {
                 "crates/adapters/src/qdrant.rs",
                 "const BM25_MODEL: &str = \"qdrant/bm25\";\n",
             ),
+            (
+                "crates/adapters/src/with_tests.rs",
+                "/// Outcome fixture below.\n#[cfg(test)]\nmod tests { fn abstain<T>(code: DegradeCode, fallback: T) -> Outcome<T> { todo!() } }\n",
+            ),
             ("crates/domain/Cargo.toml", P2_ARCH_MANIFEST),
             ("crates/domain/src/lib.rs", ""),
             (
@@ -20042,7 +20059,6 @@ mod tests {
                 M04_CATALOGUE_FILE,
                 r#"{"plan_versions":[{"plan_key":"catalogued"}]}"#,
             ),
-            (LINT_BASELINE_FILE, ""),
         ] {
             let path = root.join(path);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -20113,9 +20129,8 @@ mod tests {
             );
             fs::write(&path, &injected).unwrap();
             if check == 2 {
-                assert_eq!(
-                    m01_7_magic_literal_ratchet(&root),
-                    Verdict::Pass,
+                assert!(
+                    magic_literal_violations_at(&root).unwrap().is_empty(),
                     "{case}: legacy matcher"
                 );
             }
