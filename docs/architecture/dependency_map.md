@@ -1607,6 +1607,9 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `xtask::r4_fault_manifest`
 - env `CARGO_MANIFEST_DIR`
+- env `HUMAUX_TEST_DISPOSABLE_CLUSTER`
+- service `subprocess(cargo)`
+- service `subprocess(git)`
 
 #### `xtask::rls_check`
 - env `CARGO_MANIFEST_DIR`
@@ -10053,6 +10056,7 @@ read by:
 - (no process): `adapters::tests::minimax_live_smoke`
 - (no process): `adapters::tests::reasoning_route_runtime`
 - (no process): `consolidation-worker::tests::consolidation_hop_e2e`
+- (no process): `private-worker::tests::contribution_execution_runner`
 - (no process): `private-worker::tests::distill_hop_e2e`
 - process(cargo-xtask): `adapters::model_call_ledger`
 - process(cargo-xtask): `maintenance::rls_check`
@@ -16232,6 +16236,7 @@ executed by:
 - `xtask::dod_check`
 - `xtask::e2e_onboard`
 - `xtask::metrics_registry`
+- `xtask::r4_fault_manifest`
 - `xtask::serial_lane`
 
 ### `subprocess(chmod)`
@@ -16263,11 +16268,14 @@ executed by:
 - `adapters::retrieval_query_source`
 
 ### `subprocess(git)`
+- `adapters::tests::contribution_execution_0131`
 - `admin::build`
 - `gateway::build`
+- `private-worker::tests::contribution_execution_runner`
 - `xtask::architecture_check`
 - `xtask::contract_impact`
 - `xtask::dep_map`
+- `xtask::r4_fault_manifest`
 - `xtask::tests::version`
 - `xtask::vocab_check`
 
@@ -21517,6 +21525,7 @@ modules naming it:
 - `xtask::load`
 - `xtask::load_open`
 - `xtask::main`
+- `xtask::r4_fault_manifest`
 - `xtask::soak`
 
 ### xtask → `postgres` (normal)
@@ -21635,6 +21644,7 @@ why: ADR-0142 test signing and adapter verification
 
 modules naming it:
 - `xtask::main`
+- `xtask::r4_fault_manifest`
 
 ### xtask → `humaux-maintenance` (dev)
 why: the throwaway-database guard (test-support feature) the lane and seed tests share with the moved migrate tests
@@ -22241,6 +22251,7 @@ db-bound (default run): yes
 
 services (computed):
 - PostgreSQL
+- subprocess
 
 default run:
 - PostgreSQL
@@ -22598,8 +22609,10 @@ db-bound (default run): no
 
 services (computed):
 - PostgreSQL
+- subprocess
 
 default run:
+- subprocess
 
 ### `crates/adapters/tests/contribution_execution_disclosure_sources_0131.rs`
 db-bound (default run): no
