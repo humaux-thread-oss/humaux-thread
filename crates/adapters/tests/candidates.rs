@@ -1,24 +1,33 @@
-//! `adapters::tests::candidates` — G-M15-2 manifest CAS and non-application through role_gateway.
-//! Depends-on: crates=[humaux-adapters, humaux-domain, humaux-testkit, postgres, serde_json, uuid]; services=[PostgreSQL(role_gateway) r=[private.curation_candidates, private.curation_candidate_targets, private.memory_records, ops.memory_lifecycle_events, control.confirm_tokens] w=[private.memory_records] x=[ops.append_memory_lifecycle, private.curation_transition_allowed]]; env=[]; modules=[adapters::candidate_repo, adapters::tests::support::operation_receipt_fixture, domain::authority, domain::error, domain::identity, domain::ids, domain::knowledge, humaux-testkit]
+//! `adapters::tests::candidates` — G-M15-1/G-M15-2 selection, manifest CAS and isolation through role_gateway.
+//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-domain, humaux-projection, humaux-testkit, postgres, serde_json, sha2, uuid]; services=[PostgreSQL(role_gateway) r=[private.curation_candidates, private.curation_candidate_targets, private.memory_records, ops.memory_lifecycle_events, control.confirm_tokens] w=[private.memory_records] x=[ops.append_memory_lifecycle, private.curation_transition_allowed]]; env=[]; modules=[adapters::candidate_repo, adapters::read_materialize, adapters::tests::support::operation_receipt_fixture, application::curation, application::recall_read, domain::authority, domain::error, domain::identity, domain::ids, domain::knowledge, humaux-testkit, projection::serving]
 //! Called-by: [cargo-test]
 //! Invariants: [exact counts and sets; owner only seeds fixture data; operations and observations use gateway login]
 //! Spec: Baseline §6.1.4; §11.6; §78.2; §79.2; ADR-0113
 
-use humaux_adapters::candidate_repo::{self, CandidateFailure, Proposal};
+use humaux_adapters::{
+    candidate_repo::{self, CandidateFailure, Proposal, TargetRevision},
+    read_materialize::materialize_final_bodies,
+};
+use humaux_application::{curation::FrozenSelection, recall_read::MaterializedItem};
 use humaux_domain::{
+    authority::AuthorityStatus,
     error::ErrorCode,
     identity::{AuthorizationScope, BoundedSet, PrincipalId},
     ids::{TenantId, UserId, WorkspaceId},
     knowledge::{CANDIDATE_TRANSITIONS, CandidateKind, CandidateState},
 };
+use humaux_projection::serving::StreamFamily;
 use humaux_testkit::run_db_fixture;
 use postgres::Transaction;
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 #[allow(dead_code)]
 #[path = "support/operation_receipt_fixture.rs"]
 mod operation_receipt_fixture;
-use operation_receipt_fixture::{Fixture, Handle, SyntheticCredentialScopes};
+use operation_receipt_fixture::{
+    DOMAIN, Fixture, Handle, PROJECTION_KIND, PROJECTION_VERSION, SyntheticCredentialScopes,
+};
 
 fn auth(handle: &mut Handle) -> AuthorizationScope {
     let key = handle
@@ -45,6 +54,168 @@ fn proposal(targets: Vec<Uuid>) -> Proposal {
         score: 1.0,
         targets,
     }
+}
+
+const MANIFEST: &[u8] = br#"{"rule":"synthetic-D12","version":1}"#;
+const MANIFEST_SHA: [u8; 32] = [
+    0x84, 0xf0, 0xbe, 0x05, 0x17, 0x9c, 0x66, 0xdc, 0xf0, 0x1d, 0x53, 0xc3, 0x8c, 0x86, 0x0f, 0xf1,
+    0x40, 0x8e, 0x0a, 0xa6, 0x0c, 0x27, 0x3b, 0xdc, 0x7c, 0x66, 0x79, 0x37, 0x89, 0xd6, 0x76, 0xa7,
+];
+
+fn seed_frozen_candidate(
+    h: &mut Handle,
+    admitted: &AuthorizationScope,
+    manifest: &[u8],
+) -> (Uuid, TargetRevision) {
+    let target = h.seed_workspace_visible_context_record().memory_id;
+    let proposal = Proposal {
+        payload_hash: Sha256::digest(manifest).into(),
+        ..proposal(vec![target])
+    };
+    let id =
+        h.rt.block_on(candidate_repo::propose(&h.runtime, admitted, &proposal))
+            .expect("propose frozen fixture");
+    (
+        id,
+        TargetRevision {
+            memory_id: target,
+            status: AuthorityStatus::Active,
+            lifecycle_head: None,
+        },
+    )
+}
+
+#[test]
+fn d12_rejects_changed_target_id() {
+    run_db_fixture::<Fixture, _>("d12_target", |mut h| {
+        let admitted = auth(&mut h);
+        let (id, target) = seed_frozen_candidate(&mut h, &admitted, MANIFEST);
+        let alternate = h.seed_workspace_visible_context_record();
+        let changed = TargetRevision {
+            memory_id: alternate.memory_id,
+            ..target
+        };
+        let frozen = FrozenSelection::new(&admitted, id, vec![changed], MANIFEST_SHA);
+        assert_eq!(
+            h.rt.block_on(candidate_repo::select_frozen(
+                &h.runtime, &admitted, &frozen
+            )),
+            Err(CandidateFailure {
+                code: ErrorCode::Conflict,
+                reason: "candidate_stale_target",
+            }),
+            "D12 frozen target ID mismatch"
+        );
+    });
+}
+
+#[test]
+fn d12_rejects_changed_target_revision() {
+    run_db_fixture::<Fixture, _>("d12_revision", |mut h| {
+        let admitted = auth(&mut h);
+        let (id, target) = seed_frozen_candidate(&mut h, &admitted, MANIFEST);
+        let changed = TargetRevision {
+            lifecycle_head: Some(Uuid::new_v4()),
+            ..target
+        };
+        let frozen = FrozenSelection::new(&admitted, id, vec![changed], MANIFEST_SHA);
+        assert_eq!(
+            h.rt.block_on(candidate_repo::select_frozen(
+                &h.runtime, &admitted, &frozen
+            )),
+            Err(CandidateFailure {
+                code: ErrorCode::Conflict,
+                reason: "candidate_stale_target",
+            }),
+            "D12 frozen lifecycle head mismatch"
+        );
+    });
+}
+
+#[test]
+fn d12_rejects_changed_manifest_sha() {
+    run_db_fixture::<Fixture, _>("d12_manifest", |mut h| {
+        let admitted = auth(&mut h);
+        let changed_manifest = br#"{"rule":"synthetic-D12","version":2}"#;
+        let (id, target) = seed_frozen_candidate(&mut h, &admitted, changed_manifest);
+        let frozen = FrozenSelection::new(&admitted, id, vec![target], MANIFEST_SHA);
+        assert_eq!(
+            h.rt.block_on(candidate_repo::select_frozen(
+                &h.runtime, &admitted, &frozen
+            )),
+            Err(CandidateFailure {
+                code: ErrorCode::Conflict,
+                reason: "candidate_stale_payload",
+            }),
+            "D12 frozen manifest SHA mismatch"
+        );
+    });
+}
+
+#[test]
+fn d12_rejects_changed_execution_principal() {
+    run_db_fixture::<Fixture, _>("d12_principal", |mut h| {
+        let admitted = auth(&mut h);
+        let (id, target) = seed_frozen_candidate(&mut h, &admitted, MANIFEST);
+        let other = auth(&mut h);
+        let visible =
+            h.rt.block_on(candidate_repo::list(&h.runtime, &other))
+                .expect("alternate credential is authorized in the same workspace");
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].candidate_id, id);
+        let frozen = FrozenSelection::new(&admitted, id, vec![target], MANIFEST_SHA);
+        assert_eq!(
+            h.rt.block_on(candidate_repo::select_frozen(&h.runtime, &other, &frozen)),
+            Err(CandidateFailure {
+                code: ErrorCode::Forbidden,
+                reason: "candidate_execution_scope_mismatch",
+            }),
+            "D12 alternate execution principal"
+        );
+    });
+}
+
+#[test]
+fn d12_frozen_selection_leaves_formal_read_and_state_unchanged() {
+    run_db_fixture::<Fixture, _>("d12_candidate_only", |mut h| {
+        h.assert_gateway_login();
+        let admitted = auth(&mut h);
+        let (id, target) = seed_frozen_candidate(&mut h, &admitted, MANIFEST);
+        let before = snapshot(&h, &admitted, id);
+        let frozen = FrozenSelection::new(&admitted, id, vec![target], MANIFEST_SHA);
+        let row =
+            h.rt.block_on(candidate_repo::select_frozen(
+                &h.runtime, &admitted, &frozen,
+            ))
+            .expect("the admitted execution scope gets exactly the frozen proposal");
+        assert_eq!(row.candidate_id, id);
+        assert_eq!(row.state, CandidateState::Proposed);
+        assert_eq!(row.targets, vec![target]);
+        assert_eq!(row.payload_hash, MANIFEST_SHA);
+        assert_eq!(snapshot(&h, &admitted, id), before);
+
+        let family = StreamFamily::new(
+            TenantId(h.tenant_id),
+            "workspace",
+            h.workspace_id,
+            DOMAIN,
+            PROJECTION_KIND,
+        );
+        let bodies =
+            h.rt.block_on(materialize_final_bodies(
+                &h.runtime,
+                &admitted,
+                &family,
+                &family.with_version(PROJECTION_VERSION),
+                &[target.memory_id, id],
+                &[],
+            ))
+            .expect("formal recall materializer");
+        assert!(matches!(
+            bodies.items.as_slice(),
+            [MaterializedItem::Memory { memory_id, .. }] if *memory_id == target.memory_id
+        ));
+    });
 }
 
 fn session<'a>(
