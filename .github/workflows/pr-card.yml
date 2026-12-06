@@ -61,11 +61,12 @@ jobs:
           python3 -I -B .github/scripts/pr_card_policy.py | tee -a "$GITHUB_STEP_SUMMARY"
 
   write-set-report:
-    name: Write-set exemptions (report only)
+    name: Exact write set and exemptions (report only)
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     continue-on-error: true
     permissions:
+      actions: read
       contents: read
     steps:
       - uses: actions/checkout@v4
@@ -73,16 +74,19 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Check classifier fixtures
-        run: python3 -B -m unittest discover -s .github/scripts -p test_pr_write_set.py -v
+        run: python3 -I -B .github/scripts/test_pr_write_set.py -v
       - name: Report the net diff against the card
         env:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          GH_TOKEN: ${{ github.token }}
+          WRITE_SET_AUTHORITY: ${{ vars.HUMAUX_WRITE_SET_AUTHORITY }}
         run: |
-          python3 -B .github/scripts/pr_write_set.py "$PR_BASE" "$PR_HEAD" > "$RUNNER_TEMP/write-set.json"
+          python3 -I -B .github/scripts/pr_write_set.py "$PR_BASE" "$PR_HEAD" > "$RUNNER_TEMP/write-set.json"
           cat "$RUNNER_TEMP/write-set.json"
           {
-            printf '### Write-set exemptions (report only)\n\n```json\n'
+            printf '### Exact write set and exemptions (report only)\n\n**%s**\n\n```json\n' \
+              "$(jq -er '.status' "$RUNNER_TEMP/write-set.json")"
             cat "$RUNNER_TEMP/write-set.json"
             printf '```\n'
           } >> "$GITHUB_STEP_SUMMARY"
