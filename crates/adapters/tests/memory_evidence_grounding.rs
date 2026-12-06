@@ -1015,6 +1015,76 @@ fn d07_periodic_tick_enqueues_missed_event_in_authorized_scope() {
     );
 }
 
+#[test]
+fn d07_periodic_tick_excludes_other_users_private_memory() {
+    run_db_fixture::<MemoryEvidenceGroundingFixture, _>(
+        "d07_periodic_tick_excludes_other_users_private_memory",
+        |mut handle| {
+            let (users, _) = d07_seed_scope(&mut handle);
+            let own = (handle.memory_id, handle.evidence_id);
+            let other = d07_seed_pair(&mut handle);
+            // Keep both sources tenant-shared to isolate Memory visibility (PR #170).
+            for ((memory, source), user) in [(own, users[0]), (other, users[1])] {
+                assert_eq!(
+                    handle
+                        .admin
+                        .execute(
+                            "UPDATE private.memory_records SET visibility_class = 'USER_PRIVATE',
+                             visibility_user_id = $2 WHERE memory_id = $1",
+                            &[&memory, &user],
+                        )
+                        .expect("bind the private Memory to its owner"),
+                    1
+                );
+                set_primary_edge(
+                    &mut handle.admin,
+                    memory,
+                    source,
+                    GroundingMode::Live,
+                    Some("old"),
+                );
+            }
+            assert!(
+                d07_jobs(&mut handle).is_empty(),
+                "fixture has no prior tick"
+            );
+
+            let scope = d07_scope(handle.tenant_id, Some(users[0]), &[]);
+            let census = tokio::runtime::Runtime::new().unwrap().block_on(async {
+                let census = d07_periodic_census(&scope, async |source, _| {
+                    assert_eq!(
+                        source, own.1,
+                        "the other user's source reached the resolver"
+                    );
+                    EdgeOutcome::Resolved(GroundingVersionToken::new("new"))
+                })
+                .await;
+                let pool = d07_scheduler_pool().await;
+                d07_tick(&pool, &scope, 1, &census)
+                    .await
+                    .expect("win first tick");
+                census
+            });
+            assert!(
+                census.cannot_establish.is_empty(),
+                "the other user's Memory must be absent even from undecided findings"
+            );
+            assert_eq!(
+                census.jobs.len(),
+                1,
+                "only the current user's Memory is in the census"
+            );
+            let (key, payload) = &census.jobs[0];
+            assert_eq!(payload["memory_id"], own.0.to_string());
+            assert_eq!(payload["reason"], "RECHECK_REQUIRED");
+            assert_eq!(payload["input_evidence_ids"], serde_json::json!([own.1]));
+            let jobs = d07_jobs(&mut handle);
+            assert_eq!(jobs.len(), 1, "only the current user's Memory is enqueued");
+            assert_eq!((&jobs[0].1, &jobs[0].2), (key, payload));
+        },
+    );
+}
+
 fn d07_replay_census(
     scope: &AuthorizationScope,
     changing: Uuid,
