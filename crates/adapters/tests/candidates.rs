@@ -352,7 +352,12 @@ impl FrozenPair {
         }
     }
 
-    fn approval(&self, h: &Handle, digest: Option<[u8; 32]>) -> (LifecycleConfirmation, Uuid) {
+    fn approval(
+        &self,
+        h: &Handle,
+        [target, successor]: [MemoryId; 2],
+        digest: Option<[u8; 32]>,
+    ) -> (LifecycleConfirmation, Uuid) {
         let nonce_sha256 = Sha256::digest(Uuid::new_v4().as_bytes()).into();
         let mint = AuditEvent {
             event_id: AuditEventId::new(),
@@ -377,8 +382,8 @@ impl FrozenPair {
             &h.runtime,
             &self.scope,
             SUPERSEDE,
-            self.target.0,
-            Some(self.successor.0),
+            target.0,
+            Some(successor.0),
             Duration::from_secs(600),
             nonce_sha256,
             digest,
@@ -388,8 +393,8 @@ impl FrozenPair {
         (
             LifecycleConfirmation {
                 op: SUPERSEDE,
-                target_id: self.target.0,
-                successor_id: Some(self.successor.0),
+                target_id: target.0,
+                successor_id: Some(successor.0),
                 nonce_sha256,
                 request_sha256: digest,
             },
@@ -400,6 +405,7 @@ impl FrozenPair {
     fn approve_pair(&self, h: &Handle) -> (LifecycleConfirmation, Uuid) {
         self.approval(
             h,
+            [self.target, self.successor],
             Some(curation_supersede_sha256(
                 &self.scope,
                 self.id,
@@ -416,8 +422,8 @@ impl FrozenPair {
             request_id,
             request_fingerprint: format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple()),
             reservation_ttl: Duration::from_secs(30),
-            target: self.target,
-            successor: self.successor,
+            target: MemoryId(claim.target_id),
+            successor: MemoryId(claim.successor_id.expect("supersede successor")),
             stream: LifecycleStream {
                 tenant_id: h.tenant_id,
                 scope_kind: "workspace".into(),
@@ -574,7 +580,7 @@ fn d13_m07_reads_same_audit_state_and_original() {
 fn d13_unbound_confirmation_cannot_change_formal_state() {
     run_db_fixture::<Fixture, _>("d13_wrong_confirm", |mut h| {
         let pair = FrozenPair::seed(&mut h);
-        let (claim, _) = pair.approval(&h, None);
+        let (claim, _) = pair.approval(&h, [pair.target, pair.successor], None);
         let before = pair.durable_rows(&mut h);
         let result = pair.execute(&h, pair.command(&h, claim));
         assert_eq!(pair.state(&h).0, "active", "D13 unconfirmed target changed");
@@ -586,6 +592,71 @@ fn d13_unbound_confirmation_cannot_change_formal_state() {
             })
         );
         assert_eq!(pair.durable_rows(&mut h), before);
+    });
+}
+
+#[test]
+fn d13_request_operands_must_equal_frozen_candidate_targets() {
+    run_db_fixture::<Fixture, _>("d13_operand_binding", |mut h| {
+        let pair = FrozenPair::seed(&mut h);
+        let other_target = MemoryId(plain_memory(&mut h));
+        let other_successor = MemoryId(plain_memory(&mut h));
+        let memory_ids = [
+            pair.target.0,
+            pair.successor.0,
+            other_target.0,
+            other_successor.0,
+        ];
+        let memory_rows = |h: &Handle| -> Vec<String> {
+            let mut client = h.gateway_client().expect("read through role_gateway");
+            let mut txn = session(&mut client, &pair.scope, h.workspace_id);
+            txn.query_one(
+                "SELECT ARRAY(SELECT row_to_json(m)::text FROM private.memory_records m
+                 WHERE m.memory_id = ANY($1) ORDER BY m.memory_id)",
+                &[&&memory_ids[..]],
+            )
+            .expect("read all four operand rows")
+            .get(0)
+        };
+        let command = |h: &Handle, target, successor| {
+            let digest =
+                curation_supersede_sha256(&pair.scope, pair.id, target, successor, &pair.manifest);
+            let (claim, _) = pair.approval(h, [target, successor], Some(digest));
+            pair.command(h, claim)
+        };
+
+        let before_memories = memory_rows(&h);
+        assert_eq!(before_memories.len(), 4);
+        for (case, target, successor) in [
+            ("replaced target", other_target, pair.successor),
+            ("replaced successor", pair.target, other_successor),
+            ("replaced both operands", other_target, other_successor),
+        ] {
+            let request = command(&h, target, successor);
+            let before = pair.durable_rows(&mut h);
+            assert_eq!(
+                pair.execute(&h, request),
+                Err(CandidateFailure {
+                    code: ErrorCode::Conflict,
+                    reason: "candidate_operand_mismatch",
+                }),
+                "{case}"
+            );
+            assert_eq!(pair.durable_rows(&mut h), before, "{case}");
+            assert_eq!(memory_rows(&h), before_memories, "{case}");
+        }
+
+        let mut frozen_order = [pair.target, pair.successor];
+        frozen_order.sort_unstable_by_key(|operand| operand.0);
+        let [successor, target] = frozen_order;
+        let request = command(&h, target, successor);
+        let before = pair.durable_rows(&mut h);
+        pair.execute(&h, request)
+            .expect("same operands in reverse frozen order");
+        assert_eq!(pair.state(&h).1, "ACCEPTED");
+        let after = pair.durable_rows(&mut h);
+        assert_eq!(after.1.consumed_tokens, before.1.consumed_tokens + 1);
+        assert_eq!(after.1.lifecycle_events, before.1.lifecycle_events + 1);
     });
 }
 
