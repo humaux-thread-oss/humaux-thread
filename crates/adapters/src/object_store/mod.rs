@@ -69,7 +69,7 @@ pub fn temp_prefix(tenant_id: Uuid, session_id: Uuid) -> ObjectPrefix {
 pub trait ObjectStore {
     type Error: std::error::Error;
 
-    /// Creates or replaces the object atomically for concurrent readers (`case_overwrite`).
+    /// Readers see complete objects during replacement (ADR-0115 D12, [`fs::FsObjectStore`]).
     fn put(&self, key: &ObjectKey, bytes: &[u8]) -> Result<(), Self::Error>;
 
     /// A missing key returns `Ok(None)` (`case_missing`).
