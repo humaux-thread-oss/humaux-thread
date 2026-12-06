@@ -1,0 +1,41 @@
+migration_id = "0343_observation_source_visibility"
+class = "EXPAND_CONTRACT"
+
+precheck = """
+SELECT EXISTS (
+    SELECT FROM pg_policy WHERE polrelid = 'private.observations'::regclass
+      AND polname = 'observations_tenant_isolation' AND polpermissive AND polcmd = '*'
+) AND EXISTS (
+    SELECT FROM pg_policy AS p JOIN pg_class AS c ON c.oid = p.polrelid
+    WHERE p.polrelid = 'control.workspace_memberships'::regclass
+      AND c.relrowsecurity AND c.relforcerowsecurity
+      AND p.polname = 'workspace_memberships_self_read' AND NOT p.polpermissive
+      AND p.polcmd = 'r' AND p.polroles = ARRAY[0::oid]
+      AND pg_get_expr(p.polqual, p.polrelid) =
+          $expr$(user_id = (NULLIF(current_setting('humaux.user_id'::text, true), ''::text))::uuid)$expr$
+) AND NOT EXISTS (
+    SELECT FROM pg_policy WHERE polrelid = 'private.observations'::regclass
+      AND polname = 'observations_source_visibility'
+) AS precheck_ok
+"""
+
+postcheck = """
+SELECT EXISTS (
+    SELECT FROM pg_policy AS p JOIN pg_class AS c ON c.oid = p.polrelid
+    WHERE p.polrelid = 'private.observations'::regclass
+      AND c.relrowsecurity AND c.relforcerowsecurity
+      AND p.polname = 'observations_source_visibility' AND NOT p.polpermissive
+      AND p.polcmd = 'r' AND p.polroles = ARRAY[0::oid] AND p.polwithcheck IS NULL
+      AND pg_get_expr(p.polqual, p.polrelid) LIKE '%private.evidence_objects%'
+      AND pg_get_expr(p.polqual, p.polrelid) LIKE '%humaux.tenant_id%'
+      AND pg_get_expr(p.polqual, p.polrelid) LIKE '%private.visibility_allowed%'
+      AND pg_get_expr(p.polqual, p.polrelid) LIKE '%control.workspace_memberships%'
+      AND strpos(
+          pg_get_expr(p.polqual, p.polrelid),
+          $expr$membership.user_id = (NULLIF(current_setting('humaux.user_id'::text, true), ''::text))::uuid$expr$
+      ) > 0
+) AS postcheck_ok
+"""
+
+rollback_or_forward_fix = "Forward-fix the restrictive policy and retain source visibility before enabling Observation payload writes."
+backup_restore_requirement = "None. Policy DDL only, with no row data changes."
