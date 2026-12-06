@@ -14669,6 +14669,14 @@ struct EnumMigrationSet {
 }
 
 impl EnumMigrationSet {
+    fn paths(&self) -> String {
+        self.sites
+            .iter()
+            .map(|file| format!("migrations/{file}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
     fn apply(&mut self, file: &str, object: &str, change: EnumDdl) -> Option<String> {
         self.sites.insert(file.to_owned());
         match change {
@@ -14815,10 +14823,10 @@ fn enum_compare_registration(
         .ok_or("migration does not leave a recognized active closed set; review the DDL")?;
     if *expected != values {
         return Err(format!(
-            "SQL-only {:?}; Rust-only {:?}; align migrations/{:?} with {rust}, then run {fixture}",
+            "SQL-only {:?}; Rust-only {:?}; align {} with {rust}, then run {fixture}",
             expected.difference(&values).collect::<Vec<_>>(),
             values.difference(expected).collect::<Vec<_>>(),
-            sql.sites
+            sql.paths()
         ));
     }
     Ok(())
@@ -14852,8 +14860,8 @@ fn enum_contract_report(root: &Path) -> Result<Verdict, String> {
         let result = match contracts.get(object) {
             Some(entry) => enum_compare_registration(root, object, sql, entry),
             None => Err(format!(
-                "missing registration for migrations {:?}; add [contract.{object:?}] and its named deployed pg_catalog fixture to {ENUM_CONTRACTS}",
-                sql.sites
+                "missing registration for {}; add [contract.{object:?}] and its named deployed pg_catalog fixture to {ENUM_CONTRACTS}",
+                sql.paths()
             )),
         };
         if let Err(error) = result {
@@ -20721,7 +20729,7 @@ impl State {
                 "remove registration",
                 ENUM_CONTRACTS,
                 String::new(),
-                "missing registration for migrations [\"0167_retired_failed_ticket.sql\"]",
+                "missing registration for migrations/0167_retired_failed_ticket.sql",
             ),
         ];
         assert_eq!(p2_types_report(&root), Verdict::Pass);
