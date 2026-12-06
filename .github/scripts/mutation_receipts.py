@@ -26,6 +26,8 @@ DIRECTION = "cargo xtask architecture-check --direction-inventory"
 DIRECTION_TEST = "cargo test --locked -p xtask architecture_check::tests::direction_"
 EVIDENCE_ROOT = ".orchestrator/cards/M01-5-REPAIR/evidence"
 MAX_FILE = 32 * 1024 * 1024
+REGISTRY = "docs/architecture/Baseline_2.9.md"
+GATE_ID = r"G80-\d+[a-z]?"
 
 
 class EvidenceError(ValueError):
@@ -526,15 +528,51 @@ def audit(bundle, head, base, pr, evidence_root):
     require(worker[3].startswith("Behavior: ") and sorted(worker[3][10:].split(", ")) == sorted(behavior)
             and behavior and worker[4].startswith("Decision: ") and worker[4][10:].strip(),
             "reissue worker_done with the verified behavior names and a decision (or none)")
+    return local + targeted
 
 
 REPORT_ERRORS = (ValueError, KeyError, TypeError, AttributeError, IndexError, SyntaxError,
                  OSError, BadZipFile, subprocess.TimeoutExpired)
 
 
-def report(body, head, base=None, pr=None, evidence_root=None):
+def registered_gates(revision):
+    spec = command("git", "show", f"{revision}:{REGISTRY}").decode()
+    section = re.search(r"^## 80\.1 [^\n]*\n(.*?)(?=^#{1,2} |\Z)", spec, re.M | re.S)
+    require(section, "restore §80.1 in Baseline_2.9.md; use `cargo xtask gate-registry`")
+    table = re.search(r"^\| 闸 \|[^\n]*\n\|[-| :]+\n((?:\|[^\n]*\n?)+)", section[1], re.M)
+    require(table, "restore the §80.1 registry table; use `cargo xtask gate-registry`")
+    ids = re.findall(rf"^\|\s*({GATE_ID})(?=\s|\|)", table[1], re.M)
+    require(ids and len(ids) == len(set(ids)), "restore unique §80.1 gate IDs; use `cargo xtask gate-registry`")
+    return set(ids)
+
+
+def gate_admission(base, head, verified):
+    require(isinstance(base, str) and re.fullmatch(OID, base), "supply the authoritative PR base SHA")
+    merge_base = command("git", "merge-base", base, head).decode().strip()
+    new_gates = registered_gates(head) - registered_gates(merge_base)
+    if not new_gates:
+        return ["not_applicable: new gate admission — no added §80.1 registry ID"]
+
+    return [
+        (f"pass: new gate admission {gate} — verified first red and restored green at {head}"
+         if gate in verified else
+         f"fail: new gate admission {gate} — supply a verified same-head red/green pair named {gate} "
+         f"via mutation-receipts or receipt-audit; the first red diagnostic must name {gate}")
+        for gate in sorted(new_gates)
+    ]
+
+
+def gate_evidence(receipt):
+    name = receipt["name"]
+    diagnostic = receipt["first_red"]["message"]
+    return (re.fullmatch(GATE_ID, name) and isinstance(diagnostic, str)
+            and re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", diagnostic))
+
+
+def report(body, head, base=None, pr=None, evidence_root=None, check_gate_admission=False):
     require(re.fullmatch(OID, head), "expected the current PR head SHA")
     messages = []
+    verified = set()
     blocks = FENCE.findall(body)
     if blocks or "```mutation-receipts" in body:
         require(len(blocks) == 1, "supply one complete mutation-receipts block")
@@ -550,6 +588,8 @@ def report(body, head, base=None, pr=None, evidence_root=None):
             except REPORT_ERRORS as error:
                 messages.append(f"fail: {name} — {str(error)!r}")
             else:
+                if gate_evidence(receipt):
+                    verified.add(name)
                 messages.append(f"pass: {name} — first red {receipt['red_run_id']}, "
                                 f"restored green {receipt['restored_green_run_id']}")
     sections = AUDIT.findall(body)
@@ -558,11 +598,17 @@ def report(body, head, base=None, pr=None, evidence_root=None):
             require(len(sections) == 1, "supply one complete receipt-audit block")
             bundle = json.loads(sections[0])
             require(bundle["version"] == 1, "use receipt-audit version 1")
-            audit(bundle, head, base, pr, evidence_root)
+            audited = audit(bundle, head, base, pr, evidence_root)
         except REPORT_ERRORS as error:
             messages.append(f"fail: receipt-audit — {str(error)!r}")
         else:
+            verified.update(item["name"] for item in audited if gate_evidence(item))
             messages.append(f"pass: receipt-audit — archive, verified behavior and natural CI run {bundle['ci_run']}")
+    if check_gate_admission:
+        try:
+            messages.extend(gate_admission(base, head, verified))
+        except REPORT_ERRORS as error:
+            messages.append(f"fail: new gate admission — {str(error)!r}")
     return messages or ["not_applicable: no mutation-receipts or receipt-audit block"], any(
         line.startswith("fail:") for line in messages)
 
@@ -574,10 +620,12 @@ def main():
     parser.add_argument("--pr", type=int, help="authoritative PR number")
     parser.add_argument("--evidence-root", type=Path, help=f"local {EVIDENCE_ROOT} directory")
     parser.add_argument("--json-report", type=Path)
+    parser.add_argument("--gate-admission", action="store_true", help="check added §80.1 registry IDs")
     parser.add_argument("--strict", action="store_true", help="exit 1 on rejected evidence")
     args = parser.parse_args()
     try:
-        lines, rejected = report(sys.stdin.read(), args.head, args.base, args.pr, args.evidence_root)
+        lines, rejected = report(sys.stdin.read(), args.head, args.base, args.pr,
+                                 args.evidence_root, args.gate_admission)
     except REPORT_ERRORS as error:
         lines, rejected = [f"fail: mutation-receipts — {str(error)!r}"], True
     status = "fail" if rejected else lines[0].split(":", 1)[0]

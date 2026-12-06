@@ -1,5 +1,5 @@
 //! `xtask::dod_check` — G80-33 DoD verifier closure + G80-17.D2 BootstrapDeferredSpec key-set equality.
-//! Depends-on: crates=[]; services=[subprocess(cargo)]; env=[CARGO_MANIFEST_DIR]; modules=[xtask::phase]
+//! Depends-on: crates=[]; services=[subprocess(cargo)]; env=[CARGO_MANIFEST_DIR]; modules=[xtask::gate_registry, xtask::phase]
 //! Called-by: [xtask::known_red, xtask::main]
 //! Invariants: [reads gate criteria files as data only, never links humaux-testkit as a dependency]
 //! Spec: Baseline §69; §1.14; §1.14.1
@@ -25,6 +25,8 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+use crate::gate_registry::{activation_phase, validate_not_applicable};
 
 const SPEC_PATH: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -54,6 +56,7 @@ pub struct GateResult {
     /// Human-readable explanation; required when `status` is `NotApplicable` (§57.1: must
     /// name the missing object).
     pub detail: String,
+    missing_object: Option<String>,
 }
 
 fn pass(gate: impl Into<String>, detail: impl Into<String>) -> GateResult {
@@ -61,6 +64,7 @@ fn pass(gate: impl Into<String>, detail: impl Into<String>) -> GateResult {
         gate: gate.into(),
         status: GateStatus::Pass,
         detail: detail.into(),
+        missing_object: None,
     }
 }
 fn fail(gate: impl Into<String>, detail: impl Into<String>) -> GateResult {
@@ -68,13 +72,23 @@ fn fail(gate: impl Into<String>, detail: impl Into<String>) -> GateResult {
         gate: gate.into(),
         status: GateStatus::Fail,
         detail: detail.into(),
+        missing_object: None,
     }
 }
-fn not_applicable(gate: impl Into<String>, detail: impl Into<String>) -> GateResult {
+fn not_applicable(
+    gate: impl Into<String>,
+    detail: String,
+    missing_object: Option<String>,
+) -> GateResult {
+    let detail = match &missing_object {
+        Some(object) => format!("{detail}; missing object: {object}"),
+        None => detail,
+    };
     GateResult {
         gate: gate.into(),
         status: GateStatus::NotApplicable,
-        detail: detail.into(),
+        detail,
+        missing_object,
     }
 }
 
@@ -480,10 +494,7 @@ fn not_due_result(
     current_phase: u32,
 ) -> GateResult {
     let detail = match matches {
-        [] => format!(
-            "owner phase {} > current phase {current_phase}; missing object: crates/testkit/src/dod.rs has no DodVerifier entry for {} yet",
-            cb.phase, cb.id
-        ),
+        [] => format!("owner phase {} > current phase {current_phase}", cb.phase),
         [entry] => format!(
             "owner phase {} > current phase {current_phase}; verifier {} registered but not required yet",
             cb.phase, entry.verifier_ref
@@ -495,7 +506,10 @@ fn not_due_result(
             cb.id
         ),
     };
-    not_applicable(cb.id.clone(), detail)
+    let missing = matches
+        .is_empty()
+        .then(|| format!("crates/testkit/src/dod.rs DodVerifier for {}", cb.id));
+    not_applicable(cb.id.clone(), detail, missing)
 }
 
 /// `cb` is due (`current_phase >= cb.phase`) and has exactly one registry `entry` (rule 3's
@@ -820,17 +834,12 @@ fn check_d3(manifest_rows: &[ManifestRow], current_phase: u32) -> GateResult {
     }
 
     if current_phase < 14 {
+        let missing_object = (!missing.is_empty() || !ignored.is_empty())
+            .then(|| format!("runnable §69 fixtures (absent={missing:?}; ignored={ignored:?})"));
         return not_applicable(
             "G80-17.D3",
-            format!(
-                "not required before phase 14; missing fixtures: {:?}{}",
-                missing,
-                if ignored.is_empty() {
-                    String::new()
-                } else {
-                    format!("; ignored fixtures: {ignored:?}")
-                }
-            ),
+            "not required before phase 14".into(),
+            missing_object,
         );
     }
     if missing.is_empty() && ignored.is_empty() {
@@ -921,8 +930,39 @@ pub fn verdicts(phase: u32) -> Result<Vec<GateResult>, String> {
     let registry_text = fs::read_to_string(TESTKIT_DOD_PATH)
         .map_err(|e| format!("cannot read registry at {TESTKIT_DOD_PATH}: {e}"))?;
     let mut results = check_all(&text, &registry_text, phase);
+    let issues = applicability_issues(&text, phase, &results);
+    let status = if issues.is_empty() { "pass" } else { "fail" };
+    eprintln!("gate-status-audit: {status} — dod-check (§57.1, report only)");
+    for issue in issues {
+        eprintln!("  {issue}");
+    }
     results.sort_by(|a, b| a.gate.cmp(&b.gate));
     Ok(results)
+}
+
+fn applicability_issues(spec: &str, phase: u32, results: &[GateResult]) -> Vec<String> {
+    let checkboxes = parse_checkbox_entries(section_69(spec));
+    results
+        .iter()
+        .filter(|result| result.status == GateStatus::NotApplicable)
+        .filter_map(|result| {
+            let active_from = if result.gate.starts_with("G80-") {
+                activation_phase(spec, &result.gate)
+            } else {
+                checkboxes
+                    .iter()
+                    .find(|checkbox| checkbox.id == result.gate)
+                    .map(|checkbox| checkbox.phase)
+                    .ok_or_else(|| "no matching §69 DoD entry; use `cargo xtask dod-check`".into())
+            };
+            active_from
+                .and_then(|from| {
+                    validate_not_applicable(phase, from, result.missing_object.as_deref())
+                })
+                .err()
+                .map(|reason| format!("{}: {reason}", result.gate))
+        })
+        .collect()
 }
 
 /// Pure function form of [`run`] (spec text + registry text + phase in, results out) — the
@@ -1501,5 +1541,57 @@ mod tests {
         // Phase 0 五条 DoD 的 verifier 全部真实通过（DOD-002 已改配 test::humaux-domain::ids，
         // ADR-0001）；DOD-006.. 为 not_applicable（owner phase > 0），永不 fail。
         assert_eq!(fail_gates, Vec::<&str>::new(), "{results:#?}");
+    }
+
+    #[test]
+    fn p2_reg_due_gate_cannot_report_not_applicable() {
+        let spec = real_spec();
+        let gate = "G80-17.D3";
+        let fixture = "syn_p2_reg_activated_missing_fixture";
+        let manifest = [manifest_row(12, "consensus 判定", fixture)];
+        let active_from = activation_phase(&spec, gate).unwrap();
+        let hidden = not_applicable(gate, String::new(), Some(fixture.into()));
+        let issues = applicability_issues(&spec, active_from, std::slice::from_ref(&hidden));
+        assert_eq!(
+            issues,
+            [format!(
+                "{gate}: phase {active_from} is at or after activation phase {active_from}; report pass or fail from the checker"
+            )]
+        );
+        eprintln!("injected fail: {}", issues[0]);
+
+        let restored = check_d3(&manifest, active_from);
+        assert_eq!(restored.status, GateStatus::Fail);
+        assert!(restored.detail.contains(fixture));
+        assert!(applicability_issues(&spec, active_from, &[restored]).is_empty());
+        assert!(applicability_issues(&spec, active_from - 1, &[hidden]).is_empty());
+        eprintln!("restored pass: fail when due, named not_applicable before activation");
+    }
+
+    #[test]
+    fn p2_reg_missing_object_must_be_named() {
+        let spec = real_spec();
+        let gate = "G80-17.D3";
+        for object in [Some("  ".into()), Some(String::new()), None] {
+            let invalid = not_applicable(gate, String::new(), object);
+            let issues = applicability_issues(&spec, 0, &[invalid]);
+            assert_eq!(
+                issues,
+                [format!(
+                    "{gate}: not_applicable must name the undelivered object observed by the checker"
+                )]
+            );
+            eprintln!("injected fail: {}", issues[0]);
+        }
+
+        let manifest = [manifest_row(
+            12,
+            "consensus 判定",
+            "syn_p2_reg_missing_fixture",
+        )];
+        let restored = check_d3(&manifest, 0);
+        assert_eq!(restored.status, GateStatus::NotApplicable);
+        assert!(applicability_issues(&spec, 0, &[restored]).is_empty());
+        eprintln!("restored pass: missing runnable fixture named");
     }
 }
