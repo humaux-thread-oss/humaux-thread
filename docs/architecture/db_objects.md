@@ -1623,6 +1623,29 @@ written by:
 
 executed by:
 
+### `control.distill_policy_disabled`
+- kind: function (SECURITY DEFINER)
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0342_distill_automation_policy
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+- role_private_worker: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+- (no process): `adapters::tests::reasoning_route_health_admission`
+- process(cargo-xtask): `adapters::distill_repo`
+- process(humaux-gateway): `adapters::distill_repo`
+- process(humaux-maintenance): `adapters::distill_repo`
+- process(humaux-private-worker): `adapters::distill_repo`
+- process(humaux-retrieval-worker): `adapters::distill_repo`
+
 ### `control.dr_identity_head`
 - kind: table
 - owner: role_migration_owner
@@ -2738,6 +2761,8 @@ foreign keys (outgoing):
 read by:
 
 written by:
+- (no process): `adapters::tests::reasoning_route_health_admission`
+- (no process): `private-worker::tests::distill_hop_e2e`
 
 executed by:
 
@@ -4732,6 +4757,7 @@ written by:
 - (no process): `consolidation-worker::tests::consolidation_hop_e2e`
 - (no process): `consolidation-worker::tests::derived_dispatch_e2e`
 - (no process): `private-worker::tests::derived_dispatch_e2e`
+- (no process): `private-worker::tests::distill_hop_e2e`
 - (no process): `private-worker::tests::support::distill_lane`
 - process(cargo-xtask): `xtask::e2e_seed`
 
@@ -10707,6 +10733,22 @@ written by:
 - process(humaux-maintenance): `adapters::selection_repo`
 - process(humaux-private-worker): `adapters::selection_repo`
 - process(humaux-retrieval-worker): `adapters::selection_repo`
+
+executed by:
+
+### `ops.settle_disabled_distill_outbox`
+- kind: function (SECURITY DEFINER)
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0342_distill_automation_policy
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
 
 executed by:
 

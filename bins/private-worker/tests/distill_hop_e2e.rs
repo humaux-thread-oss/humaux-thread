@@ -7,7 +7,7 @@
 //!   r=[control.current_reasoning_route_binding, control.deletion_requests, ops.claim_derived_work_v2, ops.commit_seq_seq, ops.data_disclosure_sources,
 //!   ops.data_disclosures, ops.deletion_plan_steps, ops.memory_lifecycle_events, ops.model_call_ledger, ops.private_inference_rpc_calls, private.distill_candidates,
 //!   private.memory_affects, private.memory_evidence, private.memory_records, private.memory_subject_mentions, private.memory_subjects, private.memory_version_anchors, private.processing_runs]
-//!   w=[control.api_keys, control.confirm_tokens, control.memberships, control.private_reasoning_domains, control.tenants, control.users,
+//!   w=[control.api_keys, control.confirm_tokens, control.memberships, control.memory_automation_policies, control.private_reasoning_domains, control.reasoning_profiles, control.tenants, control.users,
 //!   control.workspace_memberships, control.workspaces, ops.outbox,
 //!   ops.reasoning_provider_health_observations, private.events, private.evidence_affects, private.evidence_objects, private.evidence_subjects,
 //!   private.identity_note_materializations, private.memory_evidence, private.memory_records, private.subject_keys, private.subjects, projection.stream_checkpoints,
@@ -323,7 +323,7 @@ fn seed_evidence(f: &mut Fixture, text: &str) -> (Uuid, i64, i64) {
 
 /// [`seed_evidence`] with another `origin_class` (the DB CHECK literal).
 fn seed_evidence_as(f: &mut Fixture, text: &str, origin_class: &str) -> (Uuid, i64, i64) {
-    seed_evidence_in_state(f, text, origin_class, "ISSUED")
+    seed_evidence_in_state(f, text, origin_class, "ISSUED", false)
 }
 
 // §37 / ADR-0092 D-C: a forgotten fixture starts terminal before its first dispatcher claim.
@@ -332,6 +332,7 @@ fn seed_evidence_in_state(
     text: &str,
     origin_class: &str,
     state: &str,
+    gateway_enqueue: bool,
 ) -> (Uuid, i64, i64) {
     let payload = serde_json::json!({ "text": text });
     // `gateway::remember` hashes the request's raw JSON bytes without normalizing them
@@ -414,6 +415,16 @@ fn seed_evidence_in_state(
         ],
     )
     .expect("insert stream_log ticket");
+    if gateway_enqueue {
+        txn.query_one(
+            "SELECT set_config('humaux.tenant_id',$1,true), set_config('humaux.user_id',$2,true)",
+            &[&f.tenant_id.to_string(), &f.user_id.to_string()],
+        )
+        .expect("set gateway scope");
+        // dep: PostgreSQL(role_gateway) — normal outbox writer
+        txn.batch_execute("SET LOCAL ROLE role_gateway")
+            .expect("use the gateway outbox role");
+    }
     txn.execute(
         "INSERT INTO ops.outbox (tenant_id, commit_seq, stream_seq, event_type, evidence_id) \
          VALUES ($1, $2, $3, 'EVIDENCE_ACCEPTED', $4)",
@@ -3664,6 +3675,169 @@ fn d11_a_requeued_dead_evidence_is_projected_by_a_successor_ticket() {
 /// valid answer object (ADR-0058 R9).
 const TOOL_CHANNEL_CONTENT_ANSWER: &str = r#"{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"<think>one decision</think>{\"memories\":[{\"content\":\"Health endpoint before traffic.\",\"memory_type\":\"Decision\",\"class\":\"PrivateKnowledge\",\"confidence\":0.9}]}"}}],"usage":{"prompt_tokens":10,"completion_tokens":5},"base_resp":{"status_code":0,"status_msg":""}}"#;
 
+fn d03_user_enabled(f: &mut Fixture, enabled: bool) {
+    f.admin
+        .execute(
+            "INSERT INTO control.memory_automation_policies(tenant_id,user_id,auto_distill_enabled) \
+             VALUES ($1,$2,$3) ON CONFLICT (tenant_id,user_id) \
+             DO UPDATE SET auto_distill_enabled = EXCLUDED.auto_distill_enabled",
+            &[&f.tenant_id, &f.user_id, &enabled],
+        )
+        .expect("fixture owner's automation policy");
+}
+
+fn d03_profile_enabled(f: &mut Fixture, enabled: bool) {
+    let changed = f
+        .admin
+        .execute(
+            "UPDATE control.reasoning_profiles SET enabled = $2 WHERE tenant_id = $1",
+            &[&f.tenant_id, &enabled],
+        )
+        .expect("fixture profile administrative state");
+    assert_eq!(changed, 1);
+}
+
+#[test]
+fn d03_scheduler_does_not_enqueue_disabled_distill() {
+    let Some(mut f) = setup_db("d03_scheduler_does_not_enqueue_disabled_distill") else {
+        return;
+    };
+    d03_user_enabled(&mut f, false);
+    d03_assert_no_enqueue(&mut f, "owner disabled auto distill");
+
+    d03_user_enabled(&mut f, true);
+    d03_profile_enabled(&mut f, false);
+    d03_assert_no_enqueue(&mut f, "operator disabled the profile");
+
+    d03_profile_enabled(&mut f, true);
+    let (allowed, _, _) =
+        seed_evidence_in_state(&mut f, EVIDENCE_TEXT, "AuthenticatedAgent", "ISSUED", true);
+    let job = job_of(&mut f, allowed);
+    let rt = tokio::runtime::Runtime::new().expect("rt");
+    let (provider, sent) = scripted_provider(vec![TOOL_CHANNEL_CONTENT_ANSWER]);
+    let report = run_pass(&rt, &f, &provider, "d03-allowed");
+    let observed = observe(&mut f, allowed);
+    let sends = sent.lock().expect("sent").len();
+    assert_eq!((report.completed, sends, observed.ledger.rows), (1, 1, 1));
+    assert_eq!(observed.outbox_status, "DONE");
+    assert_eq!(observed.disclosure_outcomes, ["SUCCESS"]);
+    println!(
+        "D03 allowed: job={job} completed=1 transport={sends} ledger={}",
+        observed.ledger.rows
+    );
+}
+
+fn d03_assert_no_enqueue(f: &mut Fixture, case: &str) {
+    let (evidence, _, _) =
+        seed_evidence_in_state(f, EVIDENCE_TEXT, "AuthenticatedAgent", "ISSUED", true);
+    let receipt = f.admin.query_one(
+        "SELECT (SELECT count(*) FROM ops.jobs WHERE tenant_id = $2 AND job_type = 'DERIVED_DISTILL' \
+                  AND payload->>'evidence_id' = $1::uuid::text), status, distill_schedule_result \
+         FROM ops.outbox WHERE evidence_id = $1 AND tenant_id = $2 AND event_type = 'EVIDENCE_ACCEPTED'",
+        &[&evidence, &f.tenant_id],
+    ).expect("outbox scheduling receipt");
+    assert_eq!(
+        receipt.get::<_, i64>(0),
+        0,
+        "D03 scheduler enqueued a disabled job: {case}"
+    );
+    assert_eq!(receipt.get::<_, String>(1), "DONE", "{case}");
+    assert_eq!(receipt.get::<_, String>(2), "SKIP_DISABLED", "{case}");
+    println!("D03 scheduler: {case}, jobs=0 outbox=DONE result=SKIP_DISABLED");
+}
+
+#[test]
+fn d03_worker_rechecks_policy_after_claim() {
+    for revoke_profile in [false, true] {
+        let Some(mut f) = setup_db("d03_worker_rechecks_policy_after_claim") else {
+            return;
+        };
+        d03_assert_claimed_revocation(&mut f, revoke_profile);
+    }
+}
+
+fn d03_assert_claimed_revocation(f: &mut Fixture, revoke_profile: bool) {
+    use humaux_application::distill_execution::{Dispatcher, DistillJobPort, JobOutcome, work_job};
+
+    let (evidence, _, _) =
+        seed_evidence_in_state(f, EVIDENCE_TEXT, "AuthenticatedAgent", "ISSUED", true);
+    let job = job_of(f, evidence);
+    let rt = tokio::runtime::Runtime::new().expect("rt");
+    let (provider, sent) = scripted_provider(vec![TOOL_CHANNEL_CONTENT_ANSWER]);
+    let pool = private_pool(&rt, f);
+    let config = dispatch_config("d03-revocation", 30.0);
+    let providers = routes(&provider);
+    let runtime = distill_lane::distill_runtime(&pool, &providers, contribution_config(), &config)
+        .expect("Distill runtime");
+    let dispatcher = Dispatcher {
+        runtime: &runtime,
+        sleep_until: |deadline| Box::pin(tokio::time::sleep_until(deadline.into())),
+        retry_jitter: || 1.0,
+        dispatch: &config,
+    };
+    let claim = rt
+        .block_on(runtime.claim(&config))
+        .expect("claim")
+        .expect("job due");
+    assert_eq!(claim.job_id, job);
+    assert_eq!(job_state(f, evidence).0, "PROCESSING");
+    let before = d03_ledger_count(f);
+    let (case, refusal) = if revoke_profile {
+        d03_profile_enabled(f, false);
+        (
+            "operator disabled the profile after claim",
+            "reasoning route not admitted",
+        )
+    } else {
+        d03_user_enabled(f, false);
+        (
+            "owner withdrew automation permission after claim",
+            "DISTILL_DISABLED",
+        )
+    };
+    let mut attempt = claim.attempt;
+    let mut report = DistillDispatchReport::default();
+    let deadline =
+        std::time::Instant::now() + Duration::from_secs_f64(config.hard_deadline_seconds);
+    let settled = rt
+        .block_on(work_job(
+            &dispatcher,
+            &claim,
+            &DistillLease::of(&claim, &config.lease_owner),
+            deadline,
+            &mut attempt,
+            &mut String::new(),
+            &mut report,
+        ))
+        .expect("settle claimed work");
+    let delta = (
+        sent.lock().expect("sent").len(),
+        d03_ledger_count(f) - before,
+    );
+    assert_eq!(
+        delta,
+        (0, 0),
+        "D03 revoked claim added transport or ledger: {case}"
+    );
+    assert_eq!(settled.outcome, JobOutcome::NotReady, "{case}");
+    assert_eq!(settled.class, Some(refusal), "{case}");
+    assert_eq!((attempt, report.attempts), (0, 0), "{case}");
+    println!(
+        "D03 worker: {case}, job={job} generation={} transport=0 ledger=0",
+        claim.claim_generation
+    );
+}
+
+fn d03_ledger_count(f: &mut Fixture) -> i64 {
+    f.admin
+        .query_one(
+            "SELECT count(*) FROM ops.model_call_ledger WHERE tenant_id = $1",
+            &[&f.tenant_id],
+        )
+        .expect("ledger count for fixture tenant")
+        .get(0)
+}
+
 /// ADR-0058 R9 (main-line ruling after chain run 2): on the tool channel, a reply with no tool call
 /// whose `content` is a valid answer object goes through the same ADR-0048 parser and is accepted
 /// on the first call — no re-ask, the memory written, `channel_fallback=1` on the dispatch line.
@@ -3729,6 +3903,7 @@ fn forgotten_evidence_finishes_without_provider_call() {
         "forgotten fixture",
         "AuthenticatedAgent",
         "TOMBSTONED",
+        false,
     );
     let provider = FakeProvider::new(vec![]);
     let rt = tokio::runtime::Runtime::new().expect("rt");

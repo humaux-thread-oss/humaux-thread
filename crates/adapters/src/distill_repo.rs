@@ -1,7 +1,7 @@
 //! `adapters::distill_repo` — SQL half of the Distill hop (ADR-0016), through [`PrivateWorkerDbPool`] only: take the
 //!   one `EVIDENCE_ACCEPTED` outbox row of a claimed `DERIVED_DISTILL` job (ADR-0058), load that Evidence, record the
 //!   §16.1.1 processing run, insert the authorized memories, settle the job and its outbox row together.
-//! Depends-on: crates=[async-trait, hex, humaux-application, humaux-domain, humaux-projection, serde_json, sha2, sqlx, time]; services=[PostgreSQL(any) r=[control.memberships, ops.jobs, ops.outbox, private.events, private.evidence_affects, private.evidence_objects, private.identity_note_materializations, projection.stream_log] w=[private.distill_candidates, private.processing_runs] x=[control.current_reasoning_route_binding, private.distill_output_live, private.lock_publish_source]]; env=[CARGO_MANIFEST_DIR]; modules=[adapters::affect_repo, adapters::confirm_token_repo, adapters::derived_job_lease, adapters::distill_reasoner, adapters::memory_repo, adapters::outbox_repo, adapters::postgres, adapters::quota_repo, adapters::reasoning_route_admission, adapters::remember, adapters::request_guard_repo, adapters::retrieve, adapters::stream_repo, adapters::structured_reasoning, adapters::subject_repo, application::confirm, application::consolidate, application::distill, application::distill_execution, application::private_reasoning, domain::audit, domain::authority, domain::confirm, domain::error, domain::evidence, domain::identity, domain::ids, domain::memory, domain::policy, domain::subject, projection::fingerprint, projection::stream]
+//! Depends-on: crates=[async-trait, hex, humaux-application, humaux-domain, humaux-projection, serde_json, sha2, sqlx, time]; services=[PostgreSQL(any) r=[control.memberships, ops.jobs, ops.outbox, private.events, private.evidence_affects, private.evidence_objects, private.identity_note_materializations, projection.stream_log] w=[private.distill_candidates, private.processing_runs] x=[control.current_reasoning_route_binding, control.distill_policy_disabled, private.distill_output_live, private.lock_publish_source]]; env=[CARGO_MANIFEST_DIR]; modules=[adapters::affect_repo, adapters::confirm_token_repo, adapters::derived_job_lease, adapters::distill_reasoner, adapters::memory_repo, adapters::outbox_repo, adapters::postgres, adapters::quota_repo, adapters::reasoning_route_admission, adapters::remember, adapters::request_guard_repo, adapters::retrieve, adapters::stream_repo, adapters::structured_reasoning, adapters::subject_repo, application::confirm, application::consolidate, application::distill, application::distill_execution, application::private_reasoning, domain::audit, domain::authority, domain::confirm, domain::error, domain::evidence, domain::identity, domain::ids, domain::memory, domain::policy, domain::subject, projection::fingerprint, projection::stream]
 //! Called-by: [adapters::context_repo, adapters::distill_reasoner, adapters::jobs, gateway::bootstrap, private-worker::bootstrap, tests]
 //! Invariants: [memories, run completion, the job settle and the outbox flip commit in ONE transaction whose first
 //!   statement is the job's generation-fenced finish (ADR-0058 D-E), so a superseded worker's inserts roll back; a job
@@ -1683,6 +1683,17 @@ async fn read_leg<A: memory_repo::MemoryAttribution + Copy>(
             return Ok(ReadLeg::NotReady(DOMAIN_MISMATCH));
         }
         Some(_) => {}
+    }
+    // ADR-0060 keeps route refusals in the existing admission path below.
+    let disabled: Option<bool> =
+        sqlx::query_scalar("SELECT control.distill_policy_disabled($1, false)")
+            .bind(reasoning_domain_id)
+            .fetch_one(&mut *txn)
+            .await
+            .map_err(distill_db)?;
+    if disabled == Some(true) {
+        txn.rollback().await.map_err(distill_db)?;
+        return Ok(ReadLeg::NotReady("DISTILL_DISABLED"));
     }
     let Some((binding_id, binding_version)) =
         distill_repo::resolve_distill_binding(&mut txn, reasoning_domain_id)
