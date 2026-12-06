@@ -348,7 +348,6 @@ pub async fn live_grounding_edges_in_txn(
 
 pub const GROUNDING_RECHECK_JOB: &str = "GROUNDING_RECHECK";
 
-#[derive(Default)]
 pub struct GroundingCensus {
     pub jobs: Vec<(String, Value)>,
     pub cannot_establish: Vec<Uuid>,
@@ -387,7 +386,10 @@ pub async fn grounding_census_in_txn(
     .execute(&mut **txn)
     .await?;
 
-    let mut census = GroundingCensus::default();
+    let mut census = GroundingCensus {
+        jobs: Vec::new(),
+        cannot_establish: Vec::new(),
+    };
     let mut group: Vec<CensusEdge> = Vec::new();
     let mut after = (Uuid::nil(), Uuid::nil(), String::new());
     loop {
