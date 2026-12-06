@@ -520,7 +520,7 @@ async fn open_d07_reader() -> PgConnection {
         .await
         .expect("gateway fixture login")
 }
-
+// dep: PostgreSQL(role_gateway) — enforce the §11.10 read-only detection boundary
 async fn d07_read_only_txn(conn: &mut PgConnection, tenant: Uuid) -> Transaction<'_, Postgres> {
     let mut txn = conn.begin().await.expect("begin detection transaction");
     sqlx::query("SET TRANSACTION READ ONLY")
