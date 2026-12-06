@@ -24,9 +24,9 @@ SELECT (
 ) AND EXISTS (
     SELECT FROM pg_constraint WHERE conrelid = 'private.observations'::regclass
       AND conname = 'observations_payload_basis' AND contype = 'c' AND convalidated
-) AND (
-    SELECT count(*) = 2 FROM pg_constraint WHERE conrelid = 'private.observations'::regclass
-      AND conname IN ('observations_memory_fkey', 'observations_rejected_candidate_id_fkey')
+) AND EXISTS (
+    SELECT FROM pg_constraint WHERE conrelid = 'private.observations'::regclass
+      AND conname = 'observations_memory_fkey'
       AND contype = 'f' AND confdeltype = 'c' AND convalidated
 ) AND (
     SELECT count(*) = 2 FROM pg_policy WHERE polrelid = 'private.observations'::regclass

@@ -1,10 +1,11 @@
 -- §8.4 / §8.8: retain the exact candidate bytes and the immutable Evidence revision.
+-- ADR-0121 D-A excludes transient candidates from knowledge backups. Keep their IDs as historical provenance.
 ALTER TABLE private.observations
     ADD COLUMN raw_payload bytea,
     ADD COLUMN payload_sha256 bytea GENERATED ALWAYS AS (sha256(raw_payload)) STORED,
     ADD COLUMN source_revision bytea,
     ADD COLUMN memory_id uuid UNIQUE,
-    ADD COLUMN rejected_candidate_id uuid UNIQUE REFERENCES private.distill_candidates(candidate_id) ON DELETE CASCADE,
+    ADD COLUMN rejected_candidate_id uuid UNIQUE,
     ADD CONSTRAINT observations_memory_fkey FOREIGN KEY (tenant_id, memory_id)
         REFERENCES private.memory_records(tenant_id, memory_id) ON DELETE CASCADE,
     ADD CONSTRAINT observations_payload_basis CHECK (
