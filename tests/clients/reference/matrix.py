@@ -22,43 +22,8 @@ from run import Wire, gateway, query, run, runtime_env, s256, witness
 
 HERE = Path(__file__).resolve().parent
 CONTRACT = Path("contracts/mcp")
-LAUNCH_ACTIONS = set("""
-context.assemble continuity.get continuity_publish.publish
-remember.put remember.begin_batch remember.put_batch ingest_status.batch_status
-recall.search memory.get memory.enumerate memory.grep experience_lookup.lookup
-memory_manage.correct memory_manage.supersede memory_forget.forget
-artifact.status artifact.get artifact.search artifact_upload.create_upload
-coordinate.task_submit coordinate.task_claim coordinate.task_heartbeat coordinate.task_complete
-coordinate.task_fail coordinate.handoff coordinate.record_acceptance
-""".split())
-LAUNCH_ALIASES = {
-    "continuity_publish.publish": "continuity.publish",
-    "ingest_status.batch_status": "remember.batch_status",
-    "memory_manage.correct": "memory.correct",
-    "memory_manage.supersede": "memory.supersede",
-    "memory_forget.forget": "memory.forget",
-    "artifact_upload.create_upload": "artifact.create_upload",
-    "coordinate.record_acceptance": None,
-}
-V2_ONLY = {
-    "canvas_hold": {
-        "coordinate.canvas_get": "coordinate_board.canvas_get",
-        "coordinate.canvas_update": "coordinate.canvas_update",
-    },
-    "optional": {
-        "memory.confirm": "memory_manage.review_candidate",
-        "memory.reject": "memory_manage.review_candidate",
-        "memory.note_put": "memory_manage.note_put",
-        "coordinate.task_block": "coordinate.task_block",
-        "coordinate.task_resume": "coordinate.task_resume",
-        "coordinate.task_cancel": "coordinate.task_cancel",
-    },
-    "removed": dict.fromkeys("""
-        memory.pin memory.unpin memory.bind memory.unbind memory.archive memory.unarchive
-        memory.restore memory.subject_register memory.subject_link_key memory.annotate_affect
-        artifact.list coordinate.lock_acquire coordinate.lock_release
-    """.split()),
-}
+ADR = Path("docs/adr/0143-mcp-launch-tools-and-task-canvas.md")
+PENDING = "PENDING_M26"
 SCOPES = {"context:read", "coordination:manage"}
 PROTOCOL = {"/mcp": "2026-07-28", "/mcp/legacy": "2025-06-18"}
 PROFILES = (
@@ -174,6 +139,7 @@ def rotate(token_url, common, tokens):
     rotated = oauth_json(token_url, {
         **common, "grant_type": "refresh_token", "refresh_token": tokens["refresh_token"],
     }, form=True)
+    assert rotated["token_type"] == "Bearer", "refresh token type"
     assert rotated["refresh_token"] != tokens["refresh_token"], "refresh rotation"
     assert set(rotated["scope"].split()) == SCOPES, "refresh grant scope"
     return rotated
@@ -226,42 +192,126 @@ def v2_inventory(manifest, lock, baseline):
     return inventory
 
 
-def reconcile_launch(candidate, v2):
+def launch_contract(adr, v2):
+    revision = adr.split("## 首发范围修订", 1)[1].split("## 一页结论", 1)[0]
+    summary = adr.split("## 一页结论", 1)[1].split("## 1.", 1)[0]
+    compatibility = adr.split("## 1. 操作对账与兼容", 1)[1].split("## 2.", 1)[0]
+    inventory_rows = re.findall(r"^\| (`[^\n]+?) \| (`[^\n]+?) \| (\d+) \|$", summary, re.M)
+    targets = set()
+    for tools, grouped_actions, count in inventory_rows:
+        row = {f"{tool}.{action.strip()}"
+               for tool, actions in zip(re.findall(r"`([^`]+)`", tools), re.findall(r"`([^`]+)`", grouped_actions), strict=True)
+               for action in actions.split(",")}
+        assert len(row) == int(count) and not row & targets, "ADR-0143 launch table row count"
+        targets.update(row)
+
+    held = set(re.findall(r"`([^`]+)`", re.search(r"\*\*首发目录\*\*[^\n]+?首发均不启用", revision)[0]))
+    assert held <= targets, "ADR-0143 launch revision names unknown actions"
+    targets -= held
+    tools, actions = map(int, re.search(r"\*\*(\d+) 名、(\d+) 操作\*\*", revision).groups())
+    assert (len({key.split(".")[0] for key in targets}), len(targets)) == (tools, actions), "ADR-0143 revised launch counts"
+
+    optional_line = next(line for line in summary.splitlines() if re.match(r"- \*\*\d+ 项候选删除。\*\*", line))
+    optional = {key: key for key in re.findall(r"`([^`]+)`", optional_line)}
+    canvas = {}
+    aliases, changed, new_scopes = {}, {}, {}
+    for prior, planned, condition in re.findall(r"^\| (`[^\n]+?|无) \| ([^\n]+?) \| ([^\n]+?) \|$", compatibility, re.M):
+        sources = re.findall(r"`([^`]+)`", prior)
+        destinations = re.findall(r"`([^`]+)`", planned)
+        if planned.startswith("同名"):
+            destinations = sources
+        if "（可选）" in planned:
+            target, = destinations
+            del optional[target]
+            optional.update(dict.fromkeys(sources, target))
+        elif "（待过闸）" in planned:
+            canvas.update(zip(sources, destinations, strict=True))
+        elif not sources:
+            target, = destinations
+            aliases[target] = None
+            changed[target] = f"{condition.split(' 单一验收 action')[0]} {target.split('.')[1]}"
+            tool = target.split(".")[0]
+            new_scopes[target] = re.search(rf"`{re.escape(tool)}` 用 `([^`]+)`", compatibility)[1]
+        else:
+            aliases.update(zip(destinations, sources, strict=True))
+            if planned.startswith("同名，映射为"):
+                target, = destinations
+                changed[target] = re.search(r"`([^`]+)`", planned)[1]
+    assert set(canvas.values()) == held and aliases.keys() <= targets, "ADR-0143 compatibility table disagrees with revision"
+
+    removed_line = next(line for line in compatibility.splitlines() if line.startswith("- Memory 管理 action"))
+    memory_actions, artifact, locks, relay = re.findall(r"`([^`]+)`", removed_line)
+    lock_first, lock_last = locks.split("/")
+    removed = {f"memory.{action.strip()}": "Memory 管理 action 留在 v2"
+               for action in memory_actions.split(",")}
+    removed[artifact] = "附件列表留在 v2"
+    removed.update(dict.fromkeys((lock_first, f"{lock_first.split('.')[0]}.{lock_last}"), "锁随 ADR-0105 的 claim 和 fenced run 管理"))
+    m16_line = next(line for line in compatibility.splitlines() if line.startswith("- M16 后置"))
+    count, family, sync = re.search(r"\*\*(\d+) 项\*\* `([^`]+)\.\*`.*`(sync)`", m16_line).groups()
+    deferred = {key: "M16 后置" for key in v2 if v2[key]["tool"] == family}
+    assert len(deferred) == int(count), "ADR-0143 M16 count does not match locked v2"
+    deferred[f"{family}.{sync}"] = "ADR-0114 淘汰服务端 sync，保留 v2 声明"
+    relay_key = f"{lock_first.split('.')[0]}.{relay}"
+    assert relay_key in removed and v2[relay_key]["relay_critical"], "ADR-0143 relay lock requires M26 disposition"
+    retired = {
+        key: {"anchor": f"{ADR}#1-操作对账与兼容",
+              "locator": locator, "reason": reason, **({"freeze": PENDING} if key == relay_key else {})}
+        for rows, locator in ((removed, "Memory 管理 action"), (deferred, "M16 后置")) for key, reason in rows.items()
+    }
+    return ({key: aliases.get(key, key) for key in sorted(targets)}, changed, new_scopes,
+            {"canvas_hold": canvas, "optional": optional,
+             "removed": dict.fromkeys(removed), "m16_deferred": dict.fromkeys(deferred)}, retired)
+
+
+def reconcile_launch(candidate, v2, contract, *, freeze=False):
+    actions, changed, new_scopes, v2_only, retired = contract
     launch = candidate["launch"]
-    missing = LAUNCH_ACTIONS - launch.keys()
+    missing = actions.keys() - launch.keys()
     if missing:
         raise ValueError(f"missing launch action: {', '.join(sorted(missing))}")
-    extra = launch.keys() - LAUNCH_ACTIONS
+    extra = launch.keys() - actions.keys()
     if extra:
         raise ValueError(f"unexpected launch action: {', '.join(sorted(extra))}")
-    v2_only = {**V2_ONLY, "m16_deferred": dict.fromkeys(key for key in v2 if key.startswith("code."))}
+    if candidate["default_exposure"] is not False:
+        raise ValueError("candidate default exposure is forbidden")
     assert candidate["v2_only"] == v2_only, "ADR-0143 §1 v2-only dispositions or optional aliases changed"
-    mapped = {source: target for target in LAUNCH_ACTIONS if (source := LAUNCH_ALIASES.get(target, target))}
+    assert candidate["retired"] == retired, "ADR-0143 §1 retirement reasons or source anchors changed"
+    mapped = {source: target for target, source in actions.items() if source is not None}
     excluded = {key: (disposition, alias) for disposition, rows in v2_only.items() for key, alias in rows.items()}
-    assert not mapped.keys() & excluded.keys() and mapped.keys() | excluded.keys() == v2.keys(), "v2 55-action coverage"
+    assert (len(mapped) == sum(source is not None for source in actions.values())
+            and not mapped.keys() & excluded.keys() and mapped.keys() | excluded.keys() == v2.keys()), "v2 55-action coverage"
     for action, row in launch.items():
-        legacy = LAUNCH_ALIASES.get(action, action)
+        legacy = actions[action]
         assert row["v2"] == legacy, f"{action}: expected v2 alias {legacy}"
         prior = v2[legacy] if legacy else {}
-        required_scope = prior.get("scope", "coordination:manage")
+        required_scope = prior["scope"] if legacy else new_scopes[action]
         if row["scope"] != required_scope:
             raise ValueError(f"wrong launch scope: {action} needs {required_scope}, got {row['scope']}")
-        behavior = {
-            "coordinate.handoff": "run_yield(HANDOFF)",
-            "coordinate.record_acceptance": "ADR-0106 D-D record_acceptance",
-        }.get(action, "carry_forward")
-        assert row["behavior"] == behavior, f"{action}: ADR-0143 behavior"
+        assert row["behavior"] == changed.get(action, "carry_forward"), f"{action}: ADR-0143 behavior"
         for field in ("input_schema", "output_schema", "confirmation", "meter"):
-            expected = None if field.endswith("_schema") and behavior != "carry_forward" else prior.get(field)
+            expected = PENDING if action in changed else prior[field]
             assert row[field] == expected, f"{action}: {field} changed, expected {expected}"
+        if legacy is None:
+            assert row["verifier_authorization"] == PENDING, f"{action}: M26 verifier authorization"
+    review = {
+        key: {"confirmation": v2[key]["confirmation"], "transaction": f"{v2[key]['action']}_candidate_atomically",
+              "meter": v2[key]["meter"]}
+        for key, target in v2_only["optional"].items() if target == "memory_manage.review_candidate"
+    }
+    if candidate["review_candidate"] != review:
+        raise ValueError("review_candidate must preserve original confirmation, transaction and meter identities")
+    pending = {action for action, row in launch.items() if PENDING in row.values()}
+    pending.update(key for key, row in retired.items() if row.get("freeze") == PENDING)
+    if freeze and pending:
+        raise ValueError(f"{PENDING}: cannot freeze {', '.join(sorted(pending))}")
     inventory = {}
     for key, op in v2.items():
         disposition, target = ("launch", mapped[key]) if key in mapped else excluded[key]
-        inventory[key] = {**op, "candidate": target, "disposition": disposition}
+        inventory[key] = {**op, "candidate": target, "disposition": disposition, **retired.get(key, {})}
     return inventory
 
 
-def candidate_gate(raw_lock, lock):
+def candidate_gate(raw_lock, lock, *, freeze=False):
     baseline = Path("docs/architecture/Baseline_2.9.md").read_text()
     anchor = re.search(r"mcp_contract_lock_sha256` = `([a-f0-9]{64})`", baseline)
     assert anchor and hashlib.sha256(raw_lock).hexdigest() == anchor[1], "S-M1 Baseline lock anchor"
@@ -269,6 +319,7 @@ def candidate_gate(raw_lock, lock):
     manifest_hash = hashlib.sha256(manifest).hexdigest()
     assert manifest_hash == lock["manifest_sha256"], "S-M1 manifest digest"
     v2 = v2_inventory(json.loads(manifest), lock, baseline)
+    contract = launch_contract(ADR.read_text(), v2)
     candidate = json.loads((HERE / "launch_ops.json").read_text())
     launch = candidate["launch"]
 
@@ -277,20 +328,46 @@ def candidate_gate(raw_lock, lock):
             removed = next(iter(launch))
             incomplete = {key: row for key, row in launch.items() if key != removed}
             with self.assertRaisesRegex(ValueError, "missing launch action: " + re.escape(removed)):
-                reconcile_launch({**candidate, "launch": incomplete}, v2)
+                reconcile_launch({**candidate, "launch": incomplete}, v2, contract)
+
+        def test_rejects_optional_action_on_launch(self):
+            optional = next(iter(candidate["v2_only"]["optional"].values()))
+            with self.assertRaisesRegex(ValueError, "unexpected launch action: " + re.escape(optional)):
+                reconcile_launch({**candidate, "launch": {**launch, optional: {}}}, v2, contract)
 
         def test_rejects_wrong_scope(self):
             action, row = next(iter(launch.items()))
             wrong_scope = next(op["scope"] for op in v2.values() if op["scope"] != row["scope"])
             invalid = {**launch, action: {**row, "scope": wrong_scope}}
             with self.assertRaisesRegex(ValueError, "wrong launch scope: " + re.escape(action)):
-                reconcile_launch({**candidate, "launch": invalid}, v2)
+                reconcile_launch({**candidate, "launch": invalid}, v2, contract)
 
-    inventory = reconcile_launch(candidate, v2)
+        def test_rejects_wrong_review_identity(self):
+            review = candidate["review_candidate"]
+            first, second = review
+            for action, other in ((first, second), (second, first)):
+                for field in ("confirmation", "transaction", "meter"):
+                    with self.subTest(action=action, field=field):
+                        invalid = {**review, action: {**review[action], field: review[other][field]}}
+                        with self.assertRaisesRegex(ValueError, "preserve original .* identities"):
+                            reconcile_launch({**candidate, "review_candidate": invalid}, v2, contract)
+
+        def test_rejects_default_exposure_of_pending_candidate(self):
+            with self.assertRaisesRegex(ValueError, "default exposure"):
+                reconcile_launch({**candidate, "default_exposure": True}, v2, contract)
+
+        def test_rejects_freeze_with_pending_m26(self):
+            with self.assertRaisesRegex(ValueError, r"PENDING_M26: cannot freeze .*handoff.*lock_release.*record_acceptance"):
+                reconcile_launch(candidate, v2, contract, freeze=True)
+
+    inventory = reconcile_launch(candidate, v2, contract)
     cases = unittest.defaultTestLoader.loadTestsFromTestCase(LaunchReconciliation)
-    assert unittest.TextTestRunner(verbosity=2).run(cases).wasSuccessful(), "M00-PREP launch reconciliation failed"
-    print(f"M00-PREP launch reconciliation pass: v2=9/{len(inventory)} "
+    assert unittest.TextTestRunner(verbosity=2).run(cases).wasSuccessful(), "M00-PRELOCK launch reconciliation failed"
+    if freeze:
+        reconcile_launch(candidate, v2, contract, freeze=True)
+    print(f"M00-PRELOCK launch reconciliation pass: v2=9/{len(inventory)} "
           f"launch={len({action.split('.')[0] for action in launch})}/{len(launch)} "
+          f"retired={len(candidate['retired'])} default_exposure=false freeze=PENDING_M26 "
           f"inventory_sha256={digest(inventory)} candidate_sha256={digest(candidate)}", flush=True)
     return manifest_hash, inventory
 
@@ -302,6 +379,27 @@ def normalized_context(reply):
     assert type(handoff.pop("context_snapshot_seq")) is int, "Context snapshot sequence"
     assert re.fullmatch(r"[0-9a-f]{64}", handoff.pop("snapshot_token_sha256")), "Context snapshot digest"
     return result
+
+
+def reconnect_grant(path, env, token_url, common, tokens):
+    ttl = int(env["HUMAUX_GATEWAY_AUTH_OAUTH_ACCESS_TTL_SECONDS"])
+    initial_access = tokens["access_token"]
+    for attempt in range(1, 6):
+        rotated = rotate(token_url, common, tokens)
+        access = rotated["access_token"]
+        # M02 D3 signs whole-second expiry alongside stable grant claims.
+        previous_expiry = int(bytes.fromhex(tokens["access_token"]).split(b"\x01", 2)[1])
+        expiry = int(bytes.fromhex(access).split(b"\x01", 2)[1])
+        same_access = access == tokens["access_token"]
+        assert (expiry == previous_expiry) == same_access, f"{path} access token expiry equivalence"
+        if same_access:
+            assert rotated["expires_in"] == tokens["expires_in"] == ttl, f"{path} full access lifetime"
+            print(f"{path} same-second OAuth witness: access_expiry_equal=true access_equal=true "
+                  f"refresh_rotated=true scope={','.join(sorted(SCOPES))} attempts={attempt} "
+                  f"reconnect_access_equals_initial={str(access == initial_access).lower()}", flush=True)
+            return rotated
+        tokens = rotated
+    raise AssertionError(f"{path} no same-second refresh pair in five rotations")
 
 
 def compare(path, env, commands, advertised_hash):
@@ -334,7 +432,7 @@ def compare(path, env, commands, advertised_hash):
     assert len(set(tasks)) == len(commands), f"{path} each SDK submitted a distinct task"
     assert digest(contexts[0]) == digest(contexts[1]), f"{path} SDK Context field mismatch"
 
-    tokens = rotate(token_url, common, tokens)
+    tokens = reconnect_grant(path, env, token_url, common, tokens)
     payload = {**payload, "token": tokens["access_token"], "calls": payload["calls"][:1]}
     for (label, command), context in zip(commands, contexts, strict=True):
         reconnected = cli_receipt(command, env, payload)
@@ -364,31 +462,23 @@ def compare(path, env, commands, advertised_hash):
 def main():
     raw_lock = (CONTRACT / "contract-lock.json").read_bytes()
     lock = json.loads(raw_lock)
-    manifest, inventory = candidate_gate(raw_lock, lock)
-    if sys.argv[1:] == ["--candidate-only"]:
+    args = sys.argv[1:]
+    assert args in ([], ["--candidate-only"], ["--freeze-candidate"]), "unknown reference matrix arguments"
+    manifest, inventory = candidate_gate(raw_lock, lock, freeze=args == ["--freeze-candidate"])
+    if args == ["--candidate-only"]:
         print(json.dumps(inventory, sort_keys=True))
         return
-    assert not sys.argv[1:], "expected no arguments or --candidate-only"
+    if args:
+        return
     python = str(Path(os.environ["OAUTH_CLIENT_TEMP"]) / "reference-python/bin/python")
     commands = (("TypeScript", ["node", str(HERE / "client.mjs")]), ("Python", [python, str(HERE / "client.py")]))
-    contexts = {}
-    with gateway() as gateway_env:
-        for path, version in PROTOCOL.items():
-            with witness(path, ReferenceWire) as events:
-                contexts[path] = compare(path, gateway_env, commands, lock["advertised_tools_sha256"])
-            for event in ("PRM", "ASM", "DCR", "authorize", "consent", "code", "protocol", "refresh"):
-                assert (event, True) in events, f"{path} missing wire receipt: {event}"
-            calls = [(200, None), (200, None), (403, "FORBIDDEN"), (200, "DEPENDENCY_UNAVAILABLE")]
-            calls = calls * len(commands) + [(200, None)] * len(commands)
-            assert [value for key, value in events if key == "call"] == calls, f"{path} tools/call wire semantics"
-            list_hashes = [value for key, value in events if key == "tool_hash"]
-            assert list_hashes == [lock["advertised_tools_sha256"]] * (2 * len(commands)), f"{path} raw tools/list drift"
-            assert sum(event == ("invalid_token", True) for event in events) >= len(commands), f"{path} expired challenge"
-            print(f"{path} {version} pass: SDKs=2 OAuth DCR/PKCE and refresh rotation context_sha256={contexts[path]} "
-                  f"advertised_sha256={lock['advertised_tools_sha256']} raw_lists={len(list_hashes)} task_submit=200 "
-                  "FORBIDDEN=403 DEPENDENCY_UNAVAILABLE=tool_error expired=401/invalid_token", flush=True)
+    with witness(wire=ReferenceWire, port=0) as proxy:
+        assert proxy.server_port != 18171, "reserved host rig port"
+        origin = f"http://127.0.0.1:{proxy.server_port}"
+        with gateway(origin=origin) as gateway_env:
+            contexts = compare_profiles(proxy, gateway_env, commands, lock)
     assert len(set(contexts.values())) == 1, "cross-profile Context field mismatch"
-    print(f"contract manifest_sha256={manifest}")
+    print(f"contract manifest_sha256={manifest} dynamic_oauth_origin={origin}")
     for name, transport, auth, paths, missing in PROFILES:
         assert all(path in contexts for path in paths), f"{name} missing protocol receipt"
         print(f"{name} | {transport} | {auth} | tools/list + tools/call | supported | " + ", ".join(paths) + " pass")
@@ -396,10 +486,31 @@ def main():
             print(f"{name} | {unsupported} | not_applicable (missing server transport: {unsupported})")
 
 
+def compare_profiles(proxy, gateway_env, commands, lock):
+    contexts = {}
+    events = proxy.events
+    for path, version in PROTOCOL.items():
+        proxy.resource_path = path
+        events.clear()
+        contexts[path] = compare(path, gateway_env, commands, lock["advertised_tools_sha256"])
+        for event in ("PRM", "ASM", "DCR", "authorize", "consent", "code", "protocol", "refresh"):
+            assert (event, True) in events, f"{path} missing wire receipt: {event}"
+        calls = [(200, None), (200, None), (403, "FORBIDDEN"), (200, "DEPENDENCY_UNAVAILABLE")]
+        calls = calls * len(commands) + [(200, None)] * len(commands)
+        assert [value for key, value in events if key == "call"] == calls, f"{path} tools/call wire semantics"
+        list_hashes = [value for key, value in events if key == "tool_hash"]
+        assert list_hashes == [lock["advertised_tools_sha256"]] * (2 * len(commands)), f"{path} raw tools/list drift"
+        assert sum(event == ("invalid_token", True) for event in events) >= len(commands), f"{path} expired challenge"
+        print(f"{path} {version} pass: SDKs=2 OAuth DCR/PKCE and refresh rotation context_sha256={contexts[path]} "
+              f"advertised_sha256={lock['advertised_tools_sha256']} raw_lists={len(list_hashes)} task_submit=200 "
+              "FORBIDDEN=403 DEPENDENCY_UNAVAILABLE=tool_error expired=401/invalid_token", flush=True)
+    return contexts
+
+
 if __name__ == "__main__":
     try:
         main()
-    except (AssertionError, RuntimeError) as error:
+    except (AssertionError, RuntimeError, ValueError) as error:
         sys.exit(str(error))
     except Exception as error:
         sys.exit(f"Reference matrix fixture failed: {type(error).__name__}")
