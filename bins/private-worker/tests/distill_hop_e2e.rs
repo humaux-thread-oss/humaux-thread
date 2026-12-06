@@ -4295,6 +4295,7 @@ fn d01_check_claim_doors(f: &Fixture, job: Uuid, rollback: bool) {
         ("role_consolidation_worker", "23514"),
         ("role_private_worker", "42501"),
     ] {
+        // dep: PostgreSQL(any) — v1 claim probes log in as consolidation and private worker.
         let mut conn = Client::connect(&dsn_as_role(&f.dsn, role), NoTls).expect("runtime login");
         let mut tx = conn.transaction().expect("v1 claim transaction");
         let result = tx.query(
