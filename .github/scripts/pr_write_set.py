@@ -1,6 +1,7 @@
 """Report candidate COMMON exemptions for the net PR diff."""
 
 import argparse
+import ast
 from hashlib import sha256
 import json
 import os
@@ -110,6 +111,72 @@ def snapshot_lines(text):
     return set(range(start, start + 3))
 
 
+def h2_registration_block(source):
+    try:
+        assignments = [node for node in ast.parse(source).body if isinstance(node, ast.Assign)
+                       and any(isinstance(target, ast.Name) and target.id == "BASELINE" for target in node.targets)]
+        assignment, = assignments
+        target, = assignment.targets
+        literal = assignment.value
+        if not isinstance(target, ast.Name) or not isinstance(literal, ast.Dict) or len(literal.keys) != 1:
+            return None
+        value = ast.literal_eval(literal)
+        keys = value.get("registrations")
+        if not isinstance(keys, list) or any(not isinstance(key, list) or len(key) != 5 or key[4] != "call"
+                                             or any(not isinstance(part, str) or not part for part in key)
+                                             for key in keys):
+            return None
+        if keys != [list(key) for key in sorted(set(map(tuple, keys)))]:
+            return None
+        rows, = literal.values
+        if not isinstance(rows, ast.List):
+            return None
+        lines = source.encode().splitlines(keepends=True)
+        outside = (b"".join(lines[:rows.lineno - 1]) + lines[rows.lineno - 1][:rows.col_offset],
+                   lines[rows.end_lineno - 1][rows.end_col_offset:] + b"".join(lines[rows.end_lineno:]))
+        return keys, outside
+    except (SyntaxError, TypeError, ValueError):
+        return None
+
+
+def h2_registration_receipt(evidence, base, head, added):
+    if not h2_receipt_matches(evidence, base, head):
+        return False
+    cold, warm = (evidence["h2"][phase] for phase in ("cold", "warm"))
+    try:
+        migrations = cold["migrations"]
+        proved = [item["new"]["site"] for item in migrations if item["target_kind"] == "exact-registration"]
+        return migrations == warm["migrations"] and all(key in proved for key in added) and all(
+            phase.get("registration_audit") == {"status": "pass", "added": added, "removed": []}
+            and type(phase.get("unexpected_positions_in_unchanged_files")) is int
+            and phase["unexpected_positions_in_unchanged_files"] == 0
+            and type(phase.get("aligned_positions")) is int and phase["aligned_positions"] > 0
+            for phase in (cold, warm)
+        )
+    except (KeyError, TypeError):
+        return False
+
+
+def h2_registration_audit(old, new, pinned, evidence, base, head):
+    previous, candidate = h2_registration_block(old), h2_registration_block(new)
+    if previous is None and candidate is None:
+        return {"status": "not_applicable"}
+    if previous is not None and candidate is not None and previous[0] == candidate[0]:
+        return {"status": "not_applicable"}
+    if previous is None or candidate is None or previous[1] != candidate[1]:
+        return {"status": "fail", "reason": "H2 edits outside the registration literal or an invalid literal; "
+                "keep shadow.py BASELINE registration edits separate from observer logic"}
+    main = h2_registration_block(pinned)
+    if main is None or any(key not in candidate[0] for key in main[0]):
+        return {"status": "fail", "reason": "H2 pinned main registration missing; keep main keys and add only "
+                "sites proved by xtask/tests/gate_h2/migrations.d/<card>.toml"}
+    added = [key for key in candidate[0] if key not in main[0]]
+    if not h2_registration_receipt(evidence, base, head, added):
+        return {"status": "fail", "reason": "H2 cold/warm registered keys lack matching zero-residual proof; "
+                "attach the pinned-main *-main-delta.json from the native H2 job"}
+    return {"status": "pass"}
+
+
 def declared_change(evidence, group, path):
     declarations = evidence.get(group)
     item = declarations.get(path) if isinstance(declarations, dict) else None
@@ -181,6 +248,7 @@ def classify(base, head, pr_base, allowed, evidence):
     generated = [path for path, regular in changes if regular and path in GENERATED]
     generated_hash = sha256(patch(base, head, generated, context=3)).hexdigest() if generated else None
     h2_ok = h2_receipt_matches(evidence, pr_base, head)
+    h2_audit = {"status": "not_applicable"}
     files, review = [], []
     tables = created_tables(base, head, {path for path, _ in changes} & (allowed or set()))
     for path, regular in changes:
@@ -195,6 +263,12 @@ def classify(base, head, pr_base, allowed, evidence):
         if path.startswith(("bins/", "crates/", "xtask/")) and path.endswith(".rs"):
             headers = header_lines(old), header_lines(new)
         snapshots = (snapshot_lines(old), snapshot_lines(new)) if path == SHADOW else (set(), set())
+        if regular and path == SHADOW:
+            try:
+                pinned = old if base == pr_base else blob(pr_base, path)
+            except (subprocess.CalledProcessError, UnicodeDecodeError):
+                pinned = ""
+            h2_audit = h2_registration_audit(old, new, pinned, evidence, pr_base, head)
         table = registration_edit(path, old, new, ranges) if regular else None
         count = count_edit(path, old, new, ranges) if regular else None
         entries = []
@@ -207,6 +281,10 @@ def classify(base, head, pr_base, allowed, evidence):
                 category = "generated"
                 reason = None if generated_hash == evidence.get("generated_patch_sha256") else (
                     "missing or mismatched generated patch SHA-256")
+            elif path == SHADOW and h2_audit["status"] == "pass":
+                category, reason = "h2-registrations", None
+            elif path == SHADOW and h2_audit["status"] == "fail":
+                reason = h2_audit["reason"]
             elif set(left) <= headers[0] and set(right) <= headers[1]:
                 category, reason = "header-metadata", None
             elif left and right and set(left) <= snapshots[0] and set(right) <= snapshots[1]:
@@ -233,7 +311,7 @@ def classify(base, head, pr_base, allowed, evidence):
     outside = None if allowed is None else any(item["outside_write_set"] for item in files)
     return dict(mode="report-only", merge_base=base, pr_base=pr_base, head=head,
                 outside_write_set=outside, all_outside_exempt=None if outside is None else not review,
-                generated_patch_sha256=generated_hash, files=files, review=review)
+                generated_patch_sha256=generated_hash, h2_registration_audit=h2_audit, files=files, review=review)
 
 
 def main():

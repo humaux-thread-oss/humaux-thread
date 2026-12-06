@@ -1,3 +1,4 @@
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -16,6 +17,7 @@ MIGRATION = "migrations/0001_example.sql"
 COUNT = "bins/gateway/tests/continuity_get.rs"
 CARD = "## 写集\n- `crates/demo/src/approved.rs`\n"
 HEADER = '//! `demo::lib` — Demo.\n//! Depends-on: crates=[]; services=[]; env=[]; modules=[]\n//! Called-by: [{}]\n'
+VERDICT = 'return "DENY" if source == "inbound" and target == "outbound" else "ALLOW"'
 
 
 class WriteSetTest(unittest.TestCase):
@@ -50,8 +52,8 @@ class WriteSetTest(unittest.TestCase):
     def shadow(self, rows, digit):
         return f'BASELINE = {{\n    "rows": {rows},\n    "before": "{digit * 64}",\n    "after": "{digit * 64}",\n    "registrations": [],\n}}\n'
 
-    def report(self, *, with_h2=True, evidence=None, card=CARD, workflow=False):
-        head = self.commit()
+    def report(self, *, with_h2=True, evidence=None, card=CARD, workflow=False, head=None):
+        head = head or self.commit()
         evidence = evidence or {}
         if with_h2:
             receipt = dict(base=self.base, head=head, added_cross_file_allow=0, deny_added=0,
@@ -61,7 +63,7 @@ class WriteSetTest(unittest.TestCase):
         body.write_text(card + "\n## Evidence\n\n```write-set-evidence\n" + json.dumps(evidence) + "\n```\n")
         event = self.root / ".git/event.json"
         event.write_text(json.dumps({"pull_request": {"body": body.read_text() if workflow else "Other PR"}}))
-        command = ["python3", str(SCRIPT), self.base, head]
+        command = ["python3", "-I", str(SCRIPT), self.base, head]
         if not workflow:
             command.extend(("--card", str(body)))
         output = subprocess.check_output(
@@ -102,6 +104,49 @@ class WriteSetTest(unittest.TestCase):
         self.write(SHADOW, self.shadow(11, "b"))
         result = self.report(evidence={"h2": {"cold": {"head": self.base}, "warm": {"head": self.base}}})
         self.assertIn("stale", result["review"][0]["reason"])
+
+    def current_shadow(self, *sites, verdict=VERDICT):
+        rows = "".join(f"        {json.dumps(site)},\n" for site in sites)
+        return f'BASELINE = {{\n    "registrations": [\n{rows}    ],\n}}\n\ndef verdict(source, target):\n    {verdict}\n'
+
+    def registration_edit(self, *, replace=False, verdict=VERDICT, receipt=True):
+        original = ["bins/demo/src/main.rs", "demo::main", "demo/bin []", "body.s0.c0.n1", "call"]
+        added = [*original[:3], "body.s1.c0.n1", "call"]
+        self.write(SHADOW, self.current_shadow(original))
+        self.base = self.commit()
+        sites = [added] if replace else [original, added]
+        self.write(SHADOW, self.current_shadow(*sites, verdict=verdict))
+        head = self.commit()
+        audit = {"status": "pass", "added": [added], "removed": []}
+        digest = sha256(f"{verdict}\n".encode()).hexdigest()
+        phase = dict(base=self.base, head=head, added_cross_file_allow=0, deny_added=0,
+                     deny_removed=0, changed_verdict_positions=0, unexpected_positions_in_unchanged_files=0,
+                     aligned_positions=2, after=digest, registration_audit=audit,
+                     migrations=[{"target_kind": "exact-registration", "new": {"site": added}}])
+        evidence = {"h2": {"cold": phase, "warm": phase}} if receipt else None
+        return self.report(with_h2=False, evidence=evidence, head=head)
+
+    def test_h2_exact_registration_addition(self):
+        result = self.registration_edit()
+        self.assertEqual(result["h2_registration_audit"]["status"], "pass")
+        self.assertTrue(result["all_outside_exempt"])
+
+    def test_h2_same_count_registration_replacement(self):
+        result = self.registration_edit(replace=True)
+        self.assertEqual(result["h2_registration_audit"]["status"], "fail")
+        self.assertIn("pinned main registration", result["h2_registration_audit"]["reason"])
+        self.assertFalse(result["all_outside_exempt"])
+
+    def test_h2_observer_verdict_with_refreshed_receipt(self):
+        result = self.registration_edit(verdict=VERDICT.replace('source == "inbound"', 'source != "inbound"'))
+        self.assertEqual(result["h2_registration_audit"]["status"], "fail")
+        self.assertIn("outside the registration literal", result["h2_registration_audit"]["reason"])
+        self.assertFalse(result["all_outside_exempt"])
+
+    def test_h2_registration_without_native_migration_receipt(self):
+        result = self.registration_edit(receipt=False)
+        self.assertEqual(result["h2_registration_audit"]["status"], "fail")
+        self.assertIn("H2 cold/warm", result["h2_registration_audit"]["reason"])
 
     def test_header_in_unapproved_directory(self):
         self.write(OTHER, HEADER.format("a, b") + "pub fn run() {}\n")

@@ -281,6 +281,37 @@ def receipt(open_file, phase):
     return snapshot, rows
 
 
+def registered_sites(snapshot, rows):
+    sites = []
+    for row in rows:
+        registration = row.get("registration")
+        exact = (row["verdict"], row["reason"]) == ("ALLOW", "exact-registration")
+        assert exact == (registration is not None), f"invalid exact registration verdict at {row.get('span')}"
+        if registration is not None:
+            site = row.get("observer_key")
+            assert site == registration["key"], f"invalid exact registration receipt at {site}"
+            sites.append(site)
+    assert sorted(sites) == snapshot["registrations"] and len(sites) == len(set(map(tuple, sites))), (
+        "exact registration rows do not match the snapshot"
+    )
+    return set(map(tuple, sites))
+
+
+def registration_audit(old_snapshot, new_snapshot, old_rows, new_rows, report):
+    try:
+        before, after = registered_sites(old_snapshot, old_rows), registered_sites(new_snapshot, new_rows)
+        added, removed = after - before, before - after
+        migrated = {tuple(item["new"]["site"]) for item in report["migrations"]
+                    if item["target_kind"] == "exact-registration"}
+        assert not removed, f"pinned main registration removed or swapped: {sorted(removed)}"
+        assert not (added - migrated), f"new registrations without an exact migration: {sorted(added - migrated)}"
+        check(report)
+    except (AssertionError, KeyError, TypeError, ValueError) as exc:
+        return {"status": "fail", "reason": f"{exc}. Preserve pinned main registrations and verify the exact "
+                "migration through xtask/tests/gate_h2/migrations.d/<card>.toml and native H2 compare."}
+    return {"status": "pass", "added": [list(key) for key in sorted(added)], "removed": []}
+
+
 def compare(base_zip, evidence, base, head):
     assert re.fullmatch(r"[0-9a-f]{40}", base) and re.fullmatch(r"[0-9a-f]{40}", head)
     assert git("rev-parse", "HEAD").strip() == head, "H2 checkout is not the candidate"
@@ -302,7 +333,9 @@ def compare(base_zip, evidence, base, head):
             old_snapshot, old_rows = receipt(artifact.open, phase)
             new_snapshot, new_rows = receipt(lambda name: (evidence / name).open("rb"), phase)
             report = delta(old_rows, new_rows, maps, migrations)
+            report["registration_audit"] = registration_audit(old_snapshot, new_snapshot, old_rows, new_rows, report)
             dump(evidence / f"{phase}-main-delta.json", {"base": base, "head": head, **report})
+            print(f"H2 {phase} registration audit: {json.dumps(report['registration_audit'])}", flush=True)
             check(report)
             if phase == "cold" and migrations:
                 migration_controls(evidence, old_rows, new_rows, maps, migrations)
