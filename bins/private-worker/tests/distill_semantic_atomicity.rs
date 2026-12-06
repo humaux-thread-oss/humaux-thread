@@ -2,7 +2,7 @@
 //! Depends-on: crates=[async-trait, hex, humaux-adapters, humaux-domain, humaux-testkit, postgres, serde_json, sha2, sqlx, time, uuid];
 //!   services=[PostgreSQL(owner) r=[ops.outbox, private.distill_candidates, private.evidence_objects, private.identity_note_materializations, private.memory_evidence,
 //!   private.memory_records, private.memory_version_anchors, private.observations, private.processing_runs, projection.private_memory_points, projection.stream_log]
-//!   w=[control.private_reasoning_domains, control.tenants, ops.jobs, ops.provider_slots], PostgreSQL(role_gateway) r=[private.observations], PostgreSQL(role_private_worker)];
+//!   w=[control.private_reasoning_domains, control.tenants, ops.jobs, ops.provider_slots, projection.stream_log], PostgreSQL(role_gateway) r=[private.observations], PostgreSQL(role_private_worker)];
 //!   env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::attribution_repo, adapters::distill_reasoner, adapters::distill_repo, adapters::memory_repo,
 //!   adapters::note_repo, adapters::operation_receipt, adapters::postgres, adapters::remember, adapters::tests::support::operation_receipt_fixture,
 //!   domain::audit, domain::evidence, domain::ids, domain::note, humaux-testkit, private-worker::bootstrap, private-worker::distill,
@@ -472,36 +472,38 @@ fn assert_observation_closure(h: &mut Handle, expected: &[ExpectedObservation]) 
     }
 }
 
+fn gateway_observation_bytes(
+    txn: &mut postgres::Transaction<'_>,
+    tenant: Uuid,
+    actor: Uuid,
+) -> Vec<Vec<u8>> {
+    txn.batch_execute("SET LOCAL ROLE role_gateway").unwrap();
+    txn.query_one(
+        "SELECT set_config('humaux.tenant_id', $1, true), set_config('humaux.user_id', $2, true)",
+        &[&tenant.to_string(), &actor.to_string()],
+    )
+    .unwrap();
+    txn.query(
+        "SELECT raw_payload FROM private.observations WHERE tenant_id = $1 ORDER BY raw_payload",
+        &[&tenant],
+    )
+    .unwrap()
+    .iter()
+    .map(|row| row.get(0))
+    .collect()
+}
+
 fn assert_observation_access(h: &mut Handle, peer: Uuid, expected_bytes: &[Vec<u8>]) {
     let mut txn = h.admin.transaction().unwrap();
-    txn.batch_execute("SET LOCAL ROLE role_gateway").unwrap();
-    for actor in [h.user_id, peer] {
-        txn.query_one(
-            "SELECT set_config('humaux.tenant_id', $1, true), set_config('humaux.user_id', $2, true)",
-            &[&h.tenant_id.to_string(), &actor.to_string()],
-        ).unwrap();
-        let mut bytes: Vec<Vec<u8>> = txn
-            .query(
-                "SELECT raw_payload FROM private.observations WHERE tenant_id = $1",
-                &[&h.tenant_id],
-            )
-            .unwrap()
-            .iter()
-            .map(|row| row.get(0))
-            .collect();
-        bytes.sort_unstable();
-        if actor == peer {
-            assert!(
-                bytes.is_empty(),
-                "D08 another user cannot read the observation bytes"
-            );
-        } else {
-            assert_eq!(
-                bytes, expected_bytes,
-                "D08 source owner reads the original bytes"
-            );
-        }
-    }
+    assert_eq!(
+        gateway_observation_bytes(&mut txn, h.tenant_id, h.user_id),
+        expected_bytes,
+        "D08 source owner reads the original bytes"
+    );
+    assert!(
+        gateway_observation_bytes(&mut txn, h.tenant_id, peer).is_empty(),
+        "D08 another user cannot read the observation bytes"
+    );
     txn.rollback().unwrap();
 }
 
@@ -604,6 +606,22 @@ fn d08_rejected_observation_retains_bytes_under_source_visibility() {
             (1, 0, 1, 1)
         );
         assert_observation_access(&mut h, peer, &[raw.as_bytes().to_vec()]);
+        let mut txn = h.admin.transaction().unwrap();
+        assert_eq!(
+            txn.execute(
+                "UPDATE projection.stream_log AS stream SET state = 'TOMBSTONED'
+             FROM ops.outbox AS outbox WHERE outbox.tenant_id = $1 AND outbox.evidence_id = $2
+               AND stream.tenant_id = outbox.tenant_id AND stream.commit_seq = outbox.commit_seq",
+                &[&h.tenant_id, &evidence],
+            )
+            .unwrap(),
+            1
+        );
+        assert!(
+            gateway_observation_bytes(&mut txn, h.tenant_id, h.user_id).is_empty(),
+            "D08 source tombstone hides rejected observation bytes from its owner"
+        );
+        txn.rollback().unwrap();
     });
 }
 

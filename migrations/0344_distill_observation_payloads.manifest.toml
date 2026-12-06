@@ -30,8 +30,15 @@ SELECT (
       AND contype = 'f' AND confdeltype = 'c' AND convalidated
 ) AND (
     SELECT count(*) = 2 FROM pg_policy WHERE polrelid = 'private.observations'::regclass
-      AND polname IN ('observations_source_visibility', 'observations_memory_visibility')
+      AND polname IN ('observations_source_visibility', 'observations_payload_visibility')
       AND NOT polpermissive AND polcmd = 'r'
+) AND EXISTS (
+    SELECT FROM pg_policy WHERE polrelid = 'private.observations'::regclass
+      AND polname = 'observations_payload_visibility'
+      AND pg_get_expr(polqual, polrelid) LIKE '%private.memory_records%'
+      AND pg_get_expr(polqual, polrelid) LIKE '%revoked%'
+      AND pg_get_expr(polqual, polrelid) LIKE '%projection.stream_log%'
+      AND pg_get_expr(polqual, polrelid) LIKE '%TOMBSTONED%'
 ) AND EXISTS (
     SELECT FROM pg_policy WHERE polrelid = 'private.observations'::regclass
       AND polname = 'observations_payload_immutable' AND NOT polpermissive AND polcmd = 'w'

@@ -13,13 +13,19 @@ ALTER TABLE private.observations
             AND num_nonnulls(memory_id, rejected_candidate_id) = 1)
     );
 
--- §37: hide the raw copy as soon as its Memory is logically erased. The FK removes it on purge.
-CREATE POLICY observations_memory_visibility ON private.observations AS RESTRICTIVE
+-- §37: hide the raw copy at logical erasure of its Memory or source. Purge removes it physically.
+CREATE POLICY observations_payload_visibility ON private.observations AS RESTRICTIVE
 FOR SELECT USING (
-    memory_id IS NULL OR current_user = 'role_migration_owner' OR EXISTS (
-        SELECT FROM private.memory_records AS memory
-        WHERE memory.tenant_id = observations.tenant_id AND memory.memory_id = observations.memory_id
-          AND memory.status <> 'revoked'
+    raw_payload IS NULL OR current_user = 'role_migration_owner' OR (
+        (memory_id IS NULL OR EXISTS (
+            SELECT FROM private.memory_records AS memory
+            WHERE memory.tenant_id = observations.tenant_id AND memory.memory_id = observations.memory_id
+              AND memory.status <> 'revoked'
+        )) AND NOT EXISTS (
+            SELECT FROM ops.outbox AS outbox JOIN projection.stream_log AS stream USING (tenant_id, commit_seq)
+            WHERE outbox.tenant_id = observations.tenant_id AND outbox.evidence_id = observations.evidence_id
+              AND stream.state = 'TOMBSTONED'
+        )
     )
 );
 
