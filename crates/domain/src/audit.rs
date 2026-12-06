@@ -153,6 +153,7 @@ pub struct SensitiveAdminAction {
     pub subject_user: Option<String>,
     pub reason: String,
     pub ticket: String,
+    // 管理动作 metadata 刻意用 map，spec 未授权闭集 enum（§78.2）
     pub before_metadata: AuditMetadata,
     pub after_metadata: AuditMetadata,
     pub trace_id: String,
@@ -177,6 +178,7 @@ pub struct AuditBatch {
     pub created_at: std::time::SystemTime,
 }
 
+// 审计导出摘要沿用 Evidence 原始字节哈希口径，以保留确切导出身份（§8.1 / §77）
 pub fn payload_hash(bytes: &[u8]) -> [u8; 32] {
     use sha2::{Digest, Sha256};
     Sha256::digest(bytes).into()

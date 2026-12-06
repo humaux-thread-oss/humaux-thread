@@ -175,6 +175,7 @@ struct Candidate {
     has_active_binding: bool,
 }
 
+// outbox `event_type` 必须是 §15.1 publish_rollup 闭集字面量（§14/§15.1）
 pub const ROLLUP_TICKET_EVENT_TYPE: &str = remember::MEMORY_PUBLISHED;
 
 fn row_to_candidate(row: &sqlx::postgres::PgRow) -> Result<Candidate, ConsolidateRepoError> {
@@ -211,6 +212,7 @@ pub async fn create_run(
     // dep: PostgreSQL(any) — opens a PostgreSQL transaction
     let mut txn = pool.pool().begin().await?;
     set_tenant_local(&mut txn, tenant_id).await?;
+    // 列级授权把运行起点固定在 INSERT，禁止本角色事后 UPDATE started_at（§6.2.2）
     // Migration 0011 allows `started_at` at INSERT but omits it from the role's column-level UPDATE grant.
     let run_id: Uuid = sqlx::query_scalar(
         "INSERT INTO private.memory_consolidation_runs \
@@ -264,6 +266,7 @@ pub async fn select_and_materialize_inputs(
         });
     }
 
+    // ORDER BY memory_id DESC 为 G11-1/G80-29 注错锚点所需稳定序（§11.9）
     // §11.7: descending UUIDv7 IDs give the snapshot test a stable newest-first order under concurrent inserts.
     // §11.8: filter before LIMIT so out-of-domain and bound rows do not consume the input budget.
     // §11.6 / §11.9: keep inputs within the rollup's visibility so tenant publication cannot expose workspace or user content.

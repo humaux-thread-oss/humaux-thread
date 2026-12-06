@@ -44,6 +44,7 @@ impl EvidencePayloadSha256 {
         &self.0
     }
 
+    // 改写 source_hash 会破坏指纹审计不变式（§16.1.1）
     /// Reuses the stored digest so the §16.1 fingerprint can be reproduced after the raw bytes are gone (ADR-0016).
     pub fn from_stored_digest(stored: &[u8]) -> Option<Self> {
         let digest: [u8; 32] = <[u8; 32]>::try_from(stored).ok()?;
@@ -59,6 +60,7 @@ impl EvidenceFingerprintDigest for EvidencePayloadSha256 {
     }
 }
 
+// ingest/replay/对账/repair 必须走同一受控入口（§68）
 /// §8.1 hashes the exact payload bytes so reconciliation can compare identities byte for byte (§68.3).
 pub fn payload_sha256(bytes: &[u8]) -> EvidencePayloadSha256 {
     use sha2::{Digest, Sha256};

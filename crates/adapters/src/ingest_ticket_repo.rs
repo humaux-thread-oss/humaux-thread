@@ -64,6 +64,7 @@ pub async fn begin_batch(
     // dep: PostgreSQL(any) — opens a PostgreSQL transaction
     let mut txn = pool.pool().begin().await?;
 
+    // 应用层租户校验不替代 DB ingest ticket 租户隔离（§6.1.1）
     // Bind the tenant before inserting: forced RLS applies to role_batch_issuer (§48.2, §62).
     sqlx::query(&format!("SET LOCAL humaux.tenant_id = '{}'", cmd.tenant_id))
         .execute(&mut *txn)
