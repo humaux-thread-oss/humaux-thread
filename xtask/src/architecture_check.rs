@@ -1,7 +1,7 @@
 //! `xtask::architecture_check` — CI gate family for §53.3 / §55.1 / §48.0① / §59.1 / §78.3 architecture boundary lints.
 //! Depends-on: crates=[humaux-domain, humaux-protocol, proc-macro2, serde_json, syn, toml]; services=[PostgreSQL(any) r=[ops.commit_seq_seq, ops.model_call_ledger, ops.provider_health_current, ops.reasoning_account_health_observations, ops.reasoning_provider_health_observations, private.continuity_facet_evidence_links, private.continuity_facet_memory_links, private.continuity_facet_slots, private.continuity_facet_versions, private.continuity_projects, private.curation_candidate_targets, private.curation_candidates, private.memory_projects, private.memory_projects_live, private.nodes, private.publish_continuity_facet, private.read_continuity_project_storage_v1, private.register_continuity_project, private.subjects, public.entities] w=[control.boundary_writer_fixture, coord.tasks, private.context_bindings, private.evidence_objects, private.evidence_projects, private.evidence_task_runs, private.memory_evidence, private.memory_projects, private.memory_records, private.processing_runs, private.task_binding_grants, projection.stream_log] x=[control.deletion_request_accept, control.deletion_request_freeze, control.resolve_user_reasoning_admission, ops.i4_authority_scan, ops.reasoning_health_observation_reject_mutation, ops.reasoning_model_call_validate, private.memory_in_project, private.publish_continuity_facet, private.read_continuity_project_storage_v1], subprocess(cargo), subprocess(git), subprocess(rustc), subprocess(sh), subprocess(shasum)]; env=[CARGO_MANIFEST_DIR, CARGO_TARGET_DIR, GITHUB_ACTIONS, HUMAUX_IMAGE_CONTEXT_DIR, HUMAUX_NO_PYTHON_COMPOSE_JSON, HUMAUX_REQUIRE_DOCKER, RUNNER_TEMP]; modules=[domain::affect, domain::confirm, domain::plan, domain::subject, protocol::mcp_catalog, xtask::known_red, xtask::serial_lane]
 //! Called-by: [xtask::direction_table, xtask::known_red, xtask::main, xtask::vocab_check]
-//! Invariants: [each sub-check reports pass/fail/not_applicable independently except HEX-COVERAGE/LAYER/CONTEXT/WRITER which are two-state and fail on named missing inputs (ADR-0130 / #520); not_applicable names the missing object (§57.1); exit 1 iff any sub-check fails; G-M23-3 / G-M23-3b read docs/architecture/db_objects.md and backup_catalog.toml and fail, never not_applicable, on a missing file or an inventory without foreign-key blocks; G-M23-3b also fails unless every D5_RESTORE_DEPENDENCIES entry is a KNOWLEDGE catalog row (M23 D5)]
+//! Invariants: [each sub-check reports pass/fail/not_applicable independently except HEX-COVERAGE/LAYER/CONTEXT/WRITER which are two-state and fail on named missing inputs (ADR-0130 / #520); not_applicable names the missing object (§57.1); exit 1 iff a blocking sub-check fails; G-M23-3 / G-M23-3b read docs/architecture/db_objects.md and backup_catalog.toml and fail, never not_applicable, on a missing file or an inventory without foreign-key blocks; G-M23-3b also fails unless every D5_RESTORE_DEPENDENCIES entry is a KNOWLEDGE catalog row (M23 D5)]
 //! Spec: Baseline §53.3; §55.1; §59.1; §65; §78.3; §78; §78.1; §78.4; §52.4; §22.1; §23.1④; ADR-0110 D-B; ADR-0110 D-C; ADR-0121 D-A; ADR-0123 D3
 //! dep-map: allow table-undeclared — the G-M23-3 / G-M23-3b fixtures name schema objects in strings
 //!
@@ -733,10 +733,14 @@ pub fn scan_outcome_fallback_violations(display_path: &str, source: &str) -> Vec
 
 // Private syntax implementation shared by rule1 and rule3 through the public scanner.
 mod outcome_fallback {
+    use super::{DEGRADE_HOME, HexRefs, hex_imports, hex_test_attrs};
     use syn::{
+        ext::IdentExt,
         parse::Parser,
         visit::{self, Visit},
     };
+
+    const CANONICAL: [&str; 3] = ["humaux_telemetry", "degrade", "abstain"];
 
     #[derive(Default)]
     struct SignatureScope(bool);
@@ -758,9 +762,6 @@ mod outcome_fallback {
     fn named(expr: &syn::Expr, name: &str) -> bool {
         matches!(expr, syn::Expr::Path(p) if p.path.segments.last().is_some_and(|s| s.ident == name))
     }
-    fn abstain(expr: &syn::Expr) -> bool {
-        matches!(expr, syn::Expr::Call(c) if named(&c.func, "abstain"))
-    }
     fn empty_value(expr: &syn::Expr) -> bool {
         named(expr, "None")
             || matches!(expr, syn::Expr::Call(c)
@@ -773,8 +774,55 @@ mod outcome_fallback {
         in_abstain: bool,
         hits: std::collections::BTreeSet<usize>,
         unknown: std::collections::BTreeSet<usize>,
+        bindings: Option<HexRefs>,
+        definitions: Vec<usize>,
     }
     impl Scanner {
+        fn abstain(&self, expr: &syn::Expr) -> bool {
+            let Some(bindings) = &self.bindings else {
+                return named(expr, "abstain");
+            };
+            let syn::Expr::Path(path) = expr else {
+                return false;
+            };
+            if path.qself.is_some() {
+                return false;
+            }
+            let parts: Vec<_> = path
+                .path
+                .segments
+                .iter()
+                .map(|s| s.ident.unraw().to_string())
+                .collect();
+            let absolute = path.path.leading_colon.is_some();
+            (!absolute
+                && parts == ["abstain"]
+                && bindings.scope == CANONICAL[..2]
+                && !bindings.locals.contains_key("abstain")
+                && !bindings.aliases.contains_key("abstain"))
+                || bindings.resolve_path(&parts, absolute) == CANONICAL
+        }
+
+        fn items(&mut self, items: &[syn::Item]) {
+            for item in items {
+                let (Some(bindings), syn::Item::Use(item)) = (&mut self.bindings, item) else {
+                    continue;
+                };
+                if hex_test_attrs(&item.attrs) {
+                    continue;
+                }
+                let mut imports = Vec::new();
+                hex_imports(&item.tree, Vec::new(), &mut imports);
+                for (name, path) in imports {
+                    let path = bindings.resolve_path(&path, item.leading_colon.is_some());
+                    bindings.aliases.insert(name, path);
+                }
+            }
+            for item in items {
+                self.visit_item(item);
+            }
+        }
+
         fn hit(&mut self, span: proc_macro2::Span) {
             if self.active && !self.in_abstain {
                 self.hits.insert(span.start().line);
@@ -829,12 +877,84 @@ mod outcome_fallback {
             let old = (self.active, self.in_abstain);
             self.active = scoped(sig);
             self.in_abstain = false;
+            let locals = self
+                .bindings
+                .as_ref()
+                .map(|bindings| bindings.locals.clone());
+            for arg in &sig.inputs {
+                if let syn::FnArg::Typed(arg) = arg
+                    && locals.is_some()
+                {
+                    self.visit_pat(&arg.pat);
+                }
+            }
             self.visit_block(block);
+            if let Some((bindings, locals)) = self.bindings.as_mut().zip(locals) {
+                bindings.locals = locals;
+            }
             (self.active, self.in_abstain) = old;
         }
     }
     impl<'ast> Visit<'ast> for Scanner {
+        fn visit_item_mod(&mut self, node: &'ast syn::ItemMod) {
+            let Some(bindings) = &mut self.bindings else {
+                visit::visit_item_mod(self, node);
+                return;
+            };
+            if let Some((_, items)) = &node.content
+                && !hex_test_attrs(&node.attrs)
+            {
+                bindings.scope.push(node.ident.unraw().to_string());
+                let aliases = std::mem::take(&mut bindings.aliases);
+                let locals = std::mem::take(&mut bindings.locals);
+                self.items(items);
+                let bindings = self.bindings.as_mut().expect("canonical scanner");
+                bindings.aliases = aliases;
+                bindings.locals = locals;
+                bindings.scope.pop();
+            }
+        }
+        fn visit_block(&mut self, node: &'ast syn::Block) {
+            let locals = self.bindings.as_mut().map(|bindings| {
+                let locals = bindings.locals.clone();
+                bindings.block_imports(node, |item| !hex_test_attrs(&item.attrs));
+                bindings.paths.clear();
+                locals
+            });
+            visit::visit_block(self, node);
+            if let Some((bindings, locals)) = self.bindings.as_mut().zip(locals) {
+                bindings.locals = locals;
+            }
+        }
+        fn visit_local(&mut self, node: &'ast syn::Local) {
+            if self.bindings.is_none() {
+                visit::visit_local(self, node);
+                return;
+            }
+            if let Some(init) = &node.init {
+                self.visit_expr(&init.expr);
+                if let Some((_, diverge)) = &init.diverge {
+                    self.visit_expr(diverge);
+                }
+            }
+            self.visit_pat(&node.pat);
+        }
+        fn visit_pat_ident(&mut self, node: &'ast syn::PatIdent) {
+            if let Some(bindings) = &mut self.bindings {
+                let name = node.ident.unraw().to_string();
+                bindings.locals.insert(name.clone(), vec![name]);
+            }
+            visit::visit_pat_ident(self, node);
+        }
         fn visit_item_fn(&mut self, node: &'ast syn::ItemFn) {
+            if self.bindings.is_some() {
+                if hex_test_attrs(&node.attrs) {
+                    return;
+                }
+                if entry_signature(&node.sig) {
+                    self.definitions.push(node.sig.ident.span().start().line);
+                }
+            }
             self.body(&node.sig, &node.block);
         }
         fn visit_impl_item_fn(&mut self, node: &'ast syn::ImplItemFn) {
@@ -847,7 +967,10 @@ mod outcome_fallback {
         }
         fn visit_expr_method_call(&mut self, node: &'ast syn::ExprMethodCall) {
             if (node.method == "unwrap_or_default" || node.method == "unwrap_or")
-                && !node.args.iter().any(abstain)
+                && !node
+                    .args
+                    .iter()
+                    .any(|expr| matches!(expr, syn::Expr::Call(call) if self.abstain(&call.func)))
             {
                 self.hit(node.method.span());
             }
@@ -869,7 +992,7 @@ mod outcome_fallback {
                 );
             }
             let old = self.in_abstain;
-            self.in_abstain |= named(&node.func, "abstain");
+            self.in_abstain |= self.abstain(&node.func);
             visit::visit_expr_call(self, node);
             self.in_abstain = old;
         }
@@ -887,23 +1010,90 @@ mod outcome_fallback {
             }
         }
     }
+    fn entry_signature(signature: &syn::Signature) -> bool {
+        let named_type = |ty: &syn::Type, name: &str| matches!(ty, syn::Type::Path(path) if path.path.segments.last().is_some_and(|s| s.ident == name));
+        signature.ident.unraw() == "abstain"
+            && signature.inputs.len() == 2
+            && matches!(signature.inputs.first(), Some(syn::FnArg::Typed(arg)) if named_type(&arg.ty, "DegradeCode"))
+            && matches!(&signature.output, syn::ReturnType::Type(_, ty) if named_type(ty, "Outcome"))
+    }
+
     pub(super) fn scan(display_path: &str, source: &str) -> Vec<String> {
+        let (hits, _, _) = scan_file(display_path, source, None);
+        hits
+    }
+
+    pub(super) fn scan_canonical(
+        display_path: &str,
+        source: &str,
+    ) -> (Vec<String>, Vec<usize>, Option<usize>) {
+        let mut scope = vec!["other".into()];
+        if let Some(module) = display_path.strip_prefix("crates/telemetry/src/") {
+            scope[0] = "humaux_telemetry".into();
+            if module != "lib.rs" {
+                scope.extend(
+                    module
+                        .trim_end_matches(".rs")
+                        .trim_end_matches("/mod")
+                        .split('/')
+                        .map(str::to_owned),
+                );
+            }
+        }
+        scan_file(
+            display_path,
+            source,
+            Some(HexRefs {
+                scope,
+                paths: Vec::new(),
+                exports: Vec::new(),
+                aliases: Default::default(),
+                locals: Default::default(),
+            }),
+        )
+    }
+
+    fn scan_file(
+        display_path: &str,
+        source: &str,
+        bindings: Option<HexRefs>,
+    ) -> (Vec<String>, Vec<usize>, Option<usize>) {
         let file = match syn::parse_file(source) {
             Ok(file) => file,
             Err(error) => {
-                return vec![format!(
-                    "{display_path}:{}: coverage UNKNOWN: Rust parse error: {error}",
-                    error.span().start().line
-                )];
+                return (
+                    vec![format!(
+                        "{display_path}:{}: coverage UNKNOWN: Rust parse error: {error}",
+                        error.span().start().line
+                    )],
+                    Vec::new(),
+                    None,
+                );
             }
         };
+        let canonical = (display_path == DEGRADE_HOME)
+            .then(|| {
+                file.items.iter().find_map(|item| match item {
+                    syn::Item::Fn(func)
+                        if entry_signature(&func.sig)
+                            && !hex_test_attrs(&func.attrs)
+                            && matches!(func.vis, syn::Visibility::Public(_)) =>
+                    {
+                        Some(func.sig.ident.span().start().line)
+                    }
+                    _ => None,
+                })
+            })
+            .flatten();
         let mut scanner = Scanner {
             active: false,
             in_abstain: false,
             hits: Default::default(),
             unknown: Default::default(),
+            bindings,
+            definitions: Vec::new(),
         };
-        scanner.visit_file(&file);
+        scanner.items(&file.items);
         let mut violations: Vec<_> = scanner
             .hits
             .into_iter()
@@ -912,8 +1102,45 @@ mod outcome_fallback {
         violations.extend(scanner.unknown.into_iter().map(|line| {
             format!("{display_path}:{line}: coverage UNKNOWN: opaque macro fallback candidate")
         }));
-        violations
+        (violations, scanner.definitions, canonical)
     }
+}
+
+fn p2_arch_abstain(root: &Path) -> Verdict {
+    let mut found = false;
+    let mut findings = Vec::new();
+    for file in walk_files(root, &["rs"]) {
+        let path = display(root, &file);
+        if path == SELF_FILE || door_is_test_tree(&path) {
+            continue;
+        }
+        let source = match fs::read_to_string(file) {
+            Ok(source) => source,
+            Err(error) => {
+                findings.push(format!("{path}: {error}"));
+                continue;
+            }
+        };
+        if path != DEGRADE_HOME && !source.contains("abstain") && !source.contains("Outcome") {
+            continue;
+        }
+        let (fallbacks, definitions, canonical) = outcome_fallback::scan_canonical(&path, &source);
+        found |= canonical.is_some();
+        for line in definitions
+            .into_iter()
+            .filter(|line| Some(*line) != canonical)
+        {
+            findings.push(format!("{path}:{line}: duplicate degrade entry; use humaux_telemetry::degrade::abstain ({DEGRADE_HOME})"));
+        }
+        findings.extend(fallbacks.into_iter().map(|site| format!(
+            "{site}: fallback outside the canonical abstain call chain; use humaux_telemetry::degrade::abstain"
+        )));
+    }
+    if !found {
+        findings.push(format!("{DEGRADE_HOME}: missing canonical public abstain(DegradeCode, T) -> Outcome<T>; restore humaux_telemetry::degrade::abstain here"));
+    }
+    findings.sort();
+    verdict_from_violations(findings)
 }
 
 /// §53.3 规则1: no `crates/**/*.rs` function returning `Outcome<_>` may fall back to a
@@ -1540,6 +1767,24 @@ fn dependency_rule_check(root: &Path) -> Verdict {
         Ok(json) => dependency_rule_from_metadata_json(&json),
         Err(e) => Verdict::Fail(vec![e]),
     }
+}
+
+fn p2_arch_domain_serde_json(root: &Path) -> Verdict {
+    let packages = match workspace_metadata_json(root).and_then(|json| metadata_packages(&json)) {
+        Ok(packages) => packages,
+        Err(error) => return Verdict::Fail(vec![error]),
+    };
+    let mut findings = Vec::new();
+    check_package_deps(
+        &packages,
+        "humaux-domain",
+        &["serde_json"],
+        |_| false,
+        &mut findings,
+    );
+    verdict_from_violations(findings.into_iter().map(|finding| format!(
+        "crates/domain/Cargo.toml: {finding}; parse JSON in the owning application or adapter boundary (NORMALIZE precedent: application::remember, #805)"
+    )).collect())
 }
 
 // ============================================================================
@@ -8447,7 +8692,7 @@ fn magic_name_branch(source: &str, start: usize, end: usize) -> bool {
 
 /// §78.1: mechanical URL/host/model/provider patterns; G-M04-1 exclusively owns catalogue keys and numeric quotas.
 // ponytail: text patterns cannot resolve macros, named constants, aliases or arbitrary model names; use token/semantic analysis
-// if review finds such escapes. TTL/threshold numbers require ConfigEntry/config-check (M01 D7), not numeric grep.
+// if review finds such escapes. Unlabelled numbers require ConfigEntry/config-check (M01 D7), not numeric grep.
 fn magic_literal_hits(path: &str, source: &str, plans: &BTreeSet<String>) -> Vec<(String, String)> {
     let source = magic_production(source);
     let bytes = source.as_bytes();
@@ -8509,6 +8754,62 @@ fn magic_literal_hits(path: &str, source: &str, plans: &BTreeSet<String>) -> Vec
     hits
 }
 
+fn magic_business_constant_hits(path: &str, source: &str) -> Result<Vec<String>, String> {
+    use syn::visit::{self, Visit};
+
+    #[derive(Default)]
+    struct Constants(Vec<(String, usize)>);
+    impl<'ast> Visit<'ast> for Constants {
+        fn visit_item_const(&mut self, node: &'ast syn::ItemConst) {
+            let name = node.ident.to_string();
+            let suffix = |suffix: &str| name == suffix || name.ends_with(&format!("_{suffix}"));
+            let integer = |expr: &syn::Expr| matches!(expr, syn::Expr::Lit(value) if matches!(value.lit, syn::Lit::Int(_)));
+            let duration = |expr: &syn::Expr| {
+                let syn::Expr::Call(call) = expr else {
+                    return false;
+                };
+                let syn::Expr::Path(path) = &*call.func else {
+                    return false;
+                };
+                let mut parts = path.path.segments.iter().rev();
+                parts
+                    .next()
+                    .is_some_and(|part| part.ident == "from_secs" || part.ident == "from_millis")
+                    && parts.next().is_some_and(|part| part.ident == "Duration")
+                    && call.args.len() == 1
+                    && integer(&call.args[0])
+            };
+            let ttl = ["TTL_SECONDS", "TTL_SECS", "TTL_MS"]
+                .into_iter()
+                .any(suffix)
+                && integer(&node.expr)
+                || suffix("TTL") && duration(&node.expr);
+            let kind = if ttl {
+                Some("TTL")
+            } else if ["MODEL", "MODEL_ID", "MODEL_NAME"].into_iter().any(suffix)
+                && matches!(&*node.expr, syn::Expr::Lit(value) if matches!(value.lit, syn::Lit::Str(_)))
+            {
+                Some("model")
+            } else {
+                None
+            };
+            if let Some(kind) = kind {
+                self.0
+                    .push((format!("{name} ({kind})"), node.ident.span().start().line));
+            }
+            visit::visit_item_const(self, node);
+        }
+    }
+
+    let file =
+        syn::parse_file(&magic_production(source)).map_err(|error| format!("{path}: {error}"))?;
+    let mut constants = Constants::default();
+    constants.visit_file(&file);
+    Ok(constants.0.into_iter().map(|(name, line)| format!(
+        "{path}:line {line}: hard-coded {name}; read the Typed Config Registry / Policy at the application boundary"
+    )).collect())
+}
+
 /// G-M01-11 (§78.1): strict input reads; a missing catalogue/source tree is a failure, never not_applicable.
 pub fn magic_literal_violations_at(root: &Path) -> Result<Vec<(String, String)>, String> {
     let catalogue = fs::read_to_string(root.join(M04_CATALOGUE_FILE))
@@ -8517,6 +8818,15 @@ pub fn magic_literal_violations_at(root: &Path) -> Result<Vec<(String, String)>,
     if plans.is_empty() {
         return Err(format!("{M04_CATALOGUE_FILE}: no plan keys"));
     }
+    scan_magic_sources(root, |path, source| {
+        Ok(magic_literal_hits(path, source, &plans))
+    })
+}
+
+fn scan_magic_sources<T>(
+    root: &Path,
+    scan: impl Fn(&str, &str) -> Result<Vec<T>, String>,
+) -> Result<Vec<T>, String> {
     let paths =
         m03_2_code_files(root, &root.join("crates")).map_err(|e| format!("crates/: {e}"))?;
     let mut scanned = 0;
@@ -8528,7 +8838,7 @@ pub fn magic_literal_violations_at(root: &Path) -> Result<Vec<(String, String)>,
         }
         let source = fs::read_to_string(&path).map_err(|e| format!("{disp}: {e}"))?;
         scanned += 1;
-        hits.extend(magic_literal_hits(&disp, &source, &plans));
+        hits.extend(scan(&disp, &source)?);
     }
     if scanned == 0 {
         return Err("crates/: no runtime Rust source scanned".into());
@@ -8546,6 +8856,25 @@ fn m01_7_magic_literal_ratchet(root: &Path) -> Verdict {
     match reds {
         Ok(reds) if reds.is_empty() => Verdict::Pass,
         Ok(reds) => Verdict::Fail(reds),
+        Err(error) => Verdict::Fail(vec![error]),
+    }
+}
+
+fn p2_arch_business_constants(root: &Path) -> Verdict {
+    let findings = scan_magic_sources(root, |path, source| {
+        if matches!(
+            path.split('/').nth(1),
+            Some("application" | "domain" | "retrieval")
+        ) && source.contains("const")
+            && (source.contains("TTL") || source.contains("MODEL"))
+        {
+            magic_business_constant_hits(path, source)
+        } else {
+            Ok(Vec::new())
+        }
+    });
+    match findings {
+        Ok(hits) => verdict_from_violations(hits),
         Err(error) => Verdict::Fail(vec![error]),
     }
 }
@@ -13914,6 +14243,23 @@ fn report(name: &str, verdict: &Verdict) -> bool {
             false
         }
     }
+}
+
+fn p2_arch_reports(root: &Path) -> [(&'static str, Verdict); 3] {
+    [
+        (
+            "TEXT-AUDIT P2-ARCH report-only (§53.1 canonical abstain and §53.3 call chain)",
+            p2_arch_abstain(root),
+        ),
+        (
+            "TEXT-AUDIT P2-ARCH report-only (NORMALIZE / #805 Domain serde_json dependency)",
+            p2_arch_domain_serde_json(root),
+        ),
+        (
+            "TEXT-AUDIT P2-ARCH report-only (§78.1 explicit business TTL and model constants)",
+            p2_arch_business_constants(root),
+        ),
+    ]
 }
 
 // ============================================================================
@@ -19653,6 +19999,9 @@ pub fn run(args: &[String]) -> i32 {
             had_fail = true;
         }
     }
+    for (name, verdict) in p2_arch_reports(&root) {
+        report(name, &verdict);
+    }
     if had_fail { 1 } else { 0 }
 }
 
@@ -19676,6 +20025,141 @@ mod tests {
 
     use super::*;
     use std::collections::BTreeSet;
+
+    const P2_ARCH_CANONICAL: &str =
+        "pub fn abstain<T>(code: DegradeCode, fallback: T) -> Outcome<T> { todo!() }\n";
+    const P2_ARCH_CONSUMER: &str = "use humaux_telemetry::degrade::{abstain as emit, DegradeCode, Outcome};\nfn run(x: Option<u64>) -> Outcome<u64> { emit(DegradeCode::Fault, x.unwrap_or_default()) }\n";
+    const P2_ARCH_MANIFEST: &str = "[package]\nname = \"humaux-domain\"\nversion = \"0.1.0\"\n";
+    const P2_ARCH_POLICY: &str = "const REQUEST_TTL: std::time::Duration = policy::REQUEST_TTL;\nconst EMBEDDING_MODEL_ID: &str = config::EMBEDDING_MODEL_ID;\nconst CRYPTO_KEY_BYTES: usize = 32;\n";
+
+    fn p2_arch_fixture(root: &Path) {
+        for (path, source) in [
+            (DEGRADE_HOME, P2_ARCH_CANONICAL),
+            ("crates/retrieval/src/lib.rs", P2_ARCH_CONSUMER),
+            ("crates/application/src/policy.rs", P2_ARCH_POLICY),
+            (
+                "crates/adapters/src/qdrant.rs",
+                "const BM25_MODEL: &str = \"qdrant/bm25\";\n",
+            ),
+            (
+                "crates/adapters/src/with_tests.rs",
+                "/// Outcome fixture below.\n#[cfg(test)]\nmod tests { fn abstain<T>(code: DegradeCode, fallback: T) -> Outcome<T> { todo!() } }\n",
+            ),
+            ("crates/domain/Cargo.toml", P2_ARCH_MANIFEST),
+            ("crates/domain/src/lib.rs", ""),
+            (
+                "Cargo.toml",
+                "[workspace]\nmembers = [\"crates/domain\"]\n[workspace.dependencies]\nserde_json = \"1\"\n",
+            ),
+            (
+                M04_CATALOGUE_FILE,
+                r#"{"plan_versions":[{"plan_key":"catalogued"}]}"#,
+            ),
+        ] {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, source).unwrap();
+        }
+    }
+
+    #[test]
+    fn p2_arch_fixture_red_green() {
+        let root = fresh_tmp("p2-arch");
+        p2_arch_fixture(&root);
+        let cases: [(&str, &str, String, &str, usize); 6] = [
+            (
+                "remove canonical abstain",
+                DEGRADE_HOME,
+                "".into(),
+                "missing canonical public abstain",
+                0,
+            ),
+            (
+                "copy canonical abstain",
+                "crates/retrieval/src/lib.rs",
+                format!("{P2_ARCH_CONSUMER}\nmod duplicate {{ {P2_ARCH_CANONICAL}}}\n"),
+                "duplicate degrade entry",
+                0,
+            ),
+            (
+                "bind fallback to a lookalike",
+                "crates/retrieval/src/lib.rs",
+                P2_ARCH_CONSUMER.replace("emit(", "other::abstain("),
+                "fallback outside the canonical abstain call chain",
+                0,
+            ),
+            (
+                "add a Domain workspace-inherited dependency",
+                "crates/domain/Cargo.toml",
+                format!("{P2_ARCH_MANIFEST}\n[dependencies]\nserde_json.workspace = true\n"),
+                "humaux-domain depends on forbidden crate serde_json",
+                1,
+            ),
+            (
+                "hard-code a TTL",
+                "crates/application/src/policy.rs",
+                P2_ARCH_POLICY
+                    .replace("policy::REQUEST_TTL", "std::time::Duration::from_secs(120)"),
+                "REQUEST_TTL (TTL)",
+                2,
+            ),
+            (
+                "hard-code a model ID outside the vendor prefixes",
+                "crates/application/src/policy.rs",
+                P2_ARCH_POLICY.replace("config::EMBEDDING_MODEL_ID", "\"northstar-v7\""),
+                "EMBEDDING_MODEL_ID (model)",
+                2,
+            ),
+        ];
+        for (case, file, injected, expected, check) in cases {
+            let path = root.join(file);
+            let original = fs::read_to_string(&path).unwrap();
+            assert_eq!(
+                p2_arch_reports(&root)[check].1,
+                Verdict::Pass,
+                "{case}: baseline"
+            );
+            println!(
+                "P2-ARCH FIXTURE {}",
+                serde_json::json!({"case": case, "path": file, "original": original, "injected": injected})
+            );
+            fs::write(&path, &injected).unwrap();
+            if check == 2 {
+                assert!(
+                    magic_literal_violations_at(&root).unwrap().is_empty(),
+                    "{case}: legacy matcher"
+                );
+            }
+            if case == "bind fallback to a lookalike" {
+                assert!(scan_outcome_fallback_violations(file, &injected).is_empty());
+            }
+            let reports = p2_arch_reports(&root);
+            for (index, (name, verdict)) in reports.into_iter().enumerate() {
+                if index == check {
+                    assert!(
+                        matches!(&verdict, Verdict::Fail(lines) if lines.len() == 1 && lines[0].contains(expected)),
+                        "{case}: {verdict:?}"
+                    );
+                    assert!(report(&format!("{name} — injected {case}"), &verdict));
+                } else {
+                    assert_eq!(verdict, Verdict::Pass, "{case}: {name}");
+                }
+            }
+            fs::write(path, original).unwrap();
+            for (name, verdict) in p2_arch_reports(&root) {
+                assert_eq!(verdict, Verdict::Pass, "{case}: restored {name}");
+            }
+            assert!(!report(&format!("withdrawn {case}"), &Verdict::Pass));
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn p2_arch_repository_observation() {
+        for (name, verdict) in p2_arch_reports(&real_root()) {
+            report(name, &verdict);
+        }
+    }
 
     #[test]
     fn g_m03_12_guard_adapter_boundary_red_green() {
