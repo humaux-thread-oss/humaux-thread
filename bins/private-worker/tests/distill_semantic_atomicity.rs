@@ -230,7 +230,7 @@ fn dispatch_replies(
         reasoner,
         &config,
         attribution,
-        distill::candidate_ttl_seconds,
+        || Ok(60),
         |pool, tenant, call, rejected, seconds| {
             Box::pin(humaux_private_worker::observe_route_health(
                 pool, tenant, call, rejected, seconds,
@@ -591,6 +591,11 @@ fn d08_rejected_observation_retains_bytes_under_source_visibility() {
         let raw = r#"{ "memory_type": "Fact", "class": "UserCorrection", "content": "Too much authority", "confidence": 0.90 }"#;
         let reply = format!("{{\"memories\":[{raw}]}}");
         let (report, calls) = dispatch_replies(&h, &pool, AttributionLadder, vec![&reply]);
+        assert_eq!(
+            (report.completed, report.memories, report.rejected, calls),
+            (1, 0, 1, 1),
+            "{report:?}"
+        );
         let row = h.admin.query_one(
             "SELECT o.raw_payload, o.payload_sha256, o.memory_id FROM private.observations o
              JOIN private.distill_candidates c ON c.tenant_id = o.tenant_id
@@ -601,10 +606,6 @@ fn d08_rejected_observation_retains_bytes_under_source_visibility() {
         assert_eq!(row.get::<_, Vec<u8>>(0), raw.as_bytes());
         assert_eq!(row.get::<_, Vec<u8>>(1), Sha256::digest(raw).to_vec());
         assert_eq!(row.get::<_, Option<Uuid>>(2), None);
-        assert_eq!(
-            (report.completed, report.memories, report.rejected, calls),
-            (1, 0, 1, 1)
-        );
         assert_observation_access(&mut h, peer, &[raw.as_bytes().to_vec()]);
         let mut txn = h.admin.transaction().unwrap();
         assert_eq!(
