@@ -1110,7 +1110,7 @@ async fn call_loop<R: DistillPorts>(
                 // Structural class only (`DistillParseError`), never payload text. The re-ask is
                 // one more counted call (its own run / disclosure / ledger / distill_calls rows);
                 // after the budget the job is DEAD and the outbox FAILED (ADR-0048 D-D).
-                if malformed_retries < DISTILL_MALFORMED_RETRY_BUDGET {
+                if malformed_retries > DISTILL_MALFORMED_RETRY_BUDGET {
                     malformed_retries += 1;
                     report.malformed_retries += 1;
                     empty_answer = None;
