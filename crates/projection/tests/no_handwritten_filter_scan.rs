@@ -16,7 +16,7 @@
 use std::path::{Path, PathBuf};
 
 fn workspace_root() -> Result<PathBuf, String> {
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("p2-filter-missing-workspace");
     let root = manifest_dir
         .ancestors()
         .nth(2)

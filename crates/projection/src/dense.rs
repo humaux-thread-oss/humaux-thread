@@ -247,7 +247,7 @@ pub fn build_dense_filter(
     scope: &AuthorizationScope,
     narrow_by: &[FieldMatch],
 ) -> DenseQueryFilter {
-    let mut clauses = vec![tenant_clause(scope), visibility_disjunction(scope)];
+    let mut clauses = vec![tenant_clause(scope)];
     clauses.extend(narrow_by.iter().map(|m| Condition::Eq {
         field: m.field,
         value: m.value.clone(),
