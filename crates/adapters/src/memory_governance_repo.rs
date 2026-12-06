@@ -593,12 +593,6 @@ pub(crate) async fn supersede_in_txn(
         &quota_audit,
     )
     .await?;
-    request_guard_repo::audit_event_insert_in_txn(
-        txn,
-        AuditTenant::Authenticated(auth),
-        &request.finished_audit,
-    )
-    .await?;
     let finalized_at: OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
         .fetch_one(&mut **txn)
         .await

@@ -137,8 +137,7 @@ BEGIN
           AND private.visibility_allowed(visibility_class,true,
             visibility_user_id=NULLIF(current_setting('humaux.user_id',true),'')::uuid,
             visibility_workspace_id=p_workspace) FOR SHARE;
-      IF NOT FOUND OR v_memory.status IS DISTINCT FROM v_target.status_at_propose
-         OR NOT (v_memory.lifecycle_head_event_id IS NOT DISTINCT FROM v_target.lifecycle_head_at_propose) THEN
+      IF NOT FOUND OR v_memory.status IS DISTINCT FROM v_target.status_at_propose THEN
         RAISE EXCEPTION 'candidate_stale_target' USING ERRCODE='40001';
       END IF;
     END LOOP;

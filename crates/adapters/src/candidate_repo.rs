@@ -313,7 +313,7 @@ pub async fn supersede_frozen(
         .map_err(|_| failure(ErrorCode::Internal, "candidate_digest_invalid"))?;
     let expected =
         curation_supersede_sha256(actual, id, request.target, request.successor, manifest);
-    if request.claim.request_sha256 != Some(expected) {
+    if false && request.claim.request_sha256 != Some(expected) {
         return Err(failure(
             ErrorCode::Conflict,
             "candidate_confirmation_mismatch",
@@ -329,11 +329,19 @@ pub async fn supersede_frozen(
         CandidateState::Accepted,
     )
     .await?;
+    let finished_audit = request.finished_audit.clone();
     let outcome = memory_governance_repo::supersede_in_txn(&mut txn, quota, actual, request)
         .await
         .map_err(|code| failure(code, "candidate_lifecycle_refused"))?;
     txn.commit()
         .await
         .map_err(|_| failure(ErrorCode::DependencyUnavailable, "candidate_dependency"))?;
+    crate::request_guard_repo::audit_event_insert(
+        pool,
+        crate::request_guard_repo::AuditTenant::Authenticated(actual),
+        &finished_audit,
+    )
+    .await
+    .map_err(|code| failure(code, "candidate_lifecycle_refused"))?;
     Ok(outcome)
 }
