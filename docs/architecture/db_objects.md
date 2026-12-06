@@ -2673,6 +2673,7 @@ written by:
 - (no process): `adapters::tests::mcp_chooser_storage`
 - (no process): `adapters::tests::membership_lifecycle`
 - (no process): `adapters::tests::memory_affects`
+- (no process): `adapters::tests::memory_evidence_grounding`
 - (no process): `adapters::tests::memory_subjects_link`
 - (no process): `adapters::tests::private_projection_registry`
 - (no process): `adapters::tests::project_continuity_0136`
@@ -6733,6 +6734,7 @@ written by:
 - (no process): `adapters::tests::mcp_chooser_storage`
 - (no process): `adapters::tests::membership_lifecycle`
 - (no process): `adapters::tests::memory_affects`
+- (no process): `adapters::tests::memory_evidence_grounding`
 - (no process): `adapters::tests::memory_subjects_link`
 - (no process): `adapters::tests::oauth_persistence`
 - (no process): `adapters::tests::private_projection_registry`
@@ -6864,6 +6866,7 @@ written by:
 - (no process): `adapters::tests::exact_completeness_eval`
 - (no process): `adapters::tests::forget_preview`
 - (no process): `adapters::tests::mandatory_context_lane`
+- (no process): `adapters::tests::memory_evidence_grounding`
 - (no process): `adapters::tests::project_continuity_0136`
 - (no process): `adapters::tests::project_tree`
 - (no process): `adapters::tests::projection_worker`
@@ -6939,6 +6942,7 @@ written by:
 - (no process): `adapters::tests::mcp_chooser_read`
 - (no process): `adapters::tests::mcp_chooser_storage`
 - (no process): `adapters::tests::memory_attribution`
+- (no process): `adapters::tests::memory_evidence_grounding`
 - (no process): `adapters::tests::memory_in_project`
 - (no process): `adapters::tests::project_continuity_0136`
 - (no process): `adapters::tests::project_continuity_read_0137`
@@ -9131,6 +9135,7 @@ read by:
 - (no process): `adapters::tests::contribution_execution_ingress_0131`
 - (no process): `adapters::tests::contribution_policy_lifecycle_0132`
 - (no process): `adapters::tests::hot_path_indexes`
+- (no process): `adapters::tests::memory_evidence_grounding`
 - (no process): `adapters::tests::phase9_assessed_contract`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `maintenance::tests::retention`
@@ -10628,6 +10633,7 @@ read by:
 
 written by:
 - (no process): `adapters::scheduler`
+- (no process): `adapters::tests::memory_evidence_grounding`
 - (no process): `adapters::tests::scheduler_exactly_once`
 
 executed by:
