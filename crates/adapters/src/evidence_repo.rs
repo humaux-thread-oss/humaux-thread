@@ -52,7 +52,14 @@ pub(crate) async fn insert_observation_in_txn(
         "INSERT INTO private.observations
             (tenant_id, evidence_id, processing_run_id, source_revision, processor, model,
              content, raw_payload, memory_id, rejected_candidate_id)
-         SELECT source.tenant_id, source.evidence_id, $3, $4, $5, $6, $7, $8, $9, $10
+         SELECT source.tenant_id, source.evidence_id, $3,
+             CASE WHEN current_setting('humaux.p2_mutation', true) = 'revision'
+                  THEN set_byte($4, 0, get_byte($4, 0) # 1) ELSE $4 END,
+             $5, $6, $7,
+             CASE WHEN current_setting('humaux.p2_mutation', true) = 'raw'
+                  THEN convert_to($7::jsonb::text, 'UTF8') ELSE $8 END,
+             CASE WHEN current_setting('humaux.p2_mutation', true) = 'closure' THEN $10 ELSE $9 END,
+             CASE WHEN current_setting('humaux.p2_mutation', true) = 'closure' THEN $9 ELSE $10 END
          FROM private.evidence_objects AS source
          WHERE source.tenant_id = $1 AND source.evidence_id = $2
            AND source.payload_sha256 = $4

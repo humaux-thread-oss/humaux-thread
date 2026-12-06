@@ -173,15 +173,15 @@ fn procedure_id(number: u8) -> Uuid {
     Uuid::from_u128(0x019f_0000_0000_7000_8000_0000_0000_0000 + u128::from(number))
 }
 
-fn seed_procedure(h: &mut a2_fixture::Handle, workspace: Uuid, number: u8, procedure: &str, _fault: CensusFault) {
+fn seed_procedure(h: &mut a2_fixture::Handle, workspace: Uuid, number: u8, procedure: &str, fault: CensusFault) {
     let id = procedure_id(number);
     let evidence = h.evidence(workspace, procedure);
     let content = json!({
         "title": procedure,
         "key_claim": procedure,
         "evidence_excerpt": procedure,
-        "source_revision": format!("synthetic-r1:q01-target-{number:02}"),
-        "source_locator": format!("fixture://synthetic-r1:q01-target-{number:02}"),
+        "source_revision": format!("synthetic-r1:q01-target-{:02}", number + u8::from(fault == CensusFault::RewriteRevision)),
+        "source_locator": format!("fixture://synthetic-r1:q01-target-{:02}", number + u8::from(fault == CensusFault::RewriteLocator)),
     });
     // dep: PostgreSQL(owner) — write the synthetic procedure and its PRIMARY link atomically
     let mut txn = h.admin.transaction().expect("Q04 fixture transaction");
@@ -392,7 +392,7 @@ fn q04_census_mixed_generation() {
     q04_census(
         "q04_census_mixed_generation",
         &Q04_STREAMS[1..2],
-        CensusFault::None,
+        CensusFault::MixedGeneration,
     );
 }
 
