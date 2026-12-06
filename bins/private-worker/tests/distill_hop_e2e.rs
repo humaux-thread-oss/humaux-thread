@@ -6,13 +6,13 @@
 //!   humaux-projection, humaux-testkit, postgres, serde_json, sha2, time, tokio, uuid]; services=[PostgreSQL(role_gateway)
 //!   r=[control.current_reasoning_route_binding, control.deletion_requests, ops.claim_derived_work_v2, ops.commit_seq_seq, ops.data_disclosure_sources,
 //!   ops.data_disclosures, ops.deletion_plan_steps, ops.memory_lifecycle_events, ops.model_call_ledger, ops.private_inference_rpc_calls, private.distill_candidates,
-//!   private.memory_affects, private.memory_evidence, private.memory_records, private.memory_subject_mentions, private.memory_subjects, private.memory_version_anchors, private.processing_runs]
+//!   private.memory_affects, private.memory_evidence, private.memory_records, private.memory_subject_mentions, private.memory_subjects, private.memory_version_anchors, private.observations, private.processing_runs]
 //!   w=[control.api_keys, control.confirm_tokens, control.memberships, control.memory_automation_policies, control.private_reasoning_domains, control.reasoning_profiles, control.tenants, control.users,
 //!   control.workspace_memberships, control.workspaces, ops.outbox,
 //!   ops.reasoning_provider_health_observations, private.events, private.evidence_affects, private.evidence_objects, private.evidence_subjects,
 //!   private.identity_note_materializations, private.memory_evidence, private.memory_records, private.subject_keys, private.subjects, projection.stream_checkpoints,
 //!   projection.stream_log, ops.jobs, ops.provider_slots] x=[control.current_reasoning_route_binding, control.purge_deletion_request,
-//!   ops.claim_derived_work_v2], PostgreSQL(role_private_worker), PostgreSQL(owner), PostgreSQL(role_maintenance),
+//!   ops.claim_derived_work_v2], PostgreSQL(role_private_worker), PostgreSQL(owner) r=[private.observations], PostgreSQL(role_maintenance),
 //!   PostgreSQL(role_retrieval_worker), MiniMax, subprocess(gitleaks)]; env=[HUMAUX_MINIMAX_DNS_PINS,
 //!   HUMAUX_PRIVATE_WORKER_CANDIDATE_TTL_SECONDS, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_PG_DSN, MINIMAX_API_KEY];
 //!   modules=[adapters::affect_repo, adapters::byok, adapters::byok::ssrf, adapters::confirm_token_repo,
@@ -1478,6 +1478,23 @@ fn assert_r62_worker_retry(
     assert_eq!(report.memories, 1);
 }
 
+fn r62_gateway_observation_count(f: &mut Fixture, memory: Uuid) -> i64 {
+    let mut txn = f.admin.transaction().unwrap();
+    // dep: PostgreSQL(role_gateway) — use the real gateway RLS policy on the disposable fixture.
+    txn.batch_execute("SET LOCAL ROLE role_gateway").unwrap();
+    txn.query_one(
+        "SELECT set_config('humaux.tenant_id',$1,true), set_config('humaux.user_id',$2,true)",
+        &[&f.tenant_id.to_string(), &f.user_id.to_string()],
+    )
+    .unwrap();
+    txn.query_one(
+        "SELECT count(raw_payload) FROM private.observations WHERE tenant_id=$1 AND memory_id=$2",
+        &[&f.tenant_id, &memory],
+    )
+    .unwrap()
+    .get(0)
+}
+
 #[test]
 fn r62_worker_retries_only_the_unerased_output() {
     let Some(mut f) = setup_db("r62_worker_retries_only_the_unerased_output") else {
@@ -1492,10 +1509,25 @@ fn r62_worker_retries_only_the_unerased_output() {
         panic!("expected one published output, got {published:?}");
     };
     let memory = *memory;
+    assert_eq!(r62_gateway_observation_count(&mut f, memory), 1);
     let request = confirm_r62_memory(&rt, &mut f, memory);
+    assert_eq!(
+        r62_gateway_observation_count(&mut f, memory),
+        0,
+        "D08 raw payload hidden immediately after erasure confirmation"
+    );
     assert_eq!(purge_r62_memory(&rt, &f, request), "PG_PURGED");
     rearm_r62_output(&mut f, source);
     assert_r62_worker_retry(&rt, &mut f, source, R62_ERASED, R62_OTHER);
+    let observations: Vec<String> = f.admin.query(
+        "SELECT content->>'content' FROM private.observations WHERE tenant_id=$1 AND evidence_id=$2",
+        &[&f.tenant_id, &source],
+    ).unwrap().iter().map(|row| row.get(0)).collect();
+    assert_eq!(
+        observations,
+        [R62_OTHER],
+        "D08 purge and retry leave only the unerased Observation"
+    );
     let row = f.admin.query_one(
         "SELECT original_successor_id, live_memory_id, live_derivation_identity, erased_derivation_identity,
                 EXISTS (SELECT FROM private.memory_records WHERE tenant_id=$1 AND memory_id=$2),
