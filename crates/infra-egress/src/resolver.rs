@@ -349,5 +349,4 @@ mod tests {
         assert!(!addrs.is_empty());
         assert!(addrs.iter().all(|ip| ip.is_loopback()));
     }
-
 }
