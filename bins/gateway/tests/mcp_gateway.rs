@@ -8587,78 +8587,90 @@ async fn serve_fixture_host_http(
 
 #[test]
 fn experience_lookup_wire_checks_scope_lease_budget_and_disclosure() {
-    run_db_fixture::<Fixture, _>(
+    exercise_lookup_wire(
         "experience_lookup_wire_checks_scope_lease_budget_and_disclosure",
-        |mut handle| {
-            handle.assert_gateway_login();
-            let _cleanup = SemanticProjectionCleanup {
-                owner: handle.owner_client().unwrap(),
-                tenant_id: handle.tenant_id,
-            };
-            let _coverage_cleanup = G8CoverageCleanup::new(&handle);
-            let mut probe = RecallFailureProbe::new(true);
-            probe.dense = G8DenseFault::Healthy;
-            probe.enable_sparse = Some(true);
-            let probe = Arc::new(probe);
-            let mut harness = recall_harness_with(&mut handle, "lookup", Some(probe.clone()));
-            let ([target, source, ..], task, points) = seed_recall_project_fixture_with_types(
+        false,
+    );
+}
+
+#[test]
+fn experience_lookup_wire_checks_scope_lease_budget_and_disclosure_legacy() {
+    exercise_lookup_wire(
+        "experience_lookup_wire_checks_scope_lease_budget_and_disclosure_legacy",
+        true,
+    );
+}
+
+fn exercise_lookup_wire(name: &str, legacy: bool) {
+    run_db_fixture::<Fixture, _>(name, |mut handle| {
+        handle.assert_gateway_login();
+        let _cleanup = SemanticProjectionCleanup {
+            owner: handle.owner_client().unwrap(),
+            tenant_id: handle.tenant_id,
+        };
+        let _coverage_cleanup = G8CoverageCleanup::new(&handle);
+        let mut probe = RecallFailureProbe::new(true);
+        probe.dense = G8DenseFault::Healthy;
+        probe.enable_sparse = Some(true);
+        let probe = Arc::new(probe);
+        let mut harness = recall_harness_with(&mut handle, "lookup", Some(probe.clone()));
+        let ([target, source, ..], task, points) = seed_recall_project_fixture_with_types(
+            &mut handle,
+            G8_QUERY,
+            |i| {
+                let body = if i == 0 {
+                    format!("{G8_QUERY} synthetic fixture for cumulative lookup budget")
+                } else {
+                    format!("{G8_QUERY} non-practice control {i}")
+                };
+                json!({"key_claim": body})
+            },
+            &["PROCEDURE", "NOTE", "NOTE", "NOTE", "NOTE"],
+        );
+        let [target_business, source_business] = seed_lookup_source(&mut handle, target, source);
+        seed_g8_coverage(&mut handle);
+        let scope_denied =
+            wiring_remember_credential(&mut handle, SyntheticCredentialScopes::RememberWrite);
+        let runtime = handle.rt.handle().clone();
+        runtime.block_on(create_semantic_collection(
+            &harness.transport,
+            &harness.registry,
+            &harness.collection,
+        ));
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            seed_g8_lookup_signal(
                 &mut handle,
-                G8_QUERY,
-                |i| {
-                    let body = if i == 0 {
-                        format!("{G8_QUERY} synthetic fixture for cumulative lookup budget")
-                    } else {
-                        format!("{G8_QUERY} non-practice control {i}")
-                    };
-                    json!({"key_claim": body})
-                },
-                &["PROCEDURE", "NOTE", "NOTE", "NOTE", "NOTE"],
+                &harness,
+                &points[0].record,
+                "ossuary",
+                vec![1.0, 0.0, 0.0, 0.0],
             );
-            let [target_business, source_business] =
-                seed_lookup_source(&mut handle, target, source);
-            seed_g8_coverage(&mut handle);
-            let scope_denied =
-                wiring_remember_credential(&mut handle, SyntheticCredentialScopes::RememberWrite);
-            let runtime = handle.rt.handle().clone();
-            runtime.block_on(create_semantic_collection(
-                &harness.transport,
-                &harness.registry,
-                &harness.collection,
-            ));
-            let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            for decoy in &points[1..] {
                 seed_g8_lookup_signal(
                     &mut handle,
                     &harness,
-                    &points[0].record,
-                    "ossuary",
-                    vec![1.0, 0.0, 0.0, 0.0],
+                    &decoy.record,
+                    &format!("{G8_QUERY} ").repeat(16),
+                    semantic_vector(G8_QUERY),
                 );
-                for decoy in &points[1..] {
-                    seed_g8_lookup_signal(
-                        &mut handle,
-                        &harness,
-                        &decoy.record,
-                        &format!("{G8_QUERY} ").repeat(16),
-                        semantic_vector(G8_QUERY),
-                    );
-                }
-                runtime.block_on(exercise_lookup_internal_http(
-                    &mut handle,
-                    &mut harness,
-                    &scope_denied,
-                    task,
-                    (target, target_business, source_business, &points[0].record),
-                    &probe,
-                ));
-            }));
-            runtime.block_on(delete_semantic_collection(
-                &harness.transport,
-                &harness.registry,
-                &harness.collection,
+            }
+            runtime.block_on(exercise_lookup_internal_http(
+                &mut handle,
+                &mut harness,
+                &scope_denied,
+                task,
+                (target, target_business, source_business, &points[0].record),
+                &probe,
+                legacy,
             ));
-            finish_recall_project_fixture(&mut handle, run);
-        },
-    );
+        }));
+        runtime.block_on(delete_semantic_collection(
+            &harness.transport,
+            &harness.registry,
+            &harness.collection,
+        ));
+        finish_recall_project_fixture(&mut handle, run);
+    });
 }
 
 fn seed_lookup_source(handle: &mut Handle, target: Uuid, source: Uuid) -> [Uuid; 2] {
@@ -8725,10 +8737,10 @@ fn lookup_wire_task(handle: &mut Handle, project: Uuid) -> Uuid {
 
 const LOOKUP_WIRE_TOKEN_LIMIT: u32 = 1024;
 
-async fn exercise_registered_lookup_profiles(
+async fn exercise_registered_lookup_profile(
     handle: &mut Handle,
     pool: &RuntimeDbPool,
-    (address, bearer): (SocketAddr, &str),
+    wire: ContextWire<'_>,
     scope_denied: &SyntheticServiceCredential,
     auth: &AuthorizationScope,
     (target, target_business, source_business, record): (Uuid, Uuid, Uuid, &ScopedContextRecord),
@@ -8759,60 +8771,64 @@ async fn exercise_registered_lookup_profiles(
     .await
     .unwrap();
     let denied_args = arguments(scope_task);
-    for legacy in [false, true] {
-        let wire = ContextWire {
-            address,
-            bearer,
-            legacy,
-        };
-        let denied = ContextWire {
-            bearer: &scope_denied.bearer,
-            ..wire
-        };
-        assert_context_rpc_failure(lookup_wire_call(denied, &denied_args).await, "FORBIDDEN");
-        let task = lookup_wire_task(handle, target);
-        let args = arguments(task);
-        let requests = || {
-            (
-                probe.calls.load(Ordering::SeqCst),
-                probe.sparse.load(Ordering::SeqCst),
-            )
-        };
-        let before = requests();
-        assert_context_rpc_failure(lookup_wire_call(wire, &args).await, "FORBIDDEN");
-        assert_eq!(requests(), before, "no lease must stop before retrieval");
-        humaux_adapters::coord_repo::claim(pool, auth, TaskId(task), Duration::from_secs(120))
-            .await
-            .unwrap();
-        let mut wrong = args.clone();
-        wrong["action"] = json!("search");
-        assert_context_rpc_failure(lookup_wire_call(wire, &wrong).await, "INVALID_INPUT");
-        let mut legacy_ids = args.clone();
-        legacy_ids["legacy_ids"] = json!([record.memory_id]);
-        let before_rejected = requests();
-        assert_context_rpc_failure(lookup_wire_call(wire, &legacy_ids).await, "INVALID_INPUT");
-        assert_eq!(
-            requests(),
-            before_rejected,
-            "legacy={legacy}: obsolete IDs must stop before either retrieval leg"
-        );
-        let (_, first) = lookup_wire_items(wire, &args).await;
-        assert_lookup_disclosure(&first, recorded_at);
-        assert_lookup_r3_excludes_practice(wire, workspace_id, target, task, record.memory_id)
-            .await;
-        let debit = lookup_fixture_token_bound(&first);
-        assert!(2 * debit <= LOOKUP_WIRE_TOKEN_LIMIT && 3 * debit > LOOKUP_WIRE_TOKEN_LIMIT);
-        assert_lookup_opt_out(handle, source_business, target_business, || {
-            lookup_wire_items(wire, &args)
-        })
-        .await;
-        assert_eq!(lookup_wire_items(wire, &args).await, (200, first));
-        assert_eq!(
-            lookup_wire_items(wire, &args).await,
-            (200, json!({"items":[]})),
-            "the live profile clips on the cumulative token budget"
-        );
-    }
+    let denied = ContextWire {
+        bearer: &scope_denied.bearer,
+        ..wire
+    };
+    assert_context_rpc_failure(lookup_wire_call(denied, &denied_args).await, "FORBIDDEN");
+    let task = lookup_wire_task(handle, target);
+    let args = arguments(task);
+    let requests = || {
+        (
+            probe.calls.load(Ordering::SeqCst),
+            probe.sparse.load(Ordering::SeqCst),
+        )
+    };
+    let before = requests();
+    assert_context_rpc_failure(lookup_wire_call(wire, &args).await, "FORBIDDEN");
+    assert_eq!(requests(), before, "no lease must stop before retrieval");
+    humaux_adapters::coord_repo::claim(pool, auth, TaskId(task), Duration::from_secs(120))
+        .await
+        .unwrap();
+    let mut wrong = args.clone();
+    wrong["action"] = json!("search");
+    assert_context_rpc_failure(lookup_wire_call(wire, &wrong).await, "INVALID_INPUT");
+    let mut legacy_ids = args.clone();
+    legacy_ids["legacy_ids"] = json!([record.memory_id]);
+    let before_rejected = requests();
+    let (status, rejected) = lookup_wire_call(wire, &legacy_ids).await;
+    assert_eq!(status, 400, "obsolete IDs must be rejected: {rejected}");
+    let rejected_code = rejected["error"]["data"]["code"].clone();
+    assert_context_rpc_failure((status, rejected), "INVALID_INPUT");
+    let after_rejected = requests();
+    assert_eq!(
+        after_rejected, before_rejected,
+        "obsolete IDs must stop before either retrieval leg"
+    );
+    let (_, first) = lookup_wire_items(wire, &args).await;
+    let (embedding_calls, sparse_calls) = requests();
+    assert!(
+        embedding_calls > before_rejected.0 && sparse_calls > before_rejected.1,
+        "the legal call exercises both retrieval legs"
+    );
+    assert_lookup_disclosure(&first, recorded_at);
+    eprintln!(
+        "legacy={} obsolete IDs: HTTP {status} {rejected_code}, probes {before_rejected:?} -> {after_rejected:?}; legal lookup: 1 item, probes ({embedding_calls}, {sparse_calls})",
+        wire.legacy
+    );
+    assert_lookup_r3_excludes_practice(wire, workspace_id, target, task, record.memory_id).await;
+    let debit = lookup_fixture_token_bound(&first);
+    assert!(2 * debit <= LOOKUP_WIRE_TOKEN_LIMIT && 3 * debit > LOOKUP_WIRE_TOKEN_LIMIT);
+    assert_lookup_opt_out(handle, source_business, target_business, || {
+        lookup_wire_items(wire, &args)
+    })
+    .await;
+    assert_eq!(lookup_wire_items(wire, &args).await, (200, first));
+    assert_eq!(
+        lookup_wire_items(wire, &args).await,
+        (200, json!({"items":[]})),
+        "the live profile clips on the cumulative token budget"
+    );
     assert_eq!(
         lookup_formal_state(handle, record.memory_id),
         before_state,
@@ -9000,6 +9016,7 @@ async fn exercise_lookup_internal_http(
     task: Uuid,
     (target, target_business, source_business, record): (Uuid, Uuid, Uuid, &ScopedContextRecord),
     probe: &RecallFailureProbe,
+    legacy: bool,
 ) {
     let pool = handle.fresh_runtime().await.unwrap();
     let (address, server, limits) = serve_internal_lookup(harness.app.take().unwrap()).await;
@@ -9010,17 +9027,28 @@ async fn exercise_lookup_internal_http(
         Some(UserId(handle.user_id)),
         BoundedSet::new([WorkspaceId(handle.workspace_id)]).unwrap(),
     );
-    assert_lookup_qdrant_top_k(handle, harness, &pool, &auth, target, record.memory_id).await;
-    exercise_registered_lookup_profiles(
+    if !legacy {
+        assert_lookup_qdrant_top_k(handle, harness, &pool, &auth, target, record.memory_id).await;
+    }
+    let wire = ContextWire {
+        address,
+        bearer: &harness.bearer,
+        legacy,
+    };
+    exercise_registered_lookup_profile(
         handle,
         &pool,
-        (address, &harness.bearer),
+        wire,
         scope_denied,
         &auth,
         (target, target_business, source_business, record),
         probe,
     )
     .await;
+    if legacy {
+        stop_server(server).await.unwrap();
+        return;
+    }
     assert_lookup_scope_denied(handle, &pool, address, scope_denied, &args).await;
     assert_eq!(
         startup_http_exchange(address, &harness.bearer, &args).await,
@@ -9067,11 +9095,6 @@ async fn exercise_lookup_internal_http(
     assert_eq!(call().await, empty, "the fenced item budget remains spent");
     assert_lookup_persisted_charge(handle, claimed.task_run_id.0, bound);
     limits.items.store(3, Ordering::SeqCst);
-    let wire = ContextWire {
-        address,
-        bearer: &harness.bearer,
-        legacy: false,
-    };
     assert_lookup_customer_wire(handle, &pool, &auth, target, wire, &args, (record, &hit)).await;
     assert_eq!(
         call().await,

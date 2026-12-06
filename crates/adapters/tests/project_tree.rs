@@ -1613,19 +1613,25 @@ mod cross_business_reference {
                 let pool = rt.block_on(RuntimeDbPool::connect(&dsn)).unwrap();
                 let auth = w.authorization();
                 let read = || startup_points(&rt, &pool, &auth, &w, w.b.task);
+                let before = read();
                 assert!(
-                    read().contains(&w.a_practice),
+                    before.contains(&w.a_practice),
                     "the exact decision evidence is live"
+                );
+                assert!(
+                    before.contains(&w.unrelated),
+                    "the separate approval is live"
                 );
                 tombstone_explicit_source(&mut owner, &w, proof);
                 let automatic = read();
                 assert!(
-                    !automatic.contains(&w.a_practice),
-                    "unrelated live evidence cannot satisfy the exact tombstoned decision binding"
+                    automatic.contains(&w.unrelated),
+                    "a separately approved practice remains eligible: {automatic:?}"
                 );
                 assert!(
-                    automatic.contains(&w.unrelated),
-                    "a separately approved practice remains eligible"
+                    !automatic.contains(&w.a_practice),
+                    "unrelated live evidence cannot satisfy the exact tombstoned decision binding for {}: {automatic:?}",
+                    w.a_practice
                 );
             },
         );
@@ -1658,18 +1664,37 @@ mod cross_business_reference {
                     &[&second.project],
                 ).unwrap();
                 register_point(&mut owner, &w, w.a_practice, w.a_practice);
+                owner.batch_execute("BEGIN READ ONLY").unwrap();
+                super::context(&mut owner, w.tenant, w.credential);
+                for (project, channel) in [(first.project, "dtc"), (second.project, "marketplace")]
+                {
+                    // dep: PostgreSQL(role_gateway) — 0281 PROJECT rollup supplies the R3 channel.
+                    let rollup: serde_json::Value = owner
+                        .query_one(
+                            "SELECT private.read_project_rollup($1,$2,'PROJECT',$3)",
+                            &[&w.tenant, &project, &vec![w.workspace]],
+                        )
+                        .unwrap()
+                        .get(0);
+                    assert_eq!(rollup["visible_count"], 1, "{rollup}");
+                    assert_eq!(rollup["children"].as_array().unwrap().len(), 1, "{rollup}");
+                    assert_eq!(rollup["children"][0]["project_id"], project.to_string());
+                    assert_eq!(rollup["children"][0]["channel_key"], channel);
+                }
+                owner.batch_execute("ROLLBACK").unwrap();
                 let rt = tokio::runtime::Runtime::new().unwrap();
                 // dep: PostgreSQL(role_gateway) — production R3 qualification under RLS.
                 let pool = rt.block_on(RuntimeDbPool::connect(&dsn)).unwrap();
                 let auth = w.authorization();
                 let read = |task| startup_points(&rt, &pool, &auth, &w, task);
                 assert!(
-                    !read(second.task).contains(&w.a_practice),
-                    "a DTC approval cannot use the sibling or parent's DTC channel"
-                );
-                assert!(
                     read(first.task).contains(&w.a_practice),
                     "approval matches the DTC child"
+                );
+                let marketplace = read(second.task);
+                assert!(
+                    !marketplace.contains(&w.a_practice),
+                    "a DTC approval cannot use the sibling or parent's DTC channel: {marketplace:?}"
                 );
                 owner.execute(
                     "UPDATE private.memory_applicability SET channel_key='marketplace' WHERE memory_id=$1",
