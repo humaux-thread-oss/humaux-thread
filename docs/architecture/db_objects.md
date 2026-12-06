@@ -12816,6 +12816,7 @@ foreign keys (outgoing):
 - fk: parent_evidence_id -> private.evidence_objects (NOT NULL)
 
 read by:
+- (no process): `gateway::tests::recall_provenance`
 - process(cargo-xtask): `adapters::read_gate`
 - process(cargo-xtask): `adapters::retrieve`
 - process(humaux-gateway): `adapters::read_gate`
@@ -12883,6 +12884,7 @@ read by:
 - (no process): `gateway::tests::mcp_forget`
 - (no process): `gateway::tests::oauth_flow`
 - (no process): `gateway::tests::read_decoupling`
+- (no process): `gateway::tests::recall_provenance`
 - (no process): `maintenance::tests::restore_erasure`
 - (no process): `private-worker::tests::distill_semantic_atomicity`
 - (no process): `private-worker::tests::m29_attribution_e2e`
@@ -13039,6 +13041,7 @@ written by:
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::memory_get_frontier`
 - (no process): `gateway::tests::oauth_flow`
+- (no process): `gateway::tests::recall_provenance`
 - (no process): `maintenance::tests::drill`
 - (no process): `maintenance::tests::knowledge_export`
 - (no process): `maintenance::tests::onboarding`
@@ -13911,6 +13914,7 @@ read by:
 - (no process): `adapters::tests::support::continuity_0137_cleanup`
 - (no process): `adapters::tests::support::operation_receipt_fixture`
 - (no process): `gateway::tests::mcp_forget`
+- (no process): `gateway::tests::recall_provenance`
 - (no process): `private-worker::tests::distill_hop_e2e`
 - (no process): `private-worker::tests::distill_semantic_atomicity`
 - (no process): `private-worker::tests::m29_attribution_e2e`
@@ -15019,12 +15023,19 @@ foreign keys (outgoing):
 
 read by:
 - (no process): `adapters::tests::distill_dispatch_v2`
+- (no process): `gateway::tests::recall_provenance`
 - (no process): `private-worker::tests::distill_hop_e2e`
 - (no process): `private-worker::tests::distill_semantic_atomicity`
+- process(cargo-xtask): `adapters::retrieve`
+- process(humaux-gateway): `adapters::retrieve`
+- process(humaux-maintenance): `adapters::retrieve`
+- process(humaux-private-worker): `adapters::retrieve`
+- process(humaux-retrieval-worker): `adapters::retrieve`
 
 written by:
 - (no process): `adapters::tests::distill_dispatch_v2`
 - (no process): `adapters::tests::processing_runs_fingerprint_rerun`
+- (no process): `gateway::tests::recall_provenance`
 - process(cargo-xtask): `adapters::evidence_repo`
 - process(humaux-gateway): `adapters::evidence_repo`
 - process(humaux-maintenance): `adapters::evidence_repo`
@@ -15065,6 +15076,7 @@ foreign keys (outgoing):
 - fk: tenant_id, profile_id, profile_version -> control.reasoning_profiles (NULL)
 
 read by:
+- (no process): `gateway::tests::recall_provenance`
 - (no process): `private-worker::tests::derived_dispatch_e2e`
 - (no process): `private-worker::tests::distill_hop_e2e`
 - (no process): `private-worker::tests::distill_semantic_atomicity`
@@ -15074,6 +15086,7 @@ written by:
 - (no process): `adapters::tests::forget_race`
 - (no process): `adapters::tests::processing_runs_fingerprint_rerun`
 - (no process): `adapters::tests::reasoning_route_runtime`
+- (no process): `gateway::tests::recall_provenance`
 - process(cargo-xtask): `adapters::distill_repo`
 - process(cargo-xtask): `xtask::architecture_check`
 - process(humaux-gateway): `adapters::distill_repo`
