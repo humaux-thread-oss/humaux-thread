@@ -1,13 +1,13 @@
 //! `adapters::tests::reasoning_route_health_admission` — Focused PostgreSQL 18 gates for Phase 9 R3 exact
 //!   Binding-only admission.
 //! Depends-on: crates=[humaux-testkit, postgres, uuid]; services=[PostgreSQL(owner) w=[control.contribution_policies,
-//!   control.credentials, control.memberships, control.private_reasoning_domains, control.processor_models,
+//!   control.credentials, control.memberships, control.memory_automation_policies, control.private_reasoning_domains, control.processor_models,
 //!   control.provider_accounts, control.provider_billing_accounts, control.provider_billing_instruments,
 //!   control.provider_endpoints, control.reasoning_credential_bindings, control.reasoning_profiles,
 //!   control.reasoning_route_bindings, control.reasoning_route_candidates, control.reasoning_route_policies,
 //!   control.tenants, control.users, ops.data_disclosures, ops.model_call_ledger,
 //!   ops.reasoning_account_health_observations, ops.reasoning_provider_health_observations,
-//!   staging.contribution_candidates] x=[control.resolve_user_reasoning_admission], PostgreSQL(role_private_worker)];
+//!   staging.contribution_candidates] x=[control.distill_policy_disabled, control.resolve_user_reasoning_admission], PostgreSQL(role_private_worker)];
 //!   env=[HUMAUX_TEST_PG_DSN]; modules=[testkit::fixture_purge]
 //! Called-by: [cargo-test]
 //! Invariants: [route health and admission are decided only by the SECURITY DEFINER resolver as role_private_worker;
@@ -254,6 +254,53 @@ fn resolve_count(db: &mut impl GenericClient, lane: &Lane) -> i64 {
     )
     .expect("resolve admission")
     .get(0)
+}
+
+#[test]
+#[ignore = "lane(a:shared_db) requires isolated PostgreSQL migrated through 0342"]
+fn d03_automation_policy_is_scoped_to_domain_owner_and_tenant() {
+    let mut purge = Purge::default();
+    // dep: PostgreSQL(owner) — disposable fixture setup
+    let mut db = Client::connect(&dsn(), NoTls).expect("fixture owner connection");
+    let lane = purge.lane(seed_lane(&mut db, "d03-policy", false, true, true));
+    let mut tx = db.transaction().expect("begin policy case");
+    let sentinel = Uuid::nil().to_string();
+    tx.query_one(
+        "SELECT set_config('humaux.tenant_id',$1,true), set_config('humaux.user_id',$2,true)",
+        &[&lane.tenant.to_string(), &sentinel],
+    )
+    .expect("install headless scope");
+    // dep: PostgreSQL(role_private_worker) — default under the worker role
+    tx.batch_execute("SET LOCAL ROLE role_private_worker")
+        .expect("use worker role");
+    let read = |tx: &mut postgres::Transaction<'_>| -> (Option<bool>, String) {
+        let row = tx
+            .query_one(
+                "SELECT control.distill_policy_disabled($1, false), current_setting('humaux.user_id')",
+                &[&lane.domain],
+            )
+            .expect("read automation policy");
+        (row.get(0), row.get(1))
+    };
+    assert_eq!(read(&mut tx), (Some(false), sentinel.clone()));
+    tx.batch_execute("RESET ROLE").expect("use fixture owner");
+    tx.execute(
+        "INSERT INTO control.memory_automation_policies(tenant_id,user_id,auto_distill_enabled) \
+         VALUES($1,$2,false)",
+        &[&lane.tenant, &lane.user],
+    )
+    .expect("disable owner automation");
+    // dep: PostgreSQL(role_private_worker) — policy read under the worker role
+    tx.batch_execute("SET LOCAL ROLE role_private_worker")
+        .expect("use worker role");
+    assert_eq!(read(&mut tx), (Some(true), sentinel.clone()));
+    tx.query_one(
+        "SELECT set_config('humaux.tenant_id',$1,true)",
+        &[&sentinel],
+    )
+    .expect("switch to unrelated tenant");
+    assert_eq!(read(&mut tx), (None, sentinel));
+    tx.rollback().expect("restore owner automation fixture");
 }
 
 fn insert_provider(

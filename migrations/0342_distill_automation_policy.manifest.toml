@@ -1,0 +1,27 @@
+migration_id = "0342_distill_automation_policy"
+class = "EXPAND_CONTRACT"
+precheck = """
+SELECT to_regclass('control.memory_automation_policies') IS NOT NULL
+   AND to_regprocedure('ops.enqueue_derived_distill_work()') IS NOT NULL
+   AND to_regprocedure('control.distill_policy_disabled(uuid,boolean)') IS NULL
+   AND to_regprocedure('ops.settle_disabled_distill_outbox()') IS NULL
+   AS precheck_ok
+"""
+postcheck = """
+SELECT EXISTS (
+  SELECT 1 FROM pg_proc
+  WHERE oid = to_regprocedure('control.distill_policy_disabled(uuid,boolean)')
+    AND prosecdef AND provolatile = 's' AND pg_get_userbyid(proowner) = 'role_migration_owner'
+    AND proconfig @> ARRAY['search_path=pg_catalog', 'humaux.user_id=']
+    AND has_function_privilege('role_private_worker', oid, 'EXECUTE')
+    AND NOT has_function_privilege('public', oid, 'EXECUTE')
+    AND NOT has_function_privilege('role_gateway', oid, 'EXECUTE')
+)
+AND EXISTS (
+  SELECT 1 FROM pg_trigger
+  WHERE tgrelid = 'ops.outbox'::regclass AND tgname = 'policy_distill_outbox_settled'
+    AND tgfoid = to_regprocedure('ops.settle_disabled_distill_outbox()') AND tgenabled = 'O'
+) AS postcheck_ok
+"""
+rollback_or_forward_fix = "Forward fix only after a SKIP_DISABLED receipt exists. Preserve existing terminal receipts and restore the two policy hooks together if the policy needs correction."
+backup_restore_requirement = "Standard pre-deploy snapshot. Existing outbox rows are unchanged."
