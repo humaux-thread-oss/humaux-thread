@@ -1,8 +1,9 @@
 //! `gateway::tests::recall_provenance` — D11 Recall through real MCP credentials and PostgreSQL text originals.
-//! Depends-on: crates=[async-trait, axum, humaux-adapters, humaux-application, humaux-contracts, humaux-domain,
-//!   humaux-infra-cell, humaux-projection, humaux-protocol, humaux-testkit, serde_json, tokio, uuid];
-//!   services=[HTTP(gateway), PostgreSQL(owner) w=[control.api_keys, control.private_reasoning_domains, private.evidence_edges, private.events,
-//!   private.memory_evidence, projection.stream_checkpoints, projection.tenant_placements], PostgreSQL(role_gateway),
+//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain,
+//!   humaux-infra-cell, humaux-projection, humaux-protocol, humaux-testkit, serde_json, sha2, tokio, uuid];
+//!   services=[HTTP(gateway), PostgreSQL(owner) r=[private.evidence_edges, private.evidence_objects, private.memory_evidence, private.observations, private.processing_runs]
+//!   w=[control.api_keys, control.private_reasoning_domains, private.evidence_edges, private.evidence_objects, private.events,
+//!   private.memory_evidence, private.observations, private.processing_runs, projection.stream_checkpoints, projection.tenant_placements], PostgreSQL(role_gateway),
 //!   PostgreSQL(role_maintenance)]; env=[]; modules=[adapters::forget_repo, adapters::postgres, adapters::retrieve,
 //!   adapters::tests::support::operation_receipt_fixture, application::retrieval_embedding_port, contracts::retrieval_config,
 //!   domain::context, domain::dataclass, domain::error, domain::identity, domain::ids, gateway::bootstrap, gateway::context,
@@ -44,6 +45,7 @@ use humaux_protocol::{
 };
 use humaux_testkit::{DbIntegrationFixture, run_db_fixture};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
@@ -314,8 +316,8 @@ fn assert_refusal(reply: &Value, codes: &[&str]) {
     );
 }
 
-fn seed_derivation(owner: &mut Handle, [root, middle, child]: [Uuid; 3]) -> Uuid {
-    let memory = owner.seed_workspace_visible_context_record_with_content(&json!("Derived Memory"));
+fn seed_derivation(owner: &mut Handle, [root, middle, child]: [Uuid; 3], content: &Value) -> Uuid {
+    let memory = owner.seed_workspace_visible_context_record_with_content(content);
     let mut txn = owner.admin.transaction().unwrap();
     for (derived, parent) in [(child, middle), (middle, root)] {
         txn.execute(
@@ -370,7 +372,7 @@ fn text_provenance_requires_the_live_authorized_original() {
             let root = put(address, &bearer, workspace, ORIGINAL).await;
             let own_other = put(address, &other_bearer, other.workspace_id, "independent tenant").await;
             let (root_id, middle_id, child_id) = (receipt_id(&root), receipt_id(&intermediate), receipt_id(&child));
-            let memory_id = tokio::task::block_in_place(|| seed_derivation(&mut owner, [root_id, middle_id, child_id]));
+            let memory_id = tokio::task::block_in_place(|| seed_derivation(&mut owner, [root_id, middle_id, child_id], &json!("Derived Memory")));
             let positive = recall(address, &bearer, workspace, &child).await;
             let positive = ok_content(&positive, ToolName::Recall);
             assert_eq!(positive["completeness"]["candidate_count"], 0, "{positive}");
@@ -428,6 +430,366 @@ fn text_provenance_requires_the_live_authorized_original() {
             let missing = ok_content(&missing, ToolName::Recall);
             assert_eq!([&missing["items"], &erased["items"]], [&json!([]), &json!([])],
                 "original missing: {missing}; original erased: {erased}");
+            server.abort();
+        });
+        },
+    );
+}
+
+const OBSERVATION: &str = r#"{ "confidence":9.0e-1, "content":"D11 frozen Observation claim", "memory_type":"Fact", "class":"PrivateKnowledge" }"#;
+const CLAIM: &str = "D11 frozen Observation claim";
+const SOURCE: &str = "D11 text submitted for Observation";
+const INTERMEDIATE: &str = "D11 intermediate source";
+const ROOT: &str = "D11 root original: café, shelf 7.";
+const NEIGHBOR: &str = "D11 independent authorized neighbor";
+
+fn wire_sha(text: &str) -> Vec<u8> {
+    Sha256::digest(serde_json::to_vec(text).unwrap()).to_vec()
+}
+
+struct ObservationFixture(Handle);
+
+impl Drop for ObservationFixture {
+    fn drop(&mut self) {
+        let owner = &mut self.0;
+        for sql in [
+            "DELETE FROM private.observations WHERE tenant_id=$1",
+            "DELETE FROM private.processing_runs WHERE tenant_id=$1",
+        ] {
+            if let Err(error) = owner.admin.execute(sql, &[&owner.tenant_id]) {
+                eprintln!("D11 Observation fixture cleanup failed: {error}");
+            }
+        }
+    }
+}
+
+fn seed_observation(owner: &mut Handle, source: Uuid, memory: Uuid) -> Uuid {
+    let revision = wire_sha(SOURCE);
+    let mut txn = owner.admin.transaction().unwrap();
+    assert_eq!(
+        txn.execute(
+            "UPDATE private.memory_evidence SET grounding_mode='IMMUTABLE', recorded_version=$2
+         WHERE memory_id=$1 AND evidence_id=$3 AND role='PRIMARY'",
+            &[&memory, &hex::encode(&revision), &source],
+        )
+        .unwrap(),
+        1
+    );
+    let observation = txn.query_one(
+        "WITH run AS (
+             INSERT INTO private.processing_runs
+                 (tenant_id, evidence_id, processor_kind, processor_version, model_provider, model_id,
+                  model_revision, prompt_version, prompt_hash, parser_version, evidence_payload_sha256,
+                  source_hash, context_snapshot_seq, completed_at, output_count, output_digest)
+             VALUES ($1,$2,'distill','1','synthetic','fixture','1','1','fixture','1',ARRAY[$3::bytea],
+                     sha256($3),0,clock_timestamp(),1,$7)
+             RETURNING processing_run_id
+         )
+         INSERT INTO private.observations
+             (tenant_id,evidence_id,processing_run_id,source_revision,processor,model,content,raw_payload,memory_id)
+         SELECT $1,$2,processing_run_id,$3,'distill','fixture',$4,$5,$6 FROM run
+         RETURNING observation_id",
+        &[&owner.tenant_id, &source, &revision, &serde_json::from_str::<Value>(OBSERVATION).unwrap(),
+          &OBSERVATION.as_bytes(), &memory,
+          &Sha256::digest(format!(r#"{{"memories":[{OBSERVATION}]}}"#)).to_vec()],
+    ).unwrap().get(0);
+    txn.commit().unwrap();
+    observation
+}
+
+struct TextJourney {
+    address: SocketAddr,
+    bearer: String,
+    workspace: Uuid,
+    source: Value,
+    root: Value,
+    middle: Uuid,
+    neighbor: Uuid,
+    memory: Uuid,
+    observation: Uuid,
+}
+
+impl TextJourney {
+    async fn recall_source(&self) -> Value {
+        let reply = recall(self.address, &self.bearer, self.workspace, &self.source).await;
+        ok_content(&reply, ToolName::Recall)
+    }
+
+    async fn verify(&self, owner: &mut Handle) {
+        let content = self.recall_source().await;
+        assert_text_evidence(&content, self.neighbor, NEIGHBOR);
+        let memory = content["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["memory_id"] == json!(self.memory))
+            .expect("D11 Recall returns the exact observed Memory version");
+        let detail = tool_call(
+            self.address,
+            "memory",
+            &self.bearer,
+            json!({
+                "action":"get", "workspace_id":self.workspace,
+                "memory_id":memory["memory_id"], "include_history":true
+            }),
+        )
+        .await;
+        let detail = ok_content(&detail, ToolName::Memory);
+        let item = &detail["items"][0];
+        let source = receipt_id(&self.source);
+        let root = receipt_id(&self.root);
+        assert_eq!(
+            item["memory_id"],
+            json!(self.memory),
+            "D11 memory.get exact version"
+        );
+        assert_eq!(
+            item["content"]["key_claim"], CLAIM,
+            "D11 memory.get observed claim"
+        );
+        assert_eq!(
+            item["provenance"]["primary_evidence_id"],
+            json!(source),
+            "D11 memory.get primary source"
+        );
+        let persisted = tokio::task::block_in_place(|| self.observe_storage(owner));
+        assert_eq!(
+            persisted,
+            (source, self.middle, root, wire_sha(SOURCE), wire_sha(ROOT)),
+            "D11 exact source and multi-hop root basis"
+        );
+        let root_content = recall(self.address, &self.bearer, self.workspace, &self.root).await;
+        let root_content = ok_content(&root_content, ToolName::Recall);
+        let original = assert_text_evidence(&root_content, root, ROOT);
+        assert_eq!(
+            wire_sha(original["payload"].as_str().unwrap()),
+            persisted.4,
+            "D11 exact root original SHA from the wire"
+        );
+    }
+
+    fn observe_storage(&self, owner: &mut Handle) -> (Uuid, Uuid, Uuid, Vec<u8>, Vec<u8>) {
+        let row = owner.admin.query_one(
+            "SELECT o.evidence_id, first.parent_evidence_id, second.parent_evidence_id,
+                    o.source_revision, root.payload_sha256, l.recorded_version, o.raw_payload,
+                    o.payload_sha256, r.evidence_payload_sha256, e.payload_sha256
+             FROM private.observations o
+             JOIN private.memory_evidence l USING (memory_id, evidence_id)
+             JOIN private.evidence_objects e USING (tenant_id, evidence_id)
+             JOIN private.processing_runs r USING (tenant_id, evidence_id, processing_run_id)
+             JOIN private.evidence_edges first ON first.child_evidence_id=o.evidence_id AND first.relation='DERIVED_FROM'
+             JOIN private.evidence_edges second ON second.child_evidence_id=first.parent_evidence_id AND second.relation='DERIVED_FROM'
+             JOIN private.evidence_objects root ON root.tenant_id=o.tenant_id AND root.evidence_id=second.parent_evidence_id
+             WHERE o.tenant_id=$1 AND o.observation_id=$2 AND o.memory_id=$3
+               AND l.role='PRIMARY' AND l.grounding_mode='IMMUTABLE'",
+            &[&owner.tenant_id, &self.observation, &self.memory],
+        ).unwrap();
+        let revision = wire_sha(SOURCE);
+        assert_eq!(
+            row.get::<_, String>(5),
+            hex::encode(&revision),
+            "D11 recorded Memory version"
+        );
+        assert_eq!(
+            row.get::<_, Vec<u8>>(6),
+            OBSERVATION.as_bytes(),
+            "D11 exact Observation bytes"
+        );
+        assert_eq!(
+            row.get::<_, Vec<u8>>(7),
+            Sha256::digest(OBSERVATION).to_vec(),
+            "D11 exact Observation SHA"
+        );
+        assert_eq!(
+            row.get::<_, Vec<Vec<u8>>>(8),
+            [revision.clone()],
+            "D11 processing run revision"
+        );
+        assert_eq!(
+            row.get::<_, Vec<u8>>(9),
+            revision,
+            "D11 original source SHA"
+        );
+        (row.get(0), row.get(1), row.get(2), row.get(3), row.get(4))
+    }
+
+    fn set_observation_revision(&self, owner: &mut Handle, revision: &[u8]) {
+        assert_eq!(
+            owner
+                .admin
+                .execute(
+                    "WITH observed AS (
+                         UPDATE private.observations SET source_revision=$2 WHERE observation_id=$1
+                         RETURNING memory_id, evidence_id
+                     )
+                     UPDATE private.memory_evidence link SET recorded_version=encode($2, 'hex')
+                     FROM observed WHERE link.memory_id=observed.memory_id
+                       AND link.evidence_id=observed.evidence_id AND link.role='PRIMARY'",
+                    &[&self.observation, &revision],
+                )
+                .unwrap(),
+            1
+        );
+    }
+
+    fn assert_no_derived_reference(&self, reply: &Value, scenario: &str) {
+        let wire = reply.to_string();
+        for withheld in [self.memory.to_string(), CLAIM.to_owned()] {
+            assert!(
+                !wire.contains(&withheld),
+                "D11 {scenario}: leaked derived reference {withheld}: {reply}"
+            );
+        }
+    }
+
+    fn assert_no_lineage_reference(&self, reply: &Value, scenario: &str) {
+        let wire = reply.to_string();
+        for withheld in [
+            receipt_id(&self.source).to_string(),
+            self.middle.to_string(),
+            receipt_id(&self.root).to_string(),
+            SOURCE.to_owned(),
+            INTERMEDIATE.to_owned(),
+            ROOT.to_owned(),
+        ] {
+            assert!(
+                !wire.contains(&withheld),
+                "D11 {scenario}: leaked lineage reference {withheld}: {reply}"
+            );
+        }
+        self.assert_no_derived_reference(reply, scenario);
+        assert_text_evidence(reply, self.neighbor, NEIGHBOR);
+    }
+}
+
+fn assert_text_evidence<'a>(content: &'a Value, id: Uuid, text: &str) -> &'a Value {
+    let item = content["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["evidence_id"] == json!(id))
+        .unwrap_or_else(|| panic!("D11 text Evidence {id} missing from {content}"));
+    assert_eq!(item["kind"], "temporary_evidence", "{item}");
+    assert_eq!(item["payload"], text, "{item}");
+    item
+}
+
+async fn start_observation(
+    owner: &mut Handle,
+    address: SocketAddr,
+    workspace: Uuid,
+    bearer: String,
+) -> TextJourney {
+    let neighbor = put(address, &bearer, workspace, NEIGHBOR).await;
+    let source = put(address, &bearer, workspace, SOURCE).await;
+    let middle = put(address, &bearer, workspace, INTERMEDIATE).await;
+    let root = put(address, &bearer, workspace, ROOT).await;
+    let (neighbor, source_id, middle, root_id) = (
+        receipt_id(&neighbor),
+        receipt_id(&source),
+        receipt_id(&middle),
+        receipt_id(&root),
+    );
+    let (memory, observation) = tokio::task::block_in_place(|| {
+        let memory = seed_derivation(
+            owner,
+            [root_id, middle, source_id],
+            &json!({"key_claim":CLAIM}),
+        );
+        (memory, seed_observation(owner, source_id, memory))
+    });
+    TextJourney {
+        address,
+        bearer,
+        workspace,
+        source,
+        root,
+        middle,
+        neighbor,
+        memory,
+        observation,
+    }
+}
+
+#[test]
+fn d11_text_observation_refuses_the_wrong_source_revision() {
+    run_db_fixture::<Fixture, _>(
+        "d11_text_observation_refuses_the_wrong_source_revision",
+        |owner| {
+            let mut fixture = ObservationFixture(owner);
+            let owner = &mut fixture.0;
+            let bearer = provision(owner);
+            let app = gateway(owner);
+            let workspace = owner.workspace_id;
+            let rt = owner.rt.handle().clone();
+            rt.block_on(async {
+                let (address, server) = start(app).await;
+                let journey = start_observation(owner, address, workspace, bearer).await;
+                journey.verify(owner).await;
+
+                tokio::task::block_in_place(|| {
+                    journey.set_observation_revision(owner, &wire_sha(INTERMEDIATE))
+                });
+                let stale = journey.recall_source().await;
+                journey.assert_no_derived_reference(&stale, "wrong source revision");
+                assert_text_evidence(&stale, journey.neighbor, NEIGHBOR);
+                assert_text_evidence(&stale, receipt_id(&journey.source), SOURCE);
+
+                tokio::task::block_in_place(|| {
+                    journey.set_observation_revision(owner, &wire_sha(SOURCE))
+                });
+                journey.verify(owner).await;
+                server.abort();
+            });
+        },
+    );
+}
+
+#[test]
+fn d11_text_observation_requires_each_authorized_hop_and_live_root() {
+    run_db_fixture::<Fixture, _>(
+        "d11_text_observation_requires_each_authorized_hop_and_live_root",
+        |owner| {
+            let mut fixture = ObservationFixture(owner);
+            let owner = &mut fixture.0;
+            let peer = owner.seed_peer_user();
+            let bearer = provision(owner);
+            let app = gateway(owner);
+            let workspace = owner.workspace_id;
+            let rt = owner.rt.handle().clone();
+            rt.block_on(async {
+            let (address, server) = start(app).await;
+            let journey = start_observation(owner, address, workspace, bearer).await;
+            journey.verify(owner).await;
+
+            tokio::task::block_in_place(|| assert_eq!(owner.admin.execute(
+                "UPDATE private.evidence_objects SET visibility_class='USER_PRIVATE',
+                    visibility_user_id=$2, visibility_workspace_id=NULL WHERE evidence_id=$1",
+                &[&journey.middle, &peer],
+            ).unwrap(), 1));
+            journey.assert_no_lineage_reference(&journey.recall_source().await, "intermediate authorization withdrawn");
+            tokio::task::block_in_place(|| assert_eq!(owner.admin.execute(
+                "UPDATE private.evidence_objects SET visibility_class='WORKSPACE_SHARED',
+                    visibility_user_id=NULL, visibility_workspace_id=$2 WHERE evidence_id=$1",
+                &[&journey.middle, &workspace],
+            ).unwrap(), 1));
+            journey.verify(owner).await;
+
+            let root_id = receipt_id(&journey.root);
+            let original = tokio::task::block_in_place(|| owner.admin.query_one(
+                "DELETE FROM private.events WHERE event_id=$1 RETURNING payload", &[&root_id],
+            ).unwrap().get::<_, Value>(0));
+            journey.assert_no_lineage_reference(&journey.recall_source().await, "root original missing");
+            tokio::task::block_in_place(|| assert_eq!(owner.admin.execute(
+                "INSERT INTO private.events(event_id,event_kind,payload) VALUES($1,'USER_MESSAGE',$2)",
+                &[&root_id, &original],
+            ).unwrap(), 1));
+            journey.verify(owner).await;
+
+            let token = decode_consistency_token(journey.root["consistency_token"].as_str().unwrap()).unwrap();
+            let key = StreamKey::new(TenantId(owner.tenant_id), "workspace", workspace, "knowledge", "ingest", "v1");
+            assert!(forget_repo::tombstone(&owner.maintenance, &key, token.stream_seq.try_into().unwrap()).await.unwrap());
+            journey.assert_no_lineage_reference(&journey.recall_source().await, "root erased");
             server.abort();
         });
         },
