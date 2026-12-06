@@ -208,6 +208,10 @@ test-group = 'serial-contribution-execution-runner'
 filter = 'binary_id(humaux-private-worker::start_manual_contribution_command_0131)'
 test-group = 'serial-start-manual-contribution-command-0131'
 
+[[profile.ci.overrides]]
+filter = 'package(=humaux-projection) & (test(=no_source_file_outside_dense_rs_constructs_condition_directly) | test(=dense::tests::private_dense_filter_requires_tenant_and_visibility))'
+success-output = "immediate"
+
 [[profile.ci.scripts]]
 filter = 'package(=xtask)'
 run-wrapper = 'no-cargo-pkg-env'

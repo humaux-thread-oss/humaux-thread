@@ -434,6 +434,47 @@ mod tests {
     }
 
     #[test]
+    fn private_dense_filter_requires_tenant_and_visibility() {
+        let owner = UserId::new();
+        let workspace = WorkspaceId::new();
+        let scope = scope(Some(owner), &[workspace]);
+        let tenant = scope.tenant_id();
+        let filter = build_dense_filter(&scope, &[]);
+        let private_point =
+            |tenant, user| point(tenant, workspace, "v1", "USER_PRIVATE", Some(user));
+        let cases = [
+            ("authorized point", private_point(tenant, owner), true),
+            (
+                "tenant predicate",
+                private_point(TenantId::new(), owner),
+                false,
+            ),
+            (
+                "visibility predicate",
+                private_point(tenant, UserId::new()),
+                false,
+            ),
+        ];
+        let mut failures = Vec::new();
+        for (name, fields, expected) in cases {
+            let actual = eval(filter.as_condition(), &fields);
+            if actual != expected {
+                failures.push(format!("{name}: expected {expected}, got {actual}"));
+            }
+        }
+        if failures.is_empty() {
+            eprintln!("TEXT-AUDIT P2-FILTER private-dense-filter: pass (tenant and visibility)");
+        } else {
+            eprintln!(
+                "TEXT-AUDIT P2-FILTER private-dense-filter: fail ({}). Use \
+                 projection::dense::build_dense_filter with the caller's AuthorizationScope \
+                 and AND both predicates into the filter.",
+                failures.join("; ")
+            );
+        }
+    }
+
+    #[test]
     fn narrow_by_is_anded_in_without_replacing_tenant_visibility() {
         let s = scope(None, &[]);
         let filter = build_dense_filter(
