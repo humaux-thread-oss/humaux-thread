@@ -1684,11 +1684,13 @@ async fn read_leg<A: memory_repo::MemoryAttribution + Copy>(
         }
         Some(_) => {}
     }
-    let disabled: Option<bool> = sqlx::query_scalar("SELECT control.distill_policy_disabled($1)")
-        .bind(reasoning_domain_id)
-        .fetch_one(&mut *txn)
-        .await
-        .map_err(distill_db)?;
+    // ADR-0060 keeps route refusals in the existing admission path below.
+    let disabled: Option<bool> =
+        sqlx::query_scalar("SELECT control.distill_policy_disabled($1, false)")
+            .bind(reasoning_domain_id)
+            .fetch_one(&mut *txn)
+            .await
+            .map_err(distill_db)?;
     if disabled == Some(true) {
         txn.rollback().await.map_err(distill_db)?;
         return Ok(ReadLeg::NotReady("DISTILL_DISABLED"));

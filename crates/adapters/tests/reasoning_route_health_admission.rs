@@ -276,7 +276,7 @@ fn d03_automation_policy_is_scoped_to_domain_owner_and_tenant() {
     let read = |tx: &mut postgres::Transaction<'_>| -> (Option<bool>, String) {
         let row = tx
             .query_one(
-                "SELECT control.distill_policy_disabled($1), current_setting('humaux.user_id')",
+                "SELECT control.distill_policy_disabled($1, false), current_setting('humaux.user_id')",
                 &[&lane.domain],
             )
             .expect("read automation policy");

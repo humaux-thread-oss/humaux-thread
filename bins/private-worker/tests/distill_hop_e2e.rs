@@ -3782,12 +3782,18 @@ fn d03_assert_claimed_revocation(f: &mut Fixture, revoke_profile: bool) {
     assert_eq!(claim.job_id, job);
     assert_eq!(job_state(f, evidence).0, "PROCESSING");
     let before = d03_ledger_count(f);
-    let case = if revoke_profile {
+    let (case, refusal) = if revoke_profile {
         d03_profile_enabled(f, false);
-        "operator disabled the profile after claim"
+        (
+            "operator disabled the profile after claim",
+            "reasoning route not admitted",
+        )
     } else {
         d03_user_enabled(f, false);
-        "owner withdrew automation permission after claim"
+        (
+            "owner withdrew automation permission after claim",
+            "DISTILL_DISABLED",
+        )
     };
     let mut attempt = claim.attempt;
     let mut report = DistillDispatchReport::default();
@@ -3814,7 +3820,7 @@ fn d03_assert_claimed_revocation(f: &mut Fixture, revoke_profile: bool) {
         "D03 revoked claim added transport or ledger: {case}"
     );
     assert_eq!(settled.outcome, JobOutcome::NotReady, "{case}");
-    assert_eq!(settled.class, Some("DISTILL_DISABLED"), "{case}");
+    assert_eq!(settled.class, Some(refusal), "{case}");
     assert_eq!((attempt, report.attempts), (0, 0), "{case}");
     println!(
         "D03 worker: {case}, job={job} generation={} transport=0 ledger=0",

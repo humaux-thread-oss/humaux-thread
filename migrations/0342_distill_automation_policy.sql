@@ -3,7 +3,8 @@ ALTER TABLE ops.outbox ADD COLUMN distill_schedule_result text
   CHECK (distill_schedule_result IS NULL OR
          (event_type = 'EVIDENCE_ACCEPTED' AND distill_schedule_result = 'SKIP_DISABLED'));
 
-CREATE FUNCTION control.distill_policy_disabled(p_domain uuid) RETURNS boolean
+CREATE FUNCTION control.distill_policy_disabled(p_domain uuid, p_include_route_policy boolean)
+RETURNS boolean
 LANGUAGE plpgsql
 STABLE
 SECURITY DEFINER
@@ -26,6 +27,9 @@ BEGIN
     WHERE p.tenant_id = v_tenant AND p.user_id = v_owner AND NOT p.auto_distill_enabled
   ) THEN
     RETURN true;
+  END IF;
+  IF NOT p_include_route_policy THEN
+    RETURN false;
   END IF;
 
   -- ADR-0060: distinguish a configured route that is administratively off from a missing key or stale health.
@@ -51,11 +55,11 @@ BEGIN
 END;
 $$;
 
-ALTER FUNCTION control.distill_policy_disabled(uuid) OWNER TO role_migration_owner;
-REVOKE ALL ON FUNCTION control.distill_policy_disabled(uuid)
+ALTER FUNCTION control.distill_policy_disabled(uuid, boolean) OWNER TO role_migration_owner;
+REVOKE ALL ON FUNCTION control.distill_policy_disabled(uuid, boolean)
   FROM PUBLIC, role_gateway, role_private_worker, role_consolidation_worker, role_public_worker,
        role_retrieval_worker, role_batch_issuer, role_maintenance, role_admin;
-GRANT EXECUTE ON FUNCTION control.distill_policy_disabled(uuid) TO role_private_worker;
+GRANT EXECUTE ON FUNCTION control.distill_policy_disabled(uuid, boolean) TO role_private_worker;
 
 CREATE FUNCTION ops.settle_disabled_distill_outbox() RETURNS trigger
 LANGUAGE plpgsql
@@ -69,7 +73,7 @@ BEGIN
   END IF;
   SELECT e.reasoning_domain_id INTO v_domain FROM private.evidence_objects e
   WHERE e.tenant_id = NEW.tenant_id AND e.evidence_id = NEW.evidence_id;
-  IF control.distill_policy_disabled(v_domain) IS TRUE THEN
+  IF control.distill_policy_disabled(v_domain, true) IS TRUE THEN
     NEW.status := 'DONE';
     NEW.processed_at := clock_timestamp();
     NEW.distill_schedule_result := 'SKIP_DISABLED';
