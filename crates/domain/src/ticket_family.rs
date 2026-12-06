@@ -4,75 +4,42 @@
 //! Invariants: []
 //! Spec: Baseline §3; §15.1; §16.2
 //!
-//! A `projection.stream_log` row is addressed by six columns (§15.1); three of them —
-//! `domain` / `projection_kind` / `projection_version` — identify the *family* rather than the
-//! scope, and every process on the ticket path has to agree on them: the gateway's
-//! `remember.put` issuer, `consolidate_repo::publish_rollup`'s rollup re-signal, and the
-//! retrieval worker that resolves the tickets. Before this module they agreed by hand — three
-//! literals in `consolidate_repo`, three `HUMAUX_RETRIEVAL_WORKER_{DOMAIN,PROJECTION_KIND,
-//! PROJECTION_VERSION}` env values, and a `DOMAIN=…; PKIND=…; PVER=…` line in the rehearsal
-//! script. Three copies of a value that must be equal is not configuration, it is a latent
-//! outage: mis-set one and the worker polls a stream nobody writes, forever, with no error
-//! (§78.1's "禁止字面量" is exactly this failure mode).
-//!
-//! §78.2: a closed enum, no `Other`. Adding a family is a compile-time act here, and
-//! [`TicketFamily::collection_name`] is derived from the same two parts the ticket triple is
-//! built from, so a family can never end up indexing into one Qdrant collection while
-//! ticketing under another — `adapters::qdrant`'s `retrieval_family_matches_ticket_family`
-//! pins that equality against §17's own collection names.
-//!
-//! §3/§78.3: Domain, so no env and no I/O — this is the *identity*, not the deployment's
-//! choice of which families to run.
+//! A single source for the stream family triple keeps issuers and consumers on the same stream (§15.1, §78.1).
+//! Domain keeps ticket identity independent of deployment configuration and I/O (§3, §78.3).
 
-/// The §15.1 ticket families this deployment issues and resolves. One variant today
-/// (§15.1's private-memory ingest path); `ALL` exists so a future second family cannot be
-/// added without every enumerating consumer seeing it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TicketFamily {
-    /// `private_memory` / `PRIVATE_MEMORY` / `v1` — the Evidence→Memory ingest stream the
-    /// gateway issues, the consolidation worker re-signals, and the retrieval worker projects.
     PrivateMemory,
 }
 
 impl TicketFamily {
-    /// Every family, for callers that must enumerate rather than pick (§78.2).
     pub const ALL: [TicketFamily; 1] = [Self::PrivateMemory];
 
-    /// `projection.stream_log.domain`.
     pub fn domain(self) -> &'static str {
         match self {
             Self::PrivateMemory => "private_memory",
         }
     }
 
-    /// `projection.stream_log.projection_kind`.
     pub fn projection_kind(self) -> &'static str {
         match self {
             Self::PrivateMemory => "PRIVATE_MEMORY",
         }
     }
 
-    /// `projection.stream_log.projection_version` — the version this build issues and
-    /// resolves. §16.2's blue/green switch reads the *serving* version out of
-    /// `projection.stream_checkpoints`; this is the family's own build-time identity, which is
-    /// what a ticket is stamped with at issue time.
+    /// Tickets carry the build-time version, while blue/green reads follow `projection.stream_checkpoints` (§16.2).
     pub fn projection_version(self) -> &'static str {
         match self {
             Self::PrivateMemory => "v1",
         }
     }
 
-    /// The §17 Qdrant collection this family's cards land in, **derived** from the same two
-    /// parts the ticket triple carries rather than spelled a second time. `adapters::qdrant::
-    /// RetrievalFamily::collection_name` is §17's own control point for that name; the test
-    /// `retrieval_family_matches_ticket_family` there asserts the two agree, so the derivation
-    /// below is a checked identity, not a coincidence.
+    /// The family must address the same collection as §17's retrieval family (`retrieval_family_matches_ticket_family`).
     pub fn collection_name(self) -> String {
         format!("{}_{}", self.domain(), self.projection_version())
     }
 
-    /// Reverse lookup for a triple read back out of the database or off a command line — the
-    /// fail-closed direction (§78.2: an unknown triple is `None`, never a synthesized family).
+    /// Stream lookup fails closed for unknown triples (§78.2).
     pub fn from_triple(
         domain: &str,
         projection_kind: &str,
@@ -90,10 +57,6 @@ impl TicketFamily {
 mod tests {
     use super::TicketFamily;
 
-    /// §17 × §15.1: the collection name is derived from the ticket triple, so the two can
-    /// never drift. Fault injection: change `projection_version` to `v2` without touching
-    /// §17's collection name and `adapters::qdrant::retrieval_family_matches_ticket_family`
-    /// goes red.
     #[test]
     fn collection_name_is_derived_from_the_ticket_triple() {
         let f = TicketFamily::PrivateMemory;
@@ -119,8 +82,6 @@ mod tests {
         assert_eq!(TicketFamily::from_triple("knowledge", "ingest", "v1"), None);
     }
 
-    /// §78.2: every variant answers all three columns with a non-empty value — a new variant
-    /// that forgets one arm cannot compile, but one that returns `""` would only show up here.
     #[test]
     fn every_family_answers_all_three_columns() {
         assert_eq!(TicketFamily::ALL.len(), 1);
