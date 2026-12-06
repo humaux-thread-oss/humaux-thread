@@ -89,7 +89,7 @@ pub struct DropReceipt {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DropOutcome {
-    /// Per-leaf savepoints isolate refusals; the listing omits `not_due` leaves (ADR-0063 D-I).
+    /// Per-leaf savepoints isolate refusals, and the listing omits `not_due` leaves (ADR-0063 D-I).
     Listed(Vec<DueLeaf>),
     DryRun {
         leaf: CheckedLeaf,

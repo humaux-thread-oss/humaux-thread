@@ -40,6 +40,7 @@ pub enum RetrievalEmbeddingOutcome {
         model_revision: String,
         dimension: u32,
     },
+    /// A wire `SKIPPED` outcome is ineligible for sparse fallback (ADR-0140 D-G).
     Skipped,
     /// An unavailable result without trusted proof of a current query seal (ADR-0140 D-G).
     Unavailable { reason: String },
@@ -62,7 +63,7 @@ impl TrustedProviderFailure {
     }
 }
 
-/// RPC failures become outcomes once registration succeeds (ADR-0012 §2; §52).
+/// RPC failures become outcomes once registration succeeds (ADR-0012 §2 and §52).
 pub type RetrievalEmbeddingPortError = ErrorCode;
 
 #[async_trait]

@@ -13,7 +13,7 @@ use humaux_domain::{
     error::ErrorCode,
 };
 
-/// The confirmation nonce uses 32 CSPRNG bytes; only its hash is persisted (ADR-0018 D-A).
+/// The 32-byte CSPRNG nonce is persisted only as a hash (ADR-0018 D-A).
 pub fn mint_confirm_token() -> ConfirmToken {
     ConfirmToken::from_bytes(rand::random::<[u8; CONFIRM_TOKEN_BYTES]>())
 }
