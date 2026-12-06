@@ -4,37 +4,14 @@
 //! Invariants: [PHASE file is the only input; no subcommand may default an unset --phase to 0]
 //! Spec: Baseline §1.14; §69
 //!
-//! 「当前相位」的唯一真源：仓库根的 `PHASE` 文件（单行整数）。
-//!
-//! **为什么要有这个文件**：G80-16 / G80-33 都把「当前 Phase」当判定输入，但先前它只是
-//! 两个子命令各自的 `--phase` CLI 参数、**默认 0**，而 CI 从不传——于是所有 phase>0 的
-//! DoD 与 benchmark 到期判定被静默豁免，仓库交付到 Phase 7 时 `dod-check` 仍报「一切
-//! 不适用」。带参数的闸，默认值取了最松的那一档，闸就是装饰品（审计结论，2026-08-27）。
-//!
-//! 修法不是把默认值改成一个写死的 7（那会立刻变成第二个会腐烂的常量），而是：
-//! - 真源放进**仓库本身**（`PHASE` 文件随交付一起提交、一起 review）；
-//! - 两个消费者（`dod-check` / `benchset-declaration`）共用同一个读取函数；
-//! - 配一道**过期闸**（`cargo xtask phase-check`）：下一相位的交付物 marker 已经不再是
-//!   占位、而 `PHASE` 还停在旧值时变红——「当前状态」型的常量必须配一道会红的过期闸，
-//!   否则写进静态文件的那天就开始腐烂。
+//! G80-16 and G80-33 read the checked-in `PHASE` (§69) so CI cannot exempt later phases by omitting `--phase`.
 
 use std::fs;
 use std::path::Path;
 
-/// `PHASE` 文件相对仓库根的路径。
 pub const PHASE_FILE: &str = "PHASE";
 
-/// 解析 `--phase N` / `--phase=N` 覆盖；没有覆盖时读 `PHASE` 文件。
-///
-/// CLI 覆盖**保留**是刻意的：它让「假设我们在相位 N」的 what-if 检查（例如提前看下一相位
-/// 会红哪些）不需要改文件。但它不再是默认路径——不传参数时读的是真源，不是 0。
-///
-/// 写了 `--phase` 却给不出整数（缺值、`--phase --release`、`--phase=x`）⇒ usage + exit 2，
-/// 不退回真源：静默忽略坏值会让一个本想看 what-if 的调用悄悄按另一个相位判绿（fail-open）。
-///
-/// # Panics
-/// `PHASE` 文件缺失或不是整数时直接退出：该文件随仓库提交，缺了等于树坏了。静默退回
-/// 任何默认值都会重演「默认 0 豁免一切」或它的反面。
+/// An explicit malformed `--phase` exits with usage status 2 so the §69 gates cannot evaluate the wrong phase.
 #[must_use]
 pub fn current_phase(args: &[String]) -> u32 {
     match parse_phase_override(args) {
@@ -47,8 +24,6 @@ pub fn current_phase(args: &[String]) -> u32 {
     }
 }
 
-/// `Ok(Some(n))` for a valid `--phase n`/`--phase=n`, `Ok(None)` when absent, `Err(raw)` for a
-/// present but unparsable value (`raw` is the offending token, or empty when the value is missing).
 fn parse_phase_override(args: &[String]) -> Result<Option<u32>, String> {
     let mut found = None;
     let mut it = args.iter();
@@ -65,9 +40,7 @@ fn parse_phase_override(args: &[String]) -> Result<Option<u32>, String> {
     Ok(found)
 }
 
-/// 定位 `PHASE`：优先 cwd（`cargo xtask` 从仓库根跑），退回 `CARGO_MANIFEST_DIR/..`
-/// （`cargo test -p xtask` 的 cwd 是 crate 根 `xtask/`，不是仓库根——实测踩过）。
-/// 两处都没有再交给 [`read_phase_file`] 用第一个候选去 panic 点名。
+/// Fall back to `CARGO_MANIFEST_DIR/..` because `cargo test -p xtask` runs from `xtask/` (see `tests::no_args_reads_the_repo_phase_file_not_zero`).
 fn locate_phase_file() -> std::path::PathBuf {
     let cwd = std::path::PathBuf::from(PHASE_FILE);
     if cwd.exists() {
@@ -83,10 +56,7 @@ fn locate_phase_file() -> std::path::PathBuf {
     }
 }
 
-/// 读 `PHASE` 文件本体。独立出来供 `phase-check` 与测试复用。
-///
-/// # Panics
-/// 见 [`current_phase`]。
+/// A missing or invalid `PHASE` panics so an invalid checkout cannot silently select a phase (§69).
 #[must_use]
 pub fn read_phase_file(path: &Path) -> u32 {
     let raw = fs::read_to_string(path).unwrap_or_else(|e| {
@@ -104,20 +74,11 @@ pub fn read_phase_file(path: &Path) -> u32 {
     })
 }
 
-/// 下一相位的交付物 marker：`(相位号, 文件, 该文件仍是占位时的特征串)`。
-///
-/// `phase-check` 的判据：若 `PHASE = N` 而表里某个 `相位号 <= N+1` 的 marker 文件
-/// **已经不再包含**占位特征串（= 那个相位的交付已经开始/完成），且 `相位号 > N`，
-/// 则 `PHASE` 落后于交付，红。
-///
-/// 只登记**下一个**相位的 marker 就够了：`PHASE` 每前进一步，下一行才变得相关；
-/// 一次性预登记全部 17 个相位的 marker 是在猜未来交付物的文件名，猜错的行永远不红。
 const NEXT_PHASE_MARKERS: [(u32, &str, &str); 3] = [
     (8, "crates/application/src/continuity.rs", "占位模块"),
-    // phase 9 = §12 Public Contribution; implementation has started, not an acceptance claim.
+    // Use the Contribution marker for the start of Phase 9 delivery (§12) and the §69 verifiers for acceptance.
     (9, "crates/application/src/contribute.rs", "占位模块"),
-    // Phase 9 shares this process with future resident evolution, but only wires run_once.
-    // Removing the explicit disabled marker means Phase 10 must be acknowledged separately.
+    // Phase 10 requires separate enablement (§12.2), so removing the worker's disabled marker must make a stale `PHASE` fail.
     (
         10,
         "bins/public-worker/src/main.rs",
@@ -125,10 +86,6 @@ const NEXT_PHASE_MARKERS: [(u32, &str, &str); 3] = [
     ),
 ];
 
-/// `cargo xtask phase-check` — `PHASE` 的过期闸。
-///
-/// 三态：marker 文件不存在 ⇒ `not_applicable` 并点名（交付物连占位都还没有，谈不上落后）；
-/// marker 仍是占位 ⇒ pass；marker 已非占位而 `PHASE` 未前进 ⇒ fail。
 pub fn run(_args: &[String]) -> i32 {
     let phase = read_phase_file(Path::new(PHASE_FILE));
     let mut failed = false;
@@ -181,14 +138,12 @@ mod tests {
         p
     }
 
-    /// 真源可读，CLI 覆盖生效，两种写法都认。
     #[test]
     fn cli_override_wins_over_the_file() {
         assert_eq!(current_phase(&["--phase".into(), "3".into()]), 3);
         assert_eq!(current_phase(&["--phase=12".into()]), 12);
     }
 
-    /// 注错：坏的 `--phase` 值必须是 Err（调用方 usage + exit 2），而不是被忽略后读真源。
     #[test]
     fn a_bad_phase_value_is_an_error_not_ignored() {
         let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
@@ -210,8 +165,6 @@ mod tests {
         );
     }
 
-    /// 不传参数时读真源——**不再默认 0**。真仓的 PHASE 当前是 7；这条断言同时钉住
-    /// 「文件在」与「值 >= 7」（相位只进不退，交付新相位时这里的下限跟着提）。
     #[test]
     fn no_args_reads_the_repo_phase_file_not_zero() {
         let n = current_phase(&[]);
@@ -221,7 +174,6 @@ mod tests {
         );
     }
 
-    /// 注错：文件内容不是整数 ⇒ panic（不是静默退回任何默认值）。
     #[test]
     #[should_panic(expected = "不是整数")]
     fn a_garbage_phase_file_panics_instead_of_defaulting() {
@@ -229,7 +181,6 @@ mod tests {
         let _ = read_phase_file(&p);
     }
 
-    /// 注错：文件缺失 ⇒ panic 并点名缺失对象。
     #[test]
     #[should_panic(expected = "missing object")]
     fn a_missing_phase_file_panics_naming_the_object() {
