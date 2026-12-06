@@ -873,6 +873,7 @@ fn assert_direct_nonce_conflict(
         let mut connection = PgConnection::connect(&h.gateway_application_dsn("p2_r160_nonce"))
             .await
             .expect("connect actual gateway login");
+        // dep: PostgreSQL(role_gateway) — ADR-0018 caller-owned confirmation transaction
         let mut txn = connection
             .begin()
             .await
