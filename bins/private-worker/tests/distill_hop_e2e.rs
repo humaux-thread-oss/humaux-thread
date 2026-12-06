@@ -1480,6 +1480,7 @@ fn assert_r62_worker_retry(
 
 fn r62_gateway_observation_count(f: &mut Fixture, memory: Uuid) -> i64 {
     let mut txn = f.admin.transaction().unwrap();
+    // dep: PostgreSQL(owner) — use the real gateway RLS policy on the disposable fixture.
     txn.batch_execute("SET LOCAL ROLE role_gateway").unwrap();
     txn.query_one(
         "SELECT set_config('humaux.tenant_id',$1,true), set_config('humaux.user_id',$2,true)",

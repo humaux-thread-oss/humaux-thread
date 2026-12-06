@@ -477,6 +477,7 @@ fn gateway_observation_bytes(
     tenant: Uuid,
     actor: Uuid,
 ) -> Vec<Vec<u8>> {
+    // dep: PostgreSQL(owner) — scope the disposable fixture to the gateway reader.
     txn.batch_execute("SET LOCAL ROLE role_gateway").unwrap();
     txn.query_one(
         "SELECT set_config('humaux.tenant_id', $1, true), set_config('humaux.user_id', $2, true)",
