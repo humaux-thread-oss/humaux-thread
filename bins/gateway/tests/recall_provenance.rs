@@ -511,6 +511,8 @@ struct TextJourney {
     neighbor: Uuid,
     memory: Uuid,
     observation: Uuid,
+    root_text: &'static str,
+    neighbor_text: &'static str,
 }
 
 impl TextJourney {
@@ -519,9 +521,9 @@ impl TextJourney {
         ok_content(&reply, ToolName::Recall)
     }
 
-    async fn verify(&self, owner: &mut Handle) {
+    async fn verify(&self, owner: &mut Handle) -> Value {
         let content = self.recall_source().await;
-        assert_text_evidence(&content, self.neighbor, NEIGHBOR);
+        let neighbor = assert_text_evidence(&content, self.neighbor, self.neighbor_text);
         let memory = content["items"]
             .as_array()
             .unwrap()
@@ -559,17 +561,27 @@ impl TextJourney {
         let persisted = tokio::task::block_in_place(|| self.observe_storage(owner));
         assert_eq!(
             persisted,
-            (source, self.middle, root, wire_sha(SOURCE), wire_sha(ROOT)),
+            (
+                source,
+                self.middle,
+                root,
+                wire_sha(SOURCE),
+                wire_sha(self.root_text)
+            ),
             "D11 exact source and multi-hop root basis"
         );
         let root_content = recall(self.address, &self.bearer, self.workspace, &self.root).await;
         let root_content = ok_content(&root_content, ToolName::Recall);
-        let original = assert_text_evidence(&root_content, root, ROOT);
+        let original = assert_text_evidence(&root_content, root, self.root_text);
         assert_eq!(
             wire_sha(original["payload"].as_str().unwrap()),
             persisted.4,
             "D11 exact root original SHA from the wire"
         );
+        json!({
+            "recent": hex::encode(persisted.4),
+            "neighbor": hex::encode(wire_sha(neighbor["payload"].as_str().unwrap()))
+        })
     }
 
     fn observe_storage(&self, owner: &mut Handle) -> (Uuid, Uuid, Uuid, Vec<u8>, Vec<u8>) {
@@ -654,7 +666,7 @@ impl TextJourney {
             receipt_id(&self.root).to_string(),
             SOURCE.to_owned(),
             INTERMEDIATE.to_owned(),
-            ROOT.to_owned(),
+            self.root_text.to_owned(),
         ] {
             assert!(
                 !wire.contains(&withheld),
@@ -662,7 +674,27 @@ impl TextJourney {
             );
         }
         self.assert_no_derived_reference(reply, scenario);
-        assert_text_evidence(reply, self.neighbor, NEIGHBOR);
+        assert_text_evidence(reply, self.neighbor, self.neighbor_text);
+    }
+
+    async fn r06_withheld_receipts(&self, earlier: &str, scenario: &str) -> Value {
+        let content = self.recall_source().await;
+        self.assert_no_lineage_reference(&content, scenario);
+        let counts = &content["completeness"];
+        assert_eq!(
+            [
+                &counts["candidate_count"],
+                &counts["reranked_count"],
+                &counts["returned"]
+            ],
+            [&json!(0), &json!(0), &json!(1)],
+            "R06 {scenario}: only the authorized neighbor contributes to the result"
+        );
+        let neighbor = assert_text_evidence(&content, self.neighbor, self.neighbor_text);
+        json!({
+            "earlier": earlier,
+            "neighbor": hex::encode(wire_sha(neighbor["payload"].as_str().unwrap()))
+        })
     }
 }
 
@@ -683,11 +715,12 @@ async fn start_observation(
     address: SocketAddr,
     workspace: Uuid,
     bearer: String,
+    [root_text, neighbor_text]: [&'static str; 2],
 ) -> TextJourney {
-    let neighbor = put(address, &bearer, workspace, NEIGHBOR).await;
+    let neighbor = put(address, &bearer, workspace, neighbor_text).await;
     let source = put(address, &bearer, workspace, SOURCE).await;
     let middle = put(address, &bearer, workspace, INTERMEDIATE).await;
-    let root = put(address, &bearer, workspace, ROOT).await;
+    let root = put(address, &bearer, workspace, root_text).await;
     let (neighbor, source_id, middle, root_id) = (
         receipt_id(&neighbor),
         receipt_id(&source),
@@ -712,6 +745,8 @@ async fn start_observation(
         neighbor,
         memory,
         observation,
+        root_text,
+        neighbor_text,
     }
 }
 
@@ -728,7 +763,8 @@ fn d11_text_observation_refuses_the_wrong_source_revision() {
             let rt = owner.rt.handle().clone();
             rt.block_on(async {
                 let (address, server) = start(app).await;
-                let journey = start_observation(owner, address, workspace, bearer).await;
+                let journey =
+                    start_observation(owner, address, workspace, bearer, [ROOT, NEIGHBOR]).await;
                 journey.verify(owner).await;
 
                 tokio::task::block_in_place(|| {
@@ -763,7 +799,7 @@ fn d11_text_observation_requires_each_authorized_hop_and_live_root() {
             let rt = owner.rt.handle().clone();
             rt.block_on(async {
             let (address, server) = start(app).await;
-            let journey = start_observation(owner, address, workspace, bearer).await;
+            let journey = start_observation(owner, address, workspace, bearer, [ROOT, NEIGHBOR]).await;
             journey.verify(owner).await;
 
             tokio::task::block_in_place(|| assert_eq!(owner.admin.execute(
@@ -796,6 +832,71 @@ fn d11_text_observation_requires_each_authorized_hop_and_live_root() {
             journey.assert_no_lineage_reference(&journey.recall_source().await, "root erased");
             server.abort();
         });
+        },
+    );
+}
+
+#[test]
+fn r06_text_shadow_inputs_match_real_scoped_recall_receipts() {
+    run_db_fixture::<Fixture, _>(
+        "r06_text_shadow_inputs_match_real_scoped_recall_receipts",
+        |owner| {
+            let mut fixture = ProvenanceFixture(owner);
+            let owner = &mut fixture.0;
+            let other_workspace = owner.seed_workspace();
+            let bearer = provision(owner);
+            let app = gateway(owner);
+            let workspace = owner.workspace_id;
+            let rt = owner.rt.handle().clone();
+            rt.block_on(async {
+                const RECENT: &str = "R06 target: packed café order at tick 90.";
+                const EARLIER: &str = "R06 target: received café order at tick 60.";
+                const NEIGHBOR_ACTIVITY: &str = "R06 neighbor: replenished stock at tick 95.";
+                let (address, server) = start(app).await;
+                let journey = start_observation(owner, address, workspace, bearer, [RECENT, NEIGHBOR_ACTIVITY]).await;
+                let earlier = put(address, &journey.bearer, workspace, EARLIER).await;
+                let wire = recall(address, &journey.bearer, workspace, &earlier).await;
+                let content = ok_content(&wire, ToolName::Recall);
+                let original = assert_text_evidence(&content, receipt_id(&earlier), EARLIER);
+                let earlier = hex::encode(wire_sha(original["payload"].as_str().unwrap()));
+                let mut live = journey.verify(owner).await;
+                live["earlier"] = json!(earlier);
+
+                let root = receipt_id(&journey.root);
+                let move_root = |owner: &mut Handle, scope| {
+                    tokio::task::block_in_place(|| assert_eq!(owner.admin.execute(
+                        "UPDATE private.evidence_objects SET visibility_workspace_id=$2 WHERE evidence_id=$1",
+                        &[&root, &scope],
+                    ).unwrap(), 1));
+                };
+                move_root(owner, other_workspace);
+                let wrong_scope = journey.r06_withheld_receipts(&earlier, "wrong workspace root").await;
+                move_root(owner, workspace);
+                journey.verify(owner).await;
+
+                let original = tokio::task::block_in_place(|| owner.admin.query_one(
+                    "DELETE FROM private.events WHERE event_id=$1 RETURNING payload", &[&root],
+                ).unwrap().get::<_, Value>(0));
+                let missing = journey.r06_withheld_receipts(&earlier, "missing original").await;
+                tokio::task::block_in_place(|| assert_eq!(owner.admin.execute(
+                    "INSERT INTO private.events(event_id,event_kind,payload) VALUES($1,'USER_MESSAGE',$2)",
+                    &[&root, &original],
+                ).unwrap(), 1));
+                journey.verify(owner).await;
+
+                let token = decode_consistency_token(journey.root["consistency_token"].as_str().unwrap()).unwrap();
+                let key = StreamKey::new(TenantId(owner.tenant_id), "workspace", workspace, "knowledge", "ingest", "v1");
+                assert!(forget_repo::tombstone(&owner.maintenance, &key, token.stream_seq.try_into().unwrap()).await.unwrap());
+                let erased = journey.r06_withheld_receipts(&earlier, "erased original").await;
+
+                let frozen: Value = serde_json::from_str(include_str!("../../../evals/reuse-f-exp/r06_text.json")).unwrap();
+                assert_eq!(
+                    json!({"live":live, "wrong_scope":wrong_scope, "missing":missing, "erased":erased}),
+                    frozen["receipts"],
+                    "R06 frozen shadow input must equal the digest receipts from real Recall"
+                );
+                server.abort();
+            });
         },
     );
 }

@@ -260,6 +260,35 @@ def comparisons(corpus, tasks):
     return origin_pair | {"fact_kinds_corrected": corrected, "paired": paired}
 
 
+def text_states(subjects, observations, live_roots, *, at, window):
+    latest = {}
+    for observation in observations:
+        subject, occurred = observation["subject"], observation["at"]
+        if subject not in subjects or occurred > at:
+            continue
+        payload = json.dumps(observation["text"], ensure_ascii=False).encode()
+        if live_roots.get(observation["root"]) != hashlib.sha256(payload).hexdigest():
+            continue
+        latest[subject] = max(latest.get(subject, occurred), occurred)
+    states = dict.fromkeys(subjects, "UNKNOWN")
+    for subject, occurred in latest.items():
+        states[subject] = "STALLED" if at - occurred >= window else "ACTIVE"
+    return states
+
+
+def replay_text(dataset):
+    return {
+        name: text_states(
+            dataset["subjects"],
+            [dataset["observations"][key] for key in case["arrival"]],
+            dataset["receipts"][case["receipt"]],
+            at=case["at"],
+            window=dataset["window"],
+        )
+        for name, case in dataset["cases"].items()
+    }
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--dataset-dir", type=Path, help="frozen corpus.json, tasks.json and customer-oracle.json")
@@ -272,7 +301,9 @@ def main():
         corpus, tasks = load()
         report = evaluate(corpus, tasks)
         report["comparisons"] = comparisons(corpus, tasks)
-        inputs = [HERE / name for name in ("corpus.json", "tasks.json", "controls.json")]
+        text_input = HERE / "r06_text.json"
+        report["r06_text"] = replay_text(json.loads(text_input.read_bytes()))
+        inputs = [HERE / name for name in ("corpus.json", "tasks.json", "controls.json", "r06_text.json")]
     report["sha256"] = {
         path.name: hashlib.sha256(path.read_bytes()).hexdigest()
         for path in [*inputs, Path(__file__)]
