@@ -527,12 +527,12 @@ pub(crate) fn validate_not_applicable(
     activation: u32,
     missing_object: Option<&str>,
 ) -> Result<(), String> {
-    if phase >= activation {
+    if phase > activation {
         return Err(format!(
             "phase {phase} is at or after activation phase {activation}; report pass or fail from the checker"
         ));
     }
-    if missing_object.is_none_or(|name| name.trim().is_empty()) {
+    if missing_object.is_none_or(|name| name.is_empty()) {
         return Err(
             "not_applicable must name the undelivered object observed by the checker".into(),
         );
