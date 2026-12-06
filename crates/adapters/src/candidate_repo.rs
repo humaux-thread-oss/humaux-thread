@@ -329,6 +329,8 @@ pub async fn supersede_frozen(
         CandidateState::Accepted,
     )
     .await?;
+    txn.commit().await.map_err(db_error)?;
+    let mut txn = pool.pool().begin().await.map_err(db_error)?;
     let outcome = memory_governance_repo::supersede_in_txn(&mut txn, quota, actual, request)
         .await
         .map_err(|code| failure(code, "candidate_lifecycle_refused"))?;
