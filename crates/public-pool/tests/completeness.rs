@@ -647,6 +647,47 @@ fn unit_schema_binds_revision_unit_id_and_conditions_exactly() {
     );
     tx.rollback().unwrap();
 }
+
+#[test]
+fn pubunit_legacy_null_compatibility_report() {
+    println!(
+        "P2-PUBUNIT typed=not_applicable: public.units/public.syntheses typed writer (ADR-0089 D-B) is not delivered. Migration 0275 adds a nullable FK. Current contribution writers store claims in the public schema."
+    );
+
+    let binding = (|| {
+        let dsn = std::env::var("HUMAUX_TEST_PG_DSN")?;
+        // dep: PostgreSQL(any) — §79.2 rollback-only probe.
+        let mut client = Client::connect(&dsn, NoTls)?;
+        let mut tx = client.transaction()?;
+        let row = tx.query_one(
+            "INSERT INTO public.syntheses(content) VALUES ('{}') RETURNING unit_id",
+            &[],
+        )?;
+        let unit_id = row.try_get::<_, Option<Uuid>>("unit_id")?;
+        tx.rollback()?;
+        Ok::<_, Box<dyn std::error::Error>>(unit_id)
+    })();
+
+    match binding {
+        Ok(None) => println!("P2-PUBUNIT legacy=pass: omitted unit_id stays NULL"),
+        Ok(Some(unit_id)) => println!(
+            "P2-PUBUNIT legacy=fail: omitted unit_id became {unit_id}. Keep the legacy column nullable without a non-NULL default and bind typed revisions in their writer (ADR-0089 D-B)."
+        ),
+        Err(error) => {
+            let detail = error
+                .downcast_ref::<postgres::Error>()
+                .and_then(postgres::Error::as_db_error)
+                .map_or_else(
+                    || error.to_string(),
+                    |db| format!("SQLSTATE {}: {}", db.code().code(), db.message()),
+                );
+            println!(
+                "P2-PUBUNIT legacy=fail: legacy synthesis INSERT/readback failed: {detail}. Keep the nullable FK in migration 0275 and bind typed revisions in their writer (ADR-0089 D-B)."
+            );
+        }
+    }
+}
+
 #[test]
 fn unit_conditions_identity_allows_two_platforms_and_refuses_duplicate() {
     let mut client = database();
