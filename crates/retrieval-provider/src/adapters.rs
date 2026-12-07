@@ -5,12 +5,13 @@
 //!   services=[PostgreSQL(any) r=[ops.data_disclosure_sources, ops.data_disclosures, ops.model_call_ledger,
 //!   ops.retrieval_provider_budget_allocations, ops.retrieval_provider_budget_reservations,
 //!   private.retrieval_query_sources] w=[control.egress_policies, control.memberships, control.private_reasoning_domains,
-//!   control.retrieval_provider_admission_limits, control.retrieval_provider_routes, control.tenants, control.users, control.workspaces, private.events,
+//!   control.retrieval_provider_admission_limits, control.retrieval_provider_routes, control.tenants, control.users, control.workspaces,
+//!   ops.retrieval_embedding_rpc_calls, private.events,
 //!   private.evidence_objects, private.memory_evidence, private.memory_records, private.retrieval_query_sources], PostgreSQL(owner),
 //!   PostgreSQL(role_retrieval_worker), DashScope];
-//!   env=[HUMAUX_RETRIEVAL_WORKER_PG_DSN, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_GITLEAKS_SHA256,
+//!   env=[HUMAUX_GATEWAY_PG_DSN, HUMAUX_RETRIEVAL_WORKER_PG_DSN, HUMAUX_TEST_GITLEAKS_BIN, HUMAUX_TEST_GITLEAKS_SHA256,
 //!   HUMAUX_TEST_GITLEAKS_VERSION, HUMAUX_TEST_PG_DSN]; modules=[adapters::disclosure, adapters::model_call_ledger,
-//!   adapters::egress_policy, adapters::postgres, adapters::provider_budget, adapters::retrieval_query_reservation, application::query_embedding_execution, contracts::retrieval_config, domain::dataclass,
+//!   adapters::egress_policy, adapters::postgres, adapters::provider_budget, adapters::retrieval_embedding_rpc, adapters::retrieval_query_reservation, application::query_embedding_execution, contracts::retrieval_config, domain::dataclass,
 //!   domain::egress, domain::error, domain::identity, domain::ids, domain::ledger, infra-egress::http, retrieval-provider::admission,
 //!   retrieval-provider::contract, retrieval-provider::failover, retrieval-provider::health, retrieval-provider::metrics, retrieval-provider::router]
 //! Called-by: [retrieval-worker::main, tests]
@@ -823,12 +824,9 @@ impl DashscopeEmbeddingProvider {
         let deadline = input.context.and_then(RetrievalQueryCallContext::deadline);
         let turn = if let Some(deadline) = deadline {
             Some(
-                tokio::time::timeout(
-                    remaining(deadline)?,
-                    self.admission_turns.acquire(tenant_id, input.tokens),
-                )
-                .await
-                .map_err(|_| ErrorCode::CostBudgetExceeded)?,
+                self.admission_turns
+                    .acquire(tenant_id, input.tokens, remaining(deadline)?)
+                    .await?,
             )
         } else {
             None
@@ -1552,6 +1550,13 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+    use humaux_adapters::postgres::RuntimeDbPool;
+    use humaux_adapters::retrieval_embedding_rpc::{
+        GatewayRetrievalEmbeddingRegistrations, RegisterCall,
+    };
+    use humaux_application::query_embedding_execution::{
+        ClaimOutcome, QueryEmbeddingCalls, StoredOutcome,
+    };
     use humaux_domain::identity::{AuthorizationScope, BoundedSet, PrincipalId};
     use humaux_domain::ids::{UserId, WorkspaceId};
     use humaux_local_secret_scan::{LocalSecretScanner, LocalSecretScannerConfig};
@@ -2992,8 +2997,44 @@ mod tests {
                 let (provider, auth, workspace) =
                     query_provider_and_authorization(&mut handle, transport.clone());
                 let query = sealed_query_fixture("synthetic query expiring in the budget queue");
-                let mut registration = claimed_query(&auth, workspace);
-                registration.expires_at = SystemTime::now() + Duration::from_secs(2);
+                let claim = claimed_query(&auth, workspace);
+                let query_sha256 =
+                    AuthorizedEgressPayload::new(query.as_str().as_bytes().to_vec()).sha256();
+                let (call_id, registration) = handle.rt.block_on(async {
+                    let dsn = std::env::var("HUMAUX_GATEWAY_PG_DSN")
+                        .expect("disposable gateway role DSN");
+                    let gateway = RuntimeDbPool::connect(&dsn)
+                        .await
+                        .expect("connect actual gateway role");
+                    let call_id = GatewayRetrievalEmbeddingRegistrations::new(&gateway)
+                        .register(&RegisterCall {
+                            call_id: uuid::Uuid::now_v7(),
+                            tenant_id: claim.tenant_id,
+                            principal_id: claim.principal_id,
+                            user_id: claim.user_id,
+                            workspace_id: claim.workspace_id,
+                            request_id: claim.request_id,
+                            logical_call_id: claim.logical_call_id,
+                            attempt_no: claim.attempt_no,
+                            profile_fingerprint: query
+                                .profile_fingerprint_identity()
+                                .as_str()
+                                .into(),
+                            query_sha256,
+                            ttl: Duration::from_secs(2),
+                        })
+                        .await
+                        .expect("register gateway deadline");
+                    let ClaimOutcome::Claimed(registration) = provider
+                        .pool
+                        .claim(call_id, claim.tenant_id, query_sha256)
+                        .await
+                        .expect("claim under the worker login")
+                    else {
+                        panic!("fresh worker registration")
+                    };
+                    (call_id, registration)
+                });
                 let worker: &dyn EmbeddingProvider = &provider;
                 let binding = worker
                     .bind_query(&auth, &registration)
@@ -3016,6 +3057,34 @@ mod tests {
                 assert_eq!(transport.calls.load(Ordering::SeqCst), 0);
                 assert_eq!(query_provenance_counts(&mut handle), (0, 0, 0));
                 assert_failed_ledger_without_budget(&mut handle, registration.request_id);
+                handle
+                    .rt
+                    .block_on(provider.pool.finish(
+                        call_id,
+                        claim.tenant_id,
+                        StoredOutcome {
+                            outcome: "UNAVAILABLE".into(),
+                            response_vector: None,
+                            response_provider_id: None,
+                            response_model_id: None,
+                            response_model_revision: None,
+                            response_dimension: None,
+                            response_failure_code: Some(
+                                ErrorCode::CostBudgetExceeded.as_str().into(),
+                            ),
+                        },
+                    ))
+                    .expect("persist the terminal worker outcome");
+                let stored = handle.admin.query_one(
+                    "SELECT state,expires_at,response_failure_code FROM ops.retrieval_embedding_rpc_calls \
+                     WHERE tenant_id=$1 AND call_id=$2", &[&claim.tenant_id, &call_id],
+                ).expect("read the settled claim and original expiry");
+                assert_eq!(stored.get::<_, String>(0), "COMPLETED");
+                assert_eq!(stored.get::<_, SystemTime>(1), registration.expires_at);
+                assert_eq!(
+                    stored.get::<_, String>(2),
+                    ErrorCode::CostBudgetExceeded.as_str()
+                );
             },
         );
     }

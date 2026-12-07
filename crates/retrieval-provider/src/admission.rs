@@ -350,11 +350,6 @@ struct QueueItem<T> {
 /// `weight_does_not_affect_completeness_or_isolation` for the frozen guarantee (§19 SaaS "不
 /// 得影响...exact enumeration correctness...authorization").
 ///
-/// ponytail: `order`/`queues`/`deficits`/`quanta`/`burst_caps` never drop a tenant once seen,
-/// so both per-call scan cost and memory grow with tenants-ever-seen rather than
-/// tenants-currently-active — same ceiling `application::scheduler::TenantFairQueue` already
-/// carries. Upgrade path: drop a tenant's entries from all five maps/`order` when its queue
-/// drains, once a long-lived process on this Plane's path makes tenant churn measurable.
 pub struct TenantFairQueue<T> {
     default_quantum: u64,
     quanta: HashMap<TenantId, u64>,
@@ -456,56 +451,82 @@ impl<T> TenantFairQueue<T> {
             if *deficit >= head_cost {
                 *deficit -= head_cost;
                 let popped = queue.pop_front().expect("checked non-empty above");
-                if queue.is_empty() {
-                    self.queues.remove(&tenant);
-                    self.order.pop_back();
-                    self.deficits.remove(&tenant);
-                    self.quanta.remove(&tenant);
-                    self.burst_caps.remove(&tenant);
-                }
                 return Some((tenant, popped.item));
             }
         }
         None
     }
+
+    fn forget_if_empty(&mut self, tenant: TenantId) {
+        if self.queues.get(&tenant).is_some_and(VecDeque::is_empty) {
+            self.queues.remove(&tenant);
+            self.order.retain(|active| *active != tenant);
+            self.deficits.remove(&tenant);
+            self.quanta.remove(&tenant);
+            self.burst_caps.remove(&tenant);
+        }
+    }
 }
 
+type EmbeddingTurn = oneshot::Sender<OwnedSemaphorePermit>;
+
 pub(crate) struct EmbeddingAdmissionTurns {
-    ready: Mutex<TenantFairScheduler<oneshot::Sender<OwnedSemaphorePermit>>>,
+    ready: Mutex<TenantFairQueue<EmbeddingTurn>>,
     slot: Arc<Semaphore>,
 }
 
 impl EmbeddingAdmissionTurns {
     pub(crate) fn new() -> Self {
         Self {
-            ready: Mutex::new(TenantFairScheduler::new(1)),
+            ready: Mutex::new(TenantFairQueue::new(1)),
             slot: Arc::new(Semaphore::new(1)),
         }
     }
 
-    pub(crate) async fn acquire(&self, tenant: TenantId, cost: u64) -> OwnedSemaphorePermit {
+    pub(crate) async fn acquire(
+        &self,
+        tenant: TenantId,
+        cost: u64,
+        remaining: Duration,
+    ) -> Result<OwnedSemaphorePermit, ErrorCode> {
         let (send, mut receive) = oneshot::channel();
-        let purpose = RetrievalPurpose::Embedding;
         self.ready
             .lock()
             .expect("embedding admission queue")
-            .push(purpose, tenant, send, cost, None, None);
-        loop {
-            tokio::select! {
-                biased;
-                turn = &mut receive => return turn.expect("embedding admission turn"),
-                turn = self.slot.clone().acquire_owned() => {
-                    let mut turn = turn.expect("embedding admission slot");
-                    let mut ready = self.ready.lock().expect("embedding admission queue");
-                    while !ready.embedding.order.is_empty() {
-                        if let Some((_, next)) = ready.next_ready(purpose) {
-                            match next.send(turn) {
-                                Ok(()) => break,
-                                Err(unused) => turn = unused,
-                            }
-                        }
+            .push(tenant, send, cost, None, None);
+        let result = tokio::time::timeout(remaining, async {
+            loop {
+                tokio::select! {
+                    biased;
+                    turn = &mut receive => return turn.expect("embedding admission turn"),
+                    turn = self.slot.clone().acquire_owned() => {
+                        self.pass_turn(turn.expect("embedding admission slot"));
                     }
                 }
+            }
+        })
+        .await;
+        drop(receive);
+        if result.is_err() {
+            let mut ready = self.ready.lock().expect("embedding admission queue");
+            if let Some(queue) = ready.queues.get_mut(&tenant) {
+                queue.retain(|ticket| !ticket.item.is_closed());
+            }
+            ready.forget_if_empty(tenant);
+        }
+        result.map_err(|_| ErrorCode::CostBudgetExceeded)
+    }
+
+    fn pass_turn(&self, mut turn: OwnedSemaphorePermit) {
+        let mut ready = self.ready.lock().expect("embedding admission queue");
+        while !ready.order.is_empty() {
+            let Some((tenant, next)) = ready.next_ready() else {
+                continue;
+            };
+            ready.forget_if_empty(tenant);
+            match next.send(turn) {
+                Ok(()) => return,
+                Err(unused) => turn = unused,
             }
         }
     }
@@ -568,6 +589,28 @@ impl<T> TenantFairScheduler<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn q07_worker_turn_timeout_retires_the_closed_ticket() {
+        let turns = EmbeddingAdmissionTurns::new();
+        let first = turns
+            .acquire(TenantId::new(), 1, Duration::from_secs(1))
+            .await
+            .unwrap();
+        let waiting = TenantId::new();
+        assert!(matches!(
+            turns.acquire(waiting, 1, Duration::from_millis(1)).await,
+            Err(ErrorCode::CostBudgetExceeded)
+        ));
+        assert!(!turns.ready.lock().unwrap().queues.contains_key(&waiting));
+        drop(first);
+        assert!(
+            turns
+                .acquire(waiting, 1, Duration::from_secs(1))
+                .await
+                .is_ok()
+        );
+    }
 
     // -------------------------------------------------------------------------------------
     // §19 core frozen decision: budget unit is tokens, not requests.
