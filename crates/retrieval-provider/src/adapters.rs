@@ -36,12 +36,12 @@
 //! never sees or formats the plaintext key itself.
 
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use humaux_adapters::disclosure::{self, DeletionCapability, DisclosureOutcome, DisclosureSource};
 use humaux_adapters::model_call_ledger;
 use humaux_adapters::postgres::RetrievalWorkerDbPool;
-use humaux_adapters::provider_budget::{self, ProviderBudgetRequest};
+use humaux_adapters::provider_budget::{self, ProviderBudgetAdmission, ProviderBudgetRequest};
 use humaux_adapters::retrieval_query_reservation;
 use humaux_application::query_embedding_execution::{
     ClaimedRegistration, EmbeddedQuery, WorkerQueryEmbeddingProvider,
@@ -67,6 +67,7 @@ use crate::contract::{
 use crate::failover::{EmbeddingAdmission, EmbeddingCircuit};
 use crate::health::{HealthKey, HealthState, ProviderCallOutcome};
 use crate::metrics;
+use crate::router::{self, ProjectionRef, RouteCandidate, RoutePurpose, RouteQuery};
 
 #[async_trait::async_trait]
 impl WorkerQueryEmbeddingProvider<SealedRetrievalQuery> for dyn EmbeddingProvider {
@@ -85,6 +86,7 @@ impl WorkerQueryEmbeddingProvider<SealedRetrievalQuery> for dyn EmbeddingProvide
             registration.attempt_no,
         )
         .ok()
+        .map(|binding| binding.with_deadline(registration.expires_at))
     }
 
     async fn embed_bound_query(
@@ -319,6 +321,14 @@ const DASHSCOPE_API_KEY_ENV_VAR: &str = "DASHSCOPE_API_KEY";
 /// looks for, so this TTL must stay well under 60s — 30s leaves headroom for the sweep's own
 /// polling interval without ever legitimately needing the full window.
 const EGRESS_PERMIT_TTL: Duration = Duration::from_secs(30);
+
+fn remaining(deadline: SystemTime) -> Result<Duration, ErrorCode> {
+    deadline
+        .duration_since(SystemTime::now())
+        .ok()
+        .filter(|duration| !duration.is_zero())
+        .ok_or(ErrorCode::CostBudgetExceeded)
+}
 
 /// §19.2's own error-classification rules, as a pure function over a raw HTTP status: "429：有界
 /// 退避；401：根据 provider/key domain 进入 invalid/waiting_key；5xx：transient retry".
@@ -594,6 +604,9 @@ fn parse_embedding_response(
 
 pub struct DashscopeEmbeddingProvider {
     circuit: EmbeddingCircuit,
+    admission_turns: admission::EmbeddingAdmissionTurns,
+    #[cfg(test)]
+    budget_wait_started: tokio::sync::Notify,
     transport: Arc<dyn ExternalCall>,
     pool: RetrievalWorkerDbPool,
     processor: ProcessorId,
@@ -621,6 +634,15 @@ impl EmbeddingDispatchPayload<'_> {
             Self::Card(payload) => payload,
         }
     }
+}
+
+struct EmbeddingBudgetInput<'a> {
+    tenant_id: TenantId,
+    dimension: u32,
+    data_class: DataClass,
+    payload: &'a AuthorizedEgressPayload,
+    context: Option<&'a RetrievalQueryCallContext<'a>>,
+    tokens: u64,
 }
 
 struct PreparedEmbeddingDispatch<'a> {
@@ -689,6 +711,9 @@ impl DashscopeEmbeddingProvider {
                 model_id: model.model_id.clone(),
                 region_id: RegionId(region.clone()),
             }),
+            admission_turns: admission::EmbeddingAdmissionTurns::new(),
+            #[cfg(test)]
+            budget_wait_started: tokio::sync::Notify::new(),
             transport,
             pool,
             processor,
@@ -698,34 +723,62 @@ impl DashscopeEmbeddingProvider {
         }
     }
 
-    async fn reserve_embedding_budget(
+    async fn route_query(
         &self,
         tenant_id: TenantId,
-        model_call_id: uuid::Uuid,
-        estimated_input_tokens: u64,
-    ) -> Result<uuid::Uuid, ErrorCode> {
-        let result = provider_budget::reserve_provider_budget(
-            &self.pool,
-            &ProviderBudgetRequest {
-                tenant_id,
-                model_call_id,
-                provider_id: "dashscope",
-                model_id: &self.model.model_id.0,
-                region: &self.region,
-                purpose: PrivateDataPurpose::RetrievalEmbedding,
-                estimated_tokens: estimated_input_tokens,
-                ttl: EGRESS_PERMIT_TTL,
-            },
-        )
-        .await;
-        match result {
-            Ok(reservation) => Ok(reservation.reservation_id),
-            Err(err) => {
-                self.finalize_ledger_only(tenant_id, model_call_id, Duration::ZERO, err)
-                    .await?;
-                Err(err)
-            }
-        }
+        dimension: u32,
+    ) -> Result<router::ResolvedRoute, ErrorCode> {
+        let configured = ProjectionRef {
+            provider_id: DASHSCOPE_PROVIDER_ID.to_owned(),
+            model_id: self.model.model_id.0.clone(),
+            dimension,
+        };
+        let rows =
+            retrieval_query_reservation::embedding_routes(&self.pool, tenant_id, &self.region)
+                .await
+                .map_err(|_| ErrorCode::DependencyUnavailable)?;
+        let mut candidates: Vec<_> = rows
+            .into_iter()
+            .map(|row| RouteCandidate {
+                route_id: row.route_id,
+                tenant_id: row.tenant_id.map(TenantId),
+                region: row.region,
+                purpose: RoutePurpose::Embedding,
+                embedding_provider_id: Some(row.provider),
+                embedding_model_id: Some(row.model),
+                embedding_dimension: u32::try_from(row.dimension).ok(),
+                rerank_provider_id: None,
+                rerank_model_id: None,
+                priority: row.priority,
+                enabled: row.enabled,
+                effective_from: row.effective_from,
+                effective_to: row.effective_to,
+            })
+            .collect();
+        // Existing deployments have a configured route even without a control-plane row.
+        candidates.push(RouteCandidate {
+            route_id: uuid::Uuid::nil(),
+            tenant_id: None,
+            region: None,
+            purpose: RoutePurpose::Embedding,
+            embedding_provider_id: Some(configured.provider_id.clone()),
+            embedding_model_id: Some(configured.model_id.clone()),
+            embedding_dimension: Some(configured.dimension),
+            rerank_provider_id: None,
+            rerank_model_id: None,
+            priority: i32::MIN,
+            enabled: true,
+            effective_from: SystemTime::UNIX_EPOCH,
+            effective_to: None,
+        });
+        let query = RouteQuery {
+            tenant_id,
+            region: Some(self.region.clone()),
+            purpose: RoutePurpose::Embedding,
+            as_of: SystemTime::now(),
+        };
+        router::resolve(&candidates, &query, Some(&configured), &|_| Ok(()))
+            .map_err(|_| ErrorCode::DependencyUnavailable)
     }
 
     fn admit_embedding_call(
@@ -748,6 +801,156 @@ impl DashscopeEmbeddingProvider {
         Ok(admitted)
     }
 
+    async fn try_embedding_budget<'a>(
+        &'a self,
+        input: &EmbeddingBudgetInput<'_>,
+        model_call_id: &mut Option<uuid::Uuid>,
+    ) -> Result<
+        (
+            EmbeddingAdmission<'a>,
+            egress::EgressPermit,
+            ProviderBudgetAdmission,
+            uuid::Uuid,
+        ),
+        ErrorCode,
+    > {
+        let EmbeddingBudgetInput {
+            tenant_id,
+            dimension,
+            data_class,
+            ..
+        } = *input;
+        let deadline = input.context.and_then(RetrievalQueryCallContext::deadline);
+        let turn = if let Some(deadline) = deadline {
+            Some(
+                tokio::time::timeout(
+                    remaining(deadline)?,
+                    self.admission_turns.acquire(tenant_id, input.tokens),
+                )
+                .await
+                .map_err(|_| ErrorCode::CostBudgetExceeded)?,
+            )
+        } else {
+            None
+        };
+        humaux_adapters::egress_policy::authorize_retrieval(&self.pool, tenant_id).await?;
+        let route = if deadline.is_some() {
+            Some(self.route_query(tenant_id, dimension).await?)
+        } else {
+            None
+        };
+        let provider = route
+            .as_ref()
+            .map_or(DASHSCOPE_PROVIDER_ID, |route| route.provider_id.as_str());
+        let model = route
+            .as_ref()
+            .map_or(self.model.model_id.0.as_str(), |route| {
+                route.model_id.as_str()
+            });
+        let ttl = deadline
+            .map(remaining)
+            .transpose()?
+            .map_or(EGRESS_PERMIT_TTL, |remaining| {
+                remaining.min(EGRESS_PERMIT_TTL)
+            });
+        let permit = egress::authorize(
+            tenant_id,
+            self.processor,
+            PrivateDataPurpose::RetrievalEmbedding,
+            data_class,
+            input.payload,
+            ttl,
+        )?;
+        let admission = self.admit_embedding_call(input.tokens)?;
+        let id = match *model_call_id {
+            Some(id) => id,
+            None => {
+                let reservation = model_call_ledger::reserve_call(
+                    &self.pool,
+                    &model_call_ledger::ReserveCall {
+                        request_id: input.context.map(RetrievalQueryCallContext::request_id),
+                        tenant_id: tenant_id.0,
+                        workspace_id: input.context.map(|context| context.workspace_id().0),
+                        purpose: Some(ModelCallPurpose::Embedding),
+                        provider: provider.to_owned(),
+                        model: Some(model.to_owned()),
+                        model_revision: Some(self.model.model_revision.clone()),
+                        estimated_cost: None,
+                    },
+                )
+                .await
+                .map_err(|_| ErrorCode::Internal)?;
+                *model_call_id = Some(reservation.model_call_id);
+                reservation.model_call_id
+            }
+        };
+        if let Some(deadline) = deadline {
+            remaining(deadline)?;
+        }
+        let budget = provider_budget::admit_provider_budget(
+            &self.pool,
+            &ProviderBudgetRequest {
+                tenant_id,
+                model_call_id: id,
+                provider_id: provider,
+                model_id: model,
+                region: &self.region,
+                purpose: PrivateDataPurpose::RetrievalEmbedding,
+                estimated_tokens: input.tokens,
+                ttl: EGRESS_PERMIT_TTL,
+            },
+        )
+        .await?;
+        drop(turn);
+        if let Some(route) = &route {
+            tracing::debug!(route_id = %route.route_id, tenant_id = %tenant_id.0, "retrieval embedding route selected");
+        }
+        Ok((admission, permit, budget, id))
+    }
+
+    async fn wait_for_embedding_budget<'a>(
+        &'a self,
+        input: &EmbeddingBudgetInput<'_>,
+    ) -> Result<
+        (
+            EmbeddingAdmission<'a>,
+            egress::EgressPermit,
+            uuid::Uuid,
+            uuid::Uuid,
+        ),
+        ErrorCode,
+    > {
+        let deadline = input.context.and_then(RetrievalQueryCallContext::deadline);
+        let mut model_call_id = None;
+        loop {
+            let attempt = self.try_embedding_budget(input, &mut model_call_id).await;
+            let error = match attempt {
+                Ok((admission, permit, ProviderBudgetAdmission::Reserved(budget), id)) => {
+                    return Ok((admission, permit, budget.reservation_id, id));
+                }
+                Ok((_, _, ProviderBudgetAdmission::Wait(delay), id)) => {
+                    if let Some(time_left) = deadline.and_then(|deadline| remaining(deadline).ok())
+                    {
+                        let started = Instant::now();
+                        #[cfg(test)]
+                        self.budget_wait_started.notify_one();
+                        tokio::time::sleep(delay.min(time_left)).await;
+                        tracing::debug!(tenant_id = %input.tenant_id.0, model_call_id = %id,
+                            wait_ms = started.elapsed().as_millis(), "retrieval embedding budget wait ended");
+                        continue;
+                    }
+                    ErrorCode::CostBudgetExceeded
+                }
+                Err(error) => error,
+            };
+            if let Some(id) = model_call_id {
+                self.finalize_ledger_only(input.tenant_id, id, Duration::ZERO, error)
+                    .await?;
+            }
+            return Err(error);
+        }
+    }
+
     #[allow(
         clippy::too_many_arguments,
         reason = "the §7.4 card sources ride the same prepare path as the query call (one provider pipeline, no second egress)"
@@ -762,7 +965,6 @@ impl DashscopeEmbeddingProvider {
         estimated_input_tokens: u64,
         card_sources: &[DisclosureSource],
     ) -> Result<PreparedEmbeddingDispatch<'_>, ErrorCode> {
-        humaux_adapters::egress_policy::authorize_retrieval(&self.pool, tenant_id).await?;
         let dispatch_payload = match query_call {
             Some((_, queries)) => EmbeddingDispatchPayload::Query(
                 retrieval_query_reservation::SerializedRetrievalQueryBatch::new(
@@ -783,33 +985,29 @@ impl DashscopeEmbeddingProvider {
                 EmbeddingDispatchPayload::Card(AuthorizedEgressPayload::new(bytes))
             }
         };
-        let permit = egress::authorize(
-            tenant_id,
-            self.processor,
-            PrivateDataPurpose::RetrievalEmbedding,
-            data_class,
-            dispatch_payload.payload(),
-            EGRESS_PERMIT_TTL,
-        )?;
-        let admission = self.admit_embedding_call(estimated_input_tokens)?;
-        let reservation = model_call_ledger::reserve_call(
-            &self.pool,
-            &model_call_ledger::ReserveCall {
-                request_id: query_call.map(|(context, _)| context.request_id()),
-                tenant_id: tenant_id.0,
-                workspace_id: query_call.map(|(context, _)| context.workspace_id().0),
-                purpose: Some(ModelCallPurpose::Embedding),
-                provider: "dashscope".to_string(),
-                model: Some(self.model.model_id.0.clone()),
-                model_revision: Some(self.model.model_revision.clone()),
-                estimated_cost: None,
-            },
-        )
-        .await
-        .map_err(|_| ErrorCode::Internal)?;
-        let provider_budget_reservation_id = self
-            .reserve_embedding_budget(tenant_id, reservation.model_call_id, estimated_input_tokens)
+        let context = query_call.map(|(context, _)| context);
+        let deadline = context.and_then(RetrievalQueryCallContext::deadline);
+        let (admission, permit, provider_budget_reservation_id, model_call_id) = self
+            .wait_for_embedding_budget(&EmbeddingBudgetInput {
+                tenant_id,
+                dimension,
+                data_class,
+                payload: dispatch_payload.payload(),
+                context,
+                tokens: estimated_input_tokens,
+            })
             .await?;
+        if let Err(error) = deadline.map(remaining).transpose() {
+            self.finalize_budgeted_ledger_only(
+                tenant_id,
+                model_call_id,
+                provider_budget_reservation_id,
+                Duration::ZERO,
+                error,
+            )
+            .await?;
+            return Err(error);
+        }
         let disclosure = match (&dispatch_payload, query_call) {
             (EmbeddingDispatchPayload::Query(wire), Some((context, _))) => {
                 retrieval_query_reservation::reserve_retrieval_query_batch(
@@ -843,7 +1041,7 @@ impl DashscopeEmbeddingProvider {
             Err(_) => {
                 self.finalize_budgeted_ledger_only(
                     tenant_id,
-                    reservation.model_call_id,
+                    model_call_id,
                     provider_budget_reservation_id,
                     Duration::ZERO,
                     ErrorCode::Internal,
@@ -857,7 +1055,7 @@ impl DashscopeEmbeddingProvider {
             payload: dispatch_payload.into_payload(),
             permit,
             disclosure_id,
-            model_call_id: reservation.model_call_id,
+            model_call_id,
             provider_budget_reservation_id,
         })
     }
@@ -998,13 +1196,17 @@ impl DashscopeEmbeddingProvider {
         estimated_input_tokens: u64,
         admitted: &EmbeddingAdmission<'_>,
     ) -> Result<(Vec<u8>, Duration), ErrorCode> {
-        if let Err(err) = provider_budget::mark_provider_budget_dispatched(
-            &self.pool,
-            tenant_id,
-            provider_budget_reservation_id,
-        )
-        .await
-        {
+        let dispatch = if permit.is_expired(Instant::now()) {
+            Err(ErrorCode::CostBudgetExceeded)
+        } else {
+            provider_budget::mark_provider_budget_dispatched(
+                &self.pool,
+                tenant_id,
+                provider_budget_reservation_id,
+            )
+            .await
+        };
+        if let Err(err) = dispatch {
             let _ = disclosure::finalize_retrieval(
                 &self.pool,
                 tenant_id.0,
@@ -1025,7 +1227,11 @@ impl DashscopeEmbeddingProvider {
         }
         let started_at = Instant::now();
         // dep: DashScope — test double's transport.call dispatches the fake DashScope embedding response.
-        let call_result = self.transport.call(permit, payload).await;
+        let call_result = if permit.is_expired(started_at) {
+            Err(ErrorCode::CostBudgetExceeded)
+        } else {
+            self.transport.call(permit, payload).await
+        };
         let latency = started_at.elapsed();
 
         let outcome = match &call_result {
@@ -1046,7 +1252,9 @@ impl DashscopeEmbeddingProvider {
 
         match call_result {
             Ok(bytes) => Ok((bytes, latency)),
-            Err(err @ (ErrorCode::Internal | ErrorCode::Forbidden)) => {
+            Err(
+                err @ (ErrorCode::Internal | ErrorCode::Forbidden | ErrorCode::CostBudgetExceeded),
+            ) => {
                 // Neither case reached provider network I/O: `Internal` is credential/header
                 // construction failure and `Forbidden` is a local egress-policy denial. The
                 // persistent budget was deliberately marked dispatched before invoking the
@@ -1798,6 +2006,7 @@ mod tests {
             logical_call_id: uuid::Uuid::now_v7(),
             attempt_no: 2,
             profile_fingerprint: String::new(),
+            expires_at: std::time::SystemTime::now() + Duration::from_secs(5),
         }
     }
 
@@ -2540,9 +2749,25 @@ mod tests {
                      WHERE tenant_id=ANY($1) AND provider_id='dashscope' AND purpose IS NULL AND region IS NULL",
                     &[&vec![a.tenant_id, b.tenant_id]],
                 ).expect("equal tenant-only RPM limits"), 2);
+                let routes = a.admin.query(
+                    "INSERT INTO control.retrieval_provider_routes \
+                      (tenant_id, purpose, embedding_provider_id, embedding_model_id, embedding_dimension) \
+                     SELECT tenant, 'RETRIEVAL_EMBEDDING', 'dashscope', 'text-embedding-v4', 2 \
+                     FROM unnest($1::uuid[]) tenant RETURNING tenant_id, route_id",
+                    &[&vec![a.tenant_id, b.tenant_id]],
+                ).expect("create both compatible tenant routes");
                 let transport = Arc::new(DeterministicEmbeddingTransport::new());
                 let (provider, authorization_a, workspace_a) =
                     query_provider_and_authorization(&mut a, transport.clone());
+                for row in routes {
+                    let tenant = TenantId(row.get(0));
+                    assert_eq!(
+                        a.rt.block_on(provider.route_query(tenant, 2))
+                            .expect("real worker route lookup")
+                            .route_id,
+                        row.get::<_, uuid::Uuid>(1)
+                    );
+                }
                 let workspace_b = WorkspaceId(b.workspace_id);
                 let authorization_b = AuthorizationScope::new(
                     TenantId(b.tenant_id),
@@ -2607,6 +2832,190 @@ mod tests {
                     assert_eq!(query_provenance_counts(handle), before);
                     assert_failed_ledger_without_budget(handle, denied.request_id);
                 }
+            },
+        );
+    }
+
+    fn seed_q07_minute_pressure(handle: &mut QueryProviderHandle, age: i64) {
+        let pool = handle.pool.as_ref().expect("fixture worker pool");
+        let ledger = handle
+            .rt
+            .block_on(model_call_ledger::reserve_call(
+                pool,
+                &model_call_ledger::ReserveCall {
+                    request_id: None,
+                    tenant_id: handle.tenant_id,
+                    workspace_id: None,
+                    purpose: Some(ModelCallPurpose::Embedding),
+                    provider: DASHSCOPE_PROVIDER_ID.into(),
+                    model: Some("text-embedding-v4".into()),
+                    model_revision: Some("fixture".into()),
+                    estimated_cost: None,
+                },
+            ))
+            .expect("seed historical ledger identity");
+        let mut txn = handle
+            .admin
+            .transaction()
+            .expect("seed historical minute pressure");
+        txn.execute(
+            "UPDATE control.retrieval_provider_admission_limits SET rpm_limit=1 \
+             WHERE tenant_id=$1 AND provider_id='dashscope' AND region IS NULL AND purpose IS NULL",
+            &[&handle.tenant_id],
+        )
+        .expect("narrow only this tenant RPM");
+        let reservation: uuid::Uuid = txn.query_one(
+            "INSERT INTO ops.retrieval_provider_budget_reservations \
+               (tenant_id,model_call_id,provider_id,model_id,region,purpose,requested_tokens,ttl_micros,reserved_at,expires_at,status) \
+             VALUES($1,$2,'dashscope','text-embedding-v4','cn-hangzhou','embedding',1,60000000,\
+                    clock_timestamp()-($3::bigint*interval '1 second'),clock_timestamp()+interval '1 minute','RESERVED') \
+             RETURNING reservation_id",
+            &[&handle.tenant_id, &ledger.model_call_id, &age],
+        ).expect("seed historical reservation").get(0);
+        assert_eq!(txn.execute(
+            "INSERT INTO ops.retrieval_provider_budget_allocations \
+               (tenant_id,reservation_id,limit_id,tier,limit_provider_id,limit_tenant_id,limit_region,limit_purpose,\
+                limit_tpm_limit,limit_rpm_limit,tokens,requests,reserved_at) \
+             SELECT $1,r.reservation_id,l.limit_id,CASE WHEN l.tenant_id IS NOT NULL AND l.purpose IS NOT NULL THEN 'PURPOSE'\
+               WHEN l.tenant_id IS NOT NULL THEN 'TENANT' WHEN l.region IS NOT NULL THEN 'REGION' ELSE 'GLOBAL' END,\
+               l.provider_id,l.tenant_id,l.region,l.purpose,l.tpm_limit,l.rpm_limit,1,1,r.reserved_at \
+             FROM ops.retrieval_provider_budget_reservations r CROSS JOIN control.retrieval_provider_admission_limits l \
+             WHERE r.tenant_id=$1 AND r.reservation_id=$2 AND l.provider_id='dashscope' AND l.effective_to IS NULL AND (\
+                (l.tenant_id IS NULL AND l.purpose IS NULL AND (l.region IS NULL OR l.region='cn-hangzhou')) OR \
+                (l.tenant_id=$1 AND l.region IS NULL AND (l.purpose IS NULL OR l.purpose='RETRIEVAL_EMBEDDING')))",
+            &[&handle.tenant_id, &reservation],
+        ).expect("seed canonical historical allocations"), 4);
+        txn.commit().expect("commit isolated fixture");
+    }
+
+    #[test]
+    fn q07_worker_waits_while_neighbor_dispatches_and_resumes_the_same_ledger() {
+        run_db_fixture::<QueryProviderFixture, _>(
+            "q07_worker_waits_while_neighbor_dispatches_and_resumes_the_same_ledger",
+            |mut a| {
+                let mut b = QueryProviderFixture::isolate().expect("independent tenant B");
+                let slow_query = sealed_query_fixture("queued synthetic tenant");
+                let neighbor_query = sealed_query_fixture("unblocked synthetic neighbor");
+                seed_q07_minute_pressure(&mut a, 55);
+                let transport = Arc::new(DeterministicEmbeddingTransport::new());
+                let (provider, auth_a, workspace_a) =
+                    query_provider_and_authorization(&mut a, transport.clone());
+                let (_, auth_b, workspace_b) =
+                    query_provider_and_authorization(&mut b, transport.clone());
+                let mut pending = claimed_query(&auth_a, workspace_a);
+                pending.expires_at = SystemTime::now() + Duration::from_secs(20);
+                let neighbor = claimed_query(&auth_b, workspace_b);
+                let worker: &dyn EmbeddingProvider = &provider;
+                let binding_a = worker.bind_query(&auth_a, &pending).expect("bind A");
+                let binding_b = worker.bind_query(&auth_b, &neighbor).expect("bind B");
+                let (resumed, unblocked) = a.rt.block_on(async {
+                    tokio::join!(
+                        worker.embed_bound_query(&binding_a, 2, &slow_query),
+                        async {
+                            tokio::time::timeout(
+                                Duration::from_secs(4),
+                                provider.budget_wait_started.notified(),
+                            )
+                            .await
+                            .expect("A enters budget wait");
+                            assert_eq!(transport.calls.load(Ordering::SeqCst), 0);
+                            worker
+                                .embed_bound_query(&binding_b, 2, &neighbor_query)
+                                .await
+                        }
+                    )
+                });
+                assert!(matches!(resumed, Ok(Some(_))));
+                assert!(matches!(unblocked, Ok(Some(_))));
+                let payloads = transport.payloads.lock().expect("ordered wire capture");
+                assert_eq!(payloads.len(), 2);
+                let expected_a = retrieval_query_reservation::SerializedRetrievalQueryBatch::new(
+                    &provider.model.model_id.0,
+                    2,
+                    std::slice::from_ref(&slow_query),
+                )
+                .expect("A wire bytes");
+                let expected_b = retrieval_query_reservation::SerializedRetrievalQueryBatch::new(
+                    &provider.model.model_id.0,
+                    2,
+                    std::slice::from_ref(&neighbor_query),
+                )
+                .expect("B wire bytes");
+                assert_eq!(payloads[0], expected_b.payload().bytes());
+                assert_eq!(payloads[1], expected_a.payload().bytes());
+                assert_provider_budget_state(&mut a, pending.request_id, "CONSUMED", true);
+                assert_provider_budget_state(&mut b, neighbor.request_id, "CONSUMED", true);
+                let rows = a
+                    .admin
+                    .query(
+                        "SELECT tenant_id,status,input_tokens FROM ops.model_call_ledger \
+                     WHERE (tenant_id=$1 AND request_id=$2) OR (tenant_id=$3 AND request_id=$4)",
+                        &[
+                            &a.tenant_id,
+                            &pending.request_id,
+                            &b.tenant_id,
+                            &neighbor.request_id,
+                        ],
+                    )
+                    .expect("read both resumed and unblocked call ledgers");
+                let metered: BTreeSet<_> = rows
+                    .iter()
+                    .map(|row| {
+                        (
+                            row.get::<_, uuid::Uuid>(0),
+                            row.get::<_, String>(1),
+                            row.get::<_, i64>(2),
+                        )
+                    })
+                    .collect();
+                assert_eq!(rows.len(), 2);
+                assert_eq!(
+                    metered,
+                    BTreeSet::from([
+                        (a.tenant_id, "SUCCEEDED".into(), 1),
+                        (b.tenant_id, "SUCCEEDED".into(), 1),
+                    ])
+                );
+                assert_eq!(query_provenance_counts(&mut a), (1, 1, 1));
+                assert_eq!(query_provenance_counts(&mut b), (1, 1, 1));
+            },
+        );
+    }
+
+    #[test]
+    fn q07_worker_budget_wait_deadline_closes_without_transport() {
+        run_db_fixture::<QueryProviderFixture, _>(
+            "q07_worker_budget_wait_deadline_closes_without_transport",
+            |mut handle| {
+                seed_q07_minute_pressure(&mut handle, 0);
+                let transport = Arc::new(DeterministicEmbeddingTransport::new());
+                let (provider, auth, workspace) =
+                    query_provider_and_authorization(&mut handle, transport.clone());
+                let query = sealed_query_fixture("synthetic query expiring in the budget queue");
+                let mut registration = claimed_query(&auth, workspace);
+                registration.expires_at = SystemTime::now() + Duration::from_secs(2);
+                let worker: &dyn EmbeddingProvider = &provider;
+                let binding = worker
+                    .bind_query(&auth, &registration)
+                    .expect("valid waiting call");
+                let result = handle
+                    .rt
+                    .block_on(worker.embed_bound_query(&binding, 2, &query));
+                assert_eq!(result.err(), Some(ErrorCode::CostBudgetExceeded));
+                handle
+                    .rt
+                    .block_on(async {
+                        tokio::time::timeout(
+                            Duration::from_millis(50),
+                            provider.budget_wait_started.notified(),
+                        )
+                        .await
+                    })
+                    .expect("request actually took the waiting branch");
+                assert!(SystemTime::now() >= registration.expires_at);
+                assert_eq!(transport.calls.load(Ordering::SeqCst), 0);
+                assert_eq!(query_provenance_counts(&mut handle), (0, 0, 0));
+                assert_failed_ledger_without_budget(&mut handle, registration.request_id);
             },
         );
     }

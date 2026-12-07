@@ -70,6 +70,7 @@ uuid = "1.25.0"
 # already a workspace dependency (`humaux-telemetry`, `humaux-infra-egress`).
 # why: loud calibration stand-down warnings in the rerank failover path; used-by: [retrieval-provider::failover]
 tracing = "0.1.44"
+tokio = { version = "1", features = ["macros", "sync", "time"] }
 
 [dev-dependencies]
 # why: fixture card type shared by contract_tests's test double and the adapter's batch tests; used-by: [retrieval-provider::adapters, tests]

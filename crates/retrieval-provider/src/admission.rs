@@ -24,10 +24,12 @@
 //! name, or a backoff duration default — every threshold is a caller-supplied field.
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use humaux_domain::error::ErrorCode;
 use humaux_domain::ids::TenantId;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
 
 // =============================================================================
 // §19 Admission Controller: request/decision types
@@ -454,10 +456,58 @@ impl<T> TenantFairQueue<T> {
             if *deficit >= head_cost {
                 *deficit -= head_cost;
                 let popped = queue.pop_front().expect("checked non-empty above");
+                if queue.is_empty() {
+                    self.queues.remove(&tenant);
+                    self.order.pop_back();
+                    self.deficits.remove(&tenant);
+                    self.quanta.remove(&tenant);
+                    self.burst_caps.remove(&tenant);
+                }
                 return Some((tenant, popped.item));
             }
         }
         None
+    }
+}
+
+pub(crate) struct EmbeddingAdmissionTurns {
+    ready: Mutex<TenantFairScheduler<oneshot::Sender<OwnedSemaphorePermit>>>,
+    slot: Arc<Semaphore>,
+}
+
+impl EmbeddingAdmissionTurns {
+    pub(crate) fn new() -> Self {
+        Self {
+            ready: Mutex::new(TenantFairScheduler::new(1)),
+            slot: Arc::new(Semaphore::new(1)),
+        }
+    }
+
+    pub(crate) async fn acquire(&self, tenant: TenantId, cost: u64) -> OwnedSemaphorePermit {
+        let (send, mut receive) = oneshot::channel();
+        let purpose = RetrievalPurpose::Embedding;
+        self.ready
+            .lock()
+            .expect("embedding admission queue")
+            .push(purpose, tenant, send, cost, None, None);
+        loop {
+            tokio::select! {
+                biased;
+                turn = &mut receive => return turn.expect("embedding admission turn"),
+                turn = self.slot.clone().acquire_owned() => {
+                    let mut turn = turn.expect("embedding admission slot");
+                    let mut ready = self.ready.lock().expect("embedding admission queue");
+                    while !ready.embedding.order.is_empty() {
+                        if let Some((_, next)) = ready.next_ready(purpose) {
+                            match next.send(turn) {
+                                Ok(()) => break,
+                                Err(unused) => turn = unused,
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

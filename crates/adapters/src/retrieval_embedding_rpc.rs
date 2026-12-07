@@ -167,6 +167,7 @@ pub struct ClaimedRegistration {
     pub logical_call_id: Uuid,
     pub attempt_no: i32,
     pub profile_fingerprint: String,
+    pub expires_at: OffsetDateTime,
 }
 
 /// A previously completed call's stored outcome, replayed verbatim on a duplicate `call_id`
@@ -297,6 +298,7 @@ impl<'a> RetrievalWorkerEmbeddingCalls<'a> {
             logical_call_id: row.try_get("logical_call_id")?,
             attempt_no: row.try_get("attempt_no")?,
             profile_fingerprint: row.try_get("profile_fingerprint")?,
+            expires_at,
         }))
     }
 
@@ -416,6 +418,7 @@ impl humaux_application::query_embedding_execution::QueryEmbeddingCalls for Retr
                     logical_call_id: r.logical_call_id,
                     attempt_no: r.attempt_no,
                     profile_fingerprint: r.profile_fingerprint,
+                    expires_at: r.expires_at.into(),
                 }),
             },
         )

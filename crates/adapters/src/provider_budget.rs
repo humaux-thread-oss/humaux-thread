@@ -127,6 +127,30 @@ fn map_db_error(error: sqlx::Error) -> ErrorCode {
     }
 }
 
+fn retry_after(error: &sqlx::Error) -> Option<Duration> {
+    let sqlx::Error::Database(database) = error else {
+        return None;
+    };
+    if database.code().as_deref() != Some("P0002") {
+        return None;
+    }
+    let milliseconds: u64 = database
+        .try_downcast_ref::<sqlx::postgres::PgDatabaseError>()?
+        .detail()?
+        .strip_prefix("humaux_provider_retry_ms=")?
+        .parse()
+        .ok()?;
+    (1..=60_000)
+        .contains(&milliseconds)
+        .then(|| Duration::from_millis(milliseconds))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ProviderBudgetAdmission {
+    Reserved(ProviderBudgetReservation),
+    Wait(Duration),
+}
+
 /// Atomically admits all four active canonical tiers in the database.  The SQL function owns
 /// the sliding-window aggregate and ordered advisory locks; this wrapper only supplies typed
 /// identity and a checked role-specific pool.
@@ -134,6 +158,16 @@ pub async fn reserve_provider_budget(
     pool: &RetrievalWorkerDbPool,
     request: &ProviderBudgetRequest<'_>,
 ) -> Result<ProviderBudgetReservation, ErrorCode> {
+    match admit_provider_budget(pool, request).await? {
+        ProviderBudgetAdmission::Reserved(reservation) => Ok(reservation),
+        ProviderBudgetAdmission::Wait(_) => Err(ErrorCode::CostBudgetExceeded),
+    }
+}
+
+pub async fn admit_provider_budget(
+    pool: &RetrievalWorkerDbPool,
+    request: &ProviderBudgetRequest<'_>,
+) -> Result<ProviderBudgetAdmission, ErrorCode> {
     let (tokens, ttl, purpose) = validate_request(request)?;
     // dep: PostgreSQL(role_retrieval_worker) — transaction entry for `reserve_provider_budget`
     let mut txn = pool.pool().begin().await.map_err(map_db_error)?;
@@ -151,8 +185,16 @@ pub async fn reserve_provider_budget(
     .bind(tokens)
     .bind(ttl)
     .fetch_one(&mut *txn)
-    .await
-    .map_err(map_db_error)?;
+    .await;
+    let row = match row {
+        Ok(row) => row,
+        Err(error) => {
+            txn.rollback().await.map_err(map_db_error)?;
+            return retry_after(&error)
+                .map(ProviderBudgetAdmission::Wait)
+                .ok_or_else(|| map_db_error(error));
+        }
+    };
     let reservation = ProviderBudgetReservation {
         reservation_id: row
             .try_get("reservation_id")
@@ -167,7 +209,7 @@ pub async fn reserve_provider_budget(
         )?,
     };
     txn.commit().await.map_err(map_db_error)?;
-    Ok(reservation)
+    Ok(ProviderBudgetAdmission::Reserved(reservation))
 }
 
 /// Settles one durable reservation after the paired ModelCallLedger reached a terminal state.
