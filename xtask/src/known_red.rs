@@ -1447,6 +1447,7 @@ mod tests {
     /// §78.1: unknown keys, missing owners, duplicate rows, new hits and stale rows remain red.
     #[test]
     fn magic_literal_rows_use_the_shrink_only_judgment() {
+        let n = MAGIC_LITERAL_HASHES.len();
         let raw = include_str!("../known_red.toml");
         let raw = raw[raw.find("\n[[magic_literals]]").unwrap()..].to_string();
         let hits = || {
@@ -1456,8 +1457,8 @@ mod tests {
                 .collect()
         };
         assert_eq!(magic_literal_reds(&raw, hits()), Vec::<String>::new());
-        assert_eq!(magic_literal_reds("", hits()).len(), 13);
-        assert_eq!(magic_literal_reds(&raw, vec![]).len(), 12);
+        assert_eq!(magic_literal_reds("", hits()).len(), n + 1);
+        assert_eq!(magic_literal_reds(&raw, vec![]).len(), n);
         assert_eq!(
             magic_literal_reds(&raw.replacen("owner = \"M11\"", "owner = \"\"", 1), hits()).len(),
             1
@@ -1466,7 +1467,7 @@ mod tests {
             magic_literal_reds(&format!("{raw}count = 1\n"), hits()).len(),
             1
         );
-        assert_eq!(magic_literal_reds(&format!("{raw}{raw}"), hits()).len(), 12);
+        assert_eq!(magic_literal_reds(&format!("{raw}{raw}"), hits()).len(), n);
         assert_eq!(
             SECTIONS.iter().filter(|s| **s == "magic_literals").count(),
             1
