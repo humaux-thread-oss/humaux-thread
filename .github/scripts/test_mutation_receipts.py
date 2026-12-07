@@ -12,7 +12,7 @@ from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from mutation_receipts import (DIRECTION, DIRECTION_TEST, EvidenceUnavailable, action_run, command,
+from mutation_receipts import (DIRECTION, DIRECTION_TEST, REGISTRY, EvidenceUnavailable, action_run, command,
                                git_patch, main, receipt_log, report, run_jobs)
 
 
@@ -96,6 +96,68 @@ class ReceiptControls(unittest.TestCase):
             with patch("mutation_receipts.api", return_value=json.dumps(listing).encode()):
                 with self.assertRaisesRegex(EvidenceUnavailable, "attempt 3"):
                     receipt_log(4, 3, 99)
+
+    def test_new_gate_requires_verified_first_red(self):
+        directory = self.enterContext(TemporaryDirectory())
+        self.enterContext(chdir(directory))
+        command("git", "init", "-q")
+        command("git", "config", "user.name", "Test")
+        command("git", "config", "user.email", "test@example.com")
+
+        def commit(message):
+            command("git", "add", ".")
+            command("git", "commit", "-qm", message)
+            return command("git", "rev-parse", "HEAD").decode().strip()
+
+        registry = Path(REGISTRY)
+        registry.parent.mkdir(parents=True)
+        original = ("## 80.1 架构闸登记表\n\n| 闸 | 触发 | 判据出处 | 注错出处 |\n"
+                    "|---|---|---|---|\n| G80-23 `gate-anchor-check` | PR | §80.1.2 | 同左 |\n")
+        registry.write_text(original + "\n### 80.1.1 Notes\n| G80-98 | example |\n")
+        checker = Path("fixture.rs")
+        checker.write_text("fn check(value: u32) -> bool { value >= 2 }\n")
+        base = commit("base")
+        registry.write_text(original + "| G80-99 `fixture` | PR | §80.1.2 | 同左 |\n")
+        head = commit("register fixture gate")
+        checker.write_text("fn check(value: u32) -> bool { value > 2 }\n")
+        mutant = commit("inject boundary fault")
+        entry = "cargo test -p fixture check_contract -- --nocapture --test-threads=1"
+        diagnostic = "G80-99 must accept the boundary"
+        red = [f"ref={mutant} {entry}", "thread 'check_contract' (12) panicked at fixture.rs:1:1:",
+               diagnostic, f"TARGETED RESULT exit=101 ref={mutant}"]
+        green = [f"ref={head} {entry}", "test check_contract ... ok", f"TARGETED RESULT exit=0 ref={head}"]
+        receipt = {
+            "name": "G80-99", "clean_head": head, "mutant_head": mutant,
+            "mutant_tree": command("git", "rev-parse", "HEAD^{tree}").decode().strip(),
+            "patch_sha256": sha256(git_patch(head, mutant)).hexdigest(), "test_entry": entry,
+            "first_red": {"test": "check_contract", "location": "fixture.rs:1:1", "message": diagnostic},
+            "red_run_id": 1, "restored_green_run_id": 2,
+        }
+
+        def verify(item, outputs):
+            with patch("mutation_receipts.targeted_log", side_effect=outputs):
+                body = "```mutation-receipts\n" + json.dumps([item]) + "\n```"
+                return report(body, head, base, check_gate_admission=True)
+
+        missing_red = {key: value for key, value in receipt.items() if key != "red_run_id"}
+        messages, rejected = verify(missing_red, [])
+        self.assertTrue(rejected, messages)
+        self.assertTrue(messages[-1].startswith("fail: new gate admission G80-99"), messages)
+        print("INJECTED RED", messages[-1], flush=True)
+
+        unbound = {**receipt, "first_red": {**receipt["first_red"], "message": "G80-999 failed"}}
+        messages, rejected = verify(unbound, [[*red[:2], "G80-999 failed", red[-1]], green])
+        self.assertTrue(rejected, messages)
+        self.assertTrue(messages[0].startswith("pass: G80-99"), messages)
+        self.assertTrue(messages[-1].startswith("fail: new gate admission G80-99"), messages)
+
+        messages, rejected = verify(receipt, [red, green])
+        self.assertFalse(rejected, messages)
+        self.assertTrue(messages[-1].startswith("pass: new gate admission G80-99"), messages)
+        print("RESTORED GREEN", messages[-1], flush=True)
+        lines, rejected = report("", head, head, check_gate_admission=True)
+        self.assertEqual(lines, ["not_applicable: new gate admission — no added §80.1 registry ID"])
+        self.assertFalse(rejected)
 
 
 def wrapped(stdout, revision, scenario, entry, code):

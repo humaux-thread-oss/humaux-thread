@@ -107,7 +107,7 @@ jobs:
           persist-credentials: false
       - name: Exercise receipt controls
         run: python3 -I -B .github/scripts/test_mutation_receipts.py -v
-      - name: Compare receipt with this PR head
+      - name: Compare receipts and new gate admission with this PR head
         env:
           GH_TOKEN: ${{ github.token }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
@@ -117,7 +117,7 @@ jobs:
         run: |
           receipt="$RUNNER_TEMP/mutation-receipt-report.json"
           python3 -I -B .github/scripts/mutation_receipts.py "$PR_HEAD" --base "$PR_BASE" \
-            --pr "$PR_NUMBER" --json-report "$receipt" <<< "$PR_BODY"
+            --pr "$PR_NUMBER" --gate-admission --json-report "$receipt" <<< "$PR_BODY"
           python3 -I -B .github/scripts/mutation_receipt_metrics.py --report "$receipt"
       - uses: actions/upload-artifact@v4
         with:
