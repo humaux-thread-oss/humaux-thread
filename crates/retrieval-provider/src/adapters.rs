@@ -2530,6 +2530,88 @@ mod tests {
     }
 
     #[test]
+    fn q07_worker_provider_meters_each_tenant_under_its_own_rpm_limit() {
+        run_db_fixture::<QueryProviderFixture, _>(
+            "q07_worker_provider_meters_each_tenant_under_its_own_rpm_limit",
+            |mut a| {
+                let mut b = QueryProviderFixture::isolate().expect("independent tenant fixture");
+                assert_eq!(a.admin.execute(
+                    "UPDATE control.retrieval_provider_admission_limits SET rpm_limit=1 \
+                     WHERE tenant_id=ANY($1) AND provider_id='dashscope' AND purpose IS NULL AND region IS NULL",
+                    &[&vec![a.tenant_id, b.tenant_id]],
+                ).expect("equal tenant-only RPM limits"), 2);
+                let transport = Arc::new(DeterministicEmbeddingTransport::new());
+                let (provider, authorization_a, workspace_a) =
+                    query_provider_and_authorization(&mut a, transport.clone());
+                let workspace_b = WorkspaceId(b.workspace_id);
+                let authorization_b = AuthorizationScope::new(
+                    TenantId(b.tenant_id),
+                    PrincipalId(uuid::Uuid::now_v7()),
+                    Some(UserId(b.user_id)),
+                    BoundedSet::new([workspace_b]).expect("tenant B workspace"),
+                );
+                let provider: &dyn EmbeddingProvider = &provider;
+                for (send_index, (handle, auth, workspace, label)) in [
+                    (&mut a, &authorization_a, workspace_a, "synthetic tenant A"),
+                    (&mut b, &authorization_b, workspace_b, "synthetic tenant B"),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let query = sealed_query_fixture(label);
+                    let mut accepted = claimed_query(auth, workspace);
+                    accepted.attempt_no = 1;
+                    let binding = provider
+                        .bind_query(auth, &accepted)
+                        .expect("valid worker binding");
+                    let result = handle
+                        .rt
+                        .block_on(provider.embed_bound_query(&binding, 2, &query))
+                        .expect("tenant has its own RPM remaining")
+                        .expect("nonempty provider response");
+                    assert_eq!(result.vector, text_vector(label, 2));
+                    assert_eq!(transport.calls.load(Ordering::SeqCst), send_index + 1);
+                    assert_provider_budget_state(handle, accepted.request_id, "CONSUMED", true);
+                    let payloads = transport.payloads.lock().expect("payload mutex");
+                    assert_committed_query_provenance(
+                        handle,
+                        auth,
+                        accepted.request_id,
+                        accepted.logical_call_id,
+                        std::slice::from_ref(&query),
+                        &payloads[send_index],
+                    );
+                    drop(payloads);
+                    let ledger = handle.admin.query_one(
+                        "SELECT status,input_tokens FROM ops.model_call_ledger WHERE tenant_id=$1 AND request_id=$2",
+                        &[&handle.tenant_id, &accepted.request_id],
+                    ).expect("metered provider attempt");
+                    assert_eq!(
+                        (ledger.get::<_, String>(0).as_str(), ledger.get::<_, i64>(1)),
+                        ("SUCCEEDED", 1)
+                    );
+
+                    let denied = claimed_query(auth, workspace);
+                    let binding = provider
+                        .bind_query(auth, &denied)
+                        .expect("authorized neighbor request");
+                    let before = query_provenance_counts(handle);
+                    assert_eq!(
+                        handle
+                            .rt
+                            .block_on(provider.embed_bound_query(&binding, 2, &query))
+                            .err(),
+                        Some(ErrorCode::CostBudgetExceeded)
+                    );
+                    assert_eq!(transport.calls.load(Ordering::SeqCst), send_index + 1);
+                    assert_eq!(query_provenance_counts(handle), before);
+                    assert_failed_ledger_without_budget(handle, denied.request_id);
+                }
+            },
+        );
+    }
+
+    #[test]
     fn mark_failure_stops_before_transport_and_releases_budget() {
         run_db_fixture::<QueryProviderFixture, _>("dashscope_mark_failure", |mut handle| {
             let transport = Arc::new(DeterministicEmbeddingTransport::new());
