@@ -115,7 +115,7 @@ async fn same_uid_expected_gateway_refuses_boot_without_allow() {
             ),
             (
                 "HUMAUX_RETRIEVAL_WORKER_EMBEDDING_MODEL",
-                "boot-test-model".to_owned(),
+                "text-embedding-v4".to_owned(),
             ),
             ("HUMAUX_RETRIEVAL_WORKER_MODEL_REVISION", "r1".to_owned()),
             ("HUMAUX_RETRIEVAL_WORKER_DIMENSION", "4".to_owned()),
@@ -272,7 +272,7 @@ fn admitted_env(
         ),
         (
             "HUMAUX_RETRIEVAL_WORKER_EMBEDDING_MODEL",
-            "boot-test-model".to_owned(),
+            "text-embedding-v4".to_owned(),
         ),
         ("HUMAUX_RETRIEVAL_WORKER_MODEL_REVISION", "r1".to_owned()),
         ("HUMAUX_RETRIEVAL_WORKER_DIMENSION", "4".to_owned()),

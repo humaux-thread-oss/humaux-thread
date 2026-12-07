@@ -1,7 +1,7 @@
 //! `retrieval-provider::failover` — §19 **Embedding Provider Failover 硬规则** and **Rerank Provider Failover 规则**.
 //! Depends-on: crates=[humaux-domain, tracing, uuid]; services=[]; env=[]; modules=[domain::egress, domain::error,
-//!   retrieval-provider::contract]
-//! Called-by: [retrieval-provider::router, tests]
+//!   retrieval-provider::contract, retrieval-provider::health]
+//! Called-by: [retrieval-provider::adapters, retrieval-provider::router, tests]
 //! Invariants: []
 //! Spec: §19; §41.2
 //!
@@ -21,10 +21,152 @@
 //! `humaux_projection::stream::StreamKey::projection_version`'s own convention.
 
 use std::fmt;
+use std::sync::Mutex;
 
 use humaux_domain::egress::{EgressPermit, PrivateDataPurpose};
+use humaux_domain::error::ErrorCode;
 
 use crate::contract::{CalibrationProfileId, ModelId, ProviderId};
+use crate::health::{HealthKey, HealthState, ProviderHealthRegistry};
+
+pub(crate) struct EmbeddingCircuit {
+    key: HealthKey,
+    state: Mutex<CircuitState>,
+}
+
+struct CircuitState {
+    registry: ProviderHealthRegistry,
+    generation: u64,
+    probing: bool,
+}
+
+pub(crate) struct EmbeddingAdmission<'a> {
+    circuit: &'a EmbeddingCircuit,
+    generation: u64,
+    probe: bool,
+    pub(crate) health: HealthState,
+}
+
+impl EmbeddingCircuit {
+    pub(crate) fn new(key: HealthKey) -> Self {
+        Self {
+            key,
+            state: Mutex::new(CircuitState {
+                registry: ProviderHealthRegistry::new(),
+                generation: 0,
+                probing: false,
+            }),
+        }
+    }
+
+    pub(crate) fn admit(&self) -> Result<EmbeddingAdmission<'_>, ErrorCode> {
+        let mut state = self.state.lock().expect("embedding circuit");
+        let health = state.registry.state(&self.key);
+        if state.probing || !state.registry.admits_new_call(&self.key) {
+            return Err(match health {
+                HealthState::PolicyBlocked => ErrorCode::Unauthorized,
+                HealthState::RateLimited => ErrorCode::ProviderRateLimited,
+                _ => ErrorCode::ProviderTransient,
+            });
+        }
+        let probe = matches!(health, HealthState::RateLimited | HealthState::Unavailable);
+        state.probing = probe;
+        Ok(EmbeddingAdmission {
+            circuit: self,
+            generation: state.generation,
+            probe,
+            health: if probe { HealthState::Degraded } else { health },
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn expire_backoff_for_test(&self) {
+        let mut state = self.state.lock().expect("embedding circuit");
+        let health = state.registry.state(&self.key);
+        state.registry = ProviderHealthRegistry::with_backoff(std::time::Duration::ZERO);
+        state.registry.set_state(self.key.clone(), health);
+    }
+}
+
+impl EmbeddingAdmission<'_> {
+    pub(crate) fn observe(&self, health: HealthState) {
+        let mut state = self.circuit.state.lock().expect("embedding circuit");
+        if state.generation != self.generation && health != HealthState::PolicyBlocked {
+            return;
+        }
+        let previous = state.registry.state(&self.circuit.key);
+        let health = if self.probe && health == HealthState::Degraded {
+            previous
+        } else {
+            health
+        };
+        if self.probe || health != previous {
+            state.registry.set_state(self.circuit.key.clone(), health);
+            if self.probe
+                || matches!(
+                    health,
+                    HealthState::RateLimited
+                        | HealthState::Unavailable
+                        | HealthState::PolicyBlocked
+                )
+            {
+                state.generation += 1;
+            }
+        }
+    }
+}
+
+impl Drop for EmbeddingAdmission<'_> {
+    fn drop(&mut self) {
+        if self.probe {
+            self.circuit
+                .state
+                .lock()
+                .expect("embedding circuit")
+                .probing = false;
+        }
+    }
+}
+
+#[cfg(test)]
+mod circuit_tests {
+    use super::*;
+    use crate::contract::RegionId;
+
+    fn circuit() -> EmbeddingCircuit {
+        EmbeddingCircuit::new(HealthKey {
+            provider_id: ProviderId("provider".into()),
+            model_id: ModelId("model".into()),
+            region_id: RegionId("region".into()),
+        })
+    }
+
+    #[test]
+    fn q06_half_open_reserves_one_probe_until_drop() {
+        let circuit = circuit();
+        circuit.admit().unwrap().observe(HealthState::Unavailable);
+        assert_eq!(circuit.admit().err(), Some(ErrorCode::ProviderTransient));
+        circuit.expire_backoff_for_test();
+        let probe = circuit.admit().unwrap();
+        assert_eq!(circuit.admit().err(), Some(ErrorCode::ProviderTransient));
+        drop(probe);
+        assert!(circuit.admit().is_ok());
+    }
+
+    #[test]
+    fn q06_recovery_requires_a_valid_current_probe() {
+        let circuit = circuit();
+        let stale = circuit.admit().unwrap();
+        circuit.admit().unwrap().observe(HealthState::Unavailable);
+        stale.observe(HealthState::Healthy);
+        assert_eq!(circuit.admit().err(), Some(ErrorCode::ProviderTransient));
+        circuit.expire_backoff_for_test();
+        circuit.admit().unwrap().observe(HealthState::Degraded);
+        assert_eq!(circuit.admit().unwrap().health, HealthState::Degraded);
+        circuit.admit().unwrap().observe(HealthState::Healthy);
+        assert_eq!(circuit.admit().unwrap().health, HealthState::Healthy);
+    }
+}
 
 /// §19 Compatible Failover's `normalization` axis. Two variants only: whether the embedding
 /// vectors this contract produces are L2-normalized. A third normalization scheme is not a

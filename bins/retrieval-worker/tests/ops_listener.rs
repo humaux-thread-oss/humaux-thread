@@ -161,7 +161,7 @@ fn projection_env(
         ),
         (
             "HUMAUX_RETRIEVAL_WORKER_EMBEDDING_MODEL",
-            "ops-test-model".into(),
+            "text-embedding-v4".into(),
         ),
         ("HUMAUX_RETRIEVAL_WORKER_MODEL_REVISION", "r1".into()),
         ("HUMAUX_RETRIEVAL_WORKER_DIMENSION", "4".into()),
