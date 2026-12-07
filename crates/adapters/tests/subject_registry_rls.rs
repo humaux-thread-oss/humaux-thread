@@ -382,49 +382,46 @@ fn subject_checks_match_domain_enums() {
         let cases: [(&str, &str, Vec<&str>); 3] = [
             (
                 "private.subjects",
-                "kind",
+                "subjects_kind_check",
                 SubjectKind::ALL.iter().map(|k| k.as_str()).collect(),
             ),
             (
                 "private.subject_keys",
-                "key_kind",
+                "subject_keys_key_kind_check",
                 SubjectKeyKind::ALL.iter().map(|k| k.as_str()).collect(),
             ),
             (
                 "private.subject_roles",
-                "role",
+                "subject_roles_role_check",
                 SubjectRole::ALL.iter().map(|r| r.as_str()).collect(),
             ),
         ];
-        for (table, column, wire) in cases {
-            // The single CHECK constraint mentioning this column.
-            // table/column are trusted test constants (not user input) — inline them so the driver
-            // does not try to serialize a &str into the `regclass` its `$1::regclass` inference wants.
+        for (table, constraint, wire) in cases {
             let def: String = handle
                 .client
                 .query_one(
                     &format!(
                         "SELECT pg_get_constraintdef(c.oid) FROM pg_constraint c \
                          WHERE c.conrelid = '{table}'::regclass AND c.contype = 'c' \
-                           AND pg_get_constraintdef(c.oid) LIKE '%{column}%'"
+                           AND c.conname::text = $1"
                     ),
-                    &[],
+                    &[&constraint],
                 )
-                .unwrap_or_else(|e| panic!("no CHECK on {table}.{column}: {e}"))
+                .unwrap_or_else(|e| panic!("no CHECK {table}/{constraint}: {e}"))
                 .get(0);
             // Every enum wire value must appear, and the number of single-quoted literals in the
             // CHECK must equal the enum size — no extra DB value the Rust set does not know.
             for w in &wire {
                 assert!(
                     def.contains(&format!("'{w}'")),
-                    "{table}.{column} CHECK missing enum value {w}: {def}"
+                    "{table}/{constraint} CHECK missing enum value {w}: {def}"
                 );
             }
             let literal_count = def.matches('\'').count() / 2;
             assert_eq!(
                 literal_count,
                 wire.len(),
-                "{table}.{column} CHECK has {literal_count} literals; domain enum has {}: {def}",
+                "{table}/{constraint} CHECK has {literal_count} literals; domain enum has {}: {def}",
                 wire.len()
             );
         }
@@ -447,7 +444,7 @@ fn subject_kind_check_admits_every_domain_kind_and_refuses_the_rest() {
         ))
         .expect("gateway/tenant context");
         const INSERT: &str = "INSERT INTO private.subjects (tenant_id, kind, display_name) \
-                              VALUES ($1, $2, 'kind probe')";
+                              VALUES ($1, $2, CASE $2 WHEN 'DOCUMENT' THEN 'DOCUMENT' ELSE 'kind probe' END)";
         for kind in SubjectKind::ALL {
             txn.execute(INSERT, &[&tenant, &kind.as_str()])
                 .unwrap_or_else(|e| panic!("{} must be admitted: {e}", kind.as_str()));

@@ -5,3 +5,8 @@
 migrations = ["0167_retired_failed_ticket.sql"]
 rust = "crates/application/src/recall_read.rs::ProcessingState::as_db_str"
 fixture = "crates/adapters/tests/stream_repo.rs::deployed_state_check_mirrors_processing_state_all"
+
+[contract."private.subjects/subjects_kind_check"]
+migrations = ["0345_document_version_read.sql"]
+rust = "crates/domain/src/lifecycle_types.rs::SubjectKind::as_str"
+fixture = "crates/adapters/tests/subject_registry_rls.rs::subject_checks_match_domain_enums"

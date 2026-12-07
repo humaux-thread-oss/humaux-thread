@@ -8078,6 +8078,7 @@ read by:
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::memory_get_frontier`
 - (no process): `gateway::tests::read_decoupling`
+- (no process): `gateway::tests::recall_provenance`
 - (no process): `gateway::tests::semantic_recall_wiring`
 - (no process): `maintenance::tests::onboarding`
 - (no process): `maintenance::tests::retention`
@@ -9796,6 +9797,7 @@ written by:
 - (no process): `consolidation-worker::tests::run_once_e2e`
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::read_decoupling`
+- (no process): `gateway::tests::recall_provenance`
 - (no process): `gateway::tests::semantic_recall_wiring`
 - (no process): `maintenance::tests::drill`
 - (no process): `maintenance::tests::knowledge_export`
@@ -11102,6 +11104,7 @@ written by:
 - (no process): `adapters::tests::recall_envelope_g23`
 - (no process): `adapters::tests::retrieve_read_your_writes`
 - (no process): `gateway::tests::mcp_forget`
+- (no process): `gateway::tests::recall_provenance`
 
 executed by:
 
@@ -12349,6 +12352,131 @@ executed by:
 - process(humaux-private-worker): `adapters::distill_repo`
 - process(humaux-retrieval-worker): `adapters::distill_repo`
 
+### `private.document_extractions`
+- kind: table
+- owner: role_migration_owner
+- RLS: yes
+- FORCE: yes
+- created in: 0345_document_version_read
+
+grants (runtime roles):
+- role_gateway: SELECT
+- role_migration_owner: DELETE
+- role_migration_owner: INSERT
+- role_migration_owner: MAINTAIN
+- role_migration_owner: REFERENCES
+- role_migration_owner: SELECT
+- role_migration_owner: TRIGGER
+- role_migration_owner: TRUNCATE
+- role_migration_owner: UPDATE
+
+foreign keys (outgoing):
+- fk: tenant_id, receipt_evidence_id -> private.document_receipts (NOT NULL)
+- fk: tenant_id, receipt_evidence_id, observation_id -> private.observations (NOT NULL)
+
+read by:
+- (no process): `adapters::document_repo`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+- (no process): `gateway::tests::recall_provenance`
+
+executed by:
+
+### `private.document_nodes`
+- kind: table
+- owner: role_migration_owner
+- RLS: yes
+- FORCE: yes
+- created in: 0345_document_version_read
+
+grants (runtime roles):
+- role_gateway: SELECT
+- role_migration_owner: DELETE
+- role_migration_owner: INSERT
+- role_migration_owner: MAINTAIN
+- role_migration_owner: REFERENCES
+- role_migration_owner: SELECT
+- role_migration_owner: TRIGGER
+- role_migration_owner: TRUNCATE
+- role_migration_owner: UPDATE
+
+foreign keys (outgoing):
+- fk: tenant_id, extraction_id -> private.document_extractions (NOT NULL)
+
+read by:
+- (no process): `adapters::document_repo`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+- (no process): `gateway::tests::recall_provenance`
+
+executed by:
+
+### `private.document_receipts`
+- kind: table
+- owner: role_migration_owner
+- RLS: yes
+- FORCE: yes
+- created in: 0345_document_version_read
+
+grants (runtime roles):
+- role_gateway: SELECT
+- role_migration_owner: DELETE
+- role_migration_owner: INSERT
+- role_migration_owner: MAINTAIN
+- role_migration_owner: REFERENCES
+- role_migration_owner: SELECT
+- role_migration_owner: TRIGGER
+- role_migration_owner: TRUNCATE
+- role_migration_owner: UPDATE
+
+foreign keys (outgoing):
+- fk: tenant_id, evidence_id -> private.document_versions (NOT NULL)
+
+read by:
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+- (no process): `gateway::tests::recall_provenance`
+
+executed by:
+
+### `private.document_versions`
+- kind: table
+- owner: role_migration_owner
+- RLS: yes
+- FORCE: yes
+- created in: 0345_document_version_read
+
+grants (runtime roles):
+- role_gateway: SELECT
+- role_migration_owner: DELETE
+- role_migration_owner: INSERT
+- role_migration_owner: MAINTAIN
+- role_migration_owner: REFERENCES
+- role_migration_owner: SELECT
+- role_migration_owner: TRIGGER
+- role_migration_owner: TRUNCATE
+- role_migration_owner: UPDATE
+
+foreign keys (outgoing):
+- fk: tenant_id, document_id, document_kind -> private.subjects (NOT NULL)
+- fk: tenant_id, receipt_evidence_id -> private.evidence_objects (NOT NULL)
+
+read by:
+- (no process): `adapters::document_repo`
+- process(cargo-xtask): `maintenance::rls_check`
+- process(humaux-maintenance): `maintenance::rls_check`
+
+written by:
+- (no process): `gateway::tests::recall_provenance`
+
+executed by:
+
 ### `private.enqueue_contribution_execution`
 - kind: function (SECURITY DEFINER)
 - owner: role_migration_owner
@@ -12881,6 +13009,7 @@ foreign keys (outgoing):
 read by:
 - (no process): `adapters::context_repo::g8031_snapshot_tests`
 - (no process): `adapters::contribution_repo`
+- (no process): `adapters::document_repo`
 - (no process): `adapters::tests::contribution_execution_disclosure_sources_0131`
 - (no process): `adapters::tests::evidence_sources_dedupe`
 - (no process): `adapters::tests::evidence_task_runs`
@@ -15411,6 +15540,22 @@ executed by:
 - process(humaux-gateway): `gateway::mcp_application`
 - process(humaux-maintenance): `maintenance::rls_check`
 
+### `private.purge_document_version`
+- kind: function
+- owner: role_migration_owner
+- RLS: —
+- FORCE: —
+- created in: 0345_document_version_read
+
+grants (runtime roles):
+- role_migration_owner: EXECUTE
+
+read by:
+
+written by:
+
+executed by:
+
 ### `private.purge_evidence_closure`
 - kind: function
 - owner: role_migration_owner
@@ -16266,6 +16411,7 @@ written by:
 - (no process): `consolidation-worker::tests::consolidation_hop_e2e`
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::oauth_flow`
+- (no process): `gateway::tests::recall_provenance`
 - (no process): `gateway::tests::semantic_recall_wiring`
 - (no process): `private-worker::tests::distill_hop_e2e`
 - process(cargo-xtask): `adapters::subject_repo`
@@ -17466,6 +17612,7 @@ written by:
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::memory_get_frontier`
 - (no process): `gateway::tests::read_decoupling`
+- (no process): `gateway::tests::recall_provenance`
 - (no process): `gateway::tests::semantic_recall_wiring`
 - (no process): `maintenance::tests::onboarding`
 - (no process): `maintenance::tests::serve`

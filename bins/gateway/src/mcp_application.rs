@@ -128,13 +128,14 @@ use crate::{
 /// have had working dispatch arms since ADR-0025/ADR-0026, while this array still said 15 —
 /// nothing read it, so nothing noticed. The new gate also compares it against the `invoke`
 /// dispatch below, which is what makes that class of drift impossible to repeat.
-pub const SUPPORTED_OPERATION_KEYS: [&str; 30] = [
+pub const SUPPORTED_OPERATION_KEYS: [&str; 31] = [
     "remember.put",
     "memory.note_put",
     "recall.search",
     "experience_lookup.lookup",
     "context.assemble",
     "memory.get",
+    "artifact.get",
     "memory.enumerate",
     "memory.grep",
     "continuity.get",
@@ -1654,6 +1655,51 @@ impl GatewayMcpApplication {
         base
     }
 
+    async fn artifact_get(
+        &self,
+        context: &McpHttpContext,
+        operation: &OperationDescriptor,
+        raw_arguments: &str,
+        value: &Value,
+    ) -> Result<ToolOutput, ErrorCode> {
+        let artifact_id = value["artifact_id"]
+            .as_str()
+            .and_then(|id| Uuid::parse_str(id).ok())
+            .ok_or(ErrorCode::InvalidInput)?;
+        let budget = self.catalog.operations()[operation.operation_key()].budget_bytes;
+        let query_budget = i64::try_from(budget).map_err(|_| ErrorCode::Internal)?;
+        self.guard
+            .run_local_read(
+                context,
+                operation,
+                None,
+                raw_arguments,
+                |request| async move {
+                    let version = self
+                        .context_recall_reads
+                        .document_reader()
+                        .read_document_version(request.authorization(), artifact_id, query_budget)
+                        .await?;
+                    let value = json!({
+                        "artifact_id": artifact_id,
+                        "document_id": version.document_id,
+                        "version_id": version.version_id,
+                        "extraction_id": version.extraction_id,
+                        "text": version.text,
+                        "payload_sha256": version.payload_sha256.to_hex(),
+                        "original_retained": false,
+                    });
+                    self.catalog.validate_output(ToolName::Artifact, &value)?;
+                    let result = output(value)?;
+                    if result.text.len() as u64 > budget {
+                        return Err(ErrorCode::CannotEstablishCompleteness);
+                    }
+                    Ok(result)
+                },
+            )
+            .await
+    }
+
     async fn memory_get(
         &self,
         context: &McpHttpContext,
@@ -2134,7 +2180,9 @@ impl GatewayMcpApplication {
         }
         let write = match op {
             SubjectWriteOp::Register => Write::Register {
-                kind: SubjectKind::parse(&text("kind")?).ok_or(ErrorCode::InvalidInput)?,
+                kind: SubjectKind::parse(&text("kind")?)
+                    .filter(|kind| *kind != SubjectKind::Document)
+                    .ok_or(ErrorCode::InvalidInput)?,
                 display_name: text("display_name")?,
                 roles: match value.get("roles") {
                     None => Vec::new(),
@@ -3284,6 +3332,10 @@ impl McpApplication for GatewayMcpApplication {
             }
             "memory.get" => {
                 self.memory_get(context, &operation, &raw_arguments, &value)
+                    .await
+            }
+            "artifact.get" => {
+                self.artifact_get(context, &operation, &raw_arguments, &value)
                     .await
             }
             "memory.enumerate" => {
