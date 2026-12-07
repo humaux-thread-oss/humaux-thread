@@ -1184,7 +1184,8 @@ impl DashscopeEmbeddingProvider {
             return Err(ErrorCode::CostBudgetExceeded);
         }
         provider_budget::mark_provider_budget_dispatched(&self.pool, tenant_id, reservation_id)
-            .await
+            .await?;
+        Ok(())
     }
 
     /// `HttpExternalCall::call` plus its two immediate, always-run obligations: finalize the
