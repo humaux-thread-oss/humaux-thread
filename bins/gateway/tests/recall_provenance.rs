@@ -707,6 +707,7 @@ impl DocumentJourney {
         let wire = response.to_string();
         for id in [
             self.memory,
+            self.document,
             self.old.artifact,
             self.old.version,
             self.old.extraction,
@@ -721,6 +722,40 @@ impl DocumentJourney {
             assert!(!wire.contains(body), "D11 {case} exposed body: {wire}");
         }
     }
+}
+
+#[test]
+fn d11_document_memory_get_rechecks_a_known_id() {
+    run_db_fixture::<Fixture, _>("d11_document_memory_get_rechecks_a_known_id", |owner| {
+        let mut fixture = ProvenanceFixture(owner);
+        let owner = &mut fixture.0;
+        let bearer = provision(owner);
+        let app = gateway(owner);
+        owner.rt.handle().clone().block_on(async {
+            let (address, server) = start(app).await;
+            let journey = DocumentJourney::seed(owner, address, bearer).await;
+            journey.assert_pinned_root().await;
+            let known_id = json!(journey.memory);
+            tokio::task::block_in_place(|| {
+                assert_eq!(owner.admin.execute(
+                    "UPDATE private.memory_evidence SET recorded_version=$3 WHERE memory_id=$1 AND evidence_id=$2",
+                    &[&journey.memory, &journey.old.artifact, &journey.new.version.to_string()],
+                ).unwrap(), 1);
+            });
+            let response = journey.get_memory(&known_id).await;
+            journey.assert_no_derived_disclosure(&response, "known ID with wrong version");
+            assert_refusal(&response, &["NOT_FOUND"]);
+            journey.assert_neighbor_version().await;
+            tokio::task::block_in_place(|| {
+                assert_eq!(owner.admin.execute(
+                    "UPDATE private.memory_evidence SET recorded_version=$3 WHERE memory_id=$1 AND evidence_id=$2",
+                    &[&journey.memory, &journey.old.artifact, &journey.old.version.to_string()],
+                ).unwrap(), 1);
+            });
+            journey.assert_pinned_root().await;
+            server.abort();
+        });
+    });
 }
 
 #[test]
