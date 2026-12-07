@@ -1,7 +1,7 @@
 //! `adapters::jobs` — `ops.jobs` SKIP LOCKED claim, lease heartbeat, and terminal-state transitions (§31 Durable Jobs
 //!   / §61 SKIP LOCKED Claim SQL).
-//! Depends-on: crates=[async-trait, humaux-application, serde_json, sqlx]; services=[PostgreSQL(any) r=[ops.claim_derived_work] w=[ops.jobs] x=[ops.admit_distill_budget, ops.begin_call, ops.claim_derived_work, ops.claim_derived_work_v2, ops.distill_slots_all_bound, ops.finish_derived_work_v2, ops.renew_lease]]; env=[CARGO_MANIFEST_DIR]; modules=[adapters::derived_job_lease, adapters::distill_repo, adapters::postgres, application::consolidation_execution, application::contribution_execution, application::distill_execution]
-//! Called-by: [consolidation-worker::bootstrap, private-worker::bootstrap, tests]
+//! Depends-on: crates=[async-trait, humaux-application, serde_json, sqlx]; services=[PostgreSQL(any) r=[ops.claim_derived_work] w=[ops.jobs] x=[ops.admit_distill_budget, ops.begin_call, ops.claim_derived_work, ops.claim_derived_work_v2, ops.distill_slots_all_bound, ops.finish_derived_work_v2, ops.renew_lease]]; env=[CARGO_MANIFEST_DIR]; modules=[adapters::derived_job_lease, adapters::distill_repo, adapters::postgres, application::consolidation_execution, application::contribution_execution, application::distill_execution, application::scheduler]
+//! Called-by: [private-worker::bootstrap, tests]
 //! Invariants: [one tenant per call: each table-level function opens a transaction and sets humaux.tenant_id before
 //!   touching FORCE-RLS ops.jobs; claims use SKIP LOCKED with a lease; a PG error returns to the caller with no job
 //!   state change; distill claims go only through the four ADR-0058 owner definers, which filter by tenant and job
@@ -35,6 +35,7 @@ use humaux_application::consolidation_execution::{
     ConsolidationClaim, ConsolidationJobPort, DispatchConfig, JobOutcome,
 };
 use humaux_application::contribution_execution::{ContributionClaim, ContributionJobLease};
+use humaux_application::scheduler::GroundingRecheckQueue;
 use sqlx::Row;
 use sqlx::types::Uuid;
 use sqlx::types::time::OffsetDateTime;
@@ -421,54 +422,53 @@ pub async fn claim_derived_work_consolidation(
     Ok(claimed)
 }
 
-pub async fn dispatch_grounding_rechecks(
-    pool: &ConsolidationDbPool,
-    lease_owner: &str,
-    lease_seconds: f64,
-    limit: i64,
-) -> Result<(usize, usize), JobsError> {
-    let claimed = claim_derived_work_consolidation(
-        pool,
-        &[DerivedJobType::GroundingRecheck],
-        lease_owner,
-        lease_seconds,
-        limit,
-    )
-    .await?;
-    let mut deferred = 0;
-    for job in &claimed {
-        if defer_grounding_recheck(pool, &DerivedLease::of(job, lease_owner)).await? {
-            deferred += 1;
-        }
-    }
-    Ok((deferred, claimed.len() - deferred))
-}
+#[async_trait::async_trait]
+impl GroundingRecheckQueue for ConsolidationDbPool {
+    type Lease<'a> = DerivedLease<'a>;
+    type Error = JobsError;
 
-/// §11.10 keeps the debt open when the source version cannot be established.
-pub async fn defer_grounding_recheck(
-    pool: &ConsolidationDbPool,
-    lease: &DerivedLease<'_>,
-) -> Result<bool, JobsError> {
-    // dep: PostgreSQL(any) — opens a PostgreSQL transaction
-    let mut txn = pool.pool().begin().await?;
-    set_tenant_local(&mut txn, lease.tenant_id).await?;
-    let updated = sqlx::query(
-        "UPDATE ops.jobs
-         SET status = 'PENDING', lease_owner = NULL, lease_expires_at = NULL,
-             next_retry_at = clock_timestamp() + interval '1 day'
-         WHERE tenant_id = $1 AND job_id = $2 AND lease_owner = $3 AND attempt = $4
-           AND job_type = $5 AND status = 'PROCESSING'
-           AND lease_expires_at > clock_timestamp()",
-    )
-    .bind(lease.tenant_id)
-    .bind(lease.job_id)
-    .bind(lease.lease_owner)
-    .bind(lease.attempt)
-    .bind(DerivedJobType::GroundingRecheck.as_db_str())
-    .execute(&mut *txn)
-    .await?;
-    txn.commit().await?;
-    Ok(updated.rows_affected() == 1)
+    async fn claim_grounding_rechecks<'a>(
+        &'a self,
+        lease_owner: &'a str,
+        lease_seconds: f64,
+        limit: i64,
+    ) -> Result<Vec<Self::Lease<'a>>, JobsError> {
+        let claimed = claim_derived_work_consolidation(
+            self,
+            &[DerivedJobType::GroundingRecheck],
+            lease_owner,
+            lease_seconds,
+            limit,
+        )
+        .await?;
+        Ok(claimed
+            .iter()
+            .map(|job| DerivedLease::of(job, lease_owner))
+            .collect())
+    }
+
+    async fn defer_unresolved_recheck(&self, lease: &Self::Lease<'_>) -> Result<bool, JobsError> {
+        // dep: PostgreSQL(any) — opens a PostgreSQL transaction
+        let mut txn = self.pool().begin().await?;
+        set_tenant_local(&mut txn, lease.tenant_id).await?;
+        let updated = sqlx::query(
+            "UPDATE ops.jobs
+             SET status = 'PENDING', lease_owner = NULL, lease_expires_at = NULL,
+                 next_retry_at = clock_timestamp() + interval '1 day'
+             WHERE tenant_id = $1 AND job_id = $2 AND lease_owner = $3 AND attempt = $4
+               AND job_type = $5 AND status = 'PROCESSING'
+               AND lease_expires_at > clock_timestamp()",
+        )
+        .bind(lease.tenant_id)
+        .bind(lease.job_id)
+        .bind(lease.lease_owner)
+        .bind(lease.attempt)
+        .bind(DerivedJobType::GroundingRecheck.as_db_str())
+        .execute(&mut *txn)
+        .await?;
+        txn.commit().await?;
+        Ok(updated.rows_affected() == 1)
+    }
 }
 
 /// The cap of [`retry_backoff_seconds`]. ADR-0058: `ops.claim_derived_work_v2`'s T6 re-queue

@@ -1,7 +1,7 @@
 //! `adapters::tests::jobs_claim` — T3.5 integration test — `jobs` (§31/§61) against a real Postgres.
-//! Depends-on: crates=[humaux-adapters, humaux-testkit, postgres, sqlx, tokio]; services=[PostgreSQL(any)
+//! Depends-on: crates=[humaux-adapters, humaux-application, humaux-testkit, postgres, sqlx, tokio]; services=[PostgreSQL(any)
 //!   r=[ops.claim_derived_work] w=[control.tenants, ops.jobs], PostgreSQL(role_consolidation_worker),
-//!   PostgreSQL(role_gateway), PostgreSQL(role_private_worker)]; env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::jobs, adapters::postgres,
+//!   PostgreSQL(role_gateway), PostgreSQL(role_private_worker)]; env=[HUMAUX_TEST_PG_DSN]; modules=[adapters::jobs, adapters::postgres, application::scheduler,
 //!   humaux-testkit]
 //! Called-by: [cargo-test]
 //! Invariants: [runs on the real ops.jobs with rows scoped to a throwaway tenant; SKIP LOCKED claims never hand one
@@ -20,6 +20,7 @@ use std::sync::Mutex;
 
 use humaux_adapters::jobs::{self, FailInput, JobStatus};
 use humaux_adapters::postgres::{ConsolidationDbPool, PrivateWorkerDbPool, RuntimeDbPool};
+use humaux_application::scheduler::GroundingRecheckQueue;
 use humaux_testkit::{DbFixtureSkipReason, DbIntegrationFixture, run_db_fixture};
 use postgres::{Client, NoTls};
 use sqlx::types::Uuid;
@@ -229,12 +230,13 @@ fn d07_claim_is_exclusive_and_uses_its_own_settlement() {
                     .expect("consolidation must not complete grounding work")
                 );
                 assert!(
-                    jobs::defer_grounding_recheck(pool, &lease)
+                    pool.defer_unresolved_recheck(&lease)
                         .await
                         .expect("release the winning lease")
                 );
                 assert!(
-                    !jobs::defer_grounding_recheck(pool, &lease)
+                    !pool
+                        .defer_unresolved_recheck(&lease)
                         .await
                         .expect("duplicate release")
                 );
@@ -282,7 +284,7 @@ fn d07_expired_attempt_and_wrong_tenant_cannot_settle_reclaimed_work() {
             let defer = |lease| {
                 handle
                     .rt
-                    .block_on(jobs::defer_grounding_recheck(pool, lease))
+                    .block_on(pool.defer_unresolved_recheck(lease))
                     .expect("grounding deferral")
             };
             handle

@@ -1,6 +1,6 @@
 //! `application::scheduler` — Tenant Fair Scheduler 三层限流骨架 + cost 模型（§32.0）。
 //! Depends-on: crates=[async-trait, humaux-domain, uuid]; services=[]; env=[]; modules=[domain::error]
-//! Called-by: [application::partition_retention, maintenance::bootstrap, maintenance::retention, maintenance::serve, tests]
+//! Called-by: [adapters::jobs, application::partition_retention, consolidation-worker::bootstrap, maintenance::bootstrap, maintenance::retention, maintenance::serve, tests]
 //! Invariants: []
 //! Spec: §32.0; §78.1
 //!
@@ -19,6 +19,42 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Backup evidence published to the maintenance scheduler.
 pub use crate::knowledge_backup::{DrEvidence, MeasuredBudget};
+
+#[async_trait::async_trait]
+pub trait GroundingRecheckQueue: Sync {
+    type Lease<'a>: Send + Sync
+    where
+        Self: 'a;
+    type Error;
+
+    async fn claim_grounding_rechecks<'a>(
+        &'a self,
+        lease_owner: &'a str,
+        lease_seconds: f64,
+        limit: i64,
+    ) -> Result<Vec<Self::Lease<'a>>, Self::Error>;
+
+    async fn defer_unresolved_recheck(&self, lease: &Self::Lease<'_>) -> Result<bool, Self::Error>;
+}
+
+/// §11.10 retains the debt until an authoritative source can be resolved.
+pub async fn dispatch_grounding_rechecks<Q: GroundingRecheckQueue>(
+    queue: &Q,
+    lease_owner: &str,
+    lease_seconds: f64,
+    limit: i64,
+) -> Result<(usize, usize), Q::Error> {
+    let leases = queue
+        .claim_grounding_rechecks(lease_owner, lease_seconds, limit)
+        .await?;
+    let mut deferred = 0;
+    for lease in &leases {
+        if queue.defer_unresolved_recheck(lease).await? {
+            deferred += 1;
+        }
+    }
+    Ok((deferred, leases.len() - deferred))
+}
 
 /// §32.0 每类 Job 的 estimated cost 四项。字段顺序与 spec 代码块一致。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
