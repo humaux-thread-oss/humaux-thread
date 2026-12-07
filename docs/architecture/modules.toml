@@ -1001,6 +1001,7 @@ owned_tables = [
 may_depend_on = [
   "contract_kernel",
   "data_rights",
+  "identity_access",
   "knowledge_lifecycle",
   "provider_execution",
 ]
