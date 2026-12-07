@@ -1,7 +1,7 @@
 //! `application::document_read` — Declares the authorized fixed-version read port for canonical document text.
 //! Depends-on: crates=[async-trait, humaux-domain, uuid]; services=[]; env=[];
 //!   modules=[domain::error, domain::evidence, domain::identity]
-//! Called-by: [adapters::document_repo, gateway::bootstrap, gateway::mcp_application]
+//! Called-by: [adapters::document_repo, gateway::bootstrap]
 //! Invariants: [the caller supplies admitted authorization and a fixed receipt ID]
 //! Spec: Baseline §8.3.1; ADR-0115; ADR-0139
 

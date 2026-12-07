@@ -93,7 +93,6 @@ use humaux_application::billing::BillingWebhookInbox;
 use humaux_application::confirm::{
     ConfirmationMint as MintCommand, ConfirmationMintPort, ConfirmationNotePort,
 };
-use humaux_application::document_read::DocumentVersionReadPort;
 use humaux_application::independent_audit::{AuditIdentity, IndependentAuditStore};
 use humaux_application::read_quota::{QuotaPolicyFacts, ReadQuotaStore, ReservationLease};
 use humaux_application::retrieval_embedding_port::RetrievalEmbeddingPort;
@@ -2626,7 +2625,6 @@ pub(crate) struct McpWiring {
     pub(crate) confirmation_notes: Arc<dyn ConfirmationNotePort>,
     pub(crate) context_recall_reads: ContextRecallReadWiring,
     pub(crate) continuity: ContinuityFactory,
-    pub(crate) document_reader: Arc<dyn DocumentVersionReadPort>,
 }
 
 impl McpWiring {
@@ -2636,7 +2634,6 @@ impl McpWiring {
             note_store: NoteStoreFactory(Arc::clone(&runtime_pool)),
             confirmation_notes: confirmation_note_port(Arc::clone(&runtime_pool)),
             context_recall_reads: ContextRecallReadWiring::new(Arc::clone(&runtime_pool)),
-            document_reader: runtime_pool.clone(),
             continuity: ContinuityFactory(runtime_pool, &ContinuityFactories::POSTGRES),
         }
     }
@@ -3050,6 +3047,12 @@ impl ContextRecallReadWiring {
     }
 
     pub fn materialized_reads(&self) -> &(impl MemoryGetReadPort + MemoryEnumerationReadPort) {
+        self.pool.as_ref()
+    }
+
+    pub(crate) fn document_reader(
+        &self,
+    ) -> &dyn humaux_application::document_read::DocumentVersionReadPort {
         self.pool.as_ref()
     }
 
