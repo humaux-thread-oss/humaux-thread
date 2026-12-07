@@ -1,9 +1,10 @@
 //! `gateway::tests::recall_provenance` — D11 Recall through real MCP credentials and PostgreSQL text originals.
 //! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain,
 //!   humaux-infra-cell, humaux-projection, humaux-protocol, humaux-testkit, serde_json, sha2, tokio, uuid];
-//!   services=[HTTP(gateway), PostgreSQL(owner) r=[private.evidence_edges, private.evidence_objects, private.memory_evidence, private.observations, private.processing_runs]
-//!   w=[control.api_keys, control.private_reasoning_domains, private.evidence_edges, private.evidence_objects, private.events,
-//!   private.memory_evidence, private.observations, private.processing_runs, projection.stream_checkpoints, projection.tenant_placements], PostgreSQL(role_gateway),
+//!   services=[HTTP(gateway), PostgreSQL(owner) r=[ops.commit_seq_seq, private.evidence_edges, private.evidence_objects, private.memory_evidence, private.observations, private.processing_runs]
+//!   w=[control.api_keys, control.private_reasoning_domains, ops.outbox, private.artifacts, private.document_extractions,
+//!   private.document_nodes, private.document_receipts, private.document_versions, private.evidence_edges, private.evidence_objects, private.events,
+//!   private.memory_evidence, private.observations, private.processing_runs, private.subjects, projection.stream_checkpoints, projection.stream_log, projection.tenant_placements], PostgreSQL(role_gateway),
 //!   PostgreSQL(role_maintenance)]; env=[]; modules=[adapters::forget_repo, adapters::postgres, adapters::retrieve,
 //!   adapters::tests::support::operation_receipt_fixture, application::retrieval_embedding_port, contracts::retrieval_config,
 //!   domain::context, domain::dataclass, domain::error, domain::identity, domain::ids, gateway::bootstrap, gateway::context,
@@ -13,7 +14,7 @@
 //! Called-by: [cargo-test]
 //! Invariants: [strict Recall runs over real gateway and maintenance roles with no serving version;
 //!   each original is identified by its own write receipt and re-read under the caller's current authorization]
-//! Spec: ADR-0134; ADR-0092 D-A; CORE D11
+//! Spec: ADR-0134; ADR-0092 D-A; CORE D11; Baseline §8.3.1; ADR-0115
 
 use humaux_gateway::limiter::RatePolicy;
 use std::{collections::BTreeMap, net::SocketAddr, sync::Arc, time::Duration};
@@ -440,7 +441,7 @@ fn assert_document_read(
     document: Uuid,
     version: &DocumentVersionFixture,
     text: &str,
-) -> Value {
+) {
     let value = ok_content(response, ToolName::Artifact);
     assert_eq!(
         value,
@@ -454,7 +455,6 @@ fn assert_document_read(
             "original_retained": false,
         })
     );
-    value
 }
 
 fn change_document_fixture_block(owner: &mut Handle, extraction: Uuid, body: &str) {
@@ -496,7 +496,7 @@ fn m17_artifact_get_reads_fixed_versions_with_live_authorization() {
                 let other_bearer = &other_credential.bearer;
                 let first_text = "e\u{301}\r\n📎 first";
                 let value = get_artifact(address, bearer, first.artifact).await;
-                let before = assert_document_read(&value, document, &first, first_text);
+                assert_document_read(&value, document, &first, first_text);
                 let second = tokio::task::block_in_place(|| {
                     seed_document_version(owner, document, 2, &["new version"])
                 });
@@ -504,10 +504,7 @@ fn m17_artifact_get_reads_fixed_versions_with_live_authorization() {
                 assert_document_read(&value, document, &second, "new version");
                 assert_ne!(first.version, second.version);
                 let value = get_artifact(address, bearer, first.artifact).await;
-                assert_eq!(
-                    assert_document_read(&value, document, &first, first_text),
-                    before
-                );
+                assert_document_read(&value, document, &first, first_text);
                 let value = get_artifact(address, other_bearer, unrelated.artifact).await;
                 assert_document_read(
                     &value,
@@ -542,10 +539,7 @@ fn m17_artifact_get_reads_fixed_versions_with_live_authorization() {
                     change_document_fixture_block(owner, first.extraction, "📎 first")
                 });
                 let value = get_artifact(address, bearer, first.artifact).await;
-                assert_eq!(
-                    assert_document_read(&value, document, &first, first_text),
-                    before
-                );
+                assert_document_read(&value, document, &first, first_text);
 
                 let stream = StreamKey::new(
                     TenantId(owner.tenant_id),

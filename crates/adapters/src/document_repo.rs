@@ -1,3 +1,11 @@
+//! `adapters::document_repo` — Reads canonical text for one authorized document receipt.
+//! Depends-on: crates=[humaux-domain, sqlx]; services=[PostgreSQL(role_gateway) r=[private.document_extractions,
+//!   private.document_nodes, private.document_versions, private.evidence_objects]]; env=[];
+//!   modules=[adapters::confirm_token_repo, adapters::postgres, domain::error, domain::evidence, domain::identity]
+//! Called-by: []
+//! Invariants: [receipt identity selects a fixed version, and only text that matches the persisted digest leaves the reader]
+//! Spec: Baseline §8.3.1; ADR-0115
+
 use humaux_domain::{
     error::ErrorCode,
     evidence::{EvidencePayloadSha256, payload_sha256},
@@ -22,6 +30,7 @@ impl RuntimeDbPool {
         receipt_id: Uuid,
         byte_budget: i64,
     ) -> Result<DocumentVersionText, ErrorCode> {
+        // dep: PostgreSQL(role_gateway) — binds the caller's current scope before reading canonical blocks.
         let mut transaction = self
             .pool()
             .begin()

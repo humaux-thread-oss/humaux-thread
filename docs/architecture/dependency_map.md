@@ -10034,6 +10034,7 @@ read by:
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::memory_get_frontier`
 - (no process): `gateway::tests::read_decoupling`
+- (no process): `gateway::tests::recall_provenance`
 - (no process): `gateway::tests::semantic_recall_wiring`
 - (no process): `maintenance::tests::onboarding`
 - (no process): `maintenance::tests::retention`
@@ -10780,6 +10781,7 @@ written by:
 - (no process): `consolidation-worker::tests::run_once_e2e`
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::read_decoupling`
+- (no process): `gateway::tests::recall_provenance`
 - (no process): `gateway::tests::semantic_recall_wiring`
 - (no process): `maintenance::tests::drill`
 - (no process): `maintenance::tests::knowledge_export`
@@ -11333,6 +11335,7 @@ written by:
 - (no process): `adapters::tests::recall_envelope_g23`
 - (no process): `adapters::tests::retrieve_read_your_writes`
 - (no process): `gateway::tests::mcp_forget`
+- (no process): `gateway::tests::recall_provenance`
 
 executed by:
 
@@ -11852,6 +11855,41 @@ executed by:
 - process(humaux-private-worker): `adapters::distill_repo`
 - process(humaux-retrieval-worker): `adapters::distill_repo`
 
+### `private.document_extractions`
+read by:
+- (no process): `adapters::document_repo`
+
+written by:
+- (no process): `gateway::tests::recall_provenance`
+
+executed by:
+
+### `private.document_nodes`
+read by:
+- (no process): `adapters::document_repo`
+
+written by:
+- (no process): `gateway::tests::recall_provenance`
+
+executed by:
+
+### `private.document_receipts`
+read by:
+
+written by:
+- (no process): `gateway::tests::recall_provenance`
+
+executed by:
+
+### `private.document_versions`
+read by:
+- (no process): `adapters::document_repo`
+
+written by:
+- (no process): `gateway::tests::recall_provenance`
+
+executed by:
+
 ### `private.enqueue_contribution_execution`
 read by:
 
@@ -12104,6 +12142,7 @@ executed by:
 read by:
 - (no process): `adapters::context_repo::g8031_snapshot_tests`
 - (no process): `adapters::contribution_repo`
+- (no process): `adapters::document_repo`
 - (no process): `adapters::tests::contribution_execution_disclosure_sources_0131`
 - (no process): `adapters::tests::evidence_sources_dedupe`
 - (no process): `adapters::tests::evidence_task_runs`
@@ -14053,6 +14092,7 @@ written by:
 - (no process): `consolidation-worker::tests::consolidation_hop_e2e`
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::oauth_flow`
+- (no process): `gateway::tests::recall_provenance`
 - (no process): `gateway::tests::semantic_recall_wiring`
 - (no process): `private-worker::tests::distill_hop_e2e`
 - process(cargo-xtask): `adapters::subject_repo`
@@ -14644,6 +14684,7 @@ written by:
 - (no process): `gateway::tests::mcp_gateway`
 - (no process): `gateway::tests::memory_get_frontier`
 - (no process): `gateway::tests::read_decoupling`
+- (no process): `gateway::tests::recall_provenance`
 - (no process): `gateway::tests::semantic_recall_wiring`
 - (no process): `maintenance::tests::onboarding`
 - (no process): `maintenance::tests::serve`
@@ -15924,6 +15965,7 @@ executed by:
 - `adapters::context_repo::g8031_snapshot_tests`
 - `adapters::coord_task_repo`
 - `adapters::coord_tree_repo`
+- `adapters::document_repo`
 - `adapters::entitlement_repo`
 - `adapters::grep_repo`
 - `adapters::maintenance_repo`
@@ -16604,6 +16646,7 @@ modules naming it:
 - `adapters::disclosure`
 - `adapters::distill_reasoner`
 - `adapters::distill_repo`
+- `adapters::document_repo`
 - `adapters::egress_policy`
 - `adapters::email::outbox`
 - `adapters::entitlement_repo`
@@ -16783,6 +16826,7 @@ modules naming it:
 - `adapters::disclosure`
 - `adapters::distill_reasoner`
 - `adapters::distill_repo`
+- `adapters::document_repo`
 - `adapters::egress_policy`
 - `adapters::entitlement_repo`
 - `adapters::evidence_repo`
