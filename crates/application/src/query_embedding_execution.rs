@@ -1,8 +1,10 @@
 //! `application::query_embedding_execution` — registered query embedding execution.
 //! Depends-on: crates=[async-trait, humaux-domain, tokio, uuid]; services=[]; env=[]; modules=[domain::error, domain::identity]
-//! Called-by: [adapters::retrieval_embedding_rpc, retrieval-provider::adapters, retrieval-worker::rpc]
+//! Called-by: [adapters::retrieval_embedding_rpc, retrieval-provider::adapters, retrieval-worker::rpc, tests]
 //! Invariants: [replay/busy never dispatch; claim and completion transactions belong to the adapter]
 //! Spec: ADR-0012; ADR-0130 D2/D7
+
+use std::time::SystemTime;
 
 use async_trait::async_trait;
 use humaux_domain::error::ErrorCode;
@@ -22,6 +24,7 @@ pub struct ClaimedRegistration {
     pub logical_call_id: Uuid,
     pub attempt_no: i32,
     pub profile_fingerprint: String,
+    pub expires_at: SystemTime,
 }
 
 /// A previously completed call's stored outcome, replayed verbatim on a duplicate `call_id`
@@ -228,6 +231,7 @@ mod tests {
                 logical_call_id: Uuid::nil(),
                 attempt_no: 1,
                 profile_fingerprint: "profile".into(),
+                expires_at: SystemTime::now(),
             };
             let calls = Calls(
                 Mutex::new(Some(ClaimOutcome::Claimed(registration))),

@@ -244,8 +244,8 @@ async fn query_embedding_handler<C, P>(
     Json(wire): Json<QueryEmbeddingRpcRequest>,
 ) -> Response
 where
-    C: QueryEmbeddingCalls<Error: std::fmt::Display>,
-    P: WorkerQueryEmbeddingProvider<SealedRetrievalQuery> + ?Sized,
+    C: QueryEmbeddingCalls<Error: std::fmt::Display> + 'static,
+    P: WorkerQueryEmbeddingProvider<SealedRetrievalQuery> + ?Sized + 'static,
 {
     if wire.schema_version != SCHEMA_VERSION {
         return (
@@ -254,7 +254,17 @@ where
         )
             .into_response();
     }
-    match execute(&state, wire).await {
+    // An expiring gateway connection must not interrupt a claimed call's ledger close.
+    let call_id = wire.call_id;
+    let outcome = tokio::spawn(async move { execute(&state, wire).await }).await;
+    let outcome = match outcome {
+        Ok(result) => result,
+        Err(error) => {
+            tracing::error!(%call_id, %error, "retrieval embedding execution stopped");
+            Ok(unavailable_envelope(call_id, ErrorCode::Internal.as_str()))
+        }
+    };
+    match outcome {
         Ok(envelope) => (StatusCode::OK, Json(envelope)).into_response(),
         Err(WorkerRpcError::NotFound) => StatusCode::NOT_FOUND.into_response(),
         Err(WorkerRpcError::QueryMismatch) => StatusCode::CONFLICT.into_response(),

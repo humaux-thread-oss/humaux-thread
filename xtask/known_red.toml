@@ -304,16 +304,6 @@ owner = "M11"
 reason = "existing provider identity; provider owner"
 
 [[magic_literals]]
-id = "crates/retrieval-provider/src/adapters.rs::dashscope#2"
-owner = "M11"
-reason = "existing provider identity; provider owner"
-
-[[magic_literals]]
-id = "crates/retrieval-provider/src/adapters.rs::dashscope#3"
-owner = "M11"
-reason = "existing provider identity; provider owner"
-
-[[magic_literals]]
 id = "crates/retrieval-provider/src/metrics.rs::dashscope#1"
 owner = "M11"
 reason = "closed provider metric label (§53.2); provider owner"

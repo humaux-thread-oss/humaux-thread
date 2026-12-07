@@ -1,6 +1,6 @@
 //! `adapters::retrieval_query_reservation` — Owner commands for private retrieval-query provenance.
 //! Depends-on: crates=[humaux-domain, humaux-local-secret-scan, serde_json, sqlx];
-//!   services=[PostgreSQL(any) w=[private.retrieval_query_sources], PostgreSQL(role_maintenance),
+//!   services=[PostgreSQL(any) r=[control.retrieval_provider_routes] w=[private.retrieval_query_sources], PostgreSQL(role_maintenance),
 //!   PostgreSQL(role_retrieval_worker)]; env=[]; modules=[adapters::disclosure,
 //!   adapters::postgres, domain::dataclass, domain::egress, domain::identity, domain::ids, humaux-local-secret-scan]
 //! Called-by: [adapters::retrieval_query_source, retrieval-provider::adapters, tests]
@@ -8,13 +8,15 @@
 //!   source insertion and disclosure attachment share one PostgreSQL transaction; revocation is one-way]
 //! Spec: none
 
+use std::time::SystemTime;
+
 use sqlx::Row;
 use sqlx::types::Uuid;
 
 use humaux_domain::dataclass::DataClass;
 use humaux_domain::egress::{AuthorizedEgressPayload, EgressPermit, PrivateDataPurpose};
 use humaux_domain::identity::AuthorizationScope;
-use humaux_domain::ids::WorkspaceId;
+use humaux_domain::ids::{TenantId, WorkspaceId};
 use humaux_local_secret_scan::SealedRetrievalQuery;
 
 use crate::disclosure::{self, DisclosureError, DisclosureScope};
@@ -116,6 +118,7 @@ pub struct RetrievalQueryCallContext<'a> {
     request_id: Uuid,
     logical_call_id: Uuid,
     attempt_no: i32,
+    deadline: Option<SystemTime>,
 }
 
 impl<'a> RetrievalQueryCallContext<'a> {
@@ -146,7 +149,17 @@ impl<'a> RetrievalQueryCallContext<'a> {
             request_id,
             logical_call_id,
             attempt_no,
+            deadline: None,
         })
+    }
+
+    pub fn with_deadline(mut self, deadline: SystemTime) -> Self {
+        self.deadline = Some(deadline);
+        self
+    }
+
+    pub const fn deadline(&self) -> Option<SystemTime> {
+        self.deadline
     }
 
     pub fn authorization(&self) -> &AuthorizationScope {
@@ -174,6 +187,61 @@ impl<'a> RetrievalQueryCallContext<'a> {
 pub struct RetrievalQueryDisclosureReservation {
     pub query_source_ids: Vec<Uuid>,
     pub disclosure_id: Uuid,
+}
+
+pub struct EmbeddingRouteRow {
+    pub route_id: Uuid,
+    pub tenant_id: Option<Uuid>,
+    pub region: Option<String>,
+    pub provider: String,
+    pub model: String,
+    pub dimension: i32,
+    pub priority: i32,
+    pub enabled: bool,
+    pub effective_from: SystemTime,
+    pub effective_to: Option<SystemTime>,
+}
+
+pub async fn embedding_routes(
+    pool: &RetrievalWorkerDbPool,
+    tenant: TenantId,
+    region: &str,
+) -> Result<Vec<EmbeddingRouteRow>, sqlx::Error> {
+    // dep: PostgreSQL(role_retrieval_worker) — RLS-scoped route lookup for the registered query.
+    let mut txn = pool.pool().begin().await?;
+    sqlx::query("SELECT set_config('humaux.tenant_id', $1, true)")
+        .bind(tenant.0.to_string())
+        .execute(&mut *txn)
+        .await?;
+    let rows = sqlx::query(
+        "SELECT route_id, tenant_id, region, embedding_provider_id, embedding_model_id, \
+                embedding_dimension, priority, enabled, effective_from, effective_to \
+         FROM control.retrieval_provider_routes \
+         WHERE purpose='RETRIEVAL_EMBEDDING' AND (region IS NULL OR region=$1)",
+    )
+    .bind(region)
+    .try_map(|row: sqlx::postgres::PgRow| {
+        Ok(EmbeddingRouteRow {
+            route_id: row.try_get("route_id")?,
+            tenant_id: row.try_get("tenant_id")?,
+            region: row.try_get("region")?,
+            provider: row.try_get("embedding_provider_id")?,
+            model: row.try_get("embedding_model_id")?,
+            dimension: row.try_get("embedding_dimension")?,
+            priority: row.try_get("priority")?,
+            enabled: row.try_get("enabled")?,
+            effective_from: row
+                .try_get::<sqlx::types::time::OffsetDateTime, _>("effective_from")?
+                .into(),
+            effective_to: row
+                .try_get::<Option<sqlx::types::time::OffsetDateTime>, _>("effective_to")?
+                .map(Into::into),
+        })
+    })
+    .fetch_all(&mut *txn)
+    .await?;
+    txn.commit().await?;
+    Ok(rows)
 }
 
 pub(crate) async fn set_authorization_local(

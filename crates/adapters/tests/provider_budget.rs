@@ -28,9 +28,10 @@ use humaux_adapters::{
     model_call_ledger::{self, FinalizeCall, ModelCallOutcome, ReserveCall},
     postgres::{MaintenanceDbPool, RetrievalWorkerDbPool},
     provider_budget::{
-        ProviderBudgetRequest, ProviderBudgetReservationStatus,
-        finalize_and_settle_provider_budget, mark_provider_budget_dispatched,
-        reap_expired_provider_budgets, reserve_provider_budget, settle_provider_budget,
+        ProviderBudgetAdmission, ProviderBudgetRequest, ProviderBudgetReservationStatus,
+        admit_provider_budget, finalize_and_settle_provider_budget,
+        mark_provider_budget_dispatched, reap_expired_provider_budgets, reserve_provider_budget,
+        settle_provider_budget,
     },
 };
 use humaux_domain::{
@@ -824,6 +825,68 @@ fn assert_q07_budget_rows(
         assert_eq!(row.get::<_, Option<&str>>(3), budget);
         assert_eq!(row.get::<_, bool>(4), dispatched);
     }
+}
+
+#[test]
+fn q07_hard_capacity_overrides_retry_hint_and_legacy_reserve_still_denies() {
+    run_db_fixture::<Fixture, _>(
+        "q07_hard_capacity_overrides_retry_hint_and_legacy_reserve_still_denies",
+        |mut handle| {
+            let limits = handle.admin.query(
+                "SELECT limit_id FROM control.retrieval_provider_admission_limits WHERE provider_id=$1 ORDER BY limit_id",
+                &[&handle.provider_id],
+            ).expect("fixture has four sorted limits");
+            assert_eq!(limits.len(), 4);
+            let first: Uuid = limits[0].get(0);
+            let last: Uuid = limits[3].get(0);
+            handle
+                .admin
+                .execute(
+                    "UPDATE control.retrieval_provider_admission_limits SET tpm_limit=100,\
+                 rpm_limit=CASE WHEN limit_id=$2 THEN 1 ELSE 10 END WHERE provider_id=$1",
+                    &[&handle.provider_id, &first],
+                )
+                .expect("only the first locked tier can be temporarily full");
+            let tenant = handle.tenant_id;
+            let region = handle.region.clone();
+            let (existing_id, existing) = reserve_test_budget(&handle, tenant, &region, 7);
+            let call = reserve_test_ledger(&handle, tenant);
+            let set_capacity = |handle: &mut Handle, tokens: i64| {
+                handle.admin.execute(
+                    "UPDATE control.retrieval_provider_admission_limits SET tpm_limit=$2 WHERE limit_id=$1",
+                    &[&last, &tokens],
+                ).expect("set capacity for the last locked tier");
+            };
+            let admit = |handle: &Handle| {
+                handle.rt.block_on(admit_provider_budget(
+                    &handle.retrieval,
+                    &request(handle, call, Duration::from_secs(30)),
+                ))
+            };
+            set_capacity(&mut handle, 6);
+            assert_eq!(admit(&handle), Err(ErrorCode::CostBudgetExceeded));
+            set_capacity(&mut handle, 100);
+            assert!(
+                matches!(admit(&handle), Ok(ProviderBudgetAdmission::Wait(delay)) if !delay.is_zero() && delay <= Duration::from_secs(60))
+            );
+            assert_eq!(
+                handle.rt.block_on(reserve_provider_budget(
+                    &handle.retrieval,
+                    &request(&handle, call, Duration::from_secs(30)),
+                )),
+                Err(ErrorCode::CostBudgetExceeded)
+            );
+            release_undispatched(tenant, &mut handle, existing_id, existing.reservation_id);
+            let Ok(ProviderBudgetAdmission::Reserved(resumed)) = admit(&handle) else {
+                panic!("same ledger must be admitted when temporary pressure lifts");
+            };
+            assert_eq!(
+                admit(&handle),
+                Ok(ProviderBudgetAdmission::Reserved(resumed))
+            );
+            release_undispatched(tenant, &mut handle, call, resumed.reservation_id);
+        },
+    );
 }
 
 fn cross_region_scope(handle: &mut Handle, tenant_b: Uuid) {

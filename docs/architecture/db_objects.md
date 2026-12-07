@@ -5712,9 +5712,11 @@ foreign keys (outgoing):
 - fk: tenant_id -> control.tenants (NULL)
 
 read by:
+- process(humaux-retrieval-worker): `adapters::retrieval_query_reservation`
 
 written by:
 - (no process): `retrieval-provider::tests::router_rls_integration`
+- process(humaux-retrieval-worker): `retrieval-provider::adapters`
 
 executed by:
 
@@ -10454,6 +10456,7 @@ read by:
 - (no process): `gateway::tests::recall_embedding_cache`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-retrieval-worker): `retrieval-provider::adapters`
 
 written by:
 - (no process): `gateway::tests::semantic_recall_wiring`
@@ -10507,6 +10510,7 @@ read by:
 written by:
 - (no process): `adapters::tests::provider_budget`
 - (no process): `maintenance::tests::serve`
+- process(humaux-retrieval-worker): `retrieval-provider::adapters`
 
 executed by:
 
@@ -10558,6 +10562,7 @@ written by:
 - (no process): `maintenance::tests::partitions`
 - (no process): `maintenance::tests::retention`
 - (no process): `maintenance::tests::serve`
+- process(humaux-retrieval-worker): `retrieval-provider::adapters`
 
 executed by:
 

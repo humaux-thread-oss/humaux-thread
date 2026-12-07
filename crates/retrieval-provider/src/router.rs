@@ -1,7 +1,7 @@
 //! `retrieval-provider::router` — §19 Provider Route resolution (T7.2).
 //! Depends-on: crates=[humaux-domain, uuid]; services=[]; env=[]; modules=[domain::ids, retrieval-provider::contract,
 //!   retrieval-provider::failover]
-//! Called-by: [tests]
+//! Called-by: [retrieval-provider::adapters, tests]
 //! Invariants: []
 //! Spec: §19; §3; §78.3
 
@@ -229,6 +229,37 @@ pub fn resolve(
             attempted: candidates.len(),
         }),
     }
+}
+
+pub(crate) fn resolve_configured_embedding(
+    mut candidates: Vec<RouteCandidate>,
+    query: &RouteQuery,
+    provider: &str,
+    model: &str,
+    dimension: u32,
+) -> Result<ResolvedRoute, NoRoute> {
+    let configured = ProjectionRef {
+        provider_id: provider.to_owned(),
+        model_id: model.to_owned(),
+        dimension,
+    };
+    // Existing deployments can have a configured route without a control-plane row.
+    candidates.push(RouteCandidate {
+        route_id: Uuid::nil(),
+        tenant_id: None,
+        region: None,
+        purpose: RoutePurpose::Embedding,
+        embedding_provider_id: Some(configured.provider_id.clone()),
+        embedding_model_id: Some(configured.model_id.clone()),
+        embedding_dimension: Some(configured.dimension),
+        rerank_provider_id: None,
+        rerank_model_id: None,
+        priority: i32::MIN,
+        enabled: true,
+        effective_from: SystemTime::UNIX_EPOCH,
+        effective_to: None,
+    });
+    resolve(&candidates, query, Some(&configured), &|_| Ok(()))
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 //! `retrieval-provider::admission` — §19 Provider Admission Controller, §19.2 Provider Budget, §19 Provider Tenant
 //!   Fairness (T7.3).
-//! Depends-on: crates=[humaux-domain]; services=[]; env=[]; modules=[domain::egress, domain::error, domain::ids]
+//! Depends-on: crates=[humaux-domain, tokio]; services=[]; env=[]; modules=[domain::egress, domain::error, domain::ids]
 //! Called-by: [retrieval-provider::adapters, retrieval-provider::health, retrieval-provider::metrics, tests]
 //! Invariants: []
 //! Spec: §19; §19.2; §32.0; §78.1
@@ -24,10 +24,12 @@
 //! name, or a backoff duration default — every threshold is a caller-supplied field.
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use humaux_domain::error::ErrorCode;
 use humaux_domain::ids::TenantId;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
 
 // =============================================================================
 // §19 Admission Controller: request/decision types
@@ -348,11 +350,6 @@ struct QueueItem<T> {
 /// `weight_does_not_affect_completeness_or_isolation` for the frozen guarantee (§19 SaaS "不
 /// 得影响...exact enumeration correctness...authorization").
 ///
-/// ponytail: `order`/`queues`/`deficits`/`quanta`/`burst_caps` never drop a tenant once seen,
-/// so both per-call scan cost and memory grow with tenants-ever-seen rather than
-/// tenants-currently-active — same ceiling `application::scheduler::TenantFairQueue` already
-/// carries. Upgrade path: drop a tenant's entries from all five maps/`order` when its queue
-/// drains, once a long-lived process on this Plane's path makes tenant churn measurable.
 pub struct TenantFairQueue<T> {
     default_quantum: u64,
     quanta: HashMap<TenantId, u64>,
@@ -459,6 +456,80 @@ impl<T> TenantFairQueue<T> {
         }
         None
     }
+
+    fn forget_if_empty(&mut self, tenant: TenantId) {
+        if self.queues.get(&tenant).is_some_and(VecDeque::is_empty) {
+            self.queues.remove(&tenant);
+            self.order.retain(|active| *active != tenant);
+            self.deficits.remove(&tenant);
+            self.quanta.remove(&tenant);
+            self.burst_caps.remove(&tenant);
+        }
+    }
+}
+
+type EmbeddingTurn = oneshot::Sender<OwnedSemaphorePermit>;
+
+pub(crate) struct EmbeddingAdmissionTurns {
+    ready: Mutex<TenantFairQueue<EmbeddingTurn>>,
+    slot: Arc<Semaphore>,
+}
+
+impl EmbeddingAdmissionTurns {
+    pub(crate) fn new() -> Self {
+        Self {
+            ready: Mutex::new(TenantFairQueue::new(1)),
+            slot: Arc::new(Semaphore::new(1)),
+        }
+    }
+
+    pub(crate) async fn acquire(
+        &self,
+        tenant: TenantId,
+        cost: u64,
+        remaining: Duration,
+    ) -> Result<OwnedSemaphorePermit, ErrorCode> {
+        let (send, mut receive) = oneshot::channel();
+        self.ready
+            .lock()
+            .expect("embedding admission queue")
+            .push(tenant, send, cost, None, None);
+        let result = tokio::time::timeout(remaining, async {
+            loop {
+                tokio::select! {
+                    biased;
+                    turn = &mut receive => return turn.expect("embedding admission turn"),
+                    turn = self.slot.clone().acquire_owned() => {
+                        self.pass_turn(turn.expect("embedding admission slot"));
+                    }
+                }
+            }
+        })
+        .await;
+        drop(receive);
+        if result.is_err() {
+            let mut ready = self.ready.lock().expect("embedding admission queue");
+            if let Some(queue) = ready.queues.get_mut(&tenant) {
+                queue.retain(|ticket| !ticket.item.is_closed());
+            }
+            ready.forget_if_empty(tenant);
+        }
+        result.map_err(|_| ErrorCode::CostBudgetExceeded)
+    }
+
+    fn pass_turn(&self, mut turn: OwnedSemaphorePermit) {
+        let mut ready = self.ready.lock().expect("embedding admission queue");
+        while !ready.order.is_empty() {
+            let Some((tenant, next)) = ready.next_ready() else {
+                continue;
+            };
+            ready.forget_if_empty(tenant);
+            match next.send(turn) {
+                Ok(()) => return,
+                Err(unused) => turn = unused,
+            }
+        }
+    }
 }
 
 /// §19 "对 embedding token demand 与 rerank token demand 分别进行公平调度" — two independent
@@ -518,6 +589,28 @@ impl<T> TenantFairScheduler<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn q07_worker_turn_timeout_retires_the_closed_ticket() {
+        let turns = EmbeddingAdmissionTurns::new();
+        let first = turns
+            .acquire(TenantId::new(), 1, Duration::from_secs(1))
+            .await
+            .unwrap();
+        let waiting = TenantId::new();
+        assert!(matches!(
+            turns.acquire(waiting, 1, Duration::from_millis(1)).await,
+            Err(ErrorCode::CostBudgetExceeded)
+        ));
+        assert!(!turns.ready.lock().unwrap().queues.contains_key(&waiting));
+        drop(first);
+        assert!(
+            turns
+                .acquire(waiting, 1, Duration::from_secs(1))
+                .await
+                .is_ok()
+        );
+    }
 
     // -------------------------------------------------------------------------------------
     // §19 core frozen decision: budget unit is tokens, not requests.
