@@ -225,7 +225,7 @@ mod tests {
 
     #[test]
     fn kind_wire_round_trips_and_is_exhaustive() {
-        assert_eq!(SubjectKind::ALL.len(), 6);
+        assert_eq!(SubjectKind::ALL.len(), 7);
         for k in SubjectKind::ALL {
             assert_eq!(SubjectKind::parse(k.as_str()), Some(k));
         }
@@ -235,6 +235,7 @@ mod tests {
         assert_eq!(SubjectKind::Brand.as_str(), "BRAND");
         assert_eq!(SubjectKind::Product.as_str(), "PRODUCT");
         assert_eq!(SubjectKind::Website.as_str(), "WEBSITE");
+        assert_eq!(SubjectKind::Document.as_str(), "DOCUMENT");
         assert_eq!(SubjectKind::parse("person"), None); // case-sensitive, fails closed
         assert_eq!(SubjectKind::parse("COMPANY"), None);
         // ADR-0078 D-B: provisional kinds and the repository are not in the closed set.
