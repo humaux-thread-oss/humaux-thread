@@ -68,7 +68,7 @@ use crate::contract::{
 use crate::failover::{EmbeddingAdmission, EmbeddingCircuit};
 use crate::health::{HealthKey, HealthState, ProviderCallOutcome};
 use crate::metrics;
-use crate::router::{self, ProjectionRef, RouteCandidate, RoutePurpose, RouteQuery};
+use crate::router::{self, RouteCandidate, RoutePurpose, RouteQuery};
 
 #[async_trait::async_trait]
 impl WorkerQueryEmbeddingProvider<SealedRetrievalQuery> for dyn EmbeddingProvider {
@@ -729,16 +729,11 @@ impl DashscopeEmbeddingProvider {
         tenant_id: TenantId,
         dimension: u32,
     ) -> Result<router::ResolvedRoute, ErrorCode> {
-        let configured = ProjectionRef {
-            provider_id: DASHSCOPE_PROVIDER_ID.to_owned(),
-            model_id: self.model.model_id.0.clone(),
-            dimension,
-        };
         let rows =
             retrieval_query_reservation::embedding_routes(&self.pool, tenant_id, &self.region)
                 .await
                 .map_err(|_| ErrorCode::DependencyUnavailable)?;
-        let mut candidates: Vec<_> = rows
+        let candidates = rows
             .into_iter()
             .map(|row| RouteCandidate {
                 route_id: row.route_id,
@@ -756,30 +751,20 @@ impl DashscopeEmbeddingProvider {
                 effective_to: row.effective_to,
             })
             .collect();
-        // Existing deployments have a configured route even without a control-plane row.
-        candidates.push(RouteCandidate {
-            route_id: uuid::Uuid::nil(),
-            tenant_id: None,
-            region: None,
-            purpose: RoutePurpose::Embedding,
-            embedding_provider_id: Some(configured.provider_id.clone()),
-            embedding_model_id: Some(configured.model_id.clone()),
-            embedding_dimension: Some(configured.dimension),
-            rerank_provider_id: None,
-            rerank_model_id: None,
-            priority: i32::MIN,
-            enabled: true,
-            effective_from: SystemTime::UNIX_EPOCH,
-            effective_to: None,
-        });
         let query = RouteQuery {
             tenant_id,
             region: Some(self.region.clone()),
             purpose: RoutePurpose::Embedding,
             as_of: SystemTime::now(),
         };
-        router::resolve(&candidates, &query, Some(&configured), &|_| Ok(()))
-            .map_err(|_| ErrorCode::DependencyUnavailable)
+        router::resolve_configured_embedding(
+            candidates,
+            &query,
+            DASHSCOPE_PROVIDER_ID,
+            &self.model.model_id.0,
+            dimension,
+        )
+        .map_err(|_| ErrorCode::DependencyUnavailable)
     }
 
     fn admit_embedding_call(
