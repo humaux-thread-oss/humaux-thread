@@ -2327,6 +2327,7 @@ processes:
 - process(cargo-xtask)
 - process(humaux-gateway)
 - process(humaux-maintenance)
+- process(humaux-retrieval-worker)
 
 modules:
 - `adapters::tests::code_rls`
@@ -2349,6 +2350,7 @@ modules:
 - `maintenance::deploy_check`
 - `maintenance::rls_check`
 - `maintenance::tests::restore_erasure`
+- `retrieval-provider::adapters`
 - `xtask::dep_map`
 - `xtask::e2e_onboard`
 - `xtask::serial_lane`

@@ -5983,6 +5983,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - service `PostgreSQL(role_gateway)`
 
 #### `adapters::retrieval_query_reservation`
+- reads `control.retrieval_provider_routes`
 - writes `private.retrieval_query_sources`
 - service `PostgreSQL(any)`
 - service `PostgreSQL(role_maintenance)`
@@ -6288,6 +6289,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - reads `ops.data_disclosure_sources`
 - reads `ops.data_disclosures`
 - reads `ops.model_call_ledger`
+- reads `ops.retrieval_embedding_rpc_calls`
 - reads `ops.retrieval_provider_budget_allocations`
 - reads `ops.retrieval_provider_budget_reservations`
 - reads `private.retrieval_query_sources`
@@ -6295,14 +6297,18 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - writes `control.memberships`
 - writes `control.private_reasoning_domains`
 - writes `control.retrieval_provider_admission_limits`
+- writes `control.retrieval_provider_routes`
 - writes `control.tenants`
 - writes `control.users`
 - writes `control.workspaces`
+- writes `ops.retrieval_provider_budget_allocations`
+- writes `ops.retrieval_provider_budget_reservations`
 - writes `private.events`
 - writes `private.evidence_objects`
 - writes `private.memory_evidence`
 - writes `private.memory_records`
 - writes `private.retrieval_query_sources`
+- env `HUMAUX_GATEWAY_PG_DSN`
 - env `HUMAUX_RETRIEVAL_WORKER_PG_DSN`
 - env `HUMAUX_TEST_GITLEAKS_BIN`
 - env `HUMAUX_TEST_GITLEAKS_SHA256`
@@ -6310,6 +6316,7 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 - env `HUMAUX_TEST_PG_DSN`
 - service `PostgreSQL(any)`
 - service `PostgreSQL(owner)`
+- service `PostgreSQL(role_gateway)`
 - service `PostgreSQL(role_retrieval_worker)`
 - service `DashScope`
 
@@ -6322,6 +6329,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `retrieval-provider::health`
 
 #### `retrieval-provider::metrics`
+
+#### `retrieval-provider::router`
 
 #### `retrieval-worker::main`
 - env `CARGO_PKG_VERSION`
@@ -8835,9 +8844,11 @@ executed by:
 
 ### `control.retrieval_provider_routes`
 read by:
+- process(humaux-retrieval-worker): `adapters::retrieval_query_reservation`
 
 written by:
 - (no process): `retrieval-provider::tests::router_rls_integration`
+- process(humaux-retrieval-worker): `retrieval-provider::adapters`
 
 executed by:
 
@@ -11084,6 +11095,7 @@ read by:
 - (no process): `gateway::tests::recall_embedding_cache`
 - process(cargo-xtask): `maintenance::rls_check`
 - process(humaux-maintenance): `maintenance::rls_check`
+- process(humaux-retrieval-worker): `retrieval-provider::adapters`
 
 written by:
 - (no process): `gateway::tests::semantic_recall_wiring`
@@ -11101,6 +11113,7 @@ read by:
 written by:
 - (no process): `adapters::tests::provider_budget`
 - (no process): `maintenance::tests::serve`
+- process(humaux-retrieval-worker): `retrieval-provider::adapters`
 
 executed by:
 
@@ -11116,6 +11129,7 @@ written by:
 - (no process): `maintenance::tests::partitions`
 - (no process): `maintenance::tests::retention`
 - (no process): `maintenance::tests::serve`
+- process(humaux-retrieval-worker): `retrieval-provider::adapters`
 
 executed by:
 
@@ -16116,6 +16130,7 @@ executed by:
 - `public-pool::tests::notice`
 - `public-pool::tests::public_runtime`
 - `public-pool::tests::public_trust`
+- `retrieval-provider::adapters`
 - `retrieval-provider::tests::router_rls_integration`
 
 ### `PostgreSQL(role_maintenance)`
@@ -19475,6 +19490,7 @@ why: worker query embedding port
 
 modules naming it:
 - `retrieval-provider::adapters`
+- `tests`
 
 ### humaux-retrieval-provider → `humaux-contracts` (normal)
 why: embedding model registration and live smoke credential configuration
@@ -19522,7 +19538,18 @@ modules naming it:
 why: loud calibration stand-down warnings in the rerank failover path
 
 modules naming it:
+- `retrieval-provider::adapters`
 - `retrieval-provider::failover`
+- `tests`
+
+### humaux-retrieval-provider → `tokio` (normal)
+why: deadline-bound fair turns and retry timers
+
+modules naming it:
+- `retrieval-provider::adapters`
+- `retrieval-provider::admission`
+- `retrieval-provider::tests::contract_tests`
+- `retrieval-provider::tests::dashscope_live_smoke`
 - `tests`
 
 ### humaux-retrieval-provider → `humaux-projection` (dev)
@@ -19547,6 +19574,7 @@ why: async executor to drive #[async_trait] provider methods from #[test] fns
 
 modules naming it:
 - `retrieval-provider::adapters`
+- `retrieval-provider::admission`
 - `retrieval-provider::tests::contract_tests`
 - `retrieval-provider::tests::dashscope_live_smoke`
 - `tests`
