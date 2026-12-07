@@ -299,24 +299,27 @@ fn provision_artifact(
 
 #[test]
 fn m17_artifact_get_missing_receipt_is_not_found() {
-    run_db_fixture::<Fixture, _>("m17_artifact_get_missing_receipt_is_not_found", |owner| {
-        let bearer = provision_artifact(owner).bearer;
-        let app = gateway(owner);
-        owner.rt.block_on(async {
-            let (address, server) = start(app).await;
-            let response = tool_call(
-                address,
-                "artifact",
-                &bearer,
-                json!({
-                    "action": "get", "artifact_id": Uuid::new_v4()
-                }),
-            )
-            .await;
-            assert_refusal(&response, &["NOT_FOUND"]);
-            server.abort();
-        });
-    });
+    run_db_fixture::<Fixture, _>(
+        "m17_artifact_get_missing_receipt_is_not_found",
+        |mut owner| {
+            let bearer = provision_artifact(&mut owner).bearer;
+            let app = gateway(&owner);
+            owner.rt.block_on(async {
+                let (address, server) = start(app).await;
+                let response = tool_call(
+                    address,
+                    "artifact",
+                    &bearer,
+                    json!({
+                        "action": "get", "artifact_id": Uuid::new_v4()
+                    }),
+                )
+                .await;
+                assert_refusal(&response, &["NOT_FOUND"]);
+                server.abort();
+            });
+        },
+    );
 }
 
 async fn put(address: SocketAddr, bearer: &str, workspace: Uuid, text: &str) -> Value {
