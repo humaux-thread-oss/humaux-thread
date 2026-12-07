@@ -11,8 +11,10 @@
 ## 检查与协作
 
 - 分层、入口、错误由 `cargo xtask architecture-check` 等 CI 闸强制。P2-ARCH/P2-TYPES（检查只报告）。
+- 写唯一入口检查用 `== 1`，禁用 `<= 1`：`Authority::new`、`retrieval::build_request`、`abstain()`、`ledger::close`、`classify()`。`evidence::payload_sha256` 哈希入口 `== 1`（§48.0），G80-22 的哈希与读回构造点合计 `== 2`。
 - `ci.yml` 的 P2-REG/P2-TEST（检查只报告）。按 §57.1、§79、§80.1 审核适用性与证据。
-- `pr-card.yml` 的提交格式和 `comment-check`（检查只报告）。
+- 注错见 `crates/testkit/` 下的 `tests/fault/`（§53.4）、`tests/pair/`（G52-5）、`sentinels/`（§53.3）、`tests/metrics/`（G80-6）。事务集成测试用真 PostgreSQL 与隔离 schema（§79）。
+- 提交格式 `<area>: <what> (§ref / T-card)`。`pr-card.yml` 的提交主题检查和 `comment-check`（检查只报告）。
 - 架构语义变更须有 [ADR](docs/adr/)（§78.6）。main 不红（§46），`.orchestrator/md_m015.sh` 核合并证据（检查只报告）。
 - 共享工作树由主线提交。派单核分支与 HEAD，见 `.orchestrator/tools/card_dispatch.py`（检查只报告）。
 - 收工核子代理原始回执，报数不符追根因。

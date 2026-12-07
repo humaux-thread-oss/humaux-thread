@@ -13,7 +13,7 @@ model: sonnet
 4. **三态。** 按 §57.1 查缺失对象与具名 NA。安全闸可 fail-closed。
 5. **硬边界。** 读 `architecture-check`、协议及 DB/Rust 契约检查回执。P2-ARCH/P2-TYPES 见根规则。
 6. **冻结产物。** 查迁移 checksum 和 eval fixture SHA（§55.3），核本次 diff 是否触及冻结字节。
-7. **注释。** 每个 pub 项核 rustdoc 与 § 引用。清除复述和评审话术。Why 与临时补丁按根规则，天花板进 `review/p2`。
+7. **注释。** 默认不写。只核有无复述代码或过程性注释，以及类型无法表达的外部硬约束是否保留一行 Why 并引用 §、ADR 或 Issue。
 
 在一次性 fixture 中实际注错至少一条最承重断言，取目标首红并复原。
 
