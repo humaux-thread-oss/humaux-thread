@@ -224,6 +224,7 @@ jobs:
       - name: cargo xtask architecture-check
         run: cargo xtask architecture-check
       - name: Report new Rust test structure (P2-TEST)
+        if: ${{ !cancelled() }}
         continue-on-error: true
         shell: bash
         run: |
@@ -454,7 +455,9 @@ jobs:
           # and its sweeper, not load, and the sweeper now starts only after the pass holds the lease. Whether these
           # binaries can rejoin the parallel pass is a separate decision.
           rm -f target/nextest/ci/junit.xml
-          cargo nextest run --profile ci --workspace --exclude humaux-maintenance --exclude humaux-gateway --exclude humaux-retrieval-provider -E 'not (binary_id(humaux-adapters::g80_31_handoff) | binary_id(humaux-private-worker::derived_dispatch_e2e) | binary_id(humaux-consolidation-worker::derived_dispatch_e2e))' || rc=1
+          fixtures=$(mktemp -d "$RUNNER_TEMP/p2-test-fixtures.XXXXXXXX") || fixtures=''
+          printf 'p2_fixture_dir=%s\n' "$fixtures" >> "$GITHUB_OUTPUT"
+          HUMAUX_TEST_PG_FIXTURE_RECEIPTS="$fixtures" cargo nextest run --profile ci --workspace --exclude humaux-maintenance --exclude humaux-gateway --exclude humaux-retrieval-provider -E 'not (binary_id(humaux-adapters::g80_31_handoff) | binary_id(humaux-private-worker::derived_dispatch_e2e) | binary_id(humaux-consolidation-worker::derived_dispatch_e2e))' || rc=1
           cp target/nextest/ci/junit.xml "$RUNNER_TEMP/junit-a-parallel.xml" 2>/dev/null || true
           cargo nextest run --profile ci --workspace --exclude humaux-maintenance --exclude humaux-gateway --exclude humaux-retrieval-provider -j 1 -E 'binary_id(humaux-adapters::g80_31_handoff) | binary_id(humaux-private-worker::derived_dispatch_e2e) | binary_id(humaux-consolidation-worker::derived_dispatch_e2e)' || rc=1
           cp target/nextest/ci/junit.xml "$RUNNER_TEMP/junit-a-quiet.xml" 2>/dev/null || true
@@ -464,10 +467,12 @@ jobs:
         if: ${{ !cancelled() && steps.workspace-tests.outcome != 'skipped' }}
         continue-on-error: true
         shell: bash
+        env:
+          P2_FIXTURE_DIR: ${{ steps.workspace-tests.outputs.p2_fixture_dir }}
         run: |
           junit="$RUNNER_TEMP/junit-a-parallel.xml"
           receipt="$RUNNER_TEMP/p2-test-nextest.json"
-          if ! python3 -I - "$junit" > "$receipt" <<'PY'
+          if ! python3 -I - "$junit" "$P2_FIXTURE_DIR" > "$receipt" <<'PY'
           import json
           import re
           import sys
@@ -480,15 +485,15 @@ jobs:
               raise ValueError("expected native nextest JUnit")
           run = str(uuid.UUID(report.attrib["uuid"]))
           cases = []
-          directory = Path(sys.argv[1]).parent
+          directory = Path(sys.argv[2]) if sys.argv[2] else None
           for suite in report.findall("testsuite"):
               for case in suite.findall("testcase"):
                   binary, name = case.attrib["classname"], case.attrib["name"]
-                  filename = f"p2-test-{run}-{binary.replace('::', '-')}-{name}"
+                  filename = f"{binary.replace('::', '-')}-{name}"
                   if not re.fullmatch(r"[\w-]+", filename):
                       continue
                   try:
-                      fixture = (directory / filename).read_text()
+                      fixture = (directory / filename).read_text() if directory else None
                   except FileNotFoundError:
                       fixture = None
                   cases.append({
@@ -512,7 +517,7 @@ jobs:
           path: |
             ${{ runner.temp }}/junit-a-*.xml
             ${{ runner.temp }}/p2-test-nextest.json
-            ${{ runner.temp }}/p2-test-*-humaux-adapters-*
+            ${{ runner.temp }}/p2-test-fixtures.*/humaux-adapters-*
 
       # M24: every humaux_domain test binary must carry lld's `.comment` mark. Ubuntu's lld writes
       # "Linker: Ubuntu LLD 18.x", hence the vendor-tolerant pattern; GNU ld writes no "Linker:" line.

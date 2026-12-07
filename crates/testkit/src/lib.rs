@@ -2,7 +2,7 @@
 //! Depends-on: crates=[postgres]; services=[fs(nextest fixture receipt), PostgreSQL(any)]; env=[HUMAUX_REQUIRE_DASHSCOPE, HUMAUX_REQUIRE_DB, HUMAUX_REQUIRE_DOCKER, HUMAUX_REQUIRE_MINIMAX,
 //!   HUMAUX_REQUIRE_QDRANT, HUMAUX_REQUIRE_RERANK_MODEL, HUMAUX_ROLE_PASSWORD_ADMIN, HUMAUX_ROLE_PASSWORD_BATCH_ISSUER,
 //!   HUMAUX_ROLE_PASSWORD_CONSOLIDATION_WORKER, HUMAUX_ROLE_PASSWORD_GATEWAY, HUMAUX_ROLE_PASSWORD_MAINTENANCE,
-//!   HUMAUX_ROLE_PASSWORD_PRIVATE_WORKER, HUMAUX_ROLE_PASSWORD_PUBLIC_WORKER, HUMAUX_ROLE_PASSWORD_RETRIEVAL_WORKER, HUMAUX_TEST_PG_DSN, NEXTEST_RUN_ID, RUNNER_TEMP];
+//!   HUMAUX_ROLE_PASSWORD_PRIVATE_WORKER, HUMAUX_ROLE_PASSWORD_PUBLIC_WORKER, HUMAUX_ROLE_PASSWORD_RETRIEVAL_WORKER, HUMAUX_TEST_PG_DSN, HUMAUX_TEST_PG_FIXTURE_RECEIPTS];
 //!   modules=[]
 //! Called-by: [crate(humaux-adapters), crate(humaux-admin), crate(humaux-billing-worker), crate(humaux-consolidation-worker), crate(humaux-gateway), crate(humaux-maintenance), crate(humaux-private-worker), crate(humaux-public-pool), crate(humaux-retrieval-provider), crate(humaux-retrieval-worker), crate(xtask), tests]
 //! Invariants: [skip_or_fail prints a visible SKIP naming the missing object, or panics when the matching
@@ -95,19 +95,12 @@ fn pg_fixture_oid(client: &mut postgres::Client, expected_database: &str) -> Opt
 }
 
 fn nextest_pg_receipt(test_name: &str) -> Option<(std::path::PathBuf, String, u32)> {
-    let run = std::env::var("NEXTEST_RUN_ID").ok()?;
-    if run.len() != 36
-        || !run
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
-    {
-        return None;
-    }
+    let directory =
+        std::env::var_os("HUMAUX_TEST_PG_FIXTURE_RECEIPTS").filter(|dir| !dir.is_empty())?;
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if !args.iter().any(|arg| arg == test_name) || !args.iter().any(|arg| arg == "--exact") {
         return None;
     }
-    let directory = std::env::var_os("RUNNER_TEMP")?;
     let executable = std::env::current_exe().ok()?;
     let stem = executable.file_stem()?.to_str()?;
     let (binary, _, prefix) = PG_FIXTURE_CASES.iter().find(|(binary, name, _)| {
@@ -118,7 +111,7 @@ fn nextest_pg_receipt(test_name: &str) -> Option<(std::path::PathBuf, String, u3
             })
     })?;
     let (database, oid) = pg_fixture_identity(&std::env::var("HUMAUX_TEST_PG_DSN").ok()?, prefix)?;
-    let filename = format!("p2-test-{run}-{}-{test_name}", binary.replace("::", "-"));
+    let filename = format!("{}-{test_name}", binary.replace("::", "-"));
     Some((
         std::path::PathBuf::from(directory).join(filename),
         database,
@@ -135,7 +128,7 @@ where
             let evidence = nextest_pg_receipt(test_name);
             body(handle);
             if let Some((path, database, oid)) = evidence {
-                // dep: fs(nextest fixture receipt) — the JUnit run UUID and case identity bind this file.
+                // dep: fs(nextest fixture receipt) — CI allocates this directory to one nextest invocation.
                 if let Err(error) = std::fs::write(path, format!("{database} {oid}\n")) {
                     eprintln!("P2-TEST {test_name}: could not write fixture receipt: {error}");
                 }
