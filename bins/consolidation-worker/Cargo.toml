@@ -22,7 +22,7 @@ workspace = true
 # that will implement it for real lives in a later task, out of this binary's file scope.
 # why: humaux-adapters dependency; used-by: [consolidation-worker::bootstrap, consolidation-worker::inference_client, consolidation-worker::tests::consolidation_hop_e2e, consolidation-worker::tests::derived_dispatch_e2e, consolidation-worker::tests::run_once_e2e, tests]
 humaux-adapters = { path = "../../crates/adapters" }
-# why: humaux-application dependency; used-by: [consolidation-worker::inference_client, consolidation-worker::tests::consolidation_hop_e2e, consolidation-worker::tests::derived_dispatch_e2e, consolidation-worker::tests::run_once_e2e, humaux-consolidation-worker, tests]
+# why: humaux-application dependency; used-by: [consolidation-worker::bootstrap, consolidation-worker::inference_client, consolidation-worker::tests::consolidation_hop_e2e, consolidation-worker::tests::derived_dispatch_e2e, consolidation-worker::tests::run_once_e2e, humaux-consolidation-worker, tests]
 humaux-application = { path = "../../crates/application" }
 # why: humaux-domain dependency; used-by: [consolidation-worker::bootstrap, consolidation-worker::inference_client, consolidation-worker::tests::consolidation_hop_e2e, consolidation-worker::tests::run_once_e2e, tests]
 humaux-domain = { path = "../../crates/domain" }
