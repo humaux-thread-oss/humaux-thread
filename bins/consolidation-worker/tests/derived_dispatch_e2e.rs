@@ -1110,6 +1110,55 @@ fn run_once_binary_exits_zero_promptly_with_no_input() {
     );
 }
 
+#[test]
+fn d07_run_once_defers_unresolved_grounding_without_completing_it() {
+    let _guard = SERIAL_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+    run_db_fixture::<DispatchFixture, _>(
+        "d07_run_once_defers_unresolved_grounding_without_completing_it",
+        |mut handle| {
+            let tenant_id = handle.tenants[0].tenant_id;
+            let key = format!("grounding-recheck:v1:{tenant_id}:{}", Uuid::now_v7());
+            let job: Uuid = handle
+                .admin
+                .query_one(
+                    "INSERT INTO ops.jobs (tenant_id, job_type, idempotency_key)
+                 VALUES ($1, 'GROUNDING_RECHECK', $2) RETURNING job_id",
+                    &[&tenant_id, &key],
+                )
+                .expect("seed a legacy census job with NULL next_retry_at")
+                .get(0);
+            let dsn = dsn_as_role(&handle.dsn, "role_consolidation_worker");
+            for _ in 0..2 {
+                let pass = serve_command(&dsn, "/nonexistent/humaux-d07-no-inference.sock")
+                    .arg("--run-once")
+                    .output()
+                    .expect("run the normal bounded worker pass");
+                assert!(
+                    pass.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&pass.stderr)
+                );
+                let row = handle.admin.query_one(
+                    "SELECT status, attempt, COALESCE(next_retry_at > clock_timestamp(), false),
+                            lease_owner IS NULL AND lease_expires_at IS NULL
+                     FROM ops.jobs WHERE tenant_id = $1 AND job_id = $2",
+                    &[&tenant_id, &job],
+                ).expect("read the actual retained debt");
+                assert_eq!(
+                    (
+                        row.get::<_, String>(0).as_str(),
+                        row.get::<_, i32>(1),
+                        row.get::<_, bool>(2),
+                        row.get::<_, bool>(3)
+                    ),
+                    ("PENDING", 1, true, true),
+                    "D07 must claim then defer exactly once without marking the debt DONE",
+                );
+            }
+        },
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Card 15 / ADR-0037 — readiness and graceful shutdown, asserted against the BINARY
 // ---------------------------------------------------------------------------

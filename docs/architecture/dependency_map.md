@@ -1892,6 +1892,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 
 #### `application::read_quota`
 
+#### `application::scheduler`
+
 #### `consolidation-worker::bootstrap`
 - env `CARGO_PKG_VERSION`
 - env `HUMAUX_BUILD_GIT_SHA`
@@ -5145,6 +5147,8 @@ Per module, one line per element: `reads` / `writes` / `executes` = the tables a
 #### `application::retrieval_embedding_port`
 
 #### `application::retrieve`
+
+#### `application::scheduler`
 
 #### `application::session`
 
@@ -17158,6 +17162,7 @@ modules naming it:
 - `adapters::tests::forget_repo`
 - `adapters::tests::freshness`
 - `adapters::tests::g80_31_handoff`
+- `adapters::tests::jobs_claim`
 - `adapters::tests::login_challenge`
 - `adapters::tests::mcp_chooser_read`
 - `adapters::tests::memory_affects`
@@ -20014,6 +20019,7 @@ modules naming it:
 why: humaux-application dependency
 
 modules naming it:
+- `consolidation-worker::bootstrap`
 - `consolidation-worker::inference_client`
 - `consolidation-worker::tests::consolidation_hop_e2e`
 - `consolidation-worker::tests::derived_dispatch_e2e`
