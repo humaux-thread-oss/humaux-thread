@@ -20,6 +20,7 @@ pub mod contribution_execution;
 pub mod correct;
 pub mod curation;
 pub mod distill;
+pub mod document_read;
 pub mod entitlement;
 pub mod forget;
 pub mod independent_audit;

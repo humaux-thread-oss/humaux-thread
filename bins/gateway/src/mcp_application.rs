@@ -1,5 +1,5 @@
 //! `gateway::mcp_application` — Gateway implementation of the native MCP application port.
-//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-protocol, humaux-retrieval, humaux-telemetry, humaux-testkit, postgres, serde, serde_json, sha2, time, tokio, uuid]; services=[PostgreSQL(role_gateway) r=[private.memory_records] w=[control.w2_test_request_intervals] x=[private.publish_continuity_facet, private.register_continuity_project], HTTP(gateway)]; env=[HUMAUX_CONTINUITY_DIRECT_PREAUTH_SAME_KEY, HUMAUX_CONTINUITY_W2_BARRIER_RUN_ID, HUMAUX_CONTINUITY_W2_BARRIER_SIDE]; modules=[application::bearer, application::confirm, application::continuity, application::coordination, application::distill, application::lifecycle_execution, application::recall_read, application::remember, contracts::retrieval_config, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::coordination, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::note, domain::source, domain::subject, gateway::bootstrap, gateway::context, gateway::continuity, gateway::guard, gateway::memory, gateway::recall, gateway::remember, protocol::mcp, protocol::mcp_catalog, retrieval::envelope, telemetry::metrics]
+//! Depends-on: crates=[async-trait, axum, hex, humaux-adapters, humaux-application, humaux-contracts, humaux-domain, humaux-protocol, humaux-retrieval, humaux-telemetry, humaux-testkit, postgres, serde, serde_json, sha2, time, tokio, uuid]; services=[PostgreSQL(role_gateway) r=[private.memory_records] w=[control.w2_test_request_intervals] x=[private.publish_continuity_facet, private.register_continuity_project], HTTP(gateway)]; env=[HUMAUX_CONTINUITY_DIRECT_PREAUTH_SAME_KEY, HUMAUX_CONTINUITY_W2_BARRIER_RUN_ID, HUMAUX_CONTINUITY_W2_BARRIER_SIDE]; modules=[application::bearer, application::confirm, application::continuity, application::coordination, application::distill, application::document_read, application::lifecycle_execution, application::recall_read, application::remember, contracts::retrieval_config, domain::affect, domain::audit, domain::authority, domain::confirm, domain::context, domain::continuity, domain::coordination, domain::dataclass, domain::error, domain::evidence, domain::identity, domain::ids, domain::note, domain::source, domain::subject, gateway::bootstrap, gateway::context, gateway::continuity, gateway::guard, gateway::memory, gateway::recall, gateway::remember, protocol::mcp, protocol::mcp_catalog, retrieval::envelope, telemetry::metrics]
 //! Called-by: [gateway::bootstrap, tests]
 //! Invariants: [no path mints and accepts in one call; the canonical catalog validates wire arguments before dispatch runs; a valid contract with no local implementation is denied by GatewayGuard, never silently no-op'd]
 //! Spec: Baseline §33.10; §34.0.1; §78.1; ADR-0030; ADR-0031
@@ -35,6 +35,7 @@ use humaux_application::coordination::{
 };
 use humaux_application::distill::ConfirmOutcome;
 use humaux_application::distill::RejectOutcome;
+use humaux_application::document_read::DocumentVersionReadPort;
 use humaux_application::lifecycle_execution::{
     ArchiveResult, LifecycleConfirmation, RestoreResult,
 };
@@ -169,6 +170,7 @@ pub struct GatewayMcpApplication {
     guard: Arc<GatewayGuard>,
     remember_store: crate::bootstrap::RememberStoreFactory,
     note_store: crate::bootstrap::NoteStoreFactory,
+    document_reader: Arc<dyn DocumentVersionReadPort>,
     confirmation_notes: Arc<dyn ConfirmationNotePort>,
     continuity: crate::bootstrap::ContinuityFactory,
     continuity_list_merge_attempts: Option<usize>,
@@ -469,6 +471,7 @@ impl GatewayMcpApplication {
         let crate::bootstrap::McpWiring {
             remember_store,
             note_store,
+            document_reader,
             confirmation_notes,
             context_recall_reads,
             continuity,
@@ -481,6 +484,7 @@ impl GatewayMcpApplication {
             continuity,
             remember_store,
             note_store,
+            document_reader,
             continuity_list_merge_attempts: None,
             remember_policy,
             remember_event_kind,
@@ -1676,8 +1680,7 @@ impl GatewayMcpApplication {
                 raw_arguments,
                 |request| async move {
                     let version = self
-                        .context_recall_reads
-                        .pool
+                        .document_reader
                         .read_document_version(request.authorization(), artifact_id, query_budget)
                         .await?;
                     let value = json!({

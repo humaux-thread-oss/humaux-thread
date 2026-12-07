@@ -1,30 +1,21 @@
 //! `adapters::document_repo` — Reads canonical text for one authorized document receipt.
-//! Depends-on: crates=[humaux-domain, sqlx]; services=[PostgreSQL(role_gateway) r=[private.document_extractions,
+//! Depends-on: crates=[async-trait, humaux-application, humaux-domain, sqlx]; services=[PostgreSQL(role_gateway) r=[private.document_extractions,
 //!   private.document_nodes, private.document_versions, private.evidence_objects]]; env=[];
-//!   modules=[adapters::confirm_token_repo, adapters::postgres, domain::error, domain::evidence, domain::identity]
+//!   modules=[adapters::confirm_token_repo, adapters::postgres, application::document_read, domain::error, domain::evidence, domain::identity]
 //! Called-by: []
 //! Invariants: [receipt identity selects a fixed version, and only text that matches the persisted digest leaves the reader]
 //! Spec: Baseline §8.3.1; ADR-0115
 
-use humaux_domain::{
-    error::ErrorCode,
-    evidence::{EvidencePayloadSha256, payload_sha256},
-    identity::AuthorizationScope,
-};
+use async_trait::async_trait;
+use humaux_application::document_read::{DocumentVersionReadPort, DocumentVersionText};
+use humaux_domain::{error::ErrorCode, evidence::payload_sha256, identity::AuthorizationScope};
 use sqlx::types::Uuid;
 
 use crate::{confirm_token_repo::set_authorization_local, postgres::RuntimeDbPool};
 
-pub struct DocumentVersionText {
-    pub document_id: Uuid,
-    pub version_id: Uuid,
-    pub extraction_id: Uuid,
-    pub payload_sha256: EvidencePayloadSha256,
-    pub text: String,
-}
-
-impl RuntimeDbPool {
-    pub async fn read_document_version(
+#[async_trait]
+impl DocumentVersionReadPort for RuntimeDbPool {
+    async fn read_document_version(
         &self,
         scope: &AuthorizationScope,
         receipt_id: Uuid,

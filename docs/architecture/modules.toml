@@ -987,6 +987,7 @@ files = [
   "crates/adapters/src/object_store/fs.rs",
   "crates/adapters/src/object_store/mod.rs",
   "crates/adapters/src/s3.rs",
+  "crates/application/src/document_read.rs",
 ]
 kind = "core"
 legacy_m = ["M17"]
