@@ -813,23 +813,18 @@ fn assert_q07_budget_rows(
          WHERE l.tenant_id=$1 ORDER BY l.status",
         &[&tenant],
     ).expect("read back the tenant's matching ledger and budget rows");
-    let observed: Vec<(Uuid, String, Option<i64>, Option<String>, bool)> = rows
-        .iter()
-        .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4)))
-        .collect();
-    assert_eq!(
-        observed,
-        [
-            (rejected_call, "FAILED".into(), None, None, false),
-            (
-                admitted_call,
-                "SUCCEEDED".into(),
-                Some(7),
-                Some("CONSUMED".into()),
-                true
-            ),
-        ]
-    );
+    let expected = [
+        (rejected_call, "FAILED", None, None, false),
+        (admitted_call, "SUCCEEDED", Some(7), Some("CONSUMED"), true),
+    ];
+    assert_eq!(rows.len(), expected.len());
+    for (row, (call, ledger, tokens, budget, dispatched)) in rows.iter().zip(expected) {
+        assert_eq!(row.get::<_, Uuid>(0), call);
+        assert_eq!(row.get::<_, &str>(1), ledger);
+        assert_eq!(row.get::<_, Option<i64>>(2), tokens);
+        assert_eq!(row.get::<_, Option<&str>>(3), budget);
+        assert_eq!(row.get::<_, bool>(4), dispatched);
+    }
 }
 
 #[test]
