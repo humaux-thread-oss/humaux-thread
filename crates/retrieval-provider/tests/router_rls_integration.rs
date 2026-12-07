@@ -3,9 +3,9 @@
 //!   `control.retrieval_provider_routes` table (not a synthetic scratch schema, unlike
 //!   `crates/adapters/tests/auth_scope_rls.rs`'s own fixture — this task's design decision is specifically about this
 //!   table's real policy and FK-driven column set, so the test exercises the table itself).
-//! Depends-on: crates=[humaux-testkit, postgres, uuid]; services=[PostgreSQL(owner)
+//! Depends-on: crates=[humaux-domain, humaux-testkit, postgres, uuid]; services=[PostgreSQL(owner)
 //!   w=[control.retrieval_provider_routes, control.tenants], PostgreSQL(role_gateway)]; env=[HUMAUX_TEST_PG_DSN];
-//!   modules=[humaux-testkit, retrieval-provider::router]
+//!   modules=[domain::ids, humaux-testkit, retrieval-provider::router]
 //! Called-by: [cargo-test]
 //! Invariants: [a tenant route is visible only to its tenant, a NULL-tenant default to every tenant, and role_gateway
 //!   can SELECT but never INSERT; seeding uses the owner connection only]
@@ -197,6 +197,7 @@ fn q07_route_candidates_resolve_only_within_the_tenants_visible_rows() {
                 ),
             ] {
                 let mut txn = handle.client.transaction().expect("scoped route read");
+                // dep: PostgreSQL(role_gateway) — route lookup under the runtime RLS policy.
                 txn.batch_execute("SET LOCAL ROLE role_gateway")
                     .expect("gateway role");
                 txn.query_one(
