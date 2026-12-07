@@ -272,6 +272,53 @@ fn provision(handle: &mut Handle) -> String {
     credential.bearer
 }
 
+fn provision_artifact(
+    handle: &mut Handle,
+) -> operation_receipt_fixture::SyntheticServiceCredential {
+    let prefix = format!("doc{}", &Uuid::new_v4().simple().to_string()[..12]);
+    let wire = format!("{prefix}.{}", "d".repeat(32));
+    let credential = handle.seed_synthetic_service_credential_and_window(
+        SyntheticCredentialScopes::ContextRead,
+        &prefix,
+        &wire,
+        &compute_api_key_hash(SYNTHETIC_CREDENTIAL_PEPPER, &wire),
+        100,
+    );
+    assert_eq!(
+        handle
+            .admin
+            .execute(
+                "UPDATE control.api_keys SET scopes=ARRAY['artifact:manage'] WHERE api_key_id=$1",
+                &[&credential.api_key_id],
+            )
+            .unwrap(),
+        1
+    );
+    credential
+}
+
+#[test]
+fn m17_artifact_get_missing_receipt_is_not_found() {
+    run_db_fixture::<Fixture, _>("m17_artifact_get_missing_receipt_is_not_found", |owner| {
+        let bearer = provision_artifact(owner).bearer;
+        let app = gateway(owner);
+        owner.rt.block_on(async {
+            let (address, server) = start(app).await;
+            let response = tool_call(
+                address,
+                "artifact",
+                &bearer,
+                json!({
+                    "action": "get", "artifact_id": Uuid::new_v4()
+                }),
+            )
+            .await;
+            assert_refusal(&response, &["NOT_FOUND"]);
+            server.abort();
+        });
+    });
+}
+
 async fn put(address: SocketAddr, bearer: &str, workspace: Uuid, text: &str) -> Value {
     let wire = tool_call(address, "remember", bearer, json!({
         "action":"put", "workspace_id":workspace, "content":text, "idempotency_key":Uuid::new_v4()
