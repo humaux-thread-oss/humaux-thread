@@ -2636,11 +2636,8 @@ impl McpWiring {
             note_store: NoteStoreFactory(Arc::clone(&runtime_pool)),
             confirmation_notes: confirmation_note_port(Arc::clone(&runtime_pool)),
             context_recall_reads: ContextRecallReadWiring::new(Arc::clone(&runtime_pool)),
-            continuity: ContinuityFactory(
-                Arc::clone(&runtime_pool),
-                &ContinuityFactories::POSTGRES,
-            ),
-            document_reader: runtime_pool,
+            document_reader: runtime_pool.clone(),
+            continuity: ContinuityFactory(runtime_pool, &ContinuityFactories::POSTGRES),
         }
     }
 }
