@@ -895,6 +895,26 @@ owner = "M17"
 basis = "M17:209; D1 principle"
 reason = "binary-object pointer and parse manifest; the bytes are not exported (D1 images/binaries)"
 
+["private.document_extractions"]
+class = "KNOWLEDGE"
+owner = "M17"
+basis = "§8.3.1; ADR-0115 D-B"
+
+["private.document_nodes"]
+class = "KNOWLEDGE"
+owner = "M17"
+basis = "§8.3.1; ADR-0115 D-C"
+
+["private.document_receipts"]
+class = "KNOWLEDGE"
+owner = "M17"
+basis = "§8.3.1; ADR-0115 D-B"
+
+["private.document_versions"]
+class = "KNOWLEDGE"
+owner = "M17"
+basis = "§8.3.1; ADR-0079 D-A"
+
 ["private.code_active_snapshots"]
 class = "EXCLUDED"
 owner = "M16"

@@ -1,0 +1,26 @@
+migration_id = "0345_document_version_read"
+class = "EXPAND_CONTRACT"
+
+precheck = """
+SELECT to_regclass('private.document_versions') IS NULL
+   AND to_regclass('private.evidence_objects') IS NOT NULL
+   AND to_regclass('private.observations') IS NOT NULL
+   AS precheck_ok
+"""
+
+postcheck = """
+SELECT count(*) = 4 AND bool_and(
+    relrowsecurity AND relforcerowsecurity
+    AND has_table_privilege('role_gateway', oid, 'SELECT')
+    AND NOT has_table_privilege('role_gateway', oid, 'INSERT, UPDATE, DELETE')
+)
+AND EXISTS (SELECT FROM pg_trigger WHERE tgrelid = 'private.evidence_objects'::regclass
+            AND tgname = 'purge_document_version' AND tgenabled = 'O')
+AS postcheck_ok
+FROM pg_class
+WHERE oid IN ('private.document_versions'::regclass, 'private.document_receipts'::regclass,
+              'private.document_extractions'::regclass, 'private.document_nodes'::regclass)
+"""
+
+rollback_or_forward_fix = "Disable the gateway reader if necessary and forward-fix. Keep canonical text and receipt identity once any document version exists."
+backup_restore_requirement = "M23 knowledge catalog includes the four document tables and their Evidence, Subject and Observation parents. Uploaded temp bytes remain excluded."

@@ -1995,6 +1995,8 @@ A user-uploaded document has four layers with four identities, and none stands i
 
 Amended by ADR-0115 (M17, A1): a receipt's `payload_sha256` is computed over the canonical extraction text, `original_retained` is false, `private.document_nodes.body` is the only copy of the text, and deletion step 6 covers the live temp prefix instead of Extraction text objects.
 
+`artifact.get` uses `artifact_id` as the receipt Evidence ID. That ID resolves to one fixed `version_id` and the extraction published with it, independent of later versions or adoption. The response includes `artifact_id`, `document_id`, `version_id`, `extraction_id`, `text`, `payload_sha256` (lowercase hex), and `original_retained: false`. The reader joins the canonical blocks in ordinal order and verifies the hash over their UTF-8 bytes before returning the text. Hidden, erased and missing receipts return `NOT_FOUND` under the same authorized request. Text that cannot be verified or exceeds the operation budget returns `CANNOT_ESTABLISH_COMPLETENESS`.
+
 ## 8.4 Observation
 
 由 parser 或 USER_REASONING 产生的观察结果。
@@ -9076,6 +9078,7 @@ recall.search
 experience_lookup.lookup
 context.assemble
 memory.get
+artifact.get
 memory.enumerate
 memory.grep
 continuity.get
@@ -9103,13 +9106,13 @@ coordinate.task_fail
 ```
 <!-- humaux:wired-operation-keys:end -->
 
-**declared-only（合约里有，这个交付点没有实现）**：整个 Tool 6 `artifact` / Tool 7 `code`，
+**declared-only（合约里有，这个交付点没有实现）**：Tool 6 `artifact` 除 `get` 外的操作，整个 Tool 7 `code`，
 Tool 8 `coordinate` 里除 `task_submit` / `task_claim` / `task_heartbeat` / `task_complete` / `task_fail`
 五个已接线 key（ADR-0078 Q10）以外的其余 8 个，加上 `remember` 的三个批次 action。调用它们的应答是
 `DEPENDENCY_UNAVAILABLE`（`bins/gateway/src/mcp_application.rs::reject_unsupported`，走
 `invoke` 的 `_ =>` 兜底臂），这是诚实的 fail closed，不是 bug。**见证**：
 `bins/gateway/tests/mcp_gateway.rs::assert_authenticated_transport_negatives` 对 `remember.begin_batch`
-钉住 `code = DEPENDENCY_UNAVAILABLE`、durable 计数不变、拒绝被审计；其余 24 个 declared-only key 走同一条
+钉住 `code = DEPENDENCY_UNAVAILABLE`、durable 计数不变、拒绝被审计；其余 23 个 declared-only key 走同一条
 `_ =>` 臂但**没有逐一见证**（同臂同码，不再逐个写测试）。两点限定：① `reject_unsupported` 里的作用域 /
 授权拒绝先于 `DEPENDENCY_UNAVAILABLE` 发生，先被拒的调用拿到的是那条拒绝码，不是 `DEPENDENCY_UNAVAILABLE`；
 ② 「一律」因此只对通过了前置检查的调用成立。同一臂也覆盖
@@ -9117,7 +9120,7 @@ Tool 8 `coordinate` 里除 `task_submit` / `task_claim` / `task_heartbeat` / `ta
 `recall.rs` 的 guard，不在这里）。
 
 同样由 *tool surface truth* 臂对表：**闸断言的是集合相等**（合约面 key 集合 = 已接线集合 ∪ 下面这个 declared-only
-集合，不重不漏）；「50 = 20 + 30」只是本交付点的人工快照，不由闸维护，加 key 时以闸为准。
+集合，不重不漏）；当前交付点有 31 个已接线 key 和 24 个 declared-only key。
 
 <!-- humaux:declared-only-operation-keys:begin -->
 ```text
@@ -9126,7 +9129,6 @@ remember.begin_batch
 remember.batch_status
 artifact.create_upload
 artifact.status
-artifact.get
 artifact.list
 artifact.search
 code.register_repository

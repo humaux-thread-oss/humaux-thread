@@ -69,16 +69,18 @@ pub enum SubjectKind {
     Product,
     /// A website's domain is a locator; its identity is independent (ADR-0078 D-B).
     Website,
+    Document,
 }
 
 impl SubjectKind {
-    pub const ALL: [SubjectKind; 6] = [
+    pub const ALL: [SubjectKind; 7] = [
         SubjectKind::Person,
         SubjectKind::Organisation,
         SubjectKind::Business,
         SubjectKind::Brand,
         SubjectKind::Product,
         SubjectKind::Website,
+        SubjectKind::Document,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -89,6 +91,7 @@ impl SubjectKind {
             SubjectKind::Brand => "BRAND",
             SubjectKind::Product => "PRODUCT",
             SubjectKind::Website => "WEBSITE",
+            SubjectKind::Document => "DOCUMENT",
         }
     }
 

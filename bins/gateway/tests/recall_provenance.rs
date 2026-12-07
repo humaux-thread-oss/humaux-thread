@@ -306,16 +306,276 @@ fn m17_artifact_get_missing_receipt_is_not_found() {
             let app = gateway(&owner);
             owner.rt.block_on(async {
                 let (address, server) = start(app).await;
-                let response = tool_call(
-                    address,
-                    "artifact",
-                    &bearer,
-                    json!({
-                        "action": "get", "artifact_id": Uuid::new_v4()
-                    }),
-                )
-                .await;
+                let response = get_artifact(address, &bearer, Uuid::new_v4()).await;
                 assert_refusal(&response, &["NOT_FOUND"]);
+                server.abort();
+            });
+        },
+    );
+}
+
+async fn get_artifact(address: SocketAddr, bearer: &str, id: Uuid) -> Value {
+    tool_call(
+        address,
+        "artifact",
+        bearer,
+        json!({"action": "get", "artifact_id": id}),
+    )
+    .await
+}
+
+struct DocumentVersionFixture {
+    artifact: Uuid,
+    version: Uuid,
+    extraction: Uuid,
+}
+
+fn seed_document_subject(owner: &mut Handle) -> Uuid {
+    owner
+        .admin
+        .query_one(
+            "INSERT INTO private.subjects (tenant_id, kind, display_name)
+         VALUES ($1, 'DOCUMENT', 'DOCUMENT') RETURNING subject_id",
+            &[&owner.tenant_id],
+        )
+        .unwrap()
+        .get(0)
+}
+
+fn seed_document_version(
+    owner: &mut Handle,
+    document: Uuid,
+    stream_seq: i64,
+    blocks: &[&str],
+) -> DocumentVersionFixture {
+    let hash = Sha256::digest(blocks.concat().as_bytes()).to_vec();
+    let mut txn = owner.admin.transaction().unwrap();
+    let artifact: Uuid = txn
+        .query_one(
+            "INSERT INTO private.evidence_objects
+            (tenant_id, evidence_kind, payload_sha256, data_class, origin_class,
+             visibility_class, visibility_workspace_id, reasoning_domain_id)
+         VALUES ($1, 'ARTIFACT', $2, 'PRIVATE', 'UploadedArtifact', 'WORKSPACE_SHARED', $3, $4)
+         RETURNING evidence_id",
+            &[
+                &owner.tenant_id,
+                &hash,
+                &owner.workspace_id,
+                &owner.reasoning_domain_id,
+            ],
+        )
+        .unwrap()
+        .get(0);
+    txn.execute(
+        "INSERT INTO private.artifacts (artifact_id, artifact_kind) VALUES ($1, 'TEXT')",
+        &[&artifact],
+    )
+    .unwrap();
+    let version: Uuid = txn.query_one(
+        "INSERT INTO private.document_versions (tenant_id, document_id, receipt_evidence_id, title)
+         VALUES ($1, $2, $3, 'contract fixture') RETURNING version_id",
+        &[&owner.tenant_id, &document, &artifact],
+    ).unwrap().get(0);
+    txn.execute(
+        "INSERT INTO private.document_receipts
+            (tenant_id, evidence_id, ingest_channel, received_payload_kind,
+             original_bytes_verified, coverage, attribution_mode)
+         VALUES ($1, $2, 'UPLOAD_API', 'ORIGINAL_BYTES', true, 'FULL', 'WHOLE')",
+        &[&owner.tenant_id, &artifact],
+    )
+    .unwrap();
+    let extraction: Uuid = txn.query_one(
+        "WITH run AS (
+           INSERT INTO private.processing_runs
+             (tenant_id, evidence_id, processor_kind, processor_version, model_provider, model_id,
+              model_revision, prompt_version, prompt_hash, parser_version, evidence_payload_sha256,
+              source_hash, context_snapshot_seq)
+           VALUES ($1,$2,'parse','1','synthetic','fixture','1','1','fixture','1',ARRAY[$3::bytea],sha256($3),0)
+           RETURNING processing_run_id
+         ), observation AS (
+           INSERT INTO private.observations (tenant_id,evidence_id,processing_run_id,processor,model,content)
+           SELECT $1,$2,processing_run_id,'parse','fixture','{}' FROM run
+           RETURNING observation_id
+         )
+         INSERT INTO private.document_extractions
+           (tenant_id, receipt_evidence_id, observation_id, processor, processor_version, config_sha256)
+         SELECT $1,$2,observation_id,'parse','1',sha256(''::bytea) FROM observation
+         RETURNING extraction_id",
+        &[&owner.tenant_id, &artifact, &hash],
+    ).unwrap().get(0);
+    for (ordinal, body) in blocks.iter().enumerate().rev() {
+        txn.execute(
+            "INSERT INTO private.document_nodes (tenant_id, extraction_id, ordinal, body)
+             VALUES ($1,$2,$3,$4)",
+            &[
+                &owner.tenant_id,
+                &extraction,
+                &i32::try_from(ordinal).unwrap(),
+                body,
+            ],
+        )
+        .unwrap();
+    }
+    txn.execute(
+        "WITH ticket AS (
+           INSERT INTO projection.stream_log
+             (tenant_id,scope_kind,scope_id,domain,projection_kind,projection_version,stream_seq,commit_seq)
+           VALUES ($1,'workspace',$2,'knowledge','ingest','v1',$3,nextval('ops.commit_seq_seq'))
+           RETURNING commit_seq
+         )
+         INSERT INTO ops.outbox (tenant_id,commit_seq,stream_seq,event_type,evidence_id)
+         SELECT $1,commit_seq,$3,'EVIDENCE_ACCEPTED',$4 FROM ticket",
+        &[&owner.tenant_id, &owner.workspace_id, &stream_seq, &artifact],
+    ).unwrap();
+    txn.commit().unwrap();
+    DocumentVersionFixture {
+        artifact,
+        version,
+        extraction,
+    }
+}
+
+fn assert_document_read(
+    response: &Value,
+    document: Uuid,
+    version: &DocumentVersionFixture,
+    text: &str,
+) -> Value {
+    let value = ok_content(response, ToolName::Artifact);
+    assert_eq!(
+        value,
+        json!({
+            "document_id": document,
+            "version_id": version.version,
+            "artifact_id": version.artifact,
+            "extraction_id": version.extraction,
+            "text": text,
+            "payload_sha256": hex::encode(Sha256::digest(text.as_bytes())),
+            "original_retained": false,
+        })
+    );
+    value
+}
+
+fn change_document_fixture_block(owner: &mut Handle, extraction: Uuid, body: &str) {
+    assert_eq!(
+        owner
+            .admin
+            .execute(
+                "UPDATE private.document_nodes SET body=$3
+             WHERE tenant_id=$1 AND extraction_id=$2 AND ordinal=1",
+                &[&owner.tenant_id, &extraction, &body],
+            )
+            .unwrap(),
+        1
+    );
+}
+
+#[test]
+fn m17_artifact_get_reads_fixed_versions_with_live_authorization() {
+    run_db_fixture::<Fixture, _>(
+        "m17_artifact_get_reads_fixed_versions_with_live_authorization",
+        |owner| {
+            let mut fixture = ProvenanceFixture(owner);
+            let owner = &mut fixture.0;
+            let mut other = ProvenanceFixture(Fixture::isolate().expect("independent tenant"));
+            let other = &mut other.0;
+            let credential = provision_artifact(owner);
+            let other_credential = provision_artifact(other);
+            let document = seed_document_subject(owner);
+            let other_document = seed_document_subject(other);
+            let first = seed_document_version(owner, document, 1, &["e\u{301}\r\n", "📎 first"]);
+            let unrelated =
+                seed_document_version(other, other_document, 1, &["foreign private material"]);
+            let app = gateway(owner);
+            let runtime = owner.rt.handle().clone();
+
+            runtime.block_on(async {
+                let (address, server) = start(app).await;
+                let bearer = &credential.bearer;
+                let other_bearer = &other_credential.bearer;
+                let first_text = "e\u{301}\r\n📎 first";
+                let value = get_artifact(address, bearer, first.artifact).await;
+                let before = assert_document_read(&value, document, &first, first_text);
+                let second = tokio::task::block_in_place(|| {
+                    seed_document_version(owner, document, 2, &["new version"])
+                });
+                let value = get_artifact(address, bearer, second.artifact).await;
+                assert_document_read(&value, document, &second, "new version");
+                assert_ne!(first.version, second.version);
+                let value = get_artifact(address, bearer, first.artifact).await;
+                assert_eq!(
+                    assert_document_read(&value, document, &first, first_text),
+                    before
+                );
+                let value = get_artifact(address, other_bearer, unrelated.artifact).await;
+                assert_document_read(
+                    &value,
+                    other_document,
+                    &unrelated,
+                    "foreign private material",
+                );
+
+                let absent = get_artifact(address, bearer, Uuid::new_v4()).await;
+                assert_refusal(&absent, &["NOT_FOUND"]);
+                let crossing_to_other = get_artifact(address, bearer, unrelated.artifact).await;
+                let crossing_to_owner = get_artifact(address, other_bearer, first.artifact).await;
+                assert_eq!(
+                    crossing_to_other["result"], absent["result"],
+                    "{crossing_to_other}"
+                );
+                assert_eq!(
+                    crossing_to_owner["result"], absent["result"],
+                    "{crossing_to_owner}"
+                );
+
+                tokio::task::block_in_place(|| {
+                    change_document_fixture_block(owner, first.extraction, "corrupt fixture")
+                });
+                let mismatched = get_artifact(address, bearer, first.artifact).await;
+                assert_refusal(&mismatched, &["CANNOT_ESTABLISH_COMPLETENESS"]);
+                assert!(
+                    !mismatched.to_string().contains("corrupt fixture"),
+                    "{mismatched}"
+                );
+                tokio::task::block_in_place(|| {
+                    change_document_fixture_block(owner, first.extraction, "📎 first")
+                });
+                let value = get_artifact(address, bearer, first.artifact).await;
+                assert_eq!(
+                    assert_document_read(&value, document, &first, first_text),
+                    before
+                );
+
+                let stream = StreamKey::new(
+                    TenantId(owner.tenant_id),
+                    "workspace",
+                    owner.workspace_id,
+                    "knowledge",
+                    "ingest",
+                    "v1",
+                );
+                assert!(
+                    forget_repo::tombstone(&owner.maintenance, &stream, 1)
+                        .await
+                        .unwrap()
+                );
+                let erased = get_artifact(address, bearer, first.artifact).await;
+                assert_eq!(erased["result"], absent["result"], "{erased}");
+                let value = get_artifact(address, bearer, second.artifact).await;
+                assert_document_read(&value, document, &second, "new version");
+
+                tokio::task::block_in_place(|| owner.revoke_service_credential(&credential));
+                let revoked = get_artifact(address, bearer, second.artifact).await;
+                assert_refusal(&revoked, &["UNAUTHORIZED"]);
+                assert!(!revoked.to_string().contains("new version"), "{revoked}");
+                let value = get_artifact(address, other_bearer, unrelated.artifact).await;
+                assert_document_read(
+                    &value,
+                    other_document,
+                    &unrelated,
+                    "foreign private material",
+                );
                 server.abort();
             });
         },
@@ -509,6 +769,8 @@ impl Drop for ProvenanceFixture {
              (SELECT evidence_id FROM private.evidence_objects WHERE tenant_id=$1)",
             "DELETE FROM private.observations WHERE tenant_id=$1",
             "DELETE FROM private.processing_runs WHERE tenant_id=$1",
+            "DELETE FROM private.artifacts WHERE artifact_id IN
+             (SELECT evidence_id FROM private.evidence_objects WHERE tenant_id=$1)",
         ] {
             if let Err(error) = owner.admin.execute(sql, &[&owner.tenant_id]) {
                 eprintln!("D11 Observation fixture cleanup failed: {error}");

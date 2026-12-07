@@ -447,7 +447,7 @@ fn subject_kind_check_admits_every_domain_kind_and_refuses_the_rest() {
         ))
         .expect("gateway/tenant context");
         const INSERT: &str = "INSERT INTO private.subjects (tenant_id, kind, display_name) \
-                              VALUES ($1, $2, 'kind probe')";
+                              VALUES ($1, $2, CASE $2 WHEN 'DOCUMENT' THEN 'DOCUMENT' ELSE 'kind probe' END)";
         for kind in SubjectKind::ALL {
             txn.execute(INSERT, &[&tenant, &kind.as_str()])
                 .unwrap_or_else(|e| panic!("{} must be admitted: {e}", kind.as_str()));
