@@ -612,7 +612,7 @@ impl DocumentJourney {
         let middle = put(address, &bearer, workspace, "D11 document intermediate").await;
         let prefix =
             decode_consistency_token(middle["consistency_token"].as_str().unwrap()).unwrap();
-        let old_seq = i64::try_from(prefix.stream_seq).unwrap() + 1;
+        let old_seq = prefix.stream_seq + 1;
         tokio::task::block_in_place(|| {
             let artifact_bearer = provision_artifact(owner).bearer;
             let document = seed_document_subject(owner);
