@@ -1,6 +1,6 @@
 //! `xtask::gate_registry` — G80-23 gate-anchor-check + G80-24 gate-registry-coverage.
 //! Depends-on: crates=[]; services=[PostgreSQL(any) r=[ops.column_vitality]]; env=[CARGO_MANIFEST_DIR]; modules=[]
-//! Called-by: [xtask::main]
+//! Called-by: [xtask::dod_check, xtask::main]
 //! Invariants: [G80-23 catches a registry cell whose anchor no longer resolves; G80-24 catches an id present in a home chapter but never registered]
 //! Spec: Baseline §80.1.2; §57.1
 //!
@@ -471,6 +471,7 @@ fn extract_ids_matching(text: &str, cp: &CompiledPattern) -> BTreeSet<String> {
 // ============================================================================
 
 struct PhaseRow {
+    phase_raw: String,
     must_pass_raw: String,
 }
 
@@ -493,10 +494,50 @@ fn parse_phase_table(text: &str) -> Result<Vec<PhaseRow>, String> {
             continue;
         }
         out.push(PhaseRow {
+            phase_raw: cells[0].clone(),
             must_pass_raw: cells[2].clone(),
         });
     }
     Ok(out)
+}
+
+pub(crate) fn activation_phase(text: &str, gate: &str) -> Result<u32, String> {
+    let (id, _) = gate.split_once('.').unwrap_or((gate, ""));
+    if !parse_gate_table(text)?.iter().any(|row| row.id == id) {
+        return Err(format!(
+            "{gate} has no §80.1 registration; use `cargo xtask gate-registry`"
+        ));
+    }
+    let mut phases = parse_phase_table(text)?.into_iter().flat_map(|row| {
+        backtick_tokens(&row.must_pass_raw)
+            .into_iter()
+            .filter(move |token| token == gate)
+            .map(move |_| row.phase_raw.parse::<u32>())
+    });
+    match (phases.next(), phases.next()) {
+        (Some(Ok(phase)), None) => Ok(phase),
+        _ => Err(format!(
+            "{gate} needs one numeric activation phase in §57.1; use `cargo xtask gate-registry`"
+        )),
+    }
+}
+
+pub(crate) fn validate_not_applicable(
+    phase: u32,
+    activation: u32,
+    missing_object: Option<&str>,
+) -> Result<(), String> {
+    if phase >= activation {
+        return Err(format!(
+            "phase {phase} is at or after activation phase {activation}; report pass or fail from the checker"
+        ));
+    }
+    if missing_object.is_none_or(|name| name.trim().is_empty()) {
+        return Err(
+            "not_applicable must name the undelivered object observed by the checker".into(),
+        );
+    }
+    Ok(())
 }
 
 /// Gates that are phased by sub-item rather than as a whole (§57.1: "按子项分期的 family 必须
